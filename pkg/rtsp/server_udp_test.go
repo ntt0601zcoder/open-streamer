@@ -78,6 +78,15 @@ func TestServerPlayUDP(t *testing.T) {
 	assert.Zero(t, ports[0]%2, "RTP port even")
 	assert.Equal(t, ports[0]+1, ports[1], "RTCP port next")
 
+	// The SETUP reply names that consecutive pair: ffmpeg sends its RTCP to
+	// the first server port plus 1 and ignores the second number.
+	probe := dialRaw(t, addr)
+	reply, err := rtsp.ParseTransport(probe.setup(0, newUDPPeer(t).offer()).Header.Get("Transport"))
+	require.NoError(t, err)
+	assert.Equal(t, ports, reply.ServerPort, "server_port is the pair")
+	assert.Equal(t, reply.ServerPort[0]+1, reply.ServerPort[1], "server_port is consecutive")
+	require.NoError(t, probe.c.Close())
+
 	cfg := udpConfig()
 	cfg.ReportInterval = 100 * time.Millisecond
 	c := dial(t, "rtsp://"+addr+"/live/cam", cfg)
