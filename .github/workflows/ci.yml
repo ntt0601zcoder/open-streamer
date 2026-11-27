@@ -222,15 +222,15 @@ jobs:
   # TestM5c2aSRTFFmpeg adds about 15 s and TestM5c2bFFmpeg 10 to 15 s more:
   # well inside the 10 min timeout of this job's step. Their only peers are
   # the bundle and apt's ffmpeg and ffprobe, so OS_REQUIRE_PEERS=1 turns a
-  # missing one into a failure. The
-  # VLC and GStreamer rows stay amd64-only, and so do the SRT and RTSP rows
-  # that need more than ffmpeg: TestM4aVLC, TestM4bPlayers and
-  # TestM5c2aPlayers are not in the pattern (they run in the test job), and
-  # OS_TRANSCODE_E2E_ARM=1 still skips TestM4aMatrix's t180/srt-steady and
-  # t180/rtsp-steady. TestM5c2aSRTFFmpeg is the one SRT row here, and it
-  # needs only ffmpeg. M5c2b's ffmpeg scenario (TestM5c2bFFmpeg, about 15 s,
-  # ffmpeg only) runs here so that apt's ffmpeg 6.1 on arm64 plays
-  # interleaved SRTP; the other M5c2b scenarios run in the test job.
+  # missing one into a failure. The VLC and GStreamer rows stay amd64-only,
+  # and so do the SRT and RTSP rows that need more than ffmpeg: TestM4aVLC,
+  # TestM4bPlayers and TestM5c2aPlayers are not in the pattern (they run in
+  # the test job), and OS_TRANSCODE_E2E_ARM=1 still skips TestM4aMatrix's
+  # t180/srt-steady and t180/rtsp-steady. TestM5c2aSRTFFmpeg is the one SRT
+  # row here, and it needs only ffmpeg. M5c2b's ffmpeg scenario
+  # (TestM5c2bFFmpeg, about 15 s, ffmpeg only) runs here so that apt's
+  # ffmpeg 6.1 on arm64 plays interleaved SRTP; the other M5c2b scenarios
+  # run in the test job.
   transcode-e2e-arm64:
     needs: transcoder-arm64
     runs-on: ubuntu-24.04-arm

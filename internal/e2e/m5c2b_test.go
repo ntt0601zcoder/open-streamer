@@ -643,10 +643,13 @@ func m5c2bConform(t *testing.T, m *m5c1, names ...string) {
 // drive: every SETUP (two a session) offers client_port and is answered
 // with client_port and server_port, never interleaved, no interleaved frame
 // comes back on the TLS connection, and the server sends at most 64 KiB
-// over it while conform reads 4 s. Each becomes live, conform reads its HLS without a
-// violation, /metrics comes to count the two RTSP sessions, and
-// openstreamer_stream_input_srtp_dropped_total{stream=…} is 0 for auth and
-// replay for both, as the server's SRTCP drops are for every reason. A
+// over it while conform reads 4 s. direct pulls
+// rtsps://<RTSPS>/live/cam?transport=udp itself, with no relay between it
+// and the listener. Each of the three becomes live, conform reads the HLS
+// of viatcp and viaudp without a violation, /metrics comes to count the
+// three RTSP sessions, and openstreamer_stream_input_srtp_dropped_total
+// {stream=…} exists (the pull is SRTP) and is 0 for auth and replay for
+// all three, as the server's SRTCP drops are for every reason. A
 // server with srtp off: offudp, which pulls its rtsps:// URL with
 // transport=udp, stays down with "rtsps over udp needs SRTP in the SDP" in
 // its last error, also at its next try, and offtcp, with transport=tcp,
@@ -665,7 +668,9 @@ func TestM5c2bPull(t *testing.T) {
 	m.create(t, m5c2bHLS("viatcp", m.tlsURL(stream.OutRTSP, "cam")+"?transport=tcp"))
 	m.create(t, m5c2bHLS("viaudp", "rtsps://"+tap.addr+"/live/cam?transport=udp"))
 	m.hub(t, "viatcp", live)
+	m.create(t, m5c2bHLS("direct", m.tlsURL(stream.OutRTSP, "cam")+"?transport=udp"))
 	m.hub(t, "viaudp", live)
+	m.hub(t, "direct", live)
 	m5c2bConform(t, m, "viatcp", "viaudp")
 
 	// Two SETUPs a session: a pull that reconnected once has set up twice.
@@ -690,9 +695,9 @@ func TestM5c2bPull(t *testing.T) {
 	var sessions float64
 	m5aUntil(t, m5aWait, func() bool {
 		sessions = m.metric(t, "openstreamer_output_sessions", "output", "rtsp")
-		return sessions == 2
-	}, "the RTSP sessions are viatcp's and viaudp's: %v", &sessions)
-	for _, name := range []string{"viatcp", "viaudp"} {
+		return sessions == 3
+	}, "the RTSP sessions are viatcp's, viaudp's and direct's: %v", &sessions)
+	for _, name := range []string{"viatcp", "viaudp", "direct"} {
 		for _, reason := range []string{"auth", "replay"} {
 			assert.Zero(t, m.metric(t, "openstreamer_stream_input_srtp_dropped_total", "stream", name, "reason", reason),
 				"%s's input srtp drops, reason %s", name, reason)
@@ -814,8 +819,9 @@ func m5c2bPlainRR(ssrc uint32) []byte {
 // as the editor and as the viewer), in GET /api/v1/config or in the config
 // file. Then, after a GET_PARAMETER that keeps the raw session alive, the
 // raw client sends 20 datagrams of random bytes and 20 plain receiver
-// reports to the server's RTCP port from its own: the server serves on (the session still gets
-// authentic SRTP and answers GET_PARAMETER, and the pull plays), the plain
+// reports to the server's RTCP port from its own: the server serves on
+// (the session still gets authentic SRTP and answers GET_PARAMETER, and
+// the pull plays), the plain
 // counter has risen by at least 20, and the scan is repeated. ffmpeg's
 // reports are not counted on: over the interleaved channel it sends none
 // (P1). Budget 90 s.
