@@ -482,9 +482,12 @@ const maxRests = redact.MaxRests
 // (redact.WholeHidesMore). The first rest that hides more as one URL than
 // by its tokens replaces the line from its token on, by redact.URL's form
 // of it or the bare mask: a commented-out URL inside another, whose secret
-// holds a space. A tab is read as a space, as restOfLine reads it. A line
-// longer than maxToken, or with more than maxRests tokens, is left to its
-// tokens.
+// holds a space. The tokens end at white space that is not ASCII too, as
+// redact.WholeHidesMore reads them, so that a secret with a no-break space
+// is hidden as one with a space is; a line with more than maxRests of
+// those is judged from its tokens between ASCII white space. A tab is read
+// as a space, as restOfLine reads it. A line longer than maxToken, or with
+// more than maxRests tokens, is left to its tokens.
 func wholeRest(line string) string {
 	if len(line) > maxToken {
 		return line
@@ -493,9 +496,12 @@ func wholeRest(line string) string {
 	if len(ts) > maxRests {
 		return line
 	}
+	if wide := wideTokens(line, maxRests); wide != nil {
+		ts = wide
+	}
 	for _, t := range ts {
 		rest := strings.TrimRight(line[t.at:], " \t\r")
-		if len(rest) == t.end-t.at {
+		if len(rest) <= t.end-t.at {
 			continue
 		}
 		if form, ok := redact.WholeHidesMore(strings.ReplaceAll(rest, "\t", " "), false); ok {
@@ -503,6 +509,22 @@ func wholeRest(line string) string {
 		}
 	}
 	return line
+}
+
+// wideTokens returns where the URL-shaped tokens of s are when they end at
+// white space that is not ASCII too, or nil when there are more than limit.
+func wideTokens(s string, limit int) []span {
+	var out []span
+	for at := 0; ; {
+		t, ok := nextToken(s, at, true)
+		if !ok {
+			return out
+		}
+		if len(out) == limit {
+			return nil
+		}
+		out, at = append(out, t), t.end
+	}
 }
 
 // restOfLine judges a comment's line as a scalar's whole value is judged:

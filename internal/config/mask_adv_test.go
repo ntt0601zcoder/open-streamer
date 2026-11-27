@@ -1070,6 +1070,47 @@ func TestMaskUnreadableRest(t *testing.T) {
 			"# - url: http://gw/f?u=xxxxx",
 			[]string{"wSECRET"},
 		},
+		// The same with white space that is not ASCII in the secret.
+		{
+			"a nested URL in a query, a no-break space in its password", "# - url: http://gw/f?u=rtsp://admin:p\u00a0wSECRET@cam/s",
+			"# - url: http://gw/f?u=xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL in a path, a no-break space in its password", "# - url: http://gw/relay/rtsp://admin:p\u00a0wSECRET@cam/s",
+			"# - url: xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL in a fragment, a no-break space in its password", "# - url: http://gw/f#rtsp://admin:p\u00a0wSECRET@cam/s",
+			"# - url: xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL in a query, an em space in its password", "# - url: http://gw/f?u=rtsp://admin:p\u2003wSECRET@cam/s",
+			"# - url: http://gw/f?u=xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL in a path, an em space in its password", "# - url: http://gw/relay/rtsp://admin:p\u2003wSECRET@cam/s",
+			"# - url: xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL in a fragment, an em space in its password", "# - url: http://gw/f#rtsp://admin:p\u2003wSECRET@cam/s",
+			"# - url: xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL with a no-break space in its password, then words", "# - url: http://gw/f?u=rtsp://admin:p\u00a0wSECRET@cam/s and words",
+			"# - url: http://gw/f?u=xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL with a no-break space in its password, after another URL", "# see http://a/b then http://gw/relay/rtsp://admin:p\u00a0wSECRET@cam/s",
+			"# see http://a/b then xxxxx",
+			[]string{"wSECRET"},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// As a head comment, a line comment, a foot comment, and in a
@@ -1127,6 +1168,13 @@ var viewRows = []struct{ stored, shown string }{
 	{"http://gw/relay/rtsp://admin:p w" + advSecret + "@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s"},
 	{"http://gw/f#rtsp://admin:p w" + advSecret + "@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s"},
 	{"http://gw/f?u=rtsp%3A%2F%2Fadmin%3Ap w" + advSecret + "%40cam%2Fs", "http://gw/f?u=xxxxx"},
+	// The same with a no-break space and with an em space in the secret.
+	{"http://gw/f?u=rtsp://admin:p\u00a0w" + advSecret + "@cam/s", "http://gw/f?u=xxxxx"},
+	{"http://gw/relay/rtsp://admin:p\u00a0w" + advSecret + "@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s"},
+	{"http://gw/f#rtsp://admin:p\u00a0w" + advSecret + "@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s"},
+	{"http://gw/f?u=rtsp://admin:p\u2003w" + advSecret + "@cam/s", "http://gw/f?u=xxxxx"},
+	{"http://gw/relay/rtsp://admin:p\u2003w" + advSecret + "@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s"},
+	{"http://gw/f#rtsp://admin:p\u2003w" + advSecret + "@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s"},
 }
 
 // The stream API and the config view show such a value as the same text,
@@ -1226,8 +1274,19 @@ func FuzzViewsAgree(f *testing.F) {
 		// A value that holds the mask's letters of its own is shown as
 		// redact.URL normalises it, token by token here and whole there:
 		// nothing is hidden in it, and the case of a scheme may differ.
-		if cfgView != apiView && ok && (more || first.At != 0 || !space) && masks(v) == 0 {
+		if cfgView != apiView && ok && (more || first.At != 0 || !space) && len(apiView) <= maxToken && masks(v) == 0 {
 			t.Errorf("%q: the config shows %q, the stream API %q", v, cfgView, apiView)
+		}
+		// A value that starts with its one token and holds white space is
+		// text to the config view where the whole hides no more than the
+		// token (the space unescaped, white space around it kept, the
+		// token as redact.URL writes it alone) and one URL to the stream
+		// API, so the two texts may differ. What must not differ is what
+		// is hidden: the config view never shows, after its last mask,
+		// text that the stream API has under that mask (the tail of a
+		// secret that holds a space, M5c2a's N1).
+		if ok && !more && first.At == 0 && space && masks(v) == 0 && shownTail(cfgView, apiView) {
+			t.Errorf("%q: the config shows %q, the tail of what the stream API hides in %q", v, cfgView, apiView)
 		}
 		for _, view := range []string{cfgView, apiView} {
 			if masks(view) <= masks(v) {
@@ -1238,6 +1297,22 @@ func FuzzViewsAgree(f *testing.F) {
 			}
 		}
 	})
+}
+
+// shownTail reports whether the config view cfg shows the tail of what the
+// stream API's view api hides: both hold as many masks, cfg as net/url writes it
+// is api's text up to its last mask, the mask, and then more than api
+// shows after it.
+func shownTail(cfg, api string) bool {
+	if u, err := url.Parse(strings.TrimSpace(cfg)); err == nil {
+		cfg = u.String()
+	}
+	ci, ai := strings.LastIndex(cfg, redact.Mask), strings.LastIndex(api, redact.Mask)
+	if ci < 0 || ai < 0 || cfg == redact.Mask || api == redact.Mask || strings.Count(cfg, redact.Mask) != strings.Count(api, redact.Mask) {
+		return false
+	}
+	ct, at := cfg[ci+len(redact.Mask):], api[ai+len(redact.Mask):]
+	return strings.HasPrefix(api[:ai], cfg[:ci]) && strings.HasSuffix(ct, at) && len(ct) > len(at)
 }
 
 // Final review, finding 3: UnmaskWith is Unmask with the masked form of

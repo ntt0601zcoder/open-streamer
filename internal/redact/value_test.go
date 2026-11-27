@@ -183,9 +183,11 @@ func TestValue(t *testing.T) {
 		// Hiding the lone user leaves a whole that does not parse.
 		{"a whole that no longer parses", "A://0@# A://00", "a://xxxxx@ A://00", "xxxxx"},
 		// The nested URL does not parse and takes its value; the white
-		// space after it is escaped: no rule would know the result for
-		// a mask again.
-		{"a result that is no known mask", "A://#A://\x7f\u00a00", "xxxxx", "xxxxx"},
+		// space after it is escaped: as text no rule would know the result
+		// for a mask again. Under a url key the value is judged whole
+		// first (WholeHidesMore), as it is with a space in that place, and
+		// is redact.URL's form of it.
+		{"a result that is no known mask", "A://#A://\x7f\u00a00", "xxxxx", "a://#xxxxx"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			text, url := Value(c.in, false), Value(c.in, true)
@@ -243,6 +245,17 @@ func TestValueNestedSecretWithSpace(t *testing.T) {
 		{"http://gw/relay/rtsp://admin:p wSECRET@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s", "xxxxx"},
 		{"http://gw/f#rtsp://admin:p wSECRET@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s", "xxxxx"},
 		{"http://gw/f?u=rtsp%3A%2F%2Fadmin%3Ap wSECRET%40cam%2Fs", "http://gw/f?u=xxxxx", "http://gw/f?u=xxxxx"},
+		// The same with white space that is not ASCII in the secret: a
+		// no-break space and an em space, which end no token of a log line
+		// and are part of the secret all the same.
+		{"http://gw/f?u=rtsp://admin:p\u00a0wSECRET@cam/s", "http://gw/f?u=xxxxx", "http://gw/f?u=xxxxx"},
+		{"http://gw/relay/rtsp://admin:p\u00a0wSECRET@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s", "xxxxx"},
+		{"http://gw/f#rtsp://admin:p\u00a0wSECRET@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s", "xxxxx"},
+		{"http://gw/f?u=rtsp%3A%2F%2Fadmin%3Ap\u00a0wSECRET%40cam%2Fs", "http://gw/f?u=xxxxx", "http://gw/f?u=xxxxx"},
+		{"http://gw/f?u=rtsp://admin:p\u2003wSECRET@cam/s", "http://gw/f?u=xxxxx", "http://gw/f?u=xxxxx"},
+		{"http://gw/relay/rtsp://admin:p\u2003wSECRET@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s", "xxxxx"},
+		{"http://gw/f#rtsp://admin:p\u2003wSECRET@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s", "xxxxx"},
+		{"http://gw/f?u=rtsp%3A%2F%2Fadmin%3Ap\u2003wSECRET%40cam%2Fs", "http://gw/f?u=xxxxx", "http://gw/f?u=xxxxx"},
 	} {
 		assert.Equal(t, c.asURL, URL(c.stored), "%q: the row is what the stream API shows", c.stored)
 		for isURL, want := range map[bool]string{true: c.asURL, false: c.asText} {
@@ -279,6 +292,10 @@ func TestWholeHidesMore(t *testing.T) {
 		{"rule 3: not under a url key", "http://gw/relay/rtsp://admin:p wSECRET@cam/s", false, Mask, true},
 		{"rule 3: two tokens under a url key", "http://gw/relay/rtsp://admin:p wSECRET@cam/s rtsp://a/b", true, Mask, true},
 		{"one token only", "http://gw/f?u=rtsp://admin:pwSECRET@cam/s", false, "", false},
+		{"rule 1: a no-break space in the secret", "http://gw/f?u=rtsp://admin:p\u00a0wSECRET@cam/s", false, "http://gw/f?u=xxxxx", true},
+		{"rule 2: an em space in the secret", "http://gw/relay/rtsp://admin:p\u2003wSECRET@cam/s", true, "http://gw/relay/rtsp://admin:xxxxx@cam/s", true},
+		{"rule 3: a no-break space in the secret", "http://gw/relay/rtsp://admin:p\u00a0wSECRET@cam/s", false, Mask, true},
+		{"glued by a no-break space, the forms agree", "a://b/\u00a0rtsp://u:SECRET@h/s", true, "", false},
 		{"nothing to hide in the whole", "rtsp://a/b and words", false, "", false},
 		{"the forms agree", "rtsp://a/b rtsp://u:SECRET@h/s", false, "", false},
 		{"it does not start with a token", "see http://gw/f?u=rtsp://admin:p wSECRET@cam/s", false, "", false},

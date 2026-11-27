@@ -205,7 +205,7 @@ func masks(v string) int {
 func settle(v string, isURL bool) string {
 	for range 4 {
 		was := v
-		if w := strings.TrimSpace(v); runsPast(w) {
+		if w := strings.TrimSpace(v); runsPast(w, true) {
 			if form, ok := WholeHidesMore(w, isURL); ok {
 				if v = form; v == was {
 					return v
@@ -225,7 +225,7 @@ func settle(v string, isURL bool) string {
 		// The whole value, when it starts with a URL and is more than
 		// that one token: the server and the stream API read it as one
 		// URL, white space and all.
-		if w := strings.TrimSpace(v); runsPast(w) {
+		if w := strings.TrimSpace(v); runsPast(w, false) {
 			if r, hid, _ := HidesNew(w); hid {
 				v = r
 			}
@@ -238,10 +238,24 @@ func settle(v string, isURL bool) string {
 }
 
 // runsPast reports whether w starts with a URL-shaped token and runs on
-// past it.
-func runsPast(w string) bool {
-	t, ok := NextToken(w, 0, false)
+// past it; with wide the token also ends at white space that is not ASCII
+// (NextToken).
+func runsPast(w string, wide bool) bool {
+	t, ok := NextToken(w, 0, wide)
 	return ok && t.At == 0 && t.End < len(w)
+}
+
+// wideTokens is Tokens with the tokens also cut at white space that is not
+// ASCII.
+func wideTokens(s string) []TextSpan {
+	var out []TextSpan
+	for at := 0; ; {
+		t, ok := NextToken(s, at, true)
+		if !ok {
+			return out
+		}
+		out, at = append(out, t), t.End
+	}
 }
 
 // MaxRests bounds the URL-shaped tokens of a value judged with their rest:
@@ -249,9 +263,12 @@ func runsPast(w string) bool {
 const MaxRests = 4
 
 // WholeHidesMore judges w, which starts with a URL-shaped token and runs
-// on past it, as one URL. isURL says w is the value of a url key. ok is
-// false, and w is judged by its tokens as before, unless all of these
-// hold:
+// on past it, as one URL. Its tokens here end at white space of either
+// kind (NextToken's wide): a secret may hold a no-break space as it may
+// hold a space, and a token between ASCII white space that holds one is
+// judged as a first token and its rest too. isURL says w is the value of a
+// url key. ok is false, and w is judged by its tokens as before, unless
+// all of these hold:
 //   - len(w) <= MaxToken, w has at most MaxRests URL-shaped tokens, and
 //     token reads every one of them;
 //   - the whole has something to hide (HidesNew of w);
@@ -273,10 +290,10 @@ const MaxRests = 4
 // round hid: URL reads the white space into one secret and may show what a
 // token's own reading hid.
 func WholeHidesMore(w string, isURL bool) (form string, ok bool) {
-	if len(w) > MaxToken || !runsPast(w) {
+	if len(w) > MaxToken || !runsPast(w, true) {
 		return "", false
 	}
-	ts := Tokens(w)
+	ts := wideTokens(w)
 	if len(ts) > MaxRests {
 		return "", false
 	}
@@ -340,7 +357,8 @@ func onlyHidesMore(wr, tr string) bool {
 
 // straddles reports whether wr is a start of the first token, one mask,
 // and an end of the rest: the one thing hidden runs from inside the token,
-// over the white space after it, into the rest.
+// over the white space after it, into the rest. White space that is not
+// ASCII is part of the rest as net/url escapes it.
 func straddles(wr, first, rest string) bool {
 	if strings.Count(wr, Mask) != 1 {
 		return false
