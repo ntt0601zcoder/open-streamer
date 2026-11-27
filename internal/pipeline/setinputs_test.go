@@ -159,7 +159,7 @@ func newEditRig(t *testing.T, build func(set *timedSet) byURL, urls ...string) *
 	opt := multiOptions(ft, m, ev, urls...)
 	opt.Parse = passiveParse
 	opt.Layout = videoOnly
-	p := New(h, opt)
+	p := set.build(h, opt)
 	return &editRig{ft: ft, ev: ev, set: set, m: m, p: p, sub: sub, stop: startRun(t, p)}
 }
 
@@ -196,7 +196,11 @@ func TestSetInputsReplaceActive(t *testing.T) {
 
 func TestSetInputsKeepsActive(t *testing.T) {
 	r := newEditRig(t, func(set *timedSet) byURL {
-		return byURL{"fake://a": liveInput(set, 0), "fake://b": standby(videoOnly, noReopen(t)), "fake://c": liveInput(set, 2)}
+		// C's keys are at 15 mod 30, off its hold's end.
+		c := &opener{next: func(int, context.Context) (ingest.Reader, error) {
+			return set.reader(source{marker: 2, gop: idxGOP, phase: 15}.frames(set.ft.elapsed(), 3*time.Minute)), nil
+		}}
+		return byURL{"fake://a": liveInput(set, 0), "fake://b": standby(videoOnly, noReopen(t)), "fake://c": c}
 	}, "fake://a", "fake://b")
 	waitActive(t, r.ev, 0)
 	stepTo(t, r.set, 2*time.Second)
@@ -204,7 +208,8 @@ func TestSetInputsKeepsActive(t *testing.T) {
 	setInputs(t, r.p, "fake://c", "fake://a")
 	assert.Equal(t, 1, r.p.Stats().Active, "the active input moved")
 	waitOpens(t, r.m["fake://c"], 1)
-	// C reads from 2 s: its hold ends at 12 s and its next key is at 13.2 s.
+	// C reads from 2 s: its hold ends at 12 s, between its keys at 11.4 s and
+	// 12.6 s (index 315).
 	stepTo(t, r.set, 12*time.Second)
 	st := r.p.Stats()
 	assert.Equal(t, 1, st.Active)
@@ -230,7 +235,7 @@ func TestSetInputsKeepsActive(t *testing.T) {
 	require.Len(t, epochs, 2, "the fail-back is exactly one new epoch")
 	assert.Equal(t, []byte{0}, markers(epochs[0]))
 	assert.Equal(t, []byte{2}, markers(epochs[1]))
-	assert.Equal(t, 330, frameIdx(epochs[1][0]), "the fail-back is at C's key after its hold")
+	assert.Equal(t, 315, frameIdx(epochs[1][0]), "the fail-back is at C's key after its hold")
 }
 
 func TestSetInputsReorderBelow(t *testing.T) {
@@ -613,7 +618,7 @@ func TestSetInputsErrors(t *testing.T) {
 		}
 		return ingest.Spec{}, nil
 	}
-	p := New(hub.New(hub.Options{}), opt)
+	p := set.build(hub.New(hub.Options{}), opt)
 
 	t.Run("cancelled before Run", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -676,7 +681,7 @@ func TestSetInputsBeforeRun(t *testing.T) {
 	m := byURL{"fake://a": hangInput(), "fake://b": liveInput(set, 1)}
 	opt := multiOptions(ft, m, ev, "fake://a")
 	opt.Layout = videoOnly
-	p := New(hub.New(hub.Options{}), opt)
+	p := set.build(hub.New(hub.Options{}), opt)
 
 	urls := []string{"fake://b"}
 	res := make(chan error, 1)

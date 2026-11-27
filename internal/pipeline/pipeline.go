@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/clock"
@@ -117,6 +118,11 @@ type Pipeline struct {
 
 	edits chan edit     // SetInputs' requests, taken by Run
 	done  chan struct{} // closed when Run returns
+
+	// For a test's fake clock, which must not move while Run has work.
+	idle  chan chan bool // nil outside tests: a nil channel's case never fires
+	owed  atomic.Int64   // the items attempts owe Run
+	moved bool           // Run goroutine only: Run took a step since it last answered on idle
 
 	mu        sync.Mutex // guards st, cur, probePeak and, for Inputs, opt.Inputs
 	st        Stats      // Input unset
@@ -252,13 +258,24 @@ func (p *Pipeline) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-p.timer:
-			p.reached = latest(p.reached, p.timerAt)
-			p.timer, p.timerAt = nil, time.Time{}
-			err = p.expire(ctx)
+			p.moved, err = true, p.onTimer(ctx)
 		case it := <-p.items:
-			err = p.handle(ctx, it)
+			p.moved, err = true, p.onItem(ctx, it)
 		case e := <-p.edits:
+			p.moved = true
 			e.ans <- p.setInputs(ctx, e.urls)
+		case ans := <-p.idle:
+			// A test asks whether Run is idle: true when no timer and no
+			// item is ready and Run has taken no step since its last answer.
+			select {
+			case <-p.timer:
+				p.moved, err = true, p.onTimer(ctx)
+			case it := <-p.items:
+				p.moved, err = true, p.onItem(ctx, it)
+			default:
+			}
+			ans <- !p.moved
+			p.moved = false
 		}
 		if errors.Is(err, errEnded) {
 			p.end(ctx, p.act)
@@ -268,6 +285,21 @@ func (p *Pipeline) Run(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// onTimer handles the timer's firing: the deadline it was armed for is
+// reached.
+func (p *Pipeline) onTimer(ctx context.Context) error {
+	p.reached = latest(p.reached, p.timerAt)
+	p.timer, p.timerAt = nil, time.Time{}
+	return p.expire(ctx)
+}
+
+// onItem handles an item of an attempt, which no longer owes it; handling
+// it asks for the next one, if any.
+func (p *Pipeline) onItem(ctx context.Context, it item) error {
+	it.a.paid()
+	return p.handle(ctx, it)
 }
 
 // now is the time of the deadlines: the clock, or the last deadline whose
@@ -430,8 +462,10 @@ type attempt struct {
 	done   chan struct{} // closed at stop
 	exited chan struct{} // closed when the goroutine returns
 	cancel context.CancelFunc
+	owed   *atomic.Int64 // the pipeline's count of owed items
 
 	// Run goroutine only.
+	owes     bool          // the attempt owes Run one item: its open's result or a requested Read's
 	r        ingest.Reader // set once the open reader is received
 	tracks   []int         // reader track → layout track, -1 unmapped; nil to recompute
 	deadline time.Time     // the start or stall limit; zero for none
@@ -465,7 +499,10 @@ func (p *Pipeline) start(ctx context.Context, in int) {
 		done:   make(chan struct{}),
 		exited: make(chan struct{}),
 		cancel: cancel,
+		owed:   &p.owed,
 	}
+	a.owe()
+	p.moved = true
 	if !p.inputs[in].passive || p.act == nil {
 		// A passive input listening in the background is not judged.
 		a.deadline = p.now().Add(p.opt.StartTimeout)
@@ -518,6 +555,7 @@ func (p *Pipeline) start(ctx context.Context, in int) {
 
 // next asks the goroutine for the next Read.
 func (a *attempt) next() {
+	a.owe()
 	select {
 	case a.req <- struct{}{}:
 	default:
@@ -529,6 +567,7 @@ func (a *attempt) next() {
 // returns. A reader the goroutine opened but Run never received is closed by
 // the goroutine.
 func (a *attempt) stop() {
+	a.paid() // an item it never delivers is not waited for
 	a.cancel()
 	close(a.done)
 	if a.r != nil {
@@ -539,6 +578,22 @@ func (a *attempt) stop() {
 	// for a first PMT), so the wait is short; an Open that ignored ctx would
 	// stall Run here, failover included.
 	<-a.exited
+}
+
+// owe records that a owes Run an item, once however often it is asked.
+func (a *attempt) owe() {
+	if !a.owes {
+		a.owes = true
+		a.owed.Add(1)
+	}
+}
+
+// paid records that a owes Run nothing.
+func (a *attempt) paid() {
+	if a.owes {
+		a.owes = false
+		a.owed.Add(-1)
+	}
 }
 
 // stopAttempt stops a and forgets it.

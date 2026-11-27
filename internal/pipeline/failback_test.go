@@ -31,8 +31,9 @@ type timedReader struct {
 	closed chan struct{}
 	once   sync.Once
 
-	mu sync.Mutex
-	i  int // steps returned
+	mu    sync.Mutex
+	i     int // steps returned
+	acked int // steps the set's Read wrapper has seen returned (i, copied as the call leaves)
 }
 
 func (r *timedReader) Read() (ingest.Frame, error) {
@@ -86,21 +87,33 @@ func (r *timedReader) returned() []step {
 }
 
 // due reports whether r, open, has a step whose arrival is at or before now
-// that it has not returned yet.
+// that its Read has not handed back to the set's wrapper yet. It counts from
+// acked, not i: between Read's taking a step and the wrapper's lowering
+// inFlight, the step is still due, so that a Read always shows as behind or
+// as no longer in flight, never as neither.
 func (r *timedReader) due(now time.Time) bool {
 	if r.isClosed() {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.i < len(r.steps) && !r.steps[r.i].f.Arrival.After(now)
+	return r.acked < len(r.steps) && !r.steps[r.acked].f.Arrival.After(now)
 }
 
-// timedSet makes and tracks the timed readers of a test.
+// timedSet makes and tracks the timed readers of a test, and the pipelines
+// it built, for stepTo.
 type timedSet struct {
 	ft *fakeTime
-	mu sync.Mutex
-	rs []*timedReader
+
+	// Test options of build: beforeOpen runs in the attempt's goroutine
+	// before Open, afterRead after a Read has returned and left inFlight,
+	// before the goroutine has the result.
+	beforeOpen, afterRead func()
+
+	mu       sync.Mutex
+	rs       []*timedReader
+	ps       []*Pipeline // built by build
+	inFlight int64       // Reads in progress and Opens parked (park)
 }
 
 func (s *timedSet) reader(steps []step) *timedReader { return s.readerOf(nil, steps) }
@@ -114,27 +127,152 @@ func (s *timedSet) readerOf(kinds []media.Kind, steps []step) *timedReader {
 	return r
 }
 
-func (s *timedSet) behind() bool {
-	now := s.ft.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// behindLocked reports whether a timed reader has a step due at now that
+// its Read has not handed back; s.mu is held.
+func (s *timedSet) behindLocked(now time.Time) bool {
 	return slices.ContainsFunc(s.rs, func(r *timedReader) bool { return r.due(now) })
 }
 
+// build returns New(h, opt) with opt.Open wrapped so that the set counts
+// what the pipeline's attempts are blocked on in the test's code: each Read
+// of a reader Open returns is in flight from its call until it returns. An
+// Open is not: it is running, unless the test's opener blocks through park.
+func (s *timedSet) build(h *hub.Hub, opt Options) *Pipeline {
+	open := opt.Open
+	opt.Open = func(ctx context.Context, url string) (ingest.Reader, error) {
+		if s.beforeOpen != nil {
+			s.beforeOpen()
+		}
+		r, err := open(ctx, url)
+		if r == nil {
+			return r, err
+		}
+		return &countedReader{Reader: r, s: s}, err
+	}
+	p := New(h, opt)
+	p.idle = make(chan chan bool)
+	s.mu.Lock()
+	s.ps = append(s.ps, p)
+	s.mu.Unlock()
+	return p
+}
+
+// park blocks until c is closed, in flight meanwhile: an opener that waits
+// for something only Run releases (its context) blocks through park, so
+// stepTo sees that the attempt waits on the test and not on Run.
+func (s *timedSet) park(c <-chan struct{}) {
+	s.mu.Lock()
+	s.inFlight++
+	s.mu.Unlock()
+	<-c
+	s.mu.Lock()
+	s.inFlight--
+	s.mu.Unlock()
+}
+
+// countedReader is a reader build wraps: each Read is in flight until it
+// returns, and a timed reader's acked moves as its call leaves inFlight,
+// under the same lock.
+type countedReader struct {
+	ingest.Reader
+	s *timedSet
+}
+
+func (c *countedReader) Read() (ingest.Frame, error) {
+	s := c.s
+	s.mu.Lock()
+	s.inFlight++
+	s.mu.Unlock()
+	f, err := c.Reader.Read()
+	s.mu.Lock()
+	s.inFlight--
+	if tr, ok := c.Reader.(*timedReader); ok {
+		tr.mu.Lock()
+		tr.acked = tr.i
+		tr.mu.Unlock()
+	}
+	s.mu.Unlock()
+	if s.afterRead != nil {
+		s.afterRead()
+	}
+	return f, err
+}
+
 // stepTo advances the fake time one frame duration at a time until at after
-// fakeT0. After each step it waits until every open timed reader has
-// returned its due steps, then yields, so Run keeps up with the time.
+// fakeT0. Before the first step and after each, it waits until the
+// pipelines the set built are idle (settle), so that whatever the time made
+// due has been done at that time.
 func stepTo(t *testing.T, s *timedSet, at time.Duration) {
 	t.Helper()
+	s.mu.Lock()
+	ps := slices.Clone(s.ps)
+	s.mu.Unlock()
+	require.NotEmpty(t, ps, "stepTo: the set built no pipeline (use set.build)")
+	s.settle(t, ps)
 	for s.ft.Now().Sub(fakeT0) < at {
 		s.ft.Advance(frameDur)
-		deadline := time.Now().Add(5 * time.Second)
-		for s.behind() {
-			require.True(t, time.Now().Before(deadline), "readers behind at %v", s.ft.Now().Sub(fakeT0))
-			time.Sleep(20 * time.Microsecond)
-		}
-		time.Sleep(50 * time.Microsecond) // Run takes the timers and opens due now
+		s.settle(t, ps)
 	}
+}
+
+// settle waits, for 5 s at most, until nothing moves without the fake time:
+// no timed reader is behind, every item the pipelines' attempts owe is one
+// a Read or a parked Open in flight will deliver, and each Run, asked after
+// that was seen, answers that it is idle. Run answers true only when it has
+// taken no step since its previous answer, which came before the counts were
+// read: Run was parked throughout, so the counts were not caught mid-step.
+func (s *timedSet) settle(t *testing.T, ps []*Pipeline) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		now := s.ft.Now()
+		s.mu.Lock()
+		behind := s.behindLocked(now)
+		inFlight, owed := s.inFlight, int64(0)
+		for _, p := range ps {
+			owed += p.owed.Load()
+		}
+		s.mu.Unlock()
+		if !behind && owed == inFlight && allIdle(t, ps, deadline) {
+			return
+		}
+		require.True(t, time.Now().Before(deadline),
+			"stepTo: not idle at %v: behind %v, owed %d, in flight %d", now.Sub(fakeT0), behind, owed, inFlight)
+		time.Sleep(20 * time.Microsecond)
+	}
+}
+
+// allIdle asks each Run whether it is idle, and reports whether all are.
+func allIdle(t *testing.T, ps []*Pipeline, deadline time.Time) bool {
+	t.Helper()
+	idle := true
+	for _, p := range ps {
+		idle = askIdle(t, p, deadline) && idle
+	}
+	return idle
+}
+
+// askIdle asks p's Run whether it is idle; a Run that has returned, or does
+// not answer by deadline, fails the test.
+func askIdle(t *testing.T, p *Pipeline, deadline time.Time) bool {
+	t.Helper()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	ans := make(chan bool, 1)
+	select {
+	case p.idle <- ans:
+	case <-p.done:
+		t.Fatal("stepTo: Run does not answer: it returned")
+	case <-timer.C:
+		t.Fatal("stepTo: Run does not answer")
+	}
+	select {
+	case idle := <-ans:
+		return idle
+	case <-timer.C:
+		t.Fatal("stepTo: Run does not answer")
+	}
+	return false
 }
 
 // source is a live video source on the fake clock: frame idx has DTS
@@ -310,7 +448,7 @@ func TestFailbackOnKeyframe(t *testing.T) {
 	sub := h.Subscribe("t", 1<<16)
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
 	opt.Layout = videoOnly
-	p := New(h, opt)
+	p := set.build(h, opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 1)
@@ -356,7 +494,7 @@ func TestFailoverFlappingPrimary(t *testing.T) {
 	sub := h.Subscribe("t", 1<<16)
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
 	opt.Layout = videoOnly
-	p := New(h, opt)
+	p := set.build(h, opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 0)
@@ -404,7 +542,7 @@ func TestFailbackPrefersHighest(t *testing.T) {
 	sub := h.Subscribe("t", 1<<16)
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1", "fake://2")
 	opt.Layout = videoOnly
-	p := New(h, opt)
+	p := set.build(h, opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 2)
@@ -449,7 +587,7 @@ func TestFailbackPassiveHoldRestarts(t *testing.T) {
 	opt := multiOptions(ft, m, ev, "passive://0", "fake://1")
 	opt.Parse = passiveParse
 	opt.Layout = videoOnly
-	p := New(h, opt)
+	p := set.build(h, opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 1)
@@ -474,7 +612,7 @@ func TestProbeGoroutinesExit(t *testing.T) {
 		// Input 0's open hangs until cancelled.
 		"fake://0": {next: func(_ int, ctx context.Context) (ingest.Reader, error) {
 			opening <- struct{}{}
-			<-ctx.Done()
+			set.park(ctx.Done())
 			return nil, ctx.Err()
 		}},
 		// Input 1's first open fails; it reopens at 0.5 s and reads.
@@ -495,7 +633,7 @@ func TestProbeGoroutinesExit(t *testing.T) {
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1", "passive://2", "fake://3")
 	opt.Parse = passiveParse
 	opt.Layout = videoOnly
-	p := New(hub.New(hub.Options{}), opt)
+	p := set.build(hub.New(hub.Options{}), opt)
 	base := runtime.NumGoroutine()
 	stop := startRun(t, p)
 
@@ -564,7 +702,7 @@ func TestFailoverSearchSkipsRunningProbe(t *testing.T) {
 		}
 		ev.on(e)
 	}
-	p := New(hub.New(hub.Options{}), opt)
+	p := set.build(hub.New(hub.Options{}), opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 1)
@@ -679,7 +817,7 @@ func TestFailbackNoVideo(t *testing.T) {
 	sub := h.Subscribe("t", 1<<16)
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
 	opt.Layout = videoAud
-	p := New(h, opt)
+	p := set.build(h, opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 1)
@@ -728,7 +866,7 @@ func TestFailbackHeldCap(t *testing.T) {
 	sub := h.Subscribe("t", 1<<16)
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
 	opt.Layout = videoOnly
-	p := New(h, opt)
+	p := set.build(h, opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 1)
@@ -767,7 +905,7 @@ func TestFailbackHoldRestartsOnDiscontinuity(t *testing.T) {
 	sub := h.Subscribe("t", 1<<16)
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
 	opt.Layout = videoOnly
-	p := New(h, opt)
+	p := set.build(h, opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 1)
@@ -801,7 +939,7 @@ func TestProbeStallAfterDiscontinuity(t *testing.T) {
 	}
 	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
 	opt.Layout = videoOnly
-	p := New(hub.New(hub.Options{}), opt)
+	p := set.build(hub.New(hub.Options{}), opt)
 	stop := startRun(t, p)
 
 	waitActive(t, ev, 1)
