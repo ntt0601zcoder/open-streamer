@@ -2,7 +2,8 @@
 // given access units in real time over TCP interleaved RTP or over UDP, with
 // switches for the authentication, control-URL, channel, keepalive and
 // framing quirks of real cameras and for UDP loss, reordering and
-// duplicates. It imports nothing from internal/.
+// duplicates, and for SRTP with SDES keys in the forms of real sources. It
+// imports nothing from internal/.
 package rtsptest
 
 import (
@@ -28,6 +29,7 @@ import (
 	"github.com/pion/rtp/codecs"
 
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 const (
@@ -126,6 +128,23 @@ type ServerOptions struct {
 	// TLS, when set, serves RTSPS: every connection is wrapped with it and
 	// URL says rtsps://.
 	TLS *tls.Config
+	// SRTP is "" (plain), "sdes" (m= RTP/SAVP, one a=crypto per media, every
+	// packet and report protected), "sdes-avp" (the same under RTP/AVP),
+	// "mixed" (a=crypto:1 AES_256_CM_HMAC_SHA1_80 and :2
+	// AES_CM_128_HMAC_SHA1_32 before :3 with the suite in use),
+	// "unsupported" (only those two), "nokey" (RTP/SAVP, no a=crypto,
+	// packets protected under a key the client never sees) or "first"
+	// ("sdes" for the first media only; the others are plain RTP/AVP). Each
+	// session draws its own keys, one per media. A SETUP may offer RTP/SAVP
+	// or RTP/AVP for an SRTP media, and the reply echoes it.
+	SRTP string
+	// SRTPWrongKey protects under another key than the SDP's. SRTPTamper is
+	// the probability, per RTP packet, that one bit is flipped after it is
+	// protected.
+	SRTPWrongKey bool
+	SRTPTamper   float64
+	// NoSSRC leaves ssrc= out of the SETUP reply's Transport.
+	NoSSRC bool
 }
 
 // Frame is an interleaved frame received from a client.
@@ -178,6 +197,9 @@ type Server struct {
 	responses []ClientResponse
 	injected  []Injection
 	punches   int
+	srtcpOK   int
+	srtcpBad  int
+	tampered  int
 	nonces    map[string]time.Time
 	closed    bool
 	sessions  int
@@ -212,6 +234,9 @@ func NewServer(t testing.TB, opt ServerOptions) *Server {
 	}
 	if opt.TLS != nil {
 		ln = tls.NewListener(ln, opt.TLS)
+	}
+	if !validSRTP(opt.SRTP) {
+		t.Fatalf("rtsptest: unknown SRTP mode %q", opt.SRTP)
 	}
 	s := &Server{
 		Addr: ln.Addr().String(), t: t, opt: opt, ln: ln, done: make(chan struct{}),
@@ -374,15 +399,19 @@ type session struct {
 
 	wmu sync.Mutex
 
-	id       string
-	reqURL   string // DESCRIBE URL
-	base     string // Content-Base, userinfo removed ("" for absolute)
-	setup    []int  // track index per SETUP
-	chans    []int  // RTP channel per track (-1 not set up)
-	udp      []*udpPair
-	seq0     []uint16
-	ts0      []uint32
-	ssrc     []uint32
+	id     string
+	reqURL string // DESCRIBE URL
+	base   string // Content-Base, userinfo removed ("" for absolute)
+	setup  []int  // track index per SETUP
+	chans  []int  // RTP channel per track (-1 not set up)
+	udp    []*udpPair
+	seq0   []uint16
+	ts0    []uint32
+	ssrc   []uint32
+	// keys are the keys the SDP names and srtp the contexts the packets are
+	// protected with, by track; nil for a plain track.
+	keys     []*srtp.Keys
+	srtp     []*srtp.Context
 	playing  bool
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -408,6 +437,7 @@ func (s *Server) serve(c net.Conn, n int) {
 		ss.ssrc = append(ss.ssrc, ss.rng.Uint32())
 	}
 	ss.id = fmt.Sprintf("%08X", ss.rng.Uint32())
+	ss.initSRTP()
 	ss.loop()
 	ss.stopOnce.Do(func() { close(ss.stop) })
 	_ = c.Close()
@@ -476,6 +506,11 @@ func (ss *session) readFrame() bool {
 	ss.s.mu.Lock()
 	ss.s.frames = append(ss.s.frames, Frame{Channel: int(h[1]), Data: data})
 	ss.s.mu.Unlock()
+	for i, ch := range ss.chans {
+		if ch >= 0 && ch+1 == int(h[1]) {
+			ss.countRTCP(i, data)
+		}
+	}
 	return true
 }
 
@@ -615,7 +650,7 @@ func (ss *session) describe(req *rtsp.Request) bool {
 	sb.WriteString("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=rtsptest\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n")
 	sb.WriteString("a=control:" + sessAttr + "\r\n")
 	for i, tr := range ss.s.tracks {
-		sb.WriteString(mediaSDP(tr))
+		sb.WriteString(ss.secureSDP(i, mediaSDP(tr)))
 		sb.WriteString("a=control:" + trackAttrs[i] + "\r\n")
 	}
 	return ss.respond(req, 200, h, []byte(sb.String()))
@@ -694,11 +729,15 @@ func (ss *session) setupTrack(req *rtsp.Request) bool {
 	if err != nil {
 		return ss.respond(req, 461, nil, nil)
 	}
+	profile, ok := ss.setupProfile(idx, tr.Protocol)
+	if !ok {
+		return ss.respond(req, 461, nil, nil)
+	}
 	switch tr.Protocol {
-	case "RTP/AVP/TCP":
-	case "RTP/AVP", "RTP/AVP/UDP":
+	case "RTP/AVP/TCP", "RTP/SAVP/TCP":
+	case "RTP/AVP", "RTP/AVP/UDP", "RTP/SAVP", "RTP/SAVP/UDP":
 		if !ss.s.opt.UDPAsTCP {
-			return ss.setupUDP(req, idx, tr)
+			return ss.setupUDP(req, idx, tr, profile)
 		}
 		tr.Interleaved = [2]int{2 * idx, 2*idx + 1}
 	default:
@@ -710,7 +749,10 @@ func (ss *session) setupTrack(req *rtsp.Request) bool {
 	}
 	ss.chans[idx] = ch
 	ss.setup = append(ss.setup, idx)
-	reply := rtsp.Transport{Protocol: "RTP/AVP/TCP", Unicast: true, Interleaved: [2]int{ch, ch + 1}, SSRC: ss.ssrc[idx], HasSSRC: true}
+	reply := rtsp.Transport{
+		Protocol: profile + "/TCP", Unicast: true, Interleaved: [2]int{ch, ch + 1},
+		SSRC: ss.ssrc[idx], HasSSRC: !ss.s.opt.NoSSRC,
+	}
 	h := ss.sessionHeader()
 	h.Set("Transport", reply.String())
 	return ss.respond(req, 200, h, nil)
@@ -723,8 +765,9 @@ type udpPair struct {
 }
 
 // setupUDP sets up a track over UDP: the server binds an even/odd port pair
-// on its own address and sends to the client's ports.
-func (ss *session) setupUDP(req *rtsp.Request, idx int, tr rtsp.Transport) bool {
+// on its own address and sends to the client's ports. The reply names the
+// profile the client offered.
+func (ss *session) setupUDP(req *rtsp.Request, idx int, tr rtsp.Transport, profile string) bool {
 	if ss.s.opt.NoUDP || tr.ClientPort[0] == 0 {
 		return ss.respond(req, 461, nil, nil)
 	}
@@ -747,12 +790,12 @@ func (ss *session) setupUDP(req *rtsp.Request, idx int, tr rtsp.Transport) bool 
 	ss.chans[idx] = 2 * idx
 	ss.setup = append(ss.setup, idx)
 	ss.wg.Add(2)
-	go ss.readUDP(rtpC, 2*idx)
-	go ss.readUDP(rtcpC, 2*idx+1)
+	go ss.readUDP(rtpC, 2*idx, -1)
+	go ss.readUDP(rtcpC, 2*idx+1, idx)
 	sp := rtpC.LocalAddr().(*net.UDPAddr).Port
 	reply := rtsp.Transport{
-		Protocol: "RTP/AVP", Unicast: true, ClientPort: tr.ClientPort, ServerPort: [2]int{sp, sp + 1},
-		SSRC: ss.ssrc[idx], HasSSRC: true,
+		Protocol: profile, Unicast: true, ClientPort: tr.ClientPort, ServerPort: [2]int{sp, sp + 1},
+		SSRC: ss.ssrc[idx], HasSSRC: !ss.s.opt.NoSSRC,
 	}
 	v := reply.String()
 	if ss.s.opt.SingleServerPort {
@@ -791,8 +834,9 @@ func listenPair(ip net.IP) (*net.UDPConn, *net.UDPConn, error) {
 }
 
 // readUDP records what a client sends to a server UDP socket: empty
-// datagrams count as punches, the rest is recorded as a Frame on ch.
-func (ss *session) readUDP(c *net.UDPConn, ch int) {
+// datagrams count as punches, the rest is recorded as a Frame on ch. rtcpOf
+// is the track whose RTCP socket c is, -1 for an RTP socket.
+func (ss *session) readUDP(c *net.UDPConn, ch, rtcpOf int) {
 	defer ss.wg.Done()
 	buf := make([]byte, 65536)
 	for {
@@ -807,6 +851,9 @@ func (ss *session) readUDP(c *net.UDPConn, ch int) {
 			ss.s.frames = append(ss.s.frames, Frame{Channel: ch, Data: append([]byte(nil), buf[:n]...)})
 		}
 		ss.s.mu.Unlock()
+		if n > 0 && rtcpOf >= 0 {
+			ss.countRTCP(rtcpOf, buf[:n])
+		}
 	}
 }
 
@@ -925,6 +972,9 @@ func (ss *session) stream(playResp func() bool) {
 			for _, st := range states {
 				ss.ssrc[st.track] = ss.rng.Uint32()
 				st.seq = uint16(ss.rng.Uint32())
+				if ss.srtp[st.track] != nil {
+					st.seq &= 0x7fff
+				}
 			}
 		}
 		n, ok := ss.sendAU(next, time.Since(start))
@@ -974,7 +1024,7 @@ func (ss *session) sendAU(st *sendState, elapsed time.Duration) (int, bool) {
 		if pair != nil {
 			ss.sendUDP(st, pair, raw, elapsed)
 		} else {
-			buf = append(buf, ss.frame(ss.chans[st.track], raw)...)
+			buf = append(buf, ss.frame(ss.chans[st.track], ss.protectRTP(st.track, raw))...)
 		}
 		st.seq++
 		st.pkts++
@@ -998,7 +1048,9 @@ func (ss *session) sendAU(st *sendState, elapsed time.Duration) (int, bool) {
 }
 
 // sendUDP sends one RTP packet of st over UDP with the configured
-// impairments. Write errors are ignored: UDP has no connection to lose.
+// impairments. Write errors are ignored: UDP has no connection to lose. An
+// SRTP packet is protected after the loss, swap and duplicate draws, once:
+// a duplicate is the same bytes, a true replay.
 func (ss *session) sendUDP(st *sendState, pair *udpPair, raw []byte, elapsed time.Duration) {
 	o := ss.s.opt
 	if o.DropUDP {
@@ -1022,13 +1074,14 @@ func (ss *session) sendUDP(st *sendState, pair *udpPair, raw []byte, elapsed tim
 		ss.s.inject(st.track, st.seq, InjectSwap)
 		return
 	}
-	send(raw)
+	out := ss.protectRTP(st.track, raw)
+	send(out)
 	if o.UDPDup > 0 && ss.rng.Float64() < o.UDPDup {
-		send(raw)
+		send(out)
 		ss.s.inject(st.track, st.seq, InjectDup)
 	}
 	if st.held != nil {
-		send(st.held)
+		send(ss.protectRTP(st.track, st.held))
 		st.held = nil
 	}
 }
@@ -1058,6 +1111,7 @@ func (ss *session) sendSRs(start time.Time, states []*sendState) bool {
 		binary.BigEndian.PutUint32(b[16:], rtpTS)
 		binary.BigEndian.PutUint32(b[20:], st.pkts)
 		binary.BigEndian.PutUint32(b[24:], st.octets)
+		b = ss.protectRTCP(st.track, b)
 		if pair := ss.udp[st.track]; pair != nil {
 			if !ss.s.opt.DropUDP {
 				_, _ = pair.rtcp.WriteToUDP(b, pair.dstRTCP)
