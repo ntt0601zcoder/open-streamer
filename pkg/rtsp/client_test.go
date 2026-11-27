@@ -961,17 +961,14 @@ func TestDialTLS(t *testing.T) {
 		assert.Equal(t, 401, se.Code)
 	})
 
-	t.Run("udp is refused before any dial", func(t *testing.T) {
+	t.Run("udp without SRTP is refused before any SETUP", func(t *testing.T) {
+		s := secure(t, opt)
 		cfg := withTLS(ca.Client())
 		cfg.Transport = "udp"
-		dials := 0
-		cfg.Dial = func(context.Context, string, string) (net.Conn, error) {
-			dials++
-			return nil, errors.New("dialled")
-		}
-		err := dialErr(t, "rtsps://127.0.0.1:1/live/stream", cfg)
-		assert.EqualError(t, err, "rtsp: dial: rtsps needs the tcp transport")
-		assert.Zero(t, dials)
+		err := dialErr(t, s.URL("/live/stream"), cfg)
+		assert.EqualError(t, err, "rtsp: dial: rtsps over udp needs SRTP in the SDP")
+		assert.Len(t, requestsOf(s, "DESCRIBE"), 1)
+		assert.Empty(t, requestsOf(s, "SETUP"), "no RTP is asked for outside TLS")
 	})
 
 	t.Run("auto plays over tcp", func(t *testing.T) {

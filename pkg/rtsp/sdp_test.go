@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 const sdpHead = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\n"
@@ -182,5 +184,171 @@ func TestParseSDPErrorNoLeak(t *testing.T) {
 		if msg := err.Error(); strings.Contains(msg, "secret") || !strings.HasPrefix(msg, "rtsp: parse sdp") {
 			t.Errorf("%q: error %q", body, msg)
 		}
+	}
+}
+
+// TestParseSDPCrypto checks what parseSDP reads of a=crypto and of the m=
+// profile, form by form, and that the key's text reaches nothing a caller
+// can print.
+func TestParseSDPCrypto(t *testing.T) {
+	const (
+		video = "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\na=control:trackID=0\r\n"
+		audio = "a=rtpmap:97 mpeg4-generic/48000/2\r\n" +
+			"a=fmtp:97 mode=AAC-hbr;sizelength=13;indexlength=3;indexdeltalength=3;config=1190\r\na=control:trackID=1\r\n"
+		noKey   = "SRTP without an SDES key"
+		noSuite = "SRTP suite not supported"
+	)
+	// Three keys and their a=crypto values; inline is the text that must
+	// not leak.
+	var keys [3]srtp.Keys
+	var line, inline [3]string
+	for i := range keys {
+		keys[i] = srtp.NewKeys()
+		line[i] = srtp.FormatCrypto(i+1, keys[i])
+		inline[i] = line[i][strings.Index(line[i], "inline:")+len("inline:"):]
+	}
+	crypto := func(v string) string { return "a=crypto:" + v + "\r\n" }
+	const (
+		aes256 = "1 AES_256_CM_HMAC_SHA1_80 inline:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLQ=="
+		sha32  = "2 AES_CM_128_HMAC_SHA1_32 inline:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwd"
+	)
+	third := "3 " + srtp.Suite + " inline:" + inline[0]
+	badBase64 := "1 " + srtp.Suite + " inline:" + strings.Repeat("!", len(inline[0]))
+
+	type want struct {
+		srtp   bool
+		savp   bool
+		key    *srtp.Keys // nil: no key is held
+		reason string
+	}
+	for _, tc := range []struct {
+		name           string
+		session        string
+		vProto, vExtra string
+		aProto, aExtra string
+		v, a           want
+	}{
+		{
+			name:   "RTP/SAVP with a=crypto",
+			vProto: "RTP/SAVP", vExtra: crypto(line[0]), aProto: "RTP/SAVP", aExtra: crypto(line[1]),
+			v: want{srtp: true, savp: true, key: &keys[0]}, a: want{srtp: true, savp: true, key: &keys[1]},
+		},
+		{
+			name:   "RTP/AVP with a=crypto, as ffmpeg writes it",
+			vProto: "RTP/AVP", vExtra: crypto(line[0]), aProto: "RTP/AVP", aExtra: crypto(line[1]),
+			v: want{srtp: true, key: &keys[0]}, a: want{srtp: true, key: &keys[1]},
+		},
+		{
+			name:   "RTP/SAVP without a=crypto",
+			vProto: "RTP/SAVP", aProto: "RTP/SAVP",
+			v: want{savp: true, reason: noKey}, a: want{savp: true, reason: noKey},
+		},
+		{
+			name:   "RTP/SAVPF without a=crypto",
+			vProto: "RTP/SAVPF", aProto: "RTP/SAVPF",
+			v: want{savp: true, reason: noKey}, a: want{savp: true, reason: noKey},
+		},
+		{
+			name:   "only AES_256 and SHA1_32",
+			vProto: "RTP/SAVP", vExtra: crypto(aes256) + crypto(sha32), aProto: "RTP/AVP", aExtra: crypto(aes256) + crypto(sha32),
+			v: want{savp: true, reason: noSuite}, a: want{reason: noSuite},
+		},
+		{
+			name:   "the supported suite third",
+			vProto: "RTP/SAVP", vExtra: crypto(aes256) + crypto(sha32) + crypto(third),
+			aProto: "RTP/AVP", aExtra: crypto(aes256) + crypto(sha32) + crypto(line[1]),
+			v: want{srtp: true, savp: true, key: &keys[0]}, a: want{srtp: true, key: &keys[1]},
+		},
+		{
+			name:   "bad base64, then a good line",
+			vProto: "RTP/SAVP", vExtra: crypto(badBase64) + crypto(line[2]), aProto: "RTP/SAVP", aExtra: crypto(line[1]),
+			v: want{srtp: true, savp: true, key: &keys[2]}, a: want{srtp: true, savp: true, key: &keys[1]},
+		},
+		{
+			name:   "the first usable line wins",
+			vProto: "RTP/SAVP", vExtra: crypto(line[0]) + crypto(line[2]), aProto: "RTP/SAVP", aExtra: crypto(line[1]),
+			v: want{srtp: true, savp: true, key: &keys[0]}, a: want{srtp: true, savp: true, key: &keys[1]},
+		},
+		{
+			name:   "a lifetime; a lifetime and an MKI",
+			vProto: "RTP/SAVP", vExtra: crypto(line[0] + "|2^20"), aProto: "RTP/SAVP", aExtra: crypto(line[1] + "|2^20|1:4"),
+			v: want{srtp: true, savp: true, key: &keys[0]}, a: want{savp: true, reason: noSuite},
+		},
+		{
+			name:   "only malformed lines, under either profile",
+			vProto: "RTP/SAVP", vExtra: crypto(badBase64), aProto: "RTP/AVP", aExtra: crypto("x") + crypto(line[1]+"|2^49"),
+			v: want{savp: true, reason: noSuite}, a: want{reason: noSuite},
+		},
+		{
+			name:    "a session-level a=crypto, plain media",
+			session: crypto(line[0]),
+			vProto:  "RTP/AVP", aProto: "RTP/AVP",
+		},
+		{
+			name:    "a session-level a=crypto does not key an RTP/SAVP media",
+			session: crypto(line[0]),
+			vProto:  "RTP/SAVP", aProto: "RTP/AVP",
+			v: want{savp: true, reason: noKey},
+		},
+		{
+			name:   "video with a key, audio RTP/SAVP without",
+			vProto: "RTP/SAVP", vExtra: crypto(line[0]), aProto: "RTP/SAVP",
+			v: want{srtp: true, savp: true, key: &keys[0]}, a: want{savp: true, reason: noKey},
+		},
+		{
+			name:   "an attribute name in another case",
+			vProto: "RTP/SAVP", vExtra: "a=Crypto:" + line[0] + "\r\n", aProto: "RTP/SAVP", aExtra: crypto(line[1]),
+			v: want{srtp: true, savp: true, key: &keys[0]}, a: want{srtp: true, savp: true, key: &keys[1]},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(sdpHead + tc.session + "a=control:*\r\n" +
+				"m=video 0 " + tc.vProto + " 96\r\n" + tc.vExtra + video +
+				"m=audio 0 " + tc.aProto + " 97\r\n" + tc.aExtra + audio)
+			d, secs, err := parseSDP(body, "rtsp://h/live/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(d.Media) != 2 || len(secs) != 2 {
+				t.Fatalf("%d media, %d securities", len(d.Media), len(secs))
+			}
+			for i, w := range []want{tc.v, tc.a} {
+				m, sec := d.Media[i], secs[i]
+				codec := []Codec{CodecH264, CodecAAC}[i]
+				if w.reason != "" {
+					codec = CodecOther
+				}
+				if m.SRTP != w.srtp || m.Reason != w.reason || m.Codec != codec || sec.savp != w.savp {
+					t.Errorf("media %d: SRTP %v, reason %q, codec %d, savp %v; want %+v and codec %d",
+						i, m.SRTP, m.Reason, m.Codec, sec.savp, w, codec)
+				}
+				switch {
+				case w.key == nil && sec.keys != nil:
+					t.Errorf("media %d: a key is held", i)
+				case w.key != nil && (sec.keys == nil || *sec.keys != *w.key):
+					t.Errorf("media %d: not the key of the expected line", i)
+				}
+			}
+			if tc.v.key != nil && tc.a.key != nil && *secs[0].keys == *secs[1].keys {
+				t.Error("the two media hold one key")
+			}
+
+			// What a caller can print: the exported parse and its results
+			// under every verb, and the client's own slice.
+			pub, perr := ParseSDP(body, "rtsp://h/live/")
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			printed := fmt.Sprintf("%v %+v %#v %s", pub, pub, pub, fmt.Sprint(perr)) +
+				fmt.Sprintf("%v %+v %#v", secs, secs, secs)
+			for _, m := range pub.Media {
+				printed += m.Reason
+			}
+			for _, in := range inline {
+				if strings.Contains(printed, in) || strings.Contains(printed, in[:16]) {
+					t.Errorf("the key's text is printed: %q", printed)
+				}
+			}
+		})
 	}
 }

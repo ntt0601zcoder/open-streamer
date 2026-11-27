@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"time"
 )
 
@@ -155,7 +154,8 @@ func (c *Client) setupUDP(ctx context.Context, m Media) error {
 	_ = rtpC.SetReadBuffer(udpReadBuffer)
 	_ = rtcpC.SetReadBuffer(udpReadBuffer)
 	port := rtpC.LocalAddr().(*net.UDPAddr).Port
-	tr := Transport{Protocol: "RTP/AVP", Unicast: true, ClientPort: [2]int{port, port + 1}}
+	sec := c.sec[m.Index]
+	tr := Transport{Protocol: sec.profile(), Unicast: true, ClientPort: [2]int{port, port + 1}}
 	resp, err := c.request(ctx, "SETUP", m.Control, Header{"Transport": {tr.String()}})
 	if err != nil {
 		return err
@@ -170,14 +170,15 @@ func (c *Client) setupUDP(ctx context.Context, m Media) error {
 	if err != nil {
 		return fmt.Errorf("rtsp: setup: %w", err)
 	}
-	if p := strings.ToUpper(rt.Protocol); p != "RTP/AVP" && p != "RTP/AVP/UDP" || rt.Interleaved != [2]int{} {
+	if !clientUDPProfile(rt.Protocol, tr.Protocol) || rt.Interleaved != [2]int{} {
 		return ErrNotUDP
 	}
 	link := &udpLink{rtp: rtpC, rtcp: rtcpC, srvIP: remote.IP, srvPorts: rt.ServerPort}
 	if ip := net.ParseIP(rt.Source); ip != nil {
 		link.srvIP = ip
 	}
-	t := &clientTrack{index: m.Index, link: link}
+	t := &clientTrack{index: m.Index, link: link, srtp: sec.context()}
+	c.clientReplySSRC(t, rt)
 	c.tracks = append(c.tracks, t)
 	if link.srvPorts[0] != 0 {
 		// Punches open NAT and firewall state toward the server; they are
@@ -261,7 +262,12 @@ func (c *Client) readSocket(t *clientTrack, conn *net.UDPConn, rtcp bool) {
 		if n == 0 || !t.link.accepts(from) {
 			continue
 		}
-		data := append([]byte(nil), buf[:n]...)
+		// A datagram of an SRTP track is unprotected into its own copy; one
+		// that fails is counted and dropped before anything reads it.
+		data, ok := c.clientUnprotect(t, nil, buf[:n], rtcp)
+		if !ok {
+			continue
+		}
 		arrival := c.cfg.Now()
 		if rtcp {
 			c.onRTCP(t, data)

@@ -160,11 +160,17 @@ func (c *Client) readFrame() error {
 	}
 	arrival := c.cfg.Now()
 	e := c.byChan.Load()[h[1]]
-	switch {
-	case e.t == nil:
+	if e.t == nil {
 		c.nUnknown.Add(1)
 		return nil
-	case e.rtcp:
+	}
+	// A frame of an SRTP track is unprotected in place; one that fails is
+	// counted and dropped before anything reads it.
+	data, ok := c.clientUnprotect(e.t, data[:0], data, e.rtcp)
+	if !ok {
+		return nil
+	}
+	if e.rtcp {
 		c.onRTCP(e.t, data)
 		return c.queue(Packet{Track: e.t.index, RTCP: data, Arrival: arrival})
 	}
@@ -213,6 +219,11 @@ func (c *Client) onRTP(t *clientTrack, p *rtp.Packet) {
 	defer c.rrMu.Unlock()
 	seq := p.SequenceNumber
 	if !t.rx.has || p.SSRC != t.rx.ssrc {
+		if t.srtp != nil {
+			// Before the track's first report: none leaves under an SSRC
+			// the server sends this track as.
+			c.clientAvoidSSRC(p.SSRC)
+		}
 		t.rx = rxState{has: true, ssrc: p.SSRC, baseSeq: seq, maxSeq: seq, received: 1}
 		return
 	}
@@ -318,7 +329,7 @@ func (c *Client) timerLoop() {
 		}
 		last = now
 		if time.Since(c.epoch)-time.Duration(c.lastPacket.Load()) > c.cfg.IdleTimeout {
-			c.fail(ErrIdle)
+			c.fail(c.clientIdleErr())
 			return
 		}
 		var err error
@@ -401,15 +412,17 @@ func (c *Client) checkKeepalives(waiting []*keepalive, now time.Time) ([]*keepal
 
 // sendReports sends a receiver report on the RTCP channel or to the RTCP
 // port of every track that has received RTP. Over UDP a track whose server
-// named no ports gets none.
+// named no ports gets none. The report of an SRTP track is SRTCP.
 func (c *Client) sendReports() error {
 	for _, t := range c.tracks {
 		b, ok := c.reportBlock(t)
 		if !ok {
 			continue
 		}
-		rr := ReceiverReport(c.ssrc, []ReportBlock{b})
-		var err error
+		rr, err := clientProtectReport(t, ReceiverReport(c.reportSSRC(), []ReportBlock{b}))
+		if err != nil {
+			return err
+		}
 		switch {
 		case t.link == nil:
 			err = c.writeFrame(t.rtcpCh, rr)

@@ -57,6 +57,10 @@ type Media struct {
 	AAC *AACFormat
 	// Reason says why the media is unsupported; empty when it is usable.
 	Reason string
+	// SRTP is set when the media is carried as SRTP: its SDP had a usable
+	// a=crypto line (the first of the supported suite, under RTP/SAVP or
+	// RTP/AVP alike). The key is not here.
+	SRTP bool
 }
 
 // Description is a parsed SDP.
@@ -75,28 +79,40 @@ var staticPayloads = map[int]string{
 
 // ParseSDP parses an SDP body. base is the URL control attributes resolve
 // against (Content-Base, else Content-Location, else the request URL). At most
-// 16 media are returned; unsupported ones carry a Reason.
+// 16 media are returned; unsupported ones carry a Reason. A media that says
+// RTP/SAVP without an a=crypto line this package can use is unsupported; the
+// key of one that has such a line is not returned.
 func ParseSDP(body []byte, base string) (Description, error) {
+	d, _, err := parseSDP(body, base)
+	return d, err
+}
+
+// parseSDP is ParseSDP with the SRTP signalling of each media, by media
+// index: the client keeps that slice beside its description and never
+// returns it.
+func parseSDP(body []byte, base string) (Description, []mediaSecurity, error) {
 	if len(body) > maxSDPBytes {
-		return Description{}, errors.New("rtsp: parse sdp: body too large")
+		return Description{}, nil, errors.New("rtsp: parse sdp: body too large")
 	}
 	var sd sdp.SessionDescription
 	if err := sd.Unmarshal(body); err != nil {
 		// The parser's text may quote server-echoed values, such as a URL
 		// with credentials: it is not passed on.
-		return Description{}, errors.New("rtsp: parse sdp: invalid syntax")
+		return Description{}, nil, errors.New("rtsp: parse sdp: invalid syntax")
 	}
 	d := Description{Control: ResolveControl(base, attr(sd.Attributes, "control"))}
+	var secs []mediaSecurity
 	for i, md := range sd.MediaDescriptions {
 		if i >= maxMedia {
 			break
 		}
-		m := parseMedia(md)
+		m, sec := parseMedia(md)
 		m.Index = i
 		m.Control = ResolveControl(base, attr(md.Attributes, "control"))
 		d.Media = append(d.Media, m)
+		secs = append(secs, sec)
 	}
-	return d, nil
+	return d, secs, nil
 }
 
 func attr(as []sdp.Attribute, key string) string {
@@ -114,7 +130,25 @@ func unsupported(m Media, format string, args ...any) Media {
 	return m
 }
 
-func parseMedia(md *sdp.MediaDescription) Media {
+// parseMedia reads one media section and its SRTP signalling. A media that
+// is usable but for its SRTP signalling (clientMediaSecurity) is unsupported
+// with that reason.
+func parseMedia(md *sdp.MediaDescription) (Media, mediaSecurity) {
+	m := parseCodec(md)
+	sec, reason := clientMediaSecurity(md)
+	m.SRTP = sec.keys != nil
+	switch {
+	case m.Reason != "" || reason == clientSRTPUsable:
+	case reason == clientSRTPNoKey:
+		m = unsupported(m, "SRTP without an SDES key")
+	case reason == clientSRTPNoSuite:
+		m = unsupported(m, "SRTP suite not supported")
+	}
+	return m, sec
+}
+
+// parseCodec reads the payload format of one media section.
+func parseCodec(md *sdp.MediaDescription) Media {
 	var m Media
 	kind := strings.ToLower(md.MediaName.Media)
 	if len(md.MediaName.Formats) == 0 {

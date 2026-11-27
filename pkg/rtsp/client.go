@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 // Client defaults applied when a Config field is zero.
@@ -52,8 +54,9 @@ type Config struct {
 	IdleTimeout time.Duration
 	// Transport is "tcp" (the default, interleaved), "udp" or "auto" (UDP,
 	// falling back to a new session over TCP when the server refuses UDP or
-	// no RTP arrives within UDPFallback; Dial waits for that). An rtsps://
-	// URL plays interleaved only: "udp" is refused and "auto" means "tcp".
+	// no RTP arrives within UDPFallback; Dial waits for that). On an rtsps://
+	// URL "auto" means "tcp", and "udp" plays only when every media that is
+	// set up carries an SRTP key in the SDP: Dial fails otherwise.
 	Transport string
 	Limits    Limits
 	// MaxAU is the access-unit bound for the depacketizers the caller
@@ -136,6 +139,11 @@ type ClientStats struct {
 	// mid-session or a stale nonce; the 401 that starts authentication is
 	// not counted.
 	Reauth uint64
+	// SRTPAuthFailures and SRTPReplays count RTP and RTCP packets of an SRTP
+	// media dropped because they failed authentication (which includes one
+	// too short or too malformed to carry a tag) or were replays. Over UDP a
+	// duplicate datagram is a replay, not a DupPacket.
+	SRTPAuthFailures, SRTPReplays uint64
 }
 
 // StatusError is a non-success RTSP status. It names the method and the
@@ -149,13 +157,16 @@ func (e *StatusError) Error() string {
 	return "rtsp: " + strings.ToLower(e.Method) + ": status " + strconv.Itoa(e.Code)
 }
 
-// clientTrack is one set-up media and its transport. index, rtpCh, rtcpCh
-// and link are fixed once SETUP returns; rx is guarded by Client.rrMu.
+// clientTrack is one set-up media and its transport. index, rtpCh, rtcpCh,
+// link and srtp are fixed once SETUP returns; rx is guarded by Client.rrMu.
 type clientTrack struct {
 	index         int // Media.Index
 	rtpCh, rtcpCh int // interleaved channels (TCP)
 	link          *udpLink
-	rx            rxState
+	// srtp is set for an SRTP media: what arrives for the track is
+	// unprotected with it and its receiver reports are protected with it.
+	srtp *srtp.Context
+	rx   rxState
 }
 
 // rxState is the reception state of a track for receiver reports.
@@ -181,16 +192,23 @@ type chanEntry struct {
 type Client struct {
 	cfg     Config
 	udp     bool
+	secure  bool // an rtsps:// URL
 	conn    net.Conn
 	br      *bufio.Reader
 	auth    *Auth
 	base    string // request URL, userinfo removed
 	ctlBase string // base the SDP controls resolve against
 	desc    Description
+	sec     []mediaSecurity // by media index, beside desc; never returned
 	info    []RTPInfo
 	tracks  []*clientTrack
 	byChan  atomic.Pointer[[256]chanEntry]
-	ssrc    uint32 // our RTCP SSRC
+
+	// ssrc is our RTCP SSRC and srtpPeers the SSRCs the server sends SRTP
+	// tracks as, which ssrc must differ from (clientAvoidSSRC); both are
+	// guarded by rrMu.
+	ssrc      uint32
+	srtpPeers map[uint32]struct{}
 
 	sessionTimeout time.Duration
 	getParam       bool
@@ -220,6 +238,8 @@ type Client struct {
 
 	nResyncs, nUnknown, nServerReqs, nDropped, nReauth atomic.Uint64
 	nDup, nReordered, nFallback                        atomic.Uint64
+	nSRTPAuth, nSRTPReplay                             atomic.Uint64
+	srtpPassed                                         atomic.Bool // a packet of an SRTP track authenticated
 
 	// UDP sockets, closed when the session ends. sockWG counts their
 	// readers; draining is set once the control connection has ended and
@@ -281,10 +301,17 @@ func newTarget(rawURL string) (target, error) {
 // used for authentication and removed from everything sent or stored. ctx
 // bounds only Dial.
 //
-// An rtsps:// URL is RTSP over TLS: the server is verified with Config.TLS
-// and its RTP is interleaved on the connection, so the transport "udp" is
-// refused before anything is dialled and "auto" plays over TCP with no UDP
-// attempt. This is the one place that rule is decided.
+// An rtsps:// URL is RTSP over TLS: the server is verified with Config.TLS.
+// Its RTP is interleaved on the connection unless the transport is "udp",
+// which plays only SRTP: when a media that would be set up has no SDES key
+// in the SDP, Dial fails after DESCRIBE and before any SETUP, so RTP never
+// leaves TLS in clear. "auto" plays over TCP with no UDP attempt. This is
+// the one place that rule is decided.
+//
+// A media whose SDP section has a usable a=crypto line is SRTP, under
+// rtsp:// and rtsps:// and over either transport: its packets are
+// unprotected before they are returned, and the reports sent for it are
+// SRTCP.
 func Dial(ctx context.Context, rawURL string, cfg Config) (*Client, error) {
 	cfg = cfg.withDefaults()
 	switch cfg.Transport {
@@ -296,13 +323,7 @@ func Dial(ctx context.Context, rawURL string, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tg.secure {
-		if cfg.Transport == "udp" {
-			return nil, errors.New("rtsp: dial: rtsps needs the tcp transport")
-		}
-		return dialSession(ctx, cfg, tg, false)
-	}
-	if cfg.Transport == "auto" {
+	if cfg.Transport == "auto" && !tg.secure {
 		return dialAuto(ctx, cfg, tg)
 	}
 	return dialSession(ctx, cfg, tg, cfg.Transport == "udp")
@@ -325,9 +346,9 @@ func dialSession(ctx context.Context, cfg Config, tg target, udp bool) (*Client,
 		}
 	}
 	c := &Client{
-		cfg: cfg, udp: udp, conn: conn, br: bufio.NewReaderSize(conn, 64<<10), auth: NewAuth(tg.user, tg.pass),
+		cfg: cfg, udp: udp, secure: tg.secure, conn: conn, br: bufio.NewReaderSize(conn, 64<<10), auth: NewAuth(tg.user, tg.pass),
 		base: tg.url, pending: map[int]chan *Response{}, pkts: make(chan Packet, packetQueue),
-		done: make(chan struct{}), epoch: time.Now(), ssrc: randomSSRC(), firstRTP: make(chan struct{}),
+		done: make(chan struct{}), epoch: time.Now(), ssrc: drawSSRC(), firstRTP: make(chan struct{}),
 	}
 	c.byChan.Store(&[256]chanEntry{})
 	c.wg.Add(1)
@@ -454,11 +475,14 @@ func (c *Client) handshake(ctx context.Context) error {
 	} else if cl := resp.Header.Get("Content-Location"); hasScheme(cl) {
 		c.ctlBase = stripUserinfoString(cl)
 	}
-	desc, err := ParseSDP(resp.Body, c.ctlBase)
+	desc, sec, err := parseSDP(resp.Body, c.ctlBase)
 	if err != nil {
 		return err
 	}
-	c.desc = desc
+	c.desc, c.sec = desc, sec
+	if err := c.clientNeedsSRTP(); err != nil {
+		return err
+	}
 	for _, m := range desc.Media {
 		if m.Reason != "" {
 			continue
@@ -497,11 +521,13 @@ func publicHas(h Header, method string) bool {
 	return false
 }
 
-// setup sets up one media over TCP interleaved; the channels come from the
-// reply when it names them.
+// setup sets up one media over TCP interleaved, under the profile its m=
+// line named; the channels come from the reply when it names them. The
+// reply's profile is not read: the SDP decides whether the media is SRTP.
 func (c *Client) setup(ctx context.Context, m Media) error {
+	sec := c.sec[m.Index]
 	want := [2]int{2 * m.Index, 2*m.Index + 1}
-	tr := Transport{Protocol: "RTP/AVP/TCP", Unicast: true, Interleaved: want}
+	tr := Transport{Protocol: sec.profile() + "/TCP", Unicast: true, Interleaved: want}
 	resp, err := c.request(ctx, "SETUP", m.Control, Header{"Transport": {tr.String()}})
 	if err != nil {
 		return err
@@ -513,14 +539,18 @@ func (c *Client) setup(ctx context.Context, m Media) error {
 		return err
 	}
 	ch := want
-	if rt, err := ParseTransport(resp.Header.Get("Transport")); err == nil && rt.Interleaved != [2]int{} {
+	rt, err := ParseTransport(resp.Header.Get("Transport"))
+	if err == nil && rt.Interleaved != [2]int{} {
 		ch = rt.Interleaved
 	}
 	table := *c.byChan.Load()
 	if ch[0] == ch[1] || ch[0] > 255 || ch[1] > 255 || table[ch[0]].t != nil || table[ch[1]].t != nil {
 		return errors.New("rtsp: setup: server chose unusable interleaved channels")
 	}
-	t := &clientTrack{index: m.Index, rtpCh: ch[0], rtcpCh: ch[1]}
+	t := &clientTrack{index: m.Index, rtpCh: ch[0], rtcpCh: ch[1], srtp: sec.context()}
+	if err == nil {
+		c.clientReplySSRC(t, rt)
+	}
 	table[ch[0]] = chanEntry{t: t}
 	table[ch[1]] = chanEntry{t: t, rtcp: true}
 	c.byChan.Store(&table)
@@ -823,6 +853,9 @@ func (c *Client) Stats() ClientStats {
 		Dropped:         c.nDropped.Load(),
 		FallbackTCP:     c.nFallback.Load(),
 		Reauth:          c.nReauth.Load(),
+
+		SRTPAuthFailures: c.nSRTPAuth.Load(),
+		SRTPReplays:      c.nSRTPReplay.Load(),
 	}
 }
 
