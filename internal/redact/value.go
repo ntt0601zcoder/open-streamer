@@ -208,13 +208,13 @@ func settle(v string, isURL bool) string {
 		// Only ASCII white space around the value is set aside here:
 		// what is not ASCII at its end is part of the URL as the server
 		// and the stream API read it, and the rest of what a token hid.
-		if w := strings.Trim(v, asciiSpace); runsPast(w, true) {
-			if form, ok := WholeHidesMore(w, isURL); ok {
-				if v = form; v == was {
-					return v
-				}
-				continue
+		// It is asked with the ASCII white space at the value's end first,
+		// which the stream API reads as part of the URL too, then without.
+		if form, ok := wholeForm(strings.TrimLeft(v, asciiSpace), isURL); ok {
+			if v = form; v == was {
+				return v
 			}
+			continue
 		}
 		whole := false
 		v = replaceTokens(v, func(tok string) string {
@@ -238,6 +238,18 @@ func settle(v string, isURL bool) string {
 		}
 	}
 	return Mask
+}
+
+// wholeForm is WholeHidesMore of w, then of w without the ASCII white space
+// at its end.
+func wholeForm(w string, isURL bool) (form string, ok bool) {
+	if form, ok = WholeHidesMore(w, isURL); ok {
+		return form, true
+	}
+	if t := strings.TrimRight(w, asciiSpace); len(t) < len(w) {
+		return WholeHidesMore(t, isURL)
+	}
+	return "", false
 }
 
 // asciiSpace is ASCII's white space, as strings.TrimSpace reads it.

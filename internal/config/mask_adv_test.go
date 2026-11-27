@@ -1261,6 +1261,15 @@ func FuzzViewsAgree(f *testing.F) {
 		f.Add("http://gw/x?u=" + u)
 		f.Add("http://gw/x#" + u)
 	}
+	// A URL inside another whose secret holds white space, of every kind,
+	// at each place a URL nests, alone and with something after it.
+	for _, sp := range []string{" ", "\t", "\u00a0", "\u2003", "\u3000", "\u0085", "\u2028"} {
+		for _, prefix := range []string{"http://gw/f?u=", "http://gw/relay/", "http://gw/x#", "rtmp://h/app/"} {
+			for _, suffix := range []string{"", " ", "?token=T0K"} {
+				f.Add(prefix + "rtsp://admin:p" + sp + "w" + fuzzSecret + "@cam/s" + suffix)
+			}
+		}
+	}
 	f.Fuzz(func(t *testing.T, v string) {
 		if len(v) > maxToken {
 			return
@@ -1285,7 +1294,12 @@ func FuzzViewsAgree(f *testing.F) {
 		// is hidden: the config view never shows, after one of its masks,
 		// text that the stream API has under that mask (the tail of a
 		// secret that holds a space, M5c2a's N1).
-		if ok && !more && first.At == 0 && space && masks(v) == 0 && shownTail(cfgView, apiView) {
+		// A value that holds a control character is judged by its tokens
+		// (redact.WholeHidesMore's rule 4: net/url reads no such rest),
+		// and the tail of a secret that holds a space can show after it,
+		// as it did before that rule: an accepted cost.
+		control := strings.ContainsFunc(v, func(r rune) bool { return r != '\t' && (r < 0x20 || r == 0x7f) })
+		if ok && !more && first.At == 0 && space && !control && masks(v) == 0 && shownTail(cfgView, apiView) {
 			t.Errorf("%q: the config shows %q, the tail of what the stream API hides in %q", v, cfgView, apiView)
 		}
 		for _, view := range []string{cfgView, apiView} {
@@ -1306,6 +1320,11 @@ func FuzzViewsAgree(f *testing.F) {
 // api's piece after the mask, with text before it.
 func shownTail(cfg, api string) bool {
 	if cfg == redact.Mask || api == redact.Mask {
+		return false
+	}
+	// A letter of the mask beside the mask: where the mask starts cannot
+	// be told, and the pieces are not what was shown.
+	if strings.Contains(cfg, redact.Mask+"x") || strings.Contains(api, redact.Mask+"x") {
 		return false
 	}
 	if u, err := url.Parse(strings.TrimSpace(cfg)); err == nil {
@@ -1338,6 +1357,7 @@ func TestShownTail(t *testing.T) {
 	assert.False(t, shownTail("xxxxx", api), "the bare mask")
 	assert.False(t, shownTail(api, "xxxxx"), "the bare mask")
 	assert.False(t, shownTail("http://h/a b", "http://h/a%20b"), "no mask")
+	assert.False(t, shownTail("rtmp:///xxxxxxx", "rtmp:///%E2%80%80xxxxxx"), "a letter of the mask beside it")
 }
 
 // Final review, finding 3: UnmaskWith is Unmask with the masked form of

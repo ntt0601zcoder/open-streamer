@@ -268,6 +268,12 @@ func TestValueNestedSecretWithSpace(t *testing.T) {
 		}
 	}
 
+	// ASCII white space at the value's end is part of the URL the stream
+	// API reads: the whole is judged with it first, then without.
+	assert.Equal(t, "a:///xxxxx", URL("A:///A://:A\u00a0: "))
+	assert.Equal(t, "a:///xxxxx", Value("A:///A://:A\u00a0: ", true))
+	assert.Equal(t, "a:///xxxxx", Value(" A:///A://:A\u00a0: ", true), "white space before it is set aside")
+
 	// Two inputs a review's fuzzing found against earlier forms of the
 	// rule: nothing of the secret is shown, in either mode.
 	for _, isURL := range []bool{true, false} {
