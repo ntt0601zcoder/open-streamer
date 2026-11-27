@@ -715,7 +715,7 @@ func TestServerBindFailure(t *testing.T) {
 			continue
 		}
 		var left []string
-		require.Eventually(t, func() bool {
+		assert.Eventually(t, func() bool {
 			left = left[:0]
 			now, _ := openSockets()
 			for sock := range now {
@@ -725,7 +725,7 @@ func TestServerBindFailure(t *testing.T) {
 			}
 			return len(left) == 0
 		}, 2*time.Second, 10*time.Millisecond, "%s fails: a socket is still open", failing)
-		assert.Empty(t, left, failing)
+		require.Empty(t, left, "%s fails: these sockets are still open", failing)
 	}
 }
 

@@ -1282,7 +1282,7 @@ func FuzzViewsAgree(f *testing.F) {
 		// token (the space unescaped, white space around it kept, the
 		// token as redact.URL writes it alone) and one URL to the stream
 		// API, so the two texts may differ. What must not differ is what
-		// is hidden: the config view never shows, after its last mask,
+		// is hidden: the config view never shows, after one of its masks,
 		// text that the stream API has under that mask (the tail of a
 		// secret that holds a space, M5c2a's N1).
 		if ok && !more && first.At == 0 && space && masks(v) == 0 && shownTail(cfgView, apiView) {
@@ -1300,19 +1300,44 @@ func FuzzViewsAgree(f *testing.F) {
 }
 
 // shownTail reports whether the config view cfg shows the tail of what the
-// stream API's view api hides: both hold as many masks, cfg as net/url writes it
-// is api's text up to its last mask, the mask, and then more than api
-// shows after it.
+// stream API's view api hides. Both hold as many masks, and at one of them
+// cfg, as net/url writes it, has a piece before the mask that the piece
+// before api's mask starts with, and after it more than api shows there:
+// api's piece after the mask, with text before it.
 func shownTail(cfg, api string) bool {
+	if cfg == redact.Mask || api == redact.Mask {
+		return false
+	}
 	if u, err := url.Parse(strings.TrimSpace(cfg)); err == nil {
 		cfg = u.String()
 	}
-	ci, ai := strings.LastIndex(cfg, redact.Mask), strings.LastIndex(api, redact.Mask)
-	if ci < 0 || ai < 0 || cfg == redact.Mask || api == redact.Mask || strings.Count(cfg, redact.Mask) != strings.Count(api, redact.Mask) {
+	cs, as := strings.Split(cfg, redact.Mask), strings.Split(api, redact.Mask)
+	if len(cs) < 2 || len(cs) != len(as) {
 		return false
 	}
-	ct, at := cfg[ci+len(redact.Mask):], api[ai+len(redact.Mask):]
-	return strings.HasPrefix(api[:ai], cfg[:ci]) && strings.HasSuffix(ct, at) && len(ct) > len(at)
+	for i := range len(cs) - 1 {
+		if strings.HasPrefix(as[i], cs[i]) && strings.HasSuffix(cs[i+1], as[i+1]) && len(cs[i+1]) > len(as[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// FuzzViewsAgree's oracle by itself: a tail shown after any mask is found,
+// and texts that differ without one are not.
+func TestShownTail(t *testing.T) {
+	api := "http://gw/relay/rtsp://admin:xxxxx@cam/s"
+	assert.True(t, shownTail("http://gw/relay/xxxxx%C2%A0wSECRET@cam/s", api))
+	assert.True(t, shownTail("http://gw/relay/xxxxx wSECRET@cam/s", api), "as net/url writes it")
+	assert.True(t, shownTail("http://gw/relay/xxxxx%C2%A0wSECRET@cam/s?token=xxxxx", api+"?token=xxxxx"), "a mask follows")
+	assert.True(t, shownTail("http://gw/f?u=xxxxx%20wSECRET@cam/s", "http://gw/f?u=xxxxx"), "the stream form ends at its mask")
+	assert.False(t, shownTail(api, api))
+	assert.False(t, shownTail("rtsp://u:xxxxx@h/s tail", "rtsp://u:xxxxx@h/s%20tail"), "the space unescaped")
+	assert.False(t, shownTail("a://xxxxx@/ 0", "a://xxxxx@/#%200"), "a token normalised alone")
+	assert.False(t, shownTail("a://xxxxx@#A://", "a://xxxxx@#xxxxx"), "another count of masks")
+	assert.False(t, shownTail("xxxxx", api), "the bare mask")
+	assert.False(t, shownTail(api, "xxxxx"), "the bare mask")
+	assert.False(t, shownTail("http://h/a b", "http://h/a%20b"), "no mask")
 }
 
 // Final review, finding 3: UnmaskWith is Unmask with the masked form of

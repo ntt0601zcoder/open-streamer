@@ -205,7 +205,10 @@ func masks(v string) int {
 func settle(v string, isURL bool) string {
 	for range 4 {
 		was := v
-		if w := strings.TrimSpace(v); runsPast(w, true) {
+		// Only ASCII white space around the value is set aside here:
+		// what is not ASCII at its end is part of the URL as the server
+		// and the stream API read it, and the rest of what a token hid.
+		if w := strings.Trim(v, asciiSpace); runsPast(w, true) {
 			if form, ok := WholeHidesMore(w, isURL); ok {
 				if v = form; v == was {
 					return v
@@ -236,6 +239,9 @@ func settle(v string, isURL bool) string {
 	}
 	return Mask
 }
+
+// asciiSpace is ASCII's white space, as strings.TrimSpace reads it.
+const asciiSpace = " \t\n\v\f\r"
 
 // runsPast reports whether w starts with a URL-shaped token and runs on
 // past it; with wide the token also ends at white space that is not ASCII
