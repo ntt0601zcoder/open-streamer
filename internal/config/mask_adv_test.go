@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1314,23 +1315,32 @@ func FuzzViewsAgree(f *testing.F) {
 }
 
 // shownTail reports whether the config view cfg shows the tail of what the
-// stream API's view api hides. Both hold as many masks, and at one of them
-// cfg, as net/url writes it, has a piece before the mask that the piece
-// before api's mask starts with, and after it more than api shows there:
-// api's piece after the mask, with text before it.
+// stream API's view api hides: cut at their masks, cfg as net/url writes
+// it and api have such a tail (tailIn). Where a letter of the mask stands
+// beside a mask, where that mask starts cannot be told: the views are then
+// cut from the right as well, and both cuts must have the tail.
 func shownTail(cfg, api string) bool {
 	if cfg == redact.Mask || api == redact.Mask {
-		return false
-	}
-	// A letter of the mask beside the mask: where the mask starts cannot
-	// be told, and the pieces are not what was shown.
-	if strings.Contains(cfg, redact.Mask+"x") || strings.Contains(api, redact.Mask+"x") {
 		return false
 	}
 	if u, err := url.Parse(strings.TrimSpace(cfg)); err == nil {
 		cfg = u.String()
 	}
-	cs, as := strings.Split(cfg, redact.Mask), strings.Split(api, redact.Mask)
+	if !tailIn(strings.Split(cfg, redact.Mask), strings.Split(api, redact.Mask)) {
+		return false
+	}
+	if strings.Contains(cfg, redact.Mask+"x") || strings.Contains(api, redact.Mask+"x") {
+		return tailIn(splitRight(cfg), splitRight(api))
+	}
+	return true
+}
+
+// tailIn reports whether cs, a config view's pieces between its masks,
+// show a tail that as, the stream form's pieces, have under a mask. Both
+// hold as many masks, and at one of them cs has a piece before the mask
+// that the piece before as's mask starts with, and after it more than as
+// shows there: as's piece after the mask, with text before it.
+func tailIn(cs, as []string) bool {
 	if len(cs) < 2 || len(cs) != len(as) {
 		return false
 	}
@@ -1340,6 +1350,21 @@ func shownTail(cfg, api string) bool {
 		}
 	}
 	return false
+}
+
+// splitRight is strings.Split of s at the mask, with the masks found from
+// the end: in a run of the mask's letter the mask is the last of it.
+func splitRight(s string) []string {
+	var out []string
+	for {
+		i := strings.LastIndex(s, redact.Mask)
+		if i < 0 {
+			slices.Reverse(out)
+			return append([]string{s}, out...)
+		}
+		out = append(out, s[i+len(redact.Mask):])
+		s = s[:i]
+	}
 }
 
 // FuzzViewsAgree's oracle by itself: a tail shown after any mask is found,
@@ -1357,7 +1382,12 @@ func TestShownTail(t *testing.T) {
 	assert.False(t, shownTail("xxxxx", api), "the bare mask")
 	assert.False(t, shownTail(api, "xxxxx"), "the bare mask")
 	assert.False(t, shownTail("http://h/a b", "http://h/a%20b"), "no mask")
+	// A letter of the mask beside a mask: cut from either end, there is no
+	// tail in the first pair and there is one in the second.
 	assert.False(t, shownTail("rtmp:///xxxxxxx", "rtmp:///%E2%80%80xxxxxx"), "a letter of the mask beside it")
+	assert.True(t, shownTail("rtmp://h/app/xxxxx%C2%A0wSECRET@cam/0xxxxxx", "rtmp://h/app/rtsp://admin:xxxxx@cam/0xxxxxx"), "a tail before a key that starts with the mask's letter")
+	assert.Equal(t, []string{"a/", "/xx", ""}, splitRight("a/xxxxx/xxxxxxx"))
+	assert.Equal(t, []string{"a"}, splitRight("a"))
 }
 
 // Final review, finding 3: UnmaskWith is Unmask with the masked form of
