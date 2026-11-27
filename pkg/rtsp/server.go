@@ -205,7 +205,9 @@ func NewServer(h Handler, cfg ServerConfig) *Server {
 // Serve accepts connections on l until Close, then returns ErrServerClosed.
 // The first Serve binds the UDP pair when UDPHost is set and fails when it
 // cannot. Transient accept errors are retried with a backoff; a listener
-// closed by someone else ends Serve with its error.
+// closed by someone else ends Serve with its error. On a server already
+// closed it closes l before it returns, as net/http does: the listener was
+// handed to a server that will never close it otherwise.
 func (s *Server) Serve(l net.Listener) error { return s.serve(l, nil) }
 
 // ServeTLS is Serve for RTSPS: every connection of l is wrapped with c. Its sessions carry RTP interleaved only: a SETUP
@@ -228,6 +230,7 @@ func (s *Server) serve(l net.Listener, tc *tls.Config) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		_ = l.Close()
 		return ErrServerClosed
 	}
 	if s.cfg.UDPHost != "" && s.udp == nil {

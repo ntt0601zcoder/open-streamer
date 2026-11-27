@@ -1805,3 +1805,34 @@ func TestServeTLSFFprobe(t *testing.T) {
 	t.Run("default transport", func(t *testing.T) { probe(t) })
 	assert.Zero(t, ts.srv.Stats().TLSHandshakeFailures)
 }
+
+// TestServerCloseBeforeServe checks that Serve and ServeTLS on a server
+// already closed close the listener they were handed, as net/http does:
+// the server will never close it, so nothing may stay bound.
+func TestServerCloseBeforeServe(t *testing.T) {
+	ca := tlstest.NewCA(t)
+	for _, secure := range []bool{false, true} {
+		var lc net.ListenConfig
+		l, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer func() { _ = l.Close() }()
+		addr := l.Addr().String()
+		srv := rtsp.NewServer(newHandler(), rtsp.ServerConfig{UDPHost: "127.0.0.1"})
+		require.NoError(t, srv.Close())
+		// A listener left open would block in the Accept below: the
+		// deadline makes that a failure.
+		require.NoError(t, l.(*net.TCPListener).SetDeadline(time.Now().Add(2*time.Second)))
+		if secure {
+			err = srv.ServeTLS(l, ca.Server(t))
+		} else {
+			err = srv.Serve(l)
+		}
+		require.ErrorIs(t, err, rtsp.ErrServerClosed, "secure %v", secure)
+		_, err = l.Accept()
+		require.ErrorIs(t, err, net.ErrClosed, "secure %v: the listener is closed", secure)
+		again, err := lc.Listen(context.Background(), "tcp", addr)
+		require.NoError(t, err, "secure %v: the address is free", secure)
+		require.NoError(t, again.Close())
+		assert.Equal(t, [2]int{}, srv.UDPPorts(), "no UDP pair was bound")
+	}
+}
