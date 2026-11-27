@@ -289,10 +289,10 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 // off returns the subscriber-name prefixes of the session outputs disabled
 // in o, for hub.Refuse.
 //
-// Every prefix it returns must be non-empty: hub.Refuse("") matches every
-// subscriber name, and would end the transcoder's, the packagers' and every
-// player's subscription at once. Each ends in a space, so "rtmp " does not
-// match "rtmppush …". TestOffPrefixesNonEmpty holds both.
+// hub.Refuse drops an empty prefix, which would match every subscriber name,
+// so the hub now guards what this function once had to guarantee. Every
+// prefix it returns is still non-empty and ends in a space, so "rtmp " does
+// not match "rtmppush …". TestOffPrefixesNonEmpty holds both.
 func off(o spec.Outputs) []string {
 	var out []string
 	if !o.HTTPTS {

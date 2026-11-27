@@ -37,9 +37,9 @@ func TestReattachCoversEveryOutput(t *testing.T) {
 	}
 }
 
-// Every prefix off returns is non-empty and ends in a space: hub.Refuse("")
-// would end every subscription of the hub, and a prefix without the space
-// would match another output's subscribers ("rtmp" matches "rtmppush …").
+// Every prefix off returns is non-empty and ends in a space: hub.Refuse now
+// drops an empty prefix, but a prefix without the space would match another
+// output's subscribers ("rtmp" matches "rtmppush …").
 func TestOffPrefixesNonEmpty(t *testing.T) {
 	for mask := range 16 {
 		o := spec.Outputs{HTTPTS: mask&1 != 0, RTMP: mask&2 != 0, RTSP: mask&4 != 0, SRT: mask&8 != 0}

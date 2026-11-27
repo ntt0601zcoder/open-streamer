@@ -326,12 +326,13 @@ func (h *Hub) subscribe(name string, queue int, replay bool) *Sub {
 // Refuse replaces the set of refused subscriber-name prefixes. Every open
 // subscriber whose name starts with one of them is closed, as by Sub.Close,
 // and a later Subscribe, SubscribeLive or SubscribeCached under such a name
-// returns a closed Sub, as on a closed hub. Refuse() refuses nothing. It
-// returns the number of subscribers it closed.
+// returns a closed Sub, as on a closed hub. Refuse() refuses nothing, and an
+// empty prefix, which would match every name, is dropped. It returns the
+// number of subscribers it closed.
 func (h *Hub) Refuse(prefixes ...string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.refused = slices.Clone(prefixes)
+	h.refused = slices.DeleteFunc(slices.Clone(prefixes), func(p string) bool { return p == "" })
 	kept := h.subs[:0]
 	for _, s := range h.subs {
 		if h.isRefused(s.name) {

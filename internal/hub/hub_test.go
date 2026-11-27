@@ -896,6 +896,33 @@ func TestRefuseReplaces(t *testing.T) {
 	recv(t, ra)
 }
 
+// An empty prefix would match every name, so Refuse drops it.
+func TestRefuseIgnoresEmptyPrefix(t *testing.T) {
+	h := New(Options{})
+	defer h.Close()
+	a, b, c := h.Subscribe("a 1", 0), h.Subscribe("b 1", 0), h.Subscribe("c 1", 0)
+
+	assert.Zero(t, h.Refuse(""))
+	assert.Equal(t, []string{"a 1", "b 1", "c 1"}, statNames(h))
+	d := h.Subscribe("d 1", 0)
+	assert.Contains(t, statNames(h), "d 1", "a later Subscribe is open")
+	d.Close()
+
+	assert.Equal(t, 1, h.Refuse("", "a "))
+	requireClosed(t, a)
+	b2 := h.Subscribe("b 2", 0)
+	assert.Contains(t, statNames(h), "b 2")
+	b2.Close()
+	requireClosed(t, h.Subscribe("a 2", 0))
+
+	assert.Zero(t, h.Refuse())
+	a3 := h.Subscribe("a 3", 0)
+	assert.Contains(t, statNames(h), "a 3", "Refuse() refuses nothing")
+	a3.Close()
+	b.Close()
+	c.Close()
+}
+
 // A control: a hub on which Refuse is never called replays the cached GOP to
 // a late subscriber exactly as before.
 func TestRefuseNeverCalled(t *testing.T) {
