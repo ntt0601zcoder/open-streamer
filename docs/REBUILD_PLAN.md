@@ -878,7 +878,8 @@ page when the UI was not built); the frontend stack and its dependency rules
 (players such as hls.js and dash.js are allowed; the independent-libraries
 rule of §2 is about the media server's Go code); CI (Node version, lint,
 typecheck, unit tests, a browser smoke test against a real server); and the
-console's own auth flow on Basic auth.
+console's own auth flow on Basic auth. The console's design work loads the UI/UX design skills available to the
+implementer (`frontend-design` and any others installed), at the user's request.
 
 M3 starts after M1, in parallel with M2, with `pkg/hls` (parser and writer,
 which both `osconform` and M2's HLS pull need) and `pkg/dash`, then the
