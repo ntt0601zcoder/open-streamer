@@ -671,6 +671,16 @@ func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error 
 	s.stopRTSP = func() {
 		_ = srv.Close()
 		wg.Wait()
+		// A Serve that had not taken its listener when Close ran returns
+		// without closing it: Close closes only the listeners Serve has
+		// registered. That is a start-up that fails right after this
+		// function returns (a later listener's bind).
+		if ln != nil {
+			_ = ln.Close()
+		}
+		if tlsLn != nil {
+			_ = tlsLn.Close()
+		}
 	}
 	return nil
 }
