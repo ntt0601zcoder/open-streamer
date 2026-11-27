@@ -15,7 +15,8 @@
 // "srtp.Context(hidden)", they have no exported field, and no error of this
 // package quotes its input. fmt reaches those methods only through an
 // exported field or a pointer, so hold a Keys by pointer where it is a
-// struct's unexported field.
+// struct's unexported field. Never dereference a Context: its methods are on
+// the pointer, and fmt.Sprintf("%v", *c) prints the session keys.
 //
 // The package is written from the two RFCs on the standard library alone and
 // imports nothing from internal/.

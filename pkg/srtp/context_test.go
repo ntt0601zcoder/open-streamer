@@ -322,6 +322,58 @@ func TestSenderOutOfOrder(t *testing.T) {
 	}
 }
 
+// At rollover counter 0 a sequence number more than 2^15 ahead of the highest
+// sent would be estimated at the counter before, which does not exist: it is
+// refused, nothing moves, and the packets in order go on at counter 0.
+func TestSenderStraySequence(t *testing.T) {
+	k := keysOf(t, exampleKey)
+	const ssrc = 0x41424344
+	for _, row := range []struct{ first, stray uint16 }{
+		{10, 65530},
+		{100, 40000},
+		{0, 32769},
+		{32767, 65535}, // 32768 ahead is the furthest that is still ROC 0
+	} {
+		tx, ref, rx := srtp.NewContext(k), srtp.NewContext(k), srtp.NewContext(k)
+		first := mustProtectRTP(t, tx, simpleRTP(row.first, ssrc))
+		require.Equal(t, first, mustProtectRTP(t, ref, simpleRTP(row.first, ssrc)))
+
+		orig := simpleRTP(row.stray, ssrc)
+		pkt := spare(orig)
+		out, err := tx.ProtectRTP(pkt[:0], pkt)
+		if int(row.stray)-int(row.first) <= 32768 {
+			require.NoError(t, err, "%d then %d", row.first, row.stray)
+			continue
+		}
+		require.ErrorIs(t, err, srtp.ErrMalformed, "%d then %d", row.first, row.stray)
+		require.Empty(t, out)
+		require.Equal(t, orig, pkt, "a refused packet is not written")
+
+		// The next packets in order protect at ROC 0, as if the stray one
+		// had never been offered: the same bytes as a sender that never
+		// saw it, a fresh receiver reads them, and the session runs on
+		// through its first wrap.
+		_, err = rx.UnprotectRTP(nil, first)
+		require.NoError(t, err)
+		for i := 1; i <= 70000; i++ {
+			seq := row.first + uint16(i)
+			prot, err := tx.ProtectRTP(nil, simpleRTP(seq, ssrc))
+			require.NoError(t, err, "%d then %d: packet %d after it", row.first, row.stray, i)
+			if i <= 3 || i%997 == 0 {
+				require.Equal(t, mustProtectRTP(t, ref, simpleRTP(seq, ssrc)), prot)
+				got, err := rx.UnprotectRTP(nil, prot)
+				require.NoError(t, err)
+				require.Equal(t, simpleRTP(seq, ssrc), got)
+			} else {
+				mustProtectRTP(t, ref, simpleRTP(seq, ssrc))
+			}
+		}
+		// After the first wrap the counter before exists, and a late
+		// packet of it is protected there.
+		mustProtectRTP(t, tx, simpleRTP(row.first+60000, ssrc))
+	}
+}
+
 func TestReplay(t *testing.T) {
 	k := keysOf(t, exampleKey)
 	const ssrc = 0x61626364
@@ -760,10 +812,27 @@ func TestConcurrent(t *testing.T) {
 	for i := range in {
 		in[i] = mustProtectRTCP(t, peer, senderReport(0xB0B, uint32(i)))
 	}
+	inRTP := make([][]byte, n)
+	for i := range inRTP {
+		inRTP[i] = mustProtectRTP(t, peer, simpleRTP(uint16(60000+i), 0xB0B))
+	}
 	rtp, rtcp := make([][]byte, n), make([][]byte, n)
-	errs := make(chan error, 3)
+	errs := make(chan error, 4)
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		for i := range n {
+			out, err := c.UnprotectRTP(nil, inRTP[i])
+			if err == nil && !bytes.Equal(out, simpleRTP(uint16(60000+i), 0xB0B)) {
+				err = errors.New("another RTP plaintext")
+			}
+			if err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		for i := range n {

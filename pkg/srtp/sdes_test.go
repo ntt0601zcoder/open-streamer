@@ -32,7 +32,6 @@ var cryptoRows = []struct {
 	{cryptoLine + "|1", 1, nil},
 	{cryptoLine + "|2^0", 1, nil},
 	{"999999999 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 999999999, nil},
-	{"007 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 7, nil},
 	{" \t1 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK + " \t", 1, nil},
 
 	// A lifetime that is malformed or over 2^48.
@@ -122,6 +121,8 @@ var cryptoRows = []struct {
 	{"1 AES_CM_128_HMAC_SHA1_32", 0, srtp.ErrCrypto},
 	{"0 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 0, srtp.ErrCrypto},
 	{"000 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 0, srtp.ErrCrypto},
+	{"007 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 0, srtp.ErrCrypto}, // RFC 4568 §4.1: no leading zeroes
+	{"01 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 0, srtp.ErrCrypto},
 	{"x AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 0, srtp.ErrCrypto},
 	{"-1 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 0, srtp.ErrCrypto},
 	{"+1 AES_CM_128_HMAC_SHA1_80 inline:" + cryptoK, 0, srtp.ErrCrypto},

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,7 +37,9 @@ func requirePeer(t *testing.T, name string, protocols ...string) string {
 	if err != nil {
 		missing("peer %s not found: %v", name, err)
 	}
-	out, err := exec.CommandContext(t.Context(), path, "-hide_banner", "-protocols").CombinedOutput()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "-hide_banner", "-protocols").CombinedOutput()
 	if err != nil {
 		missing("peer %s: listing protocols: %v", name, err)
 	}
@@ -54,11 +57,15 @@ func requirePeer(t *testing.T, name string, protocols ...string) string {
 
 // udpSink reads every datagram that reaches a socket on 127.0.0.1.
 type udpSink struct {
-	conn *net.UDPConn
-	done chan struct{}
-	mu   sync.Mutex
-	got  [][]byte
+	conn     *net.UDPConn
+	done     chan struct{}
+	draining atomic.Bool
+	mu       sync.Mutex
+	got      [][]byte
 }
+
+// udpIdle is how long a draining socket must be quiet to be done.
+const udpIdle = 500 * time.Millisecond
 
 func newUDPSink(t *testing.T) *udpSink {
 	t.Helper()
@@ -81,6 +88,10 @@ func newUDPSink(t *testing.T) *udpSink {
 			s.mu.Lock()
 			s.got = append(s.got, append([]byte(nil), buf[:n]...))
 			s.mu.Unlock()
+			if s.draining.Load() {
+				// Each datagram read while draining pushes the end back.
+				_ = conn.SetReadDeadline(time.Now().Add(udpIdle))
+			}
 		}
 	}()
 	return s
@@ -88,11 +99,13 @@ func newUDPSink(t *testing.T) *udpSink {
 
 func (s *udpSink) port() int { return s.conn.LocalAddr().(*net.UDPAddr).Port }
 
-// drain waits until the socket has been quiet for a while after its sender
-// has gone, and returns what it read.
+// drain is called after the sender has gone. It returns what the socket
+// read, once the socket has been idle for udpIdle: the reader ends at a
+// read deadline that every datagram it reads from now on pushes back.
 func (s *udpSink) drain(t *testing.T) [][]byte {
 	t.Helper()
-	require.NoError(t, s.conn.SetReadDeadline(time.Now().Add(500*time.Millisecond)))
+	s.draining.Store(true)
+	require.NoError(t, s.conn.SetReadDeadline(time.Now().Add(udpIdle)))
 	select {
 	case <-s.done:
 	case <-time.After(10 * time.Second):
@@ -111,7 +124,7 @@ func TestFFmpegSource(t *testing.T) {
 	rtpSink, rtcpSink := newUDPSink(t), newUDPSink(t)
 
 	const firstSeq = 65400
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-v", "error",

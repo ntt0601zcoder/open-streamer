@@ -28,7 +28,11 @@ func rtpHeader(pkt []byte) (n int, ok bool) {
 // header in clear, the payload (with any RTP padding and its count byte)
 // encrypted, and the tag over both and the rollover counter. The packet's
 // index is estimated from the highest sequence number sent as its SSRC, so a
-// packet may be sent out of order. It fails with ErrMalformed, with
+// packet may be sent out of order, but a sender's sequence numbers must stay
+// within 2^15 of the highest sent: one further ahead reads as an old packet
+// of the rollover counter before, and at rollover counter 0, where there is
+// none before, it is refused with ErrMalformed and changes nothing.
+// ProtectRTP also fails with ErrMalformed for a packet that is not RTP, with
 // ErrSources for a ninth SSRC, and with ErrExhausted when the rollover
 // counter would pass 2^32-1.
 func (c *Context) ProtectRTP(dst, pkt []byte) ([]byte, error) {
@@ -51,6 +55,12 @@ func (c *Context) ProtectRTP(dst, pkt []byte) ([]byte, error) {
 		var past bool
 		if roc, past = estimateROC(s.rtp.hi, seq); past {
 			return dst, ErrExhausted
+		}
+		if roc == 1<<32-1 && s.rtp.hi>>16 == 0 {
+			// The estimate fell below rollover counter 0: a sequence
+			// number more than 2^15 ahead of the highest sent reads as
+			// one from before the first. There is no such index.
+			return dst, ErrMalformed
 		}
 	}
 	index := uint64(roc)<<16 | uint64(seq)

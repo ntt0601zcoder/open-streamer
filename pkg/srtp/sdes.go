@@ -60,7 +60,9 @@ func ParseCrypto(value string) (tag int, k Keys, err error) {
 
 // FormatCrypto is "<tag> AES_CM_128_HMAC_SHA1_80 inline:<base64 of
 // key||salt>", 40 base64 characters, no padding: the value of an a=crypto
-// attribute, and the one place a key leaves this package.
+// attribute, and the one place a key leaves this package. tag is 1 to
+// 999999999, as the grammar has it; another value is written as it is and
+// ParseCrypto refuses the line.
 func FormatCrypto(tag int, k Keys) string {
 	var raw [KeyLen + SaltLen]byte
 	copy(raw[:], k.key[:])
@@ -68,9 +70,10 @@ func FormatCrypto(tag int, k Keys) string {
 	return strconv.Itoa(tag) + " " + Suite + " inline:" + base64.StdEncoding.EncodeToString(raw[:])
 }
 
-// parseTag reads a tag: 1 to 9 digits, and not zero.
+// parseTag reads a tag: 1 to 9 digits without a leading zero (RFC 4568
+// §4.1), which also makes it not zero.
 func parseTag(s string) (int, bool) {
-	if len(s) < 1 || len(s) > 9 {
+	if len(s) < 1 || len(s) > 9 || s[0] == '0' {
 		return 0, false
 	}
 	n := 0
@@ -80,7 +83,7 @@ func parseTag(s string) (int, bool) {
 		}
 		n = n*10 + int(s[i]-'0')
 	}
-	return n, n != 0
+	return n, true
 }
 
 // isSuiteName reports whether s is a crypto-suite of the grammar: letters,
