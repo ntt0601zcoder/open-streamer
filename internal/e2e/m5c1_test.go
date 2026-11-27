@@ -77,6 +77,14 @@ type m5c1 struct {
 // clients, and a certificate poll of m5c1Poll.
 func m5c1Server(t *testing.T, streams string) *m5c1 {
 	t.Helper()
+	return m5c1ServerEdit(t, streams, nil)
+}
+
+// m5c1ServerEdit is m5c1Server with edit applied to the config text before
+// it is written, when edit is not nil: a later scenario adds keys to a
+// listener's line or changes the log level.
+func m5c1ServerEdit(t *testing.T, streams string, edit func(string) string) *m5c1 {
+	t.Helper()
 	dir := t.TempDir()
 	sub := func(name string) string {
 		d := filepath.Join(dir, name)
@@ -98,6 +106,9 @@ func m5c1Server(t *testing.T, streams string) *m5c1 {
 		"  # The pair every TLS listener presents.\n"+
 			"  tls: {cert_file: \""+m.cert+"\", key_file: \""+m.key+"\"}\n"+
 			"  assets_dir: \""+sub("assets")+"\"\n"+before)
+	if edit != nil {
+		text = edit(text)
+	}
 	path := filepath.Join(dir, "openstreamer.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 	m.m5a = m5aStartWith(t, path, server.Options{RootCAs: ca.Pool(), CertPoll: m5c1Poll})
