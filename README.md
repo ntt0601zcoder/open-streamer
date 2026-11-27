@@ -214,8 +214,34 @@ server:
   read gets one warning at start (`server: tls: key_file can be read by its group or
   by others`), and the server still starts: a Kubernetes secret mount is
   0444.
-- **RTSPS is TCP only.** RTP is interleaved on the TLS connection; a player
-  that offers only UDP gets 461, whatever `server.rtsp.udp` says.
+- **RTSPS is interleaved, unless SRTP is on.** Without `server.rtsp.srtp`,
+  RTP is interleaved on the TLS connection, and a player that offers only
+  UDP gets 461, whatever `server.rtsp.udp` says. With `srtp` and `udp`, an
+  RTSPS session may also be set up over UDP, its RTP and RTCP under SRTP.
+  The plain listener never carries SRTP.
+
+**SRTP on RTSPS.** `server.rtsp.srtp: true` (off by default) makes every
+session of the RTSPS listener carry SRTP: the `DESCRIBE` answer says
+`RTP/SAVP` and gives each track its own key in an `a=crypto` line (SDES,
+suite `AES_CM_128_HMAC_SHA1_80`), and the session's RTP and RTCP are
+protected, on the interleaved channel too, where they are then encrypted
+twice. It needs `tls_listen`, since a key travels only inside TLS, and like
+every `server` key it takes a restart. With `udp` as well, an RTSPS session
+may be set up over UDP; the one UDP pair serves both listeners, so `listen`
+and `tls_listen` must then name the same host (an empty host and `0.0.0.0`
+are one). No player we measured does that: ffmpeg 6.1 and 8 always play
+`rtsps://` interleaved, whatever `-rtsp_transport` says. Today only Open
+Streamer's own pull client uses it, with `?transport=udp`. GStreamer,
+MediaMTX and other players that speak only MIKEY cannot play the RTSPS
+listener while `srtp` is on: give them the plain listener, or leave `srtp`
+off. Plain RTCP reports from a player on an SRTP session (ffmpeg's are
+plain) are dropped and counted, and never keep a UDP session alive; an
+RTSP request does, and ffmpeg sends one every half timeout.
+
+```yaml
+server:
+  rtsp: {listen: ":5554", tls_listen: ":5555", app: live, udp: true, srtp: true}
+```
 
 **Rotation.** Replace the two files (certbot's `live/` symlinks work) and the
 server takes the new pair without a restart: it looks at the files every
@@ -236,7 +262,7 @@ Only the files' content is live: changing `cert_file`, `key_file` or a
 | Use | URL |
 |---|---|
 | Publish to the server over RTMPS | an input `rtmps://<the server's RTMPS address>/<app>/<key>?mode=listen`, with an app other than the play app (`ingest/cam1`, not `live/cam1`) |
-| Pull over RTMPS or RTSPS | an input `rtmps://host/app/name` (default port 443) or `rtsps://host/path` (default port 322, TCP only) |
+| Pull over RTMPS or RTSPS | an input `rtmps://host/app/name` (default port 443) or `rtsps://host/path` (default port 322; TCP, or UDP with `?transport=udp` when the source's SDP carries an SDES key) |
 | Push over RTMPS | a push `rtmps://host/app/key` |
 | Play | `rtmps://host:19351/live/cam1`, `rtsps://host:5555/live/cam1`, `https://host:8443/live/cam1/hls/index.m3u8` |
 
@@ -256,6 +282,20 @@ gives up the peer's identity:** the stream is still encrypted, but anyone
 who can get between the server and the peer can read and replace it. There
 is no global switch, and `+insecure` on any other scheme or on a listen
 input is refused.
+
+**SRTP sources.** An RTSP pull, `rtsp://` or `rtsps://`, decrypts each media
+whose SDP gives it an `a=crypto` line with `AES_CM_128_HMAC_SHA1_80`: the
+first such line is the key. A media whose `a=crypto` lines are all of
+another suite (`AES_CM_128_HMAC_SHA1_32`, AES-256, AES-GCM), carry an MKI,
+a key derivation rate or several keys, or do not parse, is skipped with
+`SRTP suite not supported`; one that says `RTP/SAVP` with no key is skipped
+with `SRTP without an SDES key`; the other media play. MIKEY is not
+supported. An `rtsps://` pull is TCP, also with `?transport=auto`; with
+`?transport=udp` it plays over UDP only when every media it sets up carries
+a key, and otherwise fails with `rtsps over udp needs SRTP in the SDP`, so
+RTP never leaves TLS in clear. A wrong key ends the input at the idle
+timeout with `rtsp: read: srtp: no packet passed authentication` in the
+stream's `last_error`, and it is retried as any failed input is.
 
 **Failed handshakes.** A TLS handshake that fails is one line at debug level
 (`server: tls: handshake failed`, with `listener`: `https`, `api`, `rtmps`
@@ -521,6 +561,23 @@ scrape_configs:
     static_configs:
       - targets: ["127.0.0.1:8081"]
 ```
+
+Two series exist only with SRTP:
+
+- `openstreamer_output_srtcp_dropped_total{output="rtsp",reason}`, present
+  (at 0) only while `server.rtsp.srtp` is on: RTCP from the players of SRTP
+  sessions that was dropped, server-wide. `reason` is `auth` (failed
+  authentication), `replay`, or `plain` (a plain receiver report, which
+  ffmpeg sends).
+- `openstreamer_stream_input_srtp_dropped_total{stream,reason}`, present
+  only while the stream's active input is an RTSP pull with an SRTP media:
+  its RTP and RTCP packets that were dropped. `reason="auth"` counts failed
+  authentication, which includes a packet too malformed to carry a tag, an
+  authentic packet of a ninth SSRC, and a complete plain SR or RR on an SRTP
+  track; `reason="replay"` counts replays. It counts from zero for every
+  reader, so it starts again at each failover and reopen. A wrong key never
+  feeds it, since such an input never becomes active: it shows only in the
+  stream's `last_error`.
 
 Logs go to stderr as JSON, one object per line with `time`, `level`, `msg`
 and attributes such as `stream`, `input` and the error;

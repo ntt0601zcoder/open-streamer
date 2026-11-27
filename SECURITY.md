@@ -42,6 +42,21 @@ iterations) in the same file, and an editor can read those hashes through
 `GET /api/v1/config`; masking them, and encrypting secrets at rest, are
 backlog items.
 
+## SRTP keys
+
+With `server.rtsp.srtp` on, the RTSPS listener protects every session with
+SRTP under the one suite `AES_CM_128_HMAC_SHA1_80`. Its keys are per track
+and per session: a fresh master key and salt for each track, drawn from
+`crypto/rand` when the server answers `DESCRIBE`, sent only inside TLS in
+that answer's SDP (SDES), and never stored or logged; no metric, error,
+status or API response holds one. A key lives as long as its session: there
+is no rekey and no MKI, and a session ends when its key would be exhausted.
+A plain RTCP report from a player is dropped and counted, and never keeps a
+session alive. With `server.rtsp.udp` on too, SRTP over UDP on RTSPS is used
+only by Open Streamer's own pull client: no player we measured sets up UDP
+over `rtsps://` (ffmpeg 6.1 and 8 always play it interleaved), so that path
+is proved against ourselves alone.
+
 ## Scope
 
 In scope: the server, the native transcoder, and the ingest and publish

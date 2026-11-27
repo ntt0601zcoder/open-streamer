@@ -48,12 +48,20 @@ server:
     # tls_listen: ":19351"
     app: live
   # RTSP players: rtsp://host:5554/live/<stream>. udp also offers RTP over
-  # UDP; without it RTP is interleaved on the TCP connection.
+  # UDP, on one port pair; without it RTP is interleaved on the TCP
+  # connection. udp needs listen; with srtp it also serves RTSPS and may
+  # go with tls_listen alone, and with both listeners the two must name
+  # the same host.
   rtsp:
     listen: ":5554"
-    # RTSPS players: rtsps://host:5555/live/<stream>, RTP interleaved on the
-    # TLS connection only (udp does not apply to it).
+    # RTSPS players: rtsps://host:5555/live/<stream>. Without srtp, RTP is
+    # interleaved on the TLS connection only. With srtp and udp an RTSPS
+    # session may use UDP, which only Open Streamer's own pull client
+    # (?transport=udp) does: ffmpeg always plays rtsps:// interleaved.
     # tls_listen: ":5555"
+    # SRTP with SDES keys inside TLS on every RTSPS session; needs tls_listen.
+    # GStreamer and other players that speak only MIKEY cannot play RTSPS then.
+    # srtp: false
     app: live
     udp: false
   # SRT receivers: srt://host:9999?streamid=live/<stream>.

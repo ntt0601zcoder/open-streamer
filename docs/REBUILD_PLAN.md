@@ -767,6 +767,7 @@ never as dependencies.
 | Config file | `go.yaml.in/yaml/v3` (R-D2) |
 | Password hashing | `crypto/pbkdf2`, standard library (R-D8) |
 | TLS | `crypto/tls`, standard library (R-S2) |
+| SRTP | our own `pkg/srtp`, on the standard library only (`crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha1`); pion/srtp is not approved (R-P2 of the M5c2b plan) |
 
 Our own libraries:
 
@@ -776,7 +777,8 @@ Our own libraries:
 | `pkg/unwrap` | Timestamp unwrapping for any bit width: 32-bit RTMP milliseconds, 32-bit RTP | M2 (delivered in M2b) |
 | `pkg/h26x` | Bounded bit reader and our own H.264/H.265 parameter-set and slice-header parsing (it does not use `mp4ff` for them); picture order counts; DTS from PTS and the reorder depth, for RTP sources, which carry PTS only (POC times the reordered access units packed in one PES in the TS demuxer) | M2 (delivered in M2c) |
 | `pkg/rtmp` | Handshake, chunk stream, client and server sessions, FLV tags, enhanced RTMP | M2 (ingest, delivered in M2b), M3 (play, push) |
-| `pkg/rtsp` | RTSP client and server, TCP interleaved and UDP, Basic and Digest authentication, RTCP (sender reports, BYE), SDP, our own H.264, H.265 and RFC 3640 AAC packetisers, and `rtsptest`, a scripted server for tests | M2 (client, delivered in M2c), M3 (server, delivered in M3b2) |
+| `pkg/rtsp` | RTSP client and server, TCP interleaved and UDP, Basic and Digest authentication, RTCP (sender reports, BYE), SDP, our own H.264, H.265 and RFC 3640 AAC packetisers, SRTP with SDES keys on `pkg/srtp` (server on RTSPS, client on any SDP with a key), and `rtsptest`, a scripted server for tests | M2 (client, delivered in M2c), M3 (server, delivered in M3b2), M5c2b (SRTP) |
+| `pkg/srtp` | SRTP and SRTCP (RFC 3711) under `AES_CM_128_HMAC_SHA1_80`: the key derivation, index estimation and replay window, and RFC 4568's `a=crypto` text; on the standard library only, with no import of `pkg/rtsp` | M5c2b |
 | `pkg/hls` | Media and multivariant playlist parsing and writing | M3 (first), used by M2's HLS pull |
 | `pkg/dash` | MPD writing (live, multi-period, SegmentTimeline) and parsing for `osconform` | M3 |
 
@@ -850,7 +852,7 @@ failed every run on 1.26.11.
 | Multi-audio | Several audio tracks chosen and labelled by language, languages from the source, the TS language descriptor, M4b's multi-audio minors | M5b2 | Not yet planned |
 | M5c1 ([plan](superpowers/plans/2026-11-26-m5c1-tls.md), done) | TLS: one certificate in the config file, reloaded without a restart; HTTPS for the API and the media listener; RTMPS listen, pull and push; RTSPS listen (interleaved) and pull | M5a | ffmpeg publishes over RTMPS and plays over RTMPS, RTSPS and HTTPS (HLS, DASH, HTTP-TS) against our server; our server pulls from and pushes to a peer over RTMPS and pulls RTSPS (R-S1). Proved by `TestM5c1FFmpeg`, `TestM5c1PullPush`, `TestM5c1Rotate`, `TestM5c1API`, `TestM5c1Players` and `TestM5c1NoSecretsLeak`, with the certs, config, redact, rtmp, rtsp, rtmpsrv, rtmppush, ingest, stream, server and auth suites |
 | M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestM5c2aSRTFFmpeg`, `TestM5c2aWriteOnly`, `TestM5c2aNoSecretsLeak` and `TestM5c2aPlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
-| M5c2b | SRTP for RTSP: `pkg/srtp`, `RTP/SAVP` with SDES keys inside RTSPS, server and pull client | M5c1 | Not yet planned. Proposed (R-T1 of the M5c2a plan): ffmpeg 6.1 and 8 play `rtsps://` with SRTP over UDP and over the interleaved channel against our server, and our client pulls the same from our server |
+| M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
 | M5d | Input options, as in v1: `program` (pick one program of a multi-program TS and rewrite the PAT to it; for every TS input: UDP, SRT, HTTP-TS, HLS and file, where v1 had UDP only; today the first program of the PAT is taken), `pids` (an allowlist of TS PIDs, applied after `program`), `headers` (HTTP headers on HLS and HTTP-TS requests; their values are write-only secrets, masked and resolved as in M5c2a), `timeout_sec` (per input: the open or playlist budget, today a fixed 10 s). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | Not yet planned. Proposed: an MPTS UDP feed with several programs yields the chosen one only, every frame once; a PID allowlist drops the rest; an HLS pull that needs an `Authorization` header plays, and the header's value appears in no response, log or metric |
 | M6 | DVR and timeshift, a VOD library as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, sessions, webhooks (HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` |
 | M6b | Console: a web UI for v2, written from scratch against the v2 API (not a port of `open-streamer-console`, which targets v1), built to static files and embedded in `openstreamer` with `go:embed`, served by the server itself (no nginx, no separate container) | M5a, M6 | Not yet planned. Proposed: an operator manages streams, outputs, assets, users' sessions and the whole config, and watches status and players, from the console alone, as the viewer and as the editor; secrets show as `xxxxx` and the mask written back keeps them (M5c2a); `make build` still works without Node. See "Console (M6b)" below |
@@ -947,7 +949,7 @@ Out of M3b2:
 
 | Item | Reason |
 |---|---|
-| RTSPS and SRTP | RTSPS is done in M5c1 (`server.rtsp.tls_listen`, interleaved only; R-S6); SRTP is M5c2b |
+| RTSPS and SRTP | RTSPS is done in M5c1 (`server.rtsp.tls_listen`; R-S6); SRTP is done in M5c2b, opt-in by `server.rtsp.srtp`: RTSPS without it is still interleaved only, and with it and `server.rtsp.udp` an RTSPS session may use UDP |
 | Play authentication and tokens | M6 sessions and tokens, as for RTMP play |
 | Multicast; RTSP over HTTP tunnelling | Rare for players; added on demand |
 | PAUSE, seek, `Scale` and `Speed` | Live only: PAUSE is answered 455 |
@@ -1243,7 +1245,10 @@ an RTSPS listener (play only, TCP only) and RTSPS pull. M5c2 is two plans
 too (R-T1 of the M5c2a plan). M5c2a, secrets (done): credentials in URL
 paths, queries and stream IDs redacted (the M2c note), secrets write-only
 over the API, and SRT output encryption with a per-stream passphrase.
-M5c2b (not yet planned): SRTP for RTSP. M6 and the M7 soak need only M5a;
+M5c2b, SRTP for RTSP (done): `pkg/srtp`; the RTSP server carries SRTP
+with SDES keys inside RTSPS, opt-in by `server.rtsp.srtp`, and the pull
+client decrypts a source whose SDP carries a key.
+M6 and the M7 soak need only M5a;
 M5b2 and M5c may run beside M6.
 Until M5b1 an input edit rebuilt the stream (R-D6), and assets were files
 the operator copied into a directory; until M5c1 the Basic credentials and
@@ -1287,7 +1292,7 @@ Out of M5a:
 |---|---|
 | Inputs edited in place, the live watermark edit, the asset API, operator fonts, refusing the x264 fallback | Done in M5b1; until then an input edit rebuilt the stream (R-D6) and assets were files in `server.assets_dir` |
 | Audio language | Done in M5b2 (`audio_language`) |
-| HTTPS, RTMPS, RTSPS and SRTP, SRT encryption, credentials in URL paths or queries, write-only secrets | HTTPS, RTMPS and RTSPS are done in M5c1; SRT output encryption, credentials in URL paths and queries and write-only secrets are done in M5c2a; SRTP is M5c2b. The plain API still listens on loopback by default (R-D8, R-S5) |
+| HTTPS, RTMPS, RTSPS and SRTP, SRT encryption, credentials in URL paths or queries, write-only secrets | HTTPS, RTMPS and RTSPS are done in M5c1; SRT output encryption, credentials in URL paths and queries and write-only secrets are done in M5c2a; SRTP is done in M5c2b (opt-in, `server.rtsp.srtp`). The plain API still listens on loopback by default (R-D8, R-S5) |
 | `PATCH` and per-field edits | R-D7: a stream is replaced whole by `PUT`, or the whole config |
 | Histograms and per-stream session counts | R-D9; per-stream sessions are M6's |
 | Applying a `server` change without a restart | R-D4: reported as `restart_required` |
@@ -1420,7 +1425,7 @@ Out of M5c1:
 
 | Item | Where |
 |---|---|
-| SRTP for RTSP over UDP (`RTP/SAVP`, SDES keys, inside RTSPS only) | M5c2b |
+| SRTP for RTSP over UDP (`RTP/SAVP`, SDES keys, inside RTSPS only) | Done in M5c2b, opt-in by `server.rtsp.srtp`: RTSPS without it is still interleaved only, and an `rtsps://` pull is TCP unless `transport=udp` and the SDP carries SRTP |
 | SRT output encryption (the input passphrase exists since M2a) | Done in M5c2a |
 | Credentials embedded in URL paths redacted | Done in M5c2a |
 | Secrets as write-only spec fields | Done in M5c2a, as write-only over the API (R-T3 of the M5c2a plan) |
@@ -1455,7 +1460,9 @@ shown one. M5c2b's exit criterion (proposed): ffmpeg 6.1 and 8 play
 `rtsps://` with SRTP over UDP and over the interleaved channel against our
 server, and our client pulls the same from our server. M5c2a did not touch
 `pkg/rtsp`, `rtspplay` or `internal/ingest/rtsp.go`, so nothing in it closes
-a door for SRTP.
+a door for SRTP. (M5c2b's R-P1 replaced that proposal once its Task 0 found
+that ffmpeg never uses UDP for `rtsps://`: ffmpeg plays SRTP interleaved,
+and SRTP over UDP on RTSPS is proved by our client against our server.)
 
 Facts the code settled while it ran, beyond the rulings:
 
@@ -1597,8 +1604,8 @@ Out of M5c2a:
 
 | Item | Where |
 |---|---|
-| SRTP for RTSP over UDP and interleaved (`pkg/srtp`, SDES `a=crypto`, `AES_CM_128_HMAC_SHA1_80`), server and pull client | M5c2b (R-T1) |
-| MIKEY key management for SRTP (what GStreamer and MediaMTX speak) | Backlog, judged in M5c2b |
+| SRTP for RTSP over UDP and interleaved (`pkg/srtp`, SDES `a=crypto`, `AES_CM_128_HMAC_SHA1_80`), server and pull client | Done in M5c2b (R-T1), opt-in by `server.rtsp.srtp`: RTSPS without it is still interleaved only, and an `rtsps://` pull is TCP unless `transport=udp` and the SDP carries SRTP |
+| MIKEY key management for SRTP (what GStreamer and MediaMTX speak) | Backlog, not in M5c2b (R-P3 of its plan) |
 | Separate secret fields for inputs and pushes (`password`, `key`) | Not planned (R-T3) |
 | Masking the users' password hashes in `GET /api/v1/config` | Backlog (R-T8) |
 | Secrets encrypted at rest; a secrets file or environment references | Backlog (R-T7) |
@@ -1626,6 +1633,146 @@ What follows from them, as proposals for M5c2b's own rulings:
 - **No peer serves SDES over RTSP** (ffmpeg has no RTSP server with it; MediaMTX and GStreamer use MIKEY), so the pull client is proved against our own server, `rtsptest`, and ffmpeg's `srtp://` output as a packet source.
 - ffmpeg's receiver reports were not inspected. Whether an SRTP session must accept plain RTCP from its player is M5c2b's to measure; RTSP keep-alives hold an ffmpeg session open either way.
 - From M5c1, unchanged: an RTSPS session refuses UDP with 461 (`pkg/rtsp/server.go:922-930`), which is the branch SRTP opens; `rtsps://` with `transport=udp` is refused at parse in the pull client.
+
+M5c2b ruled on each of these proposals; its section follows.
+
+M5c2b's rulings are in its plan: R-P1 (scope and exit criterion), R-P2 (the
+library: `pkg/srtp` on the standard library, one suite), R-P3 (opt-in,
+`server.rtsp.srtp`), R-P4 (an RTSPS connection of a server with SRTP carries
+it on every session, interleaved included; the plain listener never does),
+R-P5 (`SETUP`: the SDP selects SRTP, not the offered profile), R-P6 (one UDP
+pair for the plain listener and the SRTP connections, and the host rule),
+R-P7 (one fresh key per track, drawn at `DESCRIBE`, never shown), R-P8 (no
+MKI, no rekey, ROC 0 and a first sequence number below 2^15), R-P9 (an SSRC
+and a context per track, at most 8 sources each way), R-P10 (every RTCP the
+server sends is SRTCP), R-P11 (only an authenticated SRTCP packet is a sign
+of life), R-P12 (what the pull client decrypts), R-P13 (an `rtsps://` pull
+over UDP needs SRTP in the SDP), R-P14 (failures are dropped and counted),
+R-P15 (the counters), R-P16 (the API does not change), R-P17 (no
+multicast), R-P18 (the parked N1, fixed in `redact` and `config`), R-P19
+(proof without an SDES server), R-P20 (sizes) and R-P21 (two carried fixes:
+`hub.Refuse` ignores an empty prefix, and the fake-clock helper waits for
+`Run`). Each states what it costs if it is wrong.
+
+R-P1, in full: M5c2b is done when, with `server.rtsp.srtp` on, ffmpeg 6.1
+and 8 play `rtsps://` with SRTP over the interleaved channel against our
+server, whatever `-rtsp_transport` says, and decode every frame with
+`-xerror`; our client pulls the same stream from our server over `rtsps://`
+with `transport=tcp` and with `transport=udp`, and the pulled stream's HLS
+passes `conform` (the one proof of SRTP over UDP, since ffmpeg never uses
+UDP for `rtsps://`); with `server.rtsp.srtp` off every earlier test passes
+unchanged; a packet under a wrong key, a tampered packet and a replayed
+packet are dropped and counted on both sides, and no input of any shape
+panics; and no key appears in a log (debug level included), a metric, an
+error, a status or an API response. R-T1's proposal (ffmpeg playing
+`rtsps://` over UDP) could not be met by any peer, and was replaced after
+Task 0 by a ruling the user confirmed.
+
+Facts the code settled while it ran, beyond the rulings:
+
+- **The pull counter's label is `stream`** (pre-flight F1), as on every
+  per-stream series, not R-P15's `name`:
+  `openstreamer_stream_input_srtp_dropped_total{stream,reason}`. It is
+  written from the active reader's stats, so it counts from zero for every
+  reader and starts again at each failover or reopen. A wrong key never
+  feeds it: such an input yields no frame and never becomes active, and the
+  key's failure shows only in the stream's `last_error` (`rtsp: read: srtp:
+  no packet passed authentication`). `reason="auth"` also counts a packet
+  too malformed to carry a tag, an authentic packet of a ninth SSRC and a
+  complete plain SR or RR on an SRTP track. The server's
+  `openstreamer_output_srtcp_dropped_total{output="rtsp",reason}` is
+  written only while `server.rtsp.srtp` is on, from 0.
+- **R-P5, as built.** Its 455 row applies where the connection has no
+  session yet (no `DESCRIBE`, one of another path, or one that failed); a
+  `SETUP` of another path on a connection whose SRTP session exists stays
+  404, as at HEAD. Either way no session runs under a key its client was not
+  given. The TCP reply echoes the offered profile on every connection; on a
+  plain one only `RTP/AVP/TCP` is TCP, so its bytes are unchanged.
+- **Protection errors on the server.** In `WritePackets` any error of the
+  protecting pass ends the session (only `ErrExhausted` can happen). In
+  `WriteRTCP` only `ErrExhausted` does: bytes that are no RTCP packet, which
+  HEAD sent as they were, and a ninth SSRC are refused with an error and the
+  session goes on. An authentic SRTCP packet of a ninth SSRC from a player is
+  counted in `ProtocolErrors` and is no sign of life.
+- **The server's UDP pair is consecutive** (RTP even, RTCP the next port):
+  ffmpeg sends its RTCP to the first `server_port` plus 1 and ignores the
+  second number (Task 0). ffmpeg's 12-byte header-only RTP punch to the RTP
+  port at `SETUP` is tolerated.
+- **The pull client.** It reads `RTP/SAVPF` as `RTP/SAVP`, so a key-less
+  media under it is skipped rather than read as plain RTP. A media whose
+  `a=crypto` lines are all malformed is skipped with `SRTP suite not
+  supported` (pre-flight F14), and a media unsupported for its codec keeps
+  its codec reason. Its report SSRC is redrawn against every SSRC known for
+  any SRTP track of the session, also after a mid-session SSRC change; a
+  plain session draws once, as at HEAD.
+- **`pkg/srtp`.** A sender whose sequence number would be estimated below
+  ROC 0 is refused with `ErrMalformed` and no state moves (Task 2's review
+  found it adopting ROC 2^32−1). It is proved against ffmpeg's `srtp://`
+  output across a wrap (`TestFFmpegSource`, `-seq 65400 -g 1`), and against
+  RFC 3711's Appendix B vectors byte for byte. A protected packet costs one
+  allocation of 512 B, `cipher.NewCTR`'s stream: a counter loop over
+  `Block.Encrypt` would avoid it but loses the vectorised CTR.
+  `BenchmarkProtectRTP` (1212-byte packets) measured 1.75 to 2.86 µs and
+  1 allocation per packet on the host's Ryzen 7 3750H (423 to 691 MB/s).
+- **Listeners on a failed start.** `rtsp.Server.Serve` and `ServeTLS` on a
+  closed server close the listener they were given, and a `server.New` that
+  fails after `startRTSPBoth` closes the RTSP listeners its `Serve` had not
+  taken. That leak, not a port race, was what made `TestServerBindFailure`
+  fail (5 of 14 runs at HEAD).
+- **R-P18, as built.** The whole-value rule also hides a nested secret that
+  holds white space that is not ASCII (a no-break or an em space), and
+  `settle` judges the whole with its trailing ASCII white space first, then
+  trimmed. A value that holds a control character keeps the token view (rule
+  4), which is in the Backlog.
+- **R-P21, as built.** `pipeline`'s fake-clock helper `stepTo` waits until
+  `Run` is idle and no attempt owes an item, before each step (500 of 500
+  runs twice, the second under load); `TestSetInputsKeepsActive` had passed
+  at HEAD only by a late step, and its input C's keys moved to phase 15.
+- `TestM5c2bFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs only
+  ffmpeg); the other M5c2b scenarios run in the amd64 `test` job.
+
+Peers: what the M5c2a hand-over measured (above), and what M5c2b's Task 0
+measured on 2026-11-27 with a scratch responder that relays ffmpeg's
+`srtp://` output, against ffmpeg 8.0.1 (host) and ffmpeg 6.1.1
+(`osv2-ci-peers:m4a`), the same on both unless said:
+
+| # | Question | Result |
+|---|---|---|
+| P1 | What ffmpeg sends back on an SRTP session | Plain RTCP only, never SRTCP. Over UDP: per track at `SETUP` an 8-byte RR to the RTCP port and a 12-byte header-only RTP packet (`pt=0`) to the RTP port, then a 76-byte RR+SDES every 7 to 10 s, the first at about 6.6 s. Over TCP: nothing |
+| P2 | An RTSP request at least every half timeout over UDP (`timeout=4`) | Yes: `GET_PARAMETER` every 2.00 to 2.05 s |
+| P3 | Plays on with SRTCP sender reports | Yes, and it authenticates them: the LSR of its RRs is the SR's NTP middle. A plain SR is dropped with `HMAC mismatch` and playback goes on |
+| P4 | Plays with a reply profile of `RTP/AVP` under an `RTP/SAVP` SDP | Yes, over `rtsp://` (302 and 309 video frames, exit 0) |
+| P5 | ffmpeg 6.1's RTP muxer takes `-seq` | Yes, as ffmpeg 8's |
+| P6 | UDP over `rtsps://` | **No.** With `-rtsp_transport udp`, `tcp` or none, the `SETUP` of an `rtsps://` URL offers `RTP/AVP/TCP;unicast;interleaved=…`. It plays interleaved SRTP (exit 0) |
+| P7 | One key per track | Yes. With the audio media given the video key, audio reads 0 packets and ffmpeg never ends: it waits past `-t` until killed |
+
+What follows from it: ffmpeg rows over `rtsps://` are interleaved rows, on
+6.1 and 8, and SRTP over UDP is proved by our client against our server
+only; the server's UDP pair must be consecutive; every ffmpeg peer test
+carries its own deadline and kills the process at it, since with a wrong
+key ffmpeg hangs. Not peers: VLC 3.0.20 in the image has no RTSP, MediaMTX
+and GStreamer speak MIKEY, and no peer serves SDES over RTSP, so the pull
+client is proved against `rtsptest`, our own server, and transitively
+against ffmpeg (R-P19).
+
+Out of M5c2b:
+
+| Item | Where |
+|---|---|
+| MIKEY key management (GStreamer, MediaMTX) | Backlog |
+| `AES_CM_128_HMAC_SHA1_32`, AES-256, AES-GCM suites; MKI; rekey; a non-zero key derivation rate | Backlog (R-P2, R-P8) |
+| SRTP on the plain RTSP listener | Not planned (R-P4) |
+| `auto` trying UDP on `rtsps://` | Backlog (R-P13) |
+| SRTP chosen per stream or per request | Not planned (R-P4) |
+| `logging.Scrub` judging the rest of a line | Backlog, the existing `logging` row (R-P18) |
+| The five costs of R-P18's rule (a bare mask under a `url` key that is retyped after an edit; prose before a URL; a tab outside a `url` key; a tail that reads as a clean continuation; a URL after a `#` in a fragment value) | Backlog |
+| A GStreamer row with SRTP on | Not planned: it cannot play (R-P3) |
+
+What M6 starts from is the M5c2b plan's "Hand-over: M6": the hub sees no
+SRTP; a key is handed out at `DESCRIBE`, so an RTSP play token must be
+checked there as well as at `SETUP`; SRTP is a server key, not a stream
+key; and `rtsp.ServerSession.SRTP()` tells a session record whether it is
+SRTP.
 
 M2 is split in three parts:
 
@@ -1713,7 +1860,7 @@ Out of M2c:
 
 | Item | Reason |
 |---|---|
-| RTSP 2.0; RTSPS and SRTP | RTSPS pull is done in M5c1 (`rtsps://`, TCP only; R-S7); SRTP is M5c2b; RTSP 2.0 is not planned |
+| RTSP 2.0; RTSPS and SRTP | RTSPS pull is done in M5c1 (`rtsps://`; R-S7); SRTP is done in M5c2b: a media whose SDP carries an SDES key is decrypted, and an `rtsps://` pull is TCP unless `transport=udp` and the SDP carries SRTP; RTSP 2.0 is not planned |
 | UDP multicast transport; RTSP over HTTP tunnelling | Rare for pull |
 | MP4A-LATM, G.711, Opus, PCM | Outside §2's codec scope; such tracks are skipped with a reason |
 | H.264 packetization-mode 2; H.265 with `sprop-max-don-diff` above 0 | Interleaved, DON reordering; skipped with a reason |
@@ -1973,14 +2120,16 @@ Items accepted for later, not yet placed in a milestone:
   under soak load, and passed alone and in CI. `TestShotsFromAudioOnlyChild`'s
   respawn row (M4c, `internal/transcode`) compares two paced runs, so it is
   a flake risk under load; it has not failed yet.
-- **`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
+- ~~**`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
   M2a): about 1–2 % under parallel race load (7 of 320), before and after the
   arm fix; `stepTo` (failback_test.go) syncs with `Run` only by waiting for
   the readers and a 50 µs sleep, so `Run` can fall behind the fake clock. Fix:
   a handshake that `Run` is idle after each step (13 call sites); raise if CI
-  hits it. M4a runs added three that failed once under full parallel load and
-  passed alone: `TestM2bFailoverRTMPtoSRT`, `TestM3b1SharedPort` ("connection
-  starts at hub video frame 274") and rtspplay's tests.
+  hits it.~~ (Done in M5c2b, R-P21: `stepTo` waits until `Run` is idle and
+  no attempt owes an item.) M4a runs added three that failed once under
+  full parallel load and passed alone: `TestM2bFailoverRTMPtoSRT`,
+  `TestM3b1SharedPort` ("connection starts at hub video frame 274") and
+  rtspplay's tests.
 
 - **ABR: the respawn segment can raise TARGETDURATION** (M4b). While the
   child respawns, the copy rung goes on in the old epoch but rung 0, the
@@ -2128,8 +2277,10 @@ Items accepted for later, not yet placed in a milestone:
 
 - **M5c2a's backlog** (the plan's "Out of M5c2a", and the costs its rulings
   accept):
-  - MIKEY key management for SRTP, which GStreamer and MediaMTX speak;
-    judged in M5c2b, whose SRTP would be SDES only.
+  - MIKEY key management for SRTP, which GStreamer and MediaMTX speak:
+    not in M5c2b, whose SRTP is SDES only (R-P3), so with
+    `server.rtsp.srtp` on they cannot play the RTSPS listener. Listed again
+    in M5c2b's backlog below.
   - Masking the users' password hashes in `GET /api/v1/config` with R-T8's
     mechanism: today an editor reads them and can attack them offline.
   - Secrets encrypted at rest with an external key, a secrets file, or
@@ -2157,6 +2308,35 @@ Items accepted for later, not yet placed in a milestone:
     it holds 4096 keys.
   - `conform`'s SRT read quotes the raw URL when an `srt://` URL does not
     parse (before M5c2a too).
+
+- **M5c2b's backlog** (the plan's "Out of M5c2b", and the costs its rulings
+  accept):
+  - MIKEY key management for SRTP (GStreamer, MediaMTX): not in M5c2b
+    (R-P3). With `server.rtsp.srtp` on, a MIKEY-only player cannot play the
+    RTSPS listener and is served by the plain one; a MIKEY source cannot be
+    pulled with SRTP.
+  - The `AES_CM_128_HMAC_SHA1_32`, AES-256 and AES-GCM (RFC 7714) suites,
+    MKI, rekey and a non-zero key derivation rate (R-P2, R-P8). Until then a
+    source that offers only those is skipped with `SRTP suite not
+    supported`, and a pull that joins a source whose key has run past 65536
+    packets fails authentication, since SDES signals no rollover counter.
+  - `auto` trying UDP on `rtsps://` (R-P13): today it is TCP, as at M5c1.
+  - `logging.Scrub` judging the rest of a line (R-P18): see `logging` under
+    M5a's deferred minors.
+  - The five costs of R-P18's rule (Task 1 of the M5c2b plan): under a `url`
+    key, a value that rule 3 shows as the bare mask does not resolve on
+    write-back when the stream API shows another form of it, so it is
+    retyped after an edit of the config, as under frozen exception 14; a
+    scalar that is not under a `url` key and does not start with a URL keeps
+    the token view (`see http://gw/f?u=rtsp://admin:p wSECRET@cam/s` still
+    shows ` wSECRET@cam/s`); a tab in place of the space in such a scalar
+    still shows the tail; a secret whose tail reads as a clean continuation
+    of the token round's form still shows that tail; and, a gap of the token
+    round that predates the rule, a URL after a `#` inside another URL's
+    fragment value keeps its secret in a scalar.
+  - R-P9: a source with more than 8 SSRCs under one key has the packets of
+    the ninth dropped and counted (on a pull as `reason="auth"`, at the
+    server as a protocol error); the cap is a constant.
 
 #### M3b3 deferred minors
 
@@ -2282,13 +2462,21 @@ Items accepted for later, not yet placed in a milestone:
 - logging: scrubbing is tested in the JSON format only; a URL password
   with a literal space leaves its tail unscrubbed (such a URL is invalid
   anyway); the doc should say that struct fields are not scrubbed by name
-  (a `Password` field in a URL-less struct passes).
+  (a `Password` field in a URL-less struct passes). R-P18 of M5c2b keeps
+  `logging.Scrub` by token, since a log line is prose and judging the rest
+  of a line would swallow the reason after every URL: a log line that
+  quotes one of the four N1 shapes unredacted (a URL whose secret holds a
+  space, and runs on past it) shows the tail of its secret. Every URL that
+  reaches a log today goes through `redact.URL` on the whole value, which
+  hides it; judging the rest of a line in `logging.Scrub` is the backlog
+  item.
 - spec: `redact.Masked` refuses any RTMP stream key that ends in the mask
   (a false positive); ~~a full
   `layout` list (`video` and `audio`) is not normalised to the empty one, so
   that edit rebuilds needlessly~~ (done in M5b1, R-E2).
-- hub: `Refuse("")` refuses everything and is unguarded (no caller passes
-  it); `TestRefuseRace` asserts only that nothing panics.
+- hub: ~~`Refuse("")` refuses everything and is unguarded (no caller passes
+  it)~~ (done in M5c2b, R-P21: an empty prefix is ignored); `TestRefuseRace`
+  asserts only that nothing panics.
 - auth: `TestLimiterRefusedReserveEvictsNothing` passes trivially.
 - config: the branch of a real directory `fsync` failure is untested; the
   same fault is a
@@ -2457,6 +2645,22 @@ branches. That is a repository setting, which no commit can change.
   - `TestM5c2aWriteOnly`'s two push ids come from two streams pushing to
     one unreachable URL, not from cam's push: sink's listen path takes one
     publisher.
+
+#### M5c2b deferred minors
+
+- redact and config (Task 1): a URL value that holds a control character
+  (below 0x20, or 0x7f, other than a tab) is judged by its tokens (rule 4),
+  so the tail of a secret that holds a space after it can show, as at base.
+- config (Task 1): the `#srt` scalar shape, a token-round gap that predates
+  M5c2b (a URL after a `#` in another URL's fragment value), is kept as a
+  `FuzzMask` seed.
+- pkg/srtp (Task 2): a `Context` keeps its six raw session keys for life,
+  since `export_test.go` needs them.
+- pkg/rtsp (Task 3): `Serve` leaves its listener open when the UDP pair
+  fails to bind (a path that predates M5c2b; `internal/server` closes it
+  itself).
+- The deferred minors of Tasks 1 to 7 that the final fix wave does not fix:
+  the controller adds them after the final review.
 
 ### Carried from M1
 
