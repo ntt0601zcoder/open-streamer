@@ -1433,6 +1433,9 @@ func FuzzMask(f *testing.F) {
 	}
 	// An RTMP key under a url key, then words that read as a path.
 	f.Add([]byte("    url:   0000000/0"), uint16(len("    url:  ")), uint8(3), uint8(0))
+	// A comment planted after a lone CR, which ends a line as a line feed
+	// does: the line before it holds maxRests tokens.
+	f.Add([]byte("# a://b c://d e://f g://h\rx: 1"), uint16(len("# a://b c://d e://f g://h\rx: 1")), uint8(12), uint8(3))
 	seps := []string{" ", "\n", "\n# ", " # ", "\r\n", "\t", "#", ",#"}
 	f.Fuzz(func(t *testing.T, text []byte, pos uint16, which, sep uint8) {
 		if len(text) > 1<<12 {
@@ -1493,7 +1496,7 @@ func FuzzMask(f *testing.F) {
 				// token by token: the tail of a secret that holds a space
 				// stays there (R-T8's accepted residual, restOfLine).
 				bounded := true
-				for line := range strings.SplitSeq(string(in), "\n") {
+				for line := range strings.FieldsFuncSeq(string(in), func(r rune) bool { return r == '\n' || r == '\r' }) {
 					if strings.Contains(line, fuzzSecret) && (len(tokens(line)) > maxRests || len(line) > maxToken) {
 						bounded = false
 					}

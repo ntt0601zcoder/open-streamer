@@ -12,3 +12,6 @@ func dieBySegv() { os.Exit(1) }
 
 // processGone cannot be asked here; it reports true.
 func processGone(int) bool { return true }
+
+// openFDs cannot be counted here; it reports -1 and the check is skipped.
+func openFDs() int { return -1 }

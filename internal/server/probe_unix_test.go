@@ -23,3 +23,13 @@ func dieBySegv() {
 func processGone(pid int) bool {
 	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
+
+// openFDs counts the process's open file descriptors, the one that reads
+// the directory included; it is -1 where /dev/fd cannot be read.
+func openFDs() int {
+	es, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		return -1
+	}
+	return len(es)
+}

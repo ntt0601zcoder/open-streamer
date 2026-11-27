@@ -670,48 +670,50 @@ func TestServerMetricsParse(t *testing.T) {
 }
 
 func TestServerBindFailure(t *testing.T) {
+	// The failing address stays bound for the whole test. Every other
+	// listener takes a port of the system's choosing, so the test never
+	// binds again a port it closed.
 	held := listenTCP(t, "127.0.0.1:0")
 	defer held.Close()
 	heldUDP := listenUDP(t, "127.0.0.1:0")
 	defer heldUDP.Close()
-	// Every port is named, so that the test can see the others free again;
-	// they are ports that were free a moment ago.
-	free := func(network string) string {
-		if network == "udp" {
-			pc := listenUDP(t, "127.0.0.1:0")
-			defer pc.Close()
-			return pc.LocalAddr().String()
-		}
-		ln := listenTCP(t, "127.0.0.1:0")
-		defer ln.Close()
-		return ln.Addr().String()
-	}
 	keys := []string{"http", "api", "rtmp", "rtsp", "srt"}
-	for _, failing := range keys {
-		addrs := map[string]string{"http": free("tcp"), "api": free("tcp"), "rtmp": free("tcp"), "rtsp": free("tcp"), "srt": free("udp")}
-		addrs[failing] = held.Addr().String()
+	// start runs New with the failing key on the held address, and returns
+	// that address, the descriptors open before New, and New's error.
+	start := func(failing string) (addr string, before int, err error) {
+		addr = held.Addr().String()
 		if failing == "srt" {
-			addrs[failing] = heldUDP.LocalAddr().String()
+			addr = heldUDP.LocalAddr().String()
 		}
 		text := "version: 1\nserver:\n"
 		for _, k := range keys {
-			text += "  " + k + ": {listen: \"" + addrs[k] + "\"}\n"
+			listen := "127.0.0.1:0"
+			if k == failing {
+				listen = addr
+			}
+			text += "  " + k + ": {listen: \"" + listen + "\"}\n"
 		}
 		text += usersYAML()
-		_, err := New(writeConfig(t, text), Options{LogOut: io.Discard, RequiredIterations: testIter})
+		path := writeConfig(t, text)
+		before = openFDs()
+		_, err = New(path, Options{LogOut: io.Discard, RequiredIterations: testIter})
+		return addr, before, err
+	}
+	// A warm-up that is not asserted on: what the process opens once (the
+	// resolver, the random source) is open before the first count.
+	_, _, _ = start(keys[0])
+	for _, failing := range keys {
+		addr, before, err := start(failing)
 		require.Error(t, err, failing)
-		assert.Contains(t, err.Error(), addrs[failing], failing)
+		assert.Contains(t, err.Error(), addr, failing)
 		assert.Contains(t, err.Error(), failing+".listen", failing)
-		// No other listener is left bound.
-		for _, k := range keys {
-			switch k {
-			case failing:
-			case "srt":
-				require.NoError(t, listenUDP(t, addrs[k]).Close(), "%s fails: %s is still bound", failing, k)
-			default:
-				require.NoError(t, listenTCP(t, addrs[k]).Close(), "%s fails: %s is still bound", failing, k)
-			}
+		// No other listener is left bound: every descriptor New opened is
+		// closed again.
+		if before < 0 {
+			continue
 		}
+		require.Eventually(t, func() bool { return openFDs() <= before }, 2*time.Second, 10*time.Millisecond,
+			"%s fails: a listener is still bound", failing)
 	}
 }
 
