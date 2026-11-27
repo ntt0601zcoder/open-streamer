@@ -219,9 +219,10 @@ jobs:
   # SRT output that requires a passphrase and is refused without it; the
   # other M5c2a scenarios run in the test job). After M5c1 the whole set
   # took about 90 s with -race on an amd64 workstation, and
-  # TestM5c2aSRTFFmpeg adds about 15 s: well inside the 10 min timeout of
-  # this job's step. Their only peers are the bundle and apt's ffmpeg and
-  # ffprobe, so OS_REQUIRE_PEERS=1 turns a missing one into a failure. The
+  # TestM5c2aSRTFFmpeg adds about 15 s and TestM5c2bFFmpeg 10 to 15 s more:
+  # well inside the 10 min timeout of this job's step. Their only peers are
+  # the bundle and apt's ffmpeg and ffprobe, so OS_REQUIRE_PEERS=1 turns a
+  # missing one into a failure. The
   # VLC and GStreamer rows stay amd64-only, and so do the SRT and RTSP rows
   # that need more than ffmpeg: TestM4aVLC, TestM4bPlayers and
   # TestM5c2aPlayers are not in the pattern (they run in the test job), and

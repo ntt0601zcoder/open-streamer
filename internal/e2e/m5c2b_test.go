@@ -14,6 +14,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +54,13 @@ const (
 	m5c2bFrames = 100
 	// m5c2bKey is the stream key of TestM5c2bFFmpeg's RTMP publish path.
 	m5c2bKey = "srtpkey-0123456789"
+	// m5c2bQuick is the deadline of an ffmpeg run that only reads its help
+	// or copies a file.
+	m5c2bQuick = 15 * time.Second
+	// m5c2bTLSBytes is the most the server may send over TLS to a client
+	// whose session is over UDP: RTSP answers only, where the media of the
+	// same time is several hundred KB.
+	m5c2bTLSBytes = 64 << 10
 	// m5c2bHostile is how many datagrams of random bytes, and how many plain
 	// receiver reports, TestM5c2bNoKeysLeak sends to the RTCP port.
 	m5c2bHostile = 20
@@ -92,7 +101,13 @@ type m5c2bRun struct {
 // whole at m5c2bPeer or at the end of the test.
 func m5c2bExec(t *testing.T, bin string, args ...string) m5c2bRun {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), m5c2bPeer)
+	return m5c2bExecFor(t, m5c2bPeer, bin, args...)
+}
+
+// m5c2bExecFor is m5c2bExec with the deadline d.
+func m5c2bExecFor(t *testing.T, d time.Duration, bin string, args ...string) m5c2bRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), d)
 	defer cancel()
 	cmd := testpeer.Host(bin).Command(ctx, t, testpeer.Run{}, args...)
 	var out, errb bytes.Buffer
@@ -154,13 +169,35 @@ func m5c2bDecoded(t *testing.T, what string, r m5c2bRun) {
 }
 
 // m5c2bVerify is the ffmpeg arguments that verify an rtsps:// server
-// against the CA, or none when bin's RTSP demuxer cannot (ffmpeg 6.1).
+// against the CA, or none when bin's RTSP demuxer cannot (ffmpeg 6.1). It
+// asks bin's help, as m5c1RTSPVerifies does, within m5c2bQuick.
 func m5c2bVerify(t *testing.T, m *m5c1, bin string) []string {
 	t.Helper()
-	if !m5c1RTSPVerifies(t, bin) {
+	r := m5c2bExecFor(t, m5c2bQuick, bin, "-hide_banner", "-h", "demuxer=rtsp")
+	require.False(t, r.killed, "%s -h: killed at its %v deadline", bin, m5c2bQuick)
+	require.NoError(t, r.err, "%s -h: %s", bin, r.stderr)
+	if !strings.Contains(r.stdout, "tls_verify") || !strings.Contains(r.stdout, "ca_file") {
 		return nil
 	}
 	return []string{"-tls_verify", "1", "-ca_file", m.caFile}
+}
+
+// m5c2bClip is loopClip's clip of passes copies of the fixture h264_aac.ts,
+// made within m5c2bQuick.
+func m5c2bClip(t *testing.T, ffmpeg string, passes int) string {
+	t.Helper()
+	src, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", "h264_aac.ts"))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	list := strings.Repeat("file '"+src+"'\n", passes)
+	listPath := filepath.Join(dir, "list.txt")
+	require.NoError(t, os.WriteFile(listPath, []byte(list), 0o600))
+	out := filepath.Join(dir, "clip.ts")
+	r := m5c2bExecFor(t, m5c2bQuick, ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+		"-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-f", "mpegts", out)
+	require.False(t, r.killed, "the clip: ffmpeg killed at its %v deadline", m5c2bQuick)
+	require.NoError(t, r.err, "the clip: %s", r.stderr)
+	return out
 }
 
 // m5c2bPublish starts ffmpeg with args, which publish to the listen input
@@ -311,6 +348,9 @@ type m5c2bTap struct {
 	// setups are the Transport headers of the SETUP requests, and replies
 	// those of the responses that carry one.
 	setups, replies []string
+	// crypto are the a=crypto values of the answers' bodies: the keys the
+	// server handed the clients.
+	crypto []string
 	// frames counts the interleaved frames from the server, and bytes every
 	// byte it sent.
 	frames, bytes int64
@@ -385,8 +425,11 @@ func (tap *m5c2bTap) watch(dst io.WriteCloser, src io.Reader, fromClient bool) {
 			}
 			continue
 		}
-		var h rtsp.Header
-		method := ""
+		var (
+			h      rtsp.Header
+			method string
+			crypto []string
+		)
 		if fromClient {
 			req, err := rtsp.ReadRequest(br, rtsp.Limits{})
 			if err != nil {
@@ -399,9 +442,13 @@ func (tap *m5c2bTap) watch(dst io.WriteCloser, src io.Reader, fromClient bool) {
 				return
 			}
 			h = resp.Header
+			for _, md := range m5c2bSDP(resp.Body) {
+				crypto = append(crypto, md.crypto...)
+			}
 		}
 		tr := h.Get("Transport")
 		tap.mu.Lock()
+		tap.crypto = append(tap.crypto, crypto...)
 		switch {
 		case method == "SETUP":
 			tap.setups = append(tap.setups, tr)
@@ -418,6 +465,13 @@ func (tap *m5c2bTap) seen() (setups, replies []string, frames, n int64) {
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
 	return slices.Clone(tap.setups), slices.Clone(tap.replies), atomic.LoadInt64(&tap.frames), atomic.LoadInt64(&tap.bytes)
+}
+
+// keys is the a=crypto values the server has handed out through the tap.
+func (tap *m5c2bTap) keys() []string {
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	return slices.Clone(tap.crypto)
 }
 
 // m5c2bCounter counts the bytes read through it.
@@ -465,7 +519,7 @@ func TestM5c2bFFmpeg(t *testing.T) {
 	m := m5c2bServer(t, false)
 	pub := "rtmp://" + m.addrs.RTMP + "/pub/" + m5c2bKey
 	m.create(t, m5aSpec("cam", pub+"?mode=listen"))
-	clip := loopClip(t, ffmpeg, "h264_aac.ts", 20, 0)
+	clip := m5c2bClip(t, ffmpeg, 20)
 	published := m5c2bPublish(t, m, ffmpeg, "cam", 2*time.Minute, "-re", "-i", clip, "-c", "copy", "-f", "flv", pub)
 
 	// The two DESCRIBE answers.
@@ -586,10 +640,11 @@ func m5c2bConform(t *testing.T, m *m5c1, names ...string) {
 // the same with transport=udp, the end-to-end proof of SRTP over UDP, both
 // with the test CA. viaudp pulls through a tap (m5c2bTap), the one way this
 // test sees the transport the server set up for a client it does not
-// drive: both SETUPs offer client_port and are answered with client_port
-// and server_port, never interleaved, and no interleaved frame comes back
-// on the TLS connection. Each becomes live, conform reads its HLS without a
-// violation, /metrics counts the two RTSP sessions, and
+// drive: every SETUP (two a session) offers client_port and is answered
+// with client_port and server_port, never interleaved, no interleaved frame
+// comes back on the TLS connection, and the server sends at most 64 KiB
+// over it while conform reads 4 s. Each becomes live, conform reads its HLS without a
+// violation, /metrics comes to count the two RTSP sessions, and
 // openstreamer_stream_input_srtp_dropped_total{stream=…} is 0 for auth and
 // replay for both, as the server's SRTCP drops are for every reason. A
 // server with srtp off: offudp, which pulls its rtsps:// URL with
@@ -613,18 +668,30 @@ func TestM5c2bPull(t *testing.T) {
 	m.hub(t, "viaudp", live)
 	m5c2bConform(t, m, "viatcp", "viaudp")
 
+	// Two SETUPs a session: a pull that reconnected once has set up twice.
 	setups, replies, frames, n := tap.seen()
-	require.Len(t, setups, 2, "viaudp's SETUPs: %q", setups)
-	require.Len(t, replies, 2, "the replies to viaudp's SETUPs: %q", replies)
-	for i := range setups {
-		assert.True(t, strings.HasPrefix(setups[i], "RTP/SAVP;unicast;client_port="), "SETUP %d offered %q", i, setups[i])
-		assert.Contains(t, replies[i], "client_port=", "reply %d", i)
-		assert.Contains(t, replies[i], "server_port=", "reply %d", i)
-		assert.NotContains(t, replies[i], "interleaved", "reply %d", i)
+	require.GreaterOrEqual(t, len(setups), 2, "viaudp's SETUPs: %q", setups)
+	require.Zero(t, len(setups)%2, "viaudp's SETUPs come two to a session: %q", setups)
+	require.GreaterOrEqual(t, len(replies), 2, "the replies to viaudp's SETUPs: %q", replies)
+	for i, tr := range setups {
+		assert.True(t, strings.HasPrefix(tr, "RTP/SAVP;unicast;client_port="), "SETUP %d offered %q", i, tr)
+	}
+	for i, tr := range replies {
+		assert.Contains(t, tr, "client_port=", "reply %d", i)
+		assert.Contains(t, tr, "server_port=", "reply %d", i)
+		assert.NotContains(t, tr, "interleaved", "reply %d", i)
 	}
 	assert.Zero(t, frames, "interleaved frames on viaudp's TLS connection")
+	// The media went elsewhere: what the server sent over TLS while conform
+	// read 4 s is RTSP answers alone. (It also shows that the tap read the
+	// stream to its end, not that its parser gave up before a frame.)
+	assert.LessOrEqual(t, n, int64(m5c2bTLSBytes), "bytes the server sent over TLS to viaudp")
 	t.Logf("viaudp: SETUP %q, replies %q; %d bytes over TLS from the server", setups, replies, n)
-	assert.Equal(t, 2.0, m.metric(t, "openstreamer_output_sessions", "output", "rtsp"), "the RTSP sessions: viatcp's and viaudp's")
+	var sessions float64
+	m5aUntil(t, m5aWait, func() bool {
+		sessions = m.metric(t, "openstreamer_output_sessions", "output", "rtsp")
+		return sessions == 2
+	}, "the RTSP sessions are viatcp's and viaudp's: %v", &sessions)
 	for _, name := range []string{"viatcp", "viaudp"} {
 		for _, reason := range []string{"auth", "replay"} {
 			assert.Zero(t, m.metric(t, "openstreamer_stream_input_srtp_dropped_total", "stream", name, "reason", reason),
@@ -663,21 +730,20 @@ func TestM5c2bPull(t *testing.T) {
 	m5c2bConform(t, off, "offtcp")
 }
 
-// m5c2bSecrets are the texts of an SDP's keys that must never show: the
-// inline value of each a=crypto, and the hex of its master key and of its
-// master salt, in both cases.
-func m5c2bSecrets(t *testing.T, media []m5c2bMedia) []string {
+// m5c2bSecrets are the texts of keys that must never show, from a=crypto
+// values: the inline value of each, and the hex of its master key and of
+// its master salt, in both cases.
+func m5c2bSecrets(t *testing.T, crypto []string) []string {
 	t.Helper()
-	out := make([]string, 0, 5*len(media))
-	for i, md := range media {
-		require.Len(t, md.crypto, 1, "media %d: one a=crypto", i)
-		f := strings.Fields(md.crypto[0])
-		require.Len(t, f, 3, "media %d: a=crypto has a tag, a suite and a key", i)
+	out := make([]string, 0, 5*len(crypto))
+	for i, c := range crypto {
+		f := strings.Fields(c)
+		require.Len(t, f, 3, "key %d: a=crypto has a tag, a suite and a key", i)
 		inline, ok := strings.CutPrefix(f[2], "inline:")
-		require.True(t, ok, "media %d: an inline key", i)
+		require.True(t, ok, "key %d: an inline key", i)
 		raw, err := base64.StdEncoding.DecodeString(inline)
-		require.NoError(t, err, "media %d", i)
-		require.Len(t, raw, 30, "media %d: a 16-byte key and a 14-byte salt", i)
+		require.NoError(t, err, "key %d", i)
+		require.Len(t, raw, 30, "key %d: a 16-byte key and a 14-byte salt", i)
 		key, salt := hex.EncodeToString(raw[:16]), hex.EncodeToString(raw[16:])
 		out = append(out, inline, key, salt, strings.ToUpper(key), strings.ToUpper(salt))
 	}
@@ -733,16 +799,22 @@ func m5c2bPlainRR(ssrc uint32) []byte {
 // TestM5c2bNoKeysLeak scans for the keys with the log at debug level. A raw
 // client over TLS does DESCRIBE, SETUP and PLAY of cam over UDP, reads
 // SRTP that the SDP's keys unprotect, and holds the session while ffmpeg
-// plays another, interleaved. From the raw client's SDP: the inline text of
-// each a=crypto and the hex of its key and of its salt. pulludp pulls cam
-// over rtsps:// with transport=udp and plays, and badca pulls it through a
-// front that presents another CA's certificate and so fails, so that the
-// pull side's log lines, statuses and last error are in the scan. None of
-// the key texts, and neither "inline:" nor "a=crypto", is in the log, in
-// /metrics, in GET /api/v1/streams, in any stream's status or last error,
-// in GET /api/v1/config or in the config file. Then the raw client sends 20
-// datagrams of random bytes and 20 plain receiver reports to the server's
-// RTCP port from its own: the server serves on (the session still gets
+// plays another, interleaved. pulludp pulls cam over rtsps:// with
+// transport=udp and plays; it and ffmpeg go through a tap (m5c2bTap) that
+// keeps the a=crypto values the server hands them, since every DESCRIBE
+// draws new keys. badca pulls cam through a front that presents another
+// CA's certificate and so fails, so that the pull side's log lines,
+// statuses and last error are in the scan, and a client that trusts
+// another CA fails a handshake with the RTSPS listener, so that the log
+// holds a debug-level record. The key texts are the inline value of each
+// a=crypto, of the raw client's SDP and of every answer through the tap,
+// and the hex of its key and of its salt. None of them, and neither
+// "inline:" nor "a=crypto", is in the log, in /metrics, in GET
+// /api/v1/streams, in any stream's GET, status or last error (all of them
+// as the editor and as the viewer), in GET /api/v1/config or in the config
+// file. Then, after a GET_PARAMETER that keeps the raw session alive, the
+// raw client sends 20 datagrams of random bytes and 20 plain receiver
+// reports to the server's RTCP port from its own: the server serves on (the session still gets
 // authentic SRTP and answers GET_PARAMETER, and the pull plays), the plain
 // counter has risen by at least 20, and the scan is repeated. ffmpeg's
 // reports are not counted on: over the interleaved channel it sends none
@@ -761,7 +833,12 @@ func TestM5c2bNoKeysLeak(t *testing.T) {
 	desc := raw.describe(t, camURL)
 	media := m5c2bSDP(desc.Body)
 	require.Len(t, media, 2, "cam's SDP: %d media", len(media))
-	secrets := m5c2bSecrets(t, media)
+	rawKeys := make([]string, 0, len(media))
+	for i, md := range media {
+		require.Len(t, md.crypto, 1, "media %d: one a=crypto", i)
+		rawKeys = append(rawKeys, md.crypto[0])
+	}
+	secrets := m5c2bSecrets(t, rawKeys)
 	base := desc.Header.Get("Content-Base")
 	require.NotEmpty(t, base)
 	tracks := make([]*m5c2bUDP, len(media))
@@ -797,14 +874,17 @@ func TestM5c2bNoKeysLeak(t *testing.T) {
 	m5aUntil(t, 5*time.Second, authentic, "both tracks get SRTP that the SDP's keys unprotect")
 
 	// ffmpeg plays another session, interleaved, while the pulls start.
+	// It and pulludp go through a tap, which keeps the keys the server
+	// hands them: the scan looks for those too.
+	tap := m5c2bRelay(t, m)
+	tapURL := "rtsps://" + tap.addr + "/live/cam"
 	played := make(chan m5c2bRun, 1)
-	go func() {
-		played <- m5c2bDecode(t, ffmpeg, slices.Concat(m5c2bVerify(t, m, ffmpeg), []string{"-rtsp_transport", "tcp"}), camURL)
-	}()
+	ffArgs := slices.Concat(m5c2bVerify(t, m, ffmpeg), []string{"-rtsp_transport", "tcp"})
+	go func() { played <- m5c2bDecode(t, ffmpeg, ffArgs, tapURL) }()
 	other := tlstest.NewCA(t)
 	badFront := testpeer.TLSFront(t, m.addrs.RTSP, other.Server(t))
 	since := time.Now()
-	m.create(t, m5c2bHLS("pulludp", camURL+"?transport=udp"))
+	m.create(t, m5c2bHLS("pulludp", tapURL+"?transport=udp"))
 	m.create(t, m5c2bHLS("badca", "rtsps://"+badFront+"/live/cam?transport=udp"))
 	m.hub(t, "pulludp", since)
 	var bad stream.Status
@@ -819,22 +899,35 @@ func TestM5c2bNoKeysLeak(t *testing.T) {
 		require.Fail(t, "ffmpeg did not return")
 	}
 	assert.Contains(t, m.logs.String(), badFront+"/live/cam", "badca's failure is in the log")
+	// A handshake the client refuses (another CA) is the server's debug
+	// line: the scan reads the log at debug level.
+	_, err := m5c1Dial(t, m.addrs.RTSPS, other.Client())
+	require.Error(t, err, "a client that trusts another CA")
+	m5aUntil(t, 5*time.Second, func() bool { return strings.Contains(m.logs.String(), `"level":"DEBUG"`) },
+		"the log holds a debug-level record")
 
-	forbidden := slices.Concat(secrets, []string{"inline:", "a=crypto"})
 	names := []string{"cam", "pulludp", "badca"}
+	eye := m.as(m5aViewer, m5aViewerPW)
 	scan := func(when string) {
 		t.Helper()
+		// The keys handed to ffmpeg and to pulludp, at every DESCRIBE.
+		handed := tap.keys()
+		require.GreaterOrEqual(t, len(handed), 4, "ffmpeg's and pulludp's keys, two media each")
+		forbidden := slices.Concat(secrets, m5c2bSecrets(t, handed), []string{"inline:", "a=crypto"})
 		texts := map[string]string{"the log": m.logs.String()}
-		for _, path := range []string{"/metrics", "/api/v1/streams"} {
-			code, body := m.get(t, path)
-			require.Equal(t, http.StatusOK, code, path)
-			texts[path] = string(body)
+		for _, who := range []*m5a{m.m5a, eye} {
+			paths := make([]string, 0, 2+2*len(names))
+			paths = append(paths, "/metrics", "/api/v1/streams")
+			for _, name := range names {
+				paths = append(paths, "/api/v1/streams/"+name, "/api/v1/streams/"+name+"/status")
+			}
+			for _, path := range paths {
+				code, body := who.get(t, path)
+				require.Equal(t, http.StatusOK, code, "%s as %s", path, who.user)
+				texts[path+" as "+who.user] = string(body)
+			}
 		}
 		for _, name := range names {
-			path := "/api/v1/streams/" + name + "/status"
-			code, body := m.get(t, path)
-			require.Equal(t, http.StatusOK, code, path)
-			texts[path] = string(body)
 			texts[name+"'s last error"] = m.status(t, name).LastError
 		}
 		texts["GET /api/v1/config"], _ = m.configText(t)
@@ -844,9 +937,15 @@ func TestM5c2bNoKeysLeak(t *testing.T) {
 				assert.NotContains(t, text, s, "%s, %s", what, when)
 			}
 		}
-		t.Logf("%s: %d texts scanned for %d key texts, %d bytes of log", when, len(texts), len(forbidden), len(texts["the log"]))
+		t.Logf("%s: %d texts scanned for %d key texts (%d keys handed out through the tap), %d bytes of log",
+			when, len(texts), len(forbidden), len(handed), len(texts["the log"]))
 	}
 	scan("before the hostile datagrams")
+
+	// The raw session is kept alive across what follows: the session
+	// timeout is 60 s, and an RTSP request is a sign of life.
+	resp = raw.do(t, "GET_PARAMETER", base)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "GET_PARAMETER on the session: %s", resp.Reason)
 
 	// Random bytes and plain reports to the RTCP port, from the raw
 	// client's RTCP address of the first track.
