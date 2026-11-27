@@ -46,13 +46,20 @@ type Server struct {
 		App       string `yaml:"app"`
 	} `yaml:"rtmp"`
 	// RTSP is the shared RTSP server: an empty listen turns the plain
-	// listener off; app defaults to "live" and is shared by both; udp
-	// applies to the plain listener and needs its listen.
+	// listener off; app defaults to "live" and is shared by both. srtp
+	// (default off) needs tls_listen: every RTSPS session then carries
+	// SRTP keyed by SDES inside TLS; the plain listener never does. udp
+	// binds one RTP/RTCP pair for the plain listener's sessions and, with
+	// srtp, for the RTSPS ones; it needs listen, or tls_listen and srtp.
+	// The pair binds on listen's host, else on tls_listen's; with udp,
+	// srtp and both listeners the two must name the same host ("" and
+	// 0.0.0.0 are one).
 	RTSP struct {
 		Listen    string `yaml:"listen"`
 		TLSListen string `yaml:"tls_listen"`
 		App       string `yaml:"app"`
 		UDP       bool   `yaml:"udp"`
+		SRTP      bool   `yaml:"srtp"`
 	} `yaml:"rtsp"`
 	// SRT is the shared SRT server: an empty listen turns it off; app
 	// defaults to "live"; latency_ms defaults to 120, from 1 to 65535.
@@ -164,9 +171,7 @@ func (s Server) check() []error {
 		}
 	}
 	errs = append(errs, r.checkTLS()...)
-	if r.RTSP.UDP && r.RTSP.Listen == "" {
-		errs = append(errs, fmt.Errorf("server.rtsp.udp: needs server.rtsp.listen"))
-	}
+	errs = append(errs, r.checkRTSP()...)
 	if r.SRT.LatencyMS < 1 || r.SRT.LatencyMS > 65535 {
 		errs = append(errs, fmt.Errorf("server.srt.latency_ms: %d, want 1 to 65535", r.SRT.LatencyMS))
 	}
@@ -220,6 +225,44 @@ func (s Server) checkTLS() []error {
 		}
 	}
 	return errs
+}
+
+// checkRTSP returns the errors of server.rtsp's srtp and udp in the
+// resolved section s (R-P6): srtp needs tls_listen; udp needs listen, or
+// tls_listen and srtp; and with udp, srtp and both listeners, the one UDP
+// pair serves both, so they must name the same host.
+func (s Server) checkRTSP() []error {
+	r := s.RTSP
+	var errs []error
+	if r.SRTP && r.TLSListen == "" {
+		errs = append(errs, fmt.Errorf("server.rtsp.srtp: needs server.rtsp.tls_listen"))
+	}
+	if r.UDP && r.Listen == "" && (!r.SRTP || r.TLSListen == "") {
+		errs = append(errs, fmt.Errorf("server.rtsp.udp: needs server.rtsp.listen"))
+	}
+	if r.UDP && r.SRTP && r.Listen != "" && r.TLSListen != "" {
+		// A listen that is not host:port has its own error already.
+		a, aerr := udpHost(r.Listen)
+		b, berr := udpHost(r.TLSListen)
+		if aerr == nil && berr == nil && a != b {
+			errs = append(errs, fmt.Errorf("server.rtsp.srtp: with udp, listen and tls_listen must name the same host"))
+		}
+	}
+	return errs
+}
+
+// udpHost is the host the RTSP server's UDP pair binds on for the listen
+// address addr: its host, with "" read as 0.0.0.0, every interface, as
+// the server reads it.
+func udpHost(addr string) (string, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("config: udp host: %w", err)
+	}
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	return host, nil
 }
 
 // checkListen accepts "" and host:port with a decimal port from 0 to

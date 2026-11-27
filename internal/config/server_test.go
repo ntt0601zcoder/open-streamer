@@ -284,3 +284,63 @@ func TestParseTLSKeys(t *testing.T) {
 	require.ErrorAs(t, err, &se)
 	assert.Contains(t, err.Error(), "cert")
 }
+
+func TestRTSPSRTPConfig(t *testing.T) {
+	const sameHost = "server.rtsp.srtp: with udp, listen and tls_listen must name the same host"
+	rtsp := func(listen, tlsListen string, udp, srtp bool) func(*Server) {
+		return func(s *Server) {
+			withTLS(s)
+			s.RTSP.Listen, s.RTSP.TLSListen, s.RTSP.UDP, s.RTSP.SRTP = listen, tlsListen, udp, srtp
+		}
+	}
+	cases := []struct {
+		name string
+		set  func(*Server)
+		want []string // nil means the section passes
+	}{
+		{"srtp with tls_listen", rtsp("", ":5555", false, true), nil},
+		{"srtp without tls_listen", rtsp(":5554", "", false, true), []string{"server.rtsp.srtp: needs server.rtsp.tls_listen"}},
+		{"udp with tls_listen and srtp, no listen", rtsp("", ":5555", true, true), nil},
+		{"udp with tls_listen, no srtp, no listen", rtsp("", ":5555", true, false), []string{"server.rtsp.udp: needs server.rtsp.listen"}},
+		{"udp, srtp, a host and none", rtsp("127.0.0.1:5554", ":5555", true, true), []string{sameHost}},
+		{"udp, srtp, no host on either", rtsp(":5554", ":5555", true, true), nil},
+		{"udp, srtp, no host and 0.0.0.0", rtsp(":5554", "0.0.0.0:5555", true, true), nil},
+		{"udp, srtp, 0.0.0.0 and ::1", rtsp("0.0.0.0:5554", "[::1]:5555", true, true), []string{sameHost}},
+		// Without udp there is no pair, and the hosts are free.
+		{"srtp, two hosts, no udp", rtsp("127.0.0.1:5554", ":5555", false, true), nil},
+		// Without srtp the pair is the plain listener's alone, as before.
+		{"udp, two hosts, no srtp", rtsp("127.0.0.1:5554", ":5555", true, false), nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var s Server
+			c.set(&s)
+			errs := s.check()
+			got := make([]string, 0, len(errs))
+			for _, err := range errs {
+				got = append(got, err.Error())
+			}
+			if c.want == nil {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Equal(t, c.want, got)
+		})
+	}
+
+	// The key is parsed under server.rtsp, and is off by default.
+	p, err := Parse([]byte(head()+"server:\n  tls: {cert_file: /c.pem, key_file: /k.pem}\n  rtsp: {tls_listen: \":5555\", srtp: true}\n"), testOpt)
+	require.NoError(t, err)
+	assert.True(t, p.Doc.Server.RTSP.SRTP)
+	var off Server
+	assert.False(t, off.Resolved().RTSP.SRTP)
+
+	// A change of the key is a change of the server section, which needs a
+	// restart as every other key of it does.
+	var s Server
+	rtsp("", ":5555", false, false)(&s)
+	o := s
+	o.RTSP.SRTP = true
+	assert.Equal(t, []string{"server.rtsp.srtp"}, s.Diff(o))
+	assert.Equal(t, []string{"server.rtsp.srtp"}, o.Diff(s))
+}
