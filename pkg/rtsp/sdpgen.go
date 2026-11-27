@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/pion/sdp/v3"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 // TrackDesc describes one track of a server-side SDP.
@@ -30,6 +32,23 @@ type TrackDesc struct {
 // a=control:trackID=<index>, the position in tracks; the session carries
 // a=control:* and a=range:npt=now-. origin is the o= line's address.
 func BuildSDP(origin string, tracks []TrackDesc) ([]byte, error) {
+	return buildSDP(origin, tracks, nil)
+}
+
+// BuildSDPSecure is BuildSDP for SRTP with SDP security descriptions (RFC
+// 4568): every m= line says RTP/SAVP and every media carries one
+// "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:" with keys[i], the key of
+// tracks[i]. It needs one key per track. The result holds the keys: send it
+// only over TLS and never log it.
+func BuildSDPSecure(origin string, tracks []TrackDesc, keys []srtp.Keys) ([]byte, error) {
+	if len(keys) != len(tracks) {
+		return nil, errors.New("rtsp: build sdp: one key per track is needed")
+	}
+	return buildSDP(origin, tracks, keys)
+}
+
+// buildSDP is BuildSDP, or BuildSDPSecure when keys is not nil.
+func buildSDP(origin string, tracks []TrackDesc, keys []srtp.Keys) ([]byte, error) {
 	if len(tracks) == 0 {
 		return nil, errors.New("rtsp: build sdp: no tracks")
 	}
@@ -56,6 +75,10 @@ func BuildSDP(origin string, tracks []TrackDesc) ([]byte, error) {
 		md, err := buildMedia(i, t)
 		if err != nil {
 			return nil, err
+		}
+		if keys != nil {
+			md.MediaName.Protos = []string{"RTP", "SAVP"}
+			md.Attributes = append(md.Attributes, sdp.Attribute{Key: "crypto", Value: srtp.FormatCrypto(1, keys[i])})
 		}
 		sd.MediaDescriptions = append(sd.MediaDescriptions, md)
 	}

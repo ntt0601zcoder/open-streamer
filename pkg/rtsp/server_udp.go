@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 // udpPair is the server's RTP/RTCP socket pair, shared by every UDP
@@ -71,9 +73,17 @@ func (s *Server) closeUDP() {
 // RTCP compound led by an SR or RR) from a session's client RTCP port
 // proves that session alive; anything else from that port is counted as a
 // protocol error, and a datagram from any other address as a stranger.
+//
+// On an SRTP session the address names the session, not a track: one
+// session may claim one RTCP address for several tracks, each with its own
+// key. The contexts of its tracks at that address are copied under the lock
+// that finds the session and tried outside it, in track order (srtcpIn).
+// Nothing is unprotected for an address that is no session's.
 func (s *Server) readRTCP(p *udpPair) {
 	defer p.wg.Done()
 	buf := make([]byte, maxDatagram)
+	scratch := make([]byte, 0, maxDatagram)
+	var held [maxSessionTracks]*srtp.Context
 	for {
 		n, from, err := p.rtcp.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -86,12 +96,19 @@ func (s *Server) readRTCP(p *udpPair) {
 			continue
 		}
 		key := netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+		var ctxs []*srtp.Context
 		s.mu.Lock()
 		sess := s.udpPeers[key]
+		secure := sess != nil && sess.keys != nil
+		if secure {
+			ctxs = sess.srtpAt(key, held[:0])
+		}
 		s.mu.Unlock()
 		switch {
 		case sess == nil:
 			s.nStrangers.Add(1)
+		case secure:
+			s.srtcpIn(sess, ctxs, buf[:n], scratch)
 		case isClientReport(buf[:n]):
 			sess.touch()
 		default:
@@ -101,7 +118,8 @@ func (s *Server) readRTCP(p *udpPair) {
 }
 
 // drainRTP reads and discards what clients send to the RTP socket (NAT
-// punches) until it is closed.
+// punches, such as ffmpeg's header-only RTP packet) until it is closed. An
+// SRTP session's are discarded too: nothing is unprotected or counted.
 func (p *udpPair) drainRTP() {
 	defer p.wg.Done()
 	buf := make([]byte, maxDatagram)

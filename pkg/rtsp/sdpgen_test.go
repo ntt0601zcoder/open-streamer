@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/pion/sdp/v3"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 var (
@@ -154,5 +156,89 @@ func TestBuildSDPOriginFamily(t *testing.T) {
 		if !strings.Contains(string(body), want+"\r\n") {
 			t.Errorf("%s: want %q in\n%s", origin, want, body)
 		}
+	}
+}
+
+// TestBuildSDPSecure checks the SRTP form of the SDP: RTP/SAVP and one
+// a=crypto per media with that media's key, and nothing else changed.
+func TestBuildSDPSecure(t *testing.T) {
+	tracks := []TrackDesc{genTracks()[0], genTracks()[2]} // H.264 and AAC
+	keys := []srtp.Keys{srtp.NewKeys(), srtp.NewKeys()}
+	body, err := BuildSDPSecure("127.0.0.1", tracks, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:"
+	var got []srtp.Keys
+	var plain []string
+	media, crypto := 0, 0
+	for line := range strings.SplitSeq(string(body), "\r\n") {
+		switch {
+		case strings.HasPrefix(line, "m="):
+			if media > 0 && crypto != media {
+				t.Fatalf("media %d has %d a=crypto lines so far, want one each", media-1, crypto)
+			}
+			media++
+			if !strings.Contains(line, " RTP/SAVP ") {
+				t.Fatalf("media line %q is not RTP/SAVP", line)
+			}
+			plain = append(plain, strings.Replace(line, " RTP/SAVP ", " RTP/AVP ", 1))
+		case strings.HasPrefix(line, "a=crypto"):
+			if media == 0 {
+				t.Fatal("a session-level a=crypto")
+			}
+			inline, ok := strings.CutPrefix(line, prefix)
+			if !ok || len(inline) != 40 {
+				t.Fatalf("media %d: a=crypto is not %q and 40 characters", media-1, prefix)
+			}
+			tag, k, err := srtp.ParseCrypto(strings.TrimPrefix(line, "a=crypto:"))
+			if err != nil || tag != 1 {
+				t.Fatalf("media %d: ParseCrypto: tag %d, %v", media-1, tag, err)
+			}
+			got = append(got, k)
+			crypto++
+		case strings.HasPrefix(line, "o="):
+		default:
+			plain = append(plain, line)
+		}
+	}
+	if media != 2 || crypto != 2 {
+		t.Fatalf("%d media and %d a=crypto lines, want 2 and 2", media, crypto)
+	}
+	// Compared with ==: a failed comparison must not print a key.
+	if got[0] != keys[0] || got[1] != keys[1] {
+		t.Fatal("the SDP's keys are not the ones given, in order")
+	}
+	if got[0] == got[1] {
+		t.Fatal("the two media carry one key")
+	}
+
+	// Without the crypto lines and with AVP for SAVP it is BuildSDP's text,
+	// but for the o= line's session id.
+	ref, err := BuildSDP("127.0.0.1", tracks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for line := range strings.SplitSeq(string(ref), "\r\n") {
+		if !strings.HasPrefix(line, "o=") {
+			want = append(want, line)
+		}
+	}
+	if strings.Join(plain, "\r\n") != strings.Join(want, "\r\n") {
+		t.Fatalf("the secure SDP differs from the plain one in more than SAVP and a=crypto:\n%s\nwant\n%s",
+			strings.Join(plain, "\n"), strings.Join(want, "\n"))
+	}
+	if strings.Contains(string(ref), "crypto") || strings.Contains(string(ref), "SAVP") {
+		t.Fatal("BuildSDP's output changed")
+	}
+
+	for _, n := range []int{0, 1, 3} {
+		if _, err := BuildSDPSecure("127.0.0.1", tracks, make([]srtp.Keys, n)); err == nil {
+			t.Fatalf("%d keys for 2 tracks must be an error", n)
+		}
+	}
+	if _, err := BuildSDPSecure("127.0.0.1", nil, nil); err == nil {
+		t.Fatal("no tracks must be an error")
 	}
 }

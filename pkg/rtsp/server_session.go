@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"net/netip"
@@ -15,13 +16,16 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 // sessionCNAME is the SDES CNAME of the server's BYE compounds.
 const sessionCNAME = "open-streamer"
 
 // serverTrack is one set-up track: its RTP origin, its channels or client
-// addresses and its sending state.
+// addresses and its sending state. It is complete when addTrack publishes
+// it, and only next and lastSR change after.
 type serverTrack struct {
 	index  int
 	url    string         // the SETUP request URL, byte for byte
@@ -31,6 +35,10 @@ type serverTrack struct {
 	ssrc   uint32
 	seq0   uint16
 	tsBase uint32
+	// crypt protects what the track sends and unprotects the client's RTCP
+	// under the track's key; nil unless the session is SRTP. It has its own
+	// mutex.
+	crypt *srtp.Context
 
 	// Guarded by serverConn.wmu.
 	next   uint16
@@ -41,11 +49,18 @@ type serverTrack struct {
 // transport are fixed once it plays; WritePackets, WriteRTCP and Close may
 // be called from any goroutine.
 type ServerSession struct {
-	c      *serverConn
-	id     string
-	path   string
-	descs  []TrackDesc
-	tracks []*serverTrack // by SDP index; nil when not set up
+	c     *serverConn
+	id    string
+	path  string
+	descs []TrackDesc
+	// keys are the SRTP master keys of the SDP the client received, by SDP
+	// index, frozen with descs; nil unless the session is SRTP. They are set
+	// before the session is reachable from another goroutine.
+	keys []*srtp.Keys
+	// tracks is by SDP index, nil where not set up. An element is written
+	// by the connection's goroutine under Server.mu (addTrack), so that the
+	// UDP pair's RTCP reader may read the tracks under that lock.
+	tracks []*serverTrack
 	kind   transportKind
 	used   [256]bool // interleaved channels in use
 	pair   *udpPair  // the server's UDP pair (UDP)
@@ -103,10 +118,18 @@ func random32() uint32 {
 // addTrack sets up track index with a fresh random origin: an SSRC unique
 // in the session, a first sequence number and a timestamp base. Over TCP
 // it takes the client's channels when they are free, else the next free
-// even pair; over UDP it sends to the client's ports on the peer IP.
+// even pair; over UDP it sends to the client's ports on the peer IP. On an
+// SRTP session the track gets the context of its key, and its first
+// sequence number is below 2^15 (srtpFirstSeq). The track is published
+// under Server.mu, complete, and the caller must hold no lock.
 func (s *ServerSession) addTrack(index int, rawURL string, kind transportKind, offer Transport) *serverTrack {
 	t := &serverTrack{index: index, url: rawURL, tsBase: random32()}
-	t.seq0 = uint16(random32())
+	if s.keys != nil {
+		t.seq0 = srtpFirstSeq()
+		t.crypt = srtp.NewContext(*s.keys[index])
+	} else {
+		t.seq0 = uint16(random32())
+	}
 	t.next = t.seq0
 	for unique := false; !unique; {
 		t.ssrc = random32()
@@ -125,8 +148,11 @@ func (s *ServerSession) addTrack(index int, rawURL string, kind transportKind, o
 		t.rtpTo, t.rtcpTo = udpAddr(s.c.peer, offer.ClientPort[0]), udpAddr(s.c.peer, offer.ClientPort[1])
 	case transportNone:
 	}
+	mu := &s.c.srv.mu
+	mu.Lock()
 	s.kind = kind
 	s.tracks[index] = t
+	mu.Unlock()
 	return t
 }
 
@@ -167,20 +193,6 @@ func (s *ServerSession) rtpInfo() string {
 		}
 	}
 	return strings.Join(parts, ",")
-}
-
-// rtcpChannel reports whether ch is the interleaved RTCP channel of a
-// set-up track of a TCP session.
-func (s *ServerSession) rtcpChannel(ch int) bool {
-	if s.kind != transportTCP {
-		return false
-	}
-	for _, t := range s.tracks {
-		if t != nil && t.ch[1] == ch {
-			return true
-		}
-	}
-	return false
 }
 
 // touch records a sign of life from the client.
@@ -261,6 +273,12 @@ func (s *ServerSession) Err() error {
 // sequence numbers. The stamps modify the caller's packets in place, so do
 // not share them across sessions or goroutines. The packets are not
 // retained.
+//
+// On an SRTP session every packet leaves protected, 10 bytes longer, in a
+// second pass that runs once the batch has marshalled and its sequence
+// numbers are committed: no index is ever used twice under the track's key.
+// A key that is exhausted (srtp.ErrExhausted) ends the session as a failed
+// write does.
 func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 	t := s.track(track)
 	if t == nil {
@@ -271,10 +289,14 @@ func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 	if udp {
 		hdr = 0
 	}
+	over := 0 // what protection adds to a packet
+	if t.crypt != nil {
+		over = srtp.RTPOverhead
+	}
 	size := 0
 	for _, p := range ps {
 		n := p.MarshalSize()
-		if n > math.MaxUint16 {
+		if n+over > math.MaxUint16 {
 			return fmt.Errorf("rtsp: write packets: packet of %d bytes too large", n)
 		}
 		size += hdr + n
@@ -313,22 +335,34 @@ func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 	}
 	// Sequence numbers are committed only once the whole batch marshalled.
 	t.next = seq
+	buf = buf[:off]
+	if t.crypt != nil {
+		var err error
+		if buf, ends, err = t.protectPackets(buf, ends); err != nil {
+			return s.writeFailed(fmt.Errorf("rtsp: write packets: %w", err))
+		}
+	}
 	if udp {
 		return s.sendUDPLocked(s.pair.rtp, t.rtpTo, buf, ends, "write packets")
 	}
-	return s.writeLocked(buf[:off], "write packets")
+	return s.writeLocked(buf, "write packets")
 }
 
 // WriteRTCP sends an RTCP packet on a set-up track's RTCP channel, or to
 // the client's RTCP port over UDP, under one WriteTimeout deadline. A
 // sender report is remembered for the BYE compound of Close. b is not
 // retained.
+//
+// On an SRTP session b is the plain compound and leaves as SRTCP, encrypted
+// and 14 bytes longer. A b that is no RTCP packet is refused there, and a
+// key that is exhausted (srtp.ErrExhausted) ends the session as a failed
+// write does.
 func (s *ServerSession) WriteRTCP(track int, b []byte) error {
 	t := s.track(track)
 	switch {
 	case t == nil:
 		return fmt.Errorf("rtsp: write rtcp: track %d not set up", track)
-	case len(b) > math.MaxUint16:
+	case len(b) > math.MaxUint16 || (t.crypt != nil && len(b)+srtp.RTCPOverhead > math.MaxUint16):
 		return fmt.Errorf("rtsp: write rtcp: packet of %d bytes too large", len(b))
 	}
 	c := s.c
@@ -337,7 +371,19 @@ func (s *ServerSession) WriteRTCP(track int, b []byte) error {
 	if err := s.Err(); err != nil {
 		return fmt.Errorf("rtsp: write rtcp: %w", err)
 	}
-	if sr := firstSR(b); sr != nil {
+	sr := firstSR(b)
+	if t.crypt != nil {
+		var err error
+		if b, err = t.crypt.ProtectRTCP(nil, b); err != nil {
+			err = fmt.Errorf("rtsp: write rtcp: %w", err)
+			if errors.Is(err, srtp.ErrExhausted) {
+				return s.writeFailed(err)
+			}
+			return err
+		}
+	}
+	if sr != nil {
+		// Kept in clear: the BYE compound is protected as a whole.
 		t.lastSR = sr
 	}
 	if s.kind == transportUDP {
@@ -392,7 +438,8 @@ func (s *ServerSession) writeFailed(err error) error {
 // Close ends the session: per set-up track it sends, best effort, one
 // compound RTCP packet of the track's last sender report (or an empty
 // receiver report) + SDES + BYE on the track's RTCP channel or to the
-// client's RTCP port, then closes the connection.
+// client's RTCP port, then closes the connection. On an SRTP session the
+// compound leaves as SRTCP.
 //
 // A TCP BYE is bounded by the close budget, 500 ms (or the WriteTimeout when
 // shorter): a writer blocked on the connection's full send buffer is cut
@@ -443,6 +490,13 @@ func (s *ServerSession) sendByeLocked(deadline time.Time) {
 			continue
 		}
 		bye := BuildBye(t.ssrc, sessionCNAME, t.lastSR)
+		if t.crypt != nil {
+			var err error
+			if bye, err = t.crypt.ProtectRTCP(nil, bye); err != nil {
+				// Never in clear on an SRTP session: this track has no BYE.
+				continue
+			}
+		}
 		if s.kind == transportUDP {
 			_ = s.pair.rtcp.SetWriteDeadline(time.Now().Add(s.c.srv.cfg.WriteTimeout))
 			_, _ = s.pair.rtcp.WriteToUDPAddrPort(bye, t.rtcpTo)

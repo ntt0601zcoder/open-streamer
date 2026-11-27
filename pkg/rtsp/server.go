@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
 )
 
 // Server defaults applied when a ServerConfig field is zero.
@@ -70,7 +72,8 @@ type ServerConfig struct {
 	WriteTimeout time.Duration
 	// SessionTimeout is announced in the Session header and ends a UDP
 	// session that sends neither a request nor RTCP for that long; a TCP
-	// session lives while its connection is open (default 60 s).
+	// session lives while its connection is open (default 60 s). On an SRTP
+	// session only RTCP that authenticates counts: a plain report does not.
 	SessionTimeout time.Duration
 	// Limits bounds requests (default 64 KiB header, 64 KiB body).
 	Limits Limits
@@ -88,6 +91,13 @@ type ServerConfig struct {
 	// even/odd RTP/RTCP port pair for UDP sessions: bound by the first
 	// Serve, closed by Close. Without it UDP SETUP is answered 461.
 	UDPHost string
+	// SRTP makes every connection of ServeTLS an SRTP connection: its
+	// DESCRIBE answers RTP/SAVP with one a=crypto per media (SDP security
+	// descriptions, RFC 4568; one fresh AES_CM_128_HMAC_SHA1_80 key per
+	// track), its sessions carry SRTP and SRTCP over the interleaved
+	// channel and over UDP, and UDP is allowed to it when the server owns a
+	// pair. Connections of Serve are not affected.
+	SRTP bool
 	// ConnHook, when set, is called on every accepted connection before it
 	// is served. For a connection of ServeTLS it is given the raw
 	// connection, before the handshake.
@@ -133,8 +143,11 @@ type Handler interface {
 	// freezes the tracks of the connection's last DESCRIBE answer when it
 	// was for the same path, so the session carries the SDP its client
 	// received; only a connection that did not DESCRIBE the path (or whose
-	// last DESCRIBE failed) has Describe called at its first SETUP. The
-	// returned descriptors are copied; the handler may reuse them.
+	// last DESCRIBE failed) has Describe called at its first SETUP, and an
+	// SRTP connection not even then: that SETUP is answered 455. A DESCRIBE
+	// of an SRTP session's own path is answered from its frozen tracks,
+	// without Describe. The returned descriptors are copied; the handler
+	// may reuse them.
 	Describe(path string) (tracks []TrackDesc, ok bool)
 	// Play is called in its own goroutine once PLAY is answered. It runs
 	// until ctx ends (the session ended) and sends with s.WritePackets and
@@ -153,7 +166,9 @@ type ServerStats struct {
 	// ProtocolErrors counts malformed or oversized requests, bad CSeq
 	// headers, garbage skipped on the interleaved stream and RTCP from a
 	// session's client that is no client report (an RTCP compound led by
-	// an SR or RR).
+	// an SR or RR). On an SRTP session it counts the client's RTCP that is
+	// neither SRTCP of the session's keys nor counted by one of the three
+	// SRTCP counters.
 	ProtocolErrors uint64
 	// Timeouts counts connections ended by the read timeout or the pending
 	// lifetime and sessions ended by the write or session timeout. A TLS
@@ -167,6 +182,11 @@ type ServerStats struct {
 	// handshake failed or did not finish within the ReadTimeout. A
 	// handshake cut short by Close is not counted.
 	TLSHandshakeFailures uint64
+	// SRTCPAuthFailures, SRTCPReplays and SRTCPPlain count RTCP from an
+	// SRTP session's client that failed authentication, was a replay, or
+	// was a well-formed report sent in clear. All three are dropped, and
+	// none is a sign of life.
+	SRTCPAuthFailures, SRTCPReplays, SRTCPPlain uint64
 }
 
 // listenerState counts one listener's connections; guarded by Server.mu.
@@ -190,6 +210,7 @@ type Server struct {
 	wg        sync.WaitGroup
 
 	nRejected, nProtocol, nTimeouts, nStrangers, nTLSFailures atomic.Uint64
+	nSRTCPAuth, nSRTCPReplays, nSRTCPPlain                    atomic.Uint64
 }
 
 // NewServer returns a server for h; Serve starts it.
@@ -210,8 +231,13 @@ func NewServer(h Handler, cfg ServerConfig) *Server {
 // handed to a server that will never close it otherwise.
 func (s *Server) Serve(l net.Listener) error { return s.serve(l, nil) }
 
-// ServeTLS is Serve for RTSPS: every connection of l is wrapped with c. Its sessions carry RTP interleaved only: a SETUP
-// whose offers are all UDP is answered 461, whatever UDPHost is. It may run beside Serve on the same Server.
+// ServeTLS is Serve for RTSPS: every connection of l is wrapped with c. It may run beside Serve on the same Server.
+//
+// Without ServerConfig.SRTP its sessions carry RTP interleaved only: a SETUP whose offers are all UDP is answered 461,
+// whatever UDPHost is, since the RTP would leave the TLS connection in clear. With it every connection of l is an SRTP
+// connection: DESCRIBE answers RTP/SAVP with one key per media, SETUP needs that DESCRIBE (455 without it: the client
+// holds no key), takes RTP/AVP and RTP/SAVP offers alike and echoes the one it chose, and a session is SRTP over the
+// interleaved channel or, when the server owns a pair, over UDP.
 //
 // The handshake runs in the connection's own goroutine, never in the accept
 // loop, bounded by the ReadTimeout, and the connection counts against the
@@ -374,6 +400,9 @@ func (s *Server) Stats() ServerStats {
 	st.Timeouts = s.nTimeouts.Load()
 	st.UDPStrangers = s.nStrangers.Load()
 	st.TLSHandshakeFailures = s.nTLSFailures.Load()
+	st.SRTCPAuthFailures = s.nSRTCPAuth.Load()
+	st.SRTCPReplays = s.nSRTCPReplays.Load()
+	st.SRTCPPlain = s.nSRTCPPlain.Load()
 	return st
 }
 
@@ -475,11 +504,13 @@ type serverConn struct {
 	described *describedSDP
 }
 
-// describedSDP is a DESCRIBE answer: the normalised path and a deep copy
-// of the descriptors its SDP was built from.
+// describedSDP is a DESCRIBE answer: the normalised path, a deep copy of
+// the descriptors its SDP was built from and, on an SRTP connection, the key
+// of each track that SDP carried.
 type describedSDP struct {
 	path  string
 	descs []TrackDesc
+	keys  []*srtp.Keys
 }
 
 func (c *serverConn) serve() {
@@ -699,14 +730,20 @@ func (c *serverConn) resync() error {
 // (an RTCP compound led by an SR or RR) on one of the session's RTCP
 // channels proves the client alive, which only informs: a TCP session lives
 // while its connection is open. Anything else on an RTCP channel is
-// counted as a protocol error; frames on other channels are dropped.
+// counted as a protocol error; frames on other channels are dropped. On an
+// SRTP session the channel names the track, and srtcpIn judges the frame
+// under that track's key.
 func (c *serverConn) readFrame() error {
 	var h [4]byte
 	if _, err := io.ReadFull(c.br, h[:]); err != nil {
 		return fmt.Errorf("rtsp: read frame: %w", err)
 	}
 	n := int(binary.BigEndian.Uint16(h[2:]))
-	if c.sess == nil || !c.sess.rtcpChannel(int(h[1])) {
+	var t *serverTrack
+	if c.sess != nil {
+		t = c.sess.rtcpTrack(int(h[1]))
+	}
+	if t == nil {
 		if _, err := c.br.Discard(n); err != nil {
 			return fmt.Errorf("rtsp: read frame: %w", err)
 		}
@@ -716,9 +753,12 @@ func (c *serverConn) readFrame() error {
 	if _, err := io.ReadFull(c.br, b); err != nil {
 		return fmt.Errorf("rtsp: read frame: %w", err)
 	}
-	if isClientReport(b) {
+	switch {
+	case t.crypt != nil:
+		c.srv.srtcpIn(c.sess, []*srtp.Context{t.crypt}, b, make([]byte, 0, n))
+	case isClientReport(b):
 		c.sess.touch()
-	} else {
+	default:
 		c.srv.nProtocol.Add(1)
 	}
 	return nil
@@ -834,17 +874,34 @@ func (c *serverConn) describe(req *Request, resp *Response) {
 		setStatus(resp, 400)
 		return
 	}
-	tracks, ok := c.srv.h.Describe(tg.path)
-	if !ok || len(tracks) == 0 {
-		setStatus(resp, 404)
-		return
+	origin := originHost(c.nc.LocalAddr())
+	var sdp []byte
+	if secure := c.secure(); secure && c.sess != nil && c.sess.path == tg.path {
+		// The session's keys are frozen with its descriptors: its client is
+		// told again what it was told, also when the stream has changed.
+		sdp, err = serverSecureSDP(origin, c.sess.descs, c.sess.keys)
+	} else {
+		tracks, ok := c.srv.h.Describe(tg.path)
+		if !ok || len(tracks) == 0 {
+			setStatus(resp, 404)
+			return
+		}
+		d := &describedSDP{path: tg.path, descs: copyDescs(tracks)}
+		if secure {
+			// Fresh keys with every answer; the first SETUP freezes them.
+			d.keys = serverDrawKeys(len(tracks))
+			sdp, err = serverSecureSDP(origin, tracks, d.keys)
+		} else {
+			sdp, err = BuildSDP(origin, tracks)
+		}
+		if err == nil {
+			c.described = d
+		}
 	}
-	sdp, err := BuildSDP(originHost(c.nc.LocalAddr()), tracks)
 	if err != nil {
 		setStatus(resp, 500)
 		return
 	}
-	c.described = &describedSDP{path: tg.path, descs: copyDescs(tracks)}
 	setStatus(resp, 200)
 	resp.Header.Set("Content-Base", tg.contentBase)
 	resp.Header.Set("Content-Type", "application/sdp")
@@ -891,7 +948,9 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		return
 	}
 	sess := c.sess
+	secure := c.secure()
 	var descs []TrackDesc
+	var keys []*srtp.Keys
 	switch {
 	case sess != nil:
 		if tg.path == sess.path {
@@ -899,7 +958,13 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		}
 	case c.described != nil && c.described.path == tg.path:
 		// Freeze the SDP the client received, not the stream's tracks now.
-		descs = c.described.descs
+		descs, keys = c.described.descs, c.described.keys
+	case secure:
+		// The connection's last DESCRIBE was not for this path: the client
+		// holds no key for it, and no session runs under a key its client
+		// was not given.
+		setStatus(resp, 455)
+		return
 	default:
 		if d, ok := c.srv.h.Describe(tg.path); ok {
 			descs = d
@@ -923,10 +988,10 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		return
 	}
 	// UDP is offered only when the server owns a pair that reaches the peer,
-	// and never to a TLS session: its RTP would leave the TLS connection in
-	// clear.
+	// and to a TLS session only when it is SRTP: plain RTP would leave the
+	// TLS connection in clear.
 	pair := c.srv.udpFor(c.peer)
-	offer, kind, ok := selectTransport(offers, c.peer, pair != nil && c.tls == nil, current)
+	offer, kind, ok := serverSelectTransport(offers, c.peer, pair != nil && (c.tls == nil || secure), current, secure)
 	if !ok {
 		setStatus(resp, 461)
 		return
@@ -934,6 +999,7 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 	fresh := sess == nil
 	if fresh {
 		sess = newServerSession(c, tg.path, descs)
+		sess.keys = keys
 	}
 	var serverPorts [2]int
 	if kind == transportUDP {
@@ -1092,24 +1158,43 @@ const (
 	transportUDP
 )
 
-// profileKind classifies a transport profile, case-insensitively.
-func profileKind(protocol string) transportKind {
+// profileKind classifies a transport profile, case-insensitively. The SAVP
+// forms are known only on an SRTP connection (secure), where the profile
+// selects nothing: the SDP did, and players offer RTP/AVP for a session
+// described as RTP/SAVP.
+func profileKind(protocol string, secure bool) transportKind {
 	switch strings.ToUpper(protocol) {
 	case "RTP/AVP/TCP":
 		return transportTCP
 	case "RTP/AVP", "RTP/AVP/UDP":
 		return transportUDP
+	case "RTP/SAVP/TCP":
+		if secure {
+			return transportTCP
+		}
+	case "RTP/SAVP", "RTP/SAVP/UDP":
+		if secure {
+			return transportUDP
+		}
 	}
 	return transportNone
 }
 
-// selectTransport returns the first offer the server supports: a unicast
-// RTP/AVP over TCP, or over UDP with client ports when udpOK, in mode PLAY,
-// with no destination but the peer, and of the session's transport once
-// it has one.
+// selectTransport is serverSelectTransport for a connection that is not an
+// SRTP connection.
 func selectTransport(offers []Transport, peer net.IP, udpOK bool, current transportKind) (Transport, transportKind, bool) {
+	return serverSelectTransport(offers, peer, udpOK, current, false)
+}
+
+// serverSelectTransport returns the first offer the server supports: a
+// unicast RTP/AVP (or, on an SRTP connection, RTP/SAVP) over TCP, or over
+// UDP with client ports when udpOK, in mode PLAY, with no destination but
+// the peer, and of the session's transport once it has one.
+func serverSelectTransport(
+	offers []Transport, peer net.IP, udpOK bool, current transportKind, secure bool,
+) (Transport, transportKind, bool) {
 	for _, o := range offers {
-		kind := profileKind(o.Protocol)
+		kind := profileKind(o.Protocol, secure)
 		switch {
 		case kind == transportNone, o.Multicast:
 			continue
@@ -1127,16 +1212,17 @@ func selectTransport(offers []Transport, peer net.IP, udpOK bool, current transp
 	return Transport{}, transportNone, false
 }
 
-// transportReply renders the SETUP reply's Transport: the interleaved
-// channels for TCP; the client's ports echoed with the server's pair for
-// UDP; ssrc= for both.
+// transportReply renders the SETUP reply's Transport: the offered profile
+// echoed in upper case (on an SRTP connection it may be an AVP or a SAVP
+// form); the interleaved channels for TCP; the client's ports echoed with
+// the server's pair for UDP; ssrc= for both.
 func transportReply(kind transportKind, offer Transport, ch, serverPorts [2]int, ssrc uint32) string {
-	r := Transport{Unicast: true, SSRC: ssrc, HasSSRC: true}
+	r := Transport{Protocol: strings.ToUpper(offer.Protocol), Unicast: true, SSRC: ssrc, HasSSRC: true}
 	switch kind {
 	case transportTCP:
-		r.Protocol, r.Interleaved = "RTP/AVP/TCP", ch
+		r.Interleaved = ch
 	case transportUDP, transportNone:
-		r.Protocol, r.ClientPort, r.ServerPort = strings.ToUpper(offer.Protocol), offer.ClientPort, serverPorts
+		r.ClientPort, r.ServerPort = offer.ClientPort, serverPorts
 	}
 	return r.String()
 }
