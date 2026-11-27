@@ -234,6 +234,29 @@ func TestPeerCommandHostCancelKillsGroup(t *testing.T) {
 	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
+// Host is a host Peer: named by its base name, run from its path in a
+// process group of its own, killed whole when its context ends.
+func TestHost(t *testing.T) {
+	sh, err := filepath.Abs("/bin/sh")
+	require.NoError(t, err)
+	p := Host(sh)
+	assert.Equal(t, Peer{name: "sh", path: sh}, p)
+	assert.False(t, p.InImage())
+	assert.Equal(t, sh, p.String())
+	out, err := p.Command(t.Context(), t, Run{}, "-c", "echo hi").Output()
+	require.NoError(t, err)
+	assert.Equal(t, "hi\n", string(out))
+
+	// A child the program started dies with it at the context's end, so
+	// Wait returns at once instead of after WaitDelay.
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = p.Command(ctx, t, Run{}, "-c", "sleep 60 & wait").Run()
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
 func TestFFmpegSRT(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv(EnvRequire, "")

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -188,6 +189,12 @@ type Peer struct {
 	path  string // the host binary; "" in the image
 	image string // the image; "" on the host
 }
+
+// Host is the host binary at path (as Require or FFmpeg8 return it) as a
+// Peer, so that a run of it gets Command's process group, killed whole when
+// its context ends: an ffmpeg that waits for packets it cannot decrypt
+// waits past -t for ever.
+func Host(path string) Peer { return Peer{name: filepath.Base(path), path: path} }
 
 // String names the program and where it runs.
 func (p Peer) String() string {
