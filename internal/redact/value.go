@@ -155,7 +155,11 @@ func HidesNew(v string) (r string, hid, read bool) {
 // URL and runs on past that token's white space is judged whole, as the
 // server reads it: when URL hides something in the whole that the tokens
 // did not (a secret that holds a space), the value is URL's form of it.
-// That is repeated until nothing changes. The value is the bare mask when
+// That is repeated until nothing changes. Before its tokens are judged,
+// such a value whose whole form and token form disagree is judged by
+// WholeHidesMore: a URL inside another whose secret holds a space is
+// URL's form of the whole under a url key, as the stream API shows it,
+// and that form or the bare mask anywhere else. The value is the bare mask when
 // a token cannot be read, when it does not settle, or when something was
 // hidden and the result would not be known for a mask again (Masked,
 // HoldsMask).
@@ -171,7 +175,7 @@ func Value(v string, isURL bool) string {
 	if isURL && URL(strings.TrimSpace(v)) == Invalid {
 		return Mask
 	}
-	r := settle(v)
+	r := settle(v, isURL)
 	switch {
 	case r == v:
 		return v
@@ -195,10 +199,20 @@ func masks(v string) int {
 }
 
 // settle does Value's rounds; it returns the bare mask when a token cannot
-// be read or the value does not settle.
-func settle(v string) string {
+// be read or the value does not settle. A pass first judges the value
+// whole (WholeHidesMore): when that hides more than the tokens do, the
+// value is that form and the pass has no token round.
+func settle(v string, isURL bool) string {
 	for range 4 {
 		was := v
+		if w := strings.TrimSpace(v); runsPast(w) {
+			if form, ok := WholeHidesMore(w, isURL); ok {
+				if v = form; v == was {
+					return v
+				}
+				continue
+			}
+		}
 		whole := false
 		v = replaceTokens(v, func(tok string) string {
 			r, ok := token(tok)
@@ -211,11 +225,9 @@ func settle(v string) string {
 		// The whole value, when it starts with a URL and is more than
 		// that one token: the server and the stream API read it as one
 		// URL, white space and all.
-		if w := strings.TrimSpace(v); w != "" {
-			if t, ok := NextToken(w, 0, false); ok && t.At == 0 && t.End < len(w) {
-				if r, hid, _ := HidesNew(w); hid {
-					v = r
-				}
+		if w := strings.TrimSpace(v); runsPast(w) {
+			if r, hid, _ := HidesNew(w); hid {
+				v = r
 			}
 		}
 		if v == was {
@@ -223,6 +235,126 @@ func settle(v string) string {
 		}
 	}
 	return Mask
+}
+
+// runsPast reports whether w starts with a URL-shaped token and runs on
+// past it.
+func runsPast(w string) bool {
+	t, ok := NextToken(w, 0, false)
+	return ok && t.At == 0 && t.End < len(w)
+}
+
+// MaxRests bounds the URL-shaped tokens of a value judged with their rest:
+// a value, or a comment's line, with more is judged token by token.
+const MaxRests = 4
+
+// WholeHidesMore judges w, which starts with a URL-shaped token and runs
+// on past it, as one URL. isURL says w is the value of a url key. ok is
+// false, and w is judged by its tokens as before, unless all of these
+// hold:
+//   - len(w) <= MaxToken, w has at most MaxRests URL-shaped tokens, and
+//     token reads every one of them;
+//   - the whole has something to hide (HidesNew of w);
+//   - the two forms disagree: the whole's form wr is not T, which is
+//     net/url's writing (Parse, then String) of w with each token replaced
+//     by token's form; a T that does not parse is "no".
+//
+// Then, the first that applies:
+//  1. wr is T with more of it under the mask (onlyHidesMore): wr;
+//  2. isURL, w has one token and the one thing hidden runs from inside
+//     it into the rest (straddles): wr, which is what the stream API shows
+//     of it;
+//  3. token's form of the first token ends in the mask and is not the
+//     token: the bare mask, since the rest may be the end of what the
+//     token hid;
+//  4. otherwise ok is false.
+//
+// The whole's form is shown only where it provably shows nothing the token
+// round hid: URL reads the white space into one secret and may show what a
+// token's own reading hid.
+func WholeHidesMore(w string, isURL bool) (form string, ok bool) {
+	if len(w) > MaxToken || !runsPast(w) {
+		return "", false
+	}
+	ts := Tokens(w)
+	if len(ts) > MaxRests {
+		return "", false
+	}
+	var b strings.Builder
+	at, firstForm := 0, ""
+	for i, t := range ts {
+		r, read := token(w[t.At:t.End])
+		if !read {
+			return "", false
+		}
+		if i == 0 {
+			firstForm = r
+		}
+		b.WriteString(w[at:t.At])
+		b.WriteString(r)
+		at = t.End
+	}
+	b.WriteString(w[at:])
+	wr, hid, _ := HidesNew(w)
+	if !hid {
+		return "", false
+	}
+	u, err := url.Parse(b.String())
+	if err != nil {
+		return "", false
+	}
+	tr := u.String()
+	if tr == wr {
+		return "", false
+	}
+	first, rest := w[:ts[0].End], w[ts[0].End:]
+	switch {
+	case onlyHidesMore(wr, tr):
+		return wr, true
+	case isURL && len(ts) == 1 && straddles(wr, first, rest):
+		return wr, true
+	case firstForm != first && strings.HasSuffix(firstForm, Mask):
+		return Mask, true
+	}
+	return "", false
+}
+
+// onlyHidesMore reports whether wr is tr with more of it under the mask:
+// the pieces of wr between its masks are found in tr in order, the first
+// at tr's start and the last at tr's end.
+func onlyHidesMore(wr, tr string) bool {
+	ps := strings.Split(wr, Mask)
+	if len(ps) < 2 || !strings.HasPrefix(tr, ps[0]) || !strings.HasSuffix(tr, ps[len(ps)-1]) {
+		return false
+	}
+	at := len(ps[0])
+	for _, p := range ps[1 : len(ps)-1] {
+		i := strings.Index(tr[at:], p)
+		if i < 0 {
+			return false
+		}
+		at += i + len(p)
+	}
+	return len(tr)-len(ps[len(ps)-1]) >= at
+}
+
+// straddles reports whether wr is a start of the first token, one mask,
+// and an end of the rest: the one thing hidden runs from inside the token,
+// over the white space after it, into the rest.
+func straddles(wr, first, rest string) bool {
+	if strings.Count(wr, Mask) != 1 {
+		return false
+	}
+	head, tail, _ := strings.Cut(wr, Mask)
+	if len(head) >= len(first) || !strings.EqualFold(head, first[:len(head)]) {
+		return false
+	}
+	u, err := url.Parse("x://x/" + strings.TrimLeft(rest, " \t"))
+	if err != nil {
+		return false
+	}
+	esc := strings.TrimPrefix(u.String(), "x://x/")
+	return len(tail) < len(esc) && strings.HasSuffix(esc, tail) || tail == "" && len(esc) > 0
 }
 
 // hides reports whether r, URL of tok, hid something in it. Hiding always

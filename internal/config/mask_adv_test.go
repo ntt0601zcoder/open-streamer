@@ -1031,6 +1031,45 @@ func TestMaskUnreadableRest(t *testing.T) {
 			"# rtmp://h/live/AAxxxxx",
 			[]string{"R3Tzz"},
 		},
+		// A URL inside another whose secret holds a space (M5c2a's parked
+		// N1): the rest of the line is redact.URL's form of it where that
+		// only hides more than the tokens do, and the bare mask where it
+		// would show what the first token hid (redact.WholeHidesMore).
+		{
+			"a nested URL in a query, a space in its password", "# - url: http://gw/f?u=rtsp://admin:p wSECRET@cam/s",
+			"# - url: http://gw/f?u=xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL in a path, a space in its password", "# - url: http://gw/relay/rtsp://admin:p wSECRET@cam/s",
+			"# - url: xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL in a fragment, a space in its password", "# - url: http://gw/f#rtsp://admin:p wSECRET@cam/s",
+			"# - url: xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"an escaped nested URL in a query, a space in its password", "# - url: http://gw/f?u=rtsp%3A%2F%2Fadmin%3Ap wSECRET%40cam%2Fs",
+			"# - url: http://gw/f?u=xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL with a space in its password, then a note", "# - url: http://gw/f?u=rtsp://admin:p wSECRET@cam/s   # note http://x/y",
+			"# - url: http://gw/f?u=xxxxx#%20note%20http://x/y",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL with a space in its password, after another URL", "# see http://a/b then http://gw/f?u=rtsp://admin:p wSECRET@cam/s",
+			"# see http://a/b%20then%20http://gw/f?u=xxxxx",
+			[]string{"wSECRET"},
+		},
+		{
+			"a nested URL, a tab in its password", "# - url: http://gw/f?u=rtsp://admin:p\twSECRET@cam/s",
+			"# - url: http://gw/f?u=xxxxx",
+			[]string{"wSECRET"},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// As a head comment, a line comment, a foot comment, and in a
@@ -1082,6 +1121,12 @@ var viewRows = []struct{ stored, shown string }{
 	{"a://b/\u00a0rtsp://u:" + advSecret + "@h/s", "a://b/%C2%A0rtsp://u:xxxxx@h/s"},
 	{"rtsp://a/b rtmp://h/live/" + advSecret, "rtsp://a/b rtmp://h/live/S3xxxxx"},
 	{"rtsp://h/password=AA " + advSecret + "/x rtsp://u:" + advSecret + "@h/b", "rtsp://h/password=xxxxx/x%20rtsp://u:xxxxx@h/b"},
+	// A URL inside another whose secret holds a space (M5c2a's parked N1):
+	// both views show redact.URL's form of the whole value.
+	{"http://gw/f?u=rtsp://admin:p w" + advSecret + "@cam/s", "http://gw/f?u=xxxxx"},
+	{"http://gw/relay/rtsp://admin:p w" + advSecret + "@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s"},
+	{"http://gw/f#rtsp://admin:p w" + advSecret + "@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s"},
+	{"http://gw/f?u=rtsp%3A%2F%2Fadmin%3Ap w" + advSecret + "%40cam%2Fs", "http://gw/f?u=xxxxx"},
 }
 
 // The stream API and the config view show such a value as the same text,

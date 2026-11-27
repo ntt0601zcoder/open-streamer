@@ -33,13 +33,18 @@ const (
 const vStreamKey = "sk" + "_9f3a7c" + "e21b"
 
 func TestOpenErrorsHideEmbeddedCredentials(t *testing.T) {
-	secrets := []string{"tlJwpbo6", "hunter2-q", "abc123tok", "pw12345"}
+	secrets := []string{"tlJwpbo6", "hunter2-q", "abc123tok", "pw12345", "wSECRET"}
 	for _, u := range []string{
 		"rtsp://127.0.0.1:1/user=admin_password=tlJwpbo6_channel=1",
 		"rtsp://127.0.0.1:1/x?user=admin&password=hunter2-q",
 		"http://127.0.0.1:1/live/token=abc123tok/index.m3u8",
 		"srt://127.0.0.1:1?streamid=publish:cam:user:pw12345",
 		"rtsp://127.0.0.1:99999/user=admin_password=tlJwpbo6", // refused by Parse: an invalid port
+		// A URL inside another whose secret holds a space: the sources
+		// redact the whole URL, never a token of it (R-P18).
+		"http://127.0.0.1:1/f?u=rtsp://admin:p wSECRET@cam/s",
+		"http://127.0.0.1:1/relay/rtsp://admin:p wSECRET@cam/s",
+		"http://127.0.0.1:1/f#rtsp://admin:p wSECRET@cam/s",
 	} {
 		t.Run("", func(t *testing.T) {
 			t.Parallel()

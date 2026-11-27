@@ -231,3 +231,88 @@ func TestHoldsMask(t *testing.T) {
 	assert.False(t, HoldsMask(many+"c://d"))
 	assert.True(t, HoldsMask(many+"c://xxxxx"), "more pieces than are judged, and the mask's text")
 }
+
+// A URL inside another whose secret holds a space (M5c2a's parked N1): the
+// token round hid the secret up to the space and showed its tail. Under a
+// url key the value is what URL shows of the whole; anywhere else it is
+// that form where it only hides more than the tokens do, and the bare mask
+// where it would show what the first token hid.
+func TestValueNestedSecretWithSpace(t *testing.T) {
+	for _, c := range []struct{ stored, asURL, asText string }{
+		{"http://gw/f?u=rtsp://admin:p wSECRET@cam/s", "http://gw/f?u=xxxxx", "http://gw/f?u=xxxxx"},
+		{"http://gw/relay/rtsp://admin:p wSECRET@cam/s", "http://gw/relay/rtsp://admin:xxxxx@cam/s", "xxxxx"},
+		{"http://gw/f#rtsp://admin:p wSECRET@cam/s", "http://gw/f#rtsp://admin:xxxxx@cam/s", "xxxxx"},
+		{"http://gw/f?u=rtsp%3A%2F%2Fadmin%3Ap wSECRET%40cam%2Fs", "http://gw/f?u=xxxxx", "http://gw/f?u=xxxxx"},
+	} {
+		assert.Equal(t, c.asURL, URL(c.stored), "%q: the row is what the stream API shows", c.stored)
+		for isURL, want := range map[bool]string{true: c.asURL, false: c.asText} {
+			got := Value(c.stored, isURL)
+			assert.Equal(t, want, got, "%q, isURL %v", c.stored, isURL)
+			assert.Equal(t, got, Value(got, isURL), "%q, isURL %v: shown again", c.stored, isURL)
+			assert.NotContains(t, got, "wSECRET", "%q, isURL %v", c.stored, isURL)
+			// White space around the value changes nothing of what is hidden.
+			assert.NotContains(t, Value(" "+c.stored+"\n", isURL), "wSECRET", "%q, isURL %v", c.stored, isURL)
+		}
+	}
+
+	// Two inputs a review's fuzzing found against earlier forms of the
+	// rule: nothing of the secret is shown, in either mode.
+	for _, isURL := range []bool{true, false} {
+		assert.Equal(t, Mask, Value("A:///pAss=\nrtsp://u:SECRET@h:port/s 000", isURL), "an unreadable token, isURL %v", isURL)
+		got := Value("rtmp://h/live/SECRET 0/0", isURL)
+		assert.NotContains(t, got, "CRET", "isURL %v", isURL)
+		assert.Equal(t, got, Value(got, isURL), "isURL %v: shown again", isURL)
+	}
+}
+
+// WholeHidesMore's conditions and its two helpers, by their comments.
+func TestWholeHidesMore(t *testing.T) {
+	for _, c := range []struct {
+		name, w string
+		isURL   bool
+		form    string
+		ok      bool
+	}{
+		{"rule 1: the whole only hides more", "http://gw/f?u=rtsp://admin:p wSECRET@cam/s", false, "http://gw/f?u=xxxxx", true},
+		{"rule 1, under a url key", "http://gw/f?u=rtsp://admin:p wSECRET@cam/s", true, "http://gw/f?u=xxxxx", true},
+		{"rule 2: one thing hidden, over the space", "http://gw/relay/rtsp://admin:p wSECRET@cam/s", true, "http://gw/relay/rtsp://admin:xxxxx@cam/s", true},
+		{"rule 3: not under a url key", "http://gw/relay/rtsp://admin:p wSECRET@cam/s", false, Mask, true},
+		{"rule 3: two tokens under a url key", "http://gw/relay/rtsp://admin:p wSECRET@cam/s rtsp://a/b", true, Mask, true},
+		{"one token only", "http://gw/f?u=rtsp://admin:pwSECRET@cam/s", false, "", false},
+		{"nothing to hide in the whole", "rtsp://a/b and words", false, "", false},
+		{"the forms agree", "rtsp://a/b rtsp://u:SECRET@h/s", false, "", false},
+		{"it does not start with a token", "see http://gw/f?u=rtsp://admin:p wSECRET@cam/s", false, "", false},
+		{"more tokens than MaxRests", "http://gw/f?u=rtsp://admin:p wSECRET@cam/s a://b c://d e://f g://h", false, "", false},
+		{"a token that cannot be read", "http://gw/f?u=rtsp://admin:p wSECRET@cam/s rtsp://u:x@h:port/s", false, "", false},
+		{"longer than MaxToken", "http://gw/f?u=rtsp://admin:p wSECRET@cam/s" + strings.Repeat("y", MaxToken), false, "", false},
+		{"the whole does not parse", "rtsp://admin:1234 5678@cam/s", false, "", false},
+	} {
+		form, ok := WholeHidesMore(c.w, c.isURL)
+		assert.Equal(t, c.ok, ok, c.name)
+		assert.Equal(t, c.form, form, c.name)
+	}
+
+	// onlyHidesMore: wr is tr with more of it under the mask. Equal forms
+	// are "no": the caller rules them out before, and they hide no more.
+	assert.True(t, onlyHidesMore("a://h/x?k=xxxxx", "a://h/x?k=xxxxx%20tail"))
+	assert.False(t, onlyHidesMore("a://h/SECRET%200/xxxxx", "a://h/SExxxxx%200/0"), "the whole shows what the token hid")
+	assert.True(t, onlyHidesMore("a://h/xxxxx/y/xxxxx", "a://h/xxxxx/y/k=xxxxx%20z"), "two masks, the piece between found in order")
+	assert.False(t, onlyHidesMore("a://h/xxxxx/y/xxxxx", "a://h/xxxxx/z/xxxxx"), "a piece between that is not there")
+	assert.False(t, onlyHidesMore("a://h/x", "a://h/x"), "no mask")
+	assert.False(t, onlyHidesMore("b://h/xxxxx", "a://h/xxxxx%20t"), "another start")
+	assert.False(t, onlyHidesMore("a://h/xxxxx/s", "a://h/xxxxx/t"), "another end")
+	assert.False(t, onlyHidesMore("a://h/xxxxx/s", "a://h/s"), "the end overlaps the start")
+
+	// straddles: a start of the first token, one mask, an end of the rest.
+	first, rest := "http://gw/relay/rtsp://admin:p", " wSECRET@cam/s"
+	assert.True(t, straddles("http://gw/relay/rtsp://admin:xxxxx@cam/s", first, rest))
+	assert.True(t, straddles("HTTP://gw/relay/rtsp://admin:xxxxx@cam/s", first, rest), "a scheme in another case")
+	assert.True(t, straddles("http://gw/relay/xxxxx", first, rest), "the mask runs to the end")
+	assert.False(t, straddles("http://gw/relay/xxxxx", first, " \t"), "to the end of no rest")
+	assert.False(t, straddles("http://gw/xxxxx/rtsp://admin:xxxxx@cam/s", first, rest), "two masks")
+	assert.False(t, straddles("http://gw/relay/rtsp://admin:pxxxxx@cam/s", first, rest), "a head as long as the first token")
+	assert.False(t, straddles("http://gw/other/rtsp://admin:xxxxx@cam/s", first, rest), "a head that is not the token's")
+	assert.False(t, straddles("http://gw/relay/rtsp://admin:xxxxxwSECRET@cam/s", first, rest), "a tail that is the whole escaped rest")
+	assert.False(t, straddles("http://gw/relay/rtsp://admin:xxxxx@other/s", first, rest), "a tail that is not the rest's")
+	assert.False(t, straddles("http://gw/relay/rtsp://admin:xxxxx", first, " %zz"), "a rest that does not parse")
+}

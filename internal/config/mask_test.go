@@ -1420,6 +1420,19 @@ func FuzzMask(f *testing.F) {
 		text, _ := generated(r)
 		f.Add([]byte(text), uint16(i*7), uint8(i), uint8(i/7))
 	}
+	// The texts a review's fuzzing and this fuzz test found against earlier
+	// forms of redact.WholeHidesMore, each with every planted URL at its
+	// end and at its start, after every separator and before a space.
+	for _, text := range []string{"A:///pAss=", "#0000A://000,", "#0rtmp://0#000,", "0000 #A://#pw=00A://0000000"} {
+		for which := range fuzzURLs {
+			for sep := range 8 {
+				f.Add([]byte(text), uint16(len(text)), uint8(which), uint8(sep))
+				f.Add([]byte(text), uint16(0), uint8(which), uint8(sep))
+			}
+		}
+	}
+	// An RTMP key under a url key, then words that read as a path.
+	f.Add([]byte("    url:   0000000/0"), uint16(len("    url:  ")), uint8(3), uint8(0))
 	seps := []string{" ", "\n", "\n# ", " # ", "\r\n", "\t", "#", ",#"}
 	f.Fuzz(func(t *testing.T, text []byte, pos uint16, which, sep uint8) {
 		if len(text) > 1<<12 {

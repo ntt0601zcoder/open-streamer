@@ -412,8 +412,10 @@ func (m *masker) comment(c string) string {
 	return c
 }
 
-// commentLine is one line of a comment as a response shows it. Each
-// URL-shaped token is redacted (commentToken); then, as a scalar's value
+// commentLine is one line of a comment as a response shows it. First what
+// runs from a token to the end of the line is judged as one URL where
+// that hides more than the tokens do (wholeRest). Each URL-shaped token
+// is redacted (commentToken); then, as a scalar's value
 // is judged whole, what runs from a token to the end of the line is
 // (restOfLine): a commented-out URL whose secret holds a space; then
 // whatever follows the passphrase key is hidden (maskPassText). That is
@@ -432,7 +434,7 @@ func (s *scan) commentLine(line string) string {
 	settled := false
 	for range 4 {
 		was := out
-		out = maskPassText(restOfLine(s.commentTokens(out)))
+		out = maskPassText(restOfLine(s.commentTokens(wholeRest(out))))
 		if settled = out == was; settled {
 			break
 		}
@@ -472,7 +474,36 @@ func (s *scan) commentTokens(line string) string {
 
 // maxRests is how many URL-shaped tokens of a comment's line are judged
 // together with the rest of the line.
-const maxRests = 4
+const maxRests = redact.MaxRests
+
+// wholeRest judges a comment's line before its tokens are redacted: from
+// each of its URL-shaped tokens, in order, to the end of the line, as a
+// scalar that is not under a url key is judged whole
+// (redact.WholeHidesMore). The first rest that hides more as one URL than
+// by its tokens replaces the line from its token on, by redact.URL's form
+// of it or the bare mask: a commented-out URL inside another, whose secret
+// holds a space. A tab is read as a space, as restOfLine reads it. A line
+// longer than maxToken, or with more than maxRests tokens, is left to its
+// tokens.
+func wholeRest(line string) string {
+	if len(line) > maxToken {
+		return line
+	}
+	ts := tokens(line)
+	if len(ts) > maxRests {
+		return line
+	}
+	for _, t := range ts {
+		rest := strings.TrimRight(line[t.at:], " \t\r")
+		if len(rest) == t.end-t.at {
+			continue
+		}
+		if form, ok := redact.WholeHidesMore(strings.ReplaceAll(rest, "\t", " "), false); ok {
+			return line[:t.at] + form
+		}
+	}
+	return line
+}
 
 // restOfLine judges a comment's line as a scalar's whole value is judged:
 // from each of its URL-shaped tokens, the first maxRests, to the end of
