@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -104,6 +105,8 @@ type script struct {
 	closeGate chan struct{} // a reader's Close blocks until it is closed; nil never blocks
 	urls      []string
 	closed    []string // the URL of every reader closed, in order
+
+	stats map[string]uint64 // what every reader's Stats returns, copied; under mu too
 }
 
 func newScript(t testing.TB) *script {
@@ -193,9 +196,15 @@ func (r *scriptReader) Read() (ingest.Frame, error) {
 	return ingest.Frame{Frame: f, Arrival: time.Now()}, nil
 }
 
-func (r *scriptReader) Kinds() []media.Kind      { return r.s.kinds }
-func (r *scriptReader) Spec() ingest.Spec        { return ingest.Spec{} }
-func (r *scriptReader) Stats() map[string]uint64 { return nil }
+func (r *scriptReader) Kinds() []media.Kind { return r.s.kinds }
+func (r *scriptReader) Spec() ingest.Spec   { return ingest.Spec{} }
+
+// Stats returns a copy of the script's stats, nil while there are none.
+func (r *scriptReader) Stats() map[string]uint64 {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	return maps.Clone(r.s.stats)
+}
 
 func (r *scriptReader) Close() error {
 	r.s.mu.Lock()

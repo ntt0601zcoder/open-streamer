@@ -937,6 +937,41 @@ func TestSupervisorNoLeaks(t *testing.T) {
 	}
 }
 
+// The SRTP counters of the active reader's stats become
+// openstreamer_stream_input_srtp_dropped_total, by reason; a reader whose
+// stats lack them writes no such series.
+func TestInputSRTPMetric(t *testing.T) {
+	const family = "openstreamer_stream_input_srtp_dropped_total"
+	r := newRig(t)
+	r.sc.set(func(s *script) {
+		s.stats = map[string]uint64{"srtp_auth_failures": 3, "srtp_replays": 1, "frames": 9}
+	})
+	s := r.start(camSpec())
+	waitRunning(t, s)
+	assert.Equal(t, float64(3), metric(t, s, family, "stream", "cam", "reason", "auth"))
+	assert.Equal(t, float64(1), metric(t, s, family, "stream", "cam", "reason", "replay"))
+	samples, text := scrape(t, s)
+	n := 0
+	for _, m := range samples {
+		if m.Name == family {
+			n++
+			assert.Equal(t, map[string]string{"stream": "cam", "reason": m.Labels["reason"]}, m.Labels)
+			assert.Contains(t, m.Help, "auth", "the help names the reasons")
+		}
+	}
+	assert.Equal(t, 2, n, text)
+
+	plain := newRig(t)
+	plain.sc.set(func(s *script) { s.stats = map[string]uint64{"frames": 9} })
+	ps := plain.start(camSpec())
+	waitRunning(t, ps)
+	samples, text = scrape(t, ps)
+	for _, m := range samples {
+		assert.NotEqual(t, family, m.Name, "a reader without SRTP counters writes none:\n%s", text)
+	}
+	assert.NotContains(t, text, family)
+}
+
 // Collect writes the families of a stream, parseable, with no URL in a
 // label.
 func TestCollect(t *testing.T) {
