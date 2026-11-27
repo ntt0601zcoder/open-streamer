@@ -5,6 +5,7 @@ package server
 import (
 	"errors"
 	"os"
+	"strings"
 	"syscall"
 )
 
@@ -24,12 +25,25 @@ func processGone(pid int) bool {
 	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
-// openFDs counts the process's open file descriptors, the one that reads
-// the directory included; it is -1 where /dev/fd cannot be read.
-func openFDs() int {
+// openSockets returns the sockets the process holds open, each by the name
+// its descriptor links to (on Linux "socket:[inode]", which is one socket's
+// for as long as it lives). ok is false where /dev/fd does not tell: it
+// cannot be read, or its entries are no links.
+func openSockets() (socks map[string]bool, ok bool) {
 	es, err := os.ReadDir("/dev/fd")
 	if err != nil {
-		return -1
+		return nil, false
 	}
-	return len(es)
+	socks = map[string]bool{}
+	for _, e := range es {
+		target, err := os.Readlink("/dev/fd/" + e.Name())
+		if err != nil {
+			continue // closed since, or no link
+		}
+		ok = true
+		if strings.HasPrefix(target, "socket:") {
+			socks[target] = true
+		}
+	}
+	return socks, ok
 }

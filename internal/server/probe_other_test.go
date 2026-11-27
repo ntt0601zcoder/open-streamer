@@ -13,5 +13,5 @@ func dieBySegv() { os.Exit(1) }
 // processGone cannot be asked here; it reports true.
 func processGone(int) bool { return true }
 
-// openFDs cannot be counted here; it reports -1 and the check is skipped.
-func openFDs() int { return -1 }
+// openSockets cannot be asked here; ok is false and the check is skipped.
+func openSockets() (socks map[string]bool, ok bool) { return nil, false }

@@ -679,8 +679,8 @@ func TestServerBindFailure(t *testing.T) {
 	defer heldUDP.Close()
 	keys := []string{"http", "api", "rtmp", "rtsp", "srt"}
 	// start runs New with the failing key on the held address, and returns
-	// that address, the descriptors open before New, and New's error.
-	start := func(failing string) (addr string, before int, err error) {
+	// that address, the sockets open before New, and New's error.
+	start := func(failing string) (addr string, before map[string]bool, err error) {
 		addr = held.Addr().String()
 		if failing == "srt" {
 			addr = heldUDP.LocalAddr().String()
@@ -695,25 +695,37 @@ func TestServerBindFailure(t *testing.T) {
 		}
 		text += usersYAML()
 		path := writeConfig(t, text)
-		before = openFDs()
+		before, _ = openSockets()
 		_, err = New(path, Options{LogOut: io.Discard, RequiredIterations: testIter})
 		return addr, before, err
 	}
 	// A warm-up that is not asserted on: what the process opens once (the
-	// resolver, the random source) is open before the first count.
+	// resolver, the random source) is open before the first look.
 	_, _, _ = start(keys[0])
 	for _, failing := range keys {
 		addr, before, err := start(failing)
 		require.Error(t, err, failing)
 		assert.Contains(t, err.Error(), addr, failing)
 		assert.Contains(t, err.Error(), failing+".listen", failing)
-		// No other listener is left bound: every descriptor New opened is
-		// closed again.
-		if before < 0 {
+		// No other listener is left bound: the process holds no socket
+		// that it did not hold before New. A count would not tell: a
+		// descriptor of an earlier test closed late would hide one left
+		// open.
+		if _, ok := openSockets(); !ok {
 			continue
 		}
-		require.Eventually(t, func() bool { return openFDs() <= before }, 2*time.Second, 10*time.Millisecond,
-			"%s fails: a listener is still bound", failing)
+		var left []string
+		require.Eventually(t, func() bool {
+			left = left[:0]
+			now, _ := openSockets()
+			for sock := range now {
+				if !before[sock] {
+					left = append(left, sock)
+				}
+			}
+			return len(left) == 0
+		}, 2*time.Second, 10*time.Millisecond, "%s fails: a socket is still open", failing)
+		assert.Empty(t, left, failing)
 	}
 }
 

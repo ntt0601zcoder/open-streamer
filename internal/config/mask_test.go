@@ -1422,10 +1422,11 @@ func FuzzMask(f *testing.F) {
 	}
 	// The texts a review's fuzzing and this fuzz test found against earlier
 	// forms of redact.WholeHidesMore, each with every planted URL at its
-	// end and at its start, after every separator and before a space.
+	// end and at its start, after every separator, before a space and
+	// before a line end.
 	for _, text := range []string{"A:///pAss=", "#0000A://000,", "#0rtmp://0#000,", "0000 #A://#pw=00A://0000000"} {
 		for which := range fuzzURLs {
-			for sep := range 8 {
+			for sep := range 16 {
 				f.Add([]byte(text), uint16(len(text)), uint8(which), uint8(sep))
 				f.Add([]byte(text), uint16(0), uint8(which), uint8(sep))
 			}
