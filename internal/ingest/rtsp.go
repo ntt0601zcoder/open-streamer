@@ -30,13 +30,17 @@ const (
 // before it lets frames out (the tests change it).
 var rtspSyncWait = time.Second
 
+// rtspIdleTimeout is the client's idle timeout; zero is the client's default
+// (only the tests change it).
+var rtspIdleTimeout time.Duration
+
 // errRTSPClosed is returned by Read after Close.
 var errRTSPClosed = errors.New("ingest: rtsp: closed")
 
-// parseRTSP checks an rtsp:// URL, or with secure an rtsps:// one: a host, an
-// optional port and an optional transport parameter, which rtsps refuses as
-// udp. What auto means for rtsps is pkg/rtsp's to decide.
-func parseRTSP(u *url.URL, q url.Values, secure bool) (Spec, error) {
+// parseRTSP checks an rtsp:// or rtsps:// URL: a host, an optional port and
+// an optional transport parameter. What auto and udp mean for rtsps is
+// pkg/rtsp's to decide: udp plays only when the SDP carries SRTP.
+func parseRTSP(u *url.URL, q url.Values) (Spec, error) {
 	if u.Hostname() == "" {
 		return Spec{}, errors.New("no host")
 	}
@@ -49,12 +53,8 @@ func parseRTSP(u *url.URL, q url.Values, secure bool) (Spec, error) {
 		if len(v) > 1 {
 			return Spec{}, errors.New("transport given more than once")
 		}
-		tr, err := rtspTransport(v[0])
-		if err != nil {
+		if _, err := rtspTransport(v[0]); err != nil {
 			return Spec{}, err
-		}
-		if secure && tr == "udp" {
-			return Spec{}, errors.New("rtsps carries RTP inside TLS: the transport must be tcp")
 		}
 	}
 	return Spec{Live: true}, nil
@@ -147,6 +147,8 @@ type rtspPull struct {
 
 	// skipped maps a stats key to 1 for each media that is not converted.
 	skipped map[string]uint64
+	// srtp is set when a media of the session is SRTP.
+	srtp bool
 	// restarted holds the tracks that restarted in the current camera
 	// restart.
 	restarted map[int]bool
@@ -167,7 +169,9 @@ func openRTSP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, er
 	// +insecure.
 	dialURL, transport := rtspDialURL(rawURL)
 	dialURL, tlsConfig := p.tlsDial(dialURL, env.TLS)
-	cl, err := rtsp.Dial(ctx, dialURL, rtsp.Config{Transport: transport, Now: env.now(), TLS: tlsConfig})
+	cl, err := rtsp.Dial(ctx, dialURL, rtsp.Config{
+		Transport: transport, IdleTimeout: rtspIdleTimeout, Now: env.now(), TLS: tlsConfig,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("ingest: rtsp: open %s: %w", Redact(rawURL), err)
 	}
@@ -204,6 +208,7 @@ func (r *rtspPull) setup() error {
 	r.restarted = map[int]bool{}
 	converted := 0
 	for _, m := range desc.Media {
+		r.srtp = r.srtp || m.SRTP
 		if m.Index < 0 || m.Index >= len(r.kinds) {
 			continue
 		}
@@ -482,7 +487,10 @@ func (r *rtspPull) Spec() Spec { return r.spec }
 // Stats implements Reader: the rtpFrames counters, the packet counters
 // (loss is counted here, from the sequence numbers, and nowhere else), the
 // client's, the AUs the depacketizers dropped for size (oversize_aus), and
-// one skipped_track_<index>_<reason> per media that is not converted.
+// one skipped_track_<index>_<reason> per media that is not converted. When a
+// media of the session is SRTP it adds srtp_auth_failures and srtp_replays:
+// the RTP and RTCP packets the client dropped because they failed
+// authentication or were replays.
 func (r *rtspPull) Stats() map[string]uint64 {
 	out := r.frames.stats()
 	cs := r.cl.Stats()
@@ -499,6 +507,10 @@ func (r *rtspPull) Stats() map[string]uint64 {
 	out["resyncs"] = cs.Resyncs
 	out["unknown_channels"] = cs.UnknownChannels
 	out["server_requests"] = cs.ServerRequests
+	if r.srtp {
+		out["srtp_auth_failures"] = cs.SRTPAuthFailures
+		out["srtp_replays"] = cs.SRTPReplays
+	}
 	var oversize uint64
 	for _, t := range r.tracks {
 		if t == nil {

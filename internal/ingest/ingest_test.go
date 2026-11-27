@@ -111,8 +111,9 @@ func TestOpenFile(t *testing.T) {
 }
 
 // The TLS schemes parse to the Spec of their plain forms, in any case;
-// +insecure is refused on a listener and on every other scheme, and udp on
-// rtsps; no refusal holds a secret.
+// +insecure is refused on a listener and on every other scheme; udp on rtsps
+// parses, since what it means is pkg/rtsp's to decide; no refusal holds a
+// secret.
 func TestParseTLSSchemes(t *testing.T) {
 	pull, listen := Spec{Live: true}, Spec{Live: true, Passive: true}
 	for _, c := range []struct {
@@ -125,6 +126,10 @@ func TestParseTLSSchemes(t *testing.T) {
 		{"rtsps://cam/s", "rtsp://cam/s", pull},
 		{"rtsps+insecure://u:p@cam:322/s?transport=tcp", "rtsp://u:p@cam:322/s?transport=tcp", pull},
 		{"rtsps://cam/s?transport=auto", "rtsp://cam/s?transport=auto", pull},
+		{"rtsps://cam/s?transport=udp", "rtsp://cam/s?transport=udp", pull},
+		{"rtsps://cam/s?transport=UDP", "rtsp://cam/s?transport=UDP", pull},
+		{"rtsps://cam/s?transport=%75dp", "rtsp://cam/s?transport=%75dp", pull},
+		{"rtsps+insecure://cam/s?transport=udp", "rtsp://cam/s?transport=udp", pull},
 		{"RTSPS://cam/s", "RTSP://cam/s", pull},
 		{"RTMPS+Insecure://h/live/s", "RTMP://h/live/s", pull},
 	} {
@@ -136,17 +141,10 @@ func TestParseTLSSchemes(t *testing.T) {
 		assert.Equal(t, plain, got, "%s has the Spec of %s", c.url, c.plain)
 	}
 
-	const (
-		noListen = "+insecure is for a pull: a listener presents the server's certificate"
-		noUDP    = "rtsps carries RTP inside TLS: the transport must be tcp"
-	)
+	const noListen = "+insecure is for a pull: a listener presents the server's certificate"
 	for _, c := range []struct{ url, want string }{
 		{"rtmps+insecure://:1936/pub/k?mode=listen", "ingest: parse rtmps+insecure://:1936/pub/xxxxx?mode=listen: " + noListen},
 		{"rtmps+insecure://:1936/pub/k?mode=listener", "ingest: parse rtmps+insecure://:1936/pub/xxxxx?mode=listener: " + noListen},
-		{"rtsps://cam/s?transport=udp", "ingest: parse rtsps://cam/s?transport=udp: " + noUDP},
-		{"rtsps://cam/s?transport=UDP", "ingest: parse rtsps://cam/s?transport=UDP: " + noUDP},
-		{"rtsps://cam/s?transport=%75dp", "ingest: parse rtsps://cam/s?transport=%75dp: " + noUDP},
-		{"rtsps+insecure://cam/s?transport=udp", "ingest: parse rtsps+insecure://cam/s?transport=udp: " + noUDP},
 		{"rtmp+insecure://h/a/b", `ingest: parse rtmp+insecure://h/a/xxxxx: unsupported scheme "rtmp+insecure"`},
 		{"rtsp+insecure://cam/s", `ingest: parse rtsp+insecure://cam/s: unsupported scheme "rtsp+insecure"`},
 		{"http+insecure://h/x.ts", `ingest: parse http+insecure://h/x.ts: unsupported scheme "http+insecure"`},
@@ -179,7 +177,7 @@ func TestParseTLSSchemes(t *testing.T) {
 		"rtmp+insecure://h/live/" + vS3Key,
 		"RTMP+INSECURE://h/live/" + vS3Key,
 		"rtmp+insecure://u:" + vP4ss + "@h/live/" + vS3Key + "?token=" + vSecret,
-		"rtsps://u:" + vP4ss + "@cam/s?transport=udp",
+		"rtsps://u:" + vP4ss + "@cam/s?transport=sctp",
 		"rtsps+insecure://u:" + vP4ss + "@cam/s?transport=sctp",
 		"rtsp+insecure://u:" + vP4ss + "@cam/s",
 	} {

@@ -753,3 +753,129 @@ func TestRTSPSPull(t *testing.T) {
 		})
 	}
 }
+
+// setRTSPIdleTimeout sets the client's idle timeout of an RTSP pull until
+// the test ends. Tests that use it must not run in parallel.
+func setRTSPIdleTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := rtspIdleTimeout
+	rtspIdleTimeout = d
+	t.Cleanup(func() { rtspIdleTimeout = old })
+}
+
+// srtpOptions is the options of an SRTP pull test over TLS: the form of
+// TestRTSPSPull's server.
+func srtpOptions(t *testing.T, ca *tlstest.CA, mode string) rtsptest.ServerOptions {
+	t.Helper()
+	return rtsptest.ServerOptions{
+		SendRTPInfo: true, SRAfter: 100 * time.Millisecond, Seed: 31,
+		TLS: ca.Server(t), SRTP: mode,
+	}
+}
+
+// An rtsps:// pull whose SDP carries SDES keys is decrypted, interleaved
+// and over UDP, and reads the frames a plain pull reads; its Stats hold the
+// SRTP counters, and a plain pull's do not.
+func TestPullSRTP(t *testing.T) {
+	ca := tlstest.NewCA(t)
+	plainSrv := newRTSPServer(t, rtsptest.ServerOptions{SendRTPInfo: true, SRAfter: 100 * time.Millisecond, Seed: 31})
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	pr := openPull(t, ctx, plainSrv.URL("/stream"), Env{})
+	pg := readRTSP(t, pr, 40)
+	require.NoError(t, pg.err)
+	plain := mediaFrames(pg.frames)
+	pst := pr.Stats()
+	assert.NotContains(t, pst, "srtp_auth_failures", "a plain pull has no SRTP counters")
+	assert.NotContains(t, pst, "srtp_replays")
+	require.NoError(t, pr.Close())
+
+	for _, transport := range []string{"tcp", "udp"} {
+		t.Run(transport, func(t *testing.T) {
+			s := newRTSPServer(t, srtpOptions(t, ca, "sdes"))
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			r := openPull(t, ctx, s.URL("/stream?transport="+transport), Env{TLS: ca.Client()})
+			assert.Equal(t, []media.Kind{media.KindVideo, media.KindAudio}, r.Kinds())
+			got := readRTSP(t, r, 40)
+			require.NoError(t, got.err)
+			checkRTSPFrames(t, got.frames)
+			assert.Empty(t, got.breaks)
+			assert.Equal(t, plain, mediaFrames(got.frames), "the frames of the plain pull")
+
+			setups := 0
+			for _, req := range s.Requests() {
+				if req.Method != "SETUP" {
+					continue
+				}
+				setups++
+				tr := req.Header.Get("Transport")
+				assert.True(t, strings.HasPrefix(tr, "RTP/SAVP"), "the m= line's profile is offered: %s", tr)
+				if transport == "udp" {
+					assert.Contains(t, tr, "client_port")
+					assert.NotContains(t, tr, "interleaved")
+				} else {
+					assert.Contains(t, tr, "interleaved")
+					assert.NotContains(t, tr, "client_port")
+				}
+			}
+			assert.Equal(t, 2, setups)
+
+			st := r.Stats()
+			v, ok := st["srtp_auth_failures"]
+			assert.True(t, ok, "srtp_auth_failures")
+			assert.Zero(t, v)
+			v, ok = st["srtp_replays"]
+			assert.True(t, ok, "srtp_replays")
+			assert.Zero(t, v)
+			assert.Zero(t, st["lost_packets"])
+			require.NoError(t, r.Close())
+		})
+	}
+}
+
+// A pull whose packets are protected under another key than the SDP's
+// reads no frame and fails, at the idle timeout, with the client's SRTP
+// error in place of the idle one.
+func TestPullSRTPWrongKey(t *testing.T) {
+	setRTSPIdleTimeout(t, 500*time.Millisecond)
+	ca := tlstest.NewCA(t)
+	for _, transport := range []string{"tcp", "udp"} {
+		t.Run(transport, func(t *testing.T) {
+			opt := srtpOptions(t, ca, "sdes")
+			opt.SRTPWrongKey = true
+			s := newRTSPServer(t, opt)
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			r, err := Open(ctx, s.URL("/stream?transport="+transport), Env{TLS: ca.Client()})
+			if err == nil {
+				// The reader opened: its first Read fails, before any frame.
+				t.Cleanup(func() { _ = r.Close() })
+				got := readRTSP(t, r, 1)
+				assert.Empty(t, got.frames, "no frame was read")
+				err = got.err
+			}
+			require.Error(t, err)
+			require.ErrorIs(t, err, rtsp.ErrSRTPKey)
+			assert.True(t, strings.HasSuffix(err.Error(), "rtsp: read: srtp: no packet passed authentication"), err.Error())
+		})
+	}
+}
+
+// An rtsps:// pull over UDP whose SDP carries no key fails at Open, before
+// any SETUP, with the client's text and the URL redacted.
+func TestPullRTSPSUDPNeedsSRTP(t *testing.T) {
+	ca := tlstest.NewCA(t)
+	s := newRTSPServer(t, srtpOptions(t, ca, ""))
+	u := "rtsps://" + rtspUser + ":" + rtspPass + "@" + s.Addr + "/stream?transport=udp"
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	_, err := Open(ctx, u, Env{TLS: ca.Client()})
+	require.Error(t, err)
+	assert.Equal(t, "ingest: rtsp: open "+Redact(u)+": rtsp: dial: rtsps over udp needs SRTP in the SDP", err.Error())
+	assert.NotContains(t, err.Error(), rtspPass)
+	assert.Contains(t, err.Error(), "rtsps://"+rtspUser+":xxxxx@")
+	for _, req := range s.Requests() {
+		assert.NotEqual(t, "SETUP", req.Method, "no SETUP was sent")
+	}
+}

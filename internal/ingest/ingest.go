@@ -237,7 +237,7 @@ func parse(rawURL string) (parsed, error) {
 		}
 		p.spec = spec
 	case schemeRTSP, schemeRTSPS:
-		spec, err := parseRTSP(u, q, p.scheme == schemeRTSPS)
+		spec, err := parseRTSP(u, q)
 		if err != nil {
 			return fail("%v", err)
 		}
