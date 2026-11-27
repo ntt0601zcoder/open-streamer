@@ -50,6 +50,22 @@
 // certificate and the openstreamer_tls_ series are asked of the store when
 // they are read, never kept under cfg.
 //
+// # SRTP
+//
+// With server.rtsp.srtp (off by default; it needs server.rtsp.tls_listen)
+// every session of the RTSPS listener carries SRTP and SRTCP, keyed by SDES
+// inside TLS, over the interleaved channel and over UDP; the plain
+// listener's never do. New logs it once at info, since a player that
+// speaks only MIKEY cannot play those sessions. server.rtsp.udp binds one
+// UDP pair, on the plain listener's host when it is on, else on the TLS
+// listener's, and serves the plain listener's sessions and, with srtp, the
+// RTSPS ones; without srtp an RTSPS UDP SETUP is 461. New waits for the
+// pair after the first Serve it starts, whichever listener that is.
+// /metrics counts the players' RTCP that was dropped as
+// openstreamer_output_srtcp_dropped_total{output="rtsp"} with reason
+// "auth", "replay" and "plain", only while the key is on. A change of the
+// key is a server key's: restart_required until the process restarts.
+//
 // # Locks
 //
 // cfg serialises the writers. The readers never take it: the text in force

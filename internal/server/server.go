@@ -615,36 +615,49 @@ func (s *Server) startRTSP(ln net.Listener, sec config.Server) error {
 }
 
 // startRTSPBoth serves RTSP players on ln and RTSPS players on tlsLn with
-// one play server; either may be nil, and it owns both from here on. It
-// returns once the UDP pair, if any, is bound: server.rtsp.udp is the plain
-// listener's, and RTSPS sessions are interleaved whatever it says.
+// one play server; either may be nil, and it owns both from here on. With
+// server.rtsp.srtp every RTSPS session carries SRTP; the plain listener's
+// never do. server.rtsp.udp binds one UDP pair for the plain listener's
+// sessions and, with srtp, for the RTSPS ones; without srtp RTSPS sessions
+// are interleaved whatever it says. It returns once the pair, if any, is
+// bound.
 func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error {
 	opt := rtspplay.Options{App: sec.RTSP.App}
 	if tlsLn != nil {
 		// The hook runs in the connection's goroutine: it only logs.
 		opt.Server.TLSError = func(remote net.Addr, err error) { s.tlsFailed("rtsps", remote.String(), err.Error()) }
+		opt.Server.SRTP = sec.RTSP.SRTP
 	}
-	if sec.RTSP.UDP && ln != nil {
-		host, _, _ := net.SplitHostPort(sec.RTSP.Listen)
-		if host == "" {
-			host = "0.0.0.0" // every interface
-		}
-		opt.Server.UDPHost = host
-	}
+	opt.Server.UDPHost = rtspUDPHost(sec, ln != nil, tlsLn != nil)
 	srv := rtspplay.New(s.lookup(stream.OutRTSP), opt)
-	var wg sync.WaitGroup
+	// The loops in the order they start: the first binds the UDP pair.
+	type loop struct {
+		name  string
+		ln    net.Listener
+		serve func() error
+	}
+	var loops []loop
 	if ln != nil {
+		loops = append(loops, loop{"rtsp", ln, func() error { return srv.Serve(ln) }})
+	}
+	if tlsLn != nil {
+		cfg := s.store.ServerConfig()
+		loops = append(loops, loop{"rtsps", tlsLn, func() error { return srv.ServeTLS(tlsLn, cfg) }})
+	}
+	var wg sync.WaitGroup
+	for i, l := range loops {
 		served := make(chan error, 1)
-		go func() { served <- srv.Serve(ln) }()
-		if sec.RTSP.UDP {
+		go func() { served <- l.serve() }()
+		if i == 0 && opt.Server.UDPHost != "" {
 			// Serve binds the pair before it accepts; wait for it so that a
 			// bind failure is a start-up error.
 			if ended, err := waitUDP(srv.UDPPorts, served, rtspUDPWait); err != nil {
-				// Serve has returned, or returns for this Close.
+				// Serve has returned, or returns for this Close. A Serve that
+				// failed to bind the pair has not taken its listener: every
+				// listener is closed here.
 				_ = srv.Close()
-				_ = ln.Close()
-				if tlsLn != nil {
-					_ = tlsLn.Close()
+				for _, l := range loops {
+					_ = l.ln.Close()
 				}
 				if !ended {
 					<-served
@@ -654,18 +667,12 @@ func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error 
 		}
 		wg.Go(func() {
 			if err := serveErr(<-served); err != nil {
-				s.fail(fmt.Errorf("server: rtsp: %w", err))
+				s.fail(fmt.Errorf("server: %s: %w", l.name, err))
 			}
 		})
 	}
-	if tlsLn != nil {
-		// After the plain Serve, which is the one that binds the UDP pair.
-		cfg := s.store.ServerConfig()
-		wg.Go(func() {
-			if err := serveErr(srv.ServeTLS(tlsLn, cfg)); err != nil {
-				s.fail(fmt.Errorf("server: rtsps: %w", err))
-			}
-		})
+	if opt.Server.SRTP {
+		s.log.Info("server: rtsp: srtp is on: RTSPS sessions carry SRTP with SDES keys; a player that speaks only MIKEY cannot play them")
 	}
 	s.rtsp = srv
 	s.stopRTSP = func() {
@@ -683,6 +690,30 @@ func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error 
 		}
 	}
 	return nil
+}
+
+// rtspUDPHost is where the RTSP server binds its UDP pair, or "" for no
+// pair (R-P6): with server.rtsp.udp, on the plain listener's host when it
+// is on, else on the TLS listener's when srtp is on; an empty host is
+// 0.0.0.0, every interface. Config validation makes the two hosts equal
+// when udp, srtp and both listeners are set.
+func rtspUDPHost(sec config.Server, plain, secure bool) string {
+	var listen string
+	switch {
+	case !sec.RTSP.UDP:
+		return ""
+	case plain:
+		listen = sec.RTSP.Listen
+	case secure && sec.RTSP.SRTP:
+		listen = sec.RTSP.TLSListen
+	default:
+		return ""
+	}
+	host, _, _ := net.SplitHostPort(listen)
+	if host == "" {
+		host = "0.0.0.0" // every interface
+	}
+	return host
 }
 
 // waitUDP waits until ports reports the RTSP server's UDP pair bound. It

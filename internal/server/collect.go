@@ -84,6 +84,20 @@ func (s *Server) collect(w *metrics.Writer) {
 				{"shutdown", x.EndedShutdown},
 			},
 		})
+		// Only with server.rtsp.srtp: the RTCP of an SRTP session's player
+		// that was dropped. The server receives no SRTP media, so there is
+		// no RTP twin.
+		if s.started.RTSP.SRTP {
+			for _, r := range []reason{
+				{"auth", x.Server.SRTCPAuthFailures},
+				{"replay", x.Server.SRTCPReplays},
+				{"plain", x.Server.SRTCPPlain},
+			} {
+				w.Counter("openstreamer_output_srtcp_dropped_total",
+					"RTCP from the players of SRTP sessions that was dropped: it failed authentication, was a replay or was plain, by output and reason.",
+					float64(r.n), metrics.L("output", "rtsp"), metrics.L("reason", r.name))
+			}
+		}
 	}
 	if s.srt != nil {
 		x := s.srt.Stats()
