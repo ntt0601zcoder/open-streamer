@@ -286,6 +286,7 @@ func (m *masker) node(n *yaml.Node) {
 				m.lineComment(k)
 				m.under(v)
 			case keyIs(k, headersKey):
+				m.lineComment(k)
 				m.headers(v)
 			}
 			m.node(k)
@@ -337,8 +338,11 @@ func keyIs(k *yaml.Node, name string) bool {
 // When v, after its aliases, is a mapping, each of its values is hidden as
 // under hides one, with the line comment beside its name; the names stay,
 // and are walked as every scalar is. Anything else is hidden whole, as
-// under hides it: a headers key that holds no mapping holds no name.
+// under hides it: a headers key that holds no mapping holds no name. The
+// line comment beside v goes whatever v is, as the one beside the key
+// does (node): an old value is often left after a flow mapping's brace.
 func (m *masker) headers(v *yaml.Node) {
+	m.lineComment(v)
 	target := v
 	for range 8 {
 		if target.Kind != yaml.AliasNode || target.Alias == nil {
@@ -353,7 +357,6 @@ func (m *masker) headers(v *yaml.Node) {
 	if target != v {
 		// The mapping is written elsewhere: what changes in it is a
 		// change no edit at this place can follow, as in under.
-		m.lineComment(v)
 		if m.aliased[target] {
 			return
 		}
@@ -476,12 +479,25 @@ func (m *masker) comment(c string) string {
 // repeated until nothing changes, and a line that does not settle is
 // hidden whole: what a comment shows is what the scan accepts of a line.
 func (s *scan) commentLine(line string) string {
+	return s.regionLine(line, true)
+}
+
+// regionLine is commentLine for what follows a '#' of the text on its
+// line (commentRegions). comment is false when the parser starts no
+// comment at that '#' (commentStart): the bytes are then part of a scalar,
+// "http://h/x#start-offset=10", and rule b' of headerRest, which reads the
+// line from its '#', is not applied there. Every other rule is, as before.
+func (s *scan) regionLine(line string, comment bool) string {
 	if !strings.Contains(line, "://") && !strings.Contains(line, "_") {
 		// Only the header rule can apply: it reads the line once.
-		return maskHeaderText(line)
+		return maskHeaderText(line, comment)
 	}
+	cache := (map[string]string)(nil)
 	if s != nil {
-		if r, ok := s.lines[line]; ok {
+		if cache = s.lines; !comment {
+			cache = s.glued
+		}
+		if r, ok := cache[line]; ok {
 			return r
 		}
 	}
@@ -489,7 +505,7 @@ func (s *scan) commentLine(line string) string {
 	settled := false
 	for range 4 {
 		was := out
-		out = maskHeaderText(maskPassText(restOfLine(s.commentTokens(wholeRest(out)))))
+		out = maskHeaderText(maskPassText(restOfLine(s.commentTokens(wholeRest(out)))), comment)
 		if settled = out == was; settled {
 			break
 		}
@@ -498,9 +514,72 @@ func (s *scan) commentLine(line string) string {
 		out = "# " + redact.Invalid
 	}
 	if s != nil {
-		s.lines[line] = out
+		cache[line] = out
 	}
 	return out
+}
+
+// region is what the region r of the text str (commentRegions) reads as
+// in a response: regionLine of it; or, when it is a comment on the line of
+// a headers key, after nothing but the opening of a flow collection
+// ("headers: { # the old value"), maskedComment. The parser drops that
+// comment, so the tree does not show it; beside the key or after the
+// closing brace it is a line comment, which masker.headers hides the same
+// way.
+func (s *scan) region(str string, r span) string {
+	line := str[r.at:r.end]
+	start := commentStart(str, r.at)
+	if start && headersOpen(str[:r.at]) {
+		if strings.TrimRight(line, " \t") == maskedComment {
+			return line
+		}
+		return maskedComment
+	}
+	return s.regionLine(line, start)
+}
+
+// headersOpen reports whether before, the text before a '#', ends with a
+// headers key, in any ASCII case, its ':' and then nothing but blanks and
+// the opening brackets of flow collections. The key is not preceded by a
+// token character other than a quote, as in headerRest's rule a.
+func headersOpen(before string) bool {
+	i := len(before)
+	for i > 0 && strings.IndexByte(" \t{[", before[i-1]) >= 0 {
+		i--
+	}
+	if i == 0 || before[i-1] != ':' {
+		return false
+	}
+	i--
+	for i > 0 && (before[i-1] == ' ' || before[i-1] == '\t') {
+		i--
+	}
+	if i > 0 && (before[i-1] == '"' || before[i-1] == '\'') {
+		i--
+	}
+	if i < len(headersKey) || !strings.EqualFold(before[i-len(headersKey):i], headersKey) {
+		return false
+	}
+	i -= len(headersKey)
+	return i == 0 || !tokenChar(before[i-1]) || before[i-1] == '\''
+}
+
+// commentStart reports whether the parser may start a comment at the '#'
+// at s[at]: at the start of a line, or after a blank, a flow indicator or
+// a closing quote. After anything else the '#' is a byte of a scalar.
+func commentStart(s string, at int) bool {
+	if at == 0 {
+		return true
+	}
+	if strings.IndexByte("\n\r \t,[]{}\"'", s[at-1]) >= 0 {
+		return true
+	}
+	for _, b := range wideBreaks {
+		if strings.HasSuffix(s[:at], string(b)) {
+			return true
+		}
+	}
+	return false
 }
 
 // commentTokens returns a comment's line with each URL-shaped token
@@ -660,7 +739,8 @@ func passTextShown(rest string) bool {
 // what follows the word headers and its ':' or '=' (rule a), or the value
 // of a lone pair whose name credentialName reports (rule b'). ok is false
 // when the line has neither, or when the rest is blank or already the
-// mask. The rest runs to the line's end, and is the earlier of the two
+// mask. comment is false when the line's '#' starts no comment for the
+// parser (commentStart): rule b' then does not apply. The rest runs to the line's end, and is the earlier of the two
 // when both rules find one: then nothing before it is hidden by either,
 // and one replacement settles the line.
 //
@@ -669,16 +749,18 @@ func passTextShown(rest string) bool {
 // are not taken; an optional closing quote and blanks may stand before the
 // ':' or '='.
 //
-// Rule b': after the '#'s, blanks, an optional "- " and an optional
-// opening quote, the name runs over token characters to an optional
+// Rule b': after the '#'s, then any further runs of blanks, of '#' (a
+// line commented out twice) and of "- ", and an optional opening quote, the name runs over token characters to an optional
 // closing quote and blanks; a ':' must be followed by a blank or the
 // line's end ("X-Time:12" is no pair), a '=' need not be.
 //
 // The line is read by its bytes and folded over ASCII only, never with
 // strings.ToLower: that changes the length of a text that is not UTF-8,
 // and the span would index another text.
-func headerRest(line string) (rest span, ok bool) {
-	rest, ok = pairRest(line)
+func headerRest(line string, comment bool) (rest span, ok bool) {
+	if comment {
+		rest, ok = pairRest(line)
+	}
 	for i := 0; i+len(headersKey) <= len(line) && (!ok || i < rest.at); i++ {
 		if !strings.EqualFold(line[i:i+len(headersKey)], headersKey) {
 			continue
@@ -713,9 +795,13 @@ func pairRest(line string) (rest span, ok bool) {
 	if i == 0 {
 		return span{}, false
 	}
-	i = skipBlanks(line, i)
-	if i+1 < len(line) && line[i] == '-' && (line[i+1] == ' ' || line[i+1] == '\t') {
-		i = skipBlanks(line, i+1)
+	for more := true; more; {
+		i = skipBlanks(line, i)
+		more = i < len(line) && line[i] == '#' ||
+			i+1 < len(line) && line[i] == '-' && (line[i+1] == ' ' || line[i+1] == '\t')
+		if more {
+			i++
+		}
 	}
 	quoted := i < len(line) && (line[i] == '"' || line[i] == '\'')
 	if quoted {
@@ -777,8 +863,9 @@ func skipBlanks(s string, i int) int {
 // replaced by the mask. A line break the comment's line may still hold, a
 // lone CR or one that is not ASCII (wideBreak), ends a line for it, as it
 // does for passRests: the parser ends a comment there, and what follows,
-// from its own '#', is judged by itself.
-func maskHeaderText(line string) string {
+// from its own '#', is judged by itself. comment is headerRest's, for the
+// line's first '#'.
+func maskHeaderText(line string, comment bool) string {
 	if !strings.ContainsAny(line, ":=") {
 		return line
 	}
@@ -800,7 +887,8 @@ func maskHeaderText(line string) string {
 			}
 		}
 		from := skipBlanks(line, at)
-		if rest, ok := headerRest(line[from:end]); ok {
+		// Only the first line's '#' may be one that starts no comment.
+		if rest, ok := headerRest(line[from:end], comment || at > 0); ok {
 			b.WriteString(line[done : from+rest.at])
 			b.WriteString(" " + redact.Mask)
 			done = end
@@ -972,10 +1060,11 @@ type scan struct {
 	clean    map[string]bool
 	redacted map[string]string
 	lines    map[string]string
+	glued    map[string]string // regionLine's, for a '#' that starts no comment
 }
 
 func newScan() *scan {
-	return &scan{clean: make(map[string]bool), redacted: make(map[string]string), lines: make(map[string]string)}
+	return &scan{clean: make(map[string]bool), redacted: make(map[string]string), lines: make(map[string]string), glued: make(map[string]string)}
 }
 
 // cleanRaw is cleanRaw, remembered.
@@ -1075,7 +1164,7 @@ func (s *scan) rawClean(text []byte, root *yaml.Node) bool {
 		// must read as a comment's line is shown.
 		clean := true
 		commentRegions(str, func(r span) {
-			clean = clean && s.commentLine(str[r.at:r.end]) == str[r.at:r.end]
+			clean = clean && s.region(str, r) == str[r.at:r.end]
 		})
 		return clean
 	}
@@ -1302,7 +1391,7 @@ func (m *masker) patch(text []byte) (out []byte, ok bool) {
 	if m.comments {
 		str := string(text)
 		commentRegions(str, func(r span) {
-			if shown := m.scan.commentLine(str[r.at:r.end]); shown != str[r.at:r.end] {
+			if shown := m.scan.region(str, r); shown != str[r.at:r.end] {
 				add(2, patch{r, shown})
 			}
 		})

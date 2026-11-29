@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 )
@@ -118,6 +119,86 @@ z:
 		assert.Contains(t, string(out), "Authorization: xxxxx")
 	})
 
+	// A line comment beside the key, or after a flow mapping, is where an
+	// old value is left: it goes whole.
+	t.Run("comments beside the key", func(t *testing.T) {
+		entry := head() + "streams:\n" + plainStream
+		for _, c := range []struct{ text, want string }{
+			{
+				entry + "        headers: {Authorization: Bearer SECRETVALUE-1} # was Bearer SECRETVALUE-2\n",
+				entry + "        headers: {Authorization: xxxxx} # xxxxx\n",
+			},
+			{
+				entry + "        headers: {Authorization: xxxxx} # was Bearer SECRETVALUE-2\n",
+				entry + "        headers: {Authorization: xxxxx} # xxxxx\n",
+			},
+			{
+				entry + "        headers: # was Bearer SECRETVALUE-2\n          Authorization: Bearer SECRETVALUE-1\n",
+				entry + "        headers: # xxxxx\n          Authorization: xxxxx\n",
+			},
+			{
+				entry + "        headers: SECRETVALUE-1 # was SECRETVALUE-2\n",
+				entry + "        headers: xxxxx # xxxxx\n",
+			},
+		} {
+			assert.Equal(t, c.want, string(checkMask(t, c.text, headerSecret)))
+		}
+		// A comment inside braces written over several lines: wherever
+		// the parser puts it, or drops it on the key's line, its text is
+		// not shown.
+		for _, text := range []string{
+			entry + "        headers: {\n          Authorization: Bearer SECRETVALUE-1\n        } # was Bearer SECRETVALUE-2\n",
+			entry + "        headers: {Authorization: Bearer SECRETVALUE-1 # SECRETVALUE-2\n        }\n",
+			entry + "        headers: [ # SECRETVALUE-2\n          SECRETVALUE-1 ] # SECRETVALUE-3\n",
+			entry + "        HEADERS: [ # SECRETVALUE-2\n          SECRETVALUE-1 ]\n",
+			entry + "        'headers' : {  # SECRETVALUE-2\n          a: SECRETVALUE-1 }\n",
+			entry + "        headers: { # SECRETVALUE-2\n          Authorization: Bearer SECRETVALUE-1}\n",
+			entry + "        headers: { # was Bearer SECRETVALUE-2\n          Authorization: xxxxx }\n",
+			entry + "        headers: {Authorization: Bearer SECRETVALUE-1, # SECRETVALUE-2\n          X-K: v}\n",
+		} {
+			checkMask(t, text, headerSecret)
+		}
+	})
+
+	// The cost (R-D11 judges a comment's line by itself): a comment the
+	// parser drops inside a flow collection that is a header's value, which
+	// no config Parse accepts holds, is shown as any plain comment is.
+	t.Run("a dropped comment under a name", func(t *testing.T) {
+		text := head() + "streams:\n" + plainStream + "        headers:\n          Authorization: [ # was plain-0123\n            SECRETVALUE-1 ]\n"
+		out := checkMask(t, text, headerSecret)
+		assert.Contains(t, string(out), "Authorization: [ # was plain-0123\n")
+	})
+
+	t.Run("headersOpen", func(t *testing.T) {
+		for _, before := range []string{"headers:", "  headers: { ", "- HEADERS : [[{", "'headers': {", `{"Headers":[`} {
+			assert.True(t, headersOpen(before), before)
+		}
+		for _, before := range []string{"", "headers", "x-headers: {", "response_headers: {", "headers: {a: b, ", "headers: x ", "url: ["} {
+			assert.False(t, headersOpen(before), before)
+		}
+	})
+
+	// A URL's fragment that reads as a pair is no comment: the '#' follows
+	// no blank, so the text is returned as it is.
+	t.Run("a fragment is no comment", func(t *testing.T) {
+		for _, u := range []string{
+			"http://h/x#a-b=c", "http://h/x#start-offset=10", "http://h/x#cookie=10", "'http://h/x#a-b=c'", "'http://h/x#x-k: v'",
+			`"http://h/x#a-b=c"`, "http://h/x#a-b=1 # a note",
+		} {
+			in := []byte(head() + "streams:\n  - name: cam\n    inputs:\n      - url: " + u + "\n")
+			out, err := Mask(in)
+			require.NoError(t, err)
+			assert.True(t, sameSlice(in, out), "%s: %s", u, out)
+		}
+		assert.True(t, commentStart("a #b", 2))
+		assert.True(t, commentStart("#b", 0))
+		assert.True(t, commentStart("'a'#b", 3))
+		assert.True(t, commentStart("[a,#b", 3))
+		assert.True(t, commentStart("a\u2028#b", 4))
+		assert.False(t, commentStart("a#b", 1))
+		assert.False(t, commentStart("a:#b", 2))
+	})
+
 	t.Run("nothing to hide", func(t *testing.T) {
 		for _, text := range []string{
 			head() + "streams:\n" + plainStream,
@@ -154,6 +235,11 @@ func headerCommentRows() [][2]string {
 		// The earlier of the two rules' rests is the one hidden.
 		{"# X-Key: SECRETVALUE headers: none", "# X-Key: xxxxx"},
 		{"# X-Key: SECRETVALUE headers:", "# X-Key: xxxxx"},
+		// A line commented out twice, and a list item of a list item.
+		{"# # X-Api-Key: SECRETVALUE", "# # X-Api-Key: xxxxx"},
+		{"#   # Authorization: Bearer SECRETVALUE", "#   # Authorization: xxxxx"},
+		{"# - - Cookie: SECRETVALUE", "# - - Cookie: xxxxx"},
+		{"## # - # 'X-K' = SECRETVALUE", "## # - # 'X-K' = xxxxx"},
 	}
 }
 
@@ -165,7 +251,7 @@ func TestMaskHeaderComments(t *testing.T) {
 			assert.Equal(t, got, (*scan)(nil).commentLine(row[0]), "with and without a scan: %s", row[0])
 			// One pass settles.
 			assert.Equal(t, got, newScan().commentLine(got), row[0])
-			_, ok := headerRest(got)
+			_, ok := headerRest(got, true)
 			assert.False(t, ok, "headerRest still finds something in %q", got)
 		}
 	})
@@ -188,7 +274,7 @@ func TestMaskHeaderComments(t *testing.T) {
 			"X-Api-Key: SECRETVALUE", // no comment's line: it starts with no '#'
 		} {
 			assert.Equal(t, line, newScan().commentLine(line))
-			_, ok := headerRest(line)
+			_, ok := headerRest(line, true)
 			assert.False(t, ok, line)
 		}
 	})
@@ -197,7 +283,14 @@ func TestMaskHeaderComments(t *testing.T) {
 	// name of one word with no secret-like part is not known for a
 	// header's.
 	t.Run("the cost", func(t *testing.T) {
-		for _, line := range []string{"# Custom: SECRETVALUE", "# Accept: SECRETVALUE", "#   - User: SECRETVALUE"} {
+		for _, line := range []string{
+			"# Custom: SECRETVALUE", "# Accept: SECRETVALUE", "#   - User: SECRETVALUE",
+			// A commented-out flow line: the name is not the line's first
+			// word.
+			"# {X-Api-Key: SECRETVALUE}",
+			// A value on a line of its own, as a folded one is written.
+			"# Bearer SECRETVALUE", "#       Bearer SECRETVALUE",
+		} {
 			assert.Equal(t, line, newScan().commentLine(line))
 		}
 	})
@@ -300,6 +393,15 @@ func TestMaskHeaderComments(t *testing.T) {
 		was, err := decodeNode([]byte(text))
 		require.NoError(t, err)
 		assert.True(t, sameTree(root, was), "%s", out)
+	})
+
+	// The cost again, in its place: under a commented-out header, the rest
+	// of a value on its own line is shown (R-D11 judges a line by itself).
+	t.Run("a value on its own line", func(t *testing.T) {
+		text := head() + "streams:\n" + plainStream + "      #   headers:\n      #     Authorization:\n      #       Bearer SECRETVALUE\n"
+		out, err := Mask([]byte(text))
+		require.NoError(t, err)
+		assert.Equal(t, text, string(out))
 	})
 
 	// A commented-out input, as an operator leaves one (S4: a literal
@@ -573,4 +675,128 @@ func TestHeadersYAMLScalars(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fuzzHeaderShapes are the places FuzzHeaderValues plants a header's value
+// in: N is the header's name, V the value.
+var fuzzHeaderShapes = []string{
+	"headers:\n  N: V\n",
+	"headers: {N: V}\n",
+	"headers:\n  N: 'V'\n",
+	"headers:\n  N: \"V\"\n",
+	"headers:\n  N: x # V\n",
+	"headers: # V\n  N: x\n",
+	"headers: {N: x} # V\n",
+	"headers: { # V\n  N: x}\n",
+	"headers: [ # V\n  x]\n",
+	"headers: {N: x, # V\n  M: y}\n",
+	"# N: V\n",
+	"# headers: {N: V}\n",
+	"# # N: V\n",
+	"#  - N = V\n",
+	"x: 1 # N: V\n",
+	"x: [ # N: V\n  1]\n",
+	"headers: V\n",
+	"headers: [V, V]\n",
+	"headers:\n  N: {a: V}\n",
+	"HEADERS:\n  N: V\n",
+	"a: &h\n  N: V\nb:\n  headers: *h\n",
+	"streams:\n  - name: cam\n    inputs:\n      - url: http://origin.example/a.ts\n        headers:\n          N: V\n",
+	"streams:\n  - name: cam\n    inputs:\n      - url: http://origin.example/a.ts\n        headers: {N: V, M: xxxxx}\n",
+}
+
+// fuzzHeaderNames are names rule b' of R-D11 knows for a header's.
+var fuzzHeaderNames = []string{"Authorization", "X-Api-Key", "Cookie", "x-auth-token", "Token", "password", "X-K"}
+
+// underHeaders calls f with every scalar under the value of a headers key
+// under n, the names of that value's mapping excepted.
+func underHeaders(n *yaml.Node, f func(*yaml.Node)) {
+	var all func(n *yaml.Node)
+	all = func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode {
+			f(n)
+		}
+		for _, c := range n.Content {
+			all(c)
+		}
+	}
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if !keyIs(k, headersKey) {
+				continue
+			}
+			for range 8 {
+				if v.Kind != yaml.AliasNode || v.Alias == nil {
+					break
+				}
+				v = v.Alias
+			}
+			if v.Kind != yaml.MappingNode {
+				all(v)
+				continue
+			}
+			for j := 1; j < len(v.Content); j += 2 {
+				all(v.Content[j])
+			}
+		}
+	}
+	for _, c := range n.Content {
+		underHeaders(c, f)
+	}
+}
+
+// FuzzHeaderValues plants a header's value that is no URL, the secret and
+// then any tail, in each place a config holds one: under the key in every
+// shape, in the comments beside it, and in a commented-out line. In a text
+// that still decodes the secret is not in what Mask returns, nothing under
+// a headers key is shown, Mask of the output is the output, and Unmask of
+// the output against the text is the text.
+func FuzzHeaderValues(f *testing.F) {
+	for shape := range fuzzHeaderShapes {
+		for name := range fuzzHeaderNames {
+			f.Add(uint8(shape), uint8(name), "")
+		}
+		for _, tail := range []string{"\n", " # old", "'", `"`, "}", "]", ", M: w", "\u0085# X-K: v", "\r# Cookie = w", ": x", " http://u:pw@h/x", "\n  M: w # old\n"} {
+			f.Add(uint8(shape), uint8(shape), tail)
+		}
+	}
+	f.Fuzz(func(t *testing.T, shape, name uint8, tail string) {
+		if len(tail) > 1<<10 || strings.Contains(tail, fuzzSecret) {
+			return
+		}
+		value := "Bearer " + fuzzSecret + tail
+		in := []byte(strings.NewReplacer("N", fuzzHeaderNames[int(name)%len(fuzzHeaderNames)], "V", value).
+			Replace(fuzzHeaderShapes[int(shape)%len(fuzzHeaderShapes)]))
+		if _, err := decodeNode(in); err != nil {
+			return
+		}
+		out, err := Mask(in)
+		if err != nil {
+			if _, _, perr := ParseLenient(in, testOpt); perr == nil {
+				t.Fatalf("Mask failed on a text ParseLenient accepts: %v\n%q", err, in)
+			}
+			return
+		}
+		if bytes.Contains(out, []byte(fuzzSecret)) {
+			t.Fatalf("the secret is in the output\n--- text\n%q\n--- output\n%q", in, out)
+		}
+		root, err := decodeNode(out)
+		if err != nil {
+			t.Fatalf("the output does not decode: %v\n%q", err, out)
+		}
+		underHeaders(root, func(n *yaml.Node) {
+			if n.Value != "" && n.Value != redact.Mask && n.ShortTag() != "!!null" {
+				t.Fatalf("%q is shown under a headers key\n--- text\n%q\n--- output\n%q", n.Value, in, out)
+			}
+		})
+		again, err := Mask(out)
+		if err != nil || !bytes.Equal(again, out) {
+			t.Fatalf("Mask of the output: %v\n--- text\n%q\n--- output\n%q\n--- again\n%q", err, in, out, again)
+		}
+		back, err := Unmask(out, in)
+		if err != nil || !sameSlice(back, in) {
+			t.Fatalf("Unmask(Mask(t), t) is not t: %v\n%q", err, in)
+		}
+	})
 }

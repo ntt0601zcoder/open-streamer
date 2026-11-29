@@ -64,13 +64,19 @@
 // and in comments the URLs are redacted as a log line is and whatever
 // follows "srt_passphrase:" or "srt_passphrase=" on a line is the mask,
 // as is a line comment beside a passphrase. Under a headers key (in any
-// case) every value is the mask and the names of its mapping are shown; in
+// case) every value is the mask and the names of its mapping are shown,
+// and a comment on the key's line, beside it, after a flow mapping or
+// after its opening brace, is the mask whole; in
 // a comment, what follows "headers:" or "headers=" on a line is the mask,
 // and so is the value of a line that is one "name: value" or "name =
-// value" pair whose name, without a '_', holds a '-', is Cookie, or reads
+// value" pair, commented out once or more, whose name, without a '_',
+// holds a '-', is Cookie, or reads
 // as a credential's (redact.SecretName, the bare "key" excepted): a
 // commented-out header, and "# password: ..." or "# token = ..." with it.
-// A commented-out header whose name is one plain word ("# Accept: ...") is
+// A '#' that starts no comment, as in a URL's fragment, starts no such
+// pair. A commented-out header whose name is one plain word
+// ("# Accept: ..."), one in a commented-out flow mapping
+// ("# {X-Key: ...}") and a value on a comment line of its own are
 // shown. A token runs to the next
 // ASCII white space, as in a log line, and is judged both as that and cut
 // at white space that is not ASCII: a secret that holds such white space
