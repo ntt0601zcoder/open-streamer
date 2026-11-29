@@ -1437,6 +1437,34 @@ func FuzzMask(f *testing.F) {
 	// A comment planted after a lone CR, which ends a line as a line feed
 	// does: the line before it holds maxRests tokens.
 	f.Add([]byte("# a://b c://d e://f g://h\rx: 1"), uint16(len("# a://b c://d e://f g://h\rx: 1")), uint8(12), uint8(3))
+	// R-D11's comment lines, the planted URL as the header's value: each
+	// shape of a line headerRest reads, alone and after a stream entry, the
+	// URL before a space and before a line end; then a headers block and a
+	// flow mapping, the URL as a value under the key.
+	headerShapes := []string{
+		"# Authorization: Bearer", "# X-K:", "# headers:", "#  - Cookie =", "# password:", "## Token:",
+		"# 'X-Quoted':", "# \"X-Quoted\" =", "#     headers: {Authorization: Bearer", "# HEADERS=", "# x-auth-token =",
+		"# the headers of the origin:", "# \xffX-A\xc3:", "# note\u0085# X-K:", "# X-K: v headers:",
+	}
+	headerLines := make([]string, 0, len(headerShapes)+len(headerCommentRows()))
+	headerLines = append(headerLines, headerShapes...)
+	for _, row := range headerCommentRows() {
+		headerLines = append(headerLines, row[0])
+	}
+	entry := "streams:\n  - name: cam\n    inputs:\n      - url: udp://239.0.0.1:1234\n"
+	for which := range len(fuzzURLs) + 1 {
+		for _, sep := range []uint8{0, 8} {
+			for _, line := range headerLines {
+				f.Add([]byte(line), uint16(len(line)), uint8(which), sep)
+				f.Add([]byte(entry+"        "+line), uint16(len(entry)+8+len(line)), uint8(which), sep)
+			}
+			block := entry + "        headers:\n          Authorization: Bearer"
+			f.Add([]byte(block), uint16(len(block)), uint8(which), sep)
+			flow := entry + "        headers: {Authorization: Bearer"
+			f.Add([]byte(flow+"}\n"), uint16(len(flow)), uint8(which), sep)
+			f.Add([]byte(flow+", X-K: v} # Cookie: old\n"), uint16(len(flow)), uint8(which), sep)
+		}
+	}
 	seps := []string{" ", "\n", "\n# ", " # ", "\r\n", "\t", "#", ",#"}
 	f.Fuzz(func(t *testing.T, text []byte, pos uint16, which, sep uint8) {
 		if len(text) > 1<<12 {
