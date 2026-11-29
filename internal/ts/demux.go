@@ -82,6 +82,12 @@ type DemuxOptions struct {
 	// MaxTracks caps the tracks; streams beyond it are skipped with a
 	// reason. 0 means 16.
 	MaxTracks int
+	// Program is mpegts.DemuxOptions.Program: the program_number to
+	// demultiplex; 0 means the first program of the PAT.
+	Program uint16
+	// PIDs is mpegts.DemuxOptions.PIDs: when not empty, the elementary-stream
+	// PIDs kept of the program's PMT.
+	PIDs []uint16
 }
 
 type streamInfo struct {
@@ -212,13 +218,17 @@ func NewDemuxer(r io.Reader) (*Demuxer, error) {
 }
 
 // NewDemuxerWithOptions reads r up to the first PMT and returns a demuxer for
-// its supported tracks. Only PIDs in the current PMT produce frames.
+// its supported tracks. Only PIDs in the current PMT produce frames. With
+// opt.Program, the PMT is that program's, and a PAT that does not list it
+// fails the open, or a later Read, with an error that wraps a
+// *mpegts.ProgramError. With opt.PIDs, only the listed streams of the PMT
+// exist.
 func NewDemuxerWithOptions(r io.Reader, opt DemuxOptions) (*Demuxer, error) {
 	if opt.FollowPMT && opt.Remap {
 		return nil, errors.New("ts: demux: FollowPMT and Remap are exclusive")
 	}
 	d := &Demuxer{
-		dmx:     mpegts.NewDemux(r),
+		dmx:     mpegts.NewDemuxWithOptions(r, mpegts.DemuxOptions{Program: opt.Program, PIDs: opt.PIDs}),
 		follow:  opt.FollowPMT,
 		remap:   opt.Remap,
 		maxTrks: opt.MaxTracks,
@@ -239,7 +249,7 @@ func NewDemuxerWithOptions(r io.Reader, opt DemuxOptions) (*Demuxer, error) {
 			return nil, errors.New("ts: demux: no supported track: no PMT before end of input")
 		}
 		if err != nil {
-			return nil, fmt.Errorf("ts: demux: read: %w", err)
+			return nil, readError(err)
 		}
 		if ev.PMT == nil {
 			continue
@@ -247,10 +257,22 @@ func NewDemuxerWithOptions(r io.Reader, opt DemuxOptions) (*Demuxer, error) {
 		d.applyPMT(ev.PMT)
 		d.remapPMT(ev.PMT)
 		if len(d.tracks) == 0 {
+			if len(opt.PIDs) > 0 {
+				return nil, errors.New("ts: demux: no supported track among the listed pids")
+			}
 			return nil, errors.New("ts: demux: no supported track in PMT")
 		}
 		return d, nil
 	}
+}
+
+// readError wraps an error of mpegts.Demux.Next. A *mpegts.ProgramError is no
+// read error: the input was read, and lacks the program.
+func readError(err error) error {
+	if pe := (*mpegts.ProgramError)(nil); errors.As(err, &pe) {
+		return fmt.Errorf("ts: demux: %w", err)
+	}
+	return fmt.Errorf("ts: demux: read: %w", err)
 }
 
 // applyPMT adds the PMT's supported PIDs never seen before as tracks. A PID
@@ -490,6 +512,15 @@ func (d *Demuxer) CCErrors() uint64 {
 	return d.dmx.Stats().CCErrors
 }
 
+// AbsentPIDs returns the PIDs of DemuxOptions.PIDs that the program's current
+// PMT does not list, ascending; nil without PIDs. See mpegts.Demux.AbsentPIDs.
+func (d *Demuxer) AbsentPIDs() []uint16 {
+	if d.dmx == nil {
+		return nil
+	}
+	return d.dmx.AbsentPIDs()
+}
+
 // Read returns the next frame, or io.EOF at the end of the stream. A read
 // error from the input is returned wrapped, and again on later calls: any
 // error is final, including a timeout that mpegts.Reader would let a caller
@@ -520,7 +551,7 @@ func (d *Demuxer) Read() (media.Frame, error) {
 			continue
 		case err != nil:
 			d.flushAll()
-			d.err = fmt.Errorf("ts: demux: read: %w", err)
+			d.err = readError(err)
 			continue
 		case ev.PMT != nil:
 			switch {

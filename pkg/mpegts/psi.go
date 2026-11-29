@@ -37,7 +37,8 @@ type PMT struct {
 	Version uint8
 	PCRPID  uint16
 	// Streams lists the elementary streams in PMT order. Entries on PID 0,
-	// the PMT PID or 0x1FFF, and repeats of an earlier PID, are left out.
+	// the PMT PID or 0x1FFF, and repeats of an earlier PID, are left out,
+	// and so is every stream DemuxOptions.PIDs does not keep.
 	Streams []Stream
 }
 
@@ -135,6 +136,7 @@ type longSection struct {
 	version uint8
 	current bool   // current_next_indicator
 	number  uint8  // section_number
+	last    uint8  // last_section_number
 	body    []byte // after last_section_number, before CRC_32
 }
 
@@ -163,15 +165,22 @@ func parseLongSection(sec []byte) (longSection, error) {
 		version: sec[5] >> 1 & 0x1F,
 		current: sec[5]&0x01 != 0,
 		number:  sec[6],
+		last:    sec[7],
 		body:    sec[longHeaderLen:end],
 	}, nil
 }
 
-// parsePAT returns the first program with a non-zero program_number and a
-// usable PMT PID; ok is false when the section lists none.
-func parsePAT(body []byte) (program, pmtPID uint16, ok bool, err error) {
+// patEntry is one program of a PAT section.
+type patEntry struct {
+	program, pmtPID uint16
+}
+
+// walkPAT calls yield for every entry of a PAT section's program loop that has
+// a non-zero program_number and a usable PMT PID, in order, until yield
+// returns false.
+func walkPAT(body []byte, yield func(patEntry) bool) error {
 	if len(body)%4 != 0 {
-		return 0, 0, false, fmt.Errorf("mpegts: pat: program loop of %d bytes", len(body))
+		return fmt.Errorf("mpegts: pat: program loop of %d bytes", len(body))
 	}
 	for i := 0; i < len(body); i += 4 {
 		prog := be16(body[i:])
@@ -179,9 +188,31 @@ func parsePAT(body []byte) (program, pmtPID uint16, ok bool, err error) {
 		if prog == 0 || pid == pidPAT || pid == pidNull {
 			continue
 		}
-		return prog, pid, true, nil
+		if !yield(patEntry{program: prog, pmtPID: pid}) {
+			return nil
+		}
 	}
-	return 0, 0, false, nil
+	return nil
+}
+
+// parsePAT returns the first program with a non-zero program_number and a
+// usable PMT PID; ok is false when the section lists none.
+func parsePAT(body []byte) (program, pmtPID uint16, ok bool, err error) {
+	err = walkPAT(body, func(e patEntry) bool {
+		program, pmtPID, ok = e.program, e.pmtPID, true
+		return false
+	})
+	return program, pmtPID, ok, err
+}
+
+// patPrograms appends to list every program of a PAT section with a non-zero
+// program_number and a usable PMT PID, in order.
+func patPrograms(list []patEntry, body []byte) ([]patEntry, error) {
+	err := walkPAT(body, func(e patEntry) bool {
+		list = append(list, e)
+		return true
+	})
+	return list, err
 }
 
 // parsePMT parses the body of a PMT section carried on pid.
