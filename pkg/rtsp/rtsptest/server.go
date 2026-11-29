@@ -145,6 +145,9 @@ type ServerOptions struct {
 	SRTPTamper   float64
 	// NoSSRC leaves ssrc= out of the SETUP reply's Transport.
 	NoSSRC bool
+	// ReplySAVP makes the reply to a UDP SETUP of an SRTP media name
+	// RTP/SAVP whatever profile the client offered.
+	ReplySAVP bool
 }
 
 // Frame is an interleaved frame received from a client.
@@ -766,7 +769,7 @@ type udpPair struct {
 
 // setupUDP sets up a track over UDP: the server binds an even/odd port pair
 // on its own address and sends to the client's ports. The reply names the
-// profile the client offered.
+// profile the client offered, or RTP/SAVP with ReplySAVP.
 func (ss *session) setupUDP(req *rtsp.Request, idx int, tr rtsp.Transport, profile string) bool {
 	if ss.s.opt.NoUDP || tr.ClientPort[0] == 0 {
 		return ss.respond(req, 461, nil, nil)
@@ -793,6 +796,9 @@ func (ss *session) setupUDP(req *rtsp.Request, idx int, tr rtsp.Transport, profi
 	go ss.readUDP(rtpC, 2*idx, -1)
 	go ss.readUDP(rtcpC, 2*idx+1, idx)
 	sp := rtpC.LocalAddr().(*net.UDPAddr).Port
+	if ss.s.opt.ReplySAVP && ss.s.srtpTrack(idx) {
+		profile = "RTP/SAVP"
+	}
 	reply := rtsp.Transport{
 		Protocol: profile, Unicast: true, ClientPort: tr.ClientPort, ServerPort: [2]int{sp, sp + 1},
 		SSRC: ss.ssrc[idx], HasSSRC: !ss.s.opt.NoSSRC,

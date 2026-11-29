@@ -140,9 +140,13 @@ type ClientStats struct {
 	// not counted.
 	Reauth uint64
 	// SRTPAuthFailures and SRTPReplays count RTP and RTCP packets of an SRTP
-	// media dropped because they failed authentication (which includes one
-	// too short or too malformed to carry a tag) or were replays. Over UDP a
-	// duplicate datagram is a replay, not a DupPacket.
+	// media dropped because they failed authentication or were replays.
+	// SRTPAuthFailures takes every drop that is no replay: a failed tag, a
+	// packet too short or too malformed to carry one, a plain SR or RR on an
+	// SRTP track, an authentic packet of a ninth SSRC of one media (a
+	// context holds srtp.MaxSources), and RTCP that names the client's own
+	// report SSRC as its sender. Over UDP a duplicate datagram is a replay,
+	// not a DupPacket.
 	SRTPAuthFailures, SRTPReplays uint64
 }
 

@@ -1,6 +1,7 @@
 package rtsp
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -93,9 +94,17 @@ func (s mediaSecurity) context() *srtp.Context {
 }
 
 // clientUDPProfile reports whether a SETUP reply's protocol is UDP under
-// the profile offered or under its RTP/AVP twin.
-func clientUDPProfile(reply, offered string) bool {
-	for _, p := range []string{offered, "RTP/AVP"} {
+// the profile offered or under its twin. RTP/AVP answers any offer. RTP/SAVP
+// answers an RTP/AVP offer only for a media that has a key (keyed): a
+// server that wrote its keys under RTP/AVP, as ffmpeg does, may name the
+// profile the packets really are, and the media is unprotected either way.
+// For a plain media RTP/SAVP stays no answer.
+func clientUDPProfile(reply, offered string, keyed bool) bool {
+	profiles := []string{offered, "RTP/AVP"}
+	if keyed {
+		profiles = append(profiles, "RTP/SAVP")
+	}
+	for _, p := range profiles {
 		if strings.EqualFold(reply, p) || strings.EqualFold(reply, p+"/UDP") {
 			return true
 		}
@@ -119,12 +128,26 @@ func (c *Client) clientNeedsSRTP() error {
 
 // clientUnprotect returns the RTP or RTCP packet of a packet received for t,
 // appended to dst: the packet itself for a plain track, and for an SRTP
-// track what it unprotects to. ok is false for a packet of an SRTP track
-// that does not unprotect: it is counted and must be dropped, and nothing of
-// the session has moved.
+// track what it unprotects to. For a plain track whose dst is pkt[:0] the
+// packet is returned as it is, with no copy onto itself. ok is false for a
+// packet of an SRTP track that does not unprotect: it is counted and must be
+// dropped, and nothing of the session has moved.
+//
+// SRTCP that names the client's own report SSRC as its sender is refused
+// before the context sees it and counted as an authentication failure: SDES
+// gives both ends one key, so the context would unprotect the client's own
+// receiver reports sent back to it, and no server sends as an SSRC the
+// client reports under (clientAvoidSSRC keeps the two apart).
 func (c *Client) clientUnprotect(t *clientTrack, dst, pkt []byte, rtcp bool) (out []byte, ok bool) {
 	if t.srtp == nil {
+		if len(dst) == 0 && len(pkt) > 0 && cap(dst) > 0 && &dst[:1][0] == &pkt[0] {
+			return pkt, true
+		}
 		return append(dst, pkt...), true
+	}
+	if rtcp && len(pkt) >= rtcpHeaderLen+4 && binary.BigEndian.Uint32(pkt[rtcpHeaderLen:]) == c.reportSSRC() {
+		c.nSRTPAuth.Add(1)
+		return nil, false
 	}
 	var err error
 	if rtcp {
@@ -144,9 +167,15 @@ func (c *Client) clientUnprotect(t *clientTrack, dst, pkt []byte, rtcp bool) (ou
 	return nil, false
 }
 
-// clientProtectReport returns the receiver report rr as it is sent for t:
-// SRTCP for an SRTP track.
-func clientProtectReport(t *clientTrack, rr []byte) ([]byte, error) {
+// clientReport builds the receiver report of t with the block b, as it is
+// sent: SRTCP for an SRTP track. It holds rrMu from the read of the report
+// SSRC to the end of the protection, so that no report is protected under
+// an SSRC that clientAvoidSSRC has meanwhile learned as the server's: the
+// SSRC is what keeps the two ends' keystreams apart under the one key.
+func (c *Client) clientReport(t *clientTrack, b ReportBlock) ([]byte, error) {
+	c.rrMu.Lock()
+	defer c.rrMu.Unlock()
+	rr := ReceiverReport(c.ssrc, []ReportBlock{b})
 	if t.srtp == nil {
 		return rr, nil
 	}
@@ -185,7 +214,7 @@ func (c *Client) clientReplySSRC(t *clientTrack, reply Transport) {
 	c.rrMu.Unlock()
 }
 
-// reportSSRC returns the SSRC the next receiver report is sent as.
+// reportSSRC returns the SSRC the client's receiver reports are sent as now.
 func (c *Client) reportSSRC() uint32 {
 	c.rrMu.Lock()
 	defer c.rrMu.Unlock()

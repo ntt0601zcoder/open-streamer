@@ -922,7 +922,7 @@ func TestServerSRTCPBetweenSetups(t *testing.T) {
 }
 
 // srvInboundRows are the RTCP packets of TestServerSRTCPInbound that are
-// dropped, with the one counter each moves. ctx is the client's context and
+// dropped, with the one counter each moves (none, for an empty datagram). ctx is the client's context and
 // has protected nothing yet; mirror is a second receiver under the same key,
 // which shows what the server's context says of a packet.
 type srvInboundRow struct {
@@ -931,7 +931,7 @@ type srvInboundRow struct {
 	want func(st *rtsp.ServerStats)
 }
 
-func srvInboundRows(t *testing.T, key srtp.Keys, ctx *srtp.Context) (accepted []byte, rows []srvInboundRow) {
+func srvInboundRows(t *testing.T, key srtp.Keys, ctx *srtp.Context, udp bool) (accepted []byte, rows []srvInboundRow) {
 	t.Helper()
 	const ssrc = 0x51c0de
 	mirror := srtp.NewContext(key)
@@ -961,7 +961,14 @@ func srvInboundRows(t *testing.T, key srtp.Keys, ctx *srtp.Context) (accepted []
 	rows = []srvInboundRow{
 		{"one flipped bit", flipped, func(st *rtsp.ServerStats) { st.SRTCPAuthFailures++ }},
 		{"the accepted report again", accepted, func(st *rtsp.ServerStats) { st.SRTCPReplays++ }},
-		{"an empty packet", []byte{}, func(st *rtsp.ServerStats) { st.ProtocolErrors++ }},
+		// An empty frame on the RTCP channel is no report. An empty datagram
+		// is a NAT punch and is ignored: the row after it, which is counted
+		// alone, shows that it moved nothing.
+		{"an empty packet", []byte{}, func(st *rtsp.ServerStats) {
+			if !udp {
+				st.ProtocolErrors++
+			}
+		}},
 		{"7 random bytes", []byte{0x91, 0x3c, 0x07, 0xee, 0x52, 0xa8, 0x19}, func(st *rtsp.ServerStats) { st.ProtocolErrors++ }},
 		{"a plain empty RR", short, func(st *rtsp.ServerStats) { st.SRTCPPlain++ }},
 		{"a plain RR whose tail reads as an old index", old, func(st *rtsp.ServerStats) { st.SRTCPPlain++ }},
@@ -1051,10 +1058,48 @@ func TestServerSRTCPInbound(t *testing.T) {
 		assert.True(t, r.eof(2*time.Second))
 	})
 
+	// SDES gives both ends one key, so the server's own context unprotects
+	// what it protected: its sender reports, sent back to it from the
+	// client's RTCP address with the fresh index each carries, must not hold
+	// the session open.
+	t.Run("a reflected sender report is no sign of life", func(t *testing.T) {
+		r, p, key, s := udpSession(t)
+		mirror := srtp.NewContext(key)
+		base := srvCounters(srv.Stats())
+		seen := 0
+		// The last sign of life was the PLAY: at 4 and 8 s the session is
+		// within its 10 s, at 12 s it is not, although one of the server's
+		// own reports came back every 4 s.
+		for i := range 3 {
+			clock.add(4 * time.Second)
+			got := p.rtcpIn.wait(t, seen+1, "the server's next sender report")
+			seen = len(got)
+			sr := got[seen-1]
+			_, err := mirror.UnprotectRTCP(nil, sr)
+			require.NoError(t, err, "the report is the server's, whole and never seen")
+			_, err = p.rtcp.WriteToUDP(sr, to)
+			require.NoError(t, err)
+			want := base
+			want.SRTCPAuthFailures += uint64(i) + 1
+			srvStat(t, srv, "a reflected sender report", func(st rtsp.ServerStats) bool {
+				got := srvCounters(st)
+				got.ProtocolErrors = base.ProtocolErrors // the pokes
+				return got == want
+			})
+			if i < 2 {
+				srvAlive(t, r, srv, s)
+			}
+		}
+		srvPoke(t, r, srv)
+		require.True(t, ended(s, 3*time.Second), "the server's own reports do not keep the session alive")
+		assert.Equal(t, base.Timeouts+1, srv.Stats().Timeouts)
+		assert.True(t, r.eof(2*time.Second))
+	})
+
 	t.Run("udp", func(t *testing.T) {
 		r, p, key, s := udpSession(t)
 		ctx := srtp.NewContext(key)
-		accepted, rows := srvInboundRows(t, key, ctx)
+		accepted, rows := srvInboundRows(t, key, ctx, true)
 		want := srvCounters(srv.Stats())
 		step := func(name string, from *net.UDPConn, pkt []byte, move func(*rtsp.ServerStats)) {
 			t.Helper()
@@ -1091,7 +1136,7 @@ func TestServerSRTCPInbound(t *testing.T) {
 		require.Equal(t, 200, r.play().StatusCode)
 		s := h.session(t)
 		ctx := srtp.NewContext(keys[0])
-		accepted, rows := srvInboundRows(t, keys[0], ctx)
+		accepted, rows := srvInboundRows(t, keys[0], ctx, false)
 		frame := func(ch byte, b []byte) {
 			r.writeRaw(string(append([]byte{'$', ch, byte(len(b) >> 8), byte(len(b))}, b...)))
 		}
@@ -1102,6 +1147,20 @@ func TestServerSRTCPInbound(t *testing.T) {
 			row.want(&want)
 			srvStat(t, srv, row.name, func(st rtsp.ServerStats) bool { return srvCounters(st) == want })
 		}
+		// The server's own sender report, sent back on the RTCP channel: the
+		// one key unprotects it, and it is refused.
+		for {
+			f, err := r.frame()
+			require.NoError(t, err)
+			if f.ch == 1 {
+				_, err = srtp.NewContext(keys[0]).UnprotectRTCP(nil, f.data)
+				require.NoError(t, err, "the report is the server's, whole")
+				frame(1, f.data)
+				break
+			}
+		}
+		want.SRTCPAuthFailures++
+		srvStat(t, srv, "a reflected sender report", func(st rtsp.ServerStats) bool { return srvCounters(st) == want })
 		// On another channel nothing is judged.
 		frame(0, accepted)
 		frame(5, accepted)

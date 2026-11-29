@@ -165,7 +165,8 @@ func (c *Client) readFrame() error {
 		return nil
 	}
 	// A frame of an SRTP track is unprotected in place; one that fails is
-	// counted and dropped before anything reads it.
+	// counted and dropped before anything reads it. A plain track's frame
+	// is used as it was read.
 	data, ok := c.clientUnprotect(e.t, data[:0], data, e.rtcp)
 	if !ok {
 		return nil
@@ -419,7 +420,7 @@ func (c *Client) sendReports() error {
 		if !ok {
 			continue
 		}
-		rr, err := clientProtectReport(t, ReceiverReport(c.reportSSRC(), []ReportBlock{b}))
+		rr, err := c.clientReport(t, b)
 		if err != nil {
 			return err
 		}

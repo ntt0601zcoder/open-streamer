@@ -3,6 +3,7 @@ package rtsp_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -134,7 +135,65 @@ func TestServerPlayUDP(t *testing.T) {
 	st := srv.Stats()
 	assert.Zero(t, st.Timeouts)
 	assert.Zero(t, st.UDPStrangers, "the client's punches and reports come from its ports")
+	assert.Zero(t, st.ProtocolErrors, "a punch is an empty datagram, which is ignored")
 	assert.Equal(t, 1, st.Sessions)
+}
+
+// TestServerUDPEmptyDatagram checks that an empty datagram on the RTCP port
+// is ignored whoever sent it: it is a client's NAT punch, no protocol error
+// and no stranger, and no sign of life.
+func TestServerUDPEmptyDatagram(t *testing.T) {
+	h := newHandler()
+	h.play = producer(10 * time.Millisecond)
+	srv, addr := startUDPServer(t, h, rtsp.ServerConfig{SessionTimeout: 400 * time.Millisecond})
+	to := loopback(srv.UDPPorts()[1])
+	r := dialRaw(t, addr)
+	p := newUDPPeer(t)
+	require.Equal(t, 200, r.setup(0, p.offer()).StatusCode)
+	require.Equal(t, 200, r.play().StatusCode)
+	s := h.session(t)
+	stranger, err := net.ListenUDP("udp", loopback(0))
+	require.NoError(t, err)
+	defer stranger.Close()
+
+	// Each socket sends empty datagrams and then one that is counted: once
+	// that one is, the empty ones before it were read, and counted nothing.
+	base := srv.Stats()
+	for _, c := range []*net.UDPConn{p.rtcp, stranger} {
+		for range 5 {
+			_, err := c.WriteToUDP(nil, to)
+			require.NoError(t, err)
+		}
+		_, err := c.WriteToUDP([]byte{1, 2, 3, 4}, to)
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool {
+		st := srv.Stats()
+		return st.ProtocolErrors > base.ProtocolErrors && st.UDPStrangers > base.UDPStrangers
+	}, 2*time.Second, time.Millisecond, "the server reads every datagram")
+	st := srv.Stats()
+	assert.Equal(t, base.ProtocolErrors+1, st.ProtocolErrors, "the client's garbage only")
+	assert.Equal(t, base.UDPStrangers+1, st.UDPStrangers, "the stranger's garbage only")
+
+	// Punches alone do not keep the session alive.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tk := time.NewTicker(20 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			_, _ = p.rtcp.WriteToUDP(nil, to)
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+			}
+		}
+	})
+	defer func() { close(stop); wg.Wait() }()
+	require.True(t, ended(s, 3*time.Second), "an empty datagram is no sign of life")
+	assert.Equal(t, uint64(1), srv.Stats().Timeouts)
+	assert.Equal(t, base.ProtocolErrors+1, srv.Stats().ProtocolErrors)
 }
 
 func TestServerUDPSessionTimeout(t *testing.T) {
@@ -318,6 +377,26 @@ func TestServerUDPWithoutPair461(t *testing.T) {
 	c := dial(t, "rtsp://"+addr+"/live/cam", cfg)
 	assert.Equal(t, uint64(1), c.Stats().FallbackTCP)
 	readUntil(t, c, 2*time.Second, func(p rtsp.Packet) bool { return p.RTP != nil })
+}
+
+// TestServerUDPBindFails checks that Serve closes the listener it was handed
+// when the UDP pair cannot be bound, as on every other return.
+func TestServerUDPBindFails(t *testing.T) {
+	// 192.0.2.1 (TEST-NET-1) is no address of this host.
+	srv := rtsp.NewServer(newHandler(), rtsp.ServerConfig{UDPHost: "192.0.2.1"})
+	t.Cleanup(func() { _ = srv.Close() })
+	for _, serve := range []func(net.Listener) error{
+		srv.Serve,
+		func(l net.Listener) error { return srv.ServeTLS(l, &tls.Config{MinVersion: tls.VersionTLS12}) },
+	} {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		err = serve(l)
+		require.ErrorContains(t, err, "rtsp: serve: listen udp pair")
+		_, err = l.Accept()
+		require.ErrorIs(t, err, net.ErrClosed, "the listener is closed")
+	}
+	assert.Equal(t, [2]int{}, srv.UDPPorts())
 }
 
 func TestServerUDPPortsInUse(t *testing.T) {

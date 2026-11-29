@@ -132,6 +132,34 @@ func TestClientSRTPForms(t *testing.T) {
 	}
 }
 
+// TestClientSRTPTwinReply checks a source that writes its keys under RTP/AVP
+// and answers the RTP/AVP offer of a UDP SETUP with RTP/SAVP, the profile
+// its packets are: the media has a key, so the reply is UDP, and the session
+// plays with no fallback to TCP.
+func TestClientSRTPTwinReply(t *testing.T) {
+	opt := rtsptest.ServerOptions{Media: bigSource(), Seed: 7, SendRTPInfo: true}
+	want := clFirst(t, dial(t, newServer(t, opt).URL("/live/stream"), testConfig()))
+	for _, transport := range []string{"udp", "auto"} {
+		t.Run(transport, func(t *testing.T) {
+			o := opt
+			o.SRTP, o.ReplySAVP = "sdes-avp", true
+			s := newServer(t, o)
+			c := dial(t, s.URL("/live/stream"), clConfig(transport, nil))
+			assert.Equal(t, want, clFirst(t, c))
+			trs := setupTransports(t, s)
+			require.Len(t, trs, 2, "one SETUP per media, no second session")
+			for _, tr := range trs {
+				assert.Equal(t, "RTP/AVP", tr.Protocol, "the offer")
+				assert.NotZero(t, tr.ClientPort[0], "client_port")
+			}
+			st := c.Stats()
+			assert.Zero(t, st.FallbackTCP)
+			assert.Zero(t, st.SRTPAuthFailures)
+			assert.Zero(t, st.SRTPReplays)
+		})
+	}
+}
+
 // TestClientSRTPUnusable checks an SDP whose media are all SRTP without a
 // key this client can use: nothing is set up.
 func TestClientSRTPUnusable(t *testing.T) {
@@ -156,7 +184,9 @@ func TestClientSRTPWrongKey(t *testing.T) {
 		t.Run(transport, func(t *testing.T) {
 			s := newServer(t, rtsptest.ServerOptions{SRTP: "sdes", SRTPWrongKey: true, SRAfter: 100 * time.Millisecond})
 			cfg := clConfig(transport, nil)
-			cfg.IdleTimeout = time.Second
+			// Long enough for a loaded host to deliver one packet that
+			// fails: with none the session would end with ErrIdle.
+			cfg.IdleTimeout = 2 * time.Second
 			c := dial(t, s.URL("/live/stream"), cfg)
 			start := time.Now()
 			p, err := c.ReadPacket()
@@ -341,7 +371,10 @@ func TestClientSRTPReports(t *testing.T) {
 					}
 					return second
 				})
-				defer restore()
+				// Before the server and the dial: cleanups run last in first
+				// out, so the draw is put back only once the client, whose
+				// goroutines call it, is closed.
+				t.Cleanup(restore)
 
 				o := one
 				o.SRTP, o.NoSSRC = "sdes", tc.noSSRC

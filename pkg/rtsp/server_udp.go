@@ -72,7 +72,9 @@ func (s *Server) closeUDP() {
 // readRTCP reads the RTCP socket until it is closed. A client report (an
 // RTCP compound led by an SR or RR) from a session's client RTCP port
 // proves that session alive; anything else from that port is counted as a
-// protocol error, and a datagram from any other address as a stranger.
+// protocol error, and a datagram from any other address as a stranger. An
+// empty datagram is neither: it is what a client sends to open its NAT (a
+// punch), it carries nothing to judge, and it is ignored whoever sent it.
 //
 // On an SRTP session the address names the session, not a track: one
 // session may claim one RTCP address for several tracks, each with its own
@@ -95,20 +97,25 @@ func (s *Server) readRTCP(p *udpPair) {
 			time.Sleep(time.Millisecond)
 			continue
 		}
+		if n == 0 {
+			continue
+		}
 		key := netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
 		var ctxs []*srtp.Context
+		var own bool
 		s.mu.Lock()
 		sess := s.udpPeers[key]
 		secure := sess != nil && sess.keys != nil
 		if secure {
 			ctxs = sess.srtpAt(key, held[:0])
+			own = sess.sendsAs(buf[:n])
 		}
 		s.mu.Unlock()
 		switch {
 		case sess == nil:
 			s.nStrangers.Add(1)
 		case secure:
-			s.srtcpIn(sess, ctxs, buf[:n], scratch)
+			s.srtcpIn(sess, ctxs, own, buf[:n], scratch)
 		case isClientReport(buf[:n]):
 			sess.touch()
 		default:

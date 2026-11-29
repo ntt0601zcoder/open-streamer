@@ -170,7 +170,7 @@ func (c *Client) setupUDP(ctx context.Context, m Media) error {
 	if err != nil {
 		return fmt.Errorf("rtsp: setup: %w", err)
 	}
-	if !clientUDPProfile(rt.Protocol, tr.Protocol) || rt.Interleaved != [2]int{} {
+	if !clientUDPProfile(rt.Protocol, tr.Protocol, sec.keys != nil) || rt.Interleaved != [2]int{} {
 		return ErrNotUDP
 	}
 	link := &udpLink{rtp: rtpC, rtcp: rtcpC, srvIP: remote.IP, srvPorts: rt.ServerPort}

@@ -168,7 +168,8 @@ type ServerStats struct {
 	// session's client that is no client report (an RTCP compound led by
 	// an SR or RR). On an SRTP session it counts the client's RTCP that is
 	// neither SRTCP of the session's keys nor counted by one of the three
-	// SRTCP counters.
+	// SRTCP counters. An empty datagram on the RTCP port, a client's NAT
+	// punch, is not counted, here or in UDPStrangers.
 	ProtocolErrors uint64
 	// Timeouts counts connections ended by the read timeout or the pending
 	// lifetime and sessions ended by the write or session timeout. A TLS
@@ -185,7 +186,10 @@ type ServerStats struct {
 	// SRTCPAuthFailures, SRTCPReplays and SRTCPPlain count RTCP from an
 	// SRTP session's client that failed authentication, was a replay, or
 	// was a well-formed report sent in clear. All three are dropped, and
-	// none is a sign of life.
+	// none is a sign of life. SRTCPAuthFailures also counts a packet that
+	// names one of the session's own track SSRCs as its sender, whatever
+	// its tag: the server's own report sent back to it, which the one key
+	// of SDES would authenticate.
 	SRTCPAuthFailures, SRTCPReplays, SRTCPPlain uint64
 }
 
@@ -262,6 +266,9 @@ func (s *Server) serve(l net.Listener, tc *tls.Config) error {
 	if s.cfg.UDPHost != "" && s.udp == nil {
 		if err := s.bindUDP(); err != nil {
 			s.mu.Unlock()
+			// As on every other return: the listener was handed to a
+			// server that will never close it otherwise.
+			_ = l.Close()
 			return err
 		}
 	}
@@ -502,6 +509,9 @@ type serverConn struct {
 	// described is the connection's last successful DESCRIBE answer, kept
 	// for its first SETUP; used only by the connection's goroutine.
 	described *describedSDP
+	// srtcpBuf is scratch for unprotecting inbound SRTCP frames, made at the
+	// first one; used only by the connection's goroutine.
+	srtcpBuf []byte
 }
 
 // describedSDP is a DESCRIBE answer: the normalised path, a deep copy of
@@ -755,13 +765,31 @@ func (c *serverConn) readFrame() error {
 	}
 	switch {
 	case t.crypt != nil:
-		c.srv.srtcpIn(c.sess, []*srtp.Context{t.crypt}, b, make([]byte, 0, n))
+		c.srv.srtcpIn(c.sess, []*srtp.Context{t.crypt}, c.sess.sendsAs(b), b, c.srtcpScratch(n))
 	case isClientReport(b):
 		c.sess.touch()
 	default:
 		c.srv.nProtocol.Add(1)
 	}
 	return nil
+}
+
+// serverRTCPScratch is the size of a connection's scratch for inbound SRTCP:
+// more than any report a player sends.
+const serverRTCPScratch = 1500
+
+// srtcpScratch returns scratch of capacity n or more for unprotecting an
+// inbound SRTCP frame of n bytes. The connection keeps one small buffer and
+// reuses it for every frame; a larger frame gets its own, so that no client
+// makes an idle connection hold 64 KiB.
+func (c *serverConn) srtcpScratch(n int) []byte {
+	if n > serverRTCPScratch {
+		return make([]byte, 0, n)
+	}
+	if c.srtcpBuf == nil {
+		c.srtcpBuf = make([]byte, 0, serverRTCPScratch)
+	}
+	return c.srtcpBuf
 }
 
 // writeResponse writes a response under the write mutex.
@@ -997,6 +1025,14 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		return
 	}
 	fresh := sess == nil
+	if secure && fresh && keys == nil {
+		// Unreachable while the cases above hold (a secure connection gets
+		// here only through its DESCRIBE, which drew the keys), and said
+		// outright: an SRTP connection never starts a session without keys,
+		// which would play in clear.
+		setStatus(resp, 500)
+		return
+	}
 	if fresh {
 		sess = newServerSession(c, tg.path, descs)
 		sess.keys = keys

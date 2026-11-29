@@ -277,8 +277,9 @@ func (s *ServerSession) Err() error {
 // On an SRTP session every packet leaves protected, 10 bytes longer, in a
 // second pass that runs once the batch has marshalled and its sequence
 // numbers are committed: no index is ever used twice under the track's key.
-// A key that is exhausted (srtp.ErrExhausted) ends the session as a failed
-// write does.
+// Any error of that pass ends the session as a failed write does, since the
+// batch's sequence numbers are spent: a key that is exhausted
+// (srtp.ErrExhausted), and equally a packet the context refuses.
 func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 	t := s.track(track)
 	if t == nil {
@@ -299,7 +300,7 @@ func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 		if n+over > math.MaxUint16 {
 			return fmt.Errorf("rtsp: write packets: packet of %d bytes too large", n)
 		}
-		size += hdr + n
+		size += hdr + n + over
 	}
 	if size == 0 {
 		return nil
@@ -325,6 +326,9 @@ func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 			return fmt.Errorf("rtsp: write packets: %w", err)
 		}
 		seq++
+		// On an SRTP track a packet is followed by the room of its tag,
+		// which the datagram or the frame counts already.
+		n += over
 		if udp {
 			ends = append(ends, off+n)
 		} else {
@@ -337,8 +341,7 @@ func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 	t.next = seq
 	buf = buf[:off]
 	if t.crypt != nil {
-		var err error
-		if buf, ends, err = t.protectPackets(buf, ends); err != nil {
+		if err := t.protectPackets(buf, ends); err != nil {
 			return s.writeFailed(fmt.Errorf("rtsp: write packets: %w", err))
 		}
 	}

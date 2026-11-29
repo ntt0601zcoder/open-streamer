@@ -81,19 +81,19 @@ func pairPayloadOf(tr, i int) []byte {
 }
 
 // pairNoFailure asserts that neither side counted an SRTP or SRTCP
-// failure, nor a datagram from a stranger. Over UDP the client punches each
-// server RTCP port with an empty datagram after SETUP, and the server counts
-// it as a protocol error, as it does on a plain session: punches is how many
-// there were.
-func pairNoFailure(t *testing.T, c *rtsp.Client, srv *rtsp.Server, punches uint64) {
+// failure, a protocol error or a datagram from a stranger, and that the
+// client never fell back to TCP. Over UDP the client punches each server
+// RTCP port with an empty datagram after SETUP, which the server ignores.
+func pairNoFailure(t *testing.T, c *rtsp.Client, srv *rtsp.Server) {
 	t.Helper()
 	cs, ss := c.Stats(), srv.Stats()
 	assert.Zero(t, cs.SRTPAuthFailures, "client: SRTP auth failures")
 	assert.Zero(t, cs.SRTPReplays, "client: SRTP replays")
+	assert.Zero(t, cs.FallbackTCP, "client: fallbacks to TCP")
 	assert.Zero(t, ss.SRTCPAuthFailures, "server: SRTCP auth failures")
 	assert.Zero(t, ss.SRTCPReplays, "server: SRTCP replays")
 	assert.Zero(t, ss.SRTCPPlain, "server: plain reports")
-	assert.Equal(t, punches, ss.ProtocolErrors, "server: protocol errors, the client's RTCP punches only")
+	assert.Zero(t, ss.ProtocolErrors, "server: protocol errors (a punch is none)")
 	assert.Zero(t, ss.UDPStrangers, "server: strangers")
 }
 
@@ -175,11 +175,7 @@ func TestSRTPClientServer(t *testing.T) {
 			// The handler is paced, so the client sent a report on each
 			// track every period of the read.
 			require.GreaterOrEqual(t, last.Sub(first), 5*pairReportInterval, "at least five report periods")
-			var punches uint64
-			if udp {
-				punches = 2
-			}
-			pairNoFailure(t, c, ts.srv, punches)
+			pairNoFailure(t, c, ts.srv)
 
 			media := int64(2 * pairPackets * pairPayload)
 			if udp {
@@ -218,7 +214,11 @@ func TestSRTPClientServerLong(t *testing.T) {
 	seq0 := make(chan uint16, 1)
 	h.play = func(ctx context.Context, s *rtsp.ServerSession) {
 		_, sq, base := s.Origin(0)
-		seq0 <- sq
+		select {
+		case seq0 <- sq:
+		case <-ctx.Done():
+			return
+		}
 		batch := make([]*rtp.Packet, 0, pairLongBatch)
 		for i := 0; i < pairLongPackets; {
 			for int64(i)-read.Load() >= pairLongWindow {
@@ -268,7 +268,9 @@ func TestSRTPClientServerLong(t *testing.T) {
 		require.Equal(t, next, i, "the next packet, none lost, repeated or reordered")
 		require.Equal(t, pairLongPayloadOf(i), pl, "packet %d is genuine", i)
 		require.Equal(t, first+uint16(i), p.RTP.SequenceNumber, "packet %d", i)
-		if p.RTP.SequenceNumber < prev {
+		// Not for the first packet: a track that starts at 0 has not
+		// wrapped to get there.
+		if i > 0 && p.RTP.SequenceNumber < prev {
 			wraps++
 		}
 		prev = p.RTP.SequenceNumber
@@ -281,6 +283,6 @@ func TestSRTPClientServerLong(t *testing.T) {
 		return next == pairLongPackets
 	})
 	assert.Equal(t, 2, wraps, "the sequence numbers wrapped twice")
-	pairNoFailure(t, c, ts.srv, 1)
+	pairNoFailure(t, c, ts.srv)
 	assert.Less(t, tlsRead.Load(), int64(32<<10), "no media crossed the TLS connection")
 }

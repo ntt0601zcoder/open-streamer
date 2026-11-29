@@ -52,6 +52,25 @@ func TestClientUnprotectHostile(t *testing.T) {
 	assert.False(t, c.srtpPassed.Load())
 	assert.Equal(t, ErrSRTPKey, c.clientIdleErr())
 
+	// The client's own receiver report, whole and under the media's key, as
+	// one sent back to it would be: the one key unprotects it, and it is
+	// refused before the context sees it.
+	c.ssrc = 0x0C11E477
+	own, err := srtp.NewContext(keys).ProtectRTCP(nil, ReceiverReport(c.ssrc, nil))
+	require.NoError(t, err)
+	_, err = srtp.NewContext(keys).UnprotectRTCP(nil, own)
+	require.NoError(t, err, "a context under the key takes it")
+	for range 2 {
+		out, ok := c.clientUnprotect(tr, nil, own, true)
+		assert.False(t, ok)
+		assert.Nil(t, out)
+	}
+	assert.EqualValues(t, 2*len(hostile)+2, c.nSRTPAuth.Load(), "counted auth both times: the context never saw it")
+	assert.Zero(t, c.nSRTPReplay.Load())
+	assert.False(t, c.srtpPassed.Load(), "a reflected report is no authenticated packet")
+	assert.Equal(t, ErrSRTPKey, c.clientIdleErr())
+	c.nSRTPAuth.Add(^uint64(1)) // the two above, for the counts below
+
 	out, ok := c.clientUnprotect(tr, nil, good, false)
 	require.True(t, ok)
 	assert.Equal(t, rtpPkt, out)
@@ -73,6 +92,68 @@ func TestClientUnprotectHostile(t *testing.T) {
 	out, ok = c.clientUnprotect(plain, nil, rtpPkt, false)
 	assert.True(t, ok)
 	assert.Equal(t, rtpPkt, out)
+	assert.NotSame(t, &rtpPkt[0], &out[0], "a copy for a caller that keeps its buffer")
+	// Into the packet's own buffer it is the packet, not a copy onto itself.
+	out, ok = c.clientUnprotect(plain, rtpPkt[:0], rtpPkt, false)
+	assert.True(t, ok)
+	assert.Equal(t, len(rtpPkt), len(out))
+	assert.Same(t, &rtpPkt[0], &out[0])
+	// RTCP with the client's report SSRC on a plain track is not judged.
+	mine := ReceiverReport(c.ssrc, nil)
+	out, ok = c.clientUnprotect(plain, nil, mine, true)
+	assert.True(t, ok)
+	assert.Equal(t, mine, out)
+	out, ok = c.clientUnprotect(plain, nil, nil, true)
+	assert.True(t, ok)
+	assert.Empty(t, out)
+}
+
+// TestClientUDPProfile is the table of SETUP replies taken as UDP.
+func TestClientUDPProfile(t *testing.T) {
+	for _, tc := range []struct {
+		reply, offered string
+		keyed, want    bool
+	}{
+		{"RTP/AVP", "RTP/AVP", false, true},
+		{"RTP/AVP/UDP", "RTP/AVP", false, true},
+		{"rtp/avp", "RTP/AVP", true, true},
+		{"RTP/SAVP", "RTP/SAVP", true, true},
+		{"RTP/SAVP/UDP", "RTP/SAVP", true, true},
+		{"RTP/AVP", "RTP/SAVP", true, true},
+		// The twin of an RTP/AVP offer, for a media whose keys came under
+		// RTP/AVP.
+		{"RTP/SAVP", "RTP/AVP", true, true},
+		{"RTP/SAVP/UDP", "RTP/AVP", true, true},
+		// A plain media has nothing to unprotect RTP/SAVP with.
+		{"RTP/SAVP", "RTP/AVP", false, false},
+		{"RTP/AVP/TCP", "RTP/AVP", true, false},
+		{"RTP/SAVP/TCP", "RTP/AVP", true, false},
+		{"RTP/SAVPF", "RTP/AVP", true, false},
+		{"", "RTP/AVP", true, false},
+	} {
+		assert.Equal(t, tc.want, clientUDPProfile(tc.reply, tc.offered, tc.keyed), "%q for %q, keyed %v", tc.reply, tc.offered, tc.keyed)
+	}
+}
+
+// TestClientReport checks that a report is built and protected under the
+// SSRC the client reports as at that moment, never one learned as the
+// server's.
+func TestClientReport(t *testing.T) {
+	defer ClientSetDrawSSRC(func() uint32 { return 9 })()
+	keys := srtp.NewKeys()
+	c := &Client{ssrc: 5}
+	tr := &clientTrack{srtp: srtp.NewContext(keys)}
+	c.rrMu.Lock()
+	c.clientAvoidSSRC(5)
+	c.rrMu.Unlock()
+	b, err := c.clientReport(tr, ReportBlock{SSRC: 5})
+	require.NoError(t, err)
+	got, err := srtp.NewContext(keys).UnprotectRTCP(nil, b)
+	require.NoError(t, err)
+	assert.Equal(t, ReceiverReport(9, []ReportBlock{{SSRC: 5}}), got)
+	plain, err := c.clientReport(&clientTrack{}, ReportBlock{SSRC: 5})
+	require.NoError(t, err)
+	assert.Equal(t, ReceiverReport(9, []ReportBlock{{SSRC: 5}}), plain)
 }
 
 // TestClientAvoidSSRC checks the redraw of the report SSRC against every

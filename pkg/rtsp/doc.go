@@ -9,9 +9,9 @@
 // (pkg/srtp): DESCRIBE gives each track its own key inside TLS, the session is
 // SRTP over the interleaved channel, and, when the server owns a UDP pair
 // (ServerConfig.UDPHost), it may be set up over UDP. A session of Serve never
-// carries SRTP. The client decrypts a media whose SDP carries a usable SDES key, on
-// rtsp:// and rtsps:// alike; on rtsps:// it plays over UDP only when every
-// media it sets up carries one.
+// carries SRTP. The client decrypts a media whose SDP carries a usable SDES
+// key, on rtsp:// and rtsps:// alike; on rtsps:// it plays over UDP only when
+// every media it sets up carries one.
 //
 // Besides the standard library it depends only on pion/rtp, pion/sdp and our
 // own pkg/srtp, and it imports nothing from internal/. Every slice it returns

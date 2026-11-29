@@ -75,6 +75,22 @@ func (s *ServerSession) srtpAt(from netip.AddrPort, dst []*srtp.Context) []*srtp
 	return dst
 }
 
+// sendsAs reports whether the SRTCP packet b names one of the session's own
+// track SSRCs as its sender. The caller holds Server.mu or is the
+// connection's goroutine, as for any read of the tracks.
+func (s *ServerSession) sendsAs(b []byte) bool {
+	if len(b) < rtcpHeaderLen+4 {
+		return false
+	}
+	ssrc := binary.BigEndian.Uint32(b[rtcpHeaderLen:])
+	for _, t := range s.tracks {
+		if t != nil && t.ssrc == ssrc {
+			return true
+		}
+	}
+	return false
+}
+
 // srtcpIn handles RTCP that the client of the SRTP session sess sent to an
 // RTCP channel or to the RTCP socket; ctxs are the contexts it may be under,
 // and buf is scratch. Only a packet that a context unprotects is a sign of
@@ -85,7 +101,19 @@ func (s *ServerSession) srtpAt(from netip.AddrPort, dst []*srtp.Context) []*srtp
 // index reads as a replay); else as a replay when any context said so; else
 // as an authentication failure when any said so; else as a protocol error,
 // as a non-report is on a plain session. None ends the session.
-func (s *Server) srtcpIn(sess *ServerSession, ctxs []*srtp.Context, b, buf []byte) {
+//
+// own says that the packet names one of the session's own track SSRCs as
+// its sender (sendsAs). SDES gives both ends one key, so a context
+// unprotects what it protected itself: the server's own reports, sent back
+// from the client's RTCP address with the fresh index each carries, would
+// pass. No client sends as an SSRC the server told it is the server's, so
+// such a packet is refused before any context sees it and counted as an
+// authentication failure.
+func (s *Server) srtcpIn(sess *ServerSession, ctxs []*srtp.Context, own bool, b, buf []byte) {
+	if own {
+		s.nSRTCPAuth.Add(1)
+		return
+	}
 	var replay, auth bool
 	for _, c := range ctxs {
 		_, err := c.UnprotectRTCP(buf[:0], b)
@@ -132,41 +160,47 @@ func serverPlainReport(b []byte) bool {
 }
 
 // protectPackets is the second pass of WritePackets on an SRTP track: it
-// protects the marshalled packets of buf one by one into a new buffer, each
-// RTPOverhead longer. Over UDP the packets end at ends and the new ends are
-// returned; over TCP each is an interleaved frame, whose length is written
-// again. It runs only once the batch's sequence numbers are committed: a
-// packet protected and then not sent with its number free again would have
-// its index used twice under one key.
-func (t *serverTrack) protectPackets(buf []byte, ends []int) ([]byte, []int, error) {
-	udp := ends != nil
-	count := len(ends)
-	if !udp {
-		for off := 0; off < len(buf); off += 4 + int(binary.BigEndian.Uint16(buf[off+2:])) {
-			count++
-		}
-	}
-	out := make([]byte, 0, len(buf)+count*srtp.RTPOverhead)
-	var err error
-	if udp {
+// protects the marshalled packets of buf one by one, in place. WritePackets
+// left srtp.RTPOverhead free bytes after every packet, which take its tag:
+// over UDP the datagrams end at ends, tag included, and over TCP each is an
+// interleaved frame whose length counts the tag already. It runs only once
+// the batch's sequence numbers are committed: a packet protected and then
+// not sent with its number free again would have its index used twice under
+// one key.
+func (t *serverTrack) protectPackets(buf []byte, ends []int) error {
+	if ends != nil {
 		start := 0
-		for i, end := range ends {
-			if out, err = t.crypt.ProtectRTP(out, buf[start:end]); err != nil {
-				return nil, nil, err
+		for _, end := range ends {
+			if err := t.protectAt(buf, start, end); err != nil {
+				return err
 			}
-			start, ends[i] = end, len(out)
+			start = end
 		}
-		return out, ends, nil
+		return nil
 	}
 	for off := 0; off < len(buf); {
-		n := int(binary.BigEndian.Uint16(buf[off+2:]))
-		out = append(out, buf[off:off+4]...)
-		at := len(out)
-		if out, err = t.crypt.ProtectRTP(out, buf[off+4:off+4+n]); err != nil {
-			return nil, nil, err
+		end := off + 4 + int(binary.BigEndian.Uint16(buf[off+2:]))
+		if err := t.protectAt(buf, off+4, end); err != nil {
+			return err
 		}
-		binary.BigEndian.PutUint16(out[at-2:], uint16(len(out)-at))
-		off += 4 + n
+		off = end
 	}
-	return out, nil, nil
+	return nil
+}
+
+// protectAt protects the RTP packet at buf[start:end-srtp.RTPOverhead] into
+// buf[start:end]. ProtectRTP appends to a slice that ends where the packet
+// begins and has room for exactly the packet and its tag, which is the
+// in-place use its comment allows; the capacity stops at end, so the next
+// packet of the batch is out of its reach whatever it does.
+func (t *serverTrack) protectAt(buf []byte, start, end int) error {
+	out, err := t.crypt.ProtectRTP(buf[:start:end], buf[start:end-srtp.RTPOverhead])
+	if err != nil {
+		return err
+	}
+	if &out[0] != &buf[0] {
+		// Not in place after all: ProtectRTP grew its own buffer.
+		copy(buf[start:end], out[start:])
+	}
+	return nil
 }

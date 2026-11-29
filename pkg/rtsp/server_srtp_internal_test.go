@@ -3,6 +3,7 @@ package rtsp
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"net"
 	"testing"
 	"time"
@@ -143,6 +144,9 @@ func TestServerSRTCPInRule(t *testing.T) {
 		{"plain", BuildBye(7, "c", nil), false, counts{plain: 2, replays: 1, auth: 2}},
 		{"empty", nil, false, counts{plain: 2, replays: 1, auth: 2, protocol: 1}},
 		{"garbage", []byte{1, 2, 3, 4, 5, 6, 7}, false, counts{plain: 2, replays: 1, auth: 2, protocol: 2}},
+		// The track's own SSRC as the sender, whole and under the track's
+		// key, as the server's own report sent back would be.
+		{"reflected", protect(client, BuildSenderReport(t0.ssrc, now, 1, 2, 3)), false, counts{plain: 2, replays: 1, auth: 3, protocol: 2}},
 	} {
 		frame := append([]byte{'$', 1, byte(len(tc.in) >> 8), byte(len(tc.in))}, tc.in...)
 		c.br = bufio.NewReader(bytes.NewReader(frame))
@@ -168,38 +172,38 @@ func TestServerProtectPackets(t *testing.T) {
 	}
 	plain := [][]byte{pkt(1, 5), pkt(2, 0), pkt(3, 1200)}
 
+	// room is what WritePackets leaves after every packet for its tag.
+	room := make([]byte, srtp.RTPOverhead)
 	t.Run("udp", func(t *testing.T) {
 		tr := &serverTrack{crypt: srtp.NewContext(keys)}
 		var buf []byte
 		ends := make([]int, 0, len(plain))
 		for _, p := range plain {
-			buf = append(buf, p...)
+			buf = append(append(buf, p...), room...)
 			ends = append(ends, len(buf))
 		}
-		out, ends, err := tr.protectPackets(buf, ends)
-		require.NoError(t, err)
-		require.Len(t, ends, len(plain))
-		assert.Equal(t, len(out), ends[len(ends)-1])
+		require.NoError(t, tr.protectPackets(buf, ends))
 		rx := srtp.NewContext(keys)
 		start := 0
 		for i, end := range ends {
 			assert.Equal(t, len(plain[i])+srtp.RTPOverhead, end-start)
-			got, err := rx.UnprotectRTP(nil, out[start:end])
+			got, err := rx.UnprotectRTP(nil, buf[start:end])
 			require.NoError(t, err)
 			assert.Equal(t, plain[i], got)
 			start = end
 		}
+		assert.Equal(t, len(buf), start)
 	})
 	t.Run("tcp", func(t *testing.T) {
 		tr := &serverTrack{crypt: srtp.NewContext(keys)}
 		var buf []byte
 		for _, p := range plain {
-			buf = append(buf, '$', 6, byte(len(p)>>8), byte(len(p)))
-			buf = append(buf, p...)
+			n := len(p) + srtp.RTPOverhead
+			buf = append(buf, '$', 6, byte(n>>8), byte(n))
+			buf = append(append(buf, p...), room...)
 		}
-		out, ends, err := tr.protectPackets(buf, nil)
-		require.NoError(t, err)
-		assert.Nil(t, ends)
+		require.NoError(t, tr.protectPackets(buf, nil))
+		out := buf
 		rx := srtp.NewContext(keys)
 		for i := range plain {
 			require.GreaterOrEqual(t, len(out), 4)
@@ -213,4 +217,54 @@ func TestServerProtectPackets(t *testing.T) {
 		}
 		assert.Empty(t, out)
 	})
+	// The bytes are those of a protection into a buffer of its own.
+	t.Run("in place is the same protection", func(t *testing.T) {
+		tr := &serverTrack{crypt: srtp.NewContext(keys)}
+		ref := srtp.NewContext(keys)
+		var buf, want []byte
+		ends := make([]int, 0, len(plain))
+		for _, p := range plain {
+			buf = append(append(buf, p...), room...)
+			ends = append(ends, len(buf))
+			var err error
+			want, err = ref.ProtectRTP(want, p)
+			require.NoError(t, err)
+		}
+		require.NoError(t, tr.protectPackets(buf, ends))
+		assert.True(t, bytes.Equal(want, buf))
+	})
+	// A packet the context refuses fails the batch.
+	t.Run("an error", func(t *testing.T) {
+		tr := &serverTrack{crypt: srtp.NewContext(keys)}
+		buf := append(append([]byte(nil), plain[0]...), room...)
+		buf[0] = 0 // not RTP version 2
+		require.ErrorIs(t, tr.protectPackets(buf, []int{len(buf)}), srtp.ErrMalformed)
+	})
+}
+
+// TestServerSetupSecureNeedsKeys checks the guard of SETUP: an SRTP
+// connection whose DESCRIBE answer holds no keys, which no path produces,
+// is answered 500 and starts no session, rather than one that plays in
+// clear.
+func TestServerSetupSecureNeedsKeys(t *testing.T) {
+	srv := NewServer(nil, ServerConfig{SRTP: true})
+	c := &serverConn{srv: srv, tls: tls.Server(nil, &tls.Config{MinVersion: tls.VersionTLS12})}
+	require.True(t, c.secure())
+	c.described = &describedSDP{path: "live/cam", descs: []TrackDesc{{Payload: 96}}}
+	req := &Request{Method: "SETUP", URL: "rtsp://host/live/cam/trackID=0", Header: Header{}}
+	req.Header.Set("Transport", "RTP/SAVP/TCP;unicast;interleaved=0-1")
+	resp := &Response{Header: Header{}}
+	c.setup(req, resp)
+	assert.Equal(t, 500, resp.StatusCode)
+	assert.Nil(t, c.sess)
+	assert.Empty(t, resp.Header.Get("Session"))
+
+	// With the keys of a DESCRIBE the same SETUP starts an SRTP session.
+	c.described.keys = serverDrawKeys(1)
+	resp = &Response{Header: Header{}}
+	c.setup(req, resp)
+	require.Equal(t, 200, resp.StatusCode)
+	require.NotNil(t, c.sess)
+	assert.True(t, c.sess.SRTP())
+	c.sess.cancel()
 }
