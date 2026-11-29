@@ -1156,12 +1156,16 @@ func (r *rawRTSP) do(method, u string, kv ...string) (*rtsp.Response, error) {
 func (r *rawRTSP) describe(u string) *rtsp.Response {
 	r.t.Helper()
 	var resp *rtsp.Response
-	require.Eventually(r.t, func() bool {
-		var err error
+	var err error
+	// The condition runs in a goroutine of its own, where a require would
+	// not stop the test: a failed request is one more "not yet", and the
+	// last error is reported with the timeout.
+	ok := assert.Eventually(r.t, func() bool {
 		resp, err = r.do("DESCRIBE", u, "Accept", "application/sdp")
-		require.NoError(r.t, err)
-		return resp.StatusCode == http.StatusOK
+		return err == nil && resp.StatusCode == http.StatusOK
 	}, waitFor, 50*time.Millisecond, "DESCRIBE %s", u)
+	require.NoError(r.t, err, "DESCRIBE %s", u)
+	require.True(r.t, ok, "DESCRIBE %s", u)
 	return resp
 }
 

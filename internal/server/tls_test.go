@@ -359,10 +359,16 @@ func TestTLSStartErrors(t *testing.T) {
 		a := s.Addrs()
 		assert.Equal(t, Addrs{HTTP: a.HTTP, API: a.API, RTMP: a.RTMP, RTSP: a.RTSP, SRT: a.SRT}, a)
 		assert.NotNil(t, s.store, "the pair is loaded all the same")
-		lines := logLines(t, s.logs.String(), "server: tls: ")
-		require.Len(t, lines, 1)
-		assert.Equal(t, "WARN", lines[0]["level"])
-		assert.Contains(t, lines[0]["msg"], "no tls_listen")
+		// Exactly one warning says so. Other lines share the prefix: Run
+		// logs the loaded certificate at INFO under it, at its own time.
+		var warns []map[string]any
+		for _, line := range logLines(t, s.logs.String(), "server: tls: ") {
+			if line["level"] == "WARN" {
+				warns = append(warns, line)
+			}
+		}
+		require.Len(t, warns, 1)
+		assert.Contains(t, warns[0]["msg"], "no tls_listen")
 	})
 }
 

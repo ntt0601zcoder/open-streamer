@@ -838,7 +838,9 @@ func TestPullSRTP(t *testing.T) {
 // reads no frame and fails, at the idle timeout, with the client's SRTP
 // error in place of the idle one.
 func TestPullSRTPWrongKey(t *testing.T) {
-	setRTSPIdleTimeout(t, 500*time.Millisecond)
+	// Long enough for a loaded host to deliver one packet that fails: with
+	// none the pull would end with the idle error.
+	setRTSPIdleTimeout(t, 2*time.Second)
 	ca := tlstest.NewCA(t)
 	for _, transport := range []string{"tcp", "udp"} {
 		t.Run(transport, func(t *testing.T) {

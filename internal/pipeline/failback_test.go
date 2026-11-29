@@ -256,6 +256,13 @@ func allIdle(t *testing.T, ps []*Pipeline, deadline time.Time) bool {
 // not answer by deadline, fails the test.
 func askIdle(t *testing.T, p *Pipeline, deadline time.Time) bool {
 	t.Helper()
+	// The deadline first: once it has passed, the answer is "not idle" and
+	// the caller's loop ends and reports what it counted, where a timer
+	// already due would race the Run's answer and could fail the test here
+	// with nothing of that.
+	if !time.Now().Before(deadline) {
+		return false
+	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	ans := make(chan bool, 1)
