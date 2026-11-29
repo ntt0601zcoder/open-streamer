@@ -251,18 +251,31 @@ func (s Server) checkRTSP() []error {
 	return errs
 }
 
-// udpHost is the host the RTSP server's UDP pair binds on for the listen
-// address addr: its host, with "" read as 0.0.0.0, every interface, as
-// the server reads it.
+// udpHost names the host the RTSP server's UDP pair binds on for the listen
+// address addr, in one spelling per host, so that two listen addresses of
+// one host compare equal: every unspecified address ("", 0.0.0.0, ::) is
+// 0.0.0.0, every interface, as the server reads an empty host; any other IP
+// address is in its canonical text, with its zone when it has one; and a
+// host that is no IP address is as it was written.
 func udpHost(addr string) (string, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return "", fmt.Errorf("config: udp host: %w", err)
 	}
 	if host == "" {
-		host = "0.0.0.0"
+		return "0.0.0.0", nil
 	}
-	return host, nil
+	name, zone, zoned := strings.Cut(host, "%")
+	ip := net.ParseIP(name)
+	switch {
+	case ip == nil:
+		return host, nil
+	case ip.IsUnspecified():
+		return "0.0.0.0", nil
+	case zoned:
+		return ip.String() + "%" + zone, nil
+	}
+	return ip.String(), nil
 }
 
 // checkListen accepts "" and host:port with a decimal port from 0 to

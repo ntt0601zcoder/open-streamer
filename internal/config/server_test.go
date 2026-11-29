@@ -306,6 +306,18 @@ func TestRTSPSRTPConfig(t *testing.T) {
 		{"udp, srtp, no host on either", rtsp(":5554", ":5555", true, true), nil},
 		{"udp, srtp, no host and 0.0.0.0", rtsp(":5554", "0.0.0.0:5555", true, true), nil},
 		{"udp, srtp, 0.0.0.0 and ::1", rtsp("0.0.0.0:5554", "[::1]:5555", true, true), []string{sameHost}},
+		// One host in two spellings is one host.
+		{"udp, srtp, no host and ::", rtsp(":5554", "[::]:5555", true, true), nil},
+		{"udp, srtp, 0.0.0.0 and ::", rtsp("0.0.0.0:5554", "[::]:5555", true, true), nil},
+		{"udp, srtp, ::1 and 0:0::1", rtsp("[::1]:5554", "[0:0::1]:5555", true, true), nil},
+		{"udp, srtp, ::1 twice", rtsp("[::1]:5554", "[::1]:5555", true, true), nil},
+		{"udp, srtp, 127.0.0.1 and its mapped form", rtsp("127.0.0.1:5554", "[::ffff:127.0.0.1]:5555", true, true), nil},
+		{"udp, srtp, one zone in two spellings", rtsp("[fe80::1%eth0]:5554", "[fe80:0::1%eth0]:5555", true, true), nil},
+		{"udp, srtp, two zones", rtsp("[fe80::1%eth0]:5554", "[fe80::1%eth1]:5555", true, true), []string{sameHost}},
+		{"udp, srtp, ::1 and ::2", rtsp("[::1]:5554", "[::2]:5555", true, true), []string{sameHost}},
+		// A host name is compared as written.
+		{"udp, srtp, one name", rtsp("media.example:5554", "media.example:5555", true, true), nil},
+		{"udp, srtp, two names", rtsp("media.example:5554", "MEDIA.example:5555", true, true), []string{sameHost}},
 		// Without udp there is no pair, and the hosts are free.
 		{"srtp, two hosts, no udp", rtsp("127.0.0.1:5554", ":5555", false, true), nil},
 		// Without srtp the pair is the plain listener's alone, as before.
