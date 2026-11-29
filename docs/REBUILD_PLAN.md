@@ -886,7 +886,7 @@ failed every run on 1.26.11.
 | M5c1 ([plan](superpowers/plans/2026-11-26-m5c1-tls.md), done) | TLS: one certificate in the config file, reloaded without a restart; HTTPS for the API and the media listener; RTMPS listen, pull and push; RTSPS listen (interleaved) and pull | M5a | ffmpeg publishes over RTMPS and plays over RTMPS, RTSPS and HTTPS (HLS, DASH, HTTP-TS) against our server; our server pulls from and pushes to a peer over RTMPS and pulls RTSPS (R-S1). Proved by `TestM5c1FFmpeg`, `TestM5c1PullPush`, `TestM5c1Rotate`, `TestM5c1API`, `TestM5c1Players` and `TestM5c1NoSecretsLeak`, with the certs, config, redact, rtmp, rtsp, rtmpsrv, rtmppush, ingest, stream, server and auth suites |
 | M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestM5c2aSRTFFmpeg`, `TestM5c2aWriteOnly`, `TestM5c2aNoSecretsLeak` and `TestM5c2aPlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
 | M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
-| M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s; an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
+| M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestM5dTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
 | M6 | DVR and timeshift, a VOD library as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, sessions, webhooks (HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` |
 | M6b | Console: a web UI for v2, written from scratch against the v2 API (not a port of `open-streamer-console`, which targets v1), built to static files and embedded in `openstreamer` with `go:embed`, served by the server itself (no nginx, no separate container) | M5a, M6 | Not yet planned. Proposed: an operator manages streams, outputs, assets, users' sessions and the whole config, and watches status and players, from the console alone, as the viewer and as the editor; secrets show as `xxxxx` and the mask written back keeps them (M5c2a); `make build` still works without Node. See "Console (M6b)" below |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
@@ -1912,7 +1912,10 @@ Facts the code settled while it ran, beyond the rulings:
   byte outside `tchar`, is never quoted. `spec.Decode` maps a type error
   under `headers` to the fixed text `spec: decode: inputs: headers must map
   names to strings` (Go 1.27's `UnmarshalTypeError.Field` carries the map
-  key, a header name). `Unmask`, which runs before `Validate`, refuses an
+  key, a header name). `Validate` refuses a value that is the mask, and
+  one of whose space- or tab-separated words is (`Bearer xxxxx`, `holds
+  the redaction mask as a word`; the final review). `Unmask`, which runs
+  before `Validate`, refuses an
   input of more than 16 headers whose masks stand for nothing once, with
   `Validate`'s text, rather than once per mask.
 - **`timeout_sec`, as built.** Its error is `want 0 to 300` (0 is the
@@ -2607,6 +2610,11 @@ Items accepted for later, not yet placed in a milestone:
     marks as a header's (`Authorization: [ # …`, `{ # …` on the line after
     `headers:`, `? headers` then `: { # …`). Hiding them needs the line
     before, state across lines.
+  - Rule (b') for `_` names: a commented-out header whose name holds a `_`
+    (`# api_key: …`, `# access_token: …`, `# X_Api_Key: …`) is shown even
+    when it is a secret name; extend the rule to the `_` secret names that
+    are no config keys (`tls_key` and `srt_passphrase` are), over-masking
+    a comment being the safe side.
   - The programs a source lists, in the status: today they are in
     `last_error` when the chosen one is absent, and nowhere otherwise.
   - Skipping certificate verification for an `https` input (v1's
@@ -2952,30 +2960,20 @@ branches. That is a repository setting, which no commit can change.
 
 #### M5d deferred minors
 
-- spec (Task 6's review): a header value that holds the mask beside other
-  text (`Authorization: Bearer xxxxx`) is not refused; `Validate` refuses
-  only a value that is the mask.
-- ingest (Task 3): `Headers.header`'s doc does not name its callers
-  (`Len`, `Equal`, `headerTransport`); `TestInputHidden`'s `%x` row does not
-  assert that the hex-encoded secret is absent.
-- pipeline (Task 4): the doc comments of `Run` and `SetInputs` still say
-  inputs are matched by URL text; `SetSources`' says `SameSource`.
-- ingest (Task 5): `NewHTTPClient`'s doc does not say that a caller who
-  later reassigns its transport's `DialContext` still counts as ours.
-- ingest (Task 7):
-  - HLS does not check `programAbsent(err)` before its two run-end
-    switches in `hls.go`, as the SRT listener does, and has no "program
-    gone" row;
-  - no row for an SRT listener's later publisher whose PAT lacks the
-    program;
-  - the `pids_absent` gauge is not re-read when a PMT PID moves before an
-    access unit is returned;
-  - `TestProgramThroughPipeline` allows up to 2 leading audio frames where
-    exactly 1 is measured;
-  - the SRT listener's doc lacks a sentence on the `ProgramError` path.
-- stream (Task 8): no two-input row for a headers-only edit (the sibling
-  not reopened); `Check` builds the sources on every call but reads them
-  through `ParseInput` only when `env.Open` (a test seam) is nil.
+The final fix wave closed the others. What stays:
+
+- config (Task 6): a tree-driven mask of every comment region under a
+  `headers` key, which would also hide the pinned comment costs listed in
+  M5d's backlog.
+- ingest (Task 7): the `pids_absent` gauge is not re-read when a PMT PID
+  moves before an access unit is returned (the debug line is its only
+  reader).
+- spec (Task 2's ruling): a secret of at most 64 token bytes pasted in a
+  header name's place is stored and shown as a name; README and
+  SECURITY.md carry the caution.
+- Pre-existing, in M5d's backlog: the unknown input-level key echoed by
+  `DisallowUnknownFields`, inputs not capped before `Unmask`, and
+  `stream.checkErr`'s scrub dropping the `:` after a redacted RTMP key.
 
 ### Carried from M1
 

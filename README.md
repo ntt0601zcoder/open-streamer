@@ -108,9 +108,10 @@ when `program` is not set), in decimal: `256`, not `0x100`, which the config
 file refuses as a number. When 258 is the program's video, the stream has no
 audio. The PAT and the PMT are always read, so listing their PIDs, as v1
 needed, is harmless. A listed PID that the program's PMT does not carry
-selects nothing and is no error: it is counted in the input reader's
-`pids_absent` stat and logged once, at debug level, when the input becomes
-active (`stream: listed pids absent from the PMT`). When no listed PID is a
+selects nothing and is no error: the input reader counts it internally
+(the count is in neither the status nor the metrics) and the server logs it
+once, at debug level, when the input becomes active (`stream: listed pids
+absent from the PMT`, with the count). When no listed PID is a supported
 stream of the program, the open fails with `ts: demux: no supported track
 among the listed pids`. On an HLS input, `program` and `pids` apply to the
 variant playlist's TS segments; a separate audio rendition is not filtered,
@@ -144,7 +145,8 @@ with `If-`.
 
 Header values are write-only secrets ([Secrets](#secrets)): every response,
 to every role, shows `xxxxx`, and `xxxxx` written back keeps the stored value
-of the input with the same URL. Header names are shown, and are never a
+of the input with the same URL. A value that holds `xxxxx` beside other
+words (`Bearer xxxxx`) is refused: send the whole value, or `xxxxx` alone. Header names are shown, and are never a
 secret: a secret pasted where the name goes is a valid name when it is at
 most 64 bytes of HTTP token characters (no space, `/`, `=` or `:`), and is
 then stored and shown in the clear; a longer one, or one that is no token,
@@ -497,13 +499,15 @@ stored secret.
 
 **The config editor.** `GET /api/v1/config` masks the same URLs in every
 value and every comment, every `srt_passphrase`, and every value under a
-`headers` key (the names are shown). A comment beside a `headers` key, and
-a comment line that looks like a header's `name: value` (`# X-Api-Key: …`,
-`# Authorization: …`, `# Cookie = …`, or whatever follows `headers:` in a
-comment), are masked too. Other free text in a comment is not guaranteed to
-be (a one-word name such as `# Custom: …`, a commented flow mapping, a value
-on a line of its own), so delete such a comment rather than keep a secret in
-it. A comment such as `# password: x` or `# token = x`, which is no header,
+`headers` key (the names are shown). A comment beside a `headers` key is
+masked too, and so are whatever follows `headers:` in a comment and a
+comment line that looks like a header's `name: value` whose name has no `_`
+and either holds a `-` (`# X-Api-Key: …`), is `Cookie` (`# Cookie = …`), or
+is a secret name other than `key` (`# Authorization: …`). Other free text
+in a comment is not guaranteed to be (a one-word name such as
+`# Custom: …`, a name with a `_` such as `# api_key: …`, a commented flow
+mapping, a value on a line of its own), so delete such a comment rather
+than keep a secret in it. A comment such as `# password: x` or `# token = x`, which is no header,
 shows the mask too. After a round trip through the editor a comment that
 was masked holds `xxxxx` for good: the secret it held is gone from the file. The users'
 password hashes are not masked: an editor can read them. The config's `ETag`
