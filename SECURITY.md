@@ -42,6 +42,21 @@ iterations) in the same file, and an editor can read those hashes through
 `GET /api/v1/config`; masking them, and encrypting secrets at rest, are
 backlog items.
 
+An input's HTTP request headers (`headers`) are stored in the config file in
+clear, as URL credentials are, and their values are shown masked to every
+role. A masked value written back resolves only against the stored input of
+the same stream with the same URL, so changing the URL means retyping the
+headers. They are sent only to that URL's host and port (and from an
+`http://` input on port 80 to `https://` on 443 of the same host), never on
+an `http` request for an `https` input, and never on a redirect or a
+playlist URI to another host or port. In a comment of the config file the
+editor's view masks what follows `headers:` on a line, and a commented-out
+header whose line is one lone `name: value` and whose name has no `_` and
+holds a `-`, is `Cookie` or is a secret name such as `Authorization`; a
+commented-out header with a one-word name such as `Custom` is not masked
+and stays visible. Header names are never secret: a secret pasted in place
+of a name is shown as one.
+
 ## SRTP keys
 
 With `server.rtsp.srtp` on, the RTSPS listener protects every session with

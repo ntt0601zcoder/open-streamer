@@ -29,8 +29,9 @@ which documents every key. Besides `version: 1` it has three sections:
   binary, the assets directory and logging. A change here needs a restart:
   until then it is reported as `restart_required`.
 - `users`: the API's users, each a `name`, a `role` and a password hash.
-- `streams`: one document per stream (inputs by priority, an optional
-  transcode ladder and thumbnail, the outputs and the push targets).
+- `streams`: one document per stream (inputs by priority, each with its
+  [options](#input-options), an optional transcode ladder and thumbnail, the
+  outputs and the push targets).
 
 **Users and roles.** A `viewer` reads streams, status, thumbnails and
 `/metrics`. An `editor` also writes, reads and writes the config file through
@@ -46,7 +47,7 @@ It prints `pbkdf2-sha256$600000$…`, which goes into the file as the user's
 `password`. Passwords are at least 12 bytes and never go on the command line.
 
 **File and directory.** The file holds every stream secret in clear (URL
-passwords, stream keys, SRT passphrases) and the password hashes, so on
+passwords, stream keys, SRT passphrases, header values) and the password hashes, so on
 Unix it must be mode 0600 or the server does not start. The server rewrites it
 when the API edits the config (a temp file in the same directory, then a
 rename), so the service user must own the file **and its directory**: keep it
@@ -60,6 +61,112 @@ supported. Numbers are plain decimal integers (`720`, not `0720`, `720.0` or
 `7_20`). Text that looks like a number must be quoted: a stream named `007`
 is `name: "007"`, a watermark text `24.7` is `text: "24.7"`. Unknown keys are
 errors, and every error is reported with its place.
+
+### Input options
+
+An input is a `url` and, optionally, four fields beside it. An input with
+none of them reads as it always did.
+
+| Field | Range | Inputs it applies to |
+|---|---|---|
+| `program` | 1 to 65535; absent or 0 is the first program of the PAT | the MPEG-TS inputs: `udp`, `srt`, `http` and `https` (HTTP-TS, and HLS with TS segments), and `file` (a bare path too) |
+| `pids` | at most 32 PIDs, each 0 to 8191, in decimal, no repeats | the same as `program` |
+| `headers` | at most 16; a name is 1 to 64 bytes of an HTTP token, a value 1 to 2048 bytes of visible ASCII, spaces and tabs, neither starting nor ending with a space or a tab | `http` and `https` |
+| `timeout_sec` | 1 to 300 (seconds); absent or 0 is the default 10 s | every input |
+
+A field on an input it does not apply to (`program` on an `rtsp://` input,
+`headers` on a `udp://` one) is refused when the stream is written, as a URL
+that does not parse is; it is never silently ignored.
+
+**One program of a multi-program TS.** A multicast that carries several
+channels yields one of them:
+
+```yaml
+    inputs:
+      - url: udp://239.0.0.1:5000
+        program: 202
+```
+
+The stream gets program 202's video and audio; nothing downstream sees the
+other programs. When the PAT does not list the program the input fails at
+once, and `last_error` names the programs the PAT lists:
+`mpegts: demux: program 202 is not in the PAT (it lists 101, 303)`. The same
+happens when a later PAT drops it. Then the next input takes over, as on any
+failure, and this one is tried again after its backoff; an SRT listener input
+fails too, rather than waiting for another publisher.
+
+To keep only some of the program's streams, list their PIDs:
+
+```yaml
+      - url: udp://239.0.0.1:5000
+        program: 202
+        pids: [258]
+```
+
+`pids` names elementary streams of the selected program (the first program
+when `program` is not set), in decimal: `256`, not `0x100`, which the config
+file refuses as a number. When 258 is the program's video, the stream has no
+audio. The PAT and the PMT are always read, so listing their PIDs, as v1
+needed, is harmless. A listed PID that the program's PMT does not carry
+selects nothing and is no error: it is counted in the input reader's
+`pids_absent` stat and logged once, at debug level, when the input becomes
+active (`stream: listed pids absent from the PMT`). When no listed PID is a
+stream of the program, the open fails with `ts: demux: no supported track
+among the listed pids`. On an HLS input, `program` and `pids` apply to the
+variant playlist's TS segments; a separate audio rendition is not filtered,
+and an HLS input whose segments are fMP4 fails with `program and pids need
+MPEG-TS segments`.
+
+**Request headers.** An HLS or HTTP-TS input may send headers with its
+requests, for an origin that wants a token:
+
+```yaml
+      - url: https://origin.example/live/index.m3u8
+        headers:
+          Authorization: "Bearer replace-with-the-token"
+```
+
+They go on every request for that input (the first one, playlists, segments,
+init segments and redirects) whose host and port are the input URL's: the
+host name compared without ASCII case, and the port the URL writes or its
+scheme's default. The one exception: an `http://` input on port 80 also sends
+them to `https://` on port 443 of the same host. They never go over `http`
+when the input is `https`, and a redirect or a playlist that names another
+host or another port gets its request without them, so an origin whose
+segments live on another host (a CDN) that needs the same header does not
+play. Names go out in canonical form (`x-api-key` as `X-Api-Key`), and two
+names that differ only in case are a repeat. These names are refused, in any
+case, since they frame the request, are hop by hop, or are set by the reader
+itself: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
+`Keep-Alive`, `Proxy-Connection`, `Proxy-Authorization`, `Upgrade`, `TE`,
+`Trailer`, `Expect`, `Range`, `Accept-Encoding`, and every name that starts
+with `If-`.
+
+Header values are write-only secrets ([Secrets](#secrets)): every response,
+to every role, shows `xxxxx`, and `xxxxx` written back keeps the stored value
+of the input with the same URL. Header names are shown, and are never a
+secret: a secret pasted where the name goes is a valid name when it is at
+most 64 bytes of HTTP token characters (no space, `/`, `=` or `:`), and is
+then stored and shown in the clear; a longer one, or one that is no token,
+is refused without being quoted.
+
+**`timeout_sec`.** The input's start limit: how long one open may take to
+deliver the first frame before the input fails, in place of the default
+10 s. `timeout_sec: 2` gives up on a silent origin after 2 s; `timeout_sec:
+60` waits a minute for a slow one. It also lengthens a reader's own connect
+and request timeouts (an HTTP dial, TLS handshake and response header, RTSP,
+RTMP, an SRT caller's connect) when it is longer than they are, and never
+shortens them: a shorter limit is the start limit's alone, which ends the
+open. It changes neither the stall limit, nor the retry interval, nor the
+fail-back hold. While the active input has failed the other inputs are tried
+one at a time, so during that failover search the next input waits for this
+one's whole `timeout_sec`: an input with `timeout_sec: 300` can hold the
+search for 5 minutes.
+
+**Editing the options.** A change of any of the four is a `live` edit. A
+change of `url`, `program`, `pids` or `headers` reconnects that input alone;
+a change of `timeout_sec` alone reconnects nothing, and applies from the
+input's next open.
 
 ### The API
 
@@ -315,8 +422,9 @@ reports (a handler's panic, an accept error) is logged at error level as
 
 A secret is stored in the config file and never shown again, to any role:
 no API response, log line, metric or error text holds one. The secrets are
-the credentials inside input and push URLs and each stream's
-`outputs.srt_passphrase`.
+the credentials inside input and push URLs, each stream's
+`outputs.srt_passphrase`, and the values of an input's
+[`headers`](#input-options) (their names are shown).
 
 **What is hidden in a URL.** Everywhere a URL is shown, these parts become
 `xxxxx`:
@@ -375,8 +483,27 @@ their order, the first mask to the first stored key; a third push with a new
 key can be added beside them. Sending no secret where one was stored (a URL
 without its password, no `srt_passphrase`) removes it.
 
+A header value sent as `xxxxx` is resolved by its input's URL: it stands for
+the value under the same name (compared without case) in a stored input of
+the same stream with the same URL, compared as text once the URL's own mask
+is resolved. Change anything in that URL, its path or query included, or
+move the header to an input with another URL, and the write is 422 naming
+the header (`inputs[0].headers["Authorization"]: holds the redaction
+mask …`): retype the headers with the URL. Otherwise an editor, who is never
+shown a header, could point the input at a host of their own and receive the
+stored secret.
+
 **The config editor.** `GET /api/v1/config` masks the same URLs in every
-value and every comment, and every `srt_passphrase`. A secret in a comment is
+value and every comment, every `srt_passphrase`, and every value under a
+`headers` key (the names are shown). In a comment it also masks what follows
+`headers:` or `headers =`, and the value of a line that is one lone
+`name: value` or `name = value` whose name has no `_` and either holds a `-`
+(`X-Api-Key`), is `Cookie`, or is a secret name (`Authorization`). Its limit:
+a commented-out header whose name is one plain word (`# Custom: …`,
+`# Accept: …`), a commented flow mapping (`# {X-Api-Key: …}`) and a value on
+a line of its own are shown, so delete such a comment rather than keep a
+secret in it. A comment such as `# password: x` or `# token = x`, which is
+no header, shows the mask too. A secret in a comment is
 masked too, so after a round trip through the editor the comment holds
 `xxxxx` for good: the secret it held is gone from the file. The users'
 password hashes are not masked: an editor can read them. The config's `ETag`

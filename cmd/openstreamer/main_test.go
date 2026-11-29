@@ -340,6 +340,63 @@ func TestExampleConfig(t *testing.T) {
 	require.Len(t, p.Doc.Streams, 1)
 }
 
+// exampleHeader is the placeholder header value of the example's commented
+// HLS input under cam1.
+const exampleHeader = "replace-with-the-origin-token"
+
+// TestExampleMasksHeader checks that the config editor's view of the shipped
+// example does not show the placeholder value of its commented-out header
+// (R-D11: a lone "Authorization: ..." line in a comment).
+func TestExampleMasksHeader(t *testing.T) {
+	// Lifted at merge: config.Mask learns the headers rules in M5d's Task 6,
+	// which this branch's base does not hold yet.
+	t.Skip("needs M5d Task 6 (config.Mask of headers)")
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	require.Contains(t, string(b), exampleHeader)
+	out, err := config.Mask(b)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), exampleHeader)
+	assert.Contains(t, string(out), "#     Authorization: xxxxx")
+}
+
+// TestExampleCommentedInputs uncomments the two commented inputs under
+// cam1's inputs and parses them, so that they keep up with the spec.
+func TestExampleCommentedInputs(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	const first = "      # - url: udp://239.0.0.1:5000\n"
+	i := strings.Index(text, first)
+	require.GreaterOrEqual(t, i, 0, "the example has no commented MPTS input under cam1")
+	end := strings.Index(text[i:], "\n    # ")
+	require.Positive(t, end, "the commented inputs end before cam1's next key")
+	block := strings.Split(text[i:i+end], "\n")
+	var kept []string
+	for n, line := range block {
+		rest, ok := strings.CutPrefix(line, "      # ")
+		require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+		if strings.HasPrefix(rest, "- ") || strings.HasPrefix(rest, "  ") {
+			kept = append(kept, "      "+rest)
+		} // else a line of prose about the next input
+	}
+	text = text[:i] + strings.Join(kept, "\n") + text[i+end:]
+	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
+	p, err := config.Parse([]byte(strings.ReplaceAll(text, placeholder, hash)), config.Options{RequiredIterations: 1000})
+	require.NoError(t, err)
+	require.Len(t, p.Doc.Streams, 1)
+	inputs := p.Doc.Streams[0].Inputs
+	require.Len(t, inputs, 3)
+	assert.Equal(t, "rtsp://camera.example/stream1", inputs[0].URL)
+	assert.Equal(t, "udp://239.0.0.1:5000", inputs[1].URL)
+	assert.Equal(t, 202, inputs[1].Program)
+	assert.Equal(t, []int{258, 259}, inputs[1].PIDs)
+	assert.Equal(t, "https://origin.example/live.m3u8", inputs[2].URL)
+	assert.Equal(t, map[string]string{"Authorization": "Bearer " + exampleHeader}, inputs[2].Headers)
+	assert.Equal(t, 20, inputs[2].TimeoutSec)
+}
+
 // TestExampleCommentedStream uncomments the example's commented stream
 // cam2, with its no_fallback and font keys, and parses it, so that the
 // block keeps up with the spec.

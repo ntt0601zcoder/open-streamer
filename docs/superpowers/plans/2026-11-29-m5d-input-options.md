@@ -97,6 +97,7 @@ Measured on 2026-11-29 with ffmpeg 8.0.1 (host):
 |---|---|---|
 | P1 | Does `-program` write several programs? | Yes. `ffmpeg -i a.ts -i b.ts -map 0:v -map 0:a -map 1:v -map 1:a -c copy -program program_num=101:title=one:st=0:st=1 -program program_num=202:title=two:st=2:st=3 -f mpegts out.ts` gives programs 101 and 202, PMT PIDs 4096 and 4097, streams 0x100/0x101 and 0x102/0x103, PCR PIDs 256 and 258 (`ffprobe -show_entries program=program_num,pmt_pid:stream=id,codec_name`) |
 | P2 | `-mpegts_service_id` | Sets the first service's ID only; `program_num=` is what numbers each program. The tests use `program_num=` |
+| P1 on 6.1 | P1's command and `ffprobe` line in `osv2-ci-peers:m4a` (ffmpeg 6.1.1), measured by Task 1 | The same: programs 101 and 202, PMT PIDs 4096 and 4097, streams 0x100/0x101 and 0x102/0x103, PCR PIDs 256 and 258. From the committed inputs its output is byte-identical to the committed `mpts_2prog.ts` (md5 `91841c49e6e06e0cd43ad2d0d8565f37`), and ffprobe 6.1.1 reads that fixture with the same programs, PIDs and packet counts. `gen.sh`'s tone command runs on 6.1.1, but its AAC encoder writes other bytes: the committed `h264_640_tone.ts` is the host's |
 
 To measure in Task 1, in `osv2-ci-peers:m4a` (ffmpeg 6.1.1): P1's command and `ffprobe` line. If its PIDs differ, no test may name a PID of a live ffmpeg feed: the ffmpeg row selects by `program` alone, and the `pids` rows use the committed fixture, whose PIDs are fixed.
 
@@ -943,4 +944,4 @@ M6 (DVR and timeshift, auto-publish, templates, sessions and tokens, webhooks) s
 - **`Pipeline.SetSources` is the input edit;** `SetInputs` remains as its short form. An input is matched by `ingest.Input.SameSource`; a `timeout_sec` edit alone keeps the reader. `SetInputs` on inputs with options strips them.
 - **An absent program is an error of the input,** `*mpegts.ProgramError`, with the programs the PAT lists; the status does not list a source's programs otherwise. The console (M6b) can only show them from `last_error`.
 - **Left open, in the Backlog:** headers for a second host; `program` by service name; `program` and `pids` on an HLS audio rendition; per-input stall and retry limits; commented-out headers whose name is one plain word.
-- **Measured:** P1 and P2 on ffmpeg 8.0.1 (the Peers table); ffmpeg 6.1.1's result is filled in by Task 10 from Task 1's report.
+- **Measured:** P1 and P2 on ffmpeg 8.0.1, and P1 on ffmpeg 6.1.1 (Task 1, the Peers table): the same programs and PIDs on both, so a live ffmpeg feed's PIDs do not differ between CI and the host.
