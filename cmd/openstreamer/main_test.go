@@ -348,9 +348,6 @@ const exampleHeader = "replace-with-the-origin-token"
 // example does not show the placeholder value of its commented-out header
 // (R-D11: a lone "Authorization: ..." line in a comment).
 func TestExampleMasksHeader(t *testing.T) {
-	// Lifted at merge: config.Mask learns the headers rules in M5d's Task 6,
-	// which this branch's base does not hold yet.
-	t.Skip("needs M5d Task 6 (config.Mask of headers)")
 	b, err := os.ReadFile("openstreamer.example.yaml")
 	require.NoError(t, err)
 	require.Contains(t, string(b), exampleHeader)

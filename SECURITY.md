@@ -49,13 +49,13 @@ the same stream with the same URL, so changing the URL means retyping the
 headers. They are sent only to that URL's host and port (and from an
 `http://` input on port 80 to `https://` on 443 of the same host), never on
 an `http` request for an `https` input, and never on a redirect or a
-playlist URI to another host or port. In a comment of the config file the
-editor's view masks what follows `headers:` on a line, and a commented-out
-header whose line is one lone `name: value` and whose name has no `_` and
-holds a `-`, is `Cookie` or is a secret name such as `Authorization`; a
-commented-out header with a one-word name such as `Custom` is not masked
-and stays visible. Header names are never secret: a secret pasted in place
-of a name is shown as one.
+playlist URI to another host or port. In the config editor's view, a
+comment beside a `headers` key and a comment line that looks like a
+header's `name: value` (a name with a `-`, `Cookie`, or a secret name such
+as `Authorization`) are masked; other free text in a comment is not
+guaranteed to be, and a commented-out header with a one-word name such as
+`Custom` stays visible. Header names are never secret: a secret pasted in
+place of a name is shown as one.
 
 ## SRTP keys
 

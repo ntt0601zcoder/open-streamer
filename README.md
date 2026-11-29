@@ -157,7 +157,10 @@ deliver the first frame before the input fails, in place of the default
 and request timeouts (an HTTP dial, TLS handshake and response header, RTSP,
 RTMP, an SRT caller's connect) when it is longer than they are, and never
 shortens them: a shorter limit is the start limit's alone, which ends the
-open. It changes neither the stall limit, nor the retry interval, nor the
+open. When the two are equal (an HTTP input without `timeout_sec`: both
+10 s), `last_error` names whichever ends the open first, `start timeout
+(10s)` or the HTTP client's `timeout awaiting response headers`. It changes
+neither the stall limit, nor the retry interval, nor the
 fail-back hold. While the active input has failed the other inputs are tried
 one at a time, so during that failover search the next input waits for this
 one's whole `timeout_sec`: an input with `timeout_sec: 300` can hold the
@@ -495,17 +498,15 @@ stored secret.
 
 **The config editor.** `GET /api/v1/config` masks the same URLs in every
 value and every comment, every `srt_passphrase`, and every value under a
-`headers` key (the names are shown). In a comment it also masks what follows
-`headers:` or `headers =`, and the value of a line that is one lone
-`name: value` or `name = value` whose name has no `_` and either holds a `-`
-(`X-Api-Key`), is `Cookie`, or is a secret name (`Authorization`). Its limit:
-a commented-out header whose name is one plain word (`# Custom: …`,
-`# Accept: …`), a commented flow mapping (`# {X-Api-Key: …}`) and a value on
-a line of its own are shown, so delete such a comment rather than keep a
-secret in it. A comment such as `# password: x` or `# token = x`, which is
-no header, shows the mask too. A secret in a comment is
-masked too, so after a round trip through the editor the comment holds
-`xxxxx` for good: the secret it held is gone from the file. The users'
+`headers` key (the names are shown). A comment beside a `headers` key, and
+a comment line that looks like a header's `name: value` (`# X-Api-Key: …`,
+`# Authorization: …`, `# Cookie = …`, or whatever follows `headers:` in a
+comment), are masked too. Other free text in a comment is not guaranteed to
+be (a one-word name such as `# Custom: …`, a commented flow mapping, a value
+on a line of its own), so delete such a comment rather than keep a secret in
+it. A comment such as `# password: x` or `# token = x`, which is no header,
+shows the mask too. After a round trip through the editor a comment that
+was masked holds `xxxxx` for good: the secret it held is gone from the file. The users'
 password hashes are not masked: an editor can read them. The config's `ETag`
 is a keyed tag, not a hash of the file: compute nothing from the file, and
 expect a new one after every restart (an old one gets 412; read again).

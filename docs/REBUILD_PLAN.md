@@ -1918,8 +1918,13 @@ Facts the code settled while it ran, beyond the rulings:
 - **`timeout_sec`, as built.** Its error is `want 0 to 300` (0 is the
   default 10 s), and the OpenAPI minimum is 0. The start limit is per
   attempt: an attempt in flight keeps the limit it started with, and its
-  failure text names that limit. A `timeout_sec` edit alone keeps the
-  input, its reader and its retry state, and keeps a one-at-a-time
+  failure text names that limit. An HTTP reader's own response-header
+  budget equals the start limit when `timeout_sec` is unset (both 10 s) or
+  over 10 s, so a silent HTTP origin's failure says either the pipeline's
+  `start timeout (10s)` or net/http's `timeout awaiting response headers`,
+  whichever limit ends the open first (`TestM5dTimeout` accepts both). A
+  `timeout_sec` edit alone keeps the input, its reader and its retry
+  state, and keeps a one-at-a-time
   failover search going (Task 4's review); it applies at the next open, and
   an `input N:` error stays in `last_error`, since it still names a live
   input. A reader's budgets are the larger of its default and
@@ -1935,22 +1940,32 @@ Facts the code settled while it ran, beyond the rulings:
   compare with `Equal` or `SameSource`: `reflect.DeepEqual` is false
   whenever `Headers` is set.
 - **The config editor** (Task 6). Every scalar under a `headers` key is
-  masked, the names excepted, and a line comment beside the key or one of
-  its names is hidden. In a comment, rule (a) hides what follows `headers`
-  and its `:` or `=`, and rule (b') hides the value of a lone `name: value`
-  or `name = value` whose name has no `_` and holds a `-`, is `Cookie`, or
-  is a secret-like name other than the bare `key`; it applies only where
-  YAML starts a comment, so a URL fragment such as `#a-b=c` is not taken.
-  The pinned costs: a one-word name with no secret-like part (`# Custom:
-  …`, `# Accept: …`), a commented flow line (`# {X-Api-Key: …}`) and a
-  value on its own line below its name are shown; `# x-headers = none` is
-  hidden; `# password: x`, `# token = x` and `# X-Anything: x`, which are
-  no headers, show the mask (frozen exception 4). An entry without a `url`
-  scalar never resolves a header mask, and `config.Unmask`'s refusals,
-  one per masked header, are capped at `MaxErrors`.
+  masked, the names excepted, and a comment beside the key, after its flow
+  mapping or after the opening brace on the key's line is hidden whole. In
+  a comment, rule (a) hides what follows `headers` and its `:` or `=`, and
+  rule (b') hides the value of a lone `name: value` or `name = value`,
+  commented out once or more (`# # X-Api-Key: …`, `# - - Cookie: …`), whose
+  name has no `_` and holds a `-`, is `Cookie`, or is a secret-like name
+  other than the bare `key`. Both apply only where yaml.v3 starts a comment
+  (a line's start, after a blank, a flow indicator, a closing quote, or a
+  directive), so a URL fragment such as `#a-b=c` is no comment. The pinned
+  costs, shown as written: a one-word name with no secret-like part
+  (`# Custom: …`, `# Accept: …`), a commented flow line
+  (`# {X-Api-Key: …}`), a value on a comment line of its own (`# Bearer …`
+  under a commented `headers:`), and a comment the parser drops inside a
+  flow collection that only the line before marks as a header's
+  (`Authorization: [ # …`, `{ # …` on the line after `headers:`, and
+  `? headers` then `: { # …`). `# password: x`, `# token = x` and
+  `# X-Anything: x`, which are no headers, show the mask (frozen exception
+  4). An entry without a `url` scalar never resolves a header mask, and
+  `config.Unmask`'s refusals, one per masked header, are capped at
+  `MaxErrors`.
 - **The hub sees one program.** `TestProgramThroughPipeline` found the hub
   writing from the program's first video frame: the one audio frame
   before it is not written.
+- `TestM5dFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs only
+  ffmpeg, so apt's ffmpeg on arm64 is the two-program source); the other
+  M5d scenarios run in the amd64 `test` job.
 
 Peers: what the M5d plan measured on 2026-11-29 with the host's ffmpeg
 8.0.1, and what Task 1 measured with ffmpeg 6.1.1 in `osv2-ci-peers:m4a`:
@@ -1963,8 +1978,8 @@ Peers: what the M5d plan measured on 2026-11-29 with the host's ffmpeg
 | – | `gen.sh`'s tone command on 6.1.1 | Runs, but its AAC encoder writes other bytes than 8.0.1's; the committed `h264_640_tone.ts` is the host's |
 
 What follows from it: the PIDs of a live ffmpeg feed are the same on 6.1
-and 8, so the ffmpeg row may name them; the `pids` rows use the committed
-fixture all the same. Each program of `mpts_2prog.ts` is its source clip's
+and 8; the ffmpeg row (`TestM5dFFmpeg`) selects by `program` alone all the
+same, and the `pids` rows (`TestM5dPIDs`) use the committed fixture. Each program of `mpts_2prog.ts` is its source clip's
 elementary streams byte for byte, and the two programs differ in both
 tracks. Not peers: VLC and GStreamer do not send an MPTS.
 
@@ -2570,11 +2585,14 @@ Items accepted for later, not yet placed in a milestone:
     apply to the variant's playlist, and the rendition is not filtered.
   - A per-input stall limit, retry interval or fail-back hold (R-D12):
     `timeout_sec` is the start limit only.
-  - A commented-out header whose name is one plain word with no
-    secret-like part (`# Custom: …`, `# Accept: …`), a commented flow line
-    (`# {X-Api-Key: …}`) and a value on its own line below its name are
-    shown by `config.Mask` (R-D11): a rule that remembered the `headers:`
-    line above would be state across lines.
+  - Comments that `config.Mask` shows (R-D11, Task 6's pinned costs): a
+    commented-out header whose name is one plain word with no secret-like
+    part (`# Custom: …`, `# Accept: …`), a commented flow line
+    (`# {X-Api-Key: …}`), a value on a comment line of its own, and a
+    comment dropped inside a flow collection that only the line before
+    marks as a header's (`Authorization: [ # …`, `{ # …` on the line after
+    `headers:`, `? headers` then `: { # …`). Hiding them needs the line
+    before, state across lines.
   - The programs a source lists, in the status: today they are in
     `last_error` when the chosen one is absent, and nowhere otherwise.
   - Skipping certificate verification for an `https` input (v1's
