@@ -21,6 +21,9 @@ import (
 // resolves.
 const passphraseKey = "srt_passphrase"
 
+// headersKey is the key under which Mask hides every value.
+const headersKey = "headers"
+
 // tokenTail are the bytes cut from the end of a raw token before it is
 // judged (R-T8): in the text, the URL pattern's "everything to the next
 // white space" takes YAML's own closing punctuation with it.
@@ -40,9 +43,13 @@ func ETag(text []byte) string {
 // judged whole (maskValue), and a scalar holding a token redact.URL
 // cannot parse becomes redact.Mask whole; every non-empty scalar under an
 // srt_passphrase key, in any case, becomes redact.Mask, and so does every
-// !!binary scalar; in every comment each URL-shaped token goes through
-// redact.URL and whatever follows the passphrase key on a line becomes
-// the mask. Everything else is copied byte for byte, and a text that needs
+// !!binary scalar; under a headers key, in any case, every value becomes
+// redact.Mask and the names of its mapping are shown (R-D10); in every
+// comment each URL-shaped token goes through redact.URL, whatever follows
+// the passphrase key on a line becomes the mask, and so does what
+// headerRest finds on a line (R-D11): what follows the word headers, and
+// the value of a lone pair whose name reads as a credential's or a
+// header's. Everything else is copied byte for byte, and a text that needs
 // nothing hidden is returned as it is, the same slice. When a scalar
 // cannot be replaced in place, or the output's bytes still hold a
 // URL-shaped token with something to hide (a comment the parser dropped),
@@ -274,9 +281,12 @@ func (m *masker) node(n *yaml.Node) {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
-			if passKey(k) {
+			switch {
+			case passKey(k):
 				m.lineComment(k)
 				m.under(v)
+			case keyIs(k, headersKey):
+				m.headers(v)
 			}
 			m.node(k)
 			if k.Kind == yaml.ScalarNode && k.Value == "url" {
@@ -296,10 +306,13 @@ func (m *masker) node(n *yaml.Node) {
 // binaryTag is the tag of a scalar written in base64.
 const binaryTag = "!!binary"
 
-// passKey reports whether the mapping key k is srt_passphrase as the
+// passKey reports whether the mapping key k is srt_passphrase (keyIs).
+func passKey(k *yaml.Node) bool { return keyIs(k, passphraseKey) }
+
+// keyIs reports whether the mapping key k is the key named name as the
 // decoder reads it: in any case, also behind an alias or written in
 // base64.
-func passKey(k *yaml.Node) bool {
+func keyIs(k *yaml.Node, name string) bool {
 	for range 8 {
 		if k.Kind != yaml.AliasNode || k.Alias == nil {
 			break
@@ -309,15 +322,54 @@ func passKey(k *yaml.Node) bool {
 	if k.Kind != yaml.ScalarNode {
 		return false
 	}
-	name := k.Value
+	text := k.Value
 	if k.ShortTag() == binaryTag {
-		b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(name), ""))
+		b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(text), ""))
 		if err != nil {
 			return false
 		}
-		name = string(b)
+		text = string(b)
 	}
-	return strings.EqualFold(name, passphraseKey)
+	return strings.EqualFold(text, name)
+}
+
+// headers hides the values under the value v of a headers key (R-D10).
+// When v, after its aliases, is a mapping, each of its values is hidden as
+// under hides one, with the line comment beside its name; the names stay,
+// and are walked as every scalar is. Anything else is hidden whole, as
+// under hides it: a headers key that holds no mapping holds no name.
+func (m *masker) headers(v *yaml.Node) {
+	target := v
+	for range 8 {
+		if target.Kind != yaml.AliasNode || target.Alias == nil {
+			break
+		}
+		target = target.Alias
+	}
+	if target.Kind != yaml.MappingNode {
+		m.under(v)
+		return
+	}
+	if target != v {
+		// The mapping is written elsewhere: what changes in it is a
+		// change no edit at this place can follow, as in under.
+		m.lineComment(v)
+		if m.aliased[target] {
+			return
+		}
+		if m.aliased == nil {
+			m.aliased = make(map[*yaml.Node]bool)
+		}
+		m.aliased[target] = true
+	}
+	before := len(m.changes) + len(m.lines)
+	for i := 0; i+1 < len(target.Content); i += 2 {
+		m.lineComment(target.Content[i])
+		m.under(target.Content[i+1])
+	}
+	if target != v {
+		m.recoded = m.recoded || len(m.changes)+len(m.lines) > before
+	}
 }
 
 // under hides everything under the value v of an srt_passphrase key: every
@@ -399,7 +451,8 @@ func scalarText(n *yaml.Node) string {
 // comment returns the comment c as a response shows it, line by line
 // (commentLine).
 func (m *masker) comment(c string) string {
-	if !strings.Contains(c, "://") && !strings.Contains(c, "_") {
+	if !strings.Contains(c, "://") && !strings.Contains(c, "_") && !strings.ContainsAny(c, ":=") {
+		// No URL, no passphrase key, and nothing headerRest could find.
 		return c
 	}
 	lines := strings.Split(c, "\n")
@@ -418,12 +471,14 @@ func (m *masker) comment(c string) string {
 // is redacted (commentToken); then, as a scalar's value
 // is judged whole, what runs from a token to the end of the line is
 // (restOfLine): a commented-out URL whose secret holds a space; then
-// whatever follows the passphrase key is hidden (maskPassText). That is
+// whatever follows the passphrase key is hidden (maskPassText); then what
+// headerRest finds is (maskHeaderText). That is
 // repeated until nothing changes, and a line that does not settle is
 // hidden whole: what a comment shows is what the scan accepts of a line.
 func (s *scan) commentLine(line string) string {
 	if !strings.Contains(line, "://") && !strings.Contains(line, "_") {
-		return line
+		// Only the header rule can apply: it reads the line once.
+		return maskHeaderText(line)
 	}
 	if s != nil {
 		if r, ok := s.lines[line]; ok {
@@ -434,7 +489,7 @@ func (s *scan) commentLine(line string) string {
 	settled := false
 	for range 4 {
 		was := out
-		out = maskPassText(restOfLine(s.commentTokens(wholeRest(out))))
+		out = maskHeaderText(maskPassText(restOfLine(s.commentTokens(wholeRest(out)))))
 		if settled = out == was; settled {
 			break
 		}
@@ -599,6 +654,164 @@ func maskPassText(c string) string {
 func passTextShown(rest string) bool {
 	rest = strings.Trim(rest, " \t")
 	return rest == "" || rest == redact.Mask
+}
+
+// headerRest finds, in a comment's line (from its '#'), what R-D11 hides:
+// what follows the word headers and its ':' or '=' (rule a), or the value
+// of a lone pair whose name credentialName reports (rule b'). ok is false
+// when the line has neither, or when the rest is blank or already the
+// mask. The rest runs to the line's end, and is the earlier of the two
+// when both rules find one: then nothing before it is hidden by either,
+// and one replacement settles the line.
+//
+// Rule a: the word, in any ASCII case, is not preceded by a token
+// character other than "'" and '#', so response_headers: and x-headers:
+// are not taken; an optional closing quote and blanks may stand before the
+// ':' or '='.
+//
+// Rule b': after the '#'s, blanks, an optional "- " and an optional
+// opening quote, the name runs over token characters to an optional
+// closing quote and blanks; a ':' must be followed by a blank or the
+// line's end ("X-Time:12" is no pair), a '=' need not be.
+//
+// The line is read by its bytes and folded over ASCII only, never with
+// strings.ToLower: that changes the length of a text that is not UTF-8,
+// and the span would index another text.
+func headerRest(line string) (rest span, ok bool) {
+	rest, ok = pairRest(line)
+	for i := 0; i+len(headersKey) <= len(line) && (!ok || i < rest.at); i++ {
+		if !strings.EqualFold(line[i:i+len(headersKey)], headersKey) {
+			continue
+		}
+		if i > 0 && tokenChar(line[i-1]) && line[i-1] != '\'' && line[i-1] != '#' {
+			continue
+		}
+		j := i + len(headersKey)
+		if j < len(line) && (line[j] == '"' || line[j] == '\'') {
+			j++
+		}
+		j = skipBlanks(line, j)
+		if j == len(line) || line[j] != ':' && line[j] != '=' || passTextShown(line[j+1:]) {
+			continue
+		}
+		if !ok || j+1 < rest.at {
+			rest, ok = span{j + 1, len(line)}, true
+		}
+		break
+	}
+	return rest, ok
+}
+
+// pairRest is rule b' of headerRest: where the value of the line's lone
+// pair is, when the pair's name is a credentialName and the value is
+// neither blank nor the mask.
+func pairRest(line string) (rest span, ok bool) {
+	i := 0
+	for i < len(line) && line[i] == '#' {
+		i++
+	}
+	if i == 0 {
+		return span{}, false
+	}
+	i = skipBlanks(line, i)
+	if i+1 < len(line) && line[i] == '-' && (line[i+1] == ' ' || line[i+1] == '\t') {
+		i = skipBlanks(line, i+1)
+	}
+	quoted := i < len(line) && (line[i] == '"' || line[i] == '\'')
+	if quoted {
+		i++
+	}
+	start := i
+	// "'" is a token character and a quote: in quotes it ends the name.
+	for i < len(line) && tokenChar(line[i]) && (!quoted || line[i] != '\'') {
+		i++
+	}
+	name := line[start:i]
+	if quoted && i < len(line) && (line[i] == '"' || line[i] == '\'') {
+		i++
+	}
+	i = skipBlanks(line, i)
+	if i >= len(line) || (line[i] != ':' && line[i] != '=') || !credentialName(name) {
+		return span{}, false
+	}
+	if line[i] == ':' && i+1 < len(line) && line[i+1] != ' ' && line[i+1] != '\t' {
+		return span{}, false
+	}
+	if passTextShown(line[i+1:]) {
+		return span{}, false
+	}
+	return span{i + 1, len(line)}, true
+}
+
+// credentialName is rule b' of R-D11: a token without '_' that holds a
+// '-', or is Cookie, or is a redact.SecretName other than the bare "key";
+// ASCII case ignored. No config key holds a '-' and every config key of
+// several words holds a '_', so a hyphenated name is a header's, and
+// tls_key and srt_passphrase are never taken by this rule. name holds
+// token characters only, which are ASCII.
+func credentialName(name string) bool {
+	if name == "" || strings.IndexByte(name, '_') >= 0 {
+		return false
+	}
+	return strings.IndexByte(name, '-') >= 0 || strings.EqualFold(name, "cookie") ||
+		(redact.SecretName(name) && !strings.EqualFold(name, "key"))
+}
+
+// tokenChar reports whether c is a tchar of RFC 9110, what a header's name
+// is made of.
+func tokenChar(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+		strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+}
+
+// skipBlanks returns the index of the first byte of s from i on that is
+// neither a space nor a tab.
+func skipBlanks(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+// maskHeaderText returns a comment's line with what headerRest finds in it
+// replaced by the mask. A line break the comment's line may still hold, a
+// lone CR or one that is not ASCII (wideBreak), ends a line for it, as it
+// does for passRests: the parser ends a comment there, and what follows,
+// from its own '#', is judged by itself.
+func maskHeaderText(line string) string {
+	if !strings.ContainsAny(line, ":=") {
+		return line
+	}
+	var b strings.Builder
+	done := 0 // line[:done] is written to b
+	for at := 0; at < len(line); {
+		end, next := at, len(line) // the line is line[at:end], the next one starts at next
+		for ; end < len(line); end++ {
+			if line[end] == '\r' {
+				next = end + 1
+				break
+			}
+			if line[end] < 0xC2 {
+				continue
+			}
+			if n := wideBreak(line[end:]); n > 0 {
+				next = end + n
+				break
+			}
+		}
+		from := skipBlanks(line, at)
+		if rest, ok := headerRest(line[from:end]); ok {
+			b.WriteString(line[done : from+rest.at])
+			b.WriteString(" " + redact.Mask)
+			done = end
+		}
+		at = next
+	}
+	if done == 0 {
+		return line
+	}
+	b.WriteString(line[done:])
+	return b.String()
 }
 
 // cleanURL reports whether redact.URL reads p and hides nothing new in it.
@@ -1271,7 +1484,12 @@ func quoteHidable(root *yaml.Node) {
 // Unmask returns sent with every inputs[i].url, outputs.push[j].url and
 // outputs.srt_passphrase of a stream entry that holds the mask replaced by
 // the value the entries of the same name in stored hold for it (R-T4:
-// spec.KeepSecrets per list, its order rule included). When sent equals
+// spec.KeepSecrets per list, its order rule included), and then every
+// value of an inputs[i].headers mapping that is the mask replaced by the
+// stored header it stands for, which only a stored input of the same name
+// and the same URL holds (R-D10: spec.KeepHeaders, against the URLs just
+// resolved); one that stands for none is refused as
+// `inputs[0].headers["Authorization"]`. When sent equals
 // Mask(stored) byte for byte it returns stored, the same slice. A sent
 // text without a mask is returned as it is, the same slice. A sent text
 // that is not YAML is returned as it is: Parse reports it. A mask that
@@ -1283,7 +1501,10 @@ func quoteHidable(root *yaml.Node) {
 // (spec.KeepSecrets): it takes the stored value that is shown as it, a
 // value of several URLs, and is refused in the same words when there is
 // none. So is an entry of inputs or of outputs.push that holds a masked
-// token anywhere but in its url, named "inputs[0]" (R-T8).
+// token anywhere but in its url, named "inputs[0]" (R-T8): the values of
+// an inputs entry's headers mapping that are the bare mask are the one
+// exception, and a header's name, a headers key that holds no mapping and
+// a headers key of a push entry are not.
 // Nothing else is looked at: a mask under any other key is stored as
 // sent. The values are written in place, and the result is decoded and
 // compared; when one cannot be written in place the document is
@@ -1406,8 +1627,14 @@ func resolve(seq, stored *yaml.Node) (changes []change, refused []error) {
 					switch {
 					case it.stray:
 						refuse(field)
+						continue
 					case it.url == redact.Mask || redact.Masked(it.url) || redact.HoldsMask(it.url):
 						refuse(field + ".url")
+					}
+					for _, h := range it.headers {
+						if h.n.Value == redact.Mask {
+							refuse(spec.HeaderField(j, h.name))
+						}
 					}
 				}
 				return
@@ -1433,6 +1660,34 @@ func resolve(seq, stored *yaml.Node) (changes []change, refused []error) {
 					setText(it.n, out[j])
 				}
 			}
+			// The headers, against the URLs as resolved (R-D10). Only an
+			// inputs list holds any (items).
+			inputs, masked := headerInputs(sent, out)
+			if !masked {
+				return
+			}
+			was, _ := headerInputs(stored, olds)
+			// What KeepHeaders could not resolve it leaves as the mask.
+			resolved, _ := spec.KeepHeaders(inputs, was)
+			for j, it := range sent {
+				if it.stray {
+					continue // refused whole, above
+				}
+				for _, h := range it.headers {
+					if h.n.Value != redact.Mask {
+						continue
+					}
+					// An entry without a url scalar has no URL to be the
+					// same as a stored one's.
+					v := resolved[j].Headers[h.name]
+					if it.n == nil || v == redact.Mask {
+						refuse(spec.HeaderField(j, h.name))
+						continue
+					}
+					changes = append(changes, change{h.n, h.n.Value})
+					setText(h.n, v)
+				}
+			}
 		}
 		keep("inputs", now.inputs, old.inputs)
 		keep("outputs.push", now.pushes, old.pushes)
@@ -1454,6 +1709,28 @@ func resolve(seq, stored *yaml.Node) (changes []change, refused []error) {
 	return changes, refused
 }
 
+// headerInputs is the list as spec.KeepHeaders takes it: entry j with the
+// URL urls[j] and its headers by name. masked reports whether a value of
+// the list is the mask. An entry without a url scalar holds no header
+// here: it is no candidate for a mask, whatever its URL reads as.
+func headerInputs(list []item, urls []string) (inputs []spec.Input, masked bool) {
+	inputs = make([]spec.Input, len(list))
+	for j, it := range list {
+		inputs[j].URL = urls[j]
+		for _, h := range it.headers {
+			masked = masked || h.n.Value == redact.Mask
+		}
+		if it.n == nil || len(it.headers) == 0 {
+			continue
+		}
+		inputs[j].Headers = make(map[string]string, len(it.headers))
+		for _, h := range it.headers {
+			inputs[j].Headers[h.name] = scalarText(h.n)
+		}
+	}
+	return inputs, masked
+}
+
 // maxList is the longest inputs or outputs.push list, of a sent entry or
 // of the stored entries of its name together, that Unmask resolves. The
 // spec allows far fewer in a stream.
@@ -1464,9 +1741,17 @@ const maxList = 64
 type item struct {
 	n   *yaml.Node // the url scalar, or nil
 	url string     // its value
-	// stray is set when the entry holds a mask KeepSecrets never sees: a
-	// masked token outside its url, or an entry that is a scalar.
-	stray bool
+	// stray is set when the entry holds a mask neither KeepSecrets nor
+	// KeepHeaders sees: a masked token outside its url, but the bare mask
+	// as a value of headers, or an entry that is a scalar.
+	stray   bool
+	headers []headerValue // the scalar values, not !!binary, of the entry's headers mapping, in order
+}
+
+// headerValue is one value scalar of an inputs entry's headers mapping.
+type headerValue struct {
+	name string     // the key's text
+	n    *yaml.Node // the value scalar
 }
 
 // secrets are the places of stream entries that Unmask resolves.
@@ -1478,9 +1763,9 @@ type secrets struct {
 
 // add adds the stream entry e's places.
 func (s *secrets) add(e *yaml.Node) {
-	s.inputs = append(s.inputs, items(child(e, "inputs"))...)
+	s.inputs = append(s.inputs, items(child(e, "inputs"), true)...)
 	outputs := child(e, "outputs")
-	s.pushes = append(s.pushes, items(child(outputs, "push"))...)
+	s.pushes = append(s.pushes, items(child(outputs, "push"), false)...)
 	if p := child(outputs, passphraseKey); p != nil && p.Kind == yaml.ScalarNode && p.ShortTag() != binaryTag {
 		if s.passphrase == nil {
 			s.passphrase = p
@@ -1507,8 +1792,10 @@ func child(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// items returns the entries of the list seq (nil for anything else).
-func items(seq *yaml.Node) []item {
+// items returns the entries of the list seq (nil for anything else). With
+// headers, the list is an inputs list: each entry's header values are
+// listed, and the ones that are the bare mask are not stray.
+func items(seq *yaml.Node, headers bool) []item {
 	if seq == nil || seq.Kind != yaml.SequenceNode {
 		return nil
 	}
@@ -1518,7 +1805,18 @@ func items(seq *yaml.Node) []item {
 		if u := child(e, "url"); u != nil && u.Kind == yaml.ScalarNode && u.ShortTag() != binaryTag {
 			it.n, it.url = u, u.Value
 		}
-		it.stray = strayMask(e, it.n)
+		var h *yaml.Node
+		if headers {
+			if h = child(e, headersKey); h != nil && h.Kind == yaml.MappingNode {
+				for j := 0; j+1 < len(h.Content); j += 2 {
+					k, v := h.Content[j], h.Content[j+1]
+					if k.Kind == yaml.ScalarNode && k.ShortTag() != binaryTag && v.Kind == yaml.ScalarNode && v.ShortTag() != binaryTag {
+						it.headers = append(it.headers, headerValue{name: k.Value, n: v})
+					}
+				}
+			}
+		}
+		it.stray = strayMask(e, it.n, h)
 	}
 	return out
 }
@@ -1529,16 +1827,29 @@ func holdsMask(v string) bool { return redact.HoldsMask(v) }
 
 // strayMask reports whether the list entry e holds a mask outside its url
 // scalar: a scalar entry that is the bare mask, or any scalar under it
-// but url, key or value, that holds a masked token.
-func strayMask(e, url *yaml.Node) bool {
+// but url, key or value, that holds a masked token. headers is the
+// entry's headers value, or nil: when it is a mapping, its scalar values
+// that are the bare mask, the ones item.headers lists, are not stray
+// (R-D10). Its names are, and so is a masked URL token in a value.
+func strayMask(e, url, headers *yaml.Node) bool {
 	if e == url {
 		return false
 	}
 	if e.Kind == yaml.ScalarNode && (e.Value == redact.Mask || holdsMask(e.Value)) {
 		return true
 	}
+	if e == headers && e.Kind == yaml.MappingNode {
+		for i, c := range e.Content {
+			value := i%2 == 1 && c.Kind == yaml.ScalarNode && c.ShortTag() != binaryTag && c.Value == redact.Mask &&
+				e.Content[i-1].Kind == yaml.ScalarNode && e.Content[i-1].ShortTag() != binaryTag
+			if !value && strayMask(c, url, nil) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, c := range e.Content {
-		if strayMask(c, url) {
+		if strayMask(c, url, headers) {
 			return true
 		}
 	}
