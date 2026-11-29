@@ -34,6 +34,7 @@ var defaultClient = NewHTTPClient(nil)
 // failed attempt of a retry loop, e.g. a bare 503.
 func NewHTTPClient(roots *x509.CertPool) *http.Client {
 	t := newTransport(0)
+	markOurs(t) // its DialContext is ours: inputClient may replace it
 	t.DisableKeepAlives = true
 	if roots != nil {
 		t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}

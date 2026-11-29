@@ -6,8 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 )
 
 // The reader budgets that a longer Input.Timeout replaces (R-D12). They are the defaults of pkg/rtsp
@@ -49,11 +52,12 @@ func effectivePort(u *url.URL) string {
 }
 
 // sendsTo reports whether the headers of an input whose URL is origin go on a request to u (R-D8): the hostnames are
-// equal, ASCII case ignored, and either the schemes and the effective ports are equal, or origin is http on port 80
+// equal, ASCII case alone ignored, and either the schemes and the effective ports are equal, or origin is http on port 80
 // and u is https on port 443 (the default-port upgrade). Nothing else: no other host, no other port, and never an
-// http request when origin is https.
+// http request when origin is https. The fold is ASCII's, not Unicode's: net/http dials two names that differ only by
+// a Unicode fold ("σ" and "ς", "k" and the Kelvin sign) as two hosts.
 func sendsTo(origin, u *url.URL) bool {
-	if origin == nil || u == nil || !strings.EqualFold(origin.Hostname(), u.Hostname()) {
+	if origin == nil || u == nil || asciiLower(origin.Hostname()) != asciiLower(u.Hostname()) {
 		return false
 	}
 	op, up := effectivePort(origin), effectivePort(u)
@@ -135,11 +139,40 @@ func withHeaders(rt http.RoundTripper, in Input, origin *url.URL) http.RoundTrip
 	return &headerTransport{base: rt, origin: origin, headers: in.Headers}
 }
 
+// ourTransports holds the transports NewHTTPClient made, weakly: their DialContext is this package's, so inputClient
+// may replace it. An entry leaves when its transport is collected.
+var ourTransports sync.Map // weak.Pointer[http.Transport] to struct{}
+
+// markOurs records t as a transport whose DialContext is this package's.
+func markOurs(t *http.Transport) {
+	key := weak.Make(t)
+	ourTransports.Store(key, struct{}{})
+	runtime.AddCleanup(t, func(k weak.Pointer[http.Transport]) { ourTransports.Delete(k) }, key)
+}
+
+// isOurs reports whether NewHTTPClient made t.
+func isOurs(t *http.Transport) bool {
+	_, ok := ourTransports.Load(weak.Make(t))
+	return ok
+}
+
+// longer returns a transport's timeout field under R-D12: the larger of cur and timeout, and cur when it is 0, which
+// is no limit. It is never shorter than cur.
+func longer(cur, timeout time.Duration) time.Duration {
+	if cur == 0 {
+		return 0
+	}
+	return budget(cur, timeout)
+}
+
 // inputClient returns base itself, and a closeIdle that does nothing, when in sets no header and in.Timeout is at most
-// httpTimeout. Otherwise it returns a copy of base whose transport is withHeaders of: base's transport, or, when
-// in.Timeout is over httpTimeout and base's transport is an *http.Transport, a Clone of it with a new DialContext (the
-// dial timeout lives in that closure, and Clone copies the old one) and the two timeout fields, all at in.Timeout.
-// closeIdle closes that clone's idle connections; the reader calls it from Close and when its open fails.
+// httpTimeout. Otherwise it returns a copy of base whose transport is withHeaders of base's transport (of
+// http.DefaultTransport when base has none), or, when in.Timeout is over httpTimeout and that transport is an
+// *http.Transport, of a Clone of it whose TLS handshake and response header timeouts are longer(the clone's,
+// in.Timeout): never shorter than base's. The clone's DialContext is replaced, by one whose timeout is in.Timeout, only
+// when the transport is NewHTTPClient's (the dial timeout lives in that closure, and Clone copies the old one); any
+// other transport's DialContext is the caller's, and is kept with its own timeout. closeIdle closes the clone's idle
+// connections; the reader calls it from Close and when its open fails.
 func inputClient(base *http.Client, in Input, origin *url.URL) (c *http.Client, closeIdle func()) {
 	closeIdle = func() {}
 	long := in.Timeout > httpTimeout
@@ -149,11 +182,14 @@ func inputClient(base *http.Client, in Input, origin *url.URL) (c *http.Client, 
 	rt := base.Transport
 	if rt == nil {
 		rt = http.DefaultTransport // what a client without a transport uses
-	} else if t, ok := rt.(*http.Transport); ok && long {
+	}
+	if t, ok := rt.(*http.Transport); ok && long {
 		clone := t.Clone()
-		clone.DialContext = dialer(in.Timeout).DialContext
-		clone.TLSHandshakeTimeout = in.Timeout
-		clone.ResponseHeaderTimeout = in.Timeout
+		if isOurs(t) {
+			clone.DialContext = dialer(in.Timeout).DialContext
+		}
+		clone.TLSHandshakeTimeout = longer(clone.TLSHandshakeTimeout, in.Timeout)
+		clone.ResponseHeaderTimeout = longer(clone.ResponseHeaderTimeout, in.Timeout)
 		rt, closeIdle = clone, clone.CloseIdleConnections
 	}
 	cp := *base

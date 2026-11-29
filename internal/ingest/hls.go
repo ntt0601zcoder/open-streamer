@@ -203,6 +203,8 @@ func (r *hlsReader) open(playlistURL *url.URL, body []byte, final *url.URL, load
 		r.transport.MaxIdleConnsPerHost = 2
 		r.transport.IdleConnTimeout = 2 * target
 		r.client = &http.Client{Transport: withHeaders(r.transport, r.in, r.origin)}
+		// The client of the open is not used again: its fetches are over.
+		r.closeClient()
 	}
 	if err := r.main.startRun(); err != nil {
 		return err

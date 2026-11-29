@@ -201,6 +201,17 @@ func TestSendsTo(t *testing.T) {
 			yes:    []string{"https://h/y"},
 			no:     []string{"http://h/y", "http://h:80/y"},
 		},
+		{
+			// Unicode folds these pairs together; net/http dials them as different hosts (xn--0xaajbq, xn--0xaakcn).
+			origin: "https://σοφος.example/x",
+			yes:    []string{"https://σοφος.example/y", "https://σοφος.EXAMPLE/y"},
+			no:     []string{"https://σοφοσ.example/y", "https://ΣΟΦΟΣ.example/y"},
+		},
+		{
+			origin: "https://k.example/x",
+			yes:    []string{"https://K.example/y"},
+			no:     []string{"https://\u212A.example/y"}, // the Kelvin sign
+		},
 	} {
 		origin := hdrURL(t, tc.origin)
 		for _, u := range tc.yes {
@@ -439,6 +450,7 @@ func TestHeaderErrorsQuoteNothing(t *testing.T) {
 			_, err := OpenInput(ctx, withAuth(srv.URL+"/live.ts", value), env)
 			quiet(t, err, value)
 			assert.Contains(t, err.Error(), `the value of header "Authorization" is not valid`)
+			assert.True(t, strings.HasPrefix(err.Error(), "ingest: http: get "), "the call site adds the module prefix")
 		}
 		assert.Empty(t, passed())
 		assert.Empty(t, fake.requests(""), "the request is not sent")
@@ -451,6 +463,7 @@ func TestHeaderErrorsQuoteNothing(t *testing.T) {
 		_, err := OpenInput(ctx, in, Env{})
 		quiet(t, err, name)
 		assert.Contains(t, err.Error(), "a header name is not a token")
+		assert.True(t, strings.HasPrefix(err.Error(), "ingest: http: get "), "the call site adds the module prefix")
 	})
 
 	t.Run("stats", func(t *testing.T) {
@@ -594,13 +607,62 @@ func TestInputClient(t *testing.T) {
 		assert.Same(t, fake, ht.base, "wrapped, never cloned")
 		closeIdle()
 		closeIdle()
+	})
 
-		// A client without a transport uses http.DefaultTransport, which is everyone's: wrapped, never cloned.
-		c, closeIdle = inputClient(&http.Client{}, Input{Headers: auth, Timeout: 30 * time.Second}, origin)
-		ht, ok = c.Transport.(*headerTransport)
+	t.Run("no transport", func(t *testing.T) {
+		// A client without a transport uses http.DefaultTransport, which is everyone's. With headers only it is
+		// wrapped; a longer timeout lengthens a clone of it, and it stays as it was.
+		def, ok := http.DefaultTransport.(*http.Transport)
+		require.True(t, ok)
+		handshake, respHeader := def.TLSHandshakeTimeout, def.ResponseHeaderTimeout
+		require.Less(t, handshake, 30*time.Second)
+		require.Zero(t, respHeader)
+
+		c, closeIdle := inputClient(&http.Client{}, Input{Headers: auth}, origin)
+		ht, ok := c.Transport.(*headerTransport)
 		require.True(t, ok)
 		assert.Same(t, http.DefaultTransport, ht.base)
 		closeIdle()
+
+		c, closeIdle = inputClient(&http.Client{}, Input{Headers: auth, Timeout: 30 * time.Second}, origin)
+		ht, ok = c.Transport.(*headerTransport)
+		require.True(t, ok)
+		clone, ok := ht.base.(*http.Transport)
+		require.True(t, ok)
+		assert.NotSame(t, def, clone)
+		assert.Equal(t, 30*time.Second, clone.TLSHandshakeTimeout)
+		assert.Zero(t, clone.ResponseHeaderTimeout, "no limit is not shortened to one")
+		assert.Equal(t, handshake, def.TLSHandshakeTimeout)
+		assert.Equal(t, respHeader, def.ResponseHeaderTimeout)
+		closeIdle()
+		closeIdle()
+	})
+
+	t.Run("a transport of the caller's", func(t *testing.T) {
+		// Never shorter than the transport's own budgets, and its dialer is kept: only NewHTTPClient's is replaced.
+		errDial := errors.New("the caller's dialer")
+		tr := &http.Transport{
+			DialContext:           func(context.Context, string, string) (net.Conn, error) { return nil, errDial },
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: time.Minute,
+		}
+		c, closeIdle := inputClient(&http.Client{Transport: tr}, Input{Timeout: 30 * time.Second}, origin)
+		clone, ok := c.Transport.(*http.Transport)
+		require.True(t, ok)
+		require.NotSame(t, tr, clone)
+		assert.Equal(t, 30*time.Second, clone.TLSHandshakeTimeout)
+		assert.Equal(t, time.Minute, clone.ResponseHeaderTimeout)
+		_, err := clone.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+		require.ErrorIs(t, err, errDial)
+		assert.Equal(t, 5*time.Second, tr.TLSHandshakeTimeout)
+		closeIdle()
+
+		ours, ok := NewHTTPClient(nil).Transport.(*http.Transport)
+		require.True(t, ok)
+		assert.True(t, isOurs(ours))
+		assert.False(t, isOurs(tr))
+		assert.False(t, isOurs(clone))
+		assert.False(t, isOurs(ours.Clone()))
 	})
 }
 

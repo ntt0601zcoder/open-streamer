@@ -69,7 +69,13 @@ type Env struct {
 	// Lookup finds another stream's hub for copy://; nil disables it.
 	Lookup func(stream string) (*hub.Hub, bool)
 	// HTTP is the client for HTTP inputs; nil means NewHTTPClient(nil): a
-	// 10 s dial and ResponseHeaderTimeout, and the system roots.
+	// 10 s dial and ResponseHeaderTimeout, and the system roots. An input
+	// whose Timeout is over 10 s reads through a clone of the client's
+	// *http.Transport with that TLS handshake and response header timeout
+	// (never a shorter one than the transport's own). Its dial timeout is
+	// lengthened only when the client is NewHTTPClient's: any other
+	// transport's DialContext is the caller's and is kept, with its own
+	// timeout. A transport that is no *http.Transport is used as it is.
 	HTTP *http.Client
 	// TLS is the base client config of rtmps://, rtsps:// and their +insecure
 	// forms; nil means the system roots.
