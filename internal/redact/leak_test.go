@@ -75,6 +75,11 @@ func FuzzNoSecretSurvives(f *testing.F) {
 	f.Add("tlJwpbo6", uint8(0), uint8(2), uint8(0))
 	f.Add("S3CR3Tv4lue", uint8(0), uint8(5), uint8(0))  // rtsp://h:9/live/password%3D…/x
 	f.Add("S3CR3Tv4lue", uint8(34), uint8(6), uint8(5)) // http query, a new name before %3D
+	// Secrets shaped like a VOD path (R-V15): spaces, Vietnamese letters, a
+	// colon in the first segment; each still sits after '=' or before '@'.
+	f.Add("Phim Hay/tập 1.mp4", uint8(0), uint8(0), uint8(0))
+	f.Add("a:b/c.ts", uint8(3), uint8(15), uint8(4))
+	f.Add("clips/a.mp4", uint8(5), uint8(9), uint8(5))
 	f.Fuzz(func(t *testing.T, secret string, name, place, scheme uint8) {
 		tmpl := leakPlaces[int(place)%len(leakPlaces)]
 		esc := escapeAll(secret)

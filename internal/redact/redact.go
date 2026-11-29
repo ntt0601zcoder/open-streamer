@@ -1,7 +1,11 @@
 // Package redact hides credentials and stream keys in URLs and RTMP paths
 // before they reach errors, logs, stats or responses: the userinfo, pairs
 // with a secret name (SecretName) in the query, a path segment, the
-// fragment or a streamid, and an RTMP stream key (R-T2).
+// fragment or a streamid, and an RTMP stream key (R-T2). Rule 0 comes
+// first: a URL that holds nothing those rules could hide (literal: a bare
+// name that is no network scheme before its "://", and none of '@', '?',
+// '#', '%', '=' or a second "://" after it, such as a VOD input) is shown
+// as it is written (R-V15).
 package redact
 
 import (
@@ -120,6 +124,11 @@ func SecretName(name string) bool {
 // that parses neither as it is written nor decoded, and one nested deeper
 // than maxNest. The part's own rules run after it, on what it left.
 //
+// Before these rules, rule 0: a string that is literal, which none of them
+// could hide anything in, is returned as it is written, even when it does
+// not parse (movies://Phim Hay/tập 1.mp4, a VOD input). A URL nested in
+// another keeps the rules above.
+//
 // A user name is never hidden. Everything else keeps its bytes, but the
 // scheme comes back in lower case, as url.Parse leaves it. A string
 // without "://" is returned as is; one that does not parse is Invalid; and
@@ -139,8 +148,65 @@ func redactURL(rawURL string) (string, bool) {
 	return redactDepth(rawURL, 0)
 }
 
-// redactDepth is redactURL for a URL nested depth URLs deep.
+// redactDepth is redactURL for a URL nested depth URLs deep: rule 0 for
+// the whole string, then the other rules (urlRules).
 func redactDepth(rawURL string, depth int) (string, bool) {
+	if depth == 0 && literal(rawURL) {
+		return rawURL, false
+	}
+	return urlRules(rawURL, depth)
+}
+
+// literal reports whether rawURL, the whole string, holds nothing URL's
+// rules could hide (R-V15): the text before its first "://" matches
+// [A-Za-z][A-Za-z0-9-]*, is of no RTMP family (rtmpFamily) and is no
+// NetworkScheme, and the rest holds no second "://" and none of '@', '?',
+// '#', '%' and '='. Every rule needs one of those bytes, a nested URL or
+// an RTMP scheme, so none fires on such a string; url.Parse may still
+// refuse it (a space or a colon in its first segment), which is why it is
+// judged before parsing.
+func literal(rawURL string) bool {
+	i := strings.Index(rawURL, "://")
+	if i <= 0 || !bareName(rawURL[:i]) {
+		return false
+	}
+	scheme, rest := rawURL[:i], rawURL[i+len("://"):]
+	if rtmpFamily(scheme) || NetworkScheme(scheme) {
+		return false
+	}
+	return !strings.Contains(rest, "://") && !strings.ContainsAny(rest, "@?#%=")
+}
+
+// bareName reports whether s matches [A-Za-z][A-Za-z0-9-]*.
+func bareName(s string) bool {
+	if s == "" || !isLetter(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if c := s[i]; !isLetter(c) && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// NetworkScheme reports whether scheme (ASCII case ignored) is one of the
+// input schemes that name a network peer or a host file: rtmp, rtmps,
+// rtsp, rtsps, srt, udp, http, https, copy and file, and rtmp, rtmps, rtsp
+// and rtsps with "+insecure". A URL with such a scheme is never shown as
+// written: URL's rules always read it.
+func NetworkScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "rtmp", "rtmps", "rtsp", "rtsps", "srt", "udp", "http", "https", "copy", "file",
+		"rtmp+insecure", "rtmps+insecure", "rtsp+insecure", "rtsps+insecure":
+		return true
+	}
+	return false
+}
+
+// urlRules is redactDepth without rule 0: the rules of URL, on a URL
+// nested depth URLs deep.
+func urlRules(rawURL string, depth int) (string, bool) {
 	if !strings.Contains(rawURL, "://") {
 		return rawURL, false
 	}

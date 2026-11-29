@@ -434,6 +434,14 @@ func FuzzURL(f *testing.F) {
 	for _, x := range nestedPlain {
 		f.Add(x)
 	}
+	for _, x := range literalRows {
+		f.Add(x)
+	}
+	for _, r := range notLiteralRows {
+		f.Add(r.in)
+	}
+	f.Add("movies://a/" + Mask)
+	f.Add("A://\x83")
 	f.Fuzz(func(t *testing.T, u string) {
 		p, err := url.Parse(u)
 		if err != nil || !schemeURL(u, p) || Masked(u) {
@@ -585,5 +593,102 @@ func TestURLIsLinear(t *testing.T) {
 			}
 		}
 		assert.Less(t, ratio, bound, "%s: the work grows faster than the URL", name)
+	}
+}
+
+// literalRows are URLs that hold nothing to hide (R-V15): URL returns them
+// as they are written, although some do not parse.
+var literalRows = []string{
+	"movies://clips/a.mp4",
+	"movies://Phim Hay/tập 1.mp4",
+	"Movies://a b/c.ts",
+	"x://a:b/c.ts",
+}
+
+// notLiteralRows are URLs the old rules still read, with what HEAD's
+// URL returns for each: a hidden value, an escape, a network scheme, an
+// RTMP stream key, a second "://", and the strings that broke R-V15's
+// first wording.
+var notLiteralRows = []struct{ in, want string }{
+	{"gopher://u:" + vPW + "@h/x", "gopher://u:xxxxx@h/x"},
+	{"vod://a/key=1.mp4", "vod://a/key=xxxxx"},
+	{"movies://a?token=t", "movies://a?token=xxxxx"},
+	{"movies://a/b%20c.ts", "movies://a/b%20c.ts"},
+	{"http://h/a b", "http://h/a%20b"},
+	{"rtmp://h/live/key", "rtmp://h/live/kexxxxx"},
+	{"movies://a/rtsp://u:p@cam/s", "movies://a/rtsp://u:xxxxx@cam/s"},
+	{"a?token=abc&b://c", "a?token=xxxxx&b://c"},
+	{"password=hunter2&x://y", Invalid},
+	{"see rtmp://h/app/streamkey", Invalid},
+	{"0#a=key=v://x", Mask},
+	{"rtmps+insecure+insecure://h/app/streamkey", "rtmps+insecure+insecure://h/app/stxxxxx"},
+}
+
+func TestURLLiteral(t *testing.T) {
+	for _, s := range literalRows {
+		assert.True(t, literal(s), s)
+		assert.Equal(t, s, URL(s), s)
+		out, hid := redactURL(s)
+		assert.Equal(t, s, out, s)
+		assert.False(t, hid, s)
+	}
+	for _, r := range notLiteralRows {
+		assert.False(t, literal(r.in), r.in)
+		old, _ := urlRules(r.in, 0)
+		assert.Equal(t, old, URL(r.in), "as at HEAD: %q", r.in)
+		assert.Equal(t, r.want, URL(r.in), r.in)
+	}
+	for _, s := range []string{
+		"", "movies", "movies:/a", "://a", "1a://b", "-a://b", "a_b://c", "a.b://c", "a b://c", "a+b://c",
+		"HTTP://h/a b", "Rtmp://h/a", "file://a b", "copy://a b", "srt://a b", "movies://a/b#c", "movies://a/b=c",
+	} {
+		assert.False(t, literal(s), s)
+	}
+	assert.True(t, literal("a-1://"), "an empty rest holds nothing to hide")
+}
+
+// FuzzLiteralHidesNothing checks R-V15: for every string literal accepts,
+// the rules without the exemption (urlRules) give Invalid, or a text that
+// is not the bare mask and holds the mask no more often than the string:
+// they hide nothing in it, so showing it as written shows no secret. The
+// string is counted with its scheme in lower case, the one case change
+// the rules make (url.Parse): "XXXXX://" comes back as "xxxxx:", which
+// shows the mask without hiding anything.
+func FuzzLiteralHidesNothing(f *testing.F) {
+	for _, s := range literalRows {
+		f.Add(s)
+	}
+	for _, r := range notLiteralRows {
+		f.Add(r.in)
+	}
+	f.Add("movies://a/" + Mask)
+	f.Add("A://\x83")
+	f.Add("XXXXX://")
+	f.Fuzz(func(t *testing.T, s string) {
+		if !literal(s) {
+			return
+		}
+		out, _ := urlRules(s, 0)
+		if out == Invalid {
+			return
+		}
+		i := strings.Index(s, "://")
+		if out == Mask || strings.Count(out, Mask) > strings.Count(strings.ToLower(s[:i])+s[i:], Mask) {
+			t.Errorf("literal %q: the old rules give %q", s, out)
+		}
+	})
+}
+
+func TestNetworkScheme(t *testing.T) {
+	for _, s := range []string{
+		"rtmp", "rtmps", "rtsp", "rtsps", "srt", "udp", "http", "https", "copy", "file",
+		"rtmp+insecure", "rtmps+insecure", "rtsp+insecure", "rtsps+insecure",
+	} {
+		assert.True(t, NetworkScheme(s), s)
+		assert.True(t, NetworkScheme(strings.ToUpper(s)), s)
+	}
+	assert.True(t, NetworkScheme("Https"))
+	for _, s := range []string{"movies", "gopher", "rtmpx", "", "srt+insecure", "http+insecure", "rtmp+insecure+insecure"} {
+		assert.False(t, NetworkScheme(s), s)
 	}
 }
