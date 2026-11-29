@@ -37,8 +37,9 @@ var playlistRoutes []playlistRoute
 
 // Handler serves the HLS and DASH files of every stream that lookup finds,
 // under /live/{stream}/hls/ and /live/{stream}/cmaf/. It answers 404 for an
-// unknown stream or file, for a segment or init outside the window, and for
-// every playlist until the window lists a segment. Every response allows any
+// unknown stream or file, for a segment or init neither in the window nor in
+// its grace after eviction (RFC 8216 §6.2.2; see store), and for every
+// playlist until the window lists a segment. Every response allows any
 // origin (CORS), and OPTIONS preflights are answered, so browser players on
 // another origin can play.
 func Handler(lookup func(stream string) (*Packager, bool)) http.Handler {
@@ -102,7 +103,8 @@ func writeBody(w http.ResponseWriter, r *http.Request, contentType string, body 
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
 }
 
-// file returns a segment or init file in the window by its name in dir.
+// file returns a segment or init file in the window, or in its grace after
+// eviction, by its name in dir.
 func (p *Packager) file(dir, name string) ([]byte, string, bool) {
 	var (
 		body  []byte

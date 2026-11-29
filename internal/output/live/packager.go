@@ -391,9 +391,10 @@ func (p *Packager) pack(s segment.Segment) {
 	if p.abr {
 		p.noteRungs(ep, s.Seq, info.Parts)
 	}
+	now := p.now()
 	p.mu.Lock()
 	p.st.ast = p.ast
-	p.st.add(info, ep.publish(), p.window)
+	p.st.add(info, ep.publish(), p.window, now)
 	p.mu.Unlock()
 
 	for id := range p.epochs {

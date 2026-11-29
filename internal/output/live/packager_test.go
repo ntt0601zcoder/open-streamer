@@ -349,9 +349,12 @@ func TestWindowSlides(t *testing.T) {
 	}
 
 	srv := serve(p)
+	// The clock stands still, so the evicted segments and the init of their
+	// epoch are in their grace (RFC 8216 §6.2.2): served, never listed.
+	// TestStoreRetention covers the end of the grace.
 	for _, path := range []string{"/live/s/hls/3.ts", "/live/s/cmaf/0-3.m4s", "/live/s/cmaf/init-0-1.mp4"} {
 		code, _ := get(t, srv, path)
-		assert.Equal(t, http.StatusNotFound, code, path)
+		assert.Equal(t, http.StatusOK, code, path)
 	}
 	for _, path := range []string{"/live/s/hls/4.ts", "/live/s/hls/5.ts", "/live/s/cmaf/1-4.m4s", "/live/s/cmaf/init-1-2.mp4"} {
 		code, _ := get(t, srv, path)

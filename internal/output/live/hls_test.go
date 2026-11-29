@@ -524,12 +524,17 @@ func TestHLSGapEviction(t *testing.T) {
 	ds := gapFeed(t, h)
 	// Epoch 3 goes on for two more segments, so the gaps leave the window.
 	ds = append(ds, synthAV(t, 3, 1080000)...)
-	p := NewPackager(h, Options{Window: 3, Now: farFuture})
+	// The clock moves an hour per datagram: everything is listed, and a
+	// segment evicted by one add has passed its grace (RFC 8216 §6.2.2) by
+	// the next.
+	clk := &fakeNow{t: farFuture()}
+	p := NewPackager(h, Options{Window: 3, Now: clk.Now})
 	srv := serve(p)
 	w := newWatch(t, srv, "/live/s/cmaf/v0.m3u8", "/live/s/cmaf/a1.m3u8")
 	lastSeq := int64(-1)
-	sawEvictedRef := false
+	sawEvictedRef, sawGrace, wasReferenced := false, false, false
 	for _, d := range ds {
+		clk.Set(clk.Now().Add(time.Hour))
 		p.Handle(d)
 		s := p.Snapshot()
 		if len(s.Segments) == 0 {
@@ -554,11 +559,17 @@ func TestHLSGapEviction(t *testing.T) {
 		case referenced:
 			assert.Equal(t, http.StatusOK, code, "after %d: referenced by a gap", seq)
 			sawEvictedRef = sawEvictedRef || !inWindow
+		case !inWindow && wasReferenced:
+			assert.Equal(t, http.StatusOK, code, "after %d: the gap that referenced it has just left the window", seq)
+			sawGrace = true
 		case !inWindow:
 			assert.Equal(t, http.StatusNotFound, code, "after %d: referenced by nothing", seq)
 		}
+		wasReferenced = referenced
 	}
 	assert.True(t, sawEvictedRef, "a gap referenced init-1-1 after epoch 1 left the window")
+	assert.True(t, sawGrace, "init-1-1 was served in the grace of the last gap that referenced it")
+	clk.Set(clk.Now().Add(time.Hour))
 	p.Flush()
 	pls := w.check("flushed")
 	a := pls["/live/s/cmaf/a1.m3u8"]

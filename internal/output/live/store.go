@@ -14,6 +14,10 @@ import (
 //
 //   - Segments is the window, oldest first, at most Window entries. Seq
 //     increases by one between neighbours.
+//   - A segment that left the window is never in Segments again, but its
+//     files stay served by URL for its duration plus the longest total
+//     duration of a window that held it, counted from its eviction on the
+//     packager's clock (RFC 8216 §6.2.2), and so does the init it needs.
 //   - Segments[:Listed] are listed: Listed is the longest prefix whose every
 //     segment satisfies IsListed at Now. Playlists and the MPD list exactly
 //     these and nothing after them; segments past Listed are served by URL
@@ -209,16 +213,32 @@ func (s Snapshot) IsListed(seg SegmentInfo) bool {
 // store is the shared state of a packager. The packager's writer mutates it
 // under Packager.mu; readers copy it under the same lock. Values it hands
 // out are never modified afterwards: a changed epoch is replaced whole.
+//
+// A segment that leaves the window moves to past and stays servable, though
+// never listed, until its until time (RFC 8216 §6.2.2: a removed media
+// segment remains available for its duration plus the longest playlist
+// duration that contained it). Its init stays servable as long.
 type store struct {
 	ast        time.Time
 	segs       []SegmentInfo
+	longest    []int64        // per segment of segs: the longest total duration, ticks, of a window that held it
+	past       []pastSegment  // segments that left the window and are still served by URL, oldest first
 	epochs     []EpochInfo    // ascending Epoch, only epochs with a segment in segs
 	known      []EpochTrack   // ascending Track: Snapshot.Tracks
 	knownEpoch map[int]uint32 // per known track: the epoch of known's entry
-	retained   []retainedInit // inits a GapMap in segs references
+	retained   []retainedInit // inits a GapMap in segs or past, or a part in past, references
 	evicted    uint64
 	evictedTS  uint64
 	ended      bool
+}
+
+// pastSegment is a segment evicted from the window, served by URL until
+// until (exclusive) on the packager's clock: the eviction time plus the
+// segment's duration plus the longest total duration of a window that held
+// it.
+type pastSegment struct {
+	seg   SegmentInfo
+	until time.Time
 }
 
 // retainedInit is a track's init in an epoch, kept while a segment's GapMap
@@ -232,9 +252,11 @@ type retainedInit struct {
 
 // add sets the segment's GapMap from the known tracks, appends it and the
 // current state of its epoch, records the epoch tracks of its parts as
-// known, then evicts segments beyond window, and epochs and retained inits
-// nothing in the window needs.
-func (s *store) add(seg SegmentInfo, ep EpochInfo, window int) {
+// known, then moves segments beyond window to past, drops past segments
+// whose grace has run out at now (the packager's clock), and drops epochs
+// nothing in the window needs and retained inits nothing in the window or
+// past needs.
+func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	seg.GapMap = nil
 	for _, kt := range s.known {
 		if slices.ContainsFunc(seg.Parts, func(p CMAFPart) bool { return p.Track == kt.Track }) {
@@ -269,30 +291,65 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int) {
 		s.epochs = slices.Insert(s.epochs, i, ep)
 	}
 
-	n := len(s.segs) - window
-	if n <= 0 {
-		return
-	}
-	for _, old := range s.segs[:n] {
-		if old.Discontinuity {
-			s.evicted++
+	s.longest = append(s.longest, 0)
+
+	if n := len(s.segs) - window; n > 0 {
+		for i, old := range s.segs[:n] {
+			if old.Discontinuity {
+				s.evicted++
+			}
+			if old.TSDiscontinuity {
+				s.evictedTS++
+			}
+			until := now.Add(media.ToDuration(old.Duration + s.longest[i]))
+			s.past = append(s.past, pastSegment{seg: old, until: until})
 		}
-		if old.TSDiscontinuity {
-			s.evictedTS++
-		}
+		m := copy(s.segs, s.segs[n:])
+		clear(s.segs[m:])
+		s.segs = s.segs[:m]
+		s.longest = s.longest[:copy(s.longest, s.longest[n:])]
 	}
-	m := copy(s.segs, s.segs[n:])
-	clear(s.segs[m:])
-	s.segs = s.segs[:m]
+	var total int64
+	for _, seg := range s.segs {
+		total += seg.Duration
+	}
+	for i := range s.longest {
+		s.longest[i] = max(s.longest[i], total)
+	}
+	s.past = slices.DeleteFunc(s.past, func(p pastSegment) bool { return !now.Before(p.until) })
+
 	s.epochs = slices.DeleteFunc(s.epochs, func(e EpochInfo) bool {
-		return !slices.ContainsFunc(s.segs, func(seg SegmentInfo) bool { return seg.Epoch == e.Epoch })
+		if slices.ContainsFunc(s.segs, func(seg SegmentInfo) bool { return seg.Epoch == e.Epoch }) {
+			return false
+		}
+		// A past segment's parts keep their epoch's inits servable.
+		for _, p := range s.past {
+			if p.seg.Epoch != e.Epoch {
+				continue
+			}
+			for _, part := range p.seg.Parts {
+				if t, ok := e.Track(part.Track); ok {
+					s.retain(part.Track, e.Epoch, t.Init)
+				}
+			}
+		}
+		return true
 	})
 	s.retained = slices.DeleteFunc(s.retained, func(r retainedInit) bool {
-		return !slices.ContainsFunc(s.segs, func(seg SegmentInfo) bool {
-			e, ok := seg.GapMap[r.track]
-			return ok && e == r.epoch
-		})
+		return !slices.ContainsFunc(s.segs, func(seg SegmentInfo) bool { return gapNeeds(seg, r) }) &&
+			!slices.ContainsFunc(s.past, func(p pastSegment) bool { return gapNeeds(p.seg, r) || partNeeds(p.seg, r) })
 	})
+}
+
+// gapNeeds reports whether seg's GapMap references the retained init r.
+func gapNeeds(seg SegmentInfo, r retainedInit) bool {
+	e, ok := seg.GapMap[r.track]
+	return ok && e == r.epoch
+}
+
+// partNeeds reports whether seg has a part needing the retained init r.
+func partNeeds(seg SegmentInfo, r retainedInit) bool {
+	return seg.Epoch == r.epoch && slices.ContainsFunc(seg.Parts, func(p CMAFPart) bool { return p.Track == r.track })
 }
 
 // retain keeps a track's init in an epoch until no GapMap references it.
@@ -339,46 +396,74 @@ func (s *store) snapshot() Snapshot {
 	}
 }
 
-// segmentTS returns the TS bytes of a segment in the window.
+// segmentTS returns the TS bytes of a segment in the window or past.
 func (s *store) segmentTS(seq uint64) []byte {
 	for _, seg := range s.segs {
 		if seg.Seq == seq {
 			return seg.TS
 		}
 	}
-	return nil
-}
-
-// variantTS returns the TS bytes of a video track's ABR variant in a segment
-// in the window.
-func (s *store) variantTS(track int, seq uint64) []byte {
-	for _, seg := range s.segs {
-		if seg.Seq != seq {
-			continue
-		}
-		for _, v := range seg.VariantTS {
-			if v.Track == track {
-				return v.Data
-			}
+	for _, p := range s.past {
+		if p.seg.Seq == seq {
+			return p.seg.TS
 		}
 	}
 	return nil
 }
 
-// part returns the bytes of a track's CMAF part in the window.
+// variantTS returns the TS bytes of a video track's ABR variant in a segment
+// in the window or past.
+func (s *store) variantTS(track int, seq uint64) []byte {
+	for _, seg := range s.segs {
+		if seg.Seq == seq {
+			return variantData(seg, track)
+		}
+	}
+	for _, p := range s.past {
+		if p.seg.Seq == seq {
+			return variantData(p.seg, track)
+		}
+	}
+	return nil
+}
+
+// variantData returns the TS bytes of a video track's ABR variant in seg.
+func variantData(seg SegmentInfo, track int) []byte {
+	for _, v := range seg.VariantTS {
+		if v.Track == track {
+			return v.Data
+		}
+	}
+	return nil
+}
+
+// part returns the bytes of a track's CMAF part in the window or past.
 func (s *store) part(track int, n uint64) []byte {
 	for _, seg := range s.segs {
-		for _, p := range seg.Parts {
-			if p.Track == track && p.N == n {
-				return p.Data
-			}
+		if d := partData(seg, track, n); d != nil {
+			return d
+		}
+	}
+	for _, p := range s.past {
+		if d := partData(p.seg, track, n); d != nil {
+			return d
+		}
+	}
+	return nil
+}
+
+// partData returns the bytes of a track's CMAF part numbered n in seg.
+func partData(seg SegmentInfo, track int, n uint64) []byte {
+	for _, p := range seg.Parts {
+		if p.Track == track && p.N == n {
+			return p.Data
 		}
 	}
 	return nil
 }
 
 // init returns the init segment of a track in an epoch in the window, or
-// one retained for a gap entry.
+// one retained for a gap entry or a past segment.
 func (s *store) init(track int, epoch uint32) []byte {
 	for _, e := range s.epochs {
 		if e.Epoch == epoch {

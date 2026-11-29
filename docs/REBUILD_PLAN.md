@@ -1960,6 +1960,16 @@ Facts the code settled while it ran, beyond the rulings:
   4). An entry without a `url` scalar never resolves a header mask, and
   `config.Unmask`'s refusals, one per masked header, are capped at
   `MaxErrors`.
+- **Segment retention (the final review; a frozen-behaviour exception).**
+  A segment that leaves the live window is no longer listed but stays
+  served by URL, with the init it needs, for its duration plus the longest
+  total duration of a window that held it, counted from its eviction on the
+  packager's clock (RFC 8216 §6.2.2); until then an evicted segment was 404
+  at once. One store serves HLS-TS, ABR HLS-TS, CMAF HLS and DASH, so all
+  four have it. Eviction counters and media sequence numbers are unchanged;
+  the evicted segments are purged by time at the next segment, with no
+  count cap, so the store holds about twice the window's media
+  (`TestStoreRetention`, `TestHTTPRetention`).
 - **The hub sees one program.** `TestProgramThroughPipeline` found the hub
   writing from the program's first video frame: the one audio frame
   before it is not written.
@@ -2606,6 +2616,9 @@ Items accepted for later, not yet placed in a milestone:
     M5d too, for URL masks).
   - `stream.checkErr`'s scrub drops the `:` after a redacted RTMP stream
     key (`…/live/sexxxxx program …`); cosmetic, and before M5d too.
+  - Segments of a previous generation still 404 after a rebuild: a rebuild
+    makes a new packager, and the evicted-segment grace lives in the old
+    one (M6, DVR and timeshift).
 
 #### M3b3 deferred minors
 
