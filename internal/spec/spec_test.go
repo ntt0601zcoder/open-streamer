@@ -20,7 +20,7 @@ import (
 func full() Stream {
 	return Stream{
 		Name:   "cam",
-		Inputs: []Input{{URL: "rtsp://u:pw@h/a"}, {URL: "udp://:5000"}},
+		Inputs: []Input{{URL: "rtsp://u:pw@h/a"}, {URL: "udp://:5000", Program: 101, PIDs: []int{256, 257}, TimeoutSec: 5}},
 		Layout: []string{"video", "audio"},
 		Transcode: &Transcode{
 			Renditions: []Rendition{
