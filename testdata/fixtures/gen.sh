@@ -52,3 +52,8 @@ $F $(v 320x240) $(a 48000) -t 6 $X264 -c:a aac -ac 2 -b:a 64k -threads 1 -fflags
 FLV="-c copy -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f flv"
 $F -i h264_aac.ts $FLV h264_aac.flv
 $F -i h265_aac51.ts $FLV h265_aac.flv
+# A second programme for the two-program clip: the video of h264_aac_640.ts with another audio, a mono
+# 880 Hz tone, so that the two programs differ in both tracks (-t 6, not -shortest: the tone has no end).
+$F -i h264_aac_640.ts -f lavfi -i sine=frequency=880 -t 6 -map 0:v -map 1:a -c:v copy -c:a aac -ac 1 -b:a 64k $BX h264_640_tone.ts
+# Two programs in one TS: h264_aac.ts as program 101 and h264_640_tone.ts as program 202.
+$F -i h264_aac.ts -i h264_640_tone.ts -map 0:v -map 0:a -map 1:v -map 1:a -c copy -program program_num=101:title=one:st=0:st=1 -program program_num=202:title=two:st=2:st=3 $BX mpts_2prog.ts
