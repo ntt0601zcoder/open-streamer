@@ -2,6 +2,7 @@ package vod
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -225,6 +226,29 @@ func TestOpenRootSymlink(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, "clips", entries[0].Name)
+}
+
+// TestOpenCause: a file from Open carries the host path in its name and in
+// its errors; Cause strips it.
+func TestOpenCause(t *testing.T) {
+	m, dir := tempMount(t, map[string]string{"a.mp4": "AAAA"})
+	f, _, err := m.Open("movies", "a.mp4")
+	require.NoError(t, err)
+	assert.Contains(t, f.Name(), dir, "the file's name is the host path, as Open's comment says")
+	require.NoError(t, f.Close())
+	_, err = f.Read(make([]byte, 4))
+	require.Error(t, err)
+	var pe *fs.PathError
+	require.True(t, errors.As(err, &pe), "a read error of the file is an *fs.PathError")
+	assert.Contains(t, err.Error(), dir)
+	for _, e := range []error{err, fmt.Errorf("ingest: vod: read: %w", err)} {
+		c := Cause(e)
+		assert.ErrorIs(t, c, os.ErrClosed)
+		assertClean(t, c, dir)
+	}
+	le := &os.LinkError{Op: "rename", Old: filepath.Join(dir, "x"), New: filepath.Join(dir, "y"), Err: fs.ErrExist}
+	assert.Equal(t, fs.ErrExist, Cause(le))
+	assert.Equal(t, fs.ErrInvalid, Cause(os.NewSyscallError("fsync", fs.ErrInvalid)))
 }
 
 func TestMapErr(t *testing.T) {

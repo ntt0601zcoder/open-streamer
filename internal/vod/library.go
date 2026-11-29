@@ -246,7 +246,14 @@ func judge(t target, match string, noneMatch bool) error {
 // the target, and the directory is fsynced. A failure removes the temp file
 // and the directories the upload made, innermost first, each only while
 // empty. An ErrWrite from the directory's fsync comes after the rename: the
-// new bytes are then in place, only their durability is unknown.
+// new bytes are then in place, only their durability is unknown. A failure
+// to make a directory or the temp file for lack of descriptors, memory or an
+// I/O error is ErrIO.
+//
+// A target that is a link staying inside the mount to a regular file is
+// that file for the conditions (If-Match is judged against the target's
+// tag, and created is false), and the rename replaces the link itself: its
+// target is left as it was.
 func (l *Library) Put(ctx context.Context, name, rel string, r io.Reader, match string, noneMatch bool) (e Entry, created bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return Entry{}, false, fmt.Errorf("vod: put: %w", err)
@@ -325,7 +332,28 @@ func (l *Library) Put(ctx context.Context, name, rel string, r io.Reader, match 
 	if err := syncDir(root, dir); err != nil {
 		return Entry{}, false, writeErr(err)
 	}
+	// The directories the upload made are entries of their parents: fsync
+	// those too, so that the new path survives a power loss.
+	for _, d := range made {
+		parent := path.Dir(d)
+		if parent == "." {
+			parent = ""
+		}
+		if err := syncDir(root, parent); err != nil {
+			return Entry{}, false, writeErr(err)
+		}
+	}
 	return fileEntry(rel, fi), created, nil
+}
+
+// createErr maps a failure to make a directory or a temp file: ErrIO for
+// the errnos of R-V5 (descriptors exhausted, an I/O error: 503), else as
+// writeErr.
+func createErr(err error) error {
+	if isIOErr(err) {
+		return &ioError{op: "put", cause: bare(err)}
+	}
+	return writeErr(err)
 }
 
 // parentsExist reports whether every directory of dir exists, through r: a
@@ -398,7 +426,7 @@ func (l *Library) create(r *os.Root, rel, dir string) (string, *os.File, []strin
 			case err == nil:
 				made = append(made, p)
 				if err := setDirMode(r, p, 0o755); err != nil {
-					return fail(writeErr(err))
+					return fail(createErr(err))
 				}
 			case errors.Is(err, fs.ErrExist):
 				fi, err := r.Stat(filepath.FromSlash(p))
@@ -409,7 +437,7 @@ func (l *Library) create(r *os.Root, rel, dir string) (string, *os.File, []strin
 					return fail(&ConflictError{Reason: conflictParent})
 				}
 			default:
-				return fail(writeErr(err))
+				return fail(createErr(err))
 			}
 		}
 	}
@@ -426,7 +454,7 @@ func (l *Library) create(r *os.Root, rel, dir string) (string, *os.File, []strin
 		}
 	}
 	if err != nil {
-		return fail(writeErr(err))
+		return fail(createErr(err))
 	}
 	return tmp, f, made, nil
 }
@@ -598,6 +626,9 @@ func (l *Library) Delete(name, rel, match string) error {
 	if match != "" && match != "*" && match != tag {
 		return fmt.Errorf("%w: the file has changed", ErrPrecondition)
 	}
+	// Between the Lstat and the Remove the entry may be replaced by hand: an
+	// empty directory put there would be removed, which is accepted (Remove
+	// takes nothing else, and nothing outside the mount).
 	if err := r.Remove(p); err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || isIOErr(err) {
 			return mapErr("delete", err)

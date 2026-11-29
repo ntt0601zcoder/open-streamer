@@ -57,6 +57,11 @@ func (m Mounts) checked(op, name, rel string) (*os.Root, error) {
 // (ErrNotRegular). Errors map by R-V5's whitelist: fs.ErrPermission, ErrIO,
 // or fs.ErrNotExist for everything else the root reports (an escape
 // included); none carries a host path.
+//
+// The returned *os.File does carry the host path: f.Name() and every
+// *fs.PathError of its Read, Seek, Stat and Close hold it. A caller never
+// shows f.Name(), and passes an error of the file through Cause before it
+// logs it; such an error never reaches an answer, a status or last_error.
 func (m Mounts) Open(name, rel string) (*os.File, os.FileInfo, error) {
 	r, err := m.checked("open", name, rel)
 	if err != nil {

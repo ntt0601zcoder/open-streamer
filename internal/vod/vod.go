@@ -222,14 +222,17 @@ func (e *ioError) Error() string { return "vod: " + e.op + ": the file system fa
 // Is makes an ioError match ErrIO.
 func (e *ioError) Is(target error) bool { return target == ErrIO }
 
-// Cause returns the underlying error of an ErrIO, without its path, for the
-// operator's log; any other error is returned as it is.
+// Cause returns the underlying error of err without the path wrappers
+// whose texts hold host paths (*fs.PathError, *os.LinkError,
+// *os.SyscallError), for the operator's log: an ErrIO's cause, or the error
+// inside the innermost wrapper of any other error (such as a Read of a file
+// from Open). An error with no such wrapper is returned as it is.
 func Cause(err error) error {
 	var e *ioError
 	if errors.As(err, &e) {
 		return e.cause
 	}
-	return err
+	return bare(err)
 }
 
 // bare strips the path wrappers of err (*fs.PathError, *os.LinkError,

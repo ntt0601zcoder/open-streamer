@@ -37,6 +37,22 @@ func mp4Body(n int) string {
 // open_unix_test.go).
 var makeFIFO func(t *testing.T, path string)
 
+// within runs f and fails the test unless it returns within a second (a
+// deadline, never a sleep).
+func within(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("still blocked after a second")
+	}
+}
+
 // assertNoTemp checks that no upload temp file is left under dir.
 func assertNoTemp(t *testing.T, dir string) {
 	t.Helper()
@@ -141,6 +157,25 @@ func TestLibraryPut(t *testing.T) {
 	_, created, err = lib.Put(ctx, "movies", "b.mov", strings.NewReader(body2), "*", false)
 	require.NoError(t, err)
 	assert.False(t, created)
+
+	// An upload over an inner link: the link is replaced by the file, its
+	// target is left, and the conditions are the target's.
+	writeFile(t, filepath.Join(dir, "t.ts"), tsBody(30))
+	symlink(t, "t.ts", filepath.Join(dir, "l.ts"))
+	ttag := statTag(t, filepath.Join(dir, "t.ts"))
+	_, _, err = lib.Put(ctx, "movies", "l.ts", strings.NewReader(tsBody(40)), `"00000000000000000000000000000000"`, false)
+	assert.ErrorIs(t, err, ErrPrecondition, "If-Match is judged against the target's tag")
+	_, _, err = lib.Put(ctx, "movies", "l.ts", strings.NewReader(tsBody(40)), "", true)
+	assert.ErrorIs(t, err, ErrPrecondition, "the link's target exists")
+	le, created, err := lib.Put(ctx, "movies", "l.ts", strings.NewReader(tsBody(40)), ttag, false)
+	require.NoError(t, err)
+	assert.False(t, created, "a link to a file is that file")
+	lfi, err := os.Lstat(filepath.Join(dir, "l.ts"))
+	require.NoError(t, err)
+	assert.True(t, lfi.Mode().IsRegular(), "the link itself is replaced")
+	assert.Equal(t, tsBody(40), readFile(t, filepath.Join(dir, "l.ts")))
+	assert.Equal(t, tsBody(30), readFile(t, filepath.Join(dir, "t.ts")), "the target is left")
+	assert.Equal(t, statTag(t, filepath.Join(dir, "l.ts")), le.ETag)
 
 	// Failed conditions leave the file as it was.
 	before := readFile(t, target)
@@ -487,7 +522,12 @@ func TestLibraryList(t *testing.T) {
 	}
 	lib := NewLibrary(func() Mounts { return m })
 
-	entries, truncated, err := lib.List("movies", "")
+	var (
+		entries   []Entry
+		truncated bool
+		err       error
+	)
+	within(t, func() { entries, truncated, err = lib.List("movies", "") }) // the FIFO never blocks it
 	require.NoError(t, err)
 	assert.False(t, truncated)
 	names := make([]string, 0, len(entries))

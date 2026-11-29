@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,27 +30,12 @@ func mkfifo(t *testing.T, path string) {
 
 func init() { makeFIFO = mkfifo }
 
-// within runs f and fails the test unless it returns within d.
-func within(t *testing.T, d time.Duration, f func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		f()
-	}()
-	select {
-	case <-done:
-	case <-time.After(d):
-		t.Fatalf("still blocked after %v", d)
-	}
-}
-
 func TestOpenFIFO(t *testing.T) {
 	m, dir := tempMount(t, nil)
 	mkfifo(t, filepath.Join(dir, "f.ts"))
 	var openErr, statErr, lstatErr error
 	var lfi os.FileInfo
-	within(t, time.Second, func() {
+	within(t, func() {
 		_, _, openErr = m.Open("movies", "f.ts")
 		_, statErr = m.Stat("movies", "f.ts")
 		lfi, lstatErr = m.Lstat("movies", "f.ts")
@@ -62,11 +46,11 @@ func TestOpenFIFO(t *testing.T) {
 	assert.NotZero(t, lfi.Mode()&fs.ModeNamedPipe)
 
 	lib := NewLibrary(func() Mounts { return m })
-	within(t, time.Second, func() {
+	within(t, func() {
 		_, _, openErr = lib.Open("movies", "f.ts")
 	})
 	assert.ErrorIs(t, openErr, ErrNotRegular)
-	within(t, time.Second, func() { openErr = lib.Delete("movies", "f.ts", "") })
+	within(t, func() { openErr = lib.Delete("movies", "f.ts", "") })
 	assert.ErrorIs(t, openErr, ErrNotRegular)
 }
 
@@ -160,4 +144,43 @@ func TestLibraryPermissions(t *testing.T) {
 	_, _, err = lib.List("movies", "ro")
 	assert.ErrorIs(t, err, fs.ErrPermission)
 	assert.True(t, errors.Is(err, fs.ErrPermission) && !strings.Contains(err.Error(), dir))
+}
+
+// TestPutIOError: descriptors exhausted while an upload makes its directory
+// or its temp file is ErrIO (503), not ErrWrite, and leaves nothing.
+func TestPutIOError(t *testing.T) {
+	m, dir := tempMount(t, map[string]string{"old/x.ts": "X"})
+	lib := NewLibrary(func() Mounts { return m })
+	restore := rootOpenFile
+	t.Cleanup(func() { rootOpenFile = restore })
+
+	rootOpenFile = func(r *os.Root, name string, flag int, perm fs.FileMode) (*os.File, error) {
+		if flag&os.O_CREATE != 0 {
+			return nil, &fs.PathError{Op: "openat", Path: filepath.Join(dir, name), Err: syscall.EMFILE}
+		}
+		return r.OpenFile(name, flag, perm)
+	}
+	_, _, err := lib.Put(context.Background(), "movies", "old/a.ts", strings.NewReader(tsBody(10)), "", false)
+	require.ErrorIs(t, err, ErrIO)
+	assert.NotErrorIs(t, err, ErrWrite)
+	assert.Equal(t, syscall.EMFILE, Cause(err))
+	assertClean(t, err, dir)
+	_, _, err = lib.Put(context.Background(), "movies", "new/a.ts", strings.NewReader(tsBody(10)), "", false)
+	require.ErrorIs(t, err, ErrIO)
+	_, statErr := os.Stat(filepath.Join(dir, "new"))
+	assert.ErrorIs(t, statErr, fs.ErrNotExist, "the directory the upload made is gone")
+
+	// The directory's mode is set through an open of it: ENFILE there too.
+	rootOpenFile = func(r *os.Root, name string, flag int, perm fs.FileMode) (*os.File, error) {
+		if name == "made" {
+			return nil, &fs.PathError{Op: "openat", Path: filepath.Join(dir, name), Err: syscall.ENFILE}
+		}
+		return r.OpenFile(name, flag, perm)
+	}
+	_, _, err = lib.Put(context.Background(), "movies", "made/a.ts", strings.NewReader(tsBody(10)), "", false)
+	require.ErrorIs(t, err, ErrIO)
+	assert.Equal(t, syscall.ENFILE, Cause(err))
+	_, statErr = os.Stat(filepath.Join(dir, "made"))
+	assert.ErrorIs(t, statErr, fs.ErrNotExist)
+	assertNoTemp(t, dir)
 }
