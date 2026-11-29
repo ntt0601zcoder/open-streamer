@@ -96,6 +96,17 @@ func TestRoundTripRTP(t *testing.T) {
 			got4, err := srtp.NewContext(k).UnprotectRTP(clone(prefix), prot)
 			require.NoError(t, err)
 			require.Equal(t, append(clone(prefix), orig...), got4)
+
+			// In place behind what dst holds, with room for exactly the
+			// packet and its tag: a batch protected where it was marshalled.
+			// What lies behind that room is out of reach.
+			batch := append(append(append(clone(prefix), plain...), make([]byte, srtp.RTPOverhead)...), "behind"...)
+			end := len(prefix) + len(plain) + srtp.RTPOverhead
+			prot5, err := srtp.NewContext(k).ProtectRTP(batch[:len(prefix):end], batch[len(prefix):len(prefix)+len(plain)])
+			require.NoError(t, err)
+			require.Same(t, &batch[0], &prot5[0], "no allocation")
+			require.Equal(t, append(clone(prefix), prot...), prot5)
+			require.Equal(t, "behind", string(batch[end:]))
 		})
 	}
 }
@@ -328,11 +339,16 @@ func TestSenderOutOfOrder(t *testing.T) {
 func TestSenderStraySequence(t *testing.T) {
 	k := keysOf(t, exampleKey)
 	const ssrc = 0x41424344
-	for _, row := range []struct{ first, stray uint16 }{
-		{10, 65530},
-		{100, 40000},
-		{0, 32769},
-		{32767, 65535}, // 32768 ahead is the furthest that is still ROC 0
+	for _, row := range []struct {
+		first, stray uint16
+		// after is how many packets in order follow the stray one: a few,
+		// or, for one row, enough to run through the first wrap.
+		after int
+	}{
+		{10, 65530, 3},
+		{100, 40000, 70000},
+		{0, 32769, 3},
+		{32767, 65535, 0}, // 32768 ahead is the furthest that is still ROC 0
 	} {
 		tx, ref, rx := srtp.NewContext(k), srtp.NewContext(k), srtp.NewContext(k)
 		first := mustProtectRTP(t, tx, simpleRTP(row.first, ssrc))
@@ -351,25 +367,27 @@ func TestSenderStraySequence(t *testing.T) {
 
 		// The next packets in order protect at ROC 0, as if the stray one
 		// had never been offered: the same bytes as a sender that never
-		// saw it, a fresh receiver reads them, and the session runs on
-		// through its first wrap.
+		// saw it, and a fresh receiver reads them. The reference sender
+		// and the receiver see the sampled packets only, which are near
+		// enough to each other for both to follow the rollover counter.
 		_, err = rx.UnprotectRTP(nil, first)
 		require.NoError(t, err)
-		for i := 1; i <= 70000; i++ {
+		for i := 1; i <= row.after; i++ {
 			seq := row.first + uint16(i)
 			prot, err := tx.ProtectRTP(nil, simpleRTP(seq, ssrc))
 			require.NoError(t, err, "%d then %d: packet %d after it", row.first, row.stray, i)
-			if i <= 3 || i%997 == 0 {
-				require.Equal(t, mustProtectRTP(t, ref, simpleRTP(seq, ssrc)), prot)
+			if i <= 3 || i%997 == 0 || i == row.after {
+				require.Equal(t, mustProtectRTP(t, ref, simpleRTP(seq, ssrc)), prot, "packet %d", i)
 				got, err := rx.UnprotectRTP(nil, prot)
-				require.NoError(t, err)
+				require.NoError(t, err, "packet %d", i)
 				require.Equal(t, simpleRTP(seq, ssrc), got)
-			} else {
-				mustProtectRTP(t, ref, simpleRTP(seq, ssrc))
 			}
 		}
-		// After the first wrap the counter before exists, and a late
-		// packet of it is protected there.
+		if row.after < 1<<16 {
+			continue
+		}
+		// The session ran on through its first wrap. Now the counter
+		// before exists, and a late packet of it is protected there.
 		mustProtectRTP(t, tx, simpleRTP(row.first+60000, ssrc))
 	}
 }

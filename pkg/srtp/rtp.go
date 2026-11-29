@@ -35,6 +35,12 @@ func rtpHeader(pkt []byte) (n int, ok bool) {
 // ProtectRTP also fails with ErrMalformed for a packet that is not RTP, with
 // ErrSources for a ninth SSRC, and with ErrExhausted when the rollover
 // counter would pass 2^32-1.
+//
+// pkt may lie where the result goes: when dst ends where pkt begins and has
+// room for the packet and its tag (pkt is dst[len(dst):len(dst)+len(pkt)],
+// and cap(dst) is at least len(dst)+len(pkt)+TagLen), the packet is
+// protected in place and nothing is allocated. Any other overlap of the two
+// is not allowed.
 func (c *Context) ProtectRTP(dst, pkt []byte) ([]byte, error) {
 	hdr, ok := rtpHeader(pkt)
 	if !ok {
