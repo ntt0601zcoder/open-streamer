@@ -115,7 +115,8 @@ type parsed struct {
 	u        *url.URL // nil for a bare path
 	path     string   // file inputs
 	spec     Spec
-	loop     bool // file inputs
+	loop     bool  // file inputs
+	in       Input // set by OpenInput; the zero Input but for URL when Open was called
 }
 
 // tlsDial translates a pull URL for its library, pkg/rtmp or pkg/rtsp, which
@@ -299,13 +300,19 @@ func queryBool(q url.Values, key string, def bool) (bool, error) {
 	return false, fmt.Errorf("invalid %s=%q", key, v[0])
 }
 
-// Open opens the input. ctx bounds only the open and handshake (up to the
-// first PMT); the returned reader lives until Close.
+// Open is OpenInput of an input with only a URL: OpenInput(ctx, Input{URL: rawURL}, env).
 func Open(ctx context.Context, rawURL string, env Env) (Reader, error) {
-	p, err := parse(rawURL)
+	return OpenInput(ctx, Input{URL: rawURL}, env)
+}
+
+// OpenInput is Open with the input's options, which ParseInput checks first. ctx bounds only the open and handshake
+// (up to the first PMT); the returned reader lives until Close.
+func OpenInput(ctx context.Context, in Input, env Env) (Reader, error) {
+	p, err := parseInput(in)
 	if err != nil {
 		return nil, err
 	}
+	rawURL := in.URL
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ingest: open %s: %w", Redact(rawURL), err)
 	}
