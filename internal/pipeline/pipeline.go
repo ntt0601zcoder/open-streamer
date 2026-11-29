@@ -42,14 +42,22 @@ var (
 
 // Options configures a Pipeline. Zero durations select the defaults.
 type Options struct {
-	Inputs   []string // URLs by priority, first highest; at least one; SetInputs replaces them
-	Env      ingest.Env
-	Open     func(ctx context.Context, url string) (ingest.Reader, error) // nil means ingest.Open with Env
-	Parse    func(url string) (ingest.Spec, error)                        // nil means ingest.Parse
-	Layout   []media.Kind                                                 // nil: input 0's kinds
-	EndOnEOF bool                                                         // io.EOF from the active input ends Run with nil
+	Inputs []string // URLs by priority, first highest; the short form of Sources; SetInputs replaces them
+	// Sources are the inputs with their options, by priority, first highest. When it is not empty it is used and
+	// Inputs is ignored; one of the two holds at least one input. SetSources replaces them.
+	Sources []ingest.Input
+	Env     ingest.Env
+	Open    func(ctx context.Context, url string) (ingest.Reader, error) // tests: it opens in.URL and sees no option
+	// OpenInput opens an input; nil means Open on the input's URL when the caller set Open, else ingest.OpenInput
+	// with Env.
+	OpenInput func(ctx context.Context, in ingest.Input) (ingest.Reader, error)
+	Parse     func(url string) (ingest.Spec, error) // nil means ingest.Parse; it sees the URL, since no option changes Passive
+	Layout    []media.Kind                          // nil: input 0's kinds
+	EndOnEOF  bool                                  // io.EOF from the active input ends Run with nil
 
-	// StartTimeout bounds an input's open until its first frame (10 s).
+	// StartTimeout bounds an input's open until its first frame (10 s); an
+	// input's own Timeout replaces it for that input. Input 0's claim on the
+	// layout (Layout nil) always lasts StartTimeout.
 	// StallTimeout bounds Run's wait for the next frame, excluding its pacing
 	// sleeps (4 s); a reader's Spec().StallTimeout raises it. A failed input
 	// is retried after 0.5 s, doubling up to RetryInterval (10 s), reset by
@@ -124,13 +132,14 @@ type Pipeline struct {
 	owed  atomic.Int64   // the items attempts owe Run
 	moved bool           // Run goroutine only: Run took a step since it last answered on idle
 
-	mu        sync.Mutex // guards st, cur, probePeak and, for Inputs, opt.Inputs
-	st        Stats      // Input unset
+	mu        sync.Mutex     // guards st, cur, probePeak and, for Inputs and Sources, opt.Inputs and srcs
+	srcs      []ingest.Input // the inputs in force; opt.Inputs holds their URLs; written by the Run goroutine only
+	st        Stats          // Input unset
 	cur       ingest.Reader
 	probePeak int // the most frames a probe has held, for tests
 }
 
-// input is the retry state of one entry of Options.Inputs.
+// input is the retry state of one input of Sources().
 type input struct {
 	passive bool
 	tried   bool          // failed or tried since the active input failed (search)
@@ -156,16 +165,32 @@ func New(h *hub.Hub, opt Options) *Pipeline {
 	if opt.Parse == nil {
 		opt.Parse = ingest.Parse
 	}
-	if opt.Open == nil {
+	// OpenInput is decided from what the caller passed, before any default:
+	// a default Open would drop every option.
+	switch {
+	case opt.OpenInput != nil:
+	case opt.Open != nil:
+		open := opt.Open
+		opt.OpenInput = func(ctx context.Context, in ingest.Input) (ingest.Reader, error) { return open(ctx, in.URL) }
+	default:
 		env := opt.Env
-		opt.Open = func(ctx context.Context, url string) (ingest.Reader, error) { return ingest.Open(ctx, url, env) }
+		opt.OpenInput = func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+			return ingest.OpenInput(ctx, in, env)
+		}
 	}
+	srcs := cloneInputs(opt.Sources)
+	if len(srcs) == 0 {
+		srcs = bareInputs(opt.Inputs)
+	}
+	opt.Sources = nil
+	opt.Inputs = urlsOf(srcs)
 	opt.StartTimeout = orDefault(opt.StartTimeout, defaultStartTimeout)
 	opt.StallTimeout = orDefault(opt.StallTimeout, defaultStallTimeout)
 	opt.RetryInterval = orDefault(opt.RetryInterval, defaultRetryInterval)
 	opt.FailbackHold = orDefault(opt.FailbackHold, defaultFailbackHold)
 	return &Pipeline{
 		opt:    opt,
+		srcs:   srcs,
 		w:      writer{h: h, now: opt.Now, sleep: opt.Sleep, anchors: map[uint32]media.Anchor{}},
 		layout: append([]media.Kind(nil), opt.Layout...),
 		last:   -1,
@@ -173,6 +198,50 @@ func New(h *hub.Hub, opt Options) *Pipeline {
 		done:   make(chan struct{}),
 		st:     Stats{Active: -1},
 	}
+}
+
+// cloneInputs returns a copy of ins whose PIDs are copies too; nil for none.
+func cloneInputs(ins []ingest.Input) []ingest.Input {
+	if len(ins) == 0 {
+		return nil
+	}
+	out := slices.Clone(ins)
+	for i := range out {
+		out[i].PIDs = slices.Clone(out[i].PIDs)
+	}
+	return out
+}
+
+// bareInputs returns the inputs of urls, without options.
+func bareInputs(urls []string) []ingest.Input {
+	if len(urls) == 0 {
+		return nil
+	}
+	out := make([]ingest.Input, len(urls))
+	for i, u := range urls {
+		out[i] = ingest.Input{URL: u}
+	}
+	return out
+}
+
+// urlsOf returns the URLs of ins.
+func urlsOf(ins []ingest.Input) []string {
+	if len(ins) == 0 {
+		return nil
+	}
+	out := make([]string, len(ins))
+	for i, in := range ins {
+		out[i] = in.URL
+	}
+	return out
+}
+
+// limit is input in's start limit: its Timeout when set, else StartTimeout.
+func (p *Pipeline) limit(in int) time.Duration {
+	if d := p.srcs[in].Timeout; d > 0 {
+		return d
+	}
+	return p.opt.StartTimeout
 }
 
 func orDefault(d, def time.Duration) time.Duration {
@@ -228,14 +297,14 @@ func (p *Pipeline) Stats() Stats {
 // active one drop their frames.
 func (p *Pipeline) Run(ctx context.Context) error {
 	defer close(p.done)
-	if len(p.opt.Inputs) == 0 {
+	if len(p.srcs) == 0 {
 		return errors.New("pipeline: run: no input")
 	}
-	p.inputs = make([]*input, len(p.opt.Inputs))
-	for i, u := range p.opt.Inputs {
+	p.inputs = make([]*input, len(p.srcs))
+	for i, src := range p.srcs {
 		// Parse gives Passive, needed before open; the effective Spec comes
 		// from the open reader.
-		spec, err := p.opt.Parse(u)
+		spec, err := p.opt.Parse(src.URL)
 		if err != nil {
 			return fmt.Errorf("pipeline: parse: %w", err)
 		}
@@ -243,6 +312,8 @@ func (p *Pipeline) Run(ctx context.Context) error {
 	}
 	p.items = make(chan item)
 	if len(p.layout) == 0 {
+		// StartTimeout, not input 0's own limit (R-D12): a long Timeout on
+		// input 0 must not hold every other input's frames.
 		p.layoutAt = p.now().Add(p.opt.StartTimeout)
 	}
 	defer p.wg.Wait()
@@ -263,7 +334,7 @@ func (p *Pipeline) Run(ctx context.Context) error {
 			p.moved, err = true, p.onItem(ctx, it)
 		case e := <-p.edits:
 			p.moved = true
-			e.ans <- p.setInputs(ctx, e.urls)
+			e.ans <- p.setInputs(ctx, e.inputs)
 		case ans := <-p.idle:
 			// A test asks whether Run is idle: true when no timer and no
 			// item is ready and Run has taken no step since its last answer.
@@ -426,7 +497,7 @@ func (p *Pipeline) expire(ctx context.Context) error {
 		case !a.last.IsZero(): // a probe that delivered, before a break too
 			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, a.stall)
 		default:
-			err = fmt.Errorf("pipeline: start: %w (%v)", errNoStart, p.opt.StartTimeout)
+			err = fmt.Errorf("pipeline: start: %w (%v)", errNoStart, a.limit)
 		}
 		if err := p.fail(ctx, a, err); err != nil {
 			return err
@@ -469,6 +540,7 @@ type attempt struct {
 	r        ingest.Reader // set once the open reader is received
 	tracks   []int         // reader track → layout track, -1 unmapped; nil to recompute
 	deadline time.Time     // the start or stall limit; zero for none
+	limit    time.Duration // the start limit, the input's when the attempt started: an edit does not move it
 
 	// As a probe.
 	stall    time.Duration // the stall limit, set at the first frame
@@ -503,13 +575,14 @@ func (p *Pipeline) start(ctx context.Context, in int) {
 	}
 	a.owe()
 	p.moved = true
+	a.limit = p.limit(in)
 	if !p.inputs[in].passive || p.act == nil {
 		// A passive input listening in the background is not judged.
-		a.deadline = p.now().Add(p.opt.StartTimeout)
+		a.deadline = p.now().Add(a.limit)
 	}
 	p.inputs[in].a = a
 	p.rearm = true
-	url := p.opt.Inputs[in]
+	src := p.srcs[in]
 	items := p.items
 	send := func(it item) bool {
 		it.a = a
@@ -524,7 +597,7 @@ func (p *Pipeline) start(ctx context.Context, in int) {
 	go func() {
 		defer p.wg.Done()
 		defer close(a.exited)
-		r, err := p.opt.Open(octx, url)
+		r, err := p.opt.OpenInput(octx, src)
 		if err == nil && r == nil {
 			err = errors.New("no reader")
 		}
@@ -672,7 +745,7 @@ func (p *Pipeline) opened(a *attempt) {
 func (p *Pipeline) resumeWaiting() {
 	for _, w := range p.waiting {
 		if !w.deadline.IsZero() {
-			w.deadline = p.now().Add(p.opt.StartTimeout)
+			w.deadline = p.now().Add(w.limit)
 			p.rearm = true
 		}
 		w.next()

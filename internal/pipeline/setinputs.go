@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 )
 
 // ErrNotRunning is SetInputs' error once Run has returned.
@@ -15,10 +17,10 @@ var ErrNotRunning = errors.New("pipeline: not running")
 // last: the next activation is a switch, whichever input it is.
 const lastGone = -2
 
-// edit is a SetInputs request; Run answers on ans, which has room for it.
+// edit is a SetSources request; Run answers on ans, which has room for it.
 type edit struct {
-	urls []string
-	ans  chan error
+	inputs []ingest.Input
+	ans    chan error
 }
 
 // SetInputs replaces the inputs, by priority, while Run runs, and returns
@@ -32,6 +34,8 @@ type edit struct {
 // Inputs are matched by URL text, duplicates in order. With no input active
 // after the change, every added input opens at once; a kept input that
 // waits out a backoff still waits. The list in force again changes nothing.
+// SetInputs is SetSources of bare URLs: on a pipeline whose inputs have
+// options, it strips them, and an input that had any is reopened.
 //
 // Run applies the change between two of its steps, so SetInputs deadlocks
 // when Run cannot go on: it must not be called from OnEvent, which runs in
@@ -40,13 +44,24 @@ type edit struct {
 // the wait lasts as long as closing the inputs that go, which waits for a
 // pending Open to return. An Open must therefore honour its context.
 func (p *Pipeline) SetInputs(ctx context.Context, urls []string) error {
-	if len(urls) == 0 {
+	return p.SetSources(ctx, bareInputs(urls))
+}
+
+// SetSources is SetInputs for inputs with options, and works as SetInputs
+// does but for the match. An input is kept when it is the SameSource as an
+// old one (duplicates in order): it keeps its reader and its retry state,
+// and takes the new Timeout, which applies from its next open; a running
+// attempt keeps the limit it started with. An input whose program, PIDs or
+// headers changed is closed and reopened. The list in force again (Equal)
+// changes nothing. Its errors are SetInputs'.
+func (p *Pipeline) SetSources(ctx context.Context, inputs []ingest.Input) error {
+	if len(inputs) == 0 {
 		return errors.New("pipeline: set inputs: no input")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	e := edit{urls: slices.Clone(urls), ans: make(chan error, 1)}
+	e := edit{inputs: cloneInputs(inputs), ans: make(chan error, 1)}
 	select {
 	case <-p.done:
 		return ErrNotRunning
@@ -71,35 +86,44 @@ func (p *Pipeline) Inputs() []string {
 	return slices.Clone(p.opt.Inputs)
 }
 
-// setInputs applies a SetInputs request in the Run goroutine. The inputs
+// Sources returns the inputs in force, by priority, with their options; an
+// input given by URL alone has none. Safe from any goroutine.
+func (p *Pipeline) Sources() []ingest.Input {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return cloneInputs(p.srcs)
+}
+
+// setInputs applies a SetSources request in the Run goroutine. The inputs
 // that go are closed first, so an added input may reuse an address; schedule
 // then opens what is due. Removing the active input flushes the Clock as a
 // failure does, without an event or a backoff: the next activation's Break
 // is the one epoch change.
-func (p *Pipeline) setInputs(ctx context.Context, urls []string) error {
-	if slices.Equal(p.opt.Inputs, urls) {
+func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
+	if slices.EqualFunc(p.srcs, srcs, ingest.Input.Equal) {
 		return nil // nothing to change: a search goes on as it was
 	}
-	passive := make([]bool, len(urls))
-	for i, u := range urls {
-		spec, err := p.opt.Parse(u)
+	passive := make([]bool, len(srcs))
+	for i, src := range srcs {
+		spec, err := p.opt.Parse(src.URL)
 		if err != nil {
 			return fmt.Errorf("pipeline: set inputs: parse: %w", err)
 		}
 		passive[i] = spec.Passive
 	}
-	// Match each new URL, in order, to the first old entry of the same URL
-	// that no earlier one took.
-	old := p.opt.Inputs
-	from := make([]int, len(urls)) // new index → old index, -1 for an added input
+	// Match each new input, in order, to the first old entry of the same
+	// source that no earlier one took. The timeout is not compared: a kept
+	// input takes the new one from its next open.
+	old := p.srcs
+	from := make([]int, len(srcs)) // new index → old index, -1 for an added input
 	to := make([]int, len(old))    // old index → new index, -1 for a removed input
 	for j := range to {
 		to[j] = -1
 	}
-	for i, u := range urls {
+	for i, u := range srcs {
 		from[i] = -1
 		for j, o := range old {
-			if o == u && to[j] < 0 {
+			if o.SameSource(u) && to[j] < 0 {
 				from[i], to[j] = j, i
 				break
 			}
@@ -115,8 +139,8 @@ func (p *Pipeline) setInputs(ctx context.Context, urls []string) error {
 		}
 		p.stopAttempt(a)
 	}
-	inputs := make([]*input, len(urls))
-	for i := range urls {
+	inputs := make([]*input, len(srcs))
+	for i := range srcs {
 		if j := from[i]; j >= 0 {
 			inputs[i] = p.inputs[j]
 			if a := inputs[i].a; a != nil {
@@ -133,7 +157,8 @@ func (p *Pipeline) setInputs(ctx context.Context, urls []string) error {
 		}
 	}
 	p.mu.Lock()
-	p.opt.Inputs = urls
+	p.srcs = srcs
+	p.opt.Inputs = urlsOf(srcs)
 	if p.act != nil {
 		p.st.Active = p.act.in
 	}
