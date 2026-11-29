@@ -1,5 +1,7 @@
 package fmp4
 
+import "math"
+
 // PatchSoundEntries runs the header walk of OpenFile over a whole moov box,
 // rewriting its QuickTime sound descriptions in place. It returns the
 // [start, end) offsets of the rewritten sample entries and the reasons of
@@ -21,3 +23,11 @@ func PatchSoundEntries(moov []byte, body int) (patched [][2]int, refused []strin
 var CheckDepth = checkDepth
 
 const MaxBoxDepth = maxBoxDepth
+
+// CountNames is countNames, and MaxBoxNames maxBoxNames.
+var CountNames = countNames
+
+// NameCount counts the container types in b, without a limit.
+func NameCount(b []byte) int { return nameCount(b, math.MaxInt-1) }
+
+const MaxBoxNames = maxBoxNames

@@ -57,6 +57,9 @@ func FuzzFile(f *testing.F) {
 	frag := fixture(f, fragPath)
 	init, frags := splitFile(f, frag)
 	f.Add(withInitChild(f, append(init, frags[0]...), nest("mvex", 40, nil)))
+	// A leaf whose declared size covers a nest mp4ff goes on into.
+	f.Add(withMoovChild(f, build(f, c, shape{}), mkBox("trak", mkBox("moov", btrtOver(nest("udta", 100, nil))))))
+	f.Add(bytes.Join([][]byte{init, frags[0], mkBox("moof", btrtOver(nest("traf", 100, nil)))}, nil))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		file, err := fmp4.OpenFile(bytes.NewReader(b), int64(len(b)), fmp4.FileOptions{})
 		if err != nil {

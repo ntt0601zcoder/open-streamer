@@ -34,7 +34,9 @@ type FileStats struct {
 }
 
 // maxHeldFragments bounds the fragments whose frames one track may hold
-// while the File waits for the other tracks' frames to order them.
+// while the File waits for the other tracks' frames to order them. The
+// bound is checked before a fragment is read, so a track may hold the frames
+// of one fragment more at its peak (3), before the next frame is returned.
 const maxHeldFragments = 2
 
 // File reads the frames of a progressive or fragmented MP4, MOV or M4V file

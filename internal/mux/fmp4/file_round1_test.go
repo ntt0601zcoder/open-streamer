@@ -123,7 +123,11 @@ func TestFileDeepBoxes(t *testing.T) {
 				assert.NotContains(t, skipped[0], "nest deeper")
 				continue
 			}
-			assert.Equal(t, fmt.Sprintf(`track at %d: box "trak" at %d: boxes nest deeper than 16 levels`, at, at), skipped[0])
+			why := "boxes nest deeper than 16 levels"
+			if n > 64 {
+				why = "boxes hold more than 64 container box types" // counted before the walk
+			}
+			assert.Equal(t, fmt.Sprintf(`track at %d: box "trak" at %d: %s`, at, at, why), skipped[0])
 			// Refused before mp4ff descends: what the open costs does not
 			// grow with the depth.
 			assert.Less(t, allocs, float64(2000), "allocations to open a %d-deep trak", n)
@@ -140,13 +144,17 @@ func TestFileDeepBoxes(t *testing.T) {
 		f := open(t, b2, fmp4.FileOptions{})
 		require.Len(t, f.Skipped(), 1)
 		assert.Contains(t, f.Skipped()[0], "track 2: box \"trak\" at ")
-		assert.Contains(t, f.Skipped()[0], "boxes nest deeper than 16 levels")
+		assert.Contains(t, f.Skipped()[0], "boxes hold more than 64 container box types")
 	})
 
 	frag := fixture(t, fragPath)
 	t.Run("mvex", func(t *testing.T) {
 		b := withInitChild(t, frag, nest("mvex", 100, nil))
 		_, err := fmp4.OpenFile(bytes.NewReader(b), int64(len(b)), fmp4.FileOptions{})
+		require.Error(t, err)
+		assert.Regexp(t, `^fmp4: file: box "mvex" at \d+: boxes hold more than 64 container box types$`, err.Error())
+		b = withInitChild(t, frag, nest("mvex", 17, nil))
+		_, err = fmp4.OpenFile(bytes.NewReader(b), int64(len(b)), fmp4.FileOptions{})
 		require.Error(t, err)
 		assert.Regexp(t, `^fmp4: file: box "mvex" at \d+: boxes nest deeper than 16 levels$`, err.Error())
 	})
@@ -155,7 +163,7 @@ func TestFileDeepBoxes(t *testing.T) {
 		// The fragment demuxer of HLS pull decodes the whole moov.
 		init, _ := splitFile(t, withInitChild(t, frag, nest("udta", 1_000_000, nil)))
 		_, err := fmp4.NewDemuxer(init)
-		require.ErrorContains(t, err, "boxes nest deeper than 16 levels")
+		require.ErrorContains(t, err, "boxes hold more than 64 container box types")
 	})
 
 	t.Run("moof", func(t *testing.T) {
@@ -163,12 +171,14 @@ func TestFileDeepBoxes(t *testing.T) {
 		b := append(bytes.Clone(frag), deep...)
 		got, err := readAll(open(t, b, fmp4.FileOptions{}))
 		require.Error(t, err)
-		assert.Regexp(t, `^fmp4: file: fragment at \d+: box "moof" at 0: boxes nest deeper than 16 levels$`, err.Error())
+		assert.Regexp(t, `^fmp4: file: fragment at \d+: box "moof" at 0: boxes hold more than 64 container box types$`, err.Error())
 		assert.Len(t, got, 150+283, "the fragments before it")
 		init, _ := splitFile(t, frag)
 		d, err := fmp4.NewDemuxer(init)
 		require.NoError(t, err)
 		_, err = d.Segment(deep)
+		require.ErrorContains(t, err, "boxes hold more than 64 container box types")
+		_, err = d.Segment(mkBox("moof", nest("traf", 17, nil)))
 		require.ErrorContains(t, err, "boxes nest deeper than 16 levels")
 	})
 }
@@ -375,5 +385,79 @@ func TestFileSampleEdges(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, errors.Is(err, io.EOF))
 		assert.EqualError(t, err, "fmp4: file: track 1: sample 1: time out of range")
+	})
+}
+
+func TestCountNames(t *testing.T) {
+	// Counted at any offset, aligned or not, inside any box.
+	b := bytes.Repeat([]byte("xtrak"), fmp4.MaxBoxNames)
+	require.NoError(t, fmp4.CountNames(b))
+	require.ErrorContains(t, fmp4.CountNames(append(b, "udta"...)), "boxes hold more than 64 container box types")
+	require.NoError(t, fmp4.CountNames(bytes.Repeat([]byte("free"), 1000)))
+	require.NoError(t, fmp4.CountNames([]byte("tra")))
+
+	// Real files stay well under the bound: every moov and moof of the
+	// fixtures, and every trak (what OpenFile hands to mp4ff).
+	most := 0
+	for _, name := range []string{
+		"h264_aac.mp4", "h264_aac_faststart.mp4", "h264_aac.mov", "h264_aac.m4v", "h265_aac.mov", "h265_aac.mp4",
+		"h264_aac_frag.mp4", "h264_aac_fragmoov.mp4", "h264_aac_sepmoof.mp4",
+	} {
+		for _, box := range topBoxes(t, fixture(t, fixturePath(name))) {
+			typ := string(box[4:8])
+			if typ != "moov" && typ != "moof" {
+				continue
+			}
+			most = max(most, fmp4.NameCount(box))
+			require.NoError(t, fmp4.CountNames(box), "%s: %s", name, typ)
+		}
+	}
+	require.Less(t, most, fmp4.MaxBoxNames/2, "the fixtures' most")
+	t.Logf("most container box types in a fixture's moov or moof: %d", most)
+}
+
+// btrtOver returns a btrt box whose declared size covers inner: mp4ff's btrt
+// decoder reads its 12 bytes, and the container around it goes on with
+// inner, which a walk by declared sizes skips as the btrt's payload.
+func btrtOver(inner []byte) []byte {
+	return append(append(append(u32(uint32(8+12+len(inner))), "btrt"...), make([]byte, 12)...), inner...)
+}
+
+func TestFileLeafOverNest(t *testing.T) {
+	c := loadClip(t)
+	ref := readFrames(t, build(t, c, shape{}))
+	const deep = 1_000_000
+	for _, tt := range []struct{ name, typ string }{{"udta", "udta"}, {"moof", "moof"}} {
+		t.Run("trak/moov/btrt/"+tt.name, func(t *testing.T) {
+			probe := mkBox("trak", mkBox("moov", btrtOver(nest(tt.typ, deep, nil))))
+			require.NoError(t, fmp4.CheckDepth(probe), "the depth walk alone sees a leaf")
+			b := withMoovChild(t, build(t, c, shape{}), probe)
+			var f *fmp4.File
+			allocs := testing.AllocsPerRun(1, func() { f = open(t, b, fmp4.FileOptions{}) })
+			assert.Less(t, allocs, float64(2000), "allocations to open")
+			got, err := readAll(f)
+			require.NoError(t, err)
+			equalFrames(t, ref, got)
+			require.Len(t, f.Skipped(), 1)
+			assert.Regexp(t, `^track at \d+: box "trak" at \d+: boxes hold more than 64 container box types$`, f.Skipped()[0])
+		})
+	}
+
+	t.Run("moof/btrt/traf", func(t *testing.T) {
+		frag := fixture(t, fragPath)
+		probe := mkBox("moof", btrtOver(nest("traf", deep, nil)))
+		require.NoError(t, fmp4.CheckDepth(probe), "the depth walk alone sees a leaf")
+		init, _ := splitFile(t, frag)
+		d, err := fmp4.NewDemuxer(init)
+		require.NoError(t, err)
+		allocs := testing.AllocsPerRun(1, func() {
+			_, err = d.Segment(probe)
+		})
+		require.ErrorContains(t, err, "boxes hold more than 64 container box types")
+		assert.Less(t, allocs, float64(100), "allocations of Segment")
+
+		got, err := readAll(open(t, append(bytes.Clone(frag), probe...), fmp4.FileOptions{}))
+		require.ErrorContains(t, err, "boxes hold more than 64 container box types")
+		assert.Len(t, got, 150+283)
 	})
 }

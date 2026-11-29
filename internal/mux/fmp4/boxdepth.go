@@ -67,24 +67,42 @@ func checkDepth(b []byte) error {
 	return nil
 }
 
+// childOffsets lists the box types mp4ff v0.52.0 decodes child boxes of,
+// with where in the payload the children start (meta and stpp: see
+// childStart).
+var childOffsets = func() map[string]int {
+	m := map[string]int{"meta": 4, "stpp": 8}
+	for _, typ := range []string{
+		"moov", "trak", "mdia", "minf", "stbl", "dinf", "edts", "udta", "mvex", "moof", "traf", "mfra",
+		"schi", "sinf", "tref", "ludt", "ilst", "desc", "vttc", "\xa9ART", "\xa9nam", "\xa9too", "\xa9cpy",
+	} {
+		m[typ] = 0
+	}
+	// Version and flags plus an entry count, or a sample entry's 8 bytes.
+	for _, typ := range []string{"stsd", "dref", "trep", "evte", "wvtt"} {
+		m[typ] = 8
+	}
+	for _, typ := range []string{"ac-3", "ac-4", "ec-3", "enca", "fLaC", "iamf", "mha1", "mha2", "mhm1", "mhm2", "mp4a", "Opus"} {
+		m[typ] = 28 // audio sample entry
+	}
+	for _, typ := range []string{"av01", "avc1", "avc3", "avs3", "encv", "hev1", "hvc1", "vp08", "vp09", "vvc1", "vvi1"} {
+		m[typ] = 78 // visual sample entry
+	}
+	return m
+}()
+
 // childStart returns where, in the payload of a box of type typ, mp4ff
 // starts decoding child boxes, and false for a box whose payload mp4ff does
-// not decode as boxes. It follows mp4ff v0.52.0's decoders.
+// not decode as boxes.
 func childStart(typ string, payload []byte) (int, bool) {
-	switch typ {
-	case "moov", "trak", "mdia", "minf", "stbl", "dinf", "edts", "udta", "mvex", "moof", "traf", "mfra",
-		"schi", "sinf", "tref", "ludt", "ilst", "desc", "vttc", "\xa9ART", "\xa9nam", "\xa9too", "\xa9cpy":
-		return 0, true
-	case "stsd", "dref", "trep", "evte", "wvtt":
-		return 8, true // version and flags plus an entry count, or a sample entry's 8 bytes
-	case "meta":
-		if bytes.HasPrefix(payload, []byte("hdlr")) {
-			return 0, true // mp4ff's QuickTime form
-		}
-		return 4, true
-	case "stpp":
+	off, ok := childOffsets[typ]
+	switch {
+	case !ok:
+		return 0, false
+	case typ == "meta" && bytes.HasPrefix(payload, []byte("hdlr")):
+		return 0, true // mp4ff's QuickTime form
+	case typ == "stpp":
 		// A sample entry's 8 bytes, then up to three zero-terminated strings.
-		off := 8
 		for range 3 {
 			if off >= len(payload) {
 				break
@@ -95,14 +113,62 @@ func childStart(typ string, payload []byte) (int, bool) {
 			}
 			off += i + 1
 		}
-		return off, true
-	case "ac-3", "ac-4", "ec-3", "enca", "fLaC", "iamf", "mha1", "mha2", "mhm1", "mhm2", "mp4a", "Opus":
-		return 28, true // audio sample entry
-	case "av01", "avc1", "avc3", "avs3", "encv", "hev1", "hvc1", "vp08", "vp09", "vvc1", "vvi1":
-		return 78, true // visual sample entry
 	}
-	return 0, false
+	return off, true
+}
+
+// maxBoxNames bounds how many byte positions of one box handed to mp4ff may
+// hold the type of a box mp4ff decodes children of (childOffsets). Some of
+// mp4ff's leaf decoders read fewer bytes than their box declares (btrt reads
+// 12, pasp 8), and its container decoders then go on inside that box, which
+// checkDepth walked over as a leaf; but mp4ff only reads forward, so its
+// recursion is never deeper than the number of such types in the bytes,
+// whatever a decoder does. Real moov and moof boxes hold 15 to 30.
+const maxBoxNames = 64
+
+// errBoxNames reports a box holding more than maxBoxNames container types.
+var errBoxNames = fmt.Errorf("boxes hold more than %d container box types", maxBoxNames)
+
+// containerNames is childOffsets as big-endian fourccs, and nameFirst their
+// first bytes.
+var containerNames, nameFirst = func() (map[uint32]bool, [256]bool) {
+	m := map[uint32]bool{}
+	var first [256]bool
+	for typ := range childOffsets {
+		m[binary.BigEndian.Uint32([]byte(typ))] = true
+		first[typ[0]] = true
+	}
+	return m, first
+}()
+
+// countNames counts the byte positions of b, at any offset, that hold a type
+// of childOffsets, and fails past maxBoxNames.
+func countNames(b []byte) error {
+	if nameCount(b, maxBoxNames) > maxBoxNames {
+		return errBoxNames
+	}
+	return nil
+}
+
+// nameCount counts the byte positions of b that hold a type of
+// childOffsets, stopping past limit.
+func nameCount(b []byte, limit int) int {
+	n := 0
+	for i := 0; i+4 <= len(b) && n <= limit; i++ {
+		if nameFirst[b[i]] && containerNames[binary.BigEndian.Uint32(b[i:])] {
+			n++
+		}
+	}
+	return n
+}
+
+// checkBox runs countNames and checkDepth over one box handed to mp4ff.
+func checkBox(b []byte) error {
+	if err := countNames(b); err != nil {
+		return err
+	}
+	return checkDepth(b)
 }
 
 // isDepthError reports whether err is a refusal of nested boxes.
-func isDepthError(err error) bool { return errors.Is(err, errBoxDepth) }
+func isDepthError(err error) bool { return errors.Is(err, errBoxDepth) || errors.Is(err, errBoxNames) }
