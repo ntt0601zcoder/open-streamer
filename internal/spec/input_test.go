@@ -82,7 +82,7 @@ func TestValidateInputOptions(t *testing.T) {
 		"name a:b":        {headerInput(map[string]string{"a:b": "v"}), "inputs[0].headers: a header name is not a token"},
 		"name of 65 bytes": {
 			headerInput(map[string]string{strings.Repeat("n", MaxHeaderNameBytes+1): "v"}),
-			`inputs[0].headers["` + strings.Repeat("n", MaxHeaderNameBytes) + `"…]: the name is 65 bytes, want at most 64`,
+			"inputs[0].headers: a header name is 65 bytes, want at most 64",
 		},
 		"a repeat by case": {headerInput(map[string]string{"X-A": "v", "x-a": "w"}), `inputs[0].headers["x-a"]: is repeated (names are compared without case)`},
 		"value empty":      {headerInput(map[string]string{"A": ""}), `inputs[0].headers["A"]: the value is empty`},
@@ -139,6 +139,7 @@ func TestValidateInputOptions(t *testing.T) {
 	// No error quotes a value, nor a name that is not a token.
 	for name, in := range map[string]Input{
 		"a value in a name's place": headerInput(map[string]string{"Bearer SECRETVALUE": "v"}),
+		"a long token as a name":    headerInput(map[string]string{"SECRETVALUE" + strings.Repeat("n", MaxHeaderNameBytes): "v"}),
 		"a value with CRLF":         headerInput(map[string]string{"Authorization": "SECRETVALUE\r\n"}),
 		"a value too long":          headerInput(map[string]string{"Authorization": "SECRETVALUE" + strings.Repeat("v", MaxHeaderValueBytes)}),
 		"a value on a forbidden":    headerInput(map[string]string{"Host": "SECRETVALUE"}),
@@ -189,9 +190,9 @@ func TestHeaderGrammar(t *testing.T) {
 
 func TestHeaderField(t *testing.T) {
 	assert.Equal(t, `inputs[1].headers["X-Key"]`, HeaderField(1, "X-Key"))
-	assert.Equal(t, `inputs[0].headers["`+strings.Repeat("n", 64)+`"…]`, HeaderField(0, strings.Repeat("n", 65)))
-	for _, name := range []string{"", "Bearer SECRETVALUE", "a:b", "é"} {
-		assert.Equal(t, "inputs[2].headers", HeaderField(2, name), "%q is not a token: not quoted", name)
+	assert.Equal(t, `inputs[0].headers["`+strings.Repeat("n", 64)+`"]`, HeaderField(0, strings.Repeat("n", 64)))
+	for _, name := range []string{"", "Bearer SECRETVALUE", "a:b", "é", strings.Repeat("n", 65)} {
+		assert.Equal(t, "inputs[2].headers", HeaderField(2, name), "%q is not a name: not quoted", name)
 	}
 }
 

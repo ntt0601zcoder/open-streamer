@@ -267,13 +267,13 @@ func checkHeaders(i int, h map[string]string) error {
 	names := slices.Sorted(maps.Keys(h))
 	seen := make(map[string]bool, len(names)) // the names in lower case
 	for _, name := range names {
-		field := HeaderField(i, name)
 		if !headerName(name) {
-			return fmt.Errorf("%s: a header name is not a token", field)
+			return fmt.Errorf("inputs[%d].headers: a header name is not a token", i)
 		}
 		if len(name) > MaxHeaderNameBytes {
-			return fmt.Errorf("%s: the name is %d bytes, want at most %d", field, len(name), MaxHeaderNameBytes)
+			return fmt.Errorf("inputs[%d].headers: a header name is %d bytes, want at most %d", i, len(name), MaxHeaderNameBytes)
 		}
+		field := HeaderField(i, name)
 		if forbiddenHeader(name) {
 			return fmt.Errorf("%s: %s", field, forbiddenText)
 		}
@@ -308,17 +308,16 @@ func checkHeaderValue(v string) error {
 }
 
 // HeaderField is the field name of a header in an error:
-// inputs[1].headers["X-Key"]. The name is quoted by Quote, so a long one is
-// cut. A name that is not a token (headerName) is not quoted at all, and
-// the field is inputs[1].headers: a value pasted in a name's place must not
-// come back in an error (R-D9), Unmask's included, which runs before
-// Validate.
+// inputs[1].headers["X-Key"]. A name that is not a token (headerName), or
+// is longer than MaxHeaderNameBytes, is not quoted at all, and the field is
+// inputs[1].headers: a value pasted in a name's place must not come back in
+// an error (R-D9), Unmask's included, which runs before Validate.
 func HeaderField(input int, name string) string {
 	field := "inputs[" + strconv.Itoa(input) + "].headers"
-	if !headerName(name) {
+	if !headerName(name) || len(name) > MaxHeaderNameBytes {
 		return field
 	}
-	return field + "[" + Quote(name) + "]"
+	return field + "[" + strconv.Quote(name) + "]"
 }
 
 // headerName reports whether s is a token of RFC 9110: one or more tchar,
