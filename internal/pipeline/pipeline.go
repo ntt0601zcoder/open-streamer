@@ -497,13 +497,19 @@ func (p *Pipeline) expire(ctx context.Context) error {
 		case !a.last.IsZero(): // a probe that delivered, before a break too
 			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, a.stall)
 		default:
-			err = fmt.Errorf("pipeline: start: %w (%v)", errNoStart, a.limit)
+			err = startErr(a)
 		}
 		if err := p.fail(ctx, a, err); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// startErr is the error of an attempt that delivered no frame within its
+// start limit.
+func startErr(a *attempt) error {
+	return fmt.Errorf("pipeline: start: %w (%v)", errNoStart, a.limit)
 }
 
 // itemKind says what an input goroutine delivered.
@@ -694,6 +700,15 @@ func (p *Pipeline) handle(ctx context.Context, it item) error {
 	a := it.a
 	switch {
 	case it.kind == itemOpenErr:
+		// A reader whose own open budget equals the start limit (an HTTP
+		// reader's response-header timeout at the default 10 s) can fail
+		// at the deadline before expire runs: the start limit is what ran
+		// out, so the failure says so whichever timer fired first (R-D12).
+		// A passive input is left out: fail keeps its attempt on a start
+		// timeout, and this one has no open left to wait for.
+		if !a.deadline.IsZero() && !p.now().Before(a.deadline) && !p.inputs[a.in].passive {
+			return p.fail(ctx, a, startErr(a))
+		}
 		return p.fail(ctx, a, it.err)
 	case it.kind == itemOpened:
 		a.r = it.r

@@ -1064,7 +1064,7 @@ func TestM5dTimeout(t *testing.T) {
 	tap := m.tap(t, "slow")
 	for _, name := range []string{"slow", "dflt"} {
 		var st stream.Status
-		m5aUntil(t, 3*time.Second, func() bool {
+		m5aUntil(t, m5aWait, func() bool {
 			st = m.status(t, name)
 			return st.State == "running" && st.ActiveInput == 1
 		}, "%s live on its file: %+v", name, &st)
@@ -1082,13 +1082,13 @@ func TestM5dTimeout(t *testing.T) {
 	t.Logf("slow: %q after %v; dflt then: %q", st.LastError, failedAt.Round(time.Millisecond), d.LastError)
 	// The HTTP reader's own response-header budget is 10 s too (R-D12: the
 	// larger of its default and timeout_sec), and it runs from the request,
-	// a moment after the attempt's start: either 10 s limit may report
-	// first, the pipeline's "start timeout (10s)" or net/http's.
+	// a moment after the attempt's start: whichever 10 s timer fires first,
+	// the start limit is what ran out, and the pipeline says so.
 	m5aUntil(t, time.Until(created.Add(12*time.Second)), func() bool {
 		d = m.status(t, "dflt")
-		return strings.Contains(d.LastError, input0) &&
-			(strings.Contains(d.LastError, "start timeout (10s)") || strings.Contains(d.LastError, "timeout awaiting response headers"))
+		return strings.Contains(d.LastError, input0) && strings.Contains(d.LastError, "start timeout (10s)")
 	}, "dflt's input 0 times out at 10 s: %+v", &d)
+	assert.NotContains(t, d.LastError, "timeout awaiting response headers", "the pipeline's text, never net/http's")
 	require.NotNil(t, d.LastErrorAt)
 	assert.GreaterOrEqual(t, d.LastErrorAt.Sub(created), 10*time.Second-100*time.Millisecond, "dflt's input 0 failed after 10 s")
 	t.Logf("dflt: %q after %v", d.LastError, d.LastErrorAt.Sub(created).Round(time.Millisecond))

@@ -158,10 +158,9 @@ and request timeouts (an HTTP dial, TLS handshake and response header, RTSP,
 RTMP, an SRT caller's connect) when it is longer than they are, and never
 shortens them: a shorter limit is the start limit's alone, which ends the
 open. When the two are equal (an HTTP input without `timeout_sec`: both
-10 s), `last_error` names whichever ends the open first, `start timeout
-(10s)` or the HTTP client's `timeout awaiting response headers`. It changes
-neither the stall limit, nor the retry interval, nor the
-fail-back hold. While the active input has failed the other inputs are tried
+10 s), `last_error` says `start timeout (10s)` whichever ends the open
+first, since the start limit is what ran out. It changes neither the stall
+limit, nor the retry interval, nor the fail-back hold. While the active input has failed the other inputs are tried
 one at a time, so during that failover search the next input waits for this
 one's whole `timeout_sec`: an input with `timeout_sec: 300` can hold the
 search for 5 minutes.

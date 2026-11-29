@@ -494,6 +494,65 @@ func TestPipelineStartTimeout(t *testing.T) {
 	goroutinesBack(t, base)
 }
 
+// TestPipelineOpenErrAtStartDeadline: an open that fails once the start
+// limit has run out, before the pipeline's own timer is handled, fails with
+// the start-timeout text (R-D12); one that fails before it keeps its own.
+func TestPipelineOpenErrAtStartDeadline(t *testing.T) {
+	errReader := errors.New("fake: timeout awaiting response headers")
+	for name, tc := range map[string]struct {
+		at    time.Duration // fake time the open fails at
+		start bool          // the failure is the start timeout
+	}{
+		"at the deadline":     {defaultStartTimeout, true},
+		"after the deadline":  {defaultStartTimeout + time.Second, true},
+		"before the deadline": {defaultStartTimeout - time.Nanosecond, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ft, ev := newFakeTime(), newEvents()
+			release := make(chan struct{})
+			o := &opener{next: func(n int, ctx context.Context) (ingest.Reader, error) {
+				if n > 0 {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				select {
+				case <-release:
+					return nil, errReader
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}}
+			p := New(hub.New(hub.Options{}), fakeOptions(ft, o, ev))
+			ctx, cancel := context.WithCancel(context.Background())
+			res := make(chan error, 1)
+			go func() { res <- p.Run(ctx) }()
+
+			d, ok := ft.nextCall()
+			require.True(t, ok)
+			require.Equal(t, defaultStartTimeout, d)
+			// The clock reaches tc.at without the pipeline's timer firing:
+			// the reader's own timer won the race.
+			ft.mu.Lock()
+			ft.now = ft.now.Add(tc.at)
+			ft.mu.Unlock()
+			close(release)
+
+			e, ok := ev.next()
+			require.True(t, ok)
+			require.Equal(t, EventFailed, e.Kind)
+			if tc.start {
+				assert.EqualError(t, e.Err, "pipeline: start: no frame within the start timeout (10s)")
+				assert.ErrorIs(t, e.Err, errNoStart)
+			} else {
+				assert.ErrorIs(t, e.Err, errReader)
+				assert.NotErrorIs(t, e.Err, errNoStart)
+			}
+			cancel()
+			require.ErrorIs(t, <-res, context.Canceled)
+		})
+	}
+}
+
 func TestPipelineStallTimeout(t *testing.T) {
 	for name, tc := range map[string]struct {
 		readerStall, want time.Duration

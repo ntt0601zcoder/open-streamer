@@ -1920,9 +1920,13 @@ Facts the code settled while it ran, beyond the rulings:
   attempt: an attempt in flight keeps the limit it started with, and its
   failure text names that limit. An HTTP reader's own response-header
   budget equals the start limit when `timeout_sec` is unset (both 10 s) or
-  over 10 s, so a silent HTTP origin's failure says either the pipeline's
-  `start timeout (10s)` or net/http's `timeout awaiting response headers`,
-  whichever limit ends the open first (`TestM5dTimeout` accepts both). A
+  over 10 s. Its timer starts after the attempt's start deadline is set,
+  so it never fires before it: an open error that arrives at or after the
+  deadline is the start timeout (the final review), and a silent HTTP
+  origin's failure names the start limit (`start timeout (10s)` by
+  default) whichever timer fires first
+  (`TestM5dTimeout`, `TestPipelineOpenErrAtStartDeadline`; a passive
+  input's open error keeps its own text). A
   `timeout_sec` edit alone keeps the input, its reader and its retry
   state, and keeps a one-at-a-time
   failover search going (Task 4's review); it applies at the next open, and
