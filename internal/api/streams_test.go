@@ -71,6 +71,15 @@ func TestStreamCRUD(t *testing.T) {
 	assert.Equal(t, codeBadRequest, errOf(t, rec).Code)
 	assert.Empty(t, e.be.callList())
 
+	// A header value that is no string: the answer names no header, on
+	// every toolchain (from Go 1.27 the field path holds the map key).
+	rec = e.do(http.MethodPut, "/api/v1/streams/cam", with(editor,
+		jsonBody(`{"name":"cam","inputs":[{"url":"http://h/","headers":{"Bearer SECRETVALUE":5}}],"outputs":{}}`))...)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, codeBadRequest, errOf(t, rec).Code)
+	assert.NotContains(t, rec.Body.String(), "SECRETVALUE")
+	assert.Empty(t, e.be.callList())
+
 	rec = e.do(http.MethodDelete, "/api/v1/streams/cam", with(editor, hdr("If-Match", want.ETag()))...)
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Empty(t, rec.Body.String())

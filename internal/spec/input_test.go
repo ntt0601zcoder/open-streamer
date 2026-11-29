@@ -73,8 +73,8 @@ func TestValidateInputOptions(t *testing.T) {
 		"pids [-1]":       {Input{URL: "udp://:5000", PIDs: []int{-1}}, "inputs[0].pids[0]: -1, want 0 to 8191"},
 		"pids [5, 5]":     {Input{URL: "udp://:5000", PIDs: []int{5, 5}}, "inputs[0].pids[1]: 5 is repeated"},
 		"33 pids":         {Input{URL: "udp://:5000", PIDs: nPIDs(MaxPIDs + 1)}, "inputs[0].pids: 33 pids, want at most 32"},
-		"timeout_sec -1":  {Input{URL: "udp://:5000", TimeoutSec: -1}, "inputs[0].timeout_sec: -1, want 1 to 300"},
-		"timeout_sec 301": {Input{URL: "udp://:5000", TimeoutSec: 301}, "inputs[0].timeout_sec: 301, want 1 to 300"},
+		"timeout_sec -1":  {Input{URL: "udp://:5000", TimeoutSec: -1}, "inputs[0].timeout_sec: -1, want 0 to 300"},
+		"timeout_sec 301": {Input{URL: "udp://:5000", TimeoutSec: 301}, "inputs[0].timeout_sec: 301, want 0 to 300"},
 		"17 headers":      {headerInput(nHeaders(MaxHeaders + 1)), "inputs[0].headers: 17 headers, want at most 16"},
 		"name empty":      {headerInput(map[string]string{"": "v"}), "inputs[0].headers: a header name is not a token"},
 		"name a b":        {headerInput(map[string]string{"a b": "v"}), "inputs[0].headers: a header name is not a token"},
@@ -390,10 +390,33 @@ func TestUnmaskHeaders(t *testing.T) {
 	assert.Equal(t, MaskRefusal("inputs[0].headers"), err.Error())
 	assert.NotContains(t, err.Error(), "SECRETVALUE")
 
+	assert.NotContains(t, refused.Error(), "s1")
+
 	_, err = withInput(Input{URL: cam, Headers: map[string]string{"A": redact.Mask}}).Unmask(nil)
 	require.Error(t, err)
 	assert.Equal(t, `inputs[0].headers["A"]: holds the redaction mask and the stored stream has no one secret it stands for; send the real value`, err.Error())
-	assert.NotContains(t, err.Error(), "s1")
+
+	// An input over the cap is refused once, whatever the number of masks
+	// in it: the error does not grow with the headers sent.
+	many := make(map[string]string, 3000)
+	for n := range 3000 {
+		many["X-H"+strconv.Itoa(n)] = redact.Mask
+	}
+	flood := withInput(Input{URL: cam, Headers: map[string]string{"A": redact.Mask}})
+	flood.Inputs = append(flood.Inputs, Input{URL: cam, Headers: many}, Input{URL: "http://other/", Headers: map[string]string{"B": redact.Mask}})
+	_, err = flood.Unmask(&stored)
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, UnmaskError{
+		"inputs[1].headers: 3000 headers, want at most 16",
+		`inputs[2].headers["B"]: holds the redaction mask and the stored stream has no one secret it stands for; send the real value`,
+	}, refused, "input 0 resolves; input 1 once; input 2 by name")
+	// An input over the cap whose masks all resolve is left to Validate.
+	over := map[string]string{"A": redact.Mask}
+	for n := range MaxHeaders {
+		over["X-H"+strconv.Itoa(n)] = "v"
+	}
+	_, err = withInput(Input{URL: cam, Headers: over}).Unmask(&stored)
+	require.NoError(t, err)
 
 	// The round trip of a stream with masked URLs and headers is the stored
 	// stream.
@@ -465,6 +488,32 @@ func TestInputYAMLAndJSON(t *testing.T) {
 	s, err := Decode(strings.NewReader(`{"name":"cam","inputs":[` + string(mustJSON(t, in)) + `],"outputs":{"hls":true}}`))
 	require.NoError(t, err)
 	assert.Equal(t, in, s.Inputs[0])
+}
+
+// A type error under headers names no header: from Go 1.27 encoding/json
+// writes the map key into the field path, and a name may be a pasted secret.
+func TestDecodeHeadersTypeError(t *testing.T) {
+	for _, body := range []string{
+		`{"name":"cam","inputs":[{"url":"http://h/","headers":{"Bearer SECRETVALUE":5}}],"outputs":{}}`,
+		`{"name":"cam","inputs":[{"url":"http://h/","headers":{"A":"v","SECRETVALUE":["x"]}}],"outputs":{}}`,
+		`{"name":"cam","inputs":[{"url":"http://h/","headers":{"SECRETVALUE":{"a":"b"}}}],"outputs":{}}`,
+		`{"name":"cam","inputs":[{"url":"http://h/"},{"url":"http://h/","headers":{"SECRETVALUE":true}}],"outputs":{}}`,
+		`{"name":"cam","inputs":[{"url":"http://h/","headers":"SECRETVALUE"}],"outputs":{}}`,
+		`{"name":"cam","inputs":[{"url":"http://h/","headers":["SECRETVALUE"]}],"outputs":{}}`,
+	} {
+		_, err := Decode(strings.NewReader(body))
+		if assert.Error(t, err, body) {
+			assert.Equal(t, "spec: decode: inputs: headers must map names to strings", err.Error(), body)
+			assert.NotContains(t, err.Error(), "SECRETVALUE", body)
+		}
+	}
+	// Other type errors keep encoding/json's text.
+	_, err := Decode(strings.NewReader(`{"name":"cam","inputs":[{"url":"http://h/","program":"x"}],"outputs":{}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "program")
+	// A null value is no error, as encoding/json has it.
+	_, err = Decode(strings.NewReader(`{"name":"cam","inputs":[{"url":"http://h/","headers":{"A":null}}],"outputs":{}}`))
+	require.NoError(t, err)
 }
 
 func mustJSON(t *testing.T, v any) []byte {

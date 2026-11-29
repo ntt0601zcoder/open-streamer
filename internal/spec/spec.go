@@ -141,7 +141,10 @@ func ValidName(s string) bool {
 }
 
 // Decode reads one JSON document of at most MaxSpecBytes. Unknown fields
-// and data after the document are errors. It does not validate.
+// and data after the document are errors. It does not validate. Its errors
+// are encoding/json's, which name fields and types and never quote a string
+// value, but for a type error under an input's headers, whose text is fixed
+// and names no header.
 func Decode(r io.Reader) (Stream, error) {
 	body, err := io.ReadAll(io.LimitReader(r, MaxSpecBytes+1))
 	if err != nil {
@@ -154,12 +157,24 @@ func Decode(r io.Reader) (Stream, error) {
 	dec.DisallowUnknownFields()
 	var s Stream
 	if err := dec.Decode(&s); err != nil {
+		if inHeaders(err) {
+			return Stream{}, errors.New("spec: decode: inputs: headers must map names to strings")
+		}
 		return Stream{}, fmt.Errorf("spec: decode: %w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Stream{}, errors.New("spec: decode: data after the document")
 	}
 	return s, nil
+}
+
+// inHeaders reports whether err is a type error of an input's headers or
+// of one of their values. Its text is not shown: from Go 1.27 the field
+// path of a map value holds the map key, a header name that may be a
+// secret pasted in a name's place (R-D9).
+func inHeaders(err error) bool {
+	var te *json.UnmarshalTypeError
+	return errors.As(err, &te) && slices.Contains(strings.Split(te.Field, "."), "headers")
 }
 
 // Redacted returns a deep copy of s with every input and push URL passed

@@ -195,7 +195,9 @@ func (e UnmaskError) Error() string {
 // stored's (R-T4); stored is nil when no stream of s's name is stored.
 // Fields that hold no mask are taken as sent. The error is an UnmaskError
 // naming every field that could not be replaced; s is returned unchanged
-// with it.
+// with it. An input with more than MaxHeaders headers and a mask that
+// stands for nothing is named once, by Validate's text for it, so the error
+// does not grow with the headers sent.
 func (s Stream) Unmask(stored *Stream) (Stream, error) {
 	var old Stream
 	if stored != nil {
@@ -212,7 +214,15 @@ func (s Stream) Unmask(stored *Stream) (Stream, error) {
 		resolved[i].URL = urls[i]
 	}
 	inputs, badHeaders := KeepHeaders(resolved, old.Inputs)
-	for _, h := range badHeaders {
+	for n, h := range badHeaders {
+		// Unmask runs before Validate: an input over the cap is refused
+		// once, as Validate would, not once per name.
+		if c := len(s.Inputs[h.Input].Headers); c > MaxHeaders {
+			if n == 0 || badHeaders[n-1].Input != h.Input {
+				refused = append(refused, tooManyHeaders(h.Input, c).Error())
+			}
+			continue
+		}
 		refused = append(refused, MaskRefusal(HeaderField(h.Input, h.Name)))
 	}
 	pushes, bad := KeepSecrets(pushURLs(s.Outputs.Push), pushURLs(old.Outputs.Push))

@@ -248,7 +248,7 @@ func (in Input) checkOptions(i int) error {
 		return err
 	}
 	if in.TimeoutSec < 0 || in.TimeoutSec > MaxTimeoutSec {
-		return fmt.Errorf("inputs[%d].timeout_sec: %d, want 1 to %d", i, in.TimeoutSec, MaxTimeoutSec)
+		return fmt.Errorf("inputs[%d].timeout_sec: %d, want 0 to %d", i, in.TimeoutSec, MaxTimeoutSec)
 	}
 	return nil
 }
@@ -261,8 +261,8 @@ const forbiddenText = "may not be set: a framing or hop-by-hop header, or one th
 // value, and a name is quoted only when it is a token: a value pasted in a
 // name's place must not come back.
 func checkHeaders(i int, h map[string]string) error {
-	if n := len(h); n > MaxHeaders {
-		return fmt.Errorf("inputs[%d].headers: %d headers, want at most %d", i, n, MaxHeaders)
+	if len(h) > MaxHeaders {
+		return tooManyHeaders(i, len(h))
 	}
 	names := slices.Sorted(maps.Keys(h))
 	seen := make(map[string]bool, len(names)) // the names in lower case
@@ -287,6 +287,12 @@ func checkHeaders(i int, h map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// tooManyHeaders is the error of input i holding n headers, more than
+// MaxHeaders.
+func tooManyHeaders(i, n int) error {
+	return fmt.Errorf("inputs[%d].headers: %d headers, want at most %d", i, n, MaxHeaders)
 }
 
 // checkHeaderValue checks one header value. Its errors never quote it.

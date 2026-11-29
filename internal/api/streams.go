@@ -90,7 +90,9 @@ func (a *API) putStream(w http.ResponseWriter, r *http.Request) {
 	sp, err := spec.Decode(bytes.NewReader(raw))
 	if err != nil {
 		// Decode's errors come from encoding/json, which names fields and
-		// types and never quotes a string value.
+		// types and never quotes a string value; a type error under an
+		// input's headers, whose field path would hold a header name, is
+		// a fixed text.
 		writeError(w, http.StatusBadRequest, codeBadRequest, err.Error(), nil)
 		return
 	}
