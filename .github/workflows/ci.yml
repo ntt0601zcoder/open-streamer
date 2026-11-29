@@ -230,7 +230,9 @@ jobs:
   # row here, and it needs only ffmpeg. M5c2b's ffmpeg scenario
   # (TestM5c2bFFmpeg, about 15 s, ffmpeg only) runs here so that apt's
   # ffmpeg 6.1 on arm64 plays interleaved SRTP; the other M5c2b scenarios
-  # run in the test job.
+  # run in the test job. M5d's ffmpeg scenario (TestM5dFFmpeg, about 15 s,
+  # ffmpeg only) runs here so that apt's ffmpeg on arm64 is the two-program
+  # source; the other M5d scenarios run in the test job.
   transcode-e2e-arm64:
     needs: transcoder-arm64
     runs-on: ubuntu-24.04-arm
@@ -238,7 +240,7 @@ jobs:
       OS_REQUIRE_PEERS: "1"
       OS_TRANSCODE_E2E_ARM: "1"
       E2E_PKGS: ./internal/e2e/ ./internal/transcode/
-      E2E_TESTS: TestM4aMatrix TestM4aKeyframesAligned TestM4aRespawn TestM4bMatrix TestM4bRespawn TestM4bSwitchTS TestM4bRungGap TestSupervisorRealChild TestM4cWatermarkEveryRung TestM4cWatermarkABR TestM4cThumbnailsTranscoded TestM4cThumbnailsPassthrough TestM4cThumbnailsCopyVideo TestM4cFrozen TestM5aLadder TestM5b1ReplaceInputsLadder TestM5b1Assets TestM5b1NoFallback TestM5b2AudioLanguageLadder TestM5c1FFmpeg TestM5c2aSRTFFmpeg TestM5c2bFFmpeg
+      E2E_TESTS: TestM4aMatrix TestM4aKeyframesAligned TestM4aRespawn TestM4bMatrix TestM4bRespawn TestM4bSwitchTS TestM4bRungGap TestSupervisorRealChild TestM4cWatermarkEveryRung TestM4cWatermarkABR TestM4cThumbnailsTranscoded TestM4cThumbnailsPassthrough TestM4cThumbnailsCopyVideo TestM4cFrozen TestM5aLadder TestM5b1ReplaceInputsLadder TestM5b1Assets TestM5b1NoFallback TestM5b2AudioLanguageLadder TestM5c1FFmpeg TestM5c2aSRTFFmpeg TestM5c2bFFmpeg TestM5dFFmpeg
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
