@@ -1,11 +1,13 @@
 // Package redact hides credentials and stream keys in URLs and RTMP paths
 // before they reach errors, logs, stats or responses: the userinfo, pairs
 // with a secret name (SecretName) in the query, a path segment, the
-// fragment or a streamid, and an RTMP stream key (R-T2). Rule 0 comes
-// first: a URL that holds nothing those rules could hide (literal: a bare
-// name that is no network scheme before its "://", and none of '@', '?',
-// '#', '%', '=' or a second "://" after it, such as a VOD input) is shown
-// as it is written (R-V15).
+// fragment or a streamid, and an RTMP stream key (R-T2). Rule 0 is for a
+// string that is a whole field only (URLWhole, Value): one that holds
+// nothing those rules could hide (literal: a bare name that is no network
+// scheme before its "://", and none of '@', '?', '#', '%', '=', a second
+// "://" or a control character after it, such as a VOD input) is shown as
+// it is written (R-V15). URL, which callers also hand a piece cut out of a
+// longer text, keeps the other rules alone.
 package redact
 
 import (
@@ -16,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // tagKey is the key of Tag: random, made once per process, never exported
@@ -124,10 +128,10 @@ func SecretName(name string) bool {
 // that parses neither as it is written nor decoded, and one nested deeper
 // than maxNest. The part's own rules run after it, on what it left.
 //
-// Before these rules, rule 0: a string that is literal, which none of them
-// could hide anything in, is returned as it is written, even when it does
-// not parse (movies://Phim Hay/tập 1.mp4, a VOD input). A URL nested in
-// another keeps the rules above.
+// URL has no rule 0 (URLWhole): it is also handed a piece of a longer
+// text, cut at white space (Scrub, Value's tokens, a config comment), and
+// such a piece, gopher://admin:my out of gopher://admin:my pw@cam/s, may
+// look literal while the text it was cut from has a secret to hide.
 //
 // A user name is never hidden. Everything else keeps its bytes, but the
 // scheme comes back in lower case, as url.Parse leaves it. A string
@@ -148,33 +152,19 @@ func redactURL(rawURL string) (string, bool) {
 	return redactDepth(rawURL, 0)
 }
 
-// redactDepth is redactURL for a URL nested depth URLs deep: rule 0 for
-// the whole string, then the other rules (urlRules).
-func redactDepth(rawURL string, depth int) (string, bool) {
-	if depth == 0 && literal(rawURL) {
-		return rawURL, false
+// URLWhole is URL for a string that is a whole field, shown in its place
+// whole: a stream's input or push URL (spec.Stream.Redacted), an input in
+// an ingest error, a config scalar (Value). Rule 0 comes first: a literal
+// string, which none of URL's rules could hide anything in, is returned
+// as it is written, even when it does not parse (movies://Phim Hay/tập
+// 1.mp4, a VOD input, R-V15). Anything else is URL of it. Never hand it a
+// piece cut out of a longer text: the piece may look literal where the
+// text has a secret to hide (URL).
+func URLWhole(rawURL string) string {
+	if literal(rawURL) {
+		return rawURL
 	}
-	return urlRules(rawURL, depth)
-}
-
-// literal reports whether rawURL, the whole string, holds nothing URL's
-// rules could hide (R-V15): the text before its first "://" matches
-// [A-Za-z][A-Za-z0-9-]*, is of no RTMP family (rtmpFamily) and is no
-// NetworkScheme, and the rest holds no second "://" and none of '@', '?',
-// '#', '%' and '='. Every rule needs one of those bytes, a nested URL or
-// an RTMP scheme, so none fires on such a string; url.Parse may still
-// refuse it (a space or a colon in its first segment), which is why it is
-// judged before parsing.
-func literal(rawURL string) bool {
-	i := strings.Index(rawURL, "://")
-	if i <= 0 || !bareName(rawURL[:i]) {
-		return false
-	}
-	scheme, rest := rawURL[:i], rawURL[i+len("://"):]
-	if rtmpFamily(scheme) || NetworkScheme(scheme) {
-		return false
-	}
-	return !strings.Contains(rest, "://") && !strings.ContainsAny(rest, "@?#%=")
+	return URL(rawURL)
 }
 
 // bareName reports whether s matches [A-Za-z][A-Za-z0-9-]*.
@@ -204,9 +194,42 @@ func NetworkScheme(scheme string) bool {
 	return false
 }
 
-// urlRules is redactDepth without rule 0: the rules of URL, on a URL
-// nested depth URLs deep.
-func urlRules(rawURL string, depth int) (string, bool) {
+// literal reports whether rawURL, the whole string, holds nothing URL's
+// rules could hide (R-V15): the text before its first "://" matches
+// [A-Za-z][A-Za-z0-9-]*, is of no RTMP family (rtmpFamily) and is no
+// NetworkScheme, and the rest is valid UTF-8 and holds no second "://",
+// none of '@', '?', '#', '%' and '=', and no control character, line or
+// paragraph separator or bidi control (what a VOD path refuses too, R-V4).
+// Every rule needs one of those bytes, a nested URL or an RTMP scheme, so
+// none fires on such a string; url.Parse may still refuse it (a space or a
+// colon in its first segment), which is why it is judged before parsing.
+func literal(rawURL string) bool {
+	i := strings.Index(rawURL, "://")
+	if i <= 0 || !bareName(rawURL[:i]) {
+		return false
+	}
+	scheme, rest := rawURL[:i], rawURL[i+len("://"):]
+	if rtmpFamily(scheme) || NetworkScheme(scheme) || !utf8.ValidString(rest) ||
+		strings.Contains(rest, "://") || strings.ContainsAny(rest, "@?#%=") {
+		return false
+	}
+	for _, r := range rest {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || bidiControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// bidiControl reports whether r is a bidi control: ALM, LRM, RLM, the
+// embeddings and overrides U+202A–U+202E and the isolates U+2066–U+2069.
+func bidiControl(r rune) bool {
+	return r == '\u061c' || r == '\u200e' || r == '\u200f' || '\u202a' <= r && r <= '\u202e' ||
+		'\u2066' <= r && r <= '\u2069'
+}
+
+// redactDepth is redactURL for a URL nested depth URLs deep.
+func redactDepth(rawURL string, depth int) (string, bool) {
 	if !strings.Contains(rawURL, "://") {
 		return rawURL, false
 	}

@@ -203,11 +203,12 @@ func (s Stream) Redacted() Stream {
 	return c
 }
 
-// redactedURL is redact.URL of u; the bare mask when redact.URL could not
-// parse u; and u itself when redact.URL hid nothing in it. Hiding always
-// writes the mask, so a redacted form without the mask's text hides
-// nothing; a URL that holds that text of its own is shown as redact.URL
-// wrote it.
+// redactedURL is redact.URLWhole of u, which is the whole field (so a
+// literal VOD input is shown as written, R-V15); the bare mask when
+// redact.URLWhole could not parse u; and u itself when it hid nothing in
+// it. Hiding always writes the mask, so a redacted form without the mask's
+// text hides nothing; a URL that holds that text of its own is shown as
+// redact.URL wrote it.
 //
 // A value that is more than one URL from its start, a second URL after
 // white space of any kind or a URL after other text, is shown by
@@ -219,7 +220,7 @@ func redactedURL(u string) string {
 	if glued(u) {
 		return redact.Value(u, true)
 	}
-	r := redact.URL(u)
+	r := redact.URLWhole(u)
 	switch {
 	case r == redact.Invalid && u != redact.Invalid:
 		return redact.Mask

@@ -434,8 +434,8 @@ func FuzzURL(f *testing.F) {
 	for _, x := range nestedPlain {
 		f.Add(x)
 	}
-	for _, x := range literalRows {
-		f.Add(x)
+	for _, r := range literalRows {
+		f.Add(r.in)
 	}
 	for _, r := range notLiteralRows {
 		f.Add(r.in)
@@ -596,13 +596,14 @@ func TestURLIsLinear(t *testing.T) {
 	}
 }
 
-// literalRows are URLs that hold nothing to hide (R-V15): URL returns them
-// as they are written, although some do not parse.
-var literalRows = []string{
-	"movies://clips/a.mp4",
-	"movies://Phim Hay/tập 1.mp4",
-	"Movies://a b/c.ts",
-	"x://a:b/c.ts",
+// literalRows are whole fields that hold nothing to hide (R-V15):
+// URLWhole and Value return them as they are written, although some do
+// not parse; URL, which may be handed a cut piece, keeps HEAD's output.
+var literalRows = []struct{ in, url string }{
+	{"movies://clips/a.mp4", "movies://clips/a.mp4"},
+	{"movies://Phim Hay/tập 1.mp4", Invalid},
+	{"Movies://a b/c.ts", Invalid},
+	{"x://a:b/c.ts", Invalid},
 }
 
 // notLiteralRows are URLs the old rules still read, with what HEAD's
@@ -625,38 +626,41 @@ var notLiteralRows = []struct{ in, want string }{
 }
 
 func TestURLLiteral(t *testing.T) {
-	for _, s := range literalRows {
-		assert.True(t, literal(s), s)
-		assert.Equal(t, s, URL(s), s)
-		out, hid := redactURL(s)
-		assert.Equal(t, s, out, s)
-		assert.False(t, hid, s)
+	for _, r := range literalRows {
+		assert.True(t, literal(r.in), r.in)
+		assert.Equal(t, r.in, URLWhole(r.in), r.in)
+		assert.Equal(t, r.in, Value(r.in, true), r.in)
+		assert.Equal(t, r.in, Value(r.in, false), r.in)
+		assert.Equal(t, " "+r.in+" ", Value(" "+r.in+" ", true), "a whole field around white space: %q", r.in)
+		assert.Equal(t, r.url, URL(r.in), "URL as at HEAD: %q", r.in)
 	}
 	for _, r := range notLiteralRows {
 		assert.False(t, literal(r.in), r.in)
-		old, _ := urlRules(r.in, 0)
-		assert.Equal(t, old, URL(r.in), "as at HEAD: %q", r.in)
 		assert.Equal(t, r.want, URL(r.in), r.in)
+		assert.Equal(t, r.want, URLWhole(r.in), r.in)
 	}
 	for _, s := range []string{
 		"", "movies", "movies:/a", "://a", "1a://b", "-a://b", "a_b://c", "a.b://c", "a b://c", "a+b://c",
 		"HTTP://h/a b", "Rtmp://h/a", "file://a b", "copy://a b", "srt://a b", "movies://a/b#c", "movies://a/b=c",
+		// Control characters, separators, bidi controls and invalid UTF-8
+		// (fix round 1, M1).
+		"movies://a\tb", "movies://a\nb", "movies://a\x00b", "movies://a\x7fb", "movies://a\u0085b",
+		"movies://a\u2028b", "movies://a\u2029b", "movies://a\u202eb", "movies://a\u2066b", "movies://a\u200fb",
+		"movies://a\u061cb", "movies://a\xffb", "movies://a\xe1\xbab",
 	} {
-		assert.False(t, literal(s), s)
+		assert.False(t, literal(s), "%q", s)
 	}
 	assert.True(t, literal("a-1://"), "an empty rest holds nothing to hide")
+	assert.True(t, literal("movies://a\u00a0b"), "a no-break space is no control")
 }
 
-// FuzzLiteralHidesNothing checks R-V15: for every string literal accepts,
-// the rules without the exemption (urlRules) give Invalid, or a text that
-// is not the bare mask and holds the mask no more often than the string:
-// they hide nothing in it, so showing it as written shows no secret. The
-// string is counted with its scheme in lower case, the one case change
-// the rules make (url.Parse): "XXXXX://" comes back as "xxxxx:", which
-// shows the mask without hiding anything.
+// FuzzLiteralHidesNothing checks R-V15: for every string literal accepts
+// that URL's rules read, they hide nothing in it: URL gives net/url's own
+// writing of it (text with nothing hidden), so showing it as written shows
+// no secret.
 func FuzzLiteralHidesNothing(f *testing.F) {
-	for _, s := range literalRows {
-		f.Add(s)
+	for _, r := range literalRows {
+		f.Add(r.in)
 	}
 	for _, r := range notLiteralRows {
 		f.Add(r.in)
@@ -668,13 +672,16 @@ func FuzzLiteralHidesNothing(f *testing.F) {
 		if !literal(s) {
 			return
 		}
-		out, _ := urlRules(s, 0)
+		out, _ := redactURL(s)
 		if out == Invalid {
 			return
 		}
-		i := strings.Index(s, "://")
-		if out == Mask || strings.Count(out, Mask) > strings.Count(strings.ToLower(s[:i])+s[i:], Mask) {
-			t.Errorf("literal %q: the old rules give %q", s, out)
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatalf("literal %q: URL read it as %q, url.Parse fails: %v", s, out, err)
+		}
+		if want := text(s, u, false); out != want {
+			t.Errorf("literal %q: URL gives %q, not net/url's %q", s, out, want)
 		}
 	})
 }

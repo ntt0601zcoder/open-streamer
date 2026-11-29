@@ -168,8 +168,12 @@ func HidesNew(v string) (r string, hid, read bool) {
 // does not parse as a whole is the bare mask, whatever it starts with.
 // Anywhere else such a value is text, judged by its tokens: a watermark
 // text is not lost for holding a URL.
+//
+// v is a whole field, so rule 0 (URLWhole) comes first: a v whose trimmed
+// text is literal, such as the VOD input movies://Phim Hay/tập 1.mp4, is
+// shown as it is written, with or without isURL (R-V15).
 func Value(v string, isURL bool) string {
-	if !strings.Contains(v, "://") {
+	if !strings.Contains(v, "://") || literal(strings.TrimSpace(v)) {
 		return v
 	}
 	if isURL && URL(strings.TrimSpace(v)) == Invalid {

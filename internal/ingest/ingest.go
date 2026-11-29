@@ -348,7 +348,8 @@ func OpenInput(ctx context.Context, in Input, env Env) (Reader, error) {
 // Redact returns rawURL with its password and secret query values hidden,
 // and for rtmp://, rtmps:// and their +insecure spellings its stream name
 // (the last path segment, the stream key) cut to its first 2 characters. The
-// scheme is kept as written. It is redact.URL.
+// scheme is kept as written. rawURL is a whole input URL, so it is
+// redact.URLWhole: a literal VOD input is shown as written (R-V15).
 func Redact(rawURL string) string {
-	return redact.URL(rawURL)
+	return redact.URLWhole(rawURL)
 }
