@@ -154,3 +154,41 @@ func TestHTTPRetention(t *testing.T) {
 	code, _ = get(t, srv, "/live/s/hls/3.ts")
 	assert.Equal(t, http.StatusOK, code, "Seq 3 is in its grace")
 }
+
+// TestStoreRetentionFast: media arriving far faster than the clock (a file
+// read with pace=0) keeps past within twice the oldest segment's grace of
+// media, and no init is retained that nothing in the window or past needs.
+func TestStoreRetentionFast(t *testing.T) {
+	const window = 6
+	var s store
+	now := t0
+	maxPast := 0
+	for seq := range uint64(2000) {
+		epoch := uint32(seq/10) + 1 // a new epoch every 10 segments
+		seg := retentionSeg(seq, epoch, seq > 0 && seq%10 == 0)
+		if seq%10 == 5 {
+			seg.Parts = nil // a gap: its GapMap references track 0's latest init
+		}
+		s.add(seg, retentionEpoch(epoch), window, now)
+		now = now.Add(2 * time.Second / 300) // 300 times real time
+		maxPast = max(maxPast, len(s.past))
+
+		var total int64
+		for _, p := range s.past {
+			total += p.seg.Duration
+		}
+		if len(s.past) > 0 {
+			require.LessOrEqual(t, total, 2*s.past[0].grace, "after Seq %d: past holds more than twice its oldest grace", seq)
+		}
+		for _, r := range s.retained {
+			needed := slices.ContainsFunc(s.segs, func(g SegmentInfo) bool { return gapNeeds(g, r) }) ||
+				slices.ContainsFunc(s.past, func(p pastSegment) bool { return gapNeeds(p.seg, r) || partNeeds(p.seg, r) })
+			require.True(t, needed, "after Seq %d: init %d-%d retained for nothing", seq, r.track, r.epoch)
+		}
+	}
+	// Grace: 2 s + 12 s (the window), so two graces are 28 s: 14 segments.
+	assert.LessOrEqual(t, maxPast, 14, "past segments at 300x")
+	assert.Positive(t, maxPast)
+	assert.NotNil(t, s.segmentTS(2000-window-1), "the latest evicted segment is served")
+	assert.LessOrEqual(t, len(s.retained), 3, "retained inits")
+}

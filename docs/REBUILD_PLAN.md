@@ -1973,10 +1973,15 @@ Facts the code settled while it ran, beyond the rulings:
   total duration of a window that held it, counted from its eviction on the
   packager's clock (RFC 8216 §6.2.2); until then an evicted segment was 404
   at once. One store serves HLS-TS, ABR HLS-TS, CMAF HLS and DASH, so all
-  four have it. Eviction counters and media sequence numbers are unchanged;
-  the evicted segments are purged by time at the next segment, with no
-  count cap, so the store holds about twice the window's media
-  (`TestStoreRetention`, `TestHTTPRetention`).
+  four have it. Eviction counters and media sequence numbers are unchanged.
+  The evicted segments are purged by time at the next segment, and also,
+  oldest first, while they hold more than twice the oldest one's grace of
+  media: the grace is media time spent on the wall clock, so an input read
+  faster than real time (`pace=0`) would otherwise multiply the store's
+  memory. At real time the second rule never fires and the store holds
+  about one grace of media beyond its window, roughly twice the window;
+  at any speed, at most two graces (`TestStoreRetention`,
+  `TestStoreRetentionFast`, `TestHTTPRetention`).
 - **The hub sees one program.** `TestProgramThroughPipeline` found the hub
   writing from the program's first video frame: the one audio frame
   before it is not written.

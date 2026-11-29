@@ -17,7 +17,9 @@ import (
 //   - A segment that left the window is never in Segments again, but its
 //     files stay served by URL for its duration plus the longest total
 //     duration of a window that held it, counted from its eviction on the
-//     packager's clock (RFC 8216 §6.2.2), and so does the init it needs.
+//     packager's clock (RFC 8216 §6.2.2), and so does the init it needs;
+//     an input faster than real time shortens that to what keeps the
+//     evicted segments within twice the oldest one's grace of media.
 //   - Segments[:Listed] are listed: Listed is the longest prefix whose every
 //     segment satisfies IsListed at Now. Playlists and the MPD list exactly
 //     these and nothing after them; segments past Listed are served by URL
@@ -217,7 +219,9 @@ func (s Snapshot) IsListed(seg SegmentInfo) bool {
 // A segment that leaves the window moves to past and stays servable, though
 // never listed, until its until time (RFC 8216 §6.2.2: a removed media
 // segment remains available for its duration plus the longest playlist
-// duration that contained it). Its init stays servable as long.
+// duration that contained it), or until past holds more than twice its
+// grace of media (boundPast), which only an input faster than real time
+// reaches. Its init stays servable as long.
 type store struct {
 	ast        time.Time
 	segs       []SegmentInfo
@@ -239,6 +243,7 @@ type store struct {
 type pastSegment struct {
 	seg   SegmentInfo
 	until time.Time
+	grace int64 // the segment's duration plus its longest window, ticks
 }
 
 // retainedInit is a track's init in an epoch, kept while a segment's GapMap
@@ -253,7 +258,8 @@ type retainedInit struct {
 // add sets the segment's GapMap from the known tracks, appends it and the
 // current state of its epoch, records the epoch tracks of its parts as
 // known, then moves segments beyond window to past, drops past segments
-// whose grace has run out at now (the packager's clock), and drops epochs
+// whose grace has run out at now (the packager's clock) or that boundPast
+// drops, and drops epochs
 // nothing in the window needs and retained inits nothing in the window or
 // past needs.
 func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
@@ -301,8 +307,8 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 			if old.TSDiscontinuity {
 				s.evictedTS++
 			}
-			until := now.Add(media.ToDuration(old.Duration + s.longest[i]))
-			s.past = append(s.past, pastSegment{seg: old, until: until})
+			grace := old.Duration + s.longest[i]
+			s.past = append(s.past, pastSegment{seg: old, until: now.Add(media.ToDuration(grace)), grace: grace})
 		}
 		m := copy(s.segs, s.segs[n:])
 		clear(s.segs[m:])
@@ -317,6 +323,7 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 		s.longest[i] = max(s.longest[i], total)
 	}
 	s.past = slices.DeleteFunc(s.past, func(p pastSegment) bool { return !now.Before(p.until) })
+	s.boundPast()
 
 	s.epochs = slices.DeleteFunc(s.epochs, func(e EpochInfo) bool {
 		if slices.ContainsFunc(s.segs, func(seg SegmentInfo) bool { return seg.Epoch == e.Epoch }) {
@@ -339,6 +346,28 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 		return !slices.ContainsFunc(s.segs, func(seg SegmentInfo) bool { return gapNeeds(seg, r) }) &&
 			!slices.ContainsFunc(s.past, func(p pastSegment) bool { return gapNeeds(p.seg, r) || partNeeds(p.seg, r) })
 	})
+}
+
+// boundPast drops the oldest past segments while past holds more than twice
+// the oldest one's grace of media. The grace is media time spent on the
+// wall clock: at real time past holds about one grace of media and this
+// never fires, but an input read faster than real time (a file with
+// pace=0) would otherwise fill past with many graces of media.
+func (s *store) boundPast() {
+	var total int64
+	for _, p := range s.past {
+		total += p.seg.Duration
+	}
+	n := 0
+	for n < len(s.past) && total > 2*s.past[n].grace {
+		total -= s.past[n].seg.Duration
+		n++
+	}
+	if n > 0 {
+		m := copy(s.past, s.past[n:])
+		clear(s.past[m:])
+		s.past = s.past[:m]
+	}
 }
 
 // gapNeeds reports whether seg's GapMap references the retained init r.
