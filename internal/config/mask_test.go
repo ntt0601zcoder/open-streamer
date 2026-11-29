@@ -1445,6 +1445,7 @@ func FuzzMask(f *testing.F) {
 		"# Authorization: Bearer", "# X-K:", "# headers:", "#  - Cookie =", "# password:", "## Token:",
 		"# 'X-Quoted':", "# \"X-Quoted\" =", "#     headers: {Authorization: Bearer", "# HEADERS=", "# x-auth-token =",
 		"# the headers of the origin:", "# \xffX-A\xc3:", "# note\u0085# X-K:", "# X-K: v headers:",
+		"# # X-Api-Key:", "#   # - - Cookie:", "- url: http://h/x#a-b=c\n  headers: { # was", "headers: {X-K: v} # was",
 	}
 	headerLines := make([]string, 0, len(headerShapes)+len(headerCommentRows()))
 	headerLines = append(headerLines, headerShapes...)
