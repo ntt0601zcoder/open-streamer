@@ -243,6 +243,14 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 			switch ev.Kind {
 			case pipeline.EventActive:
 				g.active.Store(true)
+				// R-D7: a listed PID the PMT lacks is no error, so it is
+				// said at debug as the input becomes active, by count and
+				// index: no PID list and no URL. Stats takes the pipeline's
+				// lock and the reader's, never s.mu; g.pipe is set before
+				// Run starts.
+				if n := g.pipe.Stats().Input["pids_absent"]; n > 0 {
+					s.log.Debug("stream: listed pids absent from the PMT", "input", ev.Input, "count", n)
+				}
 			case pipeline.EventFailed:
 				switch {
 				case !alive():

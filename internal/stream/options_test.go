@@ -1,10 +1,12 @@
 package stream
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -186,6 +188,33 @@ func TestSourcesOf(t *testing.T) {
 	assert.Equal(t, "b", e.sp.Inputs[0].Headers["X-Tenant"])
 }
 
+// optOpen wraps a script's Open: the reader of a URL that has stats here
+// returns them from Stats, as a TS reader with pids reports pids_absent (the
+// script's readers see no option).
+type optOpen struct {
+	sc    *script
+	stats map[string]map[string]uint64 // by URL; never changed once set
+}
+
+func (o *optOpen) Open(ctx context.Context, url string) (ingest.Reader, error) {
+	r, err := o.sc.Open(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	if st, ok := o.stats[url]; ok {
+		return statsReader{Reader: r, stats: st}, nil
+	}
+	return r, nil
+}
+
+// statsReader is a reader whose Stats are fixed.
+type statsReader struct {
+	ingest.Reader
+	stats map[string]uint64
+}
+
+func (r statsReader) Stats() map[string]uint64 { return maps.Clone(r.stats) }
+
 // withInput is sp with its one input replaced by in; sp is not changed.
 func withInput(sp spec.Stream, in spec.Input) spec.Stream {
 	sp = cloneSpec(sp)
@@ -201,10 +230,27 @@ func pipeSources(t testing.TB, s *Supervisor) []ingest.Input {
 	return g.pipe.Sources()
 }
 
+// logLines returns the JSON lines of logs whose msg is msg.
+func logLines(t testing.TB, logs *syncBuffer, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	sc := bufio.NewScanner(strings.NewReader(logs.String()))
+	for sc.Scan() {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal(sc.Bytes(), &line), sc.Text())
+		if line["msg"] == msg {
+			out = append(out, line)
+		}
+	}
+	require.NoError(t, sc.Err())
+	return out
+}
+
 // An edit of an input's program, pids or headers is live and reopens that
 // input's reader alone; one of timeout_sec is live and reopens nothing
 // (R-D13). An edit that changes nothing calls nothing, nil against empty
-// included.
+// included. The pids_absent of a reader that becomes active is said once,
+// at debug.
 func TestSupervisorOptionEdit(t *testing.T) {
 	t.Run("each option", func(t *testing.T) {
 		r := newRig(t)
@@ -306,6 +352,39 @@ func TestSupervisorOptionEdit(t *testing.T) {
 		next.Inputs[1].Program = 3
 		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)))
 		assert.Empty(t, s.Status().LastError, "an input that reopens clears it")
+	})
+
+	t.Run("pids absent", func(t *testing.T) {
+		var logs syncBuffer
+		logger, err := logging.New(&logs, "debug", "json")
+		require.NoError(t, err)
+		r := newRig(t)
+		open := &optOpen{sc: r.sc, stats: map[string]map[string]uint64{
+			urlA: {"pids_absent": 1},
+			urlB: {"pids_absent": 0},
+		}}
+		r.env.Open, r.env.Logger = open.Open, logger
+		const msg = "stream: listed pids absent from the PMT"
+		// urlB lists only PIDs its PMT has.
+		sp := withInput(camSpec(), spec.Input{URL: urlB, PIDs: []int{256}})
+		s := r.start(sp)
+		waitRunning(t, s)
+		// urlA lists the PAT's PID beside the video's.
+		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(withInput(sp, spec.Input{URL: urlA, PIDs: []int{0, 256}}))))
+		require.Eventually(t, func() bool { return len(logLines(t, &logs, msg)) > 0 }, waitFor, time.Millisecond,
+			"no line for the input with an absent PID")
+		waitState(t, s, "running")
+		lines := logLines(t, &logs, msg)
+		require.Len(t, lines, 1, "urlB's activation, which came first, wrote a line too, or urlA's wrote two")
+		line := lines[0]
+		assert.Equal(t, "DEBUG", line["level"])
+		assert.InDelta(t, 0, line["input"], 0)
+		assert.InDelta(t, 1, line["count"], 0)
+		assert.Equal(t, "cam", line["stream"])
+		for _, k := range []string{"url", "pids"} {
+			assert.NotContains(t, line, k)
+		}
+		assert.NotContains(t, fmt.Sprint(line), "a.test", "the line names the URL")
 	})
 }
 
