@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,7 +33,7 @@ var defaultClient = NewHTTPClient(nil)
 // and an idle pool would hold a connection (and its goroutines) for every
 // failed attempt of a retry loop, e.g. a bare 503.
 func NewHTTPClient(roots *x509.CertPool) *http.Client {
-	t := newTransport()
+	t := newTransport(0)
 	t.DisableKeepAlives = true
 	if roots != nil {
 		t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
@@ -42,14 +41,17 @@ func NewHTTPClient(roots *x509.CertPool) *http.Client {
 	return &http.Client{Transport: t}
 }
 
-// newTransport returns a transport with the default client's dial, TLS
-// handshake and response header timeouts.
-func newTransport() *http.Transport {
+// newTransport returns a transport whose dial, TLS handshake and response
+// header timeouts are budget(httpTimeout, timeout): the default client's,
+// or an input's longer timeout (R-D12). newTransport(0) is the default
+// client's transport.
+func newTransport(timeout time.Duration) *http.Transport {
+	d := budget(httpTimeout, timeout)
 	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: httpTimeout}).DialContext,
-		TLSHandshakeTimeout:   httpTimeout,
-		ResponseHeaderTimeout: httpTimeout,
+		DialContext:           dialer(d).DialContext,
+		TLSHandshakeTimeout:   d,
+		ResponseHeaderTimeout: d,
 	}
 }
 
@@ -115,27 +117,32 @@ func (b *httpBody) Close() error {
 
 // httpReader reads one HTTP-TS response.
 type httpReader struct {
-	ts     *tsReader
-	rawURL string
+	ts        *tsReader
+	rawURL    string
+	closeIdle func() // of the input's own client (inputClient)
 }
 
 // openHTTP opens an HTTP input: HLS when the URL ends in .m3u8 or the
-// response is a playlist by content type or body, HTTP-TS otherwise.
+// response is a playlist by content type or body, HTTP-TS otherwise. The
+// input's headers and its longer timeout are in the client (inputClient):
+// no request built here or by the HLS reader carries a header of the input.
 func openHTTP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, error) {
-	client := env.HTTP
-	if client == nil {
-		client = defaultClient
+	base := env.HTTP
+	if base == nil {
+		base = defaultClient
 	}
+	client, closeIdle := inputClient(base, p.in, p.u)
 	// The request outlives ctx; only Close (or ctx, before the open ends)
 	// cancels it.
 	rctx, cancel := context.WithCancel(context.Background())
 	stop := context.AfterFunc(ctx, cancel)
-	r, err := doHTTP(ctx, rctx, cancel, client, rawURL, p, env)
+	r, err := doHTTP(ctx, rctx, cancel, client, closeIdle, rawURL, p, env)
 	if !stop() {
 		// ctx ended during the open: the request is cancelled.
 		if r != nil {
 			_ = r.Close()
 		}
+		closeIdle()
 		// doHTTP's errors already carry the prefix and the URL.
 		switch {
 		case err == nil:
@@ -147,12 +154,15 @@ func openHTTP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, er
 	}
 	if err != nil {
 		cancel()
+		closeIdle()
 		return nil, err
 	}
 	return r, nil
 }
 
-func doHTTP(ctx, rctx context.Context, cancel context.CancelFunc, client *http.Client, rawURL string, p parsed, env Env) (Reader, error) {
+func doHTTP(ctx, rctx context.Context, cancel context.CancelFunc, client *http.Client, closeIdle func(), rawURL string,
+	p parsed, env Env,
+) (Reader, error) {
 	loaded := env.now()()
 	playlistURL := p.u
 	if p.spec.Pace {
@@ -183,7 +193,7 @@ func doHTTP(ctx, rctx context.Context, cancel context.CancelFunc, client *http.C
 		if len(data) > maxPlaylistBytes {
 			return nil, httpErr(rawURL, "read playlist", fmt.Errorf("playlist exceeds %d bytes", maxPlaylistBytes))
 		}
-		h, err := openHLS(rctx, cancel, client, rawURL, playlistURL, data, resp.Request.URL, loaded, env)
+		h, err := openHLS(rctx, cancel, client, closeIdle, p, playlistURL, data, resp.Request.URL, loaded, env)
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +203,7 @@ func doHTTP(ctx, rctx context.Context, cancel context.CancelFunc, client *http.C
 	if err != nil {
 		return nil, httpErr(rawURL, "open", err)
 	}
-	return &httpReader{ts: t, rawURL: rawURL}, nil
+	return &httpReader{ts: t, rawURL: rawURL, closeIdle: closeIdle}, nil
 }
 
 // Read implements Reader. The end of the body is an error, not io.EOF: a
@@ -220,6 +230,7 @@ func (h *httpReader) Stats() map[string]uint64 { return h.ts.Stats() }
 
 // Close implements Reader.
 func (h *httpReader) Close() error {
+	defer h.closeIdle()
 	if err := h.ts.Close(); err != nil {
 		return httpErr(h.rawURL, "close", err)
 	}

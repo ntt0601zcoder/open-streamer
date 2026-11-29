@@ -90,13 +90,16 @@ const (
 //
 // Without a rendition, all fetching happens in the Read goroutine.
 type hlsReader struct {
-	rawURL    string // the input URL, for errors
-	client    *http.Client
-	transport *http.Transport // the reader's own, when Env.HTTP is nil
-	ctx       context.Context // cancelled by Close
-	cancel    context.CancelFunc
-	now       func() time.Time
-	spec      Spec
+	rawURL      string   // the input URL, for errors
+	in          Input    // the input: its headers and timeout shape the reader's own client
+	origin      *url.URL // the input URL: its host and port are where the headers go
+	client      *http.Client
+	closeClient func()          // closes the idle connections of the client the open was given (inputClient)
+	transport   *http.Transport // the reader's own, when Env.HTTP is nil
+	ctx         context.Context // cancelled by Close
+	cancel      context.CancelFunc
+	now         func() time.Time
+	spec        Spec
 
 	main       *hlsSource
 	audio      *hlsSource // the separate audio rendition; nil without one
@@ -128,11 +131,16 @@ type hlsReader struct {
 // under rctx, which the reader owns and Close cancels (cancel); openHTTP
 // cancels it when the open ctx ends first. Without Env.HTTP the reader has
 // its own client, whose connections are kept alive between fetches and
-// closed with it; the playlists of the open are fetched with client.
-func openHLS(rctx context.Context, cancel context.CancelFunc, client *http.Client, rawURL string, playlistURL *url.URL,
-	body []byte, final *url.URL, loaded time.Time, env Env,
+// closed with it; the playlists of the open are fetched with client. Both
+// clients send p.in's headers, to p.u's host and port only (withHeaders);
+// closeIdle is client's, from inputClient.
+func openHLS(rctx context.Context, cancel context.CancelFunc, client *http.Client, closeIdle func(), p parsed,
+	playlistURL *url.URL, body []byte, final *url.URL, loaded time.Time, env Env,
 ) (*hlsReader, error) {
-	r := &hlsReader{rawURL: rawURL, client: client, ctx: rctx, cancel: cancel, now: env.now()}
+	r := &hlsReader{
+		rawURL: p.in.URL, in: p.in, origin: p.u, client: client, closeClient: closeIdle,
+		ctx: rctx, cancel: cancel, now: env.now(),
+	}
 	if err := r.open(playlistURL, body, final, loaded, env); err != nil {
 		r.closeSources()
 		r.closeIdle()
@@ -191,10 +199,10 @@ func (r *hlsReader) open(playlistURL *url.URL, body []byte, final *url.URL, load
 	}
 	r.spec = Spec{Pace: true, Live: true, StallTimeout: target * 3 / 2, ArrivalGranularity: target}
 	if env.HTTP == nil {
-		r.transport = newTransport()
+		r.transport = newTransport(r.in.Timeout)
 		r.transport.MaxIdleConnsPerHost = 2
 		r.transport.IdleConnTimeout = 2 * target
-		r.client = &http.Client{Transport: r.transport}
+		r.client = &http.Client{Transport: withHeaders(r.transport, r.in, r.origin)}
 	}
 	if err := r.main.startRun(); err != nil {
 		return err
@@ -571,11 +579,13 @@ func (r *hlsReader) closeSources() {
 	}
 }
 
-// closeIdle closes the idle connections of the reader's own transport.
+// closeIdle closes the idle connections of the reader's own transport, and
+// of the client the open was given.
 func (r *hlsReader) closeIdle() {
 	if r.transport != nil {
 		r.transport.CloseIdleConnections()
 	}
+	r.closeClient()
 }
 
 // sleepUntil waits until t, on the reader's clock, or Close.

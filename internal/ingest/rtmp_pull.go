@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -33,11 +34,25 @@ type rtmpPull struct {
 	closed atomic.Bool
 }
 
+// rtmpPullConfig is the client config of an RTMP pull. Its handshake and
+// command timeouts are the library's defaults unless the input's timeout is
+// longer (R-D12).
+func rtmpPullConfig(p parsed, tlsConfig *tls.Config) rtmp.Config {
+	cfg := rtmp.Config{TLS: tlsConfig}
+	if p.in.Timeout > rtmp.DefaultHandshakeTimeout {
+		cfg.HandshakeTimeout = p.in.Timeout
+	}
+	if p.in.Timeout > rtmpCommandTimeout {
+		cfg.CommandTimeout = p.in.Timeout
+	}
+	return cfg
+}
+
 func openRTMPPull(ctx context.Context, rawURL string, p parsed, env Env) (Reader, error) {
 	// The client strips our mode parameter from the query it sends. An
 	// rtmps:// server is verified with env.TLS, unless the URL says +insecure.
 	dialURL, tlsConfig := p.tlsDial(rawURL, env.TLS)
-	conn, err := rtmp.PlayWith(ctx, dialURL, rtmp.Config{TLS: tlsConfig})
+	conn, err := rtmp.PlayWith(ctx, dialURL, rtmpPullConfig(p, tlsConfig))
 	if err != nil {
 		return nil, fmt.Errorf("ingest: rtmp: open %s: %w", Redact(rawURL), err)
 	}

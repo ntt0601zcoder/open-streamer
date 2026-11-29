@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -164,14 +165,23 @@ type rtspPull struct {
 	closed atomic.Bool
 }
 
+// rtspConfig is the client config of an RTSP pull. Its Timeout is the
+// library's default unless the input's timeout is longer (R-D12): it is also
+// the session's keep-alive and write deadline, so it is never shortened.
+func rtspConfig(p parsed, transport string, tlsConfig *tls.Config, env Env) rtsp.Config {
+	cfg := rtsp.Config{Transport: transport, IdleTimeout: rtspIdleTimeout, Now: env.now(), TLS: tlsConfig}
+	if p.in.Timeout > rtspOpenTimeout {
+		cfg.Timeout = p.in.Timeout
+	}
+	return cfg
+}
+
 func openRTSP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, error) {
 	// An rtsps:// server is verified with env.TLS, unless the URL says
 	// +insecure.
 	dialURL, transport := rtspDialURL(rawURL)
 	dialURL, tlsConfig := p.tlsDial(dialURL, env.TLS)
-	cl, err := rtsp.Dial(ctx, dialURL, rtsp.Config{
-		Transport: transport, IdleTimeout: rtspIdleTimeout, Now: env.now(), TLS: tlsConfig,
-	})
+	cl, err := rtsp.Dial(ctx, dialURL, rtspConfig(p, transport, tlsConfig, env))
 	if err != nil {
 		return nil, fmt.Errorf("ingest: rtsp: open %s: %w", Redact(rawURL), err)
 	}

@@ -19,7 +19,9 @@ import (
 // defaultSRTLatency is the SRT latency in milliseconds when the URL has none.
 const defaultSRTLatency = 120
 
-// srtConfig builds the gosrt config from the URL query.
+// srtConfig builds the gosrt config from the URL query. A caller's
+// connection timeout is gosrt's default unless the input's timeout is longer
+// (R-D12).
 func srtConfig(p parsed) (srt.Config, error) {
 	q := p.u.Query()
 	cfg := srt.DefaultConfig()
@@ -34,6 +36,9 @@ func srtConfig(p parsed) (srt.Config, error) {
 	cfg.Latency = time.Duration(lat) * time.Millisecond
 	cfg.StreamId = q.Get("streamid")
 	cfg.Passphrase = q.Get("passphrase")
+	if !p.spec.Passive {
+		cfg.ConnectionTimeout = budget(cfg.ConnectionTimeout, p.in.Timeout)
+	}
 	return cfg, nil
 }
 
