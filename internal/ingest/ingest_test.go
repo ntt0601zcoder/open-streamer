@@ -22,29 +22,38 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
 
+// parseRows are the URLs Parse accepts, with their Spec; TestParseInput runs them too.
+var parseRows = []struct {
+	url  string
+	want Spec
+}{
+	{"/tmp/a.ts", Spec{Pace: true}},
+	{"relative/a.ts", Spec{Pace: true}},
+	{"file:///tmp/a.ts", Spec{Pace: true}},
+	{"file:///tmp/a.ts?loop=1", Spec{Pace: true}},
+	{"file:///tmp/a.ts?loop=1&pace=0", Spec{}},
+	{"file:///tmp/a.ts?pace=1", Spec{Pace: true}},
+	{"udp://@:5000", Spec{Live: true, Passive: true}},
+	{"udp://239.1.1.1:5000?iface=eth0", Spec{Live: true, Passive: true}},
+	{"srt://host:9000?mode=caller&streamid=a&" + kPass + "=" + vSecret + "&latency=120", Spec{Live: true}},
+	{"srt://host:9000", Spec{Live: true}},
+	{"srt://:9000?mode=listener&streamid=a", Spec{Live: true, Passive: true}},
+	{"http://h/stream.ts", Spec{Live: true}},
+	{"https://h/live", Spec{Live: true}},
+	{"http://h/index.m3u8", Spec{Pace: true, Live: true}},
+	{"https://h/a/B.M3U8?token=1", Spec{Pace: true, Live: true}},
+	{"copy://cam1", Spec{Live: true}},
+}
+
+// parseBad are URLs Parse refuses; TestParseInput runs them too.
+var parseBad = []string{
+	"", "ftp://x", "file://", "file://host/a.ts", "file:///a.ts?loop=maybe", "file:///a.ts?pace=x",
+	"udp://@", "udp://@:x", "srt://:9000", "srt://host", "srt://host:9000?mode=rendezvous",
+	"srt://:9000?mode=caller", "http://", "copy://", "copy://?x=1", "://x", "http://[::1",
+}
+
 func TestParse(t *testing.T) {
-	tests := []struct {
-		url  string
-		want Spec
-	}{
-		{"/tmp/a.ts", Spec{Pace: true}},
-		{"relative/a.ts", Spec{Pace: true}},
-		{"file:///tmp/a.ts", Spec{Pace: true}},
-		{"file:///tmp/a.ts?loop=1", Spec{Pace: true}},
-		{"file:///tmp/a.ts?loop=1&pace=0", Spec{}},
-		{"file:///tmp/a.ts?pace=1", Spec{Pace: true}},
-		{"udp://@:5000", Spec{Live: true, Passive: true}},
-		{"udp://239.1.1.1:5000?iface=eth0", Spec{Live: true, Passive: true}},
-		{"srt://host:9000?mode=caller&streamid=a&" + kPass + "=" + vSecret + "&latency=120", Spec{Live: true}},
-		{"srt://host:9000", Spec{Live: true}},
-		{"srt://:9000?mode=listener&streamid=a", Spec{Live: true, Passive: true}},
-		{"http://h/stream.ts", Spec{Live: true}},
-		{"https://h/live", Spec{Live: true}},
-		{"http://h/index.m3u8", Spec{Pace: true, Live: true}},
-		{"https://h/a/B.M3U8?token=1", Spec{Pace: true, Live: true}},
-		{"copy://cam1", Spec{Live: true}},
-	}
-	for _, tt := range tests {
+	for _, tt := range parseRows {
 		t.Run(tt.url, func(t *testing.T) {
 			got, err := Parse(tt.url)
 			require.NoError(t, err)
@@ -52,11 +61,7 @@ func TestParse(t *testing.T) {
 		})
 	}
 
-	for _, bad := range []string{
-		"", "ftp://x", "file://", "file://host/a.ts", "file:///a.ts?loop=maybe", "file:///a.ts?pace=x",
-		"udp://@", "udp://@:x", "srt://:9000", "srt://host", "srt://host:9000?mode=rendezvous",
-		"srt://:9000?mode=caller", "http://", "copy://", "copy://?x=1", "://x", "http://[::1",
-	} {
+	for _, bad := range parseBad {
 		_, err := Parse(bad)
 		assert.Error(t, err, bad)
 	}
