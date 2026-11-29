@@ -63,7 +63,15 @@
 // shape) is the mask unless it is empty, a !!binary scalar is the mask,
 // and in comments the URLs are redacted as a log line is and whatever
 // follows "srt_passphrase:" or "srt_passphrase=" on a line is the mask,
-// as is a line comment beside a passphrase. A token runs to the next
+// as is a line comment beside a passphrase. Under a headers key (in any
+// case) every value is the mask and the names of its mapping are shown; in
+// a comment, what follows "headers:" or "headers=" on a line is the mask,
+// and so is the value of a line that is one "name: value" or "name =
+// value" pair whose name, without a '_', holds a '-', is Cookie, or reads
+// as a credential's (redact.SecretName, the bare "key" excepted): a
+// commented-out header, and "# password: ..." or "# token = ..." with it.
+// A commented-out header whose name is one plain word ("# Accept: ...") is
+// shown. A token runs to the next
 // ASCII white space, as in a log line, and is judged both as that and cut
 // at white space that is not ASCII: a secret that holds such white space
 // is hidden whole, and so is a URL glued to another by it. A token longer
@@ -80,7 +88,11 @@
 // inputs[i].url, an outputs.push[j].url or an outputs.srt_passphrase that
 // holds the mask takes the value the stored entry of the same name holds
 // for it (spec.KeepSecrets), and a mask that stands for no one stored
-// secret is refused, naming the field and never a value. A mask anywhere
+// secret is refused, naming the field and never a value. A value of an
+// inputs[i].headers mapping that is the mask takes the stored header of
+// that name, which only a stored input of the same stream name and the
+// same URL holds (spec.KeepHeaders): the mask does not survive a change of
+// the URL. A mask anywhere
 // else is not resolved: a comment, or a URL under another key, is stored
 // as it was sent.
 //
