@@ -169,11 +169,42 @@ z:
 		assert.Contains(t, string(out), "Authorization: [ # was plain-0123\n")
 	})
 
+	// More of the same cost, in configs Parse accepts: the opening brace
+	// on the line after the key, and after an explicit key's ':'. The
+	// scan reads a line by itself (headersOpen), and knowing these for a
+	// headers key's needs the line before.
+	t.Run("a dropped comment on the line after the key", func(t *testing.T) {
+		for _, lines := range []string{
+			"        headers:\n          { # was plain-0123\n          X-K: SECRETVALUE-1 }\n",
+			"        ? headers\n        : { # was plain-0123\n          X-K: SECRETVALUE-1 }\n",
+		} {
+			text := head() + "streams:\n" + plainStream + lines
+			parseOK(t, text)
+			out := checkMask(t, text, headerSecret)
+			assert.Contains(t, string(out), "{ # was plain-0123\n")
+		}
+	})
+
+	// A tag or an anchor between the key and the brace does not hide the
+	// key from the scan.
+	t.Run("a tagged flow mapping", func(t *testing.T) {
+		for _, lines := range []string{
+			"        headers: !!map { # was Bearer SECRETVALUE-2\n          X-K: SECRETVALUE-1 }\n",
+			"        headers: &a !!map [ # was Bearer SECRETVALUE-2\n          SECRETVALUE-1 ]\n",
+			"        headers: !!map { # was Bearer SECRETVALUE-2\n          X-K: xxxxx }\n",
+		} {
+			checkMask(t, head()+"streams:\n"+plainStream+lines, headerSecret)
+		}
+	})
+
 	t.Run("headersOpen", func(t *testing.T) {
-		for _, before := range []string{"headers:", "  headers: { ", "- HEADERS : [[{", "'headers': {", `{"Headers":[`} {
+		for _, before := range []string{
+			"headers:", "  headers: { ", "- HEADERS : [[{", "'headers': {", `{"Headers":[`,
+			"headers: !!map { ", "headers: &a !!map {", "headers: [ !!str ", "{headers: !t{",
+		} {
 			assert.True(t, headersOpen(before), before)
 		}
-		for _, before := range []string{"", "headers", "x-headers: {", "response_headers: {", "headers: {a: b, ", "headers: x ", "url: ["} {
+		for _, before := range []string{"", "headers", "x-headers: {", "response_headers: {", "headers: {a: b, ", "headers: x ", "url: [", "url: !!map {", "!!map {", "headers: x !!map {"} {
 			assert.False(t, headersOpen(before), before)
 		}
 	})
@@ -197,6 +228,10 @@ z:
 		assert.True(t, commentStart("a\u2028#b", 4))
 		assert.False(t, commentStart("a#b", 1))
 		assert.False(t, commentStart("a:#b", 2))
+		assert.False(t, commentStart("%a\nb#c", 4))
+		// A directive's line: the parser ends a word at the '#'.
+		assert.True(t, commentStart("%YAML 1.1#b", 9))
+		assert.True(t, commentStart("a: 1\r%YAML 1.1#b", 14))
 	})
 
 	t.Run("nothing to hide", func(t *testing.T) {
@@ -373,6 +408,23 @@ func TestMaskHeaderComments(t *testing.T) {
 			// Written in place: only the values changed.
 			assert.Equal(t, strings.NewReplacer("SECRETVALUE", "xxxxx", "{a: SECRETVALUE}", "xxxxx").Replace(text), string(out))
 		}
+	})
+
+	// A comment glued to a directive: the parser ends the version number
+	// at the '#', so it is a comment, and Parse accepts the config.
+	t.Run("after a directive", func(t *testing.T) {
+		cfg := "\n---\n" + head() + "streams:\n" + plainStream
+		for _, first := range []string{
+			"%YAML 1.1#token=SECRETVALUE",
+			"%YAML 1.1#X-Api-Key: SECRETVALUE",
+			"%YAML 1.1 # Cookie: SECRETVALUE",
+			"%TAG !e! tag:example.com,2000: #token=SECRETVALUE",
+		} {
+			parseOK(t, first+cfg)
+			checkMask(t, first+cfg, headerSecret)
+		}
+		assert.Equal(t, "#token= xxxxx", maskHeaderText("#token=SECRETVALUE", true))
+		assert.Equal(t, "#token=SECRETVALUE", maskHeaderText("#token=SECRETVALUE", false))
 	})
 
 	// Inside a headers block: a header commented out, and an old value
@@ -688,6 +740,8 @@ var fuzzHeaderShapes = []string{
 	"headers: # V\n  N: x\n",
 	"headers: {N: x} # V\n",
 	"headers: { # V\n  N: x}\n",
+	"headers: !!map { # V\n  N: x}\n",
+	"%YAML 1.1#N: V\n---\nx: 1\n",
 	"headers: [ # V\n  x]\n",
 	"headers: {N: x, # V\n  M: y}\n",
 	"# N: V\n",

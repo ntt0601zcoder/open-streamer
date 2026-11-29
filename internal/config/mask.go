@@ -539,13 +539,24 @@ func (s *scan) region(str string, r span) string {
 }
 
 // headersOpen reports whether before, the text before a '#', ends with a
-// headers key, in any ASCII case, its ':' and then nothing but blanks and
-// the opening brackets of flow collections. The key is not preceded by a
+// headers key, in any ASCII case, its ':' and then nothing but blanks, the
+// opening brackets of flow collections and their tags and anchors. The key is not preceded by a
 // token character other than a quote, as in headerRest's rule a.
 func headersOpen(before string) bool {
 	i := len(before)
-	for i > 0 && strings.IndexByte(" \t{[", before[i-1]) >= 0 {
-		i--
+	for {
+		for i > 0 && strings.IndexByte(" \t{[", before[i-1]) >= 0 {
+			i--
+		}
+		// A tag or an anchor of the collection: "headers: !!map {".
+		j := i
+		for j > 0 && strings.IndexByte(" \t{[", before[j-1]) < 0 {
+			j--
+		}
+		if j == i || before[j] != '!' && before[j] != '&' {
+			break
+		}
+		i = j
 	}
 	if i == 0 || before[i-1] != ':' {
 		return false
@@ -566,7 +577,9 @@ func headersOpen(before string) bool {
 
 // commentStart reports whether the parser may start a comment at the '#'
 // at s[at]: at the start of a line, or after a blank, a flow indicator or
-// a closing quote. After anything else the '#' is a byte of a scalar.
+// a closing quote; and anywhere on a directive's line, one that starts
+// with '%', where the parser ends a word at a '#' ("%YAML 1.1#a comment").
+// After anything else the '#' is a byte of a scalar.
 func commentStart(s string, at int) bool {
 	if at == 0 {
 		return true
@@ -579,7 +592,11 @@ func commentStart(s string, at int) bool {
 			return true
 		}
 	}
-	return false
+	line := 0 // where the '#''s line starts
+	if i := strings.LastIndexAny(s[:at], "\n\r"); i >= 0 {
+		line = i + 1
+	}
+	return s[line] == '%'
 }
 
 // commentTokens returns a comment's line with each URL-shaped token
