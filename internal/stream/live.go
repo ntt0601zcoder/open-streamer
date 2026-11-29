@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
@@ -94,7 +95,7 @@ func sameWatermark(a, b spec.Stream) bool {
 // watermark, the audio language and maybe the outputs, without ending a
 // session (R-E3, R-E4, R-L5).
 // Run goroutine only. It never holds s.mu across a call into the pipeline or
-// the transcoder: SetInputs waits for the pipeline's loop, whose OnEvent
+// the transcoder: SetSources waits for the pipeline's loop, whose OnEvent
 // takes s.mu, and Status must not wait behind either.
 func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 	// 1. The spec first, so that the status never shows a new active input
@@ -105,22 +106,28 @@ func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 	if !sameWatermark(old, new) {
 		_ = s.applyWatermark(g, new)
 	}
-	// 3. The inputs.
-	if urls := inputsOf(new); !slices.Equal(inputsOf(old), urls) {
-		set := g.pipe.SetInputs
+	// 3. The inputs, compared whole (R-D13): a URL, program, PIDs, headers
+	// or timeout_sec that changed. The pipeline reopens an input whose
+	// source changed and keeps one whose timeout_sec alone did.
+	if was, srcs := sourcesOf(old), sourcesOf(new); !slices.EqualFunc(was, srcs, ingest.Input.Equal) {
+		set := func(ctx context.Context) error { return g.pipe.SetSources(ctx, srcs) }
 		if s.setInputs != nil {
-			set = s.setInputs
+			urls := inputsOf(new)
+			set = func(ctx context.Context) error { return s.setInputs(ctx, urls) }
 		}
-		err := set(g.ctx, urls)
+		err := set(g.ctx)
 		switch {
 		case err == nil:
-			// It may name an input that is gone.
-			s.clearErr(prefixInput)
+			// It may name an input that is gone. A timeout_sec edit keeps
+			// every input and its reader, and so the error of one.
+			if !slices.EqualFunc(was, srcs, ingest.Input.SameSource) {
+				s.clearErr(prefixInput)
+			}
 		case errors.Is(err, pipeline.ErrNotRunning), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			// The generation is ending: the next one is built from the new
 			// spec.
 		default:
-			// Check parsed these URLs, so this does not happen; it is
+			// Check parsed these inputs, so this does not happen; it is
 			// reported rather than assumed away.
 			s.fail(prefixInputs, err)
 			s.log.Error("stream: inputs not replaced", "err", err)

@@ -3,6 +3,8 @@ package stream
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,8 +94,9 @@ type Supervisor struct {
 	// tests of reattach's order; nothing sets it outside them.
 	published func(*View)
 	// setWatermark and setInputs, when set, stand in for the transcoder's
-	// SetWatermark and the pipeline's SetInputs. They are seams for the tests
-	// of the live edit; nothing sets them outside them.
+	// SetWatermark and the pipeline's SetSources; setInputs is handed the
+	// URLs alone. They are seams for the tests of the live edit; nothing sets
+	// them outside them.
 	setWatermark func(*transcode.Transcoder, *picture.Watermark) error
 	setInputs    func(context.Context, []string) error
 
@@ -145,11 +148,16 @@ func NewSupervisor(sp spec.Stream, env Env, after <-chan struct{}) *Supervisor {
 	return s
 }
 
-// cloneSpec returns a deep copy of sp: the supervisor keeps no slice its
-// caller can change. Redacted would copy too, but it hides the URLs.
+// cloneSpec returns a deep copy of sp: the supervisor keeps no slice or map
+// its caller can change, an input's PIDs and headers included. Redacted
+// would copy too, but it hides the URLs and the header values.
 func cloneSpec(sp spec.Stream) spec.Stream {
 	c := sp
 	c.Inputs = append([]spec.Input(nil), sp.Inputs...)
+	for i := range c.Inputs {
+		c.Inputs[i].PIDs = slices.Clone(c.Inputs[i].PIDs)
+		c.Inputs[i].Headers = maps.Clone(c.Inputs[i].Headers)
+	}
 	c.Layout = append([]string(nil), sp.Layout...)
 	if sp.Transcode != nil {
 		t := *sp.Transcode

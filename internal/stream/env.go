@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,9 +145,10 @@ func checkErr(what string, err error) error {
 // Listen-address overlaps are not checked here: they are the Manager's
 // claims, which see every stream and the server's listeners.
 func Check(sp spec.Stream, env Env) error {
+	srcs := sourcesOf(sp)
 	for i, in := range sp.Inputs {
 		if env.Open == nil {
-			if _, err := ingest.Parse(in.URL); err != nil {
+			if _, err := ingest.ParseInput(srcs[i]); err != nil {
 				return checkErr(fmt.Sprintf("inputs[%d]", i), err)
 			}
 		}
@@ -324,6 +326,23 @@ func inputsOf(sp spec.Stream) []string {
 	out := make([]string, len(sp.Inputs))
 	for i, in := range sp.Inputs {
 		out[i] = in.URL
+	}
+	return out
+}
+
+// sourcesOf returns the spec's inputs as the pipeline opens them, by
+// priority: each URL with its options. The PIDs and the headers are copies
+// (ingest.NewHeaders copies), so the result shares nothing with sp.
+func sourcesOf(sp spec.Stream) []ingest.Input {
+	out := make([]ingest.Input, len(sp.Inputs))
+	for i, in := range sp.Inputs {
+		out[i] = ingest.Input{
+			URL:     in.URL,
+			Program: in.Program,
+			PIDs:    slices.Clone(in.PIDs),
+			Headers: ingest.NewHeaders(in.Headers),
+			Timeout: time.Duration(in.TimeoutSec) * time.Second,
+		}
 	}
 	return out
 }

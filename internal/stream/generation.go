@@ -234,7 +234,7 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		g.ready[p.URL] = pusher
 	}
 	popt := pipeline.Options{
-		Inputs:   inputsOf(sp),
+		Sources:  sourcesOf(sp),
 		Env:      ingest.Env{Lookup: s.env.Lookup, TLS: s.env.clients.tls, HTTP: s.env.clients.http},
 		Open:     s.env.Open,
 		Layout:   layout,
