@@ -260,9 +260,11 @@ func b2f(b bool) float64 {
 
 // Collect writes the stream's series, each with stream=<name>. The series
 // of the stream itself are always written, but for the input's SRTP
-// counters, written while the active reader has them; those of its hubs,
-// packagers, transcoder and pushes only while a generation runs, and they
-// count from zero in every generation.
+// counters, which are written while the active reader has them and count
+// from zero for every reader: the series starts again at each failover and
+// reopen. Those of its hubs, packagers, transcoder and pushes are written
+// only while a generation runs, and they count from zero in every
+// generation.
 func (s *Supervisor) Collect(w *metrics.Writer) {
 	n := s.snapshot()
 	ps := n.pipeStats()
@@ -289,10 +291,12 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 	w.Counter("openstreamer_stream_unmapped_frames_total", "Frames of input tracks outside the layout.", float64(ps.Unmapped), stream)
 	w.Counter("openstreamer_stream_drift_breaks_total", "Timeline breaks made for clock drift.", float64(ps.Clock.DriftBreaks), stream)
 	// The active reader's SRTP counters, while it has them: an RTSP pull with
-	// an SRTP media.
+	// an SRTP media. They are the reader's own, so the series counts from
+	// zero for every reader.
 	const srtpDropped = "RTP and RTCP packets of the active input's SRTP media dropped, by reason: " +
 		"auth failed authentication, which includes a packet too malformed to carry a tag, an authentic packet " +
-		"of a ninth SSRC and a complete plain SR or RR on an SRTP track; replay was a replay."
+		"of a ninth SSRC, a complete plain SR or RR on an SRTP track and RTCP sent as the reader's own SSRC; " +
+		"replay was a replay. It counts from zero for every reader: it starts again at each failover and reopen."
 	if v, ok := ps.Input["srtp_auth_failures"]; ok {
 		w.Counter("openstreamer_stream_input_srtp_dropped_total", srtpDropped, float64(v), l("reason", "auth")...)
 	}

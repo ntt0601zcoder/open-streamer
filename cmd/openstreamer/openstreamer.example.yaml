@@ -50,8 +50,9 @@ server:
   # RTSP players: rtsp://host:5554/live/<stream>. udp also offers RTP over
   # UDP, on one port pair; without it RTP is interleaved on the TCP
   # connection. udp needs listen; with srtp it also serves RTSPS and may
-  # go with tls_listen alone, and with both listeners the two must name
-  # the same host.
+  # go with tls_listen alone. Only with srtp, udp and both listeners set,
+  # listen and tls_listen must name the same host: the one port pair
+  # serves both.
   rtsp:
     listen: ":5554"
     # RTSPS players: rtsps://host:5555/live/<stream>. Without srtp, RTP is

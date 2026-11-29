@@ -94,7 +94,7 @@ func (s *Server) collect(w *metrics.Writer) {
 				{"plain", x.Server.SRTCPPlain},
 			} {
 				w.Counter("openstreamer_output_srtcp_dropped_total",
-					"RTCP from the players of SRTP sessions that was dropped: it failed authentication, was a replay or was plain, by output and reason.",
+					"RTCP from the players of SRTP sessions that was dropped: it failed authentication (or was sent as the server's own SSRC), was a replay or was plain, by output and reason.",
 					float64(r.n), metrics.L("output", "rtsp"), metrics.L("reason", r.name))
 			}
 		}

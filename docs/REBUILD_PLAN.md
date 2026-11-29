@@ -1674,12 +1674,16 @@ Facts the code settled while it ran, beyond the rulings:
   per-stream series, not R-P15's `name`:
   `openstreamer_stream_input_srtp_dropped_total{stream,reason}`. It is
   written from the active reader's stats, so it counts from zero for every
-  reader and starts again at each failover or reopen. A wrong key never
-  feeds it: such an input yields no frame and never becomes active, and the
-  key's failure shows only in the stream's `last_error` (`rtsp: read: srtp:
-  no packet passed authentication`). `reason="auth"` also counts a packet
-  too malformed to carry a tag, an authentic packet of a ninth SSRC and a
-  complete plain SR or RR on an SRTP track. The server's
+  reader and starts again at each failover or reopen. A key that is wrong
+  for every SRTP media of the source never feeds it: such an input yields no
+  frame and never becomes active, and the key's failure shows only in the
+  stream's `last_error` (`rtsp: read: srtp: no packet passed
+  authentication`). A key that is wrong for one media while another
+  authenticates does feed it: one bad track shows as a steady
+  `reason="auth"` count. `reason="auth"` also counts a packet too malformed
+  to carry a tag, an authentic packet of a ninth SSRC, a complete plain SR
+  or RR on an SRTP track and RTCP sent as the client's own report SSRC (the
+  final fix wave, below). The server's
   `openstreamer_output_srtcp_dropped_total{output="rtsp",reason}` is
   written only while `server.rtsp.srtp` is on, from 0.
 - **R-P5, as built.** Its 455 row applies where the connection has no
@@ -1688,6 +1692,38 @@ Facts the code settled while it ran, beyond the rulings:
   404, as at HEAD. Either way no session runs under a key its client was not
   given. The TCP reply echoes the offered profile on every connection; on a
   plain one only `RTP/AVP/TCP` is TCP, so its bytes are unchanged.
+- **A reflected report is no sign of life** (the final review's finding 1,
+  a controller ruling under R-P11). SDES gives both ends one key, and a
+  context unprotects what it protected itself, so the server's own sender
+  reports, sent back from the client's RTCP address with the fresh index
+  each carries, passed authentication and held a UDP session open. The
+  server now refuses, before any context sees it, SRTCP whose sender SSRC is
+  one of the session's own track SSRCs, on the RTCP socket and on the
+  interleaved channel, and counts it `reason="auth"`
+  (`SRTCPAuthFailures`); the pull client refuses in the same way SRTCP sent
+  as its own report SSRC and counts it in `srtp_auth_failures`, and such a
+  packet is not "a packet that passed authentication" for
+  `rtsp: read: srtp: no packet passed authentication`. Proved by
+  `TestServerSRTCPInbound` (the session times out although its own reports
+  come back every 4 s), `TestServerSRTCPInRule` and
+  `TestClientUnprotectHostile`.
+- **Frozen exception 8** (controller ruling on the final fix wave; it
+  follows the plan's seven). An empty UDP datagram on the RTSP server's RTCP
+  port is ignored, whoever sent it, with `server.rtsp.srtp` on or off:
+  `ProtocolErrors` no longer counts a client's punch (our own pull client
+  sends one per track at `SETUP`), and `UDPStrangers` no longer counts a
+  stranger's. It is no sign of life, as before. Nothing else changes with
+  srtp off. Proved by `TestServerUDPEmptyDatagram`, and by `TestServerPlayUDP`
+  and the SRTP pair tests, which now see no protocol error at all.
+- **The host rule compares hosts, not spellings** (finding 17). With udp,
+  srtp and both listeners, `listen` and `tls_listen` name the same host when
+  their hosts are the same address: `""`, `0.0.0.0` and `::` are one (every
+  interface), an IP address is compared in its canonical text with its zone,
+  and a host that is no IP address is compared as written.
+- **The pull client takes the twin reply** (finding 13). A UDP `SETUP` that
+  offered `RTP/AVP` for a media with a key (ffmpeg writes its keys under
+  `RTP/AVP`) and is answered `RTP/SAVP` is UDP, with no fallback to TCP; for
+  a media without a key that answer stays no UDP answer.
 - **Protection errors on the server.** In `WritePackets` any error of the
   protecting pass ends the session (only `ErrExhausted` can happen). In
   `WriteRTCP` only `ErrExhausted` does: bytes that are no RTCP packet, which
@@ -1714,8 +1750,13 @@ Facts the code settled while it ran, beyond the rulings:
   `Block.Encrypt` would avoid it but loses the vectorised CTR.
   `BenchmarkProtectRTP` (1212-byte packets) measured 1.75 to 2.86 µs and
   1 allocation per packet on the host's Ryzen 7 3750H (423 to 691 MB/s).
+  The server protects a batch where `WritePackets` marshalled it, each
+  packet followed by the room of its tag, so SRTP adds no second buffer a
+  batch (the final fix wave), and an inbound interleaved SRTCP frame is
+  unprotected into one scratch buffer a connection.
 - **Listeners on a failed start.** `rtsp.Server.Serve` and `ServeTLS` on a
-  closed server close the listener they were given, and a `server.New` that
+  closed server, and those whose UDP pair fails to bind (the final fix
+  wave), close the listener they were given, and a `server.New` that
   fails after `startRTSPBoth` closes the RTSP listeners its `Serve` had not
   taken. That leak, not a port race, was what made `TestServerBindFailure`
   fail (5 of 14 runs at HEAD).
@@ -2651,16 +2692,18 @@ branches. That is a repository setting, which no commit can change.
 - redact and config (Task 1): a URL value that holds a control character
   (below 0x20, or 0x7f, other than a tab) is judged by its tokens (rule 4),
   so the tail of a secret that holds a space after it can show, as at base.
-- config (Task 1): the `#srt` scalar shape, a token-round gap that predates
-  M5c2b (a URL after a `#` in another URL's fragment value), is kept as a
-  `FuzzMask` seed.
+- config (Task 1): the `#srt` scalar shape is kept as a `FuzzMask` seed. It
+  is the fifth of R-P18's costs, in M5c2b's backlog above, and is not a
+  second item.
 - pkg/srtp (Task 2): a `Context` keeps its six raw session keys for life,
   since `export_test.go` needs them.
-- pkg/rtsp (Task 3): `Serve` leaves its listener open when the UDP pair
-  fails to bind (a path that predates M5c2b; `internal/server` closes it
-  itself).
-- The deferred minors of Tasks 1 to 7 that the final fix wave does not fix:
-  the controller adds them after the final review.
+- pkg/rtsp (Task 3): a datagram spoofed from a session's claimed RTCP
+  address costs the server at most 8 HMACs: it is tried under the context of
+  each of the session's tracks at that address, and a failed tag is one HMAC
+  a context. Nothing is tried for an address that is no session's.
+- pipeline (Task 1b): the optional third delay test for the acked window of
+  the fake-clock helper, and a test of the exact `>=` boundary of the
+  fail-back hold, are not written.
 
 ### Carried from M1
 
