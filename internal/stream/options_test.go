@@ -414,7 +414,7 @@ func TestStatusHidesHeaders(t *testing.T) {
 	s := r.start(sp)
 	require.Eventually(t, func() bool { return strings.Contains(s.Status().LastError, "401") }, waitFor, time.Millisecond,
 		"last error %q", s.Status().LastError)
-	t.Logf("the origin saw the header %d times", seen.Load())
+	assert.Positive(t, seen.Load(), "the header never reached the origin: the test tested nothing")
 
 	st := s.Status()
 	assert.Equal(t, []string{ingest.Redact(url)}, st.Inputs)
