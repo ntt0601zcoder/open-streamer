@@ -129,7 +129,7 @@ Not peers: VLC and GStreamer do not send an MPTS.
   1. the OpenAPI document's `Input` schema has four more properties;
   2. `spec.Input` holds a slice and a map, so it no longer compares with `==`; a test helper that must set every field (`full()` in `spec_test.go`) gains the four; the supervisor's copy of a spec (`supervisor.go:152`) copies each input's `PIDs` and `Headers` too;
   3. `newTSReader` and `openTS` take one more argument: `file_test.go:402` and `:438` and `minor_internal_test.go:45` pass `selection{}`;
-  4. `config.Mask` shows the mask for every scalar under a `headers` key, and for the comment lines of R-D11, which are not only headers': `# password: x`, `# token = x` and `# X-Anything: x` now show the mask. A config that already had such a key or such a comment is shown differently. `FuzzMask` and `FuzzViewsAgree` gain seeds;
+  4. `config.Mask` shows the mask for every scalar under a `headers` key, and for the comment lines of R-D11, which are not only headers': `# password: x`, `# token = x` and `# X-Anything: x` now show the mask. A config that already had such a key or such a comment is shown differently. `FuzzMask` gains seeds;
   5. `pipeline.Options` gains `Sources` and `OpenInput`, and `SetInputs` is `SetSources` of bare URLs; `mpegts.DemuxOptions` and `ts.DemuxOptions` gain `Program` and `PIDs`; a TS reader's `Stats()` has the key `pids_absent` only when `pids` is set;
   6. `stream.Check` reads an input through `ingest.ParseInput`; for an input without options its errors are `ingest.Parse`'s, text for text.
 - **House rules:**
@@ -203,13 +203,13 @@ type ProgramError struct {
 	More    bool // the PAT lists more than Listed holds
 }
 func (e *ProgramError) Error() string
+//   "mpegts: demux: program 202 is not in the PAT (it lists 101, 303)"
+//   "mpegts: demux: program 202 is not in the PAT (it lists 1, 2, …)"   with More
+//   "mpegts: demux: program 202 is not in the PAT (it lists no program)"
 
 // AbsentPIDs returns the PIDs of DemuxOptions.PIDs that the program's current PMT does not list, ascending; nil before
 // the first PMT and without PIDs.
 func (d *Demux) AbsentPIDs() []uint16
-//   "mpegts: demux: program 202 is not in the PAT (it lists 101, 303)"
-//   "mpegts: demux: program 202 is not in the PAT (it lists 1, 2, …)"   with More
-//   "mpegts: demux: program 202 is not in the PAT (it lists no program)"
 
 // internal/ts
 type DemuxOptions struct {
@@ -220,7 +220,7 @@ type DemuxOptions struct {
 func (d *Demuxer) AbsentPIDs() []uint16 // the mpegts.Demux's
 ```
 
-- [ ] **Step 1: The fixtures.** Add to `gen.sh`, in the style of its other clips: `h264_640_tone.ts` (the video of `h264_aac_640.ts` copied, with `-f lavfi -i sine=frequency=880` encoded as mono AAC for the video's length), then the Peers table's P1 command over `h264_aac.ts` and `h264_640_tone.ts`, writing `mpts_2prog.ts`. Run it with the host's ffmpeg 8; add two README rows (the tone clip; the programs 101 and 202 with their PMT, stream and PCR PIDs as `ffprobe` prints them). Check that the two programs' audio elementary streams differ (their md5), and say so in the README row. Run P1's command and the `ffprobe` line in `osv2-ci-peers:m4a` too and put both results in the task report, for the Peers table.
+- [ ] **Step 1: The fixtures.** Add to `gen.sh`, in the style of its other clips: `h264_640_tone.ts` (the video of `h264_aac_640.ts` copied, with `-f lavfi -i sine=frequency=880` encoded as mono AAC, cut with `-t 6`, not `-shortest`; measured to work on ffmpeg 6.1.1 and 8.0.1; the committed file is the host's 8), then the Peers table's P1 command over `h264_aac.ts` and `h264_640_tone.ts`, writing `mpts_2prog.ts`. Run it with the host's ffmpeg 8; add two README rows (the tone clip; the programs 101 and 202 with their PMT, stream and PCR PIDs as `ffprobe` prints them). Check that the two programs' audio elementary streams differ (their md5), and say so in the README row. Run P1's command and the `ffprobe` line in `osv2-ci-peers:m4a` too and put both results in the task report, for the Peers table.
 - [ ] **Step 2: Write the failing tests.**
 
 ```go
@@ -537,9 +537,9 @@ func TestSetSourcesSameURL(t *testing.T)
 func TestSetInputsStripsOptions(t *testing.T) // Sources [A{Program 2}]; SetInputs([A's URL]): A reopens without a program; Sources() is bare
 func TestSourcesOpenInput(t *testing.T)
 //   OpenInput set: it is called with the whole Input and Open is not. Only Open set: it gets in.URL.
-//   Neither set, so that a default that dropped the options would fail the row: Sources [{URL: mpts_2prog.ts, Program: 202}]
-//   plays program 202's frames (640 wide), and Sources [{URL: a file, Headers: one}] fails Run's parse or the open with
-//   "headers are for http and https inputs"
+//   Neither set, so that a default that dropped the options would fail the row: Sources [{URL: a file, Headers: one}] fails
+//   Run's parse or the open with "headers are for http and https inputs" (ingest.OpenInput was reached with the whole Input;
+//   the readers honour Program only from Task 7, which has the program row)
 func TestInputsShortForm(t *testing.T) // Options.Inputs alone behaves as at HEAD; Sources() returns bare inputs; Inputs() the URLs
 ```
 
@@ -660,7 +660,7 @@ func TestShortTimeoutIsThePipelines(t *testing.T)
 
 **Files:**
 - Modify: `internal/config/mask.go` (`node` 255, `comment` 401, `commentLine` 424–437, `maskPassText` 576, `item` 1463, `items` 1511, `strayMask` 1533–1546, `resolve`'s `keep` 1400–1433)
-- Test: `internal/config/headers_test.go` (new), `internal/config/mask_test.go` and `mask_adv_test.go` (seeds of `FuzzMask` and `FuzzViewsAgree` only)
+- Test: `internal/config/headers_test.go` (new), `internal/config/mask_test.go` (seeds of `FuzzMask` only)
 
 **Interfaces:**
 - Consumes: `spec.KeepHeaders`, `spec.HeaderField`, `spec.MaskRefusal` (Task 2).
@@ -687,7 +687,11 @@ type headerValue struct {
 // item gains: headers []headerValue // the scalar values, not !!binary, of the entry's headers mapping, in order
 ```
 
-The reviewer's standalone prototype of `headerRest` is `/tmp/claude-1000/-home-ntt-Desktop-workplace-open-streamer/858a4f09-9a80-4e1f-b5b6-fb2343b256fa/scratchpad/hdr/hdr.go`. It is a reference for the rule's shape (rule a's word boundary: `headers` is not preceded by a token character other than `'` and `#`, so `response_headers:` is not taken; rule b's pair: a `:` must be followed by a blank or the line's end). It was never run inside `commentLine`: its interplay with `wholeRest`, `commentTokens`, `restOfLine` and the settle loop (`mask.go:437`) is this task's to prove.
+The shape of `headerRest`, in two rules:
+- **rule a's word boundary:** `headers` is not preceded by a token character other than `'` and `#`, so `response_headers:` and `x-headers:` are not taken; an optional closing quote and blanks may stand before the `:` or `=`;
+- **rule b's pair:** after the `#`s, blanks, an optional `- ` and an optional opening quote, the name runs over token characters to an optional closing quote and blanks; a `:` must be followed by a blank or the line's end (`X-Time:12` is no pair), a `=` need not be.
+
+An aid, not a source: the round-2 reviewer ran this rule inside the real `mask.go` (the config, server, api and cmd suites unchanged, `FuzzMask` clean for 55 s with 240 header seeds, a header value that is a URL with a secret settling in one pass) and left that file at `.superpowers/sdd/m5d-aids/headerrest_integrated.go`. `.superpowers` is git-ignored, so the file is on this machine only and a worktree does not have it: read it from the main checkout.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -729,7 +733,7 @@ func TestHeadersYAMLScalars(t *testing.T)
 //   Parse: a value written 123 is the text "123"; a value written 0123 or 1e3 is refused by the number rule ("quote it if it is
 //   text"); a null value is refused by Validate (empty); two names equal but for case are refused; pids: [0x100] is refused
 //   by the number rule
-// FuzzMask and FuzzViewsAgree: seeds with a headers block, a flow mapping, and each hidden line of TestMaskHeaderComments,
+// FuzzMask: seeds with a headers block, a flow mapping, and each hidden line of TestMaskHeaderComments,
 //   the planted secret as the header's value
 ```
 
@@ -740,7 +744,7 @@ func TestHeadersYAMLScalars(t *testing.T)
   - `strayMask` (1533): the value scalars of the entry's `headers` mapping, the ones `item.headers` lists, are exempt when they are the bare mask, as the `url` scalar is. Everything else stays stray: a header's name, a `headers` value that is not a mapping, a masked URL token in a header's value, and the mask under any other key.
   - `keep` builds `[]spec.Input` of the resolved URLs and the `item.headers` values, for the sent and the stored entries, calls `spec.KeepHeaders`, sets each resolved scalar (a `change`), and refuses each `bad` with `spec.HeaderField`. In the branch over `maxList` every header value that is the mask is refused.
   - Every existing row passes unchanged. If one does not, stop and report the row; do not edit it.
-- [ ] **Step 4: Run** `go test -race -count=1 ./internal/config/ ./internal/server/`, then `GOMAXPROCS=2 go test -run '^$' -fuzz FuzzMask -fuzztime 30s ./internal/config/` three times and the same for `FuzzViewsAgree` once. Expect a pass and no new crasher.
+- [ ] **Step 4: Run** `go test -race -count=1 ./internal/config/ ./internal/server/`, then `GOMAXPROCS=2 go test -run '^$' -fuzz FuzzMask -fuzztime 30s ./internal/config/` three times. Expect a pass and no new crasher.
 - [ ] **Step 5: Commit** `feat(config): header values are masked and resolved, in the text and in its comments`
 
 ---
@@ -748,7 +752,7 @@ func TestHeadersYAMLScalars(t *testing.T)
 ### Task 7: Selection in the TS readers
 
 **Files:**
-- Modify: `internal/ingest/tsreader.go` (`newTSReader` 70, `openTS` 105), `internal/ingest/udp.go` (145), `internal/ingest/srt.go` (69, 225), `internal/ingest/file.go` (60), `internal/ingest/httpts.go` (192), `internal/ingest/hls.go` (`startRun` 807–835)
+- Modify: `internal/ingest/tsreader.go` (`newTSReader` 70, `openTS` 105), `internal/ingest/udp.go` (145), `internal/ingest/srt.go` (69, 225, `retire` 305–306), `internal/ingest/file.go` (60, `Stats` 147–153), `internal/ingest/httpts.go` (192), `internal/ingest/hls.go` (`startRun` 807–835, `endRun` 933–934)
 - Test: `internal/ingest/select_test.go` (new); `file_test.go:402`, `:438` and `minor_internal_test.go:45` gain the argument `selection{}`
 
 **Interfaces:**
@@ -772,6 +776,8 @@ func TestProgramEveryTSInput(t *testing.T)
 func TestPIDsEveryTSInput(t *testing.T)
 //   the same seven, PIDs {program 101's video PID}: Kinds() is {video}, no audio frame is read, and Stats() has pids_absent 0;
 //   PIDs {0, 4096, the video PID}: pids_absent is 2; without PIDs, Stats() has no such key
+//   pids_absent is a gauge, not a count: it is still 2 after the file's second pass (loop=1), after the SRT listener's second
+//   connection and after the HLS reader's second run (a playlist with a discontinuity), where a summed stat would read 4
 func TestProgramAbsentFailsInput(t *testing.T)
 //   Program 7 on the file and on UDP: OpenInput fails well within the context's 5 s; errors.As finds *mpegts.ProgramError; the
 //   text holds "program 7 is not in the PAT (it lists 101, 202)"
@@ -781,11 +787,14 @@ func TestProgramGoneFailsRead(t *testing.T)
 func TestProgramHLSFMP4(t *testing.T)
 //   an HLS playlist with EXT-X-MAP and Program 2: OpenInput fails with "program and pids need MPEG-TS segments"; a playlist
 //   whose second run has a map: Read fails with it after the first run's frames; without Program both play as at HEAD
+func TestProgramThroughPipeline(t *testing.T)
+//   a pipeline with neither Open nor OpenInput set and Sources [{URL: mpts_2prog.ts, Program: 202}]: the hub holds want(202)'s
+//   frames (640 wide, the tone's audio), none of program 101's
 func TestProgramHLSRendition(t *testing.T) // a variant with a separate audio rendition and Program set on a single-program variant: the rendition's audio is still read (R-D3)
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 -run 'ProgramEvery|PIDsEvery|ProgramAbsent|ProgramGone|ProgramHLS' ./internal/ingest/`. Expect compile errors, then failures.
-- [ ] **Step 3: Implement.** `newTSReader` passes `sel` into `ts.DemuxOptions`; with PIDs in `sel`, `tsReader.Stats` gains `pids_absent`, the length of the demuxer's `AbsentPIDs()` at the last snapshot (R-D7). Every `openTS` and `newTSReader` call passes `p.selection()` (the file reader and the SRT listener keep it in their struct, for later passes and connections); the HLS source passes it for the variant's runs and `selection{}` for an audio rendition's. In `startRun`, a segment with a map and a selection that is set returns `errors.New("program and pids need MPEG-TS segments")` before any fetch of the init segment. A `*ProgramError` needs no special path: it is a read error, and every reader already ends on one.
+- [ ] **Step 3: Implement.** `newTSReader` passes `sel` into `ts.DemuxOptions`; with PIDs in `sel`, `tsReader.Stats` gains `pids_absent`, the length of the demuxer's `AbsentPIDs()` at the last snapshot (R-D7). It is a gauge of the current reader. Three wrappers sum the stats of the readers they retired: `fileReader.Stats` adds `r.done` (`file.go:147–153`), `srtListener.retire` sums into `doneStat` (`srt.go:305–306`) and `hlsSource.endRun` sums into `done` (`hls.go:933–934`). None of them carries `pids_absent` into its retired totals: the key they report is the current reader's alone, and it is absent while there is none. Every `openTS` and `newTSReader` call passes `p.selection()` (the file reader and the SRT listener keep it in their struct, for later passes and connections); the HLS source passes it for the variant's runs and `selection{}` for an audio rendition's. In `startRun`, a segment with a map and a selection that is set returns `errors.New("program and pids need MPEG-TS segments")` before any fetch of the init segment. A `*ProgramError` needs no special path: it is a read error, and every reader already ends on one.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/ingest/`. Expect a pass; the three edited call sites are the only change to an existing test.
 - [ ] **Step 5: Commit** `feat(ingest): program and pids on every MPEG-TS input`
 
@@ -817,14 +826,15 @@ func TestSupervisorOptionEdit(t *testing.T)
 //   an edit that writes an empty pids list and an empty headers map where there was none: ChangeNone, nothing called
 //   with the setInputs seam set, an option-only edit still calls it, with the URLs
 //   an input with pids [0, its video PID] that becomes active: one debug line "stream: listed pids absent from the PMT" with
-//   input and count 1, and none for an input whose pids are all present
+//   input and count 1, and none for an input whose pids are all present. The env.Open fake sees no option, so the row's
+//   fake reader returns the key itself: Stats() is {"pids_absent": 1}, and {"pids_absent": 0} for the second input
 func TestStatusHidesHeaders(t *testing.T)
 //   a stream whose input has Authorization: "Bearer SECRETVALUE" and fails with 401: the Status JSON, the log and
 //   the stream's metrics text hold no "SECRETVALUE"; Status.Inputs is the redacted URL
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 -run 'CheckInputOptions|SourcesOf|SupervisorOptionEdit|StatusHidesHeaders' ./internal/stream/`. Expect compile errors, then failures.
-- [ ] **Step 3: Implement.** `Check` calls `ingest.ParseInput` on the input's `sourcesOf` form where it called `ingest.Parse(in.URL)`. The generation's `pipeline.Options` sets `Sources: sourcesOf(sp)` in place of `Inputs`; `Open: s.env.Open` and the test `Parse` stay. `applyLive`'s step 3 runs when the old and new sources differ by `slices.EqualFunc` with `ingest.Input.Equal`, and calls `g.pipe.SetSources(g.ctx, sources)`; the `setInputs` seam, when set, is called with the URLs as today. `inputsOf` stays for the status. The spec copy at `supervisor.go:152` copies each input's `PIDs` and `Headers`. On `EventActive`, when the pipeline's `Stats().Input` holds `pids_absent` over 0, the supervisor writes the debug line of R-D7 (the count and the input's index, no PID list and no URL).
+- [ ] **Step 3: Implement.** `Check` calls `ingest.ParseInput` on the input's `sourcesOf` form where it called `ingest.Parse(in.URL)`. The generation's `pipeline.Options` sets `Sources: sourcesOf(sp)` in place of `Inputs`; `Open: s.env.Open` and the test `Parse` stay. `applyLive`'s step 3 runs when the old and new sources differ by `slices.EqualFunc` with `ingest.Input.Equal`, and calls `g.pipe.SetSources(g.ctx, sources)`; the `setInputs` seam, when set, is called with the URLs as today. `inputsOf` stays for the status. The spec copy at `supervisor.go:152` copies each input's `PIDs` and `Headers`. On `EventActive`, when the pipeline's `Stats().Input` holds `pids_absent` over 0, the supervisor writes the debug line of R-D7 (the count and the input's index, no PID list and no URL). `Stats()` is never called under `s.mu`: it takes the pipeline's lock and the reader's.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/stream/ ./internal/server/`. Expect a pass, every existing test unchanged.
 - [ ] **Step 5: Commit** `feat(stream): input options reach the pipeline, and an option edit is live`
 
