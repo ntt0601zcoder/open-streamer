@@ -344,6 +344,7 @@ func TestSupervisorOptionEdit(t *testing.T) {
 		s := r.start(sp)
 		waitRunning(t, s)
 		gen := currentGen(s)
+		siblingActive := s.Status().ActiveInput == 0
 		next := cloneSpec(sp)
 		next.Inputs[1].Headers = map[string]string{"Authorization": "Bearer " + vHeader}
 		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)))
@@ -354,7 +355,11 @@ func TestSupervisorOptionEdit(t *testing.T) {
 		assert.Equal(t, 1, r.sc.opened(urlA), "input 0 was reopened")
 		assert.Zero(t, r.sc.closes(urlA), "input 0 was closed")
 		assert.Same(t, gen, currentGen(s), "a rebuild")
-		assert.Equal(t, 0, s.Status().ActiveInput)
+		if siblingActive {
+			// Either input may win the initial race; only when the sibling
+			// was active is its session expected to survive the edit.
+			assert.Equal(t, 0, s.Status().ActiveInput, "the sibling lost the active slot")
+		}
 	})
 
 	t.Run("a timeout_sec edit keeps an input's error", func(t *testing.T) {
