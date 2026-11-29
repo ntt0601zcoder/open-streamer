@@ -342,6 +342,83 @@ func TestDemuxProgramGoneFromLaterSection(t *testing.T) {
 	assert.Equal(t, []uint16{sVideo2}, pesPIDs(evs))
 }
 
+func TestDemuxProgramShrinkingPAT(t *testing.T) {
+	// Version 0 has two sections, program 7 in section 1. The PAT then
+	// shrinks to one section under the same transport_stream_id and
+	// version, without it: section 1 is no longer part of the PAT.
+	b := newTS().psi(0, patSectionN(0, 0, 1, 1, sPMT1)).psi(0, patSectionN(0, 1, 1, 7, sPMT2, 9, 900))
+	b.psi(sPMT2, pmtSection(7, 0, sVideo2, Stream{sVideo2, tH264}))
+	b.pes(sVideo2, pesBytes(1, -1, payloadOf(50, 1), true), 0)
+	b.psi(0, patSectionN(0, 0, 0, 1, sPMT1, 4, 400))
+	b.pes(sVideo2, pesBytes(2, -1, payloadOf(50, 2), true), 0)
+	_, evs, err := selectAll(t, b.bytes(), DemuxOptions{Program: 7})
+	assert.Equal(t, &ProgramError{Program: 7, Listed: []uint16{1, 4}}, programErr(t, err),
+		"the dropped section's programs are not listed")
+	assert.Equal(t, []uint16{sVideo2}, pesPIDs(evs))
+}
+
+func TestDemuxProgramSameVersionDrops(t *testing.T) {
+	// The PAT's content drops the program without a new version.
+	b := newTS().psi(0, patSection(0, 1, sPMT1, 2, sPMT2))
+	b.psi(sPMT2, pmtSection(2, 0, sVideo2, Stream{sVideo2, tH264}))
+	b.pes(sVideo2, pesBytes(1, -1, payloadOf(50, 1), true), 0)
+	b.psi(0, patSection(0, 1, sPMT1))
+	b.pes(sVideo2, pesBytes(2, -1, payloadOf(50, 2), true), 0)
+	_, evs, err := selectAll(t, b.bytes(), DemuxOptions{Program: 2})
+	assert.Equal(t, &ProgramError{Program: 2, Listed: []uint16{1}}, programErr(t, err))
+	assert.Equal(t, []uint16{sVideo2}, pesPIDs(evs))
+}
+
+func TestDemuxProgramsShareAPMTPID(t *testing.T) {
+	// Both programs' PMT sections are carried on one PID.
+	b := newTS().psi(0, patSection(0, 1, sPMT1, 2, sPMT1))
+	for i := range 3 {
+		b.psi(sPMT1, pmtSection(1, 0, sVideo1, Stream{sVideo1, tH264}),
+			pmtSection(2, 0, sVideo2, Stream{sVideo2, tH264}))
+		b.pes(sVideo1, pesBytes(int64(i), -1, payloadOf(50, 1), true), 0)
+		b.pes(sVideo2, pesBytes(int64(i), -1, payloadOf(50, 2), true), 0)
+	}
+	for program, video := range map[uint16]uint16{1: sVideo1, 2: sVideo2} {
+		d, evs := selectEOF(t, b.bytes(), DemuxOptions{Program: program})
+		pmts := pmtsOf(evs)
+		require.Len(t, pmts, 1, "program %d", program)
+		assert.Equal(t, program, pmts[0].Program)
+		assert.Equal(t, uint16(sPMT1), pmts[0].PID)
+		assert.Equal(t, []Stream{{video, tH264}}, pmts[0].Streams)
+		assert.Equal(t, []uint16{video, video, video}, pesPIDs(evs), "program %d", program)
+		assert.Zero(t, d.Stats().PSIErrors)
+		assert.Zero(t, d.Stats().CCErrors)
+	}
+}
+
+func TestDemuxPIDsInLaterPMT(t *testing.T) {
+	// The kept PID is a stream only from the PMT's second version on.
+	const a2 = 258
+	b := newTS().psi(0, patSection(0, 1, sPMT1))
+	b.psi(sPMT1, pmtSection(1, 0, sVideo1, Stream{sVideo1, tH264}))
+	b.pes(a2, pesBytes(1, -1, payloadOf(50, 1), true), 0) // not a stream yet
+	d := NewDemuxWithOptions(bytes.NewReader(b.bytes()), DemuxOptions{PIDs: []uint16{a2}})
+	ev, err := d.Next()
+	require.NoError(t, err)
+	require.NotNil(t, ev.PMT)
+	assert.Empty(t, ev.PMT.Streams)
+	assert.Equal(t, []uint16{a2}, d.AbsentPIDs())
+
+	b.psi(sPMT1, pmtSection(1, 1, sVideo1, Stream{sVideo1, tH264}, Stream{a2, tAAC}))
+	b.pes(sVideo1, pesBytes(2, -1, payloadOf(50, 2), true), 0)
+	b.pes(a2, pesBytes(3, -1, payloadOf(50, 3), true), 0)
+	d, evs := selectEOF(t, b.bytes(), DemuxOptions{PIDs: []uint16{a2}})
+	pmts := pmtsOf(evs)
+	require.Len(t, pmts, 2)
+	assert.Empty(t, pmts[0].Streams)
+	assert.Equal(t, []Stream{{a2, tAAC}}, pmts[1].Streams)
+	require.Equal(t, []uint16{a2}, pesPIDs(evs))
+	assert.Equal(t, int64(3), evs[2].PES.PTS)
+	assert.Nil(t, d.AbsentPIDs())
+	assert.Zero(t, d.Stats().CCErrors)
+	assert.Zero(t, d.Stats().LostPES)
+}
+
 func TestDemuxProgramMovesPMT(t *testing.T) {
 	const moved = 201
 	pmt := func() []byte { return pmtSection(2, 0, sVideo2, Stream{sVideo2, tH264}) }

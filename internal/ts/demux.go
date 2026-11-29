@@ -513,7 +513,8 @@ func (d *Demuxer) CCErrors() uint64 {
 }
 
 // AbsentPIDs returns the PIDs of DemuxOptions.PIDs that the program's current
-// PMT does not list, ascending; nil without PIDs. See mpegts.Demux.AbsentPIDs.
+// PMT does not list, ascending. It returns nil without PIDs and when the PMT
+// lists every one of them. See mpegts.Demux.AbsentPIDs.
 func (d *Demuxer) AbsentPIDs() []uint16 {
 	if d.dmx == nil {
 		return nil

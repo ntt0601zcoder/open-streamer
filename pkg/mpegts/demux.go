@@ -53,18 +53,21 @@ type DemuxStats struct {
 type DemuxOptions struct {
 	MaxPES   int // one PES; 0 means 8 << 20
 	MaxTotal int // all partial PES of this demux; 0 means 32 << 20
-	// Program is the program_number to demultiplex; 0 means the first program of the PAT.
+	// Program is the program_number to demultiplex; 0 means the first
+	// program of the PAT.
 	Program uint16
-	// PIDs, when not empty, are the elementary-stream PIDs kept of the program's PMT: a PMT event lists
-	// only those, and no other PID is tracked or assembled.
+	// PIDs, when not empty, are the elementary-stream PIDs kept of the
+	// program's PMT: a PMT event lists only those, and no other PID is
+	// tracked or assembled.
 	PIDs []uint16
 }
 
 // maxListed is the most program numbers a ProgramError holds.
 const maxListed = 16
 
-// ProgramError reports that the complete PAT does not list the selected program. Listed holds the
-// program numbers it does list, ascending, at most 16.
+// ProgramError reports that the complete PAT does not list the selected
+// program. Listed holds the program numbers it does list, ascending, at most
+// 16.
 type ProgramError struct {
 	Program uint16
 	Listed  []uint16
@@ -202,8 +205,9 @@ func NewDemuxWithOptions(r io.Reader, opt DemuxOptions) *Demux {
 	return d
 }
 
-// AbsentPIDs returns the PIDs of DemuxOptions.PIDs that the program's current PMT does not list, ascending; nil before
-// the first PMT and without PIDs.
+// AbsentPIDs returns the PIDs of DemuxOptions.PIDs that the program's current
+// PMT does not list, ascending. It returns nil before the first PMT, without
+// PIDs, and when the PMT lists every one of them.
 func (d *Demux) AbsentPIDs() []uint16 {
 	if !d.gotPMT || len(d.absent) == 0 {
 		return nil
@@ -375,7 +379,8 @@ func (d *Demux) onPAT(sec []byte) {
 // onPATWanted handles a current PAT section when DemuxOptions.Program names
 // the program. The sections of one (transport_stream_id, version) are held;
 // the program's PMT PID is that of the lowest-numbered held section that
-// lists it, so two sections that both list it do not take turns. When
+// lists it, so two sections that both list it do not take turns. Held
+// sections above the section's last_section_number are dropped. When
 // sections 0 to last_section_number are all held and none lists it, the
 // demux fails.
 func (d *Demux) onPATWanted(ls longSection) {
@@ -386,6 +391,9 @@ func (d *Demux) onPATWanted(ls longSection) {
 		clear(d.patSecs)
 		d.patTSID, d.patVersion, d.patHeld = ls.idExt, ls.version, true
 	}
+	// A PAT that shrank under the same pair: the sections above its last
+	// are no longer part of it.
+	maps.DeleteFunc(d.patSecs, func(n uint8, _ []patEntry) bool { return n > ls.last })
 	if d.patSecs == nil {
 		d.patSecs = map[uint8][]patEntry{}
 	}
