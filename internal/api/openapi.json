@@ -1397,6 +1397,39 @@
             "description": "The ingest URL. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
             "minLength": 1,
             "maxLength": 2048
+          },
+          "program": {
+            "type": "integer",
+            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https and file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "pids": {
+            "type": "array",
+            "description": "The elementary-stream PIDs of the selected program to keep, in decimal; absent or empty keeps them all. The PAT and the PMT are always read. A listed PID that is not an elementary stream of the program's current PMT selects nothing and is no error; when none of them is, the input fails. For the MPEG-TS inputs only, as program.",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8191
+            },
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "headers": {
+            "type": "object",
+            "description": "HTTP request headers, by name, for http and https inputs only. They are sent on every request of the input whose host and port are the URL's (an http URL on port 80 also sends them to https on port 443), and never to another host or port, by redirect or by playlist. A name is an RFC 9110 token of at most 64 bytes; framing and hop-by-hop headers, Range, Accept-Encoding and every If- header are refused, and names equal but for case are a repeat. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, without a space or tab at either end. Every value is write-only: a response shows xxxxx in its place, the names in the clear, and the mask written back keeps the stored value of the stored input with the same URL under the same name (case ignored); a mask that stands for no stored value is refused.",
+            "maxProperties": 16,
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "The input's start limit in seconds: how long an open may take to deliver the first frame before the attempt fails, in place of the default 10 s. It also raises, never lowers, the input's own connect, handshake and response-header budgets to this value. Absent or 0 keeps the defaults. It does not change the stall limit, the retry backoff or the fail-back hold.",
+            "minimum": 0,
+            "maximum": 300
           }
         },
         "required": [

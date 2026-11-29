@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,6 +25,15 @@ const (
 	MaxStreams    = 1000 // streams in one config
 )
 
+// Limits on one input's options.
+const (
+	MaxPIDs             = 32
+	MaxHeaders          = 16
+	MaxHeaderNameBytes  = 64
+	MaxHeaderValueBytes = 2048
+	MaxTimeoutSec       = 300
+)
+
 // Stream is one stream's document.
 type Stream struct {
 	Name          string     `json:"name" yaml:"name"`
@@ -36,9 +46,15 @@ type Stream struct {
 	Outputs       Outputs    `json:"outputs" yaml:"outputs"`
 }
 
-// Input is one source of a stream; the ingest URL forms apply.
+// Input is one source of a stream; the ingest URL forms apply. The options
+// beside the URL are all optional; with none set the input is read as its
+// URL alone.
 type Input struct {
-	URL string `json:"url" yaml:"url"`
+	URL        string            `json:"url" yaml:"url"`
+	Program    int               `json:"program,omitempty" yaml:"program,omitempty"`         // of a multi-program TS; 0: the first
+	PIDs       []int             `json:"pids,omitempty" yaml:"pids,omitempty"`               // the program's elementary streams to keep; empty: all
+	Headers    map[string]string `json:"headers,omitempty" yaml:"headers,omitempty"`         // of an http(s) input; values are write-only (R-D10)
+	TimeoutSec int               `json:"timeout_sec,omitempty" yaml:"timeout_sec,omitempty"` // the start budget; 0: 10 s
 }
 
 // Transcode is a stream's ladder.
@@ -153,11 +169,15 @@ func Decode(r io.Reader) (Stream, error) {
 // written back, is the stored document. It also replaces a non-empty
 // SRTPassphrase by the mask, and shows a URL that redact.URL cannot parse
 // (its "<invalid url>") as the bare mask: the same view config.Mask gives
-// of it (R-T8), and one that says a value is stored.
+// of it (R-T8), and one that says a value is stored. Every input header's
+// value is the mask too; the names are shown (R-D10).
 func (s Stream) Redacted() Stream {
 	c := s.clone()
 	for i := range c.Inputs {
 		c.Inputs[i].URL = redactedURL(c.Inputs[i].URL)
+		for name := range c.Inputs[i].Headers {
+			c.Inputs[i].Headers[name] = redact.Mask
+		}
 	}
 	for i := range c.Outputs.Push {
 		c.Outputs.Push[i].URL = redactedURL(c.Outputs.Push[i].URL)
@@ -219,8 +239,9 @@ func glued(u string) bool {
 func (s Stream) ETag() string {
 	b, err := json.Marshal(s.normal())
 	if err != nil {
-		// A Stream holds only strings, numbers, booleans, slices and
-		// pointers to structs of those, which always encode.
+		// A Stream holds only strings, numbers, booleans, slices, maps of
+		// strings to strings and pointers to structs of those, which always
+		// encode.
 		panic(fmt.Sprintf("spec: etag: %v", err))
 	}
 	return `"` + hex.EncodeToString(redact.Tag(b)[:8]) + `"`
@@ -254,9 +275,9 @@ func (s Stream) Assets() []string {
 	return slices.Compact(names)
 }
 
-// clone returns a deep copy of s; an empty slice stays empty.
+// clone returns a deep copy of s; an empty slice or map stays empty.
 func (s Stream) clone() Stream {
-	s.Inputs = slices.Clone(s.Inputs)
+	s.Inputs = cloneInputs(s.Inputs)
 	s.Layout = slices.Clone(s.Layout)
 	if s.Transcode != nil {
 		t := *s.Transcode
@@ -275,11 +296,28 @@ func (s Stream) clone() Stream {
 	return s
 }
 
-// normal returns a deep copy of s with every empty slice nil, and a layout
-// of video then audio, which is what an empty layout means, nil.
+// cloneInputs returns a deep copy of in: each input's PIDs and Headers are
+// copied; nil stays nil and empty stays empty.
+func cloneInputs(in []Input) []Input {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].PIDs = slices.Clone(out[i].PIDs)
+		out[i].Headers = maps.Clone(out[i].Headers)
+	}
+	return out
+}
+
+// normal returns a deep copy of s with every empty slice and map nil, and a
+// layout of video then audio, which is what an empty layout means, nil.
 func (s Stream) normal() Stream {
 	c := s.clone()
 	c.Inputs = nilIfEmpty(c.Inputs)
+	for i := range c.Inputs {
+		c.Inputs[i].PIDs = nilIfEmpty(c.Inputs[i].PIDs)
+		if len(c.Inputs[i].Headers) == 0 {
+			c.Inputs[i].Headers = nil
+		}
+	}
 	c.Layout = nilIfEmpty(c.Layout)
 	if slices.Equal(c.Layout, []string{"video", "audio"}) {
 		c.Layout = nil

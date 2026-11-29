@@ -3,9 +3,11 @@ package spec
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
@@ -38,6 +40,9 @@ func (s Stream) validate() error {
 	for i, in := range s.Inputs {
 		if err := checkURL(in.URL); err != nil {
 			return fmt.Errorf("inputs[%d].url: %w", i, err)
+		}
+		if err := in.checkOptions(i); err != nil {
+			return err
 		}
 	}
 	for i, l := range s.Layout {
@@ -212,6 +217,177 @@ func Quote(v string) string {
 		n--
 	}
 	return strconv.Quote(v[:n]) + "…"
+}
+
+// Ranges of an input's options.
+const (
+	maxProgram = 65535 // a program_number is 16 bits
+	maxPID     = 8191  // a PID is 13 bits
+)
+
+// checkOptions checks the options of input i (R-D3, R-D7, R-D9, R-D12):
+// program, pids, headers, then timeout_sec, and returns the first failure
+// with its whole field ("inputs[1].pids[0]: ..."). Which scheme takes which
+// option is ingest.ParseInput's rule, not this one.
+func (in Input) checkOptions(i int) error {
+	if in.Program < 0 || in.Program > maxProgram {
+		return fmt.Errorf("inputs[%d].program: %d, want 0 to %d", i, in.Program, maxProgram)
+	}
+	if n := len(in.PIDs); n > MaxPIDs {
+		return fmt.Errorf("inputs[%d].pids: %d pids, want at most %d", i, n, MaxPIDs)
+	}
+	for j, pid := range in.PIDs {
+		if pid < 0 || pid > maxPID {
+			return fmt.Errorf("inputs[%d].pids[%d]: %d, want 0 to %d", i, j, pid, maxPID)
+		}
+		if slices.Contains(in.PIDs[:j], pid) {
+			return fmt.Errorf("inputs[%d].pids[%d]: %d is repeated", i, j, pid)
+		}
+	}
+	if err := checkHeaders(i, in.Headers); err != nil {
+		return err
+	}
+	if in.TimeoutSec < 0 || in.TimeoutSec > MaxTimeoutSec {
+		return fmt.Errorf("inputs[%d].timeout_sec: %d, want 1 to %d", i, in.TimeoutSec, MaxTimeoutSec)
+	}
+	return nil
+}
+
+// forbiddenText is what Validate says of a header an input may not set.
+const forbiddenText = "may not be set: a framing or hop-by-hop header, or one the reader sets itself"
+
+// checkHeaders checks the headers of input i by R-D9, names in byte order
+// so that the first failure is the same every time. No error quotes a
+// value, and a name is quoted only when it is a token: a value pasted in a
+// name's place must not come back.
+func checkHeaders(i int, h map[string]string) error {
+	if n := len(h); n > MaxHeaders {
+		return fmt.Errorf("inputs[%d].headers: %d headers, want at most %d", i, n, MaxHeaders)
+	}
+	names := slices.Sorted(maps.Keys(h))
+	seen := make(map[string]bool, len(names)) // the names in lower case
+	for _, name := range names {
+		field := HeaderField(i, name)
+		if !headerName(name) {
+			return fmt.Errorf("%s: a header name is not a token", field)
+		}
+		if len(name) > MaxHeaderNameBytes {
+			return fmt.Errorf("%s: the name is %d bytes, want at most %d", field, len(name), MaxHeaderNameBytes)
+		}
+		if forbiddenHeader(name) {
+			return fmt.Errorf("%s: %s", field, forbiddenText)
+		}
+		lower := asciiLower(name)
+		if seen[lower] {
+			return fmt.Errorf("%s: is repeated (names are compared without case)", field)
+		}
+		seen[lower] = true
+		if err := checkHeaderValue(h[name]); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+	}
+	return nil
+}
+
+// checkHeaderValue checks one header value. Its errors never quote it.
+func checkHeaderValue(v string) error {
+	switch {
+	case v == "":
+		return errors.New("the value is empty")
+	case len(v) > MaxHeaderValueBytes:
+		return fmt.Errorf("the value is %d bytes, want at most %d", len(v), MaxHeaderValueBytes)
+	case v == redact.Mask:
+		return errors.New(maskNotSecret)
+	case !headerValue(v):
+		if blank(v[0]) || blank(v[len(v)-1]) {
+			return errors.New("the value starts or ends with a space or a tab")
+		}
+		return errors.New("the value holds a byte other than visible ASCII, a space or a tab")
+	}
+	return nil
+}
+
+// HeaderField is the field name of a header in an error:
+// inputs[1].headers["X-Key"]. The name is quoted by Quote, so a long one is
+// cut. A name that is not a token (headerName) is not quoted at all, and
+// the field is inputs[1].headers: a value pasted in a name's place must not
+// come back in an error (R-D9), Unmask's included, which runs before
+// Validate.
+func HeaderField(input int, name string) string {
+	field := "inputs[" + strconv.Itoa(input) + "].headers"
+	if !headerName(name) {
+		return field
+	}
+	return field + "[" + Quote(name) + "]"
+}
+
+// headerName reports whether s is a token of RFC 9110: one or more tchar,
+// which are the letters, the digits and !#$%&'*+-.^_`|~. Its length is not
+// judged here.
+func headerName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// forbiddenHeaders are the names an input may not set, in lower case
+// (R-D9): framing and hop-by-hop headers, and ones the reader sets itself
+// (Range) or relies on (Accept-Encoding, for Go's transparent gzip). Every
+// name that starts with "If-" is forbidden too: a conditional request may be
+// answered 304.
+var forbiddenHeaders = []string{
+	"host", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-connection",
+	"proxy-authorization", "upgrade", "te", "trailer", "expect", "range", "accept-encoding",
+}
+
+// forbiddenHeader reports whether an input may not set the header s, its
+// ASCII case ignored.
+func forbiddenHeader(s string) bool {
+	lower := asciiLower(s)
+	return slices.Contains(forbiddenHeaders, lower) || strings.HasPrefix(lower, "if-")
+}
+
+// headerValue reports whether s may be a header's value (R-D9): one or more
+// bytes, each visible ASCII (0x21 to 0x7E), a space or a tab, neither first
+// nor last a space or a tab. Its length is not judged here.
+func headerValue(s string) bool {
+	if s == "" || blank(s[0]) || blank(s[len(s)-1]) {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; !blank(c) && (c < 0x21 || c > 0x7e) {
+			return false
+		}
+	}
+	return true
+}
+
+// blank reports whether c is a space or a tab.
+func blank(c byte) bool {
+	return c == ' ' || c == '\t'
+}
+
+// asciiLower returns s with A to Z in lower case and every other byte as it
+// is. Unlike strings.ToLower it never changes a byte outside ASCII, so a
+// name is compared byte for byte with only the ASCII case folded.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // checkURL checks an input or push URL. Its errors never quote the URL,
