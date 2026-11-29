@@ -11,6 +11,7 @@ import (
 	"net"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,6 +185,19 @@ func srvAlive(t *testing.T, r *raw, srv *rtsp.Server, s *rtsp.ServerSession) {
 		t.Fatalf("the session ended: %v", s.Err())
 	default:
 	}
+}
+
+// srvExpired checks that the session, which the driven clock has taken past
+// its timeout, ends. The connection judges that at its next read deadline:
+// the poke brings one on, but the deadline it already had may come first, so
+// the session may be gone, and its connection closed, before the poke is
+// written or counted. Call it only after everything that needs the session
+// alive is done.
+func srvExpired(t *testing.T, r *raw, s *rtsp.ServerSession, what string) {
+	t.Helper()
+	_ = r.c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_, _ = r.c.Write([]byte(strings.Repeat("!", 20) + "\n"))
+	require.True(t, ended(s, 5*time.Second), what)
 }
 
 // srvSink collects the datagrams of one socket.
@@ -829,6 +843,10 @@ func TestServerSRTCPBetweenSetups(t *testing.T) {
 	// plain ones. Before the address is claimed they are a stranger's;
 	// between the claim and the track they meet a session with no context.
 	const floodSSRC, probeSSRC = 0x0f100d, 0x9a0be
+	// floodWindow is how many of the flood's plain reports may be unread:
+	// with the protected ones between them, far fewer datagrams than the
+	// smallest default socket buffer holds.
+	const floodWindow = 32
 	flood := srtp.NewContext(keys[0])
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -850,6 +868,26 @@ func TestServerSRTCPBetweenSetups(t *testing.T) {
 			}
 			_, _ = p.rtcp.WriteToUDP(b, to)
 			sent.Add(1)
+			if i%2 == 0 {
+				continue
+			}
+			// The flood goes as fast as the server reads, and no faster:
+			// past that the server's socket buffer overflows and the kernel
+			// drops datagrams, the test's own single reports among them.
+			// Every plain report of the flood is counted, as plain or as a
+			// stranger's, and at least half of the strangers (rounded down)
+			// are plain ones, since the two kinds alternate.
+			for plainSent := uint64(i/2 + 1); ; runtime.Gosched() {
+				st := srv.Stats()
+				if plainSent <= st.SRTCPPlain+st.UDPStrangers/2+floodWindow {
+					break
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
 		}
 	})
 	stopped := false
@@ -916,8 +954,7 @@ func TestServerSRTCPBetweenSetups(t *testing.T) {
 	assert.Zero(t, srv.Stats().Timeouts)
 	// And without one the session ends.
 	clock.add(8 * time.Second)
-	srvPoke(t, r, srv)
-	require.True(t, ended(s, 3*time.Second), "the session times out once the reports stop")
+	srvExpired(t, r, s, "the session times out once the reports stop")
 	assert.Equal(t, uint64(1), srv.Stats().Timeouts)
 }
 
@@ -1042,8 +1079,14 @@ func TestServerSRTCPInbound(t *testing.T) {
 		// The last sign of life was 4 s ago: at 6 and 8 s the session is
 		// within its 10 s, at 10 s it is not, although a plain report came
 		// every 2 s.
+		// The third report is read while the session is still within its
+		// timeout, and only then does the clock pass it: past the timeout the
+		// session ends at its connection's next read deadline, poke or not,
+		// and a report read after that would be a stranger's.
 		for i := range 3 {
-			clock.add(2 * time.Second)
+			if i < 2 {
+				clock.add(2 * time.Second)
+			}
 			_, err := p.rtcp.WriteToUDP(plain, to)
 			require.NoError(t, err)
 			want := base.SRTCPPlain + uint64(i) + 1
@@ -1052,8 +1095,8 @@ func TestServerSRTCPInbound(t *testing.T) {
 				srvAlive(t, r, srv, s)
 			}
 		}
-		srvPoke(t, r, srv)
-		require.True(t, ended(s, 3*time.Second), "plain reports do not keep the session alive")
+		clock.add(2 * time.Second)
+		srvExpired(t, r, s, "plain reports do not keep the session alive")
 		assert.Equal(t, base.Timeouts+1, srv.Stats().Timeouts)
 		assert.True(t, r.eof(2*time.Second))
 	})
@@ -1069,9 +1112,13 @@ func TestServerSRTCPInbound(t *testing.T) {
 		seen := 0
 		// The last sign of life was the PLAY: at 4 and 8 s the session is
 		// within its 10 s, at 12 s it is not, although one of the server's
-		// own reports came back every 4 s.
+		// own reports came back at 4 s and twice at 8 s. The last is read
+		// before the clock passes the timeout: past it the session ends at
+		// its connection's next read deadline, poke or not.
 		for i := range 3 {
-			clock.add(4 * time.Second)
+			if i < 2 {
+				clock.add(4 * time.Second)
+			}
 			got := p.rtcpIn.wait(t, seen+1, "the server's next sender report")
 			seen = len(got)
 			sr := got[seen-1]
@@ -1090,8 +1137,8 @@ func TestServerSRTCPInbound(t *testing.T) {
 				srvAlive(t, r, srv, s)
 			}
 		}
-		srvPoke(t, r, srv)
-		require.True(t, ended(s, 3*time.Second), "the server's own reports do not keep the session alive")
+		clock.add(4 * time.Second)
+		srvExpired(t, r, s, "the server's own reports do not keep the session alive")
 		assert.Equal(t, base.Timeouts+1, srv.Stats().Timeouts)
 		assert.True(t, r.eof(2*time.Second))
 	})
@@ -1318,20 +1365,21 @@ func TestServerSRTPUDPPlayer(t *testing.T) {
 	t.Run("plain reports alone do not", func(t *testing.T) {
 		pl := start(t)
 		// A plain report each second, no request: at 3.9 s the session is
-		// still within its timeout, at 4.5 s it is not, although a report
-		// came half a second before.
+		// still within its timeout, at 4.5 s it is not, although a fourth
+		// report came at 3.9 s.
 		for i := range 3 {
 			pl.clock.add(time.Second)
 			report(t, pl, uint64(i)+1)
 		}
 		pl.clock.add(900 * time.Millisecond)
 		srvAlive(t, pl.r, pl.srv, pl.s)
-		pl.clock.add(100 * time.Millisecond)
-		report(t, pl, 4)
-		pl.clock.add(500 * time.Millisecond)
+		// Everything that needs the session alive happens before the clock
+		// passes the timeout: once it has, the session ends at its
+		// connection's next read deadline, which may be at once.
 		unprotects(t, pl)
-		srvPoke(t, pl.r, pl.srv)
-		require.True(t, ended(pl.s, 3*time.Second), "the session ends with the timeout")
+		report(t, pl, 4)
+		pl.clock.add(600 * time.Millisecond)
+		srvExpired(t, pl.r, pl.s, "the session ends with the timeout")
 		assert.Equal(t, uint64(1), pl.srv.Stats().Timeouts)
 		assert.Zero(t, pl.srv.Stats().SRTCPAuthFailures)
 	})
