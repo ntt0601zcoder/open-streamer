@@ -21,6 +21,10 @@ exclude:
     # internal/stream, internal/api, internal/server and internal/e2e
     # tests, which go test does not count towards it without -coverpkg
     - ^internal/metrics/metricstest
+    # test-helper package: it is exercised by the internal/mux/fmp4 tests
+    # (and by later VOD and e2e tests), which go test does not count
+    # towards it without -coverpkg
+    - ^internal/mux/fmp4/fmp4test
     # cgo behind -tags libav, covered by the transcoder jobs; transcodetest
     # runs only in re-executed children
     - ^cmd/ostranscoder

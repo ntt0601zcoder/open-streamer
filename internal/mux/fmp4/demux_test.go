@@ -371,7 +371,7 @@ func TestDemuxMuxedInit(t *testing.T) {
 	}
 }
 
-func fixture(t *testing.T, path string) []byte {
+func fixture(t testing.TB, path string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -636,6 +636,22 @@ func TestDemuxSkipsUnsupportedTracks(t *testing.T) {
 		require.Equal(t, 0, f.Track)
 	}
 	sameFrames(t, video, out)
+}
+
+// An empty parameter set in the avcC record (found by FuzzFile) is skipped:
+// it once panicked in addTrack. The other sets still build the config.
+func TestDemuxEmptyParamSet(t *testing.T) {
+	init, frags := splitFile(t, fixture(t, fragPath))
+	in := decode(t, init).Init
+	avcC := in.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.AvcX.AvcC
+	avcC.SPSnalus = append([][]byte{{}}, avcC.SPSnalus...)
+	avcC.PPSnalus = append(avcC.PPSnalus, []byte{})
+	d, err := fmp4.NewDemuxer(encodeInit(t, in))
+	require.NoError(t, err)
+	frames, err := d.Segment(frags[0])
+	require.NoError(t, err)
+	require.NotEmpty(t, byTrack(frames, 0))
+	assert.Zero(t, d.Stats().DroppedNoConfig)
 }
 
 func TestDemuxHostile(t *testing.T) {

@@ -52,6 +52,16 @@ $F $(v 320x240) $(a 48000) -t 6 $X264 -c:a aac -ac 2 -b:a 64k -threads 1 -fflags
 FLV="-c copy -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -f flv"
 $F -i h264_aac.ts $FLV h264_aac.flv
 $F -i h265_aac51.ts $FLV h265_aac.flv
+# MP4, MOV and M4V: remuxed from the TS fixtures, so their frames are the source's. The MP4 has moov
+# last (ffmpeg's default), the faststart copy moov first; the MOV writes AAC as a QuickTime sound
+# description of version 1 with esds inside wave; HEVC is hvc1 in the MOV and hev1 in the MP4.
+MP4="-c copy -threads 1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact"
+$F -i h264_aac.ts $MP4 h264_aac.mp4
+$F -i h264_aac.ts $MP4 -movflags +faststart h264_aac_faststart.mp4
+$F -i h264_aac.ts $MP4 h264_aac.mov
+$F -i h264_aac.ts $MP4 h264_aac.m4v
+$F -i h265_aac51.ts $MP4 -tag:v hvc1 h265_aac.mov
+$F -i h265_aac51.ts $MP4 h265_aac.mp4
 # A second programme for the two-program clip: the video of h264_aac_640.ts with another audio, a mono
 # 880 Hz tone, so that the two programs differ in both tracks (-t 6, not -shortest: the tone has no end).
 $F -i h264_aac_640.ts -f lavfi -i sine=frequency=880 -t 6 -map 0:v -map 1:a -c:v copy -c:a aac -ac 1 -b:a 64k $BX h264_640_tone.ts

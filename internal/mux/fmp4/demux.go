@@ -62,7 +62,7 @@ type Demuxer struct {
 	byID    map[uint32]*track
 	trex    map[uint32]*mp4.TrexBox // every track's defaults, kept or not
 	skipped []string
-	cache   media.ConfigCache
+	cache   *media.ConfigCache // shared with a File's other passes; never copied
 	stats   DemuxStats
 }
 
@@ -93,14 +93,32 @@ type track struct {
 // a track of the demuxer; any other track is skipped with a reason (see
 // Skipped). An init without a usable track is an error.
 func NewDemuxer(init []byte) (*Demuxer, error) {
-	d, err := newDemuxer(init)
+	return NewDemuxerWithCache(init, nil)
+}
+
+// NewDemuxerWithCache is NewDemuxer with the ConfigCache its tracks' configs
+// go through, so that demuxers sharing one hand out the same Config pointer
+// for an unchanged config of a track index; nil: the demuxer's own. The
+// cache is not safe for concurrent use: the demuxers sharing it must not run
+// at the same time.
+func NewDemuxerWithCache(init []byte, cache *media.ConfigCache) (*Demuxer, error) {
+	d, err := newDemuxer(init, cache)
 	if err != nil {
 		return nil, fmt.Errorf("fmp4: demux init: %w", err)
 	}
 	return d, nil
 }
 
-func newDemuxer(init []byte) (*Demuxer, error) {
+// emptyDemuxer returns a demuxer without tracks whose configs go through
+// cache, or its own cache when cache is nil.
+func emptyDemuxer(cache *media.ConfigCache) *Demuxer {
+	if cache == nil {
+		cache = &media.ConfigCache{}
+	}
+	return &Demuxer{byID: map[uint32]*track{}, trex: map[uint32]*mp4.TrexBox{}, cache: cache}
+}
+
+func newDemuxer(init []byte, cache *media.ConfigCache) (*Demuxer, error) {
 	refs, err := walkBoxes(init)
 	if err != nil {
 		return nil, err
@@ -123,7 +141,7 @@ func newDemuxer(init []byte) (*Demuxer, error) {
 	if moov == nil {
 		return nil, errors.New("no moov box")
 	}
-	d := &Demuxer{byID: map[uint32]*track{}, trex: map[uint32]*mp4.TrexBox{}}
+	d := emptyDemuxer(cache)
 	if moov.Mvex != nil {
 		for _, trex := range moov.Mvex.Trexs {
 			d.trex[trex.TrackID] = trex
@@ -704,12 +722,16 @@ func splitNALUs(data []byte, size int) ([][]byte, error) {
 
 // takeSets stores the parameter sets among nalus, rebuilding the track's
 // config when they change, and returns the other NAL units except access
-// unit delimiters. A set without a readable ID leaves the track without a
-// config until a later set rebuilds one, as in the TS demuxer.
+// unit delimiters and empty units. A set without a readable ID leaves the
+// track without a config until a later set rebuilds one, as in the TS
+// demuxer.
 func (d *Demuxer) takeSets(t *track, nalus [][]byte) [][]byte {
 	var data [][]byte
 	dirty, bad := false, false
 	for _, n := range nalus {
+		if len(n) == 0 {
+			continue // an empty set of an avcC or hvcC record; samples have none
+		}
 		typ := t.nalType(n)
 		if t.isAUD(typ) {
 			continue
