@@ -123,8 +123,13 @@ func childStart(typ string, payload []byte) (int, bool) {
 // 12, pasp 8), and its container decoders then go on inside that box, which
 // checkDepth walked over as a leaf; but mp4ff only reads forward, so its
 // recursion is never deeper than the number of such types in the bytes,
-// whatever a decoder does. Real moov and moof boxes hold 15 to 30.
-const maxBoxNames = 64
+// whatever a decoder does. The bound leaves room for real files: each track
+// of a moov holds about 8 (an encrypted one about 11), so a muxed HLS init of
+// many tracks stays far under it, as do the fixtures (at most 23); and
+// recursion 1024 deep costs mp4ff well under a megabyte of stack and no
+// noticeable time, where a million levels overflowed the stack and 20,000
+// took seconds.
+const maxBoxNames = 1024
 
 // errBoxNames reports a box holding more than maxBoxNames container types.
 var errBoxNames = fmt.Errorf("boxes hold more than %d container box types", maxBoxNames)
