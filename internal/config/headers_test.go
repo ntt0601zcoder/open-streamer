@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -853,4 +854,45 @@ func FuzzHeaderValues(f *testing.F) {
 			t.Fatalf("Unmask(Mask(t), t) is not t: %v\n%q", err, in)
 		}
 	})
+}
+
+// TestMaskHeadersIsLinear is TestMaskIsLinear for what the header rules
+// read of a comment's region: a config of the largest size made of lines
+// each rule looks back or ahead from is masked in a time a request can
+// wait for. Every such walk stops at its line's end (headersOpen,
+// commentStart); when one did not, 400 KiB of "#x" lines took two minutes.
+func TestMaskHeadersIsLinear(t *testing.T) {
+	size, bound := MaxBytes, 8*time.Second
+	if raceEnabled {
+		size, bound = MaxBytes/4, 30*time.Second
+	}
+	word := strings.Repeat("y", 4000)
+	for name, c := range map[string]struct{ first, line string }{
+		"comments with no blank before them":   {"a: 1\n", "#x\n"},
+		"pairs with no blank before them":      {"a: 1\n", "#token=" + headerSecret + "\n"},
+		"keys and comments in turn":            {"", "a:\n#x\n"},
+		"a long word before a glued '#'":       {"", "a: " + word + "#x-k=" + word + "\n"},
+		"a long word before a comment":         {"", "a: " + word + " #x\n"},
+		"a long tag before a comment":          {"", "a: !" + word + " #x\n"},
+		"comments after a headers key":         {"", "headers: { # " + headerSecret + "\n}\n"},
+		"comments commented out many times":    {"a: 1\n", "# # # # # # # # - - - - # # X-K: " + headerSecret + "\n"},
+		"a directive's line and long comments": {"%YAML 1.1#" + word + "\n---\n", "a: x#" + word + "\n"},
+		"the word headers, many times a line":  {"a: 1\n", "# " + strings.Repeat("headers ", 500) + "\n"},
+		"wide breaks between pairs":            {"a: 1\n", "# n" + strings.Repeat("\u2028# X-K: v", 200) + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := c.first + strings.Repeat(c.line, (size-len(c.first))/len(c.line))
+			start := time.Now()
+			out, err := Mask([]byte(text))
+			took := time.Since(start)
+			if err != nil {
+				// A text that is not YAML is refused, in the same time.
+				var se *SyntaxError
+				require.ErrorAs(t, err, &se)
+			}
+			t.Logf("%d bytes in %s", len(text), took)
+			assert.Less(t, took, bound, "%d bytes", len(text))
+			assert.NotContains(t, string(out), headerSecret)
+		})
+	}
 }

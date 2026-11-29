@@ -540,8 +540,10 @@ func (s *scan) region(str string, r span) string {
 
 // headersOpen reports whether before, the text before a '#', ends with a
 // headers key, in any ASCII case, its ':' and then nothing but blanks, the
-// opening brackets of flow collections and their tags and anchors. The key is not preceded by a
-// token character other than a quote, as in headerRest's rule a.
+// opening brackets of flow collections and their tags and anchors. The
+// key is not preceded by a token character other than a quote, as in
+// headerRest's rule a. Only the line of the '#' is read: every walk back
+// stops at a line's end, so the work on a region is bounded by its line.
 func headersOpen(before string) bool {
 	i := len(before)
 	for {
@@ -550,7 +552,7 @@ func headersOpen(before string) bool {
 		}
 		// A tag or an anchor of the collection: "headers: !!map {".
 		j := i
-		for j > 0 && strings.IndexByte(" \t{[", before[j-1]) < 0 {
+		for j > 0 && strings.IndexByte(" \t{[\n\r", before[j-1]) < 0 {
 			j--
 		}
 		if j == i || before[j] != '!' && before[j] != '&' {
@@ -592,7 +594,7 @@ func commentStart(s string, at int) bool {
 			return true
 		}
 	}
-	line := 0 // where the '#''s line starts
+	line := 0 // where the line of the '#' starts
 	if i := strings.LastIndexAny(s[:at], "\n\r"); i >= 0 {
 		line = i + 1
 	}
