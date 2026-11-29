@@ -52,6 +52,9 @@ func (s *bySource) opened() []ingest.Input {
 func (s *timedSet) buildInputs(h *hub.Hub, opt Options) *Pipeline {
 	openInput := opt.OpenInput
 	opt.OpenInput = func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+		if s.beforeOpen != nil {
+			s.beforeOpen()
+		}
 		r, err := openInput(ctx, in)
 		if r == nil {
 			return r, err
@@ -129,16 +132,18 @@ func (e *events) failuresOf(in int) []Event {
 
 // ctxOpener is an input whose opens never return a reader: each blocks,
 // parked for stepTo, until its context ends. ctxs records each open's
-// context.
+// context, and at its fake time.
 type ctxOpener struct {
 	mu   sync.Mutex
 	ctxs []context.Context
+	at   []time.Duration
 }
 
 func (c *ctxOpener) opener(set *timedSet) *opener {
 	return &opener{next: func(_ int, ctx context.Context) (ingest.Reader, error) {
 		c.mu.Lock()
 		c.ctxs = append(c.ctxs, ctx)
+		c.at = append(c.at, set.ft.elapsed())
 		c.mu.Unlock()
 		set.park(ctx.Done())
 		return nil, ctx.Err()
@@ -148,10 +153,25 @@ func (c *ctxOpener) opener(set *timedSet) *opener {
 // first returns the context of the first open.
 func (c *ctxOpener) first(t *testing.T) context.Context {
 	t.Helper()
+	return c.ctx(t, 0)
+}
+
+// ctx returns the context of open n, from 0.
+func (c *ctxOpener) ctx(t *testing.T, n int) context.Context {
+	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	require.NotEmpty(t, c.ctxs, "never opened")
-	return c.ctxs[0]
+	require.Greater(t, len(c.ctxs), n, "opened %d times", len(c.ctxs))
+	return c.ctxs[n]
+}
+
+// openedAt returns the fake time of open n, from 0.
+func (c *ctxOpener) openedAt(t *testing.T, n int) time.Duration {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.Greater(t, len(c.at), n, "opened %d times", len(c.at))
+	return c.at[n]
 }
 
 func TestSourcesStartLimit(t *testing.T) {
@@ -219,10 +239,13 @@ func TestSourcesStartLimit(t *testing.T) {
 		f0 := ev.failuresOf(0)
 		require.Len(t, f0, 1)
 		assert.EqualError(t, f0[0].Err, "pipeline: start: no frame within the start timeout (10s)")
-		// The retry opens at 10.5 s, a step later at 10.52 s, and fails 3 s on.
-		stepTo(t, set, 13*time.Second+520*time.Millisecond-frameDur)
+		// The retry, after its backoff, fails 3 s after it opens.
+		stepTo(t, set, 11*time.Second)
+		start := c0.openedAt(t, 1)
+		require.Greater(t, start, 10*time.Second)
+		stepTo(t, set, start+3*time.Second-frameDur)
 		require.Len(t, ev.failuresOf(0), 1)
-		stepTo(t, set, 13*time.Second+520*time.Millisecond)
+		stepTo(t, set, start+3*time.Second)
 		f0 = ev.failuresOf(0)
 		require.Len(t, f0, 2)
 		assert.EqualError(t, f0[1].Err, "pipeline: start: no frame within the start timeout (3s)")
@@ -397,6 +420,51 @@ func TestSetSourcesTimeoutOnly(t *testing.T) {
 	assert.EqualError(t, f[1].Err, "pipeline: start: no frame within the start timeout (3s)")
 	assert.Len(t, r.src.opened(), 3, "A's two opens and B's one")
 	r.stop()
+
+	t.Run("during a search", func(t *testing.T) {
+		a, b, c := ingest.Input{URL: "fake://a"}, ingest.Input{URL: "fake://b"}, ingest.Input{URL: "fake://c"}
+		cb, cc := &ctxOpener{}, &ctxOpener{}
+		r := newSourceRig(t, func(set *timedSet) map[string]*opener {
+			src := source{marker: 0, gop: idxGOP}
+			oa := &opener{next: func(n int, _ context.Context) (ingest.Reader, error) {
+				if n == 0 {
+					return set.reader(append(src.frames(0, 2*time.Second), failAt(2*time.Second, errors.New("dropped")))), nil
+				}
+				return set.reader(nil), nil
+			}}
+			return map[string]*opener{"fake://a#0": oa, "fake://b#0": cb.opener(set), "fake://c#0": cc.opener(set)}
+		}, a, b, c)
+		waitActive(t, r.ev, 0)
+		// At start-up all three opened; A's activation closed B and C. A
+		// fails at 2 s and the search tries B, alone.
+		stepTo(t, r.set, 2*time.Second)
+		ob, oc := r.src.m["fake://b#0"], r.src.m["fake://c#0"]
+		waitOpens(t, ob, 2)
+		require.Equal(t, 1, oc.count())
+
+		c3 := ingest.Input{URL: "fake://c", Timeout: 3 * time.Second}
+		setSources(t, r.p, a, b, c3)
+		stepTo(t, r.set, 3*time.Second)
+		assert.Equal(t, 1, oc.count(), "a timeout edit opens nothing: the search goes on, one input at a time")
+		assert.Equal(t, 1, r.src.m["fake://a#0"].count(), "A waits for the search")
+		assert.Equal(t, 2, ob.count())
+		assert.NoError(t, cb.ctx(t, 1).Err(), "B's try goes on")
+		assert.Equal(t, -1, r.p.Stats().Active)
+
+		// B fails at its start limit, 10 s after its open; the search then
+		// tries C, with its new limit.
+		stepTo(t, r.set, cb.openedAt(t, 1)+10*time.Second)
+		require.Len(t, r.ev.failuresOf(1), 1)
+		waitOpens(t, oc, 2)
+		start := cc.openedAt(t, 1)
+		stepTo(t, r.set, start+3*time.Second-frameDur)
+		assert.Empty(t, r.ev.failuresOf(2))
+		stepTo(t, r.set, start+3*time.Second)
+		f := r.ev.failuresOf(2)
+		require.Len(t, f, 1)
+		assert.EqualError(t, f[0].Err, "pipeline: start: no frame within the start timeout (3s)")
+		r.stop()
+	})
 }
 
 func TestSetSourcesSameURL(t *testing.T) {

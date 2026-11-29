@@ -103,6 +103,16 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	if slices.EqualFunc(p.srcs, srcs, ingest.Input.Equal) {
 		return nil // nothing to change: a search goes on as it was
 	}
+	if slices.EqualFunc(p.srcs, srcs, ingest.Input.SameSource) {
+		// Only timeouts changed: every input keeps its place, its attempt and
+		// its retry state, and a search goes on as it was. The new timeouts
+		// apply from each input's next open.
+		p.mu.Lock()
+		p.srcs = srcs
+		p.opt.Inputs = urlsOf(srcs)
+		p.mu.Unlock()
+		return nil
+	}
 	passive := make([]bool, len(srcs))
 	for i, src := range srcs {
 		spec, err := p.opt.Parse(src.URL)
