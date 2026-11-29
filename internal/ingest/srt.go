@@ -14,6 +14,7 @@ import (
 	"github.com/datarhei/gosrt"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
 // defaultSRTLatency is the SRT latency in milliseconds when the URL has none.
@@ -210,7 +211,9 @@ func (l *srtListener) release() {
 }
 
 // nextPublisher waits for the next accepted publisher and reads up to its
-// PMT. A publisher that fails before its PMT is dropped and the wait goes on.
+// PMT. A publisher that fails before its PMT is dropped and the wait goes on,
+// but for one whose PAT lacks the input's program: that fails the input
+// (R-D5), since waiting would end in the start limit, without the reason.
 func (l *srtListener) nextPublisher(ctx context.Context) (*tsReader, error) {
 	for {
 		var conn srt.Conn
@@ -241,10 +244,17 @@ func (l *srtListener) nextPublisher(ctx context.Context) (*tsReader, error) {
 		if closed {
 			return nil, errSRTClosed
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || programAbsent(err) {
 			return nil, srtErr(l.rawURL, "open", err)
 		}
 	}
+}
+
+// programAbsent reports whether err says that the PAT lacks the input's
+// program.
+func programAbsent(err error) bool {
+	var pe *mpegts.ProgramError
+	return errors.As(err, &pe)
 }
 
 // errSRTClosed is returned by Read after Close.
@@ -301,6 +311,10 @@ func (l *srtListener) Read() (Frame, error) {
 		l.mu.Unlock()
 		if closed {
 			return Frame{}, errSRTClosed
+		}
+		if programAbsent(err) {
+			// The publisher's PAT dropped the program: the input fails (R-D5).
+			return Frame{}, srtErr(l.rawURL, "read", err)
 		}
 		// The publisher is gone: retire it and wait for the next.
 		l.retire(cur)
