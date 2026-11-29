@@ -229,28 +229,56 @@ func m5dUDP(port int, in spec.Input) spec.Input {
 	return in
 }
 
-// m5dTables sends the first datagram of data, the fixture's tables (its PAT
-// and both PMTs), to a local UDP port every 50 ms until the returned stop is
-// called or the test ends. sendTS will not do for an input that fails at the
-// PAT: it closes its socket, and a write to a closed port is refused. Here a
-// refusal is ignored, and the input's next open gets the tables again.
-func m5dTables(t *testing.T, port int, data []byte) (stop func()) {
+// m5dSendLoop sends data to a local UDP port again and again, seven TS
+// packets per datagram, each pass paced in real time by its PCRs (as sendTS
+// paces) and followed by a 50 ms pause, until the returned stop is called or
+// the test ends. A refused write is ignored: an input that fails, or one an
+// edit reopens, closes its socket, and a write to a closed port is refused
+// (sendTS fails the test on one). The input's next socket gets the next
+// datagrams.
+func m5dSendLoop(t *testing.T, port int, data []byte) (stop func()) {
 	t.Helper()
 	conn, err := new(net.Dialer).DialContext(t.Context(), "udp", "127.0.0.1:"+strconv.Itoa(port))
 	require.NoError(t, err)
 	quit, done := make(chan struct{}), make(chan struct{})
+	wait := func(d time.Duration) bool {
+		if d <= 0 {
+			return true
+		}
+		tm := time.NewTimer(d)
+		defer tm.Stop()
+		select {
+		case <-quit:
+			return false
+		case <-t.Context().Done():
+			return false
+		case <-tm.C:
+			return true
+		}
+	}
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(50 * time.Millisecond)
-		defer tick.Stop()
+		const datagram = 7 * mpegts.PacketSize
 		for {
-			_, _ = conn.Write(data[:7*mpegts.PacketSize]) // refused while the input is closed
-			select {
-			case <-quit:
+			start := time.Now()
+			first, reached := int64(-1), int64(0)
+			for off := 0; off < len(data); off += datagram {
+				chunk := data[off:min(off+datagram, len(data))]
+				for p := 0; p+mpegts.PacketSize <= len(chunk); p += mpegts.PacketSize {
+					if pcr, ok := pcrOf(chunk[p : p+mpegts.PacketSize]); ok {
+						if first < 0 {
+							first = pcr
+						}
+						reached = max(reached, pcr-first)
+					}
+				}
+				if !wait(time.Until(start.Add(media.ToDuration(reached)))) {
+					return
+				}
+				_, _ = conn.Write(chunk) // refused while the input's socket is closed
+			}
+			if !wait(50 * time.Millisecond) {
 				return
-			case <-t.Context().Done():
-				return
-			case <-tick.C:
 			}
 		}
 	}()
@@ -266,13 +294,25 @@ func m5dTables(t *testing.T, port int, data []byte) (stop func()) {
 	return stop
 }
 
-// m5dSettled waits until the tap holds n video frames and then for 1 s
-// more, and returns its media.
-func m5dSettled(t *testing.T, what string, r *hubRecorder, n int) m5dMedia {
+// m5dHold is how long m5dSettled watches a tap's counts stay put.
+const m5dHold = 2 * time.Second
+
+// m5dSettled waits until the tap holds at least video video frames and
+// audio audio frames, then requires that the counts stay put for m5dHold
+// (a duplicate, or a frame that should not be there, arriving late), and
+// returns the media.
+func m5dSettled(t *testing.T, what string, r *hubRecorder, video, audio int) m5dMedia {
 	t.Helper()
-	m5aUntil(t, m5aWait, func() bool { return m5b1Video(r) >= n }, "%s: %d video frames in the hub", what, n)
-	time.Sleep(time.Second)
-	return m5dOf(m5b1Frames(r))
+	m5aUntil(t, m5aWait, func() bool {
+		got := m5dOf(m5b1Frames(r))
+		return len(got.video) >= video && len(got.audio) >= audio
+	}, "%s: %d video and %d audio frames in the hub", what, video, audio)
+	got := m5dOf(m5b1Frames(r))
+	time.Sleep(m5dHold)
+	again := m5dOf(m5b1Frames(r))
+	require.Len(t, again.video, len(got.video), "%s: video frames, %v later", what, m5dHold)
+	require.Len(t, again.audio, len(got.audio), "%s: audio frames, %v later", what, m5dHold)
+	return again
 }
 
 // TestM5dProgram: a server; stream "p202" reads udp://127.0.0.1:<port> with
@@ -312,7 +352,7 @@ func TestM5dProgram(t *testing.T) {
 	for _, n := range []int{202, 101} {
 		sent = append(sent, sendTS(t, ports[n], data))
 	}
-	stopTables := m5dTables(t, ports[7], data)
+	stopTables := m5dSendLoop(t, ports[7], data[:7*mpegts.PacketSize])
 
 	// p7, while its port is sent the fixture's tables: its first input fails
 	// at the PAT, and the file is active.
@@ -336,7 +376,7 @@ func TestM5dProgram(t *testing.T) {
 	for _, n := range []int{202, 101} {
 		want := m5dProgram(t, n)
 		what := fmt.Sprintf("p%d", n)
-		got := m5dSettled(t, what, taps[n], len(want.video))
+		got := m5dSettled(t, what, taps[n], len(want.video), len(want.audio)-m5dLead)
 		m5dRequireSame(t, what, want, got)
 		assert.Equal(t, want.width, got.width, "%s: the video's width", what)
 		assert.Equal(t, want.channels, got.channels, "%s: the audio's channels", what)
@@ -399,24 +439,23 @@ func TestM5dPIDs(t *testing.T) {
 	assert.Equal(t, "video", st.Tracks[0].Kind, "pids' track")
 	m5dVideoOnly(t, m, "pids")
 	<-sent
-	got := m5dSettled(t, "pids", tap, 1)
+	got := m5dSettled(t, "pids", tap, len(m5dProgram(t, 101).video), 0)
 	assert.NotEmpty(t, got.video, "video frames in the hub")
 	assert.Empty(t, got.audio, "audio frames in the hub")
 	t.Logf("pids [video]: %d video and %d audio frames in the hub", len(got.video), len(got.audio))
 
 	sp.Inputs = []spec.Input{m5dUDP(port, spec.Input{Program: 101, PIDs: []int{m5dVideo101, m5dAudio101}})}
 	m5b1Put(t, m, sp, "live")
-	// The edit reopens the input: a datagram sent before the new socket is
-	// bound is lost, which only shortens what the hub gets.
-	time.Sleep(500 * time.Millisecond)
-	waitBound(t, port)
+	// The edit reopens the input. The fixture is sent in a loop, ignoring
+	// refusals, until audio arrives: what reaches the old socket, or none,
+	// is lost, and the new socket gets the next pass.
 	video := len(got.video)
-	sent = sendTS(t, port, data)
+	stop := m5dSendLoop(t, port, fixtureBytes(t, "mpts_2prog.ts"))
 	m5aUntil(t, m5aWait, func() bool {
 		a := m5dOf(m5b1Frames(tap))
 		return len(a.audio) > 0 && len(a.video) > video
 	}, "audio frames in the hub after the edit")
-	<-sent
+	stop()
 	got = m5dOf(m5b1Frames(tap))
 	t.Logf("pids [video, audio]: %d video and %d audio frames in the hub in all", len(got.video), len(got.audio))
 }
@@ -593,10 +632,14 @@ func (o *m5dOrigin) served(t *testing.T, since time.Time, sent int, suffix strin
 }
 
 // m5dHeaders is the server of the header scenarios: a debug-level server
-// with stream src (the looping fixture, HLS and HTTP-TS on), the origin in
-// front of its media listener, and the streams hls and ts, which pull
-// src's HLS-TS playlist and its HTTP-TS through the origin with
-// m5dSecret1, and nohdr, which pulls the playlist without the header.
+// with stream src (HLS and HTTP-TS on), the origin in front of its media
+// listener, and the streams hls and ts, which pull src's HLS-TS playlist
+// and its HTTP-TS through the origin with m5dSecret1, and nohdr, which
+// pulls the playlist without the header. src reads an m5b1Clip, one pass
+// without a loop: the looping fixture's 6 s epochs reach the pulls as
+// discontinuities, each of which can close a very short segment that
+// slides their HLS window faster than a reader fetches it, and a segment
+// out of the window is a 404 at once (internal/output/live/http.go).
 type m5dHeaders struct {
 	m             *m5a
 	o             *m5dOrigin
@@ -618,8 +661,9 @@ func m5dPull(name, u string, headers map[string]string) spec.Stream {
 // m5dHeaderServer starts the server of the header scenarios and its origin.
 func m5dHeaderServer(t *testing.T) *m5dHeaders {
 	t.Helper()
+	clip := m5b1Clip(t, testpeer.Require(t, "ffmpeg"))
 	m := m5c2aDebugServer(t)
-	m5b1Create(t, m, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: spec.Outputs{HLS: true, HTTPTS: true}})
+	m5b1Create(t, m, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: clip}}, Outputs: spec.Outputs{HLS: true, HTTPTS: true}})
 	m.listed(t, "src", 2)
 	o := m5dNewOrigin(t, m.addrs.HTTP)
 	h := &m5dHeaders{
@@ -637,9 +681,9 @@ func m5dHeaderServer(t *testing.T) *m5dHeaders {
 }
 
 // TestM5dHeaders: a debug-level server with stream "src" (a file, HLS and
-// HTTP-TS on). The header origin of the Peers section fronts it; the proxy
-// removes Authorization before it forwards, so the server's own outputs
-// never see it. Stream "hls" pulls <origin>/live/src/hls/index.m3u8 (the
+// HTTP-TS on; an m5b1Clip, see m5dHeaders). The header origin of the
+// Peers section fronts it; the proxy removes Authorization before it
+// forwards, so the server's own outputs never see it. Stream "hls" pulls <origin>/live/src/hls/index.m3u8 (the
 // path m.url gives) and "ts" the HTTP-TS route, each with headers
 // {Authorization: "Bearer M5D-SECRET-1"}; a third pulls without the header.
 //   - "hls" and "ts" become live and conform passes; the origin saw the
@@ -708,6 +752,42 @@ func m5dMasked(headers map[string]string) bool {
 	return len(headers) == 1 && headers["Authorization"] == "xxxxx"
 }
 
+// m5dWindow is the segment URIs the HLS-TS playlist of a stream lists (its
+// first variant's, for a master).
+func m5dWindow(t *testing.T, m *m5a, name string) []string {
+	t.Helper()
+	body := m.mediaGet(t, m.url(stream.OutHLS, name)).body
+	if bytes.Contains(body, []byte("#EXT-X-STREAM-INF")) {
+		body = m.mediaGet(t, m.live(name)+"hls/"+m5aFirstURI(body)).body
+	}
+	var uris []string
+	for line := range strings.SplitSeq(string(body), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			uris = append(uris, line)
+		}
+	}
+	return uris
+}
+
+// m5dFreshWindow waits until the stream's HLS-TS playlist lists at least
+// two segments, none of them in old (the window before an edit): a reader
+// started then reads what the edited stream wrote, and not a window the
+// edit may have replaced under it.
+func m5dFreshWindow(t *testing.T, m *m5a, name string, old []string) {
+	t.Helper()
+	var now []string
+	m5aUntil(t, m5aWait, func() bool {
+		now = m5dWindow(t, m, name)
+		fresh := 0
+		for _, u := range now {
+			if !slices.Contains(old, u) {
+				fresh++
+			}
+		}
+		return fresh >= 2 && fresh == len(now)
+	}, "%s's playlist lists two segments written after the edit; before %v, now %v", name, old, &now)
+}
+
 // m5dAfterName replaces the first old after the line "- name: <name>" of a
 // config text, which must hold both.
 func m5dAfterName(t *testing.T, text, name, old, repl string) string {
@@ -751,12 +831,15 @@ func m5dWriteOnly(t *testing.T, h *m5dHeaders) {
 	// An outputs edit keeps the header.
 	edited := shown
 	edited.Outputs.HTTPTS = true
+	window := m5dWindow(t, m, "hls")
 	code, applied := m5dPut(t, m, edited)
 	require.Equal(t, http.StatusOK, code, "PUT hls with HTTP-TS on")
 	require.Contains(t, []string{"outputs", "live"}, applied, "PUT hls with HTTP-TS on: applied")
 	at = time.Now()
 	o.served(t, at, 1, m5dHLSPath)
 	o.served(t, at, 1, ".ts")
+	m5dFreshWindow(t, m, "hls", window)
+	m5c2bConform(t, &m5c1{m5a: m}, "hls")
 	for _, r := range o.requests(at, false) {
 		assert.True(t, r.ok, "after the outputs edit, the request for %s was forwarded", r.path)
 	}
@@ -777,13 +860,15 @@ func m5dWriteOnly(t *testing.T, h *m5dHeaders) {
 	assert.True(t, stored == m.fileText(t), "nothing was stored")
 
 	// A new value, which the origin now requires.
-	o.want.Store(2)
 	renewed := edited
 	renewed.Inputs = []spec.Input{{URL: h.hlsURL, Headers: map[string]string{"Authorization": m5dSecret2}}}
+	window = m5dWindow(t, m, "hls")
+	o.want.Store(2)
 	m5dPutOK(t, m, renewed, http.StatusOK, "live")
 	at = time.Now()
 	o.served(t, at, 2, m5dHLSPath)
 	o.served(t, at, 2, ".ts")
+	m5dFreshWindow(t, m, "hls", window)
 	m5c2bConform(t, &m5c1{m5a: m}, "hls")
 	file := m.fileText(t)
 	m5dFileHolds(t, file, m5dSecret2, m5dSecret1)
@@ -807,6 +892,7 @@ func m5dWriteOnly(t *testing.T, h *m5dHeaders) {
 	rc = m.putConfigRaw(t, edit, etag)
 	assert.Equal(t, http.StatusUnprocessableEntity, rc.code, "the config with hls's url edited and the mask kept: %s", m5dScrub(string(rc.body)))
 	m5dClean(t, "the config's 422", string(rc.body))
+	assert.Contains(t, string(rc.body), m5c2aMaskText, "the config's 422 says why")
 	assert.True(t, file == m.fileText(t), "nothing was stored")
 }
 
