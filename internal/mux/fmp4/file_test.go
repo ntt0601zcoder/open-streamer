@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -276,12 +277,23 @@ func (tr *trackSpec) trak(s shape) []byte {
 	minf := mkBox("minf", mhd, dinf, mkBox("stbl", tables...))
 	kids := [][]byte{tkhd}
 	if tr.elst != nil {
+		ver := byte(0)
+		for _, e := range tr.elst {
+			if e.MediaTime > math.MaxInt32 || e.SegmentDuration > math.MaxUint32 {
+				ver = 1
+			}
+		}
 		var es []byte
 		for _, e := range tr.elst {
-			es = append(append(es, u32(uint32(e.SegmentDuration))...), u32(uint32(e.MediaTime))...)
+			if ver == 1 {
+				es = binary.BigEndian.AppendUint64(es, e.SegmentDuration)
+				es = binary.BigEndian.AppendUint64(es, uint64(e.MediaTime))
+			} else {
+				es = append(append(es, u32(uint32(e.SegmentDuration))...), u32(uint32(e.MediaTime))...)
+			}
 			es = append(es, 0, 1, 0, 0)
 		}
-		kids = append(kids, mkBox("edts", fullBox("elst", 0, 0, u32(uint32(len(tr.elst))), es)))
+		kids = append(kids, mkBox("edts", fullBox("elst", ver, 0, u32(uint32(len(tr.elst))), es)))
 	}
 	return mkBox("trak", append(kids, mkBox("mdia", mdhd, hdlr, minf))...)
 }
@@ -781,10 +793,12 @@ func TestFileCacheShared(t *testing.T) {
 	assert.Same(t, frames[0].Config, seg[0].Config)
 }
 
-// readerAt counts what is read through it.
+// readerAt is a sparse file: b, then zeros. It counts what is read through
+// it.
 type readerAt struct {
 	b      []byte
 	maxLen int
+	reads  int
 	fail   int64 // reads at or past this offset fail; 0: none
 }
 
@@ -793,14 +807,12 @@ func (r *readerAt) ReadAt(p []byte, off int64) (int, error) {
 	if r.fail > 0 && off+int64(len(p)) > r.fail {
 		return 0, errors.New("disk on fire")
 	}
-	if off >= int64(len(r.b)) {
-		return 0, io.EOF
+	r.reads++
+	clear(p)
+	if off < int64(len(r.b)) {
+		copy(p, r.b[off:])
 	}
-	n := copy(p, r.b[off:])
-	if n < len(p) {
-		return n, io.EOF
-	}
-	return n, nil
+	return len(p), nil
 }
 
 func TestFileHostile(t *testing.T) {
@@ -822,12 +834,11 @@ func TestFileHostile(t *testing.T) {
 
 	t.Run("moov over MaxMoovBytes", func(t *testing.T) {
 		b := append(bytes.Clone(ftyp), append(u32(fmp4.MaxMoovBytes+1), "moov"...)...)
-		b = append(b, make([]byte, 100)...)
 		r := &readerAt{b: b}
 		_, err := fmp4.OpenFile(r, 1<<40, fmp4.FileOptions{})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), fmt.Sprintf("is %d bytes, want at most %d", fmp4.MaxMoovBytes+1, fmp4.MaxMoovBytes))
-		assert.LessOrEqual(t, r.maxLen, 16, "only box headers are read")
+		assert.LessOrEqual(t, r.maxLen, 4096, "only box headers are read, through a window")
 		// A 64-bit size too.
 		b = append(bytes.Clone(ftyp), append(append(u32(1), "moov"...), binary.BigEndian.AppendUint64(nil, 1<<40)...)...)
 		_, err = fmp4.OpenFile(&readerAt{b: b}, 1<<41, fmp4.FileOptions{})
@@ -971,7 +982,7 @@ func TestFileHostile(t *testing.T) {
 			{"fragment cut short", append(bytes.Clone(init), frags[0][:len(frags[0])-10]...)},
 			{"trailing bytes", append(append(bytes.Clone(init), frags[0]...), 0, 0)},
 			{"fragment going back", bytes.Join([][]byte{init, frags[1], frags[0]}, nil)},
-			{"bad box after the moof", append(append(bytes.Clone(init), frags[0][:8+4]...), 0, 0, 0, 4)},
+			{"bad box after the moof", bytes.Join([][]byte{init, frags[0], frags[1][:8+4], {0, 0, 0, 4}}, nil)},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				_, err := readAll(open(t, tt.file, fmp4.FileOptions{}))
@@ -979,5 +990,12 @@ func TestFileHostile(t *testing.T) {
 				assert.Contains(t, err.Error(), "fmp4: file: ")
 			})
 		}
+		// No moof and no sample in the moov: an empty pass, refused at open.
+		for _, b := range [][]byte{init, append(bytes.Clone(init), mkBox("free")...), append(bytes.Clone(init), mkBox("moof")[:6]...)} {
+			_, err := fmp4.OpenFile(bytes.NewReader(b), int64(len(b)), fmp4.FileOptions{})
+			require.Error(t, err)
+		}
+		_, err := fmp4.OpenFile(bytes.NewReader(init), int64(len(init)), fmp4.FileOptions{})
+		assert.EqualError(t, err, "fmp4: file: fragmented file without a sample in its moov or a moof")
 	})
 }

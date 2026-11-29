@@ -16,3 +16,8 @@ func PatchSoundEntries(moov []byte, body int) (patched [][2]int, refused []strin
 	}
 	return info.patched, refused, nil
 }
+
+// CheckDepth is checkDepth, and MaxBoxDepth maxBoxDepth.
+var CheckDepth = checkDepth
+
+const MaxBoxDepth = maxBoxDepth

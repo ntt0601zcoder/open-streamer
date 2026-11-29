@@ -891,8 +891,13 @@ func walkBoxes(b []byte) ([]boxRef, error) {
 }
 
 // decodeBox decodes one top-level box with mp4ff, turning a panic on
-// hostile input into an error.
+// hostile input into an error. Boxes nested deeper than maxBoxDepth are
+// refused before mp4ff sees them (checkDepth): its recursion would overflow
+// the stack.
 func decodeBox(b []byte, r boxRef) (box mp4.Box, err error) {
+	if err := checkDepth(b[r.start:r.end]); err != nil {
+		return nil, fmt.Errorf("box %q at %d: %w", r.typ, r.start, err)
+	}
 	defer func() {
 		if p := recover(); p != nil {
 			box, err = nil, fmt.Errorf("box %q at %d: decoder panic: %v", r.typ, r.start, p)

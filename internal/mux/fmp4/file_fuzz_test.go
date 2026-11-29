@@ -52,6 +52,11 @@ func FuzzFile(f *testing.F) {
 	} {
 		f.Add(build(f, c, s))
 	}
+	// Boxes nested past maxBoxDepth: a trak and an mvex.
+	f.Add(withMoovChild(f, build(f, c, shape{}), nest("trak", 40, nil)))
+	frag := fixture(f, fragPath)
+	init, frags := splitFile(f, frag)
+	f.Add(withInitChild(f, append(init, frags[0]...), nest("mvex", 40, nil)))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		file, err := fmp4.OpenFile(bytes.NewReader(b), int64(len(b)), fmp4.FileOptions{})
 		if err != nil {

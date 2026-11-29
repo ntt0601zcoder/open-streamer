@@ -62,6 +62,10 @@ $F -i h264_aac.ts $MP4 h264_aac.mov
 $F -i h264_aac.ts $MP4 h264_aac.m4v
 $F -i h265_aac51.ts $MP4 -tag:v hvc1 h265_aac.mov
 $F -i h265_aac51.ts $MP4 h265_aac.mp4
+# Fragmented variants of the same remux (aac_adtstoasc: the moov is written before the first packet):
+# the first fragment's samples in the moov (no empty_moov), and one moof per track (separate_moof).
+$F -i h264_aac.ts $MP4 -bsf:a aac_adtstoasc -movflags frag_keyframe h264_aac_fragmoov.mp4
+$F -i h264_aac.ts $MP4 -bsf:a aac_adtstoasc -movflags frag_keyframe+delay_moov+separate_moof h264_aac_sepmoof.mp4
 # A second programme for the two-program clip: the video of h264_aac_640.ts with another audio, a mono
 # 880 Hz tone, so that the two programs differ in both tracks (-t 6, not -shortest: the tone has no end).
 $F -i h264_aac_640.ts -f lavfi -i sine=frequency=880 -t 6 -map 0:v -map 1:a -c:v copy -c:a aac -ac 1 -b:a 64k $BX h264_640_tone.ts

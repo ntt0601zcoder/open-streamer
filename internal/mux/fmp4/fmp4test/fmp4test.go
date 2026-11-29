@@ -16,8 +16,9 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
-// roundTicks bounds the rounding difference of one frame's offset (about
-// 0.04 ms); measured at 3 on h265_aac51.ts.
+// roundTicks bounds the rounding difference of one frame's offset (0.044
+// ms). Measured on h265_aac51.ts' 44.1 kHz AAC: offsets from 2089 to 2092
+// against a constant of 2090, the first frame's, so at most 2 from it.
 const roundTicks = 4
 
 // MatchTS fails t unless the MP4-family file at mp4Path holds the frames of
@@ -36,6 +37,13 @@ const roundTicks = 4
 // 4-byte start code that follows the NAL unit (trailing_zero_8bits), which
 // the TS demuxer drops; ffmpeg 8 drops it too. No NAL unit ends with a zero
 // byte of its own (its RBSP ends with the stop bit).
+//
+// A file whose ctts is version 1 (ffmpeg's -movflags negative_cts_offsets)
+// cannot pass, by design: the reader moves its DTS down by the track's most
+// negative composition offset (3600 ticks on h264_aac.ts' remux), not by the
+// source's decode delay (7200), so its DTS offset differs from its PTS
+// offset. Nor can a file without the edit list that keeps its tracks'
+// offsets (ffmpeg's frag_keyframe without delay_moov).
 func MatchTS(t testing.TB, mp4Path, tsPath string) {
 	t.Helper()
 	want, wantKinds := readTS(t, tsPath)
@@ -69,8 +77,10 @@ func MatchTS(t testing.TB, mp4Path, tsPath string) {
 		}
 		consts = append(consts, c)
 	}
-	for _, c := range consts[1:] {
-		require.InDelta(t, consts[0], c, 90, "%s: track offsets %v", mp4Path, consts)
+	if len(consts) > 1 {
+		for _, c := range consts[1:] {
+			require.InDelta(t, consts[0], c, 90, "%s: track offsets %v", mp4Path, consts)
+		}
 	}
 }
 

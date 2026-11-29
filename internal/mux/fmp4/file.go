@@ -1,7 +1,6 @@
 package fmp4
 
 import (
-	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -28,7 +27,15 @@ type FileOptions struct {
 type FileStats struct {
 	DemuxStats
 	EditsIgnored uint64 // edits after the first non-empty one, over the kept tracks
+	// FragmentOrderOverflow counts the frames of a fragmented file returned
+	// in arrival order, not DTS order, because the fragments did not
+	// interleave within the bound (maxHeldFragments, MaxFragmentBytes).
+	FragmentOrderOverflow uint64
 }
+
+// maxHeldFragments bounds the fragments whose frames one track may hold
+// while the File waits for the other tracks' frames to order them.
+const maxHeldFragments = 2
 
 // File reads the frames of a progressive or fragmented MP4, MOV or M4V file
 // (R-V9). Not safe for concurrent use.
@@ -39,27 +46,50 @@ type FileStats struct {
 // ctts (signed in version 1), the first non-empty edit's media time
 // subtracted from both and the leading empty edits' duration added, so the
 // tracks keep their offsets; DTS moves down by the most negative composition
-// offset of the track. Frames come in DTS order over the tracks, ties in
-// track order; per track DTS never decreases.
+// offset of the track. Per track DTS never decreases.
+//
+// Frames come in DTS order over the tracks, ties in track order. A
+// fragmented file's samples in its moov come first, then its fragments,
+// whose frames are ordered across consecutive fragments as long as no track
+// holds the frames of more than maxHeldFragments fragments and all held
+// frames stay within MaxFragmentBytes; past that bound frames come in
+// arrival order (FileStats.FragmentOrderOverflow).
 type File struct {
 	r     io.ReaderAt
 	size  int64
+	win   boxWindow
 	d     *Demuxer
 	off   []int64   // per track, the leading empty edits in 90 kHz ticks
-	cur   []*cursor // per track, progressive files only
+	cur   []*cursor // the tracks with samples in the moov
 	frag  bool      // fragmented: fragments are read from pos
 	pos   int64
-	last  []int64 // per track, the DTS of the last fragmented frame
-	seen  []bool  // per track, a fragmented frame was returned
+	last  []int64 // per track, the DTS of the last frame read
+	seen  []bool  // per track, a frame was read
 	queue []media.Frame
 	err   error // sticky: io.EOF or the error that ended the file
 	stats FileStats
+
+	moovDone bool          // the samples in the moov are read
+	held     [][]heldFrame // fragmented: per track, frames read and not returned
+	holds    []int         // per track, the fragments those frames come from
+	heldN    int           // bytes of the held frames
+	seq      int64         // fragments read
+	fragEnd  bool          // no fragment is left to read
+	fragErr  error         // the error that ended the fragments, returned after the held frames
+}
+
+// heldFrame is a frame of a fragment, held to be ordered.
+type heldFrame struct {
+	fr  media.Frame
+	seq int64 // the fragment it came from
+	n   int   // its bytes
 }
 
 // OpenFile reads the movie box of a file of size bytes and prepares its
 // tracks. A track that cannot be read is skipped with a reason (Skipped);
-// a file without a track to read is an error. Only the movie box is read
-// here: samples are read one by one by Next.
+// a file without a track to read is an error, as is a fragmented file with
+// no sample in its moov and no fragment. Only the movie box and box headers
+// are read here: samples are read one by one by Next.
 func OpenFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 	f, err := openFile(r, size, opt)
 	if err != nil {
@@ -72,7 +102,8 @@ func openFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 	if size < 0 {
 		return nil, fmt.Errorf("negative size %d", size)
 	}
-	mb, err := findMoov(r, size)
+	f := &File{r: r, size: size, win: boxWindow{r: r, size: size}, d: emptyDemuxer(opt.Cache)}
+	mb, err := f.win.findMoov()
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +115,7 @@ func openFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &File{r: r, size: size, d: emptyDemuxer(opt.Cache), frag: info.mvex != nil, pos: mb.end}
+	f.frag, f.pos = info.mvex != nil, mb.end
 	if info.mvex != nil {
 		box, err := decodeBox(m, *info.mvex)
 		if err != nil {
@@ -106,8 +137,17 @@ func openFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 	if len(f.d.tracks) == 0 {
 		return nil, fmt.Errorf("no supported track (%s)", strings.Join(f.d.skipped, "; "))
 	}
-	f.last = make([]int64, len(f.d.tracks))
-	f.seen = make([]bool, len(f.d.tracks))
+	n := len(f.d.tracks)
+	f.last, f.seen = make([]int64, n), make([]bool, n)
+	f.held, f.holds = make([][]heldFrame, n), make([]int, n)
+	if f.frag && len(f.cur) == 0 {
+		if _, ok, err := f.win.findMoof(f.pos); err != nil || !ok {
+			if err == nil {
+				err = errors.New("fragmented file without a sample in its moov or a moof")
+			}
+			return nil, err
+		}
+	}
 	return f, nil
 }
 
@@ -119,6 +159,9 @@ func (f *File) addTrak(m []byte, ti *trakInfo, timescale uint32) string {
 		return ti.reason
 	}
 	box, err := decodeBox(m, ti.ref)
+	if isDepthError(err) {
+		return ti.name() + ": " + err.Error()
+	}
 	if err != nil {
 		return ti.name() + ": mp4ff: " + err.Error()
 	}
@@ -131,7 +174,8 @@ func (f *File) addTrak(m []byte, ti *trakInfo, timescale uint32) string {
 		if stbl.Stsd != nil && len(stbl.Stsd.Children) > 1 {
 			return fmt.Sprintf("%s: %d sample descriptions, want one", ti.name(), len(stbl.Stsd.Children))
 		}
-		if !f.frag {
+		// A fragmented file may hold its first samples in the moov.
+		if !f.frag || (stbl.Stsz != nil && stbl.Stsz.SampleNumber > 0) {
 			var reason string
 			if tab, reason = checkTable(stbl); reason != "" {
 				return ti.name() + ": " + reason
@@ -159,6 +203,9 @@ func (f *File) addTrak(m []byte, ti *trakInfo, timescale uint32) string {
 	f.stats.EditsIgnored += ed.ignored
 	if tab != nil {
 		f.cur = append(f.cur, newCursor(t, tab, off))
+		// The fragments continue the moov's samples: their decode time
+		// and composition shift.
+		t.next, t.shift, t.shiftSet = tab.duration, tab.shift, true
 	}
 	return ""
 }
@@ -174,15 +221,16 @@ func stblOf(trak *mp4.TrakBox) *mp4.StblBox {
 
 // sampleTable holds the checked sample tables of a progressive track.
 type sampleTable struct {
-	stts   *mp4.SttsBox
-	ctts   *mp4.CttsBox // nil: every composition offset is 0
-	stsc   []mp4.StscEntry
-	stco   []uint32 // or co64
-	co64   []uint64
-	stsz   *mp4.StszBox
-	n      uint32 // samples
-	chunks uint32
-	shift  int64 // the most negative composition offset, negated; 0 when none is negative
+	stts     *mp4.SttsBox
+	ctts     *mp4.CttsBox // nil: every composition offset is 0
+	stsc     []mp4.StscEntry
+	stco     []uint32 // or co64
+	co64     []uint64
+	stsz     *mp4.StszBox
+	n        uint32 // samples
+	chunks   uint32
+	duration uint64 // of all samples, track timescale
+	shift    int64  // the most negative composition offset, negated; 0 when none is negative
 }
 
 // checkTable checks a progressive track's sample tables before the track is
@@ -223,6 +271,7 @@ func checkTable(stbl *mp4.StblBox) (*sampleTable, string) {
 			return nil, "decode times out of range"
 		}
 	}
+	tab.duration = total
 	if timed != uint64(tab.n) {
 		return nil, fmt.Sprintf("stts times %d samples, stsz sizes %d", timed, tab.n)
 	}
@@ -383,20 +432,14 @@ func addTime(a, b int64) (int64, error) {
 
 // Next returns the next frame, io.EOF after the last one. A sample outside
 // the file, a malformed fragment or a time out of range ends the file with
-// an error naming the track and the sample or the fragment; every later call
-// returns the same error.
+// an error naming the track and the sample or the fragment, after the
+// frames before it; every later call returns the same error.
 func (f *File) Next() (media.Frame, error) {
 	for len(f.queue) == 0 {
 		if f.err != nil {
 			return media.Frame{}, f.err
 		}
-		var err error
-		if f.frag {
-			err = f.readFragment()
-		} else {
-			err = f.readSample()
-		}
-		if err != nil {
+		if err := f.step(); err != nil {
 			if !errors.Is(err, io.EOF) {
 				err = fmt.Errorf("fmp4: file: %w", err)
 			}
@@ -408,8 +451,24 @@ func (f *File) Next() (media.Frame, error) {
 	return fr, nil
 }
 
-// readSample reads the sample with the smallest DTS over the progressive
-// tracks, ties in track order, and queues its frame, if it has one.
+// step queues at most one frame: from the samples in the moov, then from the
+// fragments.
+func (f *File) step() error {
+	if !f.moovDone {
+		err := f.readSample()
+		if !errors.Is(err, io.EOF) {
+			return err
+		}
+		f.moovDone = true
+	}
+	if !f.frag {
+		return io.EOF
+	}
+	return f.fragStep()
+}
+
+// readSample reads the sample with the smallest DTS over the moov's tracks,
+// ties in track order, and queues its frame, if it has one.
 func (f *File) readSample() error {
 	var c *cursor
 	for _, k := range f.cur {
@@ -440,31 +499,89 @@ func (f *File) readSample() error {
 		return fmt.Errorf("track %d: sample %d: %w", c.t.id, c.i+1, err)
 	}
 	f.queue = f.d.frames(c.t, []timed{{pts: c.pts, dts: c.dts, data: data}})
+	for _, fr := range f.queue {
+		f.last[fr.Track], f.seen[fr.Track] = fr.DTS, true
+	}
 	c.advance(size)
 	return nil
 }
 
-// readFragment reads the next fragment of a fragmented file, a moof and the
-// boxes after it up to the next moof, through the Demuxer, and queues its
-// frames with each track's leading empty edits added.
-func (f *File) readFragment() error {
-	var start fileBox
+// fragStep queues the held frame with the smallest DTS, ties in track
+// order, once every track holds a frame or no fragment is left; until then
+// it reads fragments, unless a track holds more than maxHeldFragments
+// fragments or the held frames pass MaxFragmentBytes, when the frame is
+// queued anyway and counted.
+func (f *File) fragStep() error {
 	for {
-		if f.pos >= f.size {
-			return io.EOF
+		ready := f.fragEnd
+		if !ready {
+			ready = true
+			for _, h := range f.held {
+				if len(h) == 0 {
+					ready = false
+					break
+				}
+			}
 		}
-		b, err := boxAt(f.r, f.pos, f.size)
-		if err != nil {
-			return err
+		over := !ready && (f.heldN > MaxFragmentBytes || slices.Max(f.holds) > maxHeldFragments)
+		if ready || over {
+			k := -1
+			for i, h := range f.held {
+				if len(h) > 0 && (k < 0 || h[0].fr.DTS < f.held[k][0].fr.DTS) {
+					k = i
+				}
+			}
+			if k < 0 {
+				if f.fragErr != nil {
+					return f.fragErr
+				}
+				return io.EOF
+			}
+			if over {
+				f.stats.FragmentOrderOverflow++
+			}
+			f.queue = append(f.queue, f.pop(k))
+			return nil
 		}
-		f.pos = b.end
-		if b.typ == "moof" {
-			start = b
-			break
+		if err := f.readFragment(); err != nil {
+			f.fragEnd = true
+			if !errors.Is(err, io.EOF) {
+				f.fragErr = err
+			}
 		}
 	}
-	for f.pos < f.size {
-		b, err := boxAt(f.r, f.pos, f.size)
+}
+
+// pop takes the first held frame of track k.
+func (f *File) pop(k int) media.Frame {
+	h := f.held[k][0]
+	f.held[k] = f.held[k][1:]
+	f.heldN -= h.n
+	if len(f.held[k]) == 0 || f.held[k][0].seq != h.seq {
+		f.holds[k]--
+	}
+	return h.fr
+}
+
+// readFragment reads the next fragment of a fragmented file, a moof and the
+// boxes after it up to the next moof, through the Demuxer, and holds its
+// frames with each track's leading empty edits added. It returns io.EOF when
+// no fragment is left.
+func (f *File) readFragment() error {
+	start, ok, err := f.win.findMoof(f.pos)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		f.pos = f.size
+		return io.EOF
+	}
+	f.pos = start.end
+	for n := 1; f.pos < f.size; n++ {
+		if n == maxTopBoxes {
+			return fmt.Errorf("fragment at %d: more than %d boxes", start.start, maxTopBoxes)
+		}
+		b, err := f.win.boxAt(f.pos)
 		if err != nil {
 			return err
 		}
@@ -485,7 +602,8 @@ func (f *File) readFragment() error {
 	if err != nil {
 		return fmt.Errorf("fragment at %d: %w", start.start, err)
 	}
-	moved := false
+	// Check the whole fragment before holding any of it.
+	last, seen := slices.Clone(f.last), slices.Clone(f.seen)
 	for i := range frames {
 		fr := &frames[i]
 		t := f.d.tracks[fr.Track]
@@ -493,7 +611,6 @@ func (f *File) readFragment() error {
 			return fmt.Errorf("fragment at %d: track %d: a sample of %d bytes, want at most %d", start.start, t.id, n, MaxSampleBytes)
 		}
 		if o := f.off[fr.Track]; o != 0 {
-			moved = true
 			if fr.PTS, err = addTime(fr.PTS, o); err == nil {
 				fr.DTS, err = addTime(fr.DTS, o)
 			}
@@ -501,19 +618,22 @@ func (f *File) readFragment() error {
 				return fmt.Errorf("fragment at %d: track %d: %w", start.start, t.id, err)
 			}
 		}
-	}
-	if moved {
-		slices.SortStableFunc(frames, func(a, b media.Frame) int {
-			return cmp.Or(cmp.Compare(a.DTS, b.DTS), cmp.Compare(a.Track, b.Track))
-		})
-	}
-	for _, fr := range frames {
-		if f.seen[fr.Track] && fr.DTS < f.last[fr.Track] {
-			return fmt.Errorf("fragment at %d: track %d: decode time goes backwards", start.start, f.d.tracks[fr.Track].id)
+		if seen[fr.Track] && fr.DTS < last[fr.Track] {
+			return fmt.Errorf("fragment at %d: track %d: decode time goes backwards", start.start, t.id)
 		}
-		f.last[fr.Track], f.seen[fr.Track] = fr.DTS, true
+		last[fr.Track], seen[fr.Track] = fr.DTS, true
 	}
-	f.queue = frames
+	f.last, f.seen = last, seen
+	f.seq++
+	for _, fr := range frames {
+		k := fr.Track
+		if len(f.held[k]) == 0 || f.held[k][len(f.held[k])-1].seq != f.seq {
+			f.holds[k]++
+		}
+		n := frameBytes(&fr)
+		f.held[k] = append(f.held[k], heldFrame{fr: fr, seq: f.seq, n: n})
+		f.heldN += n
+	}
 	return nil
 }
 

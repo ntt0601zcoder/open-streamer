@@ -48,20 +48,45 @@ func readFull(r io.ReaderAt, p []byte, off int64) error {
 	return fmt.Errorf("read %d bytes at %d: %w", len(p), off, err)
 }
 
-// boxAt reads the header of the top-level box at pos of a file of size
-// bytes. Size 0 runs to the end of the file. A moov larger than MaxMoovBytes
-// is refused from its header, before its size is compared with the file.
-func boxAt(r io.ReaderAt, pos, size int64) (fileBox, error) {
-	left := size - pos
+// Top-level box headers are read through a window of windowBytes, so a file
+// of many small boxes costs one read per window, not per box; and a walk
+// visits at most maxTopBoxes boxes before the moov, or from the end of one
+// fragment to the end of the next.
+const (
+	windowBytes = 4 << 10
+	maxTopBoxes = 4096
+)
+
+// boxWindow reads the top-level box headers of a file of size bytes.
+type boxWindow struct {
+	r    io.ReaderAt
+	size int64
+	buf  []byte
+	off  int64 // file offset of buf
+}
+
+// boxAt reads the header of the top-level box at pos. Size 0 runs to the end
+// of the file. A moov larger than MaxMoovBytes is refused from its header,
+// before its size is compared with the file.
+func (w *boxWindow) boxAt(pos int64) (fileBox, error) {
+	left := w.size - pos
 	if left < 8 {
 		return fileBox{}, fmt.Errorf("truncated box header at %d", pos)
 	}
-	var h [16]byte
-	n := min(left, int64(len(h)))
-	if err := readFull(r, h[:n], pos); err != nil {
-		return fileBox{}, err
+	n := min(left, 16)
+	if pos < w.off || pos+n > w.off+int64(len(w.buf)) {
+		if w.buf == nil {
+			w.buf = make([]byte, windowBytes)
+		}
+		w.buf = w.buf[:min(int64(cap(w.buf)), left)]
+		if err := readFull(w.r, w.buf, pos); err != nil {
+			w.buf = w.buf[:0]
+			return fileBox{}, err
+		}
+		w.off = pos
 	}
-	bsize := uint64(binary.BigEndian.Uint32(h[:]))
+	h := w.buf[pos-w.off : pos-w.off+n]
+	bsize := uint64(binary.BigEndian.Uint32(h))
 	typ := string(h[4:8])
 	hdr := int64(8)
 	switch bsize {
@@ -85,10 +110,14 @@ func boxAt(r io.ReaderAt, pos, size int64) (fileBox, error) {
 	return fileBox{typ: typ, start: pos, body: pos + hdr, end: pos + int64(bsize)}, nil
 }
 
-// findMoov walks the top-level boxes of a file to its first moov.
-func findMoov(r io.ReaderAt, size int64) (fileBox, error) {
-	for pos := int64(0); pos < size; {
-		b, err := boxAt(r, pos, size)
+// findMoov walks the top-level boxes to the first moov.
+func (w *boxWindow) findMoov() (fileBox, error) {
+	pos := int64(0)
+	for range maxTopBoxes {
+		if pos >= w.size {
+			return fileBox{}, errors.New("no moov box")
+		}
+		b, err := w.boxAt(pos)
 		if err != nil {
 			return fileBox{}, err
 		}
@@ -97,7 +126,27 @@ func findMoov(r io.ReaderAt, size int64) (fileBox, error) {
 		}
 		pos = b.end
 	}
-	return fileBox{}, errors.New("no moov box")
+	return fileBox{}, fmt.Errorf("more than %d boxes before the moov", maxTopBoxes)
+}
+
+// findMoof walks the top-level boxes from pos to the next moof, and returns
+// false at the end of the file.
+func (w *boxWindow) findMoof(pos int64) (fileBox, bool, error) {
+	from := pos
+	for range maxTopBoxes {
+		if pos >= w.size {
+			return fileBox{}, false, nil
+		}
+		b, err := w.boxAt(pos)
+		if err != nil {
+			return fileBox{}, false, err
+		}
+		if b.typ == "moof" {
+			return b, true, nil
+		}
+		pos = b.end
+	}
+	return fileBox{}, false, fmt.Errorf("more than %d boxes from %d without a moof", maxTopBoxes, from)
 }
 
 // moovInfo is what the header walk of a movie box found.
@@ -254,6 +303,12 @@ func scanTrak(m []byte, t *trakInfo, info *moovInfo) string {
 // one free box. It reports whether it rewrote the entry, or why the entry
 // cannot be read. A version-0 entry is left as it is. An entry without esds
 // is refused.
+//
+// Limits: a version-0 entry whose esds lies only inside a wave box is not
+// rewritten, so mp4ff finds no esds and addTrack skips the track (mp4a
+// without decoder specific info); the boxes of the entry other than the esds
+// (wave, chan, btrt) are dropped into the free box, so a chan box's channel
+// layout is not read: the AudioSpecificConfig gives the channels.
 func patchSoundEntry(p []byte) (bool, string) {
 	if len(p) < soundBody {
 		return false, "" // mp4ff refuses it with its reason
