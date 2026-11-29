@@ -165,7 +165,7 @@ Not peers: VLC and GStreamer do not send an MPTS.
 |---|---|---|
 | 1 | 1 (`pkg/mpegts`, `internal/ts`, the fixture), 2 (`internal/spec`, `internal/api/openapi.json`), 3 (`internal/ingest/input.go`, `ingest.go`) | Disjoint files |
 | 2 | 4 (`internal/pipeline`), 5 (`internal/ingest`: `httpts.go`, `hls.go`, `headers.go`, `rtsp.go`, `rtmp_pull.go`, `srt.go`'s config), 6 (`internal/config`) | 4 and 5 need Task 3; 6 needs Task 2. Disjoint files |
-| 3 | 7 (`internal/ingest`: `tsreader.go`, `udp.go`, `srt.go`, `file.go`, and the TS call sites of `hls.go` and `httpts.go`), 8 (`internal/stream`) | 7 needs 1, 3 and 5 (it edits files 5 edited); 8 needs 2, 3 and 4. Disjoint packages |
+| 3 | 7 (`internal/ingest`: `tsreader.go`, `udp.go`, `srt.go`, `file.go`, and the TS call sites of `hls.go` and `httpts.go`), 8 (`internal/stream`) | 7 needs 1, 3, 4 and 5 (it edits files 5 edited, and one test runs a pipeline with `Sources`); 8 needs 2, 3 and 4. Disjoint packages |
 | 4 | 9 (e2e, CI) | Needs all |
 | 5 | 10 (docs) | Last |
 
@@ -753,10 +753,10 @@ func TestHeadersYAMLScalars(t *testing.T)
 
 **Files:**
 - Modify: `internal/ingest/tsreader.go` (`newTSReader` 70, `openTS` 105), `internal/ingest/udp.go` (145), `internal/ingest/srt.go` (69, 225, `retire` 305–306), `internal/ingest/file.go` (60, `Stats` 147–153), `internal/ingest/httpts.go` (192), `internal/ingest/hls.go` (`startRun` 807–835, `endRun` 933–934)
-- Test: `internal/ingest/select_test.go` (new); `file_test.go:402`, `:438` and `minor_internal_test.go:45` gain the argument `selection{}`
+- Test: `internal/ingest/select_test.go` (new, package `ingest_test`: it imports `pipeline`, which imports `ingest`, so an in-package test would be an import cycle); `file_test.go:402`, `:438` and `minor_internal_test.go:45` gain the argument `selection{}`
 
 **Interfaces:**
-- Consumes: `ts.DemuxOptions.Program`, `PIDs` and `*mpegts.ProgramError` (Task 1); `parsed.selection()` (Task 3); Task 5's `hls.go` and `httpts.go`.
+- Consumes: `ts.DemuxOptions.Program`, `PIDs` and `*mpegts.ProgramError` (Task 1); `parsed.selection()` (Task 3); `pipeline.Options.Sources` (Task 4), in `TestProgramThroughPipeline`; Task 5's `hls.go` and `httpts.go`.
 - Produces:
 
 ```go
@@ -793,7 +793,7 @@ func TestProgramThroughPipeline(t *testing.T)
 func TestProgramHLSRendition(t *testing.T) // a variant with a separate audio rendition and Program set on a single-program variant: the rendition's audio is still read (R-D3)
 ```
 
-- [ ] **Step 2: Run** `go test -count=1 -run 'ProgramEvery|PIDsEvery|ProgramAbsent|ProgramGone|ProgramHLS' ./internal/ingest/`. Expect compile errors, then failures.
+- [ ] **Step 2: Run** `go test -count=1 -run 'ProgramEvery|PIDsEvery|ProgramAbsent|ProgramGone|ProgramThrough|ProgramHLS' ./internal/ingest/`. Expect compile errors, then failures.
 - [ ] **Step 3: Implement.** `newTSReader` passes `sel` into `ts.DemuxOptions`; with PIDs in `sel`, `tsReader.Stats` gains `pids_absent`, the length of the demuxer's `AbsentPIDs()` at the last snapshot (R-D7). It is a gauge of the current reader. Three wrappers sum the stats of the readers they retired: `fileReader.Stats` adds `r.done` (`file.go:147–153`), `srtListener.retire` sums into `doneStat` (`srt.go:305–306`) and `hlsSource.endRun` sums into `done` (`hls.go:933–934`). None of them carries `pids_absent` into its retired totals: the key they report is the current reader's alone, and it is absent while there is none. Every `openTS` and `newTSReader` call passes `p.selection()` (the file reader and the SRT listener keep it in their struct, for later passes and connections); the HLS source passes it for the variant's runs and `selection{}` for an audio rendition's. In `startRun`, a segment with a map and a selection that is set returns `errors.New("program and pids need MPEG-TS segments")` before any fetch of the init segment. A `*ProgramError` needs no special path: it is a read error, and every reader already ends on one.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/ingest/`. Expect a pass; the three edited call sites are the only change to an existing test.
 - [ ] **Step 5: Commit** `feat(ingest): program and pids on every MPEG-TS input`
