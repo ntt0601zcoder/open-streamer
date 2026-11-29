@@ -304,6 +304,10 @@ func checkHeaderValue(v string) error {
 		return fmt.Errorf("the value is %d bytes, want at most %d", len(v), MaxHeaderValueBytes)
 	case v == redact.Mask:
 		return errors.New(maskNotSecret)
+	case slices.Contains(strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' }), redact.Mask):
+		// Bearer xxxxx: the mask typed beside the rest of the value would
+		// be stored literally, and the origin would refuse it with no hint.
+		return errors.New(maskWordNotSecret)
 	case !headerValue(v):
 		if blank(v[0]) || blank(v[len(v)-1]) {
 			return errors.New("the value starts or ends with a space or a tab")

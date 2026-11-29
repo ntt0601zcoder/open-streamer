@@ -51,6 +51,7 @@ func TestValidateInputOptions(t *testing.T) {
 		"a 64-byte name":      headerInput(map[string]string{strings.Repeat("n", MaxHeaderNameBytes): "v"}),
 		"a 2048-byte value":   headerInput(map[string]string{"A": strings.Repeat("v", MaxHeaderValueBytes)}),
 		"inner space and tab": headerInput(map[string]string{"A": "Bearer a b\tc"}),
+		"the mask in a word":  headerInput(map[string]string{"A": "Bearer " + redact.Mask + "y x" + redact.Mask}),
 		"every tchar":         headerInput(map[string]string{"X-Api_Key.v2~": "v", "!#$%&'*+-.^_`|~09AZaz": "v"}),
 		"all four":            {URL: "http://h/a.ts", Program: 2, PIDs: []int{256, 257}, Headers: map[string]string{"Authorization": "Bearer x"}, TimeoutSec: 30},
 		"the zero options":    {URL: "udp://:5000", PIDs: []int{}, Headers: map[string]string{}},
@@ -99,6 +100,12 @@ func TestValidateInputOptions(t *testing.T) {
 			`inputs[0].headers["A"]: the value is 2049 bytes, want at most 2048`,
 		},
 		"value the mask": {headerInput(map[string]string{"A": redact.Mask}), `inputs[0].headers["A"]: ` + maskNotSecret},
+		"value Bearer mask": {
+			headerInput(map[string]string{"A": "Bearer " + redact.Mask}),
+			`inputs[0].headers["A"]: ` + maskWordNotSecret,
+		},
+		"value mask tab x": {headerInput(map[string]string{"A": redact.Mask + "\tx"}), `inputs[0].headers["A"]: ` + maskWordNotSecret},
+		"value a  mask b":  {headerInput(map[string]string{"A": "a  " + redact.Mask + " b"}), `inputs[0].headers["A"]: ` + maskWordNotSecret},
 		"second input": {
 			Input{URL: "http://h/b.ts", Headers: map[string]string{"A": "v", "B": ""}},
 			`inputs[1].headers["B"]: the value is empty`,

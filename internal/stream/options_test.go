@@ -338,6 +338,25 @@ func TestSupervisorOptionEdit(t *testing.T) {
 		assert.Equal(t, uint64(1), s.Status().Generation)
 	})
 
+	t.Run("a headers edit leaves the sibling", func(t *testing.T) {
+		r := newRig(t)
+		sp := withInputs(camSpec(), urlA, urlB)
+		s := r.start(sp)
+		waitRunning(t, s)
+		gen := currentGen(s)
+		next := cloneSpec(sp)
+		next.Inputs[1].Headers = map[string]string{"Authorization": "Bearer " + vHeader}
+		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)))
+		want, got := sourcesOf(next), pipeSources(t, s)
+		assert.True(t, slices.EqualFunc(want, got, ingest.Input.Equal), "Sources() %v, want %v", got, want)
+		assert.Equal(t, 1, got[1].Headers.Len())
+		waitState(t, s, "running")
+		assert.Equal(t, 1, r.sc.opened(urlA), "input 0 was reopened")
+		assert.Zero(t, r.sc.closes(urlA), "input 0 was closed")
+		assert.Same(t, gen, currentGen(s), "a rebuild")
+		assert.Equal(t, 0, s.Status().ActiveInput)
+	})
+
 	t.Run("a timeout_sec edit keeps an input's error", func(t *testing.T) {
 		r := newRig(t)
 		sp := withInputs(camSpec(), urlA, urlB)

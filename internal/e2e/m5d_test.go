@@ -298,10 +298,13 @@ func m5dSendLoop(t *testing.T, port int, data []byte) (stop func()) {
 const m5dHold = 2 * time.Second
 
 // m5dSettled waits until the tap holds at least video video frames and
-// audio audio frames, then requires that the counts stay put for m5dHold
-// (a duplicate, or a frame that should not be there, arriving late), and
-// returns the media.
-func m5dSettled(t *testing.T, what string, r *hubRecorder, video, audio int) m5dMedia {
+// audio audio frames, then requires that, m5dHold later, the video count
+// has stayed put and the audio count has grown to at most maxAudio (a
+// duplicate, or a frame that should not be there, arriving late), and
+// returns the media. The audio may still grow during the hold: the first
+// sample can fall between the last video frame and the last audio frames,
+// and audio is the minimum allowing m5dLead.
+func m5dSettled(t *testing.T, what string, r *hubRecorder, video, audio, maxAudio int) m5dMedia {
 	t.Helper()
 	m5aUntil(t, m5aWait, func() bool {
 		got := m5dOf(m5b1Frames(r))
@@ -311,7 +314,8 @@ func m5dSettled(t *testing.T, what string, r *hubRecorder, video, audio int) m5d
 	time.Sleep(m5dHold)
 	again := m5dOf(m5b1Frames(r))
 	require.Len(t, again.video, len(got.video), "%s: video frames, %v later", what, m5dHold)
-	require.Len(t, again.audio, len(got.audio), "%s: audio frames, %v later", what, m5dHold)
+	require.GreaterOrEqual(t, len(again.audio), len(got.audio), "%s: audio frames, %v later", what, m5dHold)
+	require.LessOrEqual(t, len(again.audio), maxAudio, "%s: audio frames, %v later", what, m5dHold)
 	return again
 }
 
@@ -376,7 +380,7 @@ func TestM5dProgram(t *testing.T) {
 	for _, n := range []int{202, 101} {
 		want := m5dProgram(t, n)
 		what := fmt.Sprintf("p%d", n)
-		got := m5dSettled(t, what, taps[n], len(want.video), len(want.audio)-m5dLead)
+		got := m5dSettled(t, what, taps[n], len(want.video), len(want.audio)-m5dLead, len(want.audio))
 		m5dRequireSame(t, what, want, got)
 		assert.Equal(t, want.width, got.width, "%s: the video's width", what)
 		assert.Equal(t, want.channels, got.channels, "%s: the audio's channels", what)
@@ -439,7 +443,7 @@ func TestM5dPIDs(t *testing.T) {
 	assert.Equal(t, "video", st.Tracks[0].Kind, "pids' track")
 	m5dVideoOnly(t, m, "pids")
 	<-sent
-	got := m5dSettled(t, "pids", tap, len(m5dProgram(t, 101).video), 0)
+	got := m5dSettled(t, "pids", tap, len(m5dProgram(t, 101).video), 0, 0)
 	assert.NotEmpty(t, got.video, "video frames in the hub")
 	assert.Empty(t, got.audio, "audio frames in the hub")
 	t.Logf("pids [video]: %d video and %d audio frames in the hub", len(got.video), len(got.audio))

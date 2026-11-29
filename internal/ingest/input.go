@@ -57,7 +57,8 @@ func (h Headers) Equal(o Headers) bool {
 	return true
 }
 
-// header returns a copy of the headers; nil for none. Its one caller is headerTransport.
+// header returns a copy of the headers; nil for none. Len and Equal read it for its names and to compare; only
+// headerTransport puts its values on a request.
 func (h Headers) header() http.Header {
 	if h.get == nil {
 		return nil
@@ -87,7 +88,8 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// Input is one input as a reader opens it: the URL and its options.
+// Input is one input as a reader opens it: the URL and its options. Compare inputs with Equal or SameSource, never
+// reflect.DeepEqual, which is false whenever Headers is set.
 type Input struct {
 	URL     string
 	Program int           // the program of an MPEG-TS input; 0: the first of the PAT

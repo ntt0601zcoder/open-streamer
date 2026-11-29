@@ -110,6 +110,10 @@ func (c *srtCaller) Close() error {
 }
 
 // srtListener accepts publishers for the reader's whole life, one at a time.
+// A publisher that fails or leaves is retired and the next one is awaited,
+// but for a mpegts.ProgramError: a publisher whose PAT lacks the input's
+// program, at its start or later, fails the reader (R-D5), first publisher
+// or not.
 type srtListener struct {
 	rawURL   string
 	streamID string

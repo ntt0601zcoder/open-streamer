@@ -145,7 +145,10 @@ func checkErr(what string, err error) error {
 // Listen-address overlaps are not checked here: they are the Manager's
 // claims, which see every stream and the server's listeners.
 func Check(sp spec.Stream, env Env) error {
-	srcs := sourcesOf(sp)
+	var srcs []ingest.Input // read only through ParseInput, so only without the env.Open seam
+	if env.Open == nil {
+		srcs = sourcesOf(sp)
+	}
 	for i, in := range sp.Inputs {
 		if env.Open == nil {
 			if _, err := ingest.ParseInput(srcs[i]); err != nil {

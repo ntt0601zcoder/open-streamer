@@ -12,6 +12,10 @@ import (
 // maskNotSecret is what Validate says of a field that holds the mask.
 const maskNotSecret = "holds the redaction mask, not the secret; send the real value"
 
+// maskWordNotSecret is what Validate says of a header value one of whose
+// space- or tab-separated words is the mask.
+const maskWordNotSecret = "holds the redaction mask as a word, not the secret; send the real value"
+
 // isMask reports whether u is a URL as a response shows it with a secret
 // hidden: one that redact.Masked reports; the bare mask, which Redacted
 // shows for a URL that does not parse; or a value that holds a URL-shaped

@@ -855,6 +855,9 @@ func (s *hlsSource) startRun() error {
 			run, err = newFMP4Run(st, init, &s.cache)
 		}
 		if err != nil {
+			if programAbsent(err) {
+				return err // the PAT lacks the program: the input fails (R-D5)
+			}
 			switch st.end {
 			case runOpen:
 				return err
@@ -988,6 +991,9 @@ func (s *hlsSource) read() (Frame, error) {
 		}
 		st := s.st
 		s.endRun(run)
+		if programAbsent(err) {
+			return Frame{}, err // the PAT dropped the program: the input fails (R-D5)
+		}
 		switch st.end {
 		case runOpen:
 		case runBreak:

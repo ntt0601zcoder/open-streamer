@@ -31,7 +31,11 @@ var defaultClient = NewHTTPClient(nil)
 // timeouts and no overall timeout: the body of a live pull never ends.
 // Keep-alives are off: a streaming pull gains nothing from connection reuse,
 // and an idle pool would hold a connection (and its goroutines) for every
-// failed attempt of a retry loop, e.g. a bare 503.
+// failed attempt of a retry loop, e.g. a bare 503. Its transport is
+// recorded as ours, so an input's timeout_sec may replace its dialer: a
+// caller who later reassigns that transport's DialContext still has it
+// replaced. To keep a dialer, give Env.HTTP a client whose transport
+// NewHTTPClient did not make.
 func NewHTTPClient(roots *x509.CertPool) *http.Client {
 	t := newTransport(0)
 	markOurs(t) // its DialContext is ours: inputClient may replace it

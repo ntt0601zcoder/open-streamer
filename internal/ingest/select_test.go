@@ -682,6 +682,24 @@ func TestProgramAbsentFailsInput(t *testing.T) {
 	}
 }
 
+// An SRT listener's later publisher whose PAT lacks the program fails the
+// read (R-D5), rather than being retired while the listener waits for the
+// next one: the first publisher's frames are returned, then the error.
+func TestProgramAbsentLaterSRTPublisher(t *testing.T) {
+	mpts := fixtureFile(t, "mpts_2prog.ts")
+	alone, _ := selProgramSwitch(t) // program 5 only
+	r, err := selOpenSRTListener(t, [][]byte{mpts, alone}, ingest.Input{Program: 202})
+	require.NoError(t, err)
+	res := selDrain(r, 0)
+	res.wait(t)
+	assert.NotEmpty(t, res.media.video, "the first publisher's frames")
+	var pe *mpegts.ProgramError
+	require.ErrorAs(t, res.err, &pe)
+	assert.Equal(t, &mpegts.ProgramError{Program: 202, Listed: []uint16{5}}, pe)
+	assert.ErrorContains(t, res.err, "program 202 is not in the PAT (it lists 5)")
+	require.NoError(t, r.Close())
+}
+
 // selProgramSwitch writes h264_aac.ts with mpegts.Writer: its first half as
 // program 5 and the rest as program 6, the tables repeated as in a live feed.
 // alone is the first half only.
@@ -743,6 +761,20 @@ func TestProgramGoneFailsRead(t *testing.T) {
 	assert.Equal(t, &mpegts.ProgramError{Program: 5, Listed: []uint16{6}}, pe)
 	assert.ErrorContains(t, res.err, "program 5 is not in the PAT (it lists 6)")
 	assert.NotErrorIs(t, res.err, io.ErrUnexpectedEOF, "the end of the body is not what failed")
+	require.NoError(t, r.Close())
+
+	// HLS: the segments are cut at PATs, so the PAT that drops the program
+	// starts a segment's run or comes inside one; either way the read fails
+	// with the ProgramError, not with the run's end.
+	r, err = selOpenHLS(t, switched, ingest.Input{Program: 5})
+	require.NoError(t, err)
+	res = selDrain(r, 0)
+	res.wait(t)
+	requireSelMedia(t, want, res.media)
+	pe = nil
+	require.ErrorAs(t, res.err, &pe, "hls")
+	assert.Equal(t, &mpegts.ProgramError{Program: 5, Listed: []uint16{6}}, pe)
+	assert.NotErrorIs(t, res.err, io.EOF, "hls: the playlist's end is not what failed")
 	require.NoError(t, r.Close())
 
 	// Without a program the reader follows the PAT, as before.
@@ -956,9 +988,9 @@ func TestProgramThroughPipeline(t *testing.T) {
 
 	// The hub holds the program's frames from its first video frame on: the
 	// audio that precedes it (one frame of the tone) is not written.
+	// The fixture is committed and read from a file, so the lead is exact.
 	lead := len(want.audio) - len(got.audio)
-	require.GreaterOrEqual(t, lead, 0)
-	require.LessOrEqual(t, lead, 2, "audio frames before the first video frame")
+	require.Equal(t, 1, lead, "audio frames before the first video frame")
 	want.audio = want.audio[lead:]
 	requireSelMedia(t, want, got)
 	assert.Equal(t, map[int]bool{640: true}, width, "program 202's video is 640 wide")

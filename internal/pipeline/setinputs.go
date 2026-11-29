@@ -24,16 +24,17 @@ type edit struct {
 }
 
 // SetInputs replaces the inputs, by priority, while Run runs, and returns
-// once Run has applied the change (R-E3). An input whose URL stays keeps
-// its reader and its retry state; one that goes is closed before SetInputs
+// once Run has applied the change (R-E3). An input that stays keeps its
+// reader and its retry state; one that goes is closed before SetInputs
 // returns; the hub changes epoch only if the active input goes, once, when
 // its successor delivers. Event.Input and Stats.Active index the new list
 // from then on. On an error nothing changed. Safe from any goroutine; a
 // call made before Run waits for it.
 //
-// Inputs are matched by URL text, duplicates in order. With no input active
-// after the change, every added input opens at once; a kept input that
-// waits out a backoff still waits. The list in force again changes nothing.
+// Inputs are matched by ingest.Input.SameSource, duplicates in order. With
+// no input active after the change, every added input opens at once; a kept
+// input that waits out a backoff still waits. The list in force again
+// changes nothing.
 // SetInputs is SetSources of bare URLs: on a pipeline whose inputs have
 // options, it strips them, and an input that had any is reopened.
 //

@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -215,7 +216,7 @@ func TestInputHidden(t *testing.T) {
 	}
 	type output struct{ how, text string }
 	render := func(v any) []output {
-		verbs := []string{"%v", "%+v", "%#v", "%s", "%q", "%x"}
+		verbs := []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X"}
 		out := make([]output, 0, len(verbs)+3)
 		for _, verb := range verbs {
 			out = append(out, output{"fmt " + verb, fmt.Sprintf(verb, v)})
@@ -238,9 +239,11 @@ func TestInputHidden(t *testing.T) {
 		}
 		return out
 	}
+	hexSecret := hex.EncodeToString([]byte(secret))
 	for _, f := range forms {
 		for _, o := range render(f.v) {
 			assert.NotContains(t, o.text, secret, "%s, %s", f.name, o.how)
+			assert.NotContains(t, strings.ToLower(o.text), hexSecret, "%s, %s: the secret in hex", f.name, o.how)
 			isJSON := o.how == "json.Marshal" || o.how == "slog json"
 			if f.own && (!isJSON || f.ownJ) {
 				assert.NotContains(t, o.text, vPW, "%s, %s", f.name, o.how)
