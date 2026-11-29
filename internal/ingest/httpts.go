@@ -200,7 +200,7 @@ func doHTTP(ctx, rctx context.Context, cancel context.CancelFunc, client *http.C
 		}
 		return h, nil
 	}
-	t, err := openTS(ctx, body, env.now(), Spec{Live: true}, &media.ConfigCache{})
+	t, err := openTS(ctx, body, env.now(), Spec{Live: true}, &media.ConfigCache{}, p.selection())
 	if err != nil {
 		return nil, httpErr(rawURL, "open", err)
 	}

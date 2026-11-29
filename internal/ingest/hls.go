@@ -100,6 +100,7 @@ type hlsReader struct {
 	cancel      context.CancelFunc
 	now         func() time.Time
 	spec        Spec
+	sel         selection // the program and PIDs of the variant's TS runs; the audio rendition is not filtered (R-D3)
 
 	main       *hlsSource
 	audio      *hlsSource // the separate audio rendition; nil without one
@@ -139,7 +140,7 @@ func openHLS(rctx context.Context, cancel context.CancelFunc, client *http.Clien
 ) (*hlsReader, error) {
 	r := &hlsReader{
 		rawURL: p.in.URL, in: p.in, origin: p.u, client: client, closeClient: closeIdle,
-		ctx: rctx, cancel: cancel, now: env.now(),
+		ctx: rctx, cancel: cancel, now: env.now(), sel: p.selection(),
 	}
 	if err := r.open(playlistURL, body, final, loaded, env); err != nil {
 		r.closeSources()
@@ -187,12 +188,12 @@ func (r *hlsReader) open(playlistURL *url.URL, body []byte, final *url.URL, load
 		}
 	}
 	var err error
-	if r.main, err = r.newSource(mainURL, body, final, loaded); err != nil {
+	if r.main, err = r.newSource(mainURL, body, final, loaded, r.sel); err != nil {
 		return err
 	}
 	target := r.main.target
 	if audioURL != nil {
-		if r.audio, err = r.newSource(audioURL, audioBody, audioFinal, audioLoaded); err != nil {
+		if r.audio, err = r.newSource(audioURL, audioBody, audioFinal, audioLoaded, selection{}); err != nil {
 			return fmt.Errorf("audio rendition: %w", err)
 		}
 		target = max(target, r.audio.target)
@@ -727,6 +728,7 @@ type hlsSource struct {
 	r      *hlsReader
 	url    *url.URL      // the playlist, reloaded as given
 	target time.Duration // EXT-X-TARGETDURATION of the first load
+	sel    selection     // the program and PIDs of every TS run; unset for an audio rendition
 
 	// Owner goroutine only.
 	pl       hls.MediaPlaylist
@@ -762,13 +764,14 @@ type hlsSource struct {
 
 // newSource parses a media playlist fetched from final, whose load began at
 // loaded, and positions the source at its start: the first segment of an
-// EXT-X-ENDLIST playlist, else three from the end.
-func (r *hlsReader) newSource(u *url.URL, body []byte, final *url.URL, loaded time.Time) (*hlsSource, error) {
+// EXT-X-ENDLIST playlist, else three from the end. sel is the selection of
+// its TS runs.
+func (r *hlsReader) newSource(u *url.URL, body []byte, final *url.URL, loaded time.Time, sel selection) (*hlsSource, error) {
 	pl, err := parsePlaylist(body)
 	if err != nil {
 		return nil, err
 	}
-	s := &hlsSource{r: r, url: u, loaded: loaded, grew: true, done: map[string]uint64{}, arrival: r.now()}
+	s := &hlsSource{r: r, url: u, sel: sel, loaded: loaded, grew: true, done: map[string]uint64{}, arrival: r.now()}
 	s.setPlaylist(pl, final)
 	s.target = time.Duration(min(pl.TargetDuration, int(maxTargetDuration/time.Second))) * time.Second
 	s.next = pl.MediaSequence
@@ -815,7 +818,9 @@ func (s *hlsSource) liveStart() uint64 {
 
 // startRun opens a demuxer on the next run: a TS demuxer, or an fMP4 one on
 // the segment's EXT-X-MAP. It returns io.EOF at the end of the playlist. A
-// run that breaks before its first PMT is dropped.
+// run that breaks before its first PMT is dropped. A program or PIDs to keep
+// need MPEG-TS: with them, a segment with a map fails the source before its
+// init segment is fetched (R-D3).
 func (s *hlsSource) startRun() error {
 	for {
 		seg, disc, end, err := s.advance(false)
@@ -826,11 +831,15 @@ func (s *hlsSource) startRun() error {
 		case runBreak, runFailed:
 			return err
 		}
+		if seg.Map != "" && s.sel.set() {
+			return errFMP4Selection
+		}
 		st := &runState{src: s, mapURI: seg.Map, disc: disc}
 		s.st = st
 		var run runner
 		if seg.Map == "" {
-			run, err = newTSReader(&segFeed{st: st}, func() time.Time { return s.arrival }, Spec{}, &s.cache, s.timeDecoder())
+			run, err = newTSReader(&segFeed{st: st}, func() time.Time { return s.arrival }, Spec{}, &s.cache,
+				s.timeDecoder(), s.sel)
 		} else {
 			var init []byte
 			init, err = s.fetchInit(seg)
@@ -871,6 +880,10 @@ func (s *hlsSource) startRun() error {
 		return nil
 	}
 }
+
+// errFMP4Selection fails an HLS input with program or pids whose variant has
+// fMP4 segments: both select within an MPEG-TS.
+var errFMP4Selection = errors.New("program and pids need MPEG-TS segments")
 
 // timeDecoder returns the timestamp decoder of a new TS run. A lone playlist
 // gets a private one (nil), whose timeline starts at 0. When two playlists
@@ -939,12 +952,11 @@ func (s *hlsSource) fetchInit(seg hls.Segment) ([]byte, error) {
 	return data, nil
 }
 
-// endRun retires the current run, keeping its counters.
+// endRun retires the current run, keeping its counters; pids_absent is no
+// counter and ends with the run.
 func (s *hlsSource) endRun(run runner) {
 	s.mu.Lock()
-	for k, v := range run.Stats() {
-		s.done[k] += v
-	}
+	retireStats(s.done, run.Stats())
 	s.kinds = run.Kinds()
 	s.run = nil
 	s.mu.Unlock()

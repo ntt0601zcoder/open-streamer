@@ -49,9 +49,9 @@ func openSRT(ctx context.Context, rawURL string, p parsed, env Env) (Reader, err
 	}
 	addr := net.JoinHostPort(p.u.Hostname(), p.u.Port())
 	if p.spec.Passive {
-		return openSRTListener(ctx, rawURL, addr, cfg, p.spec, env)
+		return openSRTListener(ctx, rawURL, addr, cfg, p, env)
 	}
-	return openSRTCaller(ctx, rawURL, addr, cfg, p.spec, env)
+	return openSRTCaller(ctx, rawURL, addr, cfg, p, env)
 }
 
 // srtErr wraps err with the redacted URL.
@@ -66,12 +66,12 @@ type srtCaller struct {
 	rawURL string
 }
 
-func openSRTCaller(ctx context.Context, rawURL, addr string, cfg srt.Config, spec Spec, env Env) (Reader, error) {
+func openSRTCaller(ctx context.Context, rawURL, addr string, cfg srt.Config, p parsed, env Env) (Reader, error) {
 	conn, err := srt.DialWithContext(ctx, "srt", addr, cfg)
 	if err != nil {
 		return nil, srtErr(rawURL, "dial", err)
 	}
-	r, err := openTS(ctx, conn, env.now(), spec, &media.ConfigCache{})
+	r, err := openTS(ctx, conn, env.now(), p.spec, &media.ConfigCache{}, p.selection())
 	if err != nil {
 		return nil, srtErr(rawURL, "open", err)
 	}
@@ -114,6 +114,7 @@ type srtListener struct {
 	streamID string
 	passcode string
 	spec     Spec
+	sel      selection // the program and PIDs of every publisher
 	now      func() time.Time
 	ln       srt.Listener
 	cache    media.ConfigCache
@@ -132,13 +133,14 @@ type srtListener struct {
 	disc     bool              // a new publisher took over: report ErrDiscontinuity
 }
 
-func openSRTListener(ctx context.Context, rawURL, addr string, cfg srt.Config, spec Spec, env Env) (Reader, error) {
+func openSRTListener(ctx context.Context, rawURL, addr string, cfg srt.Config, p parsed, env Env) (Reader, error) {
 	ln, err := srt.Listen("srt", addr, cfg)
 	if err != nil {
 		return nil, srtErr(rawURL, "listen", err)
 	}
 	l := &srtListener{
-		rawURL: rawURL, streamID: cfg.StreamId, passcode: cfg.Passphrase, spec: spec, now: env.now(), ln: ln,
+		rawURL: rawURL, streamID: cfg.StreamId, passcode: cfg.Passphrase, spec: p.spec, sel: p.selection(),
+		now: env.now(), ln: ln,
 		conns: make(chan srt.Conn, 1), done: make(chan struct{}), doneStat: map[string]uint64{},
 	}
 	l.acceptWG.Add(1)
@@ -227,7 +229,7 @@ func (l *srtListener) nextPublisher(ctx context.Context) (*tsReader, error) {
 		}
 		l.pending = conn
 		l.mu.Unlock()
-		r, err := openTS(ctx, conn, l.now, l.spec, &l.cache)
+		r, err := openTS(ctx, conn, l.now, l.spec, &l.cache, l.sel)
 		l.mu.Lock()
 		l.pending = nil
 		closed := l.closed
@@ -307,9 +309,7 @@ func (l *srtListener) Read() (Frame, error) {
 
 func (l *srtListener) retire(cur *tsReader) {
 	l.mu.Lock()
-	for k, v := range cur.Stats() {
-		l.doneStat[k] += v
-	}
+	retireStats(l.doneStat, cur.Stats())
 	l.cur = nil
 	l.busy = false
 	l.mu.Unlock()
@@ -329,7 +329,9 @@ func (l *srtListener) Kinds() []media.Kind {
 // Spec implements Reader.
 func (l *srtListener) Spec() Spec { return l.spec }
 
-// Stats implements Reader.
+// Stats implements Reader. The counters are summed over the publishers;
+// pids_absent is the current publisher's alone, and absent while there is
+// none.
 func (l *srtListener) Stats() map[string]uint64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()

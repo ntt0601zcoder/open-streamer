@@ -399,7 +399,7 @@ func TestOpenContextAbortsBlockedOpen(t *testing.T) {
 	defer pw.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, err := openTS(ctx, pr, nil, Spec{}, &media.ConfigCache{})
+	_, err := openTS(ctx, pr, nil, Spec{}, &media.ConfigCache{}, selection{})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
@@ -435,7 +435,7 @@ func TestOpenTSAbortWaitsForClose(t *testing.T) {
 	rc := &slowCloseRC{unblock: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	_, err := openTS(ctx, rc, nil, Spec{}, &media.ConfigCache{})
+	_, err := openTS(ctx, rc, nil, Spec{}, &media.ConfigCache{}, selection{})
 	require.Error(t, err)
 	assert.True(t, rc.closed.Load(), "openTS returned while the ctx's close was still running")
 }

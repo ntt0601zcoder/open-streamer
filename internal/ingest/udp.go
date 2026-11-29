@@ -142,7 +142,7 @@ func openUDP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, err
 		low = 1 // net.core.rmem_max caps it
 	}
 	conn := &udpConn{pc: pc, buf: make([]byte, maxUDPDatagram)}
-	r, err := openTS(ctx, conn, env.now(), p.spec, &media.ConfigCache{})
+	r, err := openTS(ctx, conn, env.now(), p.spec, &media.ConfigCache{}, p.selection())
 	if err != nil {
 		return nil, udpErr(rawURL, "open", err)
 	}

@@ -42,7 +42,7 @@ func TestSRTSetCurAfterClose(t *testing.T) {
 	data, err := os.ReadFile(fixturePath("h264_aac.ts"))
 	require.NoError(t, err)
 	rc := &closeSpy{Reader: bytes.NewReader(data)}
-	r, err := newTSReader(rc, nil, Spec{}, &media.ConfigCache{}, nil)
+	r, err := newTSReader(rc, nil, Spec{}, &media.ConfigCache{}, nil, selection{})
 	require.NoError(t, err)
 	l := &srtListener{closed: true, doneStat: map[string]uint64{}}
 	assert.False(t, l.setCur(r))

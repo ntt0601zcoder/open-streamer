@@ -23,6 +23,7 @@ type fileReader struct {
 	path string
 	loop bool
 	spec Spec
+	sel  selection // the program and PIDs of every pass
 	now  func() time.Time
 	// open opens the file for a pass; nil means os.Open. Tests inject a
 	// reader that blocks.
@@ -40,7 +41,9 @@ type fileReader struct {
 }
 
 func openFile(ctx context.Context, p parsed, env Env) (Reader, error) {
-	r := &fileReader{path: p.path, loop: p.loop, spec: p.spec, now: env.now(), done: map[string]uint64{}}
+	r := &fileReader{
+		path: p.path, loop: p.loop, spec: p.spec, sel: p.selection(), now: env.now(), done: map[string]uint64{},
+	}
 	if err := r.openPass(ctx); err != nil {
 		return nil, err
 	}
@@ -57,7 +60,7 @@ func (r *fileReader) openPass(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("ingest: file: open: %w", err)
 	}
-	cur, err := openTS(ctx, f, r.now, r.spec, &r.cache)
+	cur, err := openTS(ctx, f, r.now, r.spec, &r.cache, r.sel)
 	if err != nil {
 		return fmt.Errorf("ingest: file: open %s: %w", r.path, err)
 	}
@@ -114,9 +117,7 @@ func (r *fileReader) Read() (Frame, error) {
 // frame, which would otherwise loop without end.
 func (r *fileReader) endPass(cur *tsReader) error {
 	r.mu.Lock()
-	for k, v := range cur.Stats() {
-		r.done[k] += v
-	}
+	retireStats(r.done, cur.Stats())
 	r.cur = nil
 	r.mu.Unlock()
 	_ = cur.Close()
@@ -139,7 +140,8 @@ func (r *fileReader) Kinds() []media.Kind {
 // Spec implements Reader.
 func (r *fileReader) Spec() Spec { return r.spec }
 
-// Stats implements Reader.
+// Stats implements Reader. The counters are summed over the passes;
+// pids_absent is the current pass's alone, and absent between two passes.
 func (r *fileReader) Stats() map[string]uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
