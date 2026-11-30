@@ -462,6 +462,7 @@ func (r *Registry) Offer(name string, p Publisher) error   // returns at once; E
 func (r *Registry) Busy(name string) bool
 func (r *Registry) LastMedia(name string) (time.Time, bool) // false: no slot
 func (r *Registry) Close()                                  // closes every parked publisher and stops its timers
+func (r *Registry) OnExpire(f func(name string, p Publisher)) // called, outside the registry's lock, for each parked publisher closed at ParkTimeout
 type Slot struct{ /* … */ }
 func (s *Slot) Next(ctx context.Context) (Publisher, error) // the parked or next publisher; ErrClosed after Close
 func (s *Slot) Media()                                      // stamps the slot's last media time: one atomic store
@@ -945,7 +946,7 @@ func (s *Service) Run(ctx context.Context)                                 // Re
 func (s *Service) Collect(w *metrics.Writer)
 ```
 
-Order in `Resolve`: split path (`nameOf`) → classify by R-TP8 → `ErrUnknown`/`ErrTaken` counted, token not read → `AuthorizePublish` (counted by sessions) → `Registry.Busy` (`busy`) → `StartRuntime` for a new name (`ErrRuntimeLimit` → `limit`; `ErrNameTaken` from a lost race → the existing stream's path again, once; any other error → `failed`). `no_reader` is counted by `Publish` when the slot's park times out. Refusals are counted through `Sessions.CountRefusedPublish`; nothing is logged. A created runtime stream is logged once at info: `autopublish: runtime stream created` with `stream` and `template` only. `Reap` stops each runtime stream whose `LastMedia` (or creation time, before any) is older than `IdleTimeout` (`EndIdle`). SRT: an encrypted request is refused `encrypted`; an accepted one becomes `publish.TS{R: conn}`. RTSP: the ANNOUNCE grant is the `Ticket` (a `RecordRefusal` with 404 for `unknown`/`taken`); `Record` offers `publish.RTP{S: sess}` and returns when it ends.
+Order in `Resolve`: split path (`nameOf`) → classify by R-TP8 → `ErrUnknown`/`ErrTaken` counted, token not read → `AuthorizePublish` (counted by sessions) → `Registry.Busy` (`busy`) → `StartRuntime` for a new name (`ErrRuntimeLimit` → `limit`; `ErrNameTaken` from a lost race → the existing stream's path again, once; any other error → `failed`). `no_reader` is counted when a parked publisher times out, through the registry's expiry callback (Task 3's `Registry.OnExpire`). Refusals are counted through `Sessions.CountRefusedPublish`; nothing is logged. A created runtime stream is logged once at info: `autopublish: runtime stream created` with `stream` and `template` only. `Reap` stops each runtime stream whose `LastMedia` (or creation time, before any) is older than `IdleTimeout` (`EndIdle`). SRT: an encrypted request is refused `encrypted`; an accepted one becomes `publish.TS{R: conn}`. RTSP: the ANNOUNCE grant is the `Ticket` (a `RecordRefusal` with 404 for `unknown`/`taken`); `Record` offers `publish.RTP{S: sess}` and returns when it ends.
 
 - [ ] **Step 1: Write the failing tests** with a fake `Streams`, a real `sessions.Service` (fake clock) and a private registry.
 
