@@ -54,6 +54,7 @@ type Library struct {
 	onDrop    func(stream, reason string)
 	tuning    Tuning
 	closeWait time.Duration // closeBound; tests shorten it
+	bodies    *bodyCache    // the playlists and MPDs the handler built (R-DV22)
 
 	mu       sync.Mutex
 	closed   bool
@@ -87,6 +88,7 @@ func Open(opt Options) (*Library, error) {
 		onDrop:    opt.OnDrop,
 		tuning:    opt.Tuning,
 		closeWait: closeBound,
+		bodies:    newBodyCache(),
 		entries:   map[string]*entry{},
 		streams:   map[string]Stream{},
 		removing:  map[string]removal{},

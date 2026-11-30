@@ -617,10 +617,21 @@ func (rec *recording) run(first, last uint64) (window, bool) {
 	extinf := rec.extinfMS
 	rec.mu.Unlock()
 
+	// A run over more sealed chunks than the cache keeps would evict every kept index and load each again at the
+	// next build (a rolling 2 h playlist over 64 MiB chunks): it reads the ones not kept without keeping them, so
+	// the indexes a part request or a selection loaded stay (Task 11, Task 9's review).
+	sealed := 0
+	for _, p := range parts {
+		sealed += int(b2u(p.live == nil))
+	}
+	get := rec.loads.get
+	if sealed > maxLoaded {
+		get = rec.loads.peek
+	}
 	for _, p := range parts {
 		c := p.live
 		if c == nil {
-			lc, err := rec.loads.get(p.id, rec.loadChunk)
+			lc, err := get(p.id, rec.loadChunk)
 			if err != nil {
 				return window{}, false
 			}
@@ -927,9 +938,21 @@ type loadCall struct {
 
 // get returns chunk id's index, loading it with load when it is not kept and no other caller is loading it.
 func (lc *loadCache) get(id uint64, load func(uint64) (*loadedChunk, error)) (*loadedChunk, error) {
+	return lc.fetch(id, load, true)
+}
+
+// peek is get without keeping what it loads, nor marking a kept index used: a scan of many chunks leaves the cache
+// as it was. A load in progress for id is waited for and shared.
+func (lc *loadCache) peek(id uint64, load func(uint64) (*loadedChunk, error)) (*loadedChunk, error) {
+	return lc.fetch(id, load, false)
+}
+
+func (lc *loadCache) fetch(id uint64, load func(uint64) (*loadedChunk, error), keep bool) (*loadedChunk, error) {
 	lc.mu.Lock()
 	if c, ok := lc.loaded[id]; ok {
-		lc.touchLocked(id)
+		if keep {
+			lc.touchLocked(id)
+		}
 		lc.mu.Unlock()
 		return c, nil
 	}
@@ -946,7 +969,7 @@ func (lc *loadCache) get(id uint64, load func(uint64) (*loadedChunk, error)) (*l
 
 	lc.mu.Lock()
 	delete(lc.calls, id)
-	if call.err == nil {
+	if call.err == nil && keep {
 		lc.putLocked(id, call.lc)
 	}
 	lc.mu.Unlock()
