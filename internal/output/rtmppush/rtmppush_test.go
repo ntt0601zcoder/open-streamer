@@ -1149,3 +1149,96 @@ func TestPushTLS(t *testing.T) {
 		assert.False(t, cfg.InsecureSkipVerify, "the caller's config is not modified")
 	})
 }
+
+// recorder records a Pusher's events.
+type recorder struct {
+	mu  sync.Mutex
+	evs []Event
+}
+
+func (r *recorder) on(ev Event) {
+	r.mu.Lock()
+	r.evs = append(r.evs, ev)
+	r.mu.Unlock()
+}
+
+func (r *recorder) get() []Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Event(nil), r.evs...)
+}
+
+func TestOnEvent(t *testing.T) {
+	t.Run("connections", func(t *testing.T) {
+		// Each accepted publish reports EventConnected once; the target's
+		// close of each connection reports EventFailed.
+		h := hub.New(hub.Options{})
+		defer h.Close()
+		srv := rtmptest.NewPublishServer(t, rtmptest.PublishServerOptions{CloseAfter: 60})
+		frames := looped(t, "h264_aac.ts", 6)
+		gop, rest := firstGOP(frames)
+		for _, f := range gop {
+			h.Write(f)
+		}
+		rec := &recorder{}
+		w := &waits{}
+		p := newPusher(t, h, srv.URL("live/"+vKey), Options{After: w.After, OnEvent: rec.on})
+		cancelRun, done := run(t, p)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fed := feed(ctx, h, rest, 4)
+		require.Eventually(t, func() bool {
+			st := p.Stats()
+			return st.Connects >= 2 && st.Failures >= 2
+		}, 3*waitFor, 10*time.Millisecond, "two connections closed by the target")
+		cancelRun()
+		require.ErrorIs(t, waitRun(t, done), context.Canceled)
+		cancel()
+		<-fed
+
+		st := p.Stats()
+		evs := rec.get()
+		var connected, failed uint64
+		for i, ev := range evs {
+			if i%2 == 0 {
+				require.Equal(t, Event{Kind: EventConnected}, ev, "event %d", i)
+				connected++
+				continue
+			}
+			require.Equal(t, EventFailed, ev.Kind, "event %d", i)
+			assert.NotEmpty(t, ev.Error, "event %d", i)
+			assert.NotContains(t, ev.Error, vKey, "event %d", i)
+			failed++
+		}
+		assert.Equal(t, st.Connects, connected, "once per connection")
+		assert.Equal(t, st.Failures, failed)
+		if evs[len(evs)-1].Kind == EventFailed {
+			assert.Equal(t, st.LastError, evs[len(evs)-1].Error)
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		h := liveHub(t)
+		defer h.Close()
+		srv := rtmptest.NewPublishServer(t, rtmptest.PublishServerOptions{Reject: true})
+		target := "rtmp://user:" + vPass + "@" + srv.Addr + "/live/" + vKey + "?token=" + vToken
+		rec := &recorder{}
+		w := &waits{}
+		p := newPusher(t, h, target, Options{After: w.After, OnEvent: rec.on})
+		cancelRun, done := run(t, p)
+		require.Eventually(t, func() bool { return p.Stats().Failures >= 2 }, waitFor, time.Millisecond)
+		cancelRun()
+		require.Error(t, waitRun(t, done))
+
+		st := p.Stats()
+		evs := rec.get()
+		require.Len(t, evs, int(st.Failures))
+		for i, ev := range evs {
+			require.Equal(t, EventFailed, ev.Kind, "event %d", i)
+			assert.Contains(t, ev.Error, "BadName", "event %d", i)
+			for _, sec := range []string{vKey, vPass, vToken} {
+				assert.NotContains(t, ev.Error, sec, "event %d", i)
+			}
+		}
+		assert.Equal(t, st.LastError, evs[len(evs)-1].Error)
+	})
+}

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"io"
 	"runtime"
 	"slices"
 	"sync"
@@ -815,4 +816,56 @@ func TestSetInputsRace(t *testing.T) {
 	for i, r := range readers {
 		assert.True(t, r.isClosed(), "reader %d is open", i)
 	}
+}
+
+func TestEventFactsRemovedActive(t *testing.T) {
+	t.Run("removed active", func(t *testing.T) {
+		r := newEditRig(t, func(set *timedSet) byURL {
+			return byURL{"fake://a": liveInput(set, 0), "fake://b": liveInput(set, 1)}
+		}, "fake://a")
+		waitActive(t, r.ev, 0)
+		stepTo(t, r.set, time.Second)
+		setInputs(t, r.p, "fake://b")
+		waitActive(t, r.ev, 0)
+		stepTo(t, r.set, 2*time.Second)
+		st := r.p.Stats()
+		r.stop()
+		evs, _ := r.ev.facts()
+		assert.Equal(t, []Event{
+			{Kind: EventActive, Input: 0},
+			{Kind: EventActive, Input: 0, Switched: true, Previous: -1},
+		}, evs)
+		assert.Equal(t, uint64(1), st.Switches)
+	})
+	t.Run("eof moved", func(t *testing.T) {
+		// Input a ends with io.EOF at 1 s and is moved to index 1 before its
+		// retry at 1.5 s.
+		src := source{marker: 0, gop: idxGOP}
+		r := newEditRig(t, func(set *timedSet) byURL {
+			return byURL{
+				"fake://a": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+					if n == 0 {
+						return set.reader(append(src.frames(0, time.Second), failAt(time.Second, io.EOF))), nil
+					}
+					return set.reader(src.frames(set.ft.elapsed(), 3*time.Minute)), nil
+				}},
+				"fake://h": hangInput(),
+			}
+		}, "fake://a")
+		waitActive(t, r.ev, 0)
+		stepTo(t, r.set, 1200*time.Millisecond)
+		setInputs(t, r.p, "fake://h", "fake://a")
+		stepTo(t, r.set, 2*time.Second)
+		st := r.p.Stats()
+		r.stop()
+		evs, errs := r.ev.facts()
+		require.Equal(t, []Event{
+			{Kind: EventActive, Input: 0},
+			{Kind: EventFailed, Input: 0, Active: true},
+			{Kind: EventActive, Input: 1, AfterEOF: true},
+		}, evs)
+		assert.ErrorIs(t, errs[1], io.EOF)
+		assert.Equal(t, 1, st.Active)
+		assert.Zero(t, st.Switches)
+	})
 }

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"io"
 	"runtime"
 	"sync"
 	"testing"
@@ -317,7 +318,7 @@ func TestPipelineStallFailover(t *testing.T) {
 	assert.ErrorIs(t, e.Err, errStalled)
 	e, ok = ev.next()
 	require.True(t, ok)
-	require.Equal(t, Event{Kind: EventActive, Input: 1}, e)
+	require.Equal(t, Event{Kind: EventActive, Input: 1, Switched: true, Previous: 0}, e)
 	mu.Lock()
 	assert.LessOrEqual(t, switched.Sub(silent), defaultStallTimeout+time.Second)
 	mu.Unlock()
@@ -694,7 +695,7 @@ func TestFailoverSearchReachesLowest(t *testing.T) {
 	require.Equal(t, 1, e.Input, "input 1 fails its start")
 	e, ok = ev.next()
 	require.True(t, ok)
-	require.Equal(t, Event{Kind: EventActive, Input: 2}, e, "the search goes on to input 2, not back to input 0")
+	require.Equal(t, Event{Kind: EventActive, Input: 2, Switched: true, Previous: 0}, e, "the search goes on to input 2, not back to input 0")
 	mu.Lock()
 	assert.LessOrEqual(t, activeAt.Sub(failedAt), 2*defaultStartTimeout)
 	// Once input 2 is active, input 0 is reopened as a probe.
@@ -769,7 +770,7 @@ func TestFailoverAllDeadThenRecover(t *testing.T) {
 		e, ok = ev.next()
 		require.True(t, ok)
 		if e.Kind == EventActive {
-			assert.Equal(t, Event{Kind: EventActive, Input: 1}, e)
+			assert.Equal(t, Event{Kind: EventActive, Input: 1, Switched: true, Previous: 0}, e)
 			break
 		}
 		require.Equal(t, EventFailed, e.Kind)
@@ -829,4 +830,107 @@ func TestBackgroundPassiveNotJudged(t *testing.T) {
 	assert.Equal(t, 0, p.Stats().Active)
 	cancel()
 	require.ErrorIs(t, <-res, context.Canceled)
+}
+
+// facts returns the events reported so far with Err cleared, and their
+// errors apart, in order.
+func (e *events) facts() ([]Event, []error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	evs := make([]Event, 0, len(e.evs))
+	errs := make([]error, 0, len(e.evs))
+	for _, ev := range e.evs {
+		errs = append(errs, ev.Err)
+		ev.Err = nil
+		evs = append(evs, ev)
+	}
+	return evs, errs
+}
+
+func TestEventFacts(t *testing.T) {
+	boom, down := errors.New("boom"), errors.New("down")
+	src := source{marker: 0, gop: idxGOP}
+	t.Run("switches", func(t *testing.T) {
+		// Input 0 reads until 2 s and fails; the search makes input 1
+		// active. Input 0's retry, a probe, fails its open; the next one
+		// reads and fails back after FailbackHold.
+		r := newEditRig(t, func(set *timedSet) byURL {
+			return byURL{
+				"fake://a": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+					switch n {
+					case 0:
+						return set.reader(append(src.frames(0, 2*time.Second), failAt(2*time.Second, boom))), nil
+					case 1:
+						return nil, down
+					default:
+						return set.reader(src.frames(set.ft.elapsed(), 3*time.Minute)), nil
+					}
+				}},
+				"fake://b": standbyLive(set, 1),
+			}
+		}, "fake://a", "fake://b")
+		waitActive(t, r.ev, 0)
+		stepTo(t, r.set, 2*time.Second)
+		evs, errs := r.ev.facts()
+		require.Equal(t, []Event{
+			{Kind: EventActive, Input: 0},
+			{Kind: EventFailed, Input: 0, Active: true},
+			{Kind: EventActive, Input: 1, Switched: true, Previous: 0},
+		}, evs)
+		assert.ErrorIs(t, errs[1], boom)
+		assert.Equal(t, uint64(1), r.p.Stats().Switches)
+
+		stepTo(t, r.set, 20*time.Second)
+		st := r.p.Stats()
+		r.stop()
+		evs, errs = r.ev.facts()
+		require.Equal(t, []Event{
+			{Kind: EventActive, Input: 0},
+			{Kind: EventFailed, Input: 0, Active: true},
+			{Kind: EventActive, Input: 1, Switched: true, Previous: 0},
+			{Kind: EventFailed, Input: 0},
+			{Kind: EventActive, Input: 0, Switched: true, Previous: 1},
+		}, evs, "the probe's failure is not the active input's")
+		assert.ErrorIs(t, errs[3], down)
+		assert.Equal(t, 0, st.Active)
+		assert.Equal(t, uint64(2), st.Switches)
+	})
+	t.Run("reopens", func(t *testing.T) {
+		// One input: it fails, ends with io.EOF, fails again, and each time
+		// is reopened. No activation is a switch.
+		r := newEditRig(t, func(set *timedSet) byURL {
+			return byURL{"fake://a": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+				from := set.ft.elapsed()
+				switch n {
+				case 0:
+					return set.reader(append(src.frames(0, time.Second), failAt(time.Second, boom))), nil
+				case 1:
+					return set.reader(append(src.frames(from, 3*time.Second), failAt(3*time.Second, io.EOF))), nil
+				case 2:
+					return set.reader(append(src.frames(from, 5*time.Second), failAt(5*time.Second, boom))), nil
+				default:
+					return set.reader(src.frames(from, 3*time.Minute)), nil
+				}
+			}}}
+		}, "fake://a")
+		waitActive(t, r.ev, 0)
+		stepTo(t, r.set, 10*time.Second)
+		st := r.p.Stats()
+		r.stop()
+		evs, errs := r.ev.facts()
+		require.Equal(t, []Event{
+			{Kind: EventActive, Input: 0},
+			{Kind: EventFailed, Input: 0, Active: true},
+			{Kind: EventActive, Input: 0},
+			{Kind: EventFailed, Input: 0, Active: true},
+			{Kind: EventActive, Input: 0, AfterEOF: true},
+			{Kind: EventFailed, Input: 0, Active: true},
+			{Kind: EventActive, Input: 0},
+		}, evs, "AfterEOF follows io.EOF, until another failure")
+		assert.ErrorIs(t, errs[1], boom)
+		assert.ErrorIs(t, errs[3], io.EOF)
+		assert.ErrorIs(t, errs[5], boom)
+		assert.Equal(t, 0, st.Active)
+		assert.Zero(t, st.Switches)
+	})
 }

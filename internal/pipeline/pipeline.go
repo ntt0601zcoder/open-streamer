@@ -85,11 +85,28 @@ const (
 	EventDiscontinuity // the active input reported a timeline break
 )
 
-// Event reports a change of an input's state.
+// Event reports a change of an input's state. Switched, Previous and
+// AfterEOF are set on EventActive only, and Active on EventFailed only; on
+// the other kinds they are zero.
 type Event struct {
 	Kind  EventKind
 	Input int // index in Inputs()
-	Err   error
+	// Switched: this activation counted a switch (Stats.Switches): another
+	// input than the one active last, or any input once SetInputs removed
+	// that one.
+	Switched bool
+	// Previous: on a switching activation, the input active before, or -1
+	// when SetInputs removed it; 0 when Switched is false.
+	Previous int
+	// Active: the failed input was the active one.
+	Active bool
+	// AfterEOF: this input's last attempt ended with io.EOF, and it has had
+	// no other failure since; the flag follows the input when SetInputs
+	// moves it to another index. It marks the reopening of an input that
+	// ends with io.EOF; a looping VOD input never does, as its reader
+	// reports each loop as a discontinuity.
+	AfterEOF bool
+	Err      error
 }
 
 // Stats is a snapshot of a pipeline's counters.
@@ -146,6 +163,7 @@ type input struct {
 	a       *attempt      // the running attempt, nil when none
 	backoff time.Duration // the last retry wait, 0 before the first
 	retryAt time.Time     // the input is not reopened before this
+	eof     bool          // its last failure was io.EOF (Event.AfterEOF)
 }
 
 // New returns a pipeline that writes to h.
@@ -825,7 +843,9 @@ func (p *Pipeline) restartStall(a *attempt) {
 // inputs keep listening. Every activation after the first breaks the Clock
 // once for a new input, the same input reopened or resumed included; a
 // different input than the last one counts as a switch, as does any input
-// after SetInputs removed the last one (lastGone).
+// after SetInputs removed the last one (lastGone). EventActive reports
+// whether it switched, from what, and whether the input's last failure was
+// io.EOF.
 func (p *Pipeline) activate(a *attempt) {
 	p.act = a
 	p.search = false
@@ -859,15 +879,23 @@ func (p *Pipeline) activate(a *attempt) {
 	}
 	p.w.pace = spec.Pace
 	p.activeSince = p.now()
+	switched := p.last != -1 && p.last != a.in
+	ev := Event{Kind: EventActive, Input: a.in, Switched: switched, AfterEOF: p.inputs[a.in].eof}
+	if switched {
+		ev.Previous = p.last
+		if p.last == lastGone {
+			ev.Previous = -1
+		}
+	}
 	p.mu.Lock()
-	if p.last != -1 && p.last != a.in {
+	if switched {
 		p.st.Switches++
 	}
 	p.st.Active = a.in
 	p.cur = a.r
 	p.mu.Unlock()
 	p.last = a.in
-	p.emit(Event{Kind: EventActive, Input: a.in})
+	p.emit(ev)
 }
 
 // probe takes frame f of a, an input above the active one, mapped onto
@@ -962,7 +990,9 @@ func frameSize(f media.Frame) int {
 // not reported once ctx is done.
 func (p *Pipeline) fail(ctx context.Context, a *attempt, cause error) error {
 	in := p.inputs[a.in]
-	if a == p.act {
+	active := a == p.act
+	in.eof = errors.Is(cause, io.EOF)
+	if active {
 		// The search tries each other pull input once, highest first. A pull
 		// input already running (a probe) is a try in flight: it is not
 		// tried again in this search.
@@ -988,7 +1018,7 @@ func (p *Pipeline) fail(ctx context.Context, a *attempt, cause error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	p.emit(Event{Kind: EventFailed, Input: a.in, Err: cause})
+	p.emit(Event{Kind: EventFailed, Input: a.in, Active: active, Err: cause})
 	return nil
 }
 

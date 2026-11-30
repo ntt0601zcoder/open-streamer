@@ -90,6 +90,26 @@ type Options struct {
 	// TLS for an rtmps:// target); WriteTimeout and KeepQuery are set by
 	// the Pusher, and so is TLS for an rtmps+insecure:// target.
 	RTMP rtmp.Config
+	// OnEvent, optional, is called from Run's goroutine, with no lock held,
+	// at each accepted publish and each failure.
+	OnEvent func(Event)
+}
+
+// EventKind identifies an Event.
+type EventKind uint8
+
+// Event kinds.
+const (
+	EventConnected EventKind = iota + 1 // a publish was accepted
+	EventFailed                         // a connection or attempt failed; Error is set
+)
+
+// Event reports a connection's change to Options.OnEvent.
+type Event struct {
+	Kind EventKind
+	// Error, on EventFailed, is the text Stats.LastError gets: scrubbed,
+	// the stream key removed.
+	Error string
 }
 
 // State is what a Pusher is doing.
@@ -321,6 +341,13 @@ func addMux(a, b flv.MuxStats) flv.MuxStats {
 	}
 }
 
+// emit calls Options.OnEvent, if set; no lock is held.
+func (p *Pusher) emit(ev Event) {
+	if p.opt.OnEvent != nil {
+		p.opt.OnEvent(ev)
+	}
+}
+
 func (p *Pusher) setState(s State) {
 	p.mu.Lock()
 	p.st.State = s
@@ -386,7 +413,9 @@ func (p *Pusher) Run(ctx context.Context) error {
 			p.st.Failures++
 			p.st.LastError = p.scrub(err)
 			p.st.State = StateBackoff
+			msg := p.st.LastError
 			p.mu.Unlock()
+			p.emit(Event{Kind: EventFailed, Error: msg})
 		}
 		select {
 		case <-ctx.Done():
@@ -442,6 +471,7 @@ func (p *Pusher) connection(ctx context.Context, rs *resume) (end, time.Duration
 	p.st.Connects++
 	p.st.State = StatePublishing
 	p.mu.Unlock()
+	p.emit(Event{Kind: EventConnected})
 	sub := p.h.SubscribeCached("rtmppush "+p.redacted, p.opt.Queue)
 	defer sub.Close()
 	c := &pushConn{p: p, conn: conn, mux: flv.NewMuxer(), rs: rs}
