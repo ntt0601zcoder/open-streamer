@@ -597,7 +597,8 @@ func sniff(c Container, head []byte) error {
 // link itself and never its target, never a directory (ErrNotRegular).
 // match, when not "", is an If-Match value (a tag, or "*": the file
 // exists); a link's tag is its target's, as Open serves it. The check and
-// the removal run under the mutex.
+// the removal run under the mutex. When the file was removed and the fsync
+// of its directory failed, the error is ErrUnsynced: the delete is done.
 func (l *Library) Delete(name, rel, match string) error {
 	m := l.mounts()
 	r, err := m.checked("delete", name, rel)
@@ -635,11 +636,14 @@ func (l *Library) Delete(name, rel, match string) error {
 		}
 		return writeErr(err)
 	}
-	if err := syncDir(r, path.Dir(rel)); err != nil {
-		return writeErr(err)
+	if err := deleteSync(r, path.Dir(rel)); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnsynced, bare(err))
 	}
 	return nil
 }
+
+// deleteSync is the fsync of a delete's directory; a test makes it fail.
+var deleteSync = syncDir
 
 // tagOf returns the quoted first 32 hex digits of SHA-256 over b.
 func tagOf(b []byte) string {

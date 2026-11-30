@@ -7,9 +7,11 @@ import (
 )
 
 // namedPath is one path of the config that no other may contain or lie in.
+// Mount marks an entry of the vod section: two mounts may share or nest
+// directories (R-V2).
 type namedPath struct {
-	Key, Path string
-	Dir       bool
+	Key, Path  string
+	Dir, Mount bool
 }
 
 // pathsOf is the hook of R-V18: every path CheckPaths compares. Later
@@ -27,7 +29,7 @@ func pathsOf(doc Document, configFile string) []namedPath {
 		namedPath{Key: "server.assets_dir", Path: doc.Server.AssetsDir, Dir: true},
 	)
 	for i, m := range doc.VOD {
-		paths = append(paths, namedPath{Key: fmt.Sprintf("vod[%d].path", i), Path: m.Path, Dir: true})
+		paths = append(paths, namedPath{Key: fmt.Sprintf("vod[%d].path", i), Path: m.Path, Dir: true, Mount: true})
 	}
 	return paths
 }
@@ -40,7 +42,9 @@ func pathsOf(doc Document, configFile string) []namedPath {
 // R-V2: lexical, so a symlink is not followed). A pair fails when one of
 // them is a directory that equals or contains the other: "vod[0].path and
 // server.assets_dir: one contains the other (...)", the later entry of
-// pathsOf first, followed by what to move. Two vod mounts may share or nest
+// pathsOf first, followed by what to move ("move one of them" when the two
+// are the same path). The comparison is of bytes: case-sensitive, also on a
+// file system that is not. Two vod mounts may share or nest
 // directories (R-V2), so their pairs are exempt, and two files never fail.
 // No error quotes a path, since the server shows them to every viewer in
 // load_errors. The list is capped as Parse's errors are.
@@ -63,14 +67,17 @@ func CheckPaths(doc Document, configFile string) []error {
 	}
 	for j, b := range paths {
 		for _, a := range paths[:j] {
-			if isMount(a) && isMount(b) {
+			if a.Mount && b.Mount {
 				continue
 			}
 			if contains := (a.Dir && within(b.Path, a.Path)) || (b.Dir && within(a.Path, b.Path)); !contains {
 				continue
 			}
 			move := "move the file out of the directory"
-			if a.Dir && b.Dir {
+			switch {
+			case a.Path == b.Path:
+				move = "move one of them"
+			case a.Dir && b.Dir:
 				move = "move one directory out of the other"
 			}
 			errs = append(errs, fmt.Errorf("%s and %s: one contains the other (%s)", b.Key, a.Key, move))
@@ -81,9 +88,6 @@ func CheckPaths(doc Document, configFile string) []error {
 	}
 	return cappedErrors(errs)
 }
-
-// isMount reports whether p is an entry of the vod section.
-func isMount(p namedPath) bool { return strings.HasPrefix(p.Key, "vod[") }
 
 // within reports whether the clean absolute path inner is outer or lies
 // inside it.

@@ -1601,6 +1601,16 @@ func TestMaskVODInput(t *testing.T) {
 	out = checkMask(t, text)
 	assert.Contains(t, string(out), `      - url: "movies://a:b/c.ts"`+"\n")
 	assert.NotContains(t, string(out), redact.Mask)
+
+	// A verbatim tag that is such a URL goes, as one with a secret does:
+	// the scan of the text would not accept it, and nothing reads it. One
+	// that parses stays.
+	text = vodDoc("      - url: !<movies://a:b/c.ts> movies://a.ts")
+	out = checkMask(t, text)
+	assert.Contains(t, string(out), "      - url: movies://a.ts\n")
+	assert.NotContains(t, string(out), "a:b")
+	text = vodDoc("      - url: !<movies://a/c.ts> movies://a.ts")
+	assert.Equal(t, text, string(checkMask(t, text)))
 }
 
 // vodDoc is a config with a vod mount movies and the stream cam, whose

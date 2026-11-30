@@ -263,8 +263,11 @@ func (m *masker) node(n *yaml.Node) {
 	n.HeadComment = m.comment(n.HeadComment)
 	n.LineComment = m.comment(n.LineComment)
 	n.FootComment = m.comment(n.FootComment)
-	if strings.Contains(n.Tag, "://") && maskValue(n.Tag) != n.Tag {
-		// A tag that is a URL with a secret: nothing reads it, it goes.
+	if strings.Contains(n.Tag, "://") && (maskValue(n.Tag) != n.Tag || !cleanRaw(n.Tag)) {
+		// A tag that is a URL with a secret, or one the scan of the text
+		// would not accept (a literal URL that does not parse,
+		// movies://a:b/c.ts, which a value shows as written): nothing
+		// reads it, it goes.
 		n.Tag, n.Style, m.recoded = "", n.Style&^yaml.TaggedStyle, true
 	}
 	switch n.Kind {

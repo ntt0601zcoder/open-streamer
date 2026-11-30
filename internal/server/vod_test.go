@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -160,7 +161,7 @@ func TestServerVODApply(t *testing.T) {
 	assert.Equal(t, 0, strings.Count(s.logs.String(), vodWarn))
 
 	// Changed to a directory that is not there: one warn line, naming the
-	// mount and its path; the same text again logs nothing more.
+	// mount and not its path; the same text again logs nothing more.
 	gone := filepath.Join(other, "gone")
 	text := vodText(vodSection("films", gone), vodStream("cam", "films://a.mp4"))
 	res = s.putConfig(text)
@@ -168,7 +169,7 @@ func TestServerVODApply(t *testing.T) {
 	logs := s.logs.String()
 	require.Equal(t, 1, strings.Count(logs, vodWarn), logs)
 	assert.Contains(t, logs, `"mount":"films"`)
-	assert.Contains(t, logs, gone)
+	assert.NotContains(t, logs, gone, "no host path in the log")
 	res = s.putConfig(text)
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	assert.Equal(t, 1, strings.Count(s.logs.String(), vodWarn))
@@ -181,7 +182,7 @@ func TestServerVODApply(t *testing.T) {
 		assert.Equal(t, "invalid_config", code)
 		require.Len(t, errs, 1)
 		assert.True(t, strings.HasPrefix(errs[0], "vod[0].path and server.assets_dir: one contains the other"), errs[0])
-		assert.Equal(t, "vod[0].path and server.assets_dir: one contains the other (move one directory out of the other)", errs[0])
+		assert.Equal(t, "vod[0].path and server.assets_dir: one contains the other (move one of them)", errs[0], "the two are one path")
 		assert.NotContains(t, res.body, other)
 		assert.Equal(t, before, s.fileText())
 	})
@@ -225,7 +226,7 @@ func TestServerVODLoad(t *testing.T) {
 	logs := s.logs.String()
 	require.Equal(t, 1, strings.Count(logs, vodWarn), logs)
 	assert.Contains(t, logs, `"mount":"movies"`)
-	assert.Contains(t, logs, gone)
+	assert.NotContains(t, logs, gone, "no host path in the log")
 	assert.NotContains(t, logs, `"mount":"clips"`)
 
 	assert.Equal(t, []api.VODMount{
@@ -372,6 +373,17 @@ func TestServerVODDeleteAlias(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(movies, "b.mp4"))
 	inUse(t, s.deleteVOD("movies", "gone.mp4"), "cam3")
 
+	// A stream that reaches the target through a symlinked directory holds
+	// it by identity; and the target reached that way is held by name.
+	writeFile(t, movies, "dir/d.mp4", []byte("d"))
+	require.NoError(t, os.Symlink("dir", filepath.Join(movies, "ldir")))
+	res = s.do(http.MethodPut, "/api/v1/streams/cam4", "ops", streamJSON("cam4", "movies://ldir/d.mp4", `{"hls":true}`))
+	require.Equal(t, http.StatusCreated, res.code, res.body)
+	inUse(t, s.deleteVOD("movies", "dir/d.mp4"), "cam4")
+	inUse(t, s.deleteVOD("alias", "dir/d.mp4"), "cam4")
+	inUse(t, s.deleteVOD("movies", "ldir/d.mp4"), "cam4")
+	assert.FileExists(t, filepath.Join(movies, "dir", "d.mp4"))
+
 	// A disabled stream holds its file too.
 	res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops",
 		`{"name":"cam","disabled":true,"inputs":[{"url":"movies://a.mp4"}],"outputs":{"hls":true}}`)
@@ -414,6 +426,32 @@ func TestServerVODDeleteAlias(t *testing.T) {
 		}
 		res := s.deleteVOD("movies", "c.mp4")
 		require.Equal(t, http.StatusNoContent, res.code, res.body)
+	})
+
+	t.Run("directory not synced", func(t *testing.T) {
+		// The file removed, the directory's fsync failed: done, so 204, and
+		// a warn line that names the mount and no path.
+		writeFile(t, movies, "e.mp4", []byte("e"))
+		was := vodDelete
+		vodDelete = func(l *vod.Library, mount, rel, match string) error {
+			if err := was(l, mount, rel, match); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: %w", vod.ErrUnsynced, syscall.EIO)
+		}
+		t.Cleanup(func() { vodDelete = was })
+		res := s.deleteVOD("movies", "e.mp4")
+		require.Equal(t, http.StatusNoContent, res.code, res.body)
+		assert.NoFileExists(t, filepath.Join(movies, "e.mp4"))
+		var line string
+		for l := range strings.SplitSeq(s.logs.String(), "\n") {
+			if strings.Contains(l, "its directory could not be synced") {
+				line = l
+			}
+		}
+		require.NotEmpty(t, line, "the warn line")
+		assert.Contains(t, line, `"mount":"movies"`)
+		assert.NotContains(t, line, movies)
 	})
 
 	t.Run("refused path", func(t *testing.T) {

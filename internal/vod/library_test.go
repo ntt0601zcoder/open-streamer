@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -492,6 +493,20 @@ func TestLibraryDelete(t *testing.T) {
 	assert.True(t, errors.As(lib.Delete("movies", "../x.ts", ""), &pe))
 	var nm *NoMountError
 	assert.True(t, errors.As(lib.Delete("films", "x.ts", ""), &nm))
+
+	// The file removed, its directory's fsync failed: ErrUnsynced, without
+	// a path, and the file is gone.
+	writeFile(t, filepath.Join(dir, "u.ts"), "U")
+	was := deleteSync
+	deleteSync = func(*os.Root, string) error {
+		return &fs.PathError{Op: "sync", Path: dir, Err: syscall.EIO}
+	}
+	t.Cleanup(func() { deleteSync = was })
+	err = lib.Delete("movies", "u.ts", "")
+	assert.ErrorIs(t, err, ErrUnsynced)
+	assert.ErrorIs(t, err, syscall.EIO)
+	assertClean(t, err, dir)
+	assert.False(t, exists(filepath.Join(dir, "u.ts")))
 }
 
 func TestLibraryList(t *testing.T) {

@@ -201,6 +201,10 @@ var (
 	ErrFull = errors.New("vod: the file system is full")
 	// ErrWrite is any other failure to store an upload or remove a file.
 	ErrWrite = errors.New("vod: write failed")
+	// ErrUnsynced is a delete that removed the file and could not fsync
+	// its directory: the removal is done and may not survive a crash. It
+	// wraps the cause.
+	ErrUnsynced = errors.New("vod: the file was removed, but its directory could not be synced")
 	// ErrBody is an upload whose body could not be read; it wraps the
 	// reader's error.
 	ErrBody = errors.New("vod: the body could not be read")

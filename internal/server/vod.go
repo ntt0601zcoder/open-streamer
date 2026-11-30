@@ -15,16 +15,17 @@ import (
 
 // The VOD backend (R-V12, R-V16). Every error returned here is one of
 // internal/vod's, wrapped so that errors.Is and errors.As still find it, or
-// api.VODInUseError, or api.ErrSkippedEntries; none carries a host path.
-// The log line of warnMounts is the only place a mount's path is written:
-// the log is the operator's, and no answer, status or last_error holds it.
+// api.VODInUseError, or api.ErrSkippedEntries; none carries a host path,
+// and neither does a log line: a mount is named by its name, which the
+// operator finds in the config.
 
-// The stats of a delete's identity rule (R-V16). They are seams: a test
-// makes them fail with vod.ErrIO, which no file system here produces at
-// will.
+// The stats of a delete's identity rule (R-V16), and the delete itself.
+// They are seams: a test makes them fail with vod.ErrIO or
+// vod.ErrUnsynced, which no file system here produces at will.
 var (
-	vodLstat = vod.Mounts.Lstat
-	vodStat  = vod.Mounts.Stat
+	vodLstat  = vod.Mounts.Lstat
+	vodStat   = vod.Mounts.Stat
+	vodDelete = (*vod.Library).Delete
 )
 
 // libraryOf returns a library over the fixed set mounts, for the reads that
@@ -45,7 +46,7 @@ func (s *Server) warnMounts(before, cur vod.Mounts) {
 			continue
 		}
 		if !lib.Available(name) {
-			s.log.Warn("server: vod: the directory of a mount cannot be opened", "mount", name, "path", root)
+			s.log.Warn("server: vod: the directory of a mount cannot be opened", "mount", name)
 		}
 	}
 }
@@ -161,7 +162,9 @@ func (s *Server) PutVODFile(ctx context.Context, mount, rel string, body io.Read
 // s.cfg, so that it cannot cross an edit that starts using it. It is
 // refused while the text in force holds an entry the start skipped (the
 // manager cannot see what such an entry names), and while a stream, in any
-// state, uses the file by R-V16's identity (vodUsers).
+// state, uses the file by R-V16's identity (vodUsers). A delete that
+// removed the file and could not sync its directory is done: it is logged
+// and answered as a success (vod.ErrUnsynced).
 func (s *Server) DeleteVODFile(_ context.Context, mount, rel, ifMatch string) error {
 	s.cfg.Lock()
 	defer s.cfg.Unlock()
@@ -176,7 +179,12 @@ func (s *Server) DeleteVODFile(_ context.Context, mount, rel, ifMatch string) er
 	if len(users) > 0 {
 		return &api.VODInUseError{Streams: users}
 	}
-	if err := s.vod.Delete(mount, rel, ifMatch); err != nil {
+	if err := vodDelete(s.vod, mount, rel, ifMatch); err != nil {
+		if errors.Is(err, vod.ErrUnsynced) {
+			s.log.Warn("server: vod: a file was removed, but its directory could not be synced",
+				"mount", mount, "error", vod.Cause(err))
+			return nil
+		}
 		return fmt.Errorf("server: vod delete: %w", err)
 	}
 	return nil

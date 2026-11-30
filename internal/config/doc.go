@@ -71,7 +71,11 @@
 // and every pair in which a directory equals or contains the other path is
 // an error that names the two keys and what to move, never a path, since
 // the errors are shown to every viewer: "vod[0].path and server.assets_dir:
-// one contains the other (move one directory out of the other)". Two vod
+// one contains the other (move one directory out of the other)", or "(move
+// one of them)" for two equal paths. The check is lexical and of bytes: a
+// symlink or a bind mount that reaches one path from another is not seen,
+// and on a case-insensitive file system two spellings of one directory
+// that differ in case are taken for two. Two vod
 // mounts are exempt; two files never fail. The check applies without a
 // vod section too: a server whose assets_dir holds the config file or a
 // TLS file does not start until the file or the assets are moved. The

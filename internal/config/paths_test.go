@@ -52,7 +52,7 @@ func TestCheckPaths(t *testing.T) {
 		{
 			"a mount equal to assets_dir",
 			pathsDoc(at("assets"), "", "", "movies", at("assets")), cfg,
-			[]string{"vod[0].path and server.assets_dir: one contains the other" + dirs},
+			[]string{"vod[0].path and server.assets_dir: one contains the other (move one of them)"},
 		},
 		{
 			"a mount inside assets_dir",
@@ -73,6 +73,11 @@ func TestCheckPaths(t *testing.T) {
 			"tls.key_file inside a mount",
 			pathsDoc("", at("tls", "cert.pem"), at("media", "key.pem"), "movies", at("media")), cfg,
 			[]string{"vod[0].path and server.tls.key_file: one contains the other" + files},
+		},
+		{
+			"assets_dir equal to the config file's path",
+			pathsDoc(cfg, "", "", ""), cfg,
+			[]string{"server.assets_dir and the config file: one contains the other (move one of them)"},
 		},
 		{
 			"assets_dir holding the config file",
