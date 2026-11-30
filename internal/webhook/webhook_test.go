@@ -246,6 +246,88 @@ func TestApplyDoesNotWaitForSink(t *testing.T) {
 	})
 }
 
+// heldLog is a slog.Handler that holds the drop log line until release is
+// closed, after it sends on entered; other lines pass.
+type heldLog struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// free releases the held lines; it may be called more than once.
+func (h *heldLog) free() { h.once.Do(func() { close(h.release) }) }
+
+func newHeldLog() *heldLog {
+	return &heldLog{entered: make(chan struct{}, 16), release: make(chan struct{})}
+}
+
+func (h *heldLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *heldLog) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "webhook: events dropped" {
+		h.entered <- struct{}{}
+		<-h.release
+	}
+	return nil
+}
+
+func (h *heldLog) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *heldLog) WithGroup(string) slog.Handler      { return h }
+
+// The drop log line of Apply and of Run's stop is written after
+// Service.mu is released: with the line held in the log sink, Test, which
+// takes Service.mu, still returns.
+func TestDropLoggedAfterUnlock(t *testing.T) {
+	ev, _ := mkEvent(t, 9, events.WebhookTest.Type(), "")
+	t.Run("Apply", func(t *testing.T) {
+		h := newHeldLog()
+		defer h.free() // also on a failure, so nothing is left held
+		block := make(chan struct{})
+		defer close(block)
+		s, _ := newTestService(t, Options{Logger: slog.New(h)})
+		s.sinkSeam = func(Target) sink { return newSeamSink(block) }
+		other := Target{Name: "other", URL: "http://h/o"}
+		s.Apply(Config{Targets: []Target{{Name: "ops", URL: "http://h/a"}, other}})
+		handleN(t, s, 1, 1)
+		e := entryOf(s, "ops")
+		applied := make(chan struct{})
+		go func() {
+			defer close(applied)
+			s.Apply(Config{Targets: []Target{other}}) // ops's held event is dropped as removed
+		}()
+		waitEntered(t, h.entered)
+		returns(t, "Test while the drop line is held", func() { _ = s.Test("other", ev) })
+		assert.EqualValues(t, 1, e.c.dropped[DropRemoved].Load(), "counted before the line is written")
+		h.free()
+		<-applied
+	})
+	t.Run("Run's stop", func(t *testing.T) {
+		h := newHeldLog()
+		defer h.free() // also on a failure, so nothing is left held
+		block := make(chan struct{})
+		defer close(block)
+		fa := &fakeAfter{}
+		s := New(Options{After: fa.After, ShutdownWait: 7 * time.Second, Logger: slog.New(h)})
+		s.sinkSeam = func(Target) sink { return newSeamSink(block) }
+		s.Apply(Config{Targets: []Target{{Name: "ops", URL: "http://h/a"}}})
+		handleN(t, s, 1, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		ran := make(chan struct{})
+		go func() {
+			defer close(ran)
+			s.Run(ctx)
+		}()
+		cancel()
+		fa.fire(fa.await(t, 7*time.Second, 1))
+		waitEntered(t, h.entered)
+		var err error
+		returns(t, "Test while the drop line is held", func() { err = s.Test("ops", ev) })
+		require.ErrorIs(t, err, ErrNoTarget)
+		h.free()
+		<-ran
+	})
+}
+
 func TestShutdownBudget(t *testing.T) {
 	t.Run("blocked sinks", func(t *testing.T) {
 		block := make(chan struct{})

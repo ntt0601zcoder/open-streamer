@@ -77,6 +77,9 @@ func TestMaskWebhooks(t *testing.T) {
 	for line, want := range map[string]string{
 		"# client_secret: SECRETVALUE7":      "# client_secret: SECRETVALUE7",
 		"# note x.secret: SECRETVALUE7":      "# note x.secret: xxxxx",
+		"# targets[0].secret: SECRETVALUE7":  "# targets[0].secret: xxxxx",
+		"# client.SECRET = SECRETVALUE7":     "# client.SECRET = xxxxx",
+		"# note x_secret: SECRETVALUE7":      "# note x_secret: SECRETVALUE7",
 		"# note secrets: SECRETVALUE7":       "# note secrets: SECRETVALUE7",
 		"# note secret-key: SECRETVALUE7":    "# note secret-key: SECRETVALUE7",
 		"#secret: SECRETVALUE7":              "#secret: xxxxx",

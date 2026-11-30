@@ -506,11 +506,98 @@ func TestEventsCarryNoSecret(t *testing.T) {
 			return false
 		}, waitFor, time.Millisecond, "input %d did not fail", in)
 	}
+
+	// A transcoder that fails to start, and a generation that fails with
+	// the binary's path in its error: neither event holds the host path.
+	r2 := newRig(t)
+	r2.env.Events = rec.bus
+	hostDir := filepath.Join(t.TempDir(), "HOSTPATHSECRET")
+	r2.env.Transcoder = filepath.Join(hostDir, "ostranscoder")
+	s2 := r2.start(ladderSpec("720"))
+	rec.wait(t, events.TranscoderExited.Type(), "cam", 1)
+	waitGen(t, s2, 1)
+	g2 := currentGen(s2)
+	require.NotNil(t, g2)
+	g2.run("transcoder", func(context.Context) error {
+		return fmt.Errorf("transcode: spawn: fork/exec %s: permission denied", r2.env.Transcoder)
+	})
+	rec.wait(t, events.StreamFailed.Type(), "cam", 1)
+
 	for _, e := range rec.all() {
-		for _, secret := range []string{inSecret, hdSecret, pushSecret} {
+		for _, secret := range []string{inSecret, hdSecret, pushSecret, hostDir} {
 			assert.NotContains(t, e.body, secret)
 		}
 	}
+}
+
+// asStatus asserts that an event's error text is the status's text for
+// the same failure, its prefix cut, or the same text with the binary's
+// path bin hidden (binaryKey): an event is never less redacted than the
+// status.
+func asStatus(t testing.TB, event events.Error, status, prefix, bin string) {
+	t.Helper()
+	require.True(t, strings.HasPrefix(status, prefix), "status %q, prefix %q", status, prefix)
+	want := strings.TrimPrefix(status, prefix)
+	if bin != "" {
+		want = strings.ReplaceAll(want, bin, binaryKey)
+		assert.NotContains(t, event.String(), bin)
+	}
+	assert.Equal(t, want, event.String())
+}
+
+// Each event that carries an error carries the status's text for the same
+// failure (R-W6), or that text with the transcoder's path hidden: an input,
+// a push, a transcoder that fails to start and a failed generation.
+func TestEventErrorsAsStatus(t *testing.T) {
+	t.Run("input", func(t *testing.T) {
+		rec := recorder(t)
+		r := newRig(t)
+		g := newGated(r.sc)
+		r.env.Open, r.env.Events = g.Open, rec.bus
+		in := "http://u:INPW@source.test/a.ts"
+		g.set(in, errors.New("connection refused by http://u:INPW@source.test/a.ts"))
+		s := r.start(withInputs(camSpec(), in))
+		failed := rec.wait(t, events.InputFailed.Type(), "cam", 1)
+		asStatus(t, failed[0].Data.(events.InputFailure).Error, s.Status().LastError, "input 0: ", "")
+		for _, e := range rec.all() {
+			assert.NotContains(t, e.body, "INPW")
+		}
+	})
+	t.Run("push", func(t *testing.T) {
+		rec := recorder(t)
+		r := newRig(t)
+		r.env.Events = rec.bus
+		sink := rtmptest.NewPublishServer(t, rtmptest.PublishServerOptions{Reject: true})
+		sp := camSpec()
+		sp.Outputs.Push = []spec.Push{{URL: sink.URL("live/k")}}
+		s := r.start(sp)
+		failed := rec.wait(t, events.PushFailed.Type(), "cam", 1)
+		asStatus(t, failed[0].Data.(events.PushFailure).Error, pushStats(t, s, sink.URL("live/k")).LastError, "", "")
+	})
+	t.Run("a transcoder that fails to start", func(t *testing.T) {
+		rec := recorder(t)
+		r := newRig(t)
+		r.env.Events = rec.bus
+		r.env.Transcoder = filepath.Join(t.TempDir(), "no-such-ostranscoder")
+		s := r.start(ladderSpec("720"))
+		exited := rec.wait(t, events.TranscoderExited.Type(), "cam", 1)
+		asStatus(t, exited[0].Data.(events.ChildExit).Error, s.Status().LastError, "transcoder: ", r.env.Transcoder)
+	})
+	t.Run("a failed generation", func(t *testing.T) {
+		rec := recorder(t)
+		r := newRig(t)
+		r.env.Events = rec.bus
+		fakeChild(t, &r.env)
+		s := r.start(ladderSpec("720"))
+		waitRunning(t, s)
+		g := currentGen(s)
+		require.NotNil(t, g)
+		g.run("transcoder", func(context.Context) error {
+			return fmt.Errorf("transcode: spawn: fork/exec %s: permission denied", r.env.Transcoder)
+		})
+		failed := rec.wait(t, events.StreamFailed.Type(), "cam", 1)
+		asStatus(t, failed[0].Data.(events.StreamFailure).Error, s.Status().LastError, "", r.env.Transcoder)
+	})
 }
 
 // With Env.Events nil the same scenarios run and publish nothing.
@@ -548,4 +635,21 @@ func TestNilEvents(t *testing.T) {
 		assert.Equal(t, time.Second, r.after.fire(t))
 		waitGen(t, s, 2)
 	})
+}
+
+// binaryForms: a path as given and absolute, longest first; a bare name
+// only as exec resolves it through PATH; nothing for none.
+func TestBinaryForms(t *testing.T) {
+	assert.Nil(t, binaryForms(""))
+	rel := filepath.Join("bin", "ostranscoder")
+	abs, err := filepath.Abs(rel)
+	require.NoError(t, err)
+	assert.Equal(t, []string{abs, rel}, binaryForms(rel))
+	assert.Equal(t, []string{abs}, binaryForms(abs))
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("PATH", filepath.Dir(exe))
+	assert.Equal(t, []string{exe}, binaryForms(filepath.Base(exe)))
+	assert.Empty(t, binaryForms("no-such-ostranscoder"))
 }

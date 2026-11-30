@@ -1484,6 +1484,7 @@ func FuzzMask(f *testing.F) {
 	secretShapes := []string{
 		"# secret:", "#   secret:", "# - secret =", "# {name: a, secret:", "# client_secret:", "#secret=",
 		"# 'secret':", "# \"SECRET\" =", "# x secret:", "# a\u0085secret:", "secret: x #secret:",
+		"# targets[0].secret:", "# x.SECRET =",
 	}
 	target := "webhooks:\n  targets:\n    - name: ops\n      url: https://h/x\n"
 	for which := range len(fuzzURLs) + 1 {

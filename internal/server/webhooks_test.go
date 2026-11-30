@@ -642,6 +642,25 @@ func TestWebhookTestRoute(t *testing.T) {
 	assert.JSONEq(t, `{"target":"ops"}`, string(ev.Data))
 	res = s.do(http.MethodPost, "/api/v1/webhooks/nope/test", "ops", "")
 	assert.Equal(t, http.StatusNotFound, res.code, res.body)
+	// Each call counts one webhook.test as published, the 404 too (README,
+	// OpenAPI).
+	assert.InDelta(t, 2, s.metric("openstreamer_events_published_total", "type", "webhook.test"), 0)
+}
+
+// TestWebhookTestRouteBusy: a test event the target cannot queue, its
+// queue of 1 holding the event the receiver holds in flight, is dropped at
+// once and answered 503 (api.ErrWebhookBusy), never 500 or 202.
+func TestWebhookTestRouteBusy(t *testing.T) {
+	r := newReceiver(t, true)
+	text := baseText() + hooksYAML("", httpTarget(r.url)+"      queue: 1\n")
+	s := testConfig(t, func(su *setup) { su.Text = text })
+	require.Eventually(t, func() bool { return r.held.Load() >= 1 }, waitFor, 5*time.Millisecond, "no request came")
+	before := s.metric("openstreamer_webhook_dropped_total", "target", "ops", "reason", "overflow")
+	res := s.do(http.MethodPost, "/api/v1/webhooks/ops/test", "ops", "")
+	require.Equal(t, http.StatusServiceUnavailable, res.code, res.body)
+	assert.Contains(t, res.body, `"unavailable"`)
+	assert.Greater(t, s.metric("openstreamer_webhook_dropped_total", "target", "ops", "reason", "overflow"), before)
+	assert.Equal(t, 1, s.target("ops").Queued, "the held event alone")
 }
 
 // TestWebhookConfig maps every field of a resolved target.
