@@ -27,6 +27,14 @@
 // with R = A: start_n = ceil_ms(max(A − AST, min(start_{n−1} + Δ, A − AST +
 // media.MaxAnchorLead))), Δ being the stream time between the two epochs'
 // anchors.
+//
+// # Sink
+//
+// A packager may hand every segment it packages to a Sink (Options.Sink,
+// Packager.SetSink), in Seq order, right after the segment entered the
+// window: the DVR records the live packaging this way instead of packaging
+// the stream a second time. The sink is called on the writer's goroutine and
+// must never block.
 package live
 
 import (
@@ -81,7 +89,24 @@ type Options struct {
 	// AudioLanguage is the declared language of the audio (R-L2), the first
 	// value SetAudioLanguage would set; "" or an invalid tag writes none.
 	AudioLanguage string
+	// Sink is the packager's first sink: the first segment packaged goes to
+	// it (R-DV3). nil means none.
+	Sink Sink
 }
+
+// Sink receives every segment a packager packages, in Seq order, right after
+// the segment entered the window. Segment is called with the packager's
+// writer lock held and must return at once: a sink that has to wait drops
+// the segment instead. seg and ep, and every slice they hold, are immutable.
+// ep is the segment's epoch as the store has it: the epoch tracks of seg's
+// parts hold their Init. seg.GapMap is always nil.
+type Sink interface {
+	Segment(seg SegmentInfo, ep EpochInfo)
+}
+
+// sinkBox holds a Sink for an atomic.Pointer, which cannot hold an
+// interface.
+type sinkBox struct{ s Sink }
 
 // RungStats counts what an ABR presentation lost of one video track (a
 // rung). Gaps is the number of segments packaged without a part of the
@@ -127,6 +152,8 @@ type Packager struct {
 	// always stores one, so it is never nil after it; the nil guard in
 	// Snapshot only matters for a zero-value Packager.
 	lang atomic.Pointer[string]
+	// sink is the current sink (SetSink); nil means none.
+	sink atomic.Pointer[sinkBox]
 
 	// Writer state, guarded by work.
 	work    sync.Mutex
@@ -187,8 +214,26 @@ func NewPackager(h *hub.Hub, opt Options) *Packager {
 	}
 	p.seg = segment.New(segment.Options{Target: p.target, AlignVideo: p.abr, Join: opt.Join})
 	p.SetAudioLanguage(opt.AudioLanguage)
+	p.SetSink(opt.Sink)
 	return p
 }
+
+// SetSink replaces the packager's sink; nil removes it. The next segment
+// packaged after the call returns goes to the new sink. It is safe to call
+// concurrently with every other method.
+func (p *Packager) SetSink(s Sink) {
+	if s == nil {
+		p.sink.Store(nil)
+		return
+	}
+	p.sink.Store(&sinkBox{s: s})
+}
+
+// Target returns the segment target in 90 kHz ticks.
+func (p *Packager) Target() int64 { return p.target }
+
+// ABR reports whether the packager is an ABR presentation (Options.ABR).
+func (p *Packager) ABR() bool { return p.abr }
 
 // SetAudioLanguage replaces the declared language of the audio (R-L2). The
 // next Snapshot, and so every playlist and MPD built after the call returns,
@@ -392,10 +437,16 @@ func (p *Packager) pack(s segment.Segment) {
 		p.noteRungs(ep, s.Seq, info.Parts)
 	}
 	now := p.now()
+	published := ep.publish()
 	p.mu.Lock()
 	p.st.ast = p.ast
-	p.st.add(info, ep.publish(), p.window, now)
+	p.st.add(info, published, p.window, now)
 	p.mu.Unlock()
+	// info is the segment as stored but for GapMap, which add sets on its
+	// own copy and the sink has no use for.
+	if b := p.sink.Load(); b != nil {
+		b.s.Segment(info, published)
+	}
 
 	for id := range p.epochs {
 		if id != s.Epoch && !p.inWindow(id) {
