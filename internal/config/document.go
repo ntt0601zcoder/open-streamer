@@ -38,13 +38,15 @@ const (
 )
 
 // Document is the whole config file. VOD is the vod section's mounts, in
-// the order written.
+// the order written; Webhooks is the webhooks section as written, its
+// defaults not filled in (Webhooks.Resolved).
 type Document struct {
-	Version int           `yaml:"version"`
-	Server  Server        `yaml:"server"`
-	Users   []User        `yaml:"users"`
-	VOD     []vod.Mount   `yaml:"vod,omitempty"`
-	Streams []spec.Stream `yaml:"streams"`
+	Version  int           `yaml:"version"`
+	Server   Server        `yaml:"server"`
+	Users    []User        `yaml:"users"`
+	VOD      []vod.Mount   `yaml:"vod,omitempty"`
+	Webhooks Webhooks      `yaml:"webhooks"`
+	Streams  []spec.Stream `yaml:"streams"`
 }
 
 // User is one entry of the users section.
@@ -159,11 +161,12 @@ var lineRE = regexp.MustCompile(`line ([0-9]+)`)
 // the top level decodes strictly and each entry can be decoded, and
 // skipped, on its own.
 type rawDocument struct {
-	Version int         `yaml:"version"`
-	Server  Server      `yaml:"server"`
-	Users   []User      `yaml:"users"`
-	VOD     []vod.Mount `yaml:"vod"`
-	Streams []yaml.Node `yaml:"streams"`
+	Version  int         `yaml:"version"`
+	Server   Server      `yaml:"server"`
+	Users    []User      `yaml:"users"`
+	VOD      []vod.Mount `yaml:"vod"`
+	Webhooks Webhooks    `yaml:"webhooks"`
+	Streams  []yaml.Node `yaml:"streams"`
 }
 
 // Parse is strict (R-D4): one document, known keys only, at most MaxBytes;
@@ -254,6 +257,7 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 		errs = append(errs, fmt.Errorf("version: %d, want %d", raw.Version, Version))
 	}
 	errs = append(errs, raw.Server.check()...)
+	errs = append(errs, raw.Webhooks.check()...)
 	list, users, uerrs := checkUsers(raw.Users, opt)
 	errs = append(errs, uerrs...)
 	mounts, verrs := checkVOD(raw.VOD)
@@ -292,7 +296,10 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 		return Parsed{}, skipped, errs
 	}
 	return Parsed{
-		Doc:      Document{Version: raw.Version, Server: raw.Server, Users: raw.Users, VOD: raw.VOD, Streams: streams},
+		Doc: Document{
+			Version: raw.Version, Server: raw.Server, Users: raw.Users, VOD: raw.VOD,
+			Webhooks: raw.Webhooks, Streams: streams,
+		},
 		Users:    users,
 		UserList: list,
 		Mounts:   mounts,

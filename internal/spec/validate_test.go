@@ -1,12 +1,15 @@
 package spec
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 )
 
 func TestValidate(t *testing.T) {
@@ -320,4 +323,70 @@ func TestValidateFont(t *testing.T) {
 	if assert.Error(t, err) {
 		assert.Contains(t, err.Error(), "transcode.watermark.font: needs text")
 	}
+}
+
+func TestCheckHeaderMap(t *testing.T) {
+	// For inputs, checkHeaders is the map check under "inputs[i].headers"
+	// with nothing reserved: each kind of row of TestValidateInputOptions
+	// gives the same text both ways, the field after the prefix.
+	many := make(map[string]string, MaxHeaders+1)
+	for i := range MaxHeaders + 1 {
+		many["X-H"+strconv.Itoa(i)] = "v"
+	}
+	rows := []struct {
+		h    map[string]string
+		want string // after "inputs[i].headers"; "" passes
+	}{
+		{nil, ""},
+		{map[string]string{"Authorization": "Bearer x"}, ""},
+		{many, ": 17 headers, want at most 16"},
+		{map[string]string{"": "v"}, ": a header name is not a token"},
+		{map[string]string{"a b": "v"}, ": a header name is not a token"},
+		{map[string]string{"Bearer SECRETVALUE": "v"}, ": a header name is not a token"},
+		{map[string]string{strings.Repeat("n", MaxHeaderNameBytes+1): "v"}, ": a header name is 65 bytes, want at most 64"},
+		{map[string]string{"X-A": "v", "x-a": "w"}, `["x-a"]: is repeated (names are compared without case)`},
+		{map[string]string{"A": ""}, `["A"]: the value is empty`},
+		{map[string]string{"A": " x"}, `["A"]: the value starts or ends with a space or a tab`},
+		{map[string]string{"A": "a\r\nb"}, `["A"]: the value holds a byte other than visible ASCII, a space or a tab`},
+		{map[string]string{"A": strings.Repeat("v", MaxHeaderValueBytes+1)}, `["A"]: the value is 2049 bytes, want at most 2048`},
+		{map[string]string{"A": redact.Mask}, `["A"]: ` + maskNotSecret},
+		{map[string]string{"A": "Bearer " + redact.Mask}, `["A"]: ` + maskWordNotSecret},
+		{map[string]string{"Host": "v"}, `["Host"]: ` + forbiddenText},
+		{map[string]string{"if-range": "v"}, `["if-range"]: ` + forbiddenText},
+	}
+	for _, r := range rows {
+		for _, i := range []int{0, 3} {
+			prefix := fmt.Sprintf("inputs[%d].headers", i)
+			for _, err := range []error{checkHeaders(i, r.h), CheckHeaderMap(prefix, r.h, nil)} {
+				if r.want == "" {
+					assert.NoError(t, err, "%v", r.h)
+				} else if assert.Error(t, err, "%v", r.h) {
+					assert.Equal(t, prefix+r.want, err.Error())
+				}
+			}
+		}
+	}
+
+	const field = "webhooks.targets[1] (ops).headers"
+	reserved := []string{"content-type", "x-openstreamer-"}
+	for _, name := range []string{"X-OpenStreamer-Timestamp", "Content-Type", "content-type", "x-openstreamer-", "Host", "If-Match"} {
+		err := CheckHeaderMap(field, map[string]string{name: "SECRETVALUE"}, reserved)
+		if assert.Error(t, err, name) {
+			assert.Equal(t, field+`["`+name+`"]: `+forbiddenText, err.Error())
+		}
+	}
+	for _, name := range []string{"X-Api-Key", "X-OpenStreamer", "Content-Types", "X-Content-Type"} {
+		assert.NoError(t, CheckHeaderMap(field, map[string]string{name: "v"}, reserved), name)
+	}
+	err := CheckHeaderMap(field, map[string]string{"X-Api-Key": "SECRETVALUE "}, reserved)
+	require.Error(t, err)
+	assert.Equal(t, field+`["X-Api-Key"]: the value starts or ends with a space or a tab`, err.Error())
+	err = CheckHeaderMap(field, many, reserved)
+	require.Error(t, err)
+	assert.Equal(t, field+": 17 headers, want at most 16", err.Error())
+
+	assert.Equal(t, `p["X-A"]`, HeaderFieldIn("p", "X-A"))
+	assert.Equal(t, "p", HeaderFieldIn("p", "a b"))
+	assert.Equal(t, "p", HeaderFieldIn("p", strings.Repeat("n", MaxHeaderNameBytes+1)))
+	assert.Equal(t, HeaderField(4, "X-A"), HeaderFieldIn("inputs[4].headers", "X-A"))
 }

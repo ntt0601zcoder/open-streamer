@@ -136,6 +136,57 @@ func TestCheckPaths(t *testing.T) {
 		assert.Empty(t, CheckPaths(c.doc, c.configFile), c.name)
 	}
 
+	// webhooks.file_root (M6.3, R-W9) is one more directory. Its texts
+	// are matched by prefix: the hint in parentheses may be reworded.
+	hooks := func(d Document, root string) Document {
+		d.Webhooks.FileRoot = root
+		return d
+	}
+	webhookRows := []struct {
+		name string
+		doc  Document
+		want []string // prefixes, in order
+	}{
+		{
+			"file_root equal to the config file's directory", hooks(Document{}, at("etc")),
+			[]string{"webhooks.file_root and the config file: one contains the other"},
+		},
+		{
+			"file_root a parent of tls.key_file", hooks(pathsDoc("", at("tls", "c.pem"), at("hooks", "tls", "k.pem")), at("hooks")),
+			[]string{"webhooks.file_root and server.tls.key_file: one contains the other"},
+		},
+		{
+			"file_root inside assets_dir", hooks(pathsDoc(at("assets"), "", ""), at("assets", "hooks")),
+			[]string{"webhooks.file_root and server.assets_dir: one contains the other"},
+		},
+		{
+			"file_root equal to a mount's path", hooks(pathsDoc("", "", "", "movies", at("movies")), at("movies")),
+			[]string{"webhooks.file_root and vod[0].path: one contains the other"},
+		},
+		{
+			"file_root a parent of assets_dir", hooks(pathsDoc(at("srv", "assets"), "", ""), at("srv")),
+			[]string{"webhooks.file_root and server.assets_dir: one contains the other"},
+		},
+	}
+	for _, c := range webhookRows {
+		got := texts(CheckPaths(c.doc, cfg))
+		if assert.Len(t, got, len(c.want), "%s: %v", c.name, got) {
+			for i, w := range c.want {
+				assert.True(t, strings.HasPrefix(got[i], w), "%s: %q, want the prefix %q", c.name, got[i], w)
+			}
+		}
+		for _, text := range got {
+			assert.NotContains(t, text, root, "%s: an error names a path", c.name)
+		}
+	}
+	beside := hooks(pathsDoc(at("assets"), at("tls", "c.pem"), at("tls", "k.pem"), "movies", at("movies")), at("hooks"))
+	assert.Empty(t, CheckPaths(beside, cfg), "file_root beside them all")
+	for _, p := range pathsOf(pathsDoc(at("assets"), "", "", "movies", at("movies")), cfg) {
+		assert.NotEqual(t, "webhooks.file_root", p.Key, "no file_root: no entry")
+	}
+	last := pathsOf(beside, cfg)
+	assert.Equal(t, namedPath{Key: "webhooks.file_root", Path: at("hooks"), Dir: true}, last[len(last)-1], "appended last")
+
 	t.Run("relative paths", func(t *testing.T) {
 		t.Chdir(root)
 		// assets_dir is resolved against the working directory first.

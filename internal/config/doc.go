@@ -1,9 +1,10 @@
 // Package config is the server's one configuration file: a YAML document
-// with a version and four sections, server (listen addresses and TLS
+// with a version and five sections, server (listen addresses and TLS
 // listen addresses, apps, the TLS certificate pair, the transcoder binary,
 // the assets directory, logging), users (names, roles
-// and PBKDF2 password hashes), vod (the VOD library's mounts, optional)
-// and streams (stream documents, as in internal/spec).
+// and PBKDF2 password hashes), vod (the VOD library's mounts, optional),
+// webhooks (where events are sent, optional) and streams (stream
+// documents, as in internal/spec).
 //
 // # Parsing
 //
@@ -60,6 +61,25 @@
 // does; no error quotes a path. Parse does not look at the directories: a
 // missing one is a mount that is not available. The section holds no
 // secret, and Mask leaves it as written.
+//
+// # The webhooks section
+//
+// The webhooks section (R-W7) is file_root and at most MaxWebhookTargets
+// targets, each named by the users' name rule, unique, and either an http
+// target (url: http or https, a host, no fragment; secret, headers,
+// timeout_sec, batch_max, batch_wait_ms) or a file target (file: absolute,
+// clean and strictly inside file_root; max_bytes, keep), never both: a
+// field of the other kind is refused. Both kinds take events (declared
+// types, <family>.* or *), streams (stream names) and queue. Zero means the
+// default for every number, which Webhooks.Resolved fills in. Headers are
+// checked by spec.CheckHeaderMap, which also refuses Content-Type,
+// User-Agent, X-Requested-By and every X-OpenStreamer- name. A mask left in
+// a url, a secret or a header value is refused, and no error quotes a
+// secret, a header value, a URL or a path. Two file targets may not name
+// one file, nor one the other's rotation name (RotationNames). file_root
+// is one of CheckPaths' directories, judged with the others at start and
+// before every apply; it takes effect only at a restart, while the targets
+// are applied live. Parse never looks at the file system for it.
 //
 // # No path inside another
 //

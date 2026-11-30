@@ -256,37 +256,56 @@ func (in Input) checkOptions(i int) error {
 // forbiddenText is what Validate says of a header an input may not set.
 const forbiddenText = "may not be set: a framing or hop-by-hop header, or one the reader sets itself"
 
-// checkHeaders checks the headers of input i by R-D9, names in byte order
-// so that the first failure is the same every time. No error quotes a
-// value, and a name is quoted only when it is a token: a value pasted in a
-// name's place must not come back.
+// checkHeaders checks the headers of input i by R-D9.
 func checkHeaders(i int, h map[string]string) error {
+	return CheckHeaderMap(fmt.Sprintf("inputs[%d].headers", i), h, nil)
+}
+
+// CheckHeaderMap checks the header map h by R-D9 under the field prefix
+// field ("inputs[0].headers", "webhooks.targets[1] (ops).headers"), names
+// in byte order so that the first failure is the same every time. reserved
+// are further names refused, in lower case; an entry ending in "-" refuses
+// every name it starts, as "if-" does. No error quotes a value, and a name
+// is quoted only when it is a token: a value pasted in a name's place must
+// not come back.
+func CheckHeaderMap(field string, h map[string]string, reserved []string) error {
 	if len(h) > MaxHeaders {
-		return tooManyHeaders(i, len(h))
+		return fmt.Errorf("%s: %d headers, want at most %d", field, len(h), MaxHeaders)
 	}
 	names := slices.Sorted(maps.Keys(h))
 	seen := make(map[string]bool, len(names)) // the names in lower case
 	for _, name := range names {
 		if !headerName(name) {
-			return fmt.Errorf("inputs[%d].headers: a header name is not a token", i)
+			return fmt.Errorf("%s: a header name is not a token", field)
 		}
 		if len(name) > MaxHeaderNameBytes {
-			return fmt.Errorf("inputs[%d].headers: a header name is %d bytes, want at most %d", i, len(name), MaxHeaderNameBytes)
+			return fmt.Errorf("%s: a header name is %d bytes, want at most %d", field, len(name), MaxHeaderNameBytes)
 		}
-		field := HeaderField(i, name)
-		if forbiddenHeader(name) {
-			return fmt.Errorf("%s: %s", field, forbiddenText)
-		}
+		at := HeaderFieldIn(field, name)
 		lower := asciiLower(name)
+		if forbiddenHeader(name) || reservedHeader(lower, reserved) {
+			return fmt.Errorf("%s: %s", at, forbiddenText)
+		}
 		if seen[lower] {
-			return fmt.Errorf("%s: is repeated (names are compared without case)", field)
+			return fmt.Errorf("%s: is repeated (names are compared without case)", at)
 		}
 		seen[lower] = true
 		if err := checkHeaderValue(h[name]); err != nil {
-			return fmt.Errorf("%s: %w", field, err)
+			return fmt.Errorf("%s: %w", at, err)
 		}
 	}
 	return nil
+}
+
+// reservedHeader reports whether the lower-case name lower is one of
+// reserved, or starts an entry of it that ends in "-".
+func reservedHeader(lower string, reserved []string) bool {
+	for _, r := range reserved {
+		if lower == r || (strings.HasSuffix(r, "-") && strings.HasPrefix(lower, r)) {
+			return true
+		}
+	}
+	return false
 }
 
 // tooManyHeaders is the error of input i holding n headers, more than
@@ -323,11 +342,17 @@ func checkHeaderValue(v string) error {
 // inputs[1].headers: a value pasted in a name's place must not come back in
 // an error (R-D9), Unmask's included, which runs before Validate.
 func HeaderField(input int, name string) string {
-	field := "inputs[" + strconv.Itoa(input) + "].headers"
+	return HeaderFieldIn("inputs["+strconv.Itoa(input)+"].headers", name)
+}
+
+// HeaderFieldIn is HeaderField under any prefix: prefix + `["Name"]`, or
+// prefix alone when the name is not a token or is longer than
+// MaxHeaderNameBytes.
+func HeaderFieldIn(prefix, name string) string {
 	if !headerName(name) || len(name) > MaxHeaderNameBytes {
-		return field
+		return prefix
 	}
-	return field + "[" + strconv.Quote(name) + "]"
+	return prefix + "[" + strconv.Quote(name) + "]"
 }
 
 // headerName reports whether s is a token of RFC 9110: one or more tchar,
