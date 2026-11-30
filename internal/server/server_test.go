@@ -581,11 +581,16 @@ func TestServerListenersOff(t *testing.T) {
 	assert.Contains(t, res.body, `"applied":"started"`)
 	assert.Empty(t, s.ConfigStatus().LoadErrors)
 	// Without an output server its series are absent, and the scrape parses.
+	// HLS, DASH and HTTP-TS, on the media listener, always have theirs
+	// (M6.4, R-SE14).
 	out := s.do(http.MethodGet, "/metrics", "eye", "")
 	require.Equal(t, http.StatusOK, out.code)
 	_, err := metricstest.Parse(strings.NewReader(out.body))
 	require.NoError(t, err)
-	assert.NotContains(t, out.body, "openstreamer_output_sessions{")
+	for _, o := range []string{"rtmp", "rtsp", "srt"} {
+		assert.NotContains(t, out.body, `openstreamer_output_sessions{output="`+o+`"}`)
+	}
+	assert.Contains(t, out.body, `openstreamer_output_sessions{output="httpts"}`)
 }
 
 // An API beyond loopback is warned about once, at the start; one on

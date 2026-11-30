@@ -136,6 +136,11 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	// The targets apply live, never waiting for a worker (R-W12); file
 	// targets keep writing inside the started root (R-W9).
 	s.hooks.Apply(webhookConfig(p.Doc.Webhooks, s.fileRoot)) //nolint:contextcheck // a worker outlives the edit that started it: it runs under its own drain context (R-W16)
+	// The sessions section applies live and is never restart_required
+	// (R-SE3): a new secret refuses the old tokens from the next request,
+	// and the next sweep revokes the sessions of a stream with play_auth
+	// that it no longer admits.
+	s.sessions.Configure(sessionSettings(p.Doc.Sessions))
 	// After a successful commit Replace never fails, so from here on the
 	// bookkeeping always runs, also when ctx has ended: the client hanging
 	// up changes nothing.
@@ -396,8 +401,17 @@ func (s *Server) Get(name string) (spec.Stream, bool) { return s.Manager().Get(n
 // List returns every stream's spec, sorted by name.
 func (s *Server) List() []spec.Stream { return s.Manager().List() }
 
-// Status returns the state of a stream.
-func (s *Server) Status(name string) (stream.Status, bool) { return s.Manager().Status(name) }
+// Status returns the state of a stream, with its live play sessions by
+// output (R-SE14): each output that is on, zero included, and {} while it
+// is stopped.
+func (s *Server) Status(name string) (stream.Status, bool) {
+	st, ok := s.Manager().Status(name)
+	if !ok {
+		return st, false
+	}
+	st.Sessions = s.statusSessions(st)
+	return st, true
+}
 
 // Shot returns the latest thumbnail of a stream and when it arrived.
 func (s *Server) Shot(name string) (picture.Shot, time.Time, bool) { return s.Manager().Shot(name) }

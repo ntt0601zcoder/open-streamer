@@ -591,6 +591,32 @@ func TestHTTPRewriteRefused(t *testing.T) {
 	assert.Zero(t, total, "a 500 opens no session")
 }
 
+// HTTPWith's failed hears each 500 of the rewriter, once, with its reason,
+// and nothing of an answer that is not one.
+func TestHTTPWithReportsRewriteFailures(t *testing.T) {
+	s := newGate(t, true)
+	tok := sign(t, secretA, token.Play, "cam", "v", t0.Add(time.Hour))
+	var got []string
+	failed := func(why string) { got = append(got, why) }
+	f := newFiles()
+	send := func(w http.ResponseWriter, path string) {
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path+"?token="+tok, nil)
+		r.RemoteAddr = viewerIP
+		s.HTTPWith(w, r, targetOf(path), f, failed)
+	}
+	send(httptest.NewRecorder(), "/live/cam/hls/index.m3u8")
+	assert.Empty(t, got, "a playlist rewritten")
+	f.bodies["/live/cam/cmaf/index.mpd"] = strings.Replace(cmafMPD, "<Period", "<Location>https://x/</Location><Period", 1)
+	send(httptest.NewRecorder(), "/live/cam/cmaf/index.mpd")
+	f.bodies["/live/cam/hls/index.m3u8"] = "#EXTM3U\n" + strings.Repeat("a.ts\n", maxRewrite/5+1)
+	send(httptest.NewRecorder(), "/live/cam/hls/index.m3u8")
+	f.bodies["/live/cam/hls/index.m3u8"] = hlsIndex
+	send(&deadlineWriter{ResponseRecorder: httptest.NewRecorder(), fail: errors.New("conn gone")}, "/live/cam/hls/index.m3u8")
+	assert.Equal(t, []string{RewriteContent, RewriteSize, RewriteDeadline}, got)
+	send(httptest.NewRecorder(), "/live/cam/hls/5.ts")
+	assert.Len(t, got, 3, "a segment is never rewritten")
+}
+
 // deadlineWriter records SetWriteDeadline and Flush and when they came.
 type deadlineWriter struct {
 	*httptest.ResponseRecorder

@@ -100,9 +100,35 @@
 // failed read of it tls.reload_failed, once per text; their error texts
 // name the config file and the TLS files by role, never by host path.
 // Run's stop (R-W16) publishes server.stopping first, stops the API and
-// the streams, then ends the bus, which hands what it holds to the
-// service, then the service, whose targets get its ShutdownWait to send,
-// and only then the output servers.
+// the streams, then the sessions service (below), then ends the bus,
+// which hands what it holds to the service, then the service, whose
+// targets get its ShutdownWait to send, and only then the output servers.
+//
+// # Play sessions and tokens
+//
+// New makes one sessions.Service (internal/sessions) right after the bus,
+// before the output servers, and gives it to every output: the RTMP, RTSP
+// and SRT play servers' Options.Sessions, httpts.HandlerWith, and the HLS
+// and DASH files through gated, which the media mux registers every route
+// of but HTTP-TS's, which gates itself (R-SE20); the API's Options.Sessions
+// serves the session routes and the mint. Its stream lookup is
+// Manager.PlayInfo; it publishes session.started and session.ended on the
+// bus (an opt-in family). The sessions section is configured at New and at
+// every apply that succeeds, live, and is never restart_required. A
+// stream's status has its live sessions by output that is on, {} while it
+// is stopped; /metrics has openstreamer_stream_sessions, the service's own
+// families, and openstreamer_output_sessions and …_started_total for hls,
+// dash and httpts from the service's counts, written here so that each
+// family has one writer. A protected playlist the gate answers 500, as it
+// cannot be served with its token safely, is logged at most once every
+// 10 s with the reason and nothing of the request.
+//
+// Run runs the service's Run under a context of its own and, in the stop,
+// ends it once the streams have stopped (every stream.stopped is
+// published) and before the bus ends (R-SE18, step 2a): its last pass
+// publishes session.ended with the reason shutdown for every session still
+// open. The stop waits for it at most sessionsStopWait (2 s) and goes on
+// without it.
 //
 // # Goroutines
 //
@@ -112,8 +138,9 @@
 // With an RTSPS listener New also starts the RTSP server's ServeTLS loop,
 // stopped and waited for with its Serve loop. Run starts the two HTTP
 // servers, each one's Serve loop and, with a TLS listener, its ServeTLS
-// loop, the manager's Run, the bus's and the webhook service's Run and,
-// with server.tls, the certificate's watch,
-// and stops and waits for all of them, New's included, before it returns: a
-// Server that New returned must be Run, once.
+// loop, the manager's Run, the bus's, the webhook service's and the
+// sessions service's Run and, with server.tls, the certificate's watch,
+// and stops and waits for all of them, New's included, before it returns
+// (the sessions service's for at most sessionsStopWait): a Server that New
+// returned must be Run, once.
 package server

@@ -31,38 +31,44 @@ func LiveOutputs(dir, file string) []stream.Output {
 	return nil
 }
 
-// mediaHandler is the handler of the media listener: HTTP-TS, and the HLS
-// and DASH files behind the output gate.
+// mediaRoute is one route of the media mux.
+type mediaRoute struct {
+	pattern string
+	h       http.Handler
+}
+
+// mediaHandler is the handler of the media listener: the mux of
+// mediaRoutes.
 func (s *Server) mediaHandler() http.Handler {
-	packager := func(out stream.Output, name string) (*live.Packager, bool) {
+	mux := http.NewServeMux()
+	for _, rt := range s.mediaRoutes() {
+		mux.Handle(rt.pattern, rt.h)
+	}
+	return mux
+}
+
+// mediaRoutes returns every route of the media listener, the one list its
+// mux is built from: HTTP-TS, which gates itself (httpts.HandlerWith), and
+// the HLS and DASH files behind the output check and the play gate
+// (gated). A route added here goes through gated, or gates itself (R-SE20):
+// TestServerEveryMediaRouteGated asks every pattern of this list.
+func (s *Server) mediaRoutes() []mediaRoute {
+	// One packager serves both outputs of a stream; liveTarget decided
+	// that the file is of an output that is on.
+	either := func(name string) (*live.Packager, bool) {
 		m := s.Manager()
 		if m == nil {
 			return nil, false
 		}
-		return m.Packager(out, name)
-	}
-	// One packager serves both outputs of a stream; the gate decided that
-	// the file is of an output that is on.
-	either := func(name string) (*live.Packager, bool) {
-		if p, ok := packager(stream.OutHLS, name); ok {
+		if p, ok := m.Packager(stream.OutHLS, name); ok {
 			return p, true
 		}
-		return packager(stream.OutDASH, name)
+		return m.Packager(stream.OutDASH, name)
 	}
-	files := live.Handler(either)
-	mux := http.NewServeMux()
-	mux.Handle("GET /live/{stream}/stream.ts", httpts.Handler(func(n string) (*hub.Hub, bool) {
-		return s.lookup(stream.OutHTTPTS)(n)
-	}, 0))
-	mux.Handle("/live/{stream}/{dir}/{file}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("stream")
-		for _, out := range LiveOutputs(r.PathValue("dir"), r.PathValue("file")) {
-			if _, ok := packager(out, name); ok {
-				files.ServeHTTP(w, r)
-				return
-			}
-		}
-		http.NotFound(w, r)
-	}))
-	return mux
+	return []mediaRoute{
+		{"GET /live/{stream}/stream.ts", httpts.HandlerWith(func(n string) (*hub.Hub, bool) {
+			return s.lookup(stream.OutHTTPTS)(n)
+		}, 0, s.sessions)},
+		{"/live/{stream}/{dir}/{file}", s.gated(s.liveTarget, live.Handler(either))},
+	}
 }

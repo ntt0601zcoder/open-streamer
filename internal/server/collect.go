@@ -4,6 +4,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/asset"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
+	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 )
 
 // reason is one "why it ended" or "why it was refused" counter.
@@ -12,7 +13,8 @@ type reason struct {
 	n    uint64
 }
 
-// collect writes the config's, the assets' and the output servers' series.
+// collect writes the config's, the assets', the sessions' and the output
+// servers' series.
 func (s *Server) collect(w *metrics.Writer) {
 	st := s.state.Load().status
 	w.Gauge("openstreamer_config_load_errors", "Entries and streams the start skipped or left stopped.", float64(len(st.LoadErrors)))
@@ -43,20 +45,31 @@ func (s *Server) collect(w *metrics.Writer) {
 		}
 	}
 
+	// The sessions service's own series, then the per-stream counts.
+	s.sessions.Collect(w)
+	s.collectSessions(w)
+
 	// Family by family, as the exposition groups them; an output whose
-	// listener is off has no series.
+	// listener is off has no series. HLS, DASH and HTTP-TS, on the media
+	// listener, which is always on, are counted by the sessions service
+	// alone, and have neither resyncs nor ended reasons here; the
+	// families have one writer, so one help text (F9).
 	type output struct {
 		name            string
 		sessions        float64
 		started         *uint64 // nil for SRT, which does not count them
-		resyncs         uint64
+		resyncs         *uint64 // nil for HLS, DASH and HTTP-TS
 		ended, rejected []reason
 	}
 	var outs []output
+	for _, o := range []sessions.Output{sessions.HLS, sessions.DASH, sessions.HTTPTS} {
+		live, started := s.sessions.Totals(o)
+		outs = append(outs, output{name: string(o), sessions: float64(live), started: &started})
+	}
 	if s.rtmp != nil {
 		x := s.rtmp.Stats()
 		outs = append(outs, output{
-			name: "rtmp", sessions: float64(x.Players), started: &x.PlayersStarted, resyncs: x.Resyncs,
+			name: "rtmp", sessions: float64(x.Players), started: &x.PlayersStarted, resyncs: &x.Resyncs,
 			ended: []reason{
 				{"deadline", x.EndedDeadline},
 				{"write_error", x.EndedWriteError},
@@ -64,13 +77,14 @@ func (s *Server) collect(w *metrics.Writer) {
 				{"hub_closed", x.EndedHubClosed},
 				{"left", x.EndedLeft},
 				{"shutdown", x.EndedShutdown},
+				{"revoked", x.EndedRevoked},
 			},
 		})
 	}
 	if s.rtsp != nil {
 		x := s.rtsp.Stats()
 		outs = append(outs, output{
-			name: "rtsp", sessions: float64(x.Players), started: &x.PlayersStarted, resyncs: x.Resyncs,
+			name: "rtsp", sessions: float64(x.Players), started: &x.PlayersStarted, resyncs: &x.Resyncs,
 			ended: []reason{
 				{"deadline", x.EndedDeadline},
 				{"write_error", x.EndedWriteError},
@@ -82,6 +96,7 @@ func (s *Server) collect(w *metrics.Writer) {
 				{"timeout", x.EndedTimeout},
 				{"left", x.EndedLeft},
 				{"shutdown", x.EndedShutdown},
+				{"revoked", x.EndedRevoked},
 			},
 		})
 		// Only with server.rtsp.srtp: the RTCP of an SRTP session's player
@@ -102,7 +117,7 @@ func (s *Server) collect(w *metrics.Writer) {
 	if s.srt != nil {
 		x := s.srt.Stats()
 		outs = append(outs, output{
-			name: "srt", sessions: float64(x.Conns), resyncs: x.Resyncs,
+			name: "srt", sessions: float64(x.Conns), resyncs: &x.Resyncs,
 			ended: []reason{
 				{"stalled", x.EndedStalled},
 				{"gone", x.EndedGone},
@@ -110,6 +125,7 @@ func (s *Server) collect(w *metrics.Writer) {
 				{"hub_closed", x.EndedHubClosed},
 				{"shutdown", x.EndedShutdown},
 				{"error", x.EndedError},
+				{"revoked", x.EndedRevoked},
 			},
 			rejected: []reason{
 				{"unknown", x.RejectedUnknown},
@@ -136,8 +152,10 @@ func (s *Server) collect(w *metrics.Writer) {
 		}
 	}
 	for _, o := range outs {
-		w.Counter("openstreamer_output_resyncs_total", "Deliveries that reported lost frames and were resynced, by output.",
-			float64(o.resyncs), metrics.L("output", o.name))
+		if o.resyncs != nil {
+			w.Counter("openstreamer_output_resyncs_total", "Deliveries that reported lost frames and were resynced, by output.",
+				float64(*o.resyncs), metrics.L("output", o.name))
+		}
 	}
 	for _, o := range outs {
 		for _, r := range o.rejected {

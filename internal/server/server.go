@@ -33,6 +33,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
+	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
@@ -83,6 +84,10 @@ type Options struct {
 	// CertPoll is how often Run looks at the certificate files (R-S3); 0
 	// means 30 s. Tests only; cmd/openstreamer never sets it.
 	CertPoll time.Duration
+
+	// sessionsNow is the sessions service's clock (sessions.Options.Now);
+	// nil means time.Now. Tests only, which drive its event bucket.
+	sessionsNow func() time.Time
 }
 
 // Addrs are the listeners' addresses, host:port as bound; "" when off. HTTPS,
@@ -117,6 +122,17 @@ type Server struct {
 	// New can no longer fail, and Run runs and stops both (R-W16).
 	bus   *events.Bus
 	hooks *webhook.Service
+
+	// sessions tracks the play sessions of every output and is their play
+	// gate (M6.4). It is made right after the bus, before any output
+	// server, and starts no goroutine there: Run runs runSessions, which
+	// is its Run but in tests, and ends it in the stop's step 2a (R-SE18).
+	// rewriteFailedFn is rewriteFailed, made once for the gate's calls;
+	// rewriteLogged is when it last logged, Unix nanoseconds.
+	sessions        *sessions.Service
+	runSessions     func(context.Context)
+	rewriteFailedFn func(string)
+	rewriteLogged   atomic.Int64
 
 	// manager is set once, in New; the output servers' lookups, which a
 	// client can reach before New returns, read it through the pointer.
@@ -259,6 +275,12 @@ func New(path string, opt Options) (*Server, error) {
 	s.hooks = webhook.New(webhook.Options{Logger: log, Version: opt.Version, RootCAs: opt.RootCAs, Protected: s.protectedFiles()})
 	host, _ := os.Hostname() // "" leaves the field out
 	s.bus = events.New(events.Options{Handler: s.hooks.Handle, Server: host})
+	// The sessions service, before s.listen builds the output servers that
+	// take it; its lookup reads the manager through the pointer.
+	s.sessions = sessions.New(sessions.Options{Lookup: s.playInfo, Events: s.bus, Now: opt.sessionsNow})
+	s.sessions.Configure(sessionSettings(parsed.Doc.Sessions))
+	s.runSessions = s.sessions.Run
+	s.rewriteFailedFn = s.rewriteFailed
 	s.users.Store(parsed.Users)
 	s.apiCtx, s.apiCancel = context.WithCancel(context.Background())
 	if sec.TLS.CertFile != "" {
@@ -303,6 +325,7 @@ func New(path string, opt Options) (*Server, error) {
 		Backend:  s,
 		VOD:      s,
 		Webhooks: s,
+		Sessions: s.sessions,
 		Users:    s.users.Load,
 		Limiter:  auth.NewLimiter(nil),
 		Metrics:  reg.Handler(),
@@ -516,7 +539,7 @@ func (s *Server) listen(sec config.Server) ([]stream.Claim, error) {
 
 	// One play server for both RTMP listeners, made when either is on.
 	if sec.RTMP.Listen != "" || sec.RTMP.TLSListen != "" {
-		s.rtmp = rtmpplay.New(s.lookup(stream.OutRTMP), rtmpplay.Options{})
+		s.rtmp = rtmpplay.New(s.lookup(stream.OutRTMP), rtmpplay.Options{Sessions: s.sessions})
 	}
 	if sec.RTMP.Listen != "" {
 		addr, stop, err := registerRTMP(sec.RTMP.Listen, sec.RTMP.App, s.rtmp, nil)
@@ -678,7 +701,7 @@ func (s *Server) startRTSP(ln net.Listener, sec config.Server) error {
 // are interleaved whatever it says. It returns once the pair, if any, is
 // bound.
 func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error {
-	opt := rtspplay.Options{App: sec.RTSP.App}
+	opt := rtspplay.Options{App: sec.RTSP.App, Sessions: s.sessions}
 	if tlsLn != nil {
 		// The hook runs in the connection's goroutine: it only logs.
 		opt.Server.TLSError = func(remote net.Addr, err error) { s.tlsFailed("rtsps", remote.String(), err.Error()) }
@@ -812,9 +835,10 @@ func serveErr(err error) error {
 // listener is bound.
 func (s *Server) startSRT(sec config.Server) error {
 	srv := srtout.New(nil, srtout.Options{
-		App:     sec.SRT.App,
-		Latency: time.Duration(sec.SRT.LatencyMS) * time.Millisecond,
-		Secure:  s.secureSRT,
+		App:      sec.SRT.App,
+		Latency:  time.Duration(sec.SRT.LatencyMS) * time.Millisecond,
+		Secure:   s.secureSRT,
+		Sessions: s.sessions,
 	})
 	if err := srv.Listen(sec.SRT.Listen); err != nil {
 		return err
@@ -885,6 +909,16 @@ func (s *Server) Run(ctx context.Context) error {
 	defer stopHooks()
 	bwg.Go(func() { s.bus.Run(bctx) })
 	wwg.Go(func() { s.hooks.Run(hctx) })
+	// The sessions service outlives ctx as well: it stops after the
+	// streams, before the bus (R-SE18). Its goroutine is not waited for
+	// past sessionsStopWait; its context is its cancel path.
+	sctx, stopSessions := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSessions()
+	sessionsDone := make(chan struct{})
+	go func() {
+		defer close(sessionsDone)
+		s.runSessions(sctx)
+	}()
 	// The certificate's files are watched until the stop begins, which a
 	// listener's failure starts too.
 	wctx, stopWatch := context.WithCancel(ctx)
@@ -924,11 +958,13 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// server.stopping is said first (R-W16). No new edit comes in; then the
 	// streams stop, which closes every hub and so ends every player and
-	// publishes every stream.stopped; then the bus hands what it holds to
-	// the webhook service, whose targets get its ShutdownWait to send it;
-	// then the output servers, which wait for their sessions; the media
-	// server last. Each stop covers both of its server's listeners. A TLS
-	// handshake that fails from here on is the stop's doing.
+	// publishes every stream.stopped; then the sessions service ends every
+	// session still open with the reason shutdown, waited for at most
+	// sessionsStopWait (R-SE18, step 2a); then the bus hands what it holds
+	// to the webhook service, whose targets get its ShutdownWait to send
+	// it; then the output servers, which wait for their sessions; the
+	// media server last. Each stop covers both of its server's listeners.
+	// A TLS handshake that fails from here on is the stop's doing.
 	events.ServerStopping.Publish(s.bus, "", events.None{})
 	s.stopping.Store(true)
 	stopWatch()
@@ -936,6 +972,14 @@ func (s *Server) Run(ctx context.Context) error {
 	s.apiCancel() // a request still waiting for a rebuild
 	stopManager()
 	mwg.Wait()
+	stopSessions()
+	wait := time.NewTimer(sessionsStopWait)
+	select {
+	case <-sessionsDone:
+	case <-wait.C:
+		s.log.Warn("server: sessions: the service did not stop in time; the stop goes on without it", "wait", sessionsStopWait)
+	}
+	wait.Stop()
 	// The bus's Run returns once it handed its queue on, and the service
 	// has not begun its stop then, so all of it is queued to the targets.
 	stopBus()

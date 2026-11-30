@@ -51,6 +51,22 @@ var (
 // playlist opens the viewer's session, any other file adds its bytes to the
 // viewer's session (on a Shared file, the one of hls and dash seen last).
 func (s *Service) HTTP(w http.ResponseWriter, r *http.Request, t Target, next http.Handler) {
+	s.HTTPWith(w, r, t, next, nil)
+}
+
+// The reasons HTTPWith's failed is called with.
+const (
+	RewriteSize     = "size"     // the playlist is larger than the rewriter takes
+	RewriteContent  = "content"  // the playlist holds what the rewriter does not rewrite
+	RewriteDeadline = "deadline" // no write deadline could be set for the answer
+)
+
+// HTTPWith is HTTP with failed, which may be nil, called after the answer
+// for each playlist answered 500 because it could not be served with its
+// token safely (R-SE6), with RewriteSize, RewriteContent or
+// RewriteDeadline. It is given nothing of the request: no URL, query or
+// token.
+func (s *Service) HTTPWith(w http.ResponseWriter, r *http.Request, t Target, next http.Handler, failed func(why string)) {
 	if s == nil || r.Method == http.MethodOptions {
 		next.ServeHTTP(w, r)
 		return
@@ -104,7 +120,11 @@ func (s *Service) HTTP(w http.ResponseWriter, r *http.Request, t Target, next ht
 		// Under play_auth, or with a token that verifies on an open stream
 		// (so its holder plays on when play_auth is turned on), every URI
 		// of the playlist carries the request's token.
-		n, status = serveRewritten(w, r, a.token, out == DASH, next)
+		var why string
+		n, status, why = serveRewritten(w, r, a.token, out == DASH, next)
+		if why != "" && failed != nil {
+			failed(why)
+		}
 	} else {
 		cw := countWriters.Get().(*countWriter)
 		cw.ResponseWriter, cw.status, cw.n = w, 0, 0
@@ -160,8 +180,8 @@ func answer(w http.ResponseWriter, code int, body []byte) {
 // answers a clone of r without Range and conditional headers into a buffer
 // of at most maxRewrite, and a 200 is rewritten and written whole under a
 // write deadline of its own, with no-store and no-referrer. It returns
-// the body bytes written and the status.
-func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool, next http.Handler) (n, status int) {
+// the body bytes written, the status and, for a 500 of its own, why.
+func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool, next http.Handler) (n, status int, why string) {
 	r2 := r.Clone(r.Context())
 	for k := range r2.Header {
 		if k == "Range" || strings.HasPrefix(k, "If-") {
@@ -177,7 +197,7 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 	}
 	if b.over {
 		answer(w, http.StatusInternalServerError, bodyInternal)
-		return 0, http.StatusInternalServerError
+		return 0, http.StatusInternalServerError, RewriteSize
 	}
 	h := w.Header()
 	if status != http.StatusOK {
@@ -186,7 +206,7 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 		}
 		w.WriteHeader(status)
 		n, _ = w.Write(b.body)
-		return n, status
+		return n, status, ""
 	}
 	out := rewriteBufs.Get().(*[]byte)
 	defer func() {
@@ -197,7 +217,7 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 	body, err := rewrite(*out, b.body, tok, mpd)
 	if err != nil {
 		answer(w, http.StatusInternalServerError, bodyInternal)
-		return 0, http.StatusInternalServerError
+		return 0, http.StatusInternalServerError, RewriteContent
 	}
 	*out = body
 	// The deadline first: when it cannot be set, the answer is a 500, not
@@ -205,7 +225,7 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 	err = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(rewriteWriteTimeout))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		answer(w, http.StatusInternalServerError, bodyInternal)
-		return 0, http.StatusInternalServerError
+		return 0, http.StatusInternalServerError, RewriteDeadline
 	}
 	for k, v := range b.h {
 		h[k] = v
@@ -223,10 +243,10 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
-		return 0, http.StatusOK
+		return 0, http.StatusOK, ""
 	}
 	n, _ = w.Write(body)
-	return n, http.StatusOK
+	return n, http.StatusOK, ""
 }
 
 // countWriter counts what next writes, and its status. It unwraps to the
