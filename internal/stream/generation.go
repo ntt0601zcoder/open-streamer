@@ -439,6 +439,12 @@ func hasPush(o spec.Outputs, url string) bool {
 // subscribes after the relax is srtout's to end: it asks Manager.SRT again
 // once subscribed, and finds the new passphrase.
 //
+// play_auth needs no step of its own: step 4 publishes it, so Manager.PlayInfo
+// answers with the new value as soon as the edit is applied, and no hub
+// refuses a session over it. Turning it on ends no session here: the
+// sessions sweep (R-SE11) ends the tokenless ones, as revoked with the
+// reason auth.
+//
 // A field added to spec.Outputs must be handled here (and in off, when it is
 // a session output): TestReattachCoversEveryOutput fails until it is.
 func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {

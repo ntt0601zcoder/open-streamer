@@ -47,13 +47,16 @@ type Status struct {
 	LastError   string       `json:"last_error,omitempty"`    // scrubbed; prefixed "input N: ", "inputs: ", "watermark: ", "transcoder: ", "thumbnailer: " or "build: "
 	LastErrorAt *time.Time   `json:"last_error_at,omitempty"` // when LastError was recorded
 	Served      []string     `json:"served"`
-	Outputs     spec.Outputs `json:"outputs"`      // push URLs redacted
-	Inputs      []string     `json:"inputs"`       // redacted
-	ActiveInput int          `json:"active_input"` // -1 when none
-	Switches    uint64       `json:"input_switches"`
-	Tracks      []Track      `json:"tracks"` // the source hub's live tracks
-	Transcoder  *Transcoder  `json:"transcoder,omitempty"`
-	Pushes      []Push       `json:"pushes,omitempty"`
+	Outputs     spec.Outputs `json:"outputs"` // push URLs redacted
+	// Sessions is the live play sessions by output, for each output that
+	// is on. The supervisor leaves it nil; the server fills it (R-SE14).
+	Sessions    map[string]int `json:"sessions"`
+	Inputs      []string       `json:"inputs"`       // redacted
+	ActiveInput int            `json:"active_input"` // -1 when none
+	Switches    uint64         `json:"input_switches"`
+	Tracks      []Track        `json:"tracks"` // the source hub's live tracks
+	Transcoder  *Transcoder    `json:"transcoder,omitempty"`
+	Pushes      []Push         `json:"pushes,omitempty"`
 }
 
 // Track is one live track of the source hub.

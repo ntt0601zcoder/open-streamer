@@ -2297,6 +2297,14 @@
               }
             ]
           },
+          "sessions": {
+            "type": "object",
+            "description": "The live play sessions by output (hls, dash, httpts, rtmp, rtsp, srt), for each output that is on, zeros included.",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
           "inputs": {
             "type": "array",
             "description": "The input URLs, redacted.",
@@ -2345,6 +2353,7 @@
           "rebuilds",
           "served",
           "outputs",
+          "sessions",
           "inputs",
           "active_input",
           "input_switches",

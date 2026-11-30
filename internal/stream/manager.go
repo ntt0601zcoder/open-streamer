@@ -790,6 +790,23 @@ func (m *Manager) SRT(served string) (h *hub.Hub, passphrase string, ok bool) {
 	return h, v.Outputs.SRTPassphrase, true
 }
 
+// PlayInfo returns the stream that serves a name on any output and whether
+// it requires a play token, from one View; ok is false while no running
+// stream serves the name, between two generations included (View.Gen 0),
+// which the sessions sweep takes as "ask again" (R-SE11). It never waits for
+// an edit.
+func (m *Manager) PlayInfo(served string) (stream string, playAuth, ok bool) {
+	v, found := m.view(served)
+	if !found || v.Gen == 0 {
+		return "", false, false
+	}
+	if v.Single[served] == nil && v.Packs[served] == nil {
+		return "", false, false
+	}
+	name, _, _ := strings.Cut(served, "_")
+	return name, v.Outputs.PlayAuth, true
+}
+
 // Packager returns the packager of a served name for the output out, which
 // is hls or dash; ok is false while the stream does not serve that name on
 // that output.
