@@ -352,13 +352,14 @@ func TestAssetErrors(t *testing.T) {
 				lines := e.logs.lines(t, c.logMsg)
 				require.Len(t, lines, 1)
 				// An asset's write and the font probe name the path by its
-				// config key; any other cause is logged as it is.
-				if key, ok := map[string]string{"write": "server.assets_dir", "probe": "server.transcoder.binary"}[c.name]; ok {
-					assert.NotContains(t, lines[0]["error"], secretPath, "a host path reached the log")
-					assert.Contains(t, lines[0]["error"], key, "the cause is in the log")
-				} else {
-					assert.Contains(t, lines[0]["error"], secretPath, "the cause is in the log")
+				// config key, any other cause "a file": the cause is in the
+				// log, and no host path.
+				key := map[string]string{"write": "server.assets_dir", "probe": "server.transcoder.binary"}[c.name]
+				if key == "" {
+					key = "a file"
 				}
+				assert.NotContains(t, lines[0]["error"], secretPath, "a host path reached the log")
+				assert.Contains(t, lines[0]["error"], key, "the cause is in the log")
 			}
 		})
 	}

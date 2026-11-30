@@ -12,6 +12,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
 )
 
@@ -117,6 +118,27 @@ func (s *Server) hideConfigPath(text string) string {
 	}
 	return text
 }
+
+// configErr is err with every path of the config file hidden in its text:
+// each path an os error of its tree carries (the file, its temp file, its
+// directory) and every form of the file's path written into a message read
+// "the config file". errors.Is and errors.As still see err. No log line,
+// status, event or response holds a host path.
+func (s *Server) configErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &hiddenErr{err: err, text: s.hideConfigPath(logging.HidePaths(err, "the config file"))}
+}
+
+// hiddenErr is an error with a text of its own in place of its cause's.
+type hiddenErr struct {
+	err  error
+	text string
+}
+
+func (e *hiddenErr) Error() string { return e.text }
+func (e *hiddenErr) Unwrap() error { return e.err }
 
 // hideTLSPaths returns text with the started TLS files' paths replaced by
 // their keys, the longer path first, as hideConfigPath does for the config

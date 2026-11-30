@@ -506,18 +506,19 @@ func TestTLSEvents(t *testing.T) {
 	evs := r.events()[from:markAt]
 	require.Equal(t, 1, count(evs, "tls.reload_failed"), "%+v", evs)
 	failed := data[errorData](t, evs[index(evs, "tls.reload_failed", "")]).Error
-	assert.Equal(t, s.hideTLSPaths(s.ConfigStatus().Certificate.LastError), failed)
+	assert.Equal(t, s.ConfigStatus().Certificate.LastError, failed, "the status and the event say the same")
 	assert.Contains(t, failed, "server.tls.key_file")
 	for _, p := range []string{cert, key, filepath.Dir(cert)} {
 		assert.NotContains(t, failed, p, "a host path in the event")
+		assert.NotContains(t, s.ConfigStatus().Certificate.LastError, p, "a host path in the status")
+		assert.NotContains(t, s.logs.String(), p, "a host path in the log")
 	}
-	assert.Contains(t, s.ConfigStatus().Certificate.LastError, key, "the status keeps its text")
 }
 
 // TestReloadFailedHidesConfigPath: a reload whose read of the config file
 // fails says config.reload_failed naming "the config file", never its path
-// as New was given it (relative, through a link), absolute or resolved; the
-// status keeps the text.
+// as New was given it (relative, through a link), absolute or resolved; so
+// do the status, the log and the API's answer.
 func TestReloadFailedHidesConfigPath(t *testing.T) {
 	r := newReceiver(t, false)
 	dir := t.TempDir()
@@ -566,14 +567,24 @@ func TestReloadFailedHidesConfigPath(t *testing.T) {
 			from := len(r.events())
 			_, err := s.Reload(bg)
 			require.Error(t, err)
-			ev, _ := r.wait(t, from, "config.reload_failed", "")
+			ev, at := r.wait(t, from, "config.reload_failed", "")
 			got := data[errorData](t, ev).Error
 			assert.Contains(t, got, "the config file")
 			for _, p := range []string{dir, "openstreamer.yaml", "real-config.yaml"} {
 				assert.NotContains(t, got, p, "a host path in the event")
 			}
+			// The status, the log and the API's answer name it alike.
 			st := s.status().LastReloadError
-			assert.True(t, strings.Contains(st, "openstreamer.yaml") || strings.Contains(st, "real-config.yaml"), "the status keeps its text: %s", st)
+			assert.Equal(t, got, st)
+			res := s.do(http.MethodPost, "/api/v1/reload", "ops", "")
+			assert.Equal(t, http.StatusConflict, res.code, res.body)
+			assert.Contains(t, res.body, "the config file")
+			r.wait(t, at+1, "config.reload_failed", "") // the API's reload's, before the next row
+			for _, p := range []string{dir, "openstreamer.yaml", "real-config.yaml"} {
+				assert.NotContains(t, st, p, "a host path in the status")
+				assert.NotContains(t, logs.String(), p, "a host path in the log")
+				assert.NotContains(t, res.body, p, "a host path in the answer")
+			}
 		})
 	}
 }

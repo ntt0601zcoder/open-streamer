@@ -153,13 +153,17 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// A reload of a file that cannot be read, or whose mode is not
 		// private: nothing changed, and the operator must be told why. Not
 		// logged here: the reload logged it.
-		writeError(w, http.StatusConflict, codeUnreadable, "the config file cannot be read: "+err.Error(), nil)
+		// The server names the file by its role; a path an os error
+		// carries is hidden here too: no response holds a host path.
+		writeError(w, http.StatusConflict, codeUnreadable, "the config file cannot be read: "+logging.HidePaths(err, "the config file"), nil)
 	case errors.Is(err, config.ErrWrite):
 		// The edit was judged and then could not be written (a read-only
 		// directory, a full disk): nothing was applied, and the operator
 		// can act on the reason. A failure after the rename leaves the new
-		// text on disk, and then the next write says config_changed.
-		reason := logging.Scrub(err.Error())
+		// text on disk, and then the next write says config_changed. Every
+		// path the reason's os errors carry (the file, its temp file, its
+		// directory) reads "the config file", in the log and the answer.
+		reason := logging.HidePaths(err, "the config file")
 		a.log.Error("api: the config file was not written", "error", reason)
 		writeError(w, http.StatusInternalServerError, codeWriteFailed, "the config file could not be written: "+reason, nil)
 	case errors.As(err, &syntax):
@@ -183,7 +187,10 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// The client went away while the edit waited; nothing failed.
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the request was cancelled", nil)
 	default:
-		a.log.Error("api: internal error", "error", logging.Scrub(err.Error()))
+		// A path an os error carries reads "a file" (the server names its
+		// config file "the config file" itself): no log line holds a host
+		// path.
+		a.log.Error("api: internal error", "error", logging.HidePaths(err, "a file"))
 		writeError(w, http.StatusInternalServerError, codeInternal, msgInternal, nil)
 	}
 }
@@ -255,6 +262,17 @@ func vodDetail(err, sentinel error) string {
 	return detail
 }
 
+// vodCause is a VOD failure's log attributes: the mount by its name (the
+// route's, when it is a valid mount name, as the config names it) and the cause without its host paths
+// (vod.Cause strips the os errors' wrappers; HidePaths is a second guard).
+func vodCause(r *http.Request, err error) []any {
+	attrs := []any{"error", logging.HidePaths(vod.Cause(err), "a file")}
+	if m := r.PathValue("mount"); m != "" && vod.ValidName(m) == nil {
+		attrs = append([]any{"mount", m}, attrs...)
+	}
+	return attrs
+}
+
 // vodFail answers with the row of R-V12's error table err belongs to;
 // missing is the text of a path that names nothing. No text of an error of
 // the file system is shown: those are logged through vod.Cause, which
@@ -273,7 +291,7 @@ func (a *API) vodFail(w http.ResponseWriter, r *http.Request, err error, missing
 	case errors.As(err, &bad):
 		writeError(w, http.StatusNotFound, codeNotFound, "no VOD file can have this path: "+bad.Reason, nil)
 	case errors.Is(err, vod.ErrIO):
-		a.log.Error("api: the VOD file system failed", "error", logging.Scrub(vod.Cause(err).Error()))
+		a.log.Error("api: the VOD file system failed", vodCause(r, err)...)
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the file system failed; the cause is in the server's log", nil)
 	case errors.Is(err, vod.ErrUnavailable):
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the directory of the VOD mount cannot be opened", nil)
@@ -303,16 +321,16 @@ func (a *API) vodFail(w http.ResponseWriter, r *http.Request, err error, missing
 		// Content-Length: the client's side, and nothing was stored.
 		writeError(w, http.StatusBadRequest, codeBadRequest, "the body could not be read", nil)
 	case errors.Is(err, vod.ErrFull):
-		a.log.Error("api: the VOD file was not written", "error", logging.Scrub(vod.Cause(err).Error()))
+		a.log.Error("api: the VOD file was not written", vodCause(r, err)...)
 		writeError(w, http.StatusInsufficientStorage, codeVODFull, "the file system of the VOD mount is full", nil)
 	case errors.Is(err, vod.ErrWrite):
-		a.log.Error("api: the VOD file was not written", "error", logging.Scrub(vod.Cause(err).Error()))
+		a.log.Error("api: the VOD file was not written", vodCause(r, err)...)
 		writeError(w, http.StatusInternalServerError, codeVODWrite, "the VOD file could not be written; the cause is in the server's log", nil)
 	case errors.Is(err, ErrSkippedEntries), errors.Is(err, ErrNotFound), errors.Is(err, stream.ErrClosed),
 		r.Context().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
 		a.fail(w, r, err)
 	default:
-		a.log.Error("api: internal error", "error", logging.Scrub(vod.Cause(err).Error()))
+		a.log.Error("api: internal error", vodCause(r, err)...)
 		writeError(w, http.StatusInternalServerError, codeInternal, msgInternal, nil)
 	}
 }

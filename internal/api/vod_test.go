@@ -698,6 +698,7 @@ func TestVODErrors(t *testing.T) {
 			assert.NotContains(t, e.logs.String(), hostSecret)
 			if tc.logged != "" {
 				assert.Contains(t, e.logs.String(), tc.logged)
+				assert.Contains(t, e.logs.String(), `"mount":"m"`, "the mount is named by its name")
 			}
 		})
 	}

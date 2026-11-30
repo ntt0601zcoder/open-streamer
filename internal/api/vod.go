@@ -325,7 +325,7 @@ func (a *API) serveFile(w http.ResponseWriter, r *http.Request, modified time.Ti
 	sf := &servedFile{f: f}
 	http.ServeContent(w, r, "", modified, sf)
 	if sf.err != nil {
-		a.log.Error(msg, append(attrs, "error", logging.Scrub(vod.Cause(sf.err).Error()))...)
+		a.log.Error(msg, append(attrs, "error", logging.HidePaths(vod.Cause(sf.err), "a file"))...)
 	}
 }
 

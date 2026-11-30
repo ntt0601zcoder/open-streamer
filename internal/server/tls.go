@@ -79,9 +79,9 @@ func (s *Server) certReportLocked(changed bool, err error, info certs.Info) {
 			return
 		}
 		s.certLogged = text
-		s.log.Error("server: tls: reload failed", "error", text)
-		// The status and the log keep the text; the event, which leaves
-		// the host, names the files by their keys.
+		// The log, the status and the event name the files by their keys,
+		// never their paths.
+		s.log.Error("server: tls: reload failed", "error", s.hideTLSPaths(text))
 		events.TLSReloadFailed.Publish(s.bus, "", events.Failure{Error: events.ErrorText(s.hideTLSPaths(text))})
 		return
 	}

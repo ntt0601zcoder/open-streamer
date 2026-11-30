@@ -238,7 +238,7 @@ func (f *File) replace(text []byte) (err error) {
 		return err
 	}
 	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("config: write: sync %s: %w", dir, err)
+		return fmt.Errorf("config: write: sync the directory: %w", err) // err names it
 	}
 	return f.step("dirsynced")
 }

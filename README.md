@@ -416,7 +416,10 @@ unreadable file) keeps the certificate in force, is logged once (`server:
 tls: reload failed`) and is tried again at every look. `GET
 /api/v1/config/status` shows the certificate in force as `certificate`:
 `not_after`, `names`, `loaded_at`, and `last_error` while the latest read
-failed. `/metrics` has `openstreamer_tls_certificate_not_after_seconds` and
+failed; it and the log line name the files `server.tls.cert_file` and
+`server.tls.key_file`, never their paths, as `last_reload_error`, the
+reload's log line and the API's answers name the config file "the config
+file". `/metrics` has `openstreamer_tls_certificate_not_after_seconds` and
 `openstreamer_tls_certificate_reloads_total{result="ok"|"unchanged"|"error"}`.
 Only the files' content is live: changing `cert_file`, `key_file` or a
 `tls_listen` needs a restart, like every `server` key.

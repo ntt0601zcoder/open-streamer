@@ -122,7 +122,7 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		if !write || bytes.Equal(text, s.applied) {
 			return nil
 		}
-		return s.file.Write(text) // ErrStale if the file changed since the stale check
+		return s.configErr(s.file.Write(text)) // ErrStale if the file changed since the stale check
 	}
 	// The mounts change with the streams, in one edit (R-V16): a mount
 	// that a stream with a supervisor names cannot go unless the same text
@@ -189,7 +189,7 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 func (s *Server) stale() error {
 	stale, err := s.file.Stale()
 	if err != nil {
-		return fmt.Errorf("server: %w: %w", config.ErrStale, err)
+		return fmt.Errorf("server: %w: %w", config.ErrStale, s.configErr(err))
 	}
 	if stale {
 		return config.ErrStale
@@ -338,6 +338,7 @@ func (s *Server) Reload(ctx context.Context) (api.ApplyResult, error) {
 	s.cfg.Lock()
 	defer s.cfg.Unlock()
 	text, err := s.file.Read()
+	err = s.configErr(err)
 	var res api.ApplyResult
 	if err == nil {
 		res, err = s.apply(ctx, text, false)
@@ -345,12 +346,12 @@ func (s *Server) Reload(ctx context.Context) (api.ApplyResult, error) {
 	now := time.Now()
 	s.lastReloadAt = &now
 	if err != nil {
-		s.lastReloadErr = bounded(logging.Scrub(err.Error()))
+		// The log, the status and the event name the config file by its
+		// role, never its path.
+		s.lastReloadErr = bounded(logging.Scrub(s.hideConfigPath(err.Error())))
 		s.reloadsFailed.Add(1)
 		s.log.Error("server: config: reload failed", "error", s.lastReloadErr)
-		// The status keeps the text; the event, which leaves the host,
-		// names the config file by its role.
-		events.ConfigReloadFailed.Publish(s.bus, "", events.Failure{Error: events.ErrorText(s.hideConfigPath(s.lastReloadErr))})
+		events.ConfigReloadFailed.Publish(s.bus, "", events.Failure{Error: events.ErrorText(s.lastReloadErr)})
 		s.publish()
 		return api.ApplyResult{}, err
 	}
@@ -384,12 +385,13 @@ func (s *Server) ConfigStatus() api.ConfigStatus {
 	if s.store != nil {
 		// The API writes nil names as [].
 		c := s.store.Info()
-		status.Certificate = &api.CertStatus{NotAfter: c.NotAfter, Names: c.DNSNames, LoadedAt: c.LoadedAt, LastError: c.LastError}
+		// The files are named by their keys, never their paths.
+		status.Certificate = &api.CertStatus{NotAfter: c.NotAfter, Names: c.DNSNames, LoadedAt: c.LoadedAt, LastError: s.hideTLSPaths(c.LastError)}
 	}
 	if err != nil {
 		now := time.Now().UnixNano()
 		if last := s.staleLogged.Load(); (last == 0 || now-last >= int64(staleLogEvery)) && s.staleLogged.CompareAndSwap(last, now) {
-			s.log.Error("server: config: the file cannot be read", "error", logging.Scrub(err.Error()))
+			s.log.Error("server: config: the file cannot be read", "error", s.configErr(err).Error())
 		}
 	}
 	return status
