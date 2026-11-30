@@ -887,9 +887,6 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -1003,11 +1000,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "412": {
+            "description": "If-Match or If-Unmodified-Since does not hold for the file."
           },
           "416": {
             "description": "The range is outside the file."
@@ -1628,7 +1625,7 @@
         }
       },
       "Forbidden": {
-        "description": "forbidden: a viewer on an editor's route. On a VOD route also: the server has no permission for the file or directory.",
+        "description": "forbidden: a viewer on an editor's route.",
         "content": {
           "application/json": {
             "schema": {
@@ -1747,7 +1744,7 @@
         }
       },
       "Unavailable": {
-        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; or the file system failed (the cause is in the server's log).",
+        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log).",
         "headers": {
           "Retry-After": {
             "schema": {

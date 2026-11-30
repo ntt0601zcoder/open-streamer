@@ -89,10 +89,11 @@ var errReadBusy = errors.New("api: too many VOD reads")
 type readBound struct {
 	perUser, total int // seams: the tests lower them
 
-	mu    sync.Mutex
-	n     int            // the reads running
-	users map[string]int // the reads running per user; no entry at zero
-	wake  chan struct{}  // closed, and replaced, at each release
+	mu      sync.Mutex
+	n       int            // the reads running
+	users   map[string]int // the reads running per user; no entry at zero
+	wake    chan struct{}  // closed, and replaced, at each release
+	waiting int            // the reads waiting for a place
 }
 
 func newReadBound(perUser, total int) *readBound {
@@ -113,13 +114,21 @@ func (b *readBound) acquire(ctx context.Context, user string, wait time.Duration
 			return nil
 		}
 		wake := b.wake
+		b.waiting++
 		b.mu.Unlock()
+		var err error
 		select {
 		case <-wake:
 		case <-ctx.Done():
-			return fmt.Errorf("api: vod read: %w", ctx.Err())
+			err = fmt.Errorf("api: vod read: %w", ctx.Err())
 		case <-t.C:
-			return errReadBusy
+			err = errReadBusy
+		}
+		b.mu.Lock()
+		b.waiting--
+		b.mu.Unlock()
+		if err != nil {
+			return err
 		}
 	}
 }
@@ -143,6 +152,13 @@ func (b *readBound) running() (reads, users int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.n, len(b.users)
+}
+
+// waiters returns the reads waiting for a place.
+func (b *readBound) waiters() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.waiting
 }
 
 // vodBackend returns the VOD library; without one it answers 404.
@@ -260,29 +276,57 @@ func contentDisposition(name string) string {
 	return b.String()
 }
 
-// fileReader is a VOD file under http.ServeContent: it keeps the first
-// error of a read or a seek, for the operator's log.
-type fileReader struct {
+// The errors a servedFile returns in place of its file's, whose texts hold
+// the host path: http.ServeContent writes a seek's error into a 416.
+var (
+	errFileRead = errors.New("api: the file cannot be read")
+	errFileSeek = errors.New("api: the file cannot seek")
+)
+
+// servedFile is an open file under http.ServeContent (a VOD file or an
+// asset): it returns fixed errors, never its file's, and keeps the first of
+// those for the operator's log.
+type servedFile struct {
 	f   io.ReadSeeker
 	err error
 }
 
-// Read reads the file and keeps its first error that is no io.EOF.
-func (r *fileReader) Read(p []byte) (int, error) {
+// Read reads the file; an error that is no io.EOF is kept and answered
+// errFileRead.
+func (r *servedFile) Read(p []byte) (int, error) {
 	n, err := r.f.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) && r.err == nil {
-		r.err = err
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.keep(err)
+		return n, errFileRead
 	}
 	return n, err
 }
 
-// Seek seeks the file and keeps its first error.
-func (r *fileReader) Seek(offset int64, whence int) (int64, error) {
+// Seek seeks the file; an error is kept and answered errFileSeek.
+func (r *servedFile) Seek(offset int64, whence int) (int64, error) {
 	n, err := r.f.Seek(offset, whence)
-	if err != nil && r.err == nil {
+	if err != nil {
+		r.keep(err)
+		return n, errFileSeek
+	}
+	return n, nil
+}
+
+func (r *servedFile) keep(err error) {
+	if r.err == nil {
 		r.err = err
 	}
-	return n, err
+}
+
+// serveFile serves f with http.ServeContent and logs, through vod.Cause
+// (which strips the host paths), the first error of the file; msg and
+// attrs name it in the log.
+func (a *API) serveFile(w http.ResponseWriter, r *http.Request, modified time.Time, f io.ReadSeeker, msg string, attrs ...any) {
+	sf := &servedFile{f: f}
+	http.ServeContent(w, r, "", modified, sf)
+	if sf.err != nil {
+		a.log.Error(msg, append(attrs, "error", logging.Scrub(vod.Cause(sf.err).Error()))...)
+	}
 }
 
 // takeRead waits for a raw read's place (R-V12). On false it has answered.
@@ -331,17 +375,13 @@ func (a *API) getVODFile(w http.ResponseWriter, r *http.Request) {
 		name = path.Base(rel)
 	}
 	h := w.Header()
-	h.Set("ETag", ent.ETag)
+	if ent.ETag != "" {
+		h.Set("ETag", ent.ETag)
+	}
 	h.Set("Content-Type", vodType(name))
 	h.Set("Content-Disposition", contentDisposition(name))
 	h.Set("Cache-Control", "no-cache")
-	fr := &fileReader{f: f}
-	http.ServeContent(w, r, "", ent.Modified, fr)
-	if fr.err != nil {
-		// The file's errors carry its host path: only the cause is logged.
-		a.log.Error("api: a VOD file could not be read", "mount", mount,
-			"error", logging.Scrub(vod.Cause(fr.err).Error()))
-	}
+	a.serveFile(w, r, ent.Modified, f, "api: a VOD file could not be read", "mount", mount)
 }
 
 func (a *API) putVODFile(w http.ResponseWriter, r *http.Request) {
@@ -407,7 +447,9 @@ func (a *API) putVODFile(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	w.Header().Set("ETag", ent.ETag)
+	if ent.ETag != "" {
+		w.Header().Set("ETag", ent.ETag)
+	}
 	writeJSON(w, status, vodEntryDoc(ent))
 }
 

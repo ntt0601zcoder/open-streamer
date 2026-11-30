@@ -50,6 +50,7 @@ type fakeVOD struct {
 	putHook  func(ctx context.Context, rel string)                    // runs in PutVODFile before the body is read, outside mu
 	openHook func(rel string, rc io.ReadSeekCloser) io.ReadSeekCloser // wraps the file VODFile returns
 	args     []vodArgs
+	noTag    bool // the entries have no tag
 }
 
 func newFakeVOD() *fakeVOD { return &fakeVOD{files: map[string][]byte{}} }
@@ -140,7 +141,11 @@ func (f *fakeVOD) VODFile(mount, rel string) (VODEntry, io.ReadSeekCloser, error
 	if f.openHook != nil {
 		rc = f.openHook(rel, rc)
 	}
-	return vodEntryOf(mount, rel, b), rc, nil
+	ent := vodEntryOf(mount, rel, b)
+	if f.noTag {
+		ent.ETag = ""
+	}
+	return ent, rc, nil
 }
 
 func (f *fakeVOD) PutVODFile(ctx context.Context, mount, rel string, body io.Reader, ifMatch string, ifNoneMatch bool) (VODEntry, bool, error) {
@@ -165,7 +170,11 @@ func (f *fakeVOD) PutVODFile(ctx context.Context, mount, rel string, body io.Rea
 	defer f.mu.Unlock()
 	_, existed := f.files[mount+"/"+rel]
 	f.files[mount+"/"+rel] = b
-	return vodEntryOf(mount, rel, b), !existed, nil
+	ent := vodEntryOf(mount, rel, b)
+	if f.noTag {
+		ent.ETag = ""
+	}
+	return ent, !existed, nil
 }
 
 func (f *fakeVOD) DeleteVODFile(_ context.Context, mount, rel, ifMatch string) error {
@@ -450,9 +459,10 @@ func TestVODGetSlots(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.Equal(t, "the request was cancelled", errOf(t, rec).Message)
 
-	// A waiting read takes the place a release frees.
+	// A read that waits takes the place a release frees.
 	waited := make(chan int, 1)
 	go func() { waited <- e.do(http.MethodGet, vodFileA, kim...).Code }()
+	require.Eventually(t, func() bool { return e.api.vodReads.waiters() == 1 }, 10*time.Second, time.Millisecond, "the read waits")
 	close(release)
 	wg.Wait()
 	select {
@@ -489,6 +499,7 @@ func TestVODReadBound(t *testing.T) {
 	// A waiter is woken by a release.
 	done := make(chan error, 1)
 	go func() { done <- b.acquire(ctx, "z", time.Minute) }()
+	require.Eventually(t, func() bool { return b.waiters() == 1 }, 10*time.Second, time.Millisecond)
 	b.release("u0")
 	select {
 	case err := <-done:
@@ -596,6 +607,15 @@ func TestVODPut(t *testing.T) {
 	close(release)
 	wg.Wait()
 	assert.Equal(t, http.StatusOK, e.do(http.MethodPut, target, with(editor, octet(vodMP4))...).Code)
+
+	// An entry without a tag sets no ETag header.
+	e.vod.noTag = true
+	rec = e.do(http.MethodPut, target, with(editor, octet(vodMP4))...)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, rec.Header().Values("ETag"))
+	rec = e.do(http.MethodGet, target, viewer...)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, rec.Header().Values("ETag"))
 }
 
 func TestVODDelete(t *testing.T) {
@@ -644,7 +664,7 @@ func TestVODErrors(t *testing.T) {
 		{"missing", http.MethodGet, file, fmt.Errorf("vod: open: %w", fs.ErrNotExist), 404, codeNotFound, "no such VOD file", nil, ""},
 		{"missing dir", http.MethodGet, list, fmt.Errorf("vod: list: %w", fs.ErrNotExist), 404, codeNotFound, "no such VOD directory", nil, ""},
 		{"not regular", http.MethodDelete, file, vod.ErrNotRegular, 404, codeNotFound, "no such VOD file", nil, ""},
-		{"permission", http.MethodGet, file, fmt.Errorf("vod: open: %w", fs.ErrPermission), 403, codeForbidden, "the server has no permission for this VOD path", nil, ""},
+		{"permission", http.MethodGet, file, fmt.Errorf("vod: open: %w", fs.ErrPermission), 503, codeUnavailable, "the server has no permission for this VOD path", nil, ""},
 		{"unavailable", http.MethodGet, list, vod.ErrUnavailable, 503, codeUnavailable, "the directory of the VOD mount cannot be opened", nil, ""},
 		{"io get", http.MethodGet, file, &secretIOErr{secretPathErr(syscall.EMFILE)}, 503, codeUnavailable, "the file system failed; the cause is in the server's log", nil, "too many open files"},
 		{"io delete identity", http.MethodDelete, file, fmt.Errorf("server: delete vod file: %w", &secretIOErr{secretPathErr(syscall.EIO)}), 503, codeUnavailable, "the file system failed; the cause is in the server's log", nil, "input/output error"},
@@ -684,11 +704,13 @@ func TestVODErrors(t *testing.T) {
 }
 
 // failingFile fails its reads after the first n bytes, or its seeks, with
-// an error that carries the file's host path, as an *os.File's do.
+// an error that carries the file's host path, as an *os.File's do. With
+// failSeek every seek fails (ServeContent stops at its size seek); with
+// failPosSeek only a seek to a position past the start (a range's).
 type failingFile struct {
 	io.ReadSeekCloser
-	n        int
-	failSeek bool
+	n                     int
+	failSeek, failPosSeek bool
 }
 
 func (f *failingFile) Read(p []byte) (int, error) {
@@ -702,28 +724,46 @@ func (f *failingFile) Read(p []byte) (int, error) {
 }
 
 func (f *failingFile) Seek(off int64, whence int) (int64, error) {
-	if f.failSeek {
+	if f.failSeek || (f.failPosSeek && whence == io.SeekStart && off > 0) {
 		return 0, &fs.PathError{Op: "seek", Path: hostSecret + "/movies/a.mp4", Err: syscall.EIO}
 	}
 	return f.ReadSeekCloser.Seek(off, whence)
 }
 
-// TestVODNoHostPath: an error of the open file, mid-read or at a seek,
-// never shows its host path; its cause goes to the log alone.
+// TestVODNoHostPath: an error of the open file, mid-read, at its size seek
+// or at a range's seek (which ServeContent answers 416 with the error's
+// text), never shows its host path; its cause goes to the log alone.
 func TestVODNoHostPath(t *testing.T) {
-	for _, failSeek := range []bool{false, true} {
-		t.Run(fmt.Sprint("seek ", failSeek), func(t *testing.T) {
+	rows := []struct {
+		name   string
+		file   func(io.ReadSeekCloser) io.ReadSeekCloser
+		opts   []reqOpt
+		status int
+		body   []byte // when not nil, the bytes before the failure
+	}{
+		{
+			"mid-read", func(rc io.ReadSeekCloser) io.ReadSeekCloser { return &failingFile{ReadSeekCloser: rc, n: 10} },
+			nil, http.StatusOK, vodMP4[:10],
+		},
+		{"size seek", func(rc io.ReadSeekCloser) io.ReadSeekCloser {
+			return &failingFile{ReadSeekCloser: rc, n: 100, failSeek: true}
+		}, nil, http.StatusInternalServerError, nil},
+		{"range seek", func(rc io.ReadSeekCloser) io.ReadSeekCloser {
+			return &failingFile{ReadSeekCloser: rc, n: 100, failPosSeek: true}
+		}, []reqOpt{hdr("Range", "bytes=10-19")}, http.StatusRequestedRangeNotSatisfiable, nil},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
 			e.seedCam()
-			e.vod.openHook = func(_ string, rc io.ReadSeekCloser) io.ReadSeekCloser {
-				return &failingFile{ReadSeekCloser: rc, n: 10, failSeek: failSeek}
+			e.vod.openHook = func(_ string, rc io.ReadSeekCloser) io.ReadSeekCloser { return tc.file(rc) }
+			rec := e.do(http.MethodGet, vodFileA, with(viewer, tc.opts...)...)
+			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+			if tc.body != nil {
+				assert.Equal(t, tc.body, rec.Body.Bytes(), "the bytes before the failure")
 			}
-			rec := e.do(http.MethodGet, vodFileA, viewer...)
-			if failSeek {
-				assert.Equal(t, http.StatusInternalServerError, rec.Code)
-			} else {
-				assert.Equal(t, http.StatusOK, rec.Code)
-				assert.Equal(t, vodMP4[:10], rec.Body.Bytes(), "the bytes before the failure")
+			if tc.status == http.StatusRequestedRangeNotSatisfiable {
+				assert.Contains(t, rec.Body.String(), "api: the file cannot seek", "the fixed error")
 			}
 			assert.NotContains(t, rec.Body.String(), hostSecret)
 			assert.NotContains(t, e.logs.String(), hostSecret)
@@ -733,6 +773,40 @@ func TestVODNoHostPath(t *testing.T) {
 			assert.Equal(t, "m", lines[0]["mount"])
 			reads, _ := e.api.vodReads.running()
 			assert.Zero(t, reads)
+		})
+	}
+}
+
+// TestAssetNoHostPath: the same for an asset's file, whose errors carry
+// the assets directory.
+func TestAssetNoHostPath(t *testing.T) {
+	for _, mode := range []string{"mid-read", "range seek"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t)
+			e.seedCam()
+			e.be.openHook = func(rc io.ReadSeekCloser) io.ReadSeekCloser {
+				if mode == "mid-read" {
+					return &failingFile{ReadSeekCloser: rc, n: 10}
+				}
+				return &failingFile{ReadSeekCloser: rc, n: 1 << 20, failPosSeek: true}
+			}
+			var opts []reqOpt
+			if mode == "range seek" {
+				opts = append(opts, hdr("Range", "bytes=10-19"))
+			}
+			rec := e.do(http.MethodGet, "/api/v1/assets/logo.png", with(viewer, opts...)...)
+			if mode == "range seek" {
+				assert.Equal(t, http.StatusRequestedRangeNotSatisfiable, rec.Code)
+			} else {
+				assert.Equal(t, http.StatusOK, rec.Code)
+				assert.Equal(t, logoPNG[:10], rec.Body.Bytes())
+			}
+			assert.NotContains(t, rec.Body.String(), hostSecret)
+			assert.NotContains(t, e.logs.String(), hostSecret)
+			lines := e.logs.lines(t, "api: an asset could not be read")
+			require.Len(t, lines, 1)
+			assert.Equal(t, "input/output error", lines[0]["error"])
+			assert.Equal(t, "logo.png", lines[0]["asset"])
 		})
 	}
 }

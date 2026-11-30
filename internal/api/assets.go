@@ -132,7 +132,9 @@ func (a *API) getAsset(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", inf.Type)
 	h.Set("Content-Disposition", `attachment; filename="`+name+`"`) // the name is [a-z0-9_.-]
 	h.Set("Cache-Control", "no-cache")
-	http.ServeContent(w, r, "", inf.Modified, f)
+	// The file's errors carry the assets directory: they are never written,
+	// and only their cause is logged.
+	a.serveFile(w, r, inf.Modified, f, "api: an asset could not be read", "asset", name)
 }
 
 // takeSlot waits for an upload slot of slots: at most slotWait, and never

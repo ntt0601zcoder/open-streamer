@@ -278,7 +278,8 @@ func (a *API) vodFail(w http.ResponseWriter, r *http.Request, err error, missing
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, vod.ErrNotRegular):
 		writeError(w, http.StatusNotFound, codeNotFound, missing, nil)
 	case errors.Is(err, fs.ErrPermission):
-		writeError(w, http.StatusForbidden, codeForbidden, "the server has no permission for this VOD path", nil)
+		// The server's own access, not the user's role: 403 is the role's.
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the server has no permission for this VOD path", nil)
 	case errors.Is(err, vod.ErrPrecondition):
 		writeError(w, http.StatusPreconditionFailed, codePrecondition, "the If-Match or If-None-Match condition does not hold", nil)
 	case errors.Is(err, vod.ErrTooLarge), errors.As(err, &tooBig):
