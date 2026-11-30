@@ -21,6 +21,10 @@ import (
 // hides whole and Unmask resolves.
 const passphraseKey = "srt_passphrase"
 
+// tokenSecretKey is the key of the sessions section's HMAC key, write-only
+// (R-SE3): one of secretKeys.
+const tokenSecretKey = "token_secret"
+
 // secretKeys are the keys under which Mask hides every scalar, in any case,
 // anywhere, and after which it hides the rest of a comment's line
 // (passRests). srt_passphrase's comment rule is today's; every other key
@@ -29,7 +33,7 @@ const passphraseKey = "srt_passphrase"
 // path such as targets[0].secret: is. A key may extend
 // another: every key is tried at each place (restAt). A later section adds
 // its write-only key here and a resolver to resolvers, nothing else (X6a).
-var secretKeys = []string{passphraseKey, secretKey}
+var secretKeys = []string{passphraseKey, secretKey, tokenSecretKey}
 
 // headersKey is the key under which Mask hides every value.
 const headersKey = "headers"
@@ -52,7 +56,8 @@ func ETag(text []byte) string {
 // mask is replaced by that form, a value that starts with a URL is also
 // judged whole (maskValue), and a scalar holding a token redact.URL
 // cannot parse becomes redact.Mask whole; every non-empty scalar under a
-// key of secretKeys (srt_passphrase, a webhook's secret), in any case and
+// key of secretKeys (srt_passphrase, a webhook's secret,
+// sessions.token_secret), in any case and
 // anywhere, becomes redact.Mask, and so does every !!binary scalar; under
 // a headers key, in any case, every value becomes redact.Mask and the
 // names of its mapping are shown (R-D10); in every comment each
@@ -1696,7 +1701,8 @@ func quoteHidable(root *yaml.Node) {
 // send the real value", and a mask anywhere else in a target entry refuses
 // it whole, as "webhooks.targets[0] (ops)". Within one target the
 // refusals come in the order url, secret, headers; every section's
-// refusals are reported together, in the order of resolvers.
+// refusals are reported together, in the order of resolvers. A
+// sessions.token_secret that is the mask takes the stored one (resolveSessions).
 //
 // Nothing else is looked at: a mask under any other key is stored as
 // sent. The values are written in place, and the result is decoded and
@@ -1772,7 +1778,7 @@ type resolver func(sent, stored *yaml.Node) (changes []change, refused []error)
 // resolvers are run in order by UnmaskWith and by unresolved. A later
 // section appends its resolver function here and its key to secretKeys,
 // nothing else (X6a).
-var resolvers = []resolver{resolveStreams, resolveWebhooks}
+var resolvers = []resolver{resolveStreams, resolveWebhooks, resolveSessions}
 
 // resolveAll runs every resolver on sent against stored and joins what
 // they return, in the order of resolvers.
@@ -1792,6 +1798,34 @@ func resolveStreams(sent, stored *yaml.Node) ([]change, []error) {
 		kept = streamsNode(stored)
 	}
 	return resolve(streamsNode(sent), kept)
+}
+
+// resolveSessions is the resolver of the sessions section: a
+// sessions.token_secret of sent that is the mask takes the stored
+// document's value at the same place, and is refused as
+// "sessions.token_secret: holds the redaction mask and no secret is
+// stored; send the real value" when stored is nil or holds none. The
+// section has one secret, so nothing else need match.
+func resolveSessions(sent, stored *yaml.Node) (changes []change, refused []error) {
+	s := scalarChild(child(topMapping(sent), "sessions"), tokenSecretKey)
+	if s == nil {
+		return nil, nil
+	}
+	kept := ""
+	if stored != nil {
+		if o := scalarChild(child(topMapping(stored), "sessions"), tokenSecretKey); o != nil {
+			kept = scalarText(o)
+		}
+	}
+	out, ok := spec.KeepPassphrase(scalarText(s), kept)
+	switch {
+	case !ok:
+		refused = append(refused, errors.New("sessions."+tokenSecretKey+": holds the redaction mask and no secret is stored; send the real value"))
+	case out != scalarText(s):
+		changes = append(changes, change{s, s.Value})
+		setText(s, out)
+	}
+	return changes, refused
 }
 
 // tree is text decoded, or nil when it is not one YAML document.

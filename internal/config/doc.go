@@ -142,11 +142,11 @@
 // text as a response shows it: in every scalar, keys and values, each
 // URL-shaped token is shown as redact.URL shows it, a scalar holding a
 // token that does not parse is shown as the bare mask ("xxxxx"), every
-// scalar under an srt_passphrase key (in any case, whatever its value's
-// shape) is the mask unless it is empty, a !!binary scalar is the mask,
-// and in comments the URLs are redacted as a log line is and whatever
-// follows "srt_passphrase:" or "srt_passphrase=" on a line is the mask,
-// as is a line comment beside a passphrase. Under a headers key (in any
+// scalar under an srt_passphrase or a token_secret key (in any case,
+// whatever its value's shape) is the mask unless it is empty, a !!binary
+// scalar is the mask, and in comments the URLs are redacted as a log line
+// is and whatever follows "srt_passphrase:", "token_secret:" or either
+// with '=' on a line is the mask, as is a line comment beside either. Under a headers key (in any
 // case) every value is the mask and the names of its mapping are shown,
 // and a comment on the key's line, beside it, after a flow mapping or
 // after its opening brace, is the mask whole; in
@@ -181,9 +181,11 @@
 // inputs[i].headers mapping that is the mask takes the stored header of
 // that name, which only a stored input of the same stream name and the
 // same URL holds (spec.KeepHeaders): the mask does not survive a change of
-// the URL. A mask anywhere
-// else is not resolved: a comment, or a URL under another key, is stored
-// as it was sent.
+// the URL. A sessions.token_secret that is the mask takes the stored
+// one, and is refused as "sessions.token_secret: holds the redaction mask
+// and no secret is stored; send the real value" when none is stored. A
+// mask anywhere else is not resolved: a comment, or a URL under another
+// key, is stored as it was sent.
 //
 // Both work on the bytes. A scalar is replaced where it is written and
 // everything else is copied, so a text with nothing to hide is returned

@@ -1201,7 +1201,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The YAML text as last loaded, reloaded or written, with every stream secret masked as xxxxx (a URL's credentials, an SRT passphrase, and the URLs in comments); a PUT that sends it back keeps the stored secrets. It still holds the users' password hashes. The ETag is a keyed tag of the stored text, which changes when the server restarts.",
+            "description": "The YAML text as last loaded, reloaded or written, with every stream secret masked as xxxxx (a URL's credentials, an SRT passphrase, and the URLs in comments) and sessions.token_secret masked too; a PUT that sends it back keeps the stored secrets. It still holds the users' password hashes. The ETag is a keyed tag of the stored text, which changes when the server restarts.",
             "headers": {
               "ETag": {
                 "$ref": "#/components/headers/ETag"
@@ -1259,7 +1259,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The YAML text, at most 4194304 bytes. A stream's input URL, push URL or srt_passphrase that holds xxxxx keeps the secret the stored entry of the same name holds for it, and is refused (422) when there is none; a text without a mask is written byte for byte as sent.",
+          "description": "The YAML text, at most 4194304 bytes. A stream's input URL, push URL or srt_passphrase that holds xxxxx keeps the secret the stored entry of the same name holds for it, and a sessions.token_secret that is xxxxx keeps the stored one; either is refused (422) when there is none; a text without a mask is written byte for byte as sent.",
           "content": {
             "application/yaml": {
               "schema": {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
@@ -1497,6 +1498,37 @@ func FuzzMask(f *testing.F) {
 			f.Add([]byte(block), uint16(len(block)), uint8(which), sep)
 		}
 	}
+	// R-SE3: a sessions section, one commented out, and a token_secret key
+	// under a stream entry, the URL planted at the secret's value and at
+	// the end; then each shape of a comment line the key reads (and one it
+	// does not), alone and in the section, the URL after it.
+	for _, text := range []string{
+		head() + "sessions:\n  token_secret: TOKENSECRET-0123456789 # was TOKENSECRET-old\n  idle_timeout_sec: 30\n",
+		head() + "# sessions:\n#   token_secret: TOKENSECRET-0123456789\nsessions: {idle_timeout_sec: 30}\n",
+		head() + "streams:\n" + streamYAML("cam", "    token_secret: TOKENSECRET-0123456789"),
+	} {
+		at := []int{strings.Index(text, "TOKENSECRET"), len(text)}
+		for which := range len(fuzzURLs) + 1 {
+			for _, sep := range []uint8{0, 1, 2, 8} {
+				for _, i := range at {
+					f.Add([]byte(text), uint16(i), uint8(which), sep)
+				}
+			}
+		}
+	}
+	section := head() + "sessions:\n  idle_timeout_sec: 30\n"
+	for which := range len(fuzzURLs) + 1 {
+		for _, sep := range []uint8{0, 8} {
+			for _, line := range []string{
+				"# token_secret:", "#token_secret=", "# 'TOKEN_SECRET':", "# {a: 1, token_secret:", "# note my_token_secret:",
+			} {
+				f.Add([]byte(line), uint16(len(line)), uint8(which), sep)
+				f.Add([]byte(section+"  "+line), uint16(len(section)+2+len(line)), uint8(which), sep)
+			}
+			block := section + "  token_secret:"
+			f.Add([]byte(block), uint16(len(block)), uint8(which), sep)
+		}
+	}
 	seps := []string{" ", "\n", "\n# ", " # ", "\r\n", "\t", "#", ",#"}
 	f.Fuzz(func(t *testing.T, text []byte, pos uint16, which, sep uint8) {
 		if len(text) > 1<<12 {
@@ -1648,4 +1680,197 @@ func TestMaskVODInput(t *testing.T) {
 func vodDoc(lines ...string) string {
 	return head() + "vod:\n  - name: movies\n    path: /srv/media/movies\nstreams:\n  - name: cam\n    inputs:\n" +
 		strings.Join(lines, "\n") + "\n"
+}
+
+// tokenSecret is the sessions.token_secret of the token secret tests.
+const tokenSecret = "s3cr3t-s3cr3t-s3cr3t"
+
+// tokenRefusal is the refusal of a token_secret mask that stands for no
+// stored secret.
+const tokenRefusal = "sessions.token_secret: holds the redaction mask and no secret is stored; send the real value"
+
+func TestMaskTokenSecret(t *testing.T) {
+	text := head() + "sessions:\n  token_secret: " + tokenSecret + "\n  idle_timeout_sec: 30\n"
+	parseOK(t, text)
+	out := checkMask(t, text, tokenSecret)
+	assert.Equal(t, head()+"sessions:\n  token_secret: xxxxx\n  idle_timeout_sec: 30\n", string(out))
+
+	// An empty value stays, and a text without a secret is returned as it
+	// is.
+	for _, v := range []string{`""`, "''", "", "~"} {
+		text := head() + "sessions:\n  token_secret: " + v + "\n  idle_timeout_sec: 30\n"
+		assert.Equal(t, text, string(checkMask(t, text)), v)
+	}
+
+	// Any case, quoted, folded, literal, base64: masked.
+	for _, line := range []string{
+		"  Token_Secret: " + tokenSecret,
+		"  TOKEN_SECRET: " + tokenSecret,
+		"  token_secret: \"" + tokenSecret + "\"",
+		"  token_secret: '" + tokenSecret + "'",
+		"  token_secret: \"s3cr3t-\\x73" + tokenSecret[7:] + "\"",
+		"  token_secret: >\n    " + tokenSecret,
+		"  token_secret: |\n    " + tokenSecret,
+		"  token_secret: !!binary czNjcjN0LWIxbmFyeS1zM2NyM3Q=",
+		"  token_secret: [" + tokenSecret + "]",
+		"  \"token_secret\": " + tokenSecret,
+	} {
+		text := head() + "sessions:\n" + line + "\n"
+		out := checkMask(t, text, tokenSecret, "s3cr3t-b1nary-s3cr3t", "czNjcjN0LWIxbmFyeS1zM2NyM3Q=")
+		assert.Contains(t, string(out), redact.Mask, line)
+	}
+
+	// In comments: what follows the key is the mask; a key after a token
+	// character but a quote or a '#' is none (M6.3's rule).
+	for line, want := range map[string]string{
+		"# token_secret: old-value-here":           "# token_secret: xxxxx",
+		"#token_secret = old-value-here":           "#token_secret = xxxxx",
+		"# 'TOKEN_SECRET': old-value-here":         "# 'TOKEN_SECRET': xxxxx",
+		"# {idle_timeout_sec: 5, token_secret: o}": "# {idle_timeout_sec: 5, token_secret: xxxxx",
+		"# note my_token_secret: kept-value":       "# note my_token_secret: kept-value",
+		"# note x.token_secret: kept-value":        "# note x.token_secret: kept-value",
+	} {
+		got, err := Mask([]byte(head() + line + "\n"))
+		require.NoError(t, err, line)
+		assert.Equal(t, head()+want+"\n", string(got), line)
+	}
+	text = head() + "sessions:\n  token_secret: " + tokenSecret + " # was old-value-here\n"
+	out = checkMask(t, text, tokenSecret, "old-value-here")
+	assert.Equal(t, head()+"sessions:\n  token_secret: xxxxx # xxxxx\n", string(out))
+
+	// A token_secret key anywhere is masked, inside a stream entry too,
+	// whatever Parse says of it.
+	text = head() + "streams:\n" + streamYAML("cam", "    token_secret: "+tokenSecret)
+	out = checkMask(t, text, tokenSecret)
+	assert.Contains(t, string(out), "    token_secret: xxxxx\n")
+}
+
+// tokenStored is TestUnmaskTokenSecret's stored config: hookStored, whose
+// streams and webhook target hold secrets, with a sessions section.
+func tokenStored(secret string) string {
+	return hookStored() + "sessions:\n  token_secret: " + secret + "\n  idle_timeout_sec: 30\n"
+}
+
+func TestUnmaskTokenSecret(t *testing.T) {
+	stored := tokenStored(tokenSecret)
+	parseOK(t, stored)
+	shown := string(mustMask(t, stored))
+	require.Contains(t, shown, "  token_secret: xxxxx\n")
+	require.Contains(t, shown, "rtsp://admin:xxxxx@192.0.2.1/s")
+	require.Contains(t, shown, hookURLShown)
+
+	storedBytes := []byte(stored)
+	back, err := Unmask([]byte(shown), storedBytes)
+	require.NoError(t, err)
+	assert.True(t, sameSlice(back, storedBytes), "Unmask(Mask(t), t) is t")
+	// Without the shortcut: a mask in a stream's URL, in a webhook's secret
+	// and in sessions.token_secret, all resolved in one write.
+	back, err = UnmaskWith([]byte(shown), []byte(stored), nil)
+	require.NoError(t, err)
+	assert.Equal(t, stored, string(back))
+
+	edit := func(s string, pairs ...string) string { return strings.NewReplacer(pairs...).Replace(s) }
+
+	// Another idle_timeout_sec: the stored secret is kept.
+	sent := edit(shown, "idle_timeout_sec: 30", "idle_timeout_sec: 60")
+	out, err := Unmask([]byte(sent), []byte(stored))
+	require.NoError(t, err)
+	assert.Equal(t, edit(stored, "idle_timeout_sec: 30", "idle_timeout_sec: 60"), string(out))
+	parseOK(t, string(out))
+
+	// A new real value replaces the stored one.
+	fresh := "n3w-s3cr3t-n3w-s3cr3t"
+	sent = edit(shown, "token_secret: xxxxx", "token_secret: "+fresh)
+	out, err = Unmask([]byte(sent), []byte(stored))
+	require.NoError(t, err)
+	assert.Equal(t, edit(stored, tokenSecret, fresh), string(out))
+
+	// The section written in flow form, the mask in quotes: resolved.
+	sent = edit(shown, "sessions:\n  token_secret: xxxxx\n  idle_timeout_sec: 30\n", "sessions: {token_secret: 'xxxxx', idle_timeout_sec: 45}\n")
+	out, err = Unmask([]byte(sent), []byte(stored))
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "sessions: {token_secret: '"+tokenSecret+"', idle_timeout_sec: 45}\n")
+	parseOK(t, string(out))
+
+	// No stored secret: refused, and nothing names a secret.
+	noSessions := hookStored()
+	for name, st := range map[string]string{
+		"no sessions section": noSessions,
+		"an empty secret":     noSessions + "sessions:\n  token_secret: \"\"\n  idle_timeout_sec: 30\n",
+		"no secret key":       noSessions + "sessions:\n  idle_timeout_sec: 30\n",
+		"a null secret":       noSessions + "sessions:\n  token_secret:\n",
+		"no YAML stored":      "{[",
+		"nothing stored":      "",
+	} {
+		got := unmaskErrors(t, shown, st)
+		if name == "no YAML stored" || name == "nothing stored" {
+			// Every other section's masks are refused too.
+			assert.Contains(t, got, tokenRefusal, name)
+		} else {
+			assert.Equal(t, []string{tokenRefusal}, got, name)
+		}
+		for _, g := range got {
+			for _, s := range []string{tokenSecret, "PWD-0123", "TOK-0123", hookSecretOps, "hunter2-pw", redact.Mask + " "} {
+				assert.NotContains(t, g, s, name)
+			}
+		}
+	}
+
+	// A refusal in each section, in the order of resolvers.
+	sent = edit(shown, "  - name: plain\n", "  - name: cam2\n    inputs:\n      - url: rtsp://admin:xxxxx@192.0.2.9/s\n  - name: plain\n")
+	assert.Equal(t, []string{refusal("streams[1] (cam2)", "inputs[0].url"), tokenRefusal}, unmaskErrors(t, sent, noSessions))
+
+	// A mask anywhere else in the section is stored as sent.
+	sent = edit(shown, "idle_timeout_sec: 30", "trusted_proxies: [xxxxx]")
+	out, err = Unmask([]byte(sent), []byte(stored))
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "token_secret: "+tokenSecret+"\n  trusted_proxies: [xxxxx]\n")
+
+	// What unresolved sees of the section.
+	kept := tree([]byte(stored))
+	c, r := resolveSessions(tree([]byte(shown)), kept)
+	assert.Len(t, c, 1)
+	assert.Empty(t, r)
+	c, r = resolveSessions(tree([]byte(shown)), nil)
+	assert.Empty(t, c)
+	assert.Equal(t, []error{errors.New(tokenRefusal)}, r)
+	c, r = resolveSessions(tree([]byte(stored)), kept)
+	assert.Empty(t, c)
+	assert.Empty(t, r)
+	assert.False(t, unresolved([]byte(stored), kept))
+	assert.True(t, unresolved([]byte(head()+"sessions: {token_secret: xxxxx}\n"), nil), "nothing stored")
+	assert.False(t, unresolved([]byte(head()+"sessions: {trusted_proxies: [xxxxx]}\n"), kept), "a mask where Unmask does not look")
+	assert.False(t, unresolved([]byte(head()+"sessions: xxxxx\n"), nil), "a section that is no mapping")
+}
+
+// A token_secret mask that cannot be written in place: the document goes
+// through the node tree, the mask resolves, and unresolved finds nothing
+// left.
+func TestUnmaskTokenSecretReencoded(t *testing.T) {
+	stored := tokenStored(`"s3cr3t-\x73` + tokenSecret[7:] + `"`)
+	want := "s3cr3t-s" + tokenSecret[7:]
+	p := parseOK(t, stored)
+	require.Equal(t, want, p.Doc.Sessions.TokenSecret)
+	shown := mustMask(t, stored)
+	require.NotContains(t, string(shown), want)
+	require.Contains(t, string(shown), `token_secret: "xxxxx"`)
+
+	back, err := UnmaskWith(shown, []byte(stored), nil)
+	require.NoError(t, err)
+	assert.Equal(t, want, parseOK(t, string(back)).Doc.Sessions.TokenSecret)
+	assert.False(t, unresolved(back, tree([]byte(stored))))
+
+	// The mask itself written with an escape.
+	sent := strings.Replace(string(shown), `token_secret: "xxxxx"`, `token_secret: "xx\x78xx"`, 1)
+	require.NotEqual(t, string(shown), sent)
+	changes, _ := resolveAll(tree([]byte(sent)), tree([]byte(stored)))
+	_, inPlace := scalarPatches([]byte(sent), changes)
+	require.False(t, inPlace, "the escape keeps the value from being written in place")
+	out, err := Unmask([]byte(sent), []byte(stored))
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), redact.Mask)
+	assert.Equal(t, want, parseOK(t, string(out)).Doc.Sessions.TokenSecret)
+	assert.Contains(t, string(out), hookSecretOps)
+	assert.Contains(t, string(out), hookURL)
+	assert.False(t, unresolved(out, tree([]byte(stored))))
 }
