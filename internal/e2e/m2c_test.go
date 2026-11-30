@@ -154,7 +154,7 @@ func checkRTSP(t *testing.T, r *m2aRun, wantEpochs ...uint32) {
 func settleRTSP(t *testing.T, u string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		r, err := ingest.Open(t.Context(), u, ingest.Env{})
+		r, err := ingest.OpenDev(t.Context(), ingest.Input{URL: u}, ingest.Env{})
 		if err != nil {
 			return false
 		}
@@ -472,14 +472,14 @@ func TestM2cFailoverRTSPtoRTMP(t *testing.T) {
 		time.Since(start).Round(time.Millisecond))
 }
 
-// openWhenReady is ingest.Open, retrying the first open of first until
+// openWhenReady is ingest.OpenDev, retrying the first open of first until
 // MediaMTX has its path ready: later opens fail at once, so that a failed
 // primary fails over instead of being waited for.
 func openWhenReady(first string) func(ctx context.Context, u string) (ingest.Reader, error) {
 	var opened atomic.Bool
 	return func(ctx context.Context, u string) (ingest.Reader, error) {
 		for {
-			r, err := ingest.Open(ctx, u, ingest.Env{})
+			r, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
 			if err == nil {
 				if u == first {
 					opened.Store(true)

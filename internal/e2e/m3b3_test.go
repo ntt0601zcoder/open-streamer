@@ -68,7 +68,7 @@ const (
 	audioPID = 257
 )
 
-// chainAtEOF is ingest.Open for inputs that play one after the other, by
+// chainAtEOF is ingest.OpenDev for inputs that play one after the other, by
 // URL: each input but the last opens once, only after the one before it
 // has ended, and its end is a failure, so that the pipeline fails over to
 // the next one; the last opens once the one before it has ended and ends
@@ -95,7 +95,7 @@ func chainAtEOF(urls ...string) func(ctx context.Context, u string) (ingest.Read
 		if opened[i].Swap(true) {
 			return nil, errPrimaryEnded
 		}
-		r, err := ingest.Open(ctx, u, ingest.Env{})
+		r, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
 		if err != nil || i == len(urls)-1 {
 			return r, err //nolint:wrapcheck // the pipeline wraps it
 		}

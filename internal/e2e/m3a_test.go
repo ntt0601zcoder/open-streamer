@@ -80,7 +80,7 @@ func pipelineFeed(data []byte, now func() time.Time) feed {
 			Open: func(context.Context, string) (ingest.Reader, error) {
 				return ingest.NewTSReader(io.NopCloser(bytes.NewReader(data)), now)
 			},
-			Parse:    func(string) (ingest.Spec, error) { return ingest.Spec{}, nil },
+			Parse:    ingest.ParseDev,
 			EndOnEOF: true,
 			Now:      now,
 			OnEvent: func(ev pipeline.Event) {

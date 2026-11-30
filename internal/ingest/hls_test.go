@@ -809,6 +809,10 @@ func TestHLSPullFromOurOutput(t *testing.T) {
 		defer h.Close()
 		err := pipeline.New(h, pipeline.Options{
 			Inputs: []string{"file://" + mustAbs(t, httpFixturePath()) + "?loop=1"},
+			Parse:  ingest.ParseDev,
+			OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+				return ingest.OpenDev(ctx, in, ingest.Env{})
+			},
 		}).Run(ctx)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			t.Errorf("feed: %v", err)

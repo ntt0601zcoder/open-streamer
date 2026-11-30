@@ -136,6 +136,10 @@ func TestRunFileLoop(t *testing.T) {
 	loops := 0
 	err := New(h, Options{
 		Inputs: []string{loopURL(t, fixture(t, "h264_aac.ts"), "loop=1&pace=0")},
+		Parse:  ingest.ParseDev,
+		OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+			return ingest.OpenDev(ctx, in, ingest.Env{})
+		},
 		OnEvent: func(ev Event) {
 			if ev.Kind == EventDiscontinuity {
 				if loops++; loops == 3 {
@@ -211,6 +215,10 @@ func TestRunCancelDefaultSleep(t *testing.T) {
 	defer cancel()
 	err := New(hub.New(hub.Options{}), Options{
 		Inputs: []string{loopURL(t, fixture(t, "h264_aac.ts"), "loop=1")},
+		Parse:  ingest.ParseDev,
+		OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+			return ingest.OpenDev(ctx, in, ingest.Env{})
+		},
 	}).Run(ctx)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }

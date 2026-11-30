@@ -400,7 +400,7 @@ func (r eofFails) Read() (ingest.Frame, error) {
 	return f, err //nolint:wrapcheck // the reader's errors pass through
 }
 
-// failAtEOF is ingest.Open, except that first opens only once and its end is
+// failAtEOF is ingest.OpenDev, except that first opens only once and its end is
 // a failure, and that the other inputs open only once first has ended: the
 // pipeline, which opens every input at once at start-up, starts on first
 // however loaded the machine, fails over to the next input at first's end
@@ -419,12 +419,12 @@ func failAtEOF(first string) func(ctx context.Context, u string) (ingest.Reader,
 			case <-ctx.Done():
 				return nil, ctx.Err() //nolint:wrapcheck // the pipeline wraps it
 			}
-			return ingest.Open(ctx, u, ingest.Env{}) //nolint:wrapcheck // the pipeline wraps it
+			return ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{}) //nolint:wrapcheck // the pipeline wraps it
 		}
 		if opened.Swap(true) {
 			return nil, errPrimaryEnded
 		}
-		r, err := ingest.Open(ctx, u, ingest.Env{})
+		r, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
 		if err != nil {
 			return nil, err //nolint:wrapcheck // the pipeline wraps it
 		}

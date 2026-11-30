@@ -81,7 +81,13 @@ func BenchmarkIngest10Streams(b *testing.B) {
 			h := hub.New(hub.Options{})
 			sub := h.Subscribe("bench", 1<<14)
 			ctx, cancel := context.WithCancel(context.Background())
-			p := New(h, Options{Inputs: []string{u}})
+			p := New(h, Options{
+				Inputs: []string{u},
+				Parse:  ingest.ParseDev,
+				OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+					return ingest.OpenDev(ctx, in, ingest.Env{})
+				},
+			})
 			wg.Add(2)
 			go func() {
 				defer wg.Done()

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 )
@@ -88,7 +89,11 @@ func TestPacedLoopDoesNotDrift(t *testing.T) {
 	defer cancel()
 	err := pipeline.New(h, pipeline.Options{
 		Inputs: []string{loopURL(t, clip)},
-		Now:    clk.Now,
+		Parse:  ingest.ParseDev,
+		OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+			return ingest.OpenDev(ctx, in, ingest.Env{})
+		},
+		Now: clk.Now,
 		Sleep: func(_ context.Context, d time.Duration) error {
 			check()
 			clk.Set(clk.Now().Add(d))

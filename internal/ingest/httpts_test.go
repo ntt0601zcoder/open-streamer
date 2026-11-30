@@ -128,7 +128,11 @@ func TestHTTPTSPullFromOurOutput(t *testing.T) {
 				}
 			}
 			err := pipeline.New(h, pipeline.Options{
-				Inputs:   []string{"file://" + mustAbs(t, httpFixturePath()) + "?pace=0"},
+				Inputs: []string{"file://" + mustAbs(t, httpFixturePath()) + "?pace=0"},
+				Parse:  ingest.ParseDev,
+				OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+					return ingest.OpenDev(ctx, in, ingest.Env{})
+				},
 				EndOnEOF: true,
 			}).Run(ctx)
 			if err != nil && !errors.Is(err, context.Canceled) {

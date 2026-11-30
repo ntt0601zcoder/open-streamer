@@ -59,10 +59,12 @@ type readerLog struct {
 	readers []ingest.Reader
 }
 
-// wrap returns open, ingest.Open when nil, recording every reader it opens.
+// wrap returns open, ingest.OpenDev when nil, recording every reader it opens.
 func (l *readerLog) wrap(open func(ctx context.Context, u string) (ingest.Reader, error)) func(ctx context.Context, u string) (ingest.Reader, error) {
 	if open == nil {
-		open = func(ctx context.Context, u string) (ingest.Reader, error) { return ingest.Open(ctx, u, ingest.Env{}) }
+		open = func(ctx context.Context, u string) (ingest.Reader, error) {
+			return ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
+		}
 	}
 	return func(ctx context.Context, u string) (ingest.Reader, error) {
 		r, err := open(ctx, u)
@@ -254,7 +256,7 @@ func mtxEnd(r *m2aRun, done <-chan struct{}, ended chan<- struct{}) {
 func mtxOpen(ended <-chan struct{}) func(ctx context.Context, u string) (ingest.Reader, error) {
 	return func(ctx context.Context, u string) (ingest.Reader, error) {
 		for {
-			r, err := ingest.Open(ctx, u, ingest.Env{})
+			r, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
 			if err == nil {
 				return r, nil
 			}

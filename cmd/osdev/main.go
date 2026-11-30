@@ -690,7 +690,7 @@ func withLoop(input string) (string, error) {
 	}
 	u, err := url.Parse(input)
 	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Query().Has("loop") {
-		return input, nil //nolint:nilerr // ingest.Parse reports a malformed URL
+		return input, nil //nolint:nilerr // ingest.ParseDev reports a malformed URL
 	}
 	if u.RawQuery != "" {
 		u.RawQuery = "loop=1&" + u.RawQuery
@@ -804,7 +804,7 @@ func parseArgs(args []string, stderr io.Writer) (*config, int) {
 				return nil, 2
 			}
 		}
-		if _, err := ingest.Parse(input); err != nil {
+		if _, err := ingest.ParseDev(input); err != nil {
 			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %v\n", name, err)
 			return nil, 2
 		}
@@ -920,7 +920,7 @@ func checkSRTPlayAddr(cfg *config) error {
 			if err != nil || !strings.EqualFold(u.Scheme, "srt") {
 				continue
 			}
-			if spec, err := ingest.Parse(in); err != nil || !spec.Passive {
+			if spec, err := ingest.ParseDev(in); err != nil || !spec.Passive {
 				continue
 			}
 			if srtAddrsCollide(host, port, u.Hostname(), u.Port()) {
@@ -1256,13 +1256,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		sub := s.hub.Subscribe(s.name, subQueue)
 		// A stream of one file input stops at its failure; any other input
 		// is retried, and its failures are reported.
-		spec, _ := ingest.Parse(s.inputs[0])
+		spec, _ := ingest.ParseDev(s.inputs[0])
 		stopOnFail := len(s.inputs) == 1 && !spec.Live && !spec.Passive
 		sctx, scancel := context.WithCancel(ctx)
 		var failure error // set from the Run goroutine, read after Run
+		env := ingest.Env{Lookup: hubLookup}
 		s.pipe = pipeline.New(s.hub, pipeline.Options{
-			Inputs:   s.inputs,
-			Env:      ingest.Env{Lookup: hubLookup},
+			Inputs: s.inputs,
+			Env:    env,
+			Parse:  ingest.ParseDev,
+			OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+				return ingest.OpenDev(ctx, in, env)
+			},
 			Layout:   cfg.layout,
 			EndOnEOF: true,
 			OnEvent: func(ev pipeline.Event) {

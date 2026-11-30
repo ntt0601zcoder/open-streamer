@@ -77,7 +77,7 @@ func clip(t *testing.T, name string) (*hub.Hub, *hub.Sub, []hub.Delivery) {
 		Open: func(context.Context, string) (ingest.Reader, error) {
 			return ingest.NewTSReader(io.NopCloser(bytes.NewReader(b)), now)
 		},
-		Parse:    func(string) (ingest.Spec, error) { return ingest.Spec{}, nil },
+		Parse:    ingest.ParseDev,
 		EndOnEOF: true,
 		Now:      now,
 		OnEvent: func(ev pipeline.Event) {

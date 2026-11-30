@@ -357,7 +357,7 @@ type m2aRun struct {
 type runOptions struct {
 	inputs []string
 	env    ingest.Env
-	open   func(ctx context.Context, url string) (ingest.Reader, error) // nil means ingest.Open with env
+	open   func(ctx context.Context, url string) (ingest.Reader, error) // nil means ingest.OpenDev with env
 	// prepare subscribes to the hub before the pipeline runs; the hub is
 	// closed after the run, before the test's cleanups.
 	prepare func(h *hub.Hub)
@@ -380,13 +380,21 @@ func startRun(t *testing.T, o runOptions) *m2aRun {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 	r.cancel = cancel
-	r.p = pipeline.New(h, pipeline.Options{
+	popt := pipeline.Options{
 		Inputs:   o.inputs,
 		Env:      o.env,
 		Open:     o.open,
+		Parse:    ingest.ParseDev,
 		EndOnEOF: true,
 		OnEvent:  r.onEvent,
-	})
+	}
+	if o.open == nil {
+		env := o.env
+		popt.OpenInput = func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+			return ingest.OpenDev(ctx, in, env)
+		}
+	}
+	r.p = pipeline.New(h, popt)
 	go func() { r.done <- r.p.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
@@ -534,7 +542,14 @@ func ourSource(t *testing.T, clip string) (h *hub.Hub, tap *collector, ended <-c
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		defer close(exited)
-		err := pipeline.New(h, pipeline.Options{Inputs: []string{fileURL(clip, "")}, EndOnEOF: true}).Run(ctx)
+		err := pipeline.New(h, pipeline.Options{
+			Inputs: []string{fileURL(clip, "")},
+			Parse:  ingest.ParseDev,
+			OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
+				return ingest.OpenDev(ctx, in, ingest.Env{})
+			},
+			EndOnEOF: true,
+		}).Run(ctx)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			t.Errorf("source pipeline: %v", err)
 		}
@@ -1095,7 +1110,7 @@ func TestM2aOpenGOP(t *testing.T) {
 	var mu sync.Mutex
 	var taps []*tapReader
 	r := udpFixtureRun(t, "h264_opengop_midgop.ts", func(ctx context.Context, u string) (ingest.Reader, error) {
-		rd, err := ingest.Open(ctx, u, ingest.Env{})
+		rd, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
 		if err != nil {
 			return nil, err //nolint:wrapcheck // the pipeline wraps it
 		}
