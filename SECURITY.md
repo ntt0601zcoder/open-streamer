@@ -102,6 +102,34 @@ are bounded to 8 at once per user and 64 in all. The service user needs
 write access to a mount only for uploads and deletes; a read-only
 directory serves and plays.
 
+## Webhooks
+
+A webhook target's HMAC `secret` and its header values are stored in the
+config file in clear, as stream secrets are, and shown masked to every
+role. A masked header value written back resolves only while the target's
+URL is the same text, and the masked secret only while the URL keeps its
+origin (scheme, host and port), so an editor cannot repoint a target at a
+host of their own and receive them. Outside the config text a webhook URL
+appears as its origin only (the status, the logs, every error), since many
+receivers take their secret in the URL's path; the config text an editor
+reads shows that path. Redirects are never followed, so the headers and
+the signature go only to the configured URL; through a proxy an `http`
+target's headers and signature travel in clear, so use `https`. Events
+never carry a credential: URLs in them are masked as in the status, and
+errors are scrubbed. Requests are signed with HMAC-SHA256 over the
+timestamp and the body; a receiver should check the timestamp's freshness
+to refuse replays. There is no client certificate, OAuth or secret
+rotation. A file target is confined to the `file_root` the server started
+with, by `os.Root` (no `..`, no symbolic link out of it, no FIFO or other
+non-regular file), and never writes the config file or the TLS files, by
+name or through a link, nor the assets directory or a VOD mount, which
+cannot lie inside the root (a hard link to an asset is not detected). A changed root is written with the config and
+takes effect only at the next restart, which the API cannot trigger. So the
+root protects against mistakes and against moving it live; it does not
+confine whoever chooses the root and restarts the server: an editor who
+writes it through the API and waits for a restart, or anyone who edits the
+file on disk.
+
 ## Scope
 
 In scope: the server, the native transcoder, and the ingest and publish

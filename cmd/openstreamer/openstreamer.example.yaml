@@ -107,6 +107,46 @@ users:
 #     # Absolute, no system directory, and no other path of this file in or around it.
 #     path: /srv/media/movies
 
+# Webhooks: every event (stream.started, input.switched, ...; the README
+# lists them) sent as JSON to HTTP receivers and appended to local files.
+# The targets are applied without a restart; file_root only at a restart.
+# webhooks:
+#   # The directory file targets write in; no other path of this file in or around it.
+#   file_root: /var/log/openstreamer
+#   # At most 32: http targets (url) and file targets (file).
+#   targets:
+#     # Lower case, unique: the target label of the metrics.
+#     - name: ops
+#       # http or https; the status and the logs show its origin only.
+#       url: https://hooks.example.com/openstreamer
+#       # The HMAC key of X-OpenStreamer-Signature, write-only: openssl rand -hex 32.
+#       secret: "replace-with-the-output-of-openssl-rand-hex-32"
+#       # Sent with every request; the values are write-only.
+#       headers:
+#         Authorization: "Bearer replace-with-the-receiver-token"
+#       # Types, families (stream.*) or *; without it, every event.
+#       events: [stream.*, input.switched, input.failed]
+#       # Stream names; without it, every stream (server events always pass).
+#       streams: [cam1]
+#       # Each attempt's limit, 1 to 60 s.
+#       timeout_sec: 10
+#       # Events per request, 1 to 1000.
+#       batch_max: 100
+#       # How long a first event waits for others to join its request, 1 to 60000 ms.
+#       batch_wait_ms: 1000
+#       # Events held while the receiver is slow or down; the oldest go first.
+#       queue: 10000
+#       # Attempts per batch, 1 to 1000; then the batch is dropped and counted.
+#       max_attempts: 20
+#     # One JSON line per event, inside file_root.
+#     - name: audit
+#       # Absolute, inside file_root, one target per file.
+#       file: /var/log/openstreamer/events.jsonl
+#       # Rotated to events.jsonl.1 at this size, 1 MiB to 1 TiB.
+#       max_bytes: 104857600
+#       # Rotated files kept, 1 to 50.
+#       keep: 5
+
 # The streams. Each is served as /live/<name>/... over HTTP and under
 # <app>/<name> on the other outputs that are on.
 streams:

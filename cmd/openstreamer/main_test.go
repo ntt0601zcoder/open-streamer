@@ -357,9 +357,17 @@ func TestExampleConfig(t *testing.T) {
 // HLS input under cam1.
 const exampleHeader = "replace-with-the-origin-token"
 
+// The placeholder secret and header value of the example's commented
+// webhook target ops.
+const (
+	exampleHookSecret = "replace-with-the-output-of-openssl-rand-hex-32"
+	exampleHookToken  = "replace-with-the-receiver-token"
+)
+
 // TestExampleMasksHeader checks that the config editor's view of the shipped
 // example does not show the placeholder value of its commented-out header
-// (R-D11: a lone "Authorization: ..." line in a comment).
+// (R-D11: a lone "Authorization: ..." line in a comment), nor the commented
+// webhook target's placeholder secret and header value (R-W8, F17).
 func TestExampleMasksHeader(t *testing.T) {
 	b, err := os.ReadFile("openstreamer.example.yaml")
 	require.NoError(t, err)
@@ -368,6 +376,48 @@ func TestExampleMasksHeader(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(out), exampleHeader)
 	assert.Contains(t, string(out), "#     Authorization: xxxxx")
+	for _, v := range []string{exampleHookSecret, exampleHookToken} {
+		require.Contains(t, string(b), v)
+		assert.NotContains(t, string(out), v, "the masked example shows a webhook placeholder")
+	}
+}
+
+// TestExampleCommentedWebhooks uncomments the example's webhooks block and
+// parses it, so that it keeps up with the section's rules.
+func TestExampleCommentedWebhooks(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	const start = "# webhooks:\n"
+	i := strings.Index(text, start)
+	require.GreaterOrEqual(t, i, 0, "the example has no commented webhooks block")
+	end := strings.Index(text[i:], "\n\n")
+	require.Positive(t, end, "the webhooks block ends with a blank line")
+	block := strings.Split(text[i:i+end], "\n")
+	for n, line := range block {
+		rest, ok := strings.CutPrefix(line, "# ")
+		require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+		block[n] = rest
+	}
+	text = text[:i] + strings.Join(block, "\n") + text[i+end:]
+	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
+	p, err := config.Parse([]byte(strings.ReplaceAll(text, placeholder, hash)), config.Options{RequiredIterations: 1000})
+	require.NoError(t, err)
+	w := p.Doc.Webhooks
+	assert.Equal(t, "/var/log/openstreamer", w.FileRoot)
+	require.Len(t, w.Targets, 2)
+	ops, audit := w.Targets[0], w.Targets[1]
+	assert.Equal(t, "ops", ops.Name)
+	assert.Equal(t, "https://hooks.example.com/openstreamer", ops.URL)
+	assert.Equal(t, exampleHookSecret, ops.Secret)
+	assert.Equal(t, map[string]string{"Authorization": "Bearer " + exampleHookToken}, ops.Headers)
+	assert.Equal(t, []string{"stream.*", "input.switched", "input.failed"}, ops.Events)
+	assert.Equal(t, []string{"cam1"}, ops.Streams)
+	assert.Equal(t, 20, ops.MaxAttempts)
+	assert.Equal(t, "audit", audit.Name)
+	assert.Equal(t, "/var/log/openstreamer/events.jsonl", audit.File)
+	assert.Equal(t, 5, audit.Keep)
 }
 
 // TestExampleCommentedInputs uncomments the three commented inputs under

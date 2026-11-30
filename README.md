@@ -52,7 +52,7 @@ Two changes can stop a config that ran before:
 
 All configuration is one YAML file. Start from
 [cmd/openstreamer/openstreamer.example.yaml](cmd/openstreamer/openstreamer.example.yaml),
-which documents every key. Besides `version: 1` it has four sections:
+which documents every key. Besides `version: 1` it has five sections:
 
 - `server`: the listeners (`http`, `api`, `rtmp`, `rtsp`, `srt`), their TLS
   siblings and the certificate ([TLS](#tls)), their apps, the transcoder
@@ -61,6 +61,9 @@ which documents every key. Besides `version: 1` it has four sections:
 - `users`: the API's users, each a `name`, a `role` and a password hash.
 - `vod`: the [VOD mounts](#vod-library), named directories whose video
   files the streams loop and the API manages. Applied without a restart.
+- `webhooks`: where [events](#webhooks) are sent, HTTP receivers and
+  local files. The targets are applied without a restart, the files'
+  root directory at a restart.
 - `streams`: one document per stream (inputs by priority, each with its
   [options](#input-options), an optional transcode ladder and thumbnail, the
   outputs and the push targets).
@@ -79,7 +82,8 @@ It prints `pbkdf2-sha256$600000$…`, which goes into the file as the user's
 `password`. Passwords are at least 12 bytes and never go on the command line.
 
 **File and directory.** The file holds every stream secret in clear (URL
-passwords, stream keys, SRT passphrases, header values) and the password hashes, so on
+passwords, stream keys, SRT passphrases, header values), the webhook
+secrets and the password hashes, so on
 Unix it must be mode 0600 or the server does not start. The server rewrites it
 when the API edits the config (a temp file in the same directory, then a
 rename), so the service user must own the file **and its directory**: keep it
@@ -459,8 +463,9 @@ reports (a handler's panic, an accept error) is logged at error level as
 A secret is stored in the config file and never shown again, to any role:
 no API response, log line, metric or error text holds one. The secrets are
 the credentials inside input and push URLs, each stream's
-`outputs.srt_passphrase`, and the values of an input's
-[`headers`](#input-options) (their names are shown).
+`outputs.srt_passphrase`, the values of an input's
+[`headers`](#input-options) (their names are shown), and each
+[webhook](#webhooks) target's `secret`, header values and URL credentials.
 
 **What is hidden in a URL.** Everywhere a URL is shown, these parts become
 `xxxxx`:
@@ -537,8 +542,33 @@ mask …`): retype the headers with the URL. Otherwise an editor, who is never
 shown a header, could point the input at a host of their own and receive the
 stored secret.
 
+A webhook target's masks are resolved against the stored target of the
+same `name`. The masks in its `url` follow the rule of a stream's URL.
+Its header values resolve only while its `url` is the same text, as an
+input's do. Its `secret` resolves only while the URL keeps its origin: the
+same scheme, host and port (`https://h` and `https://h:443` are one
+origin). A path or query fix keeps the secret; a move to another host,
+port or scheme needs the secret retyped, since an editor could otherwise
+point the target at a host of their own and collect signed requests to
+guess a short key from, or to replay. A mask that cannot be resolved is
+422 naming the field (`webhooks.targets[0] (ops).secret: holds the
+redaction mask and the stored target has no one secret it stands for;
+send the real value`), and a mask in any other field of a target (its
+name, `file`, `events`, `streams`, a header's name) is refused whole. A
+file written by hand with a mask left in a `url`, `secret` or header value
+is refused at a reload, and stops the start.
+
+**A webhook URL's path is shown to editors only.** Many receivers take
+their secret in the URL's path (`https://hooks.slack.com/services/…`),
+which the URL rules above do not recognise. So outside the config text,
+in the webhook status, the logs and every error, a webhook URL is shown as
+its origin, `scheme://host[:port]`, and nothing else. The config text
+that `GET /api/v1/config` returns to an editor shows the path and query,
+with only their recognised secrets masked.
+
 **The config editor.** `GET /api/v1/config` masks the same URLs in every
-value and every comment, every `srt_passphrase`, and every value under a
+value and every comment, every `srt_passphrase`, every value under a key
+named `secret` (in any case, anywhere in the file), and every value under a
 `headers` key (the names are shown). A comment beside a `headers` key is
 masked too, and so are whatever follows `headers:` in a comment and a
 comment line that looks like a header's `name: value` whose name has no `_`
@@ -548,7 +578,9 @@ in a comment is not guaranteed to be (a one-word name such as
 `# Custom: …`, a name with a `_` such as `# api_key: …`, a commented flow
 mapping, a value on a line of its own), so delete such a comment rather
 than keep a secret in it. A comment such as `# password: x` or `# token = x`, which is no header,
-shows the mask too. After a round trip through the editor a comment that
+shows the mask too, and so does what follows `secret:` or `secret =` in a
+comment, unless it ends a longer name: `# client_secret: x` is shown as
+written. After a round trip through the editor a comment that
 was masked holds `xxxxx` for good: the secret it held is gone from the file. The users'
 password hashes are not masked: an editor can read them. The config's `ETag`
 is a keyed tag, not a hash of the file: compute nothing from the file, and
@@ -824,6 +856,350 @@ shown as written by the stream, the config and the listing, but as
 `<invalid url>` in `last_error` and in the log (the text after it stays). A path whose last segment is exactly `xxxxx` reads as the
 secret mask on a write; it is no VOD path anyway (it has no file type).
 `#` is not allowed in a path yet.
+
+### Webhooks
+
+The server publishes what happens to it and to its streams as **events**,
+versioned JSON objects, and delivers them to the **targets** of the config's
+`webhooks` section: HTTP receivers and local files. Publishing never waits:
+no stream, edit or API call waits on a target. A target that is slow or
+down holds and drops events in its own queue, counted, and never delays
+another target.
+
+```yaml
+webhooks:
+  file_root: /var/log/openstreamer
+  targets:
+    - name: ops
+      url: https://hooks.example.com/openstreamer
+      secret: "<32 or more random bytes: openssl rand -hex 32>"
+      headers:
+        Authorization: "Bearer <token>"
+      events: [stream.*, input.switched]
+      streams: [cam1]
+    - name: audit
+      file: /var/log/openstreamer/events.jsonl
+```
+
+| Key | Targets | Value | Default |
+|---|---|---|---|
+| `file_root` | | The directory every file target writes in: absolute, clean, not `/`. A file target needs it. Takes effect at the next restart | none |
+| `name` | both | `^[a-z0-9][a-z0-9._-]{0,31}$`, unique; the `target` label of the metrics | required |
+| `url` | http | `http` or `https`, a host, no fragment, at most 2048 bytes. A target has exactly one of `url` and `file` | |
+| `file` | file | Absolute, clean, strictly inside `file_root` | |
+| `secret` | http | The HMAC key: 16 to 1024 bytes of printable ASCII, no space at its ends; 32 or more random bytes advised. Write-only | none: unsigned |
+| `headers` | http | At most 16, sent with every request. Values write-only | none |
+| `events` | both | At most 64: a type (`input.switched`), a family (`stream.*`) or `*` | every event |
+| `streams` | both | At most 256 stream names; a name need not exist yet | every stream |
+| `timeout_sec` | http | 1 to 60: bounds each attempt whole (connect, TLS, request, response headers, and up to 64 KiB of body, read and discarded) | 10 |
+| `batch_max` | http | 1 to 1000 events per request | 100 |
+| `batch_wait_ms` | http | 1 to 60000: how long an event that finds the queue empty waits for others to join its request | 1000 |
+| `queue` | both | 1 to 100000 events held for the target | 10000 |
+| `max_attempts` | both | 1 to 1000 attempts per batch ([Delivery](#delivery)) | 20 |
+| `max_bytes` | file | 1 MiB to 1 TiB: the size at which the file rotates | 104857600 (100 MiB) |
+| `keep` | file | 1 to 50 rotated files kept | 5 |
+| `disabled` | both | Keeps the target in the config with no queue and no metrics | `false` |
+
+There are at most 32 targets. Zero means the default for every number, and
+there is no "send at once" value: `batch_max: 1` does that. A key of the
+other kind is refused (`applies to http targets only`). Header names follow
+an input's rules ([Input options](#input-options)) and also refuse
+`Content-Type`, `User-Agent`, `X-Requested-By` and every name starting
+`X-OpenStreamer-`, which the server sets itself. Two file targets may not
+name one file, nor one the other's rotation name (`<file>.1` to
+`<file>.<keep>`). Errors name the target and never quote a secret, a
+header value, a URL or a path:
+`webhooks.targets[0] (ops).timeout_sec: 61, want 1 to 60`.
+
+The targets are applied live, by every config write and reload. A new
+target starts at once. A removed or disabled one drops what it held
+(counted `removed`). A changed one keeps its queue: what was queued under
+the old settings, the batch in flight included, goes to the new URL or
+file, and an attempt in flight is cancelled. `file_root` is different: a
+change is written with the config, listed in `restart_required`, and takes
+effect only at the next restart. Until then file targets write inside the
+root the server started with, and one outside it fails each delivery with
+`outside the root in force (webhooks.file_root takes effect at restart)`,
+its events staying queued. The root may not contain or lie inside
+`server.assets_dir` or a VOD mount, nor contain the config file or a TLS
+file, at start and at every apply alike.
+
+#### Events
+
+One event:
+
+```json
+{"version":1,"id":"6f1c2a9e04b3d7a1-42","seq":42,"server":"edge-1","type":"input.switched","time":"2026-11-29T10:00:00.123456789Z","stream":"cam1","data":{"from":0,"to":1,"url":"rtsp://cam/main"}}
+```
+
+- `version` is 1. Within version 1 fields and events are only added;
+  removing or renaming a field, or changing its meaning, makes version 2.
+  Ignore fields you do not know.
+- `id` is the process's boot ID (16 hex digits, new at every start), a
+  `-` and `seq`: unique across restarts. Deduplicate by it.
+- `seq` is the server-wide order of the events of one process, and the
+  order in which every target receives them. A gap proves a drop only on
+  a target with no `events` and no `streams` filter: a filtered target's
+  gaps are the events it filtered out. It starts again at 1 after a
+  restart.
+- `server` is the host name, left out when it cannot be read, so several
+  servers can share one receiver or one file.
+- `time` is UTC, RFC 3339 with nanoseconds.
+- `stream` is left out for a server-wide event. A server-wide event passes
+  every `streams` filter; use `events` to leave such events out.
+- `data` is always an object, `{}` for an event without data. An `error`
+  is the text the status shows, at most 1024 bytes, for people: it is not
+  part of the contract. A `url` is shown as the stream status shows it,
+  its secrets masked ([Secrets](#secrets)).
+
+An HTTP request's body is a JSON array of one or more events; a file line
+is one event. The events:
+
+| Type | `stream` | `data` | When |
+|---|---|---|---|
+| `server.started` | | `version` | The server started. It is the first event of a process, before any stream's `stream.started` |
+| `server.stopping` | | | The server's stop began |
+| `config.applied` | | `source` (`api` or `file`), `etag`, `restart_required` (config keys) | The config text in force changed, by the API or a reload; after the streams' `stream.created`, `stream.updated` and `stream.deleted` |
+| `config.reload_failed` | | `error` | A reload failed. The error names the config file by role, never by its path |
+| `tls.reloaded` | | `not_after`, `names` | A new certificate was taken, by the 30 s poll or a reload |
+| `tls.reload_failed` | | `error` | Reading the certificate failed, once per distinct error. The error names `server.tls.cert_file` or `key_file`, never a path |
+| `stream.created` | name | `disabled` | A stream was created by an edit |
+| `stream.updated` | name | `applied`: `outputs`, `live`, `rebuild`, `stopped` or `started` | A stream was edited, with how it was applied |
+| `stream.deleted` | name | | A stream was deleted |
+| `stream.started` | name | | The stream's supervisor started, once its predecessor stopped |
+| `stream.stopped` | name | | The supervisor stopped: deleted, disabled or shutdown. Only after a `stream.started` |
+| `stream.failed` | name | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built; it is rebuilt after `retry_in_ms` |
+| `input.active` | name | `input`, `url` | An input became active, other than by a switch |
+| `input.switched` | name | `from`, `to`, `url` (of `to`) | The stream switched inputs: exactly when the status counts a switch |
+| `input.failed` | name | `input`, `url`, `error`, `active` (it was the active input) | An input failed, for any reason but its end (`io.EOF`) |
+| `transcoder.started` | name | `child` (`transcoder` or `thumbnailer`), `pid`, `spawns` | A transcoder or thumbnailer started; `spawns` above 1 is a respawn |
+| `transcoder.exited` | name | `child`, `pid`, `error` | A transcoder or thumbnailer exited with an error |
+| `push.connected` | name | `push` (the push's ID), `target` | A push target accepted the publish |
+| `push.failed` | name | `push`, `target`, `error` | A push failed; it retries after a backoff |
+| `webhook.test` | | `target` (the target's name) | `POST /api/v1/webhooks/{name}/test`, to that target alone |
+
+What the table leaves out:
+
+- `stream.updated` with `stopped` means the stream is disabled now, also
+  when it already was; `stream.stopped` follows only when a supervisor
+  ran. `started` means it runs now: enabled, or no longer blocked. At
+  start, the streams of the file get no `stream.created`: they were loaded,
+  not created.
+- Per stream, an add, an edit and a delete give `stream.created`,
+  `stream.started`, `stream.updated`, `stream.deleted` and
+  `stream.stopped`, in that order. `stream.started` is not ordered against
+  `stream.deleted`: a stream deleted within microseconds of its creation
+  can show `stream.started` and `stream.stopped` after `stream.deleted`.
+- A looping input says `input.active` once, not at each pass, and so does
+  an input that ends and is opened again: its reopening is no event.
+- `input.switched` has `from` -1 when the input that was active was removed
+  by an edit.
+- `push` is the push's ID in the stream status. It is a keyed tag, new at
+  every start, so a push's ID changes when the server restarts.
+  `push.connected` comes again each time the push publishes again, after a
+  failure or when the source's codecs change.
+- `transcoder.exited` has `pid` 0 when the child failed to start. `spawns`
+  counts within one build of the stream: it starts again at 1 when the
+  stream is rebuilt.
+- `webhook.test` is outside the order: its `seq` is 0 and its `id` is
+  `<boot>-t<n>`.
+- Not events: per-frame facts (losses, drops, timestamp breaks), which are
+  [metrics](#metrics-and-logs), and an input's end and reopening. Session,
+  publish, recording and template events come with those features.
+
+#### v1 event names
+
+v2 uses its own names only; no v1 name is kept as an alias.
+
+| v1 name | v2 |
+|---|---|
+| `stream.created`, `stream.updated`, `stream.started`, `stream.stopped`, `stream.deleted` | Kept, with v2's meanings above |
+| `input.connected` | Renamed `input.active` |
+| `input.failover` | Renamed `input.switched` |
+| `input.failed` | Kept; published for every failure but an input's end, with `active` |
+| `input.reconnecting`, `input.degraded`, `input.recovered` | Dropped: v2 has no fact behind them; `input.failed` and `input.switched` carry them |
+| `transcoder.started` | Kept |
+| `transcoder.error` | Renamed `transcoder.exited` |
+| `transcoder.stopped` | Dropped: a transcoder stops with its stream (`stream.stopped`) |
+| `push.active` | Renamed `push.connected` |
+| `push.started`, `push.reconnecting` | Dropped: `push.failed` precedes each retry |
+| `push.failed` | Kept; published before each retry, not only at a final failure |
+| `config.changed` | Renamed `config.applied` |
+| `recording.started`, `recording.stopped`, `recording.failed`, `segment.written`, `dvr.segment_pruned` | Dropped; DVR events may come with DVR |
+| `session.opened`, `session.closed` | To be `session.started` and `session.ended`, with sessions |
+| `watermark.asset_created`, `watermark.asset_deleted` | Dropped: the assets API has no events |
+| `hook.created`, `hook.updated`, `hook.deleted` | Dropped: targets are config, and `config.applied` covers their edits |
+| `template.created`, `template.updated`, `template.deleted`, `stream.runtime_created`, `stream.runtime_expired` | Dropped; may come with templates and auto-publish |
+| `policy.created`, `policy.updated`, `policy.deleted` | Dropped: v2 has no policy objects |
+
+#### Delivery
+
+An HTTP target gets a `POST` of 1 to `batch_max` events, with
+`Content-Type: application/json`, `User-Agent: openstreamer/<version>` and
+its `headers`. With a `secret` it also gets:
+
+- `X-OpenStreamer-Timestamp`: the Unix time in seconds;
+- `X-OpenStreamer-Signature`: `sha256=` and the hex HMAC-SHA256, under the
+  secret, of the timestamp, a `.` and the body.
+
+Every attempt is signed afresh, a retry included. A receiver computes the
+HMAC over the raw body as received, compares it in constant time, and
+refuses a timestamp more than 5 minutes from its own clock, so that a
+recorded request cannot be replayed later:
+
+```python
+import hashlib, hmac, time
+
+def verified(secret: bytes, headers, body: bytes) -> bool:
+    ts = headers.get("X-OpenStreamer-Timestamp", "")
+    sig = headers.get("X-OpenStreamer-Signature", "")
+    if not ts.isdigit() or abs(time.time() - int(ts)) > 300:
+        return False
+    mac = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256)
+    return hmac.compare_digest("sha256=" + mac.hexdigest(), sig)
+```
+
+Make the secret 32 or more random bytes, for example
+`openssl rand -hex 32`. Use an `https` URL: through a proxy, an `http`
+target's headers and signature cross it in clear. There is no client
+certificate, no OAuth and no secret rotation: to change a secret, give the
+receiver both for a while.
+
+The answer decides:
+
+- **2xx**: delivered.
+- **400, 413, 415, 422**: rejected. The receiver refused this content, so
+  the batch is dropped at once (`dropped`, reason `rejected`), counted as a
+  failed attempt and shown as `last_error`.
+- **Anything else** (1xx, 3xx, 401, 403, 404, 408, 429, any other 4xx, 5xx,
+  a timeout, a connection error): retried after a backoff of 1 s that
+  doubles up to 60 s and goes back to 1 s only after a success. 401, 403
+  and 404 are retried because a receiver being redeployed, or rotating a
+  token, answers them for a while. `Retry-After` is not honoured, and the
+  backoff has no setting.
+- A batch gets at most `max_attempts` attempts (20 by default). When the
+  last one fails the batch is dropped (`dropped`, reason `attempts`),
+  `last_error` keeps the last failure, and the next batch is tried after
+  the backoff. With the defaults that is about 14 minutes of backoff,
+  plus the timeouts, before a dead receiver's first batch is dropped.
+- A retried batch keeps its events: it never grows, so each event has at
+  most `max_attempts` attempts in its batch. An edit that lowers
+  `batch_max` shrinks the retry, and the events it leaves out start again
+  with no attempt.
+- The attempts belong to the batch, not to the settings: after an edit
+  (a corrected URL, say) the next attempt counts on from where the batch
+  was, so a batch that had failed 19 of 20 gets one attempt at the new URL;
+  raise `max_attempts` in the same edit to give it more. A batch that has
+  already failed the new, lower `max_attempts` is dropped without another
+  attempt.
+
+No redirect is followed, not even from `http` to `https` on the same host:
+it would carry the headers and the signature to the new place. A 3xx is
+retried with `last_error` `redirect not followed (status 301)`: fix the
+URL. Proxies come from `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+Loopback and private addresses are allowed. A target may point at this
+server: `X-Requested-By` is reserved, so its requests can never pass the
+API's write check (`/test`, `/reload`), whatever its headers.
+
+**The guarantee.** While the server runs, delivery is **at least once**
+for every event that stays in its queue: a request whose answer was lost is
+sent again, so deduplicate by `id`. An event is dropped only by an overflow
+(the oldest events not in flight go first, so a receiver that comes back
+gets the latest state), a rejection, the last attempt, the target's removal
+or the stop, each counted by reason. Across a restart delivery is **at
+most once**: the queues are in memory, so what is queued at a crash, or
+left when the stop's budget ends, is lost. Events reach each target in
+`seq` order, and a dead receiver holds up only its own target. Whoever
+needs a durable local journal has the file target.
+
+**The stop.** The server publishes `server.stopping`, stops the API and the
+streams (each gives its `stream.stopped`), then gives the targets 2 s,
+together, to send what they hold. What is left is counted `shutdown`. A
+hung receiver holds the stop 2 s longer at most.
+
+#### File targets
+
+A file target appends each event as one JSON line, a batch at a time (up
+to 1000 events: one open, one write, one close), so a reader can `tail -f`
+it. It writes only inside the `file_root` the server started with:
+
+- The path is checked as written, and then every file operation goes
+  through `os.Root` on that root: `..`, and a symbolic link inside the root
+  that points out of it, are refused.
+- Only a regular file is written. A FIFO, a device or a directory at the
+  path fails the delivery, and the open never blocks.
+- It never writes the config file, its temporary files or the TLS files:
+  after the open, the file is compared with them by identity, so a hard
+  link or a symbolic link to one of them is refused too. The assets
+  directory and the VOD mounts cannot lie inside the root (see above); a
+  hard link to an asset is not detected.
+- Missing directories under the root are created (mode 0750) and the file
+  is made 0640, both less the umask.
+- A cut last line (a full disk, a crash) is ended before the next batch,
+  which is written whole: lines before the cut may then appear twice.
+  There is no `fsync`, so a crash loses what the kernel had not written.
+
+Before a write that would take the file past `max_bytes`, it is rotated:
+`<file>.<keep>` is removed, each `<file>.<n>` becomes `<file>.<n+1>`, and
+`<file>` becomes `<file>.1`. A batch larger than `max_bytes` is written
+whole into the new file. The file is opened again for every batch, so
+logrotate or a script may move it away instead, with no signal and no
+`copytruncate`: the next batch makes a new file. Give `max_bytes` a value
+logrotate never lets the file reach then, since both use the names
+`<file>.1`, `<file>.2`, ….
+
+Use one file per target, written by one server. Rotating a file another
+process writes is not supported, and two writers of one file can leave an
+empty line between two events (lines are never cut or interleaved). The
+config check compares paths as written, so a symbolic link to a directory
+inside the root can make two targets write one file.
+
+A file target is shown by its path inside the root (`events.jsonl`), in
+the status, the logs and every error: never by a host path. One outside
+the root in force is shown by its file name alone.
+
+#### Status and metrics
+
+`GET /api/v1/webhooks` (any role) shows the targets in config order,
+disabled ones included with zero counts, and the bus's own counters:
+
+```json
+{"targets":[{"name":"ops","kind":"http","target":"https://hooks.example.com","disabled":false,"queued":0,"delivered":120,"failures":2,"dropped":0,"last_error":"status 503","last_error_at":"2026-11-29T10:00:00Z","last_delivered_at":"2026-11-29T10:00:05Z"}],"events":{"published":131,"dropped":0}}
+```
+
+`target` is an HTTP target's origin (`scheme://host[:port]`) and never its
+path or query, which often hold the receiver's secret; the same goes for
+the logs and every error. `failures` counts failed attempts, `dropped` the
+events given up.
+
+`POST /api/v1/webhooks/{name}/test` (editor, with `X-Requested-By`) queues
+one `webhook.test` event to that target, whatever its filters, and answers
+202 with the event's `id`. An unknown or disabled target is 404
+`not_found`; a queue whose every event is in flight is 503: try again.
+There are no routes that create or delete targets: edit the config.
+
+The metrics, on `/metrics`:
+
+- `openstreamer_events_published_total{type}`: events published, one series
+  per type;
+- `openstreamer_events_dropped_total`: events dropped before any target
+  saw them (the server's own queue of 4096 events was full, or the server
+  was stopping);
+- `openstreamer_webhook_delivered_total{target}`: events delivered;
+- `openstreamer_webhook_failures_total{target,reason}`: failed attempts;
+  `reason` is `timeout`, `transport`, `status_4xx`, `status_5xx`,
+  `status_other` or `file`;
+- `openstreamer_webhook_dropped_total{target,reason}`: events given up;
+  `reason` is `overflow`, `rejected`, `removed`, `shutdown` or `attempts`;
+- `openstreamer_webhook_queued{target}`: events queued, the batch in flight
+  included.
+
+A disabled target has no series; an enabled one has every reason, at 0
+too. The log has `webhook: target failing` (with `target`, `origin`,
+`reason` and `error`) when a target starts failing, `webhook: target
+recovered` at its next success, and `webhook: events dropped` at most once
+every 10 s per target. For a file target, `origin` is its path inside the
+root.
 
 ### Running it as a service
 
