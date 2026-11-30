@@ -103,6 +103,9 @@ type Options struct {
 	Now     func() time.Time
 	// VOD is the VOD library (R-V12); nil answers every VOD route 404.
 	VOD VODBackend
+	// Webhooks is the webhook service (R-W15); nil answers both webhook
+	// routes 404.
+	Webhooks Webhooks
 }
 
 // Route is one route of the API. Role "" means open.
@@ -149,6 +152,8 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodPut, pathConfig, auth.Editor}, http.HandlerFunc(a.putConfig)},
 		{Route{http.MethodGet, pathConfig + "/status", auth.Viewer}, http.HandlerFunc(a.configStatus)},
 		{Route{http.MethodPost, "/api/v1/reload", auth.Editor}, http.HandlerFunc(a.reload)},
+		{Route{http.MethodGet, pathWebhooks, auth.Viewer}, http.HandlerFunc(a.webhookStatus)},
+		{Route{http.MethodPost, pathWebhookTest, auth.Editor}, http.HandlerFunc(a.testWebhook)},
 		{Route{http.MethodGet, "/metrics", auth.Viewer}, http.HandlerFunc(a.metrics)},
 		{Route{http.MethodGet, pathPprof, auth.Editor}, http.HandlerFunc(pprof.Index)},
 		{Route{http.MethodGet, pathPprof + "cmdline", auth.Editor}, http.HandlerFunc(pprof.Cmdline)},

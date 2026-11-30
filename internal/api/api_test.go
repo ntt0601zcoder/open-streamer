@@ -377,6 +377,7 @@ type env struct {
 	metricsHit atomic.Int64
 	assetDir   string // the fake backend's asset store
 	vod        *fakeVOD
+	hooks      *fakeWebhooks
 }
 
 const camSpec = `{"inputs":[{"url":"udp://239.0.0.1:5000"}],"outputs":{"hls":true}}`
@@ -391,6 +392,7 @@ func newEnv(t *testing.T) *env {
 		vod:   newFakeVOD(),
 	}
 	e.vod.be = e.be
+	e.hooks = newFakeWebhooks(e.be)
 	e.lim = auth.NewLimiter(e.clock.Now)
 	e.users.Store(usersWith(t, edPass, viPass))
 	e.assetDir = t.TempDir()
@@ -408,10 +410,11 @@ func newEnv(t *testing.T) *env {
 			e.metricsHit.Add(1)
 			_, _ = w.Write([]byte("# the metrics\n"))
 		}),
-		Version: "v2.0.0-test",
-		Logger:  slog.New(slog.NewJSONHandler(e.logs, nil)),
-		Now:     e.clock.Now,
-		VOD:     e.vod,
+		Version:  "v2.0.0-test",
+		Logger:   slog.New(slog.NewJSONHandler(e.logs, nil)),
+		Now:      e.clock.Now,
+		VOD:      e.vod,
+		Webhooks: e.hooks,
 	})
 	require.NoError(t, err)
 	e.api = a
@@ -498,6 +501,9 @@ func errOf(t *testing.T, rec *httptest.ResponseRecorder) errorDoc {
 // one is needed, and one second for the profiles (the default is 30 s).
 func routeRequest(rt Route) (target string, opts []reqOpt) {
 	target = strings.ReplaceAll(rt.Path, "{name}", "cam")
+	if rt.Path == pathWebhookTest {
+		target = strings.ReplaceAll(rt.Path, "{name}", "ops")
+	}
 	if rt.Path == pathAsset {
 		target = strings.ReplaceAll(rt.Path, "{name}", "logo.png")
 	}

@@ -12,8 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
 )
 
 type openAPIOp struct {
@@ -163,31 +165,34 @@ func jsonFields(t reflect.Type) (names, always []string) {
 func TestOpenAPIMatchesSpec(t *testing.T) {
 	doc := parseOpenAPI(t)
 	types := map[string]reflect.Type{
-		"Stream":           reflect.TypeFor[spec.Stream](),
-		"Input":            reflect.TypeFor[spec.Input](),
-		"Transcode":        reflect.TypeFor[spec.Transcode](),
-		"Rendition":        reflect.TypeFor[spec.Rendition](),
-		"Audio":            reflect.TypeFor[spec.Audio](),
-		"Watermark":        reflect.TypeFor[spec.Watermark](),
-		"Thumbnail":        reflect.TypeFor[spec.Thumbnail](),
-		"Outputs":          reflect.TypeFor[spec.Outputs](),
-		"Push":             reflect.TypeFor[spec.Push](),
-		"Status":           reflect.TypeFor[statusDoc](), // stream.Status as the API writes it
-		"StatusTrack":      reflect.TypeFor[stream.Track](),
-		"StatusTranscoder": reflect.TypeFor[stream.Transcoder](),
-		"StatusPush":       reflect.TypeFor[stream.Push](),
-		"Outcome":          reflect.TypeFor[stream.Outcome](),
-		"PutStreamResult":  reflect.TypeFor[putResult](),
-		"ApplyResult":      reflect.TypeFor[ApplyResult](),
-		"ConfigStatus":     reflect.TypeFor[ConfigStatus](),
-		"CertStatus":       reflect.TypeFor[CertStatus](),
-		"Asset":            reflect.TypeFor[Asset](),
-		"AssetPut":         reflect.TypeFor[AssetPut](),
-		"VODMount":         reflect.TypeFor[VODMount](),
-		"VODEntry":         reflect.TypeFor[VODEntry](),
-		"VODListing":       reflect.TypeFor[VODListing](),
-		"Error":            reflect.TypeFor[errorBody](),
-		"ErrorDetail":      reflect.TypeFor[errorDoc](),
+		"Stream":              reflect.TypeFor[spec.Stream](),
+		"Input":               reflect.TypeFor[spec.Input](),
+		"Transcode":           reflect.TypeFor[spec.Transcode](),
+		"Rendition":           reflect.TypeFor[spec.Rendition](),
+		"Audio":               reflect.TypeFor[spec.Audio](),
+		"Watermark":           reflect.TypeFor[spec.Watermark](),
+		"Thumbnail":           reflect.TypeFor[spec.Thumbnail](),
+		"Outputs":             reflect.TypeFor[spec.Outputs](),
+		"Push":                reflect.TypeFor[spec.Push](),
+		"Status":              reflect.TypeFor[statusDoc](), // stream.Status as the API writes it
+		"StatusTrack":         reflect.TypeFor[stream.Track](),
+		"StatusTranscoder":    reflect.TypeFor[stream.Transcoder](),
+		"StatusPush":          reflect.TypeFor[stream.Push](),
+		"Outcome":             reflect.TypeFor[stream.Outcome](),
+		"PutStreamResult":     reflect.TypeFor[putResult](),
+		"ApplyResult":         reflect.TypeFor[ApplyResult](),
+		"ConfigStatus":        reflect.TypeFor[ConfigStatus](),
+		"CertStatus":          reflect.TypeFor[CertStatus](),
+		"Asset":               reflect.TypeFor[Asset](),
+		"AssetPut":            reflect.TypeFor[AssetPut](),
+		"VODMount":            reflect.TypeFor[VODMount](),
+		"VODEntry":            reflect.TypeFor[VODEntry](),
+		"VODListing":          reflect.TypeFor[VODListing](),
+		"WebhooksStatus":      reflect.TypeFor[WebhooksStatus](),
+		"WebhookTargetStatus": reflect.TypeFor[webhook.Status](),
+		"EventStats":          reflect.TypeFor[events.Stats](),
+		"Error":               reflect.TypeFor[errorBody](),
+		"ErrorDetail":         reflect.TypeFor[errorDoc](),
 	}
 	for name := range doc.Components.Schemas {
 		assert.Contains(t, types, name, "a schema without a Go type")

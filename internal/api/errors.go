@@ -15,6 +15,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
 )
 
 // The codes of the error document.
@@ -92,8 +93,11 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		tooBig *http.MaxBytesError
 	)
 	switch {
-	case errors.Is(err, ErrNotFound), errors.Is(err, config.ErrNoStream):
+	case errors.Is(err, ErrNotFound), errors.Is(err, config.ErrNoStream), errors.Is(err, webhook.ErrNoTarget):
 		writeError(w, http.StatusNotFound, codeNotFound, "not found", nil)
+	case errors.Is(err, ErrWebhookBusy):
+		// Transient: the target's queue frees as its deliveries end.
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the target's queue is full; try again", nil)
 	case errors.Is(err, asset.ErrNotFound), errors.Is(err, asset.ErrName):
 		writeError(w, http.StatusNotFound, codeNotFound, "no such asset", nil)
 	case errors.Is(err, asset.ErrContent):

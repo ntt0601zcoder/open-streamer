@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Streamer API",
     "version": "1",
-    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file; a viewer reads, an editor reads and writes (x-role on each operation). Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file; a viewer reads, an editor reads and writes (x-role on each operation). Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
   },
   "security": [
     {
@@ -1418,6 +1418,116 @@
         }
       }
     },
+    "/api/v1/webhooks": {
+      "get": {
+        "operationId": "webhookStatus",
+        "summary": "Every webhook target's state, and the event bus's counters.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Targets are edited in the config (webhooks section, PUT /api/v1/config); there is no route that creates or changes one. A target is shown by its URL's origin or by its file's path inside webhooks.file_root, never by its URL's path or query, its secret, its headers or a host path.",
+        "responses": {
+          "200": {
+            "description": "The state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhooksStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: the server runs no webhook service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/{name}/test": {
+      "post": {
+        "operationId": "testWebhook",
+        "summary": "Queue one webhook.test event to one target.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "No body. The event goes to the named target alone, whatever its events and streams filters, through its queue like any other event: the 202 says it was queued, not delivered. Its delivery shows in the target's status (delivered, failures, last_error).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/webhookName"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The event was queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "The id of the queued webhook.test event, as its body carries it."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no enabled target has this name (an unknown or a disabled one, or one removed or stopped before the event was queued), or the server runs no webhook service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the target's queue is full and every event in it is in flight, so the test event was dropped; try again. Also the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "operationId": "metrics",
@@ -1584,6 +1694,16 @@
             "*"
           ]
         }
+      },
+      "webhookName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "description": "The target's name, as in the config's webhooks.targets. A name no enabled target has is a 404.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+        }
       }
     },
     "headers": {
@@ -1635,7 +1755,7 @@
         }
       },
       "NotFound": {
-        "description": "not_found: no such stream or asset, an invalid name in the path, or no thumbnail yet. On a VOD route: no VOD library, no such VOD mount, a path no VOD file can have (message says why), or no such VOD file or directory.",
+        "description": "not_found: no such stream or asset, an invalid name in the path, or no thumbnail yet. On a VOD route: no VOD library, no such VOD mount, a path no VOD file can have (message says why), or no such VOD file or directory. On a webhook route: no webhook service, or no enabled target of that name.",
         "content": {
           "application/json": {
             "schema": {
@@ -1744,7 +1864,7 @@
         }
       },
       "Unavailable": {
-        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log).",
+        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again.",
         "headers": {
           "Retry-After": {
             "schema": {
@@ -2814,6 +2934,111 @@
           "dir",
           "entries",
           "truncated"
+        ]
+      },
+      "WebhooksStatus": {
+        "type": "object",
+        "description": "The webhook targets and the event bus.",
+        "properties": {
+          "targets": {
+            "type": "array",
+            "description": "Every target, in config order, disabled ones included; [] when the config has none.",
+            "items": {
+              "$ref": "#/components/schemas/WebhookTargetStatus"
+            }
+          },
+          "events": {
+            "$ref": "#/components/schemas/EventStats",
+            "description": "The event bus's counters since the server started."
+          }
+        },
+        "required": [
+          "targets",
+          "events"
+        ]
+      },
+      "WebhookTargetStatus": {
+        "type": "object",
+        "description": "One webhook target's state. The counters belong to the target's name: they outlive an edit of the target and go with its removal. A disabled target shows zero counts.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The target's name."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "file"
+            ],
+            "description": "http for a URL target, file for a file target."
+          },
+          "target": {
+            "type": "string",
+            "description": "The URL's origin, or the file's path inside webhooks.file_root: scheme://host[:port] of an http target (no credential, path or query), the path of a file target relative to the root (never a host path)."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Whether the target is disabled in the config: nothing is queued or delivered to it."
+          },
+          "queued": {
+            "type": "integer",
+            "description": "Events queued for the target, the batch in flight included."
+          },
+          "delivered": {
+            "type": "integer",
+            "description": "Events delivered: a 2xx answer, or a file write that ended."
+          },
+          "failures": {
+            "type": "integer",
+            "description": "Delivery attempts that failed, of every reason (timeout, transport, status_4xx, status_5xx, status_other, file); each is retried after a backoff."
+          },
+          "dropped": {
+            "type": "integer",
+            "description": "Events given up, of every reason: the queue was full, the receiver rejected the batch (400, 413, 415, 422), the target was removed or disabled, or the server stopped with them queued."
+          },
+          "last_error": {
+            "type": "string",
+            "description": "Why the latest failed attempt failed, a scrubbed text without a URL path, a header value, the secret or a response body. Absent when no attempt failed."
+          },
+          "last_error_at": {
+            "type": "string",
+            "description": "When the latest failed attempt failed. Absent when no attempt failed.",
+            "format": "date-time"
+          },
+          "last_delivered_at": {
+            "type": "string",
+            "description": "When the latest delivery ended. Absent before the first one.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "target",
+          "disabled",
+          "queued",
+          "delivered",
+          "failures",
+          "dropped"
+        ]
+      },
+      "EventStats": {
+        "type": "object",
+        "description": "The event bus's counters since the server started.",
+        "properties": {
+          "published": {
+            "type": "integer",
+            "description": "Events stamped by the bus, of every type, webhook.test events included."
+          },
+          "dropped": {
+            "type": "integer",
+            "description": "Events the bus dropped before any target saw them: its buffer was full, it had stopped, or the event did not encode."
+          }
+        },
+        "required": [
+          "published",
+          "dropped"
         ]
       }
     }

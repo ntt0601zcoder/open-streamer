@@ -183,6 +183,8 @@ func TestRoles(t *testing.T) {
 		"PUT /api/v1/config":                         auth.Editor,
 		"GET /api/v1/config/status":                  auth.Viewer,
 		"POST /api/v1/reload":                        auth.Editor,
+		"GET /api/v1/webhooks":                       auth.Viewer,
+		"POST /api/v1/webhooks/{name}/test":          auth.Editor,
 		"GET /metrics":                               auth.Viewer,
 		"GET /debug/pprof/":                          auth.Editor,
 		"GET /debug/pprof/cmdline":                   auth.Editor,
@@ -956,7 +958,7 @@ func TestWritesNeedRequestedBy(t *testing.T) {
 		assert.Less(t, rec.Code, 300, "%s %s: %s", rt.Method, target, rec.Body.String())
 		assert.Len(t, e.be.callList(), 1)
 	}
-	assert.Equal(t, 8, writes, "PUT and DELETE of a stream, of an asset and of a VOD file, PUT of the config, POST reload")
+	assert.Equal(t, 9, writes, "PUT and DELETE of a stream, of an asset and of a VOD file, PUT of the config, POST reload, POST of a webhook test")
 
 	// What a cross-site form could send: a bodyless POST with only an
 	// Authorization header.
