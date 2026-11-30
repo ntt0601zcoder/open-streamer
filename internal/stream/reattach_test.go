@@ -22,7 +22,11 @@ import (
 // not know would be accepted by the API, stored, and silently never served
 // or never stopped.
 func TestReattachCoversEveryOutput(t *testing.T) {
-	known := []string{"HLS", "DASH", "HTTPTS", "RTMP", "RTSP", "SRT", "SRTPassphrase", "Push"}
+	known := []string{
+		"HLS", "DASH", "HTTPTS", "RTMP", "RTSP", "SRT", "SRTPassphrase",
+		"PlayAuth", // published with the view; the sessions service ends the viewers without a token
+		"Push",
+	}
 	typ := reflect.TypeFor[spec.Outputs]()
 	got := make([]string, 0, typ.NumField())
 	for i := range typ.NumField() {

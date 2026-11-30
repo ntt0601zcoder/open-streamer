@@ -116,6 +116,7 @@ type Outputs struct {
 	RTSP          bool   `json:"rtsp,omitempty" yaml:"rtsp,omitempty"`
 	SRT           bool   `json:"srt,omitempty" yaml:"srt,omitempty"`
 	SRTPassphrase string `json:"srt_passphrase,omitempty" yaml:"srt_passphrase,omitempty"` // required of SRT players; write-only (R-T5)
+	PlayAuth      bool   `json:"play_auth,omitempty" yaml:"play_auth,omitempty"`           // every output needs a play token (R-SE4)
 	Push          []Push `json:"push,omitempty" yaml:"push,omitempty"`
 }
 

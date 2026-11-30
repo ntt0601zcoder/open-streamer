@@ -2205,6 +2205,10 @@
             "type": "string",
             "description": "Required of SRT players of this stream: 10 to 79 characters of A-Z, a-z, 0-9, '.', '_', '~' and '-'. Write-only: a response shows xxxxx when one is stored, and xxxxx written back keeps it"
           },
+          "play_auth": {
+            "type": "boolean",
+            "description": "Every output of this stream needs a play token (?token=), signed with sessions.token_secret, which a config with this set must hold. Pushes, copy:// inputs and the thumbnail are not covered. An edit is applied in place: the viewers without a token are ended."
+          },
           "push": {
             "type": "array",
             "description": "The targets the stream is pushed to; URLs are distinct.",

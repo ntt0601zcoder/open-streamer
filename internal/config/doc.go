@@ -1,10 +1,11 @@
 // Package config is the server's one configuration file: a YAML document
-// with a version and five sections, server (listen addresses and TLS
+// with a version and six sections, server (listen addresses and TLS
 // listen addresses, apps, the TLS certificate pair, the transcoder binary,
 // the assets directory, logging), users (names, roles
-// and PBKDF2 password hashes), vod (the VOD library's mounts, optional),
-// webhooks (where events are sent, optional) and streams (stream
-// documents, as in internal/spec).
+// and PBKDF2 password hashes), sessions (play sessions and tokens,
+// optional), vod (the VOD library's mounts, optional), webhooks (where
+// events are sent, optional) and streams (stream documents, as in
+// internal/spec).
 //
 // # Parsing
 //
@@ -83,6 +84,23 @@
 // is one of CheckPaths' directories, judged with the others at start and
 // before every apply; it takes effect only at a restart, while the targets
 // are applied live. Parse never looks at the file system for it.
+//
+// # The sessions section
+//
+// The sessions section (R-SE3) has four keys, each optional:
+// token_secret, the HMAC key play tokens are signed with ("" or 16 to 256
+// bytes of 0x21 to 0x7E, never the mask); idle_timeout_sec, after which a
+// viewer that asked for nothing is gone (5 to 3600, 0 is 30);
+// trusted_proxies, the CIDRs whose X-Forwarded-For is read for a client's
+// address on the HTTP outputs (R-SE19: at most MaxTrustedProxies, each an
+// address and a length with no bit set past it, not IPv4-mapped, no
+// repeat); and max_token_ttl_sec, the longest token the API mints (1 to
+// 86400, 0 is 86400). Sessions.Resolved fills in the defaults. The section
+// is applied without a restart, and Server.Diff never names it. A stream
+// with outputs.play_auth in a config without a token_secret is an error of
+// that stream's entry ("streams[0] (cam): line 7: outputs.play_auth: needs
+// sessions.token_secret"), skipped at the start as an entry that fails
+// Validate is. No error quotes the secret.
 //
 // # No path inside another
 //

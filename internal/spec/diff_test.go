@@ -182,3 +182,25 @@ func TestDiffPassphrase(t *testing.T) {
 	s.Inputs[0].URL = "udp://:7000"
 	assert.Equal(t, ChangeLive, Diff(with(""), s))
 }
+
+// play_auth is an outputs edit (R-SE4): applied in place, no rebuild; with
+// an input changed too the edit is live, as for any output. A response
+// shows it as it is: it is no secret.
+func TestDiffPlayAuth(t *testing.T) {
+	with := func(on bool) Stream {
+		s := full()
+		s.Outputs.PlayAuth = on
+		return s
+	}
+	assert.Equal(t, ChangeOutputs, Diff(with(false), with(true)), "set")
+	assert.Equal(t, ChangeOutputs, Diff(with(true), with(false)), "cleared")
+	assert.Equal(t, ChangeNone, Diff(with(true), with(true)), "equal")
+
+	s := with(true)
+	s.Inputs[0].URL = "udp://:7000"
+	assert.Equal(t, ChangeLive, Diff(with(false), s))
+
+	assert.True(t, with(true).Redacted().Outputs.PlayAuth)
+	assert.False(t, with(false).Redacted().Outputs.PlayAuth)
+	assert.NotEqual(t, with(true).ETag(), with(false).ETag())
+}

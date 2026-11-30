@@ -38,12 +38,13 @@ const (
 )
 
 // Document is the whole config file. VOD is the vod section's mounts, in
-// the order written; Webhooks is the webhooks section as written, its
-// defaults not filled in (Webhooks.Resolved).
+// the order written; Webhooks and Sessions are their sections as written,
+// their defaults not filled in (Webhooks.Resolved, Sessions.Resolved).
 type Document struct {
 	Version  int           `yaml:"version"`
 	Server   Server        `yaml:"server"`
 	Users    []User        `yaml:"users"`
+	Sessions Sessions      `yaml:"sessions,omitempty"`
 	VOD      []vod.Mount   `yaml:"vod,omitempty"`
 	Webhooks Webhooks      `yaml:"webhooks,omitempty"`
 	Streams  []spec.Stream `yaml:"streams"`
@@ -164,6 +165,7 @@ type rawDocument struct {
 	Version  int         `yaml:"version"`
 	Server   Server      `yaml:"server"`
 	Users    []User      `yaml:"users"`
+	Sessions Sessions    `yaml:"sessions"`
 	VOD      []vod.Mount `yaml:"vod"`
 	Webhooks Webhooks    `yaml:"webhooks"`
 	Streams  []yaml.Node `yaml:"streams"`
@@ -258,6 +260,7 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	}
 	errs = append(errs, raw.Server.check()...)
 	errs = append(errs, raw.Webhooks.check()...)
+	errs = append(errs, raw.Sessions.check()...)
 	list, users, uerrs := checkUsers(raw.Users, opt)
 	errs = append(errs, uerrs...)
 	mounts, verrs := checkVOD(raw.VOD)
@@ -285,6 +288,12 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 			skipped = append(skipped, fmt.Errorf("%s: line %d: %w", ref, e.Line, err))
 			continue
 		}
+		// A protected stream cannot be served without a secret to verify
+		// its tokens (R-SE3): the entry fails as one that fails Validate.
+		if s.Outputs.PlayAuth && raw.Sessions.TokenSecret == "" {
+			skipped = append(skipped, fmt.Errorf("%s: line %d: outputs.play_auth: needs sessions.token_secret", ref, e.Line))
+			continue
+		}
 		if j, dup := first[s.Name]; dup {
 			skipped = append(skipped, fmt.Errorf("%s: line %d: name: %q is repeated (streams[%d])", ref, e.Line, s.Name, j))
 			continue
@@ -297,8 +306,8 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	}
 	return Parsed{
 		Doc: Document{
-			Version: raw.Version, Server: raw.Server, Users: raw.Users, VOD: raw.VOD,
-			Webhooks: raw.Webhooks, Streams: streams,
+			Version: raw.Version, Server: raw.Server, Users: raw.Users, Sessions: raw.Sessions,
+			VOD: raw.VOD, Webhooks: raw.Webhooks, Streams: streams,
 		},
 		Users:    users,
 		UserList: list,
