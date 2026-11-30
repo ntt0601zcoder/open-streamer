@@ -243,17 +243,18 @@ type writer struct {
 	lastFail time.Time
 	broken   bool // a write failed and none was tried since: drop until retryAfter has passed
 
-	maps     map[string]initRef // per rendition, its latest map's init
-	hasWall  bool
-	lastEnd  int64 // the latest wall end written, µs
-	lastSeg  int64 // the wall end of the last segment written, µs
-	wrote    bool  // lastSeg is a segment written in this process: the arrival lag is learnt from it
-	metaDone bool
-	metaWarn bool // a failed write of meta.json was logged
-	dropRun  bool
-	seenQ    uint64
-	nextSync time.Time
-	dirty    bool // counters moved since state.json was last written
+	maps      map[string]initRef // per rendition, its latest map's init
+	hasWall   bool
+	lastEnd   int64 // the latest wall end written, µs
+	lastSeg   int64 // the wall end of the last segment written, µs
+	wrote     bool  // lastSeg is a segment written in this process: the arrival lag is learnt from it
+	metaDone  bool
+	metaWarn  bool // a failed write of meta.json was logged
+	stateWarn bool // a failed write of state.json was logged, and none succeeded since
+	dropRun   bool
+	seenQ     uint64
+	nextSync  time.Time
+	dirty     bool // counters moved since state.json was last written
 }
 
 func newWriter(rec *recording) *writer {
@@ -264,6 +265,14 @@ func newWriter(rec *recording) *writer {
 func (w *writer) run() {
 	rec := w.rec
 	defer close(rec.done)
+	if rec.env.after != nil {
+		select {
+		case <-rec.env.after:
+		case <-rec.stopCh:
+			close(rec.readyCh) // closed before it opened: errOpening stays, and nothing was touched
+			return
+		}
+	}
 	w.open()
 	close(rec.readyCh)
 	for {
@@ -337,6 +346,33 @@ func (w *writer) requests() {
 	}
 	if bitsSet&reqTick != 0 && w.ok {
 		w.tick()
+	}
+	if bitsSet&reqSeal != 0 && w.ok {
+		w.sealBelowFloor()
+	}
+	if bitsSet&reqState != 0 && w.ok {
+		w.writeState()
+	}
+}
+
+// sealBelowFloor seals the open chunk, or recovers the one a write failure abandoned, when every segment of it lies
+// below the floor, so that the sweep can retire it (R-DV14): a feed attached to a stalled input keeps its chunk open.
+func (w *writer) sealBelowFloor() {
+	rec := w.rec
+	rec.mu.Lock()
+	floor := rec.floor
+	failedLast, failedListed := uint64(0), false
+	if w.failed {
+		if e, ok := rec.findLocked(w.failedID); ok {
+			failedLast, failedListed = e.last(), true
+		}
+	}
+	rec.mu.Unlock()
+	if w.cw != nil && w.cwSegs > 0 && w.cnt.Seq <= floor {
+		_ = w.closeChunk() // a failure is the recording's last error, and the chunk awaits its recovery
+	}
+	if w.failed && (!failedListed || failedLast < floor) {
+		_ = w.recoverFailed() // tried again before the next chunk
 	}
 }
 
@@ -658,6 +694,9 @@ func (w *writer) published(f *Feed, q *qSeg, p periodRec, s segRec, from, to int
 		rec.setChunksLocked(chunks)
 	}
 	rec.next = w.cnt.Seq
+	if !rec.floorWall && s.Seq >= rec.floor {
+		rec.floorUS, rec.floorWall = from, true // the floor's segment, indexed after the floor moved to it
+	}
 	if fresh {
 		rec.newestUS = to
 	}
@@ -689,10 +728,16 @@ func (w *writer) writeState() {
 		err = w.writeFile(stateFile, b)
 	}
 	if err != nil {
-		w.rec.env.log.Warn("dvr: state not written", "stream", w.rec.name, "error", err.Error())
+		if !w.stateWarn { // logged once per run of failures: a witness asks for it at every sweep
+			w.rec.env.log.Warn("dvr: state not written", "stream", w.rec.name, "error", err.Error())
+			w.stateWarn = true
+		}
 		return
 	}
-	w.dirty = false
+	w.dirty, w.stateWarn = false, false
+	w.rec.mu.Lock()
+	w.rec.stateSeq, w.rec.stateHas = w.cnt.Seq, true
+	w.rec.mu.Unlock()
 }
 
 // writeFile writes one of the recording's small files atomically, creating the directory first.
@@ -934,6 +979,7 @@ func (w *writer) doOpen() error {
 
 	cnt := counters{N: map[int]uint64{}, Maps: map[string]mapRef{}}
 	lastWall, hasWall := int64(0), false
+	var orphans []retiredChunk
 	for _, id := range o.ids {
 		s, ok := o.sums[id]
 		if !ok {
@@ -943,12 +989,19 @@ func (w *writer) doOpen() error {
 		lastWall, hasWall = max(lastWall, s.ToUS), true
 		if o.files[id]["idx"] {
 			o.listed = append(o.listed, chunkEntry{id: id, sum: s})
+			continue
 		}
+		// A summary without its index: a witness (R-DV8), or a delete cut short. It gives counters only, and the
+		// sweep removes what is left of it (R-DV14).
+		gone := !o.files[id]["dat"]
+		orphans = append(orphans, retiredChunk{id: id, sum: s, idxGone: true, datGone: gone, counted: gone})
 	}
+	stateSeq, stateHas := uint64(0), false
 	if haveState {
 		var c counters
 		if json.Unmarshal(stB, &c) == nil {
 			mergeCounters(&cnt, c)
+			stateSeq, stateHas = c.Seq, true
 		}
 	}
 	if o.crashed {
@@ -980,6 +1033,9 @@ func (w *writer) doOpen() error {
 
 	rec.loads.drop()
 	rec.mu.Lock()
+	rec.floor, rec.floorUS, rec.floorWall = 0, 0, false
+	rec.retired, rec.doomed = nil, orphans
+	rec.stateSeq, rec.stateHas = stateSeq, stateHas
 	rec.setChunksLocked(o.listed)
 	rec.next = cnt.Seq
 	rec.ast = ast

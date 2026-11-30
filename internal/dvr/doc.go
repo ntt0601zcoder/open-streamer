@@ -36,4 +36,17 @@
 // .dat, checks the CRC of every span named after the last marker, truncates
 // both files after the last good record, deletes a chunk left without a
 // segment, and seals the rest. Recovering a recovered chunk changes nothing.
+//
+// # Retention (R-DV14)
+//
+// A sweep moves a recording's floor past every segment that ended before
+// now minus its retention hours, then past the oldest sealed chunks while
+// what is listed exceeds its size cap; the open chunk is never retired.
+// Nothing below the floor is listed. A chunk wholly below it is deleted
+// once its grace has passed, by removing .idx, then .dat, then .sum: a
+// delete cut short leaves either an intact sealed chunk or a summary with
+// no index, which gives counters only, so nothing is ever taken for a
+// crashed chunk. The newest summary stays as the counters' witness until
+// state.json, or a newer summary, is at or above it. A delete writes
+// nothing, so a full disk never stops retention.
 package dvr

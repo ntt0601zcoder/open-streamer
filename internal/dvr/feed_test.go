@@ -2,6 +2,7 @@ package dvr
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -244,8 +245,50 @@ func TestTick(t *testing.T) {
 	}
 }
 
-// TestSyncPhase: recordings opened at one instant sync at different times.
+// TestSyncPhase: recordings opened at one instant sync at different times, each on its own phase: under the
+// writer's own ticks, and under Run's cadence (M-10), a Tick every second and a Sweep every 10 s.
 func TestSyncPhase(t *testing.T) {
+	t.Run("ticks", func(t *testing.T) { syncPhaseTicks(t) })
+	t.Run("run cadence", func(t *testing.T) {
+		root := t.TempDir()
+		clk := newClock(t0)
+		l := openLib(t, Options{Dir: root, Now: clk.Now})
+		names := []string{"cam", "door"}
+		recs := make([]*recording, 0, len(names))
+		for _, name := range names {
+			r, err := l.Recorder(name)
+			require.NoError(t, err)
+			rec := libRec(t, l, name)
+			waitOpen(t, rec)
+			ep := epoch(0, 0, t0.Add(-2*time.Second), vid(0))
+			r.Begin(twoSec, day).Segment(seg(0, ep, 0, 2*sec), ep)
+			drain(t, rec)
+			recs = append(recs, rec)
+		}
+		first := make([]int, len(recs))
+		for step := range 21 {
+			clk.Set(t0.Add(time.Duration(step) * time.Second))
+			l.Tick()
+			if step%10 == 0 {
+				l.Sweep(clk.Now())
+			}
+			for i, rec := range recs {
+				drain(t, rec)
+				rs := idxRecords(t, filepath.Join(root, names[i]), 0)
+				if first[i] == 0 && rs[len(rs)-1].kind == kindSync {
+					first[i] = step
+				}
+			}
+		}
+		for i, rec := range recs {
+			want := int((rec.phase + time.Second - 1) / time.Second)
+			assert.Equal(t, want, first[i], names[i])
+		}
+		assert.NotEqual(t, first[0], first[1], "pick names whose phases fall in different seconds")
+	})
+}
+
+func syncPhaseTicks(t *testing.T) {
 	env, clk := testEnv(t)
 	names := []string{"cam", "door"}
 	recs := make([]*recording, 0, len(names))

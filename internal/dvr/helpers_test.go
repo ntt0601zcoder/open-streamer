@@ -236,10 +236,10 @@ func chunkIDs(t testing.TB, dir, ext string) []uint64 {
 	return out
 }
 
-// sweepDelete removes a chunk's files as Task 8's sweep does: .sum, .idx, .dat.
+// sweepDelete removes a chunk's files as Task 8's sweep does: .idx, .dat, .sum.
 func sweepDelete(t testing.TB, dir string, id uint64) {
 	t.Helper()
-	for _, ext := range []string{"sum", "idx", "dat"} {
+	for _, ext := range []string{"idx", "dat", "sum"} {
 		require.NoError(t, removeIfExists(osFiles, filepath.Join(dir, chunkName(id, ext))))
 	}
 }

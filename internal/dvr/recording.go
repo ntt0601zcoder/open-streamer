@@ -33,7 +33,8 @@ type Limits struct {
 type Tuning struct {
 	ChunkSpan  time.Duration // the wall span after which a chunk rotates; 0 means 1 h
 	ChunkBytes int64         // the size at which a chunk rotates; 0 means R-DV7's rule
-	SweepEvery time.Duration // Library.Run's period; 0 means 10 s
+	SweepEvery time.Duration // Library.Run's sweep period; 0 means 10 s (R-DV14)
+	TickEvery  time.Duration // Library.Run's tick period; 0 means 1 s, so each recording syncs on its own phase (R-DV8)
 	FailWrites func() error  // asked before every write to a chunk; a non-nil error is that write's error
 }
 
@@ -43,6 +44,7 @@ type recEnv struct {
 	now    func() time.Time
 	log    *slog.Logger
 	tuning Tuning
+	after  <-chan struct{} // when set, the writer opens the recording only once it is closed (a removal of its directory)
 }
 
 // The rules of R-DV6 to R-DV9 and R-DV23 as numbers.
@@ -79,6 +81,8 @@ const (
 	reqTick uint32 = 1 << iota
 	reqLimits
 	reqReopen
+	reqSeal  // seal the open chunk, or recover the abandoned one, when it lies wholly below the floor (R-DV14)
+	reqState // write state.json: a witness summary waits for it (R-DV8, R-DV14)
 )
 
 // recording is one stream's archive: a directory of chunks (R-DV7) and the goroutine that writes it.
@@ -105,7 +109,8 @@ type recording struct {
 	halting atomic.Bool   // stopping(): every later Close is StopServerStopped
 	onDrop  func(reason string)
 
-	loads loadCache
+	loads   loadCache
+	sweepMu sync.Mutex // one sweep at a time: held across the sweep's removes, so it is never taken under mu
 
 	mu sync.Mutex
 	// The queue (R-DV9). A segment counts against the bounds until the writer has handled it.
@@ -132,9 +137,22 @@ type recording struct {
 	td       int          // EXT-X-TARGETDURATION, never lowered while the process runs
 	maxLag   time.Duration
 	cuts     uint64 // moves with the floor and with every chunk that leaves the index
+	// Retention (R-DV14): the sweep moves the floor and retires chunks; the writer never deletes media.
+	floor     uint64         // the segment-precise floor: nothing below it is listed (floorLocked)
+	floorUS   int64          // the wall start of segment floor, when floorWall is set
+	floorWall bool           // floorUS is known: the floor's segment was indexed when the floor moved, or since
+	retired   []retiredChunk // chunks wholly below the floor, kept on disk for their grace; their parts still serve
+	doomed    []retiredChunk // chunks past their grace whose files are not all removed yet, witnesses included
+	rollMax   time.Duration  // the longest rolling span served since the process started (served)
+	rangeMax  time.Duration  // the longest range span served
+	stateSeq  uint64         // the seq counter state.json holds, as far as the writer knows
+	stateHas  bool           // state.json holds counters
 	// Counters and errors.
 	dropped     Dropped
-	recoveries  uint64 // recoveries that cut a torn tail; read by tests until Task 8's metrics
+	recoveries  uint64 // recoveries that cut a torn tail (R-DV17)
+	retiredAge  uint64 // segments the floor moved past by age (R-DV17)
+	retiredSize uint64 // segments the floor moved past by size
+	deleted     uint64 // the bytes of the chunks deleted
 	lastErr     string
 	lastErrAt   time.Time
 	shownFailed bool
@@ -365,18 +383,51 @@ func (rec *recording) info() Info {
 		LastErrorAt: rec.lastErrAt,
 		Limits:      rec.lim,
 	}
+	in.Bytes = rec.diskBytesLocked()
+	floor := rec.floorLocked()
 	for i := range rec.chunks {
-		in.Bytes += rec.chunks[i].bytes()
-	}
-	if len(rec.chunks) > 0 {
-		for i := range rec.chunks {
-			in.Segments += rec.chunks[i].last() - rec.chunks[i].id + 1
+		e := &rec.chunks[i]
+		if last := e.last(); last >= floor {
+			in.Segments += last - max(e.id, floor) + 1
 		}
-		in.Oldest = time.UnixMicro(rec.chunks[0].fromUS())
+	}
+	if from, ok := rec.listedFromLocked(); ok {
+		in.Oldest = time.UnixMicro(from)
 		in.Newest = time.UnixMicro(rec.newestUS)
 		in.Recording = in.Attached && !rec.lateLocked(now)
 	}
 	return in
+}
+
+// diskBytesLocked is what the recording's chunks hold on disk: the listed ones, the retired ones in their grace, and
+// the media of those whose delete has not ended.
+func (rec *recording) diskBytesLocked() int64 {
+	var n int64
+	for i := range rec.chunks {
+		n += rec.chunks[i].bytes()
+	}
+	for _, r := range rec.retired {
+		n += r.sum.Bytes
+	}
+	for _, r := range rec.doomed {
+		if !r.idxGone || !r.datGone {
+			n += r.sum.Bytes
+		}
+	}
+	return n
+}
+
+// listedFromLocked returns the wall start of the oldest listed segment, the floor's; ok false when nothing is
+// listed.
+func (rec *recording) listedFromLocked() (int64, bool) {
+	floor := rec.floorLocked()
+	if len(rec.chunks) == 0 || floor >= rec.next {
+		return 0, false
+	}
+	if floor > rec.chunks[0].id && rec.floorWall {
+		return rec.floorUS, true
+	}
+	return rec.chunks[0].fromUS(), true
 }
 
 // Range is a recorded interval: media is recorded from From to To, with no hole of more than 1 s (R-DV23's rule).
@@ -409,23 +460,42 @@ func (rec *recording) openGapAfterLocked() time.Duration {
 	return time.Second + 2*m
 }
 
-// lateLocked reports whether the recording holds media and now is past its newest by more than the threshold.
+// lateLocked reports whether the recording lists media and now is past its newest by more than the threshold.
 func (rec *recording) lateLocked(now time.Time) bool {
-	return len(rec.chunks) > 0 && now.Sub(time.UnixMicro(rec.newestUS)) > rec.openGapAfterLocked()
+	_, listed := rec.listedFromLocked()
+	return listed && now.Sub(time.UnixMicro(rec.newestUS)) > rec.openGapAfterLocked()
 }
 
 // timeline returns what the recording holds within [from, to] (zero times: unbounded): its ranges, ascending,
-// merged across chunks and clipped to the window, the gaps between them, and the oldest and newest recorded times.
-// With more than limit ranges (limit > 0) the newest limit are kept and Truncated is set. It reads summaries, the
-// open chunk's index and memory only.
+// merged across chunks, clipped to the segment-precise floor (R-DV23: what retention trimmed is before Oldest, not a
+// gap) and to the window, the gaps between them, and the oldest and newest recorded times. With more than limit
+// ranges (limit > 0) the newest limit are kept and Truncated is set. It reads summaries, the open chunk's index and
+// memory only.
 func (rec *recording) timeline(from, to time.Time, limit int) Timeline {
 	rec.mu.Lock()
 	var all []rangeRec
+	floorUS, listed := rec.listedFromLocked()
+	floor := rec.floorLocked()
 	for i := range rec.chunks {
-		all = mergeRanges(all, rec.chunks[i].ranges())
+		if listed && rec.chunks[i].last() >= floor {
+			all = mergeRanges(all, rec.chunks[i].ranges())
+		}
 	}
 	rec.mu.Unlock()
-	return buildTimeline(all, from, to, limit)
+	return buildTimeline(clipRanges(all, floorUS), from, to, limit)
+}
+
+// clipRanges drops the ranges that end at or before fromUS and starts the next one there.
+func clipRanges(all []rangeRec, fromUS int64) []rangeRec {
+	i := 0
+	for i < len(all) && all[i].ToUS <= fromUS {
+		i++
+	}
+	all = all[i:]
+	if len(all) > 0 {
+		all[0].FromUS = max(all[0].FromUS, fromUS)
+	}
+	return all
 }
 
 // mergeRanges appends a chunk's ranges to the ranges of the chunks before it, by R-DV23's 1 s rule: a range that
@@ -505,7 +575,7 @@ type runPart struct {
 // any of them is gone.
 func (rec *recording) run(first, last uint64) (window, bool) {
 	rec.mu.Lock()
-	if len(rec.chunks) == 0 || first > last || first < rec.chunks[0].id || last >= rec.next {
+	if len(rec.chunks) == 0 || first > last || first < rec.floorLocked() || last >= rec.next {
 		rec.mu.Unlock()
 		return window{}, false
 	}
@@ -578,23 +648,23 @@ func addRefs(dst, src *chunk, s segRec) {
 	}
 }
 
-// bounds returns the floor (the first listed seq), the seq after the newest indexed one, and the latest wall end of
-// a listed segment. With nothing listed the floor is the next seq.
+// bounds returns the floor (the first listed seq, segment-precise: R-DV14), the seq after the newest indexed one,
+// and the latest wall end of a listed segment. With nothing listed the floor is the next seq and newest is zero.
 func (rec *recording) bounds() (floor, next uint64, newest time.Time) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	if len(rec.chunks) == 0 {
+	if _, ok := rec.listedFromLocked(); !ok {
 		return rec.next, rec.next, time.Time{}
 	}
-	return rec.chunks[0].id, rec.next, time.UnixMicro(rec.newestUS)
+	return rec.floorLocked(), rec.next, time.UnixMicro(rec.newestUS)
 }
 
-// floorLocked is the floor as bounds returns it.
+// floorLocked is the floor as bounds returns it: the sweep's, never below the first listed chunk.
 func (rec *recording) floorLocked() uint64 {
 	if len(rec.chunks) == 0 {
-		return rec.next
+		return max(rec.floor, rec.next)
 	}
-	return rec.chunks[0].id
+	return min(max(rec.floor, rec.chunks[0].id), rec.next)
 }
 
 // cutCount moves whenever the floor moves or a chunk leaves the index, and with nothing else: a final range's body
@@ -682,8 +752,9 @@ func (rec *recording) seek(t time.Time) (seq uint64, ok bool) {
 	rec.mu.Lock()
 	var e chunkEntry
 	found := false
+	floor := rec.floorLocked()
 	for i := range rec.chunks {
-		if rec.chunks[i].toUS() > tUS {
+		if rec.chunks[i].last() >= floor && rec.chunks[i].toUS() > tUS {
 			e, found = rec.chunks[i], true
 			break
 		}
@@ -709,14 +780,15 @@ func (rec *recording) seek(t time.Time) (seq uint64, ok bool) {
 		segs, periods = lc.c.segs, lc.c.periods
 	}
 	for _, s := range segs {
-		if wallUS(periods[s.Period], s.End) > tUS {
+		if s.Seq >= floor && wallUS(periods[s.Period], s.End) > tUS {
 			return s.Seq, true
 		}
 	}
 	return 0, false
 }
 
-// locatePart returns the file and the span of track's part n; ok false when it is not indexed.
+// locatePart returns the file and the span of track's part n; ok false when it is not indexed. A retired chunk's
+// parts are found until its grace has passed (R-DV14): a playlist served before the floor moved may list them.
 func (rec *recording) locatePart(track int, n uint64) (path string, sp span, ok bool) {
 	rec.mu.Lock()
 	var e chunkEntry
@@ -725,6 +797,11 @@ func (rec *recording) locatePart(track int, n uint64) (path string, sp span, ok 
 		if rec.chunks[i].hasPart(track, n) {
 			e, found = rec.chunks[i], true
 			break
+		}
+	}
+	for i := len(rec.retired) - 1; i >= 0 && !found; i-- {
+		if r := (chunkEntry{id: rec.retired[i].id, sum: rec.retired[i].sum}); r.hasPart(track, n) {
+			e, found = r, true
 		}
 	}
 	if found && e.live != nil {
@@ -756,10 +833,18 @@ func (rec *recording) locateInit(track int, period uint32) (path string, sp span
 	return filepath.Join(rec.dir, chunkName(id, "dat")), k.Init, true
 }
 
-// findInit returns the newest listed chunk holding the track record m, the record and its period's.
+// findInit returns the newest listed chunk holding the track record m, the record and its period's; then the newest
+// retired chunk still in its grace that holds it.
 func (rec *recording) findInit(m mapRef) (id uint64, k trackRec, p periodRec, ok bool) {
 	rec.mu.Lock()
 	var ids []uint64
+	for i := len(rec.retired) - 1; i >= 0; i-- {
+		if _, ok := slices.BinarySearch(rec.retired[i].sum.Periods, m.Period); ok {
+			ids = append(ids, rec.retired[i].id)
+		}
+	}
+	retired := ids
+	ids = nil
 	for i := len(rec.chunks) - 1; i >= 0; i-- {
 		e := &rec.chunks[i]
 		if !e.hasPeriod(m.Period) {
@@ -776,7 +861,7 @@ func (rec *recording) findInit(m mapRef) (id uint64, k trackRec, p periodRec, ok
 		ids = append(ids, e.id)
 	}
 	rec.mu.Unlock()
-	for _, id := range ids {
+	for _, id := range append(ids, retired...) {
 		lc, err := rec.loads.get(id, rec.loadChunk)
 		if err != nil {
 			continue
@@ -877,6 +962,16 @@ func (lc *loadCache) touchLocked(id uint64) {
 		lc.order = slices.Delete(lc.order, i, i+1)
 	}
 	lc.order = append(lc.order, id)
+}
+
+// evict forgets one chunk's index (a chunk the sweep deletes).
+func (lc *loadCache) evict(id uint64) {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	if _, ok := lc.loaded[id]; ok {
+		delete(lc.loaded, id)
+		lc.order = slices.DeleteFunc(lc.order, func(x uint64) bool { return x == id })
+	}
 }
 
 // drop forgets every kept index (a reopen).
