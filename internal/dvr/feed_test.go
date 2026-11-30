@@ -346,3 +346,25 @@ func TestCloseDrains(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(4), sum.Last)
 }
+
+// TestIdleAfterClose: a request posted while the writer is busy, then a close, leaves the writer idle once it ended,
+// whichever of the two its select takes first (settle and drain never wait on a writer that is gone).
+func TestIdleAfterClose(t *testing.T) {
+	rec, _, b := stalled(t)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	f.Segment(s.next(2*sec), s.ep) // the writer stalls on the chunk write
+	require.Eventually(t, func() bool { return countFiles(rec.dir, "idx") == 1 }, 10*time.Second, time.Millisecond,
+		"the writer is in the chunk's first write")
+	rec.setLimits(Limits{RetentionHours: 48})
+	closed := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		closed <- rec.close(ctx)
+	}()
+	require.Eventually(t, rec.stopped, 10*time.Second, time.Millisecond)
+	b.unblock() // the request and the stop are both ready when the writer selects again
+	require.NoError(t, <-closed)
+	assert.True(t, rec.idle())
+}

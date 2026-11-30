@@ -559,7 +559,7 @@ func TestCloseParallel(t *testing.T) {
 	start := time.Now()
 	err = l.Close()
 	elapsed := time.Since(start)
-	require.Error(t, err)
+	require.EqualError(t, err, "dvr: close: 3 of 3 writers did not stop: context deadline exceeded")
 	assert.Less(t, elapsed, 2*bound, "one bound for all, not one each")
 	b.unblock()
 	for _, rec := range recs {
@@ -624,9 +624,9 @@ func TestInfoWaitsForOpen(t *testing.T) {
 	in, ok := l.Info(ctx, "cam")
 	require.True(t, ok)
 	assert.Equal(t, "dvr: open: in progress", in.LastError)
-	tl, ok := l.Timeline(ctx, "cam", time.Time{}, time.Time{}, 0)
-	require.True(t, ok)
-	assert.Empty(t, tl.Ranges)
+	_, ok = l.Timeline(ctx, "cam", time.Time{}, time.Time{}, 0)
+	assert.False(t, ok, "the context ended before the open")
+	require.Error(t, ctx.Err())
 	g.release()
 	in, ok = l.Info(context.Background(), "cam")
 	require.True(t, ok)
@@ -679,4 +679,114 @@ func TestEmptyRecordingKeepsForeignFiles(t *testing.T) {
 	in, ok := l.Info(context.Background(), "cam")
 	require.True(t, ok)
 	assert.Equal(t, uint64(1), in.Segments)
+}
+
+// limitsGate is the real file system on which creating limits.json's temp file waits while the gate is shut, so a
+// writer stalls on a limits request and nothing else.
+type limitsGate struct {
+	fileOps
+	gate *gateFS
+}
+
+func newLimitsGate() *limitsGate {
+	g := &limitsGate{fileOps: osFiles, gate: newGate()}
+	g.gate.shut()
+	return g
+}
+
+func (g *limitsGate) OpenFile(name string, flag int, perm os.FileMode) (file, error) {
+	if flag&os.O_CREATE != 0 && strings.HasPrefix(filepath.Base(name), limitsFile) {
+		g.gate.wait()
+	}
+	return osFiles.OpenFile(name, flag, perm)
+}
+
+// stalledEmpty opens a library on a recording of "cam" aged out at now, whose writer stalls on a limits request.
+func stalledEmpty(t *testing.T, opt Options) (*Library, *limitsGate, *recording, time.Time) {
+	t.Helper()
+	recordAll(t, opt.Dir, hour, "cam")
+	lg := newLimitsGate()
+	opt.files = lg
+	l := openLib(t, opt)
+	t.Cleanup(lg.gate.release) // before the library's Close: cleanups run last first
+	now := t0.Add(3 * time.Hour)
+	l.Sweep(now)
+	old := libRec(t, l, "cam")
+	waitOpen(t, old)
+	l.Configure(map[string]Stream{"cam": {Limits: Limits{RetentionHours: 2}}}) // the writer stalls on limits.json
+	return l, lg, old, now
+}
+
+// TestRemoveEmptyRetries: an empty recording whose writer does not stop in time keeps its entry and its directory;
+// a Recorder then gets a new recording, which opens only once the old writer has ended.
+func TestRemoveEmptyRetries(t *testing.T) {
+	root := t.TempDir()
+	sink := &logSink{}
+	l, lg, old, now := stalledEmpty(t, Options{Dir: root, Logger: slog.New(sink)})
+	l.closeWait = 50 * time.Millisecond
+	l.Sweep(now)
+	assert.Equal(t, 1, sink.count("tried again at the next sweep"))
+	assert.DirExists(t, filepath.Join(root, "cam"))
+	assert.Same(t, old, libRec(t, l, "cam"), "the entry is back")
+	assert.True(t, old.stopped())
+
+	r, err := l.Recorder("cam")
+	require.NoError(t, err)
+	rec := libRec(t, l, "cam")
+	require.NotSame(t, old, rec)
+	select {
+	case <-rec.ready():
+		t.Fatal("a second writer opened the directory while the first runs")
+	case <-old.done:
+		t.Fatal("the old writer ended while stalled")
+	default:
+	}
+	lg.gate.release()
+	waitOpen(t, rec)
+	select {
+	case <-old.done:
+	default:
+		t.Fatal("the new recording opened before the old writer ended")
+	}
+	clk := newClock(now)
+	feed(clk, r.Begin(twoSec, hour), newSrc(epoch(0, 0, now, vid(0), aud(1))), 1, 2*sec)
+	in, ok := l.Info(context.Background(), "cam")
+	require.True(t, ok)
+	assert.Equal(t, uint64(1), in.Segments)
+}
+
+// TestRemoveEmptyRetriedBySweep: the next sweep after a stalled removal removes the recording once its writer ended.
+func TestRemoveEmptyRetriedBySweep(t *testing.T) {
+	root := t.TempDir()
+	l, lg, old, now := stalledEmpty(t, Options{Dir: root})
+	l.closeWait = 50 * time.Millisecond
+	l.Sweep(now)
+	assert.DirExists(t, filepath.Join(root, "cam"))
+	lg.gate.release()
+	<-old.done
+	l.Sweep(now)
+	assert.NoDirExists(t, filepath.Join(root, "cam"))
+	_, ok := l.Info(context.Background(), "cam")
+	assert.False(t, ok)
+}
+
+// TestRunStopsDuringRemoval: Run returns when its context ends even while a removal waits for a stalled writer.
+func TestRunStopsDuringRemoval(t *testing.T) {
+	root := t.TempDir()
+	clk := newClock(t0.Add(3 * time.Hour))
+	l, _, old, _ := stalledEmpty(t, Options{Dir: root, Now: clk.Now, Tuning: Tuning{SweepEvery: 5 * time.Millisecond}})
+	l.closeWait = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		l.Run(ctx)
+		close(done)
+	}()
+	require.Eventually(t, old.stopped, 10*time.Second, time.Millisecond, "a sweep began the removal")
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run waited for the stalled writer past its context")
+	}
 }

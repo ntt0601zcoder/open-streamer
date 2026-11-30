@@ -265,9 +265,12 @@ func newWriter(rec *recording) *writer {
 func (w *writer) run() {
 	rec := w.rec
 	defer close(rec.done)
-	if rec.env.after != nil {
+	for _, wait := range []<-chan struct{}{rec.env.after, rec.env.prev} {
+		if wait == nil {
+			continue
+		}
 		select {
-		case <-rec.env.after:
+		case <-wait:
 		case <-rec.stopCh:
 			close(rec.readyCh) // closed before it opened: errOpening stays, and nothing was touched
 			return
@@ -280,9 +283,11 @@ func (w *writer) run() {
 		case <-rec.qsig:
 		case <-rec.rsig:
 		case <-rec.stopCh:
+			seen := rec.posted.Load()
 			w.drain()
 			w.requests()
 			w.shutdown()
+			rec.handled.Store(seen)
 			return
 		}
 		seen := rec.posted.Load()

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -59,7 +60,13 @@ type Library struct {
 	halting  bool // Stopping was called
 	entries  map[string]*entry
 	streams  map[string]Stream
-	removing map[string]chan struct{} // a recording's directory being removed; closed when it is
+	removing map[string]removal // a recording's directory being removed
+}
+
+// removal is a removal of an empty recording's directory in progress.
+type removal struct {
+	gone chan struct{}   // closed when the removal has ended
+	prev <-chan struct{} // the removed recording's writer's done
 }
 
 // entry is one recording the library knows: listed by Open, or named by a Recorder.
@@ -82,7 +89,7 @@ func Open(opt Options) (*Library, error) {
 		closeWait: closeBound,
 		entries:   map[string]*entry{},
 		streams:   map[string]Stream{},
-		removing:  map[string]chan struct{}{},
+		removing:  map[string]removal{},
 	}
 	if l.fs == nil {
 		l.fs = osFiles
@@ -125,15 +132,22 @@ func Open(opt Options) (*Library, error) {
 	return l, nil
 }
 
-// startLocked returns e's recording, starting it (and so its open, on its own goroutine) when it has none. It does
-// no I/O. It returns nil for a closed library whose entry was never started. l.mu is held.
+// startLocked returns e's recording, starting it (and so its open, on its own goroutine) when it has none, or when
+// its recording was stopped by a removal that then failed. It does no I/O. A new recording opens only once a removal
+// of the directory has ended and once the writer it replaces has ended, so two writers never share a directory. It
+// returns nil for a closed library whose entry was never started. l.mu is held.
 func (l *Library) startLocked(name string, e *entry) *recording {
-	if e.rec != nil || l.closed {
+	if l.closed || (e.rec != nil && !e.rec.stopped()) {
 		return e.rec
 	}
-	rec := newRecording(name, filepath.Join(l.dir, name), recEnv{
-		fs: l.fs, now: l.now, log: l.log, tuning: l.tuning, after: l.removing[name],
-	})
+	env := recEnv{fs: l.fs, now: l.now, log: l.log, tuning: l.tuning}
+	if r, ok := l.removing[name]; ok {
+		env.after, env.prev = r.gone, r.prev
+	}
+	if e.rec != nil {
+		env.prev = e.rec.done
+	}
+	rec := newRecording(name, filepath.Join(l.dir, name), env)
 	if f := l.onDrop; f != nil {
 		rec.setOnDrop(func(reason string) { f(name, reason) })
 	}
@@ -166,7 +180,7 @@ func (l *Library) Run(ctx context.Context) {
 		case <-tick.C:
 			l.Tick()
 		case <-sweep.C:
-			l.Sweep(l.now()) //nolint:contextcheck // a removal's close has its own bound, so a stalled writer cannot stall Run past it
+			l.sweep(ctx, l.now())
 		}
 	}
 }
@@ -180,14 +194,18 @@ func (l *Library) Close() error {
 	l.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), l.closeWait)
 	defer cancel()
-	errs := make([]error, len(recs))
+	var failed atomic.Int64
 	var wg sync.WaitGroup
-	for i, rec := range recs {
-		wg.Go(func() { errs[i] = rec.close(ctx) })
+	for _, rec := range recs {
+		wg.Go(func() {
+			if rec.close(ctx) != nil {
+				failed.Add(1)
+			}
+		})
 	}
 	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("dvr: close: %w", err)
+	if n := failed.Load(); n > 0 {
+		return fmt.Errorf("dvr: close: %d of %d writers did not stop: %w", n, len(recs), ctx.Err())
 	}
 	return nil
 }
@@ -246,7 +264,10 @@ func normLimits(lim Limits) (Limits, bool) {
 // listed and skips those not open yet; a later one sweeps them. A recording whose open failed is asked to open
 // again, but for one refused as written by a newer version, which is left alone. A recording left empty is removed
 // with its directory, unless a Recorder was handed out for it.
-func (l *Library) Sweep(now time.Time) {
+func (l *Library) Sweep(now time.Time) { l.sweep(context.Background(), now) }
+
+// sweep is Sweep under ctx: a removal's close of a stalled writer waits no longer than ctx (nor than its own bound).
+func (l *Library) sweep(ctx context.Context, now time.Time) {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -255,6 +276,7 @@ func (l *Library) Sweep(now time.Time) {
 	type item struct {
 		name string
 		e    *entry
+		rec  *recording
 	}
 	var items []item
 	for _, name := range slices.Sorted(maps.Keys(l.entries)) {
@@ -263,11 +285,11 @@ func (l *Library) Sweep(now time.Time) {
 			l.startLocked(name, e)
 			continue
 		}
-		items = append(items, item{name, e})
+		items = append(items, item{name, e, e.rec})
 	}
 	l.mu.Unlock()
 	for _, it := range items {
-		rec := it.e.rec
+		rec := it.rec
 		select {
 		case <-rec.ready():
 		default:
@@ -279,24 +301,28 @@ func (l *Library) Sweep(now time.Time) {
 			}
 			continue
 		}
+		if ctx.Err() != nil {
+			return
+		}
 		if rec.sweep(now) {
-			l.removeEmpty(it.name, it.e)
+			l.removeEmpty(ctx, it.name, it.e, rec)
 		}
 	}
 }
 
 // removeEmpty removes a recording left empty, and its directory, unless a Recorder was handed out for it (R-DV6). It
 // stops the recording's writer first; a Recorder asked for meanwhile gets a new recording, which opens once the
-// removal has ended. Only the recording's own files are removed: a directory holding anything else stays.
-func (l *Library) removeEmpty(name string, e *entry) {
+// removal and the old writer have ended. A writer that does not stop within the bound puts the entry back, so the
+// next sweep tries again. Only the recording's own files are removed: a directory holding anything else stays.
+func (l *Library) removeEmpty(ctx context.Context, name string, e *entry, rec *recording) {
 	l.mu.Lock()
-	if e.held || l.closed || l.entries[name] != e {
+	if e.held || l.closed || l.entries[name] != e || e.rec != rec {
 		l.mu.Unlock()
 		return
 	}
 	delete(l.entries, name)
 	gone := make(chan struct{})
-	l.removing[name] = gone
+	l.removing[name] = removal{gone: gone, prev: rec.done}
 	l.mu.Unlock()
 	defer func() {
 		l.mu.Lock()
@@ -305,10 +331,16 @@ func (l *Library) removeEmpty(name string, e *entry) {
 		close(gone)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), l.closeWait)
+	ctx, cancel := context.WithTimeout(ctx, l.closeWait)
 	defer cancel()
-	if err := e.rec.close(ctx); err != nil {
-		l.log.Warn("dvr: an empty recording was not removed", "stream", name, "error", err.Error())
+	if err := rec.close(ctx); err != nil {
+		l.log.Warn("dvr: an empty recording was not removed; tried again at the next sweep", "stream", name,
+			"error", err.Error())
+		l.mu.Lock()
+		if l.entries[name] == nil {
+			l.entries[name] = e // its next use starts a recording that waits for this writer to end
+		}
+		l.mu.Unlock()
 		return
 	}
 	dir := filepath.Join(l.dir, name)
@@ -421,13 +453,12 @@ func (l *Library) Info(ctx context.Context, name string) (Info, bool) {
 // Timeline is R-DV23's: the recorded ranges within [from, to] (zero times: unbounded), clipped to the floor, the
 // gaps between them, and the oldest and newest recorded times; with more than limit ranges (limit > 0) the newest
 // are kept and Truncated is set. Refusing a limit above 5000 is the caller's. ok is false when the stream has no
-// recording.
+// recording, and when ctx ended before the recording's open did: the caller tells the two apart by ctx.Err().
 func (l *Library) Timeline(ctx context.Context, name string, from, to time.Time, limit int) (Timeline, bool) {
 	rec, ok := l.started(name)
-	if !ok {
+	if !ok || !wait(ctx, rec) {
 		return Timeline{}, false
 	}
-	wait(ctx, rec)
 	return rec.timeline(from, to, limit), true
 }
 

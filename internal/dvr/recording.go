@@ -45,6 +45,7 @@ type recEnv struct {
 	log    *slog.Logger
 	tuning Tuning
 	after  <-chan struct{} // when set, the writer opens the recording only once it is closed (a removal of its directory)
+	prev   <-chan struct{} // when set, the writer opens only once it is closed: the done of a writer still on the directory
 }
 
 // The rules of R-DV6 to R-DV9 and R-DV23 as numbers.
@@ -292,11 +293,23 @@ func (rec *recording) ask(bit uint32) {
 // idle reports whether the open has ended and the writer has handled everything posted so far. Test support.
 func (rec *recording) idle() bool {
 	select {
+	case <-rec.done:
+		return true // a writer that ended handles nothing more: what was posted to it is moot
 	case <-rec.readyCh:
 	default:
 		return false
 	}
 	return rec.handled.Load() == rec.posted.Load()
+}
+
+// stopped reports whether close was called.
+func (rec *recording) stopped() bool {
+	select {
+	case <-rec.stopCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // ready is closed when the open has ended; opened then returns its error (errNewer included). reopen asks the writer,
