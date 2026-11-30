@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -100,38 +101,82 @@ func TestCheckVOD(t *testing.T) {
 	assert.Equal(t, outcomes("a", "created"), r.replace(withInputs(named("a"), "movies://a.mp4")))
 }
 
+// startHandler is a slog.Handler that discards every record and, each time
+// a logger is derived from it with a "stream" attribute, records the mounts
+// in force then.
+type startHandler struct {
+	slog.Handler
+	mounts func() vod.Mounts
+	mu     *sync.Mutex
+	seen   *[][]string
+}
+
+func (h startHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	for _, a := range attrs {
+		if a.Key == "stream" {
+			h.mu.Lock()
+			*h.seen = append(*h.seen, h.mounts().Names())
+			h.mu.Unlock()
+		}
+	}
+	return h
+}
+
+func (h startHandler) WithGroup(string) slog.Handler { return h }
+
 // A stream on a mount that LoadSet's mounts lack is left stopped; an edit
 // that adds the mount starts it, and its first open is on the new mounts:
 // they are stored before any supervisor starts (R-V16).
+//
+// The starts are pinned through the logger: NewSupervisor derives its
+// logger with Env.Logger.With("stream", name) synchronously, inside
+// m.start, while edit is held. So the mounts the handler sees there are
+// the ones in force when the supervisor was created, whatever its
+// goroutine does later; the opens are recorded as well.
 func TestLoadSetUnknownMount(t *testing.T) {
 	clips := mountsOf(t, "clips", clipsDir)
 	both := mountsOf(t, "clips", clipsDir, "films", moviesDir)
 
-	// newRecorded returns a manager, not running, whose opens record the
-	// mounts in force at each open.
-	newRecorded := func(first vod.Mounts) (*mrig, func() [][]string) {
+	// newRecorded returns a manager, not running, whose supervisor starts
+	// and opens record the mounts in force at each.
+	newRecorded := func(first vod.Mounts) (r *mrig, starts, opens func() [][]string) {
 		sc := newScript(t)
 		var mu sync.Mutex
-		var seen [][]string
-		r := &mrig{t: t, sc: sc}
+		var started, opened [][]string
+		r = &mrig{t: t, sc: sc}
 		open := func(ctx context.Context, url string) (ingest.Reader, error) {
 			mu.Lock()
-			seen = append(seen, r.m.VOD().Names())
+			opened = append(opened, r.m.VOD().Names())
 			mu.Unlock()
 			return sc.Open(ctx, url)
 		}
-		r.m = NewManager(served(Env{Open: open, VOD: first}))
-		return r, func() [][]string {
-			mu.Lock()
-			defer mu.Unlock()
-			return append([][]string(nil), seen...)
+		logger := slog.New(startHandler{
+			Handler: slog.DiscardHandler,
+			mounts:  func() vod.Mounts { return r.m.VOD() },
+			mu:      &mu, seen: &started,
+		})
+		r.m = NewManager(served(Env{Open: open, VOD: first, Logger: logger}))
+		read := func(p *[][]string) func() [][]string {
+			return func() [][]string {
+				mu.Lock()
+				defer mu.Unlock()
+				return append([][]string(nil), *p...)
+			}
+		}
+		return r, read(&started), read(&opened)
+	}
+	assertNew := func(t *testing.T, what string, got [][]string) {
+		t.Helper()
+		require.NotEmpty(t, got, "no %s recorded", what)
+		for _, names := range got {
+			assert.Equal(t, []string{"clips", "films"}, names, "a %s before the mounts were stored", what)
 		}
 	}
 	a := withInputs(named("a"), "films://a.mp4")
 	reason := `check: inputs[0]: ingest: vod: films://a.mp4: no VOD mount is named "films"; the VOD mounts are: clips`
 
 	t.Run("added by an edit", func(t *testing.T) {
-		r, seen := newRecorded(vod.Mounts{})
+		r, starts, opens := newRecorded(vod.Mounts{})
 		left, err := r.m.LoadSet(Set{Streams: []spec.Stream{a}, VOD: clips})
 		require.NoError(t, err)
 		require.Len(t, left, 1)
@@ -144,30 +189,25 @@ func TestLoadSetUnknownMount(t *testing.T) {
 		assert.Equal(t, "stopped", st.State)
 		assert.Equal(t, reason, st.LastError)
 		assert.Zero(t, r.sc.Opens())
+		assert.Empty(t, starts(), "a supervisor was created for a stream left stopped")
 
 		assert.Equal(t, outcomes("a", "started"), r.replaceSet(Set{Streams: []spec.Stream{a}, VOD: both}))
+		assertNew(t, "start", starts())
 		r.waitRunning("a")
-		got := seen()
-		require.NotEmpty(t, got)
-		for _, names := range got {
-			assert.Equal(t, []string{"clips", "films"}, names, "an open before the mounts were stored")
-		}
+		assertNew(t, "open", opens())
 		assert.Equal(t, []string{"clips", "films"}, genIngestEnv(t, r.sup("a")).VOD().Names())
 		assert.Empty(t, r.m.Stopped())
 	})
 
 	t.Run("in LoadSet's own mounts", func(t *testing.T) {
-		r, seen := newRecorded(clips)
+		r, starts, opens := newRecorded(clips)
 		left, err := r.m.LoadSet(Set{Streams: []spec.Stream{a}, VOD: both})
 		require.NoError(t, err)
 		require.Empty(t, left)
+		assertNew(t, "start", starts())
 		r.run()
 		r.waitRunning("a")
-		got := seen()
-		require.NotEmpty(t, got)
-		for _, names := range got {
-			assert.Equal(t, []string{"clips", "films"}, names, "an open before the mounts were stored")
-		}
+		assertNew(t, "open", opens())
 	})
 }
 

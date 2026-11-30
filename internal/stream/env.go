@@ -83,8 +83,9 @@ type Env struct {
 	TranscoderArgs, TranscoderEnv []string
 	// VOD is the mounts Check judges a VOD input against, and NewManager's
 	// first set. A Manager's edits change the set in force (LoadSet,
-	// ReplaceSet); its readers reach that set through mounts, never
-	// through this field.
+	// ReplaceSet; Manager.VOD), and a Manager's copy of this field is not
+	// updated by edits: its judge sets it per edit, and its readers reach
+	// the set in force through mounts, never through this field.
 	VOD vod.Mounts
 
 	// mounts returns the mounts in force, which a VOD reader opens its

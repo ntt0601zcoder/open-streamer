@@ -567,6 +567,10 @@ func (m *Manager) VOD() vod.Mounts { return *m.mounts.Load() }
 // VODRefs returns every VOD input of every stream, running, disabled or
 // left stopped, by stream name, then input index. A mount and a path are
 // matched by name: an alias of a file is another reference.
+//
+// VOD and VODRefs read separate atomics, so an edit may fall between two
+// calls: a caller that needs a consistent pair reads both under the lock
+// it holds around its edits (the server's cfg).
 func (m *Manager) VODRefs() []VODRef {
 	cur := *m.streams.Load()
 	var out []VODRef
