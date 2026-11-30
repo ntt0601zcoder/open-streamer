@@ -13,8 +13,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 )
 
-// errClosed is returned by Read after Close.
-var errClosed = errors.New("ingest: file: closed")
+// errClosed is what Read returns after Close, behind the reader's prefix
+// (loopReader.closedErr): "ingest: file: closed", "ingest: vod: closed".
+var errClosed = errors.New("closed")
+
+// errIdle is returned by a pass's Read when its file gave no frame in the
+// steps allowed (fmp4.ErrIdle, passIdleSteps); the next Read goes on.
+var errIdle = errors.New("ingest: no frame in the steps allowed")
 
 // pass is one read of a file from its start; tsReader and mp4Pass are passes.
 type pass interface {
@@ -40,8 +45,13 @@ type loopReader struct {
 	// floor, when set, bounds the rate of the passes (VOD inputs).
 	floor *passFloor
 
-	cache  media.ConfigCache
-	frames int // frames of the current pass; Read goroutine only
+	cache media.ConfigCache
+	// The current pass, on the Read goroutine only: its frames, its steps
+	// without a frame (errIdle), and the bytes it read from its file, as
+	// open counts them (nil: not counted).
+	frames int
+	idle   int
+	read   func() uint64
 
 	mu     sync.Mutex // guards the fields below
 	cur    pass
@@ -49,6 +59,10 @@ type loopReader struct {
 	closed bool
 	done   map[string]uint64 // counters of finished passes
 	passes uint64
+	// The context the passes after the first open with, which Close
+	// cancels: an open that scans a file (a .ts without a PMT) ends then.
+	passCtx    context.Context
+	cancelPass context.CancelFunc
 }
 
 func openFile(ctx context.Context, p parsed, env Env) (Reader, error) {
@@ -71,8 +85,38 @@ func openFile(ctx context.Context, p parsed, env Env) (Reader, error) {
 	return r, nil
 }
 
-// openPass opens the file for a new pass.
+// closedErr is errClosed behind the reader's prefix.
+func (r *loopReader) closedErr() error {
+	return fmt.Errorf("ingest: %s: %w", r.what, errClosed)
+}
+
+// isClosed reports whether Close was called.
+func (r *loopReader) isClosed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
+}
+
+// passContext returns the context a pass after the first opens with:
+// cancelled by Close, and already when the reader is closed.
+func (r *loopReader) passContext() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.passCtx == nil {
+		r.passCtx, r.cancelPass = context.WithCancel(context.Background())
+		if r.closed {
+			r.cancelPass()
+		}
+	}
+	return r.passCtx
+}
+
+// openPass opens the file for a new pass. The floor's clock starts before
+// the open, which reads the file too.
 func (r *loopReader) openPass(ctx context.Context) error {
+	if r.floor != nil {
+		r.floor.begin()
+	}
 	cur, err := r.open(ctx)
 	if err != nil {
 		return err
@@ -81,57 +125,75 @@ func (r *loopReader) openPass(ctx context.Context) error {
 	defer r.mu.Unlock()
 	if r.closed {
 		_ = cur.Close()
-		return errClosed
+		return r.closedErr()
 	}
 	r.cur = cur
 	r.kinds = cur.Kinds()
-	r.frames = 0
+	r.frames, r.idle = 0, 0
 	r.passes++
-	if r.floor != nil {
-		r.floor.begin()
-	}
 	return nil
+}
+
+// bytes returns the bytes the current pass read from its file, 0 when they
+// are not counted.
+func (r *loopReader) bytes() uint64 {
+	if r.read == nil {
+		return 0
+	}
+	return r.read()
 }
 
 // Read implements Reader.
 func (r *loopReader) Read() (Frame, error) {
-	r.mu.Lock()
-	cur, closed := r.cur, r.closed
-	r.mu.Unlock()
-	if closed {
-		return Frame{}, errClosed
-	}
-	if cur == nil {
-		if err := r.openPass(context.Background()); err != nil {
+	for {
+		r.mu.Lock()
+		cur, closed := r.cur, r.closed
+		r.mu.Unlock()
+		if closed {
+			return Frame{}, r.closedErr()
+		}
+		if cur == nil {
+			if err := r.openPass(r.passContext()); err != nil {
+				if r.isClosed() {
+					return Frame{}, r.closedErr()
+				}
+				return Frame{}, err
+			}
+			continue
+		}
+		f, err := cur.Read()
+		switch {
+		case err == nil:
+			r.frames++
+			if r.floor != nil {
+				r.floor.frame(f.DTS)
+				if !r.floor.hold(r.frames+r.idle, r.bytes()) {
+					return Frame{}, r.closedErr()
+				}
+			}
+			return f, nil
+		case errors.Is(err, errIdle):
+			// Steps without a frame cost wall time as frames do.
+			r.idle += passIdleSteps
+			if r.floor != nil && !r.floor.hold(r.frames+r.idle, r.bytes()) {
+				return Frame{}, r.closedErr()
+			}
+			continue
+		case errors.Is(err, ErrDiscontinuity):
 			return Frame{}, err
+		case errors.Is(err, io.EOF) && r.loop:
+			return Frame{}, r.endPass(cur)
+		case errors.Is(err, io.EOF):
+			return Frame{}, io.EOF
 		}
-		return r.Read()
-	}
-	f, err := cur.Read()
-	switch {
-	case err == nil:
-		r.frames++
-		if r.floor != nil && !r.floor.hold(r.frames, f.DTS) {
-			return Frame{}, errClosed
+		if r.isClosed() {
+			return Frame{}, r.closedErr()
 		}
-		return f, nil
-	case errors.Is(err, ErrDiscontinuity):
+		if r.wrap != nil {
+			return Frame{}, r.wrap(err)
+		}
 		return Frame{}, err
-	case errors.Is(err, io.EOF) && r.loop:
-		return Frame{}, r.endPass(cur)
-	case errors.Is(err, io.EOF):
-		return Frame{}, io.EOF
 	}
-	r.mu.Lock()
-	closed = r.closed
-	r.mu.Unlock()
-	if closed {
-		return Frame{}, errClosed
-	}
-	if r.wrap != nil {
-		return Frame{}, r.wrap(err)
-	}
-	return Frame{}, err
 }
 
 // endPass retires the finished pass of a looping file: ErrDiscontinuity so
@@ -146,8 +208,8 @@ func (r *loopReader) endPass(cur pass) error {
 	if r.frames == 0 {
 		return fmt.Errorf("ingest: %s: loop %s: pass produced no frame", r.what, r.id)
 	}
-	if r.floor != nil && !r.floor.end(r.frames) {
-		return errClosed
+	if r.floor != nil && !r.floor.end(r.frames+r.idle, r.bytes()) {
+		return r.closedErr()
 	}
 	return ErrDiscontinuity
 }
@@ -183,12 +245,16 @@ func (r *loopReader) Stats() map[string]uint64 {
 	return out
 }
 
-// Close implements Reader.
+// Close implements Reader. It ends a wait of the floor and the open of a
+// later pass.
 func (r *loopReader) Close() error {
 	r.mu.Lock()
 	r.closed = true
-	cur := r.cur
+	cur, cancel := r.cur, r.cancelPass
 	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if r.floor != nil {
 		r.floor.stop()
 	}
@@ -200,12 +266,20 @@ func (r *loopReader) Close() error {
 
 // The bounds of a VOD input's passes. A paced pipeline releases a pass's
 // frames by their DTS, so a file whose DTS barely advances (every frame at
-// one DTS, a zero stts delta throughout) would otherwise be read, and looped,
-// as fast as the disk serves it.
+// one DTS, a zero stts delta throughout), or whose samples give no frame,
+// would otherwise be read, and looped, as fast as the disk serves it.
 const (
-	// passFrameSpacing is the least wall time a frame costs that its DTS
-	// does not cover: at most 1000 such frames a second.
+	// passFrameSpacing is the least wall time a frame, or a step of the
+	// file that gave none, costs that its DTS does not cover: at most 1000
+	// such a second.
 	passFrameSpacing = time.Millisecond
+	// passByteRate is the rate, in bytes a second, at which a pass may read
+	// the bytes its DTS does not cover: 128 MiB, about 1 Gbit/s, above the
+	// bitrate of any stream, so a file whose DTS advances never waits on it.
+	passByteRate = 128 << 20
+	// passIdleSteps is how many steps without a frame an MP4 pass takes
+	// before it hands back to the floor (fmp4.FileOptions.IdleSteps).
+	passIdleSteps = 64
 	// passBurst is the spacing a pass may run ahead of its bound.
 	passBurst = 32 * time.Millisecond
 	// passMinWall is the least wall time a pass's DTS must cover or the
@@ -213,12 +287,16 @@ const (
 	passMinWall = 100 * time.Millisecond
 )
 
-// passFloor bounds the rate of a loopReader's passes in real time: frame n
-// of a pass is not returned before the pass's start + n × passFrameSpacing −
-// passBurst − the DTS advance of the pass so far, and the pass does not end
-// before its start + max(that bound, passMinWall) − its DTS advance. A file
-// whose DTS advances never waits, even when read unpaced; one whose DTS does
-// not is read at 1000 frames and 10 passes a second at most. It runs on
+// passFloor bounds the rate of a loopReader's passes in real time. The
+// work of a pass so far is n units, its frames and its steps without a
+// frame, and b bytes read from its file; it costs n × passFrameSpacing +
+// b / passByteRate. Frame n of a pass is not returned, nor is the next step
+// taken after a run of steps without a frame, before the pass's start +
+// that cost − passBurst − the DTS advance of the pass so far; and the pass
+// does not end before its start + max(that bound, passMinWall) − its DTS
+// advance. The pass starts before its file is opened. A file whose DTS
+// advances never waits, even when read unpaced; one whose DTS does not is
+// read at 1000 units, 128 MiB and 10 passes a second at most. It runs on
 // the real clock (wall), never Env.Now, which a test may hold still.
 type passFloor struct {
 	wall func() time.Time
@@ -250,9 +328,9 @@ func waitOrQuit(quit <-chan struct{}, d time.Duration) bool {
 	}
 }
 
-// begin starts a pass.
+// begin starts a pass: no DTS advance until its first frame.
 func (p *passFloor) begin() {
-	p.start, p.seen = p.wall(), false
+	p.start, p.seen, p.first, p.hi = p.wall(), false, 0, 0
 }
 
 // advance returns the DTS advance of the pass so far.
@@ -260,20 +338,31 @@ func (p *passFloor) advance() time.Duration {
 	return media.ToDuration(p.hi - p.first)
 }
 
-// hold waits until frame n (from 1) of the pass, of DTS dts, may be
-// returned; false when the reader was closed meanwhile.
-func (p *passFloor) hold(n int, dts int64) bool {
+// frame records the DTS of a frame of the pass.
+func (p *passFloor) frame(dts int64) {
 	if !p.seen {
 		p.first, p.hi, p.seen = dts, dts, true
 	}
 	p.hi = max(p.hi, dts)
-	return p.until(time.Duration(n)*passFrameSpacing - passBurst - p.advance())
 }
 
-// end waits until a pass of n frames may end; false when the reader was
-// closed meanwhile.
-func (p *passFloor) end(n int) bool {
-	bound := max(time.Duration(n)*passFrameSpacing-passBurst, passMinWall)
+// cost is the wall time n units and b bytes of a pass's work cost.
+func cost(n int, b uint64) time.Duration {
+	// 1<<62 ns is above any real bound, and the sum stays in range.
+	bytes := min(float64(b)/passByteRate*float64(time.Second), 1<<62)
+	return time.Duration(n)*passFrameSpacing + time.Duration(bytes)
+}
+
+// hold waits until the pass may go on after n units (from 1) and b bytes
+// of work; false when the reader was closed meanwhile.
+func (p *passFloor) hold(n int, b uint64) bool {
+	return p.until(cost(n, b) - passBurst - p.advance())
+}
+
+// end waits until a pass of n units and b bytes may end; false when the
+// reader was closed meanwhile.
+func (p *passFloor) end(n int, b uint64) bool {
+	bound := max(cost(n, b)-passBurst, passMinWall)
 	return p.until(bound - p.advance())
 }
 

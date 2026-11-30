@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
@@ -27,7 +28,7 @@ func Schemes() []string { return slices.Clone(inputSchemes) }
 // The texts of a VOD input's own refusals (R-V3, R-V4).
 const (
 	vodNoOptions = "a VOD input has no options: it always loops"
-	vodLowerCase = "a VOD name is lower case: write %s://"
+	vodLowerCase = "a VOD input names its mount in lower case: write %s://"
 )
 
 // reasonError is a refusal shown by its reason alone, with the error it
@@ -119,6 +120,7 @@ func openVOD(ctx context.Context, rawURL string, p parsed, env Env) (Reader, err
 			return nil, fmt.Errorf("ingest: vod: %s: %w", id, openReason(err))
 		}
 		src := &vodFile{f: f}
+		r.read = src.n.Load // the floor's byte term counts the open's reads too
 		var cur pass
 		switch p.box {
 		case vod.ContainerTS:
@@ -167,18 +169,24 @@ func openReason(err error) error {
 
 // vodFile is a file of a mount whose errors never carry its host path: each
 // passes through vod.Cause (the *os.File's errors are *fs.PathErrors that
-// name it). It is never asked its Name.
-type vodFile struct{ f *os.File }
+// name it). It is never asked its Name. It counts the bytes read from it,
+// for the floor's byte term.
+type vodFile struct {
+	f *os.File
+	n atomic.Uint64
+}
 
 // Read implements io.Reader.
 func (v *vodFile) Read(p []byte) (int, error) {
 	n, err := v.f.Read(p)
+	v.n.Add(uint64(max(n, 0)))
 	return n, vod.Cause(err) //nolint:wrapcheck // io.Reader contract: io.EOF passes through unwrapped.
 }
 
 // ReadAt implements io.ReaderAt.
 func (v *vodFile) ReadAt(p []byte, off int64) (int, error) {
 	n, err := v.f.ReadAt(p, off)
+	v.n.Add(uint64(max(n, 0)))
 	return n, vod.Cause(err) //nolint:wrapcheck // io.ReaderAt contract: io.EOF passes through unwrapped.
 }
 

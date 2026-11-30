@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -91,7 +92,8 @@ func TestParseVOD(t *testing.T) {
 		{"movies://a/./b.ts", "ingest: parse movies://a/./b.ts: a segment starts with ."},
 		{"movies://a//b.ts", "ingest: parse movies://a//b.ts: the path has an empty segment"},
 		{"movies://cl%2F../a.ts", `ingest: parse <invalid url>: the path holds "%"`}, // redact cannot read it
-		{"Movies://a.mp4", "ingest: parse Movies://a.mp4: a VOD name is lower case: write movies://"},
+		{"Movies://a.mp4", "ingest: parse Movies://a.mp4: a VOD input names its mount in lower case: write movies://"},
+		{"MOVIES://a.mp4", "ingest: parse MOVIES://a.mp4: a VOD input names its mount in lower case: write movies://"},
 		// As at HEAD, text for text.
 		{"mo_vies://a.ts", "ingest: parse: invalid url <invalid url>"},
 		{"ftp://x/y", `ingest: parse ftp://x/y: unsupported scheme "ftp"`},
@@ -397,9 +399,15 @@ func TestOpenReason(t *testing.T) {
 }
 
 // fakePass yields n frames, all at one DTS, as a file with zero stts deltas does.
-type fakePass struct{ n int }
+// fakePass is a pass of n frames at one DTS, after idle runs of steps
+// without a frame (errIdle).
+type fakePass struct{ n, idle int }
 
 func (p *fakePass) Read() (Frame, error) {
+	if p.idle > 0 {
+		p.idle--
+		return Frame{}, errIdle
+	}
 	if p.n == 0 {
 		return Frame{}, io.EOF
 	}
@@ -490,9 +498,90 @@ func TestVODEqualDTS(t *testing.T) {
 	select {
 	case err := <-done:
 		assert.ErrorIs(t, err, errClosed)
+		assert.EqualError(t, err, "ingest: vod: closed", "a VOD reader's prefix")
 	case <-time.After(time.Second):
 		t.Fatal("Read did not stop after Close")
 	}
+}
+
+// TestVODFloorWork pins the floor's other terms: a step of the file without
+// a frame costs what a frame does, the bytes a pass read from its file cost
+// at passByteRate, and the pass's clock starts before its file is opened.
+func TestVODFloorWork(t *testing.T) {
+	wall := &fakeWall{t: time.Unix(5000, 0)}
+	r := &loopReader{what: "vod", id: "m://a.mp4", loop: true, done: map[string]uint64{}, floor: newPassFloor()}
+	r.floor.wall, r.floor.wait = wall.now, wall.wait
+	run := func(t *testing.T, frames int, open func(context.Context) (pass, error)) time.Duration {
+		t.Helper()
+		r.open = open
+		wall.mu.Lock()
+		before := wall.waited
+		wall.mu.Unlock()
+		require.Len(t, readPass(t, r), frames)
+		wall.mu.Lock()
+		defer wall.mu.Unlock()
+		return wall.waited - before
+	}
+
+	// 10 runs of passIdleSteps steps without a frame, then one frame.
+	got := run(t, 1, func(context.Context) (pass, error) { return &fakePass{n: 1, idle: 10}, nil })
+	assert.Equal(t, time.Duration(10*passIdleSteps+1)*passFrameSpacing-passBurst, got)
+
+	// One frame after 128 MiB read: one second more.
+	got = run(t, 1, func(context.Context) (pass, error) {
+		r.read = func() uint64 { return passByteRate }
+		return &fakePass{n: 1}, nil
+	})
+	r.read = nil
+	assert.Equal(t, time.Second+passFrameSpacing-passBurst, got)
+
+	// An open that took 300 ms of the pass's 500 frames' bound.
+	got = run(t, 500, func(context.Context) (pass, error) {
+		wall.mu.Lock()
+		wall.t = wall.t.Add(300 * time.Millisecond)
+		wall.mu.Unlock()
+		return &fakePass{n: 500}, nil
+	})
+	assert.Equal(t, 500*passFrameSpacing-passBurst-300*time.Millisecond, got)
+}
+
+// TestVODCloseEndsOpen pins that Close ends the open of a later pass (a .ts
+// file without a PMT is scanned to its end), and that Read then returns
+// the reader's closed error.
+func TestVODCloseEndsOpen(t *testing.T) {
+	r := &loopReader{what: "vod", id: "m://a.ts", loop: true, done: map[string]uint64{}}
+	r.open = func(context.Context) (pass, error) { return &fakePass{n: 1}, nil }
+	require.NoError(t, r.openPass(context.Background()))
+	require.Len(t, readPass(t, r), 1)
+	entered := make(chan struct{})
+	r.open = func(ctx context.Context) (pass, error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, fmt.Errorf("scan: %w", ctx.Err())
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Read()
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next pass was not opened")
+	}
+	require.NoError(t, r.Close())
+	select {
+	case err := <-done:
+		assert.EqualError(t, err, "ingest: vod: closed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not end the open")
+	}
+	// A reader closed before its next pass opens it with a done context.
+	r = &loopReader{what: "file", id: "a.ts", loop: true, done: map[string]uint64{}}
+	require.NoError(t, r.Close())
+	assert.Error(t, r.passContext().Err())
+	_, err := r.Read()
+	assert.EqualError(t, err, "ingest: file: closed")
 }
 
 // TestVODReadError pins a pass's read error: the input's URL first, and no host path.

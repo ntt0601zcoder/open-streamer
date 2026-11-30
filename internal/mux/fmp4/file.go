@@ -8,7 +8,6 @@ import (
 	"math"
 	"math/bits"
 	"slices"
-	"strings"
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
@@ -21,7 +20,17 @@ type FileOptions struct {
 	// a pass with the same parameters hands out the same Config pointers;
 	// nil: the File's own.
 	Cache *media.ConfigCache
+	// IdleSteps, when above 0, bounds the work of one Next that finds no
+	// frame: after that many steps in a row queued none (a sample its
+	// demuxer drops or an empty one, a fragment whose samples it drops),
+	// Next returns ErrIdle, and the call after it goes on where it
+	// stopped. A caller that bounds its rate then sees that work too.
+	IdleSteps int
 }
+
+// ErrIdle is returned by Next, with FileOptions.IdleSteps set, when that
+// many steps in a row queued no frame. It ends nothing.
+var ErrIdle = errors.New("fmp4: file: no frame in the steps allowed")
 
 // FileStats counts what a File dropped or ignored.
 type FileStats struct {
@@ -58,6 +67,7 @@ const maxHeldFragments = 2
 // arrival order (FileStats.FragmentOrderOverflow).
 type File struct {
 	r     io.ReaderAt
+	idle  int // FileOptions.IdleSteps
 	size  int64
 	win   boxWindow
 	d     *Demuxer
@@ -89,9 +99,11 @@ type heldFrame struct {
 
 // OpenFile reads the movie box of a file of size bytes and prepares its
 // tracks. A track that cannot be read is skipped with a reason (Skipped);
-// a file without a track to read is an error, as is a fragmented file with
-// no sample in its moov and no fragment. Only the movie box and box headers
-// are read here: samples are read one by one by Next.
+// a file without a track to read is an error, which lists the first
+// maxReasons reasons, as is a movie box with more than maxTraks tracks and
+// a fragmented file with no sample in its moov and no fragment. Only the
+// movie box and box headers are read here: samples are read one by one by
+// Next.
 func OpenFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 	f, err := openFile(r, size, opt)
 	if err != nil {
@@ -104,7 +116,7 @@ func openFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 	if size < 0 {
 		return nil, fmt.Errorf("negative size %d", size)
 	}
-	f := &File{r: r, size: size, win: boxWindow{r: r, size: size}, d: emptyDemuxer(opt.Cache)}
+	f := &File{r: r, idle: opt.IdleSteps, size: size, win: boxWindow{r: r, size: size}, d: emptyDemuxer(opt.Cache)}
 	mb, err := f.win.findMoov()
 	if err != nil {
 		return nil, err
@@ -137,7 +149,7 @@ func openFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 		}
 	}
 	if len(f.d.tracks) == 0 {
-		return nil, fmt.Errorf("no supported track (%s)", strings.Join(f.d.skipped, "; "))
+		return nil, fmt.Errorf("no supported track (%s)", reasonList(f.d.skipped))
 	}
 	n := len(f.d.tracks)
 	f.last, f.seen = make([]int64, n), make([]bool, n)
@@ -435,11 +447,16 @@ func addTime(a, b int64) (int64, error) {
 // Next returns the next frame, io.EOF after the last one. A sample outside
 // the file, a malformed fragment or a time out of range ends the file with
 // an error naming the track and the sample or the fragment, after the
-// frames before it; every later call returns the same error.
+// frames before it; every later call returns the same error. With
+// FileOptions.IdleSteps set, it returns ErrIdle after that many steps
+// without a frame, and the next call goes on.
 func (f *File) Next() (media.Frame, error) {
-	for len(f.queue) == 0 {
+	for idle := 0; len(f.queue) == 0; idle++ {
 		if f.err != nil {
 			return media.Frame{}, f.err
+		}
+		if f.idle > 0 && idle == f.idle {
+			return media.Frame{}, ErrIdle
 		}
 		if err := f.step(); err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -510,48 +527,48 @@ func (f *File) readSample() error {
 
 // fragStep queues the held frame with the smallest DTS, ties in track
 // order, once every track holds a frame or no fragment is left; until then
-// it reads fragments, unless a track holds more than maxHeldFragments
+// it reads a fragment, unless a track holds more than maxHeldFragments
 // fragments or the held frames pass MaxFragmentBytes, when the frame is
 // queued anyway and counted.
 func (f *File) fragStep() error {
-	for {
-		ready := f.fragEnd
-		if !ready {
-			ready = true
-			for _, h := range f.held {
-				if len(h) == 0 {
-					ready = false
-					break
-				}
-			}
-		}
-		over := !ready && (f.heldN > MaxFragmentBytes || slices.Max(f.holds) > maxHeldFragments)
-		if ready || over {
-			k := -1
-			for i, h := range f.held {
-				if len(h) > 0 && (k < 0 || h[0].fr.DTS < f.held[k][0].fr.DTS) {
-					k = i
-				}
-			}
-			if k < 0 {
-				if f.fragErr != nil {
-					return f.fragErr
-				}
-				return io.EOF
-			}
-			if over {
-				f.stats.FragmentOrderOverflow++
-			}
-			f.queue = append(f.queue, f.pop(k))
-			return nil
-		}
-		if err := f.readFragment(); err != nil {
-			f.fragEnd = true
-			if !errors.Is(err, io.EOF) {
-				f.fragErr = err
+	ready := f.fragEnd
+	if !ready {
+		ready = true
+		for _, h := range f.held {
+			if len(h) == 0 {
+				ready = false
+				break
 			}
 		}
 	}
+	over := !ready && (f.heldN > MaxFragmentBytes || slices.Max(f.holds) > maxHeldFragments)
+	if ready || over {
+		k := -1
+		for i, h := range f.held {
+			if len(h) > 0 && (k < 0 || h[0].fr.DTS < f.held[k][0].fr.DTS) {
+				k = i
+			}
+		}
+		if k < 0 {
+			if f.fragErr != nil {
+				return f.fragErr
+			}
+			return io.EOF
+		}
+		if over {
+			f.stats.FragmentOrderOverflow++
+		}
+		f.queue = append(f.queue, f.pop(k))
+		return nil
+	}
+	// One fragment a step: Next counts the steps that queue nothing.
+	if err := f.readFragment(); err != nil {
+		f.fragEnd = true
+		if !errors.Is(err, io.EOF) {
+			f.fragErr = err
+		}
+	}
+	return nil
 }
 
 // pop takes the first held frame of track k.

@@ -173,15 +173,31 @@ func (t *trakInfo) name() string {
 	return fmt.Sprintf("track at %d", t.ref.start)
 }
 
+// maxTraks bounds the traks of a movie box: a file with more is refused,
+// so that the skip reasons of its tracks (Skipped, the open error) stay
+// few. Each trak is checked on its own bytes, so maxBoxNames does not
+// bound their count.
+const maxTraks = 64
+
 // scanMoov walks a movie box by its box headers only: the movie timescale,
 // the mvex, and each trak, whose QuickTime sound descriptions of version 1
 // and 2 it rewrites in place (patchSoundEntry). m holds the whole moov box,
-// its payload starting at body. Sizes are checked against their parents.
+// its payload starting at body. Sizes are checked against their parents; a
+// moov with more than maxTraks traks is refused.
 func scanMoov(m []byte, body int) (moovInfo, error) {
 	var info moovInfo
 	kids, err := walkBoxes(m[body:])
 	if err != nil {
 		return info, fmt.Errorf("moov: %w", err)
+	}
+	traks := 0
+	for _, c := range kids {
+		if c.typ == "trak" {
+			traks++
+		}
+	}
+	if traks > maxTraks {
+		return info, fmt.Errorf("moov: %d tracks, want at most %d", traks, maxTraks)
 	}
 	for _, c := range kids {
 		c = shiftRef(c, body)

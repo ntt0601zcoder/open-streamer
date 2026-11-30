@@ -126,9 +126,9 @@ func childStart(typ string, payload []byte) (int, bool) {
 // whatever a decoder does. The bound leaves room for real files: each track
 // of a moov holds about 8 (an encrypted one about 11), so a muxed HLS init of
 // many tracks stays far under it, as do the fixtures (at most 23); and
-// recursion 1024 deep costs mp4ff well under a megabyte of stack and no
-// noticeable time, where a million levels overflowed the stack and 20,000
-// took seconds.
+// recursion 1024 deep costs mp4ff about a megabyte of stack (≈1 MiB
+// measured at 1019 levels) and no noticeable time, where a million levels
+// overflowed the stack and 20,000 took seconds.
 const maxBoxNames = 1024
 
 // errBoxNames reports a box holding more than maxBoxNames container types.

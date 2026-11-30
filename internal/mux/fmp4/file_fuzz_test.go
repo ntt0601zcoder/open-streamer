@@ -60,6 +60,10 @@ func FuzzFile(f *testing.F) {
 	// A leaf whose declared size covers a nest mp4ff goes on into.
 	f.Add(withMoovChild(f, build(f, c, shape{}), mkBox("trak", mkBox("moov", btrtOver(nest("udta", 100, nil))))))
 	f.Add(bytes.Join([][]byte{init, frags[0], mkBox("moof", btrtOver(nest("traf", 100, nil)))}, nil))
+	// Empty traks: as many as a moov may hold, and one more.
+	for _, n := range []int{64, 65} {
+		f.Add(append(mkBox("ftyp", []byte("isom"), u32(0)), mkBox("moov", bytes.Repeat(mkBox("trak"), n))...))
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		file, err := fmp4.OpenFile(bytes.NewReader(b), int64(len(b)), fmp4.FileOptions{})
 		if err != nil {

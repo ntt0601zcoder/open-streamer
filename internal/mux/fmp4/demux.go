@@ -153,9 +153,21 @@ func newDemuxer(init []byte, cache *media.ConfigCache) (*Demuxer, error) {
 		}
 	}
 	if len(d.tracks) == 0 {
-		return nil, fmt.Errorf("no supported track (%s)", strings.Join(d.skipped, "; "))
+		return nil, fmt.Errorf("no supported track (%s)", reasonList(d.skipped))
 	}
 	return d, nil
+}
+
+// maxReasons bounds the skip reasons an open error lists: the text of an
+// error goes to a log line and a stream's last_error at every retry.
+const maxReasons = 8
+
+// reasonList joins the first maxReasons skip reasons, and counts the rest.
+func reasonList(skipped []string) string {
+	if len(skipped) <= maxReasons {
+		return strings.Join(skipped, "; ")
+	}
+	return fmt.Sprintf("%s; and %d more", strings.Join(skipped[:maxReasons], "; "), len(skipped)-maxReasons)
 }
 
 // addTrack keeps trak, or returns why it is skipped.

@@ -13,8 +13,8 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
-// TestSchemesReserved pins R-V3: a scheme parse accepts can never name a mount, so adding one to parse without
-// reserving it fails here.
+// TestSchemesReserved pins R-V3: a scheme parse knows (Schemes: those it accepts, and file, which it refuses and
+// ParseDev accepts) can never name a mount, in any case, so adding one to parse without reserving it fails here.
 func TestSchemesReserved(t *testing.T) {
 	s := Schemes()
 	require.NotEmpty(t, s)
@@ -30,8 +30,8 @@ func TestSchemesReserved(t *testing.T) {
 		p, _ = parse(strings.ToUpper(scheme) + "://h/x.ts")
 		assert.Empty(t, p.vod, "%s took the VOD branch", strings.ToUpper(scheme))
 	}
-	// Every scheme parse's switch handles is listed: each one, written alone, fails with something other than
-	// "unsupported scheme".
+	// Each listed scheme is one parse's switch handles: written alone, it parses, or fails with something other
+	// than "unsupported scheme". (A scheme the switch handles that Schemes does not list is not found here.)
 	for _, scheme := range s {
 		_, err := parse(scheme + "://")
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/Eyevinn/mp4ff/mp4"
@@ -815,6 +816,54 @@ func (r *readerAt) ReadAt(p []byte, off int64) (int, error) {
 	return len(p), nil
 }
 
+// TestFileIdleSteps pins FileOptions.IdleSteps: after that many steps in a
+// row without a frame (an empty sample, a fragment read), Next returns
+// ErrIdle and the next call goes on; the frames are those of a read
+// without it.
+func TestFileIdleSteps(t *testing.T) {
+	c := loadClip(t)
+	idleRead := func(t *testing.T, b []byte, steps int) (frames []media.Frame, idles int) {
+		t.Helper()
+		f := open(t, b, fmp4.FileOptions{IdleSteps: steps})
+		for {
+			fr, err := f.Next()
+			switch {
+			case errors.Is(err, fmp4.ErrIdle):
+				idles++
+				continue
+			case errors.Is(err, io.EOF):
+				return frames, idles
+			}
+			require.NoError(t, err)
+			frames = append(frames, fr)
+		}
+	}
+	// The first 20 video and 40 audio samples empty, dropped: about 60
+	// steps in a row without a frame.
+	b := build(t, c, shape{hook: func(tr []*trackSpec) {
+		for i := range 40 {
+			tr[0].sizes[i/2], tr[1].sizes[i] = 0, 0
+		}
+	}})
+	want := readFrames(t, b)
+	got, idles := idleRead(t, b, 1)
+	equalFrames(t, want, got)
+	assert.GreaterOrEqual(t, idles, 1)
+	got, idles = idleRead(t, b, 8)
+	equalFrames(t, want, got)
+	assert.Positive(t, idles, "a run of 60 empty samples passes 8 steps")
+	got, idles = idleRead(t, b, 1000)
+	equalFrames(t, want, got)
+	assert.Zero(t, idles)
+	// A fragmented file: each fragment read is a step without a frame.
+	b = fixture(t, fragPath)
+	_, frags := splitFile(t, b)
+	want = readFrames(t, b)
+	got, idles = idleRead(t, b, 1)
+	equalFrames(t, want, got)
+	assert.GreaterOrEqual(t, idles, len(frags))
+}
+
 func TestFileHostile(t *testing.T) {
 	c := loadClip(t)
 	openErr := func(t *testing.T, b []byte) error {
@@ -923,6 +972,34 @@ func TestFileHostile(t *testing.T) {
 		err := openErr(t, b)
 		assert.EqualError(t, err, "fmp4: file: no supported track (track 1: compact sample sizes (stz2) are not supported; "+
 			"track 2: 2 sample descriptions, want one)")
+	})
+
+	t.Run("many tracks", func(t *testing.T) {
+		// A moov of empty traks: each one a skip reason, 28 bytes of error
+		// text. More than 64 traks is refused from their count, whatever the
+		// moov's size; up to 64, the error lists 8 reasons and counts the
+		// rest (final review, finding 1).
+		b := build(t, c, shape{})
+		for _, n := range []int{63, 100_000} {
+			err := openErr(t, withMoovChild(t, b, bytes.Repeat(mkBox("trak"), n)))
+			assert.EqualError(t, err, fmt.Sprintf("fmp4: file: moov: %d tracks, want at most 64", n+2))
+		}
+		// 64 traks: the two good ones are kept, the 62 others skipped.
+		f := open(t, withMoovChild(t, b, bytes.Repeat(mkBox("trak"), 62)), fmp4.FileOptions{})
+		assert.Len(t, f.Skipped(), 62)
+		assert.Len(t, f.Kinds(), 2)
+		// 64 traks, none kept.
+		only := append(bytes.Clone(ftyp), mkBox("moov", bytes.Repeat(mkBox("trak"), 64))...)
+		err := openErr(t, only)
+		assert.Less(t, len(err.Error()), 1<<10)
+		assert.True(t, strings.HasPrefix(err.Error(), "fmp4: file: no supported track ("), err.Error())
+		assert.True(t, strings.HasSuffix(err.Error(), "; and 56 more)"), err.Error())
+		assert.Equal(t, 8, strings.Count(err.Error(), "; "), "8 reasons, then the count: %s", err)
+		// The Demuxer of an init segment lists its reasons the same way.
+		_, err = fmp4.NewDemuxer(only)
+		require.Error(t, err)
+		assert.Less(t, len(err.Error()), 1<<10)
+		assert.True(t, strings.HasSuffix(err.Error(), "; and 56 more)"), err.Error())
 	})
 
 	t.Run("sample past the end", func(t *testing.T) {

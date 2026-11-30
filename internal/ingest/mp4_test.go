@@ -34,7 +34,7 @@ func TestMP4PassStats(t *testing.T) {
 	assert.Equal(t, []media.Kind{media.KindVideo, media.KindAudio}, p.Kinds())
 	want := []string{
 		"clamped_overlaps", "decode_errors", "dropped_empty", "dropped_no_config", "dropped_pts_before_dts",
-		"edits_ignored",
+		"edits_ignored", "fragment_order_overflow",
 	}
 	assert.Equal(t, want, slices.Sorted(maps.Keys(p.Stats())))
 	n := 0
@@ -42,6 +42,9 @@ func TestMP4PassStats(t *testing.T) {
 		_, err := p.Read()
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if errors.Is(err, errIdle) {
+			continue
 		}
 		require.NoError(t, err)
 		n++
