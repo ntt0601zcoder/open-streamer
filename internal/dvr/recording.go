@@ -100,9 +100,9 @@ type recording struct {
 	done    chan struct{}
 	readyCh chan struct{}
 	reqs    atomic.Uint32
-	posted  atomic.Uint64 // wake-ups posted: an item queued or dropped, a request
-	handled atomic.Uint64 // the posts the writer had seen when it last went idle
-	halting atomic.Bool   // stopping(): every later Close is GapServerStopped
+	posted  atomic.Uint64 // test support (idle): wake-ups posted, a segment queued or dropped or a request
+	handled atomic.Uint64 // test support (idle): the posts the writer had seen when it last went idle
+	halting atomic.Bool   // stopping(): every later Close is StopServerStopped
 	onDrop  func(reason string)
 
 	loads loadCache
@@ -134,7 +134,7 @@ type recording struct {
 	cuts     uint64 // moves with the floor and with every chunk that leaves the index
 	// Counters and errors.
 	dropped     Dropped
-	recoveries  uint64 // recoveries that cut a torn tail
+	recoveries  uint64 // recoveries that cut a torn tail; read by tests until Task 8's metrics
 	lastErr     string
 	lastErrAt   time.Time
 	shownFailed bool
@@ -271,7 +271,7 @@ func (rec *recording) ask(bit uint32) {
 	rec.wake(rec.rsig)
 }
 
-// idle reports whether the open has ended and the writer has handled everything posted so far.
+// idle reports whether the open has ended and the writer has handled everything posted so far. Test support.
 func (rec *recording) idle() bool {
 	select {
 	case <-rec.readyCh:
@@ -312,7 +312,7 @@ func (rec *recording) close(ctx context.Context) error {
 // sync, and to seal it if no feed is attached.
 func (rec *recording) tick() { rec.ask(reqTick) }
 
-// stopping makes every later Close a GapServerStopped.
+// stopping makes every later Close a StopServerStopped.
 func (rec *recording) stopping() { rec.halting.Store(true) }
 
 // setOnDrop sets the hook the writer calls at the first drop of each run of drops, with "queue" or "write"
@@ -429,8 +429,7 @@ func (rec *recording) timeline(from, to time.Time, limit int) Timeline {
 }
 
 // mergeRanges appends a chunk's ranges to the ranges of the chunks before it, by R-DV23's 1 s rule: a range that
-// starts within 1 s of the latest end continues it. It is the one place that decides what is one range, with
-// addRange (a chunk's own ranges as the writer builds them).
+// starts within 1 s of the latest end continues it.
 func mergeRanges(all, next []rangeRec) []rangeRec {
 	for _, r := range next {
 		all = addRange(all, r.FromUS, r.ToUS)
@@ -438,7 +437,9 @@ func mergeRanges(all, next []rangeRec) []rangeRec {
 	return all
 }
 
-// addRange adds the walls of a segment, or of a range, to ascending ranges by R-DV23's 1 s rule.
+// addRange adds the walls of a segment, or of a range, to ascending ranges by R-DV23's 1 s rule. It is the one
+// place that decides what is one range: a summary's ranges (summarize), the live chunk's and the merge across
+// chunks all go through it.
 func addRange(rs []rangeRec, from, to int64) []rangeRec {
 	if n := len(rs); n > 0 && from-rs[n-1].ToUS <= gapUS {
 		rs[n-1].ToUS = max(rs[n-1].ToUS, to)
@@ -886,7 +887,7 @@ func (lc *loadCache) drop() {
 	lc.order = nil
 }
 
-// size returns the number of indexes kept.
+// size returns the number of indexes kept. Test support.
 func (lc *loadCache) size() int {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()

@@ -26,8 +26,6 @@ type counters struct {
 	DSeq    uint64            `json:"dseq"`
 	N       map[int]uint64    `json:"n"`
 	Maps    map[string]mapRef `json:"maps"`
-	End     string            `json:"end,omitempty"`     // the reason the last session ended; "" while one is open
-	EndSeq  uint64            `json:"end_seq,omitempty"` // Seq when End was set: End is newer than a chunk whose last seq is below it
 }
 
 // summary is a sealed chunk's .sum.
@@ -38,8 +36,7 @@ type summary struct {
 	Bytes       int64             `json:"bytes"`         // .dat + .idx
 	FromUS      int64             `json:"from_us"`       // the first segment's wall start
 	ToUS        int64             `json:"to_us"`         // the largest wall end
-	Ranges      []rangeRec        `json:"ranges"`        // recorded wall intervals (R-DV23's 1 s rule), each with its gap's reason
-	End         string            `json:"end,omitempty"` // the reason of the chunk's trailing e record; "" when it does not end in one
+	Ranges      []rangeRec        `json:"ranges"`        // recorded wall intervals (R-DV23's 1 s rule, addRange)
 	Tracks      map[int][2]uint64 `json:"tracks"`        // per track: its first and last n in the chunk
 	Periods     []uint32          `json:"periods"`       // every period with a p record in the chunk
 	MaxExtinfMS int64             `json:"max_extinf_ms"` // the largest of every part's duration and every segment's, ms, rounded as EXTINF prints
@@ -215,8 +212,7 @@ type index struct {
 	head       bool
 	first      map[int]uint64 // per track, its first n in the chunk
 	last       map[int]uint64 // per track, its last n in the chunk
-	end        string         // the reason of the last e record when no segment follows it
-	sessions   bool           // a p or e record named a session
+	sessions   bool           // a p record named a session
 	maxSession uint64
 	datEnd     int64 // the end of the last byte a record names
 }
@@ -255,7 +251,7 @@ func (ix *index) check(r *record, datSize int64) error {
 		return ix.checkTrack(&r.k, datSize)
 	case kindSegment:
 		return ix.checkSegment(&r.s, datSize)
-	case kindEnd, kindSync:
+	case kindSync:
 	default:
 		return errTorn
 	}
@@ -338,10 +334,6 @@ func (ix *index) apply(r *record) {
 			ix.datEnd = max(ix.datEnd, p.Data.Off+p.Data.Len)
 		}
 		ix.c.segs = append(ix.c.segs, r.s)
-		ix.end = ""
-	case kindEnd:
-		ix.end = r.e.Reason
-		ix.session(r.e.Session)
 	case kindSync:
 	}
 }
@@ -369,7 +361,6 @@ func (ix *index) summarize(bytes int64) summary {
 		First:   c.segs[0].Seq,
 		Last:    c.segs[len(c.segs)-1].Seq,
 		Bytes:   bytes,
-		End:     ix.end,
 		Tracks:  make(map[int][2]uint64, len(ix.first)),
 		Periods: slices.Sorted(maps.Keys(c.periods)),
 		Ranges:  []rangeRec{},
@@ -381,20 +372,10 @@ func (ix *index) summarize(bytes int64) summary {
 		seg := &c.segs[i]
 		p := c.periods[seg.Period]
 		from, to := wallUS(p, seg.Start), wallUS(p, seg.End)
-		switch {
-		case i == 0:
+		if i == 0 {
 			s.FromUS, s.ToUS = from, to
-			s.Ranges = append(s.Ranges, rangeRec{FromUS: from, ToUS: to, Gap: seg.Gap})
-		case from-s.Ranges[len(s.Ranges)-1].ToUS > gapUS:
-			reason := seg.Gap
-			if reason == "" {
-				reason = GapUnknown
-			}
-			s.Ranges = append(s.Ranges, rangeRec{FromUS: from, ToUS: to, Gap: reason})
-		default:
-			cur := &s.Ranges[len(s.Ranges)-1]
-			cur.ToUS = max(cur.ToUS, to)
 		}
+		s.Ranges = addRange(s.Ranges, from, to)
 		s.ToUS = max(s.ToUS, to)
 		s.MaxExtinfMS = max(s.MaxExtinfMS, extinfMS(media.ToDuration(seg.Dur)))
 		for _, part := range seg.Parts {
@@ -408,7 +389,7 @@ func (ix *index) summarize(bytes int64) summary {
 // next returns the counters after the chunk's own records.
 func (ix *index) next() counters {
 	c := &ix.c
-	n := counters{Seq: c.id, N: map[int]uint64{}, Maps: map[string]mapRef{}, End: ix.end}
+	n := counters{Seq: c.id, N: map[int]uint64{}, Maps: map[string]mapRef{}}
 	if len(c.segs) > 0 {
 		last := &c.segs[len(c.segs)-1]
 		n.Seq, n.DSeq = last.Seq+1, last.DSeq+b2u(last.Disc)
@@ -430,9 +411,6 @@ func (ix *index) next() counters {
 				n.Maps[p.R] = mapRef{seg.Period, p.Track}
 			}
 		}
-	}
-	if n.End != "" {
-		n.EndSeq = n.Seq
 	}
 	return n
 }
@@ -614,14 +592,6 @@ func (w *chunkWriter) segment(s segRec, parts [][]byte) (segRec, error) {
 		return segRec{}, err
 	}
 	return s, nil
-}
-
-// end writes a session's end.
-func (w *chunkWriter) end(e endRec) error {
-	if err := w.usable(); err != nil {
-		return err
-	}
-	return w.record(&record{kind: kindEnd, e: e})
 }
 
 // sync is R-DV8's marker: fsync .dat, append a y record, fsync .idx. The first sync also syncs the directory, so

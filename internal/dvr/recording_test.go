@@ -43,7 +43,7 @@ func TestRecordAndReopen(t *testing.T) {
 		fed = append(fed, g)
 	}
 	drain(t, rec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	closeRec(t, rec)
 	before := rec.info()
 
@@ -83,7 +83,6 @@ func TestRecordAndReopen(t *testing.T) {
 			assert.Equal(t, fed[i].Parts[j].Data, readPath(t, path, sp))
 		}
 		assert.Empty(t, sg.Gaps)
-		assert.Empty(t, sg.Gap, "no reason is stored")
 	}
 	for _, tr := range []int{0, 1} {
 		path, sp, ok := rec.locateInit(tr, 0)
@@ -152,7 +151,7 @@ func TestSessionsAndPeriods(t *testing.T) {
 	feed(clk, f, s1, 5, 2*sec)
 	s2 := newSrc(e2)
 	feed(clk, f, s2, 5, 2*sec)
-	f.Close(GapStreamRestarted)
+	f.Close(StopStreamRestarted)
 	f = rec.begin(twoSec, day)
 	e3 := epoch(1, 0, t0.Add(60*time.Second), vid(0), aud(1))
 	s3 := newSrc(e3)
@@ -187,7 +186,7 @@ func TestSessionInsideEpoch(t *testing.T) {
 	f := rec.begin(twoSec, day)
 	s := newSrc(ep)
 	feed(clk, f, s, 30, 2*sec)
-	f.Close(GapDVROff)
+	f.Close(StopDVROff)
 	drain(t, rec)
 
 	f = rec.begin(twoSec, day)
@@ -230,7 +229,7 @@ func TestClockSteppedBack(t *testing.T) {
 			s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
 			feed(clk, f, s, 5, 2*sec)
 			end := s.end()
-			f.Close(GapStreamRestarted)
+			f.Close(StopStreamRestarted)
 
 			f = rec.begin(twoSec, day)
 			e1 := epoch(0, 0, end.Add(-tc.back), vid(0), aud(1))
@@ -259,13 +258,13 @@ func TestRenditionLabels(t *testing.T) {
 	f := rec.begin(twoSec, day)
 	s := newSrc(epoch(0, 0, t0, vid(0), aud(1), aud(2)))
 	feed(clk, f, s, 3, 2*sec)
-	f.Close(GapStreamRestarted)
+	f.Close(StopStreamRestarted)
 
 	f = rec.begin(Session{Target: 2 * sec, ABR: true}, day)
 	abr := epoch(0, 0, s.end(), vid(0), vid(1), vid(2), aud(3))
 	s = newSrc(abr)
 	feed(clk, f, s, 3, 2*sec)
-	f.Close(GapStreamRestarted)
+	f.Close(StopStreamRestarted)
 	drain(t, rec)
 	tickNow(t, rec) // no feed: the chunk is sealed
 
@@ -306,14 +305,14 @@ func TestRenditionLabels(t *testing.T) {
 	}
 
 	// After a reopen the inits are read back from the chunk that holds them.
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	closeRec(t, rec)
 	rec = open(t, dir, env)
 	f = rec.begin(twoSec, day)
 	s = newSrc(epoch(0, 0, s.end().Add(time.Second), vid(0), aud(1)))
 	feed(clk, f, s, 1, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	tickNow(t, rec)
 	sweepDelete(t, dir, 6)
@@ -374,7 +373,7 @@ func nextNumbers(t *testing.T, rec *recording, clk *fakeClock, wall time.Time) (
 	for _, p := range w.Segs[0].Parts {
 		n[p.Track] = p.N
 	}
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	return w.Segs[0].Seq, n, w.Segs[0].Period
 }
@@ -387,7 +386,7 @@ func TestCountersNeverRepeat(t *testing.T) {
 	f := rec.begin(twoSec, day)
 	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
 	feed(clk, f, s, 10, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	tickNow(t, rec)
 	for _, id := range chunkIDs(t, dir, "sum") {
@@ -477,7 +476,7 @@ func TestCountersWitness(t *testing.T) {
 	for range 2 {
 		f := rec.begin(twoSec, day)
 		feed(clk, f, s, 5, 2*sec)
-		f.Close(GapStreamStopped)
+		f.Close(StopStreamStopped)
 		drain(t, rec)
 		tickNow(t, rec)
 	}
@@ -589,12 +588,12 @@ func TestMetaWrittenOnce(t *testing.T) {
 	f := rec.begin(twoSec, day)
 	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
 	feed(clk, f, s, 3, 2*sec)
-	f.Close(GapStreamRestarted)
+	f.Close(StopStreamRestarted)
 	drain(t, rec)
 	assert.Equal(t, metaJSON{V: 1, ASTUS: t0.UnixMicro()}, readMeta())
 	f = rec.begin(twoSec, day)
 	feed(clk, f, newSrc(epoch(0, 0, s.end().Add(time.Minute), vid(0), aud(1))), 3, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	assert.Equal(t, t0.UnixMicro(), readMeta().ASTUS)
 	closeRec(t, rec)
@@ -624,7 +623,7 @@ func TestLimitsPersist(t *testing.T) {
 	rec := open(t, dir, env)
 	f := rec.begin(twoSec, Limits{RetentionHours: 48})
 	feed(clk, f, newSrc(epoch(0, 0, t0, vid(0), aud(1))), 1, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	assert.Equal(t, limitsJSON{RetentionHours: 48}, readLimits())
 	closeRec(t, rec)
@@ -659,7 +658,7 @@ func TestNoLimitsFile(t *testing.T) {
 	rec := open(t, dir, env)
 	f := rec.begin(twoSec, day)
 	feed(clk, f, newSrc(epoch(0, 0, t0, vid(0), aud(1))), 2, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	closeRec(t, rec)
 	require.NoError(t, os.Remove(filepath.Join(dir, limitsFile)))
 	rec = open(t, dir, env)
@@ -687,7 +686,7 @@ func TestTargetDurationNeverLowers(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 5, w.TargetDur)
 	assert.Equal(t, 2*sec, w.Target)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	closeRec(t, rec)
 	rec = open(t, dir, env)
 	w, ok = rec.run(4, 5)
@@ -757,7 +756,6 @@ func writeFailCase(t *testing.T, fail func(name string, datWrites, idxWrites int
 		}
 		assert.Equal(t, i == 5, sg.Disc, "segment %d", i)
 	}
-	assert.Empty(t, w.Segs[5].Gap, "no reason is stored")
 	tl := rec.timeline(time.Time{}, time.Time{}, 0)
 	assert.Equal(t, []Gap{{Start: micro(t0.Add(10 * time.Second)), End: micro(t0.Add(14 * time.Second))}}, tl.Gaps)
 	assert.Equal(t, []uint64{0, 5}, chunkIDs(t, dir, "idx"), "a new chunk after the failure")
@@ -865,7 +863,7 @@ func TestOpenOnce(t *testing.T) {
 			case 1:
 				results[i] = rec.info().Segments
 			default:
-				rec.begin(twoSec, day).Close(GapStreamStopped)
+				rec.begin(twoSec, day).Close(StopStreamStopped)
 				results[i] = 9
 			}
 		}()
@@ -963,7 +961,7 @@ func TestNoIOOnCallers(t *testing.T) {
 			clk.Set(s.end())
 			f.Segment(g, s.ep)
 		}
-		f.Close(GapStreamStopped)
+		f.Close(StopStreamStopped)
 		_ = rec.info()
 		_ = rec.timeline(time.Time{}, time.Time{}, 10)
 		_ = rec.limits()
@@ -1015,7 +1013,7 @@ func TestWriterMakesDir(t *testing.T) {
 	f := rec.begin(twoSec, day)
 	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
 	feed(clk, f, s, 2, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	tickNow(t, rec)
 	require.NoError(t, os.RemoveAll(dir))
@@ -1045,7 +1043,7 @@ func TestSeekAndWalls(t *testing.T) {
 		settle(rec)
 		walls = append(walls, [2]time.Time{micro(s.ep.WallAt(g.Start)), micro(s.ep.WallAt(g.End))})
 	}
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	closeRec(t, rec)
 
 	spy := newSpy(nil)
@@ -1101,10 +1099,10 @@ func TestFeedCloseReturns(t *testing.T) {
 	env, _ := testEnv(t)
 	rec := open(t, t.TempDir(), env)
 	f := rec.begin(twoSec, day)
-	assert.Equal(t, GapStreamStopped, f.Close(GapStreamStopped))
-	assert.Equal(t, GapStreamStopped, f.Close(GapDVROff), "a second Close changes nothing")
+	assert.Equal(t, StopStreamStopped, f.Close(StopStreamStopped))
+	assert.Equal(t, StopStreamStopped, f.Close(StopDVROff), "a second Close changes nothing")
 	rec.stopping()
-	assert.Equal(t, GapServerStopped, rec.begin(twoSec, day).Close(GapStreamStopped))
+	assert.Equal(t, StopServerStopped, rec.begin(twoSec, day).Close(StopStreamStopped))
 }
 
 // TestCutCount: the counter moves with the floor and with a chunk leaving the index, never with a segment.
@@ -1127,7 +1125,7 @@ func TestCutCount(t *testing.T) {
 	assert.Equal(t, c0, rec.cutCount(), "a segment published does not move it")
 
 	// A chunk that could not be created moves nothing listed.
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	tickNow(t, rec)
 	failing.Store(true)
@@ -1175,7 +1173,7 @@ func TestCloseIdempotent(t *testing.T) {
 	closeRec(t, rec)
 	feed(clk, f, newSrc(epoch(0, 0, t0, vid(0), aud(1))), 2, 2*sec)
 	assert.Equal(t, Dropped{}, rec.info().Dropped)
-	assert.Equal(t, GapStreamStopped, f.Close(GapStreamStopped))
+	assert.Equal(t, StopStreamStopped, f.Close(StopStreamStopped))
 	assert.False(t, errors.Is(rec.opened(), errOpening))
 }
 
@@ -1208,7 +1206,7 @@ func gapScenario(t *testing.T, dir string) (*recording, []Range) {
 	failing.Store(false)
 	s.pts += 4 * sec // the next segment arrives 6 s after the failure
 	feed(clk, f, s, 2, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 
 	clk.Set(t0.Add(56 * time.Second)) // a new session 30 s later
@@ -1222,7 +1220,7 @@ func gapScenario(t *testing.T, dir string) (*recording, []Range) {
 	clk.Set(t0.Add(100 * time.Second)) // after the restart, 40 s later
 	f = rec.begin(twoSec, day)
 	feed(clk, f, newSrc(epoch(0, 0, clk.Now(), vid(0), aud(1))), 2, 2*sec)
-	f.Close(GapStreamStopped)
+	f.Close(StopStreamStopped)
 	drain(t, rec)
 	return rec, []Range{
 		{From: at(0), To: at(10.9)},
@@ -1348,7 +1346,7 @@ func TestOpenGapThreshold(t *testing.T) {
 		clk.Set(newest.Add(17*time.Second + 100*time.Millisecond))
 		assert.False(t, rec.info().Recording)
 		assert.True(t, rec.info().Attached)
-		f.Close(GapStreamStopped)
+		f.Close(StopStreamStopped)
 		assert.False(t, rec.info().Recording)
 
 		closeRec(t, rec)
@@ -1391,7 +1389,7 @@ func TestOpenGapThreshold(t *testing.T) {
 		f.Segment(g, s.ep)
 		drain(t, rec)
 		assert.Equal(t, 121*time.Second, rec.openGapAfter(), "the lag counts as 60 s")
-		f.Close(GapStreamStopped)
+		f.Close(StopStreamStopped)
 		closeRec(t, rec)
 		rec = open(t, dir, env)
 		assert.Equal(t, 5*time.Second, rec.openGapAfter(), "the lag is learnt again after an open")
@@ -1404,4 +1402,222 @@ func TestOpenGapThreshold(t *testing.T) {
 		assert.True(t, in.Attached)
 		assert.False(t, in.Recording)
 	})
+}
+
+// TestMergeAcrossChunks: contiguous media over many chunks is one range, live and after a crash and a reopen.
+func TestMergeAcrossChunks(t *testing.T) {
+	dir := t.TempDir()
+	env, clk := testEnv(t)
+	env.tuning.ChunkSpan = 4 * time.Second
+	k := &killFS{fileOps: osFiles}
+	env.fs = k
+	rec := open(t, dir, env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 9, 2*sec)
+	drain(t, rec)
+	require.Equal(t, []uint64{0, 2, 4, 6, 8}, chunkIDs(t, dir, "idx"))
+	want := Timeline{
+		Oldest: micro(t0), Newest: micro(s.end()), Ranges: []Range{{From: micro(t0), To: micro(s.end())}}, Gaps: []Gap{},
+	}
+	check := func(rec *recording) {
+		t.Helper()
+		tl := rec.timeline(time.Time{}, time.Time{}, 0)
+		assert.Equal(t, want, tl)
+		in := rec.info()
+		assert.Equal(t, tl.Oldest, in.Oldest)
+		assert.Equal(t, tl.Newest, in.Newest)
+		assert.Equal(t, uint64(9), in.Segments)
+	}
+	check(rec)
+	abandon(t, rec, k)
+	env.fs = osFiles
+	rec = open(t, dir, env)
+	check(rec)
+}
+
+// TestOneSecondBoundary: a hole of exactly 1 s is one range, one tick more is two, live and from summaries alike.
+func TestOneSecondBoundary(t *testing.T) {
+	dir := t.TempDir()
+	env, clk := testEnv(t)
+	rec := open(t, dir, env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 1, 2*sec)
+	s.pts += sec
+	feed(clk, f, s, 1, 2*sec)
+	s.pts += sec + 1
+	start := s.pts
+	feed(clk, f, s, 1, 2*sec)
+	drain(t, rec)
+	want := []Range{{From: micro(t0), To: micro(t0.Add(5 * time.Second))}, {From: micro(s.ep.WallAt(start)), To: micro(s.end())}}
+	assert.Equal(t, want, rec.timeline(time.Time{}, time.Time{}, 0).Ranges)
+	f.Close(StopStreamStopped)
+	closeRec(t, rec)
+	sum, err := readSummary(dir, 0, osFiles)
+	require.NoError(t, err)
+	assert.Len(t, sum.Ranges, 2)
+	rec = open(t, dir, env)
+	assert.Equal(t, want, rec.timeline(time.Time{}, time.Time{}, 0).Ranges)
+}
+
+// TestPeriodFirst: First is the smallest earliest time over the first recorded segment's parts, and a period
+// whose first segment was dropped takes its First and its wall from the segment that is recorded.
+func TestPeriodFirst(t *testing.T) {
+	t.Run("audio before video", func(t *testing.T) {
+		env, clk := testEnv(t)
+		rec := open(t, t.TempDir(), env)
+		f := rec.begin(twoSec, day)
+		ep := epoch(0, 10*sec, t0, vid(0), aud(1))
+		g := seg(0, ep, 10*sec, 2*sec)
+		g.Parts[1].Timing.Earliest -= 24000 // 0.5 s at 48 kHz
+		clk.Set(ep.WallAt(g.End))
+		f.Segment(g, ep)
+		drain(t, rec)
+		w, ok := rec.run(0, 0)
+		require.True(t, ok)
+		assert.Equal(t, 10*sec-sec/2, w.Periods[0].First)
+	})
+	t.Run("a dropped first segment", func(t *testing.T) {
+		env, clk := testEnv(t)
+		var failing atomic.Bool
+		env.tuning.FailWrites = func() error {
+			if failing.Load() {
+				return syscall.ENOSPC
+			}
+			return nil
+		}
+		rec := open(t, t.TempDir(), env)
+		f := rec.begin(twoSec, day)
+		s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+		feed(clk, f, s, 3, 2*sec)
+		end := s.end()
+		f.Close(StopStreamRestarted)
+		drain(t, rec)
+		tickNow(t, rec) // sealed: the next segment creates a chunk
+
+		f = rec.begin(twoSec, day)
+		ep := epoch(0, 0, end.Add(-500*time.Millisecond), vid(0), aud(1)) // a clock stepped back
+		s = newSrc(ep)
+		failing.Store(true)
+		feed(clk, f, s, 1, 2*sec) // dropped: its period would move by 500 ms
+		failing.Store(false)
+		clk.Add(5 * time.Second)
+		f.Segment(s.next(2*sec), ep)
+		drain(t, rec)
+		w, ok := rec.run(3, 3)
+		require.True(t, ok)
+		p := w.Periods[w.Segs[0].Period]
+		assert.Equal(t, 2*sec, p.First, "the recorded segment's start")
+		assert.Equal(t, ep.Wall.UnixMicro(), p.WallUS, "the recorded segment needs no move")
+		assert.True(t, w.Segs[0].Disc)
+	})
+}
+
+// TestFailedEmptyChunkRemoved: a chunk abandoned with no segment, whose removal failed, is deleted before the next
+// chunk takes its name.
+func TestFailedEmptyChunkRemoved(t *testing.T) {
+	dir := t.TempDir()
+	env, clk := testEnv(t)
+	var datN atomic.Int32
+	ff := newFailing(func(op, name string, _ int) bool {
+		if op == "write" && strings.HasSuffix(name, ".dat") {
+			return datN.Add(1) == 3 // the two inits, then the first part
+		}
+		return op == "remove"
+	})
+	env.fs = ff
+	rec := open(t, dir, env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 1, 2*sec)
+	require.Equal(t, []uint64{0}, chunkIDs(t, dir, "idx"), "the failed chunk could not be removed")
+	ff.set(nil)
+	clk.Add(5 * time.Second)
+	f.Segment(s.next(2*sec), s.ep)
+	drain(t, rec)
+	in := rec.info()
+	assert.Equal(t, uint64(1), in.Dropped.Write)
+	assert.Equal(t, uint64(1), in.Segments)
+	assert.Equal(t, []uint64{0}, chunkIDs(t, dir, "idx"))
+	w, ok := rec.run(0, 0)
+	require.True(t, ok)
+	assert.Equal(t, uint64(0), w.Segs[0].Parts[0].N)
+}
+
+// TestTempsRemovedAtOpen: an open removes every *.tmp a cut write left, and nothing else.
+func TestTempsRemovedAtOpen(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{chunkName(0, "sum.tmp"), "state.json.tmp", "meta.json.tmp", "x.tmp", "keep.txt"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o640))
+	}
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "d.tmp"), 0o750))
+	env, _ := testEnv(t)
+	open(t, dir, env)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{"d.tmp", "keep.txt"}, names)
+}
+
+// TestSetLimitsBeforeOpen: limits given before the open ends win over limits.json, and are written.
+func TestSetLimitsBeforeOpen(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, limitsFile), encodeLimits(Limits{RetentionHours: 48}), 0o640))
+	gate := make(chan struct{})
+	env, _ := testEnv(t)
+	env.fs = newSpy(gate)
+	rec := newRecording("cam", dir, env)
+	t.Cleanup(func() { closeRec(t, rec) })
+	rec.setLimits(Limits{RetentionHours: 12})
+	close(gate)
+	drain(t, rec)
+	assert.Equal(t, Limits{RetentionHours: 12}, rec.limits())
+	b, err := os.ReadFile(filepath.Join(dir, limitsFile))
+	require.NoError(t, err)
+	assert.Equal(t, encodeLimits(Limits{RetentionHours: 12}), b)
+}
+
+// TestCountersPerTrack: every track's counter is the largest over every summary and state.json, so a track a
+// recovered newest chunk lacks, or a stale state.json, never makes an n repeat.
+func TestCountersPerTrack(t *testing.T) {
+	dir := t.TempDir()
+	env, clk := testEnv(t)
+	k := &killFS{fileOps: osFiles}
+	env.fs = k
+	rec := open(t, dir, env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1), aud(2)))
+	feed(clk, f, s, 70, 2*sec)
+	f.Close(StopStreamRestarted)
+	drain(t, rec)
+	tickNow(t, rec)
+	f = rec.begin(twoSec, day)
+	s2 := newSrc(epoch(0, 0, s.end(), vid(0), aud(1)))
+	feed(clk, f, s2, 30, 2*sec)
+	drain(t, rec)
+	abandon(t, rec, k) // the newest chunk is recovered at the open: its counters are its own records'
+	require.NoError(t, os.WriteFile(filepath.Join(dir, stateFile),
+		[]byte(`{"seq":5,"period":0,"session":0,"dseq":0,"n":{"0":5},"maps":{}}`), 0o640))
+
+	env.fs = osFiles
+	rec = open(t, dir, env)
+	newest, err := readSummary(dir, 70, osFiles)
+	require.NoError(t, err)
+	require.NotContains(t, newest.Next.N, 2, "the recovered chunk does not know track 2")
+	f = rec.begin(twoSec, day)
+	s3 := newSrc(epoch(0, 0, s2.end().Add(time.Minute), vid(0), aud(1), aud(2)))
+	feed(clk, f, s3, 1, 2*sec)
+	drain(t, rec)
+	w, ok := rec.run(100, 100)
+	require.True(t, ok)
+	n := map[int]uint64{}
+	for _, p := range w.Segs[0].Parts {
+		n[p.Track] = p.N
+	}
+	assert.Equal(t, map[int]uint64{0: 100 + skipN, 1: 100 + skipN, 2: 70 + skipN}, n)
+	assert.Equal(t, uint32(3), w.Segs[0].Period, "periods 0 and 1 recorded, 2 skipped")
 }

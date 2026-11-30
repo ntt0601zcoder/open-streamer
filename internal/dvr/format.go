@@ -72,33 +72,13 @@ type segRec struct {
 	DSeq   uint64            `json:"dseq"` // discontinuity segments recorded before this one
 	Parts  []partRec         `json:"parts"`
 	Gaps   map[string]mapRef `json:"gaps,omitempty"` // per known rendition without a part here: its map (R-DV12)
-	Gap    string            `json:"gap,omitempty"`  // why more than 1 s of wall is missing before this segment (R-DV23); "" when none is
 }
 
-// endRec is a session's end (R-DV23).
-type endRec struct {
-	Session uint64 `json:"session"`
-	Reason  string `json:"reason"`
-}
-
-// The reasons of R-DV23.
-const (
-	GapDropped         = "dropped"
-	GapNoInput         = "no_input"
-	GapDVROff          = "dvr_off"
-	GapStreamRestarted = "stream_restarted"
-	GapStreamStopped   = "stream_stopped"
-	GapServerStopped   = "server_stopped"
-	GapServerDown      = "server_down"
-	GapUnknown         = "unknown"
-)
-
-// rangeRec is one recorded wall interval of a chunk and the reason of the gap before it ("" for a chunk's first
-// range that continues the chunk before).
+// rangeRec is one recorded wall interval of a chunk: media from FromUS to ToUS with no hole over 1 s (R-DV23's
+// rule, addRange). No reason is kept for the time between two ranges: the user's decision.
 type rangeRec struct {
-	FromUS int64  `json:"from_us"`
-	ToUS   int64  `json:"to_us"`
-	Gap    string `json:"gap,omitempty"`
+	FromUS int64 `json:"from_us"`
+	ToUS   int64 `json:"to_us"`
 }
 
 // headerRec is a chunk's first record: the format version and the chunk's first seq.
@@ -144,7 +124,6 @@ const (
 	kindPeriod  = 'p'
 	kindTrack   = 'k'
 	kindSegment = 's'
-	kindEnd     = 'e'
 	kindSync    = 'y'
 )
 
@@ -155,7 +134,6 @@ type record struct {
 	p    periodRec
 	k    trackRec
 	s    segRec
-	e    endRec
 }
 
 // body returns the value whose JSON is the record's body: its own fields and "t".
@@ -184,11 +162,6 @@ func (r *record) body() (any, error) {
 			T string `json:"t"`
 			segRec
 		}{"s", r.s}, nil
-	case kindEnd:
-		return struct {
-			T string `json:"t"`
-			endRec
-		}{"e", r.e}, nil
 	case kindSync:
 		return t{"y"}, nil
 	}
@@ -267,8 +240,6 @@ func decodeBody(body []byte) (record, error) {
 		dst = &r.k
 	case kindSegment:
 		dst = &r.s
-	case kindEnd:
-		dst = &r.e
 	case kindSync:
 		dst = &struct{}{}
 	default:

@@ -38,9 +38,9 @@ type Feed struct {
 	wDrop    bool   // the writer dropped a segment of this feed since it last wrote one
 
 	// The writer's own.
-	id     uint64               // the session's number
-	hasID  bool                 // id is set
-	epochs map[uint32]periodRec // hub epoch → its period
+	id     uint64                 // the session's number
+	hasID  bool                   // id is set
+	epochs map[uint32]*sessPeriod // hub epoch → its period
 }
 
 var _ live.Sink = (*Feed)(nil)
@@ -184,14 +184,22 @@ func (f *Feed) convert(seg live.SegmentInfo, ep live.EpochInfo) *qSeg {
 	return q
 }
 
-// Close ends the session; segments already queued are still written. Nothing about the end is stored: the archive
-// records which times it holds, not why a time is missing. reason is one of GapDVROff, GapStreamRestarted and
-// GapStreamStopped; after stopping() it is GapServerStopped whatever is given. Close returns that reason, for the
-// recording.stopped event (R-DV24); a second Close returns the first one's.
+// Why a session stopped: what Feed.Close is given and returns, for the recording.stopped event (R-DV24). None is
+// stored: the archive records which times it holds, not why a time is missing.
+const (
+	StopDVROff          = "dvr_off"
+	StopStreamRestarted = "stream_restarted"
+	StopStreamStopped   = "stream_stopped"
+	StopServerStopped   = "server_stopped"
+)
+
+// Close ends the session; segments already queued are still written. reason is one of StopDVROff,
+// StopStreamRestarted and StopStreamStopped; after stopping() it is StopServerStopped whatever is given. Close
+// returns that reason; a second Close returns the first one's.
 func (f *Feed) Close(reason string) string {
 	rec := f.rec
 	if rec.halting.Load() {
-		reason = GapServerStopped
+		reason = StopServerStopped
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -201,6 +209,13 @@ func (f *Feed) Close(reason string) string {
 	f.closed, f.reason = true, reason
 	rec.attached--
 	return reason
+}
+
+// sessPeriod is a period of a session and whether its record is in a chunk: until it is, its First and its wall
+// are those of the first segment that reaches a chunk (R-DV10), so a dropped first segment leaves no trace.
+type sessPeriod struct {
+	p       periodRec
+	written bool
 }
 
 // initRef is a rendition's latest map as the writer last wrote it: its period, its track and the init bytes.
@@ -363,10 +378,8 @@ func errString(err error, rec *recording) string {
 // abandon gives up the open chunk after an I/O error: it waits for its recovery, retried after retryAfter.
 func (w *writer) abandon(err error) {
 	w.cw.abandon()
-	if w.cwSegs == 0 {
-		_ = removeChunk(w.rec.dir, w.cw.ix.c.id, w.fs) // best effort: a chunk without a segment is deleted by recovery
-	} else {
-		w.failed, w.failedID = true, w.cw.ix.c.id
+	if w.cwSegs > 0 || removeChunk(w.rec.dir, w.cw.ix.c.id, w.fs) != nil {
+		w.failed, w.failedID = true, w.cw.ix.c.id // recovered (or deleted, with no segment) before the next chunk
 	}
 	w.cw, w.live, w.cwSegs = nil, nil, 0
 	w.broken, w.lastFail = true, w.rec.env.now()
@@ -388,12 +401,7 @@ func (w *writer) segment(f *Feed, q *qSeg) {
 			w.dropWrite(f, q, nil)
 			return
 		}
-		if err := w.recoverFailed(); err != nil {
-			w.lastFail = rec.env.now()
-			w.dropWrite(f, q, err)
-			return
-		}
-		w.broken = false
+		w.broken = false // ensureChunk recovers the failed chunk first
 	}
 	w.startSession(f)
 
@@ -402,7 +410,8 @@ func (w *writer) segment(f *Feed, q *qSeg) {
 	newSession := !f.recorded
 	rec.mu.Unlock()
 
-	p, newPeriod := w.period(f, q, newSession)
+	sp := w.period(f, q, newSession)
+	p, newPeriod := sp.p, !sp.written
 	s := segRec{
 		Seq: w.cnt.Seq, Period: p.ID, Forced: q.forced, Start: q.start, Dur: q.dur, End: q.end, DSeq: w.cnt.DSeq,
 		Disc: q.disc || dropped || (newPeriod && w.cnt.Seq > 0), // a session's first segment is a new period
@@ -412,6 +421,11 @@ func (w *writer) segment(f *Feed, q *qSeg) {
 		w.dropWrite(f, q, err)
 		return
 	}
+	if err := w.cw.period(p); err != nil {
+		w.writeFailed(f, q, err)
+		return
+	}
+	sp.written = true
 	data := make([][]byte, len(q.parts))
 	for i, qp := range q.parts {
 		s.Parts = append(s.Parts, partRec{Track: qp.track, N: w.cnt.N[qp.track], R: qp.label, Earliest: qp.earliest, Dur: qp.dur})
@@ -448,21 +462,27 @@ func (w *writer) writeFailed(f *Feed, q *qSeg, err error) {
 func (w *writer) startSession(f *Feed) {
 	if !f.hasID {
 		f.id, f.hasID = w.cnt.Session, true
-		f.epochs = map[uint32]periodRec{}
+		f.epochs = map[uint32]*sessPeriod{}
 		w.cnt.Session++
 		w.dirty = true
 	}
 }
 
 // period returns the period of the segment's (session, hub epoch), handing out a new one when it has none (R-DV10).
-func (w *writer) period(f *Feed, q *qSeg, newSession bool) (periodRec, bool) {
-	if p, ok := f.epochs[q.epoch]; ok {
-		return p, false
+// While the period's record is in no chunk, its First and its wall are taken from this segment again.
+func (w *writer) period(f *Feed, q *qSeg, newSession bool) *sessPeriod {
+	sp, ok := f.epochs[q.epoch]
+	if ok && sp.written {
+		return sp
 	}
-	p := periodRec{
-		ID: w.cnt.Period, Session: f.id, WallUS: q.wallUS, Anchor: q.anchor, Target: f.sess.Target, ABR: f.sess.ABR,
-		First: q.start,
+	if !ok {
+		sp = &sessPeriod{p: periodRec{ID: w.cnt.Period, Session: f.id, Target: f.sess.Target, ABR: f.sess.ABR}}
+		w.cnt.Period++
+		w.dirty = true
+		f.epochs[q.epoch] = sp
 	}
+	p := &sp.p
+	p.WallUS, p.Anchor, p.First = q.wallUS, q.anchor, q.start
 	for i, qp := range q.parts {
 		if t := ticksOf(qp.earliest, qp.k.Scale); i == 0 || t < p.First {
 			p.First = t
@@ -471,14 +491,11 @@ func (w *writer) period(f *Feed, q *qSeg, newSession bool) (periodRec, bool) {
 	if newSession && w.hasWall {
 		// R-DV10: a session's first segment starts at or after the last recorded wall end; only a clock stepped back
 		// moves its period, by the shortfall rounded up to a millisecond.
-		if short := w.lastEnd - wallUS(p, q.start); short > 0 {
+		if short := w.lastEnd - wallUS(*p, q.start); short > 0 {
 			p.WallUS += (short + 999) / 1000 * 1000
 		}
 	}
-	w.cnt.Period++
-	w.dirty = true
-	f.epochs[q.epoch] = p
-	return p, true
+	return sp
 }
 
 // ensureChunk rotates the open chunk when the segment starting at wall from needs a new one (R-DV7), and creates
@@ -496,9 +513,11 @@ func (w *writer) ensureChunk(from int64) error {
 	if w.cw != nil {
 		return nil
 	}
-	err := w.fs.MkdirAll(rec.dir, dirMode)
-	if err != nil {
-		err = fmt.Errorf("dvr: write: %w", noPath(err))
+	err := w.recoverFailed()
+	if err == nil {
+		if err = w.fs.MkdirAll(rec.dir, dirMode); err != nil {
+			err = fmt.Errorf("dvr: write: %w", noPath(err))
+		}
 	}
 	var cw *chunkWriter
 	if err == nil {
@@ -750,7 +769,9 @@ func (w *writer) closeChunk() error {
 	cw := w.cw
 	if w.cwSegs == 0 {
 		cw.abandon()
-		_ = removeChunk(rec.dir, cw.ix.c.id, w.fs) // best effort: recovery deletes it otherwise
+		if removeChunk(rec.dir, cw.ix.c.id, w.fs) != nil {
+			w.failed, w.failedID = true, cw.ix.c.id // deleted by its recovery before the next chunk
+		}
 		w.cw, w.live = nil, nil
 		return nil
 	}

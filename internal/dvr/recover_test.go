@@ -595,7 +595,6 @@ func smallChunk(t testing.TB, n, syncAfter int) (idx, dat []byte) {
 			require.NoError(t, w.sync())
 		}
 	}
-	require.NoError(t, w.end(endRec{Reason: GapStreamStopped}))
 	w.abandon()
 	return m.files[filepath.Join("/s", chunkName(0, "idx"))], m.files[filepath.Join("/s", chunkName(0, "dat"))]
 }

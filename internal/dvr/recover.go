@@ -149,7 +149,7 @@ func verify(dat file, r *record, buf []byte) (bool, error) {
 				return ok, err
 			}
 		}
-	case kindHeader, kindPeriod, kindEnd, kindSync:
+	case kindHeader, kindPeriod, kindSync:
 	}
 	return true, nil
 }

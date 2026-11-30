@@ -36,9 +36,7 @@ func sampleRecords() []record {
 				{Track: 2, N: 11, R: "a0", Data: span{Off: 6300, Len: 400, CRC: 2}, Earliest: 470, Dur: 96000},
 			},
 			Gaps: map[string]mapRef{"v1": {Period: 1, Track: 0}},
-			Gap:  GapNoInput,
 		}},
-		{kind: kindEnd, e: endRec{Session: 2, Reason: GapStreamStopped}},
 		{kind: kindSync},
 	}
 }
@@ -153,9 +151,9 @@ func TestRecordRefusesTorn(t *testing.T) {
 		})
 	}
 	t.Run("an unknown field is kept readable", func(t *testing.T) {
-		got, err := readOne(t, frame([]byte(`{"t":"e","session":4,"reason":"dvr_off","later":[1,2]}`)))
+		got, err := readOne(t, frame([]byte(`{"t":"h","v":1,"first":4,"later":[1,2]}`)))
 		require.NoError(t, err)
-		assert.Equal(t, record{kind: kindEnd, e: endRec{Session: 4, Reason: GapDVROff}}, got)
+		assert.Equal(t, record{kind: kindHeader, h: headerRec{V: 1, First: 4}}, got)
 	})
 	t.Run("a read error is not a torn record", func(t *testing.T) {
 		rr := newRecReader(errReaderAt{}, 100)

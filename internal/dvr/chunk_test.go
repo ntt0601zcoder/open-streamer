@@ -307,7 +307,6 @@ func TestChunkWriteLoad(t *testing.T) {
 	assert.Equal(t, testWall+100_000_000, sum.ToUS)
 	assert.Equal(t, int64(5400), sum.MaxExtinfMS)
 	assert.Equal(t, []rangeRec{{FromUS: testWall, ToUS: testWall + 100_000_000}}, sum.Ranges)
-	assert.Empty(t, sum.End)
 	assert.Equal(t, next, sum.Next)
 	assert.Equal(t, fileLen(t, filepath.Join(dir, chunkName(0, "dat")))+fileLen(t, filepath.Join(dir, chunkName(0, "idx"))), sum.Bytes)
 
@@ -336,13 +335,12 @@ func TestChunkWriteLoad(t *testing.T) {
 func TestChunkRanges(t *testing.T) {
 	// walls returns a segment of period 0 from a to b seconds of stream time.
 	const id = 7 // the chunk's first seq
-	walls := func(seq uint64, a, b float64, gap string) segRec {
+	walls := func(seq uint64, a, b float64) segRec {
 		s := testSeg(id, id+seq, 0)
 		s.Start, s.End, s.Dur = int64(a*90000), int64(b*90000), int64((b-a)*90000)
-		s.Gap = gap
 		return s
 	}
-	write := func(t *testing.T, segs []segRec, end string, after []segRec) summary {
+	write := func(t *testing.T, segs ...segRec) summary {
 		t.Helper()
 		dir := t.TempDir()
 		w, err := createChunk(dir, id, osFiles)
@@ -352,12 +350,9 @@ func TestChunkRanges(t *testing.T) {
 		require.NoError(t, err)
 		_, err = w.track(audioTrack(1), []byte("init-a"))
 		require.NoError(t, err)
-		for _, s := range append(segs, after...) {
+		for _, s := range segs {
 			_, err := w.segment(s, [][]byte{[]byte("v"), []byte("a")})
 			require.NoError(t, err)
-			if end != "" && s.Seq == segs[len(segs)-1].Seq {
-				require.NoError(t, w.end(endRec{Session: 0, Reason: end}))
-			}
 		}
 		sum, err := w.seal(counters{})
 		require.NoError(t, err)
@@ -369,7 +364,6 @@ func TestChunkRanges(t *testing.T) {
 		require.True(t, ok)
 		require.False(t, cut)
 		assert.Equal(t, sum.Last+1, again.Next.Seq)
-		assert.Equal(t, sum.End, again.Next.End)
 		again.Next = sum.Next
 		assert.Equal(t, sum, again)
 		return sum
@@ -377,36 +371,25 @@ func TestChunkRanges(t *testing.T) {
 	us := func(s float64) int64 { return testWall + int64(s*1e6) }
 
 	t.Run("a 5 s hole", func(t *testing.T) {
-		sum := write(t, []segRec{walls(0, 0, 2, ""), walls(1, 2, 4, ""), walls(2, 9, 11, GapNoInput), walls(3, 11, 13, "")}, "", nil)
-		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(4)}, {FromUS: us(9), ToUS: us(13), Gap: GapNoInput}}, sum.Ranges)
+		sum := write(t, walls(0, 0, 2), walls(1, 2, 4), walls(2, 9, 11), walls(3, 11, 13))
+		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(4)}, {FromUS: us(9), ToUS: us(13)}}, sum.Ranges)
 		assert.Equal(t, us(0), sum.FromUS)
 		assert.Equal(t, us(13), sum.ToUS)
 	})
 	t.Run("a 0.5 s hole", func(t *testing.T) {
-		sum := write(t, []segRec{walls(0, 0, 2, ""), walls(1, 2.5, 4.5, "")}, "", nil)
+		sum := write(t, walls(0, 0, 2), walls(1, 2.5, 4.5))
 		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(4.5)}}, sum.Ranges)
 	})
-	t.Run("a hole with no reason stored", func(t *testing.T) {
-		sum := write(t, []segRec{walls(0, 0, 2, ""), walls(1, 5, 7, "")}, "", nil)
-		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(2)}, {FromUS: us(5), ToUS: us(7), Gap: GapUnknown}}, sum.Ranges)
-	})
-	t.Run("a first segment after a gap of the chunk before", func(t *testing.T) {
-		sum := write(t, []segRec{walls(0, 0, 2, GapServerDown)}, "", nil)
-		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(2), Gap: GapServerDown}}, sum.Ranges)
+	t.Run("a hole of exactly 1 s is one range, a µs more is two", func(t *testing.T) {
+		late := walls(2, 6, 8)
+		late.Start++ // 1 s and one tick (11 µs) after the end before
+		sum := write(t, walls(0, 0, 2), walls(1, 3, 5), late)
+		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(5)}, {FromUS: us(6.000011), ToUS: us(8)}}, sum.Ranges)
 	})
 	t.Run("walls that go back", func(t *testing.T) {
-		sum := write(t, []segRec{walls(0, 0, 4, ""), walls(1, 1, 3, "")}, "", nil)
+		sum := write(t, walls(0, 0, 4), walls(1, 1, 3))
 		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(4)}}, sum.Ranges)
 		assert.Equal(t, us(4), sum.ToUS)
-	})
-	t.Run("an end record last", func(t *testing.T) {
-		sum := write(t, []segRec{walls(0, 0, 2, "")}, GapStreamStopped, nil)
-		assert.Equal(t, GapStreamStopped, sum.End)
-	})
-	t.Run("an end record then a segment", func(t *testing.T) {
-		sum := write(t, []segRec{walls(0, 0, 2, "")}, GapStreamStopped, []segRec{walls(1, 40, 42, GapStreamStopped)})
-		assert.Empty(t, sum.End)
-		assert.Equal(t, []rangeRec{{FromUS: us(0), ToUS: us(2)}, {FromUS: us(40), ToUS: us(42), Gap: GapStreamStopped}}, sum.Ranges)
 	})
 }
 
@@ -635,7 +618,6 @@ func TestChunkWriterFails(t *testing.T) {
 			return err
 		}},
 		{"a period", "write", ".idx", func(w *chunkWriter) error { return w.period(testPeriod(4)) }},
-		{"an end", "write", ".idx", func(w *chunkWriter) error { return w.end(endRec{Reason: GapDVROff}) }},
 		{"the data sync", "sync", ".dat", func(w *chunkWriter) error { return w.sync() }},
 		{"the marker", "write", ".idx", func(w *chunkWriter) error { return w.sync() }},
 		{"the index sync", "sync", ".idx", func(w *chunkWriter) error { return w.sync() }},
@@ -661,7 +643,6 @@ func TestChunkWriterFails(t *testing.T) {
 				assert.ErrorIs(t, err, errBroken)
 				_, err = w.segment(testSeg(0, 1, 0), nil)
 				assert.ErrorIs(t, err, errBroken)
-				assert.ErrorIs(t, w.end(endRec{}), errBroken)
 				assert.ErrorIs(t, w.sync(), errBroken)
 				_, err = w.seal(counters{})
 				assert.ErrorIs(t, err, errBroken)
@@ -877,8 +858,9 @@ func TestIndexRefuses(t *testing.T) {
 		"an offset that overflows")
 	assert.Equal(t, 3, kept(head, period, video,
 		`{"t":"s","seq":5,"period":0,"parts":[{"track":0,"n":0,"data":{"off":4,"len":5}}]}`), "a part past the end of .dat")
-	assert.Equal(t, 6, kept(head, period, video, seg, `{"t":"y"}`, `{"t":"e","session":0,"reason":"dvr_off"}`),
-		"a marker and an end are kept")
+	assert.Equal(t, 5, kept(head, period, video, seg, `{"t":"y"}`), "a marker is kept")
+	assert.Equal(t, 4, kept(head, period, video, seg, `{"t":"e","session":0,"reason":"dvr_off"}`),
+		"an end record is not a kind of this version")
 	assert.True(t, validCodec("hvc1.1.6.L93.B0"))
 	assert.False(t, validCodec(strings.Repeat("a", 129)))
 
@@ -905,16 +887,13 @@ func TestWriterRefusesWhatReaderRefuses(t *testing.T) {
 	size := w.size()
 	_, err = w.segment(segRec{Seq: 0, Period: 0, Parts: parts}, data)
 	require.ErrorContains(t, err, "too many values", "a segment of 2 100 parts")
-	require.ErrorContains(t, w.end(endRec{Reason: strings.Repeat("{", 5000)}), "too many values")
 	assert.Equal(t, size, w.size(), "nothing was written")
 
 	// Still usable; what it did write loads, and recovery keeps it.
 	_, err = w.segment(segRec{Seq: 0, Period: 0, Parts: parts[:2]}, data[:2])
 	require.NoError(t, err)
-	require.NoError(t, w.end(endRec{Reason: GapStreamStopped}))
-	sum, err := w.seal(counters{})
+	_, err = w.seal(counters{})
 	require.NoError(t, err)
-	assert.Equal(t, GapStreamStopped, sum.End)
 	_, err = loadChunk(dir, 0, osFiles)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(dir, chunkName(0, "sum"))))

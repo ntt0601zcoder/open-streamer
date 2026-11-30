@@ -15,9 +15,9 @@
 // CRC-32 (IEEE) of the body, and the body as JSON. A body is 2 bytes to
 // 1 MiB and decodes to a kind this version knows, by its "t": h (header),
 // p (period), k (track of a period, with its init's span in .dat),
-// s (segment, with its parts' spans), e (a session's end) and y (sync
-// marker). Anything else is torn, whatever its CRC. A chunk's first record
-// is its header, which names the format version and the chunk's first seq;
+// s (segment, with its parts' spans) and y (sync marker). Anything else
+// is torn, whatever its CRC. A chunk's first record is its header, which
+// names the format version and the chunk's first seq;
 // a new record kind raises the version, and a chunk whose version is above
 // this build's is never recovered, truncated or deleted (errNewer).
 //
