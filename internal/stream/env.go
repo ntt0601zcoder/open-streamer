@@ -24,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
@@ -80,6 +81,15 @@ type Env struct {
 	Open func(ctx context.Context, url string) (ingest.Reader, error)
 	// TranscoderArgs and TranscoderEnv are for tests: the fake child.
 	TranscoderArgs, TranscoderEnv []string
+	// VOD is the mounts Check judges a VOD input against, and NewManager's
+	// first set. A Manager's edits change the set in force (LoadSet,
+	// ReplaceSet); its readers reach that set through mounts, never
+	// through this field.
+	VOD vod.Mounts
+
+	// mounts returns the mounts in force, which a VOD reader opens its
+	// file through at every pass: the Manager's VOD. nil means VOD.
+	mounts func() vod.Mounts
 
 	// clients are the TLS clients of RootCAs, built once by NewManager for
 	// all of its supervisors (withClients); nil until then.
@@ -103,6 +113,16 @@ func (e Env) withClients() Env {
 		e.clients = c
 	}
 	return e
+}
+
+// vodMounts returns the getter of the mounts in force, for ingest.Env.VOD:
+// the Manager's when env is one of its own, else env.VOD.
+func (e Env) vodMounts() func() vod.Mounts {
+	if e.mounts != nil {
+		return e.mounts
+	}
+	set := e.VOD
+	return func() vod.Mounts { return set }
 }
 
 // pushOptions returns the options of every pusher: the TLS client of an
@@ -144,6 +164,10 @@ func checkErr(what string, err error) error {
 // Check reports why sp cannot run under env (R-D11). sp has passed Validate.
 // Listen-address overlaps are not checked here: they are the Manager's
 // claims, which see every stream and the server's listeners.
+//
+// A VOD input must name a mount of env.VOD, whatever env.Open is (R-V6);
+// its file is not looked at: a missing file is the input's failure at
+// open, which the pipeline retries (R-V11).
 func Check(sp spec.Stream, env Env) error {
 	var srcs []ingest.Input // read only through ParseInput, so only without the env.Open seam
 	if env.Open == nil {
@@ -154,6 +178,9 @@ func Check(sp spec.Stream, env Env) error {
 			if _, err := ingest.ParseInput(srcs[i]); err != nil {
 				return checkErr(fmt.Sprintf("inputs[%d]", i), err)
 			}
+		}
+		if err := checkMountsOf(i, in, env.VOD); err != nil {
+			return err
 		}
 		if err := checkListenInput(in.URL, env); err != nil {
 			return checkErr(fmt.Sprintf("inputs[%d]", i), err)
@@ -206,6 +233,15 @@ func Check(sp spec.Stream, env Env) error {
 		if _, err := rtmppush.New(scratch, p.URL, env.pushOptions()); err != nil {
 			return checkErr(fmt.Sprintf("outputs.push[%d]", i), err)
 		}
+	}
+	return nil
+}
+
+// checkMountsOf is Check's rule for input i of a stream: a VOD input names
+// a mount of mounts.
+func checkMountsOf(i int, in spec.Input, mounts vod.Mounts) error {
+	if err := ingest.CheckMounts(ingest.Input{URL: in.URL}, mounts); err != nil {
+		return checkErr(fmt.Sprintf("inputs[%d]", i), err)
 	}
 	return nil
 }

@@ -12,12 +12,30 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
+
+// Set is what an edit makes the manager hold: the streams, and the VOD
+// mounts their VOD inputs read through (R-V16).
+type Set struct {
+	Streams []spec.Stream
+	VOD     vod.Mounts
+}
+
+// VODRef is one VOD input of one stream: its index in the stream's inputs,
+// and the mount and the VOD path it names, as written.
+type VODRef struct {
+	Stream string
+	Input  int
+	Mount  string
+	Path   string
+}
 
 // Outcome is what an edit did to one stream.
 type Outcome struct {
@@ -109,6 +127,10 @@ type Manager struct {
 	stop context.CancelFunc
 
 	streams atomic.Pointer[map[string]*entry]
+	// mounts are the VOD mounts in force. An edit stores them first, before
+	// it starts a supervisor or submits a spec, so a reader never opens
+	// through mounts older than its spec's (R-V16).
+	mounts atomic.Pointer[vod.Mounts]
 
 	edit   sync.Mutex
 	closed bool // Run's context has ended: no supervisor is started any more
@@ -122,7 +144,8 @@ type Manager struct {
 
 // NewManager returns an empty manager. env.Lookup is replaced by the
 // manager's CopyHub, and the TLS clients of env.RootCAs are built here, once
-// for every supervisor.
+// for every supervisor. env.VOD is the first set of mounts in force: the
+// one Load and Replace keep.
 func NewManager(env Env) *Manager {
 	m := &Manager{tails: map[string]<-chan struct{}{}}
 	m.ctx, m.stop = context.WithCancel(context.Background())
@@ -134,6 +157,9 @@ func NewManager(env Env) *Manager {
 		m.reserved = append(m.reserved, c)
 	}
 	env.Lookup = m.CopyHub
+	first := env.VOD
+	m.mounts.Store(&first)
+	env.mounts = m.VOD
 	m.env = env.withClients()
 	m.streams.Store(&map[string]*entry{})
 	return m
@@ -181,12 +207,14 @@ func (m *Manager) pruneTails() {
 	}
 }
 
-// judge returns why sp, enabled, cannot run beside the claims of held and
-// the streams of running, which already holds sp: Check's error, one error
-// per claim that conflicts, and its copy:// cycle.
-func (m *Manager) judge(sp spec.Stream, held []Claim, running map[string]spec.Stream) []*editError {
+// judge returns why sp, enabled, cannot run under the VOD mounts and beside
+// the claims of held and the streams of running, which already holds sp:
+// Check's error, one error per claim that conflicts, and its copy:// cycle.
+func (m *Manager) judge(sp spec.Stream, mounts vod.Mounts, held []Claim, running map[string]spec.Stream) []*editError {
 	var errs []*editError
-	if err := Check(sp, m.env); err != nil {
+	env := m.env
+	env.VOD = mounts
+	if err := Check(sp, env); err != nil {
 		errs = append(errs, invalid(sp.Name, err))
 	}
 	errs = append(errs, claimErrors(sp.Name, claimsOf(sp), held)...)
@@ -205,14 +233,27 @@ func joined(errs []*editError) error {
 	return errors.Join(out...)
 }
 
-// Load installs the start-up set, leniently (R-D4): in name order, a stream
-// that fails Check, whose claims conflict with the server's or an earlier
-// stream's, or that closes a copy:// cycle with earlier streams, is kept in
-// the set without a supervisor, state "stopped", the reason as its LastError
-// and in the returned list, one item per such stream, sorted by name. Every
-// later edit tries such a stream again (see Replace). It is called once, on
-// an empty manager; the error is ErrClosed, or that it is not empty.
+// Load is LoadSet with the mounts in force.
 func (m *Manager) Load(streams []spec.Stream) ([]Stopped, error) {
+	return m.load(streams, nil)
+}
+
+// LoadSet installs the start-up set, leniently (R-D4): its mounts first,
+// then, in name order, a stream that fails Check (against those mounts),
+// whose claims conflict with the server's or an earlier stream's, or that
+// closes a copy:// cycle with earlier streams, is kept in the set without a
+// supervisor, state "stopped", the reason as its LastError and in the
+// returned list, one item per such stream, sorted by name. Every later edit
+// tries such a stream again (see ReplaceSet). It is called once, on an
+// empty manager; the error is ErrClosed, or that it is not empty, and then
+// nothing changed.
+func (m *Manager) LoadSet(set Set) ([]Stopped, error) {
+	return m.load(set.Streams, &set.VOD)
+}
+
+// load is LoadSet of streams and mounts; nil mounts are the ones in force,
+// read under edit.
+func (m *Manager) load(streams []spec.Stream, mounts *vod.Mounts) ([]Stopped, error) {
 	m.edit.Lock()
 	defer m.edit.Unlock()
 	if m.closed {
@@ -221,7 +262,12 @@ func (m *Manager) Load(streams []spec.Stream) ([]Stopped, error) {
 	if len(*m.streams.Load()) > 0 {
 		return nil, errors.New("stream: load: the manager is not empty")
 	}
-	sorted := slices.Clone(streams)
+	set := Set{Streams: streams, VOD: m.VOD()}
+	if mounts != nil {
+		set.VOD = *mounts
+	}
+	m.mounts.Store(&set.VOD) // before any supervisor starts
+	sorted := slices.Clone(set.Streams)
 	slices.SortFunc(sorted, func(a, b spec.Stream) int { return cmp.Compare(a.Name, b.Name) })
 	next := make(map[string]*entry, len(sorted))
 	held := slices.Clone(m.reserved)
@@ -233,7 +279,7 @@ func (m *Manager) Load(streams []spec.Stream) ([]Stopped, error) {
 			continue
 		}
 		running[sp.Name] = e.sp
-		if errs := m.judge(e.sp, held, running); len(errs) > 0 {
+		if errs := m.judge(e.sp, set.VOD, held, running); len(errs) > 0 {
 			delete(running, sp.Name)
 			next[sp.Name] = failed(e.sp, errs)
 			continue
@@ -268,12 +314,13 @@ type step struct {
 }
 
 // plan sorts every name of the current and the new set into steps, by name,
-// and judges the streams the edit creates or changes; then it tries the
-// unchanged streams that were left stopped. edit is held.
-func (m *Manager) plan(streams []spec.Stream) ([]step, error) {
+// and judges, against the new set's mounts, the streams the edit creates or
+// changes and the running streams it keeps that name a mount it removes;
+// then it tries the unchanged streams that were left stopped. edit is held.
+func (m *Manager) plan(set Set) ([]step, error) {
 	cur := *m.streams.Load()
-	fresh := make(map[string]spec.Stream, len(streams))
-	for _, sp := range streams {
+	fresh := make(map[string]spec.Stream, len(set.Streams))
+	for _, sp := range set.Streams {
 		fresh[sp.Name] = sp
 	}
 	names := slices.Collect(maps.Keys(cur))
@@ -340,8 +387,27 @@ func (m *Manager) plan(streams []spec.Stream) ([]step, error) {
 	// itself and the touched streams before it in name order.
 	errs := make([]*editError, 0, len(touched))
 	for _, sp := range touched {
-		errs = append(errs, m.judge(sp, held, running)...)
+		errs = append(errs, m.judge(sp, set.VOD, held, running)...)
 		held = append(held, claimsOf(sp)...)
+	}
+
+	// A mount the edit removes (or renames) must not be one that a stream
+	// it leaves running reads: that stream would fail at its next pass,
+	// which may be hours away (R-V11). The edit that also changes the
+	// stream's inputs judged it above; a stream without a supervisor
+	// (disabled, or left stopped) holds nothing.
+	if gone := vod.Removed(m.VOD(), set.VOD); len(gone) > 0 {
+		for _, st := range steps {
+			if st.act != actKeep || st.old == nil || st.old.sup == nil || !namesMount(st.old.sp, gone) {
+				continue
+			}
+			for i, in := range st.old.sp.Inputs {
+				if err := checkMountsOf(i, in, set.VOD); err != nil {
+					errs = append(errs, invalid(st.name, err))
+					break // as Check: the first input that fails
+				}
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return nil, joined(errs)
@@ -354,7 +420,7 @@ func (m *Manager) plan(streams []spec.Stream) ([]step, error) {
 		st := &steps[i]
 		sp := st.old.sp
 		running[st.name] = sp
-		if errs := m.judge(sp, held, running); len(errs) > 0 {
+		if errs := m.judge(sp, set.VOD, held, running); len(errs) > 0 {
 			delete(running, st.name)
 			st.act, st.errs = actFail, errs
 			continue
@@ -365,9 +431,24 @@ func (m *Manager) plan(streams []spec.Stream) ([]step, error) {
 	return steps, nil
 }
 
-// apply makes the steps the set, and returns the answers of the supervisors
-// that got an edit. edit is held; nothing here waits for a teardown.
-func (m *Manager) apply(steps []step) []<-chan spec.Change {
+// namesMount reports whether an input of sp is a VOD input on one of the
+// mounts names.
+func namesMount(sp spec.Stream, names []string) bool {
+	for _, in := range sp.Inputs {
+		if mount, _, ok := ingest.VODRef(in.URL); ok && slices.Contains(names, mount) {
+			return true
+		}
+	}
+	return false
+}
+
+// apply makes the mounts and the steps the set, and returns the answers of
+// the supervisors that got an edit. edit is held; nothing here waits for a
+// teardown.
+func (m *Manager) apply(mounts vod.Mounts, steps []step) []<-chan spec.Change {
+	// The mounts first: a supervisor started or edited below opens through
+	// them, never through the ones its spec was not judged against (R-V16).
+	m.mounts.Store(&mounts)
 	m.pruneTails()
 	// The cancels first: the sooner a stream lets go of its sockets, the
 	// sooner a successor of its name builds.
@@ -400,7 +481,12 @@ func (m *Manager) apply(steps []step) []<-chan spec.Change {
 	return waits
 }
 
-// Replace makes streams the whole set, all or nothing. It judges the streams
+// Replace is ReplaceSet with the mounts in force.
+func (m *Manager) Replace(ctx context.Context, streams []spec.Stream, commit func() error) ([]Outcome, error) {
+	return m.replace(ctx, streams, nil, commit)
+}
+
+// ReplaceSet makes set.Streams the whole set, all or nothing. It judges the streams
 // that are new or changed and enabled: Check, their claims against the
 // server's, each other's and those of the streams that have a supervisor and
 // are not changed, and their copy:// cycles. On any error it returns every
@@ -424,13 +510,31 @@ func (m *Manager) apply(steps []step) []<-chan spec.Change {
 // any more, and otherwise stays stopped ("unchanged") with the reason
 // refreshed, which never fails the edit. The streams have passed Validate
 // and have distinct names.
-func (m *Manager) Replace(ctx context.Context, streams []spec.Stream, commit func() error) ([]Outcome, error) {
+//
+// Every stream is judged against set.VOD, the mounts after the edit. A
+// mount the edit removes or renames may not be named by a stream that keeps
+// its supervisor and its inputs: such an edit is refused (ErrInvalid, the
+// text naming the stream and the mounts there would be). The mounts are in
+// force before any supervisor starts or gets the edit (R-V16); a mount
+// whose path changes is taken by each reader at its next pass (R-V11).
+func (m *Manager) ReplaceSet(ctx context.Context, set Set, commit func() error) ([]Outcome, error) {
+	return m.replace(ctx, set.Streams, &set.VOD, commit)
+}
+
+// replace is ReplaceSet of streams and mounts; nil mounts are the ones in
+// force, read under edit, so that an edit between the read and the plan
+// cannot be undone by it.
+func (m *Manager) replace(ctx context.Context, streams []spec.Stream, mounts *vod.Mounts, commit func() error) ([]Outcome, error) {
 	m.edit.Lock()
 	if m.closed {
 		m.edit.Unlock()
 		return nil, ErrClosed
 	}
-	steps, err := m.plan(streams)
+	set := Set{Streams: streams, VOD: m.VOD()}
+	if mounts != nil {
+		set.VOD = *mounts
+	}
+	steps, err := m.plan(set)
 	if err == nil && commit != nil {
 		err = commit()
 	}
@@ -438,7 +542,7 @@ func (m *Manager) Replace(ctx context.Context, streams []spec.Stream, commit fun
 		m.edit.Unlock()
 		return nil, err
 	}
-	waits := m.apply(steps) //nolint:contextcheck // a supervisor outlives the call that created it: it runs under the manager's context
+	waits := m.apply(set.VOD, steps) //nolint:contextcheck // a supervisor outlives the call that created it: it runs under the manager's context
 	m.edit.Unlock()
 
 	out := make([]Outcome, len(steps))
@@ -455,6 +559,25 @@ func (m *Manager) Replace(ctx context.Context, streams []spec.Stream, commit fun
 		}
 	}
 	return out, nil
+}
+
+// VOD returns the VOD mounts in force.
+func (m *Manager) VOD() vod.Mounts { return *m.mounts.Load() }
+
+// VODRefs returns every VOD input of every stream, running, disabled or
+// left stopped, by stream name, then input index. A mount and a path are
+// matched by name: an alias of a file is another reference.
+func (m *Manager) VODRefs() []VODRef {
+	cur := *m.streams.Load()
+	var out []VODRef
+	for _, name := range slices.Sorted(maps.Keys(cur)) {
+		for i, in := range cur[name].sp.Inputs {
+			if mount, path, ok := ingest.VODRef(in.URL); ok {
+				out = append(out, VODRef{Stream: name, Input: i, Mount: mount, Path: path})
+			}
+		}
+	}
+	return out
 }
 
 // Get returns the spec of the stream name, as it was given: its URLs are

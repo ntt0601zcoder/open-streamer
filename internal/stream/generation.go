@@ -20,6 +20,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
 // packQueue is a packager's subscription queue; the ABR packager's holds
@@ -78,6 +79,7 @@ type generation struct {
 	cancel  context.CancelFunc
 
 	source *hub.Hub
+	in     ingest.Env // what the pipeline opens its inputs with
 	pipe   *pipeline.Pipeline
 	tr     *transcode.Transcoder  // nil without a ladder
 	nailer *transcode.Thumbnailer // nil unless the spec has a thumbnail and no child encodes
@@ -233,9 +235,13 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		}
 		g.ready[p.URL] = pusher
 	}
+	g.in = ingest.Env{
+		Lookup: s.env.Lookup, TLS: s.env.clients.tls, HTTP: s.env.clients.http,
+		VOD: s.env.vodMounts(), // the mounts in force at each pass's open, not at this build (R-V11)
+	}
 	popt := pipeline.Options{
 		Sources:  sourcesOf(sp),
-		Env:      ingest.Env{Lookup: s.env.Lookup, TLS: s.env.clients.tls, HTTP: s.env.clients.http},
+		Env:      g.in,
 		Open:     s.env.Open,
 		Layout:   layout,
 		EndOnEOF: false,
@@ -259,6 +265,12 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 					// restarted by the pipeline: the stream working as
 					// ruled (R-D5), counted and not shown as an error.
 					s.eofs.Add(1)
+				case errors.Is(ev.Err, vod.ErrIO):
+					// R-V5: the error's text says only that the file system
+					// failed; the operator's log gets the cause too, which
+					// vod.Cause returns without a host path.
+					s.fail(fmt.Sprintf("input %d: ", ev.Input), ev.Err)
+					s.log.Warn("stream: input failed", "input", ev.Input, "err", ev.Err, "cause", vod.Cause(ev.Err))
 				case ev.Err != nil:
 					s.fail(fmt.Sprintf("input %d: ", ev.Input), ev.Err)
 					s.log.Warn("stream: input failed", "input", ev.Input, "err", ev.Err)
