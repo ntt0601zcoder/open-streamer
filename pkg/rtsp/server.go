@@ -106,6 +106,36 @@ type ServerConfig struct {
 	TLSError func(remote net.Addr, err error)
 	// Now is the clock of session liveness (default time.Now).
 	Now func() time.Time
+	// Authorize, when set, is asked for every DESCRIBE and for the SETUP
+	// that creates a session, before the handler is. ok false answers 403
+	// and sends nothing of the stream. grant is kept on the session the SETUP
+	// creates (ServerSession.Grant). It runs in the connection's goroutine
+	// and must not block. A SETUP whose URL has no query is asked with the
+	// query of the connection's last authorized DESCRIBE when that was for
+	// the same path: players send SETUP to the Content-Base, which has none.
+	// A later SETUP of the session and PLAY are not asked again.
+	Authorize func(AuthRequest) (grant any, ok bool)
+}
+
+// AuthRequest is one request the server asks its Authorize hook about.
+// Query is the raw query the request is authorized with, without its "?";
+// it may hold a credential and must not be logged.
+type AuthRequest struct {
+	Method string // "DESCRIBE" or "SETUP"
+	Path   string // normalised, as Handler.Describe gets it
+	Query  string
+	Remote net.Addr
+	TLS    bool
+}
+
+// GrantedDescriber is an optional interface of a Handler. With
+// ServerConfig.Authorize set and a handler that has it, the server calls
+// DescribeGranted in place of Describe, everywhere it would call Describe
+// (DESCRIBE, and a SETUP with no described answer), with the grant Authorize
+// returned for that very request: the handler can answer from what its hook
+// already decided, without a second lookup.
+type GrantedDescriber interface {
+	DescribeGranted(path string, grant any) (tracks []TrackDesc, ok bool)
 }
 
 func (c ServerConfig) withDefaults() ServerConfig {
@@ -147,7 +177,9 @@ type Handler interface {
 	// SRTP connection not even then: that SETUP is answered 455. A DESCRIBE
 	// of an SRTP session's own path is answered from its frozen tracks,
 	// without Describe. The returned descriptors are copied; the handler
-	// may reuse them.
+	// may reuse them. With ServerConfig.Authorize set the hook is asked
+	// first, and a handler that is a GrantedDescriber is called through
+	// DescribeGranted instead.
 	Describe(path string) (tracks []TrackDesc, ok bool)
 	// Play is called in its own goroutine once PLAY is answered. It runs
 	// until ctx ends (the session ended) and sends with s.WritePackets and
@@ -509,6 +541,11 @@ type serverConn struct {
 	// described is the connection's last successful DESCRIBE answer, kept
 	// for its first SETUP; used only by the connection's goroutine.
 	described *describedSDP
+	// authPath and authQuery are the path and the query of the connection's
+	// last authorized and successful DESCRIBE, kept for its first SETUP
+	// while no session exists; empty otherwise. The query may hold a
+	// credential. Written by the connection's goroutine under Server.mu.
+	authPath, authQuery string
 	// srtcpBuf is scratch for unprotecting inbound SRTCP frames, made at the
 	// first one; used only by the connection's goroutine.
 	srtcpBuf []byte
@@ -820,6 +857,8 @@ func reasonFor(code int) string {
 		return "OK"
 	case 400:
 		return "Bad Request"
+	case 403:
+		return "Forbidden"
 	case 404:
 		return reasonNotFound
 	case 405:
@@ -897,9 +936,15 @@ func (c *serverConn) handle(req *Request) error {
 func (c *serverConn) describe(req *Request, resp *Response) {
 	// A failed DESCRIBE leaves no answer for a later SETUP.
 	c.described = nil
+	c.setAuth("", "")
 	tg, err := parseTarget(req.URL)
 	if err != nil {
 		setStatus(resp, 400)
+		return
+	}
+	grant, ok := c.authorize("DESCRIBE", tg.path, tg.query)
+	if !ok {
+		setStatus(resp, 403)
 		return
 	}
 	origin := originHost(c.nc.LocalAddr())
@@ -909,7 +954,7 @@ func (c *serverConn) describe(req *Request, resp *Response) {
 		// told again what it was told, also when the stream has changed.
 		sdp, err = serverSecureSDP(origin, c.sess.descs, c.sess.keys)
 	} else {
-		tracks, ok := c.srv.h.Describe(tg.path)
+		tracks, ok := c.lookup(tg.path, grant)
 		if !ok || len(tracks) == 0 {
 			setStatus(resp, 404)
 			return
@@ -924,6 +969,9 @@ func (c *serverConn) describe(req *Request, resp *Response) {
 		}
 		if err == nil {
 			c.described = d
+			if c.srv.cfg.Authorize != nil && c.sess == nil {
+				c.setAuth(tg.path, tg.query)
+			}
 		}
 	}
 	if err != nil {
@@ -934,6 +982,51 @@ func (c *serverConn) describe(req *Request, resp *Response) {
 	resp.Header.Set("Content-Base", tg.contentBase)
 	resp.Header.Set("Content-Type", "application/sdp")
 	resp.Body = sdp
+}
+
+// authorize asks the Authorize hook about a request; without a hook every
+// request is admitted with no grant.
+func (c *serverConn) authorize(method, path, query string) (grant any, ok bool) {
+	hook := c.srv.cfg.Authorize
+	if hook == nil {
+		return nil, true
+	}
+	return hook(AuthRequest{Method: method, Path: path, Query: query, Remote: c.nc.RemoteAddr(), TLS: c.tls != nil})
+}
+
+// lookup describes path: through DescribeGranted with grant when the server
+// has a hook and the handler that method, else through Describe.
+func (c *serverConn) lookup(path string, grant any) ([]TrackDesc, bool) {
+	if c.srv.cfg.Authorize != nil {
+		if gd, ok := c.srv.h.(GrantedDescriber); ok {
+			return gd.DescribeGranted(path, grant)
+		}
+	}
+	return c.srv.h.Describe(path)
+}
+
+// setAuth remembers the path and query of an authorized DESCRIBE for the
+// connection's first SETUP, or forgets them ("", "").
+func (c *serverConn) setAuth(path, query string) {
+	if c.authPath == path && c.authQuery == query {
+		return
+	}
+	c.srv.mu.Lock()
+	c.authPath, c.authQuery = path, query
+	c.srv.mu.Unlock()
+}
+
+// setupQuery is the query a session-creating SETUP is authorized with: its
+// own URL's, else that of the connection's last authorized DESCRIBE when it
+// was for the same path, else none.
+func (c *serverConn) setupQuery(tg reqTarget) string {
+	if tg.query != "" {
+		return tg.query
+	}
+	if c.authPath == tg.path {
+		return c.authQuery
+	}
+	return ""
 }
 
 // originHost is the SDP o= address: the local IP of the connection, or
@@ -976,6 +1069,16 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		return
 	}
 	sess := c.sess
+	var grant any
+	if sess == nil {
+		// Asked before anything is set up or described: a refusal tells
+		// nothing of the stream.
+		var ok bool
+		if grant, ok = c.authorize("SETUP", tg.path, c.setupQuery(tg)); !ok {
+			setStatus(resp, 403)
+			return
+		}
+	}
 	secure := c.secure()
 	var descs []TrackDesc
 	var keys []*srtp.Keys
@@ -994,7 +1097,7 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		setStatus(resp, 455)
 		return
 	default:
-		if d, ok := c.srv.h.Describe(tg.path); ok {
+		if d, ok := c.lookup(tg.path, grant); ok {
 			descs = d
 		}
 	}
@@ -1036,6 +1139,7 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 	if fresh {
 		sess = newServerSession(c, tg.path, descs)
 		sess.keys = keys
+		sess.grant = grant
 	}
 	var serverPorts [2]int
 	if kind == transportUDP {
@@ -1049,10 +1153,13 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		}
 		sess.pair, serverPorts = pair, pair.ports
 	}
-	t := sess.addTrack(tg.track, req.URL, kind, offer)
+	t := sess.addTrack(tg.track, trackURL(req.URL), kind, offer)
 	if c.sess == nil {
 		c.srv.mu.Lock()
 		c.sess = sess
+		// The session exists: no SETUP is asked again, and the query, which
+		// may hold a credential, is not kept.
+		c.authPath, c.authQuery = "", ""
 		c.srv.mu.Unlock()
 	}
 	setStatus(resp, 200)
@@ -1132,11 +1239,23 @@ func (c *serverConn) teardown(req *Request, resp *Response) func() {
 	return func() { sess.end(ErrTeardown) }
 }
 
+// trackURL is a SETUP URL cut at its first "?": what a session keeps and
+// echoes in RTP-Info, never a query that may hold a credential.
+func trackURL(raw string) string {
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		return raw[:i]
+	}
+	return raw
+}
+
 // reqTarget is a request URL split for lookup.
 type reqTarget struct {
 	// path is normalised: no leading or trailing slash, no query, no
 	// trackID suffix.
 	path string
+	// query is the URL's raw query, without its "?"; it may hold a
+	// credential.
+	query string
 	// track is the trackID suffix, or -1 when there is none or it is
 	// invalid (badTrack).
 	track    int
@@ -1164,7 +1283,7 @@ func parseTarget(raw string) (reqTarget, error) {
 	authority := rest[:end]
 	authority = authority[strings.LastIndex(authority, "@")+1:]
 
-	tg := reqTarget{track: -1}
+	tg := reqTarget{track: -1, query: u.RawQuery}
 	p := strings.TrimRight(u.Path, "/")
 	seg := p[strings.LastIndex(p, "/")+1:]
 	if len(seg) >= len(trackPrefix) && strings.EqualFold(seg[:len(trackPrefix)], trackPrefix) {

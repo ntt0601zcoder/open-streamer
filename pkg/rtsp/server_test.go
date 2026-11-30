@@ -579,7 +579,10 @@ func TestServerPathNormalisation(t *testing.T) {
 	ss := h.session(t)
 	_, seq0, ts0 := ss.Origin(0)
 	_, seq1, ts1 := ss.Origin(1)
-	assert.Equal(t, fmt.Sprintf("url=%s;seq=%d;rtptime=%d,url=%s;seq=%d;rtptime=%d", u0, seq0, ts0, u1, seq1, ts1),
+	// RTP-Info echoes each SETUP URL without its query (M6.4, frozen
+	// exception 5: a query may hold a credential).
+	assert.Equal(t, fmt.Sprintf("url=%s;seq=%d;rtptime=%d,url=%s;seq=%d;rtptime=%d",
+		strings.TrimSuffix(u0, "?x=1"), seq0, ts0, u1, seq1, ts1),
 		resp.Header.Get("RTP-Info"))
 	assert.Equal(t, "live/cam", ss.Path())
 }

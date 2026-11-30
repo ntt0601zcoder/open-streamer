@@ -28,7 +28,7 @@ const sessionCNAME = "open-streamer"
 // it, and only next and lastSR change after.
 type serverTrack struct {
 	index  int
-	url    string         // the SETUP request URL, byte for byte
+	url    string         // the SETUP request URL, byte for byte up to its query (trackURL)
 	ch     [2]int         // interleaved RTP and RTCP channels (TCP)
 	rtpTo  netip.AddrPort // the client's RTP address (UDP)
 	rtcpTo netip.AddrPort // the client's RTCP address (UDP)
@@ -62,8 +62,11 @@ type ServerSession struct {
 	// UDP pair's RTCP reader may read the tracks under that lock.
 	tracks []*serverTrack
 	kind   transportKind
-	used   [256]bool // interleaved channels in use
-	pair   *udpPair  // the server's UDP pair (UDP)
+	// grant is what ServerConfig.Authorize returned for the SETUP that
+	// created the session; set before the session is reachable.
+	grant any
+	used  [256]bool // interleaved channels in use
+	pair  *udpPair  // the server's UDP pair (UDP)
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -216,6 +219,12 @@ func (s *ServerSession) end(err error) {
 		_ = closeConn(s.c.nc)
 	})
 }
+
+// Grant returns what ServerConfig.Authorize returned for the SETUP that
+// created the session; nil without a hook. The hook was given the
+// connection's address and whether it is RTSPS: a handler that needs them
+// puts them in its grant.
+func (s *ServerSession) Grant() any { return s.grant }
 
 // Path returns the session's normalised stream path.
 func (s *ServerSession) Path() string { return s.path }

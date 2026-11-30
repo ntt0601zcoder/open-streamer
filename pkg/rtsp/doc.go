@@ -13,6 +13,10 @@
 // key, on rtsp:// and rtsps:// alike; on rtsps:// it plays over UDP only when
 // every media it sets up carries one.
 //
+// ServerConfig.Authorize gates play: it is asked at every DESCRIBE and at the
+// SETUP that creates a session, and a refusal is answered 403. Neither a
+// session nor RTP-Info keeps the query of a request URL.
+//
 // Besides the standard library it depends only on pion/rtp, pion/sdp and our
 // own pkg/srtp, and it imports nothing from internal/. Every slice it returns
 // is a fresh allocation owned by the caller.
