@@ -1,0 +1,149 @@
+package events
+
+import "time"
+
+// The data structs of R-W5. Every field is a number, a boolean, a
+// time.Time, a URL, an Error or a string tagged events:"plain" (R-W6).
+
+// None is the data of an event without data; it encodes as {}.
+type None struct{}
+
+// ServerInfo is server.started's data.
+type ServerInfo struct {
+	Version string `json:"version" events:"plain"`
+}
+
+// Applied is config.applied's data.
+type Applied struct {
+	Source          string   `json:"source" events:"plain"` // api or file
+	ETag            string   `json:"etag" events:"plain"`
+	RestartRequired []string `json:"restart_required" events:"plain"` // config keys
+}
+
+// Failure is the data of a failed reload: config.reload_failed and
+// tls.reload_failed.
+type Failure struct {
+	Error Error `json:"error"`
+}
+
+// Cert is tls.reloaded's data.
+type Cert struct {
+	NotAfter time.Time `json:"not_after"`
+	Names    []string  `json:"names" events:"plain"` // the certificate's DNS names
+}
+
+// Created is stream.created's data.
+type Created struct {
+	Disabled bool `json:"disabled"`
+}
+
+// Updated is stream.updated's data.
+type Updated struct {
+	Applied string `json:"applied" events:"plain"` // outputs, live, rebuild, stopped or started
+}
+
+// StreamFailure is stream.failed's data.
+type StreamFailure struct {
+	Error     Error  `json:"error"`
+	Restarts  uint64 `json:"restarts"`
+	RetryInMS int64  `json:"retry_in_ms"`
+}
+
+// Input is input.active's data.
+type Input struct {
+	Input int `json:"input"`
+	URL   URL `json:"url"`
+}
+
+// Switch is input.switched's data. From is -1 when the input that was
+// active was removed by an edit; URL is To's.
+type Switch struct {
+	From int `json:"from"`
+	To   int `json:"to"`
+	URL  URL `json:"url"`
+}
+
+// InputFailure is input.failed's data.
+type InputFailure struct {
+	Input  int   `json:"input"`
+	URL    URL   `json:"url"`
+	Error  Error `json:"error"`
+	Active bool  `json:"active"`
+}
+
+// Child is transcoder.started's data.
+type Child struct {
+	Child  string `json:"child" events:"plain"` // transcoder or thumbnailer
+	PID    int    `json:"pid"`
+	Spawns uint64 `json:"spawns"`
+}
+
+// ChildExit is transcoder.exited's data. PID is 0 when the child failed
+// to start.
+type ChildExit struct {
+	Child string `json:"child" events:"plain"` // transcoder or thumbnailer
+	PID   int    `json:"pid"`
+	Error Error  `json:"error"`
+}
+
+// Push is push.connected's data.
+type Push struct {
+	Push   string `json:"push" events:"plain"` // the push ID
+	Target URL    `json:"target"`
+}
+
+// PushFailure is push.failed's data.
+type PushFailure struct {
+	Push   string `json:"push" events:"plain"` // the push ID
+	Target URL    `json:"target"`
+	Error  Error  `json:"error"`
+}
+
+// Test is webhook.test's data.
+type Test struct {
+	Target string `json:"target" events:"plain"` // the webhook target's name
+}
+
+// The events of R-W5.
+var (
+	ServerStarted = Declare[ServerInfo]("server.started",
+		"The server started; it precedes every loaded stream's stream.started.")
+	ServerStopping = Declare[None]("server.stopping",
+		"The server's stop began.")
+	ConfigApplied = Declare[Applied]("config.applied",
+		"A changed config text was applied, from the API or the file.")
+	ConfigReloadFailed = Declare[Failure]("config.reload_failed",
+		"A config reload failed.")
+	TLSReloaded = Declare[Cert]("tls.reloaded",
+		"A new TLS certificate was taken.")
+	TLSReloadFailed = Declare[Failure]("tls.reload_failed",
+		"Reading the TLS certificate failed (once per distinct error).")
+	StreamCreated = Declare[Created]("stream.created",
+		"A stream was created.")
+	StreamUpdated = Declare[Updated]("stream.updated",
+		"A stream was edited, with what was applied.")
+	StreamDeleted = Declare[None]("stream.deleted",
+		"A stream was deleted.")
+	StreamStarted = Declare[None]("stream.started",
+		"A stream's supervisor started.")
+	StreamStopped = Declare[None]("stream.stopped",
+		"A stream's supervisor stopped: deleted, disabled or shutdown.")
+	StreamFailed = Declare[StreamFailure]("stream.failed",
+		"A stream's generation failed or could not be built; it restarts after a backoff.")
+	InputActive = Declare[Input]("input.active",
+		"An input became active, other than by a switch.")
+	InputSwitched = Declare[Switch]("input.switched",
+		"The stream switched to another input.")
+	InputFailed = Declare[InputFailure]("input.failed",
+		"An input failed.")
+	TranscoderStarted = Declare[Child]("transcoder.started",
+		"A transcoder or thumbnailer child started; spawns above 1 is a respawn.")
+	TranscoderExited = Declare[ChildExit]("transcoder.exited",
+		"A transcoder or thumbnailer child exited with an error.")
+	PushConnected = Declare[Push]("push.connected",
+		"An RTMP push was accepted by its target.")
+	PushFailed = Declare[PushFailure]("push.failed",
+		"An RTMP push failed; it retries after a backoff.")
+	WebhookTest = Declare[Test]("webhook.test",
+		"A test event sent to one webhook target, outside the sequence.")
+)
