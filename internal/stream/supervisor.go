@@ -1,10 +1,14 @@
 package stream
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"maps"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -69,6 +73,7 @@ func (e edit) drop() {
 type Supervisor struct {
 	name  string
 	env   Env
+	bins  []string // the forms of env.Transcoder's path an event hides (binaryForms)
 	log   *slog.Logger
 	now   func() time.Time
 	wait  func(time.Duration) <-chan time.Time
@@ -138,6 +143,7 @@ func NewSupervisor(sp spec.Stream, env Env, after <-chan struct{}) *Supervisor {
 		done:   make(chan struct{}),
 		signal: make(chan struct{}, 1),
 		spec:   cloneSpec(sp),
+		bins:   binaryForms(env.Transcoder),
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -293,7 +299,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 			restarts := s.restarts
 			s.mu.Unlock()
 			events.StreamFailed.Publish(bus, s.name, events.StreamFailure{
-				Error: events.ErrorText(msg), Restarts: restarts, RetryInMS: wait.Milliseconds(),
+				Error: events.ErrorText(s.hideBinary(msg)), Restarts: restarts, RetryInMS: wait.Milliseconds(),
 			})
 			if !s.idle(ctx, wait) {
 				return
@@ -437,6 +443,45 @@ func (s *Supervisor) fail(prefix string, err error) string {
 	s.lastErr, s.lastErrAt = msg, time.Now()
 	s.mu.Unlock()
 	return msg
+}
+
+// binaryKey is what an event says in place of the transcoder's path.
+const binaryKey = "server.transcoder.binary"
+
+// binaryForms returns the forms the transcoder's path bin takes in a spawn
+// error, longest first and without repeats: a path as given and absolute;
+// a bare name only as exec resolves it, the name being no host path.
+func binaryForms(bin string) []string {
+	if bin == "" {
+		return nil
+	}
+	var forms []string
+	if filepath.Base(bin) == bin {
+		if lp, err := exec.LookPath(bin); err == nil {
+			forms = append(forms, lp)
+			if abs, err := filepath.Abs(lp); err == nil {
+				forms = append(forms, abs)
+			}
+		}
+	} else {
+		forms = append(forms, bin)
+		if abs, err := filepath.Abs(bin); err == nil {
+			forms = append(forms, abs)
+		}
+	}
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b)) })
+	return slices.Compact(forms)
+}
+
+// hideBinary returns text with the transcoder's path replaced by
+// binaryKey, the longer form first: an event leaves the host, and a
+// spawn error repeats the path (R-W6, no host path in an event; the
+// status keeps its text).
+func (s *Supervisor) hideBinary(text string) string {
+	for _, p := range s.bins {
+		text = strings.ReplaceAll(text, p, binaryKey)
+	}
+	return text
 }
 
 // release ends g's time as the current generation (g is nil after a failed

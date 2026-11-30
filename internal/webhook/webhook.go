@@ -204,12 +204,21 @@ func New(opt Options) *Service {
 //     queue, which a smaller queue bound trims (overflow);
 //   - an unchanged target is untouched.
 //
-// After Run's stop, Apply does nothing.
+// After Run's stop, Apply does nothing. The drops it counts are logged
+// after Service.mu is released: a log write is never made under it.
 func (s *Service) Apply(c Config) {
+	for _, log := range s.apply(c) {
+		log()
+	}
+}
+
+// apply is Apply under Service.mu; it returns the drop log lines that are
+// due, for Apply to write after the unlock.
+func (s *Service) apply(c Config) (logs []func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
-		return
+		return nil
 	}
 	entries := make(map[string]*entry, len(c.Targets))
 	workers := make(map[string]*worker, len(c.Targets))
@@ -238,7 +247,7 @@ func (s *Service) Apply(c Config) {
 			gen := e.q.bump() // first, so the old worker's late ack is ignored
 			w.cancel()
 			if n := e.q.resize(t.queueSize()); n > 0 {
-				s.dropped(t.Name, e.c, DropOverflow, n)
+				logs = appendLog(logs, s.countDrop(t.Name, e.c, DropOverflow, n))
 			}
 			workers[t.Name] = s.start(t, c.FileRoot, e, gen)
 		}
@@ -252,11 +261,20 @@ func (s *Service) Apply(c Config) {
 		n := e.q.close(DropRemoved)
 		s.workers[name].cancel()
 		if n > 0 {
-			s.dropped(name, e.c, DropRemoved, n)
+			logs = appendLog(logs, s.countDrop(name, e.c, DropRemoved, n))
 		}
 	}
 	s.entries, s.workers = entries, workers
 	s.snap.Store(snap)
+	return logs
+}
+
+// appendLog appends log to logs unless it is nil.
+func appendLog(logs []func(), log func()) []func() {
+	if log == nil {
+		return logs
+	}
+	return append(logs, log)
 }
 
 // cloneTarget copies t's map and slices, so the caller may change its own.
@@ -321,18 +339,30 @@ func (s *Service) enqueue(name string, e *entry, body []byte) (queued bool, why 
 }
 
 // dropped counts n events dropped for why and logs it, at most once every
-// 10 s per target.
+// 10 s per target. A caller under Service.mu calls countDrop instead.
 func (s *Service) dropped(name string, c *counters, why Drop, n int) {
+	if log := s.countDrop(name, c, why, n); log != nil {
+		log()
+	}
+}
+
+// countDrop counts n events dropped for why and returns the writer of the
+// log line when one is due, at most once every 10 s per target, else nil.
+// It takes no lock and writes nothing, so a caller under Service.mu writes
+// the line after the unlock.
+func (s *Service) countDrop(name string, c *counters, why Drop, n int) func() {
 	total := c.dropped[why].Add(uint64(n))
 	now := s.opt.Now().UnixNano()
 	last := c.dropLogged.Load()
 	if last != 0 && now-last < int64(dropLogEvery) {
-		return
+		return nil
 	}
 	if !c.dropLogged.CompareAndSwap(last, now) {
-		return
+		return nil
 	}
-	s.log.Warn("webhook: events dropped", "target", name, "reason", why.String(), "dropped", total)
+	return func() {
+		s.log.Warn("webhook: events dropped", "target", name, "reason", why.String(), "dropped", total)
+	}
 }
 
 // Test encodes ev and queues it to the target name alone, whatever its
@@ -396,15 +426,19 @@ wait:
 		}
 	}
 
+	var logs []func()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for name, w := range s.workers {
 		e := s.entries[name]
 		n := e.q.close(DropShutdown)
 		w.cancel()
 		if n > 0 {
-			s.dropped(name, e.c, DropShutdown, n)
+			logs = appendLog(logs, s.countDrop(name, e.c, DropShutdown, n))
 		}
+	}
+	s.mu.Unlock()
+	for _, log := range logs { // after the unlock, as Apply's
+		log()
 	}
 }
 

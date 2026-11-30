@@ -24,8 +24,9 @@ const passphraseKey = "srt_passphrase"
 // secretKeys are the keys under which Mask hides every scalar, in any case,
 // anywhere, and after which it hides the rest of a comment's line
 // (passRests). srt_passphrase's comment rule is today's; every other key
-// must not follow a token character (but a quote or a '#'), so a comment's
-// client_secret: is not taken by the secret entry. A key may extend
+// must not follow a token character (but a quote, a '#' or a '.'), so a
+// comment's client_secret: is not taken by the secret entry, while a key
+// path such as targets[0].secret: is. A key may extend
 // another: every key is tried at each place (restAt). A later section adds
 // its write-only key here and a resolver to resolvers, nothing else (X6a).
 var secretKeys = []string{passphraseKey, secretKey}
@@ -156,15 +157,16 @@ func passRests(s string) []span {
 // '=', and returns where what follows that starts. Bytes are folded by
 // themselves, never as runes of another length. srt_passphrase may follow
 // anything; every other key follows the text's start or a byte that is no
-// token character, a quote or a '#' (headerRest's rule a). Every key is
-// tried, so a key that extends another one of the list ("secret",
-// "secret_key") is found too.
+// token character, a quote, a '#' (headerRest's rule a) or a '.', which
+// ends a key path such as targets[0].secret, the server's own notation in
+// its error texts. Every key is tried, so a key that extends another one
+// of the list ("secret", "secret_key") is found too.
 func restAt(s string, i int) (rest int, ok bool) {
 	for _, k := range secretKeys {
 		if len(s)-i < len(k) || !strings.EqualFold(s[i:i+len(k)], k) {
 			continue
 		}
-		if k != passphraseKey && i > 0 && tokenChar(s[i-1]) && s[i-1] != '\'' && s[i-1] != '#' {
+		if k != passphraseKey && i > 0 && tokenChar(s[i-1]) && s[i-1] != '\'' && s[i-1] != '#' && s[i-1] != '.' {
 			continue
 		}
 		j := i + len(k)

@@ -70,12 +70,13 @@ func TestMaskWebhooks(t *testing.T) {
 	assert.Contains(t, string(out), "SECRET: xxxxx}]} # secret: xxxxx\n")
 
 	// The boundary of the comment rule: a token character before the key
-	// keeps the line, but a quote or a '#'; a key that only starts with
-	// secret is no key. (A lone pair at the line's start whose name reads
+	// keeps the line, but a quote, a '#' or a '.' (a key path, as the
+	// server's error texts write one); a key that only starts with secret
+	// is no key. (A lone pair at the line's start whose name reads
 	// as a credential's is hidden by R-D11's rule b' whatever its name.)
 	for line, want := range map[string]string{
 		"# client_secret: SECRETVALUE7":      "# client_secret: SECRETVALUE7",
-		"# note x.secret: SECRETVALUE7":      "# note x.secret: SECRETVALUE7",
+		"# note x.secret: SECRETVALUE7":      "# note x.secret: xxxxx",
 		"# note secrets: SECRETVALUE7":       "# note secrets: SECRETVALUE7",
 		"# note secret-key: SECRETVALUE7":    "# note secret-key: SECRETVALUE7",
 		"#secret: SECRETVALUE7":              "#secret: xxxxx",

@@ -417,7 +417,9 @@ func TestTranscoderEvents(t *testing.T) {
 		x := exited[0].Data.(events.ChildExit)
 		assert.Equal(t, "transcoder", x.Child)
 		assert.Zero(t, x.PID)
-		assert.Contains(t, x.Error.String(), "no-such-ostranscoder")
+		// The spawn error names the binary by its key, never by its path.
+		assert.Contains(t, x.Error.String(), "fork/exec "+binaryKey+":")
+		assert.NotContains(t, x.Error.String(), "no-such-ostranscoder")
 		assert.Empty(t, rec.of(events.TranscoderStarted.Type(), "cam"))
 	})
 	t.Run("thumbnailer", func(t *testing.T) {
