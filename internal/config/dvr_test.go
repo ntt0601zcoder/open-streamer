@@ -50,12 +50,30 @@ func TestDVRSection(t *testing.T) {
 		{"/a/./b", "must be clean"},
 		{"/var/lib/dvr/", "must be clean"},
 		{"//", "must be clean"},
+		// Control bytes come first, also in a path that is otherwise
+		// fine; the YAML is double-quoted so that the escapes are read.
+		{`"/srv/a\nb"`, "holds a control byte"},
+		{`"/srv/a\x00b"`, "holds a control byte"},
+		{`"/srv/a\tb"`, "holds a control byte"},
+		{`"/srv/a\x01b"`, "holds a control byte"},
+		{`"/srv/a\x7fb"`, "holds a control byte"},
+		{`"/srv/a\u0085b"`, "holds a control byte"},
+		{`"/srv/a\u2028b"`, "holds a control byte"},
+		{`"/srv/a\u202Eb"`, "holds a control byte"},
+		{`"/srv/\u2066dvr"`, "holds a control byte"},
+		{`"/srv/\u061Cdvr"`, "holds a control byte"},
+		{`"/srv/dvr\u200F"`, "holds a control byte"},
+		{`"rel\npath/"`, "holds a control byte"},
 	} {
 		got := oneErr(t, head()+dvrYAML("dir: "+c.dir))
 		assert.True(t, strings.HasPrefix(got, "dvr.dir: "), "%s: %q", c.dir, got)
 		assert.Contains(t, got, c.want, c.dir)
 		if c.dir != "/" {
 			assert.NotContains(t, got, c.dir, "%s: the error quotes the path", c.dir)
+		}
+		assert.NotContains(t, got, "srv", "%s: the error quotes the path", c.dir)
+		if c.want == "holds a control byte" {
+			assert.Equal(t, "dvr.dir: the directory holds a control byte", got, c.dir)
 		}
 
 		// At start the error stops the start, as every other section's.

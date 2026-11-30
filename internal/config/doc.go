@@ -107,23 +107,26 @@
 //
 // The dvr section has one key, dir: the directory the recordings are kept
 // in. Absent or "", DVR is off and a stream's dvr key records nothing. When
-// set it must be absolute, clean and not the root ("dvr.dir: the directory
-// must be an absolute path", "... must be clean", "... must not be /"),
-// errors that never quote the path and that fail the parse, at start too.
-// It is one of CheckPaths' directories, judged with the others at start and
-// before every apply, and it takes effect only at a restart: DVR.Diff names
-// it as restart_required. Retention is a stream's, not the section's: any
-// other key under dvr is a SyntaxError. Parse never looks at the file
-// system for it. The section holds no secret, and Mask leaves it as
-// written.
+// set it must hold no control character (Unicode Cc, a line or paragraph
+// separator or a bidirectional control: "dvr.dir: the directory holds a
+// control byte") and be absolute, clean and not the root ("dvr.dir: the
+// directory must be an absolute path", "... must be clean", "... must not
+// be /"), errors that never quote the path and that fail the parse, at
+// start too. It is one of CheckPaths' directories, judged with the others
+// at start and before every apply, and it takes effect only at a restart:
+// DVR.Diff names the key, and the server reports it in restart_required.
+// Retention is a stream's, not the section's: any other key under dvr is
+// a SyntaxError. Parse never looks at the file system for it. The section
+// holds no secret, and Mask leaves it as written.
 //
 // # No path inside another
 //
 // CheckPaths, which the server runs at start (a failure fails the start)
 // and before every apply (nothing is applied), refuses a config in which
 // one of its paths lies in another: each vod mount, server.assets_dir,
-// webhooks.file_root and dvr.dir (directories), server.tls.cert_file, server.tls.key_file and the config
-// file itself (files). Each path is made absolute and cleaned, lexically,
+// webhooks.file_root and dvr.dir (directories), server.tls.cert_file,
+// server.tls.key_file and the config file itself (files). Each path is
+// made absolute and cleaned, lexically,
 // and every pair in which a directory equals or contains the other path is
 // an error that names the two keys and what to move, never a path, since
 // the errors are shown to every viewer: "vod[0].path and server.assets_dir:
