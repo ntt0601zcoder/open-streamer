@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
 // The ranges of an input's selection options: a program number is 16 bits, a PID 13.
@@ -199,9 +201,12 @@ func (p parsed) checkOptions(in Input) error {
 	return nil
 }
 
-// mpegTS reports whether p's scheme carries MPEG-TS: udp, srt, http, https and file (a bare path too). An http(s)
-// input that turns out to be HLS with fMP4 segments is known only at open.
+// mpegTS reports whether p's scheme carries MPEG-TS: udp, srt, http, https, file (a bare path too) and a .ts VOD
+// file. An http(s) input that turns out to be HLS with fMP4 segments is known only at open.
 func (p parsed) mpegTS() bool {
+	if p.vod != "" {
+		return p.box == vod.ContainerTS
+	}
 	switch p.scheme {
 	case schemeFile, schemeUDP, schemeSRT, schemeHTTP, schemeHTTPS:
 		return true

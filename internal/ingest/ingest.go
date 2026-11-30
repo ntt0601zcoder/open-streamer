@@ -21,6 +21,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
@@ -83,6 +84,8 @@ type Env struct {
 	// Now stamps arrivals and times HLS playlist reloads and retries (the
 	// waits themselves are real timers); nil means time.Now.
 	Now func() time.Time
+	// VOD returns the mounts in force; it is called at every pass's open. nil means none.
+	VOD func() vod.Mounts
 }
 
 func (e Env) now() func() time.Time {
@@ -116,10 +119,12 @@ func splitScheme(scheme string) (base string, insecure bool) {
 
 // parsed is a URL checked and classified by parse.
 type parsed struct {
-	scheme   string   // lower case, without +insecure
-	insecure bool     // rtmps+insecure or rtsps+insecure: the certificate is not verified
-	u        *url.URL // nil for a bare path
-	path     string   // file inputs
+	scheme   string        // lower case, without +insecure
+	insecure bool          // rtmps+insecure or rtsps+insecure: the certificate is not verified
+	u        *url.URL      // nil for a bare path and a VOD input
+	path     string        // file inputs; a VOD input's path in its mount, as written
+	vod      string        // a VOD input's mount name; "" for any other input
+	box      vod.Container // a VOD input's container
 	spec     Spec
 	loop     bool  // file inputs
 	in       Input // set by OpenInput; the zero Input but for URL when Open was called
@@ -149,7 +154,7 @@ func (p parsed) tlsDial(rawURL string, base *tls.Config) (string, *tls.Config) {
 }
 
 // Parse returns the Spec of an input URL without any I/O. A bare path is a
-// file.
+// file; <vod_name>://<path> is a VOD input (R-V4), its path taken literally.
 func Parse(rawURL string) (Spec, error) {
 	p, err := parse(rawURL)
 	if err != nil {
@@ -162,8 +167,12 @@ func parse(rawURL string) (parsed, error) {
 	if rawURL == "" {
 		return parsed{}, errors.New("ingest: parse: empty url")
 	}
-	if !strings.Contains(rawURL, "://") {
+	i := strings.Index(rawURL, "://")
+	if i < 0 {
 		return parsed{scheme: schemeFile, path: rawURL, spec: Spec{Pace: true}}, nil
+	}
+	if p, ok, err := parseVOD(rawURL, rawURL[:i], rawURL[i+len("://"):]); ok {
+		return p, err
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -321,6 +330,9 @@ func OpenInput(ctx context.Context, in Input, env Env) (Reader, error) {
 	rawURL := in.URL
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ingest: open %s: %w", Redact(rawURL), err)
+	}
+	if p.vod != "" {
+		return openVOD(ctx, rawURL, p, env)
 	}
 	switch p.scheme {
 	case schemeFile:

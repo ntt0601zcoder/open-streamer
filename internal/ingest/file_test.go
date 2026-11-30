@@ -137,9 +137,9 @@ func TestFileCloseDuringBlockedRead(t *testing.T) {
 	b, err := os.ReadFile(fixturePath("h264_aac.ts"))
 	require.NoError(t, err)
 	sf := newStallFile(b)
-	r := &fileReader{
-		path: "stall.ts", loop: true, done: map[string]uint64{}, now: time.Now,
-		open: func(string) (io.ReadCloser, error) { return sf, nil },
+	r := &loopReader{what: "file", id: "stall.ts", loop: true, done: map[string]uint64{}}
+	r.open = func(ctx context.Context) (pass, error) {
+		return openTS(ctx, sf, time.Now, Spec{}, &r.cache, selection{})
 	}
 	require.NoError(t, r.openPass(context.Background()))
 
