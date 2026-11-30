@@ -93,11 +93,12 @@
 // starts the targets' workers, and publishes server.started before the
 // streams load, so it precedes every stream.started. An apply that changed
 // the text publishes config.applied (source api or file) after the streams'
-// events, and applies the targets live; a changed webhooks.file_root is
-// restart_required, and file targets keep writing inside the root the
-// process started with. A failed reload publishes config.reload_failed, a
-// new certificate tls.reloaded and a failed read of it tls.reload_failed,
-// once per text. Run's stop (R-W16) publishes server.stopping first, stops
+// created, updated and deleted events, and applies the targets live; a
+// changed webhooks.file_root is restart_required, and file targets keep
+// writing inside the root the process started with. A failed reload
+// publishes config.reload_failed, a new certificate tls.reloaded and a
+// failed read of it tls.reload_failed, once per text; their error texts
+// name the config file and the TLS files by role, never by host path. Run's stop (R-W16) publishes server.stopping first, stops
 // the API and the streams, then ends the bus, which hands what it holds to
 // the service, then the service, whose targets get its ShutdownWait to
 // send, and only then the output servers.

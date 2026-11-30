@@ -102,6 +102,11 @@ type Server struct {
 	// compares it at the start and at every apply, and no file target
 	// writes it (protectedFiles).
 	path string
+	// configNames is the config file's path in every form an error of
+	// config.File may hold: as New received it, absolute, and with its
+	// links resolved; longest first. An event's error text names it "the
+	// config file" instead (hideConfigPath).
+	configNames []string
 	// fileRoot is the webhooks.file_root the process started with: every
 	// file target writes inside it, and a changed one takes effect only at
 	// a restart (R-W9).
@@ -227,22 +232,23 @@ func New(path string, opt Options) (*Server, error) {
 		return nil, fmt.Errorf("server: new: %w", err)
 	}
 	s := &Server{
-		log:      log,
-		parseOpt: parseOpt,
-		started:  sec,
-		path:     abs,
-		fileRoot: parsed.Doc.Webhooks.FileRoot,
-		file:     file,
-		assets:   assets,
-		assetsOn: sec.AssetsDir != "",
-		applied:  text,
-		loadedAt: time.Now(),
-		restart:  []string{},
-		stopRTMP: func() {},
-		stopRTSP: func() {},
-		stopSRT:  func() {},
-		failed:   make(chan error, 4),
-		certPoll: opt.CertPoll,
+		log:         log,
+		parseOpt:    parseOpt,
+		started:     sec,
+		path:        abs,
+		configNames: pathForms(path, abs),
+		fileRoot:    parsed.Doc.Webhooks.FileRoot,
+		file:        file,
+		assets:      assets,
+		assetsOn:    sec.AssetsDir != "",
+		applied:     text,
+		loadedAt:    time.Now(),
+		restart:     []string{},
+		stopRTMP:    func() {},
+		stopRTSP:    func() {},
+		stopSRT:     func() {},
+		failed:      make(chan error, 4),
+		certPoll:    opt.CertPoll,
 	}
 	if s.certPoll <= 0 {
 		s.certPoll = certPoll

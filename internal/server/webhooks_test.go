@@ -286,7 +286,7 @@ func TestServerWebhookEvents(t *testing.T) {
 	require.Error(t, err)
 	ev, _ = r.wait(t, from, "config.reload_failed", "")
 	got := data[errorData](t, ev).Error
-	assert.Equal(t, s.status().LastReloadError, got)
+	assert.Equal(t, s.hideConfigPath(s.status().LastReloadError), got)
 	assert.NotEmpty(t, got)
 	assert.NotContains(t, got, "Sekr3tPW")
 	s.handEdit(good)
@@ -505,8 +505,89 @@ func TestTLSEvents(t *testing.T) {
 	_, markAt := r.wait(t, from, "stream.created", "mark")
 	evs := r.events()[from:markAt]
 	require.Equal(t, 1, count(evs, "tls.reload_failed"), "%+v", evs)
-	failed := evs[index(evs, "tls.reload_failed", "")]
-	assert.Equal(t, s.ConfigStatus().Certificate.LastError, data[errorData](t, failed).Error)
+	failed := data[errorData](t, evs[index(evs, "tls.reload_failed", "")]).Error
+	assert.Equal(t, s.hideTLSPaths(s.ConfigStatus().Certificate.LastError), failed)
+	assert.Contains(t, failed, "server.tls.key_file")
+	for _, p := range []string{cert, key, filepath.Dir(cert)} {
+		assert.NotContains(t, failed, p, "a host path in the event")
+	}
+	assert.Contains(t, s.ConfigStatus().Certificate.LastError, key, "the status keeps its text")
+}
+
+// TestReloadFailedHidesConfigPath: a reload whose read of the config file
+// fails says config.reload_failed naming "the config file", never its path
+// as New was given it (relative, through a link), absolute or resolved; the
+// status keeps the text.
+func TestReloadFailedHidesConfigPath(t *testing.T) {
+	r := newReceiver(t, false)
+	dir := t.TempDir()
+	realFile := filepath.Join(dir, "real-config.yaml")
+	text := baseText() + hooksYAML("", httpTarget(r.url))
+	require.NoError(t, os.WriteFile(realFile, []byte(text), 0o600))
+	require.NoError(t, os.Symlink("real-config.yaml", filepath.Join(dir, "openstreamer.yaml")))
+	opener := newScript(t).Open // it reads the fixture relative to the package
+	t.Chdir(dir)
+	logs := &lockedBuffer{}
+	srv, err := New("openstreamer.yaml", Options{Version: "test", LogOut: logs, RequiredIterations: testIter, Open: opener})
+	require.NoError(t, err)
+	s := start(t, srv, filepath.Join(dir, "openstreamer.yaml"), logs)
+	r.wait(t, 0, "server.started", "")
+
+	restore := func() {
+		t.Helper()
+		_ = os.Chmod(realFile, 0o600)
+		if fi, err := os.Stat(realFile); err == nil && fi.IsDir() {
+			require.NoError(t, os.Remove(realFile))
+		}
+		require.NoError(t, os.WriteFile(realFile, []byte(text), 0o600))
+	}
+	rows := []struct {
+		name  string
+		spoil func(t *testing.T)
+	}{
+		{"unreadable", func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a file of mode 000")
+			}
+			require.NoError(t, os.Chmod(realFile, 0)) // config: read: open <resolved path>: permission denied
+		}},
+		{"a directory", func(t *testing.T) {
+			require.NoError(t, os.Remove(realFile))
+			require.NoError(t, os.Mkdir(realFile, 0o700)) // config: <given path> is not a regular file
+		}},
+		{"mode 0644", func(t *testing.T) {
+			require.NoError(t, os.Chmod(realFile, 0o644)) // config: <given path> must be mode 0600
+		}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			defer restore()
+			row.spoil(t)
+			from := len(r.events())
+			_, err := s.Reload(bg)
+			require.Error(t, err)
+			ev, _ := r.wait(t, from, "config.reload_failed", "")
+			got := data[errorData](t, ev).Error
+			assert.Contains(t, got, "the config file")
+			for _, p := range []string{dir, "openstreamer.yaml", "real-config.yaml"} {
+				assert.NotContains(t, got, p, "a host path in the event")
+			}
+			st := s.status().LastReloadError
+			assert.True(t, strings.Contains(st, "openstreamer.yaml") || strings.Contains(st, "real-config.yaml"), "the status keeps its text: %s", st)
+		})
+	}
+}
+
+// TestHidePaths replaces the longer of two paths first, so a path that
+// starts another is not cut into it.
+func TestHidePaths(t *testing.T) {
+	s := &Server{configNames: pathForms("c.yaml", "/etc/os/c.yaml")}
+	s.started.TLS.CertFile, s.started.TLS.KeyFile = "/k/tls.pem", "/k/tls.pem.key"
+	assert.Equal(t, "server.tls.key_file and server.tls.cert_file", s.hideTLSPaths("/k/tls.pem.key and /k/tls.pem"))
+	assert.Equal(t, "open the config file: no; the config file", s.hideConfigPath("open /etc/os/c.yaml: no; c.yaml"))
+	assert.Equal(t, []string{"/a/bb", "/a/b", "x"}, longestFirst([]string{"x", "", "/a/b", "/a/bb", "/a/b"}))
+	none := &Server{}
+	assert.Equal(t, "text", none.hideTLSPaths("text"))
 }
 
 func TestShutdownDeliversStops(t *testing.T) {

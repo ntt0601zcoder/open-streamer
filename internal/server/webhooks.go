@@ -1,8 +1,12 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
@@ -64,6 +68,8 @@ func (s *Server) WebhookStatus() api.WebhooksStatus {
 // that goes away first, is webhook.ErrNoTarget (404); a test event dropped
 // at once is api.ErrWebhookBusy (503).
 func (s *Server) TestWebhook(name string) (string, error) {
+	// Detached counts webhook.test in events_published_total even for a
+	// name that turns out unknown below.
 	ev := events.WebhookTest.Detached(s.bus, "", events.Test{Target: name})
 	// Encoded here first, so that the only other error Test returns is
 	// the drop.
@@ -77,4 +83,50 @@ func (s *Server) TestWebhook(name string) (string, error) {
 		return "", fmt.Errorf("server: test webhook: %w", api.ErrWebhookBusy)
 	}
 	return ev.ID, nil
+}
+
+// pathForms returns the config file's path as given, absolute (abs) and
+// with its links resolved, without repeats or empty forms, longest first:
+// config.File's errors name it as given (its name) or resolved (what it
+// opens), and replacing the longest first keeps a shorter form from cutting
+// a longer one.
+func pathForms(given, abs string) []string {
+	forms := []string{given, abs}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		if real, err = filepath.Abs(real); err == nil {
+			forms = append(forms, real)
+		}
+	}
+	return longestFirst(forms)
+}
+
+// longestFirst returns paths without repeats or empty ones, longest first.
+func longestFirst(paths []string) []string {
+	out := slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p == "" })
+	slices.SortFunc(out, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b)) })
+	return slices.Compact(out)
+}
+
+// hideConfigPath returns text with every form of the config file's path
+// replaced by "the config file": an event leaves the host, and a
+// *PathError repeats the path (R-W6, no host path in an event).
+func (s *Server) hideConfigPath(text string) string {
+	for _, p := range s.configNames {
+		text = strings.ReplaceAll(text, p, "the config file")
+	}
+	return text
+}
+
+// hideTLSPaths returns text with the started TLS files' paths replaced by
+// their keys, the longer path first, as hideConfigPath does for the config
+// file.
+func (s *Server) hideTLSPaths(text string) string {
+	key := map[string]string{
+		s.started.TLS.CertFile: "server.tls.cert_file",
+		s.started.TLS.KeyFile:  "server.tls.key_file",
+	}
+	for _, p := range longestFirst([]string{s.started.TLS.CertFile, s.started.TLS.KeyFile}) {
+		text = strings.ReplaceAll(text, p, key[p])
+	}
+	return text
 }
