@@ -41,8 +41,9 @@ import (
 // helpers.
 //
 // They count epochs, discontinuities and encoder opens, so their sources
-// make none of their own: every stream reads an m5b1Clip, one paced pass of
-// a file without a loop, and every scenario ends with a check that its hubs
+// make none of their own: every stream reads an m5b1Clip, a VOD file that
+// loops but whose first paced pass outlasts the scenario, and every scenario
+// ends with a check that its hubs
 // hold the epochs its own edits account for and no other.
 
 const (

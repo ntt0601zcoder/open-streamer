@@ -99,8 +99,8 @@ func TestCheckInputOptions(t *testing.T) {
 		{URL: "rtmp://ingest.test/live/cam", TimeoutSec: 300},
 		{URL: "copy://other", TimeoutSec: 30},
 	}
-	for _, in := range accepted {
-		t.Run("accepted "+in.URL, func(t *testing.T) {
+	for i, in := range accepted {
+		t.Run(fmt.Sprintf("accepted %d %s", i, in.URL), func(t *testing.T) {
 			assert.NoError(t, check(in))
 		})
 	}

@@ -639,8 +639,8 @@ func (o *m5dOrigin) served(t *testing.T, since time.Time, sent int, suffix strin
 // with stream src (HLS and HTTP-TS on), the origin in front of its media
 // listener, and the streams hls and ts, which pull src's HLS-TS playlist
 // and its HTTP-TS through the origin with m5dSecret1, and nohdr, which
-// pulls the playlist without the header. src reads an m5b1Clip, one pass
-// without a loop: the looping fixture's 6 s epochs reach the pulls as
+// pulls the playlist without the header. src reads an m5b1Clip, whose first
+// pass outlasts the scenario: the looping fixture's 6 s epochs reach the pulls as
 // discontinuities, each of which can close a very short segment that
 // slides their HLS window faster than a reader fetches it, and a segment
 // out of the window is a 404 at once (internal/output/live/http.go).
@@ -1042,8 +1042,8 @@ func m5dHang(t *testing.T) string {
 // timeout_sec: 2 is applied "live", its file input keeps its session (no
 // epoch change), and input 0's next failure says "(2s)".
 //
-// slow's file is an m5b1Clip, one pass without a loop, so that its hub has
-// one epoch; dflt's is the looping fixture.
+// slow's file is an m5b1Clip, whose first pass outlasts the scenario, so
+// that its hub has one epoch; dflt's is the looping fixture.
 func TestM5dTimeout(t *testing.T) {
 	t.Parallel()
 	start := time.Now()

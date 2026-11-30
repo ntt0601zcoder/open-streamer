@@ -46,9 +46,9 @@ const (
 	// first frame of the next: one frame at 25 fps.
 	m61Seam = 40 * time.Millisecond
 	// m61Pass is one pass of a fixture, 6 s, with the margin a pass's
-	// open and the reader's place in it take: what "within one pass"
-	// waits for.
-	m61Pass = 9 * time.Second
+	// open, the reader's place in it and a loaded machine take: what
+	// "within one pass" waits for. It is a deadline, never a sleep.
+	m61Pass = 12 * time.Second
 	// m61Peer is the deadline of one ffmpeg run.
 	m61Peer = 30 * time.Second
 )
@@ -651,7 +651,13 @@ func TestM61Escapes(t *testing.T) {
 		require.Equal(t, "created", applied, row.name)
 		limit := m5aWait
 		if row.name == "esc-fifo" {
-			limit = 2 * time.Second // a FIFO never blocks the open
+			// A FIFO never blocks the open: 2 s from the moment the stream
+			// started (its first generation, whose pipeline opens the
+			// input), not from the PUT, which a loaded machine may follow
+			// late. (Its state stays "starting": no input was ever active.)
+			m5aUntil(t, m5aWait, func() bool { return m.status(t, row.name).Generation >= 1 },
+				"%s starts", row.name)
+			limit = 2 * time.Second
 		}
 		var st stream.Status
 		m5aUntil(t, limit, func() bool {

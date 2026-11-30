@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -436,7 +437,11 @@ func TestSupervisorInputLoss(t *testing.T) {
 	assert.Zero(t, metric(t, s, "openstreamer_stream_up", "stream", "cam"))
 	assert.True(t, s.View().Source.Live(), "the hub stays live once it had a keyframe")
 	assert.Equal(t, uint64(1), s.View().Gen)
-	assert.Regexp(t, `^input 0: .*connection reset`, s.Status().LastError)
+	// The pipeline deactivates the input (no_input) before it emits the
+	// failure that sets last_error.
+	re := regexp.MustCompile(`^input 0: .*connection reset`)
+	require.Eventually(t, func() bool { return re.MatchString(s.Status().LastError) }, 5*time.Second, 5*time.Millisecond,
+		"last_error names the input's failure")
 
 	r.sc.set(func(s *script) { s.readErr, s.openErr = nil, nil })
 	waitRunning(t, s)
