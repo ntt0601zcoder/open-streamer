@@ -24,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
@@ -34,6 +35,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
@@ -89,7 +91,7 @@ type Options struct {
 type Addrs struct{ HTTP, HTTPS, API, APITLS, RTMP, RTMPS, RTSP, RTSPS, SRT string }
 
 // Server is the running process: the listeners, the manager and the config
-// in force. It implements api.Backend and api.VODBackend.
+// in force. It implements api.Backend, api.VODBackend and api.Webhooks.
 type Server struct {
 	log      *slog.Logger
 	addrs    Addrs
@@ -97,8 +99,19 @@ type Server struct {
 	started  config.Server // the resolved server section the process started with
 	// path is the config file's path as New received it, made absolute
 	// without following a link (R-V18 is lexical): config.CheckPaths
-	// compares it at the start and at every apply.
+	// compares it at the start and at every apply, and no file target
+	// writes it (protectedFiles).
 	path string
+	// fileRoot is the webhooks.file_root the process started with: every
+	// file target writes inside it, and a changed one takes effect only at
+	// a restart (R-W9).
+	fileRoot string
+
+	// bus carries the server's events to hooks, the webhook service. Both
+	// are made in New and start no goroutine there: the workers start once
+	// New can no longer fail, and Run runs and stops both (R-W16).
+	bus   *events.Bus
+	hooks *webhook.Service
 
 	// manager is set once, in New; the output servers' lookups, which a
 	// client can reach before New returns, read it through the pointer.
@@ -218,6 +231,7 @@ func New(path string, opt Options) (*Server, error) {
 		parseOpt: parseOpt,
 		started:  sec,
 		path:     abs,
+		fileRoot: parsed.Doc.Webhooks.FileRoot,
 		file:     file,
 		assets:   assets,
 		assetsOn: sec.AssetsDir != "",
@@ -233,6 +247,12 @@ func New(path string, opt Options) (*Server, error) {
 	if s.certPoll <= 0 {
 		s.certPoll = certPoll
 	}
+	// The bus and the webhook service are made here, and neither starts a
+	// goroutine: a New that fails below leaves none. The workers start once
+	// nothing can fail any more.
+	s.hooks = webhook.New(webhook.Options{Logger: log, Version: opt.Version, RootCAs: opt.RootCAs, Protected: s.protectedFiles()})
+	host, _ := os.Hostname() // "" leaves the field out
+	s.bus = events.New(events.Options{Handler: s.hooks.Handle, Server: host})
 	s.users.Store(parsed.Users)
 	s.apiCtx, s.apiCancel = context.WithCancel(context.Background())
 	if sec.TLS.CertFile != "" {
@@ -259,6 +279,7 @@ func New(path string, opt Options) (*Server, error) {
 		TranscoderEnv: opt.TranscoderEnv,
 		RootCAs:       opt.RootCAs,
 		VOD:           parsed.Mounts,
+		Events:        s.bus,
 	}
 	// The play app is both RTMP listeners': with only the RTMPS one on, an
 	// rtmps listen input must still stay out of it.
@@ -273,13 +294,14 @@ func New(path string, opt Options) (*Server, error) {
 
 	reg := &metrics.Registry{}
 	a, err := api.New(api.Options{
-		Backend: s,
-		VOD:     s,
-		Users:   s.users.Load,
-		Limiter: auth.NewLimiter(nil),
-		Metrics: reg.Handler(),
-		Version: opt.Version,
-		Logger:  log,
+		Backend:  s,
+		VOD:      s,
+		Webhooks: s,
+		Users:    s.users.Load,
+		Limiter:  auth.NewLimiter(nil),
+		Metrics:  reg.Handler(),
+		Version:  opt.Version,
+		Logger:   log,
 	})
 	if err != nil {
 		s.closeListeners()
@@ -293,6 +315,8 @@ func New(path string, opt Options) (*Server, error) {
 	reg.Register(m.Collect)
 	reg.Register(a.Collect)
 	reg.Register(s.collect)
+	reg.Register(s.bus.Collect)
+	reg.Register(s.hooks.Collect)
 	header := opt.HeaderTimeout
 	if header <= 0 {
 		header = headerTimeout
@@ -331,6 +355,10 @@ func New(path string, opt Options) (*Server, error) {
 		s.loadErrs = append(s.loadErrs, logging.Scrub(e.Error()))
 	}
 	s.skipped = len(skipped) > 0
+	// The workers start here, and server.started is queued before any
+	// stream's supervisor can publish stream.started.
+	s.hooks.Apply(webhookConfig(parsed.Doc.Webhooks, s.fileRoot))
+	events.ServerStarted.Publish(s.bus, "", events.ServerInfo{Version: opt.Version})
 	// LoadSet fails only on a manager that is closed or not empty, which
 	// this new one is not.
 	left, _ := m.LoadSet(stream.Set{Streams: parsed.Doc.Streams, VOD: parsed.Mounts})
@@ -841,8 +869,16 @@ func (s *Server) Run(ctx context.Context) error {
 	// The manager outlives ctx: it stops after the API did.
 	mctx, stopManager := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopManager()
-	var mwg, hwg sync.WaitGroup
+	var mwg, hwg, bwg, wwg sync.WaitGroup
 	mwg.Go(func() { s.Manager().Run(mctx) })
+	// The bus and the webhook service outlive ctx too: each stops after
+	// what publishes into it did (R-W16).
+	bctx, stopBus := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopBus()
+	hctx, stopHooks := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopHooks()
+	bwg.Go(func() { s.bus.Run(bctx) })
+	wwg.Go(func() { s.hooks.Run(hctx) })
 	// The certificate's files are watched until the stop begins, which a
 	// listener's failure starts too.
 	wctx, stopWatch := context.WithCancel(ctx)
@@ -880,17 +916,26 @@ func (s *Server) Run(ctx context.Context) error {
 	case err = <-s.failed:
 	}
 
-	// No new edit comes in; then the streams stop, which closes every hub
-	// and so ends every player; then the output servers, which wait for
-	// their sessions; the media server last. Each stop covers both of its
-	// server's listeners. A TLS handshake that fails from here on is the
-	// stop's doing.
+	// server.stopping is said first (R-W16). No new edit comes in; then the
+	// streams stop, which closes every hub and so ends every player and
+	// publishes every stream.stopped; then the bus hands what it holds to
+	// the webhook service, whose targets get its ShutdownWait to send it;
+	// then the output servers, which wait for their sessions; the media
+	// server last. Each stop covers both of its server's listeners. A TLS
+	// handshake that fails from here on is the stop's doing.
+	events.ServerStopping.Publish(s.bus, "", events.None{})
 	s.stopping.Store(true)
 	stopWatch()
 	shutdown(ctx, s.apiSrv, s.apiTLS)
 	s.apiCancel() // a request still waiting for a rebuild
 	stopManager()
 	mwg.Wait()
+	// The bus's Run returns once it handed its queue on, and the service
+	// has not begun its stop then, so all of it is queued to the targets.
+	stopBus()
+	bwg.Wait()
+	stopHooks()
+	wwg.Wait()
 	s.stopRTMP()
 	s.stopRTSP()
 	s.stopSRT()

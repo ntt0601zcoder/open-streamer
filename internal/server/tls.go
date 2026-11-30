@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 )
 
 // certLoaded writes the start's line of the pair in force (F-18), unless a
@@ -59,7 +60,8 @@ func (s *Server) certReport(changed bool, err error) {
 }
 
 // certReportLocked reports one read of the pair, with info read after it
-// under certMu: a new leaf is logged; a failure is logged at error once per
+// under certMu: a new leaf is logged and published as tls.reloaded; a
+// failure is logged at error and published as tls.reload_failed once per
 // distinct text, not again until a read succeeds or the text changes; a read
 // that found the same leaf logs nothing. The text names the file and the
 // reason, never the key's content (internal/certs).
@@ -78,11 +80,13 @@ func (s *Server) certReportLocked(changed bool, err error, info certs.Info) {
 		}
 		s.certLogged = text
 		s.log.Error("server: tls: reload failed", "error", text)
+		events.TLSReloadFailed.Publish(s.bus, "", events.Failure{Error: events.ErrorText(text)})
 		return
 	}
 	s.certLogged = ""
 	if changed && info.Changed != s.certShown {
 		s.certLine(info)
+		events.TLSReloaded.Publish(s.bus, "", events.Cert{NotAfter: info.NotAfter, Names: info.DNSNames})
 	}
 }
 

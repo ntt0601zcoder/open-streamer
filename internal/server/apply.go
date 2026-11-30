@@ -13,6 +13,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
@@ -95,7 +96,9 @@ func (s *Server) publish() {
 
 // apply makes text the config in force. write says whether the text came
 // over the API (and must be written) or from the file (a reload). The
-// caller holds s.cfg.
+// caller holds s.cfg. The webhook targets are applied live; a changed
+// webhooks.file_root is restart_required (R-W9). A text that changed is
+// published as config.applied, after the streams' events.
 //
 // The parse is strict, so a text that still holds an entry the start
 // skipped is refused with that entry's errors, whichever way it came; and
@@ -129,6 +132,9 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		return api.ApplyResult{}, err // nothing applied, nothing written
 	}
 	s.warnMounts(before, p.Mounts)
+	// The targets apply live, never waiting for a worker (R-W12); file
+	// targets keep writing inside the started root (R-W9).
+	s.hooks.Apply(webhookConfig(p.Doc.Webhooks, s.fileRoot)) //nolint:contextcheck // a worker outlives the edit that started it: it runs under its own drain context (R-W16)
 	// After a successful commit Replace never fails, so from here on the
 	// bookkeeping always runs, also when ctx has ended: the client hanging
 	// up changes nothing.
@@ -140,6 +146,7 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	if !s.users.Load().Equal(p.UserList) {
 		s.users.Store(p.Users)
 	}
+	changed := !bytes.Equal(text, s.applied)
 	s.applied, s.loadedAt = bytes.Clone(text), time.Now()
 	s.skipped = false
 	// The text parsed strictly, so no entry is skipped any more; what is
@@ -150,11 +157,24 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	if restart == nil {
 		restart = []string{}
 	}
+	if p.Doc.Webhooks.FileRoot != s.fileRoot {
+		restart = append(restart, fileRootKey)
+		slices.Sort(restart)
+	}
 	if len(restart) > 0 && (!write || !slices.Equal(restart, s.restart)) {
 		s.log.Warn("server: config: restart required: " + strings.Join(restart, ", "))
 	}
 	s.restart = restart
 	s.publish()
+	// After Replace, so after the streams' events: the text is in force
+	// when it is said.
+	if changed {
+		source := "file"
+		if write {
+			source = "api"
+		}
+		events.ConfigApplied.Publish(s.bus, "", events.Applied{Source: source, ETag: config.ETag(text), RestartRequired: restart})
+	}
 	return api.ApplyResult{Streams: out, RestartRequired: slices.Clone(restart), ETag: config.ETag(text)}, nil
 }
 
@@ -297,8 +317,9 @@ func (s *Server) DeleteStream(ctx context.Context, name, ifMatch string) error {
 }
 
 // Reload applies the file as it is on disk; SIGHUP calls it too. On an
-// error nothing changed, and the error is logged, counted and kept for
-// ConfigStatus as well as returned: a SIGHUP has no caller to tell.
+// error nothing changed, and the error is logged, counted, kept for
+// ConfigStatus and published as config.reload_failed, as well as returned:
+// a SIGHUP has no caller to tell.
 //
 // With server.tls it reads the certificate pair again first, before it
 // takes cfg (R-S3): a new certificate never waits for an apply, and is
@@ -321,6 +342,7 @@ func (s *Server) Reload(ctx context.Context) (api.ApplyResult, error) {
 		s.lastReloadErr = bounded(logging.Scrub(err.Error()))
 		s.reloadsFailed.Add(1)
 		s.log.Error("server: config: reload failed", "error", s.lastReloadErr)
+		events.ConfigReloadFailed.Publish(s.bus, "", events.Failure{Error: events.ErrorText(s.lastReloadErr)})
 		s.publish()
 		return api.ApplyResult{}, err
 	}

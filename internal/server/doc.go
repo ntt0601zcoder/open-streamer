@@ -85,14 +85,33 @@
 // missing or wrong passphrase) and "limited" (a peer refused unchecked after
 // repeated wrong ones).
 //
+// # Events and webhooks
+//
+// New makes the event bus (internal/events) and the webhook service
+// (internal/webhook), which start no goroutine there, so a New that fails
+// leaves none. Once nothing can fail it applies the webhooks section, which
+// starts the targets' workers, and publishes server.started before the
+// streams load, so it precedes every stream.started. An apply that changed
+// the text publishes config.applied (source api or file) after the streams'
+// events, and applies the targets live; a changed webhooks.file_root is
+// restart_required, and file targets keep writing inside the root the
+// process started with. A failed reload publishes config.reload_failed, a
+// new certificate tls.reloaded and a failed read of it tls.reload_failed,
+// once per text. Run's stop (R-W16) publishes server.stopping first, stops
+// the API and the streams, then ends the bus, which hands what it holds to
+// the service, then the service, whose targets get its ShutdownWait to
+// send, and only then the output servers.
+//
 // # Goroutines
 //
 // New starts the RTSP and the SRT server's accept loops, the RTMP
-// registry's listener and, through Manager.Load, one supervisor per stream.
+// registry's listener, the webhook targets' workers and, through
+// Manager.LoadSet, one supervisor per stream.
 // With an RTSPS listener New also starts the RTSP server's ServeTLS loop,
 // stopped and waited for with its Serve loop. Run starts the two HTTP
 // servers, each one's Serve loop and, with a TLS listener, its ServeTLS
-// loop, the manager's Run and, with server.tls, the certificate's watch,
+// loop, the manager's Run, the bus's and the webhook service's Run and,
+// with server.tls, the certificate's watch,
 // and stops and waits for all of them, New's included, before it returns: a
 // Server that New returned must be Run, once.
 package server
