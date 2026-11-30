@@ -890,7 +890,7 @@ webhooks:
 | `file` | file | Absolute, clean, strictly inside `file_root` | |
 | `secret` | http | The HMAC key: 16 to 1024 bytes of printable ASCII, no space at its ends; 32 or more random bytes advised. Write-only | none: unsigned |
 | `headers` | http | At most 16, sent with every request. Values write-only | none |
-| `events` | both | At most 64: a type (`input.switched`), a family (`stream.*`) or `*` | every event |
+| `events` | both | At most 64: a type (`input.switched`), a family (`stream.*`) or `*`, which leaves out the opt-in `session.*` | every event but the opt-in `session.*` |
 | `streams` | both | At most 256 stream names; a name need not exist yet | every stream |
 | `timeout_sec` | http | 1 to 60: bounds each attempt whole (connect, TLS, request, response headers, and up to 64 KiB of body, read and discarded) | 10 |
 | `batch_max` | http | 1 to 1000 events per request | 100 |
@@ -944,9 +944,10 @@ One event:
   `-` and `seq`: unique across restarts. Deduplicate by it.
 - `seq` is the server-wide order of the events of one process, and the
   order in which every target receives them. A gap proves a drop only on
-  a target with no `events` and no `streams` filter: a filtered target's
-  gaps are the events it filtered out. It starts again at 1 after a
-  restart.
+  a target that receives every event, that is, one whose `events` filter
+  is `["*", "session.*"]` and that has no `streams` list; on any other
+  target a gap may be an event it does not receive. It starts again at 1
+  after a restart.
 - `server` is the host name, left out when it cannot be read, so several
   servers can share one receiver or one file.
 - `time` is UTC, RFC 3339 with up to 9 fractional digits (trailing zeros
@@ -984,6 +985,8 @@ is one event. The events:
 | `transcoder.exited` | name | `child`, `pid`, `error` | A transcoder or thumbnailer exited with an error |
 | `push.connected` | name | `push` (the push's ID), `target` | A push target accepted the publish |
 | `push.failed` | name | `push`, `target`, `error` | A push failed; it retries after a backoff |
+| `session.started` | name | `id`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play session began. Opt-in |
+| `session.ended` | name | `session.started`'s, and `reason`, `bytes`, `duration_ms` | A play session ended. Opt-in |
 | `webhook.test` | | `target` (the target's name) | `POST /api/v1/webhooks/{name}/test`, to that target alone |
 
 What the table leaves out:
@@ -1011,9 +1014,22 @@ What the table leaves out:
   stream is rebuilt.
 - `webhook.test` is outside the order: its `seq` is 0 and its `id` is
   `<boot>-t<n>`.
+- `session.started` and `session.ended` are opt-in: a target receives them
+  only when its `events` names one of them or `session.*`. `*`, and a
+  target without `events`, leave them out, since any viewer can cause them;
+  `events: ["*", "session.*"]` is every event. A session's
+  `session.ended` never comes before its `session.started`. `remote` is
+  `ip:port`, or the IP alone for an HLS or DASH session and for an address
+  taken from `X-Forwarded-For`; `token_id` is the token's ID, never the
+  token. `reason` is the output's own end reason, or `kicked`,
+  `token_expired`, `auth`, `idle` or `shutdown`. At most 50 HLS and DASH
+  sessions a second (a burst of 200) get their two events; the others get
+  neither and are counted in
+  `openstreamer_sessions_events_suppressed_total`.
 - Not events: per-frame facts (losses, drops, timestamp breaks), which are
-  [metrics](#metrics-and-logs), and an input's end and reopening. Session,
-  publish, recording and template events come with those features.
+  [metrics](#metrics-and-logs), an input's end and reopening, and a refused
+  play request. Publish, recording and template events come with those
+  features.
 
 #### v1 event names
 
@@ -1034,7 +1050,7 @@ v2 uses its own names only; no v1 name is kept as an alias.
 | `push.failed` | Kept; published before each retry, not only at a final failure |
 | `config.changed` | Renamed `config.applied` |
 | `recording.started`, `recording.stopped`, `recording.failed`, `segment.written`, `dvr.segment_pruned` | Dropped; DVR events may come with DVR |
-| `session.opened`, `session.closed` | To be `session.started` and `session.ended`, with sessions |
+| `session.opened`, `session.closed` | Renamed `session.started` and `session.ended`, which are opt-in |
 | `watermark.asset_created`, `watermark.asset_deleted` | Dropped: the assets API has no events |
 | `hook.created`, `hook.updated`, `hook.deleted` | Dropped: targets are config, and `config.applied` covers their edits |
 | `template.created`, `template.updated`, `template.deleted`, `stream.runtime_created`, `stream.runtime_expired` | Dropped; may come with templates and auto-publish |

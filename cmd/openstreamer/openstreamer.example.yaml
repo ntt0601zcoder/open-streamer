@@ -124,7 +124,7 @@ users:
 #       # Sent with every request; the values are write-only.
 #       headers:
 #         Authorization: "Bearer replace-with-the-receiver-token"
-#       # Types, families (stream.*) or *; without it, every event.
+#       # Types, families (stream.*) or *; without it, or *, every event but the opt-in session.*.
 #       events: [stream.*, input.switched, input.failed]
 #       # Stream names; without it, every stream (server events always pass).
 #       streams: [cam1]

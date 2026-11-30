@@ -1169,6 +1169,8 @@ var m63Elsewhere = map[events.Type]string{
 	events.TranscoderExited.Type():   "internal/stream TestTranscoderEvents",
 	events.StreamFailed.Type():       "internal/stream TestSupervisorEvents",
 	events.ConfigReloadFailed.Type(): "internal/server TestServerWebhookEvents",
+	events.SessionStarted.Type():     "internal/e2e TestM64Events", // a label until M6.4 Task 15 writes it
+	events.SessionEnded.Type():       "internal/e2e TestM64Events",
 }
 
 // m63EveryKind: what the receivers saw, and the kinds proved elsewhere, are
