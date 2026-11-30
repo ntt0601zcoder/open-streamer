@@ -52,26 +52,41 @@ Two changes can stop a config that ran before:
 
 All configuration is one YAML file. Start from
 [cmd/openstreamer/openstreamer.example.yaml](cmd/openstreamer/openstreamer.example.yaml),
-which documents every key. Besides `version: 1` it has five sections:
+which documents every key. Besides `version: 1` it has six sections:
 
 - `server`: the listeners (`http`, `api`, `rtmp`, `rtsp`, `srt`), their TLS
   siblings and the certificate ([TLS](#tls)), their apps, the transcoder
   binary, the assets directory and logging. A change here needs a restart:
   until then it is reported as `restart_required`.
-- `users`: the API's users, each a `name`, a `role` and a password hash.
+- `users`: the API's users, each a `name`, a `role`, a password hash and,
+  optionally, the `streams` it may mint play tokens for.
 - `vod`: the [VOD mounts](#vod-library), named directories whose video
   files the streams loop and the API manages. Applied without a restart.
 - `webhooks`: where [events](#webhooks) are sent, HTTP receivers and
   local files. The targets are applied without a restart, the files'
   root directory at a restart.
+- `sessions`: the play tokens' secret, how long an HLS or DASH viewer may
+  stay silent, the trusted reverse proxies and the longest token the API
+  mints ([Play sessions and tokens](#play-sessions-and-tokens)). Applied
+  without a restart.
 - `streams`: one document per stream (inputs by priority, each with its
   [options](#input-options), an optional transcode ladder and thumbnail, the
   outputs and the push targets).
 
-**Users and roles.** A `viewer` reads streams, status, thumbnails and
-`/metrics`. An `editor` also writes, reads and writes the config file through
-the API, and reaches pprof. Neither is ever shown a secret ([Secrets](#secrets)).
-The config needs at least one editor. The `password` field holds a hash, never the password:
+**Users and roles.** A `viewer` reads streams, status, thumbnails, play
+sessions and `/metrics`. An `editor` also writes, reads and writes the config
+file through the API, kicks play sessions, mints play tokens and reaches
+pprof. A `token` user mints play tokens and does nothing else: it gets 403 on
+every route but `POST /api/v1/streams/{name}/token`, and only the open
+`/healthz` answers it. It is the account for a backend that hands out tokens,
+so that the backend never holds an editor's password
+([Play tokens](#play-tokens)). Nobody is ever shown a secret ([Secrets](#secrets)).
+A user of any role may have `streams: [cam1, cam2]`, the only streams it may
+mint for (absent: every stream); the list limits minting alone, so an editor
+with one still edits every stream. A name need not be a stream of the config;
+an empty list, a repeat or a name that is no stream name is refused.
+The config needs at least one editor; a `token` user is not one. The
+`password` field holds a hash, never the password:
 
 ```sh
 bin/openstreamer hash-password       # asks twice on a terminal, echo off
@@ -239,7 +254,8 @@ Behind a reverse proxy every client has the proxy's address: they share the
 per-name limits, so one client's failures can make a user name wait for
 everyone, and they share the one cap of 4, so a burst of first logins sees
 429s with `Retry-After: 1`. There is no setting yet that reads the forwarded
-client address (it is in the backlog).
+client address for the API (it is in the backlog): `sessions.trusted_proxies`
+applies to the media outputs only.
 
 Create or replace a stream, served on every output:
 
@@ -464,8 +480,13 @@ A secret is stored in the config file and never shown again, to any role:
 no API response, log line, metric or error text holds one. The secrets are
 the credentials inside input and push URLs, each stream's
 `outputs.srt_passphrase`, the values of an input's
-[`headers`](#input-options) (their names are shown), and each
-[webhook](#webhooks) target's `secret`, header values and URL credentials.
+[`headers`](#input-options) (their names are shown), each
+[webhook](#webhooks) target's `secret`, header values and URL credentials,
+and `sessions.token_secret`, the key [play tokens](#play-tokens) are signed
+with. A play token is not a stored secret: it is shown once, in the answer
+of the route that mints it, and appears in no log line, metric, status,
+session record or other response. In a URL that is shown or logged, its
+`?token=` value is `xxxxx`.
 
 **What is hidden in a URL.** Everywhere a URL is shown, these parts become
 `xxxxx`:
@@ -567,10 +588,14 @@ that `GET /api/v1/config` returns to an editor shows the path and query,
 with only their recognised secrets masked.
 
 **The config editor.** `GET /api/v1/config` masks the same URLs in every
-value and every comment, every `srt_passphrase`, every value under a key
-named `secret` (in any case, anywhere in the file), and every value under a
-`headers` key (the names are shown). A comment beside a `headers` key is
-masked too, and so are whatever follows `headers:` in a comment and a
+value and every comment, every `srt_passphrase` and `token_secret`, every
+value under a key named `secret` (in any case, anywhere in the file), and
+every value under a `headers` key (the names are shown). A
+`sessions.token_secret` sent back as `xxxxx` keeps the stored one; with
+none stored it is 422 (`sessions.token_secret: holds the redaction mask and
+no secret is stored; send the real value`). What follows `token_secret:` or
+`token_secret =` in a comment is masked too, as for `srt_passphrase`. A
+comment beside a `headers` key is masked too, and so are whatever follows `headers:` in a comment and a
 comment line that looks like a header's `name: value` whose name has no `_`
 and either holds a `-` (`# X-Api-Key: …`), is `Cookie` (`# Cookie = …`), or
 is a secret name other than `key` (`# Authorization: …`). Other free text
@@ -1021,11 +1046,24 @@ What the table leaves out:
   `session.ended` never comes before its `session.started`. `remote` is
   `ip:port`, or the IP alone for an HLS or DASH session and for an address
   taken from `X-Forwarded-For`; `token_id` is the token's ID, never the
-  token. `reason` is the output's own end reason, or `kicked`,
-  `token_expired`, `auth`, `idle` or `shutdown`. At most 50 HLS and DASH
-  sessions a second (a burst of 200) get their two events; the others get
-  neither and are counted in
-  `openstreamer_sessions_events_suppressed_total`.
+  token. `reason` is the output's own end reason (the reasons of
+  `openstreamer_output_sessions_ended_total`, such as `left`, `teardown`
+  or `hub_closed`, and `closed` when the output gave none), or `kicked`,
+  `token_expired`, `auth`, `idle` or `shutdown`
+  ([what ends a session](#what-ends-a-session)). At most 50
+  HLS and DASH sessions a second (a burst of 200) get their two events;
+  the others get neither, though they are listed and counted as any
+  session, and each is counted in
+  `openstreamer_sessions_events_suppressed_total`. Sessions of the other
+  outputs are not limited: their listeners' caps bound them.
+- When the server stops, every session still open ends: most connection
+  sessions with their output's own reason (`hub_closed`, as their streams
+  stop), and the rest, every HLS and DASH session among them, with
+  `shutdown`. Those `session.ended` share the bus's queue of 4096 events
+  with nothing but each other, since `server.stopping` and every
+  `stream.stopped` were queued before them: past what the queue takes they
+  are dropped and counted in `openstreamer_events_dropped_total`. A restart
+  forgets every session; a player that comes back starts a new one.
 - Not events: per-frame facts (losses, drops, timestamp breaks), which are
   [metrics](#metrics-and-logs), an input's end and reopening, and a refused
   play request. Publish, recording and template events come with those
@@ -1256,7 +1294,9 @@ With the example config's listeners, stream `cam1` plays at:
 A stream with a ladder is served as `cam1` (the ABR presentation over HLS and
 DASH, the first rendition elsewhere), and each rendition also as
 `cam1_<label>`. The thumbnail is an operator preview behind the API:
-`/api/v1/streams/cam1/thumbnail.jpg`. Playback needs no credentials. With TLS
+`/api/v1/streams/cam1/thumbnail.jpg`. Playback needs no credentials, unless
+the stream has `outputs.play_auth`: then each URL carries a play token
+([Play sessions and tokens](#play-sessions-and-tokens)). With TLS
 listeners the same paths play over `https://`, `rtmps://` and `rtsps://`
 ([TLS](#tls)); SRT has no TLS, but a stream's SRT output can require a
 passphrase, and is then encrypted ([The SRT passphrase](#the-srt-passphrase)).
@@ -1309,6 +1349,349 @@ behind one NAT share that limit. A stream without a passphrase refuses an
 encrypted request, as before. Setting, changing or removing the passphrase is
 an `outputs` edit: the stream's SRT players are disconnected and must
 reconnect with the new one, and nothing else is touched.
+
+On a stream with `outputs.play_auth` the [play token](#play-tokens) is
+checked first, before the passphrase, so a player without a token is
+refused with `REJX_UNAUTHORIZED` whatever passphrase it gives. An encrypted
+request without a token still learns whether the stream has a passphrase:
+a stream without one refuses it as above, one with a passphrase refuses it
+as unauthorized.
+
+### Play sessions and tokens
+
+Every viewer of every output is a play session: one per connection on
+HTTP-TS, RTMP(S), RTSP(S) and SRT, and one per viewer, inferred from its
+requests, on HLS and DASH. The API lists the sessions and can end one, each
+stream's status counts them, and a stream may require a signed, expiring
+play token on every output. Sessions live in memory only: a restart forgets
+them.
+
+#### Sessions
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/v1/sessions` | viewer | `{"sessions":[…],"total":N}`, ordered by `started_at` then `id`. The query takes `stream` (a stream name, matched exactly), `output` (`hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`) and `limit` (1 to 10000, default 1000), each once; `total` counts every match, beyond the limit too. Any other key, another output or a bad limit is 400 |
+| `GET /api/v1/sessions/{id}` | viewer | one record, or 404 |
+| `DELETE /api/v1/sessions/{id}` | editor | kicks the session (below): 204, or 404 for an ID that is no live session |
+| `POST /api/v1/streams/{name}/token` | editor, `token` | mints a play token ([Play tokens](#play-tokens)) |
+
+A record:
+
+```json
+{"id":"5f0c0e1d9a7b4c3e8f2a6b1d0c9e8f7a","stream":"cam1","served":"cam1_720","output":"rtsp","remote":"192.0.2.10:51234","secure":false,"transport":"tcp","authorized":true,"token_id":"viewer-7","token_expires_at":"2026-11-30T14:00:00Z","started_at":"2026-11-30T10:00:00Z","last_seen_at":"2026-11-30T10:05:12Z","bytes":48211904}
+```
+
+- `served` is the name played: each rendition of a ladder (`cam1_720`) is
+  served under its own name, and `stream` is the stream's.
+- `remote` is `ip:port`, or the IP alone for an HLS or DASH session and for
+  an address taken from `X-Forwarded-For` ([`trusted_proxies`](#the-sessions-section)).
+  A viewer-role user sees it.
+- `secure` is true over HTTPS, RTMPS and RTSPS, and for SRT when the stream
+  has a passphrase. It describes the hop the server sees: a viewer behind a
+  proxy that terminates TLS shows `false`.
+- `transport` (`tcp` or `udp`) and `srtp` are RTSP's; `inferred` is true
+  for HLS and DASH; `timeshift` marks a DVR viewer.
+- `authorized` is true when the session holds a token that verified,
+  whether or not the stream requires one; `token_id` and
+  `token_expires_at` are that token's ID and expiry.
+- `last_seen_at` has a resolution of 1 s. `bytes` is what the output wrote
+  to the viewer: response bodies (HLS, DASH, HTTP-TS), FLV tag payloads
+  (RTMP), RTP packets (RTSP, without SRTP's tag) and TS (SRT).
+
+A record never holds a token, a query, a URL, a User-Agent, a Referer, an
+SDP, a key or a header. `GET /api/v1/streams/cam1/status` has `sessions`,
+the live sessions of each output that is on, zeros included
+(`{"hls":3,"dash":0,"httpts":1,"rtmp":0,"rtsp":2,"srt":0}`), and `{}` for a
+stopped stream. At most 100 000 sessions are recorded: past that an HLS or
+DASH viewer is served without a record
+(`openstreamer_sessions_untracked_total`), while a connection is always
+recorded, since each listener's own caps bound those.
+
+**HLS and DASH sessions are inferred.** No connection lasts as long as an
+HLS or DASH viewing, so a session is the requests of one viewer: the served
+name, the output, the client address, the `User-Agent` and the token (its
+expiry and ID, when one verified). A `GET` of a playlist or a manifest
+opens it (`.m3u8` is `hls`, `.mpd` is `dash`), and every later request of
+the same viewer adds its bytes; a segment request never opens one, and
+`HEAD` and `OPTIONS` open none and count nothing. A file under `cmaf/`,
+which HLS (fMP4) and DASH both read, counts for whichever of the viewer's
+two sessions was seen last; a segment with neither is served and counted in
+`openstreamer_sessions_unattributed_requests_total`. The session ends when
+the viewer asked for nothing for `idle_timeout_sec`. That is the limit of
+inference: two viewers behind one NAT with the same player and no token, or
+the same token, are one session; `cam1` and `cam1_720` are two; and the
+`User-Agent` and the token are never stored, only a hash of them. **Without
+`trusted_proxies`, every viewer behind a reverse proxy or a CDN has the
+proxy's address**: HLS and DASH viewers with the same player are one
+session, and counts and kicks are per proxy, not per viewer.
+
+**Kick.** `DELETE /api/v1/sessions/{id}` ends the session at once (reason
+`kicked`) and holds the viewer for 60 s on that output: the stream, the
+output, the client address (an IPv6 address by its /64) and the token's
+expiry and ID. A held viewer's requests are refused, so a player's
+automatic reconnect does not undo the kick. The hold has no `User-Agent`
+and no port in it: every player of that stream and output at that address
+with the same token, or with none, is refused for those 60 s, and behind a
+proxy without `trusted_proxies` that is every viewer behind the proxy. A connection is closed within
+2 s, or, when its player has stopped reading, by its output's write
+timeout (10 s) at the latest; an HLS or DASH viewer's next request is 403.
+On the `cmaf/` files both outputs share, a viewer held on one output is
+refused unless it has a live session on the other. At most 4096 viewers are
+held; past that the oldest hold is dropped. A kick does not revoke a token:
+after 60 s, from another address or on another output, the token plays
+again. To revoke every token at once, replace `token_secret`.
+
+#### What ends a session
+
+- **The output**, with its own reason: the player left, a write missed its
+  deadline, the stream stopped (`hub_closed`), and so on, as counted in
+  `openstreamer_output_sessions_ended_total`.
+- **`idle`**: an HLS or DASH viewer that asked for nothing for
+  `idle_timeout_sec`.
+- **`kicked`**: `DELETE /api/v1/sessions/{id}`.
+- **`token_expired`**: the session's token expired. **A token's expiry ends
+  the viewing on every output, so a token must outlive the viewing.** An
+  HLS or DASH viewer's next request after the expiry is 403, and a
+  connection (HTTP-TS, RTMP, RTSP, SRT) is closed within 2 s of it. This
+  differs from v1, which checked a token when the viewing started only.
+- **`auth`**: the stream has `play_auth` and the session holds no token
+  that verified, or holds one signed with a secret that is no longer the one
+  in force: `play_auth` was turned on, or `token_secret` was replaced.
+- **`shutdown`**: the server stopped.
+
+The service checks expiry, `auth` and idleness every second. While a
+stream is being rebuilt (after an edit or a failure) it checks neither
+expiry nor `auth` for it and ends only its idle HLS and DASH sessions, so a
+rebuild keeps the viewers that keep polling. A connection that the service
+ends (kicked, expired, `auth`) is counted `revoked` in
+`openstreamer_output_sessions_ended_total` of `rtmp`, `rtsp` and `srt`,
+and every such end in `openstreamer_sessions_revoked_total{output,reason}`.
+
+#### The sessions section
+
+```yaml
+sessions:
+  token_secret: "replace-with-the-output-of-openssl-rand-hex-32"
+  idle_timeout_sec: 30
+  trusted_proxies: ["10.0.0.0/8", "::1/128"]
+  max_token_ttl_sec: 86400
+```
+
+| Key | Range | Default | |
+|---|---|---|---|
+| `token_secret` | empty, or 16 to 256 bytes of printable ASCII without the space (0x21 to 0x7E) | empty: no token verifies, and no stream may have `play_auth` | The HMAC key play tokens are signed with. Write-only ([Secrets](#secrets)); `openssl rand -hex 32` makes one |
+| `idle_timeout_sec` | 5 to 3600; 0 is the default | 30 | How long an HLS or DASH viewer may ask for nothing before its session ends |
+| `trusted_proxies` | at most 64 CIDRs | none | The reverse proxies whose `X-Forwarded-For` names the client on HLS, DASH and HTTP-TS |
+| `max_token_ttl_sec` | 1 to 86400; 0 is the default | 86400 | The longest token the API mints |
+
+The section is applied without a restart. A new `token_secret` makes every
+token signed with the old one invalid at once: on a stream with
+`play_auth`, every session of such a token ends within 2 s with `auth`,
+and the old tokens are refused from then on. A config that removes the
+secret while a stream has `play_auth` is refused (422,
+`outputs.play_auth: needs sessions.token_secret`); at the start such a
+stream is skipped and reported in `load_errors`. A shorter
+`idle_timeout_sec` applies at the next check.
+
+**`trusted_proxies`.** Empty, the default, reads no header: anyone can send
+`X-Forwarded-For`, so it is ignored. When the peer (the TCP connection's
+address) is inside an entry, the client is the right-most address of the
+request's `X-Forwarded-For` (every line of it, in order) that is not itself
+inside an entry; when every address is trusted, or that right-most
+untrusted entry is no IP, the peer's own address stands. An entry is a CIDR
+(`10.0.0.0/8`, `::1/128`); a bare address, a host name, an IPv4-mapped
+prefix, a prefix with bits set past its length and a repeat are refused.
+**List only your own proxies, as narrowly as you can: a client that
+connects from inside an entry chooses its own address by sending the
+header.** A wrong entry or a too-wide one (`0.0.0.0/0` or `::/0` above
+all) lets every client choose the address it is counted, kicked and held
+under, and so walk out of a kick's hold. The address applies to HLS, DASH
+and HTTP-TS; RTMP, RTSP and SRT always use the peer's, and the API's login
+limits never read the header.
+
+#### Play tokens
+
+`outputs.play_auth: true` makes a stream refuse, on every output and under
+every name it is served as (its renditions included), a viewer without a
+valid play token. It needs `sessions.token_secret`. It does not cover a
+`copy://` input of another stream, the stream's pushes, or the API's
+thumbnail. Editing it is an `outputs` edit, applied in place: turning it on
+ends, within 2 s and with `auth`, every session that holds no token that
+verified, and keeps every session that holds a good one, with the same
+session ID. So hand out tokens first and turn `play_auth` on second. On a
+stream without `play_auth` a token is neither required nor checked for
+admission; one that verifies is still held by the session (`authorized`,
+`token_id`, its expiry ends the session, and HLS playlists and DASH
+manifests are rewritten to carry it, so the viewer keeps its session when
+`play_auth` is turned on), and one that does not verify is ignored.
+
+**The format.** A token is `<exp>.<sig>`, or `<exp>.<id>.<sig>` with an ID:
+
+- `exp`: the expiry in Unix seconds. The token is valid while the server's
+  clock is before it; there is no clock-skew allowance, so keep the
+  clocks of the server and of whatever mints in sync.
+- `id`, optional: 1 to 64 of `A-Z a-z 0-9 _ -`, the operator's label of
+  the viewer, shown as the session's `token_id`. It is the only part of a
+  token that is ever shown.
+- `sig`: the unpadded base64url of HMAC-SHA-256 with `token_secret` as the
+  key, over `openstreamer-token-v1`, the action (`play`), the stream's name,
+  `exp` and `id` (empty without one), each followed by a newline but the
+  last.
+
+The stream's name is inside the signature, so a token of `cam1` plays every
+name `cam1` is served as (`cam1`, `cam1_720`) and no other stream. A token
+is at most 121 bytes of `A-Z a-z 0-9 . _ -`, so it needs no escaping in a
+URL, an RTMP play path or an SRT stream ID.
+
+**Minting.** Three ways give the same token:
+
+- On the server's host, from the config file (any stream name, in the
+  config or not; it reads the secret from the file and needs no running
+  server):
+
+  ```sh
+  bin/openstreamer sign-token -config /srv/openstreamer/openstreamer.yaml -stream cam1 -ttl 4h -id viewer-7
+  ```
+
+  It prints the token. `-id` is optional; `-action publish` signs a publish
+  token, which no server of this version checks yet.
+- Through the API, as an editor or a `token` user:
+
+  ```sh
+  curl -u minter -X POST http://127.0.0.1:8081/api/v1/streams/cam1/token \
+    -H 'X-Requested-By: curl' -H 'Content-Type: application/json' \
+    -d '{"ttl_sec":14400,"id":"viewer-7"}'
+  ```
+
+  It answers 200 `{"token":"…","expires_at":"…"}` with
+  `Cache-Control: no-store`; this answer is the only place a token is ever
+  written, and the request's log line has the route's pattern, not the
+  token. The body is optional: `ttl_sec` is 1 to `max_token_ttl_sec`, and
+  absent or 0 it is one hour (or `max_token_ttl_sec`, when that is
+  shorter); the expiry is rounded up to the second. The stream need not
+  have `play_auth`. It answers 403 for a stream outside the user's
+  `streams`, whether or not it exists, 404 for a stream the config does not
+  have, 409 `no_token_secret` without a secret, and 400 for a bad body, a
+  `ttl_sec` over the maximum or a bad `id`. A viewer cannot mint.
+- Without the server, with `openssl`:
+
+  ```sh
+  SECRET='replace-with-the-token-secret'   # sessions.token_secret
+  stream=cam1 id=viewer-7 exp=$(( $(date +%s) + 4*3600 ))
+  sig=$(printf 'openstreamer-token-v1\nplay\n%s\n%s\n%s' "$stream" "$exp" "$id" |
+    openssl dgst -sha256 -hmac "$SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  echo "$exp.${id:+$id.}$sig"
+  ```
+
+  With `id=` empty it prints `<exp>.<sig>`. `-hmac` puts the secret on
+  `openssl`'s command line, where other users of the host can see it in
+  the process list: on a shared host use `sign-token` or the API.
+
+**The `token` role.** A backend that hands tokens to viewers should hold a
+user of its own with `role: token`, limited to its streams, not an
+editor's password:
+
+```yaml
+users:
+  - name: minter
+    role: token
+    streams: [cam1, cam2]
+    password: "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+```
+
+It can mint for `cam1` and `cam2` and do nothing else: every other route,
+the viewer's reads, `/metrics` and the OpenAPI document included, is 403.
+Its logins go through the same limits as every user's.
+`sessions.max_token_ttl_sec` caps every mint, its own included. Mints are counted per
+user in `openstreamer_tokens_minted_total{user}`; past 256 user names the
+rest count under `user="other"`, which a config user literally named
+`other` shares.
+
+**The token on each output.** It is the query key `token` (the first one)
+of the URL the player opens, and nowhere else: not a header, a cookie or a
+path segment.
+
+| Output | URL |
+|---|---|
+| HLS | `http://host:8080/live/cam1/hls/index.m3u8?token=T` (and `cmaf/master.m3u8?token=T`) |
+| DASH | `http://host:8080/live/cam1/cmaf/index.mpd?token=T` |
+| HTTP-TS | `http://host:8080/live/cam1/stream.ts?token=T` |
+| RTMP | `rtmp://host:19350/live/cam1?token=T` |
+| RTSP | `rtsp://host:5554/live/cam1?token=T` |
+| SRT | `srt://host:9999?streamid=live/cam1?token=T`, or the access-control form `srt://host:9999?streamid=#!::r=live/cam1?token=T,m=request` |
+
+- **HLS and DASH.** The player needs the token on the first URL only: for a
+  request that carries a token that verifies, the server rewrites each
+  playlist and manifest it serves so that every URI in it carries the same
+  `token=`. A rewritten answer is served whole (a `Range` is ignored), with
+  `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; a CDN in
+  front must pass the query through and keep it in its cache key. A
+  playlist or manifest the server cannot make safe (over 4 MiB, or holding
+  a URI the rewrite does not reach, which nothing the server writes today
+  has) is answered 500 rather than served without the token. A stream
+  without `play_auth`, played without a token, is served byte for byte as
+  before.
+- **RTMP.** The query may also be on the app (`rtmp://host:19350/live?token=T/cam1`,
+  or ffmpeg's `-rtmp_app 'live?token=T'`).
+- **RTSP.** The token is checked at `DESCRIBE`, before any SDP (and so any
+  SRTP key) is sent, and again at the first `SETUP`. ffmpeg and GStreamer
+  send `SETUP` without the query; it is taken from the connection's last
+  `DESCRIBE` of the same path. A player that sends `SETUP` without a
+  `DESCRIBE` must put the token on the `SETUP` URL. The server's
+  `Content-Base` and `RTP-Info` never echo the query.
+- **SRT.** The resource of the stream ID ends at its first `?`. Write the
+  access-control form's `#` literally and quote the URL in a shell:
+  ffmpeg 6.1 sends `%23` undecoded, and that stream ID names no stream
+  (ffmpeg 8 decodes it). GStreamer's `srtsrc` takes the stream ID as its
+  `streamid` property and VLC 3 as `--streamid=…`. With a passphrase:
+  `srt://host:9999?streamid=live/cam1?token=T&passphrase=…`.
+
+**A refusal** says nothing of why:
+
+| Output | Refusal |
+|---|---|
+| HLS, DASH, HTTP-TS | `403` with the body `forbidden`, `Cache-Control: no-store` and `Access-Control-Allow-Origin: *`, so a browser player on another origin can read the status |
+| RTSP | `403 Forbidden`, at `DESCRIBE` or at the first `SETUP` |
+| RTMP | `NetStream.Play.StreamNotFound`, as for an unknown stream |
+| SRT | rejected with `REJX_UNAUTHORIZED` (1401; libsrt prints `ERROR:UNKNOWN`) |
+
+Each refusal counts once in `openstreamer_play_refused_total{output,reason}`:
+`missing` (no token), `invalid` (malformed, of another stream, a publish
+token, signed with another secret, or no secret configured), `expired`, or
+`held` (a kicked viewer). Nothing is logged per refusal. A name no stream
+serves is answered as unknown, as before, and not counted, so a 403 tells
+that the stream exists. Not every player stops at a refusal: VLC exits with
+status 0 after a 403 (its log says why); VLC and GStreamer's `srtsrc`
+reconnect about 85 times a second after an SRT rejection until they are
+stopped, and ffmpeg's DASH reader retries the manifest and the segments
+with no pause (about 3000 requests a second) after a 403 that comes mid-play,
+on an expiry or a kick. Each attempt is a refusal, so one such player can
+make `openstreamer_play_refused_total` climb fast; there is no limiter.
+
+#### Session metrics
+
+- `openstreamer_stream_sessions{stream,output}`: the live sessions of every
+  enabled stream, for each of its outputs that is on; the status's
+  `sessions`.
+- `openstreamer_output_sessions{output}` and
+  `openstreamer_output_sessions_started_total{output}` now cover `hls`,
+  `dash` and `httpts` too; `openstreamer_output_sessions_ended_total` has
+  `reason="revoked"` for `rtmp`, `rtsp` and `srt`.
+- `openstreamer_play_refused_total{output,reason}`: refused play requests.
+  A refused SRT caller is counted here, not in
+  `openstreamer_output_rejected_total`.
+- `openstreamer_sessions_revoked_total{output,reason}`: sessions the
+  service ended, `reason` `kicked`, `token_expired` or `auth`.
+- `openstreamer_sessions_unattributed_requests_total`: HLS and DASH segment
+  requests served without a session of their viewer.
+- `openstreamer_sessions_untracked_total`: HLS and DASH sessions served
+  without a record, past 100 000.
+- `openstreamer_sessions_events_suppressed_total`: HLS and DASH sessions
+  whose `session.started` and `session.ended` the rate limit left out
+  ([Events](#events)).
+- `openstreamer_tokens_minted_total{user}`: tokens minted through the API.
+
+No label holds a session ID, an address or a token ID.
 
 ### Metrics and logs
 

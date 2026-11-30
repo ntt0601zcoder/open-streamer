@@ -42,6 +42,12 @@ iterations) in the same file, and an editor can read those hashes through
 `GET /api/v1/config`; masking them, and encrypting secrets at rest, are
 backlog items.
 
+`sessions.token_secret`, the HMAC key play tokens are signed with, is
+stored in the same file in clear and is write-only like the others: every
+role sees `xxxxx`, in the config editor's values and comments too, and
+`xxxxx` written back keeps it. Whoever reads the file, or learns the
+secret, can mint a token for any stream for as long as they like.
+
 An input's HTTP request headers (`headers`) are stored in the config file in
 clear, as URL credentials are, and their values are shown masked to every
 role. A masked value written back resolves only against the stored input of
@@ -60,6 +66,63 @@ commented-out header with a one-word name such as `Custom`, or with a `_`
 in its name such as `api_key` or `access_token`, stays visible, so delete
 such a comment rather than keep a secret in it. Header names are never
 secret: a secret pasted in place of a name is shown as one.
+
+## Play tokens and sessions
+
+A play token is a bearer credential for one stream: an expiry, an optional
+ID and an HMAC-SHA-256 over the action (`play`), the stream's name, the
+expiry and the ID, under `sessions.token_secret`. Whoever holds it plays
+that stream, on every output and from any address, until it expires: it is
+not bound to a viewer, an address or a device, and it carries no claim the
+server trusts beyond those four fields. It is not encrypted (its expiry and
+ID are readable), it is not a login to the API, and a play token is never
+a publish token, since the action is inside the signature. A kick ends one
+session and refuses that viewer for 60 s; it does not revoke the token.
+The only revocation is a new `token_secret`, which ends every token at
+once. There is no clock-skew allowance: a token is valid while the
+server's clock is before its expiry, and an expiry ends a viewing in
+progress on every output.
+
+A token travels in the URL's `token=` query, so it reaches whatever sees
+that URL: the player's history, a proxy's or a CDN's access log, a shared
+link. The server itself never writes one: the `token=` value of a URL it
+logs or shows is masked, refusals are not logged, and no metric, status,
+error, session record, event or API response holds one, with one exception:
+the answer of `POST /api/v1/streams/{name}/token`, which mints it, sent
+with `Cache-Control: no-store`. HLS playlists and DASH manifests rewritten
+to carry a viewer's token are served to that request only, with
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer`. A refusal
+says nothing of its reason, but a 403 (or an RTSP 403, an RTMP or SRT
+rejection) tells that the stream exists, where an unknown name is answered
+as unknown. On SRT, an encrypted request without a token also learns
+whether the stream has a passphrase: a stream without one refuses it as an
+unknown resource (`REJ_RESOURCE`), a stream with one as unauthorized
+(`REJX_UNAUTHORIZED`). A wrong guess costs one HMAC and the MAC is 256
+bits, so there is no limiter on failed tokens; a player that retries a
+refusal without a pause (VLC and GStreamer on SRT, ffmpeg on DASH) costs
+one check per attempt.
+
+Minting through the API takes an editor or a user of the `token` role. A
+`token` user reaches the mint route and nothing else: every other route,
+the viewer's reads, `/metrics`, the OpenAPI document and pprof included,
+answers it 403, and only the open `/healthz` answers it 200. A user's
+`streams` list limits the streams it may mint for (absent means every
+stream), and `sessions.max_token_ttl_sec` (at most 24 h) the lifetime of
+any minted token; `openstreamer sign-token` reads the secret from the
+config file and has neither limit. Give a backend that mints a `token`
+user with its own `streams`, never an editor's password. A viewer cannot
+mint, and cannot read the secret; an editor can mint, and could already
+turn `play_auth` off.
+
+Session records hold each viewer's remote address, which is personal data,
+and every API user who can read (the viewer role included) can list them.
+They are kept in memory only and forgotten at a restart; `session.started`
+and `session.ended` reach only a webhook target that asks for them.
+`sessions.trusted_proxies` makes the server believe `X-Forwarded-For` from
+the listed peers: a client that connects from inside an entry chooses the
+address it is recorded, counted, kicked and held under. A wrong entry or a
+too-wide one, `0.0.0.0/0` or `::/0` above all, gives that choice to every
+client; list only your own proxies, as narrowly as you can.
 
 ## SRTP keys
 

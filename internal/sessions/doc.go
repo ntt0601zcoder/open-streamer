@@ -1,6 +1,38 @@
 // Package sessions tracks play sessions: who plays which stream, on which
 // output, since when, and how much was written (M6.4's R-SE7, R-SE10 to
-// R-SE12 and R-SE18).
+// R-SE12 and R-SE18), and is the play gate every output asks first
+// (R-SE4 to R-SE6, R-SE9, R-SE19).
+//
+// The gate. Authorize decides one play Request: the served name must be
+// served now (Options.Lookup; a name no stream serves is ErrForbidden and
+// counts nothing, since every output answers it as unknown before it
+// asks); when the stream has play_auth, the query's first token= must
+// verify for token.Play on the stream under the secret in force; and the
+// viewer must not be held after a kick. A refusal is ErrForbidden, which
+// says nothing of why, and one count of openstreamer_play_refused_total
+// by output and reason (missing, invalid, expired, held); nothing is
+// logged. A token on a stream without play_auth is not required; one that
+// verifies is kept by the Grant (its ID, its expiry, the secret
+// generation), so its holder keeps the session when play_auth is turned
+// on, and one that does not verify is ignored. A Request's Query and a
+// Grant hold no token text and format as their names only. VerifyToken
+// and Mint are the same secret's other two uses: M6.5's publish tokens,
+// and the API's mint route.
+//
+// HLS and DASH. HTTP wraps every media route of the HTTP server: it reads
+// the client address (ClientIP: the peer, or, when the peer is inside
+// Settings.TrustedProxies, the right-most X-Forwarded-For address outside
+// them), asks the gate, answers a refusal 403 "forbidden" with no-store
+// and the packager's CORS headers, and attributes the response's bytes to
+// the viewer's inferred session. A playlist or manifest requested with a
+// token that verified is rewritten for that request so that every URI in
+// it carries the same token= (rewrite: every URI line and URI attribute of
+// an M3U8, every media and initialization attribute of an MPD), served
+// whole with no-store and no-referrer under a write deadline of its own; a
+// document with a URI the rewrite does not reach, or over 4 MiB, is
+// answered 500 rather than served without the token. Without a verified
+// token nothing is rewritten, so an open stream's bytes are the
+// packager's. OPTIONS passes through untouched.
 //
 // Two kinds of session. A connection output (HTTP-TS, RTMP, RTSP, SRT)
 // opens one per connection with Open and ends it with CloseWith. An HLS or

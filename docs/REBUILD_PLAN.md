@@ -623,8 +623,9 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   `Validate`, a redacted copy and an `ETag`. All configuration is one YAML
   file (`internal/config`, `-config path`, at most 4 MiB, mode 0600 on
   Unix): `version: 1` and three sections, `server` (listeners, apps, the
-  transcoder binary, the assets directory, logging), `users` and `streams`.
-  It is decoded strictly (unknown and duplicate keys are errors), anchors,
+  transcoder binary, the assets directory, logging), `users` and `streams`;
+  M6.1, M6.3 and M6.4 add `vod`, `webhooks` and `sessions`, each applied
+  without a restart. It is decoded strictly (unknown and duplicate keys are errors), anchors,
   aliases and merge keys are refused, and every scalar that resolves as a
   number must be a plain decimal integer, so text that looks like a number
   is quoted. Every API edit writes the whole file atomically: a temp file
@@ -648,7 +649,12 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   `users`, each a name, a role and a password hash. `viewer` reads; `editor`
   also writes, edits the whole config (`GET` and `PUT /api/v1/config`) and
   gets process internals (pprof); since M5c2a nobody is shown a stored
-  secret, an editor included (R-T3 of the M5c2a plan). A hash is
+  secret, an editor included (R-T3 of the M5c2a plan). M6.4 adds a third
+  role, `token`, outside the viewer < editor order: it may call the mint
+  route (`POST /api/v1/streams/{name}/token`, the one route with
+  `api.Route.Token`) and gets 403 everywhere else but `/healthz`; and a
+  user of any role may carry `streams`, the only streams it may mint for
+  (R-SE21). A `token` user is not an editor. A hash is
   `pbkdf2-sha256$600000$<salt>$<key>` (PBKDF2-HMAC-SHA-256, a salt of at
   least 16 bytes, a 32-byte key, unpadded standard base64, in canonical
   form), made by `openstreamer hash-password`; any other iteration count, a
@@ -664,6 +670,24 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   `server.api.tls_listen` is the network-facing API, opt-in and without a
   default (M5c1's R-S5), so a certificate alone never exposes the control
   plane.
+- **Play sessions and tokens** (M6.4's R-SE2 to R-SE21, `internal/token`,
+  `internal/sessions`): a token is `<exp>[.<id>].<sig>`, an HMAC-SHA-256
+  under `sessions.token_secret` (write-only, applied live) over the action,
+  the stream's name, the expiry and the ID, carried as the query `token=`
+  on every output. One `sessions.Service` per server is both the gate and
+  the tracker: each output asks `Authorize` before it subscribes (RTSP
+  through `rtsp.ServerConfig.Authorize` at `DESCRIBE` and the first
+  `SETUP`, RTMP through `rtmpsrv.PlayGate`) and holds a `*Session` per
+  connection, whose `Add` is two atomics; HLS and DASH go through
+  `Service.HTTP`, which `Server.gated` puts in front of every route of the
+  media mux, infers a session per viewer and rewrites each playlist and
+  manifest of a request with a verified token so that every URI carries
+  it. The service learns about streams through `Manager.PlayInfo` only. A
+  1 s sweep revokes sessions whose token expired or that `play_auth` no
+  longer admits; a kick holds the viewer for 60 s. Records live in 64
+  in-memory shards, at most 100 000, never persisted; `session.started`
+  and `session.ended` are opt-in events. `outputs.play_auth` is an
+  `outputs` edit; the `sessions` section never enters `restart_required`.
 - **Supervisor** (R-D5, `internal/stream`): one goroutine per enabled
   stream owns all of that stream's state (its hubs, pipeline, transcoder or
   thumbnailer, packagers and pushers) and takes edits from a mailbox, in
@@ -910,7 +934,7 @@ failed every run on 1.26.11.
 | M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestM5c2aSRTFFmpeg`, `TestM5c2aWriteOnly`, `TestM5c2aNoSecretsLeak` and `TestM5c2aPlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
 | M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
 | M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestM5dTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
-| M6 | DVR and timeshift, a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, sessions, webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform`; webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with |
+| M6 | DVR and timeshift, a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform`; webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1) |
 | M6b | Console: a web UI for v2, written from scratch against the v2 API (not a port of `open-streamer-console`, which targets v1), built to static files and embedded in `openstreamer` with `go:embed`, served by the server itself (no nginx, no separate container) | M5a, M6 | Not yet planned. Proposed: an operator manages streams, outputs, assets, users' sessions and the whole config, and watches status and players, from the console alone, as the viewer and as the editor; secrets show as `xxxxx` and the mask written back keeps them (M5c2a); `make build` still works without Node. See "Console (M6b)" below |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
 | M7 | Cutover | M1–M6c | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run v2 for 7 days with no S1 or S2 finding; then v2 is merged to `main` |
@@ -976,7 +1000,7 @@ Out of M3b1:
 | Item | Reason |
 |---|---|
 | RTMPS (TLS) | Done in M5c1: `server.rtmp.tls_listen` (R-S6) |
-| Play authentication and tokens | M6 sessions and tokens |
+| Play authentication and tokens | Done in M6.4: `outputs.play_auth`, the token on the play path's query, `NetStream.Play.StreamNotFound` on a refusal |
 | Seek, pause, `receiveAudio` and `receiveVideo` | Live only: acknowledged and ignored |
 | AMF3 | Clients that ask for `objectEncoding` 3 are refused, as in M2b |
 | Legacy H.265 with FLV codec ID 12 | Non-standard; enhanced RTMP only |
@@ -1006,7 +1030,7 @@ Out of M3b2:
 | Item | Reason |
 |---|---|
 | RTSPS and SRTP | RTSPS is done in M5c1 (`server.rtsp.tls_listen`; R-S6); SRTP is done in M5c2b, opt-in by `server.rtsp.srtp`: RTSPS without it is still interleaved only, and with it and `server.rtsp.udp` an RTSPS session may use UDP |
-| Play authentication and tokens | M6 sessions and tokens, as for RTMP play |
+| Play authentication and tokens | Done in M6.4: the token at `DESCRIBE` and at the first `SETUP`, `403 Forbidden` on a refusal |
 | Multicast; RTSP over HTTP tunnelling | Rare for players; added on demand |
 | PAUSE, seek, `Scale` and `Speed` | Live only: PAUSE is answered 455 |
 | RECORD and ANNOUNCE | Publishing into us over RTSP is not a v2 input |
@@ -1047,7 +1071,7 @@ Out of M3b3:
 | DASH placeholders | Periods carry their adaptation sets; there is nothing to align |
 | Silent AAC placeholder parts instead of gaps | Backlog: silent AAC placeholder parts |
 | LL-HLS changes | Not part of the M3 row |
-| Play authentication and tokens | M6 sessions and tokens, as for the other outputs |
+| Play authentication and tokens | Done in M6.4: the token in the stream ID's resource, `REJX_UNAUTHORIZED` on a refusal |
 | VLC-class playback across a video-only stretch | VLC 3 and GStreamer fail on it; see the Backlog's silent AAC placeholder and VLC 3 discontinuity items |
 | MediaMTX pulls of DASH and HTTP-TS | They are not MediaMTX sources; ffmpeg and the VLC-class clients cover them |
 
@@ -1357,7 +1381,7 @@ Out of M5a:
 | Audio language | Done in M5b2 (`audio_language`) |
 | HTTPS, RTMPS, RTSPS and SRTP, SRT encryption, credentials in URL paths or queries, write-only secrets | HTTPS, RTMPS and RTSPS are done in M5c1; SRT output encryption, credentials in URL paths and queries and write-only secrets are done in M5c2a; SRTP is done in M5c2b (opt-in, `server.rtsp.srtp`). The plain API still listens on loopback by default (R-D8, R-S5) |
 | `PATCH` and per-field edits | R-D7: a stream is replaced whole by `PUT`, or the whole config |
-| Histograms and per-stream session counts | R-D9; per-stream sessions are M6's |
+| Histograms and per-stream session counts | Histograms: R-D9. Per-stream session counts are done in M6.4 (`sessions` in the status, `openstreamer_stream_sessions`) |
 | Applying a `server` change without a restart | R-D4: reported as `restart_required` |
 | A user API, more roles, sessions or tokens instead of Basic auth | R-D8: users change only with the whole config |
 | Config history | R-D4: an overwritten config is gone |
@@ -2431,6 +2455,151 @@ holds a key. M6.2 adds `dvr.dir` to `config.CheckPaths` beside
 `webhooks.file_root`, and recording events, if wanted, by the same three
 steps. M6b can add a live event feed as a second handler on the bus.
 
+M6.4, play sessions and tokens
+([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done): every
+viewer of every output (HLS, DASH, HTTP-TS, RTMP and RTMPS, RTSP and RTSPS
+with or without SRTP, SRT) is a session record that `GET /api/v1/sessions`
+lists and `DELETE /api/v1/sessions/{id}` ends, each stream's status and
+`/metrics` count them by output, and a stream with `outputs.play_auth`
+refuses, on every output, a viewer without a signed, expiring play token
+(HMAC-SHA-256 under `sessions.token_secret`, carried as `?token=`), which
+`openstreamer sign-token`, `POST /api/v1/streams/{name}/token` (an editor,
+or a user of the new `token` role, limited by its `streams`) and one
+`openssl` line mint. `internal/token` is the format, `internal/sessions`
+the gate and the tracker; the outputs ask the gate before they subscribe,
+through `rtsp.ServerConfig.Authorize` and `rtmpsrv.PlayGate` for RTSP and
+RTMP. Sessions are in memory only; `session.started` and `session.ended`
+are opt-in webhook events. Proved by the `TestM64` scenarios of
+`internal/e2e`, with the token, sessions, config, auth, rtsp, rtmpsrv,
+httpts, rtmpplay, rtspplay, srtout, stream, api and server suites.
+
+M6.4's rulings are in its plan:
+
+- R-SE1: scope and the exit criterion, ten points (listed within 2 s, kicked, counted, refused, expired, no token leaked, the secret masked, the budgets, every media route gated, frozen behaviour without a `sessions` section).
+- R-SE2: the token, `<exp>[.<id>].<sig>` of `[A-Za-z0-9._-]`, at most 121 bytes, the action and the stream inside the MAC, no clock skew, one MAC one text.
+- R-SE3: the `sessions` section (`token_secret` write-only, `idle_timeout_sec`, `trusted_proxies`, `max_token_ttl_sec`), applied live; one secret.
+- R-SE4: `outputs.play_auth` per stream, an `outputs` edit; a verified token on an open stream is kept, so its holder survives turning `play_auth` on.
+- R-SE5: the token travels as the query `token=` on every output; on SRT in the stream ID's resource, with a literal `#` in the access-control form.
+- R-SE6: HLS playlists and DASH manifests are rewritten per request so that every URI carries the request's token, whenever that token verifies (on a stream with `play_auth`, and on an open stream, so token holders keep one session when `play_auth` is turned on); a token that does not verify on an open stream leaves the playlist untouched; a document with a URI the rewrite does not reach is 500.
+- R-SE7: an HLS or DASH session is inferred from (served name, output, timeshift, client IP, User-Agent, token tag), opened by a playlist `GET`, ended by the idle timeout.
+- R-SE8: RTSP is asked at `DESCRIBE` and at the first `SETUP`, which inherits the query of the connection's last `DESCRIBE` of the same path; `RTP-Info` carries no query.
+- R-SE9: a refusal says nothing of why (HTTP 403 `forbidden`, RTSP 403, RTMP `StreamNotFound`, SRT `REJX_UNAUTHORIZED`) and is counted by reason, never logged.
+- R-SE10: a kick ends the session and holds (stream, output, client IP, token tag) for 60 s, lock-free; it revokes no token.
+- R-SE11: what ends a session: the output, or the service with `kicked`, `token_expired` or `auth`; the 1 s sweep; a kick func only signals; a token's expiry ends the viewing on every output.
+- R-SE12: the record, in memory, at most 100 000; never a token, query, URL, User-Agent, SDP or key.
+- R-SE13: the three session routes and the mint route; the mint body is the one place a token is written; `openstreamer_tokens_minted_total{user}`.
+- R-SE14: `sessions` in the status, `openstreamer_stream_sessions` and the service's counters; the HLS, DASH and HTTP-TS session gauges.
+- R-SE15: a viewer lists, an editor kicks and mints, a `token` user mints only; nobody reads the secret.
+- R-SE16: the hot-path budgets, measured below.
+- R-SE17: `token.Publish` and `Service.VerifyToken` for M6.5.
+- R-SE18: `session.started` and `session.ended`, opt-in (`DeclareOptIn`), 50 a second with a burst of 200 for inferred sessions, `shutdown` at the stop, one start per session.
+- R-SE19: the client address on the HTTP outputs, from `X-Forwarded-For` only behind `trusted_proxies`.
+- R-SE20: the gate wraps every route of the media mux (`Server.gated`, `TestServerEveryMediaRouteGated`); M6.2's `/dvr/` registers through it.
+- R-SE21: the `token` role and a user's `streams` allowlist, which limits minting only.
+
+Facts the code settled while it ran, beyond the rulings:
+
+- **The rewrite (Task 6, controller ruling F4).** It runs whenever the
+  request's token verified, not only under `play_auth`, which is what
+  R-SE4's promise needs: a token holder's playlist already carries the
+  token when `play_auth` is turned on. Without a verified token nothing is
+  rewritten, so an open stream played without one is byte for byte the
+  packager's. The rewrite fails closed: an M3U8 attribute named `…URI`
+  other than `URI` (`SERVER-URI`), an unquoted `URI`, an MPD
+  `SegmentURL`, `Location` or `PatchLocation`, a `sourceURL`, `index` or
+  `href`, a `bitstreamSwitching` URL template, a character reference in
+  `media` or `initialization`, a `DOCTYPE` and a body over 4 MiB are each
+  a 500 that quotes nothing, and nothing logs it. A 4 KiB playlist went
+  from about 54 µs to under 20 µs with a pooled buffer and one pass over
+  untouched lines.
+- **Refusals on shared files.** A token refusal of a `cmaf/` file, which
+  both HLS and DASH read, counts under `hls`; a hold refusal counts under
+  the held output.
+- **SRT (Task 12).** The gate is asked after the stream is found live and
+  before the passphrase, so a caller without a token learns nothing of a
+  passphrase's correctness; an encrypted caller without a token still
+  learns whether the stream has a passphrase (`REJ_RESOURCE` without one,
+  `REJX_UNAUTHORIZED` with one). A refused caller counts in
+  `openstreamer_play_refused_total`, not in the SRT output's rejections.
+- **Mint (Task 6).** The expiry is rounded up to the second, so a token
+  never lives less than `ttl_sec`. The route checks, in order: the name's
+  form (404), the user's allowlist (403, whether or not the stream exists),
+  the stream (404), the body (400), the secret (409).
+- **`sign-token` (Task 8)** reads the config with `config.ReadFile`, never
+  `config.Open`, so it removes no temp file of a write in flight beside a
+  running server, and no message quotes the secret or a flag's value.
+- **Session end reasons.** An output that ends a session without a reason
+  (`CloseWith("")`) is reported as `closed`; `shutdown` is the service's
+  last pass, and also some outputs' own reason when their server stops.
+- **`openstreamer_tokens_minted_total`'s overflow.** Past 256 user names
+  the mints count under `user="other"`, which a config user named `other`
+  shares.
+
+Peers, measured by Task 0 on 2026-11-30 (on the host ffmpeg 8.0.1; in
+`osv2-ci-peers:m4a` ffmpeg 6.1.1, VLC 3.0.20 and GStreamer 1.24.2 with
+libsrt 1.5.4; commands and raw request lines in the task's report):
+
+| # | Question | Result |
+|---|---|---|
+| P1 | What URL does each peer send in `SETUP` after `DESCRIBE rtsp://h/live/s?token=T`, given our `Content-Base` (no query)? | ffmpeg 8.0.1 and 6.1.1 (`-rtsp_transport tcp` and `udp`) and GStreamer 1.24.2 `rtspsrc` (`protocols=tcp` and `udp`) all send `OPTIONS` and `DESCRIBE …/live/s?token=T`, then `SETUP …/live/s/trackID=0` and `…/trackID=1` and `PLAY …/live/s/`, **none with a query**, all on the `DESCRIBE`'s connection: GStreamer resolves the track against our `Content-Base` as ffmpeg does and does not move the query behind the suffix. R-SE8's inheritance from the last `DESCRIBE` of the same path admits every one. GStreamer plays and syncs on HEAD's `RTP-Info` (no query; both sinks get buffers, tcp and udp), so Task 4's GStreamer re-run is a confirmation only. **Task 4 re-run (2026-11-30, this build with `Authorize` set, a request-line proxy in front):** GStreamer 1.24.2 in `osv2-ci-peers:m4a` and 1.28.2 on the host, `rtspsrc location=rtsp://h/live/cam?token=abc`, `protocols=tcp` and `udp`: the same requests as above (`SETUP …/trackID=0` and `…/trackID=1` without a query, on the `DESCRIBE`'s connection); the hook was asked `DESCRIBE live/cam "token=abc"` and, once, `SETUP live/cam "token=abc"` (inherited); `RTP-Info` echoes `url=…/live/cam/trackID=0;…,url=…/live/cam/trackID=1;…` with no query; both sinks got buffers (about 195 video and 380 audio in 8 s), tcp and udp. VLC 3.0.20 cannot play RTSP: Ubuntu builds it with `--disable-live555`; its `satip` module sends `SETUP …/live/s?token=T` with no `DESCRIBE` (459 at HEAD) and `access_realrtsp` gives up. VLC has no RTSP row, as today |
+| P2 | What does each peer send as app and play path for `rtmp://h/live/s?token=T`? | The same from all four (ffmpeg 8.0.1, ffmpeg 6.1.1, GStreamer 1.24.2 `rtmp2src`, VLC 3.0.20, which plays RTMP through libavformat): `connect` app `live`, tcUrl `rtmp://h:p/live` (no query), `play` stream name `s?token=T`, so `rtmp.Request` is App `live`, Stream `s`, Query `token=T`. ffmpeg with the query on the app (`rtmp://h/live?token=T/s`, or `-rtmp_app 'live?token=T'`): app and tcUrl end in `?token=T`, play `s`, and Query is `token=T` too |
+| P3 | Does each peer follow a playlist URI and an MPD `media`/`initialization` template that ends in `?token=T` (the `$Number$` before the query)? | Yes for all, with no query dropped: behind a scratch front of HEAD that rewrites as R-SE6 says and answers 403 without the token, every playlist, `EXT-X-MAP`, init and segment request carried `?token=T` and none was refused: ffmpeg 8.0.1 and 6.1.1 (HLS TS, the fMP4 master and its media playlists, DASH), VLC 3.0.20 (the same three), GStreamer 1.24.2 `uridecodebin3` (HLS TS and fMP4). `$Number$` is filled before the query (`0-172.m4s?token=T`) and `initialization` keeps it, in ffmpeg (both), VLC and GStreamer's `dashdemux2`. GStreamer was checked on a static copy of the MPD only: GStreamer 1.24's live DASH asks HEAD's sliding window for no segment at all, token or not (R-B9's known limit) |
+| P4 | Does ffmpeg carry `?` inside `streamid` (`srt://h:p?streamid=live/s?token=T`), and the `#!::r=…?token=T` form? | The first form arrives unescaped on both (`live/s?token=T`). The access-control form: a literal `#` (`?streamid=#!::r=live/s?token=T,m=request`, quoted in a shell) works on both. `%23` works on ffmpeg 8 only: ffmpeg 8 percent-decodes the value, and 6.1.1 passes `%23!::r=…` (and `%26`) through verbatim. `-srt_streamid` works on both. Also: GStreamer 1.24.2 `srtsrc` decodes `%23`, and VLC 3.0.20's `--streamid=` is sent verbatim. HEAD refuses both forms as an unknown resource, which frozen exception 7 changes |
+| P5 | A `403` at `DESCRIBE`, a `403` on a playlist, an RTMP rejection and SRT 1401: does each peer exit non-zero within its deadline, without a retry loop? | **Not for every peer.** `403` at `DESCRIBE`: ffmpeg 8.0.1 and 6.1.1 exit 8, GStreamer exits 1 (`Forbidden (403)`), in under 1 s, after one `DESCRIBE` (VLC: no RTSP). `403` on the first playlist or MPD: ffmpeg exits 8, GStreamer (`uridecodebin3`, `playbin`) exits 1, and VLC exits **0** (cvlc's exit status never reports a failure; its log says `HTTP 403 error`), all in under 1 s after one or two GETs. RTMP `StreamNotFound`: ffmpeg exits 255, GStreamer 1, VLC 0 (log error), in under 1 s after one `play`. SRT 1401: ffmpeg exits 251 after one handshake (libsrt names it `ERROR:UNKNOWN`), but **VLC 3.0.20 and GStreamer `srtsrc` never exit**: they reconnect at about 85 handshakes a second until killed, as they do against HEAD's refusal of an unknown stream (1003). A `403` that starts mid-play (expiry, kick): on HLS TS and fMP4, ffmpeg exits 0 and GStreamer 1 within 0.3 s, and VLC exits 0 within 6 s (after 4 to 8 playlist 403s, about 1 s apart); on DASH, **ffmpeg (both) retries the MPD and segments with no pause until killed**, and VLC hangs until killed |
+
+
+The hot-path budgets of R-SE16, measured by the benchmarks of Tasks 1, 2
+and 6 on 2026-11-30 on the development host (AMD Ryzen 7 3750H, 8 threads,
+`GOMAXPROCS` 8). Task 6's runs shared the host with other worktrees' test
+and fuzz runs (load average 4 to 10), so its ranges are high:
+
+| Path | Benchmark | Measured | Budget |
+|---|---|---|---|
+| `token.Verify` | `BenchmarkVerify-8` | 2.0 to 2.6 µs/op (2472 ns/op typical), 896 B/op, 7 allocs/op (all in `crypto/hmac`) | ≤ 3 µs |
+| `Session.Add` | `BenchmarkSessionAdd-8` (`-cpu 8`, one session per goroutine) | 2.0 to 2.6 ns/op, 0 allocs/op | ≤ 10 ns, no allocation |
+| An inferred session's touch | `BenchmarkTouch-8` (10 000 sessions) | 25 to 48 ns/op, 0 allocs/op | no allocation |
+| The sweep | `BenchmarkSweep-8` (100 000 sessions) | 7.9 to 9.1 ms/op, 0 allocs/op | ≤ 20 ms |
+| The bare media handler | `BenchmarkHTTPBare-8` | 3.3 to 3.8 ns/op | (the reference) |
+| `Service.HTTP`, a segment of an open session, no `play_auth` | `BenchmarkHTTPSegmentOpen-8` | 393 to 868 ns/op, 0 B/op, 0 allocs/op | ≤ 1 µs over the bare handler, no allocation |
+| The same with `play_auth` | `BenchmarkHTTPSegmentProtected-8` | 3.2 to 4.6 µs/op, 896 B/op, 7 allocs/op (`token.Verify`'s) | ≤ 5 µs over the bare handler |
+| A playlist rewrite | `BenchmarkRewrite4K-8` (4 KiB) | 8.9 to 10.7 µs/op at load 4, 11 to 19 µs/op at load 10, 0 allocs/op | ≤ 20 µs |
+
+The zero-allocation claims are pinned in the gate by
+`testing.AllocsPerRun` tests (`TestAddAllocs`, `TestHTTPSegmentAllocs`).
+The protected path's margin is thin on a loaded host (`token.Verify` is
+about half of it); the fix, if a slower host misses it, is a cache in
+`internal/sessions` per secret generation (Backlog).
+
+Out of M6.4:
+
+| Item | Where |
+|---|---|
+| GeoIP (a country per session), which v1 did with MaxMind | Backlog; not built (the plan's open question 1) |
+| `Forwarded` (RFC 7239) and the PROXY protocol | Backlog (R-SE19) |
+| Minting a `publish` token, or a token of a name the config lacks, over the API | `openstreamer sign-token`; M6.5 |
+| v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Backlog (the plan's open question 2) |
+| A session event per refused request | Not planned (R-SE18) |
+| Publish tokens | M6.5, on R-SE17 |
+| Two secrets at once for rotation; a token bound to an IP; a wildcard stream | Backlog |
+| RTSP Basic or Digest as a token carrier | Backlog (R-SE8) |
+| A limiter for players that retry a refusal without a pause | Backlog (R-SE5, Task 0's P5) |
+| Session history, persistence across restarts | Not planned (R-SE12) |
+| The User-Agent in a record | Not planned (R-SE12) |
+| A maximum session lifetime (v1's `max_lifetime_sec`) | Not planned: a token's expiry is the limit |
+| The DASH elements the rewriter leaves alone (`BaseURL`, `SegmentURL`, `Location`, …) | Not planned: nothing served writes them (R-SE6) |
+| The `/dvr/` routes behind the gate, and their test | M6.2 (R-SE20) |
+
+What M6.2, M6.5 and M6b start from is the M6.4 plan's "Hand-over":
+M6.2 registers `/dvr/` on the media mux through `Server.gated` with a
+target that sets `Timeshift`; M6.5 verifies publish tokens with
+`Service.VerifyToken(token.Publish, …)`, decides what `stream` is for an
+auto-published path and adds the publish side of the RTSP and RTMP hooks,
+and makes `Manager().List()` include runtime streams for
+`openstreamer_stream_sessions`; M6b's sessions page lists and kicks
+through the three routes, plays a protected stream with a minted token
+(which a viewer cannot mint), and shows the third role and `streams` in
+its users editor.
+
 M2 is split in three parts:
 
 | Part | Contents |
@@ -2482,7 +2651,7 @@ Out of M2b:
 | RTMPT and RTMPE | Obsolete |
 | Enhanced RTMP v2 multitrack, and codecs other than H.264, H.265 and AAC (AV1, VP9, Opus, MP3) | Outside §2's codec scope |
 | AMF3 command encoding | Clients that ask for `objectEncoding` 3 are refused |
-| Publish authentication beyond an exact path match | M6 sessions and tokens |
+| Publish authentication beyond an exact path match | M6.5, on M6.4's token format (`token.Publish`, R-SE17) |
 | Server play and client publish | M3b, on the same session core |
 
 M2c's exit criteria are the M2 row's, for RTSP: our RTSP client
@@ -2670,8 +2839,6 @@ Items accepted for later, not yet placed in a milestone:
 - **A switch that stops serving a ladder's renditions as their own streams**
   (R-D3). Each rung is also `<name>_<label>`, which costs N packagers when
   HLS or DASH is on; a stream that serves only the presentation saves them.
-- **HTTP-TS has no session counters**, so `openstreamer_output_sessions`
-  lacks it.
 - **A panic in one stream's goroutines takes the process down** (R-D5). The
   service manager restarts it and the config file brings every stream back;
   decide on per-stream recovery after the soak.
@@ -3092,6 +3259,32 @@ Items accepted for later, not yet placed in a milestone:
     the webhook service (Task 9's surviving mutant).
   - A hard link inside `webhooks.file_root` to a file of the assets
     directory is not detected (R-W1.4's accepted cost).
+
+- **M6.4's backlog** (the plan's "Out of M6.4", and the costs its rulings
+  and reviews accept):
+  - GeoIP, a country per session (v1 read a MaxMind file): a reader of our
+    own for the MMDB format, a few hundred lines under `pkg/`, rather
+    than a new module.
+  - v1's playback policies: allow and deny lists by IP, country,
+    User-Agent and Referer domain, named and shared by streams; they fit
+    the same `Authorize` as a `sessions.policies` section.
+  - `Forwarded` (RFC 7239) and the PROXY protocol as sources of the client
+    address (R-SE19): one more reader in `ClientIP`.
+  - Two token secrets at once, for a rotation with an overlap (`Verify`
+    tries each); a token bound to an IP; a token of a stream wildcard.
+  - RTSP Basic or Digest as a token carrier, for a player that sends the
+    query neither at `DESCRIBE` nor at `SETUP` (R-SE8).
+  - A limiter for players that retry a refusal without a pause: VLC and
+    GStreamer `srtsrc` reconnect about 85 times a second after an SRT
+    rejection, and ffmpeg's DASH reader retries a mid-play 403 at about
+    3000 requests a second (Task 0's P5); each attempt is one gate check
+    and one count of `openstreamer_play_refused_total`.
+  - A log line or a counter for a playlist the rewrite refuses with 500:
+    today only the 500s show it (Task 6).
+  - A cache of verified tokens, or a pooled keyed HMAC, per secret
+    generation, if a slower host misses R-SE16's 5 µs budget for a
+    protected request (Tasks 1 and 6 measured 3.2 to 4.6 µs on a loaded
+    host).
 
 #### M3b3 deferred minors
 
