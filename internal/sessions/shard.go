@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"encoding/binary"
 	"hash/maphash"
 	"maps"
 	"net/netip"
@@ -55,10 +56,16 @@ func (h *hasher) byte(c byte) {
 	_ = h.b.WriteByte(c)
 }
 
+// u64 writes v's eight bytes, the least significant first.
 func (h *hasher) u64(v uint64) {
-	for i := range 8 {
-		h.byte(byte(v >> (8 * i)))
-	}
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], v)
+	h.bytes(b[:])
+}
+
+func (h *hasher) bytes(b []byte) {
+	_, _ = h.a.Write(b) // never fails (maphash)
+	_, _ = h.b.Write(b)
 }
 
 func (h *hasher) bool(v bool) {
@@ -79,9 +86,7 @@ func (h *hasher) str(s string) {
 
 func (h *hasher) addr(ip netip.Addr) {
 	b := ip.As16()
-	for _, c := range b {
-		h.byte(c)
-	}
+	h.bytes(b[:])
 }
 
 func (h *hasher) pair(p [2]uint64) {

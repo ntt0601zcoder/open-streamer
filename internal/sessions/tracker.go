@@ -402,10 +402,7 @@ func (s *Service) finish(x *Session, reason string, revoke bool) {
 // touch adds n to the open inferred session of key and marks it seen; it
 // is false when the key has none. A pending session is touched too.
 func (s *Service) touch(key httpKey, n int) bool {
-	sh, _ := s.shardOf(key.v)
-	sh.mu.Lock()
-	x := sh.inferred[key]
-	sh.mu.Unlock()
+	x := s.inferredOf(key)
 	if x == nil {
 		return false
 	}
@@ -413,25 +410,48 @@ func (s *Service) touch(key httpKey, n int) bool {
 	return true
 }
 
+// inferredOf returns the open inferred session of key, pending or not; nil
+// when the key has none. It takes key's shard once.
+func (s *Service) inferredOf(key httpKey) *Session {
+	sh, _ := s.shardOf(key.v)
+	sh.mu.Lock()
+	x := sh.inferred[key]
+	sh.mu.Unlock()
+	return x
+}
+
 // shared is a shared cmaf/ request of v: in one acquisition of v's shard,
 // which of its hls and dash sessions are live, and n added to the one
 // seen last (hls when both were seen in the same tick); ok is false with
 // neither.
 func (s *Service) shared(v viewer, n int) (touched Output, ok, liveHLS, liveDASH bool) {
-	sh, _ := s.shardOf(v)
-	sh.mu.Lock()
-	h := sh.inferred[httpKey{v: v, out: HLS}]
-	d := sh.inferred[httpKey{v: v, out: DASH}]
-	sh.mu.Unlock()
-	x := h
-	if h == nil || (d != nil && d.seen.Load() > h.seen.Load()) {
-		x = d
-	}
+	h, d := s.pairOf(v)
+	x := lastSeen(h, d)
 	if x == nil {
 		return "", false, false, false
 	}
 	x.Add(n)
 	return x.g.Output, true, h != nil, d != nil
+}
+
+// pairOf returns v's hls and dash sessions, pending or not, in one
+// acquisition of v's shard.
+func (s *Service) pairOf(v viewer) (h, d *Session) {
+	sh, _ := s.shardOf(v)
+	sh.mu.Lock()
+	h = sh.inferred[httpKey{v: v, out: HLS}]
+	d = sh.inferred[httpKey{v: v, out: DASH}]
+	sh.mu.Unlock()
+	return h, d
+}
+
+// lastSeen is the one of h and d seen last, h when both were seen in the
+// same tick; nil with neither.
+func lastSeen(h, d *Session) *Session {
+	if h == nil || (d != nil && d.seen.Load() > h.seen.Load()) {
+		return d
+	}
+	return h
 }
 
 // Kick revokes a live session with Kicked and holds its key for KickHold;
