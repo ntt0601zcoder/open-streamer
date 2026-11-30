@@ -1588,6 +1588,16 @@ Facts the code settled while it ran, beyond the rulings:
     under a key other than `url` a secret that holds a space can show its
     tail (a password or user that holds one no longer does since M6.1's
     final fix wave, `redact.Ahead`: the value is the bare mask);
+  - a password that holds a space and, before that space, one of `/`, `#`,
+    `?` or `@` still shows its tail in `logging.Scrub`, since a token with a
+    path gets no look-ahead (M6.1's final re-review):
+    `rtsp://u:pa/ss word@cam/s` → `<invalid url> word@cam/s`,
+    `rtsp://u:pa#ss wo@cam/s` → `<invalid url> wo@cam/s`,
+    `rtsp://u:p@ss wo@cam/s` → `rtsp://u:xxxxx@ss wo@cam/s` (also from
+    `Value(…,false)`); url keys and ingest errors are safe for all three
+    (Backlog: a look-ahead for path tokens; and `Scrub`'s look-ahead branch
+    writes `<invalid url>` instead of the scheme when the scheme is not a
+    `redact.NetworkScheme`);
   - a comment line with more than 4 URLs or over 4 KiB is judged token by
     token;
   - in comments, a token that redacts to `<invalid url>` drops the rest of
