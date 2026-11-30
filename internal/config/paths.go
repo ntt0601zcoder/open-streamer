@@ -21,7 +21,7 @@ type namedPath struct {
 // the order of the error texts: the config file, the TLS files and the
 // assets directory first, then the mounts, then what is appended.
 func pathsOf(doc Document, configFile string) []namedPath {
-	paths := make([]namedPath, 0, 5+len(doc.VOD))
+	paths := make([]namedPath, 0, 6+len(doc.VOD))
 	paths = append(paths,
 		namedPath{Key: "the config file", Path: configFile},
 		namedPath{Key: "server.tls.cert_file", Path: doc.Server.TLS.CertFile},
@@ -33,6 +33,9 @@ func pathsOf(doc Document, configFile string) []namedPath {
 	}
 	if doc.Webhooks.FileRoot != "" {
 		paths = append(paths, namedPath{Key: "webhooks.file_root", Path: doc.Webhooks.FileRoot, Dir: true})
+	}
+	if doc.DVR.Dir != "" {
+		paths = append(paths, namedPath{Key: dvrDirKey, Path: doc.DVR.Dir, Dir: true})
 	}
 	return paths
 }

@@ -1,12 +1,12 @@
 // Package config is the server's one configuration file: a YAML document
-// with a version and six sections, server (listen addresses and TLS
+// with a version and seven sections, server (listen addresses and TLS
 // listen addresses, apps, the TLS certificate pair, the transcoder binary,
 // the assets directory, logging), users (names, roles viewer, editor or
 // token, PBKDF2 password hashes, and optionally the streams a user may mint
 // play tokens for), sessions (play sessions and tokens,
 // optional), vod (the VOD library's mounts, optional), webhooks (where
-// events are sent, optional) and streams (stream documents, as in
-// internal/spec).
+// events are sent, optional), dvr (where recordings are kept, optional)
+// and streams (stream documents, as in internal/spec).
 //
 // # Parsing
 //
@@ -103,12 +103,26 @@
 // sessions.token_secret"), skipped at the start as an entry that fails
 // Validate is. No error quotes the secret.
 //
+// # The dvr section
+//
+// The dvr section has one key, dir: the directory the recordings are kept
+// in. Absent or "", DVR is off and a stream's dvr key records nothing. When
+// set it must be absolute, clean and not the root ("dvr.dir: the directory
+// must be an absolute path", "... must be clean", "... must not be /"),
+// errors that never quote the path and that fail the parse, at start too.
+// It is one of CheckPaths' directories, judged with the others at start and
+// before every apply, and it takes effect only at a restart: DVR.Diff names
+// it as restart_required. Retention is a stream's, not the section's: any
+// other key under dvr is a SyntaxError. Parse never looks at the file
+// system for it. The section holds no secret, and Mask leaves it as
+// written.
+//
 // # No path inside another
 //
 // CheckPaths, which the server runs at start (a failure fails the start)
 // and before every apply (nothing is applied), refuses a config in which
-// one of its paths lies in another: each vod mount and server.assets_dir
-// (directories), server.tls.cert_file, server.tls.key_file and the config
+// one of its paths lies in another: each vod mount, server.assets_dir,
+// webhooks.file_root and dvr.dir (directories), server.tls.cert_file, server.tls.key_file and the config
 // file itself (files). Each path is made absolute and cleaned, lexically,
 // and every pair in which a directory equals or contains the other path is
 // an error that names the two keys and what to move, never a path, since

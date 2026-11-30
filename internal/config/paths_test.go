@@ -187,6 +187,50 @@ func TestCheckPaths(t *testing.T) {
 	last := pathsOf(beside, cfg)
 	assert.Equal(t, namedPath{Key: "webhooks.file_root", Path: at("hooks"), Dir: true}, last[len(last)-1], "appended last")
 
+	// dvr.dir (M6.2, R-DV4) is one more directory, appended after
+	// webhooks.file_root, so its texts name it first.
+	dvr := func(d Document, dir string) Document {
+		d.DVR.Dir = dir
+		return d
+	}
+	const same = " (move one of them)"
+	dvrRows := []struct {
+		name string
+		doc  Document
+		want string
+	}{
+		{"equal to a mount", dvr(pathsDoc("", "", "", "movies", at("vod")), at("vod")), "dvr.dir and vod[0].path: one contains the other" + same},
+		{"inside a mount", dvr(pathsDoc("", "", "", "movies", at("vod")), at("vod", "dvr")), "dvr.dir and vod[0].path: one contains the other" + dirs},
+		{"around a mount", dvr(pathsDoc("", "", "", "clips", at("clips"), "movies", at("data", "vod")), at("data")), "dvr.dir and vod[1].path: one contains the other" + dirs},
+		{"equal to assets_dir", dvr(pathsDoc(at("assets"), "", ""), at("assets")), "dvr.dir and server.assets_dir: one contains the other" + same},
+		{"inside assets_dir", dvr(pathsDoc(at("assets"), "", ""), at("assets", "dvr")), "dvr.dir and server.assets_dir: one contains the other" + dirs},
+		{"around assets_dir", dvr(pathsDoc(at("srv", "assets"), "", ""), at("srv")), "dvr.dir and server.assets_dir: one contains the other" + dirs},
+		{"equal to file_root", dvr(hooks(Document{}, at("hooks")), at("hooks")), "dvr.dir and webhooks.file_root: one contains the other" + same},
+		{"inside file_root", dvr(hooks(Document{}, at("hooks")), at("hooks", "dvr")), "dvr.dir and webhooks.file_root: one contains the other" + dirs},
+		{"around file_root", dvr(hooks(Document{}, at("var", "hooks")), at("var")), "dvr.dir and webhooks.file_root: one contains the other" + dirs},
+		{"holding the config file", dvr(Document{}, at("etc")), "dvr.dir and the config file: one contains the other" + files},
+		{"holding tls.cert_file", dvr(pathsDoc("", at("dvr", "c.pem"), at("tls", "k.pem")), at("dvr")), "dvr.dir and server.tls.cert_file: one contains the other" + files},
+		{"holding tls.key_file", dvr(pathsDoc("", at("tls", "c.pem"), at("dvr", "k.pem")), at("dvr")), "dvr.dir and server.tls.key_file: one contains the other" + files},
+	}
+	for _, c := range dvrRows {
+		got := texts(CheckPaths(c.doc, cfg))
+		assert.Equal(t, []string{c.want}, got, c.name)
+		for _, text := range got {
+			assert.NotContains(t, text, root, "%s: an error names a path", c.name)
+		}
+	}
+	// A name that only starts alike is not inside.
+	assert.Empty(t, CheckPaths(dvr(pathsDoc("", "", "", "movies", at("data", "vod")), at("data", "dvr")), cfg), "/data/dvr beside /data/vod")
+	assert.Empty(t, CheckPaths(dvr(pathsDoc("", "", "", "movies", at("data", "dvr")), at("data", "dvr2")), cfg), "/data/dvr2 beside a mount /data/dvr")
+	assert.Empty(t, CheckPaths(dvr(pathsDoc(at("data", "dvr2"), "", ""), at("data", "dvr")), cfg), "/data/dvr beside assets_dir /data/dvr2")
+	assert.Empty(t, CheckPaths(dvr(beside, at("dvr")), cfg), "dvr.dir beside them all")
+	for _, p := range pathsOf(beside, cfg) {
+		assert.NotEqual(t, "dvr.dir", p.Key, "no dvr.dir: no entry")
+	}
+	last = pathsOf(dvr(beside, at("dvr")), cfg)
+	assert.Equal(t, namedPath{Key: "dvr.dir", Path: at("dvr"), Dir: true}, last[len(last)-1], "appended last")
+	assert.Equal(t, "webhooks.file_root", last[len(last)-2].Key, "after webhooks.file_root")
+
 	t.Run("relative paths", func(t *testing.T) {
 		t.Chdir(root)
 		// assets_dir is resolved against the working directory first.

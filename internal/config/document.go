@@ -39,7 +39,8 @@ const (
 
 // Document is the whole config file. VOD is the vod section's mounts, in
 // the order written; Webhooks and Sessions are their sections as written,
-// their defaults not filled in (Webhooks.Resolved, Sessions.Resolved).
+// their defaults not filled in (Webhooks.Resolved, Sessions.Resolved); DVR
+// is the dvr section, the zero DVR (DVR off) without one.
 type Document struct {
 	Version  int           `yaml:"version"`
 	Server   Server        `yaml:"server"`
@@ -47,6 +48,7 @@ type Document struct {
 	Sessions Sessions      `yaml:"sessions,omitempty"`
 	VOD      []vod.Mount   `yaml:"vod,omitempty"`
 	Webhooks Webhooks      `yaml:"webhooks,omitempty"`
+	DVR      DVR           `yaml:"dvr,omitempty"`
 	Streams  []spec.Stream `yaml:"streams"`
 }
 
@@ -173,6 +175,7 @@ type rawDocument struct {
 	Sessions Sessions    `yaml:"sessions"`
 	VOD      []vod.Mount `yaml:"vod"`
 	Webhooks Webhooks    `yaml:"webhooks"`
+	DVR      DVR         `yaml:"dvr"`
 	Streams  []yaml.Node `yaml:"streams"`
 }
 
@@ -266,6 +269,7 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	errs = append(errs, raw.Server.check()...)
 	errs = append(errs, raw.Webhooks.check()...)
 	errs = append(errs, raw.Sessions.check()...)
+	errs = append(errs, raw.DVR.check()...)
 	list, users, uerrs := checkUsers(raw.Users, opt)
 	errs = append(errs, uerrs...)
 	mounts, verrs := checkVOD(raw.VOD)
@@ -312,7 +316,7 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	return Parsed{
 		Doc: Document{
 			Version: raw.Version, Server: raw.Server, Users: raw.Users, Sessions: raw.Sessions,
-			VOD: raw.VOD, Webhooks: raw.Webhooks, Streams: streams,
+			VOD: raw.VOD, Webhooks: raw.Webhooks, DVR: raw.DVR, Streams: streams,
 		},
 		Users:    users,
 		UserList: list,
