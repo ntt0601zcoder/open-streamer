@@ -260,6 +260,17 @@ func TestTimeResetOnlyWhereTimeGoesBack(t *testing.T) {
 		c = readRuns(t, ReadOptions{}, runs...)
 		assert.Positive(t, countRule(c.Violations, RuleOverlap), "%v", c.Violations)
 	})
+	t.Run("continued after a short epoch", func(t *testing.T) {
+		// A one-second run, then a continuation at 1 s behind a
+		// discontinuity: within ResetMargin of the first run's start, but
+		// media time went on, so it is neither a reset nor judged by
+		// date-order (the continuation has no program date-time).
+		v1, a1 := clipRun(t, 1, 0)
+		v2, a2 := clipRun(t, 2, media.ClockRate)
+		c := readRuns(t, resets(), hlsRun{video: v1, audio: a1, pdt: t0}, hlsRun{video: v2, audio: a2, disc: true})
+		assert.Zero(t, c.TimeResets)
+		assert.Empty(t, c.Violations)
+	})
 	t.Run("only the audio goes back", func(t *testing.T) {
 		v1, a1 := clipRun(t, 5, 0)
 		v2, _ := clipRun(t, 2, 5*media.ClockRate)
@@ -425,6 +436,23 @@ func TestTimeshiftDepth(t *testing.T) {
 	assert.Empty(t, read(60*time.Second, on).Violations)
 	assert.Empty(t, read(0, on).Violations, "an absent depth is infinite")
 	assert.Empty(t, read(30*time.Second, ReadOptions{}).Violations, "judged only with the option")
+
+	// Two periods, each listing 30 s, together 0 s to 70 s on the
+	// presentation timeline: the second starts at 40 s and maps media time
+	// 30 s to its start through its presentationTimeOffset.
+	two := func(depth time.Duration) Capture {
+		m := map[string][]byte{}
+		mpd := runMPD(t, m, "dynamic",
+			dashPeriod{video: segs[:3]},
+			dashPeriod{video: segs[3:], start: 40 * time.Second, pto: 30 * time.Second})
+		mpd.MediaPresentationDuration = 0
+		mpd.TimeShiftBufferDepth = dash.Duration(depth)
+		return readMPD(t, m, mpd, on)
+	}
+	c = two(50 * time.Second)
+	assert.Equal(t, []string{RuleTimeshiftDepth}, rules(c.Violations), "%v", c.Violations)
+	assert.Contains(t, c.Violations[0].Detail, "lists 1m10s")
+	assert.Empty(t, two(70*time.Second).Violations)
 }
 
 // TestLiveOutputsUnaffected reads the live packager's outputs with default
@@ -472,6 +500,12 @@ func TestResets(t *testing.T) {
 	assert.Zero(t, Resets(beyond))
 	assert.Equal(t, rules(CheckFrames(beyond, FrameOptions{})), rules(CheckFrames(beyond, FrameOptions{TimeResets: true})))
 	assert.Zero(t, Resets(nil))
+	// After an epoch under ResetMargin long, a continuation starts within
+	// the margin of its first DTS but above its last: not a reset.
+	short := []media.Frame{vf(1, 0, 0, true), vf(1, 3600, 3600, false), vf(2, 7200, 7200, true)}
+	assert.Zero(t, Resets(short))
+	assert.Equal(t, 1, Resets([]media.Frame{vf(1, 0, 0, true), vf(1, 3600, 3600, false), vf(2, 3600, 3600, true)}),
+		"at its last DTS: time did not go on")
 }
 
 func reversed(frames []media.Frame) []media.Frame {

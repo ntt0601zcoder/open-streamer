@@ -58,7 +58,7 @@ type FrameOptions struct {
 	// start up to by + MaxStartOffset after the earliest of the others.
 	LateStart func(track int, epoch uint32) (by int64, late bool)
 	// TimeResets: at an epoch change that is a time reset (see Resets: a
-	// change where every track's DTS goes back to near where the epoch
+	// change where every track's DTS goes back, to near where the epoch
 	// before began), RuleDTS and RuleOverlap are not reported for that
 	// change. Every other epoch change is judged as without it. A track
 	// that skips epochs is excused when a reset lies between its two
@@ -76,9 +76,13 @@ const ResetMargin = 90000
 // Resets returns how many epoch changes of frames are time resets (R-DV19):
 // every track that has frames in both epochs has its first DTS in the new
 // epoch at or below its first DTS of the epoch before plus ResetMargin, and
-// at least one track has frames in both. Counted once per epoch change.
-// Epochs are taken in numeric order; a track's first DTS in an epoch is its
-// lowest there, so the order of frames does not matter.
+// at or below its last DTS of the epoch before (so media time went back: an
+// epoch under one second long followed by a continuation is not a reset),
+// and at least one track has frames in both. Counted once per epoch change.
+// A track with no frames in the epoch before is not checked; FrameOptions
+// TimeResets excuses it across the reset all the same. Epochs are taken in
+// numeric order; a track's first and last DTS in an epoch are its lowest
+// and highest there, so the order of frames does not matter.
 func Resets(frames []media.Frame) int {
 	return len(resetEpochs(frames))
 }
@@ -86,10 +90,14 @@ func Resets(frames []media.Frame) int {
 // resetEpochs returns the epochs at which a time reset begins (see Resets).
 func resetEpochs(frames []media.Frame) map[uint32]bool {
 	first := map[trackEpoch]int64{}
+	last := map[trackEpoch]int64{}
 	var epochs []uint32
 	var tracks []int
 	for _, f := range frames {
 		k := trackEpoch{f.Track, f.Epoch}
+		if d, ok := last[k]; !ok || d < f.DTS {
+			last[k] = f.DTS
+		}
 		if d, ok := first[k]; ok && d <= f.DTS {
 			continue
 		}
@@ -113,7 +121,7 @@ func resetEpochs(frames []media.Frame) map[uint32]bool {
 				continue
 			}
 			both = true
-			if b > a+ResetMargin {
+			if b > a+ResetMargin || b > last[trackEpoch{tr, prev}] {
 				reset = false
 				break
 			}
