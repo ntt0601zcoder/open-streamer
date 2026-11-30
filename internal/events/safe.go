@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
 // maxErrorBytes is the most bytes of an Error's text before the ellipsis.
@@ -18,10 +18,10 @@ const ellipsis = "…"
 // RedactURL; no conversion from a raw string compiles.
 type URL struct{ s string }
 
-// RedactURL returns raw redacted, as the stream's status shows it: a
-// literal VOD path as written, credentials, secret query values and RTMP
-// stream keys hidden (redact.URLWhole).
-func RedactURL(raw string) URL { return URL{s: redact.URLWhole(raw)} }
+// RedactURL returns raw redacted exactly as the stream's status shows it
+// (spec.RedactURL): a literal VOD path as written, credentials, secret
+// query values and RTMP stream keys hidden.
+func RedactURL(raw string) URL { return URL{s: spec.RedactURL(raw)} }
 
 // String returns the redacted text.
 func (u URL) String() string { return u.s }

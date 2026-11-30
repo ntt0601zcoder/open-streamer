@@ -203,6 +203,11 @@ func (s Stream) Redacted() Stream {
 	return c
 }
 
+// RedactURL is an input or push URL as Redacted shows it in the stream's
+// status (redactedURL). Whatever else shows such a URL (an event, R-W6)
+// calls it, so the two texts are the same.
+func RedactURL(u string) string { return redactedURL(u) }
+
 // redactedURL is redact.URLWhole of u, which is the whole field (so a
 // literal VOD input is shown as written, R-V15); the bare mask when
 // redact.URLWhole could not parse u; and u itself when it hid nothing in

@@ -9,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
 func TestSafeTypes(t *testing.T) {
@@ -85,4 +88,33 @@ func TestSafeTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(body), "SECRETPW")
 	assert.Contains(t, string(body), `"url":"rtsp://u:xxxxx@cam/main"`)
+}
+
+func TestRedactURLMatchesStatus(t *testing.T) {
+	for _, raw := range []string{
+		"rtsp://u:SECRETPW@cam/main",
+		"https://cdn/live.m3u8?token=SECRETTOK",
+		"rtmp://h/live/SECRETKEY",
+		"rtsp://cam/a rtsp://u:SECRETPW@x/y", // a second URL: redact.Value
+		"rtsp://u:pw@[bad/x",                 // unparseable: the bare mask
+		"rtsp://u:p w@h/x",
+		"rtsp://h/%zz?token=SECRETTOK",
+		"http://h/a b",                 // nothing hidden: as written, not re-serialised
+		"http://h/a b?token=SECRETTOK", // hidden: as redact wrote it
+		"movies://Phim Hay/a.mp4",
+		"movies://Phim Hay/tập 1.mp4",
+		"srt://h:9000?streamid=publish:live/cam1",
+		"udp://239.0.0.1:1234",
+	} {
+		s := spec.Stream{
+			Inputs:  []spec.Input{{URL: raw}},
+			Outputs: spec.Outputs{Push: []spec.Push{{URL: raw}}},
+		}.Redacted()
+		got := RedactURL(raw).String()
+		assert.Equal(t, s.Inputs[0].URL, got, raw)
+		assert.Equal(t, s.Outputs.Push[0].URL, got, raw)
+		assert.NotContains(t, got, "SECRET", raw)
+	}
+	assert.Equal(t, "http://h/a b", RedactURL("http://h/a b").String())
+	assert.Equal(t, redact.Mask, RedactURL("rtsp://u:pw@[bad/x").String())
 }

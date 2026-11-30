@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -198,4 +200,91 @@ func TestBusCollect(t *testing.T) {
 	v, ok := metricstest.Find(samples, "openstreamer_events_dropped_total")
 	require.True(t, ok)
 	assert.Equal(t, 2.0, v)
+}
+
+func TestSlicesOwned(t *testing.T) {
+	// Every declared data type that holds a slice copies it (owner).
+	ownerType := reflect.TypeFor[owner]()
+	regMu.RLock()
+	entries := append([]entry(nil), registry...)
+	regMu.RUnlock()
+	for _, e := range entries {
+		if holdsSlice(e.data) {
+			assert.True(t, e.data.Implements(ownerType), "%s (%s) holds a slice and has no owned method", e.typ, e.data)
+		}
+	}
+
+	// A nil slice encodes as [].
+	rec := &recorder{}
+	b := New(Options{Handler: rec.handle})
+	ConfigApplied.Publish(b, "", Applied{Source: "api", ETag: `"x"`})
+	TLSReloaded.Publish(b, "", Cert{NotAfter: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)})
+	runBus(t, b)
+	require.Eventually(t, func() bool { return len(rec.seqs()) == 2 }, waitFor, time.Millisecond)
+	_, bodies := rec.snapshot()
+	assert.Contains(t, bodies[0], `"restart_required":[]`)
+	assert.Contains(t, bodies[1], `"names":[]`)
+	d := ConfigApplied.Detached(b, "", Applied{})
+	body, err := Encode(d)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"restart_required":[]`)
+	d = ConfigApplied.Detached(nil, "", Applied{})
+	body, err = Encode(d)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"restart_required":[]`)
+}
+
+// holdsSlice reports whether t holds a slice anywhere.
+func holdsSlice(t reflect.Type) bool {
+	switch t.Kind() { //nolint:exhaustive // only containers matter
+	case reflect.Slice:
+		return true
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if holdsSlice(t.Field(i).Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestPublishCopiesSlices(t *testing.T) {
+	// The caller reuses its slices at once while the bus encodes; -race
+	// finds a shared one, and the bodies keep what was published.
+	rec := &recorder{}
+	b := New(Options{Handler: rec.handle})
+	runBus(t, b)
+	keys := []string{"server.http", "server.tls"}
+	names := []string{"a.example", "b.example"}
+	for i := range 200 {
+		keys[0], names[1] = "server.http", "b.example"
+		ConfigApplied.Publish(b, "", Applied{Source: "file", RestartRequired: keys})
+		TLSReloaded.Publish(b, "", Cert{Names: names})
+		keys[0] = "changed-" + strconv.Itoa(i)
+		names[1] = "changed-" + strconv.Itoa(i)
+	}
+	require.Eventually(t, func() bool { return len(rec.seqs()) == 400 }, waitFor, time.Millisecond)
+	_, bodies := rec.snapshot()
+	for i, body := range bodies {
+		assert.NotContains(t, body, "changed-", i)
+	}
+	assert.Contains(t, bodies[0], `"restart_required":["server.http","server.tls"]`)
+	assert.Contains(t, bodies[1], `"names":["a.example","b.example"]`)
+}
+
+func TestZeroKind(t *testing.T) {
+	rec := &recorder{}
+	b := New(Options{Handler: rec.handle})
+	var zero Kind[None]
+	zero.Publish(b, "cam1", None{})
+	assert.Equal(t, Stats{Dropped: 1}, b.Stats())
+	assert.Equal(t, Event{}, zero.Detached(b, "", None{}))
+	assert.Equal(t, Stats{Dropped: 2}, b.Stats())
+	assert.Equal(t, Event{}, zero.Detached(nil, "", None{}))
+	zero.Publish(nil, "cam1", None{})
+	assert.Equal(t, uint64(0), b.seq)
+	stop := runBus(t, b)
+	stop()
+	assert.Empty(t, rec.seqs())
 }

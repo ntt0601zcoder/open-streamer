@@ -3,7 +3,9 @@ package events
 import "time"
 
 // The data structs of R-W5. Every field is a number, a boolean, a
-// time.Time, a URL, an Error or a string tagged events:"plain" (R-W6).
+// time.Time, a URL, an Error or a string tagged events:"plain" (R-W6). A
+// struct that holds a slice has an owned method (owner), which
+// TestSlicesOwned checks.
 
 // None is the data of an event without data; it encodes as {}.
 type None struct{}
@@ -20,6 +22,11 @@ type Applied struct {
 	RestartRequired []string `json:"restart_required" events:"plain"` // config keys
 }
 
+func (a Applied) owned() any {
+	a.RestartRequired = cloneStrings(a.RestartRequired)
+	return a
+}
+
 // Failure is the data of a failed reload: config.reload_failed and
 // tls.reload_failed.
 type Failure struct {
@@ -30,6 +37,11 @@ type Failure struct {
 type Cert struct {
 	NotAfter time.Time `json:"not_after"`
 	Names    []string  `json:"names" events:"plain"` // the certificate's DNS names
+}
+
+func (c Cert) owned() any {
+	c.Names = cloneStrings(c.Names)
+	return c
 }
 
 // Created is stream.created's data.

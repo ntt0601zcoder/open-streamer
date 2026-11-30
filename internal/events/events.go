@@ -94,24 +94,59 @@ func family(t Type) string {
 func (k Kind[T]) Type() Type { return k.name }
 
 // Publish puts an event of this kind on b for stream ("" for a
-// server-wide event). A nil b does nothing. It never waits on a consumer
-// (R-W2): when the bus's queue is full the event is dropped and counted.
+// server-wide event). A nil b does nothing; a zero Kind (not made by
+// Declare) is counted dropped. It never waits on a consumer (R-W2): when
+// the bus's queue is full the event is dropped and counted.
+//
+// The bus's goroutine encodes data after Publish returns. Publish copies
+// the slices of the data structs (and makes a nil one empty), so the
+// caller may reuse its slices; data must hold nothing else the caller
+// changes afterwards.
 func (k Kind[T]) Publish(b *Bus, stream string, data T) {
 	if b == nil {
 		return
 	}
-	b.publish(k.idx, k.name, stream, data)
+	if k.name == "" {
+		b.dropped.Add(1)
+		return
+	}
+	b.publish(k.idx, k.name, stream, own(data))
 }
 
 // Detached returns an event of this kind outside the sequence: seq 0 and
 // the ID <boot>-t<n>. It is not queued; it counts as published for its
 // type (webhook.test, R-W4). A stream that is not a valid name is left
-// out of the envelope. A nil b gives an event with no ID and no server.
+// out of the envelope. A nil b gives an event with no ID and no server. A
+// zero Kind gives the zero Event and is counted dropped. Its data is
+// copied as Publish's is.
 func (k Kind[T]) Detached(b *Bus, stream string, data T) Event {
-	if b == nil {
-		return Event{Version: Version, Type: k.name, Time: time.Now().UTC(), Stream: validStream(stream), Data: data}
+	if k.name == "" {
+		if b != nil {
+			b.dropped.Add(1)
+		}
+		return Event{}
 	}
-	return b.detached(k.idx, k.name, stream, data)
+	if b == nil {
+		return Event{Version: Version, Type: k.name, Time: time.Now().UTC(), Stream: validStream(stream), Data: own(data)}
+	}
+	return b.detached(k.idx, k.name, stream, own(data))
+}
+
+// owner is a data struct that holds a slice: owned returns a copy that
+// shares no memory with it, a nil slice made empty so it encodes as [].
+type owner interface{ owned() any }
+
+// own returns data as the event holds it: its owned copy when it has one.
+func own[T any](data T) any {
+	if o, ok := any(data).(owner); ok {
+		return o.owned()
+	}
+	return data
+}
+
+// cloneStrings is a copy of s, empty and not nil when s is nil.
+func cloneStrings(s []string) []string {
+	return append(make([]string, 0, len(s)), s...)
 }
 
 // Types returns every declared event type, sorted by type.
