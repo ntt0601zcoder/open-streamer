@@ -93,9 +93,10 @@ type PublishSink interface {
 // clients that send the whole path as the app with an empty stream name
 // (MediaMTX) reach the same handler: the handler whose app is the path up to
 // its last "/", with the last segment as the stream name (see
-// RegisterPlay). Neither method is called after the handler's unregister has
-// returned, and the handler must never call unregister while holding a lock
-// that Live or Serve needs, since unregister waits for them.
+// RegisterPlay). No method, a PlayGate's included, is called after the
+// handler's unregister has returned, and the handler must never call
+// unregister while holding a lock that one of them needs, since unregister
+// waits for them.
 type PlayHandler interface {
 	// Live reports whether name can be played now; false rejects the
 	// player. It is part of the play decision and must not block for long:
@@ -106,6 +107,32 @@ type PlayHandler interface {
 	// closes; the registry then closes conn. ctx ends when the handler is
 	// unregistered.
 	Serve(ctx context.Context, conn *rtmp.ServerConn, name string)
+}
+
+// PlayGate is an optional interface of a PlayHandler. When a handler has it,
+// Admit is asked after Live and before the player caps, and ServeGranted is
+// called in place of Serve.
+//
+// The gate is play only. A publish-side twin would be asked the same way from
+// the publish decision (reserve), after the route is found and reserved.
+type PlayGate interface {
+	// Admit decides a play of name. query is the request's raw query
+	// (rtmp.Request.Query: the queries of the app and of the play name,
+	// joined with "&", app's first); it may hold a credential and must not
+	// be logged. remote is the client's TCP address, and secure is true on
+	// an RTMPS listener. ok false rejects the player exactly as a stream
+	// that is not Live, and moves none of the listener's counters. It is
+	// called with no registry lock held and must not block for long: the
+	// session waits for it, and so does unregistering.
+	//
+	// An admitted player can still be rejected by a player cap, or fail
+	// before it plays; its grant is then dropped. A grant must therefore
+	// hold no resource that needs releasing.
+	Admit(name, query string, remote net.Addr, secure bool) (grant any, ok bool)
+	// ServeGranted is Serve with the grant Admit returned for this player.
+	// To end a player early (a kick, an expiry), the handler returns from
+	// it; the registry then closes conn.
+	ServeGranted(ctx context.Context, conn *rtmp.ServerConn, name string, grant any)
 }
 
 // Policy bounds the sessions of one TCP listener. MaxPrePublish and
@@ -182,11 +209,12 @@ type playRoute struct {
 	conns  map[*rtmp.ServerConn]struct{} // being served; registry mu
 }
 
-// playSlot is a player's admission: its route, and the slots it holds in
-// the player counts.
+// playSlot is a player's admission: its route, the slots it holds in the
+// player counts, and the grant of the route's PlayGate, if it has one.
 type playSlot struct {
 	rt             *playRoute
 	path, name, ip string
+	grant          any
 	stop           func() bool // stops closing the raw conn when rt ends
 }
 
@@ -484,7 +512,8 @@ type Stats struct {
 	RejectedUnknown, RejectedBusy, RejectedFlood uint64
 	// RejectedPlayUnknown counts plays of an app no handler serves or of a
 	// stream that is not live, RejectedPlayPublishPath plays of a publish
-	// path, and RejectedPlayCaps plays over a player cap.
+	// path, and RejectedPlayCaps plays over a player cap. A play a PlayGate
+	// refuses is counted by the gate's owner, not here.
 	RejectedPlayUnknown, RejectedPlayPublishPath, RejectedPlayCaps uint64
 	// Players is the number of players admitted and not ended;
 	// StreamPlayers counts them by play path (<app>/<name>).
@@ -716,13 +745,14 @@ func playTarget(path string) (app, name string, ok bool) {
 // name). It rejects, all with the same error, a play of a publish path
 // (before anything else, so the key reaches no handler), of a path that no
 // registered app owns with a one-segment remainder (no handler, an empty
-// name, or a name containing "/"), of a stream that is not Live, and one
-// over a player cap. An admitted player holds its route (the route's wg)
+// name, or a name containing "/"), of a stream that is not Live, one the
+// handler's PlayGate refuses (counted nowhere here), and one over a player
+// cap. An admitted player holds its route (the route's wg)
 // and its player slots until endPlay, and its raw conn is closed if the
 // route is unregistered meanwhile: c is the TCP connection, on an RTMPS
 // listener too, so that this close never waits on the peer.
 func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, error) {
-	path, _ := rtmp.NormalizePath(req.App, req.Stream)
+	path, query := rtmp.NormalizePath(req.App, req.Stream)
 	app, name, target := playTarget(path)
 	l.reg.mu.Lock()
 	if _, ok := l.routes[path]; ok {
@@ -745,6 +775,18 @@ func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, er
 		l.rejectedPlayUnknown.Add(1)
 		return nil, errStreamNotAvailable
 	}
+	var grant any
+	if g, ok := rt.h.(PlayGate); ok { // outside the lock, as Live
+		// rtmp.Accept has already moved the queries into req.Query; a
+		// request built otherwise may still carry them in App and Stream.
+		var admitted bool
+		grant, admitted = g.Admit(name, joinQuery(req.Query, query), c.RemoteAddr(), l.tls != nil)
+		if !admitted {
+			stop()
+			rt.wg.Done()
+			return nil, errStreamNotAvailable // R-SE9: no counter of ours
+		}
+	}
 	l.mu.Lock()
 	if l.players >= l.pol.MaxPlayers || l.streams[path] >= l.pol.MaxPlayersPerStream ||
 		l.ipPlay[ip] >= l.pol.MaxPlayersPerIP {
@@ -758,11 +800,23 @@ func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, er
 	l.streams[path]++
 	l.ipPlay[ip]++
 	l.mu.Unlock()
-	return &playSlot{rt: rt, path: path, name: name, ip: ip, stop: stop}, nil
+	return &playSlot{rt: rt, path: path, name: name, ip: ip, grant: grant, stop: stop}, nil
 }
 
-// play serves an admitted player until Serve returns, unless its route was
-// unregistered meanwhile, then closes it and frees its slots.
+// joinQuery joins the non-empty raw queries a and b with "&".
+func joinQuery(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "&" + b
+}
+
+// play serves an admitted player until Serve (ServeGranted, with the slot's
+// grant, for a PlayGate) returns, unless its route was unregistered
+// meanwhile, then closes it and frees its slots.
 func (l *listener) play(s *playSlot, sc *rtmp.ServerConn) {
 	defer l.endPlay(s)
 	rt := s.rt
@@ -775,7 +829,11 @@ func (l *listener) play(s *playSlot, sc *rtmp.ServerConn) {
 	}
 	rt.conns[sc] = struct{}{}
 	l.reg.mu.Unlock()
-	rt.h.Serve(rt.ctx, sc, s.name)
+	if g, ok := rt.h.(PlayGate); ok {
+		g.ServeGranted(rt.ctx, sc, s.name, s.grant)
+	} else {
+		rt.h.Serve(rt.ctx, sc, s.name)
+	}
 	_ = sc.Close()
 	l.reg.mu.Lock()
 	delete(rt.conns, sc)
