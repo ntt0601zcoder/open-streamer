@@ -51,10 +51,12 @@ func BenchmarkTouch(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		i := int(next.Add(7919))
 		for pb.Next() {
-			if !s.touch(keys[i%n], 1500) {
+			x := s.inferredOf(keys[i%n])
+			if x == nil {
 				b.Error("no session")
 				return
 			}
+			x.Add(1500)
 			i++
 		}
 	})

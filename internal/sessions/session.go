@@ -138,7 +138,7 @@ type Session struct {
 	// What the sweep reads of every session comes first, so a sweep of
 	// 100 000 sessions misses the cache once per session, not once per
 	// field.
-	pending  bool // guarded by sh.mu; placed, not yet promoted: every reader but touch skips it
+	pending  bool // guarded by sh.mu; placed, not yet promoted: every reader but inferredOf and pairOf skips it
 	inferred bool
 	authed   bool         // g.Authorized
 	seen     atomic.Int64 // unix nanoseconds of the coarse clock

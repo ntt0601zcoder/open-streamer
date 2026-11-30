@@ -399,17 +399,6 @@ func (s *Service) finish(x *Session, reason string, revoke bool) {
 	}
 }
 
-// touch adds n to the open inferred session of key and marks it seen; it
-// is false when the key has none. A pending session is touched too.
-func (s *Service) touch(key httpKey, n int) bool {
-	x := s.inferredOf(key)
-	if x == nil {
-		return false
-	}
-	x.Add(n)
-	return true
-}
-
 // inferredOf returns the open inferred session of key, pending or not; nil
 // when the key has none. It takes key's shard once.
 func (s *Service) inferredOf(key httpKey) *Session {
@@ -418,20 +407,6 @@ func (s *Service) inferredOf(key httpKey) *Session {
 	x := sh.inferred[key]
 	sh.mu.Unlock()
 	return x
-}
-
-// shared is a shared cmaf/ request of v: in one acquisition of v's shard,
-// which of its hls and dash sessions are live, and n added to the one
-// seen last (hls when both were seen in the same tick); ok is false with
-// neither.
-func (s *Service) shared(v viewer, n int) (touched Output, ok, liveHLS, liveDASH bool) {
-	h, d := s.pairOf(v)
-	x := lastSeen(h, d)
-	if x == nil {
-		return "", false, false, false
-	}
-	x.Add(n)
-	return x.g.Output, true, h != nil, d != nil
 }
 
 // pairOf returns v's hls and dash sessions, pending or not, in one

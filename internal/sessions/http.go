@@ -199,6 +199,14 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 		answer(w, http.StatusInternalServerError, bodyInternal)
 		return 0, http.StatusInternalServerError
 	}
+	*out = body
+	// The deadline first: when it cannot be set, the answer is a 500, not
+	// next's headers with a length and no body.
+	err = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(rewriteWriteTimeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		answer(w, http.StatusInternalServerError, bodyInternal)
+		return 0, http.StatusInternalServerError
+	}
 	for k, v := range b.h {
 		h[k] = v
 	}
@@ -212,11 +220,6 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 		h.Del("Content-Length")
 	} else {
 		h.Set("Content-Length", strconv.Itoa(len(body)))
-	}
-	*out = body
-	err = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(rewriteWriteTimeout))
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return 0, http.StatusInternalServerError
 	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {

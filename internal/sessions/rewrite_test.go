@@ -85,9 +85,19 @@ func TestRewriteM3U8(t *testing.T) {
 			"# see URI=\"x.ts\" and \"URI=\"y.ts\"\n#EXTINF:2,a \"URI=\"z\"\n#EXT-X-FOO:NOTE=\"a\",X URI=\"b\"\n",
 		},
 		{
-			"a tag without attributes or unterminated",
-			"#EXTM3U\n#EXT-X-FOO:URI=\"open\n#EXT-X-BAR:A=1,B\n",
-			"#EXTM3U\n#EXT-X-FOO:URI=\"open\n#EXT-X-BAR:A=1,B\n",
+			"a tag without attributes, and an unterminated value",
+			"#EXTM3U\n#EXT-X-FOO:NOTE=\"open\n#EXT-X-BAR:A=1,B\n#EXT-X-URI\n",
+			"#EXTM3U\n#EXT-X-FOO:NOTE=\"open\n#EXT-X-BAR:A=1,B\n#EXT-X-URI\n",
+		},
+		{
+			"URI as a value or in a value is no attribute",
+			"#EXT-X-FOO:NOTE=\"SERVER-URI=x\",KIND=URI\n",
+			"#EXT-X-FOO:NOTE=\"SERVER-URI=x\",KIND=URI\n",
+		},
+		{
+			"blanks around the URI name",
+			"#EXT-X-MAP: URI =\"i.mp4\"\n",
+			"#EXT-X-MAP: URI =\"i.mp4" + q + "\"\n",
 		},
 		{
 			"a key URI",
@@ -98,6 +108,20 @@ func TestRewriteM3U8(t *testing.T) {
 		got, err := rewrite(nil, []byte(c.in), rtok, false)
 		require.NoError(t, err, c.name)
 		assert.Equal(t, c.want, string(got), c.name)
+	}
+
+	// What the token would not reach is refused, not served without it.
+	for name, in := range map[string]string{
+		"SERVER-URI":          "#EXT-X-CONTENT-STEERING:SERVER-URI=\"steer.json\"\n",
+		"X-ASSET-URI":         "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\",X-ASSET-URI=\"ad.m3u8\"\n",
+		"after a URI":         "#EXT-X-FOO:URI=\"a.m3u8\",X-SOME-URI=\"x\"\n",
+		"unquoted URI":        "#EXT-X-MAP:URI=i.mp4\n",
+		"unterminated URI":    "#EXT-X-MAP:URI=\"i.mp4\n",
+		"URI without a value": "#EXT-X-MAP:BYTERANGE=\"1@0\",URI=\n",
+	} {
+		_, err := rewrite(nil, []byte(in), rtok, false)
+		require.ErrorIs(t, err, errRewriteAttr, name)
+		assert.NotContains(t, err.Error(), rtok, name)
 	}
 }
 
@@ -127,6 +151,11 @@ func TestRewriteMPD(t *testing.T) {
 				`<![CDATA[ media="y" ]]><SegmentTemplate foo:media="z" indexRange="1-2" media="https://cdn/a.m4s" initialization="//cdn/i.mp4"/><UTCTiming value="https://t/?iso"/></MPD>`,
 		},
 		{
+			"bitstreamSwitching as a boolean",
+			`<AdaptationSet bitstreamSwitching="true"><SegmentTemplate media="s.m4s" bitstreamSwitching='false'/></AdaptationSet>`,
+			`<AdaptationSet bitstreamSwitching="true"><SegmentTemplate media="s.m4s` + q + `" bitstreamSwitching='false'/></AdaptationSet>`,
+		},
+		{
 			"a > in a value",
 			`<SegmentTemplate x="a>b" media="s.m4s"/>`,
 			`<SegmentTemplate x="a>b" media="s.m4s` + q + `"/>`,
@@ -153,23 +182,25 @@ func TestRewriteMPD(t *testing.T) {
 	assert.Equal(t, []string{"init-0-1.mp4" + q, "0-$Number$.m4s" + q}, mpdURIs(t, string(got)))
 
 	for name, in := range map[string]string{
-		"SegmentURL":       `<MPD><SegmentList><SegmentURL media="a.m4s"/></SegmentList></MPD>`,
-		"prefixed":         `<MPD><d:SegmentURL media="a.m4s"/></MPD>`,
-		"sourceURL":        `<MPD><Initialization sourceURL="i.mp4"/></MPD>`,
-		"index":            `<MPD><SegmentTemplate media="a.m4s" index="i.sidx"/></MPD>`,
-		"Location":         `<MPD><Location>https://x/m.mpd</Location></MPD>`,
-		"xlink:href":       `<MPD><Period xlink:href="https://x/p.xml"/></MPD>`,
-		"DOCTYPE":          `<!DOCTYPE MPD [<!ENTITY e "x">]><MPD/>`,
-		"character ref":    `<SegmentTemplate media="a.m4s&#63;x=1"/>`,
-		"unterminated":     `<MPD><SegmentTemplate media="a.m4s`,
-		"unterminated tag": `<MPD><SegmentTemplate media="a.m4s"`,
-		"no value":         `<MPD a>`,
-		"unquoted":         `<MPD a=b>`,
-		"no name":          `< MPD>`,
-		"no space":         `<MPD a="1"b="2">`,
-		"comment open":     `<!-- x`,
-		"end tag open":     `</MPD`,
-		"empty name":       `<MPD ="1">`,
+		"SegmentURL":         `<MPD><SegmentList><SegmentURL media="a.m4s"/></SegmentList></MPD>`,
+		"prefixed":           `<MPD><d:SegmentURL media="a.m4s"/></MPD>`,
+		"sourceURL":          `<MPD><Initialization sourceURL="i.mp4"/></MPD>`,
+		"index":              `<MPD><SegmentTemplate media="a.m4s" index="i.sidx"/></MPD>`,
+		"Location":           `<MPD><Location>https://x/m.mpd</Location></MPD>`,
+		"xlink:href":         `<MPD><Period xlink:href="https://x/p.xml"/></MPD>`,
+		"DOCTYPE":            `<!DOCTYPE MPD [<!ENTITY e "x">]><MPD/>`,
+		"character ref":      `<SegmentTemplate media="a.m4s&#63;x=1"/>`,
+		"unterminated":       `<MPD><SegmentTemplate media="a.m4s`,
+		"unterminated tag":   `<MPD><SegmentTemplate media="a.m4s"`,
+		"no value":           `<MPD a>`,
+		"unquoted":           `<MPD a=b>`,
+		"no name":            `< MPD>`,
+		"no space":           `<MPD a="1"b="2">`,
+		"comment open":       `<!-- x`,
+		"end tag open":       `</MPD`,
+		"empty name":         `<MPD ="1">`,
+		"PatchLocation":      `<MPD><PatchLocation ttl="60">patch.mpp</PatchLocation></MPD>`,
+		"bitstreamSwitching": `<MPD><SegmentTemplate media="a.m4s" bitstreamSwitching="bs-$RepresentationID$.mp4"/></MPD>`,
 	} {
 		_, err := rewrite(nil, []byte(in), rtok, true)
 		require.Error(t, err, name)

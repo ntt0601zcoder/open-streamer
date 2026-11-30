@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -577,6 +578,12 @@ func TestHTTPRewriteRefused(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "Location")
 	assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
+	f.bodies["/live/cam/cmaf/index.mpd"] = strings.Replace(cmafMPD, "<Period", `<PatchLocation>p.mpp</PatchLocation><Period`, 1)
+	assert.Equal(t, http.StatusInternalServerError, get(t, s, f, "/live/cam/cmaf/index.mpd?token="+tok, "ua", viewerIP).Code)
+	f.bodies["/live/cam/cmaf/master.m3u8"] = cmafMaster + "#EXT-X-CONTENT-STEERING:SERVER-URI=\"steer.json\"\n"
+	rec = get(t, s, f, "/live/cam/cmaf/master.m3u8?token="+tok, "ua", viewerIP)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "SERVER-URI")
+	assert.NotContains(t, rec.Body.String(), "steer")
 	f.bodies["/live/cam/hls/index.m3u8"] = "#EXTM3U\n" + strings.Repeat("a.ts\n", maxRewrite/5+1)
 	rec = get(t, s, f, "/live/cam/hls/index.m3u8?token="+tok, "ua", viewerIP)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, "a body over 4 MiB is not served unrewritten")
@@ -591,12 +598,13 @@ type deadlineWriter struct {
 	beforeWrite bool
 	wrote       bool
 	flushed     int
+	fail        error // SetWriteDeadline's answer
 }
 
 func (d *deadlineWriter) SetWriteDeadline(t time.Time) error {
 	d.deadlines = append(d.deadlines, t)
 	d.beforeWrite = !d.wrote
-	return nil
+	return d.fail
 }
 
 func (d *deadlineWriter) WriteHeader(code int) {
@@ -625,6 +633,21 @@ func TestHTTPRewrittenDeadline(t *testing.T) {
 	d := w.deadlines[0]
 	assert.False(t, d.Before(before.Add(rewriteWriteTimeout)), d)
 	assert.False(t, d.After(time.Now().Add(rewriteWriteTimeout)), d)
+}
+
+func TestHTTPRewrittenDeadlineFails(t *testing.T) {
+	s := newGate(t, true)
+	f := newFiles()
+	tok := sign(t, secretA, token.Play, "cam", "v", t0.Add(time.Hour))
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/live/cam/hls/index.m3u8?token="+tok, nil)
+	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), fail: errors.New("conn gone")}
+	s.HTTP(w, r, targetOf(r.URL.Path), f)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, "internal server error\n", w.Body.String())
+	assert.Empty(t, w.Header().Get("Referrer-Policy"), "next's headers were not copied")
+	assert.Empty(t, w.Header().Get("Content-Length"))
+	_, total := s.List(Filter{})
+	assert.Zero(t, total, "a 500 opens no session")
 }
 
 func TestRewriteIsPerRequest(t *testing.T) {

@@ -225,7 +225,7 @@ func TestKick(t *testing.T) {
 	assert.Equal(t, Kicked, y.Revoked())
 	_, total := s.List(Filter{})
 	assert.Zero(t, total)
-	assert.False(t, s.touch(y.key, 1))
+	assert.Nil(t, s.inferredOf(y.key))
 	assert.False(t, s.Kick("nothex"))
 	assert.False(t, s.Kick(strings.Repeat("0", 32)))
 }
@@ -364,7 +364,8 @@ func TestSweepIdle(t *testing.T) {
 	s.Configure(Settings{})
 	y := inferred(t, s, grant(HLS), "ff")
 	s.Sweep(t0.Add(time.Hour + 20*time.Second))
-	assert.True(t, s.touch(y.key, 10))
+	require.Same(t, y, s.inferredOf(y.key))
+	s.inferredOf(y.key).Add(10)
 	s.Sweep(t0.Add(time.Hour + 49*time.Second))
 	_, ok = s.Get(y.ID())
 	assert.True(t, ok)
@@ -1133,19 +1134,30 @@ func TestShared(t *testing.T) {
 	g := grant(HLS)
 	g.Remote = netip.AddrPortFrom(g.Remote.Addr(), 0)
 	v := s.viewerOf(g.Served, false, g.Remote.Addr(), "ff", tag{})
-	out, ok, h, d := s.shared(v, 10)
+	// shared is what HTTP does with a shared cmaf/ request: one pairOf,
+	// and the bytes to the session seen last.
+	shared := func(n int) (Output, bool, bool, bool) {
+		h, d := s.pairOf(v)
+		x := lastSeen(h, d)
+		if x == nil {
+			return "", false, h != nil, d != nil
+		}
+		x.Add(n)
+		return x.g.Output, true, h != nil, d != nil
+	}
+	out, ok, h, d := shared(10)
 	assert.Equal(t, [4]any{Output(""), false, false, false}, [4]any{out, ok, h, d})
 
 	hls := s.openInferred(httpKey{v: v, out: HLS}, g)
-	out, ok, h, d = s.shared(v, 10)
+	out, ok, h, d = shared(10)
 	assert.Equal(t, [4]any{HLS, true, true, false}, [4]any{out, ok, h, d})
 	s.Sweep(t0.Add(time.Second))
 	dash := s.openInferred(httpKey{v: v, out: DASH}, g)
-	out, ok, h, d = s.shared(v, 5)
+	out, ok, h, d = shared(5)
 	assert.Equal(t, [4]any{DASH, true, true, true}, [4]any{out, ok, h, d})
 	s.Sweep(t0.Add(2 * time.Second))
 	hls.Add(0)
-	out, _, _, _ = s.shared(v, 1)
+	out, _, _, _ = shared(1)
 	assert.Equal(t, HLS, out)
 	hr, _ := s.Get(hls.ID())
 	dr, _ := s.Get(dash.ID())
@@ -1307,7 +1319,7 @@ func TestAddAllocs(t *testing.T) {
 	x := s.Open(grant(RTMP), Detail{}, nil)
 	assert.Zero(t, testing.AllocsPerRun(1000, func() { x.Add(188) }))
 	y := inferred(t, s, grant(HLS), "ff")
-	assert.Zero(t, testing.AllocsPerRun(1000, func() { s.touch(y.key, 188) }))
+	assert.Zero(t, testing.AllocsPerRun(1000, func() { s.inferredOf(y.key).Add(188) }))
 	g := grant(HLS)
 	assert.Zero(t, testing.AllocsPerRun(1000, func() {
 		s.viewerOf(g.Served, false, g.Remote.Addr(), "ff", tag{})

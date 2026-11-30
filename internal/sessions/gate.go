@@ -220,7 +220,7 @@ func (s *Service) VerifyToken(action token.Action, stream, text string) (token.C
 // Mint signs a play token of stream under the secret in force, expiring
 // ttl from now (R-SE13); a ttl of 0 is 1 h, or Settings.MaxTokenTTL when
 // that is shorter. Its other errors are token.Sign's and quote nothing.
-// The expiry has second precision, as the token's.
+// The expiry has second precision, as the token's, and is rounded up.
 func (s *Service) Mint(stream string, ttl time.Duration, id string) (text string, expires time.Time, err error) {
 	if s == nil {
 		return "", time.Time{}, ErrNoSecret
@@ -239,7 +239,13 @@ func (s *Service) Mint(stream string, ttl time.Duration, id string) (text string
 	if ttl == 0 {
 		ttl = min(defaultTokenTTL, maxTTL)
 	}
-	exp := time.Unix(s.now().Add(ttl).Unix(), 0)
+	// Rounded up to the second, so the token never lives less than ttl.
+	at := s.now().Add(ttl)
+	exp := at.Truncate(time.Second)
+	if exp.Before(at) {
+		exp = exp.Add(time.Second)
+	}
+	exp = time.Unix(exp.Unix(), 0)
 	text, err = token.Sign(set.Secret, token.Claims{Action: token.Play, Stream: stream, Expires: exp, ID: id})
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("sessions: mint: %w", err)

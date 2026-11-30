@@ -31,9 +31,10 @@
 //
 // Events (R-SE18). session.started is published when a record is
 // inserted, session.ended when it is removed, both with no lock held. An
-// open first places a pending entry, which every reader but touch skips,
-// publishes, and then promotes it, so no session.ended precedes its start
-// and concurrent first requests of one key make one session. Inferred
+// open first places a pending entry, which every reader but a request of
+// its key skips, publishes, and then promotes it, so no session.ended
+// precedes its start and concurrent first requests of one key make one
+// session. Inferred
 // sessions ask a token bucket (EventRate a second, EventBurst) once, at
 // their open: without a token neither of their events is published.
 // When Run's context ends, every record still there is removed and its

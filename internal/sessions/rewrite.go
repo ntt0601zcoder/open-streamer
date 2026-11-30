@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
 // maxRewrite is the largest playlist or manifest the wrapper rewrites; a
@@ -15,51 +17,69 @@ var (
 	errRewriteSize    = errors.New("sessions: rewrite: body over 4 MiB")
 	errRewriteElement = errors.New("sessions: rewrite: the manifest holds a URI the token cannot reach")
 	errRewriteXML     = errors.New("sessions: rewrite: malformed manifest")
+	errRewriteAttr    = errors.New("sessions: rewrite: the playlist holds a URI the token cannot reach")
 )
+
+// suffix is what rewrite appends to a URI, built once per document:
+// "?token=T", and amp + "token=T" for a URI that has a query already.
+type suffix struct{ q, amp []byte }
 
 // rewrite appends to dst[:0] body with tok appended to every URI it holds
 // (R-SE6): an MPD's when mpd, else an M3U8's. tok is a verified token's
 // text, made of [A-Za-z0-9._-] only, so it needs no escaping in either.
 // dst is reused when it is large enough, so a caller that keeps it
-// allocates nothing in the steady state.
+// allocates nothing in the steady state. What it cannot make safe (a URI
+// the token would not reach) is an error, never a document served without
+// the token.
 func rewrite(dst, body []byte, tok string, mpd bool) ([]byte, error) {
 	if len(body) > maxRewrite {
 		return nil, errRewriteSize
 	}
+	amp := "&"
+	if mpd {
+		amp = "&amp;"
+	}
+	var qb, ab [len("&amp;token=") + token.MaxBytes]byte
+	sfx := suffix{
+		q:   append(append(qb[:0], "?token="...), tok...),
+		amp: append(append(append(ab[:0], amp...), "token="...), tok...),
+	}
 	out := slices.Grow(dst[:0], len(body)+len(body)/2+256)
 	if mpd {
-		return rewriteMPD(out, body, tok)
+		return rewriteMPD(out, body, &sfx)
 	}
-	return rewriteM3U8(out, body, tok), nil
+	return rewriteM3U8(out, body, &sfx)
 }
 
-// rewriteM3U8 appends tok to every URI line (not blank and not starting
-// with "#") and to the quoted value of every URI attribute of an #EXT tag.
-// Line ends, CR included, and everything else are kept byte for byte.
-func rewriteM3U8(out, body []byte, tok string) []byte {
-	for len(body) > 0 {
-		var line []byte
-		if i := bytes.IndexByte(body, '\n'); i >= 0 {
-			line, body = body[:i+1], body[i+1:]
-		} else {
-			line, body = body, nil
+// rewriteM3U8 appends the suffix to every URI line (not blank and not
+// starting with "#") and to the quoted value of every URI attribute of an
+// #EXT tag. Line ends, CR included, and everything else are kept byte for
+// byte. A tag with another attribute whose name ends in URI (SERVER-URI,
+// X-ASSET-URI), or a URI attribute that is not a closed quoted string, is
+// an error.
+func rewriteM3U8(out, body []byte, sfx *suffix) ([]byte, error) {
+	from := 0 // body[from:] is not copied yet: untouched lines are copied in runs
+	for pos := 0; pos < len(body); {
+		end, next := len(body), len(body)
+		if i := bytes.IndexByte(body[pos:], '\n'); i >= 0 {
+			end, next = pos+i, pos+i+1
 		}
-		content := line
-		end := len(content)
-		if end > 0 && content[end-1] == '\n' {
+		if end > pos && body[end-1] == '\r' {
 			end--
 		}
-		if end > 0 && content[end-1] == '\r' {
-			end--
-		}
-		content = content[:end]
+		content := body[pos:end]
 		switch {
 		case isBlank(content):
-			out = append(out, content...)
-		case bytes.HasPrefix(content, []byte("#EXT")):
-			out = appendTag(out, content, tok)
 		case content[0] == '#':
-			out = append(out, content...)
+			if !bytes.HasPrefix(content, []byte("#EXT")) || !bytes.Contains(content, []byte("URI")) {
+				break // a comment, or a tag with no URI attribute: EXTINF and most tags
+			}
+			out = append(out, body[from:pos]...)
+			var err error
+			if out, err = appendTag(out, content, sfx); err != nil {
+				return nil, err
+			}
+			from = end
 		default:
 			// Blanks around the URI stay where they are.
 			lead, trail := 0, len(content)
@@ -69,13 +89,18 @@ func rewriteM3U8(out, body []byte, tok string) []byte {
 			for content[trail-1] == ' ' || content[trail-1] == '\t' {
 				trail--
 			}
-			out = append(out, content[:lead]...)
-			out = appendURI(out, content[lead:trail], tok, "&")
-			out = append(out, content[trail:]...)
+			at, q, ok := insertAt(content[lead:trail])
+			if !ok {
+				break
+			}
+			at += pos + lead
+			out = append(out, body[from:at]...)
+			out = sfx.append(out, q)
+			from = at
 		}
-		out = append(out, line[end:]...)
+		pos = next
 	}
-	return out
+	return append(out, body[from:]...), nil
 }
 
 // isBlank reports whether b holds nothing but spaces and tabs.
@@ -88,13 +113,15 @@ func isBlank(b []byte) bool {
 	return true
 }
 
-// appendTag appends an #EXT tag line, with tok appended to the quoted value
-// of each URI attribute of its attribute list (RFC 8216 §4.2: name=value
-// pairs separated by commas, a quoted value holding no quote).
-func appendTag(out, line []byte, tok string) []byte {
+// appendTag appends an #EXT tag line, with the suffix appended to the
+// quoted value of each URI attribute of its attribute list (RFC 8216
+// §4.2: name=value pairs separated by commas, a quoted value holding no
+// quote). A part whose name is no attribute name ([A-Z0-9-], blanks
+// around it aside), such as an EXTINF title, is copied as it is.
+func appendTag(out, line []byte, sfx *suffix) ([]byte, error) {
 	colon := bytes.IndexByte(line, ':')
 	if colon < 0 {
-		return append(out, line...)
+		return append(out, line...), nil
 	}
 	out = append(out, line[:colon+1]...)
 	rest := line[colon+1:]
@@ -103,62 +130,103 @@ func appendTag(out, line []byte, tok string) []byte {
 		// duration and title of EXTINF) is no attribute.
 		i := indexAttrEnd(rest)
 		if i < 0 {
-			return append(out, rest...)
+			return append(out, rest...), nil
 		}
 		if rest[i] == ',' {
 			out = append(out, rest[:i+1]...)
 			rest = rest[i+1:]
 			continue
 		}
-		name := rest[:i]
+		name := bytes.Trim(rest[:i], " \t")
+		isURI := false
+		if attrName(name) && bytes.HasSuffix(name, []byte("URI")) {
+			if len(name) != len("URI") {
+				return nil, errRewriteAttr
+			}
+			isURI = true
+		}
 		out = append(out, rest[:i+1]...)
 		rest = rest[i+1:]
 		if len(rest) > 0 && rest[0] == '"' {
 			j := bytes.IndexByte(rest[1:], '"')
 			if j < 0 {
-				return append(out, rest...)
+				if isURI {
+					return nil, errRewriteAttr
+				}
+				return append(out, rest...), nil
 			}
 			val := rest[1 : 1+j]
 			out = append(out, '"')
-			if string(name) == "URI" {
-				out = appendURI(out, val, tok, "&")
+			if isURI {
+				out = appendURI(out, val, sfx)
 			} else {
 				out = append(out, val...)
 			}
 			out = append(out, '"')
 			rest = rest[2+j:]
+		} else if isURI {
+			return nil, errRewriteAttr
 		}
 		if k := bytes.IndexByte(rest, ','); k >= 0 {
 			out = append(out, rest[:k+1]...)
 			rest = rest[k+1:]
 			continue
 		}
-		return append(out, rest...)
+		return append(out, rest...), nil
 	}
-	return out
+	return out, nil
 }
 
-// appendURI appends uri with "token=tok" in its query, before a fragment:
-// "?token=" when it has no query, else amp + "token=" ("&", or "&amp;" in
-// XML). An empty URI, one with a scheme and one starting with "//" are
-// appended as they are.
-func appendURI(out, uri []byte, tok, amp string) []byte {
-	if len(uri) == 0 || hasScheme(uri) || bytes.HasPrefix(uri, []byte("//")) {
+// attrName reports whether b is an HLS attribute name: [A-Z0-9-]+.
+func attrName(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// appendURI appends uri with the suffix in its query, before a fragment.
+func appendURI(out, uri []byte, sfx *suffix) []byte {
+	at, q, ok := insertAt(uri)
+	if !ok {
 		return append(out, uri...)
 	}
-	frag := len(uri)
-	if i := bytes.IndexByte(uri, '#'); i >= 0 {
-		frag = i
+	out = append(out, uri[:at]...)
+	out = sfx.append(out, q)
+	return append(out, uri[at:]...)
+}
+
+// append appends sfx.amp when query, else sfx.q.
+func (sfx *suffix) append(out []byte, query bool) []byte {
+	if query {
+		return append(out, sfx.amp...)
 	}
-	out = append(out, uri[:frag]...)
-	if bytes.IndexByte(uri[:frag], '?') >= 0 {
-		out = append(out, amp...)
-	} else {
-		out = append(out, '?')
+	return append(out, sfx.q...)
+}
+
+// insertAt returns where in uri the suffix goes (before a fragment) and
+// whether uri has a query already; ok is false for a URI left as it is:
+// an empty one, one with a scheme and one starting with "//".
+func insertAt(uri []byte) (at int, query, ok bool) {
+	if len(uri) == 0 || hasScheme(uri) || (len(uri) > 1 && uri[0] == '/' && uri[1] == '/') {
+		return 0, false, false
 	}
-	out = append(out, "token="...)
-	out = append(out, tok...)
-	return append(out, uri[frag:]...)
+	// One loop over a URI that is a few bytes long: cheaper than two
+	// IndexByte calls.
+	for i, c := range uri {
+		switch c {
+		case '#':
+			return i, query, true
+		case '?':
+			query = true
+		}
+	}
+	return len(uri), query, true
 }
 
 // hasScheme reports whether uri starts with an RFC 3986 scheme and ":".
@@ -180,10 +248,11 @@ func hasScheme(uri []byte) bool {
 // initialization attribute, in one pass over the bytes, with no XML
 // parser: comments, processing instructions, CDATA and text (a BaseURL's
 // included) are copied as they are. A manifest that holds a URI the token
-// would not reach (a SegmentURL or Location element, a sourceURL, index or
-// href attribute), a DOCTYPE (whose entities could hold one) or that is
-// malformed is an error.
-func rewriteMPD(out, body []byte, tok string) ([]byte, error) {
+// would not reach (a SegmentURL, Location or PatchLocation element; a
+// sourceURL, index or href attribute; a bitstreamSwitching that is a URL
+// template rather than a boolean), a DOCTYPE (whose entities could hold
+// one) or that is malformed is an error.
+func rewriteMPD(out, body []byte, sfx *suffix) ([]byte, error) {
 	for len(body) > 0 {
 		i := bytes.IndexByte(body, '<')
 		if i < 0 {
@@ -215,7 +284,7 @@ func rewriteMPD(out, body []byte, tok string) ([]byte, error) {
 			continue
 		}
 		var err error
-		out, body, err = appendElement(out, body, tok)
+		out, body, err = appendElement(out, body, sfx)
 		if err != nil {
 			return nil, err
 		}
@@ -225,13 +294,13 @@ func rewriteMPD(out, body []byte, tok string) ([]byte, error) {
 
 // appendElement appends the start tag body starts with ("<name attrs>" or
 // "<name attrs/>") and returns what follows it.
-func appendElement(out, body []byte, tok string) ([]byte, []byte, error) {
+func appendElement(out, body []byte, sfx *suffix) ([]byte, []byte, error) {
 	n := 1 + nameLen(body[1:])
 	if n == 1 {
 		return nil, nil, errRewriteXML
 	}
 	switch string(localName(body[1:n])) {
-	case "SegmentURL", "Location":
+	case "SegmentURL", "Location", "PatchLocation":
 		return nil, nil, errRewriteElement
 	}
 	out = append(out, body[:n]...)
@@ -282,12 +351,15 @@ func appendElement(out, body []byte, tok string) ([]byte, []byte, error) {
 			return nil, nil, errRewriteXML
 		}
 		val := body[p+1 : p+1+e]
+		if string(name) == "bitstreamSwitching" && string(val) != "true" && string(val) != "false" {
+			return nil, nil, errRewriteElement // a SegmentTemplate's bitstream switching segment URL
+		}
 		out = append(out, body[:p+1]...)
 		if string(name) == "media" || string(name) == "initialization" {
 			if bytes.Contains(val, []byte("&#")) {
 				return nil, nil, errRewriteElement // a character reference could hide a "?" or a "#"
 			}
-			out = appendURI(out, val, tok, "&amp;")
+			out = appendURI(out, val, sfx)
 		} else {
 			out = append(out, val...)
 		}
