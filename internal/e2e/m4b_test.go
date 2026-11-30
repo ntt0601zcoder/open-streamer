@@ -1093,7 +1093,7 @@ const gstDASHWindowLimit = "GStreamer 1.24's dashdemux2 (1.24.2) skips segments 
 	"reference, ffmpeg 6.1's own live DASH muxer (2 video Representations and AAC, window 5, 2 s segments), it " +
 	"got no buffer in 12 s and 40 s runs while VLC 3.0.20 played that MPD's segments in order (ruling R-B9). " +
 	"Both 1.24.2 and 1.28.2 play a window they join young (no segment evicted yet); 1.28.2 passes the pass rule " +
-	"on ours only then (first buffer after 4 to 6 s); see the Backlog for what it does over 30 s"
+	"on ours only then (first buffer after 6 to 8 s, joined with four of six segments listed); see the Backlog for what it does over 30 s"
 
 // gstYoungListed is how many segments TestM4bPlayers' gstreamer/dash row
 // waits for before GStreamer joins: fewer than the packager's window of

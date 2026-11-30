@@ -131,7 +131,7 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// by its config key (no log line holds a host path); the client
 		// gets a fixed message. A failure after the rename leaves the new
 		// bytes in place.
-		a.log.Error("api: the asset was not written", "error", logging.HidePaths(err, "server.assets_dir"))
+		a.log.Error("api: the asset was not written", append(assetAttr(r), "error", logging.HidePaths(err, "server.assets_dir"))...)
 		writeError(w, http.StatusInternalServerError, codeAssetWrite, "the asset could not be written; the cause is in the server's log", nil)
 	case errors.Is(err, asset.ErrProbe):
 		// The probe could not judge the font (it says nothing about it).
@@ -260,6 +260,17 @@ func vodDetail(err, sentinel error) string {
 		return ""
 	}
 	return detail
+}
+
+// assetAttr names the asset of the route in a log line, when its name is
+// one an asset can have (asset.KindOf): never a path.
+func assetAttr(r *http.Request) []any {
+	if n := r.PathValue("name"); n != "" {
+		if _, ok := asset.KindOf(n); ok {
+			return []any{"asset", n}
+		}
+	}
+	return nil
 }
 
 // vodCause is a VOD failure's log attributes: the mount by its name (the

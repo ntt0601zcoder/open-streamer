@@ -342,6 +342,14 @@ func TestHidePaths(t *testing.T) {
 			"stat KEY: no such file or directory\nopen KEY: no such file or directory",
 		},
 		{"a URL is scrubbed", errors.New("get http://u:pw@h/x: refused"), "get http://u:xxxxx@h/x: refused"},
+		{
+			"one-byte paths and .. are left alone", errors.Join(
+				&fs.PathError{Op: "open", Path: "/", Err: syscall.EACCES},
+				&fs.PathError{Op: "open", Path: ".", Err: syscall.EACCES},
+				&fs.PathError{Op: "open", Path: "..", Err: syscall.EACCES},
+			),
+			"open /: permission denied\nopen .: permission denied\nopen ..: permission denied",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

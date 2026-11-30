@@ -2564,3 +2564,35 @@ func TestSetWatermarkCarriesFont(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, &font[0], &tr.watermark.Font[0], "New shares the font")
 }
+
+// A path into a child's watermark temp directory reads "the watermark temp
+// dir" wherever the child's text reaches the log, the status or an event:
+// its stderr lines (libav's drawtext names fontfile= and textfile=), its
+// Error messages and the exit error's last word.
+func TestHideChildPaths(t *testing.T) {
+	const word = "the watermark temp dir"
+	for in, want := range map[string]string{
+		"no path here": "no path here",
+		"watermark: write text: open /tmp/ostx-wm-123-4567/text.tmp: no space left on device":           "watermark: write text: open " + word + "/text.tmp: no space left on device",
+		"[Parsed_drawtext_0] fontfile='/var/tmp/x/ostx-wm-9-1/font.ttf' textfile=/tmp/ostx-wm-9-1/text": "[Parsed_drawtext_0] fontfile='" + word + "/font.ttf' textfile=" + word + "/text",
+		`"/tmp/ostx-wm-1-2"`: `"` + word + `"`,
+	} {
+		assert.Equal(t, want, hideChildPaths(in), in)
+	}
+
+	// childError's last word.
+	tr := &Transcoder{}
+	c := &child{}
+	tr.childError(c, wire.Error{Fatal: true, Message: "watermark: temp dir: mkdir /tmp/ostx-wm-5-6: no space left on device"})
+	assert.Equal(t, "watermark: temp dir: mkdir "+word+": no space left on device", c.lastWord)
+
+	// The stderr relay, through a child.
+	var buf syncBuffer
+	opt := fakeOptions(t, transcodetest.EnvStderr+"=fontfile='/tmp/ostx-wm-77-88/font.ttf'")
+	opt.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	opt.Renditions = []Rendition{encode240}
+	start(t, opt)
+	require.Eventually(t, func() bool { return strings.Contains(buf.String(), "fontfile=") }, 10*time.Second, time.Millisecond)
+	assert.Contains(t, buf.String(), word+"/font.ttf")
+	assert.NotContains(t, buf.String(), "/tmp/ostx-wm-", "a host path in the log")
+}

@@ -96,6 +96,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1258,11 +1259,28 @@ func (t *Transcoder) readChild(c *child) error {
 		case wire.Shot:
 			t.gotShot(v.S)
 		case wire.Error:
-			t.log.Warn("transcode: child error", "pid", c.p.pid, "rung", v.Rung, "fatal", v.Fatal, "msg", v.Message)
+			t.log.Warn("transcode: child error", "pid", c.p.pid, "rung", v.Rung, "fatal", v.Fatal, "msg", hideChildPaths(v.Message))
 			t.childError(c, v)
 		default:
 		}
 	}
+}
+
+// childDirPath matches a path into a child's watermark temp directory, as
+// the child's messages and libav's (drawtext's fontfile= and textfile=)
+// write it: everything up to and including ostx-wm-<pid>-<random>, from
+// the start of the path (after white space, a quote or '='). What follows
+// the directory's name (/text.tmp) stays.
+var childDirPath = regexp.MustCompile(`[^\s"'=]*ostx-wm-[0-9]+-[0-9]+`)
+
+// hideChildPaths returns a child's message with every path into its
+// watermark temp directory read "the watermark temp dir": a message of the
+// child reaches the log, the status and events, which hold no host path.
+func hideChildPaths(s string) string {
+	if !strings.Contains(s, "ostx-wm-") {
+		return s
+	}
+	return childDirPath.ReplaceAllLiteralString(s, "the watermark temp dir")
 }
 
 // maxLastWord bounds the fatal message a child's exit error carries.
@@ -1270,12 +1288,13 @@ const maxLastWord = 256
 
 // childError keeps the message of a fatal Error for the child's exit error
 // and counts a child's first refusal (R-E9). The message is the child's own
-// and may name a path in its temp directory: the status that shows it is
-// authenticated, and paths are not secrets. Called from c's reader
-// goroutine.
+// and could name a path in its watermark temp directory: it is kept with
+// that path read "the watermark temp dir" (hideChildPaths), since the exit
+// error reaches the log, the status and events, none of which may hold a
+// host path. Called from c's reader goroutine.
 func (t *Transcoder) childError(c *child, v wire.Error) {
 	if v.Fatal {
-		c.lastWord = cutMessage(v.Message)
+		c.lastWord = cutMessage(hideChildPaths(v.Message))
 	}
 	if v.Code == wire.ErrorEncoderRefused && !c.refused {
 		c.refused = true
@@ -1550,14 +1569,14 @@ func (w *logWriter) line(l []byte) bool {
 	}
 	if w.inWindow < stderrBurst {
 		w.inWindow++
-		w.log.Warn("transcode: child stderr", "pid", w.pid, "line", string(l))
+		w.log.Warn("transcode: child stderr", "pid", w.pid, "line", hideChildPaths(string(l)))
 		return true
 	}
 	w.suppressed++
 	if len(w.last) == stderrKeep {
 		w.last = append(w.last[:0], w.last[1:]...)
 	}
-	w.last = append(w.last, string(l))
+	w.last = append(w.last, hideChildPaths(string(l)))
 	if w.timer == nil && !w.closed {
 		w.timer = time.AfterFunc(w.every, w.summary)
 	}

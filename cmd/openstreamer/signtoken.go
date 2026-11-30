@@ -95,11 +95,11 @@ func signTokenText(args []string, now time.Time) (string, error) {
 
 	raw, err := config.ReadFile(*path)
 	if err != nil {
-		return "", err
+		return "", hideConfigPaths(err, *path) // no host path on stderr
 	}
 	parsed, _, err := config.ParseLenient(raw, config.Options{})
 	if err != nil {
-		return "", err
+		return "", hideConfigPaths(err, *path)
 	}
 	secret := parsed.Doc.Sessions.TokenSecret
 	if secret == "" {

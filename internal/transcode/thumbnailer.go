@@ -467,7 +467,7 @@ func (t *Thumbnailer) readChild(c *thumbChild) error {
 			}
 			t.mu.Unlock()
 		case wire.Error:
-			t.log.Warn("transcode: thumbnailer: child error", "pid", c.p.pid, "fatal", v.Fatal, "msg", v.Message)
+			t.log.Warn("transcode: thumbnailer: child error", "pid", c.p.pid, "fatal", v.Fatal, "msg", hideChildPaths(v.Message))
 		default:
 		}
 	}

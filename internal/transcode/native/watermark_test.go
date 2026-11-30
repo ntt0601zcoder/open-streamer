@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -635,9 +636,30 @@ func TestWatermarkTempDirChars(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	_, err := NewWith(Config{Rungs: []Rung{{Height: 240, BitrateKbps: 600}}, Watermark: &picture.Watermark{Text: "x"}})
 	require.ErrorContains(t, err, "character")
+	assert.NotContains(t, err.Error(), tmp, "the error names a host path")
 	m, err := filepath.Glob(filepath.Join(tmp, "*"))
 	require.NoError(t, err)
 	assert.Empty(t, m, "the refused directory is removed")
+}
+
+// A write into the private directory that fails names it wmDirWord,
+// never its path: the server relays the child's errors to its log, a
+// status and events.
+func TestWatermarkErrorsHideDir(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "ostx-wm-1-2")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	m := newWatermarker(nil)
+	m.dir = filepath.Join(file, "sub") // under a file: every write fails
+	for name, err := range map[string]error{
+		"text":    m.writeTextFile("x"),
+		"font":    m.writeFont([]byte("x")),
+		"restore": m.restoreFiles(),
+	} {
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), wmDirWord, name)
+		assert.NotContains(t, err.Error(), file, name+": a host path")
+		assert.ErrorIs(t, err, syscall.ENOTDIR, name)
+	}
 }
 
 // deadPID returns the PID of a process that has exited and been reaped.

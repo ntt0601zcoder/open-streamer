@@ -157,6 +157,8 @@ func TestSignTokenConfigErrors(t *testing.T) {
 	assert.Empty(t, out)
 	assert.True(t, strings.HasPrefix(errOut, "openstreamer: sign-token: config: "), errOut)
 	assert.Equal(t, 1, strings.Count(errOut, "\n"))
+	assert.Contains(t, errOut, "the config file")
+	assert.NotContains(t, errOut, dir, "a host path on stderr")
 
 	bad := writeConfig(t, signConfig(t, "sessions:\n  token_secret: \""+signSecret+"\"\n  idle_timeout_sec: 1\n  max_token_ttl_sec: -1\n"), 0o600)
 	code, out, errOut = signRun(t, "-config", bad, "-stream", "cam", "-ttl", "1h")
@@ -172,7 +174,7 @@ func TestSignTokenConfigErrors(t *testing.T) {
 		code, out, errOut = signRun(t, "-config", open, "-stream", "cam", "-ttl", "1h")
 		assert.Equal(t, 2, code)
 		assert.Empty(t, out)
-		assert.Equal(t, "openstreamer: sign-token: config: "+open+" must be mode 0600\n", errOut)
+		assert.Equal(t, "openstreamer: sign-token: config: the config file must be mode 0600\n", errOut)
 	}
 }
 

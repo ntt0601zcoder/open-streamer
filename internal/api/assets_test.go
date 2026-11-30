@@ -360,6 +360,9 @@ func TestAssetErrors(t *testing.T) {
 				}
 				assert.NotContains(t, lines[0]["error"], secretPath, "a host path reached the log")
 				assert.Contains(t, lines[0]["error"], key, "the cause is in the log")
+				if c.name == "write" {
+					assert.Equal(t, "logo.png", lines[0]["asset"], "the asset is named")
+				}
 			}
 		})
 	}

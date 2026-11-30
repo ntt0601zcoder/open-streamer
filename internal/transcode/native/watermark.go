@@ -19,6 +19,7 @@ import (
 
 	"github.com/asticode/go-astiav"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
@@ -159,19 +160,39 @@ func (m *watermarker) syncFont(font []byte) error {
 // old file open keeps reading it.
 func (m *watermarker) writeFont(font []byte) error {
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
-		return fmt.Errorf("watermark: temp dir: %w", err)
+		return fmt.Errorf("watermark: temp dir: %w", hideDir(err))
 	}
 	tmp := filepath.Join(m.dir, "font.tmp")
 	if err := os.WriteFile(tmp, font, 0o600); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("watermark: write font: %w", err)
+		return fmt.Errorf("watermark: write font: %w", hideDir(err))
 	}
 	if err := os.Rename(tmp, filepath.Join(m.dir, "font.ttf")); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("watermark: write font: %w", err)
+		return fmt.Errorf("watermark: write font: %w", hideDir(err))
 	}
 	return nil
 }
+
+// wmDirWord is what an error or a log line says in place of a path in a
+// watermarker's private directory: no message of the child names a host
+// path (the server relays them to its log, a status and events).
+const wmDirWord = "the watermark temp dir"
+
+// hideDir is err with every path its os errors carry read wmDirWord;
+// errors.Is and errors.As still see err.
+func hideDir(err error) error {
+	return &hiddenErr{err: err, text: logging.HidePaths(err, wmDirWord)}
+}
+
+// hiddenErr is an error with a text of its own in place of its cause's.
+type hiddenErr struct {
+	err  error
+	text string
+}
+
+func (e *hiddenErr) Error() string { return e.text }
+func (e *hiddenErr) Unwrap() error { return e.err }
 
 // wmDirPrefix starts the name of a watermarker's private directory in the
 // temp dir: ostx-wm-<pid>-<random>, pid being the child's.
@@ -193,11 +214,11 @@ func (m *watermarker) ensureDir() error {
 	sweepStaleDirs(os.TempDir())
 	dir, err := os.MkdirTemp("", fmt.Sprintf("%s%d-", wmDirPrefix, os.Getpid()))
 	if err != nil {
-		return fmt.Errorf("watermark: temp dir: %w", err)
+		return fmt.Errorf("watermark: temp dir: %w", hideDir(err))
 	}
 	if !safePath.MatchString(dir) {
 		_ = os.RemoveAll(dir)
-		return fmt.Errorf("watermark: temp dir %q has a character outside [A-Za-z0-9_./-]", dir)
+		return errors.New("watermark: the temp dir's path has a character outside [A-Za-z0-9_./-]")
 	}
 	m.dir = dir
 	return nil
@@ -231,7 +252,7 @@ func sweepStaleDirs(tmp string) {
 			continue
 		}
 		if err := os.RemoveAll(path); err != nil {
-			slog.Warn("watermark: removing a dead child's temp dir", "dir", path, "err", err)
+			slog.Warn("watermark: removing a dead child's temp dir", "err", logging.HidePaths(err, wmDirWord))
 		}
 	}
 }
@@ -301,14 +322,14 @@ func (m *watermarker) writeText() error {
 // again if it is gone.
 func (m *watermarker) writeTextFile(s string) error {
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
-		return fmt.Errorf("watermark: temp dir: %w", err)
+		return fmt.Errorf("watermark: temp dir: %w", hideDir(err))
 	}
 	tmp := filepath.Join(m.dir, "text.tmp")
 	if err := os.WriteFile(tmp, []byte(s), 0o600); err != nil {
-		return fmt.Errorf("watermark: write text: %w", err)
+		return fmt.Errorf("watermark: write text: %w", hideDir(err))
 	}
 	if err := os.Rename(tmp, filepath.Join(m.dir, "text")); err != nil {
-		return fmt.Errorf("watermark: write text: %w", err)
+		return fmt.Errorf("watermark: write text: %w", hideDir(err))
 	}
 	return nil
 }
@@ -319,7 +340,7 @@ func (m *watermarker) writeTextFile(s string) error {
 // the text. The font written is the current one, the operator's included.
 func (m *watermarker) restoreFiles() error {
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
-		return fmt.Errorf("watermark: temp dir: %w", err)
+		return fmt.Errorf("watermark: temp dir: %w", hideDir(err))
 	}
 	switch _, err := os.Stat(filepath.Join(m.dir, "font.ttf")); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -332,13 +353,13 @@ func (m *watermarker) restoreFiles() error {
 		}
 		m.font = font
 	case err != nil:
-		return fmt.Errorf("watermark: font: %w", err)
+		return fmt.Errorf("watermark: font: %w", hideDir(err))
 	}
 	switch _, err := os.Stat(filepath.Join(m.dir, "text")); {
 	case errors.Is(err, fs.ErrNotExist) && m.hasWritten:
 		return m.writeTextFile(m.written)
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("watermark: text: %w", err)
+		return fmt.Errorf("watermark: text: %w", hideDir(err))
 	}
 	return nil
 }

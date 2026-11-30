@@ -20,7 +20,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/server"
 )
 
@@ -102,7 +101,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	//nolint:contextcheck // the listeners live until Run returns, not with ctx
 	srv, err := server.New(*path, server.Options{Version: version, LogOut: stderr})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "openstreamer: %s\n", logging.Scrub(err.Error()))
+		// No host path: the config file and the other files are named.
+		_, _ = fmt.Fprintf(stderr, "openstreamer: %s\n", startText(err, *path))
 		return 2
 	}
 	a := srv.Addrs()
@@ -133,7 +133,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	cancel()
 	wg.Wait()
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "openstreamer: %s\n", logging.Scrub(err.Error()))
+		_, _ = fmt.Fprintf(stderr, "openstreamer: %s\n", startText(err, *path))
 		return 1
 	}
 	return 0

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -208,9 +211,11 @@ func TestRun(t *testing.T) {
 	assert.Empty(t, out)
 	assert.Contains(t, errOut, "usage: openstreamer -config FILE")
 
-	code, _, errOut = runOnce(t, "-config", filepath.Join(t.TempDir(), "missing.yaml"))
+	missing := filepath.Join(t.TempDir(), "missing.yaml")
+	code, _, errOut = runOnce(t, "-config", missing)
 	assert.Equal(t, 2, code)
-	assert.Contains(t, errOut, "missing.yaml")
+	assert.Contains(t, errOut, "the config file: no such file or directory")
+	assert.NotContains(t, errOut, "missing.yaml", "a host path on stderr")
 
 	// A stray argument is refused without being echoed.
 	code, _, errOut = runOnce(t, "-config", "x.yaml", "hunter2-secret")
@@ -566,4 +571,25 @@ func TestRunPrintsTLS(t *testing.T) {
 		require.NoError(t, c.Close())
 	}
 	assert.Equal(t, 0, r.stop())
+}
+
+// startText names the config file "the config file" in every form of its
+// path, and any other path an os error carries "a file".
+func TestStartText(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no symlink without privileges")
+	}
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "os.yaml")
+	require.NoError(t, os.WriteFile(cfg, nil, 0o600))
+	link := filepath.Join(dir, "link.yaml")
+	require.NoError(t, os.Symlink("os.yaml", link))
+	err := errors.Join(
+		fmt.Errorf("config: %s must be mode 0600", link),
+		&fs.PathError{Op: "open", Path: cfg, Err: syscall.EACCES},
+		&fs.PathError{Op: "open", Path: "/srv/certs/key.pem", Err: syscall.ENOENT},
+	)
+	got := startText(err, link)
+	assert.Equal(t, "config: the config file must be mode 0600\nopen the config file: permission denied\nopen a file: no such file or directory", got)
+	assert.NotContains(t, got, dir)
 }

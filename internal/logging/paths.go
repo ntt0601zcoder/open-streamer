@@ -19,6 +19,15 @@ func HidePaths(err error, key string) string {
 	if err == nil {
 		return ""
 	}
+	return Scrub(ReplacePaths(err.Error(), PathsOf(err), key))
+}
+
+// PathsOf returns the paths the *fs.PathError, *os.LinkError and
+// *exec.Error values of err's tree carry, longest first (a path may hold a
+// shorter one), without repeats. A path of one byte, ".." included, is
+// left out: replacing it would rewrite every slash or dot of the text, and
+// it names no host directory.
+func PathsOf(err error) []string {
 	var paths []string
 	walkErrors(err, func(e error) {
 		switch x := e.(type) { //nolint:errorlint // walkErrors visits each error of the tree
@@ -30,15 +39,18 @@ func HidePaths(err error, key string) string {
 			paths = append(paths, x.Name)
 		}
 	})
-	text := err.Error()
-	// The longer first: a path may hold a shorter one.
+	paths = slices.DeleteFunc(paths, func(p string) bool { return len(p) <= 1 || p == ".." })
 	slices.SortFunc(paths, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b)) })
-	for _, p := range slices.Compact(paths) {
-		if p != "" {
-			text = strings.ReplaceAll(text, p, key)
-		}
+	return slices.Compact(paths)
+}
+
+// ReplacePaths returns text with each of paths, in the order given (longest
+// first, as PathsOf returns them), replaced by key.
+func ReplacePaths(text string, paths []string, key string) string {
+	for _, p := range paths {
+		text = strings.ReplaceAll(text, p, key)
 	}
-	return Scrub(text)
+	return text
 }
 
 // walkErrors calls f on err and on every error its Unwrap methods reach.
