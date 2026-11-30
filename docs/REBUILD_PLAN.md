@@ -678,9 +678,10 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   the tracker: each output asks `Authorize` before it subscribes (RTSP
   through `rtsp.ServerConfig.Authorize` at `DESCRIBE` and the first
   `SETUP`, RTMP through `rtmpsrv.PlayGate`) and holds a `*Session` per
-  connection, whose `Add` is two atomics; HLS and DASH go through
-  `Service.HTTP`, which `Server.gated` puts in front of every route of the
-  media mux, infers a session per viewer and rewrites each playlist and
+  connection, whose `Add` is two atomics; HTTP-TS gates itself
+  (`httpts.HandlerWith`), and HLS and DASH go through `Service.HTTP`,
+  which `Server.gated` puts in front of the media mux's other route and
+  which infers a session per viewer and rewrites each playlist and
   manifest of a request with a verified token so that every URI carries
   it. The service learns about streams through `Manager.PlayInfo` only. A
   1 s sweep revokes sessions whose token expired or that `play_auth` no
@@ -2494,7 +2495,7 @@ M6.4's rulings are in its plan:
 - R-SE17: `token.Publish` and `Service.VerifyToken` for M6.5.
 - R-SE18: `session.started` and `session.ended`, opt-in (`DeclareOptIn`), 50 a second with a burst of 200 for inferred sessions, `shutdown` at the stop, one start per session.
 - R-SE19: the client address on the HTTP outputs, from `X-Forwarded-For` only behind `trusted_proxies`.
-- R-SE20: the gate wraps every route of the media mux (`Server.gated`, `TestServerEveryMediaRouteGated`); M6.2's `/dvr/` registers through it.
+- R-SE20: the gate covers every route of the media mux: HTTP-TS gates itself (`httpts.HandlerWith`) and the other route goes through `Server.gated`, which `TestServerEveryMediaRouteGated` enforces; M6.2's `/dvr/` registers through `Server.gated`.
 - R-SE21: the `token` role and a user's `streams` allowlist, which limits minting only.
 
 Facts the code settled while it ran, beyond the rulings:
@@ -2509,7 +2510,10 @@ Facts the code settled while it ran, beyond the rulings:
   `SegmentURL`, `Location` or `PatchLocation`, a `sourceURL`, `index` or
   `href`, a `bitstreamSwitching` URL template, a character reference in
   `media` or `initialization`, a `DOCTYPE` and a body over 4 MiB are each
-  a 500 that quotes nothing, and nothing logs it. A 4 KiB playlist went
+  a 500 that quotes nothing, as is an answer whose write deadline cannot
+  be set. The server logs it at error level at most once every 10 s, with
+  `reason` `size`, `content` or `deadline` and nothing of the request
+  (`Server.rewriteFailed`, Task 14). A 4 KiB playlist went
   from about 54 µs to under 20 µs with a pooled buffer and one pass over
   untouched lines.
 - **Refusals on shared files.** A token refusal of a `cmaf/` file, which
@@ -3279,8 +3283,13 @@ Items accepted for later, not yet placed in a milestone:
     rejection, and ffmpeg's DASH reader retries a mid-play 403 at about
     3000 requests a second (Task 0's P5); each attempt is one gate check
     and one count of `openstreamer_play_refused_total`.
-  - A log line or a counter for a playlist the rewrite refuses with 500:
-    today only the 500s show it (Task 6).
+  - A counter for a playlist the rewrite refuses with 500: today the log
+    line, at most once every 10 s, and the 500s show it (Task 14).
+  - **HTTP-TS has no connection cap.** The media listener and `httpts`
+    accept as many `stream.ts` requests as the host does, so neither the
+    HTTP-TS sessions nor their events (which the inferred sessions' rate
+    limit does not cover) are bounded by a listener cap, as the RTMP, RTSP
+    and SRT ones are.
   - A cache of verified tokens, or a pooled keyed HMAC, per secret
     generation, if a slower host misses R-SE16's 5 µs budget for a
     protected request (Tasks 1 and 6 measured 3.2 to 4.6 µs on a loaded

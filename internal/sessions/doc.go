@@ -19,7 +19,8 @@
 // and Mint are the same secret's other two uses: M6.5's publish tokens,
 // and the API's mint route.
 //
-// HLS and DASH. HTTP wraps every media route of the HTTP server: it reads
+// HLS and DASH. HTTP wraps the HLS and DASH route of the HTTP server (the
+// server's gated; HTTP-TS gates itself through Authorize): it reads
 // the client address (ClientIP: the peer, or, when the peer is inside
 // Settings.TrustedProxies, the right-most X-Forwarded-For address outside
 // them), asks the gate, answers a refusal 403 "forbidden" with no-store

@@ -982,8 +982,8 @@ One event:
 - `data` is always an object, `{}` for an event without data. An `error`
   is the text the status shows, for people: it is not part of the
   contract. It is at most 1024 bytes, plus a `…` when it was cut, and the
-  transcoder's path in it reads `server.transcoder.binary` (the status
-  shows the path). A `url` is shown as the stream status shows it,
+  transcoder is named in it by its config key, `server.transcoder.binary`,
+  never by its path, as in the status. A `url` is shown as the stream status shows it,
   its secrets masked ([Secrets](#secrets)).
 
 An HTTP request's body is a JSON array of one or more events; a file line
@@ -1046,16 +1046,20 @@ What the table leaves out:
   `session.ended` never comes before its `session.started`. `remote` is
   `ip:port`, or the IP alone for an HLS or DASH session and for an address
   taken from `X-Forwarded-For`; `token_id` is the token's ID, never the
-  token. `reason` is the output's own end reason (the reasons of
-  `openstreamer_output_sessions_ended_total`, such as `left`, `teardown`
-  or `hub_closed`, and `closed` when the output gave none), or `kicked`,
+  token. `reason` is the output's own end reason (for RTMP, RTSP and SRT
+  the reasons of `openstreamer_output_sessions_ended_total`, such as
+  `left`, `teardown` or `hub_closed`; for HTTP-TS, which has no ended
+  counter, `left`, `closed`, `codec_change`, `error` or `context`; and
+  `closed` when the output gave none), or `kicked`,
   `token_expired`, `auth`, `idle` or `shutdown`
   ([what ends a session](#what-ends-a-session)). At most 50
   HLS and DASH sessions a second (a burst of 200) get their two events;
   the others get neither, though they are listed and counted as any
   session, and each is counted in
   `openstreamer_sessions_events_suppressed_total`. Sessions of the other
-  outputs are not limited: their listeners' caps bound them.
+  outputs are not limited: the RTMP, RTSP and SRT listeners' caps bound
+  them, while HTTP-TS has no connection cap, so many HTTP-TS requests can
+  put as many session events on the bus.
 - When the server stops, every session still open ends: most connection
   sessions with their output's own reason (`hub_closed`, as their streams
   stop), and the rest, every HLS and DASH session among them, with
@@ -1223,7 +1227,7 @@ the root in force is shown by its file name alone.
 
 #### Status and metrics
 
-`GET /api/v1/webhooks` (any role) shows the targets in config order,
+`GET /api/v1/webhooks` (viewer or editor) shows the targets in config order,
 disabled ones included with zero counts, and the bus's own counters:
 
 ```json
@@ -1370,7 +1374,7 @@ them.
 
 | Route | Role | |
 |---|---|---|
-| `GET /api/v1/sessions` | viewer | `{"sessions":[…],"total":N}`, ordered by `started_at` then `id`. The query takes `stream` (a stream name, matched exactly), `output` (`hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`) and `limit` (1 to 10000, default 1000), each once; `total` counts every match, beyond the limit too. Any other key, another output or a bad limit is 400 |
+| `GET /api/v1/sessions` | viewer | `{"sessions":[…],"total":N}`, ordered by `started_at` then `id`. The query takes `stream` (a stream name, matched exactly), `output` (`hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`) and `limit` (1 to 10000, default 1000), each once; `total` counts every match, beyond the limit too. Any other key, a repeated key, a `stream` that is no stream name, another output or a bad limit is 400 |
 | `GET /api/v1/sessions/{id}` | viewer | one record, or 404 |
 | `DELETE /api/v1/sessions/{id}` | editor | kicks the session (below): 204, or 404 for an ID that is no live session |
 | `POST /api/v1/streams/{name}/token` | editor, `token` | mints a play token ([Play tokens](#play-tokens)) |
@@ -1405,7 +1409,9 @@ the live sessions of each output that is on, zeros included
 stopped stream. At most 100 000 sessions are recorded: past that an HLS or
 DASH viewer is served without a record
 (`openstreamer_sessions_untracked_total`), while a connection is always
-recorded, since each listener's own caps bound those.
+recorded: the RTMP, RTSP and SRT listeners' own caps bound those. HTTP-TS
+is the exception: the media listener has no connection cap, so its
+sessions are bounded only by what the host accepts.
 
 **HLS and DASH sessions are inferred.** No connection lasts as long as an
 HLS or DASH viewing, so a session is the requests of one viewer: the served
@@ -1431,10 +1437,11 @@ output, the client address (an IPv6 address by its /64) and the token's
 expiry and ID. A held viewer's requests are refused, so a player's
 automatic reconnect does not undo the kick. The hold has no `User-Agent`
 and no port in it: every player of that stream and output at that address
-with the same token, or with none, is refused for those 60 s, and behind a
-proxy without `trusted_proxies` that is every viewer behind the proxy. A connection is closed within
-2 s, or, when its player has stopped reading, by its output's write
-timeout (10 s) at the latest; an HLS or DASH viewer's next request is 403.
+with the same token (or with none, when the kicked session had none) is
+refused for those 60 s, and behind a proxy without `trusted_proxies` that
+is every such viewer behind the proxy. A connection is closed within 2 s,
+or, when its player has stopped reading, by its output's write timeout
+(10 s) at the latest; an HLS or DASH viewer's next request is 403.
 On the `cmaf/` files both outputs share, a viewer held on one output is
 refused unless it has a live session on the other. At most 4096 viewers are
 held; past that the oldest hold is dropped. A kick does not revoke a token:
@@ -1445,15 +1452,21 @@ again. To revoke every token at once, replace `token_secret`.
 
 - **The output**, with its own reason: the player left, a write missed its
   deadline, the stream stopped (`hub_closed`), and so on, as counted in
-  `openstreamer_output_sessions_ended_total`.
+  `openstreamer_output_sessions_ended_total` for RTMP, RTSP and SRT
+  (HTTP-TS's reasons are in its `session.ended` only).
 - **`idle`**: an HLS or DASH viewer that asked for nothing for
   `idle_timeout_sec`.
 - **`kicked`**: `DELETE /api/v1/sessions/{id}`.
 - **`token_expired`**: the session's token expired. **A token's expiry ends
-  the viewing on every output, so a token must outlive the viewing.** An
-  HLS or DASH viewer's next request after the expiry is 403, and a
-  connection (HTTP-TS, RTMP, RTSP, SRT) is closed within 2 s of it. This
-  differs from v1, which checked a token when the viewing started only.
+  the viewing on every output, so a token must outlive the viewing.** The
+  record ends within 2 s of the expiry, with `token_expired`, and a
+  connection (HTTP-TS, RTMP, RTSP, SRT) is closed within 2 s of it. On a
+  stream with `play_auth` an HLS or DASH viewer's next request with the
+  expired token is 403, and so is a reconnect. On a stream without
+  `play_auth` an expired token is ignored like any token that does not
+  verify: the next request is served (200) and opens a new session with
+  no token, and a reconnect plays without one. This differs from v1, which
+  checked a token when the viewing started only.
 - **`auth`**: the stream has `play_auth` and the session holds no token
   that verified, or holds one signed with a secret that is no longer the one
   in force: `play_auth` was turned on, or `token_secret` was replaced.
@@ -1602,10 +1615,10 @@ users:
 It can mint for `cam1` and `cam2` and do nothing else: every other route,
 the viewer's reads, `/metrics` and the OpenAPI document included, is 403.
 Its logins go through the same limits as every user's.
-`sessions.max_token_ttl_sec` caps every mint, its own included. Mints are counted per
-user in `openstreamer_tokens_minted_total{user}`; past 256 user names the
-rest count under `user="other"`, which a config user literally named
-`other` shares.
+`sessions.max_token_ttl_sec` caps every mint, its own included. Mints are
+counted per user in `openstreamer_tokens_minted_total{user}`; past 256 user
+names the rest count under `user="other"`, which a config user literally
+named `other` shares.
 
 **The token on each output.** It is the query key `token` (the first one)
 of the URL the player opens, and nowhere else: not a header, a cookie or a
@@ -1626,9 +1639,13 @@ path segment.
   `token=`. A rewritten answer is served whole (a `Range` is ignored), with
   `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; a CDN in
   front must pass the query through and keep it in its cache key. A
-  playlist or manifest the server cannot make safe (over 4 MiB, or holding
-  a URI the rewrite does not reach, which nothing the server writes today
-  has) is answered 500 rather than served without the token. A stream
+  playlist or manifest the server cannot serve safely with the token is
+  answered 500 rather than served without it, and logged at error level
+  at most once every 10 s (`server: sessions: a protected playlist could
+  not be served with its token and was answered 500`, with `reason`:
+  `size` for one over 4 MiB, `content` for one holding a URI the rewrite
+  does not reach, which nothing the server writes today has, and
+  `deadline` when no write deadline could be set for the answer). A stream
   without `play_auth`, played without a token, is served byte for byte as
   before.
 - **RTMP.** The query may also be on the app (`rtmp://host:19350/live?token=T/cam1`,
