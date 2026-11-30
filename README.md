@@ -18,17 +18,49 @@ ladder or a thumbnail need the transcoder: set `server.transcoder.binary` to
 the bundle's `ostranscoder` (keep its `lib/` beside it), or put `ostranscoder`
 next to `openstreamer`. Passthrough streams need no transcoder.
 
+### Upgrading to this version
+
+Two changes can stop a config that ran before:
+
+- **A file input is a VOD input.** A bare path (`/srv/media/a.ts`) or a
+  `file://` URL as an input is refused: at start such a stream is left
+  `stopped` with the reason in `load_errors`, and a write is 422. Add a
+  mount over the file's directory and write the input on it
+  ([VOD library](#vod-library)):
+
+  ```yaml
+  vod:
+    - name: media
+      path: /srv/media
+  streams:
+    - name: slate
+      inputs:
+        - url: media://a.ts     # was /srv/media/a.ts
+  ```
+
+  The `?loop=` and `?pace=` queries are gone: a VOD input always loops,
+  at real time.
+- **No path of the config may contain another.** A server whose
+  `server.assets_dir` holds the config file or a TLS file no longer
+  starts, with
+  `server.assets_dir and server.tls.key_file: one contains the other (move the file out of the directory)`
+  (or `server.tls.cert_file`, or `the config file`). Move the assets into
+  a directory of their own and point `server.assets_dir` at it, or move
+  the file out of the assets directory.
+
 ### The config file
 
 All configuration is one YAML file. Start from
 [cmd/openstreamer/openstreamer.example.yaml](cmd/openstreamer/openstreamer.example.yaml),
-which documents every key. Besides `version: 1` it has three sections:
+which documents every key. Besides `version: 1` it has four sections:
 
 - `server`: the listeners (`http`, `api`, `rtmp`, `rtsp`, `srt`), their TLS
   siblings and the certificate ([TLS](#tls)), their apps, the transcoder
   binary, the assets directory and logging. A change here needs a restart:
   until then it is reported as `restart_required`.
 - `users`: the API's users, each a `name`, a `role` and a password hash.
+- `vod`: the [VOD mounts](#vod-library), named directories whose video
+  files the streams loop and the API manages. Applied without a restart.
 - `streams`: one document per stream (inputs by priority, each with its
   [options](#input-options), an optional transcode ladder and thumbnail, the
   outputs and the push targets).
@@ -69,7 +101,7 @@ none of them reads as it always did.
 
 | Field | Range | Inputs it applies to |
 |---|---|---|
-| `program` | 1 to 65535; absent or 0 is the first program of the PAT | the MPEG-TS inputs: `udp`, `srt`, `http` and `https` (HTTP-TS, and HLS with TS segments), and `file` (a bare path too) |
+| `program` | 1 to 65535; absent or 0 is the first program of the PAT | the MPEG-TS inputs: `udp`, `srt`, `http` and `https` (HTTP-TS, and HLS with TS segments), and a `.ts` [VOD file](#vod-library) (`<vod_name>://<path>.ts`) |
 | `pids` | at most 32 PIDs, each 0 to 8191, in decimal, no repeats | the same as `program` |
 | `headers` | at most 16; a name is 1 to 64 bytes of an HTTP token, a value 1 to 2048 bytes of visible ASCII, spaces and tabs, neither starting nor ending with a space or a tab | `http` and `https` |
 | `timeout_sec` | 1 to 300 (seconds); absent or 0 is the default 10 s | every input |
@@ -600,6 +632,182 @@ outputs carry nothing, and the transcoder is retried (250 ms, doubling to
 `openstreamer_transcoder_encoder_refusals_total{stream}` and in
 `transcoder.encoder_refusals` of the stream's status, with the reason in its
 `last_error`.
+
+### VOD library
+
+Video files on the server's disk are read through **VOD mounts**: named
+directories in the config's `vod` section. A stream reads a file as an
+input, looped, and the API lists, uploads, serves and deletes the files.
+
+```yaml
+vod:
+  - name: movies
+    path: /srv/media/movies
+```
+
+- `name`: 1 to 32 bytes of `a`–`z`, `0`–`9` and `-`, a letter first, unique.
+  It may not be an input scheme or one kept for a later input (`copy`,
+  `dash`, `data`, `file`, `ftp`, `hls`, `http`, `https`, `mixer`, `pipe`,
+  `rist`, `rtmp`, `rtmps`, `rtp`, `rtsp`, `rtsps`, `s3`, `sftp`, `srt`,
+  `tcp`, `udp`, `vod`, `webrtc`, `whip`, `ws`, `wss`), so that an input
+  never reads two ways. At most 64 mounts.
+- `path`: an absolute, clean directory (no `.`, `..`, empty segment or
+  trailing `/`), at most 4096 bytes. On Unix it may neither be, contain
+  nor lie inside `/etc`, `/sys`, `/proc`, `/boot`, `/root`, `/dev` or
+  `/run`. That list guards against a typo; it is not a security boundary
+  (only an editor writes the config). It also refuses
+  `/run/media/<user>/<disk>`, where desktop Linux mounts removable disks:
+  bind such a disk elsewhere, under `/srv` or `/mnt`. Two mounts may share
+  or nest directories.
+- **No path of the config may contain another**: a mount, `server.assets_dir`,
+  the TLS files and the config file itself (two mounts excepted). Otherwise
+  the VOD API could list or overwrite them. A start or an edit that breaks
+  the rule fails with the keys and what to move, never the paths:
+  `vod[0].path and server.assets_dir: one contains the other (move one directory out of the other)`.
+  The check reads the paths as written: it does not follow links.
+
+The section is applied without a restart, with the streams, all or
+nothing. The server does not look at the directory when it reads the
+config: a missing directory is a mount that is not `available`, logged
+once at start and at each edit that adds or changes it, and it works as
+soon as the directory is there.
+
+**The input** is `<mount>://<path in the mount>`:
+
+```yaml
+    inputs:
+      - url: movies://clips/a.mp4
+      - url: movies://Phim Hay/tập 1.mp4
+```
+
+The path is written from the mount's root with `/` and taken literally: a
+space is a space, nothing is percent-decoded, and the API shows it as
+written. Spaces and any UTF-8 letters are allowed. Refused when the
+stream is written, with 422 `invalid_spec` and a fixed reason:
+
+- an empty path, a leading `/`, an empty segment (`//`), a segment that
+  starts with `.` (`.`, `..`, hidden files);
+- any of `%`, `?`, `#`, `@`, `=` and `\` (and `:` on Windows); control
+  and invisible formatting characters (C0, DEL, C1, line and paragraph
+  separators, bidirectional controls); invalid UTF-8;
+- more than 1024 bytes, a segment of more than 255, more than 32 segments;
+- any file type but `.mp4`, `.m4v`, `.mov` and `.ts` (in any case).
+
+The mount's name is written in lower case (`Movies://a.mp4` is refused:
+`write movies://`). A VOD input **always loops** and is paced at real time:
+it has no option for that, and a `?` is refused (`a VOD input has no
+options: it always loops`). Each pass is one discontinuity for the players,
+as a failover is. `program` and `pids` apply to a `.ts` file,
+`timeout_sec` applies, `headers` are refused.
+
+What is read: MPEG-TS (`.ts`, 188-byte packets: `.m2ts` and `.mts` are not
+read), and MP4, MOV and M4V with the `moov` first or last, or fragmented.
+The codecs are H.264, H.265 and AAC; another track (MP3, AC-3 or Opus
+audio, a timecode track) is skipped with a reason, and a file with no track
+left fails. An MP4 file's leading empty edits and first media edit are
+applied, so the tracks keep their sync; later edits are ignored. A `moov`
+or a fragment is at most 64 MiB, a sample at most 32 MiB.
+
+A bare path and a `file://` URL are refused, and the refusal names the
+mounts: `ingest: parse /srv/a.ts: a file is read through a VOD mount:
+write <vod_name>://<path in the VOD>; the VOD mounts are: clips, movies`
+(or `no VOD mount is configured (add one under vod: in the config)`). So is
+an input whose mount is not configured (`no VOD mount is named "films";
+the VOD mounts are: clips, movies`). A missing file is not refused: the
+input fails when it opens, with `last_error`
+`input 0: pipeline: open: ingest: vod: movies://a.mp4: no such file`, is
+retried (0.5 s, doubling to 10 s, with failover to the stream's other
+inputs) and recovers by itself when the file is there.
+
+**The routes.** Viewers read, editors write:
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/v1/vod` | viewer | the mounts: `name`, `available` (its directory can be opened) and `used_by` |
+| `GET /api/v1/vod/{mount}/files?dir=<path>` | viewer | one level of a directory (the mount's root without `dir`): directories first, then files, each by name; each entry has `name`, `path`, `dir`, `size`, `modified`, `etag`, `input` (the URL to put in a stream) and `used_by`; at most 10000, with `truncated` beyond |
+| `GET /api/v1/vod/{mount}/files/{path}` | viewer | the bytes (also `HEAD`) |
+| `PUT /api/v1/vod/{mount}/files/{path}` | editor | creates (201) or replaces (200) the file |
+| `DELETE /api/v1/vod/{mount}/files/{path}` | editor | removes it (204) |
+
+A listing shows directories and the files an input could read: names that
+start with `.`, names the path rule refuses, other file types and links
+that leave the mount are not shown. In a request URL the path is
+percent-encoded as usual (`Phim%20Hay/t%E1%BA%ADp%201.mp4`); an escaped
+`/`, `..` or `\` is refused like a plain one. An unknown mount is 404 `no
+such VOD mount`, a refused path 404 `no VOD file can have this path:
+<reason>`, a missing file 404 `no such VOD file`; a mount whose directory
+cannot be opened, a file-system error and a permission error are 503
+`unavailable`, the cause in the log. No answer, status or `last_error`
+holds a mount's directory: only the config (`GET /api/v1/config`, for
+editors) and the server's log do.
+
+**Serving.** `GET` serves the file with ranges, `If-None-Match` (304),
+`If-Range`, an `ETag`, the type by extension (`video/mp2t`, `video/mp4`,
+`video/x-m4v`, `video/quicktime`) and an inline `Content-Disposition`, so
+a `<video>` element plays it. At most 8 reads run at once per user and 64
+in all (a paused `<video>` keeps one): a further one waits 5 s, then gets
+503 with `Retry-After: 1`.
+
+**Uploads** send the raw bytes, as for assets:
+
+```sh
+curl -u ops -X PUT http://127.0.0.1:8081/api/v1/vod/movies/files/clips/a.mp4 \
+  -H 'X-Requested-By: curl' -H 'Content-Type: application/octet-stream' \
+  --data-binary @a.mp4
+```
+
+A file is at most 32 GiB (413), and its first 512 bytes must be of its
+type: a `.ts` starts with the sync byte 0x47, an `.mp4`, `.m4v` or `.mov`
+with an `ftyp`, `styp`, `moov`, `mdat`, `free`, `skip`, `wide` or `pnot`
+box; else 422 `invalid_vod_file`. Nothing deeper is checked: a file that
+does not demux fails as an input, with its reason. Missing directories are
+made. `If-Match` (a tag, or `*`) and `If-None-Match: *` work as for assets
+(412). A path that is a directory, or under a file, is 409 `conflict`; a
+full disk is 507 `vod_full`. The bytes go to a temp file that is renamed
+over the target, so a stream playing the file reads the old bytes to the
+end of its pass and the new file at the next. The answer is the entry,
+with `used_by`. An upload has 30 s plus 1 s per 256 KiB of its
+`Content-Length` to arrive (about 36 h for 32 GiB); two run at once, and a
+third waits up to 30 s, then gets 503.
+
+**Deletes and `used_by`.** `used_by` lists the streams whose inputs name
+the file as written (`<mount>://<path>`). A file reached by another
+spelling (an inner link, a second mount over the same directory, a hard
+link, a case-insensitive file system) may list `used_by: []` and still be
+refused on delete. A `DELETE` is 409 `vod_file_in_use` with the streams
+(running, disabled or stopped) when an input names the file, reaches the
+same file through links, or names the same link through another mount. A
+link in the middle of a chain of links, and a link to a directory an
+input's path goes through, are not protected: deleting one breaks those
+streams at their next pass, and they recover when it is restored. A delete
+removes one file, or a link itself and never its target, never a
+directory; it takes `If-Match`, and is 409 `config_invalid_entries` while
+the config holds an entry skipped at start. To check, a delete reads every
+VOD input of every stream from the disk while it holds the config: on a
+slow network file system it holds edits, reloads and the VOD listings
+that long, and on a hung one until the file system answers (raw reads do
+not wait). An I/O error in those checks is 503, and nothing is deleted.
+
+**Live edits.**
+
+| Change | What happens |
+|---|---|
+| A mount that a running stream names is removed or renamed | 422 naming the stream, unless the same edit changes its inputs. A disabled stream does not hold the mount (enabling it is then refused); a stream left stopped stays stopped with the new reason |
+| A mount's `path` changes | `unchanged`: each reader takes the new directory at its next pass, which for a two-hour film is up to two hours later. To take it at once, edit the stream's inputs or toggle `disabled` |
+| An edit adds a mount a stopped stream names | the stream starts |
+| A file is deleted by hand | the pass plays to its end, then the input fails with `no such file`, is retried and recovers when the file is back |
+| A file is replaced (`PUT`, or a rename by hand) | the next pass reads the new file. With other tracks, the stream keeps the tracks it started with until a rebuild: a kind the file lacks stays empty, an extra track is dropped |
+| A file is truncated or rewritten in place by hand | outside the contract: the pass may end early or fail; the next one reads what is there |
+| A mount's directory disappears | every next pass fails (`the directory of the mount cannot be opened`) and recovers when it is back; the mount lists as not `available` |
+
+**Limits.** A file whose frames do not advance in time (one DTS for many
+frames) is read at most 1000 frames and 10 passes a second, and a file
+shorter than about 100 ms can loop slower than real time. A path with a `:`
+in its first segment (`movies://a:b/c.ts`) is shown as written by the
+stream, the config and the listing, but as `<invalid url>` in `last_error`
+and in the log. A path whose last segment is exactly `xxxxx` reads as the
+secret mask on a write; it is no VOD path anyway (it has no file type).
+`#` is not allowed in a path yet.
 
 ### Running it as a service
 

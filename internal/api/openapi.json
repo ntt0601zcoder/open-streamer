@@ -1140,7 +1140,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Removes one regular file, or a symlink itself and never its target; a directory is a 404. Refused with vod_file_in_use while a stream (in any state) uses the file: by name (an input names the mount and the path as written) or by identity (an input's file, symlinks followed, is the file this path names, symlink not followed), so an alias of a file in use is refused too; errors lists the streams. Refused with config_invalid_entries while the config holds entries the start skipped. Every VOD input's file is stated, so on a slow file system a delete takes a while.",
+        "description": "Removes one regular file, or a symlink itself and never its target; a directory is a 404. Refused with vod_file_in_use while a stream (in any state) uses the file: by name (an input names the mount and the path as written) or by identity (an input's file, symlinks followed, or its own entry, not followed, is the entry this path names, symlink not followed), so an alias of a file in use is refused too; errors lists the streams. Not protected: a symlink in the middle of a chain of symlinks, and a symlink to a directory an input's path goes through (deleting one fails those streams at their next pass; they recover when it is back). Refused with config_invalid_entries while the config holds entries the start skipped. Every VOD input's file is stated while the config is held, so on a slow file system a delete takes a while and edits wait for it; an I/O error in those checks answers 503 and deletes nothing.",
         "parameters": [
           {
             "$ref": "#/components/parameters/vodMount"

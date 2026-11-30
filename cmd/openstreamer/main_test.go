@@ -370,7 +370,7 @@ func TestExampleMasksHeader(t *testing.T) {
 	assert.Contains(t, string(out), "#     Authorization: xxxxx")
 }
 
-// TestExampleCommentedInputs uncomments the two commented inputs under
+// TestExampleCommentedInputs uncomments the three commented inputs under
 // cam1's inputs and parses them, so that they keep up with the spec.
 func TestExampleCommentedInputs(t *testing.T) {
 	b, err := os.ReadFile("openstreamer.example.yaml")
@@ -397,7 +397,7 @@ func TestExampleCommentedInputs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, p.Doc.Streams, 1)
 	inputs := p.Doc.Streams[0].Inputs
-	require.Len(t, inputs, 3)
+	require.Len(t, inputs, 4)
 	assert.Equal(t, "rtsp://camera.example/stream1", inputs[0].URL)
 	assert.Equal(t, "udp://239.0.0.1:5000", inputs[1].URL)
 	assert.Equal(t, 202, inputs[1].Program)
@@ -405,6 +405,7 @@ func TestExampleCommentedInputs(t *testing.T) {
 	assert.Equal(t, "https://origin.example/live.m3u8", inputs[2].URL)
 	assert.Equal(t, map[string]string{"Authorization": "Bearer " + exampleHeader}, inputs[2].Headers)
 	assert.Equal(t, 20, inputs[2].TimeoutSec)
+	assert.Equal(t, "movies://fallback/slate.mp4", inputs[3].URL)
 }
 
 // TestExampleCommentedStream uncomments the example's commented stream

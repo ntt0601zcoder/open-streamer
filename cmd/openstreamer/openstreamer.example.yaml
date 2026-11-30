@@ -98,6 +98,15 @@ users:
     role: viewer
     password: "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
 
+# VOD mounts: directories whose .mp4, .m4v, .mov and .ts files the streams
+# read as <name>://<path in the directory>, always looped, and which
+# /api/v1/vod lists, serves, uploads and deletes. Applied without a restart.
+# vod:
+#   # Lower case, a letter first, at most 32 bytes; never an input scheme.
+#   - name: movies
+#     # Absolute, no system directory, and no other path of this file in or around it.
+#     path: /srv/media/movies
+
 # The streams. Each is served as /live/<name>/... over HTTP and under
 # <app>/<name> on the other outputs that are on.
 streams:
@@ -115,6 +124,8 @@ streams:
       #   headers:
       #     Authorization: "Bearer replace-with-the-origin-token"
       #   timeout_sec: 20
+      # A slate to fall back on (a VOD file, looped), from the movies mount.
+      # - url: movies://fallback/slate.mp4
     # The language of the audio (BCP 47), written in the HLS masters and the MPD.
     # audio_language: vi
     outputs:

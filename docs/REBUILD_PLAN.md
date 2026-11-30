@@ -30,7 +30,7 @@ of the five can exist.
 
 | Area | Included |
 |---|---|
-| Inputs | RTMP push and pull, RTSP pull, SRT pull and listen, UDP (unicast and multicast), HLS pull, HTTP-TS, file loop, `copy://` |
+| Inputs | RTMP push and pull, RTSP pull, SRT pull and listen, UDP (unicast and multicast), HLS pull, HTTP-TS, VOD files (MP4, MOV, M4V, TS), always looped, `copy://` |
 | Codecs | H.264, H.265, AAC. Any other track is skipped at ingest with a logged reason |
 | Transcoding | Per-stream subprocess on libav: decode once, encode an N-rung ladder, NVENC and software, audio AAC re-encode, passthrough per track |
 | Picture features (M4c) | Watermark (text with time directives, image from an asset library), applied before the ladder so every encoded rung carries it (a ladder with a copy-video rendition rejects it). Thumbnails: a JPEG every N seconds from the decoder, also for passthrough streams by decoding keyframes only |
@@ -133,7 +133,7 @@ it. `PushAt(frame, arrival)` takes both; `Push` stamps the current time.
 - Each epoch records a wallclock anchor: the arrival time of its first frame.
   DASH and DVR use it to map stream time to wallclock, never letting a period
   start before the previous one ends, which matters for bursty sources such as
-  HLS pull and file loop. Outputs never use wallclock for media timing.
+  HLS pull and VOD loop. Outputs never use wallclock for media timing.
 
 ### 3.3 Hub
 
@@ -1285,6 +1285,9 @@ M5d, input options (done): `program` and `pids` select one program of a
 multi-program TS and its streams in the demuxer, for every TS input;
 `headers` are write-only request headers of HTTP inputs, sent to the input
 URL's host and port only; `timeout_sec` is an input's own start limit.
+M6.1, the VOD library (done): named mounts of host directories in the
+config, an API over their files, and `<mount>://<path>` inputs, always
+looped, which are the only file input.
 M6 and the M7 soak need only M5a;
 M5b2 and M5c may run beside M6.
 Until M5b1 an input edit rebuilt the stream (R-D6), and assets were files
@@ -2031,6 +2034,182 @@ of the other three; webhooks and session records are built from
 `Redacted()` and never carry a header; the hub sees one program; and
 `Pipeline.SetSources` is the input edit.
 
+M6 is split in five sub-milestones, each with its own plan
+([the split](superpowers/plans/2026-11-29-m6-split.md)): M6.1 (the VOD
+library), M6.2 (DVR and timeshift), M6.3 (webhooks), M6.4 (sessions and
+tokens) and M6.5 (templates and auto-publish). They merge in the order
+M6.1, M6.3, M6.4, M6.2, M6.5.
+
+M6.1, the VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md),
+done): named mounts of host directories in the config file (`vod:`), an
+API that lists, uploads, deletes and serves their files raw
+(`/api/v1/vod/`), and inputs written `<vod_name>://<path in the VOD>` that
+always loop, read MP4, MOV, M4V and TS, can never leave their mount, and
+are the only file input: a bare path and a `file://` URL are refused with
+an error that names the mounts. Proved by `TestM61Containers`,
+`TestM61FFmpeg`, `TestM61Escapes`, `TestM61Refusal`, `TestM61Library`,
+`TestM61LiveEdits` and `TestM61RoundTrip`, with the vod, fmp4, redact,
+ingest, config, api, stream and server suites.
+
+M6.1's rulings are in its plan: R-V1 (scope and exit criterion), R-V2 (the
+`vod` section, and the system-directory guard), R-V3 (names, and the
+reserved schemes), R-V4 (the input, and the one path rule), R-V5 (never out
+of the mount: `os.Root`, and the whitelist that maps an escape to "no such
+file"), R-V6 (the only file input), R-V7 (local files for tools and
+harnesses: `ingest.ParseDev`/`OpenDev`), R-V8 (always looped, paced, one
+epoch per pass), R-V9 (MP4, MOV and M4V: the in-place sound-entry patch,
+timing, bounds), R-V10 (TS), R-V11 (live edits), R-V12 (the API, and the
+raw-read bound), R-V13 (uploads), R-V14 (ETags and raw serving), R-V15
+(shown as written: `redact.URLWhole`), R-V16 (the mounts in an edit, and a
+delete refused by name or by identity), R-V17 (fixtures), R-V18 (no config
+path inside another) and R-V19 (the e2e harness). Each states what it
+costs if it is wrong.
+
+Facts the code settled while it ran, beyond the rulings:
+
+- **R-V16, as built: three identity rules.** A delete is refused when a
+  VOD input of any stream, in any state, (a) names the target, the same
+  mount and path as written; (b) reaches the same file
+  (`os.SameFile(Lstat(target), Stat(input))`); or (c) is the same entry
+  with neither link followed (`os.SameFile(Lstat(target), Lstat(input))`:
+  a link a stream names, deleted through a second mount over the same
+  directory; Task 9, accepted, since it only refuses more). An unknown
+  mount or a refused path is 404 before the name rule; a `vod.ErrIO` from
+  any of the stats is 503 and nothing is deleted; an input that cannot be
+  stated otherwise matches by name only. Not protected: a link in the
+  middle of a chain of links (only the input's first entry and its final
+  file are compared), and a directory symlink that an input's path goes
+  through: deleting either breaks the stream at its next pass, and it
+  recovers when the link is restored. A delete racing an upload that
+  creates a missing target compares names only (the identity check runs
+  before `Library.Delete`, not under its mutex). The stats run under
+  `server.cfg`, so a hung mount holds every edit, reload and VOD listing
+  (`GET /api/v1/vod`, `…/files`) while a delete waits on it; raw file
+  reads take no lock.
+- **R-V18's texts.** `<key> and <key>: one contains the other (move the
+  file out of the directory)`, or `(move one directory out of the other)`
+  when both are directories; the later entry of `pathsOf` is named first
+  (the config file, `server.tls.cert_file`, `server.tls.key_file`,
+  `server.assets_dir`, then each `vod[i].path`), and the config file's key
+  is `the config file`. The check is lexical (`filepath.Abs`, links not
+  followed) and case-sensitive. The upgrade note is in the README.
+- **Errors, as built.** No error of `internal/vod` is an `*fs.PathError`
+  or holds a host path, and `vod.Cause` strips the path wrappers from any
+  error for the log. `os.OpenRoot` failing with EMFILE, ENFILE, EIO or
+  ENOMEM is `vod.ErrIO` too, not "the directory cannot be opened". The API
+  answers a permission error with 503 `unavailable` (`the server has no
+  permission for this VOD path`: a server-side misconfiguration, not the
+  role refusal's 403), and a missing listing directory with `no such VOD
+  directory`. An input's open reasons are fixed: `no such file`, `not a
+  regular file`, `permission denied`, `the file system failed`, `the
+  directory of the mount cannot be opened`, else `the file cannot be
+  opened`; a demux failure reads `ingest: vod: <url>: ingest: mp4: fmp4:
+  file: …`. `last_error` carries the pipeline's prefix: `input 0:
+  pipeline: open: ingest: vod: movies://a.mp4: no such file`, and
+  `pipeline: read:` when the next pass of a running reader fails. A
+  `vod.ErrIO` is logged by `stream: input failed` at warn with `cause`.
+- **The file-input refusal.** `ingest.Parse` refuses a URL without `://`,
+  one whose text before `://` is `file` in any case, and, after
+  `url.Parse`, any URL whose scheme is `file` (`file:/a.ts?x=://`, Task
+  10b's review). A bare path with a later `://` is refused as `unsupported
+  scheme ""`, as at HEAD, without `ErrFileInput`. `stream.Check` runs the
+  mount check before `ParseInput`, so an input with a bad option and a
+  missing mount reports the mount. `TestDevOnlyInTools` also flags a
+  `parseURL`, `parseInput` or `openInput` called with `true` outside
+  `dev.go`.
+- **Reading MP4, as built.** `decodeBox` refuses nesting beyond 16 levels
+  and more than 1024 recursing box types in one box before mp4ff decodes
+  it, for every caller (HLS fMP4 pull too: mp4ff's recursion was a fatal
+  stack overflow on a hostile init). An empty parameter set in an
+  `avcC`/`hvcC` is skipped (a pre-existing panic of the fragment demuxer).
+  A fragmented file whose `moov` holds samples (ffmpeg's `frag_keyframe`
+  without `empty_moov`) reads them first with the progressive cursors;
+  fragments are merged by DTS while a track holds at most two fragments
+  and 64 MiB, beyond which frames come in arrival order and
+  `FileStats.FragmentOrderOverflow` counts them; explicit `tfhd` base
+  offsets, which count from the file's start, are rebased; a fragmented
+  file with no sample at all fails at open. At most 4096 boxes are walked
+  before the `moov` and in a fragment. `fmp4test.MatchTS` allows 4 ticks
+  per frame (the TS rounds per PES; measured 2089 to 2092 against 2090 on
+  44.1 kHz AAC) and ignores trailing zero bytes of a NAL unit (ffmpeg
+  6.1.1 leaves one on H.265 remuxed to MP4).
+- **Equal DTS (Task 2's review, Task 7).** The pipeline paces by DTS, so a
+  file whose DTS does not advance would loop as fast as the disk reads.
+  A VOD reader holds frame n until `start + n × 1 ms − 32 ms − the DTS
+  advance of the pass`, and a pass lasts at least 100 ms minus that
+  advance, on the real clock (never `Env.Now`). A file whose DTS advances
+  never waits; one that does not is read at most at 1000 frames and 10
+  passes a second; a file shorter than about 100 ms can loop slower than
+  real time. The floor counts frames, not bytes.
+- **Shown as written.** `redact.URL` keeps HEAD's behaviour for the pieces
+  of a longer text (Task 3's review found the literal rule inside it
+  showed a spaced password in `Value`, `Scrub` and `config.Mask`); the
+  rule is `redact.URLWhole`, used for whole fields only. Its costs: a VOD
+  path with a `:` in its first segment (`movies://a:b/c.ts`) is shown as
+  written by the stream, the config and the listing, but as `<invalid
+  url>` in `last_error` and in the log, whose scrub is per token and also
+  swallows the `:` after it; an input refused for a `%` can be shown as
+  `<invalid url>` in its 422; a path whose last segment is exactly the
+  mask `xxxxx` reads as a mask on a write (it is no VOD path anyway: it
+  has no file type).
+- **The API, as built.** The raw-read bound is a counted wait with a user
+  map that holds only users with a read running; a `HEAD` holds a place
+  for its call. A served file's read or seek error is answered with a
+  fixed text and logged through `vod.Cause` (Task 6's review: the 416 of
+  a failed ranged seek showed the host path), which also fixed the same
+  pre-existing exposure in `GET /api/v1/assets/{name}`; the wrapper costs
+  raw VOD and asset downloads Go's sendfile path. The mounts list and the
+  listings read the mounts and the refs together under `server.cfg`, so
+  they wait for an apply in progress.
+- **The manager, as built.** A running stream that the edit does not
+  touch, on a mount the edit removes, is judged by the mount rule alone,
+  not a whole `Check`, so it is never refused for something else. An edit
+  that renames a mount and the stream's input together can cost that
+  input one failed pass (the mounts are stored first). Store-first is
+  pinned by a `slog.Handler` that records the mounts when a supervisor's
+  logger is derived inside `m.start`.
+- `TestM61FFmpeg` runs in the `transcode-e2e-arm64` job too (it needs
+  only ffmpeg); the other M6.1 scenarios run in the amd64 `test` job, about
+  45 s with `-race`.
+
+Peers: what the M6.1 plan measured on 2026-11-29 with the host's ffmpeg
+8.0.1 and mp4ff v0.52.0, remuxing `h264_aac.ts` and `h265_aac51.ts` with
+`-c copy`, and what its reviewer and Tasks 2 and 11 measured with ffmpeg
+6.1.1 in `osv2-ci-peers:m4a`:
+
+| # | Question | Result |
+|---|---|---|
+| P1 | MOV audio | `ftyp qt  `, a `wide` box, `mdat` before `moov`. `mp4a` is a QuickTime sound description **version 1** (167 bytes) holding `wave` { `frma`, `mp4a`, `esds`, a terminator box of size 8 } and a `chan` box; `minf` has a second `hdlr`. `mp4.DecodeFile` fails on it: `non-matching children box sizes, parentSize=167`. The same for H.265 with `-tag:v hvc1` |
+| P2 | MP4 and M4V | `ftyp isom` and `ftyp M4V `; `mp4a` version 0 with `esds`; mp4ff decodes both. Video `elst`: an empty edit of 21 (movie timescale 1000), then media time 7200 (two frames of B-frame delay at 90000); audio `elst`: media time 0 |
+| P1, P2 on 6.1.1 | The same commands | The same structures and the same mp4ff failure. After R-V9's in-place patch every `trak` decodes, `Esds` object type 0x40, AudioSpecificConfig `1190` (H.264 clip) and `1230` (H.265 clip). All five remuxes of `TestM61FFmpeg` pass `MatchTS` on 6.1.1, the H.265 MOV only with the trailing-zero rule above |
+
+Out of M6.1:
+
+| Item | Where |
+|---|---|
+| MKV, WebM, AVI, FLV, MPEG-PS and other containers; `.m2ts`/`.mts` (192-byte packets) | Backlog |
+| Audio other than AAC in MP4 (MP3, AC-3, Opus) | Outside §2's codec scope: skipped with a reason |
+| A start offset, seeking, or playing once (no loop) | Not planned (the user's decision: always loops) |
+| A playlist of several files in one input | Backlog |
+| Edit lists beyond the first media time and the leading empty edits | Backlog (R-V9; counted as `edits_ignored`) |
+| `#` in a VOD path | Backlog: the first relaxation of R-V4 |
+| Renaming or moving files, creating or deleting directories through the API; a recursive listing or search | Backlog |
+| Read-only mounts, per-mount quotas | Backlog |
+| Resumable uploads (ranged `PUT`) | Backlog |
+| VOD events for webhooks | M6.3 may add them on its bus |
+| VOD support in `osdev` (it keeps local files, R-V7) | Backlog |
+
+What M6.2 to M6.5, M6b and M6c start from is the M6.1 plan's "Hand-over":
+a file is a VOD input, `<mount>://<path>`, checked by `vod.CheckPath` and
+opened through `os.Root`, and nothing else in the server reads a local
+media file; an edit is a `stream.Set` (streams and mounts) that
+`Manager.ReplaceSet` takes whole; M6.2 appends `dvr.dir` and M6.3
+`webhooks.file_root` to `config.pathsOf`, each with its rows in
+`TestCheckPaths`; a scenario's file source is `m5aSource` or `scratchURL`,
+and `internal/e2e/main_test.go` exists; the VOD routes are API reads under
+Basic auth that open no play session, and M6.4's `token` role is to get
+403 on them; the console never sees a host path and has 8 raw reads per user.
+
 M2 is split in three parts:
 
 | Part | Contents |
@@ -2637,6 +2816,37 @@ Items accepted for later, not yet placed in a milestone:
     makes a new packager, and the evicted-segment grace lives in the old
     one (M6, DVR and timeshift).
 
+- **M6.1's backlog** (the plan's "Out of M6.1", and the costs its rulings
+  and reviews accept):
+  - Containers: MKV, WebM, AVI, FLV, MPEG-PS; `.m2ts`/`.mts` (192-byte
+    packets). A playlist of several files in one input. Edit lists beyond
+    the first media time and the leading empty edits (counted as
+    `edits_ignored`).
+  - `#` in a VOD path, the first relaxation of R-V4 (no redaction rule
+    fires on a fragment without `=` or a nested URL).
+  - File management beyond upload and delete: rename, move, create and
+    delete directories, a recursive listing or a search; resumable
+    (ranged) uploads; read-only mounts and per-mount quotas; VOD support
+    in `osdev`.
+  - Zero-copy raw downloads that keep the fixed error texts: VOD files and
+    assets are served through a wrapper that answers a read or seek error
+    with a fixed text, which loses Go's sendfile path (an `io.WriterTo` on
+    the wrapper that delegates the copy alone to the `*os.File`). Until
+    then a large raw download costs a CPU copy.
+  - Deletes through a chain of links: a delete compares the target with an
+    input's first entry and its final file only, so a link in the middle
+    of a chain, or a link to a directory an input's path goes through, can
+    be deleted while a stream reads through it (the stream fails at its
+    next pass and recovers when the link is back). A hop walk with
+    `os.Root.Readlink` would refuse them.
+  - The identity check of a delete inside `Library.Delete`, under its
+    mutex: today a delete racing an upload that creates a missing target
+    compares names only.
+  - A byte term in the equal-DTS floor: it bounds frames, not bytes, so a
+    file of large frames at one DTS is read at up to 1000 frames a second
+    whatever their size; and a minimum pass time aware of the file's
+    duration, so a file shorter than 100 ms loops at real time.
+
 #### M3b3 deferred minors
 
 - `tsstream.Stream`'s doc comment has a stray line break.
@@ -2979,6 +3189,38 @@ The final fix wave closed the others. What stays:
 - Pre-existing, in M5d's backlog: the unknown input-level key echoed by
   `DisallowUnknownFields`, inputs not capped before `Unmask`, and
   `stream.checkErr`'s scrub dropping the `:` after a redacted RTMP key.
+
+#### M6.1 deferred minors
+
+Accepted by the reviews and left as they are:
+
+- vod (Task 1): the tests have never run on Windows (only `go vet` does
+  there); `os.Root` on Windows refuses reserved device names such as
+  `NUL.mp4`, which then read as "no such file".
+- vod (Task 1): a listing and an upload's temp-file sweep each read the
+  whole directory, in batches of 256: memory stays bounded by
+  `MaxListed`, but a directory of millions of entries costs a full scan
+  on every listing and every upload into it.
+- vod (Task 1): between a delete's `Lstat` and its `Remove` an entry
+  replaced by hand with an empty directory would be removed (nothing
+  else, and nothing outside the mount).
+- fmp4 (Task 2): the sound-entry patch does not handle a version-0 entry
+  whose `esds` is only inside `wave` (that track is skipped, `mp4a without
+  decoder specific info`), and drops `wave`, `chan` and `btrt` into the
+  `free` box; `MatchTS` cannot compare a file with `ctts` version 1
+  (`negative_cts_offsets`) or a `frag_keyframe` file without an edit
+  list to its TS source; the box-type bound refuses a box whose table
+  bytes spell a container type more than 1024 times.
+- ingest (Task 7): the floor's constants (1 ms, a 32 ms burst, 100 ms per
+  pass) are a design of the task, not measured against a peer.
+- stream (Task 8): an edit that renames a mount and the stream's input
+  together can cost that input one failed pass (store-first, R-V16).
+- server (Task 9): the VOD listings wait for an apply in progress, as
+  they read the mounts and the refs under `server.cfg`.
+- api (Task 6): a `HEAD` of a VOD file holds a raw-read place for its
+  call.
+- e2e (Task 11): `TestM61Containers` is not parallel (30 readers and a
+  pacing bound); the M6.1 scenarios add about 45 s to the package.
 
 ### Carried from M1
 

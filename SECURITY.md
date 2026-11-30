@@ -76,6 +76,25 @@ only by Open Streamer's own pull client: no player we measured sets up UDP
 over `rtsps://` (ffmpeg 6.1 and 8 always play it interleaved), so that path
 is proved against ourselves alone.
 
+## VOD mounts
+
+A mount in the config's `vod` section exposes its directory's `.mp4`,
+`.m4v`, `.mov` and `.ts` files, in every subdirectory, to every API user
+who can read (listing and raw download) and to every editor for writing
+(upload, replace, delete). Nothing leaves the mount: every file operation
+goes through `os.Root`, so `..`, an absolute path and a symbolic link that
+resolves outside the mount are refused as "no such file", and a FIFO never
+blocks a read. The list of system directories a mount may not touch
+(`/etc`, `/sys`, `/proc`, `/boot`, `/root`, `/dev`, `/run`) guards against
+a typo, not an attacker: the boundary is that only an editor writes the
+config. No path of the config may contain another (a mount,
+`server.assets_dir`, the TLS files, the config file), so a mount can never
+reach the config, the TLS key or the assets. The API never shows a mount's
+directory: only the config text, which editors read, holds it. Raw reads
+are bounded to 8 at once per user and 64 in all. The service user needs
+write access to a mount only for uploads and deletes; a read-only
+directory serves and plays.
+
 ## Scope
 
 In scope: the server, the native transcoder, and the ingest and publish

@@ -182,8 +182,9 @@ func TestCheckPathsExisting(t *testing.T) {
 	}
 	assert.GreaterOrEqual(t, checked, 1, "no committed config was checked")
 
-	// The example with its commented TLS pair and assets directory in
-	// force, installed where its comments say, beside its TLS files.
+	// The example with its commented TLS pair, assets directory and VOD
+	// mount in force, installed where its comments say, beside its TLS
+	// files.
 	b, err := os.ReadFile(files[len(files)-1])
 	require.NoError(t, err)
 	text := strings.NewReplacer(
@@ -191,10 +192,15 @@ func TestCheckPathsExisting(t *testing.T) {
 		"  # tls:\n  #   cert_file:", "  tls:\n    cert_file:",
 		"\n  #   key_file:", "\n    key_file:",
 		"  # assets_dir:", "  assets_dir:",
+		"\n# vod:\n", "\nvod:\n",
+		"\n#   - name: movies\n", "\n  - name: movies\n",
+		"\n#     path:", "\n    path:",
 	).Replace(string(b))
 	p, err := Parse([]byte(text), testOpt)
 	require.NoError(t, err)
 	require.NotEmpty(t, p.Doc.Server.TLS.KeyFile)
 	require.NotEmpty(t, p.Doc.Server.AssetsDir)
+	require.Len(t, p.Doc.VOD, 1)
+	require.Equal(t, []string{"movies"}, p.Mounts.Names())
 	assert.Empty(t, CheckPaths(p.Doc, "/etc/openstreamer/openstreamer.yaml"))
 }
