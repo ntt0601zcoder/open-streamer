@@ -496,6 +496,14 @@ Only what is shown changes; the server uses the URL as written. A credential
 under a name the rule does not know (`?p=`, `?k=`) is shown: report it, it is
 one line to add.
 
+A password with a space in it (`rtsp://admin:my pw@cam/s`, which no
+server parses but an editor may type) is hidden whole: a log line or an
+error shows `rtsp://xxxxx@cam/s`, a config value or stream field `xxxxx`.
+To find its end, a URL that is a host alone (no path, query or user of its
+own) followed on its line by an `@` is read through that `@`, so such a
+line loses what lies between them: `rtsp://cam failed, mail
+ops@example.org` is logged as `rtsp://xxxxx@example.org`.
+
 **Writing with the mask.** `?secrets=1` is gone: any query with a `secrets`
 key is 400, for every role. Instead, a write that sends `xxxxx` back keeps the
 stored value, so a client edits a stream or the whole config without ever
@@ -663,14 +671,16 @@ vod:
   the TLS files and the config file itself (two mounts excepted). Otherwise
   the VOD API could list or overwrite them. A start or an edit that breaks
   the rule fails with the keys and what to move, never the paths:
-  `vod[0].path and server.assets_dir: one contains the other (move one directory out of the other)`.
-  The check reads the paths as written: it does not follow links.
+  `vod[0].path and server.assets_dir: one contains the other (move one directory out of the other)`,
+  or `(move one of them)` when the two paths are the same.
+  The check reads the paths as written: it does not follow links or bind
+  mounts, and it tells case apart even on a file system that does not.
 
 The section is applied without a restart, with the streams, all or
 nothing. The server does not look at the directory when it reads the
-config: a missing directory is a mount that is not `available`, logged
-once at start and at each edit that adds or changes it, and it works as
-soon as the directory is there.
+config: a missing directory is a mount that is not `available`, logged by
+its name (never its path) once at start and at each edit that adds or
+changes it, and it works as soon as the directory is there.
 
 **The input** is `<mount>://<path in the mount>`:
 
@@ -737,9 +747,9 @@ percent-encoded as usual (`Phim%20Hay/t%E1%BA%ADp%201.mp4`); an escaped
 such VOD mount`, a refused path 404 `no VOD file can have this path:
 <reason>`, a missing file 404 `no such VOD file`; a mount whose directory
 cannot be opened, a file-system error and a permission error are 503
-`unavailable`, the cause in the log. No answer, status or `last_error`
-holds a mount's directory: only the config (`GET /api/v1/config`, for
-editors) and the server's log do.
+`unavailable`, the cause in the log. No answer, status, `last_error` or
+log line holds a mount's directory: only the config (`GET
+/api/v1/config`, for editors) does.
 
 **Serving.** `GET` serves the file with ranges, `If-None-Match` (304),
 `If-Range`, an `ETag`, the type by extension (`video/mp2t`, `video/mp4`,
@@ -757,7 +767,8 @@ curl -u ops -X PUT http://127.0.0.1:8081/api/v1/vod/movies/files/clips/a.mp4 \
 ```
 
 A file is at most 32 GiB (413), and its first 512 bytes must be of its
-type: a `.ts` starts with the sync byte 0x47, an `.mp4`, `.m4v` or `.mov`
+type: a `.ts` starts with the sync byte 0x47 and, when it holds two
+packets, has it again at byte 188; an `.mp4`, `.m4v` or `.mov`
 with an `ftyp`, `styp`, `moov`, `mdat`, `free`, `skip`, `wide` or `pnot`
 box; else 422 `invalid_vod_file`. Nothing deeper is checked: a file that
 does not demux fails as an input, with its reason. Missing directories are
@@ -782,7 +793,10 @@ input's path goes through, are not protected: deleting one breaks those
 streams at their next pass, and they recover when it is restored. A delete
 removes one file, or a link itself and never its target, never a
 directory; it takes `If-Match`, and is 409 `config_invalid_entries` while
-the config holds an entry skipped at start. To check, a delete reads every
+the config holds an entry skipped at start. A delete that removed the file
+and could not sync its directory to the disk is 204 all the same, with a
+warning in the log: the file is gone, but a crash right after may bring it
+back. To check, a delete reads every
 VOD input of every stream from the disk while it holds the config: on a
 slow network file system it holds edits, reloads and the VOD listings
 that long, and on a hung one until the file system answers (raw reads do
@@ -801,11 +815,13 @@ not wait). An I/O error in those checks is 503, and nothing is deleted.
 | A mount's directory disappears | every next pass fails (`the directory of the mount cannot be opened`) and recovers when it is back; the mount lists as not `available` |
 
 **Limits.** A file whose frames do not advance in time (one DTS for many
-frames) is read at most 1000 frames and 10 passes a second, and a file
-shorter than about 100 ms can loop slower than real time. A path with a `:`
-in its first segment (`movies://a:b/c.ts`) is shown as written by the
-stream, the config and the listing, but as `<invalid url>` in `last_error`
-and in the log. A path whose last segment is exactly `xxxxx` reads as the
+frames), or whose samples give no frame, is read at most 1000 frames or
+samples, 128 MiB and 10 passes a second; a file whose time advances never
+waits on that. Every pass takes at least 100 ms, so a file shorter than
+that loops slower than real time. An MP4 with more than 64 tracks is
+refused. A path with a `:` in its first segment (`movies://a:b/c.ts`) is
+shown as written by the stream, the config and the listing, but as
+`<invalid url>` in `last_error` and in the log (the text after it stays). A path whose last segment is exactly `xxxxx` reads as the
 secret mask on a write; it is no VOD path anyway (it has no file type).
 `#` is not allowed in a path yet.
 

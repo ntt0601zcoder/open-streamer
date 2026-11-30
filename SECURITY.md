@@ -81,16 +81,23 @@ is proved against ourselves alone.
 A mount in the config's `vod` section exposes its directory's `.mp4`,
 `.m4v`, `.mov` and `.ts` files, in every subdirectory, to every API user
 who can read (listing and raw download) and to every editor for writing
-(upload, replace, delete). Nothing leaves the mount: every file operation
-goes through `os.Root`, so `..`, an absolute path and a symbolic link that
-resolves outside the mount are refused as "no such file", and a FIFO never
-blocks a read. The list of system directories a mount may not touch
-(`/etc`, `/sys`, `/proc`, `/boot`, `/root`, `/dev`, `/run`) guards against
-a typo, not an attacker: the boundary is that only an editor writes the
-config. No path of the config may contain another (a mount,
-`server.assets_dir`, the TLS files, the config file), so a mount can never
-reach the config, the TLS key or the assets. The API never shows a mount's
-directory: only the config text, which editors read, holds it. Raw reads
+(upload, replace, delete). Nothing leaves the mount: a path with a `..`
+or `.` segment, a leading `/`, a `\`, a `%` or a control character is
+refused by the path rule before any file is touched ("no VOD file can have
+this path"), every file operation goes through `os.Root`, so a symbolic
+link that resolves outside the mount is refused as "no such file", and a
+FIFO never blocks a read. The list of system directories a mount may not
+touch (`/etc`, `/sys`, `/proc`, `/boot`, `/root`, `/dev`, `/run`) guards
+against a typo, not an attacker: the boundary is that only an editor
+writes the config. No path of the config may contain another (a mount,
+`server.assets_dir`, the TLS files, the config file). That check is
+lexical: it compares the paths as written, so a mount that reaches the
+config, the TLS key or the assets through a symbolic link or a bind mount
+is not caught. Even then only `.mp4`, `.m4v`, `.mov` and `.ts` files are
+listed, served or written, and an upload must start with its type's bytes,
+so a config, a key or a certificate is never shown or replaced through a
+mount. The API never shows a mount's directory, and no log line names it:
+only the config text, which editors read, holds it. Raw reads
 are bounded to 8 at once per user and 64 in all. The service user needs
 write access to a mount only for uploads and deletes; a read-only
 directory serves and plays.

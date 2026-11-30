@@ -1586,7 +1586,8 @@ Facts the code settled while it ran, beyond the rulings:
     edit of the config (frozen exception 14);
   - a value that does not start with a URL keeps the token view (prose), so
     under a key other than `url` a secret that holds a space can show its
-    tail;
+    tail (a password or user that holds one no longer does since M6.1's
+    final fix wave, `redact.Ahead`: the value is the bare mask);
   - a comment line with more than 4 URLs or over 4 KiB is judged token by
     token;
   - in comments, a token that redacts to `<invalid url>` drops the rest of
@@ -1845,7 +1846,7 @@ Out of M5c2b:
 | SRTP on the plain RTSP listener | Not planned (R-P4) |
 | `auto` trying UDP on `rtsps://` | Backlog (R-P13) |
 | SRTP chosen per stream or per request | Not planned (R-P4) |
-| `logging.Scrub` judging the rest of a line | Backlog, the existing `logging` row (R-P18) |
+| `logging.Scrub` judging the rest of a line | Backlog, the existing `logging` row (R-P18); M6.1's final fix wave reads past a token whose authority is open only (`redact.Ahead`), to the last `@` of its line |
 | The five costs of R-P18's rule (a bare mask under a `url` key that is retyped after an edit; prose before a URL; a tab outside a `url` key; a tail that reads as a clean continuation; a URL after a `#` in a fragment value) | Backlog |
 | A GStreamer row with SRTP on | Not planned: it cannot play (R-P3) |
 
@@ -2088,11 +2089,13 @@ Facts the code settled while it ran, beyond the rulings:
   reads take no lock.
 - **R-V18's texts.** `<key> and <key>: one contains the other (move the
   file out of the directory)`, or `(move one directory out of the other)`
-  when both are directories; the later entry of `pathsOf` is named first
+  when both are directories, or `(move one of them)` when the two paths
+  are the same (final fix wave); the later entry of `pathsOf` is named first
   (the config file, `server.tls.cert_file`, `server.tls.key_file`,
   `server.assets_dir`, then each `vod[i].path`), and the config file's key
   is `the config file`. The check is lexical (`filepath.Abs`, links not
-  followed) and case-sensitive. The upgrade note is in the README.
+  followed) and case-sensitive. A mount is marked by `namedPath.Mount`, not
+  by its key's text. The upgrade note is in the README.
 - **Errors, as built.** No error of `internal/vod` is an `*fs.PathError`
   or holds a host path, and `vod.Cause` strips the path wrappers from any
   error for the log. `os.OpenRoot` failing with EMFILE, ENFILE, EIO or
@@ -2118,7 +2121,7 @@ Facts the code settled while it ran, beyond the rulings:
   `parseURL`, `parseInput` or `openInput` called with `true` outside
   `dev.go`.
 - **Reading MP4, as built.** `decodeBox` refuses nesting beyond 16 levels
-  and more than 1024 recursing box types in one box before mp4ff decodes
+  and more than 1024 occurrences of recursing box types in one box before mp4ff decodes
   it, for every caller (HLS fMP4 pull too: mp4ff's recursion was a fatal
   stack overflow on a hostile init). An empty parameter set in an
   `avcC`/`hvcC` is skipped (a pre-existing panic of the fragment demuxer).
@@ -2132,26 +2135,51 @@ Facts the code settled while it ran, beyond the rulings:
   before the `moov` and in a fragment. `fmp4test.MatchTS` allows 4 ticks
   per frame (the TS rounds per PES; measured 2089 to 2092 against 2090 on
   44.1 kHz AAC) and ignores trailing zero bytes of a NAL unit (ffmpeg
-  6.1.1 leaves one on H.265 remuxed to MP4).
-- **Equal DTS (Task 2's review, Task 7).** The pipeline paces by DTS, so a
-  file whose DTS does not advance would loop as fast as the disk reads.
-  A VOD reader holds frame n until `start + n × 1 ms − 32 ms − the DTS
-  advance of the pass`, and a pass lasts at least 100 ms minus that
-  advance, on the real clock (never `Env.Now`). A file whose DTS advances
-  never waits; one that does not is read at most at 1000 frames and 10
-  passes a second; a file shorter than about 100 ms can loop slower than
-  real time. The floor counts frames, not bytes.
+  6.1.1 leaves one on H.265 remuxed to MP4). A `moov` with more than 64
+  `trak`s is refused, and an open error lists the first 8 skip reasons
+  and counts the rest (final review, finding 1: a moov of empty traks made
+  an error text of hundreds of megabytes, logged and stored in
+  `last_error` at every retry).
+- **Equal DTS (Task 2's review, Task 7, final fix wave).** The pipeline
+  paces by DTS, so a file whose DTS does not advance would loop as fast as
+  the disk reads. A VOD reader's pass has done n units (its frames, and
+  the steps of an MP4 that gave no frame, handed back to the floor every
+  64 by `fmp4.FileOptions.IdleSteps`) and read b bytes from its file; it
+  holds the next frame, or step, until `start + n × 1 ms + b / 128 MiB/s
+  − 32 ms − the DTS advance of the pass`, and a pass lasts at least
+  100 ms minus that advance, on the real clock (never `Env.Now`), from
+  before its file is opened. A file whose DTS advances never waits; one
+  that does not is read at most at 1000 units, 128 MiB and 10 passes a
+  second; a file shorter than about 100 ms can loop slower than real
+  time. The passes after the first open with a context `Close` cancels.
 - **Shown as written.** `redact.URL` keeps HEAD's behaviour for the pieces
   of a longer text (Task 3's review found the literal rule inside it
   showed a spaced password in `Value`, `Scrub` and `config.Mask`); the
   rule is `redact.URLWhole`, used for whole fields only. Its costs: a VOD
   path with a `:` in its first segment (`movies://a:b/c.ts`) is shown as
   written by the stream, the config and the listing, but as `<invalid
-  url>` in `last_error` and in the log, whose scrub is per token and also
-  swallows the `:` after it; an input refused for a `%` can be shown as
+  url>` in `last_error` and in the log (the `:` after it is kept since the
+  final fix wave); an input refused for a `%` or a `\` is shown as
   `<invalid url>` in its 422; a path whose last segment is exactly the
   mask `xxxxx` reads as a mask on a write (it is no VOD path anyway: it
   has no file type).
+- **The token walk (final fix wave, findings 2 to 4).** `logging.Scrub`
+  keeps a token's own bytes when `redact.URL` hides nothing new in it, so
+  a log line, `last_error`, `load_errors` and a 422 show a VOD URL as
+  written (`movies://tập/a.mp4`, not `movies://t%E1%BA%ADp/a.mp4`); a
+  token it only re-spelled (an upper-case scheme, an escape) keeps its
+  spelling too. `redact.Ahead` closes the pre-existing spaced-userinfo
+  leak: a token whose authority is open (no `/`, `?` or `#`, and no `@`
+  or one `redact.URL` cannot read) followed on its line, before the next
+  token, by an `@` is read through the last such `@`: `Scrub` writes
+  `<scheme>://xxxxx@` and judges what follows with `redact.URL`
+  (`rtsp://tok en@cam/s?token=abc` → `rtsp://xxxxx@cam/s?token=xxxxx`),
+  `redact.Value` and a plain `config.Mask` scalar give the bare mask, and a
+  config comment already ended with `<invalid url>`. Its cost: a URL of a
+  host alone followed on its line by an `@` (`rtsp://cam failed, mail
+  ops@example.org`) loses what lies between them. A token with a path, a
+  query or a userinfo it reads has no look-ahead, so R-P18's objection to
+  judging the rest of a line does not apply.
 - **The API, as built.** The raw-read bound is a counted wait with a user
   map that holds only users with a read running; a `HEAD` holds a place
   for its call. A served file's read or seek error is answered with a
@@ -2842,10 +2870,16 @@ Items accepted for later, not yet placed in a milestone:
   - The identity check of a delete inside `Library.Delete`, under its
     mutex: today a delete racing an upload that creates a missing target
     compares names only.
-  - A byte term in the equal-DTS floor: it bounds frames, not bytes, so a
-    file of large frames at one DTS is read at up to 1000 frames a second
-    whatever their size; and a minimum pass time aware of the file's
-    duration, so a file shorter than 100 ms loops at real time.
+  - A minimum pass time aware of the file's duration, so a file shorter
+    than 100 ms loops at real time. (The byte term of the equal-DTS floor
+    was done in the final fix wave.)
+  - A cap on `last_error` in `Supervisor.fail` (for example 2 KiB, cut at
+    a rune), a second line of defence behind the count bounds where an
+    error text is built from a list a file or a peer controls (the final
+    review's hand-over note for M6.2 to M6.5).
+  - A TS pass's packets that give no frame are charged to the floor by
+    their bytes only (128 MiB/s), not as steps: the TS reader returns
+    only frames.
 
 #### M3b3 deferred minors
 
@@ -3211,8 +3245,16 @@ Accepted by the reviews and left as they are:
   (`negative_cts_offsets`) or a `frag_keyframe` file without an edit
   list to its TS source; the box-type bound refuses a box whose table
   bytes spell a container type more than 1024 times.
-- ingest (Task 7): the floor's constants (1 ms, a 32 ms burst, 100 ms per
-  pass) are a design of the task, not measured against a peer.
+- ingest (Task 7, final fix wave): the floor's constants (1 ms, a 32 ms
+  burst, 100 ms per pass, 128 MiB/s, 64 steps) are a design, not measured
+  against a peer.
+- redact (Task 3): a VOD path whose last segment is exactly `xxxxx` reads
+  as the mask on a write (narrowed by the extension rule; README).
+- ingest (Task 10b): a bare path with a later `://` is refused as
+  `unsupported scheme ""`, as at HEAD, without `ErrFileInput`.
+- e2e: `TestSRTLossyLink` is a known flake (pre-existing, not M6.1's).
+- stream (Task 8): the join order of an edit's errors, and `ioFailure`
+  read through `bare`, are noted and change no behaviour.
 - stream (Task 8): an edit that renames a mount and the stream's input
   together can cost that input one failed pass (store-first, R-V16).
 - server (Task 9): the VOD listings wait for an apply in progress, as
