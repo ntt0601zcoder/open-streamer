@@ -28,6 +28,17 @@
 // session with a BYE per track; players reconnect and DESCRIBE again. A
 // write that fails or misses the server's write timeout ends it at once,
 // so a stalled player never holds up the hub or other players.
+//
+// With Options.Sessions set, the server's Authorize hook gates play at
+// every DESCRIBE and at the SETUP that creates a session: a path that names
+// no stream is admitted with no grant and answered by the handler's one
+// 404, so an unknown name is never counted as refused; a stream's request
+// goes to sessions.Service.Authorize, whose refusal is a 403. A session the
+// gate did not admit with a sessions.Grant never plays. Each played session
+// has a record (sessions.Service.Open) with its transport, whether it is
+// SRTP and the RTP bytes handed to it; a revoke (a kick, an expired token,
+// a play_auth that no longer admits it) only cancels the session's context,
+// and the session then ends as it always does, counted as revoked.
 package rtspplay
 
 import (
@@ -45,6 +56,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	rtpmux "github.com/ntt0601zcoder/open-streamer/internal/mux/rtp"
+	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
 
@@ -83,8 +95,13 @@ type Options struct {
 	// means 1 s; negative disables the wait.
 	DescribeWait time.Duration
 	// Server configures the RTSP server: timeouts, caps and UDPHost, which
-	// enables UDP sessions.
+	// enables UDP sessions. With Sessions set, its Authorize is the
+	// Server's own gate.
 	Server rtsp.ServerConfig
+	// Sessions, when set, gates play by its streams' play_auth and records
+	// every played session; nil plays every stream as before, with no
+	// gate and no record.
+	Sessions *sessions.Service
 }
 
 // Stats counts a Server's players.
@@ -109,10 +126,11 @@ type Stats struct {
 	// Why sessions ended: a write that missed the write timeout, another
 	// failed write, a codec change, a frame the muxer could not send, the
 	// hub closing, the carried tracks going silent, TEARDOWN, a UDP session
-	// timeout, the client closing (or resetting) its connection, and Close.
+	// timeout, the client closing (or resetting) its connection, Close,
+	// and the sessions service revoking the session (Options.Sessions).
 	EndedDeadline, EndedWriteError, EndedCodecChange, EndedFrameError uint64
 	EndedHubClosed, EndedTracksGone, EndedTeardown, EndedTimeout      uint64
-	EndedLeft, EndedShutdown                                          uint64
+	EndedLeft, EndedShutdown, EndedRevoked                            uint64
 	// Mux sums the muxer counters of every ended session.
 	Mux rtpmux.MuxStats
 	// Server is the RTSP server's counters.
@@ -159,8 +177,45 @@ func New(lookup func(name string) (*hub.Hub, bool), opt Options) *Server {
 		opt.DescribeWait = defaultDescribeWait
 	}
 	s := &Server{lookup: lookup, opt: opt, done: make(chan struct{}), noAudio: map[*hub.Hub]time.Time{}}
-	s.srv = rtsp.NewServer(s, opt.Server)
+	if opt.Sessions != nil {
+		s.opt.Server.Authorize = s.authorize
+	}
+	s.srv = rtsp.NewServer(s, s.opt.Server)
 	return s
+}
+
+// authorize is the server's Authorize hook with Options.Sessions set. A
+// path that names no stream is admitted with no grant: DescribeGranted
+// answers it with the one 404, and the gate counts nothing. A stream's
+// request is decided by the sessions service; its refusal is a 403.
+func (s *Server) authorize(req rtsp.AuthRequest) (grant any, ok bool) {
+	_, name, ok := s.stream(req.Path)
+	if !ok {
+		return nil, true
+	}
+	g, err := s.opt.Sessions.Authorize(sessions.Request{
+		Output: sessions.RTSP,
+		Served: name,
+		Query:  sessions.QueryOf(req.Query),
+		Remote: sessions.RemoteOf(req.Remote),
+		Secure: req.TLS,
+	})
+	if err != nil {
+		return nil, false
+	}
+	return g, true
+}
+
+// DescribeGranted implements rtsp.GrantedDescriber; the server calls it in
+// place of Describe while Options.Sessions is set. A grant that is not a
+// sessions.Grant is the hook's "no such stream": not found, without a
+// lookup, so a stream that appeared since the hook asked is not described
+// to a request the gate did not see.
+func (s *Server) DescribeGranted(path string, grant any) ([]rtsp.TrackDesc, bool) {
+	if _, ok := grant.(sessions.Grant); !ok {
+		return nil, false
+	}
+	return s.Describe(path)
 }
 
 // Serve accepts players on l until Close, then returns rtsp.ErrServerClosed.
@@ -318,16 +373,60 @@ const (
 	endFrameError
 	endHubClosed
 	endTracksGone
+	endRevoked
 )
+
+// String is the end's reason in openstreamer_output_sessions_ended_total,
+// which a session's record is closed with.
+func (e end) String() string {
+	switch e {
+	case endShutdown:
+		return "shutdown"
+	case endLeft:
+		return "left"
+	case endTeardown:
+		return "teardown"
+	case endTimeout:
+		return "timeout"
+	case endDeadline:
+		return "deadline"
+	case endWriteError:
+		return "write_error"
+	case endCodecChange:
+		return "codec_change"
+	case endFrameError:
+		return "frame_error"
+	case endHubClosed:
+		return "hub_closed"
+	case endTracksGone:
+		return "tracks_gone"
+	case endRevoked:
+		return "revoked"
+	}
+	return ""
+}
 
 // Play implements rtsp.Handler: it plays the session's stream until the
 // session ends, then ends the session with a BYE per track when it is still
-// open.
+// open. With Options.Sessions set, a session whose grant is not a
+// sessions.Grant returns at once (the gate did not admit it), and a played
+// session is recorded until it ends; the record's kick cancels the
+// session's context.
 func (s *Server) Play(ctx context.Context, ss *rtsp.ServerSession) {
+	var grant sessions.Grant
+	if s.opt.Sessions != nil {
+		g, ok := ss.Grant().(sessions.Grant)
+		if !ok {
+			return // never admitted by the gate: the server sends BYE
+		}
+		grant = g
+	}
 	h, name, ok := s.stream(ss.Path())
 	if !ok {
 		return // the stream went away after SETUP: the server sends BYE
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var sub *hub.Sub
 	if ss.UDP() {
 		sub = h.SubscribeLive("rtsp "+name, s.opt.Queue)
@@ -336,17 +435,30 @@ func (s *Server) Play(ctx context.Context, ss *rtsp.ServerSession) {
 	}
 	defer sub.Close()
 	p := newPlayer(s, ss)
+	if s.opt.Sessions != nil {
+		transport := "tcp"
+		if ss.UDP() {
+			transport = "udp"
+		}
+		// The kick only signals (R-SE11): the loop ends on the context, and
+		// a write in flight ends by the write timeout at the latest.
+		p.sess = s.opt.Sessions.Open(grant, sessions.Detail{Transport: transport, SRTP: ss.SRTP()}, cancel)
+	}
 	// Counted before the start, so a reader of Stats that sees the session
 	// sees its skipped tracks.
 	s.live.skipped.Add(p.skipped(h.TrackConfigs()))
 	s.live.started.Add(1)
 	s.live.players.Add(1)
 	why := p.run(ctx, sub)
+	if p.sess.Revoked() != "" {
+		why = endRevoked
+	}
 	// Unsubscribed, closed and uncounted before the end is counted, so a
 	// reader of Stats that sees the end sees the session gone.
 	sub.Close()
 	ss.Close()
 	s.live.players.Add(-1)
+	p.sess.CloseWith(why.String())
 	s.finish(why, p.mux.Stats())
 }
 
@@ -383,6 +495,8 @@ func (s *Server) finish(why end, ms rtpmux.MuxStats) {
 		st.EndedHubClosed++
 	case endTracksGone:
 		st.EndedTracksGone++
+	case endRevoked:
+		st.EndedRevoked++
 	}
 }
 
@@ -391,6 +505,8 @@ type player struct {
 	s   *Server
 	ss  *rtsp.ServerSession
 	mux *rtpmux.Muxer
+	// sess is the session's record; nil without Options.Sessions.
+	sess *sessions.Session
 	// carried holds the hub tracks of the set-up SDP tracks, listed those
 	// of every SDP track.
 	carried, listed map[int]bool
@@ -481,6 +597,13 @@ func (p *player) deliver(d hub.Delivery) (why end, done bool) {
 			return p.sessionEnd(err), true
 		}
 		p.s.live.packets.Add(uint64(len(pk.RTP)))
+		if p.sess != nil {
+			n := 0
+			for _, r := range pk.RTP {
+				n += r.MarshalSize()
+			}
+			p.sess.Add(n)
+		}
 	}
 	if err := p.writeReports(reports); err != nil {
 		return p.sessionEnd(err), true
