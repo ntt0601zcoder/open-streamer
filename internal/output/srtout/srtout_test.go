@@ -450,7 +450,7 @@ func TestParseStreamID(t *testing.T) {
 		"#!:r=live/s":                {"#!:r=live/s", true},
 		"#!::r=live/s,m=request,m=x": {"", false},
 	} {
-		res, ok := parseStreamID(id)
+		res, _, ok := parseStreamID(id)
 		assert.Equal(t, want.ok, ok, "%q", id)
 		if want.ok {
 			assert.Equal(t, want.res, res, "%q", id)

@@ -16,6 +16,23 @@
 // URL's streamid value undecoded (ffmpeg 8 decodes it), so ffmpeg callers
 // pass the ID raw (?streamid=#!::r=live/name) or with its -streamid option;
 // URI parsers that treat # as a fragment need their own stream ID setting.
+// The resource ends at its first "?": what follows is its query, which may
+// hold token=… (live/name?token=T, or #!::r=live/name?token=T,m=request),
+// and is never logged, counted or kept.
+//
+// # Play sessions
+//
+// With Options.Sessions, a request that names a live stream (after the
+// refusals above, before any passphrase is checked) is asked of the
+// sessions service with its query, its peer address and whether the stream
+// has a passphrase. A refusal (the stream's play_auth without a token that
+// verifies, or a viewer the service holds after a kick) is
+// srt.REJX_UNAUTHORIZED, counted by the service
+// (openstreamer_play_refused_total) and in no field of Stats. Each served
+// connection is a session, which counts the bytes queued to gosrt and ends
+// with the connection, under the name of its end; a session the service
+// revokes (a kick, an expired token, a play_auth change) ends its
+// connection as revoked (Stats.EndedRevoked).
 //
 // # Passphrases
 //
@@ -107,6 +124,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/tsstream"
+	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 )
 
 const (
@@ -174,6 +192,9 @@ var (
 	// subscription, no longer has the hub or the passphrase it was
 	// admitted under; it counts as the hub closing.
 	errRevoked = errors.New("srtout: admission revoked")
+	// errKicked ends a connection whose session the sessions service
+	// revoked; it counts as revoked.
+	errKicked = errors.New("srtout: session revoked")
 )
 
 // Options tunes a Server. Zero values select the defaults.
@@ -208,6 +229,11 @@ type Options struct {
 	// Listen fails for 1 to 3, whose announcement would come 0 packets
 	// before (gosrt refuses that). Tests lower it.
 	KMRefresh uint64
+	// Sessions, when set, decides each request for a live stream by its
+	// stream ID's query (the play gate) and tracks each served connection
+	// as a play session; nil admits every request, as without it, and
+	// tracks nothing.
+	Sessions *sessions.Service
 }
 
 // Stats counts a Server's connections.
@@ -238,6 +264,9 @@ type Stats struct {
 	// codec change, the hub closing, Close, and a muxer error (a codec TS
 	// cannot carry).
 	EndedStalled, EndedGone, EndedCodecChange, EndedHubClosed, EndedShutdown, EndedError uint64
+	// EndedRevoked counts connections ended because the sessions service
+	// revoked their session: a kick, an expired token, a play_auth change.
+	EndedRevoked uint64
 }
 
 // Server serves hub streams to SRT receivers on one listener. It is safe for
@@ -407,14 +436,28 @@ const (
 	refuseMSS
 	refuseSecret
 	refuseLimited
+	// refuseAuth is the play gate's: the sessions service counts it, and
+	// Stats does not.
+	refuseAuth
 )
+
+// admission is an admitted request: the stream's hub and served name, the
+// passphrase it was admitted under ("" for none) and the play gate's
+// Grant.
+type admission struct {
+	h    *hub.Hub
+	name string
+	pass string
+	g    sessions.Grant
+}
 
 // answer accepts or refuses one connection request.
 func (s *Server) answer(req srt.ConnRequest) {
-	h, name, pass, ok := s.stream(req)
+	a, ok := s.stream(req)
 	if !ok {
 		return
 	}
+	name := a.name
 	key := peerKey(req.RemoteAddr())
 	s.mu.Lock()
 	if s.closed {
@@ -450,7 +493,7 @@ func (s *Server) answer(req srt.ConnRequest) {
 		s.finish(name, key, nil, tsstream.Stats{})
 		return
 	}
-	go s.serve(conn, h, name, key, pass, size)
+	go s.serve(conn, a, key, size)
 }
 
 // chunkSize returns the bytes a connection's gosrt Write may carry so that
@@ -468,24 +511,29 @@ func chunkSize(mss uint64) int {
 	return n
 }
 
-// stream resolves the stream a request names and checks its passphrase, or
-// refuses it. It returns the passphrase the request was admitted under (""
-// for none). The order keeps the counts of a stream without a passphrase:
-// a bad stream ID, then encryption with no passphrase to check against, are
-// mode refusals; an unknown or not-live name is next; only then is a
-// passphrase asked for and checked.
-func (s *Server) stream(req srt.ConnRequest) (h *hub.Hub, name, pass string, ok bool) {
-	refuse := func(why refusal, reason srt.RejectionReason) (*hub.Hub, string, string, bool) {
+// stream resolves the stream a request names, asks the play gate and checks
+// the passphrase, or refuses it. The order keeps the counts of a stream
+// without a passphrase: a bad stream ID, then encryption with no
+// passphrase to check against, are mode refusals; an unknown or not-live
+// name is next; then the play gate (Options.Sessions) decides, before any
+// passphrase is checked, so that a caller without a token learns nothing of
+// the passphrase; only then is a passphrase asked for and checked.
+func (s *Server) stream(req srt.ConnRequest) (admission, bool) {
+	refuse := func(why refusal, reason srt.RejectionReason) (admission, bool) {
 		s.mu.Lock()
 		s.countRefusal(why)
 		s.mu.Unlock()
 		req.Reject(reason)
-		return nil, "", "", false
+		return admission{}, false
 	}
-	res, ok := parseStreamID(req.StreamId())
+	res, query, ok := parseStreamID(req.StreamId())
 	if !ok {
 		return refuse(refuseMode, srt.REJ_RESOURCE)
 	}
+	var (
+		h    *hub.Hub
+		pass string
+	)
 	name, named := strings.CutPrefix(res, s.opt.App+"/")
 	known := false
 	if named && name != "" && !strings.Contains(name, "/") {
@@ -501,8 +549,19 @@ func (s *Server) stream(req srt.ConnRequest) (h *hub.Hub, name, pass string, ok 
 	if h == nil || !h.Live() {
 		return refuse(refuseUnknown, srt.REJ_RESOURCE)
 	}
+	// The query is handed to the gate only; nothing else reads it.
+	g, err := s.opt.Sessions.Authorize(sessions.Request{
+		Output: sessions.SRT,
+		Served: name,
+		Query:  sessions.QueryOf(query),
+		Remote: sessions.RemoteOf(req.RemoteAddr()),
+		Secure: pass != "",
+	})
+	if err != nil {
+		return refuse(refuseAuth, srt.REJX_UNAUTHORIZED)
+	}
 	if pass == "" {
-		return h, name, "", true
+		return admission{h: h, name: name, g: g}, true
 	}
 	if !encrypted {
 		return refuse(refuseSecret, srt.REJ_UNSECURE)
@@ -521,7 +580,7 @@ func (s *Server) stream(req srt.ConnRequest) (h *hub.Hub, name, pass string, ok 
 		s.mu.Unlock()
 		return refuse(refuseSecret, srt.REJ_BADSECRET)
 	}
-	return h, name, pass, true
+	return admission{h: h, name: name, pass: pass, g: g}, true
 }
 
 // find looks name up: through Options.Secure, which gives the passphrase
@@ -534,10 +593,12 @@ func (s *Server) find(name string) (*hub.Hub, string, bool) {
 	return h, "", ok
 }
 
-// countRefusal counts a refused request; s.mu is held.
+// countRefusal counts a refused request; s.mu is held. The play gate's
+// refusal is counted by the sessions service, in no field of Stats.
 func (s *Server) countRefusal(why refusal) {
-	s.stats.Rejected++
 	switch why {
+	case refuseAuth:
+		return
 	case refuseMode:
 		s.stats.RejectedMode++
 	case refuseUnknown:
@@ -551,18 +612,21 @@ func (s *Server) countRefusal(why refusal) {
 	case refuseLimited:
 		s.stats.RejectedLimited++
 	}
+	s.stats.Rejected++
 }
 
-// parseStreamID returns the resource a stream ID names; ok is false for an
-// empty ID and for an access-control ID whose mode is not request or whose
-// type is not stream. Keys are case-sensitive and unknown ones are ignored.
-func parseStreamID(id string) (resource string, ok bool) {
+// parseStreamID returns the resource a stream ID names, cut at its first
+// "?", and the query after that "?" ("" for none); ok is false for an empty
+// ID and for an access-control ID whose mode is not request or whose type is
+// not stream. Keys are case-sensitive and unknown ones are ignored.
+func parseStreamID(id string) (resource, query string, ok bool) {
 	if id == "" {
-		return "", false
+		return "", "", false
 	}
 	rest, ac := strings.CutPrefix(id, accessControl)
 	if !ac {
-		return id, true
+		resource, query, _ = strings.Cut(id, "?")
+		return resource, query, true
 	}
 	for kv := range strings.SplitSeq(rest, ",") {
 		k, v, _ := strings.Cut(kv, "=")
@@ -571,15 +635,16 @@ func parseStreamID(id string) (resource string, ok bool) {
 			resource = v
 		case "m":
 			if v != "request" {
-				return "", false
+				return "", "", false
 			}
 		case "t":
 			if v != "stream" {
-				return "", false
+				return "", "", false
 			}
 		}
 	}
-	return resource, true
+	resource, query, _ = strings.Cut(resource, "?")
+	return resource, query, true
 }
 
 // peerKey is the key the per-IP cap counts a remote address under: an IPv4
@@ -615,17 +680,44 @@ const (
 	endCodecChange
 	endHubClosed
 	endError
+	endRevoked
 )
 
-// serve streams h to one accepted connection, in chunks of size bytes,
-// until it must end, then closes it and counts the end. With
+// metric returns the end's name, as openstreamer_output_ended_total and a
+// session's end carry it.
+func (e end) metric() string {
+	switch e {
+	case endShutdown:
+		return "shutdown"
+	case endGone:
+		return "gone"
+	case endStalled:
+		return "stalled"
+	case endCodecChange:
+		return "codec_change"
+	case endHubClosed:
+		return "hub_closed"
+	case endError:
+		return "error"
+	case endRevoked:
+		return "revoked"
+	}
+	return "error"
+}
+
+// serve streams a's hub to one accepted connection, in chunks of size
+// bytes, until it must end, then closes it and counts the end. With
 // Options.Secure, the stream is asked again once the connection has
 // subscribed, before its first byte: a different hub, a passphrase other
-// than pass (the one it was admitted under) or no stream ends it with
-// errRevoked.
-func (s *Server) serve(conn srt.Conn, h *hub.Hub, name, key, pass string, size int) {
+// than the one it was admitted under or no stream ends it with errRevoked.
+// With Options.Sessions, the connection is a session for its life, whose
+// revoke (the kick func) ends it with errKicked.
+func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
+	h, name, pass := a.h, a.name, a.pass
 	ctx, cancel := context.WithCancelCause(s.ctx)
 	defer cancel(errDone)
+	// The kick only signals (R-SE11): the loop below sees the context end.
+	sess := s.opt.Sessions.Open(a.g, sessions.Detail{}, func() { cancel(errKicked) })
 	var bg sync.WaitGroup
 	bg.Go(func() {
 		// Read returns once gosrt closes the connection: the peer's
@@ -645,6 +737,7 @@ func (s *Server) serve(conn srt.Conn, h *hub.Hub, name, key, pass string, size i
 		out = s.wrap(conn)
 	}
 	w := newWriter(ctx, cancel, out, size, s.opt.StallTimeout, &s.full)
+	w.sess = sess
 	if secure := s.opt.Secure; secure != nil {
 		// Called by the writer from this connection's stream, never under
 		// s.mu: tsstream subscribes before its first Meter or Sink call.
@@ -673,6 +766,7 @@ func (s *Server) serve(conn srt.Conn, h *hub.Hub, name, key, pass string, size i
 	cancel(errDone)
 	_ = conn.Close() // ends the reader
 	bg.Wait()
+	sess.CloseWith(why.metric())
 	s.finish(name, key, &why, st)
 }
 
@@ -707,6 +801,8 @@ func classify(ctx context.Context, st tsstream.Stats, err error) end {
 			return endGone
 		case errors.Is(cause, errRevoked):
 			return endHubClosed
+		case errors.Is(cause, errKicked):
+			return endRevoked
 		}
 	}
 	if err != nil {
@@ -747,6 +843,8 @@ func (s *Server) finish(name, key string, why *end, st tsstream.Stats) {
 		s.stats.EndedHubClosed++
 	case endError:
 		s.stats.EndedError++
+	case endRevoked:
+		s.stats.EndedRevoked++
 	}
 }
 
@@ -832,6 +930,8 @@ type writer struct {
 	// Write, whether the connection may still be served; false cancels it
 	// with errRevoked before any byte is written.
 	admit func() bool
+	// sess counts the bytes queued; nil without Options.Sessions.
+	sess *sessions.Session
 }
 
 func newWriter(ctx context.Context, cancel context.CancelCauseFunc, w io.Writer, size int, stall time.Duration, full *atomic.Uint64) *writer {
@@ -956,6 +1056,7 @@ func (w *writer) chunk(b []byte) error {
 	for {
 		_, err := w.w.Write(b)
 		if err == nil {
+			w.sess.Add(len(b))
 			return nil
 		}
 		if w.ctx.Err() != nil {
