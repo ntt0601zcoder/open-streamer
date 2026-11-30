@@ -1,8 +1,9 @@
 // Package config is the server's one configuration file: a YAML document
 // with a version and six sections, server (listen addresses and TLS
 // listen addresses, apps, the TLS certificate pair, the transcoder binary,
-// the assets directory, logging), users (names, roles
-// and PBKDF2 password hashes), sessions (play sessions and tokens,
+// the assets directory, logging), users (names, roles viewer, editor or
+// token, PBKDF2 password hashes, and optionally the streams a user may mint
+// play tokens for), sessions (play sessions and tokens,
 // optional), vod (the VOD library's mounts, optional), webhooks (where
 // events are sent, optional) and streams (stream documents, as in
 // internal/spec).

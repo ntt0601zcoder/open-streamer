@@ -6,21 +6,29 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
 // Role is what a user may do.
 type Role string
 
-// The two roles: a viewer reads, an editor reads and writes.
+// The roles: a viewer reads, an editor reads and writes.
 const (
 	Viewer Role = "viewer"
 	Editor Role = "editor"
+	// Token is the role of a user that may only mint play tokens (R-SE21).
+	// It is outside the order of Viewer and Editor: Allows is false with it
+	// on either side.
+	Token Role = "token"
 )
 
 // Allows reports whether r may do what need may: an editor allows both
-// roles, a viewer allows viewer. An unknown role allows nothing and is
-// allowed by nothing.
+// viewer and editor, a viewer allows viewer. Token allows nothing and is
+// allowed by nothing: a route takes a token user only by saying so itself
+// (R-SE21). An unknown role allows nothing and is allowed by nothing.
 func (r Role) Allows(need Role) bool {
 	if need != Viewer && need != Editor {
 		return false
@@ -30,6 +38,8 @@ func (r Role) Allows(need Role) bool {
 		return true
 	case Viewer:
 		return need == Viewer
+	case Token:
+		return false
 	default:
 		return false
 	}
@@ -40,6 +50,9 @@ type User struct {
 	Name string
 	Role Role
 	Hash Hash
+	// Streams, when not nil, are the only streams the user may mint a token
+	// for. It limits minting only, not what the role allows otherwise.
+	Streams []string
 }
 
 // The errors of Verify.
@@ -74,6 +87,10 @@ type userEntry struct {
 	role Role
 	hash Hash
 	str  string // hash.String(), for Equal
+	// streams is User.Streams in order, for Equal; nil when absent.
+	streams []string
+	// mint is streams as a set, for MayMint; nil when absent.
+	mint map[string]struct{}
 }
 
 // Users is an immutable set of users, apart from the logins it remembers.
@@ -85,9 +102,12 @@ type Users struct {
 }
 
 // NewUsers refuses: a name not matching ^[a-z0-9][a-z0-9._-]{0,31}$, a
-// duplicate name, a role other than viewer or editor, more than MaxUsers,
-// a list without an editor, and a hash with no usable key, salt or
-// iteration count. It runs no PBKDF2. Its errors never contain a hash.
+// duplicate name, a role other than viewer, editor or token, more than
+// MaxUsers, a list without an editor (a token user is not one), a hash with
+// no usable key, salt or iteration count, and a Streams that is empty but
+// not nil, holds a name that is no stream name (spec.ValidName) or a
+// repeat, or has more than spec.MaxStreams entries. It runs no PBKDF2. Its
+// errors never contain a hash.
 func NewUsers(list []User) (*Users, error) {
 	if len(list) > MaxUsers {
 		return nil, fmt.Errorf("auth: users: more than %d users", MaxUsers)
@@ -107,9 +127,13 @@ func NewUsers(list []User) (*Users, error) {
 		switch usr.Role {
 		case Editor:
 			editor = true
-		case Viewer:
+		case Viewer, Token:
 		default:
-			return nil, fmt.Errorf("auth: users: user %q: role must be viewer or editor", usr.Name)
+			return nil, fmt.Errorf("auth: users: user %q: role must be viewer, editor or token", usr.Name)
+		}
+		streams, mint, err := checkStreams(usr.Streams)
+		if err != nil {
+			return nil, fmt.Errorf("auth: users: user %q: streams: %w", usr.Name, err)
 		}
 		h := usr.Hash
 		if h.Iterations < 1 || h.Iterations > MaxIterations || len(h.Salt) < minSaltBytes || len(h.Key) != KeyBytes {
@@ -120,12 +144,37 @@ func NewUsers(list []User) (*Users, error) {
 			Salt:       append([]byte(nil), h.Salt...),
 			Key:        append([]byte(nil), h.Key...),
 		}
-		u.byName[usr.Name] = userEntry{role: usr.Role, hash: h, str: h.String()}
+		u.byName[usr.Name] = userEntry{role: usr.Role, hash: h, str: h.String(), streams: streams, mint: mint}
 	}
 	if !editor {
 		return nil, errors.New("auth: users: no editor")
 	}
 	return u, nil
+}
+
+// checkStreams checks a user's Streams and returns a copy of it and its
+// set, both nil for a nil list.
+func checkStreams(list []string) ([]string, map[string]struct{}, error) {
+	if list == nil {
+		return nil, nil, nil
+	}
+	switch {
+	case len(list) == 0:
+		return nil, nil, errors.New("lists no stream")
+	case len(list) > spec.MaxStreams:
+		return nil, nil, fmt.Errorf("%d streams, want at most %d", len(list), spec.MaxStreams)
+	}
+	set := make(map[string]struct{}, len(list))
+	for i, s := range list {
+		if !spec.ValidName(s) {
+			return nil, nil, fmt.Errorf("entry %d is no stream name", i+1)
+		}
+		if _, dup := set[s]; dup {
+			return nil, nil, fmt.Errorf("%q appears twice", s)
+		}
+		set[s] = struct{}{}
+	}
+	return slices.Clone(list), set, nil
 }
 
 // validName reports whether name matches ^[a-z0-9][a-z0-9._-]{0,31}$.
@@ -148,8 +197,9 @@ func validName(name string) bool {
 // Len is the number of users.
 func (u *Users) Len() int { return len(u.byName) }
 
-// Equal reports whether list has the same names with the same role and the
-// same hash string as u, in any order.
+// Equal reports whether list has the same names with the same role, the
+// same hash string and the same Streams (nil or not, in the same order) as
+// u, in any order of the users.
 func (u *Users) Equal(list []User) bool {
 	if len(list) != len(u.byName) {
 		return false
@@ -160,12 +210,37 @@ func (u *Users) Equal(list []User) bool {
 		if !ok || e.role != usr.Role || e.str != usr.Hash.String() {
 			return false
 		}
+		if (e.streams == nil) != (usr.Streams == nil) || !slices.Equal(e.streams, usr.Streams) {
+			return false
+		}
 		if _, dup := seen[usr.Name]; dup {
 			return false
 		}
 		seen[usr.Name] = struct{}{}
 	}
 	return true
+}
+
+// MayMint reports whether the user named name may mint a token for stream:
+// its role is Editor or Token, and its Streams is nil or holds the stream.
+// An unknown name may not.
+func (u *Users) MayMint(name, stream string) bool {
+	e, ok := u.byName[name]
+	if !ok {
+		return false
+	}
+	switch e.role {
+	case Editor, Token:
+	case Viewer:
+		return false
+	default:
+		return false
+	}
+	if e.mint == nil {
+		return true
+	}
+	_, in := e.mint[stream]
+	return in
 }
 
 // tag is HMAC-SHA-256(rememberKey, name ‖ 0x00 ‖ password). A valid name

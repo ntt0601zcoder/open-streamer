@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -308,7 +309,7 @@ func TestParseUsers(t *testing.T) {
 		{"700000", user("ops", "editor", hashAt(700000)), Options{}, `users[0].password: user "ops": the hash has 700000 iterations, want 600000`, []string{hashAt(700000)}},
 		{"short salt", user("ops", "editor", short), testOpt, `users[0].password: user "ops": auth: parse hash: salt too short`, []string{short}},
 		{"padded", user("ops", "editor", padded), testOpt, `users[0].password: user "ops": auth: parse hash`, []string{padded}},
-		{"role admin", user("ops", "editor", h) + user("watch", "admin", h), testOpt, `users[1].role: user "watch": want viewer or editor`, nil},
+		{"role admin", user("ops", "editor", h) + user("watch", "admin", h), testOpt, `users[1].role: user "watch": want viewer, editor or token`, nil},
 		{"two ops", user("ops", "editor", h) + user("ops", "viewer", h), testOpt, `users[1].name: user "ops" appears twice`, nil},
 		{"bad name", user("ops", "editor", h) + user("Hunter2", "viewer", h), testOpt, `users[1].name: must match ^[a-z0-9][a-z0-9._-]{0,31}$`, []string{"Hunter2"}},
 		{"no editor", user("watch", "viewer", h), testOpt, "users: no editor", nil},
@@ -333,6 +334,93 @@ func TestParseUsers(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 2, p.Users.Len())
 	})
+}
+
+// userYAML is one users entry with extra lines (already indented by 4).
+func userYAML(name, role string, extra ...string) string {
+	s := "  - name: " + name + "\n    role: " + role + "\n    password: \"" + hashAt(1000) + "\"\n"
+	for _, e := range extra {
+		s += "    " + e + "\n"
+	}
+	return s
+}
+
+func TestUsersTokenRole(t *testing.T) {
+	p, err := Parse([]byte("version: 1\nusers:\n"+userYAML("ops", "editor")+userYAML("minter", "token")), testOpt)
+	require.NoError(t, err)
+	assert.Equal(t, 2, p.Users.Len())
+	assert.Equal(t, auth.Token, p.UserList[1].Role)
+	assert.True(t, p.Users.MayMint("minter", "cam"))
+	assert.True(t, p.Users.Equal(p.UserList))
+
+	for name, users := range map[string]string{
+		"token only":       userYAML("minter", "token"),
+		"token and viewer": userYAML("minter", "token") + userYAML("watch", "viewer"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte("version: 1\nusers:\n"+users), testOpt)
+			var es Errors
+			require.ErrorAs(t, err, &es)
+			require.Len(t, es, 1, err.Error())
+			assert.Equal(t, "users: no editor", es[0].Error())
+		})
+	}
+
+	_, err = Parse([]byte("version: 1\nusers:\n"+userYAML("x", "admin")+userYAML("ops", "editor")), testOpt)
+	require.ErrorContains(t, err, `users[0].role: user "x": want viewer, editor or token`)
+}
+
+func TestUsersStreams(t *testing.T) {
+	p, err := Parse([]byte("version: 1\nusers:\n"+
+		userYAML("ops", "editor", "streams: [cam, cam2]")+
+		userYAML("minter", "token", "streams: [cam, cam2]")+
+		userYAML("watch", "viewer", "streams: [cam, cam2]")+
+		userYAML("all", "token")), testOpt)
+	require.NoError(t, err)
+	for i := range 3 {
+		assert.Equal(t, []string{"cam", "cam2"}, p.UserList[i].Streams, p.UserList[i].Name)
+		assert.Equal(t, []string{"cam", "cam2"}, p.Doc.Users[i].Streams, p.UserList[i].Name)
+	}
+	assert.Nil(t, p.UserList[3].Streams, "absent")
+	assert.Nil(t, p.Doc.Users[3].Streams, "absent")
+	assert.True(t, p.Users.Equal(p.UserList))
+	// The list is a mint limit, and a name need not be a stream of the config.
+	assert.True(t, p.Users.MayMint("ops", "cam2"))
+	assert.False(t, p.Users.MayMint("ops", "other"))
+	assert.False(t, p.Users.MayMint("watch", "cam"))
+	assert.True(t, p.Users.MayMint("all", "other"))
+
+	// A document without streams is written without it, as before; one with
+	// it keeps it.
+	b, err := yaml.Marshal(p.Doc.Users[3])
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "streams")
+	b, err = yaml.Marshal(p.Doc.Users[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "streams:")
+
+	many := make([]string, spec.MaxStreams+1)
+	for i := range many {
+		many[i] = "s" + strconv.Itoa(i)
+	}
+	for _, c := range []struct{ name, streams, want string }{
+		{"empty", "streams: []", "users[1].streams: lists no stream; omit it for every stream"},
+		{"bad name", "streams: [cam, Not_A_Name]", `users[1].streams[1]: user "minter": no stream name`},
+		{"repeat", "streams: [cam, cam2, cam]", `users[1].streams[2]: user "minter": stream "cam" appears twice`},
+		{"1001", "streams: [" + strings.Join(many, ", ") + "]", `users[1].streams: user "minter": 1001 streams, want at most 1000`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Parse([]byte("version: 1\nusers:\n"+userYAML("ops", "editor")+userYAML("minter", "token", c.streams)), testOpt)
+			var es Errors
+			require.ErrorAs(t, err, &es)
+			require.Len(t, es, 1, err.Error())
+			assert.Equal(t, c.want, es[0].Error())
+			assert.NotContains(t, err.Error(), hashAt(1000))
+			assert.NotContains(t, err.Error(), "MDEy")
+		})
+	}
+	_, err = Parse([]byte("version: 1\nusers:\n"+userYAML("ops", "editor")+userYAML("minter", "token", "streams: ["+strings.Join(many[:spec.MaxStreams], ", ")+"]")), testOpt)
+	require.NoError(t, err, "1000 entries")
 }
 
 func TestRequiredIterations(t *testing.T) {

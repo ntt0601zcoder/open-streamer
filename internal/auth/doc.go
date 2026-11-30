@@ -1,9 +1,12 @@
 // Package auth holds the API's users, their PBKDF2-SHA-256 password hashes
 // and the failed-login limiter.
 //
-// A user is a name, a role (viewer reads, editor reads and writes) and a
-// hash in the form pbkdf2-sha256$<iterations>$<salt>$<key>, salt and key
-// in unpadded standard base64. The package starts no goroutine.
+// A user is a name, a role (viewer reads, editor reads and writes, token
+// only mints play tokens and is outside that order), a hash in the form
+// pbkdf2-sha256$<iterations>$<salt>$<key>, salt and key in unpadded
+// standard base64, and an optional list of the streams it may mint a token
+// for (Users.MayMint). A token user logs in as every user does, through the
+// steps below. The package starts no goroutine.
 //
 // A caller checking HTTP Basic credentials follows this order:
 //

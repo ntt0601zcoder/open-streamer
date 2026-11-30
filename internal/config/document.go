@@ -53,8 +53,12 @@ type Document struct {
 // User is one entry of the users section.
 type User struct {
 	Name     string `yaml:"name"`
-	Role     string `yaml:"role"`     // "viewer" or "editor"
+	Role     string `yaml:"role"`     // "viewer", "editor" or "token"
 	Password string `yaml:"password"` // a hash made by openstreamer hash-password
+	// Streams, optional, are the only streams the user may mint a token for
+	// (R-SE21); absent, every stream. A document without it is written
+	// without it, as before.
+	Streams []string `yaml:"streams,omitempty"`
 }
 
 // Options tune Parse. RequiredIterations, tests only, is the iteration
@@ -539,10 +543,11 @@ func checkUsers(list []User, opt Options) ([]auth.User, *auth.Users, []error) {
 		switch role {
 		case auth.Editor:
 			editor = true
-		case auth.Viewer:
+		case auth.Viewer, auth.Token:
 		default:
-			errs = append(errs, fmt.Errorf("users[%d].role: %swant viewer or editor", i, who))
+			errs = append(errs, fmt.Errorf("users[%d].role: %swant viewer, editor or token", i, who))
 		}
+		errs = append(errs, checkUserStreams(i, who, u.Streams)...)
 		h, err := auth.ParseHash(u.Password, 1)
 		switch {
 		case err != nil:
@@ -550,7 +555,7 @@ func checkUsers(list []User, opt Options) ([]auth.User, *auth.Users, []error) {
 		case h.Iterations != required:
 			errs = append(errs, fmt.Errorf("users[%d].password: %sthe hash has %d iterations, want %d", i, who, h.Iterations, required))
 		}
-		out = append(out, auth.User{Name: u.Name, Role: role, Hash: h})
+		out = append(out, auth.User{Name: u.Name, Role: role, Hash: h, Streams: u.Streams})
 	}
 	if !editor {
 		errs = append(errs, errors.New("users: no editor"))
@@ -563,4 +568,31 @@ func checkUsers(list []User, opt Options) ([]auth.User, *auth.Users, []error) {
 		return nil, nil, []error{fmt.Errorf("users: %w", err)}
 	}
 	return out, users, nil
+}
+
+// checkUserStreams checks users[i].streams: absent, or 1 to spec.MaxStreams
+// stream names (spec.ValidName), each once. A name need not be a stream of
+// the config. who is checkUsers' "user %q: " or "".
+func checkUserStreams(i int, who string, list []string) []error {
+	switch {
+	case list == nil:
+		return nil
+	case len(list) == 0:
+		return []error{fmt.Errorf("users[%d].streams: lists no stream; omit it for every stream", i)}
+	case len(list) > spec.MaxStreams:
+		// Not looked at one by one, as the users themselves.
+		return []error{fmt.Errorf("users[%d].streams: %s%d streams, want at most %d", i, who, len(list), spec.MaxStreams)}
+	}
+	var errs []error
+	seen := make(map[string]bool, len(list))
+	for j, s := range list {
+		switch {
+		case !spec.ValidName(s):
+			errs = append(errs, fmt.Errorf("users[%d].streams[%d]: %sno stream name", i, j, who))
+		case seen[s]:
+			errs = append(errs, fmt.Errorf("users[%d].streams[%d]: %sstream %q appears twice", i, j, who, s))
+		}
+		seen[s] = true
+	}
+	return errs
 }

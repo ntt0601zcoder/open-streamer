@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
 // testHash hashes at 1000 iterations so the tests stay fast; the dummy
@@ -458,4 +460,151 @@ func TestRecallWhileRemembering(t *testing.T) {
 		}
 		wg.Wait()
 	}
+}
+
+func TestRoleAllowsToken(t *testing.T) {
+	for _, need := range []Role{Viewer, Editor, Token} {
+		assert.False(t, Token.Allows(need), "token allows %s", need)
+	}
+	assert.False(t, Viewer.Allows(Token))
+	assert.False(t, Editor.Allows(Token))
+	// The viewer and editor rows are as before.
+	assert.True(t, Editor.Allows(Editor))
+	assert.True(t, Editor.Allows(Viewer))
+	assert.True(t, Viewer.Allows(Viewer))
+	assert.False(t, Viewer.Allows(Editor))
+}
+
+func TestMayMint(t *testing.T) {
+	h := testHash("some password 1")
+	u, err := NewUsers([]User{
+		{Name: "ed", Role: Editor, Hash: h},
+		{Name: "ed-a", Role: Editor, Hash: h, Streams: []string{"a"}},
+		{Name: "tok", Role: Token, Hash: h},
+		{Name: "tok-ab", Role: Token, Hash: h, Streams: []string{"a", "b"}},
+		{Name: "view", Role: Viewer, Hash: h},
+		{Name: "view-a", Role: Viewer, Hash: h, Streams: []string{"a"}},
+	})
+	require.NoError(t, err)
+	for _, c := range []struct {
+		name, stream string
+		want         bool
+	}{
+		{"ed", "a", true},
+		{"ed", "zz", true},
+		{"ed-a", "a", true},
+		{"ed-a", "b", false},
+		{"tok", "a", true},
+		{"tok", "zz", true},
+		{"tok-ab", "a", true},
+		{"tok-ab", "b", true},
+		{"tok-ab", "c", false},
+		{"view", "a", false},
+		{"view-a", "a", false},
+		{"view-a", "b", false},
+		{"nobody", "a", false},
+		{"", "a", false},
+	} {
+		assert.Equal(t, c.want, u.MayMint(c.name, c.stream), "%s for %s", c.name, c.stream)
+	}
+}
+
+func TestNewUsersStreams(t *testing.T) {
+	h := testHash("some password 1")
+	ed := User{Name: "ops", Role: Editor, Hash: h}
+	with := func(streams []string) []User {
+		return []User{ed, {Name: "x", Role: Token, Hash: h, Streams: streams}}
+	}
+	many := make([]string, 0, spec.MaxStreams+1)
+	for i := range spec.MaxStreams + 1 {
+		many = append(many, fmt.Sprintf("s%d", i))
+	}
+	for name, list := range map[string][]User{
+		"empty":       with([]string{}),
+		"bad name":    with([]string{"Not_A_Name"}),
+		"device name": with([]string{"a", "con"}),
+		"repeat":      with([]string{"a", "b", "a"}),
+		"too many":    with(many),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewUsers(list)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `user "x": streams`)
+			assert.NotContains(t, err.Error(), h.String())
+		})
+	}
+	_, err := NewUsers(with(many[:spec.MaxStreams]))
+	require.NoError(t, err)
+
+	// A token user is not an editor.
+	_, err = NewUsers([]User{{Name: "x", Role: Token, Hash: h}})
+	require.ErrorContains(t, err, "no editor")
+	_, err = NewUsers([]User{{Name: "x", Role: Token, Hash: h}, {Name: "y", Role: Viewer, Hash: h}})
+	require.ErrorContains(t, err, "no editor")
+
+	// The set does not share the caller's slice.
+	list := with([]string{"a"})
+	u, err := NewUsers(list)
+	require.NoError(t, err)
+	list[1].Streams[0] = "b"
+	assert.True(t, u.MayMint("x", "a"))
+	assert.False(t, u.MayMint("x", "b"))
+}
+
+func TestUsersEqualStreams(t *testing.T) {
+	h := testHash("password one 1")
+	list := []User{
+		{Name: "ops", Role: Editor, Hash: h},
+		{Name: "tok", Role: Token, Hash: h, Streams: []string{"a", "b"}},
+	}
+	u, err := NewUsers(list)
+	require.NoError(t, err)
+	assert.True(t, u.Equal(list))
+	assert.True(t, u.Equal([]User{list[1], list[0]}))
+
+	other := func(ops, tok []string) []User {
+		return []User{
+			{Name: "ops", Role: Editor, Hash: h, Streams: ops},
+			{Name: "tok", Role: Token, Hash: h, Streams: tok},
+		}
+	}
+	assert.True(t, u.Equal(other(nil, []string{"a", "b"})))
+	assert.False(t, u.Equal(other([]string{"a"}, []string{"a", "b"})), "nil against [a]")
+	assert.False(t, u.Equal(other(nil, nil)), "[a b] against nil")
+	assert.False(t, u.Equal(other(nil, []string{"b", "a"})), "order")
+	assert.False(t, u.Equal(other(nil, []string{"a"})), "one fewer")
+	assert.False(t, u.Equal(other(nil, []string{"a", "b", "c"})), "one more")
+}
+
+func TestVerifyTokenUser(t *testing.T) {
+	const tokPass = "token password 1"
+	u, err := NewUsers([]User{
+		{Name: "ops", Role: Editor, Hash: testHash(edPass)},
+		{Name: "minter", Role: Token, Hash: testHash(tokPass), Streams: []string{"cam"}},
+	})
+	require.NoError(t, err)
+	n := countHashes(t)
+	ctx := context.Background()
+
+	_, m := u.Recall("minter", tokPass)
+	assert.Equal(t, Unknown, m)
+	_, err = u.Verify(ctx, "minter", "wrong password 1")
+	require.ErrorIs(t, err, ErrBadCredentials)
+
+	base := n.Load()
+	role, err := u.Verify(ctx, "minter", tokPass)
+	require.NoError(t, err)
+	assert.Equal(t, Token, role)
+	assert.Equal(t, base+1, n.Load(), "one PBKDF2, as for every user")
+
+	base = n.Load()
+	role, m = u.Recall("minter", tokPass)
+	assert.Equal(t, Match, m)
+	assert.Equal(t, Token, role)
+	role, ok := u.Remembered("minter", tokPass)
+	assert.True(t, ok)
+	assert.Equal(t, Token, role)
+	_, m = u.Recall("minter", "wrong password 1")
+	assert.Equal(t, Mismatch, m)
+	assert.Equal(t, base, n.Load(), "Recall runs PBKDF2")
 }
