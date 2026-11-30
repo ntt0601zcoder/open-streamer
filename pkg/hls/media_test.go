@@ -144,9 +144,12 @@ func TestMediaPlaylistType(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.Type)
 
-	// RFC 8216 allows only VOD and EVENT; the error does not quote the value.
-	_, err = ParseMedia([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:LIVE\n#EXTINF:2,\na.ts\n"))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "PLAYLIST-TYPE")
-	assert.NotContains(t, err.Error(), "LIVE")
+	// RFC 8216 allows only VOD and EVENT. Any other value parses like an
+	// unknown tag: no error, Type empty.
+	for _, val := range []string{"LIVE", "vod", ""} {
+		got, err = ParseMedia([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:" + val + "\n#EXTINF:2,\na.ts\n"))
+		require.NoError(t, err, val)
+		assert.Empty(t, got.Type, val)
+		assert.Len(t, got.Segments, 1, val)
+	}
 }

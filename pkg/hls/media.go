@@ -48,8 +48,9 @@ type MediaPlaylist struct {
 	Segments                []Segment
 	Ended                   bool
 	// Type is EXT-X-PLAYLIST-TYPE: "", "VOD" or "EVENT". Encode writes the
-	// tag after EXT-X-TARGETDURATION when it is not empty; ParseMedia reads it
-	// and refuses any other value.
+	// tag after EXT-X-TARGETDURATION when it is not empty. ParseMedia sets it
+	// only to VOD or EVENT and leaves it empty for any other value, so a
+	// parsed Type never carries source text.
 	Type string
 }
 
@@ -107,8 +108,8 @@ func (p MediaPlaylist) Encode() []byte {
 	return []byte(b.String())
 }
 
-// ParseMedia parses a media playlist. Unknown tags are ignored; an
-// EXT-X-PLAYLIST-TYPE other than VOD or EVENT is an error. EXT-X-MAP and
+// ParseMedia parses a media playlist. Unknown tags are ignored, and so is
+// an EXT-X-PLAYLIST-TYPE other than VOD or EVENT (Type stays empty). EXT-X-MAP and
 // EXT-X-KEY are carried to every following segment, EXT-X-GAP applies to the
 // next segment only. An EXT-X-BYTERANGE
 // without an offset starts where the previous range of the same URI ended.
@@ -154,7 +155,7 @@ func ParseMedia(b []byte) (MediaPlaylist, error) {
 		case "#EXT-X-TARGETDURATION":
 			p.TargetDuration, err = strconv.Atoi(val)
 		case "#EXT-X-PLAYLIST-TYPE":
-			p.Type, err = parsePlaylistType(val)
+			p.Type = parsePlaylistType(val)
 		case "#EXT-X-MEDIA-SEQUENCE":
 			p.MediaSequence, err = strconv.ParseUint(val, 10, 64)
 		case "#EXT-X-DISCONTINUITY-SEQUENCE":
@@ -188,13 +189,15 @@ func ParseMedia(b []byte) (MediaPlaylist, error) {
 	return p, nil
 }
 
-// parsePlaylistType accepts the two values RFC 8216 section 4.3.3.5 defines.
-func parsePlaylistType(val string) (string, error) {
+// parsePlaylistType returns val when it is one of the two values RFC 8216
+// section 4.3.3.5 defines, and "" otherwise: the read is lenient, like other
+// unknown tags, so a source that writes another value still parses.
+func parsePlaylistType(val string) string {
 	switch val {
 	case "VOD", "EVENT":
-		return val, nil
+		return val
 	}
-	return "", errors.New("unknown value")
+	return ""
 }
 
 func parseMapURI(val string) (string, error) {
