@@ -232,24 +232,57 @@ func FuzzReadRecords(f *testing.F) {
 	})
 }
 
-func TestRecordBoundsDecoding(t *testing.T) {
-	// body returns a segment body of n objects: the record, n-2 parts with a long label, and an empty part.
-	body := func(n int) []byte {
-		b := []byte(`{"t":"s","parts":[`)
-		b = append(b, bytes.Repeat([]byte(`{"r":"`+strings.Repeat("x", 230)+`"},`), n-2)...)
-		return append(b, `{}]}`...)
-	}
-	_, err := readOne(t, frame(body(maxObjects+1)))
-	require.ErrorIs(t, err, errTorn, "more objects than a record can hold")
-
-	b := body(maxObjects)
-	require.LessOrEqual(t, len(b), maxBody)
+// allocated returns the bytes f allocates.
+func allocated(f func()) uint64 {
 	var m1, m2 runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&m1)
-	r, err := readOne(t, frame(b))
+	f()
 	runtime.ReadMemStats(&m2)
+	return m2.TotalAlloc - m1.TotalAlloc
+}
+
+// fill returns prefix, elem repeated to make the body as close to n bytes as it fits, and suffix.
+func fill(prefix, elem, suffix string, n int) []byte {
+	b := []byte(prefix)
+	b = append(b, bytes.Repeat([]byte(elem), (n-len(prefix)-len(suffix))/len(elem))...)
+	return append(b, suffix...)
+}
+
+func TestRecordBoundsDecoding(t *testing.T) {
+	// 1 MiB bodies of many small values: refused before decoding, so they allocate almost nothing.
+	for name, b := range map[string][]byte{
+		"empty objects": fill(`{"t":"s","parts":[`, `{},`, `{}]}`, maxBody),
+		"numbers":       fill(`{"t":"s","parts":[`, `1,`, `1]}`, maxBody),
+		"empty arrays":  fill(`{"t":"s","parts":[`, `[],`, `[]]}`, maxBody),
+		"empty strings": fill(`{"t":"s","parts":[`, `"",`, `""]}`, maxBody),
+		"a map":         fill(`{"t":"s","gaps":{`, `"v1":1,`, `"v2":1}}`, maxBody),
+	} {
+		require.LessOrEqual(t, len(b), maxBody, name)
+		var err error
+		framed := frame(b)
+		n := allocated(func() { _, err = readOne(t, framed) })
+		require.ErrorIs(t, err, errTorn, name)
+		// The reader's own buffers: the body (1 MiB) and bufio's 64 KiB. Decoded, these were 120 to 270 MiB.
+		assert.Less(t, n, uint64(maxBody+256<<10), "%s: %d bytes allocated", name, n)
+	}
+
+	// body returns a segment body of n parts with a long label: 2 values each, and 1 for the record.
+	body := func(n int) []byte {
+		b := []byte(`{"t":"s","parts":[`)
+		b = append(b, bytes.Repeat([]byte(`{"r":"`+strings.Repeat("x", 230)+`"},`), n-1)...)
+		return append(b, `{}]}`...)
+	}
+	worst := body((maxTokens - 1) / 2)
+	require.Equal(t, maxTokens, tokens(worst))
+	_, err := readOne(t, frame(append([]byte(`{"t":"s","x":[],`), worst[1:]...)))
+	require.ErrorIs(t, err, errTorn, "one value more than a record can hold")
+
+	require.LessOrEqual(t, len(worst), maxBody)
+	var r record
+	framed := frame(worst)
+	n := allocated(func() { r, err = readOne(t, framed) })
 	require.NoError(t, err)
-	require.Len(t, r.s.Parts, maxObjects-1)
-	assert.Less(t, m2.TotalAlloc-m1.TotalAlloc, uint64(8<<20), "decoding the worst record allocates a few MiB")
+	require.Len(t, r.s.Parts, (maxTokens-1)/2)
+	assert.Less(t, n, uint64(8<<20), "decoding the worst record allocates a few MiB, not %d", n)
 }

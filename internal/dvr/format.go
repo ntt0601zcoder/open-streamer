@@ -2,7 +2,6 @@ package dvr
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -121,9 +120,23 @@ const (
 	minBody = 2       // "{}"
 	maxBody = 1 << 20 // 1 MiB
 
-	// maxObjects bounds the '{' in a body: a segment of a 64-track ladder with a gap map for each is under 200.
-	maxObjects = 4096
+	// maxTokens bounds the '{', '[' and ',' in a body, so the objects, arrays and elements a decode allocates: a
+	// segment of a 64-track ladder with a gap map for each has under 900 (about 10 per part, 3 per gap entry).
+	maxTokens = 4096
 )
+
+// tokens counts the bytes of a JSON body that open an object or an array or separate two elements or fields:
+// what bounds the values a decode of it allocates, whatever their kind. Bytes inside strings count too, so the
+// count is never below the real one.
+func tokens(body []byte) int {
+	n := 0
+	for _, c := range body {
+		if c == '{' || c == '[' || c == ',' {
+			n++
+		}
+	}
+	return n
+}
 
 // The kinds of version 1, by "t".
 const (
@@ -182,7 +195,8 @@ func (r *record) body() (any, error) {
 	return nil, errors.New("dvr: chunk: encode: unknown record kind")
 }
 
-// encodeRecord returns the record framed: length, CRC and JSON body. A body over 1 MiB is refused.
+// encodeRecord returns the record framed: length, CRC and JSON body. A body the reader would refuse (over 1 MiB,
+// or over maxTokens) is refused here, so the writer never writes a record that makes recovery cut the chunk.
 func encodeRecord(r *record) ([]byte, error) {
 	v, err := r.body()
 	if err != nil {
@@ -192,8 +206,11 @@ func encodeRecord(r *record) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dvr: chunk: encode: %w", err)
 	}
-	if len(body) > maxBody {
+	switch {
+	case len(body) > maxBody:
 		return nil, errors.New("dvr: chunk: encode: a record over 1 MiB")
+	case tokens(body) > maxTokens:
+		return nil, errors.New("dvr: chunk: encode: a record of too many values")
 	}
 	return frame(body), nil
 }
@@ -210,9 +227,10 @@ func frame(body []byte) []byte {
 // decodeBody decodes a body whose framing and CRC are good. A body that is not a JSON object of a known kind, or
 // whose fields do not decode, is errTorn. Unknown fields are ignored: a new field needs no version (R-DV7).
 func decodeBody(body []byte) (record, error) {
-	// Decoding allocates far more than the body for many small objects (1 MiB of "{}," is 120 MiB of parts): a
-	// body is refused before it is decoded when it could hold more objects than any record of a real recording.
-	if bytes.Count(body, []byte("{")) > maxObjects {
+	// Decoding allocates far more than the body for many small values (1 MiB of "{}," is 120 MiB of parts, of
+	// "1," 266 MiB before it fails): a body is refused before it is decoded when it could hold more values than
+	// any record of a real recording.
+	if tokens(body) > maxTokens {
 		return record{}, errTorn
 	}
 	r := record{}

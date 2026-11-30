@@ -757,6 +757,24 @@ func TestReadSummaryRefuses(t *testing.T) {
 	require.NoError(t, os.WriteFile(name, make([]byte, maxSummary+1), 0o640))
 	_, err := readSummary(dir, 3, osFiles)
 	require.Error(t, err)
+	// Under 1 MiB, but more values than a summary holds: refused before decoding.
+	for what, b := range map[string][]byte{
+		"numbers":       fill(`{"v":1,"first":3,"last":3,"ranges":[`, `1,`, `1]}`, maxSummary/2),
+		"empty objects": fill(`{"v":1,"first":3,"last":3,"ranges":[`, `{},`, `{}]}`, maxSummary),
+	} {
+		require.NoError(t, os.WriteFile(name, b, 0o640))
+		n := allocated(func() { _, err = readSummary(dir, 3, osFiles) })
+		require.Error(t, err, what)
+		assert.Less(t, n, uint64(maxSummary+256<<10), "%s: %d bytes allocated", what, n)
+	}
+	// What readSummary refuses is never written.
+	big := summary{V: 1, First: 3, Last: 3, Ranges: make([]rangeRec, maxSummaryTokens)}
+	require.Error(t, writeSummary(dir, 3, big, osFiles))
+	big.Ranges = big.Ranges[:maxSummaryTokens/5]
+	require.NoError(t, writeSummary(dir, 3, big, osFiles), "a summary under both bounds is written")
+	got, err := readSummary(dir, 3, osFiles)
+	require.NoError(t, err)
+	assert.Len(t, got.Ranges, maxSummaryTokens/5)
 	_, err = readSummary(dir, 4, osFiles)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	assert.NotContains(t, err.Error(), dir)
@@ -776,7 +794,7 @@ func TestWriteAtomic(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	require.NoError(t, err)
 	assert.Equal(t, `{"a":1}`, string(b))
-	for _, op := range []string{"open", "write", "sync", "rename"} {
+	for _, op := range []string{"remove", "open", "write", "sync", "rename"} {
 		ffs := newFaultFS()
 		ffs.fail = failOn(op, ".json.tmp", syscall.ENOSPC)
 		if op == "rename" {
@@ -868,4 +886,40 @@ func TestIndexRefuses(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a", "b")
 	require.NoError(t, osFiles.MkdirAll(dir, 0o750))
 	assert.True(t, exists(dir))
+}
+
+func TestWriterRefusesWhatReaderRefuses(t *testing.T) {
+	dir := t.TempDir()
+	w, err := createChunk(dir, 0, osFiles)
+	require.NoError(t, err)
+	require.NoError(t, w.period(testPeriod(0)))
+	const n = 2100 // parts of about 10 values each: over maxTokens, under 1 MiB
+	parts := make([]partRec, n)
+	data := make([][]byte, n)
+	for i := range n {
+		_, err := w.track(videoTrack(0, i), []byte{byte(i)})
+		require.NoError(t, err)
+		parts[i] = partRec{Track: i, Dur: 1}
+		data[i] = []byte{byte(i)}
+	}
+	size := w.size()
+	_, err = w.segment(segRec{Seq: 0, Period: 0, Parts: parts}, data)
+	require.ErrorContains(t, err, "too many values", "a segment of 2 100 parts")
+	require.ErrorContains(t, w.end(endRec{Reason: strings.Repeat("{", 5000)}), "too many values")
+	assert.Equal(t, size, w.size(), "nothing was written")
+
+	// Still usable; what it did write loads, and recovery keeps it.
+	_, err = w.segment(segRec{Seq: 0, Period: 0, Parts: parts[:2]}, data[:2])
+	require.NoError(t, err)
+	require.NoError(t, w.end(endRec{Reason: GapStreamStopped}))
+	sum, err := w.seal(counters{})
+	require.NoError(t, err)
+	assert.Equal(t, GapStreamStopped, sum.End)
+	_, err = loadChunk(dir, 0, osFiles)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(dir, chunkName(0, "sum"))))
+	_, ok, cut, err := recoverChunk(dir, 0, osFiles)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.False(t, cut)
 }

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,15 +16,15 @@ import (
 // segment (ok false), and seals the rest with a summary whose Next is computed from the chunk's own records. cut
 // reports whether anything was truncated or removed beyond the good records. The chunk's own .sum.tmp is removed.
 // Recovering a recovered chunk changes nothing. A chunk whose header's v is above formatVersion is errNewer, and
-// nothing on disk changes.
+// nothing on disk changes. Neither file is opened through a symlink where the platform can refuse it.
 func recoverChunk(dir string, id uint64, fs fileOps) (sum summary, ok, cut bool, err error) {
 	idxName := filepath.Join(dir, chunkName(id, "idx"))
 	datName := filepath.Join(dir, chunkName(id, "dat"))
-	idx, err := fs.OpenFile(idxName, os.O_RDWR, 0)
+	idx, err := fs.OpenFile(idxName, os.O_RDWR|oNoFollow, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		// No index, so no header: whatever .dat holds, nothing names it.
 		cut := false
-		if dat, err := fs.OpenFile(datName, os.O_RDONLY, 0); err == nil {
+		if dat, err := fs.OpenFile(datName, os.O_RDONLY|oNoFollow, 0); err == nil {
 			n, err := fileSize(dat)
 			cut = err == nil && n > 0
 			_ = dat.Close() // read only
@@ -40,7 +39,7 @@ func recoverChunk(dir string, id uint64, fs fileOps) (sum summary, ok, cut bool,
 	if rc.idxSize, err = fileSize(idx); err != nil {
 		return summary{}, false, false, fmt.Errorf("dvr: chunk: recover: %w", err)
 	}
-	rc.dat, err = fs.OpenFile(datName, os.O_RDWR, 0)
+	rc.dat, err = fs.OpenFile(datName, os.O_RDWR|oNoFollow, 0)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		rc.dat = nil
@@ -203,7 +202,8 @@ func removeTemps(dir string, fsys fileOps) error {
 	}
 	var errs []error
 	for _, e := range entries {
-		if e.Type()&fs.ModeType != 0 || !strings.HasSuffix(e.Name(), ".tmp") {
+		// A symlink is removed too (the link, never its target); a directory is left alone.
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tmp") {
 			continue
 		}
 		if err := removeIfExists(fsys, filepath.Join(dir, e.Name())); err != nil {

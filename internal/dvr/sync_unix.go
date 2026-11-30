@@ -22,3 +22,6 @@ func syncDir(dir string) error {
 	}
 	return nil
 }
+
+// oNoFollow makes an open fail on a symlink, so recovery never truncates a file outside the recording.
+const oNoFollow = syscall.O_NOFOLLOW

@@ -763,8 +763,13 @@ func scan(f io.ReaderAt, size int64, id uint64, datSize int64, keep func(r *reco
 	}
 }
 
-// maxSummary bounds a .sum read.
-const maxSummary = 16 << 20
+// The bounds of a .sum, as of a record (maxBody, maxTokens), checked when it is written and when it is read. A real
+// summary is far below both: a chunk spans an hour, and each range starts more than 1 s after the one before, so a
+// chunk has at most about 3 600 ranges of 4 values each (under 300 KB).
+const (
+	maxSummary       = 1 << 20
+	maxSummaryTokens = 1 << 16
+)
 
 // readSummary reads a sealed chunk's .sum. A summary of a newer version is errNewer.
 func readSummary(dir string, id uint64, fs fileOps) (summary, error) {
@@ -784,6 +789,9 @@ func readSummary(dir string, id uint64, fs fileOps) (summary, error) {
 	if n, err := f.ReadAt(b, 0); n < len(b) {
 		return summary{}, fmt.Errorf("dvr: chunk: summary: %w", noPath(err))
 	}
+	if tokens(b) > maxSummaryTokens { // before decoding: see decodeBody
+		return summary{}, errors.New("dvr: chunk: summary: too many values")
+	}
 	var s summary
 	if err := json.Unmarshal(b, &s); err != nil {
 		return summary{}, fmt.Errorf("dvr: chunk: summary: %w", err)
@@ -797,20 +805,28 @@ func readSummary(dir string, id uint64, fs fileOps) (summary, error) {
 	return s, nil
 }
 
-// writeSummary writes a chunk's .sum atomically.
+// writeSummary writes a chunk's .sum atomically. A summary readSummary would refuse is refused here.
 func writeSummary(dir string, id uint64, s summary, fs fileOps) error {
 	b, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("dvr: chunk: summary: %w", err)
+	}
+	if len(b) > maxSummary || tokens(b) > maxSummaryTokens {
+		return errors.New("dvr: chunk: summary: too large")
 	}
 	return writeAtomic(dir, chunkName(id, "sum"), b, fs)
 }
 
 // writeAtomic writes body to dir/name through name.tmp: write, fsync, close, rename, then fsync the directory
 // (R-DV8). When it fails before the rename it removes the temp file, so no .tmp is left and name is untouched.
+// The temp file is removed first and then created exclusively, so a file or symlink planted under its name is
+// never written through.
 func writeAtomic(dir, name string, body []byte, fs fileOps) error {
 	tmp := filepath.Join(dir, name+".tmp")
-	f, err := fs.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fileMode)
+	if err := removeIfExists(fs, tmp); err != nil {
+		return fmt.Errorf("dvr: chunk: write atomically: %w", err)
+	}
+	f, err := fs.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
 	if err != nil {
 		return fmt.Errorf("dvr: chunk: write atomically: %w", noPath(err))
 	}
