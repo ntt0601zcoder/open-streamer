@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
@@ -255,12 +256,20 @@ func (s *Supervisor) Run(ctx context.Context) {
 			return
 		}
 	}
+	if ctx.Err() != nil {
+		return // it never ran: neither stream.started nor stream.stopped
+	}
+	bus := s.env.Events
+	events.StreamStarted.Publish(bus, s.name, events.None{})
+	// Runs first of the defers: before the mailbox closes and Done does.
+	defer events.StreamStopped.Publish(bus, s.name, events.None{})
 	wait := backoffMin
 	for ctx.Err() == nil {
 		reason, lived := stopFailed, time.Duration(0)
+		var msg string // the failure that ended the generation, or its build
 		g, err := s.build(ctx)
 		if err != nil {
-			s.fail("build: ", err)
+			msg = s.fail("build: ", err)
 			s.log.Warn("stream: build failed", "err", err, "retry_in", wait)
 			s.release(nil, stopFailed)
 			s.answerRebuilds()
@@ -268,7 +277,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 			// Starts the outputs and publishes the View.
 			s.reattach(g, spec.Outputs{}, s.spec.Outputs) //nolint:contextcheck // the outputs run under g's context, a child of ctx
 			s.answerRebuilds()
-			reason = s.serve(ctx, g)
+			reason, msg = s.serve(ctx, g)
 			lived = s.now().Sub(g.started)
 			s.teardown(g, reason)
 		}
@@ -280,6 +289,12 @@ func (s *Supervisor) Run(ctx context.Context) {
 			if lived >= healthyLife {
 				wait = backoffMin
 			}
+			s.mu.Lock()
+			restarts := s.restarts
+			s.mu.Unlock()
+			events.StreamFailed.Publish(bus, s.name, events.StreamFailure{
+				Error: events.ErrorText(msg), Restarts: restarts, RetryInMS: wait.Milliseconds(),
+			})
 			if !s.idle(ctx, wait) {
 				return
 			}
@@ -289,11 +304,13 @@ func (s *Supervisor) Run(ctx context.Context) {
 }
 
 // serve applies the queued edits and refreshes to g, in order, until ctx
-// ends, an edit asks for a rebuild, or a part of g ends.
-func (s *Supervisor) serve(ctx context.Context, g *generation) stop {
+// ends, an edit asks for a rebuild, or a part of g ends. It returns why,
+// and for stopFailed the message of the failure that ended g, as fail
+// recorded it: an input error recorded after it does not replace it.
+func (s *Supervisor) serve(ctx context.Context, g *generation) (stop, string) {
 	for {
 		if ctx.Err() != nil {
-			return stopCtx
+			return stopCtx, ""
 		}
 		for {
 			e, ok := s.take()
@@ -320,18 +337,18 @@ func (s *Supervisor) serve(ctx context.Context, g *generation) stop {
 				// failed build. The edits behind it stay queued for that
 				// generation.
 				s.rebuildFor(e)
-				return stopEdit
+				return stopEdit, ""
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return stopCtx
+			return stopCtx, ""
 		case <-s.signal:
 		case <-g.failed:
 			prefix, err := g.failure()
-			s.fail(prefix, err)
+			msg := s.fail(prefix, err)
 			s.log.Warn("stream: generation failed", "generation", g.n, "part", prefix, "err", err)
-			return stopFailed
+			return stopFailed, msg
 		}
 	}
 }
@@ -412,13 +429,14 @@ func (s *Supervisor) answerRebuilds() {
 	s.pending = nil
 }
 
-// fail records the stream's last error, scrubbed of URL secrets. It is safe
-// from any goroutine.
-func (s *Supervisor) fail(prefix string, err error) {
+// fail records the stream's last error, scrubbed of URL secrets, and
+// returns it. It is safe from any goroutine.
+func (s *Supervisor) fail(prefix string, err error) string {
 	msg := prefix + logging.Scrub(err.Error())
 	s.mu.Lock()
 	s.lastErr, s.lastErrAt = msg, time.Now()
 	s.mu.Unlock()
+	return msg
 }
 
 // release ends g's time as the current generation (g is nil after a failed

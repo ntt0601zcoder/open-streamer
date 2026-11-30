@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
@@ -87,6 +88,10 @@ type Env struct {
 	// updated by edits: its judge sets it per edit, and its readers reach
 	// the set in force through mounts, never through this field.
 	VOD vod.Mounts
+	// Events is the bus the Manager and the supervisors publish the
+	// streams' lifecycle on (R-W5); nil publishes nothing. Publish never
+	// waits on a consumer.
+	Events *events.Bus
 
 	// mounts returns the mounts in force, which a VOD reader opens its
 	// file through at every pass: the Manager's VOD. nil means VOD.

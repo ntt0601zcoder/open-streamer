@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
@@ -194,11 +195,7 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		if err != nil {
 			return abandon(fmt.Errorf("transcode: %w", err))
 		}
-		opt.OnEvent = func(ev transcode.Event) {
-			if ev.Kind == transcode.EventExited && ev.Err != nil && alive() {
-				s.fail("transcoder: ", ev.Err)
-			}
-		}
+		opt.OnEvent = s.childEvents("transcoder", alive)
 		if g.tr, err = transcode.New(g.source, opt); err != nil {
 			return abandon(err)
 		}
@@ -218,18 +215,14 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 	}
 	if sp.Thumbnail != nil && g.shot == nil {
 		opt := thumbnailerOf(sp, s.env)
-		opt.OnEvent = func(ev transcode.Event) {
-			if ev.Kind == transcode.EventExited && ev.Err != nil && alive() {
-				s.fail("thumbnailer: ", ev.Err)
-			}
-		}
+		opt.OnEvent = s.childEvents("thumbnailer", alive)
 		if g.nailer, err = transcode.NewThumbnailer(g.source, opt); err != nil {
 			return abandon(err)
 		}
 		g.shot = g.nailer.Shot
 	}
 	for _, p := range sp.Outputs.Push {
-		pusher, err := rtmppush.New(g.single[sp.Name], p.URL, s.env.pushOptions())
+		pusher, err := rtmppush.New(g.single[sp.Name], p.URL, s.pushOptions(g, p.URL))
 		if err != nil {
 			return abandon(fmt.Errorf("push %s: %w", pushID(sp.Name, p.URL), err))
 		}
@@ -249,6 +242,7 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 			switch ev.Kind {
 			case pipeline.EventActive:
 				g.active.Store(true)
+				s.inputActive(g, ev)
 				// R-D7: a listed PID the PMT lacks is no error, so it is
 				// said at debug as the input becomes active, by count and
 				// index: no PID list and no URL. Stats takes the pipeline's
@@ -271,9 +265,11 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 					// vod.Cause returns without a host path.
 					s.fail(fmt.Sprintf("input %d: ", ev.Input), ev.Err)
 					s.log.Warn("stream: input failed", "input", ev.Input, "err", ev.Err, "cause", vod.Cause(ev.Err))
+					s.inputFailed(g, ev)
 				case ev.Err != nil:
 					s.fail(fmt.Sprintf("input %d: ", ev.Input), ev.Err)
 					s.log.Warn("stream: input failed", "input", ev.Input, "err", ev.Err)
+					s.inputFailed(g, ev)
 				}
 			case pipeline.EventDiscontinuity:
 			}
@@ -304,6 +300,92 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 	s.cur, s.pushes, s.backoff = g, nil, false
 	s.mu.Unlock()
 	return g, nil
+}
+
+// childEvents returns the OnEvent of the generation's transcoder or
+// thumbnailer, child naming it: a child's exit with an error, while alive,
+// is the stream's last error and transcoder.exited; each start is
+// transcoder.started, its spawns counted here, per child and generation.
+func (s *Supervisor) childEvents(child string, alive func() bool) func(transcode.Event) {
+	var spawns atomic.Uint64
+	return func(ev transcode.Event) {
+		switch ev.Kind {
+		case transcode.EventSpawned:
+			n := spawns.Add(1)
+			events.TranscoderStarted.Publish(s.env.Events, s.name, events.Child{Child: child, PID: ev.PID, Spawns: n})
+		case transcode.EventExited:
+			if ev.Err != nil && alive() {
+				s.fail(child+": ", ev.Err)
+				events.TranscoderExited.Publish(s.env.Events, s.name,
+					events.ChildExit{Child: child, PID: ev.PID, Error: events.ErrorOf(ev.Err)})
+			}
+		case transcode.EventEpoch, transcode.EventLoss:
+		}
+	}
+}
+
+// inputURL returns input i of g's pipeline, redacted as the status shows
+// it. Inputs takes the pipeline's lock, which its emit does not hold; the
+// index is the one in force, as the event is emitted by the pipeline's own
+// goroutine, which alone renumbers the inputs.
+func inputURL(g *generation, i int) events.URL {
+	urls := g.pipe.Inputs()
+	if i < 0 || i >= len(urls) {
+		return events.RedactURL("")
+	}
+	return events.RedactURL(urls[i])
+}
+
+// inputActive publishes an activation: input.switched when it counted a
+// switch (Previous is read only then), else input.active, unless it is the
+// reopening of an input that ended with io.EOF, which said so already.
+func (s *Supervisor) inputActive(g *generation, ev pipeline.Event) {
+	bus := s.env.Events
+	if bus == nil {
+		return
+	}
+	switch {
+	case ev.Switched:
+		events.InputSwitched.Publish(bus, s.name, events.Switch{From: ev.Previous, To: ev.Input, URL: inputURL(g, ev.Input)})
+	case !ev.AfterEOF:
+		events.InputActive.Publish(bus, s.name, events.Input{Input: ev.Input, URL: inputURL(g, ev.Input)})
+	}
+}
+
+// inputFailed publishes input.failed; the caller has ruled out io.EOF and
+// a generation being stopped.
+func (s *Supervisor) inputFailed(g *generation, ev pipeline.Event) {
+	bus := s.env.Events
+	if bus == nil {
+		return
+	}
+	events.InputFailed.Publish(bus, s.name, events.InputFailure{
+		Input: ev.Input, URL: inputURL(g, ev.Input), Error: events.ErrorOf(ev.Err), Active: ev.Active,
+	})
+}
+
+// pushOptions returns the options of g's pusher of url: env's, with an
+// OnEvent that publishes push.connected and push.failed under the push's
+// ID and its redacted URL while g is live.
+func (s *Supervisor) pushOptions(g *generation, url string) rtmppush.Options {
+	opt := s.env.pushOptions()
+	bus := s.env.Events
+	if bus == nil {
+		return opt
+	}
+	id, target := pushID(s.name, url), events.RedactURL(url)
+	opt.OnEvent = func(ev rtmppush.Event) {
+		if g.ctx.Err() != nil {
+			return
+		}
+		switch ev.Kind {
+		case rtmppush.EventConnected:
+			events.PushConnected.Publish(bus, s.name, events.Push{Push: id, Target: target})
+		case rtmppush.EventFailed:
+			events.PushFailed.Publish(bus, s.name, events.PushFailure{Push: id, Target: target, Error: events.ErrorText(ev.Error)})
+		}
+	}
+	return opt
 }
 
 // off returns the subscriber-name prefixes of the session outputs disabled
@@ -378,7 +460,7 @@ func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
 		if hasPush(old, p.URL) {
 			continue
 		}
-		if err := g.startPush(s.name, p.URL, g.single[s.name], s.env.pushOptions()); err != nil {
+		if err := g.startPush(s.name, p.URL, g.single[s.name], s.pushOptions(g, p.URL)); err != nil {
 			// Check and build accepted this URL, so this does not happen;
 			// it is reported rather than assumed away.
 			s.fail("build: ", fmt.Errorf("push %s: %w", pushID(s.name, p.URL), err))

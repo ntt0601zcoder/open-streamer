@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
@@ -450,6 +451,13 @@ func (m *Manager) apply(mounts vod.Mounts, steps []step) []<-chan spec.Change {
 	// them, never through the ones its spec was not judged against (R-V16).
 	m.mounts.Store(&mounts)
 	m.pruneTails()
+	// The events before any cancel and any start: stream.updated{stopped}
+	// and stream.deleted precede the stream.stopped of the supervisor
+	// cancelled below, and stream.created precedes stream.started. Publish
+	// never waits on a consumer, so it is safe under edit.
+	for _, st := range steps {
+		m.publish(st)
+	}
 	// The cancels first: the sooner a stream lets go of its sockets, the
 	// sooner a successor of its name builds.
 	for _, st := range steps {
@@ -479,6 +487,21 @@ func (m *Manager) apply(mounts vod.Mounts, steps []step) []<-chan spec.Change {
 	}
 	m.streams.Store(&next) // last: a reader sees the edit whole
 	return waits
+}
+
+// publish publishes the event of one step of an edit: none for an
+// unchanged stream.
+func (m *Manager) publish(st step) {
+	bus := m.env.Events
+	switch st.applied {
+	case appliedCreated:
+		events.StreamCreated.Publish(bus, st.name, events.Created{Disabled: st.sp.Disabled})
+	case appliedDeleted:
+		events.StreamDeleted.Publish(bus, st.name, events.None{})
+	case appliedOutputs, appliedLive, appliedRebuild, appliedStopped, appliedStarted:
+		events.StreamUpdated.Publish(bus, st.name, events.Updated{Applied: st.applied})
+	case appliedUnchanged:
+	}
 }
 
 // Replace is ReplaceSet with the mounts in force.
