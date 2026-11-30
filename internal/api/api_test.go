@@ -378,6 +378,7 @@ type env struct {
 	assetDir   string // the fake backend's asset store
 	vod        *fakeVOD
 	hooks      *fakeWebhooks
+	sess       *fakeSessions
 }
 
 const camSpec = `{"inputs":[{"url":"udp://239.0.0.1:5000"}],"outputs":{"hls":true}}`
@@ -393,6 +394,7 @@ func newEnv(t *testing.T) *env {
 	}
 	e.vod.be = e.be
 	e.hooks = newFakeWebhooks(e.be)
+	e.sess = newFakeSessions(e.be)
 	e.lim = auth.NewLimiter(e.clock.Now)
 	e.users.Store(usersWith(t, edPass, viPass))
 	e.assetDir = t.TempDir()
@@ -415,6 +417,7 @@ func newEnv(t *testing.T) *env {
 		Now:      e.clock.Now,
 		VOD:      e.vod,
 		Webhooks: e.hooks,
+		Sessions: e.sess,
 	})
 	require.NoError(t, err)
 	e.api = a
@@ -497,10 +500,11 @@ func errOf(t *testing.T, rec *httptest.ResponseRecorder) errorDoc {
 }
 
 // routeRequest returns a request for rt that its handler accepts: the
-// stream cam, the asset logo.png or the VOD file m://a.mp4, a body where
-// one is needed, and one second for the profiles (the default is 30 s).
+// stream cam, the asset logo.png, the VOD file m://a.mp4 or the fake's
+// session, a body where one is needed, and one second for the profiles
+// (the default is 30 s).
 func routeRequest(rt Route) (target string, opts []reqOpt) {
-	target = strings.ReplaceAll(rt.Path, "{name}", "cam")
+	target = strings.ReplaceAll(strings.ReplaceAll(rt.Path, "{name}", "cam"), "{id}", sessID)
 	if rt.Path == pathWebhookTest {
 		target = strings.ReplaceAll(rt.Path, "{name}", "ops")
 	}

@@ -106,12 +106,19 @@ type Options struct {
 	// Webhooks is the webhook service (R-W15); nil answers both webhook
 	// routes 404.
 	Webhooks Webhooks
+	// Sessions is the sessions service; nil until the server sets it: the
+	// list is then empty, a read or a kick is 404 and a mint is 409.
+	Sessions Sessions
 }
 
 // Route is one route of the API. Role "" means open.
 type Route struct {
 	Method, Path string
 	Role         auth.Role
+	// Token says that a user of the token role may call the route too
+	// (R-SE21). Only the mint route sets it; every other route refuses that
+	// role, whatever Role is.
+	Token bool
 }
 
 // The paths that are used more than once.
@@ -130,36 +137,40 @@ const unmatched = "unmatched"
 // and the mux cannot disagree about which patterns exist.
 func (a *API) routeTable() []routeEntry {
 	return []routeEntry{
-		{Route{http.MethodGet, "/healthz", ""}, http.HandlerFunc(a.healthz)},
-		{Route{http.MethodGet, "/api/v1/version", auth.Viewer}, http.HandlerFunc(a.version)},
-		{Route{http.MethodGet, "/api/v1/openapi.json", auth.Viewer}, http.HandlerFunc(a.openAPI)},
-		{Route{http.MethodGet, pathStreams, auth.Viewer}, http.HandlerFunc(a.listStreams)},
-		{Route{http.MethodGet, pathStream, auth.Viewer}, http.HandlerFunc(a.getStream)},
-		{Route{http.MethodPut, pathStream, auth.Editor}, http.HandlerFunc(a.putStream)},
-		{Route{http.MethodDelete, pathStream, auth.Editor}, http.HandlerFunc(a.deleteStream)},
-		{Route{http.MethodGet, pathStream + "/status", auth.Viewer}, http.HandlerFunc(a.streamStatus)},
-		{Route{http.MethodGet, pathStream + "/thumbnail.jpg", auth.Viewer}, http.HandlerFunc(a.thumbnail)},
-		{Route{http.MethodGet, pathAssets, auth.Viewer}, http.HandlerFunc(a.listAssets)},
-		{Route{http.MethodGet, pathAsset, auth.Viewer}, http.HandlerFunc(a.getAsset)},
-		{Route{http.MethodPut, pathAsset, auth.Editor}, http.HandlerFunc(a.putAsset)},
-		{Route{http.MethodDelete, pathAsset, auth.Editor}, http.HandlerFunc(a.deleteAsset)},
-		{Route{http.MethodGet, pathVOD, auth.Viewer}, http.HandlerFunc(a.listVODMounts)},
-		{Route{http.MethodGet, pathVODFiles, auth.Viewer}, http.HandlerFunc(a.listVODFiles)},
-		{Route{http.MethodGet, pathVODFile, auth.Viewer}, http.HandlerFunc(a.getVODFile)},
-		{Route{http.MethodPut, pathVODFile, auth.Editor}, http.HandlerFunc(a.putVODFile)},
-		{Route{http.MethodDelete, pathVODFile, auth.Editor}, http.HandlerFunc(a.deleteVODFile)},
-		{Route{http.MethodGet, pathConfig, auth.Editor}, http.HandlerFunc(a.getConfig)},
-		{Route{http.MethodPut, pathConfig, auth.Editor}, http.HandlerFunc(a.putConfig)},
-		{Route{http.MethodGet, pathConfig + "/status", auth.Viewer}, http.HandlerFunc(a.configStatus)},
-		{Route{http.MethodPost, "/api/v1/reload", auth.Editor}, http.HandlerFunc(a.reload)},
-		{Route{http.MethodGet, pathWebhooks, auth.Viewer}, http.HandlerFunc(a.webhookStatus)},
-		{Route{http.MethodPost, pathWebhookTest, auth.Editor}, http.HandlerFunc(a.testWebhook)},
-		{Route{http.MethodGet, "/metrics", auth.Viewer}, http.HandlerFunc(a.metrics)},
-		{Route{http.MethodGet, pathPprof, auth.Editor}, http.HandlerFunc(pprof.Index)},
-		{Route{http.MethodGet, pathPprof + "cmdline", auth.Editor}, http.HandlerFunc(pprof.Cmdline)},
-		{Route{http.MethodGet, pathPprof + "profile", auth.Editor}, http.HandlerFunc(pprof.Profile)},
-		{Route{http.MethodGet, pathPprof + "symbol", auth.Editor}, http.HandlerFunc(pprof.Symbol)},
-		{Route{http.MethodGet, pathPprof + "trace", auth.Editor}, http.HandlerFunc(pprof.Trace)},
+		{Route{http.MethodGet, "/healthz", "", false}, http.HandlerFunc(a.healthz)},
+		{Route{http.MethodGet, "/api/v1/version", auth.Viewer, false}, http.HandlerFunc(a.version)},
+		{Route{http.MethodGet, "/api/v1/openapi.json", auth.Viewer, false}, http.HandlerFunc(a.openAPI)},
+		{Route{http.MethodGet, pathStreams, auth.Viewer, false}, http.HandlerFunc(a.listStreams)},
+		{Route{http.MethodGet, pathStream, auth.Viewer, false}, http.HandlerFunc(a.getStream)},
+		{Route{http.MethodPut, pathStream, auth.Editor, false}, http.HandlerFunc(a.putStream)},
+		{Route{http.MethodDelete, pathStream, auth.Editor, false}, http.HandlerFunc(a.deleteStream)},
+		{Route{http.MethodGet, pathStream + "/status", auth.Viewer, false}, http.HandlerFunc(a.streamStatus)},
+		{Route{http.MethodGet, pathStream + "/thumbnail.jpg", auth.Viewer, false}, http.HandlerFunc(a.thumbnail)},
+		{Route{http.MethodGet, pathAssets, auth.Viewer, false}, http.HandlerFunc(a.listAssets)},
+		{Route{http.MethodGet, pathAsset, auth.Viewer, false}, http.HandlerFunc(a.getAsset)},
+		{Route{http.MethodPut, pathAsset, auth.Editor, false}, http.HandlerFunc(a.putAsset)},
+		{Route{http.MethodDelete, pathAsset, auth.Editor, false}, http.HandlerFunc(a.deleteAsset)},
+		{Route{http.MethodGet, pathVOD, auth.Viewer, false}, http.HandlerFunc(a.listVODMounts)},
+		{Route{http.MethodGet, pathVODFiles, auth.Viewer, false}, http.HandlerFunc(a.listVODFiles)},
+		{Route{http.MethodGet, pathVODFile, auth.Viewer, false}, http.HandlerFunc(a.getVODFile)},
+		{Route{http.MethodPut, pathVODFile, auth.Editor, false}, http.HandlerFunc(a.putVODFile)},
+		{Route{http.MethodDelete, pathVODFile, auth.Editor, false}, http.HandlerFunc(a.deleteVODFile)},
+		{Route{http.MethodGet, pathConfig, auth.Editor, false}, http.HandlerFunc(a.getConfig)},
+		{Route{http.MethodPut, pathConfig, auth.Editor, false}, http.HandlerFunc(a.putConfig)},
+		{Route{http.MethodGet, pathConfig + "/status", auth.Viewer, false}, http.HandlerFunc(a.configStatus)},
+		{Route{http.MethodPost, "/api/v1/reload", auth.Editor, false}, http.HandlerFunc(a.reload)},
+		{Route{http.MethodGet, pathWebhooks, auth.Viewer, false}, http.HandlerFunc(a.webhookStatus)},
+		{Route{http.MethodPost, pathWebhookTest, auth.Editor, false}, http.HandlerFunc(a.testWebhook)},
+		{Route{http.MethodGet, pathSessions, auth.Viewer, false}, http.HandlerFunc(a.listSessions)},
+		{Route{http.MethodGet, pathSession, auth.Viewer, false}, http.HandlerFunc(a.getSession)},
+		{Route{http.MethodDelete, pathSession, auth.Editor, false}, http.HandlerFunc(a.kickSession)},
+		{Route{http.MethodPost, pathToken, auth.Editor, true}, http.HandlerFunc(a.mintToken)},
+		{Route{http.MethodGet, "/metrics", auth.Viewer, false}, http.HandlerFunc(a.metrics)},
+		{Route{http.MethodGet, pathPprof, auth.Editor, false}, http.HandlerFunc(pprof.Index)},
+		{Route{http.MethodGet, pathPprof + "cmdline", auth.Editor, false}, http.HandlerFunc(pprof.Cmdline)},
+		{Route{http.MethodGet, pathPprof + "profile", auth.Editor, false}, http.HandlerFunc(pprof.Profile)},
+		{Route{http.MethodGet, pathPprof + "symbol", auth.Editor, false}, http.HandlerFunc(pprof.Symbol)},
+		{Route{http.MethodGet, pathPprof + "trace", auth.Editor, false}, http.HandlerFunc(pprof.Trace)},
 	}
 }
 
@@ -199,7 +210,8 @@ type API struct {
 
 	mu       sync.Mutex
 	requests map[series]uint64
-	lastWarn time.Time // the last failed-login warning
+	minted   map[string]uint64 // the mints by user name, at most maxMintUsers names and "other"
+	lastWarn time.Time         // the last failed-login warning
 	warned   bool
 }
 
@@ -228,6 +240,7 @@ func New(opt Options) (*API, error) {
 		mux:      http.NewServeMux(),
 		routes:   make(map[string]Route),
 		requests: make(map[series]uint64),
+		minted:   make(map[string]uint64),
 		slots:    make(chan struct{}, uploadSlots),
 		timing:   defaultTiming,
 		vodSlots: make(chan struct{}, vodUploadSlots),
@@ -269,6 +282,7 @@ type session struct {
 	pattern string // the route's pattern
 	user    string
 	role    auth.Role
+	users   *auth.Users // the set the user was let in by
 }
 
 type sessionKey struct{}
@@ -468,7 +482,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	info.user, info.role = name, role
+	info.user, info.role, info.users = name, role, users
 	// 6. A query that holds the key secrets, for every role and before the
 	// route's role: a script that relied on ?secrets=1 fails loudly. Then
 	// the route's role.
@@ -476,13 +490,29 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(rec, http.StatusBadRequest, codeBadRequest, msgSecretsGone, nil)
 		return
 	}
-	if !role.Allows(rt.Role) {
-		writeError(rec, http.StatusForbidden, codeForbidden, "the "+string(auth.Editor)+" role is required", nil)
+	if !role.Allows(rt.Role) && (!rt.Token || role != auth.Token) {
+		writeError(rec, http.StatusForbidden, codeForbidden, forbidden(rt, role), nil)
 		return
 	}
 	// 7. The real dispatch, which fills the path values.
 	info.pattern = pattern
 	a.mux.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), sessionKey{}, info)))
+}
+
+// forbidden is the text of a refusal by role: the roles the route takes,
+// or, to a user of the token role, that it only mints.
+func forbidden(rt Route, role auth.Role) string {
+	if role == auth.Token {
+		return "a user of the " + string(auth.Token) + " role may only mint play tokens"
+	}
+	roles := []string{string(auth.Editor)}
+	if rt.Role == auth.Viewer {
+		roles = []string{string(auth.Viewer), string(auth.Editor)}
+	}
+	if rt.Token {
+		roles = append(roles, string(auth.Token))
+	}
+	return "the " + strings.Join(roles, " or ") + " role is required"
 }
 
 // needsRequestedBy reports whether a route of this method changes
@@ -549,8 +579,9 @@ func (a *API) warnFailedLogin(remote, name string) {
 }
 
 // Collect writes openstreamer_api_requests_total{method,route,code},
-// openstreamer_api_auth_failures_total and
-// openstreamer_api_auth_blocked_total.
+// openstreamer_api_auth_failures_total,
+// openstreamer_api_auth_blocked_total and
+// openstreamer_tokens_minted_total{user}.
 func (a *API) Collect(w *metrics.Writer) {
 	a.mu.Lock()
 	keys := make([]series, 0, len(a.requests))
@@ -558,6 +589,12 @@ func (a *API) Collect(w *metrics.Writer) {
 	for k, v := range a.requests {
 		keys = append(keys, k)
 		vals[k] = v
+	}
+	users := make([]string, 0, len(a.minted))
+	mints := make(map[string]uint64, len(a.minted))
+	for u, v := range a.minted {
+		users = append(users, u)
+		mints[u] = v
 	}
 	a.mu.Unlock()
 	slices.SortFunc(keys, func(x, y series) int {
@@ -572,6 +609,11 @@ func (a *API) Collect(w *metrics.Writer) {
 		float64(a.authFailures.Load()))
 	w.Counter("openstreamer_api_auth_blocked_total", "Requests refused by the login limiter.",
 		float64(a.authBlocked.Load()))
+	slices.Sort(users)
+	for _, u := range users {
+		w.Counter("openstreamer_tokens_minted_total", "Play tokens minted through the API, by user.",
+			float64(mints[u]), metrics.L("user", u))
+	}
 }
 
 //go:embed openapi.json

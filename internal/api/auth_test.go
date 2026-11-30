@@ -185,6 +185,10 @@ func TestRoles(t *testing.T) {
 		"POST /api/v1/reload":                        auth.Editor,
 		"GET /api/v1/webhooks":                       auth.Viewer,
 		"POST /api/v1/webhooks/{name}/test":          auth.Editor,
+		"GET /api/v1/sessions":                       auth.Viewer,
+		"GET /api/v1/sessions/{id}":                  auth.Viewer,
+		"DELETE /api/v1/sessions/{id}":               auth.Editor,
+		"POST /api/v1/streams/{name}/token":          auth.Editor,
 		"GET /metrics":                               auth.Viewer,
 		"GET /debug/pprof/":                          auth.Editor,
 		"GET /debug/pprof/cmdline":                   auth.Editor,
@@ -215,6 +219,8 @@ func TestRoles(t *testing.T) {
 			assert.Empty(t, e.be.callList(), target)
 		case auth.Viewer, "":
 			assert.Equal(t, http.StatusOK, rec.Code, target)
+		case auth.Token:
+			t.Errorf("%s %s: no route's role is token; Route.Token says a route takes it", rt.Method, rt.Path)
 		}
 		e.seedCam()
 		rec = e.do(rt.Method, target, with(editor, opts...)...)
@@ -956,9 +962,14 @@ func TestWritesNeedRequestedBy(t *testing.T) {
 
 		rec = e.do(rt.Method, target, with(opts, cred, hdr("X-Requested-By", "anything"))...)
 		assert.Less(t, rec.Code, 300, "%s %s: %s", rt.Method, target, rec.Body.String())
-		assert.Len(t, e.be.callList(), 1)
+		calls := 1
+		if rt.Path == pathToken {
+			calls = 2 // the stream's Get, then the service's Mint
+		}
+		assert.Len(t, e.be.callList(), calls, target)
 	}
-	assert.Equal(t, 9, writes, "PUT and DELETE of a stream, of an asset and of a VOD file, PUT of the config, POST reload, POST of a webhook test")
+	assert.Equal(t, 11, writes, "PUT and DELETE of a stream, of an asset and of a VOD file, PUT of the config, POST reload, POST of a webhook test, "+
+		"DELETE of a session, POST of a stream's token")
 
 	// What a cross-site form could send: a bodyless POST with only an
 	// Authorization header.

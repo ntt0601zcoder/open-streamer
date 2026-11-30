@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Streamer API",
     "version": "1",
-    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file; a viewer reads, an editor reads and writes (x-role on each operation). Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play sessions, the minting of play tokens, and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file, of one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the one operation with x-token-role: true, POST /api/v1/streams/{name}/token, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. The answer of the mint route is the only response that ever holds a token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
   },
   "security": [
     {
@@ -483,6 +483,93 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/streams/{name}/token": {
+      "post": {
+        "operationId": "mintToken",
+        "summary": "Mint a play token of one stream.",
+        "x-role": "editor",
+        "x-token-role": true,
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Signs a play token of the stream under sessions.token_secret, for an editor or a user of the token role whose streams list, if any, holds the stream. The stream need not have outputs.play_auth. The answer is the only response that ever holds a token: it has Cache-Control: no-store, and is not to be stored or logged; nothing of the token is logged by the server. Each mint counts in openstreamer_tokens_minted_total{user}. The checks run in this order: the name (404), the user's streams list (403, whether or not the stream exists), the stream (404), the body (400), the secret (409).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Optional: an empty body is the defaults. At most 4096 bytes; unknown fields are refused.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ttl_sec": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 86400,
+                    "description": "The token's lifetime in seconds, at most sessions.max_token_ttl_sec; 0 or absent is 3600, or that maximum when it is lower."
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "An ID the token carries and its sessions show as token_id; absent for none."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Token"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec and id only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ -, or a write without X-Requested-By."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a viewer, or a stream outside the user's streams list, whether or not the stream exists."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, or no stream of that name."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "no_token_secret: sessions.token_secret is not set."
           },
           "429": {
             "$ref": "#/components/responses/TooManyAttempts"
@@ -1528,6 +1615,153 @@
         }
       }
     },
+    "/api/v1/sessions": {
+      "get": {
+        "operationId": "listSessions",
+        "summary": "The live play sessions.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Every live session of every output, ordered by started_at then id: total counts every match, sessions holds the first limit of them. The sessions are in memory only, and a restart forgets them. A record holds the viewer's address, never a token, a query, a URL, a User-Agent or a header.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/sessionStream"
+          },
+          {
+            "$ref": "#/components/parameters/sessionOutput"
+          },
+          {
+            "$ref": "#/components/parameters/sessionLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query key other than stream, output and limit, a key given twice, a stream that is no stream name, an unknown output, a limit outside 1 to 10000, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{id}": {
+      "get": {
+        "operationId": "getSession",
+        "summary": "One live play session.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/sessionID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no live session has this ID, the ID is not 32 lower-case hex digits, or the server runs no session service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "kickSession",
+        "summary": "End one live play session.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The session ends with the reason kicked, and its viewer is refused for 60 s: the same stream and output, the same address (an IPv6 one by its /64), and the same token or none. A connection output closes its connection; an HLS or DASH player is answered 403 on its next request. The token itself stays valid for other viewers until it expires.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/sessionID"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The session was ended."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no live session has this ID, the ID is not 32 lower-case hex digits, or the server runs no session service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "operationId": "metrics",
@@ -1704,6 +1938,55 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
         }
+      },
+      "sessionID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "The session's ID, as the list gives it. An ID that is not 32 lower-case hex digits is a 404, and the server is not asked.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "sessionStream": {
+        "name": "stream",
+        "in": "query",
+        "required": false,
+        "description": "Only the sessions whose stream is this one, by its name exactly. A value that is no stream name is a 400.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        }
+      },
+      "sessionOutput": {
+        "name": "output",
+        "in": "query",
+        "required": false,
+        "description": "Only the sessions of this output.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "hls",
+            "dash",
+            "httpts",
+            "rtmp",
+            "rtsp",
+            "srt"
+          ]
+        }
+      },
+      "sessionLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "The most sessions listed, 1 to 10000; 1000 when absent. total still counts every match.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 1000
+        }
       }
     },
     "headers": {
@@ -1716,7 +1999,7 @@
     },
     "responses": {
       "BadRequest": {
-        "description": "bad_request: a body that is not one document of the expected shape or could not be read, a name other than the path's, an asset upload's If-None-Match other than *, a write without X-Requested-By, or a query that holds the key secrets: ?secrets=1 is gone, since secrets are write-only. For a VOD upload too: an If-None-Match other than *, or a body that could not be read.",
+        "description": "bad_request: a body that is not one document of the expected shape or could not be read, a name other than the path's, an asset upload's If-None-Match other than *, a write without X-Requested-By, or a query that holds the key secrets: ?secrets=1 is gone, since secrets are write-only. For a VOD upload too: an If-None-Match other than *, or a body that could not be read. For the sessions list: a query key other than stream, output and limit, a key given twice, a stream that is no stream name, an unknown output, or a limit outside 1 to 10000. For a token: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec and id only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, or an id that is not 1 to 64 of A-Z a-z 0-9 _ -.",
         "content": {
           "application/json": {
             "schema": {
@@ -1745,7 +2028,7 @@
         }
       },
       "Forbidden": {
-        "description": "forbidden: a viewer on an editor's route.",
+        "description": "forbidden: a viewer on an editor's route; a user of the token role on any route but POST /api/v1/streams/{name}/token; on that route, a stream outside the user's streams list.",
         "content": {
           "application/json": {
             "schema": {
@@ -1755,7 +2038,7 @@
         }
       },
       "NotFound": {
-        "description": "not_found: no such stream or asset, an invalid name in the path, or no thumbnail yet. On a VOD route: no VOD library, no such VOD mount, a path no VOD file can have (message says why), or no such VOD file or directory. On a webhook route: no webhook service, or no enabled target of that name.",
+        "description": "not_found: no such stream or asset, an invalid name in the path, or no thumbnail yet. On a VOD route: no VOD library, no such VOD mount, a path no VOD file can have (message says why), or no such VOD file or directory. On a webhook route: no webhook service, or no enabled target of that name. On a session route: no session service, an ID that is not 32 lower-case hex digits, or no live session of that ID.",
         "content": {
           "application/json": {
             "schema": {
@@ -1765,7 +2048,7 @@
         }
       },
       "Conflict": {
-        "description": "conflict: a listen address or a copy:// cycle conflicts with another stream or the server (errors lists each). config_changed: the config file was edited by hand; reload first. config_unreadable (a reload only): the config file cannot be read, or on Unix is not mode 0600; message says why, and nothing changed. assets_off (the asset routes): server.assets_dir is not set. asset_in_use (an asset DELETE): streams name the asset; errors lists them. config_invalid_entries (an asset DELETE): the config holds entries the start skipped, which could name the asset; fix or remove them first. conflict (a VOD upload): the path is a directory, or a parent of it is a file. vod_file_in_use (a VOD DELETE): streams use the file, by name or by identity; errors lists them. config_invalid_entries (a VOD DELETE): the config holds entries the start skipped.",
+        "description": "conflict: a listen address or a copy:// cycle conflicts with another stream or the server (errors lists each). config_changed: the config file was edited by hand; reload first. config_unreadable (a reload only): the config file cannot be read, or on Unix is not mode 0600; message says why, and nothing changed. assets_off (the asset routes): server.assets_dir is not set. asset_in_use (an asset DELETE): streams name the asset; errors lists them. config_invalid_entries (an asset DELETE): the config holds entries the start skipped, which could name the asset; fix or remove them first. conflict (a VOD upload): the path is a directory, or a parent of it is a file. vod_file_in_use (a VOD DELETE): streams use the file, by name or by identity; errors lists them. config_invalid_entries (a VOD DELETE): the config holds entries the start skipped. no_token_secret (POST /api/v1/streams/{name}/token): sessions.token_secret is not set.",
         "content": {
           "application/json": {
             "schema": {
@@ -3052,6 +3335,145 @@
         "required": [
           "published",
           "dropped"
+        ]
+      },
+      "Session": {
+        "type": "object",
+        "description": "A live play session. It never holds a token, a query, a URL, a User-Agent, a Referer, an SDP, a key, a header or a passphrase.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "32 lower-case hex digits, random."
+          },
+          "stream": {
+            "type": "string",
+            "description": "The stream played."
+          },
+          "served": {
+            "type": "string",
+            "description": "The name the viewer asked for."
+          },
+          "output": {
+            "type": "string",
+            "enum": [
+              "hls",
+              "dash",
+              "httpts",
+              "rtmp",
+              "rtsp",
+              "srt"
+            ],
+            "description": "The output played."
+          },
+          "remote": {
+            "type": "string",
+            "description": "The viewer's address, ip:port; the IP alone when the session is inferred or the address came from X-Forwarded-For."
+          },
+          "secure": {
+            "type": "boolean",
+            "description": "HTTPS, RTMPS, RTSPS, or SRT with a passphrase."
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "tcp",
+              "udp"
+            ],
+            "description": "RTSP only: the RTP transport."
+          },
+          "srtp": {
+            "type": "boolean",
+            "description": "RTSP only: the media is SRTP."
+          },
+          "inferred": {
+            "type": "boolean",
+            "description": "An HLS, DASH or HTTP-TS session inferred from requests, which ends when they stop."
+          },
+          "timeshift": {
+            "type": "boolean",
+            "description": "A viewer of the DVR's /dvr/ routes."
+          },
+          "authorized": {
+            "type": "boolean",
+            "description": "The session holds a verified token, whether or not the stream requires one."
+          },
+          "token_id": {
+            "type": "string",
+            "description": "The id the token carries; absent without one."
+          },
+          "token_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session's token expires; absent without a verified token."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session started."
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session last moved, at 1 s resolution."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "What the output wrote to the transport for this session."
+          }
+        },
+        "required": [
+          "id",
+          "stream",
+          "served",
+          "output",
+          "remote",
+          "secure",
+          "authorized",
+          "started_at",
+          "last_seen_at",
+          "bytes"
+        ]
+      },
+      "SessionList": {
+        "type": "object",
+        "description": "The live play sessions.",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session"
+            },
+            "description": "The first limit matches, ordered by started_at then id; [] when none."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many sessions match, beyond the limit too."
+          }
+        },
+        "required": [
+          "sessions",
+          "total"
+        ]
+      },
+      "Token": {
+        "type": "object",
+        "description": "A play token: the only document that ever holds one. It is not to be stored or logged.",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token, as a viewer presents it to the play routes."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the token expires, to the second."
+          }
+        },
+        "required": [
+          "token",
+          "expires_at"
         ]
       }
     }

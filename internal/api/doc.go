@@ -1,7 +1,8 @@
 // Package api is the server's REST API: the streams, the assets, the VOD
-// library, the config editor, the reload, the status documents, the metrics and pprof, behind
-// HTTP Basic authentication with two roles (a viewer reads, an editor reads
-// and writes).
+// library, the config editor, the reload, the play sessions and the mint
+// of play tokens, the status documents, the metrics and pprof, behind HTTP
+// Basic authentication with three roles (a viewer reads, an editor reads
+// and writes, a token user only mints play tokens).
 //
 // # The order of one request
 //
@@ -28,7 +29,9 @@
 //     Neither remembered case takes a place.
 //  6. A query that holds the key secrets (?secrets=1, ?secrets,
 //     ?x=1;secrets=0) is a 400 for every role, before the route's role is
-//     looked at; then the route's role.
+//     looked at; then the route's role: auth.Role.Allows, or, on the one
+//     route with Route.Token, the token role. A 403 names the roles the
+//     route takes, or tells a token user that it only mints.
 //  7. The dispatch through the mux, which fills the path values. A handler
 //     of ours refuses a request the wrapper did not pass for its own route.
 //
@@ -39,7 +42,10 @@
 // masks; a write that sends the mask back keeps the stored secret, which
 // the Backend resolves. The config text still holds the users' password
 // hashes and is an editor's. Nothing here logs a header, a query, a body,
-// a spec or a password; every error text goes through logging.Scrub.
+// a spec or a password; every error text goes through logging.Scrub. The
+// one exception to write-only is the mint route's answer, which holds the
+// play token it minted: no other response, no log line, no metric and no
+// error ever holds a token, and that answer has Cache-Control: no-store.
 //
 // # Assets
 //
@@ -76,6 +82,23 @@
 // holds a host path: the errors are mapped to fixed texts, the open file's
 // name is never used, and a file-system error is logged through vod.Cause,
 // which strips the paths.
+//
+// # Sessions and play tokens
+//
+// The session routes (R-SE13) serve Options.Sessions; without one the list
+// is empty, a read or a kick is 404 and a mint is 409 no_token_secret. The
+// list's query takes stream, output and limit (1 to 10000, 1000 by
+// default), each once; any other key is a 400. An ID that is not 32
+// lower-case hex digits is a 404 without asking the service. The mint,
+// POST /api/v1/streams/{name}/token, is the one route a user of the token
+// role may call (R-SE21); an editor may too. Its checks run in this order:
+// the name (spec.ValidName, 404), the user's streams list
+// (auth.Users.MayMint, 403 whether or not the stream exists), the stream
+// (Backend.Get, 404), the optional body (at most 4 KiB, ttl_sec and id
+// only, ttl_sec 0 to 86400 before it becomes a duration; else 400), then
+// the service. A mint that succeeded counts in
+// openstreamer_tokens_minted_total{user}: at most 256 user names, the rest
+// under user="other".
 //
 // The package starts no goroutine.
 package api

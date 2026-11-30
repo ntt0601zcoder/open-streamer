@@ -13,6 +13,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
@@ -20,6 +21,7 @@ import (
 
 type openAPIOp struct {
 	Role       string                `json:"x-role"`
+	TokenRole  bool                  `json:"x-token-role"`
 	Security   []map[string][]string `json:"security"`
 	Parameters []struct {
 		Ref string `json:"$ref"`
@@ -36,7 +38,10 @@ type openAPISchema struct {
 }
 
 type openAPI struct {
-	OpenAPI    string                          `json:"openapi"`
+	OpenAPI string `json:"openapi"`
+	Info    struct {
+		Description string `json:"description"`
+	} `json:"info"`
 	Paths      map[string]map[string]openAPIOp `json:"paths"`
 	Components struct {
 		SecuritySchemes map[string]map[string]string `json:"securitySchemes"`
@@ -60,17 +65,25 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	assert.Equal(t, map[string]string{"type": "http", "scheme": "basic"}, doc.Components.SecuritySchemes["basicAuth"])
 
 	want := map[string]auth.Role{}
+	wantToken := map[string]bool{}
 	for _, rt := range Routes() {
 		if !strings.HasPrefix(rt.Path, pathPprof) {
 			// A trailing wildcard {path...} is {path} in OpenAPI.
-			want[rt.Method+" "+strings.ReplaceAll(rt.Path, "...}", "}")] = rt.Role
+			key := rt.Method + " " + strings.ReplaceAll(rt.Path, "...}", "}")
+			want[key] = rt.Role
+			wantToken[key] = rt.Token
+		} else {
+			assert.False(t, rt.Token, rt.Path)
 		}
 	}
 	got := map[string]auth.Role{}
+	gotToken := map[string]bool{}
 	for path, ops := range doc.Paths {
 		for method, op := range ops {
 			key := strings.ToUpper(method) + " " + path
 			got[key] = auth.Role(op.Role)
+			// x-token-role absent means false (R-SE21).
+			gotToken[key] = op.TokenRole
 			if path == "/healthz" {
 				assert.Empty(t, op.Security, "open")
 				assert.Empty(t, op.Role)
@@ -80,7 +93,7 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 			for _, code := range []string{"401", "429"} {
 				assert.Contains(t, op.Responses, code, key)
 			}
-			if op.Role == string(auth.Editor) {
+			if op.Role == string(auth.Editor) || op.TokenRole {
 				assert.Contains(t, op.Responses, "403", key)
 			}
 			// A write documents X-Requested-By.
@@ -95,6 +108,10 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 		}
 	}
 	assert.Equal(t, want, got)
+	assert.Equal(t, wantToken, gotToken, "x-token-role and Route.Token")
+	for _, role := range []auth.Role{auth.Viewer, auth.Editor, auth.Token} {
+		assert.Contains(t, doc.Info.Description, string(role), "the top description names the three roles")
+	}
 
 	// Every reference points at something.
 	text := string(openAPIDoc)
@@ -191,6 +208,9 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"WebhooksStatus":      reflect.TypeFor[WebhooksStatus](),
 		"WebhookTargetStatus": reflect.TypeFor[webhook.Status](),
 		"EventStats":          reflect.TypeFor[events.Stats](),
+		"Session":             reflect.TypeFor[sessions.Record](),
+		"SessionList":         reflect.TypeFor[sessionList](),
+		"Token":               reflect.TypeFor[tokenResponse](),
 		"Error":               reflect.TypeFor[errorBody](),
 		"ErrorDetail":         reflect.TypeFor[errorDoc](),
 	}
