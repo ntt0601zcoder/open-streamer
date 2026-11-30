@@ -145,33 +145,33 @@
 // scalar under an srt_passphrase or a token_secret key (in any case,
 // whatever its value's shape) is the mask unless it is empty, a !!binary
 // scalar is the mask, and in comments the URLs are redacted as a log line
-// is and whatever follows "srt_passphrase:", "token_secret:" or either
-// with '=' on a line is the mask, as is a line comment beside either. Under a headers key (in any
-// case) every value is the mask and the names of its mapping are shown,
-// and a comment on the key's line, beside it, after a flow mapping or
-// after its opening brace, is the mask whole; in
-// a comment, what follows "headers:" or "headers=" on a line is the mask,
-// and so is the value of a line that is one "name: value" or "name =
-// value" pair, commented out once or more, whose name, without a '_',
-// holds a '-', is Cookie, or reads
-// as a credential's (redact.SecretName, the bare "key" excepted): a
-// commented-out header, and "# password: ..." or "# token = ..." with it.
-// A '#' that starts no comment, as in a URL's fragment, starts no such
-// pair. A commented-out header whose name is one plain word
-// ("# Accept: ..."), one in a commented-out flow mapping
-// ("# {X-Key: ...}") and a value on a comment line of its own are
-// shown. A token runs to the next
-// ASCII white space, as in a log line, and is judged both as that and cut
-// at white space that is not ASCII: a secret that holds such white space
-// is hidden whole, and so is a URL glued to another by it. A token longer
-// than 4 KiB is not read and is hidden whole. A value that starts with a
-// URL is then judged whole as well, spaces and all, as the server and the
-// stream API read it: a secret that holds a space is hidden to its end,
-// and the value shown is what the stream API shows, so its mask comes
-// back on a write. Under a url key a value that is no URL as a whole is
-// the bare mask, as the stream API shows it. A comment's line is judged
-// the same way from each URL to its end, which takes the words after an
-// RTMP URL or a query secret with it, and a line ends at a token that
+// is and whatever follows "srt_passphrase:", "token_secret:" or either with
+// '=' on a line is the mask, as is a line comment beside either; a key
+// after a '.', as in "# sessions.token_secret: ...", is one too, and a key
+// glued to a word by a letter, a digit or a '_' ("my_token_secret") is
+// none. Under a headers key (in any case) every value is the mask and the
+// names of its mapping are shown, and a comment on the key's line, beside
+// it, after a flow mapping or after its opening brace, is the mask whole;
+// in a comment, what follows "headers:" or "headers=" on a line is the
+// mask, and so is the value of a line that is one "name: value" or "name =
+// value" pair, commented out once or more, whose name, without a '_', holds
+// a '-', is Cookie, or reads as a credential's (redact.SecretName, the bare
+// "key" excepted): a commented-out header, and "# password: ..." or
+// "# token = ..." with it. A '#' that starts no comment, as in a URL's
+// fragment, starts no such pair. A commented-out header whose name is one
+// plain word ("# Accept: ..."), one in a commented-out flow mapping
+// ("# {X-Key: ...}") and a value on a comment line of its own are shown. A
+// token runs to the next ASCII white space, as in a log line, and is judged
+// both as that and cut at white space that is not ASCII: a secret that
+// holds such white space is hidden whole, and so is a URL glued to another
+// by it. A token longer than 4 KiB is not read and is hidden whole. A value
+// that starts with a URL is then judged whole as well, spaces and all, as
+// the server and the stream API read it: a secret that holds a space is
+// hidden to its end, and the value shown is what the stream API shows, so
+// its mask comes back on a write. Under a url key a value that is no URL as
+// a whole is the bare mask, as the stream API shows it. A comment's line is
+// judged the same way from each URL to its end, which takes the words after
+// an RTMP URL or a query secret with it, and a line ends at a token that
 // cannot be read. The users' password hashes are not hidden.
 // Unmask is the way back for a write: in each stream entry, an
 // inputs[i].url, an outputs.push[j].url or an outputs.srt_passphrase that

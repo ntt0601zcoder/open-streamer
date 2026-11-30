@@ -54,13 +54,12 @@ func ETag(text []byte) string {
 // Mask returns text as an API response shows it (R-T8). In every scalar,
 // keys and values, each URL-shaped token whose redact.URL form carries a
 // mask is replaced by that form, a value that starts with a URL is also
-// judged whole (maskValue), and a scalar holding a token redact.URL
-// cannot parse becomes redact.Mask whole; every non-empty scalar under a
-// key of secretKeys (srt_passphrase, a webhook's secret,
-// sessions.token_secret), in any case and
-// anywhere, becomes redact.Mask, and so does every !!binary scalar; under
-// a headers key, in any case, every value becomes redact.Mask and the
-// names of its mapping are shown (R-D10); in every comment each
+// judged whole (maskValue), and a scalar holding a token redact.URL cannot
+// parse becomes redact.Mask whole; every non-empty scalar under a key of
+// secretKeys (srt_passphrase, a webhook's secret, sessions.token_secret),
+// in any case and anywhere, becomes redact.Mask, and so does every !!binary
+// scalar; under a headers key, in any case, every value becomes redact.Mask
+// and the names of its mapping are shown (R-D10); in every comment each
 // URL-shaped token goes through redact.URL, whatever follows a key of
 // secretKeys on a line (passRests) becomes the mask, and so does what
 // headerRest finds on a line (R-D11): what follows the word headers, and

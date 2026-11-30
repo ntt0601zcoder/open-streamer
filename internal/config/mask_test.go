@@ -1521,6 +1521,7 @@ func FuzzMask(f *testing.F) {
 		for _, sep := range []uint8{0, 8} {
 			for _, line := range []string{
 				"# token_secret:", "#token_secret=", "# 'TOKEN_SECRET':", "# {a: 1, token_secret:", "# note my_token_secret:",
+				"# sessions.token_secret:", "#sessions.token_secret=", "# set sessions.token_secret:", "# x.secret:",
 			} {
 				f.Add([]byte(line), uint16(len(line)), uint8(which), sep)
 				f.Add([]byte(section+"  "+line), uint16(len(section)+2+len(line)), uint8(which), sep)
@@ -1720,15 +1721,23 @@ func TestMaskTokenSecret(t *testing.T) {
 		assert.Contains(t, string(out), redact.Mask, line)
 	}
 
-	// In comments: what follows the key is the mask; a key after a token
-	// character but a quote or a '#' is none (M6.3's rule).
+	// In comments: what follows the key is the mask, after a '.' too (a
+	// dotted path); a key glued to a word by a letter, a digit or a '_' is
+	// none.
 	for line, want := range map[string]string{
-		"# token_secret: old-value-here":           "# token_secret: xxxxx",
-		"#token_secret = old-value-here":           "#token_secret = xxxxx",
-		"# 'TOKEN_SECRET': old-value-here":         "# 'TOKEN_SECRET': xxxxx",
-		"# {idle_timeout_sec: 5, token_secret: o}": "# {idle_timeout_sec: 5, token_secret: xxxxx",
-		"# note my_token_secret: kept-value":       "# note my_token_secret: kept-value",
-		"# note x.token_secret: kept-value":        "# note x.token_secret: kept-value",
+		"# token_secret: old-value-here":              "# token_secret: xxxxx",
+		"#token_secret = old-value-here":              "#token_secret = xxxxx",
+		"# 'TOKEN_SECRET': old-value-here":            "# 'TOKEN_SECRET': xxxxx",
+		"# {idle_timeout_sec: 5, token_secret: o}":    "# {idle_timeout_sec: 5, token_secret: xxxxx",
+		"# note my_token_secret: kept-value":          "# note my_token_secret: kept-value",
+		"# note x.token_secret: old-value-here":       "# note x.token_secret: xxxxx",
+		"# sessions.token_secret: old-value-here":     "# sessions.token_secret: xxxxx",
+		"#sessions.token_secret: old-value-here":      "#sessions.token_secret: xxxxx",
+		"# sessions.token_secret = old-value-here":    "# sessions.token_secret = xxxxx",
+		"# set sessions.token_secret: old-value-here": "# set sessions.token_secret: xxxxx",
+		"# x.srt_passphrase: old-value-here":          "# x.srt_passphrase: xxxxx",
+		"# webhooks.targets.secret: old-value-here":   "# webhooks.targets.secret: xxxxx",
+		"# note 1token_secret: kept-value":            "# note 1token_secret: kept-value",
 	} {
 		got, err := Mask([]byte(head() + line + "\n"))
 		require.NoError(t, err, line)
