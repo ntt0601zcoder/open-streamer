@@ -286,7 +286,7 @@ func TestShutdownBudget(t *testing.T) {
 		assert.Len(t, s.Status(), 2)
 		s.Run(context.Background()) // a second Run returns at once
 		ev, _ := mkEvent(t, 9, events.WebhookTest.Type(), "")
-		require.NoError(t, s.Test("a", ev))
+		require.ErrorIs(t, s.Test("a", ev), ErrNoTarget, "dropped after the stop: no 202")
 		assert.Equal(t, 4.0, metric(t, s, "openstreamer_webhook_dropped_total", "target", "a", "reason", "shutdown"))
 	})
 
@@ -351,6 +351,84 @@ func TestServiceTest(t *testing.T) {
 	bad := ev
 	bad.Time = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 	require.Error(t, s.Test("ops", bad))
+
+	t.Run("dropped at once is an error", func(t *testing.T) {
+		block := make(chan struct{})
+		defer close(block)
+		k := newSeamSink(block)
+		s, _ := newTestService(t, Options{})
+		s.sinkSeam = func(Target) sink { return k }
+		s.Apply(Config{Targets: []Target{{Name: "ops", URL: "http://h/", Queue: 1}}})
+		handleN(t, s, 1, 1)
+		waitEntered(t, k.entered) // the one queued event is in flight
+		err := s.Test("ops", ev)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrNoTarget)
+		assert.Equal(t, 1.0, metric(t, s, "openstreamer_webhook_dropped_total", "target", "ops", "reason", "overflow"))
+	})
+
+	t.Run("removed by a racing Apply", func(t *testing.T) {
+		s, _ := newTestService(t, Options{})
+		s.sinkSeam = func(Target) sink { return newSeamSink(nil) }
+		s.Apply(Config{Targets: []Target{{Name: "ops", URL: "http://h/"}}})
+		e := entryOf(s, "ops")
+		s.Apply(Config{})
+		s.mu.Lock()
+		s.entries = map[string]*entry{"ops": e} // the lookup ran before the removal
+		s.mu.Unlock()
+		require.ErrorIs(t, s.Test("ops", ev), ErrNoTarget)
+		assert.EqualValues(t, 1, e.c.dropped[DropRemoved].Load())
+		s.mu.Lock()
+		s.entries = map[string]*entry{}
+		s.mu.Unlock()
+	})
+}
+
+// TestStaleWorkerPassesTheWakeup is I1: a stale worker that takes the
+// wakeup token meant for the next generation passes it on when it returns.
+func TestStaleWorkerPassesTheWakeup(t *testing.T) {
+	s := New(Options{After: (&fakeAfter{}).After})
+	hold2 := make(chan struct{})
+	in1, in2 := make(chan struct{}, 10), make(chan struct{}, 10)
+	s.waitHook = func(gen uint64) {
+		switch gen {
+		case 1:
+			in1 <- struct{}{}
+		case 2:
+			in2 <- struct{}{}
+			<-hold2 // W2 checked the queue empty and is not yet waiting
+		}
+	}
+	e := &entry{q: newQueue(10), c: &counters{}}
+	gen1 := e.q.bump()
+	k1, k2 := newSeamSink(nil), newSeamSink(nil)
+	done1, done2 := make(chan struct{}), make(chan struct{})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer func() {
+		cancel2()
+		<-done2
+	}()
+	tg := Target{Name: "ops", URL: "http://h/"}
+
+	go s.work(context.Background(), tg, e, k1, gen1, false, done1) // W1, about to wait on an empty queue
+	waitEntered(t, in1)
+	gen2 := e.q.bump() // W1 is stale from here on
+	go s.work(ctx2, tg, e, k2, gen2, false, done2)
+	waitEntered(t, in2)
+
+	_, body := mkEvent(t, 1, events.InputFailed.Type(), "cam")
+	_, queued, _ := e.q.push(body) // the token is W1's to take: W2 is held
+	require.True(t, queued)
+	select {
+	case <-done1: // W1 took the token, failed to pin as stale and returned
+	case <-time.After(waitFor):
+		t.Fatal("the stale worker did not return")
+	}
+	assert.Empty(t, k1.received())
+
+	close(hold2)
+	require.Eventually(t, func() bool { return len(k2.received()) == 1 }, waitFor, time.Millisecond,
+		"the next generation was not woken")
 }
 
 // syncBuffer is a log sink safe for the workers' goroutines.
@@ -479,6 +557,11 @@ func TestInternals(t *testing.T) {
 		assert.Equal(t, "webhook: wrapped: boom", got)
 		assert.Equal(t, "webhook: unknown error", errText(fmt.Errorf("webhook: %w", &url.Error{Op: "Get", URL: "http://h/S"})))
 		assert.Empty(t, errText(nil))
+		joinedErr := errors.Join(
+			&url.Error{Op: "Post", URL: "http://h/AAASECRET", Err: errors.New("one")},
+			fmt.Errorf("w: %w", &url.Error{Op: "Post", URL: "http://h/BBBSECRET", Err: errors.New("two")}),
+		)
+		assert.Equal(t, "one\nw: two", errText(fmt.Errorf("webhook: %w", joinedErr))[len("webhook: "):])
 		assert.NotContains(t, errText(errors.New("x rtsp://u:pw@h/a")), ":pw@", "scrubbed")
 	})
 	t.Run("failure", func(t *testing.T) {

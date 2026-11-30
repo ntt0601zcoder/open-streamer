@@ -250,6 +250,9 @@ func TestHTTPHungReceiver(t *testing.T) {
 			s.Handle(evs[i], bodies[i])
 		}
 	})
+	// The receiver holds its request until the test ends, whatever the
+	// client's timeout did: Handle returned while it was held.
+	assert.EqualValues(t, 1, r.active.Load(), "the request is still held")
 	waitMetric(t, s, 1, "openstreamer_webhook_failures_total", "target", "hung", "reason", "timeout")
 	assert.Equal(t, 45.0, metric(t, s, "openstreamer_webhook_dropped_total", "target", "hung", "reason", "overflow"))
 	assert.Equal(t, 5, statusOf(t, s, "hung").Queued)

@@ -32,28 +32,43 @@ func (f *failure) Error() string { return errText(f.err) }
 func (f *failure) Unwrap() error { return f.err }
 
 // errText is the scrubbed text of err with every *url.Error replaced by
-// its Err (R-W18), so no webhook URL gets in.
+// its Err (R-W18), so no webhook URL gets in. It walks the whole tree,
+// joined errors included.
 func errText(err error) string {
 	if err == nil {
 		return ""
 	}
 	s := err.Error()
-	for e := err; ; {
-		var ue *url.Error
-		if !errors.As(e, &ue) {
-			break
-		}
+	var found []*url.Error
+	urlErrors(err, &found)
+	for _, ue := range found { // outermost first: an inner one's text is inside an outer one's
 		inner := "unknown error"
 		if ue.Err != nil {
 			inner = ue.Err.Error()
 		}
 		s = strings.ReplaceAll(s, ue.Error(), inner)
-		if ue.Err == nil {
-			break
-		}
-		e = ue.Err
 	}
 	return logging.Scrub(s)
+}
+
+// urlErrors appends every *url.Error in err's tree to out, depth first.
+func urlErrors(err error, out *[]*url.Error) {
+	for err != nil {
+		if ue, ok := err.(*url.Error); ok {
+			*out = append(*out, ue)
+		}
+		switch x := err.(type) {
+		case interface{ Unwrap() []error }:
+			for _, e := range x.Unwrap() {
+				urlErrors(e, out)
+			}
+			return
+		case interface{ Unwrap() error }:
+			err = x.Unwrap()
+		default:
+			return
+		}
+	}
 }
 
 // asFailure returns err as a *failure; any other error is a transport
@@ -90,13 +105,19 @@ func (noFileSink) batchWait() time.Duration { return 0 }
 func (noFileSink) close()                   {}
 
 // work is a target's delivery loop (R-W12), for generation gen of e's
-// queue; fresh is true for a queue made for a new name. It ends with ctx (its drain context) or, in the stop mode, when
-// the queue is empty or an attempt fails. On a cancel it leaves the queue
-// as it is: the pinned batch stays for the next generation.
+// queue; fresh is true for a queue made for a new name. It ends with ctx
+// (its drain context) or, in the stop mode, when the queue is empty or an
+// attempt fails. On a cancel it leaves the queue as it is: the pinned
+// batch stays for the next generation.
+//
+// Whatever way it returns, it passes on a wakeup: the token it may have
+// taken from ready can be the next generation's. A spare token is
+// harmless, since every wait re-checks the queue's length.
 func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uint64, fresh bool, done chan struct{}) {
 	defer close(done)
 	defer sk.close()
 	q, c := e.q, e.c
+	defer q.notify()
 	bmax, bwait := max(sk.batchMax(), 1), sk.batchWait()
 	backoff := s.opt.MinBackoff
 	for {
@@ -109,10 +130,12 @@ func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uin
 			if s.isStopping() {
 				return
 			}
+			if s.waitHook != nil {
+				s.waitHook(gen)
+			}
 			select {
 			case <-q.ready:
 			case <-ctx.Done():
-				q.notify() // the signal may be the next generation's
 				return
 			case <-s.stopping:
 			}
@@ -135,7 +158,6 @@ func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uin
 			}
 			err := sk.deliver(ctx, batch)
 			if ctx.Err() != nil {
-				q.notify()
 				return
 			}
 			if err == nil {
@@ -156,7 +178,6 @@ func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uin
 			select {
 			case <-s.opt.After(backoff):
 			case <-ctx.Done():
-				q.notify()
 				return
 			case <-s.stopping:
 			}
@@ -176,7 +197,6 @@ func (s *Service) batchWait(ctx context.Context, q *queue, d time.Duration, bmax
 		case <-s.stopping:
 			return true
 		case <-ctx.Done():
-			q.notify()
 			return false
 		case <-q.ready:
 			if q.len() >= bmax {

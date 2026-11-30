@@ -149,6 +149,7 @@ type Service struct {
 	running  atomic.Bool
 
 	sinkSeam func(Target) sink // tests: replaces newSink
+	waitHook func(gen uint64)  // tests: called between a worker's empty check and its wait
 }
 
 // New returns a service with no target. It starts no goroutine: Apply
@@ -296,15 +297,17 @@ func (s *Service) Handle(ev events.Event, body []byte) {
 	}
 }
 
-// enqueue pushes body to e's queue and counts what that drops.
-func (s *Service) enqueue(name string, e *entry, body []byte) {
-	n, ok, why := e.q.push(body)
-	switch {
-	case !ok:
-		s.dropped(name, e.c, why, 1)
-	case n > 0:
+// enqueue pushes body to e's queue and counts what that drops. When body
+// itself was not queued, queued is false and why says why.
+func (s *Service) enqueue(name string, e *entry, body []byte) (queued bool, why Drop) {
+	n, queued, why := e.q.push(body)
+	if n > 0 {
 		s.dropped(name, e.c, DropOverflow, n)
 	}
+	if !queued && why != DropOverflow {
+		s.dropped(name, e.c, why, 1)
+	}
+	return queued, why
 }
 
 // dropped counts n events dropped for why and logs it, at most once every
@@ -324,7 +327,8 @@ func (s *Service) dropped(name string, c *counters, why Drop, n int) {
 
 // Test encodes ev and queues it to the target name alone, whatever its
 // filters (R-W13). It is ErrNoTarget for a name that is not an enabled
-// target.
+// target, also when the target is removed or the service stops before the
+// event is queued, and an error when the event is dropped at once.
 func (s *Service) Test(name string, ev events.Event) error {
 	s.mu.Lock()
 	e := s.entries[name]
@@ -336,8 +340,15 @@ func (s *Service) Test(name string, ev events.Event) error {
 	if err != nil {
 		return fmt.Errorf("webhook: test: %w", err)
 	}
-	s.enqueue(name, e, body)
-	return nil
+	queued, why := s.enqueue(name, e, body)
+	switch {
+	case queued:
+		return nil
+	case why == DropOverflow:
+		return fmt.Errorf("webhook: test %q: dropped, every queued event is in flight", name)
+	default: // removed by a racing Apply, or the service stopped
+		return fmt.Errorf("webhook: test %q: %w", name, ErrNoTarget)
+	}
 }
 
 // Run returns at ctx's end, after R-W16's bounded drain:

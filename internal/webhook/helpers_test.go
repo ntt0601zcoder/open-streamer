@@ -195,6 +195,7 @@ type receiver struct {
 	once    sync.Once
 	entered chan struct{}
 	conns   atomic.Int32
+	active  atomic.Int32 // requests being held
 }
 
 // newReceiver starts a receiver; with hold, every request is held until
@@ -226,11 +227,13 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request) {
 	r.mu.Unlock()
 	r.entered <- struct{}{}
 	if r.hold != nil {
+		// Held whatever the client does: only the test ends it.
+		r.active.Add(1)
 		select {
 		case <-r.hold:
 		case <-r.open:
-		case <-req.Context().Done():
 		}
+		r.active.Add(-1)
 	}
 	code := int(r.status.Load())
 	if code == 0 {

@@ -29,9 +29,9 @@ func newQueue(limit int) *queue {
 
 // push appends b. When the queue is full it drops the oldest events not in
 // flight, or b itself when every queued event is in flight, and returns how
-// many it dropped. A closed queue refuses b: ok is false and why says what
-// closed it.
-func (q *queue) push(b []byte) (overflow int, ok bool, why Drop) {
+// many it dropped (b included). queued is false when b was not queued: why
+// is DropOverflow for a full queue, or what closed a closed one.
+func (q *queue) push(b []byte) (overflow int, queued bool, why Drop) {
 	q.mu.Lock()
 	if q.closed {
 		why = q.closedAs
@@ -41,7 +41,7 @@ func (q *queue) push(b []byte) (overflow int, ok bool, why Drop) {
 	overflow = q.trimLocked(q.limit - 1)
 	if len(q.items) >= q.limit {
 		q.mu.Unlock()
-		return overflow + 1, true, 0
+		return overflow + 1, false, DropOverflow
 	}
 	q.items = append(q.items, b)
 	q.n.Store(int64(len(q.items)))
