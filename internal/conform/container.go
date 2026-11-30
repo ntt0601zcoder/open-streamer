@@ -69,6 +69,26 @@ const (
 	// case-insensitively, and each violation is reported once per URL and
 	// value.
 	RuleAudioLanguage = "audio-language"
+	// RuleDateOrder: at a time reset, an HLS entry's program date-time is
+	// not before what precedes it (R-DV19): the entry that opens the reset
+	// epoch carries an EXT-X-PROGRAM-DATE-TIME no earlier than the wall end
+	// of the entry before it (its own date-time, else the last one plus the
+	// EXTINFs since, plus its EXTINF), with 1 ms tolerance
+	// (ReadOptions.TimeResets only).
+	RuleDateOrder = "date-order"
+	// RuleVODFinal: a VOD playlist or a static MPD is complete and does not
+	// change (R-DV19). A media playlist with EXT-X-PLAYLIST-TYPE:VOD has
+	// EXT-X-ENDLIST and reads the same twice; an MPD written with
+	// type="static" has mediaPresentationDuration, a duration on every
+	// Period, and no availabilityStartTime. Judged whatever the options, on
+	// those two written forms only: an MPD without a type is not judged.
+	RuleVODFinal = "vod-final"
+	// RuleTimeshiftDepth: a dynamic MPD's timeShiftBufferDepth covers what
+	// its timelines list (R-DV19): it is at least the longest span, on the
+	// presentation timeline, from a representation's first listed segment
+	// start to its last listed segment end, with 1 ms tolerance; an absent
+	// depth is infinite (ReadOptions.TimeshiftDepth only).
+	RuleTimeshiftDepth = "timeshift-depth"
 )
 
 // frameRules are the rules CheckFrames knows.
@@ -113,6 +133,9 @@ type builder struct {
 	gapStart map[srcEpoch]int64
 	// langs are the distinct audio languages read, in the order first seen.
 	langs []string
+	// timeResets is ReadOptions.TimeResets: frames merge by epoch, then
+	// DTS, and the frame rules excuse the time resets.
+	timeResets bool
 }
 
 // srcEpoch names one epoch of one source.
@@ -276,11 +299,21 @@ func (b *builder) checkMasterCodecs(codecs []string) {
 	}
 }
 
-// finish merges the frames by DTS, checks config signalling and runs the
-// frame rules.
+// finish merges the frames by DTS (with timeResets, by epoch and then DTS:
+// media time may start again at an epoch), checks config signalling and runs
+// the frame rules. With timeResets, Capture.TimeResets counts the resets.
 func (b *builder) finish() Capture {
 	frames := b.frames
-	sort.SliceStable(frames, func(i, j int) bool { return frames[i].DTS < frames[j].DTS })
+	if b.timeResets {
+		sort.SliceStable(frames, func(i, j int) bool {
+			if frames[i].Epoch != frames[j].Epoch {
+				return frames[i].Epoch < frames[j].Epoch
+			}
+			return frames[i].DTS < frames[j].DTS
+		})
+	} else {
+		sort.SliceStable(frames, func(i, j int) bool { return frames[i].DTS < frames[j].DTS })
+	}
 	out := slices.Clone(b.viol)
 
 	if !b.httpTS {
@@ -305,11 +338,11 @@ func (b *builder) finish() Capture {
 	}
 	switch {
 	case b.httpTS || b.fromStart:
-		out = append(out, CheckFrames(frames, FrameOptions{Skip: skip, LateStart: b.lateStart})...)
+		out = append(out, CheckFrames(frames, FrameOptions{Skip: skip, LateStart: b.lateStart, TimeResets: b.timeResets})...)
 	default:
 		// The first epoch was joined mid-way: the start rules apply only to
 		// the later epochs.
-		out = append(out, CheckFrames(frames, FrameOptions{Skip: startRules})...)
+		out = append(out, CheckFrames(frames, FrameOptions{Skip: startRules, TimeResets: b.timeResets})...)
 		var later []media.Frame
 		var index []int
 		for i, f := range frames {
@@ -327,5 +360,9 @@ func (b *builder) finish() Capture {
 	if len(out) == 0 {
 		out = nil
 	}
-	return Capture{Frames: frames, Violations: out, AudioLanguages: b.langs}
+	c := Capture{Frames: frames, Violations: out, AudioLanguages: b.langs}
+	if b.timeResets {
+		c.TimeResets = Resets(frames)
+	}
+	return c
 }

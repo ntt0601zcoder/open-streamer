@@ -84,6 +84,15 @@ type ReadOptions struct {
 	// on the audio (RuleAudioLanguage, R-L6 (b) to (d)). The other readers
 	// ignore it.
 	AudioLanguage string
+	// TimeResets lets media time start again at an HLS discontinuity or a
+	// DASH Period boundary (R-DV19): at a time reset (see Resets) ReadHLS
+	// and ReadDASH count it in Capture.TimeResets and do not report
+	// RuleDTS or RuleOverlap for that boundary, and ReadHLS judges
+	// RuleDateOrder there. The other readers ignore it.
+	TimeResets bool
+	// TimeshiftDepth makes ReadDASH judge RuleTimeshiftDepth on every
+	// dynamic MPD it reads. The other readers ignore it.
+	TimeshiftDepth bool
 }
 
 const defaultTimeout = 30 * time.Second
@@ -106,6 +115,9 @@ type Capture struct {
 	// renditions of every master version, and the lang of the audio
 	// adaptation sets of every MPD version (R-L6).
 	AudioLanguages []string
+	// TimeResets counts the boundaries at which media time went back
+	// (ReadHLS and ReadDASH with ReadOptions.TimeResets).
+	TimeResets int
 }
 
 // reader is the HTTP side shared by the readers.
@@ -213,6 +225,25 @@ type hlsPlaylist struct {
 	captured time.Duration
 	records  []tsRecord
 	real     map[uint32]bool // epochs with a real entry seen
+	// vodBody is the first read of a playlist with PLAYLIST-TYPE VOD,
+	// compared with a later read (RuleVODFinal).
+	vodBody []byte
+	// wallEnd is the wall end of the last entry read: its program
+	// date-time, else the last one plus the EXTINFs since, plus its EXTINF;
+	// zero while no entry had a date-time.
+	wallEnd time.Time
+	// opens are the entries that open an epoch, for RuleDateOrder.
+	opens []epochOpen
+}
+
+// epochOpen is an entry with EXT-X-DISCONTINUITY: the epoch it opens, its
+// program date-time (zero when it has none) and the wall end of the entry
+// before it (zero when unknown).
+type epochOpen struct {
+	epoch   uint32
+	uri     string // as listed
+	pdt     time.Time
+	prevEnd time.Time
 }
 
 // hlsEntry is what the gap-duration rule needs from one media playlist
@@ -246,8 +277,9 @@ func firstVideo(frames []media.Frame) segStart {
 
 // hlsRead is one media playlist read in a pass.
 type hlsRead struct {
-	pl *hlsPlaylist
-	p  hls.MediaPlaylist
+	pl   *hlsPlaylist
+	p    hls.MediaPlaylist
+	body []byte
 }
 
 // alignTries bounds the back-to-back reads of a master's playlists that
@@ -345,12 +377,21 @@ type hlsVariant struct {
 //
 // TS tracks are keyed by PID, so they keep their capture track across
 // segments.
+//
+// A media playlist with PLAYLIST-TYPE VOD must have EXT-X-ENDLIST, and is
+// read once more minPoll after the capture: its bytes must not have changed
+// (RuleVODFinal), whatever the options. With ReadOptions.TimeResets, the
+// entry that opens each time reset's epoch must carry a program date-time no
+// earlier than the wall end of the entry before it (RuleDateOrder): an
+// entry's wall is its program date-time, else the last one plus the EXTINFs
+// since.
 func ReadHLS(ctx context.Context, u string, opt ReadOptions) (Capture, error) {
 	c := &hlsCapture{
 		r: newReader(opt), opt: opt, b: newBuilder(), byURL: map[string]*hlsPlaylist{},
 		inits: map[string]fmp4Init{}, badInits: map[string]bool{}, entries: map[uint64][]hlsEntry{},
 		defaults: map[string]string{},
 	}
+	c.b.timeResets = opt.TimeResets
 	body, err := c.r.getOK(ctx, u)
 	if err != nil {
 		return Capture{}, err
@@ -379,6 +420,7 @@ func ReadHLS(ctx context.Context, u string, opt ReadOptions) (Capture, error) {
 			return Capture{}, err
 		}
 		for _, rd := range reads {
+			c.vodRead(rd)
 			if err := c.poll(ctx, rd.pl, rd.p); err != nil {
 				return Capture{}, err
 			}
@@ -390,9 +432,15 @@ func ReadHLS(ctx context.Context, u string, opt ReadOptions) (Capture, error) {
 			return Capture{}, err
 		}
 	}
+	if err := c.checkVODFinal(ctx); err != nil {
+		return Capture{}, err
+	}
 	c.checkTSExtinf()
 	c.checkGaps()
 	c.checkVariantAlignment()
+	if opt.TimeResets {
+		c.checkDateOrder()
+	}
 	if c.master {
 		// With Once, the master is read again only for RuleVariantBandwidth
 		// (a peak segment may have appeared after the last master read).
@@ -428,7 +476,7 @@ func (c *hlsCapture) readPlaylists(ctx context.Context, body []byte, pass int) (
 		if err != nil {
 			return nil, err
 		}
-		return []hlsRead{{pl, p}}, nil
+		return []hlsRead{{pl, p, body}}, nil
 	}
 	for try := 1; ; try++ {
 		var reads []hlsRead
@@ -444,7 +492,7 @@ func (c *hlsCapture) readPlaylists(ctx context.Context, body []byte, pass int) (
 			if err != nil {
 				return nil, err
 			}
-			reads = append(reads, hlsRead{pl, p})
+			reads = append(reads, hlsRead{pl, p, b})
 		}
 		rule, detail := c.disagreement(reads)
 		if rule == "" {
@@ -679,6 +727,94 @@ func (c *hlsCapture) checkVariantBandwidth() {
 	}
 }
 
+// vodRead applies RuleVODFinal to one read of a media playlist with
+// PLAYLIST-TYPE VOD: it has EXT-X-ENDLIST. Its first such read is kept for
+// checkVODFinal.
+func (c *hlsCapture) vodRead(rd hlsRead) {
+	if rd.p.Type != "VOD" {
+		return
+	}
+	if !rd.p.Ended {
+		c.b.once("vod-end:"+rd.pl.url, RuleVODFinal, -1, "%s: PLAYLIST-TYPE VOD without EXT-X-ENDLIST", rd.pl.url)
+	}
+	if rd.pl.vodBody == nil {
+		rd.pl.vodBody = rd.body
+	}
+}
+
+// checkVODFinal reads every playlist that was read with PLAYLIST-TYPE VOD
+// once more, minPoll after the capture, and reports one whose bytes changed
+// (RuleVODFinal).
+func (c *hlsCapture) checkVODFinal(ctx context.Context) error {
+	var vod []*hlsPlaylist
+	for _, pl := range c.lists {
+		if pl.vodBody != nil {
+			vod = append(vod, pl)
+		}
+	}
+	if len(vod) == 0 {
+		return nil
+	}
+	if err := wait(ctx, minPoll); err != nil {
+		return err
+	}
+	for _, pl := range vod {
+		b, err := c.r.getOK(ctx, pl.url)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(b, pl.vodBody) {
+			c.b.once("vod-change:"+pl.url, RuleVODFinal, -1, "%s: a VOD playlist changed between two reads", pl.url)
+		}
+	}
+	return nil
+}
+
+// wall advances a playlist's wall clock over one entry and, at an entry that
+// opens an epoch, records it for RuleDateOrder. ReadOptions.TimeResets only.
+func (c *hlsCapture) wall(pl *hlsPlaylist, s hls.Segment, epoch uint32) {
+	if !c.opt.TimeResets {
+		return
+	}
+	if s.Discontinuity {
+		pl.opens = append(pl.opens, epochOpen{epoch: epoch, uri: s.URI, pdt: s.ProgramDateTime, prevEnd: pl.wallEnd})
+	}
+	start := s.ProgramDateTime
+	if start.IsZero() {
+		start = pl.wallEnd
+	}
+	if !start.IsZero() {
+		pl.wallEnd = start.Add(s.Duration)
+	}
+}
+
+// dateTolerance is RuleDateOrder's tolerance: a program date-time prints
+// milliseconds.
+const dateTolerance = time.Millisecond
+
+// checkDateOrder applies RuleDateOrder: the entry that opens a time reset's
+// epoch carries a program date-time, no earlier than the wall end of the
+// entry before it when that is known. Once per playlist and epoch.
+func (c *hlsCapture) checkDateOrder() {
+	resets := resetEpochs(c.b.frames)
+	for _, pl := range c.lists {
+		for _, o := range pl.opens {
+			if !resets[o.epoch] {
+				continue
+			}
+			key := "date:" + pl.src + ":" + strconv.FormatUint(uint64(o.epoch), 10)
+			switch {
+			case o.pdt.IsZero():
+				c.b.once(key, RuleDateOrder, -1, "%s: entry %s opens a time reset (epoch %d) without a program date-time",
+					pl.url, o.uri, o.epoch)
+			case !o.prevEnd.IsZero() && o.pdt.Add(dateTolerance).Before(o.prevEnd):
+				c.b.once(key, RuleDateOrder, -1, "%s: entry %s opens a time reset (epoch %d) at %s, before the entry before it ends at %s",
+					pl.url, o.uri, o.epoch, o.pdt.Format(time.RFC3339Nano), o.prevEnd.Format(time.RFC3339Nano))
+			}
+		}
+	}
+}
+
 // finalMaster reads the master once more after the last playlist poll: the
 // playlists were read after the previous master, so a later window may hold
 // a codec it did not list yet. A failed read (the master gone after the
@@ -830,6 +966,7 @@ func (c *hlsCapture) poll(ctx context.Context, pl *hlsPlaylist, p hls.MediaPlayl
 			pl.polled = true
 		}
 		pl.next = msn + 1
+		c.wall(pl, s, epoch)
 		if pl.real == nil {
 			pl.real = map[uint32]bool{}
 		}
@@ -1074,7 +1211,12 @@ type dashCapture struct {
 	docSegs  int64 // timeline segments of the MPD being read
 	total    int   // distinct segments, init URLs and representations in the capture
 	firstOK  bool  // the first period's start was decided
+	depth    bool  // ReadOptions.TimeshiftDepth
 }
+
+// listed is the span a representation's timelines list in one MPD, on the
+// presentation timeline.
+type listed struct{ start, end time.Duration }
 
 // ReadDASH reads a DASH MPD with SegmentTemplate timelines back into frames.
 // Epochs number periods from 1 in order of first appearance; tracks are
@@ -1099,12 +1241,21 @@ type dashCapture struct {
 // offset after Period@start (the offset maps the epoch's first DTS, not its
 // first PTS); period-order measures media from the presentationTimeOffset,
 // so it does not see this.
+//
+// A static MPD is read in one pass. One written with type="static" must be
+// final (RuleVODFinal), whatever the options; one without a type is not
+// judged. With ReadOptions.TimeshiftDepth, every dynamic MPD read must have
+// a timeShiftBufferDepth that covers what its timelines list
+// (RuleTimeshiftDepth). With ReadOptions.TimeResets, a Period boundary at
+// which media time goes back is a time reset (see Resets); RulePeriodOrder
+// still orders the Periods.
 func ReadDASH(ctx context.Context, u string, opt ReadOptions) (Capture, error) {
 	c := &dashCapture{
 		r: newReader(opt), b: newBuilder(), url: u, lang: opt.AudioLanguage,
 		reps: map[string]*dashRep{}, inits: map[string]fmp4Init{}, bad: map[string]bool{}, epochs: map[string]uint32{},
-		startKey: map[segID]bool{},
+		startKey: map[segID]bool{}, depth: opt.TimeshiftDepth,
 	}
+	c.b.timeResets = opt.TimeResets
 	for {
 		body, err := c.r.getOK(ctx, u)
 		if err != nil {
@@ -1174,12 +1325,13 @@ func (c *dashCapture) poll(ctx context.Context, m dash.MPD) error {
 	c.polled = true
 	c.docSegs = 0
 	c.languages(m)
+	if m.Type == "static" {
+		c.vodFinal(m)
+	}
+	spans := map[string]listed{}
 	var prevStart, prevEnd time.Duration
 	for pi, per := range m.Periods {
-		key := per.ID
-		if key == "" {
-			key = "@" + time.Duration(per.Start).String()
-		}
+		key := periodKey(per)
 		epoch, ok := c.epochs[key]
 		if !ok {
 			epoch = uint32(len(c.epochs)) + 1
@@ -1195,13 +1347,98 @@ func (c *dashCapture) poll(ctx context.Context, m dash.MPD) error {
 				key, start, prevEnd, prevStart)
 		}
 		prevStart, prevEnd = start, start+mediaSpan(sets)
+		if c.depth {
+			addListed(spans, start, sets)
+		}
 		if err := c.fetchPeriod(ctx, sets, epoch, !c.firstOK); err != nil {
 			return err
 		}
 		c.checkAlignment(key, sets)
 		c.firstOK = true
 	}
+	if c.depth && m.Type == "dynamic" {
+		c.checkDepth(m, spans)
+	}
 	return nil
+}
+
+// periodKey names a period: its id, else its start.
+func periodKey(per dash.Period) string {
+	if per.ID != "" {
+		return per.ID
+	}
+	return "@" + time.Duration(per.Start).String()
+}
+
+// vodFinal applies RuleVODFinal to an MPD written with type="static": it has
+// mediaPresentationDuration, a duration on every Period, and no
+// availabilityStartTime.
+func (c *dashCapture) vodFinal(m dash.MPD) {
+	if m.MediaPresentationDuration <= 0 {
+		c.b.once("vod:duration", RuleVODFinal, -1, "%s: a static MPD without mediaPresentationDuration", c.url)
+	}
+	if m.AvailabilityStartTime != nil {
+		c.b.once("vod:ast", RuleVODFinal, -1, "%s: a static MPD with availabilityStartTime %s", c.url,
+			m.AvailabilityStartTime.Format(time.RFC3339Nano))
+	}
+	for _, per := range m.Periods {
+		if per.Duration <= 0 {
+			key := periodKey(per)
+			c.b.once("vod:period:"+key, RuleVODFinal, -1, "%s: a static MPD's period %s without duration", c.url, key)
+		}
+	}
+}
+
+// addListed widens each representation's listed span by its timeline in
+// one period that starts at start.
+func addListed(spans map[string]listed, start time.Duration, sets []dashSet) {
+	for _, s := range sets {
+		if len(s.segs) == 0 {
+			continue
+		}
+		first, last := s.segs[0], s.segs[len(s.segs)-1]
+		sp := listed{presentation(start, first.T, s.tpl), presentation(start, last.T+last.D, s.tpl)}
+		if old, ok := spans[s.rep.ID]; ok {
+			sp.start, sp.end = min(sp.start, old.start), max(sp.end, old.end)
+		}
+		spans[s.rep.ID] = sp
+	}
+}
+
+// presentation returns where media time t of a template falls on the
+// presentation timeline of a period that starts at start.
+func presentation(start time.Duration, t uint64, tpl dash.SegmentTemplate) time.Duration {
+	if t >= tpl.PresentationTimeOffset {
+		return start + tickDuration(t-tpl.PresentationTimeOffset, tpl.Timescale)
+	}
+	return start - tickDuration(tpl.PresentationTimeOffset-t, tpl.Timescale)
+}
+
+// tickDuration converts ticks of timescale scale (not 0) to a duration
+// without overflowing on a large media time.
+func tickDuration(ticks uint64, scale uint32) time.Duration {
+	sc := uint64(scale)
+	return time.Duration(ticks/sc)*time.Second + time.Duration(ticks%sc*uint64(time.Second)/sc)
+}
+
+// checkDepth applies RuleTimeshiftDepth to a dynamic MPD: its
+// timeShiftBufferDepth is at least the longest span a representation's
+// timelines list, with periodTolerance. An absent depth is infinite.
+func (c *dashCapture) checkDepth(m dash.MPD, spans map[string]listed) {
+	depth := time.Duration(m.TimeShiftBufferDepth)
+	if depth <= 0 {
+		return
+	}
+	var longest time.Duration
+	var id string
+	for rep, sp := range spans {
+		if d := sp.end - sp.start; d > longest || (d == longest && rep < id) {
+			longest, id = d, rep
+		}
+	}
+	if longest > depth+periodTolerance {
+		c.b.once("depth", RuleTimeshiftDepth, -1, "%s: timeShiftBufferDepth %v, representation %s lists %v", c.url, depth, id, longest)
+	}
 }
 
 // span is a segment on the 90 kHz clock.

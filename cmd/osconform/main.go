@@ -11,6 +11,15 @@
 // or the MPD must carry that language on its audio (a media playlist has no
 // master to carry it). The languages read are listed on stderr either way.
 //
+// With -time-resets, which applies to HLS and DASH only, media time may start
+// again at an HLS discontinuity or a DASH Period boundary: such a time reset
+// is counted, and printed on stderr, instead of being reported as
+// dts-monotonic or epoch-no-overlap; an HLS entry that opens one must carry a
+// program date-time no earlier than the end of the entry before it
+// (date-order). With -timeshift-depth, which applies to DASH only, a dynamic
+// MPD's timeShiftBufferDepth must cover the span its timelines list. A VOD
+// playlist and a static MPD are always checked for being final (vod-final).
+//
 // Exit status: 0 clean, 1 violations found, 2 read error (an MPEG-TS stream
 // that ends before its first byte is one) or bad arguments.
 package main
@@ -47,6 +56,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	aligned := fs.Bool("aligned", false, "HLS: require the master's media playlists to number their segments alike, and check that variants are aligned and BANDWIDTH is honest")
 	mtu := fs.Int("mtu", 0, "largest RTP payload accepted from an RTSP stream (0: 1200)")
 	lang := fs.String("audio-language", "", "HLS and DASH only (.m3u8, .mpd): the BCP 47 language the master's audio renditions or the MPD's audio sets must carry")
+	resets := fs.Bool("time-resets", false, "HLS and DASH only: media time may start again at a discontinuity or a Period; the resets counted are printed on stderr")
+	depth := fs.Bool("timeshift-depth", false, "DASH only (.mpd): a dynamic MPD's timeShiftBufferDepth must cover the span its timelines list")
 	if err := fs.Parse(args); err != nil {
 		_, _ = fmt.Fprintf(stderr, "osconform: %v\n", err)
 		return 2
@@ -64,9 +75,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "osconform: -url is required and must be a valid URL")
 		return 2
 	}
-	opt := conform.ReadOptions{Duration: *dur, Once: *once, Timeout: *timeout, MTU: *mtu, AlignedSequences: *aligned, AudioLanguage: *lang}
+	opt := conform.ReadOptions{
+		Duration: *dur, Once: *once, Timeout: *timeout, MTU: *mtu, AlignedSequences: *aligned, AudioLanguage: *lang,
+		TimeResets: *resets, TimeshiftDepth: *depth,
+	}
 	var read func(context.Context, string, conform.ReadOptions) (conform.Capture, error)
-	langOK := false
+	adaptive, dashOK := false, false
 	switch p := strings.ToLower(pu.Path); {
 	case strings.EqualFold(pu.Scheme, "rtmp"):
 		read = conform.ReadRTMP
@@ -75,17 +89,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case strings.EqualFold(pu.Scheme, "srt"):
 		read = conform.ReadTS
 	case strings.HasSuffix(p, ".m3u8"):
-		read, langOK = conform.ReadHLS, true
+		read, adaptive = conform.ReadHLS, true
 	case strings.HasSuffix(p, ".mpd"):
-		read, langOK = conform.ReadDASH, true
+		read, adaptive, dashOK = conform.ReadDASH, true, true
 	case strings.HasSuffix(p, ".ts"):
 		read = conform.ReadTS
 	default:
 		_, _ = fmt.Fprintln(stderr, "osconform: -url must end in .m3u8, .mpd or .ts, or be an rtmp://, rtsp:// or srt:// URL")
 		return 2
 	}
-	if *lang != "" && !langOK {
+	if *lang != "" && !adaptive {
 		_, _ = fmt.Fprintln(stderr, "osconform: -audio-language applies to HLS and DASH only")
+		return 2
+	}
+	if *resets && !adaptive {
+		_, _ = fmt.Fprintln(stderr, "osconform: -time-resets applies to HLS and DASH only")
+		return 2
+	}
+	if *depth && !dashOK {
+		_, _ = fmt.Fprintln(stderr, "osconform: -timeshift-depth applies to DASH only")
 		return 2
 	}
 	c, err := read(ctx, *u, opt)
@@ -95,6 +117,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(c.AudioLanguages) > 0 {
 		_, _ = fmt.Fprintf(stderr, "osconform: audio languages: %s\n", strings.Join(c.AudioLanguages, ", "))
+	}
+	if *resets {
+		noun := "time resets"
+		if c.TimeResets == 1 {
+			noun = "time reset"
+		}
+		_, _ = fmt.Fprintf(stderr, "osconform: %d %s\n", c.TimeResets, noun)
 	}
 	for _, v := range c.Violations {
 		_, _ = fmt.Fprintln(stdout, v.String())

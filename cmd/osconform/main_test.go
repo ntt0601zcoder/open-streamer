@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/mux/flv"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
 	rtpmux "github.com/ntt0601zcoder/open-streamer/internal/mux/rtp"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
@@ -572,5 +574,126 @@ func TestOsconformAudioLanguage(t *testing.T) {
 		assert.Equal(t, 2, code, bad)
 		assert.Empty(t, out, bad)
 		assert.Contains(t, errOut, "-audio-language", bad)
+	}
+}
+
+// resetPlaylist serves an HLS-fMP4 VOD playlist v.m3u8 of the h264_aac
+// fixture's video played twice: the second run starts at stream time 0 again
+// after a discontinuity, with a program date-time after the first run's end.
+func resetPlaylist(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/fixtures/h264_aac.ts")
+	require.NoError(t, err)
+	d, err := ts.NewDemuxer(bytes.NewReader(b))
+	require.NoError(t, err)
+	c := clock.New(clock.Options{Kinds: d.TrackKinds()})
+	var video []media.Frame
+	keep := func(fs []media.Frame) {
+		for _, f := range fs {
+			if f.Kind() == media.KindVideo {
+				video = append(video, f)
+			}
+		}
+	}
+	for {
+		f, err := d.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		keep(c.Push(f))
+	}
+	keep(c.Flush())
+	var cuts []int
+	for i, f := range video {
+		if f.Key {
+			cuts = append(cuts, i)
+		}
+	}
+	require.GreaterOrEqual(t, len(cuts), 3)
+	cfg := video[0].Config
+	init, err := fmp4.Init(cfg)
+	require.NoError(t, err)
+	files := map[string][]byte{"/init.mp4": init}
+	pl := hls.MediaPlaylist{Version: 7, TargetDuration: 2, Type: "VOD", Ended: true}
+	var end time.Duration
+	for run := range 2 {
+		for i := 0; i+1 < 3; i++ {
+			n := len(pl.Segments)
+			data, tm, err := fmp4.Segment(video[cuts[i]:cuts[i+1]], cfg, uint32(n+1))
+			require.NoError(t, err)
+			name := strconv.Itoa(n) + ".m4s"
+			files["/"+name] = data
+			s := hls.Segment{URI: name, Map: "init.mp4", Duration: media.ToDuration(media.SampleTime(int64(tm.Duration), int(fmp4.Timescale(cfg))))}
+			if i == 0 {
+				s.Discontinuity, s.ProgramDateTime = run > 0, t0.Add(end+time.Second)
+			}
+			end += s.Duration
+			pl.Segments = append(pl.Segments, s)
+		}
+	}
+	files["/v.m3u8"] = pl.Encode()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v.m3u8"
+}
+
+// -time-resets accepts media time starting again at a discontinuity and
+// prints the resets counted; it applies to HLS and DASH only.
+func TestTimeResetsFlag(t *testing.T) {
+	u := resetPlaylist(t)
+	code, out, errOut := runConform(t, "-url", u, "-time-resets")
+	assert.Equal(t, 0, code, out)
+	assert.Empty(t, out)
+	assert.Contains(t, errOut, "osconform: 1 time reset\n")
+
+	code, out, errOut = runConform(t, "-url", u)
+	assert.Equal(t, 1, code)
+	assert.Contains(t, out, conform.RuleDTS)
+	assert.NotContains(t, errOut, "time reset")
+
+	code, _, errOut = runConform(t, "-url", serve(t, "", nil)+"cmaf/index.mpd", "-once", "-time-resets")
+	assert.Equal(t, 0, code)
+	assert.Contains(t, errOut, "osconform: 0 time resets\n")
+
+	for _, bad := range []string{"http://x/a.ts", "rtmp://x/live/s", "rtsp://x/live/s", "srt://x:9000?streamid=live/s"} {
+		code, out, errOut := runConform(t, "-url", bad, "-time-resets")
+		assert.Equal(t, 2, code, bad)
+		assert.Empty(t, out, bad)
+		assert.Equal(t, "osconform: -time-resets applies to HLS and DASH only\n", errOut, bad)
+	}
+}
+
+// -timeshift-depth judges a dynamic MPD's timeShiftBufferDepth; it applies to
+// DASH only.
+func TestTimeshiftDepthFlag(t *testing.T) {
+	base := serve(t, "", nil)
+	code, out, _ := runConform(t, "-url", base+"cmaf/index.mpd", "-once", "-timeshift-depth")
+	assert.Equal(t, 0, code, out)
+
+	shallow := serve(t, "cmaf/index.mpd", func(b []byte) []byte {
+		m, err := dash.Parse(b)
+		require.NoError(t, err)
+		m.TimeShiftBufferDepth = dash.Duration(time.Second)
+		return m.Encode()
+	})
+	code, out, _ = runConform(t, "-url", shallow+"cmaf/index.mpd", "-once", "-timeshift-depth")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, out, conform.RuleTimeshiftDepth)
+	code, _, _ = runConform(t, "-url", shallow+"cmaf/index.mpd", "-once")
+	assert.Equal(t, 0, code)
+
+	for _, bad := range []string{"http://x/a.m3u8", "http://x/a.ts", "rtmp://x/live/s"} {
+		code, out, errOut := runConform(t, "-url", bad, "-timeshift-depth")
+		assert.Equal(t, 2, code, bad)
+		assert.Empty(t, out, bad)
+		assert.Equal(t, "osconform: -timeshift-depth applies to DASH only\n", errOut, bad)
 	}
 }

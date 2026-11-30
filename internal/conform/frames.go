@@ -57,6 +57,72 @@ type FrameOptions struct {
 	// RuleStartOffset does not measure the others from it, and lets it
 	// start up to by + MaxStartOffset after the earliest of the others.
 	LateStart func(track int, epoch uint32) (by int64, late bool)
+	// TimeResets: at an epoch change that is a time reset (see Resets: a
+	// change where every track's DTS goes back to near where the epoch
+	// before began), RuleDTS and RuleOverlap are not reported for that
+	// change. Every other epoch change is judged as without it. A track
+	// that skips epochs is excused when a reset lies between its two
+	// epochs. Epochs must then come in order: frames merged by epoch, then
+	// DTS.
+	TimeResets bool
+}
+
+// ResetMargin is how far above the previous epoch's first DTS a track may
+// begin and still have reset: one second, in 90 kHz ticks. A session's first
+// audio DTS is where the clock aligned it to the keyframe, a few
+// milliseconds that differ between two sessions.
+const ResetMargin = 90000
+
+// Resets returns how many epoch changes of frames are time resets (R-DV19):
+// every track that has frames in both epochs has its first DTS in the new
+// epoch at or below its first DTS of the epoch before plus ResetMargin, and
+// at least one track has frames in both. Counted once per epoch change.
+// Epochs are taken in numeric order; a track's first DTS in an epoch is its
+// lowest there, so the order of frames does not matter.
+func Resets(frames []media.Frame) int {
+	return len(resetEpochs(frames))
+}
+
+// resetEpochs returns the epochs at which a time reset begins (see Resets).
+func resetEpochs(frames []media.Frame) map[uint32]bool {
+	first := map[trackEpoch]int64{}
+	var epochs []uint32
+	var tracks []int
+	for _, f := range frames {
+		k := trackEpoch{f.Track, f.Epoch}
+		if d, ok := first[k]; ok && d <= f.DTS {
+			continue
+		}
+		first[k] = f.DTS
+		if !slices.Contains(epochs, f.Epoch) {
+			epochs = append(epochs, f.Epoch)
+		}
+		if !slices.Contains(tracks, f.Track) {
+			tracks = append(tracks, f.Track)
+		}
+	}
+	slices.Sort(epochs)
+	out := map[uint32]bool{}
+	for i := 1; i < len(epochs); i++ {
+		prev, cur := epochs[i-1], epochs[i]
+		both, reset := false, true
+		for _, tr := range tracks {
+			a, okA := first[trackEpoch{tr, prev}]
+			b, okB := first[trackEpoch{tr, cur}]
+			if !okA || !okB {
+				continue
+			}
+			both = true
+			if b > a+ResetMargin {
+				reset = false
+				break
+			}
+		}
+		if both && reset {
+			out[cur] = true
+		}
+	}
+	return out
 }
 
 type trackState struct {
@@ -119,6 +185,21 @@ func CheckFrames(frames []media.Frame, opt FrameOptions) []Violation {
 		out = append(out, Violation{Rule: rule, Track: f.Track, Index: i, Detail: fmt.Sprintf(format, args...)})
 	}
 
+	var resets map[uint32]bool
+	if opt.TimeResets {
+		resets = resetEpochs(frames)
+	}
+	// excused reports whether a reset begins in (from, to]: media time may
+	// go back between those two epochs.
+	excused := func(from, to uint32) bool {
+		for e := range resets {
+			if from < e && e <= to {
+				return true
+			}
+		}
+		return false
+	}
+
 	tracks := map[int]*trackState{}
 	te := map[trackEpoch]*trackEpochState{}
 	var teOrder []trackEpoch
@@ -137,7 +218,7 @@ func CheckFrames(frames []media.Frame, opt FrameOptions) []Violation {
 			tracks[f.Track] = ts
 		}
 		if ts.seen {
-			if f.DTS <= ts.lastDTS && on(RuleDTS) {
+			if f.DTS <= ts.lastDTS && on(RuleDTS) && !excused(ts.lastEpoch, f.Epoch) {
 				add(RuleDTS, f, i, "DTS %d is not above previous DTS %d", f.DTS, ts.lastDTS)
 			}
 			if f.Epoch < ts.lastEpoch && on(RuleEpochOrder) {
@@ -238,7 +319,7 @@ func CheckFrames(frames []media.Frame, opt FrameOptions) []Violation {
 	if on(RuleOverlap) {
 		for n := 1; n < len(epochOrder); n++ {
 			prev, cur := ranges[epochOrder[n-1]], ranges[epochOrder[n]]
-			if cur.minPTS <= prev.maxPTS {
+			if cur.minPTS <= prev.maxPTS && !excused(epochOrder[n-1], epochOrder[n]) {
 				out = append(out, Violation{
 					Rule: RuleOverlap, Track: cur.firstTrack, Index: cur.firstIndex,
 					Detail: fmt.Sprintf("epoch %d smallest PTS %d is not above epoch %d largest PTS %d",

@@ -1681,9 +1681,29 @@ func dashRepFiles(t *testing.T, m map[string][]byte, id string, segs [][]media.F
 	}
 }
 
+// listedDuration returns the longest span the representations' timelines
+// list: the mediaPresentationDuration and Period duration of a static MPD
+// of one period that holds them (RuleVODFinal).
+func listedDuration(reps ...dash.Representation) dash.Duration {
+	var d time.Duration
+	for _, r := range reps {
+		if r.SegmentTemplate == nil || r.SegmentTemplate.Timeline == nil {
+			continue
+		}
+		segs := r.SegmentTemplate.Timeline.Resolve()
+		if len(segs) == 0 {
+			continue
+		}
+		ticks := segs[len(segs)-1].T + segs[len(segs)-1].D - segs[0].T
+		d = max(d, time.Duration(ticks*uint64(time.Second)/uint64(r.SegmentTemplate.Timescale)))
+	}
+	return dash.Duration(d)
+}
+
 func readDASHSet(t *testing.T, m map[string][]byte, align bool, reps ...dash.Representation) Capture {
 	t.Helper()
-	m["/index.mpd"] = dash.MPD{Type: "static", Periods: []dash.Period{{AdaptationSets: []dash.AdaptationSet{{
+	d := listedDuration(reps...)
+	m["/index.mpd"] = dash.MPD{Type: "static", MediaPresentationDuration: d, Periods: []dash.Period{{Duration: d, AdaptationSets: []dash.AdaptationSet{{
 		SegmentAlignment: align, Representations: reps,
 	}}}}}.Encode()
 	c, err := ReadDASH(context.Background(), files(t, m)+"/index.mpd", once())
@@ -2110,7 +2130,12 @@ func langMPD(t *testing.T, want string, edit func(sets []dash.AdaptationSet)) Ca
 	}
 	edit(sets)
 	sets = slices.DeleteFunc(sets, func(s dash.AdaptationSet) bool { return s.Representations == nil })
-	m["/index.mpd"] = dash.MPD{Type: "static", Periods: []dash.Period{{ID: "p0", AdaptationSets: sets}}}.Encode()
+	var reps []dash.Representation
+	for _, s := range sets {
+		reps = append(reps, s.Representations...)
+	}
+	d := listedDuration(reps...)
+	m["/index.mpd"] = dash.MPD{Type: "static", MediaPresentationDuration: d, Periods: []dash.Period{{ID: "p0", Duration: d, AdaptationSets: sets}}}.Encode()
 	c, err := ReadDASH(context.Background(), files(t, m)+"/index.mpd", ReadOptions{Once: true, AudioLanguage: want})
 	require.NoError(t, err)
 	assert.NotZero(t, countKind(c.Frames, media.KindAudio))
@@ -2168,8 +2193,14 @@ func TestReadDASHAudioLanguages(t *testing.T) {
 		v := dashRepFiles(t, m, "v", vsegs, nil, 1)
 		a := dashRepFiles(t, m, "a", asegs, nil, 1)
 		mpd := func(typ, lang string) []byte {
-			return dash.MPD{Type: typ, MinimumUpdatePeriod: dash.Duration(10 * time.Millisecond), Periods: []dash.Period{{
-				ID: "p0", AdaptationSets: []dash.AdaptationSet{
+			// The static one is final: its durations are written
+			// (RuleVODFinal).
+			var d dash.Duration
+			if typ == "static" {
+				d = listedDuration(v, a)
+			}
+			return dash.MPD{Type: typ, MinimumUpdatePeriod: dash.Duration(10 * time.Millisecond), MediaPresentationDuration: d, Periods: []dash.Period{{
+				ID: "p0", Duration: d, AdaptationSets: []dash.AdaptationSet{
 					{ContentType: "video", MimeType: "video/mp4", Representations: []dash.Representation{v}},
 					{ContentType: "audio", MimeType: "audio/mp4", Lang: lang, Representations: []dash.Representation{a}},
 				},
