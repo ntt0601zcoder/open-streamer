@@ -1,0 +1,79 @@
+package server
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/httpts"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+)
+
+// LiveOutputs returns the outputs a /live/<name>/<dir>/<file> path is part
+// of: hls/* and cmaf/*.m3u8 are HLS; cmaf/*.mpd is DASH; any other cmaf
+// file (an init or a media segment) is shared by both; anything else is
+// nil.
+func LiveOutputs(dir, file string) []stream.Output {
+	switch dir {
+	case "hls":
+		return []stream.Output{stream.OutHLS}
+	case "cmaf":
+		switch {
+		case strings.HasSuffix(file, ".m3u8"):
+			return []stream.Output{stream.OutHLS}
+		case strings.HasSuffix(file, ".mpd"):
+			return []stream.Output{stream.OutDASH}
+		default:
+			return []stream.Output{stream.OutHLS, stream.OutDASH}
+		}
+	}
+	return nil
+}
+
+// mediaRoute is one route of the media mux.
+type mediaRoute struct {
+	pattern string
+	h       http.Handler
+}
+
+// mediaHandler is the handler of the media listener: the mux of
+// mediaRoutes.
+//
+// Never register a route on this mux directly (mux.Handle, mux.HandleFunc):
+// TestServerEveryMediaRouteGated reads mediaRoutes(), not the mux, so such a
+// route would escape both the play gate and the test. Add it to
+// mediaRoutes.
+func (s *Server) mediaHandler() http.Handler {
+	mux := http.NewServeMux()
+	for _, rt := range s.mediaRoutes() {
+		mux.Handle(rt.pattern, rt.h)
+	}
+	return mux
+}
+
+// mediaRoutes returns every route of the media listener, the one list its
+// mux is built from: HTTP-TS, which gates itself (httpts.HandlerWith), and
+// the HLS and DASH files behind the output check and the play gate
+// (gated). A route added here goes through gated, or gates itself (R-SE20):
+// TestServerEveryMediaRouteGated asks every pattern of this list.
+func (s *Server) mediaRoutes() []mediaRoute {
+	// One packager serves both outputs of a stream; liveTarget decided
+	// that the file is of an output that is on.
+	either := func(name string) (*live.Packager, bool) {
+		m := s.Manager()
+		if m == nil {
+			return nil, false
+		}
+		if p, ok := m.Packager(stream.OutHLS, name); ok {
+			return p, true
+		}
+		return m.Packager(stream.OutDASH, name)
+	}
+	return []mediaRoute{
+		{"GET /live/{stream}/stream.ts", httpts.HandlerWith(func(n string) (*hub.Hub, bool) {
+			return s.lookup(stream.OutHTTPTS)(n)
+		}, 0, s.sessions)},
+		{"/live/{stream}/{dir}/{file}", s.gated(s.liveTarget, live.Handler(either))},
+	}
+}

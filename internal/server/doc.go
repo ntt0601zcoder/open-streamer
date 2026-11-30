@@ -1,0 +1,146 @@
+// Package server is the openstreamer process: it reads the one config file,
+// binds the listeners (media HTTP, the API, RTMP, RTSP, SRT), runs the
+// streams through a stream.Manager, and is the api.Backend, so every change
+// of the configuration, from the API or from the file, goes through one
+// function.
+//
+// # The apply path
+//
+// apply makes a text the config in force: a strict parse of the whole
+// document, the manager's judgement of every stream, the write of the file
+// (for a text that came over the API), the change of the streams, then the
+// bookkeeping. A per-stream PUT or DELETE edits the text in force and applies
+// the result; a whole-config PUT applies the client's exact bytes; SIGHUP
+// and POST /api/v1/reload apply the file as it is on disk. All four hold one
+// mutex for their whole length, so two writers are never interleaved.
+//
+// The server section is never applied while running: the listeners stay as
+// they were bound, and the keys that differ from the ones the process
+// started with are reported as restart_required until it restarts.
+//
+// # Assets
+//
+// New opens the one asset.Store of server.assets_dir; a reload never opens
+// it again, since the server section is not applied while running. An
+// upload is read, checked and, for a font, probed by the transcoder
+// (`ostranscoder -probe font FILE`, 10 s) without the apply mutex; then,
+// under it, the streams that name the asset are refreshed, and a stream
+// left stopped that names it is tried again by applying the text in force,
+// which writes nothing. A delete takes the mutex for its reference check
+// and its removal, so a stream edit that starts using the asset and the
+// delete are in one order.
+//
+// # TLS
+//
+// With server.tls, New loads the one certificate (internal/certs) and each
+// tls_listen opens a TLS listener beside its plain sibling, served by the
+// same server: each http.Server serves both of its listeners (HTTP/1.1 only
+// over TLS), the RTMP play server is registered on both addresses and the
+// RTSP play server serves both listeners. A TLS handshake that fails is
+// counted per listener and logged once at debug, never after the stop
+// began; everything else net/http reports is logged at error, under the
+// server's name ("media" or "api"). At the stop
+// the raw connections of the HTTPS listeners are closed after shutdownWait,
+// so a reader that takes nothing cannot hold it up with its close_notify.
+//
+// The certificate's content is live (R-S3): Run looks at its files every
+// 30 s and reads them again when they changed, and SIGHUP and POST
+// /api/v1/reload read them before they take cfg. New handshakes get the
+// pair in force; a pair that does not load keeps the old one. The status's
+// certificate and the openstreamer_tls_ series are asked of the store when
+// they are read, never kept under cfg.
+//
+// # SRTP
+//
+// With server.rtsp.srtp (off by default; it needs server.rtsp.tls_listen)
+// every session of the RTSPS listener carries SRTP and SRTCP, keyed by SDES
+// inside TLS, over the interleaved channel and over UDP; the plain
+// listener's never do. New logs it once at info, since a player that
+// speaks only MIKEY cannot play those sessions. server.rtsp.udp binds one
+// UDP pair, on the plain listener's host when it is on, else on the TLS
+// listener's, and serves the plain listener's sessions and, with srtp, the
+// RTSPS ones; without srtp an RTSPS UDP SETUP is 461. New waits for the
+// pair after the first Serve it starts, whichever listener that is.
+// /metrics counts the players' RTCP that was dropped as
+// openstreamer_output_srtcp_dropped_total{output="rtsp"} with reason
+// "auth", "replay" and "plain", only while the key is on. A change of the
+// key is a server key's: restart_required until the process restarts.
+//
+// # Locks
+//
+// cfg serialises the writers. The readers never take it: the text in force
+// and the status are one immutable snapshot behind an atomic pointer, and
+// the users another, so a status request, a login and a scrape do not wait
+// for an apply that waits for a rebuild. Stale is not in the snapshot: it is
+// asked of the file at every ConfigStatus, under the File's own mutex.
+//
+// # SRT passphrase
+//
+// A stream's outputs.srt_passphrase is asked of the SRT callers of its
+// served names: the SRT server's Secure option is Manager.SRT, which gives
+// the hub and the passphrase from one reading of the stream's state and
+// answers not-found while no manager is in force. A changed passphrase ends
+// the stream's SRT sessions. /metrics counts the refusals as
+// openstreamer_output_rejected_total{output="srt"} with reason "secret" (a
+// missing or wrong passphrase) and "limited" (a peer refused unchecked after
+// repeated wrong ones).
+//
+// # Events and webhooks
+//
+// New makes the event bus (internal/events) and the webhook service
+// (internal/webhook), which start no goroutine there, so a New that fails
+// leaves none. Once nothing can fail it applies the webhooks section, which
+// starts the targets' workers, and publishes server.started before the
+// streams load, so it precedes every stream.started. An apply that changed
+// the text publishes config.applied (source api or file) after the streams'
+// created, updated and deleted events, and applies the targets live; a
+// changed webhooks.file_root is restart_required, and file targets keep
+// writing inside the root the process started with. A failed reload
+// publishes config.reload_failed, a new certificate tls.reloaded and a
+// failed read of it tls.reload_failed, once per text; their error texts
+// name the config file and the TLS files by role, never by host path.
+// Run's stop (R-W16) publishes server.stopping first, stops the API and
+// the streams, then the sessions service (below), then ends the bus,
+// which hands what it holds to the service, then the service, whose
+// targets get its ShutdownWait to send, and only then the output servers.
+//
+// # Play sessions and tokens
+//
+// New makes one sessions.Service (internal/sessions) right after the bus,
+// before the output servers, and gives it to every output: the RTMP, RTSP
+// and SRT play servers' Options.Sessions, httpts.HandlerWith, and the HLS
+// and DASH files through gated, which the media mux registers every route
+// of but HTTP-TS's, which gates itself (R-SE20); the API's Options.Sessions
+// serves the session routes and the mint. Its stream lookup is
+// Manager.PlayInfo; it publishes session.started and session.ended on the
+// bus (an opt-in family). The sessions section is configured at New and at
+// every apply that succeeds, live, and is never restart_required. A
+// stream's status has its live sessions by output that is on, {} while it
+// is stopped; /metrics has openstreamer_stream_sessions, the service's own
+// families, and openstreamer_output_sessions and …_started_total for hls,
+// dash and httpts from the service's counts, written here so that each
+// family has one writer. A protected playlist the gate answers 500, as it
+// cannot be served with its token safely, is logged at most once every
+// 10 s with the reason and nothing of the request.
+//
+// Run runs the service's Run under a context of its own and, in the stop,
+// ends it once the streams have stopped (every stream.stopped is
+// published) and before the bus ends (R-SE18, step 2a): its last pass
+// publishes session.ended with the reason shutdown for every session still
+// open. The stop waits for it at most sessionsStopWait (2 s) and goes on
+// without it.
+//
+// # Goroutines
+//
+// New starts the RTSP and the SRT server's accept loops, the RTMP
+// registry's listener, the webhook targets' workers and, through
+// Manager.LoadSet, one supervisor per stream.
+// With an RTSPS listener New also starts the RTSP server's ServeTLS loop,
+// stopped and waited for with its Serve loop. Run starts the two HTTP
+// servers, each one's Serve loop and, with a TLS listener, its ServeTLS
+// loop, the manager's Run, the bus's, the webhook service's and the
+// sessions service's Run and, with server.tls, the certificate's watch,
+// and stops and waits for all of them, New's included, before it returns
+// (the sessions service's for at most sessionsStopWait): a Server that New
+// returned must be Run, once.
+package server

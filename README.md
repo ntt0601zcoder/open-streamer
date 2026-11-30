@@ -1,258 +1,1766 @@
-# Open Streamer
+# Open Streamer v2
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/ntt0601zcoder/open-streamer.svg)](https://pkg.go.dev/github.com/ntt0601zcoder/open-streamer)
-[![CI](https://github.com/ntt0601zcoder/open-streamer/actions/workflows/ci.yml/badge.svg)](https://github.com/ntt0601zcoder/open-streamer/actions/workflows/ci.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/ntt0601zcoder/open-streamer)](https://goreportcard.com/report/github.com/ntt0601zcoder/open-streamer)
-[![Coverage](https://codecov.io/gh/ntt0601zcoder/open-streamer/branch/main/graph/badge.svg)](https://codecov.io/gh/ntt0601zcoder/open-streamer)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+This branch is the v2 rebuild of Open Streamer, started from a clean tree.
+The design and milestones are in [docs/REBUILD_PLAN.md](docs/REBUILD_PLAN.md).
 
-> [!IMPORTANT]
-> **This is the primary, actively maintained repository.** The latest
-> code, features and fixes always land here first.
+## Running the server
 
-A high-availability live media server in Go. Ingests from any
-common protocol, normalises through an internal MPEG-TS pipeline,
-optionally transcodes in-process via libavcodec, and publishes over HLS, DASH, RTMP,
-RTSP, and SRT — all from one binary, one process per host.
-
-```mermaid
-flowchart LR
-    subgraph Ingest
-        S1["RTMP / RTSP / SRT"]
-        S2["HLS / HTTP / UDP"]
-        S3["File / S3"]
-        S4["copy:// / mixer://"]
-    end
-
-    subgraph Pipeline
-        Hub(("Buffer Hub")):::data
-        Tx["Transcoder<br/>libavcodec subprocess"]
-        DVR["DVR + events"]
-        Hub --> Tx
-        Tx --> Hub
-        Hub --> DVR
-    end
-
-    subgraph Deliver
-        D1["HLS / DASH"]
-        D2["RTMP / RTSP / SRT"]
-        D3["Push out — RTMP / RTMPS"]
-        D4["Webhooks (HMAC)<br/>or file sink"]
-    end
-
-    S1 --> Hub
-    S2 --> Hub
-    S3 --> Hub
-    S4 --> Hub
-
-    Hub --> D1
-    Hub --> D2
-    Hub --> D3
-    DVR -.->|"events"| D4
-
-    Mgr["Stream Manager<br/>failover — no transcoder restart"]
-    Mgr -.->|"health"| Ingest
-
-    classDef data fill:#5a3a1f,stroke:#e0a060,color:#fff
+```sh
+make openstreamer        # bin/openstreamer, pure Go
+make ostranscoder        # dist/ostranscoder-<arch>/: the transcoder and its libraries (Linux)
+bin/openstreamer -config /srv/openstreamer/openstreamer.yaml
 ```
 
----
+The server prints the address of each listener it bound (`http 0.0.0.0:8080`,
+`api 127.0.0.1:8081`, …) and runs until SIGINT or SIGTERM, which stop it in
+order; a second one ends it at once. Streams with a
+ladder or a thumbnail need the transcoder: set `server.transcoder.binary` to
+the bundle's `ostranscoder` (keep its `lib/` beside it), or put `ostranscoder`
+next to `openstreamer`. Passthrough streams need no transcoder.
 
-## Why Open Streamer
+### Upgrading to this version
 
-- **No process-per-stream.** One Go process handles N streams across N
-  goroutines. Transcoding runs in-process (libavcodec) in a per-stream
-  subprocess; ingest is pure Go.
-- **Failover at the Go level.** When an input degrades, the Stream
-  Manager swaps to the next-priority source in ~150ms without
-  restarting the transcoder. Buffer continuity → players see one
-  `#EXT-X-DISCONTINUITY` and resume.
-- **Hot-reload by diff.** `PUT /streams/{code}` restarts only what
-  changed — adding a push destination doesn't disturb HLS viewers,
-  toggling DASH doesn't drop RTMP push sessions.
-- **Write never blocks.** The Buffer Hub fan-out is non-blocking —
-  slow consumers drop packets, the writer is shielded. One stuck DVR
-  cannot freeze every viewer.
-- **Self-healing.** Transcoder-subprocess crashes restart with exponential
-  backoff forever; the pipeline never tears down. Health detection flips
-  status to `degraded` after sustained failure so ops sees it.
+Two changes can stop a config that ran before:
 
----
+- **A file input is a VOD input.** A bare path (`/srv/media/a.ts`) or a
+  `file://` URL as an input is refused: at start such a stream is left
+  `stopped` with the reason in `load_errors`, and a write is 422. Add a
+  mount over the file's directory and write the input on it
+  ([VOD library](#vod-library)):
 
-## Quick start
+  ```yaml
+  vod:
+    - name: media
+      path: /srv/media
+  streams:
+    - name: slate
+      inputs:
+        - url: media://a.ts     # was /srv/media/a.ts
+  ```
 
-```bash
-# 1. Install via the systemd installer (Linux)
-sudo bash <(curl -sL https://raw.githubusercontent.com/ntt0601zcoder/open-streamer/main/build/install.sh) v4.0.0
+  The `?loop=` and `?pace=` queries are gone: a VOD input always loops,
+  at real time.
+- **No path of the config may contain another.** A server whose
+  `server.assets_dir` holds the config file or a TLS file no longer
+  starts, with
+  `server.assets_dir and server.tls.key_file: one contains the other (move the file out of the directory)`
+  (or `server.tls.cert_file`, or `the config file`). Move the assets into
+  a directory of their own and point `server.assets_dir` at it, or move
+  the file out of the assets directory.
 
-# 2. Or build from source
-git clone https://github.com/ntt0601zcoder/open-streamer.git
-cd open-streamer
-make build && ./bin/open-streamer
+### The config file
+
+All configuration is one YAML file. Start from
+[cmd/openstreamer/openstreamer.example.yaml](cmd/openstreamer/openstreamer.example.yaml),
+which documents every key. Besides `version: 1` it has six sections:
+
+- `server`: the listeners (`http`, `api`, `rtmp`, `rtsp`, `srt`), their TLS
+  siblings and the certificate ([TLS](#tls)), their apps, the transcoder
+  binary, the assets directory and logging. A change here needs a restart:
+  until then it is reported as `restart_required`.
+- `users`: the API's users, each a `name`, a `role`, a password hash and,
+  optionally, the `streams` it may mint play tokens for.
+- `vod`: the [VOD mounts](#vod-library), named directories whose video
+  files the streams loop and the API manages. Applied without a restart.
+- `webhooks`: where [events](#webhooks) are sent, HTTP receivers and
+  local files. The targets are applied without a restart, the files'
+  root directory at a restart.
+- `sessions`: the play tokens' secret, how long an HLS or DASH viewer may
+  stay silent, the trusted reverse proxies and the longest token the API
+  mints ([Play sessions and tokens](#play-sessions-and-tokens)). Applied
+  without a restart.
+- `streams`: one document per stream (inputs by priority, each with its
+  [options](#input-options), an optional transcode ladder and thumbnail, the
+  outputs and the push targets).
+
+**Users and roles.** A `viewer` reads streams, status, thumbnails, play
+sessions and `/metrics`. An `editor` also writes, reads and writes the config
+file through the API, kicks play sessions, mints play tokens and reaches
+pprof. A `token` user mints play tokens and does nothing else: it gets 403 on
+every route but `POST /api/v1/streams/{name}/token`, and only the open
+`/healthz` answers it. It is the account for a backend that hands out tokens,
+so that the backend never holds an editor's password
+([Play tokens](#play-tokens)). Nobody is ever shown a secret ([Secrets](#secrets)).
+A user of any role may have `streams: [cam1, cam2]`, the only streams it may
+mint for (absent: every stream); the list limits minting alone, so an editor
+with one still edits every stream. A name need not be a stream of the config;
+an empty list, a repeat or a name that is no stream name is refused.
+The config needs at least one editor; a `token` user is not one. The
+`password` field holds a hash, never the password:
+
+```sh
+bin/openstreamer hash-password       # asks twice on a terminal, echo off
+bin/openstreamer hash-password < password.txt          # or reads a file or a pipe
 ```
 
-Then create a stream:
+It prints `pbkdf2-sha256$600000$…`, which goes into the file as the user's
+`password`. Passwords are at least 12 bytes and never go on the command line.
 
-```bash
-curl -XPOST http://localhost:8080/streams/news -d '{
-  "inputs":   [{ "url": "https://upstream/playlist.m3u8", "priority": 0 }],
-  "protocols": { "hls": true }
-}'
-```
+**File and directory.** The file holds every stream secret in clear (URL
+passwords, stream keys, SRT passphrases, header values), the webhook
+secrets and the password hashes, so on
+Unix it must be mode 0600 or the server does not start. The server rewrites it
+when the API edits the config (a temp file in the same directory, then a
+rename), so the service user must own the file **and its directory**: keep it
+in a directory such as `/srv/openstreamer`, not a root-owned `/etc`. In a
+container, mount that directory, not the single file: a bind-mounted file
+cannot be renamed over. When the file cannot be written, an API edit answers 500
+`config_write_failed` with the reason, and nothing is applied.
 
-Stream is live at `http://localhost:8080/news/index.m3u8`. Full setup
-walkthrough in [USER_GUIDE.md](./docs/USER_GUIDE.md).
+**YAML rules.** Anchors, aliases and merge keys (`&a`, `*a`, `<<:`) are not
+supported. Numbers are plain decimal integers (`720`, not `0720`, `720.0` or
+`7_20`). Text that looks like a number must be quoted: a stream named `007`
+is `name: "007"`, a watermark text `24.7` is `text: "24.7"`. Unknown keys are
+errors, and every error is reported with its place.
 
----
+### Input options
 
-## Documentation
+An input is a `url` and, optionally, four fields beside it. An input with
+none of them reads as it always did.
 
-| Doc | Audience | What's in it |
+| Field | Range | Inputs it applies to |
 |---|---|---|
-| [USER_GUIDE.md](./docs/USER_GUIDE.md) | Operator | Install, create streams, hot-reload, hooks, troubleshooting |
-| [CONFIG.md](./docs/CONFIG.md) | Operator | Every config field with examples + defaults reference |
-| [ARCHITECTURE.md](./docs/ARCHITECTURE.md) | Contributor | Subsystem design, invariants, data flow |
-| [APP_FLOW.md](./docs/APP_FLOW.md) | Contributor / Ops | Step-by-step traces (boot, failover, transcoder crash, hot-reload) + full events reference |
-| [EVENTS.md](./docs/EVENTS.md) | Operator / Integrator | Catalogue of every domain event, payload shape, hook recipes |
-| [METRICS.md](./docs/METRICS.md) | Operator / SRE | Prometheus metrics reference + dashboard / alert PromQL examples |
-| [FEATURES_CHECKLIST.md](./docs/FEATURES_CHECKLIST.md) | Everyone | What's implemented today, what's planned, what's locked-out |
+| `program` | 1 to 65535; absent or 0 is the first program of the PAT | the MPEG-TS inputs: `udp`, `srt`, `http` and `https` (HTTP-TS, and HLS with TS segments), and a `.ts` [VOD file](#vod-library) (`<vod_name>://<path>.ts`) |
+| `pids` | at most 32 PIDs, each 0 to 8191, in decimal, no repeats | the same as `program` |
+| `headers` | at most 16; a name is 1 to 64 bytes of an HTTP token, a value 1 to 2048 bytes of visible ASCII, spaces and tabs, neither starting nor ending with a space or a tab | `http` and `https` |
+| `timeout_sec` | 1 to 300 (seconds); absent or 0 is the default 10 s | every input |
 
-API spec auto-generated at `/swagger/` (run `make swagger` to
-regenerate from annotations).
+A field on an input it does not apply to (`program` on an `rtsp://` input,
+`headers` on a `udp://` one) is refused when the stream is written, as a URL
+that does not parse is; it is never silently ignored.
 
----
+**One program of a multi-program TS.** A multicast that carries several
+channels yields one of them:
 
-## Highlights
-
-- **URL-driven ingest** — protocol + push/pull mode detected from
-  scheme/host. Supports RTMP, RTSP, SRT, UDP/multicast, HLS, raw
-  HTTP-TS, file (with loop), S3, plus `copy://` (in-process re-stream)
-  and `mixer://` (combine video + audio from two streams).
-- **Multi-input failover** — N inputs per stream, prioritised. Manager
-  monitors health, switches transparently. Last 20 switches recorded
-  with reason (`error` / `timeout` / `manual` / `failback` / `recovery`
-  / `input_added` / `input_removed`).
-- **ABR transcoding** — in-process libavcodec with NVENC / VAAPI / QSV /
-  VideoToolbox. Per-rung profiles (resolution, bitrate, codec, preset,
-  GOP, B-frames, refs, SAR, resize mode). Full-GPU pipeline
-  (NVDEC → scale_cuda → NVENC, no hwdownload round-trip) on NVENC hosts.
-- **Single decode, N renditions** — one `open-streamer-transcoder`
-  subprocess per stream decodes once and fans out to every rung, so an
-  N-rung ladder costs 1×decode + N×encode.
-- **Seamless input switch** — on failover the subprocess swaps only its
-  decoder; the encoders stay alive, so players don't re-initialise.
-- **HLS + DASH ABR** — master playlist + per-track variants;
-  `#EXT-X-DISCONTINUITY` per failover.
-- **RTSP / RTMP / SRT play** — shared listeners (one port per
-  protocol). Single-segment codes use the `live/` prefix:
-  `rtmp://host/live/news`. Multi-segment codes are addressed at their
-  raw path: `rtmp://host/region/north/news`. The server strips a
-  leading `live/` when present, so either form reaches multi-segment
-  streams.
-- **Templates** — reusable bundle of stream config (transcoder,
-  protocols, push, DVR, watermark, thumbnail, inputs, tags,
-  stream-key). Reference one from a stream via the `template` field
-  and the stream inherits every config-like field it leaves at the
-  zero value. Updating the template hot-reloads every running stream
-  that inherits from it.
-- **Auto-publish** — a template can declare URL-path prefixes. When
-  an encoder pushes to a path matching one of the prefixes and the
-  template carries a `publish://` input, the server materialises a
-  **runtime stream** on the fly. Runtime streams are RAM-only, appear
-  in `GET /streams` with `source: "runtime"`, and disappear 30 s
-  after the last packet.
-- **Push out** — RTMP/RTMPS to platforms (popular live platforms,
-  CDN). Per-destination state visible at
-  `runtime.publisher.pushes[]`.
-- **DVR + Timeshift** — persistent recording per stream; resume across
-  restarts; absolute / relative timeshift VOD endpoints; size + time
-  retention.
-- **Watermarks** — text (drawtext + strftime) or image (overlay) per
-  stream. Position presets + raw libavfilter expressions for full
-  flexibility (animated, time-aware). Image asset library with REST
-  upload (`POST /watermarks`). Pure-GPU pipeline auto-bridges via
-  hwdownload/hwupload_cuda for portability.
-- **Play sessions** — track every viewer across HLS / DASH / RTMP /
-  SRT / RTSP. Fingerprint dedup for pull protocols, UUID for
-  connection-bound. Idle reaper, kick API, hot-reload config,
-  `session.opened`/`closed` events on the bus.
-- **Webhooks + file sink** — domain events delivered via HTTP (HMAC
-  signed) or appended as JSON-lines to a local log file (drop-in for
-  Filebeat / Vector / Promtail). Per-hook retries, event/stream filters,
-  metadata injection.
-- **Transcoder capability probe** — boot + on-demand check for
-  required/optional encoders; UI sees a checklist before saving.
-- **Pluggable storage** — JSON flat-file (default) or YAML single-document.
-- **Prometheus metrics** + structured slog logging.
-
-Full feature matrix in [FEATURES_CHECKLIST.md](./docs/FEATURES_CHECKLIST.md).
-
----
-
-## Development
-
-```bash
-make build          # → bin/open-streamer
-make run            # run without persisting binary
-make test           # go test -race -shuffle=on -count=1 -timeout=5m ./...
-make lint           # golangci-lint run ./...
-make check          # tidy + vet + lint + test (full local CI)
-make swagger        # regenerate api/docs from swag annotations
-make hooks-install  # install pre-commit hook (auto-regen swagger)
+```yaml
+    inputs:
+      - url: udp://239.0.0.1:5000
+        program: 202
 ```
 
-Single test: `go test -run TestName ./internal/<pkg>/...`
+The stream gets program 202's video and audio; nothing downstream sees the
+other programs. When the PAT does not list the program the input fails at
+once, and `last_error` names the programs the PAT lists:
+`mpegts: demux: program 202 is not in the PAT (it lists 101, 303)`. The same
+happens when a later PAT drops it. Then the next input takes over, as on any
+failure, and this one is tried again after its backoff; an SRT listener input
+fails too, rather than waiting for another publisher.
 
-Requires Go 1.26.10+. Transcoding links libavcodec (FFmpeg's libraries) into
-the `open-streamer-transcoder` binary — the builder image and release
-bundles provide them; the boot probe catches missing required encoders.
+To keep only some of the program's streams, list their PIDs:
 
-Repository layout:
-
-```
-cmd/server/           # main entrypoint
-internal/
-  api/                # chi router + handlers
-  api/handler/        # HTTP handlers (incl. /templates CRUD)
-  autopublish/        # template-prefix matcher + runtime stream registry + idle reaper
-  buffer/             # ring buffer + fan-out
-  coordinator/        # pipeline lifecycle + diff engine
-  ingestor/           # pull workers (RTMP/RTSP/SRT/HLS/...) + push servers
-  manager/            # input failover state machine
-  transcoder/         # libavcodec subprocess supervisor + native pipeline + watermarks
-  publisher/          # HLS/DASH segmenters + serve listeners + push out
-  dvr/                # recording + retention + timeshift
-  events/             # in-process event bus
-  hooks/              # webhook (HTTP) + file sink delivery
-  sessions/           # play-session tracker (HLS/DASH/RTMP/SRT/RTSP viewers)
-  watermarks/         # asset library backing /watermarks REST API
-  domain/             # types + defaults + resolvers (incl. Template / ResolveStream)
-  store/              # repository pattern (json / yaml backends; Stream + Template repos)
-  runtime/            # service lifecycle wrapper
-config/               # bootstrap config (storage backend selection)
-build/                # systemd unit + installer
-bench/                # capacity sweep tooling (sample.sh / run-all.sh / aggregate.sh)
-docs/                 # → see Documentation table above
+```yaml
+      - url: udp://239.0.0.1:5000
+        program: 202
+        pids: [258]
 ```
 
----
+`pids` names elementary streams of the selected program (the first program
+when `program` is not set), in decimal: `256`, not `0x100`, which the config
+file refuses as a number. When 258 is the program's video, the stream has no
+audio. The PAT and the PMT are always read, so listing their PIDs, as v1
+needed, is harmless. A listed PID that the program's PMT does not carry
+selects nothing and is no error: the input reader counts it internally
+(the count is in neither the status nor the metrics) and the server logs it
+once, at debug level, when the input becomes active (`stream: listed pids
+absent from the PMT`, with the count). When no listed PID is a supported
+stream of the program, the open fails with `ts: demux: no supported track
+among the listed pids`. On an HLS input, `program` and `pids` apply to the
+variant playlist's TS segments; a separate audio rendition is not filtered,
+and an HLS input whose segments are fMP4 fails with `program and pids need
+MPEG-TS segments`.
 
-## Contributing
+**Request headers.** An HLS or HTTP-TS input may send headers with its
+requests, for an origin that wants a token:
 
-PRs welcome. Before submitting:
+```yaml
+      - url: https://origin.example/live/index.m3u8
+        headers:
+          Authorization: "Bearer replace-with-the-token"
+```
 
-1. `make hooks-install` — installs the pre-commit hook that
-   auto-regenerates swagger when Go files change
-2. `make check` — runs full local CI (tidy + vet + lint + tests)
-3. Match the project's design invariants documented in
-   [ARCHITECTURE.md § Design mindset](./docs/ARCHITECTURE.md#1-design-mindset)
+They go on every request for that input (the first one, playlists, segments,
+init segments and redirects) whose host and port are the input URL's: the
+host name compared without ASCII case, and the port the URL writes or its
+scheme's default. The one exception: an `http://` input on port 80 also sends
+them to `https://` on port 443 of the same host. They never go over `http`
+when the input is `https`, and a redirect or a playlist that names another
+host or another port gets its request without them, so an origin whose
+segments live on another host (a CDN) that needs the same header does not
+play. Names go out in canonical form (`x-api-key` as `X-Api-Key`), and two
+names that differ only in case are a repeat. These names are refused, in any
+case, since they frame the request, are hop by hop, or are set by the reader
+itself: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
+`Keep-Alive`, `Proxy-Connection`, `Proxy-Authorization`, `Upgrade`, `TE`,
+`Trailer`, `Expect`, `Range`, `Accept-Encoding`, and every name that starts
+with `If-`.
 
-Tests are required for new features. The native transcoder's libavcodec
-stages (decoder / encoder / scaler / pipeline) have table tests that link
-against libav — exercised in the builder image (`Dockerfile.builder`).
+Header values are write-only secrets ([Secrets](#secrets)): every response,
+to every role, shows `xxxxx`, and `xxxxx` written back keeps the stored value
+of the input with the same URL. A value that holds `xxxxx` beside other
+words (`Bearer xxxxx`) is refused: send the whole value, or `xxxxx` alone. Header names are shown, and are never a
+secret: a secret pasted where the name goes is a valid name when it is at
+most 64 bytes of HTTP token characters (no space, `/`, `=` or `:`), and is
+then stored and shown in the clear; a longer one, or one that is no token,
+is refused without being quoted.
 
----
+**`timeout_sec`.** The input's start limit: how long one open may take to
+deliver the first frame before the input fails, in place of the default
+10 s. `timeout_sec: 2` gives up on a silent origin after 2 s; `timeout_sec:
+60` waits a minute for a slow one. It also lengthens a reader's own connect
+and request timeouts (an HTTP dial, TLS handshake and response header, RTSP,
+RTMP, an SRT caller's connect) when it is longer than they are, and never
+shortens them: a shorter limit is the start limit's alone, which ends the
+open. When the two are equal (an HTTP input without `timeout_sec`: both
+10 s), `last_error` says `start timeout (10s)` whichever ends the open
+first, since the start limit is what ran out. It changes neither the stall
+limit, nor the retry interval, nor the fail-back hold. While the active input has failed the other inputs are tried
+one at a time, so during that failover search the next input waits for this
+one's whole `timeout_sec`: an input with `timeout_sec: 300` can hold the
+search for 5 minutes.
 
-## License
+**Editing the options.** A change of any of the four is a `live` edit. A
+change of `url`, `program`, `pids` or `headers` reconnects that input alone;
+a change of `timeout_sec` alone reconnects nothing, and applies from the
+input's next open.
 
-MIT — see [LICENSE](./LICENSE).
+### The API
+
+The API has two listeners. `server.api.listen` is plain HTTP and is
+`127.0.0.1:8081` by default: Basic credentials are only base64-encoded, so
+anyone who can see the traffic can read them, and configuring a certificate
+does not move this listener. `server.api.tls_listen` is the same API over
+HTTPS (see [TLS](#tls)): it has no default, and it is the listener to reach
+the API from the network. A plain `server.api.listen` beyond loopback is
+allowed, for a reverse proxy or a container network, and the server logs a
+warning at start that names `server.api.tls_listen` as the fix. Every request
+but `/healthz` uses HTTP Basic auth (`curl -u ops` asks for the password), and
+every `PUT`, `DELETE` and `POST` must carry an `X-Requested-By` header (any
+value). The OpenAPI document is at `/api/v1/openapi.json`.
+
+Logins are limited in two ways:
+
+- **Per client address and user name.** After 5 failures that pair waits (1 s,
+  doubling to 5 min) and gets 429 with `Retry-After`. A wrong password for a
+  name whose login the server remembers is refused at once, without being
+  verified, and counts as a failure; so guessing at such a name is bounded by
+  this backoff alone, and a fast 401 reveals that the name is remembered.
+- **Per client address.** At most 4 logins are being verified at a time for
+  one address (an IPv6 address counts by its /64); a fifth gets 429 with
+  `Retry-After: 1`. No address is ever blocked for its failures, so nobody
+  can lock other users out by failing on purpose. Requests of a user who is
+  already logged in are not verified again and take no place.
+
+Behind a reverse proxy every client has the proxy's address: they share the
+per-name limits, so one client's failures can make a user name wait for
+everyone, and they share the one cap of 4, so a burst of first logins sees
+429s with `Retry-After: 1`. There is no setting yet that reads the forwarded
+client address for the API (it is in the backlog): `sessions.trusted_proxies`
+applies to the media outputs only.
+
+Create or replace a stream, served on every output:
+
+```sh
+curl -u ops -X PUT http://127.0.0.1:8081/api/v1/streams/cam1 \
+  -H 'X-Requested-By: curl' -H 'Content-Type: application/json' \
+  -d '{"inputs":[{"url":"rtsp://camera.example/stream1"}],
+       "outputs":{"hls":true,"dash":true,"httpts":true,"rtmp":true,"rtsp":true,"srt":true}}'
+```
+
+It answers 201 for a new stream and 200 for a replaced one, with the stream
+(its secrets masked, [Secrets](#secrets)) and how the edit was applied. A `PUT` of the document the
+stream already has is `unchanged` and does not rewrite the file. An output
+whose listener is off (`rtmp`, `rtsp` or `srt` while that `server.*.listen`
+is empty) is refused with 422 `invalid_spec`: turn the output off, or set the
+listener and restart. `GET /api/v1/streams/cam1/status` shows its state;
+`DELETE /api/v1/streams/cam1` removes it.
+
+Listeners are fixed at start:
+
+- Removing a server listener (`server.rtmp.listen`, `rtsp` or `srt`) and
+  restarting leaves every stream that has that output `stopped`, with a load
+  error that names the output, until the output is turned off or the listener
+  is back.
+- Adding a listener and turning on its output takes two steps: set the
+  listener and restart, then turn the output on. One whole-config `PUT` that
+  does both is refused with 422, because the output is judged against the
+  listeners the server started with.
+
+`If-Match` makes a write conditional. It takes one tag exactly as an `ETag`
+header gave it (or `*`, for "the stream exists"): a list of tags and weak
+tags (`W/"…"`) do not match. It is optional on a stream's `PUT` and `DELETE`
+and required on the config's `PUT`. A `DELETE` with `If-Match` on a name
+that does not exist is 412, not 404: the condition is checked first.
+
+Edit the whole config in one round trip. `GET` returns the file, comments
+included, with every secret masked ([Secrets](#secrets)) and an `ETag`; `PUT`
+takes the whole file back with that `ETag` in `If-Match`, puts the stored
+secret back wherever the text still holds its mask, applies it and writes
+the bytes as sent, with those masks resolved:
+
+```sh
+curl -u ops -D headers.txt -o openstreamer.yaml http://127.0.0.1:8081/api/v1/config
+etag=$(sed -n 's/^[Ee][Tt]ag: *//p' headers.txt | tr -d '\r')
+"$EDITOR" openstreamer.yaml
+curl -u ops -X PUT http://127.0.0.1:8081/api/v1/config \
+  -H 'X-Requested-By: curl' -H 'Content-Type: application/yaml' \
+  -H "If-Match: $etag" --data-binary @openstreamer.yaml
+```
+
+The answer lists each stream's outcome (`unchanged`, `outputs`, `live`,
+`rebuild`, `created`, `started`, `stopped`, `deleted`) and any
+`restart_required` keys. An invalid document is 422 with every error and
+changes nothing; a stale `If-Match` is 412. Streams that did not change are not
+touched. A running stream that changed is edited in one of three ways:
+
+- `outputs`: only its outputs changed. They are edited in place, and the
+  other outputs keep their viewers.
+- `live`: its inputs, its watermark or its `audio_language` changed (and
+  maybe its outputs, and nothing else). They are applied while it runs: no
+  output session ends and the transcoder is not restarted. Replacing the
+  input in use is one discontinuity for the players (HLS shows one
+  `EXT-X-DISCONTINUITY`). To switch inputs without a gap, add the new input
+  first, above the old one, wait for the fail-back hold of 10 s so that it
+  takes over, then remove the old one.
+- `rebuild`: anything else (the ladder's renditions, `no_fallback`, adding or
+  removing the whole `transcode`, `layout`, `thumbnail`): the stream is
+  rebuilt, and its viewers reconnect.
+
+A stream that could not run when the server started (its listen address was
+taken by another stream, an asset was missing) is left `stopped`, with the
+reason as its `last_error` and in `load_errors` of
+`GET /api/v1/config/status`. Every later edit and reload tries it again, even
+when its own document did not change: it answers `started` once nothing stands
+in its way, and until then it stays stopped with the reason refreshed, which
+never fails the edit. So after removing what was in the way, a `PUT` of the
+same document or a reload is enough.
+
+**Editing the file by hand.** Save the file, then reload it:
+
+```sh
+kill -HUP "$(pidof openstreamer)"
+curl -u ops -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/reload   # the same, also on Windows
+```
+
+Until the reload, every API write is refused with 409 `config_changed` ("the
+config file changed on disk; reload first"), so neither side overwrites the
+other. An invalid file at reload keeps the running config; the error is in the
+log and in `GET /api/v1/config/status`. A file that cannot be read at reload,
+or whose mode is no longer 0600, is 409 `config_unreadable` with the reason.
+
+### TLS
+
+One certificate secures every TLS listener. Name its PEM files in
+`server.tls` and give each listener that should have TLS a `tls_listen`
+beside its `listen`:
+
+```yaml
+server:
+  tls:
+    cert_file: /etc/openstreamer/tls/fullchain.pem   # the certificate, then its chain
+    key_file: /etc/openstreamer/tls/privkey.pem
+  http: {listen: ":8080", tls_listen: ":8443"}             # HLS, DASH and HTTP-TS over HTTPS
+  api: {listen: "127.0.0.1:8081", tls_listen: ":8444"}     # the API over HTTPS
+  rtmp: {listen: ":19350", tls_listen: ":19351", app: live}   # RTMPS, publish and play
+  rtsp: {listen: ":5554", tls_listen: ":5555", app: live}     # RTSPS, play
+```
+
+- **The plain listeners stay.** A `tls_listen` opens a second listener that
+  serves exactly what its plain sibling serves; plain HTTP is not redirected
+  and gets no HSTS header. `rtmp` and `rtsp` may have either listener, or
+  both: an `rtmp` or `rtsp` output needs at least one of the two. No
+  `tls_listen` has a default. A `tls_listen` without `server.tls`, or one of
+  the two files without the other, is a config error.
+- **One certificate.** Every TLS listener presents the same pair; a
+  certificate for several names carries them as SANs. The minimum version is
+  TLS 1.2, HTTPS is HTTP/1.1, and no client certificate is asked for.
+- **The key file's mode.** On Unix, a key file that its group or others can
+  read gets one warning at start (`server: tls: key_file can be read by its group or
+  by others`), and the server still starts: a Kubernetes secret mount is
+  0444.
+- **RTSPS is interleaved, unless srtp and udp are on.** Without `server.rtsp.srtp`,
+  RTP is interleaved on the TLS connection, and a player that offers only
+  UDP gets 461, whatever `server.rtsp.udp` says. With `srtp` and `udp`, an
+  RTSPS session may also be set up over UDP, its RTP and RTCP under SRTP.
+  The plain listener never carries SRTP.
+
+**SRTP on RTSPS.** `server.rtsp.srtp: true` (off by default) makes every
+session of the RTSPS listener carry SRTP: the `DESCRIBE` answer says
+`RTP/SAVP` and gives each track its own key in an `a=crypto` line (SDES,
+suite `AES_CM_128_HMAC_SHA1_80`), and the session's RTP and RTCP are
+protected, on the interleaved channel too, where they are then encrypted
+twice. It needs `tls_listen`, since a key travels only inside TLS, and like
+every `server` key it takes a restart. With `udp` as well, an RTSPS session
+may be set up over UDP; the one UDP pair serves both listeners, so `listen`
+and `tls_listen` must then name the same host (an empty host, `0.0.0.0`
+and `::` are one, and an address is compared by value, not by spelling). No
+player we measured does that: ffmpeg 6.1 and 8 always play
+`rtsps://` interleaved, whatever `-rtsp_transport` says. Today only Open
+Streamer's own pull client uses it, with `?transport=udp`. GStreamer,
+MediaMTX and other players that speak only MIKEY cannot play the RTSPS
+listener while `srtp` is on: give them the plain listener, or leave `srtp`
+off. Plain RTCP reports from a player on an SRTP session (ffmpeg's are
+plain) are dropped and counted, and never keep a UDP session alive; an
+RTSP request does, and ffmpeg sends one every half timeout.
+
+```yaml
+server:
+  rtsp: {listen: ":5554", tls_listen: ":5555", app: live, udp: true, srtp: true}
+```
+
+**Rotation.** Replace the two files (certbot's `live/` symlinks work) and the
+server takes the new pair without a restart: it looks at the files every
+30 s, and `SIGHUP` and `POST /api/v1/reload` read them at once, before
+anything else they do. New handshakes get the new certificate; sessions in
+progress are not touched. A pair that does not load (a rotation half done, an
+unreadable file) keeps the certificate in force, is logged once (`server:
+tls: reload failed`) and is tried again at every look. `GET
+/api/v1/config/status` shows the certificate in force as `certificate`:
+`not_after`, `names`, `loaded_at`, and `last_error` while the latest read
+failed; it and the log line name the files `server.tls.cert_file` and
+`server.tls.key_file`, never their paths, as `last_reload_error`, the
+reload's log line and the API's answers name the config file "the config
+file". `/metrics` has `openstreamer_tls_certificate_not_after_seconds` and
+`openstreamer_tls_certificate_reloads_total{result="ok"|"unchanged"|"error"}`.
+Only the files' content is live: changing `cert_file`, `key_file` or a
+`tls_listen` needs a restart, like every `server` key.
+
+**Streams over TLS.** The URL's scheme says it:
+
+| Use | URL |
+|---|---|
+| Publish to the server over RTMPS | an input `rtmps://<the server's RTMPS address>/<app>/<key>?mode=listen`, with an app other than the play app (`ingest/cam1`, not `live/cam1`) |
+| Pull over RTMPS or RTSPS | an input `rtmps://host/app/name` (default port 443) or `rtsps://host/path` (default port 322; TCP, or UDP with `?transport=udp` when the source's SDP carries an SDES key) |
+| Push over RTMPS | a push `rtmps://host/app/key` |
+| Play | `rtmps://host:19351/live/cam1`, `rtsps://host:5555/live/cam1`, `https://host:8443/live/cam1/hls/index.m3u8` |
+
+An RTMPS listen input must name the server's own RTMPS listener, since the
+certificate is the server's; an `rtmp://` listen input on that address is
+refused ("listen address tcp :19351 conflicts with the RTMPS listener tcp
+:19351 of the server"). A pull or a push verifies the peer's certificate
+against the system's roots, with the URL's host as its name, and a failure
+is an ordinary input or push failure whose error gives the x509 reason. For
+a peer with a private CA, add the CA to the system's store; on Linux and the
+BSDs `SSL_CERT_FILE=/path/ca.pem` in the server's environment also works (Go
+ignores it on macOS and Windows, where it uses the platform's store).
+
+`rtmps+insecure://` and `rtsps+insecure://` turn the verification off for
+that one URL, for a camera with a self-signed certificate. **`+insecure`
+gives up the peer's identity:** the stream is still encrypted, but anyone
+who can get between the server and the peer can read and replace it. There
+is no global switch, and `+insecure` on any other scheme or on a listen
+input is refused.
+
+**SRTP sources.** An RTSP pull, `rtsp://` or `rtsps://`, decrypts each media
+whose SDP gives it an `a=crypto` line with `AES_CM_128_HMAC_SHA1_80`: the
+first such line is the key. A media whose `a=crypto` lines are all of
+another suite (`AES_CM_128_HMAC_SHA1_32`, AES-256, AES-GCM), carry an MKI,
+a key derivation rate or several keys, or do not parse, is skipped with
+`SRTP suite not supported`; one that says `RTP/SAVP` with no key is skipped
+with `SRTP without an SDES key`; the other media play. MIKEY is not
+supported. An `rtsps://` pull is TCP, also with `?transport=auto`; with
+`?transport=udp` it plays over UDP only when every media it sets up carries
+a key, and otherwise fails with `rtsps over udp needs SRTP in the SDP`, so
+RTP never leaves TLS in clear. A key that is wrong for every SRTP media
+ends the input at the idle timeout with `rtsp: read: srtp: no packet passed
+authentication` in the stream's `last_error`, and it is retried as any
+failed input is; one that is wrong for a single media while another
+authenticates shows as a steady `reason="auth"` count, not as this error.
+
+**Failed handshakes.** A TLS handshake that fails is one line at debug level
+(`server: tls: handshake failed`, with `listener`: `https`, `api`, `rtmps`
+or `rtsps`, the remote address and the reason) and one count in
+`openstreamer_tls_handshake_failures_total{listener}`. The counter counts
+every connection that did not complete a handshake: a TCP probe that
+connects and sends nothing, such as a load balancer's health check, plain
+HTTP sent to the HTTPS port, and a client that goes silent, as well as real
+TLS errors. So do not alert on its raw rate. Anything else `net/http`
+reports (a handler's panic, an accept error) is logged at error level as
+`server: media: …` or `server: api: …`.
+
+### Secrets
+
+A secret is stored in the config file and never shown again, to any role:
+no API response, log line, metric or error text holds one. The secrets are
+the credentials inside input and push URLs, each stream's
+`outputs.srt_passphrase`, the values of an input's
+[`headers`](#input-options) (their names are shown), each
+[webhook](#webhooks) target's `secret`, header values and URL credentials,
+and `sessions.token_secret`, the key [play tokens](#play-tokens) are signed
+with. A play token is not a stored secret: it is shown once, in the answer
+of the route that mints it, and appears in no log line, metric, status,
+session record or other response. In a URL that is shown or logged, its
+`?token=` value is `xxxxx`.
+
+**What is hidden in a URL.** Everywhere a URL is shown, these parts become
+`xxxxx`:
+
+- the password of `user:password@` (or a lone user);
+- the value of a query pair whose name is a secret name, also when the
+  value is empty: `?password=xxxxx`, `?token=xxxxx`, `?api_key=xxxxx`;
+- the value of such a pair inside a path segment or the fragment, which is
+  how many cameras take their credentials. Two Xiongmai forms:
+  `rtsp://cam/user=admin_password=S3cret_channel=1_stream=0.sdp?real_stream`
+  shows `rtsp://cam/user=admin_password=xxxxx_channel=1_stream=0.sdp?real_stream`,
+  and `rtsp://cam/x?user=admin&password=S3cret` shows
+  `rtsp://cam/x?user=admin&password=xxxxx`;
+- in an SRT `streamid`, the same pairs, and the password of MediaMTX's
+  `publish:<path>:<user>:<pass>` and `read:…`;
+- the stream key of an RTMP URL, cut to its first two characters
+  (`rtmp://host/live/abxxxxx`);
+- the same parts of a URL inside the URL, in its query, path or fragment:
+  `http://gw/fetch?url=rtsp://admin:S3cret@cam/s` shows
+  `http://gw/fetch?url=rtsp://admin:xxxxx@cam/s`. When the inner URL is
+  percent-encoded (`?url=rtsp%3A%2F%2Fadmin%3AS3cret%40cam%2Fs`) its whole
+  value becomes `xxxxx` (`?url=xxxxx`).
+
+A secret name is one that contains `pass`, `pwd`, `psw`, `secret`, `token`,
+`signature`, `credential`, `hmac`, `jwt`, `authorization`, `sessionid` or
+`accesskeyid`, or is `key`, `pw`, `sig`, `auth`, `authbasic`, `loginpas`,
+`hash`, `md5`, `hdnts`, `hdnea`, `wmsauthsign`, `cred` or `sid`, or ends in
+`key`, in any case. A user name is never hidden. The rule over-masks on
+purpose: `?passthrough=1` and a path `/media/pass=1/x.ts` show `xxxxx` too,
+and so does base64 padding after a value that ends in such a name
+(`?data=abcKEY==` shows `?data=abcKEY=xxxxx`).
+Only what is shown changes; the server uses the URL as written. A credential
+under a name the rule does not know (`?p=`, `?k=`) is shown: report it, it is
+one line to add.
+
+A password with a space in it (`rtsp://admin:my pw@cam/s`, which no
+server parses but an editor may type) is hidden whole: a log line or an
+error shows `rtsp://xxxxx@cam/s`, a config value or stream field `xxxxx`.
+To find its end, a URL that is a host alone (no path, query or user of its
+own) followed on its line by an `@` is read through that `@`, so such a
+line loses what lies between them: `rtsp://cam failed, mail
+ops@example.org` is logged as `rtsp://xxxxx@example.org`.
+
+**Writing with the mask.** `?secrets=1` is gone: any query with a `secrets`
+key is 400, for every role. Instead, a write that sends `xxxxx` back keeps the
+stored value, so a client edits a stream or the whole config without ever
+holding a secret: `GET`, change what you need, `PUT` it back. The mask is
+matched by the whole URL around it, in the same stream: change the host, the
+port, the user, the path or the query of a masked URL, or copy it into
+another stream, and the write is 422 ("holds the redaction mask and the stored
+stream has no one secret it stands for; send the real value"), so retype the
+whole URL with its secret. A URL the server cannot parse is shown as the bare
+`xxxxx` and must be retyped too. A URL may not hold `xxxxx` as a whole query
+value, as its last path segment or as its fragment (`?mode=xxxxx`): that is
+what a masked inner URL looks like, so it is taken for a mask. A config file
+written by hand that holds such a URL is refused at a reload, and at the
+start that stream is skipped and reported: change the literal value. A value that
+holds two URLs (a second one after a space) is shown with each one masked,
+and is a mask as a whole. One URL with a space in it and a secret is the
+exception: the stream API shows the space as `%20` and the config editor
+keeps it, so after editing the config such a URL must be retyped. Two pushes to one platform whose keys look
+alike when masked (`rtmp://a.example/live/abxxxxx` twice) are resolved in
+their order, the first mask to the first stored key; a third push with a new
+key can be added beside them. Sending no secret where one was stored (a URL
+without its password, no `srt_passphrase`) removes it.
+
+A header value sent as `xxxxx` is resolved by its input's URL: it stands for
+the value under the same name (compared without case) in a stored input of
+the same stream with the same URL, compared as text once the URL's own mask
+is resolved. Change anything in that URL, its path or query included, or
+move the header to an input with another URL, and the write is 422 naming
+the header (`inputs[0].headers["Authorization"]: holds the redaction
+mask …`): retype the headers with the URL. Otherwise an editor, who is never
+shown a header, could point the input at a host of their own and receive the
+stored secret.
+
+A webhook target's masks are resolved against the stored target of the
+same `name`. The masks in its `url` follow the rule of a stream's URL.
+Its header values resolve only while its `url` is the same text, as an
+input's do. Its `secret` resolves only while the URL keeps its origin: the
+same scheme, host and port (`https://h` and `https://h:443` are one
+origin). A path or query fix keeps the secret; a move to another host,
+port or scheme needs the secret retyped, since an editor could otherwise
+point the target at a host of their own and collect signed requests to
+guess a short key from, or to replay. A mask that cannot be resolved is
+422 naming the field (`webhooks.targets[0] (ops).secret: holds the
+redaction mask and the stored target has no one secret it stands for;
+send the real value`), and a mask in any other field of a target (its
+name, `file`, `events`, `streams`, a header's name) is refused whole. A
+file written by hand with a mask left in a `url`, `secret` or header value
+is refused at a reload, and stops the start.
+
+**A webhook URL's path is shown to editors only.** Many receivers take
+their secret in the URL's path (`https://hooks.slack.com/services/…`),
+which the URL rules above do not recognise. So outside the config text,
+in the webhook status, the logs and every error, a webhook URL is shown as
+its origin, `scheme://host[:port]`, and nothing else. The config text
+that `GET /api/v1/config` returns to an editor shows the path and query,
+with only their recognised secrets masked.
+
+**The config editor.** `GET /api/v1/config` masks the same URLs in every
+value and every comment, every `srt_passphrase` and `token_secret`, every
+value under a key named `secret` (in any case, anywhere in the file), and
+every value under a `headers` key (the names are shown). A
+`sessions.token_secret` sent back as `xxxxx` keeps the stored one; with
+none stored it is 422 (`sessions.token_secret: holds the redaction mask and
+no secret is stored; send the real value`). What follows `token_secret:` or
+`token_secret =` in a comment is masked too, as for `srt_passphrase`. A
+comment beside a `headers` key is masked too, and so are whatever follows `headers:` in a comment and a
+comment line that looks like a header's `name: value` whose name has no `_`
+and either holds a `-` (`# X-Api-Key: …`), is `Cookie` (`# Cookie = …`), or
+is a secret name other than `key` (`# Authorization: …`). Other free text
+in a comment is not guaranteed to be (a one-word name such as
+`# Custom: …`, a name with a `_` such as `# api_key: …`, a commented flow
+mapping, a value on a line of its own), so delete such a comment rather
+than keep a secret in it. A comment such as `# password: x` or `# token = x`, which is no header,
+shows the mask too, and so does what follows `secret:` or `secret =` in a
+comment, unless it ends a longer name: `# client_secret: x` is shown as
+written, while a key path such as `# targets[0].secret: x` is masked.
+After a round trip through the editor a comment that was masked holds
+`xxxxx` for good: the secret it held is gone from the file. The users'
+password hashes are not masked: an editor can read them. The config's `ETag`
+is a keyed tag, not a hash of the file: compute nothing from the file, and
+expect a new one after every restart (an old one gets 412; read again).
+
+**The file.** The config file holds the secrets in clear: whoever can read it
+reads them. On Unix the server refuses a file on which its group or others
+have any permission, and writes it 0600.
+
+### Assets
+
+Watermark images and fonts are assets: regular files directly in
+`server.assets_dir`, which the API manages. A watermark names them
+(`watermark.image`, `watermark.font`).
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/v1/assets` | viewer | every asset: `name`, `kind`, `type`, `size`, `modified`, `etag`, and `used_by`, the streams that name it |
+| `GET /api/v1/assets/{name}` | viewer | the bytes, with an `ETag` |
+| `PUT /api/v1/assets/{name}` | editor | creates (201) or replaces (200) it |
+| `DELETE /api/v1/assets/{name}` | editor | removes it (204) |
+
+A name is lower case: a letter or digit, then up to 63 letters, digits, `_` or
+`-`, then `.png`, `.jpg` or `.jpeg` for an image, `.ttf` or `.otf` for a font.
+Any other name is 404. An image is at most 1 MiB and 2048 pixels a side and
+must be what its extension says; a font is at most 24 MiB. The directory holds
+at most 256 assets and 512 MiB in all (507 `assets_full` beyond). Without
+`server.assets_dir` every route answers 409 `assets_off`.
+
+Upload the raw bytes:
+
+```sh
+curl -u ops -X PUT http://127.0.0.1:8081/api/v1/assets/logo.png \
+  -H 'X-Requested-By: curl' -H 'Content-Type: application/octet-stream' \
+  --data-binary @logo.png
+```
+
+`If-Match` (a tag, or `*`) makes it a replacement of that version, and
+`If-None-Match: *` a creation only; a failed condition is 412. Content the
+name does not allow is 422 `invalid_asset` with the reason, and a body over
+the limit is 413; a refused upload stores nothing. The answer is the asset
+with two lists:
+
+- `refreshed`: one entry per running stream that names the asset, with `ok`
+  when its picture took the new bytes (and `error` when not). The upload
+  reaches those streams without an edit or a restart.
+- `retried`: the streams that were left stopped because the asset was missing
+  are tried again, and start with the upload (`started`; `unchanged` when
+  something else still stands in their way).
+  Nothing is tried again while the config holds an entry that was skipped at
+  start: fix or remove that entry, and the edit tries them.
+
+A `DELETE` of an asset that a stream names, running or disabled, is 409
+`asset_in_use` with the stream names: take it out of their watermarks first.
+While the config holds an entry that was skipped at start it is 409
+`config_invalid_entries`, since nobody can tell what that entry names.
+
+An upload has 30 s plus 1 s per 256 KiB of its kind's limit to arrive (34 s
+for an image, 126 s for a font), so a link slower than about 2 Mbit/s cannot
+upload the largest font. At most two uploads are read at once; a third waits
+up to 30 s, then gets 503.
+
+Files copied into the directory by hand are assets too, but a running stream
+takes them only at its next rebuild or edit; upload through the API to reach
+it at once. An asset must be a regular file: a symbolic link is not one, so a
+Kubernetes ConfigMap or Secret mount, which is made of links, does not work as
+an assets directory; copy the files in instead. A hand edit is outside the
+API's contract: a file replaced by hand with one of the same size within the
+same timestamp tick may keep its old `ETag`, so an `If-Match` taken before the
+hand edit can still pass.
+
+**Fonts.** `watermark.font` names a font asset for a text watermark; without
+it the text is drawn in DejaVu Sans. A font is a TTF or OTF file with one face:
+collections (`.ttc`) and WOFF are refused, so extract the face you need. When
+the server has a transcoder, an upload is also checked by it
+(`ostranscoder -probe font`, at most 10 s), which loads the font and draws
+with it: a font it cannot use is 422 `invalid_asset` with its reason. A check
+that cannot run (an old transcoder bundle, a timeout) says nothing about the
+font: it is 503 `probe_failed`, logged, and nothing is stored.
+
+**`no_fallback`.** A rendition with `encoder: nvenc` falls back to the software
+encoder (libx264) when NVENC cannot be opened, and counts it in
+`openstreamer_transcoder_encoder_fallbacks_total`. With `no_fallback: true` it
+does not: the transcoder fails instead, and since a ladder opens all its
+renditions or none, **the stream's other renditions go down with it**, the
+software ones included. The stream keeps reading its source, its ladder
+outputs carry nothing, and the transcoder is retried (250 ms, doubling to
+5 s) until NVENC opens. Each refusal counts in
+`openstreamer_transcoder_encoder_refusals_total{stream}` and in
+`transcoder.encoder_refusals` of the stream's status, with the reason in its
+`last_error`.
+
+### VOD library
+
+Video files on the server's disk are read through **VOD mounts**: named
+directories in the config's `vod` section. A stream reads a file as an
+input, looped, and the API lists, uploads, serves and deletes the files.
+
+```yaml
+vod:
+  - name: movies
+    path: /srv/media/movies
+```
+
+- `name`: 1 to 32 bytes of `a`–`z`, `0`–`9` and `-`, a letter first, unique.
+  It may not be an input scheme or one kept for a later input (`copy`,
+  `dash`, `data`, `file`, `ftp`, `hls`, `http`, `https`, `mixer`, `pipe`,
+  `rist`, `rtmp`, `rtmps`, `rtp`, `rtsp`, `rtsps`, `s3`, `sftp`, `srt`,
+  `tcp`, `udp`, `vod`, `webrtc`, `whip`, `ws`, `wss`), so that an input
+  never reads two ways. At most 64 mounts.
+- `path`: an absolute, clean directory (no `.`, `..`, empty segment or
+  trailing `/`), at most 4096 bytes. On Unix it may neither be, contain
+  nor lie inside `/etc`, `/sys`, `/proc`, `/boot`, `/root`, `/dev` or
+  `/run`. That list guards against a typo; it is not a security boundary
+  (only an editor writes the config). It also refuses
+  `/run/media/<user>/<disk>`, where desktop Linux mounts removable disks:
+  bind such a disk elsewhere, under `/srv` or `/mnt`. Two mounts may share
+  or nest directories.
+- **No path of the config may contain another**: a mount, `server.assets_dir`,
+  the TLS files and the config file itself (two mounts excepted). Otherwise
+  the VOD API could list or overwrite them. A start or an edit that breaks
+  the rule fails with the keys and what to move, never the paths:
+  `vod[0].path and server.assets_dir: one contains the other (move one directory out of the other)`,
+  or `(move one of them)` when the two paths are the same.
+  The check reads the paths as written: it does not follow links or bind
+  mounts, and it tells case apart even on a file system that does not.
+
+The section is applied without a restart, with the streams, all or
+nothing. The server does not look at the directory when it reads the
+config: a missing directory is a mount that is not `available`, logged by
+its name (never its path) once at start and at each edit that adds or
+changes it, and it works as soon as the directory is there.
+
+**The input** is `<mount>://<path in the mount>`:
+
+```yaml
+    inputs:
+      - url: movies://clips/a.mp4
+      - url: movies://Phim Hay/tập 1.mp4
+```
+
+The path is written from the mount's root with `/` and taken literally: a
+space is a space, nothing is percent-decoded, and the API shows it as
+written. Spaces and any UTF-8 letters are allowed. Refused when the
+stream is written, with 422 `invalid_spec` and a fixed reason:
+
+- an empty path, a leading `/`, an empty segment (`//`), a segment that
+  starts with `.` (`.`, `..`, hidden files);
+- any of `%`, `?`, `#`, `@`, `=` and `\` (and `:` on Windows); control
+  and invisible formatting characters (C0, DEL, C1, line and paragraph
+  separators, bidirectional controls); invalid UTF-8;
+- more than 1024 bytes, a segment of more than 255, more than 32 segments;
+- any file type but `.mp4`, `.m4v`, `.mov` and `.ts` (in any case).
+
+The mount's name is written in lower case (`Movies://a.mp4` is refused:
+`write movies://`). A VOD input **always loops** and is paced at real time:
+it has no option for that, and a `?` is refused (`a VOD input has no
+options: it always loops`). Each pass is one discontinuity for the players,
+as a failover is. `program` and `pids` apply to a `.ts` file,
+`timeout_sec` applies, `headers` are refused.
+
+What is read: MPEG-TS (`.ts`, 188-byte packets: `.m2ts` and `.mts` are not
+read), and MP4, MOV and M4V with the `moov` first or last, or fragmented.
+The codecs are H.264, H.265 and AAC; another track (MP3, AC-3 or Opus
+audio, a timecode track) is skipped with a reason, and a file with no track
+left fails. An MP4 file's leading empty edits and first media edit are
+applied, so the tracks keep their sync; later edits are ignored. A `moov`
+or a fragment is at most 64 MiB, a sample at most 32 MiB.
+
+A bare path and a `file://` URL are refused, and the refusal names the
+mounts: `ingest: parse /srv/a.ts: a file is read through a VOD mount:
+write <vod_name>://<path in the VOD>; the VOD mounts are: clips, movies`
+(or `no VOD mount is configured (add one under vod: in the config)`). So is
+an input whose mount is not configured (`no VOD mount is named "films";
+the VOD mounts are: clips, movies`). A missing file is not refused: the
+input fails when it opens, with `last_error`
+`input 0: pipeline: open: ingest: vod: movies://a.mp4: no such file`, is
+retried (0.5 s, doubling to 10 s, with failover to the stream's other
+inputs) and recovers by itself when the file is there.
+
+**The routes.** Viewers read, editors write:
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/v1/vod` | viewer | the mounts: `name`, `available` (its directory can be opened) and `used_by` |
+| `GET /api/v1/vod/{mount}/files?dir=<path>` | viewer | one level of a directory (the mount's root without `dir`): directories first, then files, each by name; each entry has `name`, `path`, `dir`, `size`, `modified`, `etag`, `input` (the URL to put in a stream) and `used_by`; at most 10000, with `truncated` beyond |
+| `GET /api/v1/vod/{mount}/files/{path}` | viewer | the bytes (also `HEAD`) |
+| `PUT /api/v1/vod/{mount}/files/{path}` | editor | creates (201) or replaces (200) the file |
+| `DELETE /api/v1/vod/{mount}/files/{path}` | editor | removes it (204) |
+
+A listing shows directories and the files an input could read: names that
+start with `.`, names the path rule refuses, other file types and links
+that leave the mount are not shown. In a request URL the path is
+percent-encoded as usual (`Phim%20Hay/t%E1%BA%ADp%201.mp4`); an escaped
+`/`, `..` or `\` is refused like a plain one. An unknown mount is 404 `no
+such VOD mount`, a refused path 404 `no VOD file can have this path:
+<reason>`, a missing file 404 `no such VOD file`; a mount whose directory
+cannot be opened, a file-system error and a permission error are 503
+`unavailable`, the cause in the log. No answer, status, `last_error` or
+log line holds a mount's directory: only the config (`GET
+/api/v1/config`, for editors) does.
+
+**Serving.** `GET` serves the file with ranges, `If-None-Match` (304),
+`If-Range`, an `ETag`, the type by extension (`video/mp2t`, `video/mp4`,
+`video/x-m4v`, `video/quicktime`) and an inline `Content-Disposition`, so
+a `<video>` element plays it. At most 8 reads run at once per user and 64
+in all (a paused `<video>` keeps one): a further one waits 5 s, then gets
+503 with `Retry-After: 1`.
+
+**Uploads** send the raw bytes, as for assets:
+
+```sh
+curl -u ops -X PUT http://127.0.0.1:8081/api/v1/vod/movies/files/clips/a.mp4 \
+  -H 'X-Requested-By: curl' -H 'Content-Type: application/octet-stream' \
+  --data-binary @a.mp4
+```
+
+A file is at most 32 GiB (413), and its first 512 bytes must be of its
+type: a `.ts` starts with the sync byte 0x47 and, when it holds two
+packets, has it again at byte 188; an `.mp4`, `.m4v` or `.mov`
+with an `ftyp`, `styp`, `moov`, `mdat`, `free`, `skip`, `wide` or `pnot`
+box; else 422 `invalid_vod_file`. Nothing deeper is checked: a file that
+does not demux fails as an input, with its reason. Missing directories are
+made. `If-Match` (a tag, or `*`) and `If-None-Match: *` work as for assets
+(412). A path that is a directory, or under a file, is 409 `conflict`; a
+full disk is 507 `vod_full`. The bytes go to a temp file that is renamed
+over the target, so a stream playing the file reads the old bytes to the
+end of its pass and the new file at the next. The answer is the entry,
+with `used_by`. An upload has 30 s plus 1 s per 256 KiB of its
+`Content-Length` to arrive (about 36 h for 32 GiB); two run at once, and a
+third waits up to 30 s, then gets 503.
+
+**Deletes and `used_by`.** `used_by` lists the streams whose inputs name
+the file as written (`<mount>://<path>`). A file reached by another
+spelling (an inner link, a second mount over the same directory, a hard
+link, a case-insensitive file system) may list `used_by: []` and still be
+refused on delete. A `DELETE` is 409 `vod_file_in_use` with the streams
+(running, disabled or stopped) when an input names the file, reaches the
+same file through links, or names the same link through another mount. A
+link in the middle of a chain of links, and a link to a directory an
+input's path goes through, are not protected: deleting one breaks those
+streams at their next pass, and they recover when it is restored. A delete
+removes one file, or a link itself and never its target, never a
+directory; it takes `If-Match`, and is 409 `config_invalid_entries` while
+the config holds an entry skipped at start. A delete that removed the file
+and could not sync its directory to the disk is 204 all the same, with a
+warning in the log: the file is gone, but a crash right after may bring it
+back. To check, a delete reads every
+VOD input of every stream from the disk while it holds the config: on a
+slow network file system it holds edits, reloads and the VOD listings
+that long, and on a hung one until the file system answers (raw reads do
+not wait). An I/O error in those checks is 503, and nothing is deleted.
+
+**Live edits.**
+
+| Change | What happens |
+|---|---|
+| A mount that a running stream names is removed or renamed | 422 naming the stream, unless the same edit changes its inputs. A disabled stream does not hold the mount (enabling it is then refused); a stream left stopped stays stopped with the new reason |
+| A mount's `path` changes | `unchanged`: each reader takes the new directory at its next pass, which for a two-hour film is up to two hours later. To take it at once, edit the stream's inputs or toggle `disabled` |
+| An edit adds a mount a stopped stream names | the stream starts |
+| A file is deleted by hand | the pass plays to its end, then the input fails with `no such file`, is retried and recovers when the file is back |
+| A file is replaced (`PUT`, or a rename by hand) | the next pass reads the new file. With other tracks, the stream keeps the tracks it started with until a rebuild: a kind the file lacks stays empty, an extra track is dropped |
+| A file is truncated or rewritten in place by hand | outside the contract: the pass may end early or fail; the next one reads what is there |
+| A mount's directory disappears | every next pass fails (`the directory of the mount cannot be opened`) and recovers when it is back; the mount lists as not `available` |
+
+**Limits.** A file whose frames do not advance in time (one DTS for many
+frames), or whose samples give no frame, is read at most 1000 frames or
+samples, 128 MiB and 10 passes a second; a file whose time advances never
+waits on that. Every pass takes at least 100 ms, so a file shorter than
+that loops slower than real time. An MP4 with more than 64 tracks is
+refused. A path with a `:` in its first segment (`movies://a:b/c.ts`) is
+shown as written by the stream, the config and the listing, but as
+`<invalid url>` in `last_error` and in the log (the text after it stays). A path whose last segment is exactly `xxxxx` reads as the
+secret mask on a write; it is no VOD path anyway (it has no file type).
+`#` is not allowed in a path yet.
+
+### Webhooks
+
+The server publishes what happens to it and to its streams as **events**,
+versioned JSON objects, and delivers them to the **targets** of the config's
+`webhooks` section: HTTP receivers and local files. Publishing never waits:
+no stream, edit or API call waits on a target. A target that is slow or
+down holds and drops events in its own queue, counted, and never delays
+another target.
+
+```yaml
+webhooks:
+  file_root: /var/log/openstreamer
+  targets:
+    - name: ops
+      url: https://hooks.example.com/openstreamer
+      secret: "<32 or more random bytes: openssl rand -hex 32>"
+      headers:
+        Authorization: "Bearer <token>"
+      events: [stream.*, input.switched]
+      streams: [cam1]
+    - name: audit
+      file: /var/log/openstreamer/events.jsonl
+```
+
+| Key | Targets | Value | Default |
+|---|---|---|---|
+| `file_root` | | The directory every file target writes in: absolute, clean, not `/`. A file target needs it. Takes effect at the next restart | none |
+| `name` | both | `^[a-z0-9][a-z0-9._-]{0,31}$`, unique; the `target` label of the metrics | required |
+| `url` | http | `http` or `https`, a host, no fragment, at most 2048 bytes. A target has exactly one of `url` and `file` | |
+| `file` | file | Absolute, clean, strictly inside `file_root` | |
+| `secret` | http | The HMAC key: 16 to 1024 bytes of printable ASCII, no space at its ends; 32 or more random bytes advised. Write-only | none: unsigned |
+| `headers` | http | At most 16, sent with every request. Values write-only | none |
+| `events` | both | At most 64: a type (`input.switched`), a family (`stream.*`) or `*`, which leaves out the opt-in `session.*` | every event but the opt-in `session.*` |
+| `streams` | both | At most 256 stream names; a name need not exist yet | every stream |
+| `timeout_sec` | http | 1 to 60: bounds each attempt whole (connect, TLS, request, response headers, and up to 64 KiB of body, read and discarded) | 10 |
+| `batch_max` | http | 1 to 1000 events per request | 100 |
+| `batch_wait_ms` | http | 1 to 60000: how long an event that finds the queue empty waits for others to join its request | 1000 |
+| `queue` | both | 1 to 100000 events held for the target | 10000 |
+| `max_attempts` | both | 1 to 1000 attempts per batch ([Delivery](#delivery)) | 20 |
+| `max_bytes` | file | 1 MiB to 1 TiB: the size at which the file rotates | 104857600 (100 MiB) |
+| `keep` | file | 1 to 50 rotated files kept | 5 |
+| `disabled` | both | Keeps the target in the config with no queue and no metrics | `false` |
+
+There are at most 32 targets. Zero means the default for every number, and
+there is no "send at once" value: `batch_max: 1` does that. A key of the
+other kind is refused (`applies to http targets only`). Header names follow
+an input's rules ([Input options](#input-options)) and also refuse
+`Content-Type`, `User-Agent`, `X-Requested-By` and every name starting
+`X-OpenStreamer-`, which the server sets itself. Two file targets may not
+name one file, nor one the other's rotation name (`<file>.1` to
+`<file>.<keep>`). Errors name the target and never quote a secret, a
+header value, a URL or a path:
+`webhooks.targets[0] (ops).timeout_sec: 61, want 1 to 60`.
+
+The targets are applied live, by every config write and reload. A new
+target starts at once. A removed or disabled one drops what it held
+(counted `removed`). A changed one keeps its queue: what was queued under
+the old settings, the batch in flight included, goes to the new URL or
+file, and an attempt in flight is cancelled. `file_root` is different: a
+change is written with the config, listed in `restart_required`, and takes
+effect only at the next restart. Until then file targets write inside the
+root the server started with, and one outside it fails each delivery with
+`outside the root in force (webhooks.file_root takes effect at restart)`.
+Its events are not kept until the restart: each batch is retried up to
+`max_attempts` times, then dropped and counted `attempts` (about 14
+minutes for the first batch with the defaults, as for any failing target,
+[Delivery](#delivery)). So restart soon after changing `file_root`, or
+raise the target's `max_attempts` in the same edit. The root may not
+contain or lie inside `server.assets_dir` or a VOD mount, nor contain the
+config file or a TLS file, at start and at every apply alike.
+
+#### Events
+
+One event:
+
+```json
+{"version":1,"id":"6f1c2a9e04b3d7a1-42","seq":42,"server":"edge-1","type":"input.switched","time":"2026-11-29T10:00:00.123456789Z","stream":"cam1","data":{"from":0,"to":1,"url":"rtsp://cam/main"}}
+```
+
+- `version` is 1. Within version 1 fields and events are only added;
+  removing or renaming a field, or changing its meaning, makes version 2.
+  Ignore fields you do not know.
+- `id` is the process's boot ID (16 hex digits, new at every start), a
+  `-` and `seq`: unique across restarts. Deduplicate by it.
+- `seq` is the server-wide order of the events of one process, and the
+  order in which every target receives them. A gap proves a drop only on
+  a target that receives every event, that is, one whose `events` filter
+  is `["*", "session.*"]` and that has no `streams` list; on any other
+  target a gap may be an event it does not receive. It starts again at 1
+  after a restart.
+- `server` is the host name, left out when it cannot be read, so several
+  servers can share one receiver or one file.
+- `time` is UTC, RFC 3339 with up to 9 fractional digits (trailing zeros
+  are left out, so the number of digits varies).
+- `stream` is left out for a server-wide event. A server-wide event passes
+  every `streams` filter; use `events` to leave such events out.
+- `data` is always an object, `{}` for an event without data. An `error`
+  is the text the status shows, for people: it is not part of the
+  contract. It is at most 1024 bytes, plus a `…` when it was cut, and the
+  transcoder is named in it by its config key, `server.transcoder.binary`,
+  never by its path, as in the status. A `url` is shown as the stream status shows it,
+  its secrets masked ([Secrets](#secrets)).
+
+An HTTP request's body is a JSON array of one or more events; a file line
+is one event. The events:
+
+| Type | `stream` | `data` | When |
+|---|---|---|---|
+| `server.started` | | `version` | The server started. It is the first event of a process, before any stream's `stream.started` |
+| `server.stopping` | | | The server's stop began |
+| `config.applied` | | `source` (`api` or `file`), `etag`, `restart_required` (config keys) | The config text in force changed, by the API or a reload; after the streams' `stream.created`, `stream.updated` and `stream.deleted` |
+| `config.reload_failed` | | `error` | A reload failed. The error names the config file by role, never by its path |
+| `tls.reloaded` | | `not_after`, `names` | A new certificate was taken, by the 30 s poll or a reload |
+| `tls.reload_failed` | | `error` | Reading the certificate failed, once per distinct error. The error names `server.tls.cert_file` or `key_file`, never a path |
+| `stream.created` | name | `disabled` | A stream was created by an edit |
+| `stream.updated` | name | `applied`: `outputs`, `live`, `rebuild`, `stopped` or `started` | A stream was edited, with how it was applied |
+| `stream.deleted` | name | | A stream was deleted |
+| `stream.started` | name | | The stream's supervisor started, once its predecessor stopped |
+| `stream.stopped` | name | | The supervisor stopped: deleted, disabled or shutdown. Only after a `stream.started` |
+| `stream.failed` | name | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built; it is rebuilt after `retry_in_ms` |
+| `input.active` | name | `input`, `url` | An input became active, other than by a switch |
+| `input.switched` | name | `from`, `to`, `url` (of `to`) | The stream switched inputs: exactly when the status counts a switch |
+| `input.failed` | name | `input`, `url`, `error`, `active` (it was the active input) | An input failed, for any reason but its end (`io.EOF`) |
+| `transcoder.started` | name | `child` (`transcoder` or `thumbnailer`), `pid`, `spawns` | A transcoder or thumbnailer started; `spawns` above 1 is a respawn |
+| `transcoder.exited` | name | `child`, `pid`, `error` | A transcoder or thumbnailer exited with an error |
+| `push.connected` | name | `push` (the push's ID), `target` | A push target accepted the publish |
+| `push.failed` | name | `push`, `target`, `error` | A push failed; it retries after a backoff |
+| `session.started` | name | `id`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play session began. Opt-in |
+| `session.ended` | name | `session.started`'s, and `reason`, `bytes`, `duration_ms` | A play session ended. Opt-in |
+| `webhook.test` | | `target` (the target's name) | `POST /api/v1/webhooks/{name}/test`, to that target alone |
+
+What the table leaves out:
+
+- `stream.updated` with `stopped` means the stream is disabled now, also
+  when it already was; `stream.stopped` follows only when a supervisor
+  ran. `started` means it runs now: enabled, or no longer blocked. At
+  start, the streams of the file get no `stream.created`: they were loaded,
+  not created.
+- Per stream, an add, an edit and a delete give `stream.created`,
+  `stream.started`, `stream.updated`, `stream.deleted` and
+  `stream.stopped`, in that order. `stream.started` is not ordered against
+  `stream.deleted`: a stream deleted within microseconds of its creation
+  can show `stream.started` and `stream.stopped` after `stream.deleted`.
+- A looping input says `input.active` once, not at each pass, and so does
+  an input that ends and is opened again: its reopening is no event.
+- `input.switched` has `from` -1 when the input that was active was removed
+  by an edit.
+- `push` is the push's ID in the stream status. It is a keyed tag, new at
+  every start, so a push's ID changes when the server restarts.
+  `push.connected` comes again each time the push publishes again, after a
+  failure or when the source's codecs change.
+- `transcoder.exited` has `pid` 0 when the child failed to start. `spawns`
+  counts within one build of the stream: it starts again at 1 when the
+  stream is rebuilt.
+- `webhook.test` is outside the order: its `seq` is 0 and its `id` is
+  `<boot>-t<n>`.
+- `session.started` and `session.ended` are opt-in: a target receives them
+  only when its `events` names one of them or `session.*`. `*`, and a
+  target without `events`, leave them out, since any viewer can cause them;
+  `events: ["*", "session.*"]` is every event. A session's
+  `session.ended` never comes before its `session.started`. `remote` is
+  `ip:port`, or the IP alone for an HLS or DASH session and for an address
+  taken from `X-Forwarded-For`; `token_id` is the token's ID, never the
+  token. `reason` is the output's own end reason (for RTMP, RTSP and SRT
+  the reasons of `openstreamer_output_sessions_ended_total`, such as
+  `left`, `teardown` or `hub_closed`; for HTTP-TS, which has no ended
+  counter, `left`, `closed` (the stream stopped), `codec_change`, `error`
+  or `context`; and `closed` when the output gave none), or `kicked`,
+  `token_expired`, `auth`, `idle` or `shutdown`
+  ([what ends a session](#what-ends-a-session)). At most 50
+  HLS, DASH and HTTP-TS sessions a second (a burst of 200, shared) get
+  their two events; the others get neither, though they are listed and
+  counted as any session, and each is counted in
+  `openstreamer_sessions_events_suppressed_total`. Those are the outputs a
+  client opens a session of with each request, HTTP-TS having no
+  connection cap. Sessions of RTMP, RTSP and SRT are not limited: their
+  listeners' caps bound them.
+- When the server stops, every session still open ends: most connection
+  sessions with their output's own reason (`hub_closed`, as their streams
+  stop), and the rest, every HLS and DASH session among them, with
+  `shutdown`. Those `session.ended` share the bus's queue of 4096 events
+  with nothing but each other, since `server.stopping` and every
+  `stream.stopped` were queued before them: past what the queue takes they
+  are dropped and counted in `openstreamer_events_dropped_total`. A restart
+  forgets every session; a player that comes back starts a new one.
+- Not events: per-frame facts (losses, drops, timestamp breaks), which are
+  [metrics](#metrics-and-logs), an input's end and reopening, and a refused
+  play request. Publish, recording and template events come with those
+  features.
+
+#### v1 event names
+
+v2 uses its own names only; no v1 name is kept as an alias.
+
+| v1 name | v2 |
+|---|---|
+| `stream.created`, `stream.updated`, `stream.started`, `stream.stopped`, `stream.deleted` | Kept, with v2's meanings above |
+| `input.connected` | Renamed `input.active` |
+| `input.failover` | Renamed `input.switched` |
+| `input.failed` | Kept; published for every failure but an input's end, with `active` |
+| `input.reconnecting`, `input.degraded`, `input.recovered` | Dropped: v2 has no fact behind them; `input.failed` and `input.switched` carry them |
+| `transcoder.started` | Kept |
+| `transcoder.error` | Renamed `transcoder.exited` |
+| `transcoder.stopped` | Dropped: a transcoder stops with its stream (`stream.stopped`) |
+| `push.active` | Renamed `push.connected` |
+| `push.started`, `push.reconnecting` | Dropped: `push.failed` precedes each retry |
+| `push.failed` | Kept; published before each retry, not only at a final failure |
+| `config.changed` | Renamed `config.applied` |
+| `recording.started`, `recording.stopped`, `recording.failed`, `segment.written`, `dvr.segment_pruned` | Dropped; DVR events may come with DVR |
+| `session.opened`, `session.closed` | Renamed `session.started` and `session.ended`, which are opt-in |
+| `watermark.asset_created`, `watermark.asset_deleted` | Dropped: the assets API has no events |
+| `hook.created`, `hook.updated`, `hook.deleted` | Dropped: targets are config, and `config.applied` covers their edits |
+| `template.created`, `template.updated`, `template.deleted`, `stream.runtime_created`, `stream.runtime_expired` | Dropped; may come with templates and auto-publish |
+| `policy.created`, `policy.updated`, `policy.deleted` | Dropped: v2 has no policy objects |
+
+#### Delivery
+
+An HTTP target gets a `POST` of 1 to `batch_max` events, with
+`Content-Type: application/json`, `User-Agent: openstreamer/<version>` and
+its `headers`. With a `secret` it also gets:
+
+- `X-OpenStreamer-Timestamp`: the Unix time in seconds;
+- `X-OpenStreamer-Signature`: `sha256=` and the hex HMAC-SHA256, under the
+  secret, of the timestamp, a `.` and the body.
+
+Every attempt is signed afresh, a retry included. A receiver computes the
+HMAC over the raw body as received, compares it in constant time, and
+refuses a timestamp more than 5 minutes from its own clock, so that a
+recorded request cannot be replayed later:
+
+```python
+import hashlib, hmac, time
+
+def verified(secret: bytes, headers, body: bytes) -> bool:
+    ts = headers.get("X-OpenStreamer-Timestamp", "")
+    sig = headers.get("X-OpenStreamer-Signature", "")
+    if not ts.isdigit() or abs(time.time() - int(ts)) > 300:
+        return False
+    mac = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256)
+    return hmac.compare_digest("sha256=" + mac.hexdigest(), sig)
+```
+
+Make the secret 32 or more random bytes, for example
+`openssl rand -hex 32`. Use an `https` URL: through a proxy, an `http`
+target's headers and signature cross it in clear. There is no client
+certificate, no OAuth and no secret rotation: to change a secret, give the
+receiver both for a while.
+
+The answer decides:
+
+- **2xx**: delivered.
+- **400, 413, 415, 422**: rejected. The receiver refused this content, so
+  the batch is dropped at once (`dropped`, reason `rejected`), counted as a
+  failed attempt and shown as `last_error`.
+- **Anything else** (1xx, 3xx, 401, 403, 404, 408, 429, any other 4xx, 5xx,
+  a timeout, a connection error): retried after a backoff of 1 s that
+  doubles up to 60 s and goes back to 1 s only after a success or an edit
+  of the target (which starts a new worker). 401, 403 and 404 are retried
+  because a receiver being redeployed, or rotating a token, answers them
+  for a while. `Retry-After` is not honoured, and the
+  backoff has no setting.
+- A batch gets at most `max_attempts` attempts (20 by default). When the
+  last one fails the batch is dropped (`dropped`, reason `attempts`),
+  `last_error` keeps the last failure, and the next batch is tried after
+  the backoff. With the defaults that is about 14 minutes of backoff,
+  plus the timeouts, before a dead receiver's first batch is dropped.
+- A retried batch keeps its events: it never grows, so each event has at
+  most `max_attempts` attempts in its batch. An edit that lowers
+  `batch_max` shrinks the retry, and the events it leaves out start again
+  with no attempt.
+- The attempts belong to the batch, not to the settings: after an edit
+  (a corrected URL, say) the next attempt counts on from where the batch
+  was, so a batch that had failed 19 of 20 gets one attempt at the new URL;
+  raise `max_attempts` in the same edit to give it more. A batch that has
+  already failed the new, lower `max_attempts` is dropped without another
+  attempt.
+
+No redirect is followed, not even from `http` to `https` on the same host:
+it would carry the headers and the signature to the new place. A 3xx is
+retried with `last_error` `redirect not followed (status 301)`: fix the
+URL. Proxies come from `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+Loopback and private addresses are allowed. A target may point at this
+server: `X-Requested-By` is reserved, so its requests can never pass the
+API's write check (`/test`, `/reload`), whatever its headers.
+
+**The guarantee.** While the server runs, delivery is **at least once**
+for every event that stays in its queue: a request whose answer was lost is
+sent again, so deduplicate by `id`. An event is dropped only by an overflow
+(the oldest events not in flight go first, so a receiver that comes back
+gets the latest state), a rejection, the last attempt, the target's removal
+or the stop, each counted by reason. Across a restart delivery is **at
+most once**: the queues are in memory, so what is queued at a crash, or
+left when the stop's budget ends, is lost. Events reach each target in
+`seq` order, and a dead receiver holds up only its own target. Whoever
+needs a durable local journal has the file target.
+
+**The stop.** The server publishes `server.stopping`, stops the API and the
+streams (each gives its `stream.stopped`), then gives the targets 2 s,
+together, to send what they hold. What is left is counted `shutdown`. A
+hung receiver holds the stop 2 s longer at most.
+
+#### File targets
+
+A file target appends each event as one JSON line, a batch at a time (up
+to 1000 events: one open, one write, one close), so a reader can `tail -f`
+it. It writes only inside the `file_root` the server started with:
+
+- The path is checked as written, and then every file operation goes
+  through `os.Root` on that root: `..`, and a symbolic link inside the root
+  that points out of it, are refused.
+- Only a regular file is written. A FIFO, a device or a directory at the
+  path fails the delivery, and the open never blocks.
+- It never writes the config file, its temporary files or the TLS files:
+  after the open, the file is compared with them by identity, so a hard
+  link or a symbolic link to one of them is refused too. The assets
+  directory and the VOD mounts cannot lie inside the root (see above); a
+  hard link to an asset is not detected.
+- Missing directories under the root are created (mode 0750) and the file
+  is made 0640, both less the umask.
+- A cut last line (a full disk, a crash) is ended before the next batch,
+  which is written whole: lines before the cut may then appear twice.
+  There is no `fsync`, so a crash loses what the kernel had not written.
+
+Before a write that would take the file past `max_bytes`, it is rotated:
+`<file>.<keep>` is removed, each `<file>.<n>` becomes `<file>.<n+1>`, and
+`<file>` becomes `<file>.1`. A batch larger than `max_bytes` is written
+whole into the new file. The file is opened again for every batch, so
+logrotate or a script may move it away instead, with no signal and no
+`copytruncate`: the next batch makes a new file. Give `max_bytes` a value
+logrotate never lets the file reach then, since both use the names
+`<file>.1`, `<file>.2`, ….
+
+Use one file per target, written by one server. Rotating a file another
+process writes is not supported, and two writers of one file can leave an
+empty line between two events (lines are never cut or interleaved). The
+config check compares paths as written, so a symbolic link to a directory
+inside the root can make two targets write one file.
+
+A file target is shown by its path inside the root (`events.jsonl`), in
+the status, the logs and every error: never by a host path. One outside
+the root in force is shown by its file name alone.
+
+#### Status and metrics
+
+`GET /api/v1/webhooks` (viewer or editor) shows the targets in config order,
+disabled ones included with zero counts, and the bus's own counters:
+
+```json
+{"targets":[{"name":"ops","kind":"http","target":"https://hooks.example.com","disabled":false,"queued":0,"delivered":120,"failures":2,"dropped":0,"last_error":"status 503","last_error_at":"2026-11-29T10:00:00Z","last_delivered_at":"2026-11-29T10:00:05Z"}],"events":{"published":131,"dropped":0}}
+```
+
+`target` is an HTTP target's origin (`scheme://host[:port]`) and never its
+path or query, which often hold the receiver's secret; the same goes for
+the logs and every error. `failures` counts failed attempts, `dropped` the
+events given up.
+
+`POST /api/v1/webhooks/{name}/test` (editor, with `X-Requested-By`) queues
+one `webhook.test` event to that target, whatever its filters, and answers
+202 with the event's `id`. An unknown or disabled target is 404
+`not_found`; a full queue whose every event is in flight is 503: try
+again. Each call counts one `webhook.test` in
+`openstreamer_events_published_total` and the bus's `published`, also one
+answered 404.
+There are no routes that create or delete targets: edit the config.
+
+The metrics, on `/metrics`:
+
+- `openstreamer_events_published_total{type}`: events published, one series
+  per type;
+- `openstreamer_events_dropped_total`: events dropped before any target
+  saw them: the server's own queue of 4096 events was full, the server was
+  stopping, the stream's name was not valid, the event did not encode, or
+  it had no declared type (a programming error);
+- `openstreamer_webhook_delivered_total{target}`: events delivered;
+- `openstreamer_webhook_failures_total{target,reason}`: failed attempts;
+  `reason` is `timeout`, `transport`, `status_4xx`, `status_5xx`,
+  `status_other` or `file`;
+- `openstreamer_webhook_dropped_total{target,reason}`: events given up;
+  `reason` is `overflow`, `rejected`, `removed`, `shutdown` or `attempts`;
+- `openstreamer_webhook_queued{target}`: events queued, the batch in flight
+  included.
+
+A disabled target has no series; an enabled one has every reason, at 0
+too. The log has `webhook: target failing` (with `target`, `origin`,
+`reason` and `error`) when a target starts failing, `webhook: target
+recovered` at its next success, and `webhook: events dropped` at most once
+every 10 s per target. For a file target, `origin` is its path inside the
+root.
+
+### Running it as a service
+
+Run `openstreamer` under a service manager that restarts it (systemd with
+`Restart=always`, a container with a restart policy). There is no per-stream
+panic recovery: a panic in one stream's code ends the whole process, and the
+restart brings every stream back from the config file. SIGTERM stops it in
+order; a second SIGTERM, or the manager's kill after its timeout, ends it at
+once.
+
+### Playing a stream
+
+With the example config's listeners, stream `cam1` plays at:
+
+| Output | URL |
+|---|---|
+| HLS (TS) | `http://host:8080/live/cam1/hls/index.m3u8` |
+| HLS (fMP4) | `http://host:8080/live/cam1/cmaf/master.m3u8` |
+| DASH | `http://host:8080/live/cam1/cmaf/index.mpd` |
+| HTTP-TS | `http://host:8080/live/cam1/stream.ts` |
+| RTMP | `rtmp://host:19350/live/cam1` |
+| RTSP | `rtsp://host:5554/live/cam1` |
+| SRT | `srt://host:9999?streamid=live/cam1` |
+
+A stream with a ladder is served as `cam1` (the ABR presentation over HLS and
+DASH, the first rendition elsewhere), and each rendition also as
+`cam1_<label>`. The thumbnail is an operator preview behind the API:
+`/api/v1/streams/cam1/thumbnail.jpg`. Playback needs no credentials, unless
+the stream has `outputs.play_auth`: then each URL carries a play token
+([Play sessions and tokens](#play-sessions-and-tokens)). With TLS
+listeners the same paths play over `https://`, `rtmps://` and `rtsps://`
+([TLS](#tls)); SRT has no TLS, but a stream's SRT output can require a
+passphrase, and is then encrypted ([The SRT passphrase](#the-srt-passphrase)).
+
+`audio_language` declares the language of a stream's audio. It is a BCP 47
+tag such as `vi` or `en-US` (a primary subtag of 2 or 3 letters, then
+subtags of 1 to 8 letters or digits, 35 bytes at most), checked for its
+form only and written as given. It appears as `LANGUAGE` in the HLS masters
+(`cmaf/master.m3u8`, and the `<name>/hls/index.m3u8` of a stream with a
+ladder, whose per-rendition `<name>_<label>/hls/index.m3u8` are media
+playlists and carry none, though their CMAF master and MPD do) and as
+`lang` in the DASH MPD. HLS (TS) of a stream without a ladder is a single
+media playlist with no master, so it carries no language. A stream whose
+`layout` has no audio refuses the field. Changing it is a `live` edit: the
+next master or MPD a player fetches has the new value.
+
+### The SRT passphrase
+
+`outputs.srt_passphrase` makes a stream's SRT output encrypted: a player must
+give the passphrase, and it covers every name the stream is served under, its
+renditions included. It needs `srt: true` and is 10 to 79 characters, each one
+of `A-Z a-z 0-9 . _ ~ -`: players pass it in a URL, and ffmpeg mangles `+`,
+`&` and `#` there. In the YAML file, quote a value with a leading zero or a
+dot (`"0123456789"`, `"1234567890.5"`), which YAML reads as a number
+otherwise; quoting is always safe. The key length (16, 24 or 32 bytes) is
+the player's choice.
+
+```yaml
+    outputs:
+      srt: true
+      srt_passphrase: "replace-with-a-long-passphrase"
+```
+
+Players:
+
+| Player | How |
+|---|---|
+| ffmpeg, ffplay | `ffplay 'srt://host:9999?streamid=live/cam1&passphrase=replace-with-a-long-passphrase'` (add `-pbkeylen 32` for AES-256) |
+| GStreamer | `gst-launch-1.0 srtsrc uri='srt://host:9999?streamid=live/cam1' passphrase=replace-with-a-long-passphrase ! tsdemux ! …` |
+| VLC 3 | `vlc --passphrase=replace-with-a-long-passphrase 'srt://host:9999?streamid=live/cam1'` (VLC 3's option is `--passphrase`, not `--srt-passphrase`) |
+
+A player without the passphrase is refused, and libsrt tells it "Password
+required or unexpected" (`ERROR:UNSECURE`); one with a wrong passphrase hears
+"Incorrect passphrase" (`ERROR:BADSECRET`). Both count in
+`openstreamer_output_rejected_total{output="srt",reason="secret"}`. An address
+that sends 5 wrong passphrases inside 10 s has its encrypted requests refused
+unchecked until 10 s after its first failure
+(`openstreamer_output_rejected_total{output="srt",reason="limited"}`); players
+behind one NAT share that limit. A stream without a passphrase refuses an
+encrypted request, as before. Setting, changing or removing the passphrase is
+an `outputs` edit: the stream's SRT players are disconnected and must
+reconnect with the new one, and nothing else is touched.
+
+On a stream with `outputs.play_auth` the [play token](#play-tokens) is
+checked first, before the passphrase, so a player without a token is
+refused with `REJX_UNAUTHORIZED` whatever passphrase it gives. An encrypted
+request without a token still learns whether the stream has a passphrase:
+a stream without one refuses it as above, one with a passphrase refuses it
+as unauthorized. A stream that is not live is refused as an unknown
+resource (`REJ_RESOURCE`) before the token is checked, so a caller without
+a token learns whether a protected stream is live.
+
+### Play sessions and tokens
+
+Every viewer of every output is a play session: one per connection on
+HTTP-TS, RTMP(S), RTSP(S) and SRT, and one per viewer, inferred from its
+requests, on HLS and DASH. The API lists the sessions and can end one, each
+stream's status counts them, and a stream may require a signed, expiring
+play token on every output. Sessions live in memory only: a restart forgets
+them.
+
+#### Sessions
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/v1/sessions` | viewer | `{"sessions":[…],"total":N}`, ordered by `started_at` then `id`. The query takes `stream` (a stream name, matched exactly), `output` (`hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`) and `limit` (1 to 10000, default 1000), each once; `total` counts every match, beyond the limit too. Any other key, a repeated key, a `stream` that is no stream name, another output or a bad limit is 400 |
+| `GET /api/v1/sessions/{id}` | viewer | one record, or 404 |
+| `DELETE /api/v1/sessions/{id}` | editor | kicks the session (below): 204, or 404 for an ID that is no live session |
+| `POST /api/v1/streams/{name}/token` | editor, `token` | mints a play token ([Play tokens](#play-tokens)) |
+
+A record:
+
+```json
+{"id":"5f0c0e1d9a7b4c3e8f2a6b1d0c9e8f7a","stream":"cam1","served":"cam1_720","output":"rtsp","remote":"192.0.2.10:51234","secure":false,"transport":"tcp","authorized":true,"token_id":"viewer-7","token_expires_at":"2026-11-30T14:00:00Z","started_at":"2026-11-30T10:00:00Z","last_seen_at":"2026-11-30T10:05:12Z","bytes":48211904}
+```
+
+- `served` is the name played: each rendition of a ladder (`cam1_720`) is
+  served under its own name, and `stream` is the stream's.
+- `remote` is `ip:port`, or the IP alone for an HLS or DASH session and for
+  an address taken from `X-Forwarded-For` ([`trusted_proxies`](#the-sessions-section)).
+  A viewer-role user sees it.
+- `secure` is true over HTTPS, RTMPS and RTSPS, and for SRT when the stream
+  has a passphrase. It describes the hop the server sees: a viewer behind a
+  proxy that terminates TLS shows `false`.
+- `transport` (`tcp` or `udp`) and `srtp` are RTSP's; `inferred` is true
+  for HLS and DASH; `timeshift` marks a DVR viewer.
+- `authorized` is true when the session holds a token that verified,
+  whether or not the stream requires one; `token_id` and
+  `token_expires_at` are that token's ID and expiry.
+- `last_seen_at` has a resolution of 1 s. `bytes` is what the output wrote
+  to the viewer: response bodies (HLS, DASH, HTTP-TS), FLV tag payloads
+  (RTMP), RTP packets (RTSP, without SRTP's tag) and TS (SRT).
+
+A record never holds a token, a query, a URL, a User-Agent, a Referer, an
+SDP, a key or a header. `GET /api/v1/streams/cam1/status` has `sessions`,
+the live sessions of each output that is on, zeros included
+(`{"hls":3,"dash":0,"httpts":1,"rtmp":0,"rtsp":2,"srt":0}`), and `{}` for a
+stopped stream. At most 100 000 sessions are recorded: past that an HLS or
+DASH viewer is served without a record
+(`openstreamer_sessions_untracked_total`), while a connection is always
+recorded: the RTMP, RTSP and SRT listeners' own caps bound those. HTTP-TS
+is the exception: the media listener has no connection cap, so its
+sessions are bounded only by what the host accepts.
+
+**HLS and DASH sessions are inferred.** No connection lasts as long as an
+HLS or DASH viewing, so a session is the requests of one viewer: the served
+name, the output, the client address, the `User-Agent` and the token (its
+expiry and ID, when one verified). A `GET` of a playlist or a manifest
+opens it (`.m3u8` is `hls`, `.mpd` is `dash`), and every later request of
+the same viewer adds its bytes; a segment request never opens one, and
+`HEAD` and `OPTIONS` open none and count nothing. A file under `cmaf/`,
+which HLS (fMP4) and DASH both read, counts for whichever of the viewer's
+two sessions was seen last; a segment with neither is served and counted in
+`openstreamer_sessions_unattributed_requests_total`. The session ends when
+the viewer asked for nothing for `idle_timeout_sec`. That is the limit of
+inference: two viewers behind one NAT with the same player and no token, or
+the same token, are one session; `cam1` and `cam1_720` are two; and the
+`User-Agent` and the token are never stored, only a hash of them. **Without
+`trusted_proxies`, every viewer behind a reverse proxy or a CDN has the
+proxy's address**: HLS and DASH viewers with the same player are one
+session, and counts and kicks are per proxy, not per viewer.
+
+**Kick.** `DELETE /api/v1/sessions/{id}` ends the session at once (reason
+`kicked`) and holds the viewer for 60 s on that output: the stream, the
+output, the client address (an IPv6 address by its /64) and the token's
+expiry and ID. A held viewer's requests are refused, so a player's
+automatic reconnect does not undo the kick. The hold has no `User-Agent`
+and no port in it: every player of that stream and output at that address
+with the same token (or with none, when the kicked session had none) is
+refused for those 60 s, and behind a proxy without `trusted_proxies` that
+is every such viewer behind the proxy. A connection is closed within 2 s,
+or, when its player has stopped reading, by its output's write timeout
+(10 s) at the latest; an HLS or DASH viewer's next request is 403.
+On the `cmaf/` files both outputs share, a viewer held on one output is
+refused unless it has a live session on the other. At most 4096 viewers are
+held; past that the oldest hold is dropped. A kick does not revoke a token:
+after 60 s, from another address or on another output, the token plays
+again. On a stream without `play_auth`, a kicked viewer that held a token
+also plays again at once by dropping `?token=` from its URL: the token is
+part of the hold, and a request without one is another viewer (a player's
+own reconnect keeps its URL, and is refused). To revoke every token at
+once, replace `token_secret`.
+
+#### What ends a session
+
+- **The output**, with its own reason: the player left, a write missed its
+  deadline, the stream stopped (`hub_closed`; `closed` for HTTP-TS), and so on, as counted in
+  `openstreamer_output_sessions_ended_total` for RTMP, RTSP and SRT
+  (HTTP-TS's reasons are in its `session.ended` only).
+- **`idle`**: an HLS or DASH viewer that asked for nothing for
+  `idle_timeout_sec`.
+- **`kicked`**: `DELETE /api/v1/sessions/{id}`.
+- **`token_expired`**: the session's token expired. **A token's expiry ends
+  the viewing on every output, so a token must outlive the viewing.** The
+  record ends within 2 s of the expiry, with `token_expired`, and a
+  connection (HTTP-TS, RTMP, RTSP, SRT) is closed within 2 s of it. On a
+  stream with `play_auth` an HLS or DASH viewer's next request with the
+  expired token is 403, and so is a reconnect. On a stream without
+  `play_auth` an expired token is ignored like any token that does not
+  verify: the next request is served (200) and opens a new session with
+  no token, and a reconnect plays without one. This differs from v1, which
+  checked a token when the viewing started only.
+- **`auth`**: the stream has `play_auth` and the session holds no token
+  that verified, or holds one signed with a secret that is no longer the one
+  in force: `play_auth` was turned on, or `token_secret` was replaced.
+- **`shutdown`**: the server stopped.
+
+The service checks expiry, `auth` and idleness every second. While a
+stream is being rebuilt (after an edit or a failure) it checks neither
+expiry nor `auth` for it and ends only its idle HLS and DASH sessions, so a
+rebuild keeps the viewers that keep polling. A connection that the service
+ends (kicked, expired, `auth`) is counted `revoked` in
+`openstreamer_output_sessions_ended_total` of `rtmp`, `rtsp` and `srt`,
+and every such end in `openstreamer_sessions_revoked_total{output,reason}`.
+
+#### The sessions section
+
+```yaml
+sessions:
+  token_secret: "replace-with-the-output-of-openssl-rand-hex-32"
+  idle_timeout_sec: 30
+  trusted_proxies: ["10.0.0.0/8", "::1/128"]
+  max_token_ttl_sec: 86400
+```
+
+| Key | Range | Default | |
+|---|---|---|---|
+| `token_secret` | empty, or 16 to 256 bytes of printable ASCII without the space (0x21 to 0x7E) | empty: no token verifies, and no stream may have `play_auth` | The HMAC key play tokens are signed with. Write-only ([Secrets](#secrets)); `openssl rand -hex 32` makes one. A value that starts with `replace-with` (any case), as the placeholder above and the example config's do, is refused: a published key would let anyone mint |
+| `idle_timeout_sec` | 5 to 3600; 0 is the default | 30 | How long an HLS or DASH viewer may ask for nothing before its session ends |
+| `trusted_proxies` | at most 64 CIDRs | none | The reverse proxies whose `X-Forwarded-For` names the client on HLS, DASH and HTTP-TS |
+| `max_token_ttl_sec` | 1 to 86400; 0 is the default | 86400 | The longest token the API mints |
+
+The section is applied without a restart. A new `token_secret` makes every
+token signed with the old one invalid at once: on a stream with
+`play_auth`, every session of such a token ends within 2 s with `auth`,
+and the old tokens are refused from then on. A config that removes the
+secret while a stream has `play_auth` is refused (422,
+`outputs.play_auth: needs sessions.token_secret`); at the start such a
+stream is skipped and reported in `load_errors`. A shorter
+`idle_timeout_sec` applies at the next check.
+
+**`trusted_proxies`.** Empty, the default, reads no header: anyone can send
+`X-Forwarded-For`, so it is ignored. When the peer (the TCP connection's
+address) is inside an entry, the client is the right-most address of the
+request's `X-Forwarded-For` (every line of it, in order) that is not itself
+inside an entry; when every address is trusted, or that right-most
+untrusted entry is no IP, the peer's own address stands. An entry is a CIDR
+(`10.0.0.0/8`, `::1/128`); a bare address, a host name, an IPv4-mapped
+prefix, a prefix with bits set past its length and a repeat are refused.
+**List only your own proxies, as narrowly as you can: a client that
+connects from inside an entry chooses its own address by sending the
+header.** A wrong entry or a too-wide one (`0.0.0.0/0` or `::/0` above
+all) lets every client choose the address it is counted, kicked and held
+under, and so walk out of a kick's hold. The address applies to HLS, DASH
+and HTTP-TS; RTMP, RTSP and SRT always use the peer's, and the API's login
+limits never read the header.
+
+#### Play tokens
+
+`outputs.play_auth: true` makes a stream refuse, on every output and under
+every name it is served as (its renditions included), a viewer without a
+valid play token. It needs `sessions.token_secret`. It does not cover a
+`copy://` input of another stream, the stream's pushes, or the API's
+thumbnail. Editing it is an `outputs` edit, applied in place: turning it on
+ends, within 2 s and with `auth`, every session that holds no token that
+verified, and keeps every session that holds a good one, with the same
+session ID. So hand out tokens first and turn `play_auth` on second. On a
+stream without `play_auth` a token is neither required nor checked for
+admission; one that verifies is still held by the session (`authorized`,
+`token_id`, its expiry ends the session, and HLS playlists and DASH
+manifests are rewritten to carry it, so the viewer keeps its session when
+`play_auth` is turned on), and one that does not verify is ignored.
+
+**The format.** A token is `<exp>.<sig>`, or `<exp>.<id>.<sig>` with an ID:
+
+- `exp`: the expiry in Unix seconds. The token is valid while the server's
+  clock is before it; there is no clock-skew allowance, so keep the
+  clocks of the server and of whatever mints in sync.
+- `id`, optional: 1 to 64 of `A-Z a-z 0-9 _ -`, the operator's label of
+  the viewer, shown as the session's `token_id`. It is the only part of a
+  token that is ever shown.
+- `sig`: the unpadded base64url of HMAC-SHA-256 with `token_secret` as the
+  key, over `openstreamer-token-v1`, the action (`play`), the stream's name,
+  `exp` and `id` (empty without one), each followed by a newline but the
+  last.
+
+The stream's name is inside the signature, so a token of `cam1` plays every
+name `cam1` is served as (`cam1`, `cam1_720`) and no other stream. A token
+is at most 121 bytes of `A-Z a-z 0-9 . _ -`, so it needs no escaping in a
+URL, an RTMP play path or an SRT stream ID.
+
+**Minting.** Three ways give the same token:
+
+- On the server's host, from the config file (any stream name, in the
+  config or not; it reads the secret from the file and needs no running
+  server):
+
+  ```sh
+  bin/openstreamer sign-token -config /srv/openstreamer/openstreamer.yaml -stream cam1 -ttl 4h -id viewer-7
+  ```
+
+  It prints the token. `-id` is optional; `-action publish` signs a publish
+  token, which no server of this version checks yet.
+- Through the API, as an editor or a `token` user:
+
+  ```sh
+  curl -u minter -X POST http://127.0.0.1:8081/api/v1/streams/cam1/token \
+    -H 'X-Requested-By: curl' -H 'Content-Type: application/json' \
+    -d '{"ttl_sec":14400,"id":"viewer-7"}'
+  ```
+
+  It answers 200 `{"token":"…","expires_at":"…"}` with
+  `Cache-Control: no-store`; this answer is the only place a token is ever
+  written, and the request's log line has the route's pattern, not the
+  token. The body is optional: `ttl_sec` is 1 to `max_token_ttl_sec`, and
+  absent or 0 it is one hour (or `max_token_ttl_sec`, when that is
+  shorter); the expiry is rounded up to the second. The stream need not
+  have `play_auth`. It answers 403 for a stream outside the user's
+  `streams`, whether or not it exists, 404 for a stream the config does not
+  have, 409 `no_token_secret` without a secret, and 400 for a bad body, a
+  `ttl_sec` over the maximum or a bad `id`. A viewer cannot mint.
+- Without the server, with `openssl`:
+
+  ```sh
+  SECRET='replace-with-the-token-secret'   # sessions.token_secret
+  stream=cam1 id=viewer-7 exp=$(( $(date +%s) + 4*3600 ))
+  sig=$(printf 'openstreamer-token-v1\nplay\n%s\n%s\n%s' "$stream" "$exp" "$id" |
+    openssl dgst -sha256 -hmac "$SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  echo "$exp.${id:+$id.}$sig"
+  ```
+
+  With `id=` empty it prints `<exp>.<sig>`. `-hmac` puts the secret on
+  `openssl`'s command line, where other users of the host can see it in
+  the process list: on a shared host use `sign-token` or the API.
+
+**The `token` role.** A backend that hands tokens to viewers should hold a
+user of its own with `role: token`, limited to its streams, not an
+editor's password:
+
+```yaml
+users:
+  - name: minter
+    role: token
+    streams: [cam1, cam2]
+    password: "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+```
+
+Without `streams`, or with `streams:` and no value (null), a user may mint
+for every stream; `streams: []` is refused. It can mint for `cam1` and
+`cam2` and do nothing else: every other route,
+the viewer's reads, `/metrics` and the OpenAPI document included, is 403.
+Its logins go through the same limits as every user's.
+`sessions.max_token_ttl_sec` caps every mint, its own included. Mints are
+counted per user in `openstreamer_tokens_minted_total{user}`; past 256 user
+names the rest count under `user="other"`, which a config user literally
+named `other` shares.
+
+**The token on each output.** It is the query key `token` (the first one)
+of the URL the player opens, and nowhere else: not a header, a cookie or a
+path segment.
+
+| Output | URL |
+|---|---|
+| HLS | `http://host:8080/live/cam1/hls/index.m3u8?token=T` (and `cmaf/master.m3u8?token=T`) |
+| DASH | `http://host:8080/live/cam1/cmaf/index.mpd?token=T` |
+| HTTP-TS | `http://host:8080/live/cam1/stream.ts?token=T` |
+| RTMP | `rtmp://host:19350/live/cam1?token=T` |
+| RTSP | `rtsp://host:5554/live/cam1?token=T` |
+| SRT | `srt://host:9999?streamid=live/cam1?token=T`, or the access-control form `srt://host:9999?streamid=#!::r=live/cam1?token=T,m=request` |
+
+- **HLS and DASH.** The player needs the token on the first URL only: for a
+  request that carries a token that verifies, the server rewrites each
+  playlist and manifest it serves so that every URI in it carries the same
+  `token=`. A rewritten answer is served whole (a `Range` is ignored), with
+  `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; a CDN in
+  front must pass the query through and keep it in its cache key. A
+  playlist or manifest the server cannot serve safely with the token is
+  answered 500 rather than served without it, and logged at error level
+  at most once every 10 s (`server: sessions: a protected playlist could
+  not be served with its token and was answered 500`, with `reason`:
+  `size` for one over 4 MiB, `content` for one holding a URI the rewrite
+  does not reach, which nothing the server writes today has, and
+  `deadline` when no write deadline could be set for the answer). A stream
+  without `play_auth`, played without a token, is served byte for byte as
+  before.
+- **RTMP.** The query may also be on the app (`rtmp://host:19350/live?token=T/cam1`,
+  or ffmpeg's `-rtmp_app 'live?token=T'`).
+- **RTSP.** The token is checked at `DESCRIBE`, before any SDP (and so any
+  SRTP key) is sent, and again at the first `SETUP`. ffmpeg and GStreamer
+  send `SETUP` without the query; it is taken from the connection's last
+  `DESCRIBE` of the same path. A player that sends `SETUP` without a
+  `DESCRIBE` must put the token on the `SETUP` URL. The server's
+  `Content-Base` and `RTP-Info` never echo the query.
+- **SRT.** The resource of the stream ID ends at its first `?`. Write the
+  access-control form's `#` literally and quote the URL in a shell:
+  ffmpeg 6.1 sends `%23` undecoded, and that stream ID names no stream
+  (ffmpeg 8 decodes it). GStreamer's `srtsrc` takes the stream ID as its
+  `streamid` property and VLC 3 as `--streamid=…`. With a passphrase:
+  `srt://host:9999?streamid=live/cam1?token=T&passphrase=…`.
+
+**A refusal** says nothing of why:
+
+| Output | Refusal |
+|---|---|
+| HLS, DASH, HTTP-TS | `403` with the body `forbidden`, `Cache-Control: no-store` and `Access-Control-Allow-Origin: *`, so a browser player on another origin can read the status |
+| RTSP | `403 Forbidden`, at `DESCRIBE` or at the first `SETUP` |
+| RTMP | `NetStream.Play.StreamNotFound`, as for an unknown stream |
+| SRT | rejected with `REJX_UNAUTHORIZED` (1401; libsrt prints `ERROR:UNKNOWN`) |
+
+Each refusal counts once in `openstreamer_play_refused_total{output,reason}`:
+`missing` (no token), `invalid` (malformed, of another stream, a publish
+token, signed with another secret, or no secret configured), `expired`, or
+`held` (a kicked viewer). Nothing is logged per refusal. A name no stream
+serves is answered as unknown, as before, and not counted, so a 403 tells
+that the stream exists. Not every player stops at a refusal: VLC exits with
+status 0 after a 403 (its log says why); VLC and GStreamer's `srtsrc`
+reconnect about 85 times a second after an SRT rejection until they are
+stopped, and ffmpeg's DASH reader retries the manifest and the segments
+with no pause (about 3000 requests a second) after a 403 that comes mid-play,
+on an expiry or a kick. Each attempt is a refusal, so one such player can
+make `openstreamer_play_refused_total` climb fast; there is no limiter.
+
+#### Session metrics
+
+- `openstreamer_stream_sessions{stream,output}`: the live sessions of every
+  enabled stream, for each of its outputs that is on; the status's
+  `sessions`.
+- `openstreamer_output_sessions{output}` and
+  `openstreamer_output_sessions_started_total{output}` now cover `hls`,
+  `dash` and `httpts` too; `openstreamer_output_sessions_ended_total` has
+  `reason="revoked"` for `rtmp`, `rtsp` and `srt`.
+- `openstreamer_play_refused_total{output,reason}`: refused play requests.
+  A refused SRT caller is counted here, not in
+  `openstreamer_output_rejected_total`.
+- `openstreamer_sessions_revoked_total{output,reason}`: sessions the
+  service ended, `reason` `kicked`, `token_expired` or `auth`.
+- `openstreamer_sessions_unattributed_requests_total`: HLS and DASH segment
+  requests served without a session of their viewer.
+- `openstreamer_sessions_untracked_total`: HLS and DASH sessions served
+  without a record, past 100 000.
+- `openstreamer_sessions_events_suppressed_total`: HLS, DASH and HTTP-TS
+  sessions whose `session.started` and `session.ended` the rate limit left out
+  ([Events](#events)).
+- `openstreamer_tokens_minted_total{user}`: tokens minted through the API.
+
+No label holds a session ID, an address or a token ID.
+
+### Metrics and logs
+
+`/metrics` on the API listener is in the Prometheus text format and needs a
+viewer. Scrape it with `basic_auth`:
+
+```yaml
+scrape_configs:
+  - job_name: openstreamer
+    basic_auth:
+      username: grafana
+      password_file: /etc/prometheus/openstreamer-password
+    static_configs:
+      - targets: ["127.0.0.1:8081"]
+```
+
+Two series exist only with SRTP:
+
+- `openstreamer_output_srtcp_dropped_total{output="rtsp",reason}`, present
+  (at 0) only while `server.rtsp.srtp` is on: RTCP from the players of SRTP
+  sessions that was dropped, server-wide. `reason` is `auth` (failed
+  authentication, or sent as one of the session's own SSRCs: the server's
+  own report coming back), `replay`, or `plain` (a plain receiver report,
+  which ffmpeg sends). An empty datagram on the RTCP port, a player's NAT
+  punch, is ignored and counted nowhere.
+- `openstreamer_stream_input_srtp_dropped_total{stream,reason}`, present
+  only while the stream's active input is an RTSP pull with an SRTP media:
+  its RTP and RTCP packets that were dropped. `reason="auth"` counts failed
+  authentication, which includes a packet too malformed to carry a tag, an
+  authentic packet of a ninth SSRC, a complete plain SR or RR on an SRTP
+  track, and RTCP sent as the reader's own SSRC; `reason="replay"` counts
+  replays. It counts from zero for every reader, so it starts again at each
+  failover and reopen. A key that is wrong for every SRTP media of the
+  source never feeds it, since such an input yields no frame and never
+  becomes active: it shows only in the stream's `last_error`. A key that is
+  wrong for one media while another authenticates does feed it: that one bad
+  track shows as a steady `reason="auth"` count.
+
+Logs go to stderr as JSON, one object per line with `time`, `level`, `msg`
+and attributes such as `stream`, `input` and the error;
+`server.log.format: text` gives `key=value` lines for a terminal. The API
+logs one line per request (`api: request`: method, route pattern, status,
+duration, remote address and user), never a header, a query or a body.
+URLs are redacted, and attributes named like a secret are masked.

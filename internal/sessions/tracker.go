@@ -1,683 +1,727 @@
 package sessions
 
 import (
+	"bytes"
+	"cmp"
 	"context"
-	"net"
-	"net/http"
-	"net/url"
-	"sort"
-	"strings"
+	"crypto/rand"
+	"encoding/hex"
+	"hash/maphash"
+	"maps"
+	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus"
-
-	"github.com/ntt0601zcoder/open-streamer/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/domain"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 )
 
-// Tracker is the public contract that publisher / api layers use to record
-// playback sessions. The implementation is in-memory; restart drops state.
-//
-// All methods are safe for concurrent use.
-type Tracker interface {
-	// TrackHTTP records activity for an HTTP-based pull protocol (HLS / DASH).
-	// Called once per segment / manifest GET. Idempotent on the (stream, fp)
-	// pair within the idle window — repeated calls extend UpdatedAt and
-	// accumulate Bytes onto an existing session instead of opening a new one.
-	//
-	// The returned session is a snapshot copy safe to retain by the caller;
-	// further mutations happen on the live record held inside the tracker.
-	TrackHTTP(ctx context.Context, h HTTPHit) *domain.PlaySession
-
-	// OpenConn opens a session for a connection-bound protocol (RTMP / SRT /
-	// RTSP). Returns the session record and a Closer the caller must invoke
-	// when the underlying transport ends. The Closer is idempotent.
-	OpenConn(ctx context.Context, h ConnHit) (*domain.PlaySession, Closer)
-
-	// List returns a snapshot of every session matching the filter. Active
-	// (ClosedAt == nil) and idle entries are included; filter by Status.
-	List(filter Filter) []*domain.PlaySession
-
-	// Get returns the session with the given ID, or false when missing.
-	Get(id string) (*domain.PlaySession, bool)
-
-	// Kick force-closes an active session and emits a closed event with
-	// reason="kicked". Returns false when the id is unknown or already closed.
-	Kick(id string) bool
-
-	// Stats returns aggregate counters useful for /metrics or readiness
-	// probes. Does not allocate per-session storage.
-	Stats() Stats
-}
-
-// HTTPHit is the input to TrackHTTP. Build with NewHTTPHit from an
-// http.Request so the IP / UA / Referer extraction is consistent.
-type HTTPHit struct {
-	StreamCode domain.StreamCode
-	Protocol   domain.SessionProto // SessionProtoHLS or SessionProtoDASH
-	IP         string              // already extracted; no port
-	UserAgent  string
-	Referer    string
-	Query      string // raw r.URL.RawQuery — stored only on session open
-	Token      string // ?token=… value if present
-	Secure     bool
-	BytesDelta int64 // bytes the most recent response wrote to the client
-	// DVR is true when the hit came from a DVR / timeshift route
-	// (/recordings/{rid}/...) rather than the live edge mediaserve mount.
-	// Participates in the session fingerprint so the same client watching
-	// live AND timeshift gets two distinct session records.
-	DVR bool
-}
-
-// ConnHit is the input to OpenConn for connection-bound protocols.
-type ConnHit struct {
-	StreamCode domain.StreamCode
-	Protocol   domain.SessionProto // SessionProtoRTMP / SessionProtoSRT / SessionProtoRTSP
-	RemoteAddr string              // ip:port from net.Conn.RemoteAddr().String()
-	UserAgent  string              // RTMP flashVer / RTSP User-Agent / "" for SRT
-	Token      string              // optional, e.g. SRT streamid query
-	Secure     bool                // true for RTMPS / SRTS / RTSPS
-}
-
-// Closer ends a connection-bound session. addBytes is the cumulative bytes
-// sent on the underlying transport; pass 0 if the protocol can't measure.
-// Both forms are idempotent.
-//
-// Touch refreshes the session's UpdatedAt so the idle reaper (which closes
-// any session whose UpdatedAt is older than `idle_timeout_sec`, default 30s)
-// does not mistake an actively-streaming RTMP / SRT / RTSP session for an
-// abandoned one. Connection-bound protocols don't naturally update
-// UpdatedAt the way HLS does (every segment GET refreshes it), so the
-// publisher must call Touch from its data-write hot path. Throttling is
-// the caller's responsibility — see playSession.touch.
-//
-// addBytes credits an incremental byte delta to the live session record
-// so the API surfaces a growing counter mid-stream (RTMP / SRT / MPEGTS);
-// pass 0 when the protocol can only measure the total at close time
-// (RTSP — gortsplib serialises packets internally).
-type Closer interface {
-	Close(reason domain.SessionCloseReason, addBytes int64)
-	Touch(addBytes int64)
-}
-
-// Filter is the union of selectors accepted by List.
-// Zero value matches every session.
-type Filter struct {
-	StreamCode domain.StreamCode // exact match; "" = any
-	Protocol   domain.SessionProto
-	Status     FilterStatus
-	Limit      int // <=0 = unlimited
-}
-
-// FilterStatus narrows List by lifecycle state.
-type FilterStatus string
-
-// FilterStatus values.
+// The rate of the events of inferred and HTTP-TS sessions (R-SE18): the
+// outputs a client opens a session of per request, with no listener cap.
 const (
-	FilterStatusAny    FilterStatus = ""       // active + recently closed
-	FilterStatusActive FilterStatus = "active" // ClosedAt == nil
-	FilterStatusClosed FilterStatus = "closed" // ClosedAt != nil
+	EventRate  = 50 // a second
+	EventBurst = 200
 )
 
-// Stats summarises the live tracker state.
-type Stats struct {
-	Active          int   `json:"active"`
-	OpenedTotal     int64 `json:"opened_total"`
-	ClosedTotal     int64 `json:"closed_total"`
-	IdleClosedTotal int64 `json:"idle_closed_total"`
-	KickedTotal     int64 `json:"kicked_total"`
+// defaultIdle is Settings.IdleTimeout's default.
+const defaultIdle = 30 * time.Second
+
+// Info is what a stream lookup tells the service about a served name.
+type Info struct {
+	Stream   string // the name of the stream that serves it
+	PlayAuth bool
 }
 
-// NewHTTPHit extracts the per-request fields TrackHTTP needs from an
-// http.Request. Centralising this avoids per-protocol drift in how IP / UA /
-// token are sniffed. DVR defaults to false; the recording / timeshift
-// middleware overrides it to true on the returned struct before forwarding
-// to TrackHTTP.
-func NewHTTPHit(r *http.Request, code domain.StreamCode, proto domain.SessionProto, bytesDelta int64) HTTPHit {
-	q := r.URL.Query()
-	token := strings.TrimSpace(q.Get("token"))
-	return HTTPHit{
-		StreamCode: code,
-		Protocol:   proto,
-		IP:         clientIP(r),
-		UserAgent:  r.Header.Get("User-Agent"),
-		Referer:    r.Header.Get("Referer"),
-		Query:      r.URL.RawQuery,
-		Token:      token,
-		Secure:     r.TLS != nil,
-		BytesDelta: bytesDelta,
+// Options are what New needs. Lookup is asked for a served name; ok false
+// means no such stream is served now (nil: every name is served, without
+// play_auth). Now is for tests; nil means time.Now.
+type Options struct {
+	Lookup func(served string) (Info, bool)
+	Now    func() time.Time
+	Events *events.Bus // nil publishes nothing (R-SE18)
+	// Ticks is for tests: the clock's and the sweep's tick sources and
+	// their stop; nil means two time.NewTicker(time.Second).
+	Ticks func() (clock, sweep <-chan time.Time, stop func())
+}
+
+// Settings are the sessions section in force.
+type Settings struct {
+	Secret         []byte         // nil: no token verifies
+	IdleTimeout    time.Duration  // 0 means 30 s
+	TrustedProxies []netip.Prefix // R-SE19
+	MaxTokenTTL    time.Duration  // the longest token Mint signs; 0 means 24 h (R-SE13)
+}
+
+// settingsState is the settings in force and their secret generation.
+type settingsState struct {
+	set Settings
+	gen uint64
+}
+
+// outCounts is one stream's live sessions by output.
+type outCounts [numOutputs]atomic.Int64
+
+// Service tracks the play sessions. Its methods are safe from any
+// goroutine; Run starts and stops its goroutines.
+type Service struct {
+	lookup func(string) (Info, bool)
+	now    func() time.Time
+	bus    *events.Bus
+	ticks  func() (<-chan time.Time, <-chan time.Time, func())
+	seeds  [2]maphash.Seed
+
+	shards [numShards]shard
+	clock  atomic.Int64 // the coarse clock, unix nanoseconds
+	total  atomic.Int64 // records, pending ones included
+
+	setMu sync.Mutex
+	set   atomic.Pointer[settingsState]
+
+	streamsMu sync.Mutex
+	streams   atomic.Pointer[map[string]*outCounts] // copy on write
+	live      [numOutputs]atomic.Int64
+	started   [numOutputs]atomic.Uint64
+
+	holds holdTable
+
+	bucketMu sync.Mutex
+	tokens   float64
+	filled   time.Time
+
+	kmu     sync.Mutex // guards running and the Add of kwg
+	running bool
+	kwg     sync.WaitGroup
+
+	refusedN     [numOutputs][len(refuseReasons)]atomic.Uint64
+	revokedN     [numOutputs][len(revokeReasons)]atomic.Uint64
+	unattributed atomic.Uint64
+	untracked    atomic.Uint64
+	suppressed   atomic.Uint64
+
+	servedMu sync.Mutex
+	served   atomic.Pointer[map[string]*servedState] // copy on write
+
+	sweepMu sync.Mutex // one sweep at a time; guards what follows and servedState's lookup
+	pass    uint64
+	ends    []ending
+	later   []*Session
+
+	pendingHook func(*Session) // tests: called while an open's entry is pending
+}
+
+// New returns a service. It starts no goroutine: Run does.
+func New(opt Options) *Service {
+	s := &Service{lookup: opt.Lookup, now: opt.Now, bus: opt.Events, ticks: opt.Ticks}
+	if s.lookup == nil {
+		s.lookup = func(string) (Info, bool) { return Info{}, true }
 	}
-}
-
-// clientIP returns the most likely originating IP for an HTTP request,
-// respecting standard proxy headers when present. The chi/middleware.RealIP
-// in the API server already rewrites RemoteAddr; this is a defensive double
-// extraction that keeps us correct when a different router is used (tests).
-func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		// First entry is the original client; commas separate proxies.
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			xff = xff[:i]
+	if s.now == nil {
+		s.now = time.Now
+	}
+	if s.ticks == nil {
+		s.ticks = func() (<-chan time.Time, <-chan time.Time, func()) {
+			c, w := time.NewTicker(time.Second), time.NewTicker(time.Second)
+			return c.C, w.C, func() { c.Stop(); w.Stop() }
 		}
-		xff = strings.TrimSpace(xff)
-		if ip := stripPort(xff); ip != "" {
-			return ip
-		}
 	}
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		if ip := stripPort(xri); ip != "" {
-			return ip
-		}
+	s.seeds = [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}
+	for i := range s.shards {
+		s.shards[i].byID = map[string]*Session{}
+		s.shards[i].inferred = map[httpKey]*Session{}
 	}
-	return stripPort(r.RemoteAddr)
-}
-
-func stripPort(addr string) string {
-	if addr == "" {
-		return ""
-	}
-	if h, _, err := net.SplitHostPort(addr); err == nil {
-		return h
-	}
-	return addr
-}
-
-// connRemoteIP normalises a "ip:port" string from net.Conn.RemoteAddr() to
-// just the IP part. Returns the input unchanged if it doesn't parse.
-func connRemoteIP(remote string) string { return stripPort(remote) }
-
-// TokenFromQuery sniffs an SRT-style "live/foo?token=…" or RTSP query for a
-// `token` field. Returns "" when the query is empty / unparseable / has no
-// token. Helper exported for OpenConn callers (publisher's SRT subscribe
-// path) to avoid each protocol re-implementing the parse.
-func TokenFromQuery(rawQuery string) string {
-	if rawQuery == "" {
-		return ""
-	}
-	v, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(v.Get("token"))
-}
-
-// ─── implementation ──────────────────────────────────────────────────────────
-
-// service is the in-memory Tracker. State is a single map guarded by a
-// RWMutex; that's adequate up to ~50 k concurrent sessions, after which the
-// hot path becomes the lock. We can shard later without breaking Tracker.
-//
-// runtimeCfg is held behind an atomic pointer so the runtime config-diff
-// path can hot-swap timeouts / enabled state without restarting the
-// reaper goroutine or losing the in-memory session map.
-type service struct {
-	runtimeCfg atomic.Pointer[runtimeConfig]
-	bus        events.Bus
-	geo        GeoIPResolver
-	now        func() time.Time // hookable for tests
-	m          *metricsHooks    // pluggable metrics sink; nil-safe for tests
-
-	mu       sync.RWMutex
-	sessions map[string]*domain.PlaySession // id → live record
-
-	openedTotal     atomic.Int64
-	closedTotal     atomic.Int64
-	idleClosedTotal atomic.Int64
-	kickedTotal     atomic.Int64
-}
-
-// metricsHooks abstracts the Prometheus surface so the tracker file
-// doesn't import the metrics package directly (avoiding a heavier coupling
-// for what is conceptually an observation hook). The DI wiring in
-// service.go fills this in from the injected *metrics.Metrics.
-type metricsHooks struct {
-	active *prometheus.GaugeVec
-	opened *prometheus.CounterVec
-	closed *prometheus.CounterVec
-}
-
-// runtimeConfig is the resolved subset of config.SessionsConfig the hot
-// paths actually read. Stored behind an atomic pointer so updates publish
-// atomically without a mutex.
-type runtimeConfig struct {
-	enabled  bool
-	idleDur  time.Duration
-	maxAlive time.Duration
-}
-
-// New constructs the Tracker. Reads config.SessionsConfig and the GeoIPResolver
-// from the injector. Caller is expected to call Run(ctx) to start the reaper.
-func newService(cfg config.SessionsConfig, bus events.Bus, geo GeoIPResolver) *service {
-	if geo == nil {
-		geo = NullGeoIP{}
-	}
-	s := &service{
-		bus:      bus,
-		geo:      geo,
-		now:      time.Now,
-		sessions: make(map[string]*domain.PlaySession, 256),
-	}
-	s.applyConfig(cfg)
+	now := s.now()
+	s.clock.Store(now.UnixNano())
+	s.set.Store(&settingsState{})
+	s.streams.Store(&map[string]*outCounts{})
+	s.served.Store(&map[string]*servedState{})
+	s.tokens, s.filled = EventBurst, now
 	return s
 }
 
-// applyConfig resolves the user-facing SessionsConfig into the runtime form
-// and atomically swaps it into place. Safe to call concurrently with
-// TrackHTTP / OpenConn / reapOnce — they read the pointer fresh each time.
-func (s *service) applyConfig(cfg config.SessionsConfig) {
-	idle := time.Duration(cfg.IdleTimeoutSec) * time.Second
-	if idle <= 0 {
-		idle = 30 * time.Second
+// Configure replaces the settings. A changed secret starts a new secret
+// generation.
+func (s *Service) Configure(set Settings) {
+	set.Secret = bytes.Clone(set.Secret)
+	set.TrustedProxies = slices.Clone(set.TrustedProxies)
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	old := s.set.Load()
+	gen := old.gen
+	if !bytes.Equal(old.set.Secret, set.Secret) {
+		gen++
 	}
-	maxAlive := time.Duration(cfg.MaxLifetimeSec) * time.Second
-	if maxAlive < 0 {
-		maxAlive = 0
-	}
-	s.runtimeCfg.Store(&runtimeConfig{
-		enabled:  cfg.Enabled,
-		idleDur:  idle,
-		maxAlive: maxAlive,
-	})
+	s.set.Store(&settingsState{set: set, gen: gen})
 }
 
-// loadCfg returns the current runtime config. Always non-nil after construction.
-func (s *service) loadCfg() *runtimeConfig { return s.runtimeCfg.Load() }
+// settings returns the settings in force and their secret generation.
+// The caller must not change the slices.
+func (s *Service) settings() (set Settings, gen uint64) {
+	st := s.set.Load()
+	return st.set, st.gen
+}
 
-// TrackHTTP implements Tracker.
-func (s *service) TrackHTTP(ctx context.Context, h HTTPHit) *domain.PlaySession {
-	if !s.loadCfg().enabled {
+// Run publishes the coarse clock and sweeps, each every second on its own
+// ticker, until ctx ends; it returns once both loops and every kick
+// goroutine have returned. At its end it revokes nothing (no kick func
+// runs) and ends every record still there with the reason "shutdown". It
+// is the only way the service's goroutines start and stop: there is no
+// Close.
+func (s *Service) Run(ctx context.Context) {
+	s.kmu.Lock()
+	s.running = true
+	s.kmu.Unlock()
+
+	clock, sweep, stop := s.ticks()
+	var loops sync.WaitGroup
+	loops.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-clock:
+				s.clock.Store(s.now().UnixNano())
+			}
+		}
+	})
+	loops.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sweep:
+				s.Sweep(s.now())
+			}
+		}
+	})
+	<-ctx.Done()
+	loops.Wait()
+	stop()
+
+	s.kmu.Lock()
+	s.running = false
+	s.kmu.Unlock()
+	s.shutdown()
+	s.kwg.Wait()
+}
+
+// startKick calls kick in a goroutine of its own: one Run waits for while
+// it runs, else an untracked one, which only signals (R-SE11).
+func (s *Service) startKick(kick func()) {
+	s.kmu.Lock()
+	if s.running {
+		s.kwg.Go(kick)
+		s.kmu.Unlock()
+		return
+	}
+	s.kmu.Unlock()
+	go kick()
+}
+
+// newID returns a random ID, 32 hex digits. With i >= 0 its first byte
+// names shard i; else the shard is the one its first byte names.
+func newID(i int) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
+	if i >= 0 {
+		b[0] = b[0]&^(numShards-1) | byte(i)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// newSession returns a session of g, not yet placed.
+func (s *Service) newSession(g Grant, d Detail, out int, inferred bool) *Session {
+	if g.hold == (holdKey{}) {
+		g.hold = s.holdOf(g.Stream, g.Output, g.Remote.Addr(), g.tag)
+	}
+	x := &Session{
+		pending: true, inferred: inferred, authed: g.Authorized, expires: expiryNanos(g.Expires), gen: g.gen,
+		served: s.servedOf(g.Served),
+		svc:    s, clock: &s.clock, g: g, d: d, out: out, counts: s.countsOf(g.Stream), started: s.now(),
+	}
+	x.seen.Store(s.clock.Load())
+	return x
+}
+
+// Open records a session for g and returns it. kick, which may be nil, is
+// called at most once when the service revokes the session, in a
+// goroutine of its own with no lock held (R-SE11). It should only signal
+// (cancel a context the caller's loop watches); one that blocks delays
+// nobody but itself. A nil *Service, or a Grant of no known output,
+// returns a nil *Session, and every method of a nil *Session is a no-op.
+func (s *Service) Open(g Grant, d Detail, kick func()) *Session {
+	if s == nil {
 		return nil
 	}
-	id := fingerprintID(h.StreamCode, h.Protocol, h.DVR, h.IP, h.UserAgent, h.Token)
-
-	s.mu.Lock()
-	sess, exists := s.sessions[id]
-	now := s.now()
-	if !exists {
-		sess = s.openHTTP(id, h, now)
-		s.sessions[id] = sess
-		s.mu.Unlock()
-		s.observeOpened(sess)
-		s.publishOpened(ctx, sess)
-		snap := *sess
-		return &snap
+	out := g.Output.index()
+	if out < 0 {
+		return nil
 	}
-	if h.BytesDelta > 0 {
-		sess.Bytes += h.BytesDelta
-		if sess.StartedAt.IsZero() {
-			sess.StartedAt = now
+	x := s.newSession(g, d, out, false)
+	x.kick = kick
+	for {
+		id := newID(-1)
+		sh, _ := s.shardOfID(id)
+		sh.mu.Lock()
+		if _, dup := sh.byID[id]; !dup {
+			x.id, x.sh = id, sh
+			sh.byID[id] = x
+			s.total.Add(1)
+			sh.mu.Unlock()
+			break
+		}
+		sh.mu.Unlock()
+	}
+	s.promote(x)
+	return x
+}
+
+// openInferred opens the inferred session of key for g, or returns the
+// one the key already has (pending or not). It returns nil, and counts
+// it untracked, at MaxSessions.
+func (s *Service) openInferred(key httpKey, g Grant) *Session {
+	out := key.out.index()
+	if out < 0 {
+		return nil
+	}
+	g.Output = key.out
+	sh, i := s.shardOf(key.v)
+	sh.mu.Lock()
+	if x := sh.inferred[key]; x != nil {
+		sh.mu.Unlock()
+		return x
+	}
+	if s.total.Load() >= MaxSessions {
+		sh.mu.Unlock()
+		s.untracked.Add(1)
+		return nil
+	}
+	x := s.newSession(g, Detail{}, out, true)
+	x.key, x.sh = key, sh
+	for {
+		id := newID(i)
+		if _, dup := sh.byID[id]; !dup {
+			x.id = id
+			break
 		}
 	}
-	sess.UpdatedAt = now
-	snap := *sess
-	s.mu.Unlock()
-	return &snap
+	sh.byID[x.id] = x
+	sh.inferred[key] = x
+	s.total.Add(1)
+	sh.mu.Unlock()
+	s.promote(x)
+	return x
 }
 
-// openHTTP fills in a fresh PlaySession for a first-seen HTTP fingerprint.
-// Must be called with s.mu held in write mode.
-func (s *service) openHTTP(id string, h HTTPHit, now time.Time) *domain.PlaySession {
-	named := domain.SessionNamedByFingerprint
-	user := shortFingerprintLabel(id)
-	if h.Token != "" {
-		named = domain.SessionNamedByToken
-		user = h.Token
+// promote publishes the pending x's session.started (an inferred or an
+// HTTP-TS session asks the bucket first: limited) with no lock held, then
+// makes it a record that every reader sees.
+func (s *Service) promote(x *Session) {
+	if s.pendingHook != nil {
+		s.pendingHook(x)
 	}
-	started := time.Time{}
-	bytes := h.BytesDelta
-	if bytes > 0 {
-		started = now
+	announce := true
+	if x.limited() {
+		announce = s.takeEvent()
+		if !announce {
+			s.suppressed.Add(1)
+		}
 	}
-	sess := &domain.PlaySession{
-		ID:          id,
-		StreamCode:  h.StreamCode,
-		Protocol:    h.Protocol,
-		IP:          h.IP,
-		UserAgent:   h.UserAgent,
-		Referer:     h.Referer,
-		QueryString: h.Query,
-		Token:       h.Token,
-		UserName:    user,
-		NamedBy:     named,
-		Country:     s.geo.Country(net.ParseIP(h.IP)),
-		Bytes:       bytes,
-		Secure:      h.Secure,
-		DVR:         h.DVR,
-		OpenedAt:    now,
-		StartedAt:   started,
-		UpdatedAt:   now,
+	x.announced = announce
+	if announce {
+		events.SessionStarted.Publish(s.bus, x.g.Stream, x.data())
 	}
-	s.openedTotal.Add(1)
-	return sess
+	x.sh.mu.Lock()
+	if r := x.deferred; r != nil {
+		s.removeLocked(x)
+		x.sh.mu.Unlock()
+		s.finish(x, *r, false)
+		return
+	}
+	x.pending = false
+	x.counted = true
+	x.counts[x.out].Add(1)
+	s.live[x.out].Add(1)
+	s.started[x.out].Add(1)
+	x.sh.mu.Unlock()
 }
 
-// OpenConn implements Tracker.
-func (s *service) OpenConn(ctx context.Context, h ConnHit) (*domain.PlaySession, Closer) {
-	if !s.loadCfg().enabled {
-		return nil, noopCloser{}
-	}
-	id := uuid.NewString()
+// limited reports whether x's events take from the bucket: an inferred
+// session, or an HTTP-TS one, which a client opens per GET and which no
+// listener cap bounds. RTMP, RTSP and SRT sessions are bounded by their
+// listeners' caps.
+func (x *Session) limited() bool { return x.inferred || x.g.Output == HTTPTS }
+
+// takeEvent takes a token from the bucket of limited sessions' events.
+func (s *Service) takeEvent() bool {
 	now := s.now()
-	ip := connRemoteIP(h.RemoteAddr)
-	named := domain.SessionNamedByFingerprint
-	user := shortFingerprintLabel(strings.ReplaceAll(id, "-", ""))
-	if h.Token != "" {
-		named = domain.SessionNamedByToken
-		user = h.Token
+	s.bucketMu.Lock()
+	defer s.bucketMu.Unlock()
+	if d := now.Sub(s.filled); d > 0 {
+		s.tokens = min(EventBurst, s.tokens+d.Seconds()*EventRate)
+		s.filled = now
 	}
-	sess := &domain.PlaySession{
-		ID:         id,
-		StreamCode: h.StreamCode,
-		Protocol:   h.Protocol,
-		IP:         ip,
-		UserAgent:  h.UserAgent,
-		Token:      h.Token,
-		UserName:   user,
-		NamedBy:    named,
-		Country:    s.geo.Country(net.ParseIP(ip)),
-		Secure:     h.Secure,
-		OpenedAt:   now,
-		StartedAt:  now,
-		UpdatedAt:  now,
+	if s.tokens < 1 {
+		return false
 	}
-	s.mu.Lock()
-	s.sessions[id] = sess
-	s.mu.Unlock()
-	s.openedTotal.Add(1)
-	s.observeOpened(sess)
-	s.publishOpened(ctx, sess)
-	snap := *sess
-	return &snap, &connCloser{svc: s, id: id}
+	s.tokens--
+	return true
 }
 
-// closeByID is the standard close path used by Tracker.Kick / Closer.Close /
-// shutdown sweeps. Publishes EventSessionClosed with a Background context
-// so callers that hold a request-scoped ctx don't lose the analytics event
-// when their ctx is cancelled mid-close.
-func (s *service) closeByID(id string, reason domain.SessionCloseReason, addBytes int64) {
-	s.closeByIDCtx(context.Background(), id, reason, addBytes)
+// removeLocked removes x, whose ended flag the caller set, from its
+// shard, whose lock the caller holds, and from the counts.
+func (s *Service) removeLocked(x *Session) {
+	delete(x.sh.byID, x.id)
+	if x.inferred && x.sh.inferred[x.key] == x {
+		delete(x.sh.inferred, x.key)
+	}
+	s.total.Add(-1)
+	if x.counted {
+		x.counted = false
+		x.counts[x.out].Add(-1)
+		s.live[x.out].Add(-1)
+	}
 }
 
-// closeByIDCtx is the ctx-aware close path used by the reaper, which has a
-// live ctx it wants to forward to event subscribers. Idempotent: a no-op
-// when the id is missing or already closed.
-func (s *service) closeByIDCtx(ctx context.Context, id string, reason domain.SessionCloseReason, addBytes int64) {
-	now := s.now()
-	s.mu.Lock()
-	sess, ok := s.sessions[id]
+// markRevoked sets the reason Revoked returns. The revoke's winning CAS
+// calls it before it unlocks the shard, so an output that ends after that
+// unlock reads the revoke, not its own reason.
+func (x *Session) markRevoked(reason string) { x.revoked.Store(&reason) }
+
+// markEnd marks x revoked with the sweep's reason r, unless r is Idle (an
+// idle reap is no revoke).
+func markEnd(x *Session, r string) {
+	if r != Idle {
+		x.markRevoked(r)
+	}
+}
+
+// finish does what follows a removal, with no lock held: the revoke's
+// count (its mark was set under the lock), session.ended for an announced
+// session, and the kick.
+func (s *Service) finish(x *Session, reason string, revoke bool) {
+	if revoke {
+		if i := revokeIndex(reason); i >= 0 {
+			s.revokedN[x.out][i].Add(1)
+		}
+	}
+	if x.announced {
+		events.SessionEnded.Publish(s.bus, x.g.Stream, events.SessionEnd{
+			Session:    x.data(),
+			Reason:     reason,
+			Bytes:      x.bytes.Load(),
+			DurationMS: s.now().Sub(x.started).Milliseconds(),
+		})
+	}
+	if revoke && x.kick != nil {
+		s.startKick(x.kick)
+	}
+}
+
+// inferredOf returns the open inferred session of key, pending or not; nil
+// when the key has none. It takes key's shard once.
+func (s *Service) inferredOf(key httpKey) *Session {
+	sh, _ := s.shardOf(key.v)
+	sh.mu.Lock()
+	x := sh.inferred[key]
+	sh.mu.Unlock()
+	return x
+}
+
+// pairOf returns v's hls and dash sessions, pending or not, in one
+// acquisition of v's shard.
+func (s *Service) pairOf(v viewer) (h, d *Session) {
+	sh, _ := s.shardOf(v)
+	sh.mu.Lock()
+	h = sh.inferred[httpKey{v: v, out: HLS}]
+	d = sh.inferred[httpKey{v: v, out: DASH}]
+	sh.mu.Unlock()
+	return h, d
+}
+
+// lastSeen is the one of h and d seen last, h when both were seen in the
+// same tick; nil with neither.
+func lastSeen(h, d *Session) *Session {
+	if h == nil || (d != nil && d.seen.Load() > h.seen.Load()) {
+		return d
+	}
+	return h
+}
+
+// Kick revokes a live session with Kicked and holds its key for KickHold;
+// false for an unknown ID.
+func (s *Service) Kick(id string) bool {
+	if s == nil {
+		return false
+	}
+	sh, ok := s.shardOfID(id)
 	if !ok {
-		s.mu.Unlock()
-		return
+		return false
 	}
-	if sess.ClosedAt != nil {
-		s.mu.Unlock()
-		return
+	sh.mu.Lock()
+	x := sh.byID[id]
+	if x == nil || x.pending || !x.ended.CompareAndSwap(false, true) {
+		sh.mu.Unlock()
+		return false
 	}
-	if addBytes > 0 {
-		sess.Bytes += addBytes
-	}
-	t := now
-	sess.ClosedAt = &t
-	sess.CloseReason = reason
-	sess.UpdatedAt = now
-	delete(s.sessions, id)
-	snap := *sess
-	s.mu.Unlock()
-
-	s.closedTotal.Add(1)
-	switch reason {
-	case domain.SessionCloseIdle:
-		s.idleClosedTotal.Add(1)
-	case domain.SessionCloseKicked:
-		s.kickedTotal.Add(1)
-	case domain.SessionCloseClient, domain.SessionCloseShutdown, domain.SessionCloseMaxLifetime:
-		// Counted only via closedTotal; no per-reason in-memory counter today.
-		// (The Prometheus reason label is still recorded via observeClosed.)
-	}
-	s.observeClosed(&snap, reason)
-	s.publishClosed(ctx, &snap)
+	x.markRevoked(Kicked)
+	s.removeLocked(x)
+	sh.mu.Unlock()
+	s.addHold(x.g.hold, s.now())
+	s.finish(x, Kicked, true)
+	return true
 }
 
-// touchByID refreshes the session's UpdatedAt timestamp and credits any
-// pending byte delta to the live record. Idempotent / no-op for unknown
-// ids and for sessions already closed (their lifecycle is over;
-// re-bumping UpdatedAt or bytes would resurrect a record the reaper has
-// dropped).
-//
-// Called from the publisher's hot path via Closer.Touch — throttled there
-// to ~5 s so this lock is not contended on every frame write. Without
-// these touches the reaper closes RTMP / SRT / RTSP sessions after
-// `idle_timeout_sec` (default 30 s) even though they are actively
-// streaming, because connection-bound protocols don't naturally update
-// UpdatedAt the way HLS does (every segment GET refreshes it).
-//
-// addBytes lets the publisher push the bytes it has accumulated since
-// the last touch into the live record so the API surfaces a growing
-// counter mid-stream — without this, RTMP / SRT / MPEGTS sessions show
-// 0 bytes until close because the publisher's per-frame add() only
-// updates a publisher-side atomic, not the tracker record.
-func (s *service) touchByID(id string, addBytes int64) {
-	now := s.now()
-	s.mu.Lock()
-	if sess, ok := s.sessions[id]; ok && sess.ClosedAt == nil {
-		sess.UpdatedAt = now
-		if addBytes > 0 {
-			sess.Bytes += addBytes
-		}
-	}
-	s.mu.Unlock()
+// ending is a session a pass ends, and why.
+type ending struct {
+	x      *Session
+	reason string
 }
 
-// List implements Tracker.
-//
-// Results are sorted by OpenedAt ascending (oldest session first) so that
-// repeated polls from the dashboard return rows in a stable order — the
-// underlying map iteration is randomised by Go and would make the UI
-// reshuffle on every refresh. Sort happens before Limit so a paged caller
-// always sees the same window for a given snapshot of state.
-//
-// Tie-break by ID keeps two sessions opened in the same nanosecond
-// deterministic across calls (rare in production, common in tests where
-// the clock is faked).
-func (s *service) List(filter Filter) []*domain.PlaySession {
-	s.mu.RLock()
-	out := make([]*domain.PlaySession, 0, len(s.sessions))
-	for _, sess := range s.sessions {
-		if !filter.matches(sess) {
-			continue
-		}
-		c := *sess
-		out = append(out, &c)
+// Sweep is one sweep at now: tests call it instead of Run. It sets the
+// coarse clock to now, revokes the sessions whose token expired
+// (TokenExpired) or that the stream's play_auth no longer admits (Auth),
+// ends the idle inferred sessions (Idle) and drops the lapsed holds. It
+// holds one shard at a time, asks Lookup once per served name with no
+// lock held, and never waits for a kick. Sweeps run one at a time.
+func (s *Service) Sweep(now time.Time) {
+	s.sweepMu.Lock()
+	defer s.sweepMu.Unlock()
+	at := now.UnixNano()
+	s.clock.Store(at)
+	s.pass++
+	pass := s.pass
+	set, gen := s.settings()
+	idle := set.IdleTimeout
+	if idle <= 0 {
+		idle = defaultIdle
 	}
-	s.mu.RUnlock()
-
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].OpenedAt.Equal(out[j].OpenedAt) {
-			return out[i].ID < out[j].ID
+	for i := range s.shards {
+		sh := &s.shards[i]
+		s.ends, s.later = s.ends[:0], s.later[:0]
+		// The served names already asked in this pass are judged under the
+		// lock; a session of a name not yet asked waits for the unlock.
+		sh.mu.Lock()
+		for _, x := range sh.byID {
+			if x.pending {
+				continue
+			}
+			if x.served.pass != pass {
+				s.later = append(s.later, x)
+				continue
+			}
+			if r := verdict(x, at, idle, gen); r != "" && x.ended.CompareAndSwap(false, true) {
+				markEnd(x, r)
+				s.removeLocked(x)
+				s.ends = append(s.ends, ending{x: x, reason: r})
+			}
 		}
-		return out[i].OpenedAt.Before(out[j].OpenedAt)
+		sh.mu.Unlock()
+		if len(s.later) > 0 {
+			n := 0
+			for _, x := range s.later {
+				if p := x.served; p.pass != pass {
+					p.info, p.ok = s.lookup(p.name)
+					p.pass = pass
+				}
+				if r := verdict(x, at, idle, gen); r != "" {
+					s.ends = append(s.ends, ending{x: x, reason: r})
+					n++
+				}
+			}
+			if n > 0 {
+				sh.mu.Lock()
+				k := len(s.ends) - n
+				for _, e := range s.ends[k:] {
+					if e.x.ended.CompareAndSwap(false, true) {
+						markEnd(e.x, e.reason)
+						s.removeLocked(e.x)
+						s.ends[k] = e
+						k++
+					}
+				}
+				s.ends = s.ends[:k]
+				sh.mu.Unlock()
+			}
+		}
+		for _, e := range s.ends {
+			s.finish(e.x, e.reason, e.reason != Idle)
+		}
+	}
+	clear(s.ends[:cap(s.ends)])
+	clear(s.later[:cap(s.later)])
+	s.pruneHolds(now)
+}
+
+// verdict is why the sweep ends x at at, or "". While the stream's lookup
+// fails, only the idle reap applies (R-SE11). The caller holds sweepMu.
+func verdict(x *Session, at int64, idle time.Duration, gen uint64) string {
+	if p := x.served; p.ok {
+		if x.expires != 0 && at >= x.expires {
+			return TokenExpired
+		}
+		if p.info.PlayAuth && (!x.authed || x.gen != gen) {
+			return Auth
+		}
+	}
+	if x.inferred && at-x.seen.Load() >= int64(idle) {
+		return Idle
+	}
+	return ""
+}
+
+// shutdown is Run's last pass: every record still there is removed and
+// its session.ended published with the reason shutdown; no kick runs.
+func (s *Service) shutdown() {
+	var ends []*Session
+	for i := range s.shards {
+		sh := &s.shards[i]
+		ends = ends[:0]
+		sh.mu.Lock()
+		for _, x := range sh.byID {
+			if !x.pending && x.ended.CompareAndSwap(false, true) {
+				s.removeLocked(x)
+				ends = append(ends, x)
+			}
+		}
+		sh.mu.Unlock()
+		for _, x := range ends {
+			s.finish(x, shutdown, false)
+		}
+	}
+}
+
+// Filter selects records; zero fields match all. Limit 0 means no limit.
+type Filter struct {
+	Stream string
+	Output Output
+	Limit  int
+}
+
+// List returns the matching records ordered by StartedAt then ID, at most
+// Limit, and how many matched. It holds one shard at a time.
+func (s *Service) List(f Filter) (recs []Record, total int) {
+	if s == nil {
+		return nil, 0
+	}
+	for i := range s.shards {
+		sh := &s.shards[i]
+		sh.mu.Lock()
+		for _, x := range sh.byID {
+			if x.pending || (f.Stream != "" && x.g.Stream != f.Stream) || (f.Output != "" && x.g.Output != f.Output) {
+				continue
+			}
+			recs = append(recs, x.record())
+		}
+		sh.mu.Unlock()
+	}
+	slices.SortFunc(recs, func(a, b Record) int {
+		if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
 	})
+	total = len(recs)
+	if f.Limit > 0 && len(recs) > f.Limit {
+		recs = slices.Clip(recs[:f.Limit])
+	}
+	return recs, total
+}
 
-	if filter.Limit > 0 && len(out) > filter.Limit {
-		out = out[:filter.Limit]
+// Get returns the record of a live session.
+func (s *Service) Get(id string) (Record, bool) {
+	if s == nil {
+		return Record{}, false
+	}
+	sh, ok := s.shardOfID(id)
+	if !ok {
+		return Record{}, false
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	x := sh.byID[id]
+	if x == nil || x.pending {
+		return Record{}, false
+	}
+	return x.record(), true
+}
+
+// countsOf returns stream's counts, made on first use. A stream's entry
+// is never removed: the names are the config's streams, which are
+// bounded, and a removed entry would lose a concurrent open's count.
+func (s *Service) countsOf(stream string) *outCounts {
+	if c := (*s.streams.Load())[stream]; c != nil {
+		return c
+	}
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	old := *s.streams.Load()
+	if c := old[stream]; c != nil {
+		return c
+	}
+	m := make(map[string]*outCounts, len(old)+1)
+	maps.Copy(m, old)
+	c := &outCounts{}
+	m[stream] = c
+	s.streams.Store(&m)
+	return c
+}
+
+// servedState is a served name and what the last sweep's lookup said of
+// it. The lookup's fields are the sweep's, under sweepMu.
+type servedState struct {
+	name string
+	pass uint64 // the sweep that asked; the answer is that sweep's
+	info Info
+	ok   bool
+}
+
+// servedOf returns the state of a served name, made on first use and,
+// like countsOf's, never removed.
+func (s *Service) servedOf(name string) *servedState {
+	if p := (*s.served.Load())[name]; p != nil {
+		return p
+	}
+	s.servedMu.Lock()
+	defer s.servedMu.Unlock()
+	old := *s.served.Load()
+	if p := old[name]; p != nil {
+		return p
+	}
+	m := make(map[string]*servedState, len(old)+1)
+	maps.Copy(m, old)
+	p := &servedState{name: name}
+	m[name] = p
+	s.served.Store(&m)
+	return p
+}
+
+// Counts returns the live sessions of a stream by output; outputs without
+// a session are absent. It takes no shard lock.
+func (s *Service) Counts(stream string) map[Output]int {
+	out := map[Output]int{}
+	if s == nil {
+		return out
+	}
+	c := (*s.streams.Load())[stream]
+	if c == nil {
+		return out
+	}
+	for i, o := range Outputs {
+		if n := c[i].Load(); n > 0 {
+			out[o] = int(n)
+		}
 	}
 	return out
 }
 
-// Get implements Tracker.
-func (s *service) Get(id string) (*domain.PlaySession, bool) {
-	s.mu.RLock()
-	sess, ok := s.sessions[id]
-	if !ok {
-		s.mu.RUnlock()
-		return nil, false
+// Totals returns an output's live sessions and the sessions it started
+// since New, for openstreamer_output_sessions and
+// openstreamer_output_sessions_started_total.
+func (s *Service) Totals(out Output) (live int, started uint64) {
+	i := out.index()
+	if s == nil || i < 0 {
+		return 0, 0
 	}
-	c := *sess
-	s.mu.RUnlock()
-	return &c, true
-}
-
-// Kick implements Tracker.
-func (s *service) Kick(id string) bool {
-	s.mu.RLock()
-	_, ok := s.sessions[id]
-	s.mu.RUnlock()
-	if !ok {
-		return false
-	}
-	s.closeByID(id, domain.SessionCloseKicked, 0)
-	return true
-}
-
-// Stats implements Tracker.
-func (s *service) Stats() Stats {
-	s.mu.RLock()
-	active := len(s.sessions)
-	s.mu.RUnlock()
-	return Stats{
-		Active:          active,
-		OpenedTotal:     s.openedTotal.Load(),
-		ClosedTotal:     s.closedTotal.Load(),
-		IdleClosedTotal: s.idleClosedTotal.Load(),
-		KickedTotal:     s.kickedTotal.Load(),
-	}
-}
-
-// matches reports whether sess passes the filter.
-func (f Filter) matches(sess *domain.PlaySession) bool {
-	if f.StreamCode != "" && sess.StreamCode != f.StreamCode {
-		return false
-	}
-	if f.Protocol != "" && sess.Protocol != f.Protocol {
-		return false
-	}
-	switch f.Status {
-	case FilterStatusActive:
-		if sess.ClosedAt != nil {
-			return false
-		}
-	case FilterStatusClosed:
-		if sess.ClosedAt == nil {
-			return false
-		}
-	case FilterStatusAny:
-		// no narrowing — fall through and match
-	}
-	return true
-}
-
-// ─── metrics helpers ─────────────────────────────────────────────────────────
-
-// observeOpened bumps SessionsActive and SessionsOpenedTotal for the labels
-// derived from sess. Nil-safe so tests that don't wire metrics keep working.
-func (s *service) observeOpened(sess *domain.PlaySession) {
-	if s.m == nil {
-		return
-	}
-	labels := prometheus.Labels{
-		"stream_code": string(sess.StreamCode),
-		"proto":       string(sess.Protocol),
-	}
-	s.m.active.With(labels).Inc()
-	s.m.opened.With(labels).Inc()
-}
-
-// observeClosed mirrors observeOpened: decrements the active gauge and
-// increments the closed counter with the reason label.
-func (s *service) observeClosed(sess *domain.PlaySession, reason domain.SessionCloseReason) {
-	if s.m == nil {
-		return
-	}
-	streamLabels := prometheus.Labels{
-		"stream_code": string(sess.StreamCode),
-		"proto":       string(sess.Protocol),
-	}
-	s.m.active.With(streamLabels).Dec()
-	s.m.closed.With(prometheus.Labels{
-		"stream_code": string(sess.StreamCode),
-		"proto":       string(sess.Protocol),
-		"reason":      string(reason),
-	}).Inc()
-}
-
-// ─── publishing helpers ──────────────────────────────────────────────────────
-
-func (s *service) publishOpened(ctx context.Context, sess *domain.PlaySession) {
-	if s.bus == nil {
-		return
-	}
-	s.bus.Publish(ctx, domain.Event{
-		ID:         uuid.NewString(),
-		Type:       domain.EventSessionOpened,
-		StreamCode: sess.StreamCode,
-		OccurredAt: sess.OpenedAt,
-		Payload: map[string]any{
-			"session_id": sess.ID,
-			"proto":      string(sess.Protocol),
-			"ip":         sess.IP,
-			"user_agent": sess.UserAgent,
-			"country":    sess.Country,
-			"user_name":  sess.UserName,
-		},
-	})
-}
-
-func (s *service) publishClosed(ctx context.Context, sess *domain.PlaySession) {
-	if s.bus == nil {
-		return
-	}
-	closedAt := time.Time{}
-	if sess.ClosedAt != nil {
-		closedAt = *sess.ClosedAt
-	}
-	s.bus.Publish(ctx, domain.Event{
-		ID:         uuid.NewString(),
-		Type:       domain.EventSessionClosed,
-		StreamCode: sess.StreamCode,
-		OccurredAt: closedAt,
-		Payload: map[string]any{
-			"session_id":   sess.ID,
-			"proto":        string(sess.Protocol),
-			"ip":           sess.IP,
-			"bytes":        sess.Bytes,
-			"duration_sec": int64(sess.Duration() / time.Second),
-			"reason":       string(sess.CloseReason),
-		},
-	})
-}
-
-// ─── Closer impls ────────────────────────────────────────────────────────────
-
-type connCloser struct {
-	svc  *service
-	id   string
-	once sync.Once
-}
-
-// Close runs the underlying service close path exactly once, no matter how
-// many times the protocol layer invokes it (e.g. both deferred cleanup and
-// the explicit watchdog path).
-func (c *connCloser) Close(reason domain.SessionCloseReason, addBytes int64) {
-	c.once.Do(func() { c.svc.closeByID(c.id, reason, addBytes) })
-}
-
-// Touch refreshes the session's UpdatedAt and credits the pending bytes
-// delta so the API surfaces a growing counter mid-stream. Safe to call
-// after Close: touchByID is a no-op for unknown / closed ids.
-func (c *connCloser) Touch(addBytes int64) { c.svc.touchByID(c.id, addBytes) }
-
-// noopCloser is the Closer returned when sessions tracking is disabled. It
-// satisfies the protocol-side defer pattern without touching tracker state.
-type noopCloser struct{}
-
-// Close is the disabled-tracker no-op — discards both reason and bytes.
-func (noopCloser) Close(domain.SessionCloseReason, int64) {}
-
-// Touch is the disabled-tracker no-op — there's no session to refresh.
-func (noopCloser) Touch(int64) {
-	// intentionally empty: tracking is disabled, nothing to update
+	return int(s.live[i].Load()), s.started[i].Load()
 }

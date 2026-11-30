@@ -1,0 +1,82 @@
+// Package sessions tracks play sessions: who plays which stream, on which
+// output, since when, and how much was written (M6.4's R-SE7, R-SE10 to
+// R-SE12 and R-SE18), and is the play gate every output asks first
+// (R-SE4 to R-SE6, R-SE9, R-SE19).
+//
+// The gate. Authorize decides one play Request: the served name must be
+// served now (Options.Lookup; a name no stream serves is ErrForbidden and
+// counts nothing, since every output answers it as unknown before it
+// asks); when the stream has play_auth, the query's first token= must
+// verify for token.Play on the stream under the secret in force; and the
+// viewer must not be held after a kick. A refusal is ErrForbidden, which
+// says nothing of why, and one count of openstreamer_play_refused_total
+// by output and reason (missing, invalid, expired, held); nothing is
+// logged. A token on a stream without play_auth is not required; one that
+// verifies is kept by the Grant (its ID, its expiry, the secret
+// generation), so its holder keeps the session when play_auth is turned
+// on, and one that does not verify is ignored. A Request's Query and a
+// Grant hold no token text and format as their names only. VerifyToken
+// and Mint are the same secret's other two uses: M6.5's publish tokens,
+// and the API's mint route.
+//
+// HLS and DASH. HTTP wraps the HLS and DASH route of the HTTP server (the
+// server's gated; HTTP-TS gates itself through Authorize): it reads
+// the client address (ClientIP: the peer, or, when the peer is inside
+// Settings.TrustedProxies, the right-most X-Forwarded-For address outside
+// them), asks the gate, answers a refusal 403 "forbidden" with no-store
+// and the packager's CORS headers, and attributes the response's bytes to
+// the viewer's inferred session. A playlist or manifest requested with a
+// token that verified is rewritten for that request so that every URI in
+// it carries the same token= (rewrite: every URI line and URI attribute of
+// an M3U8, every media and initialization attribute of an MPD), served
+// whole with no-store and no-referrer under a write deadline of its own; a
+// document with a URI the rewrite does not reach, or over 4 MiB, is
+// answered 500 rather than served without the token. Without a verified
+// token nothing is rewritten, so an open stream's bytes are the
+// packager's. OPTIONS passes through untouched.
+//
+// Two kinds of session. A connection output (HTTP-TS, RTMP, RTSP, SRT)
+// opens one per connection with Open and ends it with CloseWith. An HLS or
+// DASH session is inferred: its key is a hash of (served name, output,
+// timeshift, client IP, User-Agent, token tag), the first playlist request
+// of the key opens it, every later request of the key touches it, and it
+// ends when no request came for the idle timeout. The User-Agent and the
+// token are never stored, only their hash.
+//
+// Shards. The records live in 64 shards, each a mutex over two maps (by ID,
+// and by key for the inferred ones). Under a shard's mutex no call leaves
+// the package, and only servedMu and streamsMu are taken (an inferred
+// open's first sight of a name), never the reverse. An
+// inferred session's shard is chosen by its viewer (the key without the
+// output), so a viewer's hls and dash sessions share one shard, and its
+// ID's first byte names that shard, so Get and Kick find it. Session.Add,
+// the per-write path of a connection output, is two atomic operations: the
+// coarse clock it marks the session with is published by a ticker of its
+// own.
+//
+// What ends a session (R-SE11). The output, with its own reason; or the
+// service, which revokes it with kicked, token_expired or auth and then
+// calls the kick func the output gave at Open, in a goroutine of its own
+// and with no lock held, so a player that does not read never holds the
+// sweep, a kick or the clock. The sweep runs every second, asks the stream
+// lookup once per served name, and ends nothing for a stream whose lookup
+// fails (a rebuild), but its idle inferred sessions. A kick also holds the
+// session's (stream, output, client IP, token tag) for KickHold, in an
+// immutable map behind an atomic pointer, so the check takes no lock.
+//
+// Events (R-SE18). session.started is published when a record is
+// inserted, session.ended when it is removed, both with no lock held. An
+// open first places a pending entry, which every reader but a request of
+// its key skips, publishes, and then promotes it, so no session.ended
+// precedes its start and concurrent first requests of one key make one
+// session. Inferred
+// and HTTP-TS sessions ask a token bucket (EventRate a second, EventBurst)
+// once, at their open: without a token neither of their events is
+// published. Those are the sessions a client opens per request; the other
+// outputs' listener caps bound theirs.
+// When Run's context ends, every record still there is removed and its
+// session.ended published with the reason shutdown.
+//
+// Nothing here holds a token, a query, a URL, a header value, an SDP or a
+// key: a Grant and a Record have no field for one.
+package sessions
