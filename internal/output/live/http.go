@@ -119,7 +119,7 @@ func (p *Packager) file(dir, name string) ([]byte, string, bool) {
 			if track, seq, ok := parsePair(base, 64); ok {
 				body, ctype = p.st.variantTS(int(track), seq), typeTS
 			}
-		} else if seq, ok := parseUint(base, 64); ok {
+		} else if seq, ok := ParseUint(base, 64); ok {
 			body, ctype = p.st.segmentTS(seq), typeTS
 		}
 	case dir == dirCMAF && strings.HasPrefix(name, "init-") && strings.HasSuffix(name, ".mp4"):
@@ -140,13 +140,14 @@ func parsePair(s string, bits int) (track, b uint64, ok bool) {
 	if !found {
 		return 0, 0, false
 	}
-	track, ok1 := parseUint(ts, 31)
-	b, ok2 := parseUint(bs, bits)
+	track, ok1 := ParseUint(ts, 31)
+	b, ok2 := ParseUint(bs, bits)
 	return track, b, ok1 && ok2
 }
 
-// parseUint parses a canonical decimal number: digits only, no leading zero.
-func parseUint(s string, bits int) (uint64, bool) {
+// ParseUint parses a canonical decimal number of at most bits bits: digits only, no sign and no leading zero.
+// The DVR's handler and query parser use it too.
+func ParseUint(s string, bits int) (uint64, bool) {
 	v, err := strconv.ParseUint(s, 10, bits)
 	if err != nil || strconv.FormatUint(v, 10) != s {
 		return 0, false

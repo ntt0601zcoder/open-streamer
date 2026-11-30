@@ -672,7 +672,7 @@ func fileSize(f file) (int64, error) {
 // loadChunk reads a chunk's .idx. Every record must be good: a torn one is an error, and so is a chunk whose
 // header's v is above formatVersion (errNewer).
 func loadChunk(dir string, id uint64, fs fileOps) (*chunk, error) {
-	f, err := fs.OpenFile(filepath.Join(dir, chunkName(id, "idx")), os.O_RDONLY, 0)
+	f, err := fs.OpenFile(filepath.Join(dir, chunkName(id, "idx")), os.O_RDONLY|oNoFollow, 0) // a request reads it: never through a planted link
 	if err != nil {
 		return nil, fmt.Errorf("dvr: chunk: load: %w", noPath(err))
 	}

@@ -84,7 +84,7 @@ func parseTrackPlaylist(name string) (media.Kind, int, bool) {
 	default:
 		return 0, 0, false
 	}
-	n, ok := parseUint(base[1:], 31)
+	n, ok := ParseUint(base[1:], 31)
 	return kind, int(n), ok
 }
 
@@ -228,8 +228,9 @@ func partDuration(e trackEntry) time.Duration {
 	return time.Duration((e.part.Timing.Duration*uint64(time.Second) + ts/2) / ts)
 }
 
-// initName returns the URI of a track's init segment in an epoch.
-func initName(track int, epoch uint32) string {
+// InitName returns the URI of a track's init segment in an epoch, "init-<track>-<epoch>.mp4". The DVR names a
+// period's inits with it.
+func InitName(track int, epoch uint32) string {
 	return "init-" + strconv.Itoa(track) + "-" + strconv.FormatUint(uint64(epoch), 10) + ".mp4"
 }
 
@@ -314,7 +315,7 @@ func buildTrackPlaylist(p *Packager, s Snapshot, kind media.Kind, track int) []b
 		seg := hls.Segment{Discontinuity: sl.seg.Discontinuity}
 		start := sl.seg.Start
 		if sl.real {
-			seg.Map = initName(track, sl.seg.Epoch)
+			seg.Map = InitName(track, sl.seg.Epoch)
 			seg.URI = strconv.Itoa(track) + "-" + strconv.FormatUint(sl.e.part.N, 10) + ".m4s"
 			seg.Duration = partDuration(sl.e)
 			start = 0
@@ -326,7 +327,7 @@ func buildTrackPlaylist(p *Packager, s Snapshot, kind media.Kind, track int) []b
 			seg.Duration = media.ToDuration(sl.seg.Duration)
 			seg.Gap = true
 			if epoch, ok := sl.seg.GapMap[track]; ok {
-				seg.Map = initName(track, epoch)
+				seg.Map = InitName(track, epoch)
 			}
 		}
 		if i == 0 || seg.Discontinuity {
@@ -362,40 +363,55 @@ func lowestTracks(s Snapshot) (video, audio int, haveV, haveA bool) {
 	return
 }
 
-// trackSummary is what the master playlist takes from one track's listed
-// parts, or from its known epoch track when the window holds only gaps.
-type trackSummary struct {
-	codecs        []string           // distinct codec strings, in window order
-	width, height int                // video: the largest resolution
-	bandwidth     map[uint64]float64 // segment Seq -> the part's bits per second
+// TrackSummary is what a master playlist takes from one media playlist's
+// listed parts (Add), or from its track's known epoch track when the window
+// holds only gaps. The DVR summarises its renditions with it too.
+type TrackSummary struct {
+	Codecs        []string           // distinct codec strings, in window order
+	Width, Height int                // video: the largest resolution
+	Bandwidth     map[uint64]float64 // segment Seq -> the part's bits per second
 }
 
-// summarize returns a track's trackSummary and adds the epochs of its
+// Add adds one part of the playlist, listed in segment seq: its codec
+// string ("" for none), its resolution (zero for audio), its size in bytes
+// and its duration. A part of no duration adds no bandwidth.
+func (t *TrackSummary) Add(seq uint64, codec string, width, height int, size int64, d time.Duration) {
+	if codec != "" && !slices.Contains(t.Codecs, codec) {
+		t.Codecs = append(t.Codecs, codec)
+	}
+	if width*height > t.Width*t.Height {
+		t.Width, t.Height = width, height
+	}
+	if sec := d.Seconds(); sec > 0 {
+		if t.Bandwidth == nil {
+			t.Bandwidth = map[uint64]float64{}
+		}
+		t.Bandwidth[seq] += float64(size) * 8 / sec
+	}
+}
+
+// summarize returns a track's TrackSummary and adds the epochs of its
 // listed parts to epochs.
-func summarize(s Snapshot, track int, kind media.Kind, epochs map[uint32]bool) trackSummary {
-	ts := trackSummary{bandwidth: map[uint64]float64{}}
-	codec := func(et EpochTrack) {
-		if c := et.Codec; c != "" && !slices.Contains(ts.codecs, c) {
-			ts.codecs = append(ts.codecs, c)
+func summarize(s Snapshot, track int, kind media.Kind, epochs map[uint32]bool) TrackSummary {
+	ts := TrackSummary{Bandwidth: map[uint64]float64{}}
+	add := func(seq uint64, et EpochTrack, size int64, d time.Duration) {
+		w, h := 0, 0
+		if kind == media.KindVideo && et.Config != nil {
+			w, h = et.Config.Width, et.Config.Height
 		}
-		if kind == media.KindVideo && et.Config.Width*et.Config.Height > ts.width*ts.height {
-			ts.width, ts.height = et.Config.Width, et.Config.Height
-		}
+		ts.Add(seq, et.Codec, w, h, size, d)
 	}
 	entries := trackEntries(s, track, kind)
 	if len(entries) == 0 {
 		// Only gaps in the window: the retained codec and resolution.
 		if kt, ok := s.Track(track); ok {
-			codec(kt)
+			add(0, kt, 0, 0)
 		}
 		return ts
 	}
 	for _, e := range entries {
 		epochs[e.seg.Epoch] = true
-		codec(e.et)
-		if d := partDuration(e).Seconds(); d > 0 {
-			ts.bandwidth[e.seg.Seq] += float64(len(e.part.Data)) * 8 / d
-		}
+		add(e.seg.Seq, e.et, int64(len(e.part.Data)), partDuration(e))
 	}
 	return ts
 }
@@ -403,19 +419,19 @@ func summarize(s Snapshot, track int, kind media.Kind, epochs map[uint32]bool) t
 // variant combines a video summary with the audio summary: CODECS lists
 // the video codecs, then the audio ones; BANDWIDTH is the peak over
 // segments of the summed part rates; RESOLUTION is the video's.
-func variant(uri string, video, audio trackSummary) hls.Variant {
-	v := hls.Variant{URI: uri, Width: video.width, Height: video.height}
-	codecs := slices.Clone(video.codecs)
-	for _, c := range audio.codecs {
+func variant(uri string, video, audio TrackSummary) hls.Variant {
+	v := hls.Variant{URI: uri, Width: video.Width, Height: video.Height}
+	codecs := slices.Clone(video.Codecs)
+	for _, c := range audio.Codecs {
 		if !slices.Contains(codecs, c) {
 			codecs = append(codecs, c)
 		}
 	}
-	bandwidth := maps.Clone(video.bandwidth)
+	bandwidth := maps.Clone(video.Bandwidth)
 	if bandwidth == nil {
 		bandwidth = map[uint64]float64{}
 	}
-	for seq, b := range audio.bandwidth {
+	for seq, b := range audio.Bandwidth {
 		bandwidth[seq] += b
 	}
 	peak := 1.0
@@ -434,55 +450,79 @@ func inVariantAudio(lang string) hls.Rendition {
 	return hls.Rendition{Type: "AUDIO", GroupID: audioGroup, Name: "audio", Language: lang, Default: true}
 }
 
-// buildMaster renders cmaf/master.m3u8 from the lowest known video and audio
-// tracks. It returns nil when no track is known.
+// MasterEntry is a media playlist a CMAF master lists: its URI and the
+// summary of its listed parts.
+type MasterEntry struct {
+	URI     string
+	Summary TrackSummary
+}
+
+// MasterPlaylist renders a CMAF master playlist over video playlists, in
+// the given order, and an audio playlist (nil for none). It returns nil when
+// there is neither. The live packager's cmaf/master.m3u8 and the DVR's
+// index.m3u8 are both built with it.
 //
-// With Snapshot.ABR every known video track is a variant, ascending track
-// (rendition order), each with the lowest audio track (ruling R-B5).
-//
-// With a declared audio language (R-L4) and video, the audio rendition gains
-// LANGUAGE. Audio only, the variant is the audio track's playlist, so the
-// master gains one URI-less audio entry carrying LANGUAGE and the variant
-// AUDIO="aud". Without a language the master is as before.
-func buildMaster(s Snapshot) []byte {
-	vTrack, aTrack, haveV, haveA := lowestTracks(s)
-	if !haveV && !haveA {
+// With video, every video playlist is a variant; with audio too, each names
+// the audio rendition, which carries LANGUAGE when lang is set (R-L4). Audio
+// only, the variant is the audio playlist; with a language the master then
+// gains one URI-less audio entry carrying LANGUAGE and the variant
+// AUDIO="aud". lang must be "" or a tag media.ValidLanguage accepts.
+func MasterPlaylist(videos []MasterEntry, audio *MasterEntry, lang string, independent bool) []byte {
+	if len(videos) == 0 && audio == nil {
 		return nil
 	}
-	lang := s.audioLanguage()
-	pl := hls.MultivariantPlaylist{Version: hlsVersionFMP4}
-	epochs := map[uint32]bool{}
-	var audio trackSummary
-	if haveA {
-		audio = summarize(s, aTrack, media.KindAudio, epochs)
-		uri := "a" + strconv.Itoa(aTrack) + ".m3u8"
+	pl := hls.MultivariantPlaylist{Version: hlsVersionFMP4, Independent: independent}
+	var aSum TrackSummary
+	if audio != nil {
+		aSum = audio.Summary
 		switch {
-		case haveV:
-			pl.Renditions = []hls.Rendition{{Type: "AUDIO", GroupID: audioGroup, Name: "audio", Language: lang, URI: uri, Default: true}}
+		case len(videos) > 0:
+			pl.Renditions = []hls.Rendition{{Type: "AUDIO", GroupID: audioGroup, Name: "audio", Language: lang, URI: audio.URI, Default: true}}
 		case lang != "":
-			v := variant(uri, trackSummary{}, audio)
+			v := variant(audio.URI, TrackSummary{}, aSum)
 			v.Audio = audioGroup
 			pl.Renditions = []hls.Rendition{inVariantAudio(lang)}
 			pl.Variants = []hls.Variant{v}
 		default:
-			pl.Variants = []hls.Variant{variant(uri, trackSummary{}, audio)}
+			pl.Variants = []hls.Variant{variant(audio.URI, TrackSummary{}, aSum)}
 		}
 	}
-	if haveV {
-		videos := []int{vTrack}
-		if s.ABR {
-			videos = videoTracks(s)
+	for _, e := range videos {
+		v := variant(e.URI, e.Summary, aSum)
+		if audio != nil {
+			v.Audio = audioGroup
 		}
-		for _, track := range videos {
-			v := variant("v"+strconv.Itoa(track)+".m3u8", summarize(s, track, media.KindVideo, epochs), audio)
-			if haveA {
-				v.Audio = audioGroup
-			}
-			pl.Variants = append(pl.Variants, v)
-		}
+		pl.Variants = append(pl.Variants, v)
 	}
-	pl.Independent = independent(s, epochs)
 	return pl.Encode()
+}
+
+// buildMaster renders cmaf/master.m3u8 from the lowest known video and audio
+// tracks (MasterPlaylist). It returns nil when no track is known.
+//
+// With Snapshot.ABR every known video track is a variant, ascending track
+// (rendition order), each with the lowest audio track (ruling R-B5).
+func buildMaster(s Snapshot) []byte {
+	vTrack, aTrack, haveV, haveA := lowestTracks(s)
+	epochs := map[uint32]bool{}
+	var audio *MasterEntry
+	if haveA {
+		audio = &MasterEntry{URI: "a" + strconv.Itoa(aTrack) + ".m3u8", Summary: summarize(s, aTrack, media.KindAudio, epochs)}
+	}
+	var videos []MasterEntry
+	if haveV {
+		tracks := []int{vTrack}
+		if s.ABR {
+			tracks = videoTracks(s)
+		}
+		for _, track := range tracks {
+			videos = append(videos, MasterEntry{
+				URI:     "v" + strconv.Itoa(track) + ".m3u8",
+				Summary: summarize(s, track, media.KindVideo, epochs),
+			})
+		}
+	}
+	return MasterPlaylist(videos, audio, s.audioLanguage(), independent(s, epochs))
 }
 
 // videoTracks returns the known video tracks, ascending.
@@ -551,14 +591,14 @@ func buildTSMaster(s Snapshot) []byte {
 	lang := s.audioLanguage()
 	inVariant := haveA && lang != ""
 	discard := map[uint32]bool{}
-	var audio trackSummary // codecs only: the audio bytes are in the variant TS
+	var audio TrackSummary // codecs only: the audio bytes are in the variant TS
 	for _, kt := range s.Tracks {
 		if kt.Config == nil || kt.Config.Codec.Kind() != media.KindAudio {
 			continue
 		}
-		for _, c := range summarize(s, kt.Track, media.KindAudio, discard).codecs {
-			if !slices.Contains(audio.codecs, c) {
-				audio.codecs = append(audio.codecs, c)
+		for _, c := range summarize(s, kt.Track, media.KindAudio, discard).Codecs {
+			if !slices.Contains(audio.Codecs, c) {
+				audio.Codecs = append(audio.Codecs, c)
 			}
 		}
 	}
@@ -568,11 +608,11 @@ func buildTSMaster(s Snapshot) []byte {
 	}
 	for _, track := range tracks {
 		video := summarize(s, track, media.KindVideo, discard)
-		video.bandwidth = map[uint64]float64{}
+		video.Bandwidth = map[uint64]float64{}
 		for _, seg := range s.Segments[:s.Listed] {
 			for _, v := range seg.VariantTS {
 				if d := media.ToDuration(v.Duration).Seconds(); v.Track == track && d > 0 {
-					video.bandwidth[seg.Seq] = float64(len(v.Data)) * 8 / d
+					video.Bandwidth[seg.Seq] = float64(len(v.Data)) * 8 / d
 				}
 			}
 		}
