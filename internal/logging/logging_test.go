@@ -285,3 +285,23 @@ func TestScrubEmbeddedCredentials(t *testing.T) {
 		t.Errorf("msg = %v", m["msg"])
 	}
 }
+
+// TestScrubTokenWalk pins Scrub's own branches (the probe table is
+// redact's TestTokenWalk): a spaced userinfo read through its '@', the
+// next token judged on its own, a token kept as written, and the ':' kept
+// after an unreadable token.
+func TestScrubTokenWalk(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"dial rtsp://tok en@cam/s?token=abc failed", "dial rtsp://xxxxx@cam/s?token=xxxxx failed"},
+		{"a rtsp://a b@xrtsp://u:pw@h/s z", "a rtsp://xxxxx@xrtsp://u:xxxxx@h/s z"},
+		{"open movies://tập/a.mp4: no such file", "open movies://tập/a.mp4: no such file"},
+		{"parse movies://a:b/c.ts: no such file", "parse <invalid url>: no such file"},
+		{"parse movies://a:b/c.ts no such file", "parse <invalid url> no such file"},
+		{"no url here", "no url here"},
+		{"a :// b", "a :// b"},
+	} {
+		if got := Scrub(c.in); got != c.want {
+			t.Errorf("Scrub(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
