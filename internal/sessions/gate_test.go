@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
@@ -375,5 +376,27 @@ func TestMint(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, exp.Before(t0.Add(off+time.Minute)), off)
 		assert.True(t, exp.Equal(t0.Add(time.Minute+time.Second)), off)
+	}
+}
+
+// Mint fails for a bad id only: for any name spec.ValidName accepts and any
+// secret the config accepts (16 to 256 bytes of 0x21 to 0x7E, the bounds
+// config's TestTokenSecretBoundsMatchToken holds equal to token's), Sign
+// succeeds. The API's mint answers every other error as a bad id.
+func TestMintSignFailsOnlyForID(t *testing.T) {
+	names := []string{"a", "0", "cam-1", strings.Repeat("z", 63), "a" + strings.Repeat("-", 62)}
+	secrets := [][]byte{bytes.Repeat([]byte("!"), token.MinSecretBytes), bytes.Repeat([]byte("~"), token.MaxSecretBytes)}
+	for _, secret := range secrets {
+		s := New(Options{Now: (&fakeClock{t: t0}).Now})
+		s.Configure(Settings{Secret: secret})
+		for _, name := range names {
+			require.True(t, spec.ValidName(name), name)
+			_, _, err := s.Mint(name, time.Hour, "")
+			require.NoError(t, err, "%q with a %d-byte secret", name, len(secret))
+			_, _, err = s.Mint(name, time.Hour, strings.Repeat("i", token.MaxIDBytes))
+			require.NoError(t, err)
+			_, _, err = s.Mint(name, time.Hour, "bad id!")
+			require.Error(t, err)
+		}
 	}
 }

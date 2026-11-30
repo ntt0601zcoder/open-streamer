@@ -716,3 +716,60 @@ func (s *testServer) sessionsLeft() []sessions.Record {
 	recs, _ := s.sessions.List(sessions.Filter{})
 	return recs
 }
+
+// A client that opens HTTP-TS sessions in a GET loop on an open stream,
+// with a session.* target listening, puts at most EventBurst + EventRate ×
+// span session.started on the bus (the clock stands still here: span 0),
+// a session.ended for each, and the rest are counted suppressed (R-SE18):
+// HTTP-TS has no listener cap to bound them.
+func TestServerHTTPTSEventsLimited(t *testing.T) {
+	const loops = sessions.EventBurst + 100
+	root := t.TempDir()
+	file := filepath.Join(root, "sess.jsonl")
+	target := "    - name: sess\n      file: \"" + file + "\"\n      events: [\"session.*\"]\n      queue: 100000\n"
+	clk := newTestClock()
+	text := baseText(streamYAML("cam", "{httpts: true}")) + sessionsYAML(secretOne) + hooksYAML(root, target)
+	srv, path, logs := newStopped(t, text, func(o *Options) { o.sessionsNow = clk.now })
+	s := start(t, srv, path, logs)
+	s.generation("cam")
+	s.playsTS("/live/cam/stream.ts").close()
+	// Sixteen clients at a time: a response's first bytes wait for the
+	// stream's next packet.
+	var (
+		opened atomic.Int64
+		wg     sync.WaitGroup
+		next   atomic.Int64
+	)
+	opened.Store(1)
+	for range 16 {
+		wg.Go(func() {
+			for next.Add(1) <= loops {
+				p := s.playTS("/live/cam/stream.ts")
+				if assert.Equal(t, http.StatusOK, p.code) {
+					opened.Add(1)
+				}
+				p.close()
+			}
+		})
+	}
+	wg.Wait()
+	require.Eventually(t, func() bool { return len(s.sessionsLeft()) == 0 }, waitFor, 10*time.Millisecond, "every session ended")
+	var started, ended int
+	require.Eventually(t, func() bool {
+		started, ended = 0, 0
+		for _, ev := range fileEvents(t, file) {
+			switch ev.Type {
+			case "session.started":
+				started++
+			case "session.ended":
+				ended++
+			}
+		}
+		return started == sessions.EventBurst && ended == sessions.EventBurst
+	}, waitFor, 10*time.Millisecond, "the burst's pairs delivered")
+	n := opened.Load()
+	assert.Equal(t, uint64(n-sessions.EventBurst), s.metricOr("openstreamer_sessions_events_suppressed_total"), //nolint:gosec // n > EventBurst
+		"the rest of the %d sessions are counted suppressed", n)
+	time.Sleep(100 * time.Millisecond) // nothing more comes
+	assert.Len(t, fileEvents(t, file), 2*sessions.EventBurst)
+}

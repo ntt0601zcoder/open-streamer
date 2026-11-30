@@ -473,7 +473,8 @@ func TestEventsRateLimited(t *testing.T) {
 	assert.Equal(t, EventRate, n)
 	assert.Equal(t, uint64(810), s.suppressed.Load())
 
-	// Connection sessions are not limited and take nothing from the bucket.
+	// RTMP, RTSP and SRT sessions are not limited (their listeners' caps
+	// bound them) and take nothing from the bucket.
 	s.bucketMu.Lock()
 	before := s.tokens
 	s.bucketMu.Unlock()
@@ -493,6 +494,38 @@ func TestEventsRateLimited(t *testing.T) {
 	s.bucketMu.Lock()
 	assert.InDelta(t, float64(EventBurst-1), s.tokens, 1e-9)
 	s.bucketMu.Unlock()
+}
+
+// An HTTP-TS session is opened per GET and no listener cap bounds it: a
+// client that opens and closes one in a loop gets at most EventBurst +
+// EventRate × span of them announced, a pair each, and the rest counted
+// suppressed (R-SE18).
+func TestEventsRateLimitedHTTPTS(t *testing.T) {
+	r := &recorder{}
+	bus := runBus(t, r)
+	s, clk, _ := newTest(t, bus)
+	loop := func(n int) (announced int) {
+		for range n {
+			x := s.Open(grant(HTTPTS), Detail{}, nil)
+			require.NotNil(t, x)
+			if x.announced {
+				announced++
+			}
+			x.CloseWith("closed")
+		}
+		return announced
+	}
+	assert.Equal(t, EventBurst, loop(1000))
+	assert.Equal(t, uint64(1000-EventBurst), s.suppressed.Load())
+	clk.Set(t0.Add(2 * time.Second))
+	assert.Equal(t, 2*EventRate, loop(1000), "the bucket refilled for 2 s")
+	assert.Equal(t, uint64(2000-EventBurst-2*EventRate), s.suppressed.Load())
+	want := EventBurst + 2*EventRate
+	r.wait(t, 2*want)
+	assert.Len(t, r.of(events.SessionStarted.Type()), want)
+	assert.Len(t, r.of(events.SessionEnded.Type()), want, "a pair is never split")
+	_, total := s.List(Filter{})
+	assert.Zero(t, total)
 }
 
 func TestEventsOrder(t *testing.T) {
@@ -891,6 +924,29 @@ func TestRevokeWithoutRun(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A kick's reason is readable as soon as its shard is unlocked: an output
+// that ends in that window reads Revoked() == Kicked, so its end counter
+// and the service's revoke counter agree. Kick asks the clock for the hold
+// after the unlock and before its finish.
+func TestKickRevokedBeforeUnlock(t *testing.T) {
+	var (
+		x    atomic.Pointer[Session]
+		read atomic.Pointer[string]
+	)
+	s := New(Options{Now: func() time.Time {
+		if y := x.Load(); y != nil && y.ended.Load() {
+			r := y.Revoked()
+			read.CompareAndSwap(nil, &r)
+		}
+		return t0
+	}})
+	y := s.Open(grant(RTMP), Detail{}, nil)
+	x.Store(y)
+	require.True(t, s.Kick(y.ID()))
+	require.NotNil(t, read.Load(), "the clock was asked after the unlock")
+	assert.Equal(t, Kicked, *read.Load())
 }
 
 func TestKickBlockedDoesNotStall(t *testing.T) {

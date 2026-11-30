@@ -315,7 +315,7 @@ func TestAssetErrors(t *testing.T) {
 		},
 		{
 			"probe", http.MethodPut,
-			fmt.Errorf("%w: %w", asset.ErrProbe, errors.New("fork/exec "+secretPath+"/ostranscoder: no such file")),
+			fmt.Errorf("%w: %w", asset.ErrProbe, &fs.PathError{Op: "fork/exec", Path: secretPath + "/ostranscoder", Err: syscall.ENOENT}),
 			http.StatusServiceUnavailable, codeProbeFailed, nil, "api: the font probe did not run", "the font could not be checked; try again",
 		},
 		{
@@ -351,7 +351,14 @@ func TestAssetErrors(t *testing.T) {
 			if c.logMsg != "" {
 				lines := e.logs.lines(t, c.logMsg)
 				require.Len(t, lines, 1)
-				assert.Contains(t, lines[0]["error"], secretPath, "the cause is in the log")
+				// An asset's write and the font probe name the path by its
+				// config key; any other cause is logged as it is.
+				if key, ok := map[string]string{"write": "server.assets_dir", "probe": "server.transcoder.binary"}[c.name]; ok {
+					assert.NotContains(t, lines[0]["error"], secretPath, "a host path reached the log")
+					assert.Contains(t, lines[0]["error"], key, "the cause is in the log")
+				} else {
+					assert.Contains(t, lines[0]["error"], secretPath, "the cause is in the log")
+				}
 			}
 		})
 	}

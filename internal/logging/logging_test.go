@@ -3,10 +3,15 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
+	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -303,5 +308,50 @@ func TestScrubTokenWalk(t *testing.T) {
 		if got := Scrub(c.in); got != c.want {
 			t.Errorf("Scrub(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// HidePaths names a path by its config key wherever an os or exec error of
+// the tree carries one, joined and wrapped errors included.
+func TestHidePaths(t *testing.T) {
+	const dir = "/srv/secret/assets"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"plain", errors.New("disk full"), "disk full"},
+		{
+			"path", fmt.Errorf("asset: write: %w", &fs.PathError{Op: "open", Path: dir + "/.a.png.tmp", Err: syscall.EACCES}),
+			"asset: write: open KEY: permission denied",
+		},
+		{
+			"link", fmt.Errorf("asset: write: rename: %w", &os.LinkError{Op: "rename", Old: dir + "/.a.png.tmp", New: dir + "/a.png", Err: syscall.EROFS}),
+			"asset: write: rename: rename KEY KEY: read-only file system",
+		},
+		{
+			"exec", fmt.Errorf("transcode: spawn: %w", &exec.Error{Name: "/opt/bin/ostranscoder", Err: exec.ErrNotFound}),
+			`transcode: spawn: exec: "KEY": executable file not found in $PATH`,
+		},
+		{
+			"joined, the longer path first", errors.Join(
+				&fs.PathError{Op: "stat", Path: dir, Err: syscall.ENOENT},
+				&fs.PathError{Op: "open", Path: dir + "/a.png", Err: syscall.ENOENT},
+			),
+			"stat KEY: no such file or directory\nopen KEY: no such file or directory",
+		},
+		{"a URL is scrubbed", errors.New("get http://u:pw@h/x: refused"), "get http://u:xxxxx@h/x: refused"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := HidePaths(c.err, "KEY")
+			if got != c.want {
+				t.Errorf("HidePaths = %q, want %q", got, c.want)
+			}
+			if strings.Contains(got, "/srv/") || strings.Contains(got, "/opt/") {
+				t.Errorf("a path is left: %q", got)
+			}
+		})
 	}
 }

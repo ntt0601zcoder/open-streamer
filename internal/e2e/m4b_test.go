@@ -1092,8 +1092,13 @@ const gstDASHWindowLimit = "GStreamer 1.24's dashdemux2 (1.24.2) skips segments 
 	"the ABR presentation and on the plain M3 DASH of h264_aac.ts and of a seamless video-only loop; and on the " +
 	"reference, ffmpeg 6.1's own live DASH muxer (2 video Representations and AAC, window 5, 2 s segments), it " +
 	"got no buffer in 12 s and 40 s runs while VLC 3.0.20 played that MPD's segments in order (ruling R-B9). " +
-	"GStreamer 1.28.2 passes the pass rule on our sliding window (first buffer after 4 to 6 s); see the Backlog " +
-	"for what it does over 30 s"
+	"Both 1.24.2 and 1.28.2 play a window they join young (no segment evicted yet); 1.28.2 passes the pass rule " +
+	"on ours only then (first buffer after 4 to 6 s); see the Backlog for what it does over 30 s"
+
+// gstYoungListed is how many segments TestM4bPlayers' gstreamer/dash row
+// waits for before GStreamer joins: fewer than the packager's window of
+// six, so that the window has not slid when GStreamer joins it.
+const gstYoungListed = 4
 
 // The gstreamer/dash limit probe (OS_PEER_LIMITS=1 on GStreamers before
 // 1.28) replays the presentation gstLimitPasses times (60 s), so that the
@@ -1279,19 +1284,28 @@ func TestM4bPlayers(t *testing.T) {
 				}
 			}
 			p, base := liveABR(t, steps, passes)
-			// Five segments, as for VLC: GStreamer 1.28's dashdemux2 joins
-			// suggestedPresentationDelay (6 s) behind the live edge and
-			// buffers 10 s (adaptivedemux2's low watermark) before its
-			// first buffer, which came after 8 s of the pass rule's 10
-			// with three segments listed, and after 4 to 6 s with five.
-			// The replay ends about 9.5 s into the 12 s run, and the window
-			// stops sliding then, so the first buffer within 10 s, not the
-			// rest of the run, is the signal that tests the sliding window.
-			waitListed(t, p, 5)
 			if !limited {
+				// GStreamer (1.24 and 1.28) plays a live DASH window only
+				// when it joins it young (ruling R-B9, as corrected by
+				// M6.4's Task 15), so the row joins with four of the six
+				// segments the window holds listed, and none evicted yet,
+				// as TestM64Peers' row does: joined at five, a sixth and a
+				// seventh came within GStreamer's start-up and 2 runs in 8
+				// failed on 1.28.2 (12 of 12 passed joined at four, on
+				// 2026-11-30). dashdemux2 joins suggestedPresentationDelay
+				// (6 s) behind the live edge and buffers 10 s
+				// (adaptivedemux2's low watermark) before its first buffer,
+				// which came after 8 s of the pass rule's 10 with three
+				// segments listed, after 6 to 8 s with four and after 4 to
+				// 6 s with five.
+				waitListed(t, p, gstYoungListed)
+				require.Zero(t, p.Snapshot().Segments[0].Seq, "the window has not slid yet")
 				gstPlays(t, gst, hlsPipeline(base+row.path))
 				return
 			}
+			// Five segments, as for VLC. The probe's window slides for all
+			// of its run.
+			waitListed(t, p, 5)
 			// The probe: a window that slides for all of a gstLimitRun run;
 			// a GStreamer that plays it still gets video buffers in the
 			// run's last gstLimitTail.

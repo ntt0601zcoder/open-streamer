@@ -29,6 +29,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/asset"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/transcodetest"
 )
 
@@ -305,8 +306,8 @@ func TestDeleteAssetInUse(t *testing.T) {
 const probeLog = `"msg":"api: the font probe did not run"`
 
 // apiProbeFails uploads font over the API and checks an ErrProbe row: a
-// 503, logged once with the binary bin and the status, and nothing stored
-// in dir.
+// 503, logged once with the binary's config key and the status, never the
+// binary's path bin, and nothing stored in dir.
 func apiProbeFails(t *testing.T, s *testServer, dir, bin string, font []byte, row, status string) {
 	t.Helper()
 	before := strings.Count(s.logs.String(), probeLog)
@@ -317,7 +318,8 @@ func apiProbeFails(t *testing.T, s *testServer, dir, bin string, font []byte, ro
 	assert.Equal(t, before+1, strings.Count(logs, probeLog), row)
 	if i := strings.LastIndex(logs, probeLog); i >= 0 {
 		last, _, _ := strings.Cut(logs[i:], "\n")
-		assert.Contains(t, last, bin, row)
+		assert.Contains(t, last, transcode.BinaryKey, row)
+		assert.NotContains(t, last, bin, row+": a host path reached the log")
 		assert.Contains(t, last, status, row)
 	}
 	assert.Empty(t, dirNames(t, dir), row)
@@ -516,7 +518,8 @@ func TestFontProbe(t *testing.T) {
 		require.NoError(t, os.Remove(bin))
 		_, err := s.put("brand.ttf", font)
 		require.ErrorIs(t, err, asset.ErrProbe)
-		assert.Contains(t, err.Error(), bin)
+		assert.Contains(t, err.Error(), "fork/exec "+transcode.BinaryKey+":")
+		assert.NotContains(t, err.Error(), bin, "the error names the binary's path")
 		assert.Empty(t, dirNames(t, dir))
 		apiProbeFails(t, s, dir, bin, font, "no binary", "no such file")
 	})

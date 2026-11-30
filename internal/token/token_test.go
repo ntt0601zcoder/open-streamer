@@ -59,6 +59,26 @@ func TestSignTruncatesToSeconds(t *testing.T) {
 	assert.Equal(t, b, a)
 }
 
+// ExpiresAfter rounds now + ttl up to the second, never down.
+func TestExpiresAfter(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		now  time.Time
+		ttl  time.Duration
+		want time.Time
+	}{
+		{base, time.Hour, base.Add(time.Hour)},
+		{base.Add(time.Nanosecond), time.Hour, base.Add(time.Hour + time.Second)},
+		{base.Add(999 * time.Millisecond), time.Second, base.Add(2 * time.Second)},
+		{base.Add(500 * time.Millisecond), 500 * time.Millisecond, base.Add(time.Second)},
+	} {
+		got := ExpiresAfter(c.now, c.ttl)
+		assert.True(t, got.Equal(c.want), "%v + %v: %v, want %v", c.now, c.ttl, got, c.want)
+		assert.False(t, got.Before(c.now.Add(c.ttl)), "never less than ttl")
+		assert.Zero(t, got.Nanosecond())
+	}
+}
+
 func TestVerifyKnownVector(t *testing.T) {
 	secret := []byte("0123456789abcdef")
 	want := "2000000000." + rawSig(secret, "openstreamer-token-v1\nplay\ncam\n2000000000\n")

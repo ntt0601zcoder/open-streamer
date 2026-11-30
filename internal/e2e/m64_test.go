@@ -2369,12 +2369,13 @@ func (w *m64Seen) seenOf(out sessions.Output) bool {
 //
 // cam's source is a 180 s clip in the scratch mount: VLC 3 cannot play past
 // an fMP4 discontinuity (TestM3VLCClass). GStreamer's live DASH of this
-// server (measured 2026-11-30, 1.28.2 on the host and 1.24.2 in the CI
-// image, with a token and without one) plays a young window of the looped
-// source reliably, with a first buffer in about 0.1 s; a window a few
-// segments in (first segment 3) still played, and past about 8 evicted
-// segments no buffer came in 12 s. The 180 s clip's young window was slow
-// and unreliable (1 of 2), so the DASH row plays the looped source.
+// server, measured 2026-11-30 with a token and without one: a young window
+// of the looped source plays reliably, with a first buffer in about 0.1 s,
+// on both 1.28.2 (the host) and 1.24.2 (the CI image). Measured on 1.28.2
+// only: a window a few segments in (first segment 3) still played, past
+// about 8 evicted segments no buffer came in 12 s, and the 180 s clip's
+// young window was slow and unreliable (1 of 2), so the DASH row plays the
+// looped source.
 func TestM64Peers(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")

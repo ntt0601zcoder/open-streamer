@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
 // sessionsYAML is a sessions section of the given lines, each a key and its
@@ -77,6 +79,8 @@ func TestSessionsParse(t *testing.T) {
 		{"a byte 0x80", "SECRET-0123\u0080456789", `"SECRET-0123\x80456789"`},
 		{"the mask", "xxxxx", ""},
 		{"holds the mask", "SECRET-0123xxxxx456789", ""},
+		{"the example's placeholder", "replace-with-a-token-SECRET-from-openssl-rand-hex-32", ""},
+		{"a placeholder in capitals", "REPLACE-WITH-THE-SECRET", ""},
 	} {
 		v := c.yaml
 		if v == "" {
@@ -87,6 +91,9 @@ func TestSessionsParse(t *testing.T) {
 		assert.NotContains(t, msg, c.secret, c.name)
 		assert.NotContains(t, msg, "SECRET", c.name)
 	}
+	assert.Equal(t, "sessions.token_secret: is a placeholder from the documentation; make a secret with openssl rand -hex 32",
+		oneErr(t, head()+sessionsYAML(`token_secret: "Replace-With-0123456789abcdef"`)))
+	parseOK(t, head()+sessionsYAML(`token_secret: "0123456789abcdef-replace-with"`)) // only a prefix is a placeholder
 
 	// idle_timeout_sec: 5 to 3600, 0 is the default.
 	assert.Equal(t, "sessions.idle_timeout_sec: 4, want 5 to 3600", oneErr(t, head()+sessionsYAML("idle_timeout_sec: 4")))
@@ -191,4 +198,11 @@ func TestSessionsServerDiffUnaffected(t *testing.T) {
 	require.NotEqual(t, a.Doc.Sessions, b.Doc.Sessions)
 	assert.Empty(t, a.Doc.Server.Resolved().Diff(b.Doc.Server.Resolved()))
 	assert.Empty(t, b.Doc.Server.Resolved().Diff(a.Doc.Server.Resolved()))
+}
+
+// A secret the config accepts is one token.Sign accepts: the API's mint
+// relies on it (sessions' TestMintSignFailsOnlyForID).
+func TestTokenSecretBoundsMatchToken(t *testing.T) {
+	assert.Equal(t, token.MinSecretBytes, minTokenSecretBytes)
+	assert.Equal(t, token.MaxSecretBytes, maxTokenSecretBytes)
 }

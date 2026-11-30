@@ -467,7 +467,8 @@ func TestThumbnailerVersionMismatch(t *testing.T) {
 
 // A binary that does not exist is retried with the backoff, as the
 // Transcoder's is (TestSupervisorMissingBinary): every spawn counts as an
-// exit, each failure is logged with startProc's error, and Run goes on
+// exit, each failure is logged with startProc's error, the binary named by
+// its config key and never by its path, and Run goes on
 // until ctx ends.
 func TestThumbnailerMissingBinary(t *testing.T) {
 	ra := &recordAfter{n: 3, full: make(chan struct{})}
@@ -495,7 +496,8 @@ func TestThumbnailerMissingBinary(t *testing.T) {
 	ra.mu.Unlock()
 	assert.Equal(t, ThumbnailerStats{Spawns: 4, Exits: 4}, th.Stats())
 	assert.Equal(t, 4, strings.Count(logs.String(), "transcode: thumbnailer: spawn failed"), logs.String())
-	assert.Contains(t, logs.String(), "/nonexistent")
+	assert.Contains(t, logs.String(), "fork/exec "+BinaryKey+":")
+	assert.NotContains(t, logs.String(), "/nonexistent", "a host path reached the log")
 	cancel()
 	select {
 	case err := <-errc:

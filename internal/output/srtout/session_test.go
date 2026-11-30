@@ -433,12 +433,14 @@ func TestSRTKickAndRekey(t *testing.T) {
 		close(p.release)
 		got := waitCapture(t, receive(c, nil, nil))
 		require.Error(t, got.err)
-		check(t, srv, svc, log)
+		st := check(t, srv, svc, log)
+		assert.Equal(t, uint64(1), st.EndedRevoked, "the kick counts, though the hub ended the stream")
 	})
 
 	t.Run("revocation first", func(t *testing.T) {
 		// The passphrase's errRevoked is the context's first cause; the
-		// kick comes after the stream ended, before the end is classified.
+		// kick comes after the stream ended, before the end is classified,
+		// and the service's revoke is the end that counts.
 		svc, log := newSessions(t)
 		h := audioHub(t)
 		v := newViews()
@@ -457,7 +459,7 @@ func TestSRTKickAndRekey(t *testing.T) {
 		got := waitCapture(t, receive(c, nil, nil))
 		require.Error(t, got.err)
 		st := check(t, srv, svc, log)
-		assert.Equal(t, uint64(1), st.EndedHubClosed, "the first cause counts")
+		assert.Equal(t, uint64(1), st.EndedRevoked, "the revoke counts, as sessions_revoked_total does")
 	})
 
 	t.Run("while streaming", func(t *testing.T) {

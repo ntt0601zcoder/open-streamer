@@ -50,6 +50,18 @@ func signedLine(t *testing.T, out string) string {
 	return text
 }
 
+// The expiry is rounded up to the second, as the API's mint does: a token
+// never lives less than -ttl.
+func TestSignTokenRoundsUp(t *testing.T) {
+	path := secretConfig(t)
+	now := time.Unix(1_800_000_000, 400*int64(time.Millisecond))
+	text, err := signTokenText([]string{"-config", path, "-stream", "cam", "-ttl", "90s"}, now)
+	require.NoError(t, err)
+	c, err := token.Verify([]byte(signSecret), token.Play, "cam", text, now)
+	require.NoError(t, err)
+	assert.Equal(t, time.Unix(1_800_000_091, 0), c.Expires)
+}
+
 func TestSignToken(t *testing.T) {
 	path := secretConfig(t)
 

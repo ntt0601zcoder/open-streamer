@@ -421,6 +421,12 @@ func TestUsersStreams(t *testing.T) {
 	}
 	_, err = Parse([]byte("version: 1\nusers:\n"+userYAML("ops", "editor")+userYAML("minter", "token", "streams: ["+strings.Join(many[:spec.MaxStreams], ", ")+"]")), testOpt)
 	require.NoError(t, err, "1000 entries")
+
+	// streams: with no value is null: every stream, as absent.
+	p, err = Parse([]byte("version: 1\nusers:\n"+userYAML("ops", "editor")+userYAML("minter", "token", "streams:")), testOpt)
+	require.NoError(t, err)
+	assert.Nil(t, p.UserList[1].Streams, "null")
+	assert.True(t, p.Users.MayMint("minter", "any"))
 }
 
 func TestRequiredIterations(t *testing.T) {

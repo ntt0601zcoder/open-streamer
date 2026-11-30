@@ -525,6 +525,8 @@ func TestSupervisorMissingBinary(t *testing.T) {
 	opt.Renditions = []Rendition{encode240, copySrc}
 	s := &session{src: hub.New(hub.Options{}), ev: &events{}}
 	opt.OnEvent = s.ev.add
+	var logs syncBuffer
+	opt.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	tr, err := New(s.src, opt)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -535,6 +537,10 @@ func TestSupervisorMissingBinary(t *testing.T) {
 	require.NotEmpty(t, exits)
 	err = exits[0].Err
 	assert.True(t, errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist), "%v", err)
+	// The log names the binary by its config key, never by its path.
+	assert.Contains(t, logs.String(), "transcode: spawn failed")
+	assert.Contains(t, logs.String(), "fork/exec "+BinaryKey+":")
+	assert.NotContains(t, logs.String(), "/nonexistent", "a host path reached the log")
 	ra.mu.Lock()
 	assert.Equal(t, []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second}, ra.delays[:3])
 	ra.mu.Unlock()

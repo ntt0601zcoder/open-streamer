@@ -213,12 +213,14 @@ func TestManagerReplaceCreatesAndEdits(t *testing.T) {
 	assert.Equal(t, outcomes("cam", "rebuild"), r.replace(cam))
 	assert.Equal(t, uint64(2), r.status("cam").Generation)
 	assert.Equal(t, uint64(1), r.status("cam").Rebuilds)
+	assert.False(t, r.status("cam").Stopped())
 
 	first := r.sup("cam")
 	cam.Disabled = true
 	assert.Equal(t, outcomes("cam", "stopped"), r.replace(cam))
 	st := r.status("cam")
 	assert.Equal(t, "stopped", st.State)
+	assert.True(t, st.Stopped())
 	assert.Equal(t, -1, st.ActiveInput)
 	assert.Equal(t, []string{"cam"}, st.Served)
 	assert.Equal(t, []string{"http://source.test/cam.ts"}, st.Inputs)

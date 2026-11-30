@@ -420,6 +420,48 @@ func TestExampleCommentedWebhooks(t *testing.T) {
 	assert.Equal(t, 5, audit.Keep)
 }
 
+// exampleTokenSecret is the placeholder secret of the example's commented
+// sessions section.
+const exampleTokenSecret = "replace-with-a-token-secret-from-openssl-rand-hex-32"
+
+// TestExampleCommentedSessions uncomments the example's sessions block and
+// parses it: its placeholder secret is refused, so that no server runs
+// with a published key; with a real secret the block holds.
+func TestExampleCommentedSessions(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	const start = "# sessions:\n"
+	i := strings.Index(text, start)
+	require.GreaterOrEqual(t, i, 0, "the example has no commented sessions block")
+	end := strings.Index(text[i:], "\n\n")
+	require.Positive(t, end, "the sessions block ends with a blank line")
+	block := strings.Split(text[i:i+end], "\n")
+	for n, line := range block {
+		rest, ok := strings.CutPrefix(line, "# ")
+		require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+		block[n] = rest
+	}
+	text = text[:i] + strings.Join(block, "\n") + text[i+end:]
+	require.Contains(t, text, exampleTokenSecret)
+	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+	text = strings.ReplaceAll(text, placeholder, auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String())
+	opt := config.Options{RequiredIterations: 1000}
+	_, err = config.Parse([]byte(text), opt)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "sessions.token_secret: is a placeholder")
+	assert.NotContains(t, err.Error(), exampleTokenSecret)
+
+	const secret = "0123456789abcdef0123456789abcdef"
+	p, err := config.Parse([]byte(strings.Replace(text, exampleTokenSecret, secret, 1)), opt)
+	require.NoError(t, err)
+	ses := p.Doc.Sessions
+	assert.Equal(t, secret, ses.TokenSecret)
+	assert.Equal(t, 30, ses.IdleTimeoutSec)
+	assert.Equal(t, []string{"10.0.0.0/8"}, ses.TrustedProxies)
+	assert.Equal(t, 86400, ses.MaxTokenTTLSec)
+}
+
 // TestExampleCommentedInputs uncomments the three commented inputs under
 // cam1's inputs and parses them, so that they keep up with the spec.
 func TestExampleCommentedInputs(t *testing.T) {
