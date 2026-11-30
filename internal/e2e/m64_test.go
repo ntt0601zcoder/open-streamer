@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -321,6 +322,29 @@ func m64RefusedAll(t *testing.T, m *m5a) map[string]float64 {
 		}
 	}
 	return out
+}
+
+// m64Started is the sessions an output started: its
+// openstreamer_output_sessions_started_total, or, for SRT, which has no
+// such series, its sessions that ended (every reason of
+// openstreamer_output_sessions_ended_total) and its live ones
+// (openstreamer_output_sessions).
+func m64Started(t *testing.T, m *m5a, out sessions.Output) float64 {
+	t.Helper()
+	samples := m.scrape(t)
+	if v, ok := metricstest.Find(samples, "openstreamer_output_sessions_started_total", "output", string(out)); ok {
+		return v
+	}
+	n := m5aFind(t, samples, "openstreamer_output_sessions", "output", string(out))
+	ended := 0
+	for _, x := range samples {
+		if x.Name == "openstreamer_output_sessions_ended_total" && x.Labels["output"] == string(out) {
+			n += x.Value
+			ended++
+		}
+	}
+	require.Positive(t, ended, "openstreamer_output_sessions_ended_total of %s", out)
+	return n
 }
 
 // m64Revoked is openstreamer_sessions_revoked_total of an output and
@@ -844,7 +868,8 @@ func (w *m64Seen) when(id string) (first, last time.Time) {
 // RTSP over TCP and over UDP, and SRT at once, and our RTSP client plays
 // RTSPS with SRTP; each record is listed within 2 s of its player's first
 // byte (ffmpeg's "Input #0", written once it has read and probed the
-// input; our client's first packet), with the fields of R-SE12; between two
+// input, with -probesize 32 -analyzeduration 0 so that the probe is the
+// first bytes; our client's first packet), with the fields of R-SE12; between two
 // reads every record's bytes grow and its last_seen_at advances; the
 // status and openstreamer_stream_sessions agree with the list; each player
 // is stopped and its record goes, within 2 s for a connection and within
@@ -865,14 +890,17 @@ func TestM64Sessions(t *testing.T) {
 	rows := []m64Row{m64HLS, m64DASH, m64HTTPTS, m64RTMP, m64RTSP, m64RTSPUDP, m64SRT}
 	players := map[string]*m64Proc{}
 	for _, r := range rows {
-		players[r.name] = m64FFmpeg(t, ffmpeg, r.name, m64Peer, m64FFArgs(m.m5a, r, "", m64UA(r, "ffmpeg"))...)
+		// The least probing, so that "Input #0" follows the first byte
+		// closely: it is the first-byte time the listing is measured from.
+		in := append([]string{"-probesize", "32", "-analyzeduration", "0"}, m64FFArgs(m.m5a, r, "", m64UA(r, "ffmpeg"))...)
+		players[r.name] = m64FFmpeg(t, ffmpeg, r.name, m64Peer, in...)
 	}
 	// Our own RTSPS client, with the SRTP keys of the SDP.
 	ctx, cancel := context.WithTimeout(context.Background(), m64Peer)
 	defer cancel()
 	rc, err := rtsp.Dial(ctx, m.tlsURL(stream.OutRTSP, "cam"), rtsp.Config{TLS: m.ca.Client(), Transport: "tcp"})
 	require.NoError(t, err, "our RTSPS client")
-	var rtspsFirst time.Time
+	var rtspsFirst atomic.Int64 // unix nanoseconds of the first packet
 	rtspsDone := make(chan struct{})
 	var rtspsBytes atomic.Int64
 	go func() {
@@ -882,8 +910,9 @@ func TestM64Sessions(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if p.RTP != nil && rtspsBytes.Add(int64(len(p.RTP.Payload))) == int64(len(p.RTP.Payload)) {
-				rtspsFirst = time.Now()
+			if p.RTP != nil {
+				rtspsFirst.CompareAndSwap(0, time.Now().UnixNano())
+				rtspsBytes.Add(int64(len(p.RTP.Payload)))
 			}
 		}
 	}()
@@ -921,7 +950,7 @@ func TestM64Sessions(t *testing.T) {
 		return len(recs) == len(rows)+1 && len(byRow) == len(rows)+1
 	}, "a record for each of the 8 players: %+v", &recs)
 
-	firstBytes := map[string]time.Time{"rtsps": rtspsFirst}
+	firstBytes := map[string]time.Time{"rtsps": time.Unix(0, rtspsFirst.Load())}
 	for name, p := range players {
 		firstBytes[name] = p.log.marked()
 	}
@@ -959,7 +988,9 @@ func TestM64Sessions(t *testing.T) {
 		assert.Empty(t, rec.TokenID, name)
 		assert.Nil(t, rec.TokenExpiresAt, name)
 		assert.False(t, rec.StartedAt.Before(begin.Truncate(time.Second)), "%s's started_at %v", name, rec.StartedAt)
-		assert.False(t, rec.LastSeenAt.Before(rec.StartedAt.Truncate(time.Second)), "%s's last_seen_at", name)
+		// last_seen_at is the coarse clock's (published every second, so up
+		// to a tick behind started_at, more on a loaded host).
+		assert.False(t, rec.LastSeenAt.Before(rec.StartedAt.Add(-2*time.Second)), "%s's last_seen_at %v, started_at %v", name, rec.LastSeenAt, rec.StartedAt)
 	}
 
 	// Two reads: every record's bytes grow and its last_seen_at advances.
@@ -1035,10 +1066,22 @@ type m64RTSPAnswer struct {
 // closed when the test ends.
 func m64DialRTSP(t *testing.T, addr string) *m64RTSPConn {
 	t.Helper()
-	c, err := new(net.Dialer).DialContext(context.Background(), "tcp", addr)
+	rc, err := m64DialRTSPConn(addr)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
-	return &m64RTSPConn{c: c, br: bufio.NewReader(c)}
+	t.Cleanup(func() { _ = rc.c.Close() })
+	return rc
+}
+
+// m64DialRTSPConn connects to the RTSP listener at addr; the caller closes
+// the connection.
+func m64DialRTSPConn(addr string) (*m64RTSPConn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("e2e: dial: %w", err)
+	}
+	return &m64RTSPConn{c: c, br: bufio.NewReader(c)}, nil
 }
 
 // do sends one request with the header pairs hdr and reads its answer,
@@ -1190,7 +1233,9 @@ func TestM64Kick(t *testing.T) {
 			t.Logf("ffmpeg exited %v after the kick: %v", p.at.Sub(at).Round(time.Millisecond), p.err)
 			assert.InDelta(t, kicked+1, m64Revoked(t, m, r.out, sessions.Kicked), 0, "revoked, kicked")
 
-			// The same player again: refused by the hold, with no record.
+			// The same player again: refused by the hold, with no record
+			// and no session started.
+			started := m64Started(t, m, r.out)
 			w := m64Watch(t, m, q(r))
 			again := m64FFmpeg(t, ffmpeg, r.name+" again", m64Refusal, m64FFArgs(m, r, "", "")...)
 			m5aUntil(t, m64Refusal, func() bool { return m64Refused(t, m, r.out, "held") > held }, "the player is refused as held")
@@ -1198,6 +1243,7 @@ func TestM64Kick(t *testing.T) {
 			w.end()
 			assert.Empty(t, w.first, "no record of the refused player")
 			assert.Empty(t, m64List(t, m, q(r)), "no record of the refused player")
+			assert.InDelta(t, started, m64Started(t, m, r.out), 0, "no session started for the refused player")
 		})
 	}
 	for _, r := range m64Inferred {
@@ -1268,6 +1314,10 @@ func TestM64Gate(t *testing.T) {
 		for _, r := range m64Every {
 			t.Run(r.name, func(t *testing.T) {
 				t.Parallel()
+				started := m64Started(t, m, r.out)
+				defer func() {
+					assert.InDelta(t, started, m64Started(t, m, r.out), 0, "no %s session started for a refused player", r.out)
+				}()
 				for _, b := range bad {
 					before := m64Refused(t, m, r.out, b.reason)
 					p := m64FFmpeg(t, ffmpeg, r.name+" "+b.what, m64Refusal, m64FFArgs(m, r, b.tok, m64UA(r, "bad"))...)
@@ -1398,9 +1448,11 @@ type m64Stall struct {
 
 // m64StallRTSP plays u over RTSP interleaved on a raw connection
 // (m64RTSPConn.play), then reads for 1 s and stops.
-func m64StallRTSP(t *testing.T, m *m5a, u string) (*m64Stall, error) {
-	t.Helper()
-	rc := m64DialRTSP(t, m.addrs.RTSP)
+func m64StallRTSP(addr, u string) (*m64Stall, error) {
+	rc, err := m64DialRTSPConn(addr)
+	if err != nil {
+		return nil, err
+	}
 	if err := rc.play(u); err != nil {
 		_ = rc.c.Close()
 		return nil, err
@@ -1514,7 +1566,7 @@ func TestM64MassExpiry(t *testing.T) {
 				err error
 			)
 			if i%2 == 0 {
-				s, err = m64StallRTSP(t, m, m64RTSP.url(m, "cam", tok))
+				s, err = m64StallRTSP(m.addrs.RTSP, m64RTSP.url(m, "cam", tok))
 			} else {
 				s, err = m64StallRTMP(m64RTMP.url(m, "cam", tok))
 			}
@@ -1570,6 +1622,39 @@ func TestM64MassExpiry(t *testing.T) {
 // m64SecretLine matches the sessions secret as GET /api/v1/config shows it.
 var m64SecretLine = regexp.MustCompile(`token_secret: "?xxxxx"?`)
 
+// m64URIAttr matches the URI attribute of an HLS tag, and m64MPDAttr the
+// media and initialization attributes of an MPD.
+var (
+	m64URIAttr = regexp.MustCompile(`URI="([^"]*)"`)
+	m64MPDAttr = regexp.MustCompile(`(?:media|initialization)="([^"]*)"`)
+)
+
+// m64Tokened requires that every URI of a playlist (each URI line and URI
+// attribute), or every media and initialization template of an MPD,
+// carries the token query (R-SE6).
+func m64Tokened(t *testing.T, body []byte, mpd bool) {
+	t.Helper()
+	var uris []string
+	if mpd {
+		for _, m := range m64MPDAttr.FindAllSubmatch(body, -1) {
+			uris = append(uris, html.UnescapeString(string(m[1])))
+		}
+	} else {
+		for line := range strings.SplitSeq(string(body), "\n") {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+				uris = append(uris, line)
+			}
+		}
+		for _, m := range m64URIAttr.FindAllSubmatch(body, -1) {
+			uris = append(uris, string(m[1]))
+		}
+	}
+	require.NotEmpty(t, uris, "URIs in %s", body)
+	for _, u := range uris {
+		assert.Regexp(t, `[?&]token=`, u, "a URI of the rewritten text")
+	}
+}
+
 // m64Players opens one client of each row on cam with tok, as who, and
 // waits for each one's first media byte.
 func m64Players(t *testing.T, m *m5a, tok, who string) map[string]*m64Client {
@@ -1594,7 +1679,10 @@ func m64Ended(t *testing.T, cs map[string]*m64Client, d time.Duration, what stri
 
 // TestM64LiveEdit is Review Focus 3, with the test's own players. cam has
 // no play_auth; a player of each output without a token and one with a
-// good token play it (12 records).
+// good token play it (12 records). The token holders' HLS playlist and
+// MPD are rewritten already (F4): every URI and template carries the
+// token, and a segment and an init taken from those texts before the PUT
+// are answered 200 after it.
 //   - PUT play_auth: true (applied "outputs"): the tokenless records end
 //     within 2 s, each counted revoked with "auth", and their players end;
 //     the token holders play on with the same session IDs, their bytes
@@ -1628,11 +1716,29 @@ func TestM64LiveEdit(t *testing.T) {
 		auth[o] = m64Revoked(t, m, o, sessions.Auth)
 	}
 
+	// F4: on the open stream, the token holders' playlist and MPD are
+	// rewritten, every URI carrying the token; a segment and an init of
+	// those pre-PUT texts are kept and asked for again once play_auth is on.
+	hlsU, hlsUA := m64HLS.url(m, "cam", tok), m64UA(m64HLS, "token")
+	pl := m5aDo(t, http.MethodGet, hlsU, "", "", nil, "User-Agent", hlsUA)
+	require.Equal(t, http.StatusOK, pl.code)
+	m64Tokened(t, pl.body, false)
+	keptSeg := m64Resolve(hlsU, m64Next(pl.body, false))
+	dashU, dashUA := m64DASH.url(m, "cam", tok), m64UA(m64DASH, "token")
+	mpd := m5aDo(t, http.MethodGet, dashU, "", "", nil, "User-Agent", dashUA)
+	require.Equal(t, http.StatusOK, mpd.code)
+	m64Tokened(t, mpd.body, true)
+	keptInit := m64Resolve(dashU, m64Next(mpd.body, true))
+
 	cam.Outputs.PlayAuth = true
 	code, applied := m.put(t, cam)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "outputs", applied)
 	at := time.Now()
+	assert.Equal(t, http.StatusOK, m5aDo(t, http.MethodGet, keptSeg, "", "", nil, "User-Agent", hlsUA).code,
+		"the segment of the pre-PUT playlist plays under play_auth")
+	assert.Equal(t, http.StatusOK, m5aDo(t, http.MethodGet, keptInit, "", "", nil, "User-Agent", dashUA).code,
+		"the init of the pre-PUT MPD plays under play_auth")
 	m64Wait(t, m, "?stream=cam", 6, m64Leave+time.Second)
 	assert.LessOrEqual(t, time.Since(at), m64Leave+200*time.Millisecond, "the tokenless records end within 2 s")
 	assert.Equal(t, tokenIDs, m64IDs(m64List(t, m, "?stream=cam")), "the token holders keep their sessions")
@@ -2065,8 +2171,9 @@ func TestM64Events(t *testing.T) {
 // ses, with ["session.*"]. fo plays a UDP feed (input 0) with the fixture
 // as input 1; the feed stops, and 3 s later (the stall timeout is 4 s)
 // HLS playlist requests of fo, each with a User-Agent of its own, flood
-// the server, paced at 5000 in 1.5 s: at least 5000, until fo's
-// input.switched is in all's file.
+// the server, paced at 5000 in 1.5 s (the client's pace, logged, not
+// asserted): at least 5000, until fo's input.switched is in all's file;
+// the sessions opened are well over the bucket's 200 + 50 a second.
 // all has input.switched and no session event, and dropped none; ses has
 // at most 200 + 50 a second session.started over the flood, and
 // openstreamer_sessions_events_suppressed_total accounts for the rest of
@@ -2156,7 +2263,10 @@ func TestM64EventFlood(t *testing.T) {
 		flood, time.Duration(hit5000.Load()).Round(time.Millisecond))
 	require.True(t, switched(), "fo's input switched during the flood")
 	assert.GreaterOrEqual(t, next.Load(), int64(flood))
-	assert.Less(t, time.Duration(hit5000.Load()), 2*time.Second, "the first %d requests took under 2 s", flood)
+	// The flood's own pace is the test client's (5000 in 1.5 s when it
+	// keeps up; logged above): what is asserted is that it overran the
+	// bucket, so that the limit was what held the events back.
+	assert.Greater(t, float64(opened), 2*(200+50*span.Seconds()), "the flood opened well over the bucket's burst and rate over %v", span)
 	assert.Equal(t, 1, m.status(t, "fo").ActiveInput)
 
 	evs, ok := m63FileEvents(all)
@@ -2175,6 +2285,7 @@ func TestM64EventFlood(t *testing.T) {
 		return float64(started)+suppressed == float64(opened)
 	}, "ses's session.started (%d) and the suppressed (%v) account for the %d sessions opened", &started, suppressed, opened)
 	assert.LessOrEqual(t, float64(started), 200+50*span.Seconds()+1, "ses's session.started: the bucket's burst and rate over %v", span)
+	assert.Positive(t, suppressed, "the limit suppressed the rest")
 	assert.Zero(t, m63Status(t, m, "all").Dropped, "all dropped nothing")
 	assert.Zero(t, m63Status(t, m, "ses").Dropped, "ses dropped nothing")
 	t.Logf("ses: %d session.started, %v suppressed", started, suppressed)
@@ -2249,14 +2360,19 @@ func (w *m64Seen) seenOf(out sessions.Output) bool {
 // holds the token while it plays.
 //   - VLC: HLS TS, DASH and RTMP (VLC as packaged has no RTSP client: P1).
 //   - GStreamer: HLS TS, RTSP over TCP (its SETUP inherits the DESCRIBE's
-//     token, P1) and RTMP (rtmp2src). No DASH row: Task 0 confirmed
-//     GStreamer's DASH on a static copy of an MPD only (P3), as 1.24 plays
-//     no sliding live window (R-B9, gstDASHWindowLimit); 1.28.2 on the
-//     host got no buffer from this server's live DASH in 12 s either, with
-//     a token and without one.
+//     token, P1), RTMP (rtmp2src), and DASH of loop, a second play_auth
+//     stream of the looped fixture made by the row itself and joined while
+//     its window still starts at segment 0: from 1.28 by gstPlays' rule;
+//     before 1.28 the row skips naming gstDASHWindowLimit (R-B9), or with
+//     OS_PEER_LIMITS=1 probes it and fails if that GStreamer now plays.
 //
-// The source is a 180 s clip in the scratch mount: VLC 3 cannot play past
-// an fMP4 discontinuity (TestM3VLCClass), and the fixture loops every 6 s.
+// cam's source is a 180 s clip in the scratch mount: VLC 3 cannot play past
+// an fMP4 discontinuity (TestM3VLCClass). GStreamer 1.28.2's live DASH is
+// limited too (measured 2026-11-30, with a token and without one): it
+// joins a window that has not slid yet and plays on as it slides (a
+// first buffer in about 0.1 s), but a window that has already evicted a
+// segment gets no buffer in 12 s, the looped fixture's as the clip's; so
+// its row joins a young window.
 func TestM64Peers(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
@@ -2269,14 +2385,21 @@ func TestM64Peers(t *testing.T) {
 	// A window of five segments, as TestM3VLCClass waits for.
 	m64ListedN(t, m, "cam", 5)
 	tok := m64Good(t)
-	playing := func(t *testing.T, out sessions.Output) func() {
+	loopTok := m64Sign(t, m64Secret, token.Play, "loop", time.Now().Add(time.Hour), "")
+	// playingOf watches the records of a stream's output while a peer
+	// plays; the func it returns requires one that holds the token.
+	playingOf := func(t *testing.T, name string, out sessions.Output) func() {
 		t.Helper()
-		w := m64Watch(t, m, "?stream=cam&output="+string(out))
+		w := m64Watch(t, m, "?stream="+name+"&output="+string(out))
 		return func() {
 			t.Helper()
 			w.end()
-			assert.True(t, w.seenOf(out), "a %s record that holds the token while the peer played", out)
+			assert.True(t, w.seenOf(out), "a %s record of %s that holds the token while the peer played", out, name)
 		}
+	}
+	playing := func(t *testing.T, out sessions.Output) func() {
+		t.Helper()
+		return playingOf(t, "cam", out)
 	}
 
 	t.Run("vlc", func(t *testing.T) {
@@ -2323,6 +2446,33 @@ func TestM64Peers(t *testing.T) {
 				"d.video", "!", "h264parse", "!", "avdec_h264", "!", "queue", "!", "fakesink", "name=v", "silent=false",
 				"d.audio", "!", "aacparse", "!", "avdec_aac", "!", "queue", "!", "fakesink", "name=a", "silent=false",
 			})
+			check()
+		})
+		t.Run("dash", func(t *testing.T) {
+			gst := testpeer.GStreamer(t, "uridecodebin3", "dashdemux2", "qtdemux", "avdec_h264", "avdec_aac", "queue", "fakesink")
+			before, ok := gstBefore128(t, gst)
+			require.True(t, ok, "%s: version %q", gst, gst.Version(t))
+			// loop is made here, so that its window has not slid yet when
+			// GStreamer joins it (see the test's comment).
+			m63Create(t, m, m64Cam(t, "loop", true))
+			m.running(t, "loop")
+			m64ListedN(t, m, "loop", 4)
+			p, _ := m.srv.Manager().Packager(stream.OutDASH, "loop")
+			require.Zero(t, p.Snapshot().Segments[0].Seq, "loop's window has not slid yet")
+			u := m64DASH.url(m, "loop", loopTok)
+			if before {
+				peerLimit(t, gstDASHWindowLimit)
+				// The probe (OS_PEER_LIMITS=1): a GStreamer before 1.28
+				// that now plays the sliding window fails the row.
+				res := <-runGst(t, gst, hlsPipeline(u), gstRun)
+				if res.check() == nil {
+					t.Errorf("%s now plays a sliding live DASH window: lift the skip (ruling R-B9)", gst)
+				}
+				t.Logf("%s: buffers %v, errors %q (limit probe)", gst, res.counts(), res.errLines)
+				return
+			}
+			check := playingOf(t, "loop", sessions.DASH)
+			gstPlays(t, gst, hlsPipeline(u))
 			check()
 		})
 	})
