@@ -2222,6 +2222,14 @@
               }
             ]
           },
+          "dvr": {
+            "description": "The stream's recording; absent, or a retention_hours of 0, for none. Turning it off keeps the recording until it ages out. An edit of it alone is applied live.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
           "outputs": {
             "description": "The outputs the stream is served on, and where it is pushed.",
             "allOf": [
@@ -2453,6 +2461,24 @@
           "quality": {
             "type": "integer",
             "description": "The JPEG quality; 0 means the default."
+          }
+        }
+      },
+      "DVR": {
+        "type": "object",
+        "description": "A stream's recording.",
+        "properties": {
+          "retention_hours": {
+            "type": "integer",
+            "description": "The hours of recording kept, 0 to 8760 (365 days); 0 means no DVR.",
+            "minimum": 0,
+            "maximum": 8760
+          },
+          "max_size_mb": {
+            "type": "integer",
+            "description": "The cap on the recording's size in MB: 0 for no cap, or 100 to 104857600 (100 TiB). Needs a retention_hours above 0.",
+            "minimum": 0,
+            "maximum": 104857600
           }
         }
       },
@@ -2751,7 +2777,7 @@
           },
           "applied": {
             "type": "string",
-            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark or the audio language of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
+            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio language or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
             "enum": [
               "created",
               "started",

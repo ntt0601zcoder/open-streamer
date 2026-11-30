@@ -66,7 +66,26 @@ func (s Stream) validate() error {
 			return fmt.Errorf("transcode.%w", err)
 		}
 	}
+	if s.DVR != nil {
+		if err := s.DVR.validate(); err != nil {
+			return fmt.Errorf("dvr.%w", err)
+		}
+	}
 	return s.Outputs.validate()
+}
+
+// validate returns an error whose text starts with the field after "dvr.".
+func (d *DVR) validate() error {
+	if d.RetentionHours < 0 || d.RetentionHours > MaxRetentionHours {
+		return fmt.Errorf("retention_hours: %d, want 0 to %d", d.RetentionHours, MaxRetentionHours)
+	}
+	if d.MaxSizeMB != 0 && (d.MaxSizeMB < MinDVRSizeMB || d.MaxSizeMB > MaxDVRSizeMB) {
+		return fmt.Errorf("max_size_mb: %d, want 0 or %d to %d", d.MaxSizeMB, MinDVRSizeMB, MaxDVRSizeMB)
+	}
+	if d.MaxSizeMB != 0 && d.RetentionHours == 0 {
+		return errors.New("max_size_mb: needs dvr.retention_hours")
+	}
+	return nil
 }
 
 func (t *Transcode) validate() error {

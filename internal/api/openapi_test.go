@@ -189,6 +189,7 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Audio":               reflect.TypeFor[spec.Audio](),
 		"Watermark":           reflect.TypeFor[spec.Watermark](),
 		"Thumbnail":           reflect.TypeFor[spec.Thumbnail](),
+		"DVR":                 reflect.TypeFor[spec.DVR](),
 		"Outputs":             reflect.TypeFor[spec.Outputs](),
 		"Push":                reflect.TypeFor[spec.Push](),
 		"Status":              reflect.TypeFor[statusDoc](), // stream.Status as the API writes it

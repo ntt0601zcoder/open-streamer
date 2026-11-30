@@ -10,7 +10,7 @@ type Change uint8
 const (
 	ChangeNone    Change = iota // the documents are equal
 	ChangeOutputs               // they differ only in outputs: applied in place
-	ChangeLive                  // they differ in inputs, transcode.watermark or audio_language, maybe in outputs, and nowhere else: applied to the running pipeline
+	ChangeLive                  // they differ in inputs, transcode.watermark, audio_language or dvr, maybe in outputs, and nowhere else: applied to the running pipeline
 	ChangeRebuild               // they differ elsewhere: the stream is rebuilt
 )
 
@@ -18,10 +18,11 @@ const (
 // the documents are equal; ChangeOutputs when they differ only in outputs
 // (a reordering of pushes included); ChangeLive when they differ in the
 // inputs (their order included), in the audio language (set and cleared
-// included) or, when both have a ladder, in its watermark (added and
-// removed included), and maybe in outputs, but nowhere else; and
-// ChangeRebuild otherwise. Nil and empty slices are
-// equal, and so are an empty layout and video then audio.
+// included), in the DVR (turned on and off included) or, when both have a
+// ladder, in its watermark (added and removed included), and maybe in
+// outputs, but nowhere else; and ChangeRebuild otherwise. Nil and empty
+// slices are equal, an empty layout and video then audio are equal, and so
+// are no DVR and a DVR that sets nothing.
 func Diff(old, new Stream) Change {
 	o, n := old.normal(), new.normal()
 	if reflect.DeepEqual(o, n) {
@@ -35,6 +36,7 @@ func Diff(old, new Stream) Change {
 	// they were.
 	o.Inputs, n.Inputs = nil, nil
 	o.AudioLanguage, n.AudioLanguage = "", ""
+	o.DVR, n.DVR = nil, nil
 	if o.Transcode != nil && n.Transcode != nil {
 		o.Transcode.Watermark, n.Transcode.Watermark = nil, nil
 	}

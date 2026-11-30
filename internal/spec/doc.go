@@ -8,14 +8,15 @@
 // the config file and in the API.
 //
 // Validate checks the shape of a document: names, counts, lengths and the
-// choices the product offers. Ranges the transcoder owns (presets,
-// B-frames, sample rates, opacity, the thumbnail's fields) are left to the
-// stream manager's check.
+// choices the product offers, the DVR's retention and size cap included.
+// Ranges the transcoder owns (presets, B-frames, sample rates, opacity, the
+// thumbnail's fields) are left to the stream manager's check.
 //
 // Diff sorts an edit into one of four classes, by how much of the stream it
-// touches: none, outputs only, live (the inputs or the watermark, applied
-// to the running pipeline) and rebuild. Assets names the asset files a
-// document refers to: the watermark's image or font.
+// touches: none, outputs only, live (the inputs, the watermark, the audio
+// language or the DVR, applied to the running pipeline) and rebuild.
+// Recorded tells whether a document asks for a recording. Assets names the
+// asset files a document refers to: the watermark's image or font.
 //
 // A document's secrets are the credentials inside its input and push URLs,
 // the values of its inputs' headers and outputs.srt_passphrase. They are

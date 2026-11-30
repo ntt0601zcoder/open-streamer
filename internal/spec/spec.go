@@ -34,6 +34,13 @@ const (
 	MaxTimeoutSec       = 300
 )
 
+// Limits on a stream's DVR settings.
+const (
+	MaxRetentionHours = 8760 // 365 days
+	MinDVRSizeMB      = 100
+	MaxDVRSizeMB      = 104857600 // 100 TiB
+)
+
 // Stream is one stream's document.
 type Stream struct {
 	Name          string     `json:"name" yaml:"name"`
@@ -43,6 +50,7 @@ type Stream struct {
 	AudioLanguage string     `json:"audio_language,omitempty" yaml:"audio_language,omitempty"` // BCP 47 tag of the audio, as given; empty: not declared
 	Transcode     *Transcode `json:"transcode,omitempty" yaml:"transcode,omitempty"`
 	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"`
+	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
 	Outputs       Outputs    `json:"outputs" yaml:"outputs"`
 }
 
@@ -105,6 +113,13 @@ type Thumbnail struct {
 	IntervalSec int `json:"interval_sec,omitempty" yaml:"interval_sec,omitempty"`
 	Height      int `json:"height,omitempty" yaml:"height,omitempty"`
 	Quality     int `json:"quality,omitempty" yaml:"quality,omitempty"`
+}
+
+// DVR is a stream's recording (R-DV4). RetentionHours 0 means no DVR.
+// Turning DVR off keeps the recording until it ages out.
+type DVR struct {
+	RetentionHours int `json:"retention_hours,omitempty" yaml:"retention_hours,omitempty"`
+	MaxSizeMB      int `json:"max_size_mb,omitempty" yaml:"max_size_mb,omitempty"` // 0: no cap
 }
 
 // Outputs are the outputs a stream is served on, and where it is pushed.
@@ -281,6 +296,12 @@ func (s Stream) Served() []string {
 	return names
 }
 
+// Recorded reports whether the document asks for a recording: DVR is set
+// and its RetentionHours is above 0.
+func (s Stream) Recorded() bool {
+	return s.DVR != nil && s.DVR.RetentionHours > 0
+}
+
 // Assets returns the asset names the document refers to (the watermark's
 // image and font), sorted, without repeats.
 func (s Stream) Assets() []string {
@@ -314,6 +335,10 @@ func (s Stream) clone() Stream {
 		th := *s.Thumbnail
 		s.Thumbnail = &th
 	}
+	if s.DVR != nil {
+		d := *s.DVR
+		s.DVR = &d
+	}
 	s.Outputs.Push = slices.Clone(s.Outputs.Push)
 	return s
 }
@@ -329,8 +354,9 @@ func cloneInputs(in []Input) []Input {
 	return out
 }
 
-// normal returns a deep copy of s with every empty slice and map nil, and a
-// layout of video then audio, which is what an empty layout means, nil.
+// normal returns a deep copy of s with every empty slice and map nil, a
+// layout of video then audio, which is what an empty layout means, nil, and
+// a DVR that sets nothing, which is what no DVR means, nil.
 func (s Stream) normal() Stream {
 	c := s.clone()
 	c.Inputs = nilIfEmpty(c.Inputs)
@@ -348,6 +374,9 @@ func (s Stream) normal() Stream {
 		c.Transcode.Renditions = nilIfEmpty(c.Transcode.Renditions)
 	}
 	c.Outputs.Push = nilIfEmpty(c.Outputs.Push)
+	if c.DVR != nil && *c.DVR == (DVR{}) {
+		c.DVR = nil
+	}
 	return c
 }
 
