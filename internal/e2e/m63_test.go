@@ -89,6 +89,7 @@ type m63Recv struct {
 	hold     chan struct{}
 	once     sync.Once
 	held     atomic.Int32 // requests held now
+	gone     atomic.Int32 // held requests whose sender went away (their context ended)
 	answered atomic.Int32 // requests answered
 
 	mu     sync.Mutex
@@ -127,7 +128,12 @@ func (r *m63Recv) serve(w http.ResponseWriter, req *http.Request) {
 		// Not the request's context: a held request stays held whatever
 		// the sender does.
 		r.held.Add(1)
-		<-r.hold
+		select {
+		case <-r.hold:
+		case <-req.Context().Done():
+			r.gone.Add(1)
+			<-r.hold
+		}
 		r.held.Add(-1)
 	}
 	code, hdr, out := http.StatusNoContent, http.Header(nil), []byte(nil)
@@ -185,6 +191,9 @@ func (r *m63Recv) redirecting(to string) *m63Recv {
 		return http.StatusTemporaryRedirect, http.Header{"Location": {to}}, nil
 	})
 }
+
+// connected is the number of held requests whose sender still waits.
+func (r *m63Recv) connected() int32 { return r.held.Load() - r.gone.Load() }
 
 // release lets every held request go; it is idempotent.
 func (r *m63Recv) release() { r.once.Do(func() { close(r.hold) }) }
@@ -304,9 +313,9 @@ func m63Target(name, url string, extra ...string) string {
 	return s
 }
 
-// m63File is a file target entry.
-func m63File(name, file string) string {
-	return "    - name: " + name + "\n      file: " + strconv.Quote(file) + "\n"
+// m63File is the file target entry audit.
+func m63File(file string) string {
+	return "    - name: audit\n      file: " + strconv.Quote(file) + "\n"
 }
 
 // m63Server starts a server from the scenarios' config with the streams
@@ -377,6 +386,29 @@ func m63FileEvents(path string) (evs []events.Event, ok bool) {
 		evs = append(evs, ev)
 	}
 	return evs, sc.Err() == nil && bytes.HasSuffix(b, []byte("\n"))
+}
+
+// m63SameAsFile polls until the file target's file holds exactly the
+// receiver's events, in order, and returns both as that poll read them: a
+// later event may reach one before the other.
+func m63SameAsFile(t *testing.T, file string, r *m63Recv) (fileEvs, got []events.Event) {
+	t.Helper()
+	m5aUntil(t, m5aWait, func() bool {
+		var ok bool
+		fileEvs, ok = m63FileEvents(file)
+		got = r.all()
+		return ok && slices.Equal(m63IDs(got), m63IDs(fileEvs))
+	}, "every line of the file is one event, and the file and the receiver hold the same events")
+	return fileEvs, got
+}
+
+// m63IDs are the events' ids, in order.
+func m63IDs(evs []events.Event) []string {
+	out := make([]string, 0, len(evs))
+	for _, ev := range evs {
+		out = append(out, ev.ID)
+	}
+	return out
 }
 
 // m63Player reads an HLS playlist every 100 ms until end, and records the
@@ -473,6 +505,8 @@ func (p *m63Player) end() {
 type m63Kinds struct {
 	mu   sync.Mutex
 	recv map[string][]*m63Recv
+	file map[string][]string      // file targets' files
+	held map[string][]events.Type // the types those files held when the subtest ended
 	ran  map[string]bool
 	ok   map[string]bool
 }
@@ -487,6 +521,46 @@ func (k *m63Kinds) receiver(t *testing.T) *m63Recv {
 	return r
 }
 
+// audit returns the file of a file target in a new root, both recorded
+// under the subtest's name, so EveryKindPublished checks its kinds too.
+func (k *m63Kinds) audit(t *testing.T) (root, file string) {
+	t.Helper()
+	root = t.TempDir()
+	file = filepath.Join(root, "events", "audit.jsonl")
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.file[t.Name()] = append(k.file[t.Name()], file)
+	return root, file
+}
+
+// fileTypes returns the types the file targets of subtest name hold now,
+// sorted. run records them when the subtest ends, before its TempDir is
+// removed.
+func (k *m63Kinds) fileTypes(name string) []events.Type {
+	k.mu.Lock()
+	files := slices.Clone(k.file[name])
+	k.mu.Unlock()
+	var out []events.Type
+	for _, f := range files {
+		evs, _ := m63FileEvents(f)
+		for _, ev := range evs {
+			if !slices.Contains(out, ev.Type) {
+				out = append(out, ev.Type)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// fileSeen returns the types the file targets of subtest name held when
+// it ended, and whether it has any.
+func (k *m63Kinds) fileSeen(name string) ([]events.Type, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.held[name], len(k.file[name]) > 0
+}
+
 // run runs f as the subtest name of t, recording that it ran and whether
 // it passed.
 func (k *m63Kinds) run(t *testing.T, name string, f func(*testing.T)) {
@@ -495,8 +569,11 @@ func (k *m63Kinds) run(t *testing.T, name string, f func(*testing.T)) {
 		k.ran[t.Name()] = true
 		k.mu.Unlock()
 		defer func() {
+			// Before the subtest's cleanups remove its file targets.
+			held := k.fileTypes(t.Name())
 			k.mu.Lock()
 			k.ok[t.Name()] = !t.Failed()
+			k.held[t.Name()] = held
 			k.mu.Unlock()
 		}()
 		f(t)
@@ -522,7 +599,7 @@ func (k *m63Kinds) seen(name string) []events.Type {
 
 func TestM63(t *testing.T) {
 	t.Parallel()
-	k := &m63Kinds{recv: map[string][]*m63Recv{}, ran: map[string]bool{}, ok: map[string]bool{}}
+	k := &m63Kinds{recv: map[string][]*m63Recv{}, file: map[string][]string{}, held: map[string][]events.Type{}, ran: map[string]bool{}, ok: map[string]bool{}}
 	k.run(t, "HTTP", func(t *testing.T) { m63HTTP(t, k) })
 	k.run(t, "File", func(t *testing.T) { m63FileTarget(t, k) })
 	k.run(t, "Failover", func(t *testing.T) { m63Failover(t, k) })
@@ -541,8 +618,10 @@ func TestM63(t *testing.T) {
 // signed and carries the header; ids are unique and seq rises.
 func m63HTTP(t *testing.T, k *m63Kinds) {
 	r := k.receiver(t).signed(m63Secret)
-	m := m63Server(t, "", m63Hooks("", m63Target("ops", r.url+"/hook",
-		"secret: "+strconv.Quote(m63Secret), "headers: {X-Api-Key: "+strconv.Quote(m63APIKey)+"}")), false)
+	root, file := k.audit(t)
+	m := m63Server(t, "", m63Hooks(root, m63Target("ops", r.url+"/hook",
+		"secret: "+strconv.Quote(m63Secret), "headers: {X-Api-Key: "+strconv.Quote(m63APIKey)+"}"),
+		m63File(file)), false)
 	r.wait(t, events.ServerStarted.Type(), 1)
 
 	cam := m.camAndSink(t)
@@ -572,6 +651,7 @@ func m63HTTP(t *testing.T, k *m63Kinds) {
 	require.Equal(t, "outputs", applied)
 	m.del(t, "cam")
 	r.waitFor(t, events.StreamStopped.Type(), "cam", 1)
+	m63SameAsFile(t, file, r)
 
 	// cam's stream and input events, sink's filtered out.
 	var got []events.Type
@@ -613,28 +693,12 @@ func m63HTTP(t *testing.T, k *m63Kinds) {
 // one per line.
 func m63FileTarget(t *testing.T, k *m63Kinds) {
 	r := k.receiver(t)
-	root := t.TempDir()
-	file := filepath.Join(root, "events", "audit.jsonl")
-	m := m63Server(t, "", m63Hooks(root, m63Target("ops", r.url), m63File("audit", file)), false)
+	root, file := k.audit(t)
+	m := m63Server(t, "", m63Hooks(root, m63Target("ops", r.url), m63File(file)), false)
 	m63Create(t, m, m63HLS(t, "cam"))
 	r.waitFor(t, events.InputActive.Type(), "cam", 1)
 
-	ids := func(evs []events.Event) []string {
-		out := make([]string, 0, len(evs))
-		for _, ev := range evs {
-			out = append(out, ev.ID)
-		}
-		return out
-	}
-	// Both as read by the poll that found them alike, as a later event may
-	// reach one before the other.
-	var evs, got []events.Event
-	m5aUntil(t, m5aWait, func() bool {
-		var ok bool
-		evs, ok = m63FileEvents(file)
-		got = r.all()
-		return ok && slices.Equal(ids(got), ids(evs))
-	}, "every line of the file is one event, and the file and the receiver hold the same events")
+	evs, got := m63SameAsFile(t, file, r)
 	for i := range evs {
 		assert.Equal(t, got[i].Type, evs[i].Type, "%s", got[i].ID)
 		assert.Equal(t, got[i].Seq, evs[i].Seq, "%s", got[i].ID)
@@ -662,7 +726,8 @@ func m63Status(t *testing.T, m *m5a, name string) webhook.Status {
 // from 0 to 1.
 func m63Failover(t *testing.T, k *m63Kinds) {
 	r := k.receiver(t)
-	m := m63Server(t, "", m63Hooks("", m63Target("ops", r.url)), false)
+	root, file := k.audit(t)
+	m := m63Server(t, "", m63Hooks(root, m63Target("ops", r.url), m63File(file)), false)
 	port := freeUDPPort(t)
 	// At the start every input opens at once and the first to deliver a
 	// frame is active (the pipeline's rule): the file always wins. So fo
@@ -708,6 +773,7 @@ func m63Failover(t *testing.T, k *m63Kinds) {
 	assert.Equal(t, st.Inputs[1], switched[0].URL, "input.switched's url is to's")
 	assert.EqualValues(t, 1, st.Switches, "input_switches")
 	assert.Equal(t, 1, st.ActiveInput)
+	m63SameAsFile(t, file, r)
 }
 
 // m63Filters: A takes cam's input events, B stream.created, C everything.
@@ -778,19 +844,42 @@ func m63Hung(t *testing.T, k *m63Kinds) {
 		code, applied := m.put(t, cam)
 		require.Equal(t, http.StatusOK, code, "PUT %d", i)
 		require.Equal(t, "outputs", applied, "PUT %d", i)
+		// Structural: the PUT returned and the first request is still held,
+		// its sender still waiting on it.
 		require.Zero(t, r.answered.Load(), "PUT %d returned while the receiver holds its first request", i)
+		require.EqualValues(t, 1, r.held.Load(), "PUT %d", i)
+		require.EqualValues(t, 1, r.connected(), "PUT %d: the held request is still connected", i)
 	}
+
+	// The status and a config write do not wait on the target either. The
+	// write changes slow's queue: its worker is replaced (the stale
+	// worker's request is cancelled) and the next generation's request is
+	// held in turn.
+	code, body := m.get(t, "/api/v1/webhooks")
+	require.Equal(t, http.StatusOK, code, "%s", body)
+	assert.EqualValues(t, 1, r.connected(), "GET /api/v1/webhooks returned while the request is held")
+	text, etag := m.configText(t)
+	require.Equal(t, 1, strings.Count(text, "queue: 5\n"))
+	code, _ = m.putConfig(t, strings.Replace(text, "queue: 5\n", "queue: 6\n", 1), etag)
+	require.Equal(t, http.StatusOK, code)
+	require.Zero(t, r.answered.Load(), "the config PUT returned while the receiver holds its requests")
+	require.GreaterOrEqual(t, r.held.Load(), int32(1))
+	m5aUntil(t, m5aWait, func() bool { return r.gone.Load() == 1 && r.held.Load() == 2 && r.connected() == 1 },
+		"the stale worker's request is cancelled and the next generation's is held")
+
 	m5aUntil(t, m5aWait, func() bool { return player.last() != first }, "the playlist advances")
 	assert.Empty(t, player.failures(), "the player's reads")
 	m5aUntil(t, m5aWait, func() bool {
 		return m.metric(t, "openstreamer_webhook_dropped_total", "target", "slow", "reason", "overflow") > 0
 	}, "the overflow is counted")
-	assert.EqualValues(t, 1, r.held.Load(), "the first request is still held")
+	assert.Zero(t, r.answered.Load(), "no request is answered")
 
 	player.end()
 	m.stop()
-	assert.Zero(t, r.answered.Load(), "the stop returned while the receiver held its request")
-	assert.EqualValues(t, 1, r.held.Load())
+	assert.Zero(t, r.answered.Load(), "the stop returned while the receiver held its requests")
+	assert.EqualValues(t, 2, r.held.Load(), "both requests are still held")
+	// The stop abandoned the in-flight request after ShutdownWait.
+	m5aUntil(t, m5aWait, func() bool { return r.gone.Load() == 2 }, "the stop's cancel reaches the held request")
 	r.release()
 }
 
@@ -818,7 +907,7 @@ func m63LeakConfig(t *testing.T, recv string, closed int, root string) (streams,
 		m63Target("ops", recv+"/services/"+m63LeakPath+"?token="+m63LeakToken,
 			"secret: "+strconv.Quote(m63LeakHMAC), "headers: {X-Api-Key: "+strconv.Quote(m63LeakHdr)+"}"),
 		m63Target("dead", "http://"+at+"/hook/"+m63LeakDead),
-		m63File("audit", filepath.Join(root, "events", "audit.jsonl")))
+		m63File(filepath.Join(root, "events", "audit.jsonl")))
 	return streams, hooks
 }
 
@@ -837,8 +926,7 @@ func m63NoLeak(t *testing.T, k *m63Kinds) {
 		}
 		return http.StatusNoContent, nil, nil
 	})
-	root := t.TempDir()
-	file := filepath.Join(root, "events", "audit.jsonl")
+	root, file := k.audit(t)
 	closed := m63ClosedPort(t)
 	streams, hooks := m63LeakConfig(t, r.url, closed, root)
 	m := m63Server(t, streams, hooks, true)
@@ -865,13 +953,6 @@ func m63NoLeak(t *testing.T, k *m63Kinds) {
 		t.Helper()
 		assert.NotContains(t, string(text), "M63-", what)
 	}
-	for i, q := range r.requests() {
-		assert.True(t, q.signed, "request %d's signature", i)
-		leak("request "+strconv.Itoa(i)+"'s body", q.body)
-	}
-	b, err := os.ReadFile(file)
-	require.NoError(t, err)
-	leak("the file target", b)
 	eye := m.as(m5aViewer, m5aViewerPW)
 	for _, who := range []*m5a{m, eye} {
 		for _, path := range []string{
@@ -888,7 +969,6 @@ func m63NoLeak(t *testing.T, k *m63Kinds) {
 	assert.Equal(t, r.url, hooked.Targets[0].Target, "ops shows its origin")
 	assert.Equal(t, "http://127.0.0.1:"+strconv.Itoa(closed), hooked.Targets[1].Target, "dead shows its origin")
 	assert.Equal(t, "events/audit.jsonl", hooked.Targets[2].Target)
-	leak("the log", []byte(m.logs.String()))
 
 	text, _ := m.configText(t)
 	shown, err := config.Mask([]byte(m.fileText(t)))
@@ -897,9 +977,20 @@ func m63NoLeak(t *testing.T, k *m63Kinds) {
 	found := regexp.MustCompile(`M63-[A-Z0-9]+`).FindAllString(text, -1)
 	slices.Sort(found)
 	assert.Equal(t, []string{m63LeakDead, m63LeakPath}, slices.Compact(found), "the config text shows only the webhook URLs' paths")
-	file2 := m.fileText(t)
+
+	// The stop's own lines and events are scanned too.
+	m.stop()
+	leak("the log", []byte(m.logs.String()))
+	for i, q := range r.requests() {
+		assert.True(t, q.signed, "request %d's signature", i)
+		leak("request "+strconv.Itoa(i)+"'s body", q.body)
+	}
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+	leak("the file target", b)
+	onDisk := m.fileText(t)
 	for _, s := range m63LeakSecrets {
-		assert.Contains(t, file2, s, "the config file holds it")
+		assert.Contains(t, onDisk, s, "the config file holds it")
 	}
 }
 
@@ -980,7 +1071,7 @@ func m63WriteOnly(t *testing.T, k *m63Kinds) {
 	}
 	file = m.fileText(t)
 	assert.Contains(t, file, m63LeakHMAC2)
-	assert.NotContains(t, file, m63LeakHMAC+"\"", "the first secret is replaced")
+	assert.NotContains(t, file, m63LeakHMAC, "the first secret is replaced")
 
 	// A new target sent with the mask as its secret.
 	text, etag = m.configText(t)
@@ -1033,7 +1124,8 @@ func m63TestRoute(t *testing.T, k *m63Kinds) {
 // Run returns.
 func m63Shutdown(t *testing.T, k *m63Kinds) {
 	r := k.receiver(t)
-	m := m63Server(t, "", m63Hooks("", m63Target("ops", r.url)), false)
+	root, file := k.audit(t)
+	m := m63Server(t, "", m63Hooks(root, m63Target("ops", r.url), m63File(file)), false)
 	m63Create(t, m, m63HLS(t, "cam"))
 	m.running(t, "cam")
 	r.waitFor(t, events.InputActive.Type(), "cam", 1)
@@ -1046,6 +1138,10 @@ func m63Shutdown(t *testing.T, k *m63Kinds) {
 	require.GreaterOrEqual(t, stopping, 0, "server.stopping was delivered before Run returned")
 	require.GreaterOrEqual(t, stopped, 0, "cam's stream.stopped was delivered before Run returned")
 	assert.Less(t, stopping, stopped, "server.stopping comes first")
+	// The file target was drained before Run returned too: no poll.
+	fileEvs, ok := m63FileEvents(file)
+	require.True(t, ok, "every line of the file is one event")
+	assert.Equal(t, m63IDs(evs), m63IDs(fileEvs), "the file holds what the receiver got, the stop's events included")
 }
 
 // m63Relied are the kinds each subtest is relied on for.
@@ -1091,8 +1187,12 @@ func m63EveryKind(t *testing.T, k *m63Kinds) {
 	var seen []events.Type
 	for _, name := range names {
 		got := k.seen(parent + "/" + name)
+		inFiles, hasFiles := k.fileSeen(parent + "/" + name)
 		for _, typ := range m63Relied[name] {
 			assert.Contains(t, got, typ, "%s's receivers saw %s", name, typ)
+			if hasFiles {
+				assert.Contains(t, inFiles, typ, "%s's file targets hold %s", name, typ)
+			}
 		}
 	}
 	k.mu.Lock()
