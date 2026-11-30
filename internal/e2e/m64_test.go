@@ -2361,18 +2361,20 @@ func (w *m64Seen) seenOf(out sessions.Output) bool {
 //   - VLC: HLS TS, DASH and RTMP (VLC as packaged has no RTSP client: P1).
 //   - GStreamer: HLS TS, RTSP over TCP (its SETUP inherits the DESCRIBE's
 //     token, P1), RTMP (rtmp2src), and DASH of loop, a second play_auth
-//     stream of the looped fixture made by the row itself and joined while
-//     its window still starts at segment 0: from 1.28 by gstPlays' rule;
-//     before 1.28 the row skips naming gstDASHWindowLimit (R-B9), or with
-//     OS_PEER_LIMITS=1 probes it and fails if that GStreamer now plays.
+//     stream of the looped fixture made by the row itself, by gstPlays'
+//     rule on every GStreamer version. The row proves a young-window join
+//     only: GStreamer joins while loop's window still starts at segment 0.
+//     R-B9's limit (gstDASHWindowLimit) is the stall once eviction has
+//     gone on, which TestM4bPlayers' limit probe covers.
 //
 // cam's source is a 180 s clip in the scratch mount: VLC 3 cannot play past
-// an fMP4 discontinuity (TestM3VLCClass). GStreamer 1.28.2's live DASH is
-// limited too (measured 2026-11-30, with a token and without one): it
-// joins a window that has not slid yet and plays on as it slides (a
-// first buffer in about 0.1 s), but a window that has already evicted a
-// segment gets no buffer in 12 s, the looped fixture's as the clip's; so
-// its row joins a young window.
+// an fMP4 discontinuity (TestM3VLCClass). GStreamer's live DASH of this
+// server (measured 2026-11-30, 1.28.2 on the host and 1.24.2 in the CI
+// image, with a token and without one) plays a young window of the looped
+// source reliably, with a first buffer in about 0.1 s; a window a few
+// segments in (first segment 3) still played, and past about 8 evicted
+// segments no buffer came in 12 s. The 180 s clip's young window was slow
+// and unreliable (1 of 2), so the DASH row plays the looped source.
 func TestM64Peers(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
@@ -2450,8 +2452,6 @@ func TestM64Peers(t *testing.T) {
 		})
 		t.Run("dash", func(t *testing.T) {
 			gst := testpeer.GStreamer(t, "uridecodebin3", "dashdemux2", "qtdemux", "avdec_h264", "avdec_aac", "queue", "fakesink")
-			before, ok := gstBefore128(t, gst)
-			require.True(t, ok, "%s: version %q", gst, gst.Version(t))
 			// loop is made here, so that its window has not slid yet when
 			// GStreamer joins it (see the test's comment).
 			m63Create(t, m, m64Cam(t, "loop", true))
@@ -2460,17 +2460,6 @@ func TestM64Peers(t *testing.T) {
 			p, _ := m.srv.Manager().Packager(stream.OutDASH, "loop")
 			require.Zero(t, p.Snapshot().Segments[0].Seq, "loop's window has not slid yet")
 			u := m64DASH.url(m, "loop", loopTok)
-			if before {
-				peerLimit(t, gstDASHWindowLimit)
-				// The probe (OS_PEER_LIMITS=1): a GStreamer before 1.28
-				// that now plays the sliding window fails the row.
-				res := <-runGst(t, gst, hlsPipeline(u), gstRun)
-				if res.check() == nil {
-					t.Errorf("%s now plays a sliding live DASH window: lift the skip (ruling R-B9)", gst)
-				}
-				t.Logf("%s: buffers %v, errors %q (limit probe)", gst, res.counts(), res.errLines)
-				return
-			}
 			check := playingOf(t, "loop", sessions.DASH)
 			gstPlays(t, gst, hlsPipeline(u))
 			check()
