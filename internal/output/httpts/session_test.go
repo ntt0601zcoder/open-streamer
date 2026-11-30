@@ -336,6 +336,23 @@ func TestHTTPTSNoHub(t *testing.T) {
 	assert.Zero(t, g.asked.Load(), "the gate is not asked")
 }
 
+func TestHTTPTSStoppedBeforeGate(t *testing.T) {
+	h := hub.New(hub.Options{})
+	defer h.Close()
+	g := newGate(t, nil, true)
+	var looked atomic.Int64
+	lookup := func(name string) (*hub.Hub, bool) {
+		// The stream stops right after the first lookup.
+		return h, name == "s" && looked.Add(1) == 1
+	}
+	srv := httptest.NewServer(HandlerWith(lookup, 0, g.svc))
+	defer srv.Close()
+	code, _, _ := do(t, srv.Client(), http.MethodGet, srv.URL+"/live/s/stream.ts")
+	assert.Equal(t, http.StatusNotFound, code)
+	assert.Equal(t, int64(2), looked.Load(), "looked up again after the refusal")
+	assert.Empty(t, h.Stats())
+}
+
 func TestHTTPTSForwarded(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -377,6 +394,7 @@ func TestHTTPTSRefusalHeaders(t *testing.T) {
 	code, hdr, _ := do(t, srv.Client(), http.MethodGet, base)
 	require.Equal(t, http.StatusForbidden, code)
 	assert.Equal(t, "*", hdr.Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "Content-Length, Content-Range", hdr.Get("Access-Control-Expose-Headers"))
 	assert.Equal(t, "no-store", hdr.Get("Cache-Control"))
 	assert.Equal(t, "text/plain; charset=utf-8", hdr.Get("Content-Type"))
 	assert.Equal(t, "nosniff", hdr.Get("X-Content-Type-Options"))

@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
@@ -46,6 +47,7 @@ const (
 // copies it rather than writing into another response's header.
 var (
 	hdrAnyOrigin  = []string{"*"}
+	hdrExpose     = []string{"Content-Length, Content-Range"}
 	hdrNoStore    = []string{"no-store"}
 	hdrText       = []string{"text/plain; charset=utf-8"}
 	hdrNoSniff    = []string{"nosniff"}
@@ -107,6 +109,12 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 			Secure: r.TLS != nil,
 		})
 		if err != nil {
+			// A stream that stopped since the lookup is unknown, as the
+			// gate's refusal of a name no stream serves does not say.
+			if hb, ok := h.lookup(served); !ok || hb == nil {
+				http.NotFound(w, r)
+				return
+			}
 			forbidden(w)
 			return
 		}
@@ -125,26 +133,37 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	// Stream ends are not errors worth reporting here: the client is gone or
 	// the stream finished, and the response simply stops. The session says
 	// why; after a kick CloseWith is a no-op and session.ended says kicked.
-	st, _ := tsstream.Stream(ctx, hb, "httpts "+r.RemoteAddr, sink,
+	st, err := tsstream.Stream(ctx, hb, "httpts "+r.RemoteAddr, sink,
 		tsstream.Options{Queue: h.queue, Prebuffer: prebuffer, WriteTimeout: h.timeout})
-	sess.CloseWith(endReason(r.Context(), st.Ended))
+	sess.CloseWith(endReason(r.Context(), st.Ended, err))
 }
 
 // endReason is a session's end reason: endedLeft when the request's context
-// ended (tsstream saw it, or a write failed on the gone client), else
-// tsstream's own Ended word.
-func endReason(req context.Context, ended string) string {
-	if req.Err() != nil && (ended == tsstream.EndedContext || ended == tsstream.EndedError) {
+// ended and tsstream saw it, or a write failed on the gone client; else
+// tsstream's own Ended word. A missed write deadline is a stalled client,
+// not a gone one, and stays EndedError although net/http has cancelled the
+// request's context by the time the write returns.
+func endReason(req context.Context, ended string, err error) string {
+	if req.Err() == nil {
+		return ended
+	}
+	switch ended {
+	case tsstream.EndedContext:
 		return endedLeft
+	case tsstream.EndedError:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return endedLeft
+		}
 	}
 	return ended
 }
 
-// forbidden writes the gate's refusal: 403 with the CORS header the
-// stream's own answers carry, and no caching.
+// forbidden writes the gate's refusal: 403 with the CORS headers of the
+// HLS and DASH gate's refusal, and no caching.
 func forbidden(w http.ResponseWriter) {
 	h := w.Header()
 	h["Access-Control-Allow-Origin"] = hdrAnyOrigin
+	h["Access-Control-Expose-Headers"] = hdrExpose
 	h["Cache-Control"] = hdrNoStore
 	h["Content-Type"] = hdrText
 	h["X-Content-Type-Options"] = hdrNoSniff
