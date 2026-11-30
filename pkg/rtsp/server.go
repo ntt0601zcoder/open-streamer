@@ -543,7 +543,7 @@ type serverConn struct {
 	described *describedSDP
 	// authPath and authQuery are the path and the query of the connection's
 	// last authorized and successful DESCRIBE, kept for its first SETUP
-	// while no session exists; empty otherwise. The query may hold a
+	// while no session exists and no SETUP was refused; empty otherwise. The query may hold a
 	// credential. Written by the connection's goroutine under Server.mu.
 	authPath, authQuery string
 	// srtcpBuf is scratch for unprotecting inbound SRTCP frames, made at the
@@ -1075,6 +1075,8 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		// nothing of the stream.
 		var ok bool
 		if grant, ok = c.authorize("SETUP", tg.path, c.setupQuery(tg)); !ok {
+			// The query was refused: it is not offered again.
+			c.setAuth("", "")
 			setStatus(resp, 403)
 			return
 		}

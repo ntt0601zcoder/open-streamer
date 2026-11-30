@@ -238,8 +238,46 @@ func TestServerAuthorizeExpiresBetween(t *testing.T) {
 	got := hook.last(t)
 	assert.Equal(t, "SETUP", got.Method)
 	assert.Equal(t, "token=abc", got.Query, "the token is checked again at SETUP")
+	assert.Empty(t, srv.AuthMemory(), "a refused SETUP forgets the DESCRIBE's query")
+	assertRefused(t, r.setup(0, tcpOffer(0, 1)), "SETUP again")
+	assert.Empty(t, hook.last(t).Query, "the refused query is not offered again")
 	assert.Equal(t, 455, r.play().StatusCode)
 	assert.Zero(t, srv.Stats().Sessions)
+}
+
+// A refused UDP SETUP claims no client port: another connection may set up
+// with the very same ports.
+func TestServerAuthorizeUDPRefusedClaimsNothing(t *testing.T) {
+	h := newHandler()
+	hook := &authHook{decide: func(r rtsp.AuthRequest) bool { return r.Query == "token=good" }}
+	srv, addr := startUDPServer(t, h, rtsp.ServerConfig{Authorize: hook.authorize})
+	p := newUDPPeer(t)
+
+	a := dialRaw(t, addr)
+	assertRefused(t, a.do("SETUP", a.base+"/trackID=0?token=bad", "Transport", p.offer()), "UDP SETUP")
+	assert.Zero(t, srv.UDPClaims(), "a refused SETUP claims no port")
+
+	b := dialRaw(t, addr)
+	resp := b.do("SETUP", b.base+"/trackID=0?token=good", "Transport", p.offer())
+	require.Equal(t, 200, resp.StatusCode, "the ports are free")
+	assert.Equal(t, 1, srv.UDPClaims())
+}
+
+// The query of one connection's DESCRIBE is never inherited by another's
+// SETUP.
+func TestServerAuthorizeNoCrossConnection(t *testing.T) {
+	h := newHandler()
+	hook := &authHook{}
+	_, addr := startAuthServer(t, h, hook)
+	a := dialRaw(t, addr)
+	require.Equal(t, 200, describe(a, a.base+"?token=abc").StatusCode)
+	b := dialRaw(t, addr)
+	require.Equal(t, 200, b.setup(0, tcpOffer(0, 1)).StatusCode)
+	got := hook.last(t)
+	assert.Equal(t, "SETUP", got.Method)
+	assert.Equal(t, "live/cam", got.Path)
+	assert.Empty(t, got.Query, "connection B inherits nothing of connection A")
+	assert.Equal(t, b.c.LocalAddr().String(), got.Remote.String())
 }
 
 func TestServerAuthorizeSRTP(t *testing.T) {

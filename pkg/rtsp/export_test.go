@@ -24,6 +24,14 @@ func (s *Server) AuthMemory() []string {
 	return out
 }
 
+// UDPClaims returns how many client RTCP addresses the server's UDP pair
+// matches to sessions; for the external tests.
+func (s *Server) UDPClaims() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.udpPeers)
+}
+
 // TracksDump formats every set-up track of the session with %+v: what the
 // session holds of each SETUP; for the external tests.
 func (s *ServerSession) TracksDump() string {
