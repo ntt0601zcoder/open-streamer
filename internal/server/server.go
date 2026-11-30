@@ -33,6 +33,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
@@ -88,12 +89,16 @@ type Options struct {
 type Addrs struct{ HTTP, HTTPS, API, APITLS, RTMP, RTMPS, RTSP, RTSPS, SRT string }
 
 // Server is the running process: the listeners, the manager and the config
-// in force. It implements api.Backend.
+// in force. It implements api.Backend and api.VODBackend.
 type Server struct {
 	log      *slog.Logger
 	addrs    Addrs
 	parseOpt config.Options
 	started  config.Server // the resolved server section the process started with
+	// path is the config file's path as New received it, made absolute
+	// without following a link (R-V18 is lexical): config.CheckPaths
+	// compares it at the start and at every apply.
+	path string
 
 	// manager is set once, in New; the output servers' lookups, which a
 	// client can reach before New returns, read it through the pointer.
@@ -108,6 +113,10 @@ type Server struct {
 	// asset.ErrOff. assetsOn is whether there is a directory.
 	assets   *asset.Store
 	assetsOn bool
+
+	// vod is the VOD library over the mounts in force (Manager.VOD), set
+	// once in New.
+	vod *vod.Library
 
 	// cfg serialises the writers and guards the fields below.
 	cfg           sync.Mutex
@@ -171,6 +180,14 @@ func New(path string, opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Abs cleans and never follows a link: the check is lexical (R-V18).
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, errors.New("server: new: the working directory cannot be read to resolve the config file's path")
+	}
+	if errs := config.CheckPaths(parsed.Doc, abs); errs != nil {
+		return nil, config.Errors(errs)
+	}
 	sec := parsed.Doc.Server.Resolved()
 	if err := sec.CheckFiles(); err != nil {
 		return nil, err
@@ -200,6 +217,7 @@ func New(path string, opt Options) (*Server, error) {
 		log:      log,
 		parseOpt: parseOpt,
 		started:  sec,
+		path:     abs,
 		file:     file,
 		assets:   assets,
 		assetsOn: sec.AssetsDir != "",
@@ -240,6 +258,7 @@ func New(path string, opt Options) (*Server, error) {
 		Open:          opt.Open,
 		TranscoderEnv: opt.TranscoderEnv,
 		RootCAs:       opt.RootCAs,
+		VOD:           parsed.Mounts,
 	}
 	// The play app is both RTMP listeners': with only the RTMPS one on, an
 	// rtmps listen input must still stay out of it.
@@ -250,10 +269,12 @@ func New(path string, opt Options) (*Server, error) {
 	env.RTSPPlay, env.RTSPSPlay = s.addrs.RTSP, s.addrs.RTSPS
 	env.SRTPlay = s.addrs.SRT
 	m := stream.NewManager(env)
+	s.vod = vod.NewLibrary(m.VOD)
 
 	reg := &metrics.Registry{}
 	a, err := api.New(api.Options{
 		Backend: s,
+		VOD:     s,
 		Users:   s.users.Load,
 		Limiter: auth.NewLimiter(nil),
 		Metrics: reg.Handler(),
@@ -310,13 +331,14 @@ func New(path string, opt Options) (*Server, error) {
 		s.loadErrs = append(s.loadErrs, logging.Scrub(e.Error()))
 	}
 	s.skipped = len(skipped) > 0
-	// Load fails only on a manager that is closed or not empty, which this
-	// new one is not.
-	left, _ := m.Load(parsed.Doc.Streams)
+	// LoadSet fails only on a manager that is closed or not empty, which
+	// this new one is not.
+	left, _ := m.LoadSet(stream.Set{Streams: parsed.Doc.Streams, VOD: parsed.Mounts})
 	s.loadErrs = append(s.loadErrs, stoppedTexts(left)...)
 	for _, e := range s.loadErrs {
 		log.Error("server: config: " + e)
 	}
+	s.warnMounts(vod.Mounts{}, parsed.Mounts)
 	warnAPI(log, s.addrs.API)
 	s.manager.Store(m)
 	s.publish()

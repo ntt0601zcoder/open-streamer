@@ -108,6 +108,11 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	if err != nil {
 		return api.ApplyResult{}, err
 	}
+	// No path of the config may contain another (R-V18): the API answers
+	// config.Errors 422 invalid_config, and nothing is applied.
+	if errs := config.CheckPaths(p.Doc, s.path); errs != nil {
+		return api.ApplyResult{}, config.Errors(errs)
+	}
 	// commit runs inside Replace, after every stream was judged.
 	commit := func() error {
 		if !write || bytes.Equal(text, s.applied) {
@@ -115,10 +120,15 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		}
 		return s.file.Write(text) // ErrStale if the file changed since the stale check
 	}
-	out, err := s.Manager().Replace(ctx, p.Doc.Streams, commit)
+	// The mounts change with the streams, in one edit (R-V16): a mount
+	// that a stream with a supervisor names cannot go unless the same text
+	// moves the stream off it.
+	before := s.Manager().VOD()
+	out, err := s.Manager().ReplaceSet(ctx, stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts}, commit)
 	if err != nil {
 		return api.ApplyResult{}, err // nothing applied, nothing written
 	}
+	s.warnMounts(before, p.Mounts)
 	// After a successful commit Replace never fails, so from here on the
 	// bookkeeping always runs, also when ctx has ended: the client hanging
 	// up changes nothing.
