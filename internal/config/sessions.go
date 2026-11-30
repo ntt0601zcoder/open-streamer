@@ -77,11 +77,20 @@ func (s Sessions) check() []error {
 	return append(errs, checkProxies(s.TrustedProxies)...)
 }
 
+// placeholderPrefix starts the placeholder secrets of the example config
+// and the README, in any case: such a secret is published, and anyone could
+// mint play tokens with it.
+const placeholderPrefix = "replace-with"
+
 // checkTokenSecret checks the token secret (R-SE3): not the mask nor
-// holding it, 16 to 256 bytes of 0x21 to 0x7E. Its errors never quote it.
+// holding it, not a placeholder (placeholderPrefix), 16 to 256 bytes of
+// 0x21 to 0x7E. Its errors never quote it.
 func checkTokenSecret(s string) error {
 	if strings.Contains(s, redact.Mask) {
 		return errors.New(msgMask)
+	}
+	if len(s) >= len(placeholderPrefix) && strings.EqualFold(s[:len(placeholderPrefix)], placeholderPrefix) {
+		return errors.New("is a placeholder from the documentation; make a secret with openssl rand -hex 32")
 	}
 	for i := range len(s) {
 		if c := s[i]; c < 0x21 || c > 0x7e {

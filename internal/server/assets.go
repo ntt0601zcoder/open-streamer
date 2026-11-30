@@ -17,6 +17,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/asset"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 )
 
 // The font probe (R-E8): `<transcoder> -probe font FILE`.
@@ -50,7 +51,8 @@ var fontProbeLimit = 10 * time.Second
 // with the reason of its stdout line "font: …", or death by a signal that
 // is not the context's kill. Anything else (another status, the limit, an
 // end of ctx, an exec error) says nothing about the font and is an error,
-// whose text names the binary and the status but never the temp path. The
+// whose text names the binary by its config key (transcode.BinaryKey) and
+// the status, never the binary's path or the temp path: the API logs it. The
 // end of the caller's own ctx is that ctx's error, and the limit is an
 // error of its own: the server tells a client that hung up from a probe
 // that ran out of time.
@@ -70,14 +72,15 @@ func fontProber(binary string, env []string, limit time.Duration) func(ctx conte
 		// A context kill is a SIGKILL: it must not read as a crash on the
 		// font, so the context is asked before the wait status.
 		if perr := parent.Err(); perr != nil {
-			return false, "", fmt.Errorf("server: probe font with %s: %w", binary, perr)
+			return false, "", fmt.Errorf("server: probe font with %s: %w", transcode.BinaryKey, perr)
 		}
 		if ctx.Err() != nil {
-			return false, "", fmt.Errorf("server: probe font with %s: no verdict within %s", binary, limit)
+			return false, "", fmt.Errorf("server: probe font with %s: no verdict within %s", transcode.BinaryKey, limit)
 		}
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			return false, "", fmt.Errorf("server: probe font: %w", err) // the exec error names the binary
+			// The exec error names the binary's path: its text names the key.
+			return false, "", fmt.Errorf("server: probe font: %s", logging.HidePaths(err, transcode.BinaryKey))
 		}
 		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 			return true, probeCrashed, nil
@@ -85,7 +88,7 @@ func fontProber(binary string, env []string, limit time.Duration) func(ctx conte
 		if exit.ExitCode() == exitProbeFailed {
 			return true, probeReason(out.Bytes()), nil
 		}
-		return false, "", fmt.Errorf("server: probe font with %s: %s", binary, exit.ProcessState)
+		return false, "", fmt.Errorf("server: probe font with %s: %s", transcode.BinaryKey, exit.ProcessState)
 	}
 }
 

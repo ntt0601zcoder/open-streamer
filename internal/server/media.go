@@ -39,6 +39,11 @@ type mediaRoute struct {
 
 // mediaHandler is the handler of the media listener: the mux of
 // mediaRoutes.
+//
+// Never register a route on this mux directly (mux.Handle, mux.HandleFunc):
+// TestServerEveryMediaRouteGated reads mediaRoutes(), not the mux, so such a
+// route would escape both the play gate and the test. Add it to
+// mediaRoutes.
 func (s *Server) mediaHandler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.mediaRoutes() {

@@ -448,7 +448,7 @@ func (s *Supervisor) fail(prefix string, err error) string {
 
 // binaryKey is what a status and an event say in place of the
 // transcoder's path.
-const binaryKey = "server.transcoder.binary"
+const binaryKey = transcode.BinaryKey
 
 // binaryForms returns the forms the transcoder's path bin takes in a spawn
 // error, longest first and without repeats: a path as given and absolute;

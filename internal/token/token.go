@@ -36,6 +36,18 @@ type Claims struct {
 	ID      string // "" for none
 }
 
+// ExpiresAfter is the expiry of a token valid for ttl from now: now + ttl
+// rounded up to the second (a token's precision), so the token never
+// lives less than ttl.
+func ExpiresAfter(now time.Time, ttl time.Duration) time.Time {
+	at := now.Add(ttl)
+	exp := at.Truncate(time.Second)
+	if exp.Before(at) {
+		exp = exp.Add(time.Second)
+	}
+	return time.Unix(exp.Unix(), 0)
+}
+
 // The errors of Verify. Each is a constant text that quotes nothing.
 var (
 	ErrMalformed = errors.New("token: malformed")

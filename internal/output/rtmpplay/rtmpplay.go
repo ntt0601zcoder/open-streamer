@@ -234,6 +234,9 @@ func (s *Server) serve(ctx context.Context, conn *rtmp.ServerConn, name string, 
 
 	p := &player{c: &s.live, conn: conn, mux: flv.NewMuxer(), sess: sess}
 	why := p.run(ctx, sub)
+	// A revoke the service made counts as this end. One that comes after
+	// this check (after the player's own end) is counted by the service's
+	// revoke counter only, and CloseWith below is then a no-op.
 	if sess.Revoked() != "" {
 		why = endRevoked
 	}

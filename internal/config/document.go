@@ -56,7 +56,8 @@ type User struct {
 	Role     string `yaml:"role"`     // "viewer", "editor" or "token"
 	Password string `yaml:"password"` // a hash made by openstreamer hash-password
 	// Streams, optional, are the only streams the user may mint a token for
-	// (R-SE21); absent, every stream. A document without it is written
+	// (R-SE21); absent or null (`streams:` with no value), every stream; an
+	// empty list is refused. A document without it is written
 	// without it, as before.
 	Streams []string `yaml:"streams,omitempty"`
 }

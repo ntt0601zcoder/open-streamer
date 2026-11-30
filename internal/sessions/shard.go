@@ -13,8 +13,11 @@ import (
 // numShards is the number of shards; a power of two.
 const numShards = 64
 
-// shard is one of the 64 parts of the records. Its mutex is a leaf: no
-// call out of the package and no other lock is taken under it.
+// shard is one of the 64 parts of the records. No call out of the package
+// is made under its mutex, and the only locks taken under it are servedMu
+// and streamsMu, by an inferred open's newSession on a served name or a
+// stream seen for the first time; neither is held while a shard's mutex is
+// taken, so the order is one way.
 type shard struct {
 	mu       sync.Mutex
 	byID     map[string]*Session

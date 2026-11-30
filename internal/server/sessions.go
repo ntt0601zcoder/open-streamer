@@ -148,7 +148,7 @@ func onOutputs(o spec.Outputs) []sessions.Output {
 // each output that is on, zero included; {} for a stopped stream.
 func (s *Server) statusSessions(st stream.Status) map[string]int {
 	out := map[string]int{}
-	if st.State == "stopped" {
+	if st.Stopped() {
 		return out
 	}
 	counts := s.sessions.Counts(st.Name)

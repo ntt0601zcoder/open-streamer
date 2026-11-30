@@ -105,10 +105,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
 )
+
+// BinaryKey is the config key of the child's binary (Options.Binary): a
+// log line names it in place of the binary's path.
+const BinaryKey = "server.transcoder.binary"
 
 // Delay is the rendition delay D in 90 kHz ticks (ruling R-M4c): every
 // rendition frame and anchor is presented at source time + Delay.
@@ -785,7 +790,8 @@ func (s *run) spawn() {
 	c, err := t.startChild(&s.wg)
 	if err != nil {
 		t.update(func(st *Stats) { st.Exits++ })
-		t.log.Warn("transcode: spawn failed", "err", err)
+		// The error names the binary's path: the log names its config key.
+		t.log.Warn("transcode: spawn failed", "err", logging.HidePaths(err, BinaryKey))
 		t.emit(Event{Kind: EventExited, Err: err})
 		s.r.childExited()
 		s.scheduleRespawn(0)

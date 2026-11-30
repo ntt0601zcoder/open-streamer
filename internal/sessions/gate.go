@@ -239,13 +239,7 @@ func (s *Service) Mint(stream string, ttl time.Duration, id string) (text string
 	if ttl == 0 {
 		ttl = min(defaultTokenTTL, maxTTL)
 	}
-	// Rounded up to the second, so the token never lives less than ttl.
-	at := s.now().Add(ttl)
-	exp := at.Truncate(time.Second)
-	if exp.Before(at) {
-		exp = exp.Add(time.Second)
-	}
-	exp = time.Unix(exp.Unix(), 0)
+	exp := token.ExpiresAfter(s.now(), ttl)
 	text, err = token.Sign(set.Secret, token.Claims{Action: token.Play, Stream: stream, Expires: exp, ID: id})
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("sessions: mint: %w", err)

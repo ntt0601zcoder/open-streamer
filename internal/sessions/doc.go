@@ -44,7 +44,9 @@
 // token are never stored, only their hash.
 //
 // Shards. The records live in 64 shards, each a mutex over two maps (by ID,
-// and by key for the inferred ones); a shard's mutex is a leaf. An
+// and by key for the inferred ones). Under a shard's mutex no call leaves
+// the package, and only servedMu and streamsMu are taken (an inferred
+// open's first sight of a name), never the reverse. An
 // inferred session's shard is chosen by its viewer (the key without the
 // output), so a viewer's hls and dash sessions share one shard, and its
 // ID's first byte names that shard, so Get and Kick find it. Session.Add,
@@ -68,8 +70,10 @@
 // its key skips, publishes, and then promotes it, so no session.ended
 // precedes its start and concurrent first requests of one key make one
 // session. Inferred
-// sessions ask a token bucket (EventRate a second, EventBurst) once, at
-// their open: without a token neither of their events is published.
+// and HTTP-TS sessions ask a token bucket (EventRate a second, EventBurst)
+// once, at their open: without a token neither of their events is
+// published. Those are the sessions a client opens per request; the other
+// outputs' listener caps bound theirs.
 // When Run's context ends, every record still there is removed and its
 // session.ended published with the reason shutdown.
 //

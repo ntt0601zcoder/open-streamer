@@ -14,6 +14,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
 )
@@ -126,15 +127,18 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, asset.ErrPrecondition):
 		writeError(w, http.StatusPreconditionFailed, codePrecondition, "the If-Match or If-None-Match condition does not hold", nil)
 	case errors.Is(err, asset.ErrWrite):
-		// Its text names the directory: it is the operator's, in the log,
-		// and the client gets a fixed message. A failure after the rename
-		// leaves the new bytes in place.
-		a.log.Error("api: the asset was not written", "error", logging.Scrub(err.Error()))
+		// Its cause is the operator's, in the log, with the directory named
+		// by its config key (no log line holds a host path); the client
+		// gets a fixed message. A failure after the rename leaves the new
+		// bytes in place.
+		a.log.Error("api: the asset was not written", "error", logging.HidePaths(err, "server.assets_dir"))
 		writeError(w, http.StatusInternalServerError, codeAssetWrite, "the asset could not be written; the cause is in the server's log", nil)
 	case errors.Is(err, asset.ErrProbe):
-		// The probe could not judge the font (it says nothing about it);
-		// its error can name a temp path, so it is only logged.
-		a.log.Error("api: the font probe did not run", "error", logging.Scrub(err.Error()))
+		// The probe could not judge the font (it says nothing about it).
+		// Only logged, with the binary named by its config key: the
+		// server's prober names no path, and a path an exec error carries
+		// is hidden here too.
+		a.log.Error("api: the font probe did not run", "error", logging.HidePaths(err, transcode.BinaryKey))
 		writeError(w, http.StatusServiceUnavailable, codeProbeFailed, "the font could not be checked; try again", nil)
 	case errors.Is(err, ErrSkippedEntries):
 		writeError(w, http.StatusConflict, codeSkipped,

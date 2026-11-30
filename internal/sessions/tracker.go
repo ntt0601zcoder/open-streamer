@@ -17,7 +17,8 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 )
 
-// The rate of inferred sessions' events (R-SE18).
+// The rate of the events of inferred and HTTP-TS sessions (R-SE18): the
+// outputs a client opens a session of per request, with no listener cap.
 const (
 	EventRate  = 50 // a second
 	EventBurst = 200
@@ -312,15 +313,15 @@ func (s *Service) openInferred(key httpKey, g Grant) *Session {
 	return x
 }
 
-// promote publishes the pending x's session.started (an inferred session
-// asks the bucket first) with no lock held, then makes it a record that
-// every reader sees.
+// promote publishes the pending x's session.started (an inferred or an
+// HTTP-TS session asks the bucket first: limited) with no lock held, then
+// makes it a record that every reader sees.
 func (s *Service) promote(x *Session) {
 	if s.pendingHook != nil {
 		s.pendingHook(x)
 	}
 	announce := true
-	if x.inferred {
+	if x.limited() {
 		announce = s.takeEvent()
 		if !announce {
 			s.suppressed.Add(1)
@@ -345,7 +346,13 @@ func (s *Service) promote(x *Session) {
 	x.sh.mu.Unlock()
 }
 
-// takeEvent takes a token from the bucket of inferred sessions' events.
+// limited reports whether x's events take from the bucket: an inferred
+// session, or an HTTP-TS one, which a client opens per GET and which no
+// listener cap bounds. RTMP, RTSP and SRT sessions are bounded by their
+// listeners' caps.
+func (x *Session) limited() bool { return x.inferred || x.g.Output == HTTPTS }
+
+// takeEvent takes a token from the bucket of limited sessions' events.
 func (s *Service) takeEvent() bool {
 	now := s.now()
 	s.bucketMu.Lock()
@@ -376,12 +383,24 @@ func (s *Service) removeLocked(x *Session) {
 	}
 }
 
+// markRevoked sets the reason Revoked returns. The revoke's winning CAS
+// calls it before it unlocks the shard, so an output that ends after that
+// unlock reads the revoke, not its own reason.
+func (x *Session) markRevoked(reason string) { x.revoked.Store(&reason) }
+
+// markEnd marks x revoked with the sweep's reason r, unless r is Idle (an
+// idle reap is no revoke).
+func markEnd(x *Session, r string) {
+	if r != Idle {
+		x.markRevoked(r)
+	}
+}
+
 // finish does what follows a removal, with no lock held: the revoke's
-// mark and count, session.ended for an announced session, and the kick.
+// count (its mark was set under the lock), session.ended for an announced
+// session, and the kick.
 func (s *Service) finish(x *Session, reason string, revoke bool) {
 	if revoke {
-		r := reason
-		x.revoked.Store(&r)
 		if i := revokeIndex(reason); i >= 0 {
 			s.revokedN[x.out][i].Add(1)
 		}
@@ -445,6 +464,7 @@ func (s *Service) Kick(id string) bool {
 		sh.mu.Unlock()
 		return false
 	}
+	x.markRevoked(Kicked)
 	s.removeLocked(x)
 	sh.mu.Unlock()
 	s.addHold(x.g.hold, s.now())
@@ -491,6 +511,7 @@ func (s *Service) Sweep(now time.Time) {
 				continue
 			}
 			if r := verdict(x, at, idle, gen); r != "" && x.ended.CompareAndSwap(false, true) {
+				markEnd(x, r)
 				s.removeLocked(x)
 				s.ends = append(s.ends, ending{x: x, reason: r})
 			}
@@ -513,6 +534,7 @@ func (s *Service) Sweep(now time.Time) {
 				k := len(s.ends) - n
 				for _, e := range s.ends[k:] {
 					if e.x.ended.CompareAndSwap(false, true) {
+						markEnd(e.x, e.reason)
 						s.removeLocked(e.x)
 						s.ends[k] = e
 						k++

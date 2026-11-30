@@ -60,5 +60,5 @@ func (s *Service) Collect(w *metrics.Writer) {
 	w.Counter("openstreamer_sessions_untracked_total",
 		"HLS and DASH sessions served without a record, past the most records.", float64(s.untracked.Load()))
 	w.Counter("openstreamer_sessions_events_suppressed_total",
-		"HLS and DASH sessions whose events the rate limit left out.", float64(s.suppressed.Load()))
+		"HLS, DASH and HTTP-TS sessions whose events the rate limit left out.", float64(s.suppressed.Load()))
 }

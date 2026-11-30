@@ -755,6 +755,13 @@ func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
 		ended()
 	}
 	why := classify(ctx, st, err)
+	if sess.Revoked() != "" {
+		// The service ended the session (a kick, an expiry): that is the
+		// end, whatever ended the stream first, so this counter and the
+		// service's revoke counter agree, as on RTMP and RTSP. A revoke
+		// that comes after this check is counted by the service only.
+		why = endRevoked
+	}
 	if why == endCodecChange || why == endHubClosed {
 		t := time.NewTimer(drainTime(conn, s.opt.Latency))
 		select {

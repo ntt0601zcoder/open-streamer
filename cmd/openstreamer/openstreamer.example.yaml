@@ -158,6 +158,7 @@ users:
 # sessions:
 #   # The HMAC key of play tokens, write-only; 16 to 256 bytes. A new one
 #   # invalidates every token signed with the old one. Needed by play_auth.
+#   # The placeholder below is refused: put the output of openssl rand -hex 32.
 #   token_secret: "replace-with-a-token-secret-from-openssl-rand-hex-32"
 #   # How long an HLS or DASH viewer may ask for nothing, 5 to 3600 s.
 #   idle_timeout_sec: 30

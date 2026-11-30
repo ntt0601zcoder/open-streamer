@@ -242,8 +242,14 @@ func (a *API) mintToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeBadRequest, "ttl_sec is over sessions.max_token_ttl_sec", nil)
 		return
 	default:
-		// token.Sign refused a claim: the stream is a valid name, so it is
-		// the id. Its text is not written, so the answer never holds it.
+		// token.Sign refused a claim. Sign fails only for a bad claim or a
+		// bad secret, and neither can be here but the id: the stream is a
+		// name the config holds (spec.ValidName, checked above), and the
+		// secret in force passed config's check (16 to 256 bytes, the same
+		// bounds as token's), so it is the id. sessions'
+		// TestMintSignFailsOnlyForID and config's
+		// TestTokenSecretBoundsMatchToken pin both. Its text is not
+		// written, so the answer never holds it.
 		writeError(w, http.StatusBadRequest, codeBadRequest, "id is 1 to 64 of A-Z a-z 0-9 _ -", nil)
 		return
 	}

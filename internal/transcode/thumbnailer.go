@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
@@ -299,7 +300,7 @@ func (s *thumbRun) spawn() {
 	c, err := t.startChild(&s.wg)
 	if err != nil {
 		t.update(func(st *ThumbnailerStats) { st.Exits++ })
-		t.log.Warn("transcode: thumbnailer: spawn failed", "err", err)
+		t.log.Warn("transcode: thumbnailer: spawn failed", "err", logging.HidePaths(err, BinaryKey))
 		t.emit(Event{Kind: EventExited, Err: err})
 		s.respawn = t.opt.After(s.backoff.next(0))
 		return

@@ -89,7 +89,9 @@ func signTokenText(args []string, now time.Time) (string, error) {
 	case idSet && *id == "":
 		return "", errSignEmptyID
 	}
-	c.Expires = now.Add(*ttl)
+	// Rounded up to the second, as the API's mint does: the token never
+	// lives less than -ttl.
+	c.Expires = token.ExpiresAfter(now, *ttl)
 
 	raw, err := config.ReadFile(*path)
 	if err != nil {

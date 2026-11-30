@@ -59,6 +59,9 @@ type Status struct {
 	Pushes      []Push         `json:"pushes,omitempty"`
 }
 
+// Stopped reports whether no supervisor runs the stream (state "stopped").
+func (st Status) Stopped() bool { return st.State == stateStopped }
+
 // Track is one live track of the source hub.
 type Track struct {
 	Track int    `json:"track"`
