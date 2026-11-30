@@ -13,8 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
@@ -105,6 +107,14 @@ type Supervisor struct {
 	// them outside them.
 	setWatermark func(*transcode.Transcoder, *picture.Watermark) error
 	setInputs    func(context.Context, []string) error
+	// sinkOf, when set, returns the sink the packager of the stream's name
+	// is handed in place of a feed that has just begun, with the session it
+	// began; onRecording, when set, is called where a recording starts
+	// (started true, reason "") and stops (the reason Feed.Close returned).
+	// They are seams for the tests of the recording; nothing sets them
+	// outside them.
+	sinkOf      func(*dvr.Feed, dvr.Session) live.Sink
+	onRecording func(started bool, reason string)
 
 	// mu guards what Status, Shot and Collect read. Only the Run goroutine
 	// writes spec, cur and pushes, so it reads them without mu.
@@ -178,6 +188,10 @@ func cloneSpec(sp spec.Stream) spec.Stream {
 	if sp.Thumbnail != nil {
 		th := *sp.Thumbnail
 		c.Thumbnail = &th
+	}
+	if sp.DVR != nil {
+		d := *sp.DVR
+		c.DVR = &d
 	}
 	c.Outputs.Push = append([]spec.Push(nil), sp.Outputs.Push...)
 	return c
@@ -282,6 +296,9 @@ func (s *Supervisor) Run(ctx context.Context) {
 		} else {
 			// Starts the outputs and publishes the View.
 			s.reattach(g, spec.Outputs{}, s.spec.Outputs) //nolint:contextcheck // the outputs run under g's context, a child of ctx
+			// Then the recording: a new session, on the packager of the
+			// stream's name (started here when neither HLS nor DASH is on).
+			s.syncDVR(g, s.spec) //nolint:contextcheck // the packagers run under g's context, a child of ctx
 			s.answerRebuilds()
 			reason, msg = s.serve(ctx, g)
 			lived = s.now().Sub(g.started)

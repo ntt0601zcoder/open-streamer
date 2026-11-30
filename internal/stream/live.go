@@ -25,6 +25,7 @@ const (
 	prefixWatermark = "watermark: "
 	prefixInputs    = "inputs: "
 	prefixInput     = "input " // "input N: ", an input's failure
+	prefixDVR       = "dvr: "  // a recording that could not start
 )
 
 // Refresh makes the running generation build its watermark again from the
@@ -92,8 +93,8 @@ func sameWatermark(a, b spec.Stream) bool {
 }
 
 // applyLive takes g from old to new, which differ in the inputs, the
-// watermark, the audio language and maybe the outputs, without ending a
-// session (R-E3, R-E4, R-L5).
+// watermark, the audio language, the DVR and maybe the outputs, without
+// ending a session (R-E3, R-E4, R-L5, R-DV5).
 // Run goroutine only. It never holds s.mu across a call into the pipeline or
 // the transcoder: SetSources waits for the pipeline's loop, whose OnEvent
 // takes s.mu, and Status must not wait behind either.
@@ -144,6 +145,14 @@ func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 		for _, r := range g.packs {
 			r.p.SetAudioLanguage(new.AudioLanguage)
 		}
+	}
+	// 6. The recording, last: step 4 kept the packagers running while a
+	// feed is on, so turning DVR off with HLS and DASH off flushes them
+	// here. A change of the hours or of the cap alone does nothing here
+	// (R-DV5): the library applies it. A recording that could not start is
+	// tried again at any live edit.
+	if old.Recorded() != new.Recorded() || (new.Recorded() && g.feed == nil) {
+		s.syncDVR(g, new)
 	}
 }
 

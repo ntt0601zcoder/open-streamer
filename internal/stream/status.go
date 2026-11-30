@@ -23,7 +23,7 @@ type View struct {
 	Gen     uint64                    // the generation, from 1; 0 between generations
 	Outputs spec.Outputs              // the outputs that are on
 	Single  map[string]*hub.Hub       // served name → the hub of HTTP-TS, RTMP, RTSP, SRT and push
-	Packs   map[string]*live.Packager // served name → its packager; empty while neither HLS nor DASH is on
+	Packs   map[string]*live.Packager // served name → its packager; empty while neither HLS nor DASH is on and nothing is recorded
 	Source  *hub.Hub                  // the source hub: copy://<name>
 }
 
@@ -44,7 +44,7 @@ type Status struct {
 	Since       time.Time    `json:"since"`                   // when the generation started
 	Restarts    uint64       `json:"restarts"`                // rebuilds after a failure
 	Rebuilds    uint64       `json:"rebuilds"`                // rebuilds for an edit
-	LastError   string       `json:"last_error,omitempty"`    // scrubbed; prefixed "input N: ", "inputs: ", "watermark: ", "transcoder: ", "thumbnailer: " or "build: "
+	LastError   string       `json:"last_error,omitempty"`    // scrubbed; prefixed "input N: ", "inputs: ", "watermark: ", "transcoder: ", "thumbnailer: ", "dvr: " or "build: "
 	LastErrorAt *time.Time   `json:"last_error_at,omitempty"` // when LastError was recorded
 	Served      []string     `json:"served"`
 	Outputs     spec.Outputs `json:"outputs"` // push URLs redacted

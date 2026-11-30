@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
+	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
@@ -92,6 +93,10 @@ type Env struct {
 	// streams' lifecycle on (R-W5); nil publishes nothing. Publish never
 	// waits on a consumer.
 	Events *events.Bus
+	// DVR is the server's recording library; nil when the server runs
+	// without dvr.dir. A stream that asks for a recording then runs without
+	// one, and says so in its last error (R-DV4).
+	DVR *dvr.Library
 
 	// mounts returns the mounts in force, which a VOD reader opens its
 	// file through at every pass: the Manager's VOD. nil means VOD.

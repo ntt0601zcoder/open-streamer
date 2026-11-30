@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
@@ -28,11 +30,16 @@ import (
 // one per rendition and its own.
 const packQueue = 1024
 
+// packTarget is every packager's segment target, 2 s in 90 kHz ticks: a
+// recording's session is known before its packager starts.
+const packTarget = 180000
+
 // errEnded is the failure of a part that returned without an error while
 // its generation was live.
 var errEnded = errors.New("ended")
 
-// packSpec is one packager a generation runs while HLS or DASH is on.
+// packSpec is one packager a generation runs while HLS or DASH is on, or
+// while it records.
 type packSpec struct {
 	name  string // the served name
 	hub   *hub.Hub
@@ -105,6 +112,12 @@ type generation struct {
 	packs  map[string]*packRun         // by served name
 	pushes map[string]*pushRun         // by URL
 	ready  map[string]*rtmppush.Pusher // built with the generation, started at its first attach
+
+	// The recording: Run goroutine only. feed is the session the packager
+	// of the stream's name records to, nil while none; sink is what that
+	// packager is handed for it (the feed, unless a test's seam wraps it).
+	feed *dvr.Feed
+	sink live.Sink
 }
 
 func newGeneration(ctx context.Context, n uint64, started time.Time) *generation {
@@ -448,14 +461,15 @@ func hasPush(o spec.Outputs, url string) bool {
 // A field added to spec.Outputs must be handled here (and in off, when it is
 // a session output): TestReattachCoversEveryOutput fails until it is.
 func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
-	// 1. The packagers serve HLS and DASH alike: they run while either is
-	// on, and an edit that keeps either touches none.
-	want, have := new.HLS || new.DASH, old.HLS || old.DASH
+	// 1. The packagers serve HLS and DASH alike, and feed the recording:
+	// they run while either is on or a feed is, and an edit that keeps
+	// either touches none.
+	want, have := new.HLS || new.DASH || g.feed != nil, len(g.packs) > 0
 	switch {
 	case want && !have:
 		s.startPackagers(g)
 	case !want && have:
-		g.stopPackagers()
+		s.stopPackagers(g, dvr.StopDVROff) // no feed is on: nothing is closed
 	}
 	// 2. The pushes, keyed by URL.
 	for _, p := range old.Push {
@@ -533,11 +547,16 @@ func (s *Supervisor) publish(g *generation, o spec.Outputs) {
 // which is HLS and DASH turned on in the middle of a stream, joins it. Each
 // starts with the audio language of the spec in force (R-L5): s.spec is
 // read unlocked, as build does, since the Run goroutine is its only writer.
+// The packager of the stream's name starts with g's sink, if any, so that
+// its first segment is recorded (R-DV3); the others never have one.
 func (s *Supervisor) startPackagers(g *generation) {
 	for _, ps := range g.packSpecs {
-		opt := live.Options{Join: ps.hub.Live(), AudioLanguage: s.spec.AudioLanguage}
+		opt := live.Options{Target: packTarget, Join: ps.hub.Live(), AudioLanguage: s.spec.AudioLanguage}
 		if ps.abr {
 			opt.ABR, opt.Logger = true, s.log
+		}
+		if ps.name == s.name {
+			opt.Sink = g.sink
 		}
 		ctx, cancel := context.WithCancel(g.ctx)
 		r := &packRun{
@@ -554,8 +573,11 @@ func (s *Supervisor) startPackagers(g *generation) {
 	}
 }
 
-// stopPackagers stops every packager of g and waits for it.
-func (g *generation) stopPackagers() {
+// stopPackagers stops every packager of g and waits for it. With a feed
+// on, the packager of the stream's name then packages its open segment,
+// which reaches the feed, before its sink is removed and the feed is closed
+// with reason (R-DV20).
+func (s *Supervisor) stopPackagers(g *generation, reason string) {
 	for _, r := range g.packs {
 		r.cancel()
 		r.sub.Close()
@@ -563,7 +585,132 @@ func (g *generation) stopPackagers() {
 	for _, r := range g.packs {
 		<-r.done
 	}
+	if g.feed != nil {
+		if r := g.packs[s.name]; r != nil {
+			r.p.Flush()
+			r.p.SetSink(nil)
+		}
+		s.closeFeed(g, reason)
+	}
 	clear(g.packs)
+}
+
+// syncDVR makes g record, or stop recording, as sp asks. Run goroutine
+// only. Recorder and Begin do no I/O (R-DV22): a recording whose files
+// cannot be written runs, and says so in the library's Info.
+func (s *Supervisor) syncDVR(g *generation, sp spec.Stream) {
+	switch {
+	case sp.Recorded() && g.feed == nil:
+		s.beginDVR(g, sp)
+	case !sp.Recorded():
+		s.clearErr(prefixDVR)
+		if g.feed == nil {
+			return
+		}
+		if !sp.Outputs.HLS && !sp.Outputs.DASH {
+			// Nothing else needs the packagers.
+			s.stopPackagers(g, dvr.StopDVROff)
+			s.publish(g, sp.Outputs)
+			return
+		}
+		// HLS or DASH keeps the packagers: the open segment stays theirs. A
+		// segment being packaged as the sink goes may still reach the
+		// closed feed, which drops it.
+		if r := g.packs[s.name]; r != nil {
+			r.p.SetSink(nil)
+		}
+		s.closeFeed(g, dvr.StopDVROff)
+	}
+}
+
+// errNoLibrary is the last error of a stream that asks for a recording on
+// a server without dvr.dir.
+var errNoLibrary = errors.New("the server runs without dvr.dir")
+
+// beginDVR begins g's recording of sp: a session on the packager of the
+// stream's name, whose target and ABR it takes, which is started with the
+// feed in its options when no packager runs. A recording that cannot begin
+// is the last error, prefixed prefixDVR; it is tried again at the next
+// generation or live edit.
+func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
+	if s.env.DVR == nil {
+		s.fail(prefixDVR, errNoLibrary)
+		return
+	}
+	rec, err := s.env.DVR.Recorder(s.name)
+	if err != nil {
+		// Its error says "dvr: " already: the last error says it once.
+		s.fail(prefixDVR, errors.New(strings.TrimPrefix(err.Error(), prefixDVR)))
+		s.log.Warn("stream: not recorded", "err", err)
+		return
+	}
+	r := g.packs[s.name]
+	sess := dvr.Session{Target: packTarget, ABR: g.packSpecs[0].abr} // packSpecs[0] is the stream's name's
+	if r != nil {
+		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR()}
+	}
+	g.feed = rec.Begin(sess, limitsOf(sp))
+	g.sink = g.feed
+	if s.sinkOf != nil {
+		g.sink = s.sinkOf(g.feed, sess)
+	}
+	s.recordingStarted()
+	if r != nil {
+		r.p.SetSink(g.sink)
+	} else {
+		s.startPackagers(g)
+		s.publish(g, sp.Outputs)
+	}
+	s.clearErr(prefixDVR)
+}
+
+// closeFeed closes g's feed with reason.
+func (s *Supervisor) closeFeed(g *generation, reason string) {
+	stored := g.feed.Close(reason) // server_stopped once the library is stopping
+	g.feed, g.sink = nil, nil
+	s.recordingStopped(stored)
+}
+
+// recordingStarted is where a recording has started: a session has begun.
+//
+// Task 12 publishes recording.started here, on s.env.Events (R-DV24); the
+// event kinds do not exist yet.
+func (s *Supervisor) recordingStarted() {
+	if s.onRecording != nil {
+		s.onRecording(true, "")
+	}
+}
+
+// recordingStopped is where a recording has stopped: a session was closed,
+// for reason, the one Feed.Close returned.
+//
+// Task 12 publishes recording.stopped with reason here, on s.env.Events
+// (R-DV24); the event kinds do not exist yet.
+func (s *Supervisor) recordingStopped(reason string) {
+	if s.onRecording != nil {
+		s.onRecording(false, reason)
+	}
+}
+
+// limitsOf returns sp's limits: its retention_hours, and max_size_mb in
+// bytes.
+func limitsOf(sp spec.Stream) dvr.Limits {
+	if sp.DVR == nil {
+		return dvr.Limits{}
+	}
+	return dvr.Limits{RetentionHours: sp.DVR.RetentionHours, MaxBytes: int64(sp.DVR.MaxSizeMB) << 20}
+}
+
+// stopOf is the reason a generation's recording stops when it is torn
+// down for reason: the library says server_stopped instead once it is
+// stopping.
+func stopOf(reason stop) string {
+	switch reason {
+	case stopCtx:
+		return dvr.StopStreamStopped
+	case stopEdit, stopFailed:
+	}
+	return dvr.StopStreamRestarted
 }
 
 // startPush starts the pusher of url on h, built with opt unless the
@@ -605,7 +752,8 @@ func (g *generation) stopPush(url string) {
 // and RTMP publish routes of this generation are free before the next one,
 // or the next supervisor of this name, builds. The transcoder and the
 // thumbnailer follow (they close the rendition and presentation hubs), then
-// the packagers and the pushers.
+// the packagers, which flush the recording's last segment and close its
+// feed, and the pushers.
 func (s *Supervisor) teardown(g *generation, reason stop) {
 	s.view.Store(&View{})
 	s.release(g, reason)
@@ -613,7 +761,7 @@ func (s *Supervisor) teardown(g *generation, reason stop) {
 	g.source.Close()
 	<-g.pipeDone
 	g.waitRunners()
-	g.stopPackagers()
+	s.stopPackagers(g, stopOf(reason))
 	for url := range g.pushes {
 		g.stopPush(url)
 	}
