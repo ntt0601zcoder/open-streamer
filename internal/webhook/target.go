@@ -97,7 +97,15 @@ func newSink(t Target, s *Service, root string) sink {
 // queue; where is what its logs show of the target (Status.Target). It
 // ends with ctx (its drain context) or, in the stop mode, when the queue
 // is empty or an attempt fails. On a cancel it leaves the queue as it is:
-// the pinned batch stays for the next generation.
+// the pinned batch stays for the next generation, its failed attempts
+// with it.
+//
+// A batch gets at most max_attempts attempts: after the last one fails it
+// is dropped (DropAttempts), and the next batch comes after the backoff,
+// which only a success resets. The queue keeps the tries, so a worker of
+// the next generation, after an edit of max_attempts, decides with the
+// new value: a head that already failed that many attempts is dropped
+// without another one. A cancelled attempt is not counted.
 //
 // Whatever way it returns, it passes on a wakeup: the token it may have
 // taken from ready can be the next generation's. A spare token is
@@ -108,6 +116,7 @@ func (s *Service) work(ctx context.Context, t Target, where string, e *entry, sk
 	q, c := e.q, e.c
 	defer q.notify()
 	bmax, bwait := max(sk.batchMax(), 1), sk.batchWait()
+	limit := t.maxAttempts()
 	backoff := s.opt.MinBackoff
 	for {
 		// 1. Wait until the queue holds an event.
@@ -141,6 +150,10 @@ func (s *Service) work(ctx context.Context, t Target, where string, e *entry, sk
 			if len(batch) == 0 {
 				break
 			}
+			if q.headTries() >= limit { // max_attempts was lowered by an edit
+				s.exhausted(t, q, c, gen)
+				continue
+			}
 			err := sk.deliver(ctx, batch)
 			if ctx.Err() != nil {
 				return
@@ -155,8 +168,11 @@ func (s *Service) work(ctx context.Context, t Target, where string, e *entry, sk
 				s.rejected(t, q, c, gen, f)
 				break
 			}
-			s.failed(t, where, q, c, gen, f)
-			q.unpin(gen)
+			if tries, live := s.failed(t, where, q, c, gen, f); live && tries >= limit {
+				s.exhausted(t, q, c, gen)
+			} else {
+				q.unpin(gen)
+			}
 			if s.isStopping() {
 				return
 			}
@@ -219,23 +235,41 @@ func (s *Service) rejected(t Target, q *queue, c *counters, gen uint64, f *failu
 	}
 }
 
-// failed counts a retryable failure and logs the move from delivering to
-// failing.
-func (s *Service) failed(t Target, where string, q *queue, c *counters, gen uint64, f *failure) {
-	if !s.record(q, c, gen, f) {
-		return
+// exhausted drops the pinned batch, which had its last attempt, and
+// counts it.
+func (s *Service) exhausted(t Target, q *queue, c *counters, gen uint64) {
+	if n, ok := q.ack(gen); ok && n > 0 {
+		s.dropped(t.Name, c, DropAttempts, n)
+	}
+}
+
+// failed counts a retryable failure, as a failed attempt of the pinned
+// batch, and logs the move from delivering to failing. It returns the
+// batch's failed attempts so far; live is false when gen is no longer the
+// queue's, and nothing was counted.
+func (s *Service) failed(t Target, where string, q *queue, c *counters, gen uint64, f *failure) (tries int, live bool) {
+	tries, live = q.fail(gen, s.count(c, f))
+	if !live {
+		return 0, false
 	}
 	if !c.failing.Swap(true) {
 		s.log.Warn("webhook: target failing", "target", t.Name, "origin", where,
 			"reason", f.reason.String(), "error", f.Error())
 	}
+	return tries, true
 }
 
 // record counts f and keeps its text, when gen is still the queue's.
 func (s *Service) record(q *queue, c *counters, gen uint64, f *failure) bool {
+	return q.live(gen, s.count(c, f))
+}
+
+// count returns the counting of f: its text kept, then its reason
+// counted.
+func (s *Service) count(c *counters, f *failure) func() {
 	le := &lastError{text: f.Error(), at: s.opt.Now().UTC()}
-	return q.live(gen, func() {
+	return func() {
 		c.lastErr.Store(le) // before the count: a reader that sees the count sees the text
 		c.failures[f.reason].Add(1)
-	})
+	}
 }

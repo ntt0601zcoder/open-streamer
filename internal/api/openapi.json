@@ -2991,11 +2991,11 @@
           },
           "failures": {
             "type": "integer",
-            "description": "Delivery attempts that failed, of every reason (timeout, transport, status_4xx, status_5xx, status_other, file); each is retried after a backoff."
+            "description": "Delivery attempts that failed, of every reason (timeout, transport, status_4xx, status_5xx, status_other, file). A failed batch is retried after a backoff, as it was, until it has had the target's max_attempts attempts (1 to 1000, 20 by default); then it is dropped."
           },
           "dropped": {
             "type": "integer",
-            "description": "Events given up, of every reason: the queue was full, the receiver rejected the batch (400, 413, 415, 422), the target was removed or disabled, or the server stopped with them queued."
+            "description": "Events given up, of every reason: the queue was full, the receiver rejected the batch (400, 413, 415, 422), the target was removed or disabled, the server stopped with them queued, or their batch failed the target's max_attempts attempts (reason attempts in openstreamer_webhook_dropped_total)."
           },
           "last_error": {
             "type": "string",

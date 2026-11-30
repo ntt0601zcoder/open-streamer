@@ -18,6 +18,8 @@ type queue struct {
 	closed   bool
 	closedAs Drop // why a push to the closed queue is refused
 	empty    bool // a push found the queue empty since the worker last took this
+	tries    int  // the failed attempts of the head batch
+	tried    int  // that batch's size: a retry pins no more than it
 
 	n     atomic.Int64  // len(items), for Status and Collect without the mutex
 	ready chan struct{} // one slot: an event was pushed
@@ -74,6 +76,13 @@ func (q *queue) trimLocked(keep int) int {
 	for i := q.pinned; i < q.pinned+drop; i++ {
 		q.items[i] = nil
 	}
+	if q.pinned == 0 && q.tries > 0 {
+		// The head batch lost its oldest events; the rest keep its tries.
+		q.tried -= min(drop, q.tried)
+		if q.tried == 0 {
+			q.tries = 0
+		}
+	}
 	q.items = append(q.items[:q.pinned], q.items[q.pinned+drop:]...)
 	q.n.Store(int64(len(q.items)))
 	return drop
@@ -92,15 +101,20 @@ func (q *queue) len() int { return int(q.n.Load()) }
 
 // pin marks up to n head events as in flight and returns them, for the
 // worker of generation gen. A pinned batch left by an earlier generation
-// is taken over: the head is the same. ok is false for a stale generation
-// or a closed queue.
+// is taken over: the head is the same. A batch that failed an attempt is
+// retried as it was, never with more events, so its tries are its own.
+// ok is false for a stale generation or a closed queue.
 func (q *queue) pin(n int, gen uint64) (batch [][]byte, ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed || gen != q.gen {
 		return nil, false
 	}
-	q.pinned = min(max(n, 1), len(q.items))
+	n = max(n, 1)
+	if q.tries > 0 {
+		n = min(n, q.tried)
+	}
+	q.pinned = min(n, len(q.items))
 	return append([][]byte(nil), q.items[:q.pinned]...), true
 }
 
@@ -117,9 +131,32 @@ func (q *queue) ack(gen uint64) (n int, ok bool) {
 		q.items[i] = nil
 	}
 	q.items = q.items[n:]
-	q.pinned = 0
+	q.pinned, q.tries, q.tried = 0, 0, 0
 	q.n.Store(int64(len(q.items)))
 	return n, true
+}
+
+// fail runs fn under the mutex and counts a failed attempt of the pinned
+// batch, when gen is the queue's generation and the queue is open. It
+// returns the batch's failed attempts so far; ok is false when it did not
+// run. fn does atomic work only.
+func (q *queue) fail(gen uint64, fn func()) (tries int, ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || gen != q.gen {
+		return 0, false
+	}
+	fn()
+	q.tries++
+	q.tried = q.pinned
+	return q.tries, true
+}
+
+// headTries returns the failed attempts of the head batch.
+func (q *queue) headTries() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.tries
 }
 
 // unpin leaves the pinned batch at the head, no longer in flight.
@@ -171,7 +208,7 @@ func (q *queue) close(why Drop) int {
 	}
 	q.closed, q.closedAs = true, why
 	n := len(q.items)
-	q.items, q.pinned = nil, 0
+	q.items, q.pinned, q.tries, q.tried = nil, 0, 0, 0
 	q.n.Store(0)
 	return n
 }

@@ -46,11 +46,13 @@ func TestWebhooksParse(t *testing.T) {
 	assert.Equal(t, 100, ops.BatchMax)
 	assert.Equal(t, 1000, ops.BatchWaitMS)
 	assert.Equal(t, 10000, ops.Queue)
+	assert.Equal(t, 20, ops.MaxAttempts, "absent: 20 attempts, never unlimited")
 	assert.Zero(t, ops.MaxBytes)
 	assert.Zero(t, ops.Keep)
 	assert.Equal(t, int64(104857600), audit.MaxBytes)
 	assert.Equal(t, 5, audit.Keep)
 	assert.Equal(t, 10000, audit.Queue)
+	assert.Equal(t, 20, audit.MaxAttempts, "a file target too")
 	assert.Zero(t, audit.TimeoutSec)
 	assert.Zero(t, audit.BatchMax)
 	assert.Zero(t, audit.BatchWaitMS)
@@ -73,11 +75,23 @@ func TestWebhooksParse(t *testing.T) {
       batch_max: 1
       batch_wait_ms: 60000
       queue: 100000
+      max_attempts: 1000
       disabled: true
+    - name: b
+      url: http://127.0.0.1:9/x
+      max_attempts: 1
+    - name: c
+      url: http://127.0.0.1:9/x
+      max_attempts: 0
 `)
-	a := p.Doc.Webhooks.Resolved().Targets[0]
-	assert.Equal(t, []int{60, 1, 60000, 100000}, []int{a.TimeoutSec, a.BatchMax, a.BatchWaitMS, a.Queue})
+	rs := p.Doc.Webhooks.Resolved().Targets
+	a := rs[0]
+	assert.Equal(t, []int{60, 1, 60000, 100000, 1000}, []int{a.TimeoutSec, a.BatchMax, a.BatchWaitMS, a.Queue, a.MaxAttempts})
 	assert.True(t, a.Disabled)
+	assert.Equal(t, 1, rs[1].MaxAttempts)
+	assert.Equal(t, 20, rs[2].MaxAttempts, "0 is the default, not unlimited")
+	p = parseOK(t, head()+"webhooks: {file_root: /srv/hooks, targets: [{name: f, file: /srv/hooks/a, max_attempts: 3}]}\n")
+	assert.Equal(t, 3, p.Doc.Webhooks.Resolved().Targets[0].MaxAttempts, "file targets take max_attempts")
 
 	// No webhooks key: the zero value.
 	p = parseOK(t, head())
@@ -185,6 +199,10 @@ func TestWebhooksRefused(t *testing.T) {
 		{"batch_wait_ms 60001", "", []string{http("batch_wait_ms: 60001")}, ops + ".batch_wait_ms: 60001, want 1 to 60000"},
 		{"queue 100001", "", []string{http("queue: 100001")}, ops + ".queue: 100001, want 1 to 100000"},
 		{"queue -1 on a file target", "/srv/hooks", []string{file("queue: -1")}, ops + ".queue: -1, want 1 to 100000"},
+		{"max_attempts 1001", "", []string{http("max_attempts: 1001")}, ops + ".max_attempts: 1001, want 1 to 1000"},
+		{"max_attempts -1", "", []string{http("max_attempts: -1")}, ops + ".max_attempts: -1, want 1 to 1000"},
+		{"max_attempts -5 on a file target", "/srv/hooks", []string{file("max_attempts: -5")}, ops + ".max_attempts: -5, want 1 to 1000"},
+		{"max_attempts 1001 on a file target", "/srv/hooks", []string{file("max_attempts: 1001")}, ops + ".max_attempts: 1001, want 1 to 1000"},
 		{"max_bytes 1000", "/srv/hooks", []string{file("max_bytes: 1000")}, ops + ".max_bytes: 1000, want 1048576 to 1099511627776"},
 		{"max_bytes over 1 TiB", "/srv/hooks", []string{file("max_bytes: 1099511627777")}, ops + ".max_bytes: 1099511627777, want 1048576 to 1099511627776"},
 		{"keep 51", "/srv/hooks", []string{file("keep: 51")}, ops + ".keep: 51, want 1 to 50"},

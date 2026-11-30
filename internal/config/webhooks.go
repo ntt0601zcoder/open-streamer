@@ -29,9 +29,9 @@ type Webhooks struct {
 // WebhookTarget is one entry of webhooks.targets: an http target (URL) or
 // a file target (File), exactly one. Secret, Headers, TimeoutSec, BatchMax
 // and BatchWaitMS are for http targets only, MaxBytes and Keep for file
-// targets only. Zero means the default for every number (Resolved).
-// Secret, the header values and the URL's credential are write-only
-// (R-W8).
+// targets only; Events, Streams, Queue and MaxAttempts are for both.
+// Zero means the default for every number (Resolved). Secret, the header
+// values and the URL's credential are write-only (R-W8).
 type WebhookTarget struct {
 	Name        string            `yaml:"name"`
 	URL         string            `yaml:"url"`
@@ -44,6 +44,7 @@ type WebhookTarget struct {
 	BatchMax    int               `yaml:"batch_max"`
 	BatchWaitMS int               `yaml:"batch_wait_ms"`
 	Queue       int               `yaml:"queue"`
+	MaxAttempts int               `yaml:"max_attempts"`
 	MaxBytes    int64             `yaml:"max_bytes"`
 	Keep        int               `yaml:"keep"`
 	Disabled    bool              `yaml:"disabled"`
@@ -67,6 +68,8 @@ const (
 	maxBatchWaitMS     = 60000
 	defaultQueue       = 10000
 	maxQueue           = 100000
+	defaultMaxAttempts = 20
+	maxMaxAttempts     = 1000
 
 	minMaxBytes     int64 = 1 << 20
 	defaultMaxBytes int64 = 100 << 20
@@ -94,8 +97,9 @@ func (t WebhookTarget) isFile() bool { return t.File != "" && t.URL == "" }
 
 // Resolved returns w with R-W7's defaults filled in for each target of its
 // kind: timeout_sec, batch_max and batch_wait_ms for an http target,
-// max_bytes and keep for a file target, queue for both. A target of no
-// kind gets queue only. w's targets are not changed.
+// max_bytes and keep for a file target, queue and max_attempts for both.
+// A target of no kind gets queue and max_attempts only. w's targets are
+// not changed.
 func (w Webhooks) Resolved() Webhooks {
 	if w.Targets == nil {
 		return w
@@ -116,6 +120,7 @@ func (t WebhookTarget) resolved() WebhookTarget {
 		}
 	}
 	def(&t.Queue, defaultQueue)
+	def(&t.MaxAttempts, defaultMaxAttempts)
 	switch {
 	case t.isHTTP():
 		def(&t.TimeoutSec, defaultTimeoutSec)
@@ -307,6 +312,9 @@ func (t WebhookTarget) check(ref string) []error {
 	}
 	if r.Queue < 1 || r.Queue > maxQueue {
 		add("queue", "%d, want 1 to %d", r.Queue, maxQueue)
+	}
+	if r.MaxAttempts < 1 || r.MaxAttempts > maxMaxAttempts {
+		add("max_attempts", "%d, want 1 to %d", r.MaxAttempts, maxMaxAttempts)
 	}
 	errs = append(errs, checkList(ref+".events", t.Events, maxTargetEvents, events.ValidPattern,
 		"want a declared event type, <family>.* or *")...)

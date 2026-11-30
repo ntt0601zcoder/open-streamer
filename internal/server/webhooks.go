@@ -26,20 +26,21 @@ func webhookConfig(w config.Webhooks, root string) webhook.Config {
 	c := webhook.Config{FileRoot: root, Targets: make([]webhook.Target, len(w.Targets))}
 	for i, t := range w.Targets {
 		c.Targets[i] = webhook.Target{
-			Name:      t.Name,
-			URL:       t.URL,
-			File:      t.File,
-			Secret:    t.Secret,
-			Headers:   t.Headers,
-			Events:    t.Events,
-			Streams:   t.Streams,
-			Timeout:   time.Duration(t.TimeoutSec) * time.Second,
-			BatchMax:  t.BatchMax,
-			BatchWait: time.Duration(t.BatchWaitMS) * time.Millisecond,
-			Queue:     t.Queue,
-			MaxBytes:  t.MaxBytes,
-			Keep:      t.Keep,
-			Disabled:  t.Disabled,
+			Name:        t.Name,
+			URL:         t.URL,
+			File:        t.File,
+			Secret:      t.Secret,
+			Headers:     t.Headers,
+			Events:      t.Events,
+			Streams:     t.Streams,
+			Timeout:     time.Duration(t.TimeoutSec) * time.Second,
+			BatchMax:    t.BatchMax,
+			BatchWait:   time.Duration(t.BatchWaitMS) * time.Millisecond,
+			Queue:       t.Queue,
+			MaxAttempts: t.MaxAttempts,
+			MaxBytes:    t.MaxBytes,
+			Keep:        t.Keep,
+			Disabled:    t.Disabled,
 		}
 	}
 	return c

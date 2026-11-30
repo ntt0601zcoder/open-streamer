@@ -25,6 +25,7 @@ const (
 	defaultTimeout      = 10 * time.Second
 	defaultBatchMax     = 100
 	defaultQueue        = 10000
+	defaultMaxAttempts  = 20
 	dropLogEvery        = 10 * time.Second
 )
 
@@ -40,20 +41,21 @@ type Config struct {
 // Target is one webhook target, with the config's defaults filled in.
 // Exactly one of URL and File is set.
 type Target struct {
-	Name      string
-	URL       string            // http target
-	File      string            // file target; absolute
-	Secret    string            // http only; "" sends no signature
-	Headers   map[string]string // http only
-	Events    []string          // patterns, valid; empty means every event
-	Streams   []string          // empty means every stream
-	Timeout   time.Duration     // http only; 0 means 10 s
-	BatchMax  int               // http only; 0 means 100
-	BatchWait time.Duration     // http only; 0 sends at once
-	Queue     int               // 0 means 10000
-	MaxBytes  int64             // file only
-	Keep      int               // file only
-	Disabled  bool
+	Name        string
+	URL         string            // http target
+	File        string            // file target; absolute
+	Secret      string            // http only; "" sends no signature
+	Headers     map[string]string // http only
+	Events      []string          // patterns, valid; empty means every event
+	Streams     []string          // empty means every stream
+	Timeout     time.Duration     // http only; 0 means 10 s
+	BatchMax    int               // http only; 0 means 100
+	BatchWait   time.Duration     // http only; 0 sends at once
+	Queue       int               // 0 means 10000
+	MaxAttempts int               // the attempts a batch gets before it is dropped; 0 means 20
+	MaxBytes    int64             // file only
+	Keep        int               // file only
+	Disabled    bool
 }
 
 // kind returns "http" or "file".
@@ -69,8 +71,16 @@ func (t *Target) same(o *Target) bool {
 	return t.Name == o.Name && t.URL == o.URL && t.File == o.File && t.Secret == o.Secret &&
 		maps.Equal(t.Headers, o.Headers) && slices.Equal(t.Events, o.Events) &&
 		slices.Equal(t.Streams, o.Streams) && t.Timeout == o.Timeout && t.BatchMax == o.BatchMax &&
-		t.BatchWait == o.BatchWait && t.Queue == o.Queue && t.MaxBytes == o.MaxBytes &&
-		t.Keep == o.Keep && t.Disabled == o.Disabled
+		t.BatchWait == o.BatchWait && t.Queue == o.Queue && t.MaxAttempts == o.MaxAttempts &&
+		t.MaxBytes == o.MaxBytes && t.Keep == o.Keep && t.Disabled == o.Disabled
+}
+
+// maxAttempts returns the attempts a batch gets before it is dropped.
+func (t *Target) maxAttempts() int {
+	if t.MaxAttempts > 0 {
+		return t.MaxAttempts
+	}
+	return defaultMaxAttempts
 }
 
 // queueSize returns the target's queue bound.

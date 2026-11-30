@@ -119,7 +119,9 @@ func TestHTTPDelivery(t *testing.T) {
 		fa.fire(backoff)
 		waitMetric(t, s, 10, "openstreamer_webhook_delivered_total", "target", "ops")
 		assert.Equal(t, n+3, fa.count(bw), "no batch_wait after the backoff")
-		assert.Equal(t, []int{2, 2, 1, 1, 2, 1, 2}, batchSizes(t, r))
+		// The retry is the failed batch as it was (max_attempts counts its
+		// attempts); event 10 follows in a batch of its own.
+		assert.Equal(t, []int{2, 2, 1, 1, 2, 1, 1, 1}, batchSizes(t, r))
 	})
 
 	t.Run("tls with the given roots", func(t *testing.T) {

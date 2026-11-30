@@ -369,6 +369,8 @@ func m63Hooked(t *testing.T, m *m5a) api.WebhooksStatus {
 
 // m63FileEvents parses a file target's file: every line must be one
 // event, and ok is false when one is not (or the file cannot be read).
+// evs holds the events of the lines before the first that is not, so a
+// cut last line, a write in progress, loses only itself.
 func m63FileEvents(path string) (evs []events.Event, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -381,7 +383,7 @@ func m63FileEvents(path string) (evs []events.Event, ok bool) {
 		dec.DisallowUnknownFields()
 		var ev events.Event
 		if dec.Decode(&ev) != nil || dec.More() || ev.ID == "" {
-			return nil, false
+			return evs, false
 		}
 		evs = append(evs, ev)
 	}
@@ -542,7 +544,7 @@ func (k *m63Kinds) fileTypes(name string) []events.Type {
 	k.mu.Unlock()
 	var out []events.Type
 	for _, f := range files {
-		evs, _ := m63FileEvents(f)
+		evs, _ := m63FileEvents(f) // a cut last line keeps the events before it
 		for _, ev := range evs {
 			if !slices.Contains(out, ev.Type) {
 				out = append(out, ev.Type)
@@ -886,7 +888,8 @@ func m63Hung(t *testing.T, k *m63Kinds) {
 // m63LeakConfig is the streams and webhooks sections of the NoLeak and
 // WriteOnly config (served at the debug level): target ops at the receiver
 // recv (its path and query secret, its secret and a
-// header), target dead at a closed port, the file target audit under root;
+// header), target dead at a closed port with max_attempts 1, the file
+// target audit under root;
 // stream cam whose first input holds a password and a header and whose
 // push a stream key, both at the closed port, and whose second input is
 // the file.
@@ -906,7 +909,7 @@ func m63LeakConfig(t *testing.T, recv string, closed int, root string) (streams,
 	hooks = m63Hooks(root,
 		m63Target("ops", recv+"/services/"+m63LeakPath+"?token="+m63LeakToken,
 			"secret: "+strconv.Quote(m63LeakHMAC), "headers: {X-Api-Key: "+strconv.Quote(m63LeakHdr)+"}"),
-		m63Target("dead", "http://"+at+"/hook/"+m63LeakDead),
+		m63Target("dead", "http://"+at+"/hook/"+m63LeakDead, "max_attempts: 1"),
 		m63File(filepath.Join(root, "events", "audit.jsonl")))
 	return streams, hooks
 }
@@ -944,10 +947,11 @@ func m63NoLeak(t *testing.T, k *m63Kinds) {
 			}
 		}
 		evs, _ := m63FileEvents(file)
-		return dead.LastError != "" && ops.Failures >= 1 && slices.ContainsFunc(evs, func(ev events.Event) bool {
+		// dead drops each batch after its one attempt (max_attempts 1).
+		return dead.LastError != "" && dead.Dropped >= 1 && ops.Failures >= 1 && slices.ContainsFunc(evs, func(ev events.Event) bool {
 			return ev.Type == events.PushFailed.Type()
 		})
-	}, "dead and ops failed, and the file holds push.failed")
+	}, "dead failed and dropped a batch after its one attempt, ops failed, and the file holds push.failed")
 
 	leak := func(what string, text []byte) {
 		t.Helper()

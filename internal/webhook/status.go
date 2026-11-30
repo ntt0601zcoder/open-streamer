@@ -42,12 +42,13 @@ const (
 	DropRejected             // the receiver rejected the batch
 	DropRemoved              // the target was removed or disabled
 	DropShutdown             // the service stopped with the event queued
+	DropAttempts             // the batch failed max_attempts attempts
 )
 
 // numDrops is the number of Drop values.
-const numDrops = int(DropShutdown) + 1
+const numDrops = int(DropAttempts) + 1
 
-var dropNames = [numDrops]string{"overflow", "rejected", "removed", "shutdown"}
+var dropNames = [numDrops]string{"overflow", "rejected", "removed", "shutdown", "attempts"}
 
 // String returns the drop's metric label.
 func (d Drop) String() string {
