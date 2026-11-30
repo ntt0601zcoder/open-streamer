@@ -221,7 +221,7 @@ func (s *Service) Apply(c Config) {
 		switch {
 		case e == nil:
 			e = &entry{q: newQueue(t.queueSize()), c: &counters{}}
-			workers[t.Name] = s.start(t, c.FileRoot, e, e.q.bump(), true)
+			workers[t.Name] = s.start(t, c.FileRoot, e, e.q.bump())
 		case w.cfg.same(&t) && (w.root == c.FileRoot || t.File == ""):
 			workers[t.Name] = w
 		default:
@@ -230,7 +230,7 @@ func (s *Service) Apply(c Config) {
 			if n := e.q.resize(t.queueSize()); n > 0 {
 				s.dropped(t.Name, e.c, DropOverflow, n)
 			}
-			workers[t.Name] = s.start(t, c.FileRoot, e, gen, false)
+			workers[t.Name] = s.start(t, c.FileRoot, e, gen)
 		}
 		entries[t.Name] = e
 		ts.e = e
@@ -273,8 +273,8 @@ func shown(t *Target, root string) string {
 }
 
 // start runs a worker of generation gen for t under a drain context of
-// its own (R-W16); fresh is true for a new name. Called with s.mu held.
-func (s *Service) start(t Target, root string, e *entry, gen uint64, fresh bool) *worker {
+// its own (R-W16). Called with s.mu held.
+func (s *Service) start(t Target, root string, e *entry, gen uint64) *worker {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &worker{cfg: t, root: root, cancel: cancel, done: make(chan struct{})}
 	var sk sink
@@ -283,7 +283,7 @@ func (s *Service) start(t Target, root string, e *entry, gen uint64, fresh bool)
 	} else {
 		sk = newSink(t, s, root)
 	}
-	go s.work(ctx, t, e, sk, gen, fresh, w.done)
+	go s.work(ctx, t, e, sk, gen, w.done)
 	return w
 }
 

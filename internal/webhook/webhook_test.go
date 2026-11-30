@@ -332,6 +332,32 @@ func TestShutdownBudget(t *testing.T) {
 	})
 }
 
+// TestBatchWaitOnEmptyArrival pins R-W12's step 2: an event that finds
+// the queue empty waits batch_wait; one that finds it holding events does
+// not, though the worker is busy when it comes.
+func TestBatchWaitOnEmptyArrival(t *testing.T) {
+	const bw = 3 * time.Second
+	block := make(chan struct{})
+	k := newSeamSink(block)
+	k.wait = bw
+	s, fa := newTestService(t, Options{})
+	s.sinkSeam = func(Target) sink { return k }
+	s.Apply(Config{Targets: []Target{{Name: "ops", URL: "http://h/"}}})
+	bodies := handleN(t, s, 1, 1) // finds the queue empty
+	fa.fire(fa.await(t, bw, 1))
+	waitEntered(t, k.entered) // event 1 in flight, the queue not empty
+	bodies = append(bodies, handleN(t, s, 2, 1)...)
+	close(block)
+	waitMetric(t, s, 2, "openstreamer_webhook_delivered_total", "target", "ops")
+	assert.Equal(t, 1, fa.count(bw), "event 2 found the queue holding event 1")
+	assert.Equal(t, []string{string(bodies[0]), string(bodies[1])}, k.received())
+
+	// After the delivery the queue is empty again: the next event waits.
+	handleN(t, s, 3, 1)
+	fa.fire(fa.await(t, bw, 2))
+	waitMetric(t, s, 3, "openstreamer_webhook_delivered_total", "target", "ops")
+}
+
 func TestServiceTest(t *testing.T) {
 	r := newReceiver(t, false)
 	s, _ := newTestService(t, Options{})
@@ -410,10 +436,10 @@ func TestStaleWorkerPassesTheWakeup(t *testing.T) {
 	}()
 	tg := Target{Name: "ops", URL: "http://h/"}
 
-	go s.work(context.Background(), tg, e, k1, gen1, false, done1) // W1, about to wait on an empty queue
+	go s.work(context.Background(), tg, e, k1, gen1, done1) // W1, about to wait on an empty queue
 	waitEntered(t, in1)
 	gen2 := e.q.bump() // W1 is stale from here on
-	go s.work(ctx2, tg, e, k2, gen2, false, done2)
+	go s.work(ctx2, tg, e, k2, gen2, done2)
 	waitEntered(t, in2)
 
 	_, body := mkEvent(t, 1, events.InputFailed.Type(), "cam")

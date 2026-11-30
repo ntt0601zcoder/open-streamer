@@ -105,7 +105,7 @@ func (noFileSink) batchWait() time.Duration { return 0 }
 func (noFileSink) close()                   {}
 
 // work is a target's delivery loop (R-W12), for generation gen of e's
-// queue; fresh is true for a queue made for a new name. It ends with ctx
+// queue. It ends with ctx
 // (its drain context) or, in the stop mode, when the queue is empty or an
 // attempt fails. On a cancel it leaves the queue as it is: the pinned
 // batch stays for the next generation.
@@ -113,7 +113,7 @@ func (noFileSink) close()                   {}
 // Whatever way it returns, it passes on a wakeup: the token it may have
 // taken from ready can be the next generation's. A spare token is
 // harmless, since every wait re-checks the queue's length.
-func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uint64, fresh bool, done chan struct{}) {
+func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uint64, done chan struct{}) {
 	defer close(done)
 	defer sk.close()
 	q, c := e.q, e.c
@@ -121,11 +121,7 @@ func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uin
 	bmax, bwait := max(sk.batchMax(), 1), sk.batchWait()
 	backoff := s.opt.MinBackoff
 	for {
-		// 1. Wait until the queue holds an event. A new name's queue counts
-		// as empty before its first events, whether or not the worker
-		// started before they came.
-		waited := fresh
-		fresh = false
+		// 1. Wait until the queue holds an event.
 		for q.len() == 0 {
 			if s.isStopping() {
 				return
@@ -139,10 +135,10 @@ func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uin
 				return
 			case <-s.stopping:
 			}
-			waited = true
 		}
-		// 2. The batch wait, when the worker woke from an empty queue.
-		if waited && bwait > 0 && q.len() < bmax && !s.isStopping() {
+		// 2. The batch wait, when an event found the queue empty, whether
+		// or not this worker was already waiting for it.
+		if q.arrivedEmpty() && bwait > 0 && q.len() < bmax && !s.isStopping() {
 			if !s.batchWait(ctx, q, bwait, bmax) {
 				return
 			}

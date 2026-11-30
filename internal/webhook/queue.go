@@ -17,6 +17,7 @@ type queue struct {
 	limit    int
 	closed   bool
 	closedAs Drop // why a push to the closed queue is refused
+	empty    bool // a push found the queue empty since the worker last took this
 
 	n     atomic.Int64  // len(items), for Status and Collect without the mutex
 	ready chan struct{} // one slot: an event was pushed
@@ -43,11 +44,24 @@ func (q *queue) push(b []byte) (overflow int, queued bool, why Drop) {
 		q.mu.Unlock()
 		return overflow + 1, false, DropOverflow
 	}
+	if len(q.items) == 0 {
+		q.empty = true
+	}
 	q.items = append(q.items, b)
 	q.n.Store(int64(len(q.items)))
 	q.mu.Unlock()
 	q.notify()
 	return overflow, true, 0
+}
+
+// arrivedEmpty reports whether a push found the queue empty since the last
+// call, and clears it: R-W12's "the queue was empty before this event".
+func (q *queue) arrivedEmpty() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	was := q.empty
+	q.empty = false
+	return was
 }
 
 // trimLocked drops the oldest events not in flight until at most keep are

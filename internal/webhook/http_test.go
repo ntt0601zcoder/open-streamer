@@ -68,7 +68,22 @@ func TestHTTPDelivery(t *testing.T) {
 	t.Run("batch_max and batch_wait", func(t *testing.T) {
 		r := newReceiver(t, true)
 		s, fa := newTestService(t, Options{})
+		// parkedAt is the delivered count when the worker last parked on an
+		// empty queue: waitParked(k) means it delivered k and looped back.
+		var ent atomic.Pointer[entry]
+		var parkedAt atomic.Int64
+		parkedAt.Store(-1)
+		s.waitHook = func(uint64) {
+			if e := ent.Load(); e != nil {
+				parkedAt.Store(int64(e.c.delivered.Load()))
+			}
+		}
+		waitParked := func(k int64) {
+			t.Helper()
+			require.Eventually(t, func() bool { return parkedAt.Load() == k }, waitFor, time.Millisecond, "parked after %d", k)
+		}
 		s.Apply(Config{Targets: []Target{{Name: "ops", URL: r.url(), BatchMax: 2, BatchWait: bw}}})
+		ent.Store(entryOf(s, "ops"))
 		handleN(t, s, 1, 5)
 		waitEntered(t, r.entered) // the first batch is held until all five are queued
 		r.release()
@@ -77,6 +92,7 @@ func TestHTTPDelivery(t *testing.T) {
 
 		// A lone event waits for batch_wait.
 		n := fa.count(bw)
+		waitParked(5)
 		handleN(t, s, 6, 1)
 		timer := fa.await(t, bw, n+1)
 		assert.Equal(t, 3, r.count(), "held by batch_wait")
@@ -85,6 +101,7 @@ func TestHTTPDelivery(t *testing.T) {
 		assert.Equal(t, []int{2, 2, 1, 1}, batchSizes(t, r))
 
 		// batch_max events end the wait early.
+		waitParked(6)
 		handleN(t, s, 7, 1)
 		fa.await(t, bw, n+2)
 		handleN(t, s, 8, 1)
@@ -93,6 +110,7 @@ func TestHTTPDelivery(t *testing.T) {
 
 		// After a backoff with events queued, no batch_wait.
 		r.status.Store(503)
+		waitParked(8)
 		handleN(t, s, 9, 1)
 		fa.fire(fa.await(t, bw, n+3))
 		backoff := fa.await(t, time.Second, 1)
