@@ -25,7 +25,8 @@ const passphraseKey = "srt_passphrase"
 // anywhere, and after which it hides the rest of a comment's line
 // (passRests). srt_passphrase's comment rule is today's; every other key
 // must not follow a token character (but a quote or a '#'), so a comment's
-// client_secret: is not taken by the secret entry. A later section adds
+// client_secret: is not taken by the secret entry. A key may extend
+// another: every key is tried at each place (restAt). A later section adds
 // its write-only key here and a resolver to resolvers, nothing else (X6a).
 var secretKeys = []string{passphraseKey, secretKey}
 
@@ -129,42 +130,36 @@ type change struct {
 }
 
 // passRests finds the keys of secretKeys in the lines of s, in any ASCII
-// case, each where keyAt finds it, with an optional closing quote and a
+// case, each where restAt finds it, with an optional closing quote and a
 // ':' or '=' after it, and returns what follows each on its line: the
 // first on a line, since what follows it runs to the line's end. A line
 // ends at any of YAML's line breaks.
 func passRests(s string) []span {
 	var out []span
 	for i := 0; i < len(s); i++ {
-		j, ok := keyAt(s, i)
+		j, ok := restAt(s, i)
 		if !ok {
 			continue
 		}
-		if j < len(s) && (s[j] == '"' || s[j] == '\'') {
-			j++
-		}
-		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
-			j++
-		}
-		if j == len(s) || s[j] != ':' && s[j] != '=' {
-			continue
-		}
-		end := j + 1
+		end := j
 		for end < len(s) && s[end] != '\n' && s[end] != '\r' && wideBreak(s[end:]) == 0 {
 			end++
 		}
-		out = append(out, span{j + 1, end})
+		out = append(out, span{j, end})
 		i = end - 1
 	}
 	return out
 }
 
-// keyAt reports whether a key of secretKeys is written at s[i:], in any
-// ASCII case, and returns where it ends. Bytes are folded by themselves,
-// never as runes of another length. srt_passphrase may follow anything;
-// every other key follows the text's start or a byte that is no token
-// character, a quote or a '#' (headerRest's rule a).
-func keyAt(s string, i int) (end int, ok bool) {
+// restAt reports whether a key of secretKeys is written at s[i:], in any
+// ASCII case, followed by an optional closing quote, blanks and a ':' or
+// '=', and returns where what follows that starts. Bytes are folded by
+// themselves, never as runes of another length. srt_passphrase may follow
+// anything; every other key follows the text's start or a byte that is no
+// token character, a quote or a '#' (headerRest's rule a). Every key is
+// tried, so a key that extends another one of the list ("secret",
+// "secret_key") is found too.
+func restAt(s string, i int) (rest int, ok bool) {
 	for _, k := range secretKeys {
 		if len(s)-i < len(k) || !strings.EqualFold(s[i:i+len(k)], k) {
 			continue
@@ -172,7 +167,16 @@ func keyAt(s string, i int) (end int, ok bool) {
 		if k != passphraseKey && i > 0 && tokenChar(s[i-1]) && s[i-1] != '\'' && s[i-1] != '#' {
 			continue
 		}
-		return i + len(k), true
+		j := i + len(k)
+		if j < len(s) && (s[j] == '"' || s[j] == '\'') {
+			j++
+		}
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j < len(s) && (s[j] == ':' || s[j] == '=') {
+			return j + 1, true
+		}
 	}
 	return 0, false
 }
@@ -1688,8 +1692,9 @@ func quoteHidable(root *yaml.Node) {
 // cannot replace is refused as "webhooks.targets[0] (ops).secret: holds the
 // redaction mask and the stored target has no one secret it stands for;
 // send the real value", and a mask anywhere else in a target entry refuses
-// it whole, as "webhooks.targets[0] (ops)". Every section's refusals are
-// reported together, in the order of resolvers.
+// it whole, as "webhooks.targets[0] (ops)". Within one target the
+// refusals come in the order url, secret, headers; every section's
+// refusals are reported together, in the order of resolvers.
 //
 // Nothing else is looked at: a mask under any other key is stored as
 // sent. The values are written in place, and the result is decoded and

@@ -966,7 +966,12 @@ func TestPassRests(t *testing.T) {
 func TestUnresolved(t *testing.T) {
 	stored := tree([]byte(secretText()))
 	require.NotNil(t, stored)
-	kept := streamsNode(stored)
+	kept := stored
+	// The stored document resolves every mask of the shown one, and
+	// refuses none.
+	c, r := resolveAll(tree([]byte(maskedText())), stored)
+	assert.NotEmpty(t, c)
+	assert.Empty(t, r)
 	assert.False(t, unresolved([]byte(secretText()), kept))
 	assert.True(t, unresolved([]byte(maskedText()), kept), "masks that would be resolved")
 	assert.True(t, unresolved([]byte(cfg("  - name: new\n    inputs:\n      - url: rtsp://u:xxxxx@h/s\n")), kept), "a mask that would be refused")

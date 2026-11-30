@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,15 +74,18 @@ func TestMaskWebhooks(t *testing.T) {
 	// secret is no key. (A lone pair at the line's start whose name reads
 	// as a credential's is hidden by R-D11's rule b' whatever its name.)
 	for line, want := range map[string]string{
-		"# client_secret: SECRETVALUE7":     "# client_secret: SECRETVALUE7",
-		"# note x.secret: SECRETVALUE7":     "# note x.secret: SECRETVALUE7",
-		"# note secrets: SECRETVALUE7":      "# note secrets: SECRETVALUE7",
-		"# note secret-key: SECRETVALUE7":   "# note secret-key: SECRETVALUE7",
-		"#secret: SECRETVALUE7":             "#secret: xxxxx",
-		"# 'secret': SECRETVALUE7":          "# 'secret': xxxxx",
-		"# \"Secret\" = SECRETVALUE7":       "# \"Secret\" = xxxxx",
-		"# {a: 1, SECRET:SECRETVALUE7}":     "# {a: 1, SECRET: xxxxx",
-		"# old secret: SECRETVALUE7 (gone)": "# old secret: xxxxx",
+		"# client_secret: SECRETVALUE7":      "# client_secret: SECRETVALUE7",
+		"# note x.secret: SECRETVALUE7":      "# note x.secret: SECRETVALUE7",
+		"# note secrets: SECRETVALUE7":       "# note secrets: SECRETVALUE7",
+		"# note secret-key: SECRETVALUE7":    "# note secret-key: SECRETVALUE7",
+		"#secret: SECRETVALUE7":              "#secret: xxxxx",
+		"# 'secret': SECRETVALUE7":           "# 'secret': xxxxx",
+		"# \"Secret\" = SECRETVALUE7":        "# \"Secret\" = xxxxx",
+		"# {a: 1, SECRET:SECRETVALUE7}":      "# {a: 1, SECRET: xxxxx",
+		"# old secret: SECRETVALUE7 (gone)":  "# old secret: xxxxx",
+		"# {a: 1, 'secret': SECRETVALUE7}":   "# {a: 1, 'secret': xxxxx",
+		"# a #secret: SECRETVALUE7":          "# a #secret: xxxxx",
+		"# {a: 1, \"secret\": SECRETVALUE7}": "# {a: 1, \"secret\": xxxxx",
 	} {
 		got, err := Mask([]byte(head() + line + "\n"))
 		require.NoError(t, err, line)
@@ -201,6 +205,10 @@ func TestUnmaskWebhooks(t *testing.T) {
 				[]string{hookRefusal(ops + ".secret")},
 			},
 			{
+				"http on port 443", edit(shown, hookURLShown, "http://u:PWD-0123@hooks.example:443/x?token=TOK-0123", hookHdrShown, hookHdr),
+				[]string{hookRefusal(ops + ".secret")},
+			},
+			{
 				"the path changed, the header masked", edit(shown, hookURLShown, "https://u:PWD-0123@hooks.example/y?token=TOK-0123"),
 				[]string{hookRefusal(ops + `.headers["Authorization"]`)},
 			},
@@ -286,6 +294,12 @@ func TestUnmaskWebhooksSameSlice(t *testing.T) {
 	// What unresolved sees of the webhooks section, against the stored
 	// document.
 	kept := tree(stored)
+	c, r := resolveAll(tree(shown), kept)
+	assert.NotEmpty(t, c)
+	assert.Empty(t, r)
+	c, r = resolveWebhooks(tree(shown), kept)
+	assert.Len(t, c, 3, "the url, the secret and the header")
+	assert.Empty(t, r)
 	assert.False(t, unresolved(stored, kept))
 	assert.True(t, unresolved(shown, kept), "masks that would be resolved")
 	assert.True(t, unresolved([]byte(hookText("", "{name: new, url: 'https://u:xxxxx@h/'}")), kept), "a mask that would be refused")
@@ -315,10 +329,49 @@ func TestSameOrigin(t *testing.T) {
 		{"", "", false},
 		{"https:///a", "https:///a", false},
 		{"http://h:x/", "http://h:x/", false},
+		{"http://h:443/a", "https://h/a", false},
+		{"http://h:8080/", "https://h:8080/", false},
 		{"https://h/a", "https://h/%zz", false},
 		{"ftp://h/a", "ftp://H/b", true},
 	} {
 		assert.Equal(t, c.same, sameOrigin(c.a, c.b), "%q %q", c.a, c.b)
 		assert.Equal(t, c.same, sameOrigin(c.b, c.a), "%q %q", c.b, c.a)
 	}
+}
+
+// Two stored targets of one name on the same origin with different
+// secrets: the mask stands for no one of them.
+func TestUnmaskWebhooksTwoSecrets(t *testing.T) {
+	stored := hookText("",
+		"{name: ops, url: 'https://hooks.example/a', secret: SECRET-one-0123456789}",
+		"{name: ops, url: 'https://hooks.example/b', secret: SECRET-two-0123456789}")
+	sent := hookText("", "{name: ops, url: 'https://hooks.example/a', secret: xxxxx}")
+	assert.Equal(t, []string{hookRefusal("webhooks.targets[0] (ops).secret")}, unmaskErrors(t, sent, stored))
+	// One secret on that origin, the other elsewhere: it stands for that one.
+	stored = hookText("",
+		"{name: ops, url: 'https://hooks.example/a', secret: SECRET-one-0123456789}",
+		"{name: ops, url: 'https://other.example/b', secret: SECRET-two-0123456789}")
+	out, err := Unmask([]byte(sent), []byte(stored))
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "secret: SECRET-one-0123456789}")
+}
+
+// A key of secretKeys that extends another is found: every key is tried
+// at each place (restAt). The list is extended for this test only.
+func TestPassRestsLongerKey(t *testing.T) {
+	was := secretKeys
+	t.Cleanup(func() { secretKeys = was })
+	secretKeys = append(slices.Clone(was), "secret_key")
+	var got []string
+	line := "# secret_key: V1, x secret = V2"
+	for _, r := range passRests(line) {
+		got = append(got, line[r.at:r.end])
+	}
+	assert.Equal(t, []string{" V1, x secret = V2"}, got)
+	line = "# a secret_key = V1"
+	got = got[:0]
+	for _, r := range passRests(line) {
+		got = append(got, line[r.at:r.end])
+	}
+	assert.Equal(t, []string{" V1"}, got)
 }
