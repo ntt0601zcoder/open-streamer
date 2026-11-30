@@ -74,7 +74,8 @@ func TestFileNotRegularFIFO(t *testing.T) {
 				t.Fatalf("%s: the delivery blocked on a FIFO", name)
 			}
 			require.NotNil(t, f, name)
-			assert.Equal(t, "webhook: file: open "+name+": not a regular file", f.Error())
+			op := map[string]string{"events.jsonl": "lstat", "link.jsonl": "open"}[name]
+			assert.Equal(t, "webhook: file: "+op+" "+name+": not a regular file", f.Error())
 			assert.NoFileExists(t, filepath.Join(root, name+".1"))
 		}
 	}

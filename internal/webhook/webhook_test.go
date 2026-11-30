@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -607,11 +608,15 @@ func TestInternals(t *testing.T) {
 		assert.Equal(t, "shutdown", DropShutdown.String())
 	})
 	t.Run("file targets", func(t *testing.T) {
-		ft := Target{Name: "f", File: "/srv/hooks/sub/events.jsonl"}
+		ft := Target{Name: "f", File: "/srv/hooks/sub/events.jsonl"} // lexical only: shown touches no file
 		assert.Equal(t, "sub/events.jsonl", shown(&ft, "/srv/hooks"))
 		assert.Equal(t, "events.jsonl", shown(&ft, "/srv/other"), "outside the root: no host path")
 		assert.Equal(t, "events.jsonl", shown(&ft, ""))
-		k := newSink(ft, New(Options{}), "/srv/hooks")
+
+		base := t.TempDir()
+		hooks, other := filepath.Join(base, "missing"), filepath.Join(base, "new") // neither exists
+		ft = Target{Name: "f", File: filepath.Join(hooks, "sub", "events.jsonl")}
+		k := newSink(ft, New(Options{}), hooks)
 		var f *failure
 		require.ErrorAs(t, k.deliver(context.Background(), nil), &f)
 		assert.Equal(t, ReasonFile, f.reason)
@@ -620,19 +625,21 @@ func TestInternals(t *testing.T) {
 		k.close()
 
 		s, fa := newTestService(t, Options{})
-		s.Apply(Config{FileRoot: "/srv/hooks", Targets: []Target{ft}})
+		s.Apply(Config{FileRoot: hooks, Targets: []Target{ft}})
 		handleN(t, s, 1, 1)
 		fa.await(t, time.Second, 1)
 		st := statusOf(t, s, "f")
 		assert.Equal(t, "file", st.Kind)
 		assert.Equal(t, "sub/events.jsonl", st.Target)
-		assert.NotContains(t, st.LastError, "/srv")
+		assert.NotContains(t, st.LastError, base)
 		e := entryOf(s, "f")
-		s.Apply(Config{FileRoot: "/srv/hooks", Targets: []Target{ft}})
+		s.Apply(Config{FileRoot: hooks, Targets: []Target{ft}})
 		assert.Same(t, e, entryOf(s, "f"))
-		s.Apply(Config{FileRoot: "/srv/new", Targets: []Target{ft}}) // a new root restarts a file target's worker
+		s.Apply(Config{FileRoot: other, Targets: []Target{ft}}) // a new root restarts a file target's worker
 		assert.Same(t, e, entryOf(s, "f"))
 		fa.await(t, time.Second, 2)
+		assert.NoDirExists(t, hooks)
+		assert.NoDirExists(t, other)
 	})
 	t.Run("duplicate names: the first wins", func(t *testing.T) {
 		s, _ := newTestService(t, Options{})

@@ -309,7 +309,7 @@ func TestFileNotRegular(t *testing.T) {
 	for _, maxBytes := range []int64{0, 1} {
 		f := deliverErr(t, newFileSink(root, path, maxBytes, 2, nil), []byte("{}"))
 		require.NotNil(t, f)
-		assert.Equal(t, "webhook: file: open events.jsonl: not a regular file", f.Error())
+		assert.Equal(t, "webhook: file: lstat events.jsonl: not a regular file", f.Error())
 	}
 	assert.NoFileExists(t, path+".1")
 	assert.NoDirExists(t, path+".1")
@@ -404,7 +404,7 @@ func TestFileProtected(t *testing.T) {
 		p := filepath.Join(root, ".config.yaml.0123abcd.tmp")
 		f := deliverErr(t, newFileSink(root, p, 0, 1, prot), []byte("{}"))
 		require.NotNil(t, f)
-		assert.Equal(t, "webhook: file: open .config.yaml.0123abcd.tmp: "+needs, f.Error())
+		assert.Equal(t, "webhook: file: name .config.yaml.0123abcd.tmp: "+needs, f.Error())
 		assert.NoFileExists(t, p)
 		ok := filepath.Join(root, ".config.yaml.0123abcd.tmp.x")
 		require.Nil(t, deliverErr(t, newFileSink(root, ok, 0, 1, prot), []byte("{}")), "only the exact form")
@@ -534,7 +534,8 @@ func TestFileCutLine(t *testing.T) {
 }
 
 func TestFileInternals(t *testing.T) {
-	k := newFileSink("/r", "/r/x", 0, 1, nil)
+	r := t.TempDir()
+	k := newFileSink(r, filepath.Join(r, "x"), 0, 1, nil)
 	assert.Equal(t, 1000, k.batchMax())
 	assert.Zero(t, k.batchWait())
 	k.close()
@@ -551,6 +552,17 @@ func TestFileInternals(t *testing.T) {
 	assert.Equal(t, base, innerFS(base))
 	assert.Equal(t, "webhook: file: open a/b: boom", fileErr("open", "a/b", &fs.PathError{Op: "open", Path: "/host/a/b", Err: base}).Error())
 
+	t.Run("a cancelled batch is not written", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "events.jsonl")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := newFileSink(root, path, 0, 1, nil).deliver(ctx, [][]byte{[]byte("{}")})
+		require.ErrorIs(t, err, context.Canceled)
+		b, rerr := os.ReadFile(path)
+		require.NoError(t, rerr)
+		assert.Empty(t, b, "nothing written")
+	})
 	t.Run("the root is a file", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "file")
 		require.NoError(t, os.WriteFile(root, nil, 0o600))

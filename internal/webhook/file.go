@@ -31,22 +31,27 @@ var (
 // opens the root, judges the target, rotates it when due, opens, appends
 // and closes.
 type fileSink struct {
-	root      string   // the started file_root; "" contains nothing
-	path      string   // the target's absolute path
-	maxBytes  int64    // rotate before a write that would pass it; 0 never
-	keep      int      // old files kept
-	protected []string // files no target may write: the config and TLS files
+	root      string           // the started file_root; "" contains nothing
+	path      string           // the target's absolute path
+	maxBytes  int64            // rotate before a write that would pass it; 0 never
+	keep      int              // old files kept
+	protected []string         // files no target may write: the config and TLS files
+	temps     []*regexp.Regexp // the protected files' temp names, as config.File writes them
 
 	write func(f *os.File, b []byte) (int, error) // tests: replaces f.Write
 }
 
 // newFileSink returns the sink of a file target.
 func newFileSink(root, path string, maxBytes int64, keep int, protected []string) *fileSink {
-	return &fileSink{
+	f := &fileSink{
 		root: root, path: path, maxBytes: maxBytes, keep: keep,
 		protected: append([]string(nil), protected...),
 		write:     (*os.File).Write,
 	}
+	for _, p := range protected {
+		f.temps = append(f.temps, regexp.MustCompile(`^\.`+regexp.QuoteMeta(filepath.Base(p))+`\.[0-9a-f]{8}\.tmp$`))
+	}
+	return f
 }
 
 func (f *fileSink) batchMax() int            { return fileBatchMax }
@@ -54,16 +59,17 @@ func (f *fileSink) batchWait() time.Duration { return 0 }
 func (f *fileSink) close()                   {}
 
 // deliver writes batch, one line per event (R-W9). Every failure is a
-// retryable *failure{file}.
-func (f *fileSink) deliver(_ context.Context, batch [][]byte) error {
-	if err := f.append(batch); err != nil {
+// retryable *failure{file}. A batch whose ctx ended before the write is
+// not written: the next generation delivers it.
+func (f *fileSink) deliver(ctx context.Context, batch [][]byte) error {
+	if err := f.append(ctx, batch); err != nil {
 		return &failure{reason: ReasonFile, err: err}
 	}
 	return nil
 }
 
 // append does R-W9's steps for one batch.
-func (f *fileSink) append(batch [][]byte) error {
+func (f *fileSink) append(ctx context.Context, batch [][]byte) error {
 	// 1. The target lies strictly inside the started root, lexically.
 	if f.root == "" {
 		return errOutsideRoot
@@ -74,7 +80,7 @@ func (f *fileSink) append(batch [][]byte) error {
 	}
 	shown := filepath.ToSlash(rel)
 	if f.tempName(filepath.Base(rel)) {
-		return fileErr("open", shown, errProtected)
+		return fileErr("name", shown, errProtected)
 	}
 	// 2. The root, opened afresh so a root created later is found.
 	r, err := os.OpenRoot(f.root)
@@ -101,7 +107,7 @@ func (f *fileSink) append(batch [][]byte) error {
 	case fi.Mode()&fs.ModeSymlink != 0:
 		regular = false
 	default:
-		return fileErr("open", shown, errNotRegular)
+		return fileErr("lstat", shown, errNotRegular)
 	}
 	n := int64(0)
 	for _, b := range batch {
@@ -143,6 +149,9 @@ func (f *fileSink) append(batch [][]byte) error {
 	// 8. One write of every line, and one close.
 	for _, b := range batch {
 		buf = append(append(buf, b...), '\n')
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("webhook: file: write %s: %w", shown, err)
 	}
 	if _, err := f.write(file, buf); err != nil {
 		return fileErr("write", shown, err)
@@ -198,12 +207,11 @@ func (f *fileSink) isProtected(fi fs.FileInfo) bool {
 }
 
 // tempName reports whether base is a temp name a protected file's atomic
-// write uses: .<base>.<8 hex digits>.tmp, as config.File writes them. It
-// is judged by name alone, whatever the directory.
+// write uses: .<base>.<8 hex digits>.tmp. It is judged by name alone,
+// whatever the directory.
 func (f *fileSink) tempName(base string) bool {
-	for _, p := range f.protected {
-		re := `^\.` + regexp.QuoteMeta(filepath.Base(p)) + `\.[0-9a-f]{8}\.tmp$`
-		if ok, _ := regexp.MatchString(re, base); ok {
+	for _, re := range f.temps {
+		if re.MatchString(base) {
 			return true
 		}
 	}

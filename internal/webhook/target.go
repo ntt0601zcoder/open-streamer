@@ -94,10 +94,10 @@ func newSink(t Target, s *Service, root string) sink {
 }
 
 // work is a target's delivery loop (R-W12), for generation gen of e's
-// queue; where is what its logs show of the target (Status.Target). It ends with ctx
-// (its drain context) or, in the stop mode, when the queue is empty or an
-// attempt fails. On a cancel it leaves the queue as it is: the pinned
-// batch stays for the next generation.
+// queue; where is what its logs show of the target (Status.Target). It
+// ends with ctx (its drain context) or, in the stop mode, when the queue
+// is empty or an attempt fails. On a cancel it leaves the queue as it is:
+// the pinned batch stays for the next generation.
 //
 // Whatever way it returns, it passes on a wakeup: the token it may have
 // taken from ready can be the next generation's. A spare token is
