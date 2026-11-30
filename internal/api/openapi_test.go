@@ -212,6 +212,10 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Session":             reflect.TypeFor[sessions.Record](),
 		"SessionList":         reflect.TypeFor[sessionList](),
 		"Token":               reflect.TypeFor[tokenResponse](),
+		"DVRInfo":             reflect.TypeFor[DVRInfo](),
+		"DVRRange":            reflect.TypeFor[DVRRange](),
+		"DVRGap":              reflect.TypeFor[DVRGap](),
+		"DVRDropped":          reflect.TypeFor[DVRDropped](),
 		"Error":               reflect.TypeFor[errorBody](),
 		"ErrorDetail":         reflect.TypeFor[errorDoc](),
 	}

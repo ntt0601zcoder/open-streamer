@@ -358,6 +358,7 @@ var mediaSamples = map[string][]string{
 		"/live/cam/cmaf/master.m3u8", "/live/cam/cmaf/v0.m3u8", "/live/cam/cmaf/index.mpd",
 		"/live/cam/cmaf/init-0-1.mp4", "/live/cam/cmaf/0-1.m4s",
 	},
+	"/dvr/{stream}/{file}": {"/dvr/cam/index.m3u8", "/dvr/cam/v0.m3u8", "/dvr/cam/index.mpd", "/dvr/cam/init-0-0.mp4", "/dvr/cam/0-0.m4s"},
 }
 
 func TestServerEveryMediaRouteGated(t *testing.T) {

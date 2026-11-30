@@ -4,9 +4,11 @@
 // (R-SE4 to R-SE6, R-SE9, R-SE19).
 //
 // The gate. Authorize decides one play Request: the served name must be
-// served now (Options.Lookup; a name no stream serves is ErrForbidden and
-// counts nothing, since every output answers it as unknown before it
-// asks); when the stream has play_auth, the query's first token= must
+// served now (Options.Lookup, or Options.TimeshiftLookup for a Timeshift
+// request, since a recording plays whether its stream runs or not, and
+// its sessions are judged by that lookup too; a name no stream serves is
+// ErrForbidden and counts nothing, since every output answers it as
+// unknown before it asks); when the stream has play_auth, the query's first token= must
 // verify for token.Play on the stream under the secret in force; and the
 // viewer must not be held after a kick. A refusal is ErrForbidden, which
 // says nothing of why, and one count of openstreamer_play_refused_total

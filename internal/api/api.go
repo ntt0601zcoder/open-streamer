@@ -109,6 +109,9 @@ type Options struct {
 	// Sessions is the sessions service; nil until the server sets it: the
 	// list is then empty, a read or a kick is 404 and a mint is 409.
 	Sessions Sessions
+	// DVR is the recordings (M6.2's R-DV16); nil answers the DVR route
+	// 404.
+	DVR DVR
 }
 
 // Route is one route of the API. Role "" means open.
@@ -146,6 +149,7 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodDelete, pathStream, auth.Editor, false}, http.HandlerFunc(a.deleteStream)},
 		{Route{http.MethodGet, pathStream + "/status", auth.Viewer, false}, http.HandlerFunc(a.streamStatus)},
 		{Route{http.MethodGet, pathStream + "/thumbnail.jpg", auth.Viewer, false}, http.HandlerFunc(a.thumbnail)},
+		{Route{http.MethodGet, pathDVR, auth.Viewer, false}, http.HandlerFunc(a.getDVR)},
 		{Route{http.MethodGet, pathAssets, auth.Viewer, false}, http.HandlerFunc(a.listAssets)},
 		{Route{http.MethodGet, pathAsset, auth.Viewer, false}, http.HandlerFunc(a.getAsset)},
 		{Route{http.MethodPut, pathAsset, auth.Editor, false}, http.HandlerFunc(a.putAsset)},

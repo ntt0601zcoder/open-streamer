@@ -112,7 +112,7 @@
 // and DASH files through gated, which the media mux registers every route
 // of but HTTP-TS's, which gates itself (R-SE20); the API's Options.Sessions
 // serves the session routes and the mint. Its stream lookup is
-// Manager.PlayInfo; it publishes session.started and session.ended on the
+// Manager.PlayInfo, and timeshiftInfo for /dvr/ (below); it publishes session.started and session.ended on the
 // bus (an opt-in family). The sessions section is configured at New and at
 // every apply that succeeds, live, and is never restart_required. A
 // stream's status has its live sessions by output that is on, {} while it
@@ -130,6 +130,30 @@
 // open. The stop waits for it at most sessionsStopWait (2 s) and goes on
 // without it.
 //
+// # Recordings
+//
+// With dvr.dir, New opens one dvr.Library (internal/dvr) before any
+// listener (an error fails the start, "server: dvr: ", naming no path;
+// CheckPaths has refused a dvr.dir inside another path already), gives it
+// the streams that record (Configure, no I/O; a stream the lenient start
+// skipped is not named, and its archive keeps its own limits) and hands it
+// to the streams as stream.Env.DVR. Every apply that succeeds configures
+// it again; a changed dvr.dir is restart_required, and the library keeps
+// the directory it opened. The media mux serves /dvr/{stream}/{file}
+// through gated with dvrTarget (a timeshift session of its own), and the
+// library's handler serves a file only while dvrAllowed (the stream is in
+// the config in force, running or not, records, and the file's output is
+// on); without dvr.dir the route answers 404. The sessions service judges
+// a /dvr/ request and session by timeshiftInfo, the config in force, so
+// the archive of a stream that does not run plays under its play_auth.
+// GET /api/v1/streams/{name}/dvr is Server.DVR. A dropped segment is
+// published as recording.dropped (dvr.Options.OnDrop); the supervisors
+// publish recording.started and recording.stopped. /metrics has the
+// library's families. At the stop the library is told first (Stopping),
+// so the streams' stops close their feeds with server_stopped; once the
+// streams have stopped, its Run ends and it closes (at most 5 s), before
+// the bus; the media server, stopped last, answers /dvr/ from what it knew.
+//
 // # Goroutines
 //
 // New starts the RTSP and the SRT server's accept loops, the RTMP
@@ -139,7 +163,8 @@
 // stopped and waited for with its Serve loop. Run starts the two HTTP
 // servers, each one's Serve loop and, with a TLS listener, its ServeTLS
 // loop, the manager's Run, the bus's, the webhook service's and the
-// sessions service's Run and, with server.tls, the certificate's watch,
+// sessions service's Run, with dvr.dir the library's Run and, with
+// server.tls, the certificate's watch,
 // and stops and waits for all of them, New's included, before it returns
 // (the sessions service's for at most sessionsStopWait): a Server that New
 // returned must be Run, once.

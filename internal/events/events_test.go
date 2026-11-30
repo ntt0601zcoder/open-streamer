@@ -29,8 +29,11 @@ var rw5Types = []Type{
 // sessionTypes is M6.4's opt-in family (R-SE18).
 var sessionTypes = []Type{"session.started", "session.ended"}
 
-// declaredTypes is every declared type: R-W5's and M6.4's.
-var declaredTypes = append(append([]Type(nil), rw5Types...), sessionTypes...)
+// recordingTypes is M6.2's (R-DV24).
+var recordingTypes = []Type{"recording.started", "recording.stopped", "recording.dropped"}
+
+// declaredTypes is every declared type: R-W5's, M6.4's and M6.2's.
+var declaredTypes = append(append(append([]Type(nil), rw5Types...), sessionTypes...), recordingTypes...)
 
 func TestDeclare(t *testing.T) {
 	infos := Types()
@@ -364,6 +367,8 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"session.ended.Session.Transport",
 		"session.ended.Session.TokenID",
 		"session.ended.Reason",
+		"recording.stopped.Reason", // a fixed list: dvr_off, stream_restarted, stream_stopped, server_stopped
+		"recording.dropped.Reason", // a fixed list: queue, write
 	}
 	regMu.RLock()
 	entries := append([]entry(nil), registry...)

@@ -131,12 +131,12 @@ type admission struct {
 	reason string // the refusal's reason; "" when admitted
 }
 
-// admit decides a request of served on out: the stream must be served, its
-// play_auth admits the token, and, with hold, the viewer is not held on
-// out. The caller counts a refusal; a name no stream serves is ok false and
-// counts nothing.
+// admit decides a request of served on out: the stream must be served (by
+// TimeshiftLookup for a timeshift request), its play_auth admits the token,
+// and, with hold, the viewer is not held on out. The caller counts a
+// refusal; a name no stream serves is ok false and counts nothing.
 func (s *Service) admit(served string, out Output, timeshift bool, raw string, remote netip.AddrPort, secure, hold bool) (a admission, ok bool) {
-	info, ok := s.lookup(served)
+	info, ok := s.lookupOf(timeshift)(served)
 	if !ok {
 		return admission{}, false
 	}

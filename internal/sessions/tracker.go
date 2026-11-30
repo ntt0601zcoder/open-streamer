@@ -35,11 +35,14 @@ type Info struct {
 
 // Options are what New needs. Lookup is asked for a served name; ok false
 // means no such stream is served now (nil: every name is served, without
-// play_auth). Now is for tests; nil means time.Now.
+// play_auth). TimeshiftLookup is asked instead for a Timeshift request and
+// session (a recording plays whether the stream runs or not, M6.2's
+// R-DV15); nil means Lookup. Now is for tests; nil means time.Now.
 type Options struct {
-	Lookup func(served string) (Info, bool)
-	Now    func() time.Time
-	Events *events.Bus // nil publishes nothing (R-SE18)
+	Lookup          func(served string) (Info, bool)
+	TimeshiftLookup func(served string) (Info, bool)
+	Now             func() time.Time
+	Events          *events.Bus // nil publishes nothing (R-SE18)
 	// Ticks is for tests: the clock's and the sweep's tick sources and
 	// their stop; nil means two time.NewTicker(time.Second).
 	Ticks func() (clock, sweep <-chan time.Time, stop func())
@@ -66,6 +69,7 @@ type outCounts [numOutputs]atomic.Int64
 // goroutine; Run starts and stops its goroutines.
 type Service struct {
 	lookup func(string) (Info, bool)
+	tsLook func(string) (Info, bool) // TimeshiftLookup, or lookup
 	now    func() time.Time
 	bus    *events.Bus
 	ticks  func() (<-chan time.Time, <-chan time.Time, func())
@@ -100,7 +104,7 @@ type Service struct {
 	suppressed   atomic.Uint64
 
 	servedMu sync.Mutex
-	served   atomic.Pointer[map[string]*servedState] // copy on write
+	served   atomic.Pointer[map[servedKey]*servedState] // copy on write
 
 	sweepMu sync.Mutex // one sweep at a time; guards what follows and servedState's lookup
 	pass    uint64
@@ -112,9 +116,12 @@ type Service struct {
 
 // New returns a service. It starts no goroutine: Run does.
 func New(opt Options) *Service {
-	s := &Service{lookup: opt.Lookup, now: opt.Now, bus: opt.Events, ticks: opt.Ticks}
+	s := &Service{lookup: opt.Lookup, tsLook: opt.TimeshiftLookup, now: opt.Now, bus: opt.Events, ticks: opt.Ticks}
 	if s.lookup == nil {
 		s.lookup = func(string) (Info, bool) { return Info{}, true }
+	}
+	if s.tsLook == nil {
+		s.tsLook = s.lookup
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -134,7 +141,7 @@ func New(opt Options) *Service {
 	s.clock.Store(now.UnixNano())
 	s.set.Store(&settingsState{})
 	s.streams.Store(&map[string]*outCounts{})
-	s.served.Store(&map[string]*servedState{})
+	s.served.Store(&map[servedKey]*servedState{})
 	s.tokens, s.filled = EventBurst, now
 	return s
 }
@@ -236,7 +243,7 @@ func (s *Service) newSession(g Grant, d Detail, out int, inferred bool) *Session
 	}
 	x := &Session{
 		pending: true, inferred: inferred, authed: g.Authorized, expires: expiryNanos(g.Expires), gen: g.gen,
-		served: s.servedOf(g.Served),
+		served: s.servedOf(g.Served, g.Timeshift),
 		svc:    s, clock: &s.clock, g: g, d: d, out: out, counts: s.countsOf(g.Stream), started: s.now(),
 	}
 	x.seen.Store(s.clock.Load())
@@ -521,7 +528,7 @@ func (s *Service) Sweep(now time.Time) {
 			n := 0
 			for _, x := range s.later {
 				if p := x.served; p.pass != pass {
-					p.info, p.ok = s.lookup(p.name)
+					p.info, p.ok = s.lookupOf(p.timeshift)(p.name)
 					p.pass = pass
 				}
 				if r := verdict(x, at, idle, gen); r != "" {
@@ -667,31 +674,50 @@ func (s *Service) countsOf(stream string) *outCounts {
 	return c
 }
 
-// servedState is a served name and what the last sweep's lookup said of
-// it. The lookup's fields are the sweep's, under sweepMu.
+// servedState is a served name, live or timeshift, and what the last
+// sweep's lookup said of it. The lookup's fields are the sweep's, under
+// sweepMu.
 type servedState struct {
-	name string
-	pass uint64 // the sweep that asked; the answer is that sweep's
-	info Info
-	ok   bool
+	name      string
+	timeshift bool   // asked of TimeshiftLookup
+	pass      uint64 // the sweep that asked; the answer is that sweep's
+	info      Info
+	ok        bool
 }
 
-// servedOf returns the state of a served name, made on first use and,
-// like countsOf's, never removed.
-func (s *Service) servedOf(name string) *servedState {
-	if p := (*s.served.Load())[name]; p != nil {
+// servedKey is what a servedState is kept by: a timeshift session of a
+// name is judged by TimeshiftLookup, a live one by Lookup.
+type servedKey struct {
+	name      string
+	timeshift bool
+}
+
+// lookupOf returns the lookup of a live (false) or a timeshift (true)
+// request.
+func (s *Service) lookupOf(timeshift bool) func(string) (Info, bool) {
+	if timeshift {
+		return s.tsLook
+	}
+	return s.lookup
+}
+
+// servedOf returns the state of a served name, live or timeshift, made on
+// first use and, like countsOf's, never removed.
+func (s *Service) servedOf(name string, timeshift bool) *servedState {
+	k := servedKey{name: name, timeshift: timeshift}
+	if p := (*s.served.Load())[k]; p != nil {
 		return p
 	}
 	s.servedMu.Lock()
 	defer s.servedMu.Unlock()
 	old := *s.served.Load()
-	if p := old[name]; p != nil {
+	if p := old[k]; p != nil {
 		return p
 	}
-	m := make(map[string]*servedState, len(old)+1)
+	m := make(map[servedKey]*servedState, len(old)+1)
 	maps.Copy(m, old)
-	p := &servedState{name: name}
-	m[name] = p
+	p := &servedState{name: name, timeshift: timeshift}
+	m[k] = p
 	s.served.Store(&m)
 	return p
 }

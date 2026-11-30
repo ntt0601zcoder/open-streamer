@@ -53,9 +53,9 @@ func (s *Server) mediaHandler() http.Handler {
 }
 
 // mediaRoutes returns every route of the media listener, the one list its
-// mux is built from: HTTP-TS, which gates itself (httpts.HandlerWith), and
-// the HLS and DASH files behind the output check and the play gate
-// (gated). A route added here goes through gated, or gates itself (R-SE20):
+// mux is built from: HTTP-TS, which gates itself (httpts.HandlerWith), the
+// HLS and DASH files behind the output check and the play gate (gated),
+// and the recordings' files (/dvr/, M6.2's R-DV11) behind the play gate. A route added here goes through gated, or gates itself (R-SE20):
 // TestServerEveryMediaRouteGated asks every pattern of this list.
 func (s *Server) mediaRoutes() []mediaRoute {
 	// One packager serves both outputs of a stream; liveTarget decided
@@ -75,5 +75,9 @@ func (s *Server) mediaRoutes() []mediaRoute {
 			return s.lookup(stream.OutHTTPTS)(n)
 		}, 0, s.sessions)},
 		{"/live/{stream}/{dir}/{file}", s.gated(s.liveTarget, live.Handler(either))},
+		// One method-less pattern, as live's: the handler answers GET, HEAD
+		// and OPTIONS, and the mux 405s no other method before the gate.
+		// Without dvr.dir it is there all the same, answering 404.
+		{"/dvr/{stream}/{file}", s.gated(dvrTarget, s.dvrHandler())},
 	}
 }

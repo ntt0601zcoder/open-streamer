@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
@@ -66,20 +67,24 @@ type tapSeg struct {
 	ep  live.EpochInfo
 }
 
-// dvrTap is the supervisors' recording seams: it records every session
-// begun, every segment its feed was handed, and every start and stop of a
-// recording ("start", or "stop <reason>").
+// dvrTap is the supervisors' recording seam and their events: it records
+// every session begun, every segment its feed was handed, and, from the
+// bus, every start and stop of a recording ("start", or "stop <reason>").
 type dvrTap struct {
+	t        testing.TB
+	rec      *busRec
 	mu       sync.Mutex
 	sessions []dvr.Session
 	feeds    []*dvr.Feed
 	segs     [][]tapSeg // per session
-	calls    []string
 }
+
+// newTap returns a tap with a running bus.
+func newTap(t testing.TB) *dvrTap { return &dvrTap{t: t, rec: recorder(t)} }
 
 func (d *dvrTap) tune(s *Supervisor) {
 	s.sinkOf = d.sinkOf
-	s.onRecording = d.onRecording
+	s.env.Events = d.rec.bus
 }
 
 func (d *dvrTap) sinkOf(f *dvr.Feed, sess dvr.Session) live.Sink {
@@ -89,16 +94,6 @@ func (d *dvrTap) sinkOf(f *dvr.Feed, sess dvr.Session) live.Sink {
 	d.feeds = append(d.feeds, f)
 	d.segs = append(d.segs, nil)
 	return &tapSink{d: d, i: len(d.feeds) - 1, f: f}
-}
-
-func (d *dvrTap) onRecording(started bool, reason string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if started {
-		d.calls = append(d.calls, "start")
-		return
-	}
-	d.calls = append(d.calls, "stop "+reason)
 }
 
 // tapSink records a segment, then hands it to the feed.
@@ -115,10 +110,23 @@ func (s *tapSink) Segment(seg live.SegmentInfo, ep live.EpochInfo) {
 	s.f.Segment(seg, ep)
 }
 
+// recorded returns the recording events published so far: a marker is
+// published and waited for first, so every event published before the
+// call is in.
 func (d *dvrTap) recorded() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.calls)
+	d.rec.sync(d.t)
+	var calls []string
+	for _, e := range d.rec.all() {
+		switch data := e.ev.Data.(type) {
+		case events.None:
+			if e.ev.Type == events.RecordingStarted.Type() {
+				calls = append(calls, "start")
+			}
+		case events.RecordingEnd:
+			calls = append(calls, "stop "+data.Reason)
+		}
+	}
+	return calls
 }
 
 func (d *dvrTap) nSessions() int {
@@ -240,7 +248,7 @@ func waitWritten(t testing.TB, lib *dvr.Library, d *dvrTap, lossy ...int) {
 func TestDVRRecords(t *testing.T) {
 	t.Run("supervisor", func(t *testing.T) {
 		lib := openLib(t, t.TempDir())
-		d := &dvrTap{}
+		d := newTap(t)
 		r := newRig(t)
 		r.env.DVR = lib
 		r.tune = d.tune
@@ -283,7 +291,7 @@ func TestDVRRecords(t *testing.T) {
 // every combination of edits, and no session of the stream ends.
 func TestDVRPackagerLifecycle(t *testing.T) {
 	lib := openLib(t, t.TempDir())
-	d := &dvrTap{}
+	d := newTap(t)
 	r := newRig(t)
 	r.env.DVR = lib
 	r.tune = d.tune
@@ -372,7 +380,7 @@ func TestDVRPackagerLifecycle(t *testing.T) {
 // rendition packagers feed nothing.
 func TestDVRLadder(t *testing.T) {
 	lib := openLib(t, t.TempDir())
-	d := &dvrTap{}
+	d := newTap(t)
 	r := newRig(t)
 	r.env.DVR = lib
 	r.tune = d.tune
@@ -406,7 +414,7 @@ func TestDVRLadder(t *testing.T) {
 // segment is recorded twice.
 func TestDVRAcrossRebuild(t *testing.T) {
 	lib := openLib(t, t.TempDir())
-	d := &dvrTap{}
+	d := newTap(t)
 	r := newRig(t)
 	r.env.DVR = lib
 	r.tune = d.tune
@@ -490,7 +498,7 @@ func TestDVRFlushClosesOpenSegment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lib := openLib(t, t.TempDir())
-			d := &dvrTap{}
+			d := newTap(t)
 			r := newRig(t)
 			r.env.DVR = lib
 			r.tune = d.tune
@@ -522,11 +530,10 @@ func TestDVRFlushClosesOpenSegment(t *testing.T) {
 	}
 }
 
-// The reason each close of a feed returns, at the point Task 12 publishes
-// recording.stopped from.
+// The reason each close of a feed returns, as recording.stopped says it.
 func TestDVRCloseReasons(t *testing.T) {
 	lib := openLib(t, t.TempDir())
-	d := &dvrTap{}
+	d := newTap(t)
 	r := newRig(t)
 	r.env.DVR = lib
 	r.tune = d.tune
@@ -659,7 +666,7 @@ func TestDVRRecorderFails(t *testing.T) {
 // on (invariant 3).
 func TestDVRHoursEditTouchesNothing(t *testing.T) {
 	lib := openLib(t, t.TempDir())
-	d := &dvrTap{}
+	d := newTap(t)
 	r := newRig(t)
 	r.env.DVR = lib
 	r.tune = d.tune
@@ -704,7 +711,7 @@ func TestDVRHoursEditTouchesNothing(t *testing.T) {
 func TestDVROnWithOutputEdit(t *testing.T) {
 	t.Run("hls off", func(t *testing.T) {
 		lib := openLib(t, t.TempDir())
-		d := &dvrTap{}
+		d := newTap(t)
 		r := newRig(t)
 		r.env.DVR = lib
 		r.tune = d.tune
@@ -725,7 +732,7 @@ func TestDVROnWithOutputEdit(t *testing.T) {
 	})
 	t.Run("hls on", func(t *testing.T) {
 		lib := openLib(t, t.TempDir())
-		d := &dvrTap{}
+		d := newTap(t)
 		r := newRig(t)
 		r.env.DVR = lib
 		r.tune = d.tune
@@ -761,7 +768,7 @@ func TestDVROnWithOutputEdit(t *testing.T) {
 // generation records.
 func TestDVREditWhileIdle(t *testing.T) {
 	lib := openLib(t, t.TempDir())
-	d := &dvrTap{}
+	d := newTap(t)
 	r := newRig(t)
 	r.env.DVR = lib
 	r.tune = d.tune
@@ -811,4 +818,36 @@ func (d *dvrTap) dump() string {
 		}
 	}
 	return out
+}
+
+// The supervisor publishes recording.started when a session begins and
+// recording.stopped, with the reason Feed.Close returned, when it ends
+// (R-DV24): on the stream's name, in that order, with their JSON.
+func TestDVREvents(t *testing.T) {
+	lib := openLib(t, t.TempDir())
+	rec := recorder(t)
+	r := newRig(t)
+	r.env.DVR = lib
+	r.env.Events = rec.bus
+	sp := dvrSpec(24, false)
+	s := r.start(sp)
+	waitRunning(t, s)
+	started := rec.wait(t, events.RecordingStarted.Type(), "cam", 1)
+	assert.Equal(t, events.None{}, started[0].Data)
+
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(withDVR(sp, 0))))
+	rec.sync(t)
+	var bodies []string
+	for _, e := range rec.all() {
+		if strings.HasPrefix(string(e.ev.Type), "recording.") {
+			assert.Equal(t, "cam", e.ev.Stream)
+			bodies = append(bodies, string(e.ev.Type)+" "+e.body)
+		}
+	}
+	require.Len(t, bodies, 2)
+	assert.Contains(t, bodies[0], "recording.started ")
+	assert.Contains(t, bodies[0], `"data":{}`)
+	assert.Contains(t, bodies[1], "recording.stopped ")
+	assert.Contains(t, bodies[1], `"data":{"reason":"dvr_off"}`)
+	assert.Equal(t, events.RecordingEnd{Reason: dvr.StopDVROff}, rec.of(events.RecordingStopped.Type(), "cam")[0].Data)
 }

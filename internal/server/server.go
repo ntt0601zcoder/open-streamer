@@ -24,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
@@ -85,6 +86,12 @@ type Options struct {
 	// means 30 s. Tests only; cmd/openstreamer never sets it.
 	CertPoll time.Duration
 
+	// DVRTuning is passed to dvr.Options.Tuning, and DVRNow to
+	// dvr.Options.Now (nil means time.Now). Tests only; cmd/openstreamer
+	// never sets them.
+	DVRTuning dvr.Tuning
+	DVRNow    func() time.Time
+
 	// sessionsNow is the sessions service's clock (sessions.Options.Now);
 	// nil means time.Now. Tests only, which drive its event bucket.
 	sessionsNow func() time.Time
@@ -96,7 +103,8 @@ type Options struct {
 type Addrs struct{ HTTP, HTTPS, API, APITLS, RTMP, RTMPS, RTSP, RTSPS, SRT string }
 
 // Server is the running process: the listeners, the manager and the config
-// in force. It implements api.Backend, api.VODBackend and api.Webhooks.
+// in force. It implements api.Backend, api.VODBackend, api.Webhooks and
+// api.DVR.
 type Server struct {
 	log      *slog.Logger
 	addrs    Addrs
@@ -151,6 +159,12 @@ type Server struct {
 	// vod is the VOD library over the mounts in force (Manager.VOD), set
 	// once in New.
 	vod *vod.Library
+
+	// dvr is the recordings' library of dvr.dir, opened once in New; nil
+	// without dvr.dir. startedDVR is the dvr section the process started
+	// with: a changed dvr.dir takes effect only at a restart.
+	dvr        *dvr.Library
+	startedDVR config.DVR
 
 	// cfg serialises the writers and guards the fields below.
 	cfg           sync.Mutex
@@ -277,7 +291,9 @@ func New(path string, opt Options) (*Server, error) {
 	s.bus = events.New(events.Options{Handler: s.hooks.Handle, Server: host})
 	// The sessions service, before s.listen builds the output servers that
 	// take it; its lookup reads the manager through the pointer.
-	s.sessions = sessions.New(sessions.Options{Lookup: s.playInfo, Events: s.bus, Now: opt.sessionsNow})
+	s.sessions = sessions.New(sessions.Options{
+		Lookup: s.playInfo, TimeshiftLookup: s.timeshiftInfo, Events: s.bus, Now: opt.sessionsNow,
+	})
 	s.sessions.Configure(sessionSettings(parsed.Doc.Sessions))
 	s.runSessions = s.sessions.Run
 	s.rewriteFailedFn = s.rewriteFailed
@@ -291,6 +307,18 @@ func New(path string, opt Options) (*Server, error) {
 		if sec.HTTP.TLSListen == "" && sec.API.TLSListen == "" && sec.RTMP.TLSListen == "" && sec.RTSP.TLSListen == "" {
 			log.Warn("server: tls: a certificate is set and no tls_listen is: nothing is served over TLS; set server.http.tls_listen, server.api.tls_listen, server.rtmp.tls_listen or server.rtsp.tls_listen")
 		}
+	}
+	// The recordings' library, before any listener: its Open does I/O and
+	// starts no goroutine, so a failure here leaves nothing to undo.
+	// CheckPaths has already refused a dvr.dir inside another path.
+	s.startedDVR = parsed.Doc.DVR
+	if s.dvr, err = s.openDVR(parsed.Doc.DVR.Dir, opt); err != nil {
+		return nil, err
+	}
+	// Configure does no I/O: the streams the lenient parse skipped are not
+	// named, and their archives keep their own limits (R-DV6).
+	if s.dvr != nil {
+		s.dvr.Configure(dvrStreams(parsed.Doc.Streams))
 	}
 	reserved, err := s.listen(sec)
 	if err != nil {
@@ -308,6 +336,7 @@ func New(path string, opt Options) (*Server, error) {
 		RootCAs:       opt.RootCAs,
 		VOD:           parsed.Mounts,
 		Events:        s.bus,
+		DVR:           s.dvr,
 	}
 	// The play app is both RTMP listeners': with only the RTMPS one on, an
 	// rtmps listen input must still stay out of it.
@@ -326,6 +355,7 @@ func New(path string, opt Options) (*Server, error) {
 		VOD:      s,
 		Webhooks: s,
 		Sessions: s.sessions,
+		DVR:      s,
 		Users:    s.users.Load,
 		Limiter:  auth.NewLimiter(nil),
 		Metrics:  reg.Handler(),
@@ -914,6 +944,14 @@ func (s *Server) Run(ctx context.Context) error {
 	// past sessionsStopWait; its context is its cancel path.
 	sctx, stopSessions := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopSessions()
+	// The recordings' sweeps and ticks outlive ctx too: they stop once the
+	// streams did, before the library closes.
+	dctx, stopDVR := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopDVR()
+	var dwg sync.WaitGroup
+	if s.dvr != nil {
+		dwg.Go(func() { s.dvr.Run(dctx) })
+	}
 	sessionsDone := make(chan struct{})
 	go func() {
 		defer close(sessionsDone)
@@ -970,8 +1008,22 @@ func (s *Server) Run(ctx context.Context) error {
 	stopWatch()
 	shutdown(ctx, s.apiSrv, s.apiTLS)
 	s.apiCancel() // a request still waiting for a rebuild
+	// Every recording is told first, so the streams' stops close their
+	// feeds with server_stopped; once they stopped, the library's writers
+	// flush and close (R-DV22). The media server, which stops last, still
+	// answers /dvr/ from what the library knew.
+	if s.dvr != nil {
+		s.dvr.Stopping()
+	}
 	stopManager()
 	mwg.Wait()
+	stopDVR()
+	dwg.Wait()
+	if s.dvr != nil {
+		if err := s.dvr.Close(); err != nil { //nolint:contextcheck // ctx has ended: the library bounds its own close (5 s)
+			s.log.Warn("server: dvr: the recordings did not all stop in time", "error", err.Error())
+		}
+	}
 	stopSessions()
 	wait := time.NewTimer(sessionsStopWait)
 	select {

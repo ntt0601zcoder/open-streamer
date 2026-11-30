@@ -1015,6 +1015,9 @@ is one event. The events:
 | `push.failed` | name | `push`, `target`, `error` | A push failed; it retries after a backoff |
 | `session.started` | name | `id`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play session began. Opt-in |
 | `session.ended` | name | `session.started`'s, and `reason`, `bytes`, `duration_ms` | A play session ended. Opt-in |
+| `recording.started` | name | | The stream's recording began a session: the stream started recording, or a new generation of it did |
+| `recording.stopped` | name | `reason`: `dvr_off`, `stream_restarted`, `stream_stopped` or `server_stopped` | The stream's recording ended a session; at a shutdown the reason is `server_stopped` |
+| `recording.dropped` | name | `reason`: `queue` or `write` | The recording dropped a segment: once per run of drops, at its first. The cause of a `write` drop is the DVR route's `last_error` |
 | `webhook.test` | | `target` (the target's name) | `POST /api/v1/webhooks/{name}/test`, to that target alone |
 
 What the table leaves out:
@@ -1094,7 +1097,9 @@ v2 uses its own names only; no v1 name is kept as an alias.
 | `push.started`, `push.reconnecting` | Dropped: `push.failed` precedes each retry |
 | `push.failed` | Kept; published before each retry, not only at a final failure |
 | `config.changed` | Renamed `config.applied` |
-| `recording.started`, `recording.stopped`, `recording.failed`, `segment.written`, `dvr.segment_pruned` | Dropped; DVR events may come with DVR |
+| `recording.started`, `recording.stopped` | Kept, with v2's meanings above; `recording.stopped` says why |
+| `recording.failed` | Replaced by `recording.dropped` and the `last_error` of `GET /api/v1/streams/{name}/dvr` |
+| `segment.written`, `dvr.segment_pruned` | Dropped: a written segment and a deleted chunk publish nothing |
 | `session.opened`, `session.closed` | Renamed `session.started` and `session.ended`, which are opt-in |
 | `watermark.asset_created`, `watermark.asset_deleted` | Dropped: the assets API has no events |
 | `hook.created`, `hook.updated`, `hook.deleted` | Dropped: targets are config, and `config.applied` covers their edits |

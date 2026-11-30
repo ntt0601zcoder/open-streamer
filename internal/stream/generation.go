@@ -671,25 +671,17 @@ func (s *Supervisor) closeFeed(g *generation, reason string) {
 	s.recordingStopped(stored)
 }
 
-// recordingStarted is where a recording has started: a session has begun.
-//
-// Task 12 publishes recording.started here, on s.env.Events (R-DV24); the
-// event kinds do not exist yet.
+// recordingStarted publishes recording.started: a session has begun
+// (R-DV24).
 func (s *Supervisor) recordingStarted() {
-	if s.onRecording != nil {
-		s.onRecording(true, "")
-	}
+	events.RecordingStarted.Publish(s.env.Events, s.name, events.None{})
 }
 
-// recordingStopped is where a recording has stopped: a session was closed,
-// for reason, the one Feed.Close returned.
-//
-// Task 12 publishes recording.stopped with reason here, on s.env.Events
-// (R-DV24); the event kinds do not exist yet.
+// recordingStopped publishes recording.stopped: a session was closed, for
+// reason, the one Feed.Close returned (server_stopped once the library is
+// stopping, R-DV24).
 func (s *Supervisor) recordingStopped(reason string) {
-	if s.onRecording != nil {
-		s.onRecording(false, reason)
-	}
+	events.RecordingStopped.Publish(s.env.Events, s.name, events.RecordingEnd{Reason: reason})
 }
 
 // limitsOf returns sp's limits: its retention_hours, and max_size_mb in

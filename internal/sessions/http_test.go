@@ -761,3 +761,37 @@ func TestHTTPNilService(t *testing.T) {
 	assert.Equal(t, Grant{Stream: "cam", Served: "cam", Output: HLS, Remote: g.Remote}, g)
 	assert.True(t, bytes.Equal([]byte(g.Remote.String()), []byte(viewerIP)))
 }
+
+// TestHTTPTimeshiftLookup: a timeshift request and session are judged by
+// TimeshiftLookup, a live one by Lookup (M6.2's R-DV15): the recording of a
+// stream the live lookup no longer serves still plays, behind its own
+// play_auth, and the sweep revokes its sessions by that lookup.
+func TestHTTPTimeshiftLookup(t *testing.T) {
+	live, ts := newLookups(), newLookups()
+	clk := &fakeClock{t: t0}
+	s := New(Options{Lookup: live.lookup, TimeshiftLookup: ts.lookup, Now: clk.Now})
+	f := newFiles()
+	live.setFail("cam", true) // stopped: no generation serves it
+
+	assert.Equal(t, http.StatusNotFound, get(t, s, f, "/live/cam/hls/index.m3u8", "ua", viewerIP).Code)
+	assert.Equal(t, http.StatusOK, get(t, s, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP).Code)
+	assert.Equal(t, 1, ts.asked["cam"])
+	recs, total := s.List(Filter{})
+	require.Equal(t, 1, total)
+	assert.True(t, recs[0].Timeshift)
+
+	// The live lookup failing ends nothing of the timeshift session; its
+	// own play_auth does.
+	s.Sweep(t0.Add(time.Second))
+	_, ok := s.Get(recs[0].ID)
+	require.True(t, ok)
+	ts.setPlayAuth("cam", true)
+	s.Sweep(t0.Add(2 * time.Second))
+	_, ok = s.Get(recs[0].ID)
+	assert.False(t, ok, "the timeshift session was not revoked by its lookup's play_auth")
+	assertForbidden(t, get(t, s, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP), "timeshift under play_auth")
+
+	// Without a TimeshiftLookup, Lookup judges both.
+	only := New(Options{Lookup: live.lookup, Now: clk.Now})
+	assert.Equal(t, http.StatusNotFound, get(t, only, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP).Code)
+}

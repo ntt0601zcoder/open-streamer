@@ -379,6 +379,7 @@ type env struct {
 	vod        *fakeVOD
 	hooks      *fakeWebhooks
 	sess       *fakeSessions
+	dvr        *fakeDVR
 }
 
 const camSpec = `{"inputs":[{"url":"udp://239.0.0.1:5000"}],"outputs":{"hls":true}}`
@@ -395,6 +396,7 @@ func newEnv(t *testing.T) *env {
 	e.vod.be = e.be
 	e.hooks = newFakeWebhooks(e.be)
 	e.sess = newFakeSessions(e.be)
+	e.dvr = newFakeDVR(e.be)
 	e.lim = auth.NewLimiter(e.clock.Now)
 	e.users.Store(usersWith(t, edPass, viPass))
 	e.assetDir = t.TempDir()
@@ -418,6 +420,7 @@ func newEnv(t *testing.T) *env {
 		VOD:      e.vod,
 		Webhooks: e.hooks,
 		Sessions: e.sess,
+		DVR:      e.dvr,
 	})
 	require.NoError(t, err)
 	e.api = a

@@ -391,6 +391,68 @@
         }
       }
     },
+    "/api/v1/streams/{name}/dvr": {
+      "get": {
+        "operationId": "streamDVR",
+        "summary": "One stream's recording and its timeline.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The recording of a stream of the config in force, whether it runs or not, and its timeline within the window from to to: the recorded ranges, ascending and merged (a range that starts within 1 s of the previous one's end continues it), clipped to the retention floor and to the window, and the gaps between consecutive ranges. A gap says when nothing was recorded, not why. With more ranges than limit the newest limit are returned and truncated is true: oldest is then the start of the oldest range returned, not of the archive. Times are RFC 3339 in UTC with milliseconds. retention_hours and max_size_mb are the archive's own limits, which it keeps when the stream's dvr is turned off or the stream is deleted (the archive is never deleted by an edit); enabled is the stream's dvr.retention_hours above 0. A stream without an archive (none was ever recorded, or the server runs without dvr.dir) has zero counts and empty lists. No route writes or deletes a recording. The recordings are played under /dvr/{stream}/ on the media listener.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/dvrFrom"
+          },
+          {
+            "$ref": "#/components/parameters/dvrTo"
+          },
+          {
+            "$ref": "#/components/parameters/dvrLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The recording.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DVRInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query key other than from, to and limit, a key given twice, a from or to that is not a whole number of Unix seconds from 0 to 253402300799, a to not after from, a limit outside 1 to 5000, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the recording is still opening (with Retry-After: 1; the route waits for it 5 s), the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
     "/api/v1/streams/{name}/status": {
       "get": {
         "operationId": "streamStatus",
@@ -1987,6 +2049,40 @@
           "maximum": 10000,
           "default": 1000
         }
+      },
+      "dvrFrom": {
+        "name": "from",
+        "in": "query",
+        "required": false,
+        "description": "The window's start, in Unix seconds; absent: the archive's oldest.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        }
+      },
+      "dvrTo": {
+        "name": "to",
+        "in": "query",
+        "required": false,
+        "description": "The window's end, in Unix seconds, after from; absent: the archive's newest.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        }
+      },
+      "dvrLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "The most ranges returned, 1 to 5000; 1000 when absent. When more match, the newest are returned and truncated is true.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000,
+          "default": 1000
+        }
       }
     },
     "headers": {
@@ -3500,6 +3596,157 @@
         "required": [
           "token",
           "expires_at"
+        ]
+      },
+      "DVRInfo": {
+        "type": "object",
+        "description": "A stream's recording and its timeline (GET /api/v1/streams/{name}/dvr). Every time is RFC 3339 in UTC with milliseconds.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "The stream's dvr.retention_hours is above 0: it records while it runs, and its recordings are played."
+          },
+          "attached": {
+            "type": "boolean",
+            "description": "A running stream feeds the recording."
+          },
+          "recording": {
+            "type": "boolean",
+            "description": "Media is arriving: a feed is attached and the newest media is recent."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "The bytes the archive holds on disk."
+          },
+          "retention_hours": {
+            "type": "integer",
+            "description": "The archive's own retention; 0 when there is no archive. It is the stream's while the stream records, and the last one it had otherwise."
+          },
+          "max_size_mb": {
+            "type": "integer",
+            "description": "The archive's own size cap in MiB; 0: no cap, or no archive."
+          },
+          "oldest": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The start of the oldest range returned; absent when none is. With truncated, not the archive's oldest."
+          },
+          "newest": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of the newest range returned; absent when none is."
+          },
+          "ranges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DVRRange"
+            },
+            "description": "The recorded ranges in the window, ascending, merged and clipped to the retention floor and to the window; [] when none."
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DVRGap"
+            },
+            "description": "The holes between consecutive ranges, ascending; [] when none."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More ranges matched than limit: the newest limit are returned."
+          },
+          "segments": {
+            "type": "integer",
+            "description": "The segments the archive lists."
+          },
+          "dropped": {
+            "$ref": "#/components/schemas/DVRDropped",
+            "description": "The segments the recording dropped since the server started, by reason."
+          },
+          "last_error": {
+            "type": "string",
+            "description": "The recording's last error, which names no path; absent when none."
+          },
+          "last_error_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When last_error happened; absent with it."
+          }
+        },
+        "required": [
+          "attached",
+          "dropped",
+          "enabled",
+          "gaps",
+          "max_size_mb",
+          "ranges",
+          "recording",
+          "retention_hours",
+          "segments",
+          "size_bytes",
+          "truncated"
+        ]
+      },
+      "DVRRange": {
+        "type": "object",
+        "description": "A recorded range.",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Where the range starts."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Where the range ends."
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ]
+      },
+      "DVRGap": {
+        "type": "object",
+        "description": "A hole between two consecutive recorded ranges: nothing is recorded from start to end. It says nothing of why.",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of the range before."
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The start of the range after."
+          }
+        },
+        "required": [
+          "end",
+          "start"
+        ]
+      },
+      "DVRDropped": {
+        "type": "object",
+        "description": "Dropped segments by reason.",
+        "properties": {
+          "queue": {
+            "type": "integer",
+            "description": "The writer fell behind and its queue was full."
+          },
+          "write": {
+            "type": "integer",
+            "description": "A write to the disk failed; last_error says why."
+          },
+          "empty": {
+            "type": "integer",
+            "description": "A segment had no media to record."
+          }
+        },
+        "required": [
+          "empty",
+          "queue",
+          "write"
         ]
       }
     }

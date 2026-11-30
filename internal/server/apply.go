@@ -133,6 +133,11 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		return api.ApplyResult{}, err // nothing applied, nothing written
 	}
 	s.warnMounts(before, p.Mounts)
+	// The recordings take the streams' limits at once; a recording no
+	// stream names any more keeps its own (R-DV6). No I/O.
+	if s.dvr != nil {
+		s.dvr.Configure(dvrStreams(p.Doc.Streams))
+	}
 	// The targets apply live, never waiting for a worker (R-W12); file
 	// targets keep writing inside the started root (R-W9).
 	s.hooks.Apply(webhookConfig(p.Doc.Webhooks, s.fileRoot)) //nolint:contextcheck // a worker outlives the edit that started it: it runs under its own drain context (R-W16)
@@ -165,8 +170,9 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	}
 	if p.Doc.Webhooks.FileRoot != s.fileRoot {
 		restart = append(restart, fileRootKey)
-		slices.Sort(restart)
 	}
+	restart = append(restart, s.startedDVR.Diff(p.Doc.DVR)...)
+	slices.Sort(restart)
 	if len(restart) > 0 && (!write || !slices.Equal(restart, s.restart)) {
 		s.log.Warn("server: config: restart required: " + strings.Join(restart, ", "))
 	}

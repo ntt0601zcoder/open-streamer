@@ -1,8 +1,8 @@
 // Package api is the server's REST API: the streams, the assets, the VOD
 // library, the config editor, the reload, the play sessions and the mint
-// of play tokens, the status documents, the metrics and pprof, behind HTTP
-// Basic authentication with three roles (a viewer reads, an editor reads
-// and writes, a token user only mints play tokens).
+// of play tokens, the status documents, the recordings, the metrics and
+// pprof, behind HTTP Basic authentication with three roles (a viewer
+// reads, an editor reads and writes, a token user only mints play tokens).
 //
 // # The order of one request
 //
@@ -99,6 +99,18 @@
 // the service. A mint that succeeded counts in
 // openstreamer_tokens_minted_total{user}: at most 256 user names, the rest
 // under user="other".
+//
+// # Recordings
+//
+// GET /api/v1/streams/{name}/dvr (a viewer's, M6.2's R-DV16) serves
+// Options.DVR; without one it is a 404. The name is checked first (404),
+// then the query: from and to are Unix seconds (0 to 253402300799, to
+// after from) and limit is 1 to 5000 ranges (1000 by default), each once;
+// any other key is a 400. A stream not in the config is a 404; a recording
+// that is still opening after 5 s is a 503 with Retry-After: 1. The
+// document's times are RFC 3339 in UTC with milliseconds (Millis), and
+// ranges and gaps are [] when empty. No route writes or deletes a
+// recording.
 //
 // The package starts no goroutine.
 package api

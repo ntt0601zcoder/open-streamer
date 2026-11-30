@@ -145,6 +145,19 @@ type SessionEnd struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
+// RecordingEnd is recording.stopped's data: why the recording's session
+// ended, as dvr's Feed.Close returned it: dvr_off, stream_restarted,
+// stream_stopped or server_stopped (M6.2's R-DV24).
+type RecordingEnd struct {
+	Reason string `json:"reason" events:"plain"`
+}
+
+// RecordingDrop is recording.dropped's data: why the recording dropped a
+// segment, queue or write (M6.2's R-DV24).
+type RecordingDrop struct {
+	Reason string `json:"reason" events:"plain"`
+}
+
 // The events of R-W5.
 var (
 	ServerStarted = Declare[ServerInfo]("server.started",
@@ -187,6 +200,16 @@ var (
 		"An RTMP push failed; it retries after a backoff.")
 	WebhookTest = Declare[Test]("webhook.test",
 		"A test event sent to one webhook target, outside the sequence.")
+)
+
+// The recordings' events (M6.2's R-DV24).
+var (
+	RecordingStarted = Declare[None]("recording.started",
+		"A stream's recording began a session.")
+	RecordingStopped = Declare[RecordingEnd]("recording.stopped",
+		"A stream's recording ended a session, with why.")
+	RecordingDropped = Declare[RecordingDrop]("recording.dropped",
+		"A stream's recording dropped a segment: once per run of drops, at its first.")
 )
 
 // The play sessions' events (M6.4's R-SE18): an opt-in family, which the

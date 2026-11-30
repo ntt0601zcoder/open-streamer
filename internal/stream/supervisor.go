@@ -109,12 +109,9 @@ type Supervisor struct {
 	setInputs    func(context.Context, []string) error
 	// sinkOf, when set, returns the sink the packager of the stream's name
 	// is handed in place of a feed that has just begun, with the session it
-	// began; onRecording, when set, is called where a recording starts
-	// (started true, reason "") and stops (the reason Feed.Close returned).
-	// They are seams for the tests of the recording; nothing sets them
+	// began. It is a seam for the tests of the recording; nothing sets it
 	// outside them.
-	sinkOf      func(*dvr.Feed, dvr.Session) live.Sink
-	onRecording func(started bool, reason string)
+	sinkOf func(*dvr.Feed, dvr.Session) live.Sink
 
 	// mu guards what Status, Shot and Collect read. Only the Run goroutine
 	// writes spec, cur and pushes, so it reads them without mu.

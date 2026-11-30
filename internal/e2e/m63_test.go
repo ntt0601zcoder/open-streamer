@@ -1171,6 +1171,9 @@ var m63Elsewhere = map[events.Type]string{
 	events.ConfigReloadFailed.Type(): "internal/server TestServerWebhookEvents",
 	events.SessionStarted.Type():     "internal/e2e TestM64Events", // opt-in: no TestM63 receiver gets either
 	events.SessionEnded.Type():       "internal/e2e TestM64Events",
+	events.RecordingStarted.Type():   "internal/server TestServerDVREvents, internal/stream TestDVREvents",
+	events.RecordingStopped.Type():   "internal/server TestServerDVREvents, internal/stream TestDVREvents",
+	events.RecordingDropped.Type():   "internal/server TestServerDVREvents",
 }
 
 // m63EveryKind: what the receivers saw, and the kinds proved elsewhere, are
