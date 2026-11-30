@@ -1473,7 +1473,7 @@
             "basicAuth": []
           }
         ],
-        "description": "No body. The event goes to the named target alone, whatever its events and streams filters, through its queue like any other event: the 202 says it was queued, not delivered. Its delivery shows in the target's status (delivered, failures, last_error).",
+        "description": "No body. The event goes to the named target alone, whatever its events and streams filters, through its queue like any other event: the 202 says it was queued, not delivered. Its delivery shows in the target's status (delivered, failures, last_error). Every call, one answered 404 included, counts one webhook.test in openstreamer_events_published_total and in the bus's published.",
         "parameters": [
           {
             "$ref": "#/components/parameters/webhookName"
@@ -2991,7 +2991,7 @@
           },
           "failures": {
             "type": "integer",
-            "description": "Delivery attempts that failed, of every reason (timeout, transport, status_4xx, status_5xx, status_other, file). A failed batch is retried after a backoff, as it was, until it has had the target's max_attempts attempts (1 to 1000, 20 by default); then it is dropped."
+            "description": "Delivery attempts that failed, of every reason (timeout, transport, status_4xx, status_5xx, status_other, file). A failed batch is retried after a backoff, as it was, until it has had the target's max_attempts attempts (1 to 1000, 20 by default); then it is dropped. A batch the receiver rejected (400, 413, 415, 422) is counted here too, and dropped at once, not retried."
           },
           "dropped": {
             "type": "integer",
@@ -3029,11 +3029,11 @@
         "properties": {
           "published": {
             "type": "integer",
-            "description": "Events stamped by the bus, of every type, webhook.test events included."
+            "description": "Events stamped by the bus, of every type, webhook.test events included: each call of POST /api/v1/webhooks/{name}/test counts one, also one answered 404."
           },
           "dropped": {
             "type": "integer",
-            "description": "Events the bus dropped before any target saw them: its buffer was full, it had stopped, or the event did not encode."
+            "description": "Events the bus dropped before any target saw them: its buffer was full, it had stopped, the stream's name was not valid, the event did not encode, or it had no declared type (a programming error)."
           }
         },
         "required": [

@@ -102,7 +102,8 @@ func newSink(t Target, s *Service, root string) sink {
 //
 // A batch gets at most max_attempts attempts: after the last one fails it
 // is dropped (DropAttempts), and the next batch comes after the backoff,
-// which only a success resets. The queue keeps the tries, so a worker of
+// which only a success resets (a worker of the next generation starts
+// its own at MinBackoff). The queue keeps the tries, so a worker of
 // the next generation, after an edit of max_attempts, decides with the
 // new value: a head that already failed that many attempts is dropped
 // without another one. A cancelled attempt is not counted.

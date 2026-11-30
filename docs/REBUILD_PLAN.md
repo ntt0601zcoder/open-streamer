@@ -910,7 +910,7 @@ failed every run on 1.26.11.
 | M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestM5c2aSRTFFmpeg`, `TestM5c2aWriteOnly`, `TestM5c2aNoSecretsLeak` and `TestM5c2aPlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
 | M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
 | M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestM5dTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
-| M6 | DVR and timeshift, a VOD library as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, sessions, webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform`; webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call, playlist or stop waiting beyond 2 s, nothing secret appears outside the config text, and a file target never writes outside the root the server started with |
+| M6 | DVR and timeshift, a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, sessions, webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform`; webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with |
 | M6b | Console: a web UI for v2, written from scratch against the v2 API (not a port of `open-streamer-console`, which targets v1), built to static files and embedded in `openstreamer` with `go:embed`, served by the server itself (no nginx, no separate container) | M5a, M6 | Not yet planned. Proposed: an operator manages streams, outputs, assets, users' sessions and the whole config, and watches status and players, from the console alone, as the viewer and as the editor; secrets show as `xxxxx` and the mask written back keeps them (M5c2a); `make build` still works without Node. See "Console (M6b)" below |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
 | M7 | Cutover | M1–M6c | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run v2 for 7 days with no S1 or S2 finding; then v2 is merged to `main` |
@@ -2322,9 +2322,9 @@ Facts the code settled while it ran, beyond the rulings:
   head that already failed a lowered `max_attempts` is dropped without
   another attempt. After the last attempt the batch is dropped
   (`dropped{attempts}`), `last_error` stays, and the next batch waits the
-  backoff, which only a success resets (so `max_attempts: 1` on a dead
-  target does not spin). A cancelled attempt, or a stale worker's, counts
-  no try. With the defaults a batch is dropped after about 14 minutes of
+  backoff, which only a success or an edit of the target (a new worker)
+  resets (so `max_attempts: 1` on a dead target does not spin). A
+  cancelled attempt, or a stale worker's, counts no try. With the defaults a batch is dropped after about 14 minutes of
   backoff plus its timeouts.
 - **Rejections and the stop (Task 5).** A rejected batch (400, 413, 415,
   422) is dropped at once and also counts `failures{status_4xx}` and sets
@@ -3475,6 +3475,56 @@ Accepted by the reviews and left as they are:
   call.
 - e2e (Task 11): `TestM61Containers` is not parallel (30 readers and a
   pacing bound); the M6.1 scenarios add about 45 s to the package.
+
+#### M6.3 deferred minors
+
+The final fix wave closed the review's findings 1 to 10 (a transcoder's
+path hidden in `transcoder.exited` and `stream.failed`, the file target's
+`max_attempts` wording, a `.secret:` key path in a comment masked, the
+server's 503 test, the drop log written after the unlock, and the doc
+wordings). Accepted by the reviews and left as they are:
+
+- events (Task 1): a Kind declared after the bus was made has no
+  published counter (declarations are init-time); the tests' walker over
+  the data types does not follow a recursive type (test-only).
+- events (Task 1): an SRT `streamid` of the form `publish:live/<key>` is
+  shown unredacted by the URL rules (before M6.3 too): M6.5 redacts it
+  (the M6.3 section above).
+- config (Task 3): a file target nested under another target's file
+  fails at delivery, shown in its status, and writes nothing outside the
+  root; a port above 65535 or a trailing space in a URL fails at the dial
+  with a clear `last_error`; `RotationNames` is nil outside `keep` 1 to
+  50; an empty name's error prefix differs between paths; a target with
+  both or neither of `url` and `file` skips the kind's checks.
+- config (Task 3): the mask texts are the copies `msgMask` and
+  `msgMaskWord`, not exported from `spec`; doc wording in the section's
+  comments.
+- config (Task 4): the comment boundary is wider than the plan's (a
+  quote, a `#` or a `.` before `secret` still masks); the refusal order
+  is url, secret, headers.
+- webhook (Task 5): a rejected batch also counts
+  `failures{status_4xx}` and sets `last_error`; in the stop a failing
+  worker ends instead of retrying; a new target's first events wait
+  `batch_wait`; the review's note (its Minor 5) needs no change.
+- webhook (Task 6): the umask fallback for the file modes; `O_NONBLOCK`
+  on the open cannot be proved on Linux, where a FIFO is refused by the
+  regular-file check first.
+- webhook (Task 10x): `max_attempts` applies to file targets too, and a
+  drop does not reset the backoff (only a success or an edit does).
+- stream (Task 7): no push event is published after its generation's
+  context ends.
+- server (Task 9): no unit test proves the stop's order (`TestM63/Shutdown`
+  receives `server.stopping` and every `stream.stopped` on both targets,
+  which only that order gives); a short config file name is replaced
+  wherever it occurs in `config.reload_failed` (it only removes text);
+  `tls.reloaded`'s `names` include IP SANs.
+- e2e (Task 10): the review's Minor 7, accepted.
+- Not judged by the final review, accepted by the controller: events
+  published between `server.New` and `Run` beyond the bus's 4096 slots
+  are dropped and counted (`Run` follows `New` at once); a malformed proxy
+  URL in a `last_error` goes through `logging.Scrub`; other host paths a
+  stream-level error might carry (a child's last word) were not traced,
+  beyond the transcoder's path.
 
 ### Carried from M1
 

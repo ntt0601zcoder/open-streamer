@@ -98,10 +98,11 @@
 // writing inside the root the process started with. A failed reload
 // publishes config.reload_failed, a new certificate tls.reloaded and a
 // failed read of it tls.reload_failed, once per text; their error texts
-// name the config file and the TLS files by role, never by host path. Run's stop (R-W16) publishes server.stopping first, stops
-// the API and the streams, then ends the bus, which hands what it holds to
-// the service, then the service, whose targets get its ShutdownWait to
-// send, and only then the output servers.
+// name the config file and the TLS files by role, never by host path.
+// Run's stop (R-W16) publishes server.stopping first, stops the API and
+// the streams, then ends the bus, which hands what it holds to the
+// service, then the service, whose targets get its ShutdownWait to send,
+// and only then the output servers.
 //
 // # Goroutines
 //

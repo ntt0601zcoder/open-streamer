@@ -116,10 +116,11 @@ reads shows that path. Redirects are never followed, so the headers and
 the signature go only to the configured URL; through a proxy an `http`
 target's headers and signature travel in clear, so use `https`. Events
 never carry a credential: URLs in them are masked as in the status, and
-errors are scrubbed. Requests are signed with HMAC-SHA256 over the
-timestamp and the body; a receiver should check the timestamp's freshness
-to refuse replays. There is no client certificate, OAuth or secret
-rotation. A file target is confined to the `file_root` the server started
+errors are scrubbed. Nor do they carry a host path: the config file is
+named by its role, the TLS files and the transcoder by their config keys.
+Requests are signed with HMAC-SHA256 over the timestamp and the body; a
+receiver should check the timestamp's freshness to refuse replays. There
+is no client certificate, OAuth or secret rotation. A file target is confined to the `file_root` the server started
 with, by `os.Root` (no `..`, no symbolic link out of it, no FIFO or other
 non-regular file), and never writes the config file or the TLS files, by
 name or through a link, nor the assets directory or a VOD mount, which

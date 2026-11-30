@@ -580,8 +580,9 @@ mapping, a value on a line of its own), so delete such a comment rather
 than keep a secret in it. A comment such as `# password: x` or `# token = x`, which is no header,
 shows the mask too, and so does what follows `secret:` or `secret =` in a
 comment, unless it ends a longer name: `# client_secret: x` is shown as
-written. After a round trip through the editor a comment that
-was masked holds `xxxxx` for good: the secret it held is gone from the file. The users'
+written, while a key path such as `# targets[0].secret: x` is masked.
+After a round trip through the editor a comment that was masked holds
+`xxxxx` for good: the secret it held is gone from the file. The users'
 password hashes are not masked: an editor can read them. The config's `ETag`
 is a keyed tag, not a hash of the file: compute nothing from the file, and
 expect a new one after every restart (an old one gets 412; read again).
@@ -919,10 +920,14 @@ file, and an attempt in flight is cancelled. `file_root` is different: a
 change is written with the config, listed in `restart_required`, and takes
 effect only at the next restart. Until then file targets write inside the
 root the server started with, and one outside it fails each delivery with
-`outside the root in force (webhooks.file_root takes effect at restart)`,
-its events staying queued. The root may not contain or lie inside
-`server.assets_dir` or a VOD mount, nor contain the config file or a TLS
-file, at start and at every apply alike.
+`outside the root in force (webhooks.file_root takes effect at restart)`.
+Its events are not kept until the restart: each batch is retried up to
+`max_attempts` times, then dropped and counted `attempts` (about 14
+minutes for the first batch with the defaults, as for any failing target,
+[Delivery](#delivery)). So restart soon after changing `file_root`, or
+raise the target's `max_attempts` in the same edit. The root may not
+contain or lie inside `server.assets_dir` or a VOD mount, nor contain the
+config file or a TLS file, at start and at every apply alike.
 
 #### Events
 
@@ -944,12 +949,15 @@ One event:
   restart.
 - `server` is the host name, left out when it cannot be read, so several
   servers can share one receiver or one file.
-- `time` is UTC, RFC 3339 with nanoseconds.
+- `time` is UTC, RFC 3339 with up to 9 fractional digits (trailing zeros
+  are left out, so the number of digits varies).
 - `stream` is left out for a server-wide event. A server-wide event passes
   every `streams` filter; use `events` to leave such events out.
 - `data` is always an object, `{}` for an event without data. An `error`
-  is the text the status shows, at most 1024 bytes, for people: it is not
-  part of the contract. A `url` is shown as the stream status shows it,
+  is the text the status shows, for people: it is not part of the
+  contract. It is at most 1024 bytes, plus a `…` when it was cut, and the
+  transcoder's path in it reads `server.transcoder.binary` (the status
+  shows the path). A `url` is shown as the stream status shows it,
   its secrets masked ([Secrets](#secrets)).
 
 An HTTP request's body is a JSON array of one or more events; a file line
@@ -1073,9 +1081,10 @@ The answer decides:
   failed attempt and shown as `last_error`.
 - **Anything else** (1xx, 3xx, 401, 403, 404, 408, 429, any other 4xx, 5xx,
   a timeout, a connection error): retried after a backoff of 1 s that
-  doubles up to 60 s and goes back to 1 s only after a success. 401, 403
-  and 404 are retried because a receiver being redeployed, or rotating a
-  token, answers them for a while. `Retry-After` is not honoured, and the
+  doubles up to 60 s and goes back to 1 s only after a success or an edit
+  of the target (which starts a new worker). 401, 403 and 404 are retried
+  because a receiver being redeployed, or rotating a token, answers them
+  for a while. `Retry-After` is not honoured, and the
   backoff has no setting.
 - A batch gets at most `max_attempts` attempts (20 by default). When the
   last one fails the batch is dropped (`dropped`, reason `attempts`),
@@ -1175,7 +1184,10 @@ events given up.
 `POST /api/v1/webhooks/{name}/test` (editor, with `X-Requested-By`) queues
 one `webhook.test` event to that target, whatever its filters, and answers
 202 with the event's `id`. An unknown or disabled target is 404
-`not_found`; a queue whose every event is in flight is 503: try again.
+`not_found`; a full queue whose every event is in flight is 503: try
+again. Each call counts one `webhook.test` in
+`openstreamer_events_published_total` and the bus's `published`, also one
+answered 404.
 There are no routes that create or delete targets: edit the config.
 
 The metrics, on `/metrics`:
@@ -1183,8 +1195,9 @@ The metrics, on `/metrics`:
 - `openstreamer_events_published_total{type}`: events published, one series
   per type;
 - `openstreamer_events_dropped_total`: events dropped before any target
-  saw them (the server's own queue of 4096 events was full, or the server
-  was stopping);
+  saw them: the server's own queue of 4096 events was full, the server was
+  stopping, the stream's name was not valid, the event did not encode, or
+  it had no declared type (a programming error);
 - `openstreamer_webhook_delivered_total{target}`: events delivered;
 - `openstreamer_webhook_failures_total{target,reason}`: failed attempts;
   `reason` is `timeout`, `transport`, `status_4xx`, `status_5xx`,

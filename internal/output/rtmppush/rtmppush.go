@@ -91,7 +91,8 @@ type Options struct {
 	// the Pusher, and so is TLS for an rtmps+insecure:// target.
 	RTMP rtmp.Config
 	// OnEvent, optional, is called from Run's goroutine, with no lock held,
-	// at each accepted publish and each failure.
+	// at each accepted publish and each failure. It must not block: the
+	// push waits for it before it sends or retries.
 	OnEvent func(Event)
 }
 

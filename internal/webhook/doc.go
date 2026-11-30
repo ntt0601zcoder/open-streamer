@@ -9,8 +9,9 @@
 // timestamp + "." + body)>. timeout_sec bounds each attempt whole. A 2xx
 // is delivered. 400, 413, 415 and 422 reject the batch, which is dropped
 // and counted. Everything else is retried after a backoff of 1 s that
-// doubles up to 60 s and resets on a success: other statuses, timeouts,
-// transport errors and redirects, which are never followed. A batch gets
+// doubles up to 60 s and starts again at 1 s after a success or an edit of
+// the target (a new worker): other statuses, timeouts, transport errors
+// and redirects, which are never followed. A batch gets
 // at most max_attempts attempts (20 by default), retried as it was; after
 // the last one fails it is dropped and counted, and the next batch is
 // tried after the backoff. File targets follow the same loop.

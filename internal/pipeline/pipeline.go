@@ -100,11 +100,13 @@ type Event struct {
 	Previous int
 	// Active: the failed input was the active one.
 	Active bool
-	// AfterEOF: this input's last attempt ended with io.EOF, and it has had
-	// no other failure since; the flag follows the input when SetInputs
-	// moves it to another index. It marks the reopening of an input that
-	// ends with io.EOF; a looping VOD input never does, as its reader
-	// reports each loop as a discontinuity.
+	// AfterEOF: this input's latest failure was io.EOF. It is set at every
+	// failure of the input, so a later failure of another kind clears it,
+	// and an attempt stopped without a failure leaves it as it was; the
+	// flag follows the input when SetInputs moves it to another index. It
+	// marks the reopening of an input that ends with io.EOF; a looping VOD
+	// input never does, as its reader reports each loop as a
+	// discontinuity.
 	AfterEOF bool
 	Err      error
 }
