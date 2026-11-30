@@ -1,0 +1,36 @@
+// Package webhook delivers the event bus's events to the configured
+// targets: HTTP receivers and local files.
+//
+// Delivery (R-W10). A batch of 1 to batch_max events is one POST whose
+// body is the JSON array of the events, with Content-Type
+// application/json, User-Agent openstreamer/<version> and the target's
+// headers. With a secret, X-OpenStreamer-Timestamp holds the unix
+// seconds and X-OpenStreamer-Signature is sha256=<hex HMAC-SHA256(secret,
+// timestamp + "." + body)>. timeout_sec bounds each attempt whole. A 2xx
+// is delivered. 400, 413, 415 and 422 reject the batch, which is dropped
+// and counted. Everything else is retried after a backoff of 1 s that
+// doubles up to 60 s and resets on a success: other statuses, timeouts,
+// transport errors and redirects, which are never followed.
+//
+// Queues and the guarantee (R-W11). Each enabled target has one FIFO
+// queue of at most queue encoded events. When it is full, the oldest
+// events not in flight are dropped; when every queued event is in flight,
+// the new one is. The batch in flight is pinned at the head until it is
+// delivered or rejected. Delivery is at least once while the process runs
+// and the event stays queued, so receivers deduplicate by id; it is at
+// most once across a restart. Every drop is counted by reason: overflow,
+// rejected, removed or shutdown.
+//
+// Live edits (R-W12). Apply diffs the targets by name and never waits for
+// a worker. The queue and the counters belong to the name and outlive the
+// workers. A changed target gets a worker of the next generation on the
+// same queue at once; an acknowledgement from an older generation is
+// ignored, so a worker cancelled while blocked changes nothing when it
+// wakes. Handle, Status and Collect read an immutable snapshot behind an
+// atomic pointer and take no Service lock.
+//
+// Origins only (R-W18). Outside the config text a webhook URL is shown as
+// its origin, scheme://host[:port]: in the status, the logs and every
+// error. An error's text takes the inner error of every *url.Error, and
+// never holds a response body, a header value or the secret.
+package webhook
