@@ -1579,3 +1579,33 @@ func FuzzMask(f *testing.F) {
 func slicesConcat(parts ...[]byte) []byte {
 	return bytes.Join(parts, nil)
 }
+
+// Review Focus 5 of M6.1: a VOD input is shown as written; at HEAD a path
+// whose first segment is no host read as the bare mask.
+func TestMaskVODInput(t *testing.T) {
+	const url = "movies://Phim Hay/tập 1.mp4"
+	text := vodDoc("      - url: " + url)
+	out := checkMask(t, text)
+	assert.Equal(t, text, string(out))
+	assert.NotContains(t, string(out), redact.Mask)
+
+	// The same in quotes and in a flow mapping.
+	for _, line := range []string{`      - url: "` + url + `"`, `      - {url: '` + url + `'}`} {
+		text := vodDoc(line)
+		assert.Equal(t, text, string(checkMask(t, text)), line)
+	}
+
+	// A colon in the first segment is written double-quoted, so that it
+	// is no mapping key on the way back.
+	text = vodDoc("      - url: movies://a:b/c.ts")
+	out = checkMask(t, text)
+	assert.Contains(t, string(out), `      - url: "movies://a:b/c.ts"`+"\n")
+	assert.NotContains(t, string(out), redact.Mask)
+}
+
+// vodDoc is a config with a vod mount movies and the stream cam, whose
+// inputs are the lines given.
+func vodDoc(lines ...string) string {
+	return head() + "vod:\n  - name: movies\n    path: /srv/media/movies\nstreams:\n  - name: cam\n    inputs:\n" +
+		strings.Join(lines, "\n") + "\n"
+}

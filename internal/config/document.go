@@ -14,6 +14,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
 // Version is the only config version this build reads, and MaxBytes the
@@ -36,11 +37,13 @@ const (
 	maxMessage = 300
 )
 
-// Document is the whole config file.
+// Document is the whole config file. VOD is the vod section's mounts, in
+// the order written.
 type Document struct {
 	Version int           `yaml:"version"`
 	Server  Server        `yaml:"server"`
 	Users   []User        `yaml:"users"`
+	VOD     []vod.Mount   `yaml:"vod,omitempty"`
 	Streams []spec.Stream `yaml:"streams"`
 }
 
@@ -57,11 +60,13 @@ type User struct {
 type Options struct{ RequiredIterations int }
 
 // Parsed is a parsed document. UserList holds the parsed users, for
-// auth.Users.Equal.
+// auth.Users.Equal; Mounts holds Doc.VOD checked, and is the zero Mounts
+// without a vod section.
 type Parsed struct {
 	Doc      Document
 	Users    *auth.Users
 	UserList []auth.User
+	Mounts   vod.Mounts
 }
 
 // SyntaxError is a text that is not one YAML document of the expected
@@ -157,6 +162,7 @@ type rawDocument struct {
 	Version int         `yaml:"version"`
 	Server  Server      `yaml:"server"`
 	Users   []User      `yaml:"users"`
+	VOD     []vod.Mount `yaml:"vod"`
 	Streams []yaml.Node `yaml:"streams"`
 }
 
@@ -250,6 +256,8 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	errs = append(errs, raw.Server.check()...)
 	list, users, uerrs := checkUsers(raw.Users, opt)
 	errs = append(errs, uerrs...)
+	mounts, verrs := checkVOD(raw.VOD)
+	errs = append(errs, verrs...)
 	if total > spec.MaxStreams {
 		errs = append(errs, fmt.Errorf("streams: %d streams, want at most %d", total, spec.MaxStreams))
 	}
@@ -284,9 +292,10 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 		return Parsed{}, skipped, errs
 	}
 	return Parsed{
-		Doc:      Document{Version: raw.Version, Server: raw.Server, Users: raw.Users, Streams: streams},
+		Doc:      Document{Version: raw.Version, Server: raw.Server, Users: raw.Users, VOD: raw.VOD, Streams: streams},
 		Users:    users,
 		UserList: list,
+		Mounts:   mounts,
 	}, skipped, nil
 }
 

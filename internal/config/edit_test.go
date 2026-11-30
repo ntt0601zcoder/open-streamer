@@ -314,3 +314,40 @@ func TestDeleteStream(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a"}, streamNames(t, out))
 }
+
+// TestEditKeepsVOD: the node edits leave the vod section byte for byte, in
+// the library's formatting, comments included.
+func TestEditKeepsVOD(t *testing.T) {
+	const section = `# the VOD library
+vod:
+  # films
+  - name: movies # the main library
+    path: /srv/media/movies
+  - name: clips
+    path: "/srv/media/short clips"
+`
+	in := strings.Replace(fixtureLibrary(), "streams:\n", section+"streams:\n", 1)
+	require.Equal(t, in, reencode(t, in), "the fixture must be in the library's formatting")
+	p, err := Parse([]byte(in), testOpt)
+	require.NoError(t, err)
+	require.Equal(t, []string{"clips", "movies"}, p.Mounts.Names())
+
+	out, err := SetStream([]byte(in), newB)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), section+"streams:\n")
+	assert.Equal(t, in[:strings.Index(in, "  # stream b\n")], string(out[:strings.Index(string(out), "  # stream b\n")]))
+
+	out, err = SetStream([]byte(in), spec.Stream{Name: "c", Inputs: []spec.Input{{URL: "udp://239.0.0.1:1234"}}})
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(out), in), "an added stream changed what was before it:\n%s", out)
+
+	out, err = DeleteStream([]byte(in), "b")
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(fixtureLibraryHead(), "streams:\n", section+"streams:\n", 1), string(out))
+	out, err = DeleteStream(out, "a")
+	require.NoError(t, err)
+	assert.Contains(t, string(out), section+"streams: []\n")
+	p, err = Parse(out, testOpt)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"clips", "movies"}, p.Mounts.Names())
+}

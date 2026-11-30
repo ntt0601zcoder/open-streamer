@@ -1,9 +1,9 @@
 // Package config is the server's one configuration file: a YAML document
-// with a version and three sections, server (listen addresses and TLS
+// with a version and four sections, server (listen addresses and TLS
 // listen addresses, apps, the TLS certificate pair, the transcoder binary,
 // the assets directory, logging), users (names, roles
-// and PBKDF2 password hashes) and streams (stream documents, as in
-// internal/spec).
+// and PBKDF2 password hashes), vod (the VOD library's mounts, optional)
+// and streams (stream documents, as in internal/spec).
 //
 // # Parsing
 //
@@ -39,6 +39,44 @@
 // transcoder binary, the assets directory and the TLS certificate and key
 // files exist; the server asks it once, at start, so a file that
 // disappears later fails no edit.
+//
+// # The vod section
+//
+// The vod section is a list of mounts, each a name and the absolute path of
+// a directory: "vod: [{name: movies, path: /srv/media/movies}]" makes the
+// files under /srv/media/movies stream inputs written movies://<path>. It
+// is live, never restart_required. Parse checks it with vod.New and keeps
+// the result in Parsed.Mounts (the zero Mounts without a section): at most
+// vod.MaxMounts mounts; a name that matches ^[a-z][a-z0-9-]{0,31}$, is
+// unique and is neither an input scheme nor reserved for one (vod.Reserved);
+// a path that is absolute, clean, at most vod.MaxRootBytes long and, on
+// Unix, neither is, contains nor lies inside /etc, /sys, /proc, /boot,
+// /root, /dev or /run. That list is lexical, a guard against a typo and not
+// a boundary: the boundary is that only an editor writes the config. It
+// refuses /run/media/<user>/<disk>, where desktop Linux mounts removable
+// disks, which must be bound elsewhere. Two mounts may share or nest
+// directories. A bad entry is a top-level error ("vod[1].name: ...",
+// "vod[0].path: ..."), which fails the parse, at start too, as a bad user
+// does; no error quotes a path. Parse does not look at the directories: a
+// missing one is a mount that is not available. The section holds no
+// secret, and Mask leaves it as written.
+//
+// # No path inside another
+//
+// CheckPaths, which the server runs at start (a failure fails the start)
+// and before every apply (nothing is applied), refuses a config in which
+// one of its paths lies in another: each vod mount and server.assets_dir
+// (directories), server.tls.cert_file, server.tls.key_file and the config
+// file itself (files). Each path is made absolute and cleaned, lexically,
+// and every pair in which a directory equals or contains the other path is
+// an error that names the two keys and what to move, never a path, since
+// the errors are shown to every viewer: "vod[0].path and server.assets_dir:
+// one contains the other (move one directory out of the other)". Two vod
+// mounts are exempt; two files never fail. The check applies without a
+// vod section too: a server whose assets_dir holds the config file or a
+// TLS file does not start until the file or the assets are moved. The
+// paths it compares come from one function, pathsOf, which a later
+// section that names a path extends with one entry.
 //
 // # Editing
 //
