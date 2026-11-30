@@ -84,28 +84,17 @@ func asFailure(err error) *failure {
 	return &failure{reason: ReasonTransport, err: err}
 }
 
-// newSink returns the sink of t: an HTTP sink for a URL. Task 6 adds the
-// file sink.
+// newSink returns the sink of t: an HTTP sink for a URL, a file sink inside
+// root for a file.
 func newSink(t Target, s *Service, root string) sink {
 	if t.URL != "" {
 		return newHTTPSink(t, s)
 	}
-	_ = root
-	return noFileSink{}
+	return newFileSink(root, t.File, t.MaxBytes, t.Keep, s.opt.Protected)
 }
-
-// noFileSink fails every delivery: the file sink is Task 6's.
-type noFileSink struct{}
-
-func (noFileSink) deliver(context.Context, [][]byte) error {
-	return &failure{reason: ReasonFile, err: errors.New("webhook: file: file targets are not available")}
-}
-func (noFileSink) batchMax() int            { return 1000 }
-func (noFileSink) batchWait() time.Duration { return 0 }
-func (noFileSink) close()                   {}
 
 // work is a target's delivery loop (R-W12), for generation gen of e's
-// queue. It ends with ctx
+// queue; where is what its logs show of the target (Status.Target). It ends with ctx
 // (its drain context) or, in the stop mode, when the queue is empty or an
 // attempt fails. On a cancel it leaves the queue as it is: the pinned
 // batch stays for the next generation.
@@ -113,7 +102,7 @@ func (noFileSink) close()                   {}
 // Whatever way it returns, it passes on a wakeup: the token it may have
 // taken from ready can be the next generation's. A spare token is
 // harmless, since every wait re-checks the queue's length.
-func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uint64, done chan struct{}) {
+func (s *Service) work(ctx context.Context, t Target, where string, e *entry, sk sink, gen uint64, done chan struct{}) {
 	defer close(done)
 	defer sk.close()
 	q, c := e.q, e.c
@@ -157,7 +146,7 @@ func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uin
 				return
 			}
 			if err == nil {
-				s.delivered(t, q, c, gen)
+				s.delivered(t, where, q, c, gen)
 				backoff = s.opt.MinBackoff
 				break
 			}
@@ -166,7 +155,7 @@ func (s *Service) work(ctx context.Context, t Target, e *entry, sk sink, gen uin
 				s.rejected(t, q, c, gen, f)
 				break
 			}
-			s.failed(t, q, c, gen, f)
+			s.failed(t, where, q, c, gen, f)
 			q.unpin(gen)
 			if s.isStopping() {
 				return
@@ -203,7 +192,7 @@ func (s *Service) batchWait(ctx context.Context, q *queue, d time.Duration, bmax
 }
 
 // delivered acks the batch and counts it.
-func (s *Service) delivered(t Target, q *queue, c *counters, gen uint64) {
+func (s *Service) delivered(t Target, where string, q *queue, c *counters, gen uint64) {
 	n, ok := q.ack(gen)
 	if !ok {
 		return
@@ -212,7 +201,7 @@ func (s *Service) delivered(t Target, q *queue, c *counters, gen uint64) {
 	c.lastDelivered.Store(&now) // before the count: a reader that sees the count sees the time
 	c.delivered.Add(uint64(n))
 	if c.failing.Swap(false) {
-		attrs := []any{"target", t.Name, "origin", origin(&t)}
+		attrs := []any{"target", t.Name, "origin", where}
 		if le := c.lastErr.Load(); le != nil {
 			attrs = append(attrs, "after", le.text)
 		}
@@ -232,12 +221,12 @@ func (s *Service) rejected(t Target, q *queue, c *counters, gen uint64, f *failu
 
 // failed counts a retryable failure and logs the move from delivering to
 // failing.
-func (s *Service) failed(t Target, q *queue, c *counters, gen uint64, f *failure) {
+func (s *Service) failed(t Target, where string, q *queue, c *counters, gen uint64, f *failure) {
 	if !s.record(q, c, gen, f) {
 		return
 	}
 	if !c.failing.Swap(true) {
-		s.log.Warn("webhook: target failing", "target", t.Name, "origin", origin(&t),
+		s.log.Warn("webhook: target failing", "target", t.Name, "origin", where,
 			"reason", f.reason.String(), "error", f.Error())
 	}
 }
@@ -249,13 +238,4 @@ func (s *Service) record(q *queue, c *counters, gen uint64, f *failure) bool {
 		c.lastErr.Store(le) // before the count: a reader that sees the count sees the text
 		c.failures[f.reason].Add(1)
 	})
-}
-
-// origin is what the log shows of a target: its URL's origin, or nothing
-// for a file target.
-func origin(t *Target) string {
-	if t.URL != "" {
-		return Origin(t.URL)
-	}
-	return ""
 }

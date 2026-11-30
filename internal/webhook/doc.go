@@ -29,6 +29,17 @@
 // wakes. Handle, Status and Collect read an immutable snapshot behind an
 // atomic pointer and take no Service lock.
 //
+// Files (R-W9). A file target appends each batch as JSON lines, one open,
+// one write and one close per batch, inside the file_root the server
+// started with: the path is judged lexically, then every operation goes
+// through an os.Root on that root. The open is non-blocking and only a
+// regular file is written; the opened file is compared, by os.SameFile,
+// with the protected files (the config and TLS files). A cut last line is
+// ended from the file's own last byte. Before a write that would pass
+// max_bytes, the file is rotated to <name>.1, keeping keep old files. A
+// file target is shown, in the status, the logs and every error, by its
+// path relative to the root, never by a host path.
+//
 // Origins only (R-W18). Outside the config text a webhook URL is shown as
 // its origin, scheme://host[:port]: in the status, the logs and every
 // error. An error's text takes the inner error of every *url.Error, and

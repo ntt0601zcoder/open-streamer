@@ -436,10 +436,10 @@ func TestStaleWorkerPassesTheWakeup(t *testing.T) {
 	}()
 	tg := Target{Name: "ops", URL: "http://h/"}
 
-	go s.work(context.Background(), tg, e, k1, gen1, done1) // W1, about to wait on an empty queue
+	go s.work(context.Background(), tg, "", e, k1, gen1, done1) // W1, about to wait on an empty queue
 	waitEntered(t, in1)
 	gen2 := e.q.bump() // W1 is stale from here on
-	go s.work(ctx2, tg, e, k2, gen2, done2)
+	go s.work(ctx2, tg, "", e, k2, gen2, done2)
 	waitEntered(t, in2)
 
 	_, body := mkEvent(t, 1, events.InputFailed.Type(), "cam")
@@ -611,7 +611,6 @@ func TestInternals(t *testing.T) {
 		assert.Equal(t, "sub/events.jsonl", shown(&ft, "/srv/hooks"))
 		assert.Equal(t, "events.jsonl", shown(&ft, "/srv/other"), "outside the root: no host path")
 		assert.Equal(t, "events.jsonl", shown(&ft, ""))
-		assert.Empty(t, origin(&ft))
 		k := newSink(ft, New(Options{}), "/srv/hooks")
 		var f *failure
 		require.ErrorAs(t, k.deliver(context.Background(), nil), &f)

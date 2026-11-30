@@ -283,7 +283,7 @@ func (s *Service) start(t Target, root string, e *entry, gen uint64) *worker {
 	} else {
 		sk = newSink(t, s, root)
 	}
-	go s.work(ctx, t, e, sk, gen, w.done)
+	go s.work(ctx, t, shown(&t, root), e, sk, gen, w.done)
 	return w
 }
 
