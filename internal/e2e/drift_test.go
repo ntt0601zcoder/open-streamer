@@ -91,7 +91,7 @@ func TestPacedLoopDoesNotDrift(t *testing.T) {
 		Inputs: []string{loopURL(t, clip)},
 		Parse:  ingest.ParseDev,
 		OpenInput: func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
-			return ingest.OpenDev(ctx, in, ingest.Env{})
+			return ingest.OpenDev(ctx, in, ingest.Env{Now: clk.Now})
 		},
 		Now: clk.Now,
 		Sleep: func(_ context.Context, d time.Duration) error {
