@@ -113,8 +113,10 @@ func vodTarget(w window) int {
 // rendition's part lists "<track>-<n>.m4s" with that part's duration and the map "init-<track>-<period>.mp4"; one
 // without lists a gap entry "gap-<rendition>-<seq>.m4s" (EXT-X-GAP) with the segment's duration and the map the
 // segment record names, none before the rendition's first part ever. EXT-X-PROGRAM-DATE-TIME is on the first entry
-// and on every discontinuity (a session or a period starts there, and media time may go back): a real entry's from
-// its part's earliest time, a gap's from its segment's start. vod writes EXT-X-PLAYLIST-TYPE:VOD and EXT-X-ENDLIST.
+// and on every discontinuity (a session or a period starts there, and media time may go back): on the first entry a
+// real entry's is its part's earliest time, as live writes it, and a gap's its segment's start; on a discontinuity
+// it is the segment's start, which R-DV10 places at or after the last recorded wall end when a session begins. vod
+// writes EXT-X-PLAYLIST-TYPE:VOD and EXT-X-ENDLIST.
 //
 // Nothing in it depends on the request or on the time it is built: a final range reads the same until retention
 // reaches it.
@@ -149,7 +151,13 @@ func buildRendition(w window, rendition string, vod bool) []byte {
 				e.Map = live.InitName(m.Track, m.Period)
 			}
 		}
-		if i == 0 || s.Disc {
+		switch {
+		case s.Disc:
+			// The segment's start, not its part's earliest time: R-DV10 places a session's first segment at or
+			// after the last recorded wall end by its start, and a part may begin before it (audio ahead of the
+			// keyframe), so the part's time could fall before the previous entry's end.
+			e.ProgramDateTime = wallOf(w.Periods[s.Period], s.Start)
+		case i == 0:
 			e.ProgramDateTime = wallOf(w.Periods[s.Period], start)
 		}
 		pl.Segments = append(pl.Segments, e)

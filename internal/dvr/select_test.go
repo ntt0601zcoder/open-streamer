@@ -2,6 +2,7 @@ package dvr
 
 import (
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -36,6 +37,10 @@ func TestParseRequest(t *testing.T) {
 		require.NoError(t, err, c.raw)
 		assert.Equal(t, c.want, got, c.raw)
 	}
+	// A key with an empty value list, as a hand-built url.Values may have it, is not given.
+	got, err := ParseRequest(url.Values{"delay": {}, "from": nil})
+	require.NoError(t, err)
+	assert.Equal(t, Request{Rolling: true, Window: DefaultWindow}, got)
 	for _, c := range []struct{ raw, key string }{
 		{"delay=-1", "delay"},
 		{"delay=1.5", "delay"},
@@ -344,7 +349,8 @@ func TestSelectIsARun(t *testing.T) {
 	}{
 		{"rolling edge inside the overlap", Request{Rolling: true, Window: time.Minute}, sec10, 0, 3},
 		{"rolling edge at the overlapping segment's end", Request{Rolling: true, Window: time.Minute}, from5.Add(2 * time.Second), 0, 5},
-		{"range end inside the overlap", Request{From: w0.Truncate(time.Second), Dur: 10 * time.Second}, time.Time{}, 0, 5},
+		// seq 4 ends at 10.1 s, at or after the end: the run ends there, and seq 5, which starts at 9.8 s, is not in it.
+		{"range end inside the overlap", Request{From: w0.Truncate(time.Second), Dur: 10 * time.Second}, time.Time{}, 0, 4},
 		{"range start inside the overlap", Request{From: sec10, Dur: 4 * time.Second}, time.Time{}, 4, 7},
 	} {
 		first, last, ok := selectRun(rec, c.r, c.now)
@@ -361,3 +367,144 @@ func TestSelectIsARun(t *testing.T) {
 		}
 	}
 }
+
+// TestRangeFinalAcrossOverlap (Task 9 review): a range resolved before a period whose walls overlap the last segment's
+// tail is recorded lists the same run, and the same bytes, after it.
+func TestRangeFinalAcrossOverlap(t *testing.T) {
+	env, clk := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	w0 := time.Unix(1_764_400_000, 100_000_000)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, w0, vid(0), aud(1)))
+	feed(clk, f, s, 5, 2*sec) // seq 0–4, to 10.1 s
+	drain(t, rec)
+	r, redirect, ok := resolve(rec, Request{From: w0.Truncate(time.Second), Dur: 10 * time.Second})
+	require.True(t, ok)
+	require.False(t, redirect, "10.0 s is recorded")
+	read := func() (uint64, uint64, string, string) {
+		t.Helper()
+		first, last, ok := selectRun(rec, r, time.Time{})
+		require.True(t, ok)
+		w := runOf(t, rec, first, last)
+		return first, last, string(buildRendition(w, "v0", true)), string(buildMaster(w, r.Query(), ""))
+	}
+	f1, l1, v1, m1 := read()
+	assert.Equal(t, [2]uint64{0, 4}, [2]uint64{f1, l1})
+
+	tail := s.end()
+	s = newSrc(epoch(1, s.pts, tail.Add(-300*time.Millisecond), vid(0), aud(1)))
+	feed(clk, f, s, 5, 2*sec) // seq 5 starts at 9.8 s, before the range's end
+	drain(t, rec)
+	from5, _, _ := rec.walls(5)
+	require.True(t, from5.Before(r.From.Add(r.Dur)))
+	f2, l2, v2, m2 := read()
+	assert.Equal(t, [2]uint64{f1, l1}, [2]uint64{f2, l2})
+	assert.Equal(t, v1, v2)
+	assert.Equal(t, m1, m2)
+}
+
+// idxOpens counts the opens of chunk indexes for reading.
+type idxOpens struct {
+	fileOps
+	n atomic.Int64
+}
+
+func (o *idxOpens) OpenFile(name string, flag int, perm os.FileMode) (file, error) {
+	if strings.HasSuffix(name, ".idx") && flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE) == 0 {
+		o.n.Add(1)
+	}
+	return o.fileOps.OpenFile(name, flag, perm)
+}
+
+// TestSelectLoadsBoundaryChunks: a run over more sealed chunks than the index cache holds loads only the chunk of its
+// first segment and the chunk where it ends; the chunks between are taken from their summaries.
+func TestSelectLoadsBoundaryChunks(t *testing.T) {
+	env, clk := testEnv(t)
+	opens := &idxOpens{fileOps: osFiles}
+	env.fs = opens
+	env.tuning.ChunkSpan = 20 * time.Second
+	rec := open(t, t.TempDir(), env)
+	b0 := time.Unix(1_764_400_000, 0)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, b0, vid(0), aud(1)))
+	feed(clk, f, s, 120, 2*sec) // chunks of 10 segments: 0, 10, …, 110 (open)
+	f.Close(StopStreamStopped)
+	drain(t, rec)
+	tickNow(t, rec) // no feed: the last chunk is sealed
+	require.Len(t, chunkIDs(t, rec.dir, "sum"), 12)
+	require.Greater(t, 12, maxLoaded+2)
+
+	for _, c := range []struct {
+		name        string
+		r           Request
+		now         time.Time
+		first, last uint64
+	}{
+		{"range", Request{From: b0.Add(5 * time.Second), Dur: 200 * time.Second}, time.Time{}, 2, 102},
+		{"rolling", Request{Rolling: true, Window: 200 * time.Second}, b0.Add(225 * time.Second), 12, 111},
+	} {
+		rec.loads.drop()
+		before := opens.n.Load()
+		first, last, ok := selectRun(rec, c.r, c.now)
+		require.True(t, ok, c.name)
+		assert.Equal(t, [2]uint64{c.first, c.last}, [2]uint64{first, last}, c.name)
+		assert.Equal(t, int64(2), opens.n.Load()-before, "%s: the first segment's chunk and the last's", c.name)
+	}
+}
+
+func benchRec(b *testing.B, span time.Duration) (*recording, time.Time) {
+	b.Helper()
+	env, clk := testEnv(b)
+	env.tuning.ChunkSpan = span
+	rec := open(b, b.TempDir(), env)
+	b0 := time.Unix(1_764_400_000, 0)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, b0, vid(0), aud(1)))
+	feed(clk, f, s, 21600, sec)
+	drain(b, rec)
+	return rec, b0
+}
+
+// benchSelect measures selection and listing of 6 h of 1 s segments (Task 9's review).
+func benchSelect(b *testing.B, span time.Duration) {
+	rec, b0 := benchRec(b, span)
+	r := Request{From: b0, Dur: 6 * time.Hour}
+	first, last, ok := selectRun(rec, r, time.Time{})
+	if !ok || last-first+1 != 21600 {
+		b.Fatalf("run %d..%d %v", first, last, ok)
+	}
+	rr := Request{Rolling: true, Window: 2 * time.Hour}
+	now := b0.Add(6 * time.Hour)
+	b.Run("range6h/select", func(b *testing.B) {
+		for b.Loop() {
+			selectRun(rec, r, time.Time{})
+		}
+	})
+	b.Run("range6h/run", func(b *testing.B) {
+		for b.Loop() {
+			rec.run(first, last)
+		}
+	})
+	b.Run("range6h/select+run+v0", func(b *testing.B) {
+		for b.Loop() {
+			f, l, _ := selectRun(rec, r, time.Time{})
+			w, _ := rec.run(f, l)
+			buildRendition(w, "v0", true)
+		}
+	})
+	b.Run("rolling2h/select", func(b *testing.B) {
+		for b.Loop() {
+			selectRun(rec, rr, now)
+		}
+	})
+	b.Run("rolling2h/select+run+v0", func(b *testing.B) {
+		for b.Loop() {
+			f, l, _ := selectRun(rec, rr, now)
+			w, _ := rec.run(f, l)
+			buildRendition(w, "v0", false)
+		}
+	})
+}
+
+func BenchmarkSelect1hChunks(b *testing.B)  { benchSelect(b, time.Hour) }
+func BenchmarkSelect20mChunks(b *testing.B) { benchSelect(b, 20*time.Minute) }

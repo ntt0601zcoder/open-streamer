@@ -577,3 +577,41 @@ func TestProgramDateTimeOfPart(t *testing.T) {
 	assert.True(t, a0.Segments[0].ProgramDateTime.Equal(at2.Add(-100*time.Millisecond).Truncate(time.Millisecond)), a0.Segments[0].ProgramDateTime)
 	assert.Equal(t, 2100*time.Millisecond, a0.Segments[0].Duration)
 }
+
+// TestProgramDateTimeAfterClockStep (Task 9 review): after a wall clock stepped back, R-DV10 moves the new session's
+// period so that its first segment starts at the last recorded wall end. The entry that opens the session takes its
+// date-time from that segment start, not from its part's earliest time, which audio ahead of the keyframe puts
+// earlier: the date-times stay in order (osconform's date-order rule allows 1 ms).
+func TestProgramDateTimeAfterClockStep(t *testing.T) {
+	env, clk := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 3, 2*sec)
+	f.Close(StopStreamRestarted)
+	end1 := s.end()
+
+	f = rec.begin(twoSec, day)
+	s = newSrc(epoch(0, 10*sec, end1.Add(-5*time.Second), vid(0), aud(1))) // the clock stepped back 5 s
+	g := s.next(2 * sec)
+	g.Parts[1].Timing.Earliest -= 4800 // audio 100 ms ahead of the keyframe
+	g.Parts[1].Timing.Duration += 4800
+	clk.Set(s.end())
+	f.Segment(g, s.ep)
+	feed(clk, f, s, 1, 2*sec)
+	drain(t, rec)
+	from3, _, _ := rec.walls(3)
+	require.Equal(t, end1, from3, "the period was moved by the shortfall")
+
+	for _, r := range []string{"v0", "a0"} {
+		pl := parseMedia(t, buildRendition(all(t, rec), r, false))
+		require.True(t, pl.Segments[3].Discontinuity)
+		chainEnd := pl.Segments[0].ProgramDateTime
+		for _, e := range pl.Segments[:3] {
+			chainEnd = chainEnd.Add(e.Duration)
+		}
+		pdt := pl.Segments[3].ProgramDateTime
+		assert.True(t, pdt.Equal(end1.Truncate(time.Millisecond)), "%s: %v", r, pdt)
+		assert.False(t, pdt.Before(chainEnd.Add(-time.Millisecond)), "%s: %v before the previous entry's end %v", r, pdt, chainEnd)
+	}
+}

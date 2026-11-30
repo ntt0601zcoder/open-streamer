@@ -51,9 +51,9 @@ func ParseRequest(q url.Values) (Request, error) {
 		}
 	}
 	num := func(key string, lo, hi uint64, what string) (uint64, bool, error) {
-		vs, ok := q[key]
-		if !ok {
-			return 0, false, nil
+		vs := q[key]
+		if len(vs) == 0 {
+			return 0, false, nil // absent, or a key with no value list (url.Values built by hand)
 		}
 		v, ok := live.ParseUint(vs[0], 63)
 		if !ok || v < lo || v > hi {
@@ -142,10 +142,16 @@ func resolve(rec *recording, r Request) (final Request, redirect, ok bool) {
 // selectRun returns the one run of seq a final request lists (R-DV11); ok false when it lists nothing.
 //
 // The first segment is the first at or above the floor whose wall end is after the lower bound: now − Delay − Window
-// for a rolling request, From for a range (seek). The run goes on while each next segment has ended at the edge,
-// now − Delay (rolling), or starts before From + Dur (range); the first segment must pass the same test. It is a run
-// of seq, never a filter: walls need not rise with seq (the epochs of an unpaced source may overlap), and the
-// playlist's EXT-X-MEDIA-SEQUENCE stays true.
+// for a rolling request, From for a range (seek). A rolling run goes on while each next segment has ended at the edge,
+// now − Delay, and the first must have too. A range's first segment must start before From + Dur, and its run ends
+// with the first segment whose wall end is at or after From + Dur, included: that segment was recorded when the range
+// was resolved, so a final range never gains a segment later, not even one of a period whose walls overlap the last
+// (R-DV11 as amended by Task 9's review). It is a run of seq, never a filter: walls need not rise with seq (the epochs
+// of an unpaced source may overlap), and the playlist's EXT-X-MEDIA-SEQUENCE stays true.
+//
+// It walks by chunk: a chunk whose largest wall end cannot stop the run is taken whole from its summary, so only the
+// first segment's chunk and the chunk where the run ends are read (a run over more chunks than the index cache holds
+// would otherwise load each one twice, once here and once in run).
 func selectRun(rec *recording, r Request, now time.Time) (first, last uint64, ok bool) {
 	var lo, hi time.Time
 	if r.Rolling {
@@ -157,18 +163,60 @@ func selectRun(rec *recording, r Request, now time.Time) (first, last uint64, ok
 		}
 		lo, hi = r.From, r.From.Add(r.Dur)
 	}
+	// stops reports whether a segment ending at to ends the run, and whether it is in it.
+	stops := func(to time.Time) (stop, in bool) {
+		if r.Rolling {
+			return to.After(hi), !to.After(hi)
+		}
+		return !to.Before(hi), true
+	}
 	first, ok = rec.seek(lo)
 	if !ok {
 		return 0, 0, false
 	}
-	_, next, _ := rec.bounds()
-	found := false
-	for seq := first; seq < next; seq++ {
-		from, to, ok := rec.walls(seq)
-		if !ok || (r.Rolling && to.After(hi)) || (!r.Rolling && !from.Before(hi)) {
-			break
-		}
-		last, found = seq, true
+	from, to, ok := rec.walls(first)
+	if !ok || (r.Rolling && to.After(hi)) || (!r.Rolling && !from.Before(hi)) {
+		return 0, 0, false
 	}
-	return first, last, found
+	last = first
+	for _, c := range rec.spansFrom(first) {
+		if stop, _ := stops(time.UnixMicro(c.toUS)); !stop {
+			last = c.last // no segment of the chunk ends the run
+			continue
+		}
+		for seq := max(first, c.id); seq <= c.last; seq++ {
+			_, to, ok := rec.walls(seq)
+			if !ok {
+				return first, last, true // retention reached it meanwhile: run refuses what is gone
+			}
+			stop, in := stops(to)
+			if in {
+				last = seq
+			}
+			if stop {
+				return first, last, true
+			}
+		}
+	}
+	return first, last, true
+}
+
+// listedSpan is what selectRun needs of a listed chunk: its seq range and its largest wall end.
+type listedSpan struct {
+	id, last uint64
+	toUS     int64
+}
+
+// spansFrom returns the listed chunks that hold seq first or a later one, ascending.
+func (rec *recording) spansFrom(first uint64) []listedSpan {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var out []listedSpan
+	for i := range rec.chunks {
+		e := &rec.chunks[i]
+		if e.last() >= first {
+			out = append(out, listedSpan{id: e.id, last: e.last(), toUS: e.toUS()})
+		}
+	}
+	return out
 }
