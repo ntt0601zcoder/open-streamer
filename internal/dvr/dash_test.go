@@ -11,6 +11,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
 )
 
@@ -405,4 +406,98 @@ func TestCeilMS(t *testing.T) {
 	assert.Zero(t, ceilMS(0))
 	assert.Equal(t, uint64(0), rescaleDown(-5, 48000))
 	assert.Equal(t, uint64(47999), rescaleDown(sec-1, 48000))
+}
+
+// maxLadder returns a window of n segments of 2 s of one ABR period with spec.MaxRenditions video renditions and
+// AAC audio whose parts are whole 1024-sample frames, so their durations alternate (93 and 94 frames), as a real
+// encoder's do.
+func maxLadder(n int) window {
+	w := window{
+		AST:     t0,
+		Target:  2 * sec,
+		Periods: map[uint32]periodRec{0: {ID: 0, WallUS: t0.UnixMicro(), Target: 2 * sec, ABR: true}},
+		Tracks:  map[mapRef]trackRec{},
+	}
+	for t := range spec.MaxRenditions {
+		w.Tracks[mapRef{0, t}] = trackRec{Track: t, Kind: kindVideo, Codec: "avc1.640028", H264: true, Scale: 90000, Width: 1920 >> (t / 2), Height: 1080 >> (t / 2)}
+	}
+	a := spec.MaxRenditions
+	w.Tracks[mapRef{0, a}] = trackRec{Track: a, Kind: kindAudio, Codec: "mp4a.40.2", Scale: 48000, Rate: 48000, Chans: 2}
+	frames := func(i int) uint64 { return uint64(i) * 2 * 48000 / 1024 } // frames before segment i
+	for i := range n {
+		s := segRec{Seq: uint64(i), Start: int64(i) * 2 * sec, Dur: 2 * sec, End: int64(i+1) * 2 * sec}
+		for t := range spec.MaxRenditions {
+			s.Parts = append(s.Parts, partRec{Track: t, N: uint64(i), R: "v" + strconv.Itoa(t), Data: span{Len: 500_000}, Earliest: uint64(i) * 180000, Dur: 180000})
+		}
+		s.Parts = append(s.Parts, partRec{
+			Track: a, N: uint64(i), R: audioRendition, Data: span{Len: 48_000},
+			Earliest: frames(i) * 1024, Dur: (frames(i+1) - frames(i)) * 1024,
+		})
+		w.Segs = append(w.Segs, s)
+	}
+	return w
+}
+
+// TestMPDMaxLadderSize: a 6 h range of the largest ladder is well under M6.4's 4 MiB rewrite cap (one S per part
+// made it 4.4 MB), and its timelines still list every part, by number, at its time.
+func TestMPDMaxLadderSize(t *testing.T) {
+	const n = 10800 // 6 h of 2 s segments
+	w := maxLadder(n)
+	for _, r := range []Request{{From: t0, Dur: MaxRange}, rolling} {
+		body := buildMPD(w, r, t0.Add(MaxRange), "")
+		assert.Less(t, len(body), 1<<20, "%v: %d bytes", r.Rolling, len(body))
+		t.Logf("rolling %v: %d bytes", r.Rolling, len(body))
+		m := parseMPD(t, body)
+		require.Len(t, m.Periods, 1)
+		rs := reps(m.Periods[0])
+		require.Len(t, rs, spec.MaxRenditions+1)
+		for _, rp := range rs {
+			track, err := strconv.Atoi(rp.rep.ID)
+			require.NoError(t, err)
+			segs := rp.tpl.Timeline.Resolve()
+			require.Len(t, segs, n, rp.rep.ID)
+			for i, sg := range segs {
+				p := w.Segs[i].Parts[track]
+				require.Equal(t, [2]uint64{p.Earliest, p.Dur}, [2]uint64{sg.T, sg.D}, "rep %s S %d", rp.rep.ID, i)
+				require.Equal(t, p.N, *rp.tpl.StartNumber+uint64(i))
+			}
+		}
+	}
+}
+
+// TestMPDTimelineRuns: S@r joins parts of one duration that follow each other; a hole or another duration starts a
+// new S with its t.
+func TestMPDTimelineRuns(t *testing.T) {
+	env, clk := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 3, 2*sec) // seq 0–2
+	for range 2 {             // seq 3, 4: audio only, a hole in video
+		g := s.next(2*sec, 1)
+		clk.Set(s.end())
+		f.Segment(g, s.ep)
+		settle(rec)
+	}
+	feed(clk, f, s, 2, 2*sec) // seq 5, 6
+	feed(clk, f, s, 1, 3*sec) // seq 7, longer
+	drain(t, rec)
+	m := parseMPD(t, buildMPD(all(t, rec), rolling, clk.Now(), ""))
+	rs := reps(m.Periods[0])
+	type ent struct {
+		t, d uint64
+		r    int64
+	}
+	got := func(i int) []ent {
+		out := make([]ent, 0, len(rs[i].tpl.Timeline.S))
+		for _, e := range rs[i].tpl.Timeline.S {
+			require.NotNil(t, e.T)
+			out = append(out, ent{*e.T, e.D, e.R})
+		}
+		return out
+	}
+	assert.Equal(t, []ent{{0, 180000, 2}, {900000, 180000, 1}, {1260000, 270000, 0}}, got(0), "video")
+	assert.Equal(t, []ent{{0, 96000, 6}, {672000, 144000, 0}}, got(1), "audio")
+	assert.Equal(t, uint64(0), *rs[0].tpl.StartNumber)
+	assert.Len(t, rs[0].tpl.Timeline.Resolve(), 6, "n stays consecutive across the hole")
 }

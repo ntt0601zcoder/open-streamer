@@ -7,15 +7,21 @@ import (
 	"time"
 )
 
-// maxBodies bounds the bodies a library keeps (R-DV22).
-const maxBodies = 256
+// The bounds of the bodies a library keeps (R-DV22): their number and their bytes. A 6 h range of a full ladder
+// is about a megabyte of MPD, so 256 such bodies would hold hundreds of megabytes without the byte bound.
+const (
+	maxBodies    = 256
+	maxBodyBytes = 64 << 20
+)
 
-// bodyCache keeps rendered playlists and MPDs (R-DV22): at most 256, the oldest dropped. A body is kept with the
-// span it lists, so that a response served from the cache notes it for retention's grace as a built one does.
+// bodyCache keeps rendered playlists and MPDs (R-DV22): at most 256 of them and 64 MiB in all, the oldest dropped;
+// a body larger than 64 MiB is not kept. A body is kept with the span it lists, so that a response served from the
+// cache notes it for retention's grace as a built one does.
 type bodyCache struct {
 	mu      sync.Mutex
 	entries map[string]*cachedBody
 	order   []string // keys, the oldest put first
+	bytes   int      // the bytes of the bodies kept
 }
 
 // cachedBody is one kept body.
@@ -51,7 +57,7 @@ func (c *bodyCache) get(key string, now time.Time) (body []byte, span time.Durat
 }
 
 // put keeps body for key, replacing what was kept for it: for ttl from now when ttl is above 0, else while valid
-// holds. The oldest body goes when 256 are kept.
+// holds. The oldest bodies go while 256 are kept or the new one would take the bytes kept above 64 MiB.
 func (c *bodyCache) put(key string, now time.Time, ttl time.Duration, valid func() bool, body []byte, span time.Duration) {
 	e := &cachedBody{body: body, span: span}
 	if ttl > 0 {
@@ -64,16 +70,22 @@ func (c *bodyCache) put(key string, now time.Time, ttl time.Duration, valid func
 	if _, ok := c.entries[key]; ok {
 		c.removeLocked(key)
 	}
-	for len(c.order) >= maxBodies {
-		delete(c.entries, c.order[0])
-		c.order = slices.Delete(c.order, 0, 1)
+	if len(body) > maxBodyBytes {
+		return
+	}
+	for len(c.order) >= maxBodies || c.bytes+len(body) > maxBodyBytes {
+		c.removeLocked(c.order[0])
 	}
 	c.entries[key] = e
 	c.order = append(c.order, key)
+	c.bytes += len(body)
 }
 
 // removeLocked drops key. c.mu is held.
 func (c *bodyCache) removeLocked(key string) {
+	if e, ok := c.entries[key]; ok {
+		c.bytes -= len(e.body)
+	}
 	delete(c.entries, key)
 	if i := slices.Index(c.order, key); i >= 0 {
 		c.order = slices.Delete(c.order, i, i+1)

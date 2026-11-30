@@ -773,3 +773,63 @@ func TestRebuildKeepsPartIndexes(t *testing.T) {
 	}
 	assert.Equal(t, maxLoaded, rec.loads.size())
 }
+
+// TestBodyCacheBytes: the bodies kept stay within 64 MiB, the oldest dropped; a larger body is not kept and drops
+// nothing.
+func TestBodyCacheBytes(t *testing.T) {
+	c := newBodyCache()
+	big := make([]byte, 20<<20)
+	for i := range 4 {
+		c.put("k"+strconv.Itoa(i), t0, time.Minute, nil, big, 0)
+	}
+	assert.Equal(t, 3, c.size())
+	assert.Equal(t, 60<<20, c.bytes)
+	_, _, ok := c.get("k0", t0)
+	assert.False(t, ok, "the oldest went")
+	c.put("huge", t0, time.Minute, nil, make([]byte, maxBodyBytes+1), 0)
+	assert.Equal(t, 3, c.size(), "too large to keep, and nothing dropped for it")
+	_, _, ok = c.get("huge", t0)
+	assert.False(t, ok)
+	c.put("k1", t0, time.Minute, nil, []byte("x"), 0) // a replacement gives its old bytes back
+	assert.Equal(t, 40<<20+1, c.bytes)
+	_, _, ok = c.get("k1", t0.Add(time.Hour)) // expired: dropped with its bytes
+	assert.False(t, ok)
+	assert.Equal(t, 40<<20, c.bytes)
+}
+
+// TestCachedBodyLanguage: the audio language is part of a final body's key, so changing it changes the body of the
+// same range at the next request.
+func TestCachedBodyLanguage(t *testing.T) {
+	sv := newServed(t, Options{})
+	target := "/dvr/cam/index.m3u8?from=" + strconv.FormatInt(t0.Unix()+2, 10) + "&dur=6"
+	mpd := "/dvr/cam/index.mpd?from=" + strconv.FormatInt(t0.Unix()+2, 10) + "&dur=6"
+	sv.l.Configure(map[string]Stream{"cam": {Limits: day, AudioLanguage: "vi"}})
+	vi, viMPD := ok(t, sv.h, target).Body.String(), ok(t, sv.h, mpd).Body.String()
+	assert.Contains(t, vi, `LANGUAGE="vi"`)
+	assert.Contains(t, viMPD, `lang="vi"`)
+	sv.l.Configure(map[string]Stream{"cam": {Limits: day, AudioLanguage: "en"}})
+	en, enMPD := ok(t, sv.h, target).Body.String(), ok(t, sv.h, mpd).Body.String()
+	assert.Contains(t, en, `LANGUAGE="en"`)
+	assert.Contains(t, enMPD, `lang="en"`)
+	sv.l.Configure(map[string]Stream{"cam": {Limits: day, AudioLanguage: "vi"}})
+	assert.Equal(t, vi, ok(t, sv.h, target).Body.String(), "each language's body is stable")
+}
+
+// TestRollingMPDStampedPerResponse: a rolling MPD served from the cache carries the response's time as its
+// publishTime and UTCTiming, not the time it was built.
+func TestRollingMPDStampedPerResponse(t *testing.T) {
+	sv := newServed(t, Options{})
+	b0 := sv.h.builds.Load()
+	for i := range 3 {
+		now := sv.clk.Now()
+		body := ok(t, sv.h, "/dvr/cam/index.mpd?window=600").Body.Bytes()
+		assert.NotContains(t, string(body), string(mpdStampText))
+		m := parseMPD(t, body)
+		require.NotNil(t, m.PublishTime)
+		assert.True(t, m.PublishTime.Equal(now), "response %d: %v, now %v", i, m.PublishTime, now)
+		assert.Equal(t, now.UTC().Format(time.RFC3339Nano), m.UTCTiming.Value)
+		assert.True(t, m.AvailabilityStartTime.Equal(micro(t0).Add(-astLead)))
+		sv.clk.Add(300 * time.Millisecond)
+	}
+	assert.Equal(t, b0+1, sv.h.builds.Load(), "built once, stamped three times")
+}

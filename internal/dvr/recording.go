@@ -957,6 +957,8 @@ func (lc *loadCache) fetch(id uint64, load func(uint64) (*loadedChunk, error), k
 		return c, nil
 	}
 	if call, ok := lc.calls[id]; ok {
+		// A get that joins a load a peek started shares its result but does not keep it: the index is kept by the
+		// next get that loads it. Only a scan larger than the cache peeks, so this costs at most one more load.
 		lc.mu.Unlock()
 		<-call.done
 		return call.lc, call.err

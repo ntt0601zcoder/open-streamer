@@ -105,9 +105,10 @@ func rescaleDown(ticks int64, scale uint32) uint64 {
 //
 // One Period per listed period, id "p<period>", with live's sets and representations (live/dash.go's buildPeriod,
 // per track): a track with a codec string and a listed part has a representation, whose id is its track, whose
-// SegmentTimeline has one S with t and d per listed part, and whose $Number$ is n from the first listed part's. In an
+// SegmentTimeline lists every listed part by its t and d, and whose $Number$ is n from the first listed part's. In an
 // ABR period the video tracks of one codec share a set, each with its own template; otherwise each track has its
-// own set, aligned. The set of the audio track labelled a0 carries lang when media.ValidLanguage accepts it.
+// own set, aligned. The set of the audio track labelled a0 carries lang when media.ValidLanguage accepts it. A run of
+// parts of one duration, each starting where the one before ended, is one S with r.
 //
 // A rolling request is dynamic: availabilityStartTime is the recording's AST less astLead plus Delay, a Period's
 // start is the wall of its first (R-DV10) less the AST less astLead, so every segment is available at its wall end
@@ -241,6 +242,7 @@ func buildRep(segs []segRec, k trackRec, pto int64) (dash.Representation, *dash.
 		return dash.Representation{}, nil, "", false
 	}
 	var tl dash.SegmentTimeline
+	var next uint64 // the end of the last part listed
 	var first uint64
 	var label string
 	peak := 1.0
@@ -252,8 +254,15 @@ func buildRep(segs []segRec, k trackRec, pto int64) (dash.Representation, *dash.
 			if len(tl.S) == 0 {
 				first, label = pt.N, pt.R
 			}
-			t := pt.Earliest
-			tl.S = append(tl.S, dash.S{T: &t, D: pt.Dur})
+			// A part that starts where the previous ended with its duration repeats the last S (S@r): a 6 h range
+			// of a full ladder is then well under M6.4's rewrite cap, as one S per part is not.
+			if n := len(tl.S); n > 0 && tl.S[n-1].D == pt.Dur && pt.Earliest == next {
+				tl.S[n-1].R++
+			} else {
+				t := pt.Earliest
+				tl.S = append(tl.S, dash.S{T: &t, D: pt.Dur})
+			}
+			next = pt.Earliest + pt.Dur
 			if pt.Dur > 0 {
 				peak = max(peak, float64(pt.Data.Len)*8*float64(k.Scale)/float64(pt.Dur))
 			}

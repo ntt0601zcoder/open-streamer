@@ -187,8 +187,12 @@ func (h *handler) playlist(w http.ResponseWriter, r *http.Request, rec *recordin
 	now := h.l.now()
 	query := final.Query()
 	key := stream + "/" + name + "?" + query + "#" + lang // a stream name, a file name and a query hold neither '?' nor '#' unescaped
+	stamped := final.Rolling && f.kind == fileMPD         // its publishTime and UTCTiming are the response's
 	if body, span, ok := h.l.bodies.get(key, now); ok {
 		rec.served(span, final.Rolling)
+		if stamped {
+			body = stampMPD(body, now)
+		}
 		h.write(w, r, ctype, body)
 		return
 	}
@@ -211,7 +215,11 @@ func (h *handler) playlist(w http.ResponseWriter, r *http.Request, rec *recordin
 	case fileRendition:
 		body = buildRendition(win, f.rendition, !final.Rolling)
 	case fileMPD:
-		body = buildMPD(win, final, now, lang)
+		at := now
+		if stamped {
+			at = mpdStamp
+		}
+		body = buildMPD(win, final, at, lang)
 	case fileInit, filePart:
 	}
 	if body == nil {
@@ -224,6 +232,9 @@ func (h *handler) playlist(w http.ResponseWriter, r *http.Request, rec *recordin
 		h.l.bodies.put(key, now, rollingTTL, nil, body, span)
 	} else if valid := rec.keeps(first, last, cuts); valid != nil {
 		h.l.bodies.put(key, now, 0, valid, body, span)
+	}
+	if stamped {
+		body = stampMPD(body, now)
 	}
 	h.write(w, r, ctype, body)
 }
@@ -279,6 +290,19 @@ func (h *handler) write(w http.ResponseWriter, r *http.Request, ctype string, bo
 func (h *handler) deadline(w http.ResponseWriter) bool {
 	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.timeout))
 	return err == nil || errors.Is(err, http.ErrNotSupported)
+}
+
+// mpdStamp stands for the response's time in a rolling MPD as it is kept: a kept body is up to 1 s old, and a client
+// that sets its clock from UTCTiming would jitter by that much. stampMPD writes the response's time in its place. No
+// other time in an MPD is in year 1.
+var (
+	mpdStamp     = time.Date(1, time.January, 1, 0, 0, 0, 1, time.UTC)
+	mpdStampText = []byte(mpdStamp.Format(time.RFC3339Nano))
+)
+
+// stampMPD returns a kept rolling MPD with now as its publishTime and its UTCTiming value.
+func stampMPD(body []byte, now time.Time) []byte {
+	return bytes.ReplaceAll(body, mpdStampText, []byte(now.UTC().Format(time.RFC3339Nano)))
 }
 
 // redirectURL returns u with from and dur set as r says and every other query key kept, in its order: the path as
