@@ -297,11 +297,11 @@ func scratchURL(t *testing.T, src string) string {
 }
 
 // mount sets the VOD mount name to the directory dir (its symlinks
-// resolved) with a whole-config edit, which must be applied: an entry of
-// that name has its path replaced, otherwise one is added. It is for
-// TestM61LiveEdits only; a scenario's own files go in the scratch mount
-// (scratchURL).
-func (m *m5a) mount(t *testing.T, name, dir string) { //nolint:unused // the harness's helper for TestM61LiveEdits (Task 11)
+// resolved) with a whole-config edit, which must be applied, and returns
+// the edit's result: an entry of that name has its path replaced, otherwise
+// one is added. It is for TestM61LiveEdits only; a scenario's own files go
+// in the scratch mount (scratchURL).
+func (m *m5a) mount(t *testing.T, name, dir string) api.ApplyResult {
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(dir)
 	require.NoError(t, err)
@@ -324,8 +324,9 @@ func (m *m5a) mount(t *testing.T, name, dir string) { //nolint:unused // the har
 	default:
 		text = m5aOnce(t, text, "# The streams.\n", "vod:\n"+entry+"\n# The streams.\n")
 	}
-	code, _ := m.putConfig(t, text, etag)
+	code, res := m.putConfig(t, text, etag)
 	require.Equal(t, http.StatusOK, code, "the mount %s", name)
+	return res
 }
 
 // m5aServer writes the scenarios' config with the given streams section
