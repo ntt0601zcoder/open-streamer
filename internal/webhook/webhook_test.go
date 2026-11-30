@@ -485,8 +485,10 @@ func TestNoSecretInStatusOrLog(t *testing.T) {
 	statusJSON, err := json.Marshal(s.Status())
 	require.NoError(t, err)
 	_, metricsText := scrape(t, s)
-	require.Contains(t, logs.String(), "webhook: target failing")
-	require.Contains(t, logs.String(), "webhook: target recovered")
+	// Each line is written after the counter the test waited on moved.
+	for _, line := range []string{"webhook: target failing", "webhook: target recovered"} {
+		require.Eventually(t, func() bool { return strings.Contains(logs.String(), line) }, waitFor, time.Millisecond, line)
+	}
 	for _, secret := range []string{"PWSECRET", "PATHSECRET", "TKSECRET", "HMACSECRET", "HDRSECRET"} {
 		assert.NotContains(t, string(statusJSON), secret)
 		assert.NotContains(t, logs.String(), secret)

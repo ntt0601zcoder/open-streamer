@@ -213,8 +213,8 @@ func (s *Service) delivered(t Target, q *queue, c *counters, gen uint64) {
 		return
 	}
 	now := s.opt.Now().UTC()
+	c.lastDelivered.Store(&now) // before the count: a reader that sees the count sees the time
 	c.delivered.Add(uint64(n))
-	c.lastDelivered.Store(&now)
 	if c.failing.Swap(false) {
 		attrs := []any{"target", t.Name, "origin", origin(&t)}
 		if le := c.lastErr.Load(); le != nil {
@@ -250,8 +250,8 @@ func (s *Service) failed(t Target, q *queue, c *counters, gen uint64, f *failure
 func (s *Service) record(q *queue, c *counters, gen uint64, f *failure) bool {
 	le := &lastError{text: f.Error(), at: s.opt.Now().UTC()}
 	return q.live(gen, func() {
+		c.lastErr.Store(le) // before the count: a reader that sees the count sees the text
 		c.failures[f.reason].Add(1)
-		c.lastErr.Store(le)
 	})
 }
 

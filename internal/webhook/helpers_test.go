@@ -225,10 +225,12 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	r.reqs = append(r.reqs, recvReq{body: body, header: req.Header.Clone()})
 	r.mu.Unlock()
+	if r.hold != nil {
+		r.active.Add(1) // before the signal: a test that saw entered sees it held
+	}
 	r.entered <- struct{}{}
 	if r.hold != nil {
 		// Held whatever the client does: only the test ends it.
-		r.active.Add(1)
 		select {
 		case <-r.hold:
 		case <-r.open:
