@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -412,18 +411,28 @@ func (r *scriptReader) Close() error {
 	return nil
 }
 
-// loopURL is the looped fixture as a file input.
+// loopURL is the fixture as a VOD input of the fixtures mount, which always
+// loops: a config whose streams read it holds that mount (withFixtures).
 func loopURL(t *testing.T) string {
 	t.Helper()
-	p, err := filepath.Abs("../../testdata/fixtures/h264_aac.ts")
-	require.NoError(t, err)
-	return (&url.URL{Scheme: "file", Path: p, RawQuery: "loop=1"}).String()
+	return "fixtures://h264_aac.ts"
 }
 
-// fileStream is a stream entry reading the looped fixture.
+// fileStream is a stream entry reading the looped fixture (loopURL).
 func fileStream(t *testing.T, name, outs string) string {
 	t.Helper()
 	return "  - name: " + name + "\n    inputs:\n      - url: \"" + loopURL(t) + "\"\n    outputs: " + outs + "\n"
+}
+
+// withFixtures is the config text with a vod section before its users:
+// the fixtures mount at the absolute testdata/fixtures, which loopURL
+// reads.
+func withFixtures(t *testing.T, text string) string {
+	t.Helper()
+	dir, err := filepath.Abs("../../testdata/fixtures")
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(text, "users:\n"), "one users section")
+	return strings.Replace(text, "users:\n", vodSection("fixtures", dir)+"users:\n", 1)
 }
 
 // port is the port of a host:port.
@@ -539,8 +548,8 @@ func TestTwoServersOneProcess(t *testing.T) {
 func TestServerListenersOff(t *testing.T) {
 	s := testConfig(t, func(su *setup) {
 		su.Opt.Open = nil
-		su.Text = "version: 1\nserver:\n  http: {listen: \"127.0.0.1:0\"}\n  api: {listen: \"127.0.0.1:0\"}\n" + usersYAML() +
-			"streams:\n" + fileStream(t, "cam", "{hls: true, httpts: true}") + fileStream(t, "off", "{hls: true, srt: true}")
+		su.Text = withFixtures(t, "version: 1\nserver:\n  http: {listen: \"127.0.0.1:0\"}\n  api: {listen: \"127.0.0.1:0\"}\n"+usersYAML()+
+			"streams:\n"+fileStream(t, "cam", "{hls: true, httpts: true}")+fileStream(t, "off", "{hls: true, srt: true}"))
 	})
 	a := s.Addrs()
 	assert.Empty(t, a.RTMP)
@@ -639,7 +648,7 @@ func TestServerReserved(t *testing.T) {
 func TestServerMetricsParse(t *testing.T) {
 	s := testConfig(t, func(su *setup) {
 		su.Opt.Open = nil
-		su.Text = baseText(fileStream(t, "cam", "{rtmp: true}"))
+		su.Text = withFixtures(t, baseText(fileStream(t, "cam", "{rtmp: true}")))
 	})
 	s.generation("cam")
 	var capture conform.Capture
@@ -1200,7 +1209,7 @@ func TestServerSRTPWiring(t *testing.T) {
 		server := strings.Replace(tlsServerYAML(cert, key),
 			`rtsp: {listen: "127.0.0.1:0", tls_listen: "127.0.0.1:0"}`, "rtsp: "+rtspLine, 1)
 		require.Contains(t, server, rtspLine)
-		s := tlsStartPath(t, writeConfig(t, tlsText(server, fileStream(t, "cam", "{rtsp: true}"))), ca, func(o *Options) { o.Open = nil })
+		s := tlsStartPath(t, writeConfig(t, withFixtures(t, tlsText(server, fileStream(t, "cam", "{rtsp: true}")))), ca, func(o *Options) { o.Open = nil })
 		s.generation("cam")
 		return s, ca.Client()
 	}

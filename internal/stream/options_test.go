@@ -37,7 +37,7 @@ func TestCheckInputOptions(t *testing.T) {
 		sp := camSpec()
 		sp.Inputs = []spec.Input{in}
 		require.NoError(t, sp.Validate(), "the row must pass Validate: Check runs after it")
-		return Check(sp, served(Env{}))
+		return Check(sp, served(Env{VOD: mountsOf(t, "m", "/srv/vod/m")}))
 	}
 	auth := map[string]string{"Authorization": "Bearer " + vHeader}
 	const notTS = "program and pids are for MPEG-TS inputs: udp, srt, http, https and file"
@@ -93,8 +93,8 @@ func TestCheckInputOptions(t *testing.T) {
 		{URL: "srt://127.0.0.1:9000", Program: 202, PIDs: []int{256}},
 		{URL: "http://source.test/cam.ts", Program: 202, PIDs: []int{256}, Headers: auth},
 		{URL: "https://source.test/cam.m3u8", Program: 202, PIDs: []int{0, 256}, Headers: auth},
-		{URL: "file:///srv/mpts.ts", Program: 1},
-		{URL: "/srv/mpts.ts", PIDs: []int{256}},
+		{URL: "m://mpts.ts", Program: 1},
+		{URL: "m://mpts.ts", PIDs: []int{256}},
 		{URL: "rtsp://cam.test/s", TimeoutSec: 1},
 		{URL: "rtmp://ingest.test/live/cam", TimeoutSec: 300},
 		{URL: "copy://other", TimeoutSec: 30},

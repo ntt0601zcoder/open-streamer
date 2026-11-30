@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +35,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
 
@@ -42,9 +47,11 @@ import (
 // captures are compared with) and the packager's identity; a hand edit is a
 // write to the file.
 //
-// The source of every stream is testdata/fixtures/h264_aac.ts as a looping
-// file input: it is paced in real time, and each 6 s loop is one epoch
-// change, which every reader must survive too.
+// The source of every stream is testdata/fixtures/h264_aac.ts as a VOD
+// input of the fixtures mount: it is paced in real time, and each 6 s loop
+// is one epoch change, which every reader must survive too. A scenario's
+// file source against a server is m5aSource or scratchURL, never a file
+// input (R-V19).
 
 const (
 	// m5aIter is the iteration count of the scenarios' password hashes; the
@@ -134,8 +141,8 @@ func m5aHash(password string) string {
 
 // m5aConfig is the scenarios' config: a commented template with every
 // listener on 127.0.0.1:0, the users ops (editor) and eye (viewer), the
-// transcoder when one is given, and the streams section as given ("" means
-// an empty list).
+// harness's VOD mounts (m5aVOD), the transcoder when one is given, and the
+// streams section as given ("" means an empty list).
 func m5aConfig(streams, transcoder string) string {
 	if streams == "" {
 		streams = "streams: []\n"
@@ -162,8 +169,163 @@ func m5aConfig(streams, transcoder string) string {
 		"users:\n" +
 		"  - name: " + m5aEditor + "\n    role: editor\n    password: \"" + m5aHash(m5aEditorPW) + "\"\n" +
 		"  - name: " + m5aViewer + "\n    role: viewer\n    password: \"" + m5aHash(m5aViewerPW) + "\"\n\n" +
+		m5aVOD() +
 		"# The streams.\n" +
 		streams
+}
+
+// The harness's VOD mounts (R-V19): fixtures is testdata/fixtures, and
+// scratch a directory of the test process, made at its first use and
+// removed by TestMain. Both paths are absolute with their symlinks
+// resolved, so each is the real directory; a failure to make or resolve
+// one panics, as m5aHash does for a bad salt.
+var (
+	e2eFixtures = sync.OnceValue(func() string {
+		p, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures"))
+		if err != nil {
+			panic(fmt.Sprintf("e2e: the fixtures directory: %v", err))
+		}
+		return e2eReal(p)
+	})
+	e2eScratch = sync.OnceValue(func() string {
+		dir := e2eMakeScratch("")
+		if e2eGuard(dir) != nil && runtime.GOOS != "windows" {
+			// A TMPDIR under a directory the VOD guard refuses (such as
+			// /run/user/1000): /tmp instead. The guard is not weakened;
+			// m5aStartWith fails the scenario if /tmp is refused too.
+			_ = os.RemoveAll(dir)
+			e2eScratchMade = ""
+			dir = e2eMakeScratch("/tmp")
+		}
+		return dir
+	})
+	// e2eScratchMade is the directory e2eScratch made, "" if none:
+	// TestMain removes it once every test is done.
+	e2eScratchMade string
+)
+
+// e2eMakeScratch makes the scratch directory under parent ("" for the
+// system's temporary directory) and returns its real path.
+func e2eMakeScratch(parent string) string {
+	d, err := os.MkdirTemp(parent, "osv2-e2e-scratch-")
+	if err != nil {
+		panic(fmt.Sprintf("e2e: the scratch directory: %v", err))
+	}
+	e2eScratchMade = d
+	return e2eReal(d)
+}
+
+// e2eReal is the path p with its symlinks resolved.
+func e2eReal(p string) string {
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		panic(fmt.Sprintf("e2e: resolving a harness mount: %v", err))
+	}
+	return r
+}
+
+// e2eGuard is why the VOD guard refuses dir as a mount, nil if it does not.
+func e2eGuard(dir string) error {
+	_, errs := vod.New([]vod.Mount{{Name: "scratch", Path: dir}})
+	if len(errs) == 0 {
+		return nil
+	}
+	if cause := errors.Unwrap(errs[0]); cause != nil {
+		return cause // without the "vod[0].path: " of the list entry
+	}
+	return errs[0]
+}
+
+// m5aMounts are the harness's VOD mounts, in the order m5aVOD lists them.
+func m5aMounts() []vod.Mount {
+	return []vod.Mount{{Name: "fixtures", Path: e2eFixtures()}, {Name: "scratch", Path: e2eScratch()}}
+}
+
+// m5aVOD is the vod section of m5aConfig, one block that ends with a blank
+// line: a scenario that needs a config without one strips it with m5aOnce.
+func m5aVOD() string {
+	out := "# The VOD mounts: the fixtures, and a scratch directory of the test process.\nvod:\n"
+	for _, m := range m5aMounts() {
+		out += "  - name: " + m.Name + "\n    path: " + strconv.Quote(m.Path) + "\n"
+	}
+	return out + "\n"
+}
+
+// m5aGuardMounts fails the test at once when the VOD guard refuses one of
+// the harness's mounts, with how to fix it, rather than with a config error
+// per scenario.
+func m5aGuardMounts(t *testing.T) {
+	t.Helper()
+	for _, m := range m5aMounts() {
+		if err := e2eGuard(m.Path); err != nil {
+			t.Fatalf("e2e: the harness mounts %s under a directory the VOD system-directory guard refuses (%v): "+
+				"set TMPDIR outside /etc, /sys, /proc, /boot, /root, /dev and /run, and keep the checkout outside them", m.Name, err)
+		}
+	}
+}
+
+// scratchDir makes a new directory in the scratch mount, removed when the
+// test ends, and returns its path.
+func scratchDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(e2eScratch(), "t-")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
+	return dir
+}
+
+// scratchInput is the VOD input of the file base in dir, a scratchDir.
+func scratchInput(dir, base string) string {
+	return "scratch://" + filepath.Base(dir) + "/" + base
+}
+
+// scratchURL copies the file src into a new scratch/<unique>/ (removed
+// when the test ends) and returns it as a VOD input:
+// scratch://<unique>/<base of src>.
+func scratchURL(t *testing.T, src string) string {
+	t.Helper()
+	dir := scratchDir(t)
+	in, err := os.Open(src)
+	require.NoError(t, err)
+	defer func() { _ = in.Close() }()
+	base := filepath.Base(src)
+	out, err := os.OpenFile(filepath.Join(dir, base), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	require.NoError(t, err)
+	_, err = io.Copy(out, in)
+	require.NoError(t, errors.Join(err, out.Close()))
+	return scratchInput(dir, base)
+}
+
+// mount sets the VOD mount name to the directory dir (its symlinks
+// resolved) with a whole-config edit, which must be applied: an entry of
+// that name has its path replaced, otherwise one is added. It is for
+// TestM61LiveEdits only; a scenario's own files go in the scratch mount
+// (scratchURL).
+func (m *m5a) mount(t *testing.T, name, dir string) { //nolint:unused // the harness's helper for TestM61LiveEdits (Task 11)
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	entry := "  - name: " + name + "\n    path: " + strconv.Quote(resolved) + "\n"
+	// A vod entry of the harness's form, its name captured.
+	mountEntry := regexp.MustCompile(`(?m)^  - name: ([a-z0-9-]+)\n    path: .*\n`)
+	text, etag := m.configText(t)
+	replaced := false
+	text = mountEntry.ReplaceAllStringFunc(text, func(e string) string {
+		if mountEntry.FindStringSubmatch(e)[1] != name {
+			return e
+		}
+		replaced = true
+		return entry
+	})
+	switch {
+	case replaced:
+	case strings.Contains(text, "\nvod:\n"):
+		text = m5aOnce(t, text, "\nvod:\n", "\nvod:\n"+entry)
+	default:
+		text = m5aOnce(t, text, "# The streams.\n", "vod:\n"+entry+"\n# The streams.\n")
+	}
+	code, _ := m.putConfig(t, text, etag)
+	require.Equal(t, http.StatusOK, code, "the mount %s", name)
 }
 
 // m5aServer writes the scenarios' config with the given streams section
@@ -188,6 +350,7 @@ func m5aStart(t *testing.T, path string) *m5a {
 // are the scenarios' own whatever opt holds.
 func m5aStartWith(t *testing.T, path string, opt server.Options) *m5a {
 	t.Helper()
+	m5aGuardMounts(t)
 	logs := &m5aLog{}
 	opt.Version, opt.LogOut, opt.RequiredIterations = "e2e", logs, m5aIter
 	srv, err := server.New(path, opt)
@@ -530,12 +693,10 @@ func m5aFirstURI(body []byte) string {
 	return ""
 }
 
-// m5aSource is the looping fixture as a file input.
+// m5aSource is the fixture as a VOD input, which always loops.
 func m5aSource(t *testing.T) string {
 	t.Helper()
-	p, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", "h264_aac.ts"))
-	require.NoError(t, err)
-	return fileURL(p, "loop=1")
+	return "fixtures://h264_aac.ts"
 }
 
 // m5aSpec is a stream with every output on and no push.

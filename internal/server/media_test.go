@@ -40,12 +40,12 @@ func TestLiveOutputs(t *testing.T) {
 func TestServerLiveGate(t *testing.T) {
 	s := testConfig(t, func(su *setup) {
 		su.Opt.Open = nil
-		su.Text = baseText(
+		su.Text = withFixtures(t, baseText(
 			fileStream(t, "h", "{hls: true}"),
 			fileStream(t, "d", "{dash: true}"),
 			fileStream(t, "n", "{rtmp: true}"),
 			fileStream(t, "t", "{httpts: true}"),
-		)
+		))
 	})
 	get := func(path string) int { return s.mediaGet(path) }
 	// The window lists a segment once the playlists answer.

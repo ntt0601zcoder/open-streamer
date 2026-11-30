@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -64,18 +65,30 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// streamEntry is a stream reading the looped fixture.
+// streamEntry is a stream reading the fixture as a VOD input of the
+// fixtures mount, which always loops.
 func streamEntry(t *testing.T, name string) string {
 	t.Helper()
-	p, err := filepath.Abs("../../testdata/fixtures/h264_aac.ts")
-	require.NoError(t, err)
-	u := (&url.URL{Scheme: "file", Path: p, RawQuery: "loop=1"}).String()
-	return "  - name: " + name + "\n    inputs:\n      - url: \"" + u + "\"\n    outputs: {hls: true}\n"
+	return "  - name: " + name + "\n    inputs:\n      - url: \"fixtures://h264_aac.ts\"\n    outputs: {hls: true}\n"
 }
 
+// fixturesDir is the absolute testdata/fixtures, the fixtures mount.
+var fixturesDir = sync.OnceValue(func() string {
+	p, err := filepath.Abs("../../testdata/fixtures")
+	if err != nil {
+		panic(fmt.Sprintf("the fixtures directory: %v", err))
+	}
+	return p
+})
+
 // configText is a config with every listener on an ephemeral loopback
-// port, the editor ops with the hash, and the given stream entries.
+// port, the editor ops with the hash, and the given stream entries; with
+// entries, a vod section holds the fixtures mount, which streamEntry reads.
 func configText(hash string, streams ...string) string {
+	vod := ""
+	if len(streams) > 0 {
+		vod = "vod:\n  - name: fixtures\n    path: " + strconv.Quote(fixturesDir()) + "\n"
+	}
 	text := `version: 1
 server:
   http: {listen: "127.0.0.1:0"}
@@ -83,7 +96,7 @@ server:
   rtmp: {listen: "127.0.0.1:0"}
   rtsp: {listen: "127.0.0.1:0"}
   srt: {listen: "127.0.0.1:0"}
-users:
+` + vod + `users:
   - name: ops
     role: editor
     password: "` + hash + `"

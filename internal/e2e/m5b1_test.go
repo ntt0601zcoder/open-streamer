@@ -68,11 +68,13 @@ const (
 )
 
 // m5b1Clip writes h264_aac.ts m5b1Passes times back to back into a file of
-// its own in the test's temporary directory, with ffmpeg's concat demuxer
-// and stream copy as liveClip does (continuous timestamps, every keyframe
-// kept), and returns it as a file input without a loop: one paced pass,
-// one epoch. Two calls are the same media under two paths, so two URL
-// texts. The test fails if it is still running m5b1ClipLimit after the call.
+// its own in a new directory of the scratch mount, with ffmpeg's concat
+// demuxer and stream copy as liveClip does (continuous timestamps, every
+// keyframe kept), and returns it as a VOD input (scratch://<unique>/clip.ts).
+// A VOD input always loops, but a scenario ends before the clip does: one
+// paced pass, one epoch. Two calls are the same media under two paths, so
+// two URL texts. The test fails if it is still running m5b1ClipLimit after
+// the call.
 func m5b1Clip(t *testing.T, ffmpeg string) string {
 	t.Helper()
 	src, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", "h264_aac.ts"))
@@ -84,7 +86,8 @@ func m5b1Clip(t *testing.T, ffmpeg string) string {
 	}
 	listPath := filepath.Join(dir, "list.txt")
 	require.NoError(t, os.WriteFile(listPath, []byte(list.String()), 0o600))
-	out := filepath.Join(dir, "clip.ts")
+	clipDir := scratchDir(t)
+	out := filepath.Join(clipDir, "clip.ts")
 	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-f", "mpegts", out).CombinedOutput()
 	require.NoError(t, err, string(b))
@@ -95,7 +98,7 @@ func m5b1Clip(t *testing.T, ffmpeg string) string {
 				"so its epoch counts prove nothing", d.Round(time.Second), out, 6*m5b1Passes)
 		}
 	})
-	return fileURL(out, "")
+	return scratchInput(clipDir, "clip.ts")
 }
 
 // m5b1Server starts a server with the transcoder bin, an assets directory

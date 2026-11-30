@@ -990,12 +990,13 @@ func TestM5c1API(t *testing.T) {
 //     that openssl verifies, and plays once the CA is in the system's
 //     store, which a test cannot write.
 //
-// The source is one pass of a clip, not a loop: VLC 3 cannot play past an
-// fMP4 discontinuity (TestM3VLCClass, ruling R-T7a).
+// The source is a 180 s clip in the scratch mount, which the scenario ends
+// before the VOD input loops: VLC 3 cannot play past an fMP4 discontinuity
+// (TestM3VLCClass, ruling R-T7a).
 func TestM5c1Players(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
-	src := fileURL(loopClip(t, ffmpeg, "h264_aac.ts", 30, 0), "")
+	src := scratchURL(t, loopClip(t, ffmpeg, "h264_aac.ts", 30, 0))
 	m := m5c1Server(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n"+
 		"    outputs: {hls: true, dash: true, httpts: true, rtmp: true, rtsp: true}\n")
 	m.running(t, "cam")

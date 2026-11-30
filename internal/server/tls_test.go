@@ -973,7 +973,7 @@ func TestTLSOutputs(t *testing.T) {
 	t.Run("RTMPS alone", func(t *testing.T) {
 		ca, cert, key := tlsPair(t)
 		server := strings.Replace(tlsServerYAML(cert, key), `rtmp: {listen: "127.0.0.1:0", tls_listen: "127.0.0.1:0"}`, `rtmp: {tls_listen: "127.0.0.1:0"}`, 1)
-		s := tlsStartPath(t, writeConfig(t, tlsText(server, fileStream(t, "cam", "{rtmp: true}"))), ca, real)
+		s := tlsStartPath(t, writeConfig(t, withFixtures(t, tlsText(server, fileStream(t, "cam", "{rtmp: true}")))), ca, real)
 		a := s.Addrs()
 		require.Empty(t, a.RTMP)
 		require.NotEmpty(t, a.RTMPS)
@@ -1002,7 +1002,7 @@ func TestTLSOutputs(t *testing.T) {
 	t.Run("both RTMP listeners off", func(t *testing.T) {
 		ca, cert, key := tlsPair(t)
 		server := strings.Replace(tlsServerYAML(cert, key), "  rtmp: {listen: \"127.0.0.1:0\", tls_listen: \"127.0.0.1:0\"}\n", "", 1)
-		s := tlsStartPath(t, writeConfig(t, tlsText(server, fileStream(t, "cam", "{rtmp: true}"))), ca, real)
+		s := tlsStartPath(t, writeConfig(t, withFixtures(t, tlsText(server, fileStream(t, "cam", "{rtmp: true}")))), ca, real)
 		assert.Empty(t, s.Addrs().RTMP)
 		assert.Empty(t, s.Addrs().RTMPS)
 		assert.Nil(t, s.rtmp)
@@ -1335,7 +1335,7 @@ func readRTMPS(ctx context.Context, t *testing.T, ca *tlstest.CA, url string) *r
 func TestCertificateRotates(t *testing.T) {
 	const poll = 50 * time.Millisecond
 	ca, cert, key := tlsPair(t)
-	path := writeConfig(t, tlsText(tlsServerYAML(cert, key), fileStream(t, "cam", "{httpts: true, rtmp: true}")))
+	path := writeConfig(t, withFixtures(t, tlsText(tlsServerYAML(cert, key), fileStream(t, "cam", "{httpts: true, rtmp: true}"))))
 	s := tlsStartPath(t, path, ca, func(o *Options) {
 		o.Open = nil
 		o.CertPoll = poll
