@@ -44,9 +44,10 @@ type Info struct {
 }
 
 type entry struct {
-	typ  Type
-	help string
-	data reflect.Type
+	typ   Type
+	help  string
+	data  reflect.Type
+	optIn bool
 }
 
 var nameRE = regexp.MustCompile(`^[a-z]+(_[a-z]+)*\.[a-z]+(_[a-z]+)*$`)
@@ -58,13 +59,27 @@ var (
 	registry []entry
 	byType   = map[Type]int{}
 	families = map[string]int{}
+	optIns   = map[string]bool{} // the families declared with DeclareOptIn
 )
 
 // Declare registers an event: its name, its help and its data type. It
 // is called at init, in a package-level var. It panics when the name does
 // not match ^[a-z]+(_[a-z]+)*\.[a-z]+(_[a-z]+)*$, is already declared, or T
-// is not a struct type; the registry is then left as it was.
+// is not a struct type, or its family was declared with DeclareOptIn; the
+// registry is then left as it was.
 func Declare[T any](name Type, help string) Kind[T] {
+	return declare[T](name, help, false)
+}
+
+// DeclareOptIn is Declare for a kind of an opt-in family: the pattern "*"
+// does not match it, only its own type and "<family>.*" do. Every kind of a
+// family is declared the same way, or Declare panics.
+func DeclareOptIn[T any](name Type, help string) Kind[T] {
+	return declare[T](name, help, true)
+}
+
+// declare is Declare and DeclareOptIn.
+func declare[T any](name Type, help string, optIn bool) Kind[T] {
 	data := reflect.TypeFor[T]()
 	if !nameRE.MatchString(string(name)) {
 		panic(fmt.Sprintf("events: declare: invalid name %q", name))
@@ -77,10 +92,15 @@ func Declare[T any](name Type, help string) Kind[T] {
 	if _, dup := byType[name]; dup {
 		panic(fmt.Sprintf("events: declare: %s is declared twice", name))
 	}
+	f := family(name)
+	if families[f] > 0 && optIns[f] != optIn {
+		panic(fmt.Sprintf("events: declare: %s is opt-in unlike the rest of its family, or the reverse", name))
+	}
 	idx := len(registry)
-	registry = append(registry, entry{typ: name, help: help, data: data})
+	registry = append(registry, entry{typ: name, help: help, data: data, optIn: optIn})
 	byType[name] = idx
-	families[family(name)]++
+	families[f]++
+	optIns[f] = optIn
 	return Kind[T]{name: name, idx: idx}
 }
 
@@ -183,10 +203,19 @@ func ValidPattern(p string) bool {
 	return Known(Type(p))
 }
 
+// OptIn reports whether t was declared with DeclareOptIn.
+func OptIn(t Type) bool {
+	regMu.RLock()
+	defer regMu.RUnlock()
+	idx, ok := byType[t]
+	return ok && registry[idx].optIn
+}
+
 // Match reports whether t matches pattern, which ValidPattern accepted.
+// "*" matches every type that is not OptIn.
 func Match(pattern string, t Type) bool {
 	if pattern == "*" {
-		return true
+		return !OptIn(t)
 	}
 	if f, ok := strings.CutSuffix(pattern, ".*"); ok {
 		return family(t) == f

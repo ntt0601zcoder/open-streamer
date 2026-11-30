@@ -26,6 +26,12 @@ var rw5Types = []Type{
 	"transcoder.exited", "push.connected", "push.failed", "webhook.test",
 }
 
+// sessionTypes is M6.4's opt-in family (R-SE18).
+var sessionTypes = []Type{"session.started", "session.ended"}
+
+// declaredTypes is every declared type: R-W5's and M6.4's.
+var declaredTypes = append(append([]Type(nil), rw5Types...), sessionTypes...)
+
 func TestDeclare(t *testing.T) {
 	infos := Types()
 	got := make([]Type, 0, len(infos))
@@ -33,7 +39,7 @@ func TestDeclare(t *testing.T) {
 		got = append(got, in.Type)
 		assert.NotEmpty(t, in.Help, in.Type)
 	}
-	want := append([]Type(nil), rw5Types...)
+	want := append([]Type(nil), declaredTypes...)
 	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
 	assert.Equal(t, want, got)
 	assert.True(t, sort.SliceIsSorted(got, func(i, j int) bool { return got[i] < got[j] }))
@@ -61,7 +67,7 @@ func TestPatterns(t *testing.T) {
 		assert.False(t, ValidPattern(p), p)
 	}
 	for _, in := range Types() {
-		assert.True(t, Match("*", in.Type), in.Type)
+		assert.Equal(t, !OptIn(in.Type), Match("*", in.Type), in.Type)
 		assert.True(t, Match(string(in.Type), in.Type), in.Type)
 	}
 	assert.True(t, Match("input.*", "input.failed"))
@@ -274,7 +280,7 @@ func TestDataFieldsSafe(t *testing.T) {
 	regMu.RLock()
 	entries := append([]entry(nil), registry...)
 	regMu.RUnlock()
-	require.Len(t, entries, len(rw5Types))
+	require.Len(t, entries, len(declaredTypes))
 	for _, e := range entries {
 		assert.NoError(t, walkData(e.data, func(string) {}), e.typ)
 	}
@@ -345,6 +351,19 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"push.connected.Push",
 		"push.failed.Push",
 		"webhook.test.Target",
+		"session.started.ID",
+		"session.started.Served",
+		"session.started.Output",
+		"session.started.Remote", // an address: not a secret (R-SE18)
+		"session.started.Transport",
+		"session.started.TokenID", // a token's ID, never its text (R-SE18)
+		"session.ended.Session.ID",
+		"session.ended.Session.Served",
+		"session.ended.Session.Output",
+		"session.ended.Session.Remote",
+		"session.ended.Session.Transport",
+		"session.ended.Session.TokenID",
+		"session.ended.Reason",
 	}
 	regMu.RLock()
 	entries := append([]entry(nil), registry...)
@@ -357,6 +376,67 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		}))
 	}
 	assert.ElementsMatch(t, reviewed, got)
+}
+
+func TestSessionKindsAreOptIn(t *testing.T) {
+	for _, typ := range sessionTypes {
+		assert.False(t, Match("*", typ), typ)
+		assert.True(t, Match("session.*", typ), typ)
+		assert.True(t, Match(string(typ), typ), typ)
+		assert.True(t, OptIn(typ), typ)
+		assert.True(t, Known(typ), typ)
+	}
+	assert.False(t, Match("session.started", "session.ended"))
+	assert.False(t, Match("session.*", "stream.started"))
+	for _, typ := range rw5Types {
+		assert.True(t, Match("*", typ), typ)
+		assert.False(t, OptIn(typ), typ)
+		assert.False(t, Match("session.*", typ), typ)
+	}
+	assert.False(t, OptIn("session.nope"))
+	assert.False(t, OptIn("nope.nope"))
+	assert.Equal(t, Type("session.started"), SessionStarted.Type())
+	assert.Equal(t, Type("session.ended"), SessionEnded.Type())
+
+	// ValidPattern is unchanged: the family is a family like any other.
+	for _, p := range []string{"session.*", "session.started", "session.ended", "*"} {
+		assert.True(t, ValidPattern(p), p)
+	}
+	for _, p := range []string{"session.nope", "sessions.*", "session"} {
+		assert.False(t, ValidPattern(p), p)
+	}
+
+	// A family is declared one way: an opt-in kind in a plain family, or a
+	// plain kind in an opt-in family, panics and changes nothing.
+	infos := Types()
+	assert.Panics(t, func() { DeclareOptIn[None]("stream.opted", "x") })
+	assert.Panics(t, func() { Declare[None]("session.plain", "x") })
+	assert.Panics(t, func() { DeclareOptIn[None]("session.started", "x") })
+	assert.Panics(t, func() { DeclareOptIn[string]("optin.string_data", "x") })
+	assert.Equal(t, infos, Types())
+	assert.False(t, ValidPattern("optin.*"))
+}
+
+func TestSessionData(t *testing.T) {
+	at := time.Date(2026, 11, 30, 1, 2, 3, 0, time.UTC)
+	ev := Event{Version: Version, Type: SessionEnded.Type(), Stream: "cam", Data: SessionEnd{
+		Session: Session{
+			ID: "0123", Served: "cam_720p", Output: "rtsp", Remote: "192.0.2.1:5000",
+			Transport: "tcp", Authorized: true, TokenID: "t1", StartedAt: at,
+		},
+		Reason: "left", Bytes: 10, DurationMS: 1500,
+	}}
+	body, err := Encode(ev)
+	require.NoError(t, err)
+	var got struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, map[string]any{
+		"id": "0123", "served": "cam_720p", "output": "rtsp", "remote": "192.0.2.1:5000", "secure": false,
+		"transport": "tcp", "authorized": true, "token_id": "t1", "started_at": "2026-11-30T01:02:03Z",
+		"reason": "left", "bytes": 10.0, "duration_ms": 1500.0,
+	}, got.Data)
 }
 
 func TestErrorsWrap(t *testing.T) {

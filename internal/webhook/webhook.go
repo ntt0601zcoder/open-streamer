@@ -46,7 +46,7 @@ type Target struct {
 	File        string            // file target; absolute
 	Secret      string            // http only; "" sends no signature
 	Headers     map[string]string // http only
-	Events      []string          // patterns, valid; empty means every event
+	Events      []string          // patterns, valid; empty matches as ["*"]: every event but the opt-in families (session.*)
 	Streams     []string          // empty means every stream
 	Timeout     time.Duration     // http only; 0 means 10 s
 	BatchMax    int               // http only; 0 means 100
@@ -91,13 +91,21 @@ func (t *Target) queueSize() int {
 	return defaultQueue
 }
 
+// everyEvent is the filter of a target without an events list.
+var everyEvent = []string{"*"}
+
 // matches applies R-W13's filters. webhook.test reaches a target only
-// through Test.
+// through Test. A target without an events list matches as ["*"], which
+// leaves out the opt-in families (M6.4's R-SE18).
 func (t *Target) matches(ev *events.Event) bool {
 	if ev.Type == events.WebhookTest.Type() {
 		return false
 	}
-	if len(t.Events) > 0 && !slices.ContainsFunc(t.Events, func(p string) bool { return events.Match(p, ev.Type) }) {
+	patterns := t.Events
+	if len(patterns) == 0 {
+		patterns = everyEvent
+	}
+	if !slices.ContainsFunc(patterns, func(p string) bool { return events.Match(p, ev.Type) }) {
 		return false
 	}
 	return ev.Stream == "" || len(t.Streams) == 0 || slices.Contains(t.Streams, ev.Stream)

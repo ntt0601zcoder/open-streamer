@@ -104,6 +104,53 @@ func TestHandleFilters(t *testing.T) {
 	})
 }
 
+func TestSessionKindsAreOptIn(t *testing.T) {
+	cases := []struct {
+		events               []string
+		stream, session, end bool
+	}{
+		{events: nil, stream: true},
+		{events: []string{"*"}, stream: true},
+		{events: []string{"session.*"}, session: true, end: true},
+		{events: []string{"*", "session.ended"}, stream: true, end: true},
+		{events: []string{"*", "session.*"}, stream: true, session: true, end: true},
+		{events: []string{"session.started"}, session: true},
+	}
+	for _, c := range cases {
+		tg := Target{Name: "a", URL: "http://h/a", Events: c.events}
+		for typ, want := range map[events.Type]bool{
+			events.StreamStarted.Type():  c.stream,
+			events.SessionStarted.Type(): c.session,
+			events.SessionEnded.Type():   c.end,
+		} {
+			ev := events.Event{Type: typ, Stream: "cam"}
+			assert.Equal(t, want, tg.matches(&ev), "%v %s", c.events, typ)
+		}
+	}
+
+	// Through Handle: a target without a filter is handed stream.started
+	// and no session event; one that asked for session.* is handed both.
+	sinks := map[string]*seamSink{"all": newSeamSink(nil), "sess": newSeamSink(nil)}
+	s, _ := newTestService(t, Options{})
+	s.sinkSeam = func(t Target) sink { return sinks[t.Name] }
+	s.Apply(Config{Targets: []Target{
+		{Name: "all", URL: "http://h/all"},
+		{Name: "sess", URL: "http://h/sess", Events: []string{"session.*"}},
+	}})
+	send := func(seq uint64, typ events.Type) string {
+		ev, body := mkEvent(t, seq, typ, "cam")
+		s.Handle(ev, body)
+		return string(body)
+	}
+	e1 := send(1, events.SessionStarted.Type())
+	e2 := send(2, events.StreamStarted.Type())
+	e3 := send(3, events.SessionEnded.Type())
+	require.Eventually(t, func() bool { return len(sinks["sess"].received()) == 2 }, waitFor, time.Millisecond)
+	require.Eventually(t, func() bool { return len(sinks["all"].received()) == 1 }, waitFor, time.Millisecond)
+	assert.Equal(t, []string{e1, e3}, sinks["sess"].received())
+	assert.Equal(t, []string{e2}, sinks["all"].received())
+}
+
 func TestApplyCarriesQueue(t *testing.T) {
 	s, fa := newTestService(t, Options{})
 	dead, _ := closedURL(t, "/x")

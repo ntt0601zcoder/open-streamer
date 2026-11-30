@@ -116,6 +116,35 @@ type Test struct {
 	Target string `json:"target" events:"plain"` // the webhook target's name
 }
 
+// Session is a play session (M6.4's R-SE12): session.started's data.
+// Every string is plain: none is ever a secret. Remote is ip:port, or the
+// IP alone for an inferred session and an address from X-Forwarded-For.
+type Session struct {
+	ID             string    `json:"id" events:"plain"`
+	Served         string    `json:"served" events:"plain"`
+	Output         string    `json:"output" events:"plain"`
+	Remote         string    `json:"remote" events:"plain"`
+	Secure         bool      `json:"secure"`
+	Transport      string    `json:"transport,omitempty" events:"plain"`
+	SRTP           bool      `json:"srtp,omitempty"`
+	Inferred       bool      `json:"inferred,omitempty"`
+	Timeshift      bool      `json:"timeshift,omitempty"`
+	Authorized     bool      `json:"authorized"`
+	TokenID        string    `json:"token_id,omitempty" events:"plain"`
+	TokenExpiresAt time.Time `json:"token_expires_at,omitzero"`
+	StartedAt      time.Time `json:"started_at"`
+}
+
+// SessionEnd is session.ended's data: the session, why it ended (the
+// output's own end reason, or kicked, token_expired, auth, idle or
+// shutdown), the bytes written and how long it lasted.
+type SessionEnd struct {
+	Session
+	Reason     string `json:"reason" events:"plain"`
+	Bytes      uint64 `json:"bytes"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
 // The events of R-W5.
 var (
 	ServerStarted = Declare[ServerInfo]("server.started",
@@ -158,4 +187,11 @@ var (
 		"An RTMP push failed; it retries after a backoff.")
 	WebhookTest = Declare[Test]("webhook.test",
 		"A test event sent to one webhook target, outside the sequence.")
+)
+
+// The play sessions' events (M6.4's R-SE18): an opt-in family, which the
+// pattern "*" and a target without an events filter do not receive.
+var (
+	SessionStarted = DeclareOptIn[Session]("session.started", "A play session began.")
+	SessionEnded   = DeclareOptIn[SessionEnd]("session.ended", "A play session ended.")
 )

@@ -5,8 +5,11 @@
 // time) and a non-blocking send into a bounded channel. It never waits on
 // a consumer, so the media path and the supervisors may publish freely.
 // When the channel is full the event is dropped: it took a seq, so it
-// counts as published and as dropped, and a receiver sees the gap. An
-// event refused before the stamp (the bus has stopped, or the stream is no
+// counts as published and as dropped, and a receiver sees the gap. A gap
+// in seq proves a drop only on a target that receives every event, that
+// is, one whose events filter is ["*", "session.*"] and that has no
+// streams list; on any other target a gap may be an event it does not
+// receive. An event refused before the stamp (the bus has stopped, or the stream is no
 // valid name) counts as dropped only. Bus.Run is the one goroutine that
 // encodes each event once and hands it, with its bytes, to the handler,
 // which must not block. At the end of Run's context the bus closes and
@@ -16,6 +19,9 @@
 // Declare in types.go: its name (family.event, lower case), its help and
 // its data struct. Declare panics at init on a bad or repeated name or a
 // data type that is not a struct, so data always encodes as an object.
+// A kind of an opt-in family (session.*, M6.4's R-SE18) is declared with
+// DeclareOptIn: the pattern "*" does not match it, so a filter that is
+// absent or "*" means every event but the opt-in families.
 //
 // No leak by construction (R-W6). A data struct holds only numbers,
 // booleans, time.Time, URL (made only by RedactURL), Error (made only by
