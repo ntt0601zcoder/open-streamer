@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
+	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -295,6 +296,14 @@ func TestDVRPackagerLifecycle(t *testing.T) {
 	d.waitSegs(t, 1)
 
 	hls := func(sp spec.Stream, on bool) spec.Stream { return outputEdit(sp, OutHLS, on) }
+	// pack counts the segments the View's packager of cam has cut.
+	pack := func(v *View) uint64 {
+		segs := v.Packs["cam"].Snapshot().Segments
+		if len(segs) == 0 {
+			return 0
+		}
+		return segs[len(segs)-1].Seq + 1
+	}
 	steps := []struct {
 		name     string
 		edit     func(spec.Stream) spec.Stream
@@ -323,18 +332,29 @@ func TestDVRPackagerLifecycle(t *testing.T) {
 		if st.attached {
 			d.waitSegs(t, 1) // the feed in force is handed segments
 		}
+		if st.name == "dvr 0" {
+			// The packager runs on for HLS without its sink: the closed
+			// session is handed nothing more (but for a segment that was
+			// being packaged as the sink went).
+			_, segs := d.session(0)
+			had := len(segs)
+			cut := pack(v)
+			require.Eventually(t, func() bool { return pack(v) >= cut+2 }, waitFor, 5*time.Millisecond)
+			_, segs = d.session(0)
+			assert.LessOrEqual(t, len(segs), had+1, "the packager still feeds the closed session")
+		}
 		session.more(t, 10)
 	}
 
 	// dvr removed: the packager stops, and the segment Flush closed is the
-	// recording's last.
-	pack := s.View().Packs["cam"]
-	require.NotNil(t, pack)
+	// recording's last (TestDVRFlushClosesOpenSegment pins the Flush).
+	final := s.View().Packs["cam"]
+	require.NotNil(t, final)
 	sp = withDVR(sp, 0)
 	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(sp)))
 	assert.Empty(t, s.View().Packs)
 	assert.False(t, dvrInfo(t, lib).Attached)
-	snap := pack.Snapshot()
+	snap := final.Snapshot()
 	require.NotEmpty(t, snap.Segments)
 	lastSnap := snap.Segments[len(snap.Segments)-1]
 	last := d.last(t)
@@ -414,31 +434,92 @@ func TestDVRAcrossRebuild(t *testing.T) {
 	assert.NotEmpty(t, tl.Ranges)
 }
 
-// Deleting the stream flushes the open segment into the recording before
-// its feed closes.
-func TestDVRFlushOnTeardown(t *testing.T) {
-	lib := openLib(t, t.TempDir())
-	d := &dvrTap{}
-	r := newRig(t)
-	r.env.DVR = lib
-	r.tune = d.tune
-	s := r.start(dvrSpec(24, true))
-	waitRunning(t, s)
-	pack := s.View().Packs["cam"]
-	d.waitSegs(t, 2)
-	r.stop()
+// quiesce pauses the script and waits until the packager has nothing left
+// to package but its open segment: for 300 ms its subscription "packager
+// cam" on h is delivered no frame and its Snapshot does not change. It
+// returns the Seq of the packager's last segment, of which there must be
+// one.
+func quiesce(t testing.TB, sc *script, h *hub.Hub, pack *live.Packager) uint64 {
+	t.Helper()
+	sc.pause()
+	key := func() [2]uint64 {
+		var k [2]uint64
+		for _, st := range h.Stats() {
+			if st.Name == "packager cam" {
+				k[0] = st.Delivered
+			}
+		}
+		if segs := pack.Snapshot().Segments; len(segs) > 0 {
+			k[1] = segs[len(segs)-1].Seq + 1
+		}
+		return k
+	}
+	prev, since := key(), time.Now()
+	require.Eventually(t, func() bool {
+		if k := key(); k != prev {
+			prev, since = k, time.Now()
+			return false
+		}
+		return time.Since(since) >= 300*time.Millisecond
+	}, waitFor, 10*time.Millisecond, "the packager did not settle")
+	require.NotZero(t, prev[1], "no segment was packaged")
+	return prev[1] - 1
+}
 
-	snap := pack.Snapshot() // its final one: the packager has stopped
-	require.NotEmpty(t, snap.Segments)
-	lastSnap := snap.Segments[len(snap.Segments)-1]
-	last := d.last(t)
-	assert.Equal(t, lastSnap.Seq, last.seg.Seq, "the open segment was not flushed into the recording")
-	waitWritten(t, lib, d)
-	in := dvrInfo(t, lib)
-	assert.Equal(t, wallEnd(last), in.Newest.UnixMicro())
-	assert.False(t, in.Attached)
-	assert.False(t, in.Recording)
-	assert.Equal(t, []string{"start", "stop stream_stopped"}, d.recorded())
+// handedSegs counts the segments handed to every feed.
+func (d *dvrTap) handedSegs() int {
+	n, _ := d.expect(nil)
+	return int(n)
+}
+
+// When the recording ends, the packager's open segment is packaged and is
+// the recording's last: exactly one segment more than the packager had
+// listed, numbered next (R-DV20).
+func TestDVRFlushClosesOpenSegment(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hls    bool
+		end    func(r *rig, s *Supervisor)
+		reason string
+	}{
+		{"dvr off", false, func(r *rig, s *Supervisor) {
+			require.Equal(r.t, spec.ChangeLive, answer(r.t, s.Submit(dvrSpec(0, false))))
+			assert.Empty(r.t, s.View().Packs)
+		}, "stop dvr_off"},
+		{"teardown", true, func(r *rig, _ *Supervisor) { r.stop() }, "stop stream_stopped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lib := openLib(t, t.TempDir())
+			d := &dvrTap{}
+			r := newRig(t)
+			r.env.DVR = lib
+			r.tune = d.tune
+			s := r.start(dvrSpec(24, tc.hls))
+			waitRunning(t, s)
+			v := s.View()
+			pack := v.Packs["cam"]
+			d.waitSegs(t, 2)
+			listed := quiesce(t, r.sc, v.Single["cam"], pack)
+			require.Equal(t, listed, d.last(t).seg.Seq, "the recording lacks a listed segment")
+			before := d.handedSegs()
+
+			tc.end(r, s)
+			assert.Equal(t, before+1, d.handedSegs(), "the open segment was not recorded")
+			last := d.last(t)
+			assert.Equal(t, listed+1, last.seg.Seq)
+			assert.NotEmpty(t, last.seg.Parts)
+			snap := pack.Snapshot()
+			assert.Equal(t, listed+1, snap.Segments[len(snap.Segments)-1].Seq, "it is not the packager's last")
+			waitWritten(t, lib, d)
+			in := dvrInfo(t, lib)
+			assert.Equal(t, listed+2, in.Segments)
+			assert.Equal(t, wallEnd(last), in.Newest.UnixMicro())
+			assert.False(t, in.Attached)
+			assert.False(t, in.Recording)
+			assert.Equal(t, []string{"start", tc.reason}, d.recorded())
+			r.sc.resume()
+		})
+	}
 }
 
 // The reason each close of a feed returns, at the point Task 12 publishes
@@ -574,18 +655,23 @@ func TestDVRRecorderFails(t *testing.T) {
 }
 
 // A change of the hours or of the cap alone keeps the session and the
-// packagers.
+// packagers; so does an input switch, under a ladder whose transcoder goes
+// on (invariant 3).
 func TestDVRHoursEditTouchesNothing(t *testing.T) {
 	lib := openLib(t, t.TempDir())
 	d := &dvrTap{}
 	r := newRig(t)
 	r.env.DVR = lib
 	r.tune = d.tune
-	sp := dvrSpec(24, true)
+	fakeChild(t, &r.env)
+	sp := withInputs(ladderSpec("720"), urlA)
+	sp.DVR = &spec.DVR{RetentionHours: 24}
 	s := r.start(sp)
 	waitRunning(t, s)
 	d.waitSegs(t, 1)
 	pack := s.View().Packs["cam"]
+	before := s.Status()
+	require.NotNil(t, before.Transcoder)
 
 	sp.DVR = &spec.DVR{RetentionHours: 48, MaxSizeMB: 200}
 	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(sp)))
@@ -595,6 +681,80 @@ func TestDVRHoursEditTouchesNothing(t *testing.T) {
 	d.waitSegs(t, 2)
 	// The library applies the new limits (Configure), not the supervisor.
 	assert.Equal(t, dvr.Limits{RetentionHours: 24}, dvrInfo(t, lib).Limits)
+
+	// The input switches: the recording goes on in its session.
+	sp = withInputs(sp, urlB)
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(sp)))
+	require.Eventually(t, func() bool { return r.sc.opened(urlB) == 1 }, waitFor, time.Millisecond)
+	_, segs := d.session(0)
+	d.waitSegs(t, len(segs)+2)
+	now := s.Status()
+	assert.Equal(t, before.Generation, now.Generation)
+	require.NotNil(t, now.Transcoder)
+	assert.Equal(t, before.Transcoder.PID, now.Transcoder.PID, "the transcoder was restarted")
+	assert.Equal(t, before.Transcoder.Spawns, now.Transcoder.Spawns)
+	assert.Same(t, pack, s.View().Packs["cam"])
+	assert.Equal(t, 1, d.nSessions(), "a new session began")
+	assert.Equal(t, []string{"start"}, d.recorded())
+}
+
+// Turning DVR on hands the feed to a packager that runs, even when the same
+// edit turns HLS and DASH off; with none running, the edit that turns DVR
+// and HLS on starts one, announced with HLS only once it runs.
+func TestDVROnWithOutputEdit(t *testing.T) {
+	t.Run("hls off", func(t *testing.T) {
+		lib := openLib(t, t.TempDir())
+		d := &dvrTap{}
+		r := newRig(t)
+		r.env.DVR = lib
+		r.tune = d.tune
+		s := r.start(dvrSpec(0, true))
+		waitRunning(t, s)
+		pack := s.View().Packs["cam"]
+		require.NotNil(t, pack)
+
+		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(dvrSpec(24, false))))
+		v := s.View()
+		assert.False(t, v.Outputs.HLS)
+		require.Len(t, v.Packs, 1)
+		assert.Same(t, pack, v.Packs["cam"], "the packager was restarted")
+		assert.True(t, dvrInfo(t, lib).Attached)
+		sess, _ := d.session(0)
+		assert.Equal(t, dvr.Session{Target: 180000}, sess)
+		d.waitSegs(t, 1)
+	})
+	t.Run("hls on", func(t *testing.T) {
+		lib := openLib(t, t.TempDir())
+		d := &dvrTap{}
+		r := newRig(t)
+		r.env.DVR = lib
+		r.tune = d.tune
+		var mu sync.Mutex
+		var views []*View
+		r.published = func(v *View) {
+			mu.Lock()
+			defer mu.Unlock()
+			views = append(views, v)
+		}
+		s := r.start(dvrSpec(0, false))
+		waitRunning(t, s)
+		require.Empty(t, s.View().Packs)
+		mu.Lock()
+		seen := len(views)
+		mu.Unlock()
+
+		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(dvrSpec(24, true))))
+		mu.Lock()
+		edit := slices.Clone(views[seen:])
+		mu.Unlock()
+		require.Len(t, edit, 2, "the packagers' View, then the outputs'")
+		assert.False(t, edit[0].Outputs.HLS, "HLS was announced before its packager ran")
+		assert.True(t, edit[1].Outputs.HLS)
+		require.NotNil(t, edit[0].Packs["cam"])
+		assert.Same(t, edit[0].Packs["cam"], edit[1].Packs["cam"], "the packager was restarted")
+		assert.True(t, dvrInfo(t, lib).Attached)
+		d.waitSegs(t, 1)
+	})
 }
 
 // Between generations a DVR edit replaces the spec, and the next

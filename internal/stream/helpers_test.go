@@ -95,9 +95,10 @@ type script struct {
 	frames []media.Frame
 	kinds  []media.Kind
 	span   int64
-	delay  time.Duration // per frame
 
 	mu        sync.Mutex
+	delay     time.Duration // per frame
+	hold      chan struct{} // while set, no reader emits a frame until it is closed (pause, resume)
 	opens     int
 	openErr   error         // Open fails with it while set
 	readErr   error         // every open reader's next Read fails with it while set
@@ -159,6 +160,26 @@ func (s *script) Opens() int {
 	return s.opens
 }
 
+// pause stops every reader before its next frame, until resume; a reader
+// that is closed meanwhile returns at once.
+func (s *script) pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hold == nil {
+		s.hold = make(chan struct{})
+	}
+}
+
+// resume lets the readers go on.
+func (s *script) resume() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hold != nil {
+		close(s.hold)
+		s.hold = nil
+	}
+}
+
 func (s *script) set(f func(*script)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -174,10 +195,20 @@ type scriptReader struct {
 }
 
 func (r *scriptReader) Read() (ingest.Frame, error) {
+	r.s.mu.Lock()
+	delay, hold := r.s.delay, r.s.hold
+	r.s.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-r.closed:
+			return ingest.Frame{}, errScriptClosed
+		case <-hold:
+		}
+	}
 	select {
 	case <-r.closed:
 		return ingest.Frame{}, errScriptClosed
-	case <-time.After(r.s.delay):
+	case <-time.After(delay):
 	}
 	r.s.mu.Lock()
 	readErr, eofAfter := r.s.readErr, r.s.eofAfter

@@ -631,7 +631,7 @@ var errNoLibrary = errors.New("the server runs without dvr.dir")
 // stream's name, whose target and ABR it takes, which is started with the
 // feed in its options when no packager runs. A recording that cannot begin
 // is the last error, prefixed prefixDVR; it is tried again at the next
-// generation or live edit.
+// generation.
 func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
 	if s.env.DVR == nil {
 		s.fail(prefixDVR, errNoLibrary)

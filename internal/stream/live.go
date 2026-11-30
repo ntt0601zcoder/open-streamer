@@ -134,24 +134,35 @@ func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 			s.log.Error("stream: inputs not replaced", "err", err)
 		}
 	}
-	// 4. The outputs, as for an output edit.
+	// 4. The recording turned on, before the outputs: a packager that runs
+	// now gets the feed by SetSink, though the same edit may turn HLS and
+	// DASH off, and step 5 then keeps it. With none running, the packagers
+	// start here, published under the old outputs: step 5 announces the
+	// new ones once their sessions can subscribe.
+	if !old.Recorded() && new.Recorded() {
+		on := new
+		on.Outputs = old.Outputs
+		s.syncDVR(g, on)
+	}
+	// 5. The outputs, as for an output edit.
 	if spec.Diff(spec.Stream{Outputs: old.Outputs}, spec.Stream{Outputs: new.Outputs}) != spec.ChangeNone {
 		s.reattach(g, old.Outputs, new.Outputs)
 	}
-	// 5. The audio language, handed to every running packager; one that
-	// step 4 started already has it. SetAudioLanguage is an atomic store, so
-	// s.mu is not needed.
+	// 6. The audio language, handed to every running packager; one that
+	// step 4 or 5 started already has it. SetAudioLanguage is an atomic
+	// store, so s.mu is not needed.
 	if old.AudioLanguage != new.AudioLanguage {
 		for _, r := range g.packs {
 			r.p.SetAudioLanguage(new.AudioLanguage)
 		}
 	}
-	// 6. The recording, last: step 4 kept the packagers running while a
-	// feed is on, so turning DVR off with HLS and DASH off flushes them
-	// here. A change of the hours or of the cap alone does nothing here
-	// (R-DV5): the library applies it. A recording that could not start is
-	// tried again at any live edit.
-	if old.Recorded() != new.Recorded() || (new.Recorded() && g.feed == nil) {
+	// 7. The recording turned off, last: step 5 kept the packagers running
+	// while the feed was on, so with HLS and DASH off they are flushed and
+	// stopped here. A change of the hours or of the cap alone does nothing
+	// here (R-DV5): the library applies it. A recording that could not
+	// begin is not tried again by an edit: its causes (no dvr.dir, a closed
+	// library) last until the server restarts.
+	if old.Recorded() && !new.Recorded() {
 		s.syncDVR(g, new)
 	}
 }
