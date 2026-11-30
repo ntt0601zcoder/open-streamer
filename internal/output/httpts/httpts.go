@@ -11,9 +11,14 @@
 // track whose codec changes ends the response, and so do a closed
 // subscription, a gone client and a write that misses its deadline. Media
 // timing comes only from frame timestamps; wallclock sets write deadlines.
+//
+// With a sessions.Service (HandlerWith) every request of a served stream
+// goes through its play gate, and each GET is one session, whose bytes are
+// the response's and which a kick ends.
 package httpts
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -21,6 +26,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/tsstream"
+	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 )
 
 const (
@@ -31,6 +37,19 @@ const (
 	contentType = "video/mp2t"
 	// maxTracks bounds track indexes, as in tsstream.
 	maxTracks = tsstream.MaxTracks
+	// endedLeft is a session's end reason when the client went first.
+	endedLeft = "left"
+)
+
+// The headers and body of a refusal, as the HLS and DASH gate answers it
+// (sessions.Service.HTTP). Each slice is full (len == cap), so a later Add
+// copies it rather than writing into another response's header.
+var (
+	hdrAnyOrigin  = []string{"*"}
+	hdrNoStore    = []string{"no-store"}
+	hdrText       = []string{"text/plain; charset=utf-8"}
+	hdrNoSniff    = []string{"nosniff"}
+	bodyForbidden = []byte("forbidden\n")
 )
 
 // Handler serves /live/{stream}/stream.ts for every stream that lookup
@@ -38,7 +57,19 @@ const (
 // hub.SubscribeCached(name, queue) (0 means 1024): a queue of at least the
 // given length that always holds the cached GOP.
 func Handler(lookup func(stream string) (*hub.Hub, bool), queue int) http.Handler {
-	return newHandler(lookup, queue, defaultWriteTimeout)
+	return HandlerWith(lookup, queue, nil)
+}
+
+// HandlerWith is Handler with the play gate and session tracking of svc, which may be nil. A request
+// is secure when r.TLS is not nil.
+//
+// A stream lookup does not find is 404 before the gate is asked. A GET or
+// HEAD the gate refuses is 403 "forbidden\n" with no-store, and subscribes
+// to nothing. Each admitted GET opens a session, which counts the bytes
+// written and ends with the response: "left" when the client went first,
+// else tsstream's Ended word; a kick ends the response.
+func HandlerWith(lookup func(stream string) (*hub.Hub, bool), queue int, svc *sessions.Service) http.Handler {
+	return newHandler(lookup, queue, defaultWriteTimeout, svc)
 }
 
 // handler serves the streams; timeout is the deadline of every write.
@@ -46,23 +77,40 @@ type handler struct {
 	lookup  func(stream string) (*hub.Hub, bool)
 	queue   int
 	timeout time.Duration
+	svc     *sessions.Service // nil: no gate, no sessions
 }
 
-func newHandler(lookup func(stream string) (*hub.Hub, bool), queue int, timeout time.Duration) http.Handler {
+func newHandler(lookup func(stream string) (*hub.Hub, bool), queue int, timeout time.Duration, svc *sessions.Service) http.Handler {
 	if queue <= 0 {
 		queue = defaultQueue
 	}
-	h := &handler{lookup: lookup, queue: queue, timeout: timeout}
+	h := &handler{lookup: lookup, queue: queue, timeout: timeout, svc: svc}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /live/{stream}/stream.ts", h.serve)
 	return mux
 }
 
 func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
-	hb, ok := h.lookup(r.PathValue("stream"))
+	served := r.PathValue("stream")
+	hb, ok := h.lookup(served)
 	if !ok || hb == nil {
 		http.NotFound(w, r)
 		return
+	}
+	var grant sessions.Grant
+	if h.svc != nil {
+		g, err := h.svc.Authorize(sessions.Request{
+			Output: sessions.HTTPTS,
+			Served: served,
+			Query:  sessions.QueryOf(r.URL.RawQuery),
+			Remote: h.svc.ClientIP(r),
+			Secure: r.TLS != nil,
+		})
+		if err != nil {
+			forbidden(w)
+			return
+		}
+		grant = g
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -70,22 +118,55 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	sink := &sink{w: w, rc: http.NewResponseController(w)}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	sess := h.svc.Open(grant, sessions.Detail{}, cancel) // nil without a service
+	sink := &sink{w: w, rc: http.NewResponseController(w), sess: sess}
 	// Stream ends are not errors worth reporting here: the client is gone or
-	// the stream finished, and the response simply stops.
-	_, _ = tsstream.Stream(r.Context(), hb, "httpts "+r.RemoteAddr, sink,
+	// the stream finished, and the response simply stops. The session says
+	// why; after a kick CloseWith is a no-op and session.ended says kicked.
+	st, _ := tsstream.Stream(ctx, hb, "httpts "+r.RemoteAddr, sink,
 		tsstream.Options{Queue: h.queue, Prebuffer: prebuffer, WriteTimeout: h.timeout})
+	sess.CloseWith(endReason(r.Context(), st.Ended))
+}
+
+// endReason is a session's end reason: endedLeft when the request's context
+// ended (tsstream saw it, or a write failed on the gone client), else
+// tsstream's own Ended word.
+func endReason(req context.Context, ended string) string {
+	if req.Err() != nil && (ended == tsstream.EndedContext || ended == tsstream.EndedError) {
+		return endedLeft
+	}
+	return ended
+}
+
+// forbidden writes the gate's refusal: 403 with the CORS header the
+// stream's own answers carry, and no caching.
+func forbidden(w http.ResponseWriter) {
+	h := w.Header()
+	h["Access-Control-Allow-Origin"] = hdrAnyOrigin
+	h["Cache-Control"] = hdrNoStore
+	h["Content-Type"] = hdrText
+	h["X-Content-Type-Options"] = hdrNoSniff
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write(bodyForbidden)
 }
 
 // sink adapts a response writer to tsstream.Sink; deadlines and flushes the
-// writer does not support are no-ops.
+// writer does not support are no-ops. It counts what it writes to sess,
+// which may be nil.
 type sink struct {
-	w  http.ResponseWriter
-	rc *http.ResponseController
+	w    http.ResponseWriter
+	rc   *http.ResponseController
+	sess *sessions.Session
 }
 
-// Write writes p to the response.
-func (s *sink) Write(p []byte) (int, error) { return s.w.Write(p) } //nolint:wrapcheck // Passed through to the client.
+// Write writes p to the response and counts the bytes written.
+func (s *sink) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	s.sess.Add(n)
+	return n, err //nolint:wrapcheck // Passed through to the client.
+}
 
 // SetWriteDeadline sets the response write deadline when the writer supports it.
 func (s *sink) SetWriteDeadline(t time.Time) error {

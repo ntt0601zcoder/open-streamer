@@ -47,7 +47,7 @@ func smallRcvBuf(_, _ string, c syscall.RawConn) error {
 func TestHTTPTSStalledClient(t *testing.T) {
 	h := hub.New(hub.Options{})
 	defer h.Close()
-	srv := httptest.NewUnstartedServer(newHandler(lookupOne(h), 0, 200*time.Millisecond))
+	srv := httptest.NewUnstartedServer(newHandler(lookupOne(h), 0, 200*time.Millisecond, nil))
 	srv.Listener = smallBufListener{srv.Listener}
 	srv.Start()
 	defer srv.Close()
