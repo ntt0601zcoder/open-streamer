@@ -146,7 +146,8 @@ func resolve(rec *recording, r Request) (final Request, redirect, ok bool) {
 // now − Delay, and the first must have too. A range's first segment must start before From + Dur, and its run ends
 // with the first segment whose wall end is at or after From + Dur, included: that segment was recorded when the range
 // was resolved, so a final range never gains a segment later, not even one of a period whose walls overlap the last
-// (R-DV11 as amended by Task 9's review). It is a run of seq, never a filter: walls need not rise with seq (the epochs
+// (R-DV11 as amended by Task 9's review). The stopping segment is in the run only when it starts before From + Dur,
+// so a range that ends in a hole does not list the first segment after it. It is a run of seq, never a filter: walls need not rise with seq (the epochs
 // of an unpaced source may overlap), and the playlist's EXT-X-MEDIA-SEQUENCE stays true.
 //
 // It walks by chunk: a chunk whose largest wall end cannot stop the run is taken whole from its summary, so only the
@@ -163,12 +164,13 @@ func selectRun(rec *recording, r Request, now time.Time) (first, last uint64, ok
 		}
 		lo, hi = r.From, r.From.Add(r.Dur)
 	}
-	// stops reports whether a segment ending at to ends the run, and whether it is in it.
-	stops := func(to time.Time) (stop, in bool) {
+	// stops reports whether a segment from from to to ends the run, and whether it is in it. A range's stopping
+	// segment is in it only when it starts before the range ends: one past a hole the range ends in is not.
+	stops := func(from, to time.Time) (stop, in bool) {
 		if r.Rolling {
 			return to.After(hi), !to.After(hi)
 		}
-		return !to.Before(hi), true
+		return !to.Before(hi), from.Before(hi)
 	}
 	first, ok = rec.seek(lo)
 	if !ok {
@@ -180,16 +182,16 @@ func selectRun(rec *recording, r Request, now time.Time) (first, last uint64, ok
 	}
 	last = first
 	for _, c := range rec.spansFrom(first) {
-		if stop, _ := stops(time.UnixMicro(c.toUS)); !stop {
+		if stop, _ := stops(time.Time{}, time.UnixMicro(c.toUS)); !stop {
 			last = c.last // no segment of the chunk ends the run
 			continue
 		}
 		for seq := max(first, c.id); seq <= c.last; seq++ {
-			_, to, ok := rec.walls(seq)
+			from, to, ok := rec.walls(seq)
 			if !ok {
 				return first, last, true // retention reached it meanwhile: run refuses what is gone
 			}
-			stop, in := stops(to)
+			stop, in := stops(from, to)
 			if in {
 				last = seq
 			}

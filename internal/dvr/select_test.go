@@ -287,6 +287,9 @@ func TestSelect(t *testing.T) {
 		{"rolling delay 15 min, window 5 min", rolling(15*time.Minute, 5*time.Minute), at(45 * time.Minute), run{30, 39}},
 		{"range inside session 1", rng(7*time.Minute+10*time.Second, time.Minute), time.Time{}, run{14, 16}},
 		{"range across the hole", rng(14*time.Minute, 12*time.Minute), time.Time{}, run{28, 31}},
+		// A range ending in the hole, or exactly where session 2 starts: seq 30 stops the run but is not in it.
+		{"range ending in the hole", rng(14*time.Minute, 5*time.Minute), time.Time{}, run{28, 29}},
+		{"range ending at session 2's start", rng(14*time.Minute, 11*time.Minute), time.Time{}, run{28, 29}},
 		{"range from below the floor", rng(time.Minute, 10*time.Minute), time.Time{}, run{10, 21}},
 		{"range to the end", rng(39*time.Minute, time.Hour), time.Time{}, run{58, 59}},
 	} {
