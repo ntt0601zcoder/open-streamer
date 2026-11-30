@@ -102,6 +102,43 @@ func TestOpenErrors(t *testing.T) {
 	require.ErrorContains(t, err, "is larger than 4194304 bytes")
 }
 
+func TestReadFile(t *testing.T) {
+	dir := t.TempDir()
+	p := writeConfig(t, dir, head())
+	// A write in flight beside a running server: ReadFile leaves it.
+	tmp := filepath.Join(dir, ".config.yaml.0a1b2c3d.tmp")
+	require.NoError(t, os.WriteFile(tmp, []byte("in flight"), 0o600))
+
+	text, err := ReadFile(p)
+	require.NoError(t, err)
+	assert.Equal(t, head(), string(text))
+	assert.Equal(t, "in flight", readFile(t, tmp), "a temp file beside the config survives")
+
+	_, err = ReadFile(filepath.Join(dir, "missing.yaml"))
+	require.ErrorIs(t, err, ErrUnreadable)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = ReadFile(dir)
+	require.ErrorContains(t, err, "is not a regular file")
+
+	// Open fails on these before it removes any temp file, so its errors
+	// can be compared with ReadFile's.
+	big := writeConfig(t, t.TempDir(), head()+"#"+strings.Repeat("x", MaxBytes)+"\n")
+	_, err = ReadFile(big)
+	require.ErrorIs(t, err, ErrUnreadable)
+	_, _, openErr := Open(big)
+	require.EqualError(t, err, openErr.Error())
+
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(p, 0o640))
+		_, err = ReadFile(p)
+		require.ErrorIs(t, err, ErrUnreadable)
+		_, _, openErr = Open(p)
+		require.EqualError(t, err, openErr.Error())
+		require.EqualError(t, err, "config: "+p+" must be mode 0600")
+	}
+	assert.Equal(t, "in flight", readFile(t, tmp))
+}
+
 func TestOpenSymlink(t *testing.T) {
 	skipOnWindows(t)
 	realDir := t.TempDir()

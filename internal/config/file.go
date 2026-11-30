@@ -69,6 +69,16 @@ func Open(path string) (*File, []byte, error) {
 	return f, text, nil
 }
 
+// ReadFile reads the config at path for a reader that is not the server: the same size cap and, on
+// Unix, the same mode check as Open, and nothing else. It creates, removes and locks nothing: Open
+// removes the temp files of a crashed write, which beside a running server are a write in flight.
+// Its errors are ErrUnreadable.
+func ReadFile(path string) ([]byte, error) {
+	// os.Open follows a symlink as EvalSymlinks would: nothing here
+	// renames, so the real path is not needed.
+	return (&File{name: path, path: path}).read(true)
+}
+
 // Read returns the text on disk now, with the same mode check as Open,
 // every time: a reload reads through it. Its errors are ErrUnreadable.
 func (f *File) Read() ([]byte, error) { return f.read(true) }

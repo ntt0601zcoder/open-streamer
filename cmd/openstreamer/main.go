@@ -5,6 +5,7 @@
 //	openstreamer -config /etc/openstreamer/openstreamer.yaml
 //	openstreamer -version
 //	openstreamer hash-password < password.txt
+//	openstreamer sign-token -config FILE -stream cam -ttl 1h
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/server"
@@ -28,11 +30,12 @@ var version = "dev"
 const usageText = `usage: openstreamer -config FILE     run the server
        openstreamer -version         print the version
        openstreamer hash-password    read a password from stdin, print its hash
+       openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish]
 `
 
 func main() {
 	args := os.Args[1:]
-	if len(args) > 0 && args[0] == "hash-password" {
+	if len(args) > 0 && (args[0] == "hash-password" || args[0] == "sign-token") {
 		// No signal is caught here: a SIGINT while the password is read
 		// from a pipe or a file ends the process, as it does any filter.
 		// The terminal prompt catches signals itself, to restore the echo.
@@ -62,6 +65,9 @@ func signals() (context.Context, context.CancelFunc) {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, hup <-chan os.Signal) int {
 	if len(args) > 0 && args[0] == "hash-password" {
 		return hashPassword(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "sign-token" {
+		return signToken(args[1:], time.Now(), stdout, stderr)
 	}
 	fs := flag.NewFlagSet("openstreamer", flag.ContinueOnError)
 	// The flag package's own messages quote the argument it could not
