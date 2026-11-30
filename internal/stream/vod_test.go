@@ -101,6 +101,40 @@ func TestCheckVOD(t *testing.T) {
 	assert.Equal(t, outcomes("a", "created"), r.replace(withInputs(named("a"), "movies://a.mp4")))
 }
 
+// A bare path and a file:// input are refused by Check, whatever Env.Open is, with R-V6's text and the mounts there
+// are; through the manager the edit is refused.
+func TestCheckRefusesFiles(t *testing.T) {
+	const refusal = "a file is read through a VOD mount: write <vod_name>://<path in the VOD>"
+	m := mountsOf(t, "clips", clipsDir, "movies", moviesDir)
+	for _, seam := range []bool{false, true} {
+		env := served(Env{VOD: m})
+		if seam {
+			env.Open = newScript(t).Open
+		}
+		for _, u := range []string{"/srv/a.ts", "file:///srv/a.ts?loop=1"} {
+			err := Check(withInputs(camSpec(), u), env)
+			require.EqualError(t, err, "stream: check: inputs[0]: ingest: parse "+u+": "+refusal+
+				"; the VOD mounts are: clips, movies", "seam %v", seam)
+			require.ErrorIs(t, err, ingest.ErrFileInput)
+		}
+		err := Check(withInputs(camSpec(), "http://source.test/a.ts", "/srv/a.ts"), env)
+		require.EqualError(t, err, "stream: check: inputs[1]: ingest: parse /srv/a.ts: "+refusal+
+			"; the VOD mounts are: clips, movies", "seam %v", seam)
+
+		env.VOD = vod.Mounts{}
+		err = Check(withInputs(camSpec(), "/srv/a.ts"), env)
+		require.EqualError(t, err, "stream: check: inputs[0]: ingest: parse /srv/a.ts: "+refusal+
+			"; no VOD mount is configured (add one under vod: in the config)", "seam %v", seam)
+	}
+
+	r := newMrig(t, func(e *Env) { e.VOD = m })
+	err := r.refuse(withInputs(named("a"), "/srv/a.ts"))
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorIs(t, err, ingest.ErrFileInput)
+	assert.EqualError(t, err, `stream "a": check: inputs[0]: ingest: parse /srv/a.ts: `+refusal+
+		"; the VOD mounts are: clips, movies")
+}
+
 // startHandler is a slog.Handler that discards every record and, each time
 // a logger is derived from it with a "stream" attribute, records the mounts
 // in force then.

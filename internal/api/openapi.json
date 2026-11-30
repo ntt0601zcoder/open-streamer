@@ -1838,13 +1838,13 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The ingest URL. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
+            "description": "The ingest URL. A file is read through a VOD mount, as <vod_name>://<path in the VOD> (a mount of the config's vod section, the path in it taken literally); a bare path and a file:// URL are refused. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
             "minLength": 1,
             "maxLength": 2048
           },
           "program": {
             "type": "integer",
-            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https and file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
+            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https and a .ts VOD file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
             "minimum": 0,
             "maximum": 65535
           },

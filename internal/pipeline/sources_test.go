@@ -16,6 +16,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
 // srcKey names an input by its URL and program, the openers' key in bySource.
@@ -581,10 +582,12 @@ func TestSourcesOpenInput(t *testing.T) {
 
 	t.Run("neither", func(t *testing.T) {
 		// A default that dropped the options would open the file.
-		path := filepath.Join(t.TempDir(), "clip.ts")
-		require.NoError(t, os.WriteFile(path, fixture(t, "h264_aac.ts"), 0o600))
-		in := ingest.Input{URL: "file://" + path, Headers: ingest.NewHeaders(map[string]string{"X-Token": "secret-v"})}
-		err := run(t, Options{Sources: []ingest.Input{in}})
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "clip.ts"), fixture(t, "h264_aac.ts"), 0o600))
+		m, errs := vod.New([]vod.Mount{{Name: "clips", Path: dir}})
+		require.Empty(t, errs)
+		in := ingest.Input{URL: "clips://clip.ts", Headers: ingest.NewHeaders(map[string]string{"X-Token": "secret-v"})}
+		err := run(t, Options{Sources: []ingest.Input{in}, Env: ingest.Env{VOD: func() vod.Mounts { return m }}})
 		require.ErrorContains(t, err, "pipeline: open:")
 		require.ErrorContains(t, err, "headers are for http and https inputs")
 		assert.NotContains(t, err.Error(), "secret-v")

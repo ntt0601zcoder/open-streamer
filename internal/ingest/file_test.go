@@ -48,7 +48,7 @@ func demuxFrames(t *testing.T, name string) []media.Frame {
 func TestFileReader(t *testing.T) {
 	want := demuxFrames(t, "h264_aac.ts")
 	now := time.Unix(1000, 0)
-	r, err := Open(context.Background(), fixtureAbs(t, "h264_aac.ts"), Env{Now: func() time.Time { return now }})
+	r, err := OpenDev(context.Background(), Input{URL: fixtureAbs(t, "h264_aac.ts")}, Env{Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	defer r.Close()
 	assert.Equal(t, []media.Kind{media.KindVideo, media.KindAudio}, r.Kinds())
@@ -76,7 +76,7 @@ func TestFileReader(t *testing.T) {
 
 func TestFileLoop(t *testing.T) {
 	path := fixtureAbs(t, "h264_aac.ts")
-	r, err := Open(context.Background(), "file://"+path+"?loop=1", Env{})
+	r, err := OpenDev(context.Background(), Input{URL: "file://" + path + "?loop=1"}, Env{})
 	require.NoError(t, err)
 	defer r.Close()
 
@@ -179,7 +179,7 @@ func TestFileLoopEmptyPass(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "empty.ts")
 	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
 
-	r, err := Open(context.Background(), "file://"+path+"?loop=1", Env{})
+	r, err := OpenDev(context.Background(), Input{URL: "file://" + path + "?loop=1"}, Env{})
 	require.NoError(t, err)
 	defer r.Close()
 	done := make(chan error, 1)
@@ -198,7 +198,7 @@ func TestFileLoopEmptyPass(t *testing.T) {
 }
 
 func TestFileReaderStatsConcurrent(t *testing.T) {
-	r, err := Open(context.Background(), "file://"+fixtureAbs(t, "h264_aac.ts")+"?loop=1", Env{})
+	r, err := OpenDev(context.Background(), Input{URL: "file://" + fixtureAbs(t, "h264_aac.ts") + "?loop=1"}, Env{})
 	require.NoError(t, err)
 	var wg sync.WaitGroup
 	stop := make(chan struct{})

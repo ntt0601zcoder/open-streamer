@@ -668,7 +668,7 @@ func TestInputClient(t *testing.T) {
 
 func TestReaderBudgets(t *testing.T) {
 	parsedOf := func(rawURL string, timeout time.Duration) parsed {
-		p, err := parseInput(Input{URL: rawURL, Timeout: timeout})
+		p, err := parseInput(Input{URL: rawURL, Timeout: timeout}, false)
 		require.NoError(t, err)
 		return p
 	}

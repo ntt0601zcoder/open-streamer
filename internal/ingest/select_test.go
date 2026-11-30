@@ -28,6 +28,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
@@ -231,9 +232,17 @@ func selTransports() []selTransport {
 // selOpen opens in within 5 s.
 func selOpen(t *testing.T, in ingest.Input) (ingest.Reader, error) {
 	t.Helper()
+	return selOpenWith(t, in, ingest.OpenInput)
+}
+
+// selOpenWith opens in with open within 5 s: ingest.OpenInput, or ingest.OpenDev for a local file.
+func selOpenWith(t *testing.T, in ingest.Input,
+	open func(context.Context, ingest.Input, ingest.Env) (ingest.Reader, error),
+) (ingest.Reader, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	r, err := ingest.OpenInput(ctx, in, ingest.Env{})
+	r, err := open(ctx, in, ingest.Env{})
 	if err == nil {
 		t.Cleanup(func() { _ = r.Close() })
 	}
@@ -246,7 +255,7 @@ func selOpenFile(query string) func(t *testing.T, data []byte, in ingest.Input) 
 		path := filepath.Join(t.TempDir(), "in.ts")
 		require.NoError(t, os.WriteFile(path, data, 0o600))
 		in.URL = "file://" + filepath.ToSlash(path) + query
-		return selOpen(t, in)
+		return selOpenWith(t, in, ingest.OpenDev)
 	}
 }
 
@@ -953,16 +962,28 @@ func TestProgramHLSRendition(t *testing.T) {
 }
 
 // The pipeline's own open carries the options to the reader: with neither
-// Open nor OpenInput set, a source's program is the one the hub gets.
+// Open nor OpenInput set, a source's program is the one the hub gets. The
+// default open reads a file only through a VOD mount (R-V6), so the source is
+// a VOD input with Env.VOD set; it loops, so the test reads its first pass
+// and stops the pipeline.
 func TestProgramThroughPipeline(t *testing.T) {
-	path, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", "mpts_2prog.ts"))
+	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures"))
 	require.NoError(t, err)
+	m, errs := vod.New([]vod.Mount{{Name: "fixtures", Path: dir}})
+	require.Empty(t, errs)
 	want, other := selWant(t, 202), selWant(t, 101)
+	// The hub holds the program's frames from its first video frame on: the
+	// audio that precedes it (one frame of the tone) is not written.
+	// The fixture is committed and read from a file, so the lead is exact.
+	const lead = 1
+	want.audio = want.audio[lead:]
 
 	h := hub.New(hub.Options{})
 	sub := h.Subscribe("test", 4096)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	stop, stopPipeline := context.WithCancel(ctx)
+	defer stopPipeline()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	var runErr error
@@ -970,28 +991,30 @@ func TestProgramThroughPipeline(t *testing.T) {
 		defer wg.Done()
 		defer h.Close()
 		runErr = pipeline.New(h, pipeline.Options{
-			Sources:  []ingest.Input{{URL: "file://" + filepath.ToSlash(path) + "?pace=0", Program: 202}},
-			EndOnEOF: true,
-		}).Run(ctx)
+			Sources: []ingest.Input{{URL: "fixtures://mpts_2prog.ts", Program: 202}},
+			Env:     ingest.Env{VOD: func() vod.Mounts { return m }},
+		}).Run(stop)
 	}()
 	var got selMedia
 	width := map[int]bool{}
 	for d := range sub.C() {
 		require.Zero(t, d.Lost)
+		if len(got.video) >= len(want.video) && len(got.audio) >= len(want.audio) {
+			stopPipeline() // the first pass is in; the next ones repeat it
+			continue
+		}
 		got.add(d.Frame)
 		if d.Frame.Config.Codec.Kind() == media.KindVideo {
 			width[d.Frame.Config.Width] = true
 		}
 	}
 	wg.Wait()
-	require.NoError(t, runErr)
+	require.ErrorIs(t, runErr, context.Canceled, "stopped after the first pass, not at the deadline")
 
-	// The hub holds the program's frames from its first video frame on: the
-	// audio that precedes it (one frame of the tone) is not written.
-	// The fixture is committed and read from a file, so the lead is exact.
-	lead := len(want.audio) - len(got.audio)
-	require.Equal(t, 1, lead, "audio frames before the first video frame")
-	want.audio = want.audio[lead:]
+	// One track may have run into the second pass before the other ended the
+	// first: the first pass is the first frames of each track.
+	got.video = got.video[:min(len(got.video), len(want.video))]
+	got.audio = got.audio[:min(len(got.audio), len(want.audio))]
 	requireSelMedia(t, want, got)
 	assert.Equal(t, map[int]bool{640: true}, width, "program 202's video is 640 wide")
 	assert.False(t, slices.EqualFunc(other.video[0], got.video[0], bytes.Equal), "not program 101's video")

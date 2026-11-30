@@ -29,6 +29,15 @@ import (
 // next Read continues.
 var ErrDiscontinuity = errors.New("ingest: discontinuity")
 
+// ErrFileInput is a bare path or a file:// URL given to Parse, ParseInput or
+// OpenInput (R-V6): a file is read through a VOD mount. The parse error that
+// wraps it reads "ingest: parse <url>: a file is read through a VOD mount:
+// write <vod_name>://<path in the VOD>".
+var ErrFileInput = errors.New("ingest: a file is read through a VOD mount")
+
+// fileInputReason is ErrFileInput's reason in a parse error.
+const fileInputReason = "a file is read through a VOD mount: write <vod_name>://<path in the VOD>"
+
 // Spec describes how the pipeline must treat an input.
 type Spec struct {
 	Pace         bool          // release at real time against epoch anchors (file, HLS pull)
@@ -153,8 +162,9 @@ func (p parsed) tlsDial(rawURL string, base *tls.Config) (string, *tls.Config) {
 	return dial, c
 }
 
-// Parse returns the Spec of an input URL without any I/O. A bare path is a
-// file; <vod_name>://<path> is a VOD input (R-V4), its path taken literally.
+// Parse returns the Spec of an input URL without any I/O.
+// <vod_name>://<path> is a VOD input (R-V4), its path taken literally; a
+// bare path and a file:// URL are refused with ErrFileInput (R-V6).
 func Parse(rawURL string) (Spec, error) {
 	p, err := parse(rawURL)
 	if err != nil {
@@ -163,11 +173,23 @@ func Parse(rawURL string) (Spec, error) {
 	return p.spec, nil
 }
 
+// parse is parseURL without the local file forms.
 func parse(rawURL string) (parsed, error) {
+	return parseURL(rawURL, false)
+}
+
+// parseURL checks and classifies rawURL. files admits HEAD's local file
+// forms, a bare path and file://…?loop=&pace= (ParseDev, R-V7); without it
+// either one, in any case, with any host and any query, is ErrFileInput.
+func parseURL(rawURL string, files bool) (parsed, error) {
 	if rawURL == "" {
 		return parsed{}, errors.New("ingest: parse: empty url")
 	}
 	i := strings.Index(rawURL, "://")
+	if !files && (i < 0 || strings.EqualFold(rawURL[:i], schemeFile)) {
+		return parsed{}, fmt.Errorf("ingest: parse %s: %w", Redact(rawURL),
+			&reasonError{reason: fileInputReason, err: ErrFileInput})
+	}
 	if i < 0 {
 		return parsed{scheme: schemeFile, path: rawURL, spec: Spec{Pace: true}}, nil
 	}
@@ -321,9 +343,14 @@ func Open(ctx context.Context, rawURL string, env Env) (Reader, error) {
 }
 
 // OpenInput is Open with the input's options, which ParseInput checks first. ctx bounds only the open and handshake
-// (up to the first PMT); the returned reader lives until Close.
+// (up to the first PMT); the returned reader lives until Close. A bare path and a file:// URL are ErrFileInput.
 func OpenInput(ctx context.Context, in Input, env Env) (Reader, error) {
-	p, err := parseInput(in)
+	return openInput(ctx, in, env, false)
+}
+
+// openInput is OpenInput; files admits the local file forms (OpenDev).
+func openInput(ctx context.Context, in Input, env Env, files bool) (Reader, error) {
+	p, err := parseInput(in, files)
 	if err != nil {
 		return nil, err
 	}

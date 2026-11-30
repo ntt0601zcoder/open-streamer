@@ -12,14 +12,16 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
-// inputSchemes are the schemes parse accepts, in lower case, the +insecure
-// forms included, sorted.
+// inputSchemes are the schemes parse knows, in lower case, the +insecure
+// forms included, sorted. file is among them although only ParseDev accepts
+// it: it stays reserved, so that no mount is named file.
 var inputSchemes = []string{
 	schemeCopy, schemeFile, schemeHTTP, schemeHTTPS, schemeRTMP, schemeRTMPS, schemeRTMPS + insecureSuffix,
 	schemeRTSP, schemeRTSPS, schemeRTSPS + insecureSuffix, schemeSRT, schemeUDP,
 }
 
-// Schemes returns every scheme Parse accepts, in lower case, the +insecure forms included, sorted.
+// Schemes returns every scheme Parse knows, in lower case, the +insecure forms included, sorted: those it accepts,
+// and file, which it refuses (R-V6) and ParseDev accepts.
 func Schemes() []string { return slices.Clone(inputSchemes) }
 
 // The texts of a VOD input's own refusals (R-V3, R-V4).
@@ -81,9 +83,12 @@ func VODRef(rawURL string) (mount, rel string, ok bool) {
 	return p.vod, p.path, true
 }
 
-// CheckMounts judges in against m: a VOD input whose mount m lacks is an error (R-V6's text); nil otherwise.
-// (Task 10b adds the file forms' branch.)
+// CheckMounts judges in against m: a VOD input whose mount m lacks, and a bare path or a file:// URL, which wraps
+// ErrFileInput, are errors (R-V6's texts, naming m's mounts); nil otherwise.
 func CheckMounts(in Input, m vod.Mounts) error {
+	if _, err := parse(in.URL); errors.Is(err, ErrFileInput) {
+		return fmt.Errorf("%w; %s", err, vod.List(m))
+	}
 	name, _, ok := VODRef(in.URL)
 	if !ok {
 		return nil

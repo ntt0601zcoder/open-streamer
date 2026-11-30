@@ -10,10 +10,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestDevSeam pins ParseDev and OpenDev to Parse and OpenInput for every form while Parse still accepts local files.
+// TestDevSeam pins ParseDev to Parse for every URL that is no local file form, error for error; the file forms
+// ParseDev accepts, Parse refuses (R-V6, R-V7), and OpenDev reads one.
 func TestDevSeam(t *testing.T) {
 	p := fixtureAbs(t, "h264_aac.ts")
-	for _, u := range []string{p, "file://" + p + "?loop=1&pace=0", "udp://:5000", "ftp://x"} {
+	for _, u := range []string{p, "file://" + p + "?loop=1&pace=0"} {
+		_, err := ParseDev(u)
+		require.NoError(t, err, u)
+		_, err = Parse(u)
+		require.ErrorIs(t, err, ErrFileInput, u)
+	}
+	for _, u := range []string{"udp://:5000", "ftp://x", "m://a.ts", "m://a?b", "http://[::1", ""} {
 		want, wantErr := Parse(u)
 		got, gotErr := ParseDev(u)
 		assert.Equal(t, want, got, u)

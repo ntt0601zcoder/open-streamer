@@ -40,7 +40,7 @@ func TestCheckInputOptions(t *testing.T) {
 		return Check(sp, served(Env{VOD: mountsOf(t, "m", "/srv/vod/m")}))
 	}
 	auth := map[string]string{"Authorization": "Bearer " + vHeader}
-	const notTS = "program and pids are for MPEG-TS inputs: udp, srt, http, https and file"
+	const notTS = "program and pids are for MPEG-TS inputs: udp, srt, http, https and a .ts VOD file"
 	refused := []struct {
 		name string
 		in   spec.Input

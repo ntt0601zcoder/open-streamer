@@ -158,16 +158,16 @@ func (in Input) LogValue() slog.Value {
 
 // ParseInput is Parse of in.URL, and the rules of the options (R-D3, R-D8): no I/O.
 func ParseInput(in Input) (Spec, error) {
-	p, err := parseInput(in)
+	p, err := parseInput(in, false)
 	if err != nil {
 		return Spec{}, err
 	}
 	return p.spec, nil
 }
 
-// parseInput is parse of in.URL, the rules of the options, and in stored in the result.
-func parseInput(in Input) (parsed, error) {
-	p, err := parse(in.URL)
+// parseInput is parseURL of in.URL, the rules of the options, and in stored in the result.
+func parseInput(in Input, files bool) (parsed, error) {
+	p, err := parseURL(in.URL, files)
 	if err != nil {
 		return parsed{}, err
 	}
@@ -193,7 +193,7 @@ func (p parsed) checkOptions(in Input) error {
 		return fmt.Errorf("invalid timeout %v", in.Timeout)
 	}
 	if (in.Program != 0 || len(in.PIDs) > 0) && !p.mpegTS() {
-		return errors.New("program and pids are for MPEG-TS inputs: udp, srt, http, https and file")
+		return errors.New("program and pids are for MPEG-TS inputs: udp, srt, http, https and a .ts VOD file")
 	}
 	if in.Headers.Len() > 0 && p.scheme != schemeHTTP && p.scheme != schemeHTTPS {
 		return errors.New("headers are for http and https inputs")
@@ -201,8 +201,8 @@ func (p parsed) checkOptions(in Input) error {
 	return nil
 }
 
-// mpegTS reports whether p's scheme carries MPEG-TS: udp, srt, http, https, file (a bare path too) and a .ts VOD
-// file. An http(s) input that turns out to be HLS with fMP4 segments is known only at open.
+// mpegTS reports whether p's scheme carries MPEG-TS: udp, srt, http, https and a .ts VOD file, and ParseDev's file
+// forms (a bare path too). An http(s) input that turns out to be HLS with fMP4 segments is known only at open.
 func (p parsed) mpegTS() bool {
 	if p.vod != "" {
 		return p.box == vod.ContainerTS

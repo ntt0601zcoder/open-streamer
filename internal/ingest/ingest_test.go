@@ -22,8 +22,8 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
 
-// parseRows are the URLs Parse accepts, with their Spec; TestParseInput runs them too.
-var parseRows = []struct {
+// devRows are the local file forms ParseDev accepts, with their Spec; Parse refuses each (R-V6, R-V7).
+var devRows = []struct {
 	url  string
 	want Spec
 }{
@@ -33,6 +33,16 @@ var parseRows = []struct {
 	{"file:///tmp/a.ts?loop=1", Spec{Pace: true}},
 	{"file:///tmp/a.ts?loop=1&pace=0", Spec{}},
 	{"file:///tmp/a.ts?pace=1", Spec{Pace: true}},
+}
+
+// devBad are local file forms ParseDev refuses, as HEAD's Parse did.
+var devBad = []string{"file://", "file://host/a.ts", "file:///a.ts?loop=maybe", "file:///a.ts?pace=x"}
+
+// parseRows are the URLs Parse accepts, with their Spec; TestParseInput runs them too.
+var parseRows = []struct {
+	url  string
+	want Spec
+}{
 	{"udp://@:5000", Spec{Live: true, Passive: true}},
 	{"udp://239.1.1.1:5000?iface=eth0", Spec{Live: true, Passive: true}},
 	{"srt://host:9000?mode=caller&streamid=a&" + kPass + "=" + vSecret + "&latency=120", Spec{Live: true}},
@@ -67,6 +77,27 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// ParseDev reads the local file forms as HEAD's Parse did, and every other URL as Parse does.
+func TestParseDev(t *testing.T) {
+	for _, tt := range devRows {
+		got, err := ParseDev(tt.url)
+		require.NoError(t, err, tt.url)
+		assert.Equal(t, tt.want, got, tt.url)
+		_, err = Parse(tt.url)
+		require.ErrorIs(t, err, ErrFileInput, tt.url)
+	}
+	for _, bad := range devBad {
+		_, err := ParseDev(bad)
+		require.Error(t, err, bad)
+		assert.NotErrorIs(t, err, ErrFileInput, bad)
+	}
+	for _, tt := range parseRows {
+		got, err := ParseDev(tt.url)
+		require.NoError(t, err, tt.url)
+		assert.Equal(t, tt.want, got, tt.url)
+	}
+}
+
 // Redact is redact.URL (its tests are there).
 func TestRedact(t *testing.T) {
 	for _, u := range []string{
@@ -77,11 +108,13 @@ func TestRedact(t *testing.T) {
 	assert.Equal(t, "rtmp://h/live/skxxxxx", Redact("rtmp://h/live/"+vStreamKey))
 }
 
+// A local file opens through OpenDev; the other inputs' open errors hide their secrets.
 func TestOpenFile(t *testing.T) {
 	p, err := filepath.Abs(fixturePath("h264_aac.ts"))
 	require.NoError(t, err)
+	openDev := func(ctx context.Context, u string) (Reader, error) { return OpenDev(ctx, Input{URL: u}, Env{}) }
 	for _, u := range []string{p, "file://" + p} {
-		r, err := Open(context.Background(), u, Env{})
+		r, err := openDev(context.Background(), u)
 		require.NoError(t, err, u)
 		assert.Equal(t, Spec{Pace: true}, r.Spec())
 		require.NoError(t, r.Close())
@@ -101,17 +134,17 @@ func TestOpenFile(t *testing.T) {
 	assert.NotContains(t, err.Error(), vSekrit)
 	assert.Contains(t, err.Error(), "ftp://x/y")
 
-	_, err = Open(context.Background(), filepath.Join(t.TempDir(), "missing.ts"), Env{})
+	_, err = openDev(context.Background(), filepath.Join(t.TempDir(), "missing.ts"))
 	assert.Error(t, err)
 
 	garbage := filepath.Join(t.TempDir(), "g.ts")
 	require.NoError(t, os.WriteFile(garbage, []byte("not a transport stream"), 0o600))
-	_, err = Open(context.Background(), garbage, Env{})
+	_, err = openDev(context.Background(), garbage)
 	assert.Error(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = Open(ctx, p, Env{})
+	_, err = openDev(ctx, p)
 	assert.ErrorIs(t, err, context.Canceled)
 }
 

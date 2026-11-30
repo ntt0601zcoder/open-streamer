@@ -175,13 +175,14 @@ func Check(sp spec.Stream, env Env) error {
 		srcs = sourcesOf(sp)
 	}
 	for i, in := range sp.Inputs {
+		// The mounts first: a local file form's refusal names them (R-V6), as ParseInput's does not.
+		if err := checkMountsOf(i, in, env.VOD); err != nil {
+			return err
+		}
 		if env.Open == nil {
 			if _, err := ingest.ParseInput(srcs[i]); err != nil {
 				return checkErr(fmt.Sprintf("inputs[%d]", i), err)
 			}
-		}
-		if err := checkMountsOf(i, in, env.VOD); err != nil {
-			return err
 		}
 		if err := checkListenInput(in.URL, env); err != nil {
 			return checkErr(fmt.Sprintf("inputs[%d]", i), err)
@@ -239,7 +240,7 @@ func Check(sp spec.Stream, env Env) error {
 }
 
 // checkMountsOf is Check's rule for input i of a stream: a VOD input names
-// a mount of mounts.
+// a mount of mounts, and no input is a bare path or a file:// URL.
 func checkMountsOf(i int, in spec.Input, mounts vod.Mounts) error {
 	if err := ingest.CheckMounts(ingest.Input{URL: in.URL}, mounts); err != nil {
 		return checkErr(fmt.Sprintf("inputs[%d]", i), err)

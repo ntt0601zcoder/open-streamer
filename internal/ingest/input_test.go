@@ -16,9 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The MPEG-TS inputs, which take program and pids, and the others, which refuse them.
+// The MPEG-TS inputs, which take program and pids, and the others, which refuse them. devTSInputURLs are ParseDev's
+// local file forms, which take them too.
 var (
-	tsInputURLs    = []string{"udp://:5000", "srt://h:9000", "http://h/x", "https://h/x.m3u8", "file:///a.ts", "/a.ts"}
+	tsInputURLs    = []string{"udp://:5000", "srt://h:9000", "http://h/x", "https://h/x.m3u8", "m://a.ts"}
+	devTSInputURLs = []string{"file:///a.ts", "/a.ts"}
 	nonTSInputURLs = []string{
 		"rtmp://h/a/b", "rtmps://h/a/b", "rtmps+insecure://h/a/b", "rtsp://h/s", "rtsps://h/s", "rtsps+insecure://h/s",
 		"copy://cam",
@@ -27,7 +29,7 @@ var (
 
 func TestParseInput(t *testing.T) {
 	const (
-		errSelection = "program and pids are for MPEG-TS inputs: udp, srt, http, https and file"
+		errSelection = "program and pids are for MPEG-TS inputs: udp, srt, http, https and a .ts VOD file"
 		errHeaders   = "headers are for http and https inputs"
 	)
 	refused := func(t *testing.T, in Input, msg string) {
@@ -45,6 +47,13 @@ func TestParseInput(t *testing.T) {
 		require.NoError(t, err, u)
 		assert.Equal(t, want, got, u)
 	}
+	for _, u := range devTSInputURLs {
+		want, err := ParseDev(u)
+		require.NoError(t, err, u)
+		p, err := parseInput(Input{URL: u, Program: 2, PIDs: []int{256}}, true)
+		require.NoError(t, err, u)
+		assert.Equal(t, want, p.spec, u)
+	}
 	for _, u := range nonTSInputURLs {
 		refused(t, Input{URL: u, Program: 2}, errSelection)
 		refused(t, Input{URL: u, PIDs: []int{256}}, errSelection)
@@ -57,8 +66,12 @@ func TestParseInput(t *testing.T) {
 		_, err := ParseInput(Input{URL: u, Headers: hdr})
 		require.NoError(t, err, u)
 	}
-	for _, u := range append([]string{"udp://:5000", "srt://h:9000", "file:///a.ts", "/a.ts"}, nonTSInputURLs...) {
+	for _, u := range append([]string{"udp://:5000", "srt://h:9000", "m://a.ts"}, nonTSInputURLs...) {
 		refused(t, Input{URL: u, Headers: hdr}, errHeaders)
+	}
+	for _, u := range devTSInputURLs {
+		_, err := parseInput(Input{URL: u, Headers: hdr}, true)
+		require.EqualError(t, err, "ingest: parse "+Redact(u)+": "+errHeaders, u)
 	}
 
 	// Timeout: every scheme takes a positive one; a negative one is refused.
@@ -102,7 +115,7 @@ func TestParseInput(t *testing.T) {
 	assert.NotContains(t, err.Error(), vPW)
 
 	// The selection, as the demuxer takes it.
-	p, err := parseInput(Input{URL: "udp://:5000", Program: 65535, PIDs: []int{8191, 0, 256}})
+	p, err := parseInput(Input{URL: "udp://:5000", Program: 65535, PIDs: []int{8191, 0, 256}}, false)
 	require.NoError(t, err)
 	assert.Equal(t, selection{program: 65535, pids: []uint16{8191, 0, 256}}, p.selection())
 	p, err = parse("udp://:5000")
@@ -286,7 +299,7 @@ func TestInputHidden(t *testing.T) {
 
 	// An open keeps a copy of the PIDs.
 	pids := []int{256}
-	p, err := parseInput(Input{URL: "udp://:5000", PIDs: pids})
+	p, err := parseInput(Input{URL: "udp://:5000", PIDs: pids}, false)
 	require.NoError(t, err)
 	pids[0] = 257
 	assert.Equal(t, []int{256}, p.in.PIDs)
@@ -296,22 +309,14 @@ func TestInputHidden(t *testing.T) {
 func TestOpenInputIsOpen(t *testing.T) {
 	open := (func(context.Context, string, Env) (Reader, error))(Open) // Open's signature, as before
 	now := time.Unix(1000, 0)
-	env := Env{Now: func() time.Time { return now }}
-	read := func(r Reader, err error) []Frame {
+	env := Env{Now: func() time.Time { return now }, VOD: fixtureMounts(t)}
+	read := func(r Reader, err error) []Frame { // one pass of the VOD input, which loops
 		t.Helper()
 		require.NoError(t, err)
 		defer r.Close()
-		var out []Frame
-		for {
-			f, err := r.Read()
-			if err == io.EOF {
-				return out
-			}
-			require.NoError(t, err)
-			out = append(out, f)
-		}
+		return readPass(t, r)
 	}
-	u := "file://" + fixtureAbs(t, "h264_aac_640.ts")
+	u := "fixtures://h264_aac_640.ts"
 	want := read(open(context.Background(), u, env))
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, read(OpenInput(context.Background(), Input{URL: u}, env)))
