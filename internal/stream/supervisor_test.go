@@ -496,7 +496,10 @@ func TestSupervisorSpawnFails(t *testing.T) {
 			assert.Less(t, time.Since(start), 5*time.Second)
 			st := s.Status()
 			assert.True(t, strings.HasPrefix(st.LastError, row.prefix), st.LastError)
-			assert.Contains(t, st.LastError, "no-such-ostranscoder")
+			// The binary is named by its config key, never by its path.
+			assert.Contains(t, st.LastError, "fork/exec "+binaryKey+":")
+			assert.NotContains(t, st.LastError, "no-such-ostranscoder")
+			assert.NotContains(t, st.LastError, filepath.Dir(missing))
 			assert.Equal(t, uint64(1), st.Generation)
 			assert.Zero(t, st.Restarts)
 			assert.GreaterOrEqual(t, st.Transcoder.Exits, uint64(2))

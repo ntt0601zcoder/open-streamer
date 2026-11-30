@@ -305,7 +305,7 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 // childEvents returns the OnEvent of the generation's transcoder or
 // thumbnailer, child naming it: a child's exit with an error, while alive,
 // is the stream's last error and transcoder.exited, the binary's path
-// hidden in the event (hideBinary); each start is transcoder.started, its
+// hidden in both (hideBinary); each start is transcoder.started, its
 // spawns counted here, per child and generation.
 func (s *Supervisor) childEvents(child string, alive func() bool) func(transcode.Event) {
 	var spawns atomic.Uint64

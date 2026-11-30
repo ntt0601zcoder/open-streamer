@@ -383,6 +383,30 @@ func TestBinaryGoneLaterBlocksNoEdit(t *testing.T) {
 	assert.Empty(t, s.ConfigStatus().LastReloadError)
 }
 
+// A transcoder that cannot start is named in the stream's status by its
+// config key, never by its path: not in the status, nor in the API's
+// answer.
+func TestStatusNamesTranscoderByKey(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ostranscoder")
+	require.NoError(t, os.WriteFile(bin, []byte("no executable format\n"), 0o700))
+	ladder := "  - name: cam\n    inputs:\n      - url: rtmp://src.example/live/cam\n" +
+		"    transcode:\n      renditions:\n        - {label: \"720\", height: 720, bitrate_kbps: 1000}\n    outputs: {hls: true}\n"
+	s := testConfig(t, func(su *setup) {
+		su.Text = strings.Replace(baseText(ladder), "server:\n", "server:\n  transcoder: {binary: "+bin+"}\n", 1)
+	})
+	var st stream.Status
+	require.Eventually(t, func() bool {
+		st, _ = s.Status("cam")
+		return strings.Contains(st.LastError, "server.transcoder.binary")
+	}, waitFor, 10*time.Millisecond, "no transcoder error in the status")
+	assert.NotContains(t, st.LastError, dir)
+	res := s.do(http.MethodGet, "/api/v1/streams/cam/status", "eye", "")
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	assert.Contains(t, res.body, "server.transcoder.binary")
+	assert.NotContains(t, res.body, dir)
+}
+
 func TestApplyPathsAgree(t *testing.T) {
 	before := baseText(streamYAML("cam", "{hls: true, rtsp: true}"), streamYAML("other", "{hls: true}"))
 	after := baseText(streamYAML("cam", "{hls: true}"), streamYAML("other", "{hls: true}"))

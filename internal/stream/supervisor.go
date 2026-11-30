@@ -276,7 +276,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 		g, err := s.build(ctx)
 		if err != nil {
 			msg = s.fail("build: ", err)
-			s.log.Warn("stream: build failed", "err", err, "retry_in", wait)
+			s.log.Warn("stream: build failed", "err", s.hideBinary(err.Error()), "retry_in", wait)
 			s.release(nil, stopFailed)
 			s.answerRebuilds()
 		} else {
@@ -353,7 +353,7 @@ func (s *Supervisor) serve(ctx context.Context, g *generation) (stop, string) {
 		case <-g.failed:
 			prefix, err := g.failure()
 			msg := s.fail(prefix, err)
-			s.log.Warn("stream: generation failed", "generation", g.n, "part", prefix, "err", err)
+			s.log.Warn("stream: generation failed", "generation", g.n, "part", prefix, "err", s.hideBinary(err.Error()))
 			return stopFailed, msg
 		}
 	}
@@ -435,17 +435,19 @@ func (s *Supervisor) answerRebuilds() {
 	s.pending = nil
 }
 
-// fail records the stream's last error, scrubbed of URL secrets, and
-// returns it. It is safe from any goroutine.
+// fail records the stream's last error, scrubbed of URL secrets and with
+// the transcoder's path named by its key (hideBinary), and returns it. It
+// is safe from any goroutine.
 func (s *Supervisor) fail(prefix string, err error) string {
-	msg := prefix + logging.Scrub(err.Error())
+	msg := s.hideBinary(prefix + logging.Scrub(err.Error()))
 	s.mu.Lock()
 	s.lastErr, s.lastErrAt = msg, time.Now()
 	s.mu.Unlock()
 	return msg
 }
 
-// binaryKey is what an event says in place of the transcoder's path.
+// binaryKey is what a status and an event say in place of the
+// transcoder's path.
 const binaryKey = "server.transcoder.binary"
 
 // binaryForms returns the forms the transcoder's path bin takes in a spawn
@@ -474,9 +476,9 @@ func binaryForms(bin string) []string {
 }
 
 // hideBinary returns text with the transcoder's path replaced by
-// binaryKey, the longer form first: an event leaves the host, and a
-// spawn error repeats the path (R-W6, no host path in an event; the
-// status keeps its text).
+// binaryKey, the longer form first: a spawn error repeats the path, and
+// neither a status nor an event (which leaves the host) holds a host path
+// (R-W6).
 func (s *Supervisor) hideBinary(text string) string {
 	for _, p := range s.bins {
 		text = strings.ReplaceAll(text, p, binaryKey)
