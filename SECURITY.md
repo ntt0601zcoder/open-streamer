@@ -97,7 +97,10 @@ rejection) tells that the stream exists, where an unknown name is answered
 as unknown. On SRT, an encrypted request without a token also learns
 whether the stream has a passphrase: a stream without one refuses it as an
 unknown resource (`REJ_RESOURCE`), a stream with one as unauthorized
-(`REJX_UNAUTHORIZED`). A wrong guess costs one HMAC and the MAC is 256
+(`REJX_UNAUTHORIZED`). SRT also answers a stream that is not live as an
+unknown resource before it asks the gate, so a caller without a token
+learns whether a protected stream is live there (RTMP refuses both alike;
+HTTP and RTSP tell only that the stream exists). A wrong guess costs one HMAC and the MAC is 256
 bits, so there is no limiter on failed tokens; a player that retries a
 refusal without a pause (VLC and GStreamer on SRT, ffmpeg on DASH) costs
 one check per attempt.
@@ -106,8 +109,8 @@ Minting through the API takes an editor or a user of the `token` role. A
 `token` user reaches the mint route and nothing else: every other route,
 the viewer's reads, `/metrics`, the OpenAPI document and pprof included,
 answers it 403, and only the open `/healthz` answers it 200. A user's
-`streams` list limits the streams it may mint for (absent means every
-stream), and `sessions.max_token_ttl_sec` (at most 24 h) the lifetime of
+`streams` list limits the streams it may mint for (absent, or `streams:`
+with no value, which is null, means every stream; `[]` is refused), and `sessions.max_token_ttl_sec` (at most 24 h) the lifetime of
 any minted token; `openstreamer sign-token` reads the secret from the
 config file and has neither limit. Give a backend that mints a `token`
 user with its own `streams`, never an editor's password. A viewer cannot

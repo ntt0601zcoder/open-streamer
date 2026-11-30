@@ -1049,17 +1049,17 @@ What the table leaves out:
   token. `reason` is the output's own end reason (for RTMP, RTSP and SRT
   the reasons of `openstreamer_output_sessions_ended_total`, such as
   `left`, `teardown` or `hub_closed`; for HTTP-TS, which has no ended
-  counter, `left`, `closed`, `codec_change`, `error` or `context`; and
-  `closed` when the output gave none), or `kicked`,
+  counter, `left`, `closed` (the stream stopped), `codec_change`, `error`
+  or `context`; and `closed` when the output gave none), or `kicked`,
   `token_expired`, `auth`, `idle` or `shutdown`
   ([what ends a session](#what-ends-a-session)). At most 50
-  HLS and DASH sessions a second (a burst of 200) get their two events;
-  the others get neither, though they are listed and counted as any
-  session, and each is counted in
-  `openstreamer_sessions_events_suppressed_total`. Sessions of the other
-  outputs are not limited: the RTMP, RTSP and SRT listeners' caps bound
-  them, while HTTP-TS has no connection cap, so many HTTP-TS requests can
-  put as many session events on the bus.
+  HLS, DASH and HTTP-TS sessions a second (a burst of 200, shared) get
+  their two events; the others get neither, though they are listed and
+  counted as any session, and each is counted in
+  `openstreamer_sessions_events_suppressed_total`. Those are the outputs a
+  client opens a session of with each request, HTTP-TS having no
+  connection cap. Sessions of RTMP, RTSP and SRT are not limited: their
+  listeners' caps bound them.
 - When the server stops, every session still open ends: most connection
   sessions with their output's own reason (`hub_closed`, as their streams
   stop), and the rest, every HLS and DASH session among them, with
@@ -1359,7 +1359,9 @@ checked first, before the passphrase, so a player without a token is
 refused with `REJX_UNAUTHORIZED` whatever passphrase it gives. An encrypted
 request without a token still learns whether the stream has a passphrase:
 a stream without one refuses it as above, one with a passphrase refuses it
-as unauthorized.
+as unauthorized. A stream that is not live is refused as an unknown
+resource (`REJ_RESOURCE`) before the token is checked, so a caller without
+a token learns whether a protected stream is live.
 
 ### Play sessions and tokens
 
@@ -1446,12 +1448,16 @@ On the `cmaf/` files both outputs share, a viewer held on one output is
 refused unless it has a live session on the other. At most 4096 viewers are
 held; past that the oldest hold is dropped. A kick does not revoke a token:
 after 60 s, from another address or on another output, the token plays
-again. To revoke every token at once, replace `token_secret`.
+again. On a stream without `play_auth`, a kicked viewer that held a token
+also plays again at once by dropping `?token=` from its URL: the token is
+part of the hold, and a request without one is another viewer (a player's
+own reconnect keeps its URL, and is refused). To revoke every token at
+once, replace `token_secret`.
 
 #### What ends a session
 
 - **The output**, with its own reason: the player left, a write missed its
-  deadline, the stream stopped (`hub_closed`), and so on, as counted in
+  deadline, the stream stopped (`hub_closed`; `closed` for HTTP-TS), and so on, as counted in
   `openstreamer_output_sessions_ended_total` for RTMP, RTSP and SRT
   (HTTP-TS's reasons are in its `session.ended` only).
 - **`idle`**: an HLS or DASH viewer that asked for nothing for
@@ -1492,7 +1498,7 @@ sessions:
 
 | Key | Range | Default | |
 |---|---|---|---|
-| `token_secret` | empty, or 16 to 256 bytes of printable ASCII without the space (0x21 to 0x7E) | empty: no token verifies, and no stream may have `play_auth` | The HMAC key play tokens are signed with. Write-only ([Secrets](#secrets)); `openssl rand -hex 32` makes one |
+| `token_secret` | empty, or 16 to 256 bytes of printable ASCII without the space (0x21 to 0x7E) | empty: no token verifies, and no stream may have `play_auth` | The HMAC key play tokens are signed with. Write-only ([Secrets](#secrets)); `openssl rand -hex 32` makes one. A value that starts with `replace-with` (any case), as the placeholder above and the example config's do, is refused: a published key would let anyone mint |
 | `idle_timeout_sec` | 5 to 3600; 0 is the default | 30 | How long an HLS or DASH viewer may ask for nothing before its session ends |
 | `trusted_proxies` | at most 64 CIDRs | none | The reverse proxies whose `X-Forwarded-For` names the client on HLS, DASH and HTTP-TS |
 | `max_token_ttl_sec` | 1 to 86400; 0 is the default | 86400 | The longest token the API mints |
@@ -1612,7 +1618,9 @@ users:
     password: "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
 ```
 
-It can mint for `cam1` and `cam2` and do nothing else: every other route,
+Without `streams`, or with `streams:` and no value (null), a user may mint
+for every stream; `streams: []` is refused. It can mint for `cam1` and
+`cam2` and do nothing else: every other route,
 the viewer's reads, `/metrics` and the OpenAPI document included, is 403.
 Its logins go through the same limits as every user's.
 `sessions.max_token_ttl_sec` caps every mint, its own included. Mints are
@@ -1703,8 +1711,8 @@ make `openstreamer_play_refused_total` climb fast; there is no limiter.
   requests served without a session of their viewer.
 - `openstreamer_sessions_untracked_total`: HLS and DASH sessions served
   without a record, past 100 000.
-- `openstreamer_sessions_events_suppressed_total`: HLS and DASH sessions
-  whose `session.started` and `session.ended` the rate limit left out
+- `openstreamer_sessions_events_suppressed_total`: HLS, DASH and HTTP-TS
+  sessions whose `session.started` and `session.ended` the rate limit left out
   ([Events](#events)).
 - `openstreamer_tokens_minted_total{user}`: tokens minted through the API.
 

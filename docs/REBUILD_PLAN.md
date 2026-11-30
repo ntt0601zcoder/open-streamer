@@ -1125,11 +1125,18 @@ buffers in the last 10 s, or logs an ERROR). Evidence:
 
 | Live DASH, sliding window | GStreamer 1.24.2 | GStreamer 1.28.2 | VLC 3.0.20 |
 |---|---|---|---|
-| Ours (the ABR presentation; also plain M3 DASH and a seamless video-only loop) | No buffer, or 225 to 308 video buffers and none after 8.2 s, in 30 s (6 probe runs); asks for fragments ahead of the live edge after each MPD update that evicts segments ("Seek to after last segment") | Passes the 12 s rule, first buffer after 4 to 6 s; over 30 to 40 s, 300 to 390 video buffers and once a 17 s jump forward | Plays (`TestM4bPlayers/vlc/dash`) |
+| Ours (the ABR presentation; also plain M3 DASH and a seamless video-only loop) | No buffer, or 225 to 308 video buffers and none after 8.2 s, in 30 s (6 probe runs); asks for fragments ahead of the live edge after each MPD update that evicts segments ("Seek to after last segment") | Passes the 12 s rule when it joins a young window (the row joins with no segment evicted yet), first buffer after 4 to 6 s; over 30 to 40 s, 300 to 390 video buffers and once a 17 s jump forward | Plays (`TestM4bPlayers/vlc/dash`) |
+| Ours, by the age of the window at the join (M6.4 Task 15, 2026-11-30, the whole server, the looped fixture, with a token and without) | A young window (first segment 0) plays, first buffer in about 0.1 s | A young window plays, first buffer in about 0.1 s; a few evicted segments in (first segment 3) still played, past about 8 evicted no buffer came in 12 s (the boundary is not sharp: one run at first segment 4 got none) | (not run) |
 | Reference: ffmpeg 6.1.1's dash muxer (`-window_size 5 -extra_window_size 0 -seg_duration 2 -use_template 1 -use_timeline 1`, two libx264 Representations, AAC) | No buffer in any of 4 sessions (12 s, 30 s and 40 s runs); fetched one segment per stream and stopped | No buffer in 12 s, 30 s and 40 s runs (3 sessions); "Download waiting for 28 s", then "Seek to after last segment" 14 times | Plays segments 3 to 17 in order in 25 s, no decoder error |
 
 The reference stalls both GStreamers, while VLC plays it, so the limit is
-GStreamer's live sliding-window handling, not our MPD. 1.28's long-run
+GStreamer's live sliding-window handling, not our MPD. **Corrected by
+M6.4's Task 15:** both GStreamers (1.24.2 and 1.28.2) play a live DASH
+window of ours only when they join it young: a young window plays on both,
+and on 1.28.2 a few evicted segments still play while past about 8 none
+does. So "1.28.2 passes on ours" held only for young windows, and the limit
+is not 1.24's alone; `TestM4bPlayers`' and `TestM64Peers`' gstreamer/dash
+rows join before a segment is evicted. 1.28's long-run
 behaviour on our output is in the Backlog, as a gate before M7 if the soak
 uses GStreamer. The arm64 job runs `TestM4bMatrix`, `TestM4bRespawn`,
 `TestM4bSwitchTS` and `TestM4bRungGap`, whose only peers are ffmpeg and
@@ -2471,8 +2478,14 @@ the gate and the tracker; the outputs ask the gate before they subscribe,
 through `rtsp.ServerConfig.Authorize` and `rtmpsrv.PlayGate` for RTSP and
 RTMP. Sessions are in memory only; `session.started` and `session.ended`
 are opt-in webhook events. Proved by the `TestM64` scenarios of
-`internal/e2e`, with the token, sessions, config, auth, rtsp, rtmpsrv,
-httpts, rtmpplay, rtspplay, srtout, stream, api and server suites.
+`internal/e2e` (`TestM64Sessions`, `TestM64Kick`, `TestM64Gate`,
+`TestM64Expiry`, `TestM64MassExpiry`, `TestM64LiveEdit`,
+`TestM64NoTokenLeak`, `TestM64SecretMasked`, `TestM64CountsAgree`,
+`TestM64Unprotected`, `TestM64TokenRole`, `TestM64Events`,
+`TestM64EventFlood`, `TestM64Proxy` and `TestM64Peers`, with the
+end-to-end sanity benchmark `BenchmarkM64SegmentRequest`), with the token,
+sessions, config, auth, rtsp, rtmpsrv, httpts, rtmpplay, rtspplay, srtout,
+stream, api and server suites.
 
 M6.4's rulings are in its plan:
 
@@ -2493,7 +2506,7 @@ M6.4's rulings are in its plan:
 - R-SE15: a viewer lists, an editor kicks and mints, a `token` user mints only; nobody reads the secret.
 - R-SE16: the hot-path budgets, measured below.
 - R-SE17: `token.Publish` and `Service.VerifyToken` for M6.5.
-- R-SE18: `session.started` and `session.ended`, opt-in (`DeclareOptIn`), 50 a second with a burst of 200 for inferred sessions, `shutdown` at the stop, one start per session.
+- R-SE18: `session.started` and `session.ended`, opt-in (`DeclareOptIn`), 50 a second with a burst of 200 for inferred and HTTP-TS sessions (the outputs a client opens a session of per request; amended by the final review's I1), `closed` for an output that gives no reason, `shutdown` at the stop, one start per session.
 - R-SE19: the client address on the HTTP outputs, from `X-Forwarded-For` only behind `trusted_proxies`.
 - R-SE20: the gate covers every route of the media mux: HTTP-TS gates itself (`httpts.HandlerWith`) and the other route goes through `Server.gated`, which `TestServerEveryMediaRouteGated` enforces; M6.2's `/dvr/` registers through `Server.gated`.
 - R-SE21: the `token` role and a user's `streams` allowlist, which limits minting only.
@@ -2523,15 +2536,28 @@ Facts the code settled while it ran, beyond the rulings:
   before the passphrase, so a caller without a token learns nothing of a
   passphrase's correctness; an encrypted caller without a token still
   learns whether the stream has a passphrase (`REJ_RESOURCE` without one,
-  `REJX_UNAUTHORIZED` with one). A refused caller counts in
+  `REJX_UNAUTHORIZED` with one), and any caller without a token learns
+  whether a protected stream is live (not live is `REJ_RESOURCE`, before
+  the gate; RTMP refuses both alike, HTTP and RTSP tell existence only).
+  A revoke the service made counts as the connection's end
+  (`EndedRevoked`) even when the hub ended the stream first, as on RTMP
+  and RTSP. A refused caller counts in
   `openstreamer_play_refused_total`, not in the SRT output's rejections.
 - **Mint (Task 6).** The expiry is rounded up to the second, so a token
-  never lives less than `ttl_sec`. The route checks, in order: the name's
+  never lives less than `ttl_sec` (`token.ExpiresAfter`, which
+  `sign-token` uses too). The route checks, in order: the name's
   form (404), the user's allowlist (403, whether or not the stream exists),
   the stream (404), the body (400), the secret (409).
 - **`sign-token` (Task 8)** reads the config with `config.ReadFile`, never
   `config.Open`, so it removes no temp file of a write in flight beside a
   running server, and no message quotes the secret or a flag's value.
+- **The placeholder secret.** A `token_secret` that starts with
+  `replace-with` (any case), as the example config's and the README's do,
+  is refused: a published key would let anyone mint.
+- **Session events of HTTP-TS (final review I1).** HTTP-TS has no
+  connection cap, so its sessions ask the same bucket as the inferred ones;
+  a client that opens one per `GET` in a loop puts at most the burst and
+  the rate on the bus (`TestServerHTTPTSEventsLimited`).
 - **Session end reasons.** An output that ends a session without a reason
   (`CloseWith("")`) is reported as `closed`; `shutdown` is the service's
   last pass, and also some outputs' own reason when their server stops.
@@ -2567,6 +2593,14 @@ and fuzz runs (load average 4 to 10), so its ranges are high:
 | `Service.HTTP`, a segment of an open session, no `play_auth` | `BenchmarkHTTPSegmentOpen-8` | 393 to 868 ns/op, 0 B/op, 0 allocs/op | ≤ 1 µs over the bare handler, no allocation |
 | The same with `play_auth` | `BenchmarkHTTPSegmentProtected-8` | 3.2 to 4.6 µs/op, 896 B/op, 7 allocs/op (`token.Verify`'s) | ≤ 5 µs over the bare handler |
 | A playlist rewrite | `BenchmarkRewrite4K-8` (4 KiB) | 8.9 to 10.7 µs/op at load 4, 11 to 19 µs/op at load 10, 0 allocs/op | ≤ 20 µs |
+
+End to end over loopback, `BenchmarkM64SegmentRequest` (Task 15,
+2026-11-30, same host, Linux 7.0.0-44, Go 1.27.2, load average 0.8; `go
+test -run '^$' -bench M64 -benchmem ./internal/e2e/`) serves a 1 MiB
+segment in 944 µs/op bare (6117 B/op, 71 allocs/op), 890 µs/op behind
+`Service.HTTP` with an open session (6106 B/op, 71 allocs/op) and 910
+µs/op with `play_auth` and a token on every request (7150 B/op, 79
+allocs/op): the gate is inside the noise of the transfer.
 
 The zero-allocation claims are pinned in the gate by
 `testing.AllocsPerRun` tests (`TestAddAllocs`, `TestHTTPSegmentAllocs`).
@@ -3064,8 +3098,16 @@ Items accepted for later, not yet placed in a milestone:
   skips on GStreamers before 1.28; `OS_PEER_LIMITS=1` probes it). With a
   window that does not slide it plays ours, but its first buffer comes 8.5
   to over 12 s in (it finds new segments only at each 2 s MPD refresh while
-  joining 6 s behind the edge with a 10 s buffer). 1.28.2 passes the 12 s
-  pass rule on ours (first buffer after 4 to 6 s), but over 30 to 40 s runs
+  joining 6 s behind the edge with a 10 s buffer). Both 1.24.2 and 1.28.2
+  play a window they join young (M6.4 Task 15: first segment 0, first buffer
+  in about 0.1 s); on 1.28.2 a window a few evicted segments in still
+  played and one past about 8 evicted got no buffer in 12 s, so what
+  decides a join is how far eviction has gone, not the number of Periods.
+  1.28.2 passes the 12 s pass rule on ours only when it joins young (first
+  buffer after 4 to 8 s; `TestM4bPlayers` now joins with four of the
+  window's six segments listed: joined at five it failed 2 runs in 8 on
+  1.28.2, at four it passed 12 of 12, first buffer after 6 to 8 s), but
+  over 30 to 40 s runs
   it decoded 300 to 390 video buffers and once jumped forward 17 s (PTS
   14.4 to 31.8), and it stalled on ffmpeg's reference altogether. Our MPDs
   were checked across refreshes (fixed `availabilityStartTime`,
