@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
@@ -296,29 +297,57 @@ func (p *Publisher) Abandon() {
 // Close ends the publish with FCUnpublish and deleteStream, sends FIN and
 // waits up to 2 s for the server to close before closing the socket. After
 // Abandon it only closes the socket.
+//
+// FCUnpublish is the end of the stream, and a server may close as soon as
+// it reads it, with deleteStream unread or still on the way: its kernel
+// then resets the connection, and deleteStream fails with EPIPE or
+// ECONNRESET, or the FIN with ENOTCONN. Once FCUnpublish is written, such
+// an error only says the server has gone after the end, and Close returns
+// nil. Every other error is returned, and so is a reset before FCUnpublish:
+// the server went before it was told the stream ended.
 func (p *Publisher) Close() error {
 	p.closeOnce.Do(func() {
 		var err error
 		if !p.abandoned.Load() {
-			err = p.command(0, "FCUnpublish", txnFCUnpublish, nil, p.stream)
-			if err == nil {
-				err = p.command(0, "deleteStream", txnDeleteStream, nil, float64(p.streamID))
-			}
-			if cw, ok := p.conn.(interface{ CloseWrite() error }); ok && err == nil {
-				err = cw.CloseWrite()
-				select {
-				case <-p.drained:
-				case <-time.After(closeWait):
-				}
-			}
+			err = p.goodbye()
 		}
-		if cerr := p.conn.Close(); err == nil {
-			err = cerr
+		if cerr := p.conn.Close(); err == nil && cerr != nil {
+			err = fmt.Errorf("rtmptest: close: %w", cerr)
 		}
 		<-p.drained
 		p.closeErr = err
 	})
 	return p.closeErr
+}
+
+// goodbye sends FCUnpublish, deleteStream and FIN, then waits up to 2 s for
+// the server to close.
+func (p *Publisher) goodbye() error {
+	if err := p.command(0, "FCUnpublish", txnFCUnpublish, nil, p.stream); err != nil {
+		return err
+	}
+	err := p.command(0, "deleteStream", txnDeleteStream, nil, float64(p.streamID))
+	if cw, ok := p.conn.(interface{ CloseWrite() error }); ok && err == nil {
+		if err = cw.CloseWrite(); err != nil {
+			err = fmt.Errorf("rtmptest: close: %w", err)
+		} else {
+			select {
+			case <-p.drained:
+			case <-time.After(closeWait):
+			}
+		}
+	}
+	if err != nil && !peerGone(err) {
+		return err
+	}
+	return nil
+}
+
+// peerGone reports whether err says the peer has reset the connection:
+// EPIPE or ECONNRESET from a write, ENOTCONN from shutdown. net.ErrClosed
+// is not one: only our own Close (or ctx's) causes it.
+func peerGone(err error) bool {
+	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ENOTCONN)
 }
 
 // Publish dials rawURL, sends tags (script tags behind "@setDataFrame") and
