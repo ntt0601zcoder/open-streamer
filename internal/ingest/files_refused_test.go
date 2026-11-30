@@ -34,7 +34,9 @@ func TestParseRefusesFiles(t *testing.T) {
 	assert.NotContains(t, err.Error(), vSecret, "the URL is redacted")
 
 	// The other forms are shown as Redact shows them: the scheme in lower case, an unparsable URL as <invalid url>.
-	for _, u := range append(written, "FILE:///a.ts", "File://evil/a.ts", "file://", "file:///a b%zz") {
+	// A "://" in the query or the fragment does not hide the file scheme url.Parse finds.
+	hidden := []string{"file:/srv/a.ts?x=://", "file:/srv/a.ts#://", "FILE:/srv/a.ts?a=://b", "file:/a://b"}
+	for _, u := range append(append(written, hidden...), "FILE:///a.ts", "File://evil/a.ts", "file://", "file:///a b%zz") {
 		_, err := Parse(u)
 		require.ErrorIs(t, err, ErrFileInput, u)
 		assert.EqualError(t, err, fileRefusal(u), u)
@@ -64,6 +66,9 @@ func TestParseRefusesFiles(t *testing.T) {
 		{"FILE://" + slash, Spec{Pace: true}},
 		{"file://localhost" + slash, Spec{Pace: true}},
 		{"file://" + slash + "?loop=1&pace=0", Spec{}},
+		{"file:" + slash + "?x=://", Spec{Pace: true}},
+		{"file:" + slash + "#://", Spec{Pace: true}},
+		{"FILE:" + slash + "?a=://b", Spec{Pace: true}},
 	} {
 		_, err := Parse(tt.url)
 		require.ErrorIs(t, err, ErrFileInput, tt.url)

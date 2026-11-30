@@ -14,7 +14,7 @@ import (
 // ParseDev accepts, Parse refuses (R-V6, R-V7), and OpenDev reads one.
 func TestDevSeam(t *testing.T) {
 	p := fixtureAbs(t, "h264_aac.ts")
-	for _, u := range []string{p, "file://" + p + "?loop=1&pace=0"} {
+	for _, u := range []string{p, "file://" + p + "?loop=1&pace=0", "file:" + p + "?x=://", "file:" + p + "#://", "FILE:" + p + "?a=://b"} {
 		_, err := ParseDev(u)
 		require.NoError(t, err, u)
 		_, err = Parse(u)

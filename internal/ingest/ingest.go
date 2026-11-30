@@ -185,10 +185,13 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	if rawURL == "" {
 		return parsed{}, errors.New("ingest: parse: empty url")
 	}
-	i := strings.Index(rawURL, "://")
-	if !files && (i < 0 || strings.EqualFold(rawURL[:i], schemeFile)) {
+	refuseFile := func() (parsed, error) {
 		return parsed{}, fmt.Errorf("ingest: parse %s: %w", Redact(rawURL),
 			&reasonError{reason: fileInputReason, err: ErrFileInput})
+	}
+	i := strings.Index(rawURL, "://")
+	if !files && (i < 0 || strings.EqualFold(rawURL[:i], schemeFile)) {
+		return refuseFile()
 	}
 	if i < 0 {
 		return parsed{scheme: schemeFile, path: rawURL, spec: Spec{Pace: true}}, nil
@@ -202,6 +205,11 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	}
 	p := parsed{u: u}
 	p.scheme, p.insecure = splitScheme(strings.ToLower(u.Scheme))
+	// The scheme url.Parse finds decides, not the text before the first "://":
+	// "file:/a.ts?x=://" is a file URL whose "://" is in its query.
+	if !files && p.scheme == schemeFile {
+		return refuseFile()
+	}
 	q := u.Query()
 	fail := func(format string, args ...any) (parsed, error) {
 		return parsed{}, fmt.Errorf("ingest: parse %s: %s", Redact(rawURL), fmt.Sprintf(format, args...))

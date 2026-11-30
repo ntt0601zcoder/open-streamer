@@ -33,6 +33,9 @@ var devRows = []struct {
 	{"file:///tmp/a.ts?loop=1", Spec{Pace: true}},
 	{"file:///tmp/a.ts?loop=1&pace=0", Spec{}},
 	{"file:///tmp/a.ts?pace=1", Spec{Pace: true}},
+	{"file:/tmp/a.ts?x=://", Spec{Pace: true}}, // the "://" is in the query
+	{"file:/tmp/a.ts#://", Spec{Pace: true}},
+	{"FILE:/tmp/a.ts?a=://b&pace=0", Spec{}},
 }
 
 // devBad are local file forms ParseDev refuses, as HEAD's Parse did.

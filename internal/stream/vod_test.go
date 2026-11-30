@@ -111,7 +111,7 @@ func TestCheckRefusesFiles(t *testing.T) {
 		if seam {
 			env.Open = newScript(t).Open
 		}
-		for _, u := range []string{"/srv/a.ts", "file:///srv/a.ts?loop=1"} {
+		for _, u := range []string{"/srv/a.ts", "file:///srv/a.ts?loop=1", "file:/etc/passwd?x=://", "file:/etc/passwd#://"} {
 			err := Check(withInputs(camSpec(), u), env)
 			require.EqualError(t, err, "stream: check: inputs[0]: ingest: parse "+u+": "+refusal+
 				"; the VOD mounts are: clips, movies", "seam %v", seam)
@@ -127,8 +127,19 @@ func TestCheckRefusesFiles(t *testing.T) {
 			"; no VOD mount is configured (add one under vod: in the config)", "seam %v", seam)
 	}
 
+	// The mounts are checked before the options: a VOD input with a missing mount and an option its file refuses
+	// reports the mount.
+	sp := camSpec()
+	sp.Inputs = []spec.Input{{URL: "films://a.mp4", Program: 2}}
+	err := Check(sp, served(Env{VOD: m}))
+	require.EqualError(t, err, `stream: check: inputs[0]: ingest: vod: films://a.mp4: no VOD mount is named "films"; `+
+		"the VOD mounts are: clips, movies")
+	sp.Inputs[0].URL = "movies://a.mp4"
+	require.ErrorContains(t, Check(sp, served(Env{VOD: m})), "program and pids are for MPEG-TS inputs",
+		"with the mount there, the option is refused")
+
 	r := newMrig(t, func(e *Env) { e.VOD = m })
-	err := r.refuse(withInputs(named("a"), "/srv/a.ts"))
+	err = r.refuse(withInputs(named("a"), "/srv/a.ts"))
 	require.ErrorIs(t, err, ErrInvalid)
 	require.ErrorIs(t, err, ingest.ErrFileInput)
 	assert.EqualError(t, err, `stream "a": check: inputs[0]: ingest: parse /srv/a.ts: `+refusal+

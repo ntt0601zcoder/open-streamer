@@ -17,6 +17,24 @@ import (
 // devNames are the identifiers of the local file forms (R-V7).
 var devNames = map[string]bool{"ParseDev": true, "OpenDev": true}
 
+// devPaths are ingest's internal functions whose last argument, files, admits the local file forms: a call of one
+// with a literal true is ParseDev's or OpenDev's path.
+var devPaths = map[string]bool{"parseURL": true, "parseInput": true, "openInput": true}
+
+// devCall reports whether n is a call of a devPaths function whose last argument is the literal true.
+func devCall(n ast.Node) bool {
+	c, ok := n.(*ast.CallExpr)
+	if !ok || len(c.Args) == 0 {
+		return false
+	}
+	fn, ok := c.Fun.(*ast.Ident)
+	if !ok || !devPaths[fn.Name] {
+		return false
+	}
+	last, ok := c.Args[len(c.Args)-1].(*ast.Ident)
+	return ok && last.Name == "true"
+}
+
 // moduleRoot returns the directory of the go.mod above the working directory.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
@@ -32,8 +50,8 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// devRefs returns the identifiers named ParseDev or OpenDev in every non-test .go file under root, by the file's
-// slash path relative to root. It skips what the go tool skips (testdata, and directories starting with "." or
+// devRefs counts the identifiers named ParseDev or OpenDev, and the calls of parseURL, parseInput and openInput with
+// files true, in every non-test .go file under root, by the file's slash path relative to root. It skips what the go tool skips (testdata, and directories starting with "." or
 // "_") and any directory that holds a module of its own.
 func devRefs(t *testing.T, root string) map[string]int {
 	t.Helper()
@@ -68,7 +86,7 @@ func devRefs(t *testing.T, root string) map[string]int {
 			return err
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && devNames[id.Name] {
+			if id, ok := n.(*ast.Ident); ok && devNames[id.Name] || devCall(n) {
 				refs[filepath.ToSlash(rel)]++
 			}
 			return true
@@ -92,7 +110,7 @@ func TestDevOnlyInTools(t *testing.T) {
 		assert.True(t, devAllowed(rel), "%s names ParseDev or OpenDev %d times: only cmd/osdev may read local files", rel, n)
 	}
 	// The walk sees what it must: the declarations and osdev's uses.
-	assert.Equal(t, 2, refs["internal/ingest/dev.go"], "the two declarations")
+	assert.Equal(t, 4, refs["internal/ingest/dev.go"], "the two declarations, and their calls with files true")
 	assert.Positive(t, refs["cmd/osdev/main.go"], "osdev reads local files")
 }
 
@@ -107,13 +125,17 @@ func TestDevRefsFindsStrays(t *testing.T) {
 	write("go.mod", "module x\n")
 	write("internal/a/a.go", "package a\n\nimport \"x/internal/ingest\"\n\nvar _ = ingest.ParseDev\n")
 	write("internal/ingest/b.go", "package ingest\n\nvar _ = OpenDev\n")
+	write("internal/ingest/e.go", "package ingest\n\nvar _, _ = parseURL(u, true)\nvar _, _ = parseURL(u, false)\n"+
+		"var _, _ = parseInput(in, files)\nfunc f() { _, _ = openInput(ctx, in, env, true) }\n")
 	write("internal/a/a_test.go", "package a\n\nvar _ = ingest.OpenDev\n")
 	write("internal/a/testdata/c.go", "package c\n\nvar _ = ingest.OpenDev\n")
 	write("other/go.mod", "module y\n")
 	write("other/d.go", "package d\n\nvar _ = ingest.OpenDev\n")
 	write("cmd/osdev/main.go", "package main\n\nvar _ = ingest.ParseDev\n")
 	refs := devRefs(t, root)
-	assert.Equal(t, map[string]int{"internal/a/a.go": 1, "internal/ingest/b.go": 1, "cmd/osdev/main.go": 1}, refs)
+	assert.Equal(t, map[string]int{
+		"internal/a/a.go": 1, "internal/ingest/b.go": 1, "internal/ingest/e.go": 2, "cmd/osdev/main.go": 1,
+	}, refs)
 	assert.False(t, devAllowed("internal/a/a.go"))
 	assert.False(t, devAllowed("internal/ingest/b.go"))
 	assert.True(t, devAllowed("cmd/osdev/main.go"))
