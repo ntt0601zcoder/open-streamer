@@ -1467,6 +1467,35 @@ func FuzzMask(f *testing.F) {
 			f.Add([]byte(flow+", X-K: v} # Cookie: old\n"), uint16(len(flow)), uint8(which), sep)
 		}
 	}
+	// R-W8: the webhooks block of TestMaskWebhooks, in block and flow form,
+	// the URL planted at the secret's value, at a secret's comment line and
+	// at the end; then each shape of a comment line the secret entry reads
+	// (and one it does not), alone and after a target, the URL after it.
+	for _, text := range []string{head() + maskHooks, head() + maskHooksFlow} {
+		at := []int{strings.Index(text, "SECRETVALUE1"), strings.Index(text, "SECRETVALUE2"), len(text)}
+		for which := range len(fuzzURLs) + 1 {
+			for _, sep := range []uint8{0, 1, 2, 8} {
+				for _, i := range at {
+					f.Add([]byte(text), uint16(i), uint8(which), sep)
+				}
+			}
+		}
+	}
+	secretShapes := []string{
+		"# secret:", "#   secret:", "# - secret =", "# {name: a, secret:", "# client_secret:", "#secret=",
+		"# 'secret':", "# \"SECRET\" =", "# x secret:", "# a\u0085secret:", "secret: x #secret:",
+	}
+	target := "webhooks:\n  targets:\n    - name: ops\n      url: https://h/x\n"
+	for which := range len(fuzzURLs) + 1 {
+		for _, sep := range []uint8{0, 8} {
+			for _, line := range secretShapes {
+				f.Add([]byte(line), uint16(len(line)), uint8(which), sep)
+				f.Add([]byte(target+"      "+line), uint16(len(target)+6+len(line)), uint8(which), sep)
+			}
+			block := target + "      secret:"
+			f.Add([]byte(block), uint16(len(block)), uint8(which), sep)
+		}
+	}
 	seps := []string{" ", "\n", "\n# ", " # ", "\r\n", "\t", "#", ",#"}
 	f.Fuzz(func(t *testing.T, text []byte, pos uint16, which, sep uint8) {
 		if len(text) > 1<<12 {

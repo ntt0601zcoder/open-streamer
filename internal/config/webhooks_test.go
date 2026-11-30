@@ -302,3 +302,30 @@ func TestTargetRef(t *testing.T) {
 	long := strings.Repeat("N", 70)
 	assert.Equal(t, fmt.Sprintf("webhooks.targets[0] (%q)", long[:64]+"…"), targetRef(0, entry("{name: "+long+"}")))
 }
+
+// Task 3's review, minor items: a control byte in file_root or file is
+// refused, the root's error is not hidden by the cap on targets, and a
+// document without a webhooks section encodes without one.
+func TestWebhooksMinor(t *testing.T) {
+	got := hookErrors(t, head()+"webhooks:\n  file_root: \"/srv/ho\\x01oks\"\n  targets: [{name: a, url: 'http://h/'}]\n")
+	assert.Equal(t, []string{"webhooks.file_root: holds a control byte"}, got)
+	got = hookErrors(t, head()+"webhooks:\n  file_root: /srv/hooks\n  targets: [{name: audit, file: \"/srv/hooks/a\\nb\"}]\n")
+	assert.Equal(t, []string{"webhooks.targets[0] (audit).file: holds a control byte"}, got)
+	got = hookErrors(t, head()+"webhooks:\n  file_root: /srv/hooks\n  targets: [{name: audit, file: \"/srv/hooks/a\\tb\"}]\n")
+	assert.Equal(t, []string{"webhooks.targets[0] (audit).file: holds a control byte"}, got)
+	parseOK(t, head()+"webhooks:\n  file_root: /srv/hooks\n  targets: [{name: audit, file: \"/srv/hooks/a\\x7fb c\"}]\n")
+
+	many := make([]string, MaxWebhookTargets+1)
+	for i := range many {
+		many[i] = "{name: t" + strconv.Itoa(i) + ", url: 'http://h/'}"
+	}
+	got = hookErrors(t, hookText("relative", many...))
+	assert.Equal(t, []string{"webhooks.file_root: want an absolute path", "webhooks.targets: 33 targets, want at most 32"}, got)
+
+	out, err := yaml.Marshal(Document{Version: 1})
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "webhooks")
+	out, err = yaml.Marshal(Document{Version: 1, Webhooks: Webhooks{FileRoot: "/srv/hooks"}})
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "webhooks:\n    file_root: /srv/hooks\n")
+}

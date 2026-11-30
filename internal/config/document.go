@@ -45,7 +45,7 @@ type Document struct {
 	Server   Server        `yaml:"server"`
 	Users    []User        `yaml:"users"`
 	VOD      []vod.Mount   `yaml:"vod,omitempty"`
-	Webhooks Webhooks      `yaml:"webhooks"`
+	Webhooks Webhooks      `yaml:"webhooks,omitempty"`
 	Streams  []spec.Stream `yaml:"streams"`
 }
 

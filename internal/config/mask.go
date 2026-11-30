@@ -17,9 +17,17 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
-// passphraseKey is the key whose value Mask hides whole and Unmask
-// resolves.
+// passphraseKey is the key of a stream's SRT passphrase, whose value Mask
+// hides whole and Unmask resolves.
 const passphraseKey = "srt_passphrase"
+
+// secretKeys are the keys under which Mask hides every scalar, in any case,
+// anywhere, and after which it hides the rest of a comment's line
+// (passRests). srt_passphrase's comment rule is today's; every other key
+// must not follow a token character (but a quote or a '#'), so a comment's
+// client_secret: is not taken by the secret entry. A later section adds
+// its write-only key here and a resolver to resolvers, nothing else (X6a).
+var secretKeys = []string{passphraseKey, secretKey}
 
 // headersKey is the key under which Mask hides every value.
 const headersKey = "headers"
@@ -41,12 +49,13 @@ func ETag(text []byte) string {
 // keys and values, each URL-shaped token whose redact.URL form carries a
 // mask is replaced by that form, a value that starts with a URL is also
 // judged whole (maskValue), and a scalar holding a token redact.URL
-// cannot parse becomes redact.Mask whole; every non-empty scalar under an
-// srt_passphrase key, in any case, becomes redact.Mask, and so does every
-// !!binary scalar; under a headers key, in any case, every value becomes
-// redact.Mask and the names of its mapping are shown (R-D10); in every
-// comment each URL-shaped token goes through redact.URL, whatever follows
-// the passphrase key on a line becomes the mask, and so does what
+// cannot parse becomes redact.Mask whole; every non-empty scalar under a
+// key of secretKeys (srt_passphrase, a webhook's secret), in any case and
+// anywhere, becomes redact.Mask, and so does every !!binary scalar; under
+// a headers key, in any case, every value becomes redact.Mask and the
+// names of its mapping are shown (R-D10); in every comment each
+// URL-shaped token goes through redact.URL, whatever follows a key of
+// secretKeys on a line (passRests) becomes the mask, and so does what
 // headerRest finds on a line (R-D11): what follows the word headers, and
 // the value of a lone pair whose name reads as a credential's or a
 // header's. Everything else is copied byte for byte, and a text that needs
@@ -119,22 +128,18 @@ type change struct {
 	old string
 }
 
-// passRests finds the passphrase key in the lines of s, in any ASCII case,
-// with an optional closing quote and a ':' or '=' after it, and returns
-// what follows each on its line: the first on a line, since what follows
-// it runs to the line's end. A line ends at any of YAML's line breaks.
+// passRests finds the keys of secretKeys in the lines of s, in any ASCII
+// case, each where keyAt finds it, with an optional closing quote and a
+// ':' or '=' after it, and returns what follows each on its line: the
+// first on a line, since what follows it runs to the line's end. A line
+// ends at any of YAML's line breaks.
 func passRests(s string) []span {
 	var out []span
 	for i := 0; i < len(s); i++ {
-		if s[i] != '_' {
+		j, ok := keyAt(s, i)
+		if !ok {
 			continue
 		}
-		const before, after = "srt", "passphrase"
-		if i < len(before) || len(s)-i-1 < len(after) ||
-			!strings.EqualFold(s[i-len(before):i], before) || !strings.EqualFold(s[i+1:i+1+len(after)], after) {
-			continue
-		}
-		j := i + 1 + len(after)
 		if j < len(s) && (s[j] == '"' || s[j] == '\'') {
 			j++
 		}
@@ -152,6 +157,44 @@ func passRests(s string) []span {
 		i = end - 1
 	}
 	return out
+}
+
+// keyAt reports whether a key of secretKeys is written at s[i:], in any
+// ASCII case, and returns where it ends. Bytes are folded by themselves,
+// never as runes of another length. srt_passphrase may follow anything;
+// every other key follows the text's start or a byte that is no token
+// character, a quote or a '#' (headerRest's rule a).
+func keyAt(s string, i int) (end int, ok bool) {
+	for _, k := range secretKeys {
+		if len(s)-i < len(k) || !strings.EqualFold(s[i:i+len(k)], k) {
+			continue
+		}
+		if k != passphraseKey && i > 0 && tokenChar(s[i-1]) && s[i-1] != '\'' && s[i-1] != '#' {
+			continue
+		}
+		return i + len(k), true
+	}
+	return 0, false
+}
+
+// mayHoldKey reports whether s may hold a key of secretKeys for passRests:
+// it holds a '_', as srt_passphrase does, or another key in any ASCII case.
+// A text it reports false for has no rest passRests would find.
+func mayHoldKey(s string) bool {
+	if strings.Contains(s, "_") {
+		return true
+	}
+	for _, k := range secretKeys {
+		if strings.Contains(k, "_") {
+			continue // the '_' already answered
+		}
+		for i := 0; i+len(k) <= len(s); i++ {
+			if strings.EqualFold(s[i:i+len(k)], k) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // wideBreak is the length of the NEL, LS or PS that s starts with, or 0.
@@ -310,13 +353,32 @@ func (m *masker) node(n *yaml.Node) {
 // binaryTag is the tag of a scalar written in base64.
 const binaryTag = "!!binary"
 
-// passKey reports whether the mapping key k is srt_passphrase (keyIs).
-func passKey(k *yaml.Node) bool { return keyIs(k, passphraseKey) }
+// passKey reports whether the mapping key k is one of secretKeys (keyIs).
+func passKey(k *yaml.Node) bool {
+	text, ok := keyText(k)
+	if !ok {
+		return false
+	}
+	for _, name := range secretKeys {
+		if strings.EqualFold(text, name) {
+			return true
+		}
+	}
+	return false
+}
 
 // keyIs reports whether the mapping key k is the key named name as the
 // decoder reads it: in any case, also behind an alias or written in
 // base64.
 func keyIs(k *yaml.Node, name string) bool {
+	text, ok := keyText(k)
+	return ok && strings.EqualFold(text, name)
+}
+
+// keyText is the text of the mapping key k as the decoder reads it, behind
+// an alias or written in base64; ok is false when k is no scalar or its
+// base64 does not decode.
+func keyText(k *yaml.Node) (text string, ok bool) {
 	for range 8 {
 		if k.Kind != yaml.AliasNode || k.Alias == nil {
 			break
@@ -324,17 +386,17 @@ func keyIs(k *yaml.Node, name string) bool {
 		k = k.Alias
 	}
 	if k.Kind != yaml.ScalarNode {
-		return false
+		return "", false
 	}
-	text := k.Value
+	text = k.Value
 	if k.ShortTag() == binaryTag {
 		b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(text), ""))
 		if err != nil {
-			return false
+			return "", false
 		}
 		text = string(b)
 	}
-	return strings.EqualFold(text, name)
+	return text, true
 }
 
 // headers hides the values under the value v of a headers key (R-D10).
@@ -378,7 +440,7 @@ func (m *masker) headers(v *yaml.Node) {
 	}
 }
 
-// under hides everything under the value v of an srt_passphrase key: every
+// under hides everything under the value v of a key of secretKeys: every
 // scalar that is not empty, keys included, whatever v's shape (a scalar, a
 // list, a mapping, an alias of any of them), and the line comments beside
 // them, where an old passphrase is often left. A plain null stays.
@@ -458,7 +520,8 @@ func scalarText(n *yaml.Node) string {
 // (commentLine).
 func (m *masker) comment(c string) string {
 	if !strings.Contains(c, "://") && !strings.Contains(c, "_") && !strings.ContainsAny(c, ":=") {
-		// No URL, no passphrase key, and nothing headerRest could find.
+		// No URL, no ':' or '=' that a key of secretKeys or headerRest
+		// needs after it.
 		return c
 	}
 	lines := strings.Split(c, "\n")
@@ -477,7 +540,7 @@ func (m *masker) comment(c string) string {
 // is redacted (commentToken); then, as a scalar's value
 // is judged whole, what runs from a token to the end of the line is
 // (restOfLine): a commented-out URL whose secret holds a space; then
-// whatever follows the passphrase key is hidden (maskPassText); then what
+// whatever follows a key of secretKeys is hidden (maskPassText); then what
 // headerRest finds is (maskHeaderText). That is
 // repeated until nothing changes, and a line that does not settle is
 // hidden whole: what a comment shows is what the scan accepts of a line.
@@ -491,7 +554,7 @@ func (s *scan) commentLine(line string) string {
 // "http://h/x#start-offset=10", and rule b' of headerRest, which reads the
 // line from its '#', is not applied there. Every other rule is, as before.
 func (s *scan) regionLine(line string, comment bool) string {
-	if !strings.Contains(line, "://") && !strings.Contains(line, "_") {
+	if !strings.Contains(line, "://") && !mayHoldKey(line) {
 		// Only the header rule can apply: it reads the line once.
 		return maskHeaderText(line, comment)
 	}
@@ -726,11 +789,11 @@ func restOfLine(line string) string {
 	return line
 }
 
-// maskPassText returns the comment c with whatever follows the passphrase
-// key and its ':' or '=' on a line replaced by the mask: a passphrase
-// commented out, or noted beside its replacement.
+// maskPassText returns the comment c with whatever follows a key of
+// secretKeys and its ':' or '=' on a line (passRests) replaced by the mask:
+// a passphrase or a secret commented out, or noted beside its replacement.
 func maskPassText(c string) string {
-	if !strings.Contains(c, "_") {
+	if !mayHoldKey(c) {
 		return c
 	}
 	var b strings.Builder
@@ -750,7 +813,7 @@ func maskPassText(c string) string {
 	return b.String()
 }
 
-// passTextShown reports whether rest, what follows the passphrase key on
+// passTextShown reports whether rest, what follows a key of secretKeys on
 // a line, may be shown: nothing, or the mask.
 func passTextShown(rest string) bool {
 	rest = strings.Trim(rest, " \t")
@@ -1145,7 +1208,7 @@ var wideBreaks = [][]byte{{0xC2, 0x85}, {0xE2, 0x80, 0xA8}, {0xE2, 0x80, 0xA9}}
 
 // rawClean is the postcondition on the bytes (R-T8): no URL-shaped token
 // of text has something to hide (cleanRaw), and no '#' is followed on its
-// line by the passphrase key with anything but the mask after it. root is
+// line by a key of secretKeys with anything but the mask after it. root is
 // text decoded. The bytes of a double-quoted scalar are not judged: that
 // scalar's value was, in the tree; what follows its closing quote is
 // judged as a token of its own. A text in UTF-16 is never clean: its
@@ -1616,6 +1679,18 @@ func quoteHidable(root *yaml.Node) {
 // an inputs entry's headers mapping that are the bare mask are the one
 // exception, and a header's name, a headers key that holds no mapping and
 // a headers key of a push entry are not.
+//
+// The targets of the webhooks section are resolved in the same write
+// (resolveWebhooks, R-W8): each against the stored target of its name, its
+// url by spec.KeepSecrets, its secret by spec.KeepPassphrase only when the
+// resolved URL has the stored target's origin, and its header values by
+// spec.KeepHeaders only when the resolved URL is the stored one. A mask it
+// cannot replace is refused as "webhooks.targets[0] (ops).secret: holds the
+// redaction mask and the stored target has no one secret it stands for;
+// send the real value", and a mask anywhere else in a target entry refuses
+// it whole, as "webhooks.targets[0] (ops)". Every section's refusals are
+// reported together, in the order of resolvers.
+//
 // Nothing else is looked at: a mask under any other key is stored as
 // sent. The values are written in place, and the result is decoded and
 // compared; when one cannot be written in place the document is
@@ -1645,11 +1720,8 @@ func UnmaskWith(sent, stored, shown []byte) ([]byte, error) {
 	if root == nil {
 		return sent, nil
 	}
-	var kept *yaml.Node
-	if r := tree(stored); r != nil {
-		kept = streamsNode(r)
-	}
-	changes, refused := resolve(streamsNode(root), kept)
+	kept := tree(stored) // nil when stored is not YAML
+	changes, refused := resolveAll(root, kept)
 	if len(refused) > 0 {
 		return nil, Errors(cappedErrors(refused))
 	}
@@ -1673,15 +1745,46 @@ func UnmaskWith(sent, stored, shown []byte) ([]byte, error) {
 }
 
 // unresolved reports whether text, which Unmask is about to return after
-// encoding it, does not decode or still holds a mask in a place Unmask
-// resolves, against the stored entries kept.
+// encoding it, does not decode or still holds a mask in a place a resolver
+// resolves, against the stored document kept (a document root, or nil).
 func unresolved(text []byte, kept *yaml.Node) bool {
 	got := tree(text)
 	if got == nil {
 		return true
 	}
-	changes, refused := resolve(streamsNode(got), kept)
+	changes, refused := resolveAll(got, kept)
 	return len(changes) > 0 || len(refused) > 0
+}
+
+// resolver replaces the masks of one section of the document sent by what
+// the stored document holds; both are document roots, stored may be nil.
+// It returns the scalars it changed and one error per mask it could not
+// replace.
+type resolver func(sent, stored *yaml.Node) (changes []change, refused []error)
+
+// resolvers are run in order by UnmaskWith and by unresolved. A later
+// section appends its resolver function here and its key to secretKeys,
+// nothing else (X6a).
+var resolvers = []resolver{resolveStreams, resolveWebhooks}
+
+// resolveAll runs every resolver on sent against stored and joins what
+// they return, in the order of resolvers.
+func resolveAll(sent, stored *yaml.Node) (changes []change, refused []error) {
+	for _, r := range resolvers {
+		c, e := r(sent, stored)
+		changes, refused = append(changes, c...), append(refused, e...)
+	}
+	return changes, refused
+}
+
+// resolveStreams resolves the masks of the streams section: resolve of
+// the two documents' streams sequences.
+func resolveStreams(sent, stored *yaml.Node) ([]change, []error) {
+	var kept *yaml.Node
+	if stored != nil {
+		kept = streamsNode(stored)
+	}
+	return resolve(streamsNode(sent), kept)
 }
 
 // tree is text decoded, or nil when it is not one YAML document.

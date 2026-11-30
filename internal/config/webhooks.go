@@ -175,10 +175,6 @@ func targetRefName(i int, name string, has bool) string {
 // R-W8's Parse rule, R-W9's lexical rule). It never looks at the file
 // system, and no error quotes a secret, a header value, a URL or a path.
 func (w Webhooks) check() []error {
-	if n := len(w.Targets); n > MaxWebhookTargets {
-		// Not looked at one by one, as the users are not.
-		return []error{fmt.Errorf("webhooks.targets: %d targets, want at most %d", n, MaxWebhookTargets)}
-	}
 	var errs []error
 	rootOK := false
 	if w.FileRoot != "" {
@@ -189,6 +185,11 @@ func (w Webhooks) check() []error {
 		} else {
 			rootOK = true
 		}
+	}
+	if n := len(w.Targets); n > MaxWebhookTargets {
+		// Not looked at one by one, as the users are not; the root's own
+		// error is still reported.
+		return append(errs, fmt.Errorf("webhooks.targets: %d targets, want at most %d", n, MaxWebhookTargets))
 	}
 	type fileOf struct {
 		ref   string
@@ -380,9 +381,15 @@ func checkSecret(s string) error {
 	return nil
 }
 
-// checkAbsClean refuses a path that is not absolute or not clean
-// (filepath.Clean would change it). Its errors never quote the path.
+// checkAbsClean refuses a path that holds a control byte (below 0x20),
+// is not absolute or is not clean (filepath.Clean would change it). Its
+// errors never quote the path.
 func checkAbsClean(p string) error {
+	for i := range len(p) {
+		if p[i] < 0x20 {
+			return errors.New("holds a control byte")
+		}
+	}
 	switch {
 	case !filepath.IsAbs(p):
 		return errors.New("want an absolute path")
