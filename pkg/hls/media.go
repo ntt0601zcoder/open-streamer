@@ -47,6 +47,10 @@ type MediaPlaylist struct {
 	Independent             bool
 	Segments                []Segment
 	Ended                   bool
+	// Type is EXT-X-PLAYLIST-TYPE: "", "VOD" or "EVENT". Encode writes the
+	// tag after EXT-X-TARGETDURATION when it is not empty; ParseMedia reads it
+	// and refuses any other value.
+	Type string
 }
 
 // Encode renders the playlist. EXT-X-MAP and EXT-X-KEY are written on the
@@ -58,6 +62,9 @@ func (p MediaPlaylist) Encode() []byte {
 	b.WriteString("#EXTM3U\n")
 	fmt.Fprintf(&b, "#EXT-X-VERSION:%d\n", p.Version)
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", p.TargetDuration)
+	if p.Type != "" {
+		fmt.Fprintf(&b, "#EXT-X-PLAYLIST-TYPE:%s\n", p.Type)
+	}
 	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", p.MediaSequence)
 	if p.DiscontinuitySequence != 0 {
 		fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", p.DiscontinuitySequence)
@@ -100,7 +107,8 @@ func (p MediaPlaylist) Encode() []byte {
 	return []byte(b.String())
 }
 
-// ParseMedia parses a media playlist. Unknown tags are ignored; EXT-X-MAP and
+// ParseMedia parses a media playlist. Unknown tags are ignored; an
+// EXT-X-PLAYLIST-TYPE other than VOD or EVENT is an error. EXT-X-MAP and
 // EXT-X-KEY are carried to every following segment, EXT-X-GAP applies to the
 // next segment only. An EXT-X-BYTERANGE
 // without an offset starts where the previous range of the same URI ended.
@@ -145,6 +153,8 @@ func ParseMedia(b []byte) (MediaPlaylist, error) {
 			p.Version, err = strconv.Atoi(val)
 		case "#EXT-X-TARGETDURATION":
 			p.TargetDuration, err = strconv.Atoi(val)
+		case "#EXT-X-PLAYLIST-TYPE":
+			p.Type, err = parsePlaylistType(val)
 		case "#EXT-X-MEDIA-SEQUENCE":
 			p.MediaSequence, err = strconv.ParseUint(val, 10, 64)
 		case "#EXT-X-DISCONTINUITY-SEQUENCE":
@@ -176,6 +186,15 @@ func ParseMedia(b []byte) (MediaPlaylist, error) {
 		}
 	}
 	return p, nil
+}
+
+// parsePlaylistType accepts the two values RFC 8216 section 4.3.3.5 defines.
+func parsePlaylistType(val string) (string, error) {
+	switch val {
+	case "VOD", "EVENT":
+		return val, nil
+	}
+	return "", errors.New("unknown value")
 }
 
 func parseMapURI(val string) (string, error) {

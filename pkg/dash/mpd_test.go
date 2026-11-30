@@ -241,3 +241,36 @@ func TestMPDAdaptationSetLang(t *testing.T) {
 	assert.Equal(t, "", as.MimeType)
 	assert.Equal(t, "audio/mp4", as.Representations[0].MimeType)
 }
+
+// A static MPD carries mediaPresentationDuration and each Period's duration;
+// zero values write neither attribute.
+func TestStaticMPD(t *testing.T) {
+	m := MPD{
+		Type:                      "static",
+		MediaPresentationDuration: Duration(90 * time.Second),
+		MinBufferTime:             Duration(2 * time.Second),
+		Periods: []Period{
+			{ID: "p1", Start: 0, Duration: Duration(60 * time.Second)},
+			{ID: "p2", Start: Duration(60 * time.Second), Duration: Duration(30 * time.Second)},
+		},
+	}
+	b := m.Encode()
+	s := string(b)
+	assert.Contains(t, s, `mediaPresentationDuration="PT1M30S"`)
+	assert.Contains(t, s, `<Period id="p1" start="PT0S" duration="PT1M">`)
+	assert.Contains(t, s, `<Period id="p2" start="PT1M" duration="PT30S">`)
+
+	got, err := Parse(b)
+	require.NoError(t, err)
+	assert.Equal(t, Duration(90*time.Second), got.MediaPresentationDuration)
+	require.Len(t, got.Periods, 2)
+	assert.Equal(t, Duration(60*time.Second), got.Periods[0].Duration)
+	assert.Equal(t, Duration(30*time.Second), got.Periods[1].Duration)
+	m.Xmlns = NS
+	assert.Equal(t, m, got)
+
+	live := string(sampleMPD().Encode())
+	assert.NotContains(t, live, "mediaPresentationDuration")
+	assert.NotContains(t, live, " duration=")
+	assert.Contains(t, live, `<Period id="p0" start="PT1.5S">`)
+}

@@ -49,6 +49,7 @@ type MPD struct {
 	Xmlns                      string     `xml:"xmlns,attr,omitempty"`
 	Type                       string     `xml:"type,attr,omitempty"`
 	Profiles                   string     `xml:"profiles,attr,omitempty"`
+	MediaPresentationDuration  Duration   `xml:"mediaPresentationDuration,attr,omitempty"`
 	AvailabilityStartTime      *time.Time `xml:"availabilityStartTime,attr,omitempty"`
 	PublishTime                *time.Time `xml:"publishTime,attr,omitempty"`
 	MinimumUpdatePeriod        Duration   `xml:"minimumUpdatePeriod,attr,omitempty"`
@@ -65,10 +66,12 @@ type UTCTiming struct {
 	Value       string `xml:"value,attr,omitempty"`
 }
 
-// Period is a media period. Start is always written, including zero.
+// Period is a media period. Start is always written, including zero;
+// Duration (a static MPD's) only when it is not zero.
 type Period struct {
 	ID             string          `xml:"id,attr,omitempty"`
 	Start          Duration        `xml:"start,attr"`
+	Duration       Duration        `xml:"duration,attr,omitempty"`
 	AdaptationSets []AdaptationSet `xml:"AdaptationSet"`
 }
 

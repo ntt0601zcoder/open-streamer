@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +110,43 @@ func TestParseGap(t *testing.T) {
 	back, err := ParseMedia(out)
 	require.NoError(t, err)
 	assert.Equal(t, p, back)
+}
+
+// EXT-X-PLAYLIST-TYPE is written after EXT-X-TARGETDURATION when set, read
+// back, and an empty Type leaves the playlist byte-identical to before.
+func TestMediaPlaylistType(t *testing.T) {
+	segs := []Segment{
+		{URI: "a.ts", Duration: 2 * time.Second},
+		{URI: "b.ts", Duration: 1500 * time.Millisecond},
+	}
+	vod := MediaPlaylist{Version: 3, TargetDuration: 2, Type: "VOD", Segments: segs, Ended: true}
+	out := string(vod.Encode())
+	assert.Equal(t, 1, strings.Count(out, "#EXT-X-PLAYLIST-TYPE:VOD\n"), out)
+	typ := strings.Index(out, "#EXT-X-PLAYLIST-TYPE:")
+	assert.Greater(t, typ, strings.Index(out, "#EXT-X-TARGETDURATION:"), out)
+	assert.Less(t, typ, strings.Index(out, "#EXTINF:"), out)
+	got, err := ParseMedia([]byte(out))
+	require.NoError(t, err)
+	assert.Equal(t, vod, got)
+
+	event := MediaPlaylist{Version: 3, TargetDuration: 2, Type: "EVENT", Segments: segs}
+	got, err = ParseMedia(event.Encode())
+	require.NoError(t, err)
+	assert.Equal(t, event, got)
+
+	// The bytes Encode wrote before Type existed.
+	plain := vod
+	plain.Type = ""
+	const golden = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n" +
+		"#EXTINF:2.000,\na.ts\n#EXTINF:1.500,\nb.ts\n#EXT-X-ENDLIST\n"
+	assert.Equal(t, golden, string(plain.Encode()))
+	got, err = ParseMedia([]byte(golden))
+	require.NoError(t, err)
+	assert.Empty(t, got.Type)
+
+	// RFC 8216 allows only VOD and EVENT; the error does not quote the value.
+	_, err = ParseMedia([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:LIVE\n#EXTINF:2,\na.ts\n"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "PLAYLIST-TYPE")
+	assert.NotContains(t, err.Error(), "LIVE")
 }
