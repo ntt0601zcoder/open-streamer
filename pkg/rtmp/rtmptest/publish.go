@@ -303,8 +303,11 @@ func (p *Publisher) Abandon() {
 // then resets the connection, and deleteStream fails with EPIPE or
 // ECONNRESET, or the FIN with ENOTCONN. Once FCUnpublish is written, such
 // an error only says the server has gone after the end, and Close returns
-// nil. Every other error is returned, and so is a reset before FCUnpublish:
-// the server went before it was told the stream ended.
+// nil. Every other error is returned. A server whose side had already
+// ended when Close began (it closed or reset before FCUnpublish) went
+// before it was told the stream ended: Close returns an error then, the
+// write's error or, when every write went into the socket buffer, one
+// saying so.
 func (p *Publisher) Close() error {
 	p.closeOnce.Do(func() {
 		var err error
@@ -323,6 +326,14 @@ func (p *Publisher) Close() error {
 // goodbye sends FCUnpublish, deleteStream and FIN, then waits up to 2 s for
 // the server to close.
 func (p *Publisher) goodbye() error {
+	// The drain goroutine ends when the server's side does (FIN or RST), or
+	// when our socket is closed; either way, before FCUnpublish is too soon.
+	early := false
+	select {
+	case <-p.drained:
+		early = true
+	default:
+	}
 	if err := p.command(0, "FCUnpublish", txnFCUnpublish, nil, p.stream); err != nil {
 		return err
 	}
@@ -337,15 +348,26 @@ func (p *Publisher) goodbye() error {
 			}
 		}
 	}
-	if err != nil && !peerGone(err) {
+	switch {
+	case early && err == nil:
+		return errEndedEarly
+	case err != nil && (early || !peerGone(err)):
 		return err
 	}
 	return nil
 }
 
+// errEndedEarly is Close's error when the server's side had ended before
+// FCUnpublish and no write reported it.
+var errEndedEarly = errors.New("rtmptest: close: the server ended the connection before FCUnpublish")
+
 // peerGone reports whether err says the peer has reset the connection:
 // EPIPE or ECONNRESET from a write, ENOTCONN from shutdown. net.ErrClosed
 // is not one: only our own Close (or ctx's) causes it.
+//
+// On Windows a reset surfaces as WSAECONNRESET and the like, which these
+// syscall errnos (invented values there) do not match, so peerGone never
+// matches and Close keeps the old strict behaviour. The tests run on Linux.
 func peerGone(err error) bool {
 	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ENOTCONN)
 }
