@@ -161,29 +161,34 @@ func TestFailedLoginWarning(t *testing.T) {
 func TestRoles(t *testing.T) {
 	e := newEnv(t)
 	want := map[string]auth.Role{
-		"GET /healthz":                             "",
-		"GET /api/v1/version":                      auth.Viewer,
-		"GET /api/v1/openapi.json":                 auth.Viewer,
-		"GET /api/v1/streams":                      auth.Viewer,
-		"GET /api/v1/streams/{name}":               auth.Viewer,
-		"PUT /api/v1/streams/{name}":               auth.Editor,
-		"DELETE /api/v1/streams/{name}":            auth.Editor,
-		"GET /api/v1/streams/{name}/status":        auth.Viewer,
-		"GET /api/v1/streams/{name}/thumbnail.jpg": auth.Viewer,
-		"GET /api/v1/assets":                       auth.Viewer,
-		"GET /api/v1/assets/{name}":                auth.Viewer,
-		"PUT /api/v1/assets/{name}":                auth.Editor,
-		"DELETE /api/v1/assets/{name}":             auth.Editor,
-		"GET /api/v1/config":                       auth.Editor,
-		"PUT /api/v1/config":                       auth.Editor,
-		"GET /api/v1/config/status":                auth.Viewer,
-		"POST /api/v1/reload":                      auth.Editor,
-		"GET /metrics":                             auth.Viewer,
-		"GET /debug/pprof/":                        auth.Editor,
-		"GET /debug/pprof/cmdline":                 auth.Editor,
-		"GET /debug/pprof/profile":                 auth.Editor,
-		"GET /debug/pprof/symbol":                  auth.Editor,
-		"GET /debug/pprof/trace":                   auth.Editor,
+		"GET /healthz":                               "",
+		"GET /api/v1/version":                        auth.Viewer,
+		"GET /api/v1/openapi.json":                   auth.Viewer,
+		"GET /api/v1/streams":                        auth.Viewer,
+		"GET /api/v1/streams/{name}":                 auth.Viewer,
+		"PUT /api/v1/streams/{name}":                 auth.Editor,
+		"DELETE /api/v1/streams/{name}":              auth.Editor,
+		"GET /api/v1/streams/{name}/status":          auth.Viewer,
+		"GET /api/v1/streams/{name}/thumbnail.jpg":   auth.Viewer,
+		"GET /api/v1/assets":                         auth.Viewer,
+		"GET /api/v1/assets/{name}":                  auth.Viewer,
+		"PUT /api/v1/assets/{name}":                  auth.Editor,
+		"DELETE /api/v1/assets/{name}":               auth.Editor,
+		"GET /api/v1/vod":                            auth.Viewer,
+		"GET /api/v1/vod/{mount}/files":              auth.Viewer,
+		"GET /api/v1/vod/{mount}/files/{path...}":    auth.Viewer,
+		"PUT /api/v1/vod/{mount}/files/{path...}":    auth.Editor,
+		"DELETE /api/v1/vod/{mount}/files/{path...}": auth.Editor,
+		"GET /api/v1/config":                         auth.Editor,
+		"PUT /api/v1/config":                         auth.Editor,
+		"GET /api/v1/config/status":                  auth.Viewer,
+		"POST /api/v1/reload":                        auth.Editor,
+		"GET /metrics":                               auth.Viewer,
+		"GET /debug/pprof/":                          auth.Editor,
+		"GET /debug/pprof/cmdline":                   auth.Editor,
+		"GET /debug/pprof/profile":                   auth.Editor,
+		"GET /debug/pprof/symbol":                    auth.Editor,
+		"GET /debug/pprof/trace":                     auth.Editor,
 	}
 	got := map[string]auth.Role{}
 	routes := Routes()
@@ -951,7 +956,7 @@ func TestWritesNeedRequestedBy(t *testing.T) {
 		assert.Less(t, rec.Code, 300, "%s %s: %s", rt.Method, target, rec.Body.String())
 		assert.Len(t, e.be.callList(), 1)
 	}
-	assert.Equal(t, 6, writes, "PUT and DELETE of a stream and of an asset, PUT of the config, POST reload")
+	assert.Equal(t, 8, writes, "PUT and DELETE of a stream, of an asset and of a VOD file, PUT of the config, POST reload")
 
 	// What a cross-site form could send: a bodyless POST with only an
 	// Authorization header.

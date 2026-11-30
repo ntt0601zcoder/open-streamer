@@ -1,5 +1,5 @@
-// Package api is the server's REST API: the streams, the assets, the config
-// editor, the reload, the status documents, the metrics and pprof, behind
+// Package api is the server's REST API: the streams, the assets, the VOD
+// library, the config editor, the reload, the status documents, the metrics and pprof, behind
 // HTTP Basic authentication with two roles (a viewer reads, an editor reads
 // and writes).
 //
@@ -54,6 +54,28 @@
 // http.ServeContent under a write deadline of the same formula for the file's
 // size, and closes it. The asset errors that carry a path (a write, an open,
 // the font probe) are logged and answered with a fixed message.
+//
+// # The VOD library
+//
+// The VOD routes (R-V12) serve Options.VOD, a VODBackend; without one each
+// answers 404 "no VOD library". A mount name no mount can have is a 404
+// without asking the backend; the file's path, {path...}, is decoded by the
+// mux and passed as it is, and the library's vod.CheckPath judges it (an
+// escaped "..", "/" or "\" is refused like a plain one, a literal ".." is
+// the mux's redirect to the cleaned path). A listing and the mounts list
+// used_by by name; a delete is refused by name or by identity
+// (VODInUseError). A raw read takes a place first: at most 8 at once per
+// user and 64 in all, a 5 s wait, then 503 with Retry-After: 1; the users
+// with no read running hold no entry. The file is served with
+// http.ServeContent under the asset rule's write deadline for its size, an
+// inline Content-Disposition and its type by extension. An upload is
+// application/octet-stream of at most vod.MaxFileBytes (a larger
+// Content-Length is a 413 before the backend is asked, a longer body fails
+// its read past the limit), takes one of 2 slots of its own, and has the
+// asset rule's deadlines over its Content-Length. No answer and no log line
+// holds a host path: the errors are mapped to fixed texts, the open file's
+// name is never used, and a file-system error is logged through vod.Cause,
+// which strips the paths.
 //
 // The package starts no goroutine.
 package api

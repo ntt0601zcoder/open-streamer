@@ -59,6 +59,7 @@ type timing struct {
 	per256KiB time.Duration // added per 256 KiB, or part of it, of the body
 	slotWait  time.Duration // the longest an upload waits for a slot
 	writeMore time.Duration // the write deadline of an upload, beyond its read deadline
+	readWait  time.Duration // the longest a raw VOD read waits for a place (R-V12)
 }
 
 var defaultTiming = timing{
@@ -66,6 +67,7 @@ var defaultTiming = timing{
 	per256KiB: time.Second,
 	slotWait:  30 * time.Second,
 	writeMore: 60 * time.Second,
+	readWait:  5 * time.Second,
 }
 
 // deadline is the time a body of n bytes may take to cross the wire: 30 s
@@ -133,13 +135,13 @@ func (a *API) getAsset(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", inf.Modified, f)
 }
 
-// takeSlot waits for an upload slot: at most slotWait, and never past the
-// request's context. On false it has answered.
-func (a *API) takeSlot(ctx context.Context, w http.ResponseWriter) bool {
+// takeSlot waits for an upload slot of slots: at most slotWait, and never
+// past the request's context. On false it has answered.
+func (a *API) takeSlot(ctx context.Context, w http.ResponseWriter, slots chan struct{}) bool {
 	t := time.NewTimer(a.timing.slotWait)
 	defer t.Stop()
 	select {
-	case a.slots <- struct{}{}:
+	case slots <- struct{}{}:
 		return true
 	case <-ctx.Done():
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the request was cancelled", nil)
@@ -173,7 +175,7 @@ func (a *API) putAsset(w http.ResponseWriter, r *http.Request) {
 		tooLarge(w, limit)
 		return
 	}
-	if !a.takeSlot(r.Context(), w) {
+	if !a.takeSlot(r.Context(), w, a.slots) {
 		return
 	}
 	defer func() { <-a.slots }()

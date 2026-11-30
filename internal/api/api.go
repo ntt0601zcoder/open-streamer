@@ -25,6 +25,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
 // Backend is the server behind the API. Every write goes through its one
@@ -100,6 +101,8 @@ type Options struct {
 	Version string
 	Logger  *slog.Logger // nil discards
 	Now     func() time.Time
+	// VOD is the VOD library (R-V12); nil answers every VOD route 404.
+	VOD VODBackend
 }
 
 // Route is one route of the API. Role "" means open.
@@ -137,6 +140,11 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, pathAsset, auth.Viewer}, http.HandlerFunc(a.getAsset)},
 		{Route{http.MethodPut, pathAsset, auth.Editor}, http.HandlerFunc(a.putAsset)},
 		{Route{http.MethodDelete, pathAsset, auth.Editor}, http.HandlerFunc(a.deleteAsset)},
+		{Route{http.MethodGet, pathVOD, auth.Viewer}, http.HandlerFunc(a.listVODMounts)},
+		{Route{http.MethodGet, pathVODFiles, auth.Viewer}, http.HandlerFunc(a.listVODFiles)},
+		{Route{http.MethodGet, pathVODFile, auth.Viewer}, http.HandlerFunc(a.getVODFile)},
+		{Route{http.MethodPut, pathVODFile, auth.Editor}, http.HandlerFunc(a.putVODFile)},
+		{Route{http.MethodDelete, pathVODFile, auth.Editor}, http.HandlerFunc(a.deleteVODFile)},
 		{Route{http.MethodGet, pathConfig, auth.Editor}, http.HandlerFunc(a.getConfig)},
 		{Route{http.MethodPut, pathConfig, auth.Editor}, http.HandlerFunc(a.putConfig)},
 		{Route{http.MethodGet, pathConfig + "/status", auth.Viewer}, http.HandlerFunc(a.configStatus)},
@@ -178,6 +186,10 @@ type API struct {
 	slots  chan struct{}    // the asset uploads that hold a slot
 	timing timing
 
+	vodSlots chan struct{} // the VOD uploads that hold a slot
+	vodReads *readBound    // the raw VOD reads running, per user and in all
+	vodLimit int64         // the largest VOD upload; a seam, vod.MaxFileBytes
+
 	authFailures, authBlocked atomic.Uint64
 
 	mu       sync.Mutex
@@ -213,6 +225,9 @@ func New(opt Options) (*API, error) {
 		requests: make(map[series]uint64),
 		slots:    make(chan struct{}, uploadSlots),
 		timing:   defaultTiming,
+		vodSlots: make(chan struct{}, vodUploadSlots),
+		vodReads: newReadBound(vodReadsPerUser, vodReadsTotal),
+		vodLimit: vod.MaxFileBytes,
 	}
 	if a.log == nil {
 		a.log = slog.New(slog.DiscardHandler)

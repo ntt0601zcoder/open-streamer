@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/asset"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
 // The codes of the error document.
@@ -40,6 +43,10 @@ const (
 	codeAssetWrite   = "asset_write_failed"
 	codeProbeFailed  = "probe_failed"
 	codeSkipped      = "config_invalid_entries"
+	codeVODInUse     = "vod_file_in_use"
+	codeInvalidVOD   = "invalid_vod_file"
+	codeVODFull      = "vod_full"
+	codeVODWrite     = "vod_write_failed"
 
 	msgInternal = "internal error"
 )
@@ -228,4 +235,75 @@ func split(err error) []error {
 		}
 	}
 	return []error{err}
+}
+
+// vodDetail returns what follows sentinel's text in err's, the fixed
+// detail internal/vod adds ("<sentinel>: <detail>"), or "".
+func vodDetail(err, sentinel error) string {
+	_, detail, ok := strings.Cut(err.Error(), sentinel.Error()+": ")
+	if !ok {
+		return ""
+	}
+	return detail
+}
+
+// vodFail answers with the row of R-V12's error table err belongs to;
+// missing is the text of a path that names nothing. No text of an error of
+// the file system is shown: those are logged through vod.Cause, which
+// strips the host paths.
+func (a *API) vodFail(w http.ResponseWriter, r *http.Request, err error, missing string) {
+	var (
+		noMount  *vod.NoMountError
+		bad      *vod.PathError
+		conflict *vod.ConflictError
+		inUse    *VODInUseError
+		tooBig   *http.MaxBytesError
+	)
+	switch {
+	case errors.As(err, &noMount):
+		writeError(w, http.StatusNotFound, codeNotFound, "no such VOD mount", nil)
+	case errors.As(err, &bad):
+		writeError(w, http.StatusNotFound, codeNotFound, "no VOD file can have this path: "+bad.Reason, nil)
+	case errors.Is(err, vod.ErrIO):
+		a.log.Error("api: the VOD file system failed", "error", logging.Scrub(vod.Cause(err).Error()))
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the file system failed; the cause is in the server's log", nil)
+	case errors.Is(err, vod.ErrUnavailable):
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the directory of the VOD mount cannot be opened", nil)
+	case errors.As(err, &conflict):
+		writeError(w, http.StatusConflict, codeConflict, conflict.Reason, nil)
+	case errors.As(err, &inUse):
+		writeError(w, http.StatusConflict, codeVODInUse,
+			fmt.Sprintf("the VOD file is in use by %d streams; take it out of them first", len(inUse.Streams)),
+			capped(slices.Clone(inUse.Streams)))
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, vod.ErrNotRegular):
+		writeError(w, http.StatusNotFound, codeNotFound, missing, nil)
+	case errors.Is(err, fs.ErrPermission):
+		writeError(w, http.StatusForbidden, codeForbidden, "the server has no permission for this VOD path", nil)
+	case errors.Is(err, vod.ErrPrecondition):
+		writeError(w, http.StatusPreconditionFailed, codePrecondition, "the If-Match or If-None-Match condition does not hold", nil)
+	case errors.Is(err, vod.ErrTooLarge), errors.As(err, &tooBig):
+		vodTooLarge(w, a.vodLimit)
+	case errors.Is(err, vod.ErrContent):
+		reason := vodDetail(err, vod.ErrContent)
+		if reason == "" {
+			reason = "the bytes are not of the file's type"
+		}
+		writeError(w, http.StatusUnprocessableEntity, codeInvalidVOD, reason, nil)
+	case errors.Is(err, vod.ErrBody):
+		// A timeout, a cut connection or a body shorter than its
+		// Content-Length: the client's side, and nothing was stored.
+		writeError(w, http.StatusBadRequest, codeBadRequest, "the body could not be read", nil)
+	case errors.Is(err, vod.ErrFull):
+		a.log.Error("api: the VOD file was not written", "error", logging.Scrub(vod.Cause(err).Error()))
+		writeError(w, http.StatusInsufficientStorage, codeVODFull, "the file system of the VOD mount is full", nil)
+	case errors.Is(err, vod.ErrWrite):
+		a.log.Error("api: the VOD file was not written", "error", logging.Scrub(vod.Cause(err).Error()))
+		writeError(w, http.StatusInternalServerError, codeVODWrite, "the VOD file could not be written; the cause is in the server's log", nil)
+	case errors.Is(err, ErrSkippedEntries), errors.Is(err, ErrNotFound), errors.Is(err, stream.ErrClosed),
+		r.Context().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+		a.fail(w, r, err)
+	default:
+		a.log.Error("api: internal error", "error", logging.Scrub(vod.Cause(err).Error()))
+		writeError(w, http.StatusInternalServerError, codeInternal, msgInternal, nil)
+	}
 }

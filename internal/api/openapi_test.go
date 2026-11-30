@@ -60,7 +60,8 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	want := map[string]auth.Role{}
 	for _, rt := range Routes() {
 		if !strings.HasPrefix(rt.Path, pathPprof) {
-			want[rt.Method+" "+rt.Path] = rt.Role
+			// A trailing wildcard {path...} is {path} in OpenAPI.
+			want[rt.Method+" "+strings.ReplaceAll(rt.Path, "...}", "}")] = rt.Role
 		}
 	}
 	got := map[string]auth.Role{}
@@ -182,6 +183,9 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"CertStatus":       reflect.TypeFor[CertStatus](),
 		"Asset":            reflect.TypeFor[Asset](),
 		"AssetPut":         reflect.TypeFor[AssetPut](),
+		"VODMount":         reflect.TypeFor[VODMount](),
+		"VODEntry":         reflect.TypeFor[VODEntry](),
+		"VODListing":       reflect.TypeFor[VODListing](),
 		"Error":            reflect.TypeFor[errorBody](),
 		"ErrorDetail":      reflect.TypeFor[errorDoc](),
 	}

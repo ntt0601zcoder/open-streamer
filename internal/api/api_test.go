@@ -376,6 +376,7 @@ type env struct {
 	usersCalls atomic.Int64
 	metricsHit atomic.Int64
 	assetDir   string // the fake backend's asset store
+	vod        *fakeVOD
 }
 
 const camSpec = `{"inputs":[{"url":"udp://239.0.0.1:5000"}],"outputs":{"hls":true}}`
@@ -387,7 +388,9 @@ func newEnv(t *testing.T) *env {
 		be:    newFakeBackend(),
 		clock: &fakeClock{t: time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)},
 		logs:  &syncBuffer{},
+		vod:   newFakeVOD(),
 	}
+	e.vod.be = e.be
 	e.lim = auth.NewLimiter(e.clock.Now)
 	e.users.Store(usersWith(t, edPass, viPass))
 	e.assetDir = t.TempDir()
@@ -408,15 +411,17 @@ func newEnv(t *testing.T) *env {
 		Version: "v2.0.0-test",
 		Logger:  slog.New(slog.NewJSONHandler(e.logs, nil)),
 		Now:     e.clock.Now,
+		VOD:     e.vod,
 	})
 	require.NoError(t, err)
 	e.api = a
 	return e
 }
 
-// seedCam stores the stream cam with a status and a shot, and the asset
-// logo.png.
+// seedCam stores the stream cam with a status and a shot, the asset
+// logo.png and the VOD file m://a.mp4.
 func (e *env) seedCam() {
+	e.vod.seed("a.mp4", vodMP4)
 	_, _, err := e.be.assets.Put(context.Background(), "logo.png", bytes.NewReader(logoPNG), "", false)
 	require.NoError(e.t, err)
 	sp, err := spec.Decode(strings.NewReader(camSpec))
@@ -489,16 +494,19 @@ func errOf(t *testing.T, rec *httptest.ResponseRecorder) errorDoc {
 }
 
 // routeRequest returns a request for rt that its handler accepts: the
-// stream cam or the asset logo.png, a body where one is needed, and one
-// second for the profiles (the default is 30 s).
+// stream cam, the asset logo.png or the VOD file m://a.mp4, a body where
+// one is needed, and one second for the profiles (the default is 30 s).
 func routeRequest(rt Route) (target string, opts []reqOpt) {
 	target = strings.ReplaceAll(rt.Path, "{name}", "cam")
 	if rt.Path == pathAsset {
 		target = strings.ReplaceAll(rt.Path, "{name}", "logo.png")
 	}
+	target = strings.ReplaceAll(strings.ReplaceAll(target, "{mount}", "m"), "{path...}", "a.mp4")
 	switch {
 	case rt.Method == http.MethodPut && rt.Path == pathAsset:
 		opts = append(opts, body("application/octet-stream", logoPNG))
+	case rt.Method == http.MethodPut && rt.Path == pathVODFile:
+		opts = append(opts, body("application/octet-stream", vodMP4))
 	case rt.Method == http.MethodPut && rt.Path == pathStream:
 		opts = append(opts, body("application/json", []byte(camSpec)))
 	case rt.Method == http.MethodPut && rt.Path == pathConfig:

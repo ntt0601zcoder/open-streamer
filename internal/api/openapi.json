@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Streamer API",
     "version": "1",
-    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the config editor, the reload and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file; a viewer reads, an editor reads and writes (x-role on each operation). Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Every response has Cache-Control: no-store (the thumbnail and an asset's file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file; a viewer reads, an editor reads and writes (x-role on each operation). Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
   },
   "security": [
     {
@@ -794,6 +794,404 @@
         }
       }
     },
+    "/api/v1/vod": {
+      "get": {
+        "operationId": "listVODMounts",
+        "summary": "Every VOD mount, sorted by name.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The mounts of the config's vod section, without their directories: no VOD answer carries a host path. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity.",
+        "responses": {
+          "200": {
+            "description": "The mounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "mounts"
+                  ],
+                  "properties": {
+                    "mounts": {
+                      "type": "array",
+                      "description": "The mounts, sorted by name; [] when the config has none.",
+                      "items": {
+                        "$ref": "#/components/schemas/VODMount"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vod/{mount}/files": {
+      "get": {
+        "operationId": "listVODFiles",
+        "summary": "One level of a mount's directory.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The directories, then the files, each by name in byte order, at most 10000 entries (truncated says there are more). Shown are the directories and the files a VOD input can name: a name that starts with '.', a name no VOD path can have, another extension, and anything that is no regular file or directory once symlinks are resolved inside the mount (a symlink that leaves it is not shown) are left out. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodDir"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VODListing"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vod/{mount}/files/{path}": {
+      "get": {
+        "operationId": "getVODFile",
+        "summary": "One VOD file's bytes.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Served with ranges, If-None-Match (304) and If-Range; HEAD answers the headers alone. At most 8 reads run at once per user and 64 for the server: a read waits up to 5 s for a place, then gets 503 with Retry-After: 1. The write deadline is 30 s plus 1 s per 256 KiB of the file's size.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodPath"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bytes, streamed. Content-Type is by the extension (video/mp2t, video/mp4, video/x-m4v, video/quicktime), Content-Disposition is inline with the file's name as filename* (UTF-8, percent-encoded), Cache-Control is no-cache.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "video/mp2t": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/x-m4v": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The range asked for.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "video/mp2t": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/x-m4v": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match holds the file's ETag."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "416": {
+            "description": "The range is outside the file."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putVODFile",
+        "summary": "Create or replace one VOD file.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The body is the file's raw bytes. Its first 512 bytes are checked before the rest is written: a .ts file starts with the sync byte 0x47 and holds it at byte 188, an MP4, MOV or M4V file starts with an ftyp, styp, moov, mdat, free, skip, wide or pnot box; nothing deeper is checked. Missing parent directories are created. The file is written whole beside its target and renamed over it, so a reader sees the old bytes or the new ones; the conditions are checked again right before the rename. A target that is a directory, or a parent that is a file, is a 409 before the body is read. At most 2 VOD uploads run at once: an upload waits up to 30 s for a slot. Once it has one, its body must arrive within 30 s plus 1 s per 256 KiB of its Content-Length (of the limit when it is unknown), and the answer within 60 s more.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodPath"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/vodIfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/vodIfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The file's bytes: at most 34359738368. A larger Content-Length is refused before the body is read, a longer body with nothing stored.",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file was replaced.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VODEntry"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The file was created.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VODEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteVODFile",
+        "summary": "Delete one VOD file.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Removes one regular file, or a symlink itself and never its target; a directory is a 404. Refused with vod_file_in_use while a stream (in any state) uses the file: by name (an input names the mount and the path as written) or by identity (an input's file, symlinks followed, is the file this path names, symlink not followed), so an alias of a file in use is refused too; errors lists the streams. Refused with config_invalid_entries while the config holds entries the start skipped. Every VOD input's file is stated, so on a slow file system a delete takes a while.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodPath"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/vodIfMatch"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The file is gone."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/config": {
       "get": {
         "operationId": "getConfig",
@@ -1140,6 +1538,55 @@
             "*"
           ]
         }
+      },
+      "vodMount": {
+        "name": "mount",
+        "in": "path",
+        "required": true,
+        "description": "The mount's name, as in the config's vod section. A name no mount can have is a 404, and the server is not asked.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        }
+      },
+      "vodPath": {
+        "name": "path",
+        "in": "path",
+        "required": true,
+        "description": "The file's path from the mount's root, '/'-separated, with its slashes as they are (not escaped): the path of a VOD input <mount>://<path>, taken literally. Refused with a 404 that says why: an empty path or segment, a leading '/', a segment that starts with '.', a \\, %, ?, #, @ or =, a control or invisible formatting character, invalid UTF-8, more than 1024 bytes, a segment over 255 bytes, more than 32 segments, or an extension other than .mp4, .m4v, .mov and .ts (ASCII case ignored). Spaces and the rest of UTF-8 are allowed. The path is decoded before it is judged, so an escaped '..' or '\\' is refused like a plain one.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "vodDir": {
+        "name": "dir",
+        "in": "query",
+        "required": false,
+        "description": "The directory to list, from the mount's root, '/'-separated; empty or absent is the root. The segment rules of a file's path apply, not the extension rule.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "vodIfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "description": "One tag, exactly as an ETag header gave it, or *: the write is refused with 412 when the file has another tag, and also when it does not exist. A list of tags or a weak tag (W/) answers 412. A symlink's tag is its target's. The tag is a hash of the file's identity, size and modification time: a replacement always changes it, but a file edited in place by hand, at the same size within one tick of the file system's clock, can keep it (hand edits are outside the API's contract).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "vodIfNoneMatch": {
+        "name": "If-None-Match",
+        "in": "header",
+        "required": false,
+        "description": "Only *: the upload is refused with 412 when the file exists. Any other value is a 400.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "*"
+          ]
+        }
       }
     },
     "headers": {
@@ -1152,7 +1599,7 @@
     },
     "responses": {
       "BadRequest": {
-        "description": "bad_request: a body that is not one document of the expected shape or could not be read, a name other than the path's, an asset upload's If-None-Match other than *, a write without X-Requested-By, or a query that holds the key secrets: ?secrets=1 is gone, since secrets are write-only.",
+        "description": "bad_request: a body that is not one document of the expected shape or could not be read, a name other than the path's, an asset upload's If-None-Match other than *, a write without X-Requested-By, or a query that holds the key secrets: ?secrets=1 is gone, since secrets are write-only. For a VOD upload too: an If-None-Match other than *, or a body that could not be read.",
         "content": {
           "application/json": {
             "schema": {
@@ -1181,7 +1628,7 @@
         }
       },
       "Forbidden": {
-        "description": "forbidden: a viewer on an editor's route.",
+        "description": "forbidden: a viewer on an editor's route. On a VOD route also: the server has no permission for the file or directory.",
         "content": {
           "application/json": {
             "schema": {
@@ -1191,7 +1638,7 @@
         }
       },
       "NotFound": {
-        "description": "not_found: no such stream or asset, an invalid name in the path, or no thumbnail yet.",
+        "description": "not_found: no such stream or asset, an invalid name in the path, or no thumbnail yet. On a VOD route: no VOD library, no such VOD mount, a path no VOD file can have (message says why), or no such VOD file or directory.",
         "content": {
           "application/json": {
             "schema": {
@@ -1201,7 +1648,7 @@
         }
       },
       "Conflict": {
-        "description": "conflict: a listen address or a copy:// cycle conflicts with another stream or the server (errors lists each). config_changed: the config file was edited by hand; reload first. config_unreadable (a reload only): the config file cannot be read, or on Unix is not mode 0600; message says why, and nothing changed. assets_off (the asset routes): server.assets_dir is not set. asset_in_use (an asset DELETE): streams name the asset; errors lists them. config_invalid_entries (an asset DELETE): the config holds entries the start skipped, which could name the asset; fix or remove them first.",
+        "description": "conflict: a listen address or a copy:// cycle conflicts with another stream or the server (errors lists each). config_changed: the config file was edited by hand; reload first. config_unreadable (a reload only): the config file cannot be read, or on Unix is not mode 0600; message says why, and nothing changed. assets_off (the asset routes): server.assets_dir is not set. asset_in_use (an asset DELETE): streams name the asset; errors lists them. config_invalid_entries (an asset DELETE): the config holds entries the start skipped, which could name the asset; fix or remove them first. conflict (a VOD upload): the path is a directory, or a parent of it is a file. vod_file_in_use (a VOD DELETE): streams use the file, by name or by identity; errors lists them. config_invalid_entries (a VOD DELETE): the config holds entries the start skipped.",
         "content": {
           "application/json": {
             "schema": {
@@ -1211,7 +1658,7 @@
         }
       },
       "PreconditionFailed": {
-        "description": "precondition_failed: the If-Match header does not match; for an asset upload, also If-None-Match: * on an asset that exists.",
+        "description": "precondition_failed: the If-Match header does not match; for an asset upload, also If-None-Match: * on an asset that exists. For a VOD upload, also If-None-Match: * on a file that exists.",
         "content": {
           "application/json": {
             "schema": {
@@ -1221,7 +1668,7 @@
         }
       },
       "TooLarge": {
-        "description": "too_large: the body is over the limit (an asset: 1048576 bytes for an image, 25165824 for a font).",
+        "description": "too_large: the body is over the limit (an asset: 1048576 bytes for an image, 25165824 for a font; a VOD file: 34359738368 bytes).",
         "content": {
           "application/json": {
             "schema": {
@@ -1241,7 +1688,7 @@
         }
       },
       "Unprocessable": {
-        "description": "invalid_config: the config that would result is invalid. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why.",
+        "description": "invalid_config: the config that would result is invalid. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
         "content": {
           "application/json": {
             "schema": {
@@ -1251,7 +1698,7 @@
         }
       },
       "InsufficientStorage": {
-        "description": "assets_full: the assets directory would hold more than 256 files or 536870912 bytes.",
+        "description": "assets_full: the assets directory would hold more than 256 files or 536870912 bytes. vod_full (a VOD upload): the file system of the mount is full or over its quota.",
         "content": {
           "application/json": {
             "schema": {
@@ -1290,7 +1737,7 @@
         }
       },
       "Internal": {
-        "description": "config_write_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset_write_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log.",
+        "description": "config_write_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset_write_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod_write_failed (a VOD write): the file could not be written or removed; the cause is in the server's log.",
         "content": {
           "application/json": {
             "schema": {
@@ -1300,7 +1747,7 @@
         }
       },
       "Unavailable": {
-        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again.",
+        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; or the file system failed (the cause is in the server's log).",
         "headers": {
           "Retry-After": {
             "schema": {
@@ -2261,6 +2708,115 @@
         "required": [
           "code",
           "message"
+        ]
+      },
+      "VODMount": {
+        "type": "object",
+        "description": "One mount of the VOD library: a name for a directory of the server, which no answer shows.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The mount's name, the scheme of its VOD inputs."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Whether the mount's directory can be opened now."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The streams with an input on this mount, by name, sorted; [] when none."
+          }
+        },
+        "required": [
+          "name",
+          "available",
+          "used_by"
+        ]
+      },
+      "VODEntry": {
+        "type": "object",
+        "description": "One file or directory of a mount.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The entry's name, the last segment of its path."
+          },
+          "path": {
+            "type": "string",
+            "description": "The path from the mount's root, '/'-separated."
+          },
+          "dir": {
+            "type": "boolean",
+            "description": "Whether the entry is a directory."
+          },
+          "size": {
+            "type": "integer",
+            "description": "The size in bytes; 0 for a directory."
+          },
+          "modified": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The modification time."
+          },
+          "etag": {
+            "type": "string",
+            "description": "The entity tag, the same value as the ETag header of the file; \"\" for a directory."
+          },
+          "input": {
+            "type": "string",
+            "description": "The VOD input that plays the file, <mount>://<path>; \"\" for a directory."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The streams with an input that names this file as written (the mount and the path), sorted; [] when none. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity."
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "dir",
+          "size",
+          "modified",
+          "etag",
+          "input",
+          "used_by"
+        ]
+      },
+      "VODListing": {
+        "type": "object",
+        "description": "One level of a mount's directory.",
+        "properties": {
+          "mount": {
+            "type": "string",
+            "description": "The mount's name."
+          },
+          "dir": {
+            "type": "string",
+            "description": "The directory listed, from the mount's root; \"\" is the root."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VODEntry"
+            },
+            "description": "The directories, then the files, each by name in byte order; [] when none."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether the directory holds more entries than the 10000 listed."
+          }
+        },
+        "required": [
+          "mount",
+          "dir",
+          "entries",
+          "truncated"
         ]
       }
     }
