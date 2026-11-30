@@ -116,6 +116,59 @@ func Tokens(s string) []TextSpan {
 	}
 }
 
+// Ahead reports whether the URL-shaped token t of s (a token of Tokens,
+// cut at ASCII white space) may be the start of a userinfo whose secret
+// holds white space, and where that secret ends. Such a token is cut at
+// the secret's space, so it reads as a URL with only a host
+// (rtsp://tok out of rtsp://tok en@cam/s, gopher://admin:123 out of
+// gopher://admin:123 pw@cam/s) or not at all (rtsp://admin:my), and the
+// whole does not parse either: neither shows the secret is there. It
+// holds when both are true:
+//   - the token's authority is open: the text after its "://" holds none
+//     of '/', '?' and '#', and either no '@' or URL cannot read the token;
+//   - the rest of its line, up to the next URL-shaped token and at most
+//     MaxToken bytes, holds an '@'.
+//
+// end is then just after the last such '@': the secret runs through it.
+// A token with a path, a query, a fragment or a userinfo it reads has no
+// look-ahead, so the reason written after an ordinary URL in a log line is
+// kept (R-P18). The cost: a URL of a host alone followed on its line by an
+// '@' (rtsp://cam failed, mail ops@example.org) loses what lies between.
+func Ahead(s string, t TextSpan) (end int, ok bool) {
+	tok := s[t.At:t.End]
+	i := strings.Index(tok, "://")
+	if i < 0 {
+		return 0, false
+	}
+	auth := tok[i+len("://"):]
+	if strings.ContainsAny(auth, "/?#") || strings.Contains(auth, "@") && URL(tok) != Invalid {
+		return 0, false
+	}
+	stop := len(s)
+	if n, found := NextToken(s, t.End, false); found {
+		stop = n.At
+	}
+	if j := strings.IndexAny(s[t.End:stop], "\n\r"); j >= 0 {
+		stop = t.End + j
+	}
+	stop = min(stop, t.End+MaxToken)
+	j := strings.LastIndexByte(s[t.End:stop], '@')
+	if j < 0 {
+		return 0, false
+	}
+	return t.End + j + 1, true
+}
+
+// anyAhead reports whether a URL-shaped token of s is one Ahead reports.
+func anyAhead(s string) bool {
+	for _, t := range Tokens(s) {
+		if _, ok := Ahead(s, t); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // replaceTokens returns s with each URL-shaped token replaced by f of it.
 func replaceTokens(s string, f func(tok string) string) string {
 	var b strings.Builder
@@ -160,7 +213,8 @@ func HidesNew(v string) (r string, hid, read bool) {
 // WholeHidesMore: a URL inside another whose secret holds a space is
 // URL's form of the whole under a url key, as the stream API shows it,
 // and that form or the bare mask anywhere else. The value is the bare mask when
-// a token cannot be read, when it does not settle, or when something was
+// a token cannot be read or may be the start of a secret that holds white
+// space (Ahead), when it does not settle, or when something was
 // hidden and the result would not be known for a mask again (Masked,
 // HoldsMask).
 //
@@ -219,6 +273,11 @@ func settle(v string, isURL bool) string {
 				return v
 			}
 			continue
+		}
+		if anyAhead(v) {
+			// A token may be the start of a secret that holds white
+			// space (Ahead): judged as one that cannot be read.
+			return Mask
 		}
 		whole := false
 		v = replaceTokens(v, func(tok string) string {

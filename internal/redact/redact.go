@@ -4,7 +4,7 @@
 // fragment or a streamid, and an RTMP stream key (R-T2). Rule 0 is for a
 // string that is a whole field only (URLWhole, Value): one that holds
 // nothing those rules could hide (literal: a bare name that is no network
-// scheme before its "://", and none of '@', '?', '#', '%', '=', a second
+// scheme before its "://", and none of '@', '?', '#', '%', '=', '\', a second
 // "://" or a control character after it, such as a VOD input) is shown as
 // it is written (R-V15). URL, which callers also hand a piece cut out of a
 // longer text, keeps the other rules alone.
@@ -198,11 +198,14 @@ func NetworkScheme(scheme string) bool {
 // rules could hide (R-V15): the text before its first "://" matches
 // [A-Za-z][A-Za-z0-9-]*, is of no RTMP family (rtmpFamily) and is no
 // NetworkScheme, and the rest is valid UTF-8 and holds no second "://",
-// none of '@', '?', '#', '%' and '=', and no control character, line or
-// paragraph separator or bidi control (what a VOD path refuses too, R-V4).
-// Every rule needs one of those bytes, a nested URL or an RTMP scheme, so
-// none fires on such a string; url.Parse may still refuse it (a space or a
-// colon in its first segment), which is why it is judged before parsing.
+// none of '@', '?', '#', '%', '=' and '\', and no control character, line
+// or paragraph separator or bidi control (what a VOD path refuses too,
+// R-V4). Every rule needs one of those bytes, a nested URL or an RTMP
+// scheme, so none fires on such a string; url.Parse may still refuse it (a
+// space or a colon in its first segment), which is why it is judged before
+// parsing. A '\' hides nothing either, but a VOD path refuses it, so such
+// a string is no input to show as written: refusing it here makes an
+// ingest error write Invalid in its place, before the ':' that ends it.
 func literal(rawURL string) bool {
 	i := strings.Index(rawURL, "://")
 	if i <= 0 || !bareName(rawURL[:i]) {
@@ -210,7 +213,7 @@ func literal(rawURL string) bool {
 	}
 	scheme, rest := rawURL[:i], rawURL[i+len("://"):]
 	if rtmpFamily(scheme) || NetworkScheme(scheme) || !utf8.ValidString(rest) ||
-		strings.Contains(rest, "://") || strings.ContainsAny(rest, "@?#%=") {
+		strings.Contains(rest, "://") || strings.ContainsAny(rest, "@?#%=\\") {
 		return false
 	}
 	for _, r := range rest {

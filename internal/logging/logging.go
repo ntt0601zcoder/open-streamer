@@ -60,12 +60,79 @@ func New(w io.Writer, level, format string) (*slog.Logger, error) {
 	return slog.New(&handler{inner: inner}), nil
 }
 
-// Scrub returns s with every URL-shaped substring passed through redact.URL.
+// Scrub returns s with every URL-shaped substring (URLPattern, the tokens
+// of redact.Tokens) judged by redact.URL:
+//   - a token in which redact.URL hides nothing new (redact.HidesNew)
+//     keeps its own bytes, so a URL is shown as it was written
+//     (movies://tập/a.mp4 is not re-spelled movies://t%E1%BA%ADp/a.mp4);
+//   - a token redact.URL hides something in is its redacted form;
+//   - a token redact.URL cannot read is redact.Invalid, followed by the ':'
+//     the token ended in, which ends the URL in an error's text;
+//   - a token that may be the start of a userinfo whose secret holds white
+//     space (redact.Ahead) is written as its scheme, "://", redact.Mask
+//     and '@' in place of everything through the secret's '@', and that is
+//     joined with what follows the '@' to the next white space and judged
+//     by redact.URL as one URL: rtsp://tok en@cam/s?token=abc is
+//     rtsp://xxxxx@cam/s?token=xxxxx.
 func Scrub(s string) string {
 	if !strings.Contains(s, "://") {
 		return s
 	}
-	return URLPattern.ReplaceAllStringFunc(s, redact.URL)
+	ts := redact.Tokens(s)
+	if len(ts) == 0 {
+		return s
+	}
+	var b strings.Builder
+	at := 0
+	for _, t := range ts {
+		if t.At < at {
+			// Already written as part of a secret's rest.
+			continue
+		}
+		b.WriteString(s[at:t.At])
+		at = t.End
+		if end, ok := redact.Ahead(s, t); ok {
+			stop := end
+			for stop < len(s) && !asciiSpace(s[stop]) {
+				stop++
+			}
+			if n, found := redact.NextToken(s, end, false); found && n.At < stop {
+				// The next token is judged on its own.
+				stop = n.At
+			}
+			tok := s[t.At:t.End]
+			scheme := tok[:strings.Index(tok, "://")]
+			b.WriteString(scrubToken(scheme + "://" + redact.Mask + "@" + s[end:stop]))
+			at = stop
+			continue
+		}
+		b.WriteString(scrubToken(s[t.At:t.End]))
+	}
+	b.WriteString(s[at:])
+	return b.String()
+}
+
+// scrubToken is a token of Scrub as it is shown: its own bytes when
+// redact.URL hides nothing new in it, its redacted form when it does, and
+// redact.Invalid when it cannot be read, with the ':' the token ended in.
+func scrubToken(tok string) string {
+	r, hid, read := redact.HidesNew(tok)
+	switch {
+	case !read:
+		if strings.HasSuffix(tok, ":") {
+			return redact.Invalid + ":"
+		}
+		return redact.Invalid
+	case !hid:
+		return tok
+	}
+	return r
+}
+
+// asciiSpace reports whether c is ASCII white space as URLPattern's \S
+// reads it.
+func asciiSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
 }
 
 // handler scrubs every record before the wrapped handler writes it.

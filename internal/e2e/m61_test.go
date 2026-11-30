@@ -577,9 +577,9 @@ func TestM61Escapes(t *testing.T) {
 		assert.Equal(t, "invalid_spec", code, "%q", row.url)
 		if assert.Len(t, errs, 1, "%q", row.url) {
 			// The text ends "<url>: <reason>"; a URL that net/url cannot read
-			// is "<invalid url>" there.
+			// is "<invalid url>" there, and the ':' after it stays.
 			assert.True(t, strings.HasPrefix(errs[0], `stream "esc": check: inputs[0]: ingest: parse `), "%q: %s", row.url, errs[0])
-			assert.True(t, strings.HasSuffix(errs[0], " "+row.reason), "%q: %s", row.url, errs[0])
+			assert.True(t, strings.HasSuffix(errs[0], ": "+row.reason), "%q: %s", row.url, errs[0])
 		}
 		assert.NotContains(t, string(r.body), "pw", "%q: the password stays hidden", row.url)
 	}
@@ -990,11 +990,25 @@ func TestM61LiveEdits(t *testing.T) {
 // TestM61RoundTrip: a stream on "scratch://Phim Hay <unique>/tập 1.mp4" (a
 // space in the first segment, Vietnamese letters) is shown as written by
 // the stream's GET, the config's GET, the status, the listing's input and
-// last_error once the file is gone, and written back unchanged by both
-// PUTs. No answer holds the scratch directory's path.
+// last_error and the log once the file is gone, and written back unchanged
+// by both PUTs. No answer holds the scratch directory's path. The second
+// case, "scratch://Tập <unique>/tập 1.mp4", has letters outside ASCII
+// before the first space, inside the token a log line's scrub judges: it
+// keeps them as written (final review, finding 3).
 func TestM61RoundTrip(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp(e2eScratch(), "Phim Hay ")
+	for _, prefix := range []string{"Phim Hay ", "Tập "} {
+		t.Run(strings.TrimSpace(prefix), func(t *testing.T) {
+			t.Parallel()
+			m61RoundTrip(t, prefix)
+		})
+	}
+}
+
+// m61RoundTrip is TestM61RoundTrip on a scratch directory whose name
+// starts with prefix.
+func m61RoundTrip(t *testing.T, prefix string) {
+	dir, err := os.MkdirTemp(e2eScratch(), prefix)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
 	m61Copy(t, m61Fixture("h264_aac.mp4"), filepath.Join(dir, "tập 1.mp4"))
@@ -1051,7 +1065,11 @@ func TestM61RoundTrip(t *testing.T) {
 	// retry did.
 	assert.Regexp(t, "^input 0: pipeline: (read|open): ingest: vod: "+regexp.QuoteMeta(in)+": no such file$", st.LastError)
 	answers = append(answers, st.LastError)
-	assert.Contains(t, m.logs.String(), in, "the log shows the input as written")
+	logged := false
+	for line := range strings.SplitSeq(m.logs.String(), "\n") {
+		logged = logged || strings.Contains(line, in) && strings.Contains(line, "no such file")
+	}
+	assert.True(t, logged, "a log line shows the input as written with the failure")
 
 	for _, a := range answers {
 		require.NotContains(t, a, e2eScratch(), "an answer holds the scratch directory's path")

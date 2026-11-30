@@ -2,6 +2,8 @@ package redact_test
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -161,8 +163,90 @@ func TestCutPiecesAsAtHEAD(t *testing.T) {
 			t.Errorf("config.Mask(%q) = %q, %v; want %q", c.in, got, err, c.want)
 		}
 	}
-	if got := logging.Scrub("dial gopher://admin:my pw@cam/s failed"); got != "dial <invalid url> pw@cam/s failed" {
+	// HEAD showed the rest of the secret here ("dial <invalid url>
+	// pw@cam/s failed"); the look-ahead (redact.Ahead) hides it.
+	if got := logging.Scrub("dial gopher://admin:my pw@cam/s failed"); got != "dial gopher://xxxxx@cam/s failed" {
 		t.Errorf("Scrub = %q", got)
+	}
+}
+
+// TestTokenWalk pins the token walk of logging.Scrub, redact.Value and
+// config.Mask on the final review's probe strings: a userinfo whose secret
+// holds a space is hidden by all of them, on every scheme (redact.Ahead);
+// a token with a path keeps the reason after it; a token in which nothing
+// is hidden keeps its own bytes in a log line; and a token that cannot be
+// read keeps the ':' that ends it.
+func TestTokenWalk(t *testing.T) {
+	const kept = "\x00" // the line, or the value, is unchanged
+	for _, c := range []struct {
+		v     string // the URL, or the text around it
+		scrub string // logging.Scrub("dial " + v + " failed"); kept: unchanged
+		value string // redact.Value(v, false) and a plain config.Mask scalar; kept: unchanged
+	}{
+		// A secret that holds a space (finding 2).
+		{"rtsp://tok en@cam/s", "dial rtsp://xxxxx@cam/s failed", redact.Mask},
+		{"http://abc def@h/x", "dial http://xxxxx@h/x failed", redact.Mask},
+		{"gopher://admin:123 pw@cam/s", "dial gopher://xxxxx@cam/s failed", redact.Mask},
+		{"srt://pass phrase@h:9000", "dial srt://xxxxx@h:9000 failed", redact.Mask},
+		{"rtsp://tok en@cam/s?token=abc", "dial rtsp://xxxxx@cam/s?token=xxxxx failed", redact.Mask},
+		{"rtsp://admin:my pw@cam/s", "dial rtsp://xxxxx@cam/s failed", redact.Mask},
+		{"rtsp://u:pa ss/word@cam/s", "dial rtsp://xxxxx@cam/s failed", redact.Mask},
+		{"RTSP://admin:12 34@cam/s", "dial RTSP://xxxxx@cam/s failed", redact.Mask},
+		// The look-ahead's cost: a host alone before an '@' on its line.
+		{"rtsp://cam failed, mail ops@example.org", "dial rtsp://xxxxx@example.org failed", redact.Mask},
+		// No look-ahead after a token with a path, a query or a userinfo it
+		// reads (R-P18), nor past the line's end or the next token.
+		{"pull rtsp://cam/s failed: dial tcp: refused", kept, kept},
+		{"rtsp://cam/s failed, mail ops@example.org", kept, kept},
+		{"rtsp://cam?x=1 failed, mail ops@example.org", kept, kept},
+		{"rtsp://cam\nmail ops@example.org", kept, kept},
+		{"rtsp://cam then http://h/x, mail ops@example.org", kept, kept},
+		{"rtsp://u:pw@cam failed", "dial rtsp://u:xxxxx@cam failed failed", "rtsp://u:xxxxx@cam failed"},
+		// A token in which nothing is hidden keeps its bytes (finding 3).
+		{"ingest: vod: movies://tập/a.mp4: no such file", kept, kept},
+		{"ingest: vod: movies://Tập 1/a.mp4: no such file", kept, kept},
+		{"MOVIES://a/b.ts", kept, kept},
+		{"http://h/a%20b", kept, kept},
+		// A token that cannot be read keeps the ':' that ends it (finding 4).
+		{`ingest: parse scratch://a\..\x.ts: the path holds "\"`, `dial ingest: parse <invalid url>: the path holds "\" failed`, redact.Mask},
+		{"movies://a:b/c.ts: no such file", "dial <invalid url>: no such file failed", kept},
+		{"movies://[x]/a.mp4: no such file", "dial <invalid url>: no such file failed", kept},
+		{"movies://a{b}/a.mp4: no such file", "dial <invalid url>: no such file failed", kept},
+		{"movies://a^b|c/a.mp4: no such file", "dial <invalid url>: no such file failed", kept},
+	} {
+		line := "dial " + c.v + " failed"
+		want := c.scrub
+		if want == kept {
+			want = line
+		}
+		if got := logging.Scrub(line); got != want {
+			t.Errorf("Scrub(%q) = %q, want %q", line, got, want)
+		}
+		want = c.value
+		if want == kept {
+			want = c.v
+		}
+		if got := redact.Value(c.v, false); got != want {
+			t.Errorf("Value(%q, false) = %q, want %q", c.v, got, want)
+		}
+		if want == redact.Mask {
+			// The scalar is masked whole, and a comment ends with Invalid in
+			// the token's place.
+			in := "note: " + strconv.Quote(c.v) + "\n"
+			if got, err := config.Mask([]byte(in)); err != nil || !strings.Contains(string(got), redact.Mask) ||
+				strings.Contains(string(got), "@") {
+				t.Errorf("config.Mask(%q) = %q, %v", in, got, err)
+			}
+			in = "x: 1 # " + c.v + "\n"
+			if got, err := config.Mask([]byte(in)); err != nil || strings.Contains(string(got), "@") {
+				t.Errorf("config.Mask(%q) = %q, %v", in, got, err)
+			}
+		}
+	}
+	// ingest.Redact writes Invalid in a '\' path's place at the source, so
+	// an error keeps its ": " (finding 4 a).
+	if got := redact.URLWhole(`scratch://a\..\x.ts`); got != redact.Invalid {
+		t.Errorf("URLWhole = %q, want Invalid", got)
 	}
 }
 
@@ -175,13 +259,14 @@ func spacedPart(s string) bool {
 }
 
 // FuzzSpacedSecretHidden plants a secret that holds a space in the
-// userinfo of a URL whose scheme is no network scheme, and checks that
-// neither Value (both ways), nor Scrub, nor config.Mask of a plain scalar,
-// a flow mapping or a comment shows it: rule 0 is never applied to a piece
-// cut out of the URL (R-V15, fix round 1). A first half of digits only is
-// left out: the piece before the space then reads as a host and a port
-// (gopher://admin:123), which HEAD (853185a) shows on every scheme, rtsp
-// included; that is no work of rule 0's.
+// userinfo of a URL, on any scheme that is a bare name, network schemes
+// and the RTMP family included, and checks that neither Value (both ways),
+// nor Scrub, nor config.Mask of a plain scalar, a flow mapping or a
+// comment shows it, nor either half of it: rule 0 is never applied to a
+// piece cut out of the URL (R-V15, fix round 1), and a piece that reads
+// as a URL of a host alone (rtsp://tok, or gopher://admin:123 when the
+// first half is digits) or does not read is followed to the secret's '@'
+// (redact.Ahead, final fix wave).
 func FuzzSpacedSecretHidden(f *testing.F) {
 	f.Add("gopher", "admin", "my", "pw")
 	f.Add("ftp", "admin", "my", "pw")
@@ -190,15 +275,20 @@ func FuzzSpacedSecretHidden(f *testing.F) {
 	f.Add("movies", "admin", "my", "pw")
 	f.Add("ws", "admin", "my", "pw")
 	f.Add("X-1", "u", "12a", "456")
+	f.Add("gopher", "admin", "123", "pw")
+	f.Add("rtsp", "admin", "123", "456")
+	f.Add("rtsp", "tok", "my", "pw")
+	f.Add("http", "abc", "my", "def")
+	f.Add("srt", "pass", "9000", "phrase")
+	f.Add("rtmp", "u", "12", "key")
+	f.Add("rtsps+insecure", "u", "my", "pw")
 	f.Fuzz(func(t *testing.T, scheme, user, a, b string) {
 		// The scheme is a bare name, the grammar rule 0 looks for before
-		// "://": what makes a cut piece look literal.
-		if !spacedPart(scheme) || strings.ContainsAny(scheme, "._~") || !unicode.IsLetter(rune(scheme[0])) ||
-			!spacedPart(user) || !spacedPart(a) || !spacedPart(b) ||
-			redact.NetworkScheme(scheme) || redact.RTMPScheme(strings.TrimSuffix(strings.ToLower(scheme), "+insecure")) {
-			return
-		}
-		if strings.Trim(a, "0123456789") == "" {
+		// "://": what makes a cut piece look literal; or one with
+		// "+insecure", which the RTMP and RTSP families take.
+		bare := strings.TrimSuffix(strings.ToLower(scheme), "+insecure")
+		if !spacedPart(bare) || strings.ContainsAny(bare, "._~") || !unicode.IsLetter(rune(bare[0])) ||
+			!spacedPart(user) || !spacedPart(a) || !spacedPart(b) {
 			return
 		}
 		secret := a + " " + b
@@ -210,16 +300,19 @@ func FuzzSpacedSecretHidden(f *testing.F) {
 			"comment": func(v string) string { return "x: 1 # " + v + "\n" },
 		}
 		scrub := func(v string) string { return "dial " + v + " failed" }
-		// The secret must be no part of the fixed text around it, nor of
-		// Invalid ("d u" is in "<invalid url>").
-		around := []string{redact.Invalid, scrub(url("\x00"))}
+		// The secret, or a half of it, must be no part of the fixed text
+		// around it, nor of Invalid ("d u" is in "<invalid url>") or the
+		// mask.
+		around := []string{redact.Invalid, redact.Mask, scrub(url("\x00")), strings.ToLower(scrub(url("\x00")))}
 		for _, f := range texts {
 			around = append(around, f(url("\x00")))
 		}
+		parts := []string{secret, a, b}
 		for _, x := range around {
-			if strings.Contains(x, secret) {
-				return
-			}
+			parts = slices.DeleteFunc(parts, func(p string) bool { return strings.Contains(x, p) })
+		}
+		if !slices.Contains(parts, secret) {
+			return
 		}
 		shown := map[string]string{
 			"Value(false)": redact.Value(v, false),
@@ -235,8 +328,10 @@ func FuzzSpacedSecretHidden(f *testing.F) {
 			shown["config.Mask "+name] = string(out)
 		}
 		for name, out := range shown {
-			if strings.Contains(out, secret) {
-				t.Errorf("%s of %q = %q shows %q", name, v, out, secret)
+			for _, p := range parts {
+				if strings.Contains(out, p) {
+					t.Errorf("%s of %q = %q shows %q", name, v, out, p)
+				}
 			}
 		}
 	})
