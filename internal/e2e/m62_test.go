@@ -1409,7 +1409,10 @@ func m62Version(t *testing.T, ffmpeg string) string {
 
 // m62OneEpoch returns a range of 2 s inside one epoch of name's recording
 // (between two of the fixture's passes), from its second segment, so that
-// no entry opens a discontinuity: one Period.
+// no entry opens a discontinuity: one Period. from is the first whole
+// second at least 500 ms into that segment: the segment before it ends
+// with its audio, a few milliseconds past this one's start, and a from
+// closer than that would list it.
 func (m *m62) oneEpoch(t *testing.T, name string) string {
 	t.Helper()
 	_, es := m.v0(t, name, "window=7200")
@@ -1418,7 +1421,7 @@ func (m *m62) oneEpoch(t *testing.T, name string) string {
 		if !e.disc || i+2 >= len(es) || es[i+1].disc || es[i+2].disc {
 			continue
 		}
-		from := es[i+1].start.Truncate(time.Second).Add(time.Second)
+		from := es[i+1].start.Add(500*time.Millisecond - time.Nanosecond).Truncate(time.Second).Add(time.Second)
 		q := fmt.Sprintf("from=%d&dur=2", from.Unix())
 		_, rs := m.v0(t, name, q)
 		periods := m62Periods(t, m.body(t, m.dvrURL(name, "index.mpd", q)))
