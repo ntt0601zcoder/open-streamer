@@ -110,18 +110,19 @@
 // before the output servers, and gives it to every output: the RTMP, RTSP
 // and SRT play servers' Options.Sessions, httpts.HandlerWith, and the HLS
 // and DASH files through gated, which the media mux registers every route
-// of but HTTP-TS's, which gates itself (R-SE20); the API's Options.Sessions
-// serves the session routes and the mint. Its stream lookup is
-// Manager.PlayInfo, and timeshiftInfo for /dvr/ (below); it publishes session.started and session.ended on the
-// bus (an opt-in family). The sessions section is configured at New and at
-// every apply that succeeds, live, and is never restart_required. A
-// stream's status has its live sessions by output that is on, {} while it
-// is stopped; /metrics has openstreamer_stream_sessions, the service's own
-// families, and openstreamer_output_sessions and …_started_total for hls,
-// dash and httpts from the service's counts, written here so that each
-// family has one writer. A protected playlist the gate answers 500, as it
-// cannot be served with its token safely, is logged at most once every
-// 10 s with the reason and nothing of the request.
+// of but HTTP-TS's, which gates itself (R-SE20); the API's
+// Options.Sessions serves the session routes and the mint. Its stream
+// lookup is Manager.PlayInfo, and timeshiftInfo for /dvr/ (below); it
+// publishes session.started and session.ended on the bus (an opt-in
+// family). The sessions section is configured at New and at every apply
+// that succeeds, live, and is never restart_required. A stream's status
+// has its live sessions by output that is on, {} while it is stopped;
+// /metrics has openstreamer_stream_sessions, the service's own families,
+// and openstreamer_output_sessions and …_started_total for hls, dash and
+// httpts from the service's counts, written here so that each family has
+// one writer. A protected playlist the gate answers 500, as it cannot be
+// served with its token safely, is logged at most once every 10 s with the
+// reason and nothing of the request.
 //
 // Run runs the service's Run under a context of its own and, in the stop,
 // ends it once the streams have stopped (every stream.stopped is

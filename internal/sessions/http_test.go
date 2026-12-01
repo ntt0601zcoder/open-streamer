@@ -765,33 +765,71 @@ func TestHTTPNilService(t *testing.T) {
 // TestHTTPTimeshiftLookup: a timeshift request and session are judged by
 // TimeshiftLookup, a live one by Lookup (M6.2's R-DV15): the recording of a
 // stream the live lookup no longer serves still plays, behind its own
-// play_auth, and the sweep revokes its sessions by that lookup.
+// play_auth, and the sweep judges each session of one served name by its
+// own lookup (the served state is keyed by name and timeshift).
 func TestHTTPTimeshiftLookup(t *testing.T) {
 	live, ts := newLookups(), newLookups()
 	clk := &fakeClock{t: t0}
 	s := New(Options{Lookup: live.lookup, TimeshiftLookup: ts.lookup, Now: clk.Now})
 	f := newFiles()
-	live.setFail("cam", true) // stopped: no generation serves it
+	// sessionOf returns the live (false) or timeshift (true) session of
+	// cam, if any.
+	sessionOf := func(timeshift bool) (Record, bool) {
+		recs, _ := s.List(Filter{Stream: "cam"})
+		for _, r := range recs {
+			if r.Timeshift == timeshift {
+				return r, true
+			}
+		}
+		return Record{}, false
+	}
 
-	assert.Equal(t, http.StatusNotFound, get(t, s, f, "/live/cam/hls/index.m3u8", "ua", viewerIP).Code)
-	assert.Equal(t, http.StatusOK, get(t, s, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP).Code)
-	assert.Equal(t, 1, ts.asked["cam"])
-	recs, total := s.List(Filter{})
-	require.Equal(t, 1, total)
-	assert.True(t, recs[0].Timeshift)
-
-	// The live lookup failing ends nothing of the timeshift session; its
-	// own play_auth does.
-	s.Sweep(t0.Add(time.Second))
-	_, ok := s.Get(recs[0].ID)
+	// A live session of cam, then a timeshift one.
+	require.Equal(t, http.StatusOK, get(t, s, f, "/live/cam/hls/index.m3u8", "ua", viewerIP).Code)
+	require.Equal(t, http.StatusOK, get(t, s, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP).Code)
+	liveRec, ok := sessionOf(false)
 	require.True(t, ok)
+	tsRec, ok := sessionOf(true)
+	require.True(t, ok)
+	assert.Equal(t, 1, ts.asked["cam"])
+	s.Sweep(t0.Add(time.Second))
+	_, total := s.List(Filter{})
+	require.Equal(t, 2, total)
+
+	// The live lookup fails (a stopped stream) and the timeshift lookup
+	// says play_auth: the timeshift session is revoked, the live one kept.
+	live.setFail("cam", true)
 	ts.setPlayAuth("cam", true)
 	s.Sweep(t0.Add(2 * time.Second))
-	_, ok = s.Get(recs[0].ID)
-	assert.False(t, ok, "the timeshift session was not revoked by its lookup's play_auth")
+	_, ok = s.Get(tsRec.ID)
+	assert.False(t, ok, "the timeshift session was not revoked by its own lookup's play_auth")
+	_, ok = s.Get(liveRec.ID)
+	assert.True(t, ok, "the live session was judged by the timeshift lookup")
+	// The requests too: live is unknown, timeshift is refused.
+	assert.Equal(t, http.StatusNotFound, get(t, s, f, "/live/cam/hls/index.m3u8", "ua", viewerIP).Code)
 	assertForbidden(t, get(t, s, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP), "timeshift under play_auth")
 
+	// The reverse: a new timeshift session; then the timeshift lookup fails
+	// and the live lookup says play_auth: the live session is revoked, the
+	// timeshift one kept.
+	live.setFail("cam", false)
+	ts.setPlayAuth("cam", false)
+	require.Equal(t, http.StatusOK, get(t, s, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP).Code)
+	tsRec, ok = sessionOf(true)
+	require.True(t, ok)
+	s.Sweep(t0.Add(3 * time.Second))
+	ts.setFail("cam", true)
+	live.setPlayAuth("cam", true)
+	s.Sweep(t0.Add(4 * time.Second))
+	_, ok = s.Get(liveRec.ID)
+	assert.False(t, ok, "the live session was not revoked by its own lookup's play_auth")
+	_, ok = s.Get(tsRec.ID)
+	assert.True(t, ok, "the timeshift session was judged by the live lookup")
+	assert.Equal(t, http.StatusNotFound, get(t, s, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP).Code)
+	assertForbidden(t, get(t, s, f, "/live/cam/hls/index.m3u8", "ua", viewerIP), "live under play_auth")
+
 	// Without a TimeshiftLookup, Lookup judges both.
+	live.setFail("cam", true)
 	only := New(Options{Lookup: live.lookup, Now: clk.Now})
 	assert.Equal(t, http.StatusNotFound, get(t, only, f, "/dvr/cam/hls/index.m3u8", "ua", viewerIP).Code)
 }

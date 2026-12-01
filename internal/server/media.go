@@ -55,7 +55,8 @@ func (s *Server) mediaHandler() http.Handler {
 // mediaRoutes returns every route of the media listener, the one list its
 // mux is built from: HTTP-TS, which gates itself (httpts.HandlerWith), the
 // HLS and DASH files behind the output check and the play gate (gated),
-// and the recordings' files (/dvr/, M6.2's R-DV11) behind the play gate. A route added here goes through gated, or gates itself (R-SE20):
+// and the recordings' files (/dvr/, M6.2's R-DV11) behind the play gate. A
+// route added here goes through gated, or gates itself (R-SE20):
 // TestServerEveryMediaRouteGated asks every pattern of this list.
 func (s *Server) mediaRoutes() []mediaRoute {
 	// One packager serves both outputs of a stream; liveTarget decided

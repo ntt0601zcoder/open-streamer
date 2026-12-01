@@ -5,21 +5,21 @@
 //
 // The gate. Authorize decides one play Request: the served name must be
 // served now (Options.Lookup, or Options.TimeshiftLookup for a Timeshift
-// request, since a recording plays whether its stream runs or not, and
-// its sessions are judged by that lookup too; a name no stream serves is
+// request, since a recording plays whether its stream runs or not, and its
+// sessions are judged by that lookup too; a name no stream serves is
 // ErrForbidden and counts nothing, since every output answers it as
-// unknown before it asks); when the stream has play_auth, the query's first token= must
-// verify for token.Play on the stream under the secret in force; and the
-// viewer must not be held after a kick. A refusal is ErrForbidden, which
-// says nothing of why, and one count of openstreamer_play_refused_total
-// by output and reason (missing, invalid, expired, held); nothing is
-// logged. A token on a stream without play_auth is not required; one that
-// verifies is kept by the Grant (its ID, its expiry, the secret
-// generation), so its holder keeps the session when play_auth is turned
-// on, and one that does not verify is ignored. A Request's Query and a
-// Grant hold no token text and format as their names only. VerifyToken
-// and Mint are the same secret's other two uses: M6.5's publish tokens,
-// and the API's mint route.
+// unknown before it asks); when the stream has play_auth, the query's
+// first token= must verify for token.Play on the stream under the secret
+// in force; and the viewer must not be held after a kick. A refusal is
+// ErrForbidden, which says nothing of why, and one count of
+// openstreamer_play_refused_total by output and reason (missing, invalid,
+// expired, held); nothing is logged. A token on a stream without play_auth
+// is not required; one that verifies is kept by the Grant (its ID, its
+// expiry, the secret generation), so its holder keeps the session when
+// play_auth is turned on, and one that does not verify is ignored. A
+// Request's Query and a Grant hold no token text and format as their names
+// only. VerifyToken and Mint are the same secret's other two uses: M6.5's
+// publish tokens, and the API's mint route.
 //
 // HLS and DASH. HTTP wraps the HLS and DASH route of the HTTP server (the
 // server's gated; HTTP-TS gates itself through Authorize): it reads
