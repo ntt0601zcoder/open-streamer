@@ -21,7 +21,7 @@
 - `docs/superpowers/plans/2026-11-29-m6-2-dvr.md` and its server wiring on `m6.2/impl` (8e27d93: `internal/server/dvr.go`'s `dvrStreams`, `dvrAllowed`, `timeshiftInfo`, `DVR`), merged before this plan (X11); the user's amendment of the timeline (no gap reasons).
 - `docs/superpowers/plans/2026-11-29-m6-cross-rulings.md` (X1–X12). This plan adds **X13** (below), which the controller copies there.
 - The user's proposal for template inheritance (2026-12-01) and the user's answers of 2026-12-01 to this plan's first open questions (pure module rule, per-template publish auth, names from the whole path, DVR on runtime streams), recorded as rulings below.
-- Review rounds 1 to 3: `.superpowers/plan-review-r1.md`, `-r2.md`, `-r3.md`; the user's answers of 2026-12-01 to open questions 9 to 11 and the controller's ruling on r2's N4.
+- Review rounds 1 to 4: `.superpowers/plan-review-r1.md`, `-r2.md`, `-r3.md`, `-r4.md`; the user's answers of 2026-12-01 to open questions 9 to 11 and the controller's ruling on r2's N4.
 - v1, for behaviour only, never for code: `internal/domain/template.go` (`ResolveStream`, prefixes, `TemplateAcceptsPush`), `internal/autopublish` (matcher, `ResolveOrCreate`, the 30 s idle reaper), `publish://` inputs, `internal/mediaauth`.
 
 ---
@@ -159,12 +159,17 @@ Each ruling ends with what it costs if it is wrong.
   - **`rtspplay` forwards.** The server's RTSP handler is `*rtspplay.Server`, whose `New` sets `Authorize`. `rtspplay.Options` gains `Announce func(rtsp.AuthRequest) (any, bool)` and `Record rtsp.Recorder`: its `authorize` sends a `Method == "ANNOUNCE"` request to `Announce` (refused, 403, when nil), and it implements `Recorder` by delegating to `Record` (when nil it is not a `Recorder`: the server answers `405`).
   - *If wrong (SRTP record):* RTP/SAVP is the decrypt side of M5c2b's contexts, added later.
 - **R-TP14 (`internal/publish`, pumps and slots; r2 N1).** The server owns one `Registry` (`publish.NewRegistry`), handed to every supervisor through `stream.Env.Publish` → `ingest.Env.Publish`; there is no process-wide default. Slots are by stream name.
-  - **Each publisher owns its read loop.** `publish.NewRTMP(conn)`, `publish.NewTS(conn, remote)` and `publish.NewRTP(sess)` start one goroutine (the pump) that reads the transport (`rtmp.ServerConn.ReadMedia`; the SRT conn into whole 188-byte TS packets, the remainder kept; `ServerSession.ReadPacket`) into a channel of `PumpDepth = 256` units. The pump sends with `select { case ch <- u: case <-done: }`, and `Close` closes `done` before it closes the transport, so a pump blocked on a full channel ends at `Close` as surely as one blocked in a read. The pump ends at `Close` or at the transport's end, whose error is the last `Next` result. A reader consumes with `Publisher.Next(ctx)`; no read of the transport ever runs in a reader's goroutine, so a reader that closes leaves no read in flight.
-  - **What a pause costs, by transport (r3 P2).** When the channel is full the pump stops reading. **RTMP** (TCP) holds the peer: acknowledgements are written only by reads, so the encoder blocks and nothing is lost; the stream then resumes behind live by the length of the pause (at most `ReparkTimeout`) and stays so until the publisher reconnects. *Accepted (r3 Minor 2):* a rebuild that costs a few seconds of delay is better than one that drops the camera; the README says so. **SRT** has no flow control: gosrt hands received data to a 1024-packet queue and drops what does not fit, while the connection stays up. **RTP** (an RTSP record session) drops at its own 1024-packet queue (over TCP too: the server's interleaved reader never blocks). So for TS and RTP, at a hand-over the pump **discards everything it queued, and a TS pump its partial-packet remainder**, and the first `Next` of the new reader is a `Unit{Resync: true}` with no data: the reader starts with `ErrDiscontinuity` (a new session) and resyncs on the next PAT/PMT or RTP key frame.
+  - **Each publisher owns its read loop.** `publish.NewRTMP(conn)`, `publish.NewTS(conn, remote)` and `publish.NewRTP(sess)` start one goroutine (the pump) that reads the transport (`rtmp.ServerConn.ReadMedia`; the gosrt conn's `ReadPacket`, each packet's payload into whole 188-byte TS packets, the remainder kept, the packet's sequence number tracked; `ServerSession.ReadPacket`) into a channel of `PumpDepth = 256` units. The pump sends with `select { case ch <- u: case <-done: }`, and `Close` closes `done` before it closes the transport, so a pump blocked on a full channel ends at `Close` as surely as one blocked in a read. The pump ends at `Close` or at the transport's end, whose error is the last `Next` result. A reader consumes with `Publisher.Next(ctx)`; no read of the transport ever runs in a reader's goroutine, so a reader that closes leaves no read in flight.
+  - **What a pause costs, by transport (r3 P2).** When the channel is full the pump stops reading. **RTMP** (TCP) holds the peer: acknowledgements are written only by reads, so the encoder blocks and nothing is lost; the stream then resumes behind live by the length of the pause (at most `ReparkTimeout`) and stays so until the publisher reconnects. *Accepted (r3 Minor 2):* a rebuild that costs a few seconds of delay is better than one that drops the camera; the README says so. **SRT** has no flow control: gosrt hands received data to a 1024-packet queue and drops what does not fit, while the connection stays up. **RTP** (an RTSP record session) drops at its own 1024-packet queue (over TCP too: the server's interleaved reader never blocks). Each of those has a queue of its own **below** the pump (gosrt's `readQueue`; the record session's queue), which keeps filling while the pump waits, and gosrt cannot be drained without blocking (its `SetReadDeadline` does nothing). So (r4 Q1):
+    - **A TS pump marks every drop.** It emits `Unit{Resync: true}` whenever a packet's sequence number is not the successor of the last one (gosrt's own loss signal), at any time in the publisher's life.
+    - **A TS hand-over** empties the channel, drops the partial-packet remainder, then reads and discards packets until the first sequence gap (where gosrt dropped: what follows is live) or the first packet that arrived after the hand-over began (no drop: a short park), and queues one `Unit{Resync: true}` before the next kept packet.
+    - **An RTP hand-over** empties the channel and the record session's queue (`ServerSession.DiscardQueued`, Task 5, never blocking), and queues one `Unit{Resync: true}`.
+    - The reader turns `Resync` into `ErrDiscontinuity` (a new session) and resyncs on the next PAT/PMT or RTP key frame, never on stale media.
   - **Codec configuration is replayed.** An RTMP pump keeps the last `@setDataFrame`, video sequence header and audio sequence header it read; the first `Next` after the publisher is handed to a new reader returns those again before the next queued unit. TS needs nothing more (it repeats its PAT/PMT), and an RTP reader starts from the announced SDP.
   - The `publish://` reader `Attach`es its stream's slot (one reader per name: `ErrAttached`), saying whether its stream needs a token, and takes publishers with `Next`; the protocol side `Offer`s each with its grant's `Authorized`. A slot without a reader parks one publisher: a fresh offer for at most `ParkTimeout = 5 s` (a stream being created), a publisher whose reader closed for at most `ReparkTimeout = 15 s` (a rebuild waits for the transcoder's 2 s grace, the packagers and the build before the next reader attaches); then it is closed (`ErrNoReader`, reported through `OnExpire`).
   - **A reader that closes re-parks its current publisher**, which the next reader of the name (a rebuild's, a fail-back's, a configured stream that replaced a runtime one) continues with no new handshake and no new publish session. A reader whose stream needs a token closes, instead of taking, a publisher offered without one. *Why:* a template edit that rebuilds fifty inheriting streams must not disconnect fifty cameras (ffmpeg does not reconnect).
   - `Busy(name)` is true while the slot's current publisher sent within `TakeoverIdle = 2 s` (the pump stamps each unit's arrival, one atomic store) **and while a publisher is parked** (r3 Minor 1: a parked pump reads nothing, so its idle clock is paused until its park ends); a newer publisher otherwise replaces the current one (the older is closed). So neither an encoder's duplicate reconnect nor anyone on an open template can take over a camera kept through a rebuild.
+  - **A reconnect with the same token ID replaces a parked publisher** (r4 Minor 2): an offer whose grant is authorized with a non-empty token ID equal to the parked (or current) publisher's closes the old one and takes its place, busy or not; its holder already owns that entitlement. *Cost:* a camera without a token ID (an open template, or a token minted without `id`) whose own connection broke during a rebuild is refused for up to `ReparkTimeout` (15 s); OBS retries, ffmpeg exits. The README advises a token `id` per camera.
   - `Retire(name, idle)` is the reaper's atomic test-and-set: true when no publisher is parked and the last unit (or offer) is older than `idle`; the slot then refuses offers (`ErrBusy`) and closes, rather than re-parks, its current publisher when its reader closes. A slot with neither reader nor publisher is removed.
   - `Offer` after `Close` returns `ErrClosed` and closes nothing (the caller closes its publisher).
   - `ingest.Env.Publish *publish.Registry` is declared by Task 3 (with `internal/publish`), so `internal/stream` can set it before the reader exists (r3 P3).
@@ -484,6 +489,7 @@ func TestJoinNameUnique(t *testing.T)         // for every pair of non-overlappi
 - Create: `internal/publish/publish.go` (registry, slots), `internal/publish/pump.go` (the three publishers), `internal/publish/doc.go`
 - Modify: `internal/ingest/ingest.go` (one field: `Env.Publish *publish.Registry`, with its doc; nothing reads it yet)
 - Test: `internal/publish/publish_test.go`, `internal/publish/pump_test.go`, `internal/publish/srt_test.go` (a real gosrt pair on 127.0.0.1:0)
+- Uses: `pkg/rtsp`'s `ServerSession.DiscardQueued` (Task 5, same wave: until it merges, the RTP pump's hand-over calls it through a one-method interface `discarder`, and its test uses a fake)
 
 **Interfaces:**
 - Produces:
@@ -512,7 +518,7 @@ type Publisher interface {
 	LastUnit() time.Time // the arrival of the newest unit read (the pump's atomic stamp), or the start
 }
 func NewRTMP(conn *rtmp.ServerConn) Publisher
-func NewTS(conn io.ReadCloser, remote net.Addr) Publisher
+func NewTS(conn srt.Conn, remote net.Addr) Publisher // reads with ReadPacket, to see gosrt's sequence numbers
 func NewRTP(sess *rtsp.ServerSession) Publisher
 
 const (
@@ -530,7 +536,12 @@ var (
 type Registry struct{ /* unexported */ }
 func NewRegistry(now func() time.Time) *Registry                    // nil now: time.Now
 func (r *Registry) Attach(name string, requireAuth bool) (*Slot, error)
-func (r *Registry) Offer(name string, p Publisher, authorized bool) error // returns at once; ErrBusy, ErrClosed refuse p (the caller closes it)
+// OfferInfo is what the registry knows of a publisher's grant.
+type OfferInfo struct {
+	Authorized bool
+	TokenID    string // "" without a token or without an id
+}
+func (r *Registry) Offer(name string, p Publisher, info OfferInfo) error // returns at once; ErrBusy, ErrClosed refuse p (the caller closes it)
 func (r *Registry) Busy(name string) bool                           // the registry's own clock
 func (r *Registry) Retire(name string, idle time.Duration) bool     // R-TP14's atomic idle test-and-set
 func (r *Registry) LastMedia(name string) (time.Time, bool)         // false: no slot
@@ -552,9 +563,13 @@ func TestPumpTSWholePackets(t *testing.T)  // a TS stream written in 100-byte pi
 func TestPumpEnd(t *testing.T)             // the peer closes: Next returns the queued units, then io.EOF; Done closed; a read error is returned as is, once queued units are taken
 func TestPumpCloseUnblocks(t *testing.T)   // a Next blocked on an empty channel returns at Close; Close never waits on the peer
 func TestPumpCloseWhileFull(t *testing.T)  // each of the three pumps with a full channel and no consumer: Close, Done closes within 1 s, the goroutine count is back to baseline
-func TestRTPHandOverResync(t *testing.T)   // a record publisher with 50 queued packets, handed over: the new reader's first Next is Resync, then live packets only
+func TestRTPHandOverResync(t *testing.T)   // a record publisher with 50 packets in the pump and 300 in the session's queue (a fake discarder), handed over: DiscardQueued called, the new reader's first Next is Resync, then packets read after the hand-over only
 // srt_test.go
-func TestTSHandOverAfterDrop(t *testing.T) // a real gosrt caller writing 3 MB at once to a parked TS publisher (gosrt drops past its queue), then handed over: first Next is Resync, then whole packets of the live stream, no queued backlog
+func TestTSHandOverAfterDrop(t *testing.T)
+//   a real gosrt caller writing 3 MB at once to a parked TS publisher (gosrt drops past its readQueue), then more after 1 s; handed over: the first Next is Resync,
+//   and the first data unit's packet follows a sequence gap or arrived after the hand-over began (a test hook exposes each unit's sequence number and arrival)
+func TestTSHandOverNoDrop(t *testing.T)    // a short park with nothing dropped: after Resync, the data continues from the first packet that arrived after the hand-over began, whole packets
+func TestTSPumpGapResync(t *testing.T)     // a fake srt.Conn whose sequence numbers skip once mid-stream (no hand-over): exactly one Resync, at the gap
 func TestRTMPReplaysConfig(t *testing.T)   // after @setDataFrame, video and audio sequence headers and 10 frames, the publisher is re-parked and taken again: the next three Next are the three config units, then frame 11
 func TestNextCtx(t *testing.T)             // a cancelled ctx: ctx.Err(), no unit consumed
 func TestPublisherHidden(t *testing.T)     // %v, %+v, %#v, slog and json.Marshal of each publisher and of a Unit show the protocol only
@@ -564,7 +579,9 @@ func TestOfferThenAttach(t *testing.T)     // Offer with no reader parks; Attach
 func TestSlotCloseReparks(t *testing.T)    // a reader with a Next of the publisher blocked closes: the Next returns, a new Attach's Next returns the same publisher, nothing closed, no unit lost
 func TestSlotCloseNoReader(t *testing.T)   // re-parked and no new reader within ReparkTimeout: closed, OnExpire once; a fresh offer's park ends at ParkTimeout
 func TestAttachRequiresAuth(t *testing.T)  // a publisher offered with authorized false, parked; Attach(name, true): Next closes it and waits for the next; Attach(name, false) takes it
-func TestBusyTakeover(t *testing.T)        // current sent 1 s ago: Offer → ErrBusy, Busy true; 3 s ago: the new one replaces, the old is closed; re-parked 5 s ago (pump idle): Offer → ErrBusy until the park ends
+func TestBusyTakeover(t *testing.T)
+//   current sent 1 s ago: Offer → ErrBusy, Busy true; 3 s ago: the new one replaces, the old is closed; re-parked 5 s ago (pump idle): Offer → ErrBusy until the park ends;
+//   re-parked with token ID "cam-1": an authorized offer with ID "cam-1" replaces it at once (the old closed); ID "cam-2" or no ID: ErrBusy
 func TestRetire(t *testing.T)              // last unit 31 s old, nothing parked: Retire(30 s) true, then Offer → ErrBusy and Close closes the current; 29 s old or a parked publisher: false
 func TestSlotRemoved(t *testing.T)         // no reader, no publisher: the name is gone from the registry
 func TestOfferAfterClose(t *testing.T)     // Registry.Close then Offer: ErrClosed, the publisher not closed by the registry
@@ -572,7 +589,7 @@ func TestParkTimers(t *testing.T)          // after Registry.Close no timer is l
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 ./internal/publish/`. Expect compile errors.
-- [ ] **Step 3: Implement.** A pump is one goroutine: read, stamp `LastUnit`, send with `select { case ch <- u: case <-done: return }`, until the read fails or `done` closes; `Close` closes `done`, then the transport. A hand-over (`Slot.Next` giving a publisher a second reader) calls the publisher's unexported `handOver()`: the RTMP pump queues its three config messages to be served first; the TS and RTP pumps empty their channel, drop the TS remainder and queue one `Unit{Resync: true}`. The registry has one mutex for the map and the slots' fields; per slot, a channel of capacity 1 for the parked publisher; timers via an unexported `afterFunc` field (tests replace it); `OnExpire` and publishers' `Close` are called with no lock held.
+- [ ] **Step 3: Implement.** A pump is one goroutine: read, stamp `LastUnit`, send with `select { case ch <- u: case <-done: return }`, until the read fails or `done` closes; `Close` closes `done`, then the transport. A hand-over (`Slot.Next` giving a publisher a second reader) calls the publisher's unexported `handOver()`: the RTMP pump queues its three config messages to be served first; the TS pump empties its channel, drops the remainder, discards packets to the first sequence gap or post-hand-over arrival, and queues one `Unit{Resync: true}`; the RTP pump empties its channel, calls `DiscardQueued`, and queues one `Unit{Resync: true}`. The TS pump queues a `Resync` at every sequence gap, hand-over or not. The registry has one mutex for the map and the slots' fields; per slot, a channel of capacity 1 for the parked publisher; timers via an unexported `afterFunc` field (tests replace it); `OnExpire` and publishers' `Close` are called with no lock held.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/publish/`. Expect a pass, coverage ≥ 85 %.
 - [ ] **Step 5: Commit** `feat(publish): publishers with their own read loop, and named slots`
 
@@ -651,6 +668,7 @@ type Recorder interface {
 func (s *ServerSession) ReadPacket(ctx context.Context) (Packet, error) // ErrTeardown at the end
 func (s *ServerSession) Announced() Description                          // the parsed SDP; Control URLs without any query
 func (s *ServerSession) Recording() bool
+func (s *ServerSession) DiscardQueued() int // empties the record queue without blocking; returns how many packets it dropped
 // ServerStats gains: RecordSessions int; RecordDropped uint64.
 const recordQueue = 1024
 ```
@@ -670,7 +688,7 @@ func TestRecordProtocolErrors(t *testing.T)
 //   ANNOUNCE without body or with another Content-Type → 400; 17 media → 400; body over Limits → the connection closes, ProtocolErrors +1 (HEAD's handling);
 //   RECORD before SETUP → 455; SETUP record on an unannounced path → 455; RTP/SAVP → 461; UDP on a server without UDPHost → 461;
 //   a second ANNOUNCE → 455; PLAY on a record session → 455; interleaved data on channel 6 → dropped, ProtocolErrors +1
-func TestRecordQueueDrops(t *testing.T)      // a Record that never reads: past 1024 packets RecordDropped grows, the connection is not blocked
+func TestRecordQueueDrops(t *testing.T)      // a Record that never reads: past 1024 packets RecordDropped grows, the connection is not blocked; DiscardQueued then returns 1024 and the next ReadPacket waits for a new packet
 func TestRecordNoQueryKept(t *testing.T)     // the session's stored URLs and Announced().Media[i].Control hold no query; an SDP parse error's text holds nothing of the body
 func TestRecordCloseNoBye(t *testing.T)      // ending a record session writes no RTCP BYE
 func TestPlayUnchanged(t *testing.T)         // DESCRIBE/SETUP/PLAY rows of server_test pass as before with a Recorder handler set
@@ -763,7 +781,7 @@ type PublishRequest struct {
 func (s *Service) AuthorizePublish(r PublishRequest) (Grant, error)
 func (s *Service) OpenPublish(g Grant, kick func()) *Session // never rate-limited; Session.Add counts received bytes
 func (s *Service) Forget(stream string)                       // R-TP15
-func (s *Service) Revoke(id, reason string) bool             // ends a session with reason (its kick func run), with no hold; false: no such live session
+func (s *Service) Revoke(id, reason string) bool             // ends a session with reason through the revoked-first path Kick uses (its kick func run; a later CloseWith keeps the revoke's reason), with no hold; false: no such live session
 func (s *Service) CountRefusedPublish(proto Output, reason string) // autopublish's non-token reasons (unknown, taken, busy, limit, failed, encrypted, no_reader)
 // Mint (M6.4's R-SE13) takes the action; the mint route passes token.Play until Task 13.
 func (s *Service) Mint(action token.Action, stream string, ttl time.Duration, id string) (text string, expires time.Time, err error)
@@ -782,7 +800,7 @@ func TestPublishNotInPlayCounts(t *testing.T)   // Counts("cams-cam1") and Total
 func TestPublishKickHolds(t *testing.T)         // Kick: the kick func runs once, the record ends "kicked"; AuthorizePublish from the same IP for that stream: ErrHeld for 60 s over rtmp, srt and rtsp; a play of the same viewer is not held
 func TestPublishExpiry(t *testing.T)            // Sweep past exp: ended "token_expired", kick func run; a new secret: a Required session ended "auth", an open one without a token kept
 func TestPublishEvents(t *testing.T)            // session.started and session.ended carry direction "publish"; never suppressed by the inferred-session bucket
-func TestRevoke(t *testing.T)                   // Revoke(id, "auth"): ended "auth", kick func run once, no hold (the same viewer is admitted at once); unknown id: false
+func TestRevoke(t *testing.T)                   // Revoke(id, "auth"): ended "auth", kick func run once; the output's CloseWith("closed") after it changes nothing (one session.ended, reason auth); no hold (the same viewer is admitted at once); unknown id: false
 func TestForget(t *testing.T)                   // no session open: Forget drops the name's counts and served state at once (an internal size probe is 0)
 func TestForgetAfterIdle(t *testing.T)          // an inferred HLS session open: Forget keeps it; Sweep past the idle timeout ends it and the probe is 0
 func TestPublishRequestHidden(t *testing.T)     // %v etc. of PublishRequest show protocol and stream only
@@ -1088,7 +1106,7 @@ func TestResolveRefusals(t *testing.T)
 //   each token reason on hd, and unknown/taken/busy/limit/failed, counted once under its protocol; StartRuntime not called for any of them;
 //   a publish token for "cams-cam1" used on x/hd/cam1: invalid
 func TestRefusedCreatesNothing(t *testing.T)   // 10 000 distinct names under x/hd without a token: StartRuntime never called; a capturing logger saw no line
-func TestOfferCarriesAuth(t *testing.T)        // an open runtime publish offers authorized false; a token publish authorized true
+func TestOfferCarriesAuth(t *testing.T)        // an open runtime publish offers Authorized false, no token ID; a token publish Authorized true with the token's ID
 func TestCreateRace(t *testing.T)              // two Resolves of one new name: one StartRuntime succeeds, the other gets the stream and then ErrBusy at Publish, with no session.started for it
 func TestPublishSessionLifecycle(t *testing.T) // Publish offers then opens a publish session; the publisher's Done ends it with the output's reason; a Kick closes the publisher; a refused Offer opens no session
 func TestReapIdle(t *testing.T)                // LastMedia 29 s old: kept; 31 s: Retire then StopRuntime(name, "idle"); a publisher parked meanwhile: not retired; configured streams never reaped
@@ -1098,14 +1116,16 @@ func TestSRTHandler(t *testing.T)
 //   a refused token: REJX_UNAUTHORIZED; unknown: REJ_RESOURCE; a 17th concurrent request: REJ_RESOURCE, "limit"
 func TestRTSPAnnounce(t *testing.T)            // ANNOUNCE ok → a Ticket grant; unknown → a 404 RecordRefusal; bad token → (nil, false); Record offers an RTP publisher and returns when it ends
 func TestRequestHidden(t *testing.T)           // %v, %+v, %#v, slog and json of Request and Ticket show protocol and name only; the path is in none
-func TestPublishAuthTurnedOn(t *testing.T)     // an open template with two tokenless publishers and one with a token; Configure with publish_auth on: the two end "auth" and their publishers close, the third stays; a new tokenless push is refused "missing"
+func TestPublishAuthTurnedOn(t *testing.T)
+//   an open template with two tokenless publishers and one with a token; Configure with publish_auth on: the two end "auth" (one session.ended each, reason auth, not their protocol's) and their publishers close, the third stays;
+//   a new tokenless push is refused "missing"; a tokenless push resolved under the open template whose Publish runs after Configure: revoked "auth" at once
 func TestCollect(t *testing.T)                 // R-TP18's runtime series, by template; ended_total by reason; no_reader counted through Registry.OnExpire
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 ./internal/autopublish/`. Expect compile errors.
 - [ ] **Step 3: Implement.**
   - **`Resolve`:** the path is an app route when it is the protocol's whole app (`Apps(protocol)`, which may hold `/`) followed by exactly one segment: a configured enabled stream with `publish://`, `Required: true`. Otherwise find the template whose prefix is a segment-prefix of the path with exactly one segment left (`unknown` otherwise), `name = spec.JoinName(prefix, seg)`, `ValidName` (`unknown`), existing stream checks (`taken`); `Required` is true for a configured stream and `t.PublishAuth` for a runtime one (existing or to create). Then `Sessions.AuthorizePublish` (token reasons are counted there), then `Registry.Busy` (`busy`), then `StartRuntime` for a new name (`ErrRuntimeLimit` → `limit`; `ErrNameTaken` from a lost race → classify the existing stream once more; any other error → `failed`). Refusals other than token ones go through `Sessions.CountRefusedPublish`; nothing is logged. A created runtime stream is logged once at info: `autopublish: runtime stream created` with `stream` and `template` only.
-  - **`Publish`:** `Registry.Offer(name, p, t.Grant.Authorized)`; on `ErrBusy`/`ErrClosed` count `busy` and return the error (the adapter closes `p`); else `OpenPublish(t.Grant, func() { p.Close() })` and a goroutine waiting on `p.Done()` that ends the session with its protocol's end reason. The adapters wrap the transport first: `publish.NewRTMP(conn)`, `publish.NewTS(conn, remote)`, `publish.NewRTP(sess)`.
+  - **`Publish`:** `Registry.Offer(name, p, publish.OfferInfo{Authorized: t.Grant.Authorized, TokenID: t.Grant.TokenID})`; on `ErrBusy`/`ErrClosed` count `busy` and return the error (the adapter closes `p`); else `OpenPublish(t.Grant, func() { p.Close() })` and a goroutine waiting on `p.Done()` that ends the session with its protocol's end reason. Then, closing the race with `Configure` (r4 Minor 1), it re-reads `Streams.Templates()`: a runtime stream whose template now has `PublishAuth`, with a grant not `Authorized`, is revoked at once (`Sessions.Revoke(id, "auth")`). The adapters wrap the transport first: `publish.NewRTMP(conn)`, `publish.NewTS(conn, remote)`, `publish.NewRTP(sess)`.
   - **RTMP adapter:** `Resolve(path, query, remote, secure)` builds the `Request`, calls `Resolve`, and returns a sink whose `Busy` is `Registry.Busy(name)` and whose `Offer(conn)` calls `Publish(t, publish.NewRTMP(conn))` and, on error, closes that publisher and returns false.
   - **SRT adapter:** `AnswerPublish` takes a semaphore slot or rejects (`limit`) and returns; the goroutine refuses an encrypted request, calls `Resolve`, rejects with R-TP9's reason, or `req.Accept()` and `Publish(t, publish.NewTS(conn, remote))`, closing it on error.
   - **RTSP adapter:** `Announce` returns the `Ticket` as the grant, a `refusal{404}` for `unknown`/`taken`, `(nil, false)` for the rest; `Record(ctx, sess)` reads the `Ticket` from `sess.Grant()`, calls `Publish(t, publish.NewRTP(sess))`, and waits for its `Done` or `ctx`.
@@ -1238,7 +1258,7 @@ func TestM65Events(t *testing.T)               // stream.created{runtime,templat
 ### Task 16: Docs
 
 **Files:**
-- Modify: `README.md` (the stream reference in its new shape with the X13 table of units and off values, and the warning that writing `outputs` replaces a template's protection; the `templates` section key by key; `publish://`; auto-publish per protocol with names from the whole path, play URLs, `publish_auth` and the token forms of R-TP9, an OBS example, and what an open template costs; runtime streams and their 30 s; what a rebuild does to a publisher (kept; RTMP resumes late by the pause, SRT and RTSP after one discontinuity); that turning `publish_auth` on ends tokenless publishers; that a `/dvr/` archive follows the current `play_auth`, old recordings included; that an open template needs `max_streams`; the API changes; the metrics; the event fields; the migration list of R-TP3), `docs/REBUILD_PLAN.md` (an "M6.5" section in the milestones' style: rulings one line each, "Out of M6.5", the Peers table as measured; the M6 row marked done; Backlog rows of "Out of M6.5"; M6.3's `publish:` hand-over closed), `docs/superpowers/plans/2026-11-29-m6-cross-rulings.md` (X13, by the controller), `SECURITY.md` (publish auth per template and its default off, the required cap of an open template, what an open template and a runtime stream can cost, DVR on a prefix template, that turning `play_auth` off opens old recordings, publish tokens minted by editors only, configured streams always needing a token), `cmd/openstreamer/openstreamer.example.yaml`, `CLAUDE.md` of the rebuild tree if it lists packages (`internal/publish`, `internal/autopublish`) and the "when adding a Stream field" checklist (add: "and as a unit in `spec.Resolve` and X13")
+- Modify: `README.md` (the stream reference in its new shape with the X13 table of units and off values, and the warning that writing `outputs` replaces a template's protection; the `templates` section key by key; `publish://`; auto-publish per protocol with names from the whole path, play URLs, `publish_auth` and the token forms of R-TP9, an OBS example, and what an open template costs; runtime streams and their 30 s; what a rebuild does to a publisher (kept; RTMP resumes late by the pause, SRT and RTSP after one discontinuity); that turning `publish_auth` on ends tokenless publishers; a token `id` per camera, so a camera that reconnects during a rebuild replaces its parked self; that a `/dvr/` archive follows the current `play_auth`, old recordings included; that an open template needs `max_streams`; the API changes; the metrics; the event fields; the migration list of R-TP3), `docs/REBUILD_PLAN.md` (an "M6.5" section in the milestones' style: rulings one line each, "Out of M6.5", the Peers table as measured; the M6 row marked done; Backlog rows of "Out of M6.5"; M6.3's `publish:` hand-over closed), `docs/superpowers/plans/2026-11-29-m6-cross-rulings.md` (X13, by the controller), `SECURITY.md` (publish auth per template and its default off, the required cap of an open template, what an open template and a runtime stream can cost, DVR on a prefix template, that turning `play_auth` off opens old recordings, publish tokens minted by editors only, configured streams always needing a token), `cmd/openstreamer/openstreamer.example.yaml`, `CLAUDE.md` of the rebuild tree if it lists packages (`internal/publish`, `internal/autopublish`) and the "when adding a Stream field" checklist (add: "and as a unit in `spec.Resolve` and X13")
 - [ ] **Step 1: Write them.** Then `go test -count=1 ./cmd/openstreamer/ ./internal/events/` (the example and `TestREADMEListsEvents` pass).
 - [ ] **Step 2: Check** every key, route and metric this plan adds is in the README: `grep -n 'templates:\|prefixes\|publish_auth\|max_streams\|publish://\|/resolved\|runtime_streams\|publish_refused_total\|publish_sessions\|direction' README.md` shows each.
 - [ ] **Step 3: Commit** `docs: templates and auto-publish (M6.5)`
