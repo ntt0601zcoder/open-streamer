@@ -2,32 +2,33 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A stream may name a template and inherit every module it does not write; a publisher that pushes to `<prefix>/<name>` over RTMP/RTMPS, SRT or RTSP RECORD, with a valid publish token, gets a runtime stream built from the prefix's template, which lives in memory only and ends 30 s after its publisher has gone.
+**Goal:** A stream may name a template and inherit every module it does not write; a publisher that pushes to `<prefix>/<name>` over RTMP/RTMPS, SRT or RTSP RECORD gets a runtime stream named by the whole path joined with `-` (`cams/cam1` → `cams-cam1`), built from the prefix's template (with a publish token when the template asks for one), which lives in memory only and ends 30 s after its publisher has gone.
 
 **Architecture:**
 - **One inheritance rule, applied on a copy at read time** (`spec.Resolve`). The config file, `GET /api/v1/streams` and every ETag keep the raw record; the manager runs, diffs and reports the resolved one. Templates are a config section (`templates`), edited through `/api/v1/config` like every section.
-- **`internal/spec` gets the module shape the rule needs:** every module is a pointer (absent = inherit), each has an "off" value a stream can write, and `transcode` splits into the two units `transcode.video` and `transcode.audio`; `watermark` becomes a top-level module (Task 1, a mechanical schema change).
-- **`publish://` is a new input:** "the publisher of this stream's name on the server's shared listeners". `internal/publish` is a process-wide rendezvous of named slots: the protocol servers offer publishers (an RTMP conn, an SRT conn carrying TS, an RTSP record session), the `publish://` reader takes them.
-- **`internal/autopublish` decides every push:** it maps `<P>/<name>` to a stream (configured, runtime, or a runtime stream to create), asks the sessions service for the publish token, creates the runtime stream through the manager, opens a publish session and hands the publisher to the slot. It reaps idle runtime streams.
-- **The three protocol servers each get one hook:** `rtmpsrv` a per-listener publish resolver (the publish twin of `PlayGate`, asked in `reserve`), `srtout` a publish handler for `m=publish` stream IDs on the shared SRT listener, `pkg/rtsp` ANNOUNCE/SETUP(record)/RECORD with `Authorize` asked for `ANNOUNCE` and an optional `Recorder` handler.
+- **`internal/spec` gets the module shape the rule needs:** every module is a pointer (absent = inherit), each has an "off" value a stream can write, `transcode` splits into the two units `transcode.video` and `transcode.audio`, and `watermark` becomes a top-level module (Task 1, a mechanical schema change).
+- **`publish://` is a new input:** "the publisher of this stream's name on the server's shared listeners". `internal/publish` is a server-owned rendezvous of named slots: the protocol servers offer publishers (an RTMP conn, an SRT conn carrying TS, an RTSP record session), the `publish://` reader takes them, and a reader that closes (a rebuild) leaves its publisher parked for the next reader.
+- **`internal/autopublish` decides every push:** it maps the path to a stream (configured, runtime, or a runtime stream to create), applies the route's publish auth, creates the runtime stream through the manager, hands the publisher to the slot and opens a publish session. It reaps idle runtime streams.
+- **The three protocol servers each get one hook:** `rtmpsrv` a per-listener publish resolver (the publish twin of `PlayGate`, asked in `reserve`), `srtout` a publish handler for `m=publish` stream IDs on the shared SRT listener, `pkg/rtsp` ANNOUNCE/SETUP(record)/RECORD with `Authorize` asked for `ANNOUNCE` and an optional `Recorder` handler, which `rtspplay` forwards.
 - **Publishers are sessions** (direction `publish`) in M6.4's service: listed, kicked, held, ended at their token's expiry, announced by `session.started`/`session.ended` with a `direction` field.
 
 **Tech Stack:** Go 1.26, stdlib; pion/rtp, pion/sdp, datarhei/gosrt, go.yaml.in/yaml/v3 as today. Peers: ffmpeg 8 on the host; ffmpeg 6.1, GStreamer 1.24 (and VLC 3.0.20 where it can publish) in `make test-ci-peers`.
 
 **Spec:**
-- `docs/REBUILD_PLAN.md`: the M6 row (line ~938), §3 (architecture, invariants), the Backlog, and the hand-overs of M6.1 ("VOD name may not be an input scheme"), M6.3 ("M6.5 publishes its runtime streams' and publishes' events") and M6.4 (publish tokens).
+- `docs/REBUILD_PLAN.md`: the M6 row (line ~938), §3 (architecture, invariants), the Backlog, and the hand-overs of M6.1 ("a VOD name may not be an input scheme"), M6.3 (~2418, ~3734: runtime streams' and publishes' events; "M6.5, which routes by `streamid`, must redact publish keys there") and M6.4 (publish tokens).
 - `docs/superpowers/plans/2026-11-29-m6-split.md`: the M6.5 row and the seams.
-- `docs/superpowers/plans/2026-11-29-m6-4-sessions.md`, "Hand-over: M6.2, M6.5 and M6b" (R-SE17, R-SE2, R-SE5, R-SE8, R-SE11).
-- `docs/superpowers/plans/2026-11-29-m6-2-dvr.md` (on `m6.2/impl`, merged before this plan, X11): `spec.Stream.DVR`, R-DV6 (the archive outlives its stream), R-DV15 (who may play), and the user's amendment of the timeline (no gap reasons; `oldest`, `newest`, `gaps`).
+- `docs/superpowers/plans/2026-11-29-m6-4-sessions.md`, "Hand-over: M6.2, M6.5 and M6b" (R-SE17, R-SE2, R-SE5, R-SE8, R-SE10, R-SE11, X10).
+- `docs/superpowers/plans/2026-11-29-m6-2-dvr.md` and its server wiring on `m6.2/impl` (8e27d93: `internal/server/dvr.go`'s `dvrStreams`, `dvrAllowed`, `timeshiftInfo`, `DVR`), merged before this plan (X11); the user's amendment of the timeline (no gap reasons).
 - `docs/superpowers/plans/2026-11-29-m6-cross-rulings.md` (X1–X12). This plan adds **X13** (below), which the controller copies there.
-- The user's proposal for template inheritance (via the controller, 2026-12-01): direction, recorded below as R-TP2 with the rulings it needed.
+- The user's proposal for template inheritance (2026-12-01) and the user's answers of 2026-12-01 to this plan's first open questions (pure module rule, per-template publish auth, names from the whole path, DVR on runtime streams), recorded as rulings below.
+- Review round 1: `.superpowers/plan-review-r1.md`.
 - v1, for behaviour only, never for code: `internal/domain/template.go` (`ResolveStream`, prefixes, `TemplateAcceptsPush`), `internal/autopublish` (matcher, `ResolveOrCreate`, the 30 s idle reaper), `publish://` inputs, `internal/mediaauth`.
 
 ---
 
 ## X13 (cross-ruling, for the cross-rulings doc)
 
-- **X13 (M6.5, from the user's proposal) Template inheritance.** A stream names at most one template (`template: <name>`); templates do not chain. Resolution is a pure function on a copy (`spec.Resolve`), done at read time; the store, `GET /api/v1/streams` and ETags keep the raw record, and nothing ever persists or returns the merged form except `GET /api/v1/streams/{name}/resolved`. The stream inherits **every module** of its template, `dvr` included. A module is an **override unit**: a unit the stream writes replaces the template's whole unit; a unit it omits comes from the template. The units are `inputs`, `layout`, `audio_language`, `transcode.video`, `transcode.audio`, `watermark`, `thumbnail`, `dvr`, `outputs` (with `push` inside it). Disabling an inherited unit is writing its off value: `dvr: {}` (or `{retention_hours: 0}`), `thumbnail: {}` (`interval_sec: 0`), `watermark: {}`, `transcode: {video: {copy: true}}`, `transcode: {audio: {copy: true}}`, `audio_language: ""`, `layout: [video, audio]`, `outputs: {}`. A list (`inputs`, `layout`) is written when it is non-empty: an empty list is the same as an absent one. `inputs` has no off value. **Two protection fields are sticky** and are the only field-level exceptions: the resolved `outputs.play_auth` is the stream's OR the template's, and a resolved `outputs.srt_passphrase` that is empty while SRT is served takes the template's. `name`, `disabled` and `template` are the stream's own. Every M6 module that adds a stream field adds it as a unit here (or says why not).
+- **X13 (M6.5, from the user's proposal and answers) Template inheritance.** A stream names at most one template (`template: <name>`); templates do not chain. Resolution is a pure function on a copy (`spec.Resolve`), done at read time; the store, `GET /api/v1/streams` and ETags keep the raw record, and nothing ever persists or returns the merged form except `GET /api/v1/streams/{name}/resolved`. The stream inherits **every module** of its template, `dvr` included. A module is an **override unit**: a unit the stream writes replaces the template's whole unit, with no exception; a unit it omits comes from the template. The units are `inputs`, `layout`, `audio_language`, `transcode.video`, `transcode.audio`, `watermark`, `thumbnail`, `dvr`, `outputs` (with `push`, `play_auth` and `srt_passphrase` inside it: a stream that writes `outputs` replaces the template's protection too). Disabling an inherited unit is writing its off value: `dvr: {}` (or `{retention_hours: 0}`), `thumbnail: {}` (any `interval_sec: 0`), `watermark: {}`, `transcode: {video: {copy: true}}`, `transcode: {audio: {copy: true}}`, `audio_language: ""`, `layout: [video, audio]`, `outputs: {}`. A list (`inputs`, `layout`) is written when it is non-empty: an empty list is the same as an absent one. `inputs` has no off value. `name`, `disabled` and `template` are the stream's own. Every M6 module that adds a stream field adds it as a unit here (or says why not).
 
 ---
 
@@ -38,20 +39,22 @@ Each ruling ends with what it costs if it is wrong.
 - **R-TP1 (scope and exit criterion).** M6.5 is done when:
   1. a stream with `template: t` runs with t's modules except those it writes, a template edit reaches every running stream that inherits from it with the smallest change (`outputs`, `live` or `rebuild`, as for a direct edit of the resolved document), and the config file and `GET /api/v1/streams` still hold and show the raw record;
   2. every off value of X13 round-trips: written through `PUT /api/v1/streams/{name}`, stored by `config.SetStream`, read back by `GET`, it turns the inherited unit off, and absent it inherits again;
-  3. ffmpeg (8 and 6.1) and GStreamer 1.24 publishing to `<prefix>/<name>?token=T` over RTMP, RTMPS, SRT (both stream-ID forms) and RTSP RECORD (TCP; UDP on the plain listener) each create a runtime stream `<name>` that plays on every output its template serves, within 10 s of the publisher's start;
-  4. a push with no token, a bad, expired, play-action or other-stream token, to an unknown path, or to a name a configured stream holds without `publish://`, is refused, creates nothing, and leaves no log line, no event and no metric label holding the path or the token;
+  3. ffmpeg (8 and 6.1) and GStreamer 1.24 publishing to `<prefix>/<name>` (with `?token=T` when the template has `publish_auth`) over RTMP, RTMPS, SRT (both stream-ID forms), RTSP RECORD (TCP; UDP on the plain listener) and RTSPS RECORD each create the runtime stream `<prefix joined>-<name>` that plays on every output its template serves, within 10 s of the publisher's start;
+  4. on a `publish_auth` template, a push with no token, a bad, expired, play-action or other-stream token is refused; on any template, a push to an unknown path or to a name a configured stream holds without `publish://` is refused; each creates nothing and leaves no log line, no event and no metric label holding the path or the token;
   5. the runtime stream is never written to the config file, appears in `GET /api/v1/streams`' `runtime` list, `/status`, `/resolved`, `openstreamer_stream_sessions` and `GET /api/v1/sessions` (its publisher as a `publish` session), ends 30 s (±5 s) after its publisher stopped sending, and comes back on the next push;
-  6. kicking the publish session disconnects the publisher on every protocol and refuses it for 60 s; its token's expiry ends it within 2 s;
-  7. a configured stream with a `publish://` input takes a publisher at `<app>/<name>` on each protocol, with a token;
-  8. with no `templates` section, no `template` key and no `publish://` input, every test that exists when Task 1 starts passes after the schema edits of Task 1 (frozen behaviour), and every playlist, manifest and segment is byte-identical.
+  6. kicking the publish session disconnects the publisher on every protocol and refuses it, from that address for that stream on every protocol, for 60 s; a publish token's expiry ends it within 2 s;
+  7. a template edit that rebuilds an inheriting runtime stream keeps its publisher connected (R-TP14);
+  8. a configured stream with a `publish://` input takes a publisher at `<app>/<name>` on each protocol, with a token;
+  9. a template's `play_auth` protects its streams' `/dvr/` archives, and an archive recorded under `play_auth` stays protected (R-TP17);
+  10. with no `templates` section, no `template` key and no `publish://` input, every test that exists when Task 1 starts passes after Task 1's rewrite of the stream shape in test texts (frozen behaviour), and every playlist, manifest and segment is byte-identical.
   - *If wrong:* a criterion is added; nothing built is undone.
-- **R-TP2 (the inheritance model; X13; the user's proposal, ruled).** As X13. The rulings it needed:
+- **R-TP2 (the inheritance model; X13; the user's proposal and answer 1).** As X13. The rulings it needed:
   - **Units.** `inputs`, `layout`, `audio_language`, `transcode.video`, `transcode.audio`, `watermark`, `thumbnail`, `dvr`, `outputs`. Every pointer unit is written when it is non-nil; every list unit when non-empty.
   - **`inputs` and `renditions` are never merged by index or key**: a stream that writes `inputs` replaces the whole list; `renditions` live inside `transcode.video` and go with it. *Why:* a merge by index would make a reordering in the template change which source a stream reads.
-  - **`outputs` is one unit, `push` included.** A stream that writes `outputs` replaces the template's switches, its pushes and its passphrase, except for the two sticky fields. *Why:* the off value of a push list must exist (`outputs: {hls: true}` drops the template's pushes), and a list field of its own would have none.
-  - **Sticky protection.** Resolved `play_auth` = stream's OR template's; resolved `srt_passphrase` = stream's, else the template's when the resolved `outputs.srt` is on. A stream cannot drop a template's protection except by naming another template. *Why:* writing `outputs: {hls: true}` must not silently publish a protected template's stream. *Cost:* one public stream of a protected template needs its own template.
+  - **`outputs` is one unit, `push`, `play_auth` and `srt_passphrase` included** (the user's answer 1: no sticky field). A stream that writes `outputs` replaces the template's switches, pushes and protection. *Cost:* `outputs: {hls: true}` under a protected template serves that stream without a token; the README says so beside the X13 table, and `/resolved` shows it. The archive rule of R-TP17 still keeps what was recorded under protection protected.
   - **No chains, one template.** A template has no `template` key. *Why:* resolution stays one step and its errors name one place.
-  - **Validation.** A template is checked for shape only (each field's own rules, as a stream's fields are checked); the cross-field rules (inputs 1 to 8, the watermark needs a ladder, encoded audio needs renditions, `play_auth` needs a secret, …) are checked on every **resolved** stream, configured or runtime. A template with `prefixes` is also checked by resolving a probe runtime stream from it (R-TP5).
+  - **Validation.** A template is checked for shape only (each field's own rules); the cross-field rules (inputs 1 to 8, the watermark needs a ladder, encoded audio needs renditions, `play_auth` needs a secret, …) are checked on every **resolved** stream, configured or runtime. A template with `prefixes` is also checked by resolving a probe runtime stream from it (R-TP5).
+  - A reflective test (`TestResolveCoversEveryField`) fails when a `spec.Stream` field other than `name`, `disabled` and `template` has no `Resolve` row.
   - *If wrong (a unit should be finer):* a unit splits into two in `Resolve` and X13; documents stay valid.
 - **R-TP3 (the module shape; Task 1).** `internal/spec` changes so that each unit can be absent and can be off. These are schema changes; v2 is unreleased (v1 is uninstalled, M7 not reached), so the config keeps `version: 1` and no migration is written; the README lists them.
 
@@ -63,24 +66,24 @@ Each ruling ends with what it costs if it is wrong.
     watermark: {text: "x"}                audio:                # unit; off: {copy: true}
                                             bitrate_kbps: 128
                                         watermark: {text: "x"}  # top-level unit; off: {}
-  thumbnail: {}      # on, defaults     thumbnail: {interval_sec: 10}   # 0 or absent interval: off
+  thumbnail: {}      # on, defaults     thumbnail: {interval_sec: 10}   # interval_sec 0 or absent: off
   audio_language: vi                    audio_language: vi      # "" written: not declared (off)
   outputs: {...}     # always present   outputs: {...}          # absent: inherit; {}: nothing served
   ```
 
-  - `Transcode{Video *Video; Audio *Audio}`; `Video{Copy bool; Renditions []Rendition}`, exactly one of the two; `Audio` as today (copy, or the encode fields). A resolved stream has a ladder iff `Video` has renditions; with a ladder and no `Audio`, audio is encoded with today's defaults (HEAD's behaviour for `transcode` without `audio`). Encoded audio without renditions is refused: `transcode.audio: encoding audio needs transcode.video renditions; add a copy rendition to keep the source video`. A resolved `transcode` whose video and audio are both copy or absent is no ladder (no transcoder runs).
+  - `Transcode{Video *Video; Audio *Audio}`; `Video{Copy bool; Renditions []Rendition}`, exactly one of the two; `Audio` as today, but a copy audio now sets nothing else (`audio: {copy: true, bitrate_kbps: 128}`, accepted at HEAD, is refused: frozen exception 1). A resolved stream has a ladder iff `Video` has renditions; with a ladder and no `Audio`, audio is encoded with today's defaults (HEAD's behaviour for `transcode` without `audio`). Encoded audio without renditions is refused: `transcode.audio: encoding audio needs transcode.video renditions; add a copy rendition to keep the source video`. A resolved `transcode` whose video and audio are both copy or absent is no ladder: no transcoder runs.
   - `Stream.Watermark *Watermark`: `{}` (neither text nor image, nothing else set) is off; one that draws needs a ladder (`watermark: needs transcode.video renditions`).
   - `Thumbnail`: on iff `interval_sec > 0`. *Why:* `thumbnail: {}` had no off form; this is DVR's `0 = off` (X3's style).
   - `AudioLanguage *string`; `""` and nil both mean "not declared" once resolved; `Stream.Language() string` reads it.
   - `Outputs *Outputs` with `omitempty`; a resolved stream always has a non-nil `Outputs` (`Resolve` fills `&Outputs{}`); `Stream.Out() Outputs` reads a raw one safely. `inputs` gains `omitempty`.
-  - `Stream.Ladder() []Rendition` replaces every `sp.Transcode != nil` test; `Served()` and `Assets()` use it and `Watermark`.
-  - *Cost:* every config and test text with the old shape is rewritten in Task 1 (mechanical). *If wrong:* a reader of the old shape is a YAML pre-pass; nobody has a v2 config in production.
+  - `Stream.Ladder() []Rendition` replaces every `sp.Transcode != nil` test; `Thumbnails()` every `sp.Thumbnail != nil`; `Watermarked()` every watermark presence test. `Served()` and `Assets()` use them.
+  - *Cost:* every config and test text with the old shape is rewritten in Task 1 (mechanical, with the grep list of Task 1 Step 3). *If wrong:* a reader of the old shape is a YAML pre-pass; nobody has a v2 config in production.
 - **R-TP4 (raw and resolved).**
   - `spec.Resolve(s Stream, t *Template) Stream` is pure and returns a deep copy; `t == nil` returns a copy of `s` with `Outputs` filled. The resolved copy keeps `Template` (for display).
-  - **What sees which.** Raw: the config file and `config.SetStream`, `GET /api/v1/streams` and `/{name}`, the ETag, `If-Match`, `spec.Stream.Unmask`, the "unchanged" test of `PutStream`. Resolved: the manager (runs, judges, diffs, reports), `/status`, `/resolved`, the outputs, the sessions lookup, metrics, assets in use, DVR.
-  - **Two normal forms.** `normal()` (ETag, `Same`) keeps the presence of every unit: `dvr: {}` and no `dvr` differ, so their ETags differ and a `PUT` that turns DVR off is not "unchanged". `Diff` folds off values before comparing (no DVR = `dvr: {}`, no thumbnail = `thumbnail: {}`, no watermark = `watermark: {}`, no language = `""`, both-copy transcode = none) and ignores `Template`; it is only ever called on resolved documents. M6.2's rule "no DVR and a DVR that sets nothing are equal" holds in `Diff`, no longer in `normal`.
+  - **What sees which.** Raw: the config file and `config.SetStream`, `GET /api/v1/streams` and `/{name}`, the ETag, `If-Match`, the "unchanged" test of `PutStream`. Resolved: the manager (runs, judges, diffs, reports), `/status`, `/resolved`, the outputs, the sessions lookups (live and `/dvr/`), metrics, assets in use, DVR (`dvrStreams`, `dvrAllowed`, `timeshiftInfo`, the DVR route), and the masks of a `PUT`: `PutStream` resolves a mask against the stored stream's **resolved** document (`Manager().Resolved(name)`, runtime included), so a document taken from `/resolved` (inherited push keys and passphrase masked) can be written back as the stream's own.
+  - **Two normal forms.** `normal()` (ETag, `Same`) keeps the presence of every unit and folds only empty slices and maps to nil: `dvr: {}` and no `dvr` differ, and `layout: [video, audio]` and no `layout` differ, so their ETags differ and a `PUT` of either is not "unchanged". `Diff` folds the off values and the defaults before comparing (no DVR = `dvr: {}`; any thumbnail with `interval_sec` 0 = none; no watermark = `watermark: {}`; no language = `""`; both-copy or empty transcode = none; `layout` `[video, audio]` = none; nil `Outputs` = `&Outputs{}`) and ignores `Template`. M6.2's rule "no DVR and a DVR that sets nothing are equal" holds in `Diff`, no longer in `normal`.
   - `spec.Stream.Same(o) bool` is `reflect.DeepEqual` of the two `normal()` forms. `server.PutStream` uses it where it used `spec.Diff(cur, sp) != ChangeNone`.
-  - **Manager.** It holds both per stream (`entry.raw`, `entry.sp`); `Get`/`List` return raw config streams (unchanged meaning, so the API is unchanged); `Resolved`, `Effective`, `Status` give resolved ones, runtime streams included.
+  - **Manager.** It holds both per stream (`entry.raw`, `entry.sp`); `Get`/`List` return raw configured streams (unchanged meaning, so the API is unchanged); `Resolved`, `Effective`, `Status` give resolved ones, runtime streams included.
   - **`GET /api/v1/streams/{name}/resolved`** (viewer): the resolved document, `Redacted()`, for a configured or a runtime stream; 404 otherwise. No ETag (it is no stored document).
   - *If wrong:* the manager is the only consumer of the resolved form; moving resolution elsewhere is local.
 - **R-TP5 (the `templates` section).**
@@ -89,6 +92,7 @@ Each ruling ends with what it costs if it is wrong.
   templates:
     - name: cams                 # spec.ValidName; unique among templates (may equal a stream name)
       prefixes: [cams]           # auto-publish paths (R-TP8); optional
+      publish_auth: true         # prefix publishes need a publish token (R-TP9); default false: open
       max_streams: 50            # runtime streams of this template at once; 0 or absent: no own cap (R-TP10)
       inputs: [{url: "publish://"}]
       transcode: {video: {renditions: [...]}}
@@ -97,71 +101,87 @@ Each ruling ends with what it costs if it is wrong.
       # and layout, audio_language, watermark, thumbnail
   ```
 
-  - `spec.Template` has the units of a stream plus `Name`, `Prefixes`, `MaxStreams`; no `disabled`, no `template`. At most `MaxTemplates = 100`; `MaxPrefixes = 8` per template; `max_streams` 0 to `spec.MaxStreams`.
-  - **A template with `prefixes`** must hold exactly one `publish://` input and no listen input (an `rtmp(s)://…?mode=listen`, an `srt://…?mode=listener`, a `udp://` listen): `templates[0] (cams).inputs[1]: a template with prefixes cannot hold a listen input: every runtime stream would claim it`. And a probe runtime stream `Resolve(Stream{Name: "probe", Template: name}, &t)` must pass `Validate`: `templates[0] (cams): a runtime stream of it would be invalid: <the field's error>`. So a runtime stream's document is valid by construction; what only the manager can judge (`stream.Check` against the VOD mounts, claims) is judged by `StartRuntime`, and a refusal there is counted `failed` (R-TP18). It also needs `sessions.token_secret`: `templates[0] (cams).prefixes: needs sessions.token_secret`.
+  - `spec.Template` has the units of a stream plus `Name`, `Prefixes`, `PublishAuth`, `MaxStreams`; no `disabled`, no `template`. At most `MaxTemplates = 100`; `MaxPrefixes = 8` per template; `max_streams` 0 to `spec.MaxStreams`.
+  - **A template with `prefixes`** must hold exactly one `publish://` input, no listen input (an `rtmp(s)://…?mode=listen`, an `srt://…?mode=listener`, a `udp://` listen: `templates[0] (cams).inputs[1]: a template with prefixes cannot hold a listen input: every runtime stream would claim it`), and no push (`templates[0] (cams).outputs.push: a template with prefixes cannot push: every runtime stream would push to the same target`). A probe runtime stream `Resolve(Stream{Name: "probe-x", Template: name}, &t)` must pass `Validate`: `templates[0] (cams): a runtime stream of it would be invalid: <the field's error>`; what only the manager judges (VOD mounts, claims) is judged by `StartRuntime` and counted `failed` (R-TP18). With `publish_auth` it needs `sessions.token_secret`: `templates[0] (cams).publish_auth: needs sessions.token_secret`. A prefix's first segment may not be a protocol app (R-TP8): `templates[0] (cams).prefixes[0]: "live" is server.rtmp.app`.
   - **A stream's `template`** must name a template of the same config: `streams[3] (cam): template: no template named "camz"`. Removing a template that streams name is refused (422) for the same reason; the error names each stream.
   - **Lenient start (R-D4's rule extended).** A template that fails its checks is left out and reported (`templates[1] (cams): …`), and every stream naming it is left out and reported (`streams[3] (cam): template: cams was left out`). Strict `Parse` reports both.
-  - **Secrets.** `config.Mask` already masks the document by key and URL rules, so templates are masked with no change. `config.Unmask` gains one resolver, `resolveTemplates`: masks in a template entry resolve against the stored template of the same name exactly as a stream entry's do (`resolve`, parametrised by the entry-reference prefix `templates`), and are refused as `templates[0] (cams).outputs.push[0].url: …` (X6a: one resolver appended, no new secret key).
+  - **Secrets.** `config.Mask` already masks the document by key and URL rules, so templates are masked with no change. `config.Unmask` gains one resolver, `resolveTemplates`: masks in a template entry resolve against the stored template of the same name exactly as a stream entry's do (`resolve`, parametrised by the entry-reference prefix), and are refused as `templates[0] (cams).outputs.srt_passphrase: …` (X6a: one resolver appended, no new secret key).
   - **Assets.** A template that names an asset blocks its delete like a stream does: `AssetInUseError` gains `Templates []string`; `RefreshAsset` reaches the resolved streams (runtime included) that use it.
   - No CRUD route: the section is edited through `/api/v1/config` (brief: one YAML file, whole-config edits).
   - *If wrong (a CRUD route):* additive, beside the config editor.
-- **R-TP6 (template edits).** An apply resolves every stream against the templates of the new text; the manager plans by `spec.Diff(oldResolved, newResolved)`, so a template edit produces, per inheriting stream, the outcome a direct edit of the resolved document would (`outputs`, `live`, `rebuild`, `unchanged`), with its `stream.updated` event, and `ApplyResult.Streams` lists every stream it touched. A runtime stream is re-resolved the same way (R-TP10). A stream whose `template` key changes to another template is the same: the difference of the resolved documents decides.
+- **R-TP6 (template edits).** An apply resolves every stream against the templates of the new text; the manager plans by `spec.Diff(oldResolved, newResolved)`, so a template edit produces, per inheriting stream, the outcome a direct edit of the resolved document would (`outputs`, `live`, `rebuild`, `unchanged`), with its `stream.updated` event, and `ApplyResult.Streams` lists every stream it touched. A runtime stream is re-resolved the same way (R-TP10). A stream whose `template` key changes to another template is the same: the difference of the resolved documents decides. A rebuild keeps the publishers connected (R-TP14).
   - *Cost:* one template edit can rebuild many streams at once; the operator sees each in the outcome list. *If wrong:* staggering is a manager option.
-- **R-TP7 (`publish://`).** An input URL that is exactly `publish://`: no host, path, query or userinfo; scheme in lower case. It reads the publisher of its stream's name from the server's shared listeners (R-TP8), whichever protocol it arrives on, and is passive and live as an RTMP listen input is (`timeout_sec` is its start budget; `program`, `pids`, `headers` are refused: `inputs[0]: publish:// takes no program, pids or headers`). At most one per stream (`inputs[1].url: publish:// is repeated`). A resolved stream with one needs `sessions.token_secret` (`inputs[0].url: publish:// needs sessions.token_secret`). `publish` joins `vod.Reserved` (a VOD mount may no longer be named `publish`, M6.1's R-V3) and `redact.NetworkScheme` does not change (the URL holds nothing to hide). It claims nothing in `stream.Check`: stream names are unique.
+- **R-TP7 (`publish://`).** An input URL that is exactly `publish://`: no host, path, query or userinfo; scheme in lower case. It reads the publisher of its stream's name from the server's shared listeners (R-TP8), whichever protocol it arrives on, and is passive and live as an RTMP listen input is (`timeout_sec` is its start budget; `program`, `pids`, `headers` are refused: `inputs[0]: publish:// takes no program, pids or headers`). At most one per stream or template (`inputs[1].url: publish:// is repeated`). A resolved configured stream with one needs `sessions.token_secret` (`inputs[0].url: publish:// needs sessions.token_secret`): its app route always takes a token (R-TP9). `publish` joins `vod.Reserved` (in sorted order: the list is binary-searched; a VOD mount may no longer be named `publish`). It claims nothing in `stream.Check`: stream names are unique.
   - The reader keeps its slot across publishers as `rtmpListen` keeps its path: a publisher that ends is followed by the next one with a discontinuity (a new session, `SessionStart`), a newer publisher takes over one that sent nothing for 2 s (`publish.TakeoverIdle`), and the input fails (for failover) only when no publisher sends for its start budget.
   - *If wrong (options on it):* one more case in `checkOptions`.
-- **R-TP8 (publish paths and names).** Every protocol names what it publishes as a path `<P>/<name>` (RTMP: `rtmp.NormalizePath(app, stream)`; SRT: the stream ID's resource; RTSP: the ANNOUNCE URL's path), the query cut off first.
-  - `name` is the last segment and must be `spec.ValidName`; `P` is the rest. `P` is either the protocol's app (`server.rtmp.app`, `server.srt.app`, `server.rtsp.app`; default `live`) or a template prefix.
-  - **Resolution order:** (1) RTMP only: an exact publish route of an `rtmp(s)://…?mode=listen` input wins, unchanged (its path is a secret key). (2) A stream `name` exists (configured, enabled or not, or runtime): it is reached when its resolved inputs hold `publish://` and `P` is the protocol's app or a prefix of the stream's own template (the raw `template` of a configured stream, the template of a runtime stream); otherwise refused (`taken`). (3) No stream `name`, `P` a prefix of template t: a runtime stream `name` of t is created (R-TP10). (4) Anything else: refused (`unknown`).
-  - **Prefixes:** 1 to 4 segments, each `spec.ValidName`, joined by `/`, at most 255 bytes; no prefix equals or is a segment-prefix of another, across all templates (`cams` and `cams/hd` overlap; `cams` and `camsx` do not); a prefix may equal a protocol's app. Matching is exact and case-sensitive.
-  - A disabled configured stream with `publish://` refuses its publishers (`taken`): it has no reader.
+- **R-TP8 (publish paths and names; the user's answer 5).** Every protocol names what it publishes as a path (RTMP: `rtmp.NormalizePath(app, stream)`; SRT: the stream ID's resource; RTSP: the ANNOUNCE URL's path), the query cut off first. There are two kinds of route, told apart by the first segment:
+  - **App route** `<app>/<name>`, `<app>` the protocol's app (`server.rtmp.app`, `server.srt.app`, `server.rtsp.app`; default `live`), `name` one segment: it reaches the **configured** stream `name` when that stream is enabled and its resolved inputs hold `publish://`. A token is always required (R-TP9).
+  - **Prefix route** `<prefix>/<seg>`, `<prefix>` a template prefix (1 to 4 segments) and `seg` one segment: the stream name is **the whole path joined by `-`**: `nameOf("cams", "cam1") = "cams-cam1"`, `nameOf("x/hd", "cam9") = "x-hd-cam9"`. It must be `spec.ValidName` (`^[a-z0-9][a-z0-9-]{0,62}$`, at most 63 bytes); otherwise the push is `unknown`. The stream of that name, if it exists, is reached when its resolved inputs hold `publish://` and it is a runtime stream of the prefix's template or a configured stream whose raw `template` is that template; any other stream of that name makes the push `taken`. With no stream of that name, a runtime stream of the prefix's template is created (R-TP10). Auth is the template's `publish_auth` (R-TP9).
+  - **Prefix rules.** 1 to 4 segments, each `^[a-z0-9]{1,61}$` (letters and digits, **no `-`**), joined by `/`; the prefix joined by `-` is at most 61 bytes (room for `-` and one byte of `seg`); no prefix equals or is a segment-prefix of another, across all templates (`cams` and `cams/hd` overlap; `cams` and `camsx` do not); a prefix's first segment is none of the three protocol apps. Matching is exact and case-sensitive.
+  - **Why the names are unique across templates.** Prefix segments hold no `-` and prefixes do not overlap, so a name `<joined prefix>-<seg>` begins with the joined prefix of exactly one template: reading it segment by segment, two prefixes whose joins are both string-prefixes of one name (followed by `-`) would be segment-prefixes of each other. So a publish token, whose stream claim is the name, names its template too: a token for `private-cam1` cannot publish `public/cam1` (`public-cam1`).
+  - **Play URLs** are those of any stream: `/live/cams-cam1/index.m3u8`, `rtmp://h/live/cams-cam1`, `rtsp://h/live/cams-cam1`, SRT `live/cams-cam1`.
+  - RTMP only: an exact publish route of an `rtmp(s)://…?mode=listen` input is matched first, unchanged (its path is a secret key).
+  - A disabled configured stream refuses its publishers (`taken`): it has no reader.
   - **Nothing logs a publish path.** A path may be a secret RTMP key typed wrong; it appears in no log, error, event or metric label. Once resolved, only the stream name is shown.
-  - *Why the last segment and not the whole path:* stream names are flat (`/live/<name>/…` on every output); a token is per name, so two templates cannot make the same name collide unnoticed: the second push is refused while the first lives. *Cost:* two templates cannot both have a live `cam1` at once. *If wrong:* the name becomes the path joined by `-`, one function (`nameOf`).
-- **R-TP9 (publish tokens; M6.4's R-SE17).** Every publish to a `publish://` slot needs a token: `token.Publish`, its stream the resolved stream name, verified by `sessions.Service.AuthorizePublish` with the secret in force. No open publish (v1's templates without `stream_key` were open; Open question 3).
-  - Carrier: the `token` query (`sessions.TokenOf`), as R-SE5: RTMP `rtmp://h/cams/cam1?token=T` (the query on the app or the stream key; OBS: server `rtmp://h/cams`, key `cam1?token=T`), SRT `#!::r=cams/cam1?token=T,m=publish` or `publish:cams/cam1?token=T`, RTSP `rtsp://h/cams/cam1?token=T` on ANNOUNCE.
-  - Refusals: no token `missing`, bad MAC/format/no secret `invalid`, expired `expired`, kicked within 60 s `held`; a play token is `invalid` (the action is in the MAC). Each counted in `openstreamer_publish_refused_total{protocol,reason}` and answered with the protocol's "not available" (RTMP `NetStream.Publish.BadName`, the same as an unknown key), SRT `REJX_UNAUTHORIZED` (1401), RTSP `403`. An unknown path or a taken name is refused the same way before the token is looked at, counted as `unknown` or `taken` (SRT: `REJ_RESOURCE`, RTSP `404`).
-  - **Expiry ends the publisher** within 2 s, as R-SE11 ends a player; a new secret ends every publisher whose token it no longer verifies (`auth`). `openstreamer sign-token --action publish` mints any lifetime; the mint route mints publish tokens too (R-TP16).
-  - *Cost:* a camera needs a long-lived token. *If wrong (check at connect only):* one clause of the sweep.
+  - *Cost:* a name is longer than the publisher's last segment (`cams-cam1`, not `cam1`), and a prefix segment cannot hold `-`. *If wrong:* `nameOf` is one function.
+- **R-TP9 (publish auth; the user's answer 3; M6.4's R-SE17).**
+  - **Prefix routes follow the template's `publish_auth`.** Off (the default, as v1): anyone may publish a matching path; the publish session is `authorized: false`. On: a token (`token.Publish`, its stream the resolved name) verified by `sessions.Service.AuthorizePublish` with the secret in force.
+  - **App routes always need a token.** A configured stream's name is public (it is in every play URL), so an open app route would let anyone replace its source. *Cost:* a configured `publish://` stream needs `sessions.token_secret` even when it is only reached through an open template's prefix route.
+  - Carrier: the `token` query (`sessions.TokenOf`), as R-SE5: RTMP `rtmp://h/cams/cam1?token=T` (the query on the app or the stream key; OBS: server `rtmp://h/cams`, key `cam1?token=T`), SRT `#!::r=cams/cam1?token=T,m=publish` or `publish:cams/cam1?token=T`, RTSP `rtsp://h/cams/cam1?token=T` on ANNOUNCE. A token on an open route is verified when present (so its expiry and ID apply) and ignored when it fails.
+  - Refusals: no token `missing`, bad MAC/format/no secret `invalid`, expired `expired`, kicked within 60 s `held` (also on an open route: the hold is per address); a play token is `invalid` (the action is in the MAC). Each counted in `openstreamer_publish_refused_total{protocol,reason}` and answered with the protocol's "not available" (RTMP `NetStream.Publish.BadName`, the same as an unknown key), SRT `REJX_UNAUTHORIZED` (1401), RTSP `403`. An unknown path or a taken name is refused the same way before the token is looked at, counted as `unknown` or `taken` (SRT `REJ_RESOURCE`, RTSP `404`). So a refusal tells whether a prefix exists, as the play side tells whether a stream exists (R-SE9); accepted.
+  - **Expiry ends the publisher** within 2 s, as R-SE11 ends a player; a new secret ends every publisher whose token it no longer verifies (`auth`). `openstreamer sign-token --action publish` mints any lifetime; the mint route mints publish tokens for editors (R-TP16).
+  - *If wrong:* the route's rule is one function (`authOf`).
 - **R-TP10 (runtime streams).**
-  - **Created** by R-TP8 (3), after the token verified: raw `Stream{Name: name, Template: t}`, resolved from t. Refused when the set already holds `spec.MaxStreams` streams, configured and runtime together, or t already has `max_streams` runtime streams (`limit`). Two publishers racing on one new name create one stream; the second meets a busy slot.
+  - **Created** by a prefix route (R-TP8) after its auth passed: raw `Stream{Name: name, Template: t}`, resolved from t. Refused (`limit`) when the set already holds `spec.MaxStreams` streams, configured and runtime together, or t already has `max_streams` runtime streams. Two publishers racing on one new name create one stream; the second meets a busy slot.
   - **Memory only.** Never in the config text, `config.SetStream`, `GET /api/v1/streams`' `streams` list or the store; they are lost at restart (the publisher reconnects and makes it again).
-  - **Ends** (`Manager.StopRuntime`) when (a) its slot has had no media for `IdleTimeout = 30 s` (checked every 5 s; the publisher gone or silent): reason `idle`; (b) a config apply adds a configured stream of the same name: `replaced` (the configured stream wins; its own `publish://`, if any, takes the reconnecting publisher); (c) an apply removes t, or leaves t without prefixes or without `publish://`: `template_removed`. A t that changes otherwise re-resolves the stream (R-TP6). A new `max_streams` below the count ends nothing.
-  - **Shutdown** stops runtime streams with every other stream (no `stream.deleted`).
-  - **Events.** `stream.created` with `runtime: true, template: t` (published by the manager's runtime path, which bypasses `apply`); `stream.started`/`stopped` from its supervisor as for any stream; `stream.deleted` with `runtime: true, reason`. A config stream's `stream.deleted` data stays `{}` (both fields `omitempty`).
+  - **Ends** (`Manager.StopRuntime`) when (a) its slot is idle: no media for `IdleTimeout = 30 s` and no publisher parked (checked every 5 s, retired atomically, R-TP14): reason `idle`; (b) an apply adds a configured stream of the same name: `replaced` (the configured stream wins; its own `publish://`, if any, takes the parked publisher); (c) an apply removes t, or leaves t without prefixes or without `publish://`: `template_removed`; (d) an apply whose configured streams plus the runtime ones exceed `spec.MaxStreams`: the newest runtime streams end, `limit`, until the total fits. **An apply never fails because of runtime streams** (the configured set is capped by `config` alone), so publishers cannot block config edits. A t that changes otherwise re-resolves the stream (R-TP6). A new `max_streams` below the count ends nothing.
+  - **Shutdown** stops runtime streams with every other stream, publishing no `stream.deleted`.
+  - **Events.** `stream.created` with `runtime: true, template: t` (published by the manager's runtime path, which bypasses `apply`); `stream.started`/`stopped` from its supervisor as for any stream; `stream.deleted` with `runtime: true, reason`. A config stream's `stream.deleted` data stays `{}` (both fields `omitempty`). Events and `OnRuntimeEnd` are queued under `edit` and delivered after it is released.
   - *If wrong (idle 30 s):* `IdleTimeout` becomes a template key.
-- **R-TP11 (RTMP/RTMPS).** `rtmpsrv.Registry.RegisterResolver(addr, r PublishResolver)` attaches one resolver to the listener already open on `addr` (it never opens one: `ErrNoListener`; a second: `ErrResolverSet`). `reserve`, when no exact route matches, asks `r.Resolve(path, query, remote, secure)` outside every lock; it returns an ephemeral `PublishSink` (its `Busy` is the slot's; its `Offer` hands the conn to `autopublish`) or refuses with the same `errStreamNotAvailable` and `rejectedUnknown` count as an unknown path. The server registers the resolver on `server.rtmp.listen` and `server.rtmp.tls_listen` after their play handlers. Without either, RTMP takes no auto-publish.
-  - The pre-publish caps of the listener apply before the resolver is asked; nothing else changes for exact routes or players. `admit`'s "a play of a publish path" check stays exact-route only: a runtime stream's path is played under the play app like any stream.
+- **R-TP11 (RTMP/RTMPS).** `rtmpsrv.Registry.RegisterResolver(addr, r PublishResolver)` attaches one resolver to the listener already open on `addr` (it never opens one: `ErrNoListener`; a second: `ErrResolverSet`). The resolver counts as a registration: `detach` keeps the listener open while a resolver is attached. `reserve`, when no exact route matches, asks `r.Resolve(path, query, remote, secure)` outside every lock; it returns an ephemeral `PublishSink` (its `Busy` is the slot's; its `Offer` hands the conn to `autopublish`) or refuses with the same `errStreamNotAvailable` and `rejectedUnknown` count as an unknown path. The server registers the resolver on `server.rtmp.listen` and `server.rtmp.tls_listen` after their play handlers. Without either, RTMP takes no auto-publish.
+  - The pre-publish caps of the listener apply before the resolver is asked; nothing else changes for exact routes or players. `admit`'s "a play of a publish path" check stays exact-route only.
   - *If wrong:* the resolver is one `if` in `reserve`.
-- **R-TP12 (SRT).** The shared SRT listener is `server.srt.listen` (the players' listener; one port). A stream ID asks to publish in two forms: the access-control form with `m=publish` (`#!::r=cams/cam1?token=T,m=publish`) and the plain `publish:<P>/<name>[?query]` (MediaMTX's spelling, the M6 row's example). Every other form stays a play request, as at HEAD. `srtout.Options.Publish`, when set, receives the request with its resource and query and owns it from then on: `srtout` counts nothing for it and applies none of its player caps. Without it, a publish request is refused as at HEAD (`REJ_RESOURCE`, `RejectedMode`).
-  - **Unencrypted only.** An encrypted publish request is refused (`REJ_RESOURCE`, counted `encrypted`); a publish passphrase is the Backlog's. The token travels in clear, as on plain RTMP. `server.srt.latency_ms` applies.
+- **R-TP12 (SRT).** The shared SRT listener is `server.srt.listen` (the players' listener; one port). A stream ID asks to publish in two forms: the access-control form with `m=publish` (`#!::r=cams/cam1?token=T,m=publish`) and the plain `publish:<path>[?query]` (MediaMTX's spelling, the M6 row's example). Every other form stays a play request, as at HEAD. `srtout.Options.Publish`, when set, receives the request with its resource and query: `srtout` counts nothing for it and applies none of its player caps. Without it, a publish request is refused as at HEAD (`REJ_RESOURCE`, `RejectedMode`).
+  - **Never in the accept loop.** `srtout` answers connection requests serially in its accept loop, so `AnswerPublish` must return at once: the handler resolves and calls `req.Accept`/`Reject` from a goroutine of its own, at most 16 in flight (`maxSRTPending`), refusing beyond that (`REJ_RESOURCE`, counted `limit`). A publish that waits on the manager (a config apply holds `edit` through its fsync) never delays a player's connect.
+  - **Unencrypted only.** An encrypted publish request is refused (`REJ_RESOURCE`, counted `encrypted`); a publish passphrase is the Backlog's. A token travels in clear, as on plain RTMP. `server.srt.latency_ms` applies.
   - The accepted connection's bytes are MPEG-TS, read by the `publish://` reader through `ingest`'s TS reader.
+  - **Redaction (M6.3's hand-over).** `internal/redact` hides the last segment of a `publish:` stream ID's resource as `RTMPKey` hides an RTMP key (its first 2 characters kept), so an operator's push or input URL `srt://peer?streamid=publish:live/<key>` (another server's key form) is redacted in status, events and the API. v2's own publish credentials are tokens, already hidden by rule 4.
   - *If wrong (a separate port):* `server.srt.publish_listen` is one listener more with the same handler.
 - **R-TP13 (RTSP RECORD).** `pkg/rtsp`'s server learns ANNOUNCE, `SETUP` with `mode=record`, and RECORD:
-  - `ANNOUNCE` with an `application/sdp` body (parsed by `ParseSDP`, the URL without its query as base, at most 16 media, the body limit of `Limits`) is asked of `Authorize` with `Method: "ANNOUNCE"` (M6.4's hook; R-SE8's hint) before anything is kept. A refusal is `403`, or `404` when the hook's returned grant implements `RecordRefusal` with `Status() == 404` (an unknown path or a taken name, R-TP9). Without a `Recorder` handler, ANNOUNCE stays `405` as at HEAD.
-  - `SETUP` of an announced connection with `mode=record` (or `mode="RECORD"`, any case) creates a record session on the announced path; its URL may carry the query again or none (Task 0's P1 decides which forms the peers send; both are accepted: the grant is the ANNOUNCE's, never asked again). A record session takes `RTP/AVP/TCP` (interleaved, any listener) and `RTP/AVP` UDP (plain listener with `server.rtsp.udp` only); `RTP/SAVP` and UDP on RTSPS are `461`.
-  - `RECORD` answers 200 and calls `Recorder.Record(ctx, s)` in its own goroutine; `s.ReadPacket(ctx)` yields `rtsp.Packet` (the client's type: track, RTP or RTCP, arrival) from a queue of 1024 packets, dropping (counted `RecordDropped`) when full. Over UDP, the server's pair accepts a record session's packets only from the client address and ports its `SETUP` gave. A record session ends on `TEARDOWN`, the connection's close, `SessionTimeout` without packets (UDP), or `Record` returning.
+  - `ANNOUNCE` with an `application/sdp` body (parsed by `ParseSDP`, the URL without its query as base, at most 16 media) is asked of `Authorize` with `Method: "ANNOUNCE"` (M6.4's hook; R-SE8's hint) before anything is kept. A refusal is `403`, or `404` when the hook's returned grant implements `RecordRefusal` with `Status() == 404` (an unknown path or a taken name, R-TP9). A body over `Limits` closes the connection with `ProtocolErrors` +1, as at HEAD for any oversized request. Without a `Recorder` handler, ANNOUNCE stays `405` as at HEAD.
+  - `SETUP` of an announced connection with `mode=record` (any case, quoted or not) creates a record session on the announced path; its URL may carry the query again or none (Task 0's P1 decides which forms the peers send; all are accepted: the grant is the ANNOUNCE's, never asked again). A record session takes `RTP/AVP/TCP` (interleaved, any listener) and `RTP/AVP` UDP (plain listener with `server.rtsp.udp` only); `RTP/SAVP` and UDP on RTSPS are `461`.
+  - `RECORD` answers 200 and calls `Recorder.Record(ctx, s)` in its own goroutine; `s.ReadPacket(ctx)` yields `rtsp.Packet` (the client's type: track, RTP or RTCP, arrival) from a queue of 1024 packets, dropping (counted `RecordDropped`) when full. Over UDP, the server's pair accepts a record session's packets only from the client address and ports its `SETUP` gave; others count in `UDPStrangers` as at HEAD, and a record client's sender reports are not protocol errors. A record session ends on `TEARDOWN`, the connection's close, `SessionTimeout` without packets (UDP), or `Record` returning; its close sends no RTCP BYE.
   - One `ANNOUNCE` per connection; a second, or `PLAY` on a record session, is `455`. Record sessions count in the listener's session caps.
+  - **`rtspplay` forwards.** The server's RTSP handler is `*rtspplay.Server`, whose `New` sets `Authorize`. `rtspplay.Options` gains `Announce func(rtsp.AuthRequest) (any, bool)` and `Record rtsp.Recorder`: its `authorize` sends a `Method == "ANNOUNCE"` request to `Announce` (refused, 403, when nil), and it implements `Recorder` by delegating to `Record` (when nil it is not a `Recorder`: the server answers `405`).
   - *If wrong (SRTP record):* RTP/SAVP is the decrypt side of M5c2b's contexts, added later.
-- **R-TP14 (`internal/publish`, the slots).** A `Registry` of slots by stream name. The `publish://` reader `Attach`es its stream's slot (one reader per name: `ErrAttached`) and takes publishers with `Next`; the protocol side `Offer`s. A slot without a reader parks one publisher for at most `ParkTimeout = 5 s` (a stream being created or restarting) and then closes it (`ErrNoReader`). `Busy(name, now)` is true while the slot's current publisher sent within `TakeoverIdle = 2 s`; a newer publisher otherwise replaces it (the older is closed). The reader stamps the slot with every frame's arrival (`Slot.Media`, one atomic store), and `LastMedia` serves the reaper. A slot with neither reader nor publisher is removed.
+- **R-TP14 (`internal/publish`, the slots).** The server owns one `Registry` (`publish.NewRegistry`), handed to every supervisor through `stream.Env.Publish` → `ingest.Env.Publish`; there is no process-wide default. Slots are by stream name.
+  - The `publish://` reader `Attach`es its stream's slot (one reader per name: `ErrAttached`) and takes publishers with `Next`; the protocol side `Offer`s. A slot without a reader parks one publisher for at most `ParkTimeout = 5 s` (a stream being created or rebuilt) and then closes it (`ErrNoReader`, reported through `OnExpire`).
+  - **A reader that closes re-parks its current publisher**, with the converter state it held, for `ParkTimeout`: the next reader of the name (a rebuild's, a fail-back's, a configured stream that replaced a runtime one) continues it with no new handshake and no new publish session; if none comes, it is closed. *Why:* a template edit that rebuilds fifty inheriting streams must not disconnect fifty cameras (ffmpeg does not reconnect).
+  - `Busy(name)` is true while the slot's current publisher sent within `TakeoverIdle = 2 s`; a newer publisher otherwise replaces it (the older is closed). The reader stamps the slot with every frame's arrival (`Slot.Media`, one atomic store).
+  - `Retire(name, idle)` is the reaper's atomic test-and-set: true when no publisher is parked and the last media (or offer) is older than `idle`; the slot then refuses offers (`ErrBusy`) and closes, rather than re-parks, its current publisher when its reader closes. A slot with neither reader nor publisher is removed.
+  - `Offer` after `Close` returns `ErrClosed` and closes nothing (the caller closes its publisher).
   - *If wrong:* the registry is the only rendezvous; its constants are three.
-- **R-TP15 (publish sessions; M6.4's hand-over).** A publisher is a session record with `direction: "publish"` (and every play record gains `direction: "play"`), `output` its protocol (`rtmp`, `srt`, `rtsp`), `remote`, `secure`, `token_id`, `token_expires_at`, `bytes` (what the publisher sent: FLV tag payloads, TS bytes, RTP packets).
-  - `AuthorizePublish` is the gate (token, hold), `OpenPublish(g, kick)` the record; the sweep ends publish sessions at the token's expiry (`token_expired`) and when the secret in force no longer verifies them (`auth`); a kick ends the publisher (the kick func closes it) and holds (stream, protocol, IP, token tag) for 60 s, R-SE10's hold with the direction in its key.
+- **R-TP15 (publish sessions; M6.4's hand-over).** A publisher is a session record with `direction: "publish"` (and every play record gains `direction: "play"`), `output` its protocol (`rtmp`, `srt`, `rtsp`), `remote`, `secure`, `authorized`, `token_id`, `token_expires_at`, `bytes` (what the publisher sent: FLV tag payloads, TS bytes, RTP packets).
+  - `AuthorizePublish` is the gate (token, hold), `OpenPublish(g, kick)` the record, opened only after the slot took the publisher (no start/end pair for a refused publish); the sweep ends publish sessions at the token's expiry (`token_expired`) and, for a token route, when the secret in force no longer verifies them (`auth`); a kick ends the publisher (the kick func closes it) and holds **(stream, direction, IP, token tag)** for 60 s, with no protocol in the key, so a kicked publisher cannot come back over another protocol.
   - They are not in a stream's play counts (`sessions` in the status, `openstreamer_stream_sessions`); `openstreamer_publish_sessions{protocol}` and `…_started_total{protocol}` count them. `GET /api/v1/sessions` gains the filter `direction`.
   - `session.started`/`session.ended` gain `direction` (plain; M6.4's hand-over: reuse the two kinds). Publish sessions are not rate-limited (one per stream at most).
-  - **Per-name state is pruned** (M6.4's note): `Service.Forget(stream)` drops a stream's counts and its served names' state once no session of it is open; the server calls it for every name an apply deletes and every runtime stream that ends. So churning runtime names leaves nothing behind.
+  - **Per-name state is pruned** (M6.4's note): `Service.Forget(stream)` marks the name forgotten; its counts and its served names' state are removed when its last session closes, or by the sweep once none is open (an inferred HLS session ends at the idle timeout, after the stream is gone). The server calls it for every name an apply deletes and every runtime stream that ends. So churning runtime names leaves nothing behind.
   - *If wrong (not listed):* the records are additive; the gate stays.
 - **R-TP16 (the API).**
   - `GET /api/v1/streams` gains a key: `{"streams": [...raw, as today], "runtime": [{"name", "template", "since"}]}`, by name.
   - `GET /api/v1/streams/{name}` and its ETag stay the config's raw record; a runtime name is 404 there (it has no document; `/status` and `/resolved` show it).
   - `/status` gains `template` (the raw `template`, or the runtime stream's) and `runtime` (`omitempty`). `/resolved`: R-TP4.
-  - `PUT /api/v1/streams/{name}` of a runtime name creates the configured stream (`created`); the runtime stream ends `replaced`.
+  - `PUT /api/v1/streams/{name}` of a runtime name creates the configured stream (`created`); the runtime stream ends `replaced`. Masks resolve against the resolved stored document (R-TP4).
   - `DELETE /api/v1/streams/{name}` of a runtime name is `409` `runtime_stream`, "a runtime stream is not in the config; kick its publisher (DELETE /api/v1/sessions/{id})".
-  - **The mint route (M6.4's X1) mints publish tokens:** body `action`, `"play"` (default) or `"publish"`, else 400. A name is minted for when the config has it, a runtime stream has it, or (both actions) any template has `prefixes` (a runtime stream of that name may come); else 404 as today. The `token` role's `streams` allowlist limits both actions.
+  - **The mint route (M6.4's X1) mints publish tokens for editors only.** Body `action`, `"play"` (default) or `"publish"`, else 400. A `token`-role user asking for `publish` gets 403: X10 scoped that role to play tokens, and a publish token is a larger power (it injects content, creates runtime streams, fills DVR disks) (Open question 9). A name is minted for, `play`: when the config has it, a runtime stream has it, or it is a name some prefix route can make (`<joined prefix>-<seg>`, valid); `publish`: a configured stream with `publish://`, or a name a prefix route of a `publish_auth` template can make. Else 404.
   - The OpenAPI document gains `/resolved`, `Template`, the new stream shape (R-TP3), `runtime` in the list, the status fields, `direction` in `Session` and the mint body's `action`.
   - *If wrong:* each is additive.
-- **R-TP17 (DVR for runtime streams; M6.2's hand-over).** Allowed: a runtime stream whose resolved `dvr.retention_hours` is above 0 records like any stream, into `<dvr.dir>/<name>/` (R-DV6). Its recording outlives it and ages out by the limits it was recorded under; while no stream of that name exists, `/dvr/<name>/` is 404 (R-DV15 asks for a stream in force: M6.5 makes that lookup `Manager().Resolved`, which holds runtime streams) and `GET /api/v1/streams/{name}/dvr` is 404; a later stream of that name, runtime or configured, appends to it and the time between is a gap. `Library.Configure` is called with the effective set (runtime included) after every apply and every runtime start and end.
-  - *Cost:* token holders can fill a disk up to `max_streams` × the template's `dvr.max_size_mb`; the README says to set both on a recording template. *If wrong (forbidden):* one rule in the probe check of R-TP5.
-- **R-TP18 (metrics).** `openstreamer_runtime_streams{template}` (gauge), `openstreamer_runtime_streams_created_total{template}`, `openstreamer_runtime_streams_ended_total{template,reason}` (`idle`, `replaced`, `template_removed`), `openstreamer_publish_refused_total{protocol,reason}` (`unknown`, `taken`, `busy`, `limit`, `failed`, `missing`, `invalid`, `expired`, `held`, `encrypted`, `no_reader`), `openstreamer_publish_sessions{protocol}`, `openstreamer_publish_sessions_started_total{protocol}`. A template label is a config template name (bounded by `MaxTemplates`; a removed one's series stays until restart). No label holds a path, a name of a refused publish, an address or a token.
+- **R-TP17 (DVR for runtime streams and templates; the user's answer 7; M6.2's hand-over).**
+  - **Every DVR lookup reads the resolved stream** (C1 of review r1): M6.2's `timeshiftInfo` (the sessions service's `TimeshiftLookup`, the `play_auth` decision of every `/dvr/` request), `dvrAllowed` (which outputs serve the archive), `DVR` (the `GET /api/v1/streams/{name}/dvr` route) and `dvrStreams` (what `Library.Configure` takes) switch from `Manager().Get`/`parsed.Doc.Streams` to `Manager().Resolved`/`Manager().Effective()`. At start, `Configure` is called after `LoadSet`, from `Effective()`. `Configure` is called under one server mutex (`dvrMu`) from the apply path and from the runtime start and end hooks, so two snapshots never race.
+  - A runtime stream whose resolved `dvr.retention_hours` is above 0 records like any stream, into `<dvr.dir>/<name>/` (R-DV6). While it exists, `/dvr/<name>/` and the DVR route serve; once it ends, both are 404 (R-DV15 asks for a stream in force), and the recording ages out by the limits it was recorded under; a later stream of that name, runtime or configured, appends to it and the time between is a gap.
+  - **An archive remembers it was protected.** `dvr.Stream` gains `Protected` (the resolved `play_auth`); a recording that was ever fed while protected keeps `protected: true` in its `limits.json` until it is removed whole, and `Library.Protected(name)` reads it. `timeshiftInfo`'s `PlayAuth` is the resolved stream's `play_auth` OR `Library.Protected(name)`. So a later stream of that name with weaker protection (a runtime stream of an open template, a stream that wrote `outputs` without `play_auth`) cannot serve what was recorded under protection without a token. *Cost:* an operator who turns `play_auth` off still needs tokens for the old recordings until they age out; the README says so.
+  - *Costs:* open or token holders can fill a disk up to `max_streams` × the template's `dvr.max_size_mb`; the README says to set both on a recording template. The library keeps an in-memory entry per name it handed a `Recorder` in this process, so churning runtime names on a recording template grows it by one small entry per name until restart. *If wrong (forbidden):* one rule in the probe check of R-TP5.
+- **R-TP18 (metrics).** `openstreamer_runtime_streams{template}` (gauge), `openstreamer_runtime_streams_created_total{template}`, `openstreamer_runtime_streams_ended_total{template,reason}` (`idle`, `replaced`, `template_removed`, `limit`), `openstreamer_publish_refused_total{protocol,reason}` (`unknown`, `taken`, `busy`, `limit`, `failed`, `missing`, `invalid`, `expired`, `held`, `encrypted`, `no_reader`), `openstreamer_publish_sessions{protocol}`, `openstreamer_publish_sessions_started_total{protocol}`. A template label is a config template name (bounded by `MaxTemplates`; a removed one's series stays until restart). No label holds a path, a name of a refused publish, an address or a token.
 - **R-TP19 (security, the user's rule).** No host path, secret, key or token in any log, metric, error, status, event or response; a 422 may echo only a value the operator wrote in the config. In particular: a refused publish logs nothing; the publish path appears nowhere before it resolves to a stream name; `autopublish.Request`, `Ticket` and every publisher type format as their protocol and stream name only (`String`, `Format`, `LogValue`, `MarshalText`, as `sessions.Request`); an RTSP record session keeps no query (the ANNOUNCE URL is stored without it, as R-SE8 stores track URLs); `ParseSDP`'s errors on an announced body quote nothing of it.
 - **R-TP20 (failover with `publish://`).** A `publish://` input is an input like any other in the priority list: a template may put a pull input after it as a backup, and the stream fails over to it while no publisher sends and back when one does (the supervisor's existing fail-back), as for an RTMP listen input today. Nothing new is built for it; Task 15 proves it once.
 
@@ -171,33 +191,35 @@ Measured by Task 0 against HEAD's server with scratch prints (not committed): ff
 
 | # | Question | Expected |
 |---|---|---|
-| P1 | RTSP publish `rtsp://h/cams/cam1?token=T` (ffmpeg `-f rtsp -rtsp_transport tcp`, and `udp`; GStreamer `rtspclientsink`, if the image has it): the ANNOUNCE URL, each SETUP URL (where does the query go: kept, dropped, or before `/streamid=0`?), the Transport offered (`mode=record`? `mode="RECORD"`?), the default lower transport and what each does on a `461` | ffmpeg appends its control to the whole URL, so the query may sit before `/streamid=N`; R-TP13 accepts every form because the grant is the ANNOUNCE's |
+| P1 | RTSP publish `rtsp://h/cams/cam1?token=T` (ffmpeg `-f rtsp -rtsp_transport tcp`, and `udp`; GStreamer `rtspclientsink`, if the image has it), and `rtsps://` with TCP: the ANNOUNCE URL, each SETUP URL (where does the query go: kept, dropped, or before `/streamid=0`?), the Transport offered (`mode=record`? `mode="RECORD"`?), the default lower transport and what each does on a `461` | ffmpeg appends its control to the whole URL, so the query may sit before `/streamid=N`; R-TP13 accepts every form because the grant is the ANNOUNCE's |
 | P2 | RTMP publish `rtmp://h/cams/cam1?token=T` (ffmpeg both, `rtmp2sink`): app, tcUrl and stream name; and with the query on the app | as M6.4's P2: app `cams`, stream `cam1`, Query `token=T` |
 | P3 | SRT publish with `streamid=#!::r=cams/cam1?token=T,m=publish` and `streamid=publish:cams/cam1?token=T` (ffmpeg both, quoted literally; GStreamer `srtsink`): the stream ID that arrives | literal on both ffmpeg versions as M6.4's P4; `%23` undecoded on 6.1.1 |
 | P4 | Each publisher refused (RTMP `BadName`, SRT 1401, RTSP 403 at ANNOUNCE): exits non-zero within its deadline, or retries in a loop? | ffmpeg exits; GStreamer sinks may retry (as M6.4's P5): the e2e refusal rows then assert the server side only |
-| P5 | RTSP record: does each publisher send RTCP sender reports, on both transports, within 5 s? | ffmpeg yes; R-TP13's `rtpFrames` falls back to arrival timing without them |
+| P5 | RTSP record: does each publisher send RTCP sender reports, on both transports, within 5 s? | ffmpeg yes; `rtpSource` falls back to arrival timing without them |
 | P6 | Can VLC 3.0.20 publish RTMP or SRT from the CLI (`--sout`)? | Likely RTMP via `#std{access=rtmp}` only; a VLC row exists only if it works |
+| P7 | An RTMP publisher whose conn is not read for 5 s (a rebuild's re-park), then read again: does ffmpeg keep publishing? | yes: TCP backpressure only; R-TP14's re-park relies on it |
 
-If P1 finds a peer whose SETUP URLs name another path than its ANNOUNCE, that peer's RTSP row is dropped from Task 15 and listed in the hand-over.
+If P1 finds a peer whose SETUP URLs name another path than its ANNOUNCE, that peer's RTSP row is dropped from Task 15 and listed in the hand-over. If P7 finds ffmpeg giving up within 5 s, R-TP14's `ParkTimeout` is the controller's call before Task 3 starts.
 
 ## Seams
 
-- **Order (X11):** M6.1, M6.3, M6.4 and M6.2 are merged when Task 1 starts; this plan's line numbers were read at a0bd9fa (M6.2 not yet merged), so find each place by its name. M6.2 adds `Stream.DVR` (pointer, nil inherits), `Recorded()`, `normal()`'s DVR fold, `Diff`'s DVR clause and the `/dvr/` route: Task 1 and Task 2 edit those.
-- **Config:** the `templates` section (`internal/config/templates.go`, new) and the `template` key of a stream entry. `document.go` and `openapi.json` are shared (X8): textual rebase. `mask.go` gains one resolver (X6a) and a parametrised entry reference.
+- **Order (X11):** M6.1, M6.3, M6.4 and M6.2 are merged when Task 1 starts; this plan's line numbers were read at a0bd9fa, M6.2's at 8e27d93, so find each place by its name. M6.2 adds `Stream.DVR` (pointer, nil inherits), `Recorded()`, `normal()`'s DVR fold, `Diff`'s DVR clause, `internal/dvr`, and `internal/server/dvr.go`: Tasks 1, 2, 14 and 17 edit those.
+- **Config:** the `templates` section (`internal/config/templates.go`, new) and the `template` key of a stream entry. `document.go` is shared (X8). `mask.go` gains one resolver (X6a) and a parametrised entry reference.
+- **OpenAPI (X8):** `internal/api/openapi.json` is edited by Tasks 1, 2 and 7 in waves 1–2 and by Tasks 11 and 13 in waves 3–4, each for the fields its own types add (`TestOpenAPIMatchesSpec` reflects over them). Within a wave its merges are serial and textual (X8), the only file two tasks of one wave share.
 - **Spec:** Task 1's schema change touches every package that reads a spec; it is alone in its wave.
-- **Events:** `internal/events/types.go`: `Session.Direction` (Task 7), `Created.Runtime`/`Template` and the new `Deleted` data type of `stream.deleted` (Task 11), with their README rows and `TestPlainFieldsReviewed` entries.
+- **Events:** `internal/events/types.go`: `Session.Direction` (Task 7, wave 2), `Created.Runtime`/`Template` and the new `Deleted` data type of `stream.deleted` (Task 11, wave 3), with their README rows and `TestPlainFieldsReviewed` entries.
 - **Sessions (M6.4):** `internal/sessions` gains the publish side (Task 7); `Output` gains no value (publishers use `rtmp`, `srt`, `rtsp`); `Outputs` and the `[6]` play counts are unchanged.
-- **Protocol packages:** `internal/rtmpsrv` (resolver), `pkg/rtsp` (record), `internal/output/srtout` (publish hook). M6.4's hooks there are not changed.
+- **Protocol packages:** `internal/rtmpsrv` (resolver, Task 4), `pkg/rtsp` (record, Tasks 5 and 9), `internal/output/rtspplay` (forwarding, Task 9), `internal/output/srtout` (publish hook, Task 6), `internal/redact` (the `publish:` key, Task 6).
 - **VOD (M6.1):** `vod.Reserved` gains `publish`.
-- **DVR (M6.2):** the server's DVR lookups and `Library.Configure` take the effective set (R-TP17).
+- **DVR (M6.2):** `internal/dvr` gains archive protection (Task 17); the server's four DVR lookups take the resolved set (Task 14).
 - **New packages:** `internal/publish`, `internal/autopublish`.
 
 ## Out of M6.5
 
 | Item | Where |
 |---|---|
-| Open (tokenless) auto-publish, v1's templates without `stream_key` | Open question 3; Backlog |
 | A publish passphrase on the shared SRT listener; RTP/SAVP (SRTP) record; RTSP Basic/Digest as a publish credential | Backlog (R-TP12, R-TP13) |
+| Publish-token minting by the `token` role | Open question 9; Backlog |
 | Template CRUD routes, `GET /api/v1/templates` | Backlog (R-TP5); the config editor and `/resolved` cover it |
 | Template chains, a stream with several templates | Not planned (R-TP2) |
 | WebRTC/WHIP publish | Backlog |
@@ -209,25 +231,25 @@ If P1 finds a peer whose SETUP URLs name another path than its ANNOUNCE, that pe
 
 - **Libraries:** stdlib, plus the approved dependencies already in `go.mod`: mp4ff, pion/rtp, pion/sdp, datarhei/gosrt, testify, go-astiav, protowire, go.yaml.in/yaml/v3. No new module; `go mod tidy` changes nothing. Never bluenviron or lal, never pion/srtp, and never another product's code, v1's included: v1 is a reference for behaviour only.
 - **Frozen behaviour:** with no `templates` section, no `template` key and no `publish://` input, the server reads, serves, logs and reports what it does at the head of `rebuild` when Task 1 starts (M6.2 merged), and every existing test passes, after Task 1's mechanical rewrite of the stream shape in test texts. The intended exceptions:
-  1. the stream document's shape (R-TP3): `transcode.video`/`transcode.audio`, top-level `watermark`, `thumbnail` on only with `interval_sec > 0`, `audio_language` a pointer, `outputs` a pointer with `omitempty`, `inputs` with `omitempty`; every config, example and test text is rewritten to it; `spec.Stream`'s Go API changes accordingly (`Ladder`, `Language`, `Out`, `Same`);
-  2. `normal()` no longer folds `dvr: {}` into nil (R-TP4), so `dvr: {}` and no `dvr` have different ETags; `Diff` still treats them as equal;
+  1. the stream document's shape (R-TP3): `transcode.video`/`transcode.audio`, top-level `watermark`, `thumbnail` on only with `interval_sec > 0`, `audio_language` a pointer, `outputs` a pointer with `omitempty`, `inputs` with `omitempty`; a copy audio that sets another field is refused; every config, example and test text is rewritten to it; `spec.Stream`'s Go API changes accordingly (`Ladder`, `Language`, `Out`, `Thumbnails`, `Watermarked`, `Same`);
+  2. `normal()` no longer folds `dvr: {}` into nil nor `layout: [video, audio]` into nil (R-TP4), so such documents' ETags differ from those without the key (M6.2's `internal/spec/dvr_test.go` row asserting equal ETags flips); `Diff` still treats them as equal;
   3. the OpenAPI document (R-TP16); a stream's status has `template`, `runtime`; a session record has `direction`; the stream list has `runtime`; `stream.created` may carry `runtime`/`template` and `stream.deleted`'s data type is `Deleted` (`{}` for a config stream, as before);
   4. `config.Document` has `Templates`; `config.Unmask` has `resolveTemplates`; `AssetInUseError` has `Templates`;
-  5. `vod.Reserved` has `publish`; `ingest` accepts `publish://`;
-  6. `rtmpsrv` has `PublishResolver` and `RegisterResolver`; `pkg/rtsp` answers ANNOUNCE/RECORD only with a `Recorder` handler (else `405`, as at HEAD), and `AuthRequest.Method` may be `ANNOUNCE`; `srtout` routes `m=publish` and `publish:` stream IDs to `Options.Publish` (else refused as at HEAD);
-  7. `/metrics` has the series of R-TP18; `sessions.Filter` has `Direction`; `server.PutStream` compares with `Same`.
+  5. `vod.Reserved` has `publish`; `ingest` accepts `publish://`; `internal/redact` hides the last segment of a `publish:` stream ID resource;
+  6. `rtmpsrv` has `PublishResolver` and `RegisterResolver`; the shipped server's RTSP `OPTIONS` `Public` lists ANNOUNCE and RECORD, and an ANNOUNCE is answered `404` (no route) or `403` instead of `405`; `pkg/rtsp` answers ANNOUNCE/RECORD only with a `Recorder` handler, and `AuthRequest.Method` may be `ANNOUNCE`; the shipped server's SRT listener sends `m=publish` and `publish:` stream IDs to autopublish (refused `REJ_RESOURCE`, counted in `openstreamer_publish_refused_total`, no longer in `RejectedMode`);
+  7. `/metrics` has the series of R-TP18; `sessions.Filter` has `Direction`; `sessions.Service.Mint` takes an action; `server.PutStream` compares with `Same` and unmasks against the resolved stored document; `dvr.Stream` has `Protected` and `limits.json` may hold `protected`.
 - **House rules:**
   - the hub is the only data source and hub writes never block; no protocol hook runs under a hub lock;
   - errors are `module: op: %w`, never both logged and returned;
-  - every goroutine has a cancel path: `autopublish.Service.Run` (the reaper) returns when its context ends; a parked publisher is closed at `ParkTimeout` by a timer that `Registry.Close` stops; a record session's goroutines end with its connection;
-  - lock order: `Manager.edit` is never taken under a `publish.Registry`, `autopublish` or `sessions` lock; a protocol server calls `autopublish` with no lock of its own held (as `PlayGate` and `Authorize` are called);
+  - every goroutine has a cancel path: `autopublish.Service.Run` (the reaper) returns when its context ends; the SRT publish goroutines are bounded (16) and end with their handshake; a parked publisher is closed at `ParkTimeout` by a timer that `Registry.Close` stops; a record session's goroutines end with its connection;
+  - lock order: `Manager.edit` is never taken under a `publish.Registry`, `autopublish` or `sessions` lock; a protocol server calls `autopublish` with no lock of its own held (as `PlayGate` and `Authorize` are called), and never from an accept loop;
   - **no host path, secret, key, token or publish path in any log, metric, error, status, event or response** (R-TP19); a 422 may echo a value the operator wrote in the config.
 - **Config:** one YAML file, whole-config edits through `/api/v1/config`; `templates` has no CRUD route; live edits by diff (R-TP6).
 - **Every task leaves its wave green:** after each task, `go build ./...`, `go vet ./...` and its package tests pass in its worktree; after each wave merges, `make test` passes. A task that adds a field a test elsewhere enumerates edits that test in the same commit.
 - **Lint:** `exhaustive` (a `switch` on an enum lists every value even with a `default`), `godot`, gofumpt.
 - **Tests:**
   - bind `127.0.0.1:0` only; never 554, 1935 or 8554;
-  - a test that waits on a counter, a status or a clock polls with a deadline (`require.Eventually`) or drives a fake clock (`autopublish.Options.Now`, `Service.Reap`, `publish.Registry`'s clock); it never sleeps a fixed time and then asserts;
+  - a test that waits on a counter, a status or a clock polls with a deadline (`require.Eventually`) or drives a fake clock (`autopublish.Options.Now`, `Service.Reap`, `publish.NewRegistry`'s clock, the server's `Options.ReapHook`); it never sleeps a fixed time and then asserts;
   - every peer test passes on the host (ffmpeg 8) and in `make test-ci-peers` (ffmpeg 6.1, VLC 3.0.20, GStreamer 1.24) before any push; every peer run has a context of at most 30 s and is killed with its process group (`internal/testpeer`);
   - coverage: 85 % per package, 90 % total (`.testcoverage.yml`); `internal/publish` and `internal/autopublish` get no exclusion;
   - `make test-pinned` (go.mod's Go) passes before any push.
@@ -237,11 +259,11 @@ If P1 finds a peer whose SETUP URLs name another path than its ANNOUNCE, that pe
 
 ## Review Focus
 
-1. **An inherited unit that does not come back, or does not go.** A stream that writes `dvr: {}` and is then written without `dvr`; `outputs: {}` (serves nothing, still records); `audio_language: ""` beside a template's `vi`; `layout: []` (inherits) against `[video, audio]` (overrides); `transcode: {video: {copy: true}}` under a template with renditions and a watermark (the watermark now needs a ladder: a 422 naming the stream); `play_auth: false` in a stream's `outputs` under a protected template (still protected); each through `PUT` then `GET` then the config text then a reload. The resolved document and the running stream match the rule each time, and the ETag changes exactly when the raw record does. *Pinned by Task 2's `TestResolveOffValues`, `TestResolveSticky`, `TestSameKeepsPresence`, Task 8's `TestTemplatesRoundTrip`, Task 11's `TestManagerTemplateEdit`, and Task 15's `TestM65Inheritance`.*
-2. **A push that leaks or slips through.** A path that is a wrong RTMP key under a template prefix; a token for `cam1` used on `cam2`; a play token; a token in the RTSP `SETUP` URL after `/streamid=0`; a publish to a configured stream's name through another template's prefix; an RTMP exact route that shadows a prefix; a stream ID with both `m=publish` and `publish:`; the debug log, `/metrics`, events and the session list after each. Each is refused or routed as R-TP8 says, and no path or token appears. *Pinned by Task 12's `TestResolveOrder`, `TestResolveRefusals`, `TestRequestHidden`, Task 5's `TestRecordSetupQueryForms`, Task 6's `TestPublishStreamIDForms`, and Task 15's `TestM65NoLeak`.*
-3. **Runtime streams racing edits.** Two publishers of one new name at once; a reconnect 10 s after the publisher dropped (same stream, no new `stream.created`); a config write that adds the same name during a push; a template removed or edited during a push; `max_streams` reached and freed; a shutdown while a stream is being created. One stream per name, the right reason on each end, no orphaned slot, supervisor or session. *Pinned by Task 11's `TestRuntimeRaces`, `TestRuntimeReplacedByConfig`, Task 12's `TestReapIdle`, `TestCreateRace`, and Task 15's `TestM65Lifecycle`.*
-4. **Hostile publish volume.** 10 000 pushes of distinct names without a token; with valid tokens up to the caps; an RTSP publisher flooding RTP over UDP from another address; a parked publisher whose stream never starts; 10 000 runtime names created and reaped in turn. Nothing is created without a token, memory stays bounded (sessions' per-name state pruned, slots removed), counters have bounded labels, and no player waits. *Pinned by Task 3's `TestParkTimeout`, Task 7's `TestForget`, Task 9's `TestRecordUDPForeignSource`, Task 12's `TestRefusedCreatesNothing`, and Task 15's `TestM65Churn`.*
-5. **A malformed RTSP publisher.** An SDP of 17 media or over the body limit; an ANNOUNCE without SDP; RECORD without SETUP; SETUP record on an unannounced path or with RTP/SAVP; interleaved data on a channel no SETUP gave; packets after TEARDOWN; a second ANNOUNCE on the connection. Each gets its status code, nothing reaches a slot, and the connection's caps are released. *Pinned by Task 5's `TestRecordProtocolErrors` and Task 9's `TestRecordUDPProtocolErrors`.*
+1. **A protected archive or stream that plays without a token.** A template with `play_auth` and DVR and an inheriting stream `{name, template}`: `/dvr/` refuses without a token; a runtime stream of an open template created under the name of an archive recorded protected: its `/dvr/` still needs a token; a stream that writes `outputs` without `play_auth` under a protected template: live is open (the user's rule) and its old protected archive is not. *Pinned by Task 17's `TestProtectedSticky`, Task 14's `TestServerDVRTemplateProtected` and `TestServerDVRProtectedArchive`, Task 2's `TestResolveNotSticky`.*
+2. **An inherited unit that does not come back, or does not go.** `dvr: {}` then written without `dvr`; `outputs: {}`; `audio_language: ""` beside a template's `vi`; `layout: []` (inherits) against `[video, audio]` (overrides); `transcode: {video: {copy: true}}` under a template with renditions and a watermark (a 422 naming the stream); `thumbnail: {height: 360}` (off); each through `PUT` then `GET` then the config text then a reload. The resolved document and the running stream match the rule each time, and the ETag changes exactly when the raw record does. *Pinned by Task 2's `TestResolveOffValues`, `TestSameKeepsPresence`, Task 8's `TestTemplatesRoundTrip`, Task 11's `TestManagerTemplateEdit`, Task 14's `TestServerPutOffValues`, Task 15's `TestM65Inheritance`.*
+3. **A rebuild that drops the cameras.** A template rendition edit with ten runtime streams publishing; a failover to a backup and back; a configured stream replacing a runtime one of its name. Publishers stay connected through a rebuild, with no new publish session; media flows again within 5 s. *Pinned by Task 3's `TestSlotCloseReparks`, Task 10's `TestPublishReaderHandOver`, Task 15's `TestM65SurvivesRebuild`.*
+4. **A push that leaks or slips through.** A path that is a wrong RTMP key under a template prefix; a token for `private-cam1` on `public/cam1`; a play token; a token in the RTSP `SETUP` URL after `/streamid=0`; a publish to a configured stream through another template's prefix; an RTMP exact route that shadows a prefix; a `token`-role user minting a publish token; the debug log, `/metrics`, events and the session list after each. *Pinned by Task 12's `TestResolveOrder`, `TestResolveRefusals`, `TestRequestHidden`, Task 5's `TestRecordSetupQueryForms`, Task 6's `TestPublishStreamIDForms`, Task 13's `TestMintPublishRole`, Task 15's `TestM65NoLeak`.*
+5. **Publishers against the control plane and memory.** SRT players connecting during a config apply while a publisher's request waits; 10 000 pushes of distinct names to a `publish_auth` template without a token; an open template filled to `max_streams` and then a config edit adding 1000 streams; an RTSP publisher flooding RTP over UDP from another address; 200 runtime names created, played once over HLS and reaped. Players never wait on a publish, no apply fails because of runtime streams, nothing is created without auth, memory stays bounded. *Pinned by Task 6's `TestPublishDoesNotBlockPlayers`, Task 11's `TestRuntimeCapOnApply`, Task 7's `TestForgetAfterIdle`, Task 9's `TestRecordUDPForeignSource`, Task 12's `TestRefusedCreatesNothing`, Task 15's `TestM65Churn`.*
 
 ---
 
@@ -250,15 +272,15 @@ If P1 finds a peer whose SETUP URLs name another path than its ANNOUNCE, that pe
 | Wave | Tasks (files owned) | Needs |
 |---|---|---|
 | 0 | 0 (Peers table only) | — |
-| 1 | 1 (`internal/spec` shape, and every reader of a spec across the tree; `ingest.Env.Stream`) | 0; M6.2 merged |
-| 2 | 2 (`internal/spec`: `template.go`, `resolve.go`, `spec.go`'s `normal`, `diff.go`), 3 (`internal/publish`, new), 4 (`internal/rtmpsrv`), 5 (`pkg/rtsp`: `server.go`, `server_record.go` new, `server_session.go`, `interleaved.go`), 6 (`internal/output/srtout`), 7 (`internal/sessions`, `internal/events/types.go`'s `Session`, the one `Mint` call in `internal/api/sessions.go`) | 1 |
-| 3 | 8 (`internal/config`), 9 (`pkg/rtsp`: `server_udp.go`, `server_record.go`), 10 (`internal/ingest`, `internal/vod/vod.go`), 11 (`internal/stream`, `internal/events/types.go`'s stream data) | 8, 11: 2; 9: 5; 10: 3, 5 |
-| 4 | 12 (`internal/autopublish`, new), 13 (`internal/api`) | 12: 3, 7, 11; 13: 7, 11 |
+| 1 | 1 (`internal/spec` shape, every reader of a spec across the tree, `internal/api/openapi.json`/`openapi_test.go`, `ingest.Env.Stream`) | 0; M6.2 merged |
+| 2 | 2 (`internal/spec`: `template.go`, `resolve.go`, `spec.go`'s `normal`, `diff.go`, `validate.go`; `openapi.json`'s `template`), 3 (`internal/publish`, new), 4 (`internal/rtmpsrv`), 5 (`pkg/rtsp`: `server.go`, `server_record.go` new, `server_session.go`), 6 (`internal/output/srtout`, `internal/redact`), 7 (`internal/sessions`, `internal/events/types.go`'s `Session`, `internal/api/sessions.go`'s one `Mint` call, `openapi.json`'s `Session`), 17 (`internal/dvr`) | 1 |
+| 3 | 8 (`internal/config`), 9 (`pkg/rtsp`: `server_udp.go`, `server_record.go`; `internal/output/rtspplay`), 10 (`internal/ingest`, `internal/vod/vod.go`), 11 (`internal/stream`, `internal/events/types.go`'s stream data, `openapi.json`'s `Status`) | 8, 11: 2; 9: 5; 10: 3, 5; 11: 3 |
+| 4 | 12 (`internal/autopublish`, new), 13 (`internal/api`) | 12: 3, 4, 6, 7, 9, 11; 13: 7, 11 |
 | 5 | 14 (`internal/server`, `cmd/openstreamer`) | all above |
 | 6 | 15 (`internal/e2e`, CI) | 14 |
 | 7 | 16 (docs) | last |
 
-Each task runs in its own worktree, branched from `rebuild` after the wave before it merged; a wave's tasks own disjoint files. A fix to a merged task is a new commit, never an amend. The gate (after Task 16 and the final review, run by the controller): `make check`, `make covercheck` on a fresh `make cover`, `make test-pinned`, `make test-ci-peers`, `make test-transcode`, `GOOS=windows`, `darwin` and `linux go vet`, and `go mod tidy` with no change.
+Each task runs in its own worktree, branched from `rebuild` after the wave before it merged; a wave's tasks own disjoint files but for `openapi.json` (X8, Seams). A fix to a merged task is a new commit, never an amend. The gate (after Task 16 and the final review, run by the controller): `make check`, `make covercheck` on a fresh `make cover`, `make test-pinned`, `make test-ci-peers`, `make test-transcode`, `GOOS=windows`, `darwin` and `linux go vet`, and `go mod tidy` with no change.
 
 ---
 
@@ -269,9 +291,9 @@ Each task runs in its own worktree, branched from `rebuild` after the wave befor
 
 No production code, no committed test; throwaway scripts in the scratch directory.
 
-- [ ] **Step 1: P1.** A 60-line TCP proxy that prints RTSP request lines in front of a scratch RTSP responder that answers `ANNOUNCE`, `SETUP` and `RECORD` with 200 (and once `461` for UDP). Publish the M4a fixture with ffmpeg 8 and 6.1.1 (`-re -i fx.ts -c copy -f rtsp -rtsp_transport tcp 'rtsp://127.0.0.1:P/cams/cam1?token=abc'`, then `udp`, then no `-rtsp_transport`) and `gst-launch-1.0 … ! rtspclientsink location=…` if present. Record every request line and Transport header.
+- [ ] **Step 1: P1.** A 60-line TCP proxy that prints RTSP request lines in front of a scratch RTSP responder that answers `ANNOUNCE`, `SETUP` and `RECORD` with 200 (and once `461` for UDP). Publish the M4a fixture with ffmpeg 8 and 6.1.1 (`-re -i fx.ts -c copy -f rtsp -rtsp_transport tcp 'rtsp://127.0.0.1:P/cams/cam1?token=abc'`, then `udp`, then no `-rtsp_transport`, then `rtsps://` with TCP) and `gst-launch-1.0 … ! rtspclientsink location=…` if present. Record every request line and Transport header.
 - [ ] **Step 2: P2, P3.** As M6.4's P2/P4, with ffmpeg publishing (`-f flv`, `-f mpegts`) and `rtmp2sink`/`srtsink`; print the `publish` command and the SRT stream ID in a scratch copy of the handlers.
-- [ ] **Step 3: P4, P5, P6.** Refuse each publisher at the earliest point and time its exit; count RTCP SRs per track in 5 s; try VLC's `--sout`.
+- [ ] **Step 3: P4–P7.** Refuse each publisher at the earliest point and time its exit; count RTCP SRs per track in 5 s; try VLC's `--sout`; stop reading an ffmpeg RTMP publisher for 5 s and resume.
 - [ ] **Step 4:** Fill the table, the report file, and commit `docs(m6.5): peer measurements`.
 
 ---
@@ -279,9 +301,9 @@ No production code, no committed test; throwaway scripts in the scratch director
 ### Task 1: The module shape of a stream
 
 **Files:**
-- Modify: `internal/spec/spec.go` (`Stream`, `Transcode`, `Video` new, `Thumbnail`, `clone`, `normal`, `Served`, `Assets`, `Redacted`), `internal/spec/validate.go`, `internal/spec/diff.go`, `internal/spec/unmask.go` (nil `Outputs`), and every reader of a spec that `go build ./... && go vet ./...` names: at a0bd9fa `internal/stream/{env,live,supervisor,generation,manager,status}.go`, `internal/server/*.go`, `cmd/osdev/main.go`, `internal/api/openapi.json` (the `Stream`, `Transcode`, `Video`, `Audio`, `Watermark`, `Thumbnail`, `Outputs` schemas)
-- Modify (texts): `cmd/openstreamer/openstreamer.example.yaml`, every test and `testdata` file holding the old shape (`grep -rln 'renditions:\|"renditions"\|watermark\|thumbnail\|Transcode{\|Outputs{' --include='*' internal cmd`)
-- Test: `internal/spec/spec_test.go`, `validate_test.go`, `diff_test.go`
+- Modify: `internal/spec/spec.go` (`Stream`, `Transcode`, `Video` new, `Thumbnail`, `clone`, `normal`, `Served`, `Assets`, `Redacted`), `internal/spec/validate.go`, `internal/spec/diff.go`, `internal/spec/unmask.go` (nil `Outputs`), `internal/config/document.go` (`s.Outputs.PlayAuth` of a raw entry → `s.Out().PlayAuth`), `internal/ingest/ingest.go` (`Env.Stream`), `internal/api/openapi.json` (the `Stream`, `Transcode`, `Video`, `Audio`, `Watermark`, `Thumbnail`, `Outputs` schemas), `internal/api/openapi_test.go` (its type map gains `Video`), and every hit of Step 3's grep, at a0bd9fa in `internal/stream/{env,live,supervisor,generation,manager,status}.go`, `internal/server/*.go` (M6.2's `dvr.go` included)
+- Modify (texts): `cmd/openstreamer/openstreamer.example.yaml`, every test and `testdata` file holding the old shape (`grep -rln 'renditions:\|"renditions"\|watermark\|thumbnail\|Transcode{\|Outputs{' internal cmd`)
+- Test: `internal/spec/spec_test.go`, `validate_test.go`, `diff_test.go`; `internal/stream/manager_test.go` and `internal/config/document_test.go` (the stream-level rows below)
 
 **Interfaces:**
 - Produces:
@@ -308,35 +330,49 @@ type Video struct {
 	Renditions []Rendition `json:"renditions,omitempty" yaml:"renditions,omitempty"`
 }
 func (s Stream) Ladder() []Rendition // Video's renditions, or nil
+func (s Stream) AudioOf() Audio      // the audio of a ladder: *Transcode.Audio, or HEAD's defaults when nil
 func (s Stream) Language() string    // *AudioLanguage, or ""
 func (s Stream) Out() Outputs        // *Outputs, or the zero Outputs
 func (s Stream) Thumbnails() bool    // Thumbnail != nil && IntervalSec > 0
 func (s Stream) Watermarked() bool   // Watermark != nil and it sets text or image
+// in ingest.Env:
+Stream string // the stream's name, for publish:// (M6.5); "" none
 ```
 
-`Diff` keeps its four results; its live set becomes inputs, `audio_language`, `dvr`, and the watermark when both have a ladder. Off values fold before the comparison (R-TP4); `Template` does not exist yet (Task 2 adds it).
+`Diff` keeps its four results; its live set becomes inputs, `audio_language`, `dvr`, and the watermark when both have a ladder. Its comparison folds, already in this task, a nil `Outputs` into `&Outputs{}`, thumbnails off into none, watermark `{}` into none, language `""` into none and a ladder-less transcode into none (Task 2 adds `layout` and the DVR move). The manager's `cloneSpec` fills a nil `Outputs` with `&Outputs{}`, so every spec the manager holds has one (Task 11 replaces that with `spec.Resolve`); `plan` compares `cloneSpec(fresh)` with `old.sp`, never a raw spec, and so do the supervisor's two `Diff` calls. `internal/stream` sets `ingest.Env.Stream` to the supervisor's name.
 
-Two small additions ride here so that wave 3 needs no cross-task edit: `ingest.Env` gains `Stream string` (the stream's name, for `publish://`, R-TP7; empty means none), which `internal/stream` sets per supervisor; and the manager's `cloneSpec` fills a nil `Outputs` with `&Outputs{}`, so every spec the manager holds has one (Task 11 replaces that with `spec.Resolve`, which does the same). Raw documents (the API, `Unmask`, `config`) read outputs with `Out()` only.
-
-- [ ] **Step 1: Write the failing tests** in `internal/spec`.
+- [ ] **Step 1: Write the failing tests.**
 
 ```go
+// internal/spec
 func TestValidateVideoAudio(t *testing.T)
 //   video {copy} ok; video {renditions:[1]} ok; video {} → "transcode.video: set exactly one of copy and renditions";
 //   video {copy, renditions} same; audio {copy, bitrate_kbps:1} → "transcode.audio: a copy audio sets nothing else";
 //   video {copy} + audio {bitrate_kbps:128} → "transcode.audio: encoding audio needs transcode.video renditions; add a copy rendition to keep the source video";
 //   video absent + audio {copy} ok, Ladder() nil
 func TestValidateWatermarkOff(t *testing.T)   // {} ok without a ladder; {text:"x"} without one → "watermark: needs transcode.video renditions"; {position:"tr"} alone → "watermark: set exactly one of text and image, or nothing"
-func TestThumbnailOff(t *testing.T)           // nil and {} and {height:180}: Thumbnails() false; {interval_sec:1}: true
+func TestThumbnailOff(t *testing.T)           // nil, {} and {height:180}: Thumbnails() false; {interval_sec:1}: true
 func TestLanguagePointer(t *testing.T)        // nil and "" → Language() ""; "vi" ok; "xx-!!" → the HEAD error text
-func TestOutputsNil(t *testing.T)             // Out() of nil is zero; Redacted, Validate, clone of a nil-Outputs stream do not panic
-func TestDiffFoldsOff(t *testing.T)           // dvr nil vs {}: ChangeNone; thumbnail nil vs {}: ChangeNone; watermark nil vs {} (ladder): ChangeNone; language nil vs "": ChangeNone; transcode nil vs {video:{copy},audio:{copy}}: ChangeNone
+func TestOutputsNil(t *testing.T)             // Out() of nil is zero; Redacted, Validate, Unmask, clone of a nil-Outputs stream do not panic
+func TestDiffFoldsOff(t *testing.T)           // Outputs nil vs &Outputs{}: ChangeNone; thumbnail nil vs {} vs {height:360}: ChangeNone; watermark nil vs {} (ladder): ChangeNone; language nil vs "": ChangeNone; transcode nil vs {video:{copy},audio:{copy}}: ChangeNone
 func TestDiffLiveSet(t *testing.T)            // HEAD's rows, rewritten to the new shape, same results; a top-level watermark edit with a ladder on both: ChangeLive
 func TestShapeYAMLJSON(t *testing.T)          // the "after" block of R-TP3 decodes from YAML and JSON to the same Stream and encodes back byte-equal; "transcode: {renditions: [...]}" is refused as an unknown field
+// internal/stream
+func TestThumbnailOffRunsNone(t *testing.T)   // a stream with thumbnail: {} has no thumbnailer (status, and no child spawned)
+func TestAudioCopyNoLadder(t *testing.T)      // transcode: {audio: {copy: true}} runs no transcoder: one hub "<name>", Served() = [name]
+func TestReplaceUnchangedWithoutOutputs(t *testing.T) // a stream without an outputs key, replaced by the same text: "unchanged", no stream.updated
+// internal/config
+func TestParseNoOutputs(t *testing.T)         // a stream entry without outputs parses, no panic, PlayAuth false
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 ./internal/spec/`. Expect compile errors.
-- [ ] **Step 3: Implement the spec changes**, then fix every compile error the tree reports with the helpers above (`sp.Transcode != nil` → `sp.Ladder() != nil`; `sp.Transcode.Renditions` → `sp.Ladder()`; `sp.Transcode.Audio` → the resolved audio with HEAD's default when nil; `sp.Transcode.Watermark` → `sp.Watermark` gated by `Watermarked()`; `sp.Thumbnail != nil` → `sp.Thumbnails()`; `sp.AudioLanguage` → `sp.Language()`; reads of `sp.Outputs.X` stay (auto-deref) on resolved specs, writes on raw ones use `Out()` or allocate). No behaviour changes but R-TP3's.
+- [ ] **Step 3: Implement the spec changes, then clear this grep** (the edits the compiler cannot find, because each still compiles):
+
+  ```
+  grep -rn 'Transcode != nil\|Transcode == nil\|Thumbnail != nil\|Thumbnail == nil\|\.Outputs\.\|\.AudioLanguage\|Transcode\.Watermark\|Transcode\.Renditions\|Transcode\.Audio' internal cmd --include='*.go'
+  ```
+
+  Each hit becomes: `sp.Ladder() != nil` / `sp.Ladder()`; `sp.AudioOf()`; `sp.Watermark` gated by `Watermarked()`; `sp.Thumbnails()`; `sp.Language()`; on a raw spec (`config`, `api`, `Unmask`, `Redacted`, anything reading `Doc.Streams` or `Manager().Get`) `sp.Out().X`; on a manager-held spec `sp.Outputs.X` stays. Every hit file joins this task's Files list in the commit message. No behaviour changes but R-TP3's.
 - [ ] **Step 4: Rewrite the texts** (example config, test literals, `testdata`) to the new shape: `Outputs: spec.Outputs{` → `Outputs: &spec.Outputs{`, old `transcode` blocks to `video`/`audio`/top-level `watermark`, `thumbnail: {}` to `thumbnail: {interval_sec: 10}`. A test whose assertion changes meaning is a bug in this step, not a frozen exception.
 - [ ] **Step 5: Run** `go build ./... && go vet ./... && make test`. Expect a pass; `git diff --stat` shows no test deleted.
 - [ ] **Step 6: Commit** `refactor(spec): every module a unit with an off value; transcode split into video and audio`
@@ -347,8 +383,8 @@ func TestShapeYAMLJSON(t *testing.T)          // the "after" block of R-TP3 deco
 
 **Files:**
 - Create: `internal/spec/template.go`, `internal/spec/resolve.go`
-- Modify: `internal/spec/spec.go` (`Stream.Template`, `normal`, `Same`, `clone`), `internal/spec/diff.go` (ignore `Template`), `internal/spec/validate.go` (`template` key shape)
-- Test: `internal/spec/template_test.go`, `internal/spec/resolve_test.go` (new)
+- Modify: `internal/spec/spec.go` (`Stream.Template`, `normal`, `Same`, `clone`), `internal/spec/diff.go` (`effective()`: ignore `Template`, fold DVR and layout), `internal/spec/validate.go` (`template` key shape; `publish://` at most once per stream), `internal/api/openapi.json` (`template` in `Stream`)
+- Test: `internal/spec/template_test.go`, `internal/spec/resolve_test.go` (new), `internal/spec/dvr_test.go` (M6.2's equal-ETag row flips: frozen exception 2)
 
 **Interfaces:**
 - Consumes: Task 1's shape.
@@ -362,28 +398,30 @@ const (
 	MaxTemplates      = 100
 	MaxPrefixes       = 8
 	MaxPrefixSegments = 4
-	MaxPrefixBytes    = 255
+	MaxPrefixJoined   = 61 // bytes of the prefix joined by "-"
 	PublishURL        = "publish://"
 )
 type Template struct {
-	Name       string   `json:"name" yaml:"name"`
-	Prefixes   []string `json:"prefixes,omitempty" yaml:"prefixes,omitempty"`
-	MaxStreams int      `json:"max_streams,omitempty" yaml:"max_streams,omitempty"`
+	Name        string   `json:"name" yaml:"name"`
+	Prefixes    []string `json:"prefixes,omitempty" yaml:"prefixes,omitempty"`
+	PublishAuth bool     `json:"publish_auth,omitempty" yaml:"publish_auth,omitempty"`
+	MaxStreams  int      `json:"max_streams,omitempty" yaml:"max_streams,omitempty"`
 	// the units, with Stream's field names, types and tags:
 	Inputs []Input; Layout []string; AudioLanguage *string; Transcode *Transcode
 	Watermark *Watermark; Thumbnail *Thumbnail; DVR *DVR; Outputs *Outputs
 }
-func (t Template) Validate() error            // ValidateWith(nil)
-// ValidateWith checks shape only ("spec: validate: <field>: ..."), with R-TP5's prefix-template
-// rules (publish:// once, no listen input); listen reports a listen input URL (config passes
+func (t Template) Validate() error // ValidateWith(nil)
+// ValidateWith checks shape only ("spec: validate: <field>: ..."), with R-TP5's prefix-template rules
+// (publish:// once, no listen input, no push); listen reports a listen input URL (config passes
 // ingest.Listens; spec cannot import ingest); nil knows none.
 func (t Template) ValidateWith(listen func(url string) bool) error
 func (t Template) AcceptsPublish() bool       // len(Prefixes) > 0
 func (t Template) Redacted() Template         // as Stream.Redacted
 func (t Template) Assets() []string
-func ValidPrefix(p string) error              // R-TP8's prefix rules
+func ValidPrefix(p string) error              // R-TP8's prefix rules (apps are config's check)
 func PrefixesOverlap(a, b string) bool        // equal, or one is a segment-prefix of the other
-func Resolve(s Stream, t *Template) Stream    // R-TP2/X13, a deep copy
+func JoinName(prefix, seg string) string      // strings.ReplaceAll(prefix, "/", "-") + "-" + seg; the caller checks ValidName
+func Resolve(s Stream, t *Template) Stream    // X13, a deep copy
 func (s Stream) Same(o Stream) bool           // DeepEqual of normal(); keeps unit presence
 func (s Stream) Publishes() bool              // an input is exactly PublishURL
 func IsPublishURL(u string) bool
@@ -395,29 +433,34 @@ func IsPublishURL(u string) bool
 func TestResolveUnits(t *testing.T)
 //   table over the nine units: a stream that writes the unit keeps its own, whole (a template rendition list of 3 vs the stream's of 1 → 1);
 //   one that omits it gets the template's; the result shares no slice, map or pointer with either input (mutate both after, the result is unchanged)
+func TestResolveCoversEveryField(t *testing.T) // reflect over spec.Stream: every field but Name, Disabled, Template has a row in TestResolveUnits' table (by field name)
 func TestResolveOffValues(t *testing.T)
 //   template dvr {retention_hours:24}: stream dvr {} → resolved not Recorded(); stream no dvr → Recorded();
 //   template thumbnail {interval_sec:5}: stream {} → !Thumbnails(); template watermark {text:x}: stream {} → !Watermarked();
-//   template language "vi": stream "" → Language() ""; template outputs {hls,dash,push:[a]}: stream {} → Out() zero, no push;
+//   template language "vi": stream "" → Language() ""; template outputs {hls,dash}: stream {} → Out() zero;
 //   template video {renditions}: stream video {copy} → Ladder() nil, audio from template still applies
 func TestResolveLists(t *testing.T)           // stream inputs [] or nil → template's; layout [] → template's; layout [video,audio] → its own
-func TestResolveSticky(t *testing.T)
-//   template play_auth: stream outputs {hls, play_auth:false} → PlayAuth true; template srt_passphrase P, stream outputs {srt:true} → P;
-//   stream outputs {srt:true, srt_passphrase:Q} → Q; stream outputs {hls} (no srt) → "" (no passphrase without srt)
+func TestResolveNotSticky(t *testing.T)
+//   template outputs {hls, play_auth, srt, srt_passphrase P}: stream outputs {hls} → PlayAuth false, no passphrase, no srt;
+//   stream with no outputs → the template's whole, PlayAuth true, passphrase P
 func TestResolveNil(t *testing.T)             // Resolve(s, nil): equal to s but Outputs non-nil; Template kept
-func TestSameKeepsPresence(t *testing.T)      // dvr nil vs {}: Same false, ETag differs, Diff ChangeNone; nil vs empty inputs: Same true
+func TestSameKeepsPresence(t *testing.T)
+//   dvr nil vs {}: Same false, ETag differs, Diff ChangeNone; layout nil vs [video,audio]: Same false, ETag differs, Diff ChangeNone;
+//   nil vs empty inputs: Same true
 func TestDiffIgnoresTemplate(t *testing.T)    // resolved docs equal but Template differs: ChangeNone
+func TestValidatePublishOnce(t *testing.T)    // a stream with two publish:// inputs → "inputs[1].url: publish:// is repeated"
 func TestTemplateValidate(t *testing.T)
-//   name invalid; a unit's own errors with the "templates" field path left to the caller ("outputs.push[1].url: repeated");
-//   no inputs ok (shape only); prefixes with 0 publish:// → "inputs: a template with prefixes needs one publish:// input";
-//   2 → "inputs[1].url: publish:// is repeated"; a listen input (ValidateWith returning true) → R-TP5's text; 9 prefixes; max_streams -1 and 1001
-func TestValidPrefix(t *testing.T)            // "cams", "a/b/c/d" ok; "", "/cams", "cams/", "a//b", "Cams", "a/b/c/d/e", 256 bytes, "con" (device name) refused
+//   name invalid; a unit's own errors ("outputs.push[1].url: repeated"); no inputs ok (shape only);
+//   prefixes with 0 publish:// → "inputs: a template with prefixes needs one publish:// input"; 2 → "inputs[1].url: publish:// is repeated";
+//   a listen input (ValidateWith returning true) → R-TP5's text; a push with prefixes → R-TP5's text; 9 prefixes; max_streams -1 and 1001
+func TestValidPrefix(t *testing.T)            // "cams", "a/b/c/d" ok; "", "/cams", "cams/", "a//b", "Cams", "a-b", "a/b/c/d/e", joined over 61 bytes refused
 func TestPrefixesOverlap(t *testing.T)        // cams/cams, cams/cams/hd: true; cams/camsx, cams/hd vs cams/sd: false
+func TestJoinNameUnique(t *testing.T)         // for every pair of non-overlapping valid prefixes in a generated set and segs, JoinName is injective
 ```
 
-- [ ] **Step 2: Run** `go test -count=1 -run 'Resolve|Same|Template|Prefix|DiffIgnores' ./internal/spec/`. Expect compile errors.
-- [ ] **Step 3: Implement.** `Resolve` copies `s.clone()`, fills each unit absent in `s` from a clone of `t`'s, applies the two sticky rules, fills `Outputs`. `normal()` stops folding `dvr: {}` (M6.2's line) and keeps every pointer as written; the folds move into `Diff`'s own `effective()`.
-- [ ] **Step 4: Run** `go test -race -count=1 ./internal/spec/` and `make test`. Expect a pass (M6.2's diff tests keep their results through `Diff`).
+- [ ] **Step 2: Run** `go test -count=1 -run 'Resolve|Same|Template|Prefix|DiffIgnores|PublishOnce|JoinName' ./internal/spec/`. Expect compile errors.
+- [ ] **Step 3: Implement.** `Resolve` copies `s.clone()`, fills each unit absent in `s` from a clone of `t`'s, fills `Outputs`. `normal()` stops folding `dvr: {}` and `layout: [video, audio]`; those folds move into `Diff`'s `effective()` beside Task 1's.
+- [ ] **Step 4: Run** `go test -race -count=1 ./internal/spec/ ./internal/api/` and `make test`. Expect a pass (M6.2's diff tests keep their results through `Diff`; `TestOpenAPIMatchesSpec` passes with `template`).
 - [ ] **Step 5: Commit** `feat(spec): templates and resolution at read time`
 
 ---
@@ -433,7 +476,7 @@ func TestPrefixesOverlap(t *testing.T)        // cams/cams, cams/cams/hd: true; 
 
 ```go
 // Publisher is one connected publisher. Close ends it (idempotent, never blocks on the peer);
-// Done closes when it ended. String/LogValue show "publish.<Protocol>(<stream>)" only.
+// Done closes when it ended. String/LogValue show "publish.<Protocol>" only.
 type Publisher interface {
 	Protocol() string // "rtmp", "srt", "rtsp"
 	Close() error
@@ -454,19 +497,20 @@ var (
 	ErrNoReader = errors.New("publish: no reader took the publisher")
 	ErrClosed   = errors.New("publish: closed")
 )
-type Registry struct{ /* Now func() time.Time; unexported state */ }
-func NewRegistry(now func() time.Time) *Registry
-var Default = NewRegistry(nil)
+type Registry struct{ /* unexported */ }
+func NewRegistry(now func() time.Time) *Registry                  // nil now: time.Now
 func (r *Registry) Attach(name string) (*Slot, error)
-func (r *Registry) Offer(name string, p Publisher) error   // returns at once; ErrBusy refuses p (the caller closes it)
-func (r *Registry) Busy(name string) bool
-func (r *Registry) LastMedia(name string) (time.Time, bool) // false: no slot
-func (r *Registry) Close()                                  // closes every parked publisher and stops its timers
-func (r *Registry) OnExpire(f func(name string, p Publisher)) // called, outside the registry's lock, for each parked publisher closed at ParkTimeout
+func (r *Registry) Offer(name string, p Publisher) error          // returns at once; ErrBusy, ErrClosed refuse p (the caller closes it)
+func (r *Registry) Busy(name string) bool                         // the registry's own clock
+func (r *Registry) Retire(name string, idle time.Duration) bool   // R-TP14's atomic idle test-and-set
+func (r *Registry) LastMedia(name string) (time.Time, bool)       // false: no slot
+func (r *Registry) OnExpire(f func(name string, p Publisher))     // called, outside the lock, for each parked publisher closed at ParkTimeout
+func (r *Registry) Close()                                        // closes every parked publisher and stops its timers; later Offers: ErrClosed
 type Slot struct{ /* … */ }
-func (s *Slot) Next(ctx context.Context) (Publisher, error) // the parked or next publisher; ErrClosed after Close
-func (s *Slot) Media()                                      // stamps the slot's last media time: one atomic store
-func (s *Slot) Close()                                      // detaches; a parked publisher stays parked for the rest of its ParkTimeout
+// Next returns the parked or next publisher and the state a previous reader left with it (nil for a fresh one).
+func (s *Slot) Next(ctx context.Context) (p Publisher, state any, err error)
+func (s *Slot) Media()          // stamps the slot's last media time: one atomic store
+func (s *Slot) Close(state any) // detaches; the current publisher is re-parked with state for ParkTimeout (closed instead when the slot is retired)
 ```
 
 Takeover: `Offer` while the current publisher's last `Media` (or its offer, before any) is within `TakeoverIdle` → `ErrBusy`; otherwise the current one is closed and the new one becomes current. A publisher that ends (`Done`) stops being current.
@@ -475,18 +519,21 @@ Takeover: `Offer` while the current publisher's last `Media` (or its offer, befo
 
 ```go
 func TestAttachOnce(t *testing.T)          // a second Attach of a name: ErrAttached; after Close, Attach succeeds
-func TestOfferThenAttach(t *testing.T)     // Offer with no reader parks; Attach then Next returns it at once
-func TestParkTimeout(t *testing.T)         // no Attach within ParkTimeout (fake clock + a test hook that fires the timer): the publisher is closed; LastMedia false; no goroutine left (goleak-free: a counter of live timers is 0)
+func TestOfferThenAttach(t *testing.T)     // Offer with no reader parks; Attach then Next returns it at once, state nil
+func TestSlotCloseReparks(t *testing.T)    // a reader closes with state X while its publisher is current: a new Attach's Next returns the same publisher and X; nothing closed
+func TestSlotCloseNoReader(t *testing.T)   // re-parked and no new reader within ParkTimeout: closed, OnExpire called once
+func TestParkTimeout(t *testing.T)         // no Attach within ParkTimeout (fake clock): the publisher is closed; LastMedia false; no live timer left
 func TestBusyTakeover(t *testing.T)        // current sent 1 s ago: Offer → ErrBusy, Busy true; 3 s ago: the new one replaces, the old is closed
+func TestRetire(t *testing.T)              // media 31 s old, nothing parked: Retire(30 s) true, then Offer → ErrBusy and Close closes the current; media 29 s old or a parked publisher: false
 func TestPublisherEnds(t *testing.T)       // Done closes: Busy false, Next waits for the next Offer
 func TestMediaStamps(t *testing.T)         // Media sets LastMedia; zero allocations per call (testing.AllocsPerRun)
 func TestSlotRemoved(t *testing.T)         // no reader, no publisher: the name is gone from the registry
+func TestOfferAfterClose(t *testing.T)     // Registry.Close then Offer: ErrClosed, the publisher not closed by the registry
 func TestPublisherHidden(t *testing.T)     // %v, %+v, %#v, slog and json.Marshal of each of RTMP, TS, RTP show the protocol only
-func TestRegistryCloseStopsParked(t *testing.T)
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 ./internal/publish/`. Expect compile errors.
-- [ ] **Step 3: Implement.** One mutex for the map; per slot, a channel of capacity 1 for the parked publisher; timers via `time.AfterFunc` under the registry's clock for tests (an unexported `afterFunc` field).
+- [ ] **Step 3: Implement.** One mutex for the map and the slots' publisher fields; per slot, a channel of capacity 1 for the parked publisher and its state; timers via an unexported `afterFunc` field (tests replace it); `OnExpire` and `Close` of publishers are called with no lock held.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/publish/`. Expect a pass, coverage ≥ 85 %.
 - [ ] **Step 5: Commit** `feat(publish): named slots between publishers and readers`
 
@@ -495,7 +542,7 @@ func TestRegistryCloseStopsParked(t *testing.T)
 ### Task 4: `internal/rtmpsrv`, the publish resolver
 
 **Files:**
-- Modify: `internal/rtmpsrv/registry.go` (`listener`, `reserve`, `serve`, new `RegisterResolver`)
+- Modify: `internal/rtmpsrv/registry.go` (`listener`, `reserve`, `detach`, new `RegisterResolver`)
 - Test: `internal/rtmpsrv/resolver_test.go` (new)
 
 **Interfaces:**
@@ -527,12 +574,13 @@ func TestResolverRefuses(t *testing.T)       // ok false: the client gets the by
 func TestResolverBusy(t *testing.T)          // a sink whose Busy is true: rejected, rejectedBusy +1, Offer not called
 func TestExactRouteWins(t *testing.T)        // an exact route on "cams/key": its sink gets the publisher, Resolve not asked
 func TestResolverNoListener(t *testing.T)    // no listener on addr: ErrNoListener; a second resolver: ErrResolverSet; after unregister a new one attaches
+func TestResolverKeepsListener(t *testing.T) // the play handler unregistered while a resolver is attached: the listener stays open and still resolves; the resolver's unregister then closes it
 func TestResolverUnregisterWaits(t *testing.T) // unregister returns after an in-flight Resolve and Offer return; none is called after
 func TestPlayUnchanged(t *testing.T)          // with a resolver set, a play of "live/cam1" goes to the play handler as before
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 -run Resolver ./internal/rtmpsrv/`. Expect compile errors.
-- [ ] **Step 3: Implement.** The listener holds `resolver PublishResolver` and a `sync.WaitGroup` for its calls (unregister waits, as a play route's). In `reserve`, when `rt == nil` and a resolver is set: call it outside `l.reg.mu` with `rtmp.NormalizePath`'s query joined to `req.Query` (`joinQuery`), then `sink.Busy(l.now())`. A resolved publish holds an ephemeral `*route{sink}` that is never in `routes`, so `release` and `serve` work unchanged.
+- [ ] **Step 3: Implement.** The listener holds `resolver PublishResolver` and a `sync.WaitGroup` for its calls (unregister waits, as a play route's); `detach`'s close test also requires no resolver. In `reserve`, when `rt == nil` and a resolver is set: call it outside `l.reg.mu` with `rtmp.NormalizePath`'s query joined to `req.Query` (`joinQuery`), then `sink.Busy(l.now())`. A resolved publish holds an ephemeral `*route{sink}` that is never in `routes`, so `release` and `serve` work unchanged.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/rtmpsrv/`. Expect a pass with every existing test unchanged.
 - [ ] **Step 5: Commit** `feat(rtmpsrv): a publish resolver for paths without a route`
 
@@ -542,7 +590,7 @@ func TestPlayUnchanged(t *testing.T)          // with a resolver set, a play of 
 
 **Files:**
 - Create: `pkg/rtsp/server_record.go`
-- Modify: `pkg/rtsp/server.go` (`handle`, `ServerConfig.Authorize` doc, `AuthRequest`, `ServerStats`, `publicMethods`), `pkg/rtsp/server_session.go` (record state, `ReadPacket`), `pkg/rtsp/interleaved.go` (frames from the client on a record session's channels)
+- Modify: `pkg/rtsp/server.go` (`handle`, `ServerConfig.Authorize` doc, `AuthRequest` doc, `ServerStats`, the `Public` header, `serverConn.readFrame` for a record session's channels), `pkg/rtsp/server_session.go` (record state, `ReadPacket`, `Close` without BYE for a record session)
 - Test: `pkg/rtsp/server_record_test.go` (new)
 
 **Interfaces:**
@@ -568,37 +616,39 @@ func (s *ServerSession) Recording() bool
 const recordQueue = 1024
 ```
 
-- [ ] **Step 1: Write the failing tests** with a scripted client over `net.Pipe`/loopback and the M2c fixture's SDP.
+- [ ] **Step 1: Write the failing tests** with a scripted client over loopback and the M2c fixture's SDP.
 
 ```go
 func TestRecordTCP(t *testing.T)
 //   ANNOUNCE (H.264 + AAC SDP, URL ?token=abc) → Authorize sees Method ANNOUNCE, path "cams/cam1", query "token=abc";
 //   SETUP …/streamid=0 and /streamid=1 mode=record RTP/AVP/TCP interleaved=0-1, 2-3 → 200 with the same channels;
 //   RECORD → 200; Record is called; interleaved RTP on 0 and RTCP on 1 arrive by ReadPacket with Track 0, and on 2 with Track 1; TEARDOWN ends ReadPacket with ErrTeardown
+func TestRecordTLS(t *testing.T)             // the same over ServeTLS (tlstest certificate)
 func TestRecordSetupQueryForms(t *testing.T)
 //   SETUP URLs "…/cams/cam1/streamid=0", "…/cams/cam1?token=abc/streamid=0", "…/cams/cam1/streamid=0?token=abc" all bind to the announced media; Authorize is asked once (at ANNOUNCE)
-func TestRecordRefused(t *testing.T)         // hook false → 403, nothing kept; grant with Status 404 → 404; no Recorder handler → 405 as at HEAD
+func TestRecordRefused(t *testing.T)         // hook false → 403, nothing kept; grant with Status 404 → 404; no Recorder handler → 405 as at HEAD, Public without ANNOUNCE
 func TestRecordProtocolErrors(t *testing.T)
-//   ANNOUNCE without body or with another Content-Type → 400; 17 media → 400; body over Limits → 413 (HEAD's code for an oversized body);
+//   ANNOUNCE without body or with another Content-Type → 400; 17 media → 400; body over Limits → the connection closes, ProtocolErrors +1 (HEAD's handling);
 //   RECORD before SETUP → 455; SETUP record on an unannounced path → 455; RTP/SAVP → 461; UDP on a server without UDPHost → 461;
 //   a second ANNOUNCE → 455; PLAY on a record session → 455; interleaved data on channel 6 → dropped, ProtocolErrors +1
 func TestRecordQueueDrops(t *testing.T)      // a Record that never reads: past 1024 packets RecordDropped grows, the connection is not blocked
 func TestRecordNoQueryKept(t *testing.T)     // the session's stored URLs and Announced().Media[i].Control hold no query; an SDP parse error's text holds nothing of the body
+func TestRecordCloseNoBye(t *testing.T)      // ending a record session writes no RTCP BYE
 func TestPlayUnchanged(t *testing.T)         // DESCRIBE/SETUP/PLAY rows of server_test pass as before with a Recorder handler set
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 -run Record ./pkg/rtsp/`. Expect compile errors.
-- [ ] **Step 3: Implement.** ANNOUNCE stores `announced{path, desc}` on the connection after the hook admits it (the grant kept for the session); `setup` branches on `mode=record` to a record session (TCP interleaved only in this task); the connection's frame reader routes a record session's even channel to RTP and odd to RTCP into the session's queue (non-blocking send, drop and count). `play`'s pending-cap release happens at RECORD as at PLAY. `publicMethods` lists ANNOUNCE and RECORD only for a server whose handler is a `Recorder`.
+- [ ] **Step 3: Implement.** ANNOUNCE stores `announced{path, desc}` on the connection after the hook admits it (the grant kept for the session); `setup` branches on `mode=record` to a record session (TCP interleaved only in this task); `serverConn.readFrame` routes a record session's even channel to RTP and odd to RTCP into the session's queue (non-blocking send, drop and count) and counts a channel no session holds as a protocol error. The pending-cap release happens at RECORD as at PLAY. The `Public` header lists ANNOUNCE and RECORD only when the handler is a `Recorder`.
 - [ ] **Step 4: Run** `go test -race -count=1 ./pkg/rtsp/`. Expect a pass with every existing test unchanged.
 - [ ] **Step 5: Commit** `feat(rtsp): ANNOUNCE and RECORD over TCP on the server`
 
 ---
 
-### Task 6: `internal/output/srtout`, publish requests
+### Task 6: `internal/output/srtout` publish requests, and the `publish:` key in `redact`
 
 **Files:**
-- Modify: `internal/output/srtout/srtout.go` (`Options`, `parseStreamID`, `answer`, the package doc)
-- Test: `internal/output/srtout/publish_test.go` (new)
+- Modify: `internal/output/srtout/srtout.go` (`Options`, `parseStreamID`, `answer`, the package doc), `internal/redact/redact.go` (rule 4's `publish:` resource)
+- Test: `internal/output/srtout/publish_test.go` (new), `internal/redact/redact_test.go` (rows)
 
 **Interfaces:**
 - Produces:
@@ -606,8 +656,9 @@ func TestPlayUnchanged(t *testing.T)         // DESCRIBE/SETUP/PLAY rows of serv
 ```go
 // PublishHandler takes the publish requests of the listener: an access-control stream ID with
 // m=publish, or a plain one starting "publish:". resource is the stream ID's resource cut at its
-// first "?", query what follows (it may hold a credential and must not be logged). The handler
-// owns req: it must Accept or Reject it, and owns the accepted connection.
+// first "?", query what follows (it may hold a credential and must not be logged). AnswerPublish is
+// called from the accept loop and must return at once: the handler Accepts or Rejects req later,
+// from a goroutine of its own, and owns the accepted connection.
 type PublishHandler interface {
 	AnswerPublish(req srt.ConnRequest, resource, query string)
 }
@@ -615,7 +666,7 @@ type PublishHandler interface {
 Publish PublishHandler // nil: a publish request is refused as a bad mode, as at HEAD
 ```
 
-`parseStreamID` returns a mode (`modeRequest`, `modePublish`) beside resource and query; a `t` other than `stream` stays refused.
+`parseStreamID` returns a mode (`modeRequest`, `modePublish`) beside resource and query; a `t` other than `stream` stays refused. `redact`: in a stream ID (`streamid=` of an SRT URL), a resource after `publish:` has its last `/`-segment shown as `RTMPKey` shows a key.
 
 - [ ] **Step 1: Write the failing tests** with gosrt callers on loopback.
 
@@ -625,12 +676,15 @@ func TestPublishStreamIDForms(t *testing.T)
 //   "#!::r=live/cam1,m=request", "live/cam1" and "cams/cam1" stay play requests; "#!::m=publish" (no r) → resource ""
 func TestPublishWithoutHandler(t *testing.T)  // REJ_RESOURCE, RejectedMode +1, as at HEAD
 func TestPublishNotCounted(t *testing.T)      // with a handler: no field of Stats moves, no player cap is taken, for an accepted and a rejected publish
+func TestPublishDoesNotBlockPlayers(t *testing.T) // a handler that holds its request for 3 s in its own goroutine: a play request on the same listener is admitted within 1 s
 func TestPublishQueryNotKept(t *testing.T)    // nothing of the query reaches Stats, logs (a capturing slog handler) or errors
+// internal/redact
+func TestRedactPublishStreamID(t *testing.T)  // "srt://h:1?streamid=publish:live/abcdef" shows "publish:live/ab" + mask as RTMPKey does; "publish:live/cam?token=T" hides the token as before; a play stream ID is unchanged
 ```
 
-- [ ] **Step 2: Run** `go test -count=1 -run Publish ./internal/output/srtout/`. Expect compile errors.
+- [ ] **Step 2: Run** `go test -count=1 -run Publish ./internal/output/srtout/ ./internal/redact/`. Expect compile errors.
 - [ ] **Step 3: Implement.** In `answer`, before `stream`: parse the ID; a publish mode goes to `opt.Publish.AnswerPublish` (or the HEAD refusal) and returns.
-- [ ] **Step 4: Run** `go test -race -count=1 ./internal/output/srtout/`. Expect a pass with every existing test unchanged.
+- [ ] **Step 4: Run** `go test -race -count=1 ./internal/output/srtout/ ./internal/redact/`. Expect a pass with every existing test unchanged (`FuzzRedact*` seeds gain the new form).
 - [ ] **Step 5: Commit** `feat(srtout): hand publish requests of the shared listener to a handler`
 
 ---
@@ -638,7 +692,7 @@ func TestPublishQueryNotKept(t *testing.T)    // nothing of the query reaches St
 ### Task 7: `internal/sessions`, the publish side
 
 **Files:**
-- Modify: `internal/sessions/session.go` (`Record.Direction`, `Grant.Publish`), `gate.go` (`PublishRequest`, `AuthorizePublish`, `Mint` takes the action), `tracker.go` (`OpenPublish`, sweep, `Forget`, `Filter.Direction`, counts), `shard.go` (hold key with direction), `collect.go` (R-TP18's two series and `openstreamer_publish_refused_total`'s token reasons), `internal/events/types.go` (`Session.Direction`), `internal/events` README row text if it lists the fields; `internal/api/sessions.go` (its `Sessions` interface's `Mint` and its one call, passing `token.Play`, so the tree stays green; Task 13 adds the body's `action`)
+- Modify: `internal/sessions/session.go` (`Record.Direction`, `Grant.Publish`), `gate.go` (`PublishRequest`, `AuthorizePublish`, the four errors, `Mint` with an action), `tracker.go` (`OpenPublish`, sweep, `Forget`, `Filter.Direction`, counts), `shard.go` (the publish hold key), `collect.go` (R-TP18's two series and `openstreamer_publish_refused_total`), `internal/events/types.go` (`Session.Direction`), `internal/api/sessions.go` (its `Sessions` interface's `Mint` and its one call, passing `token.Play`; Task 13 adds the body's `action`), `internal/api/openapi.json` (`direction` in `Session`, required)
 - Test: `internal/sessions/publish_test.go` (new)
 
 **Interfaces:**
@@ -651,20 +705,26 @@ const (
 	DirPublish = "publish"
 )
 // Record gains: Direction string `json:"direction"`. Grant gains: Publish bool.
+var (
+	ErrMissing = errors.New("sessions: no token")
+	ErrInvalid = errors.New("sessions: invalid token")
+	ErrExpired = errors.New("sessions: expired token")
+	ErrHeld    = errors.New("sessions: held after a kick")
+) // each wraps ErrForbidden (errors.Is), so Authorize's callers are unchanged
 type PublishRequest struct {
 	Protocol Output // RTMP, SRT or RTSP
 	Stream   string // the resolved stream name
 	Query    Query
 	Remote   netip.AddrPort
 	Secure   bool
+	Required bool   // the route needs a token (R-TP9); false: a token is verified when present, else the grant is unauthorized
 }
 // AuthorizePublish verifies the request's token for token.Publish and Stream with the secret in force
-// and refuses a held publisher. Its error is one of ErrMissing, ErrInvalid, ErrExpired, ErrHeld (the
-// existing reasons), counted in openstreamer_publish_refused_total{protocol,reason}.
+// and refuses a held publisher. A refusal is counted in openstreamer_publish_refused_total{protocol,reason}.
 func (s *Service) AuthorizePublish(r PublishRequest) (Grant, error)
 func (s *Service) OpenPublish(g Grant, kick func()) *Session // never rate-limited; Session.Add counts received bytes
 func (s *Service) Forget(stream string)                       // R-TP15
-func (s *Service) CountRefusedPublish(proto Output, reason string) // for autopublish's non-token reasons (unknown, taken, busy, limit, failed, encrypted, no_reader)
+func (s *Service) CountRefusedPublish(proto Output, reason string) // autopublish's non-token reasons (unknown, taken, busy, limit, failed, encrypted, no_reader)
 // Mint (M6.4's R-SE13) takes the action; the mint route passes token.Play until Task 13.
 func (s *Service) Mint(action token.Action, stream string, ttl time.Duration, id string) (text string, expires time.Time, err error)
 // Filter gains: Direction string ("", DirPlay, DirPublish).
@@ -674,21 +734,56 @@ func (s *Service) Mint(action token.Action, stream string, ttl time.Duration, id
 
 ```go
 func TestAuthorizePublish(t *testing.T)
-//   a publish token of "cam1": ok, Grant.Publish, Authorized, TokenID; for "cam2": ErrInvalid; a play token: ErrInvalid; expired: ErrExpired;
+//   Required: a publish token of "cams-cam1": ok, Grant.Publish, Authorized, TokenID; for "public-cam1": ErrInvalid; a play token: ErrInvalid; expired: ErrExpired;
 //   none: ErrMissing; no secret configured: ErrInvalid; each counted under its protocol and reason, nothing else counted
+func TestAuthorizePublishOpen(t *testing.T)     // Required false: no token → ok, Authorized false; a good token → Authorized, its expiry kept; a bad token → ok, Authorized false
 func TestPublishSessionRecord(t *testing.T)     // OpenPublish: listed with direction "publish", output "rtmp"; play records have direction "play"; Filter{Direction} selects
-func TestPublishNotInPlayCounts(t *testing.T)   // Counts("cam1") and Totals ignore it; openstreamer_publish_sessions{protocol="rtmp"} is 1
-func TestPublishKickHolds(t *testing.T)         // Kick: the kick func runs once, the record ends "kicked"; AuthorizePublish from the same IP and token: ErrHeld for 60 s; a play of the same viewer is not held
-func TestPublishExpiry(t *testing.T)            // Sweep past exp: ended "token_expired", kick func run; a new secret: ended "auth"
+func TestPublishNotInPlayCounts(t *testing.T)   // Counts("cams-cam1") and Totals ignore it; openstreamer_publish_sessions{protocol="rtmp"} is 1
+func TestPublishKickHolds(t *testing.T)         // Kick: the kick func runs once, the record ends "kicked"; AuthorizePublish from the same IP for that stream: ErrHeld for 60 s over rtmp, srt and rtsp; a play of the same viewer is not held
+func TestPublishExpiry(t *testing.T)            // Sweep past exp: ended "token_expired", kick func run; a new secret: a Required session ended "auth", an open one without a token kept
 func TestPublishEvents(t *testing.T)            // session.started and session.ended carry direction "publish"; never suppressed by the inferred-session bucket
-func TestForget(t *testing.T)                   // after the last session of a stream ends, Forget drops its counts and served state (an internal size probe is 0); with a session open, Forget keeps it
+func TestForget(t *testing.T)                   // no session open: Forget drops the name's counts and served state at once (an internal size probe is 0)
+func TestForgetAfterIdle(t *testing.T)          // an inferred HLS session open: Forget keeps it; Sweep past the idle timeout ends it and the probe is 0
 func TestPublishRequestHidden(t *testing.T)     // %v etc. of PublishRequest show protocol and stream only
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 -run 'Publish|Forget' ./internal/sessions/`. Expect compile errors.
-- [ ] **Step 3: Implement.** Publish sessions share the shards, the sweep and the kick machinery; the sweep's `auth` rule for a publish session is "its token no longer verifies under the secret in force" (always required, no lookup needed); the hold key gains the direction. `TestPlainFieldsReviewed` gains `direction`.
-- [ ] **Step 4: Run** `go test -race -count=1 ./internal/sessions/ ./internal/events/`. Expect a pass; M6.4's allocation tests (`TestAddAllocs`, `TestHTTPSegmentAllocs`) unchanged.
+- [ ] **Step 3: Implement.** Publish sessions share the shards, the sweep and the kick machinery; the sweep's `auth` rule for a publish session of a token route is "its token no longer verifies under the secret in force"; the publish hold key is (stream, direction, IP, token tag), no output. A forgotten name's state goes when `removeLocked` drops its last session, or at the sweep. `TestPlainFieldsReviewed` gains `direction`.
+- [ ] **Step 4: Run** `go test -race -count=1 ./internal/sessions/ ./internal/events/ ./internal/api/`. Expect a pass; M6.4's allocation tests (`TestAddAllocs`, `TestHTTPSegmentAllocs`) unchanged; `TestOpenAPIMatchesSpec` passes.
 - [ ] **Step 5: Commit** `feat(sessions): publish tokens, publish sessions and pruning of names`
+
+---
+
+### Task 17: `internal/dvr`, an archive remembers it was protected
+
+**Files:**
+- Modify: `internal/dvr/library.go` (`Stream.Protected`, `Library.Protected`), `internal/dvr/recording.go` (`limitsJSON.Protected`, written by the writer goroutine as the limits are)
+- Test: `internal/dvr/protected_test.go` (new)
+
+**Interfaces:**
+- Produces:
+
+```go
+// Stream gains:
+Protected bool // the stream's resolved play_auth (R-TP17)
+// limitsJSON gains: Protected bool `json:"protected,omitempty"` (the format's "v" unchanged: an optional field).
+func (l *Library) Protected(name string) bool // the recording was ever fed while protected; false for no recording
+```
+
+- [ ] **Step 1: Write the failing tests** with the library's test tuning and a temp dir.
+
+```go
+func TestProtectedSticky(t *testing.T)
+//   Configure {cam: Protected true}, a feed: Protected("cam") true; Configure {cam: Protected false}: still true; reopen the library: still true (limits.json);
+//   a recording only ever fed unprotected: false; an unknown name: false
+func TestProtectedUntilRemoved(t *testing.T)    // retention removes the whole recording (empty, no Recorder handed out): Protected false; a new feed unprotected: false
+func TestLimitsFileCompat(t *testing.T)         // a limits.json without "protected" (M6.2's) reads as false and is rewritten with it only when true
+```
+
+- [ ] **Step 2: Run** `go test -count=1 -run 'Protected|LimitsFileCompat' ./internal/dvr/`. Expect compile errors.
+- [ ] **Step 3: Implement.** `Protected` rides with the limits through `Configure` and `Begin`; the writer ORs it into `limWritten` and rewrites `limits.json` when it turns true; it never writes false over true.
+- [ ] **Step 4: Run** `go test -race -count=1 ./internal/dvr/`. Expect a pass with every existing test unchanged.
+- [ ] **Step 5: Commit** `feat(dvr): a recording remembers it was protected`
 
 ---
 
@@ -700,7 +795,7 @@ func TestPublishRequestHidden(t *testing.T)     // %v etc. of PublishRequest sho
 - Test: `internal/config/templates_test.go` (new), `internal/config/mask_test.go` (resolver rows)
 
 **Interfaces:**
-- Consumes: Task 2 (`Template.ValidateWith`, `Resolve`, `ValidPrefix`, `PrefixesOverlap`). `config` does not import `ingest`: it takes the listen test as `Options.Listens` (nil: none known), which Task 14 sets to `ingest.Listens` (Task 10), so this task does not wait for Task 10.
+- Consumes: Task 2 (`Template.ValidateWith`, `Resolve`, `ValidPrefix`, `PrefixesOverlap`). `config` does not import `ingest`: it takes the listen test as `Options.Listens` (nil: none known), which Task 14 sets to `ingest.Listens` (Task 10).
 - Produces:
 
 ```go
@@ -713,7 +808,7 @@ Templates map[string]spec.Template // by name, the templates kept
 func (p Parsed) Resolved(s spec.Stream) spec.Stream // spec.Resolve with s's template, or nil
 ```
 
-Checks, in this order, collected (R-TP5): each template (`templates[i] (name): …`), repeated names, overlapping prefixes (`templates[2] (b).prefixes[0]: overlaps templates[0] (a).prefixes[1]`), more than `MaxTemplates`, a prefix template without `sessions.token_secret`, the probe runtime stream; then each stream: raw shape, unknown template, `Validate` of the resolved document, `play_auth` and `publish://` against the secret on the resolved document, repeated names.
+Checks, in this order, collected (R-TP5): each template (`templates[i] (name): …`), repeated names, overlapping prefixes (`templates[2] (b).prefixes[0]: overlaps templates[0] (a).prefixes[1]`), a prefix's first segment equal to `server.rtmp.app`, `server.rtsp.app` or `server.srt.app` (resolved), more than `MaxTemplates`, a `publish_auth` template without `sessions.token_secret`, the probe runtime stream; then each stream: raw shape, unknown template, `Validate` of the resolved document, `play_auth` and `publish://` against the secret on the resolved document, repeated names.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -723,13 +818,14 @@ func TestStreamValidatedResolved(t *testing.T)
 //   a stream with no inputs and template t (inputs [udp://…]) parses; without the template → "streams[0] (a): inputs: 0 inputs, want 1 to 8";
 //   template watermark {text} + stream video {copy} → "streams[0] (a): line N: watermark: needs transcode.video renditions"
 func TestTemplateRefs(t *testing.T)            // unknown template → "streams[1] (b): line N: template: no template named \"x\""; removing a named template in a write: the same, one per stream
-func TestTemplateErrors(t *testing.T)          // every R-TP5 text, each naming "templates[i] (name)"; the probe error names the probe's field
+func TestTemplateErrors(t *testing.T)          // every R-TP5 text, each naming "templates[i] (name)"; a prefix "live" with the default apps; the probe error names the probe's field
+func TestListensUsed(t *testing.T)             // Options.Listens reporting rtmp://…?mode=listen: a prefix template holding it → R-TP5's text; Listens nil: accepted
 func TestTemplatesLenient(t *testing.T)        // ParseLenient: a bad template and the two streams naming it are skipped and reported; the rest kept
-func TestPublishNeedsSecret(t *testing.T)      // a stream resolved with publish:// and no token_secret → "inputs[0].url: publish:// needs sessions.token_secret"; a prefix template the same for "prefixes"
-func TestTemplatesRoundTrip(t *testing.T)      // SetStream of a raw stream with template and dvr: {} writes "template: t" and "dvr: {}"; Parse reads them back Same
+func TestPublishNeedsSecret(t *testing.T)      // a stream resolved with publish:// and no token_secret → "inputs[0].url: publish:// needs sessions.token_secret"; a publish_auth template the same for "publish_auth"; an open prefix template without a secret: accepted
+func TestTemplatesRoundTrip(t *testing.T)      // SetStream of a raw stream with template, dvr: {} and layout: [video, audio] writes them; Parse reads them back Same
 func TestUnmaskTemplates(t *testing.T)
-//   the masked text of a template with a push URL key, input headers and srt_passphrase, written back: resolved to the stored values;
-//   the template renamed: "templates[0] (u).outputs.push[0].url: holds the redaction mask …"; a stream entry's resolution is unchanged
+//   the masked text of a template with input headers and srt_passphrase, written back: resolved to the stored values;
+//   the template renamed: "templates[0] (u).outputs.srt_passphrase: holds the redaction mask …"; a stream entry's resolution is unchanged
 func TestMaskTemplates(t *testing.T)           // config.Mask hides a template's secrets exactly as a stream's (no code change; the test pins it)
 ```
 
@@ -740,30 +836,43 @@ func TestMaskTemplates(t *testing.T)           // config.Mask hides a template's
 
 ---
 
-### Task 9: `pkg/rtsp`, RECORD over UDP
+### Task 9: `pkg/rtsp` RECORD over UDP, and `rtspplay`'s forwarding
 
 **Files:**
-- Modify: `pkg/rtsp/server_udp.go` (receive on the pair for record sessions), `pkg/rtsp/server_record.go` (UDP SETUP)
-- Test: `pkg/rtsp/server_record_udp_test.go` (new)
+- Modify: `pkg/rtsp/server_udp.go` (`udpPair.drainRTP` hands a record session's RTP to it instead of discarding; `readRTCP` hands a record session's RTCP, sender reports included, to it, never counting them as protocol errors), `pkg/rtsp/server_record.go` (UDP SETUP), `internal/output/rtspplay/rtspplay.go` (`Options.Announce`, `Options.Record`, `authorize`, `Record`)
+- Test: `pkg/rtsp/server_record_udp_test.go` (new), `internal/output/rtspplay/record_test.go` (new)
 
 **Interfaces:**
 - Consumes: Task 5's record session.
-- Produces: no new exported name; `SETUP mode=record` with `RTP/AVP;unicast;client_port=a-b` is answered with the server's pair as `server_port` on a plain listener with `UDPHost`.
+- Produces: `SETUP mode=record` with `RTP/AVP;unicast;client_port=a-b` answered with the server's pair as `server_port` on a plain listener with `UDPHost`; and
+
+```go
+// in rtspplay.Options:
+Announce func(rtsp.AuthRequest) (grant any, ok bool) // asked for ANNOUNCE; nil: ANNOUNCE refused (403)
+Record   rtsp.Recorder                               // nil: the server is no Recorder (ANNOUNCE 405)
+```
+
+`rtspplay.Server` implements `rtsp.Recorder` only through a wrapper type chosen in `New` when `Record` is set, so a server without it keeps HEAD's 405; the wrapper forwards `DescribeGranted`.
 
 - [ ] **Step 1: Write the failing tests.**
 
 ```go
-func TestRecordUDP(t *testing.T)                // RTP from the client's port a to the server's RTP port and RTCP from b to the RTCP port arrive by ReadPacket with the right Track
-func TestRecordUDPForeignSource(t *testing.T)   // the same packets from another port or address: dropped and counted (ProtocolErrors), never read
+func TestRecordUDP(t *testing.T)                // RTP from the client's port a to the server's RTP port and RTCP (SR) from b to the RTCP port arrive by ReadPacket with the right Track; ProtocolErrors 0
+func TestRecordUDPForeignSource(t *testing.T)   // the same packets from another port or address: dropped, UDPStrangers +N, never read
 func TestRecordUDPTimeout(t *testing.T)         // no packet for SessionTimeout (fake clock): the session ends, ReadPacket returns ErrTeardown
 func TestRecordUDPOnTLS(t *testing.T)           // a record SETUP over UDP on a ServeTLS connection: 461
 func TestRecordUDPProtocolErrors(t *testing.T)  // two media with the same client ports: 461; client_port missing: 461
+// internal/output/rtspplay
+func TestAnnounceForwarded(t *testing.T)        // Options.Announce sees Method ANNOUNCE and its path, even outside the play app; its grant reaches Record's session
+func TestAnnounceWithoutHook(t *testing.T)      // Record set, Announce nil: an ANNOUNCE to a non-app path is 403, never admitted
+func TestNoRecordIs405(t *testing.T)            // Options without Record: ANNOUNCE 405 and Public as at HEAD
+func TestPlayGateUnchanged(t *testing.T)        // DESCRIBE/SETUP of the play app still go through Sessions.Authorize and DescribeGranted
 ```
 
-- [ ] **Step 2: Run** `go test -count=1 -run RecordUDP ./pkg/rtsp/`. Expect failures.
-- [ ] **Step 3: Implement.** The pair's read loop looks up the source `ip:port` in a map of record sessions' expected sources (filled at SETUP, removed at the end) before its play-side RTCP handling; a match is queued like an interleaved frame.
-- [ ] **Step 4: Run** `go test -race -count=1 ./pkg/rtsp/`. Expect a pass.
-- [ ] **Step 5: Commit** `feat(rtsp): RECORD over UDP on the plain listener`
+- [ ] **Step 2: Run** `go test -count=1 -run 'RecordUDP|Announce|NoRecord|PlayGateUnchanged' ./pkg/rtsp/ ./internal/output/rtspplay/`. Expect failures.
+- [ ] **Step 3: Implement.** A map of record sessions' expected sources (`ip:port` of RTP and RTCP, filled at SETUP, removed at the end) consulted first by `drainRTP` and `readRTCP`.
+- [ ] **Step 4: Run** `go test -race -count=1 ./pkg/rtsp/ ./internal/output/rtspplay/`. Expect a pass.
+- [ ] **Step 5: Commit** `feat(rtsp): RECORD over UDP on the plain listener; rtspplay forwards publishes`
 
 ---
 
@@ -771,16 +880,16 @@ func TestRecordUDPProtocolErrors(t *testing.T)  // two media with the same clien
 
 **Files:**
 - Create: `internal/ingest/publish.go`
-- Modify: `internal/ingest/ingest.go` (`schemePublish`, `parse`, `openInput`, `Env.Publish`, `Listens`), `internal/ingest/input.go` (`checkOptions` for `publish://`), `internal/ingest/rtsp.go` and `rtpframes.go` (the packet→frame loop of `rtspPull` factored into one type both a pull and a record session feed), `internal/vod/vod.go` (`Reserved` gains `publish`)
+- Modify: `internal/ingest/ingest.go` (`schemePublish`, `parse`, `openInput`, `Env.Publish`, `Listens`), `internal/ingest/input.go` (`checkOptions` for `publish://`), `internal/ingest/rtsp.go` and `rtpframes.go` (the packet→frame loop of `rtspPull` factored into one type both a pull and a record session feed), `internal/ingest/rtmp_listen.go` (its session conversion shared, not copied), `internal/vod/vod.go` (`Reserved` gains `publish`, in sorted order)
 - Test: `internal/ingest/publish_test.go` (new), `internal/vod/vod_test.go` (one row)
 
 **Interfaces:**
-- Consumes: Task 3 (`publish.Registry`, `Slot`, the three publisher types), Task 5 (`ServerSession.ReadPacket`, `Announced`).
+- Consumes: Task 3 (`publish.Registry`, `Slot`, the three publisher types), Task 5 (`ServerSession.ReadPacket`, `Announced`), Task 1 (`Env.Stream`).
 - Produces:
 
 ```go
 // in Env:
-Publish *publish.Registry // nil: publish.Default
+Publish *publish.Registry // nil: publish:// fails to open ("ingest: publish: no registry")
 // Listens reports whether rawURL is an input that listens: rtmp(s) mode=listen, srt mode=listener, udp. For config (R-TP5).
 func Listens(rawURL string) bool
 // rtpSource turns the packets of one RTSP session, pull or record, into frames (the body of today's rtspPull:
@@ -789,7 +898,7 @@ type rtpSource struct{ /* … */ }
 func newRTPSource(desc rtsp.Description, next func(ctx context.Context) (rtsp.Packet, error), now func() time.Time) *rtpSource
 ```
 
-The reader takes its stream's name from `Env.Stream` (Task 1). A `publish://` with an empty `Env.Stream` fails to open: `ingest: publish: no stream name`.
+The reader takes its stream's name from `Env.Stream`; empty fails to open: `ingest: publish: no stream name`. The converter of the current publisher (`flvFrames` with its config cache, `tsReader`, `rtpSource`) is the state the reader hands to `Slot.Close` and takes back from `Slot.Next`, so a rebuild's reader continues the same publisher with no new codec configuration.
 
 - [ ] **Step 1: Write the failing tests** with a private registry, fake publishers built over `rtmp` test conns, an `io.Pipe` of the fixture TS, and a scripted record session.
 
@@ -800,14 +909,16 @@ func TestPublishTS(t *testing.T)               // a TS publisher: frames match t
 func TestPublishRTP(t *testing.T)              // a record session's packets: frames as TestRTSPPull's for the same RTP
 func TestPublishSequence(t *testing.T)         // publisher 1 ends, publisher 2 (another protocol) follows: one ErrDiscontinuity between, Kinds as the second's
 func TestPublishTakeover(t *testing.T)         // a silent publisher (> TakeoverIdle) is replaced; a sending one is not (the offer is refused ErrBusy)
+func TestPublishReaderHandOver(t *testing.T)   // reader A closes mid-stream; reader B attaches: the same RTMP publisher's next frames come out of B with their codec config (no wait for a new sequence header)
 func TestPublishStartBudget(t *testing.T)      // no publisher within timeout_sec: Open fails with "ingest: publish: no publisher within …"
 func TestPublishMediaStamped(t *testing.T)     // LastMedia advances with each frame
 func TestRTSPPullUnchanged(t *testing.T)       // every rtsp_test row passes through rtpSource unchanged
-func TestReservedPublish(t *testing.T)         // vod: a mount named "publish" is refused with nameFormat's companion text
+func TestListens(t *testing.T)                 // the three listen forms true; pulls, copy://, publish:// false
+func TestReservedPublish(t *testing.T)         // vod: a mount named "publish" is refused; Reserved stays sorted (slices.IsSorted)
 ```
 
-- [ ] **Step 2: Run** `go test -count=1 -run 'Publish|RTSPPull' ./internal/ingest/`. Expect compile errors.
-- [ ] **Step 3: Implement.** `publishReader` holds the slot; `Read` pulls frames from the current publisher's converter (`flvFrames`, `tsReader`, `rtpSource`), stamps `slot.Media()`, and on the publisher's end asks `slot.Next` within the input's budget; the RTMP converter is `rtmpListen`'s session code reused, not copied (a shared helper). The refactor of `rtspPull` is a move: no change of behaviour.
+- [ ] **Step 2: Run** `go test -count=1 -run 'Publish|RTSPPull|Listens' ./internal/ingest/`. Expect compile errors.
+- [ ] **Step 3: Implement.** `publishReader` holds the slot; `Read` pulls frames from the current publisher's converter, stamps `slot.Media()`, and on the publisher's end asks `slot.Next` within the input's budget; `Close` calls `slot.Close(converter)`. The refactor of `rtspPull` is a move: no change of behaviour.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/ingest/ ./internal/vod/`. Expect a pass with every existing test unchanged.
 - [ ] **Step 5: Commit** `feat(ingest): publish:// reads the stream's publisher from the shared listeners`
 
@@ -817,11 +928,11 @@ func TestReservedPublish(t *testing.T)         // vod: a mount named "publish" i
 
 **Files:**
 - Create: `internal/stream/runtime.go`
-- Modify: `internal/stream/manager.go` (`Set.Templates`, `entry.raw`/`sp`/`runtime`/`template`, `load`, `plan`, `apply`, `publish`, `Get`, `List`, `AssetUsers`, `RefreshAsset`), `internal/stream/status.go` (`Template`, `Runtime`), `internal/stream/env.go` (`Env.OnRuntimeEnd`), `internal/events/types.go` (`Created.Runtime`/`Template`, `Deleted`, `StreamDeleted`'s type), the README event rows
+- Modify: `internal/stream/manager.go` (`Set.Templates`, `entry.raw`/`sp`/`runtime`/`template`/`since`, `load`, `plan`, `apply`, `publish`, `Get`, `List`, `AssetUsers`, `RefreshAsset`), `internal/stream/status.go` (`Template`, `Runtime`), `internal/stream/env.go` (`Env.OnRuntimeEnd`, `Env.Publish`), `internal/stream/generation.go` (`ingest.Env.Publish` from `Env.Publish`), `internal/events/types.go` (`Created.Runtime`/`Template`, `Deleted`, `StreamDeleted`'s type), the README event rows, `internal/api/openapi.json` (`Status`)
 - Test: `internal/stream/runtime_test.go` (new), `internal/stream/manager_test.go` (template rows)
 
 **Interfaces:**
-- Consumes: Task 2.
+- Consumes: Task 2; Task 3 (`*publish.Registry` type).
 - Produces:
 
 ```go
@@ -842,6 +953,7 @@ const (
 	EndIdle            = "idle"
 	EndReplaced        = "replaced"
 	EndTemplateRemoved = "template_removed"
+	EndLimit           = "limit"
 )
 func (m *Manager) StartRuntime(name, template string) error // judged as an edit; publishes stream.created{runtime, template}
 func (m *Manager) StopRuntime(name, reason string) bool      // false: not a runtime stream; publishes stream.deleted{runtime, reason}
@@ -852,34 +964,39 @@ func (m *Manager) Effective() []spec.Stream                  // resolved, every 
 func (m *Manager) Templates() map[string]spec.Template
 // Env gains:
 OnRuntimeEnd func(name, template, reason string) // called after the stream left the set, never under edit
+Publish      *publish.Registry                   // copied into every generation's ingest.Env
 // events: type Deleted struct{ Runtime bool `json:"runtime,omitempty"`; Reason string `json:"reason,omitempty" events:"plain"` }
 //         Created gains Runtime bool `json:"runtime,omitempty"` and Template string `json:"template,omitempty" events:"plain"`
 // Status gains Template string `json:"template,omitempty"`, Runtime bool `json:"runtime,omitempty"`.
 ```
 
-`Get`/`List` keep returning raw configured streams only. `plan` resolves every fresh stream with `set.Templates`, diffs resolved documents, keeps runtime entries (re-resolved), drops them with `replaced` or `template_removed` per R-TP10, and counts runtime streams in the `spec.MaxStreams` cap. `StartRuntime` takes `edit`, refuses `ErrNameTaken` (a configured or runtime name), `ErrNoTemplate`, `ErrRuntimeLimit` (the set at `spec.MaxStreams`, or the template's `MaxStreams` reached), judges the resolved spec, starts its supervisor.
-
-- [ ] **Step 1: Write the failing tests** with the manager's test env (no real inputs: a `copy://`-free fake input as `manager_test.go` uses).
+- [ ] **Step 1: Write the failing tests** with the manager's test env.
 
 ```go
 func TestManagerResolves(t *testing.T)         // a stream with a template runs the resolved spec (Resolved has the template's outputs); Get returns the raw one
 func TestManagerTemplateEdit(t *testing.T)
 //   a template edit of outputs only: each inheriting running stream "outputs"; of dvr: "live"; of transcode.video: "rebuild";
-//   a stream that overrides the edited unit: "unchanged"; ApplyResult-style outcomes list each; stream.updated published per stream
-func TestRuntimeStart(t *testing.T)            // StartRuntime: running, IsRuntime, Runtime() lists it with its template; stream.created {runtime:true, template}; List() does not show it
+//   a stream that overrides the edited unit: "unchanged"; outcomes list each; stream.updated published per stream
+func TestRuntimeStart(t *testing.T)            // StartRuntime: running, IsRuntime, Runtime() lists it with its template and since; stream.created {runtime:true, template}; List() does not show it
 func TestRuntimeRefusals(t *testing.T)         // configured name: ErrNameTaken; second start: ErrNameTaken; unknown template: ErrNoTemplate; max_streams 1 reached: ErrRuntimeLimit; 1000 streams: ErrRuntimeLimit
-func TestRuntimeReplacedByConfig(t *testing.T) // a Replace adding the same name: runtime stopped "replaced", configured created; OnRuntimeEnd called once
+func TestRuntimeCapOnApply(t *testing.T)       // 10 runtime streams, then a Replace with 995 configured streams: the edit succeeds; the 5 newest runtime streams end "limit"
+func TestRuntimeReplacedByConfig(t *testing.T) // a Replace adding the same name: runtime stopped "replaced", configured created; OnRuntimeEnd called once, after edit is released
 func TestRuntimeTemplateRemoved(t *testing.T)  // a Replace removing the template's prefixes: stopped "template_removed"; editing its outputs: re-resolved "outputs"
 func TestRuntimeStop(t *testing.T)             // StopRuntime "idle": gone, stream.deleted {runtime:true, reason:"idle"}; of a configured name: false
+func TestRuntimeShutdownNoDeleted(t *testing.T) // Run's context ends with runtime streams: stream.stopped for each, no stream.deleted
 func TestRuntimeRaces(t *testing.T)            // 50 goroutines StartRuntime of one name: one nil, 49 ErrNameTaken; StartRuntime during Replace: serialised, no lost entry
 func TestStatusTemplateFields(t *testing.T)    // status of an inheriting stream has template; of a runtime stream also runtime:true
 func TestAssetUsersResolved(t *testing.T)      // an asset named only by a template is used by each inheriting stream and runtime stream
 func TestConfigDeleteEventUnchanged(t *testing.T) // a configured stream's stream.deleted data is {}
 ```
 
-- [ ] **Step 2: Run** `go test -count=1 -run 'Manager|Runtime|Status|Asset' ./internal/stream/`. Expect compile errors.
-- [ ] **Step 3: Implement** as described.
-- [ ] **Step 4: Run** `go test -race -count=1 ./internal/stream/ ./internal/events/`. Expect a pass.
+- [ ] **Step 2: Run** `go test -count=1 -run 'Manager|Runtime|Status|Asset|ConfigDelete' ./internal/stream/`. Expect compile errors.
+- [ ] **Step 3: Implement.**
+  - `entry` holds `raw` (nil for a runtime stream: its raw is `{Name, Template}`) and `sp` (resolved). `load` and `plan` resolve every fresh stream with `set.Templates` (`spec.Resolve`, replacing Task 1's `cloneSpec` fill) and diff resolved documents.
+  - **`plan`'s runtime steps.** For each runtime entry of `cur`: a fresh configured stream of its name → `actDrop` with end reason `replaced`; its template absent from `set.Templates`, or with no prefixes, or without `publish://` → `actDrop` with `template_removed`; otherwise re-resolve against the new template and classify like a configured stream (`actKeep` or `actSubmit` with `outputs`/`live`/`rebuild`). After all steps, if configured plus kept runtime entries exceed `spec.MaxStreams`, drop runtime entries newest `since` first with `limit` until it fits. Runtime steps are judged like touched streams but never fail the edit: a runtime stream whose judge fails is dropped `template_removed`.
+  - **Events and hooks.** `apply` and `StopRuntime` append `(name, template, reason)` to a pending list under `edit`; the caller delivers `stream.deleted{runtime, reason}` (via `publish`) and `Env.OnRuntimeEnd` after `edit.Unlock()`, in order. `StartRuntime` publishes `stream.created` under `edit` (as `apply` does: `Publish` never waits).
+  - `StartRuntime` takes `edit`, refuses as listed, judges the resolved spec against held claims and running streams, starts the supervisor, and stores the entry with `since = now`.
+- [ ] **Step 4: Run** `go test -race -count=1 ./internal/stream/ ./internal/events/ ./internal/api/`. Expect a pass.
 - [ ] **Step 5: Commit** `feat(stream): run resolved specs, and runtime streams beside the config's`
 
 ---
@@ -887,15 +1004,16 @@ func TestConfigDeleteEventUnchanged(t *testing.T) // a configured stream's strea
 ### Task 12: `internal/autopublish`
 
 **Files:**
-- Create: `internal/autopublish/doc.go`, `autopublish.go` (Service, Resolve, Publish), `rtmp.go` (the `rtmpsrv.PublishResolver`), `srt.go` (the `srtout.PublishHandler`), `rtsp.go` (the `Authorize` branch for ANNOUNCE and the `rtsp.Recorder`), `reap.go`, `collect.go`
+- Create: `internal/autopublish/doc.go`, `autopublish.go` (Service, Resolve, Publish), `rtmp.go` (the `rtmpsrv.PublishResolver`), `srt.go` (the `srtout.PublishHandler`), `rtsp.go` (the `Announce` func and the `rtsp.Recorder` for `rtspplay`), `reap.go`, `collect.go`
 - Test: `internal/autopublish/*_test.go`
 
 **Interfaces:**
-- Consumes: Task 3, Task 4, Task 5, Task 6, Task 7, Task 11.
+- Consumes: Tasks 3, 4, 5, 6, 7, 9, 11.
 - Produces:
 
 ```go
-// Streams is what the service needs of the manager (stream.Manager implements it).
+// Streams is what the service needs of the manager (stream.Manager implements it). The server passes
+// a late-binding adapter that reads s.Manager() at each call, since the listeners are built first.
 type Streams interface {
 	Resolved(name string) (spec.Stream, bool)
 	Get(name string) (spec.Stream, bool) // raw configured
@@ -928,47 +1046,59 @@ var (
 	ErrTaken   = errors.New("autopublish: the name is taken")
 	ErrBusy    = errors.New("autopublish: the stream has a live publisher")
 	ErrLimit   = errors.New("autopublish: runtime stream limit")
+	ErrFailed  = errors.New("autopublish: the runtime stream could not start")
 	ErrRefused = errors.New("autopublish: refused") // a token reason; errors.Is finds sessions' error too
 )
 const (
 	IdleTimeout   = 30 * time.Second
 	ReapInterval  = 5 * time.Second
+	maxSRTPending = 16
 )
 func New(opt Options) *Service
-func (s *Service) Resolve(r Request) (Ticket, error)          // R-TP8 then R-TP9 then R-TP10's create
-func (s *Service) Publish(t Ticket, p publish.Publisher) error // OpenPublish (kick = p.Close), Registry.Offer, CloseWith on p.Done
+func (s *Service) Resolve(r Request) (Ticket, error)          // R-TP8, R-TP9, then R-TP10's create
+func (s *Service) Publish(t Ticket, p publish.Publisher) error // Registry.Offer, then OpenPublish (kick = p.Close), CloseWith on p.Done
 func (s *Service) RTMP() rtmpsrv.PublishResolver
 func (s *Service) SRT() srtout.PublishHandler
-func (s *Service) AuthorizeRTSP(req rtsp.AuthRequest) (grant any, ok bool) // ANNOUNCE only; any other method returns (nil, true) unchanged for the caller to chain
-func (s *Service) Record(ctx context.Context, sess *rtsp.ServerSession)   // the rtsp.Recorder body
-func (s *Service) Reap(now time.Time)                                      // one pass of the reaper
-func (s *Service) Run(ctx context.Context)                                 // Reap every ReapInterval until ctx ends
+func (s *Service) Announce(req rtsp.AuthRequest) (grant any, ok bool) // for rtspplay.Options.Announce
+func (s *Service) Recorder() rtsp.Recorder                            // for rtspplay.Options.Record
+func (s *Service) Reap(now time.Time)                                 // one pass of the reaper
+func (s *Service) Run(ctx context.Context)                            // Reap every ReapInterval until ctx ends
 func (s *Service) Collect(w *metrics.Writer)
 ```
-
-Order in `Resolve`: split path (`nameOf`) → classify by R-TP8 → `ErrUnknown`/`ErrTaken` counted, token not read → `AuthorizePublish` (counted by sessions) → `Registry.Busy` (`busy`) → `StartRuntime` for a new name (`ErrRuntimeLimit` → `limit`; `ErrNameTaken` from a lost race → the existing stream's path again, once; any other error → `failed`). `no_reader` is counted when a parked publisher times out, through the registry's expiry callback (Task 3's `Registry.OnExpire`). Refusals are counted through `Sessions.CountRefusedPublish`; nothing is logged. A created runtime stream is logged once at info: `autopublish: runtime stream created` with `stream` and `template` only. `Reap` stops each runtime stream whose `LastMedia` (or creation time, before any) is older than `IdleTimeout` (`EndIdle`). SRT: an encrypted request is refused `encrypted`; an accepted one becomes `publish.TS{R: conn}`. RTSP: the ANNOUNCE grant is the `Ticket` (a `RecordRefusal` with 404 for `unknown`/`taken`); `Record` offers `publish.RTP{S: sess}` and returns when it ends.
 
 - [ ] **Step 1: Write the failing tests** with a fake `Streams`, a real `sessions.Service` (fake clock) and a private registry.
 
 ```go
 func TestResolveOrder(t *testing.T)
-//   apps live; templates cams (prefix "cams") and hd (prefix "x/hd"); configured "cam9" with publish:// and template cams; configured "cam8" without publish://:
-//   live/cam9 → cam9; cams/cam9 → cam9; x/hd/cam9 → ErrTaken; live/cam8 → ErrTaken; cams/new1 → StartRuntime(new1, cams); x/hd/new2 → (new2, hd);
-//   other/new3, cams/a/b, cams/Bad → ErrUnknown; live/new4 → ErrUnknown (no stream, live no prefix)
-func TestResolveRefusals(t *testing.T)         // each token reason and unknown/taken/busy/limit counted once under its protocol; StartRuntime not called for any of them
-func TestRefusedCreatesNothing(t *testing.T)   // 10 000 distinct names without a token: StartRuntime never called; a capturing logger saw no line
-func TestCreateRace(t *testing.T)              // two Resolves of one new name: one StartRuntime succeeds, the other gets the stream and then ErrBusy at Publish
-func TestPublishSessionLifecycle(t *testing.T) // Publish opens a publish session; the publisher's Done ends it with the output's reason; a Kick closes the publisher
-func TestReapIdle(t *testing.T)                // LastMedia 29 s old: kept; 31 s: StopRuntime(name, "idle"); configured streams never reaped
-func TestRTMPResolver(t *testing.T)            // Resolve via the rtmpsrv adapter: the query reaches the token check; the sink's Busy is the registry's
-func TestSRTHandler(t *testing.T)              // an encrypted request: REJ_RESOURCE, "encrypted" counted; a refused token: REJX_UNAUTHORIZED; unknown: REJ_RESOURCE
-func TestRTSPAuthorize(t *testing.T)           // ANNOUNCE ok → a Ticket grant; unknown → a 404 RecordRefusal; bad token → 403; DESCRIBE passes through untouched
+//   apps live; templates cams (prefix "cams", open) and hd (prefix "x/hd", publish_auth); configured "cams-cam9" with publish:// and template cams,
+//   "cam8" without publish://, "cam7" with publish:// (no template), "cam6" disabled with publish://:
+//   live/cam7 + token → cam7; live/cam7 without token → missing; live/cam8 → ErrTaken; live/cam6 → ErrTaken; live/cams-cam9 + token → cams-cam9;
+//   cams/cam9 → cams-cam9 (open); x/hd/cam9 → StartRuntime("x-hd-cam9", hd) only with a token; cams/new1 → StartRuntime("cams-new1", cams);
+//   other/new3, cams/a/b, cams/Bad, live/new4, cams/<62 chars> → ErrUnknown
+func TestResolveRefusals(t *testing.T)
+//   each token reason on hd, and unknown/taken/busy/limit/failed, counted once under its protocol; StartRuntime not called for any of them;
+//   a publish token for "cams-cam1" used on x/hd/cam1: invalid
+func TestRefusedCreatesNothing(t *testing.T)   // 10 000 distinct names under x/hd without a token: StartRuntime never called; a capturing logger saw no line
+func TestCreateRace(t *testing.T)              // two Resolves of one new name: one StartRuntime succeeds, the other gets the stream and then ErrBusy at Publish, with no session.started for it
+func TestPublishSessionLifecycle(t *testing.T) // Publish offers then opens a publish session; the publisher's Done ends it with the output's reason; a Kick closes the publisher; a refused Offer opens no session
+func TestReapIdle(t *testing.T)                // LastMedia 29 s old: kept; 31 s: Retire then StopRuntime(name, "idle"); a publisher parked meanwhile: not retired; configured streams never reaped
+func TestRTMPResolver(t *testing.T)            // Resolve via the rtmpsrv adapter: the query reaches the token check; the sink's Busy is the registry's; the sink's Offer calls Publish with publish.RTMP
+func TestSRTHandler(t *testing.T)
+//   AnswerPublish returns at once (a Resolve that blocks on StartRuntime does not hold it); an encrypted request: REJ_RESOURCE, "encrypted";
+//   a refused token: REJX_UNAUTHORIZED; unknown: REJ_RESOURCE; a 17th concurrent request: REJ_RESOURCE, "limit"
+func TestRTSPAnnounce(t *testing.T)            // ANNOUNCE ok → a Ticket grant; unknown → a 404 RecordRefusal; bad token → (nil, false); Record offers publish.RTP and returns when it ends
 func TestRequestHidden(t *testing.T)           // %v, %+v, %#v, slog and json of Request and Ticket show protocol and name only; the path is in none
-func TestCollect(t *testing.T)                 // R-TP18's runtime series, by template; ended_total by reason
+func TestCollect(t *testing.T)                 // R-TP18's runtime series, by template; ended_total by reason; no_reader counted through Registry.OnExpire
 ```
 
 - [ ] **Step 2: Run** `go test -count=1 ./internal/autopublish/`. Expect compile errors.
 - [ ] **Step 3: Implement.**
+  - **`Resolve`:** split the path at its first `/`; first segment a protocol app → app route (one more segment, a configured enabled stream with `publish://`, `Required: true`); else find the template whose prefix is a segment-prefix of the path with exactly one segment left (`unknown` otherwise), `name = spec.JoinName(prefix, seg)`, `ValidName` (`unknown`), existing stream checks (`taken`), `Required = t.PublishAuth`. Then `Sessions.AuthorizePublish` (token reasons are counted there), then `Registry.Busy` (`busy`), then `StartRuntime` for a new name (`ErrRuntimeLimit` → `limit`; `ErrNameTaken` from a lost race → classify the existing stream once more; any other error → `failed`). Refusals other than token ones go through `Sessions.CountRefusedPublish`; nothing is logged. A created runtime stream is logged once at info: `autopublish: runtime stream created` with `stream` and `template` only.
+  - **`Publish`:** `Registry.Offer(name, p)`; on `ErrBusy`/`ErrClosed` count `busy` and return the error (the adapter closes `p`); else `OpenPublish(t.Grant, func() { p.Close() })` and a goroutine waiting on `p.Done()` that ends the session with its protocol's end reason.
+  - **RTMP adapter:** `Resolve(path, query, remote, secure)` builds the `Request`, calls `Resolve`, and returns a sink whose `Busy` is `Registry.Busy(name)` and whose `Offer(conn)` calls `Publish(t, publish.RTMP{conn})` and returns false (the registry then closes conn) on error.
+  - **SRT adapter:** `AnswerPublish` takes a semaphore slot or rejects (`limit`) and returns; the goroutine refuses an encrypted request, calls `Resolve`, rejects with R-TP9's reason, or `req.Accept()` and `Publish(t, publish.TS{conn, remote})`, closing the conn on error.
+  - **RTSP adapter:** `Announce` returns the `Ticket` as the grant, a `refusal{404}` for `unknown`/`taken`, `(nil, false)` for the rest; `Record(ctx, sess)` reads the `Ticket` from `sess.Grant()`, calls `Publish(t, publish.RTP{sess})`, and waits for its `Done` or `ctx`.
+  - **`Reap`:** for each runtime stream, `Registry.Retire(name, IdleTimeout)` (or its creation older than `IdleTimeout` when it never had a slot) → `StopRuntime(name, stream.EndIdle)`.
 - [ ] **Step 4: Run** `go test -race -count=1 ./internal/autopublish/`. Expect a pass, coverage ≥ 85 %.
 - [ ] **Step 5: Commit** `feat(autopublish): route every push to its stream, create runtime streams, reap idle ones`
 
@@ -977,7 +1107,7 @@ func TestCollect(t *testing.T)                 // R-TP18's runtime series, by te
 ### Task 13: `internal/api`
 
 **Files:**
-- Modify: `internal/api/api.go` (`Backend`: `Resolved`, `Runtime`; the `/resolved` route; `codeRuntimeStream`), `internal/api/streams.go` (list, delete, resolved), `internal/api/sessions.go` (mint `action`, the `direction` filter, `Sessions.Mint`'s signature), `internal/api/assets.go` (`AssetInUseError.Templates`), `internal/api/openapi.json`, `internal/api/openapi_test.go`
+- Modify: `internal/api/api.go` (`Backend`: `Resolved`, `Runtime`, `MayMintName`; the `/resolved` route), `internal/api/errors.go` (`codeRuntimeStream`, `ErrRuntimeStream`), `internal/api/streams.go` (list, delete, resolved), `internal/api/sessions.go` (mint `action`, the editor-only publish rule, the `direction` filter), `internal/api/assets.go` (`AssetInUseError.Templates`), `internal/api/openapi.json`, `internal/api/openapi_test.go`
 - Test: `internal/api/streams_test.go`, `sessions_test.go` (new rows)
 
 **Interfaces:**
@@ -988,8 +1118,9 @@ func TestCollect(t *testing.T)                 // R-TP18's runtime series, by te
 // Backend gains:
 Resolved(name string) (spec.Stream, bool)
 Runtime() []stream.RuntimeInfo
-MayMintName(name string) bool // config, runtime, or some template has prefixes (R-TP16)
-// The api's Sessions interface already has Task 7's Mint(action, …); the route now passes the body's action.
+MayMintName(action token.Action, name string) bool // R-TP16's name rules
+// errors.go:
+var ErrRuntimeStream = errors.New("api: runtime stream") // DeleteStream of a runtime name; answered 409 runtime_stream
 ```
 
 - [ ] **Step 1: Write the failing tests** with the fake backend.
@@ -997,11 +1128,11 @@ MayMintName(name string) bool // config, runtime, or some template has prefixes 
 ```go
 func TestListRuntime(t *testing.T)             // {"streams":[raw…], "runtime":[{"name","template","since"}]}; runtime names not in "streams"
 func TestGetRuntimeIs404(t *testing.T)
-func TestResolvedRoute(t *testing.T)           // configured and runtime: the resolved document, redacted (an inherited push key masked); unknown: 404; no ETag header; viewer may read
-func TestDeleteRuntime(t *testing.T)           // 409 runtime_stream with R-TP16's text; a configured name: as before
+func TestResolvedRoute(t *testing.T)           // configured and runtime: the resolved document, redacted (an inherited passphrase masked); unknown: 404; no ETag header; viewer may read
+func TestDeleteRuntime(t *testing.T)           // backend returns ErrRuntimeStream: 409 runtime_stream with R-TP16's text; a configured name: as before
 func TestMintPublish(t *testing.T)
-//   action "publish" → Mint(token.Publish, …); absent → Play; "other" → 400; a name in no config but a prefix template exists → 200;
-//   without any prefix template → 404; a token user's allowlist applies to both actions
+//   editor, action "publish" → Mint(token.Publish, …) when MayMintName(Publish, name); else 404; absent action → Play; "other" → 400
+func TestMintPublishRole(t *testing.T)         // a token-role user: action "play" as before; action "publish" → 403 whatever the name and allowlist
 func TestSessionsDirectionFilter(t *testing.T) // ?direction=publish|play; another value → 400
 func TestAssetInUseTemplates(t *testing.T)     // the 409 body lists templates
 func TestOpenAPIMatchesRoutes(t *testing.T)    // unchanged test, passes with the new route and schemas
@@ -1017,28 +1148,36 @@ func TestOpenAPIMatchesRoutes(t *testing.T)    // unchanged test, passes with th
 ### Task 14: The server's wiring
 
 **Files:**
-- Modify: `internal/server/server.go` (build `autopublish`, `publish.Default`; `RegisterResolver` on both RTMP listeners; `srtout.Options.Publish`; the RTSP handler wrapped as a `Recorder` and `Authorize` chained ANNOUNCE → autopublish, others → sessions; `Run` starts `autopublish.Run` and stops it before the manager; `config.Options.Listens = ingest.Listens`; `Env.OnRuntimeEnd` → `sessions.Forget`, DVR `Configure`), `internal/server/apply.go` (`stream.Set.Templates`; `PutStream` with `Same`; `Forget` for deleted names; `Resolved`, `Runtime`, `MayMintName`), `internal/server/sessions.go` (`collectSessions` over `Manager().Effective()`; mint action), `internal/server/collect.go` (autopublish's series), `internal/server/assets.go` (templates in use), the DVR wiring M6.2 added (`/dvr/` lookup through `Resolved`; `Library.Configure` from `Effective()`), `cmd/openstreamer/openstreamer.example.yaml` (a commented template and `publish://`)
-- Test: `internal/server/autopublish_test.go` (new), `internal/server/apply_test.go` (template rows)
+- Modify: `internal/server/server.go` (build `publish.NewRegistry` and `autopublish.New` **before** `s.listen`, with a late-binding `Streams` adapter over `s.Manager()`; `RegisterResolver` on both RTMP listeners after their play handlers; `srtout.Options.Publish`; `rtspplay.Options.Announce` and `.Record`; `stream.Env.Publish`; `Env.OnRuntimeEnd` → `sessions.Forget`, autopublish's counters and `configureDVR`; `config.Options.Listens = ingest.Listens`; `Run` starts `autopublish.Run` and, at the stop, ends it and closes the registry before the manager stops; `Options.ReapHook func() (reap func(time.Time))`, tests only, exposing `autopublish.Reap`), `internal/server/apply.go` (`stream.Set.Templates`; `PutStream`: `Same` for "unchanged", unmask against `Manager().Resolved(name)`; `DeleteStream`: `IsRuntime` → `api.ErrRuntimeStream` before `config.DeleteStream`; `Forget` for deleted names; `Resolved`, `Runtime`, `MayMintName`), `internal/server/dvr.go` (M6.2's: `timeshiftInfo`, `dvrAllowed` and `DVR` through `Manager().Resolved`, `PlayAuth` OR `Library.Protected`; `dvrStreams` over `Manager().Effective()` with `Protected`; `configureDVR` under `dvrMu`, called after `LoadSet` in `New`, after every apply, and from the runtime hooks), `internal/server/sessions.go` (`collectSessions` over `Manager().Effective()`; the mint action), `internal/server/collect.go` (autopublish's series), `internal/server/assets.go` (templates in use), `cmd/openstreamer/openstreamer.example.yaml` (a commented template and `publish://`)
+- Test: `internal/server/autopublish_test.go` (new), `internal/server/apply_test.go` (template rows), `internal/server/dvr_test.go` (rows)
 
 **Interfaces:**
-- Consumes: every task above. Produces nothing new.
+- Consumes: every task above. Produces `Options.ReapHook` (tests).
 
 - [ ] **Step 1: Write the failing tests** with the in-process server of `server_test.go` and the M4a fixture.
 
 ```go
 func TestServerTemplateApply(t *testing.T)       // PUT /config adding a template; a stream naming it runs its outputs; GET /streams/{name} raw; /resolved full
-func TestServerRTMPAutopublish(t *testing.T)     // a gortmp-free test publisher (pkg/rtmp client) pushes cams/cam1?token=T: runtime cam1 plays HLS within 10 s; runtime list shows it
-func TestServerRTMPSAutopublish(t *testing.T)    // the same over RTMPS with the test certificate
-func TestServerSRTAutopublish(t *testing.T)      // a gosrt caller with m=publish: cam2 plays over HTTP-TS
-func TestServerRTSPAutopublish(t *testing.T)     // pkg/rtsp-scripted ANNOUNCE/RECORD over TCP: cam3 plays
-func TestServerPutOverRuntime(t *testing.T)      // PUT /streams/cam1 while runtime: created, runtime ended "replaced"
-func TestServerSessionsMetricRuntime(t *testing.T) // openstreamer_stream_sessions has cam1's series while it lives, none after it ends
-func TestServerDVRRuntime(t *testing.T)          // a recording template: /dvr/cam1/ serves while it lives, 404 after; the directory remains
+func TestServerListenTemplateRefused(t *testing.T) // PUT /config with a prefix template holding rtmp://…?mode=listen: 422 with R-TP5's text (Listens is wired)
+func TestServerPutOffValues(t *testing.T)        // PUT dvr: {} over an inheriting stream without dvr: applied ("live"), ETag changes, the file holds "dvr: {}"; the same for layout: [video, audio]
+func TestServerPutResolvedBack(t *testing.T)     // GET /resolved of a stream whose template has an srt_passphrase, PUT back as the stream's own: 200, the passphrase stored, no mask
+func TestServerRTMPAutopublish(t *testing.T)     // a pkg/rtmp client publishes cams/cam1 (open template): runtime cams-cam1 plays HLS within 10 s; runtime list shows it
+func TestServerRTMPSAutopublish(t *testing.T)    // the same over RTMPS with the test certificate, on a publish_auth template with a token
+func TestServerSRTAutopublish(t *testing.T)      // a gosrt caller with m=publish: cams-cam2 plays over HTTP-TS
+func TestServerRTSPAutopublish(t *testing.T)     // pkg/rtsp-scripted ANNOUNCE/RECORD over TCP: cams-cam3 plays
+func TestServerPutOverRuntime(t *testing.T)      // PUT /streams/cams-cam1 while runtime: created, runtime ended "replaced"
+func TestServerDeleteRuntime(t *testing.T)       // DELETE /streams/cams-cam1 while runtime: 409 runtime_stream; the config file unchanged
+func TestServerSessionsMetricRuntime(t *testing.T) // openstreamer_stream_sessions has the runtime stream's series while it lives, none after it ends (ReapHook)
+func TestServerDVRTemplateProtected(t *testing.T)
+//   a template with play_auth and dvr.retention_hours 1; a stream {name, template}: /dvr/<s>/index.m3u8 403 without a token, 200 with one;
+//   GET /api/v1/streams/<s>/dvr enabled true; a runtime stream of a recording template: the route 200 while it lives, 404 after
+func TestServerDVRProtectedArchive(t *testing.T) // an archive recorded under a protected stream; the stream replaced by one that writes outputs without play_auth: /dvr/ still 403 without a token
+func TestServerDVRConfiguredAtStart(t *testing.T) // an inheriting recording stream in the file at start: Library.Configure got its limits (the recording begins)
 func TestServerEveryMediaRouteGated(t *testing.T) // M6.4's test, unchanged
 ```
 
-- [ ] **Step 2: Run** `go test -count=1 -run 'Template|Autopublish|Runtime|DVRRuntime|PutOver' ./internal/server/`. Expect failures.
-- [ ] **Step 3: Implement.** Stop order: `autopublish.Run` ends and `publish.Default.Close()` runs before the manager stops (no publisher is parked into a stopping stream); then M6.3/M6.4's order.
+- [ ] **Step 2: Run** `go test -count=1 -run 'Template|Autopublish|Runtime|DVR|PutOver|PutOff|PutResolved|ListenTemplate' ./internal/server/`. Expect failures.
+- [ ] **Step 3: Implement.** Stop order: `autopublish.Run` ends and the registry closes (no publisher is parked into a stopping stream), then M6.3/M6.4/M6.2's order.
 - [ ] **Step 4: Run** `make test`. Expect a pass; `go test -count=1 ./cmd/openstreamer/` passes with the edited example.
 - [ ] **Step 5: Commit** `feat(server): templates, auto-publish on RTMP, RTMPS, SRT and RTSP`
 
@@ -1055,19 +1194,21 @@ func TestServerEveryMediaRouteGated(t *testing.T) // M6.4's test, unchanged
 ```go
 func TestM65Inheritance(t *testing.T)
 //   a template (HLS, DASH, a 2-rung ladder, a watermark, DVR 1 h, play_auth); streams: one inheriting all, one with dvr: {}, one with outputs: {httpts: true},
-//   one with transcode: {video: {copy: true}} and watermark: {}; each serves exactly what R-TP2 says; the protected ones refuse without a play token;
+//   one with transcode: {video: {copy: true}} and watermark: {}; each serves exactly what X13 says (the outputs-writer is open, the rest protected);
 //   a template edit of outputs reaches the inheriting stream as "outputs" with its HLS viewer kept; the config file still holds the raw entries
 func TestM65Lifecycle(t *testing.T)
-//   ffmpeg publishes cams/cam1?token=T over RTMP: runtime stream, plays HLS; ffmpeg killed: the stream ends 30±5 s later (stream.deleted reason idle);
+//   ffmpeg publishes cams/cam1 over RTMP to an open template: runtime cams-cam1, plays HLS; ffmpeg killed: the stream ends 30±5 s later (stream.deleted reason idle);
 //   ffmpeg again within 10 s of the first's end: the same stream continues (one stream.created in all); max_streams 1: a second name refused "limit"
-func TestM65Protocols(t *testing.T)            // one row per protocol: RTMP, RTMPS, SRT (both ID forms), RTSP TCP, RTSP UDP; each runtime stream plays on HLS and RTSP
-func TestM65ConfiguredPublish(t *testing.T)    // a configured stream with publish:// then a pull backup: ffmpeg publishes live/cam5 over each protocol in turn; with no publisher, the backup is active (R-TP20)
-func TestM65Kick(t *testing.T)                 // the publish session listed with direction publish; DELETE it: ffmpeg's connection ends within 2 s, a reconnect is refused for 60 s
+func TestM65SurvivesRebuild(t *testing.T)      // ffmpeg publishing cams/cam1; a template rendition edit: one stream.updated{rebuild}, ffmpeg still connected, no new session.started, HLS media again within 5 s
+func TestM65Protocols(t *testing.T)            // one row per protocol: RTMP, RTMPS, SRT (both ID forms), RTSP TCP, RTSP UDP, RTSPS TCP; each runtime stream plays on HLS and RTSP
+func TestM65PublishAuth(t *testing.T)          // a publish_auth template: no token refused, a good token admitted, a token of another template's name refused
+func TestM65ConfiguredPublish(t *testing.T)    // a configured stream with publish:// then a pull backup: ffmpeg publishes live/cam5?token=T over each protocol in turn; with no publisher, the backup is active (R-TP20)
+func TestM65Kick(t *testing.T)                 // the publish session listed with direction publish; DELETE it: ffmpeg's connection ends within 2 s, a reconnect over another protocol is refused for 60 s
 func TestM65Expiry(t *testing.T)               // a publish token expiring 5 s in: the publisher ends within 2 s of exp, reason token_expired
 func TestM65NoLeak(t *testing.T)
 //   debug log, /metrics, the event file target, the session list, the status and /resolved, while publishing with a token and while refused (bad token, a path that
 //   is an RTMP key under a prefix): no token text, no refused path, no host path appears
-func TestM65Churn(t *testing.T)                // 200 runtime names created and reaped (fake reap through a test hook on the server): sessions' per-name state and the publish registry return to empty; goroutine count returns to baseline (±5)
+func TestM65Churn(t *testing.T)                // 200 runtime names created, each played once over HLS, and reaped (ReapHook): sessions' per-name state and the publish registry return to empty; goroutine count returns to baseline (±5)
 func TestM65Events(t *testing.T)               // stream.created{runtime,template}, session.started{direction:publish}, session.ended, stream.deleted{runtime,reason}: each reaches an HTTP target (TestM63/EveryKindPublished extended)
 ```
 
@@ -1080,9 +1221,9 @@ func TestM65Events(t *testing.T)               // stream.created{runtime,templat
 ### Task 16: Docs
 
 **Files:**
-- Modify: `README.md` (the stream reference in its new shape with the X13 table of units and off values; the `templates` section key by key; `publish://`; auto-publish per protocol with the token forms of R-TP9 and an OBS example; runtime streams and their 30 s; the API changes; the metrics; the event fields; the migration list of R-TP3), `docs/REBUILD_PLAN.md` (an "M6.5" section in the milestones' style: rulings one line each, "Out of M6.5", the Peers table as measured; the M6 row marked done; Backlog rows of "Out of M6.5"), `docs/superpowers/plans/2026-11-29-m6-cross-rulings.md` (X13, by the controller), `SECURITY.md` (publish tokens, what a runtime stream can cost, DVR on a prefix template), `cmd/openstreamer/openstreamer.example.yaml`, `CLAUDE.md` of the rebuild tree if it lists packages (`internal/publish`, `internal/autopublish`) and the "when adding a Stream field" checklist (add: "and as a unit in `spec.Resolve` and X13")
+- Modify: `README.md` (the stream reference in its new shape with the X13 table of units and off values, and the warning that writing `outputs` replaces a template's protection; the `templates` section key by key; `publish://`; auto-publish per protocol with names from the whole path, play URLs, `publish_auth` and the token forms of R-TP9, an OBS example, and what an open template costs; runtime streams and their 30 s; archive protection; the API changes; the metrics; the event fields; the migration list of R-TP3), `docs/REBUILD_PLAN.md` (an "M6.5" section in the milestones' style: rulings one line each, "Out of M6.5", the Peers table as measured; the M6 row marked done; Backlog rows of "Out of M6.5"; M6.3's `publish:` hand-over closed), `docs/superpowers/plans/2026-11-29-m6-cross-rulings.md` (X13, by the controller), `SECURITY.md` (publish auth per template, what an open template and a runtime stream can cost, DVR on a prefix template, archive protection, publish tokens minted by editors only), `cmd/openstreamer/openstreamer.example.yaml`, `CLAUDE.md` of the rebuild tree if it lists packages (`internal/publish`, `internal/autopublish`) and the "when adding a Stream field" checklist (add: "and as a unit in `spec.Resolve` and X13")
 - [ ] **Step 1: Write them.** Then `go test -count=1 ./cmd/openstreamer/ ./internal/events/` (the example and `TestREADMEListsEvents` pass).
-- [ ] **Step 2: Check** every key, route and metric this plan adds is in the README: `grep -n 'templates:\|prefixes\|max_streams\|publish://\|/resolved\|runtime_streams\|publish_refused_total\|publish_sessions\|direction' README.md` shows each.
+- [ ] **Step 2: Check** every key, route and metric this plan adds is in the README: `grep -n 'templates:\|prefixes\|publish_auth\|max_streams\|publish://\|/resolved\|runtime_streams\|publish_refused_total\|publish_sessions\|direction' README.md` shows each.
 - [ ] **Step 3: Commit** `docs: templates and auto-publish (M6.5)`
 
 ---
@@ -1093,20 +1234,17 @@ Listed in Global Constraints (1 to 7). Anything else that changes for a config w
 
 ## Hand-over: M6b, M6c, M7
 
-- **Console (M6b).** Templates are edited in the config editor (no route); a stream page shows the raw record (`GET /streams/{name}`, ETag) and the effective one (`/resolved`) side by side, with `template` and `runtime` from `/status`; the stream list has the `runtime` array; a runtime stream offers "make permanent" (`PUT /streams/{name}` with its resolved document or `{name, template}`) and "kick publisher" (`/sessions?direction=publish&stream=`); the token dialog mints `action: publish` too. The X13 table is the editor's help text for each unit's off value.
-- **Docs (M6c).** The X13 table and R-TP8's resolution order are reference pages; the R-TP3 migration list goes in the upgrade guide.
-- **M7 soak.** A runtime stream churn row (publishers that come and go every few minutes) belongs in the soak plan.
-- **Future stream fields.** Every new stream field is a unit of X13, or says why not, and gets a `Resolve` row in `TestResolveUnits`.
+- **Console (M6b).** Templates are edited in the config editor (no route); a stream page shows the raw record (`GET /streams/{name}`, ETag) and the effective one (`/resolved`) side by side, with `template` and `runtime` from `/status`; the stream list has the `runtime` array; a runtime stream offers "make permanent" (`PUT /streams/{name}` with its resolved document, whose masks resolve against the resolved stored document, or with `{name, template}`) and "kick publisher" (`/sessions?direction=publish&stream=`); the token dialog mints `action: publish` for editors. The X13 table is the editor's help text for each unit's off value.
+- **Docs (M6c).** The X13 table and R-TP8's routes and name rule are reference pages; the R-TP3 migration list goes in the upgrade guide.
+- **M7 soak.** A runtime stream churn row (publishers that come and go every few minutes) and a template rebuild row (publishers kept) belong in the soak plan.
+- **Future stream fields.** Every new stream field is a unit of X13, or says why not, and gets a `Resolve` row (`TestResolveCoversEveryField` fails otherwise).
 
 ## Open questions for the controller
 
-Each with the default this plan is written on.
+Decided by the user on 2026-12-01 and planned as ruled: no sticky protection (R-TP2), per-template `publish_auth` (R-TP9), names from the whole path (R-TP8), DVR on runtime streams with `/dvr/` only while the stream lives (R-TP17). Defaults kept for: `outputs` as one unit (R-TP2), the schema break without migration (R-TP3), SRT publish on the shared listener, unencrypted (R-TP12), no templates route (R-TP5).
 
-1. **Sticky protection** (R-TP2): `play_auth` OR-ed and `srt_passphrase` inherited even when a stream writes its own `outputs`. This departs from the pure module-level rule of the proposal. *Default: sticky.* The alternative (pure module rule) lets `outputs: {hls: true}` silently unprotect a stream of a protected template.
-2. **`outputs` is one unit, `push` inside it** (R-TP2). *Default: one unit*, so a push list has an off value. The alternative is field-level outputs, which needs an off form for every field.
-3. **Publish always needs a token** (R-TP9); v1 allowed open templates. *Default: always.* An `open_publish: true` template key is a later, additive change.
-4. **Schema break without migration** (R-TP3): `transcode.renditions` → `transcode.video.renditions`, `watermark` to the top level, `thumbnail` on only with `interval_sec > 0`, config `version` stays 1. *Default: break* (v2 unreleased).
-5. **A runtime stream's name is the path's last segment** (R-TP8), so two templates cannot have a live `cam1` at once. *Default: last segment.* The alternative names it `cams-cam1`.
-6. **SRT publish shares `server.srt.listen` and is unencrypted** (R-TP12). *Default: shared, unencrypted; a publish passphrase in the Backlog.*
-7. **DVR on runtime streams** (R-TP17). *Default: allowed*, bounded by `max_streams` and the template's `dvr.max_size_mb`.
-8. **Viewers cannot list templates** (no `GET /api/v1/templates`; R-TP5). *Default: none*; `/resolved` shows what a stream inherits.
+Still open, each with the default this plan is written on:
+
+9. **Publish tokens are minted by editors only** (R-TP16, review r1 I12). X10 scoped the `token` role to play tokens; a publish token injects content, creates runtime streams and fills DVR disks. *Default: editors only.* The alternative is an additive per-user `actions: [play, publish]` that lets a `token` user mint both.
+10. **An open template is the default** (`publish_auth` false, as v1 and the user's answer 3). With it anyone who can reach a listener can create runtime streams up to `max_streams` (transcode CPU, DVR disk). *Default: as answered (off by default);* the README and SECURITY.md say to set `max_streams` and, for a recording or transcoding template, `publish_auth`. The alternative is `publish_auth` defaulting to true (`publish_open: true` to open).
+11. **Archives remember protection** (R-TP17, review r1 I13): an archive recorded under `play_auth` keeps needing a token until it ages out, even after `play_auth` is turned off. *Default: so.* The alternative (the current stream alone decides) reopens old protected recordings to a later unprotected stream of the same name.
