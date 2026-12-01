@@ -271,6 +271,44 @@ func TestRenditionGap(t *testing.T) {
 	assert.Nil(t, buildRendition(runOf(t, rec, 3, 4), "v0", false))
 }
 
+// TestGapDurationOfItsKind: a gap entry's EXTINF is the duration of its kind's part in another rendition, so a
+// session's last segment, flushed with less video than audio, lists v1's gap at v0's duration; a0's entry keeps its
+// own.
+func TestGapDurationOfItsKind(t *testing.T) {
+	env, clk := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 2, 2*sec) // seq 0, 1
+	g := s.next(2 * sec)      // seq 2: its video part is half the segment
+	for i := range g.Parts {
+		if g.Parts[i].Track == 0 {
+			g.Parts[i].Timing.Duration /= 2
+		}
+	}
+	clk.Set(s.end())
+	f.Segment(g, s.ep)
+	settle(rec)
+	f.Close(StopStreamRestarted)
+
+	f = rec.begin(Session{Target: 2 * sec, ABR: true}, day)
+	s = newSrc(epoch(0, 0, s.end(), vid(0), vid(1), aud(2)))
+	feed(clk, f, s, 2, 2*sec) // seq 3, 4
+	drain(t, rec)
+
+	w := all(t, rec)
+	v0 := parseMedia(t, buildRendition(w, "v0", true))
+	v1 := parseMedia(t, buildRendition(w, "v1", true))
+	a0 := parseMedia(t, buildRendition(w, "a0", true))
+	require.Len(t, v1.Segments, 5)
+	for i := range 3 {
+		assert.True(t, v1.Segments[i].Gap, "v1 entry %d", i)
+		assert.Equal(t, v0.Segments[i].Duration, v1.Segments[i].Duration, "v1's gap %d lists v0's duration", i)
+	}
+	assert.Equal(t, time.Second, v1.Segments[2].Duration, "the flushed segment's video")
+	assert.Equal(t, 2*time.Second, a0.Segments[2].Duration, "a0 keeps its own")
+}
+
 func TestRenditionAcrossSessions(t *testing.T) {
 	rec, end1 := twoSessions(t, 3)
 	for _, r := range []string{"v0", "a0"} {

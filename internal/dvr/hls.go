@@ -111,8 +111,8 @@ func vodTarget(w window) int {
 // every rendition has the same media and discontinuity sequence numbers: EXT-X-MEDIA-SEQUENCE is the first seq and
 // EXT-X-DISCONTINUITY-SEQUENCE its dseq, and each entry carries its segment's discontinuity. A segment with the
 // rendition's part lists "<track>-<n>.m4s" with that part's duration and the map "init-<track>-<period>.mp4"; one
-// without lists a gap entry "gap-<rendition>-<seq>.m4s" (EXT-X-GAP) with the segment's duration and the map the
-// segment record names, none before the rendition's first part ever. EXT-X-PROGRAM-DATE-TIME is on the first entry
+// without lists a gap entry "gap-<rendition>-<seq>.m4s" (EXT-X-GAP) with gapDuration and the map the segment record
+// names, none before the rendition's first part ever. EXT-X-PROGRAM-DATE-TIME is on the first entry
 // and on every discontinuity (a session or a period starts there, and media time may go back): on the first entry a
 // real entry's is its part's earliest time, as live writes it, and a gap's its segment's start; on a discontinuity
 // it is the segment's start, which R-DV10 places at or after the last recorded wall end when a session begins. vod
@@ -145,7 +145,7 @@ func buildRendition(w window, rendition string, vod bool) []byte {
 			start = ticksOf(p.Earliest, k.Scale)
 		} else {
 			e.URI = "gap-" + rendition + "-" + strconv.FormatUint(s.Seq, 10) + ".m4s"
-			e.Duration = media.ToDuration(s.Dur)
+			e.Duration = gapDuration(w, s, rendition)
 			e.Gap = true
 			if m, ok := s.Gaps[rendition]; ok {
 				e.Map = live.InitName(m.Track, m.Period)
@@ -163,6 +163,22 @@ func buildRendition(w window, rendition string, vod bool) []byte {
 		pl.Segments = append(pl.Segments, e)
 	}
 	return pl.Encode()
+}
+
+// gapDuration is a gap entry's EXTINF: the duration of the segment's part in another rendition of the gap's kind (a
+// video rendition's gap stands for a video part, a0's for audio), so that it matches what the other renditions list
+// for that media sequence number even where a segment's video and audio differ (the last segment of a session, which
+// the packager flushed with the audio that had reached it); the segment's duration when no other rendition of its
+// kind has a part there.
+func gapDuration(w window, s segRec, rendition string) time.Duration {
+	video := rendition != audioRendition
+	for _, p := range s.Parts {
+		if p.R == "" || p.R == rendition || (p.R != audioRendition) != video {
+			continue
+		}
+		return partDuration(p.Dur, w.Tracks[mapRef{s.Period, p.Track}].Scale)
+	}
+	return media.ToDuration(s.Dur)
 }
 
 // summarize returns what the master takes from a rendition's listed parts: their distinct codec strings in list
