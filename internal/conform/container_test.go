@@ -1556,6 +1556,53 @@ func TestVariantAlignedIgnoresGaps(t *testing.T) {
 	assert.Equal(t, 1, c.HLSGaps)
 }
 
+// TestGapDurationOwnKind: a variant's gap is compared with the other
+// variants' entries of its media sequence number, not with an audio entry
+// whose segment ends elsewhere (the last segment of a stream a packager
+// flushed holds the audio that had reached it). A variant's gap off the
+// other variant's EXTINF still breaks the rule, and so does an audio gap,
+// which has no audio peer, off the variants' EXTINF.
+func TestGapDurationOwnKind(t *testing.T) {
+	vsegs := videoSegs(t)
+	asegs := audioSegs(t, vsegs)
+	// Segment 2's audio ends 10 frames (about 213 ms) before its video;
+	// the audio stays contiguous.
+	cut := len(asegs[2]) - 10
+	require.Positive(t, cut)
+	skew := slices.Clone(asegs)
+	skew[2] = slices.Clone(asegs[2][:cut])
+	skew[3] = append(slices.Clone(asegs[2][cut:]), asegs[3]...)
+	build := func(video, audio map[int]bool, edit func(m map[string][]byte)) Capture {
+		m := map[string][]byte{}
+		addHLS(t, m, "a", vsegs, false, nil)
+		addHLS(t, m, "b", vsegs, false, video)
+		addHLS(t, m, "au", skew, false, audio)
+		if edit != nil {
+			edit(m)
+		}
+		m["/master.m3u8"] = hls.MultivariantPlaylist{
+			Version:    7,
+			Renditions: []hls.Rendition{{Type: "AUDIO", GroupID: "aud", Name: "a", URI: "au.m3u8", Default: true}},
+			Variants:   []hls.Variant{{URI: "a.m3u8", Bandwidth: 1e9, Audio: "aud"}, {URI: "b.m3u8", Bandwidth: 1e9, Audio: "aud"}},
+		}.Encode()
+		return readABR(t, m)
+	}
+	c := build(map[int]bool{2: true}, nil, nil)
+	assert.Zero(t, countRule(c.Violations, RuleGapDuration), "a variant's gap against the other variant: %v", c.Violations)
+	assert.Equal(t, 1, c.HLSGaps)
+
+	c = build(map[int]bool{2: true}, nil, func(m map[string][]byte) {
+		pl, err := hls.ParseMedia(m["/b.m3u8"])
+		require.NoError(t, err)
+		pl.Segments[2].Duration += 100 * time.Millisecond
+		m["/b.m3u8"] = pl.Encode()
+	})
+	assert.Equal(t, 1, countRule(c.Violations, RuleGapDuration), "a variant's gap off the other variant: %v", c.Violations)
+
+	c = build(nil, map[int]bool{2: true}, nil)
+	assert.Equal(t, 1, countRule(c.Violations, RuleGapDuration), "an audio gap off the variants: %v", c.Violations)
+}
+
 // A playlist whose first entry in an epoch is a gap declares its media
 // missing there: its tracks start late in the epoch without breaking
 // track-start-offset, which still compares the playlists that start on

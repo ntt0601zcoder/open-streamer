@@ -612,10 +612,21 @@ func (c *hlsCapture) entry(msn uint64, e hlsEntry) {
 
 // checkGaps applies RuleGapDuration: with aligned sequences, each gap
 // entry's EXTINF matches the other playlists' entries of its media sequence
-// number.
+// number. A variant's gap is compared with the other variants' entries,
+// and an audio rendition's with the other renditions', when that number
+// has any: the video and the audio of one segment may differ by more than
+// a frame (a segment a packager flushed at a stream's end holds the audio
+// that had reached it), and a gap stands for a segment of its own kind.
+// With none of its kind, a gap is compared with every other entry.
 func (c *hlsCapture) checkGaps() {
 	if !c.opt.AlignedSequences || c.misaligned {
 		return
+	}
+	variant := map[string]bool{}
+	for _, v := range c.variants {
+		if pl := c.byURL[v.url]; pl != nil {
+			variant[pl.src] = true
+		}
 	}
 	msns := make([]uint64, 0, len(c.entries))
 	for msn := range c.entries {
@@ -628,8 +639,9 @@ func (c *hlsCapture) checkGaps() {
 			if !g.gap {
 				continue
 			}
+			kin := slices.ContainsFunc(es, func(o hlsEntry) bool { return o.src != g.src && variant[o.src] == variant[g.src] })
 			for _, o := range es {
-				if o.src == g.src {
+				if o.src == g.src || kin && variant[o.src] != variant[g.src] {
 					continue
 				}
 				tol := o.tol
