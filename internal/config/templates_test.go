@@ -492,15 +492,14 @@ func TestListenAppOverlapsPrefix(t *testing.T) {
 	listen := func(app string) string { return "rtmp://0.0.0.0:1936/" + app + "/" + key + "?mode=listen" }
 	tmpls := "templates:\n" + tmplYAML("cams", "    prefixes: [other, cams/hd]", capped5, publishInput) +
 		tmplYAML("plain", "    inputs:", "      - url: "+listen("cams/hd/x"))
+	overlap := func(i int) string {
+		return fmt.Sprintf("inputs[%d].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app", i)
+	}
 	for _, row := range []struct{ name, entry, want string }{
-		{"the app is the prefix", bareStream("s", "    inputs:", "      - url: udp://239.0.0.1:1", "      - url: "+listen("cams/hd")),
-			"inputs[1].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
-		{"the app is under the prefix", bareStream("s", "    inputs:", "      - url: "+listen("cams/hd/x")),
-			"inputs[0].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
-		{"the prefix is under the app", bareStream("s", "    disabled: true", "    inputs:", "      - url: "+listen("cams")),
-			"inputs[0].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
-		{"inherited", bareStream("s", "    template: plain"),
-			"inputs[0].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
+		{"the app is the prefix", bareStream("s", "    inputs:", "      - url: udp://239.0.0.1:1", "      - url: "+listen("cams/hd")), overlap(1)},
+		{"the app is under the prefix", bareStream("s", "    inputs:", "      - url: "+listen("cams/hd/x")), overlap(0)},
+		{"the prefix is under the app", bareStream("s", "    disabled: true", "    inputs:", "      - url: "+listen("cams")), overlap(0)},
+		{"inherited", bareStream("s", "    template: plain"), overlap(0)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			text := head() + tmpls + "streams:\n" + row.entry
