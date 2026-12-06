@@ -161,6 +161,12 @@ type Manager struct {
 	// dropped at the next edit.
 	tails map[string]<-chan struct{}
 	wg    sync.WaitGroup // the supervisors' Run goroutines; Add under edit, while not closed
+
+	// submitted, when set, is called under edit right after apply has
+	// submitted a stream's edit to its supervisor. It is a seam for the
+	// tests of what apply stores before the supervisor rebuilds; nothing
+	// sets it outside them.
+	submitted func(name string)
 }
 
 // NewManager returns an empty manager. env.Lookup is replaced by the
@@ -547,6 +553,12 @@ func (m *Manager) apply(mounts vod.Mounts, tmpls map[string]spec.Template, steps
 	var waits []<-chan spec.Change
 	var ends []ended
 	for _, st := range steps {
+		if st.runtime && st.act != actDrop {
+			// publish_auth is no unit: its edit reaches the stream's next
+			// build (R-TP9). Stored before Submit, whose rebuild runs on the
+			// supervisor's goroutine and reads it: the mailbox orders the two.
+			st.old.open.Store(!tmpls[st.old.raw.Template].PublishAuth)
+		}
 		if st.end != "" {
 			ends = append(ends, ended{name: st.name, template: st.old.raw.Template, reason: st.end})
 		}
@@ -564,16 +576,14 @@ func (m *Manager) apply(mounts vod.Mounts, tmpls map[string]spec.Template, steps
 			next[st.name] = e
 		case actSubmit:
 			waits = append(waits, st.old.sup.Submit(st.sp))
+			if m.submitted != nil {
+				m.submitted(st.name)
+			}
 			e := *st.old
 			e.raw, e.sp = st.raw, st.sp
 			next[st.name] = &e
 		case actFail:
 			next[st.name] = failed(st.raw, st.sp, st.errs)
-		}
-		if e := next[st.name]; e != nil && e.runtime {
-			// publish_auth is no unit: its edit reaches the stream's next
-			// build (R-TP9).
-			e.open.Store(!tmpls[e.raw.Template].PublishAuth)
 		}
 	}
 	m.streams.Store(&next) // last: a reader sees the edit whole

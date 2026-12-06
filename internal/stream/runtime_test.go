@@ -579,3 +579,55 @@ func scribbleValue(v reflect.Value) bool {
 	}
 	return false
 }
+
+// One template edit that turns publish_auth on and rebuilds a runtime
+// stream builds the new generation for a token: the flag is stored before
+// the supervisor gets the edit, never after.
+func TestRuntimePublishAuthWithRebuild(t *testing.T) {
+	r := newMrig(t)
+	tm := tmplCams()
+	r.withTemplates([]spec.Template{tm})
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	sup := r.waitSup(t, "cams-cam1")
+	require.False(t, genIngestEnv(t, sup).PublishRequired)
+	gen := r.status("cams-cam1").Generation
+
+	// The seam lets the supervisor rebuild before apply goes on: what
+	// apply stores after Submit would come too late for that build.
+	r.m.submitted = func(name string) {
+		if name != "cams-cam1" {
+			return
+		}
+		require.Eventually(t, func() bool { return sup.View().Gen > gen }, waitFor, time.Millisecond, "the rebuild")
+	}
+	tm.PublishAuth = true
+	tm.Layout = []string{"video"}
+	assert.Equal(t, outcomes("cams-cam1", "rebuild"), r.withTemplates([]spec.Template{tm}))
+	r.m.submitted = nil
+	assert.Greater(t, sup.View().Gen, gen)
+	assert.True(t, genIngestEnv(t, sup).PublishRequired, "the rebuilt generation needs a token")
+}
+
+// Replace keeps the templates in force: the streams that inherit and the
+// runtime streams keep running, resolved as before.
+func TestReplaceKeepsTemplates(t *testing.T) {
+	r := newMrig(t)
+	a := spec.Stream{Name: "a", Template: "t", Inputs: []spec.Input{{URL: "http://source.test/a.ts"}}}
+	r.withTemplates([]spec.Template{tmplT(), tmplCams()}, a)
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	r.waitRunning("a", "cams-cam1")
+	before := r.m.Effective()
+	supA, supR := r.sup("a"), r.sup("cams-cam1")
+
+	out, err := r.m.Replace(context.Background(), []spec.Stream{a, named("b")}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, outcomes("a", "unchanged", "b", "created"), out)
+	assert.Equal(t, map[string]spec.Template{"t": tmplT(), "cams": tmplCams()}, r.m.Templates())
+	assert.Equal(t, []string{"cams-cam1"}, runtimeNames(r.m))
+	assert.Same(t, supA, r.sup("a"))
+	assert.Same(t, supR, r.sup("cams-cam1"))
+	res, _ := r.m.Resolved("a")
+	assert.Equal(t, before[0], res)
+	res, _ = r.m.Resolved("cams-cam1")
+	assert.Equal(t, before[1], res)
+}
