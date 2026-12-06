@@ -333,7 +333,10 @@ func playWith(t *testing.T, e *env, addr, id string, mod func(*srt.Config), pre,
 	return playCapture(t, e, addr, id, mod, pre, rest, speed, connected).data
 }
 
-// playCapture is playWith returning the receiver's whole capture.
+// playCapture is playWith returning the receiver's whole capture. It
+// returns once the receiver's Read failed, which the server's shutdown
+// causes before the server counts the connection's end: a test of Stats'
+// Ended counters waits for Conns to reach 0 first.
 func playCapture(t *testing.T, e *env, addr, id string, mod func(*srt.Config), pre, rest []media.Frame, speed float64, connected func(srt.Conn)) capture {
 	t.Helper()
 	for _, f := range pre {
@@ -884,6 +887,7 @@ func TestSRTBurstJoin(t *testing.T) {
 		size += len(d)
 	}
 	assert.GreaterOrEqual(t, size, burstKeyframe)
+	waitStats(t, e.srv, func(s Stats) bool { return s.Conns == 0 }, "connection ended")
 	st := e.srv.Stats()
 	assert.Zero(t, st.EndedStalled)
 	assert.Equal(t, uint64(1), st.EndedHubClosed)
@@ -996,6 +1000,7 @@ func TestSRTLowMSS(t *testing.T) {
 			}
 			pre, rest := burstFrames(t)
 			got := playCapture(t, e, e.addr, "live/s", mod, pre, rest, 2, nil)
+			waitStats(t, e.srv, func(s Stats) bool { return s.Conns == 0 }, "connection ended")
 			r := <-recs
 			r.mu.Lock()
 			defer r.mu.Unlock()
