@@ -2655,6 +2655,14 @@
               "backoff"
             ]
           },
+          "template": {
+            "type": "string",
+            "description": "The stream's template: the template key of its document, or the template a runtime stream was made from. Absent without one."
+          },
+          "runtime": {
+            "type": "boolean",
+            "description": "True for a runtime stream: one an auto-publish made from a template, which exists in memory only. Absent otherwise."
+          },
           "generation": {
             "type": "integer",
             "description": "The number of the running generation; it grows with every rebuild."

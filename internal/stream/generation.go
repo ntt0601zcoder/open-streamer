@@ -245,6 +245,11 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		Lookup: s.env.Lookup, TLS: s.env.clients.tls, HTTP: s.env.clients.http,
 		VOD:    s.env.vodMounts(), // the mounts in force at each pass's open, not at this build (R-V11)
 		Stream: s.name,
+		// A configured stream's publishers always need a token; a runtime
+		// stream's follow its template's publish_auth, as it is at this
+		// build (R-TP9).
+		PublishRequired: s.env.publishRequired(),
+		Publish:         s.env.Publish,
 	}
 	popt := pipeline.Options{
 		Sources:  sourcesOf(sp),

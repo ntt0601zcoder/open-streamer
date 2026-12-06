@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
@@ -22,6 +23,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
+	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
@@ -97,6 +99,23 @@ type Env struct {
 	// without dvr.dir. A stream that asks for a recording then runs without
 	// one, and says so in its last error (R-DV4).
 	DVR *dvr.Library
+	// Publish is the server's publish slots, copied into every
+	// generation's ingest.Env for its publish:// input (R-TP7); nil: a
+	// publish:// input fails to open.
+	Publish *publish.Registry
+	// OnRuntimeEnd, when set, is called once per runtime stream that left
+	// the set (StopRuntime, or an edit that ended it), with its name, its
+	// template and the end reason (EndIdle, EndReplaced,
+	// EndTemplateRemoved, EndLimit), in the order they left, after the
+	// edit lock is released: it may do work, and call the Manager. It is
+	// not called at shutdown.
+	OnRuntimeEnd func(name, template, reason string)
+
+	// openPublish is set, and true, for a runtime stream of a template
+	// without publish_auth: its publish:// input takes a publisher without
+	// a token (R-TP9). The Manager gives each runtime supervisor its own,
+	// and stores it at every edit; each build reads it. nil is false.
+	openPublish *atomic.Bool
 
 	// mounts returns the mounts in force, which a VOD reader opens its
 	// file through at every pass: the Manager's VOD. nil means VOD.
@@ -125,6 +144,11 @@ func (e Env) withClients() Env {
 	}
 	return e
 }
+
+// publishRequired reports whether the stream's publishers need a token: a
+// configured stream's always do, a runtime stream's as its template's
+// publish_auth is now (R-TP9).
+func (e Env) publishRequired() bool { return e.openPublish == nil || !e.openPublish.Load() }
 
 // vodMounts returns the getter of the mounts in force, for ingest.Env.VOD:
 // the Manager's when env is one of its own, else env.VOD.

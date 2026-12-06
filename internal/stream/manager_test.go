@@ -3,6 +3,7 @@ package stream
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
@@ -2123,5 +2125,229 @@ func TestPushIDPerStream(t *testing.T) {
 		other := map[string]string{"a": "b", "b": "a"}[name]
 		_, ok = metricstest.Find(samples, "openstreamer_push_up", "stream", name, "target", ids[other])
 		assert.False(t, ok, "%s's push series is under %s's id", name, other)
+	}
+}
+
+// tmplT is a template without prefixes: what streams inherit.
+func tmplT() spec.Template {
+	return spec.Template{
+		Name:    "t",
+		Outputs: &spec.Outputs{HLS: true, HTTPTS: true},
+	}
+}
+
+// A stream with a template runs, and is judged, resolved; Get and List
+// show it as it was given.
+func TestManagerResolves(t *testing.T) {
+	r := newMrig(t)
+	a := spec.Stream{Name: "a", Template: "t", Inputs: []spec.Input{{URL: "http://source.test/a.ts"}}}
+	assert.Equal(t, outcomes("a", "created"), r.withTemplates([]spec.Template{tmplT()}, a))
+	r.waitRunning("a")
+	res, ok := r.m.Resolved("a")
+	require.True(t, ok)
+	assert.Equal(t, &spec.Outputs{HLS: true, HTTPTS: true}, res.Outputs, "the template's outputs")
+	assert.Equal(t, a.Inputs, res.Inputs)
+	assert.Equal(t, spec.Outputs{HLS: true, HTTPTS: true}, r.sup("a").View().Outputs, "it runs them")
+	got, ok := r.m.Get("a")
+	require.True(t, ok)
+	assert.Equal(t, a, got, "Get: raw")
+	assert.Equal(t, []spec.Stream{a}, r.m.List())
+	assert.Equal(t, []spec.Stream{res}, r.m.Effective())
+	_, ok = r.m.Resolved("nope")
+	assert.False(t, ok)
+	assert.Equal(t, map[string]spec.Template{"t": tmplT()}, r.m.Templates())
+
+	// Get's result shares nothing with the manager.
+	got.Inputs[0].URL = "http://elsewhere.test/"
+	again, _ := r.m.Get("a")
+	assert.Equal(t, a, again)
+
+	// Judged resolved: a template output the server cannot serve refuses
+	// the edit that brings it.
+	bad := tmplT()
+	bad.Outputs = &spec.Outputs{HLS: true, RTMP: true}
+	r.m.env.RTMPPlay, r.m.env.RTMPApp = "", ""
+	_, err := r.m.ReplaceSet(context.Background(), Set{Streams: []spec.Stream{a}, Templates: []spec.Template{bad}}, nil)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Equal(t, map[string]spec.Template{"t": tmplT()}, r.m.Templates(), "a refused edit changes nothing")
+
+	// Loaded resolved too.
+	l := newMrig(t)
+	stopped, err := l.m.LoadSet(Set{Streams: []spec.Stream{a}, Templates: []spec.Template{tmplT()}})
+	require.NoError(t, err)
+	assert.Empty(t, stopped)
+	l.waitRunning("a")
+	assert.True(t, l.sup("a").View().Outputs.HTTPTS)
+	got, _ = l.m.Get("a")
+	assert.Equal(t, a, got)
+}
+
+// A template edit reaches each stream that inherits the edited unit as the
+// same edit of its resolved document would (R-TP6).
+func TestManagerTemplateEdit(t *testing.T) {
+	rec := recorder(t)
+	r := newMrig(t, func(e *Env) {
+		e.Events = rec.bus
+		fakeChild(t, e)
+	})
+	inherit := func(name string) spec.Stream {
+		return spec.Stream{Name: name, Template: "t", Inputs: []spec.Input{{URL: "http://source.test/" + name + ".ts"}}}
+	}
+	c := inherit("c") // writes every edited unit
+	c.Outputs = &spec.Outputs{HLS: true}
+	c.DVR = &spec.DVR{}
+	c.Transcode = &spec.Transcode{Renditions: []spec.Rendition{}}
+	streams := []spec.Stream{inherit("a"), inherit("b"), c}
+	tm := tmplT()
+	r.withTemplates([]spec.Template{tm}, streams...)
+	r.waitRunning("a", "b", "c")
+
+	tm.Outputs = &spec.Outputs{HLS: true, HTTPTS: true, DASH: true}
+	assert.Equal(t, outcomes("a", "outputs", "b", "outputs", "c", "unchanged"), r.withTemplates([]spec.Template{tm}, streams...))
+	assert.True(t, r.sup("a").View().Outputs.DASH)
+	assert.False(t, r.sup("c").View().Outputs.DASH)
+
+	tm.DVR = &spec.DVR{RetentionHours: 1}
+	assert.Equal(t, outcomes("a", "live", "b", "live", "c", "unchanged"), r.withTemplates([]spec.Template{tm}, streams...))
+
+	gen := r.status("a").Generation
+	tm.Transcode = &spec.Transcode{Renditions: []spec.Rendition{{Label: "720", Height: 720, BitrateKbps: 1000}}}
+	assert.Equal(t, outcomes("a", "rebuild", "b", "rebuild", "c", "unchanged"), r.withTemplates([]spec.Template{tm}, streams...))
+	r.waitRunning("a", "b")
+	assert.Greater(t, r.status("a").Generation, gen)
+	assert.Contains(t, r.sup("a").View().Single, "a_720")
+	assert.NotContains(t, r.sup("c").View().Single, "c_720")
+
+	rec.sync(t)
+	for _, name := range []string{"a", "b"} {
+		assert.Equal(t, []string{
+			"stream.created:false", "stream.started",
+			"stream.updated:outputs", "stream.updated:live", "stream.updated:rebuild",
+		}, rec.lifecycle(name), name)
+	}
+	assert.Equal(t, []string{"stream.created:false", "stream.started"}, rec.lifecycle("c"))
+}
+
+// An edit that changes a stream's document but not what it runs keeps its
+// supervisor, and Get shows the new document: a template swap with equal
+// resolved documents, a dvr: {} or a layout: [video, audio] written.
+func TestManagerUnchangedKeepsRaw(t *testing.T) {
+	rec := recorder(t)
+	r := newMrig(t, func(e *Env) { e.Events = rec.bus })
+	u := tmplT()
+	u.Name = "u"
+	a := spec.Stream{Name: "a", Template: "t", Inputs: []spec.Input{{URL: "http://source.test/a.ts"}}}
+	both := []spec.Template{tmplT(), u}
+	r.withTemplates(both, a)
+	r.waitRunning("a")
+	sup := r.sup("a")
+	etag := func() string {
+		got, ok := r.m.Get("a")
+		require.True(t, ok)
+		return got.ETag()
+	}
+	tags := map[string]bool{etag(): true}
+	for _, edit := range []struct {
+		name string
+		f    func(*spec.Stream)
+	}{
+		{"template swap", func(sp *spec.Stream) { sp.Template = "u" }},
+		{"dvr {}", func(sp *spec.Stream) { sp.DVR = &spec.DVR{} }},
+		{"layout [video, audio]", func(sp *spec.Stream) { sp.Layout = []string{"video", "audio"} }},
+		{"outputs written as the template's", func(sp *spec.Stream) { sp.Outputs = &spec.Outputs{HLS: true, HTTPTS: true} }},
+	} {
+		edit.f(&a)
+		assert.Equal(t, outcomes("a", "unchanged"), r.withTemplates(both, a), edit.name)
+		got, ok := r.m.Get("a")
+		require.True(t, ok)
+		assert.Equal(t, a, got, edit.name)
+		assert.True(t, a.Same(got), edit.name)
+		assert.False(t, tags[etag()], "%s: the ETag changes with the document", edit.name)
+		tags[etag()] = true
+		assert.Same(t, sup, r.sup("a"), edit.name)
+		res, _ := r.m.Resolved("a")
+		assert.Equal(t, "u", res.Template, edit.name)
+		assert.Equal(t, "u", r.status("a").Template, edit.name)
+	}
+	rec.sync(t)
+	assert.Empty(t, rec.of(events.StreamUpdated.Type(), "a"))
+}
+
+// A stream's status names its template; a runtime stream's says so.
+func TestStatusTemplateFields(t *testing.T) {
+	r := newMrig(t)
+	a := spec.Stream{Name: "a", Template: "t", Inputs: []spec.Input{{URL: "http://source.test/a.ts"}}}
+	d := a
+	d.Name, d.Disabled = "d", true
+	r.withTemplates([]spec.Template{tmplT(), tmplCams()}, a, d, named("plain"))
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	r.waitRunning("a", "cams-cam1")
+
+	st := r.status("a")
+	assert.Equal(t, "t", st.Template)
+	assert.False(t, st.Runtime)
+	assert.Equal(t, spec.Outputs{HLS: true, HTTPTS: true}, st.Outputs, "resolved")
+	st = r.status("d")
+	assert.Equal(t, "stopped", st.State)
+	assert.Equal(t, "t", st.Template, "without a supervisor")
+	assert.Equal(t, spec.Outputs{HLS: true, HTTPTS: true}, st.Outputs, "resolved")
+	st = r.status("cams-cam1")
+	assert.Equal(t, "cams", st.Template)
+	assert.True(t, st.Runtime)
+
+	js, err := json.Marshal(r.status("plain"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(js), `"template"`)
+	assert.NotContains(t, string(js), `"runtime"`)
+	js, err = json.Marshal(r.status("cams-cam1"))
+	require.NoError(t, err)
+	assert.Contains(t, string(js), `"template":"cams","runtime":true`)
+}
+
+// An asset only a template names is used by each stream that inherits it,
+// runtime streams included.
+func TestAssetUsersResolved(t *testing.T) {
+	r := newMrig(t, func(env *Env) {
+		fakeChild(t, env)
+		env.AssetsDir = writeAsset(t, "logo.png")
+	})
+	ladder := &spec.Transcode{
+		Renditions: []spec.Rendition{{Label: "720", Height: 720, BitrateKbps: 1000}},
+		Watermark:  &spec.Watermark{Image: "logo.png"},
+	}
+	tm := tmplT()
+	tm.Transcode = ladder
+	cams := tmplCams()
+	cams.Transcode = ladder
+	a := spec.Stream{Name: "a", Template: "t", Inputs: []spec.Input{{URL: "http://source.test/a.ts"}}}
+	d := a
+	d.Name, d.Disabled = "d", true
+	own := a
+	own.Name = "own"
+	own.Transcode = &spec.Transcode{Renditions: []spec.Rendition{}, Watermark: &spec.Watermark{}} // no ladder, no watermark
+	r.withTemplates([]spec.Template{tm, cams}, a, d, own, named("plain"))
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	assert.Equal(t, []string{"a", "cams-cam1", "d"}, r.m.AssetUsers("logo.png"))
+	assert.Nil(t, r.m.AssetUsers("other.png"))
+	got := r.m.RefreshAsset(context.Background(), "logo.png")
+	refreshed := make([]string, 0, len(got))
+	for _, rf := range got {
+		refreshed = append(refreshed, rf.Stream)
+	}
+	assert.Equal(t, []string{"a", "cams-cam1"}, refreshed, "the streams with a supervisor")
+}
+
+// A configured stream's stream.deleted carries nothing.
+func TestConfigDeleteEventUnchanged(t *testing.T) {
+	rec := recorder(t)
+	r := newMrig(t, func(e *Env) { e.Events = rec.bus })
+	r.replace(named("a"))
+	r.replace()
+	got := rec.wait(t, events.StreamDeleted.Type(), "a", 1)
+	assert.Equal(t, events.Deleted{}, got[0].Data)
+	for _, e := range rec.all() {
+		if e.ev.Type == events.StreamDeleted.Type() {
+			assert.Contains(t, e.body, `"data":{}`)
+		}
 	}
 }

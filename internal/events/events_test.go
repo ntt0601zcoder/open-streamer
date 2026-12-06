@@ -348,6 +348,8 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"config.applied.ETag",
 		"config.applied.RestartRequired",
 		"tls.reloaded.Names",
+		"stream.created.Template", // a config template's name (R-TP10)
+		"stream.deleted.Reason",   // a fixed list: idle, replaced, template_removed, limit
 		"stream.updated.Applied",
 		"transcoder.started.Child",
 		"transcoder.exited.Child",

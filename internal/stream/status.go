@@ -39,7 +39,9 @@ const (
 // Status is a stream's state for the API.
 type Status struct {
 	Name        string       `json:"name"`
-	State       string       `json:"state"` // "stopped", "starting", "running", "no_input", "backoff"
+	State       string       `json:"state"`              // "stopped", "starting", "running", "no_input", "backoff"
+	Template    string       `json:"template,omitempty"` // its document's template key, or the template of a runtime stream
+	Runtime     bool         `json:"runtime,omitempty"`  // a runtime stream (R-TP16)
 	Generation  uint64       `json:"generation"`
 	Since       time.Time    `json:"since"`                   // when the generation started
 	Restarts    uint64       `json:"restarts"`                // rebuilds after a failure

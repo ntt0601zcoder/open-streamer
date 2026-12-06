@@ -69,8 +69,9 @@ func TestAudioCopyNoLadder(t *testing.T) {
 }
 
 // A stream without an outputs key, replaced by the same document, is
-// unchanged: the manager holds it with an empty Outputs, and compares the
-// fresh one in the same form.
+// unchanged: the manager runs it resolved, with an empty Outputs, and
+// compares the fresh one in the same form; Get shows the document as it
+// was given, the last one included when only an off value changed.
 func TestReplaceUnchangedWithoutOutputs(t *testing.T) {
 	rec := recorder(t)
 	r := newMrig(t, func(e *Env) { e.Events = rec.bus })
@@ -83,13 +84,18 @@ func TestReplaceUnchangedWithoutOutputs(t *testing.T) {
 	rec.wait(t, events.StreamStarted.Type(), "bare", 1)
 	got, ok := r.m.Get("bare")
 	require.True(t, ok)
-	require.NotNil(t, got.Outputs, "held with an empty Outputs")
-	assert.Equal(t, spec.Outputs{}, *got.Outputs)
+	assert.Nil(t, got.Outputs, "Get: the document as given")
+	res, ok := r.m.Resolved("bare")
+	require.True(t, ok)
+	require.NotNil(t, res.Outputs, "run with an empty Outputs")
+	assert.Equal(t, spec.Outputs{}, *res.Outputs)
 
 	assert.Equal(t, outcomes("bare", "unchanged"), r.replace(doc()))
 	withEmpty := doc()
 	withEmpty.Outputs = &spec.Outputs{}
 	assert.Equal(t, outcomes("bare", "unchanged"), r.replace(withEmpty), "outputs {}")
+	got, _ = r.m.Get("bare")
+	assert.Equal(t, &spec.Outputs{}, got.Outputs, "Get: the unchanged edit's document")
 	rec.sync(t)
 	assert.Empty(t, rec.of(events.StreamUpdated.Type(), "bare"))
 }
@@ -152,4 +158,26 @@ func TestLadderWithoutAudio(t *testing.T) {
 	assert.True(t, encodes(cp), "a copy ladder encodes the audio with the defaults")
 	cp.Transcode.Renditions = []spec.Rendition{}
 	assert.False(t, encodes(cp), "no ladder")
+}
+
+// An off thumbnail and an off watermark on an encoding ladder give the
+// transcoder neither; an interval_sec above 0 is what turns a thumbnail on.
+func TestLadderOffThumbnailWatermark(t *testing.T) {
+	env := Env{Transcoder: "ostranscoder"}
+	sp := ladderSpec("720")
+	sp.Transcode.Watermark = &spec.Watermark{}
+	require.True(t, encodes(sp))
+	for _, th := range []*spec.Thumbnail{{}, {Height: 360, Quality: 80}} {
+		sp.Thumbnail = th
+		opt, err := ladderOf(sp, env)
+		require.NoError(t, err)
+		assert.Nil(t, opt.Thumbnail, "thumbnail %+v", *th)
+		assert.Nil(t, opt.Watermark, "watermark {}")
+	}
+	sp.Thumbnail = &spec.Thumbnail{IntervalSec: 5}
+	opt, err := ladderOf(sp, env)
+	require.NoError(t, err)
+	require.NotNil(t, opt.Thumbnail, "interval_sec 5")
+	assert.Equal(t, 5, opt.Thumbnail.IntervalSec)
+	assert.Nil(t, opt.Watermark)
 }

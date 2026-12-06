@@ -44,9 +44,21 @@ func (c Cert) owned() any {
 	return c
 }
 
-// Created is stream.created's data.
+// Created is stream.created's data. Runtime and Template are set for a
+// runtime stream (R-TP10): one an auto-publish made from that template,
+// which exists in memory only.
 type Created struct {
-	Disabled bool `json:"disabled"`
+	Disabled bool   `json:"disabled"`
+	Runtime  bool   `json:"runtime,omitempty"`
+	Template string `json:"template,omitempty" events:"plain"` // a config template's name
+}
+
+// Deleted is stream.deleted's data: {} for a stream of the config; for a
+// runtime stream, Runtime and why it ended (Reason: idle, replaced,
+// template_removed or limit).
+type Deleted struct {
+	Runtime bool   `json:"runtime,omitempty"`
+	Reason  string `json:"reason,omitempty" events:"plain"` // a fixed list
 }
 
 // Updated is stream.updated's data.
@@ -178,7 +190,7 @@ var (
 		"A stream was created.")
 	StreamUpdated = Declare[Updated]("stream.updated",
 		"A stream was edited, with what was applied.")
-	StreamDeleted = Declare[None]("stream.deleted",
+	StreamDeleted = Declare[Deleted]("stream.deleted",
 		"A stream was deleted.")
 	StreamStarted = Declare[None]("stream.started",
 		"A stream's supervisor started.")

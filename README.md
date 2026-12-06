@@ -1004,9 +1004,9 @@ is one event. The events:
 | `config.reload_failed` | | `error` | A reload failed. The error names the config file by role, never by its path |
 | `tls.reloaded` | | `not_after`, `names` | A new certificate was taken, by the 30 s poll or a reload |
 | `tls.reload_failed` | | `error` | Reading the certificate failed, once per distinct error. The error names `server.tls.cert_file` or `key_file`, never a path |
-| `stream.created` | name | `disabled` | A stream was created by an edit |
+| `stream.created` | name | `disabled`; for a runtime stream also `runtime: true` and `template` | A stream was created by an edit, or a runtime stream by an auto-publish |
 | `stream.updated` | name | `applied`: `outputs`, `live`, `rebuild`, `stopped` or `started` | A stream was edited, with how it was applied |
-| `stream.deleted` | name | | A stream was deleted |
+| `stream.deleted` | name | none for a stream of the config; for a runtime stream `runtime: true` and `reason`: `idle`, `replaced`, `template_removed` or `limit` | A stream was deleted, or a runtime stream ended (not at shutdown) |
 | `stream.started` | name | | The stream's supervisor started, once its predecessor stopped |
 | `stream.stopped` | name | | The supervisor stopped: deleted, disabled or shutdown. Only after a `stream.started` |
 | `stream.failed` | name | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built; it is rebuilt after `retry_in_ms` |
@@ -1107,7 +1107,8 @@ v2 uses its own names only; no v1 name is kept as an alias.
 | `session.opened`, `session.closed` | Renamed `session.started` and `session.ended`, which are opt-in |
 | `watermark.asset_created`, `watermark.asset_deleted` | Dropped: the assets API has no events |
 | `hook.created`, `hook.updated`, `hook.deleted` | Dropped: targets are config, and `config.applied` covers their edits |
-| `template.created`, `template.updated`, `template.deleted`, `stream.runtime_created`, `stream.runtime_expired` | Dropped; may come with templates and auto-publish |
+| `stream.runtime_created`, `stream.runtime_expired` | Renamed `stream.created` and `stream.deleted`, with `runtime: true` (and `reason: idle` for the expiry) |
+| `template.created`, `template.updated`, `template.deleted` | Dropped: templates are config, and `config.applied` covers their edits |
 | `policy.created`, `policy.updated`, `policy.deleted` | Dropped: v2 has no policy objects |
 
 #### Delivery
