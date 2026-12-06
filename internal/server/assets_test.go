@@ -199,6 +199,31 @@ func TestPutAssetRetriesStopped(t *testing.T) {
 		assert.Equal(t, file, s.fileText(), "the retry rewrote the config file")
 	})
 
+	t.Run("a stream left stopped for its template's asset starts", func(t *testing.T) {
+		// Its own units name no asset: only the resolved stream does
+		// (stoppedNaming reads Resolved, final wave T3).
+		dir := t.TempDir()
+		inherits := "  - name: cam\n    template: wm\n    inputs:\n      - url: " + camInput + "\n    outputs: {hls: true}\n"
+		wm := "  - name: wm\n    transcode:\n      renditions:\n        - {label: \"720\", height: 720, bitrate_kbps: 1000}\n" +
+			"      watermark: {image: logo.png}\n"
+		s := testConfig(t, func(su *setup) {
+			su.Text = withAssets(testExe(t), dir, inherits) + templatesYAML(wm)
+			su.Opt.TranscoderEnv = fakeEnv("ok")
+		})
+		st, ok := s.Status("cam")
+		require.True(t, ok)
+		require.Equal(t, "stopped", st.State)
+		raw, ok := s.Manager().Get("cam")
+		require.True(t, ok)
+		require.Empty(t, raw.Assets(), "the raw stream names no asset")
+
+		res, err := s.put("logo.png", pngOf(t, 4))
+		require.NoError(t, err)
+		assert.Equal(t, []stream.Outcome{{Name: "cam", Applied: "started"}}, res.Retried)
+		s.generation("cam")
+		assert.Empty(t, s.status().LoadErrors)
+	})
+
 	t.Run("a stream still in the way stays stopped", func(t *testing.T) {
 		dir := t.TempDir()
 		udp := "udp://127.0.0.1:" + freeUDP(t)
