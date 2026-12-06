@@ -71,6 +71,15 @@ func (s *Service) Reap(now time.Time) {
 	}
 }
 
+// TrackedRuntime returns how many runtime streams the reaper keeps state
+// for. A stream's state goes when its end arrives with its creation
+// number (RuntimeEnded), so it is 0 once every runtime stream ended.
+func (s *Service) TrackedRuntime() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.runtime)
+}
+
 // RuntimeEnded is the server's stream.Env.OnRuntimeEnd: it counts the end
 // of the runtime stream name of template for reason, and forgets the
 // reaper's state of name when seq is that of the stream it holds (an end

@@ -837,6 +837,23 @@ func (s *Service) Forget(stream string) {
 	s.pruneLocked(stream)
 }
 
+// TrackedNames returns how many entries of per-name state the service
+// keeps: each stream's counts, each served name's sweep state (live and
+// timeshift apart) and each name Forget marked whose state a record still
+// holds. A name's state is made by its first session and goes only when
+// Forget prunes it, so it is 0 once every name an apply deleted or a
+// runtime stream ended with was forgotten and its records closed: the
+// bound on per-name state under churn (R-TP15).
+func (s *Service) TrackedNames() int {
+	if s == nil {
+		return 0
+	}
+	s.streamsMu.Lock()
+	n := len(*s.streams.Load()) + len(s.forgotten)
+	s.streamsMu.Unlock()
+	return n + len(*s.served.Load())
+}
+
 // pruneForgotten is the sweep's pass over the forgotten names.
 func (s *Service) pruneForgotten() {
 	if s.nForgotten.Load() == 0 {

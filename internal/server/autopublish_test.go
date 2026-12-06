@@ -874,3 +874,42 @@ func runtimeNamesOf(s *testServer) []string {
 	}
 	return out
 }
+
+// Per-name state does not outlive its name: after a churn of runtime
+// streams the reaper ended, and after an apply deleted a configured
+// stream, the sessions service tracks no name and the reaper no stream
+// (R-TP15). It pins both Forget call sites, apply's and runtimeEnded's,
+// and that runtimeEnded hands the reaper the ended stream's seq (final
+// wave T1, T2).
+func TestServerForgetsChurn(t *testing.T) {
+	s, r := apServer(t, baseText("  - name: studio\n    inputs:\n      - url: \"publish://\"\n    outputs: {hls: true}\n")+
+		sessionsYAML(secretOne)+templatesYAML(camsTemplate()))
+	require.Zero(t, s.sessions.TrackedNames())
+	cams := []string{"cam1", "cam2", "cam3"}
+	for _, cam := range cams {
+		p, _ := pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/cams/"+cam, rtmp.Config{})
+		s.waitSessions("?direction=publish", 1)
+		p.stop()
+		s.waitSessions("?direction=publish", 0)
+	}
+	assert.Positive(t, s.sessions.TrackedNames(), "the publish sessions made state")
+	assert.Equal(t, len(cams), s.auto.TrackedRuntime())
+	r.idle()
+	for _, cam := range cams {
+		s.endsRuntime("cams-" + cam)
+	}
+	require.Eventually(t, func() bool { return s.sessions.TrackedNames() == 0 }, waitFor, 10*time.Millisecond,
+		"the ended runtime streams' names are tracked: %d", s.sessions.TrackedNames())
+	assert.Zero(t, s.auto.TrackedRuntime(), "the reaper keeps the ended streams' state")
+
+	// A configured stream's publisher, then an apply that deletes it.
+	p, _ := pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/live/studio?token="+publishToken(t, secretOne, "studio"), rtmp.Config{})
+	s.waitSessions("?direction=publish", 1)
+	p.stop()
+	s.waitSessions("?direction=publish", 0)
+	require.Positive(t, s.sessions.TrackedNames())
+	res := s.do(http.MethodDelete, "/api/v1/streams/studio", "ops", "")
+	require.Equal(t, http.StatusNoContent, res.code, res.body)
+	require.Eventually(t, func() bool { return s.sessions.TrackedNames() == 0 }, waitFor, 10*time.Millisecond,
+		"the deleted name is tracked: %d", s.sessions.TrackedNames())
+}

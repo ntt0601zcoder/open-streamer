@@ -138,6 +138,7 @@ func TestStaleRuntimeEnd(t *testing.T) {
 	e.svc.mu.Unlock()
 	require.NotNil(t, st, "the newer stream's state stays")
 	assert.Equal(t, newSeq, st.seq)
+	assert.Equal(t, 1, e.svc.TrackedRuntime())
 
 	// Its creation is still what the reaper reads: idle since +20 s.
 	e.clk.Add(31 * time.Second)
@@ -152,9 +153,7 @@ func TestStaleRuntimeEnd(t *testing.T) {
 	// The current end forgets it.
 	require.Len(t, held, 2)
 	e.svc.RuntimeEnded(held[1].name, held[1].template, held[1].reason, held[1].seq)
-	e.svc.mu.Lock()
-	assert.Empty(t, e.svc.runtime)
-	e.svc.mu.Unlock()
+	assert.Zero(t, e.svc.TrackedRuntime())
 	e.svc.RuntimeEnded("cams-s1", "", "idle", 99) // no template: not counted
 	e.svc.RuntimeEnded("cams-s1", "cams", "other", 99)
 }

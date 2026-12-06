@@ -82,17 +82,9 @@ func revokedTotal(s *Service) uint64 {
 	return n
 }
 
-// stateSize is the internal size probe: the per-name entries (stream
+// stateSize is TrackedNames: the per-name entries (stream
 // states, served states) and the forgotten marks.
-func stateSize(s *Service) int {
-	s.streamsMu.Lock()
-	defer s.streamsMu.Unlock()
-	n := len(*s.streams.Load()) + len(s.forgotten)
-	s.servedMu.Lock()
-	n += len(*s.served.Load())
-	s.servedMu.Unlock()
-	return n
-}
+func stateSize(s *Service) int { return s.TrackedNames() }
 
 // collect renders s's series.
 func collect(t *testing.T, s *Service) []metricstest.Sample {
@@ -602,6 +594,7 @@ func TestForget(t *testing.T) {
 
 	var nilSvc *Service
 	nilSvc.Forget("cam")
+	assert.Zero(t, nilSvc.TrackedNames())
 }
 
 func TestForgetAfterIdle(t *testing.T) {
