@@ -20,6 +20,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
@@ -101,6 +102,9 @@ type Env struct {
 	// PublishRequired reports whether the stream's publishers need a
 	// token (R-TP9).
 	PublishRequired bool
+	// Publish is the server's slots, for publish:// (M6.5); nil: publish://
+	// fails to open.
+	Publish *publish.Registry
 }
 
 func (e Env) now() func() time.Time {
