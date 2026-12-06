@@ -431,6 +431,11 @@ func TestSupervisorInputLoss(t *testing.T) {
 	s := r.start(camSpec())
 	waitState(t, s, "running")
 	assert.Equal(t, float64(1), metric(t, s, "openstreamer_stream_up", "stream", "cam"))
+	// "running" is the input's first frame, which the Clock may still hold;
+	// and "no_input" is shown before the Clock's frames are flushed into the
+	// hub. So the keyframe is waited for here, before the loss.
+	require.Eventually(t, func() bool { return s.View().Source.Live() }, waitFor, time.Millisecond,
+		"the hub never had a keyframe")
 	gone := errors.New("connection reset")
 	r.sc.set(func(s *script) { s.readErr, s.openErr = gone, gone })
 	waitState(t, s, "no_input")
