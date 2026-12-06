@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// tmplFull is a template that writes every unit, each unlike full()'s.
 // tmplFull is a template that writes every unit, each unlike full()'s and
 // unlike every row's own value (TestResolveUnits, TestTemplateUnitsCarried
 // check that each is set).
