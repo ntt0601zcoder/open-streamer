@@ -439,6 +439,24 @@ func Listens(rawURL string) bool {
 	return false
 }
 
+// ListenApp returns the app of an RTMP listen input, rtmp:// or rtmps:// with mode=listen or listener: its publish path
+// as the shared listener routes it (rtmp.NormalizePath), without its last segment, the stream key. ok is false for any
+// other input, and for one that does not parse. For config: such an input's app may overlap no template prefix
+// (R-TP5, R-TP19).
+func ListenApp(rawURL string) (app string, ok bool) {
+	p, err := parse(rawURL)
+	if err != nil || p.vod != "" || p.scheme != schemeRTMP && p.scheme != schemeRTMPS || !p.spec.Passive {
+		return "", false
+	}
+	_, raw := rtmpListenTarget(p)
+	path, _ := rtmp.NormalizePath(raw, "")
+	i := strings.LastIndexByte(path, '/')
+	if i <= 0 {
+		return "", false
+	}
+	return path[:i], true
+}
+
 // Open is OpenInput of an input with only a URL: OpenInput(ctx, Input{URL: rawURL}, env).
 func Open(ctx context.Context, rawURL string, env Env) (Reader, error) {
 	return OpenInput(ctx, Input{URL: rawURL}, env)

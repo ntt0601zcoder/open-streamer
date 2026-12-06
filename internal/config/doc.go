@@ -153,7 +153,10 @@
 // told so (streams[3] (cam): line 41: template: cams was left out). The
 // cross-unit rules (1 to 8 inputs, a watermark or encoded audio needing
 // renditions, play_auth and a publish:// input needing the token secret)
-// are checked on the resolved stream. A template's secrets are masked by
+// are checked on the resolved stream, and so is an RTMP listen input whose
+// app (Options.ListenApp) overlaps a kept template's prefix: while its
+// reader is not registered a publish to its path would reach the prefix
+// route, its key a runtime stream's name. A template's secrets are masked by
 // Mask's rules like a stream's, and resolved by Unmask against the stored
 // template of the same name. The section holds no path, is applied without
 // a restart, and has no route of its own: it is edited with the whole

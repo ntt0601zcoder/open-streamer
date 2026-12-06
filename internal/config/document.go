@@ -71,10 +71,14 @@ type User struct {
 // count every user's hash must have; 0 means auth.Iterations (600000).
 // cmd/openstreamer never sets it. Listens reports whether an input URL
 // listens (ingest.Listens), for the rule that a template with prefixes
-// holds no listen input (R-TP5); nil knows none.
+// holds no listen input (R-TP5); nil knows none. ListenApp returns the app
+// of an RTMP listen input, its publish path without the stream key
+// (ingest.ListenApp), for the rule that such an input's app overlaps no
+// template prefix; nil knows none.
 type Options struct {
 	RequiredIterations int
 	Listens            func(url string) bool
+	ListenApp          func(url string) (app string, ok bool)
 }
 
 // Parsed is a parsed document. UserList holds the parsed users, for
@@ -324,6 +328,10 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 			continue
 		}
 		if msg := publishSecret(r, raw.Sessions); msg != "" {
+			skipped = append(skipped, fmt.Errorf("%s: line %d: %s", ref, e.Line, msg))
+			continue
+		}
+		if msg := ts.listenOverlap(r, opt.ListenApp); msg != "" {
 			skipped = append(skipped, fmt.Errorf("%s: line %d: %s", ref, e.Line, msg))
 			continue
 		}

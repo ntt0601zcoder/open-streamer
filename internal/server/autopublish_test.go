@@ -801,3 +801,18 @@ func TestManagerStreamsWithoutManager(t *testing.T) {
 	assert.Equal(t, []string{"r", "s", "t", ""},
 		[]string{apps(sessions.RTMP), apps(sessions.SRT), apps(sessions.RTSP), apps(sessions.HLS)})
 }
+
+// A stream whose RTMP listen input's app overlaps a template prefix is
+// refused, its error naming the input and the template, never the key: the
+// server checks the config with ingest.ListenApp (final wave I1).
+func TestServerListenUnderPrefix(t *testing.T) {
+	s, _ := apServer(t, baseText()+templatesYAML(camsTemplate()))
+	doc := streamJSON("cam", "rtmp://"+s.Addrs().RTMP+"/cams/k3yS3cr3t?mode=listen", `{"hls":true}`)
+	res := s.do(http.MethodPut, "/api/v1/streams/cam", "ops", doc)
+	require.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+	assert.Contains(t, res.body, "inputs[0].url: the listen input's app overlaps templates[0] (cams).prefixes[0]")
+	assert.NotContains(t, res.body, "k3yS3cr3t")
+	assert.NotContains(t, s.logs.String(), "k3yS3cr3t")
+	_, ok := s.Manager().Get("cam")
+	assert.False(t, ok)
+}

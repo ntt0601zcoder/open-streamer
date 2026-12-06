@@ -41,6 +41,7 @@ type templateSet struct {
 	list    []spec.Template
 	byName  map[string]spec.Template
 	written map[string]bool
+	at      map[string]int // the kept templates' entry indexes, by name
 }
 
 // ref returns the error text a stream naming name gets, or "" when name is
@@ -68,8 +69,9 @@ func (ts templateSet) ref(name string) string {
 func checkTemplates(entries []*yaml.Node, bad [][]string, srv Server, ses Sessions, opt Options) (templateSet, []error) {
 	ts := templateSet{byName: make(map[string]spec.Template, len(entries)), written: make(map[string]bool, len(entries))}
 	var errs []error
-	// The kept templates' indexes, for the overlap check's text.
+	// The kept templates' indexes, for the overlap checks' text.
 	at := make(map[string]int, len(entries))
+	ts.at = at
 	apps := srv.Resolved()
 	for i, e := range entries {
 		if name, ok := entryName(e); ok {
@@ -180,6 +182,37 @@ func overlaps(ref string, t spec.Template, kept []spec.Template, at map[string]i
 		}
 	}
 	return errs
+}
+
+// listenOverlap returns the error of a resolved configured stream r with
+// an RTMP listen input whose app (app: Options.ListenApp, nil knows none)
+// overlaps a prefix of a kept template (spec.PrefixesOverlap), or "". The
+// input's exact route wins only while its reader is registered; while it
+// is not (the stream disabled, left stopped or between two builds, or its
+// key rotated while the encoder still sends the old one), a publish to its
+// path falls to the prefix route, and its key would be the name of a
+// runtime stream, shown in logs, events, the API and metrics (R-TP19). As
+// prefixes refuse the protocols' apps, the input is refused; the error
+// names the input and the template, never the path.
+func (ts templateSet) listenOverlap(r spec.Stream, app func(string) (string, bool)) string {
+	if app == nil {
+		return ""
+	}
+	for i, in := range r.Inputs {
+		a, ok := app(in.URL)
+		if !ok {
+			continue
+		}
+		for _, t := range ts.list {
+			for j, p := range t.Prefixes {
+				if spec.PrefixesOverlap(p, a) {
+					return fmt.Sprintf("inputs[%d].url: the listen input's app overlaps templates[%d] (%s).prefixes[%d]: publish under another app",
+						i, ts.at[t.Name], t.Name, j)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // publishSecret returns the error of a resolved configured stream r that

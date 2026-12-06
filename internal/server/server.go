@@ -249,7 +249,7 @@ func New(path string, opt Options) (*Server, error) {
 	}
 	// Listens is the rule that a template with prefixes holds no listen
 	// input (R-TP5).
-	parseOpt := config.Options{RequiredIterations: opt.RequiredIterations, Listens: ingest.Listens}
+	parseOpt := config.Options{RequiredIterations: opt.RequiredIterations, Listens: ingest.Listens, ListenApp: ingest.ListenApp}
 	parsed, skipped, err := config.ParseLenient(text, parseOpt)
 	if err != nil {
 		return nil, err

@@ -2309,6 +2309,15 @@ needs none of the rest. A template with `prefixes` also:
 - without `publish_auth`, sets `max_streams` (`templates[0]
   (cams).max_streams: an open template needs a cap (1 to 1000)`).
 
+A stream's RTMP or RTMPS listen input (`?mode=listen`) whose app overlaps
+a template's prefix is refused on the stream (`streams[3] (cam): line …:
+inputs[0].url: the listen input's app overlaps templates[0]
+(cams).prefixes[0]: publish under another app`), whatever its address and
+whether it is disabled: while its reader is not registered (the stream
+disabled or stopped, between two builds, or its key rotated) a publish to
+its path would reach the prefix route and make a runtime stream named
+after its key.
+
 `publish_auth` and `max_streams` on a template without prefixes are
 refused (`templates[0] (t).publish_auth: needs prefixes`). A stream's
 `template` must name a template of the same config (`streams[3] (cam):

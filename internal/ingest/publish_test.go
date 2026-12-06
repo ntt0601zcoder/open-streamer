@@ -1239,3 +1239,26 @@ func TestSRTFragmentRefused(t *testing.T) {
 	_, err := Parse("srt://h:1?streamid=%23!::r=cams/key,m=publish")
 	require.NoError(t, err, "the escaped form is the stream ID")
 }
+
+// ListenApp is an RTMP listen input's publish path without its stream key,
+// as the shared listener routes it; every other input has none (final wave
+// I1).
+func TestListenApp(t *testing.T) {
+	for _, row := range []struct{ url, app string }{
+		{"rtmp://0.0.0.0:1935/cams/key?mode=listen", "cams"},
+		{"rtmp://:1935//cams/hd/key/?mode=listener", "cams/hd"},
+		{"rtmps://0.0.0.0:443/cams/key?mode=listen", "cams"},
+		{"RTMP://0.0.0.0:1935/Cams/key?mode=listen", "Cams"},
+	} {
+		app, ok := ListenApp(row.url)
+		assert.True(t, ok, row.url)
+		assert.Equal(t, row.app, app, row.url)
+	}
+	for _, u := range []string{
+		"rtmp://h/cams/key", "rtmps://h/cams/key", "srt://:9000?mode=listener", "udp://:5000", "publish://",
+		"rtmp+insecure://0.0.0.0:1935/cams/key?mode=listen", "movies://cams/key", "", "rtmp:/cams/key?mode=listen",
+	} {
+		_, ok := ListenApp(u)
+		assert.False(t, ok, u)
+	}
+}

@@ -471,3 +471,51 @@ func TestTemplatesRoundTrip(t *testing.T) {
 	// The template section is kept as written by a stream edit.
 	assert.Contains(t, s, "templates:\n  - name: t\n")
 }
+
+// An RTMP listen input whose app overlaps a template prefix is refused on
+// the stream entry, inherited from a template too, disabled or not: while
+// its reader is not registered, a publish to its path would make a
+// runtime stream named after its key (final wave I1). The error names the
+// input and the template, never the path.
+func TestListenAppOverlapsPrefix(t *testing.T) {
+	const key = "k3yS3cr3t"
+	opt := testOpt
+	opt.ListenApp = func(url string) (string, bool) {
+		u, ok := strings.CutPrefix(url, "rtmp://0.0.0.0:1936/")
+		if !ok {
+			return "", false
+		}
+		path, _, _ := strings.Cut(u, "?")
+		i := strings.LastIndexByte(path, '/')
+		return path[:i], i > 0
+	}
+	listen := func(app string) string { return "rtmp://0.0.0.0:1936/" + app + "/" + key + "?mode=listen" }
+	tmpls := "templates:\n" + tmplYAML("cams", "    prefixes: [other, cams/hd]", capped5, publishInput) +
+		tmplYAML("plain", "    inputs:", "      - url: "+listen("cams/hd/x"))
+	for _, row := range []struct{ name, entry, want string }{
+		{"the app is the prefix", bareStream("s", "    inputs:", "      - url: udp://239.0.0.1:1", "      - url: "+listen("cams/hd")),
+			"inputs[1].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
+		{"the app is under the prefix", bareStream("s", "    inputs:", "      - url: "+listen("cams/hd/x")),
+			"inputs[0].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
+		{"the prefix is under the app", bareStream("s", "    disabled: true", "    inputs:", "      - url: "+listen("cams")),
+			"inputs[0].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
+		{"inherited", bareStream("s", "    template: plain"),
+			"inputs[0].url: the listen input's app overlaps templates[0] (cams).prefixes[1]: publish under another app"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text := head() + tmpls + "streams:\n" + row.entry
+			got := errTexts(t, text, opt)
+			require.Equal(t, []string{fmt.Sprintf("streams[0] (s): line %d: %s", lineOf(t, text, "  - name: s"), row.want)}, got)
+			assert.NotContains(t, got[0], key)
+			// nil knows no listen input.
+			parseOK(t, text)
+		})
+	}
+	// Apps clear of every prefix pass.
+	for _, app := range []string{"cams/h", "camsx/hd", "live2/cams/hd", "cams/hdx"} {
+		text := head() + "templates:\n" + tmplYAML("cams", "    prefixes: [cams/hd]", capped5, publishInput) +
+			"streams:\n" + bareStream("s", "    inputs:", "      - url: "+listen(app))
+		_, err := Parse([]byte(text), opt)
+		require.NoError(t, err, app)
+	}
+}
