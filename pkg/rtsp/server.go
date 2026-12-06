@@ -72,9 +72,10 @@ type ServerConfig struct {
 	// WriteRTCP call; a session that misses it ends (default 10 s).
 	WriteTimeout time.Duration
 	// SessionTimeout is announced in the Session header and ends a UDP
-	// session that sends neither a request nor RTCP for that long; a TCP
-	// session lives while its connection is open (default 60 s). On an SRTP
-	// session only RTCP that authenticates counts: a plain report does not.
+	// session that sends neither a request nor RTCP (nor, recording, RTP)
+	// for that long; a TCP session lives while its connection is open
+	// (default 60 s). On an SRTP session only RTCP that authenticates
+	// counts: a plain report does not.
 	SessionTimeout time.Duration
 	// Limits bounds requests (default 64 KiB header, 64 KiB body).
 	Limits Limits
@@ -231,7 +232,10 @@ type ServerStats struct {
 	// TLSHandshakeFailures.
 	Timeouts uint64
 	// UDPStrangers counts datagrams on the RTCP socket of the UDP pair from
-	// an address that is no session's client RTCP port.
+	// an address that is no session's client RTCP port. With a Recorder
+	// handler it also counts datagrams on the RTP socket from an address
+	// that is no record session's client RTP port, NAT punches (12 bytes at
+	// most) left out.
 	UDPStrangers uint64
 	// TLSHandshakeFailures counts connections of ServeTLS whose TLS
 	// handshake failed or did not finish within the ReadTimeout. A
@@ -617,6 +621,8 @@ func (c *serverConn) serve() {
 			// in flight suppresses the close_notify. Accepted: the peer
 			// asked for the end.
 			c.sess.end(ErrTeardown)
+		case c.recordTimedOut(err):
+			c.sess.end(errRecordTimeout)
 		default:
 			// Without the write mutex too: the peer or an error ended it.
 			c.sess.end(fmt.Errorf("rtsp: session: connection ended: %w", err))

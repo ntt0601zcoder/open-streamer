@@ -39,6 +39,12 @@
 // SRTP and the RTP bytes handed to it; a revoke (a kick, an expired token,
 // a play_auth that no longer admits it) only cancels the session's context,
 // and the session then ends as it always does, counted as revoked.
+//
+// With Options.Record set the server also takes publishers (ANNOUNCE,
+// RECORD): an ANNOUNCE, whatever its path, is asked of Options.Announce
+// (refused, 403, without it), and each record session it admits is handed
+// to Options.Record with that grant. Without Options.Record an ANNOUNCE is
+// answered 405 as before.
 package rtspplay
 
 import (
@@ -95,13 +101,24 @@ type Options struct {
 	// means 1 s; negative disables the wait.
 	DescribeWait time.Duration
 	// Server configures the RTSP server: timeouts, caps and UDPHost, which
-	// enables UDP sessions. With Sessions set, its Authorize is the
-	// Server's own gate.
+	// enables UDP sessions. With Sessions or Record set, its Authorize is
+	// the Server's own gate.
 	Server rtsp.ServerConfig
 	// Sessions, when set, gates play by its streams' play_auth and records
 	// every played session; nil plays every stream as before, with no
 	// gate and no record.
 	Sessions *sessions.Service
+	// Announce is asked for every ANNOUNCE, with its path and query, before
+	// the server keeps anything of it: ok false answers 403 (404 when grant
+	// is an rtsp.RecordRefusal whose Status is 404), and an admitted
+	// grant is the record session's (rtsp.ServerSession.Grant). It runs in
+	// the connection's goroutine and must not block. nil refuses every
+	// ANNOUNCE (403).
+	Announce func(rtsp.AuthRequest) (grant any, ok bool)
+	// Record, when set, records every admitted publisher's session: the
+	// server is then an rtsp.Recorder. nil answers ANNOUNCE 405, as a
+	// server that only plays.
+	Record rtsp.Recorder
 }
 
 // Stats counts a Server's players.
@@ -177,18 +194,43 @@ func New(lookup func(name string) (*hub.Hub, bool), opt Options) *Server {
 		opt.DescribeWait = defaultDescribeWait
 	}
 	s := &Server{lookup: lookup, opt: opt, done: make(chan struct{}), noAudio: map[*hub.Hub]time.Time{}}
-	if opt.Sessions != nil {
+	// With Record the hook is installed even without Sessions, so that no
+	// ANNOUNCE is admitted unasked; a nil Sessions admits play as no hook.
+	if opt.Sessions != nil || opt.Record != nil {
 		s.opt.Server.Authorize = s.authorize
 	}
-	s.srv = rtsp.NewServer(s, s.opt.Server)
+	var h rtsp.Handler = s
+	if opt.Record != nil {
+		h = recorder{s}
+	}
+	s.srv = rtsp.NewServer(h, s.opt.Server)
 	return s
 }
 
-// authorize is the server's Authorize hook with Options.Sessions set. A
-// path that names no stream is admitted with no grant: DescribeGranted
-// answers it with the one 404, and the gate counts nothing. A stream's
-// request is decided by the sessions service; its refusal is a 403.
+// recorder is the handler of a Server with Options.Record: the Server, its
+// DescribeGranted included, and an rtsp.Recorder. A Server without Record
+// is no Recorder, so its rtsp server answers ANNOUNCE 405.
+type recorder struct{ *Server }
+
+// Record implements rtsp.Recorder by handing the session to
+// Options.Record.
+func (r recorder) Record(ctx context.Context, sess *rtsp.ServerSession) {
+	r.opt.Record.Record(ctx, sess)
+}
+
+// authorize is the server's Authorize hook with Options.Sessions or
+// Options.Record set. An ANNOUNCE, whatever its path, is decided by
+// Options.Announce, and refused without it. A play path that names no
+// stream is admitted with no grant: DescribeGranted answers it with the one
+// 404, and the gate counts nothing. A stream's request is decided by the
+// sessions service (a nil one admits it); its refusal is a 403.
 func (s *Server) authorize(req rtsp.AuthRequest) (grant any, ok bool) {
+	if req.Method == "ANNOUNCE" {
+		if s.opt.Announce == nil {
+			return nil, false
+		}
+		return s.opt.Announce(req)
+	}
 	_, name, ok := s.stream(req.Path)
 	if !ok {
 		return nil, true

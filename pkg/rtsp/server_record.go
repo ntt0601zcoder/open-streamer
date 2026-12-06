@@ -34,7 +34,9 @@ type Recorder interface {
 	// ends (the session ended). It reads with s.ReadPacket. When it returns
 	// the server ends the session. A TCP record session lives while its
 	// connection is open, sending or not: ending a silent one is the
-	// Recorder's job, since the server times none out.
+	// Recorder's job, since the server times none out. A UDP record session
+	// ends after SessionTimeout without a packet or a request; ReadPacket
+	// then returns an error that is ErrTeardown.
 	Record(ctx context.Context, s *ServerSession)
 }
 
@@ -227,13 +229,29 @@ func (c *serverConn) setupRecord(req *Request, resp *Response) {
 	if sess != nil {
 		current = sess.kind
 	}
-	offer, kind, ok := recordTransport(offers, c.peer, current)
+	pair := c.recordPair()
+	offer, kind, ok := recordTransport(offers, c.peer, current, pair != nil)
 	if !ok {
 		setStatus(resp, 461)
 		return
 	}
-	if sess == nil {
+	fresh := sess == nil
+	if fresh {
 		sess = newRecordSession(c, a)
+	}
+	var serverPorts [2]int
+	if kind == transportUDP {
+		// The pair takes this media's packets only from the ports offered.
+		sess.pair = pair
+		rtpFrom, rtcpFrom := udpAddr(c.peer, offer.ClientPort[0]), udpAddr(c.peer, offer.ClientPort[1])
+		if !c.srv.claimRecord(pair, sess, index, rtpFrom, rtcpFrom) {
+			if fresh {
+				sess.cancel()
+			}
+			setStatus(resp, 461)
+			return
+		}
+		serverPorts = pair.ports
 	}
 	t := sess.addTrack(index, a.desc.Media[index].Control, kind, offer)
 	if c.sess == nil {
@@ -244,33 +262,65 @@ func (c *serverConn) setupRecord(req *Request, resp *Response) {
 	}
 	setStatus(resp, 200)
 	r := Transport{Protocol: strings.ToUpper(offer.Protocol), Unicast: true, Mode: "record"}
-	if kind == transportTCP {
+	switch kind {
+	case transportTCP:
 		r.Interleaved = t.ch
+	case transportUDP, transportNone:
+		r.ClientPort, r.ServerPort = offer.ClientPort, serverPorts
 	}
 	resp.Header.Set("Transport", r.String())
 	resp.Header.Set("Session", sess.header())
 }
 
+// recordPair is the UDP pair a record session of this connection may use:
+// the server's when it reaches the peer, and only on the plain listener (a
+// record session over UDP on RTSPS would carry the media outside the TLS
+// connection in clear); nil otherwise.
+func (c *serverConn) recordPair() *udpPair {
+	if c.tls != nil {
+		return nil
+	}
+	return c.srv.udpFor(c.peer)
+}
+
 // recordTransport returns the first offer a record session takes: a unicast
-// RTP/AVP over TCP (interleaved) in mode record, with no destination but the
-// peer, and of the session's transport once it has one. RTP/SAVP (SRTP
-// record) and UDP are not taken.
-func recordTransport(offers []Transport, peer net.IP, current transportKind) (Transport, transportKind, bool) {
+// RTP/AVP in mode record, over TCP (interleaved) or, when udpOK, over UDP
+// from two distinct client ports; with no destination but the peer, and of
+// the session's transport once it has one. RTP/SAVP (SRTP record) is not
+// taken.
+func recordTransport(offers []Transport, peer net.IP, current transportKind, udpOK bool) (Transport, transportKind, bool) {
 	for _, o := range offers {
+		kind := profileKind(o.Protocol, false)
 		switch {
-		case !strings.EqualFold(o.Mode, "record"), o.Multicast:
-			continue
-		case !strings.EqualFold(o.Protocol, "RTP/AVP/TCP"):
+		case kind == transportNone, !strings.EqualFold(o.Mode, "record"), o.Multicast:
 			continue
 		case o.Destination != "" && !net.ParseIP(o.Destination).Equal(peer):
 			continue
-		case current != transportNone && current != transportTCP:
+		case current != transportNone && kind != current:
+			continue
+		case kind == transportUDP && (!udpOK || !recordPorts(o.ClientPort)):
 			continue
 		}
-		return o, transportTCP, true
+		return o, kind, true
 	}
 	return Transport{}, transportNone, false
 }
+
+// recordPorts reports whether client ports name two distinct sources: the
+// pair tells a record client's RTP from its RTCP by the port it comes from.
+func recordPorts(p [2]int) bool { return p[0] != 0 && p[1] != 0 && p[0] != p[1] }
+
+// recordTimedOut reports whether err, which ended the connection's loop, is
+// the session timeout of a UDP record session: its client sent no packet
+// and no request for SessionTimeout.
+func (c *serverConn) recordTimedOut(err error) bool {
+	return c.playing && c.sess.queue != nil && c.sess.kind == transportUDP && isTimeout(err)
+}
+
+// errRecordTimeout ends a UDP record session whose client went silent: a
+// publisher that stops sending has left, so the session ends as one torn
+// down.
+var errRecordTimeout = fmt.Errorf("rtsp: session: no packet within the session timeout: %w", ErrTeardown)
 
 // newRecordSession is a record session on the announced path, with one
 // track slot per announced media and the ANNOUNCE's grant.
