@@ -114,6 +114,13 @@ type ServerConfig struct {
 	// query of the connection's last authorized DESCRIBE when that was for
 	// the same path: players send SETUP to the Content-Base, which has none.
 	// A later SETUP of the session and PLAY are not asked again.
+	//
+	// With a handler that is a Recorder it is also asked for every ANNOUNCE
+	// whose SDP parses, before anything of it is kept: ok false answers 403,
+	// or 404 when grant is a RecordRefusal whose Status is 404. The grant of
+	// an admitted ANNOUNCE is kept on the record session its SETUP creates;
+	// that SETUP and RECORD are not asked again. Without a hook every
+	// ANNOUNCE is admitted with a nil grant.
 	Authorize func(AuthRequest) (grant any, ok bool)
 }
 
@@ -121,8 +128,12 @@ type ServerConfig struct {
 // Query is the raw query the request is authorized with, without its "?";
 // it may hold a credential and must not be logged.
 type AuthRequest struct {
-	Method string // "DESCRIBE" or "SETUP"
-	Path   string // normalised, as Handler.Describe gets it
+	// Method is "DESCRIBE", "SETUP" or, with a Recorder handler,
+	// "ANNOUNCE".
+	Method string
+	// Path is normalised, as Handler.Describe gets it; for an ANNOUNCE it is
+	// the announced path and Query its URL's query.
+	Path   string
 	Query  string
 	Remote net.Addr
 	TLS    bool
@@ -192,13 +203,20 @@ type ServerStats struct {
 	// Connections and Sessions are the open RTSP connections and the
 	// playing sessions.
 	Connections, Sessions int
+	// RecordSessions are the record sessions that RECORD started.
+	RecordSessions int
+	// RecordDropped counts packets of record sessions dropped because the
+	// session's queue (1024 packets) was full: its Recorder read too slowly.
+	RecordDropped uint64
 	// Rejected counts connections refused by a pending cap and requests
 	// answered 404 (unknown stream or track, or a session cap).
 	Rejected uint64
 	// ProtocolErrors counts malformed or oversized requests, bad CSeq
 	// headers, garbage skipped on the interleaved stream and RTCP from a
 	// session's client that is no client report (an RTCP compound led by
-	// an SR or RR). On an SRTP session it counts the client's RTCP that is
+	// an SR or RR). On a record session it counts the interleaved frames on
+	// a channel none of its tracks holds and RTP that does not parse; the
+	// client's RTCP is its media there, never an error. On an SRTP session it counts the client's RTCP that is
 	// neither SRTCP of the session's keys nor counted by one of the three
 	// SRTCP counters. An empty datagram on the RTCP port, a client's NAT
 	// punch, is not counted, here or in UDPStrangers.
@@ -228,11 +246,15 @@ type ServerStats struct {
 // listenerState counts one listener's connections; guarded by Server.mu.
 type listenerState struct{ pending, sessions int }
 
-// Server is an RTSP 1.0 server for playing clients (RFC 2326): one
+// Server is an RTSP 1.0 server for playing clients (RFC 2326) and, with a
+// handler that is a Recorder, for recording ones (ANNOUNCE, RECORD): one
 // goroutine per connection, one session per connection.
 type Server struct {
 	h   Handler
+	rec Recorder // h when it is a Recorder, else nil
 	cfg ServerConfig
+	// public is the Public header of OPTIONS and the Allow header of a 405.
+	public string
 
 	mu        sync.Mutex
 	closed    bool
@@ -247,16 +269,21 @@ type Server struct {
 
 	nRejected, nProtocol, nTimeouts, nStrangers, nTLSFailures atomic.Uint64
 	nSRTCPAuth, nSRTCPReplays, nSRTCPPlain                    atomic.Uint64
+	nRecordDropped                                            atomic.Uint64
 }
 
 // NewServer returns a server for h; Serve starts it.
 func NewServer(h Handler, cfg ServerConfig) *Server {
-	return &Server{
-		h: h, cfg: cfg.withDefaults(),
+	s := &Server{
+		h: h, cfg: cfg.withDefaults(), public: publicMethods,
 		listeners: map[net.Listener]struct{}{}, conns: map[*serverConn]struct{}{},
 		pendingIP: map[string]int{}, sessIP: map[string]int{}, sessPath: map[string]int{},
 		udpPeers: map[netip.AddrPort]*ServerSession{},
 	}
+	if rec, ok := h.(Recorder); ok {
+		s.rec, s.public = rec, recordMethods
+	}
+	return s
 }
 
 // Serve accepts connections on l until Close, then returns ErrServerClosed.
@@ -382,7 +409,7 @@ func peerKey(a net.Addr) (net.IP, string) {
 }
 
 // Close stops every listener, closes every session (playing sessions with
-// BYE, best effort), waits for every connection's goroutines and then
+// BYE, best effort, record sessions without), waits for every connection's goroutines and then
 // closes the UDP pair and waits for its readers. The connections are closed
 // concurrently: a TLS connection whose peer stopped reading takes 100 ms to
 // close (closeConn), and many of them must not add up. It is idempotent.
@@ -429,11 +456,15 @@ func (s *Server) Stats() ServerStats {
 	s.mu.Lock()
 	st := ServerStats{Connections: len(s.conns)}
 	for c := range s.conns {
-		if c.playing {
+		switch {
+		case c.playing && c.sess.queue != nil:
+			st.RecordSessions++
+		case c.playing:
 			st.Sessions++
 		}
 	}
 	s.mu.Unlock()
+	st.RecordDropped = s.nRecordDropped.Load()
 	st.Rejected = s.nRejected.Load()
 	st.ProtocolErrors = s.nProtocol.Load()
 	st.Timeouts = s.nTimeouts.Load()
@@ -549,6 +580,9 @@ type serverConn struct {
 	// srtcpBuf is scratch for unprotecting inbound SRTCP frames, made at the
 	// first one; used only by the connection's goroutine.
 	srtcpBuf []byte
+	// announced is the connection's admitted ANNOUNCE; used only by the
+	// connection's goroutine.
+	announced *announcedSDP
 }
 
 // describedSDP is a DESCRIBE answer: the normalised path, a deep copy of
@@ -779,13 +813,17 @@ func (c *serverConn) resync() error {
 // while its connection is open. Anything else on an RTCP channel is
 // counted as a protocol error; frames on other channels are dropped. On an
 // SRTP session the channel names the track, and srtcpIn judges the frame
-// under that track's key.
+// under that track's key. A record session's frames are its media
+// (readRecordFrame).
 func (c *serverConn) readFrame() error {
 	var h [4]byte
 	if _, err := io.ReadFull(c.br, h[:]); err != nil {
 		return fmt.Errorf("rtsp: read frame: %w", err)
 	}
 	n := int(binary.BigEndian.Uint16(h[2:]))
+	if c.sess != nil && c.sess.queue != nil {
+		return c.readRecordFrame(int(h[1]), n)
+	}
 	var t *serverTrack
 	if c.sess != nil {
 		t = c.sess.rtcpTrack(int(h[1]))
@@ -896,7 +934,7 @@ func (c *serverConn) handle(req *Request) error {
 		switch req.Method {
 		case "OPTIONS":
 			setStatus(resp, 200)
-			resp.Header.Set("Public", publicMethods)
+			resp.Header.Set("Public", c.srv.public)
 		case "DESCRIBE":
 			c.describe(req, resp)
 		case "SETUP":
@@ -910,9 +948,18 @@ func (c *serverConn) handle(req *Request) error {
 			stop = after != nil
 		case "PAUSE":
 			setStatus(resp, 455)
-		case "RECORD", "ANNOUNCE":
-			setStatus(resp, 405)
-			resp.Header.Set("Allow", publicMethods)
+		case "ANNOUNCE":
+			if c.srv.rec == nil {
+				c.notAllowed(resp)
+				break
+			}
+			c.announce(req, resp)
+		case "RECORD":
+			if c.srv.rec == nil {
+				c.notAllowed(resp)
+				break
+			}
+			after = c.record(req, resp)
 		default:
 			setStatus(resp, 501)
 		}
@@ -931,6 +978,12 @@ func (c *serverConn) handle(req *Request) error {
 		return errStop
 	}
 	return nil
+}
+
+// notAllowed answers 405 with the server's methods.
+func (c *serverConn) notAllowed(resp *Response) {
+	setStatus(resp, 405)
+	resp.Header.Set("Allow", c.srv.public)
 }
 
 func (c *serverConn) describe(req *Request, resp *Response) {
@@ -1045,6 +1098,10 @@ func (c *serverConn) sessionOK(req *Request) bool {
 }
 
 func (c *serverConn) setup(req *Request, resp *Response) {
+	if c.srv.rec != nil && ((c.sess != nil && c.sess.queue != nil) || offersRecord(req.Header.Get("Transport"))) {
+		c.setupRecord(req, resp)
+		return
+	}
 	if req.Header.Get("Session") != "" {
 		if !c.sessionOK(req) {
 			setStatus(resp, 454)
@@ -1172,7 +1229,8 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 // play answers PLAY; the returned func starts the handler once the
 // response is out.
 func (c *serverConn) play(req *Request, resp *Response) func() {
-	if c.sess == nil {
+	if c.sess == nil || c.sess.queue != nil {
+		// No session, or a record session: nothing to play.
 		setStatus(resp, 455)
 		return nil
 	}

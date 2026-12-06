@@ -67,6 +67,12 @@ type ServerSession struct {
 	grant any
 	used  [256]bool // interleaved channels in use
 	pair  *udpPair  // the server's UDP pair (UDP)
+	// queue holds a record session's packets for ReadPacket; nil on a
+	// playing session, which is how a record session is told apart.
+	// announced is its ANNOUNCE's SDP, controls without any query. Both are
+	// set before the session is reachable.
+	queue     chan Packet
+	announced Description
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -221,7 +227,8 @@ func (s *ServerSession) end(err error) {
 }
 
 // Grant returns what ServerConfig.Authorize returned for the SETUP that
-// created the session; nil without a hook. The hook was given the
+// created the session, or for the ANNOUNCE of a record session; nil without
+// a hook. The hook was given the
 // connection's address and whether it is RTSPS: a handler that needs them
 // puts them in its grant.
 func (s *ServerSession) Grant() any { return s.grant }
@@ -246,6 +253,67 @@ func (s *ServerSession) TrackDescs() []TrackDesc { return copyDescs(s.descs) }
 
 // UDP reports whether the session plays over UDP.
 func (s *ServerSession) UDP() bool { return s.kind == transportUDP }
+
+// Recording reports whether the session is a record session: set up with
+// mode=record after an ANNOUNCE.
+func (s *ServerSession) Recording() bool { return s.queue != nil }
+
+// Announced returns a deep copy of a record session's announced SDP, every
+// control URL without any query; the zero Description on a playing session.
+func (s *ServerSession) Announced() Description { return copyDescription(s.announced) }
+
+// ReadPacket returns the next packet the client of a record session sent,
+// in arrival order, waiting for one until ctx ends or the session ends.
+// Packets still queued when the session ends are returned first; then it
+// returns the session's Err: ErrTeardown after the client's TEARDOWN. It
+// fails at once on a playing session. Packets are not shared: the caller
+// owns them.
+func (s *ServerSession) ReadPacket(ctx context.Context) (Packet, error) {
+	if s.queue == nil {
+		return Packet{}, errors.New("rtsp: read packet: not a record session")
+	}
+	select {
+	case p := <-s.queue:
+		return p, nil
+	default:
+	}
+	select {
+	case p := <-s.queue:
+		return p, nil
+	case <-s.done:
+	case <-ctx.Done():
+		select {
+		case <-s.done:
+			// The session's own context ends with it: its end is the cause.
+		default:
+			return Packet{}, fmt.Errorf("rtsp: read packet: %w", ctx.Err())
+		}
+	}
+	select {
+	case p := <-s.queue:
+		return p, nil
+	default:
+		return Packet{}, s.Err()
+	}
+}
+
+// DiscardQueued empties a record session's queue without blocking and
+// returns how many packets it dropped; 0 on a playing session. It is safe
+// while the connection keeps queueing: it takes at most one queue's worth
+// (1024), so it ends however fast packets arrive, and what arrives during
+// the call may be dropped too or stay for the next ReadPacket.
+func (s *ServerSession) DiscardQueued() int {
+	n := 0
+	for n < cap(s.queue) {
+		select {
+		case <-s.queue:
+			n++
+		default:
+			return n
+		}
+	}
+	return n
+}
 
 // Origin returns the SSRC, first sequence number and timestamp base of a
 // set-up track, or zeros for any other.
@@ -291,6 +359,9 @@ func (s *ServerSession) Err() error {
 // (srtp.ErrExhausted), and equally a packet the context refuses.
 func (s *ServerSession) WritePackets(track int, ps []*rtp.Packet) error {
 	t := s.track(track)
+	if s.queue != nil {
+		return errors.New("rtsp: write packets: record session")
+	}
 	if t == nil {
 		return fmt.Errorf("rtsp: write packets: track %d not set up", track)
 	}
@@ -451,7 +522,8 @@ func (s *ServerSession) writeFailed(err error) error {
 // compound RTCP packet of the track's last sender report (or an empty
 // receiver report) + SDES + BYE on the track's RTCP channel or to the
 // client's RTCP port, then closes the connection. On an SRTP session the
-// compound leaves as SRTCP.
+// compound leaves as SRTCP. A record session sends no BYE: it closes the
+// connection only.
 //
 // A TCP BYE is bounded by the close budget, 500 ms (or the WriteTimeout when
 // shorter): a writer blocked on the connection's full send buffer is cut
@@ -481,7 +553,7 @@ func (s *ServerSession) Close() {
 		// and a TLS connection closed with a write in flight sends no
 		// close_notify.
 		locked := c.lockWriteBy(now.Add(budget/2), deadline)
-		if locked && s.Err() == nil {
+		if locked && s.Err() == nil && s.queue == nil {
 			s.sendByeLocked(deadline)
 		}
 		s.end(ErrSessionClosed)
