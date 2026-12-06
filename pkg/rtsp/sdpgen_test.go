@@ -26,6 +26,55 @@ func genTracks() []TrackDesc {
 	}
 }
 
+// genIDs are genTracks' internal IDs, which must not reach the SDP.
+var genIDs = []string{"4242", "4243", "4244"}
+
+// sdpIDLeak returns the first line of body that holds one of ids, or "".
+// Every line is searched but for the o= line's session id and version: they
+// are random decimal numbers that can hold an ID by chance.
+func sdpIDLeak(body []byte, ids []string) string {
+	for line := range strings.SplitSeq(string(body), "\r\n") {
+		search := line
+		if f := strings.Fields(line); strings.HasPrefix(line, "o=") && len(f) == 6 {
+			search = strings.Join([]string{f[0], f[3], f[4], f[5]}, " ")
+		}
+		for _, id := range ids {
+			if strings.Contains(search, id) {
+				return line
+			}
+		}
+	}
+	return ""
+}
+
+// TestSDPIDLeak checks sdpIDLeak: it finds an ID anywhere but in the o=
+// line's session id and version, and BuildSDP's random session ids never
+// trip it.
+func TestSDPIDLeak(t *testing.T) {
+	for body, want := range map[string]bool{
+		"v=0\r\no=- 2484244548443202376 4243 IN IP4 127.0.0.1\r\ns=x\r\n": false,
+		"o=- 1 0 IN IP4 h4242.example\r\n":                                true,
+		"o=4242 1 0 IN IP4 127.0.0.1\r\n":                                 true,
+		"m=video 0 RTP/AVP 4242\r\n":                                      true,
+		"a=control:trackID=4244\r\n":                                      true,
+		"a=control:rtsp://h/live/s/4243\r\n":                              true,
+		"a=fmtp:96 x=4242\r\n":                                            true,
+	} {
+		if got := sdpIDLeak([]byte(body), genIDs) != ""; got != want {
+			t.Errorf("%q: leak %v, want %v", body, got, want)
+		}
+	}
+	for range 2000 {
+		body, err := BuildSDP("127.0.0.1", genTracks())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line := sdpIDLeak(body, genIDs); line != "" {
+			t.Fatalf("leak reported in %q:\n%s", line, body)
+		}
+	}
+}
+
 func TestBuildSDPRoundTrip(t *testing.T) {
 	body, err := BuildSDP("127.0.0.1", genTracks())
 	if err != nil {
@@ -35,10 +84,8 @@ func TestBuildSDPRoundTrip(t *testing.T) {
 	if err := sd.Unmarshal(body); err != nil {
 		t.Fatalf("pion rejects: %v\n%s", err, body)
 	}
-	for _, id := range []string{"4242", "4243", "4244"} {
-		if strings.Contains(string(body), id) {
-			t.Fatalf("ID leaked (%q):\n%s", id, body)
-		}
+	if line := sdpIDLeak(body, genIDs); line != "" {
+		t.Fatalf("ID leaked in %q:\n%s", line, body)
 	}
 	d, err := ParseSDP(body, "rtsp://h/live/s/")
 	if err != nil {
