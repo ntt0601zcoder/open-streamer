@@ -291,5 +291,11 @@ func TestConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	e.reg.Close()
+	e.reg.Close() // closes every parked publisher: no reader took any
+	require.Eventually(t, func() bool {
+		e.svc.mu.Lock()
+		defer e.svc.mu.Unlock()
+		return len(e.svc.live) == 0
+	}, waitFor, time.Millisecond)
+	e.waitPublishes(t, 0)
 }

@@ -176,3 +176,33 @@ func TestRun(t *testing.T) {
 	}
 	assert.True(t, e.svc.stopped.Load())
 }
+
+// A runtime stream replaced by a configured stream of its name between the
+// reaper's list and its retire keeps its slot: the configured stream's
+// reader still takes publishers (guards Reap's IsRuntime re-check).
+func TestReapSkipsReplaced(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.Resolve(req(sessions.RTMP, "cams/g1", ""))
+	require.NoError(t, err)
+	slot, err := e.reg.Attach("cams-g1", true)
+	require.NoError(t, err)
+	t.Cleanup(slot.Close)
+	e.clk.Add(IdleTimeout + time.Second)
+
+	e.streams.afterRuntime = func() { // an apply replaces it now
+		e.streams.mu.Lock()
+		delete(e.streams.runtime, "cams-g1")
+		e.streams.configured["cams-g1"] = configuredStream("cams-g1", "cams", false)
+		e.streams.afterRuntime = nil
+		e.streams.mu.Unlock()
+	}
+	e.svc.Reap(e.clk.Now())
+	assert.Empty(t, e.streams.stopCalls())
+	assert.False(t, e.reg.Busy("cams-g1"), "not retired")
+	tk, err := e.svc.Resolve(req(sessions.RTMP, "cams/g1", tok(t, "cams-g1", "")))
+	require.NoError(t, err)
+	require.NoError(t, e.svc.Publish(tk, newPub("rtmp")))
+	got, err := nextWithin(slot, waitFor)
+	require.NoError(t, err)
+	assert.Equal(t, "rtmp", got.Protocol())
+}

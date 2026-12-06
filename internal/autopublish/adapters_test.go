@@ -88,6 +88,7 @@ func TestRTMPResolver(t *testing.T) {
 	pc, sc := rtmpConn(t, "x/hd/r1")
 	require.True(t, sink.Offer(sc))
 	assert.True(t, sink.Busy(time.Now()), "the registry's: parked")
+	assert.InDelta(t, 1, e.refused(t, sessions.RTMP, "busy"), 0, "a busy answer is counted")
 	recs := e.publishes()
 	require.Len(t, recs, 1)
 	assert.Equal(t, sessions.RTMP, recs[0].Output)
@@ -559,4 +560,69 @@ func TestRecordEdges(t *testing.T) {
 	c.do("TEARDOWN", "rtsp://"+addr+"/cams/q", "")
 	wait()
 	e.waitPublishes(t, 1)
+}
+
+// A publisher that arrives between Resolve and the listener's Busy makes
+// the listener reject the push without an offer: the sink's busy answer
+// is counted once.
+func TestRTMPBusyAtSinkCounted(t *testing.T) {
+	e := newEnv(t)
+	sink, ok := e.svc.RTMP().Resolve("cams/nb", "", tcpRemote, false)
+	require.True(t, ok)
+	tk, err := e.svc.Resolve(req(sessions.SRT, "cams/nb", ""))
+	require.NoError(t, err)
+	require.NoError(t, e.svc.Publish(tk, newPub("srt")))
+	assert.InDelta(t, 0, e.refused(t, sessions.RTMP, "busy"), 0)
+	assert.True(t, sink.Busy(time.Now()))
+	assert.InDelta(t, 1, e.refused(t, sessions.RTMP, "busy"), 0)
+}
+
+// A record session that sends nothing is closed after the idle window,
+// and its session ends.
+func TestRecordSilentClosed(t *testing.T) {
+	e := newEnv(t)
+	e.svc.recordIdle = 300 * time.Millisecond
+	h := &rtspHandler{Recorder: e.svc.Recorder(), recorded: make(chan struct{}, 4)}
+	srv := rtsp.NewServer(h, rtsp.ServerConfig{Authorize: e.svc.Announce})
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	addr := ln.Addr().String()
+
+	record := func(path string) *rtspClient {
+		c := dialRTSP(t, addr)
+		base := "rtsp://" + addr + "/" + path
+		require.Equal(t, 200, c.announce(base+"?token="+tok(t, "cam7", "")))
+		resp := c.do("SETUP", base+"/streamid=0", "", "Transport", "RTP/AVP/TCP;unicast;interleaved=0-1;mode=record")
+		require.Equal(t, 200, resp.StatusCode)
+		s, err := rtsp.ParseSession(resp.Header.Get("Session"))
+		require.NoError(t, err)
+		c.sess = s.ID
+		require.Equal(t, 200, c.do("RECORD", base, "").StatusCode)
+		return c
+	}
+
+	// A configured stream: the reaper never ends it, only the idle window.
+	start := time.Now()
+	record("live/cam7")
+	e.waitPublishes(t, 1)
+	select {
+	case <-h.recorded:
+	case <-time.After(waitFor):
+		t.Fatal("the silent record session was not closed")
+	}
+	assert.GreaterOrEqual(t, time.Since(start), 300*time.Millisecond, "not before the window")
+	e.waitPublishes(t, 0)
+	require.Eventually(t, func() bool { return len(e.endedReasons()["cam7"]) == 1 }, waitFor, time.Millisecond)
+}
+
+// The idle test reads the later of the last packet and the offer.
+func TestRecordStale(t *testing.T) {
+	offered := t0
+	assert.False(t, stale(time.Time{}, offered, t0.Add(IdleTimeout), IdleTimeout), "a whole window from the offer")
+	assert.True(t, stale(time.Time{}, offered, t0.Add(IdleTimeout+1), IdleTimeout))
+	assert.False(t, stale(t0.Add(time.Minute), offered, t0.Add(time.Minute+IdleTimeout), IdleTimeout), "a packet restarts it")
+	assert.True(t, stale(t0.Add(time.Minute), offered, t0.Add(time.Minute+IdleTimeout+1), IdleTimeout))
 }

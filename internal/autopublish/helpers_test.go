@@ -108,6 +108,9 @@ type fakeStreams struct {
 	entered    chan string   // StartRuntime sends its name first, when set
 	block      chan struct{} // StartRuntime then waits for it, when set
 	onEnd      func(name, template, reason string, seq uint64)
+	// afterRuntime, when set, runs once Runtime built its list, outside
+	// the lock: the set changes between the list and what follows.
+	afterRuntime func()
 }
 
 func publishInputs() []spec.Input { return []spec.Input{{URL: spec.PublishURL}} }
@@ -167,10 +170,14 @@ func (f *fakeStreams) IsRuntime(name string) bool {
 
 func (f *fakeStreams) Runtime() []stream.RuntimeInfo {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	out := make([]stream.RuntimeInfo, 0, len(f.runtime))
 	for _, ri := range f.runtime {
 		out = append(out, ri)
+	}
+	after := f.afterRuntime
+	f.mu.Unlock()
+	if after != nil {
+		after()
 	}
 	return out
 }

@@ -41,9 +41,15 @@ type rtmpSink struct {
 }
 
 // Busy is the slot's Busy, except for a grant with a token ID, which may
-// replace a parked publisher of the same ID: the offer decides.
+// replace a parked publisher of the same ID: the offer decides. The
+// listener asks it once per sink and rejects a busy one without an
+// offer, so a true answer is counted busy here.
 func (k rtmpSink) Busy(time.Time) bool {
-	return !replaces(k.t.Grant) && k.s.reg.Busy(k.t.Name)
+	busy := !replaces(k.t.Grant) && k.s.reg.Busy(k.t.Name)
+	if busy {
+		k.s.sess.CountRefusedPublish(k.t.Grant.Output, refuseBusy)
+	}
+	return busy
 }
 
 // Offer publishes conn's publisher. A refusal closes it and is false;

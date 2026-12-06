@@ -134,7 +134,10 @@ type Service struct {
 	log     *slog.Logger
 
 	srtSlots chan struct{} // the SRT requests being answered
-	stopped  atomic.Bool   // Run's context ended
+	// recordIdle is how long a record session may send nothing before
+	// Record closes its publisher (IdleTimeout; tests shorten it).
+	recordIdle time.Duration
+	stopped    atomic.Bool // Run's context ended
 
 	mu      sync.Mutex
 	live    map[string]map[*pubSession]struct{} // the live publish sessions, by stream
@@ -164,12 +167,13 @@ func New(opt Options) *Service {
 	s := &Service{
 		streams: opt.Streams, sess: opt.Sessions, reg: opt.Registry, apps: opt.Apps,
 		onStart: opt.OnStart, now: opt.Now, log: opt.Logger,
-		srtSlots: make(chan struct{}, maxSRTPending),
-		live:     map[string]map[*pubSession]struct{}{},
-		runtime:  map[string]*rtState{},
-		created:  map[string]uint64{},
-		ended:    map[string]*[numEnds]uint64{},
-		labels:   map[string]struct{}{},
+		srtSlots:   make(chan struct{}, maxSRTPending),
+		recordIdle: IdleTimeout,
+		live:       map[string]map[*pubSession]struct{}{},
+		runtime:    map[string]*rtState{},
+		created:    map[string]uint64{},
+		ended:      map[string]*[numEnds]uint64{},
+		labels:     map[string]struct{}{},
 	}
 	if s.now == nil {
 		s.now = time.Now

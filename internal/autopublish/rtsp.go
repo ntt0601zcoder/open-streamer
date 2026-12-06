@@ -3,6 +3,7 @@ package autopublish
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
@@ -44,20 +45,46 @@ type recorder struct{ s *Service }
 // Record publishes the record session sess with the Ticket its ANNOUNCE
 // was granted, and returns when its publisher ends or ctx does (the
 // session ended): the server then ends the session. A session without a
-// Ticket, or whose offer is refused, returns at once.
+// Ticket, or whose offer is refused, returns at once. A session that
+// sends nothing for IdleTimeout since its offer or its last packet has
+// its publisher closed: the server times no TCP record session out
+// (pkg/rtsp's Recorder contract). The window is on the wall clock, as the
+// pump's LastUnit is.
 func (r recorder) Record(ctx context.Context, sess *rtsp.ServerSession) {
 	t, ok := sess.Grant().(Ticket)
 	if !ok {
 		return
 	}
 	p := publish.NewRTP(sess) //nolint:contextcheck // the pump outlives Record: it ends at Close or with the session, and ctx ending closes it below
+	offered := time.Now()
 	if r.s.Publish(t, p) != nil {
 		_ = p.Close()
 		return
 	}
-	select {
-	case <-p.Done():
-	case <-ctx.Done():
-		_ = p.Close()
+	idle := r.s.recordIdle
+	tk := time.NewTicker(max(idle/4, time.Millisecond))
+	defer tk.Stop()
+	for {
+		select {
+		case <-p.Done():
+			return
+		case <-ctx.Done():
+			_ = p.Close()
+			return
+		case now := <-tk.C:
+			if stale(p.LastUnit(), offered, now, idle) {
+				_ = p.Close()
+				return
+			}
+		}
 	}
+}
+
+// stale reports whether a record session whose newest packet arrived at
+// last, offered at offered, has sent nothing for more than idle at now.
+func stale(last, offered, now time.Time, idle time.Duration) bool {
+	if offered.After(last) {
+		last = offered
+	}
+	return now.Sub(last) > idle
 }
