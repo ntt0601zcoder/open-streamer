@@ -2243,7 +2243,10 @@ encoded audio is refused (`transcode.audio: encoding audio needs
 transcode.renditions; add a copy rendition to keep the source video`), and
 so is a watermark that draws (`transcode.watermark: needs
 transcode.renditions`). A stream with renditions and no `audio` encodes
-AAC with the defaults, as before.
+AAC with the defaults, as before. So under a template whose
+`transcode.audio` encodes, `transcode: {renditions: []}` alone is
+refused, since the stream still inherits that audio: turn the ladder off
+with `transcode: {renditions: [], audio: {copy: true}}`.
 
 > **Writing `outputs` replaces the template's protection.** `outputs` is
 > one unit, with `push`, `play_auth` and `srt_passphrase` inside it. A
@@ -2653,9 +2656,11 @@ connected**. The publisher is parked for up to 15 s while the next build
 starts, and the new build continues it with no new handshake and no new
 publish session:
 
-- **RTMP** loses nothing: TCP holds the encoder while nobody reads, so the
-  stream resumes **behind live by the length of the pause**, and stays so
-  until the publisher reconnects.
+- **RTMP**: the publisher's reader drops nothing, since TCP holds the
+  encoder while nobody reads; the new build starts at the first key frame
+  after the last frame the old one took, so the rest of that frame's group
+  of pictures is not played. The stream resumes **behind live by the
+  length of the pause**, and stays so until the publisher reconnects.
 - **SRT and RTSP** lose what arrived beyond their queues during the pause
   and resume live after **one discontinuity**. An SRT publisher whose pause
   dropped nothing resumes late by at most that queue, as RTMP does.

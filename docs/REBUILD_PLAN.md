@@ -2882,7 +2882,7 @@ M6.5's rulings are in its plan (and X13 in
 - R-TP11: `rtmpsrv.RegisterResolver`, the publish twin of `PlayGate`, asked in `reserve` when no exact route matches.
 - R-TP12: SRT publish on the shared listener, both stream ID forms, unencrypted, answered outside the accept loop (16 at once); publish and read keys redacted.
 - R-TP13: RTSP `ANNOUNCE`, `SETUP` with `mode=record` and `RECORD`, TCP everywhere and UDP on the plain listener; `rtspplay` forwards.
-- R-TP14: `internal/publish`: pumps of `PumpDepth` units, slots, park (5 s) and re-park (15 s), takeover after 2 s, replacement by token ID of a parked publisher, the hand-over (RTMP replays its configuration and loses nothing; TS and RTP discard and resync), `Retire`.
+- R-TP14: `internal/publish`: pumps of `PumpDepth` units, slots, park (5 s) and re-park (15 s), takeover after 2 s, replacement by token ID of a parked publisher, the hand-over (RTMP replays its configuration and its pump drops nothing, the new generation starting at the next key frame; TS and RTP discard and resync), `Retire`.
 - R-TP15: publish sessions (`direction`), `AuthorizePublish`, `OpenPublish`, the hold without the protocol, `Forget` of ended names.
 - R-TP16: the API: `runtime` in the list, `/resolved`, `template` and `runtime` in the status, `PUT` of a runtime name, `DELETE` 409 `runtime_stream`, publish tokens minted by editors only.
 - R-TP17: every DVR lookup reads the resolved stream; a runtime stream records and serves `/dvr/` while it exists; an archive follows the current `play_auth`.
