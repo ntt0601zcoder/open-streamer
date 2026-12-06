@@ -65,9 +65,12 @@ const (
 	m62Read = 15 * time.Second
 	// m62Span is the media a conform read of a rolling playlist captures.
 	m62Span = 6 * time.Second
-	// m62Seg is the packager's target, one segment: the tolerance of a
-	// range's bounds against the playlists over it.
+	// m62Seg is the packager's target, one segment.
 	m62Seg = 2 * time.Second
+	// m62Bound is the tolerance of a range's or a gap's bounds against the
+	// entries a playlist lists there: they differ by the audio's lead over
+	// the video (observed within 20 ms).
+	m62Bound = 300 * time.Millisecond
 	// m62Peer is the deadline of every peer run.
 	m62Peer = 30 * time.Second
 	// m62HookSecret signs the webhooks of the scenarios that have them.
@@ -381,12 +384,14 @@ func (m *m62) v0(t *testing.T, name, q string) (hls.MediaPlaylist, []m62Entry) {
 }
 
 // checkTimeline requires the document's timeline to be consistent and
-// exact: oldest and newest are the first range's start and the last
-// range's end, each gap lies between two consecutive ranges, and each
-// range's bounds are the wall start of the first entry and the wall end of
-// the last entry that the range playlist over it lists, within a segment
-// (the newest range's end only when nothing is recording: it moves). A
-// range playlist lists no hole.
+// exact. Consistent: oldest and newest are the first range's start and the
+// last range's end, and each gap, over 1 s, lies between two consecutive
+// ranges. Exact: the rolling playlist over the whole recording
+// (v0.m3u8?window=7200, asked for nothing the document says) split at its
+// holes (over 1 s of wall between two entries) has one run per range, and
+// each run's first entry starts and last entry ends within m62Bound of its
+// range's bounds (the newest range's end only when nothing is recording:
+// it moves).
 func (m *m62) checkTimeline(t *testing.T, in api.DVRInfo) {
 	t.Helper()
 	require.NotEmpty(t, in.Ranges, "%s", m62Show(in))
@@ -399,18 +404,20 @@ func (m *m62) checkTimeline(t *testing.T, in api.DVRInfo) {
 		assert.Equal(t, in.Ranges[i+1].From.Time(), g.End.Time(), "gap %d ends where range %d starts", i, i+1)
 		assert.Greater(t, g.End.Time().Sub(g.Start.Time()), time.Second, "gap %d is over 1 s", i)
 	}
+	_, es := m.v0(t, m62Name, "window=7200")
+	require.NotEmpty(t, es)
+	cuts := append(append([]int{0}, m62Jumps(es)...), len(es))
+	runs := len(cuts) - 1
+	require.Len(t, in.Ranges, runs, "one range per run of the rolling playlist; %s", m62Show(in))
 	for i, r := range in.Ranges {
+		first, last := es[cuts[i]], es[cuts[i+1]-1]
 		from, to := r.From.Time(), r.To.Time()
-		_, es := m.v0(t, m62Name, m62Cover(from, to))
-		require.NotEmpty(t, es)
-		first, last := es[0], es[len(es)-1]
-		t.Logf("range %d [%s, %s]: its playlist lists %d entries [%s, %s]", i, m62Stamp(from), m62Stamp(to),
-			len(es), m62Stamp(first.start), m62Stamp(last.end()))
-		assert.WithinDuration(t, from, first.start, m62Seg, "range %d starts at its first entry", i)
+		t.Logf("range %d [%s, %s]: its run lists %d entries [%s, %s]", i, m62Stamp(from), m62Stamp(to),
+			cuts[i+1]-cuts[i], m62Stamp(first.start), m62Stamp(last.end()))
+		assert.WithinDuration(t, from, first.start, m62Bound, "range %d starts at its run's first entry", i)
 		if i < len(in.Ranges)-1 || !in.Recording {
-			assert.WithinDuration(t, to, last.end(), m62Seg, "range %d ends at its last entry", i)
+			assert.WithinDuration(t, to, last.end(), m62Bound, "range %d ends at its run's last entry", i)
 		}
-		assert.Empty(t, m62Jumps(es), "range %d's playlist spans no hole", i)
 	}
 }
 
@@ -676,7 +683,7 @@ func TestM62Range(t *testing.T) {
 	p, es := m62Entries(t, before)
 	assert.Equal(t, "VOD", p.Type)
 	assert.True(t, p.Ended)
-	assert.WithinDuration(t, from, es[0].start, m62Seg, "the range starts at the oldest")
+	assert.WithinDuration(t, from, es[0].start, m62Bound, "the range starts at the oldest")
 	mpd, err := dash.Parse(m.body(t, mpdURL))
 	require.NoError(t, err)
 	assert.Equal(t, "static", mpd.Type)
@@ -766,20 +773,18 @@ func (m *m62) across(t *testing.T, in api.DVRInfo, at time.Time, aligned bool) (
 }
 
 // m62Hole requires that the range playlist es spans exactly one hole, the
-// gap g (within a segment), opened by a discontinuity, with nothing listed
-// inside it (within 250 ms: a range's walls and its entries' differ by the
-// audio's lead).
+// gap g (its edges within m62Bound), opened by a discontinuity, with
+// nothing listed inside it (within m62Bound too).
 func m62Hole(t *testing.T, es []m62Entry, g api.DVRGap) {
 	t.Helper()
 	jumps := m62Jumps(es)
 	require.Len(t, jumps, 1, "one hole in the range playlist")
 	j := jumps[0]
 	assert.True(t, es[j].disc, "the entry after the hole opens a discontinuity")
-	assert.WithinDuration(t, g.Start.Time(), es[j-1].end(), m62Seg, "the hole starts where the gap starts")
-	assert.WithinDuration(t, g.End.Time(), es[j].start, m62Seg, "the hole ends where the gap ends")
+	assert.WithinDuration(t, g.Start.Time(), es[j-1].end(), m62Bound, "the hole starts where the gap starts")
+	assert.WithinDuration(t, g.End.Time(), es[j].start, m62Bound, "the hole ends where the gap ends")
 	for i, e := range es {
-		const slack = 250 * time.Millisecond
-		inside := e.end().After(g.Start.Time().Add(slack)) && e.start.Before(g.End.Time().Add(-slack))
+		inside := e.end().After(g.Start.Time().Add(m62Bound)) && e.start.Before(g.End.Time().Add(-m62Bound))
 		assert.False(t, inside, "entry %d (%s, %s) lies inside the gap", i, e.uri, m62Stamp(e.start))
 	}
 }
