@@ -235,7 +235,13 @@ jobs:
   # source; the other M5d scenarios run in the test job. M6.1's ffmpeg
   # scenario (TestM61FFmpeg, about 12 s, ffmpeg only) runs here so that
   # apt's ffmpeg on arm64 writes the MP4, MOV and M4V files it plays; the
-  # other M6.1 scenarios run in the test job.
+  # other M6.1 scenarios run in the test job. M6.5's two scenarios that need
+  # the child run here too: TestAutopublishInheritance (about 18 s, the
+  # child only: four ladders resolved from one template) and
+  # TestAutopublishSurvivesRebuild (about 15 s: apt's ffmpeg publishes over
+  # RTMP, SRT and RTSP to a transcoding template whose rendition edit
+  # rebuilds the three runtime streams with their publishers kept); the
+  # other auto-publish scenarios need no child and run in the test job.
   transcode-e2e-arm64:
     needs: transcoder-arm64
     runs-on: ubuntu-24.04-arm
@@ -243,7 +249,7 @@ jobs:
       OS_REQUIRE_PEERS: "1"
       OS_TRANSCODE_E2E_ARM: "1"
       E2E_PKGS: ./internal/e2e/ ./internal/transcode/
-      E2E_TESTS: TestM4aMatrix TestM4aKeyframesAligned TestM4aRespawn TestM4bMatrix TestM4bRespawn TestM4bSwitchTS TestM4bRungGap TestSupervisorRealChild TestM4cWatermarkEveryRung TestM4cWatermarkABR TestM4cThumbnailsTranscoded TestM4cThumbnailsPassthrough TestM4cThumbnailsCopyVideo TestM4cFrozen TestM5aLadder TestM5b1ReplaceInputsLadder TestM5b1Assets TestM5b1NoFallback TestM5b2AudioLanguageLadder TestM5c1FFmpeg TestM5c2aSRTFFmpeg TestM5c2bFFmpeg TestM5dFFmpeg TestM61FFmpeg
+      E2E_TESTS: TestM4aMatrix TestM4aKeyframesAligned TestM4aRespawn TestM4bMatrix TestM4bRespawn TestM4bSwitchTS TestM4bRungGap TestSupervisorRealChild TestM4cWatermarkEveryRung TestM4cWatermarkABR TestM4cThumbnailsTranscoded TestM4cThumbnailsPassthrough TestM4cThumbnailsCopyVideo TestM4cFrozen TestM5aLadder TestM5b1ReplaceInputsLadder TestM5b1Assets TestM5b1NoFallback TestM5b2AudioLanguageLadder TestM5c1FFmpeg TestM5c2aSRTFFmpeg TestM5c2bFFmpeg TestM5dFFmpeg TestM61FFmpeg TestAutopublishInheritance TestAutopublishSurvivesRebuild
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

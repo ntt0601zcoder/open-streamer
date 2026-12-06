@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +27,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/server"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
@@ -51,9 +54,11 @@ import (
 // fixture, h264_aac.ts over RTMP and SRT and h264_aac.mp4 over RTSP
 // (ffmpeg cannot copy the TS's ADTS audio into RTSP: Task 0, P1). Every
 // ffmpeg run has a deadline of apPeer and is killed with its process group
-// (internal/testpeer). The waits poll with a deadline; the two real-time
-// rules, the 30 s idle end (Lifecycle) and a token's 5 s expiry (Expiry),
-// are waited for in real time.
+// (internal/testpeer). The waits poll with a deadline. Four rules run on
+// clocks no e2e test can reach (sessions.KickHold is a constant, and the
+// publish slots read their own clock), so they are waited for in real
+// time: the 30 s idle end (Lifecycle, and Churn before its reaper pass), a
+// token's 5 s expiry (Expiry), and the kick's 60 s hold (Kick).
 
 const (
 	// apSecret is the token secret of the scenarios' servers, and
@@ -65,9 +70,10 @@ const (
 	// apUp bounds a runtime stream's start, from its publisher's start to
 	// the stream running with both tracks (R-TP1.3: 10 s).
 	apUp = 10 * time.Second
-	// apEnd bounds the end of a publisher's connection after a kick, a
-	// revoke or an expiry (R-TP1.6: 2 s), plus the time ffmpeg takes to
-	// see it and exit.
+	// apEnd bounds the end of a publish session after a kick, a revoke or
+	// an expiry (R-TP1.6: 2 s), from the cause to its session.ended. The
+	// waits for ffmpeg's own exit give it 3 s more, to see the closed
+	// connection and exit.
 	apEnd = 2 * time.Second
 )
 
@@ -591,22 +597,38 @@ func apUpdated(t *testing.T, ev events.Event) string {
 	return m63Of(t, ev).Applied
 }
 
+// apPassFrames is more video frames than one pass of the looped fixture
+// holds (150: 6.02 s at 25 fps, a key frame every second): a tap with
+// more holds a whole pass, from which apCycle learns the frames' order.
+const apPassFrames = 151
+
+// apRebuildRow is one publisher of TestAutopublishSurvivesRebuild.
+type apRebuildRow struct {
+	proto, path, name string
+	// whole: the protocol loses nothing (RTMP), so the new generation
+	// starts at the first key frame after the old one's last frame; the
+	// others resume after one discontinuity.
+	whole bool
+}
+
 // TestAutopublishSurvivesRebuild is R-TP1.7 and R-TP14 on a transcoding
-// template: ffmpeg publishes cams/cam1 over RTMP and cams/cam2 over SRT
-// (publish: form); a template edit of one rendition's bitrate rebuilds
-// both runtime streams (one stream.updated{rebuild} each, and the apply's
-// outcome says so). Both ffmpeg stay connected, no session.started
-// follows and the publish sessions are the same records; each new
-// generation's HLS (the ABR presentation) lists a segment within 5 s of
-// the new generation's first source frame. The source hubs of the two
+// template: ffmpeg publishes cams/cam1 over RTMP, cams/cam2 over SRT
+// (publish: form) and cams/cam3 over RTSP (-rtsp_transport tcp); a
+// template edit of one rendition's bitrate rebuilds the three runtime
+// streams (one stream.updated{rebuild} each, and the apply's outcome says
+// so). Every ffmpeg stays connected, no session.started follows and the
+// publish sessions are the same records. Per row, the new generation's
+// source media flows within 5 s of its start (status since), and its own
+// HLS packager (not the old generation's) lists a segment within the
+// bound apHLSBound names, from that first frame. The source hubs of both
 // generations are tapped: the RTMP stream's new hub serves from the first
 // key frame after the old hub's last frame (no key frame, so no GOP, is
-// missing; a hub gates its subscribers at a key frame), the SRT one's
-// from a key frame after the frames the hand-over dropped (one
-// discontinuity), and each new hub is continuous from there. The gap from
-// the old generation's last source frame to the new one's first, which
-// bounds the time from the old reader's close to the new reader's attach,
-// is logged and stays under publish.ReparkTimeout (open question 13).
+// missing: a new generation's clock gates at a key frame), continuously
+// from there; the SRT and RTSP ones resume at a key frame after one
+// discontinuity. The gap from the old generation's last source frame to
+// the new one's first, which bounds the time from the old reader's close
+// to the new reader's attach, is logged and stays under
+// publish.ReparkTimeout (open question 13).
 func TestAutopublishSurvivesRebuild(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
@@ -620,13 +642,26 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 		transcoder: bin, templates: tpl(300),
 		hooks: m63Hooks("", m63Target("ops", recv.url, `events: ["stream.*", "session.*"]`)),
 	})
-	rows := []struct{ proto, name string }{{apRTMP, "cams-cam1"}, {apSRTPub, "cams-cam2"}}
+	rows := []apRebuildRow{
+		{apRTMP, "cams/cam1", "cams-cam1", true},
+		{apSRTPub, "cams/cam2", "cams-cam2", false},
+		{apRTSPTCP, "cams/cam3", "cams-cam3", false},
+	}
+	protocols := []string{"rtmp", "srt", "rtsp"}
+	started := func() float64 {
+		n := 0.0
+		for _, p := range protocols {
+			n += a.metric(t, "openstreamer_publish_sessions_started_total", "protocol", p)
+		}
+		return n
+	}
 	pubs := map[string]*m64Proc{}
 	start := time.Now()
-	for i, r := range rows {
-		pubs[r.name] = a.publish(t, ffmpeg, r.proto, "cams/cam"+strconv.Itoa(i+1), "")
+	for _, r := range rows {
+		pubs[r.name] = a.publish(t, ffmpeg, r.proto, r.path, "")
 	}
 	old := map[string]*apTap{}
+	oldPack := map[string]*live.Packager{}
 	gen := map[string]uint64{}
 	for _, r := range rows {
 		a.up(t, r.name, pubs[r.name], start, m5aWait)
@@ -637,14 +672,23 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 	}
 	for _, r := range rows {
 		m64Listed(t, a.m5a, r.name)
+		p, ok := a.srv.Manager().Packager(stream.OutHLS, r.name)
+		require.True(t, ok)
+		oldPack[r.name] = p
 	}
 	recs := m64Wait(t, a.m5a, "?direction=publish", len(rows), m5aWait)
-	startedBefore := a.metric(t, "openstreamer_publish_sessions_started_total", "protocol", "rtmp") +
-		a.metric(t, "openstreamer_publish_sessions_started_total", "protocol", "srt")
-	require.Len(t, recv.events(events.SessionStarted.Type()), len(rows))
+	startedBefore := started()
+	recv.wait(t, events.SessionStarted.Type(), len(rows))
 	// More than one pass of the fixture in each old hub: the tap learns
 	// the order of its frames from it.
-	m5aSleepUntil(start.Add(9 * time.Second))
+	m5aUntil(t, m5aWait, func() bool {
+		for _, r := range rows {
+			if fs, _ := old[r.name].frames(); len(apVideo(fs)) <= apPassFrames {
+				return false
+			}
+		}
+		return true
+	}, "each old tap holds a whole pass of the fixture")
 
 	text, etag := a.configText(t)
 	code, res := a.putConfig(t, m5aOnce(t, text, "bitrate_kbps: 300}", "bitrate_kbps: 400}"), etag)
@@ -654,92 +698,30 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 		require.GreaterOrEqual(t, i, 0, "%s in the outcome: %+v", r.name, res.Streams)
 		assert.Equal(t, "rebuild", res.Streams[i].Applied, r.name)
 	}
+	// Every row at once, so that no row's times wait on another's: the
+	// tap of each new source hub as soon as it is visible, and when the
+	// new generation's own HLS packager first lists a segment.
 	fresh := map[string]*apTap{}
-	for _, r := range rows {
-		m5aUntil(t, m5aWait, func() bool {
-			h, ok := a.srv.Manager().CopyHub(r.name)
-			if ok && h != old[r.name].h {
-				fresh[r.name] = apTapOf(h)
-				return true
+	listedAt := map[string]time.Time{}
+	m5aUntil(t, m5aWait, func() bool {
+		done := true
+		for _, r := range rows {
+			if fresh[r.name] == nil {
+				if h, ok := a.srv.Manager().CopyHub(r.name); ok && h != old[r.name].h {
+					fresh[r.name] = apTapOf(h)
+				}
 			}
-			return false
-		}, "%s's new source hub", r.name)
-	}
-	for _, r := range rows {
-		<-old[r.name].done
-		oldFs, oldLost := old[r.name].frames()
-		require.Zero(t, oldLost, "%s: the old tap lost frames", r.name)
-		oldV := apVideo(oldFs)
-		var newV []apFrame
-		m5aUntil(t, m5aWait, func() bool {
-			fs, _ := fresh[r.name].frames()
-			newV = apVideo(fs)
-			return len(newV) >= 2
-		}, "%s's new source hub has video", r.name)
-		// The tap subscribes once the new generation's hub is visible,
-		// which can be after its first frames were written: a hub caches
-		// from its last key frame only, so a late tap misses the frames
-		// before it. Those are not lost (the packagers and the
-		// transcoder subscribed before the first write): the epoch's
-		// anchor tells how much stream time came before the tap's first
-		// video frame (lead), which the publisher sent in real time, so
-		// the new generation's first frame was written that much before
-		// the tap got its first, and that many frames are left out of the
-		// count of frames between the generations.
-		unseen, lead := apUnseen(t, fresh[r.name].h, newV)
-		firstNew := newV[0].at.Add(-lead)
-		gap := firstNew.Sub(oldV[len(oldV)-1].at)
-		listed := false
-		m5aUntil(t, m5aWait, func() bool {
-			p, ok := a.srv.Manager().Packager(stream.OutHLS, r.name)
-			listed = ok && p.Snapshot().Listed >= 1
-			return listed
-		}, "%s's new HLS media", r.name)
-		hls := time.Since(firstNew)
-		st := a.status(t, r.name)
-		assert.Equal(t, gen[r.name]+1, st.Generation, "%s: one rebuild", r.name)
-		t.Logf("%s: generation %d since %s; the old generation's last source frame %s, the new one's first %s: gap %v; "+
-			"the new HLS listed a segment %v after the new generation's first frame (%v after its start)",
-			r.name, st.Generation, m62Stamp(st.Since), m62Stamp(oldV[len(oldV)-1].at), m62Stamp(firstNew),
-			gap.Round(time.Millisecond), hls.Round(time.Millisecond), time.Since(st.Since).Round(time.Millisecond))
-		assert.Less(t, gap, publish.ReparkTimeout, "%s: the publisher was re-attached before its park ended", r.name)
-		assert.LessOrEqual(t, hls, 5*time.Second, "%s: the new generation's HLS media within 5 s", r.name)
-
-		cyc := apCycle(t, oldV)
-		skipped := apSkipped(t, cyc, oldV[len(oldV)-1].f, newV[0].f)
-		t.Logf("%s: %d video frames between the generations, %d of them written before the tap; the new first is a key frame: %v, the old last is pass frame %d",
-			r.name, skipped, unseen, newV[0].f.Key, cyc[apVideoID(oldV[len(oldV)-1].f)])
-		keys := apKeys(cyc, oldV)
-		between := skipped - unseen
-		require.GreaterOrEqual(t, between, 0, "%s: the count of frames before the tap", r.name)
-		lostKeys := 0
-		for i := 1; i <= between; i++ {
-			if keys[(cyc[apVideoID(oldV[len(oldV)-1].f)]+i)%len(cyc)] {
-				lostKeys++
+			if listedAt[r.name].IsZero() {
+				if p, ok := a.srv.Manager().Packager(stream.OutHLS, r.name); ok && p != oldPack[r.name] && p.Snapshot().Listed >= 1 {
+					listedAt[r.name] = time.Now()
+				}
 			}
+			done = done && fresh[r.name] != nil && !listedAt[r.name].IsZero()
 		}
-		switch r.proto {
-		case apRTMP:
-			// R-TP1.7: an RTMP publisher loses nothing. A hub gates every
-			// subscriber at its first key frame, so what the new
-			// generation serves starts at a key frame; the frames between
-			// the old generation's last and it are the tail of a GOP no
-			// subscriber can start with. Nothing is lost when no key
-			// frame is among them: the new generation starts at the first
-			// key frame after the old one's last frame.
-			assert.Zero(t, lostKeys, "%s: no key frame (no whole GOP) is missing across the rebuild", r.name)
-		default:
-			// SRT resumes after one discontinuity: the hand-over drops
-			// what was queued and resyncs at a key frame.
-			if unseen == 0 {
-				assert.True(t, newV[0].f.Key, "%s: the new generation resyncs at a key frame", r.name)
-			}
-			t.Logf("%s: the hand-over dropped %d key frames", r.name, lostKeys)
-		}
-		fs, lost := fresh[r.name].frames()
-		require.Zero(t, lost, "%s: the new tap lost frames", r.name)
-		apContinuous(t, r.name+"'s new generation", cyc, apVideo(fs))
-		assert.Equal(t, 1, apEpochs(fs), "%s: the new generation is one session", r.name)
+		return done
+	}, "every new generation's source hub and HLS segment")
+	for _, r := range rows {
+		t.Run(r.proto, func(t *testing.T) { apRebuilt(t, a, r, old[r.name], fresh[r.name], gen[r.name], listedAt[r.name]) })
 	}
 	for _, r := range rows {
 		assert.True(t, apAlive(pubs[r.name]), "%s: ffmpeg is still connected: %s", r.name, pubs[r.name].tail())
@@ -750,9 +732,104 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 	}
 	assert.Len(t, recv.events(events.SessionStarted.Type()), len(rows), "no new session.started")
 	assert.Empty(t, recv.events(events.SessionEnded.Type()), "no publish session ended")
-	assert.InDelta(t, startedBefore, a.metric(t, "openstreamer_publish_sessions_started_total", "protocol", "rtmp")+
-		a.metric(t, "openstreamer_publish_sessions_started_total", "protocol", "srt"), 0, "no new publish session")
+	assert.InDelta(t, startedBefore, started(), 0, "no new publish session")
 	assert.Equal(t, m64IDs(recs), m64IDs(m64List(t, a.m5a, "?direction=publish")), "the same publish sessions")
+}
+
+// apHLSBound bounds the time from a new generation's first source frame
+// to its HLS packager's first listed segment, from its parts:
+//   - the segment target (live's default, 2 s): the first segment holds at
+//     least that much media, and media arrives in real time;
+//   - one GOP of the source (1 s): the segment closes at the first key
+//     frame past the target, and the ladder's encoders put their key
+//     frames where the source has them;
+//   - media.MaxAnchorLead (1 s): the new epoch's wall may be pushed that
+//     far past the source's timing, so as not to overlap the old epoch,
+//     and the packager releases media by that wall;
+//   - 1 s for the transcoder child (its decode and encode of the first
+//     frames, and the ABR merge's wait for every rung) and the test's own
+//     20 ms poll.
+const apHLSBound = 2*time.Second + time.Second + media.MaxAnchorLead + time.Second
+
+// apRebuilt checks one row of TestAutopublishSurvivesRebuild once every
+// new generation is visible: the old tap ended with the old hub, the new
+// generation's media flowed within 5 s of its start and its HLS within
+// apHLSBound of that, the re-attach gap, and what the frames between the
+// generations say.
+func apRebuilt(t *testing.T, a *ap, r apRebuildRow, old, fresh *apTap, gen uint64, listedAt time.Time) {
+	t.Helper()
+	select {
+	case <-old.done:
+	case <-time.After(m5aWait):
+		require.Fail(t, "the old source hub did not close", "%s, within %v of the new one's start", r.name, m5aWait)
+	}
+	oldFs, oldLost := old.frames()
+	require.Zero(t, oldLost, "%s: the old tap lost frames", r.name)
+	oldV := apVideo(oldFs)
+	var newV []apFrame
+	m5aUntil(t, m5aWait, func() bool {
+		fs, _ := fresh.frames()
+		newV = apVideo(fs)
+		return len(newV) >= 2
+	}, "%s's new source hub has video", r.name)
+	// The tap subscribes once the new generation's hub is visible, which
+	// can be after its first frames were written: a hub caches from its
+	// last key frame only, so a late tap misses the frames before it.
+	// Those are not lost (the packagers and the transcoder subscribed
+	// before the first write): the epoch's anchor tells how much stream
+	// time came before the tap's first video frame (lead), which the
+	// publisher sent in real time, so the new generation's first frame was
+	// written that much before the tap got its first, and that many frames
+	// are left out of the count of frames between the generations.
+	unseen, lead := apUnseen(t, fresh.h, newV)
+	firstNew := newV[0].at.Add(-lead)
+	gap := firstNew.Sub(oldV[len(oldV)-1].at)
+	st := a.status(t, r.name)
+	assert.Equal(t, gen+1, st.Generation, "%s: one rebuild", r.name)
+	flows, hls := firstNew.Sub(st.Since), listedAt.Sub(firstNew)
+	t.Logf("%s: generation %d since %s; the old generation's last source frame %s, the new one's first %s: gap %v; "+
+		"media %v after the new generation's start, its HLS listed a segment %v after that (%v after the start)",
+		r.name, st.Generation, m62Stamp(st.Since), m62Stamp(oldV[len(oldV)-1].at), m62Stamp(firstNew),
+		gap.Round(time.Millisecond), flows.Round(time.Millisecond), hls.Round(time.Millisecond),
+		listedAt.Sub(st.Since).Round(time.Millisecond))
+	assert.Less(t, gap, publish.ReparkTimeout, "%s: the publisher was re-attached before its park ended", r.name)
+	assert.LessOrEqual(t, flows, 5*time.Second, "%s: media flows within 5 s of the new generation's start", r.name)
+	assert.LessOrEqual(t, hls, apHLSBound, "%s: the new generation's HLS lists a segment within %v of its first frame", r.name, apHLSBound)
+
+	fs, lost := fresh.frames()
+	require.Zero(t, lost, "%s: the new tap lost frames", r.name)
+	assert.Equal(t, 1, apEpochs(fs), "%s: the new generation is one session", r.name)
+	if unseen == 0 {
+		assert.True(t, newV[0].f.Key, "%s: the new generation starts at a key frame", r.name)
+	}
+	if !r.whole {
+		// SRT and RTSP resume after one discontinuity: the hand-over
+		// drops what was queued and the new generation resyncs at a key
+		// frame. No frame rule applies.
+		t.Logf("%s: the new generation's first frame is a key frame: %v (%d frames before the tap)", r.name, newV[0].f.Key, unseen)
+		return
+	}
+	cyc := apCycle(t, oldV)
+	skipped := apSkipped(t, cyc, oldV[len(oldV)-1].f, newV[0].f)
+	last := cyc[apVideoID(oldV[len(oldV)-1].f)]
+	t.Logf("%s: %d video frames between the generations, %d of them written before the tap; the old last is pass frame %d",
+		r.name, skipped, unseen, last)
+	keys := apKeys(cyc, oldV)
+	between := skipped - unseen
+	require.GreaterOrEqual(t, between, 0, "%s: the count of frames before the tap", r.name)
+	lostKeys := 0
+	for i := 1; i <= between; i++ {
+		if keys[(last+i)%len(cyc)] {
+			lostKeys++
+		}
+	}
+	// R-TP1.7: an RTMP publisher loses nothing. A new generation starts
+	// at a key frame, so the frames between the old generation's last
+	// and it are the tail of a GOP nothing downstream can start with.
+	// Nothing is lost when no key frame is among them: the new generation
+	// starts at the first key frame after the old one's last frame.
+	assert.Zero(t, lostKeys, "%s: no key frame (no whole GOP) is missing across the rebuild", r.name)
+	apContinuous(t, r.name+"'s new generation", cyc, apVideo(fs))
 }
 
 // apData decodes an event's data as a T.
@@ -1119,8 +1196,10 @@ func TestAutopublishEvents(t *testing.T) {
 	recv.waitFor(t, events.StreamCreated.Type(), "cams-cam1", 2)
 	end, _ := apEnded(t, recv, "cams-cam1", m5aWait)
 	assert.Equal(t, ss.ID, end.ID, "the publish session's end")
+	// In the bus's order (seq), whatever order the batches arrived in.
+	evs := slices.SortedFunc(slices.Values(recv.all()), func(x, y events.Event) int { return cmp.Compare(x.Seq, y.Seq) })
 	var order []string
-	for _, ev := range recv.all() {
+	for _, ev := range evs {
 		if ev.Stream != "cams-cam1" {
 			continue
 		}
@@ -1131,13 +1210,19 @@ func TestAutopublishEvents(t *testing.T) {
 		case events.StreamDeleted.Type():
 			d := apData[events.Deleted](t, ev)
 			order = append(order, "deleted runtime="+strconv.FormatBool(d.Runtime)+" reason="+d.Reason)
+		case events.SessionStarted.Type(), events.SessionEnded.Type():
+			if d := apData[events.Session](t, ev); d.ID == ss.ID {
+				order = append(order, string(ev.Type)+" "+d.Direction)
+			}
 		}
 	}
 	assert.Equal(t, []string{
 		"created runtime=true template=cams",
+		"session.started publish",
 		"deleted runtime=true reason=replaced",
 		"created runtime=false template=",
-	}, order, "the stream events of cams-cam1, in order")
+		"session.ended publish",
+	}, order, "the events of cams-cam1, in the bus's order")
 }
 
 // The streams of TestAutopublishInheritance, raw as the config file holds
@@ -1288,12 +1373,26 @@ func TestAutopublishInheritance(t *testing.T) {
 	}, "s-all's HTTP-TS is on, behind play_auth")
 	cr = m5aWaitCap(t, "s-all's HTTP-TS", apReadTS(m64With(a.url(stream.OutHTTPTS, "s-all"), tok("s-all")), 3*time.Second))
 	m5aAV(t, "s-all's HTTP-TS with a token", cr.c, cr.err)
-	m5aSleepUntil(time.Now().Add(2 * time.Second))
-	select {
-	case <-viewer.done:
-		assert.Fail(t, "s-all's HLS viewer ended", "%v", viewer.result())
-	default:
+	// The viewer goes on: three more rounds of its playlist, variant and
+	// newest segment are answered after the edit, with media, and none
+	// is refused.
+	answered := func() (ok, refused int, n int64) {
+		viewer.mu.Lock()
+		defer viewer.mu.Unlock()
+		return viewer.codes[http.StatusOK], viewer.codes[http.StatusForbidden], viewer.n.Load()
 	}
+	ok0, _, n0 := answered()
+	m5aUntil(t, m5aWait, func() bool {
+		select {
+		case <-viewer.done:
+			require.Fail(t, "s-all's HLS viewer ended", "%v", viewer.result())
+		default:
+		}
+		ok, _, n := answered()
+		return ok >= ok0+9 && n > n0
+	}, "s-all's HLS viewer fetches on after the edit")
+	_, refused, _ := answered()
+	assert.Zero(t, refused, "s-all's HLS viewer was never refused")
 	after := m64List(t, a.m5a, "?stream=s-all&output=hls")
 	assert.Equal(t, m64IDs(before), m64IDs(after), "s-all's HLS viewer kept its session")
 	viewer.end()
@@ -1413,11 +1512,14 @@ var apHandshakes = make(chan struct{}, 3)
 
 // apPush publishes the FLV fixture to u with pkg/rtmp, looped and about
 // eight times faster than real time, until ctx ends; it returns once the
-// publish is accepted, with a func that ends it and waits.
+// publish is accepted, with a func that ends it and waits, or nil after
+// an assertion failed. It runs on any goroutine: it never calls FailNow.
 func apPush(t *testing.T, u string) func() {
 	t.Helper()
 	tags, err := apFLV()
-	require.NoError(t, err)
+	if !assert.NoError(t, err) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), apPeer)
 	// The listener lets one address hold 4 sessions that have not
 	// published yet (rtmpsrv's MaxPrePublishPerIP): 3 handshake at once.
@@ -1426,7 +1528,8 @@ func apPush(t *testing.T, u string) func() {
 	<-apHandshakes
 	if err != nil {
 		cancel()
-		require.NoError(t, err, "the publish of %s", u)
+		assert.NoError(t, err, "the publish of %s", u)
+		return nil
 	}
 	done := make(chan struct{})
 	go func() {
@@ -1460,6 +1563,24 @@ func apPush(t *testing.T, u string) func() {
 		_ = pc.Close()
 		<-done
 	}
+}
+
+// apListsSegment reports whether the HLS playlist u, fetched with the
+// User-Agent ua, is answered 200 and lists a segment. It runs on any
+// goroutine: a failed request is a false.
+func apListsSegment(hc *http.Client, u, ua string) bool {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", ua)
+	res, err := hc.Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, err := io.ReadAll(res.Body)
+	return err == nil && res.StatusCode == http.StatusOK && bytes.Contains(b, []byte("#EXTINF"))
 }
 
 // TestAutopublishChurn is R-TP15's pruning and R-TP14's cancel paths under
@@ -1498,13 +1619,12 @@ func TestAutopublishChurn(t *testing.T) {
 			defer func() { <-sem }()
 			name := "cams-c" + strconv.Itoa(i)
 			stop := apPush(t, "rtmp://"+a.addrs.RTMP+"/cams/c"+strconv.Itoa(i))
+			if stop == nil {
+				return
+			}
 			deadline := time.Now().Add(m5aWait)
-			for {
-				r := m5aDoWith(t, hc, http.MethodGet, a.url(stream.OutHLS, name), "", "", nil, "User-Agent", "ap-churn-"+name)
-				if r.code == http.StatusOK && bytes.Contains(r.body, []byte("#EXTINF")) {
-					break
-				}
-				if !assert.True(t, time.Now().Before(deadline), "%s's HLS lists a segment: %d", name, r.code) {
+			for !apListsSegment(hc, a.url(stream.OutHLS, name), "ap-churn-"+name) {
+				if !assert.True(t, time.Now().Before(deadline), "%s's HLS lists a segment", name) {
 					break
 				}
 				time.Sleep(100 * time.Millisecond)
