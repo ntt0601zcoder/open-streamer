@@ -170,6 +170,7 @@ func keyAfter(t *testing.T, tags []rtmp.FLVTag, i int) int {
 // Counters report gaps as seq_gaps; now stamps each unit's Arrival and
 // LastUnit.
 type fakeTS struct {
+	fed    atomic.Int64 // bytes handed out as units
 	pr     *io.PipeReader
 	units  chan publish.Unit
 	closed chan struct{}
@@ -211,6 +212,7 @@ func newFakeTS(t *testing.T, data []byte, hold int, now func() time.Time) *fakeT
 				select {
 				case f.units <- publish.Unit{TS: b[:n], Arrival: at}:
 					f.last.Store(at.UnixNano())
+					f.fed.Add(int64(n))
 				case <-f.closed:
 					return
 				}
@@ -308,7 +310,8 @@ func TestParsePublish(t *testing.T) {
 		"publish://x", "publish:///a", "publish://?a=1", "PUBLISH://", "Publish://", "publish://u@",
 		"publish://cams/cam1?token=s3cr3t", "PUBLISH://cams/cam1?token=s3cr3t",
 		"publish:/x?token=s3cr3t", "publish:cams?token=s3cr3t", "publish+insecure://cams/cam1?token=s3cr3t",
-		"publish:/cams/cam1?token=s3cr3t&x=://",
+		"publish:/cams/cam1?token=s3cr3t&x=://", "publish+insecure:/x?token=s3cr3t",
+		"Publish+Insecure:/cams?token=s3cr3t", "PUBLISH+INSECURE://cams?token=s3cr3t",
 	} {
 		_, err := Parse(u)
 		require.Error(t, err, u)
@@ -327,6 +330,31 @@ func TestParsePublish(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, opts, err.Error())
 	}
+}
+
+// A "scheme:" form without "://" is refused as a file (R-V6), showing its
+// scheme alone: Redact reads only "://" forms, and would show its secrets.
+func TestParseRefusalNoSecret(t *testing.T) {
+	for _, row := range []struct{ url, shown string }{
+		{"rtmp:/h/a?token=s3cr3t", "rtmp:…"},
+		{"srt:h?passphrase=s3cr3t", "srt:…"},
+		{"srt:h?streamid=publish:live/s3cr3t", "srt:…"},
+		{"RTMPS+insecure:/h/app/s3cr3t", "RTMPS+insecure:…"},
+		{"file:/a.ts?token=s3cr3t", "file:…"},
+	} {
+		_, err := Parse(row.url)
+		require.ErrorIs(t, err, ErrFileInput, row.url)
+		assert.Equal(t, "ingest: parse "+row.shown+": a file is read through a VOD mount: "+
+			"write <vod_name>://<path in the VOD>", err.Error(), row.url)
+		assert.NotContains(t, err.Error(), "s3cr3t", row.url)
+		_, err = ParseInput(Input{URL: row.url, Program: 1})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "s3cr3t", row.url)
+	}
+	// A bare path, which has no scheme, is shown as written (R-V6).
+	_, err := Parse("/srv/a.ts")
+	assert.EqualError(t, err, "ingest: parse /srv/a.ts: a file is read through a VOD mount: "+
+		"write <vod_name>://<path in the VOD>")
 }
 
 func TestListens(t *testing.T) {
@@ -596,11 +624,15 @@ func TestPublishTakeover(t *testing.T) {
 	t.Cleanup(reg.Close)
 	ch := openPublishAsync(t, pubEnv(reg, nil), 0)
 	data := fixtureBytes(t, "h264_aac.ts")
-	p1 := newFakeTS(t, data, len(data)/2/188*188, clk.Now) // half the fixture, then silent
+	hold := len(data) / 2 / (7 * 188) * (7 * 188) // half the fixture in whole units, then silent
+	p1 := newFakeTS(t, data, hold, clk.Now)
 	require.NoError(t, reg.Offer(pubName, p1, publish.OfferInfo{Authorized: true}))
 	r := awaitOpen(t, ch)
 	log := readAll(r)
 	log.waitCount(t, 20)
+	// p1 has handed out (and stamped) all it holds: no later stamp makes it
+	// look live once the clock moves.
+	require.Eventually(t, func() bool { return p1.fed.Load() == int64(hold) }, 10*time.Second, 2*time.Millisecond)
 
 	p2 := newFakeTS(t, fixtureBytes(t, "h264_640.ts"), 0, clk.Now)
 	clk.Add(publish.TakeoverIdle / 2)

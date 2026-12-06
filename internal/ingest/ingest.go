@@ -205,14 +205,15 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 		return parsed{}, errors.New("ingest: parse: empty url")
 	}
 	refuseFile := func() (parsed, error) {
-		return parsed{}, fmt.Errorf("ingest: parse %s: %w", Redact(rawURL),
+		return parsed{}, fmt.Errorf("ingest: parse %s: %w", redactRefused(rawURL),
 			&reasonError{reason: fileInputReason, err: ErrFileInput})
 	}
 	// publish:// is matched first, on the scheme as url.Parse reads it (the
-	// text before the first ':'), but in any case and whatever follows, so
-	// "PUBLISH://" and "publish:/x" are refused too; a refused form is never
-	// echoed: nothing may follow publish://, so what does is no input to show.
-	if c := strings.IndexByte(rawURL, ':'); c > 0 && strings.EqualFold(rawURL[:c], schemePublish) {
+	// text before the first ':'), in any case, with or without +insecure and
+	// whatever follows, so "PUBLISH://", "publish:/x" and
+	// "Publish+Insecure:/x" are refused too; a refused form is never echoed:
+	// nothing may follow publish://, so what does is no input to show.
+	if publishScheme(rawURL) {
 		if rawURL != publishURL {
 			return parsed{}, errPublishForm
 		}
@@ -324,6 +325,46 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 		return fail("unsupported scheme %q", u.Scheme)
 	}
 	return p, nil
+}
+
+// uriScheme returns the text before rawURL's first ':' when it has the
+// shape of an RFC 3986 scheme (a letter, then letters, digits, '+', '-' or
+// '.'), as url.Parse reads it; ok is false otherwise.
+func uriScheme(rawURL string) (scheme string, ok bool) {
+	c := strings.IndexByte(rawURL, ':')
+	if c <= 0 {
+		return "", false
+	}
+	for i := 0; i < c; i++ {
+		b := rawURL[i]
+		letter := 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+		if !letter && (i == 0 || (b < '0' || b > '9') && b != '+' && b != '-' && b != '.') {
+			return "", false
+		}
+	}
+	return rawURL[:c], true
+}
+
+// publishScheme reports whether rawURL's scheme is publish, in any case,
+// with or without +insecure.
+func publishScheme(rawURL string) bool {
+	scheme, ok := uriScheme(rawURL)
+	if !ok {
+		return false
+	}
+	base, _ := splitScheme(strings.ToLower(scheme))
+	return base == schemePublish
+}
+
+// redactRefused is rawURL as the file refusal shows it: Redact, but a
+// "scheme:" form without "://" ("rtmp:/h/app/key?token=…", "srt:h?passphrase=…")
+// shows its scheme alone, since Redact's URL rules read only "://" forms
+// and would show it as written, secrets included.
+func redactRefused(rawURL string) string {
+	if scheme, ok := uriScheme(rawURL); ok && !strings.Contains(rawURL, "://") {
+		return scheme + ":…"
+	}
+	return Redact(rawURL)
 }
 
 // parseRTMP checks an rtmp:// or rtmps:// URL: a pull (the default with a host) or a
