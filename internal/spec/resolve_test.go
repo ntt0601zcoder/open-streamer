@@ -11,6 +11,9 @@ import (
 )
 
 // tmplFull is a template that writes every unit, each unlike full()'s.
+// tmplFull is a template that writes every unit, each unlike full()'s and
+// unlike every row's own value (TestResolveUnits, TestTemplateUnitsCarried
+// check that each is set).
 func tmplFull() Template {
 	return Template{
 		Name:          "t",
@@ -35,61 +38,92 @@ func tmplFull() Template {
 	}
 }
 
-// transcodeField returns field f of s's transcode; nil without one.
-func transcodeField(s Stream, f func(*Transcode) any) any {
-	if s.Transcode == nil {
-		return nil
+// fieldByJSON returns the field of the struct type typ whose JSON name is
+// name.
+func fieldByJSON(t *testing.T, typ reflect.Type, name string) reflect.StructField {
+	t.Helper()
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if n, _, _ := strings.Cut(f.Tag.Get("json"), ","); n == name {
+			return f
+		}
 	}
-	return f(s.Transcode)
+	require.Failf(t, "no field", "%s has no field %s", typ.Name(), name)
+	return reflect.StructField{}
 }
 
-// unitRow is one unit of X13: own writes it on a stream, get reads it.
+// unitOf reads the unit at the JSON field path ("dvr",
+// "transcode.audio") of doc, a Stream or a Template, by reflection, not by
+// the mapping Resolve uses; the zero value of the unit's type when a
+// pointer on the way is nil.
+func unitOf(t *testing.T, doc any, path string) any {
+	t.Helper()
+	v := reflect.ValueOf(doc)
+	typ := v.Type()
+	for name := range strings.SplitSeq(path, ".") {
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+			if v.IsValid() {
+				if v.IsNil() {
+					v = reflect.Value{}
+				} else {
+					v = v.Elem()
+				}
+			}
+		}
+		f := fieldByJSON(t, typ, name)
+		typ = f.Type
+		if v.IsValid() {
+			v = v.FieldByIndex(f.Index)
+		}
+	}
+	if !v.IsValid() {
+		return reflect.Zero(typ).Interface()
+	}
+	return v.Interface()
+}
+
+// unitRow is one unit of X13: its JSON field path, and own, which writes
+// it on a stream with a value unlike tmplFull's.
 type unitRow struct {
-	path string // the JSON field path
+	path string
 	own  func(*Stream)
-	get  func(Stream) any
 }
 
 // resolveUnits are the units of X13, one row each (TestResolveCoversEveryField).
 var resolveUnits = []unitRow{
-	{"inputs", func(s *Stream) { s.Inputs = []Input{{URL: "udp://:5000"}} }, func(s Stream) any { return s.Inputs }},
-	{"layout", func(s *Stream) { s.Layout = []string{"audio"} }, func(s Stream) any { return s.Layout }},
-	{"audio_language", func(s *Stream) { s.AudioLanguage = Lang("en") }, func(s Stream) any { return s.AudioLanguage }},
-	{
-		"transcode.renditions",
-		func(s *Stream) { s.Transcode = &Transcode{Renditions: []Rendition{{Label: "src", Copy: true}}} },
-		func(s Stream) any { return transcodeField(s, func(t *Transcode) any { return t.Renditions }) },
-	},
-	{
-		"transcode.audio",
-		func(s *Stream) { s.Transcode = &Transcode{Audio: &Audio{Copy: true}} },
-		func(s Stream) any { return transcodeField(s, func(t *Transcode) any { return t.Audio }) },
-	},
-	{
-		"transcode.watermark",
-		func(s *Stream) { s.Transcode = &Transcode{Watermark: &Watermark{Text: "x"}} },
-		func(s Stream) any { return transcodeField(s, func(t *Transcode) any { return t.Watermark }) },
-	},
-	{"thumbnail", func(s *Stream) { s.Thumbnail = &Thumbnail{IntervalSec: 30} }, func(s Stream) any { return s.Thumbnail }},
-	{"dvr", func(s *Stream) { s.DVR = &DVR{RetentionHours: 2} }, func(s Stream) any { return s.DVR }},
-	{"outputs", func(s *Stream) { s.Outputs = &Outputs{HLS: true} }, func(s Stream) any { return s.Outputs }},
+	{"inputs", func(s *Stream) { s.Inputs = []Input{{URL: "udp://:5000"}} }},
+	{"layout", func(s *Stream) { s.Layout = []string{"audio"} }},
+	{"audio_language", func(s *Stream) { s.AudioLanguage = Lang("en") }},
+	{"transcode.renditions", func(s *Stream) { s.Transcode = &Transcode{Renditions: []Rendition{{Label: "src", Copy: true}}} }},
+	{"transcode.audio", func(s *Stream) { s.Transcode = &Transcode{Audio: &Audio{Copy: true}} }},
+	{"transcode.watermark", func(s *Stream) { s.Transcode = &Transcode{Watermark: &Watermark{Text: "x"}} }},
+	{"thumbnail", func(s *Stream) { s.Thumbnail = &Thumbnail{IntervalSec: 30} }},
+	{"dvr", func(s *Stream) { s.DVR = &DVR{RetentionHours: 2} }},
+	{"outputs", func(s *Stream) { s.Outputs = &Outputs{HLS: true} }},
 }
 
 func TestResolveUnits(t *testing.T) {
 	tm := tmplFull()
 	for _, u := range resolveUnits {
 		t.Run(u.path, func(t *testing.T) {
+			want := unitOf(t, tm, u.path)
+			require.False(t, reflect.ValueOf(want).IsZero(), "tmplFull writes %s: no row passes as nil == nil", u.path)
 			own := Stream{Name: "cam", Template: "t"}
 			u.own(&own)
+			mine := unitOf(t, own, u.path)
+			require.False(t, reflect.ValueOf(mine).IsZero(), "the row writes %s", u.path)
+			require.NotEqual(t, want, mine, "the row's value is unlike the template's")
+
 			r := Resolve(own, &tm)
-			assert.Equal(t, u.get(own), u.get(r), "a unit the stream writes is its own, whole")
+			assert.Equal(t, mine, unitOf(t, r, u.path), "a unit the stream writes is its own, whole")
 			for _, o := range resolveUnits {
 				if o.path != u.path {
-					assert.Equal(t, o.get(tm.units()), o.get(r), "%s: a unit it omits is the template's", o.path)
+					assert.Equal(t, unitOf(t, tm, o.path), unitOf(t, r, o.path), "%s: a unit it omits is the template's", o.path)
 				}
 			}
 			r = Resolve(Stream{Name: "cam", Template: "t"}, &tm)
-			assert.Equal(t, u.get(tm.units()), u.get(r), "the stream omits it")
+			assert.Equal(t, want, unitOf(t, r, u.path), "the stream omits it: the template's")
 		})
 	}
 
@@ -113,66 +147,74 @@ func TestResolveUnits(t *testing.T) {
 	assert.Nil(t, r.Transcode, "neither has one")
 }
 
-// scribble changes every element, value and pointee of s's units in place,
-// through whatever s shares.
-func scribble(s Stream) {
-	for i := range s.Inputs {
-		s.Inputs[i].URL += "x"
-		for j := range s.Inputs[i].PIDs {
-			s.Inputs[i].PIDs[j]++
+// scribble changes, by reflection, every string, number and bool that p
+// (a pointer) reaches, through every pointer, slice and map: what p
+// shares with another value changes there too. A kind it does not know
+// fails the test, so a new field cannot hide from it.
+func scribble(t *testing.T, p any) {
+	t.Helper()
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			for i := range v.NumField() {
+				walk(v.Field(i))
+			}
+		case reflect.Slice:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		case reflect.Map:
+			for _, k := range v.MapKeys() {
+				e := reflect.New(v.Type().Elem()).Elem()
+				e.Set(v.MapIndex(k))
+				walk(e)
+				v.SetMapIndex(k, e)
+			}
+		case reflect.String:
+			v.SetString(v.String() + "x")
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			v.SetInt(v.Int() + 1)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			v.SetUint(v.Uint() + 1)
+		case reflect.Bool:
+			v.SetBool(!v.Bool())
+		case reflect.Invalid, reflect.Uintptr, reflect.Float32, reflect.Float64, reflect.Complex64,
+			reflect.Complex128, reflect.Array, reflect.Chan, reflect.Func, reflect.Interface, reflect.UnsafePointer:
+			require.Failf(t, "scribble", "teach scribble the kind %s", v.Kind())
+		default:
+			require.Failf(t, "scribble", "teach scribble the kind %s", v.Kind())
 		}
-		for k := range s.Inputs[i].Headers {
-			s.Inputs[i].Headers[k] += "x"
-		}
 	}
-	for i := range s.Layout {
-		s.Layout[i] += "x"
-	}
-	if s.AudioLanguage != nil {
-		*s.AudioLanguage += "x"
-	}
-	if s.Transcode != nil {
-		for i := range s.Transcode.Renditions {
-			s.Transcode.Renditions[i].Label += "x"
-		}
-		if s.Transcode.Audio != nil {
-			s.Transcode.Audio.BitrateKbps++
-		}
-		if s.Transcode.Watermark != nil {
-			s.Transcode.Watermark.Position += "x"
-		}
-	}
-	if s.Thumbnail != nil {
-		s.Thumbnail.Height++
-	}
-	if s.DVR != nil {
-		s.DVR.MaxSizeMB++
-	}
-	if s.Outputs != nil {
-		s.Outputs.RTMP = !s.Outputs.RTMP
-		for i := range s.Outputs.Push {
-			s.Outputs.Push[i].URL += "x"
-		}
-	}
+	walk(reflect.ValueOf(p).Elem())
 }
 
 func TestResolveSharesNothing(t *testing.T) {
 	audioOnly := Stream{Name: "cam", Transcode: &Transcode{Audio: &Audio{Copy: true}}}
+	rows := Stream{Name: "cam"}
+	for _, u := range resolveUnits {
+		u.own(&rows) // a transcode row replaces the one before
+	}
 	for name, s := range map[string]Stream{
 		"the stream writes every unit": full(),
+		"every row's own unit":         rows,
 		"it writes none":               {Name: "cam", Template: "t"},
 		"it writes transcode {audio}":  audioOnly,
 	} {
 		tm := tmplFull()
 		r := Resolve(s, &tm)
-		ownBefore := s.clone()
-		scribble(r)
-		assert.Equal(t, ownBefore, s, "%s: changing the result leaves the stream", name)
-		assert.Equal(t, tmplFull(), tm, "%s: and the template", name)
-		want := r.clone()
-		scribble(s)
-		scribble(tm.units())
-		assert.Equal(t, want, r, "%s: changing the stream and the template after leaves the result", name)
+		ownJSON, tmJSON := mustJSON(t, s), mustJSON(t, tm)
+		scribble(t, &r)
+		assert.JSONEq(t, string(ownJSON), string(mustJSON(t, s)), "%s: changing the result leaves the stream", name)
+		assert.JSONEq(t, string(tmJSON), string(mustJSON(t, tm)), "%s: and the template", name)
+		want := mustJSON(t, r)
+		scribble(t, &s)
+		scribble(t, &tm)
+		assert.JSONEq(t, string(want), string(mustJSON(t, r)), "%s: changing the stream and the template after leaves the result", name)
 	}
 
 	s, tm := full(), tmplFull()

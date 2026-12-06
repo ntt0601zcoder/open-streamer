@@ -33,6 +33,13 @@ func TestTemplateValidate(t *testing.T) {
 		"the language against the layout is a resolved stream's rule")
 	require.NoError(t, Template{Name: "t", Inputs: []Input{{URL: PublishURL}}, PublishAuth: true}.Validate(),
 		"publish_auth without prefixes is config's check")
+	require.NoError(t, Template{Name: "t", Thumbnail: &Thumbnail{}}.Validate(), "thumbnail {}: off, and valid")
+
+	// A stream's thumbnail is still judged when it runs, not by Validate
+	// (frozen behaviour).
+	s := full()
+	s.Thumbnail = &Thumbnail{Quality: 1000}
+	require.NoError(t, s.Validate())
 
 	nine := make([]string, 9)
 	for i := range nine {
@@ -88,6 +95,15 @@ func TestTemplateValidate(t *testing.T) {
 		{"overlapping prefixes", "prefixes[1]: overlaps prefixes[0]", func(tm *Template) { tm.Prefixes[1] = "cams/hd" }, nil},
 		{"max_streams -1", "max_streams: -1, want 0 to 1000", func(tm *Template) { tm.MaxStreams = -1 }, nil},
 		{"max_streams 1001", "max_streams: 1001, want 0 to 1000", func(tm *Template) { tm.MaxStreams = 1001 }, nil},
+		{"thumbnail quality", "thumbnail: quality 1000 out of range 0..100", func(tm *Template) {
+			tm.Thumbnail = &Thumbnail{Quality: 1000}
+		}, nil},
+		{"thumbnail height", "thumbnail: height 1 must be even, 2..720", func(tm *Template) {
+			tm.Thumbnail = &Thumbnail{IntervalSec: 5, Height: 1}
+		}, nil},
+		{"thumbnail interval", "thumbnail: interval -1 out of range 0..3600", func(tm *Template) {
+			tm.Thumbnail = &Thumbnail{IntervalSec: -1}
+		}, nil},
 	} {
 		tm := prefixTemplate()
 		c.edit(&tm)
@@ -134,6 +150,33 @@ func TestTemplateMethods(t *testing.T) {
 	tm.Transcode.Watermark = &Watermark{Text: "x", Font: "a.ttf"}
 	assert.Equal(t, []string{"a.ttf"}, tm.Assets())
 	assert.Nil(t, Template{Name: "t"}.Assets())
+}
+
+// TestTemplateUnitsCarried: units and withUnits carry every unit field of
+// Template, read by reflection, and Redacted, built on them, shares
+// nothing with its receiver: a unit they forgot would come back unmasked
+// and shared.
+func TestTemplateUnitsCarried(t *testing.T) {
+	own := map[string]bool{"Name": true, "Prefixes": true, "PublishAuth": true, "MaxStreams": true}
+	tm := tmplFull()
+	tv := reflect.ValueOf(tm)
+	sv := reflect.ValueOf(tm.units())
+	back := reflect.ValueOf(Template{}.withUnits(tm.units()))
+	for i := range tv.NumField() {
+		name := tv.Type().Field(i).Name
+		if own[name] {
+			continue
+		}
+		require.False(t, tv.Field(i).IsZero(), "tmplFull writes %s", name)
+		assert.Equal(t, tv.Field(i).Interface(), sv.FieldByName(name).Interface(), "units carries %s", name)
+		assert.Equal(t, tv.Field(i).Interface(), back.Field(i).Interface(), "withUnits carries %s", name)
+	}
+
+	tm.Prefixes = []string{"cams"}
+	before := mustJSON(t, tm)
+	r := tm.Redacted()
+	scribble(t, &r)
+	assert.JSONEq(t, string(before), string(mustJSON(t, tm)), "Redacted shares nothing with its receiver")
 }
 
 // TestTemplateUnitsMatchStream: a template's units are Stream's fields of

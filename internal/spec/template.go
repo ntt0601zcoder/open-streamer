@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
 // Limits on templates and their prefixes (R-TP5, R-TP8).
@@ -83,7 +85,8 @@ func (t Template) Validate() error { return t.ValidateWith(nil) }
 
 // ValidateWith checks the template's shape and returns the first failure,
 // naming its field as Stream.Validate does ("spec: validate: inputs[1].url:
-// ..."). Each unit is checked by its own rules only: what holds across
+// ..."). Each unit is checked by its own rules only, the thumbnail's
+// ranges (picture.Thumbnail.Validate) included: what holds across
 // units (inputs 1 to 8, a watermark or an encoded audio needing
 // renditions, the audio language needing an audio layout) is checked on
 // each resolved stream. A template with prefixes also holds exactly one
@@ -123,6 +126,14 @@ func (t Template) validate(listen func(url string) bool) error {
 	}
 	if err := s.validateUnits(false); err != nil {
 		return err
+	}
+	if t.Thumbnail != nil {
+		// A stream's thumbnail is judged when it runs (stream.Check); a
+		// template's is judged here, where its error names the template.
+		th := picture.Thumbnail{IntervalSec: t.Thumbnail.IntervalSec, Height: t.Thumbnail.Height, Quality: t.Thumbnail.Quality}
+		if err := th.Validate(); err != nil {
+			return err // its text starts with "thumbnail: "
+		}
 	}
 	if !t.AcceptsPublish() {
 		return nil
