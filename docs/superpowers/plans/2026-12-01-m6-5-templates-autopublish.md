@@ -245,7 +245,8 @@ If P1 finds a peer whose SETUP URLs name another path than its ANNOUNCE, that pe
   4. `config.Document` has `Templates`; `config.Unmask` has `resolveTemplates`; `AssetInUseError` has `Templates`;
   5. `vod.Reserved` has `publish`; `ingest` accepts `publish://`; `ingest.Env` has `Stream`, `PublishRequired` and `Publish`; `internal/redact` hides the last segment of a `publish:` or `read:` stream ID resource;
   6. `rtmpsrv` has `PublishResolver` and `RegisterResolver`; the shipped server's RTSP `OPTIONS` `Public` lists ANNOUNCE and RECORD, and an ANNOUNCE is answered `404` (no route) or `403` instead of `405`; `pkg/rtsp` answers ANNOUNCE/RECORD only with a `Recorder` handler, and `AuthRequest.Method` may be `ANNOUNCE`; the shipped server's SRT listener sends `m=publish` and `publish:` stream IDs to autopublish (refused `REJ_RESOURCE`, counted in `openstreamer_publish_refused_total`, no longer in `RejectedMode`);
-  7. `/metrics` has the series of R-TP18; `sessions.Filter` has `Direction`; `sessions.Service.Mint` takes an action; `server.PutStream` compares with `Same` and unmasks against the resolved stored document; M6.2's four DVR lookups read the resolved stream.
+  7. `/metrics` has the series of R-TP18; `sessions.Filter` has `Direction`; `sessions.Service.Mint` takes an action; `server.PutStream` compares with `Same` and unmasks against the resolved stored document; M6.2's four DVR lookups read the resolved stream;
+  8. (final wave M1, I3 and the residual round, by the strict secret rule) `ingest` refuses an `srt://` URL holding a `#` ("a '#' starts the fragment: write it as %23"), which it took before with the fragment dropped, so such a stream is left stopped; `internal/redact` shows a network URL with no `//` after its scheme (`rtsp:/user:pw@h/x`), or with an empty authority and a userinfo in its path (`rtsp:///user:pw@h/x`), as `<scheme>:xxxxx`, reads a scheme followed by `?` or `#` (`srt:?passphrase=…`) by rules 2 to 4, judges such a whole field trimmed (the bare mask with white space around it), hides the rest of such a URL nested in a query value, a path or a fragment (`?u=rtsp:xxxxx`), and hides a `#!::` fragment's key by rule 4; errors, status, the stream API, `/config` and the log show these forms so (`stream.TestCheckRefusesFiles` now expects `file:xxxxx`); `logging.Scrub` also hides such a URL quoted raw.
 - **House rules:**
   - the hub is the only data source and hub writes never block; no protocol hook runs under a hub lock;
   - errors are `module: op: %w`, never both logged and returned;
@@ -1290,7 +1291,7 @@ func TestAutopublishEvents(t *testing.T)               // stream.created{runtime
 
 ## Frozen behaviour: intended exceptions
 
-Listed in Global Constraints (1 to 7). Anything else that changes for a config without templates, `template` keys and `publish://` inputs is a defect.
+Listed in Global Constraints (1 to 8). Anything else that changes for a config without templates, `template` keys and `publish://` inputs is a defect.
 
 ## Hand-over: M6b, M6c, M7
 

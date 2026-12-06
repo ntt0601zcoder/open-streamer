@@ -571,7 +571,15 @@ session record or other response. In a URL that is shown or logged, its
   `http://gw/fetch?url=rtsp://admin:S3cret@cam/s` shows
   `http://gw/fetch?url=rtsp://admin:xxxxx@cam/s`. When the inner URL is
   percent-encoded (`?url=rtsp%3A%2F%2Fadmin%3AS3cret%40cam%2Fs`) its whole
-  value becomes `xxxxx` (`?url=xxxxx`).
+  value becomes `xxxxx` (`?url=xxxxx`);
+- everything after the scheme of a network URL with no `//` after it
+  (`rtsp:/admin:S3cret@cam/s`, `srt:host?passphrase=…`) or with an empty
+  host and a userinfo in its path (`rtsp:///admin:S3cret@cam/s`), which no
+  server reads as written: it shows `rtsp:xxxxx`, and so does such a URL
+  inside another one's value (`?u=rtsp:/admin:S3cret@cam/s` shows
+  `?u=rtsp:xxxxx`). A scheme followed by `?` (`srt:?passphrase=…`) has
+  its query read as any other. Such a URL with white space around it is
+  shown as `xxxxx`.
 
 A secret name is one that contains `pass`, `pwd`, `psw`, `secret`, `token`,
 `signature`, `credential`, `hmac`, `jwt`, `authorization`, `sessionid` or
@@ -1769,7 +1777,10 @@ path segment.
   `DESCRIBE` must put the token on the `SETUP` URL. The server's
   `Content-Base` and `RTP-Info` never echo the query.
 - **SRT.** The resource of the stream ID ends at its first `?`. Write the
-  access-control form's `#` literally and quote the URL in a shell:
+  access-control form's `#` literally and quote the URL in a shell (a
+  player's URL; an `srt://` input or push URL of the config that holds a
+  literal `#` is refused, `write it as %23`, since the URL would end its
+  stream ID there):
   ffmpeg 6.1 sends `%23` undecoded, and that stream ID names no stream
   (ffmpeg 8 decodes it). GStreamer's `srtsrc` takes the stream ID as its
   `streamid` property and VLC 3 as `--streamid=…`. With a passphrase:
