@@ -173,7 +173,11 @@ users:
 # stream takes each unit it does not write from its template, whole:
 # inputs, layout, audio_language, transcode's renditions, audio and
 # watermark, thumbnail, dvr, outputs (play_auth and srt_passphrase
-# included). With prefixes, a publisher that pushes to <prefix>/<name>
+# included: a stream that writes its own outputs loses the template's
+# protection). Off values turn an inherited unit off: dvr: {},
+# thumbnail: {}, transcode: {renditions: []}, outputs: {}, and so on. GET
+# /api/v1/streams/<name>/resolved shows what a stream runs. With prefixes,
+# a publisher that pushes to <prefix>/<name>
 # (rtmp://host:19350/cams/cam9, SRT streamid publish:cams/cam9, or
 # rtsp://host:5554/cams/cam9 with ANNOUNCE and RECORD) makes the runtime
 # stream cams-cam9, played as any stream (/live/cams-cam9/...). It lives in
@@ -186,7 +190,8 @@ users:
 #     # Publishers need a publish token (?token=...); needs sessions.token_secret.
 #     # Without it anyone who reaches a listener may publish, and max_streams is required.
 #     publish_auth: true
-#     # Runtime streams of this template at once, 1 to 1000.
+#     # Runtime streams of this template at once, 0 (no cap of its own) to
+#     # 1000; 1 to 1000 without publish_auth.
 #     max_streams: 50
 #     # The input of a runtime stream: the publisher of its name.
 #     inputs:
@@ -255,7 +260,9 @@ streams:
   #     - url: publish://
   #   outputs:
   #     hls: true
-  # A stream that inherits every unit of the template cams but its outputs.
+  # A stream that inherits every unit of the template cams but its outputs,
+  # and so none of the template's play_auth or srt_passphrase. It reads its
+  # own publisher at live/lobby, with a publish token.
   # - name: lobby
   #   template: cams
   #   outputs:

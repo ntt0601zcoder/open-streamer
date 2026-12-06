@@ -939,7 +939,7 @@ thousands of execs a second.
 | M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestM5c2aSRTFFmpeg`, `TestM5c2aWriteOnly`, `TestM5c2aNoSecretsLeak` and `TestM5c2aPlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
 | M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
 | M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestM5dTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
-| M6 | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestM62*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1) |
+| M6 (done) | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates ([plan](superpowers/plans/2026-12-01-m6-5-templates-autopublish.md), done in M6.5: a stream names a template and inherits every unit it does not write (X13); a publisher to `<prefix>/<name>` over RTMP, RTMPS, SRT, RTSP or RTSPS makes a runtime stream named by the whole path, which lives in memory and ends 30 s after its publisher left; a stream's `publish://` input reads the publisher of its name; publish tokens and publish sessions on M6.4's service), play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestM62*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1); templates and auto-publish: R-TP1's ten points, every off value of X13 round-trips, every protocol publishes to a prefix and plays back within 10 s, refusals leave no trace, a rebuild keeps the publishers connected (M6.5) |
 | M6b | Console: a web UI for v2, written from scratch against the v2 API (not a port of `open-streamer-console`, which targets v1), built to static files and embedded in `openstreamer` with `go:embed`, served by the server itself (no nginx, no separate container) | M5a, M6 | Not yet planned. Proposed: an operator manages streams, outputs, assets, users' sessions and the whole config, and watches status and players, from the console alone, as the viewer and as the editor; secrets show as `xxxxx` and the mask written back keeps them (M5c2a); `make build` still works without Node. See "Console (M6b)" below |
 | M6t | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Not yet planned (user, 2026-12-06). Proposed: every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is) |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
@@ -2425,7 +2425,10 @@ Facts the code settled while it ran, beyond the rulings:
   exactly the receiver's ids, in order.
 - An SRT `streamid` of the form `publish:live/<key>` is shown unredacted
   by the URL rules (before M6.3 too): M6.5, which routes by `streamid`,
-  must redact publish keys there.
+  must redact publish keys there. Closed in M6.5 (R-TP12): `internal/redact`
+  hides the key of a `publish:` or `read:` resource, and of an
+  access-control ID with `m=publish`, cut to its first 2 characters as an
+  RTMP key is.
 
 Peers: none. The receivers are in-process `httptest` servers on
 127.0.0.1:0, and the file targets write into `t.TempDir()`.
@@ -2622,10 +2625,10 @@ Out of M6.4:
 |---|---|
 | GeoIP (a country per session), which v1 did with MaxMind | Backlog; not built (the plan's open question 1) |
 | `Forwarded` (RFC 7239) and the PROXY protocol | Backlog (R-SE19) |
-| Minting a `publish` token, or a token of a name the config lacks, over the API | `openstreamer sign-token`; M6.5 |
+| Minting a `publish` token, or a token of a name the config lacks, over the API | `openstreamer sign-token`; done in M6.5 (R-TP16: editors mint publish tokens; a play token for a runtime stream or a name a prefix can make) |
 | v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Backlog (the plan's open question 2) |
 | A session event per refused request | Not planned (R-SE18) |
-| Publish tokens | M6.5, on R-SE17 |
+| Publish tokens | Done in M6.5, on R-SE17 |
 | Two secrets at once for rotation; a token bound to an IP; a wildcard stream | Backlog |
 | RTSP Basic or Digest as a token carrier | Backlog (R-SE8) |
 | A limiter for players that retry a refusal without a pause | Backlog (R-SE5, Task 0's P5) |
@@ -2829,6 +2832,140 @@ and the next stream of that name appends to it. M6b draws the route's
 `/dvr/<name>/index.m3u8?from=<unix>&dur=<s>` (with `token=` for a
 protected stream), and has no delete to offer.
 
+M6.5, templates and auto-publish
+([plan](superpowers/plans/2026-12-01-m6-5-templates-autopublish.md),
+done): a stream may name a template (`template: <name>`, the config's new
+`templates` section) and inherits every unit it does not write, each whole
+(X13: `inputs`, `layout`, `audio_language`, `transcode.renditions`,
+`transcode.audio`, `transcode.watermark`, `thumbnail`, `dvr`, `outputs`),
+resolved on a copy at read time by `spec.Resolve`: the config file, `GET
+/api/v1/streams` and the ETags keep the raw record, `GET
+/api/v1/streams/{name}/resolved` shows the merged one, and a template edit
+reaches every inheriting stream as the same edit of its resolved document.
+The stream schema is unchanged; `thumbnail: {}` is now off (D1). A
+publisher that pushes to `<prefix>/<name>` over RTMP, RTMPS, SRT (the
+shared listener, `m=publish` or `publish:` stream IDs), RTSP or RTSPS
+(`ANNOUNCE` and `RECORD`) makes a runtime stream named by the whole path
+joined by `-` (`cams/cam1` is `cams-cam1`), with a publish token when the
+template has `publish_auth`; it lives in memory only and ends 30 s after
+its publisher left. A configured stream's `publish://` input reads the
+publisher of its name at `<app>/<name>`, always with a token.
+`internal/publish` is the rendezvous of named slots, in which each
+publisher owns its read loop, so a rebuild keeps its publishers connected;
+`internal/autopublish` routes every push, makes and reaps the runtime
+streams; publishers are sessions of M6.4's service (`direction:
+publish`), listed, kicked, held, ended at their token's expiry. Proved by
+the `TestAutopublish*` scenarios of `internal/e2e`
+(`TestAutopublishInheritance`, `TestAutopublishLifecycle`,
+`TestAutopublishSurvivesRebuild`, `TestAutopublishReplacedDropsTokenless`,
+`TestAutopublishProtocols`, `TestAutopublishPublishAuth`,
+`TestAutopublishConfiguredPublish`, `TestAutopublishPublishAuthOn`,
+`TestAutopublishKick`, `TestAutopublishExpiry`, `TestAutopublishNoLeak`,
+`TestAutopublishChurn`, `TestAutopublishEvents`, and the peer rows of
+`autopublish_peers_test.go`), with the spec, config, publish, autopublish,
+rtmpsrv, rtsp, rtspplay, srtout, redact, sessions, ingest, stream, api and
+server suites.
+
+M6.5's rulings are in its plan (and X13 in
+[the cross rulings](superpowers/plans/2026-11-29-m6-cross-rulings.md)):
+
+- R-TP1: scope and the exit criterion, ten points (inheritance and template edits, off values round-trip, every protocol publishes and plays within 10 s, refusals leave no trace, runtime streams listed and reaped at 30 s, kick and expiry, a rebuild keeps publishers, configured `publish://` streams, DVR behind the resolved `play_auth`, frozen behaviour).
+- R-TP2: the inheritance model of X13: whole units, lists never merged, `outputs` one unit with its protection (no sticky field), no chains, cross-unit rules on the resolved stream.
+- R-TP3: pointers and off values on the unchanged schema; `thumbnail: {}` off (D1), absent units omitted from responses (D2), `renditions: []` no ladder (D3), a copy audio with other fields accepted (D4).
+- R-TP4: raw for the file, `GET`, ETags and `PutStream`'s "unchanged" (`Same`); resolved for the manager, status, outputs, sessions, metrics, DVR and a `PUT`'s masks; `/resolved` without an ETag.
+- R-TP5: the `templates` section: shape checks per unit, a prefix template holds one `publish://` and no listen input or push, a probe runtime stream must validate, an open template needs `max_streams`, lenient start, `resolveTemplates`, no route.
+- R-TP6: a template edit is planned by `spec.Diff` of the resolved documents, runtime streams included.
+- R-TP7: `publish://`, exactly so, once per stream; a configured stream with it needs `sessions.token_secret`; `publish` joins `vod.Reserved`.
+- R-TP8: app routes `<app>/<name>` and prefix routes `<prefix>/<seg>`, the name the whole path joined by `-`; prefix segments without `-`, no overlap, so a name belongs to one template; nothing logs a publish path.
+- R-TP9: a runtime stream follows its template's `publish_auth` (default off), a configured stream always needs a token; turning it on ends tokenless publishers; refusals by protocol, counted, never logged.
+- R-TP10: runtime streams: made after auth, capped by `max_streams` and `spec.MaxStreams`, memory only, ended `idle`, `replaced`, `template_removed` or `limit`; an apply never fails because of them; events in step order.
+- R-TP11: `rtmpsrv.RegisterResolver`, the publish twin of `PlayGate`, asked in `reserve` when no exact route matches.
+- R-TP12: SRT publish on the shared listener, both stream ID forms, unencrypted, answered outside the accept loop (16 at once); publish and read keys redacted.
+- R-TP13: RTSP `ANNOUNCE`, `SETUP` with `mode=record` and `RECORD`, TCP everywhere and UDP on the plain listener; `rtspplay` forwards.
+- R-TP14: `internal/publish`: pumps of `PumpDepth` units, slots, park (5 s) and re-park (15 s), takeover after 2 s, replacement by token ID of a parked publisher, the hand-over (RTMP replays its configuration and loses nothing; TS and RTP discard and resync), `Retire`.
+- R-TP15: publish sessions (`direction`), `AuthorizePublish`, `OpenPublish`, the hold without the protocol, `Forget` of ended names.
+- R-TP16: the API: `runtime` in the list, `/resolved`, `template` and `runtime` in the status, `PUT` of a runtime name, `DELETE` 409 `runtime_stream`, publish tokens minted by editors only.
+- R-TP17: every DVR lookup reads the resolved stream; a runtime stream records and serves `/dvr/` while it exists; an archive follows the current `play_auth`.
+- R-TP18: the metrics (`openstreamer_runtime_streams*`, `openstreamer_publish_refused_total`, `openstreamer_publish_sessions*`).
+- R-TP19: no host path, secret, key, token or publish path in any log, metric, error, status, event or response.
+- R-TP20: failover with `publish://` is the existing fail-over to a backup input and fail-back.
+
+Facts the code settled while it ran, beyond the rulings (the controller's
+rulings of 2026-12-06):
+
+- **`timeout_sec` on `publish://`** is accepted and ignored, as on an RTMP
+  listen input: the reader has no start budget of its own and waits for a
+  publisher until the pipeline closes it. A malformed form is
+  `ingest: parse: a publish input is exactly publish://, in lower case,
+  with no host, path, query or userinfo`, and an option is `stream: check:
+  inputs[0]: ingest: parse publish://: publish:// takes no program, pids
+  or headers`.
+- **The TS read-ahead of a hand-over: the last gap wins.** At a sequence
+  gap what is held is dropped and the scan goes on, until a slow read or
+  the cap; packets withheld by the read-ahead wait for the next packet or
+  the close.
+- **A publish session's end reason** is `closed` when the publisher ends
+  by itself: `publish.Publisher` exposes no cause.
+- **GStreamer `rtmp2sink`** gives up about 9 s into a rebuild's pause with
+  its default `timeout` of 5 s (Task 0's P7); the README asks for a
+  `timeout` at least as long as the rebuild (`ReparkTimeout` is 15 s).
+  ffmpeg and VLC stay connected.
+- **A kicked token holder on an open route** is held as on the play side:
+  the hold is on that token, so the holder can drop the token and publish
+  without one at once.
+- **Publish tokens** are minted by editors only; a name of an open
+  template's prefix is 404 for a publish token, since that route needs
+  none.
+- **A silent RTSP publisher** is closed after `IdleTimeout` (30 s) by
+  `autopublish`'s `Record`, since the RTSP server times no TCP record
+  session out; this holds for a configured stream too.
+- **`srt_passphrase` and `play_auth`** follow the pure module rule: they
+  are inherited with `outputs` and replaced by a stream that writes
+  `outputs`.
+- **A prefix template's `outputs.play_auth`** needs
+  `sessions.token_secret`, as `publish_auth` does.
+
+Peers, measured by Task 0 on 2026-12-06 (on the host ffmpeg 8.0.1; in
+`osv2-ci-peers:m4a` ffmpeg 6.1.1, GStreamer 1.24.2 and VLC 3.0.20; each run
+bounded, its process group killed; commands and raw lines in the task's
+report):
+
+| # | Question | Result |
+|---|---|---|
+| P1 | RTSP publish `rtsp://h/cams/cam1?token=T` (ffmpeg `-f rtsp -rtsp_transport tcp`, and `udp`; GStreamer `rtspclientsink`, if the image has it), and `rtsps://` with TCP: the ANNOUNCE URL, each SETUP URL (where does the query go: kept, dropped, or before `/streamid=0`?), the Transport offered (`mode=record`? `mode="RECORD"`?), the default lower transport and what each does on a `461` | ffmpeg 8.0.1 and 6.1.1 send byte-identical requests: `OPTIONS` and `ANNOUNCE rtsp://h/cams/cam1?token=T` (`Content-Type: application/sdp`, controls `streamid=0` and `streamid=1`), then `SETUP rtsp://h/cams/cam1?token=T/streamid=0` and `…?token=T/streamid=1`: **the query is kept and the control is appended after it**, so `url.Parse` sees the ANNOUNCE's path with the control inside the query (`RawQuery` `token=T/streamid=0`), and a track URL built from the query-less base (`…/cams/cam1/streamid=0`) never equals it; the track must be matched by the control suffix. `RECORD` and `TEARDOWN` carry the ANNOUNCE URL (query kept, `Range: npt=0.000-` on `RECORD`), all on one connection; the second `SETUP` and later carry `Session`. Transport: `RTP/AVP/TCP;unicast;interleaved=0-1;mode=record` (`2-3` for track 1) and `RTP/AVP/UDP;unicast;client_port=a-b;mode=record`: lower-case `mode=record`, unquoted, and `RTP/AVP/UDP` (with `/UDP`, as HEAD's parser already takes). Default lower transport: UDP; on `461` it re-sends `SETUP …/streamid=0` with TCP on the same connection and records over TCP. `-rtsp_transport udp` on a `461`: exits 163 after that one `SETUP`. Over UDP, RTP and RTCP come from the `client_port` pair it offered. `rtsps://`: always TCP interleaved, even with `-rtsp_transport udp` (never offers UDP), otherwise the same requests. No peer names another path: no RTSP row is dropped. GStreamer: no `rtspclientsink` in either image (no `gstreamer1.0-rtsp`), and VLC cannot record (its RTSP output is a server): **ffmpeg is the only RTSP publisher.** ffmpeg cannot copy the TS fixture into RTSP (`AAC with no global headers is currently not supported`, exit 183): RTSP rows publish `h264_aac.mp4`, as M2c's e2e does |
+| P2 | RTMP publish `rtmp://h/cams/cam1?token=T` (ffmpeg both, `rtmp2sink`): app, tcUrl and stream name; and with the query on the app | As M6.4's P2, on ffmpeg 8.0.1, 6.1.1 and GStreamer 1.24.2 `rtmp2sink`: `connect` app `cams`, tcUrl `rtmp://h:p/cams` (no query); `releaseStream`, `FCPublish` and `publish` name `cam1?token=T` (publish type `live`), so `rtmp.Request` is App `cams`, Stream `cam1`, Query `token=T`. Query on the app (`rtmp://h/cams?token=T/cam1`, or ffmpeg's `-rtmp_app 'cams?token=T' -rtmp_playpath cam1`): app and tcUrl end in `?token=T`, publish name `cam1`, Query `token=T`, on all three. `rtmp2sink` sends no `flashVer` and transaction 0 for `releaseStream`, `FCPublish` and `publish`; ffmpeg sends `flashVer` `FMLE/3.0 (compatible; Lavf…)` |
+| P3 | SRT publish with `streamid=#!::r=cams/cam1?token=T,m=publish` and `streamid=publish:cams/cam1?token=T` (ffmpeg both, quoted literally; GStreamer `srtsink`): the stream ID that arrives | ffmpeg 8.0.1 and 6.1.1: both forms arrive literally (`#!::r=cams/cam1?token=T,m=publish`, `publish:cams/cam1?token=T`); `%23!::r=…`: decoded to `#` by ffmpeg 8, **verbatim `%23!::r=…` on 6.1.1**, as M6.4's P4. GStreamer 1.24.2 `srtsink uri=…`: `publish:cams/cam1?token=T` arrives literally, `%23` is decoded, but **a literal `#` in the URI arrives as an empty stream ID** (the URI parser takes it as a fragment); the `streamid=` property carries the `#!::` form literally. So GStreamer rows use the `publish:` form, `%23` or the property. All requests unencrypted, HSv5 |
+| P4 | Each publisher refused (RTMP `BadName`, SRT 1401, RTSP 403 at ANNOUNCE): exits non-zero within its deadline, or retries in a loop? | One attempt and a non-zero exit for ffmpeg: RTMP `BadName` exit 255 (`Server error: stream not available`), SRT 1401 exit 251, RTSP 403 at `ANNOUNCE` exit 8, ffmpeg 8.0.1 and 6.1.1, each run over in at most 0.22 s on the host (0.61 s in the container, its start included). GStreamer 1.24.2 `rtmp2sink`: exit 1 (`Failed to connect`) after one `publish`, under 1 s. **GStreamer `srtsink` never exits**: it reconnects about 87 times a second (1683 refused handshakes in 20 s) until killed, as M6.4's P5 found for `srtsrc`. VLC 3.0.20: RTMP refused, exit **0** after one `publish` (cvlc never reports a failure); SRT 1401, retries about 3 times a second until its input ends, then exit 0. The e2e refusal rows assert the server side for GStreamer SRT and VLC |
+| P5 | RTSP record: does each publisher send RTCP sender reports, on both transports, within 5 s? | Yes for ffmpeg (the only RTSP publisher), both versions, TCP and UDP (and RTSPS): one SR per track right at the start (ffmpeg 8: about 41 ms (video) and 80 ms (audio) after `RECORD`'s reply; 6.1.1: 1 ms and 1 to 42 ms; over UDP the first SR precedes the first RTP packet), then about one per 5 s per track (the second video SR 5.0 to 5.1 s after `RECORD`): exactly 1 per track within 5 s, 2 per track in a 7 s run. No other RTCP type |
+| P6 | Can VLC 3.0.20 publish RTMP or SRT from the CLI (`--sout`)? | **Both work.** RTMP: `--sout '#std{access=avio,mux=avformat{mux=flv},dst=rtmp://h/cams/cam1?token=T}'` (`access=rtmp` is the same module), whose requests are those of P2 (app `cams`, publish `cam1?token=T`). SRT: `--sout '#std{access=srt,mux=ts,dst=h:p}' '--streamid=publish:cams/cam1?token=T'` (the global option, sent verbatim); `access=srt{streamid=…}` sends an empty stream ID, `--sout-srt-streamid` is unknown, and a `dst=srt://…?streamid=` URL does not connect. VLC's SRT payload is one TS packet (188 bytes) per SRT packet, about 5000 packets a second at 6 Mbit/s, and gosrt lost packets at its start burst (367 gaps in the first 0.6 s) with no pause at all. VLC rows exist only for RTMP, or SRT at a low rate; it exits 0 whatever happens (P4) |
+| P7 | An RTMP publisher (ffmpeg both, `rtmp2sink`) and an SRT caller (ffmpeg both, `srtsink`) whose conn is not read for 15 s (a rebuild's re-park), then read again: does each keep publishing, and what arrives? | **RTMP:** at the fixture's 0.42 Mbit/s nothing blocks: the kernel's socket buffers (about 150 to 280 KB of server `Recv-Q` and up to 450 KB of client `Send-Q`) hold the whole 15 s, every peer keeps sending in real time, and the reader then gets every message, contiguous (no timestamp gap), 15 s late, and is live again 2 s later. At 6 Mbit/s the buffers fill 3 to 5 s into the pause and the writer blocks: ffmpeg 8.0.1 and 6.1.1 block (11 to 13 s), stay connected and lose nothing; ffmpeg 8 then resumes about 11 s behind live and stays behind (its `-re` catches up at 1.05x), ffmpeg 6.1.1, VLC and GStreamer, reading a file, burst back to live within 2 s (a camera cannot). **GStreamer 1.24.2 `rtmp2sink` gives up**: `Connection error: Socket I/O timed out`, exit 1, about 5 s after its writes block (9 s into the pause), because its `timeout` property defaults to 5 s; with `timeout=30` it survives the 15 s. So a park that stops an RTMP pump for more than its 256-unit channel (about 3.4 s of media at 25 fps with AAC) plus the socket buffers plus 5 s drops a default `rtmp2sink` at camera bitrates: **this contradicts the expected "RTMP: stays connected" for `rtmp2sink`, and `ReparkTimeout = 15 s` is the controller's call (below)**. VLC 3.0.20 (avio) stays connected at 6 Mbit/s. **SRT:** every caller (ffmpeg both, `srtsink`, VLC) keeps sending in real time and stays connected (no flow control). At 0.42 Mbit/s (about 55 packets a second) the 15 s fit in gosrt's 1024-packet read queue: nothing lost, read 15 s late, then live. At 6 Mbit/s the reader gets the queue's 1024 packets from the pause's start (stale, about 1.8 s of media), then one sequence gap of 7600 to 7900 packets (a PCR jump of about 13.4 s and one continuity error per PID), then live; gosrt's `PktRecvDrop` stays 0 (the read queue's drops are only logged, never counted), as R-TP14's TS discard assumes |
+
+Out of M6.5:
+
+| Item | Where |
+|---|---|
+| A publish passphrase on the shared SRT listener; RTP/SAVP (SRTP) record; RTSP Basic/Digest as a publish credential | Backlog (R-TP12, R-TP13) |
+| Publish-token minting by the `token` role | Not planned (the user's answer 9) |
+| Remembering that an archive was recorded under `play_auth` | Not planned (the user's answer 11: the current config decides) |
+| Template CRUD routes, `GET /api/v1/templates` | Backlog (R-TP5); the config editor and `/resolved` cover it |
+| Template chains, a stream with several templates | Not planned (R-TP2) |
+| WebRTC/WHIP publish | Backlog |
+| A per-template idle timeout | Backlog (R-TP10) |
+| Persisting runtime streams across a restart | Not planned (R-TP10, CLAUDE.md) |
+| A migration of configs that write `thumbnail: {}` | Not planned (R-TP3, D1): the README says to set `interval_sec` |
+
+What M6b, M6c and M7 start from is the M6.5 plan's "Hand-over": the
+console edits templates in the config editor, shows a stream's raw record
+beside `/resolved` with `template` and `runtime` from `/status`, lists the
+`runtime` array, offers "make permanent" (`PUT` of the resolved document)
+and "kick publisher" (`/sessions?direction=publish&stream=`), and mints
+`action: publish` for editors, with the X13 table as each unit's help; the
+documentation site makes the X13 table and the route and name rules
+reference pages, and its upgrade guide names `thumbnail: {}` off and the
+omitted absent units; M7's soak plan gets a runtime stream churn row and a
+template rebuild row. Every new stream field is a unit of X13, or says why
+not, and gets a `Resolve` row.
+
 M2 is split in three parts:
 
 | Part | Contents |
@@ -2880,7 +3017,7 @@ Out of M2b:
 | RTMPT and RTMPE | Obsolete |
 | Enhanced RTMP v2 multitrack, and codecs other than H.264, H.265 and AAC (AV1, VP9, Opus, MP3) | Outside §2's codec scope |
 | AMF3 command encoding | Clients that ask for `objectEncoding` 3 are refused |
-| Publish authentication beyond an exact path match | M6.5, on M6.4's token format (`token.Publish`, R-SE17) |
+| Publish authentication beyond an exact path match | Done in M6.5, on M6.4's token format (`token.Publish`, R-SE17) |
 | Server play and client publish | M3b, on the same session core |
 
 M2c's exit criteria are the M2 row's, for RTSP: our RTSP client
@@ -3592,6 +3729,29 @@ Items accepted for later, not yet placed in a milestone:
     kept, about 6.5 ms each (Task 11's measurement), once a second per
     rolling key; a larger index cache or summaries that carry the walls
     would remove it.
+
+- **M6.5's backlog** (the plan's "Out of M6.5", and the costs its rulings
+  and reviews accept):
+  - A publish passphrase on the shared SRT listener (R-TP12): today an
+    encrypted publish request is refused, and a publish token travels in
+    clear over SRT, as over plain RTMP and RTSP.
+  - RTP/SAVP (SRTP) record, the decrypt side of M5c2b's contexts, and
+    RTSP Basic or Digest as a publish credential (R-TP13).
+  - Template CRUD routes and `GET /api/v1/templates` (R-TP5); the config
+    editor and `/resolved` cover them meanwhile.
+  - WebRTC/WHIP publish.
+  - A per-template idle timeout (R-TP10): `IdleTimeout` is 30 s for every
+    runtime stream.
+  - A rebuild longer than `ReparkTimeout` (15 s; open question 13) closes
+    its publishers; a publisher without a token `id` whose own connection
+    broke during a rebuild is refused for up to 15 s (R-TP14). GStreamer's
+    `rtmp2sink` needs `timeout` raised (Task 0's P7).
+  - The DVR library keeps an in-memory entry per name it handed a
+    recorder in this process, so churning runtime names on a recording
+    template grow it by one small entry per name until a restart (R-TP17).
+  - A refusal tells whether a prefix or a configured publish stream exists
+    (an unknown path and a taken name are answered apart from a token
+    refusal), as the play side tells whether a stream exists (R-TP9).
 
 #### M3b3 deferred minors
 

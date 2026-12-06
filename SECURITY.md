@@ -42,11 +42,20 @@ iterations) in the same file, and an editor can read those hashes through
 `GET /api/v1/config`; masking them, and encrypting secrets at rest, are
 backlog items.
 
-`sessions.token_secret`, the HMAC key play tokens are signed with, is
-stored in the same file in clear and is write-only like the others: every
-role sees `xxxxx`, in the config editor's values and comments too, and
-`xxxxx` written back keeps it. Whoever reads the file, or learns the
-secret, can mint a token for any stream for as long as they like.
+`sessions.token_secret`, the HMAC key play and publish tokens are signed
+with, is stored in the same file in clear and is write-only like the
+others: every role sees `xxxxx`, in the config editor's values and
+comments too, and `xxxxx` written back keeps it. Whoever reads the file, or
+learns the secret, can mint a token for any stream, to play it or to
+publish to it, for as long as they like.
+
+A template's secrets (URL credentials, header values, push keys, its
+`outputs.srt_passphrase`) are stored and masked as a stream's are, and a
+mask written back resolves only against the stored template of the same
+name. `GET /api/v1/streams/{name}/resolved` shows a stream with its
+template's parts filled in, those secrets masked; a mask in a document
+taken from there resolves against what the stream runs with, so an editor
+can make an inherited secret a stream's own without ever being shown it.
 
 An input's HTTP request headers (`headers`) are stored in the config file in
 clear, as URL credentials are, and their values are shown masked to every
@@ -105,7 +114,8 @@ bits, so there is no limiter on failed tokens; a player that retries a
 refusal without a pause (VLC and GStreamer on SRT, ffmpeg on DASH) costs
 one check per attempt.
 
-Minting through the API takes an editor or a user of the `token` role. A
+Minting a play token through the API takes an editor or a user of the
+`token` role. A
 `token` user reaches the mint route and nothing else: every other route,
 the viewer's reads, `/metrics`, the OpenAPI document and pprof included,
 answers it 403, and only the open `/healthz` answers it 200. A user's
@@ -116,6 +126,86 @@ config file and has neither limit. Give a backend that mints a `token`
 user with its own `streams`, never an editor's password. A viewer cannot
 mint, and cannot read the secret; an editor can mint, and could already
 turn `play_auth` off.
+
+## Templates and auto-publish
+
+A template's units reach every stream that names it, and a stream that
+writes a unit replaces the template's whole unit. **`outputs` is one unit,
+`play_auth` and `srt_passphrase` inside it**: a stream that writes its own
+`outputs` under a protected template is served without a token and without
+the template's passphrase unless it writes them again, its DVR archive
+included. There is no sticky protection; `/resolved` shows what each
+stream ends up with.
+
+**Publish auth is per template, and off by default.** A template with
+`prefixes` lets a publisher on the server's RTMP, RTMPS, SRT or RTSP
+listener push to `<prefix>/<name>` and so create a runtime stream. Without
+`publish_auth: true`, anyone who reaches one of those listeners can do it.
+Such an open template must set `max_streams` (1 to 1000), the number of
+runtime streams it may have at once, and the config refuses it otherwise.
+Each runtime stream costs what its template asks for: a transcoder for a
+ladder, the packagers of its outputs, and with `dvr` up to
+`dvr.max_size_mb` of disk, so an open template lets strangers spend up to
+`max_streams` times that, and serve whatever they publish on every output
+the template turns on. On an open template a stranger can also replace a
+publisher that has been silent for 2 s. Turn `publish_auth` on for any
+listener that untrusted networks reach, keep `max_streams` low, and bound
+the disk with `max_size_mb`. Turning `publish_auth` on ends every tokenless
+publisher of that template when the edit applies. The total of configured
+and runtime streams is capped at 1000, and an edit of the config never
+fails because of runtime streams: the newest end instead.
+
+**A stream of the config always needs a publish token**, on its
+`<app>/<name>` route and on its template's prefix route, even when that
+template is open: its name is in every play URL, so an open route would let
+anyone replace its source.
+
+**Publish tokens are minted by editors only.** A publish token has the
+play token's format with the action `publish` inside the signature: it
+never plays, and a play token never publishes. It injects content, creates
+runtime streams and fills DVR disks, so the `token` role cannot mint one
+(403), whatever its `streams` list says. The API mints one only for a
+configured stream that reads `publish://` or a name a prefix of a
+`publish_auth` template makes (404 otherwise); `openstreamer sign-token`
+mints any. A token's expiry ends its publisher within 2 s; a new
+`token_secret` ends every publisher whose token it no longer verifies. A
+token on an open route binds its holder the same way when it verifies, and
+is ignored when it does not.
+
+A publish token travels as the `token` query of the publish URL, in clear
+on plain RTMP, SRT (whose publishing has no passphrase: an encrypted
+publish request is refused) and plain RTSP; use RTMPS or RTSPS where the
+network is not trusted. The server never shows it: no log line, metric,
+error, status, event or session record holds a token or a publish path,
+and a refused publish logs nothing. A refusal says nothing of why, but an
+unknown path and a taken name are answered apart from a token refusal (RTSP
+`404` against `403`, SRT `REJ_RESOURCE` against `REJX_UNAUTHORIZED`), so a
+caller learns whether a prefix or a configured publish stream exists, as a
+player learns whether a stream exists.
+
+A kick of a publisher holds its (stream, client address, token) for 60 s
+on every protocol. As for players, the hold is per token: on an open route
+a kicked holder of a token can publish again at once without one, and only
+`publish_auth` keeps a stranger out for good.
+
+Runtime streams live in memory only and are never written to the config.
+Their names come from the whole publish path (`cams/cam1` makes
+`cams-cam1`), and only a valid stream name is ever made, so a name carries
+its template's prefix and no key. Churning names leave nothing behind in
+the sessions, but the DVR library keeps a small entry per name it recorded
+until a restart.
+
+**DVR on a template, and old recordings.** A runtime stream of a template
+with `dvr` records like any stream, and its archive outlives it on disk
+(it ages out by the limits it was recorded under); `/dvr/<name>/` serves
+it only while a stream of that name exists. Who may play an archive is
+decided by the stream in force now, for the whole archive: **turning
+`play_auth` off opens what was recorded while it was on**, and a later
+stream of the same name with weaker protection (one that writes its own
+`outputs`, or a configured stream given a runtime stream's name) serves
+what was recorded under protection. Nothing remembers that a recording was
+made under `play_auth`. To keep an old recording protected, keep
+`play_auth` on, or remove its directory with the server stopped.
 
 Session records hold each viewer's remote address, which is personal data,
 and every API user who can read (the viewer role included) can list them.

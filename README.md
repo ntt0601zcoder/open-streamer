@@ -20,7 +20,7 @@ next to `openstreamer`. Passthrough streams need no transcoder.
 
 ### Upgrading to this version
 
-Two changes can stop a config that ran before:
+Three changes can stop a config that ran before:
 
 - **A file input is a VOD input.** A bare path (`/srv/media/a.ts`) or a
   `file://` URL as an input is refused: at start such a stream is left
@@ -47,12 +47,41 @@ Two changes can stop a config that ran before:
   (or `server.tls.cert_file`, or `the config file`). Move the assets into
   a directory of their own and point `server.assets_dir` at it, or move
   the file out of the assets directory.
+- **A VOD mount may not be named `publish`.** `publish://` is now an
+  input ([Publishing to the server](#publishing-to-the-server)), so a
+  mount of that name is refused, as a mount named after any input scheme
+  is. Rename the mount and its inputs.
+
+Two changes keep a config running but change what it does or shows:
+
+- **`thumbnail: {}` is off.** A thumbnail is made only when
+  `thumbnail.interval_sec` is above 0; before, `thumbnail: {}` made one
+  every 10 s. A stream that wrote `thumbnail: {}` (or a thumbnail without
+  `interval_sec`) makes no thumbnail until it sets one:
+
+  ```yaml
+      thumbnail:
+        interval_sec: 10    # 1 to 3600; absent or 0: no thumbnail
+  ```
+
+  The other fields are still checked when the thumbnail is off
+  (`{quality: 1000}` is refused). Nothing migrates the file for you.
+- **The API leaves absent parts out.** `GET /api/v1/streams` and
+  `GET /api/v1/streams/{name}` no longer write `"outputs": {}`,
+  `"audio": {}` or `"inputs": []` for a part the stream does not write
+  (a stream that names a [template](#templates) may write no inputs and no
+  outputs at all), and they now show a written `"audio_language": ""`.
+  Read a missing `outputs` as every output off, a missing
+  `transcode.audio` as the default (AAC, encoded when the stream has a
+  ladder), and a missing `inputs` as "from the template".
+  `GET /api/v1/streams` also gains a `runtime` list beside `streams`
+  ([Runtime streams](#runtime-streams)).
 
 ### The config file
 
 All configuration is one YAML file. Start from
 [cmd/openstreamer/openstreamer.example.yaml](cmd/openstreamer/openstreamer.example.yaml),
-which documents every key. Besides `version: 1` it has seven sections:
+which documents every key. Besides `version: 1` it has eight sections:
 
 - `server`: the listeners (`http`, `api`, `rtmp`, `rtsp`, `srt`), their TLS
   siblings and the certificate ([TLS](#tls)), their apps, the transcoder
@@ -71,14 +100,19 @@ which documents every key. Besides `version: 1` it has seven sections:
   without a restart.
 - `dvr`: the directory recordings are kept in
   ([DVR and timeshift](#dvr-and-timeshift)). Applied at a restart.
+- `templates`: what the streams that name one inherit, and the prefixes
+  under which a publisher makes a stream of its own
+  ([Templates](#templates)). Applied without a restart.
 - `streams`: one document per stream (inputs by priority, each with its
   [options](#input-options), an optional transcode ladder and thumbnail, an
-  optional `dvr` retention, the outputs and the push targets).
+  optional `dvr` retention, the outputs and the push targets), and the
+  `template` it inherits the rest from.
 
 **Users and roles.** A `viewer` reads streams, status, thumbnails, play
-sessions and `/metrics`. An `editor` also writes, reads and writes the config
-file through the API, kicks play sessions, mints play tokens and reaches
-pprof. A `token` user mints play tokens and does nothing else: it gets 403 on
+and publish sessions and `/metrics`. An `editor` also writes, reads and
+writes the config file through the API, kicks sessions, mints play and
+publish tokens and reaches pprof. A `token` user mints play tokens and does
+nothing else: it gets 403 on
 every route but `POST /api/v1/streams/{name}/token`, and only the open
 `/healthz` answers it. It is the account for a backend that hands out tokens,
 so that the backend never holds an editor's password
@@ -276,6 +310,17 @@ is empty) is refused with 422 `invalid_spec`: turn the output off, or set the
 listener and restart. `GET /api/v1/streams/cam1/status` shows its state;
 `DELETE /api/v1/streams/cam1` removes it.
 
+The stream routes at a glance:
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/v1/streams` | viewer | `{"streams":[…],"runtime":[…]}`: the config's streams as written, and the [runtime streams](#runtime-streams) (`name`, `template`, `since`), each by name |
+| `GET /api/v1/streams/{name}` | viewer | the stream as written, with an `ETag`; 404 for a runtime stream |
+| `GET /api/v1/streams/{name}/resolved` | viewer | the document the stream runs, its [template](#templates)'s parts filled in, for a configured or a runtime stream; no `ETag` |
+| `GET /api/v1/streams/{name}/status` | viewer | its state, with `template` and, for a runtime stream, `runtime: true` |
+| `PUT /api/v1/streams/{name}` | editor | creates or replaces it; for a runtime stream's name, creates the configured stream that replaces it |
+| `DELETE /api/v1/streams/{name}` | editor | removes it; 409 `runtime_stream` for a runtime stream |
+
 Listeners are fixed at start:
 
 - Removing a server listener (`server.rtmp.listen`, `rtsp` or `srt`) and
@@ -326,7 +371,15 @@ touched. A running stream that changed is edited in one of three ways:
   takes over, then remove the old one.
 - `rebuild`: anything else (the ladder's renditions, `no_fallback`, adding or
   removing the whole `transcode`, `layout`, `thumbnail`): the stream is
-  rebuilt, and its viewers reconnect.
+  rebuilt, and its viewers reconnect. Its publishers, if it reads
+  `publish://`, stay connected
+  ([What a rebuild does to a publisher](#what-a-rebuild-does-to-a-publisher)).
+
+A stream is judged as it runs, its [template](#templates)'s parts filled
+in, so an edit of a template reaches every stream that inherits from it
+as the same edit of each stream's own document would: each is listed with
+its outcome, the [runtime streams](#runtime-streams) included, and a
+stream that writes the part the template changed is `unchanged`.
 
 A stream that could not run when the server started (its listen address was
 taken by another stream, an asset was missing) is left `stopped`, with the
@@ -364,7 +417,7 @@ server:
   http: {listen: ":8080", tls_listen: ":8443"}             # HLS, DASH and HTTP-TS over HTTPS
   api: {listen: "127.0.0.1:8081", tls_listen: ":8444"}     # the API over HTTPS
   rtmp: {listen: ":19350", tls_listen: ":19351", app: live}   # RTMPS, publish and play
-  rtsp: {listen: ":5554", tls_listen: ":5555", app: live}     # RTSPS, play
+  rtsp: {listen: ":5554", tls_listen: ":5555", app: live}     # RTSPS, play and publish
 ```
 
 - **The plain listeners stay.** A `tls_listen` opens a second listener that
@@ -506,8 +559,12 @@ session record or other response. In a URL that is shown or logged, its
   shows `rtsp://cam/user=admin_password=xxxxx_channel=1_stream=0.sdp?real_stream`,
   and `rtsp://cam/x?user=admin&password=S3cret` shows
   `rtsp://cam/x?user=admin&password=xxxxx`;
-- in an SRT `streamid`, the same pairs, and the password of MediaMTX's
-  `publish:<path>:<user>:<pass>` and `read:…`;
+- in an SRT `streamid`, the same pairs, the password of MediaMTX's
+  `publish:<path>:<user>:<pass>` and `read:…`, and the key of a publish
+  or read resource (the last segment of `publish:<path>`, `read:<path>`,
+  or the `r` of an access-control ID with `m=publish`), cut to its first
+  two characters as an RTMP key is: `publish:live/abcdef` shows
+  `publish:live/abxxxxx`;
 - the stream key of an RTMP URL, cut to its first two characters
   (`rtmp://host/live/abxxxxx`);
 - the same parts of a URL inside the URL, in its query, path or fragment:
@@ -665,8 +722,11 @@ with two lists:
   Nothing is tried again while the config holds an entry that was skipped at
   start: fix or remove that entry, and the edit tries them.
 
-A `DELETE` of an asset that a stream names, running or disabled, is 409
-`asset_in_use` with the stream names: take it out of their watermarks first.
+A `DELETE` of an asset that a stream names, running or disabled, or that a
+[template](#templates) names, is 409 `asset_in_use` with the stream names
+and `template <name>` for each template: take it out of their watermarks
+first. A stream that inherits a watermark from its template uses the
+template's assets, and an upload refreshes it as well.
 While the config holds an entry that was skipped at start it is 409
 `config_invalid_entries`, since nobody can tell what that entry names.
 
@@ -720,7 +780,7 @@ vod:
 - `name`: 1 to 32 bytes of `a`–`z`, `0`–`9` and `-`, a letter first, unique.
   It may not be an input scheme or one kept for a later input (`copy`,
   `dash`, `data`, `file`, `ftp`, `hls`, `http`, `https`, `mixer`, `pipe`,
-  `rist`, `rtmp`, `rtmps`, `rtp`, `rtsp`, `rtsps`, `s3`, `sftp`, `srt`,
+  `publish`, `rist`, `rtmp`, `rtmps`, `rtp`, `rtsp`, `rtsps`, `s3`, `sftp`, `srt`,
   `tcp`, `udp`, `vod`, `webrtc`, `whip`, `ws`, `wss`), so that an input
   never reads two ways. At most 64 mounts.
 - `path`: an absolute, clean directory (no `.`, `..`, empty segment or
@@ -1017,8 +1077,8 @@ is one event. The events:
 | `transcoder.exited` | name | `child`, `pid`, `error` | A transcoder or thumbnailer exited with an error |
 | `push.connected` | name | `push` (the push's ID), `target` | A push target accepted the publish |
 | `push.failed` | name | `push`, `target`, `error` | A push failed; it retries after a backoff |
-| `session.started` | name | `id`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play session began. Opt-in |
-| `session.ended` | name | `session.started`'s, and `reason`, `bytes`, `duration_ms` | A play session ended. Opt-in |
+| `session.started` | name | `id`, `direction` (`play` or `publish`), `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play or publish session began. Opt-in |
+| `session.ended` | name | `session.started`'s, and `reason`, `bytes`, `duration_ms` | A play or publish session ended. Opt-in |
 | `recording.started` | name | | The stream's recording began a session: the stream started recording, or a new generation of it did |
 | `recording.stopped` | name | `reason`: `dvr_off`, `stream_restarted`, `stream_stopped` or `server_stopped` | The stream's recording ended a session; at a shutdown the reason is `server_stopped` |
 | `recording.dropped` | name | `reason`: `queue` or `write` | The recording dropped a segment: once per run of drops, at its first. The cause of a `write` drop is the DVR route's `last_error` |
@@ -1036,6 +1096,14 @@ What the table leaves out:
   `stream.stopped`, in that order. `stream.started` is not ordered against
   `stream.deleted`: a stream deleted within microseconds of its creation
   can show `stream.started` and `stream.stopped` after `stream.deleted`.
+- A [runtime stream](#runtime-streams) gives `stream.created` (with
+  `runtime: true` and its `template`) when a publisher makes it, then its
+  supervisor's `stream.started`; when it ends, `stream.deleted` (with
+  `runtime: true` and the `reason`) comes before its `stream.stopped`.
+  When a configured stream takes its name, the runtime stream's
+  `stream.deleted` (`replaced`) comes before the configured stream's
+  `stream.created`. A shutdown gives a runtime stream `stream.stopped`
+  and no `stream.deleted`, as every stream.
 - A looping input says `input.active` once, not at each pass, and so does
   an input that ends and is opened again: its reopening is no event.
 - `input.switched` has `from` -1 when the input that was active was removed
@@ -1069,7 +1137,11 @@ What the table leaves out:
   `openstreamer_sessions_events_suppressed_total`. Those are the outputs a
   client opens a session of with each request, HTTP-TS having no
   connection cap. Sessions of RTMP, RTSP and SRT are not limited: their
-  listeners' caps bound them.
+  listeners' caps bound them. Nor are publish sessions (`direction:
+  publish`), one per stream at most; their `output` is the protocol the
+  publisher came on (`rtmp`, `srt` or `rtsp`), and a publisher that ends
+  by itself ends with `closed`
+  ([Publish sessions](#publish-sessions)).
 - When the server stops, every session still open ends: most connection
   sessions with their output's own reason (`hub_closed`, as their streams
   stop), and the rest, every HLS and DASH session among them, with
@@ -1079,9 +1151,11 @@ What the table leaves out:
   are dropped and counted in `openstreamer_events_dropped_total`. A restart
   forgets every session; a player that comes back starts a new one.
 - Not events: per-frame facts (losses, drops, timestamp breaks), which are
-  [metrics](#metrics-and-logs), an input's end and reopening, and a refused
-  play request. Publish, recording and template events come with those
-  features.
+  [metrics](#metrics-and-logs), an input's end and reopening, a refused
+  play request and a refused publish (counted in
+  `openstreamer_publish_refused_total`). A template's edit is no event of
+  its own: `config.applied` covers it, and each stream it reaches has its
+  `stream.updated`.
 
 #### v1 event names
 
@@ -1319,6 +1393,9 @@ the stream has `outputs.play_auth`: then each URL carries a play token
 listeners the same paths play over `https://`, `rtmps://` and `rtsps://`
 ([TLS](#tls)); SRT has no TLS, but a stream's SRT output can require a
 passphrase, and is then encrypted ([The SRT passphrase](#the-srt-passphrase)).
+A [runtime stream](#runtime-streams) plays at the same URLs under its
+name: `cams-cam1` at `http://host:8080/live/cams-cam1/hls/index.m3u8`,
+`rtmp://host:19350/live/cams-cam1` and so on.
 
 `audio_language` declares the language of a stream's audio. It is a BCP 47
 tag such as `vi` or `en-US` (a primary subtag of 2 or 3 letters, then
@@ -1382,26 +1459,28 @@ a token learns whether a protected stream is live.
 
 Every viewer of every output is a play session: one per connection on
 HTTP-TS, RTMP(S), RTSP(S) and SRT, and one per viewer, inferred from its
-requests, on HLS and DASH. The API lists the sessions and can end one, each
-stream's status counts them, and a stream may require a signed, expiring
-play token on every output. Sessions live in memory only: a restart forgets
-them.
+requests, on HLS and DASH. Every publisher that pushes to the server is a
+publish session ([Publish sessions](#publish-sessions)). The API lists the
+sessions and can end one, each stream's status counts its viewers, and a
+stream may require a signed, expiring play token on every output. Sessions
+live in memory only: a restart forgets them.
 
 #### Sessions
 
 | Route | Role | |
 |---|---|---|
-| `GET /api/v1/sessions` | viewer | `{"sessions":[…],"total":N}`, ordered by `started_at` then `id`. The query takes `stream` (a stream name, matched exactly), `output` (`hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`) and `limit` (1 to 10000, default 1000), each once; `total` counts every match, beyond the limit too. Any other key, a repeated key, a `stream` that is no stream name, another output or a bad limit is 400 |
+| `GET /api/v1/sessions` | viewer | `{"sessions":[…],"total":N}`, ordered by `started_at` then `id`. The query takes `stream` (a stream name, matched exactly), `output` (`hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`), `direction` (`play` or `publish`) and `limit` (1 to 10000, default 1000), each once; `total` counts every match, beyond the limit too. Any other key, a repeated key, a `stream` that is no stream name, another output or direction, or a bad limit is 400 |
 | `GET /api/v1/sessions/{id}` | viewer | one record, or 404 |
 | `DELETE /api/v1/sessions/{id}` | editor | kicks the session (below): 204, or 404 for an ID that is no live session |
-| `POST /api/v1/streams/{name}/token` | editor, `token` | mints a play token ([Play tokens](#play-tokens)) |
+| `POST /api/v1/streams/{name}/token` | editor, `token` | mints a play token ([Play tokens](#play-tokens)), or, for an editor, a publish token ([Publish tokens](#publish-tokens)) |
 
 A record:
 
 ```json
-{"id":"5f0c0e1d9a7b4c3e8f2a6b1d0c9e8f7a","stream":"cam1","served":"cam1_720","output":"rtsp","remote":"192.0.2.10:51234","secure":false,"transport":"tcp","authorized":true,"token_id":"viewer-7","token_expires_at":"2026-11-30T14:00:00Z","started_at":"2026-11-30T10:00:00Z","last_seen_at":"2026-11-30T10:05:12Z","bytes":48211904}
+{"id":"5f0c0e1d9a7b4c3e8f2a6b1d0c9e8f7a","direction":"play","stream":"cam1","served":"cam1_720","output":"rtsp","remote":"192.0.2.10:51234","secure":false,"transport":"tcp","authorized":true,"token_id":"viewer-7","token_expires_at":"2026-11-30T14:00:00Z","started_at":"2026-11-30T10:00:00Z","last_seen_at":"2026-11-30T10:05:12Z","bytes":48211904}
 ```
 
+- `direction` is `play`, or `publish` for a publisher.
 - `served` is the name played: each rendition of a ladder (`cam1_720`) is
   served under its own name, and `stream` is the stream's.
 - `remote` is `ip:port`, or the IP alone for an HLS or DASH session and for
@@ -1417,11 +1496,13 @@ A record:
   `token_expires_at` are that token's ID and expiry.
 - `last_seen_at` has a resolution of 1 s. `bytes` is what the output wrote
   to the viewer: response bodies (HLS, DASH, HTTP-TS), FLV tag payloads
-  (RTMP), RTP packets (RTSP, without SRTP's tag) and TS (SRT).
+  (RTMP), RTP packets (RTSP, without SRTP's tag) and TS (SRT); for a
+  publisher, what it sent, counted the same way.
 
 A record never holds a token, a query, a URL, a User-Agent, a Referer, an
 SDP, a key or a header. `GET /api/v1/streams/cam1/status` has `sessions`,
-the live sessions of each output that is on, zeros included
+the live play sessions of each output that is on (publishers are not
+counted there), zeros included
 (`{"hls":3,"dash":0,"httpts":1,"rtmp":0,"rtsp":2,"srt":0}`), and `{}` for a
 stopped stream. At most 100 000 sessions are recorded: past that an HLS or
 DASH viewer is served without a record
@@ -1587,8 +1668,8 @@ URL, an RTMP play path or an SRT stream ID.
   bin/openstreamer sign-token -config /srv/openstreamer/openstreamer.yaml -stream cam1 -ttl 4h -id viewer-7
   ```
 
-  It prints the token. `-id` is optional; `-action publish` signs a publish
-  token, which no server of this version checks yet.
+  It prints the token. `-id` is optional; `-action publish` signs a
+  [publish token](#publish-tokens).
 - Through the API, as an editor or a `token` user:
 
   ```sh
@@ -1602,11 +1683,16 @@ URL, an RTMP play path or an SRT stream ID.
   written, and the request's log line has the route's pattern, not the
   token. The body is optional: `ttl_sec` is 1 to `max_token_ttl_sec`, and
   absent or 0 it is one hour (or `max_token_ttl_sec`, when that is
-  shorter); the expiry is rounded up to the second. The stream need not
-  have `play_auth`. It answers 403 for a stream outside the user's
-  `streams`, whether or not it exists, 404 for a stream the config does not
-  have, 409 `no_token_secret` without a secret, and 400 for a bad body, a
-  `ttl_sec` over the maximum or a bad `id`. A viewer cannot mint.
+  shorter); the expiry is rounded up to the second; `action` is `play`
+  (the default) or `publish` (an editor's only:
+  [Publish tokens](#publish-tokens)). The stream need not have
+  `play_auth`. A play token is minted for a stream of the config, a
+  [runtime stream](#runtime-streams), or a name a template's prefix can
+  make (`cams-cam1` under the prefix `cams`), which need not exist yet. It
+  answers 403 for a stream outside the user's `streams`, whether or not it
+  exists, 404 for any other name, 409 `no_token_secret` without a secret,
+  and 400 for a bad body, a `ttl_sec` over the maximum, an `action` that
+  is neither or a bad `id`. A viewer cannot mint.
 - Without the server, with `openssl`:
 
   ```sh
@@ -1634,8 +1720,8 @@ users:
 ```
 
 Without `streams`, or with `streams:` and no value (null), a user may mint
-for every stream; `streams: []` is refused. It can mint for `cam1` and
-`cam2` and do nothing else: every other route,
+for every stream; `streams: []` is refused. It can mint play tokens for `cam1` and
+`cam2` and do nothing else (a publish token is 403): every other route,
 the viewer's reads, `/metrics` and the OpenAPI document included, is 403.
 Its logins go through the same limits as every user's.
 `sessions.max_token_ttl_sec` caps every mint, its own included. Mints are
@@ -1729,8 +1815,10 @@ make `openstreamer_play_refused_total` climb fast; there is no limiter.
 - `openstreamer_sessions_events_suppressed_total`: HLS, DASH and HTTP-TS
   sessions whose `session.started` and `session.ended` the rate limit left out
   ([Events](#events)).
-- `openstreamer_tokens_minted_total{user}`: tokens minted through the API.
+- `openstreamer_tokens_minted_total{user}`: play and publish tokens
+  minted through the API.
 
+Publishers have series of their own ([Publish metrics](#publish-metrics)).
 No label holds a session ID, an address or a token ID.
 
 ### DVR and timeshift
@@ -1933,7 +2021,20 @@ of its own, with `timeshift: true`, apart from the same client's live
 session. Without a good token the answer is 403 whenever the stream is in
 the config, even when it is stopped, records nothing or has its output
 off, so a 403 under `/dvr/` does not mean that a recording exists; `/live/`
-answers 404 for a stream that is not running.
+answers 404 for a stream that is not running. A
+[runtime stream](#runtime-streams)'s archive is served only while the
+stream exists; once it ended, `/dvr/<name>/` is 404 until a stream of
+that name is in force again.
+
+**The archive follows the stream in force.** Whether `/dvr/<name>/` asks
+for a token is decided by the `play_auth` the stream has now, as it runs
+(its [template](#templates)'s, when it inherits its outputs), for the
+whole archive, old recordings included. Turning `play_auth` off opens
+what was recorded while it was on; a stream that writes its own `outputs`
+under a protected template, or a later stream of the same name with
+weaker protection, serves what was recorded under protection. To keep an
+old recording protected, keep `play_auth` on, or remove
+`<dvr.dir>/<name>/` with the server stopped.
 
 #### Retention
 
@@ -2064,6 +2165,497 @@ a path):
 - `openstreamer_dvr_deleted_bytes_total`: bytes retention deleted.
 - `openstreamer_dvr_recoveries_total`: recoveries that cut a torn tail
   after a crash.
+
+### Templates
+
+A template is a set of stream parts that the streams naming it inherit.
+A stream writes `template: <name>` and leaves out what it takes from the
+template:
+
+```yaml
+templates:
+  - name: studio
+    transcode:
+      renditions:
+        - {label: "720", height: 720, bitrate_kbps: 2500}
+        - {label: "360", height: 360, bitrate_kbps: 800}
+    outputs:
+      hls: true
+      dash: true
+      play_auth: true          # needs sessions.token_secret
+    dvr:
+      retention_hours: 24      # needs the dvr section
+
+streams:
+  - name: news
+    template: studio
+    inputs:
+      - url: rtsp://camera.example/news
+  - name: lobby
+    template: studio
+    inputs:
+      - url: rtsp://camera.example/lobby
+    dvr: {}                    # everything of studio but its recording
+```
+
+Each stream runs **resolved**: a copy of its own document in which every
+part it leaves out is the template's. The config file, `GET
+/api/v1/streams`, `GET /api/v1/streams/{name}` and its `ETag` keep the
+**raw** document, what the stream writes with its `template` key; nothing
+ever stores the resolved one. `GET /api/v1/streams/{name}/resolved` (a
+viewer) shows what a stream runs, its secrets masked and with no `ETag`,
+and the stream's `/status` has its `template`. A document taken from
+`/resolved` can be written back with `PUT /api/v1/streams/{name}` as the
+stream's own: its masks resolve against what the stream runs with, the
+inherited secrets included.
+
+A stream names at most one template, and a template names none: they do
+not chain. `name`, `disabled` and `template` are always the stream's own.
+
+#### What a stream inherits
+
+A template's parts are **units**. A unit the stream writes replaces the
+template's whole unit, with no exception; a unit it leaves out comes from
+the template. Lists are never merged: a stream that writes `inputs` or
+`renditions` replaces the whole list. To turn an inherited unit off, the
+stream writes its off value:
+
+| Unit | The stream writes it when | Off value | What the off value does |
+|---|---|---|---|
+| `inputs` | the list is not empty | none | A stream that writes no inputs runs its template's |
+| `layout` | the list is not empty | `layout: [video, audio]` | Both tracks, as with no layout |
+| `audio_language` | the key is there, `""` included | `audio_language: ""` | No language declared |
+| `transcode.renditions` | the key is there, `[]` included | `transcode: {renditions: []}` | No ladder: no transcoder runs and the source is served as it comes |
+| `transcode.audio` | the key is there | `transcode: {audio: {copy: true}}` | The source's audio, copied |
+| `transcode.watermark` | the key is there | `transcode: {watermark: {}}` | No watermark |
+| `thumbnail` | the key is there | `thumbnail: {}` | No thumbnail: one is made only with `interval_sec` above 0 |
+| `dvr` | the key is there | `dvr: {}` or `dvr: {retention_hours: 0}` | No recording |
+| `outputs` | the key is there | `outputs: {}` | Every output off, no push and no protection |
+
+The `transcode` block is three units, never one: a stream that writes
+`transcode: {audio: {copy: true}}` under a template with renditions keeps
+the template's renditions and watermark. `renditions: []` and
+`watermark: {}` are accepted only as off values: with no ladder, an
+encoded audio is refused (`transcode.audio: encoding audio needs
+transcode.renditions; add a copy rendition to keep the source video`), and
+so is a watermark that draws (`transcode.watermark: needs
+transcode.renditions`). A stream with renditions and no `audio` encodes
+AAC with the defaults, as before.
+
+> **Writing `outputs` replaces the template's protection.** `outputs` is
+> one unit, with `push`, `play_auth` and `srt_passphrase` inside it. A
+> stream that writes `outputs: {hls: true}` under a template with
+> `play_auth: true` and an `srt_passphrase` is served with no token and no
+> passphrase, its `/dvr/` archive included. Write the protection again in
+> the stream's own `outputs` to keep it; `/resolved` shows what each
+> stream ends up with.
+
+So `srt_passphrase` is inherited with the rest of `outputs`, never on its
+own: a stream that leaves `outputs` out plays its SRT output with the
+template's passphrase; one that writes `outputs` has its own passphrase,
+or none when it writes none. The same goes for `play_auth`.
+
+Every rule that spans units is checked on each resolved stream, not on the
+template: 1 to 8 inputs, a watermark or an encoded audio that needs a
+ladder, `audio_language` that needs an audio layout, `play_auth` and
+`publish://` that need `sessions.token_secret`. A stream that writes no
+inputs is refused unless its template gives some (`inputs: 0 inputs, want
+1 to 8`).
+
+#### The templates section
+
+```yaml
+templates:
+  - name: cams
+    prefixes: [cams]           # publishers to cams/<name> make the stream cams-<name>
+    publish_auth: true         # they need a publish token
+    max_streams: 50            # at most 50 such streams at once
+    inputs:
+      - url: publish://
+    outputs:
+      hls: true
+      dash: true
+```
+
+| Key | Range | Default | |
+|---|---|---|---|
+| `name` | a stream name (`^[a-z0-9][a-z0-9-]{0,62}$`), unique among the templates; it may equal a stream's | required | What a stream's `template` names |
+| `prefixes` | at most 8; each 1 to 4 segments joined by `/`, a segment 1 to 61 of `a-z` and `0-9` (no `-`), at most 61 bytes in all | none | The paths under which a publisher makes a [runtime stream](#runtime-streams) |
+| `publish_auth` | `true` or `false`; needs `prefixes` and `sessions.token_secret` | `false`: open | Publishers under the prefixes need a [publish token](#publish-tokens) |
+| `max_streams` | 0 to 1000; needs `prefixes`; **1 to 1000 when `publish_auth` is off** | 0: no cap of the template's own | Runtime streams of the template at once |
+| `inputs`, `layout`, `audio_language`, `transcode`, `thumbnail`, `dvr`, `outputs` | as a stream's | none | The units its streams inherit |
+
+At most 100 templates. Each unit of a template is checked by its own rules
+only (the thumbnail's ranges among them); a template without `prefixes`
+needs none of the rest. A template with `prefixes` also:
+
+- holds exactly one `publish://` input (`templates[0] (cams).inputs: a
+  template with prefixes needs one publish:// input`); a pull input after
+  it is a backup ([The publish:// input](#the-publish-input));
+- holds no listen input (`templates[0] (cams).inputs[1]: a template with
+  prefixes cannot hold a listen input: every runtime stream would claim
+  it`) and no push (`templates[0] (cams).outputs.push: a template with
+  prefixes cannot push: every runtime stream would push to the same
+  target`);
+- makes valid streams: a stream of it alone is checked as a runtime stream
+  would be (`templates[0] (cams): a runtime stream of it would be invalid:
+  …`);
+- has no prefix that overlaps a protocol's app (`templates[0]
+  (cams).prefixes[0]: overlaps server.rtmp.app`, or `rtsp`, `srt`) or a
+  prefix of another template (`cams` and `cams/hd` overlap, `cams` and
+  `camsx` do not);
+- needs `sessions.token_secret` for `publish_auth` and for its
+  `outputs.play_auth`;
+- without `publish_auth`, sets `max_streams` (`templates[0]
+  (cams).max_streams: an open template needs a cap (1 to 1000)`).
+
+`publish_auth` and `max_streams` on a template without prefixes are
+refused (`templates[0] (t).publish_auth: needs prefixes`). A stream's
+`template` must name a template of the same config (`streams[3] (cam):
+template: no template named "camz"`), so a config that removes a template
+some stream names is refused (422), with an error per such stream. At the
+start a template that fails its checks is left out and reported in
+`load_errors`, and so is every stream that names it (`streams[3] (cam):
+template: cams was left out`), as a bad stream entry is.
+
+There is no templates route: edit the section through
+[`/api/v1/config`](#the-api), like every section. It applies without a
+restart, and an edit of a template reaches every stream that inherits from
+it, each as the same edit of its resolved document would (`outputs`,
+`live` or `rebuild`), with its `stream.updated` event. A stream whose
+`template` changes is edited the same way: what differs between the two
+resolved documents decides. A template's secrets (URL credentials, header
+values, push keys, `srt_passphrase`) are masked in the config editor as a
+stream's are, and a mask written back resolves against the stored template
+of the same name (`templates[0] (cams).outputs.srt_passphrase: holds the
+redaction mask …` when it stands for nothing). An asset a template names
+cannot be deleted ([Assets](#assets)).
+
+### Publishing to the server
+
+An encoder, a camera, OBS or ffmpeg can push a stream to the server over
+RTMP, RTMPS, SRT, RTSP (`ANNOUNCE` and `RECORD`) and RTSPS, on the same
+listeners the players use. A publisher reaches one of two things:
+
+- a stream of the config whose inputs hold `publish://`, at
+  `<app>/<name>` (the protocol's `server.*.app`, `live` by default), always
+  with a [publish token](#publish-tokens);
+- a template's prefix, at `<prefix>/<name>`, which makes a
+  [runtime stream](#runtime-streams) of that template, with a token when
+  the template has `publish_auth`.
+
+#### The `publish://` input
+
+```yaml
+streams:
+  - name: studio
+    inputs:
+      - url: publish://                    # rtmp://host:19350/live/studio?token=T, and the other protocols
+      - url: movies://slate.mp4            # a backup while nobody publishes
+    outputs:
+      hls: true
+```
+
+The URL is exactly `publish://`, in lower case, with no host, path, query
+or user (anything else is refused: `ingest: parse: a publish input is
+exactly publish://, in lower case, with no host, path, query or
+userinfo`), at most once per stream (`inputs[1].url: publish:// is
+repeated`). It reads the publisher of its stream's name, whichever
+protocol it came on. It takes no `program`, `pids` or `headers`
+(`stream: check: inputs[0]: ingest: parse publish://: publish:// takes no
+program, pids or headers`); `timeout_sec` is accepted and the reader
+ignores it, as an RTMP listen input does: it never gives up on its own and
+waits for a publisher until the pipeline closes it. A stream of the config
+with `publish://` needs `sessions.token_secret` (`inputs[0].url:
+publish:// needs sessions.token_secret`), since its publishers always take
+a token.
+
+It is an input like any other in the priority list: a pull input after it
+is a backup that runs while nobody publishes, and the stream fails back to
+the publisher when one sends again, after the 10 s hold. One publisher
+feeds a stream at a time. A second one is refused (`busy`) while the first
+sent within the last 2 s; once the first is silent for 2 s a newer one
+takes its place and the older is closed. A publisher that leaves is
+followed by the next one with one discontinuity.
+
+#### Paths and names
+
+Every protocol names what it publishes as a path, its query cut off:
+RTMP's app and stream key joined, SRT's stream ID resource, RTSP's
+`ANNOUNCE` URL path. The path is matched exactly and case-sensitively:
+
+- **`<app>/<name>`**, the protocol's whole app and one segment, reaches the
+  configured stream `name` when it is enabled and its resolved inputs hold
+  `publish://`; a disabled one, or one without `publish://`, refuses its
+  publishers (`taken`). An exact route of an RTMP listen input
+  (`?mode=listen`) is matched before it, as before.
+- **`<prefix>/<segment>`**, a template prefix and one segment, names the
+  stream **of the whole path joined by `-`**: `cams/cam1` is `cams-cam1`,
+  `x/hd/cam9` (prefix `x/hd`) is `x-hd-cam9`. The name must be a stream
+  name (`^[a-z0-9][a-z0-9-]{0,62}$`), or the path is unknown. A runtime
+  stream of that template, or a configured stream whose `template` is that
+  template, takes the publisher; any other stream of that name makes the
+  publish `taken`; with no stream of that name, a runtime stream is made.
+
+Since a prefix segment holds no `-` and no two prefixes overlap, a name
+belongs to one template only: a token for `private-cam1` cannot publish
+`public/cam1` (`public-cam1`). Nothing logs a publish path: it may be a
+stream key typed wrong. Once it resolves, only the stream's name is shown.
+
+| Protocol | Listener | Publish to |
+|---|---|---|
+| RTMP | `server.rtmp.listen` | `rtmp://host:19350/cams/cam1?token=T` (the query on the key or on the app) |
+| RTMPS | `server.rtmp.tls_listen` | `rtmps://host:19351/cams/cam1?token=T` |
+| SRT | `server.srt.listen` | `srt://host:9999?streamid=publish:cams/cam1?token=T`, or `streamid=#!::r=cams/cam1?token=T,m=publish` |
+| RTSP | `server.rtsp.listen` | `rtsp://host:5554/cams/cam1?token=T`: TCP interleaved, or UDP with `server.rtsp.udp` |
+| RTSPS | `server.rtsp.tls_listen` | `rtsps://host:5555/cams/cam1?token=T`: TCP interleaved only |
+
+A runtime stream then plays at the URLs of [Playing a stream](#playing-a-stream)
+under its name (`/live/cams-cam1/…`, `rtmp://host:19350/live/cams-cam1`).
+Without a listener its protocol takes no publisher. More on each:
+
+- **RTMP.** OBS: Settings, Stream, service Custom, server
+  `rtmp://host:19350/cams`, stream key `cam1?token=T`.
+- **SRT.** A publish request is a stream ID with `m=publish`, or one that
+  starts `publish:`; every other stream ID is a play request, as before.
+  Publishing is unencrypted: a request with a passphrase is refused
+  (`REJ_RESOURCE`, counted `encrypted`), so the token travels in clear,
+  as on plain RTMP and RTSP. `server.srt.latency_ms` applies. Write the
+  access-control form's `#` literally and quote the URL (ffmpeg 6.1 sends
+  `%23` undecoded).
+- **RTSP.** The server answers `ANNOUNCE` (an SDP body), `SETUP` with
+  `mode=record` and `RECORD`; its `OPTIONS` lists them. SRTP
+  (`RTP/SAVP`), and UDP on RTSPS, are refused with `461`; ffmpeg then
+  sets up TCP on its own, unless it was told `-rtsp_transport udp`. A
+  publisher that sends nothing for 30 s is closed.
+
+Publishers we measured (ffmpeg 6.1 and 8, GStreamer 1.24, VLC 3):
+
+```sh
+ffmpeg -re -i camera.mp4 -c copy -f flv 'rtmp://host:19350/cams/cam1?token=T'
+ffmpeg -re -i camera.ts -c copy -f mpegts 'srt://host:9999?streamid=publish:cams/cam1?token=T'
+ffmpeg -re -i camera.mp4 -c copy -f rtsp -rtsp_transport tcp 'rtsp://host:5554/cams/cam1?token=T'
+gst-launch-1.0 … ! flvmux streamable=true ! rtmp2sink location='rtmp://host:19350/cams/cam1?token=T' timeout=30
+gst-launch-1.0 … ! mpegtsmux ! srtsink uri='srt://host:9999?streamid=publish:cams/cam1?token=T'
+cvlc camera.mp4 --sout '#std{access=avio,mux=avformat{mux=flv},dst=rtmp://host:19350/cams/cam1?token=T}'
+cvlc camera.mp4 --sout '#std{access=srt,mux=ts,dst=host:9999}' '--streamid=publish:cams/cam1?token=T'
+```
+
+- ffmpeg cannot copy the AAC of a TS file into RTSP (`AAC with no global
+  headers is currently not supported`): publish an MP4, or encode the
+  audio.
+- GStreamer's `srtsink` reads a literal `#` in its `uri` as a fragment and
+  sends an empty stream ID: use the `publish:` form, `%23`, or its
+  `streamid` property. Ubuntu's GStreamer has no RTSP publisher
+  (`rtspclientsink`).
+- **GStreamer's `rtmp2sink` needs `timeout`** at least as long as a
+  rebuild may take: with its default of 5 s it gives up about 9 s into a
+  rebuild's pause, where ffmpeg and VLC stay connected
+  ([What a rebuild does to a publisher](#what-a-rebuild-does-to-a-publisher)).
+  `timeout=30` outlasts the longest pause, 15 s.
+- On a refusal ffmpeg exits non-zero after one attempt and `rtmp2sink`
+  exits 1; VLC exits 0 whatever happens, and GStreamer's `srtsink` and
+  VLC's SRT output retry in a loop (`srtsink` about 87 times a second)
+  until they are stopped.
+
+#### Publish auth
+
+- **A runtime stream follows its template's `publish_auth`.** Off (the
+  default), anyone who reaches the listener may publish under the
+  template's prefixes, and the publish session is `authorized: false`.
+  On, the publisher needs a publish token of the stream's name.
+- **A configured stream always needs a token**, on every route: its app
+  route, and its template's prefix route even when that template is open.
+  Its name is public (it is in every play URL), so an open route would let
+  anyone replace its source after 2 s of silence.
+- **A token on an open route** is optional. When it verifies it binds the
+  publisher as on a token route: the session shows its `token_id`, its
+  expiry ends the publisher, and a new `token_secret` ends it with
+  `auth`. One that does not verify is ignored, and the publisher is let in
+  without a token.
+- **Turning `publish_auth` on ends the tokenless publishers.** When the
+  edit applies, every publisher of that template's runtime streams that
+  holds no verified token is closed, its session ended with `auth` and no
+  hold; it must come back with a token. Turning it off ends nothing. So
+  hand out tokens first and turn `publish_auth` on second.
+
+The token is the URL's `token` query, as for players. A refusal says
+nothing of why:
+
+| Protocol | Unknown path, taken name | Any other refusal |
+|---|---|---|
+| RTMP | `NetStream.Publish.BadName` | `NetStream.Publish.BadName`, the answer to an unknown key |
+| SRT | `REJ_RESOURCE` | `REJX_UNAUTHORIZED` (1401) for a token refusal, `REJ_RESOURCE` otherwise |
+| RTSP | `404` at `ANNOUNCE` | `403` at `ANNOUNCE` |
+
+Each refusal counts once in
+`openstreamer_publish_refused_total{protocol,reason}` and is logged
+nowhere: `unknown` (no route, or a name that is no stream name), `taken`,
+`busy` (a publisher sent within 2 s, or is parked), `limit` (a cap of
+[runtime streams](#runtime-streams), or more than 16 SRT publish requests
+being answered at once), `failed` (the runtime stream could not start),
+`missing`, `invalid` (a bad token, a play token, a token of another
+stream, or no secret), `expired`, `held` (kicked within 60 s),
+`encrypted` (SRT) and `no_reader` (no stream took the publisher within its
+wait). As on the play side, a 403 or a 1401 tells that the path exists.
+
+> **What an open template costs.** `publish_auth` is off by default. A
+> template with `prefixes` and no `publish_auth` lets anyone who can reach
+> the RTMP, SRT or RTSP listener publish under its prefixes: each new name
+> starts a runtime stream with the template's ladder (one transcoder each),
+> outputs and DVR (disk), up to `max_streams` at once, which is why such a
+> template must set it. Such a publisher can also take a runtime stream
+> over from its own camera once that camera is silent for 2 s. Turn
+> `publish_auth` on for every listener that untrusted networks reach, and
+> keep `max_streams` as low as the use needs.
+
+#### Publish tokens
+
+A publish token has the play token's format ([Play tokens](#play-tokens))
+with the action `publish` inside the signature, so a play token never
+publishes and a publish token never plays. It is for one stream name:
+
+- `bin/openstreamer sign-token -config … -stream cams-cam1 -ttl 720h -id cam1 -action publish`
+  (any name and lifetime);
+- `POST /api/v1/streams/cams-cam1/token` with
+  `{"action":"publish","ttl_sec":86400,"id":"cam1"}`, **by an editor
+  only**: a `token` user gets 403. The name must be a configured stream
+  whose resolved inputs hold `publish://`, or a name a prefix of a
+  template with `publish_auth` can make; any other name is 404, a name of
+  an open template's prefix included, since that route needs no token.
+  `sessions.max_token_ttl_sec` caps the lifetime, at most 24 h;
+- `openssl`, as for a play token, with `publish` in place of `play`.
+
+**A token's expiry ends the publisher** within 2 s, on every protocol: a
+camera's token must outlive its publishing, and a new `token_secret` ends
+every publisher whose token it no longer verifies.
+
+**Give each camera a token with its own `id`.** A camera whose connection
+broke while its stream was being rebuilt finds its earlier self parked
+(see below), and a parked publisher keeps the stream busy: its reconnect
+is refused for up to 15 s. A reconnect whose token has the same `id` as
+the parked publisher's replaces it at once instead. OBS retries a refused
+publish; ffmpeg exits. A publisher that is sending is never replaced by
+`id`, so two encoders sharing one token do not kick each other in a loop.
+
+#### Runtime streams
+
+A publisher to `<prefix>/<segment>` whose auth passed, and whose name no
+stream holds, makes a runtime stream: the raw document `{"name":
+"cams-cam1", "template": "cams"}`, resolved from the template in force. It
+plays within seconds of the publisher's start and lives **in memory
+only**: it is never written to the config file, it is not in `GET
+/api/v1/streams`' `streams` list, and a restart forgets it (the publisher
+reconnects and makes it again). It shows in:
+
+- `GET /api/v1/streams`' `runtime` list:
+  `{"streams":[…],"runtime":[{"name":"cams-cam1","template":"cams","since":"2026-12-06T10:00:00Z"}]}`;
+- `GET /api/v1/streams/cams-cam1/status`, with `"runtime": true` and its
+  `template`, and `/resolved`; `GET /api/v1/streams/cams-cam1` is 404,
+  since it has no stored document;
+- the sessions (its publisher with `direction: publish`), the metrics, the
+  events (`stream.created` with `runtime: true`) and the log
+  (`autopublish: runtime stream created`, with `stream` and `template`).
+
+A runtime stream ends:
+
+- `idle`: **30 s after its publisher stopped sending**, with none parked
+  (the reaper looks every 5 s, so 30 to 35 s). A publisher that comes back
+  before then continues the same stream.
+- `replaced`: an edit adds a configured stream of its name. The
+  configured stream wins and takes the publisher when it reads
+  `publish://`, but only one that holds a token: a configured stream always
+  needs one, so a tokenless publisher is closed when it starts.
+- `template_removed`: an edit removes its template, leaves it without
+  prefixes or without `publish://`, or makes the stream unable to run.
+- `limit`: an edit leaves more than 1000 configured and runtime streams
+  together: the newest runtime streams end until they fit. An edit never
+  fails because of runtime streams.
+
+A new runtime stream is refused (`limit`) while the config's and the
+runtime streams are 1000 together, or its template has `max_streams`
+runtime streams; a lower `max_streams` ends none. Each other template edit
+re-resolves the template's runtime streams, as for configured ones.
+
+**Making one permanent.** `PUT /api/v1/streams/cams-cam1` creates the
+configured stream (`created`) and the runtime stream ends (`replaced`).
+Send its `/resolved` document, or `{"name":"cams-cam1","template":"cams"}`
+to keep inheriting. It has no stored document, so only a `PUT` without
+`If-Match` passes (`*` or a tag is 412). From then on its publishers need a
+token, and the config `sessions.token_secret`. **`DELETE /api/v1/streams/{name}`** of a runtime stream is 409
+`runtime_stream` ("a runtime stream is not in the config; kick its
+publisher (DELETE /api/v1/sessions/{id})"): kick its publisher, and it
+ends 30 s later.
+
+**DVR.** A runtime stream whose resolved `dvr.retention_hours` is above 0
+records like any stream, into `<dvr.dir>/<name>/`. Its `/dvr/<name>/` and
+`GET /api/v1/streams/{name}/dvr` answer while it exists, and are 404 once
+it ended; the archive ages out by the limits it was recorded under, and a
+later stream of that name appends to it, the time between a gap. A
+recording template can fill up to `max_streams` × `dvr.max_size_mb` of
+disk: set both on it. The server also keeps a small entry in memory per
+name it recorded, until it restarts.
+
+#### Publish sessions
+
+Every publisher a stream took is a session (`direction: publish`), listed
+by `GET /api/v1/sessions?direction=publish` (with `&stream=cams-cam1` for
+one stream). Its `output` is the protocol it came on (`rtmp`, `srt`,
+`rtsp`), `secure` is true over RTMPS and RTSPS, `authorized` and
+`token_id` are its token's, and `bytes` what it sent. A stream has at most
+one; it is not counted in the stream's play `sessions` nor in
+`openstreamer_stream_sessions`. `session.started` and `session.ended`
+carry `direction`.
+
+- **Kick.** `DELETE /api/v1/sessions/{id}` closes the publisher at once
+  (`kicked`) and holds it for 60 s: the stream, the direction, the client
+  address and the token, on **every** protocol, so it cannot come back
+  over another one. As for a player, the hold is per token: on an open
+  route a kicked holder of a token can drop the token and publish without
+  one at once, and a kicked publisher without a token is refused for 60 s
+  from that address. To stop a camera on an open template for good, turn
+  `publish_auth` on.
+- **Ends** with `kicked`, `token_expired`, `auth` (`publish_auth` turned
+  on for a tokenless publisher, or a new `token_secret` for a token
+  holder), or `closed` when the publisher ended by itself: it left, its
+  connection broke, or a newer publisher replaced it.
+
+#### What a rebuild does to a publisher
+
+A rebuild of a stream that reads `publish://` (a `rebuild` edit of the
+stream, or of a template it inherits from) **keeps its publisher
+connected**. The publisher is parked for up to 15 s while the next build
+starts, and the new build continues it with no new handshake and no new
+publish session:
+
+- **RTMP** loses nothing: TCP holds the encoder while nobody reads, so the
+  stream resumes **behind live by the length of the pause**, and stays so
+  until the publisher reconnects.
+- **SRT and RTSP** lose what arrived beyond their queues during the pause
+  and resume live after **one discontinuity**. An SRT publisher whose pause
+  dropped nothing resumes late by at most that queue, as RTMP does.
+
+A rebuild that takes longer than 15 s closes its publishers (`no_reader`).
+A publisher whose own connection broke meanwhile is refused while its
+earlier self is parked, unless their tokens share an `id`
+([Publish tokens](#publish-tokens)).
+
+#### Publish metrics
+
+- `openstreamer_publish_refused_total{protocol,reason}`: refused
+  publishes, `protocol` `rtmp`, `srt` or `rtsp` (RTMPS and RTSPS count as
+  `rtmp` and `rtsp`), each reason above at 0 too.
+- `openstreamer_publish_sessions{protocol}` and
+  `openstreamer_publish_sessions_started_total{protocol}`: live and
+  started publish sessions.
+- `openstreamer_runtime_streams{template}`,
+  `openstreamer_runtime_streams_created_total{template}` and
+  `openstreamer_runtime_streams_ended_total{template,reason}` (`idle`,
+  `replaced`, `template_removed`, `limit`): by template with prefixes. A
+  removed template's series stay until a restart.
+
+No label holds a path, the name of a refused publish, an address or a
+token.
 
 ### Metrics and logs
 

@@ -1,12 +1,13 @@
 // Package config is the server's one configuration file: a YAML document
-// with a version and seven sections, server (listen addresses and TLS
+// with a version and eight sections, server (listen addresses and TLS
 // listen addresses, apps, the TLS certificate pair, the transcoder binary,
 // the assets directory, logging), users (names, roles viewer, editor or
 // token, PBKDF2 password hashes, and optionally the streams a user may mint
-// play tokens for), sessions (play sessions and tokens,
+// tokens for), sessions (play and publish sessions and tokens,
 // optional), vod (the VOD library's mounts, optional), webhooks (where
-// events are sent, optional), dvr (where recordings are kept, optional)
-// and streams (stream documents, as in internal/spec).
+// events are sent, optional), dvr (where recordings are kept, optional),
+// templates (what the streams that name one inherit, and the auto-publish
+// prefixes, optional) and streams (stream documents, as in internal/spec).
 //
 // # Parsing
 //
@@ -21,7 +22,8 @@
 // ParseLenient is Parse for the start of the server: a stream entry that
 // does not decode, fails spec.Stream.Validate or repeats a name is left
 // out and reported, so one bad stream cannot keep every other one offline;
-// an error anywhere else stops the start.
+// so is a template entry that fails its checks, with every stream that
+// names it. An error anywhere else stops the start.
 //
 // Three rules are checked on the YAML node tree before anything is decoded:
 //
@@ -119,6 +121,43 @@
 // a SyntaxError. Parse never looks at the file system for it. The section
 // holds no secret, and Mask leaves it as written.
 //
+// # The templates section
+//
+// The templates section (M6.5's R-TP5) is at most spec.MaxTemplates
+// entries, each a spec.Template: a name (spec.ValidName, unique among the
+// templates; it may equal a stream's), the units a stream has (inputs,
+// layout, audio_language, transcode, thumbnail, dvr, outputs), and, for
+// auto-publish, prefixes, publish_auth and max_streams. A stream names one
+// with its template key, and runs resolved: spec.Resolve fills each unit
+// the stream leaves out from the template's (X13). Parsed.Resolved does
+// it; Doc.Streams and Doc.Templates stay as written, and nothing here
+// stores the resolved form.
+//
+// checkTemplates checks the entries before the streams, in the order of
+// R-TP5: the entry's strict decode and spec.Template.ValidateWith (each
+// unit by its own rules; with prefixes, exactly one publish:// input, no
+// listen input, as Options.Listens tells, and no push); publish_auth and
+// max_streams need prefixes; an open template (prefixes without
+// publish_auth) needs max_streams from 1 to spec.MaxStreams; a repeated
+// name; a prefix that overlaps another kept template's or a protocol's
+// app (server.rtmp.app, server.rtsp.app, server.srt.app, as resolved);
+// publish_auth, and a prefix template's outputs.play_auth, need
+// sessions.token_secret; and a runtime stream of the template alone
+// (probe-x) must pass spec.Stream.Validate. Each error names its entry
+// ("templates[0] (cams).max_streams: an open template needs a cap (1 to
+// 1000)"), and an entry with any is left out. Then each stream is checked
+// resolved against the template it names: an unknown name is refused
+// (streams[3] (cam): template: no template named "camz"), so a config that
+// removes a template some stream names fails, and a stream naming an entry
+// that was left out is told so (template: cams was left out). The
+// cross-unit rules (1 to 8 inputs, a watermark or encoded audio needing
+// renditions, play_auth and a publish:// input needing the token secret)
+// are checked on the resolved stream. A template's secrets are masked by
+// Mask's rules like a stream's, and resolved by Unmask against the stored
+// template of the same name. The section holds no path, is applied without
+// a restart, and has no route of its own: it is edited with the whole
+// config.
+//
 // # No path inside another
 //
 // CheckPaths, which the server runs at start (a failure fails the start)
@@ -195,7 +234,9 @@
 // inputs[i].url, an outputs.push[j].url or an outputs.srt_passphrase that
 // holds the mask takes the value the stored entry of the same name holds
 // for it (spec.KeepSecrets), and a mask that stands for no one stored
-// secret is refused, naming the field and never a value. A value of an
+// secret is refused, naming the field and never a value. A template entry
+// is resolved the same way against the stored template of its name, and
+// refused as "templates[0] (cams).outputs.srt_passphrase: …". A value of an
 // inputs[i].headers mapping that is the mask takes the stored header of
 // that name, which only a stored input of the same stream name and the
 // same URL holds (spec.KeepHeaders): the mask does not survive a change of
