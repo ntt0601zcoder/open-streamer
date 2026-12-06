@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
@@ -577,11 +578,18 @@ func TestRTMPBusyAtSinkCounted(t *testing.T) {
 	assert.InDelta(t, 1, e.refused(t, sessions.RTMP, "busy"), 0)
 }
 
-// A record session that sends nothing is closed after the idle window,
-// and its session ends.
-func TestRecordSilentClosed(t *testing.T) {
+// recordEnv is an RTSP server recording through e's service, with the
+// record idle window shortened to idle.
+type recordEnv struct {
+	e    *env
+	h    *rtspHandler
+	addr string
+}
+
+func newRecordEnv(t *testing.T, idle time.Duration) *recordEnv {
+	t.Helper()
 	e := newEnv(t)
-	e.svc.recordIdle = 300 * time.Millisecond
+	e.svc.recordIdle = idle
 	h := &rtspHandler{Recorder: e.svc.Recorder(), recorded: make(chan struct{}, 4)}
 	srv := rtsp.NewServer(h, rtsp.ServerConfig{Authorize: e.svc.Announce})
 	var lc net.ListenConfig
@@ -589,33 +597,99 @@ func TestRecordSilentClosed(t *testing.T) {
 	require.NoError(t, err)
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	addr := ln.Addr().String()
+	return &recordEnv{e: e, h: h, addr: ln.Addr().String()}
+}
 
-	record := func(path string) *rtspClient {
-		c := dialRTSP(t, addr)
-		base := "rtsp://" + addr + "/" + path
-		require.Equal(t, 200, c.announce(base+"?token="+tok(t, "cam7", "")))
-		resp := c.do("SETUP", base+"/streamid=0", "", "Transport", "RTP/AVP/TCP;unicast;interleaved=0-1;mode=record")
-		require.Equal(t, 200, resp.StatusCode)
-		s, err := rtsp.ParseSession(resp.Header.Get("Session"))
-		require.NoError(t, err)
-		c.sess = s.ID
-		require.Equal(t, 200, c.do("RECORD", base, "").StatusCode)
-		return c
-	}
+// record starts a record session of the configured stream cam7 over TCP.
+func (r *recordEnv) record(t *testing.T) *rtspClient {
+	t.Helper()
+	c := dialRTSP(t, r.addr)
+	base := "rtsp://" + r.addr + "/live/cam7"
+	require.Equal(t, 200, c.announce(base+"?token="+tok(t, "cam7", "")))
+	resp := c.do("SETUP", base+"/streamid=0", "", "Transport", "RTP/AVP/TCP;unicast;interleaved=0-1;mode=record")
+	require.Equal(t, 200, resp.StatusCode)
+	s, err := rtsp.ParseSession(resp.Header.Get("Session"))
+	require.NoError(t, err)
+	c.sess = s.ID
+	require.Equal(t, 200, c.do("RECORD", base, "").StatusCode)
+	return c
+}
 
-	// A configured stream: the reaper never ends it, only the idle window.
+// taken attaches cam7's reader and takes the record session's publisher,
+// so that no park timer can end it.
+func (r *recordEnv) taken(t *testing.T) publish.Publisher {
+	t.Helper()
+	slot, err := r.e.reg.Attach("cam7", true)
+	require.NoError(t, err)
+	t.Cleanup(slot.Close)
+	r.record(t)
+	p, err := nextWithin(slot, waitFor)
+	require.NoError(t, err)
+	assert.Equal(t, "rtsp", p.Protocol())
+	return p
+}
+
+// A taken record session of a configured stream (which the reaper never
+// ends) that sends nothing is closed after the idle window, well before
+// any park timeout, and its session ends.
+func TestRecordSilentClosed(t *testing.T) {
+	const idle = 300 * time.Millisecond
+	r := newRecordEnv(t, idle)
 	start := time.Now()
-	record("live/cam7")
-	e.waitPublishes(t, 1)
+	p := r.taken(t)
+	r.e.waitPublishes(t, 1)
 	select {
-	case <-h.recorded:
+	case <-r.h.recorded:
 	case <-time.After(waitFor):
 		t.Fatal("the silent record session was not closed")
 	}
-	assert.GreaterOrEqual(t, time.Since(start), 300*time.Millisecond, "not before the window")
-	e.waitPublishes(t, 0)
-	require.Eventually(t, func() bool { return len(e.endedReasons()["cam7"]) == 1 }, waitFor, time.Millisecond)
+	took := time.Since(start)
+	assert.GreaterOrEqual(t, took, idle, "not before the window")
+	assert.Less(t, took, publish.ParkTimeout/2, "the idle window closed it, not a park timer")
+	require.Eventually(t, func() bool { return isDone(p.Done()) }, waitFor, time.Millisecond)
+	r.e.waitPublishes(t, 0)
+	require.Eventually(t, func() bool { return len(r.e.endedReasons()["cam7"]) == 1 }, waitFor, time.Millisecond)
+}
+
+// A record session that keeps sending outlives several idle windows: its
+// last packet, not its offer, starts the window. The test is paced by its
+// packets' delivery, not by sleeps.
+func TestRecordSendingStays(t *testing.T) {
+	const idle = 300 * time.Millisecond
+	r := newRecordEnv(t, idle)
+	slot, err := r.e.reg.Attach("cam7", true)
+	require.NoError(t, err)
+	t.Cleanup(slot.Close)
+	c := r.record(t)
+	start := time.Now()
+	p, err := nextWithin(slot, waitFor)
+	require.NoError(t, err)
+
+	b, err := (&rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SSRC: 1}, Payload: []byte{1}}).Marshal()
+	require.NoError(t, err)
+	frame := make([]byte, 4+len(b))
+	frame[0] = '$'
+	binary.BigEndian.PutUint16(frame[2:], uint16(len(b)))
+	copy(frame[4:], b)
+	for seq := 0; time.Since(start) <= 3*idle; seq++ {
+		binary.BigEndian.PutUint16(frame[6:], uint16(seq)) // the RTP sequence number
+		_ = c.c.SetWriteDeadline(time.Now().Add(waitFor))
+		_, err = c.c.Write(frame)
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+		u, err := p.Next(ctx)
+		cancel()
+		require.NoError(t, err, "the session was closed while sending")
+		require.NotNil(t, u.RTP)
+		assert.Equal(t, uint16(seq), u.RTP.RTP.SequenceNumber)
+	}
+	select {
+	case <-r.h.recorded:
+		t.Fatal("a sending record session was closed")
+	default:
+	}
+	assert.False(t, isDone(p.Done()), "the publisher is open")
+	assert.Len(t, r.e.publishes(), 1)
 }
 
 // The idle test reads the later of the last packet and the offer.
