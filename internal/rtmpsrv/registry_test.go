@@ -1293,9 +1293,11 @@ var counterKeys = []string{
 }
 
 // framePlayer is a PlayHandler that writes frames to each player, then
-// waits for its end.
+// waits for its end. written, when set, gets one value per player once its
+// last write has returned.
 type framePlayer struct {
-	frames []rtmp.Media
+	frames  []rtmp.Media
+	written chan struct{}
 }
 
 func (h *framePlayer) Live(string) bool { return true }
@@ -1305,6 +1307,9 @@ func (h *framePlayer) Serve(ctx context.Context, conn *rtmp.ServerConn, _ string
 		if conn.WriteMedia(m) != nil {
 			return
 		}
+	}
+	if h.written != nil {
+		h.written <- struct{}{}
 	}
 	select {
 	case <-ctx.Done():
@@ -1355,7 +1360,7 @@ func TestRegistryTLS(t *testing.T) {
 		addr := "127.0.0.1:" + freeTCPPort(t)
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
-		h := &framePlayer{frames: frames}
+		h := &framePlayer{frames: frames, written: make(chan struct{}, 1)}
 		var unplay func()
 		if scheme == "rtmps" {
 			unplay = mustRegisterPlayTLS(t, r, addr, "live", h, rtmp.Config{}, Policy{}, TLSOptions{Config: ca.Server(t)})
@@ -1399,6 +1404,15 @@ func TestRegistryTLS(t *testing.T) {
 			}
 		}
 		res.stats = r.Stats(addr)
+		// The player can have the last frame before Serve's write of it
+		// returns. A close inside that write is the accepted case that
+		// sends no close_notify (pkg/rtmp's closeConn), so unplay waits
+		// until the writer is idle.
+		select {
+		case <-h.written:
+		case <-ctx.Done():
+			require.FailNow(t, "Serve's writes did not return")
+		}
 		unplay()
 		for err == nil {
 			_, err = c.ReadMedia()
