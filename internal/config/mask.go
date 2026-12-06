@@ -1799,20 +1799,21 @@ func resolveStreams(sent, stored *yaml.Node) ([]change, []error) {
 	if stored != nil {
 		kept = streamsNode(stored)
 	}
-	return resolve(streamsNode(sent), kept, func(i int, e *yaml.Node) string { return entryRef(i, e) + ": " })
+	return resolve(streamsNode(sent), kept, "stream", func(i int, e *yaml.Node) string { return entryRef(i, e) + ": " })
 }
 
 // resolveTemplates resolves the masks of the templates section as
 // resolveStreams does the streams': a template entry's inputs,
 // outputs.push and outputs.srt_passphrase against the stored templates of
-// its name, refused as "templates[0] (cams).outputs.srt_passphrase: …"
-// (R-TP5).
+// its name, refused as "templates[0] (cams).outputs.srt_passphrase: holds
+// the redaction mask and the stored template has no one secret it stands
+// for; send the real value" (R-TP5).
 func resolveTemplates(sent, stored *yaml.Node) ([]change, []error) {
 	var kept *yaml.Node
 	if stored != nil {
 		kept = templatesNode(stored)
 	}
-	return resolve(templatesNode(sent), kept, func(i int, e *yaml.Node) string { return templateRef(i, e) + "." })
+	return resolve(templatesNode(sent), kept, "template", func(i int, e *yaml.Node) string { return templateRef(i, e) + "." })
 }
 
 // resolveSessions is the resolver of the sessions section: a
@@ -1856,9 +1857,10 @@ func tree(text []byte) *yaml.Node {
 // the entries of the same name in stored hold (either may be nil). It
 // returns the scalars it changed and one error per mask it could not
 // replace, in the file's order of entries, each led by ref(i, e) (entryRef
-// and ": ", templateRef and "."): a template entry's places are a stream
+// and ": ", templateRef and ".") and worded for kind, "stream" or
+// "template" (spec.MaskRefusalOf): a template entry's places are a stream
 // entry's.
-func resolve(seq, stored *yaml.Node, ref func(i int, e *yaml.Node) string) (changes []change, refused []error) {
+func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) string) (changes []change, refused []error) {
 	if seq == nil {
 		return nil, nil
 	}
@@ -1888,7 +1890,7 @@ func resolve(seq, stored *yaml.Node, ref func(i int, e *yaml.Node) string) (chan
 		var now secrets
 		now.add(e)
 		refuse := func(field string) {
-			refused = append(refused, errors.New(ref(i, e)+spec.MaskRefusal(field)))
+			refused = append(refused, errors.New(ref(i, e)+spec.MaskRefusalOf(kind, field)))
 		}
 		keep := func(list string, sent, stored []item) {
 			if len(sent) > maxList || len(stored) > maxList {

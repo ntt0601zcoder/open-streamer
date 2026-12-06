@@ -175,12 +175,18 @@ func lookupHeader(h map[string]string, name string) (string, bool) {
 	return "", false
 }
 
-// MaskRefusal is the text of one refused mask, for the field named field
-// ("inputs[0].url"): field + ": holds the redaction mask and the stored
-// stream has no one secret it stands for; send the real value". Unmask and
-// config.Unmask both take their texts from it.
-func MaskRefusal(field string) string {
-	return field + ": holds the redaction mask and the stored stream has no one secret it stands for; send the real value"
+// MaskRefusal is the text of one refused mask of a stream, for the field
+// named field ("inputs[0].url"): field + ": holds the redaction mask and
+// the stored stream has no one secret it stands for; send the real value".
+// Unmask and config.Unmask both take their texts from it.
+func MaskRefusal(field string) string { return MaskRefusalOf("stream", field) }
+
+// MaskRefusalOf is MaskRefusal for an entry of kind ("stream" or
+// "template"): "… and the stored template has no one secret it stands
+// for; …" for a template's field, which config.Unmask refuses in the same
+// words.
+func MaskRefusalOf(kind, field string) string {
+	return field + ": holds the redaction mask and the stored " + kind + " has no one secret it stands for; send the real value"
 }
 
 // UnmaskError lists the fields a mask could not be replaced in, each as

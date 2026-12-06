@@ -1954,7 +1954,7 @@ func TestUnmaskTemplates(t *testing.T) {
 	sent = strings.Replace(sent, "  - name: cam\n    template: t\n", "  - name: cam\n    template: u\n", 1)
 	stored2 := stored + "  - name: u\n    inputs:\n      - url: udp://239.0.0.1:1234\n    outputs: {srt: true, srt_passphrase: tplpass-0123456789}\n"
 	ref := func(field string) string {
-		return "templates[0] (u)." + field + ": holds the redaction mask and the stored stream has no one secret it stands for; send the real value"
+		return "templates[0] (u)." + field + ": holds the redaction mask and the stored template has no one secret it stands for; send the real value"
 	}
 	assert.Equal(t, []string{
 		ref("inputs[0].url"),

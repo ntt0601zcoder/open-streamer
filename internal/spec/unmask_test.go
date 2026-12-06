@@ -551,3 +551,11 @@ func FuzzRedactedURL(f *testing.F) {
 		}
 	})
 }
+
+// A template's refusal names the stored template (final wave W4).
+func TestMaskRefusalOf(t *testing.T) {
+	assert.Equal(t,
+		"outputs.srt_passphrase: holds the redaction mask and the stored template has no one secret it stands for; send the real value",
+		MaskRefusalOf("template", "outputs.srt_passphrase"))
+	assert.Equal(t, MaskRefusal("inputs[0].url"), MaskRefusalOf("stream", "inputs[0].url"))
+}

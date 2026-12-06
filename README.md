@@ -2341,7 +2341,8 @@ resolved documents decides. A template's secrets (URL credentials, header
 values, push keys, `srt_passphrase`) are masked in the config editor as a
 stream's are, and a mask written back resolves against the stored template
 of the same name (`templates[0] (cams).outputs.srt_passphrase: holds the
-redaction mask …` when it stands for nothing). An asset a template names
+redaction mask and the stored template has no one secret it stands for;
+send the real value` when it stands for nothing). An asset a template names
 cannot be deleted ([Assets](#assets)).
 
 ### Publishing to the server
