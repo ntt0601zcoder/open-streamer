@@ -779,7 +779,7 @@ func TestServerAssetInUseByTemplate(t *testing.T) {
 	res := s.do(http.MethodDelete, "/api/v1/assets/logo.png", "ops", "")
 	require.Equal(t, http.StatusConflict, res.code, res.body)
 	assert.Contains(t, res.body, "template wm")
-	assert.Contains(t, res.body, "1 templates")
+	assert.Contains(t, res.body, "0 streams and 1 template;")
 }
 
 // Before New stores the manager, the auto-publish service sees no stream

@@ -47,14 +47,22 @@ func (e *AssetInUseError) Error() string {
 	return "api: " + e.users()
 }
 
-// users is "the asset is in use by N streams", and " and M templates" when
-// a template names it.
+// users is "the asset is in use by N streams", as before templates, when
+// no template names it; when one does, each count with its noun in the
+// number it takes: "1 stream and 2 templates", "0 streams and 1 template".
 func (e *AssetInUseError) users() string {
-	s := fmt.Sprintf("the asset is in use by %d streams", len(e.Streams))
-	if len(e.Templates) > 0 {
-		s += fmt.Sprintf(" and %d templates", len(e.Templates))
+	if len(e.Templates) == 0 {
+		return fmt.Sprintf("the asset is in use by %d streams", len(e.Streams))
 	}
-	return s
+	return "the asset is in use by " + count(len(e.Streams), "stream") + " and " + count(len(e.Templates), "template")
+}
+
+// count is n and noun, plural unless n is 1.
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // message is the 409's message.

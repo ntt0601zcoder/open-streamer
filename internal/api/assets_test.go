@@ -892,7 +892,7 @@ func TestAssetInUseTemplates(t *testing.T) {
 		},
 		{
 			"templates only", &AssetInUseError{Templates: []string{"cams"}},
-			"the asset is in use by 0 streams and 1 templates; take it out of them first",
+			"the asset is in use by 0 streams and 1 template; take it out of them first",
 			[]string{"template cams"},
 		},
 		{
@@ -912,8 +912,10 @@ func TestAssetInUseTemplates(t *testing.T) {
 			assert.Equal(t, c.errors, doc.Errors)
 		})
 	}
-	assert.Equal(t, "api: the asset is in use by 1 streams and 2 templates",
+	assert.Equal(t, "api: the asset is in use by 1 stream and 2 templates",
 		(&AssetInUseError{Streams: []string{"a"}, Templates: []string{"b", "c"}}).Error())
+	assert.Equal(t, "api: the asset is in use by 2 streams and 1 template",
+		(&AssetInUseError{Streams: []string{"a", "b"}, Templates: []string{"c"}}).Error())
 
 	// The list is capped as a whole, streams first.
 	many := make([]string, config.MaxErrors)
