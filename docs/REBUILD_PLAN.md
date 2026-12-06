@@ -3543,7 +3543,25 @@ Items accepted for later, not yet placed in a milestone:
     today, and the README warns.
   - Single flight per body-cache key: two concurrent misses of one rolling
     key both build (Task 11's review); a burst on a cold key costs a few
-    builds, then the 1 s TTL holds.
+    builds, then the 1 s TTL holds. The builds of a library are bounded at
+    four at once, and a request waiting for a slot takes a body built
+    meanwhile from the cache (the final review's I-2); a compact per-chunk
+    listing kept in memory, so a build decodes no index, would cut each
+    build's cost too.
+  - The grace does not survive a restart: chunks below the floor in their
+    grace are listed again at the open (the floor starts at 0), and the
+    first sweep retires and deletes them at once when nothing was served
+    since the start; a player from before the restart may lose its oldest
+    segments. The first request also races the first sweep between `run`
+    and `served` (the final review's Minor 4).
+  - The timeline's `oldest` falls back to the floor's chunk's start when
+    the floor's wall is not known (an index that could not be read, or a
+    floor in a hole a recovery cut), so it can be below the floor (the
+    final review's Minor 10); keeping the wall of every listed segment's
+    start in the summaries would remove it.
+  - Only one period is skipped after an unclean stop, so two failovers in
+    the last 10 s before a power cut can hand an init URL out again; R-DV8
+    as written (the final review's Minor 13).
   - A cached merge of the sealed chunks' ranges for the timeline: today each
     route call merges every listed chunk's summary ranges under the
     recording's lock (Task 6's review).
@@ -3566,8 +3584,9 @@ Items accepted for later, not yet placed in a milestone:
   - A live HLS-TS ABR variant's gap entry (`buildTSVariant`) still lists
     the segment's duration, not the duration of its kind's part, as the
     CMAF playlists and DVR now do (Task 13's review): equal whenever a
-    segment's video and audio agree, off by up to a frame's worth of the
-    other kind on a session's last, flushed segment.
+    segment's video and audio agree, off by tens of milliseconds (the
+    difference between its video and its audio) on a session's last,
+    flushed segment.
   - A rolling rebuild over many sealed chunks still loads the ones not
     kept, about 6.5 ms each (Task 11's measurement), once a second per
     rolling key; a larger index cache or summaries that carry the walls

@@ -1807,9 +1807,10 @@ media. So does the archive of a stream that was removed, renamed, or left
 out at start for an error in its entry. There is no route that deletes a
 recording. To free the disk sooner while the stream records, lower its
 `retention_hours`: the next sweep, within 10 s, ages the archive by the new
-number. A lower number reaches only a stream that records: setting it on a
-stream whose DVR is off turns recording back on, and an archive whose
-stream was removed takes no new number at all. For those, stop the server
+number. A lower number reaches only a stream whose entry has a `dvr`
+block, running or not (a stopped or disabled stream's archive ages by it
+too): setting it on a stream whose DVR is off turns recording back on, and
+an archive whose stream was removed takes no new number at all. For those, stop the server
 and remove `<dvr.dir>/<stream>/`.
 
 A stream created again under an old name continues the old archive: its
@@ -1854,7 +1855,9 @@ leading zero):
 - A request that lists nothing (a window or a range where nothing was
   recorded, a `delay` reaching before the oldest media) is a 404. A request
   that comes while the recording is still being opened after a start, and
-  whose client gives up first, is a 503.
+  whose client gives up first, is a 503. So is a playlist or MPD that is
+  not kept and waits, until its client gives up, for one of the four
+  builds the server runs at once (`Retry-After: 1`).
 
 A range lists the segments that overlap it: the first is the one whose end
 is after `from`, and the last the first one whose end is at or after
@@ -1897,8 +1900,9 @@ so the recording shows each change the stream went through:
   side are gaps there.
 - A time when nothing was recorded is not filled: an HLS range plays the
   media on both sides with one discontinuity between them, and a range's
-  static MPD puts its Periods back to back, so the hole is not in its
-  presentation. Program date-times (HLS) and the API's timeline give the
+  static MPD ends a Period at every hole of more than 1 s, a session's or
+  one inside a session (a dropped segment), and puts its Periods back to
+  back, so no such hole is in its presentation. Program date-times (HLS) and the API's timeline give the
   wall-clock times.
 - The program date-time of a discontinuity's entry is its segment's start,
   where live writes the start of the entry's own part. The two differ by
@@ -1939,8 +1943,11 @@ A sweep runs every 10 s, for each recording by its own limits:
   not, so a stopped stream's archive ages out too.
 - **By size**: while what the playlists can list holds more than
   `max_size_mb`, the oldest whole chunk leaves them. The media is stored in
-  chunks of at most an hour each and at most 1 GiB; with a cap, at most
-  `max_size_mb`/8, but never under 64 MiB (so between 64 MiB and 1 GiB).
+  chunks of about an hour each and about 1 GiB; with a cap, about
+  `max_size_mb`/8, but never under 64 MiB (so between 64 MiB and 1 GiB). A
+  new chunk starts with the first segment that starts an hour or more
+  after the chunk's first, or that comes once the chunk holds the size, so
+  a chunk may pass either bound by up to one segment.
   The chunk being written is never removed, even when it alone exceeds the
   cap.
 - Media that left the playlists stays on disk for a grace, so a player
@@ -2044,7 +2051,11 @@ a path):
 - `openstreamer_dvr_bytes`: the bytes on disk, as `size_bytes`.
 - `openstreamer_dvr_span_seconds`: from the oldest to the newest listed
   media.
-- `openstreamer_dvr_segments_total`: segments written.
+- `openstreamer_dvr_segments_total`: the recording's next segment number,
+  so the segments written since its archive began, including those
+  retention removed. It starts at that number after a restart, and starts
+  again at 0 (a counter reset) when an emptied archive's directory was
+  removed.
 - `openstreamer_dvr_dropped_segments_total{reason}`: `queue`, `write` or
   `empty`.
 - `openstreamer_dvr_retired_segments_total{reason}`: segments retention
