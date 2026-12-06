@@ -736,10 +736,13 @@ func TestGetRuntimeIs404(t *testing.T) {
 
 func TestResolvedRoute(t *testing.T) {
 	e := newEnv(t)
-	const pass = "inherited-passphrase-1"
+	const pass, header = "inherited-passphrase-1", "inherited-header-1"
 	tmpl := spec.Template{
-		Name:   "cams",
-		Inputs: []spec.Input{{URL: "rtsp://u:hunter2@h/a"}},
+		Name: "cams",
+		Inputs: []spec.Input{
+			{URL: "rtsp://u:hunter2@h/a"},
+			{URL: "https://cdn.example/a.m3u8", Headers: map[string]string{"Authorization": "Bearer " + header}},
+		},
 		Outputs: &spec.Outputs{
 			HLS: true, SRT: true, SRTPassphrase: pass, PlayAuth: true,
 			Push: []spec.Push{{URL: "rtmp://h/live/secretkey"}},
@@ -751,7 +754,8 @@ func TestResolvedRoute(t *testing.T) {
 	e.be.runtime = []stream.RuntimeInfo{runtimeCams}
 	e.be.resolved[runtimeCams.Name] = spec.Resolve(spec.Stream{Name: runtimeCams.Name, Template: "cams"}, &tmpl)
 	holds := func(s string) bool {
-		return strings.Contains(s, "hunter2") || strings.Contains(s, "secretkey") || strings.Contains(s, pass)
+		return strings.Contains(s, "hunter2") || strings.Contains(s, "secretkey") || strings.Contains(s, pass) ||
+			strings.Contains(s, header)
 	}
 
 	for _, name := range []string{"cam", runtimeCams.Name} {
@@ -769,8 +773,11 @@ func TestResolvedRoute(t *testing.T) {
 			require.NotNil(t, got.Outputs)
 			assert.True(t, got.Outputs.PlayAuth, "the template's units are filled in")
 			assert.Equal(t, redact.Mask, got.Outputs.SRTPassphrase)
-			require.Len(t, got.Inputs, 1)
+			require.Len(t, got.Inputs, 2)
 			assert.Contains(t, got.Inputs[0].URL, "rtsp://u:")
+			// An inherited header's value is masked, its name kept
+			// (final wave T5).
+			assert.Equal(t, map[string]string{"Authorization": redact.Mask}, got.Inputs[1].Headers)
 		}
 	}
 	// The raw record stays raw.
