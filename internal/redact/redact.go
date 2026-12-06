@@ -100,7 +100,14 @@ func SecretName(name string) bool {
 //     the values of rule 3, with '&', ',', '_', '/' and '?' as separators
 //     and, after "#!::", s as a secret name too; and, for "read:" or
 //     "publish:" (MediaMTX's read|publish:<path>:<user>:<pass>),
-//     everything after the third colon, also when it is empty;
+//     everything after the third colon, also when it is empty; and, in a
+//     resource of more than one segment (the text after the prefix to the
+//     first ':' or '?', such as another server's live/<key>), its last
+//     segment, trailing '/' aside, cut to its first 2 characters as
+//     RTMPKey cuts a stream key, with what follows it in the resource
+//     (publish:live/abcdef is publish:live/abxxxxx); a key that is the
+//     mask is hidden whole, so it stays as it is, and a resource of one
+//     segment (MediaMTX's publish:cam:user:pass) is a path name, kept;
 //  5. for a scheme of the RTMP family (rtmpFamily: an RTMPScheme, or one of
 //     them with "+insecure", such as rtmp+insecure:// which validation
 //     refuses but an error may still quote) its stream name (the last path
@@ -727,10 +734,50 @@ func streamIDDecoded(d string) []span {
 			ss = append(ss[:k], span{i, len(body)})
 		}
 	}
+	if sp, ok := pathKeySpan(body); ok {
+		ss = join(ss, []span{sp})
+	}
 	for k, sp := range ss {
 		ss[k] = span{n + sp.a, n + sp.b}
 	}
 	return ss
+}
+
+// pathKeySpan returns rule 4's span of the key of a "read:" or "publish:"
+// stream ID body (decoded), RTMPKey's cut: from the key's third character
+// (or its start, for a key of up to 2) to the end of the resource, so that
+// trailing slashes go too; a key that is the mask (what is left of a key
+// of up to 2) is the span whole, so that URL of its own result changes
+// nothing and Masked finds it. ok is false for no such prefix, a resource
+// of one segment and an empty key.
+func pathKeySpan(body string) (span, bool) {
+	var start int
+	switch {
+	case hasPrefixFold(body, "read:"):
+		start = len("read:")
+	case hasPrefixFold(body, "publish:"):
+		start = len("publish:")
+	default:
+		return span{}, false
+	}
+	end := len(body)
+	if i := strings.IndexAny(body[start:], ":?"); i >= 0 {
+		end = start + i
+	}
+	trimmed := strings.TrimRight(body[start:end], "/")
+	slash := strings.LastIndexByte(trimmed, '/')
+	key := trimmed[slash+1:]
+	if slash < 0 || key == "" {
+		return span{}, false
+	}
+	a := start + len(trimmed) - len(key)
+	if key != Mask && utf8.RuneCountInString(key) > 2 {
+		for range 2 {
+			_, w := utf8.DecodeRuneInString(body[a:])
+			a += w
+		}
+	}
+	return span{a, end}, true
 }
 
 // spans returns the values of s that rule 3 hides: for each '=' outside a

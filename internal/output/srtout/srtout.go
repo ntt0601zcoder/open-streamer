@@ -20,6 +20,22 @@
 // hold token=… (live/name?token=T, or #!::r=live/name?token=T,m=request),
 // and is never logged, counted or kept.
 //
+// # Publish requests
+//
+// With Options.Publish, a request whose stream ID asks to publish, in the
+// access-control form with m=publish (#!::r=<path>[?query],m=publish) or as
+// the plain publish:<path>[?query], is handed to the handler with its
+// resource and query, cut as a play request's are, and nothing else is done
+// with it: no field of Stats counts it, no cap is taken for it, no
+// passphrase is checked (an encrypted request is the handler's to refuse)
+// and the play gate is not asked. A t other than stream is refused as for a
+// play request. AnswerPublish is called from the accept loop, which answers
+// requests one at a time, so it must return at once and answer the request
+// from a goroutine of its own; the handler owns the connection it accepts.
+// Every other stream ID is a play request, as without the handler. Without
+// Options.Publish, m=publish is a mode other than request (RejectedMode) and
+// publish:<path> is a resource like any other.
+//
 // # Play sessions
 //
 // With Options.Sessions, a request that names a live stream (after the
@@ -234,6 +250,22 @@ type Options struct {
 	// as a play session; nil admits every request, as without it, and
 	// tracks nothing.
 	Sessions *sessions.Service
+	// Publish, when set, takes the listener's publish requests (see the
+	// package doc); nil refuses a request with m=publish as a mode other
+	// than request and treats publish:<path> as a play request's resource,
+	// as without it.
+	Publish PublishHandler
+}
+
+// PublishHandler takes the publish requests of the listener: an
+// access-control stream ID with m=publish, or a plain one starting
+// "publish:". resource is the stream ID's resource cut at its first "?",
+// query what follows (it may hold a credential and must not be logged).
+// AnswerPublish is called from the accept loop and must return at once: the
+// handler Accepts or Rejects req later, from a goroutine of its own, and
+// owns the accepted connection.
+type PublishHandler interface {
+	AnswerPublish(req srt.ConnRequest, resource, query string)
 }
 
 // Stats counts a Server's connections.
@@ -242,7 +274,7 @@ type Stats struct {
 	Conns uint64
 	// Rejected counts refused connection requests, the sum of the other
 	// Rejected counters: RejectedMode those with an empty stream ID, a mode
-	// other than request, a type other than stream or encryption with no
+	// other than request (publish without Options.Publish), a type other than stream or encryption with no
 	// passphrase to check; RejectedUnknown those naming no live stream of
 	// the app; RejectedCaps those over a cap; RejectedMSS those whose MSS
 	// leaves room for fewer than 4 TS packets per SRT packet (accepted,
@@ -451,8 +483,15 @@ type admission struct {
 	g    sessions.Grant
 }
 
-// answer accepts or refuses one connection request.
+// answer accepts or refuses one connection request, or hands a publish
+// request to Options.Publish.
 func (s *Server) answer(req srt.ConnRequest) {
+	if s.opt.Publish != nil {
+		if res, query, mode, ok := parseStreamMode(req.StreamId()); ok && mode == modePublish {
+			s.publish(req, res, query)
+			return
+		}
+	}
 	a, ok := s.stream(req)
 	if !ok {
 		return
@@ -494,6 +533,19 @@ func (s *Server) answer(req srt.ConnRequest) {
 		return
 	}
 	go s.serve(conn, a, key, size)
+}
+
+// publish hands a publish request to Options.Publish, with no lock held,
+// unless the server is closed: then it is refused. Nothing is counted.
+func (s *Server) publish(req srt.ConnRequest, resource, query string) {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		req.Reject(srt.REJ_RESOURCE)
+		return
+	}
+	s.opt.Publish.AnswerPublish(req, resource, query)
 }
 
 // chunkSize returns the bytes a connection's gosrt Write may carry so that
@@ -615,18 +667,54 @@ func (s *Server) countRefusal(why refusal) {
 	s.stats.Rejected++
 }
 
-// parseStreamID returns the resource a stream ID names, cut at its first
-// "?", and the query after that "?" ("" for none); ok is false for an empty
-// ID and for an access-control ID whose mode is not request or whose type is
-// not stream. Keys are case-sensitive and unknown ones are ignored.
+// streamMode is what a stream ID asks for.
+type streamMode uint8
+
+const (
+	// modeRequest asks to play.
+	modeRequest streamMode = iota
+	// modePublish asks to publish.
+	modePublish
+)
+
+// publishPrefix starts a stream ID in the plain publish form.
+const publishPrefix = "publish:"
+
+// parseStreamID returns the resource a play request's stream ID names, cut
+// at its first "?", and the query after that "?" ("" for none); ok is false
+// for an empty ID and for an access-control ID whose mode is not request or
+// whose type is not stream. A plain ID is a resource whatever it starts
+// with, publish: included. Keys are case-sensitive and unknown ones are
+// ignored.
 func parseStreamID(id string) (resource, query string, ok bool) {
-	if id == "" {
+	if id != "" && !strings.HasPrefix(id, accessControl) {
+		resource, query, _ = strings.Cut(id, "?")
+		return resource, query, true
+	}
+	resource, query, mode, ok := parseStreamMode(id)
+	if !ok || mode != modeRequest {
 		return "", "", false
+	}
+	return resource, query, true
+}
+
+// parseStreamMode is parseStreamID for a listener that takes publish
+// requests: it also returns the mode, modePublish for an access-control ID
+// with m=publish (whatever other m it has) and for a plain ID starting
+// "publish:", whose resource follows that prefix. ok is false for an empty
+// ID and for an access-control ID with an m other than request or publish,
+// or a t other than stream.
+func parseStreamMode(id string) (resource, query string, mode streamMode, ok bool) {
+	if id == "" {
+		return "", "", modeRequest, false
 	}
 	rest, ac := strings.CutPrefix(id, accessControl)
 	if !ac {
+		if p, pub := strings.CutPrefix(id, publishPrefix); pub {
+			id, mode = p, modePublish
+		}
 		resource, query, _ = strings.Cut(id, "?")
-		return resource, query, true
+		return resource, query, mode, true
 	}
 	for kv := range strings.SplitSeq(rest, ",") {
 		k, v, _ := strings.Cut(kv, "=")
@@ -634,17 +722,21 @@ func parseStreamID(id string) (resource, query string, ok bool) {
 		case "r":
 			resource = v
 		case "m":
-			if v != "request" {
-				return "", "", false
+			switch v {
+			case "request":
+			case "publish":
+				mode = modePublish
+			default:
+				return "", "", modeRequest, false
 			}
 		case "t":
 			if v != "stream" {
-				return "", "", false
+				return "", "", modeRequest, false
 			}
 		}
 	}
 	resource, query, _ = strings.Cut(resource, "?")
-	return resource, query, true
+	return resource, query, mode, true
 }
 
 // peerKey is the key the per-IP cap counts a remote address under: an IPv4

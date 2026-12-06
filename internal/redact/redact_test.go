@@ -428,6 +428,9 @@ func FuzzURL(f *testing.F) {
 	f.Add("srt://h:9000?streamid=publish%3Acam%3Auser%3Apw")
 	f.Add("srt://h:9000?streamid=%23!::token=abc,r=x")
 	f.Add("rtmp://h/token=abc/key")
+	for _, r := range publishKeyRows {
+		f.Add(r.in)
+	}
 	for _, r := range nestedRows {
 		f.Add(r.in)
 	}
@@ -455,6 +458,67 @@ func FuzzURL(f *testing.F) {
 			t.Errorf("URL(%q) = %q, URL of that = %q", u, out, again)
 		}
 	})
+}
+
+// publishKeyRows are rule 4's key of a publish: or read: stream ID: the
+// last segment of a resource of more than one segment, cut as RTMPKey cuts
+// a stream key (R-TP12).
+var publishKeyRows = []struct{ in, want string }{
+	{"srt://h:1?streamid=publish:live/abcdef", "srt://h:1?streamid=publish:live/abxxxxx"},
+	{"srt://h:1?streamid=read:live/abcdef", "srt://h:1?streamid=read:live/abxxxxx"},
+	{"srt://h:1?streamid=PUBLISH:live/abcdef", "srt://h:1?streamid=PUBLISH:live/abxxxxx"},
+	{"srt://h:1?streamid=Read:live/abcdef", "srt://h:1?streamid=Read:live/abxxxxx"},
+	// The token is hidden as before.
+	{"srt://h:1?streamid=publish:live/cam?token=T", "srt://h:1?streamid=publish:live/caxxxxx?token=xxxxx"},
+	{"srt://h:1?streamid=publish:cams/cam1?token=abc&latency=200", "srt://h:1?streamid=publish:cams/caxxxxx?token=xxxxx&latency=200"},
+	// A key of up to 2 characters is hidden whole, and so is the mask.
+	{"srt://h:1?streamid=publish:live/ab", "srt://h:1?streamid=publish:live/xxxxx"},
+	{"srt://h:1?streamid=read:live/a", "srt://h:1?streamid=read:live/xxxxx"},
+	// Trailing slashes go with the key; the last segment is the key.
+	{"srt://h:1?streamid=publish:live/abcdef//", "srt://h:1?streamid=publish:live/abxxxxx"},
+	{"srt://h:1?streamid=publish:a/b/cdef", "srt://h:1?streamid=publish:a/b/cdxxxxx"},
+	{"srt://h:1?streamid=publish:/abcdef", "srt://h:1?streamid=publish:/abxxxxx"},
+	// MediaMTX's credentials after the path, and its path's key.
+	{"srt://h:1?streamid=publish:live/abcdef:user:pw", "srt://h:1?streamid=publish:live/abxxxxx:user:xxxxx"},
+	{"srt://h:1?streamid=read:live/abcdef:user", "srt://h:1?streamid=read:live/abxxxxx:user"},
+	// Characters, not bytes, and the stream ID walked once decoded.
+	{"srt://h:1?streamid=publish:live/%C3%A9%C3%A9key", "srt://h:1?streamid=publish:live/%C3%A9%C3%A9xxxxx"},
+	{"srt://h:1?streamid=publish%3Alive%2Fabcdef", "srt://h:1?streamid=publish%3Alive%2Fabxxxxx"},
+	{"srt://h:1?streamid=%23!::publish:live/abcdef", "srt://h:1?streamid=%23!::publish:live/abxxxxx"},
+	// A value of rule 3 in the key joins its span.
+	{"srt://h:1?streamid=publish:live/token=abc", "srt://h:1?streamid=publish:live/toxxxxx"},
+	// After the pair name in any case.
+	{"srt://h:1?latency=1&StreamID=publish:live/abcdef", "srt://h:1?latency=1&StreamID=publish:live/abxxxxx"},
+}
+
+// publishKeptRows are stream IDs whose resource rule 4 keeps: a play
+// request's, and a publish: or read: resource of one segment (a path
+// name).
+var publishKeptRows = []string{
+	"srt://h:1?streamid=live/abcdef",
+	"srt://h:1?streamid=%23!::r=live/abcdef,m=request",
+	"srt://h:1?streamid=%23!::r=live/abcdef,m=publish",
+	"srt://h:1?streamid=publish:cam",
+	"srt://h:1?streamid=publish:",
+	"srt://h:1?streamid=read:live/",
+	"srt://h:1?streamid=publisher:live/abcdef",
+	"srt://h:1/publish:live/abcdef",
+}
+
+func TestRedactPublishStreamID(t *testing.T) {
+	for _, r := range publishKeyRows {
+		got := URL(r.in)
+		assert.Equal(t, r.want, got, r.in)
+		assert.True(t, Masked(got), got)
+		assert.False(t, Masked(r.in), r.in)
+		assert.Equal(t, got, URL(got), "URL of %q", got)
+	}
+	for _, x := range publishKeptRows {
+		assert.Equal(t, x, URL(x), x)
+		assert.False(t, Masked(x), x)
+	}
+	// A key hidden as RTMPKey hides the same name of an RTMP URL.
+	assert.Equal(t, "rtmp://h/live/abxxxxx", URL("rtmp://h/live/abcdef"))
 }
 
 func TestURLShortStreamKeyIdempotent(t *testing.T) {
