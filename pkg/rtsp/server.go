@@ -234,8 +234,9 @@ type ServerStats struct {
 	// UDPStrangers counts datagrams on the RTCP socket of the UDP pair from
 	// an address that is no session's client RTCP port. With a Recorder
 	// handler it also counts datagrams on the RTP socket from an address
-	// that is no record session's client RTP port, NAT punches (12 bytes at
-	// most) left out.
+	// that is neither a record session's client RTP port nor a playing
+	// session's client RTP port (whose punches and dummies are the
+	// client's), NAT punches of 12 bytes at most left out.
 	UDPStrangers uint64
 	// TLSHandshakeFailures counts connections of ServeTLS whose TLS
 	// handshake failed or did not finish within the ReadTimeout. A
@@ -1213,8 +1214,9 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 	}
 	var serverPorts [2]int
 	if kind == transportUDP {
-		// Inbound RTCP is matched to sessions by the client's RTCP address.
-		if !c.srv.claimUDP(udpAddr(c.peer, offer.ClientPort[1]), sess) {
+		// Inbound RTCP is matched to sessions by the client's RTCP address;
+		// what comes from its RTP address is the client's, no stranger's.
+		if !c.srv.claimUDP(pair, udpAddr(c.peer, offer.ClientPort[0]), udpAddr(c.peer, offer.ClientPort[1]), sess) {
 			if fresh {
 				sess.cancel()
 			}

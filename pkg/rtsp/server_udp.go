@@ -24,6 +24,11 @@ type udpPair struct {
 	// it sends from there; filled by the record SETUP, emptied when the
 	// session's connection is released. Guarded by Server.mu.
 	rec map[netip.AddrPort]recSource
+	// play counts the playing sessions' tracks by the client RTP address
+	// their SETUP gave: what comes from there (NAT punches, GStreamer's
+	// firewall-opening dummies) is the client's, never a stranger's.
+	// Guarded by Server.mu.
+	play map[netip.AddrPort]int
 }
 
 // recSource is one address a record session's client sends from: the RTP
@@ -34,9 +39,9 @@ type recSource struct {
 	rtcp  bool
 }
 
-// maxPunch is the largest datagram on the RTP socket from no record client
-// that is not counted as a stranger's: a NAT punch, such as ffmpeg's
-// header-only RTP packet (12 bytes) or GStreamer's 4 bytes.
+// maxPunch is the largest datagram on the RTP socket from no client that
+// is never counted as a stranger's: a NAT punch, such as ffmpeg's
+// header-only RTP packet (12 bytes), whatever port a NAT gave it.
 const maxPunch = 12
 
 // udpSendBuffer is the send buffer asked for the pair's RTP socket, best
@@ -56,7 +61,7 @@ func (s *Server) bindUDP() error {
 	a := rtpC.LocalAddr().(*net.UDPAddr)
 	p := &udpPair{
 		rtp: rtpC, rtcp: rtcpC, ports: [2]int{a.Port, rtcpC.LocalAddr().(*net.UDPAddr).Port}, local: a.IP,
-		rec: map[netip.AddrPort]recSource{},
+		rec: map[netip.AddrPort]recSource{}, play: map[netip.AddrPort]int{},
 	}
 	p.wg.Add(2)
 	go s.readRTCP(p)
@@ -124,13 +129,14 @@ func (s *Server) readRTCP(p *udpPair) {
 			continue
 		}
 		key := netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
-		if s.recordIn(p, key, buf[:n], true) {
-			continue
-		}
 		var ctxs []*srtp.Context
 		var own bool
+		var sess *ServerSession
 		s.mu.Lock()
-		sess := s.udpPeers[key]
+		src, recording, isRec := p.recordAtLocked(key)
+		if !isRec {
+			sess = s.udpPeers[key]
+		}
 		secure := sess != nil && sess.keys != nil
 		if secure {
 			ctxs = sess.srtpAt(key, held[:0])
@@ -138,6 +144,8 @@ func (s *Server) readRTCP(p *udpPair) {
 		}
 		s.mu.Unlock()
 		switch {
+		case isRec:
+			s.recordIn(src, recording, buf[:n], true)
 		case sess == nil:
 			s.nStrangers.Add(1)
 		case secure:
@@ -153,9 +161,11 @@ func (s *Server) readRTCP(p *udpPair) {
 // drainRTP reads the RTP socket until it is closed. What a record
 // session's client sends from its RTP port goes to the session (recordIn);
 // anything else is discarded: a playing client sends nothing there but NAT
-// punches, such as ffmpeg's header-only RTP packet, and an SRTP session's
-// are discarded too, nothing unprotected. With a Recorder handler a
-// datagram that is no punch is counted as a stranger's.
+// punches and firewall-opening dummies (ffmpeg's header-only RTP packet,
+// GStreamer's larger ones), and an SRTP session's are discarded too,
+// nothing unprotected. With a Recorder handler a datagram is counted as a
+// stranger's unless it comes from a playing session's client RTP address
+// or is a punch (maxPunch); a play-only server counts none, as before.
 func (s *Server) drainRTP(p *udpPair) {
 	defer p.wg.Done()
 	buf := make([]byte, maxDatagram)
@@ -172,36 +182,46 @@ func (s *Server) drainRTP(p *udpPair) {
 			continue
 		}
 		key := netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
-		if !s.recordIn(p, key, buf[:n], false) && s.rec != nil && n > maxPunch {
+		s.mu.Lock()
+		src, recording, isRec := p.recordAtLocked(key)
+		played := p.play[key] > 0
+		s.mu.Unlock()
+		switch {
+		case isRec:
+			s.recordIn(src, recording, buf[:n], false)
+		case played, s.rec == nil, n <= maxPunch:
+		default:
 			s.nStrangers.Add(1)
 		}
 	}
 }
 
-// recordIn hands b, a datagram from from to the pair's RTCP socket (rtcp)
-// or its RTP socket, to the record session whose client sends from there,
-// and reports whether from is a record client's address at all. A datagram
-// from a record client's other port (its RTCP port to the RTP socket, or
+// recordAtLocked returns the record source at from, whether its session
+// records (RECORD was answered), and whether from is a record client's
+// address at all; the caller holds Server.mu.
+func (p *udpPair) recordAtLocked(from netip.AddrPort) (src recSource, recording, ok bool) {
+	src, ok = p.rec[from]
+	return src, ok && src.sess.c.playing, ok
+}
+
+// recordIn hands b, a datagram from src's address to the pair's RTCP socket
+// (rtcp) or its RTP socket, to src's record session; recording is whether
+// it records, as recordAtLocked found it. A datagram from a record client's
+// other port (its RTCP port to the RTP socket, or
 // the reverse) is a stranger's. One that comes before RECORD, which nothing
 // would read, or after the session ended is dropped and counted in
 // RecordDropped, as over TCP. RTP that does not parse is a protocol error;
 // RTCP is the client's media and is queued as it is, never an error. Each
 // queued packet is a sign of life: a UDP record session ends after
 // SessionTimeout without one (or a request).
-func (s *Server) recordIn(p *udpPair, from netip.AddrPort, b []byte, rtcp bool) bool {
-	s.mu.Lock()
-	src, ok := p.rec[from]
-	recording := ok && src.sess.c.playing
-	s.mu.Unlock()
+func (s *Server) recordIn(src recSource, recording bool, b []byte, rtcp bool) {
 	switch {
-	case !ok:
-		return false
 	case src.rtcp != rtcp:
 		s.nStrangers.Add(1)
-		return true
+		return
 	case !recording || src.sess.Err() != nil:
 		s.nRecordDropped.Add(1)
-		return true
+		return
 	}
 	pk := Packet{Track: src.track, Arrival: s.cfg.Now()}
 	if rtcp {
@@ -210,13 +230,12 @@ func (s *Server) recordIn(p *udpPair, from netip.AddrPort, b []byte, rtcp bool) 
 		r, valid := parseRTP(bytes.Clone(b))
 		if !valid {
 			s.nProtocol.Add(1)
-			return true
+			return
 		}
 		pk.RTP = r
 	}
 	src.sess.touch()
 	src.sess.enqueue(pk)
-	return true
 }
 
 // udpFor returns the pair when it can reach peer, else nil.
@@ -247,21 +266,23 @@ func udpAddr(ip net.IP, port int) netip.AddrPort {
 	return netip.AddrPortFrom(a.Unmap(), uint16(port))
 }
 
-// claimUDP registers the client RTCP address of a UDP track for sess. It
-// fails when another session uses that address, or a record session's
-// client sends from it.
-func (s *Server) claimUDP(key netip.AddrPort, sess *ServerSession) bool {
+// claimUDP registers the client addresses of a playing session's UDP track
+// on p: its RTCP address, matched to sess, and its RTP address, counted in
+// p.play. It fails when another session uses the RTCP address, or a record
+// session's client sends from either.
+func (s *Server) claimUDP(p *udpPair, rtpFrom, rtcpFrom netip.AddrPort, sess *ServerSession) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if o := s.udpPeers[key]; o != nil && o != sess {
+	if o := s.udpPeers[rtcpFrom]; o != nil && o != sess {
 		return false
 	}
-	if s.udp != nil {
-		if _, ok := s.udp.rec[key]; ok {
+	for _, k := range [2]netip.AddrPort{rtpFrom, rtcpFrom} {
+		if _, ok := p.rec[k]; ok {
 			return false
 		}
 	}
-	s.udpPeers[key] = sess
+	s.udpPeers[rtcpFrom] = sess
+	p.play[rtpFrom]++
 	return true
 }
 
@@ -273,7 +294,7 @@ func (s *Server) claimRecord(p *udpPair, sess *ServerSession, track int, rtpFrom
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, k := range [2]netip.AddrPort{rtpFrom, rtcpFrom} {
-		if _, ok := p.rec[k]; ok || s.udpPeers[k] != nil {
+		if _, ok := p.rec[k]; ok || s.udpPeers[k] != nil || p.play[k] > 0 {
 			return false
 		}
 	}
@@ -295,7 +316,14 @@ func (s *Server) unclaimUDPLocked(sess *ServerSession) {
 		if s.udpPeers[t.rtcpTo] == sess {
 			delete(s.udpPeers, t.rtcpTo)
 		}
-		if sess.queue == nil || sess.pair == nil {
+		if sess.pair == nil {
+			continue
+		}
+		if sess.queue == nil {
+			// Each play track claimed its RTP address once (claimUDP).
+			if sess.pair.play[t.rtpTo]--; sess.pair.play[t.rtpTo] <= 0 {
+				delete(sess.pair.play, t.rtpTo)
+			}
 			continue
 		}
 		for _, k := range [2]netip.AddrPort{t.rtpTo, t.rtcpTo} {

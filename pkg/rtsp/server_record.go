@@ -266,6 +266,8 @@ func (c *serverConn) setupRecord(req *Request, resp *Response) {
 	case transportTCP:
 		r.Interleaved = t.ch
 	case transportUDP, transportNone:
+		// transportNone is unreachable (recordTransport never returns it
+		// with ok); it is listed for the exhaustive lint.
 		r.ClientPort, r.ServerPort = offer.ClientPort, serverPorts
 	}
 	resp.Header.Set("Transport", r.String())

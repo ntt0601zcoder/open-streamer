@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -295,4 +296,83 @@ func TestRecordUDPProtocolErrors(t *testing.T) {
 	st := srv.Stats()
 	assert.Equal(t, uint64(2), st.ProtocolErrors)
 	assert.Zero(t, st.UDPStrangers)
+}
+
+// A playing client's datagrams from its RTP port (GStreamer sends five
+// firewall-opening dummies per track, larger than a punch) are the
+// client's, not a stranger's, on a recording server too; once its session
+// is gone they are a stranger's. Record and play clients never share an
+// address.
+func TestRecordUDPPlayClientDummies(t *testing.T) {
+	h := newRecHandler()
+	srv, addr := startUDPServer(t, h, rtsp.ServerConfig{})
+	ports := srv.UDPPorts()
+	player := newUDPPeer(t)
+	pr := dialRaw(t, addr)
+	require.Equal(t, 200, pr.setup(0, player.offer()).StatusCode)
+	require.Equal(t, 200, pr.play().StatusCode)
+	dummy := make([]byte, 200)
+	for range 5 {
+		sendTo(t, player.rtp, dummy, ports[0])
+	}
+	// The same socket's next datagram is a stranger's: the dummies were
+	// read before it and counted nothing.
+	stranger := newUDPPeer(t)
+	sendTo(t, stranger.rtp, dummy, ports[0])
+	stat(t, srv, "a stranger's datagram", func(st rtsp.ServerStats) bool { return st.UDPStrangers == 1 })
+
+	// A record session may not take the player's ports.
+	r := dialRaw(t, addr)
+	base := "rtsp://" + addr + "/cams/cam1"
+	require.Equal(t, 200, announce(r, base, "application/sdp", recordSDP).StatusCode)
+	other := newUDPPeer(t).ports()
+	pp := player.ports()
+	for what, ports := range map[string][2]int{
+		"the player's RTCP port": {other[0], pp[1]},
+		"the player's RTP port":  {pp[0], other[1]},
+	} {
+		offer := fmt.Sprintf("RTP/AVP/UDP;unicast;client_port=%d-%d;mode=record", ports[0], ports[1])
+		assert.Equal(t, 461, setupRecord(r, base+"/streamid=0", offer).StatusCode, what)
+	}
+
+	require.Equal(t, 200, pr.do("TEARDOWN", pr.base+"/").StatusCode)
+	assert.True(t, pr.eof(2*time.Second))
+	stat(t, srv, "the player is gone", func(st rtsp.ServerStats) bool { return st.Sessions == 0 && st.Connections == 1 })
+	sendTo(t, player.rtp, dummy, ports[0])
+	stat(t, srv, "a released RTP address is a stranger's", func(st rtsp.ServerStats) bool { return st.UDPStrangers == 2 })
+}
+
+// Packets that reach a record session after it ended, while its Recorder
+// has not returned and its connection is not released yet, are dropped and
+// counted, never queued.
+func TestRecordUDPAfterEnd(t *testing.T) {
+	h := newRecHandler()
+	hold := make(chan struct{})
+	var release sync.Once
+	h.record = func(ctx context.Context, _ *rtsp.ServerSession) {
+		<-ctx.Done()
+		<-hold
+	}
+	srv, addr := startUDPServer(t, h, rtsp.ServerConfig{})
+	// Registered after the server's cleanup, so run before it: a failing
+	// test never leaves Close waiting on the held Recorder.
+	t.Cleanup(func() { release.Do(func() { close(hold) }) })
+	ports := srv.UDPPorts()
+	r := dialRaw(t, addr)
+	base := "rtsp://" + addr + "/cams/cam1"
+	client := newUDPPeer(t)
+	recordUDP(t, r, srv, base, []*udpPeer{client})
+	require.Equal(t, 200, r.do("RECORD", base).StatusCode)
+	s := h.rec(t)
+	require.Equal(t, 200, r.do("TEARDOWN", base).StatusCode)
+	require.True(t, ended(s, 2*time.Second))
+
+	sendTo(t, client.rtp, rtpDatagram(t, 9, 0x65), ports[0])
+	stat(t, srv, "a packet after the end is dropped", func(st rtsp.ServerStats) bool { return st.RecordDropped == 1 })
+	assert.Zero(t, s.DiscardQueued(), "nothing was queued")
+	_, err := s.ReadPacket(context.Background())
+	require.ErrorIs(t, err, rtsp.ErrTeardown)
+	release.Do(func() { close(hold) })
+	stat(t, srv, "the connection is released", func(st rtsp.ServerStats) bool { return st.Connections == 0 })
+	assert.Zero(t, srv.Stats().UDPStrangers)
 }
