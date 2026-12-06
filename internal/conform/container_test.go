@@ -1601,6 +1601,21 @@ func TestGapDurationOwnKind(t *testing.T) {
 
 	c = build(nil, map[int]bool{2: true}, nil)
 	assert.Equal(t, 1, countRule(c.Violations, RuleGapDuration), "an audio gap off the variants: %v", c.Violations)
+
+	// Both variants' entries are gaps that agree with each other and are
+	// off the audio's: with no real variant entry, the gaps are compared
+	// with every entry.
+	c = build(map[int]bool{2: true}, nil, func(m map[string][]byte) {
+		addHLS(t, m, "a", vsegs, false, map[int]bool{2: true})
+		for _, name := range []string{"a", "b"} {
+			pl, err := hls.ParseMedia(m["/"+name+".m3u8"])
+			require.NoError(t, err)
+			pl.Segments[2].Duration += 500 * time.Millisecond
+			m["/"+name+".m3u8"] = pl.Encode()
+		}
+	})
+	assert.Equal(t, 2, c.HLSGaps)
+	assert.Positive(t, countRule(c.Violations, RuleGapDuration), "variant gaps that agree only with each other: %v", c.Violations)
 }
 
 // A playlist whose first entry in an epoch is a gap declares its media
