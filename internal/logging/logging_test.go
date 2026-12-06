@@ -363,3 +363,32 @@ func TestHidePaths(t *testing.T) {
 		})
 	}
 }
+
+// Scrub hides the credential of a network URL without "//" quoted raw in a
+// line, which no "://" token covers: rule 6's forms, a query-only form and
+// one nested in a "://" token; other words keep their bytes (residual
+// round, defense in depth).
+func TestScrubBareURLs(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"parse rtsp:/user:hunter2@h/x failed", "parse rtsp:xxxxx failed"},
+		{`dial "rtsp:user:hunter2@h/x": refused`, `dial "rtsp:xxxxx": refused`},
+		{"open srt:?mode=caller&passphrase=topsecret now", "open srt:?mode=caller&passphrase=xxxxx now"},
+		{"(RTMP:h/app/secretkey?token=topsecret)", "(rtmp:xxxxx)"},
+		// The token pass hides a nested value to the token's end.
+		{"get http://h/x.m3u8?u=rtsp:/user:hunter2@h/x: 404", "get http://h/x.m3u8?u=rtsp:xxxxx 404"},
+		{"try rtsp:///user:hunter2@h/x then", "try rtsp:xxxxx then"},
+		{"\trtsp:/u:hunter2@h\n", "\trtsp:xxxxx\n"},
+	} {
+		if got := Scrub(c.in); got != c.want {
+			t.Errorf("Scrub(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	for _, s := range []string{
+		"dial udp: lookup h: no such host", "rtsp: session ended", "listen udp:5000", "http: server closed",
+		"movies:/a@b.mp4", "time: 10:30:00", "a:b@c", "",
+	} {
+		if got := Scrub(s); got != s {
+			t.Errorf("Scrub(%q) = %q, want it as it is", s, got)
+		}
+	}
+}

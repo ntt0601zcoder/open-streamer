@@ -74,7 +74,18 @@ func New(w io.Writer, level, format string) (*slog.Logger, error) {
 //     joined with what follows the '@' to the next white space and judged
 //     by redact.URL as one URL: rtsp://tok en@cam/s?token=abc is
 //     rtsp://xxxxx@cam/s?token=xxxxx.
+//
+// Then each word (between white space, after any of the quotes and
+// brackets "'`([<{ and before any of "'`)]>},;:) that is a network URL without "//" holding '@', '?'
+// or '#' (redact.BareURL: rtsp:/user:pw@h/x, srt:?passphrase=s) is what
+// redact.URL makes of it, so that an error that quotes such a URL raw
+// shows no credential either.
 func Scrub(s string) string {
+	return scrubBare(scrubTokens(s))
+}
+
+// scrubTokens is Scrub's pass over the "://" tokens.
+func scrubTokens(s string) string {
 	if !strings.Contains(s, "://") {
 		return s
 	}
@@ -107,6 +118,46 @@ func Scrub(s string) string {
 			continue
 		}
 		b.WriteString(scrubToken(s[t.At:t.End]))
+	}
+	b.WriteString(s[at:])
+	return b.String()
+}
+
+// scrubBare is Scrub's pass over the words that are network URLs without
+// "//" (redact.BareURL).
+func scrubBare(s string) string {
+	if strings.IndexByte(s, ':') < 0 {
+		return s
+	}
+	var b strings.Builder
+	at, changed := 0, false
+	for i := 0; i < len(s); {
+		if asciiSpace(s[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && !asciiSpace(s[j]) {
+			j++
+		}
+		w, e := i, j
+		for w < e && strings.IndexByte("\"'`([<{", s[w]) >= 0 {
+			w++
+		}
+		for e > w && strings.IndexByte("\"'`)]>},;:", s[e-1]) >= 0 {
+			e--
+		}
+		if word := s[w:e]; redact.BareURL(word) {
+			if r := redact.URL(word); r != word {
+				b.WriteString(s[at:w])
+				b.WriteString(r)
+				at, changed = e, true
+			}
+		}
+		i = j
+	}
+	if !changed {
+		return s
 	}
 	b.WriteString(s[at:])
 	return b.String()
