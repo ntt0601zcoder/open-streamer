@@ -306,7 +306,8 @@ func (s *Service) Open(g Grant, d Detail, kick func()) *Session {
 // OpenPublish records the publish session of g, a Grant of
 // AuthorizePublish, once the publisher's slot took it (R-TP15), and
 // returns it. It is never rate-limited, and is not in the play counts;
-// Session.Add counts the bytes received. kick is as Open's: it should
+// Session.Add counts the bytes received (autopublish hands it to
+// publish.CountBytes). kick is as Open's: it should
 // close the publisher. A nil *Service, or a Grant that is no publisher's,
 // returns a nil *Session.
 func (s *Service) OpenPublish(g Grant, kick func()) *Session {

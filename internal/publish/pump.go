@@ -208,6 +208,49 @@ func (b *base) stamp() time.Time {
 	return now
 }
 
+// got counts n bytes read off the transport: to the counter of CountBytes,
+// or into pending until there is one. Each byte reaches the counter once:
+// whichever of got and setCounter swaps pending out hands it over.
+func (b *base) got(n int) {
+	if f := b.counter.Load(); f != nil {
+		(*f)(n)
+		return
+	}
+	b.pending.Add(uint64(n))
+	if f := b.counter.Load(); f != nil {
+		if m := b.pending.Swap(0); m > 0 {
+			(*f)(int(m))
+		}
+	}
+}
+
+// setCounter makes f the counter and hands it what was read before.
+func (b *base) setCounter(f func(n int)) {
+	b.counter.Store(&f)
+	if m := b.pending.Swap(0); m > 0 {
+		f(int(m))
+	}
+}
+
+// CountBytes hands add the bytes p reads off its transport: at once what
+// it read so far, then each read as the pump makes it (RTMP: a message's
+// payload; SRT: a packet's TS bytes; RTSP: an RTP packet as marshalled, or
+// an RTCP packet). add runs on the pump's goroutine or the caller's and
+// must not block (sessions.Session.Add: two atomics). Call it once per
+// publisher; a Slot's handle counts into its publisher; a publisher of
+// another package, or a nil add, counts nothing.
+func CountBytes(p Publisher, add func(n int)) {
+	if add == nil {
+		return
+	}
+	if h, ok := p.(*handle); ok {
+		p = h.underlying()
+	}
+	if c, ok := p.(interface{ setCounter(func(int)) }); ok {
+		c.setCounter(add)
+	}
+}
+
 func (b *base) stopping() bool { return isClosed(b.done) }
 
 func (b *base) countRead() { b.reads.Add(1) }
@@ -243,6 +286,9 @@ type base struct {
 	err   error // the pump's end; written before ch closes
 	last  atomic.Int64
 	reads atomic.Uint64 // units read off the transport (tests)
+
+	counter atomic.Pointer[func(n int)] // CountBytes's; nil: the bytes wait in pending
+	pending atomic.Uint64               // bytes read before the counter was set
 
 	cur      atomic.Pointer[lease] // the newest reader's lease
 	epoch    atomic.Uint64         // TS, RTP: hand-overs asked for
@@ -448,6 +494,7 @@ func (p *rtmpPub) run() {
 		}
 		now := p.stamp()
 		p.countRead()
+		p.got(len(m.Payload))
 		it := item{u: Unit{RTMP: &m, Arrival: now}, cfg: p.cfg}
 		p.note(&m)
 		select {
@@ -684,6 +731,7 @@ func (p *tsPub) run() {
 			return
 		}
 		p.stamp()
+		p.got(len(data))
 		p.track(seq)
 		if err = p.emit(data, seq); err != nil {
 			return
@@ -844,6 +892,7 @@ func (p *tsPub) scan() ([]heldPacket, error) {
 			return held, err
 		}
 		p.stamp()
+		p.got(len(data))
 		if p.haveSeq && !seq.Equals(p.expect) {
 			p.seqGaps.Add(1)
 			res.gaps++
@@ -920,6 +969,7 @@ func (p *rtpPub) run(ctx context.Context) {
 		}
 		now := p.stamp()
 		p.countRead()
+		p.got(packetSize(pk))
 		if pk.Arrival.IsZero() {
 			pk.Arrival = now
 		}
@@ -952,4 +1002,13 @@ func (p *rtpPub) handOver() error {
 		}
 		return nil
 	}
+}
+
+// packetSize is pk's size as received: the RTP packet marshalled, or the
+// RTCP bytes.
+func packetSize(pk rtsp.Packet) int {
+	if pk.RTP != nil {
+		return pk.RTP.MarshalSize()
+	}
+	return len(pk.RTCP)
 }

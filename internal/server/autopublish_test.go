@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -815,4 +816,37 @@ func TestServerListenUnderPrefix(t *testing.T) {
 	assert.NotContains(t, s.logs.String(), "k3yS3cr3t")
 	_, ok := s.Manager().Get("cam")
 	assert.False(t, ok)
+}
+
+// A publish session counts what its publisher sends: its bytes grow in
+// GET /api/v1/sessions while it publishes, and its session.ended carries
+// them (R-TP15, final wave I2).
+func TestServerPublishSessionBytes(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "sess.jsonl")
+	target := "    - name: sess\n      file: \"" + file + "\"\n      events: [\"session.*\"]\n"
+	s, _ := apServer(t, baseText()+templatesYAML(camsTemplate())+hooksYAML(root, target))
+	p, _ := pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/cams/cam1", rtmp.Config{})
+	var rec sessions.Record
+	require.Eventually(t, func() bool {
+		recs := s.sessionList("?direction=publish")
+		if len(recs) != 1 {
+			return false
+		}
+		rec = recs[0]
+		return rec.Bytes > 10000
+	}, waitFor, 10*time.Millisecond, "the publish session counts no bytes")
+	p.stop()
+	s.waitSessions("?direction=publish", 0)
+	var ended uint64
+	require.Eventually(t, func() bool {
+		for _, ev := range fileEvents(t, file) {
+			if ev.Type == "session.ended" && ev.Data.ID == rec.ID {
+				ended = ev.Data.Bytes
+				return true
+			}
+		}
+		return false
+	}, waitFor, 10*time.Millisecond, "no session.ended of the publisher")
+	assert.GreaterOrEqual(t, ended, rec.Bytes)
 }

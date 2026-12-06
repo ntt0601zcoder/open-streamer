@@ -458,6 +458,7 @@ type sessionEvent struct {
 		Output   string `json:"output"`
 		Inferred bool   `json:"inferred"`
 		Reason   string `json:"reason"`
+		Bytes    uint64 `json:"bytes"`
 	} `json:"data"`
 }
 

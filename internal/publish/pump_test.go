@@ -919,3 +919,59 @@ func TestRTMPOverlappingReaders(t *testing.T) {
 	}
 	t.Logf("%d readers", readers)
 }
+
+// CountBytes hands the counter what a publisher read before it was set,
+// then every read, on each protocol (final wave I2).
+func TestCountBytes(t *testing.T) {
+	counter := func() (func(int), *atomic.Int64) {
+		var n atomic.Int64
+		return func(k int) { n.Add(int64(k)) }, &n
+	}
+	t.Run("rtmp", func(t *testing.T) {
+		pc, sc, _ := rtmpPair(t, "app/stream")
+		p := NewRTMP(sc)
+		t.Cleanup(func() { _ = p.Close() })
+		require.NoError(t, pc.WriteMedia(frameMsg(1)))
+		waitReads(t, p, 1)
+		add, n := counter()
+		CountBytes(p, add)
+		require.EqualValues(t, 1024, n.Load(), "what it read before")
+		require.NoError(t, pc.WriteMedia(frameMsg(2)))
+		require.Eventually(t, func() bool { return n.Load() == 2048 }, wait, time.Millisecond)
+	})
+	t.Run("srt", func(t *testing.T) {
+		f := newFakeSRT()
+		f.feed(0, 2)
+		p := newTS(f, nil, tsOptions{})
+		t.Cleanup(func() { _ = p.Close() })
+		for range 3 {
+			next(t, p)
+		}
+		add, n := counter()
+		CountBytes(handOverTo(p), add) // through a reader's handle
+		require.EqualValues(t, 3*7*tsPacketSize, n.Load())
+		f.feed(3, 3)
+		require.Eventually(t, func() bool { return n.Load() == 4*7*tsPacketSize }, wait, time.Millisecond)
+	})
+	t.Run("rtsp", func(t *testing.T) {
+		f := newFakeRecord()
+		f.feed(1, 3)
+		p := NewRTP(f)
+		t.Cleanup(func() { _ = p.Close() })
+		waitReads(t, p, 3)
+		add, n := counter()
+		CountBytes(p, add)
+		require.EqualValues(t, 3*12, n.Load(), "an RTP header each")
+		f.q <- rtsp.Packet{RTCP: make([]byte, 28)}
+		require.Eventually(t, func() bool { return n.Load() == 3*12+28 }, wait, time.Millisecond)
+	})
+	t.Run("not this package's", func(t *testing.T) {
+		CountBytes(nil, func(int) { t.Error("counted") })
+		f := newFakeRecord()
+		p := NewRTP(f)
+		t.Cleanup(func() { _ = p.Close() })
+		CountBytes(p, nil) // counts nothing, panics nowhere
+		f.feed(1, 1)
+		waitReads(t, p, 1)
+	})
+}

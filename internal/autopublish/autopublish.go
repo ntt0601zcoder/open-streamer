@@ -359,6 +359,10 @@ func (s *Service) Publish(t Ticket, p publish.Publisher) error {
 	}
 	ps := &pubSession{name: t.Name, grant: t.Grant, p: p}
 	ps.sess = s.sess.OpenPublish(t.Grant, func() { _ = p.Close() })
+	if ps.sess != nil {
+		// The session's bytes are what the publisher reads (R-TP15).
+		publish.CountBytes(p, ps.sess.Add)
+	}
 	s.mu.Lock()
 	set := s.live[t.Name]
 	if set == nil {

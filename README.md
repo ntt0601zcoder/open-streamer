@@ -1497,7 +1497,8 @@ A record:
 - `last_seen_at` has a resolution of 1 s. `bytes` is what the output wrote
   to the viewer: response bodies (HLS, DASH, HTTP-TS), FLV tag payloads
   (RTMP), RTP packets (RTSP, without SRTP's tag) and TS (SRT); for a
-  publisher, what it sent, counted the same way.
+  publisher, what it sent, counted the same way as its packets are read
+  (RTCP included over RTSP), and `last_seen_at` is when its last one came.
 
 A record never holds a token, a query, a URL, a User-Agent, a Referer, an
 SDP, a key or a header. `GET /api/v1/streams/cam1/status` has `sessions`,
