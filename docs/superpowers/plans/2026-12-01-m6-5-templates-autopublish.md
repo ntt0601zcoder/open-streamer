@@ -47,7 +47,7 @@ Each ruling ends with what it costs if it is wrong.
   7. a template edit that rebuilds an inheriting runtime stream (a transcoding one included) keeps its RTMP, SRT and RTSP publisher connected (R-TP14); an RTMP publisher loses nothing, an SRT or UDP RTP one resumes after one discontinuity;
   8. a configured stream with a `publish://` input takes a publisher at `<app>/<name>` on each protocol, with a token;
   9. a template's `play_auth` protects its streams' `/dvr/` archives: every DVR lookup reads the resolved stream (R-TP17);
-  10. with no `templates` section, no `template` key and no `publish://` input, every test that exists when Task 1 starts passes after Task 1's rewrite of the stream shape in test texts (frozen behaviour), and every playlist, manifest and segment is byte-identical.
+  10. with no `templates` section, no `template` key and no `publish://` input, every test that exists when Task 1 starts passes after Task 1's edits of Go literals and of the texts that expect a thumbnail from `thumbnail: {}` (frozen behaviour), and every playlist, manifest and segment is byte-identical.
   - *If wrong:* a criterion is added; nothing built is undone.
 - **R-TP2 (the inheritance model; X13; the user's proposal and answer 1).** As X13. The rulings it needed:
   - **Units.** `inputs`, `layout`, `audio_language`, `transcode.renditions`, `transcode.audio`, `transcode.watermark`, `thumbnail`, `dvr`, `outputs`. Every pointer unit is written when it is non-nil; `inputs` and `layout` when non-empty; `renditions` when non-nil (`[]` is written: no ladder, ruling D3). A stream that writes `transcode: {audio: {copy: true}}` under a template with renditions keeps the template's renditions and watermark.
@@ -61,7 +61,7 @@ Each ruling ends with what it costs if it is wrong.
   - **Pointers** where "absent" must differ from "written off": `AudioLanguage *string`, `Transcode.Audio *Audio`, `Outputs *Outputs`, all `omitempty`; `inputs` gains `omitempty` (output only). `renditions` stays a slice whose nil (absent) and `[]` (written) differ: `clone`, `normal` and `Redacted` keep the two apart.
   - **Off values that HEAD refused are now accepted** (additive): `transcode: {renditions: []}` is no ladder (D3; HEAD wanted 1 to 8), `transcode.watermark: {}` is off (HEAD wanted exactly one of text and image).
   - **A resolved transcode with no renditions is no ladder:** no transcoder runs; an encoded audio is refused (`transcode.audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video`); a drawing watermark is refused (`transcode.watermark: needs transcode.renditions`); a copy audio, or none, is accepted. With renditions and no audio, audio is encoded with HEAD's defaults (`AudioOf()`). A copy audio that sets other fields is accepted as at HEAD (D4).
-  - **`thumbnail: {}` is off (D1, the user):** a thumbnail is on only when `interval_sec > 0`. This is a **meaning change** of a text users write (HEAD: on, every 10 s), frozen exception 1; every repo text that writes `thumbnail: {}` or a Go `&spec.Thumbnail{…}` without `IntervalSec` and expects a thumbnail sets `interval_sec` (Task 1). `picture.Thumbnail.Resolved`'s 10 s default becomes unreachable from a spec and stays.
+  - **`thumbnail: {}` is off (D1, the user):** a thumbnail is on only when `interval_sec > 0`. A written thumbnail is validated whether on or off (`{quality: 1000}` is still refused), so an out-of-range value never hides behind the off form. This is a **meaning change** of a text users write (HEAD: on, every 10 s), frozen exception 1; every repo text that writes `thumbnail: {}` or a Go `&spec.Thumbnail{…}` without `IntervalSec` and expects a thumbnail sets `interval_sec` (Task 1). `picture.Thumbnail.Resolved`'s 10 s default becomes unreachable from a spec and stays.
   - **Responses may omit absent units (D2):** `GET /streams` and `/{name}` no longer write `"outputs": {}`, `"audio": {}` or `"inputs": []` for a unit the record does not hold; a written `audio_language: ""` is now shown. Frozen exception 1.
   - **Helpers** replace every presence test the compiler cannot find: `Ladder()` (renditions, nil when none) for every `sp.Transcode != nil`, `AudioOf()`, `Language()`, `Out()` (a raw `Outputs` read safely), `Thumbnails()` for every `sp.Thumbnail != nil`, `Watermarked()` (`Transcode.Watermark` sets text or image).
   - *Cost:* every config text that wrote `thumbnail: {}` stops making thumbnails until it sets `interval_sec`; Go literals of the three pointers change. *If wrong (D1):* `IntervalSec *int` makes `{}` on again and `{interval_sec: 0}` the off form, with the same JSON.
@@ -234,7 +234,7 @@ If P1 finds a peer whose SETUP URLs name another path than its ANNOUNCE, that pe
 ## Global Constraints
 
 - **Libraries:** stdlib, plus the approved dependencies already in `go.mod`: mp4ff, pion/rtp, pion/sdp, datarhei/gosrt, testify, go-astiav, protowire, go.yaml.in/yaml/v3. No new module; `go mod tidy` changes nothing. Never bluenviron or lal, never pion/srtp, and never another product's code, v1's included: v1 is a reference for behaviour only.
-- **Frozen behaviour:** with no `templates` section, no `template` key and no `publish://` input, the server reads, serves, logs and reports what it does at the head of `rebuild` when Task 1 starts (M6.2 merged), and every existing test passes, after Task 1's mechanical rewrite of the stream shape in test texts. The intended exceptions:
+- **Frozen behaviour:** with no `templates` section, no `template` key and no `publish://` input, the server reads, serves, logs and reports what it does at the head of `rebuild` when Task 1 starts (M6.2 merged), and every existing test passes, after Task 1's edits of Go literals (the three pointers) and of the texts that expect a thumbnail from `thumbnail: {}` (D1). The intended exceptions:
   1. R-TP3 on the unchanged schema: `thumbnail: {}` (and any thumbnail without `interval_sec > 0`) is **off** (D1, a meaning change; the repo's texts and Go literals that expect a thumbnail set `interval_sec`); `renditions: []` and `transcode.watermark: {}` are accepted as off values; `GET` omits absent `outputs`, `audio` and `inputs` and shows a written `audio_language: ""` (D2); the OpenAPI `Stream.required` loses `inputs` and `Transcode.required` loses `renditions`; `spec.Stream`'s Go types (`AudioLanguage`, `Transcode.Audio`, `Outputs` pointers) and helpers (`Ladder`, `AudioOf`, `Language`, `Out`, `Thumbnails`, `Watermarked`, `Same`) change;
   2. `normal()` no longer folds `dvr: {}` into nil nor `layout: [video, audio]` into nil (R-TP4), so such documents' ETags differ from those without the key (M6.2's `internal/spec/dvr_test.go` row asserting equal ETags flips); `Diff` still treats them as equal;
   3. the OpenAPI document (R-TP16); a stream's status has `template`, `runtime`; a session record has `direction`; the stream list has `runtime`; `stream.created` may carry `runtime`/`template` and `stream.deleted`'s data type is `Deleted` (`{}` for a config stream, as before);
@@ -308,7 +308,7 @@ No production code, no committed test; throwaway scripts in the scratch director
 ### Task 1: Pointers and off values on the unchanged schema
 
 **Files:**
-- Modify: `internal/spec/spec.go` (`Stream`, `Transcode`, `clone`, `normal`, `Served`, `Assets`, `Redacted`, the helpers), `internal/spec/validate.go`, `internal/spec/diff.go`, `internal/spec/unmask.go` (nil `Outputs`), `internal/config/document.go` (`s.Outputs.PlayAuth` of a raw entry → `s.Out().PlayAuth`), `internal/ingest/ingest.go` (`Env.Stream`, `Env.PublishRequired`), `internal/api/openapi.json` (only `Stream.required` loses `inputs`, `Transcode.required` loses `renditions`, descriptions name the off values; no property changes), `internal/stream/supervisor.go` (`cloneSpec` fills a nil `Outputs`), `internal/stream/status.go` (`Status.Outputs` stays a value: dereference the redacted pointer), and every hit of Step 3's grep (at c86f9c8: `internal/stream/{env,live,supervisor,generation,manager,status}.go`, `internal/server/dvr.go` (5 hits), `internal/server/sessions.go` (`collectSessions`, `statusSessions`))
+- Modify: `internal/spec/spec.go` (`Stream`, `Transcode`, `clone`, `normal`, `Served`, `Assets`, `Redacted`, the helpers), `internal/spec/validate.go`, `internal/spec/diff.go`, `internal/spec/unmask.go` (nil `Outputs`), `internal/config/document.go` (`s.Outputs.PlayAuth` of a raw entry → `s.Out().PlayAuth`), `internal/ingest/ingest.go` (`Env.Stream`, `Env.PublishRequired`), `internal/api/openapi.json` (only `Stream.required` loses `inputs`, `Transcode.required` loses `renditions`, descriptions name the off values; no property changes), `internal/stream/supervisor.go` (`cloneSpec`: it copies `Transcode` into a local today (`supervisor.go:176-184`), with a shallow `Audio` and `append(nil, …)` that would turn a written `renditions: []` into nil; it becomes a call of `spec.Stream`'s deep `clone` (exported as `Clone`), then fills a nil `Outputs`), `internal/stream/env.go` (`ladderOf`, `env.go:423`, reads `t.Audio.Copy` from a local copy of `Transcode`: a nil dereference when `audio` is absent; it reads `sp.AudioOf()`), `internal/stream/status.go` (`Status.Outputs` stays a value: dereference the redacted pointer), and every hit of Step 3's grep (at c86f9c8: `internal/stream/{env,live,supervisor,generation,manager,status}.go`, `internal/server/dvr.go` (5 hits), `internal/server/sessions.go` (`collectSessions`, `statusSessions`))
 - Modify (texts, D1 only): every repo text and Go literal that writes `thumbnail: {}` or `&spec.Thumbnail{…}` without `IntervalSec` and expects a thumbnail: `cmd/openstreamer/openstreamer.example.yaml`, `internal/config/document_test.go`, `internal/server/apply_test.go`, `internal/stream/check_test.go:139,142,148` (so "a thumbnail out of range" and "without the binary" still fail), and every other hit of `grep -rn 'thumbnail: {}\|Thumbnail{}\|Thumbnail{Height\|Thumbnail{Quality' internal cmd`. Go literals of the pointers: `Outputs: spec.Outputs{` → `&spec.Outputs{`, `Audio: spec.Audio{` → `&spec.Audio{`, `AudioLanguage: "vi"` → `spec.Lang("vi")`.
 - Not edited: the grep's other types in `cmd/osconform`, `internal/conform`, `internal/dvr/library.go`, `internal/output/live`, `internal/transcode/native` (false positives).
 - Test: `internal/spec/spec_test.go`, `validate_test.go`, `diff_test.go`; `internal/stream/manager_test.go` and `internal/config/document_test.go` (the stream-level rows below)
@@ -340,6 +340,7 @@ func (s Stream) Language() string    // *AudioLanguage, or ""
 func (s Stream) Out() Outputs        // *Outputs, or the zero Outputs
 func (s Stream) Thumbnails() bool    // Thumbnail != nil && IntervalSec > 0
 func (s Stream) Watermarked() bool   // Transcode.Watermark sets text or image
+func (s Stream) Clone() Stream       // the deep copy (today's unexported clone): nil and [] renditions, nil and non-nil pointers kept as they are
 // in ingest.Env:
 Stream          string // the stream's name, for publish:// (M6.5); "" none
 PublishRequired bool   // the stream's publishers need a token (R-TP9); internal/stream sets it in Task 11
@@ -356,7 +357,7 @@ func TestValidateTranscodeUnits(t *testing.T)
 //   renditions [] + audio {copy} ok; no renditions key + audio {copy} ok; renditions [] + watermark {text:"x"} → "transcode.watermark: needs transcode.renditions";
 //   audio {copy, bitrate_kbps:128} with renditions: ok (D4, as HEAD); 9 renditions: HEAD's error
 func TestValidateWatermarkOff(t *testing.T)   // transcode.watermark {} ok with or without renditions; {position:"tr"} alone → "transcode.watermark: set exactly one of text and image, or nothing"
-func TestThumbnailOff(t *testing.T)           // nil, {} and {height:180}: Thumbnails() false; {interval_sec:1}: true
+func TestThumbnailOff(t *testing.T)           // nil, {} and {height:180}: Thumbnails() false; {interval_sec:1}: true; a written thumbnail is validated on or off: {quality: 1000} and {interval_sec: 0, height: 1} still refused with HEAD's texts
 func TestLanguagePointer(t *testing.T)        // nil and "" → Language() ""; "vi" ok; "xx-!!" → the HEAD error text
 func TestOutputsNil(t *testing.T)             // Out() of nil is zero; Redacted, Validate, Unmask, clone of a nil-Outputs stream do not panic
 func TestRenditionsEmptyKept(t *testing.T)    // clone, normal and Redacted keep renditions [] apart from nil; their ETags differ
@@ -371,6 +372,8 @@ func TestShapeUnchanged(t *testing.T)
 func TestThumbnailOffRunsNone(t *testing.T)   // a stream with thumbnail: {} has no thumbnailer (status, and no child spawned); with {interval_sec: 10}: one
 func TestAudioCopyNoLadder(t *testing.T)      // transcode: {audio: {copy: true}} with no renditions runs no transcoder: one hub "<name>", Served() = [name]
 func TestReplaceUnchangedWithoutOutputs(t *testing.T) // a stream without an outputs key, replaced by the same text: "unchanged", no stream.updated
+func TestCloneSpecKeepsOffValues(t *testing.T) // cloneSpec of a spec with renditions [], audio nil, watermark {}, audio_language "", dvr {}: each kept as written (DeepEqual), no pointer shared; a nil Outputs filled
+func TestLadderWithoutAudio(t *testing.T)      // a ladder with no audio key: ladderOf does not panic and encodes audio with HEAD's defaults (AudioOf); audio {copy}: copied
 // internal/config
 func TestParseNoOutputs(t *testing.T)         // a stream entry without outputs parses, no panic, PlayAuth false
 ```
@@ -380,6 +383,7 @@ func TestParseNoOutputs(t *testing.T)         // a stream entry without outputs 
 
   ```
   grep -rn 'Transcode != nil\|Transcode == nil\|Thumbnail != nil\|Thumbnail == nil\|\.Outputs\.\|\.AudioLanguage\|Transcode\.Watermark\|Transcode\.Renditions\|Transcode\.Audio' internal cmd --include='*.go'
+  grep -rn ':= \*[a-z.]*Transcode\|= \*[a-z.]*Transcode\b\|\bt\.Audio\b\|\bt\.Renditions\b\|\bt\.Watermark\b\|append(\[\]spec\.Rendition(nil)\|append(\[\]Rendition(nil)' internal cmd --include='*.go'   # a Transcode copied into a local (an alias the first grep misses)
   ```
 
   Each hit becomes: `sp.Ladder() != nil` / `sp.Ladder()`; `sp.AudioOf()`; `sp.Transcode.Watermark` gated by `Watermarked()`; `sp.Thumbnails()`; `sp.Language()`; on a raw spec (`config`, `api`, `Unmask`, `Redacted`, anything reading `Doc.Streams` or `Manager().Get`) `sp.Out().X`; on a manager- or supervisor-held spec `sp.Outputs.X` stays. Every hit file joins this task's Files list in the commit message. The hits in `cmd/osconform`, `internal/conform`, `internal/dvr`, `internal/output/live` and `internal/transcode/native` are other types: not edited. No behaviour changes but R-TP3's.
@@ -442,8 +446,7 @@ func IsPublishURL(u string) bool
 ```go
 func TestResolveUnits(t *testing.T)
 //   table over the nine units (transcode.renditions, transcode.audio, transcode.watermark each a row): a stream that writes the unit keeps its own, whole (a template rendition list of 3 vs the stream's of 1 → 1);
-//   one that omits it gets the template's; a stream that writes transcode {audio} keeps the template's renditions and watermark; the result shares no slice, map or pointer with either input
-//   one that omits it gets the template's; the result shares no slice, map or pointer with either input (mutate both after, the result is unchanged)
+//   one that omits it gets the template's; a stream that writes transcode {audio} keeps the template's renditions and watermark; the result shares no slice, map or pointer with either input (mutate both after, the result is unchanged)
 func TestResolveCoversEveryField(t *testing.T) // reflect over spec.Stream and spec.Transcode: every field but Name, Disabled, Template (and the Transcode pointer itself) has a row in TestResolveUnits' table (by field path)
 func TestResolveOffValues(t *testing.T)
 //   template dvr {retention_hours:24}: stream dvr {} → resolved not Recorded(); stream no dvr → Recorded();
@@ -518,7 +521,7 @@ func NewTS(conn srt.Conn, remote net.Addr) Publisher // reads with ReadPacket on
 type RecordSource interface {
 	ReadPacket(ctx context.Context) (rtsp.Packet, error)
 	DiscardQueued() int
-	Close() error
+	Close() // as rtsp.ServerSession.Close, which returns nothing; the publisher's Close() error calls it and returns nil
 }
 func NewRTP(sess RecordSource) Publisher
 
@@ -1026,7 +1029,7 @@ func TestConfigDeleteEventUnchanged(t *testing.T) // a configured stream's strea
 
 - [ ] **Step 2: Run** `go test -count=1 -run 'Manager|Runtime|Status|Asset|ConfigDelete' ./internal/stream/`. Expect compile errors.
 - [ ] **Step 3: Implement.**
-  - `entry` holds `raw` (nil for a runtime stream: its raw is `{Name, Template}`) and `sp` (resolved). `load` and `plan` resolve every fresh stream with `set.Templates` (`spec.Resolve`, replacing Task 1's `cloneSpec` fill) and diff resolved documents.
+  - `entry` holds `raw` (nil for a runtime stream: its raw is `{Name, Template}`) and `sp` (resolved). `raw` is stored as `spec.Stream.Clone()` of the given document (never `cloneSpec`, whose `Outputs` fill would make `Get` differ from the stored text), and `Get`/`List` return a further `Clone()`; `sp` is `cloneSpec(spec.Resolve(raw, t))`. `load` and `plan` resolve every fresh stream with `set.Templates` (`spec.Resolve`, replacing Task 1's `cloneSpec` fill) and diff resolved documents.
   - **`plan`'s runtime steps.** For each runtime entry of `cur`: a fresh configured stream of its name → `actDrop` with end reason `replaced`; its template absent from `set.Templates`, or with no prefixes, or without `publish://` → `actDrop` with `template_removed`; otherwise re-resolve against the new template and classify like a configured stream (`actKeep` or `actSubmit` with `outputs`/`live`/`rebuild`). After all steps, if configured plus kept runtime entries exceed `spec.MaxStreams`, drop runtime entries newest `since` first with `limit` until it fits. Runtime steps are judged like touched streams but never fail the edit: a runtime stream whose judge fails is dropped `template_removed`.
   - **Events and hooks.** `stream.deleted{runtime, reason}` and `stream.created{runtime, template}` are published under `edit`, in step order, before any cancel or start, exactly where `apply` publishes its other events (`Publish` never waits). Only `Env.OnRuntimeEnd` is deferred: `apply` and `StopRuntime` append `(name, template, reason)` to a pending list under `edit`, and the caller runs them after `edit.Unlock()`, in order.
   - A runtime stream replaced by a configured one of its name is **one step** (the steps are by name): it emits `stream.deleted{runtime, replaced}` then `stream.created`, cancels the runtime supervisor and starts the configured one.
@@ -1294,7 +1297,7 @@ Listed in Global Constraints (1 to 7). Anything else that changes for a config w
 
 ## Open questions for the controller
 
-Decided by the user on 2026-12-06: the stream schema stays as it is, and `thumbnail: {}` is off (D1); by the controller: GET may omit absent units (D2), `renditions: []` is the video off value (D3), a copy audio that sets other fields stays accepted (D4) (R-TP3, X13). Decided by the user on 2026-12-01 and planned as ruled: no sticky protection (R-TP2), per-template `publish_auth` defaulting to off with warnings (R-TP9), names from the whole path (R-TP8), DVR on runtime streams with `/dvr/` only while the stream lives (R-TP17), publish tokens minted by editors only (R-TP16), an archive following the current config (R-TP17). The controller's ruling: an open template needs `max_streams` (R-TP5). Defaults kept for: `outputs` as one unit (R-TP2), the schema break without migration (R-TP3), SRT publish on the shared listener, unencrypted (R-TP12), no templates route (R-TP5).
+Decided by the user on 2026-12-06: the stream schema stays as it is, and `thumbnail: {}` is off (D1); by the controller: GET may omit absent units (D2), `renditions: []` is the video off value (D3), a copy audio that sets other fields stays accepted (D4) (R-TP3, X13). Decided by the user on 2026-12-01 and planned as ruled: no sticky protection (R-TP2), per-template `publish_auth` defaulting to off with warnings (R-TP9), names from the whole path (R-TP8), DVR on runtime streams with `/dvr/` only while the stream lives (R-TP17), publish tokens minted by editors only (R-TP16), an archive following the current config (R-TP17). The controller's ruling: an open template needs `max_streams` (R-TP5). Defaults kept for: `outputs` as one unit (R-TP2), no migration of configs that write `thumbnail: {}` (R-TP3), SRT publish on the shared listener, unencrypted (R-TP12), no templates route (R-TP5).
 
 Still open, each with the default this plan is written on:
 
