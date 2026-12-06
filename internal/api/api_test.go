@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
@@ -113,6 +115,9 @@ type shotAt struct {
 type fakeBackend struct {
 	mu       sync.Mutex
 	streams  map[string]spec.Stream
+	resolved map[string]spec.Stream // Resolved's answer beside streams: a template's units filled in, or a runtime stream
+	runtime  []stream.RuntimeInfo
+	mintable map[token.Action][]string // names MayMintName takes beside the streams (play) and the runtime streams (play)
 	statuses map[string]stream.Status
 	shots    map[string]shotAt
 	text     []byte
@@ -141,6 +146,8 @@ type fakeBackend struct {
 func newFakeBackend() *fakeBackend {
 	return &fakeBackend{
 		streams:  map[string]spec.Stream{},
+		resolved: map[string]spec.Stream{},
+		mintable: map[token.Action][]string{},
 		statuses: map[string]stream.Status{},
 		shots:    map[string]shotAt{},
 		text:     []byte("version: 1\n"),
@@ -184,6 +191,45 @@ func (f *fakeBackend) List() []spec.Stream {
 		out = append(out, sp)
 	}
 	return out
+}
+
+// Resolved is the resolved document the test set, else the stored one.
+func (f *fakeBackend) Resolved(name string) (spec.Stream, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("Resolved " + name)
+	if sp, ok := f.resolved[name]; ok {
+		return sp, true
+	}
+	sp, ok := f.streams[name]
+	return sp, ok
+}
+
+func (f *fakeBackend) Runtime() []stream.RuntimeInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("Runtime")
+	out := slices.Clone(f.runtime)
+	slices.Reverse(out) // unsorted on purpose
+	return out
+}
+
+// MayMintName takes, for play, a stored or a runtime stream's name; and
+// for either action the names the test set in mintable.
+func (f *fakeBackend) MayMintName(action token.Action, name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("MayMintName " + string(action) + " " + name)
+	if slices.Contains(f.mintable[action], name) {
+		return true
+	}
+	if action != token.Play {
+		return false
+	}
+	if _, ok := f.streams[name]; ok {
+		return true
+	}
+	return slices.ContainsFunc(f.runtime, func(r stream.RuntimeInfo) bool { return r.Name == name })
 }
 
 func (f *fakeBackend) Status(name string) (stream.Status, bool) {

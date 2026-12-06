@@ -34,12 +34,44 @@ type AssetPut struct {
 // ErrSkippedEntries is DeleteAsset's error while the config holds an entry the start skipped.
 var ErrSkippedEntries = errors.New("api: the config holds entries that were skipped")
 
-// AssetInUseError is DeleteAsset's error while a stream names the asset; Streams are their names.
-type AssetInUseError struct{ Streams []string }
+// AssetInUseError is DeleteAsset's error while a stream or a template
+// names the asset; Streams and Templates are their names.
+type AssetInUseError struct {
+	Streams   []string
+	Templates []string
+}
 
-// Error says how many streams name the asset; the names are in Streams.
+// Error says how many streams and templates name the asset; the names are
+// in Streams and Templates.
 func (e *AssetInUseError) Error() string {
-	return fmt.Sprintf("api: the asset is in use by %d streams", len(e.Streams))
+	return "api: " + e.users()
+}
+
+// users is "the asset is in use by N streams", and " and M templates" when
+// a template names it.
+func (e *AssetInUseError) users() string {
+	s := fmt.Sprintf("the asset is in use by %d streams", len(e.Streams))
+	if len(e.Templates) > 0 {
+		s += fmt.Sprintf(" and %d templates", len(e.Templates))
+	}
+	return s
+}
+
+// message is the 409's message.
+func (e *AssetInUseError) message() string {
+	return e.users() + "; take it out of them first"
+}
+
+// names is the 409's errors: the streams' names, then "template <name>"
+// for each template, so that a stream and a template of one name are told
+// apart. A fresh slice.
+func (e *AssetInUseError) names() []string {
+	out := make([]string, 0, len(e.Streams)+len(e.Templates))
+	out = append(out, e.Streams...)
+	for _, t := range e.Templates {
+		out = append(out, "template "+t)
+	}
+	return out
 }
 
 // The asset paths.

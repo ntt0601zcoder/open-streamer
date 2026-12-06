@@ -877,3 +877,54 @@ func TestAssetRoles(t *testing.T) {
 	assert.Equal(t, "the X-Requested-By header is required", errOf(t, rec).Message)
 	assert.Empty(t, e.be.callList())
 }
+
+func TestAssetInUseTemplates(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		err     *AssetInUseError
+		message string
+		errors  []string
+	}{
+		{
+			"streams and templates", &AssetInUseError{Streams: []string{"a", "cams"}, Templates: []string{"cams", "hd"}},
+			"the asset is in use by 2 streams and 2 templates; take it out of them first",
+			[]string{"a", "cams", "template cams", "template hd"},
+		},
+		{
+			"templates only", &AssetInUseError{Templates: []string{"cams"}},
+			"the asset is in use by 0 streams and 1 templates; take it out of them first",
+			[]string{"template cams"},
+		},
+		{
+			"streams only, as before", &AssetInUseError{Streams: []string{"a"}},
+			"the asset is in use by 1 streams; take it out of them first",
+			[]string{"a"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.be.assetErr = fmt.Errorf("server: delete asset: %w", c.err)
+			rec := e.do(http.MethodDelete, "/api/v1/assets/logo.png", editor...)
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			doc := errOf(t, rec)
+			assert.Equal(t, codeAssetInUse, doc.Code)
+			assert.Equal(t, c.message, doc.Message)
+			assert.Equal(t, c.errors, doc.Errors)
+		})
+	}
+	assert.Equal(t, "api: the asset is in use by 1 streams and 2 templates",
+		(&AssetInUseError{Streams: []string{"a"}, Templates: []string{"b", "c"}}).Error())
+
+	// The list is capped as a whole, streams first.
+	many := make([]string, config.MaxErrors)
+	for i := range many {
+		many[i] = fmt.Sprintf("s%d", i)
+	}
+	e := newEnv(t)
+	inUse := &AssetInUseError{Streams: many, Templates: []string{"cams", "hd"}}
+	e.be.assetErr = inUse
+	doc := errOf(t, e.do(http.MethodDelete, "/api/v1/assets/logo.png", editor...))
+	assert.Equal(t, append(append([]string(nil), many...), "and 2 more"), doc.Errors)
+	assert.Equal(t, []string{"cams", "hd"}, inUse.Templates, "the error is not changed")
+	assert.Len(t, inUse.Streams, config.MaxErrors)
+}

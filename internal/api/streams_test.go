@@ -93,7 +93,7 @@ func TestStreamCRUD(t *testing.T) {
 	delete(e.be.streams, "a")
 	delete(e.be.streams, "z")
 	rec = e.do(http.MethodGet, "/api/v1/streams", viewer...)
-	assert.JSONEq(t, `{"streams":[]}`, rec.Body.String())
+	assert.JSONEq(t, `{"streams":[],"runtime":[]}`, rec.Body.String())
 }
 
 // reason is an error shaped like the stream manager's own: it unwraps to
@@ -678,4 +678,143 @@ func TestPutStreamPassesMasks(t *testing.T) {
 	assert.Equal(t, codeInvalidConf, got.Code)
 	assert.Equal(t, []string{"spec: validate: inputs[0].url: a", "spec: validate: inputs[1].url: b"}, got.Errors)
 	assert.False(t, holdsWO(e.logs.String()))
+}
+
+// runtimeCams is a runtime stream of the template cams, as the backend
+// reports it.
+var runtimeCams = stream.RuntimeInfo{Name: "cams-door", Template: "cams", Since: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)}
+
+func TestListRuntime(t *testing.T) {
+	e := newEnv(t)
+	e.seedCam()
+	e.be.runtime = []stream.RuntimeInfo{
+		runtimeCams,
+		{Name: "cams-attic", Template: "cams", Since: time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC)},
+	}
+	for _, who := range [][]reqOpt{viewer, editor} {
+		rec := e.do(http.MethodGet, pathStreams, who...)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		m := jsonOf(t, rec.Body.Bytes())
+		assert.Equal(t, []string{"runtime", "streams"}, keysOf(m))
+		var doc streamList
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+		require.Len(t, doc.Streams, 1)
+		assert.Equal(t, "cam", doc.Streams[0].Name, "streams holds the raw records only")
+		assert.Equal(t, []stream.RuntimeInfo{e.be.runtime[1], e.be.runtime[0]}, doc.Runtime, "by name")
+		rt, _ := m["runtime"].([]any)
+		require.Len(t, rt, 2)
+		first, _ := rt[0].(map[string]any)
+		assert.Equal(t, []string{"name", "since", "template"}, keysOf(first))
+		assert.Equal(t, "2026-12-06T11:00:00Z", first["since"])
+		for _, sp := range doc.Streams {
+			assert.NotEqual(t, runtimeCams.Name, sp.Name, "no runtime name in streams")
+		}
+	}
+
+	// No runtime stream: [], not null; no stream either: both [].
+	e.be.runtime = nil
+	rec := e.do(http.MethodGet, pathStreams, viewer...)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, []any{}, jsonOf(t, rec.Body.Bytes())["runtime"])
+	delete(e.be.streams, "cam")
+	rec = e.do(http.MethodGet, pathStreams, viewer...)
+	assert.JSONEq(t, `{"streams":[],"runtime":[]}`, rec.Body.String())
+}
+
+func TestGetRuntimeIs404(t *testing.T) {
+	e := newEnv(t)
+	e.be.runtime = []stream.RuntimeInfo{runtimeCams}
+	e.be.resolved[runtimeCams.Name] = spec.Stream{Name: runtimeCams.Name, Template: "cams", Outputs: &spec.Outputs{HLS: true}}
+	rec := e.do(http.MethodGet, "/api/v1/streams/"+runtimeCams.Name, viewer...)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, codeNotFound, errOf(t, rec).Code)
+	assert.Empty(t, rec.Header().Get("ETag"))
+	assert.Equal(t, []string{"Get " + runtimeCams.Name}, e.be.callList(), "the record's route asks for the record only")
+	// /resolved shows it.
+	assert.Equal(t, http.StatusOK, e.do(http.MethodGet, "/api/v1/streams/"+runtimeCams.Name+"/resolved", viewer...).Code)
+}
+
+func TestResolvedRoute(t *testing.T) {
+	e := newEnv(t)
+	const pass = "inherited-passphrase-1"
+	tmpl := spec.Template{
+		Name:   "cams",
+		Inputs: []spec.Input{{URL: "rtsp://u:hunter2@h/a"}},
+		Outputs: &spec.Outputs{
+			HLS: true, SRT: true, SRTPassphrase: pass, PlayAuth: true,
+			Push: []spec.Push{{URL: "rtmp://h/live/secretkey"}},
+		},
+	}
+	raw := spec.Stream{Name: "cam", Template: "cams"}
+	e.be.streams["cam"] = raw
+	e.be.resolved["cam"] = spec.Resolve(raw, &tmpl)
+	e.be.runtime = []stream.RuntimeInfo{runtimeCams}
+	e.be.resolved[runtimeCams.Name] = spec.Resolve(spec.Stream{Name: runtimeCams.Name, Template: "cams"}, &tmpl)
+	holds := func(s string) bool {
+		return strings.Contains(s, "hunter2") || strings.Contains(s, "secretkey") || strings.Contains(s, pass)
+	}
+
+	for _, name := range []string{"cam", runtimeCams.Name} {
+		for _, who := range [][]reqOpt{viewer, editor} {
+			e.be.reset()
+			rec := e.do(http.MethodGet, "/api/v1/streams/"+name+"/resolved", who...)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			assert.Empty(t, rec.Header().Get("ETag"), "no stored document, no ETag")
+			assert.False(t, holds(rec.Body.String()), "an inherited secret is masked: %s", rec.Body.String())
+			assert.Equal(t, []string{"Resolved " + name}, e.be.callList())
+			var got spec.Stream
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.Equal(t, e.be.resolved[name].Redacted(), got, "the resolved document, redacted")
+			require.NotNil(t, got.Outputs)
+			assert.True(t, got.Outputs.PlayAuth, "the template's units are filled in")
+			assert.Equal(t, redact.Mask, got.Outputs.SRTPassphrase)
+			require.Len(t, got.Inputs, 1)
+			assert.Contains(t, got.Inputs[0].URL, "rtsp://u:")
+		}
+	}
+	// The raw record stays raw.
+	rec := e.do(http.MethodGet, "/api/v1/streams/cam", viewer...)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"name":"cam","template":"cams"}`, rec.Body.String())
+
+	// Unknown, or no stream can have the name: 404; the latter is not asked.
+	e.be.reset()
+	rec = e.do(http.MethodGet, "/api/v1/streams/nosuch/resolved", viewer...)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, codeNotFound, errOf(t, rec).Code)
+	rec = e.do(http.MethodGet, "/api/v1/streams/Not_A_Name/resolved", viewer...)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, []string{"Resolved nosuch"}, e.be.callList())
+
+	// No credentials, and ?secrets=1.
+	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodGet, "/api/v1/streams/cam/resolved").Code)
+	rec = e.do(http.MethodGet, "/api/v1/streams/cam/resolved?secrets=1", editor...)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.False(t, holds(rec.Body.String()))
+	assert.False(t, holds(e.logs.String()), "nothing of a spec is logged")
+}
+
+func TestDeleteRuntime(t *testing.T) {
+	e := newEnv(t)
+	e.seedCam()
+	e.be.runtime = []stream.RuntimeInfo{runtimeCams}
+	e.be.delErr = fmt.Errorf("server: delete stream: %w", ErrRuntimeStream)
+	for _, ifMatch := range []string{"", "*", `"abc"`} {
+		rec := e.do(http.MethodDelete, "/api/v1/streams/"+runtimeCams.Name, with(editor, hdr("If-Match", ifMatch))...)
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		doc := errOf(t, rec)
+		assert.Equal(t, codeRuntimeStream, doc.Code)
+		assert.Equal(t, "runtime_stream", doc.Code)
+		assert.Equal(t, "a runtime stream is not in the config; kick its publisher (DELETE /api/v1/sessions/{id})", doc.Message)
+		assert.Empty(t, doc.Errors)
+	}
+	assert.Empty(t, e.logs.lines(t, "api: internal error"), "a refusal, not a failure")
+
+	// A configured name: as before.
+	e.be.delErr = nil
+	assert.Equal(t, http.StatusNoContent, e.do(http.MethodDelete, "/api/v1/streams/cam", editor...).Code)
+	rec := e.do(http.MethodDelete, "/api/v1/streams/cam", editor...)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, codeNotFound, errOf(t, rec).Code)
 }

@@ -11,9 +11,10 @@ import (
 
 // DVR is the recordings behind the API (M6.2's R-DV16); the server is one.
 type DVR interface {
-	// DVR returns the recording state of a stream of the config in force and its timeline within [from, to] (zero:
-	// unbounded), at most limit ranges. The error is ErrNotFound for a stream not in the config, and one that
-	// wraps ctx's error when ctx ended before the recording was open.
+	// DVR returns the recording state of a stream in force, configured or runtime, and its timeline within
+	// [from, to] (zero: unbounded), at most limit ranges. The error is ErrNotFound for no configured or runtime
+	// stream of that name (a runtime stream's archive is served only while the stream exists, R-TP17), and one
+	// that wraps ctx's error when ctx ended before the recording was open.
 	DVR(ctx context.Context, name string, from, to time.Time, limit int) (DVRInfo, error)
 }
 

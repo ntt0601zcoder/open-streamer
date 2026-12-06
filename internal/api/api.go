@@ -24,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
@@ -31,8 +32,22 @@ import (
 // Backend is the server behind the API. Every write goes through its one
 // apply path.
 type Backend interface {
+	// Get and List are the config's raw records: a runtime stream is in
+	// neither (R-TP16).
 	Get(name string) (spec.Stream, bool)
 	List() []spec.Stream
+	// Resolved is the document a configured or a runtime stream runs, its
+	// template's units filled in (R-TP4); false for any other name.
+	Resolved(name string) (spec.Stream, bool)
+	// Runtime is every runtime stream: one an auto-publish made from a
+	// template, which exists in memory only (R-TP10).
+	Runtime() []stream.RuntimeInfo
+	// MayMintName reports whether a token of action may be minted for the
+	// stream name (R-TP16). play: the config has the name, a runtime stream
+	// has it, or a prefix route can make it; publish: a configured stream
+	// with a publish:// input, or a name a prefix route of a publish_auth
+	// template can make.
+	MayMintName(action token.Action, name string) bool
 	Status(name string) (stream.Status, bool)
 	Shot(name string) (picture.Shot, time.Time, bool)
 	// ConfigText is the text last loaded, reloaded or written as a
@@ -47,6 +62,8 @@ type Backend interface {
 	// sent: a mask in it stands for the stored secret (R-T4). stored is
 	// the document as it is now stored.
 	PutStream(ctx context.Context, sp spec.Stream, ifMatch string) (out stream.Outcome, stored spec.Stream, err error)
+	// DeleteStream deletes a configured stream; a runtime stream's name is
+	// ErrRuntimeStream.
 	DeleteStream(ctx context.Context, name, ifMatch string) error
 	Reload(ctx context.Context) (ApplyResult, error)
 	Assets() ([]Asset, error)
@@ -148,6 +165,7 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodPut, pathStream, auth.Editor, false}, http.HandlerFunc(a.putStream)},
 		{Route{http.MethodDelete, pathStream, auth.Editor, false}, http.HandlerFunc(a.deleteStream)},
 		{Route{http.MethodGet, pathStream + "/status", auth.Viewer, false}, http.HandlerFunc(a.streamStatus)},
+		{Route{http.MethodGet, pathStream + "/resolved", auth.Viewer, false}, http.HandlerFunc(a.resolvedStream)},
 		{Route{http.MethodGet, pathStream + "/thumbnail.jpg", auth.Viewer, false}, http.HandlerFunc(a.thumbnail)},
 		{Route{http.MethodGet, pathDVR, auth.Viewer, false}, http.HandlerFunc(a.getDVR)},
 		{Route{http.MethodGet, pathAssets, auth.Viewer, false}, http.HandlerFunc(a.listAssets)},
@@ -615,7 +633,7 @@ func (a *API) Collect(w *metrics.Writer) {
 		float64(a.authBlocked.Load()))
 	slices.Sort(users)
 	for _, u := range users {
-		w.Counter("openstreamer_tokens_minted_total", "Play tokens minted through the API, by user.",
+		w.Counter("openstreamer_tokens_minted_total", "Play and publish tokens minted through the API, by user.",
 			float64(mints[u]), metrics.L("user", u))
 	}
 }

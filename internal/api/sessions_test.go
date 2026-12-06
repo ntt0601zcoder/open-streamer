@@ -18,6 +18,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
@@ -570,4 +571,159 @@ func TestMintTokenNotLogged(t *testing.T) {
 		}
 	}
 	assert.InDelta(t, 1, e.counter(requestsTotal, "method", "POST", "route", "/api/v1/streams/{name}/token", "code", "200"), 0)
+}
+
+// mintCalls returns the Sessions.Mint calls in the backend's list, as
+// "<action> <stream>".
+func (e *env) mintCalls() []string {
+	var out []string
+	for _, c := range e.be.callList() {
+		if rest, ok := strings.CutPrefix(c, "Sessions.Mint "); ok {
+			out = append(out, rest)
+		}
+	}
+	return out
+}
+
+func TestMintPublish(t *testing.T) {
+	e := newEnv(t)
+	e.seedCam()
+	e.be.mintable[token.Publish] = []string{"cam", "cams-door"} // cam has publish://; cams-door a publish_auth prefix route can make
+	e.be.mintable[token.Play] = []string{"cams-attic"}          // a prefix route can make it
+	mint := func(name, b string) *httptest.ResponseRecorder {
+		t.Helper()
+		opts := editor
+		if b != "" {
+			opts = with(editor, jsonBody(b))
+		}
+		return e.do(http.MethodPost, "/api/v1/streams/"+name+"/token", opts...)
+	}
+
+	// publish, where MayMintName takes the name: Mint(token.Publish, …).
+	e.be.reset()
+	rec := mint("cam", `{"action":"publish","ttl_sec":60,"id":"enc-1"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"expires_at", "token"}, keysOf(jsonOf(t, rec.Body.Bytes())))
+	assert.Equal(t, []string{"MayMintName publish cam", "Sessions.Mint publish cam"}, e.be.callList(),
+		"the name is judged for the action, and nothing else of the backend is asked")
+	e.be.reset()
+	require.Equal(t, http.StatusOK, mint("cams-door", `{"action":"publish"}`).Code)
+	assert.Equal(t, []string{"publish cams-door"}, e.mintCalls())
+
+	// publish, where it does not: 404, the service not asked. cams-attic
+	// takes a play token only; nosuch none.
+	for _, name := range []string{"cams-attic", "nosuch"} {
+		e.be.reset()
+		rec = mint(name, `{"action":"publish"}`)
+		require.Equal(t, http.StatusNotFound, rec.Code, name)
+		assert.Equal(t, codeNotFound, errOf(t, rec).Code)
+		assert.Equal(t, []string{"MayMintName publish " + name}, e.be.callList())
+	}
+
+	// Absent, empty or "play": a play token, by the play rules.
+	for _, b := range []string{"", `{}`, `{"action":""}`, `{"action":"play"}`, `{"ttl_sec":5,"action":"play"}`} {
+		e.be.reset()
+		rec = mint("cam", b)
+		require.Equal(t, http.StatusOK, rec.Code, b)
+		assert.Equal(t, []string{"MayMintName play cam", "Sessions.Mint play cam"}, e.be.callList(), b)
+	}
+	e.be.reset()
+	require.Equal(t, http.StatusOK, mint("cams-attic", "").Code, "a name a prefix route can make")
+	assert.Equal(t, []string{"play cams-attic"}, e.mintCalls())
+	require.Equal(t, http.StatusNotFound, mint(runtimeCams.Name, `{"action":"play"}`).Code,
+		"a name taken for publish only is no play name")
+	e.be.runtime = []stream.RuntimeInfo{runtimeCams}
+	require.Equal(t, http.StatusOK, mint(runtimeCams.Name, "").Code, "a runtime stream's name")
+
+	// Any other action: 400 before the backend is asked.
+	e.be.reset()
+	asked := len(e.sess.mintList())
+	for _, b := range []string{`{"action":"other"}`, `{"action":"PUBLISH"}`, `{"action":"Play"}`, `{"action":1}`, `{"action":null,"x":1}`} {
+		rec = mint("cam", b)
+		require.Equal(t, http.StatusBadRequest, rec.Code, b)
+		assert.Equal(t, codeBadRequest, errOf(t, rec).Code, b)
+		assert.NotContains(t, rec.Body.String(), "PUBLISH", b)
+	}
+	assert.Equal(t, "action is play or publish", errOf(t, mint("cam", `{"action":"other"}`)).Message)
+	assert.Empty(t, e.be.callList(), "neither the backend nor the service was asked")
+	assert.Len(t, e.sess.mintList(), asked)
+
+	// The publish mints count like the play mints.
+	assert.InDelta(t, 2+5+2, e.counter(mintedTotal, "user", "ops"), 0)
+}
+
+func TestMintPublishRole(t *testing.T) {
+	e := newEnv(t)
+	e.seedCam()
+	e.be.mintable[token.Publish] = []string{"cam", "cams-door"}
+	e.setUsers(tokenUser("backend", "cam"), tokenUser("free"))
+	mint := func(user, name, b string) *httptest.ResponseRecorder {
+		t.Helper()
+		opts := []reqOpt{basic(user, tokPass), xrb}
+		if b != "" {
+			opts = append(opts, jsonBody(b))
+		}
+		return e.do(http.MethodPost, "/api/v1/streams/"+name+"/token", opts...)
+	}
+
+	// action play: as before.
+	for _, b := range []string{"", `{"action":"play"}`} {
+		e.be.reset()
+		require.Equal(t, http.StatusOK, mint("backend", "cam", b).Code, b)
+		assert.Equal(t, []string{"play cam"}, e.mintCalls())
+	}
+
+	// action publish: 403, whatever the name and the allowlist, and the
+	// backend is not asked.
+	for _, c := range []struct{ user, name string }{
+		{"backend", "cam"},       // allowed, and publishable
+		{"backend", "cams-door"}, // outside its list
+		{"backend", "nosuch"},    // outside its list, and no stream
+		{"free", "cam"},          // no list
+		{"free", "cams-door"},
+		{"free", "nosuch"},
+	} {
+		e.be.reset()
+		rec := mint(c.user, c.name, `{"action":"publish"}`)
+		require.Equal(t, http.StatusForbidden, rec.Code, "%s %s", c.user, c.name)
+		assert.Equal(t, codeForbidden, errOf(t, rec).Code)
+		assert.Empty(t, e.be.callList(), "%s %s", c.user, c.name)
+	}
+	rec := mint("free", "cam", `{"action":"publish"}`)
+	assert.Equal(t, "a user of the token role may only mint play tokens", errOf(t, rec).Message)
+	assert.Equal(t, []mintCall{{"cam", 0, ""}, {"cam", 0, ""}}, e.sess.mintList(), "no publish token was minted")
+	assert.Zero(t, e.counter(mintedTotal, "user", "free"), "a refused mint counts nothing")
+
+	// An editor with the same list mints it.
+	e.setUsers(auth.User{Name: "ops", Role: auth.Editor, Hash: testHash(edPass), Streams: []string{"cam"}})
+	e.be.reset()
+	require.Equal(t, http.StatusOK, e.do(http.MethodPost, "/api/v1/streams/cam/token", with(editor, jsonBody(`{"action":"publish"}`))...).Code)
+	assert.Equal(t, []string{"publish cam"}, e.mintCalls())
+	require.Equal(t, http.StatusForbidden,
+		e.do(http.MethodPost, "/api/v1/streams/cams-door/token", with(editor, jsonBody(`{"action":"publish"}`))...).Code,
+		"an editor's list limits its publish mints too")
+}
+
+func TestSessionsDirectionFilter(t *testing.T) {
+	e := newEnv(t)
+	for _, dir := range []string{sessions.DirPublish, sessions.DirPlay} {
+		rec := e.do(http.MethodGet, pathSessions+"?direction="+dir+"&stream=cam", viewer...)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	assert.Equal(t, []sessions.Filter{
+		{Stream: "cam", Direction: sessions.DirPublish, Limit: 1000},
+		{Stream: "cam", Direction: sessions.DirPlay, Limit: 1000},
+	}, e.sess.filterList())
+
+	e.be.reset()
+	for _, q := range []string{"direction=", "direction=both", "direction=PUBLISH", "direction=play&direction=publish"} {
+		rec := e.do(http.MethodGet, pathSessions+"?"+q, viewer...)
+		require.Equal(t, http.StatusBadRequest, rec.Code, q)
+		assert.Equal(t, codeBadRequest, errOf(t, rec).Code, q)
+	}
+	rec := e.do(http.MethodGet, pathSessions+"?direction=x", viewer...)
+	assert.Equal(t, "direction is play or publish", errOf(t, rec).Message)
+	rec = e.do(http.MethodGet, pathSessions+"?foo=1", viewer...)
+	assert.Equal(t, "the query takes only stream, output, direction and limit", errOf(t, rec).Message)
+	assert.Empty(t, e.be.callList(), "the service is not asked")
 }

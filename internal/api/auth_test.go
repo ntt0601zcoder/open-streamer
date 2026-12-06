@@ -169,6 +169,7 @@ func TestRoles(t *testing.T) {
 		"PUT /api/v1/streams/{name}":                 auth.Editor,
 		"DELETE /api/v1/streams/{name}":              auth.Editor,
 		"GET /api/v1/streams/{name}/dvr":             auth.Viewer,
+		"GET /api/v1/streams/{name}/resolved":        auth.Viewer,
 		"GET /api/v1/streams/{name}/status":          auth.Viewer,
 		"GET /api/v1/streams/{name}/thumbnail.jpg":   auth.Viewer,
 		"GET /api/v1/assets":                         auth.Viewer,

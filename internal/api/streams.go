@@ -32,14 +32,28 @@ func isMedia(r *http.Request, want string) bool {
 	return err == nil && got == want
 }
 
+// streamList is the document of GET /api/v1/streams: the config's raw
+// records, and beside them the runtime streams, which have none (R-TP16).
+type streamList struct {
+	Streams []spec.Stream        `json:"streams"` // by name; [] when none
+	Runtime []stream.RuntimeInfo `json:"runtime"` // by name; [] when none
+}
+
 func (a *API) listStreams(w http.ResponseWriter, _ *http.Request) {
 	list := a.opt.Backend.List()
-	out := make([]spec.Stream, len(list))
-	for i, sp := range list {
-		out[i] = sp.Redacted() // for every role: secrets are write-only (R-T6)
+	out := streamList{
+		Streams: make([]spec.Stream, len(list)),
+		Runtime: slices.Clone(a.opt.Backend.Runtime()),
 	}
-	slices.SortFunc(out, func(x, y spec.Stream) int { return cmp.Compare(x.Name, y.Name) })
-	writeJSON(w, http.StatusOK, map[string][]spec.Stream{"streams": out})
+	for i, sp := range list {
+		out.Streams[i] = sp.Redacted() // for every role: secrets are write-only (R-T6)
+	}
+	if out.Runtime == nil {
+		out.Runtime = []stream.RuntimeInfo{}
+	}
+	slices.SortFunc(out.Streams, func(x, y spec.Stream) int { return cmp.Compare(x.Name, y.Name) })
+	slices.SortFunc(out.Runtime, func(x, y stream.RuntimeInfo) int { return cmp.Compare(x.Name, y.Name) })
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +67,22 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", sp.ETag())
+	writeJSON(w, http.StatusOK, sp.Redacted())
+}
+
+// resolvedStream serves the document a configured or a runtime stream
+// runs, its template's units filled in, redacted (R-TP4). It has no ETag:
+// it is no stored document, and no write takes it as a precondition.
+func (a *API) resolvedStream(w http.ResponseWriter, r *http.Request) {
+	name, ok := streamName(w, r)
+	if !ok {
+		return
+	}
+	sp, ok := a.opt.Backend.Resolved(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, codeNotFound, "no such stream", nil)
+		return
+	}
 	writeJSON(w, http.StatusOK, sp.Redacted())
 }
 

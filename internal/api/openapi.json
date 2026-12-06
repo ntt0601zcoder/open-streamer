@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Streamer API",
     "version": "1",
-    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play sessions, the minting of play tokens, and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file, of one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the one operation with x-token-role: true, POST /api/v1/streams/{name}/token, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. The answer of the mint route is the only response that ever holds a token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file, of one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the one operation with x-token-role: true, POST /api/v1/streams/{name}/token, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. The answer of the mint route is the only response that ever holds a token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
   },
   "security": [
     {
@@ -132,7 +132,7 @@
     "/api/v1/streams": {
       "get": {
         "operationId": "listStreams",
-        "summary": "Every stream's document, sorted by name.",
+        "summary": "Every stream's document, sorted by name, and the runtime streams.",
         "x-role": "viewer",
         "security": [
           {
@@ -147,7 +147,8 @@
                 "schema": {
                   "type": "object",
                   "required": [
-                    "streams"
+                    "streams",
+                    "runtime"
                   ],
                   "properties": {
                     "streams": {
@@ -155,6 +156,13 @@
                       "description": "The streams, sorted by name.",
                       "items": {
                         "$ref": "#/components/schemas/Stream"
+                      }
+                    },
+                    "runtime": {
+                      "type": "array",
+                      "description": "The runtime streams, sorted by name; [] when none.",
+                      "items": {
+                        "$ref": "#/components/schemas/RuntimeStream"
                       }
                     }
                   }
@@ -178,13 +186,14 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "description": "streams holds the config's raw records, as written: a stream that names a template shows only what it writes (GET /api/v1/streams/{name}/resolved shows what it runs). runtime holds the runtime streams, which an auto-publish made from a template and which exist in memory only: they have no record, so no runtime name is in streams."
       }
     },
     "/api/v1/streams/{name}": {
       "get": {
         "operationId": "getStream",
-        "summary": "One stream's document.",
+        "summary": "One stream's document, as the config holds it.",
         "x-role": "viewer",
         "security": [
           {
@@ -220,7 +229,8 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "404": {
-            "$ref": "#/components/responses/NotFound"
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, no stream of that name in the config, or a runtime stream's name."
           },
           "429": {
             "$ref": "#/components/responses/TooManyAttempts"
@@ -231,7 +241,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "description": "The raw record, as written, with its ETag: a unit the stream leaves to its template is absent here (GET /api/v1/streams/{name}/resolved shows it). A runtime stream has no record: its name is a 404 here, and /status and /resolved show it."
       },
       "put": {
         "operationId": "putStream",
@@ -242,7 +253,7 @@
             "basicAuth": []
           }
         ],
-        "description": "The edit is written to the config file and applied: only what differs is touched. The whole resulting config is judged.",
+        "description": "The edit is written to the config file and applied: only what differs is touched. The whole resulting config is judged. The name of a runtime stream creates the configured stream (201), and the runtime stream ends: it has no stored document, so only an absent If-Match passes for it (* and any ETag are 412).",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -256,7 +267,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The stream's document, at most 1048576 bytes; unknown fields are refused. A URL or srt_passphrase that holds xxxxx keeps the secret this stream has stored for it, and is refused (422) when there is none.",
+          "description": "The stream's document, at most 1048576 bytes; unknown fields are refused. A URL or srt_passphrase that holds xxxxx keeps the secret the stream's resolved stored document holds for it (its own, or its template's, so a document taken from /resolved can be written back as the stream's own), and is refused (422) when there is none.",
           "content": {
             "application/json": {
               "schema": {
@@ -371,7 +382,8 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "$ref": "#/components/responses/Conflict",
+            "description": "runtime_stream: the name is a runtime stream's, which is not in the config; kick its publisher (DELETE /api/v1/sessions/{id}). config_changed: the config file was edited by hand; reload first."
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed"
@@ -388,7 +400,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "description": "Deletes a stream of the config. A runtime stream is not in the config: its name is a 409 runtime_stream."
       }
     },
     "/api/v1/streams/{name}/dvr": {
@@ -401,7 +414,7 @@
             "basicAuth": []
           }
         ],
-        "description": "The recording of a stream of the config in force, whether it runs or not, and its timeline within the window from to to: the recorded ranges, ascending and merged (a range that starts within 1 s of the previous one's end continues it), clipped to the retention floor and to the window, and the gaps between consecutive ranges. A gap says when nothing was recorded, not why. With more ranges than limit the newest limit are returned and truncated is true: oldest is then the start of the oldest range returned, not of the archive. Times are RFC 3339 in UTC with milliseconds. retention_hours and max_size_mb are the archive's own limits, which it keeps when the stream's dvr is turned off or the stream is deleted (the archive is never deleted by an edit); enabled is the stream's dvr.retention_hours above 0. A stream without an archive (none was ever recorded, or the server runs without dvr.dir) has zero counts and empty lists. No route writes or deletes a recording. The recordings are played under /dvr/{stream}/ on the media listener.",
+        "description": "The recording of a stream in force, configured (whether it runs or not) or runtime (only while it exists), and its timeline within the window from to to: the recorded ranges, ascending and merged (a range that starts within 1 s of the previous one's end continues it), clipped to the retention floor and to the window, and the gaps between consecutive ranges. A gap says when nothing was recorded, not why. With more ranges than limit the newest limit are returned and truncated is true: oldest is then the start of the oldest range returned, not of the archive. Times are RFC 3339 in UTC with milliseconds. retention_hours and max_size_mb are the archive's own limits, which it keeps when the stream's dvr is turned off or the stream is deleted (the archive is never deleted by an edit); enabled is the stream's dvr.retention_hours above 0. A stream without an archive (none was ever recorded, or the server runs without dvr.dir) has zero counts and empty lists. No route writes or deletes a recording. The recordings are played under /dvr/{stream}/ on the media listener.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -438,7 +451,8 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "$ref": "#/components/responses/NotFound"
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, or no configured or runtime stream of that name (a runtime stream's archive is served only while the stream exists)."
           },
           "429": {
             "$ref": "#/components/responses/TooManyAttempts"
@@ -488,6 +502,57 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "description": "The state of a configured or a runtime stream; template and runtime say where it comes from."
+      }
+    },
+    "/api/v1/streams/{name}/resolved": {
+      "get": {
+        "operationId": "resolvedStream",
+        "summary": "The document a stream runs.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resolved document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stream"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, or no configured or runtime stream of that name."
           },
           "429": {
             "$ref": "#/components/responses/TooManyAttempts"
@@ -561,7 +626,7 @@
     "/api/v1/streams/{name}/token": {
       "post": {
         "operationId": "mintToken",
-        "summary": "Mint a play token of one stream.",
+        "summary": "Mint a play or a publish token of one stream.",
         "x-role": "editor",
         "x-token-role": true,
         "security": [
@@ -569,7 +634,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Signs a play token of the stream under sessions.token_secret, for an editor or a user of the token role whose streams list, if any, holds the stream. The stream need not have outputs.play_auth. The answer is the only response that ever holds a token: it has Cache-Control: no-store, and is not to be stored or logged; nothing of the token is logged by the server. Each mint counts in openstreamer_tokens_minted_total{user}. The checks run in this order: the name (404), the user's streams list (403, whether or not the stream exists), the stream (404), the body (400), the secret (409).",
+        "description": "Signs a token of the stream under sessions.token_secret, for an editor or a user of the token role whose streams list, if any, holds the stream. action play (the default) mints a play token, for a name the config has, a runtime stream has, or a prefix route of a template can make (<prefix joined by ->-<segment>); the stream need not have outputs.play_auth. action publish mints a publish token, for editors only, for a configured stream with a publish:// input or a name a prefix route of a template with publish_auth can make. The answer is the only response that ever holds a token: it has Cache-Control: no-store, and is not to be stored or logged; nothing of the token is logged by the server. Each mint counts in openstreamer_tokens_minted_total{user}. The checks run in this order: the name (404), the user's streams list (403, whether or not the stream exists), the body (400), the action's role (403), the name for the action (404), the secret (409).",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -597,6 +662,14 @@
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,64}$",
                     "description": "An ID the token carries and its sessions show as token_id; absent for none."
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "play",
+                      "publish"
+                    ],
+                    "description": "What the token allows: play (absent or empty: play) or publish. A publish token is an editor's only."
                   }
                 }
               }
@@ -616,18 +689,18 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest",
-            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec and id only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ -, or a write without X-Requested-By."
+            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec, id and action only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ -, an action other than play and publish, or a write without X-Requested-By."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden",
-            "description": "forbidden: a viewer, or a stream outside the user's streams list, whether or not the stream exists."
+            "description": "forbidden: a viewer, a stream outside the user's streams list, whether or not the stream exists, or a user of the token role asking for a publish token, whatever the name."
           },
           "404": {
             "$ref": "#/components/responses/NotFound",
-            "description": "not_found: a name no stream can have, or no stream of that name."
+            "description": "not_found: a name no stream can have, or one the action takes no token for: for play, no configured or runtime stream of that name and no prefix route that can make it; for publish, no configured stream of that name with a publish:// input and no prefix route of a publish_auth template that can make it."
           },
           "409": {
             "$ref": "#/components/responses/Conflict",
@@ -897,7 +970,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Refused while a stream names the asset (asset_in_use) or while the config holds entries the start skipped (config_invalid_entries).",
+        "description": "Refused while a stream or a template names the asset (asset_in_use) or while the config holds entries the start skipped (config_invalid_entries).",
         "parameters": [
           {
             "$ref": "#/components/parameters/assetName"
@@ -1680,20 +1753,23 @@
     "/api/v1/sessions": {
       "get": {
         "operationId": "listSessions",
-        "summary": "The live play sessions.",
+        "summary": "The live play and publish sessions.",
         "x-role": "viewer",
         "security": [
           {
             "basicAuth": []
           }
         ],
-        "description": "Every live session of every output, ordered by started_at then id: total counts every match, sessions holds the first limit of them. The sessions are in memory only, and a restart forgets them. A record holds the viewer's address, never a token, a query, a URL, a User-Agent or a header.",
+        "description": "Every live session of every output and of every publish, ordered by started_at then id: total counts every match, sessions holds the first limit of them. The sessions are in memory only, and a restart forgets them. A record holds the viewer's or the publisher's address, never a token, a query, a URL, a User-Agent or a header.",
         "parameters": [
           {
             "$ref": "#/components/parameters/sessionStream"
           },
           {
             "$ref": "#/components/parameters/sessionOutput"
+          },
+          {
+            "$ref": "#/components/parameters/sessionDirection"
           },
           {
             "$ref": "#/components/parameters/sessionLimit"
@@ -1712,7 +1788,7 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest",
-            "description": "bad_request: a query key other than stream, output and limit, a key given twice, a stream that is no stream name, an unknown output, a limit outside 1 to 10000, or a query that holds the key secrets."
+            "description": "bad_request: a query key other than stream, output, direction and limit, a key given twice, a stream that is no stream name, an unknown output, a direction other than play and publish, a limit outside 1 to 10000, or a query that holds the key secrets."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1732,7 +1808,7 @@
     "/api/v1/sessions/{id}": {
       "get": {
         "operationId": "getSession",
-        "summary": "One live play session.",
+        "summary": "One live session.",
         "x-role": "viewer",
         "security": [
           {
@@ -1779,14 +1855,14 @@
       },
       "delete": {
         "operationId": "kickSession",
-        "summary": "End one live play session.",
+        "summary": "End one live session.",
         "x-role": "editor",
         "security": [
           {
             "basicAuth": []
           }
         ],
-        "description": "The session ends with the reason kicked, and its viewer is refused for 60 s: the same stream and output, the same address (an IPv6 one by its /64), and the same token or none. A connection output closes its connection; an HLS or DASH player is answered 403 on its next request. The token itself stays valid for other viewers until it expires.",
+        "description": "The session ends with the reason kicked, and its viewer is refused for 60 s: the same stream and output, the same address (an IPv6 one by its /64), and the same token or none. A kicked publisher is refused for 60 s on every publish protocol, by the same rule; its runtime stream, if it made one, ends when its publish slot goes idle. A connection output closes its connection; an HLS or DASH player is answered 403 on its next request. The token itself stays valid for other viewers until it expires.",
         "parameters": [
           {
             "$ref": "#/components/parameters/sessionID"
@@ -2038,6 +2114,19 @@
           ]
         }
       },
+      "sessionDirection": {
+        "name": "direction",
+        "in": "query",
+        "required": false,
+        "description": "Only the sessions of this direction: play (viewers) or publish (publishers).",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "play",
+            "publish"
+          ]
+        }
+      },
       "sessionLimit": {
         "name": "limit",
         "in": "query",
@@ -2144,7 +2233,7 @@
         }
       },
       "Conflict": {
-        "description": "conflict: a listen address or a copy:// cycle conflicts with another stream or the server (errors lists each). config_changed: the config file was edited by hand; reload first. config_unreadable (a reload only): the config file cannot be read, or on Unix is not mode 0600; message says why, and nothing changed. assets_off (the asset routes): server.assets_dir is not set. asset_in_use (an asset DELETE): streams name the asset; errors lists them. config_invalid_entries (an asset DELETE): the config holds entries the start skipped, which could name the asset; fix or remove them first. conflict (a VOD upload): the path is a directory, or a parent of it is a file. vod_file_in_use (a VOD DELETE): streams use the file, by name or by identity; errors lists them. config_invalid_entries (a VOD DELETE): the config holds entries the start skipped. no_token_secret (POST /api/v1/streams/{name}/token): sessions.token_secret is not set.",
+        "description": "conflict: a listen address or a copy:// cycle conflicts with another stream or the server (errors lists each). config_changed: the config file was edited by hand; reload first. config_unreadable (a reload only): the config file cannot be read, or on Unix is not mode 0600; message says why, and nothing changed. assets_off (the asset routes): server.assets_dir is not set. asset_in_use (an asset DELETE): streams or templates name the asset; errors lists the streams, then each template as template <name>. config_invalid_entries (an asset DELETE): the config holds entries the start skipped, which could name the asset; fix or remove them first. conflict (a VOD upload): the path is a directory, or a parent of it is a file. vod_file_in_use (a VOD DELETE): streams use the file, by name or by identity; errors lists them. config_invalid_entries (a VOD DELETE): the config holds entries the start skipped. no_token_secret (POST /api/v1/streams/{name}/token): sessions.token_secret is not set. runtime_stream (a stream DELETE): the name is a runtime stream's, which is not in the config; kick its publisher (DELETE /api/v1/sessions/{id}).",
         "content": {
           "application/json": {
             "schema": {
@@ -2339,6 +2428,118 @@
             ]
           }
         }
+      },
+      "RuntimeStream": {
+        "type": "object",
+        "description": "A runtime stream: one an auto-publish made from a template, which exists in memory only and has no record in the config.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The stream's name: the publish path joined by -.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "template": {
+            "type": "string",
+            "description": "The template it was made from."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was made."
+          }
+        },
+        "required": [
+          "name",
+          "template",
+          "since"
+        ]
+      },
+      "Template": {
+        "type": "object",
+        "description": "A template of the config's templates section, edited through PUT /api/v1/config (no route serves one alone). Its units have the stream document's names and shapes, and a stream that names it inherits every unit it leaves out. A template with prefixes also takes auto-publishes: a publish to <prefix>/<segment> makes a runtime stream named <prefix joined by ->-<segment>. The config text shows its secrets as xxxxx, as a stream's.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The template's name, which a stream's template key names.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "prefixes": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "The auto-publish paths: 1 to 4 segments of a-z and 0-9 joined by /, at most 61 bytes; none overlaps another's or a protocol's app. Absent: no auto-publish.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "publish_auth": {
+            "type": "boolean",
+            "description": "A publish to a prefix needs a publish token; it needs sessions.token_secret. Absent: open."
+          },
+          "max_streams": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "The most runtime streams of this template at once; 0 or absent: no cap of its own. A template with prefixes and without publish_auth needs 1 to 1000."
+          },
+          "inputs": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "As a stream's; a template with prefixes holds exactly one publish:// input and no listen input.",
+            "items": {
+              "$ref": "#/components/schemas/Input"
+            }
+          },
+          "layout": {
+            "type": "array",
+            "description": "As a stream's.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "video",
+                "audio"
+              ]
+            }
+          },
+          "audio_language": {
+            "type": "string",
+            "description": "As a stream's."
+          },
+          "transcode": {
+            "description": "As a stream's: renditions, audio and watermark are three units.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Transcode"
+              }
+            ]
+          },
+          "thumbnail": {
+            "description": "As a stream's.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Thumbnail"
+              }
+            ]
+          },
+          "dvr": {
+            "description": "As a stream's.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
+          "outputs": {
+            "description": "As a stream's, protection included; a template with prefixes cannot push.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Outputs"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
       },
       "Input": {
         "type": "object",
@@ -3230,7 +3431,8 @@
               "asset_in_use",
               "asset_write_failed",
               "probe_failed",
-              "config_invalid_entries"
+              "config_invalid_entries",
+              "runtime_stream"
             ]
           },
           "message": {
@@ -3239,7 +3441,7 @@
           },
           "errors": {
             "type": "array",
-            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams.",
+            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>.",
             "items": {
               "type": "string"
             }
@@ -3466,7 +3668,7 @@
       },
       "Session": {
         "type": "object",
-        "description": "A live play session. It never holds a token, a query, a URL, a User-Agent, a Referer, an SDP, a key, a header or a passphrase.",
+        "description": "A live session: a viewer's (direction play) or a publisher's (direction publish). It never holds a token, a query, a URL, a User-Agent, a Referer, an SDP, a key, a header or a passphrase.",
         "properties": {
           "id": {
             "type": "string",
@@ -3573,7 +3775,7 @@
       },
       "SessionList": {
         "type": "object",
-        "description": "The live play sessions.",
+        "description": "The live play and publish sessions.",
         "properties": {
           "sessions": {
             "type": "array",
@@ -3595,11 +3797,11 @@
       },
       "Token": {
         "type": "object",
-        "description": "A play token: the only document that ever holds one. It is not to be stored or logged.",
+        "description": "A play or a publish token: the only document that ever holds one. It is not to be stored or logged.",
         "properties": {
           "token": {
             "type": "string",
-            "description": "The token, as a viewer presents it to the play routes."
+            "description": "The token, as a viewer presents it to the play routes, or a publisher to the publish routes."
           },
           "expires_at": {
             "type": "string",

@@ -21,37 +21,47 @@ import (
 
 // The codes of the error document.
 const (
-	codeBadRequest   = "bad_request"
-	codeUnauthorized = "unauthorized"
-	codeForbidden    = "forbidden"
-	codeNotFound     = "not_found"
-	codeConflict     = "conflict"
-	codeChanged      = "config_changed"
-	codeUnreadable   = "config_unreadable"
-	codePrecondition = "precondition_failed"
-	codeTooLarge     = "too_large"
-	codeMediaType    = "unsupported_media_type"
-	codeInvalidConf  = "invalid_config"
-	codeInvalidSpec  = "invalid_spec"
-	codePrecondReq   = "precondition_required"
-	codeTooMany      = "too_many_attempts"
-	codeWriteFailed  = "config_write_failed"
-	codeInternal     = "internal"
-	codeUnavailable  = "unavailable"
-	codeInvalidAsset = "invalid_asset"
-	codeAssetsFull   = "assets_full"
-	codeAssetsOff    = "assets_off"
-	codeAssetInUse   = "asset_in_use"
-	codeAssetWrite   = "asset_write_failed"
-	codeProbeFailed  = "probe_failed"
-	codeSkipped      = "config_invalid_entries"
-	codeVODInUse     = "vod_file_in_use"
-	codeInvalidVOD   = "invalid_vod_file"
-	codeVODFull      = "vod_full"
-	codeVODWrite     = "vod_write_failed"
+	codeBadRequest    = "bad_request"
+	codeUnauthorized  = "unauthorized"
+	codeForbidden     = "forbidden"
+	codeNotFound      = "not_found"
+	codeConflict      = "conflict"
+	codeChanged       = "config_changed"
+	codeUnreadable    = "config_unreadable"
+	codePrecondition  = "precondition_failed"
+	codeTooLarge      = "too_large"
+	codeMediaType     = "unsupported_media_type"
+	codeInvalidConf   = "invalid_config"
+	codeInvalidSpec   = "invalid_spec"
+	codePrecondReq    = "precondition_required"
+	codeTooMany       = "too_many_attempts"
+	codeWriteFailed   = "config_write_failed"
+	codeInternal      = "internal"
+	codeUnavailable   = "unavailable"
+	codeInvalidAsset  = "invalid_asset"
+	codeAssetsFull    = "assets_full"
+	codeAssetsOff     = "assets_off"
+	codeAssetInUse    = "asset_in_use"
+	codeAssetWrite    = "asset_write_failed"
+	codeProbeFailed   = "probe_failed"
+	codeSkipped       = "config_invalid_entries"
+	codeVODInUse      = "vod_file_in_use"
+	codeInvalidVOD    = "invalid_vod_file"
+	codeVODFull       = "vod_full"
+	codeVODWrite      = "vod_write_failed"
+	codeRuntimeStream = "runtime_stream"
 
 	msgInternal = "internal error"
+
+	// msgRuntimeStream is the answer to a DELETE of a runtime stream
+	// (R-TP16).
+	msgRuntimeStream = "a runtime stream is not in the config; kick its publisher (DELETE /api/v1/sessions/{id})"
 )
+
+// ErrRuntimeStream is DeleteStream's error for the name of a runtime
+// stream, which has no document in the config; it is answered 409
+// runtime_stream.
+var ErrRuntimeStream = errors.New("api: runtime stream")
 
 // errorBody is the error document: {"error":{"code","message","errors"}}.
 type errorBody struct {
@@ -94,6 +104,8 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		tooBig *http.MaxBytesError
 	)
 	switch {
+	case errors.Is(err, ErrRuntimeStream):
+		writeError(w, http.StatusConflict, codeRuntimeStream, msgRuntimeStream, nil)
 	case errors.Is(err, ErrNotFound), errors.Is(err, config.ErrNoStream), errors.Is(err, webhook.ErrNoTarget):
 		writeError(w, http.StatusNotFound, codeNotFound, "not found", nil)
 	case errors.Is(err, ErrWebhookBusy):
@@ -121,9 +133,7 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, asset.ErrOff):
 		writeError(w, http.StatusConflict, codeAssetsOff, "server.assets_dir is not set", nil)
 	case errors.As(err, &inUse):
-		writeError(w, http.StatusConflict, codeAssetInUse,
-			fmt.Sprintf("the asset is in use by %d streams; take it out of them first", len(inUse.Streams)),
-			capped(slices.Clone(inUse.Streams)))
+		writeError(w, http.StatusConflict, codeAssetInUse, inUse.message(), capped(inUse.names()))
 	case errors.Is(err, asset.ErrPrecondition):
 		writeError(w, http.StatusPreconditionFailed, codePrecondition, "the If-Match or If-None-Match condition does not hold", nil)
 	case errors.Is(err, asset.ErrWrite):

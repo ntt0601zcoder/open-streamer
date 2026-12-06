@@ -183,6 +183,8 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 	doc := parseOpenAPI(t)
 	types := map[string]reflect.Type{
 		"Stream":              reflect.TypeFor[spec.Stream](),
+		"RuntimeStream":       reflect.TypeFor[stream.RuntimeInfo](),
+		"Template":            reflect.TypeFor[spec.Template](),
 		"Input":               reflect.TypeFor[spec.Input](),
 		"Transcode":           reflect.TypeFor[spec.Transcode](),
 		"Rendition":           reflect.TypeFor[spec.Rendition](),

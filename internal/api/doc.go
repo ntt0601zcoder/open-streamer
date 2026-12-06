@@ -1,8 +1,9 @@
 // Package api is the server's REST API: the streams, the assets, the VOD
-// library, the config editor, the reload, the play sessions and the mint
-// of play tokens, the status documents, the recordings, the metrics and
-// pprof, behind HTTP Basic authentication with three roles (a viewer
-// reads, an editor reads and writes, a token user only mints play tokens).
+// library, the config editor, the reload, the play and publish sessions
+// and the mint of play and publish tokens, the status documents, the
+// recordings, the metrics and pprof, behind HTTP Basic authentication with
+// three roles (a viewer reads, an editor reads and writes, a token user
+// only mints play tokens).
 //
 // # The order of one request
 //
@@ -44,8 +45,20 @@
 // hashes and is an editor's. Nothing here logs a header, a query, a body,
 // a spec or a password; every error text goes through logging.Scrub. The
 // one exception to write-only is the mint route's answer, which holds the
-// play token it minted: no other response, no log line, no metric and no
+// token it minted: no other response, no log line, no metric and no
 // error ever holds a token, and that answer has Cache-Control: no-store.
+//
+// # Raw, resolved and runtime streams
+//
+// GET /api/v1/streams and /api/v1/streams/{name}, with its ETag, are the
+// config's raw records (Backend.Get, Backend.List), as written: a stream
+// that names a template shows only what it writes. The list also has
+// runtime, the runtime streams (name, template, since) an auto-publish
+// made, which have no record: a runtime name is a 404 on the record's
+// routes and a 409 runtime_stream on its DELETE. GET
+// /api/v1/streams/{name}/resolved (a viewer's) is the document a
+// configured or a runtime stream runs, its template's units filled in,
+// redacted like every stream document, with no ETag (R-TP4, R-TP16).
 //
 // # Assets
 //
@@ -87,18 +100,20 @@
 //
 // The session routes (R-SE13) serve Options.Sessions; without one the list
 // is empty, a read or a kick is 404 and a mint is 409 no_token_secret. The
-// list's query takes stream, output and limit (1 to 10000, 1000 by
-// default), each once; any other key is a 400. An ID that is not 32
-// lower-case hex digits is a 404 without asking the service. The mint,
-// POST /api/v1/streams/{name}/token, is the one route a user of the token
-// role may call (R-SE21); an editor may too. Its checks run in this order:
-// the name (spec.ValidName, 404), the user's streams list
-// (auth.Users.MayMint, 403 whether or not the stream exists), the stream
-// (Backend.Get, 404), the optional body (at most 4 KiB, ttl_sec and id
-// only, ttl_sec 0 to 86400 before it becomes a duration; else 400), then
-// the service. A mint that succeeded counts in
-// openstreamer_tokens_minted_total{user}: at most 256 user names, the rest
-// under user="other".
+// list's query takes stream, output, direction (play or publish) and limit
+// (1 to 10000, 1000 by default), each once; any other key is a 400. An ID
+// that is not 32 lower-case hex digits is a 404 without asking the
+// service. The mint, POST /api/v1/streams/{name}/token, is the one route a
+// user of the token role may call (R-SE21); an editor may too. Its checks
+// run in this order: the name (spec.ValidName, 404), the user's streams
+// list (auth.Users.MayMint, 403 whether or not the stream exists), the
+// optional body (at most 4 KiB, ttl_sec, id and action only, ttl_sec 0 to
+// 86400 before it becomes a duration, action play, the default, or
+// publish; else 400), the action's role (a publish token is an editor's
+// only: 403 to a token user, R-TP16), the name for the action
+// (Backend.MayMintName, 404), then the service. A mint that succeeded
+// counts in openstreamer_tokens_minted_total{user}: at most 256 user
+// names, the rest under user="other".
 //
 // # Recordings
 //
@@ -106,8 +121,9 @@
 // Options.DVR; without one it is a 404. The name is checked first (404),
 // then the query: from and to are Unix seconds (0 to 253402300799, to
 // after from) and limit is 1 to 5000 ranges (1000 by default), each once;
-// any other key is a 400. A stream not in the config is a 404; a recording
-// that is still opening after 5 s is a 503 with Retry-After: 1. The
+// any other key is a 400. A name of no configured or runtime stream is a
+// 404 (a runtime stream's archive is served only while it exists); a
+// recording that is still opening after 5 s is a 503 with Retry-After: 1. The
 // document's times are RFC 3339 in UTC with milliseconds (Millis), and
 // ranges and gaps are [] when empty. No route writes or deletes a
 // recording.
