@@ -22,6 +22,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
@@ -195,7 +196,7 @@ func TestRTMPGate(t *testing.T) {
 	mustNotPlay(t, e.url+"?token=bad")
 	assert.InDelta(t, 1.0, refusedRTMP(t, svc, "invalid"), 0)
 
-	tok, _, err := svc.Mint("s", time.Hour, "tid-1")
+	tok, _, err := svc.Mint(token.Play, "s", time.Hour, "tid-1")
 	require.NoError(t, err)
 	g, ok = e.srv.Admit("s", "a=1&token="+url.QueryEscape(tok), remote, true)
 	require.True(t, ok)

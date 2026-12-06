@@ -27,6 +27,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
@@ -83,7 +84,7 @@ func newGate(t *testing.T, playAuth bool) *gate {
 // token mints a play token of "s" with id, living ttl from the fake clock.
 func (g *gate) token(t *testing.T, ttl time.Duration, id string) string {
 	t.Helper()
-	text, _, err := g.svc.Mint("s", ttl, id)
+	text, _, err := g.svc.Mint(token.Play, "s", ttl, id)
 	require.NoError(t, err)
 	return text
 }

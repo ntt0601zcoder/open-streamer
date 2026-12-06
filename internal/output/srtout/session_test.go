@@ -19,6 +19,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
@@ -98,7 +99,7 @@ func newSessions(t *testing.T, playAuth ...string) (*sessions.Service, *eventLog
 // mint returns a play token of stream.
 func mint(t *testing.T, svc *sessions.Service, stream string) string {
 	t.Helper()
-	text, _, err := svc.Mint(stream, time.Hour, "")
+	text, _, err := svc.Mint(token.Play, stream, time.Hour, "")
 	require.NoError(t, err)
 	return text
 }

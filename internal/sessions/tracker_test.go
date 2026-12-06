@@ -810,7 +810,7 @@ func TestEvents(t *testing.T) {
 	assert.Equal(t, "cam", ev.Stream)
 	rec, _ := s.Get(x.ID())
 	assert.Equal(t, events.Session{
-		ID: rec.ID, Served: rec.Served, Output: string(rec.Output), Remote: rec.Remote, Secure: rec.Secure,
+		ID: rec.ID, Direction: DirPlay, Served: rec.Served, Output: string(rec.Output), Remote: rec.Remote, Secure: rec.Secure,
 		Transport: rec.Transport, SRTP: rec.SRTP, Inferred: rec.Inferred, Timeshift: rec.Timeshift,
 		Authorized: rec.Authorized, TokenID: rec.TokenID, TokenExpiresAt: *rec.TokenExpiresAt, StartedAt: rec.StartedAt,
 	}, ev.Data)
@@ -1312,11 +1312,16 @@ func TestCollect(t *testing.T) {
 	samples, err := metricstest.Parse(strings.NewReader(rec.Body.String()))
 	require.NoError(t, err, rec.Body.String())
 	for _, x := range samples {
-		assert.Equal(t, "counter", x.Type, x.Name)
+		if x.Name == "openstreamer_publish_sessions" {
+			assert.Equal(t, "gauge", x.Type, x.Name)
+		} else {
+			assert.Equal(t, "counter", x.Type, x.Name)
+		}
 		assert.NotContains(t, x.Labels, "id")
 		assert.NotContains(t, x.Labels, "remote")
 	}
-	assert.Len(t, samples, numOutputs*len(refuseReasons)+numOutputs*len(revokeReasons)+3)
+	assert.Len(t, samples, numOutputs*len(refuseReasons)+numOutputs*len(revokeReasons)+3+
+		numPublish*len(publishRefuseReasons)+2*numPublish)
 	find := func(name string, labels ...string) float64 {
 		v, ok := metricstest.Find(samples, name, labels...)
 		require.True(t, ok, "%s %v", name, labels)
@@ -1360,7 +1365,7 @@ func TestRecordHoldsNoSecret(t *testing.T) {
 	var keys map[string]any
 	require.NoError(t, json.Unmarshal(b, &keys))
 	want := []string{
-		"id", "stream", "served", "output", "remote", "secure", "transport", "authorized", "token_id",
+		"id", "direction", "stream", "served", "output", "remote", "secure", "transport", "authorized", "token_id",
 		"token_expires_at", "started_at", "last_seen_at", "bytes",
 	}
 	got := make([]string, 0, len(keys))

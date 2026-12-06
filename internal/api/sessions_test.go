@@ -18,6 +18,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
 var _ Sessions = (*sessions.Service)(nil)
@@ -50,7 +51,7 @@ type fakeSessions struct {
 func fullRecord(id string, started time.Time) sessions.Record {
 	exp := started.Add(time.Hour)
 	return sessions.Record{
-		ID: id, Stream: "cam", Served: "cam", Output: sessions.RTSP, Remote: "10.0.0.7:5004",
+		ID: id, Direction: sessions.DirPlay, Stream: "cam", Served: "cam", Output: sessions.RTSP, Remote: "10.0.0.7:5004",
 		Secure: true, Transport: "udp", SRTP: true, Inferred: true, Timeshift: true, Authorized: true,
 		TokenID: "viewer-7", TokenExpiresAt: &exp, StartedAt: started, LastSeenAt: started.Add(time.Minute), Bytes: 12345,
 	}
@@ -103,8 +104,8 @@ func (f *fakeSessions) Kick(id string) bool {
 	return ok
 }
 
-func (f *fakeSessions) Mint(stream string, ttl time.Duration, id string) (string, time.Time, error) {
-	f.record("Sessions.Mint " + stream)
+func (f *fakeSessions) Mint(action token.Action, stream string, ttl time.Duration, id string) (string, time.Time, error) {
+	f.record("Sessions.Mint " + string(action) + " " + stream)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mints = append(f.mints, mintCall{stream, ttl, id})
@@ -303,7 +304,7 @@ func TestSessionJSONShape(t *testing.T) {
 	require.NoError(t, err)
 	m := jsonOf(t, b)
 	want := []string{
-		"id", "stream", "served", "output", "remote", "secure", "transport", "srtp", "inferred", "timeshift",
+		"id", "direction", "stream", "served", "output", "remote", "secure", "transport", "srtp", "inferred", "timeshift",
 		"authorized", "token_id", "token_expires_at", "started_at", "last_seen_at", "bytes",
 	}
 	slices.Sort(want)
@@ -330,6 +331,7 @@ func TestMintToken(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("%d.%s", time.Date(2026, 11, 26, 13, 0, 0, 0, time.UTC).Unix(), mintSig), m["token"])
 	assert.Equal(t, "2026-11-26T13:00:00Z", m["expires_at"])
 	assert.Equal(t, []mintCall{{"cam", 0, ""}}, e.sess.mintList(), "no body: the service's default")
+	assert.Contains(t, e.be.callList(), "Sessions.Mint play cam", "the route mints play tokens")
 
 	for _, b := range []string{`{"ttl_sec":60,"id":"viewer-7"}`, `{"ttl_sec":86400}`, `{"ttl_sec":0}`, `{}`, "  \n"} {
 		rec = e.do(http.MethodPost, "/api/v1/streams/cam/token", with(editor, body("application/json", []byte(b)))...)

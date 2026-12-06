@@ -13,6 +13,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
 // Sessions is the sessions service behind the API; *sessions.Service is one.
@@ -20,7 +21,7 @@ type Sessions interface {
 	List(f sessions.Filter) (recs []sessions.Record, total int)
 	Get(id string) (sessions.Record, bool)
 	Kick(id string) bool
-	Mint(stream string, ttl time.Duration, id string) (text string, expires time.Time, err error)
+	Mint(action token.Action, stream string, ttl time.Duration, id string) (text string, expires time.Time, err error)
 }
 
 // The session paths, and the mint route's.
@@ -232,7 +233,7 @@ func (a *API) mintToken(w http.ResponseWriter, r *http.Request) {
 		noSecret(w)
 		return
 	}
-	text, expires, err := a.opt.Sessions.Mint(name, time.Duration(req.TTLSec)*time.Second, req.ID)
+	text, expires, err := a.opt.Sessions.Mint(token.Play, name, time.Duration(req.TTLSec)*time.Second, req.ID)
 	switch {
 	case err == nil:
 	case errors.Is(err, sessions.ErrNoSecret):

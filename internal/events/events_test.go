@@ -355,12 +355,14 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"push.failed.Push",
 		"webhook.test.Target",
 		"session.started.ID",
+		"session.started.Direction", // a fixed list: play, publish (R-TP15)
 		"session.started.Served",
 		"session.started.Output",
 		"session.started.Remote", // an address: not a secret (R-SE18)
 		"session.started.Transport",
 		"session.started.TokenID", // a token's ID, never its text (R-SE18)
 		"session.ended.Session.ID",
+		"session.ended.Session.Direction",
 		"session.ended.Session.Served",
 		"session.ended.Session.Output",
 		"session.ended.Session.Remote",
@@ -426,7 +428,7 @@ func TestSessionData(t *testing.T) {
 	at := time.Date(2026, 11, 30, 1, 2, 3, 0, time.UTC)
 	ev := Event{Version: Version, Type: SessionEnded.Type(), Stream: "cam", Data: SessionEnd{
 		Session: Session{
-			ID: "0123", Served: "cam_720p", Output: "rtsp", Remote: "192.0.2.1:5000",
+			ID: "0123", Direction: "play", Served: "cam_720p", Output: "rtsp", Remote: "192.0.2.1:5000",
 			Transport: "tcp", Authorized: true, TokenID: "t1", StartedAt: at,
 		},
 		Reason: "left", Bytes: 10, DurationMS: 1500,
@@ -438,7 +440,7 @@ func TestSessionData(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(body, &got))
 	assert.Equal(t, map[string]any{
-		"id": "0123", "served": "cam_720p", "output": "rtsp", "remote": "192.0.2.1:5000", "secure": false,
+		"id": "0123", "direction": "play", "served": "cam_720p", "output": "rtsp", "remote": "192.0.2.1:5000", "secure": false,
 		"transport": "tcp", "authorized": true, "token_id": "t1", "started_at": "2026-11-30T01:02:03Z",
 		"reason": "left", "bytes": 10.0, "duration_ms": 1500.0,
 	}, got.Data)

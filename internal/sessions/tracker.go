@@ -62,11 +62,33 @@ type settingsState struct {
 	gen uint64
 }
 
-// outCounts is one stream's live sessions by output.
+// outCounts is one stream's live play sessions by output.
 type outCounts [numOutputs]atomic.Int64
 
-// Service tracks the play sessions. Its methods are safe from any
-// goroutine; Run starts and stops its goroutines.
+// streamState is one stream's entry: its play counts and how many records
+// hold it, pending ones and publishers included. refs is -1 once a prune
+// took it, which it does only at 0 and under streamsMu; it is never held
+// again, and a holder that meets it takes the entry that replaced it.
+type streamState struct {
+	counts outCounts
+	refs   atomic.Int64
+}
+
+// acquire adds a reference to r unless a prune took it (r is -1).
+func acquire(r *atomic.Int64) bool {
+	for {
+		n := r.Load()
+		if n < 0 {
+			return false
+		}
+		if r.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// Service tracks the play and publish sessions. Its methods are safe from
+// any goroutine; Run starts and stops its goroutines.
 type Service struct {
 	lookup func(string) (Info, bool)
 	tsLook func(string) (Info, bool) // TimeshiftLookup, or lookup
@@ -82,10 +104,14 @@ type Service struct {
 	setMu sync.Mutex
 	set   atomic.Pointer[settingsState]
 
-	streamsMu sync.Mutex
-	streams   atomic.Pointer[map[string]*outCounts] // copy on write
-	live      [numOutputs]atomic.Int64
-	started   [numOutputs]atomic.Uint64
+	streamsMu  sync.Mutex
+	streams    atomic.Pointer[map[string]*streamState] // copy on write
+	forgotten  map[string]struct{}                     // guarded by streamsMu: Forget's names whose state is not yet gone
+	nForgotten atomic.Int64                            // len(forgotten)
+	live       [numOutputs]atomic.Int64
+	started    [numOutputs]atomic.Uint64
+	pubLive    [numPublish]atomic.Int64
+	pubStarted [numPublish]atomic.Uint64
 
 	holds holdTable
 
@@ -98,6 +124,7 @@ type Service struct {
 	kwg     sync.WaitGroup
 
 	refusedN     [numOutputs][len(refuseReasons)]atomic.Uint64
+	pubRefusedN  [numPublish][len(publishRefuseReasons)]atomic.Uint64
 	revokedN     [numOutputs][len(revokeReasons)]atomic.Uint64
 	unattributed atomic.Uint64
 	untracked    atomic.Uint64
@@ -140,7 +167,8 @@ func New(opt Options) *Service {
 	now := s.now()
 	s.clock.Store(now.UnixNano())
 	s.set.Store(&settingsState{})
-	s.streams.Store(&map[string]*outCounts{})
+	s.streams.Store(&map[string]*streamState{})
+	s.forgotten = map[string]struct{}{}
 	s.served.Store(&map[servedKey]*servedState{})
 	s.tokens, s.filled = EventBurst, now
 	return s
@@ -236,21 +264,29 @@ func newID(i int) string {
 	return hex.EncodeToString(b[:])
 }
 
-// newSession returns a session of g, not yet placed.
+// newSession returns a session of g, not yet placed. It holds a
+// reference to its stream's state and, unless it is a publisher's, to its
+// served name's; finish drops them.
 func (s *Service) newSession(g Grant, d Detail, out int, inferred bool) *Session {
 	if g.hold == (holdKey{}) {
-		g.hold = s.holdOf(g.Stream, g.Output, g.Remote.Addr(), g.tag)
+		g.hold = s.holdOfGrant(g)
 	}
+	st := s.streamOf(g.Stream)
 	x := &Session{
-		pending: true, inferred: inferred, authed: g.Authorized, expires: expiryNanos(g.Expires), gen: g.gen,
-		served: s.servedOf(g.Served, g.Timeshift),
-		svc:    s, clock: &s.clock, g: g, d: d, out: out, counts: s.countsOf(g.Stream), started: s.now(),
+		pending: true, inferred: inferred, publish: g.Publish, required: g.required, authed: g.Authorized,
+		expires: expiryNanos(g.Expires), gen: g.gen,
+		svc: s, clock: &s.clock, g: g, d: d, out: out, pout: -1, st: st, counts: &st.counts, started: s.now(),
+	}
+	if g.Publish {
+		x.pout = publishIndex(g.Output)
+	} else {
+		x.served = s.servedOf(g.Stream, g.Served, g.Timeshift)
 	}
 	x.seen.Store(s.clock.Load())
 	return x
 }
 
-// Open records a session for g and returns it. kick, which may be nil, is
+// Open records a play session for g and returns it. kick, which may be nil, is
 // called at most once when the service revokes the session, in a
 // goroutine of its own with no lock held (R-SE11). It should only signal
 // (cancel a context the caller's loop watches); one that blocks delays
@@ -261,10 +297,28 @@ func (s *Service) Open(g Grant, d Detail, kick func()) *Session {
 		return nil
 	}
 	out := g.Output.index()
-	if out < 0 {
+	if out < 0 || g.Publish {
 		return nil
 	}
-	x := s.newSession(g, d, out, false)
+	return s.place(s.newSession(g, d, out, false), kick)
+}
+
+// OpenPublish records the publish session of g, a Grant of
+// AuthorizePublish, once the publisher's slot took it (R-TP15), and
+// returns it. It is never rate-limited, and is not in the play counts;
+// Session.Add counts the bytes received. kick is as Open's: it should
+// close the publisher. A nil *Service, or a Grant that is no publisher's,
+// returns a nil *Session.
+func (s *Service) OpenPublish(g Grant, kick func()) *Session {
+	if s == nil || !g.Publish || publishIndex(g.Output) < 0 {
+		return nil
+	}
+	g.Served = g.Stream
+	return s.place(s.newSession(g, Detail{}, g.Output.index(), false), kick)
+}
+
+// place gives x an ID in its shard, then promotes it.
+func (s *Service) place(x *Session, kick func()) *Session {
 	x.kick = kick
 	for {
 		id := newID(-1)
@@ -347,17 +401,22 @@ func (s *Service) promote(x *Session) {
 	}
 	x.pending = false
 	x.counted = true
-	x.counts[x.out].Add(1)
-	s.live[x.out].Add(1)
-	s.started[x.out].Add(1)
+	if x.publish {
+		s.pubLive[x.pout].Add(1)
+		s.pubStarted[x.pout].Add(1)
+	} else {
+		x.counts[x.out].Add(1)
+		s.live[x.out].Add(1)
+		s.started[x.out].Add(1)
+	}
 	x.sh.mu.Unlock()
 }
 
 // limited reports whether x's events take from the bucket: an inferred
 // session, or an HTTP-TS one, which a client opens per GET and which no
 // listener cap bounds. RTMP, RTSP and SRT sessions are bounded by their
-// listeners' caps.
-func (x *Session) limited() bool { return x.inferred || x.g.Output == HTTPTS }
+// listeners' caps, and a publisher by its stream's one slot.
+func (x *Session) limited() bool { return !x.publish && (x.inferred || x.g.Output == HTTPTS) }
 
 // takeEvent takes a token from the bucket of limited sessions' events.
 func (s *Service) takeEvent() bool {
@@ -385,6 +444,10 @@ func (s *Service) removeLocked(x *Session) {
 	s.total.Add(-1)
 	if x.counted {
 		x.counted = false
+		if x.publish {
+			s.pubLive[x.pout].Add(-1)
+			return
+		}
 		x.counts[x.out].Add(-1)
 		s.live[x.out].Add(-1)
 	}
@@ -404,10 +467,11 @@ func markEnd(x *Session, r string) {
 }
 
 // finish does what follows a removal, with no lock held: the revoke's
-// count (its mark was set under the lock), session.ended for an announced
-// session, and the kick.
+// count (its mark was set under the lock; a player's only), session.ended
+// for an announced session, the kick, and the release of x's references.
 func (s *Service) finish(x *Session, reason string, revoke bool) {
-	if revoke {
+	defer s.release(x)
+	if revoke && !x.publish {
 		if i := revokeIndex(reason); i >= 0 {
 			s.revokedN[x.out][i].Add(1)
 		}
@@ -456,8 +520,19 @@ func lastSeen(h, d *Session) *Session {
 }
 
 // Kick revokes a live session with Kicked and holds its key for KickHold;
-// false for an unknown ID.
-func (s *Service) Kick(id string) bool {
+// false for an unknown ID. A publisher's key holds its stream, address and
+// token on every protocol (R-TP15).
+func (s *Service) Kick(id string) bool { return s.revoke(id, Kicked, true) }
+
+// Revoke ends a live session with reason through Kick's path, revoked
+// first (its kick func runs; a later CloseWith keeps reason), with no
+// hold: the server's revoke of an unauthorized publisher (Auth, R-TP9).
+// reason is one of the fixed list session.ended carries. False: no such
+// live session.
+func (s *Service) Revoke(id, reason string) bool { return s.revoke(id, reason, false) }
+
+// revoke is Kick (hold) and Revoke.
+func (s *Service) revoke(id, reason string, hold bool) bool {
 	if s == nil {
 		return false
 	}
@@ -471,11 +546,13 @@ func (s *Service) Kick(id string) bool {
 		sh.mu.Unlock()
 		return false
 	}
-	x.markRevoked(Kicked)
+	x.markRevoked(reason)
 	s.removeLocked(x)
 	sh.mu.Unlock()
-	s.addHold(x.g.hold, s.now())
-	s.finish(x, Kicked, true)
+	if hold {
+		s.addHold(x.g.hold, s.now())
+	}
+	s.finish(x, reason, true)
 	return true
 }
 
@@ -488,7 +565,9 @@ type ending struct {
 // Sweep is one sweep at now: tests call it instead of Run. It sets the
 // coarse clock to now, revokes the sessions whose token expired
 // (TokenExpired) or that the stream's play_auth no longer admits (Auth),
-// ends the idle inferred sessions (Idle) and drops the lapsed holds. It
+// revokes the publishers of a token route whose token the secret in force
+// no longer verifies (Auth), ends the idle inferred sessions (Idle), drops
+// the lapsed holds and the state of the forgotten names none holds. It
 // holds one shard at a time, asks Lookup once per served name with no
 // lock held, and never waits for a kick. Sweeps run one at a time.
 func (s *Service) Sweep(now time.Time) {
@@ -511,6 +590,14 @@ func (s *Service) Sweep(now time.Time) {
 		sh.mu.Lock()
 		for _, x := range sh.byID {
 			if x.pending {
+				continue
+			}
+			if x.publish {
+				if r := publishVerdict(x, at, gen); r != "" && x.ended.CompareAndSwap(false, true) {
+					x.markRevoked(r)
+					s.removeLocked(x)
+					s.ends = append(s.ends, ending{x: x, reason: r})
+				}
 				continue
 			}
 			if x.served.pass != pass {
@@ -558,6 +645,20 @@ func (s *Service) Sweep(now time.Time) {
 	clear(s.ends[:cap(s.ends)])
 	clear(s.later[:cap(s.later)])
 	s.pruneHolds(now)
+	s.pruneForgotten()
+}
+
+// publishVerdict is why the sweep ends the publisher x at at, or "": its
+// token expired (on any route: a token present is verified, R-TP9), or its
+// route needs a token and the secret changed since it verified.
+func publishVerdict(x *Session, at int64, gen uint64) string {
+	if x.expires != 0 && at >= x.expires {
+		return TokenExpired
+	}
+	if x.required && x.gen != gen {
+		return Auth
+	}
+	return ""
 }
 
 // verdict is why the sweep ends x at at, or "". While the stream's lookup
@@ -600,9 +701,16 @@ func (s *Service) shutdown() {
 
 // Filter selects records; zero fields match all. Limit 0 means no limit.
 type Filter struct {
-	Stream string
-	Output Output
-	Limit  int
+	Stream    string
+	Output    Output
+	Direction string // "", DirPlay or DirPublish
+	Limit     int
+}
+
+// match reports whether f selects x.
+func (f Filter) match(x *Session) bool {
+	return (f.Stream == "" || x.g.Stream == f.Stream) && (f.Output == "" || x.g.Output == f.Output) &&
+		(f.Direction == "" || x.g.direction() == f.Direction)
 }
 
 // List returns the matching records ordered by StartedAt then ID, at most
@@ -615,7 +723,7 @@ func (s *Service) List(f Filter) (recs []Record, total int) {
 		sh := &s.shards[i]
 		sh.mu.Lock()
 		for _, x := range sh.byID {
-			if x.pending || (f.Stream != "" && x.g.Stream != f.Stream) || (f.Output != "" && x.g.Output != f.Output) {
+			if x.pending || !f.match(x) {
 				continue
 			}
 			recs = append(recs, x.record())
@@ -653,32 +761,121 @@ func (s *Service) Get(id string) (Record, bool) {
 	return x.record(), true
 }
 
-// countsOf returns stream's counts, made on first use. A stream's entry
-// is never removed: the names are the config's streams, which are
-// bounded, and a removed entry would lose a concurrent open's count.
-func (s *Service) countsOf(stream string) *outCounts {
-	if c := (*s.streams.Load())[stream]; c != nil {
-		return c
+// streamOf returns stream's state with one more reference, made on first
+// use. An entry is removed only once Forget named its stream and no record
+// holds it, so no open's count is lost.
+func (s *Service) streamOf(stream string) *streamState {
+	if st := (*s.streams.Load())[stream]; st != nil && acquire(&st.refs) {
+		return st
 	}
 	s.streamsMu.Lock()
 	defer s.streamsMu.Unlock()
 	old := *s.streams.Load()
-	if c := old[stream]; c != nil {
-		return c
+	if st := old[stream]; st != nil {
+		// Under streamsMu an entry in the map is never taken.
+		st.refs.Add(1)
+		return st
 	}
-	m := make(map[string]*outCounts, len(old)+1)
+	m := make(map[string]*streamState, len(old)+1)
 	maps.Copy(m, old)
-	c := &outCounts{}
-	m[stream] = c
+	st := &streamState{}
+	st.refs.Store(1)
+	m[stream] = st
 	s.streams.Store(&m)
-	return c
+	return st
+}
+
+// release drops x's references, and the state of its stream when Forget
+// named it and x held it last (R-TP15).
+func (s *Service) release(x *Session) {
+	if x.served != nil {
+		x.served.refs.Add(-1)
+	}
+	if x.st.refs.Add(-1) == 0 && s.nForgotten.Load() > 0 {
+		s.streamsMu.Lock()
+		if _, ok := s.forgotten[x.g.Stream]; ok {
+			s.pruneLocked(x.g.Stream)
+		}
+		s.streamsMu.Unlock()
+	}
+}
+
+// Forget marks stream forgotten (R-TP15): its counts and its served names'
+// state go at once when no record holds them, else when the last one
+// closes, or at a sweep. The server calls it for every name an apply
+// deletes and every runtime stream that ends, so churning names leave
+// nothing behind. A later session of the name makes its state anew.
+func (s *Service) Forget(stream string) {
+	if s == nil {
+		return
+	}
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	if _, ok := s.forgotten[stream]; !ok {
+		s.forgotten[stream] = struct{}{}
+		s.nForgotten.Add(1)
+	}
+	s.pruneLocked(stream)
+}
+
+// pruneForgotten is the sweep's pass over the forgotten names.
+func (s *Service) pruneForgotten() {
+	if s.nForgotten.Load() == 0 {
+		return
+	}
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	for name := range s.forgotten {
+		s.pruneLocked(name)
+	}
+}
+
+// pruneLocked removes the forgotten stream's state, and its mark, unless a
+// record holds it; its served names' state goes with it, but for a name a
+// record of another stream holds. The caller holds streamsMu.
+func (s *Service) pruneLocked(stream string) {
+	old := *s.streams.Load()
+	if st := old[stream]; st != nil {
+		if !st.refs.CompareAndSwap(0, -1) {
+			return
+		}
+		m := make(map[string]*streamState, len(old))
+		for k, v := range old {
+			if k != stream {
+				m[k] = v
+			}
+		}
+		s.streams.Store(&m)
+	}
+	s.servedMu.Lock()
+	served := *s.served.Load()
+	var m map[servedKey]*servedState
+	for k, p := range served {
+		if p.stream != stream || !p.refs.CompareAndSwap(0, -1) {
+			continue
+		}
+		if m == nil {
+			m = maps.Clone(served)
+		}
+		delete(m, k)
+	}
+	if m != nil {
+		s.served.Store(&m)
+	}
+	s.servedMu.Unlock()
+	if _, ok := s.forgotten[stream]; ok {
+		delete(s.forgotten, stream)
+		s.nForgotten.Add(-1)
+	}
 }
 
 // servedState is a served name, live or timeshift, and what the last
 // sweep's lookup said of it. The lookup's fields are the sweep's, under
-// sweepMu.
+// sweepMu. refs is the records that hold it, as streamState's.
 type servedState struct {
 	name      string
+	stream    string // the stream of the record that made it: whose Forget prunes it
+	refs      atomic.Int64
 	timeshift bool   // asked of TimeshiftLookup
 	pass      uint64 // the sweep that asked; the answer is that sweep's
 	info      Info
@@ -701,49 +898,52 @@ func (s *Service) lookupOf(timeshift bool) func(string) (Info, bool) {
 	return s.lookup
 }
 
-// servedOf returns the state of a served name, live or timeshift, made on
-// first use and, like countsOf's, never removed.
-func (s *Service) servedOf(name string, timeshift bool) *servedState {
+// servedOf returns the state of a served name of stream, live or
+// timeshift, with one more reference, made on first use and, like
+// streamOf's, removed only by its stream's Forget.
+func (s *Service) servedOf(stream, name string, timeshift bool) *servedState {
 	k := servedKey{name: name, timeshift: timeshift}
-	if p := (*s.served.Load())[k]; p != nil {
+	if p := (*s.served.Load())[k]; p != nil && acquire(&p.refs) {
 		return p
 	}
 	s.servedMu.Lock()
 	defer s.servedMu.Unlock()
 	old := *s.served.Load()
 	if p := old[k]; p != nil {
+		p.refs.Add(1)
 		return p
 	}
 	m := make(map[servedKey]*servedState, len(old)+1)
 	maps.Copy(m, old)
-	p := &servedState{name: name, timeshift: timeshift}
+	p := &servedState{name: name, stream: stream, timeshift: timeshift}
+	p.refs.Store(1)
 	m[k] = p
 	s.served.Store(&m)
 	return p
 }
 
-// Counts returns the live sessions of a stream by output; outputs without
-// a session are absent. It takes no shard lock.
+// Counts returns the live play sessions of a stream by output; outputs
+// without a session are absent. It takes no shard lock.
 func (s *Service) Counts(stream string) map[Output]int {
 	out := map[Output]int{}
 	if s == nil {
 		return out
 	}
-	c := (*s.streams.Load())[stream]
-	if c == nil {
+	st := (*s.streams.Load())[stream]
+	if st == nil {
 		return out
 	}
 	for i, o := range Outputs {
-		if n := c[i].Load(); n > 0 {
+		if n := st.counts[i].Load(); n > 0 {
 			out[o] = int(n)
 		}
 	}
 	return out
 }
 
-// Totals returns an output's live sessions and the sessions it started
-// since New, for openstreamer_output_sessions and
-// openstreamer_output_sessions_started_total.
+// Totals returns an output's live play sessions and the play sessions it
+// started since New, for openstreamer_output_sessions and
+// openstreamer_output_sessions_started_total; publishers are not in them.
 func (s *Service) Totals(out Output) (live int, started uint64) {
 	i := out.index()
 	if s == nil || i < 0 {

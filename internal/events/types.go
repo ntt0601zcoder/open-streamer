@@ -116,11 +116,13 @@ type Test struct {
 	Target string `json:"target" events:"plain"` // the webhook target's name
 }
 
-// Session is a play session (M6.4's R-SE12): session.started's data.
+// Session is a play or publish session (M6.4's R-SE12, R-TP15):
+// session.started's data.
 // Every string is plain: none is ever a secret. Remote is ip:port, or the
 // IP alone for an inferred session and an address from X-Forwarded-For.
 type Session struct {
 	ID             string    `json:"id" events:"plain"`
+	Direction      string    `json:"direction" events:"plain"` // play or publish (R-TP15)
 	Served         string    `json:"served" events:"plain"`
 	Output         string    `json:"output" events:"plain"`
 	Remote         string    `json:"remote" events:"plain"`

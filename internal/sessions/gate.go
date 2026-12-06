@@ -15,6 +15,23 @@ import (
 // ErrForbidden is the one error of a refused request; it says nothing of why.
 var ErrForbidden = errors.New("sessions: forbidden")
 
+// refusal is a publish refusal's error: it says why, and is ErrForbidden
+// to errors.Is.
+type refusal struct{ msg string }
+
+func (e *refusal) Error() string { return e.msg }
+
+// Unwrap is ErrForbidden.
+func (e *refusal) Unwrap() error { return ErrForbidden }
+
+// The errors of a refused publish (R-TP9). Each wraps ErrForbidden.
+var (
+	ErrMissing error = &refusal{"sessions: no token"}
+	ErrInvalid error = &refusal{"sessions: invalid token"}
+	ErrExpired error = &refusal{"sessions: expired token"}
+	ErrHeld    error = &refusal{"sessions: held after a kick"}
+)
+
 // ErrNoSecret is Mint's error while no token secret is configured.
 var ErrNoSecret = errors.New("sessions: no token secret")
 
@@ -86,6 +103,33 @@ func (r Request) LogValue() slog.Value { return slog.StringValue(r.String()) }
 
 // MarshalText is String, so json prints nothing more.
 func (r Request) MarshalText() ([]byte, error) { return []byte(r.String()), nil }
+
+// PublishRequest is one publish request, its route resolved to a stream.
+// Query is the raw query that may hold token=…; it is never stored. A
+// PublishRequest formats as "sessions.PublishRequest(<stream>,
+// <protocol>)", whatever the verb.
+type PublishRequest struct {
+	Protocol Output // RTMP, SRT or RTSP
+	Stream   string // the resolved stream name
+	Query    Query
+	Remote   netip.AddrPort
+	Secure   bool
+	Required bool // the route needs a token (R-TP9); false: a token is verified when present, else the grant is unauthorized
+}
+
+// String returns "sessions.PublishRequest(<stream>, <protocol>)".
+func (r PublishRequest) String() string {
+	return "sessions.PublishRequest(" + r.Stream + ", " + string(r.Protocol) + ")"
+}
+
+// Format is String, whatever the verb, %#v included.
+func (r PublishRequest) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(r.String())) }
+
+// LogValue is String, so slog prints nothing more.
+func (r PublishRequest) LogValue() slog.Value { return slog.StringValue(r.String()) }
+
+// MarshalText is String, so json prints nothing more.
+func (r PublishRequest) MarshalText() ([]byte, error) { return []byte(r.String()), nil }
 
 // TokenOf returns the first value of the key "token" in a raw query,
 // unescaped; "" when there is none, when the value does not unescape or
@@ -203,6 +247,61 @@ func (s *Service) Authorize(r Request) (Grant, error) {
 	return a.g, nil
 }
 
+// AuthorizePublish verifies the request's token for token.Publish and
+// Stream with the secret in force, and refuses a held publisher (R-TP9).
+// A route that needs a token refuses a missing one (ErrMissing), one that
+// fails (ErrInvalid: a bad MAC or format, a play token, no secret) and an
+// expired one (ErrExpired); an open route verifies a token when present
+// and ignores it when it fails. A publisher kicked within KickHold from
+// the address with the token, on any protocol, is ErrHeld on both. A
+// refusal is counted in openstreamer_publish_refused_total{protocol,
+// reason}. A protocol other than RTMP, SRT and RTSP is ErrInvalid and
+// counts nothing. On a nil *Service an open route's request is a Grant of
+// its fields and a token route's is ErrInvalid.
+func (s *Service) AuthorizePublish(r PublishRequest) (Grant, error) {
+	g := Grant{
+		Stream: r.Stream, Served: r.Stream, Output: r.Protocol, Remote: r.Remote, Secure: r.Secure,
+		Publish: true, required: r.Required,
+	}
+	if publishIndex(r.Protocol) < 0 {
+		return Grant{}, ErrInvalid
+	}
+	if s == nil {
+		if r.Required {
+			return Grant{}, ErrInvalid
+		}
+		return g, nil
+	}
+	text, present := tokenOf(r.Query.text())
+	var verr error
+	if present {
+		set, gen := s.settings()
+		c, err := token.Verify(set.Secret, token.Publish, r.Stream, text, s.now())
+		if err == nil {
+			g.Authorized, g.TokenID, g.Expires, g.gen = true, c.ID, c.Expires, gen
+			g.tag = s.tagOf(c.Expires, c.ID)
+		}
+		verr = err
+	}
+	if r.Required && !g.Authorized {
+		reason, err := refuseInvalid, ErrInvalid
+		switch {
+		case !present:
+			reason, err = refuseMissing, ErrMissing
+		case errors.Is(verr, token.ErrExpired):
+			reason, err = refuseExpired, ErrExpired
+		}
+		s.CountRefusedPublish(r.Protocol, reason)
+		return Grant{}, err
+	}
+	g.hold = s.holdOfGrant(g)
+	if s.holds.m.Load() != nil && s.held(g.hold) {
+		s.CountRefusedPublish(r.Protocol, refuseHeld)
+		return Grant{}, ErrHeld
+	}
+	return g, nil
+}
+
 // VerifyToken checks text for action on stream under the secret in force
 // (R-SE17). It counts nothing. A nil *Service verifies nothing.
 func (s *Service) VerifyToken(action token.Action, stream, text string) (token.Claims, error) {
@@ -217,11 +316,13 @@ func (s *Service) VerifyToken(action token.Action, stream, text string) (token.C
 	return c, nil
 }
 
-// Mint signs a play token of stream under the secret in force, expiring
-// ttl from now (R-SE13); a ttl of 0 is 1 h, or Settings.MaxTokenTTL when
-// that is shorter. Its other errors are token.Sign's and quote nothing.
-// The expiry has second precision, as the token's, and is rounded up.
-func (s *Service) Mint(stream string, ttl time.Duration, id string) (text string, expires time.Time, err error) {
+// Mint signs a token of action (token.Play or token.Publish) and stream
+// under the secret in force, expiring ttl from now (R-SE13); a ttl of 0 is
+// 1 h, or Settings.MaxTokenTTL when that is shorter. Who may mint which
+// action is the API's to judge (R-TP16). Its other errors are token.Sign's
+// and quote nothing. The expiry has second precision, as the token's, and
+// is rounded up.
+func (s *Service) Mint(action token.Action, stream string, ttl time.Duration, id string) (text string, expires time.Time, err error) {
 	if s == nil {
 		return "", time.Time{}, ErrNoSecret
 	}
@@ -240,7 +341,7 @@ func (s *Service) Mint(stream string, ttl time.Duration, id string) (text string
 		ttl = min(defaultTokenTTL, maxTTL)
 	}
 	exp := token.ExpiresAfter(s.now(), ttl)
-	text, err = token.Sign(set.Secret, token.Claims{Action: token.Play, Stream: stream, Expires: exp, ID: id})
+	text, err = token.Sign(set.Secret, token.Claims{Action: action, Stream: stream, Expires: exp, ID: id})
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("sessions: mint: %w", err)
 	}

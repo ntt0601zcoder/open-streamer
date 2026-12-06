@@ -1,7 +1,8 @@
 // Package sessions tracks play sessions: who plays which stream, on which
 // output, since when, and how much was written (M6.4's R-SE7, R-SE10 to
 // R-SE12 and R-SE18), and is the play gate every output asks first
-// (R-SE4 to R-SE6, R-SE9, R-SE19).
+// (R-SE4 to R-SE6, R-SE9, R-SE19). It tracks publish sessions too, and is
+// their token gate (M6.5's R-TP9, R-TP15).
 //
 // The gate. Authorize decides one play Request: the served name must be
 // served now (Options.Lookup, or Options.TimeshiftLookup for a Timeshift
@@ -18,8 +19,26 @@
 // expiry, the secret generation), so its holder keeps the session when
 // play_auth is turned on, and one that does not verify is ignored. A
 // Request's Query and a Grant hold no token text and format as their names
-// only. VerifyToken and Mint are the same secret's other two uses: M6.5's
-// publish tokens, and the API's mint route.
+// only. VerifyToken and Mint (of a play or a publish token) are the same
+// secret's other uses.
+//
+// Publishers. AuthorizePublish decides one PublishRequest, its route
+// already resolved to a stream: a route that needs a token (Required)
+// refuses a missing, invalid (a play token included) or expired one with
+// ErrMissing, ErrInvalid or ErrExpired, each ErrForbidden to errors.Is; an
+// open route verifies a token when present and ignores it when it fails;
+// and a publisher kicked within KickHold is ErrHeld on every protocol. A
+// refusal counts openstreamer_publish_refused_total by protocol and
+// reason, and autopublish counts its own reasons through
+// CountRefusedPublish. OpenPublish records the publisher once its slot
+// took it: a record of direction "publish" whose output is its protocol
+// and whose bytes are what it sent. Publishers share the shards, the
+// sweep, the kick and the events (session.started and session.ended with
+// their direction, never rate-limited), but not the play counts (Counts,
+// Totals); openstreamer_publish_sessions and its started total count them.
+// The sweep ends a publisher at its token's expiry (token_expired) and, on
+// a token route, when the secret changed since its token verified (auth).
+// Revoke ends a session as Kick does, with a reason and no hold.
 //
 // HLS and DASH. HTTP wraps the HLS and DASH route of the HTTP server (the
 // server's gated; HTTP-TS gates itself through Authorize): it reads
@@ -48,7 +67,8 @@
 // Shards. The records live in 64 shards, each a mutex over two maps (by ID,
 // and by key for the inferred ones). Under a shard's mutex no call leaves
 // the package, and only servedMu and streamsMu are taken (an inferred
-// open's first sight of a name), never the reverse. An
+// open's first sight of a name), never the reverse; a prune takes
+// streamsMu then servedMu, and no shard. An
 // inferred session's shard is chosen by its viewer (the key without the
 // output), so a viewer's hls and dash sessions share one shard, and its
 // ID's first byte names that shard, so Get and Kick find it. Session.Add,
@@ -63,8 +83,14 @@
 // sweep, a kick or the clock. The sweep runs every second, asks the stream
 // lookup once per served name, and ends nothing for a stream whose lookup
 // fails (a rebuild), but its idle inferred sessions. A kick also holds the
-// session's (stream, output, client IP, token tag) for KickHold, in an
-// immutable map behind an atomic pointer, so the check takes no lock.
+// session's (stream, output, client IP, token tag) for KickHold, a
+// publisher's (stream, direction, client IP, token tag), in an immutable
+// map behind an atomic pointer, so the check takes no lock.
+//
+// Per-name state. A stream's counts and its served names' sweep state are
+// made on first use and held by the records of the name. Forget marks a
+// name: its state goes when no record holds it, at once, at the close of
+// the last, or at a sweep, so churning runtime names leave nothing behind.
 //
 // Events (R-SE18). session.started is published when a record is
 // inserted, session.ended when it is removed, both with no lock held. An

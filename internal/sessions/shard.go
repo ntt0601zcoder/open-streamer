@@ -17,7 +17,8 @@ const numShards = 64
 // is made under its mutex, and the only locks taken under it are servedMu
 // and streamsMu, by an inferred open's newSession on a served name or a
 // stream seen for the first time; neither is held while a shard's mutex is
-// taken, so the order is one way.
+// taken, so the order is one way. A prune takes streamsMu then servedMu,
+// and no shard's.
 type shard struct {
 	mu       sync.Mutex
 	byID     map[string]*Session
@@ -37,7 +38,9 @@ type httpKey struct {
 }
 
 // holdKey is the hash of (stream, output, client IP with an IPv6 address
-// cut to its /64, token tag): what a kick holds (R-SE10).
+// cut to its /64, token tag): what a kick holds (R-SE10). A publisher's
+// has the direction "publish" in the output's place, so it holds every
+// protocol and no player (R-TP15).
 type holdKey [2]uint64
 
 // tag is the hash of a verified token's exp and id; zero without one.
@@ -122,7 +125,7 @@ func (s *Service) viewerOf(served string, timeshift bool, ip netip.Addr, userAge
 }
 
 // holdOf returns the hold key of (stream, output, client IP, token tag)
-// (R-SE10).
+// (R-SE10). publishHold is the output of a publisher's key.
 func (s *Service) holdOf(stream string, out Output, ip netip.Addr, t tag) holdKey {
 	var h hasher
 	h.init(&s.seeds, 'h')
@@ -131,6 +134,20 @@ func (s *Service) holdOf(stream string, out Output, ip netip.Addr, t tag) holdKe
 	h.addr(holdIP(ip))
 	h.pair(t)
 	return h.sum()
+}
+
+// publishHold stands in a publisher's hold key for the output: it is no
+// Output's name, so it meets no player's key.
+const publishHold = DirPublish
+
+// holdOfGrant returns g's hold key: a publisher's by direction, a
+// player's by output.
+func (s *Service) holdOfGrant(g Grant) holdKey {
+	out := g.Output
+	if g.Publish {
+		out = Output(publishHold)
+	}
+	return s.holdOf(g.Stream, out, g.Remote.Addr(), g.tag)
 }
 
 // holdIP is the address a hold counts: IPv4 exact, IPv6 by its /64, as

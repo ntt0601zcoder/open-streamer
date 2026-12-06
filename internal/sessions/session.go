@@ -48,6 +48,35 @@ func (o Output) index() int {
 	return -1
 }
 
+// The directions of a session (R-TP15): a viewer plays, a publisher
+// publishes.
+const (
+	DirPlay    = "play"
+	DirPublish = "publish"
+)
+
+// publishOutputs are the protocols a publisher arrives on, in the order of
+// the publish series.
+var publishOutputs = [...]Output{RTMP, RTSP, SRT}
+
+// numPublish is len(publishOutputs).
+const numPublish = len(publishOutputs)
+
+// publishIndex is o's place in publishOutputs, or -1.
+func publishIndex(o Output) int {
+	switch o {
+	case RTMP:
+		return 0
+	case RTSP:
+		return 1
+	case SRT:
+		return 2
+	case HLS, DASH, HTTPTS:
+		return -1
+	}
+	return -1
+}
+
 // The reasons the service ends a session with (R-SE11), and the bounds.
 const (
 	Kicked       = "kicked"
@@ -80,8 +109,8 @@ func revokeIndex(reason string) int {
 	return -1
 }
 
-// Grant is an admitted play request. It holds no token text; its String
-// is "sessions.Grant(<stream>, <output>)".
+// Grant is an admitted play or publish request. It holds no token text;
+// its String is "sessions.Grant(<stream>, <output>)".
 type Grant struct {
 	Stream, Served string
 	Output         Output
@@ -91,10 +120,20 @@ type Grant struct {
 	Authorized     bool // a token verified, whether or not the stream requires one (R-SE4)
 	TokenID        string
 	Expires        time.Time // zero: no verified token
+	Publish        bool      // a publisher's, from AuthorizePublish: Output is its protocol
 
-	gen  uint64  // the secret generation the token verified under
-	tag  tag     // the token tag; zero without a verified token
-	hold holdKey // the hold key; zero means Open makes it
+	gen      uint64  // the secret generation the token verified under
+	tag      tag     // the token tag; zero without a verified token
+	hold     holdKey // the hold key; zero means Open makes it
+	required bool    // a publisher's route needs a token (R-TP9)
+}
+
+// direction is DirPublish for a publisher's grant, else DirPlay.
+func (g Grant) direction() string {
+	if g.Publish {
+		return DirPublish
+	}
+	return DirPlay
 }
 
 // String returns "sessions.Grant(<stream>, <output>)".
@@ -112,12 +151,13 @@ type Detail struct {
 	SRTP      bool
 }
 
-// Record is a session as the API shows it (R-SE12).
+// Record is a session as the API shows it (R-SE12, R-TP15).
 type Record struct {
 	ID             string     `json:"id"`
+	Direction      string     `json:"direction"` // DirPlay or DirPublish
 	Stream         string     `json:"stream"`
 	Served         string     `json:"served"`
-	Output         Output     `json:"output"`
+	Output         Output     `json:"output"` // a publisher's: the protocol it arrived on
 	Remote         string     `json:"remote"`
 	Secure         bool       `json:"secure"`
 	Transport      string     `json:"transport,omitempty"`
@@ -132,20 +172,22 @@ type Record struct {
 	Bytes          uint64     `json:"bytes"`
 }
 
-// Session is one play session. Its methods are safe from any goroutine,
-// and every method of a nil *Session is a no-op.
+// Session is one play or publish session. Its methods are safe from any
+// goroutine, and every method of a nil *Session is a no-op.
 type Session struct {
 	// What the sweep reads of every session comes first, so a sweep of
 	// 100 000 sessions misses the cache once per session, not once per
 	// field.
 	pending  bool // guarded by sh.mu; placed, not yet promoted: every reader but inferredOf and pairOf skips it
 	inferred bool
+	publish  bool         // g.Publish: no play counts, no served state, the publish verdict
+	required bool         // g.required
 	authed   bool         // g.Authorized
 	seen     atomic.Int64 // unix nanoseconds of the coarse clock
 	expires  int64        // g.Expires in unix nanoseconds; 0 for none
 	gen      uint64       // g.gen
-	served   *servedState
-	ended    atomic.Bool // the first of a revoke, a close, the idle reap and the shutdown pass sets it
+	served   *servedState // nil for a publisher
+	ended    atomic.Bool  // the first of a revoke, a close, the idle reap and the shutdown pass sets it
 
 	svc     *Service
 	sh      *shard
@@ -155,8 +197,10 @@ type Session struct {
 	d       Detail
 	kick    func()
 	key     httpKey // inferred only
-	out     int     // g.Output's index
-	counts  *outCounts
+	out     int     // g.Output's index in Outputs
+	pout    int     // a publisher's index in publishOutputs
+	st      *streamState
+	counts  *outCounts // &st.counts
 	started time.Time
 
 	bytes   atomic.Uint64
@@ -259,6 +303,7 @@ func (x *Session) remote() string {
 func (x *Session) record() Record {
 	r := Record{
 		ID:         x.id,
+		Direction:  x.g.direction(),
 		Stream:     x.g.Stream,
 		Served:     x.g.Served,
 		Output:     x.g.Output,
@@ -285,6 +330,7 @@ func (x *Session) record() Record {
 func (x *Session) data() events.Session {
 	return events.Session{
 		ID:             x.id,
+		Direction:      x.g.direction(),
 		Served:         x.g.Served,
 		Output:         string(x.g.Output),
 		Remote:         x.remote(),

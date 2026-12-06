@@ -3464,6 +3464,14 @@
             "type": "string",
             "description": "32 lower-case hex digits, random."
           },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "play",
+              "publish"
+            ],
+            "description": "play: a viewer; publish: a publisher, whose output is the protocol it arrived on and whose bytes are what it sent."
+          },
           "stream": {
             "type": "string",
             "description": "The stream played."
@@ -3543,6 +3551,7 @@
         },
         "required": [
           "id",
+          "direction",
           "stream",
           "served",
           "output",

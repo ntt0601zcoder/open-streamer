@@ -322,14 +322,14 @@ func TestVerifyTokenUsesSecretInForce(t *testing.T) {
 func TestMint(t *testing.T) {
 	clk := &fakeClock{t: t0.Add(400 * time.Millisecond)}
 	s := New(Options{Now: clk.Now})
-	_, _, err := s.Mint("cam", time.Hour, "")
+	_, _, err := s.Mint(token.Play, "cam", time.Hour, "")
 	require.ErrorIs(t, err, ErrNoSecret)
 	var nilSvc *Service
-	_, _, err = nilSvc.Mint("cam", time.Hour, "")
+	_, _, err = nilSvc.Mint(token.Play, "cam", time.Hour, "")
 	require.ErrorIs(t, err, ErrNoSecret)
 
 	s.Configure(Settings{Secret: secretA})
-	text, exp, err := s.Mint("cam", 10*time.Minute, "viewer-7")
+	text, exp, err := s.Mint(token.Play, "cam", 10*time.Minute, "viewer-7")
 	require.NoError(t, err)
 	assert.True(t, exp.Equal(t0.Add(10*time.Minute+time.Second)), "rounded up: %v", exp)
 	c, err := token.Verify(secretA, token.Play, "cam", text, t0.Add(10*time.Minute+400*time.Millisecond))
@@ -337,42 +337,42 @@ func TestMint(t *testing.T) {
 	assert.Equal(t, "viewer-7", c.ID)
 	assert.True(t, c.Expires.Equal(exp))
 
-	_, _, err = s.Mint("cam", time.Minute, "bad id!")
+	_, _, err = s.Mint(token.Play, "cam", time.Minute, "bad id!")
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "bad id!")
 	assert.NotContains(t, err.Error(), string(secretA))
 	assert.True(t, strings.HasPrefix(err.Error(), "sessions: mint: token: sign:"), err.Error())
 
-	_, exp, err = s.Mint("cam", 0, "")
+	_, exp, err = s.Mint(token.Play, "cam", 0, "")
 	require.NoError(t, err)
 	assert.True(t, exp.Equal(t0.Add(time.Hour+time.Second)), "ttl 0 is 1 h")
 
-	_, exp, err = s.Mint("cam", 24*time.Hour, "")
+	_, exp, err = s.Mint(token.Play, "cam", 24*time.Hour, "")
 	require.NoError(t, err, "the default maximum is 24 h")
 	assert.True(t, exp.Equal(t0.Add(24*time.Hour+time.Second)))
-	_, _, err = s.Mint("cam", 24*time.Hour+time.Second, "")
+	_, _, err = s.Mint(token.Play, "cam", 24*time.Hour+time.Second, "")
 	require.ErrorIs(t, err, ErrTTL)
 
 	s.Configure(Settings{Secret: secretA, MaxTokenTTL: 10 * time.Minute})
-	_, exp, err = s.Mint("cam", 0, "")
+	_, exp, err = s.Mint(token.Play, "cam", 0, "")
 	require.NoError(t, err)
 	assert.True(t, exp.Equal(t0.Add(10*time.Minute+time.Second)), "ttl 0 is the lower maximum")
-	_, _, err = s.Mint("cam", 10*time.Minute, "")
+	_, _, err = s.Mint(token.Play, "cam", 10*time.Minute, "")
 	require.NoError(t, err)
 	for _, ttl := range []time.Duration{10*time.Minute + time.Second, -time.Second} {
-		_, _, err = s.Mint("cam", ttl, "")
+		_, _, err = s.Mint(token.Play, "cam", ttl, "")
 		require.ErrorIs(t, err, ErrTTL, ttl)
 	}
 	assert.False(t, errors.Is(ErrTTL, ErrNoSecret))
 
 	// On a whole second the expiry is exact; never less than ttl.
 	clk.Set(t0)
-	_, exp, err = s.Mint("cam", time.Minute, "")
+	_, exp, err = s.Mint(token.Play, "cam", time.Minute, "")
 	require.NoError(t, err)
 	assert.True(t, exp.Equal(t0.Add(time.Minute)), exp)
 	for _, off := range []time.Duration{time.Nanosecond, 999 * time.Millisecond} {
 		clk.Set(t0.Add(off))
-		_, exp, err = s.Mint("cam", time.Minute, "")
+		_, exp, err = s.Mint(token.Play, "cam", time.Minute, "")
 		require.NoError(t, err)
 		assert.False(t, exp.Before(t0.Add(off+time.Minute)), off)
 		assert.True(t, exp.Equal(t0.Add(time.Minute+time.Second)), off)
@@ -391,11 +391,11 @@ func TestMintSignFailsOnlyForID(t *testing.T) {
 		s.Configure(Settings{Secret: secret})
 		for _, name := range names {
 			require.True(t, spec.ValidName(name), name)
-			_, _, err := s.Mint(name, time.Hour, "")
+			_, _, err := s.Mint(token.Play, name, time.Hour, "")
 			require.NoError(t, err, "%q with a %d-byte secret", name, len(secret))
-			_, _, err = s.Mint(name, time.Hour, strings.Repeat("i", token.MaxIDBytes))
+			_, _, err = s.Mint(token.Play, name, time.Hour, strings.Repeat("i", token.MaxIDBytes))
 			require.NoError(t, err)
-			_, _, err = s.Mint(name, time.Hour, "bad id!")
+			_, _, err = s.Mint(token.Play, name, time.Hour, "bad id!")
 			require.Error(t, err)
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
 // testSecret is the token secret of the gated tests.
@@ -283,7 +284,7 @@ func TestHTTPTSGate(t *testing.T) {
 	assert.Equal(t, "forbidden\n", body)
 	assert.Empty(t, h.Stats())
 
-	tok, _, err := g.svc.Mint("s", time.Minute, "t1")
+	tok, _, err := g.svc.Mint(token.Play, "s", time.Minute, "t1")
 	require.NoError(t, err)
 	good := base + "?token=" + url.QueryEscape(tok)
 
@@ -399,7 +400,7 @@ func TestHTTPTSRefusalHeaders(t *testing.T) {
 	assert.Equal(t, "text/plain; charset=utf-8", hdr.Get("Content-Type"))
 	assert.Equal(t, "nosniff", hdr.Get("X-Content-Type-Options"))
 
-	tok, _, err := g.svc.Mint("s", time.Minute, "")
+	tok, _, err := g.svc.Mint(token.Play, "s", time.Minute, "")
 	require.NoError(t, err)
 	code, hdr, _ = do(t, srv.Client(), http.MethodHead, base+"?token="+url.QueryEscape(tok))
 	require.Equal(t, http.StatusOK, code)
@@ -468,7 +469,7 @@ func TestHTTPTSNilService(t *testing.T) {
 	} {
 		target := "/live/s/stream.ts"
 		if strings.HasSuffix(name, "token") {
-			tok, _, err := g.svc.Mint("s", time.Minute, "")
+			tok, _, err := g.svc.Mint(token.Play, "s", time.Minute, "")
 			require.NoError(t, err)
 			target += "?token=" + url.QueryEscape(tok)
 		}
