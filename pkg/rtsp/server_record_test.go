@@ -411,6 +411,64 @@ func TestRecordQueueDrops(t *testing.T) {
 	assert.Equal(t, uint64(sent-1024), srv.Stats().RecordDropped)
 }
 
+func TestRecordQueueBytes(t *testing.T) {
+	h := newRecHandler()
+	srv, addr := startServer(t, h, rtsp.ServerConfig{})
+	r := dialRaw(t, addr)
+	base := "rtsp://" + addr + "/cams/cam1"
+	require.Equal(t, 200, announce(r, base, "application/sdp", recordSDP).StatusCode)
+	require.Equal(t, 200, setupRecord(r, base+"/streamid=0", recOffer(0, 1)).StatusCode)
+	require.Equal(t, 200, r.do("RECORD", base).StatusCode)
+	s := h.rec(t)
+
+	// 70 packets of 64012 bytes: 65 fit in 4 MiB, the rest are dropped
+	// although the queue has room for 1024 packets.
+	const payload, sent = 64000, 70
+	const fit = (4 << 20) / (payload + 12)
+	big := make([]byte, payload)
+	var buf bytes.Buffer
+	for i := range sent {
+		buf.Write(rtpFrame(t, 0, uint16(i), big...))
+	}
+	r.writeRaw(buf.String())
+	assert.Equal(t, 200, r.do("GET_PARAMETER", base).StatusCode)
+	assert.Equal(t, uint64(sent-fit), srv.Stats().RecordDropped)
+	p := readPacket(t, s)
+	assert.Equal(t, uint16(0), p.RTP.SequenceNumber)
+	assert.Equal(t, fit-1, s.DiscardQueued())
+
+	// The budget is released: a full queue's worth fits again.
+	buf.Reset()
+	for i := range fit {
+		buf.Write(rtpFrame(t, 0, uint16(1000+i), big...))
+	}
+	r.writeRaw(buf.String())
+	assert.Equal(t, 200, r.do("GET_PARAMETER", base).StatusCode)
+	assert.Equal(t, uint64(sent-fit), srv.Stats().RecordDropped)
+	assert.Equal(t, fit, s.DiscardQueued())
+}
+
+func TestRecordFramesBeforeRecordDropped(t *testing.T) {
+	h := newRecHandler()
+	srv, addr := startServer(t, h, rtsp.ServerConfig{})
+	r := dialRaw(t, addr)
+	base := "rtsp://" + addr + "/cams/cam1"
+	require.Equal(t, 200, announce(r, base, "application/sdp", recordSDP).StatusCode)
+	require.Equal(t, 200, setupRecord(r, base+"/streamid=0", recOffer(0, 1)).StatusCode)
+	var buf bytes.Buffer
+	for i := range 10 {
+		buf.Write(rtpFrame(t, 0, uint16(i), make([]byte, 60000)...))
+	}
+	r.writeRaw(buf.String())
+	require.Equal(t, 200, r.do("RECORD", base).StatusCode)
+	s := h.rec(t)
+	assert.Zero(t, s.DiscardQueued(), "nothing queued before RECORD")
+	assert.Equal(t, uint64(10), srv.Stats().RecordDropped)
+	assert.Zero(t, srv.Stats().ProtocolErrors)
+	r.writeRaw(string(rtpFrame(t, 0, 77)))
+	assert.Equal(t, uint16(77), readPacket(t, s).RTP.SequenceNumber)
+}
+
 func TestRecordNoQueryKept(t *testing.T) {
 	h := newRecHandler()
 	_, addr := startServer(t, h, rtsp.ServerConfig{})

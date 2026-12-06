@@ -10,9 +10,13 @@ import (
 	"strings"
 )
 
-// recordQueue is how many packets a record session holds for its reader;
-// past it the connection's goroutine drops them (ServerStats.RecordDropped).
-const recordQueue = 1024
+// recordQueue and recordQueueBytes bound what a record session holds for
+// its reader: 1024 packets and 4 MiB. Past either the connection's goroutine
+// drops them (ServerStats.RecordDropped).
+const (
+	recordQueue      = 1024
+	recordQueueBytes = 4 << 20
+)
 
 // recordMethods is the Public header (and the Allow header of a 405) of a
 // server whose handler is a Recorder.
@@ -28,7 +32,9 @@ type RecordRefusal interface{ Status() int }
 type Recorder interface {
 	// Record runs in its own goroutine once RECORD is answered, until ctx
 	// ends (the session ended). It reads with s.ReadPacket. When it returns
-	// the server ends the session.
+	// the server ends the session. A TCP record session lives while its
+	// connection is open, sending or not: ending a silent one is the
+	// Recorder's job, since the server times none out.
 	Record(ctx context.Context, s *ServerSession)
 }
 
@@ -325,10 +331,20 @@ func (c *serverConn) startRecord() {
 // readRecordFrame reads the n bytes of an interleaved frame on channel ch of
 // a record session into its queue: a track's RTP channel as RTP, its RTCP
 // channel as RTCP. A frame on a channel no track holds, or RTP that does not
-// parse, is dropped and counted as a protocol error; a full queue drops the
-// packet and counts it in RecordDropped. It never blocks on the reader.
+// parse, is dropped and counted as a protocol error; a frame before RECORD,
+// which nothing would read, and one a full queue cannot take are dropped
+// and counted in RecordDropped. It never blocks on the reader.
 func (c *serverConn) readRecordFrame(ch, n int) error {
 	s := c.sess
+	if !c.playing {
+		// Kept, frames no reader takes would pin up to a queue's worth on
+		// a connection that never sends RECORD.
+		c.srv.nRecordDropped.Add(1)
+		if _, err := c.br.Discard(n); err != nil {
+			return fmt.Errorf("rtsp: read frame: %w", err)
+		}
+		return nil
+	}
 	track, isRTCP := -1, false
 	for _, t := range s.tracks {
 		if t == nil {
@@ -366,14 +382,36 @@ func (c *serverConn) readRecordFrame(ch, n int) error {
 	return nil
 }
 
-// enqueue hands p to the session's reader without blocking: a full queue
-// drops it.
+// enqueue hands p to the session's reader without blocking: a queue full
+// in packets or in bytes drops it. The bytes are added before the send, so
+// that concurrent senders never overshoot the budget together.
 func (s *ServerSession) enqueue(p Packet) {
+	n := int64(packetBytes(p))
+	if s.queued.Add(n) > recordQueueBytes {
+		s.queued.Add(-n)
+		s.c.srv.nRecordDropped.Add(1)
+		return
+	}
 	select {
 	case s.queue <- p:
 	default:
+		s.queued.Add(-n)
 		s.c.srv.nRecordDropped.Add(1)
 	}
+}
+
+// dequeued releases p's bytes from the queue's budget and returns p.
+func (s *ServerSession) dequeued(p Packet) Packet {
+	s.queued.Add(-int64(packetBytes(p)))
+	return p
+}
+
+// packetBytes is what a queued packet counts against the byte budget.
+func packetBytes(p Packet) int {
+	if p.RTP != nil {
+		return p.RTP.MarshalSize()
+	}
+	return len(p.RTCP)
 }
 
 // copyDescription is a deep copy of d.

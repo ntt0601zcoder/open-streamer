@@ -73,6 +73,9 @@ type ServerSession struct {
 	// set before the session is reachable.
 	queue     chan Packet
 	announced Description
+	// queued is the bytes of the packets in queue, bounded by
+	// recordQueueBytes.
+	queued atomic.Int64
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -166,8 +169,9 @@ func (s *ServerSession) addTrack(index int, rawURL string, kind transportKind, o
 }
 
 // freeChannels returns want when both channels are distinct, in range and
-// free, else the first free even pair. A session has at most 8 tracks, so
-// a pair is always free.
+// free, else the first free even pair. A session has at most 16 tracks (a
+// record session, one per announced media; 8 for a playing one), so a pair
+// of the 128 is always free.
 func (s *ServerSession) freeChannels(want [2]int) [2]int {
 	ok := func(a int) bool { return a >= 0 && a < len(s.used) && !s.used[a] }
 	if want[0] != want[1] && ok(want[0]) && ok(want[1]) {
@@ -228,9 +232,8 @@ func (s *ServerSession) end(err error) {
 
 // Grant returns what ServerConfig.Authorize returned for the SETUP that
 // created the session, or for the ANNOUNCE of a record session; nil without
-// a hook. The hook was given the
-// connection's address and whether it is RTSPS: a handler that needs them
-// puts them in its grant.
+// a hook. The hook was given the connection's address and whether it is
+// RTSPS: a handler that needs them puts them in its grant.
 func (s *ServerSession) Grant() any { return s.grant }
 
 // Path returns the session's normalised stream path.
@@ -274,12 +277,12 @@ func (s *ServerSession) ReadPacket(ctx context.Context) (Packet, error) {
 	}
 	select {
 	case p := <-s.queue:
-		return p, nil
+		return s.dequeued(p), nil
 	default:
 	}
 	select {
 	case p := <-s.queue:
-		return p, nil
+		return s.dequeued(p), nil
 	case <-s.done:
 	case <-ctx.Done():
 		select {
@@ -291,7 +294,7 @@ func (s *ServerSession) ReadPacket(ctx context.Context) (Packet, error) {
 	}
 	select {
 	case p := <-s.queue:
-		return p, nil
+		return s.dequeued(p), nil
 	default:
 		return Packet{}, s.Err()
 	}
@@ -306,7 +309,8 @@ func (s *ServerSession) DiscardQueued() int {
 	n := 0
 	for n < cap(s.queue) {
 		select {
-		case <-s.queue:
+		case p := <-s.queue:
+			s.dequeued(p)
 			n++
 		default:
 			return n

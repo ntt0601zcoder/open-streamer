@@ -36,7 +36,8 @@ const (
 )
 
 const (
-	// maxSessionTracks bounds the tracks one session may set up.
+	// maxSessionTracks bounds the tracks one playing session may set up; a
+	// record session has one slot per announced media (at most 16).
 	maxSessionTracks = 8
 	// byeWait bounds the BYE write of ServerSession.Close.
 	byeWait = 500 * time.Millisecond
@@ -206,7 +207,9 @@ type ServerStats struct {
 	// RecordSessions are the record sessions that RECORD started.
 	RecordSessions int
 	// RecordDropped counts packets of record sessions dropped because the
-	// session's queue (1024 packets) was full: its Recorder read too slowly.
+	// session's queue was full (1024 packets or 4 MiB): its Recorder read
+	// too slowly; and the frames a record session's client sent before
+	// RECORD, which nothing reads.
 	RecordDropped uint64
 	// Rejected counts connections refused by a pending cap and requests
 	// answered 404 (unknown stream or track, or a session cap).
@@ -216,10 +219,11 @@ type ServerStats struct {
 	// session's client that is no client report (an RTCP compound led by
 	// an SR or RR). On a record session it counts the interleaved frames on
 	// a channel none of its tracks holds and RTP that does not parse; the
-	// client's RTCP is its media there, never an error. On an SRTP session it counts the client's RTCP that is
-	// neither SRTCP of the session's keys nor counted by one of the three
-	// SRTCP counters. An empty datagram on the RTCP port, a client's NAT
-	// punch, is not counted, here or in UDPStrangers.
+	// client's RTCP is its media there, never an error. On an SRTP session
+	// it counts the client's RTCP that is neither SRTCP of the session's
+	// keys nor counted by one of the three SRTCP counters. An empty datagram
+	// on the RTCP port, a client's NAT punch, is not counted, here or in
+	// UDPStrangers.
 	ProtocolErrors uint64
 	// Timeouts counts connections ended by the read timeout or the pending
 	// lifetime and sessions ended by the write or session timeout. A TLS
@@ -409,10 +413,11 @@ func peerKey(a net.Addr) (net.IP, string) {
 }
 
 // Close stops every listener, closes every session (playing sessions with
-// BYE, best effort, record sessions without), waits for every connection's goroutines and then
-// closes the UDP pair and waits for its readers. The connections are closed
-// concurrently: a TLS connection whose peer stopped reading takes 100 ms to
-// close (closeConn), and many of them must not add up. It is idempotent.
+// BYE, best effort, record sessions without), waits for every connection's
+// goroutines and then closes the UDP pair and waits for its readers. The
+// connections are closed concurrently: a TLS connection whose peer stopped
+// reading takes 100 ms to close (closeConn), and many of them must not add
+// up. It is idempotent.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.closed {
