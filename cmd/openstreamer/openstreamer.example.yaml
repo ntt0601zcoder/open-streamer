@@ -169,6 +169,12 @@ users:
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
 
+# DVR: the directory the streams' recordings are kept in, created at start.
+# Absolute, and no other path of this file in or around it. Without it no
+# stream records. Applied only at a restart.
+# dvr:
+#   dir: /var/lib/openstreamer/dvr
+
 # The streams. Each is served as /live/<name>/... over HTTP and under
 # <app>/<name> on the other outputs that are on.
 streams:
@@ -190,6 +196,12 @@ streams:
       # - url: movies://fallback/slate.mp4
     # The language of the audio (BCP 47), written in the HLS masters and the MPD.
     # audio_language: vi
+    # Record the stream and keep it 24 hours (1 to 8760; 0 or absent: no
+    # DVR), at most 20 GiB (optional: 100 to 104857600 MB). Played under
+    # /dvr/cam1/ while hls or dash is on; needs the dvr section.
+    # dvr:
+    #   retention_hours: 24
+    #   max_size_mb: 20480
     outputs:
       hls: true
       dash: true

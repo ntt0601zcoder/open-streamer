@@ -52,7 +52,7 @@ Two changes can stop a config that ran before:
 
 All configuration is one YAML file. Start from
 [cmd/openstreamer/openstreamer.example.yaml](cmd/openstreamer/openstreamer.example.yaml),
-which documents every key. Besides `version: 1` it has six sections:
+which documents every key. Besides `version: 1` it has seven sections:
 
 - `server`: the listeners (`http`, `api`, `rtmp`, `rtsp`, `srt`), their TLS
   siblings and the certificate ([TLS](#tls)), their apps, the transcoder
@@ -69,9 +69,11 @@ which documents every key. Besides `version: 1` it has six sections:
   stay silent, the trusted reverse proxies and the longest token the API
   mints ([Play sessions and tokens](#play-sessions-and-tokens)). Applied
   without a restart.
+- `dvr`: the directory recordings are kept in
+  ([DVR and timeshift](#dvr-and-timeshift)). Applied at a restart.
 - `streams`: one document per stream (inputs by priority, each with its
-  [options](#input-options), an optional transcode ladder and thumbnail, the
-  outputs and the push targets).
+  [options](#input-options), an optional transcode ladder and thumbnail, an
+  optional `dvr` retention, the outputs and the push targets).
 
 **Users and roles.** A `viewer` reads streams, status, thumbnails, play
 sessions and `/metrics`. An `editor` also writes, reads and writes the config
@@ -314,8 +316,8 @@ touched. A running stream that changed is edited in one of three ways:
 
 - `outputs`: only its outputs changed. They are edited in place, and the
   other outputs keep their viewers.
-- `live`: its inputs, its watermark or its `audio_language` changed (and
-  maybe its outputs, and nothing else). They are applied while it runs: no
+- `live`: its inputs, its watermark, its `audio_language` or its `dvr`
+  changed (and maybe its outputs, and nothing else). They are applied while it runs: no
   output session ends and the transcoder is not restarted. Replacing the
   input in use is one discontinuity for the players (HLS shows one
   `EXT-X-DISCONTINUITY`). To switch inputs without a gap, add the new input
@@ -729,7 +731,8 @@ vod:
   bind such a disk elsewhere, under `/srv` or `/mnt`. Two mounts may share
   or nest directories.
 - **No path of the config may contain another**: a mount, `server.assets_dir`,
-  the TLS files and the config file itself (two mounts excepted). Otherwise
+  `webhooks.file_root`, `dvr.dir`, the TLS files and the config file itself
+  (two mounts excepted). Otherwise
   the VOD API could list or overwrite them. A start or an edit that breaks
   the rule fails with the keys and what to move, never the paths:
   `vod[0].path and server.assets_dir: one contains the other (move one directory out of the other)`,
@@ -1308,7 +1311,9 @@ DASH, the first rendition elsewhere), and each rendition also as
 `cam1_<label>`. The thumbnail is an operator preview behind the API:
 `/api/v1/streams/cam1/thumbnail.jpg`. Playback needs no credentials, unless
 the stream has `outputs.play_auth`: then each URL carries a play token
-([Play sessions and tokens](#play-sessions-and-tokens)). With TLS
+([Play sessions and tokens](#play-sessions-and-tokens)). A stream with
+`dvr.retention_hours` also plays, delayed or as a range, under
+`/dvr/cam1/` ([DVR and timeshift](#dvr-and-timeshift)). With TLS
 listeners the same paths play over `https://`, `rtmps://` and `rtsps://`
 ([TLS](#tls)); SRT has no TLS, but a stream's SRT output can require a
 passphrase, and is then encrypted ([The SRT passphrase](#the-srt-passphrase)).
@@ -1725,6 +1730,323 @@ make `openstreamer_play_refused_total` climb fast; there is no limiter.
 - `openstreamer_tokens_minted_total{user}`: tokens minted through the API.
 
 No label holds a session ID, an address or a token ID.
+
+### DVR and timeshift
+
+A stream with `dvr.retention_hours` records its live CMAF output, the fMP4
+parts that its HLS (fMP4) and DASH outputs serve, byte for byte, to disk.
+It plays the recording back over HLS (fMP4) and DASH on the media listener
+under `/dvr/<stream>/`, in three ways: a delayed live edge, a rolling window
+up to 2 h deep, and a closed range of up to 6 h. HLS (TS) is not recorded
+and has no timeshift. A stream with a ladder records its ABR presentation:
+every rung and the audio. The rendition names `<name>_<label>` are not
+recorded, and `/dvr/<name>_<label>/` is a 404.
+
+#### Turning it on
+
+Two blocks: the server's directory, and each stream's retention.
+
+```yaml
+dvr:
+  dir: /var/lib/openstreamer/dvr
+
+streams:
+  - name: cam1
+    inputs:
+      - url: rtsp://camera.example/stream1
+    dvr:
+      retention_hours: 24     # 1 to 8760 (365 days); 0 or absent: no DVR
+      max_size_mb: 20480      # optional: 0 (no cap) or 100 to 104857600
+    outputs:
+      hls: true
+      dash: true
+```
+
+- `dvr.dir` is absolute and clean (no `.`, `..`, empty segment or trailing
+  `/`). It is not `/` and holds no control character. The server creates
+  it (mode 0750) at start, and a directory that cannot be created or
+  written fails the start. Without the key, or with `""`, DVR is off.
+- `dvr.dir` may neither hold nor lie inside another path of the config: a
+  VOD mount, `webhooks.file_root`, `server.assets_dir`, the config file or
+  a TLS file. Such a config is refused with the keys and never the paths:
+  `dvr.dir and vod[0].path: one contains the other (move one directory out of the other)`.
+- A change of `dvr.dir` needs a restart: it is reported as
+  `restart_required`, and until then the server records into the
+  directory it started with. Never point two servers at one `dvr.dir`:
+  nothing locks it.
+- `retention_hours` absent or 0 means no DVR for the stream. Above 0 the
+  stream records while it runs, and its recordings are kept for that many
+  hours. There is no `enabled` flag, no server-wide default and no "keep
+  forever".
+- `max_size_mb` caps the recording's size on disk, and needs
+  `retention_hours`. Retention deletes the oldest media at whichever limit
+  is reached first.
+- v1's `retention_sec` is gone, and so is its `0`, which meant "forever".
+  v2 counts in hours and has no value for forever.
+- A stream with `retention_hours` on a server without `dvr.dir` runs and
+  records nothing. Its `last_error` is `dvr: the server runs without dvr.dir`.
+  One config `PUT` can add `dvr.dir` and the streams' `dvr` blocks, and the
+  restart then starts recording.
+- A change of a stream's `dvr` is a `live` edit: no output session ends.
+  Turning DVR on starts recording at the next segment. A change of the
+  hours or of the cap reaches the recording at the next sweep.
+
+A stream that records with both `hls` and `dash` off records, but serves
+nothing, under `/live/` or under `/dvr/`, until one of the two is turned on.
+Its packagers run all the same, for the recording. With a ladder that means
+every rendition's packager, `<name>_<label>` included, although only the
+presentation is recorded.
+
+#### The archive outlives the setting
+
+Turning DVR off (`retention_hours: 0`, or no `dvr` block) stops recording
+and playback at once, and deletes nothing. The archive on disk ages out by
+the hours it was recorded under, which each recording keeps beside its
+media. So does the archive of a stream that was removed, renamed, or left
+out at start for an error in its entry. There is no route that deletes a
+recording. To free the disk sooner, lower the stream's `retention_hours`:
+the next sweep, within 10 s, ages the archive by the new number. Or stop the
+server and remove `<dvr.dir>/<stream>/`.
+
+A stream created again under an old name continues the old archive: its
+recording starts a new session in the same directory, and a range from
+before that moment plays the old stream's media. Wait for it to age out,
+or remove the directory with the server stopped, if the old media must not
+be served. A directory in `dvr.dir` whose name is no stream name is
+ignored, with one warning at start, and never deleted.
+
+#### Playing it back
+
+With the example config's HTTP listener, `cam1`'s recording plays at:
+
+| What | URL |
+|---|---|
+| Rolling, the last 30 min up to now (HLS) | `http://host:8080/dvr/cam1/index.m3u8` |
+| Rolling (DASH) | `http://host:8080/dvr/cam1/index.mpd` |
+| Delayed: live as it was 30 min ago | `http://host:8080/dvr/cam1/index.m3u8?delay=1800` |
+| A deep window: the last 2 h | `http://host:8080/dvr/cam1/index.m3u8?window=7200` |
+| A range: 10 min from 2026-12-01 10:00:00 UTC | `http://host:8080/dvr/cam1/index.m3u8?from=1796119200&dur=600` |
+| The same range (DASH) | `http://host:8080/dvr/cam1/index.mpd?from=1796119200&dur=600` |
+
+The query takes whole seconds, written as plain digits (no sign, no
+leading zero):
+
+- Rolling (no `from`): `delay`, 0 (the default) to 31536000, puts the
+  edge at now minus `delay`; `window`, 1 to 7200 (default 1800), is how
+  far back from the edge the playlist reaches. The playlist has no
+  `EXT-X-PLAYLIST-TYPE` and no `EXT-X-ENDLIST`, and the MPD is `dynamic`.
+- Range: `from`, a Unix time from 0 to 253402300799, and `dur`, 1 to 21600.
+  The playlist is `EXT-X-PLAYLIST-TYPE:VOD` with `EXT-X-ENDLIST`, the MPD is
+  `static`, and the same URL reads the same until retention reaches it.
+- `from` with `delay` or `window`, `dur` without `from`, a key given twice
+  or a value out of its range is a 400 with a one-line reason. Any other
+  key is ignored, so `token` passes through.
+- A range whose end has not been recorded yet (no `dur`, or `from + dur`
+  after the newest recorded media) is a `302` to the same path with `dur`
+  set to the whole seconds that are recorded, at most 21600. The
+  `Location` keeps every other key of the query, in order, and replaces or
+  appends only `from` and `dur`. With under 1 s recorded after `from` the
+  range is a 404.
+- A request that lists nothing (a window or a range where nothing was
+  recorded, a `delay` reaching before the oldest media) is a 404. A request
+  that comes while the recording is still being opened after a start, and
+  whose client gives up first, is a 503.
+
+A range lists the segments that overlap it: the first is the one whose end
+is after `from`, and the last the first one whose end is at or after
+`from + dur`, when it starts before `from + dur`. So a range may begin and
+end up to one segment outside its bounds, and a range that ends inside a
+hole ends before the hole.
+
+The files under `/dvr/<stream>/`: the master `index.m3u8`, the media
+playlists `v0.m3u8`, `v1.m3u8`, … and `a0.m3u8`, the MPD `index.mpd`, and
+the segments `init-<track>-<period>.mp4` and `<track>-<n>.m4s`. A playlist
+is a *rendition*, not a track, so its name survives a change of the ladder:
+`v0` is the stream's video (a ladder's first rung), `v1`, `v2`, … the other
+rungs, and `a0` the audio. Where a rendition had no media (the rungs of a
+ladder before the ladder was added) its playlist lists a gap
+(`EXT-X-GAP`, URI `gap-<rendition>-<seq>.m4s`, which is never served). A
+rolling master lists the renditions that have media in its window: once a
+ladder session has slid out of the window, `v1` leaves the master, and a
+player still holding an older master gets a 404 for `v1.m3u8`.
+
+A playlist or an MPD is served only while its output is on: `*.m3u8`
+needs `outputs.hls`, `index.mpd` needs `outputs.dash`, and a segment needs
+either. A stream that is stopped, disabled or failing, but in the config
+with `retention_hours`, plays its archive. A stream that is not in the
+config does not: its archive is a 404 until it ages out.
+
+**What a player sees.** The parts are the live ones, timestamps included,
+so the recording shows each change the stream went through:
+
+- An input failover, and each pass of a VOD input, is one
+  `EXT-X-DISCONTINUITY` in HLS and a new Period in DASH. Media time goes on
+  rising.
+- A restart of the server, a rebuild of the stream for an edit, a stream
+  stopped and started again, and DVR turned off and on are a new session:
+  one `EXT-X-DISCONTINUITY` with a new `EXT-X-MAP` and a program
+  date-time, or a new Period. Media time starts again near 0 there: a
+  timestamp reset, which HLS players handle at a discontinuity. A rolling
+  playlist keeps its numbering across a rebuild, which `/live/` does not.
+- A ladder change is a rebuild. On top of the reset, `v0` and `a0` change
+  track and map at the boundary, and the rungs that did not exist on one
+  side are gaps there.
+- A time when nothing was recorded is not filled: an HLS range plays the
+  media on both sides with one discontinuity between them, and a range's
+  static MPD puts its Periods back to back, so the hole is not in its
+  presentation. Program date-times (HLS) and the API's timeline give the
+  wall-clock times.
+- The program date-time of a discontinuity's entry is its segment's start,
+  where live writes the start of the entry's own part. The two differ by
+  up to the few milliseconds by which a segment's audio begins before its
+  video.
+
+Players, measured on ranges and a rolling playlist of a recording (Task 13
+of the [plan](docs/superpowers/plans/2026-11-29-m6-2-dvr.md#peers)):
+ffmpeg 8 and 6.1 play every frame of an HLS range, across a rebuild's
+timestamp reset too. ffmpeg's DASH reader plays only the first Period's
+video of an MPD with several Periods, though it goes on with the audio of
+every Period. Even inside one Period, reading video and audio together, it
+drops the last audio frame. VLC 3 and GStreamer play an HLS range of one
+session to its end; neither is trusted across a discontinuity. GStreamer's
+DASH reader joins a sliding live window only while few segments have left
+it (ruling R-B9 in [docs/REBUILD_PLAN.md](docs/REBUILD_PLAN.md)), which a
+rolling `/dvr/` MPD seldom is: use HLS there.
+
+#### Play authentication
+
+A stream with `outputs.play_auth` requires a [play token](#play-tokens)
+under `/dvr/` too, on every playlist, MPD and segment:
+`http://host:8080/dvr/cam1/index.m3u8?from=1796119200&dur=600&token=T`.
+The master's media playlist URIs, and the MPD's, carry the token, and a
+`302` of a range keeps it in its `Location`. A DVR viewer is a play session
+of its own, with `timeshift: true`, apart from the same client's live
+session. Without a good token the answer is 403 whenever the stream is in
+the config, even when it is stopped, records nothing or has its output
+off, so a 403 under `/dvr/` does not mean that a recording exists; `/live/`
+answers 404 for a stream that is not running.
+
+#### Retention
+
+A sweep runs every 10 s, for each recording by its own limits:
+
+- **By age**, on the wall clock: everything that ended more than
+  `retention_hours` ago leaves the playlists, whether the stream runs or
+  not, so a stopped stream's archive ages out too.
+- **By size**: while what the playlists can list holds more than
+  `max_size_mb`, the oldest whole chunk leaves them. The media is stored in
+  chunks of about an hour each, or of 1 GiB, or of `max_size_mb`/8 when a
+  cap is set (never under 64 MiB). The chunk being written is never
+  removed, even when it alone exceeds the cap.
+- Media that left the playlists stays on disk for a grace, so a player
+  that already has a playlist listing it can still fetch it. The grace is
+  one segment duration plus the longest rolling window, or the longest
+  range up to 15 minutes, that the recording has served since the server
+  started. When nothing has been served it is deleted at once.
+- A delete writes nothing: it works on a full disk.
+
+So the disk may hold `max_size_mb` plus one chunk plus the media of the
+grace, at most about 2 h of it. A range longer than 15 minutes that starts
+at the oldest edge may lose its first segments while it plays.
+
+#### Failures
+
+- **A full disk, or a write that fails.** The segment is dropped and
+  counted (`dropped.write` in the route below), the route's `last_error`
+  says why (never with a path), and `recording.dropped` is published once
+  per run of drops. Live HLS and DASH go on. The recorder tries again with
+  the first segment 5 s or more after the failure, and resumes by itself,
+  with a discontinuity. It never deletes media
+  to make room: retention alone does.
+- **A writer that falls behind** (at most 16 segments and 64 MiB queued)
+  drops the segment, as `dropped.queue`.
+- **A crash or a power cut.** A recording is synced every 10 s, so up to
+  the last 10 s may be lost; nothing torn is ever served, and what was
+  synced plays after the restart. No segment URL is ever served with other
+  bytes than before; only the playlists' media sequence numbers of those
+  lost seconds may name other segments than a player saw before the cut.
+- **Media ahead of the clock.** A source that bursts (an HLS pull catching
+  up) is recorded as it is packaged, and its segments are listed, and age,
+  once the wall clock reaches them. No input of the server is read faster
+  than real time by design: a VOD input is always paced.
+
+#### The recording over the API
+
+`GET /api/v1/streams/{name}/dvr` (a viewer) gives a stream's recording and
+its timeline: which times are recorded, for a timeline that a player UI
+draws as it comes.
+
+```sh
+curl -u grafana 'http://127.0.0.1:8081/api/v1/streams/cam1/dvr?from=1796112000&to=1796119200&limit=100'
+```
+
+```json
+{"enabled":true,"attached":true,"recording":true,"size_bytes":734003200,"retention_hours":24,"max_size_mb":20480,"oldest":"2026-12-01T08:00:00.120Z","newest":"2026-12-01T10:00:00.000Z","ranges":[{"from":"2026-12-01T08:00:00.120Z","to":"2026-12-01T09:12:30.040Z"},{"from":"2026-12-01T09:14:02.300Z","to":"2026-12-01T10:00:00.000Z"}],"gaps":[{"start":"2026-12-01T09:12:30.040Z","end":"2026-12-01T09:14:02.300Z"}],"truncated":false,"segments":3554,"dropped":{"queue":0,"write":0,"empty":0}}
+```
+
+- `ranges` are the recorded times, ascending: media less than 1 s apart is
+  one range. They are clipped to what retention still lists and to the
+  window `from`, `to`.
+- `gaps` are the holes between consecutive ranges, each `{start, end}`.
+  A gap says when nothing was recorded, not why. A hole comes from the
+  stream stopped or disabled, DVR turned off, a server down or restarting,
+  a rebuild or an input outage longer than 1 s, or segments dropped (a full
+  disk). The time before `oldest` is what retention removed, or came
+  before the recording began: it is never a gap.
+- `oldest` and `newest` are the start of the first range returned and the
+  end of the last; absent when none is.
+- **An outage that is going on shows as `recording: false`**, and only
+  there: its hole becomes a gap once media comes back. `recording` means
+  media is arriving: a running stream feeds the recording (`attached`),
+  and its newest media is recent. "Recent" is 1 s plus twice the largest
+  of the segment duration (at least 2 s), the longest segment recorded and
+  the longest delivery delay seen since the start (at most 60 s), so
+  `recording` stays true for at least 5 s after media stops, and a source
+  that delivers in bursts does not make it flap. The gauge
+  `openstreamer_dvr_recording` follows it.
+- `attached` turns false when the stream stops feeding the recording,
+  which can be a moment before the last segment of the session is
+  written: one more segment may still appear right after.
+- `from` and `to` are Unix seconds (absent: the whole archive), `to` after
+  `from`. `limit` is 1 to 5000 ranges, 1000 by default; with more, the
+  newest `limit` are returned, `truncated` is true, and `oldest` is then
+  the start of the oldest one returned.
+- `retention_hours` and `max_size_mb` are the archive's own limits: the
+  stream's while it records, the last ones it recorded under otherwise
+  (0 with no archive). `enabled` is the stream's own `retention_hours`
+  above 0. `size_bytes` is what the archive holds on disk, the media in
+  its grace included; `segments` counts the segments the playlists can
+  list; `dropped` counts since the server started, by reason (`queue`,
+  `write`, and `empty` for a segment with no media to record).
+- A stream that is not in the config is a 404; one without an archive (it
+  never recorded, or the server runs without `dvr.dir`) has zero counts
+  and `[]` lists. Any other query key, a key given twice or a bad value is
+  a 400. A recording still being opened after a start is a 503 with
+  `Retry-After: 1` once the route has waited 5 s for it. No route writes
+  or deletes a recording.
+
+The events `recording.started`, `recording.stopped` (with `reason`
+`dvr_off`, `stream_restarted`, `stream_stopped` or `server_stopped`) and
+`recording.dropped` (`reason` `queue` or `write`) are in [Events](#events).
+A deleted chunk and a written segment publish nothing.
+
+#### DVR metrics
+
+One series per recording opened since the start, labelled `stream` (never
+a path):
+
+- `openstreamer_dvr_recording`: 1 while `recording` is true.
+- `openstreamer_dvr_bytes`: the bytes on disk, as `size_bytes`.
+- `openstreamer_dvr_span_seconds`: from the oldest to the newest listed
+  media.
+- `openstreamer_dvr_segments_total`: segments written.
+- `openstreamer_dvr_dropped_segments_total{reason}`: `queue`, `write` or
+  `empty`.
+- `openstreamer_dvr_retired_segments_total{reason}`: segments retention
+  took out of the playlists, `age` or `size`.
+- `openstreamer_dvr_deleted_bytes_total`: bytes retention deleted.
+- `openstreamer_dvr_recoveries_total`: recoveries that cut a torn tail
+  after a crash.
 
 ### Metrics and logs
 

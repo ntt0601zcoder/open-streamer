@@ -935,7 +935,7 @@ failed every run on 1.26.11.
 | M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestM5c2aSRTFFmpeg`, `TestM5c2aWriteOnly`, `TestM5c2aNoSecretsLeak` and `TestM5c2aPlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
 | M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
 | M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestM5dTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
-| M6 | DVR and timeshift, a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform`; webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1) |
+| M6 | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates, play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestM62*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1) |
 | M6b | Console: a web UI for v2, written from scratch against the v2 API (not a port of `open-streamer-console`, which targets v1), built to static files and embedded in `openstreamer` with `go:embed`, served by the server itself (no nginx, no separate container) | M5a, M6 | Not yet planned. Proposed: an operator manages streams, outputs, assets, users' sessions and the whole config, and watches status and players, from the console alone, as the viewer and as the editor; secrets show as `xxxxx` and the mask written back keeps them (M5c2a); `make build` still works without Node. See "Console (M6b)" below |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
 | M7 | Cutover | M1–M6c | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run v2 for 7 days with no S1 or S2 finding; then v2 is merged to `main` |
@@ -1343,6 +1343,9 @@ URL's host and port only; `timeout_sec` is an input's own start limit.
 M6.1, the VOD library (done): named mounts of host directories in the
 config, an API over their files, and `<mount>://<path>` inputs, always
 looped, which are the only file input.
+M6.2, DVR and timeshift (done): a stream's live CMAF parts recorded to
+disk by a sink of its packager, kept by retention hours and an optional
+size cap, and played back under `/dvr/` over HLS fMP4 and DASH.
 M6 and the M7 soak need only M5a;
 M5b2 and M5c may run beside M6.
 Until M5b1 an input edit rebuilt the stream (R-D6), and assets were files
@@ -2638,6 +2641,183 @@ through the three routes, plays a protected stream with a minted token
 (which a viewer cannot mint), and shows the third role and `streams` in
 its users editor.
 
+M6.2, DVR and timeshift
+([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done): a stream with
+`dvr.retention_hours` records the CMAF parts and init segments of its
+packager (the ABR presentation with a ladder) to `<dvr.dir>/<stream>/`,
+through a non-blocking sink of the live packager (`live.Options.Sink`,
+`Packager.SetSink`), so DVR and live share one set of segments, timings and
+bytes (§3.4). `internal/dvr` owns the disk: one `Library` per server, one
+recording per stream directory, made of chunks of about an hour (an
+append-only `.dat`, an append-only `.idx` of CRC-framed JSON records, and a
+`.sum` once sealed), synced every 10 s and recovered after a crash. It
+plays the recording back on the media listener under `/dvr/<stream>/`,
+through M6.4's gate, over HLS fMP4 (renditions `v0`, `v1`, …, `a0`) and
+DASH: rolling (`delay`, `window`), and closed ranges (`from`, `dur`) that
+are final, with a 302 to the recorded end. Retention retires by age (the
+recording's own hours, kept in `limits.json`, so an archive whose stream
+is turned off or removed ages out by them) and by size, and deletes whole
+chunks after the RFC 8216 §6.2.2 grace, writing nothing. `GET
+/api/v1/streams/{name}/dvr` reports the archive and its recorded ranges
+and gaps; `recording.started`, `recording.stopped` and `recording.dropped`
+are published; eight `openstreamer_dvr_*` families are in `/metrics`.
+Proved by the `TestM62` scenarios of `internal/e2e` (`TestM62NoFlap`,
+`TestM62Rolling`, `TestM62Range`, `TestM62EqualsLive`, `TestM62Failover`,
+`TestM62Ladder`, `TestM62LadderChange`, `TestM62AcrossRebuild`,
+`TestM62StopStart`, `TestM62AcrossRestart`, `TestM62Kill`,
+`TestM62DiskFull`, `TestM62Retention`, `TestM62Toggle`,
+`TestM62OffKeepsArchive`, `TestM62Protected`, `TestM62Events` and
+`TestM62Peers`; `TestM62Ladder` and `TestM62LadderChange` in `make
+test-transcode`), with the dvr, live, hls, dash, conform, spec, config,
+stream, sessions, events, api and server suites.
+
+M6.2's rulings are in its plan:
+
+- R-DV1: scope and the exit criterion, eight points (conform on rolling, delayed and range playback; across a failover, a ladder, a rebuild and a restart; SIGKILL; a full disk; retention; the timeline, as amended; the gate; frozen behaviour without a `dvr` key).
+- R-DV2: what is recorded: the CMAF parts of the stream's own packager, every rung and the audio with a ladder; not the `<name>_<label>` packagers, not TS.
+- R-DV3: the recorder is a non-blocking sink of the live packager; the packagers run while HLS, DASH or DVR is on, and a DVR-only stream serves no `/live/` file.
+- R-DV4: config: `dvr.dir` (absolute, clean, not `/`, created at start, restart only, in `config.CheckPaths`) and per stream `dvr.retention_hours` (1 to 8760, 0 or absent off) and `max_size_mb` (0 or 100 to 104857600); no `enabled`, no default, no forever; a stream with DVR on a server without `dvr.dir` runs, with `last_error`.
+- R-DV5: a `dvr` edit is `live`; setting it starts the packagers if needed and attaches the sink; the hours and the cap reach the library through `Configure` after every apply.
+- R-DV6: the archive outlives its stream: each recording keeps the limits it was last recorded under in `limits.json`; turning DVR off deletes nothing; no delete route; a name used again appends to the old archive.
+- R-DV7: the on-disk format: `meta.json`, `limits.json`, `state.json`, and chunks `<20-digit seq>.dat`, `.idx`, `.sum`; records `h`, `p`, `k`, `s`, `y` (the `e` record dropped by the scope change); a newer version's chunk is refused and left as it is.
+- R-DV8: crash safety: appends, a sync every 10 s on each recording's own phase; recovery truncates a torn tail; after an unclean stop every track's `n` skips 64 and the period 1, so no URL is served with other bytes; the newest summary is kept as the counters' witness.
+- R-DV9: never block: 16 segments and 64 MiB queued at most; a drop is counted (`queue`, `write`); a failed write is retried 5 s later with a discontinuity; the recorder never deletes media.
+- R-DV10: numbering, periods and walls: `seq` with no holes, `n` per track, a period per (session, epoch) with the epoch's own mapping, so DVR's program date-times are live's; the stored parts are live's, and media time resets at a session.
+- R-DV11: routes and modes: `index.m3u8`, `v{rank}.m3u8`, `a0.m3u8`, `index.mpd`, inits and parts; rolling (`delay` 0 to 31536000, `window` 1 to 7200) and final ranges (`from`, `dur` 1 to 21600, a 302 to the recorded end that keeps every other query key); the range end rule as amended by Task 9's review.
+- R-DV12: HLS renditions, not tracks; gap entries with a map fixed at record time and an `EXTINF` of their kind's part (amended); the program date-time of a discontinuity is its segment's start (amended); a VOD playlist's target duration from its own segments (amended).
+- R-DV13: MPD rules: a Period per period; dynamic with `availabilityStartTime` = AST − 1 s + `delay` (amended); static with back-to-back Periods; `S@r` runs (amended).
+- R-DV14: retention: a sweep every 10 s by age and by size, the open chunk never retired; a grace of one target plus the longest rolling window or range (capped at 15 min) served; a delete writes nothing and removes `.idx`, `.dat`, `.sum` (amended).
+- R-DV15: who may play: a stream in the config in force, running or not, with `retention_hours` above 0 and the file's output on; through `Server.gated`, with a timeshift-aware lookup (ruling I-1).
+- R-DV16: the API route and its document (gaps `{start, end}`, as amended).
+- R-DV17: the eight metric families, labelled `stream` only.
+- R-DV18: live's past-segment grace is untouched; a rolling `/dvr/` playlist keeps its numbering across a rebuild; the M5d backlog item is reworded "without DVR".
+- R-DV19: `osconform`: `vod-final` on explicit static MPDs and VOD playlists, `timeshift-depth` opt-in, and `-time-resets` (a reset: every shared track's first DTS at or below its first DTS of the epoch before plus 1 s and at or below its last), used only by the session-crossing rows.
+- R-DV20: the tail of a session: stop the packager, `Flush`, `SetSink(nil)`, close the feed.
+- R-DV21: media ahead of the clock is recorded as packaged and listed when the wall reaches it.
+- R-DV22: the cost of a request: a body cache (1 s rolling, a final range until retention reaches it; 256 bodies and 64 MiB), 8 indexes kept per recording, single-flight index loads, a recording opened by its own writer at first use.
+- R-DV23: the recorded ranges and gaps (X12), amended by the user's scope change: no reason, no open gap; ranges merged by the 1 s rule from the chunks' existing metadata; an ongoing outage is `recording: false`.
+- R-DV24: three events, `recording.started`, `recording.stopped{reason}` and `recording.dropped{reason}`, published on `Env.Events` and from `dvr.Options.OnDrop` (ruling I-7).
+
+Facts the code settled while it ran, beyond the rulings:
+
+- **No gap reasons (the user, 2026-11-30, amending X12, R-DV16 and
+  R-DV23).** The timeline is `oldest`, `newest`, `ranges` `{from, to}`,
+  `gaps` `{start, end}` and `truncated`, derived from the `ranges` each
+  chunk's summary already holds and from the open chunk's index, with no
+  new file. There is no open gap: an outage that is going on shows only as
+  `recording: false`, and `recording` stays true until the newest media is
+  older than the open-gap threshold (1 s plus twice the largest of the
+  target, the longest indexed segment and the longest arrival lag, at most
+  60 s; so at least 5 s). `Feed.Close`'s reason feeds `recording.stopped`
+  only.
+- **`attached: false` can come before the last segment.** `Feed.Close`
+  returns before the writer has written the segment the teardown flushed,
+  so one more segment may appear after the route said `attached: false`
+  (Task 13).
+- **Who plays (I-1, Task 12).** The sessions service gained an optional
+  `TimeshiftLookup`, so a `/dvr/` request finds a stopped, disabled or
+  backing-off stream in the config in force and plays its archive under its
+  own `play_auth`; a DVR viewer is a session of its own, keyed by (served
+  name, timeshift). The gate answers before the handler, so a protected
+  stream in the config is 403 without a token under `/dvr/` even when it
+  records nothing, where `/live/` is 404 for a stream that is not running.
+- **A DVR-only stream** (HLS and DASH off) records but serves nothing
+  until an output is on (ruling M-16); with a ladder every rendition's
+  packager runs for it, though only the presentation is recorded.
+- **A rolling master drops renditions that slid out** of its window, so
+  an older master's `v1.m3u8` is a 404 once an ABR session is out of a
+  rolling window (Task 9's review).
+- **Delete order (Task 8).** `.idx`, then `.dat`, then `.sum`: a delete
+  cut short leaves a sealed chunk or a summary without an index, which
+  gives counters only.
+- **The two shared-code fixes of Task 13.** conform's `gap-duration`
+  compares a gap entry with the entries of its own kind (a video
+  rendition's gap with video entries, an audio rendition's with audio),
+  and DVR lists a gap at the duration of its kind's part, so a range
+  across a ladder change, whose last flushed segment has video and audio
+  of different lengths, passes.
+- **Requests.** A query value is canonical decimal; `dur` needs `from`;
+  `from` is at most 253402300799; a key given twice is a 400; a request
+  that waits for a recording's open past its own context is 503; the API
+  route refuses any key but `from`, `to` and `limit`, and answers 503 with
+  `Retry-After: 1` after a 5 s wait for an opening recording.
+- **Format versions.** `"v":1` is in `meta.json`, the chunk headers and
+  the summaries; `limits.json` and `state.json` carry none.
+
+Measured, on the development host (AMD Ryzen 7 3750H, 8 threads, Linux
+7.0.0-44):
+
+| What | Measured | When |
+|---|---|---|
+| `selectRun` over a 6 h range of 1 s segments in 18 chunks (`BenchmarkSelect1hChunks`/`20mChunks`, `-benchtime=20x`) | 0.54 ms with 18 chunks (277 ms before the boundary-chunk walk), 1.45 ms with 1 h chunks; a rolling 2 h selection about 2 to 3 µs | Task 9, 2026-11-30 |
+| A rolling 2 h rebuild over more sealed chunks than the 8 kept (`BenchmarkRolling2hManyChunks`, `-benchtime=50x`) | 30.3 ms and 3.02 index loads per rebuild, 0 per part (75.7 ms, 10.02 and 1.00 before `run` read uncached chunks without keeping them); one index load of 10 min (300 segments) about 6.5 ms | Task 11, 2026-11-30 |
+| A 6 h range MPD of the largest ladder | 246 KB with `S@r` runs (4.38 MB without, over M6.4's 4 MiB rewrite cap) | Task 11's review, 2026-12-01 |
+| The largest real summary | 370 KB, 35 % of the 1 MiB cap | Task 5's review, 2026-11-30 |
+| `TestM62*` (`go test -race -shuffle=on -count=1`) | 49 to 55 s on the host, 149 to 154 s under `taskset -c 0,1` | Task 13, 2026-12-01 |
+
+Peers, measured by Task 13 on 2026-12-01 (`TestM62Peers`; on the host
+ffmpeg 8.0.1 and GStreamer 1.28.2, no VLC; in `osv2-ci-peers:m4a` ffmpeg
+6.1.1, VLC 3.0.20 and GStreamer 1.24.2; each run under 30 s, killed by
+process group; the rows read `-f framecrc -` to count packets per stream,
+against conform's frames per track of the same URL). P1 is an 8 s range
+from the oldest (two epochs: the fixture's 6 s passes are epochs); P2 and
+P4 a 2 s range inside one epoch; P5 and P5d about 9 s across a rebuild
+(one time reset, three Periods):
+
+| # | Run | ffmpeg 8.0.1 (host) | ffmpeg 6.1.1 / VLC 3.0.20 / GStreamer 1.24.2 |
+|---|---|---|---|
+| P1 | `ffmpeg -i <range index.m3u8> -map 0 -c copy` | exit 0; every frame of each track (250 video + 470 audio of 720) | the same |
+| P2 | `ffmpeg -i <range index.mpd>`, one Period | exit 0; 100 of 100 video; audio 187 of 188 read with the video, 188 of 188 alone | the same |
+| P3 | `ffmpeg -t 4 -i <rolling index.m3u8?delay=6>` | exit 0; 100 video + 188 audio packets | the same |
+| P4 | VLC and GStreamer on a range `index.m3u8` of one session | GStreamer 1.28.2: to EOS, exit 0, no ERROR, both sinks get buffers; no VLC | VLC plays to the end and exits by itself, video and audio decoded; GStreamer 1.24.2 to EOS, exit 0, no ERROR |
+| P5 | `ffmpeg -i <range index.m3u8 across a rebuild>` | exit 0; every frame of both sessions (520 video + 281 audio of 801) | exit 0; every frame of both sessions (536 + 290 of 826) |
+| P5d | the same range's `index.mpd` | exit 0; 150 video (the first Period's alone), 281 audio (every Period's) of 801 | exit 0; 150 video, 281 audio of 826 |
+
+P2's missing audio frame is ffmpeg's DASH demuxer's own, on both versions:
+the MPD's audio read alone, the same parts over HLS and the parts
+concatenated into one MP4 all give 188 of 188, and no change of the MPD's
+durations or offsets changes it. P5d confirms that ffmpeg's DASH demuxer
+plays the first Period's video only, and adds that it goes on with every
+Period's audio. GStreamer's fakesink counts are not one per frame, so P4
+judges the end and the absence of an ERROR. VLC 3 and GStreamer across a
+discontinuity stay the known limit (the VLC 3 discontinuity item in the
+Backlog), and GStreamer's live DASH join limit (R-B9 as corrected by M6.4)
+applies to a rolling `/dvr/` MPD, whose window is seldom young.
+
+Out of M6.2:
+
+| Item | Where |
+|---|---|
+| HLS-TS timeshift | Not planned (R-DV2) |
+| Recording the `<name>_<label>` packagers separately | Not planned (R-DV2) |
+| A route that deletes a recording; listing archives of removed streams | Not planned: the user's decision (X3, R-DV6) |
+| "Keep forever"; a server-wide default retention | Not planned (X3) |
+| A gap's reason, and an open gap in the timeline | Not planned: the user's scope change (X12 and R-DV23 as amended) |
+| A free-space floor that stops recording | Backlog (R-DV9) |
+| An open range as an `EVENT` playlist | Backlog (R-DV11) |
+| Rebasing timestamps across sessions | Backlog (R-DV10) |
+| A packager that muxes no TS for a DVR-only stream | Backlog (R-DV2) |
+| A grace for ranges longer than 15 minutes | Backlog (R-DV14) |
+| Export of a range as one MP4 file | Backlog |
+| A lock against two servers on one `dvr.dir` | Backlog |
+| `Cache-Control` on VOD playlists and segments | Backlog |
+| Single flight per body-cache key; a cached merge of the sealed chunks' ranges | Backlog (Tasks 11 and 6) |
+| Live segments of a previous generation, without DVR | Backlog, reworded (R-DV18) |
+| An event per deleted chunk or written segment | Not planned (R-DV24) |
+| Templates and runtime streams with DVR | M6.5 (X13, its R-TP17) |
+
+What M6.5 and M6b start from is the M6.2 plan's "Hand-over", as amended:
+`spec.Stream.DVR` is a pointer (nil inherits, X13); the server's DVR
+lookups (`timeshiftInfo`, `dvrAllowed`, `Server.DVR`, `dvrStreams`) find a
+stream with `Manager.Get` and the config's streams, so a runtime stream
+must be found there, resolved, or its archive is a 404 (M6.5's R-TP17
+switches them to the resolved set); a runtime stream's archive outlives it
+and the next stream of that name appends to it. M6b draws the route's
+`ranges` and `gaps` as they come, shows an ongoing outage from
+`recording: false`, plays a range at
+`/dvr/<name>/index.m3u8?from=<unix>&dur=<s>` (with `token=` for a
+protected stream), and has no delete to offer.
+
 M2 is split in three parts:
 
 | Part | Contents |
@@ -3246,9 +3426,11 @@ Items accepted for later, not yet placed in a milestone:
     M5d too, for URL masks).
   - `stream.checkErr`'s scrub drops the `:` after a redacted RTMP stream
     key (`…/live/sexxxxx program …`); cosmetic, and before M5d too.
-  - Segments of a previous generation still 404 after a rebuild: a rebuild
-    makes a new packager, and the evicted-segment grace lives in the old
-    one (M6, DVR and timeshift).
+  - Segments of a previous generation still 404 after a rebuild, without
+    DVR: a rebuild makes a new packager, and the evicted-segment grace
+    lives in the old one. A stream with DVR closes it for the players that
+    need it: a rolling `/dvr/` playlist keeps its numbering across a
+    rebuild (M6.2's R-DV18); `/live/` stays per generation.
 
 - **M6.1's backlog** (the plan's "Out of M6.1", and the costs its rulings
   and reviews accept):
@@ -3336,6 +3518,45 @@ Items accepted for later, not yet placed in a milestone:
     generation, if a slower host misses R-SE16's 5 µs budget for a
     protected request (Tasks 1 and 6 measured 3.2 to 4.6 µs on a loaded
     host).
+
+- **M6.2's backlog** (the plan's "Out of M6.2", and the costs its rulings
+  and reviews accept):
+  - A free-space floor (`dvr.min_free_mb`) that stops recording before the
+    disk is full (R-DV9): today a full disk drops and counts segments, and
+    retention alone frees it.
+  - An open range as an `EVENT` playlist (R-DV11); rebasing timestamps
+    across sessions at record time (R-DV10), so a session boundary is no
+    timestamp reset; a packager that muxes no TS for a DVR-only stream
+    (R-DV2); a grace for ranges longer than 15 minutes (R-DV14); export of
+    a range as one MP4 file; `Cache-Control` on VOD playlists and segments.
+  - A lock against two servers on one `dvr.dir`: nothing stops two writers
+    today, and the README warns.
+  - Single flight per body-cache key: two concurrent misses of one rolling
+    key both build (Task 11's review); a burst on a cold key costs a few
+    builds, then the 1 s TTL holds.
+  - A cached merge of the sealed chunks' ranges for the timeline: today each
+    route call merges every listed chunk's summary ranges under the
+    recording's lock (Task 6's review).
+  - Re-checking at each apply that the `dvr.dir` in use, the one the
+    process started with, is still clear of the config's other paths;
+    `CheckPaths` judges the new document only, and `webhooks.file_root`
+    has the same gap (Task 12's review).
+  - Two spec clones per `/dvr/` request (the gate's lookup and
+    `dvrAllowed`); one would do (Task 12's review).
+  - One exported predicate for control and bidirectional characters in
+    paths, used by `vod`, `redact` and `config` (three copies today), and
+    `webhooks.file_root` refusing the same set as `dvr.dir` (Task 4's
+    review).
+  - Live DASH's `timeShiftBufferDepth` (target × window) falls short of
+    the span its timeline lists when segments run long or are forced
+    (`TestM3aKeyframesStop`); `osconform`'s `timeshift-depth` is opt-in
+    until it is fixed (preflight I-4).
+  - The index cache's eviction race: a load and an eviction of one chunk
+    at once can load it twice (Task 8's review; harmless).
+  - A rolling rebuild over many sealed chunks still loads the ones not
+    kept, about 6.5 ms each (Task 11's measurement), once a second per
+    rolling key; a larger index cache or summaries that carry the walls
+    would remove it.
 
 #### M3b3 deferred minors
 
