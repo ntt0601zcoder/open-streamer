@@ -121,6 +121,10 @@
 // A connection that ends on a codec change or the hub closing stays open for
 // twice the receiver's TSBPD delay plus 100 ms first, at most 5 s, so that
 // its last packets are delivered, or retransmitted, before the shutdown.
+// For the first half of its TSBPD delay it is sent a TS null packet at once
+// and every sixteenth of the delay: a receiver learns of a lost packet only
+// from a later one, so without them a loss among the stream's last packets
+// would never be repaired.
 package srtout
 
 import (
@@ -141,6 +145,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/tsstream"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
 const (
@@ -186,6 +191,8 @@ const (
 	newTimeline = media.ClockRate
 	// maxDrain bounds how long a connection that ended cleanly stays open.
 	maxDrain = 5 * time.Second
+	// minProbe bounds how often a draining connection is sent a probe.
+	minProbe = 10 * time.Millisecond
 	// statsInterval is how often the stall rule samples a connection.
 	statsInterval = 500 * time.Millisecond
 	// maxDropPercent is the share of the packets sent that the sender may
@@ -856,12 +863,7 @@ func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
 		why = endRevoked
 	}
 	if why == endCodecChange || why == endHubClosed {
-		t := time.NewTimer(drainTime(conn, s.opt.Latency))
-		select {
-		case <-ctx.Done():
-		case <-t.C:
-		}
-		t.Stop()
+		drain(ctx, conn, tsbpdDelay(conn, s.opt.Latency))
 	}
 	cancel(errDone)
 	_ = conn.Close() // ends the reader
@@ -870,17 +872,64 @@ func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
 	s.finish(name, key, &why, st)
 }
 
-// drainTime is how long a connection whose stream ended cleanly stays open
-// before it is closed: the receiver delivers a packet its TSBPD delay (the
-// larger of both sides' latencies) after it was sent and drops what it has
-// not delivered when the shutdown comes, so the last packets get twice that
-// delay plus 100 ms to be delivered, or retransmitted; at most 5 s, since a
-// caller may ask for up to 65 s of latency.
-func drainTime(conn srt.Conn, latency time.Duration) time.Duration {
+// tsbpdDelay is a connection's TSBPD delay: the larger of both sides'
+// latencies, after which the receiver delivers a packet.
+func tsbpdDelay(conn srt.Conn, latency time.Duration) time.Duration {
 	var st srt.Statistics
 	conn.Stats(&st)
-	d := max(time.Duration(st.Instantaneous.MsSendTsbPdDelay)*time.Millisecond, latency) //nolint:gosec // milliseconds of a 16-bit field
-	return min(2*d+100*time.Millisecond, maxDrain)
+	return max(time.Duration(st.Instantaneous.MsSendTsbPdDelay)*time.Millisecond, latency) //nolint:gosec // milliseconds of a 16-bit field
+}
+
+// drain holds a connection whose stream ended cleanly open before it is
+// closed, until ctx ends or for twice its TSBPD delay d plus 100 ms, at
+// most maxDrain (a caller may ask for up to 65 s of latency): the receiver
+// delivers a packet d after it was sent and drops what it has not delivered
+// when the shutdown comes, so the last packets get that long to be
+// delivered, or retransmitted.
+//
+// For the first d/2 it writes a TS null packet to conn at once and every d/16,
+// at least minProbe apart: gosrt's receiver finds a lost packet only when a
+// later one arrives, and its sender retransmits only what is asked for, so
+// these probes are what reveals a loss among the stream's last packets
+// while it can still be repaired, within d of its sending. Probes stop
+// halfway there, so that the last one is delivered well before the
+// shutdown. A probe that fails to queue is not retried: the next one does
+// the same work.
+func drain(ctx context.Context, conn io.Writer, d time.Duration) {
+	end := time.NewTimer(min(2*d+100*time.Millisecond, maxDrain))
+	defer end.Stop()
+	probing := time.NewTimer(d / 2)
+	defer probing.Stop()
+	tick := time.NewTicker(max(d/16, minProbe))
+	defer tick.Stop()
+	probe := make([]byte, mpegts.PacketSize)
+probes:
+	for cc := byte(0); ; cc = (cc + 1) & 0x0F {
+		nullPacket(probe, cc)
+		_, _ = conn.Write(probe)
+		select {
+		case <-ctx.Done():
+			return
+		case <-end.C:
+			return
+		case <-probing.C:
+			break probes
+		case <-tick.C:
+		}
+	}
+	select {
+	case <-ctx.Done():
+	case <-end.C:
+	}
+}
+
+// nullPacket fills p, one TS packet, as a null packet (PID 0x1FFF, payload
+// only) with continuity counter cc; receivers discard it.
+func nullPacket(p []byte, cc byte) {
+	p[0], p[1], p[2], p[3] = 0x47, 0x1F, 0xFF, 0x10|cc
+	for i := 4; i < len(p); i++ {
+		p[i] = 0xFF
+	}
 }
 
 // classify reports why a connection's stream ended.

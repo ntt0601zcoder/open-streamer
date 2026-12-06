@@ -298,6 +298,21 @@ func ccErrors(t *testing.T, data []byte) int {
 	}
 }
 
+// withoutNull returns a TS byte stream of whole packets without its null
+// packets (PID 0x1FFF): the probes a draining connection is sent, which are
+// not the stream's and need not all be delivered before the shutdown.
+func withoutNull(t *testing.T, data []byte) []byte {
+	t.Helper()
+	require.Zero(t, len(data)%mpegts.PacketSize, "whole TS packets")
+	out := make([]byte, 0, len(data))
+	for p := range slices.Chunk(data, mpegts.PacketSize) {
+		if p[1]&0x1F != 0x1F || p[2] != 0xFF {
+			out = append(out, p...)
+		}
+	}
+	return out
+}
+
 // readBack demuxes a TS byte stream, following PMT changes.
 func readBack(t *testing.T, data []byte) []media.Frame {
 	t.Helper()
@@ -872,6 +887,78 @@ func TestSRTLossyLink(t *testing.T) {
 	assert.Positive(t, st.Accumulated.PktRecvRetrans, "losses repaired by retransmission")
 }
 
+// The last packets of a stream that ends are repaired when lost: a receiver
+// learns of a loss only from a later packet, and after the last frame the
+// drain's probes are those packets. Every data packet of the stream's tail,
+// from its last video frame on, is dropped once; the receiver still reads
+// the stream byte-exact, by retransmission.
+func TestSRTTailLossRepaired(t *testing.T) {
+	var mu sync.Mutex
+	var sent bytes.Buffer
+	writes := 0
+	e := startWrapped(t, Options{}, func(w io.Writer) io.Writer {
+		return writerFunc(func(b []byte) (int, error) {
+			n, err := w.Write(b)
+			if err == nil {
+				mu.Lock()
+				sent.Write(b[:n])
+				writes++
+				mu.Unlock()
+			}
+			return n, err
+		})
+	})
+	written := func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return sent.Len(), writes
+	}
+	frames := looped(t, "h264_aac.ts", 1)
+	gop, rest := splitAtKey(frames, 2)
+	i := len(rest) - 1
+	for rest[i].Kind() != media.KindVideo {
+		i--
+	}
+	body, tail := rest[:i], rest[i:]
+	for _, f := range gop {
+		e.h.Write(f)
+	}
+	p := newProxy(t, e.addr)
+	// A second of latency leaves the repair time under the race detector
+	// and load: the subject is that it happens, not how fast.
+	c, err := dial(p.Addr(), "live/s", func(c *srt.Config) { c.Latency = time.Second })
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	require.Eventually(t, func() bool { return len(e.h.Stats()) == 1 }, waitFor, time.Millisecond, "subscribed")
+	var n atomic.Int64
+	ch := receive(c, &n, nil)
+	<-feed(context.Background(), e.h, body, 2)
+	require.Eventually(t, func() bool { b, _ := written(); return n.Load() == int64(b) }, waitFor, time.Millisecond,
+		"the stream before its tail delivered")
+	b0, w0 := written()
+	p.SetDropData(true)
+	for _, f := range tail {
+		e.h.Write(f)
+	}
+	require.Eventually(t, func() bool {
+		b, w := written()
+		return b > b0 && p.DataDrops() == int64(w-w0)
+	}, waitFor, time.Millisecond, "the tail's packets dropped")
+	p.SetDropData(false)
+	e.h.Close()
+	got := waitCapture(t, ch)
+	require.Error(t, got.err, "the server closed the connection")
+	mu.Lock()
+	want := slices.Clone(sent.Bytes())
+	mu.Unlock()
+	read := withoutNull(t, got.data)
+	require.True(t, bytes.Equal(want, read), "byte-exact: sent %d B, read %d B", len(want), len(read))
+	assert.Equal(t, countKind(frames, media.KindVideo), countKind(readBack(t, got.data), media.KindVideo))
+	var st srt.Statistics
+	c.Stats(&st)
+	assert.GreaterOrEqual(t, st.Accumulated.PktRecvRetrans, uint64(p.DataDrops()), "the tail repaired by retransmission")
+}
+
 // A join on a GOP whose keyframe is over 2 MB arrives whole: the replay is
 // paced, so the receiver's queue never overflows, and the viewer is not
 // ended.
@@ -1009,7 +1096,7 @@ func TestSRTLowMSS(t *testing.T) {
 			assert.GreaterOrEqual(t, st.SendQueueFull, uint64(r.fails), "every full queue retried")
 			assert.Equal(t, tc.chunk, r.most, "the connection's chunk size")
 			assert.Equal(t, tc.chunk, got.most, "one chunk per SRT packet")
-			require.True(t, bytes.Equal(r.got.Bytes(), got.data), "byte-exact: no duplicated or missing bytes")
+			require.True(t, bytes.Equal(r.got.Bytes(), withoutNull(t, got.data)), "byte-exact: no duplicated or missing bytes")
 			assert.Zero(t, ccErrors(t, got.data), "no continuity break at the receiver")
 			require.Len(t, readBack(t, got.data), 100)
 			assert.Zero(t, st.EndedStalled)
@@ -2024,7 +2111,7 @@ func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
 	mu.Lock()
 	want := slices.Clone(sent)
 	mu.Unlock()
-	read := got.data
+	read := withoutNull(t, got.data)
 	require.True(t, bytes.Equal(want, read), "byte-exact: sent %d B, read %d B", len(want), len(read))
 	assert.Equal(t, countKind(frames, media.KindVideo), countKind(readBack(t, read), media.KindVideo))
 	var st srt.Statistics
