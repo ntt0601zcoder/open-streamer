@@ -111,9 +111,17 @@ func TestCheckRefusesFiles(t *testing.T) {
 		if seam {
 			env.Open = newScript(t).Open
 		}
-		for _, u := range []string{"/srv/a.ts", "file:///srv/a.ts?loop=1", "file:/etc/passwd?x=://", "file:/etc/passwd#://"} {
+		for _, row := range []struct{ u, shown string }{
+			{"/srv/a.ts", "/srv/a.ts"},
+			{"file:///srv/a.ts?loop=1", "file:///srv/a.ts?loop=1"},
+			// A file URL with no authority shows its scheme alone
+			// (redact's rule 6).
+			{"file:/etc/passwd?x=://", "file:xxxxx"},
+			{"file:/etc/passwd#://", "file:xxxxx"},
+		} {
+			u := row.u
 			err := Check(withInputs(camSpec(), u), env)
-			require.EqualError(t, err, "stream: check: inputs[0]: ingest: parse "+u+": "+refusal+
+			require.EqualError(t, err, "stream: check: inputs[0]: ingest: parse "+row.shown+": "+refusal+
 				"; the VOD mounts are: clips, movies", "seam %v", seam)
 			require.ErrorIs(t, err, ingest.ErrFileInput)
 		}
