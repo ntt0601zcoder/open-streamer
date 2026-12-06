@@ -2275,13 +2275,17 @@
             "type": "boolean",
             "description": "The stream is kept in the config and does not run."
           },
+          "template": {
+            "type": "string",
+            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
           "inputs": {
             "type": "array",
-            "description": "The sources by priority, first highest.",
+            "description": "The sources by priority, first highest; absent or empty, the template's. The resolved stream has 1 to 8.",
             "items": {
               "$ref": "#/components/schemas/Input"
             },
-            "minItems": 1,
             "maxItems": 8
           },
           "layout": {

@@ -85,7 +85,10 @@ func TestDVRDiff(t *testing.T) {
 	assert.Equal(t, &DVR{RetentionHours: 24}, old.DVR, "Diff leaves its arguments as they were")
 
 	assert.Equal(t, with(&DVR{RetentionHours: 24}).ETag(), with(&DVR{RetentionHours: 24}).ETag(), "equal documents")
-	assert.Equal(t, with(nil).ETag(), with(&DVR{}).ETag(), "nil and empty")
+	// Frozen exception 2 (R-TP4): dvr {} is a written off value, which
+	// turns a template's DVR off, so its ETag differs from no dvr; Diff
+	// still finds the two equal (above).
+	assert.NotEqual(t, with(nil).ETag(), with(&DVR{}).ETag(), "nil and empty")
 	assert.NotEqual(t, with(nil).ETag(), with(&DVR{RetentionHours: 24}).ETag(), "on and off")
 	assert.NotEqual(t, old.ETag(), with(&DVR{RetentionHours: 24, MaxSizeMB: 2048}).ETag(), "the cap")
 }
@@ -101,7 +104,10 @@ func TestDVRCloneIsDeep(t *testing.T) {
 	c.DVR.RetentionHours++
 	assert.Equal(t, full().DVR, s.DVR, "the receiver is unchanged")
 	assert.Nil(t, Stream{}.clone().DVR, "nil stays nil")
-	assert.Nil(t, Stream{DVR: &DVR{}}.normal().DVR, "normal drops an empty DVR")
+	// Frozen exception 2 (R-TP4): normal keeps dvr {}, a written off
+	// value; Diff's effective form drops it.
+	assert.Equal(t, &DVR{}, Stream{DVR: &DVR{}}.normal().DVR, "normal keeps an empty DVR")
+	assert.Nil(t, Stream{DVR: &DVR{}}.normal().effective().DVR, "effective drops an empty DVR")
 	assert.Equal(t, &DVR{RetentionHours: 1}, Stream{DVR: &DVR{RetentionHours: 1}}.normal().DVR)
 }
 

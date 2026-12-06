@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,11 +44,14 @@ const (
 
 // Stream is one stream's document. A pointer or a nil slice is a unit the
 // document leaves out; a written off value (renditions [], audio_language
-// "", watermark {}, outputs {}) is kept apart from it, so that what is
-// written is what is encoded back.
+// "", watermark {}, outputs {}, dvr {}, layout [video, audio]) is kept
+// apart from it, so that what is written is what is encoded back, and so
+// that it turns its template's unit off (Resolve). Name, Disabled and
+// Template are the stream's own; every other field is a unit (X13).
 type Stream struct {
 	Name          string     `json:"name" yaml:"name"`
 	Disabled      bool       `json:"disabled,omitempty" yaml:"disabled,omitempty"`
+	Template      string     `json:"template,omitempty" yaml:"template,omitempty"`             // the template every unit left out comes from (Resolve); "": none
 	Inputs        []Input    `json:"inputs,omitempty" yaml:"inputs,omitempty"`                 // by priority, first highest
 	Layout        []string   `json:"layout,omitempty" yaml:"layout,omitempty"`                 // "video", "audio"; empty means both
 	AudioLanguage *string    `json:"audio_language,omitempty" yaml:"audio_language,omitempty"` // BCP 47 tag of the audio, as given; nil or "": not declared
@@ -311,8 +315,10 @@ func glued(u string) bool {
 // ETag is the document's entity tag: `"` + the first 16 hex digits of
 // redact.Tag of its JSON + `"`. Nil and empty slices are encoded alike,
 // but for renditions, where [] is a written off value: a unit left out and
-// the same unit written off have different ETags, though Diff finds them
-// equal (an edit between them changes nothing that runs). The tag is keyed with
+// the same unit written off (dvr {}, layout [video, audio] included) have
+// different ETags, though Diff finds them equal (an edit between them
+// changes nothing that runs); the tag is equal exactly when Same is. The
+// tag is keyed with
 // a key that is random per process, because a viewer gets it beside the
 // redacted document and must not be able to test guesses of the secrets
 // against it; so it is the same for the same document within one process,
@@ -411,9 +417,10 @@ func cloneInputs(in []Input) []Input {
 }
 
 // normal returns a deep copy of s with every empty slice and map nil but
-// renditions, whose [] is a written off value, a layout of video then
-// audio, which is what an empty layout means, nil, and a DVR that sets
-// nothing, which is what no DVR means, nil.
+// renditions, whose [] is a written off value. It keeps the presence of
+// every unit: dvr {} and layout [video, audio] are written off values,
+// which turn a template's unit off, and stay apart from the unit left out
+// (R-TP4). Diff folds them (effective).
 func (s Stream) normal() Stream {
 	c := s.clone()
 	c.Inputs = nilIfEmpty(c.Inputs)
@@ -424,17 +431,30 @@ func (s Stream) normal() Stream {
 		}
 	}
 	c.Layout = nilIfEmpty(c.Layout)
-	if slices.Equal(c.Layout, []string{"video", "audio"}) {
-		c.Layout = nil
-	}
 	if c.Outputs != nil {
 		c.Outputs.Push = nilIfEmpty(c.Outputs.Push)
 	}
-	if c.DVR != nil && *c.DVR == (DVR{}) {
-		c.DVR = nil
-	}
 	return c
 }
+
+// Same reports whether s and o are the same document: equal but for nil
+// and empty slices and maps (renditions excepted). A unit left out and the
+// same unit written off differ, and so do two Template values, though Diff
+// may find either edit changes nothing that runs. It is what ETag
+// compares.
+func (s Stream) Same(o Stream) bool {
+	return reflect.DeepEqual(s.normal(), o.normal())
+}
+
+// Publishes reports whether the stream reads a publisher: one of its
+// inputs is exactly PublishURL.
+func (s Stream) Publishes() bool {
+	return slices.ContainsFunc(s.Inputs, func(in Input) bool { return IsPublishURL(in.URL) })
+}
+
+// IsPublishURL reports whether u is the publish input URL: exactly
+// PublishURL, with nothing after it and the scheme in lower case.
+func IsPublishURL(u string) bool { return u == PublishURL }
 
 func nilIfEmpty[T any](s []T) []T {
 	if len(s) == 0 {

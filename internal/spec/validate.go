@@ -34,12 +34,27 @@ func (s Stream) validate() error {
 	if !ValidName(s.Name) {
 		return fmt.Errorf("name: %s is not a valid name", Quote(s.Name))
 	}
+	if s.Template != "" && !ValidName(s.Template) {
+		return fmt.Errorf("template: %s is not a valid name", Quote(s.Template))
+	}
 	if n := len(s.Inputs); n < 1 || n > MaxInputs {
 		return fmt.Errorf("inputs: %d inputs, want 1 to %d", n, MaxInputs)
 	}
+	return s.validateUnits(true)
+}
+
+// validateUnits checks s's units, inputs after their count. Each unit is
+// checked by its own rules; with whole, the rules across units too (the
+// audio language needs an audio layout, a watermark or an encoded audio
+// needs renditions), which hold of a stream but not of a template, whose
+// units a stream may replace one by one.
+func (s Stream) validateUnits(whole bool) error {
 	for i, in := range s.Inputs {
 		if err := checkURL(in.URL); err != nil {
 			return fmt.Errorf("inputs[%d].url: %w", i, err)
+		}
+		if IsPublishURL(in.URL) && slices.ContainsFunc(s.Inputs[:i], func(o Input) bool { return IsPublishURL(o.URL) }) {
+			return fmt.Errorf("inputs[%d].url: publish:// is repeated", i)
 		}
 		if err := in.checkOptions(i); err != nil {
 			return err
@@ -57,12 +72,12 @@ func (s Stream) validate() error {
 		if !media.ValidLanguage(lang) {
 			return fmt.Errorf("audio_language: %s is not a language tag (BCP 47), such as vi or en-US", Quote(lang))
 		}
-		if len(s.Layout) > 0 && !slices.Contains(s.Layout, "audio") {
+		if whole && len(s.Layout) > 0 && !slices.Contains(s.Layout, "audio") {
 			return errors.New("audio_language: the layout has no audio")
 		}
 	}
 	if s.Transcode != nil {
-		if err := s.Transcode.validate(); err != nil {
+		if err := s.Transcode.validate(whole); err != nil {
 			return fmt.Errorf("transcode.%w", err)
 		}
 	}
@@ -89,9 +104,10 @@ func (d *DVR) validate() error {
 }
 
 // validate returns an error whose text starts with the field after
-// "transcode.". A transcode without renditions, absent or [], is no
-// ladder: its audio may only be copied, and its watermark only off.
-func (t *Transcode) validate() error {
+// "transcode.". With whole, a transcode without renditions, absent or [],
+// is no ladder: its audio may only be copied, and its watermark only off.
+// Without, each of its three units is checked alone.
+func (t *Transcode) validate(whole bool) error {
 	if n := len(t.Renditions); n > MaxRenditions {
 		return fmt.Errorf("renditions: %d renditions, want 1 to %d", n, MaxRenditions)
 	}
@@ -103,7 +119,7 @@ func (t *Transcode) validate() error {
 			return fmt.Errorf("renditions[%d].label: %s is repeated", i, Quote(r.Label))
 		}
 	}
-	ladder := len(t.Renditions) > 0
+	ladder := !whole || len(t.Renditions) > 0
 	if !ladder && t.Audio != nil && !t.Audio.Copy {
 		return errors.New("audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video")
 	}
