@@ -15,7 +15,7 @@ import (
 
 // withInput is the minimal valid document with in as its only input.
 func withInput(in Input) Stream {
-	return Stream{Name: "cam", Inputs: []Input{in}, Outputs: Outputs{HLS: true}}
+	return Stream{Name: "cam", Inputs: []Input{in}, Outputs: &Outputs{HLS: true}}
 }
 
 // headerInput is an http input with the headers h.

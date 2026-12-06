@@ -78,7 +78,7 @@ func m61Error(t *testing.T, r m5aResp) (code, message string, errs []string) {
 
 // m61Spec is a stream reading in, with the given outputs.
 func m61Spec(name string, in spec.Input, out spec.Outputs) spec.Stream {
-	return spec.Stream{Name: name, Inputs: []spec.Input{in}, Outputs: out}
+	return spec.Stream{Name: name, Inputs: []spec.Input{in}, Outputs: &out}
 }
 
 // m61PutFile is PUT /api/v1/vod/<mount>/files/<rel> with body as the raw

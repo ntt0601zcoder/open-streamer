@@ -335,7 +335,7 @@ func m63Server(t *testing.T, streams, hooks string, debug bool) *m5a {
 // m63HLS is a stream of the source, served over HLS only.
 func m63HLS(t *testing.T, name string) spec.Stream {
 	t.Helper()
-	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: spec.Outputs{HLS: true}}
+	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: &spec.Outputs{HLS: true}}
 }
 
 // m63Create creates sp with a per-stream PUT.
@@ -738,7 +738,7 @@ func m63Failover(t *testing.T, k *m63Kinds) {
 	fo := spec.Stream{
 		Name:    "fo",
 		Inputs:  []spec.Input{{URL: "udp://127.0.0.1:" + strconv.Itoa(port)}},
-		Outputs: spec.Outputs{HLS: true},
+		Outputs: &spec.Outputs{HLS: true},
 	}
 	m63Create(t, m, fo)
 	waitBound(t, port)

@@ -520,7 +520,7 @@ func (e *env) seedSecrets() spec.Stream {
 	sp := spec.Stream{
 		Name:   "cam",
 		Inputs: []spec.Input{{URL: woInput}, {URL: "udp://239.0.0.1:5000"}},
-		Outputs: spec.Outputs{
+		Outputs: &spec.Outputs{
 			HLS: true, SRT: true, SRTPassphrase: woSRT,
 			Push: []spec.Push{{URL: woPush}},
 		},

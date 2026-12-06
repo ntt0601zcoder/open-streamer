@@ -165,7 +165,7 @@ func unmaskStored() Stream {
 	return Stream{
 		Name:   "cam",
 		Inputs: []Input{{URL: "rtsp://u:pw@cam/s"}, {URL: "srt://h:9000?passphrase=0123456789"}},
-		Outputs: Outputs{
+		Outputs: &Outputs{
 			HLS: true, SRT: true, SRTPassphrase: "srtpass-0123",
 			Push: []Push{{URL: keyOne}},
 		},
@@ -188,12 +188,12 @@ func TestUnmask(t *testing.T) {
 
 	// A change beside the secrets.
 	sent := stored.Redacted()
-	sent.AudioLanguage = "vi"
+	sent.AudioLanguage = Lang("vi")
 	sentBefore := sent.clone()
 	got, err := sent.Unmask(&stored)
 	require.NoError(t, err)
 	want := unmaskStored()
-	want.AudioLanguage = "vi"
+	want.AudioLanguage = Lang("vi")
 	assert.Equal(t, want, got)
 	assert.Equal(t, ChangeLive, Diff(stored, got))
 	require.NoError(t, got.Validate())

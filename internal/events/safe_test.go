@@ -108,7 +108,7 @@ func TestRedactURLMatchesStatus(t *testing.T) {
 	} {
 		s := spec.Stream{
 			Inputs:  []spec.Input{{URL: raw}},
-			Outputs: spec.Outputs{Push: []spec.Push{{URL: raw}}},
+			Outputs: &spec.Outputs{Push: []spec.Push{{URL: raw}}},
 		}.Redacted()
 		got := RedactURL(raw).String()
 		assert.Equal(t, s.Inputs[0].URL, got, raw)

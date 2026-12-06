@@ -28,12 +28,12 @@ func full() Stream {
 				{Label: "720", Height: 720, BitrateKbps: 3000, MaxBitrateKbps: 3600, BFrames: 2, Preset: "veryfast", Encoder: "x264"},
 				{Label: "360", Height: 360, BitrateKbps: 800, Encoder: "nvenc"},
 			},
-			Audio:     Audio{BitrateKbps: 128, SampleRate: 48000, Channels: 2},
+			Audio:     &Audio{BitrateKbps: 128, SampleRate: 48000, Channels: 2},
 			Watermark: &Watermark{Text: "%{localtime}", Position: "br", OpacityPct: 80, SizePct: 5, TimeZone: "Asia/Ho_Chi_Minh"},
 		},
 		Thumbnail: &Thumbnail{IntervalSec: 10, Height: 180, Quality: 75},
 		DVR:       &DVR{RetentionHours: 24, MaxSizeMB: 2048},
-		Outputs: Outputs{
+		Outputs: &Outputs{
 			HLS: true, DASH: true, HTTPTS: true, RTMP: true, RTSP: true, SRT: true, PlayAuth: true,
 			Push: []Push{{URL: "rtmp://a/live/k1"}, {URL: "srt://b:9000?streamid=x"}},
 		},
@@ -56,7 +56,7 @@ func TestDecodeStrict(t *testing.T) {
 	const minimal = `{"name":"cam","inputs":[{"url":"udp://:5000"}],"outputs":{"hls":true}}`
 	s, err := Decode(strings.NewReader(minimal))
 	require.NoError(t, err)
-	assert.Equal(t, Stream{Name: "cam", Inputs: []Input{{URL: "udp://:5000"}}, Outputs: Outputs{HLS: true}}, s)
+	assert.Equal(t, Stream{Name: "cam", Inputs: []Input{{URL: "udp://:5000"}}, Outputs: &Outputs{HLS: true}}, s)
 
 	_, err = Decode(strings.NewReader(minimal + "\n\t "))
 	require.NoError(t, err, "trailing white space is not data")
@@ -112,7 +112,7 @@ func TestRedactedUnparseable(t *testing.T) {
 	s := Stream{
 		Name:    "cam",
 		Inputs:  []Input{{URL: "rtsp://admin:p%ss@cam/s"}, {URL: "rtsp://u:pw@h:port/s"}, {URL: "udp://:5000"}},
-		Outputs: Outputs{HLS: true, Push: []Push{{URL: "rtmp://h:port/live/k"}}},
+		Outputs: &Outputs{HLS: true, Push: []Push{{URL: "rtmp://h:port/live/k"}}},
 	}
 	for _, u := range []string{s.Inputs[0].URL, s.Inputs[1].URL, s.Outputs.Push[0].URL} {
 		assert.Equal(t, "<invalid url>", redact.URL(u), u)
@@ -281,7 +281,9 @@ func TestYAMLTagsEqualJSONTags(t *testing.T) {
 }
 
 // TestETagIsKeyedAndFollowsDiff: the tag is a pure function of the
-// document within the process, equal exactly when Diff finds no change, and
+// document within the process, equal exactly when Diff finds no change among
+// documents that write the same units (an off value and the unit left out
+// differ: TestRenditionsEmptyKept), and
 // not the plain hash of the document, which a reader of the redacted
 // document could test guesses of its secrets against.
 func TestETagIsKeyedAndFollowsDiff(t *testing.T) {
@@ -316,4 +318,102 @@ func TestETagIsKeyedAndFollowsDiff(t *testing.T) {
 	sum := sha256.Sum256(b)
 	assert.NotEqual(t, `"`+hex.EncodeToString(sum[:8])+`"`, base.ETag(), "unkeyed")
 	assert.Equal(t, `"`+hex.EncodeToString(redact.Tag(b)[:8])+`"`, base.ETag())
+}
+
+// A thumbnail is on only with an interval_sec above 0 (D1): thumbnail: {}
+// is off. Its ranges are stream.Check's, on or off, not Validate's.
+func TestThumbnailOff(t *testing.T) {
+	for _, th := range []*Thumbnail{nil, {}, {Height: 180}, {Quality: 80, Height: 360}, {IntervalSec: -1}} {
+		s := full()
+		s.Thumbnail = th
+		assert.False(t, s.Thumbnails(), "%+v", th)
+	}
+	for _, th := range []*Thumbnail{{IntervalSec: 1}, {IntervalSec: 10, Height: 180}} {
+		s := full()
+		s.Thumbnail = th
+		assert.True(t, s.Thumbnails(), "%+v", th)
+	}
+	for _, th := range []*Thumbnail{{Quality: 1000}, {IntervalSec: 0, Height: 1}} {
+		s := full()
+		s.Thumbnail = th
+		require.NoError(t, s.Validate(), "%+v: stream.Check judges it", th)
+	}
+}
+
+// A stream without outputs is every output off; nothing that reads one
+// panics.
+func TestOutputsNil(t *testing.T) {
+	s := full()
+	s.Outputs = nil
+	assert.Equal(t, Outputs{}, s.Out())
+	require.NoError(t, s.Validate())
+
+	r := s.Redacted()
+	assert.Nil(t, r.Outputs)
+	assert.Nil(t, s.Clone().Outputs)
+	assert.NotEmpty(t, s.ETag())
+
+	got, err := s.Unmask(nil)
+	require.NoError(t, err)
+	assert.Nil(t, got.Outputs)
+	stored := full()
+	got, err = s.Unmask(&stored)
+	require.NoError(t, err)
+	assert.Nil(t, got.Outputs, "the stored outputs are not brought back")
+	sent := stored.Redacted()
+	got, err = sent.Unmask(&s)
+	assert.Error(t, err, "a mask with no stored outputs behind it")
+	assert.Equal(t, sent, got)
+
+	assert.Equal(t, ChangeNone, Diff(s, s.Clone()))
+	withOutputs := s.Clone()
+	withOutputs.Outputs = &Outputs{}
+	assert.Equal(t, ChangeNone, Diff(s, withOutputs))
+}
+
+// renditions [] is a written off value: the deep copies keep it apart from
+// no renditions, and so does the ETag.
+func TestRenditionsEmptyKept(t *testing.T) {
+	empty, none := full(), full()
+	empty.Transcode.Renditions = []Rendition{}
+	none.Transcode.Renditions = nil
+
+	for name, f := range map[string]func(Stream) Stream{
+		"clone":    Stream.Clone,
+		"normal":   Stream.normal,
+		"redacted": Stream.Redacted,
+	} {
+		assert.NotNil(t, f(empty).Transcode.Renditions, name)
+		assert.Empty(t, f(empty).Transcode.Renditions, name)
+		assert.Nil(t, f(none).Transcode.Renditions, name)
+	}
+	assert.NotEqual(t, empty.ETag(), none.ETag())
+	assert.Equal(t, empty.ETag(), empty.Clone().ETag())
+	assert.Equal(t, ChangeNone, Diff(empty, none), "neither is a ladder")
+}
+
+// Clone shares no pointer, slice or map with its receiver, and keeps nil
+// and non-nil apart.
+func TestCloneDeep(t *testing.T) {
+	s := full()
+	s.AudioLanguage = Lang("vi")
+	s.Inputs[0].Headers = map[string]string{"A": "b"}
+	c := s.Clone()
+	require.Equal(t, s, c)
+	assert.NotSame(t, s.AudioLanguage, c.AudioLanguage)
+	assert.NotSame(t, s.Transcode, c.Transcode)
+	assert.NotSame(t, s.Transcode.Audio, c.Transcode.Audio)
+	assert.NotSame(t, s.Transcode.Watermark, c.Transcode.Watermark)
+	assert.NotSame(t, s.Thumbnail, c.Thumbnail)
+	assert.NotSame(t, s.DVR, c.DVR)
+	assert.NotSame(t, s.Outputs, c.Outputs)
+	c.Outputs.Push[0].URL = "rtmp://other/live/k"
+	c.Inputs[0].Headers["A"] = "c"
+	c.Inputs[1].PIDs[0] = 1
+	assert.Equal(t, full().Outputs.Push, s.Outputs.Push)
+	assert.Equal(t, "b", s.Inputs[0].Headers["A"])
+	assert.Equal(t, 256, s.Inputs[1].PIDs[0])
+
+	var zero Stream
+	assert.Equal(t, zero, zero.Clone())
 }

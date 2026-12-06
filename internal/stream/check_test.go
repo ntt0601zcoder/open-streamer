@@ -28,7 +28,7 @@ func camSpec() spec.Stream {
 	return spec.Stream{
 		Name:   "cam",
 		Inputs: []spec.Input{{URL: "http://source.test/cam.ts"}},
-		Outputs: spec.Outputs{
+		Outputs: &spec.Outputs{
 			HLS: true, DASH: true, HTTPTS: true, RTMP: true, RTSP: true, SRT: true,
 		},
 	}
@@ -101,7 +101,7 @@ func TestCheck(t *testing.T) {
 			sp.Transcode = &spec.Transcode{Renditions: []spec.Rendition{{Label: "src", Copy: true}}}
 		}}, "encoding needs the transcoder"},
 		{"a copy-only ladder with copy audio and no binary", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
-			sp.Transcode = &spec.Transcode{Renditions: []spec.Rendition{{Label: "src", Copy: true}}, Audio: spec.Audio{Copy: true}}
+			sp.Transcode = &spec.Transcode{Renditions: []spec.Rendition{{Label: "src", Copy: true}}, Audio: &spec.Audio{Copy: true}}
 		}}, ""},
 		{"a height the transcoder refuses", []func(*spec.Stream, *Env){encoded, binary, func(sp *spec.Stream, _ *Env) {
 			sp.Transcode.Renditions[0].BFrames = 9
@@ -128,7 +128,7 @@ func TestCheck(t *testing.T) {
 		}}, "outputs.srt: the server's srt listener is off: set server.srt.listen"},
 		{"every listener off, and no such output on", []func(*spec.Stream, *Env){func(sp *spec.Stream, env *Env) {
 			*env = Env{}
-			sp.Outputs = spec.Outputs{HLS: true, DASH: true, HTTPTS: true}
+			sp.Outputs = &spec.Outputs{HLS: true, DASH: true, HTTPTS: true}
 		}}, ""},
 		{"a text watermark", []func(*spec.Stream, *Env){encoded, binary, watermark(spec.Watermark{Text: "live %H:%M"})}, ""},
 		{"a watermark next to a copy rung", []func(*spec.Stream, *Env){encoded, binary, func(sp *spec.Stream, _ *Env) {
@@ -136,17 +136,34 @@ func TestCheck(t *testing.T) {
 			sp.Transcode.Watermark = &spec.Watermark{Text: "x"}
 		}}, "transcode"},
 		{"a thumbnail without the binary", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
-			sp.Thumbnail = &spec.Thumbnail{}
-		}}, "thumbnail"},
+			sp.Thumbnail = &spec.Thumbnail{IntervalSec: 10}
+		}}, "thumbnail: thumbnails need the transcoder, which is not configured"},
 		{"a thumbnail out of range", []func(*spec.Stream, *Env){binary, func(sp *spec.Stream, _ *Env) {
-			sp.Thumbnail = &spec.Thumbnail{Quality: 1000}
+			sp.Thumbnail = &spec.Thumbnail{IntervalSec: 10, Quality: 1000}
 		}}, "thumbnail"},
 		{"a thumbnail", []func(*spec.Stream, *Env){binary, func(sp *spec.Stream, _ *Env) {
 			sp.Thumbnail = &spec.Thumbnail{IntervalSec: 5}
 		}}, ""},
 		{"a thumbnail on an encoded ladder", []func(*spec.Stream, *Env){encoded, binary, func(sp *spec.Stream, _ *Env) {
+			sp.Thumbnail = &spec.Thumbnail{IntervalSec: 10}
+		}}, ""},
+		// thumbnail: {} is off (D1): it needs no binary, and is still
+		// checked as written.
+		{"a thumbnail that is off, without the binary", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
 			sp.Thumbnail = &spec.Thumbnail{}
 		}}, ""},
+		{"a thumbnail that is off, with a height", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
+			sp.Thumbnail = &spec.Thumbnail{Height: 360}
+		}}, ""},
+		{"a thumbnail that is off, out of range", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
+			sp.Thumbnail = &spec.Thumbnail{Quality: 1000}
+		}}, "thumbnail: thumbnail: quality 1000 out of range 0..100"},
+		{"a thumbnail that is off, an odd height", []func(*spec.Stream, *Env){binary, func(sp *spec.Stream, _ *Env) {
+			sp.Thumbnail = &spec.Thumbnail{IntervalSec: 0, Height: 1}
+		}}, "thumbnail: thumbnail: height 1 must be even, 2..720"},
+		{"a thumbnail with a negative interval", []func(*spec.Stream, *Env){binary, func(sp *spec.Stream, _ *Env) {
+			sp.Thumbnail = &spec.Thumbnail{IntervalSec: -1}
+		}}, "thumbnail: thumbnail: interval -1 out of range 0..3600"},
 		{"a push that is not rtmp", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
 			sp.Outputs.Push = []spec.Push{{URL: "rtmp://a.test/live/" + vKey}, {URL: "http://u:" + vPass + "@h/live/" + vKey}}
 		}}, "outputs.push[1]"},

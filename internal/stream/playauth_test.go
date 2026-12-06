@@ -86,7 +86,7 @@ func TestReattachPlayAuth(t *testing.T) {
 	rebuilds := r.status("cam").Rebuilds
 
 	for _, on := range []bool{true, false, true} {
-		next := cam
+		next := cam.Clone()
 		next.Outputs.PlayAuth = on
 		require.Equal(t, outcomes("cam", "outputs"), r.replace(next), "play_auth %v", on)
 		for _, name := range served {

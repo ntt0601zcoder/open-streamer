@@ -513,7 +513,7 @@ func TestM5c1PullPush(t *testing.T) {
 	src := m5aSource(t)
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 15, 0)
 	hls := func(name, input string) spec.Stream {
-		return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: spec.Outputs{HLS: true}}
+		return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: &spec.Outputs{HLS: true}}
 	}
 
 	// (b)'s peers listen before a stream names them: each takes one
@@ -577,7 +577,7 @@ func TestM5c1PullPush(t *testing.T) {
 	// another CA. The stream it plays is named like a key, so that the
 	// redaction of the pull's URL can be seen.
 	const feed, password = "feedkey-0123456789", "hunter2-pw"
-	feedSpec := spec.Stream{Name: feed, Inputs: []spec.Input{{URL: src}}, Outputs: spec.Outputs{RTMP: true}}
+	feedSpec := spec.Stream{Name: feed, Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{RTMP: true}}
 	m.create(t, feedSpec)
 	m.running(t, feed)
 	badFront := testpeer.TLSFront(t, m.addrs.RTMP, tlstest.NewCA(t).Server(t))
@@ -893,7 +893,7 @@ func TestM5c1API(t *testing.T) {
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			ops, name := c.ops, c.name
-			sp := spec.Stream{Name: name, Inputs: []spec.Input{{URL: src}}, Outputs: spec.Outputs{HLS: true}}
+			sp := spec.Stream{Name: name, Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{HLS: true}}
 			body, err := json.Marshal(sp)
 			require.NoError(t, err)
 			path := "/api/v1/streams/" + name

@@ -763,3 +763,19 @@ func TestParseErrorsArePublic(t *testing.T) {
 	assert.NotContains(t, msg, "rawDocument")
 	assert.Contains(t, msg, "into the config document")
 }
+
+// A stream entry without outputs parses: it serves nothing, and is not a
+// protected stream, so it needs no token secret.
+func TestParseNoOutputs(t *testing.T) {
+	p := parseOK(t, head()+"streams:\n"+streamYAML("cam"))
+	require.Len(t, p.Doc.Streams, 1)
+	s := p.Doc.Streams[0]
+	assert.Nil(t, s.Outputs, "no outputs key")
+	assert.False(t, s.Out().PlayAuth)
+	assert.Equal(t, spec.Outputs{}, s.Out())
+
+	p = parseOK(t, head()+"streams:\n"+streamYAML("cam", "    outputs: {}"))
+	require.Len(t, p.Doc.Streams, 1)
+	require.NotNil(t, p.Doc.Streams[0].Outputs, "outputs {} is kept as written")
+	assert.False(t, p.Doc.Streams[0].Out().PlayAuth)
+}

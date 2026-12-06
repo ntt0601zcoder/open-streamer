@@ -14,7 +14,7 @@ import (
 
 func TestValidate(t *testing.T) {
 	require.NoError(t, full().Validate(), "the full document")
-	minimal := Stream{Name: "cam", Inputs: []Input{{URL: "udp://:5000"}}, Outputs: Outputs{HLS: true}}
+	minimal := Stream{Name: "cam", Inputs: []Input{{URL: "udp://:5000"}}, Outputs: &Outputs{HLS: true}}
 	require.NoError(t, minimal.Validate(), "the minimal document")
 
 	long := "udp://h/" + strings.Repeat("a", MaxURLBytes-len("udp://h/"))
@@ -81,7 +81,7 @@ func TestValidate(t *testing.T) {
 		{"masked input", "inputs[1].url", func(s *Stream) { s.Inputs[1].URL = "rtsp://user:xxxxx@host/a" }},
 		{"bad layout", "layout[1]", func(s *Stream) { s.Layout = []string{"video", "data"} }},
 		{"repeated layout", "layout[1]", func(s *Stream) { s.Layout = []string{"audio", "audio"} }},
-		{"no renditions", "transcode.renditions", func(s *Stream) { s.Transcode.Renditions = nil }},
+		{"no renditions, the audio encoded", "transcode.audio", func(s *Stream) { s.Transcode.Renditions = nil }},
 		{"9 renditions", "transcode.renditions", func(s *Stream) { s.Transcode.Renditions = nRungs(MaxRenditions + 1) }},
 		{"bad label", "transcode.renditions[2].label", func(s *Stream) { s.Transcode.Renditions[2].Label = "a_b" }},
 		{"empty label", "transcode.renditions[0].label", func(s *Stream) { s.Transcode.Renditions[0].Label = "" }},
@@ -127,13 +127,13 @@ func TestValidateAudioLanguage(t *testing.T) {
 	require.Len(t, long, 35)
 	for _, v := range []string{"", "vi", "EN-us", "zh-Hant-TW", long} {
 		s := full()
-		s.AudioLanguage = v
+		s.AudioLanguage = Lang(v)
 		require.NoError(t, s.Validate(), v)
-		assert.Equal(t, v, s.AudioLanguage, "kept as given")
+		assert.Equal(t, v, *s.AudioLanguage, "kept as given")
 	}
 	for _, v := range []string{`vi",URI="x`, "vi\n", "english", "x-klingon", long + "f", "e"} {
 		s := full()
-		s.AudioLanguage = v
+		s.AudioLanguage = Lang(v)
 		err := s.Validate()
 		if assert.Error(t, err, v) {
 			assert.Equal(t, "spec: validate: audio_language: "+Quote(v)+" is not a language tag (BCP 47), such as vi or en-US", err.Error(), v)
@@ -143,7 +143,7 @@ func TestValidateAudioLanguage(t *testing.T) {
 	s := full()
 	s.Layout = []string{"video"}
 	require.NoError(t, s.Validate(), "no audio, no language")
-	s.AudioLanguage = "vi"
+	s.AudioLanguage = Lang("vi")
 	err := s.Validate()
 	if assert.Error(t, err) {
 		assert.Equal(t, "spec: validate: audio_language: the layout has no audio", err.Error())
@@ -240,7 +240,7 @@ func TestQuote(t *testing.T) {
 	assert.Equal(t, `"`+strings.Repeat("x", 63)+`"…`, Quote(strings.Repeat("x", 63)+"é!"), "no half rune")
 
 	named := func(name string) Stream {
-		return Stream{Name: name, Inputs: []Input{{URL: "udp://:5000"}}, Outputs: Outputs{HLS: true}}
+		return Stream{Name: name, Inputs: []Input{{URL: "udp://:5000"}}, Outputs: &Outputs{HLS: true}}
 	}
 	long := named("cam")
 	long.Name = strings.Repeat("x", 100_000)
@@ -389,4 +389,112 @@ func TestCheckHeaderMap(t *testing.T) {
 	assert.Equal(t, "p", HeaderFieldIn("p", "a b"))
 	assert.Equal(t, "p", HeaderFieldIn("p", strings.Repeat("n", MaxHeaderNameBytes+1)))
 	assert.Equal(t, HeaderField(4, "X-A"), HeaderFieldIn("inputs[4].headers", "X-A"))
+}
+
+// The transcode block is three units: renditions, audio and watermark. A
+// transcode without renditions (absent or []) is no ladder: it takes a copy
+// audio or none, and a watermark that is off or none.
+func TestValidateTranscodeUnits(t *testing.T) {
+	passthrough := func(tr *Transcode) Stream {
+		s := full()
+		s.Transcode = tr
+		return s
+	}
+	ok := map[string]*Transcode{
+		"renditions [] alone":            {Renditions: []Rendition{}},
+		"renditions [] and a copy audio": {Renditions: []Rendition{}, Audio: &Audio{Copy: true}},
+		"no renditions and a copy audio": {Audio: &Audio{Copy: true}},
+		"nothing":                        {},
+	}
+	for name, tr := range ok {
+		s := passthrough(tr)
+		require.NoError(t, s.Validate(), name)
+		assert.Nil(t, s.Ladder(), name)
+		assert.Equal(t, []string{"cam"}, s.Served(), name)
+	}
+
+	s := passthrough(&Transcode{Renditions: []Rendition{}, Audio: &Audio{BitrateKbps: 128}})
+	require.EqualError(t, s.Validate(),
+		"spec: validate: transcode.audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video")
+	s = passthrough(&Transcode{Audio: &Audio{}})
+	require.EqualError(t, s.Validate(),
+		"spec: validate: transcode.audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video",
+		"audio {} encodes with the defaults")
+	s = passthrough(&Transcode{Renditions: []Rendition{}, Watermark: &Watermark{Text: "x"}})
+	require.EqualError(t, s.Validate(), "spec: validate: transcode.watermark: needs transcode.renditions")
+	s = passthrough(&Transcode{Watermark: &Watermark{Image: "logo.png"}})
+	require.EqualError(t, s.Validate(), "spec: validate: transcode.watermark: needs transcode.renditions")
+
+	// A copy audio that sets other fields is accepted, as at HEAD (D4).
+	s = full()
+	s.Transcode.Audio = &Audio{Copy: true, BitrateKbps: 128}
+	require.NoError(t, s.Validate())
+
+	// A ladder without an audio key encodes with the defaults.
+	s = full()
+	s.Transcode.Audio = nil
+	require.NoError(t, s.Validate())
+	assert.Equal(t, Audio{}, s.AudioOf())
+
+	s = full()
+	for i := range MaxRenditions + 1 - len(s.Transcode.Renditions) {
+		s.Transcode.Renditions = append(s.Transcode.Renditions, Rendition{Label: "c" + strconv.Itoa(i), Copy: true})
+	}
+	require.EqualError(t, s.Validate(), "spec: validate: transcode.renditions: 9 renditions, want 1 to 8")
+}
+
+// transcode.watermark {} is off: valid with or without renditions, and it
+// draws nothing. A watermark that sets other fields and neither text nor
+// image is refused.
+func TestValidateWatermarkOff(t *testing.T) {
+	s := full()
+	s.Transcode.Watermark = &Watermark{}
+	require.NoError(t, s.Validate(), "with renditions")
+	assert.False(t, s.Watermarked())
+	assert.Nil(t, s.Assets())
+
+	s.Transcode = &Transcode{Renditions: []Rendition{}, Watermark: &Watermark{}}
+	require.NoError(t, s.Validate(), "renditions []")
+	s.Transcode = &Transcode{Watermark: &Watermark{}}
+	require.NoError(t, s.Validate(), "no renditions key")
+
+	s = full()
+	assert.True(t, s.Watermarked())
+	s.Transcode.Watermark = &Watermark{Image: "logo.png"}
+	assert.True(t, s.Watermarked())
+	s.Transcode = nil
+	assert.False(t, s.Watermarked())
+
+	s = full()
+	s.Transcode.Watermark = &Watermark{Position: "tr"}
+	require.EqualError(t, s.Validate(), "spec: validate: transcode.watermark: set exactly one of text and image, or nothing")
+	s.Transcode = &Transcode{Watermark: &Watermark{Position: "tr"}}
+	require.EqualError(t, s.Validate(), "spec: validate: transcode.watermark: set exactly one of text and image, or nothing", "alone")
+}
+
+// audio_language is a pointer: nil and "" declare none; a set tag is
+// checked as at HEAD.
+func TestLanguagePointer(t *testing.T) {
+	s := full()
+	s.AudioLanguage = nil
+	require.NoError(t, s.Validate())
+	assert.Empty(t, s.Language())
+	s.AudioLanguage = Lang("")
+	require.NoError(t, s.Validate())
+	assert.Empty(t, s.Language())
+	s.Layout = []string{"video"}
+	require.NoError(t, s.Validate(), `"" with a layout without audio`)
+
+	s = full()
+	s.AudioLanguage = Lang("vi")
+	require.NoError(t, s.Validate())
+	assert.Equal(t, "vi", s.Language())
+
+	s.AudioLanguage = Lang("xx-!!")
+	require.EqualError(t, s.Validate(),
+		`spec: validate: audio_language: "xx-!!" is not a language tag (BCP 47), such as vi or en-US`)
+
+	tag := Lang("en")
+	*tag = "fr"
+	assert.Equal(t, "fr", *tag, "Lang returns a pointer of its own")
 }

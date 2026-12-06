@@ -2187,7 +2187,7 @@ func TestM64EventFlood(t *testing.T) {
 	m := m64Server(t, m64Opt{sessions: m64Secrets(), hooks: m63Hooks(root,
 		m64FileTarget("all", all, ""), m64FileTarget("ses", ses, `["session.*"]`))})
 	port := freeUDPPort(t)
-	fo := spec.Stream{Name: "fo", Inputs: []spec.Input{{URL: "udp://127.0.0.1:" + strconv.Itoa(port)}}, Outputs: spec.Outputs{HLS: true}}
+	fo := spec.Stream{Name: "fo", Inputs: []spec.Input{{URL: "udp://127.0.0.1:" + strconv.Itoa(port)}}, Outputs: &spec.Outputs{HLS: true}}
 	m63Create(t, m, fo)
 	waitBound(t, port)
 	stop := m5dSendLoop(t, port, fixtureBytes(t, "h264_aac.ts"))

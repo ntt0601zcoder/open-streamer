@@ -170,7 +170,7 @@ func (s *Server) collectSessions(w *metrics.Writer) {
 			continue
 		}
 		counts := s.sessions.Counts(sp.Name)
-		for _, o := range onOutputs(sp.Outputs) {
+		for _, o := range onOutputs(sp.Out()) {
 			w.Gauge("openstreamer_stream_sessions", "Live play sessions of a stream, by output.", float64(counts[o]),
 				metrics.L("stream", sp.Name), metrics.L("output", string(o)))
 		}

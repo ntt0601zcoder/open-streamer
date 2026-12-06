@@ -106,7 +106,7 @@ func camSpec(wm *spec.Watermark) spec.Stream {
 			Renditions: []spec.Rendition{{Label: "720", Height: 720, BitrateKbps: 1000}},
 			Watermark:  wm,
 		},
-		Outputs: spec.Outputs{HLS: true},
+		Outputs: &spec.Outputs{HLS: true},
 	}
 }
 

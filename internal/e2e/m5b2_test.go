@@ -111,8 +111,8 @@ func TestM5b2AudioLanguage(t *testing.T) {
 	cam := spec.Stream{
 		Name:          "cam",
 		Inputs:        []spec.Input{{URL: m5b1Clip(t, ffmpeg)}},
-		Outputs:       spec.Outputs{HLS: true, DASH: true, HTTPTS: true},
-		AudioLanguage: "vi",
+		Outputs:       &spec.Outputs{HLS: true, DASH: true, HTTPTS: true},
+		AudioLanguage: spec.Lang("vi"),
 	}
 	m5b1Create(t, m, cam)
 	m.running(t, "cam")
@@ -170,7 +170,7 @@ func TestM5b2AudioLanguage(t *testing.T) {
 
 	// "vi" to "en": the first master and MPD fetched after the answer carry
 	// it (R-L5), and within 5 s both reads report it alone.
-	cam.AudioLanguage = "en"
+	cam.AudioLanguage = spec.Lang("en")
 	m5b1Put(t, m, cam, "live")
 	r.edited()
 	edited := time.Now()
@@ -188,7 +188,7 @@ func TestM5b2AudioLanguage(t *testing.T) {
 	time.Sleep(2 * time.Second)
 
 	// "en" to none.
-	cam.AudioLanguage = ""
+	cam.AudioLanguage = nil
 	m5b1Put(t, m, cam, "live")
 	r.edited()
 	hlsText, dashText = bodies()
@@ -231,8 +231,8 @@ func TestM5b2AudioLanguageLadder(t *testing.T) {
 	ffprobe := testpeer.Require(t, "ffprobe")
 	m, _ := m5b1Server(t, bin, false, server.Options{})
 	cam := m5b1Ladder(m5b1Clip(t, ffmpeg), 180, 120)
-	cam.Outputs = spec.Outputs{HLS: true, DASH: true}
-	cam.AudioLanguage = "vi"
+	cam.Outputs = &spec.Outputs{HLS: true, DASH: true}
+	cam.AudioLanguage = spec.Lang("vi")
 	m5b1Create(t, m, cam)
 	m.running(t, "cam")
 	m.listed(t, "cam", 2)
@@ -262,7 +262,7 @@ func TestM5b2AudioLanguageLadder(t *testing.T) {
 	m5b2Reads(t, m.url(stream.OutDASH, "cam"), "vi", []string{"vi"})
 
 	// Our own pull of that master (Review Focus 2).
-	m5b1Create(t, m, spec.Stream{Name: "pull", Inputs: []spec.Input{{URL: master}}, Outputs: spec.Outputs{HTTPTS: true}})
+	m5b1Create(t, m, spec.Stream{Name: "pull", Inputs: []spec.Input{{URL: master}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	tap := m.tap(t, "pull")
 	var video, sound int
 	m5aUntil(t, 15*time.Second, func() bool {

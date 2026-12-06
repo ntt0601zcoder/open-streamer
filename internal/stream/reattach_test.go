@@ -162,7 +162,7 @@ func TestSupervisorPushEdit(t *testing.T) {
 	}, waitFor, time.Millisecond)
 	h := s.View().Single["cam"]
 
-	next := sp
+	next := sp.Clone()
 	next.Outputs.Push = []spec.Push{{URL: urls["b"]}, {URL: urls["c"]}}
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(next)))
 	require.Eventually(t, func() bool { return len(sinks["a"].Ends()) == 1 }, waitFor, time.Millisecond, "A's connection did not end")
@@ -173,7 +173,7 @@ func TestSupervisorPushEdit(t *testing.T) {
 	require.Eventually(t, func() bool { return pushStats(t, s, urls["c"]).State == "publishing" }, waitFor, time.Millisecond)
 
 	// A reordering is an outputs edit that touches no push.
-	reordered := next
+	reordered := next.Clone()
 	reordered.Outputs.Push = []spec.Push{{URL: urls["c"]}, {URL: urls["b"]}}
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(reordered)))
 	assert.Equal(t, pushID("cam", urls["c"]), s.Status().Pushes[0].ID)
@@ -241,7 +241,7 @@ func TestReattachPassphrase(t *testing.T) {
 	srts := []*tapper{tap(t, h, "srt a"), tap(t, h, "srt b")}
 
 	for _, passphrase := range []string{"p1-0123456789", "p2-0123456789", ""} {
-		next := sp
+		next := sp.Clone()
 		next.Outputs.SRTPassphrase = passphrase
 		require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(next)), "to %q", passphrase)
 		at := lastPublished()
@@ -263,14 +263,14 @@ func TestReattachPassphrase(t *testing.T) {
 	}
 
 	// The passphrase is kept and only a push changes: no session ends.
-	keep := sp
+	keep := sp.Clone()
 	keep.Outputs.SRTPassphrase = "p3-0123456789"
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(keep)))
 	for _, tp := range srts {
 		require.Eventually(t, tp.closed, waitFor, time.Millisecond)
 	}
 	srts = []*tapper{tap(t, h, "srt a"), tap(t, h, "srt b")}
-	push := keep
+	push := keep.Clone()
 	push.Outputs.Push = []spec.Push{{URL: sink.URL("live/" + vKey + "p")}}
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(push)))
 	require.Eventually(t, func() bool { return len(sink.Requests()) == 1 }, waitFor, time.Millisecond, "the push did not start")
@@ -281,7 +281,7 @@ func TestReattachPassphrase(t *testing.T) {
 
 	// SRT turned off with the passphrase removed: off() ends the SRT
 	// sessions, and a new one is refused.
-	srtOff := push
+	srtOff := push.Clone()
 	srtOff.Outputs.SRT, srtOff.Outputs.SRTPassphrase = false, ""
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(srtOff)))
 	for _, tp := range srts {
@@ -314,7 +314,7 @@ func TestReattachPassphrase(t *testing.T) {
 		rungOther[name] = tap(t, rh, "rtsp "+name)
 		rungSRT[name].more(t, 5)
 	}
-	next := lsp
+	next := lsp.Clone()
 	next.Outputs.SRTPassphrase = "p4-0123456789"
 	require.Equal(t, spec.ChangeOutputs, answer(t, ls.Submit(next)))
 	for _, name := range rungs {

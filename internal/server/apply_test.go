@@ -46,7 +46,7 @@ func testParse(t *testing.T, text string) config.Parsed {
 
 // specOf is the spec of streamYAML(name, …) with the outputs out.
 func specOf(name string, out spec.Outputs) spec.Stream {
-	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: "rtmp://src.example/live/" + name}}, Outputs: out}
+	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: "rtmp://src.example/live/" + name}}, Outputs: &out}
 }
 
 // shownText is text as the API shows it: config.Mask of it.
@@ -278,7 +278,7 @@ func TestStoppedStreamStartsLater(t *testing.T) {
 	}
 	t.Run("the reason names what is in the way now", func(t *testing.T) {
 		s := blocked(t)
-		u0 := spec.Stream{Name: "u0", Inputs: []spec.Input{{URL: "udp://127.0.0.1:" + udp}}, Outputs: spec.Outputs{HLS: true}}
+		u0 := spec.Stream{Name: "u0", Inputs: []spec.Input{{URL: "udp://127.0.0.1:" + udp}}, Outputs: &spec.Outputs{HLS: true}}
 		_, etag := s.ConfigText()
 		res, err := s.PutConfig(bg, []byte(baseText(pair("u0"), pair("u2"))), etag)
 		require.NoError(t, err)
@@ -1350,7 +1350,7 @@ func woStream() spec.Stream {
 	return spec.Stream{
 		Name:   "cam",
 		Inputs: []spec.Input{{URL: woInput}, {URL: "rtmp://src.example/live/cam"}},
-		Outputs: spec.Outputs{
+		Outputs: &spec.Outputs{
 			HLS: true, SRT: true, SRTPassphrase: woSRT,
 			Push: []spec.Push{{URL: woPush}},
 		},
@@ -1428,7 +1428,7 @@ func TestPutStreamKeepsSecrets(t *testing.T) {
 	st, ok := s.Status("cam")
 	require.True(t, ok)
 	rebuilds := st.Rebuilds
-	got.AudioLanguage = "vi"
+	got.AudioLanguage = spec.Lang("vi")
 	res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, got), "If-Match", e)
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	applied, shown := putAnswer(t, res)
@@ -1446,7 +1446,7 @@ func TestPutStreamKeepsSecrets(t *testing.T) {
 	assert.Equal(t, gen, s.generation("cam"))
 	stored, _ := s.Get("cam")
 	want := woStream()
-	want.AudioLanguage = "vi"
+	want.AudioLanguage = spec.Lang("vi")
 	assert.Equal(t, spec.ChangeNone, spec.Diff(want, stored))
 
 	// The answer's ETag is the next GET's, and the next If-Match.
@@ -1454,7 +1454,7 @@ func TestPutStreamKeepsSecrets(t *testing.T) {
 	assert.Equal(t, e2, res.header.Get("ETag"))
 	assert.NotEqual(t, e, e2)
 	next := decodeStream(t, b2)
-	next.AudioLanguage = "en"
+	next.AudioLanguage = spec.Lang("en")
 	res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, next), "If-Match", res.header.Get("ETag"))
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", b2, "If-Match", e2)
@@ -1527,7 +1527,7 @@ func TestPutStreamMaskMoved(t *testing.T) {
 		require.Len(t, sp.Outputs.Push, 2)
 		require.Equal(t, sp.Outputs.Push[0].URL, sp.Outputs.Push[1].URL, "the two redact alike")
 
-		sp.AudioLanguage = "vi"
+		sp.AudioLanguage = spec.Lang("vi")
 		res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, sp))
 		require.Equal(t, http.StatusOK, res.code, res.body)
 		file := s.fileText()
@@ -1633,10 +1633,10 @@ func TestPutStreamMaskRace(t *testing.T) {
 				// the file, under contention with the real writers.
 				b, e := s.getCam()
 				sp := decodeStream(t, b)
-				if sp.AudioLanguage == "" {
-					sp.AudioLanguage = "vi"
+				if sp.Language() == "" {
+					sp.AudioLanguage = spec.Lang("vi")
 				} else {
-					sp.AudioLanguage = ""
+					sp.AudioLanguage = nil
 				}
 				// Half of them with If-Match, which a real write between
 				// the read and the write turns into 412; the others
@@ -1684,7 +1684,7 @@ func TestConfigMaskIsLazy(t *testing.T) {
 	// A stream write publishes a new text and masks nothing.
 	b, e := s.getCam()
 	sp := decodeStream(t, b)
-	sp.AudioLanguage = "vi"
+	sp.AudioLanguage = spec.Lang("vi")
 	res := s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, sp), "If-Match", e)
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	second := s.state.Load().shown
@@ -1847,14 +1847,14 @@ func TestNestedAndGluedURLsWriteBack(t *testing.T) {
 			// The stream route: the shown form with a change beside it.
 			body, etag := s.getCam()
 			edit := decodeStream(t, body)
-			edit.AudioLanguage = "vi"
+			edit.AudioLanguage = spec.Lang("vi")
 			res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, edit), "If-Match", etag)
 			require.Equal(t, http.StatusOK, res.code, res.body)
 			clean("the answer to the masked write", res.body)
 			stored, ok := s.Get("cam")
 			require.True(t, ok)
 			assert.Equal(t, c.stored, stored.Inputs[0].URL)
-			assert.Equal(t, "vi", stored.AudioLanguage)
+			assert.Equal(t, "vi", stored.Language())
 
 			// The config route: the masked text with a stream added.
 			cfg = s.do(http.MethodGet, "/api/v1/config", "ops", "")
@@ -1871,7 +1871,7 @@ func TestNestedAndGluedURLsWriteBack(t *testing.T) {
 			// Moved to a stream that does not hold it: 422 by both
 			// routes, and the file is as it was.
 			file := s.fileText()
-			moved := spec.Stream{Name: "other", Inputs: []spec.Input{{URL: c.shown}}, Outputs: spec.Outputs{HLS: true}}
+			moved := spec.Stream{Name: "other", Inputs: []spec.Input{{URL: c.shown}}, Outputs: &spec.Outputs{HLS: true}}
 			res = s.do(http.MethodPut, "/api/v1/streams/other", "ops", jsonOf(t, moved))
 			assert.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
 			assert.Contains(t, res.body, "holds the redaction mask")

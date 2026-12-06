@@ -299,7 +299,7 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 		}
 		// A protected stream cannot be served without a secret to verify
 		// its tokens (R-SE3): the entry fails as one that fails Validate.
-		if s.Outputs.PlayAuth && raw.Sessions.TokenSecret == "" {
+		if s.Out().PlayAuth && raw.Sessions.TokenSecret == "" {
 			skipped = append(skipped, fmt.Errorf("%s: line %d: outputs.play_auth: needs sessions.token_secret", ref, e.Line))
 			continue
 		}

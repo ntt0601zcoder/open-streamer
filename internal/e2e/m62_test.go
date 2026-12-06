@@ -124,7 +124,7 @@ func m62Cam(t *testing.T) spec.Stream {
 	return spec.Stream{
 		Name:    m62Name,
 		Inputs:  []spec.Input{{URL: m5aSource(t)}},
-		Outputs: spec.Outputs{HLS: true, DASH: true},
+		Outputs: &spec.Outputs{HLS: true, DASH: true},
 		DVR:     &spec.DVR{RetentionHours: 24},
 	}
 }
@@ -1289,7 +1289,7 @@ func m62Ladder() *spec.Transcode {
 			{Label: "360", Height: 360, BitrateKbps: 800, Encoder: "x264"},
 			{Label: "180", Height: 180, BitrateKbps: 300},
 		},
-		Audio: spec.Audio{BitrateKbps: 128},
+		Audio: &spec.Audio{BitrateKbps: 128},
 	}
 }
 

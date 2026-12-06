@@ -24,7 +24,7 @@ func dvrStreams(streams []spec.Stream) map[string]dvr.Stream {
 		}
 		out[sp.Name] = dvr.Stream{
 			Limits:        dvr.Limits{RetentionHours: sp.DVR.RetentionHours, MaxBytes: int64(sp.DVR.MaxSizeMB) << 20},
-			AudioLanguage: sp.AudioLanguage,
+			AudioLanguage: sp.Language(),
 		}
 	}
 	return out
@@ -93,13 +93,14 @@ func (s *Server) dvrAllowed(stream, file string) bool {
 	if !ok || !sp.Recorded() {
 		return false
 	}
+	out := sp.Out()
 	switch {
 	case strings.HasSuffix(file, ".m3u8"):
-		return sp.Outputs.HLS
+		return out.HLS
 	case strings.HasSuffix(file, ".mpd"):
-		return sp.Outputs.DASH
+		return out.DASH
 	}
-	return sp.Outputs.HLS || sp.Outputs.DASH
+	return out.HLS || out.DASH
 }
 
 // timeshiftInfo is the sessions service's lookup of a /dvr/ request and session (I-1): the stream of the config in
@@ -114,7 +115,7 @@ func (s *Server) timeshiftInfo(served string) (sessions.Info, bool) {
 	if !ok {
 		return sessions.Info{}, false
 	}
-	return sessions.Info{Stream: sp.Name, PlayAuth: sp.Outputs.PlayAuth}, true
+	return sessions.Info{Stream: sp.Name, PlayAuth: sp.Out().PlayAuth}, true
 }
 
 // DVR returns a stream's recording and its timeline within [from, to] (zero: unbounded), at most limit ranges

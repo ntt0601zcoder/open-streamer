@@ -611,7 +611,7 @@ func TestM5c2bFFmpeg(t *testing.T) {
 
 // m5c2bHLS is a stream that pulls input and serves HLS.
 func m5c2bHLS(name, input string) spec.Stream {
-	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: spec.Outputs{HLS: true}}
+	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: &spec.Outputs{HLS: true}}
 }
 
 // m5c2bConform requires that conform reads 4 s of the HLS-TS playlist of
@@ -658,7 +658,7 @@ func TestM5c2bPull(t *testing.T) {
 	t.Parallel()
 	defer m5c1Budget(t, time.Now(), 90*time.Second)
 	src := m5aSource(t)
-	cam := spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: src}}, Outputs: spec.Outputs{RTSP: true}}
+	cam := spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{RTSP: true}}
 
 	m := m5c2bServer(t, false)
 	m.create(t, cam)
@@ -830,7 +830,7 @@ func TestM5c2bNoKeysLeak(t *testing.T) {
 	defer m5c1Budget(t, time.Now(), 90*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "tls", "tcp")
 	m := m5c2bServer(t, true)
-	m.create(t, spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: spec.Outputs{RTSP: true}})
+	m.create(t, spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: &spec.Outputs{RTSP: true}})
 	m.running(t, "cam")
 	camURL := m.tlsURL(stream.OutRTSP, "cam")
 

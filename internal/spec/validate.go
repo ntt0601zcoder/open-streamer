@@ -53,9 +53,9 @@ func (s Stream) validate() error {
 			return fmt.Errorf("layout[%d]: %s is repeated", i, Quote(l))
 		}
 	}
-	if s.AudioLanguage != "" {
-		if !media.ValidLanguage(s.AudioLanguage) {
-			return fmt.Errorf("audio_language: %s is not a language tag (BCP 47), such as vi or en-US", Quote(s.AudioLanguage))
+	if lang := s.Language(); lang != "" {
+		if !media.ValidLanguage(lang) {
+			return fmt.Errorf("audio_language: %s is not a language tag (BCP 47), such as vi or en-US", Quote(lang))
 		}
 		if len(s.Layout) > 0 && !slices.Contains(s.Layout, "audio") {
 			return errors.New("audio_language: the layout has no audio")
@@ -71,7 +71,7 @@ func (s Stream) validate() error {
 			return fmt.Errorf("dvr.%w", err)
 		}
 	}
-	return s.Outputs.validate()
+	return s.Out().validate()
 }
 
 // validate returns an error whose text starts with the field after "dvr.".
@@ -88,8 +88,11 @@ func (d *DVR) validate() error {
 	return nil
 }
 
+// validate returns an error whose text starts with the field after
+// "transcode.". A transcode without renditions, absent or [], is no
+// ladder: its audio may only be copied, and its watermark only off.
 func (t *Transcode) validate() error {
-	if n := len(t.Renditions); n < 1 || n > MaxRenditions {
+	if n := len(t.Renditions); n > MaxRenditions {
 		return fmt.Errorf("renditions: %d renditions, want 1 to %d", n, MaxRenditions)
 	}
 	for i, r := range t.Renditions {
@@ -100,9 +103,16 @@ func (t *Transcode) validate() error {
 			return fmt.Errorf("renditions[%d].label: %s is repeated", i, Quote(r.Label))
 		}
 	}
+	ladder := len(t.Renditions) > 0
+	if !ladder && t.Audio != nil && !t.Audio.Copy {
+		return errors.New("audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video")
+	}
 	if t.Watermark != nil {
 		if err := t.Watermark.validate(); err != nil {
 			return fmt.Errorf("watermark%w", err)
+		}
+		if !ladder && *t.Watermark != (Watermark{}) {
+			return errors.New("watermark: needs transcode.renditions")
 		}
 	}
 	return nil
@@ -138,10 +148,14 @@ func (r Rendition) validate() error {
 }
 
 // validate returns an error whose text starts with the field after
-// "watermark": ".image: ...", or ": ..." for the whole watermark.
+// "watermark": ".image: ...", or ": ..." for the whole watermark. A
+// watermark that sets nothing is off, and valid.
 func (w *Watermark) validate() error {
+	if *w == (Watermark{}) {
+		return nil
+	}
 	if (w.Text == "") == (w.Image == "") {
-		return fmt.Errorf(": set exactly one of text and image")
+		return fmt.Errorf(": set exactly one of text and image, or nothing")
 	}
 	if w.Image != "" && !imageRE.MatchString(w.Image) {
 		return fmt.Errorf(".image: %s is not a png or jpeg asset name", Quote(w.Image))

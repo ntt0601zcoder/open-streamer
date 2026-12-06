@@ -338,15 +338,18 @@ func (m *Manager) plan(set Set) ([]step, error) {
 	var touched []spec.Stream           // created or changed, and enabled: judged below
 	var retries []int                   // the steps of the unchanged streams left stopped: tried below
 	for _, name := range names {
-		old, sp := cur[name], fresh[name]
+		old, raw := cur[name], fresh[name]
 		_, stays := fresh[name]
+		// Every spec held, and every one compared with one held, is a
+		// cloneSpec: its Outputs is never nil.
+		sp := cloneSpec(raw)
 		st := step{name: name, old: old}
 		had := old != nil && old.sup != nil
 		switch {
 		case !stays:
 			st.act, st.applied = actDrop, appliedDeleted
 		case old == nil:
-			st.sp, st.act, st.applied = cloneSpec(sp), actStart, appliedCreated
+			st.sp, st.act, st.applied = sp, actStart, appliedCreated
 			if sp.Disabled {
 				st.act = actSet
 			}
@@ -363,11 +366,11 @@ func (m *Manager) plan(set Set) ([]step, error) {
 			}
 		case sp.Disabled:
 			// It is, or stays, without a supervisor.
-			st.sp, st.act, st.applied = cloneSpec(sp), actSet, appliedStopped
+			st.sp, st.act, st.applied = sp, actSet, appliedStopped
 		case !had:
-			st.sp, st.act, st.applied = cloneSpec(sp), actStart, appliedStarted
+			st.sp, st.act, st.applied = sp, actStart, appliedStarted
 		default:
-			st.sp, st.act = cloneSpec(sp), actSubmit
+			st.sp, st.act = sp, actSubmit
 			switch spec.Diff(old.sp, sp) {
 			case spec.ChangeNone, spec.ChangeOutputs: // ChangeNone has its own case above
 				st.applied = appliedOutputs
@@ -645,7 +648,7 @@ func (m *Manager) Status(name string) (Status, bool) {
 		State:       stateStopped,
 		LastError:   e.err,
 		Served:      e.sp.Served(),
-		Outputs:     red.Outputs,
+		Outputs:     red.Out(),
 		Inputs:      inputsOf(red),
 		ActiveInput: -1,
 		Tracks:      []Track{},

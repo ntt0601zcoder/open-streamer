@@ -950,7 +950,7 @@ func listenSpec(t testing.TB) (spec.Stream, int) {
 		{URL: "rtmp://" + addr + "/in/" + vKey + "?mode=listen"},
 		{URL: "udp://127.0.0.1:" + strconv.Itoa(port)},
 	}
-	sp.Outputs = spec.Outputs{HTTPTS: true, RTSP: true}
+	sp.Outputs = &spec.Outputs{HTTPTS: true, RTSP: true}
 	require.NoError(t, sp.Validate())
 	return sp, port
 }
@@ -1212,7 +1212,7 @@ func TestManagerConcurrentReplaces(t *testing.T) {
 	udpURL, port := l.udp()
 	sp := camSpec()
 	sp.Inputs = []spec.Input{{URL: l.idle("rtmp://lease/in/" + vKey + "?mode=listen")}, {URL: udpURL}}
-	sp.Outputs = spec.Outputs{HTTPTS: true, RTSP: true}
+	sp.Outputs = &spec.Outputs{HTTPTS: true, RTSP: true}
 	require.NoError(t, sp.Validate())
 	var logs syncBuffer
 	logger, err := logging.New(&logs, "debug", "text")
@@ -1279,7 +1279,7 @@ func TestManagerConcurrentReplaces(t *testing.T) {
 			held()
 		}
 	})
-	last := sp
+	last := sp.Clone()
 	last.Layout = []string{"video"}
 	last.Outputs.SRT = true
 	finished := make(chan struct{})
@@ -1300,7 +1300,7 @@ func TestManagerConcurrentReplaces(t *testing.T) {
 	sup := (*m.streams.Load())["cam"].sup
 	require.NotNil(t, sup)
 	require.Eventually(t, func() bool { return sup.View().Gen > 0 }, waitFor, time.Millisecond)
-	assert.Equal(t, last.Outputs, sup.View().Outputs)
+	assert.Equal(t, *last.Outputs, sup.View().Outputs)
 	assert.Equal(t, last.Layout, sup.snapshot().sp.Layout)
 	require.Eventually(t, func() bool { return sup.Status().State == "running" }, waitFor, time.Millisecond,
 		"last error %q", sup.Status().LastError)
@@ -1839,7 +1839,7 @@ func TestManagerConcurrentLiveEdits(t *testing.T) {
 	fakeChild(t, &env)
 	sp := ladderSpec("720")
 	sp.Inputs = []spec.Input{{URL: u1}}
-	sp.Outputs = spec.Outputs{HTTPTS: true, RTSP: true}
+	sp.Outputs = &spec.Outputs{HTTPTS: true, RTSP: true}
 	sp.Transcode.Watermark = &spec.Watermark{Text: "w", Font: "f.ttf"}
 	require.NoError(t, sp.Validate())
 
@@ -1922,7 +1922,7 @@ func TestManagerConcurrentLiveEdits(t *testing.T) {
 	assert.Equal(t, []spec.Stream{last}, m.List())
 	assert.Same(t, sup, (*m.streams.Load())["cam"].sup)
 	assert.Equal(t, spec.ChangeNone, spec.Diff(last, sup.snapshot().sp))
-	assert.Equal(t, last.Outputs, sup.View().Outputs)
+	assert.Equal(t, *last.Outputs, sup.View().Outputs)
 	require.Eventually(t, func() bool { return sup.Status().State == "running" }, waitFor, time.Millisecond,
 		"last error %q", sup.Status().LastError)
 	st := sup.Status()
@@ -1951,16 +1951,16 @@ func TestManagerAudioLanguageOutcome(t *testing.T) {
 	r.waitRunning("cam")
 	sup, gen := r.sup("cam"), r.status("cam").Generation
 
-	cam.AudioLanguage = "vi"
+	cam.AudioLanguage = spec.Lang("vi")
 	assert.Equal(t, outcomes("cam", "live"), r.replace(cam))
 	assert.Same(t, sup, r.sup("cam"))
 	assert.Equal(t, gen, r.status("cam").Generation)
 	assert.Zero(t, r.status("cam").Rebuilds)
 	got, ok := r.m.Get("cam")
 	require.True(t, ok)
-	assert.Equal(t, "vi", got.AudioLanguage)
+	assert.Equal(t, "vi", got.Language())
 
-	cam.AudioLanguage = "en"
+	cam.AudioLanguage = spec.Lang("en")
 	cam.Layout = []string{"audio", "video"}
 	assert.Equal(t, outcomes("cam", "rebuild"), r.replace(cam))
 	assert.Same(t, sup, r.sup("cam"))
@@ -2020,7 +2020,7 @@ func TestManagerSRT(t *testing.T) {
 	const p1, p2 = "mgr-srt-7Kq2.Lw", "mgr-srt-9Zt4~Vx"
 	set := func(passphrase string) {
 		t.Helper()
-		next := cam
+		next := cam.Clone()
 		next.Outputs.SRTPassphrase = passphrase
 		assert.Equal(t, outcomes("cam", "outputs"), r.replace(next))
 	}
@@ -2045,7 +2045,7 @@ func TestManagerSRT(t *testing.T) {
 	// one of the two passphrases, or nothing while srt is off. Every third
 	// edit turns srt off, so an answer whose hub and passphrase come from
 	// two Views shows as the hub with no passphrase.
-	off := cam
+	off := cam.Clone()
 	off.Outputs.SRT = false
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup

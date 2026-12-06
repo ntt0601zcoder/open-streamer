@@ -46,8 +46,8 @@ func (s *Supervisor) Refresh() <-chan error {
 // so does the live edit. Its errors do not say "watermark": the callers
 // prefix them.
 func watermarkOf(sp spec.Stream, env Env) (*picture.Watermark, error) {
-	if sp.Transcode == nil || sp.Transcode.Watermark == nil {
-		return nil, nil //nolint:nilnil // no watermark is an answer, not an error
+	if !sp.Watermarked() {
+		return nil, nil //nolint:nilnil // no watermark, or one that is off, is an answer, not an error
 	}
 	w := sp.Transcode.Watermark
 	pos, ok := positions[w.Position]
@@ -80,13 +80,14 @@ func watermarkOf(sp spec.Stream, env Env) (*picture.Watermark, error) {
 	return pw, nil
 }
 
-// sameWatermark reports whether a and b have the same watermark setting.
+// sameWatermark reports whether a and b have the same watermark setting; a
+// watermark that is off (watermark {}) is the same as none.
 func sameWatermark(a, b spec.Stream) bool {
 	var wa, wb *spec.Watermark
-	if a.Transcode != nil {
+	if a.Watermarked() {
 		wa = a.Transcode.Watermark
 	}
-	if b.Transcode != nil {
+	if b.Watermarked() {
 		wb = b.Transcode.Watermark
 	}
 	return reflect.DeepEqual(wa, wb)
@@ -146,14 +147,14 @@ func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 	}
 	// 5. The outputs, as for an output edit.
 	if spec.Diff(spec.Stream{Outputs: old.Outputs}, spec.Stream{Outputs: new.Outputs}) != spec.ChangeNone {
-		s.reattach(g, old.Outputs, new.Outputs)
+		s.reattach(g, old.Out(), new.Out())
 	}
 	// 6. The audio language, handed to every running packager; one that
 	// step 4 or 5 started already has it. SetAudioLanguage is an atomic
 	// store, so s.mu is not needed.
-	if old.AudioLanguage != new.AudioLanguage {
+	if old.Language() != new.Language() {
 		for _, r := range g.packs {
-			r.p.SetAudioLanguage(new.AudioLanguage)
+			r.p.SetAudioLanguage(new.Language())
 		}
 	}
 	// 7. The recording turned off, last: step 5 kept the packagers running
@@ -201,7 +202,7 @@ func (s *Supervisor) applyWatermark(g *generation, sp spec.Stream) error {
 // refresh is Refresh in a generation: the watermark of the spec in force,
 // built again. A spec without a watermark has nothing to build.
 func (s *Supervisor) refresh(g *generation) error {
-	if s.spec.Transcode == nil || s.spec.Transcode.Watermark == nil {
+	if !s.spec.Watermarked() {
 		return nil
 	}
 	return s.applyWatermark(g, s.spec)

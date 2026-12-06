@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -162,35 +161,17 @@ func NewSupervisor(sp spec.Stream, env Env, after <-chan struct{}) *Supervisor {
 	return s
 }
 
-// cloneSpec returns a deep copy of sp: the supervisor keeps no slice or map
-// its caller can change, an input's PIDs and headers included. Redacted
-// would copy too, but it hides the URLs and the header values.
+// cloneSpec returns a deep copy of sp (spec.Stream.Clone): the supervisor
+// keeps no slice, map or pointer its caller can change, an input's PIDs and
+// headers included, and every off value is kept as written. A nil Outputs
+// is filled with the zero Outputs, so every spec the manager and a
+// supervisor hold has one. Redacted would copy too, but it hides the URLs
+// and the header values.
 func cloneSpec(sp spec.Stream) spec.Stream {
-	c := sp
-	c.Inputs = append([]spec.Input(nil), sp.Inputs...)
-	for i := range c.Inputs {
-		c.Inputs[i].PIDs = slices.Clone(c.Inputs[i].PIDs)
-		c.Inputs[i].Headers = maps.Clone(c.Inputs[i].Headers)
+	c := sp.Clone()
+	if c.Outputs == nil {
+		c.Outputs = &spec.Outputs{}
 	}
-	c.Layout = append([]string(nil), sp.Layout...)
-	if sp.Transcode != nil {
-		t := *sp.Transcode
-		t.Renditions = append([]spec.Rendition(nil), t.Renditions...)
-		if t.Watermark != nil {
-			w := *t.Watermark
-			t.Watermark = &w
-		}
-		c.Transcode = &t
-	}
-	if sp.Thumbnail != nil {
-		th := *sp.Thumbnail
-		c.Thumbnail = &th
-	}
-	if sp.DVR != nil {
-		d := *sp.DVR
-		c.DVR = &d
-	}
-	c.Outputs.Push = append([]spec.Push(nil), sp.Outputs.Push...)
 	return c
 }
 
@@ -300,7 +281,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 				s.beginFeed(g, s.spec)
 			}
 			// Starts the outputs and publishes the View.
-			s.reattach(g, spec.Outputs{}, s.spec.Outputs) //nolint:contextcheck // the outputs run under g's context, a child of ctx
+			s.reattach(g, spec.Outputs{}, s.spec.Out()) //nolint:contextcheck // the outputs run under g's context, a child of ctx
 			s.answerRebuilds()
 			reason, msg = s.serve(ctx, g)
 			lived = s.now().Sub(g.started)
@@ -350,9 +331,9 @@ func (s *Supervisor) serve(ctx context.Context, g *generation) (stop, string) {
 			case spec.ChangeNone:
 				e.answer(spec.ChangeNone)
 			case spec.ChangeOutputs:
-				old := s.spec.Outputs
+				old := s.spec.Out()
 				s.setSpec(e.sp)
-				s.reattach(g, old, e.sp.Outputs) //nolint:contextcheck // the outputs run under g's context, a child of ctx
+				s.reattach(g, old, e.sp.Out()) //nolint:contextcheck // the outputs run under g's context, a child of ctx
 				e.answer(spec.ChangeOutputs)
 			case spec.ChangeLive:
 				s.applyLive(g, s.spec, e.sp) //nolint:contextcheck // it runs under g's context, a child of ctx

@@ -199,7 +199,7 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 	alive := func() bool { return g.ctx.Err() == nil }
 
 	// The served hubs (R-D3).
-	if sp.Transcode == nil {
+	if sp.Ladder() == nil {
 		g.single[sp.Name] = g.source
 		g.hubs = []*hub.Hub{g.source}
 		g.packSpecs = []packSpec{{name: sp.Name, hub: g.source, queue: packQueue}}
@@ -216,7 +216,7 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		g.hubs = hubs
 		g.single[sp.Name] = hubs[0]
 		g.packSpecs = []packSpec{{name: sp.Name, hub: g.tr.Presentation(), abr: true, queue: packQueue * (len(hubs) + 1)}}
-		for i, r := range sp.Transcode.Renditions {
+		for i, r := range sp.Ladder() {
 			name := sp.Name + "_" + r.Label
 			g.labels = append(g.labels, r.Label)
 			g.single[name] = hubs[i]
@@ -226,7 +226,7 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 			g.shot = g.tr.Shot
 		}
 	}
-	if sp.Thumbnail != nil && g.shot == nil {
+	if sp.Thumbnails() && g.shot == nil {
 		opt := thumbnailerOf(sp, s.env)
 		opt.OnEvent = s.childEvents("thumbnailer", alive)
 		if g.nailer, err = transcode.NewThumbnailer(g.source, opt); err != nil {
@@ -243,7 +243,8 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 	}
 	g.in = ingest.Env{
 		Lookup: s.env.Lookup, TLS: s.env.clients.tls, HTTP: s.env.clients.http,
-		VOD: s.env.vodMounts(), // the mounts in force at each pass's open, not at this build (R-V11)
+		VOD:    s.env.vodMounts(), // the mounts in force at each pass's open, not at this build (R-V11)
+		Stream: s.name,
 	}
 	popt := pipeline.Options{
 		Sources:  sourcesOf(sp),
@@ -551,7 +552,7 @@ func (s *Supervisor) publish(g *generation, o spec.Outputs) {
 // its first segment is recorded (R-DV3); the others never have one.
 func (s *Supervisor) startPackagers(g *generation) {
 	for _, ps := range g.packSpecs {
-		opt := live.Options{Target: packTarget, Join: ps.hub.Live(), AudioLanguage: s.spec.AudioLanguage}
+		opt := live.Options{Target: packTarget, Join: ps.hub.Live(), AudioLanguage: s.spec.Language()}
 		if ps.abr {
 			opt.ABR, opt.Logger = true, s.log
 		}
@@ -610,7 +611,7 @@ func (s *Supervisor) syncDVR(g *generation, sp spec.Stream) {
 		if !sp.Outputs.HLS && !sp.Outputs.DASH {
 			// Nothing else needs the packagers.
 			s.stopPackagers(g, dvr.StopDVROff)
-			s.publish(g, sp.Outputs)
+			s.publish(g, sp.Out())
 			return
 		}
 		// HLS or DASH keeps the packagers: the open segment stays theirs. A
@@ -640,7 +641,7 @@ func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
 		return
 	}
 	s.startPackagers(g)
-	s.publish(g, sp.Outputs)
+	s.publish(g, sp.Out())
 }
 
 // beginFeed begins a session of sp's recording for g: on the packager of

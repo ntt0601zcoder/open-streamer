@@ -201,15 +201,16 @@ func Check(sp spec.Stream, env Env) error {
 	if _, err := layoutOf(sp); err != nil {
 		return checkErr("layout", err)
 	}
+	out := sp.Out()
 	for _, o := range []struct {
 		on   bool
 		off  bool // every listener of the output is off
 		name string
 		keys string // the keys that turn one on
 	}{
-		{sp.Outputs.RTMP, env.RTMPPlay == "" && env.RTMPSPlay == "", "rtmp", "server.rtmp.listen or server.rtmp.tls_listen"},
-		{sp.Outputs.RTSP, env.RTSPPlay == "" && env.RTSPSPlay == "", "rtsp", "server.rtsp.listen or server.rtsp.tls_listen"},
-		{sp.Outputs.SRT, env.SRTPlay == "", "srt", "server.srt.listen"},
+		{out.RTMP, env.RTMPPlay == "" && env.RTMPSPlay == "", "rtmp", "server.rtmp.listen or server.rtmp.tls_listen"},
+		{out.RTSP, env.RTSPPlay == "" && env.RTSPSPlay == "", "rtsp", "server.rtsp.listen or server.rtsp.tls_listen"},
+		{out.SRT, env.SRTPlay == "", "srt", "server.srt.listen"},
 	} {
 		if o.on && o.off {
 			return checkErr("outputs."+o.name, fmt.Errorf("the server's %s listener is off: set %s and restart, or turn the output off", o.name, o.keys))
@@ -217,7 +218,7 @@ func Check(sp spec.Stream, env Env) error {
 	}
 	scratch := hub.New(hub.Options{})
 	defer scratch.Close()
-	if sp.Transcode != nil {
+	if sp.Ladder() != nil {
 		opt, err := ladderOf(sp, env)
 		if err != nil {
 			return checkErr("transcode", err)
@@ -228,20 +229,22 @@ func Check(sp spec.Stream, env Env) error {
 		}
 		closeHubs(tr)
 	}
+	// A written thumbnail is checked on or off; only one that is on needs
+	// the transcoder.
 	if sp.Thumbnail != nil {
-		if env.Transcoder == "" {
+		if sp.Thumbnails() && env.Transcoder == "" {
 			return checkErr("thumbnail", errors.New("thumbnails need the transcoder, which is not configured"))
 		}
 		if err := thumbnailOf(sp).Validate(); err != nil {
 			return checkErr("thumbnail", err)
 		}
-		if !encodes(sp) {
+		if sp.Thumbnails() && !encodes(sp) {
 			if _, err := transcode.NewThumbnailer(scratch, thumbnailerOf(sp, env)); err != nil {
 				return checkErr("thumbnail", err)
 			}
 		}
 	}
-	for i, p := range sp.Outputs.Push {
+	for i, p := range out.Push {
 		if _, err := rtmppush.New(scratch, p.URL, env.pushOptions()); err != nil {
 			return checkErr(fmt.Sprintf("outputs.push[%d]", i), err)
 		}
@@ -399,13 +402,14 @@ func sourcesOf(sp spec.Stream) []ingest.Input {
 }
 
 // encodes reports whether the spec's ladder needs the transcoder child: a
-// rendition or the audio is encoded.
+// rendition or the audio is encoded. A spec without a ladder encodes
+// nothing.
 func encodes(sp spec.Stream) bool {
-	if sp.Transcode == nil {
+	if sp.Ladder() == nil {
 		return false
 	}
-	enc := !sp.Transcode.Audio.Copy
-	for _, r := range sp.Transcode.Renditions {
+	enc := !sp.AudioOf().Copy
+	for _, r := range sp.Ladder() {
 		enc = enc || !r.Copy
 	}
 	return enc
@@ -420,17 +424,17 @@ var positions = map[string]picture.Position{
 // i is named <name>_<label>, the presentation hub is on, and a watermark's
 // image and font are read from env.AssetsDir, so the assets must exist now.
 func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
-	t := sp.Transcode
+	a := sp.AudioOf()
 	opt := transcode.Options{
 		Binary: env.Transcoder, Args: env.TranscoderArgs, Env: env.TranscoderEnv,
 		Audio: transcode.Audio{
-			Copy: t.Audio.Copy, BitrateKbps: t.Audio.BitrateKbps,
-			SampleRate: t.Audio.SampleRate, Channels: t.Audio.Channels,
+			Copy: a.Copy, BitrateKbps: a.BitrateKbps,
+			SampleRate: a.SampleRate, Channels: a.Channels,
 		},
 		Presentation: true,
 		Logger:       env.Logger,
 	}
-	for _, r := range t.Renditions {
+	for _, r := range sp.Ladder() {
 		opt.Renditions = append(opt.Renditions, transcode.Rendition{
 			Name: sp.Name + "_" + r.Label,
 			Video: transcode.Video{
@@ -447,7 +451,7 @@ func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
 		return opt, fmt.Errorf("watermark: %w", err)
 	}
 	opt.Watermark = w
-	if sp.Thumbnail != nil && encodes(sp) {
+	if sp.Thumbnails() && encodes(sp) {
 		th := thumbnailOf(sp)
 		opt.Thumbnail = &th
 	}

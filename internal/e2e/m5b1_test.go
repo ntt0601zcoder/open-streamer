@@ -372,8 +372,8 @@ func m5b1Ladder(input string, heights ...int) spec.Stream {
 	sp := spec.Stream{
 		Name:      "cam",
 		Inputs:    []spec.Input{{URL: input}},
-		Transcode: &spec.Transcode{Audio: spec.Audio{Copy: true}},
-		Outputs:   spec.Outputs{HTTPTS: true},
+		Transcode: &spec.Transcode{Audio: &spec.Audio{Copy: true}},
+		Outputs:   &spec.Outputs{HTTPTS: true},
 	}
 	for _, h := range heights {
 		sp.Transcode.Renditions = append(sp.Transcode.Renditions,
@@ -823,11 +823,11 @@ func TestM5b1NoFallback(t *testing.T) {
 				{Label: "hi", Height: 180, BitrateKbps: 400, Encoder: "nvenc", NoFallback: true},
 				{Label: "lo", Height: 120, BitrateKbps: 200},
 			},
-			Audio: spec.Audio{Copy: true},
+			Audio: &spec.Audio{Copy: true},
 		},
-		Outputs: spec.Outputs{HTTPTS: true},
+		Outputs: &spec.Outputs{HTTPTS: true},
 	}
-	other := spec.Stream{Name: "other", Inputs: []spec.Input{{URL: m5b1Clip(t, ffmpeg)}}, Outputs: spec.Outputs{HTTPTS: true}}
+	other := spec.Stream{Name: "other", Inputs: []spec.Input{{URL: m5b1Clip(t, ffmpeg)}}, Outputs: &spec.Outputs{HTTPTS: true}}
 	m5b1Create(t, m, cam)
 	m5b1Create(t, m, other)
 	m.running(t, "cam")

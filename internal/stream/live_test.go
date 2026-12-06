@@ -814,7 +814,7 @@ func TestSupervisorLiveAudioLanguage(t *testing.T) {
 	r := newRig(t)
 	fakeChild(t, &r.env)
 	sp := ladderSpec("720", "360")
-	sp.AudioLanguage = "vi"
+	sp.AudioLanguage = spec.Lang("vi")
 	s := r.start(sp)
 	waitRunning(t, s)
 	v := s.View()
@@ -833,7 +833,7 @@ func TestSupervisorLiveAudioLanguage(t *testing.T) {
 
 	for _, lang := range []string{"en", ""} {
 		next := cloneSpec(sp)
-		next.AudioLanguage = lang
+		next.AudioLanguage = spec.Lang(lang)
 		require.NoError(t, Check(next, r.env), lang)
 		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)), lang)
 		now := s.View()
@@ -855,7 +855,7 @@ func TestSupervisorLiveAudioLanguage(t *testing.T) {
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(off)))
 	require.Empty(t, s.View().Packs)
 	fr := cloneSpec(off)
-	fr.AudioLanguage = "fr"
+	fr.AudioLanguage = spec.Lang("fr")
 	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(fr)))
 	assert.Empty(t, s.View().Packs)
 	on := outputEdit(fr, OutHLS, true)

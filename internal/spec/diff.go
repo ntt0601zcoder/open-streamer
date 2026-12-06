@@ -22,20 +22,24 @@ const (
 // ladder, in its watermark (added and removed included), and maybe in
 // outputs, but nowhere else; and ChangeRebuild otherwise. Nil and empty
 // slices are equal, an empty layout and video then audio are equal, and so
-// are no DVR and a DVR that sets nothing.
+// are no DVR and a DVR that sets nothing. A unit written off equals the
+// unit left out: no outputs and outputs {}, no thumbnail and one that is
+// off, no watermark and watermark {}, no audio and audio {}, no audio
+// language and "", and no transcode and one without renditions, whose
+// audio and watermark do nothing.
 func Diff(old, new Stream) Change {
-	o, n := old.normal(), new.normal()
+	o, n := old.normal().folded(), new.normal().folded()
 	if reflect.DeepEqual(o, n) {
 		return ChangeNone
 	}
-	o.Outputs, n.Outputs = Outputs{}, Outputs{}
+	o.Outputs, n.Outputs = nil, nil
 	if reflect.DeepEqual(o, n) {
 		return ChangeOutputs
 	}
 	// o and n are deep copies: clearing their fields leaves old and new as
 	// they were.
 	o.Inputs, n.Inputs = nil, nil
-	o.AudioLanguage, n.AudioLanguage = "", ""
+	o.AudioLanguage, n.AudioLanguage = nil, nil
 	o.DVR, n.DVR = nil, nil
 	if o.Transcode != nil && n.Transcode != nil {
 		o.Transcode.Watermark, n.Transcode.Watermark = nil, nil
@@ -44,4 +48,32 @@ func Diff(old, new Stream) Change {
 		return ChangeLive
 	}
 	return ChangeRebuild
+}
+
+// folded returns s, a copy of its own (normal's), with every unit that is
+// written off made the unit left out, as Diff compares them: outputs {}
+// nil, a thumbnail that is off nil, a transcode without renditions nil,
+// and in a ladder audio {} and watermark {} nil; audio_language "" nil.
+func (s Stream) folded() Stream {
+	if s.Outputs != nil && reflect.DeepEqual(*s.Outputs, Outputs{}) {
+		s.Outputs = nil
+	}
+	if !s.Thumbnails() {
+		s.Thumbnail = nil
+	}
+	if s.Language() == "" {
+		s.AudioLanguage = nil
+	}
+	switch {
+	case s.Ladder() == nil:
+		s.Transcode = nil
+	default:
+		if s.Transcode.Audio != nil && *s.Transcode.Audio == (Audio{}) {
+			s.Transcode.Audio = nil
+		}
+		if s.Transcode.Watermark != nil && *s.Transcode.Watermark == (Watermark{}) {
+			s.Transcode.Watermark = nil
+		}
+	}
+	return s
 }

@@ -705,7 +705,7 @@ func m5aSpec(name, input string) spec.Stream {
 	return spec.Stream{
 		Name:    name,
 		Inputs:  []spec.Input{{URL: input}},
-		Outputs: spec.Outputs{HLS: true, DASH: true, HTTPTS: true, RTMP: true, RTSP: true, SRT: true},
+		Outputs: &spec.Outputs{HLS: true, DASH: true, HTTPTS: true, RTMP: true, RTSP: true, SRT: true},
 	}
 }
 
@@ -719,7 +719,7 @@ func (m *m5a) sinkInput() string { return m.sinkPush() + "?mode=listen" }
 // spec.
 func (m *m5a) camAndSink(t *testing.T) spec.Stream {
 	t.Helper()
-	sink := spec.Stream{Name: "sink", Inputs: []spec.Input{{URL: m.sinkInput()}}, Outputs: spec.Outputs{HLS: true}}
+	sink := spec.Stream{Name: "sink", Inputs: []spec.Input{{URL: m.sinkInput()}}, Outputs: &spec.Outputs{HLS: true}}
 	code, applied := m.put(t, sink)
 	require.Equal(t, http.StatusCreated, code)
 	require.Equal(t, "created", applied)
@@ -1666,8 +1666,8 @@ func m5aEditOutputs(t *testing.T, row m5aEditRow) {
 	require.NotNil(t, first)
 
 	// The first edit: the row's output off.
-	edited := cam
-	row.off(&edited.Outputs)
+	edited := cam.Clone()
+	row.off(edited.Outputs)
 	m5aSleepUntil(r.start.Add(m5aEdit))
 	code, applied := m.put(t, edited)
 	r.edited()
@@ -2149,7 +2149,7 @@ func TestM5aLadder(t *testing.T) {
 			{Label: "360", Height: 360, BitrateKbps: 800, Encoder: "x264"},
 			{Label: "180", Height: 180, BitrateKbps: 300},
 		},
-		Audio: spec.Audio{BitrateKbps: 128},
+		Audio: &spec.Audio{BitrateKbps: 128},
 	}
 	cam.Thumbnail = &spec.Thumbnail{IntervalSec: 2}
 	code, applied := m.put(t, cam)
@@ -2196,7 +2196,7 @@ func TestM5aLadder(t *testing.T) {
 		taps: []string{"cam_360", "cam_180"}, watch: stream.OutHLS,
 	})
 	require.NotZero(t, r.base["transcoder.pid"])
-	edited := cam
+	edited := cam.Clone()
 	edited.Outputs.DASH = false
 	m5aSleepUntil(r.start.Add(m5aEdit))
 	code, applied = m.put(t, edited)

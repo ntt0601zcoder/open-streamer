@@ -175,7 +175,7 @@ func TestM62Kill(t *testing.T) {
 	sp := spec.Stream{
 		Name:    m62Name,
 		Inputs:  []spec.Input{{URL: "udp://127.0.0.1:" + strconv.Itoa(freeUDPPort(t))}},
-		Outputs: spec.Outputs{HLS: true, DASH: true},
+		Outputs: &spec.Outputs{HLS: true, DASH: true},
 		DVR:     &spec.DVR{RetentionHours: 24},
 	}
 	code, applied := m.m5a.put(t, sp)

@@ -95,6 +95,12 @@ type Env struct {
 	Now func() time.Time
 	// VOD returns the mounts in force; it is called at every pass's open. nil means none.
 	VOD func() vod.Mounts
+	// Stream is the name of the stream the input belongs to, for
+	// publish:// (M6.5); "" none.
+	Stream string
+	// PublishRequired reports whether the stream's publishers need a
+	// token (R-TP9).
+	PublishRequired bool
 }
 
 func (e Env) now() func() time.Time {

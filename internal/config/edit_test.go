@@ -81,7 +81,7 @@ streams:
 var newB = spec.Stream{
 	Name:    "b",
 	Inputs:  []spec.Input{{URL: "rtmp://src.example/live/b2"}},
-	Outputs: spec.Outputs{HLS: true, DASH: true},
+	Outputs: &spec.Outputs{HLS: true, DASH: true},
 }
 
 // newBYAML is newB's entry as SetStream writes it.

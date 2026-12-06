@@ -41,17 +41,20 @@ const (
 	MaxDVRSizeMB      = 104857600 // 100 TiB
 )
 
-// Stream is one stream's document.
+// Stream is one stream's document. A pointer or a nil slice is a unit the
+// document leaves out; a written off value (renditions [], audio_language
+// "", watermark {}, outputs {}) is kept apart from it, so that what is
+// written is what is encoded back.
 type Stream struct {
 	Name          string     `json:"name" yaml:"name"`
 	Disabled      bool       `json:"disabled,omitempty" yaml:"disabled,omitempty"`
-	Inputs        []Input    `json:"inputs" yaml:"inputs"`                                     // by priority, first highest
+	Inputs        []Input    `json:"inputs,omitempty" yaml:"inputs,omitempty"`                 // by priority, first highest
 	Layout        []string   `json:"layout,omitempty" yaml:"layout,omitempty"`                 // "video", "audio"; empty means both
-	AudioLanguage string     `json:"audio_language,omitempty" yaml:"audio_language,omitempty"` // BCP 47 tag of the audio, as given; empty: not declared
+	AudioLanguage *string    `json:"audio_language,omitempty" yaml:"audio_language,omitempty"` // BCP 47 tag of the audio, as given; nil or "": not declared
 	Transcode     *Transcode `json:"transcode,omitempty" yaml:"transcode,omitempty"`
-	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"`
+	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"` // on only with interval_sec above 0 (Thumbnails)
 	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
-	Outputs       Outputs    `json:"outputs" yaml:"outputs"`
+	Outputs       *Outputs   `json:"outputs,omitempty" yaml:"outputs,omitempty"` // nil: none written, which is every output off
 }
 
 // Input is one source of a stream; the ingest URL forms apply. The options
@@ -65,11 +68,47 @@ type Input struct {
 	TimeoutSec int               `json:"timeout_sec,omitempty" yaml:"timeout_sec,omitempty"` // the start budget; 0: 10 s
 }
 
-// Transcode is a stream's ladder.
+// Transcode is a stream's ladder. Renditions nil is no renditions key, and
+// an empty non-nil Renditions is a written renditions: [], which is no
+// ladder; the two are encoded apart (MarshalJSON, MarshalYAML). Audio nil
+// is no audio key: a ladder then encodes its audio with the defaults
+// (Stream.AudioOf). A Watermark that sets nothing is off.
 type Transcode struct {
 	Renditions []Rendition `json:"renditions" yaml:"renditions"`
-	Audio      Audio       `json:"audio" yaml:"audio"`
+	Audio      *Audio      `json:"audio,omitempty" yaml:"audio,omitempty"`
 	Watermark  *Watermark  `json:"watermark,omitempty" yaml:"watermark,omitempty"`
+}
+
+// transcodeShape is how a Transcode is encoded: renditions are left out
+// when nil and written, as [] when empty, when not. Both encoders leave an
+// empty slice out under omitempty, but never a non-nil pointer.
+type transcodeShape struct {
+	Renditions *[]Rendition `json:"renditions,omitempty" yaml:"renditions,omitempty"`
+	Audio      *Audio       `json:"audio,omitempty" yaml:"audio,omitempty"`
+	Watermark  *Watermark   `json:"watermark,omitempty" yaml:"watermark,omitempty"`
+}
+
+func (t Transcode) shape() transcodeShape {
+	sh := transcodeShape{Audio: t.Audio, Watermark: t.Watermark}
+	if t.Renditions != nil {
+		sh.Renditions = &t.Renditions
+	}
+	return sh
+}
+
+// MarshalJSON encodes t with a nil Renditions left out and an empty one
+// written as [].
+func (t Transcode) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(t.shape())
+	if err != nil {
+		return nil, fmt.Errorf("spec: encode transcode: %w", err)
+	}
+	return b, nil
+}
+
+// MarshalYAML encodes t as MarshalJSON does.
+func (t Transcode) MarshalYAML() (any, error) {
+	return t.shape(), nil
 }
 
 // Rendition is one rung of a ladder: a copy of the source, or an encode.
@@ -210,6 +249,9 @@ func (s Stream) Redacted() Stream {
 			c.Inputs[i].Headers[name] = redact.Mask
 		}
 	}
+	if c.Outputs == nil {
+		return c
+	}
 	for i := range c.Outputs.Push {
 		c.Outputs.Push[i].URL = redactedURL(c.Outputs.Push[i].URL)
 	}
@@ -267,8 +309,10 @@ func glued(u string) bool {
 }
 
 // ETag is the document's entity tag: `"` + the first 16 hex digits of
-// redact.Tag of its JSON + `"`. Nil and empty slices are encoded alike, so
-// documents that Diff finds equal have equal ETags. The tag is keyed with
+// redact.Tag of its JSON + `"`. Nil and empty slices are encoded alike,
+// but for renditions, where [] is a written off value: a unit left out and
+// the same unit written off have different ETags, though Diff finds them
+// equal (an edit between them changes nothing that runs). The tag is keyed with
 // a key that is random per process, because a viewer gets it beside the
 // redacted document and must not be able to test guesses of the secrets
 // against it; so it is the same for the same document within one process,
@@ -287,11 +331,11 @@ func (s Stream) ETag() string {
 // Served returns the names the stream is served under (R-D3): its name,
 // then for a ladder <name>_<label> for each rendition in order.
 func (s Stream) Served() []string {
-	names := []string{s.Name}
-	if s.Transcode != nil {
-		for _, r := range s.Transcode.Renditions {
-			names = append(names, s.Name+"_"+r.Label)
-		}
+	ladder := s.Ladder()
+	names := make([]string, 0, 1+len(ladder))
+	names = append(names, s.Name)
+	for _, r := range ladder {
+		names = append(names, s.Name+"_"+r.Label)
 	}
 	return names
 }
@@ -305,11 +349,12 @@ func (s Stream) Recorded() bool {
 // Assets returns the asset names the document refers to (the watermark's
 // image and font), sorted, without repeats.
 func (s Stream) Assets() []string {
-	if s.Transcode == nil || s.Transcode.Watermark == nil {
+	w := s.watermark()
+	if w == nil {
 		return nil
 	}
 	var names []string
-	for _, n := range []string{s.Transcode.Watermark.Image, s.Transcode.Watermark.Font} {
+	for _, n := range []string{w.Image, w.Font} {
 		if n != "" {
 			names = append(names, n)
 		}
@@ -318,29 +363,40 @@ func (s Stream) Assets() []string {
 	return slices.Compact(names)
 }
 
-// clone returns a deep copy of s; an empty slice or map stays empty.
+// Clone returns a deep copy of s. Nil and empty slices and maps, nil and
+// non-nil pointers, are kept as they are: renditions [] stays apart from
+// no renditions, an off value apart from an absent unit.
+func (s Stream) Clone() Stream { return s.clone() }
+
+// clone is Clone.
 func (s Stream) clone() Stream {
 	s.Inputs = cloneInputs(s.Inputs)
 	s.Layout = slices.Clone(s.Layout)
+	s.AudioLanguage = clonePtr(s.AudioLanguage)
 	if s.Transcode != nil {
 		t := *s.Transcode
 		t.Renditions = slices.Clone(t.Renditions)
-		if t.Watermark != nil {
-			w := *t.Watermark
-			t.Watermark = &w
-		}
+		t.Audio = clonePtr(t.Audio)
+		t.Watermark = clonePtr(t.Watermark)
 		s.Transcode = &t
 	}
-	if s.Thumbnail != nil {
-		th := *s.Thumbnail
-		s.Thumbnail = &th
+	s.Thumbnail = clonePtr(s.Thumbnail)
+	s.DVR = clonePtr(s.DVR)
+	if s.Outputs != nil {
+		o := *s.Outputs
+		o.Push = slices.Clone(o.Push)
+		s.Outputs = &o
 	}
-	if s.DVR != nil {
-		d := *s.DVR
-		s.DVR = &d
-	}
-	s.Outputs.Push = slices.Clone(s.Outputs.Push)
 	return s
+}
+
+// clonePtr returns a pointer to a copy of *p; nil stays nil.
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // cloneInputs returns a deep copy of in: each input's PIDs and Headers are
@@ -354,9 +410,10 @@ func cloneInputs(in []Input) []Input {
 	return out
 }
 
-// normal returns a deep copy of s with every empty slice and map nil, a
-// layout of video then audio, which is what an empty layout means, nil, and
-// a DVR that sets nothing, which is what no DVR means, nil.
+// normal returns a deep copy of s with every empty slice and map nil but
+// renditions, whose [] is a written off value, a layout of video then
+// audio, which is what an empty layout means, nil, and a DVR that sets
+// nothing, which is what no DVR means, nil.
 func (s Stream) normal() Stream {
 	c := s.clone()
 	c.Inputs = nilIfEmpty(c.Inputs)
@@ -370,10 +427,9 @@ func (s Stream) normal() Stream {
 	if slices.Equal(c.Layout, []string{"video", "audio"}) {
 		c.Layout = nil
 	}
-	if c.Transcode != nil {
-		c.Transcode.Renditions = nilIfEmpty(c.Transcode.Renditions)
+	if c.Outputs != nil {
+		c.Outputs.Push = nilIfEmpty(c.Outputs.Push)
 	}
-	c.Outputs.Push = nilIfEmpty(c.Outputs.Push)
 	if c.DVR != nil && *c.DVR == (DVR{}) {
 		c.DVR = nil
 	}
@@ -385,4 +441,64 @@ func nilIfEmpty[T any](s []T) []T {
 		return nil
 	}
 	return s
+}
+
+// Lang returns a pointer to tag, for an AudioLanguage literal.
+func Lang(tag string) *string { return &tag }
+
+// Ladder returns the stream's renditions; nil without a ladder: no
+// transcode, or one whose renditions are absent or [].
+func (s Stream) Ladder() []Rendition {
+	if s.Transcode == nil || len(s.Transcode.Renditions) == 0 {
+		return nil
+	}
+	return s.Transcode.Renditions
+}
+
+// AudioOf returns the audio of the stream's ladder: the written one, or
+// the zero Audio, which encodes with the transcoder's defaults, when the
+// document has none.
+func (s Stream) AudioOf() Audio {
+	if s.Transcode == nil || s.Transcode.Audio == nil {
+		return Audio{}
+	}
+	return *s.Transcode.Audio
+}
+
+// Language returns the stream's audio language; "" when none is declared.
+func (s Stream) Language() string {
+	if s.AudioLanguage == nil {
+		return ""
+	}
+	return *s.AudioLanguage
+}
+
+// Out returns the stream's outputs; the zero Outputs, every output off,
+// when the document has none.
+func (s Stream) Out() Outputs {
+	if s.Outputs == nil {
+		return Outputs{}
+	}
+	return *s.Outputs
+}
+
+// Thumbnails reports whether the stream takes thumbnails: its thumbnail
+// is written with an interval_sec above 0. Any other thumbnail is off.
+func (s Stream) Thumbnails() bool {
+	return s.Thumbnail != nil && s.Thumbnail.IntervalSec > 0
+}
+
+// Watermarked reports whether the stream's watermark draws something: it
+// sets a text or an image. A watermark that sets neither is off.
+func (s Stream) Watermarked() bool {
+	w := s.watermark()
+	return w != nil && (w.Text != "" || w.Image != "")
+}
+
+// watermark returns the written watermark; nil without one.
+func (s Stream) watermark() *Watermark {
+	if s.Transcode == nil {
+		return nil
+	}
+	return s.Transcode.Watermark
 }

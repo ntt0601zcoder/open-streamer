@@ -229,11 +229,12 @@ func (s Stream) Unmask(stored *Stream) (Stream, error) {
 		}
 		refused = append(refused, MaskRefusal(HeaderField(h.Input, h.Name)))
 	}
-	pushes, bad := KeepSecrets(pushURLs(s.Outputs.Push), pushURLs(old.Outputs.Push))
+	sent, kept := s.Out(), old.Out()
+	pushes, bad := KeepSecrets(pushURLs(sent.Push), pushURLs(kept.Push))
 	for _, i := range bad {
 		refused = append(refused, MaskRefusal("outputs.push["+strconv.Itoa(i)+"].url"))
 	}
-	passphrase, ok := KeepPassphrase(s.Outputs.SRTPassphrase, old.Outputs.SRTPassphrase)
+	passphrase, ok := KeepPassphrase(sent.SRTPassphrase, kept.SRTPassphrase)
 	if !ok {
 		refused = append(refused, MaskRefusal("outputs.srt_passphrase"))
 	}
@@ -243,10 +244,12 @@ func (s Stream) Unmask(stored *Stream) (Stream, error) {
 
 	out := s.clone()
 	out.Inputs = inputs
-	for i := range out.Outputs.Push {
-		out.Outputs.Push[i].URL = pushes[i]
+	if out.Outputs != nil {
+		for i := range out.Outputs.Push {
+			out.Outputs.Push[i].URL = pushes[i]
+		}
+		out.Outputs.SRTPassphrase = passphrase
 	}
-	out.Outputs.SRTPassphrase = passphrase
 	return out, nil
 }
 

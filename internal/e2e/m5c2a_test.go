@@ -270,10 +270,10 @@ func TestM5c2aSRTFFmpeg(t *testing.T) {
 	cam := spec.Stream{
 		Name:    "cam",
 		Inputs:  []spec.Input{{URL: src}},
-		Outputs: spec.Outputs{HTTPTS: true, SRT: true, SRTPassphrase: m5c2aPass},
+		Outputs: &spec.Outputs{HTTPTS: true, SRT: true, SRTPassphrase: m5c2aPass},
 	}
 	m.m5c2aCreate(t, cam)
-	m.m5c2aCreate(t, spec.Stream{Name: "open", Inputs: []spec.Input{{URL: src}}, Outputs: spec.Outputs{SRT: true}})
+	m.m5c2aCreate(t, spec.Stream{Name: "open", Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{SRT: true}})
 	m.running(t, "cam")
 	m.running(t, "open")
 	dir := t.TempDir()
@@ -352,7 +352,7 @@ func TestM5c2aSRTFFmpeg(t *testing.T) {
 	m5aUntil(t, m5aWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "srt") == 1 },
 		"ffmpeg plays cam")
 	time.Sleep(time.Second)
-	edited := cam
+	edited := cam.Clone()
 	edited.Outputs.SRTPassphrase = m5c2aNewPass
 	answer := m.m5c2aPut(t, edited)
 	row.edited()
@@ -428,11 +428,11 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	src := m5aSource(t)
 	rtspIn := "rtsp://admin:" + m5c2aRTSPPW + "@127.0.0.1:1/x"
 	push := "rtmp://" + m.addrs.RTMP + "/in/" + m5c2aPushKey
-	m.m5c2aCreate(t, spec.Stream{Name: "sink", Inputs: []spec.Input{{URL: push + "?mode=listen"}}, Outputs: spec.Outputs{HTTPTS: true}})
+	m.m5c2aCreate(t, spec.Stream{Name: "sink", Inputs: []spec.Input{{URL: push + "?mode=listen"}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	cam := spec.Stream{
 		Name:   "cam",
 		Inputs: []spec.Input{{URL: rtspIn}, {URL: src}},
-		Outputs: spec.Outputs{
+		Outputs: &spec.Outputs{
 			HTTPTS: true, SRT: true, SRTPassphrase: m5c2aPass,
 			Push: []spec.Push{{URL: push}},
 		},
@@ -477,7 +477,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	require.NotEmpty(t, etag)
 	var shown spec.Stream
 	require.NoError(t, json.Unmarshal(got.body, &shown))
-	shown.AudioLanguage = "en"
+	shown.AudioLanguage = spec.Lang("en")
 	body, err := json.Marshal(shown)
 	require.NoError(t, err)
 	resp := m.do(t, http.MethodPut, "/api/v1/streams/cam", body, "Content-Type", "application/json", "If-Match", etag)
@@ -573,7 +573,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	// stream's name too.
 	same := "rtmp://127.0.0.1:1/live/" + m5c2aPushKey
 	for _, name := range []string{"p1", "p2"} {
-		m.m5c2aCreate(t, spec.Stream{Name: name, Inputs: []spec.Input{{URL: src}}, Outputs: spec.Outputs{Push: []spec.Push{{URL: same}}}})
+		m.m5c2aCreate(t, spec.Stream{Name: name, Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{Push: []spec.Push{{URL: same}}}})
 	}
 	var ids []string
 	m5aUntil(t, m5aWait, func() bool {
@@ -621,7 +621,7 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 	}
 	names := make([]string, 0, len(failing)+1)
 	for _, f := range failing {
-		sp := spec.Stream{Name: f.name, Inputs: []spec.Input{{URL: f.url}, {URL: src}}, Outputs: spec.Outputs{HTTPTS: true}}
+		sp := spec.Stream{Name: f.name, Inputs: []spec.Input{{URL: f.url}, {URL: src}}, Outputs: &spec.Outputs{HTTPTS: true}}
 		if f.name == "userinfo" {
 			sp.Outputs.Push = []spec.Push{{URL: "rtmp://127.0.0.1:1/live/pushkey-0123456789"}}
 			sp.Outputs.SRT, sp.Outputs.SRTPassphrase = true, m5c2aPass
@@ -629,7 +629,7 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 		m.m5c2aCreate(t, sp)
 		names = append(names, f.name)
 	}
-	m.m5c2aCreate(t, spec.Stream{Name: "listen", Inputs: []spec.Input{{URL: listenInput}, {URL: src}}, Outputs: spec.Outputs{HTTPTS: true}})
+	m.m5c2aCreate(t, spec.Stream{Name: "listen", Inputs: []spec.Input{{URL: listenInput}, {URL: src}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	names = append(names, "listen")
 	m5aUntil(t, m5aWait, func() bool {
 		for _, f := range failing {
@@ -665,7 +665,7 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 			assert.NotContains(t, text, s, what)
 		}
 	}
-	dup, err := json.Marshal(spec.Stream{Name: "dup", Inputs: []spec.Input{{URL: listenInput}}, Outputs: spec.Outputs{HTTPTS: true}})
+	dup, err := json.Marshal(spec.Stream{Name: "dup", Inputs: []spec.Input{{URL: listenInput}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	require.NoError(t, err)
 	bad, err := json.Marshal(spec.Stream{Name: "bad", Inputs: []spec.Input{{URL: "gopher://user:hunter2-pw@127.0.0.1:1/x?password=hunter2-q"}}})
 	require.NoError(t, err)
@@ -759,7 +759,7 @@ func TestM5c2aPlayers(t *testing.T) {
 	m := m5aServer(t, "")
 	m.m5c2aCreate(t, spec.Stream{
 		Name: "cam", Inputs: []spec.Input{{URL: m5aSource(t)}},
-		Outputs: spec.Outputs{SRT: true, SRTPassphrase: m5c2aPass},
+		Outputs: &spec.Outputs{SRT: true, SRTPassphrase: m5c2aPass},
 	})
 	m.running(t, "cam")
 	u := m.m5c2aSRTURL("cam", "")

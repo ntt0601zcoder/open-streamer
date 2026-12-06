@@ -58,7 +58,7 @@ func TestSupervisorServes(t *testing.T) {
 	assert.Equal(t, []string{"cam"}, slices.Collect(maps.Keys(v.Single)))
 	assert.Equal(t, []string{"cam"}, slices.Collect(maps.Keys(v.Packs)))
 	assert.Same(t, v.Source, v.Single["cam"])
-	assert.Equal(t, camSpec().Outputs, v.Outputs)
+	assert.Equal(t, *camSpec().Outputs, v.Outputs)
 
 	r.sc.set(func(s *script) { s.openErr = nil })
 	waitState(t, s, "running")
@@ -129,6 +129,7 @@ func TestSupervisorLadderNames(t *testing.T) {
 
 // outputEdit returns sp with one session output switched.
 func outputEdit(sp spec.Stream, out Output, on bool) spec.Stream {
+	sp = sp.Clone()
 	switch out {
 	case OutHTTPTS:
 		sp.Outputs.HTTPTS = on
@@ -723,7 +724,7 @@ func TestSupervisorWaitsForPredecessor(t *testing.T) {
 		require.NoError(t, ln.Close())
 		sp := camSpec()
 		sp.Inputs = []spec.Input{{URL: "rtmp://" + addr + "/in/" + vKey + "?mode=listen"}}
-		sp.Outputs = spec.Outputs{HTTPTS: true}
+		sp.Outputs = &spec.Outputs{HTTPTS: true}
 		env := Env{}
 		require.NoError(t, Check(sp, env))
 
@@ -881,7 +882,7 @@ func TestSupervisorSubmitOrder(t *testing.T) {
 			require.FailNow(t, "an earlier edit was answered after a later one", "edit %d", i)
 		}
 	}
-	assert.Equal(t, b.Outputs, s.View().Outputs)
+	assert.Equal(t, *b.Outputs, s.View().Outputs)
 	assert.Equal(t, uint64(1), s.View().Gen)
 	// An answered channel is closed after its value.
 	_, ok := <-answers[0]
@@ -926,7 +927,7 @@ func TestSupervisorNoLeaks(t *testing.T) {
 	edits := []spec.Stream{
 		outputEdit(outputEdit(sp, OutHLS, false), OutDASH, false),
 		outputEdit(sp, OutRTSP, false),
-		func() spec.Stream { e := sp; e.Outputs.Push = nil; return e }(),
+		func() spec.Stream { e := sp.Clone(); e.Outputs.Push = nil; return e }(),
 	}
 	for i, e := range edits {
 		require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(e)), "edit %d", i)
@@ -1005,7 +1006,7 @@ func TestCollect(t *testing.T) {
 	require.Eventually(t, func() bool { return up(urlA) && up(urlB) }, waitFor, 5*time.Millisecond)
 
 	// Removing the first push leaves the second's series as they were.
-	next := sp
+	next := sp.Clone()
 	next.Outputs.Push = []spec.Push{{URL: urlB}}
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(next)))
 	samples, text := scrape(t, s)
@@ -1206,7 +1207,7 @@ func TestSupervisorShot(t *testing.T) {
 		}(), true},
 		"a ladder that copies": {func() spec.Stream {
 			sp := camSpec()
-			sp.Transcode = &spec.Transcode{Renditions: []spec.Rendition{{Label: "src", Copy: true}}, Audio: spec.Audio{Copy: true}}
+			sp.Transcode = &spec.Transcode{Renditions: []spec.Rendition{{Label: "src", Copy: true}}, Audio: &spec.Audio{Copy: true}}
 			sp.Thumbnail = thumb
 			return sp
 		}(), true},
@@ -1272,7 +1273,7 @@ func TestSupervisorTLSRoots(t *testing.T) {
 		sink := rtmptest.NewPublishServer(t, rtmptest.PublishServerOptions{TLS: ca.Server(t)})
 		sp := camSpec()
 		sp.Inputs = []spec.Input{{URL: src.URL("live/" + vKey)}}
-		sp.Outputs = spec.Outputs{HTTPTS: true, Push: []spec.Push{{URL: sink.URL("live/" + vKey + "out")}}}
+		sp.Outputs = &spec.Outputs{HTTPTS: true, Push: []spec.Push{{URL: sink.URL("live/" + vKey + "out")}}}
 		env := Env{RootCAs: ca.Pool()}
 		require.NoError(t, sp.Validate())
 		require.NoError(t, Check(sp, env))
@@ -1319,7 +1320,7 @@ func TestSupervisorTLSRoots(t *testing.T) {
 		}()
 		sp := camSpec()
 		sp.Inputs = []spec.Input{{URL: "rtmps://" + ln.Addr().String() + "/live/" + vKey}}
-		sp.Outputs = spec.Outputs{HTTPTS: true}
+		sp.Outputs = &spec.Outputs{HTTPTS: true}
 		env := Env{}
 		require.NoError(t, Check(sp, env))
 		ctx, cancel := context.WithCancel(context.Background())

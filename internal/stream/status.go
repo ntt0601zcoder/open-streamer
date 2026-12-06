@@ -157,7 +157,7 @@ func (s *Supervisor) Status() Status {
 		Rebuilds:    n.rebuilds,
 		LastError:   n.lastErr,
 		Served:      n.sp.Served(),
-		Outputs:     red.Outputs,
+		Outputs:     red.Out(),
 		Inputs:      inputsOf(red),
 		ActiveInput: ps.Active,
 		Switches:    ps.Switches,

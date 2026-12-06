@@ -113,7 +113,7 @@ func TestDiffOrder(t *testing.T) {
 // outputs (R-L5); with a layout change the stream is rebuilt.
 func TestDiffAudioLanguage(t *testing.T) {
 	lang := func(v string) func(*Stream) {
-		return func(s *Stream) { s.AudioLanguage = v }
+		return func(s *Stream) { s.AudioLanguage = Lang(v) }
 	}
 	for _, c := range []struct {
 		name string
@@ -124,19 +124,19 @@ func TestDiffAudioLanguage(t *testing.T) {
 		{"set", ChangeLive, nil, lang("vi")},
 		{"changed", ChangeLive, lang("vi"), lang("en")},
 		{"and an input", ChangeLive, nil, func(s *Stream) {
-			s.AudioLanguage = "vi"
+			s.AudioLanguage = Lang("vi")
 			s.Inputs[0].URL = "udp://:7000"
 		}},
 		{"and the watermark", ChangeLive, nil, func(s *Stream) {
-			s.AudioLanguage = "vi"
+			s.AudioLanguage = Lang("vi")
 			s.Transcode.Watermark.Text = "live"
 		}},
 		{"and outputs", ChangeLive, nil, func(s *Stream) {
-			s.AudioLanguage = "vi"
+			s.AudioLanguage = Lang("vi")
 			s.Outputs.DASH = false
 		}},
 		{"and the layout", ChangeRebuild, nil, func(s *Stream) {
-			s.AudioLanguage = "vi"
+			s.AudioLanguage = Lang("vi")
 			s.Layout = []string{"audio"}
 		}},
 		{"equal", ChangeNone, lang("vi"), lang("vi")},
@@ -153,10 +153,10 @@ func TestDiffAudioLanguage(t *testing.T) {
 
 	// Diff does not change its arguments.
 	a, b := full(), full()
-	a.AudioLanguage, b.AudioLanguage = "vi", "en"
+	a.AudioLanguage, b.AudioLanguage = Lang("vi"), Lang("en")
 	Diff(a, b)
-	assert.Equal(t, "vi", a.AudioLanguage)
-	assert.Equal(t, "en", b.AudioLanguage)
+	assert.Equal(t, "vi", a.Language())
+	assert.Equal(t, "en", b.Language())
 }
 
 // A change to the SRT passphrase is an outputs edit (R-T5), and the ETag
@@ -203,4 +203,132 @@ func TestDiffPlayAuth(t *testing.T) {
 	assert.True(t, with(true).Redacted().Outputs.PlayAuth)
 	assert.False(t, with(false).Redacted().Outputs.PlayAuth)
 	assert.NotEqual(t, with(true).ETag(), with(false).ETag())
+}
+
+// A unit written off and the unit left out are the same edit: nothing that
+// runs changes.
+func TestDiffFoldsOff(t *testing.T) {
+	base := func() Stream {
+		return Stream{Name: "cam", Inputs: []Input{{URL: "udp://:5000"}}}
+	}
+	with := func(edit func(*Stream)) Stream {
+		s := base()
+		edit(&s)
+		return s
+	}
+	sets := map[string][]Stream{
+		"outputs": {
+			base(),
+			with(func(s *Stream) { s.Outputs = &Outputs{} }),
+			with(func(s *Stream) { s.Outputs = &Outputs{Push: []Push{}} }),
+		},
+		"thumbnail": {
+			base(),
+			with(func(s *Stream) { s.Thumbnail = &Thumbnail{} }),
+			with(func(s *Stream) { s.Thumbnail = &Thumbnail{Height: 360} }),
+		},
+		"transcode": {
+			base(),
+			with(func(s *Stream) { s.Transcode = &Transcode{Renditions: []Rendition{}} }),
+			with(func(s *Stream) { s.Transcode = &Transcode{Renditions: []Rendition{}, Audio: &Audio{Copy: true}} }),
+			with(func(s *Stream) { s.Transcode = &Transcode{Watermark: &Watermark{}} }),
+			with(func(s *Stream) { s.Transcode = &Transcode{} }),
+		},
+		"language": {
+			base(),
+			with(func(s *Stream) { s.AudioLanguage = Lang("") }),
+		},
+		"watermark, with a ladder": {
+			with(func(s *Stream) { s.Transcode = ladderOn() }),
+			with(func(s *Stream) { s.Transcode = ladderOn(); s.Transcode.Watermark = nil }),
+		},
+		"audio, with a ladder": {
+			with(func(s *Stream) { s.Transcode = ladderOn(); s.Transcode.Watermark = nil; s.Transcode.Audio = &Audio{} }),
+			with(func(s *Stream) {
+				s.Transcode = ladderOn()
+				s.Transcode.Watermark = &Watermark{}
+				s.Transcode.Audio = nil
+			}),
+		},
+	}
+	sets["watermark, with a ladder"][0].Transcode.Watermark = &Watermark{}
+	for name, set := range sets {
+		for i, a := range set {
+			for j, b := range set {
+				assert.Equal(t, ChangeNone, Diff(a, b), "%s: %d to %d", name, i, j)
+			}
+		}
+	}
+
+	// An off value against a unit that is on is still an edit.
+	on := with(func(s *Stream) { s.Thumbnail = &Thumbnail{IntervalSec: 10} })
+	assert.Equal(t, ChangeRebuild, Diff(sets["thumbnail"][1], on), "thumbnail {} to on")
+	assert.Equal(t, ChangeRebuild, Diff(sets["transcode"][1], with(func(s *Stream) { s.Transcode = ladderOn() })), "renditions [] to a ladder")
+	assert.Equal(t, ChangeOutputs, Diff(sets["outputs"][1], with(func(s *Stream) { s.Outputs = &Outputs{HLS: true} })), "outputs {} to hls")
+	assert.Equal(t, ChangeLive, Diff(sets["language"][1], with(func(s *Stream) { s.AudioLanguage = Lang("vi") })), `"" to vi`)
+	wm := with(func(s *Stream) { s.Transcode = ladderOn() })
+	off := wm.clone()
+	off.Transcode.Watermark = &Watermark{}
+	assert.Equal(t, ChangeLive, Diff(wm, off), "a watermark turned off")
+
+	// Diff does not change its arguments.
+	a := with(func(s *Stream) {
+		s.Outputs, s.Thumbnail, s.AudioLanguage = &Outputs{}, &Thumbnail{}, Lang("")
+		s.Transcode = &Transcode{Renditions: []Rendition{}, Watermark: &Watermark{}}
+	})
+	Diff(a, base())
+	assert.NotNil(t, a.Outputs)
+	assert.NotNil(t, a.Thumbnail)
+	assert.NotNil(t, a.AudioLanguage)
+	assert.NotNil(t, a.Transcode.Renditions)
+	assert.NotNil(t, a.Transcode.Watermark)
+}
+
+// HEAD's live set stands: inputs, audio_language, dvr and, when both have a
+// ladder, transcode.watermark are live; outputs alone are outputs; the
+// rest rebuilds.
+func TestDiffLiveSet(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want Change
+		edit func(*Stream)
+	}{
+		{"an input", ChangeLive, func(s *Stream) { s.Inputs[0].URL = "udp://:7000" }},
+		{"the audio language", ChangeLive, func(s *Stream) { s.AudioLanguage = Lang("en") }},
+		{"the audio language cleared", ChangeLive, func(s *Stream) { s.AudioLanguage = nil }},
+		{"the dvr", ChangeLive, func(s *Stream) { s.DVR.RetentionHours = 48 }},
+		{"the dvr off", ChangeLive, func(s *Stream) { s.DVR = nil }},
+		{"the watermark", ChangeLive, func(s *Stream) { s.Transcode.Watermark.Text = "live" }},
+		{"the watermark removed", ChangeLive, func(s *Stream) { s.Transcode.Watermark = nil }},
+		{"an output", ChangeOutputs, func(s *Stream) { s.Outputs.HLS = false }},
+		{"every output", ChangeOutputs, func(s *Stream) { s.Outputs = nil }},
+		{"the ladder off", ChangeRebuild, func(s *Stream) { s.Transcode.Renditions = []Rendition{} }},
+		{"the audio", ChangeRebuild, func(s *Stream) { s.Transcode.Audio = &Audio{Copy: true} }},
+		{"the audio removed", ChangeRebuild, func(s *Stream) { s.Transcode.Audio = nil }},
+		{"the thumbnail off", ChangeRebuild, func(s *Stream) { s.Thumbnail.IntervalSec = 0 }},
+		{"the layout", ChangeRebuild, func(s *Stream) { s.Layout = []string{"video"} }},
+	} {
+		old := full()
+		old.AudioLanguage = Lang("vi")
+		edited := old.clone()
+		c.edit(&edited)
+		assert.Equal(t, c.want, Diff(old, edited), c.name)
+		assert.Equal(t, c.want, Diff(edited, old), c.name+", reversed")
+	}
+
+	// A watermark is rebuilt in, not applied live, when the other side has
+	// no ladder.
+	old := full()
+	old.Transcode.Renditions = []Rendition{}
+	old.Transcode.Watermark = &Watermark{}
+	old.Transcode.Audio = &Audio{Copy: true}
+	assert.Equal(t, ChangeRebuild, Diff(old, full()))
+}
+
+// ladderOn is a one-rung ladder with a text watermark.
+func ladderOn() *Transcode {
+	return &Transcode{
+		Renditions: []Rendition{{Label: "480", Height: 480, BitrateKbps: 1200}},
+		Watermark:  &Watermark{Text: "on air"},
+	}
 }

@@ -340,14 +340,14 @@ func TestM5dProgram(t *testing.T) {
 	for _, n := range []int{202, 101} {
 		name := fmt.Sprintf("p%d", n)
 		m5b1Create(t, m, spec.Stream{
-			Name: name, Inputs: []spec.Input{m5dUDP(ports[n], spec.Input{Program: n})}, Outputs: spec.Outputs{HTTPTS: true},
+			Name: name, Inputs: []spec.Input{m5dUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HTTPTS: true},
 		})
 		taps[n] = m.tap(t, name)
 	}
 	m5b1Create(t, m, spec.Stream{
 		Name:    "p7",
 		Inputs:  []spec.Input{m5dUDP(ports[7], spec.Input{Program: 7}), {URL: m5aSource(t)}},
-		Outputs: spec.Outputs{HTTPTS: true},
+		Outputs: &spec.Outputs{HTTPTS: true},
 	})
 	for _, p := range ports {
 		waitBound(t, p)
@@ -427,7 +427,7 @@ func TestM5dPIDs(t *testing.T) {
 	sp := spec.Stream{
 		Name:    "pids",
 		Inputs:  []spec.Input{m5dUDP(port, spec.Input{Program: 101, PIDs: []int{m5dVideo101}})},
-		Outputs: spec.Outputs{HLS: true},
+		Outputs: &spec.Outputs{HLS: true},
 	}
 	m5b1Create(t, m, sp)
 	tap := m.tap(t, "pids")
@@ -507,7 +507,7 @@ func TestM5dFFmpeg(t *testing.T) {
 	for _, n := range []int{202, 101} {
 		name := fmt.Sprintf("p%d", n)
 		m5b1Create(t, m, spec.Stream{
-			Name: name, Inputs: []spec.Input{m5dUDP(ports[n], spec.Input{Program: n})}, Outputs: spec.Outputs{HLS: true},
+			Name: name, Inputs: []spec.Input{m5dUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HLS: true},
 		})
 		taps[n] = m.tap(t, name)
 	}
@@ -659,7 +659,7 @@ const (
 
 // m5dPull is a stream that pulls u with headers and serves HLS.
 func m5dPull(name, u string, headers map[string]string) spec.Stream {
-	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: u, Headers: headers}}, Outputs: spec.Outputs{HLS: true}}
+	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: u, Headers: headers}}, Outputs: &spec.Outputs{HLS: true}}
 }
 
 // m5dHeaderServer starts the server of the header scenarios and its origin.
@@ -667,7 +667,7 @@ func m5dHeaderServer(t *testing.T) *m5dHeaders {
 	t.Helper()
 	clip := m5b1Clip(t, testpeer.Require(t, "ffmpeg"))
 	m := m5c2aDebugServer(t)
-	m5b1Create(t, m, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: clip}}, Outputs: spec.Outputs{HLS: true, HTTPTS: true}})
+	m5b1Create(t, m, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: clip}}, Outputs: &spec.Outputs{HLS: true, HTTPTS: true}})
 	m.listed(t, "src", 2)
 	o := m5dNewOrigin(t, m.addrs.HTTP)
 	h := &m5dHeaders{
@@ -833,7 +833,7 @@ func m5dWriteOnly(t *testing.T, h *m5dHeaders) {
 	assert.Equal(t, "running", after.State, "hls's state")
 
 	// An outputs edit keeps the header.
-	edited := shown
+	edited := shown.Clone()
 	edited.Outputs.HTTPTS = true
 	window := m5dWindow(t, m, "hls")
 	code, applied := m5dPut(t, m, edited)
@@ -1055,12 +1055,12 @@ func TestM5dTimeout(t *testing.T) {
 	slow := spec.Stream{
 		Name:    "slow",
 		Inputs:  []spec.Input{{URL: hang, TimeoutSec: 1}, {URL: clip}},
-		Outputs: spec.Outputs{HTTPTS: true},
+		Outputs: &spec.Outputs{HTTPTS: true},
 	}
 	dflt := spec.Stream{
 		Name:    "dflt",
 		Inputs:  []spec.Input{{URL: hang}, {URL: m5aSource(t)}},
-		Outputs: spec.Outputs{HTTPTS: true},
+		Outputs: &spec.Outputs{HTTPTS: true},
 	}
 	created := time.Now()
 	m5b1Create(t, m, slow)
@@ -1120,7 +1120,7 @@ func TestM5dTimeout(t *testing.T) {
 func TestM5dFrozen(t *testing.T) {
 	t.Parallel()
 	m := m5aServer(t, "")
-	bare := spec.Stream{Name: "frozen", Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: spec.Outputs{HTTPTS: true}}
+	bare := spec.Stream{Name: "frozen", Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: &spec.Outputs{HTTPTS: true}}
 	m5b1Create(t, m, bare)
 	_, body, etag := m5dGet(t, m, "frozen")
 	require.NotEmpty(t, etag)

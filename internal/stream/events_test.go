@@ -458,7 +458,7 @@ func TestPushEvents(t *testing.T) {
 	assert.NotContains(t, f.Error.String(), vKey)
 
 	// A push added by an output edit is started by reattach.
-	next := sp
+	next := sp.Clone()
 	next.Outputs.Push = []spec.Push{{URL: bad}, {URL: good}}
 	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(next)))
 	connected := rec.wait(t, events.PushConnected.Type(), "cam", 1)

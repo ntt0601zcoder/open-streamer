@@ -2299,11 +2299,11 @@
           },
           "audio_language": {
             "type": "string",
-            "description": "BCP 47 tag of the stream's audio, written to the HLS masters and the MPD; empty: not declared.",
+            "description": "BCP 47 tag of the stream's audio, written to the HLS masters and the MPD; absent or \"\": not declared.",
             "maxLength": 35
           },
           "transcode": {
-            "description": "The ladder; absent for a passthrough stream.",
+            "description": "The ladder; absent, or without renditions, for a passthrough stream.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/Transcode"
@@ -2311,7 +2311,7 @@
             ]
           },
           "thumbnail": {
-            "description": "The operator preview of the source; absent for none.",
+            "description": "The operator preview of the source; absent for none. It is on only with an interval_sec above 0: {} is off.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/Thumbnail"
@@ -2327,17 +2327,14 @@
             ]
           },
           "outputs": {
-            "description": "The outputs the stream is served on, and where it is pushed.",
+            "description": "The outputs the stream is served on, and where it is pushed; absent, or {}, every output is off.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/Outputs"
               }
             ]
           }
-        },
-        "required": [
-          "inputs"
-        ]
+        }
       },
       "Input": {
         "type": "object",
@@ -2393,15 +2390,14 @@
         "properties": {
           "renditions": {
             "type": "array",
-            "description": "The rungs, each served as <name>_<label>; labels are distinct.",
+            "description": "The rungs, each served as <name>_<label>; labels are distinct. [] is no ladder: no transcoder runs, the audio may only be copied and the watermark only be off.",
             "items": {
               "$ref": "#/components/schemas/Rendition"
             },
-            "minItems": 1,
             "maxItems": 8
           },
           "audio": {
-            "description": "The audio of every rung.",
+            "description": "The audio of every rung; absent, the audio is encoded with the defaults. {copy: true} carries the source's audio, and is the only audio a transcode without renditions takes.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/Audio"
@@ -2409,17 +2405,14 @@
             ]
           },
           "watermark": {
-            "description": "A text or an image drawn on every encoded rung.",
+            "description": "A text or an image drawn on every encoded rung; {} is off. A watermark that draws needs renditions.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/Watermark"
               }
             ]
           }
-        },
-        "required": [
-          "renditions"
-        ]
+        }
       },
       "Rendition": {
         "type": "object",
@@ -2500,7 +2493,7 @@
       },
       "Watermark": {
         "type": "object",
-        "description": "A text or an image drawn on every encoded rung; exactly one of text and image is set.",
+        "description": "A text or an image drawn on every encoded rung; exactly one of text and image is set, or nothing, which is off.",
         "properties": {
           "text": {
             "type": "string",
@@ -2548,7 +2541,7 @@
         "properties": {
           "interval_sec": {
             "type": "integer",
-            "description": "The seconds between shots; 0 means the default."
+            "description": "The seconds between shots, 1 to 3600; 0 turns the thumbnail off."
           },
           "height": {
             "type": "integer",
