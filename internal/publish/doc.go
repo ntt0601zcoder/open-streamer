@@ -57,16 +57,18 @@
 //   - A TS or RTP pump, in its own goroutine, drops the unit in hand and
 //     everything it queued, does its transport's discard and queues one
 //     Unit{Resync: true} before what follows. The TS discard drops the
-//     carried bytes and reads ahead, holding packets until the first
-//     sequence gap (gosrt dropped there: what was held is stale and
-//     dropped, the rest kept), the first read slower than 1 ms (gosrt's
-//     queue was empty: what is held is contiguous and kept, late as RTMP's
-//     is) or 1024 packets and one more (gosrt's queue size: kept). The RTP
+//     carried bytes and reads ahead, holding packets until the first read
+//     slower than 1 ms (gosrt's queue was empty: what is held is kept, late
+//     as RTMP's is) or 1024 packets and one more since the last gap
+//     (gosrt's queue size: kept). Every sequence gap on the way (gosrt
+//     dropped there, behind its full queue or for a loss inside it) drops
+//     what was held before it and the read-ahead goes on, so the last gap
+//     wins and what is kept is the newest contiguous run. The RTP
 //     discard is RecordSource.DiscardQueued (Counters "discarded"). The
 //     reader resyncs on the next PAT/PMT or key frame, never on stale media.
 //   - An RTMP publisher drops nothing: the new reader first gets the codec
-//     configuration (the last data message, as ReadMedia yields it with
-//     "@setDataFrame" stripped, and the last video and audio sequence
+//     configuration (the last onMetaData message, as ReadMedia yields it
+//     with "@setDataFrame" stripped, and the last video and audio sequence
 //     headers) in force before the oldest unit it will read, then that unit
 //     and the rest in order. Each queued unit carries the configuration it
 //     was read under, so a codec change during a park replays the older
@@ -79,7 +81,9 @@
 // replay state is under its own small mutex, which the reader's Next takes
 // and the pump never does.
 //
-// Nothing here logs, and no error, String or LogValue carries a stream
-// name, an address, a path or a token: publishers format as
-// "publish.<protocol>" and units as "publish.Unit(<protocol>)".
+// Nothing here logs. No error carries a stream name, a path or a token; a
+// transport's end error is returned as the transport gave it, which may
+// name an IP address. String, Format, LogValue and MarshalJSON carry none
+// of these: publishers format as "publish.<protocol>" and units as
+// "publish.Unit(<protocol>)".
 package publish

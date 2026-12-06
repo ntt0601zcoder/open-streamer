@@ -62,6 +62,7 @@ type entry struct {
 	offered time.Time      // when cur was offered
 	isPark  bool           // cur is in parked
 	taken   bool           // cur was given to a reader: the next one takes it over
+	repark  bool           // cur's park began when a reader closed (a rebuild): ReparkTimeout
 	timer   *parkTimer
 	retired bool
 	last    time.Time // the newest activity of the earlier publishers, or the entry's creation
@@ -116,7 +117,7 @@ func (r *Registry) Attach(name string, requireAuth bool) (*Slot, error) {
 // registry is closed. Either refuses p, which the caller closes. Otherwise
 // the current publisher, if any, is closed, and p waits for the reader's
 // Next, or, without a reader, parks for ParkTimeout (ReparkTimeout when it
-// replaced a re-parked publisher).
+// replaced a publisher parked by a reader that closed: the rebuild goes on).
 func (r *Registry) Offer(name string, p Publisher, info OfferInfo) error {
 	r.mu.Lock()
 	if r.closed {
@@ -136,13 +137,11 @@ func (r *Registry) offer(e *entry, p Publisher, info OfferInfo, toClose *[]Publi
 	if e.retired {
 		return ErrBusy
 	}
-	park := ParkTimeout
+	repark := false
 	if e.cur != nil {
 		switch {
 		case e.isPark && info.Authorized && info.TokenID != "" && info.TokenID == e.info.TokenID:
-			if e.taken {
-				park = ReparkTimeout
-			}
+			repark = e.repark
 		case e.isPark:
 			return ErrBusy
 		case r.now().Sub(activity(e)) < TakeoverIdle:
@@ -150,11 +149,11 @@ func (r *Registry) offer(e *entry, p Publisher, info OfferInfo, toClose *[]Publi
 		}
 		*toClose = append(*toClose, r.drop(e))
 	}
-	e.cur, e.info, e.offered, e.taken = p, info, r.now(), false
+	e.cur, e.info, e.offered, e.taken, e.repark = p, info, r.now(), false, repark
 	e.parked <- p // empty: only cur is ever in it
 	e.isPark = true
 	if e.reader == nil {
-		r.startTimer(e, park)
+		r.startTimer(e, parkTimeout(repark))
 	}
 	return nil
 }
@@ -279,7 +278,7 @@ func (r *Registry) drop(e *entry) Publisher {
 		}
 	}
 	e.last = lastOf(e)
-	e.cur, e.isPark, e.taken, e.info = nil, false, false, OfferInfo{}
+	e.cur, e.isPark, e.taken, e.repark, e.info = nil, false, false, false, OfferInfo{}
 	r.stopTimer(e)
 	return p
 }
@@ -302,6 +301,15 @@ func lastOf(e *entry) time.Time {
 		}
 	}
 	return last
+}
+
+// parkTimeout is a park's length: ReparkTimeout for one a closing reader
+// began (a rebuild), ParkTimeout for a fresh offer.
+func parkTimeout(repark bool) time.Duration {
+	if repark {
+		return ReparkTimeout
+	}
+	return ParkTimeout
 }
 
 // startTimer (re)starts e's park timer. Under r.mu.
@@ -416,7 +424,7 @@ func (s *Slot) take(p Publisher) (Publisher, bool) {
 		r.mu.Unlock()
 		return nil, false
 	}
-	e.isPark = false
+	e.isPark, e.repark = false, false
 	if s.requireAuth && !e.info.Authorized {
 		p = r.drop(e)
 		r.mu.Unlock()
@@ -436,9 +444,10 @@ func (s *Slot) take(p Publisher) (Publisher, bool) {
 }
 
 // Close detaches the reader and ends a pending or later Next of the slot or
-// of a publisher it returned (ErrClosed). The current publisher is
-// re-parked for ReparkTimeout for the next reader of the name, or closed
-// instead when the slot was retired or the registry closed. Idempotent.
+// of a publisher it returned (ErrClosed). The current publisher, taken or
+// still waiting for this reader's Next, is re-parked for ReparkTimeout for
+// the next reader of the name, or closed instead when the slot was retired
+// or the registry closed. Idempotent.
 func (s *Slot) Close() {
 	r, e := s.r, s.e
 	r.mu.Lock()
@@ -456,14 +465,13 @@ func (s *Slot) Close() {
 		switch {
 		case r.closed || e.retired:
 			toClose = append(toClose, r.drop(e))
-		case !e.isPark:
-			e.parked <- e.cur // empty: cur was taken
-			e.isPark = true
-			r.startTimer(e, ReparkTimeout)
-		case e.taken:
-			r.startTimer(e, ReparkTimeout)
 		default:
-			r.startTimer(e, ParkTimeout)
+			if !e.isPark {
+				e.parked <- e.cur // empty: cur was taken
+				e.isPark = true
+			}
+			e.repark = true
+			r.startTimer(e, ReparkTimeout)
 		}
 	}
 	r.prune(e)

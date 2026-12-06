@@ -32,9 +32,11 @@ const (
 	// and at once, every time, on a closed conn.
 	eofLimit = 64
 	// scanCap is gosrt's read queue: a TS hand-over holds at most this many
-	// packets, plus the one after them, which shows whether gosrt dropped
-	// behind its full queue.
+	// packets since the last gap, plus the one after them, which shows
+	// whether gosrt dropped behind its full queue.
 	scanCap = 1024
+	// scanReads bounds a TS hand-over's read-ahead whatever the gaps.
+	scanReads = 4 * scanCap
 	// defaultScanStall is the read time that tells a TS hand-over gosrt's
 	// queue was empty: a read from the queue takes microseconds, and gosrt
 	// delivers on a 10 ms tick.
@@ -456,24 +458,33 @@ func (p *rtmpPub) run() {
 	}
 }
 
-// note keeps a copy of m when it is codec configuration.
+// note keeps a copy of m when it is codec configuration: the onMetaData
+// message, or a video or audio sequence header. Nothing else is copied.
 func (p *rtmpPub) note(m *rtmp.Media) {
 	var c rtmpConfig
 	if p.cfg != nil {
 		c = *p.cfg
 	}
-	cp := &rtmp.Media{Type: m.Type, Timestamp: m.Timestamp, Payload: bytes.Clone(m.Payload)}
 	switch {
-	case m.Type == rtmp.MsgDataAMF0:
-		c.meta = cp
+	case m.Type == rtmp.MsgDataAMF0 && bytes.HasPrefix(m.Payload, onMetaData):
+		c.meta = copyMedia(m)
 	case m.Type == rtmp.MsgVideo && videoSequenceStart(m.Payload):
-		c.video = cp
+		c.video = copyMedia(m)
 	case m.Type == rtmp.MsgAudio && audioSequenceStart(m.Payload):
-		c.audio = cp
+		c.audio = copyMedia(m)
 	default:
 		return
 	}
 	p.cfg = &c
+}
+
+// onMetaData is the AMF0 string "onMetaData" that starts the metadata
+// message; other data messages (onCuePoint, onTextData) are not
+// configuration.
+var onMetaData = []byte{0x02, 0x00, 0x0A, 'o', 'n', 'M', 'e', 't', 'a', 'D', 'a', 't', 'a'}
+
+func copyMedia(m *rtmp.Media) *rtmp.Media {
+	return &rtmp.Media{Type: m.Type, Timestamp: m.Timestamp, Payload: bytes.Clone(m.Payload)}
 }
 
 // videoSequenceStart reports a video sequence header, legacy or enhanced.
@@ -506,8 +517,7 @@ func replayOf(cfg *rtmpConfig, at time.Time) []item {
 	var out []item
 	for _, m := range []*rtmp.Media{cfg.meta, cfg.video, cfg.audio} {
 		if m != nil {
-			cp := &rtmp.Media{Type: m.Type, Timestamp: m.Timestamp, Payload: bytes.Clone(m.Payload)}
-			out = append(out, item{u: Unit{RTMP: cp, Arrival: at}, cfg: replayMark})
+			out = append(out, item{u: Unit{RTMP: copyMedia(m), Arrival: at}, cfg: replayMark})
 		}
 	}
 	return out
@@ -588,15 +598,22 @@ func (p *rtmpPub) next(ctx context.Context, l *lease) (Unit, error) {
 type scanEnd int
 
 const (
-	scanGap    scanEnd = iota // a sequence gap: what was held is stale, dropped
-	scanStall                 // a read that waited: the queue was empty, everything kept
-	scanCapped                // gosrt's queue size: everything kept
+	scanStall  scanEnd = iota // a read that waited: the queue was empty, what is held kept
+	scanCapped                // gosrt's queue size since the last gap, or scanReads: what is held kept
 	scanFailed                // the transport ended
 )
 
+// scanResult is what a TS hand-over's read-ahead did (the test hook's).
+type scanResult struct {
+	end   scanEnd
+	kept  int    // packets kept
+	first uint32 // the first kept packet's sequence number
+	gaps  int    // sequence gaps seen, each dropping what was held before it
+}
+
 type tsOptions struct {
 	scanStall time.Duration
-	scanned   func(end scanEnd, kept int, first uint32) // test hook, on the pump's goroutine: first is the first kept packet's sequence number
+	scanned   func(scanResult) // test hook, on the pump's goroutine
 }
 
 type tsPub struct {
@@ -808,48 +825,49 @@ func (p *tsPub) handOver() error {
 	}
 }
 
-// scan reads ahead until the first sequence gap (gosrt dropped there:
-// everything held before it is dropped, the rest kept), the first read that
-// took over scanStall (the queue was empty: everything kept), or scanCap
-// packets and one more (everything kept).
+// scan reads ahead until the first read that took over scanStall (gosrt's
+// queue was empty), or scanCap packets and one more since the last gap
+// (gosrt's queue size), or scanReads reads. A sequence gap (gosrt dropped
+// there, behind its full queue or for a loss) drops everything held before
+// it, and the read-ahead goes on: the last gap wins, so what is kept is the
+// newest contiguous run.
 func (p *tsPub) scan() ([]heldPacket, error) {
 	var held []heldPacket
-	end := scanCapped
-	for len(held) <= scanCap {
+	res := scanResult{end: scanCapped}
+	for n := 0; len(held) <= scanCap && n < scanReads; n++ {
 		t0 := time.Now()
 		data, seq, err := p.read()
 		took := time.Since(t0)
 		if err != nil {
-			p.report(scanFailed, held)
+			res.end = scanFailed
+			p.report(res, held)
 			return held, err
 		}
 		p.stamp()
 		if p.haveSeq && !seq.Equals(p.expect) {
 			p.seqGaps.Add(1)
-			p.expect = seq.Inc()
-			held = append(held[:0], heldPacket{data, seq})
-			end = scanGap
-			break
+			res.gaps++
+			held = held[:0]
 		}
 		p.expect = seq.Inc()
 		p.haveSeq = true
 		held = append(held, heldPacket{data, seq})
 		if took > p.opt.scanStall {
-			end = scanStall
+			res.end = scanStall
 			break
 		}
 	}
-	p.report(end, held)
+	p.report(res, held)
 	return held, nil
 }
 
-func (p *tsPub) report(end scanEnd, held []heldPacket) {
+func (p *tsPub) report(res scanResult, held []heldPacket) {
 	if p.opt.scanned != nil {
-		var first uint32
+		res.kept = len(held)
 		if len(held) > 0 {
-			first = held[0].seq.Val()
+			res.first = held[0].seq.Val()
 		}
-		p.opt.scanned(end, len(held), first)
+		p.opt.scanned(res)
 	}
 }
 

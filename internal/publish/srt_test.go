@@ -100,23 +100,17 @@ func (w *srtWriter) pace(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { close(done); <-ended })
 }
 
-type scanReport struct {
-	end   scanEnd
-	kept  int
-	first uint32
-}
-
-func scanHook() (func(scanEnd, int, uint32), func() []scanReport) {
+func scanHook() (func(scanResult), func() []scanResult) {
 	var mu sync.Mutex
-	var got []scanReport
-	return func(e scanEnd, k int, first uint32) {
+	var got []scanResult
+	return func(r scanResult) {
 			mu.Lock()
-			got = append(got, scanReport{e, k, first})
+			got = append(got, r)
 			mu.Unlock()
-		}, func() []scanReport {
+		}, func() []scanResult {
 			mu.Lock()
 			defer mu.Unlock()
-			return append([]scanReport(nil), got...)
+			return append([]scanResult(nil), got...)
 		}
 }
 
@@ -135,8 +129,10 @@ func TestTSHandOverAfterDrop(t *testing.T) {
 	caller, server := srtPair(t)
 	w := &srtWriter{c: caller}
 	hook, reports := scanHook()
-	// A loaded host must not cut the read-ahead short: only the gap ends it.
-	p := newTS(server, nil, tsOptions{scanStall: 500 * time.Millisecond, scanned: hook})
+	// A loaded host must not cut the read-ahead short while it reads what
+	// gosrt queued: a slow read is one of 300 ms, and the publisher then
+	// sends every 500 ms.
+	p := newTS(server, nil, tsOptions{scanStall: 300 * time.Millisecond, scanned: hook})
 	t.Cleanup(func() { _ = p.Close() })
 	r := NewRegistry(nil)
 	t.Cleanup(r.Close)
@@ -156,7 +152,7 @@ func TestTSHandOverAfterDrop(t *testing.T) {
 	require.NoError(t, w.write(3<<20/1316))
 	waitReads(t, p, 10+PumpDepth+1)
 	time.Sleep(time.Second) // the scenario: a pause, then more
-	w.pace(t, 2*time.Millisecond)
+	w.pace(t, 500*time.Millisecond)
 
 	b, err := r.Attach("cam", false)
 	require.NoError(t, err)
@@ -165,13 +161,51 @@ func TestTSHandOverAfterDrop(t *testing.T) {
 	u := dataUnit(t, hb)
 	got := reports()
 	require.Len(t, got, 1)
-	require.Equal(t, scanGap, got[0].end, "the read-ahead found gosrt's drop")
-	require.Equal(t, got[0].first, u.seq, "the first data unit is the packet after the gap")
-	require.Greater(t, u.seq, lastA+PumpDepth+1, "the queue and the unit in hand are gone")
+	require.Equal(t, scanStall, got[0].end, "the first read after gosrt's queue waited")
+	require.GreaterOrEqual(t, got[0].gaps, 1, "the read-ahead found gosrt's drop")
+	require.Equal(t, got[0].first, u.seq, "the first data unit is the packet after the last gap")
+	require.Greater(t, u.seq, lastA+PumpDepth+1+scanCap, "everything queued before the drop is gone")
 	require.NotZero(t, p.Counters()["seq_gaps"])
-	for range 50 {
+	for range 2 {
 		dataUnit(t, hb)
 	}
+}
+
+// TestTSHandOverLastGap: a loss gap inside what gosrt queued, then gosrt's
+// overflow gap: the read-ahead goes on past the first, and what it keeps
+// starts after the last.
+func TestTSHandOverLastGap(t *testing.T) {
+	f := newFakeSRT()
+	const before = PumpDepth + 1
+	f.feed(0, before+100-1)        // the pump reads 1+before, the rest is queued
+	f.feed(before+103, before+199) // a loss of 3 inside the queue
+	f.feed(5000, 5000)             // the overflow gap: live again
+	hook, reports := scanHook()
+	p := newTS(f, nil, tsOptions{scanStall: 20 * time.Millisecond, scanned: hook})
+	t.Cleanup(func() { _ = p.Close() })
+	h := leaseTo(p, false)
+	require.Equal(t, uint32(0), dataUnit(t, h).seq)
+	waitReads(t, p, 1+before)
+
+	var stopFeed atomic.Bool
+	go func() {
+		for s := 5001; !stopFeed.Load(); s++ {
+			time.Sleep(50 * time.Millisecond)
+			f.q <- newPacket(uint32(s), tsPayload(7*s))
+		}
+	}()
+	t.Cleanup(func() { stopFeed.Store(true) })
+	h2 := handOverTo(p)
+	require.True(t, next(t, h2).Resync)
+	for i := range 3 {
+		require.Equal(t, uint32(5000+i), dataUnit(t, h2).seq, "nothing queued before the last gap follows Resync")
+	}
+	got := reports()
+	require.Len(t, got, 1)
+	require.Equal(t, 2, got[0].gaps)
+	require.Equal(t, uint32(5000), got[0].first)
+	require.Equal(t, scanStall, got[0].end)
+	require.Equal(t, uint64(2), p.Counters()["seq_gaps"])
 }
 
 func TestTSHandOverNoDrop(t *testing.T) {
@@ -216,7 +250,7 @@ func TestTSHandOverScanStops(t *testing.T) {
 	f := newFakeSRT()
 	var gen atomic.Uint32
 	f.empty = func() *fakePacket {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 		s := gen.Add(1)
 		return newPacket(s, tsPayload(7*int(s)))
 	}
@@ -224,7 +258,9 @@ func TestTSHandOverScanStops(t *testing.T) {
 	gen.Store(before + 10 - 1)
 	f.feed(0, before+10-1)
 	hook, reports := scanHook()
-	p := newTS(f, nil, tsOptions{scanned: hook})
+	// A slow read is one of 20 ms (a loaded host stays below it), and an
+	// empty queue's read takes 50 ms.
+	p := newTS(f, nil, tsOptions{scanStall: 20 * time.Millisecond, scanned: hook})
 	t.Cleanup(func() { _ = p.Close() })
 	// The pump reads the first before packets at once, then the generator's.
 	require.Eventually(t, func() bool { return reads(p) >= before }, wait, time.Millisecond)
@@ -236,7 +272,7 @@ func TestTSHandOverScanStops(t *testing.T) {
 	for i := range 10 {
 		require.Equal(t, uint32(before+i), dataUnit(t, h).seq)
 	}
-	require.Less(t, time.Since(t0), 20*time.Millisecond, "the 10 were not withheld")
+	require.Less(t, time.Since(t0), 150*time.Millisecond, "the 10 were not withheld past the slow read")
 	got := reports()
 	require.Len(t, got, 1)
 	require.Equal(t, scanStall, got[0].end, "the read that waited ended the read-ahead")

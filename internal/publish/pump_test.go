@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"runtime"
 	"strconv"
@@ -315,7 +316,7 @@ func (f *fakeSRT) feed(from, to int) {
 }
 
 func TestPumpTSWholePackets(t *testing.T) {
-	stream := tsStream(200)
+	stream := tsStream(2000)
 	piece := func(off int) []byte { return bytes.Clone(stream[off:min(off+100, len(stream))]) }
 	f := newFakeSRT()
 	seq := uint32(0)
@@ -324,7 +325,8 @@ func TestPumpTSWholePackets(t *testing.T) {
 		f.q <- newPacket(seq, piece(off))
 		seq++
 	}
-	p := newTS(f, nil, tsOptions{})
+	// A slow read is one of 20 ms; the publisher sends every 30 ms.
+	p := newTS(f, nil, tsOptions{scanStall: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = p.Close() })
 
 	var got []byte
@@ -338,9 +340,11 @@ func TestPumpTSWholePackets(t *testing.T) {
 	waitReads(t, p, uint64(seq))
 
 	h := handOverTo(p)
+	var stopFeed atomic.Bool
+	t.Cleanup(func() { stopFeed.Store(true) })
 	go func() {
-		for off := before; off < len(stream); off += 100 {
-			time.Sleep(2 * time.Millisecond) // a live publisher: the read-ahead stops at the first wait
+		for off := before; off < len(stream) && !stopFeed.Load(); off += 100 {
+			time.Sleep(30 * time.Millisecond) // a live publisher: the read-ahead stops at the first wait
 			f.q <- newPacket(seq, piece(off))
 			seq++
 		}
@@ -817,4 +821,101 @@ func TestSequenceHeaders(t *testing.T) {
 	require.True(t, audioSequenceStart(audioSeqMsg().Payload))
 	require.False(t, audioSequenceStart([]byte{0xAF, 0x01, 0}))
 	require.False(t, audioSequenceStart([]byte{0x2F, 0x00}))
+}
+
+// TestRTMPMetadataOnly: only onMetaData is configuration; an onCuePoint
+// read later is not replayed in its place.
+func TestRTMPMetadataOnly(t *testing.T) {
+	r := NewRegistry(nil)
+	t.Cleanup(r.Close)
+	pc, sc, _ := rtmpPair(t, "app/stream")
+	cue := rtmp.Media{Type: rtmp.MsgDataAMF0, Payload: []byte{0x02, 0x00, 0x0A, 'o', 'n', 'C', 'u', 'e', 'P', 'o', 'i', 'n', 't', 0x05}}
+	writeAll(t, pc, []rtmp.Media{metaMsg(), videoSeqMsg(1), audioSeqMsg(), cue, frameMsg(1), frameMsg(2)})
+	p := NewRTMP(sc)
+	t.Cleanup(func() { _ = p.Close() })
+	a, err := r.Attach("cam", false)
+	require.NoError(t, err)
+	require.NoError(t, r.Offer("cam", p, OfferInfo{}))
+	ha := takeNext(t, a)
+	for range 5 {
+		next(t, ha)
+	}
+	waitReads(t, p, 6)
+	a.Close()
+	b, err := r.Attach("cam", false)
+	require.NoError(t, err)
+	hb := takeNext(t, b)
+	for _, w := range []rtmp.Media{metaMsg(), videoSeqMsg(1), audioSeqMsg(), frameMsg(2)} {
+		require.Equal(t, w.Payload, next(t, hb).RTMP.Payload)
+	}
+}
+
+// TestRTMPOverlappingReaders pins "RTMP loses nothing": readers re-park the
+// publisher in a loop, each closed at a random moment without waiting for
+// its goroutine, which may be inside Next. Every frame is delivered exactly
+// once, and in order within each reader.
+func TestRTMPOverlappingReaders(t *testing.T) {
+	r := NewRegistry(nil)
+	t.Cleanup(r.Close)
+	pc, sc, _ := rtmpPair(t, "app/stream")
+	const n = 3000
+	writeAll(t, pc, append([]rtmp.Media{videoSeqMsg(1)}, frames(n)...))
+	p := NewRTMP(sc)
+	t.Cleanup(func() { _ = p.Close() })
+	require.NoError(t, r.Offer("cam", p, OfferInfo{}))
+	var mu sync.Mutex
+	seen := map[int]int{}
+	count := 0
+	var wg sync.WaitGroup
+	readers, progress, at := 0, 0, time.Now()
+	for deadline := time.Now().Add(60 * time.Second); ; readers++ {
+		mu.Lock()
+		c := count
+		mu.Unlock()
+		if c != progress {
+			progress, at = c, time.Now()
+		}
+		// A lost frame stops the count short of n: 2 s without progress ends
+		// the loop, and the check below names the frame.
+		if c >= n || time.Now().After(deadline) || time.Since(at) > 2*time.Second {
+			break
+		}
+		s, err := r.Attach("cam", false)
+		require.NoError(t, err)
+		h := takeNext(t, s)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			last := 0
+			for {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				u, err := h.Next(ctx)
+				cancel()
+				if err != nil {
+					return
+				}
+				if u.RTMP.Type != rtmp.MsgVideo || len(u.RTMP.Payload) != 1024 {
+					continue // the replayed configuration
+				}
+				f := int(binary.BigEndian.Uint32(u.RTMP.Payload[5:]))
+				mu.Lock()
+				seen[f]++
+				count++
+				mu.Unlock()
+				if f <= last {
+					t.Errorf("reader order: %d after %d", f, last)
+				}
+				last = f
+			}
+		}()
+		time.Sleep(time.Duration(rand.IntN(1500)) * time.Microsecond)
+		s.Close() // no wait for the reader goroutine
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	for i := 1; i <= n; i++ {
+		require.Equal(t, 1, seen[i], "frame %d delivered %d times", i, seen[i])
+	}
+	t.Logf("%d readers", readers)
 }

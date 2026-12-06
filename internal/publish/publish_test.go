@@ -533,17 +533,32 @@ func TestSlotNextClosed(t *testing.T) {
 }
 
 // TestReparkWhileUntaken: a reader that closes before taking the publisher
-// offered to it leaves it parked, for ParkTimeout.
+// offered to it leaves it parked for ReparkTimeout, as a taken one (the
+// rebuild goes on), and a same-ID replacement keeps that park's length.
 func TestReparkWhileUntaken(t *testing.T) {
 	r, clk, ft := testRegistry(t)
 	s, err := r.Attach("cam", false)
 	require.NoError(t, err)
 	p := newFakePub(clk.Now())
-	require.NoError(t, r.Offer("cam", p, OfferInfo{}))
+	id := OfferInfo{Authorized: true, TokenID: "cam-1"}
+	require.NoError(t, r.Offer("cam", p, id))
 	require.Empty(t, ft.live())
 	s.Close()
-	require.Equal(t, ParkTimeout, ft.only(t).d)
+	require.Equal(t, ReparkTimeout, ft.only(t).d)
+	q := newFakePub(clk.Now())
+	require.NoError(t, r.Offer("cam", q, id))
+	require.True(t, p.closed())
+	require.Equal(t, ReparkTimeout, ft.only(t).d)
 	s2, err := r.Attach("cam", false)
 	require.NoError(t, err)
-	require.Same(t, p, takeNext(t, s2))
+	require.Same(t, q, takeNext(t, s2))
+
+	// A fresh offer's park, and a same-ID replacement of it, are ParkTimeout.
+	f := newFakePub(clk.Now())
+	require.NoError(t, r.Offer("other", f, id))
+	require.Equal(t, ParkTimeout, ft.only(t).d)
+	g := newFakePub(clk.Now())
+	require.NoError(t, r.Offer("other", g, id))
+	require.True(t, f.closed())
+	require.Equal(t, ParkTimeout, ft.only(t).d)
 }
