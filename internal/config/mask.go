@@ -1702,6 +1702,9 @@ func quoteHidable(root *yaml.Node) {
 // refusals come in the order url, secret, headers; every section's
 // refusals are reported together, in the order of resolvers. A
 // sessions.token_secret that is the mask takes the stored one (resolveSessions).
+// The entries of the templates section are resolved as stream entries
+// are, each against the stored templates of its name, and refused as
+// "templates[0] (cams).outputs.srt_passphrase: …" (resolveTemplates).
 //
 // Nothing else is looked at: a mask under any other key is stored as
 // sent. The values are written in place, and the result is decoded and
@@ -1777,7 +1780,7 @@ type resolver func(sent, stored *yaml.Node) (changes []change, refused []error)
 // resolvers are run in order by UnmaskWith and by unresolved. A later
 // section appends its resolver function here and its key to secretKeys,
 // nothing else (X6a).
-var resolvers = []resolver{resolveStreams, resolveWebhooks, resolveSessions}
+var resolvers = []resolver{resolveStreams, resolveWebhooks, resolveSessions, resolveTemplates}
 
 // resolveAll runs every resolver on sent against stored and joins what
 // they return, in the order of resolvers.
@@ -1796,7 +1799,20 @@ func resolveStreams(sent, stored *yaml.Node) ([]change, []error) {
 	if stored != nil {
 		kept = streamsNode(stored)
 	}
-	return resolve(streamsNode(sent), kept)
+	return resolve(streamsNode(sent), kept, func(i int, e *yaml.Node) string { return entryRef(i, e) + ": " })
+}
+
+// resolveTemplates resolves the masks of the templates section as
+// resolveStreams does the streams': a template entry's inputs,
+// outputs.push and outputs.srt_passphrase against the stored templates of
+// its name, refused as "templates[0] (cams).outputs.srt_passphrase: …"
+// (R-TP5).
+func resolveTemplates(sent, stored *yaml.Node) ([]change, []error) {
+	var kept *yaml.Node
+	if stored != nil {
+		kept = templatesNode(stored)
+	}
+	return resolve(templatesNode(sent), kept, func(i int, e *yaml.Node) string { return templateRef(i, e) + "." })
 }
 
 // resolveSessions is the resolver of the sessions section: a
@@ -1839,8 +1855,10 @@ func tree(text []byte) *yaml.Node {
 // resolve replaces the masks in the stream entries of seq by the values
 // the entries of the same name in stored hold (either may be nil). It
 // returns the scalars it changed and one error per mask it could not
-// replace, in the file's order of entries.
-func resolve(seq, stored *yaml.Node) (changes []change, refused []error) {
+// replace, in the file's order of entries, each led by ref(i, e) (entryRef
+// and ": ", templateRef and "."): a template entry's places are a stream
+// entry's.
+func resolve(seq, stored *yaml.Node, ref func(i int, e *yaml.Node) string) (changes []change, refused []error) {
 	if seq == nil {
 		return nil, nil
 	}
@@ -1870,7 +1888,7 @@ func resolve(seq, stored *yaml.Node) (changes []change, refused []error) {
 		var now secrets
 		now.add(e)
 		refuse := func(field string) {
-			refused = append(refused, errors.New(entryRef(i, e)+": "+spec.MaskRefusal(field)))
+			refused = append(refused, errors.New(ref(i, e)+spec.MaskRefusal(field)))
 		}
 		keep := func(list string, sent, stored []item) {
 			if len(sent) > maxList || len(stored) > maxList {

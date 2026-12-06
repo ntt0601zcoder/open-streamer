@@ -40,16 +40,19 @@ const (
 // Document is the whole config file. VOD is the vod section's mounts, in
 // the order written; Webhooks and Sessions are their sections as written,
 // their defaults not filled in (Webhooks.Resolved, Sessions.Resolved); DVR
-// is the dvr section, the zero DVR (DVR off) without one.
+// is the dvr section, the zero DVR (DVR off) without one. Templates and
+// Streams are the entries kept, as written: a stream is not resolved
+// against its template here (Parsed.Resolved does it).
 type Document struct {
-	Version  int           `yaml:"version"`
-	Server   Server        `yaml:"server"`
-	Users    []User        `yaml:"users"`
-	Sessions Sessions      `yaml:"sessions,omitempty"`
-	VOD      []vod.Mount   `yaml:"vod,omitempty"`
-	Webhooks Webhooks      `yaml:"webhooks,omitempty"`
-	DVR      DVR           `yaml:"dvr,omitempty"`
-	Streams  []spec.Stream `yaml:"streams"`
+	Version   int             `yaml:"version"`
+	Server    Server          `yaml:"server"`
+	Users     []User          `yaml:"users"`
+	Sessions  Sessions        `yaml:"sessions,omitempty"`
+	VOD       []vod.Mount     `yaml:"vod,omitempty"`
+	Webhooks  Webhooks        `yaml:"webhooks,omitempty"`
+	DVR       DVR             `yaml:"dvr,omitempty"`
+	Templates []spec.Template `yaml:"templates,omitempty"`
+	Streams   []spec.Stream   `yaml:"streams"`
 }
 
 // User is one entry of the users section.
@@ -66,17 +69,23 @@ type User struct {
 
 // Options tune Parse. RequiredIterations, tests only, is the iteration
 // count every user's hash must have; 0 means auth.Iterations (600000).
-// cmd/openstreamer never sets it.
-type Options struct{ RequiredIterations int }
+// cmd/openstreamer never sets it. Listens reports whether an input URL
+// listens (ingest.Listens), for the rule that a template with prefixes
+// holds no listen input (R-TP5); nil knows none.
+type Options struct {
+	RequiredIterations int
+	Listens            func(url string) bool
+}
 
 // Parsed is a parsed document. UserList holds the parsed users, for
 // auth.Users.Equal; Mounts holds Doc.VOD checked, and is the zero Mounts
-// without a vod section.
+// without a vod section. Templates holds Doc.Templates by name.
 type Parsed struct {
-	Doc      Document
-	Users    *auth.Users
-	UserList []auth.User
-	Mounts   vod.Mounts
+	Doc       Document
+	Users     *auth.Users
+	UserList  []auth.User
+	Mounts    vod.Mounts
+	Templates map[string]spec.Template
 }
 
 // SyntaxError is a text that is not one YAML document of the expected
@@ -165,18 +174,19 @@ var userNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 // lineRE finds the line numbers in the YAML library's messages.
 var lineRE = regexp.MustCompile(`line ([0-9]+)`)
 
-// rawDocument is Document with each stream entry left as a node, so that
-// the top level decodes strictly and each entry can be decoded, and
-// skipped, on its own.
+// rawDocument is Document with each template and stream entry left as a
+// node, so that the top level decodes strictly and each entry can be
+// decoded, and skipped, on its own.
 type rawDocument struct {
-	Version  int         `yaml:"version"`
-	Server   Server      `yaml:"server"`
-	Users    []User      `yaml:"users"`
-	Sessions Sessions    `yaml:"sessions"`
-	VOD      []vod.Mount `yaml:"vod"`
-	Webhooks Webhooks    `yaml:"webhooks"`
-	DVR      DVR         `yaml:"dvr"`
-	Streams  []yaml.Node `yaml:"streams"`
+	Version   int         `yaml:"version"`
+	Server    Server      `yaml:"server"`
+	Users     []User      `yaml:"users"`
+	Sessions  Sessions    `yaml:"sessions"`
+	VOD       []vod.Mount `yaml:"vod"`
+	Webhooks  Webhooks    `yaml:"webhooks"`
+	DVR       DVR         `yaml:"dvr"`
+	Templates []yaml.Node `yaml:"templates"`
+	Streams   []yaml.Node `yaml:"streams"`
 }
 
 // Parse is strict (R-D4): one document, known keys only, at most MaxBytes;
@@ -201,8 +211,11 @@ func Parse(text []byte, opt Options) (Parsed, error) {
 
 // ParseLenient is Parse for the start: a stream entry that does not
 // decode, fails Validate, breaks a node-tree rule or repeats a name is left
-// out of Doc.Streams and reported in skipped ("streams[3] (cam): …"); every
-// other error is err, as from Parse, and then nothing else is returned.
+// out of Doc.Streams and reported in skipped ("streams[3] (cam): …"); so
+// is a template entry that fails a check of its own ("templates[1] (cams):
+// …"), and with it every stream that names it ("streams[3] (cam): line 9:
+// template: cams was left out"). Every other error is err, as from Parse,
+// and then nothing else is returned.
 func ParseLenient(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	p, skipped, err = parse(text, opt)
 	if err != nil {
@@ -216,8 +229,14 @@ func ParseLenient(text []byte, opt Options) (p Parsed, skipped []error, err erro
 }
 
 // parse does the work of Parse and ParseLenient. err is a *SyntaxError or
-// the Errors outside streams; skipped are the stream entries' errors. When
-// err is not nil, p is empty.
+// the Errors outside templates and streams; skipped are the template and
+// stream entries' errors, the templates' first. When err is not nil, p is
+// empty.
+//
+// The templates are checked first (checkTemplates); then each stream: its
+// raw shape, the template it names, Validate of it resolved against that
+// template, play_auth and publish:// against the token secret, also
+// resolved, and its name once.
 func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	if len(text) > MaxBytes {
 		return Parsed{}, nil, &SyntaxError{Err: fmt.Errorf("the text is larger than %d bytes", MaxBytes)}
@@ -226,27 +245,15 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	if err != nil {
 		return Parsed{}, nil, &SyntaxError{Err: err}
 	}
-	seq := streamsNode(root)
-	top := walk(root, seq, true)
-	var entries []*yaml.Node
-	if seq != nil {
-		entries = seq.Content
-	}
-	// The entries past the limit are counted, which fails the parse, and
+	seq, tseq := streamsNode(root), templatesNode(root)
+	top := walk(root, true, seq, tseq)
+	// The entries past the limits are counted, which fails the parse, and
 	// not looked at.
-	total := len(entries)
-	if total > spec.MaxStreams {
-		entries = entries[:spec.MaxStreams]
-	}
-	bad := make([][]string, len(entries))
-	for i, e := range entries {
-		for _, v := range walk(e, nil, true) {
-			bad[i] = append(bad[i], v.String())
-		}
-		if len(bad[i]) > 0 {
-			skipped = append(skipped, fmt.Errorf("%s: %s", entryRef(i, e), strings.Join(capped(bad[i], maxEntryErrors), "; ")))
-		}
-	}
+	tentries, ttotal := limited(tseq, spec.MaxTemplates)
+	entries, total := limited(seq, spec.MaxStreams)
+	tbad, tskipped := entryViolations(tentries, templateRef)
+	bad, sskipped := entryViolations(entries, entryRef)
+	skipped = append(tskipped, sskipped...)
 	if len(top) > 0 {
 		errs := make(Errors, len(top))
 		for i, v := range top {
@@ -274,9 +281,16 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	errs = append(errs, uerrs...)
 	mounts, verrs := checkVOD(raw.VOD)
 	errs = append(errs, verrs...)
+	if ttotal > spec.MaxTemplates {
+		errs = append(errs, fmt.Errorf("templates: %d templates, want at most %d", ttotal, spec.MaxTemplates))
+	}
 	if total > spec.MaxStreams {
 		errs = append(errs, fmt.Errorf("streams: %d streams, want at most %d", total, spec.MaxStreams))
 	}
+
+	ts, terrs := checkTemplates(tentries, tbad, raw.Server, raw.Sessions, opt)
+	// After the templates' node-tree errors, before the streams'.
+	skipped = slices.Insert(skipped, len(tskipped), terrs...)
 
 	streams := make([]spec.Stream, 0, len(entries))
 	first := make(map[string]int, len(entries))
@@ -290,7 +304,12 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 			skipped = append(skipped, fmt.Errorf("%s: %s", ref, msg))
 			continue
 		}
-		if err := s.Validate(); err != nil {
+		if msg := ts.ref(s.Template); msg != "" {
+			skipped = append(skipped, fmt.Errorf("%s: line %d: %s", ref, e.Line, msg))
+			continue
+		}
+		r := Parsed{Templates: ts.byName}.Resolved(s)
+		if err := r.Validate(); err != nil {
 			if inner := errors.Unwrap(err); inner != nil {
 				err = inner
 			}
@@ -298,9 +317,14 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 			continue
 		}
 		// A protected stream cannot be served without a secret to verify
-		// its tokens (R-SE3): the entry fails as one that fails Validate.
-		if s.Out().PlayAuth && raw.Sessions.TokenSecret == "" {
+		// its tokens (R-SE3), nor a publish:// input take a publisher
+		// (R-TP7): the entry fails as one that fails Validate.
+		if r.Out().PlayAuth && raw.Sessions.TokenSecret == "" {
 			skipped = append(skipped, fmt.Errorf("%s: line %d: outputs.play_auth: needs sessions.token_secret", ref, e.Line))
+			continue
+		}
+		if msg := publishSecret(r, raw.Sessions); msg != "" {
+			skipped = append(skipped, fmt.Errorf("%s: line %d: %s", ref, e.Line, msg))
 			continue
 		}
 		if j, dup := first[s.Name]; dup {
@@ -316,11 +340,12 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	return Parsed{
 		Doc: Document{
 			Version: raw.Version, Server: raw.Server, Users: raw.Users, Sessions: raw.Sessions,
-			VOD: raw.VOD, Webhooks: raw.Webhooks, DVR: raw.DVR, Streams: streams,
+			VOD: raw.VOD, Webhooks: raw.Webhooks, DVR: raw.DVR, Templates: ts.list, Streams: streams,
 		},
-		Users:    users,
-		UserList: list,
-		Mounts:   mounts,
+		Users:     users,
+		UserList:  list,
+		Mounts:    mounts,
+		Templates: ts.byName,
 	}, skipped, nil
 }
 
@@ -354,17 +379,48 @@ func topMapping(root *yaml.Node) *yaml.Node {
 
 // streamsNode returns the value of the top-level streams key when it is a
 // sequence, or nil.
-func streamsNode(root *yaml.Node) *yaml.Node {
+func streamsNode(root *yaml.Node) *yaml.Node { return sectionNode(root, "streams") }
+
+// sectionNode returns the value of the top-level key when it is a
+// sequence, or nil.
+func sectionNode(root *yaml.Node, key string) *yaml.Node {
 	m := topMapping(root)
 	if m == nil {
 		return nil
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if k, v := m.Content[i], m.Content[i+1]; k.Kind == yaml.ScalarNode && k.Value == "streams" && v.Kind == yaml.SequenceNode {
+		if k, v := m.Content[i], m.Content[i+1]; k.Kind == yaml.ScalarNode && k.Value == key && v.Kind == yaml.SequenceNode {
 			return v
 		}
 	}
 	return nil
+}
+
+// limited returns the first limit entries of the sequence seq (nil for
+// none) and how many it has.
+func limited(seq *yaml.Node, limit int) ([]*yaml.Node, int) {
+	if seq == nil {
+		return nil, 0
+	}
+	if len(seq.Content) > limit {
+		return seq.Content[:limit], len(seq.Content)
+	}
+	return seq.Content, len(seq.Content)
+}
+
+// entryViolations returns each entry's node-tree violations, and one error
+// per entry that has any, named by ref.
+func entryViolations(entries []*yaml.Node, ref func(int, *yaml.Node) string) (bad [][]string, errs []error) {
+	bad = make([][]string, len(entries))
+	for i, e := range entries {
+		for _, v := range walk(e, true) {
+			bad[i] = append(bad[i], v.String())
+		}
+		if len(bad[i]) > 0 {
+			errs = append(errs, fmt.Errorf("%s: %s", ref(i, e), strings.Join(capped(bad[i], maxEntryErrors), "; ")))
+		}
+	}
+	return bad, errs
 }
 
 // violation is one break of a node-tree rule.
@@ -376,10 +432,10 @@ type violation struct {
 func (v violation) String() string { return fmt.Sprintf("line %d: %s", v.line, v.msg) }
 
 // walk returns the node-tree violations under n, in document order, one
-// per line and rule. The children of skip are not visited (skip itself
-// is). numbers adds the plain-decimal rule and the refusal of !!binary to
-// the anchor rule.
-func walk(n, skip *yaml.Node, numbers bool) []violation {
+// per line and rule. The children of each skip are not visited (a skip
+// itself is; a nil one is none). numbers adds the plain-decimal rule and
+// the refusal of !!binary to the anchor rule.
+func walk(n *yaml.Node, numbers bool, skip ...*yaml.Node) []violation {
 	var out []violation
 	seen := map[violation]bool{}
 	add := func(line int, msg string) {
@@ -412,7 +468,7 @@ func walk(n, skip *yaml.Node, numbers bool) []violation {
 			}
 		case yaml.DocumentNode, yaml.SequenceNode:
 		}
-		if n == skip {
+		if slices.Contains(skip, n) {
 			return
 		}
 		for _, c := range n.Content {
@@ -442,21 +498,7 @@ func entryName(e *yaml.Node) (string, bool) {
 
 // entryRef is how errors name stream entry i: "streams[3] (cam)", the name
 // quoted when it is not a valid name, or "streams[3]" when it has none.
-func entryRef(i int, e *yaml.Node) string {
-	ref := "streams[" + strconv.Itoa(i) + "]"
-	name, ok := entryName(e)
-	switch {
-	case !ok:
-		return ref
-	case spec.ValidName(name):
-		return ref + " (" + name + ")"
-	default:
-		if len(name) > 64 {
-			name = name[:64] + "…"
-		}
-		return ref + " (" + strconv.Quote(name) + ")"
-	}
-}
+func entryRef(i int, e *yaml.Node) string { return sectionRef("streams", i, e) }
 
 // decodeEntry decodes one stream entry strictly: a node cannot be decoded
 // strictly by itself, so it is encoded back to text first. On failure it
@@ -464,16 +506,25 @@ func entryRef(i int, e *yaml.Node) string {
 // to the file's: exact for the entry's first line and for entries in the
 // library's own formatting, which the re-encoding keeps line for line.
 func decodeEntry(e *yaml.Node) (spec.Stream, string) {
+	var s spec.Stream
+	if msg := decodeStrict(e, &s); msg != "" {
+		return spec.Stream{}, msg
+	}
+	return s, ""
+}
+
+// decodeStrict is decodeEntry for any entry: it decodes e into out, a
+// pointer, and returns "" or the message.
+func decodeStrict(e *yaml.Node, out any) string {
 	c := *e
 	c.HeadComment, c.FootComment = "", ""
 	b, err := yaml.Marshal(&c)
 	if err != nil {
-		return spec.Stream{}, "the entry cannot be encoded"
+		return "the entry cannot be encoded"
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	var s spec.Stream
-	if err := dec.Decode(&s); err != nil {
+	if err := dec.Decode(out); err != nil {
 		var msgs []string
 		var te *yaml.TypeError
 		if errors.As(err, &te) {
@@ -488,9 +539,9 @@ func decodeEntry(e *yaml.Node) (spec.Stream, string) {
 				return "line " + strconv.Itoa(n+off)
 			})
 		}
-		return spec.Stream{}, strings.Join(msgs, "; ")
+		return strings.Join(msgs, "; ")
 	}
-	return s, ""
+	return ""
 }
 
 // cutValue replaces everything from the first backquote of s to its last

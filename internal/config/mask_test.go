@@ -1883,3 +1883,130 @@ func TestUnmaskTokenSecretReencoded(t *testing.T) {
 	assert.Contains(t, string(out), hookURL)
 	assert.False(t, unresolved(out, tree([]byte(stored))))
 }
+
+// templateEntry is one entry t, valid as a template and as a stream,
+// that holds every secret Unmask resolves: a password in an input URL, a
+// header value, a push key and a passphrase.
+func templateEntry(pass string) string {
+	return `  - name: t
+    inputs:
+      - url: http://admin:tpl-pw-0123@origin.example/live/index.m3u8
+        headers:
+          Authorization: Bearer TPLHEADER-0123
+    outputs:
+      hls: true
+      srt: true
+      srt_passphrase: ` + pass + `
+      push:
+        - url: rtmp://h/live/tplkey-0123456789
+`
+}
+
+// The secrets of templateEntry.
+var templateSecrets = []string{"tpl-pw-0123", "TPLHEADER-0123", "tplkey-0123456789", "tplpass-0123456789"}
+
+// templatesStored is a config with the template t of templateEntry, a
+// stream t of the same name and other secrets, and a stream cam that
+// inherits from t.
+func templatesStored() string {
+	return head() + "templates:\n" + templateEntry("tplpass-0123456789") +
+		"streams:\n" + templateEntry("strpass-0123456789") +
+		"  - name: cam\n    template: t\n"
+}
+
+func TestMaskTemplates(t *testing.T) {
+	// A template's secrets are hidden exactly as a stream's: the entry
+	// shows the same under either section.
+	asTemplate := mustMask(t, head()+"templates:\n"+templateEntry("tplpass-0123456789"))
+	asStream := mustMask(t, head()+"streams:\n"+templateEntry("tplpass-0123456789"))
+	leak(t, asTemplate, templateSecrets...)
+	assert.Equal(t, strings.Replace(string(asStream), "streams:\n", "templates:\n", 1), string(asTemplate))
+
+	stored := templatesStored()
+	parseOK(t, stored)
+	checkMask(t, stored, append(templateSecrets, "strpass-0123456789")...)
+}
+
+func TestUnmaskTemplates(t *testing.T) {
+	stored := templatesStored()
+	shown := string(mustMask(t, stored))
+	require.Contains(t, shown, "templates:\n  - name: t\n")
+	require.Contains(t, shown, "srt_passphrase: xxxxx")
+
+	// Written back with an edit: every mask of the template takes the
+	// stored template's value, and the stream t's take the stream's.
+	sent := strings.Replace(shown, "templates:\n  - name: t\n    inputs:", "templates:\n  - name: t\n    layout: [video, audio]\n    inputs:", 1)
+	require.NotEqual(t, shown, sent)
+	out, err := Unmask([]byte(sent), []byte(stored))
+	require.NoError(t, err)
+	want := strings.Replace(stored, "templates:\n  - name: t\n    inputs:", "templates:\n  - name: t\n    layout: [video, audio]\n    inputs:", 1)
+	assert.Equal(t, want, string(out))
+	p := parseOK(t, string(out))
+	assert.Equal(t, "tplpass-0123456789", p.Templates["t"].Outputs.SRTPassphrase)
+	assert.Equal(t, "strpass-0123456789", p.Doc.Streams[0].Out().SRTPassphrase)
+	assert.Equal(t, "Bearer TPLHEADER-0123", p.Templates["t"].Inputs[0].Headers["Authorization"])
+	assert.Equal(t, "tplpass-0123456789", p.Resolved(p.Doc.Streams[1]).Out().SRTPassphrase)
+
+	// The template renamed: no stored template of the name, so every mask
+	// in it is refused, named by the template; a stream named u would not
+	// do. The stream entries' masks still resolve.
+	sent = strings.Replace(shown, "templates:\n  - name: t\n", "templates:\n  - name: u\n", 1)
+	sent = strings.Replace(sent, "  - name: cam\n    template: t\n", "  - name: cam\n    template: u\n", 1)
+	stored2 := stored + "  - name: u\n    inputs:\n      - url: udp://239.0.0.1:1234\n    outputs: {srt: true, srt_passphrase: tplpass-0123456789}\n"
+	ref := func(field string) string {
+		return "templates[0] (u)." + field + ": holds the redaction mask and the stored stream has no one secret it stands for; send the real value"
+	}
+	assert.Equal(t, []string{
+		ref("inputs[0].url"),
+		ref(`inputs[0].headers["Authorization"]`),
+		ref("outputs.push[0].url"),
+		ref("outputs.srt_passphrase"),
+	}, unmaskErrors(t, sent, stored2))
+
+	// A stream entry's refusals keep their form beside a template's.
+	sent = strings.Replace(shown, "streams:\n  - name: t\n", "streams:\n  - name: v\n", 1)
+	assert.Equal(t, []string{
+		refusal("streams[0] (v)", "inputs[0].url"), refusal("streams[0] (v)", `inputs[0].headers["Authorization"]`),
+		refusal("streams[0] (v)", "outputs.push[0].url"), refusal("streams[0] (v)", "outputs.srt_passphrase"),
+	},
+		unmaskErrors(t, sent, stored))
+}
+
+// resolveTemplates is the last resolver: a refusal in the streams and one
+// in the templates come in that order, and unresolved sees the section.
+func TestResolveTemplates(t *testing.T) {
+	stored := templatesStored()
+	shown := string(mustMask(t, stored))
+	sent := strings.ReplaceAll(shown, "  - name: t\n", "  - name: x\n")
+	got := unmaskErrors(t, sent, stored)
+	require.Len(t, got, 8)
+	assert.True(t, strings.HasPrefix(got[0], "streams[0] (x): inputs[0].url: "), got[0])
+	assert.True(t, strings.HasPrefix(got[4], "templates[0] (x).inputs[0].url: "), got[4])
+	assert.Equal(t, len(resolvers)-1, resolverIndex(resolvers, resolveTemplates))
+
+	kept := tree([]byte(stored))
+	c, r := resolveTemplates(tree([]byte(shown)), kept)
+	assert.Len(t, c, 4)
+	assert.Empty(t, r)
+	c, r = resolveTemplates(tree([]byte(shown)), nil)
+	assert.Empty(t, c)
+	assert.Len(t, r, 4)
+	c, r = resolveTemplates(tree([]byte(stored)), kept)
+	assert.Empty(t, c)
+	assert.Empty(t, r)
+	c, r = resolveTemplates(tree([]byte(head()+"templates: xxxxx\n")), kept)
+	assert.Empty(t, c)
+	assert.Empty(t, r)
+	assert.False(t, unresolved([]byte(stored), kept))
+	assert.True(t, unresolved([]byte(head()+"templates:\n  - name: t\n    outputs: {srt_passphrase: xxxxx}\n"), nil))
+}
+
+// resolverIndex is the index of r in rs, compared by function pointer.
+func resolverIndex(rs []resolver, r resolver) int {
+	for i, x := range rs {
+		if fmt.Sprintf("%p", x) == fmt.Sprintf("%p", r) {
+			return i
+		}
+	}
+	return -1
+}

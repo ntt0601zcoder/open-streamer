@@ -22,7 +22,10 @@ var ErrNoStream = errors.New("config: no such stream")
 // name, the first is replaced and the others removed. A text that holds
 // any anchor, alias or merge key is refused with Errors, one per place,
 // and is not edited: the edit could leave an alias with nothing to point
-// at. SetStream does not validate sp or the result; Parse does.
+// at. SetStream does not validate sp or the result; Parse does. sp is
+// written as the raw record: its template key and the units it writes,
+// off values included (dvr: {}, layout: [video, audio]), and nothing of
+// its template (R-TP4).
 func SetStream(text []byte, sp spec.Stream) ([]byte, error) {
 	root, err := editable(text)
 	if err != nil {
@@ -107,7 +110,7 @@ func editable(text []byte) (*yaml.Node, error) {
 	if err != nil {
 		return nil, &SyntaxError{Err: err}
 	}
-	if vs := walk(root, nil, false); len(vs) > 0 {
+	if vs := walk(root, false); len(vs) > 0 {
 		errs := make(Errors, len(vs))
 		for i, v := range vs {
 			errs[i] = errors.New(v.String())
