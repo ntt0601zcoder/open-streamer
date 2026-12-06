@@ -20,3 +20,9 @@ require (
 	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 )
+
+// gosrt v0.13.0 with one fix, in third_party/gosrt/connection.go
+// (srtConn.pop, marked "open-streamer"): a retransmitted data packet is
+// encrypted again under the current key instead of resent as the ciphertext
+// of a key the receiver may have replaced since.
+replace github.com/datarhei/gosrt => ./third_party/gosrt

@@ -15,8 +15,9 @@ lint:
 tools:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
+# fmt leaves third_party alone: it holds upstream code as published.
 fmt:
-	@if command -v gofumpt >/dev/null 2>&1; then gofumpt -l -w .; else gofmt -l -w .; fi
+	@if command -v gofumpt >/dev/null 2>&1; then gofumpt -l -w cmd internal pkg; else gofmt -l -w cmd internal pkg; fi
 
 tidy:
 	go mod tidy

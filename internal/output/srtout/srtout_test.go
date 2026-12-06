@@ -1973,6 +1973,66 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 	waitStats(t, srv, func(s Stats) bool { return s.EndedHubClosed == 2 }, "both ended by the hub")
 }
 
+// A packet lost before a key refresh and retransmitted after it reads back
+// as sent: a retransmission is encrypted again, under the key its header
+// names, not resent as the ciphertext of a key the receiver has since
+// replaced. The proxy drops the last data packets before a refresh, so the
+// receiver asks for them, and gets them, only under the next key; it still
+// reads the stream byte-exact.
+func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
+	frames := looped(t, "h264_aac.ts", 2)
+	gop, rest := splitAtKey(frames, 2)
+	h := hub.New(hub.Options{})
+	t.Cleanup(h.Close)
+	for _, f := range gop {
+		h.Write(f)
+	}
+	v := newViews()
+	v.set("locked", h, lockedPass)
+	var mu sync.Mutex
+	var sent []byte
+	const refresh = 256
+	_, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: refresh}, func(s *Server) {
+		s.wrap = func(w io.Writer) io.Writer {
+			return writerFunc(func(b []byte) (int, error) {
+				n, err := w.Write(b)
+				if err == nil {
+					mu.Lock()
+					sent = append(sent, b[:n]...)
+					mu.Unlock()
+				}
+				return n, err
+			})
+		}
+	})
+	p := newProxy(t, addr)
+	p.DropToKeySwitch(refresh - 24)
+	// Two seconds of latency leave the repair time under the race detector
+	// and load: the subject is what is repaired, not how fast.
+	c, err := dial(p.Addr(), "live/locked", withPass(lockedPass, func(c *srt.Config) { c.Latency = 2 * time.Second }))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	require.Eventually(t, func() bool { return len(h.Stats()) == 1 }, waitFor, time.Millisecond, "subscribed")
+	ch := receive(c, nil, nil)
+	<-feed(context.Background(), h, rest, 2)
+	h.Close()
+	got := waitCapture(t, ch)
+	require.Error(t, got.err, "the server closed the connection")
+	drops, switched := p.KeySwitchDrops()
+	require.True(t, switched, "the dropped run reached a key refresh")
+	require.Positive(t, drops)
+	mu.Lock()
+	want := slices.Clone(sent)
+	mu.Unlock()
+	read := got.data
+	require.True(t, bytes.Equal(want, read), "byte-exact: sent %d B, read %d B", len(want), len(read))
+	assert.Equal(t, countKind(frames, media.KindVideo), countKind(readBack(t, read), media.KindVideo))
+	var st srt.Statistics
+	c.Stats(&st)
+	assert.GreaterOrEqual(t, st.Accumulated.PktRecvRetrans, uint64(drops), "the run repaired by retransmission")
+	assert.Zero(t, st.Accumulated.PktRecvUndecrypt)
+}
+
 // KMRefresh is 0 or at least 4: below, the announcement would come 0
 // packets before the refresh, which gosrt refuses.
 func TestKMRefreshMinimum(t *testing.T) {

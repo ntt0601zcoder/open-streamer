@@ -17,7 +17,9 @@ import (
 // proxy relays UDP datagrams between one client and a target on 127.0.0.1,
 // with optional random loss (both directions), a byte rate limit on the
 // target-to-client direction (a FIFO that delays datagrams and drops those
-// that would wait longer than maxDelay) and blackholing.
+// that would wait longer than maxDelay), blackholing, and the dropping of
+// the target's SRT data packets: all of them, or a run that ends at a key
+// refresh.
 type proxy struct {
 	front *net.UDPConn // the client's side, on an ephemeral port
 	back  *net.UDPConn // connected to the target
@@ -25,6 +27,15 @@ type proxy struct {
 	client    atomic.Pointer[net.UDPAddr]
 	loss      atomic.Uint64 // math.Float64bits of the loss probability
 	blackhole atomic.Bool
+	dropData  atomic.Bool  // drop the target's SRT data packets
+	dataDrops atomic.Int64 // data packets dropped by dropData
+
+	toSwitch  atomic.Int64 // DropToKeySwitch's n; 0 when not armed
+	switched  atomic.Bool  // the armed run reached the key refresh
+	keyDrops  atomic.Int64 // data packets dropped by the run
+	kk        byte         // the key of the last original data packet (down only)
+	inKey     int          // original data packets under kk (down only)
+	switching bool         // the run is on (down only)
 	rate      atomic.Int64 // bytes per second; 0 means unlimited
 	maxDelay  atomic.Int64 // nanoseconds
 
@@ -72,6 +83,47 @@ func (p *proxy) SetLoss(v float64) { p.loss.Store(math.Float64bits(v)) }
 
 // SetBlackhole drops every datagram while on.
 func (p *proxy) SetBlackhole(on bool) { p.blackhole.Store(on) }
+
+// SetDropData drops every SRT data packet from the target while on; control
+// packets pass.
+func (p *proxy) SetDropData(on bool) { p.dropData.Store(on) }
+
+// DataDrops returns the data packets SetDropData dropped.
+func (p *proxy) DataDrops() int64 { return p.dataDrops.Load() }
+
+// DropToKeySwitch arms a one-shot run of drops: once n original data
+// packets have passed under the current key, every data packet from the
+// target is dropped until the first original under another key, which
+// passes. The run ends at a key refresh, so the sender learns of it, and
+// retransmits it, only after the refresh.
+func (p *proxy) DropToKeySwitch(n int) { p.toSwitch.Store(int64(n)) }
+
+// KeySwitchDrops returns the data packets the run dropped, and whether it
+// reached the key refresh.
+func (p *proxy) KeySwitchDrops() (int64, bool) { return p.keyDrops.Load(), p.switched.Load() }
+
+// keyRun follows the keys of the target's data packet b and reports
+// whether the armed run drops it.
+func (p *proxy) keyRun(b []byte) bool {
+	kk, retransmitted := b[4]>>3&3, b[4]>>2&1 == 1
+	if !retransmitted {
+		if kk != p.kk {
+			p.kk, p.inKey = kk, 0
+			if p.switching {
+				p.switching = false
+				p.switched.Store(true)
+			}
+		}
+		p.inKey++
+		if n := p.toSwitch.Load(); n > 0 && !p.switched.Load() && p.inKey > int(n) {
+			p.switching = true
+		}
+	}
+	if p.switching {
+		p.keyDrops.Add(1)
+	}
+	return p.switching
+}
 
 // Throttle limits the target-to-client direction to rate bytes per second;
 // a datagram that would wait longer than maxDelay is dropped.
@@ -134,6 +186,15 @@ func (p *proxy) down() {
 		}
 		if p.drop() {
 			continue
+		}
+		if n > 16 && buf[0]&0x80 == 0 { // the F bit clear: data
+			if p.dropData.Load() {
+				p.dataDrops.Add(1)
+				continue
+			}
+			if p.keyRun(buf[:n]) {
+				continue
+			}
 		}
 		rate := p.rate.Load()
 		if rate <= 0 {
