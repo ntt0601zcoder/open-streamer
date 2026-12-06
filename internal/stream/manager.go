@@ -560,7 +560,7 @@ func (m *Manager) apply(mounts vod.Mounts, tmpls map[string]spec.Template, steps
 			st.old.open.Store(!tmpls[st.old.raw.Template].PublishAuth)
 		}
 		if st.end != "" {
-			ends = append(ends, ended{name: st.name, template: st.old.raw.Template, reason: st.end})
+			ends = append(ends, ended{name: st.name, template: st.old.raw.Template, reason: st.end, seq: st.old.seq})
 		}
 		switch st.act {
 		case actKeep:

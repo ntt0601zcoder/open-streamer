@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -50,7 +51,7 @@ type endRec struct {
 }
 
 func (e *endRec) hook(env *Env) {
-	env.OnRuntimeEnd = func(name, template, reason string) {
+	env.OnRuntimeEnd = func(name, template, reason string, _ uint64) {
 		free := e.m.edit.TryLock()
 		if free {
 			e.m.edit.Unlock()
@@ -630,4 +631,62 @@ func TestReplaceKeepsTemplates(t *testing.T) {
 	assert.Equal(t, before[0], res)
 	res, _ = r.m.Resolved("cams-cam1")
 	assert.Equal(t, before[1], res)
+}
+
+// An end reaches OnRuntimeEnd after the edit lock, so a stream of the same
+// name may have started in between: the hook gets the ended stream's
+// creation number, and Runtime shows the newer stream's, so a consumer can
+// ignore the stale end.
+func TestRuntimeEndSeq(t *testing.T) {
+	type call struct {
+		reason  string
+		seq     uint64
+		current []RuntimeInfo // Runtime() as the hook ran
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	calls := make(chan call, 4)
+	var m *Manager
+	r := newMrig(t, func(e *Env) {
+		e.OnRuntimeEnd = func(_, _, reason string, seq uint64) {
+			if reason == EndIdle {
+				close(entered)
+				<-release // the test starts the name again meanwhile
+			}
+			calls <- call{reason: reason, seq: seq, current: m.Runtime()}
+		}
+	})
+	m = r.m
+	r.withTemplates([]spec.Template{tmplCams()})
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	first := r.m.Runtime()[0].Seq
+	require.NotZero(t, first)
+
+	stopped := make(chan bool)
+	go func() { stopped <- r.m.StopRuntime("cams-cam1", EndIdle) }()
+	<-entered
+	// The old stream left the set and edit is free: the name restarts
+	// before the old end's hook has run.
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	second := r.m.Runtime()[0].Seq
+	assert.Greater(t, second, first, "a new creation number")
+	close(release)
+	require.True(t, <-stopped)
+
+	c := <-calls
+	assert.Equal(t, EndIdle, c.reason)
+	assert.Equal(t, first, c.seq, "the hook names the stream that ended")
+	require.Len(t, c.current, 1)
+	assert.Equal(t, second, c.current[0].Seq, "the stream of the name now is the newer one: the end is stale")
+
+	// An edit's ends carry their seq too.
+	r.withTemplates(nil)
+	c = <-calls
+	assert.Equal(t, call{reason: EndTemplateRemoved, seq: second, current: nil}, c)
+
+	// The API's runtime list has no seq.
+	r.withTemplates([]spec.Template{tmplCams()})
+	require.NoError(t, r.m.StartRuntime("cams-x", "cams"))
+	js, err := json.Marshal(r.m.Runtime())
+	require.NoError(t, err)
+	assert.NotContains(t, strings.ToLower(string(js)), "seq")
 }

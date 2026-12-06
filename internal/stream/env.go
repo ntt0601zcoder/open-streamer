@@ -105,11 +105,18 @@ type Env struct {
 	Publish *publish.Registry
 	// OnRuntimeEnd, when set, is called once per runtime stream that left
 	// the set (StopRuntime, or an edit that ended it), with its name, its
-	// template and the end reason (EndIdle, EndReplaced,
-	// EndTemplateRemoved, EndLimit), in the order they left, after the
-	// edit lock is released: it may do work, and call the Manager. It is
-	// not called at shutdown.
-	OnRuntimeEnd func(name, template, reason string)
+	// template, the end reason (EndIdle, EndReplaced, EndTemplateRemoved,
+	// EndLimit) and its creation number (RuntimeInfo.Seq), in the order
+	// they left, after the edit lock is released: it may do work, and call
+	// the Manager. It is not called at shutdown.
+	//
+	// Being called after the lock, it may arrive once a newer stream of
+	// the same name has started (a new runtime stream, or a configured
+	// one). A consumer that keeps state by name must therefore ignore an
+	// end whose seq is not that of the stream it holds for the name: the
+	// state it would clear is the newer stream's. Seq numbers are never
+	// reused within a Manager, and a configured stream has none.
+	OnRuntimeEnd func(name, template, reason string, seq uint64)
 
 	// openPublish is set, and true, for a runtime stream of a template
 	// without publish_auth: its publish:// input takes a publisher without

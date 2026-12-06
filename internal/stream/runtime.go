@@ -18,6 +18,11 @@ type RuntimeInfo struct {
 	Name     string    `json:"name"`
 	Template string    `json:"template"`
 	Since    time.Time `json:"since"`
+	// Seq is the stream's creation number: it grows with every
+	// StartRuntime, is never reused, and is what Env.OnRuntimeEnd passes,
+	// so an end can be told from a newer stream of the same name. It is
+	// not in the API's runtime list (R-TP16).
+	Seq uint64 `json:"-"`
 }
 
 // The refusals of StartRuntime.
@@ -38,6 +43,7 @@ const (
 // ended is one runtime stream that left the set, for Env.OnRuntimeEnd.
 type ended struct {
 	name, template, reason string
+	seq                    uint64
 }
 
 // runtimeEnded calls Env.OnRuntimeEnd for each of ends, in order. edit is
@@ -47,7 +53,7 @@ func (m *Manager) runtimeEnded(ends []ended) {
 		return
 	}
 	for _, e := range ends {
-		m.env.OnRuntimeEnd(e.name, e.template, e.reason)
+		m.env.OnRuntimeEnd(e.name, e.template, e.reason, e.seq)
 	}
 }
 
@@ -234,7 +240,7 @@ func (m *Manager) StopRuntime(name, reason string) bool {
 	delete(next, name)
 	m.streams.Store(&next)
 	m.edit.Unlock()
-	m.runtimeEnded([]ended{{name: name, template: e.raw.Template, reason: reason}})
+	m.runtimeEnded([]ended{{name: name, template: e.raw.Template, reason: reason, seq: e.seq}})
 	return true
 }
 
@@ -244,7 +250,7 @@ func (m *Manager) Runtime() []RuntimeInfo {
 	var out []RuntimeInfo
 	for _, name := range slices.Sorted(maps.Keys(cur)) {
 		if e := cur[name]; e.runtime {
-			out = append(out, RuntimeInfo{Name: name, Template: e.raw.Template, Since: e.since})
+			out = append(out, RuntimeInfo{Name: name, Template: e.raw.Template, Since: e.since, Seq: e.seq})
 		}
 	}
 	return out
