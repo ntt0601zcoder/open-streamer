@@ -201,6 +201,19 @@ func TestRuntimeRefusals(t *testing.T) {
 	assert.ErrorIs(t, r.m.StartRuntime("cams-w", "cams"), ErrClosed)
 }
 
+// After CloseRuntime no runtime stream is made, and the ones that run go
+// on until the stop (final wave M5).
+func TestCloseRuntime(t *testing.T) {
+	r := newMrig(t)
+	r.withTemplates([]spec.Template{tmplCams()})
+	require.NoError(t, r.m.StartRuntime("cams-a", "cams"))
+	r.m.CloseRuntime()
+	assert.ErrorIs(t, r.m.StartRuntime("cams-b", "cams"), ErrClosed)
+	assert.Equal(t, []string{"cams-a"}, runtimeNames(r.m))
+	r.m.CloseRuntime() // idempotent
+	assert.ErrorIs(t, r.m.StartRuntime("cams-b", "cams"), ErrClosed)
+}
+
 // runtimeNames returns the names of m's runtime streams.
 func runtimeNames(m *Manager) []string {
 	rts := m.Runtime()

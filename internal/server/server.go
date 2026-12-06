@@ -1084,7 +1084,8 @@ func (s *Server) Run(ctx context.Context) error {
 	case err = <-s.failed:
 	}
 
-	// server.stopping is said first (R-W16). No new edit comes in; then the
+	// server.stopping is said first (R-W16), once no runtime stream can be
+	// made any more (announceStop). No new edit comes in; then the
 	// auto-publish reaper ends and the publish slots close, which closes
 	// every parked and current publisher and refuses every later one, so
 	// that no publisher is parked into a stopping stream; then the streams
@@ -1096,8 +1097,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// it; then the output servers, which wait for their sessions; the
 	// media server last. Each stop covers both of its server's listeners.
 	// A TLS handshake that fails from here on is the stop's doing.
-	events.ServerStopping.Publish(s.bus, "", events.None{})
-	s.stopping.Store(true)
+	s.announceStop()
 	stopWatch()
 	shutdown(ctx, s.apiSrv, s.apiTLS)
 	s.apiCancel() // a request still waiting for a rebuild
@@ -1140,6 +1140,19 @@ func (s *Server) Run(ctx context.Context) error {
 	shutdown(ctx, s.mediaSrv, s.mediaTLS)
 	hwg.Wait()
 	return err
+}
+
+// announceStop begins the stop: no runtime stream is made from here on
+// (Manager.CloseRuntime, which waits for one being made), then
+// server.stopping is said, and a TLS handshake that fails is the stop's
+// doing. A publish that comes now is refused (counted failed) rather than
+// making a stream whose stream.created would follow server.stopping.
+func (s *Server) announceStop() {
+	if m := s.Manager(); m != nil {
+		m.CloseRuntime()
+	}
+	events.ServerStopping.Publish(s.bus, "", events.None{})
+	s.stopping.Store(true)
 }
 
 // shutdown lets srv finish its requests for shutdownWait, then closes it.

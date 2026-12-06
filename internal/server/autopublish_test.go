@@ -850,3 +850,27 @@ func TestServerPublishSessionBytes(t *testing.T) {
 	}, waitFor, 10*time.Millisecond, "no session.ended of the publisher")
 	assert.GreaterOrEqual(t, ended, rec.Bytes)
 }
+
+// Once the stop begins no runtime stream is made: a publish that comes
+// after server.stopping is refused, counted failed, and makes nothing
+// (final wave M5).
+func TestServerNoRuntimeAfterStopping(t *testing.T) {
+	s, _ := apServer(t, baseText()+templatesYAML(camsTemplate()))
+	pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/cams/cam1", rtmp.Config{})
+	s.waitSessions("?direction=publish", 1)
+	s.announceStop() // what Run does first at the stop
+	_, err := tryRTMP(t, "rtmp://"+s.Addrs().RTMP+"/cams/cam2", rtmp.Config{})
+	require.Error(t, err, "a runtime stream was made after server.stopping")
+	assert.Equal(t, []string{"cams-cam1"}, runtimeNamesOf(s))
+	assert.InDelta(t, 1, s.metric("openstreamer_runtime_streams_created_total", "template", "cams"), 0)
+	assert.Positive(t, s.metric("openstreamer_publish_refused_total", "protocol", "rtmp", "reason", "failed"))
+}
+
+// runtimeNamesOf is the names of the manager's runtime streams.
+func runtimeNamesOf(s *testServer) []string {
+	var out []string
+	for _, ri := range s.Manager().Runtime() {
+		out = append(out, ri.Name)
+	}
+	return out
+}

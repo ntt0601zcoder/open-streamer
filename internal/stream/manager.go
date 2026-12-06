@@ -152,9 +152,10 @@ type Manager struct {
 	// mounts, before any supervisor starts or gets an edit.
 	templates atomic.Pointer[map[string]spec.Template]
 
-	edit   sync.Mutex
-	closed bool   // Run's context has ended: no supervisor is started any more
-	seq    uint64 // the runtime streams made; under edit
+	edit      sync.Mutex
+	closed    bool   // Run's context has ended: no supervisor is started any more
+	noRuntime bool   // CloseRuntime was called: StartRuntime refuses; under edit
+	seq       uint64 // the runtime streams made; under edit
 	// tails holds, per name, the Done of the last supervisor created for it,
 	// also after the stream was stopped or deleted: the next supervisor of
 	// the name waits for it (R-D5). A closed tail is the same as none, and is

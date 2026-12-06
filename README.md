@@ -1266,7 +1266,9 @@ left when the stop's budget ends, is lost. Events reach each target in
 `seq` order, and a dead receiver holds up only its own target. Whoever
 needs a durable local journal has the file target.
 
-**The stop.** The server publishes `server.stopping`, stops the API and the
+**The stop.** The server publishes `server.stopping`, after which no
+runtime stream is made (a publish that comes then is refused, counted
+`failed`, and no `stream.created` follows), stops the API and the
 streams (each gives its `stream.stopped`), then gives the targets 2 s,
 together, to send what they hold. What is left is counted `shutdown`. A
 hung receiver holds the stop 2 s longer at most.

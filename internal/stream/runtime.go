@@ -150,6 +150,17 @@ func (m *Manager) planRuntimeLast(steps []step, rts []int, configured int, mount
 	}
 }
 
+// CloseRuntime makes every later StartRuntime fail with ErrClosed. It
+// takes edit, so a StartRuntime under way has returned, its
+// stream.created published, when it returns: the server calls it before
+// it says server.stopping, so that no runtime stream is made after that.
+// The runtime streams that run are left to the stop.
+func (m *Manager) CloseRuntime() {
+	m.edit.Lock()
+	m.noRuntime = true
+	m.edit.Unlock()
+}
+
 // StartRuntime makes and starts the runtime stream name of the template:
 // raw {Name: name, Template: template}, resolved against the template in
 // force (R-TP10). It is judged as an edit is, against the server's claims
@@ -159,11 +170,11 @@ func (m *Manager) planRuntimeLast(steps []step, rts []int, configured int, mount
 // has no prefixes or gives no publish:// input (ErrNoTemplate), a set that
 // holds spec.MaxStreams streams or a template that has max_streams
 // runtime streams (ErrRuntimeLimit), a stream that cannot run (ErrInvalid,
-// ErrConflict), and a closed manager (ErrClosed).
+// ErrConflict), and a closed manager or one past CloseRuntime (ErrClosed).
 func (m *Manager) StartRuntime(name, template string) error {
 	m.edit.Lock()
 	defer m.edit.Unlock()
-	if m.closed {
+	if m.closed || m.noRuntime {
 		return ErrClosed
 	}
 	cur := *m.streams.Load()
