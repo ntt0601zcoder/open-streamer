@@ -434,11 +434,11 @@ func (s *testServer) endsRuntime(name string) {
 		"%s is still a runtime stream", name)
 }
 
-// publishToken signs a publish token of stream under secret, valid for an
-// hour.
-func publishToken(t *testing.T, secret, stream string) string {
+// publishToken signs a publish token of stream under secretOne, valid for
+// an hour.
+func publishToken(t *testing.T, stream string) string {
 	t.Helper()
-	tok, err := token.Sign([]byte(secret), token.Claims{Action: token.Publish, Stream: stream, Expires: time.Now().Add(time.Hour)})
+	tok, err := token.Sign([]byte(secretOne), token.Claims{Action: token.Publish, Stream: stream, Expires: time.Now().Add(time.Hour)})
 	require.NoError(t, err)
 	return tok
 }
@@ -485,13 +485,13 @@ func TestServerRTMPSAutopublish(t *testing.T) {
 	_, err := tryRTMP(t, base, rtmp.Config{TLS: ca.Client()})
 	require.Error(t, err, "a publish_auth template takes no publisher without a token")
 	assert.Empty(t, s.Manager().Runtime())
-	_, err = tryRTMP(t, base+"?token="+publishToken(t, secretOne, "cams-cam2"), rtmp.Config{TLS: ca.Client()})
+	_, err = tryRTMP(t, base+"?token="+publishToken(t, "cams-cam2"), rtmp.Config{TLS: ca.Client()})
 	require.Error(t, err, "a token of another stream")
 	_, err = tryRTMP(t, base+"?token="+playToken(t, secretOne, "cams-cam1"), rtmp.Config{TLS: ca.Client()})
 	require.Error(t, err, "a play token")
 	assert.Empty(t, s.Manager().Runtime())
 
-	pushRTMP(t, base+"?token="+publishToken(t, secretOne, "cams-cam1"), rtmp.Config{TLS: ca.Client()})
+	pushRTMP(t, base+"?token="+publishToken(t, "cams-cam1"), rtmp.Config{TLS: ca.Client()})
 	s.playsHLS("cams-cam1")
 	recs := s.waitSessions("?direction=publish", 1)
 	assert.True(t, recs[0].Secure)
@@ -609,7 +609,7 @@ func TestServerConfiguredPublish(t *testing.T) {
 	_, err := tryRTMP(t, base, rtmp.Config{})
 	require.Error(t, err, "no token")
 	assert.Positive(t, s.metric("openstreamer_publish_refused_total", "protocol", "rtmp", "reason", "missing"))
-	pushRTMP(t, base+"?token="+publishToken(t, secretOne, "studio"), rtmp.Config{})
+	pushRTMP(t, base+"?token="+publishToken(t, "studio"), rtmp.Config{})
 	s.playsHLS("studio")
 	assert.Empty(t, s.Manager().Runtime())
 }
@@ -868,8 +868,9 @@ func TestServerNoRuntimeAfterStopping(t *testing.T) {
 
 // runtimeNamesOf is the names of the manager's runtime streams.
 func runtimeNamesOf(s *testServer) []string {
-	var out []string
-	for _, ri := range s.Manager().Runtime() {
+	rts := s.Manager().Runtime()
+	out := make([]string, 0, len(rts))
+	for _, ri := range rts {
 		out = append(out, ri.Name)
 	}
 	return out
@@ -903,7 +904,7 @@ func TestServerForgetsChurn(t *testing.T) {
 	assert.Zero(t, s.auto.TrackedRuntime(), "the reaper keeps the ended streams' state")
 
 	// A configured stream's publisher, then an apply that deletes it.
-	p, _ := pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/live/studio?token="+publishToken(t, secretOne, "studio"), rtmp.Config{})
+	p, _ := pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/live/studio?token="+publishToken(t, "studio"), rtmp.Config{})
 	s.waitSessions("?direction=publish", 1)
 	p.stop()
 	s.waitSessions("?direction=publish", 0)
