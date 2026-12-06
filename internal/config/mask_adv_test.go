@@ -665,7 +665,7 @@ func TestMaskUnicodeSpace(t *testing.T) {
 			{"      - url: rtsp://h/user=a_password=AA" + sp + advSecret, "      - url: rtsp://h/user=a_password=xxxxx"},
 			{"      - url: \"https://c/x.m3u8?token=AA" + sp + advSecret + "\"", "      - url: \"https://c/x.m3u8?token=xxxxx\""},
 			{"      - url: rtsp://h/user=a_password=AA" + sp + advSecret + "_channel=1", "      - url: rtsp://h/user=a_password=xxxxx_channel=1"},
-			{"      - url: 'srt://h:9000?streamid=publish:cam:u:AA" + sp + advSecret + "'", "      - url: 'srt://h:9000?streamid=publish:cam:u:xxxxx'"},
+			{"      - url: 'srt://h:9000?streamid=publish:cam:u:AA" + sp + advSecret + "'", "      - url: 'srt://h:9000?streamid=publish:caxxxxx:u:xxxxx'"},
 		} {
 			text := camDoc("    inputs:", c.line)
 			parseOK(t, text)
@@ -811,7 +811,7 @@ func TestMaskUnreadable(t *testing.T) {
 		{"a space in the password, words after", "# - url: rtsp://admin:my " + tail + "@cam/s # the door", "# - url: <invalid url>"},
 		{"a tab in the password", "# - url: rtsp://admin:my\t" + tail + "@cam/s", "# - url: <invalid url>"},
 		{"a tab in a query secret", "# - url: https://c/x.m3u8?token=AA\t" + tail, "# - url: https://c/x.m3u8?token=xxxxx"},
-		{"a tab in a streamid secret", "# - url: srt://h:9000?streamid=publish:cam:u:AA\t" + tail, "# - url: srt://h:9000?streamid=publish:cam:u:xxxxx"},
+		{"a tab in a streamid secret", "# - url: srt://h:9000?streamid=publish:cam:u:AA\t" + tail, "# - url: srt://h:9000?streamid=publish:caxxxxx:u:xxxxx"},
 		{"a tab in a path secret", "# - url: rtsp://h/user=a_password=AA\t" + tail + "_channel=1", "# - url: rtsp://h/user=a_password=xxxxx_channel=1"},
 		{"a bad escape, then words", "# was rtsp://admin:p%ss@cam/s and " + tail, "# was <invalid url>"},
 		{"a bad port, then the path", "# rtsp://u:pw@h:port /" + tail, "# <invalid url>"},

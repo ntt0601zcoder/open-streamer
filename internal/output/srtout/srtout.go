@@ -274,11 +274,12 @@ type Stats struct {
 	Conns uint64
 	// Rejected counts refused connection requests, the sum of the other
 	// Rejected counters: RejectedMode those with an empty stream ID, a mode
-	// other than request (publish without Options.Publish), a type other than stream or encryption with no
-	// passphrase to check; RejectedUnknown those naming no live stream of
-	// the app; RejectedCaps those over a cap; RejectedMSS those whose MSS
-	// leaves room for fewer than 4 TS packets per SRT packet (accepted,
-	// then closed at once).
+	// other than request (m=publish without Options.Publish), a type other
+	// than stream or encryption with no passphrase to check;
+	// RejectedUnknown those naming no live stream of the app (a plain
+	// publish:<path> without Options.Publish among them); RejectedCaps
+	// those over a cap; RejectedMSS those whose MSS leaves room for fewer
+	// than 4 TS packets per SRT packet (accepted, then closed at once).
 	Rejected, RejectedUnknown, RejectedMode, RejectedCaps, RejectedMSS uint64
 	// RejectedSecret counts requests refused for a missing or wrong
 	// passphrase; RejectedLimited those refused unchecked because their

@@ -607,7 +607,7 @@ func TestMaskComments(t *testing.T) {
 		// redacting the outer one takes the inner one's "://" away, and
 		// what is left of it would no longer be read as a URL.
 		out = checkMask(t, head()+"# A://#psw=0000#srt://h:9000?streamid=publish:cam:u:inner-secret\n", "inner-secret", "0000")
-		assert.Equal(t, head()+"# a://#psw=xxxxx?streamid=publish:cam:u:xxxxx\n", string(out))
+		assert.Equal(t, head()+"# a://#psw=xxxxx?streamid=publish:caxxxxx:u:xxxxx\n", string(out))
 		out = checkMask(t, head()+"# see https://docs.example/x#rtsp://admin:p%ss@cam/s\n", "p%ss")
 		assert.Equal(t, head()+"# see <invalid url>\n", string(out))
 	})

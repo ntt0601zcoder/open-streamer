@@ -100,14 +100,18 @@ func SecretName(name string) bool {
 //     the values of rule 3, with '&', ',', '_', '/' and '?' as separators
 //     and, after "#!::", s as a secret name too; and, for "read:" or
 //     "publish:" (MediaMTX's read|publish:<path>:<user>:<pass>),
-//     everything after the third colon, also when it is empty; and, in a
-//     resource of more than one segment (the text after the prefix to the
-//     first ':' or '?', such as another server's live/<key>), its last
-//     segment, trailing '/' aside, cut to its first 2 characters as
-//     RTMPKey cuts a stream key, with what follows it in the resource
-//     (publish:live/abcdef is publish:live/abxxxxx); a key that is the
-//     mask is hidden whole, so it stays as it is, and a resource of one
-//     segment (MediaMTX's publish:cam:user:pass) is a path name, kept;
+//     everything after the third colon, also when it is empty; and the
+//     key of a publish resource: the resource is the text after "read:"
+//     or "publish:" to the first ':' or '?', or, after "#!::" with a pair
+//     m whose value starts with "publish" (any case, so that a log line's
+//     m=publish: counts), the value of each r pair to its first '?'; its
+//     key is its last '/'-segment, trailing '/' aside (a resource of one
+//     segment is its own key: where a segment may be a key, it is hidden),
+//     cut to its first 2 characters as RTMPKey cuts a stream key, with
+//     what follows it in the resource (publish:live/abcdef is
+//     publish:live/abxxxxx, publish:cam:user:pw is
+//     publish:caxxxxx:user:xxxxx); a key that is the mask is hidden whole,
+//     so it stays as it is;
 //  5. for a scheme of the RTMP family (rtmpFamily: an RTMPScheme, or one of
 //     them with "+insecure", such as rtmp+insecure:// which validation
 //     refuses but an error may still quote) its stream name (the last path
@@ -737,6 +741,9 @@ func streamIDDecoded(d string) []span {
 	if sp, ok := pathKeySpan(body); ok {
 		ss = join(ss, []span{sp})
 	}
+	if n > 0 {
+		ss = join(ss, acKeySpans(body))
+	}
 	for k, sp := range ss {
 		ss[k] = span{n + sp.a, n + sp.b}
 	}
@@ -744,12 +751,9 @@ func streamIDDecoded(d string) []span {
 }
 
 // pathKeySpan returns rule 4's span of the key of a "read:" or "publish:"
-// stream ID body (decoded), RTMPKey's cut: from the key's third character
-// (or its start, for a key of up to 2) to the end of the resource, so that
-// trailing slashes go too; a key that is the mask (what is left of a key
-// of up to 2) is the span whole, so that URL of its own result changes
-// nothing and Masked finds it. ok is false for no such prefix, a resource
-// of one segment and an empty key.
+// stream ID body (decoded), whose resource runs to its first ':' or '?'
+// after the prefix (keySpan). ok is false for no such prefix and an empty
+// key.
 func pathKeySpan(body string) (span, bool) {
 	var start int
 	switch {
@@ -764,16 +768,67 @@ func pathKeySpan(body string) (span, bool) {
 	if i := strings.IndexAny(body[start:], ":?"); i >= 0 {
 		end = start + i
 	}
-	trimmed := strings.TrimRight(body[start:end], "/")
-	slash := strings.LastIndexByte(trimmed, '/')
-	key := trimmed[slash+1:]
-	if slash < 0 || key == "" {
+	return keySpan(body, start, end)
+}
+
+// acKeySpans returns rule 4's spans of the keys of an access-control stream
+// ID body (decoded, after "#!::") that may ask to publish: with a pair m
+// whose value starts with "publish" (name and value in any case; a log
+// line may end the ID with "publish:", and where it is unclear the key is
+// hidden), the key of each r pair's value cut at its first '?' (keySpan).
+// Pairs are separated by ','; a play request's body (no m, or m=request)
+// has none.
+func acKeySpans(body string) []span {
+	var (
+		publish bool
+		rs      []span
+	)
+	off := 0
+	for kv := range strings.SplitSeq(body, ",") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			switch {
+			case strings.EqualFold(k, "m"):
+				publish = publish || hasPrefixFold(v, "publish")
+			case strings.EqualFold(k, "r"):
+				a := off + len(k) + 1
+				end := a + len(v)
+				if i := strings.IndexByte(v, '?'); i >= 0 {
+					end = a + i
+				}
+				rs = append(rs, span{a, end})
+			}
+		}
+		off += len(kv) + 1
+	}
+	if !publish {
+		return nil
+	}
+	var out []span
+	for _, r := range rs {
+		if sp, ok := keySpan(body, r.a, r.b); ok {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+// keySpan returns the span of the key of the resource s[start:end]: its
+// last '/'-segment, trailing '/' aside, or the whole resource when it has
+// one segment, cut as RTMPKey cuts a stream key, from the key's third
+// character (or its start, for a key of up to 2) to end, so that trailing
+// slashes go too. A key that is the mask (what is left of a key of up to
+// 2) is the span whole, so that URL of its own result changes nothing and
+// Masked finds it. ok is false for an empty key.
+func keySpan(s string, start, end int) (span, bool) {
+	trimmed := strings.TrimRight(s[start:end], "/")
+	key := trimmed[strings.LastIndexByte(trimmed, '/')+1:]
+	if key == "" {
 		return span{}, false
 	}
 	a := start + len(trimmed) - len(key)
 	if key != Mask && utf8.RuneCountInString(key) > 2 {
 		for range 2 {
-			_, w := utf8.DecodeRuneInString(body[a:])
+			_, w := utf8.DecodeRuneInString(s[a:])
 			a += w
 		}
 	}

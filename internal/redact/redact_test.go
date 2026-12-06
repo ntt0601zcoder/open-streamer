@@ -258,9 +258,9 @@ var embeddedRows = []struct{ in, want string }{
 	// Rule 3, then rule 5.
 	{"rtmp://h/app/key=abcdef", "rtmp://h/app/kexxxxx"},
 	// All after the third colon.
-	{"srt://h:9000?streamid=publish:cam:user:pw:12:345", "srt://h:9000?streamid=publish:cam:user:xxxxx"},
+	{"srt://h:9000?streamid=publish:cam:user:pw:12:345", "srt://h:9000?streamid=publish:caxxxxx:user:xxxxx"},
 	// Also when empty.
-	{"srt://h:9000?streamid=publish:cam:user:", "srt://h:9000?streamid=publish:cam:user:xxxxx"},
+	{"srt://h:9000?streamid=publish:cam:user:", "srt://h:9000?streamid=publish:caxxxxx:user:xxxxx"},
 	// Not the last segment.
 	{"rtsp://192.0.2.1/live/user=admin&password=x/ch1", "rtsp://192.0.2.1/live/user=admin&password=xxxxx/ch1"},
 	// The M2c note.
@@ -275,7 +275,7 @@ var embeddedRows = []struct{ in, want string }{
 	{"https://s3/x.ts?X-Amz-Credential=c&X-Amz-Signature=s&X-Amz-Security-Token=t&X-Amz-Date=d", "https://s3/x.ts?X-Amz-Credential=xxxxx&X-Amz-Signature=xxxxx&X-Amz-Security-Token=xxxxx&X-Amz-Date=d"},
 	{"http://h/live/token=abc123/index.m3u8", "http://h/live/token=xxxxx/index.m3u8"},
 	// MediaMTX.
-	{"srt://h:9000?streamid=publish:cam:user:pw12345", "srt://h:9000?streamid=publish:cam:user:xxxxx"},
+	{"srt://h:9000?streamid=publish:cam:user:pw12345", "srt://h:9000?streamid=publish:caxxxxx:user:xxxxx"},
 	{"srt://h:9000?streamid=%23!::r=live/cam,token=abc", "srt://h:9000?streamid=%23!::r=live/cam,token=xxxxx"},
 	{"srt://h:9000?streamid=live/cam&passphrase=0123456789", "srt://h:9000?streamid=live/cam&passphrase=xxxxx"},
 	{"rtsp://h/x#password=abc", "rtsp://h/x#password=xxxxx"},
@@ -299,7 +299,7 @@ var reviewRows = []struct{ in, want string }{
 	// I3: a secret value in a query runs to the next &.
 	{"http://h/x?password=a;b=S3CR3T", "http://h/x?password=xxxxx"},
 	{"http://h/x?user=admin;password=x", "http://h/x?user=admin;password=xxxxx"},
-	{"srt://h:9000?streamid=publish:path:user:a;b=S3CR3T", "srt://h:9000?streamid=publish:path:user:xxxxx"},
+	{"srt://h:9000?streamid=publish:path:user:a;b=S3CR3T", "srt://h:9000?streamid=publish:paxxxxx:user:xxxxx"},
 	// I4: a name is judged apart from the pair grammar.
 	{"rtsp://h/user=admin_api%5Fkey=S3CR3T", "rtsp://h/user=admin_api%5Fkey=xxxxx"},
 	{"rtsp://h/user=admin&password_b64=S3CR3T", "rtsp://h/user=admin&password_b64=xxxxx"},
@@ -330,7 +330,7 @@ var reviewRows = []struct{ in, want string }{
 	{"http://h/x#?token=S3CR3T", "http://h/x#?token=xxxxx"},
 	{"http://h/x#x?password=S3CR3T", "http://h/x#x?password=xxxxx"},
 	// I6: MediaMTX's #!:: form, its s key and any secret name.
-	{"srt://h:9000?streamid=%23!::m=publish,r=cam,u=user,s=S3CR3T", "srt://h:9000?streamid=%23!::m=publish,r=cam,u=user,s=xxxxx"},
+	{"srt://h:9000?streamid=%23!::m=publish,r=cam,u=user,s=S3CR3T", "srt://h:9000?streamid=%23!::m=publish,r=caxxxxx,u=user,s=xxxxx"},
 	{"srt://h:9000?streamid=%23!::s=S3CR3T,r=cam", "srt://h:9000?streamid=%23!::s=xxxxx,r=cam"},
 	{"srt://h:9000?streamid=%23!::r=cam,password=S3CR3T", "srt://h:9000?streamid=%23!::r=cam,password=xxxxx"},
 	// An escaped '=' after a secret name hides the value on every scheme.
@@ -460,9 +460,10 @@ func FuzzURL(f *testing.F) {
 	})
 }
 
-// publishKeyRows are rule 4's key of a publish: or read: stream ID: the
-// last segment of a resource of more than one segment, cut as RTMPKey cuts
-// a stream key (R-TP12).
+// publishKeyRows are rule 4's key of a publish: or read: stream ID, and of
+// an access-control one with m=publish: the last segment of the resource
+// (the whole resource when it has one), cut as RTMPKey cuts a stream key
+// (R-TP12).
 var publishKeyRows = []struct{ in, want string }{
 	{"srt://h:1?streamid=publish:live/abcdef", "srt://h:1?streamid=publish:live/abxxxxx"},
 	{"srt://h:1?streamid=read:live/abcdef", "srt://h:1?streamid=read:live/abxxxxx"},
@@ -489,20 +490,37 @@ var publishKeyRows = []struct{ in, want string }{
 	{"srt://h:1?streamid=publish:live/token=abc", "srt://h:1?streamid=publish:live/toxxxxx"},
 	// After the pair name in any case.
 	{"srt://h:1?latency=1&StreamID=publish:live/abcdef", "srt://h:1?latency=1&StreamID=publish:live/abxxxxx"},
+	// A resource of one segment is its own key (fix round 1).
+	{"srt://h:1?streamid=publish:abcdef", "srt://h:1?streamid=publish:abxxxxx"},
+	{"srt://h:1?streamid=publish:cam", "srt://h:1?streamid=publish:caxxxxx"},
+	{"srt://h:1?streamid=read:live/", "srt://h:1?streamid=read:lixxxxx"},
+	{"srt://h:1?streamid=read:ab?token=T", "srt://h:1?streamid=read:xxxxx?token=xxxxx"},
+	// The access-control form with m=publish: each r value's key, cut at
+	// its '?' (fix round 1).
+	{"srt://h:1?streamid=%23!::r=live/abcdef,m=publish", "srt://h:1?streamid=%23!::r=live/abxxxxx,m=publish"},
+	{"srt://h:1?streamid=%23!::m=publish,r=cams/cam1?token=abc", "srt://h:1?streamid=%23!::m=publish,r=cams/caxxxxx?token=xxxxx"},
+	{"srt://h:1?streamid=%23!::r=abcdef,M=Publish", "srt://h:1?streamid=%23!::r=abxxxxx,M=Publish"},
+	{"srt://h:1?streamid=%23!::R=live/ab,m=publish,t=stream", "srt://h:1?streamid=%23!::R=live/xxxxx,m=publish,t=stream"},
+	{"srt://h:1?streamid=%23!::r=a/bcd,r=e/fgh//,m=publish", "srt://h:1?streamid=%23!::r=a/bcxxxxx,r=e/fgxxxxx,m=publish"},
+	{"srt://h:1?streamid=%23!::r=live/abcdef,m=publisher", "srt://h:1?streamid=%23!::r=live/abxxxxx,m=publisher"},
+	{"srt://h:1?streamid=%23!::m=request,r=live/abcdef,m=publish", "srt://h:1?streamid=%23!::m=request,r=live/abxxxxx,m=publish"},
+	{"srt://h:1?streamid=%23%21%3A%3Ar%3Dlive%2Fabcdef%2Cm%3Dpublish", "srt://h:1?streamid=%23%21%3A%3Ar%3Dlive%2Fabxxxxx%2Cm%3Dpublish"},
+	{"srt://h:1?streamid=%23!::r=live/abcdef,m=publish,u=user,s=S3CR3T", "srt://h:1?streamid=%23!::r=live/abxxxxx,m=publish,u=user,s=xxxxx"},
 }
 
 // publishKeptRows are stream IDs whose resource rule 4 keeps: a play
-// request's, and a publish: or read: resource of one segment (a path
-// name).
+// request's (no m, or an m that does not start with publish), and an
+// empty publish: resource.
 var publishKeptRows = []string{
 	"srt://h:1?streamid=live/abcdef",
+	"srt://h:1?streamid=%23!::r=live/abcdef",
 	"srt://h:1?streamid=%23!::r=live/abcdef,m=request",
-	"srt://h:1?streamid=%23!::r=live/abcdef,m=publish",
-	"srt://h:1?streamid=publish:cam",
+	"srt://h:1?streamid=%23!::r=live/abcdef,xm=publish",
 	"srt://h:1?streamid=publish:",
-	"srt://h:1?streamid=read:live/",
+	"srt://h:1?streamid=publish:///",
 	"srt://h:1?streamid=publisher:live/abcdef",
 	"srt://h:1/publish:live/abcdef",
+	"srt://h:1?r=live/abcdef&m=publish",
 }
 
 func TestRedactPublishStreamID(t *testing.T) {

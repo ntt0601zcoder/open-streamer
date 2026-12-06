@@ -41,6 +41,10 @@ var leakPlaces = []string{
 	"%[1]s://h:9?streamid=live%%2Fcam%%3F%[2]s%%3D%[3]s",
 	"%[1]s://h:9?streamid=publish:cam:user:%[3]s",
 	"%[1]s://h:9?streamid=read:cam:user:%[3]s;x=1",
+	"%[1]s://h:9?streamid=publish:live/AA%[3]s",
+	"%[1]s://h:9?streamid=read:AA%[3]s?x=1",
+	"%[1]s://h:9?streamid=%%23!::r=live/AA%[3]s,m=publish",
+	"%[1]s://h:9?streamid=%%23!::m=publish,r=AA%[3]s?x=1,u=u",
 	"%[1]s://u:%[3]s@h:9/x",
 }
 
