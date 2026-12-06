@@ -917,7 +917,11 @@ Every milestone ends with green tests in CI. Conformance checks are written
 before the code they check. When the host's Go is newer than `go.mod`'s,
 run `make test-pinned` (`make test` under `go.mod`'s Go, which CI installs)
 before pushing: M5c1's `TestHTTPTSOverTLS` passed on the host's Go 1.27 and
-failed every run on 1.26.11.
+failed every run on 1.26.11. A fuzz run on the development host needs
+`-fuzzminimizetime 100x` (M6.2's Task 5, on Go 1.27.2 and 1.26.11 alike):
+without it `go test -fuzz` spends its whole time minimizing inputs (20
+execs in 60 s for `FuzzRecover`), and with it the same fuzzers run at
+thousands of execs a second.
 
 | | Milestone | Depends on | Exit criteria |
 |---|---|---|---|
@@ -2730,14 +2734,20 @@ Facts the code settled while it ran, beyond the rulings:
 - **Delete order (Task 8).** `.idx`, then `.dat`, then `.sum`: a delete
   cut short leaves a sealed chunk or a summary without an index, which
   gives counters only.
-- **The two shared-code fixes of Task 13.** conform's `gap-duration`
-  compares a gap entry with the entries of its own kind (a video
-  rendition's gap with video entries, an audio rendition's with audio),
-  and DVR lists a gap at the duration of its kind's part, so a range
-  across a ladder change, whose last flushed segment has video and audio
-  of different lengths, passes.
+- **The shared-code fixes of Task 13 and its review** (7171e56, f87a26e,
+  5ede582, 28c138f). conform's `gap-duration` compares a gap entry with
+  the entries of its own kind (a video rendition's gap with video entries,
+  an audio rendition's with audio) when that media sequence number has a
+  real (non-gap) entry of that kind, and with every other entry otherwise.
+  DVR and live's CMAF playlists (`live.gapDuration`) both list a gap at the
+  duration of another rendition's part of its kind, else the segment's, so
+  live and DVR agree, and a range across a ladder change, whose last
+  flushed segment has video and audio of different lengths, passes. Live's
+  HLS-TS ABR variants (`buildTSVariant`) still list a gap at the segment's
+  duration (Backlog).
 - **Requests.** A query value is canonical decimal; `dur` needs `from`;
-  `from` is at most 253402300799; a key given twice is a 400; a request
+  `from` is at most 253402300799; `delay`, `window`, `from` or `dur`
+  given twice is a 400 (any other key is ignored); a request
   that waits for a recording's open past its own context is 503; the API
   route refuses any key but `from`, `to` and `limit`, and answers 503 with
   `Retry-After: 1` after a 5 s wait for an opening recording.
@@ -3553,6 +3563,11 @@ Items accepted for later, not yet placed in a milestone:
     until it is fixed (preflight I-4).
   - The index cache's eviction race: a load and an eviction of one chunk
     at once can load it twice (Task 8's review; harmless).
+  - A live HLS-TS ABR variant's gap entry (`buildTSVariant`) still lists
+    the segment's duration, not the duration of its kind's part, as the
+    CMAF playlists and DVR now do (Task 13's review): equal whenever a
+    segment's video and audio agree, off by up to a frame's worth of the
+    other kind on a session's last, flushed segment.
   - A rolling rebuild over many sealed chunks still loads the ones not
     kept, about 6.5 ms each (Task 11's measurement), once a second per
     rolling key; a larger index cache or summaries that carry the walls

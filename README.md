@@ -317,8 +317,9 @@ touched. A running stream that changed is edited in one of three ways:
 - `outputs`: only its outputs changed. They are edited in place, and the
   other outputs keep their viewers.
 - `live`: its inputs, its watermark, its `audio_language` or its `dvr`
-  changed (and maybe its outputs, and nothing else). They are applied while it runs: no
-  output session ends and the transcoder is not restarted. Replacing the
+  changed (and maybe its outputs, and nothing else). They are applied
+  while it runs: no output session ends and the transcoder is not
+  restarted. Replacing the
   input in use is one discontinuity for the players (HLS shows one
   `EXT-X-DISCONTINUITY`). To switch inputs without a gap, add the new input
   first, above the old one, wait for the fail-back hold of 10 s so that it
@@ -732,9 +733,9 @@ vod:
   or nest directories.
 - **No path of the config may contain another**: a mount, `server.assets_dir`,
   `webhooks.file_root`, `dvr.dir`, the TLS files and the config file itself
-  (two mounts excepted). Otherwise
-  the VOD API could list or overwrite them. A start or an edit that breaks
-  the rule fails with the keys and what to move, never the paths:
+  (two mounts excepted). Otherwise the VOD API could list or overwrite
+  them. A start or an edit that breaks the rule fails with the keys and
+  what to move, never the paths:
   `vod[0].path and server.assets_dir: one contains the other (move one directory out of the other)`,
   or `(move one of them)` when the two paths are the same.
   The check reads the paths as written: it does not follow links or bind
@@ -1804,9 +1805,12 @@ and playback at once, and deletes nothing. The archive on disk ages out by
 the hours it was recorded under, which each recording keeps beside its
 media. So does the archive of a stream that was removed, renamed, or left
 out at start for an error in its entry. There is no route that deletes a
-recording. To free the disk sooner, lower the stream's `retention_hours`:
-the next sweep, within 10 s, ages the archive by the new number. Or stop the
-server and remove `<dvr.dir>/<stream>/`.
+recording. To free the disk sooner while the stream records, lower its
+`retention_hours`: the next sweep, within 10 s, ages the archive by the new
+number. A lower number reaches only a stream that records: setting it on a
+stream whose DVR is off turns recording back on, and an archive whose
+stream was removed takes no new number at all. For those, stop the server
+and remove `<dvr.dir>/<stream>/`.
 
 A stream created again under an old name continues the old archive: its
 recording starts a new session in the same directory, and a range from
@@ -1838,9 +1842,9 @@ leading zero):
 - Range: `from`, a Unix time from 0 to 253402300799, and `dur`, 1 to 21600.
   The playlist is `EXT-X-PLAYLIST-TYPE:VOD` with `EXT-X-ENDLIST`, the MPD is
   `static`, and the same URL reads the same until retention reaches it.
-- `from` with `delay` or `window`, `dur` without `from`, a key given twice
-  or a value out of its range is a 400 with a one-line reason. Any other
-  key is ignored, so `token` passes through.
+- `from` with `delay` or `window`, `dur` without `from`, one of the four
+  keys given twice or a value out of its range is a 400 with a one-line
+  reason. Any other key is ignored, so `token` passes through.
 - A range whose end has not been recorded yet (no `dur`, or `from + dur`
   after the newest recorded media) is a `302` to the same path with `dur`
   set to the whole seconds that are recorded, at most 21600. The
@@ -1935,9 +1939,10 @@ A sweep runs every 10 s, for each recording by its own limits:
   not, so a stopped stream's archive ages out too.
 - **By size**: while what the playlists can list holds more than
   `max_size_mb`, the oldest whole chunk leaves them. The media is stored in
-  chunks of about an hour each, or of 1 GiB, or of `max_size_mb`/8 when a
-  cap is set (never under 64 MiB). The chunk being written is never
-  removed, even when it alone exceeds the cap.
+  chunks of at most an hour each and at most 1 GiB; with a cap, at most
+  `max_size_mb`/8, but never under 64 MiB (so between 64 MiB and 1 GiB).
+  The chunk being written is never removed, even when it alone exceeds the
+  cap.
 - Media that left the playlists stays on disk for a grace, so a player
   that already has a playlist listing it can still fetch it. The grace is
   one segment duration plus the longest rolling window, or the longest
@@ -1956,8 +1961,8 @@ at the oldest edge may lose its first segments while it plays.
   says why (never with a path), and `recording.dropped` is published once
   per run of drops. Live HLS and DASH go on. The recorder tries again with
   the first segment 5 s or more after the failure, and resumes by itself,
-  with a discontinuity. It never deletes media
-  to make room: retention alone does.
+  with a discontinuity. It never deletes media to make room: retention
+  alone does.
 - **A writer that falls behind** (at most 16 segments and 64 MiB queued)
   drops the segment, as `dropped.queue`.
 - **A crash or a power cut.** A recording is synced every 10 s, so up to
@@ -1984,7 +1989,7 @@ curl -u grafana 'http://127.0.0.1:8081/api/v1/streams/cam1/dvr?from=1796112000&t
 {"enabled":true,"attached":true,"recording":true,"size_bytes":734003200,"retention_hours":24,"max_size_mb":20480,"oldest":"2026-12-01T08:00:00.120Z","newest":"2026-12-01T10:00:00.000Z","ranges":[{"from":"2026-12-01T08:00:00.120Z","to":"2026-12-01T09:12:30.040Z"},{"from":"2026-12-01T09:14:02.300Z","to":"2026-12-01T10:00:00.000Z"}],"gaps":[{"start":"2026-12-01T09:12:30.040Z","end":"2026-12-01T09:14:02.300Z"}],"truncated":false,"segments":3554,"dropped":{"queue":0,"write":0,"empty":0}}
 ```
 
-- `ranges` are the recorded times, ascending: media less than 1 s apart is
+- `ranges` are the recorded times, ascending: media 1 s or less apart is
   one range. They are clipped to what retention still lists and to the
   window `from`, `to`.
 - `gaps` are the holes between consecutive ranges, each `{start, end}`.
