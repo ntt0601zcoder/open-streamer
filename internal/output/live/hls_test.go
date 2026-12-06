@@ -20,6 +20,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
@@ -1588,4 +1589,54 @@ func TestAudioLanguageConforms(t *testing.T) {
 			assert.True(t, slices.ContainsFunc(c.Frames, func(f media.Frame) bool { return f.Kind() == media.KindAudio }), "audio read")
 		})
 	}
+}
+
+// TestGapDurationOfItsKind: a CMAF gap entry's EXTINF is the duration of
+// the segment's part of its kind in another track, so a rung missing from
+// a segment whose video and audio differ (a flushed last segment) lists
+// its sibling's video duration; with no part of its kind it is the
+// segment's duration.
+func TestGapDurationOfItsKind(t *testing.T) {
+	video := h264Config(t)
+	audio := &media.TrackConfig{Codec: media.CodecAAC, SampleRate: 48000, Channels: 2}
+	part := func(track int, n uint64, d time.Duration, scale uint64) CMAFPart {
+		return CMAFPart{Track: track, N: n, Timing: fmp4.Timing{Duration: uint64(d.Seconds() * float64(scale))}}
+	}
+	s := Snapshot{
+		Target: 180000, Window: 10, ABR: true, Now: t0.Add(time.Minute), AST: t0,
+		Epochs: []EpochInfo{{Epoch: 1, Anchor: media.Anchor{Epoch: 1, Wall: t0}, Wall: t0, Tracks: []EpochTrack{
+			{Track: 0, Config: video}, {Track: 1, Config: video}, {Track: 2, Config: audio},
+		}}},
+		Segments: []SegmentInfo{
+			{Seq: 0, Epoch: 1, Start: 0, Duration: 180000, End: 180000, Parts: []CMAFPart{
+				part(0, 0, 2*time.Second, 90000), part(1, 0, 2*time.Second, 90000), part(2, 0, 2*time.Second, 48000),
+			}},
+			// Rung 1 missing; the video is 1 s, the audio and the segment 2 s.
+			{Seq: 1, Epoch: 1, Start: 180000, Duration: 180000, End: 360000, Parts: []CMAFPart{
+				part(0, 1, time.Second, 90000), part(2, 1, 2*time.Second, 48000),
+			}},
+			// Only the audio: no other video part.
+			{Seq: 2, Epoch: 1, Start: 360000, Duration: 180000, End: 540000, Parts: []CMAFPart{
+				part(2, 2, 2*time.Second, 48000),
+			}},
+		},
+		Listed: 3,
+	}
+	p := NewPackager(hub.New(hub.Options{}), Options{Window: 10, Now: farFuture, ABR: true})
+	parse := func(kind media.Kind, track int) hls.MediaPlaylist {
+		t.Helper()
+		b := buildTrackPlaylist(p, s, kind, track)
+		require.NotNil(t, b, "track %d", track)
+		pl, err := hls.ParseMedia(b)
+		require.NoError(t, err)
+		require.Len(t, pl.Segments, 3)
+		return pl
+	}
+	v1 := parse(media.KindVideo, 1)
+	assert.True(t, v1.Segments[1].Gap)
+	assert.Equal(t, time.Second, v1.Segments[1].Duration, "v1's gap lists v0's video")
+	assert.True(t, v1.Segments[2].Gap)
+	assert.Equal(t, 2*time.Second, v1.Segments[2].Duration, "no other video part: the segment's duration")
+	assert.Equal(t, 2*time.Second, parse(media.KindAudio, 2).Segments[1].Duration, "the audio keeps its own")
+	assert.Equal(t, time.Second, parse(media.KindVideo, 0).Segments[1].Duration)
 }

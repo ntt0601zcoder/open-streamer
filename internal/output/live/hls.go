@@ -247,8 +247,8 @@ func servesTrack(s Snapshot, kind media.Kind, track int) bool {
 
 // cmafTargetDuration returns the EXT-X-TARGETDURATION shared by every CMAF
 // track playlist, computed like the HLS-TS playlist's (see targetDuration)
-// over every listed segment's duration, which is each gap entry's EXTINF,
-// and every listed part's, which is each real entry's. One value for all
+// over every listed segment's duration and every listed part's, which
+// cover every entry's EXTINF, a gap's included (gapDuration). One value for all
 // renditions satisfies RFC 8216 section 6.2.4, and it bounds every EXTINF
 // of every one of them.
 func (p *Packager) cmafTargetDuration(s Snapshot) int {
@@ -264,6 +264,26 @@ func (p *Packager) cmafTargetDuration(s Snapshot) int {
 	return p.targetDuration("cmaf", s, extinfs)
 }
 
+// gapDuration is the EXTINF of a CMAF gap entry of track, of the given
+// kind, in seg: the duration of the segment's part of that kind in another
+// track (a missing rung stands for a video part, as its siblings list it),
+// so that it matches what the other playlists list for that media sequence
+// number even where a segment's video and audio differ (the last segment
+// of a stream, flushed with the audio that had reached it); the segment's
+// duration when no other track of the kind has a part in it. The DVR lists
+// its gaps by the same rule (internal/dvr gapDuration).
+func gapDuration(s Snapshot, seg SegmentInfo, kind media.Kind, track int) time.Duration {
+	for _, part := range seg.Parts {
+		if part.Track == track {
+			continue
+		}
+		if e, ok := trackPart(s, seg, part.Track); ok && e.et.Config.Codec.Kind() == kind {
+			return partDuration(e)
+		}
+	}
+	return media.ToDuration(seg.Duration)
+}
+
 // buildTrackPlaylist renders cmaf/v{track}.m3u8 or cmaf/a{track}.m3u8 for a
 // track of the given kind. It returns nil when servesTrack is false.
 //
@@ -274,8 +294,8 @@ func (p *Packager) cmafTargetDuration(s Snapshot) int {
 // EvictedDiscontinuities), as RFC 8216 section 6.2.4 requires. A segment
 // with the track's part lists it as {track}-{N}.m4s. A segment without one
 // (the track absent from the epoch, lost or failed to mux) lists a gap
-// entry (EXT-X-GAP, RFC 8216bis section 4.4.4.7): EXTINF is the segment's
-// duration and the URI gap-{track}-{Seq}.m4s, which is never served.
+// entry (EXT-X-GAP, RFC 8216bis section 4.4.4.7): EXTINF is gapDuration
+// and the URI gap-{track}-{Seq}.m4s, which is never served.
 //
 // A gap entry's EXT-X-MAP comes from the stream's history, not from the
 // window: it is the init of the epoch of the track's latest part before the
@@ -324,7 +344,7 @@ func buildTrackPlaylist(p *Packager, s Snapshot, kind media.Kind, track int) []b
 			}
 		} else {
 			seg.URI = "gap-" + strconv.Itoa(track) + "-" + strconv.FormatUint(sl.seg.Seq, 10) + ".m4s"
-			seg.Duration = media.ToDuration(sl.seg.Duration)
+			seg.Duration = gapDuration(s, sl.seg, kind, track)
 			seg.Gap = true
 			if epoch, ok := sl.seg.GapMap[track]; ok {
 				seg.Map = InitName(track, epoch)
