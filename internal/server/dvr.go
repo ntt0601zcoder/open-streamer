@@ -130,16 +130,12 @@ func (s *Server) DVR(ctx context.Context, name string, from, to time.Time, limit
 	if s.dvr == nil {
 		return out, nil
 	}
-	tl, ok := s.dvr.Timeline(ctx, name, from, to, limit)
+	in, tl, ok := s.dvr.Snapshot(ctx, name, from, to, limit) // one read: segments and newest agree with the ranges
 	if !ok {
 		if err := ctx.Err(); err != nil {
 			return api.DVRInfo{}, fmt.Errorf("server: dvr: %w", err)
 		}
 		return out, nil // no archive
-	}
-	in, ok := s.dvr.Info(ctx, name)
-	if !ok {
-		return out, nil // removed in between
 	}
 	out.Attached, out.Recording = in.Attached, in.Recording
 	out.SizeBytes, out.Segments = in.Bytes, in.Segments

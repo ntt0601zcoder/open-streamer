@@ -247,7 +247,7 @@ func TestSweepGrace(t *testing.T) {
 		assert.Len(t, readPath(t, path, sp), int(sp.Len))
 		_, ok = rec.run(0, 1)
 		assert.False(t, ok, "but it is not listed")
-		_, _, ok = rec.locateInit(0, 0)
+		_, _, ok = rec.locateInit(context.Background(), 0, 0)
 		assert.True(t, ok)
 
 		rec.sweep(now1.Add(30*time.Minute + 2*time.Second - time.Microsecond))

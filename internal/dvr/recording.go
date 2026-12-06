@@ -218,15 +218,6 @@ func (e *chunkEntry) ranges() []rangeRec {
 	return e.sum.Ranges
 }
 
-func (e *chunkEntry) hasPeriod(p uint32) bool {
-	if e.live != nil {
-		_, ok := e.live.c.periods[p]
-		return ok
-	}
-	_, ok := slices.BinarySearch(e.sum.Periods, p)
-	return ok
-}
-
 func (e *chunkEntry) hasPart(track int, n uint64) bool {
 	if e.live != nil {
 		_, ok := e.live.parts[partKey{track, n}]
@@ -389,6 +380,10 @@ func (rec *recording) info() Info {
 	now := rec.env.now()
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
+	return rec.infoLocked(now)
+}
+
+func (rec *recording) infoLocked(now time.Time) Info {
 	in := Info{
 		Attached:    rec.attached > 0,
 		Dropped:     rec.dropped,
@@ -486,6 +481,23 @@ func (rec *recording) lateLocked(now time.Time) bool {
 // memory only.
 func (rec *recording) timeline(from, to time.Time, limit int) Timeline {
 	rec.mu.Lock()
+	all, floorUS := rec.rangesLocked()
+	rec.mu.Unlock()
+	return buildTimeline(clipRanges(all, floorUS), from, to, limit)
+}
+
+// snapshot is info and timeline as of one moment, so the two agree (the final review's Minor 9).
+func (rec *recording) snapshot(from, to time.Time, limit int) (Info, Timeline) {
+	now := rec.env.now()
+	rec.mu.Lock()
+	in := rec.infoLocked(now)
+	all, floorUS := rec.rangesLocked()
+	rec.mu.Unlock()
+	return in, buildTimeline(clipRanges(all, floorUS), from, to, limit)
+}
+
+// rangesLocked returns the listed chunks' ranges merged, a new slice, and the wall start of the oldest listed segment.
+func (rec *recording) rangesLocked() ([]rangeRec, int64) {
 	var all []rangeRec
 	floorUS, listed := rec.listedFromLocked()
 	floor := rec.floorLocked()
@@ -494,8 +506,7 @@ func (rec *recording) timeline(from, to time.Time, limit int) Timeline {
 			all = mergeRanges(all, rec.chunks[i].ranges())
 		}
 	}
-	rec.mu.Unlock()
-	return buildTimeline(clipRanges(all, floorUS), from, to, limit)
+	return all, floorUS
 }
 
 // clipRanges drops the ranges that end at or before fromUS and starts the next one there.
@@ -848,9 +859,9 @@ func (rec *recording) locatePart(track int, n uint64) (path string, sp span, ok 
 }
 
 // locateInit returns the file and the span of a track's init in a period, from the newest listed chunk that holds
-// it; ok false when none does.
-func (rec *recording) locateInit(track int, period uint32) (path string, sp span, ok bool) {
-	id, k, _, ok := rec.findInit(mapRef{period, track})
+// it; ok false when none does. A request's context bounds it (findInit).
+func (rec *recording) locateInit(ctx context.Context, track int, period uint32) (path string, sp span, ok bool) {
+	id, k, _, ok := rec.findInit(ctx.Done(), mapRef{period, track})
 	if !ok {
 		return "", span{}, false
 	}
@@ -858,22 +869,15 @@ func (rec *recording) locateInit(track int, period uint32) (path string, sp span
 }
 
 // findInit returns the newest listed chunk holding the track record m, the record and its period's; then the newest
-// retired chunk still in its grace that holds it.
-func (rec *recording) findInit(m mapRef) (id uint64, k trackRec, p periodRec, ok bool) {
+// retired chunk still in its grace that holds it. A sealed chunk's summary lists the inits it holds (Inits), so only
+// a chunk that holds m is loaded: a track no chunk holds is answered from memory (the final review's I-1). The first
+// candidate is loaded through the cache; one that cannot be read gives way to the next, read without keeping it,
+// until done is closed (a request's context; nil for the writer, which waits for nothing).
+func (rec *recording) findInit(done <-chan struct{}, m mapRef) (id uint64, k trackRec, p periodRec, ok bool) {
 	rec.mu.Lock()
 	var ids []uint64
-	for i := len(rec.retired) - 1; i >= 0; i-- {
-		if _, ok := slices.BinarySearch(rec.retired[i].sum.Periods, m.Period); ok {
-			ids = append(ids, rec.retired[i].id)
-		}
-	}
-	retired := ids
-	ids = nil
 	for i := len(rec.chunks) - 1; i >= 0; i-- {
 		e := &rec.chunks[i]
-		if !e.hasPeriod(m.Period) {
-			continue
-		}
 		if e.live != nil {
 			if k, ok := e.live.c.tracks[m]; ok {
 				p := e.live.c.periods[m.Period]
@@ -882,11 +886,27 @@ func (rec *recording) findInit(m mapRef) (id uint64, k trackRec, p periodRec, ok
 			}
 			continue
 		}
-		ids = append(ids, e.id)
+		if e.sum.hasInit(m) {
+			ids = append(ids, e.id)
+		}
+	}
+	for i := len(rec.retired) - 1; i >= 0; i-- {
+		if rec.retired[i].sum.hasInit(m) {
+			ids = append(ids, rec.retired[i].id)
+		}
 	}
 	rec.mu.Unlock()
-	for _, id := range append(ids, retired...) {
-		lc, err := rec.loads.get(id, rec.loadChunk)
+	for i, id := range ids {
+		get := rec.loads.get
+		if i > 0 {
+			select {
+			case <-done:
+				return 0, trackRec{}, periodRec{}, false
+			default:
+			}
+			get = rec.loads.peek
+		}
+		lc, err := get(id, rec.loadChunk)
 		if err != nil {
 			continue
 		}

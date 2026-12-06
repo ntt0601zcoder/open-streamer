@@ -39,8 +39,15 @@ type summary struct {
 	Ranges      []rangeRec        `json:"ranges"`        // recorded wall intervals (R-DV23's 1 s rule, addRange)
 	Tracks      map[int][2]uint64 `json:"tracks"`        // per track: its first and last n in the chunk
 	Periods     []uint32          `json:"periods"`       // every period with a p record in the chunk
+	Inits       map[uint32][]int  `json:"inits"`         // per period, the tracks with a k record (and so an init) in the chunk, ascending
 	MaxExtinfMS int64             `json:"max_extinf_ms"` // the largest of every part's duration and every segment's, ms, rounded as EXTINF prints
 	Next        counters          `json:"next"`
+}
+
+// hasInit reports whether the chunk holds track m's k record and init.
+func (s *summary) hasInit(m mapRef) bool {
+	_, ok := slices.BinarySearch(s.Inits[m.Period], m.Track)
+	return ok
 }
 
 // chunk is one loaded chunk's index: its periods, tracks and segments in order.
@@ -363,10 +370,17 @@ func (ix *index) summarize(bytes int64) summary {
 		Bytes:   bytes,
 		Tracks:  make(map[int][2]uint64, len(ix.first)),
 		Periods: slices.Sorted(maps.Keys(c.periods)),
+		Inits:   make(map[uint32][]int, len(c.periods)),
 		Ranges:  []rangeRec{},
 	}
 	for t, n := range ix.first {
 		s.Tracks[t] = [2]uint64{n, ix.last[t]}
+	}
+	for m := range c.tracks {
+		s.Inits[m.Period] = append(s.Inits[m.Period], m.Track)
+	}
+	for _, ts := range s.Inits {
+		slices.Sort(ts)
 	}
 	for i := range c.segs {
 		seg := &c.segs[i]
@@ -428,19 +442,20 @@ var errClosed = errors.New("dvr: chunk: the writer is closed")
 // caller abandons it, and recovery later truncates what was written in part. The writer tracks its own offsets
 // and never seeks: both files are opened O_APPEND.
 type chunkWriter struct {
-	dir       string
-	fs        fileOps
-	dat, idx  file
-	datLen    int64
-	idxLen    int64
-	ix        *index
-	broken    bool
-	closed    bool
-	dirSynced bool
+	dir      string
+	fs       fileOps
+	dat, idx file
+	datLen   int64
+	idxLen   int64
+	ix       *index
+	broken   bool
+	closed   bool
 }
 
-// createChunk creates the chunk whose first segment is seq first and writes its header. It refuses a chunk that
-// exists. When it fails it leaves no file.
+// createChunk creates the chunk whose first segment is seq first, writes its header and syncs the directory, so the
+// chunk's files survive a power cut from the start: the open then finds a chunk without a summary, and skips every n
+// and a period (R-DV8) instead of handing out again the numbers of the segments it served (the final review's I-3).
+// It refuses a chunk that exists. When it fails it leaves no file.
 func createChunk(dir string, first uint64, fs fileOps) (*chunkWriter, error) {
 	w := &chunkWriter{dir: dir, fs: fs, ix: newIndex(first)}
 	const flag = os.O_WRONLY | os.O_CREATE | os.O_EXCL | os.O_APPEND
@@ -456,7 +471,13 @@ func createChunk(dir string, first uint64, fs fileOps) (*chunkWriter, error) {
 		return nil, fmt.Errorf("dvr: chunk: create: %w", noPath(err))
 	}
 	w.dat, w.idx = dat, idx
-	if err := w.record(&record{kind: kindHeader, h: headerRec{V: formatVersion, First: first}}); err != nil {
+	err = w.record(&record{kind: kindHeader, h: headerRec{V: formatVersion, First: first}})
+	if err == nil {
+		if err = fs.SyncDir(dir); err != nil {
+			err = fmt.Errorf("dvr: chunk: create: %w", noPath(err))
+		}
+	}
+	if err != nil {
 		w.abandon()
 		_ = fs.Remove(idxName) // best effort: a chunk left without its header is deleted by recovery
 		_ = fs.Remove(datName)
@@ -594,8 +615,8 @@ func (w *chunkWriter) segment(s segRec, parts [][]byte) (segRec, error) {
 	return s, nil
 }
 
-// sync is R-DV8's marker: fsync .dat, append a y record, fsync .idx. The first sync also syncs the directory, so
-// the chunk's files themselves survive a power cut.
+// sync is R-DV8's marker: fsync .dat, append a y record, fsync .idx. The directory was synced when the chunk was
+// created (createChunk).
 func (w *chunkWriter) sync() error {
 	if err := w.usable(); err != nil {
 		return err
@@ -608,12 +629,6 @@ func (w *chunkWriter) sync() error {
 	}
 	if err := w.idx.Sync(); err != nil {
 		return w.fail("sync", err)
-	}
-	if !w.dirSynced {
-		if err := w.fs.SyncDir(w.dir); err != nil {
-			return w.fail("sync", err)
-		}
-		w.dirSynced = true
 	}
 	return nil
 }
@@ -735,7 +750,9 @@ func scan(f io.ReaderAt, size int64, id uint64, datSize int64, keep func(r *reco
 
 // The bounds of a .sum, as of a record (maxBody, maxTokens), checked when it is written and when it is read. A real
 // summary is far below both: a chunk spans an hour, and each range starts more than 1 s after the one before, so a
-// chunk has at most about 3 600 ranges of 4 values each (under 300 KB).
+// chunk has at most about 3 600 ranges of 4 values each (under 300 KB); inits adds one key and one value per track
+// for each period, and a period needs a segment of its own (a few tens of KB for a ladder that changes at every
+// segment, or a rendition's gap map).
 const (
 	maxSummary       = 1 << 20
 	maxSummaryTokens = 1 << 16
@@ -743,7 +760,7 @@ const (
 
 // readSummary reads a sealed chunk's .sum. A summary of a newer version is errNewer.
 func readSummary(dir string, id uint64, fs fileOps) (summary, error) {
-	f, err := fs.OpenFile(filepath.Join(dir, chunkName(id, "sum")), os.O_RDONLY, 0)
+	f, err := fs.OpenFile(filepath.Join(dir, chunkName(id, "sum")), os.O_RDONLY|oNoFollow, 0) // never through a planted link
 	if err != nil {
 		return summary{}, fmt.Errorf("dvr: chunk: summary: %w", noPath(err))
 	}

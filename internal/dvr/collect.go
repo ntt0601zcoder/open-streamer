@@ -56,7 +56,7 @@ func (l *Library) Collect(w *metrics.Writer) {
 		w.Gauge("openstreamer_dvr_recording", "Whether media is arriving at the recording: a feed is attached and the newest media is recent.", recording, st)
 		w.Gauge("openstreamer_dvr_bytes", "Bytes the recording's chunks hold on disk.", float64(s.info.Bytes), st)
 		w.Gauge("openstreamer_dvr_span_seconds", "Seconds from the oldest to the newest listed media.", span, st)
-		w.Counter("openstreamer_dvr_segments_total", "Segments written to the recording.", float64(s.segments), st)
+		w.Counter("openstreamer_dvr_segments_total", "Segments written to the recording since its archive began: its next segment number.", float64(s.segments), st)
 		for _, d := range []struct {
 			reason string
 			n      uint64

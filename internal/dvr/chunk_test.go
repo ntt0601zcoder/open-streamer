@@ -621,7 +621,6 @@ func TestChunkWriterFails(t *testing.T) {
 		{"the data sync", "sync", ".dat", func(w *chunkWriter) error { return w.sync() }},
 		{"the marker", "write", ".idx", func(w *chunkWriter) error { return w.sync() }},
 		{"the index sync", "sync", ".idx", func(w *chunkWriter) error { return w.sync() }},
-		{"the directory sync", "syncdir", "", func(w *chunkWriter) error { return w.sync() }},
 		{"a seal's sync", "sync", ".dat", func(w *chunkWriter) error {
 			_, err := w.seal(counters{})
 			return err
@@ -667,7 +666,7 @@ func TestCreateChunk(t *testing.T) {
 		}
 		return out
 	}
-	for _, tc := range []struct{ op, ext string }{{"open", ".dat"}, {"open", ".idx"}, {"write", ".idx"}} {
+	for _, tc := range []struct{ op, ext string }{{"open", ".dat"}, {"open", ".idx"}, {"write", ".idx"}, {"syncdir", ""}} {
 		ffs := newFaultFS()
 		ffs.fail = failOn(tc.op, tc.ext, syscall.ENOSPC)
 		_, err := createChunk(dir, 0, ffs)

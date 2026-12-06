@@ -1,6 +1,7 @@
 package dvr
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -85,13 +86,13 @@ func TestRecordAndReopen(t *testing.T) {
 		assert.Empty(t, sg.Gaps)
 	}
 	for _, tr := range []int{0, 1} {
-		path, sp, ok := rec.locateInit(tr, 0)
+		path, sp, ok := rec.locateInit(context.Background(), tr, 0)
 		require.True(t, ok)
 		assert.Equal(t, initOf(0, tr), readPath(t, path, sp))
 	}
 	_, _, ok = rec.locatePart(0, 100)
 	assert.False(t, ok)
-	_, _, ok = rec.locateInit(0, 1)
+	_, _, ok = rec.locateInit(context.Background(), 0, 1)
 	assert.False(t, ok)
 	_, ok = rec.run(0, 100)
 	assert.False(t, ok)
@@ -298,7 +299,7 @@ func TestRenditionLabels(t *testing.T) {
 	// The old chunk deleted: the new one holds the gap maps' inits.
 	sweepDelete(t, dir, 0)
 	for _, tr := range []int{1, 2} {
-		path, sp, ok := rec.locateInit(tr, 1)
+		path, sp, ok := rec.locateInit(context.Background(), tr, 1)
 		require.True(t, ok)
 		assert.Equal(t, chunkName(6, "dat"), filepath.Base(path))
 		assert.Equal(t, initOf(0, tr), readPath(t, path, sp))
@@ -319,7 +320,7 @@ func TestRenditionLabels(t *testing.T) {
 	w, ok = rec.run(9, 9)
 	require.True(t, ok)
 	assert.Equal(t, map[string]mapRef{"v1": {1, 1}, "v2": {1, 2}}, w.Segs[0].Gaps)
-	path, sp, ok := rec.locateInit(2, 1)
+	path, sp, ok := rec.locateInit(context.Background(), 2, 1)
 	require.True(t, ok)
 	assert.Equal(t, chunkName(9, "dat"), filepath.Base(path))
 	assert.Equal(t, initOf(0, 2), readPath(t, path, sp))

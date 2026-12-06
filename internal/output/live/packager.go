@@ -33,8 +33,8 @@
 // A packager may hand every segment it packages to a Sink (Options.Sink,
 // Packager.SetSink), in Seq order, right after the segment entered the
 // window: the DVR records the live packaging this way instead of packaging
-// the stream a second time. The sink is called on the writer's goroutine and
-// must never block.
+// the stream a second time. The sink is called with the writer lock held
+// and must never block.
 package live
 
 import (
@@ -219,8 +219,10 @@ func NewPackager(h *hub.Hub, opt Options) *Packager {
 }
 
 // SetSink replaces the packager's sink; nil removes it. The next segment
-// packaged after the call returns goes to the new sink. It is safe to call
-// concurrently with every other method.
+// packaged after the call returns goes to the new sink; it does not wait for
+// a call under way, so the replaced sink may still get one segment after it
+// returns (DVR's Feed drops a segment that reaches it after its Close). It is
+// safe to call concurrently with every other method.
 func (p *Packager) SetSink(s Sink) {
 	if s == nil {
 		p.sink.Store(nil)

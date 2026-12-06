@@ -109,11 +109,11 @@ func (p MediaPlaylist) Encode() []byte {
 }
 
 // ParseMedia parses a media playlist. Unknown tags are ignored, and so is
-// an EXT-X-PLAYLIST-TYPE other than VOD or EVENT (Type stays empty). EXT-X-MAP and
-// EXT-X-KEY are carried to every following segment, EXT-X-GAP applies to the
-// next segment only. An EXT-X-BYTERANGE
-// without an offset starts where the previous range of the same URI ended.
-// Errors never quote playlist text, which may hold signed URIs.
+// an EXT-X-PLAYLIST-TYPE other than VOD or EVENT (Type stays empty).
+// EXT-X-MAP and EXT-X-KEY are carried to every following segment, EXT-X-GAP
+// applies to the next segment only. An EXT-X-BYTERANGE without an offset
+// starts where the previous range of the same URI ended. Errors never quote
+// playlist text, which may hold signed URIs.
 func ParseMedia(b []byte) (MediaPlaylist, error) {
 	var p MediaPlaylist
 	lines := splitLines(b)

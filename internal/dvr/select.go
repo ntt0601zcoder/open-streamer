@@ -147,8 +147,9 @@ func resolve(rec *recording, r Request) (final Request, redirect, ok bool) {
 // with the first segment whose wall end is at or after From + Dur, included: that segment was recorded when the range
 // was resolved, so a final range never gains a segment later, not even one of a period whose walls overlap the last
 // (R-DV11 as amended by Task 9's review). The stopping segment is in the run only when it starts before From + Dur,
-// so a range that ends in a hole does not list the first segment after it. It is a run of seq, never a filter: walls need not rise with seq (the epochs
-// of an unpaced source may overlap), and the playlist's EXT-X-MEDIA-SEQUENCE stays true.
+// so a range that ends in a hole does not list the first segment after it. It is a run of seq, never a filter:
+// walls need not rise with seq (the epochs of an unpaced source may overlap), and the playlist's
+// EXT-X-MEDIA-SEQUENCE stays true.
 //
 // It walks by chunk: a chunk whose largest wall end cannot stop the run is taken whole from its summary, so only the
 // first segment's chunk and the chunk where the run ends are read (a run over more chunks than the index cache holds

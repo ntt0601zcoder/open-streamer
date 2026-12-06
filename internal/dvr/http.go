@@ -30,7 +30,13 @@ const (
 	defaultWriteTimeout = 10 * time.Second
 	// rollingTTL is how long a rolling playlist or MPD is kept (R-DV22).
 	rollingTTL = time.Second
+	// maxBuilds bounds the playlists and MPDs built at once across the library: an uncached build of a long range
+	// over many sealed chunks costs a few hundred ms of a core and tens of MiB (the final review's I-2).
+	maxBuilds = 4
 )
+
+// errBusy is the 503's text for a request whose context ended while it waited for a build slot.
+var errBusy = errors.New("dvr: busy")
 
 // fileKind is the kind of a file under /dvr/{stream}/.
 type fileKind int
@@ -96,6 +102,7 @@ type handler struct {
 	timeout time.Duration
 	mux     *http.ServeMux
 	builds  atomic.Uint64 // the cache misses that selected a run to build from (test support: TestPlaylistCache)
+	onBuild func()        // test support: called in each build, with its slot held; nil in production
 }
 
 // Handler serves /dvr/{stream}/{file} (R-DV11) for every stream allow accepts; allow is asked with the stream and the
@@ -105,7 +112,8 @@ type handler struct {
 // The server registers it on the media mux through M6.4's gate (Task 12).
 //
 // A playlist or MPD is built from the run selectRun chooses and kept in the library's cache (R-DV22); a response,
-// built or kept, notes the span it lists for retention's grace (served). A segment or init is read from the chunk
+// built or kept, notes the span it lists for retention's grace (served). At most maxBuilds builds run at once in a
+// library; a request waits for a slot under its own context, and is answered 503 when that context ends first. A segment or init is read from the chunk
 // that holds it, at the span its index names, opened without following a link; no request string is ever part of a
 // path. A request waits for the recording's open under its own context, and is answered 503 when that context ends
 // first. A closed library still answers from what it knew.
@@ -190,23 +198,48 @@ func (h *handler) playlist(w http.ResponseWriter, r *http.Request, rec *recordin
 	stamped := final.Rolling && f.kind == fileMPD         // its publishTime and UTCTiming are the response's
 	if body, span, ok := h.l.bodies.get(key, now); ok {
 		rec.served(span, final.Rolling)
-		if stamped {
-			body = stampMPD(body, now)
-		}
-		h.write(w, r, ctype, body)
+		h.writeBody(w, r, ctype, body, stamped, now)
 		return
 	}
+	select {
+	case h.l.buildSlots <- struct{}{}:
+	case <-r.Context().Done():
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, errBusy.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	now = h.l.now()
+	body, ok := func() ([]byte, bool) {
+		defer func() { <-h.l.buildSlots }() // released before the response is written: a slow client holds no slot
+		return h.build(rec, f, final, key, query, lang, stamped, now)
+	}()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	h.writeBody(w, r, ctype, body, stamped, now)
+}
+
+// build returns the body of a playlist or an MPD, kept in the library's cache, and notes the span it lists (served);
+// ok false when it lists nothing. A body that a request with the same key built while this one waited for its slot is
+// taken from the cache. The caller holds a build slot.
+func (h *handler) build(rec *recording, f fileName, final Request, key, query, lang string, stamped bool, now time.Time) ([]byte, bool) {
+	if body, span, ok := h.l.bodies.get(key, now); ok {
+		rec.served(span, final.Rolling)
+		return body, true
+	}
 	h.builds.Add(1)
+	if h.onBuild != nil {
+		h.onBuild()
+	}
 	cuts := rec.cutCount()
 	first, last, ok := selectRun(rec, final, now)
 	if !ok {
-		http.NotFound(w, r)
-		return
+		return nil, false
 	}
 	win, ok := rec.run(first, last)
 	if !ok {
-		http.NotFound(w, r)
-		return
+		return nil, false
 	}
 	var body []byte
 	switch f.kind {
@@ -223,8 +256,7 @@ func (h *handler) playlist(w http.ResponseWriter, r *http.Request, rec *recordin
 	case fileInit, filePart:
 	}
 	if body == nil {
-		http.NotFound(w, r)
-		return
+		return nil, false
 	}
 	span := wallSpan(win)
 	rec.served(span, final.Rolling)
@@ -233,6 +265,11 @@ func (h *handler) playlist(w http.ResponseWriter, r *http.Request, rec *recordin
 	} else if valid := rec.keeps(first, last, cuts); valid != nil {
 		h.l.bodies.put(key, now, 0, valid, body, span)
 	}
+	return body, true
+}
+
+// writeBody answers with a playlist or an MPD; a rolling MPD's (stamped) gets now as its publishTime and UTCTiming.
+func (h *handler) writeBody(w http.ResponseWriter, r *http.Request, ctype string, body []byte, stamped bool, now time.Time) {
 	if stamped {
 		body = stampMPD(body, now)
 	}
@@ -249,7 +286,7 @@ func (h *handler) media(w http.ResponseWriter, r *http.Request, rec *recording, 
 	)
 	switch f.kind {
 	case fileInit:
-		path, sp, ok = rec.locateInit(f.track, f.period)
+		path, sp, ok = rec.locateInit(r.Context(), f.track, f.period)
 		ctype = typeInit
 	case filePart:
 		path, sp, ok = rec.locatePart(f.track, f.n)

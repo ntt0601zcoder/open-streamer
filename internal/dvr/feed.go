@@ -212,7 +212,9 @@ func (f *Feed) Close(reason string) string {
 }
 
 // sessPeriod is a period of a session and whether its record is in a chunk: until it is, its First and its wall
-// are those of the first segment that reaches a chunk (R-DV10), so a dropped first segment leaves no trace.
+// are those of the latest segment that tried to reach a chunk (R-DV10). Once the record is written they stay, even
+// when the segment it was written for then fails: the Period may then start slightly before its first listed
+// segment.
 type sessPeriod struct {
 	p       periodRec
 	written bool
@@ -255,6 +257,7 @@ type writer struct {
 	seenQ     uint64
 	nextSync  time.Time
 	dirty     bool // counters moved since state.json was last written
+	dirSynced bool // dvr.dir was synced after the recording's directory was made (ensureDir)
 }
 
 func newWriter(rec *recording) *writer {
@@ -556,9 +559,7 @@ func (w *writer) ensureChunk(from int64) error {
 	}
 	err := w.recoverFailed()
 	if err == nil {
-		if err = w.fs.MkdirAll(rec.dir, dirMode); err != nil {
-			err = fmt.Errorf("dvr: write: %w", noPath(err))
-		}
+		err = w.ensureDir()
 	}
 	var cw *chunkWriter
 	if err == nil {
@@ -625,7 +626,7 @@ func (w *writer) mapInit(r string, m mapRef) (initRef, bool) {
 	if ref, ok := w.maps[r]; ok && ref.m == m {
 		return ref, true
 	}
-	id, k, p, ok := w.rec.findInit(m)
+	id, k, p, ok := w.rec.findInit(nil, m)
 	if !ok {
 		return initRef{}, false
 	}
@@ -634,6 +635,11 @@ func (w *writer) mapInit(r string, m mapRef) (initRef, bool) {
 		return initRef{}, false
 	}
 	defer func() { _ = f.Close() }() // read only
+	// A sealed index is loaded without its .dat's size: a span it names is checked here, before anything is
+	// allocated, so a crafted init length cannot take the writer down (the final review's Minor 2).
+	if size, err := fileSize(f); err != nil || !spanIn(k.Init, size) {
+		return initRef{}, false
+	}
 	b := make([]byte, k.Init.Len)
 	if n, _ := f.ReadAt(b, k.Init.Off); n < len(b) || crc32.ChecksumIEEE(b) != k.Init.CRC {
 		return initRef{}, false
@@ -747,10 +753,29 @@ func (w *writer) writeState() {
 
 // writeFile writes one of the recording's small files atomically, creating the directory first.
 func (w *writer) writeFile(name string, b []byte) error {
+	if err := w.ensureDir(); err != nil {
+		return err
+	}
+	return writeAtomic(w.rec.dir, name, b, w.fs)
+}
+
+// ensureDir creates the recording's directory when it is absent. The first time in a writer it also refuses a
+// directory that is a symbolic link (noLink) and syncs dvr.dir, so a directory just created survives a power cut
+// with the chunk created in it (the final review's I-3).
+func (w *writer) ensureDir() error {
 	if err := w.fs.MkdirAll(w.rec.dir, dirMode); err != nil {
 		return fmt.Errorf("dvr: write: %w", noPath(err))
 	}
-	return writeAtomic(w.rec.dir, name, b, w.fs)
+	if !w.dirSynced {
+		if err := noLink(w.fs, w.rec.dir); err != nil {
+			return fmt.Errorf("dvr: write: %w", err)
+		}
+		if err := w.fs.SyncDir(filepath.Dir(w.rec.dir)); err != nil {
+			return fmt.Errorf("dvr: write: %w", noPath(err))
+		}
+		w.dirSynced = true
+	}
+	return nil
 }
 
 // writeMeta writes meta.json once, with the recording's AST.
@@ -925,6 +950,9 @@ func (w *writer) doOpen() error {
 		return errNewer // R-DV7: left as it is
 	}
 	o := &opening{files: map[uint64]map[string]bool{}, sums: map[uint64]summary{}}
+	if err := noLink(w.fs, rec.dir); err != nil {
+		return fmt.Errorf("dvr: open: %w", err)
+	}
 	entries, err := w.fs.ReadDir(rec.dir)
 	exists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -1093,5 +1121,20 @@ func (w *writer) recoverAll(o *opening) error {
 			o.files[id] = map[string]bool{}
 		}
 	}
+	return nil
+}
+
+// noLink refuses a recording directory that is a symbolic link, where the platform can tell (oNoFollow): Open lists
+// none, and a Recorder for a configured stream of that name must not write through one (the final review's Minor 3).
+// A directory that does not exist is no error.
+func noLink(fsys fileOps, dir string) error {
+	d, err := fsys.OpenFile(dir, os.O_RDONLY|oNoFollow, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return noPath(err)
+	}
+	_ = d.Close() // read only
 	return nil
 }

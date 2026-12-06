@@ -19,19 +19,38 @@ import (
 // first period's start would be negative. A second covers any audio lead a packager writes.
 const astLead = time.Second
 
-// periodRun is a run of consecutive listed segments of one period: w.Segs[from:to].
+// periodRun is a run of consecutive listed segments of one period: w.Segs[from:to]. part numbers the runs of one
+// period that a hole splits (periodRuns), from 0.
 type periodRun struct {
 	period   uint32
+	part     int
 	from, to int
 }
 
+// id is the run's Period id: "p<period>", and "p<period>.<part>" for a later part of a period a hole splits.
+func (pr periodRun) id() string {
+	id := "p" + strconv.FormatUint(uint64(pr.period), 10)
+	if pr.part > 0 {
+		id += "." + strconv.Itoa(pr.part)
+	}
+	return id
+}
+
 // periodRuns splits w's segments into runs of one period, in order. A run of seq lists a period's segments
-// together, so each listed period is one run.
-func periodRuns(w window) []periodRun {
+// together, so each listed period is one run; with holes set, a period is also split where more than 1 s of wall
+// lies between a segment's end and the next one's start (R-DV23's rule: a write drop or a stall inside one session
+// and epoch), so a static MPD's presentation leaves the hole out as it does between periods.
+func periodRuns(w window, holes bool) []periodRun {
 	var out []periodRun
 	for i, s := range w.Segs {
 		if n := len(out); n > 0 && out[n-1].period == s.Period {
-			out[n-1].to = i + 1
+			prev := w.Segs[i-1]
+			p := w.Periods[s.Period]
+			if !holes || wallUS(p, s.Start)-wallUS(p, prev.End) <= gapUS {
+				out[n-1].to = i + 1
+				continue
+			}
+			out = append(out, periodRun{period: s.Period, part: out[n-1].part + 1, from: i, to: i + 1})
 			continue
 		}
 		out = append(out, periodRun{period: s.Period, from: i, to: i + 1})
@@ -114,9 +133,10 @@ func rescaleDown(ticks int64, scale uint32) uint64 {
 // start is the wall of its first (R-DV10) less the AST less astLead, so every segment is available at its wall end
 // plus Delay, and its presentationTimeOffset is first; timeShiftBufferDepth is the listed span (wallSpan);
 // publishTime, minimumUpdatePeriod, suggestedPresentationDelay, minBufferTime and UTCTiming are live's. A range is
-// static: Periods are back to back, each Period's duration is its listed media span (mediaSpan) and its
-// presentationTimeOffset the smallest earliest time of its first listed segment's parts, and
-// mediaPresentationDuration is their sum; nothing in it depends on now.
+// static: a period with a hole of more than 1 s inside it is one Period per part, "p<period>.<part>" after the
+// first (periodRuns), and Periods are back to back, so no hole is in the presentation; each Period's duration is its
+// listed media span (mediaSpan) and its presentationTimeOffset the smallest earliest time of its first listed
+// segment's parts, and mediaPresentationDuration is their sum; nothing in it depends on now.
 func buildMPD(w window, r Request, now time.Time, lang string) []byte {
 	if len(w.Segs) == 0 {
 		return nil
@@ -135,7 +155,7 @@ func buildMPD(w window, r Request, now time.Time, lang string) []byte {
 		m.TimeShiftBufferDepth = dash.Duration(ceilMS(wallSpan(w)))
 		m.SuggestedPresentationDelay = dash.Duration(3 * target)
 		m.UTCTiming = &dash.UTCTiming{SchemeIDURI: dash.UTCTimingDirect, Value: now.UTC().Format(time.RFC3339Nano)}
-		for _, pr := range periodRuns(w) {
+		for _, pr := range periodRuns(w, false) {
 			p := w.Periods[pr.period]
 			first, start := p.First, wallOf(p, p.First).Sub(base)
 			if start < 0 { // a first more than astLead before the AST: no packager writes one
@@ -150,7 +170,7 @@ func buildMPD(w window, r Request, now time.Time, lang string) []byte {
 	} else {
 		m.Type = "static"
 		var at time.Duration
-		for _, pr := range periodRuns(w) {
+		for _, pr := range periodRuns(w, true) {
 			lo, hi := mediaSpan(w, w.Segs[pr.from:pr.to])
 			per, ok := buildPeriod(w, pr, lo, lang)
 			if !ok {
@@ -182,7 +202,7 @@ func ceilMS(d time.Duration) time.Duration {
 // track, as live's.
 func buildPeriod(w window, pr periodRun, pto int64, lang string) (dash.Period, bool) {
 	p := w.Periods[pr.period]
-	per := dash.Period{ID: "p" + strconv.FormatUint(uint64(pr.period), 10)}
+	per := dash.Period{ID: pr.id()}
 	segs := w.Segs[pr.from:pr.to]
 	var tracks []int
 	for _, s := range segs {

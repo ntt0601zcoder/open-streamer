@@ -47,14 +47,15 @@ const checkFile = ".open-check.tmp"
 // Library owns every recording under Dir whose directory name is a valid stream name (R-DV6). It lists them at Open
 // and opens each at its first use (R-DV22): a Recorder, an Info or Timeline, or a sweep.
 type Library struct {
-	dir       string
-	fs        fileOps
-	now       func() time.Time
-	log       *slog.Logger
-	onDrop    func(stream, reason string)
-	tuning    Tuning
-	closeWait time.Duration // closeBound; tests shorten it
-	bodies    *bodyCache    // the playlists and MPDs the handler built (R-DV22)
+	dir        string
+	fs         fileOps
+	now        func() time.Time
+	log        *slog.Logger
+	onDrop     func(stream, reason string)
+	tuning     Tuning
+	closeWait  time.Duration // closeBound; tests shorten it
+	bodies     *bodyCache    // the playlists and MPDs the handler built (R-DV22)
+	buildSlots chan struct{} // a slot per playlist or MPD being built (maxBuilds)
 
 	mu       sync.Mutex
 	closed   bool
@@ -81,17 +82,18 @@ type entry struct {
 // valid stream name is ignored, with one warning, and never deleted.
 func Open(opt Options) (*Library, error) {
 	l := &Library{
-		dir:       opt.Dir,
-		fs:        opt.files,
-		now:       opt.Now,
-		log:       opt.Logger,
-		onDrop:    opt.OnDrop,
-		tuning:    opt.Tuning,
-		closeWait: closeBound,
-		bodies:    newBodyCache(),
-		entries:   map[string]*entry{},
-		streams:   map[string]Stream{},
-		removing:  map[string]removal{},
+		dir:        opt.Dir,
+		fs:         opt.files,
+		now:        opt.Now,
+		log:        opt.Logger,
+		onDrop:     opt.OnDrop,
+		tuning:     opt.Tuning,
+		closeWait:  closeBound,
+		bodies:     newBodyCache(),
+		buildSlots: make(chan struct{}, maxBuilds),
+		entries:    map[string]*entry{},
+		streams:    map[string]Stream{},
+		removing:   map[string]removal{},
 	}
 	if l.fs == nil {
 		l.fs = osFiles
@@ -462,6 +464,18 @@ func (l *Library) Timeline(ctx context.Context, name string, from, to time.Time,
 		return Timeline{}, false
 	}
 	return rec.timeline(from, to, limit), true
+}
+
+// Snapshot is Info and Timeline read together, as of one moment, so that the info's segments and newest agree with
+// the timeline (the final review's Minor 9). It waits for the recording's open as Timeline does; ok is false when the
+// stream has no recording, and when ctx ended before the open did.
+func (l *Library) Snapshot(ctx context.Context, name string, from, to time.Time, limit int) (Info, Timeline, bool) {
+	rec, ok := l.started(name)
+	if !ok || !wait(ctx, rec) {
+		return Info{}, Timeline{}, false
+	}
+	in, tl := rec.snapshot(from, to, limit)
+	return in, tl, true
 }
 
 // Stopping tells every recording that the server is shutting down: every later Feed.Close returns
