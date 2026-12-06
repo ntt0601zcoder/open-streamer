@@ -383,6 +383,31 @@ func TestPublishKickHolds(t *testing.T) {
 	require.ErrorIs(t, err, ErrHeld)
 }
 
+// CheckHold asks again of a grant made before a kick: held now, it is
+// refused and counted held; a grant of no publisher, a nil service and a
+// lapsed hold hold nothing (final wave M4).
+func TestCheckHold(t *testing.T) {
+	s, clk := newPublish(t, nil)
+	tok := pubToken(t, "pub-1", t0.Add(time.Hour))
+	first, err := s.AuthorizePublish(pubReq(RTSP, pubStream, tok, "192.0.2.9:4000", true))
+	require.NoError(t, err)
+	second, err := s.AuthorizePublish(pubReq(RTSP, pubStream, tok, "192.0.2.9:4001", true))
+	require.NoError(t, err)
+	require.NoError(t, s.CheckHold(second), "nothing is held yet")
+	x := s.OpenPublish(first, nil)
+	require.True(t, s.Kick(x.ID()))
+	err = s.CheckHold(second)
+	require.ErrorIs(t, err, ErrHeld)
+	require.ErrorIs(t, err, ErrForbidden)
+	assert.Equal(t, uint64(1), pubRefused(s, RTSP, refuseHeld))
+	require.NoError(t, s.CheckHold(Grant{Stream: pubStream, Output: RTSP}), "a play grant")
+	var none *Service
+	require.NoError(t, none.CheckHold(second))
+	clk.Set(t0.Add(KickHold))
+	s.Sweep(t0.Add(KickHold))
+	require.NoError(t, s.CheckHold(second), "the hold lapsed")
+}
+
 func TestPublishExpiry(t *testing.T) {
 	r := &recorder{}
 	s, clk := newPublish(t, runBus(t, r))

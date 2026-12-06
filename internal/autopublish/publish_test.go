@@ -299,3 +299,49 @@ func TestConcurrent(t *testing.T) {
 	}, waitFor, time.Millisecond)
 	e.waitPublishes(t, 0)
 }
+
+// The kick hold is judged at RECORD too: an RTSP publisher that announced
+// on a second connection before its first was kicked cannot record on it
+// within the hold (R-TP1.6, final wave M4). A token publisher of an app
+// route and an open prefix route alike.
+func TestHoldAtRecord(t *testing.T) {
+	for _, row := range []struct{ path, name, tok string }{
+		{"live/cam7", "cam7", "k"},
+		{"cams/h1", "cams-h1", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := newEnv(t)
+			token := ""
+			if row.tok != "" {
+				token = tok(t, row.name, row.tok)
+			}
+			// Two ANNOUNCEs from one address with one token.
+			first, err := e.svc.Resolve(req(sessions.RTSP, row.path, token))
+			require.NoError(t, err)
+			second, err := e.svc.Resolve(req(sessions.RTSP, row.path, token))
+			require.NoError(t, err)
+			p := newPub("rtsp")
+			require.NoError(t, e.svc.Publish(first, p))
+			recs := e.publishes()
+			require.Len(t, recs, 1)
+			require.True(t, e.sess.Kick(recs[0].ID))
+			require.Eventually(t, p.closed, waitFor, time.Millisecond)
+			e.waitPublishes(t, 0)
+
+			// The second RECORDs inside the hold: refused, counted held.
+			q := newPub("rtsp")
+			err = e.svc.Publish(second, q)
+			require.ErrorIs(t, err, ErrRefused)
+			require.ErrorIs(t, err, sessions.ErrHeld)
+			assert.InDelta(t, 1, e.refused(t, sessions.RTSP, "held"), 0)
+			assert.Empty(t, e.publishes())
+			assert.False(t, e.reg.Busy(row.name), "nothing was offered")
+
+			// Once the hold is over the same grant publishes.
+			e.clk.Add(sessions.KickHold + time.Second)
+			e.sess.Sweep(e.clk.Now()) // the sessions service's coarse clock
+			require.NoError(t, e.svc.Publish(second, q))
+			e.waitPublishes(t, 1)
+		})
+	}
+}

@@ -2632,7 +2632,10 @@ carry `direction`.
   over another one. As for a player, the hold is per token: on an open
   route a kicked holder of a token can drop the token and publish without
   one at once, and a kicked publisher without a token is refused for 60 s
-  from that address. To stop a camera on an open template for good, turn
+  from that address. An RTSP publisher is judged at `RECORD` too, so one
+  that announced on a second connection before the kick cannot record on
+  it within the hold (a connection that never records is closed 30 s
+  after it opened). To stop a camera on an open template for good, turn
   `publish_auth` on.
 - **Ends** with `kicked`, `token_expired`, `auth` (`publish_auth` turned
   on for a tokenless publisher, or a new `token_secret` for a token

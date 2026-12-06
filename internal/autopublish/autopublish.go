@@ -347,11 +347,17 @@ func (s *Service) started(name, template string) {
 
 // Publish gives p to t's stream: it offers p to the stream's slot and,
 // once the slot took it, opens its publish session, whose kick closes p
-// and which ends when p does. A refused offer (a live publisher, a retired
-// slot, a closed registry) is counted busy and returned; the caller then
-// closes p. A tokenless publisher of a runtime stream whose template now
-// takes tokens is revoked ("auth") at once.
+// and which ends when p does. A grant whose kick hold is in force now is
+// refused first (sessions.CheckHold, counted held: RTSP publishes at
+// RECORD, any time after the ANNOUNCE that resolved t), as ErrRefused. A
+// refused offer (a live publisher, a retired slot, a closed registry) is
+// counted busy and returned. On either refusal the caller closes p. A
+// tokenless publisher of a runtime stream whose template now takes tokens
+// is revoked ("auth") at once.
 func (s *Service) Publish(t Ticket, p publish.Publisher) error {
+	if err := s.sess.CheckHold(t.Grant); err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
 	err := s.reg.Offer(t.Name, p, publish.OfferInfo{Authorized: t.Grant.Authorized, TokenID: t.Grant.TokenID})
 	if err != nil {
 		s.sess.CountRefusedPublish(t.Grant.Output, refuseBusy)

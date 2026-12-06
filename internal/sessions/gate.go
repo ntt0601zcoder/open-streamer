@@ -302,6 +302,23 @@ func (s *Service) AuthorizePublish(r PublishRequest) (Grant, error) {
 	return g, nil
 }
 
+// CheckHold refuses g, a grant of AuthorizePublish, when its kick hold
+// (stream, direction, IP and token, R-TP1.6) is in force now: a caller that
+// uses the grant later than it was granted (an RTSP RECORD, any time after
+// its ANNOUNCE) asks again, so that a kick between the two holds it too.
+// A refusal is counted held, as AuthorizePublish's, and is ErrHeld. A nil
+// *Service, or a grant that is no publisher's, holds nothing.
+func (s *Service) CheckHold(g Grant) error {
+	if s == nil || !g.Publish {
+		return nil
+	}
+	if s.holds.m.Load() != nil && s.held(g.hold) {
+		s.CountRefusedPublish(g.Output, refuseHeld)
+		return ErrHeld
+	}
+	return nil
+}
+
 // VerifyToken checks text for action on stream under the secret in force
 // (R-SE17). It counts nothing. A nil *Service verifies nothing.
 func (s *Service) VerifyToken(action token.Action, stream, text string) (token.Claims, error) {
