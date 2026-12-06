@@ -263,6 +263,19 @@ func TestTemplateErrors(t *testing.T) {
 			want: []string{"templates[0] (t).publish_auth: needs sessions.token_secret"},
 		},
 		{
+			name: "play_auth on a prefix template without a secret",
+			text: "templates:\n" + tmplYAML("t", "    prefixes: [cams]", capped5, publishInput, "    outputs: {hls: true, play_auth: true}"),
+			want: []string{"templates[0] (t).outputs.play_auth: needs sessions.token_secret"},
+		},
+		{
+			name: "publish_auth and play_auth without a secret",
+			text: "templates:\n" + tmplYAML("t", "    prefixes: [cams]", "    publish_auth: true", publishInput, "    outputs: {hls: true, play_auth: true}"),
+			want: []string{
+				"templates[0] (t).publish_auth: needs sessions.token_secret",
+				"templates[0] (t).outputs.play_auth: needs sessions.token_secret",
+			},
+		},
+		{
 			name: "a probe that is invalid",
 			text: "templates:\n" + tmplYAML("t", "    prefixes: [cams]", capped5, publishInput, "    transcode:", "      watermark: {text: hi}"),
 			want: []string{"templates[0] (t): a runtime stream of it would be invalid: transcode.watermark: needs transcode.renditions"},
@@ -307,6 +320,7 @@ func TestTemplateErrors(t *testing.T) {
 	parseOK(t, head()+secret+"templates:\n"+tmplYAML("t", "    prefixes: [cams]", "    publish_auth: true", publishInput))
 	parseOK(t, head()+"server:\n  rtmp:\n    app: media/live\n  rtsp:\n    app: rtsp\n  srt:\n    app: srt\ntemplates:\n"+
 		tmplYAML("t", "    prefixes: [live, media/x]", capped5, publishInput))
+	parseOK(t, head()+secret+"templates:\n"+tmplYAML("t", "    prefixes: [cams]", capped5, publishInput, "    outputs: {hls: true, play_auth: true}"))
 	parseOK(t, head()+"templates:\n"+tmplYAML("t", "    prefixes: [cams]", "    max_streams: 1000", publishInput))
 	parseOK(t, head()+"templates:\n"+tmplYAML("t", "    prefixes: [cams]", "    max_streams: 1", publishInput))
 	parseOK(t, head()+"templates: []\n")

@@ -129,9 +129,15 @@ func checkTemplates(entries []*yaml.Node, bad [][]string, srv Server, ses Sessio
 		if len(t.Prefixes) > 0 && t.PublishAuth && ses.TokenSecret == "" {
 			mine = append(mine, fmt.Errorf("%s.publish_auth: needs sessions.token_secret", ref))
 		}
+		// Its runtime streams' tokens need a secret to be verified, as a
+		// configured stream's (R-SE3); the configured streams that inherit
+		// play_auth are refused on their own.
+		if len(t.Prefixes) > 0 && t.Outputs != nil && t.Outputs.PlayAuth && ses.TokenSecret == "" {
+			mine = append(mine, fmt.Errorf("%s.outputs.play_auth: needs sessions.token_secret", ref))
+		}
 		if len(t.Prefixes) > 0 {
 			// Its Validate only: a runtime stream needs the secret through
-			// publish_auth alone, checked above (R-TP7).
+			// publish_auth and play_auth alone, checked above (R-TP7).
 			probe := spec.Resolve(spec.Stream{Name: probeName, Template: t.Name}, &t)
 			if err := probe.Validate(); err != nil {
 				if inner := errors.Unwrap(err); inner != nil {
