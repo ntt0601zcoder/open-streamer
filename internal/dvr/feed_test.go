@@ -2,6 +2,7 @@ package dvr
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -367,4 +368,42 @@ func TestIdleAfterClose(t *testing.T) {
 	b.unblock() // the request and the stop are both ready when the writer selects again
 	require.NoError(t, <-closed)
 	assert.True(t, rec.idle())
+}
+
+// TestCraftedInitLength: a sealed index whose init span is larger than its .dat is not allocated by the writer (the
+// final review's Minor 2): the gap map that needs it is left out, and the segment is recorded.
+func TestCraftedInitLength(t *testing.T) {
+	dir := t.TempDir()
+	env, clk := testEnv(t)
+	rec := open(t, dir, env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 3, 2*sec)
+	f.Close(StopStreamStopped)
+	drain(t, rec)
+	tickNow(t, rec)
+	closeRec(t, rec)
+	require.Equal(t, []uint64{0}, chunkIDs(t, dir, "sum"))
+
+	var out []byte
+	crafted := false
+	for _, r := range idxRecords(t, dir, 0) {
+		if r.kind == kindTrack && r.k.Track == 1 {
+			r.k.Init.Len, crafted = 1<<40, true
+		}
+		b, err := encodeRecord(&r)
+		require.NoError(t, err)
+		out = append(out, b...)
+	}
+	require.True(t, crafted)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, chunkName(0, "idx")), out, fileMode))
+
+	rec = open(t, dir, env)
+	f = rec.begin(twoSec, day)
+	feed(clk, f, newSrc(epoch(0, 0, s.end().Add(time.Second), vid(0))), 1, 2*sec) // a0 is a gap: its map is wanted
+	f.Close(StopStreamStopped)
+	drain(t, rec)
+	w, ok := rec.run(3, 3)
+	require.True(t, ok, "the segment is recorded")
+	assert.NotContains(t, w.Segs[0].Gaps, "a0", "the map whose init cannot be read is left out")
 }

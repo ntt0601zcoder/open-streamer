@@ -501,3 +501,46 @@ func TestMPDTimelineRuns(t *testing.T) {
 	assert.Equal(t, uint64(0), *rs[0].tpl.StartNumber)
 	assert.Len(t, rs[0].tpl.Timeline.Resolve(), 6, "n stays consecutive across the hole")
 }
+
+// TestMPDStaticSplitsHole: a hole of more than 1 s inside one period (a write drop or a stall within a session and
+// epoch) splits a range's Period, so the static presentation leaves the hole out as it does between periods (the
+// final review's Minor 6); a hole of 1 s or less does not. A rolling MPD keeps one Period with a jump in its timeline.
+func TestMPDStaticSplitsHole(t *testing.T) {
+	env, clk := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 3, 2*sec)
+	s.pts += sec // 1 s: not a hole
+	feed(clk, f, s, 2, 2*sec)
+	s.pts += 10 * sec // 10 s: a hole
+	feed(clk, f, s, 3, 2*sec)
+	drain(t, rec)
+	w := runOf(t, rec, 0, 7)
+	for _, sg := range w.Segs {
+		require.Equal(t, uint32(0), sg.Period, "one period")
+	}
+
+	r := Request{From: t0.Truncate(time.Second), Dur: time.Minute}
+	m := parseMPD(t, buildMPD(w, r, clk.Now(), ""))
+	require.Len(t, m.Periods, 2)
+	assert.Equal(t, "p0", m.Periods[0].ID)
+	assert.Equal(t, "p0.1", m.Periods[1].ID)
+	assert.Equal(t, 11*time.Second, time.Duration(m.Periods[0].Duration), "the 1 s jump stays inside")
+	assert.Equal(t, 6*time.Second, time.Duration(m.Periods[1].Duration))
+	assert.Equal(t, m.Periods[0].Duration, m.Periods[1].Start, "back to back: the hole is not in the presentation")
+	assert.Equal(t, 17*time.Second, time.Duration(m.MediaPresentationDuration))
+	for pi, per := range m.Periods {
+		seg0 := w.Segs[pi*5]
+		for _, rp := range reps(per) {
+			assert.Equal(t, rescaleDown(seg0.Start, rp.tpl.Timescale), rp.tpl.PresentationTimeOffset, "period %d rep %s", pi, rp.rep.ID)
+			assert.Equal(t, w.Segs[pi*5].Parts[0].N, *rp.tpl.StartNumber, "period %d rep %s", pi, rp.rep.ID)
+			segs := rp.tpl.Timeline.Resolve()
+			assert.Len(t, segs, []int{5, 3}[pi], "period %d rep %s", pi, rp.rep.ID)
+		}
+	}
+
+	dyn := parseMPD(t, buildMPD(w, Request{Rolling: true, Window: time.Hour}, clk.Now(), ""))
+	require.Len(t, dyn.Periods, 1)
+	assert.Equal(t, "p0", dyn.Periods[0].ID)
+}

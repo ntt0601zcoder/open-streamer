@@ -543,6 +543,39 @@ func TestExampleCommentedStream(t *testing.T) {
 	assert.Equal(t, []string{"brand.ttf"}, cam2.Assets())
 }
 
+// TestExampleCommentedDVR uncomments the example's dvr section and cam1's
+// dvr block and parses them, so that both keep up with the rules (R-DV4).
+func TestExampleCommentedDVR(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	uncomment := func(start, indent, next string) {
+		t.Helper()
+		i := strings.Index(text, start)
+		require.GreaterOrEqual(t, i, 0, "the example has no %q", start)
+		end := strings.Index(text[i:], next)
+		require.Positive(t, end, "the block %q ends with %q", start, next)
+		block := strings.Split(text[i:i+end], "\n")
+		for n, line := range block {
+			rest, ok := strings.CutPrefix(line, indent+"# ")
+			require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+			block[n] = indent + rest
+		}
+		text = text[:i] + strings.Join(block, "\n") + text[i+end:]
+	}
+	uncomment("# dvr:\n", "", "\n\n")
+	uncomment("    # dvr:\n", "    ", "\n    outputs:")
+	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
+	p, err := config.Parse([]byte(strings.ReplaceAll(text, placeholder, hash)), config.Options{RequiredIterations: 1000})
+	require.NoError(t, err)
+	assert.Equal(t, "/var/lib/openstreamer/dvr", p.Doc.DVR.Dir)
+	require.Len(t, p.Doc.Streams, 1)
+	require.NotNil(t, p.Doc.Streams[0].DVR)
+	assert.Equal(t, 24, p.Doc.Streams[0].DVR.RetentionHours)
+	assert.Equal(t, 20480, p.Doc.Streams[0].DVR.MaxSizeMB)
+}
+
 // The TLS listeners are printed after their plain siblings, as bound.
 func TestRunPrintsTLS(t *testing.T) {
 	cert, key := tlstest.NewCA(t).Files(t, t.TempDir(), "127.0.0.1", "localhost")

@@ -572,6 +572,31 @@ func TestChunkRotation(t *testing.T) {
 		fl := fileLen(t, filepath.Join(dir, chunkName(ids[0], "sum")))
 		assert.Less(t, fl, int64(maxSummary/4), "summary of %d bytes", fl)
 	})
+	t.Run("a chunk whose every segment is a new period stays within the bounds", func(t *testing.T) {
+		// The worst case for inits (the final review's I-1): every 1 s segment a new epoch, so a new period, of a
+		// six-track ladder, and a gap each time, for the hour R-DV7 bounds a chunk by.
+		dir := t.TempDir()
+		env, clk := testEnv(t)
+		rec := open(t, dir, env)
+		f := rec.begin(Session{Target: sec, ABR: true}, day)
+		wall := t0
+		for i := range 1800 {
+			s := newSrc(epoch(uint32(i), 0, wall, vid(0), vid(1), vid(2), vid(3), vid(4), aud(5)))
+			feed(clk, f, s, 1, sec)
+			wall = s.end().Add(1011 * time.Millisecond)
+		}
+		drain(t, rec)
+		ids := chunkIDs(t, dir, "sum")
+		require.NotEmpty(t, ids)
+		b, err := os.ReadFile(filepath.Join(dir, chunkName(ids[0], "sum")))
+		require.NoError(t, err)
+		sum, err := readSummary(dir, ids[0], osFiles)
+		require.NoError(t, err)
+		assert.Greater(t, len(sum.Inits), 1700)
+		assert.Less(t, len(b), maxSummary/2, "summary of %d bytes", len(b))
+		assert.Less(t, tokens(b), maxSummaryTokens, "summary of %d values", tokens(b))
+		t.Logf("%d periods: %d bytes, %d values", len(sum.Inits), len(b), tokens(b))
+	})
 }
 
 // TestMetaWrittenOnce: meta.json's AST is the first segment's wall start, rebuilt when lost.
@@ -1621,4 +1646,140 @@ func TestCountersPerTrack(t *testing.T) {
 	}
 	assert.Equal(t, map[int]uint64{0: 100 + skipN, 1: 100 + skipN, 2: 70 + skipN}, n)
 	assert.Equal(t, uint32(3), w.Segs[0].Period, "periods 0 and 1 recorded, 2 skipped")
+}
+
+// TestFindInitLoadsOneChunk: an init request loads only the chunk its summary says holds the init (the final
+// review's I-1). After a ladder change every later chunk carries the old period for its gap maps, but not the old
+// period's other tracks; a track no chunk holds is a miss with no load at all, every time.
+func TestFindInitLoadsOneChunk(t *testing.T) {
+	env, clk := testEnv(t)
+	opens := &idxOpens{fileOps: osFiles}
+	env.fs = opens
+	env.tuning.ChunkSpan = 20 * time.Second
+	rec := open(t, t.TempDir(), env)
+	b0 := time.Unix(1_764_400_000, 0)
+
+	// Session 1, period 0: v0 (track 0), a0 (track 1) and an unlabelled video track 2; chunks 0, 10, 20.
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, b0, vid(0), vid(2), aud(1)))
+	feed(clk, f, s, 30, 2*sec)
+	f.Close(StopStreamStopped)
+	drain(t, rec)
+	tickNow(t, rec)
+	// Session 2, period 1: video only, so a0's gap map puts period 0 and its track 1 in every later chunk.
+	f = rec.begin(twoSec, day)
+	s = newSrc(epoch(1, 0, s.end().Add(time.Second), vid(0)))
+	feed(clk, f, s, 100, 2*sec)
+	f.Close(StopStreamStopped)
+	drain(t, rec)
+	tickNow(t, rec)
+	require.Len(t, chunkIDs(t, rec.dir, "sum"), 13)
+
+	rec.mu.Lock()
+	holding := 0
+	for _, e := range rec.chunks {
+		_, inP0 := slices.BinarySearch(e.sum.Periods, 0)
+		holding += int(b2u(inP0))
+		assert.Equal(t, e.id < 30, e.sum.hasInit(mapRef{0, 2}), "chunk %d: track 2 of period 0", e.id)
+		assert.True(t, e.sum.hasInit(mapRef{0, 1}), "chunk %d: a0's map", e.id)
+	}
+	rec.mu.Unlock()
+	require.Equal(t, 13, holding, "every chunk names period 0")
+
+	ctx := context.Background()
+	for _, c := range []struct {
+		name   string
+		track  int
+		period uint32
+		ok     bool
+		chunk  uint64
+		loads  int64
+	}{
+		{"an old period's track", 2, 0, true, 20, 1},
+		{"a gap map's track", 1, 0, true, 120, 1},
+		{"no such track", 99, 0, false, 0, 0},
+		{"no such track again", 99, 0, false, 0, 0},
+		{"no such track in the newest period", 99, 1, false, 0, 0},
+		{"no such period", 0, 7, false, 0, 0},
+	} {
+		rec.loads.drop()
+		before := opens.n.Load()
+		path, sp, ok := rec.locateInit(ctx, c.track, c.period)
+		require.Equal(t, c.ok, ok, c.name)
+		assert.Equal(t, c.loads, opens.n.Load()-before, "%s: index loads", c.name)
+		if ok {
+			assert.Equal(t, chunkName(c.chunk, "dat"), filepath.Base(path), c.name)
+			assert.Equal(t, initOf(0, c.track), readPath(t, path, sp), c.name)
+		}
+	}
+}
+
+// TestNewChunkSurvivesPowerCut: a new chunk's directory entries are synced as soon as its files exist, and dvr.dir
+// once the recording's directory is made, so a power cut cannot remove a chunk that already served segments (the
+// final review's I-3).
+func TestNewChunkSurvivesPowerCut(t *testing.T) {
+	env, clk := testEnv(t)
+	var mu sync.Mutex
+	var ops []string
+	env.fs = newFailing(func(op, name string, _ int) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		ops = append(ops, op+" "+filepath.Base(name))
+		return false
+	})
+	env.tuning.ChunkSpan = 20 * time.Second
+	parent := t.TempDir()
+	rec := open(t, filepath.Join(parent, "cam"), env)
+	f := rec.begin(twoSec, day)
+	feed(clk, f, newSrc(epoch(0, 0, t0, vid(0), aud(1))), 12, 2*sec) // chunks 0 and 10
+	f.Close(StopStreamStopped)
+	drain(t, rec)
+
+	mu.Lock()
+	defer mu.Unlock()
+	at := func(op string) int {
+		i := slices.Index(ops, op)
+		require.GreaterOrEqual(t, i, 0, "no %q in %q", op, ops)
+		return i
+	}
+	parentSync := "syncdir " + filepath.Base(parent)
+	assert.Less(t, at("mkdir cam"), at(parentSync))
+	assert.Equal(t, 1, strings.Count(strings.Join(ops, "\n")+"\n", parentSync+"\n"), "dvr.dir synced once")
+	for _, id := range []uint64{0, 10} {
+		create := at("create " + chunkName(id, "idx"))
+		assert.Less(t, at(parentSync), create, "chunk %d", id)
+		// The directory is synced before the header's write is followed by any other: before the first segment.
+		next := slices.IndexFunc(ops[create+1:], func(op string) bool { return op == "syncdir cam" })
+		require.GreaterOrEqual(t, next, 0, "chunk %d", id)
+		for _, op := range ops[create+1 : create+1+next] {
+			assert.NotContains(t, op, ".dat", "chunk %d: no media before the directory sync", id)
+		}
+	}
+}
+
+// TestEmptiedChunkSkipsNumbers: a chunk whose files survive a power cut empty (their entries synced, their data not)
+// is a chunk without a summary: the open skips every n and a period, so no part URL is handed out again.
+func TestEmptiedChunkSkipsNumbers(t *testing.T) {
+	dir := t.TempDir()
+	env, clk := testEnv(t)
+	k := &killFS{fileOps: osFiles}
+	env.fs = k
+	env.tuning.ChunkSpan = 20 * time.Second
+	rec := open(t, dir, env)
+	f := rec.begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	feed(clk, f, s, 13, 2*sec) // chunk 0 sealed, chunk 10 open with seq 10 to 12
+	drain(t, rec)
+	abandon(t, rec, k)
+	require.Equal(t, []uint64{0}, chunkIDs(t, dir, "sum"))
+	for _, ext := range []string{"idx", "dat"} {
+		require.NoError(t, os.Truncate(filepath.Join(dir, chunkName(10, ext)), 0))
+	}
+
+	env.fs = osFiles
+	rec = open(t, dir, env)
+	seq, n, period := nextNumbers(t, rec, clk, s.end().Add(time.Minute))
+	assert.Equal(t, uint64(10), seq, "seq 10 to 12 were lost with the chunk")
+	assert.Equal(t, map[int]uint64{0: 10 + skipN, 1: 10 + skipN}, n, "n 10 to 12 were served: never again")
+	assert.Equal(t, uint32(2), period)
 }

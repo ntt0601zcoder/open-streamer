@@ -833,3 +833,55 @@ func TestRollingMPDStampedPerResponse(t *testing.T) {
 	}
 	assert.Equal(t, b0+1, sv.h.builds.Load(), "built once, stamped three times")
 }
+
+// TestBuildsBounded: distinct uncached builds run at most maxBuilds at once (the final review's I-2); a request that
+// waits for a slot is a 503 when its context ends, while a kept body is still served without a slot.
+func TestBuildsBounded(t *testing.T) {
+	sv := newServed(t, Options{})
+	var cur, peak atomic.Int32
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock) // a failed wait leaves no build blocked
+	sv.h.onBuild = func() {
+		n := cur.Add(1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		<-release
+		cur.Add(-1)
+	}
+	targets := make([]string, 0, 16)
+	for _, file := range []string{"index.m3u8", "v0.m3u8", "a0.m3u8", "index.mpd"} {
+		for k := range 4 {
+			targets = append(targets, "/dvr/cam/"+file+"?from="+strconv.FormatInt(t0.Unix()+1+int64(k), 10)+"&dur=2")
+		}
+	}
+	codes := make([]int, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Go(func() { codes[i] = do(sv.h, http.MethodGet, target).Code })
+	}
+	require.Eventually(t, func() bool { return cur.Load() == maxBuilds }, 10*time.Second, time.Millisecond)
+	unblock()
+	wg.Wait()
+	assert.Equal(t, int32(maxBuilds), peak.Load(), "never more than maxBuilds at once")
+	for i, c := range codes {
+		assert.Equal(t, http.StatusOK, c, targets[i])
+	}
+	assert.Equal(t, uint64(len(targets)), sv.h.builds.Load(), "each distinct query built once")
+
+	// Every slot taken: a waiting request gives up with its context; a kept body needs no slot.
+	sv.h.onBuild = nil
+	for range maxBuilds {
+		sv.l.buildSlots <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	w := httptest.NewRecorder()
+	sv.h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/dvr/cam/v0.m3u8?from="+strconv.FormatInt(t0.Unix()+6, 10)+"&dur=2", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Equal(t, "1", w.Header().Get("Retry-After"))
+	ok(t, sv.h, targets[1])
+	for range maxBuilds {
+		<-sv.l.buildSlots
+	}
+}

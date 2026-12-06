@@ -790,3 +790,39 @@ func TestRunStopsDuringRemoval(t *testing.T) {
 		t.Fatal("Run waited for the stalled writer past its context")
 	}
 }
+
+// TestSnapshot: Snapshot's info and timeline are read at one moment, so they agree while the writer records (the
+// final review's Minor 9).
+func TestSnapshot(t *testing.T) {
+	clk := newClock(t0)
+	l := openLib(t, Options{Dir: t.TempDir(), Now: clk.Now})
+	_, _, ok := l.Snapshot(context.Background(), "cam", time.Time{}, time.Time{}, 0)
+	assert.False(t, ok, "no recording")
+	r, err := l.Recorder("cam")
+	require.NoError(t, err)
+	f := r.Begin(twoSec, day)
+	s := newSrc(epoch(0, 0, t0, vid(0), aud(1)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			g := s.next(2 * sec)
+			f.Segment(g, s.ep)
+		}
+	}()
+	for {
+		in, tl, ok := l.Snapshot(context.Background(), "cam", time.Time{}, time.Time{}, 0)
+		require.True(t, ok)
+		assert.Equal(t, in.Newest, tl.Newest)
+		assert.Equal(t, in.Oldest, tl.Oldest)
+		select {
+		case <-done:
+			drain(t, r.rec)
+			in, tl, _ = l.Snapshot(context.Background(), "cam", time.Time{}, time.Time{}, 0)
+			assert.Equal(t, in.Newest, tl.Newest)
+			assert.Positive(t, in.Segments)
+			return
+		default:
+		}
+	}
+}

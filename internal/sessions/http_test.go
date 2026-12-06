@@ -76,6 +76,11 @@ func (f *files) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if q := r.URL.Query(); strings.HasPrefix(r.URL.Path, "/dvr/") && q.Has("from") && !q.Has("dur") {
+		h.Set("Location", r.URL.Path+"?"+r.URL.RawQuery+"&dur=60") // a range that is not final, as DVR's
+		w.WriteHeader(http.StatusFound)
+		return
+	}
 	body, ok := f.bodies[r.URL.Path]
 	if !ok {
 		http.NotFound(w, r)
@@ -543,6 +548,13 @@ func TestHTTPRewritten(t *testing.T) {
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
 	assert.Equal(t, rec.Body.Len(), atoi(t, rec.Header().Get("Content-Length")))
+
+	// A DVR range's 302 keeps the token in its Location: no-store and no-referrer, as a rewritten 200.
+	rec = get(t, s, f, "/dvr/cam/cmaf/v0.m3u8?from=1764400000&token="+tok, "ua", viewerIP)
+	require.Equal(t, http.StatusFound, rec.Code)
+	assert.Contains(t, rec.Header().Get("Location"), "token="+tok)
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
 
 	// A 404 of a playlist is passed on as it is.
 	rec = get(t, s, f, "/live/cam/cmaf/v9.m3u8?token="+tok, "ua", viewerIP)
