@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -322,4 +323,29 @@ func TestServerPlayingReaderSmall(t *testing.T) {
 	go func() { _, _ = b.Write(frame) }()
 	require.NoError(t, c.readFrame())
 	assert.Zero(t, srv.nProtocol.Load())
+}
+
+// A play SETUP over UDP may not name, as its RTP or its RTCP address, an
+// address a record session's client sends from: what arrives from there is
+// that publisher's (claimUDP's source-address check, final wave T4).
+func TestClaimUDPRefusesRecordSources(t *testing.T) {
+	s := &Server{udpPeers: map[netip.AddrPort]*ServerSession{}}
+	p := &udpPair{rec: map[netip.AddrPort]recSource{}, play: map[netip.AddrPort]int{}}
+	addr := func(port uint16) netip.AddrPort { return netip.AddrPortFrom(netip.MustParseAddr("192.0.2.7"), port) }
+	rec, play := &ServerSession{}, &ServerSession{}
+	require.True(t, s.claimRecord(p, rec, 0, addr(5000), addr(5001)))
+
+	assert.False(t, s.claimUDP(p, addr(5000), addr(6001), play), "RTP to the publisher's RTP source")
+	assert.False(t, s.claimUDP(p, addr(5001), addr(6001), play), "RTP to the publisher's RTCP source")
+	assert.False(t, s.claimUDP(p, addr(6000), addr(5001), play), "RTCP to the publisher's RTCP source")
+	assert.False(t, s.claimUDP(p, addr(6000), addr(5000), play), "RTCP to the publisher's RTP source")
+	assert.Empty(t, p.play, "a refused claim claims nothing")
+	assert.Empty(t, s.udpPeers)
+
+	require.True(t, s.claimUDP(p, addr(6000), addr(6001), play))
+	assert.Equal(t, 1, p.play[addr(6000)])
+	assert.Same(t, play, s.udpPeers[addr(6001)])
+	// And the other way: a record source may not be a player's.
+	assert.False(t, s.claimRecord(p, &ServerSession{}, 0, addr(6000), addr(7001)))
+	assert.False(t, s.claimRecord(p, &ServerSession{}, 0, addr(7000), addr(6001)))
 }
