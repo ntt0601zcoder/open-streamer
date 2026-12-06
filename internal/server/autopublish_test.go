@@ -935,7 +935,7 @@ func TestServerHidesBareURLs(t *testing.T) {
 		"http://127.0.0.1:1/x.m3u8?u=rtsp%3A%2Fuser%3A" + pw + "%40h",
 		"rtsp://127.0.0.1:1/b rtsp:/u:" + pw + "@h",
 	}
-	var entries []string
+	entries := make([]string, 0, len(inputs))
 	for i, u := range inputs {
 		entries = append(entries, fmt.Sprintf("  - name: p%d\n    inputs:\n      - url: %q\n    outputs: {hls: true}\n", i, u))
 	}
