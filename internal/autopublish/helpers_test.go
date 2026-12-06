@@ -111,6 +111,12 @@ type fakeStreams struct {
 	// afterRuntime, when set, runs once Runtime built its list, outside
 	// the lock: the set changes between the list and what follows.
 	afterRuntime func()
+	// afterIsRuntime, when set, runs once after an IsRuntime that found a
+	// runtime stream, outside the lock, and is cleared.
+	afterIsRuntime func()
+	// beforeStop, when set, runs in StopRuntime before it stops name,
+	// outside the lock.
+	beforeStop func(name string)
 }
 
 func publishInputs() []spec.Input { return []spec.Input{{URL: spec.PublishURL}} }
@@ -163,8 +169,15 @@ func (f *fakeStreams) Get(name string) (spec.Stream, bool) {
 
 func (f *fakeStreams) IsRuntime(name string) bool {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	_, ok := f.runtime[name]
+	after := f.afterIsRuntime
+	if ok {
+		f.afterIsRuntime = nil
+	}
+	f.mu.Unlock()
+	if ok && after != nil {
+		after()
+	}
 	return ok
 }
 
@@ -238,6 +251,12 @@ func (f *fakeStreams) StartRuntime(name, template string) error {
 }
 
 func (f *fakeStreams) StopRuntime(name, reason string) bool {
+	f.mu.Lock()
+	before := f.beforeStop
+	f.mu.Unlock()
+	if before != nil {
+		before(name)
+	}
 	f.mu.Lock()
 	ri, ok := f.runtime[name]
 	if !ok {

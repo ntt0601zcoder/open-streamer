@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 )
@@ -205,4 +206,61 @@ func TestReapSkipsReplaced(t *testing.T) {
 	got, err := nextWithin(slot, waitFor)
 	require.NoError(t, err)
 	assert.Equal(t, "rtmp", got.Protocol())
+}
+
+// An apply that replaces the idle runtime stream between the reaper's
+// IsRuntime and its Retire leaves the configured stream's slot taking
+// offers: StopRuntime refuses, and the reaper unretires the slot (final
+// wave M2, C1).
+func TestReapUnretiresReplaced(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.Resolve(req(sessions.RTMP, "cams/g1", ""))
+	require.NoError(t, err)
+	slot, err := e.reg.Attach("cams-g1", true) // the configured stream's reader, attached early
+	require.NoError(t, err)
+	t.Cleanup(slot.Close)
+	e.clk.Add(IdleTimeout + time.Second)
+
+	e.streams.mu.Lock()
+	e.streams.afterIsRuntime = func() { // an apply replaces it now
+		e.streams.mu.Lock()
+		delete(e.streams.runtime, "cams-g1")
+		e.streams.configured["cams-g1"] = configuredStream("cams-g1", "cams", false)
+		e.streams.mu.Unlock()
+	}
+	e.streams.mu.Unlock()
+	e.svc.Reap(e.clk.Now())
+	assert.Empty(t, e.streams.stopCalls())
+	assert.False(t, e.reg.Busy("cams-g1"), "the configured stream's slot is left retired")
+	tk, err := e.svc.Resolve(req(sessions.RTMP, "cams/g1", tok(t, "cams-g1", "")))
+	require.NoError(t, err)
+	require.NoError(t, e.svc.Publish(tk, newPub("rtmp")))
+	got, err := nextWithin(slot, waitFor)
+	require.NoError(t, err)
+	assert.Equal(t, "rtmp", got.Protocol())
+}
+
+// A runtime stream with no slot is stopped atomically against an offer: a
+// publisher offered while the reaper stops it is refused busy, not parked
+// into the stopping stream, and once the stop is done the name takes
+// offers again (final wave M3).
+func TestReapNoSlotAtomic(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.Resolve(req(sessions.RTMP, "cams/g2", ""))
+	require.NoError(t, err)
+	e.clk.Add(IdleTimeout + time.Second)
+
+	late := newPub("rtmp")
+	var offerErr error
+	e.streams.mu.Lock()
+	e.streams.beforeStop = func(name string) { // a publish arrives as the reaper stops it
+		offerErr = e.reg.Offer(name, late, publish.OfferInfo{})
+	}
+	e.streams.mu.Unlock()
+	e.svc.Reap(e.clk.Now())
+	assert.Equal(t, []stopCall{{"cams-g2", stream.EndIdle}}, e.streams.stopCalls())
+	require.ErrorIs(t, offerErr, publish.ErrBusy, "the late publisher was parked into the stopping stream")
+	assert.False(t, e.reg.Busy("cams-g2"), "the mark outlived the stop")
+	_, ok := e.reg.LastMedia("cams-g2")
+	assert.False(t, ok, "the slot the reaper made is gone")
 }

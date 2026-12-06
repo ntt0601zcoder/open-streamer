@@ -448,6 +448,65 @@ func TestRetire(t *testing.T) {
 	require.True(t, r.Retire("cam4", 30*time.Second))
 }
 
+// Unretire clears Retire's mark: the slot takes offers again and its
+// reader's close re-parks rather than closes (final wave M2).
+func TestUnretire(t *testing.T) {
+	r, clk, _ := testRegistry(t)
+	r.Unretire("cam") // no slot: nothing
+	s, err := r.Attach("cam", false)
+	require.NoError(t, err)
+	clk.Add(time.Minute)
+	require.True(t, r.Retire("cam", 30*time.Second))
+	require.True(t, r.Busy("cam"))
+	r.Unretire("cam")
+	require.False(t, r.Busy("cam"))
+	p := newFakePub(clk.Now())
+	require.NoError(t, r.Offer("cam", p, OfferInfo{}))
+	require.Same(t, p, takeNext(t, s))
+	s.Close()
+	require.False(t, p.closed(), "re-parked for the next reader")
+	require.Equal(t, 1, r.slotCount())
+}
+
+// RetireAbsent makes a retired slot for a name with none, kept until
+// Unretire, refusing every offer meanwhile; with a slot it does nothing
+// (final wave M3).
+func TestRetireAbsent(t *testing.T) {
+	r, clk, _ := testRegistry(t)
+	require.True(t, r.RetireAbsent("cam"))
+	require.Equal(t, 1, r.slotCount(), "kept without reader or publisher")
+	require.True(t, r.Busy("cam"))
+	q := newFakePub(clk.Now())
+	require.ErrorIs(t, r.Offer("cam", q, OfferInfo{}), ErrBusy)
+	require.False(t, q.closed(), "the caller closes a refused publisher")
+	require.Equal(t, 1, r.slotCount(), "a refused offer does not prune it")
+	require.False(t, r.RetireAbsent("cam"), "it has a slot now")
+	r.Unretire("cam")
+	require.Equal(t, 0, r.slotCount())
+	require.False(t, r.Busy("cam"))
+	require.NoError(t, r.Offer("cam", q, OfferInfo{}))
+
+	// A name with a slot (an offer came first) is left to Retire.
+	require.False(t, r.RetireAbsent("cam"))
+	require.NoError(t, r.Offer("cam2", newFakePub(clk.Now()), OfferInfo{}))
+	require.False(t, r.RetireAbsent("cam2"))
+
+	// A reader that attaches meanwhile keeps the mark until Unretire; its
+	// close then leaves nothing.
+	require.True(t, r.RetireAbsent("cam3"))
+	s, err := r.Attach("cam3", false)
+	require.NoError(t, err)
+	require.True(t, r.Busy("cam3"))
+	s.Close()
+	require.Equal(t, 3, r.slotCount())
+	r.Unretire("cam3")
+	require.Equal(t, 2, r.slotCount())
+
+	// A closed registry refuses every offer already.
+	r.Close()
+	require.True(t, r.RetireAbsent("cam4"))
+}
+
 func TestSlotRemoved(t *testing.T) {
 	r, clk, ft := testRegistry(t)
 	s, err := r.Attach("cam", false)

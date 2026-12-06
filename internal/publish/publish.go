@@ -65,6 +65,7 @@ type entry struct {
 	repark  bool           // cur's park began when a reader closed (a rebuild): ReparkTimeout
 	timer   *parkTimer
 	retired bool
+	held    bool      // made retired by RetireAbsent: kept without reader or publisher until Unretire
 	last    time.Time // the newest activity of the earlier publishers, or the entry's creation
 }
 
@@ -200,6 +201,47 @@ func (r *Registry) Retire(name string, idle time.Duration) bool {
 	return retire
 }
 
+// RetireAbsent is the reaper's atomic test-and-set for a name it found
+// with no slot (its reader never attached, or is between two builds) and
+// judged idle: true when name still has no slot, and then a retired slot
+// is made, kept without reader or publisher, that refuses every offer
+// (ErrBusy) until Unretire, so that no publisher is parked into the stream
+// the reaper stops. false: a slot exists now (an offer or a reader came),
+// for Retire to judge. A closed registry refuses every offer already: true.
+func (r *Registry) RetireAbsent(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return true
+	}
+	if _, ok := r.slots[name]; ok {
+		return false
+	}
+	e := r.entry(name)
+	e.retired, e.held = true, true
+	return true
+}
+
+// Unretire clears name's retire mark, Retire's or RetireAbsent's: the
+// reaper calls it when the stream it retired the slot for was not its to
+// stop (StopRuntime found it replaced by a configured stream, whose reader
+// the slot now serves), and after it stopped one RetireAbsent retired. A
+// slot RetireAbsent made then goes once it has neither reader nor
+// publisher.
+func (r *Registry) Unretire(name string) {
+	r.mu.Lock()
+	e, ok := r.slots[name]
+	if !ok {
+		r.mu.Unlock()
+		return
+	}
+	toClose := r.reap(e)
+	e.retired, e.held = false, false
+	r.prune(e)
+	r.mu.Unlock()
+	closeAll(toClose)
+}
+
 // LastMedia is the newest unit (or offer, or the slot's creation) of name's
 // slot; false: no slot.
 func (r *Registry) LastMedia(name string) (time.Time, bool) {
@@ -249,9 +291,10 @@ func (r *Registry) entry(name string) *entry {
 	return e
 }
 
-// prune removes e once it has neither reader nor publisher. Under r.mu.
+// prune removes e once it has neither reader nor publisher, unless
+// RetireAbsent holds it. Under r.mu.
 func (r *Registry) prune(e *entry) {
-	if e.reader == nil && e.cur == nil && r.slots[e.name] == e {
+	if e.reader == nil && e.cur == nil && !e.held && r.slots[e.name] == e {
 		r.stopTimer(e)
 		delete(r.slots, e.name)
 	}

@@ -25,7 +25,9 @@
 //
 // Runtime streams live in memory only. The reaper (Run, or Reap for one
 // pass) ends one whose slot had no media for IdleTimeout and holds no
-// parked publisher, through the registry's atomic Retire. The server calls
+// parked publisher, through the registry's atomic Retire, or, with no slot,
+// RetireAbsent; it unretires a slot whose stream a configured one replaced
+// meanwhile, and one RetireAbsent made once the stop is done. The server calls
 // RuntimeEnded for every runtime stream that ends (stream.Env's
 // OnRuntimeEnd) and Configure after every apply, which ends the tokenless
 // publishers of a template that turned publish_auth on.

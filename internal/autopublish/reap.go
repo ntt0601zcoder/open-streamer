@@ -28,8 +28,12 @@ func (s *Service) Run(ctx context.Context) {
 // IdleTimeout: Registry.Retire, atomic against an Offer) is stopped with
 // stream.EndIdle. One with no slot at all (its reader never attached, or
 // is between two builds) is stopped once its newest activity seen, its
-// creation or its slot's last media, is older than IdleTimeout at now.
-// Configured streams are never reaped.
+// creation or its slot's last media, is older than IdleTimeout at now,
+// and the registry still has no slot of it (Registry.RetireAbsent, atomic
+// against an Offer, which is refused busy until the stop is done).
+// Configured streams are never reaped: a slot retired for a runtime
+// stream that a configured one replaced meanwhile is unretired at once
+// (StopRuntime refuses to stop it).
 func (s *Service) Reap(now time.Time) {
 	for _, ri := range s.streams.Runtime() {
 		name := ri.Name
@@ -39,7 +43,11 @@ func (s *Service) Reap(now time.Time) {
 			continue
 		}
 		if s.reg.Retire(name, IdleTimeout) {
-			s.streams.StopRuntime(name, stream.EndIdle)
+			if !s.streams.StopRuntime(name, stream.EndIdle) {
+				// An apply replaced it since IsRuntime: the slot is the
+				// configured stream's now.
+				s.reg.Unretire(name)
+			}
 			continue
 		}
 		last, hasSlot := s.reg.LastMedia(name)
@@ -56,8 +64,9 @@ func (s *Service) Reap(now time.Time) {
 		}
 		idle := !hasSlot && now.Sub(st.last) > IdleTimeout
 		s.mu.Unlock()
-		if idle {
+		if idle && s.reg.RetireAbsent(name) {
 			s.streams.StopRuntime(name, stream.EndIdle)
+			s.reg.Unretire(name)
 		}
 	}
 }

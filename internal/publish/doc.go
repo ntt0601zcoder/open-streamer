@@ -48,7 +48,9 @@
 // reconnected during a rebuild); a current, sending publisher is never
 // replaced by ID. Retire is the reaper's atomic idle test-and-set; a
 // retired slot refuses offers and closes its publisher when its reader
-// closes. A slot with neither reader nor publisher is removed.
+// closes. RetireAbsent retires a name with no slot (a slot is made and
+// kept, refusing offers), and Unretire clears either mark. A slot with
+// neither reader nor publisher is removed, unless RetireAbsent keeps it.
 //
 // Hand-over. Slot.Next returns a handle of the publisher, whose Next stops
 // at that slot's Close: a unit is the next reader's once the slot closed.
