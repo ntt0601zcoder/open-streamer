@@ -36,9 +36,11 @@
 // sweep, the kick and the events (session.started and session.ended with
 // their direction, never rate-limited), but not the play counts (Counts,
 // Totals); openstreamer_publish_sessions and its started total count them.
-// The sweep ends a publisher at its token's expiry (token_expired) and, on
-// a token route, when the secret changed since its token verified (auth).
-// Revoke ends a session as Kick does, with a reason and no hold.
+// The sweep ends a publisher at its token's expiry (token_expired) and,
+// when it holds a token (always on a token route), when the secret changed
+// since its token verified (auth); an open route's tokenless publisher is
+// kept. Revoke ends a session as Kick does, with a revoke's reason and no
+// hold.
 //
 // HLS and DASH. HTTP wraps the HLS and DASH route of the HTTP server (the
 // server's gated; HTTP-TS gates itself through Authorize): it reads

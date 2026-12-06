@@ -527,9 +527,14 @@ func (s *Service) Kick(id string) bool { return s.revoke(id, Kicked, true) }
 // Revoke ends a live session with reason through Kick's path, revoked
 // first (its kick func runs; a later CloseWith keeps reason), with no
 // hold: the server's revoke of an unauthorized publisher (Auth, R-TP9).
-// reason is one of the fixed list session.ended carries. False: no such
-// live session.
-func (s *Service) Revoke(id, reason string) bool { return s.revoke(id, reason, false) }
+// reason must be Kicked, TokenExpired or Auth, the fixed list session.ended
+// carries for a revoke. False: another reason, or no such live session.
+func (s *Service) Revoke(id, reason string) bool {
+	if revokeIndex(reason) < 0 {
+		return false
+	}
+	return s.revoke(id, reason, false)
+}
 
 // revoke is Kick (hold) and Revoke.
 func (s *Service) revoke(id, reason string, hold bool) bool {
@@ -565,8 +570,8 @@ type ending struct {
 // Sweep is one sweep at now: tests call it instead of Run. It sets the
 // coarse clock to now, revokes the sessions whose token expired
 // (TokenExpired) or that the stream's play_auth no longer admits (Auth),
-// revokes the publishers of a token route whose token the secret in force
-// no longer verifies (Auth), ends the idle inferred sessions (Idle), drops
+// revokes the publishers holding a token the secret in force no longer
+// verifies (Auth), ends the idle inferred sessions (Idle), drops
 // the lapsed holds and the state of the forgotten names none holds. It
 // holds one shard at a time, asks Lookup once per served name with no
 // lock held, and never waits for a kick. Sweeps run one at a time.
@@ -649,13 +654,15 @@ func (s *Service) Sweep(now time.Time) {
 }
 
 // publishVerdict is why the sweep ends the publisher x at at, or "": its
-// token expired (on any route: a token present is verified, R-TP9), or its
-// route needs a token and the secret changed since it verified.
+// token expired (on any route: a token present is verified, R-TP9), or it
+// holds a token (a token route's always do) and the secret changed since
+// it verified: a new secret ends every publisher whose token it no longer
+// verifies (R-TP9). An open route's publisher without a token is kept.
 func publishVerdict(x *Session, at int64, gen uint64) string {
 	if x.expires != 0 && at >= x.expires {
 		return TokenExpired
 	}
-	if x.required && x.gen != gen {
+	if (x.required || x.authed) && x.gen != gen {
 		return Auth
 	}
 	return ""
@@ -785,18 +792,29 @@ func (s *Service) streamOf(stream string) *streamState {
 	return st
 }
 
-// release drops x's references, and the state of its stream when Forget
-// named it and x held it last (R-TP15).
+// release drops x's references, and the state of a stream Forget named
+// when x held the last of it (R-TP15): its stream's, or a served name
+// another stream made.
 func (s *Service) release(x *Session) {
-	if x.served != nil {
-		x.served.refs.Add(-1)
+	var names [2]string
+	n := 0
+	if x.served != nil && x.served.refs.Add(-1) == 0 && x.served.stream != x.g.Stream {
+		names[n] = x.served.stream
+		n++
 	}
-	if x.st.refs.Add(-1) == 0 && s.nForgotten.Load() > 0 {
-		s.streamsMu.Lock()
-		if _, ok := s.forgotten[x.g.Stream]; ok {
-			s.pruneLocked(x.g.Stream)
+	if x.st.refs.Add(-1) == 0 {
+		names[n] = x.g.Stream
+		n++
+	}
+	if n == 0 || s.nForgotten.Load() == 0 {
+		return
+	}
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	for _, name := range names[:n] {
+		if _, ok := s.forgotten[name]; ok {
+			s.pruneLocked(name)
 		}
-		s.streamsMu.Unlock()
 	}
 }
 
@@ -831,8 +849,9 @@ func (s *Service) pruneForgotten() {
 }
 
 // pruneLocked removes the forgotten stream's state, and its mark, unless a
-// record holds it; its served names' state goes with it, but for a name a
-// record of another stream holds. The caller holds streamsMu.
+// record holds it; its served names' state goes with it. A served name a
+// record of another stream still holds keeps the mark, so that record's
+// release, or a later sweep, prunes it. The caller holds streamsMu.
 func (s *Service) pruneLocked(stream string) {
 	old := *s.streams.Load()
 	if st := old[stream]; st != nil {
@@ -850,8 +869,13 @@ func (s *Service) pruneLocked(stream string) {
 	s.servedMu.Lock()
 	served := *s.served.Load()
 	var m map[servedKey]*servedState
+	held := false
 	for k, p := range served {
-		if p.stream != stream || !p.refs.CompareAndSwap(0, -1) {
+		if p.stream != stream {
+			continue
+		}
+		if !p.refs.CompareAndSwap(0, -1) {
+			held = true
 			continue
 		}
 		if m == nil {
@@ -863,6 +887,9 @@ func (s *Service) pruneLocked(stream string) {
 		s.served.Store(&m)
 	}
 	s.servedMu.Unlock()
+	if held {
+		return
+	}
 	if _, ok := s.forgotten[stream]; ok {
 		delete(s.forgotten, stream)
 		s.nForgotten.Add(-1)

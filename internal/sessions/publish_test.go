@@ -440,8 +440,9 @@ func TestPublishExpiry(t *testing.T) {
 	assert.Equal(t, Auth, required.Revoked())
 	_, ok = s.Get(tokenless.ID())
 	assert.True(t, ok, "an open route's publisher without a token is kept")
+	assert.Equal(t, Auth, openTok.Revoked(), "a new secret ends every publisher whose token it no longer verifies")
 	_, ok = s.Get(openTok.ID())
-	assert.True(t, ok, "an open route ignores a token that fails")
+	assert.False(t, ok)
 	assert.Zero(t, revokedTotal(s))
 }
 
@@ -507,6 +508,14 @@ func TestRevoke(t *testing.T) {
 	assert.Nil(t, s.holds.m.Load())
 
 	assert.False(t, s.Revoke("0123456789abcdef0123456789abcdef", Auth))
+	// Only a revoke's fixed reasons: another leaves the session live.
+	q := s.OpenPublish(g, nil)
+	for _, bad := range []string{"", Idle, "closed", "shutdown", "whatever"} {
+		assert.False(t, s.Revoke(q.ID(), bad), bad)
+	}
+	_, ok := s.Get(q.ID())
+	assert.True(t, ok)
+	assert.True(t, s.Revoke(q.ID(), TokenExpired))
 	assert.False(t, s.Revoke("nope", Auth))
 	var nilSvc *Service
 	assert.False(t, nilSvc.Revoke(x.ID(), Auth))
@@ -584,6 +593,62 @@ func TestForgetAfterIdle(t *testing.T) {
 	_, ok = s.Get(x.ID())
 	assert.False(t, ok)
 	assert.Zero(t, stateSize(s))
+}
+
+func TestForgetSharedServed(t *testing.T) {
+	// A served name cam made, still held by a record of another stream,
+	// keeps cam's mark until that record releases it: nothing is left.
+	s, _, _ := newTest(t, nil)
+	g := grant(RTMP)
+	g.Served = "shared"
+	s.Open(g, Detail{}, nil).Close()
+	o := grant(SRT)
+	o.Stream, o.Served = "other", "shared"
+	x := s.Open(o, Detail{}, nil)
+	s.Forget("cam")
+	assert.Equal(t, 3, stateSize(s), "other's stream, the shared served name, cam's mark")
+	s.Sweep(t0.Add(time.Second))
+	assert.Equal(t, 3, stateSize(s), "still held")
+	x.Close()
+	assert.Equal(t, 1, stateSize(s), "other's stream only")
+	assert.Zero(t, s.nForgotten.Load())
+
+	// The sweep prunes it too, when the release left it.
+	y := s.Open(g, Detail{}, nil) // remakes cam and shared
+	z := s.Open(o, Detail{}, nil)
+	y.Close()
+	s.Forget("cam")
+	require.Equal(t, 3, stateSize(s))
+	s.streamsMu.Lock()
+	delete(s.forgotten, "cam") // the release misses the mark (a race)
+	s.streamsMu.Unlock()
+	z.Close()
+	s.streamsMu.Lock()
+	s.forgotten["cam"] = struct{}{}
+	s.streamsMu.Unlock()
+	require.Equal(t, 3, stateSize(s))
+	s.Sweep(t0.Add(2 * time.Second))
+	assert.Equal(t, 1, stateSize(s))
+}
+
+func TestMintPublish(t *testing.T) {
+	s := newGate(t, true)
+	text, _, err := s.Mint(token.Publish, "cam", time.Hour, "pub-9")
+	require.NoError(t, err)
+	g, err := s.AuthorizePublish(pubReq(RTMP, "cam", text, "192.0.2.9:4000", true))
+	require.NoError(t, err)
+	assert.True(t, g.Authorized)
+	assert.Equal(t, "pub-9", g.TokenID)
+	_, err = s.Authorize(request(RTMP, "cam", "token="+text, "192.0.2.9:4000"))
+	require.ErrorIs(t, err, ErrForbidden, "a publish token plays nothing")
+	assert.Equal(t, uint64(1), refusedCount(s, RTMP, refuseInvalid))
+
+	play, _, err := s.Mint(token.Play, "cam", time.Hour, "")
+	require.NoError(t, err)
+	_, err = s.AuthorizePublish(pubReq(RTMP, "cam", play, "192.0.2.9:4000", true))
+	require.ErrorIs(t, err, ErrInvalid, "a play token publishes nothing")
+	_, _, err = s.Mint("record", "cam", time.Hour, "")
+	require.Error(t, err)
 }
 
 func TestForgetSweep(t *testing.T) {
