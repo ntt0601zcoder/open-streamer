@@ -1,8 +1,9 @@
 // Package rtmpsrv shares one RTMP TCP listener per address between the
 // inputs that take publishers on it and the outputs that serve players from
 // it. A publisher is routed by its path, which is its stream key and stays
-// secret; a player by the app its handler registered, with the rest of its
-// path as the stream name. Every rejection reads the same to the client.
+// secret, or, for a path no route has, by the listener's PublishResolver; a
+// player by the app its handler registered, with the rest of its path as the
+// stream name. Every rejection reads the same to the client.
 //
 // A listener is plain (RTMP) or TLS (RTMPS) for as long as it is open, by the
 // registration that opened it. An RTMPS listener runs the TLS handshake of
@@ -54,6 +55,13 @@ var (
 	ErrPlainListener = errors.New("the address has a plain RTMP listener")
 	ErrTLSListener   = errors.New("the address has an RTMPS listener")
 	ErrNoTLSListener = errors.New("the address has no RTMPS listener")
+)
+
+// ErrNoListener refuses a publish resolver on an address that has no
+// listener, and ErrResolverSet a second one on a listener that has one.
+var (
+	ErrNoListener  = errors.New("the address has no RTMP listener")
+	ErrResolverSet = errors.New("the address already has a publish resolver")
 )
 
 // TLSOptions are an RTMPS listener's, taken from the registration that opens
@@ -113,8 +121,8 @@ type PlayHandler interface {
 // Admit is asked after Live and before the player caps, and ServeGranted is
 // called in place of Serve.
 //
-// The gate is play only. A publish-side twin would be asked the same way from
-// the publish decision (reserve), after the route is found and reserved.
+// The gate is play only. Its publish-side twin is the listener's
+// PublishResolver (RegisterResolver).
 type PlayGate interface {
 	// Admit decides a play of name. query is the request's raw query
 	// (rtmp.Request.Query: the queries of the app and of the play name,
@@ -133,6 +141,29 @@ type PlayGate interface {
 	// To end a player early (a kick, an expiry), the handler returns from
 	// it; the registry then closes conn.
 	ServeGranted(ctx context.Context, conn *rtmp.ServerConn, name string, grant any)
+}
+
+// PublishResolver is asked, from the publish decision (reserve), for a path no
+// publish route has. It is the publish twin of PlayGate. path is the
+// publish's full path (rtmp.NormalizePath of the request's app and stream
+// name: "<app>/<stream>", a multi-segment app whole), and is a stream key:
+// like query it must not be logged. query is the request's raw query (the
+// queries of the app and of the stream name, joined with "&", app's first);
+// it may hold a credential and must not be logged. remote is the client's
+// TCP address; secure is true on an RTMPS listener. It returns a sink for
+// this one publisher, or ok false, which rejects it as an unknown path. It
+// is called with no registry lock held and must not block for long: the
+// session waits for it, and so does unregistering.
+//
+// A sink it returns is asked Busy, then offered the conn, as a route's sink
+// is; a busy sink rejects the publisher as a busy path. The publisher can
+// still fail before the offer (the replies fail, the listener closes), and
+// is then dropped with no call to the sink, so a sink must hold no resource
+// that only an Offer releases. No method of the resolver or of a sink it
+// returned is called by the registry after the resolver's unregister has
+// returned.
+type PublishResolver interface {
+	Resolve(path, query string, remote net.Addr, secure bool) (sink PublishSink, ok bool)
 }
 
 // Policy bounds the sessions of one TCP listener. MaxPrePublish and
@@ -190,10 +221,28 @@ type Registry struct {
 // Default is the process-wide registry.
 var Default = &Registry{}
 
-// route is a registered publish path.
+// route is a registered publish path, or the ephemeral route of one resolved
+// publisher, which is never in a listener's routes.
 type route struct {
 	sink     PublishSink
 	reserved bool // a publisher passed decide and is not offered yet; registry mu
+
+	// res is set on a resolved route: the resolver registration it holds
+	// (res.wg) until release. stop stops closing the publisher's raw conn
+	// when res ends, and reports whether it was not closed yet.
+	res  *resolverRoute
+	stop func() bool
+}
+
+// resolverRoute is a registered publish resolver.
+type resolverRoute struct {
+	res    PublishResolver
+	ctx    context.Context // ends at unregister: closes the resolved publishers not offered yet
+	cancel context.CancelFunc
+	// wg counts the sessions that found the resolver in their decision,
+	// from before Resolve until their release, after the offer; unregister
+	// waits for it.
+	wg sync.WaitGroup
 }
 
 // playRoute is a registered play handler.
@@ -235,9 +284,10 @@ type listener struct {
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup // the accept loop and every session
 
-	id     uint64                // its number in the registry, from 1
-	routes map[string]*route     // publish routes by path; registry mu
-	plays  map[string]*playRoute // play handlers by app; registry mu
+	id       uint64                // its number in the registry, from 1
+	routes   map[string]*route     // publish routes by path; registry mu
+	plays    map[string]*playRoute // play handlers by app; registry mu
+	resolver *resolverRoute        // the publish resolver, or nil; registry mu
 
 	mu      sync.Mutex     // guards the counts below
 	pending int            // sessions that have neither published nor started to play
@@ -393,6 +443,50 @@ func (r *Registry) registerPlay(addr, app string, h PlayHandler, cfg rtmp.Config
 	}, nil
 }
 
+// RegisterResolver sets res as the publish resolver of the listener already
+// open on addr, plain or RTMPS: a publish whose path no publish route has is
+// handed to res (see PublishResolver), and a route registered on the path
+// later wins over it. It never opens a listener: without one it returns
+// ErrNoListener, and on a listener that already has a resolver
+// ErrResolverSet. The resolver keeps the listener open as a route does. The
+// returned unregister removes it, closes the raw conns of the publishers it
+// resolved that are not offered yet, waits for every Resolve, Busy and Offer
+// in flight, and closes the listener when it was the address's last
+// registration. It is idempotent, and must not be called while holding a
+// lock that Resolve or a resolved sink's Offer or Busy takes.
+func (r *Registry) RegisterResolver(addr string, res PublishResolver) (unregister func(), err error) {
+	key, err := AddrKey(addr)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	l := r.listeners[key]
+	switch {
+	case l == nil:
+		r.mu.Unlock()
+		return nil, fmt.Errorf("rtmpsrv: resolver %s: %w", key, ErrNoListener)
+	case l.resolver != nil:
+		r.mu.Unlock()
+		return nil, fmt.Errorf("rtmpsrv: resolver %s: %w", key, ErrResolverSet)
+	}
+	ctx, cancel := context.WithCancel(l.ctx)
+	rr := &resolverRoute{res: res, ctx: ctx, cancel: cancel}
+	l.resolver = rr
+	r.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.detach(l, func() func() {
+				l.resolver = nil
+				return func() {
+					rr.cancel()
+					rr.wg.Wait()
+				}
+			})
+		})
+	}, nil
+}
+
 // attach runs add on the listener for key, which must be RTMPS when opt is
 // set and plain when it is nil. When there is none and open is set, it opens
 // one of that kind with cfg, pol and opt; without open it refuses. A listener
@@ -469,7 +563,7 @@ func (r *Registry) bind(key string, cfg rtmp.Config, pol Policy, opt *TLSOptions
 func (r *Registry) detach(l *listener, remove func() (after func())) {
 	r.mu.Lock()
 	after := remove()
-	last := len(l.routes) == 0 && len(l.plays) == 0
+	last := len(l.routes) == 0 && len(l.plays) == 0 && l.resolver == nil
 	if last {
 		delete(r.listeners, l.key)
 		_ = l.ln.Close()
@@ -686,7 +780,7 @@ func (l *listener) serve(c net.Conn, ip string) {
 		if req.Play {
 			slot, err = l.admit(c, req, ip)
 		} else {
-			rt, err = l.reserve(req)
+			rt, err = l.reserve(c, req)
 		}
 		return err
 	})
@@ -705,7 +799,7 @@ func (l *listener) serve(c net.Conn, ip string) {
 		l.play(slot, sc)
 		return
 	}
-	if l.ctx.Err() != nil || !rt.sink.Offer(sc) {
+	if l.ctx.Err() != nil || !rt.offerable() || !rt.sink.Offer(sc) {
 		_ = sc.Close()
 	}
 	l.release(rt)
@@ -868,9 +962,11 @@ func (l *listener) leave(ip string) {
 // reserve is the publish decision: it finds the route of req and reserves
 // it, or rejects an empty app or stream, an unknown path and a busy one with
 // the same error. The route stays reserved until release, so two publishers
-// cannot both pass before either is offered.
-func (l *listener) reserve(req rtmp.Request) (*route, error) {
-	path, _ := rtmp.NormalizePath(req.App, req.Stream)
+// cannot both pass before either is offered. A path no route has goes to
+// the listener's resolver, if it has one (resolve). c is the TCP connection,
+// on an RTMPS listener too.
+func (l *listener) reserve(c net.Conn, req rtmp.Request) (*route, error) {
+	path, query := rtmp.NormalizePath(req.App, req.Stream)
 	app, _ := rtmp.NormalizePath(req.App, "")
 	stream, _ := rtmp.NormalizePath(req.Stream, "")
 	if app == "" || stream == "" {
@@ -880,6 +976,13 @@ func (l *listener) reserve(req rtmp.Request) (*route, error) {
 	l.reg.mu.Lock()
 	rt := l.routes[path]
 	switch {
+	case rt == nil && l.resolver != nil:
+		rr := l.resolver
+		rr.wg.Add(1) // before unregister's Wait: it removes rr under this lock
+		l.reg.mu.Unlock()
+		// rtmp.Accept has already moved the queries into req.Query; a
+		// request built otherwise may still carry them in App and Stream.
+		return l.resolve(rr, c, path, joinQuery(req.Query, query))
 	case rt == nil:
 		l.reg.mu.Unlock()
 		l.rejectedUnknown.Add(1)
@@ -899,8 +1002,46 @@ func (l *listener) reserve(req rtmp.Request) (*route, error) {
 	return rt, nil
 }
 
-// release ends the reservation of rt.
+// resolve asks the resolver rr, which the session holds (rr.wg), for the
+// sink of path, then whether that sink is busy, outside every lock. A
+// refusal, and a sink returned after rr's unregister began, is an unknown
+// path, and a busy sink a busy one; each releases rr. An accepted publisher
+// gets an ephemeral route that holds rr until release, and its raw conn c is
+// closed if rr is unregistered before the offer. The ephemeral route
+// reserves nothing: two publishers of one resolved path can both pass here,
+// and the resolver or its sink tells them apart.
+func (l *listener) resolve(rr *resolverRoute, c net.Conn, path, query string) (*route, error) {
+	sink, ok := rr.res.Resolve(path, query, c.RemoteAddr(), l.tls != nil)
+	if !ok || sink == nil || rr.ctx.Err() != nil { // refused, or rr unregistered meanwhile
+		rr.wg.Done()
+		l.rejectedUnknown.Add(1)
+		return nil, errStreamNotAvailable
+	}
+	if sink.Busy(l.now()) {
+		rr.wg.Done()
+		l.rejectedBusy.Add(1)
+		return nil, errStreamNotAvailable
+	}
+	stop := context.AfterFunc(rr.ctx, func() { _ = c.Close() })
+	return &route{sink: sink, reserved: true, res: rr, stop: stop}, nil
+}
+
+// offerable reports whether rt's publisher may be offered: always for a
+// registered route; for a resolved one, when its resolver was not
+// unregistered meanwhile. From then on the unregister no longer closes the
+// raw conn, and waits for the offer instead.
+func (rt *route) offerable() bool {
+	return rt.res == nil || rt.stop()
+}
+
+// release ends the reservation of rt; a resolved route releases its
+// resolver instead.
 func (l *listener) release(rt *route) {
+	if rt.res != nil {
+		rt.stop()
+		rt.res.wg.Done()
+		return
+	}
 	l.reg.mu.Lock()
 	rt.reserved = false
 	l.reg.mu.Unlock()

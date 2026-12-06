@@ -247,22 +247,22 @@ func TestRegistryEmptyAppOrStream(t *testing.T) {
 		{App: "", Stream: "live/s"},
 		{App: "/", Stream: "live/s"},
 	} {
-		rt, err := l.reserve(req)
+		rt, err := l.reserve(nil, req)
 		assert.Nil(t, rt, "%+v", req)
 		require.Error(t, err, "%+v", req)
 		assert.Equal(t, "rtmpsrv: rtmp: stream not available", err.Error())
 		assert.ErrorIs(t, err, rtmp.ErrStreamNotAvailable)
 	}
 	assert.EqualValues(t, 3, l.rejectedUnknown.Load())
-	rt, err := l.reserve(rtmp.PublishRequest{App: "live", Stream: "s?token=x"})
+	rt, err := l.reserve(nil, rtmp.PublishRequest{App: "live", Stream: "s?token=x"})
 	require.NoError(t, err)
 	assert.Same(t, sink, rt.sink)
 	// The route is reserved until released.
-	_, err = l.reserve(rtmp.PublishRequest{App: "live", Stream: "s"})
+	_, err = l.reserve(nil, rtmp.PublishRequest{App: "live", Stream: "s"})
 	require.Error(t, err)
 	assert.EqualValues(t, 1, l.rejectedBusy.Load())
 	l.release(rt)
-	rt, err = l.reserve(rtmp.PublishRequest{App: "live", Stream: "s"})
+	rt, err = l.reserve(nil, rtmp.PublishRequest{App: "live", Stream: "s"})
 	require.NoError(t, err)
 	l.release(rt)
 }
@@ -292,7 +292,7 @@ func TestRegistryRouting(t *testing.T) {
 		{rtmp.Request{App: "", Stream: "live/s"}, nil},
 		{rtmp.Request{App: "live", Stream: "zz"}, nil},
 	} {
-		rt, err := l.reserve(c.req)
+		rt, err := l.reserve(nil, c.req)
 		if c.want == nil {
 			assert.Error(t, err, "%+v", c.req)
 			assert.Nil(t, rt, "%+v", c.req)
