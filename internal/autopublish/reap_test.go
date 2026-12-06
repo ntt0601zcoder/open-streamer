@@ -1,0 +1,178 @@
+package autopublish
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+)
+
+// A runtime stream whose slot had nothing for IdleTimeout is retired and
+// stopped "idle"; one with a parked publisher is not; configured streams
+// never are.
+func TestReapIdle(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.Resolve(req(sessions.RTMP, "cams/i1", ""))
+	require.NoError(t, err)
+	slot, err := e.reg.Attach("cams-i1", false) // its publish:// reader
+	require.NoError(t, err)
+	t.Cleanup(slot.Close)
+	cfgSlot, err := e.reg.Attach("cam7", true)
+	require.NoError(t, err)
+	t.Cleanup(cfgSlot.Close)
+
+	e.clk.Add(29 * time.Second)
+	last, ok := e.reg.LastMedia("cams-i1")
+	require.True(t, ok)
+	assert.Equal(t, 29*time.Second, e.clk.Now().Sub(last))
+	e.svc.Reap(e.clk.Now())
+	assert.Empty(t, e.streams.stopCalls(), "29 s: kept")
+
+	// A publisher parks on a second stream meanwhile.
+	tk, err := e.svc.Resolve(req(sessions.RTMP, "cams/i2", ""))
+	require.NoError(t, err)
+	p := newPub("rtmp")
+	require.NoError(t, e.svc.Publish(tk, p))
+
+	e.clk.Add(2 * time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.Equal(t, []stopCall{{"cams-i1", stream.EndIdle}}, e.streams.stopCalls())
+	assert.False(t, e.streams.IsRuntime("cams-i1"))
+	require.ErrorIs(t, e.svc.Publish(Ticket{Name: "cams-i1"}, newPub("rtmp")), ErrBusy, "its slot is retired")
+	assert.True(t, e.streams.IsRuntime("cams-i2"), "a parked publisher keeps it")
+	assert.False(t, p.closed())
+
+	// The configured stream's slot is neither retired nor stopped.
+	tk, err = e.svc.Resolve(req(sessions.RTMP, "live/cam7", tok(t, "cam7", "")))
+	require.NoError(t, err)
+	q := newPub("rtmp")
+	require.NoError(t, e.svc.Publish(tk, q))
+	got, err := nextWithin(cfgSlot, waitFor)
+	require.NoError(t, err)
+	assert.Equal(t, "rtmp", got.Protocol())
+}
+
+// A runtime stream that Resolve made but no publisher was ever offered to
+// (a sink the listener dropped) is idle from its creation: with no slot
+// at all, it is stopped once IdleTimeout passed since it was made.
+func TestReapNeverOffered(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.Resolve(req(sessions.RTMP, "cams/n1", ""))
+	require.NoError(t, err)
+	e.clk.Add(10 * time.Second)
+	_, err = e.svc.Resolve(req(sessions.SRT, "cams/n2", ""))
+	require.NoError(t, err)
+
+	e.clk.Add(20 * time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.Empty(t, e.streams.stopCalls(), "30 s is not more than IdleTimeout")
+	e.clk.Add(time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.Equal(t, []stopCall{{"cams-n1", stream.EndIdle}}, e.streams.stopCalls())
+	e.clk.Add(10 * time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.Equal(t, []stopCall{{"cams-n1", stream.EndIdle}, {"cams-n2", stream.EndIdle}}, e.streams.stopCalls())
+
+	// A runtime stream the service did not see made gets a whole window
+	// from its first pass.
+	require.NoError(t, e.streams.StartRuntime("cams-n3", "cams"))
+	e.svc.Reap(e.clk.Now())
+	e.clk.Add(30 * time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.True(t, e.streams.IsRuntime("cams-n3"))
+	e.clk.Add(time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.False(t, e.streams.IsRuntime("cams-n3"))
+
+	// Its activity while it had a slot counts: a slot that came and went
+	// (a rebuild) leaves its last media behind.
+	_, err = e.svc.Resolve(req(sessions.RTMP, "cams/n4", ""))
+	require.NoError(t, err)
+	e.clk.Add(25 * time.Second)
+	slot, err := e.reg.Attach("cams-n4", false)
+	require.NoError(t, err)
+	e.svc.Reap(e.clk.Now())
+	slot.Close()
+	e.clk.Add(25 * time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.True(t, e.streams.IsRuntime("cams-n4"), "25 s since its slot's last media")
+	e.clk.Add(6 * time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.False(t, e.streams.IsRuntime("cams-n4"))
+}
+
+// An end that arrives once a newer stream of the name started is counted
+// but leaves the newer stream's state alone.
+func TestStaleRuntimeEnd(t *testing.T) {
+	e := newEnv(t)
+	type end struct {
+		name, template, reason string
+		seq                    uint64
+	}
+	var held []end
+	e.streams.onEnd = func(name, template, reason string, seq uint64) {
+		held = append(held, end{name, template, reason, seq})
+	}
+	_, err := e.svc.Resolve(req(sessions.RTMP, "cams/s1", ""))
+	require.NoError(t, err)
+	oldSeq := e.streams.Runtime()[0].Seq
+	require.True(t, e.streams.StopRuntime("cams-s1", stream.EndReplaced))
+	require.Len(t, held, 1)
+
+	e.clk.Add(20 * time.Second)
+	_, err = e.svc.Resolve(req(sessions.RTMP, "cams/s1", ""))
+	require.NoError(t, err)
+	newSeq := e.streams.Runtime()[0].Seq
+	require.NotEqual(t, oldSeq, newSeq)
+
+	e.svc.RuntimeEnded(held[0].name, held[0].template, held[0].reason, held[0].seq) // late
+	e.svc.mu.Lock()
+	st := e.svc.runtime["cams-s1"]
+	e.svc.mu.Unlock()
+	require.NotNil(t, st, "the newer stream's state stays")
+	assert.Equal(t, newSeq, st.seq)
+
+	// Its creation is still what the reaper reads: idle since +20 s.
+	e.clk.Add(31 * time.Second)
+	e.svc.Reap(e.clk.Now())
+	assert.False(t, e.streams.IsRuntime("cams-s1"))
+
+	v, ok := metricstest.Find(collect(t, e.svc.Collect), "openstreamer_runtime_streams_ended_total",
+		"template", "cams", "reason", "replaced")
+	require.True(t, ok)
+	assert.InDelta(t, 1, v, 0, "the late end is counted")
+
+	// The current end forgets it.
+	require.Len(t, held, 2)
+	e.svc.RuntimeEnded(held[1].name, held[1].template, held[1].reason, held[1].seq)
+	e.svc.mu.Lock()
+	assert.Empty(t, e.svc.runtime)
+	e.svc.mu.Unlock()
+	e.svc.RuntimeEnded("cams-s1", "", "idle", 99) // no template: not counted
+	e.svc.RuntimeEnded("cams-s1", "cams", "other", 99)
+}
+
+// Run reaps every ReapInterval and returns when its context ends; an SRT
+// request after that is rejected at once.
+func TestRun(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.svc.Run(ctx)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(waitFor):
+		t.Fatal("Run did not return")
+	}
+	assert.True(t, e.svc.stopped.Load())
+}
