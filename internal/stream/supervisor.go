@@ -291,11 +291,16 @@ func (s *Supervisor) Run(ctx context.Context) {
 			s.release(nil, stopFailed)
 			s.answerRebuilds()
 		} else {
+			// The recording first: a new session, which the packager of the
+			// stream's name then starts with (reattach starts the packagers
+			// for it when neither HLS nor DASH is on). So the first segment
+			// is recorded, and the first View is published with the
+			// recording begun, or its last error recorded.
+			if s.spec.Recorded() {
+				s.beginFeed(g, s.spec)
+			}
 			// Starts the outputs and publishes the View.
 			s.reattach(g, spec.Outputs{}, s.spec.Outputs) //nolint:contextcheck // the outputs run under g's context, a child of ctx
-			// Then the recording: a new session, on the packager of the
-			// stream's name (started here when neither HLS nor DASH is on).
-			s.syncDVR(g, s.spec) //nolint:contextcheck // the packagers run under g's context, a child of ctx
 			s.answerRebuilds()
 			reason, msg = s.serve(ctx, g)
 			lived = s.now().Sub(g.started)

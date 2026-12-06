@@ -627,26 +627,41 @@ func (s *Supervisor) syncDVR(g *generation, sp spec.Stream) {
 // a server without dvr.dir.
 var errNoLibrary = errors.New("the server runs without dvr.dir")
 
-// beginDVR begins g's recording of sp: a session on the packager of the
-// stream's name, whose target and ABR it takes, which is started with the
-// feed in its options when no packager runs. A recording that cannot begin
-// is the last error, prefixed prefixDVR; it is tried again at the next
-// generation.
+// beginDVR begins g's recording of sp (beginFeed) on a running generation:
+// the packager of the stream's name gets the feed by SetSink, or, when no
+// packager runs, the packagers start with it in its options and the View is
+// published again.
 func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
+	if !s.beginFeed(g, sp) {
+		return
+	}
+	if r := g.packs[s.name]; r != nil {
+		r.p.SetSink(g.sink)
+		return
+	}
+	s.startPackagers(g)
+	s.publish(g, sp.Outputs)
+}
+
+// beginFeed begins a session of sp's recording for g: on the packager of
+// the stream's name, whose target and ABR it takes (from packSpecs when it
+// does not run yet). It hands the feed to no packager. A recording that
+// cannot begin is the last error, prefixed prefixDVR, and beginFeed is
+// false; it is tried again at the next generation.
+func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
 	if s.env.DVR == nil {
 		s.fail(prefixDVR, errNoLibrary)
-		return
+		return false
 	}
 	rec, err := s.env.DVR.Recorder(s.name)
 	if err != nil {
 		// Its error says "dvr: " already: the last error says it once.
 		s.fail(prefixDVR, errors.New(strings.TrimPrefix(err.Error(), prefixDVR)))
 		s.log.Warn("stream: not recorded", "err", err)
-		return
+		return false
 	}
-	r := g.packs[s.name]
 	sess := dvr.Session{Target: packTarget, ABR: g.packSpecs[0].abr} // packSpecs[0] is the stream's name's
-	if r != nil {
+	if r := g.packs[s.name]; r != nil {
 		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR()}
 	}
 	g.feed = rec.Begin(sess, limitsOf(sp))
@@ -655,13 +670,8 @@ func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
 		g.sink = s.sinkOf(g.feed, sess)
 	}
 	s.recordingStarted()
-	if r != nil {
-		r.p.SetSink(g.sink)
-	} else {
-		s.startPackagers(g)
-		s.publish(g, sp.Outputs)
-	}
 	s.clearErr(prefixDVR)
+	return true
 }
 
 // closeFeed closes g's feed with reason.

@@ -632,6 +632,61 @@ func TestDVRLibraryClosed(t *testing.T) {
 	assert.Len(t, s.View().Packs, 1)
 }
 
+// The recording begins before the generation's first View is published:
+// a stream seen running with its View has its recorder, its feed on the
+// packager from the first segment, or its "dvr: " last error. The Run
+// goroutine is held at that first publish, as a loaded machine may hold it.
+func TestDVRBegunBeforeFirstView(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lib     bool
+		hls     bool
+		lastErr string
+	}{
+		{"hls off", true, false, ""},
+		{"hls on", true, true, ""},
+		{"no library", false, true, "dvr: the server runs without dvr.dir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTap(t)
+			r := newRig(t)
+			var lib *dvr.Library
+			if tc.lib {
+				lib = openLib(t, t.TempDir())
+				r.env.DVR = lib
+			}
+			r.tune = d.tune
+			hold := make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(hold) }) }
+			t.Cleanup(release)
+			r.published = func(v *View) {
+				if v.Gen == 1 {
+					<-hold
+				}
+			}
+			s := r.start(dvrSpec(24, tc.hls))
+			waitRunning(t, s)
+			assert.Equal(t, tc.lastErr, s.Status().LastError)
+			if tc.lib {
+				ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+				in, ok := lib.Info(ctx, "cam")
+				cancel()
+				require.True(t, ok, "the View is published and the library knows no recording of cam")
+				assert.True(t, in.Attached)
+				assert.Equal(t, 1, d.nSessions())
+				assert.Len(t, s.View().Packs, 1)
+			}
+			release()
+			if tc.lib {
+				d.waitSegs(t, 1)
+				_, segs := d.session(0)
+				assert.Equal(t, uint64(0), segs[0].seg.Seq, "the first segment packaged was not recorded")
+			}
+		})
+	}
+}
+
 // The stream's directory is a file: the stream runs, the library says why
 // it cannot record, and recording resumes by itself once the file is gone.
 func TestDVRRecorderFails(t *testing.T) {
