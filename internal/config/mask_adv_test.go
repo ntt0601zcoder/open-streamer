@@ -56,7 +56,6 @@ func cfg(streams string) string { return head() + "\nstreams:\n" + streams }
 // advVisible are the rows whose secret Mask shows, by the rules: it is no
 // credential R-T2 knows, where it stands.
 var advVisible = map[string]string{
-	"no slash":                   "rtsp:admin:… has no \"://\": it is no URL-shaped token",
 	"pass elsewhere":             "a passphrase under a key that is not srt_passphrase is not known to be one",
 	"comment rtmp glued":         "old.rtmp:// is no RTMP scheme, as in a log line",
 	"comment rtmp dropped glued": "old.rtmp:// is no RTMP scheme, as in a log line",
@@ -220,6 +219,7 @@ func advRows() map[string]string {
 		"query end":                       cfg("  - {name: cam, inputs: [{url: \"https://cdn/x.m3u8?token=" + SEC + "\"}]}\n"),
 		"upper scheme":                    cfg("  - name: cam\n    inputs:\n      - url: RTSP://admin:" + SEC + "@h/s\n"),
 		"no slash":                        cfg("  - name: cam\n    inputs:\n      - url: rtsp:admin:" + SEC + "@h/s\n"),
+		"one slash":                       cfg("  - name: cam\n    inputs:\n      - url: \"rtsp:/admin:" + SEC + "@h/s?y=://\"\n"),
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -1195,4 +1196,46 @@ func TestRTSPPullUnchanged(t *testing.T) {
 			assert.NotContains(t, st, "srtp_auth_failures", "no SRTP media")
 		})
 	}
+}
+
+// A URL whose rest after the scheme net/url reads with no authority is
+// shown as its scheme and the mask, wherever it is shown: the parse error,
+// Redact and an Input's formatting (final wave I3).
+func TestNoAuthorityNoSecret(t *testing.T) {
+	for _, u := range []string{
+		"rtsp:/user:s3cr3t@h/x?y=://",
+		"RTSP:/user:s3cr3t@h/x?y=://",
+		"rtmp:/h/app/s3cr3t?y=://",
+		"srt:h?passphrase=s3cr3t&y=://",
+		"http:/u:s3cr3t@h/x.m3u8?a=http://b",
+	} {
+		_, err := Parse(u)
+		require.Error(t, err, u)
+		assert.NotContains(t, err.Error(), "s3cr3t", u)
+		assert.Contains(t, err.Error(), ":xxxxx", u)
+		assert.NotContains(t, Redact(u), "s3cr3t", u)
+		in := Input{URL: u}
+		for _, s := range []string{in.String(), fmt.Sprintf("%v", in), fmt.Sprintf("%+v", in), fmt.Sprintf("%#v", in)} {
+			assert.NotContains(t, s, "s3cr3t", u)
+		}
+	}
+}
+
+// An SRT URL with a '#' is refused: a stream ID's "#!::" written as it is
+// starts the fragment, and the URL would not do what it says. The error
+// shows the key hidden (final wave M1).
+func TestSRTFragmentRefused(t *testing.T) {
+	for _, u := range []string{
+		"srt://h:1?streamid=#!::r=cams/s3cr3tkey,m=publish",
+		"srt://h:1?mode=caller#!::m=publish,r=cams/s3cr3tkey",
+		"srt://:9000?mode=listener#x",
+	} {
+		_, err := Parse(u)
+		require.Error(t, err, u)
+		assert.Contains(t, err.Error(), "write it as %23", u)
+		assert.NotContains(t, err.Error(), "cr3tkey", u)
+		assert.NotContains(t, Redact(u), "cr3tkey", u)
+	}
+	_, err := Parse("srt://h:1?streamid=%23!::r=cams/key,m=publish")
+	require.NoError(t, err, "the escaped form is the stream ID")
 }

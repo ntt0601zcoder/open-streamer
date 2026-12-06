@@ -273,6 +273,11 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 		}
 		p.spec = Spec{Live: true, Passive: true}
 	case schemeSRT:
+		if strings.Contains(rawURL, "#") {
+			// A streamid's "#!::" written as it is starts the fragment: the
+			// stream ID would be cut there, its key shown as the fragment.
+			return fail("a '#' starts the fragment: write it as %%23")
+		}
 		if err := checkPort(u.Port()); err != nil {
 			return fail("%v", err)
 		}

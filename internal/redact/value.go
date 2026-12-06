@@ -226,7 +226,19 @@ func HidesNew(v string) (r string, hid, read bool) {
 // v is a whole field, so rule 0 (URLWhole) comes first: a v whose trimmed
 // text is literal, such as the VOD input movies://Phim Hay/tập 1.mp4, is
 // shown as it is written, with or without isURL (R-V15).
+//
+// With isURL, a v whose trimmed text has no authority net/url reads (URL's
+// rule 6: rtsp:/user:pw@h/x) is URL of it, as the stream API shows it, and
+// the bare mask when white space surrounds it.
 func Value(v string, isURL bool) string {
+	if t := strings.TrimSpace(v); isURL {
+		if _, ok := noAuthority(t); ok {
+			if t != v {
+				return Mask
+			}
+			return URL(v)
+		}
+	}
 	if !strings.Contains(v, "://") || literal(strings.TrimSpace(v)) {
 		return v
 	}

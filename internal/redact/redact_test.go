@@ -445,7 +445,23 @@ func FuzzURL(f *testing.F) {
 	}
 	f.Add("movies://a/" + Mask)
 	f.Add("A://\x83")
+	for _, r := range noAuthorityRows {
+		f.Add(r.in)
+	}
+	for _, r := range noAuthorityKept {
+		f.Add(r.in)
+	}
+	for _, r := range fragStreamIDRows {
+		f.Add(r.in)
+	}
 	f.Fuzz(func(t *testing.T, u string) {
+		if scheme, ok := noAuthority(u); ok {
+			// Rule 6: the scheme and the mask, nothing else.
+			if out := URL(u); out != scheme+":"+Mask || !Masked(out) || URL(out) != out {
+				t.Errorf("URL(%q) = %q", u, out)
+			}
+			return
+		}
 		p, err := url.Parse(u)
 		if err != nil || !schemeURL(u, p) || Masked(u) {
 			return
@@ -780,4 +796,85 @@ func TestNetworkScheme(t *testing.T) {
 	for _, s := range []string{"movies", "gopher", "rtmpx", "", "srt+insecure", "http+insecure", "rtmp+insecure+insecure"} {
 		assert.False(t, NetworkScheme(s), s)
 	}
+}
+
+// noAuthorityRows are rule 6's strings: a network or RTMP scheme whose rest
+// net/url reads with no authority, so that no other rule finds its
+// userinfo (final wave I3).
+var noAuthorityRows = []struct{ in, want string }{
+	{"rtsp:/user:" + vPW + "@h/x?y=://", "rtsp:xxxxx"},
+	{"rtsp:/user:" + vPW + "@h/x", "rtsp:xxxxx"},
+	{"RTSP:user:" + vPW + "@h/x", "rtsp:xxxxx"},
+	{"srt:h?" + kPass + "=" + vSecret, "srt:xxxxx"},
+	{"rtmps+insecure:/h/app/" + vStreamKey, "rtmps+insecure:xxxxx"},
+	{"http:/u:" + vPW + "@h/x?a=http://b", "http:xxxxx"},
+	{"file:/srv/" + vSecret + ".ts", "file:xxxxx"},
+}
+
+// noAuthorityKept are strings rule 6 leaves to the other rules: no network
+// scheme, nothing after the ':', or a rest that starts with "//", '?' or
+// '#' (what URL writes for an empty authority, so that URL of its own
+// result changes nothing).
+var noAuthorityKept = []struct{ in, want string }{
+	{"movies:/a/b", "movies:/a/b"},
+	{"gopher:/u:p@h", "gopher:/u:p@h"},
+	{"rtsp:", "rtsp:"},
+	{"srt:?mode=listener", "srt:?mode=listener"},
+	{"srt:#frag", "srt:#frag"},
+	{"srt://?mode=listener", "srt:?mode=listener"},
+	{"1rtsp:/u:p@h", "1rtsp:/u:p@h"},
+	{" rtsp:/u:p@h", " rtsp:/u:p@h"},
+}
+
+func TestURLNoAuthority(t *testing.T) {
+	for _, r := range noAuthorityRows {
+		got := URL(r.in)
+		assert.Equal(t, r.want, got, r.in)
+		assert.Equal(t, r.want, URLWhole(r.in), r.in)
+		assert.Equal(t, r.want, Value(r.in, true), r.in)
+		assert.Equal(t, Mask, Value(" "+r.in+" ", true), "white space around it: %q", r.in)
+		assert.NotContains(t, got, vPW+"@", r.in)
+		assert.NotContains(t, got, vSecret, r.in)
+		assert.NotContains(t, got, vStreamKey[2:], r.in)
+		assert.False(t, Masked(r.in), r.in)
+		assert.True(t, Masked(got), got)
+		assert.Equal(t, got, URL(got), "URL of %q", got)
+	}
+	for _, r := range noAuthorityKept {
+		assert.Equal(t, r.want, URL(r.in), r.in)
+		assert.False(t, Masked(r.in), r.in)
+	}
+	assert.True(t, Masked("rtsp:"+Mask))
+	assert.False(t, Masked("rtsp:a"+Mask), "only the whole rest is the mask")
+	// URL of what URL wrote from a URL with an empty authority is that
+	// text: rule 6 never reads it.
+	for _, x := range []string{"srt://?mode=listener", "rtsp://#x", "http://?a=b://c"} {
+		once := URL(x)
+		assert.Equal(t, once, URL(once), x)
+	}
+}
+
+// fragStreamIDRows are access-control stream IDs whose '#' was written as
+// it is, so that net/url reads them as the fragment: rule 4 hides their key
+// there too (final wave M1).
+var fragStreamIDRows = []struct{ in, want string }{
+	{"srt://h:1?streamid=#!::r=cams/" + vStreamKey + ",m=publish", "srt://h:1?streamid=#!::r=cams/skxxxxx,m=publish"},
+	{"srt://h:1#!::m=publish,r=cams/" + vStreamKey + "?token=" + vSecret, "srt://h:1#!::m=publish,r=cams/skxxxxx?token=xxxxx"},
+	{"srt://h:1?streamid=#!::r=live/x,u=u,s=" + vSecret, "srt://h:1?streamid=#!::r=live/x,u=u,s=xxxxx"},
+	{"srt://h:1?streamid=#%21::r=cams/" + vStreamKey + ",m=publish", "srt://h:1?streamid=#%21::r=cams/skxxxxx,m=publish"},
+}
+
+func TestURLFragmentStreamID(t *testing.T) {
+	for _, r := range fragStreamIDRows {
+		got := URL(r.in)
+		assert.Equal(t, r.want, got, r.in)
+		assert.Equal(t, r.want, URLWhole(r.in), r.in)
+		assert.NotContains(t, got, vStreamKey[2:], r.in)
+		assert.NotContains(t, got, vSecret, r.in)
+		assert.False(t, Masked(r.in), r.in)
+		assert.True(t, Masked(got), got)
+		assert.Equal(t, got, URL(got), "URL of %q", got)
+	}
+	// A play request's fragment keeps its resource.
+	assert.Equal(t, "srt://h:1#!::r=live/abcdef", URL("srt://h:1#!::r=live/abcdef"))
 }
