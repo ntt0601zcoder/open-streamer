@@ -225,13 +225,13 @@ func (s *Server) PutAsset(ctx context.Context, name string, body io.Reader, ifMa
 	}, created, nil
 }
 
-// stoppedNaming returns the streams left stopped whose spec names the
-// asset. The caller holds s.cfg.
+// stoppedNaming returns the streams left stopped whose resolved spec names
+// the asset, its template's units included (R-TP5). The caller holds s.cfg.
 func (s *Server) stoppedNaming(name string) []string {
 	m := s.Manager()
 	var out []string
 	for _, st := range m.Stopped() {
-		if sp, ok := m.Get(st.Name); ok && slices.Contains(sp.Assets(), name) {
+		if sp, ok := m.Resolved(st.Name); ok && slices.Contains(sp.Assets(), name) {
 			out = append(out, st.Name)
 		}
 	}
@@ -240,8 +240,10 @@ func (s *Server) stoppedNaming(name string) []string {
 
 // DeleteAsset removes the asset, under the apply mutex, so that it cannot
 // cross an edit that starts using it. It is refused while a stream names
-// it (enabled or not), and while the text in force holds an entry the
-// start skipped: the manager cannot see what such an entry names.
+// it (enabled or not, configured or runtime, by its own units or its
+// template's) or a template does (R-TP5), and while the text in force
+// holds an entry the start skipped: the manager cannot see what such an
+// entry names.
 func (s *Server) DeleteAsset(_ context.Context, name, ifMatch string) error {
 	if !s.assetsOn {
 		return asset.ErrOff
@@ -251,8 +253,17 @@ func (s *Server) DeleteAsset(_ context.Context, name, ifMatch string) error {
 	if s.skipped {
 		return api.ErrSkippedEntries
 	}
-	if users := s.Manager().AssetUsers(name); len(users) > 0 {
-		return &api.AssetInUseError{Streams: users}
+	m := s.Manager()
+	users := m.AssetUsers(name)
+	var tmpls []string
+	for tn, t := range m.Templates() {
+		if slices.Contains(t.Assets(), name) {
+			tmpls = append(tmpls, tn)
+		}
+	}
+	if len(users) > 0 || len(tmpls) > 0 {
+		slices.Sort(tmpls)
+		return &api.AssetInUseError{Streams: users, Templates: tmpls}
 	}
 	return s.assets.Delete(name, ifMatch)
 }

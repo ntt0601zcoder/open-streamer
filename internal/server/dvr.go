@@ -15,7 +15,8 @@ import (
 )
 
 // dvrStreams returns what Library.Configure takes: the streams that ask for a recording, with their limits and their
-// audio language.
+// audio language. The streams are the resolved ones in force (Manager.Effective), configured and runtime, so an
+// inherited dvr or audio_language counts (R-TP17).
 func dvrStreams(streams []spec.Stream) map[string]dvr.Stream {
 	out := make(map[string]dvr.Stream)
 	for _, sp := range streams {
@@ -82,14 +83,15 @@ func dvrTarget(r *http.Request) (sessions.Target, bool) {
 	return t, true
 }
 
-// dvrAllowed is R-DV15's gate: the stream is in the config in force, running or not, its dvr.retention_hours is above
-// 0, and the file's output is on (a playlist needs hls, the MPD dash, an init or a segment either).
+// dvrAllowed is R-DV15's gate: the stream is in force, configured (running or not) or runtime, its resolved
+// dvr.retention_hours is above 0, and the file's resolved output is on (a playlist needs hls, the MPD dash, an init or
+// a segment either). Every value is the resolved stream's, its template's units included (R-TP17).
 func (s *Server) dvrAllowed(stream, file string) bool {
 	m := s.Manager()
 	if m == nil {
 		return false
 	}
-	sp, ok := m.Get(stream)
+	sp, ok := m.Resolved(stream)
 	if !ok || !sp.Recorded() {
 		return false
 	}
@@ -103,15 +105,17 @@ func (s *Server) dvrAllowed(stream, file string) bool {
 	return out.HLS || out.DASH
 }
 
-// timeshiftInfo is the sessions service's lookup of a /dvr/ request and session (I-1): the stream of the config in
-// force that bears the name and its play_auth, whether the stream runs or not, so the archive of a stopped, disabled
-// or backing-off stream plays under its own play_auth.
+// timeshiftInfo is the sessions service's lookup of a /dvr/ request and session (I-1): the stream in force that bears
+// the name, configured or runtime, and its resolved play_auth, whether the stream runs or not, so the archive of a
+// stopped, disabled or backing-off stream plays under its own play_auth, and a template's play_auth protects the
+// archives of the streams that inherit it. The archive follows the stream in force: its whole archive, old
+// recordings included, is served under the play_auth it has now (R-TP17).
 func (s *Server) timeshiftInfo(served string) (sessions.Info, bool) {
 	m := s.manager.Load()
 	if m == nil {
 		return sessions.Info{}, false
 	}
-	sp, ok := m.Get(served)
+	sp, ok := m.Resolved(served)
 	if !ok {
 		return sessions.Info{}, false
 	}
@@ -119,11 +123,12 @@ func (s *Server) timeshiftInfo(served string) (sessions.Info, bool) {
 }
 
 // DVR returns a stream's recording and its timeline within [from, to] (zero: unbounded), at most limit ranges
-// (api.DVR). A stream not in the config is api.ErrNotFound; one without an archive, or a server without dvr.dir,
-// has Enabled from its spec and nothing else. A recording whose open has not ended when ctx does is an error that
+// (api.DVR). A stream not in force, configured or runtime, is api.ErrNotFound: a runtime stream's archive is listed
+// while the stream lives (R-TP17). One without an archive, or a server without dvr.dir, has Enabled from its resolved
+// spec and nothing else. A recording whose open has not ended when ctx does is an error that
 // wraps ctx's.
 func (s *Server) DVR(ctx context.Context, name string, from, to time.Time, limit int) (api.DVRInfo, error) {
-	sp, ok := s.Manager().Get(name)
+	sp, ok := s.Manager().Resolved(name)
 	if !ok {
 		return api.DVRInfo{}, api.ErrNotFound
 	}

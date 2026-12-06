@@ -22,6 +22,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/asset"
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/autopublish"
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
@@ -33,6 +34,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmpplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
+	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
@@ -92,9 +94,18 @@ type Options struct {
 	DVRTuning dvr.Tuning
 	DVRNow    func() time.Time
 
+	// ReapHook, when set, is called once by New with the auto-publish
+	// reaper's pass (autopublish.Service.Reap), so a test can reap at a
+	// time of its choosing. Tests only; cmd/openstreamer never sets it.
+	ReapHook func(reap func(now time.Time))
+
 	// sessionsNow is the sessions service's clock (sessions.Options.Now);
 	// nil means time.Now. Tests only, which drive its event bucket.
 	sessionsNow func() time.Time
+	// publishNow is the clock of the publish slots and of the auto-publish
+	// service (publish.NewRegistry, autopublish.Options.Now); nil means
+	// time.Now. Tests only, which reap with it ahead of the wall clock.
+	publishNow func() time.Time
 }
 
 // Addrs are the listeners' addresses, host:port as bound; "" when off. HTTPS,
@@ -142,6 +153,15 @@ type Server struct {
 	rewriteFailedFn func(string)
 	rewriteLogged   atomic.Int64
 
+	// pubs are the publish slots of the streams' publish:// inputs (R-TP14)
+	// and auto is the auto-publish service that routes every publisher of
+	// the shared listeners to them (R-TP8). Both are made right after the
+	// sessions service, before any output server, and start no goroutine
+	// there: Run runs auto's reaper, and at the stop ends it and closes
+	// pubs before the streams stop.
+	pubs *publish.Registry
+	auto *autopublish.Service
+
 	// manager is set once, in New; the output servers' lookups, which a
 	// client can reach before New returns, read it through the pointer.
 	manager atomic.Pointer[stream.Manager]
@@ -165,6 +185,10 @@ type Server struct {
 	// with: a changed dvr.dir takes effect only at a restart.
 	dvr        *dvr.Library
 	startedDVR config.DVR
+	// dvrMu orders the library's Configure calls (configureDVR): an apply,
+	// a runtime stream's start and a runtime stream's end each hand it the
+	// streams in force, and the last call must see the last state.
+	dvrMu sync.Mutex
 
 	// cfg serialises the writers and guards the fields below.
 	cfg           sync.Mutex
@@ -223,7 +247,9 @@ func New(path string, opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	parseOpt := config.Options{RequiredIterations: opt.RequiredIterations}
+	// Listens is the rule that a template with prefixes holds no listen
+	// input (R-TP5).
+	parseOpt := config.Options{RequiredIterations: opt.RequiredIterations, Listens: ingest.Listens}
 	parsed, skipped, err := config.ParseLenient(text, parseOpt)
 	if err != nil {
 		return nil, err
@@ -296,6 +322,25 @@ func New(path string, opt Options) (*Server, error) {
 	})
 	s.sessions.Configure(sessionSettings(parsed.Doc.Sessions))
 	s.runSessions = s.sessions.Run
+	// The publish slots and the auto-publish service, before s.listen
+	// builds the protocol servers that hand them their publishers. The
+	// service reads the manager through the pointer (managerStreams): a
+	// publisher that arrives before New stored it is refused as unknown.
+	// Exactly one service per registry: New sets the registry's OnExpire,
+	// which a second service would replace.
+	s.pubs = publish.NewRegistry(opt.publishNow)
+	s.auto = autopublish.New(autopublish.Options{
+		Streams:  managerStreams{s},
+		Sessions: s.sessions,
+		Registry: s.pubs,
+		Apps:     appsOf(sec),
+		OnStart:  func(string) { s.configureDVR() },
+		Now:      opt.publishNow,
+		Logger:   log,
+	})
+	if opt.ReapHook != nil {
+		opt.ReapHook(s.auto.Reap)
+	}
 	s.rewriteFailedFn = s.rewriteFailed
 	s.users.Store(parsed.Users)
 	s.apiCtx, s.apiCancel = context.WithCancel(context.Background())
@@ -315,11 +360,6 @@ func New(path string, opt Options) (*Server, error) {
 	if s.dvr, err = s.openDVR(parsed.Doc.DVR.Dir, opt); err != nil {
 		return nil, err
 	}
-	// Configure does no I/O: the streams the lenient parse skipped are not
-	// named, and their archives keep their own limits (R-DV6).
-	if s.dvr != nil {
-		s.dvr.Configure(dvrStreams(parsed.Doc.Streams))
-	}
 	reserved, err := s.listen(sec)
 	if err != nil {
 		s.closeListeners()
@@ -337,6 +377,8 @@ func New(path string, opt Options) (*Server, error) {
 		VOD:           parsed.Mounts,
 		Events:        s.bus,
 		DVR:           s.dvr,
+		Publish:       s.pubs,
+		OnRuntimeEnd:  s.runtimeEnded,
 	}
 	// The play app is both RTMP listeners': with only the RTMPS one on, an
 	// rtmps listen input must still stay out of it.
@@ -420,7 +462,7 @@ func New(path string, opt Options) (*Server, error) {
 	events.ServerStarted.Publish(s.bus, "", events.ServerInfo{Version: opt.Version})
 	// LoadSet fails only on a manager that is closed or not empty, which
 	// this new one is not.
-	left, _ := m.LoadSet(stream.Set{Streams: parsed.Doc.Streams, VOD: parsed.Mounts})
+	left, _ := m.LoadSet(stream.Set{Streams: parsed.Doc.Streams, VOD: parsed.Mounts, Templates: parsed.Doc.Templates})
 	s.loadErrs = append(s.loadErrs, stoppedTexts(left)...)
 	for _, e := range s.loadErrs {
 		log.Error("server: config: " + e)
@@ -428,6 +470,15 @@ func New(path string, opt Options) (*Server, error) {
 	s.warnMounts(vod.Mounts{}, parsed.Mounts)
 	warnAPI(log, s.addrs.API)
 	s.manager.Store(m)
+	// The recordings take the limits and the audio language of every
+	// resolved stream in force, inheriting ones included (R-TP17), once
+	// the manager holds them. Configure does no I/O: the streams the
+	// lenient parse skipped are not named, and their archives keep their
+	// own limits (R-DV6). A recording LoadSet began has taken its limits
+	// from its stream already (dvr.Library.Begin); its playlists' language
+	// comes from here.
+	s.configureDVR()
+	s.auto.Configure(m.Templates())
 	s.publish()
 	return s, nil
 }
@@ -572,7 +623,7 @@ func (s *Server) listen(sec config.Server) ([]stream.Claim, error) {
 		s.rtmp = rtmpplay.New(s.lookup(stream.OutRTMP), rtmpplay.Options{Sessions: s.sessions})
 	}
 	if sec.RTMP.Listen != "" {
-		addr, stop, err := registerRTMP(sec.RTMP.Listen, sec.RTMP.App, s.rtmp, nil)
+		addr, stop, err := s.registerRTMP(sec.RTMP.Listen, sec.RTMP.App, nil)
 		if err != nil {
 			s.rtmp = nil
 			return nil, fmt.Errorf("server: rtmp.listen %s: %w", sec.RTMP.Listen, err)
@@ -586,7 +637,7 @@ func (s *Server) listen(sec config.Server) ([]stream.Claim, error) {
 	}
 	if sec.RTMP.TLSListen != "" {
 		// The hook runs inside the listener's wait group: it only logs.
-		addr, stop, err := registerRTMP(sec.RTMP.TLSListen, sec.RTMP.App, s.rtmp, &rtmpsrv.TLSOptions{
+		addr, stop, err := s.registerRTMP(sec.RTMP.TLSListen, sec.RTMP.App, &rtmpsrv.TLSOptions{
 			Config:  s.store.ServerConfig(),
 			OnError: func(remote net.Addr, err error) { s.tlsFailed("rtmps", remote.String(), err.Error()) },
 		})
@@ -690,14 +741,42 @@ func resolveRTMP(addr string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(bound)), nil
 }
 
-// registerRTMP registers the play handler on the process's RTMP registry,
+// registerRTMP registers the play server and, after it, the auto-publish
+// resolver (R-TP11) on one RTMP listener of the process's registry, both at
+// the concrete address registerPlay bound. The returned stop unregisters
+// both: the registry is process-wide (rtmpsrv.Default), so a resolver left
+// behind would keep the listener open, and route its publishers to this
+// server's slots, after the server stopped. On an error nothing stays
+// registered.
+//
+// The resolver is registered once per listener, here, and never again:
+// no apply re-registers it. Its unregister waits for every Resolve in
+// flight, and a Resolve may wait for Manager.edit in StartRuntime, so the
+// stop must never run under that lock nor under s.cfg (an apply holds
+// edit within it): it runs only from Run's stop, after the API is shut
+// down, and from closeListeners in a New that failed, neither of which
+// holds either lock.
+func (s *Server) registerRTMP(listen, app string, tlsOpt *rtmpsrv.TLSOptions) (addr string, stop func(), err error) {
+	addr, play, err := registerPlay(listen, app, s.rtmp, tlsOpt)
+	if err != nil {
+		return "", nil, err
+	}
+	unresolve, err := rtmpsrv.Default.RegisterResolver(addr, s.auto.RTMP())
+	if err != nil {
+		play()
+		return "", nil, err
+	}
+	return addr, func() { unresolve(); play() }, nil
+}
+
+// registerPlay registers the play handler on the process's RTMP registry,
 // which the listen inputs share, and returns the concrete address: on an
 // RTMPS listener when tlsOpt is set, on a plain one otherwise. When the
 // configured port is 0 the pair resolve-and-register is tried up to
 // rtmpTries times, on any error: another process may take the port in
 // between, and another server of this process may be given the same one,
 // which the registry refuses as already registered.
-func registerRTMP(listen, app string, h rtmpsrv.PlayHandler, tlsOpt *rtmpsrv.TLSOptions) (addr string, stop func(), err error) {
+func registerPlay(listen, app string, h rtmpsrv.PlayHandler, tlsOpt *rtmpsrv.TLSOptions) (addr string, stop func(), err error) {
 	tries := 1
 	if _, port, e := net.SplitHostPort(listen); e == nil && port == "0" {
 		tries = rtmpTries
@@ -731,7 +810,9 @@ func (s *Server) startRTSP(ln net.Listener, sec config.Server) error {
 // are interleaved whatever it says. It returns once the pair, if any, is
 // bound.
 func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error {
-	opt := rtspplay.Options{App: sec.RTSP.App, Sessions: s.sessions}
+	// The auto-publish service decides every ANNOUNCE and records every
+	// admitted publisher (R-TP13).
+	opt := rtspplay.Options{App: sec.RTSP.App, Sessions: s.sessions, Announce: s.auto.Announce, Record: s.auto.Recorder()}
 	if tlsLn != nil {
 		// The hook runs in the connection's goroutine: it only logs.
 		opt.Server.TLSError = func(remote net.Addr, err error) { s.tlsFailed("rtsps", remote.String(), err.Error()) }
@@ -869,6 +950,7 @@ func (s *Server) startSRT(sec config.Server) error {
 		Latency:  time.Duration(sec.SRT.LatencyMS) * time.Millisecond,
 		Secure:   s.secureSRT,
 		Sessions: s.sessions,
+		Publish:  s.auto.SRT(), // m=publish and publish: stream IDs (R-TP12)
 	})
 	if err := srv.Listen(sec.SRT.Listen); err != nil {
 		return err
@@ -903,6 +985,8 @@ func (s *Server) closeListeners() {
 	s.stopRTMP()
 	s.stopRTSP()
 	s.stopSRT()
+	// A publisher a protocol server handed over before it stopped.
+	s.pubs.Close()
 	if s.apiLn != nil {
 		_ = s.apiLn.Close()
 	}
@@ -952,6 +1036,12 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.dvr != nil {
 		dwg.Go(func() { s.dvr.Run(dctx) })
 	}
+	// The auto-publish reaper outlives ctx too: it ends, and the publish
+	// slots close, before the streams stop.
+	actx, stopAuto := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopAuto()
+	var awg sync.WaitGroup
+	awg.Go(func() { s.auto.Run(actx) })
 	sessionsDone := make(chan struct{})
 	go func() {
 		defer close(sessionsDone)
@@ -995,7 +1085,10 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	// server.stopping is said first (R-W16). No new edit comes in; then the
-	// streams stop, which closes every hub and so ends every player and
+	// auto-publish reaper ends and the publish slots close, which closes
+	// every parked and current publisher and refuses every later one, so
+	// that no publisher is parked into a stopping stream; then the streams
+	// stop, which closes every hub and so ends every player and
 	// publishes every stream.stopped; then the sessions service ends every
 	// session still open with the reason shutdown, waited for at most
 	// sessionsStopWait (R-SE18, step 2a); then the bus hands what it holds
@@ -1008,6 +1101,9 @@ func (s *Server) Run(ctx context.Context) error {
 	stopWatch()
 	shutdown(ctx, s.apiSrv, s.apiTLS)
 	s.apiCancel() // a request still waiting for a rebuild
+	stopAuto()
+	awg.Wait()
+	s.pubs.Close()
 	// Every recording is told first, so the streams' stops close their
 	// feeds with server_stopped; once they stopped, the library's writers
 	// flush and close (R-DV22). The media server, which stops last, still

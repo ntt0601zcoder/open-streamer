@@ -81,8 +81,8 @@ server:
     level: info   # debug, info, warn, error
     format: json  # json, text
 
-# The API's users. A viewer reads; an editor reads, writes, kicks play
-# sessions and mints play tokens; a token user mints play tokens and gets
+# The API's users. A viewer reads; an editor reads, writes, kicks sessions
+# and mints play and publish tokens; a token user mints play tokens and gets
 # 403 everywhere else. Nobody is shown a secret: the API masks every one as
 # xxxxx, and xxxxx sent back keeps the stored value. At least one editor is
 # needed. Make each hash with
@@ -169,6 +169,36 @@ users:
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
 
+# Templates: what the streams that name one (template: cams) inherit. A
+# stream takes each unit it does not write from its template, whole:
+# inputs, layout, audio_language, transcode's renditions, audio and
+# watermark, thumbnail, dvr, outputs (play_auth and srt_passphrase
+# included). With prefixes, a publisher that pushes to <prefix>/<name>
+# (rtmp://host:19350/cams/cam9, SRT streamid publish:cams/cam9, or
+# rtsp://host:5554/cams/cam9 with ANNOUNCE and RECORD) makes the runtime
+# stream cams-cam9, played as any stream (/live/cams-cam9/...). It lives in
+# memory only and ends 30 s after its publisher has gone. Applied without a
+# restart; edited through /api/v1/config.
+# templates:
+#   - name: cams
+#     # 1 to 8 prefixes of a-z and 0-9 segments joined by /; none may overlap an app.
+#     prefixes: [cams]
+#     # Publishers need a publish token (?token=...); needs sessions.token_secret.
+#     # Without it anyone who reaches a listener may publish, and max_streams is required.
+#     publish_auth: true
+#     # Runtime streams of this template at once, 1 to 1000.
+#     max_streams: 50
+#     # The input of a runtime stream: the publisher of its name.
+#     inputs:
+#       - url: publish://
+#     outputs:
+#       hls: true
+#       dash: true
+#     # Record each runtime stream for a day, at most 4 GiB each.
+#     dvr:
+#       retention_hours: 24
+#       max_size_mb: 4096
+
 # DVR: the directory the streams' recordings are kept in, created at start.
 # Absolute, and no other path of this file in or around it. Without it no
 # stream records. Applied only at a restart.
@@ -214,6 +244,22 @@ streams:
       # Every output asks for a play token (?token=...); needs
       # sessions.token_secret. A token's expiry ends the viewing.
       # play_auth: true
+
+  # A stream fed by its own publisher: rtmp://host:19350/live/studio?token=...,
+  # SRT streamid publish:live/studio?token=..., or rtsp://host:5554/live/studio?token=...
+  # A configured stream always takes a publish token: mint one with POST
+  # /api/v1/streams/studio/token and {"action": "publish"}. Needs
+  # sessions.token_secret.
+  # - name: studio
+  #   inputs:
+  #     - url: publish://
+  #   outputs:
+  #     hls: true
+  # A stream that inherits every unit of the template cams but its outputs.
+  # - name: lobby
+  #   template: cams
+  #   outputs:
+  #     hls: true
 
   # A stream with a ladder and a watermark needs the transcoder, and its
   # assets in assets_dir.

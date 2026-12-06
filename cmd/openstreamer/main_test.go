@@ -26,6 +26,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
 
@@ -625,4 +626,58 @@ func TestStartText(t *testing.T) {
 	got := startText(err, link)
 	assert.Equal(t, "config: the config file must be mode 0600\nopen the config file: permission denied\nopen a file: no such file or directory", got)
 	assert.NotContains(t, got, dir)
+}
+
+// uncomment strips "# " from every line of the block of text that starts
+// with start and ends at a blank line; with yamlOnly, only from the lines
+// that are commented YAML of a list ("# - " or "#   " after the indent),
+// leaving prose comments as they are.
+func uncomment(t *testing.T, text, start string, yamlOnly bool) string {
+	t.Helper()
+	i := strings.Index(text, start)
+	require.GreaterOrEqual(t, i, 0, "the example has no %q", start)
+	end := strings.Index(text[i:], "\n\n")
+	require.Positive(t, end, "the block ends with a blank line")
+	block := strings.Split(text[i:i+end], "\n")
+	for n, line := range block {
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		rest, ok := strings.CutPrefix(line[indent:], "# ")
+		require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+		if yamlOnly && !strings.HasPrefix(rest, "- ") && !strings.HasPrefix(rest, "  ") {
+			continue
+		}
+		block[n] = line[:indent] + rest
+	}
+	return text[:i] + strings.Join(block, "\n") + text[i+end:]
+}
+
+// TestExampleCommentedTemplates uncomments the example's templates block,
+// its sessions block (publish_auth needs the secret) and its commented
+// publish streams, and parses them, so that they keep up with the rules
+// of templates and publish:// (M6.5).
+func TestExampleCommentedTemplates(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	text = uncomment(t, text, "# templates:\n", false)
+	text = uncomment(t, text, "# sessions:\n", false)
+	text = uncomment(t, text, "  # - name: studio\n", true)
+	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+	text = strings.ReplaceAll(text, placeholder, auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String())
+	text = strings.Replace(text, exampleTokenSecret, "0123456789abcdef0123456789abcdef", 1)
+	p, err := config.Parse([]byte(text), config.Options{RequiredIterations: 1000, Listens: ingest.Listens})
+	require.NoError(t, err)
+	require.Len(t, p.Doc.Templates, 1)
+	cams := p.Doc.Templates[0]
+	assert.Equal(t, "cams", cams.Name)
+	assert.Equal(t, []string{"cams"}, cams.Prefixes)
+	assert.True(t, cams.PublishAuth)
+	assert.Equal(t, 50, cams.MaxStreams)
+	require.Len(t, cams.Inputs, 1)
+	assert.Equal(t, "publish://", cams.Inputs[0].URL)
+	require.Len(t, p.Doc.Streams, 3)
+	names := []string{p.Doc.Streams[0].Name, p.Doc.Streams[1].Name, p.Doc.Streams[2].Name}
+	assert.Equal(t, []string{"cam1", "studio", "lobby"}, names)
+	assert.True(t, p.Doc.Streams[1].Publishes())
+	assert.Equal(t, "cams", p.Doc.Streams[2].Template)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/token"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
@@ -128,16 +129,26 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	// that a stream with a supervisor names cannot go unless the same text
 	// moves the stream off it.
 	before := s.Manager().VOD()
-	out, err := s.Manager().ReplaceSet(ctx, stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts}, commit)
+	configured := s.Manager().List()
+	// The streams and the runtime streams resolve against the templates of
+	// the new text (R-TP6).
+	out, err := s.Manager().ReplaceSet(ctx, stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts, Templates: p.Doc.Templates}, commit)
 	if err != nil {
 		return api.ApplyResult{}, err // nothing applied, nothing written
 	}
 	s.warnMounts(before, p.Mounts)
-	// The recordings take the streams' limits at once; a recording no
-	// stream names any more keeps its own (R-DV6). No I/O.
-	if s.dvr != nil {
-		s.dvr.Configure(dvrStreams(p.Doc.Streams))
-	}
+	// The recordings take the resolved streams' limits at once; a
+	// recording no stream names any more keeps its own (R-DV6). No I/O.
+	s.configureDVR()
+	// The sessions service forgets the names the text no longer has
+	// (R-TP15), unless a stream of the name is in force again (a runtime
+	// stream made since).
+	s.forgetDeleted(configured, p.Doc.Streams)
+	// A template that turned publish_auth on ends its tokenless
+	// publishers (R-TP9). Only now: ReplaceSet has committed, so
+	// Templates returns the new set, which autopublish.Publish's re-check
+	// of a publisher that raced this apply depends on.
+	s.auto.Configure(s.Manager().Templates())
 	// The targets apply live, never waiting for a worker (R-W12); file
 	// targets keep writing inside the started root (R-W9).
 	s.hooks.Apply(webhookConfig(p.Doc.Webhooks, s.fileRoot)) //nolint:contextcheck // a worker outlives the edit that started it: it runs under its own drain context (R-W16)
@@ -203,8 +214,28 @@ func (s *Server) stale() error {
 	return nil
 }
 
+// forgetDeleted tells the sessions service to forget every stream of old
+// that the streams of the new text lack and that is not in force now.
+func (s *Server) forgetDeleted(old, streams []spec.Stream) {
+	kept := make(map[string]struct{}, len(streams))
+	for _, sp := range streams {
+		kept[sp.Name] = struct{}{}
+	}
+	m := s.Manager()
+	for _, sp := range old {
+		if _, ok := kept[sp.Name]; ok {
+			continue
+		}
+		if _, ok := m.Resolved(sp.Name); !ok {
+			s.sessions.Forget(sp.Name)
+		}
+	}
+}
+
 // matchStream checks a per-stream If-Match: empty passes; otherwise the
-// stream must exist, and the value be * or its ETag.
+// stream must exist in the config, and the value be * or its ETag. A
+// runtime stream has no stored document, so only an empty If-Match passes
+// for its name, as for any name the config lacks (R-TP16).
 func (s *Server) matchStream(name, ifMatch string) error {
 	if ifMatch == "" {
 		return nil
@@ -245,9 +276,13 @@ func (s *Server) PutConfig(ctx context.Context, text []byte, ifMatch string) (ap
 
 // PutStream creates or replaces one stream: the entry of its name in the
 // text in force, also one the start skipped. sp is the document as sent: a
-// mask in it stands for the secret the stored stream of its name holds
-// (spec.Stream.Unmask, R-T4), and everything after works on the resolved
-// document. A document equal to the one the stream has rewrites nothing:
+// mask in it stands for the secret the stream of its name runs with, its
+// template's units filled in (Manager.Resolved, a runtime stream's
+// included), so a document taken from GET .../resolved can be written back
+// as the stream's own (spec.Stream.Unmask, R-T4, R-TP4); everything after
+// works on the unmasked document. PUT of a runtime stream's name creates
+// the configured stream, which replaces it (R-TP16). A document equal to
+// the raw one the stream has (spec.Stream.Same) rewrites nothing:
 // the text in force is applied as it is (which still tries a stream left
 // stopped again), so the file keeps its layout, blank lines included. Not
 // while the text still holds entries the start skipped: one of them may
@@ -264,15 +299,17 @@ func (s *Server) PutStream(ctx context.Context, sp spec.Stream, ifMatch string) 
 	}
 	cur, ok := s.Manager().Get(sp.Name)
 	var old *spec.Stream
-	if ok {
-		old = &cur
+	if res, rok := s.Manager().Resolved(sp.Name); rok {
+		old = &res
 	}
 	sp, err := sp.Unmask(old)
 	if err != nil {
 		return stream.Outcome{}, spec.Stream{}, unmaskErrors(err)
 	}
 	text := s.applied
-	if !ok || s.skipped || spec.Diff(cur, sp) != spec.ChangeNone {
+	// Same compares the raw records with every unit's presence kept, so
+	// a written off value (dvr: {}) is a change (R-TP4).
+	if !ok || s.skipped || !cur.Same(sp) {
 		if text, err = config.SetStream(s.applied, sp); err != nil {
 			return stream.Outcome{}, spec.Stream{}, err
 		}
@@ -309,13 +346,18 @@ func unmaskErrors(err error) error {
 }
 
 // DeleteStream removes one stream: the entries of its name in the text in
-// force, also one the start skipped. A name the text does not have is
-// config.ErrNoStream.
+// force, also one the start skipped. A runtime stream's name is
+// api.ErrRuntimeStream, whatever If-Match says: it is in no config, and
+// its publisher's session is what ends it (R-TP16). Any other name the
+// text does not have is config.ErrNoStream.
 func (s *Server) DeleteStream(ctx context.Context, name, ifMatch string) error {
 	s.cfg.Lock()
 	defer s.cfg.Unlock()
 	if err := s.stale(); err != nil {
 		return err
+	}
+	if s.Manager().IsRuntime(name) {
+		return api.ErrRuntimeStream
 	}
 	if err := s.matchStream(name, ifMatch); err != nil {
 		return err
@@ -408,6 +450,60 @@ func (s *Server) Get(name string) (spec.Stream, bool) { return s.Manager().Get(n
 
 // List returns every stream's spec, sorted by name.
 func (s *Server) List() []spec.Stream { return s.Manager().List() }
+
+// Resolved returns the document a configured or a runtime stream runs, its
+// template's units filled in (R-TP4); its secrets are not redacted here.
+func (s *Server) Resolved(name string) (spec.Stream, bool) { return s.Manager().Resolved(name) }
+
+// Runtime returns the runtime streams, by name (R-TP16).
+func (s *Server) Runtime() []stream.RuntimeInfo { return s.Manager().Runtime() }
+
+// MayMintName reports whether a token of action may be minted for the
+// stream name (R-TP16); the caller has checked the user's role and
+// allowlist. A play token: the config has the name, a runtime stream has
+// it, or a prefix route of any template can make it. A publish token: a
+// configured stream that reads publish:// (it always takes a token, on its
+// app route and on its template's prefix route), or a name a prefix route
+// of a publish_auth template can make (R-TP9). Any other name, valid or
+// not, is false.
+func (s *Server) MayMintName(action token.Action, name string) bool {
+	if !spec.ValidName(name) {
+		return false
+	}
+	m := s.Manager()
+	tmpls := m.Templates()
+	switch action {
+	case token.Play:
+		if _, ok := m.Get(name); ok || m.IsRuntime(name) {
+			return true
+		}
+		return prefixRouted(tmpls, name, false)
+	case token.Publish:
+		if _, ok := m.Get(name); ok {
+			sp, rok := m.Resolved(name)
+			return rok && sp.Publishes()
+		}
+		return prefixRouted(tmpls, name, true)
+	}
+	return false
+}
+
+// prefixRouted reports whether a prefix route of one of tmpls makes the
+// stream name (<joined prefix>-<segment>, R-TP8): with auth, only the
+// routes of a template with publish_auth.
+func prefixRouted(tmpls map[string]spec.Template, name string, auth bool) bool {
+	for _, t := range tmpls {
+		if !t.AcceptsPublish() || auth && !t.PublishAuth {
+			continue
+		}
+		for _, p := range t.Prefixes {
+			if seg, ok := strings.CutPrefix(name, spec.JoinName(p, "")); ok && seg != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // Status returns the state of a stream, with its live play sessions by
 // output (R-SE14): each output that is on, zero included, and {} while it

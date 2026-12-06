@@ -159,13 +159,14 @@ func (s *Server) statusSessions(st stream.Status) map[string]int {
 }
 
 // collectSessions writes openstreamer_stream_sessions: every enabled stream
-// and each of its outputs that is on, zero included (R-SE14).
+// in force, runtime streams included, and each of its resolved outputs that
+// is on, zero included (R-SE14, R-TP18).
 func (s *Server) collectSessions(w *metrics.Writer) {
 	m := s.Manager()
 	if m == nil {
 		return
 	}
-	for _, sp := range m.List() {
+	for _, sp := range m.Effective() {
 		if sp.Disabled {
 			continue
 		}

@@ -13,8 +13,8 @@ type reason struct {
 	n    uint64
 }
 
-// collect writes the config's, the assets', the sessions', the
-// recordings' and the output servers' series.
+// collect writes the config's, the assets', the sessions', the runtime
+// streams', the recordings' and the output servers' series.
 func (s *Server) collect(w *metrics.Writer) {
 	st := s.state.Load().status
 	w.Gauge("openstreamer_config_load_errors", "Entries and streams the start skipped or left stopped.", float64(len(st.LoadErrors)))
@@ -48,6 +48,9 @@ func (s *Server) collect(w *metrics.Writer) {
 	// The sessions service's own series, then the per-stream counts.
 	s.sessions.Collect(w)
 	s.collectSessions(w)
+	// The runtime streams', by template (R-TP18); the publish refusals and
+	// sessions are the sessions service's.
+	s.auto.Collect(w)
 
 	// The recordings' series (R-DV17); none without dvr.dir.
 	if s.dvr != nil {

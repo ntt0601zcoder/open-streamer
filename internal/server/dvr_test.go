@@ -25,6 +25,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
 // dvrSection is a dvr section of dir.
@@ -929,4 +930,112 @@ func TestServerDVRShutdown(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, doc.Ranges)
 	assert.False(t, doc.Attached)
+}
+
+// protTemplate is a template prot whose streams record for an hour and
+// serve HLS behind play_auth, reading in.
+func protTemplate(in string) string {
+	return "  - name: prot\n    inputs:\n      - url: \"" + in + "\"\n    outputs: {hls: true, play_auth: true}\n    dvr: {retention_hours: 1}\n"
+}
+
+// recTemplate is an open prefix template rec whose runtime streams record
+// for an hour, serve HLS and have the audio language vi.
+const recTemplate = "  - name: rec\n    prefixes: [rec]\n    max_streams: 2\n    inputs:\n      - url: \"publish://\"\n" +
+	"    outputs: {hls: true}\n    audio_language: vi\n    dvr: {retention_hours: 1}\n"
+
+// dvrCode waits until GET path of the media listener answers want.
+func (s *testServer) dvrCode(path string, want int) {
+	s.t.Helper()
+	var code int
+	require.Eventually(s.t, func() bool { code, _, _ = s.fetch(path); return code == want }, waitFor, 20*time.Millisecond,
+		"%s answers %d, not %d", strings.SplitN(path, "?", 2)[0], code, want)
+}
+
+// Every DVR lookup reads the resolved stream (R-TP17): a template's
+// play_auth protects the archive of a stream that inherits it, the DVR
+// route shows its inherited dvr, and a runtime stream of a recording
+// template has its route and /dvr/ while it lives, and 404 after.
+func TestServerDVRTemplateProtected(t *testing.T) {
+	dir := t.TempDir()
+	text := withFixtures(t, dvrText(dir, "  - name: cam\n    template: prot\n")+sessionsYAML(secretOne)+
+		templatesYAML(protTemplate(loopURL(t)), recTemplate))
+	s, r := apServer(t, text)
+	s.recorded("cam", 1)
+	tok := playToken(t, secretOne, "cam")
+	s.dvrCode(withToken("/dvr/cam/index.m3u8", tok), http.StatusOK)
+	code, _, _ := s.fetch("/dvr/cam/index.m3u8")
+	assert.Equal(t, http.StatusForbidden, code)
+	in := s.dvrDoc("cam", "")
+	assert.True(t, in.Enabled)
+	assert.Equal(t, 1, in.RetentionHours)
+
+	p, _ := pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/rec/cam5", rtmp.Config{})
+	rt := s.recorded("rec-cam5", 1)
+	assert.True(t, rt.Enabled)
+	s.dvrCode("/dvr/rec-cam5/index.m3u8", http.StatusOK)
+	p.stop()
+	s.waitSessions("?direction=publish", 0)
+	r.idle()
+	s.endsRuntime("rec-cam5")
+	assert.Equal(t, http.StatusNotFound, s.do(http.MethodGet, "/api/v1/streams/rec-cam5/dvr", "eye", "").code)
+	code, _, _ = s.fetch("/dvr/rec-cam5/index.m3u8")
+	assert.Equal(t, http.StatusNotFound, code)
+	// The recording stays on disk, aging out by its own limits.
+	assert.NotEmpty(t, files(t, filepath.Join(dir, "rec-cam5"), ".dat"))
+}
+
+// The archive follows the config in force (the user's answer 11): an
+// archive recorded under a protected template plays without a token once
+// the stream writes outputs without play_auth, and is protected again once
+// it inherits them once more.
+func TestServerDVRFollowsConfig(t *testing.T) {
+	dir := t.TempDir()
+	s := testConfig(t, func(su *setup) {
+		su.Text = dvrText(dir, "  - name: cam\n    template: prot\n") + sessionsYAML(secretOne) +
+			templatesYAML(protTemplate("rtmp://src.example/live/cam"))
+	})
+	s.recorded("cam", 1)
+	s.dvrCode(withToken("/dvr/cam/index.m3u8", playToken(t, secretOne, "cam")), http.StatusOK)
+	code, _, _ := s.fetch("/dvr/cam/index.m3u8")
+	require.Equal(t, http.StatusForbidden, code)
+
+	res := s.do(http.MethodPut, "/api/v1/streams/cam", "ops", `{"name":"cam","template":"prot","outputs":{"hls":true}}`)
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	s.dvrCode("/dvr/cam/index.m3u8", http.StatusOK)
+
+	res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", `{"name":"cam","template":"prot"}`)
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	s.dvrCode("/dvr/cam/index.m3u8", http.StatusForbidden)
+}
+
+// A stream in the file at start that inherits its recording: the library
+// is configured from the resolved streams once LoadSet holds them, so its
+// archive has the template's limits and its playlists the template's
+// audio language, which only Configure hands over.
+func TestServerDVRConfiguredAtStart(t *testing.T) {
+	dir := t.TempDir()
+	s := testConfig(t, func(su *setup) {
+		su.Text = dvrText(dir, "  - name: cam\n    template: lim\n") + templatesYAML(
+			"  - name: lim\n    inputs:\n      - url: rtmp://src.example/live/cam\n    outputs: {hls: true}\n"+
+				"    audio_language: vi\n    dvr: {retention_hours: 5, max_size_mb: 200}\n")
+	})
+	in := s.recorded("cam", 1)
+	assert.Equal(t, 5, in.RetentionHours)
+	assert.Equal(t, 200, in.MaxSizeMB)
+	s.dvrCode("/dvr/cam/index.m3u8", http.StatusOK)
+	_, body, _ := s.fetch("/dvr/cam/index.m3u8")
+	assert.Contains(t, string(body), `LANGUAGE="vi"`)
+}
+
+// A runtime stream of a recording template with audio_language vi: its
+// /dvr/ playlists name the language without any apply after its start
+// (autopublish's OnStart configures the library).
+func TestServerDVRRuntimeLanguage(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := apServer(t, dvrText(dir)+templatesYAML(recTemplate))
+	pushRTMP(t, "rtmp://"+s.Addrs().RTMP+"/rec/cam6", rtmp.Config{})
+	s.recorded("rec-cam6", 1)
+	s.dvrCode("/dvr/rec-cam6/index.m3u8", http.StatusOK)
+	_, body, _ := s.fetch("/dvr/rec-cam6/index.m3u8")
+	assert.Contains(t, string(body), `LANGUAGE="vi"`)
 }

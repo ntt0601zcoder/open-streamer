@@ -1888,3 +1888,111 @@ func TestNestedAndGluedURLsWriteBack(t *testing.T) {
 		})
 	}
 }
+
+// A template added by PUT /config reaches a stream that names it: the
+// stream runs the template's inputs and outputs, GET /streams/{name} shows
+// the raw record and /resolved the whole one.
+func TestServerTemplateApply(t *testing.T) {
+	s := testConfig(t, nil)
+	text := baseText("  - name: tv\n    template: t1\n") + templatesYAML(
+		"  - name: t1\n    inputs:\n      - url: rtmp://src.example/live/t1\n    outputs: {hls: true}\n    audio_language: vi\n")
+	res := s.putConfig(text)
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	assert.Equal(t, "created", applied(t, decodeApply(t, res), "tv"))
+	s.generation("tv")
+	s.playsHLS("tv")
+
+	raw := decodeStream(t, s.do(http.MethodGet, "/api/v1/streams/tv", "eye", "").body)
+	assert.Equal(t, "t1", raw.Template)
+	assert.Empty(t, raw.Inputs, "the raw record has no inputs")
+	assert.Nil(t, raw.Outputs, "the raw record has no outputs")
+	got := s.do(http.MethodGet, "/api/v1/streams/tv/resolved", "eye", "")
+	require.Equal(t, http.StatusOK, got.code, got.body)
+	full := decodeStream(t, got.body)
+	require.Len(t, full.Inputs, 1)
+	assert.True(t, strings.HasPrefix(full.Inputs[0].URL, "rtmp://src.example/live/"), "the template's input, its key redacted")
+	require.NotNil(t, full.Outputs)
+	assert.True(t, full.Outputs.HLS)
+	assert.Equal(t, "vi", full.Language())
+	assert.Equal(t, "t1", s.apiStatus("tv").Template)
+	assert.Contains(t, s.fileText(), "  - name: tv\n    template: t1\n", "the file keeps the raw record")
+}
+
+// R-TP5's rule that a prefix template holds no listen input is wired
+// (config.Options.Listens).
+func TestServerListenTemplateRefused(t *testing.T) {
+	s := testConfig(t, nil)
+	text := baseText() + templatesYAML("  - name: cams\n    prefixes: [cams]\n    max_streams: 2\n"+
+		"    inputs:\n      - url: \"publish://\"\n      - url: \"rtmp://127.0.0.1:19999/in/key?mode=listen\"\n    outputs: {hls: true}\n")
+	res := s.putConfig(text)
+	require.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+	assert.Contains(t, res.body,
+		"templates[0] (cams).inputs[1]: a template with prefixes cannot hold a listen input: every runtime stream would claim it")
+}
+
+// The off values of X13 are written as the stream's own: dvr: {} over an
+// inheriting stream turns its recording off ("live"); layout: [video,
+// audio] is stored although it resolves to the same stream.
+func TestServerPutOffValues(t *testing.T) {
+	dir := t.TempDir()
+	s := testConfig(t, func(su *setup) {
+		su.Text = dvrText(dir, "  - name: tv\n    template: rec\n") + templatesYAML(
+			"  - name: rec\n    inputs:\n      - url: rtmp://src.example/live/rec\n    outputs: {hls: true}\n    dvr: {retention_hours: 1}\n")
+	})
+	s.generation("tv")
+	s.recorded("tv", 1)
+	etag := s.etagOf("tv")
+	res := s.do(http.MethodPut, "/api/v1/streams/tv", "ops", `{"name":"tv","template":"rec","dvr":{}}`, "If-Match", etag)
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	outcome, sp := putAnswer(t, res)
+	assert.Equal(t, "live", outcome)
+	require.NotNil(t, sp.DVR)
+	assert.Contains(t, s.fileText(), "dvr: {}")
+	etag2 := s.etagOf("tv")
+	assert.NotEqual(t, etag, etag2)
+	s.waitDVR("tv", func(in api.DVRInfo) bool { return !in.Enabled && !in.Recording }, "dvr: {} records")
+	full, ok := s.Manager().Resolved("tv")
+	require.True(t, ok)
+	assert.False(t, full.Recorded())
+
+	res = s.do(http.MethodPut, "/api/v1/streams/tv", "ops", `{"name":"tv","template":"rec","dvr":{},"layout":["video","audio"]}`)
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	_, sp = putAnswer(t, res)
+	assert.Equal(t, []string{"video", "audio"}, sp.Layout)
+	assert.Contains(t, s.fileText(), "layout:")
+	etag3 := s.etagOf("tv")
+	assert.NotEqual(t, etag2, etag3, "layout: [video, audio] is a document of its own")
+}
+
+// etagOf is the ETag of GET /api/v1/streams/{name}.
+func (s *testServer) etagOf(name string) string {
+	s.t.Helper()
+	res := s.do(http.MethodGet, "/api/v1/streams/"+name, "eye", "")
+	require.Equal(s.t, http.StatusOK, res.code, res.body)
+	return res.header.Get("ETag")
+}
+
+// A document taken from /resolved, its inherited passphrase masked, is
+// written back as the stream's own: the mask resolves against the resolved
+// stream.
+func TestServerPutResolvedBack(t *testing.T) {
+	s := testConfig(t, func(su *setup) {
+		su.Text = baseText("  - name: tv\n    template: sec\n") + templatesYAML(
+			"  - name: sec\n    inputs:\n      - url: rtmp://src.example/live/sec\n    outputs: {srt: true, srt_passphrase: \""+srtPassA+"\"}\n")
+	})
+	s.generation("tv")
+	got := s.do(http.MethodGet, "/api/v1/streams/tv/resolved", "eye", "")
+	require.Equal(t, http.StatusOK, got.code, got.body)
+	require.NotContains(t, got.body, srtPassA)
+	require.Contains(t, got.body, `"srt_passphrase":"xxxxx"`)
+	res := s.do(http.MethodPut, "/api/v1/streams/tv", "ops", got.body)
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	assert.NotContains(t, res.body, srtPassA)
+	file := s.fileText()
+	assert.Equal(t, 2, strings.Count(file, srtPassA), "the stream stores the passphrase as its own: %s", file)
+	assert.NotContains(t, file, "xxxxx")
+	sp, ok := s.Manager().Get("tv")
+	require.True(t, ok)
+	require.NotNil(t, sp.Outputs)
+	assert.Equal(t, srtPassA, sp.Outputs.SRTPassphrase)
+}
