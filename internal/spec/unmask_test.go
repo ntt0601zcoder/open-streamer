@@ -520,6 +520,8 @@ func FuzzRedactedURL(f *testing.F) {
 		"rtmp://h/live/key", "RTSP://cam/s", "http://[::1", "https://c/x?token=AA BB", "a://b#rtsp://u:pw@h/s",
 		"rtsp://a/b\u2028rtsp://u:pw@h/s", "rtsp://a/b \"rtsp://u:pw@h/s\"",
 		"rtsp:/u:pw@h/s?y=://", "srt:h?passphrase=pw", // no authority (final wave I3)
+		"rtsp:///u:pw@h/s", "srt:?mode=caller&passphrase=pw", " rtsp:/u:pw@h/s", // residual round N1
+		"http://h/x.m3u8?u=rtsp:/u:pw@h/s", "rtsp://a/b rtsp:/u:pw@h", // residual round N2
 	} {
 		f.Add(u)
 	}

@@ -220,6 +220,11 @@ func advRows() map[string]string {
 		"upper scheme":                    cfg("  - name: cam\n    inputs:\n      - url: RTSP://admin:" + SEC + "@h/s\n"),
 		"no slash":                        cfg("  - name: cam\n    inputs:\n      - url: rtsp:admin:" + SEC + "@h/s\n"),
 		"one slash":                       cfg("  - name: cam\n    inputs:\n      - url: \"rtsp:/admin:" + SEC + "@h/s?y=://\"\n"),
+		"empty authority":                 cfg("  - name: cam\n    inputs:\n      - url: \"rtsp:///admin:" + SEC + "@h/s\"\n"),
+		"query only":                      cfg("  - name: cam\n    inputs:\n      - url: \"srt:?mode=caller&passphrase=" + SEC + "\"\n"),
+		"space one slash":                 cfg("  - name: cam\n    inputs:\n      - url: \" rtsp:/admin:" + SEC + "@h/s\"\n"),
+		"nested one slash":                cfg("  - name: cam\n    inputs:\n      - url: \"http://h/x.m3u8?u=rtsp:/admin:" + SEC + "@h/s\"\n"),
+		"nested one slash after space":    cfg("  - name: cam\n    inputs:\n      - url: \"rtsp://a/b rtsp:/admin:" + SEC + "@h/s\"\n"),
 	}
 }
 

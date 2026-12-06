@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -913,4 +915,49 @@ func TestServerForgetsChurn(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, res.code, res.body)
 	require.Eventually(t, func() bool { return s.sessions.TrackedNames() == 0 }, waitFor, 10*time.Millisecond,
 		"the deleted name is tracked: %d", s.sessions.TrackedNames())
+}
+
+// A server started from a file whose inputs are network URLs without "//",
+// with an empty authority, a query alone, white space before them, or
+// nested in another URL's value, shows none of their credentials: not in
+// a viewer's stream document or status (its inputs and last_error), nor in
+// /config/status, /config, a PUT's 422 or the log (residual round, N1 and
+// N2).
+func TestServerHidesBareURLs(t *testing.T) {
+	const pw = "PWZ9q7"
+	inputs := []string{
+		"rtsp:/user:" + pw + "@h/x?y=://",
+		"rtsp:///user:" + pw + "@h/x",
+		"rtsp://@/u:" + pw + "@h/x",
+		"srt:?mode=caller&passphrase=" + pw + "0123456789",
+		" rtsp:/user:" + pw + "@h/x",
+		"http://127.0.0.1:1/x.m3u8?u=rtsp:/user:" + pw + "@h/x",
+		"http://127.0.0.1:1/x.m3u8?u=rtsp%3A%2Fuser%3A" + pw + "%40h",
+	}
+	var entries []string
+	for i, u := range inputs {
+		entries = append(entries, fmt.Sprintf("  - name: p%d\n    inputs:\n      - url: %q\n    outputs: {hls: true}\n", i, u))
+	}
+	s, _ := apServer(t, baseText(entries...))
+	for i := range inputs {
+		name := fmt.Sprintf("p%d", i)
+		require.Eventually(t, func() bool { return s.apiStatus(name).LastError != "" || s.apiStatus(name).State == "stopped" },
+			waitFor, 20*time.Millisecond, "%s neither failed nor stopped", name)
+		res := s.do(http.MethodGet, "/api/v1/streams/"+name, "eye", "")
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		assert.NotContains(t, res.body, pw, "%s's document", name)
+		res = s.do(http.MethodGet, "/api/v1/streams/"+name+"/status", "eye", "")
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		assert.NotContains(t, res.body, pw, "%s's status", name)
+	}
+	for _, path := range []string{"/api/v1/config/status", "/api/v1/config"} {
+		res := s.do(http.MethodGet, path, "ops", "")
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		assert.NotContains(t, res.body, pw, path)
+	}
+	for i, u := range inputs[:5] {
+		res := s.do(http.MethodPut, "/api/v1/streams/q"+strconv.Itoa(i), "ops", streamJSON("q"+strconv.Itoa(i), u, `{"hls":true}`))
+		assert.NotContains(t, res.body, pw, "the PUT of %q", u)
+	}
+	assert.NotContains(t, s.logs.String(), pw)
 }

@@ -454,6 +454,9 @@ func FuzzURL(f *testing.F) {
 	for _, r := range fragStreamIDRows {
 		f.Add(r.in)
 	}
+	for _, r := range slices.Concat(queryOnlyRows, nestedBareRows) {
+		f.Add(r.in)
+	}
 	f.Fuzz(func(t *testing.T, u string) {
 		if scheme, ok := noAuthority(u); ok {
 			// Rule 6: the scheme and the mask, nothing else.
@@ -809,6 +812,89 @@ var noAuthorityRows = []struct{ in, want string }{
 	{"rtmps+insecure:/h/app/" + vStreamKey, "rtmps+insecure:xxxxx"},
 	{"http:/u:" + vPW + "@h/x?a=http://b", "http:xxxxx"},
 	{"file:/srv/" + vSecret + ".ts", "file:xxxxx"},
+	// An empty authority with the userinfo in the path (residual round,
+	// N1).
+	{"rtsp:///user:" + vPW + "@h/x", "rtsp:xxxxx"},
+	{"http:///u:" + vPW + "@h/x", "http:xxxxx"},
+	{"rtmps:///u:" + vPW + "@h/live/" + vStreamKey, "rtmps:xxxxx"},
+	{"rtsp://@/u:" + vPW + "@h/x", "rtsp:xxxxx"},
+	{"RTSP://:554/u:" + vPW + "@h/x?a=b", "rtsp:xxxxx"},
+}
+
+// queryOnlyRows are a network scheme and ':' followed by '?' or '#': rules
+// 2 to 4 read them although they hold no "://" (residual round, N1).
+var queryOnlyRows = []struct{ in, want string }{
+	{"srt:?mode=caller&" + kPass + "=" + vSecret, "srt:?mode=caller&" + kPass + "=xxxxx"},
+	{"udp:?" + kPass + "=" + vSecret, "udp:?" + kPass + "=xxxxx"},
+	{"rtsp:?x=1&password=" + vSecret, "rtsp:?x=1&password=xxxxx"},
+	{"srt:?streamid=publish:cams/" + vStreamKey, "srt:?streamid=publish:cams/skxxxxx"},
+	{"http:#token=" + vSecret, "http:#token=xxxxx"},
+}
+
+// nestedBareRows are network URLs without "//" nested in a URL's query,
+// path or fragment, or after white space in one field: their rest is
+// hidden as rule 6 hides it (residual round, N2).
+var nestedBareRows = []struct{ in, want string }{
+	{"http://h/x.m3u8?u=rtsp:/user:" + vPW + "@h/x", "http://h/x.m3u8?u=rtsp:xxxxx"},
+	{"http://h/x?u=http:/u:" + vPW + "@h", "http://h/x?u=http:xxxxx"},
+	{"http://h/x?a=1&u=srt:h?" + kPass + "=" + vSecret + "&b=2", "http://h/x?a=1&u=srt:xxxxx&b=2"},
+	{"http://h/x?u=rtsp%3A%2Fuser%3A" + vPW + "%40h", "http://h/x?u=rtsp%3Axxxxx"},
+	{"http://h/a/rtsp:/u:" + vPW + "@h/x#f", "http://h/a/rtsp:xxxxx#f"},
+	{"http://h/x#u=rtsp:/u:" + vPW + "@h", "http://h/x#u=rtsp:xxxxx"},
+	{"rtsp://a/b rtsp:/u:" + vPW + "@h", "rtsp://a/b%20rtsp:xxxxx"},
+}
+
+func TestURLQueryOnlyAndNestedBare(t *testing.T) {
+	for _, rows := range [][]struct{ in, want string }{queryOnlyRows, nestedBareRows} {
+		for _, r := range rows {
+			got := URL(r.in)
+			assert.Equal(t, r.want, got, r.in)
+			assert.Equal(t, r.want, URLWhole(r.in), r.in)
+			assert.NotContains(t, Value(r.in, true), vPW+"@", r.in)
+			assert.NotContains(t, Value(r.in, true), vSecret, r.in)
+			assert.NotContains(t, got, vPW+"@", r.in)
+			assert.NotContains(t, got, vSecret, r.in)
+			assert.False(t, Masked(r.in), r.in)
+			assert.True(t, Masked(got), got)
+			assert.Equal(t, got, URL(got), "URL of %q", got)
+		}
+	}
+	// What holds no credential is kept.
+	for _, x := range []string{
+		"srt:?mode=listener", "udp://@:5000", "http://h/x?next=http:/home", "http://h/live/rtsp:cam",
+		"http://h/x?u=movies:/a@b", "rtsp://h/x?u=rtsp:",
+	} {
+		assert.Equal(t, x, URL(x), x)
+		assert.False(t, Masked(x), x)
+	}
+}
+
+// A whole field with white space around a network URL without "//" is
+// judged trimmed: the bare mask when that hides something (residual
+// round, N1).
+func TestURLWholeTrimsBare(t *testing.T) {
+	for _, x := range []string{
+		" rtsp:/user:" + vPW + "@h/x", "rtsp:/user:" + vPW + "@h/x ", "\trtsp:/u:" + vPW + "@h",
+		" srt:?" + kPass + "=" + vSecret,
+	} {
+		assert.Equal(t, Mask, URLWhole(x), "%q", x)
+		assert.Equal(t, Mask, Value(x, true), "%q", x)
+	}
+	assert.Equal(t, " srt:?mode=listener", URLWhole(" srt:?mode=listener"), "nothing to hide")
+	assert.Equal(t, " movies:/a", URLWhole(" movies:/a"))
+	// With "//" net/url cannot read it at all.
+	assert.Equal(t, Invalid, URLWhole(" rtsp:///u:"+vPW+"@h"))
+}
+
+// BareURL is the words a log scrubber hands URL (residual round).
+func TestBareURL(t *testing.T) {
+	for _, w := range []string{"rtsp:/u:p@h", "srt:?passphrase=s", "RTMP:h/app?token=t", "http:#token=t"} {
+		assert.True(t, BareURL(w), w)
+	}
+	// A "//" word is a token of the "://" pass, which URL reads whole.
+	for _, w := range []string{"rtsp://u:p@h", "http:///u:p@h", "rtsp:", "udp:5000", "http:", "movies:/a@b", "rtsp:session", "x"} {
+		assert.False(t, BareURL(w), w)
+	}
 }
 
 // noAuthorityKept are strings rule 6 leaves to the other rules: no network
@@ -832,7 +918,12 @@ func TestURLNoAuthority(t *testing.T) {
 		assert.Equal(t, r.want, got, r.in)
 		assert.Equal(t, r.want, URLWhole(r.in), r.in)
 		assert.Equal(t, r.want, Value(r.in, true), r.in)
-		assert.Equal(t, Mask, Value(" "+r.in+" ", true), "white space around it: %q", r.in)
+		spaced := Value(" "+r.in+" ", true)
+		assert.NotContains(t, spaced, vPW+"@", "white space around it: %q", r.in)
+		assert.NotContains(t, spaced, vSecret, "white space around it: %q", r.in)
+		if !strings.Contains(r.in, "//") {
+			assert.Equal(t, Mask, spaced, "white space around it: %q", r.in)
+		}
 		assert.NotContains(t, got, vPW+"@", r.in)
 		assert.NotContains(t, got, vSecret, r.in)
 		assert.NotContains(t, got, vStreamKey[2:], r.in)

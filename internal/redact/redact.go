@@ -180,9 +180,16 @@ func redactURL(rawURL string) (string, bool) {
 // 1.mp4, a VOD input, R-V15). Anything else is URL of it. Never hand it a
 // piece cut out of a longer text: the piece may look literal where the
 // text has a secret to hide (URL).
+//
+// A network URL without "//" (rule 6, or a scheme followed by '?' or '#')
+// with white space around it is judged trimmed, as the server reads it,
+// and is the bare Mask when that hides something.
 func URLWhole(rawURL string) string {
 	if literal(rawURL) {
 		return rawURL
+	}
+	if t := strings.TrimSpace(rawURL); t != rawURL && bare(t) && URL(t) != t {
+		return Mask
 	}
 	return URL(rawURL)
 }
@@ -261,21 +268,68 @@ func bidiControl(r rune) bool {
 // "//" only before an empty path, so what follows the ':' is then '?', '#'
 // or nothing, and URL of its own result changes nothing.
 func noAuthority(rawURL string) (string, bool) {
-	c := strings.IndexByte(rawURL, ':')
-	if c <= 0 || !isLetter(rawURL[0]) {
-		return "", false
-	}
-	for i := 1; i < c; i++ {
-		if !schemeByte(rawURL[i]) {
-			return "", false
-		}
-	}
-	scheme, rest := strings.ToLower(rawURL[:c]), rawURL[c+1:]
-	if !NetworkScheme(scheme) && !rtmpFamily(scheme) || rest == "" ||
-		strings.HasPrefix(rest, "//") || rest[0] == '?' || rest[0] == '#' {
+	scheme, rest, ok := netScheme(rawURL)
+	if !ok || rest == "" || strings.HasPrefix(rest, "//") || rest[0] == '?' || rest[0] == '#' {
 		return "", false
 	}
 	return scheme, true
+}
+
+// netScheme returns the scheme of rawURL, in lower case, and what follows
+// its ':', when rawURL starts with a scheme ([A-Za-z][A-Za-z0-9+.-]* and
+// ':') that is a NetworkScheme or of the RTMP family.
+func netScheme(rawURL string) (scheme, rest string, ok bool) {
+	c := strings.IndexByte(rawURL, ':')
+	if c <= 0 || !isLetter(rawURL[0]) {
+		return "", "", false
+	}
+	for i := 1; i < c; i++ {
+		if !schemeByte(rawURL[i]) {
+			return "", "", false
+		}
+	}
+	scheme = strings.ToLower(rawURL[:c])
+	if !NetworkScheme(scheme) && !rtmpFamily(scheme) {
+		return "", "", false
+	}
+	return scheme, rawURL[c+1:], true
+}
+
+// queryOnly reports whether rawURL is a network scheme and ':' followed by
+// '?' or '#' (srt:?mode=caller&passphrase=s): no path, no authority, and a
+// query or a fragment that rules 2 to 4 read although it holds no "://".
+// It is also what URL writes for such a URL with an empty authority
+// (srt://?…), so reading it again changes nothing.
+func queryOnly(rawURL string) bool {
+	_, rest, ok := netScheme(rawURL)
+	return ok && rest != "" && (rest[0] == '?' || rest[0] == '#')
+}
+
+// bare reports whether rawURL, a whole field trimmed, is a network URL
+// without "//" after its scheme's ':' (rule 6, or queryOnly).
+func bare(rawURL string) bool {
+	_, rest, ok := netScheme(rawURL)
+	return ok && rest != "" && !strings.HasPrefix(rest, "//")
+}
+
+// BareURL reports whether word, a run of text without white space, is a
+// network URL without "//" after its scheme's ':' that may hold a
+// credential: rule 6's form or a scheme followed by '?' or '#', holding
+// '@', '?' or '#'. URL hides what it holds; a log scrubber, which reads only
+// "://" tokens, asks it of every word (logging.Scrub).
+func BareURL(word string) bool {
+	_, rest, ok := netScheme(word)
+	return ok && rest != "" && !strings.HasPrefix(rest, "//") && strings.ContainsAny(rest, "@?#")
+}
+
+// emptyAuthority reports whether u, which a network or RTMP-family URL
+// parsed to, has no host and a path holding '@' (rtsp:///user:pw@h/x,
+// rtsp://@/user:pw@h/x): the userinfo is in the path, where no other rule
+// finds it. Rule 6 hides such a URL's rest.
+func emptyAuthority(u *url.URL) bool {
+	s := strings.ToLower(u.Scheme)
+	return (NetworkScheme(s) || rtmpFamily(s)) && u.Opaque == "" && u.Hostname() == "" &&
+		strings.Contains(u.Path, "@")
 }
 
 // redactDepth is redactURL for a URL nested depth URLs deep.
@@ -283,12 +337,15 @@ func redactDepth(rawURL string, depth int) (string, bool) {
 	if scheme, ok := noAuthority(rawURL); ok {
 		return scheme + ":" + Mask, true
 	}
-	if !strings.Contains(rawURL, "://") {
+	if !strings.Contains(rawURL, "://") && !queryOnly(rawURL) {
 		return rawURL, false
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return Invalid, false
+	}
+	if emptyAuthority(u) {
+		return strings.ToLower(u.Scheme) + ":" + Mask, true
 	}
 	hid := false
 	if u.User != nil {
@@ -341,7 +398,7 @@ func redactDepth(rawURL string, depth int) (string, bool) {
 		hid = hid || changed
 	}
 	out := text(rawURL, u, hid)
-	if hid && !strings.Contains(out, "://") {
+	if hid && !strings.Contains(out, "://") && !queryOnly(out) {
 		// A string that is no URL by its start (a path, "0#a://…") lost
 		// its only "://" to a hidden value: neither URL nor Masked would
 		// read the result again, so nothing of it is shown.
@@ -619,7 +676,7 @@ func maskedNested(s string, ss []span, depth int) bool {
 // (srt://h?streamid=#!::r=cams/key,m=publish), which net/url reads as the
 // fragment.
 func fragSpans(f string) []span {
-	ss := spans(f, fragSeps, false, secretText)
+	ss := join(spans(f, fragSeps, false, secretText), nestedBareSpans(f))
 	if strings.HasPrefix(decode(f), "!::") {
 		id := decodedSpans(f, func(d string) []span {
 			out := streamIDDecoded("#" + d)
@@ -656,12 +713,52 @@ func pieceSpans(s string, sep byte, f func(string) []span) []span {
 // walks' spans are joined, so that an escaped '=', '&' or '/' that rule 5
 // makes literal cannot cut a value short.
 func pathSpans(p string, decoded bool) []span {
-	return pieceSpans(p, '/', func(seg string) []span {
+	return join(pieceSpans(p, '/', func(seg string) []span {
 		ss := spans(seg, pathSeps, false, secretText)
 		if decoded {
 			ss = join(ss, decodedSpans(seg, func(d string) []span { return spans(d, pathSeps, true, secretText) }))
 		}
 		return ss
+	}), nestedBareSpans(p))
+}
+
+// nestedBareSpans returns the span of a network URL without "//" nested
+// in s, a part of a URL (a query piece, the path, the fragment), walked
+// once percent-decoded: a run of scheme characters from its first letter,
+// as findNested reads a nested URL's scheme, that is a NetworkScheme or of
+// the RTMP family, then ':' and a rest that starts with neither "//", '?'
+// nor '#' and holds '@' or '?' (a userinfo or a query:
+// http://h/x.m3u8?u=rtsp:/user:pw@h/x). The span is the rest, to the end
+// of s, as rule 6 hides it at the top; a rest that is the mask is the span
+// too, so that Masked finds it, and so is what URL writes for a nested
+// URL it hid whole by rule 6, so that URL of its own result changes
+// nothing.
+func nestedBareSpans(s string) []span {
+	if strings.IndexByte(s, ':') < 0 && !containsFold(s, "%3a") {
+		return nil
+	}
+	return decodedSpans(s, func(d string) []span {
+		for c := strings.IndexByte(d, ':'); c >= 0; {
+			a := c
+			for a > 0 && schemeByte(d[a-1]) {
+				a--
+			}
+			for a < c && !isLetter(d[a]) {
+				a++
+			}
+			if a < c {
+				if _, rest, ok := netScheme(d[a:]); ok && (rest == Mask || rest != "" &&
+					!strings.HasPrefix(rest, "//") && rest[0] != '?' && rest[0] != '#' && strings.ContainsAny(rest, "@?")) {
+					return []span{{c + 1, len(d)}}
+				}
+			}
+			n := strings.IndexByte(d[c+1:], ':')
+			if n < 0 {
+				break
+			}
+			c += 1 + n
+		}
+		return nil
 	})
 }
 
@@ -741,6 +838,11 @@ func maskedQuery(q string, depth int) bool {
 // pieceQuerySpans returns the spans of rules 2 and 4 in one '&'-separated
 // piece of a raw query.
 func pieceQuerySpans(piece string) []span {
+	return join(pairQuerySpans(piece), nestedBareSpans(piece))
+}
+
+// pairQuerySpans is the spans of rules 2 and 4 in a query piece.
+func pairQuerySpans(piece string) []span {
 	for e := 0; e < len(piece); e++ {
 		w := eqWidth(piece, e)
 		if w == 0 {
@@ -1107,7 +1209,7 @@ func maskedDepth(rawURL string, depth int) bool {
 	if scheme, ok := noAuthority(rawURL); ok {
 		return rawURL[len(scheme)+1:] == Mask // rule 6's form
 	}
-	if !strings.Contains(rawURL, "://") {
+	if !strings.Contains(rawURL, "://") && !queryOnly(rawURL) {
 		return false
 	}
 	u, err := url.Parse(rawURL)
