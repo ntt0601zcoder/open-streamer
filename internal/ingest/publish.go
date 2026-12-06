@@ -50,9 +50,17 @@ type pubConverter interface {
 // an rtpSource from the announced SDP for an RTSP record session).
 //
 // A publisher that ends is closed, and the reader asks the slot for the
-// next one (within the input's timeout, when it has one; else until Close,
-// the pipeline's stall limit deciding); the next one's frames follow one
-// ErrDiscontinuity. A Unit{Resync: true}, the first unit of a TS or RTP
+// next one until Close; the next one's frames follow one ErrDiscontinuity.
+// The reader sets no time limit of its own: Open waits until its ctx ends
+// and Read until Close, and the pipeline's start and stall limits decide,
+// as for an RTMP listen input. The input's timeout_sec is accepted and
+// ignored, exactly as an RTMP listen input's is (only an RTMP pull reads
+// Input.Timeout), so a publish:// input waiting in the background behind a
+// backup stays attached and takes a publisher as soon as one comes.
+//
+// RTMP and TS frames carry the arrival the publisher's pump stamped on the
+// unit that completed them (Unit.Arrival), RTP frames their packet's: a
+// unit queued while no reader read it keeps the time it arrived. A Unit{Resync: true}, the first unit of a TS or RTP
 // publisher handed over from an earlier reader (a rebuild), makes Read
 // return ErrDiscontinuity once and rebuilds the converter, so TS resyncs on
 // its next tables and RTP from the SDP; an RTMP publisher replays its codec
@@ -69,7 +77,6 @@ type publishReader struct {
 	spec   Spec
 	now    func() time.Time
 	slot   *publish.Slot
-	budget time.Duration // the wait for a publisher; 0: until Close
 	ctx    context.Context
 	cancel context.CancelFunc
 	cache  media.ConfigCache
@@ -78,7 +85,7 @@ type publishReader struct {
 	closing   atomic.Bool
 
 	// The reading goroutine's own state.
-	opCtx context.Context   // what a unit waits under: Open's budget, then ctx
+	opCtx context.Context   // what a unit waits under: Open's ctx, then ctx
 	pub   publish.Publisher // the current publisher (a slot handle); nil none
 	conv  pubConverter      // its converter; nil while none is started
 	end   error             // why pub's units stopped; nil while they flow
@@ -92,8 +99,8 @@ type publishReader struct {
 	publishers uint64
 }
 
-// openPublish attaches to env.Stream's slot and waits for a publisher whose
-// tracks are known, within ctx and the input's timeout.
+// openPublish attaches to env.Stream's slot and waits, until ctx ends, for
+// a publisher whose tracks are known. The input's timeout is not read.
 func openPublish(ctx context.Context, p parsed, env Env) (Reader, error) {
 	if env.Publish == nil {
 		return nil, errors.New("ingest: publish: no registry")
@@ -107,43 +114,31 @@ func openPublish(ctx context.Context, p parsed, env Env) (Reader, error) {
 	}
 	rctx, cancel := context.WithCancel(context.Background())
 	r := &publishReader{
-		spec: p.spec, now: env.now(), slot: slot, budget: p.in.Timeout, ctx: rctx, cancel: cancel,
+		spec: p.spec, now: env.now(), slot: slot, ctx: rctx, cancel: cancel,
 		doneStat: map[string]uint64{},
 	}
-	octx, stop := ctx, context.CancelFunc(func() {})
-	if r.budget > 0 {
-		octx, stop = context.WithTimeout(ctx, r.budget)
-	}
-	defer stop()
-	r.opCtx = octx
-	took, err := r.first(octx)
+	r.opCtx = ctx
+	err = r.first(ctx)
 	r.opCtx = r.ctx
 	if err != nil {
 		_ = r.Close()
-		switch {
-		case ctx.Err() != nil:
+		if ctx.Err() != nil {
 			return nil, fmt.Errorf("ingest: publish: open: %w", ctx.Err())
-		case octx.Err() != nil && took:
-			return nil, fmt.Errorf("ingest: publish: open: the publisher's tracks were not known within %v", r.budget)
-		case octx.Err() != nil:
-			return nil, fmt.Errorf("ingest: publish: no publisher within %v", r.budget)
 		}
 		return nil, fmt.Errorf("ingest: publish: open: %w", err)
 	}
 	return r, nil
 }
 
-// first takes publishers until one's tracks are known; took reports whether
-// any was taken.
-func (r *publishReader) first(ctx context.Context) (took bool, err error) {
+// first takes publishers until one's tracks are known.
+func (r *publishReader) first(ctx context.Context) error {
 	for {
 		h, err := r.slot.Next(ctx)
 		if err != nil {
-			return took, err //nolint:wrapcheck // openPublish wraps it.
+			return err //nolint:wrapcheck // openPublish wraps it.
 		}
-		took = true
 		if err := r.adopt(h, true); !errors.Is(err, errPublisherEnded) {
-			return took, err
+			return err
 		}
 	}
 }
@@ -196,7 +191,9 @@ func (r *publishReader) startConv(full bool) error {
 func (r *publishReader) newConv() (pubConverter, error) {
 	switch r.pub.Protocol() {
 	case "rtmp":
-		return &publishRTMP{r: r, flv: newFLVFrames(&r.cache, r.now)}, nil
+		c := &publishRTMP{r: r}
+		c.flv = newFLVFrames(&r.cache, c.arrival)
+		return c, nil
 	case "srt":
 		return &publishTS{r: r}, nil
 	case "rtsp":
@@ -226,6 +223,15 @@ func (r *publishReader) unit(ctx context.Context) (publish.Unit, error) {
 		return u, nil
 	}
 	return publish.Unit{}, r.end
+}
+
+// arrivalOf is u's arrival, as the pump stamped it; Env.Now for a unit
+// without one.
+func (r *publishReader) arrivalOf(u publish.Unit) time.Time {
+	if u.Arrival.IsZero() {
+		return r.now()
+	}
+	return u.Arrival
 }
 
 // retireConv drops the current converter and keeps its counters and
@@ -260,21 +266,14 @@ func (r *publishReader) retirePub() {
 	_ = h.Close()
 }
 
-// await waits for the next publisher, within the budget when there is one,
-// and starts its converter, with a discontinuity before its first frame.
+// await waits, until Close, for the next publisher and starts its
+// converter, with a discontinuity before its first frame.
 func (r *publishReader) await() error {
-	ctx, cancel := r.ctx, context.CancelFunc(func() {})
-	if r.budget > 0 {
-		ctx, cancel = context.WithTimeout(r.ctx, r.budget)
-	}
-	defer cancel()
 	for {
-		h, err := r.slot.Next(ctx)
+		h, err := r.slot.Next(r.ctx)
 		switch {
 		case r.closing.Load():
 			return errPublishClosed
-		case errors.Is(err, context.DeadlineExceeded):
-			return fmt.Errorf("ingest: publish: no publisher within %v", r.budget)
 		case err != nil:
 			return fmt.Errorf("ingest: publish: %w", err)
 		}
@@ -338,9 +337,12 @@ func (r *publishReader) Spec() Spec { return r.spec }
 
 // Stats implements Reader: the converters' counters (an RTMP publisher's
 // flvFrames, a TS one's demuxer, an RTSP one's rtpSource), the publishers'
-// own (seq_gaps of SRT, discarded of RTSP record), summed over every
-// publisher taken, and publishers, how many were taken. pids_absent is never
-// there: publish:// lists no pids.
+// own (seq_gaps of SRT, discarded of RTSP record), and publishers, how many
+// were taken. Every counter is summed over the publishers taken, the
+// current one's included, so a per-session value (an RTSP publisher's
+// skipped_tracks and skipped_track_<index>_<reason>) is the sum over the
+// sessions after more than one. pids_absent is never there: publish://
+// lists no pids.
 func (r *publishReader) Stats() map[string]uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -378,8 +380,12 @@ type publishRTMP struct {
 	r   *publishReader
 	flv *flvFrames
 	q   frameQueue
-	err error // the end, once the held frames are queued
+	err error     // the end, once the held frames are queued
+	at  time.Time // the arrival of the unit being converted
 }
+
+// arrival is flvFrames' clock: the arrival of the unit being converted.
+func (c *publishRTMP) arrival() time.Time { return c.at }
 
 // pull converts one message; at the publisher's end it queues the held
 // video frames and keeps the end.
@@ -393,6 +399,7 @@ func (c *publishRTMP) pull() {
 	if u.RTMP == nil {
 		return
 	}
+	c.at = c.r.arrivalOf(u)
 	// A bad tag is counted by flvFrames and skipped; the publisher goes on.
 	frames, _ := c.flv.push(*u.RTMP)
 	c.q.push(frames)
@@ -427,8 +434,13 @@ func (c *publishRTMP) stats() map[string]uint64 { return c.flv.stats() }
 type publishTS struct {
 	r   *publishReader
 	ts  *tsReader
-	buf []byte // the rest of the unit being read
+	buf []byte    // the rest of the unit being read
+	at  time.Time // its arrival
 }
+
+// arrival is the tsReader's clock: the arrival of the unit its last read
+// took bytes from.
+func (c *publishTS) arrival() time.Time { return c.at }
 
 // Read implements io.Reader over the publisher's units.
 func (c *publishTS) Read(p []byte) (int, error) {
@@ -437,7 +449,7 @@ func (c *publishTS) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		c.buf = u.TS
+		c.buf, c.at = u.TS, c.r.arrivalOf(u)
 	}
 	n := copy(p, c.buf)
 	c.buf = c.buf[n:]
@@ -448,7 +460,7 @@ func (c *publishTS) Read(p []byte) (int, error) {
 func (c *publishTS) Close() error { return nil }
 
 func (c *publishTS) start(bool) error {
-	ts, err := newTSReader(c, c.r.now, c.r.spec, &c.r.cache, nil, selection{})
+	ts, err := newTSReader(c, c.arrival, c.r.spec, &c.r.cache, nil, selection{})
 	if err != nil {
 		return err
 	}

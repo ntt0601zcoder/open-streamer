@@ -36,6 +36,11 @@ var ErrDiscontinuity = errors.New("ingest: discontinuity")
 // write <vod_name>://<path in the VOD>".
 var ErrFileInput = errors.New("ingest: a file is read through a VOD mount")
 
+// errPublishForm refuses any publish URL but exactly "publish://" (R-TP7),
+// without the URL: what follows the scheme may be a path or a token.
+var errPublishForm = errors.New("ingest: parse: a publish input is exactly publish://, in lower case, " +
+	"with no host, path, query or userinfo")
+
 // fileInputReason is ErrFileInput's reason in a parse error.
 const fileInputReason = "a file is read through a VOD mount: write <vod_name>://<path in the VOD>"
 
@@ -203,21 +208,22 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 		return parsed{}, fmt.Errorf("ingest: parse %s: %w", Redact(rawURL),
 			&reasonError{reason: fileInputReason, err: ErrFileInput})
 	}
+	// publish:// is matched first, on the scheme as url.Parse reads it (the
+	// text before the first ':'), but in any case and whatever follows, so
+	// "PUBLISH://" and "publish:/x" are refused too; a refused form is never
+	// echoed: nothing may follow publish://, so what does is no input to show.
+	if c := strings.IndexByte(rawURL, ':'); c > 0 && strings.EqualFold(rawURL[:c], schemePublish) {
+		if rawURL != publishURL {
+			return parsed{}, errPublishForm
+		}
+		return parsed{scheme: schemePublish, spec: Spec{Live: true, Passive: true}}, nil
+	}
 	i := strings.Index(rawURL, "://")
 	if !files && (i < 0 || strings.EqualFold(rawURL[:i], schemeFile)) {
 		return refuseFile()
 	}
 	if i < 0 {
 		return parsed{scheme: schemeFile, path: rawURL, spec: Spec{Pace: true}}, nil
-	}
-	if strings.EqualFold(rawURL[:i], schemePublish) {
-		// Matched here, before url.Parse lower-cases the scheme, and never
-		// echoed: nothing may follow it, so what does is no input to show.
-		if rawURL != publishURL {
-			return parsed{}, errors.New("ingest: parse: a publish input is exactly publish://, in lower case, " +
-				"with no host, path, query or userinfo")
-		}
-		return parsed{scheme: schemePublish, spec: Spec{Live: true, Passive: true}}, nil
 	}
 	if p, ok, err := parseVOD(rawURL, rawURL[:i], rawURL[i+len("://"):]); ok {
 		return p, err
@@ -228,6 +234,9 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	}
 	p := parsed{u: u}
 	p.scheme, p.insecure = splitScheme(strings.ToLower(u.Scheme))
+	if p.scheme == schemePublish {
+		return parsed{}, errPublishForm // publish+insecure://…: the form, not the URL
+	}
 	// The scheme url.Parse finds decides, not the text before the first "://":
 	// "file:/a.ts?x=://" is a file URL whose "://" is in its query.
 	if !files && p.scheme == schemeFile {

@@ -167,10 +167,11 @@ func keyAfter(t *testing.T, tags []rtmp.FLVTag, i int) int {
 
 // fakeTS is an SRT publisher whose units are a TS byte stream read from an
 // io.Pipe, 7 packets at a time; its pump is a feeder goroutine. Its
-// Counters report gaps as seq_gaps; now stamps LastUnit.
+// Counters report gaps as seq_gaps; now stamps each unit's Arrival and
+// LastUnit.
 type fakeTS struct {
 	pr     *io.PipeReader
-	units  chan []byte
+	units  chan publish.Unit
 	closed chan struct{}
 	ended  chan struct{}
 	once   sync.Once
@@ -187,7 +188,7 @@ func newFakeTS(t *testing.T, data []byte, hold int, now func() time.Time) *fakeT
 		now = time.Now
 	}
 	pr, pw := io.Pipe()
-	f := &fakeTS{pr: pr, units: make(chan []byte), closed: make(chan struct{}), ended: make(chan struct{}), now: now}
+	f := &fakeTS{pr: pr, units: make(chan publish.Unit), closed: make(chan struct{}), ended: make(chan struct{}), now: now}
 	f.last.Store(now().UnixNano())
 	go func() {
 		if hold > 0 {
@@ -206,9 +207,10 @@ func newFakeTS(t *testing.T, data []byte, hold int, now func() time.Time) *fakeT
 			b := make([]byte, 7*188)
 			n, err := io.ReadFull(pr, b)
 			if n > 0 {
+				at := f.now()
 				select {
-				case f.units <- b[:n]:
-					f.last.Store(f.now().UnixNano())
+				case f.units <- publish.Unit{TS: b[:n], Arrival: at}:
+					f.last.Store(at.UnixNano())
 				case <-f.closed:
 					return
 				}
@@ -231,11 +233,11 @@ func (f *fakeTS) Next(ctx context.Context) (publish.Unit, error) {
 	default:
 	}
 	select {
-	case b, ok := <-f.units:
+	case u, ok := <-f.units:
 		if !ok {
 			return publish.Unit{}, io.EOF
 		}
-		return publish.Unit{TS: b, Arrival: time.Now()}, nil
+		return u, nil
 	case <-ctx.Done():
 		return publish.Unit{}, ctx.Err()
 	case <-f.closed:
@@ -299,12 +301,14 @@ func TestParsePublish(t *testing.T) {
 	assert.Equal(t, Spec{Live: true, Passive: true}, spec)
 	assert.Contains(t, Schemes(), "publish")
 	spec, err = ParseInput(Input{URL: "publish://", Timeout: 30 * time.Second})
-	require.NoError(t, err, "timeout_sec is its start budget")
+	require.NoError(t, err, "timeout_sec is accepted (and ignored, as for an RTMP listen input)")
 	assert.Equal(t, Spec{Live: true, Passive: true}, spec)
 
 	for _, u := range []string{
 		"publish://x", "publish:///a", "publish://?a=1", "PUBLISH://", "Publish://", "publish://u@",
 		"publish://cams/cam1?token=s3cr3t", "PUBLISH://cams/cam1?token=s3cr3t",
+		"publish:/x?token=s3cr3t", "publish:cams?token=s3cr3t", "publish+insecure://cams/cam1?token=s3cr3t",
+		"publish:/cams/cam1?token=s3cr3t&x=://",
 	} {
 		_, err := Parse(u)
 		require.Error(t, err, u)
@@ -356,6 +360,8 @@ func TestReservedPublish(t *testing.T) {
 
 // --- open ---
 
+// The reader sets no time limit of its own (timeout_sec is accepted and
+// ignored): Open waits until its ctx ends, and Read until Close.
 func TestPublishStartBudget(t *testing.T) {
 	reg := publish.NewRegistry(nil)
 	t.Cleanup(reg.Close)
@@ -365,51 +371,85 @@ func TestPublishStartBudget(t *testing.T) {
 	_, err = Open(context.Background(), publishURL, Env{Publish: reg})
 	require.EqualError(t, err, "ingest: publish: no stream name")
 
-	// No publisher within timeout_sec.
+	// No publisher: Open outlives timeout_sec and returns at its ctx's end.
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	start := time.Now()
-	_, err = OpenInput(context.Background(), Input{URL: publishURL, Timeout: 200 * time.Millisecond}, pubEnv(reg, nil))
-	require.EqualError(t, err, "ingest: publish: no publisher within 200ms")
-	assert.Less(t, time.Since(start), 5*time.Second)
-
-	// The caller's ctx ends first.
-	ctx, cancel := context.WithCancel(context.Background())
+	_, err = OpenInput(ctx, Input{URL: publishURL, Timeout: 50 * time.Millisecond}, pubEnv(reg, nil))
 	cancel()
-	_, err = Open(ctx, publishURL, pubEnv(reg, nil))
-	require.Error(t, err)
-	assert.ErrorIs(t, err, context.Canceled)
-	assert.NotContains(t, err.Error(), pubName, "no stream name in an error")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.EqualError(t, err, "ingest: publish: open: context deadline exceeded")
+	assert.GreaterOrEqual(t, time.Since(start), 350*time.Millisecond, "timeout_sec is not a limit")
 
-	// A publisher whose tracks never become known.
+	// A publisher whose tracks never become known: the same, and it is
+	// re-parked, not closed.
 	pc, p := rtmpPublisher(t)
 	require.NoError(t, reg.Offer(pubName, p, publish.OfferInfo{Authorized: true}))
-	_, err = OpenInput(context.Background(), Input{URL: publishURL, Timeout: 300 * time.Millisecond}, pubEnv(reg, nil))
-	require.EqualError(t, err, "ingest: publish: open: the publisher's tracks were not known within 300ms")
-	select {
-	case <-p.Done():
-		t.Fatal("a failed open re-parks its publisher; it does not close it")
-	default:
-	}
+	ctx, cancel = context.WithTimeout(context.Background(), 300*time.Millisecond)
+	_, err = OpenInput(ctx, Input{URL: publishURL, Timeout: 50 * time.Millisecond}, pubEnv(reg, nil))
+	cancel()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotContains(t, err.Error(), pubName, "no stream name in an error")
+	assert.False(t, isDone(p.Done()), "a failed open re-parks its publisher; it does not close it")
 
 	// One reader per name.
 	tags := fixtureTags(t, "h264_aac.flv")
 	writeTags(t, pc, tags[:40], false)
-	r := awaitOpen(t, openPublishAsync(t, pubEnv(reg, nil), 300*time.Millisecond))
+	r := awaitOpen(t, openPublishAsync(t, pubEnv(reg, nil), 50*time.Millisecond))
 	_, err = Open(context.Background(), publishURL, pubEnv(reg, nil))
 	require.ErrorIs(t, err, publish.ErrAttached)
 	assert.EqualError(t, err, "ingest: publish: attach: publish: the stream already has a reader")
 
-	// Within Read: the publisher ends and none follows within the budget.
+	// Within Read: the publisher ends and none follows; Read waits past
+	// timeout_sec until Close.
 	_ = pc.Close()
 	log := readAll(r)
+	require.Eventually(t, func() bool { return isDone(p.Done()) }, 5*time.Second, 5*time.Millisecond)
 	select {
 	case <-log.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Read did not give up")
+		t.Fatalf("Read gave up on its own: %v", log.err)
+	case <-time.After(300 * time.Millisecond):
 	}
-	assert.EqualError(t, log.err, "ingest: publish: no publisher within 300ms")
-	require.NoError(t, r.Close())
+	log.stop(t, r)
+	assert.ErrorIs(t, log.err, errPublishClosed)
 	_, err = r.Read()
 	require.ErrorIs(t, err, errPublishClosed)
+}
+
+// Env.PublishRequired is the slot's rule (R-TP9): with it, a tokenless
+// publisher is closed and never adopted, and an authorized one opens the
+// reader; without it, the tokenless one is adopted.
+func TestPublishRequired(t *testing.T) {
+	t.Run("required", func(t *testing.T) {
+		reg := publish.NewRegistry(nil)
+		t.Cleanup(reg.Close)
+		env := pubEnv(reg, nil)
+		env.PublishRequired = true
+		ch := openPublishAsync(t, env, 0)
+		p0 := newFakeTS(t, fixtureBytes(t, "h264_aac.ts"), 0, nil)
+		require.Eventually(t, func() bool { return reg.Offer(pubName, p0, publish.OfferInfo{}) == nil },
+			5*time.Second, 5*time.Millisecond)
+		require.Eventually(t, p0.isClosed, 5*time.Second, 5*time.Millisecond, "the tokenless publisher is closed")
+		select {
+		case o := <-ch:
+			t.Fatalf("opened on a tokenless publisher: %v", o.err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		p1 := newFakeTS(t, fixtureBytes(t, "h264_aac.ts"), 0, nil)
+		offer(t, reg, p1)
+		r := awaitOpen(t, ch)
+		assert.EqualValues(t, 1, r.Stats()["publishers"], "only the authorized one was taken")
+		assert.False(t, p1.isClosed())
+	})
+	t.Run("not required", func(t *testing.T) {
+		reg := publish.NewRegistry(nil)
+		t.Cleanup(reg.Close)
+		ch := openPublishAsync(t, pubEnv(reg, nil), 0)
+		p0 := newFakeTS(t, fixtureBytes(t, "h264_aac.ts"), 0, nil)
+		require.NoError(t, reg.Offer(pubName, p0, publish.OfferInfo{}))
+		r := awaitOpen(t, ch)
+		assert.EqualValues(t, 1, r.Stats()["publishers"])
+		assert.False(t, p0.isClosed(), "adopted, not closed")
+	})
 }
 
 func TestPublishRTMP(t *testing.T) {
@@ -417,8 +457,9 @@ func TestPublishRTMP(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			reg := publish.NewRegistry(nil)
 			t.Cleanup(reg.Close)
-			at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+			at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC) // Env.Now: never an arrival
 			ch := openPublishAsync(t, pubEnv(reg, func() time.Time { return at }), 0)
+			begin := time.Now()
 			tags := fixtureTags(t, name)
 			want := sourceFrames(t, tags)
 			pc, p := rtmpPublisher(t)
@@ -433,8 +474,11 @@ func TestPublishRTMP(t *testing.T) {
 			log.stop(t, r)
 			assert.Equal(t, want, mediaFrames(log.frames))
 			assert.Empty(t, log.breaks)
+			// Each frame carries the pump's stamp of the unit that completed it.
 			for _, f := range log.frames {
-				require.Equal(t, at, f.Arrival)
+				require.NotEqual(t, at, f.Arrival)
+				require.False(t, f.Arrival.Before(begin), "an arrival before the publish")
+				require.False(t, f.Arrival.After(time.Now()))
 			}
 			st := r.Stats()
 			assert.EqualValues(t, len(want), st["frames"])
@@ -447,10 +491,14 @@ func TestPublishRTMP(t *testing.T) {
 func TestPublishTS(t *testing.T) {
 	reg := publish.NewRegistry(nil)
 	t.Cleanup(reg.Close)
-	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC) // Env.Now: never an arrival
 	ch := openPublishAsync(t, pubEnv(reg, func() time.Time { return at }), 0)
 	want := tsReaderFrames(t, "h264_aac.ts")
-	p := newFakeTS(t, fixtureBytes(t, "h264_aac.ts"), 0, nil)
+	// The units' arrivals: 1 ms apart from base, as the pump stamped them.
+	base := at.Add(time.Hour)
+	var n atomic.Int64
+	stamp := func() time.Time { return base.Add(time.Duration(n.Add(1)) * time.Millisecond) }
+	p := newFakeTS(t, fixtureBytes(t, "h264_aac.ts"), 0, stamp)
 	require.NoError(t, reg.Offer(pubName, p, publish.OfferInfo{Authorized: true}))
 
 	r := awaitOpen(t, ch)
@@ -460,9 +508,14 @@ func TestPublishTS(t *testing.T) {
 	log.stop(t, r)
 	assert.Equal(t, want, mediaFrames(log.frames))
 	assert.Empty(t, log.breaks)
+	last := base
 	for _, f := range log.frames {
-		require.Equal(t, at, f.Arrival)
+		require.True(t, f.Arrival.After(base), "a unit's arrival, not Env.Now")
+		require.False(t, f.Arrival.Before(last), "arrivals do not go back")
+		require.Zero(t, f.Arrival.Sub(base)%time.Millisecond)
+		last = f.Arrival
 	}
+	assert.True(t, last.After(base.Add(100*time.Millisecond)), "later frames carry later units' arrivals")
 	assert.True(t, p.isClosed(), "a publisher that ended is closed")
 }
 
