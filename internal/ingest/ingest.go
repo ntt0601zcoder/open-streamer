@@ -124,6 +124,10 @@ const (
 	schemeCopy  = "copy"
 	schemeRTMP  = "rtmp"
 	schemeRTMPS = "rtmps"
+	// schemePublish is publish://, written exactly so (R-TP7): the stream's
+	// publisher, from the server's shared listeners.
+	schemePublish = "publish"
+	publishURL    = schemePublish + "://"
 
 	// insecureSuffix on rtmps or rtsps turns certificate verification off
 	// for that one URL: rtmps+insecure://, rtsps+insecure://.
@@ -205,6 +209,15 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	}
 	if i < 0 {
 		return parsed{scheme: schemeFile, path: rawURL, spec: Spec{Pace: true}}, nil
+	}
+	if strings.EqualFold(rawURL[:i], schemePublish) {
+		// Matched here, before url.Parse lower-cases the scheme, and never
+		// echoed: nothing may follow it, so what does is no input to show.
+		if rawURL != publishURL {
+			return parsed{}, errors.New("ingest: parse: a publish input is exactly publish://, in lower case, " +
+				"with no host, path, query or userinfo")
+		}
+		return parsed{scheme: schemePublish, spec: Spec{Live: true, Passive: true}}, nil
 	}
 	if p, ok, err := parseVOD(rawURL, rawURL[:i], rawURL[i+len("://"):]); ok {
 		return p, err
@@ -355,6 +368,22 @@ func queryBool(q url.Values, key string, def bool) (bool, error) {
 	return false, fmt.Errorf("invalid %s=%q", key, v[0])
 }
 
+// Listens reports whether rawURL is an input that listens: rtmp(s) mode=listen, srt mode=listener, udp. For config
+// (R-TP5). publish:// is passive but listens on no address of its own: it is false, as is any URL that does not parse.
+func Listens(rawURL string) bool {
+	p, err := parse(rawURL)
+	if err != nil || p.vod != "" {
+		return false
+	}
+	switch p.scheme {
+	case schemeUDP:
+		return true
+	case schemeSRT, schemeRTMP, schemeRTMPS:
+		return p.spec.Passive
+	}
+	return false
+}
+
 // Open is OpenInput of an input with only a URL: OpenInput(ctx, Input{URL: rawURL}, env).
 func Open(ctx context.Context, rawURL string, env Env) (Reader, error) {
 	return OpenInput(ctx, Input{URL: rawURL}, env)
@@ -397,6 +426,8 @@ func openInput(ctx context.Context, in Input, env Env, files bool) (Reader, erro
 		return openRTMPPull(ctx, rawURL, p, env)
 	case schemeRTSP, schemeRTSPS:
 		return openRTSP(ctx, rawURL, p, env)
+	case schemePublish:
+		return openPublish(ctx, p, env)
 	default:
 		return nil, fmt.Errorf("ingest: open %s: %s inputs are not available yet", Redact(rawURL), p.scheme)
 	}

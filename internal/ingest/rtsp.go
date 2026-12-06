@@ -135,13 +135,30 @@ type rtspCounters struct {
 // fails over.
 //
 // Only the goroutine calling Read (Open's before it returns) reads the
-// client and drives the depacketizers and rtpFrames; Kinds, Stats and Close
-// are safe concurrently with it.
+// client and drives the rtpSource; Kinds, Stats and Close are safe
+// concurrently with it.
 type rtspPull struct {
 	rawURL string
 	spec   Spec
 	now    func() time.Time // the Env clock
 	cl     *rtsp.Client
+	src    *rtpSource
+
+	closed atomic.Bool
+}
+
+// rtpSource turns the packets of one RTSP session, pull or record, into
+// frames: it tracks each converted track's sequence numbers and SSRC, runs
+// its depacketizer, applies the sender reports and feeds rtpFrames, queuing
+// frames and discontinuities in the order Read returns them. next yields the
+// session's packets; its end error ends the source.
+//
+// Only one goroutine drives it (step, awaitSync, pop); stats is safe
+// concurrently with it.
+type rtpSource struct {
+	desc   rtsp.Description
+	next   func(ctx context.Context) (rtsp.Packet, error)
+	now    func() time.Time
 	frames *rtpFrames
 	tracks []*rtspTrack // by media index; nil when not converted
 	kinds  []media.Kind
@@ -155,14 +172,25 @@ type rtspPull struct {
 	restarted map[int]bool
 	episode   time.Time // the arrival of the first restart in it
 
-	// The reading goroutine's own state.
+	// The driving goroutine's own state.
 	pending      []rtsp.Packet // RTP read while Open waited, in order
 	pendingBytes int
 	events       []rtspEvent
 	err          error // the end of the session, returned once the events are out
 
-	n      rtspCounters
-	closed atomic.Bool
+	n rtspCounters
+}
+
+// newRTPSource returns the source of a session described by desc, whose
+// packets next yields; now times awaitSync (nil means time.Now). setup
+// builds its converter before any packet is read.
+func newRTPSource(desc rtsp.Description, next func(ctx context.Context) (rtsp.Packet, error),
+	now func() time.Time,
+) *rtpSource {
+	if now == nil {
+		now = time.Now
+	}
+	return &rtpSource{desc: desc, next: next, now: now, restarted: map[int]bool{}}
 }
 
 // rtspConfig is the client config of an RTSP pull. Its Timeout is the
@@ -186,7 +214,8 @@ func openRTSP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, er
 		return nil, fmt.Errorf("ingest: rtsp: open %s: %w", Redact(rawURL), err)
 	}
 	r := &rtspPull{rawURL: rawURL, spec: p.spec, now: env.now(), cl: cl}
-	if err := r.setup(); err != nil {
+	r.src = newRTPSource(cl.Description(), func(context.Context) (rtsp.Packet, error) { return cl.ReadPacket() }, r.now)
+	if err := r.src.setup(cl.RTPInfo(), &media.ConfigCache{}); err != nil {
 		_ = cl.Close() //nolint:contextcheck // Close bounds its own TEARDOWN wait; the open ctx does not apply to it.
 		return nil, fmt.Errorf("ingest: rtsp: open %s: %w", Redact(rawURL), err)
 	}
@@ -194,7 +223,9 @@ func openRTSP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, er
 	// The sender reports, bounded by ctx and the wait; the RTP read meanwhile
 	// stays queued.
 	stop := context.AfterFunc(ctx, func() { _ = cl.Close() }) //nolint:contextcheck // Close bounds its own TEARDOWN wait; the open ctx does not apply to it.
-	err = r.awaitSync(r.now().Add(rtspSyncWait))
+	// The pull's packet func reads the client, which ignores ctx: the
+	// AfterFunc's Close is what ends the wait.
+	err = r.src.awaitSync(ctx, r.now().Add(rtspSyncWait))
 	if err != nil {
 		err = fmt.Errorf("the session ended before it was in sync: %w", err)
 	}
@@ -208,14 +239,15 @@ func openRTSP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, er
 	return r, nil
 }
 
-// setup builds the converter and one depacketizer per converted track.
-func (r *rtspPull) setup() error {
-	desc := r.cl.Description()
-	r.frames = newRTPFrames(desc, r.cl.RTPInfo(), &media.ConfigCache{})
+// setup builds the converter, given the PLAY response's RTP-Info (nil for
+// a record session) and the input's config cache, and one depacketizer per
+// converted track.
+func (r *rtpSource) setup(info []rtsp.RTPInfo, cache *media.ConfigCache) error {
+	desc := r.desc
+	r.frames = newRTPFrames(desc, info, cache)
 	r.kinds = r.frames.kinds()
 	r.tracks = make([]*rtspTrack, len(r.kinds))
 	r.skipped = map[string]uint64{}
-	r.restarted = map[int]bool{}
 	converted := 0
 	for _, m := range desc.Media {
 		r.srtp = r.srtp || m.SRTP
@@ -264,10 +296,10 @@ func snake(s string) string {
 // tracks there is nothing to align and it returns at once. The wait ends
 // between packets: a silent source holds it until the client's idle timeout
 // or the open ctx.
-func (r *rtspPull) awaitSync(deadline time.Time) error {
+func (r *rtpSource) awaitSync(ctx context.Context, deadline time.Time) error {
 	for !r.synced() && len(r.pending) < rtspMaxOpenPackets &&
 		r.pendingBytes < rtspMaxOpenBytes && r.now().Before(deadline) {
-		p, err := r.cl.ReadPacket()
+		p, err := r.next(ctx)
 		if err != nil {
 			return err
 		}
@@ -284,7 +316,7 @@ func (r *rtspPull) awaitSync(deadline time.Time) error {
 
 // synced reports whether Open need not wait any longer: every converted
 // track has had a sender report, or there is nothing to align.
-func (r *rtspPull) synced() bool {
+func (r *rtpSource) synced() bool {
 	conv, waiting := 0, 0
 	for _, t := range r.tracks {
 		if t == nil {
@@ -299,7 +331,7 @@ func (r *rtspPull) synced() bool {
 }
 
 // observe records the SSRC of an RTP packet's track.
-func (r *rtspPull) observe(p rtsp.Packet) {
+func (r *rtpSource) observe(p rtsp.Packet) {
 	if p.RTP == nil || p.Track < 0 || p.Track >= len(r.tracks) || r.tracks[p.Track] == nil {
 		return
 	}
@@ -311,7 +343,7 @@ func (r *rtspPull) observe(p rtsp.Packet) {
 // SR's SSRC; failing that, the track the report came on, but only until
 // that track has shown an RTP SSRC (after which a report with another SSRC
 // is a stale or foreign one and is not applied).
-func (r *rtspPull) srTrack(p rtsp.Packet, sr rtsp.SenderReport) (int, bool) {
+func (r *rtpSource) srTrack(p rtsp.Packet, sr rtsp.SenderReport) (int, bool) {
 	for i, t := range r.tracks {
 		if t != nil && t.hasSSRC && t.ssrc == sr.SSRC {
 			return i, true
@@ -324,7 +356,7 @@ func (r *rtspPull) srTrack(p rtsp.Packet, sr rtsp.SenderReport) (int, bool) {
 }
 
 // handleRTCP applies the sender reports of an RTCP packet.
-func (r *rtspPull) handleRTCP(p rtsp.Packet) {
+func (r *rtpSource) handleRTCP(p rtsp.Packet) {
 	for _, sr := range rtsp.ParseSenderReports(p.RTCP) {
 		i, ok := r.srTrack(p, sr)
 		if !ok {
@@ -341,7 +373,7 @@ func (r *rtspPull) handleRTCP(p rtsp.Packet) {
 }
 
 // disc queues a discontinuity, once for a run of them.
-func (r *rtspPull) disc() {
+func (r *rtpSource) disc() {
 	if n := len(r.events); n > 0 && r.events[n-1].disc {
 		return
 	}
@@ -350,7 +382,7 @@ func (r *rtspPull) disc() {
 
 // handleRTP runs an RTP packet through the sequence tracker and the
 // depacketizer of its track.
-func (r *rtspPull) handleRTP(p rtsp.Packet) {
+func (r *rtpSource) handleRTP(p rtsp.Packet) {
 	if p.Track < 0 || p.Track >= len(r.tracks) || r.tracks[p.Track] == nil {
 		r.n.skippedPackets.Add(1)
 		return
@@ -406,7 +438,7 @@ const rtspRestartEpisode = 500 * time.Millisecond
 // joinsRestart reports whether another track restarted before track in the
 // same restart episode, by packet arrival time. A track restarting again
 // starts a new episode.
-func (r *rtspPull) joinsRestart(track int, at time.Time) bool {
+func (r *rtpSource) joinsRestart(track int, at time.Time) bool {
 	if r.restarted[track] || at.Sub(r.episode) > rtspRestartEpisode {
 		clear(r.restarted)
 	}
@@ -415,7 +447,7 @@ func (r *rtspPull) joinsRestart(track int, at time.Time) bool {
 
 // pushAUs converts access units and queues their frames. A bad AU is
 // counted by rtpFrames and skipped; the session goes on.
-func (r *rtspPull) pushAUs(aus []rtsp.AU) {
+func (r *rtpSource) pushAUs(aus []rtsp.AU) {
 	for _, au := range aus {
 		frames, disc, _ := r.frames.push(au)
 		if disc {
@@ -427,11 +459,11 @@ func (r *rtspPull) pushAUs(aus []rtsp.AU) {
 	}
 }
 
-// step takes the next packet, from the open queue or the client, and queues
+// step takes the next packet, from the open queue or next, and queues
 // what it completes. At the end of the session it flushes the
 // depacketizers and records the end: a clean end becomes
 // io.ErrUnexpectedEOF.
-func (r *rtspPull) step() {
+func (r *rtpSource) step(ctx context.Context) {
 	var p rtsp.Packet
 	if len(r.pending) > 0 {
 		p = r.pending[0]
@@ -442,7 +474,7 @@ func (r *rtspPull) step() {
 		}
 	} else {
 		var err error
-		if p, err = r.cl.ReadPacket(); err != nil {
+		if p, err = r.next(ctx); err != nil {
 			for _, t := range r.tracks {
 				if t != nil {
 					r.pushAUs(t.dep.Flush())
@@ -465,31 +497,40 @@ func (r *rtspPull) step() {
 	}
 }
 
+// pop returns the next queued frame or discontinuity; ok is false when none
+// is queued.
+func (r *rtpSource) pop() (e rtspEvent, ok bool) {
+	if len(r.events) == 0 {
+		return rtspEvent{}, false
+	}
+	e = r.events[0]
+	r.events[0] = rtspEvent{}
+	r.events = r.events[1:]
+	return e, true
+}
+
 // Read implements Reader.
 func (r *rtspPull) Read() (Frame, error) {
 	for {
 		if r.closed.Load() {
 			return Frame{}, errRTSPClosed
 		}
-		if len(r.events) > 0 {
-			e := r.events[0]
-			r.events[0] = rtspEvent{}
-			r.events = r.events[1:]
+		if e, ok := r.src.pop(); ok {
 			if e.disc {
 				return Frame{}, ErrDiscontinuity
 			}
 			return e.frame, nil
 		}
-		if r.err != nil {
-			return Frame{}, fmt.Errorf("ingest: rtsp: read %s: %w", Redact(r.rawURL), r.err)
+		if r.src.err != nil {
+			return Frame{}, fmt.Errorf("ingest: rtsp: read %s: %w", Redact(r.rawURL), r.src.err)
 		}
-		r.step()
+		r.src.step(context.Background())
 	}
 }
 
 // Kinds implements Reader: one entry per media of the session, 0 for the
 // media that are not converted.
-func (r *rtspPull) Kinds() []media.Kind { return append([]media.Kind(nil), r.kinds...) }
+func (r *rtspPull) Kinds() []media.Kind { return append([]media.Kind(nil), r.src.kinds...) }
 
 // Spec implements Reader.
 func (r *rtspPull) Spec() Spec { return r.spec }
@@ -502,25 +543,35 @@ func (r *rtspPull) Spec() Spec { return r.spec }
 // the RTP and RTCP packets the client dropped because they failed
 // authentication or were replays.
 func (r *rtspPull) Stats() map[string]uint64 {
-	out := r.frames.stats()
+	out := r.src.stats()
 	cs := r.cl.Stats()
-	out["lost_packets"] = r.n.lost.Load()
-	out["duplicate_packets"] = r.n.dups.Load() + cs.DupPackets
-	out["resets"] = r.n.resets.Load()
+	out["duplicate_packets"] += cs.DupPackets
 	out["reordered_packets"] = cs.Reordered
 	out["dropped_packets"] = cs.Dropped
-	out["skipped_packets"] = r.n.skippedPackets.Load()
-	out["restart_dropped_aus"] = r.n.restartDropped.Load()
-	out["foreign_sr"] = r.n.foreignSR.Load()
 	out["fallback_tcp"] = cs.FallbackTCP
 	out["reauth"] = cs.Reauth
 	out["resyncs"] = cs.Resyncs
 	out["unknown_channels"] = cs.UnknownChannels
 	out["server_requests"] = cs.ServerRequests
-	if r.srtp {
+	if r.src.srtp {
 		out["srtp_auth_failures"] = cs.SRTPAuthFailures
 		out["srtp_replays"] = cs.SRTPReplays
 	}
+	return out
+}
+
+// stats returns the source's counters: the rtpFrames counters, the packet
+// counters (loss is counted here, from the sequence numbers, and nowhere
+// else), the AUs the depacketizers dropped for size (oversize_aus), and one
+// skipped_track_<index>_<reason> per media that is not converted.
+func (r *rtpSource) stats() map[string]uint64 {
+	out := r.frames.stats()
+	out["lost_packets"] = r.n.lost.Load()
+	out["duplicate_packets"] = r.n.dups.Load()
+	out["resets"] = r.n.resets.Load()
+	out["skipped_packets"] = r.n.skippedPackets.Load()
+	out["restart_dropped_aus"] = r.n.restartDropped.Load()
+	out["foreign_sr"] = r.n.foreignSR.Load()
 	var oversize uint64
 	for _, t := range r.tracks {
 		if t == nil {

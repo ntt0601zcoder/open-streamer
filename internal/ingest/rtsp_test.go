@@ -512,10 +512,10 @@ func TestRTSPPullSSRCChange(t *testing.T) {
 	assert.True(t, firstVideo, "the new stream's first video AU is emitted")
 }
 
-// restartPull builds an rtspPull of an AAC track 0 and an H.264 track 1
+// restartPull builds the rtpSource of an AAC track 0 and an H.264 track 1
 // without a client, for driving handleRTP with chosen packets.
 type restartPull struct {
-	r        *rtspPull
+	r        *rtpSource
 	src      []rtsptest.TrackSource
 	vseq     uint16
 	aseq     uint16
@@ -532,13 +532,8 @@ func newRestartPull(t *testing.T) *restartPull {
 		{Index: 0, Codec: rtsp.CodecAAC, Payload: 97, ClockRate: src[1].ClockRate, AAC: src[1].AAC},
 		{Index: 1, Codec: rtsp.CodecH264, Payload: 96, ClockRate: 90000, ParamSets: src[0].ParamSets},
 	}}
-	r := &rtspPull{frames: newRTPFrames(desc, nil, &media.ConfigCache{}), restarted: map[int]bool{}}
-	r.tracks = make([]*rtspTrack, 2)
-	for _, m := range desc.Media {
-		d, err := rtsp.NewDepacketizer(m, 0)
-		require.NoError(t, err)
-		r.tracks[m.Index] = &rtspTrack{dep: d}
-	}
+	r := newRTPSource(desc, nil, nil)
+	require.NoError(t, r.setup(nil, &media.ConfigCache{}))
 	return &restartPull{r: r, src: src, arrival: rtpT0}
 }
 

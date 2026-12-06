@@ -39,7 +39,7 @@ func TestValidName(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("%q is an input scheme or reserved for one: a VOD name may not be one", name), err.Error())
 	}
 	assert.Equal(t, `"rtmp" is an input scheme or reserved for one: a VOD name may not be one`, ValidName("rtmp").Error())
-	for _, base := range []string{"copy", "file", "http", "https", "rtmp", "rtmps", "rtsp", "rtsps", "srt", "udp"} {
+	for _, base := range []string{"copy", "file", "http", "https", "publish", "rtmp", "rtmps", "rtsp", "rtsps", "srt", "udp"} {
 		assert.Contains(t, Reserved, base, "a base input scheme is reserved")
 	}
 }

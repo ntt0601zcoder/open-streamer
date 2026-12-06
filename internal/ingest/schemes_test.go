@@ -24,6 +24,13 @@ func TestSchemesReserved(t *testing.T) {
 		base, _ := splitScheme(scheme)
 		_, reserved := slices.BinarySearch(vod.Reserved, base)
 		assert.True(t, reserved, "%s is not in vod.Reserved", base)
+		// publish:// names no peer and no file, and parses only as exactly "publish://": nothing follows it for
+		// URL's rules to hide, so it is the one scheme shown as written.
+		if scheme == schemePublish {
+			assert.False(t, redact.NetworkScheme(scheme))
+			assert.Equal(t, publishURL, Redact(publishURL))
+			continue
+		}
 		assert.True(t, redact.NetworkScheme(scheme), "%s is no redact.NetworkScheme", scheme)
 		p, _ := parse(scheme + "://h/x.ts")
 		assert.Empty(t, p.vod, "%s took the VOD branch", scheme)

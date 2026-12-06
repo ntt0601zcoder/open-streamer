@@ -32,7 +32,7 @@ const (
 // Reserved holds the names no mount may have, sorted: every base scheme
 // ingest.Parse accepts, and the likely future input schemes (R-V3).
 var Reserved = []string{
-	"copy", "dash", "data", "file", "ftp", "hls", "http", "https", "mixer", "pipe", "rist", "rtmp", "rtmps", "rtp",
+	"copy", "dash", "data", "file", "ftp", "hls", "http", "https", "mixer", "pipe", "publish", "rist", "rtmp", "rtmps", "rtp",
 	"rtsp", "rtsps", "s3", "sftp", "srt", "tcp", "udp", "vod", "webrtc", "whip", "ws", "wss",
 }
 

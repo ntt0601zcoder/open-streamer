@@ -192,6 +192,9 @@ func (p parsed) checkOptions(in Input) error {
 	if in.Timeout < 0 {
 		return fmt.Errorf("invalid timeout %v", in.Timeout)
 	}
+	if p.scheme == schemePublish && (in.Program != 0 || len(in.PIDs) > 0 || in.Headers.Len() > 0) {
+		return errors.New("publish:// takes no program, pids or headers")
+	}
 	if (in.Program != 0 || len(in.PIDs) > 0) && !p.mpegTS() {
 		return errors.New("program and pids are for MPEG-TS inputs: udp, srt, http, https and a .ts VOD file")
 	}

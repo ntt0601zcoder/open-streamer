@@ -17,8 +17,8 @@ import (
 // forms included, sorted. file is among them although only ParseDev accepts
 // it: it stays reserved, so that no mount is named file.
 var inputSchemes = []string{
-	schemeCopy, schemeFile, schemeHTTP, schemeHTTPS, schemeRTMP, schemeRTMPS, schemeRTMPS + insecureSuffix,
-	schemeRTSP, schemeRTSPS, schemeRTSPS + insecureSuffix, schemeSRT, schemeUDP,
+	schemeCopy, schemeFile, schemeHTTP, schemeHTTPS, schemePublish, schemeRTMP, schemeRTMPS,
+	schemeRTMPS + insecureSuffix, schemeRTSP, schemeRTSPS, schemeRTSPS + insecureSuffix, schemeSRT, schemeUDP,
 }
 
 // Schemes returns every scheme Parse knows, in lower case, the +insecure forms included, sorted: those it accepts,
