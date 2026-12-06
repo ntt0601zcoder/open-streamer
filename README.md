@@ -2363,9 +2363,14 @@ userinfo`), at most once per stream (`inputs[1].url: publish:// is
 repeated`). It reads the publisher of its stream's name, whichever
 protocol it came on. It takes no `program`, `pids` or `headers`
 (`stream: check: inputs[0]: ingest: parse publish://: publish:// takes no
-program, pids or headers`); `timeout_sec` is accepted and the reader
-ignores it, as an RTMP listen input does: it never gives up on its own and
-waits for a publisher until the pipeline closes it. A stream of the config
+program, pids or headers`). `timeout_sec` works as on an RTMP listen
+input: the reader itself never gives up, but while no input of the stream
+is active, `timeout_sec` (10 s when absent) is its start deadline. When the
+deadline passes with no publisher, the input is reported failed
+(`input.failed` with `pipeline: start: no frame within the start timeout
+(10s)`) and goes on listening: the next publisher that sends still makes
+it active. While another input is active, a listening `publish://`
+input has no deadline. A stream of the config
 with `publish://` needs `sessions.token_secret` (`inputs[0].url:
 publish:// needs sessions.token_secret`), since its publishers always take
 a token.

@@ -2893,9 +2893,11 @@ M6.5's rulings are in its plan (and X13 in
 Facts the code settled while it ran, beyond the rulings (the controller's
 rulings of 2026-12-06):
 
-- **`timeout_sec` on `publish://`** is accepted and ignored, as on an RTMP
-  listen input: the reader has no start budget of its own and waits for a
-  publisher until the pipeline closes it. A malformed form is
+- **`timeout_sec` on `publish://`** works as on an RTMP listen input: the
+  reader ignores it and has no start budget of its own, and the pipeline
+  uses it as the passive input's start deadline while no input is active;
+  when it passes with no publisher, `input.failed` reports "start timeout"
+  and the input keeps listening. A malformed form is
   `ingest: parse: a publish input is exactly publish://, in lower case,
   with no host, path, query or userinfo`, and an option is `stream: check:
   inputs[0]: ingest: parse publish://: publish:// takes no program, pids
