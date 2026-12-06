@@ -2891,7 +2891,7 @@ M6.5's rulings are in its plan (and X13 in
 - R-TP20: failover with `publish://` is the existing fail-over to a backup input and fail-back.
 
 Facts the code settled while it ran, beyond the rulings (the controller's
-rulings of 2026-12-06):
+rulings of 2026-12-06, and one of Task 8, the last below):
 
 - **`timeout_sec` on `publish://`** works as on an RTMP listen input: the
   reader ignores it and has no start budget of its own, and the pipeline
@@ -2925,7 +2925,8 @@ rulings of 2026-12-06):
   are inherited with `outputs` and replaced by a stream that writes
   `outputs`.
 - **A prefix template's `outputs.play_auth`** needs
-  `sessions.token_secret`, as `publish_auth` does.
+  `sessions.token_secret`, as `publish_auth` does (not one of the rulings
+  of 2026-12-06: the controller's ruling during Task 8, fix 14cfd58).
 
 Peers, measured by Task 0 on 2026-12-06 (on the host ffmpeg 8.0.1; in
 `osv2-ci-peers:m4a` ffmpeg 6.1.1, GStreamer 1.24.2 and VLC 3.0.20; each run

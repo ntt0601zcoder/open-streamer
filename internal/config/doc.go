@@ -147,9 +147,10 @@
 // ("templates[0] (cams).max_streams: an open template needs a cap (1 to
 // 1000)"), and an entry with any is left out. Then each stream is checked
 // resolved against the template it names: an unknown name is refused
-// (streams[3] (cam): template: no template named "camz"), so a config that
-// removes a template some stream names fails, and a stream naming an entry
-// that was left out is told so (template: cams was left out). The
+// (streams[3] (cam): line 41: template: no template named "camz", the
+// entry's line before the text), so a config that removes a template some
+// stream names fails, and a stream naming an entry that was left out is
+// told so (streams[3] (cam): line 41: template: cams was left out). The
 // cross-unit rules (1 to 8 inputs, a watermark or encoded audio needing
 // renditions, play_auth and a publish:// input needing the token secret)
 // are checked on the resolved stream. A template's secrets are masked by

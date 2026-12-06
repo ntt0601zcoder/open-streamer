@@ -2312,11 +2312,12 @@ needs none of the rest. A template with `prefixes` also:
 `publish_auth` and `max_streams` on a template without prefixes are
 refused (`templates[0] (t).publish_auth: needs prefixes`). A stream's
 `template` must name a template of the same config (`streams[3] (cam):
-template: no template named "camz"`), so a config that removes a template
+line …: template: no template named "camz"`, a stream's error carrying
+its line), so a config that removes a template
 some stream names is refused (422), with an error per such stream. At the
 start a template that fails its checks is left out and reported in
 `load_errors`, and so is every stream that names it (`streams[3] (cam):
-template: cams was left out`), as a bad stream entry is.
+line …: template: cams was left out`), as a bad stream entry is.
 
 There is no templates route: edit the section through
 [`/api/v1/config`](#the-api), like every section. It applies without a
@@ -2398,9 +2399,12 @@ RTMP's app and stream key joined, SRT's stream ID resource, RTSP's
   stream **of the whole path joined by `-`**: `cams/cam1` is `cams-cam1`,
   `x/hd/cam9` (prefix `x/hd`) is `x-hd-cam9`. The name must be a stream
   name (`^[a-z0-9][a-z0-9-]{0,62}$`), or the path is unknown. A runtime
-  stream of that template, or a configured stream whose `template` is that
-  template, takes the publisher; any other stream of that name makes the
-  publish `taken`; with no stream of that name, a runtime stream is made.
+  stream of that template, or an enabled configured stream whose
+  `template` is that template, takes the publisher, as long as its
+  resolved inputs hold `publish://`; any other stream of that name (one
+  without `publish://`, of another template, or a disabled configured
+  one) makes the publish `taken`; with no stream of that name, a runtime
+  stream is made.
 
 Since a prefix segment holds no `-` and no two prefixes overlap, a name
 belongs to one template only: a token for `private-cam1` cannot publish
