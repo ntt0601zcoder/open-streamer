@@ -1,0 +1,1601 @@
+package docs_test
+
+// The docs lint (R-DC4, R-DC5 and the M6c pre-flight rulings C4 to C10).
+// Each rule runs on every page of docs.Source() and on its fixture pages
+// under testdata/lint/<rule>/: every page under bad/ must break the rule
+// with the message the test names for it, and no page under ok/ may break
+// it. A fixture's path below bad/ or ok/ stands for its path below docs/.
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/ntt0601zcoder/open-streamer/docs"
+	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+)
+
+// problem is one finding of a rule: the file's line number (0 for the
+// page as a whole) and what is wrong.
+type problem struct {
+	line int
+	msg  string
+}
+
+// rule checks one page.
+type rule func(p page) []problem
+
+// lintSource runs r on every page of docs.Source() and reports each
+// problem as "page:line: message".
+func lintSource(t *testing.T, r rule) {
+	t.Helper()
+	for _, p := range loadPages(t) {
+		for _, pr := range r(p) {
+			t.Errorf("%s:%d: %s", p.path, pr.line, pr.msg)
+		}
+	}
+}
+
+// lintFixtures runs r on the fixture pages of testdata/lint/<name>/. Each
+// page under bad/ must have a problem whose message holds want[its path],
+// and want must name every bad page and no other; no page under ok/ may
+// have a problem.
+func lintFixtures(t *testing.T, name string, r rule, want map[string]string) {
+	t.Helper()
+	dir := filepath.Join("testdata", "lint", name)
+	bad := readPages(t, os.DirFS(filepath.Join(dir, "bad")))
+	ok := readPages(t, os.DirFS(filepath.Join(dir, "ok")))
+	if len(bad) == 0 || len(ok) == 0 {
+		t.Fatalf("%s: a rule needs bad and ok fixtures (%d bad, %d ok)", dir, len(bad), len(ok))
+	}
+	seen := map[string]bool{}
+	for _, p := range bad {
+		seen[p.path] = true
+		w, has := want[p.path]
+		if !has {
+			t.Errorf("%s/bad/%s: the test names no expected problem for it", dir, p.path)
+			continue
+		}
+		probs := r(p)
+		if !slices.ContainsFunc(probs, func(pr problem) bool { return strings.Contains(pr.msg, w) }) {
+			t.Errorf("%s/bad/%s: no problem holding %q; got %v", dir, p.path, w, probs)
+		}
+	}
+	for path := range want {
+		if !seen[path] {
+			t.Errorf("%s/bad/%s: expected, but no such fixture", dir, path)
+		}
+	}
+	for _, p := range ok {
+		for _, pr := range r(p) {
+			t.Errorf("%s/ok/%s:%d: %s", dir, p.path, pr.line, pr.msg)
+		}
+	}
+}
+
+// --- Front matter (TestFrontMatter) and slugs (TestSlugs) ---
+
+// frontKeys are the front matter keys a page may set (R-DC4).
+var frontKeys = []string{"title", "description", "type", "weight", "audience", "stub", "edit", "version", "date"}
+
+// audiences are the home page's paths.
+var audiences = []string{"users", "operators", "developers"}
+
+// sectionTypes are the types each section allows (R-DC4). Build enforces
+// the same table (M6c's C15: both run on the same sources in CI).
+var sectionTypes = map[string][]string{
+	"getting-started": {"tutorial"},
+	"tutorials":       {"tutorial"},
+	"how-to":          {"how-to"},
+	"concepts":        {"concept"},
+	"reference":       {"reference"},
+	"contribute":      {"how-to", "concept", "reference"},
+	"releases":        {"release"},
+}
+
+// allowedTypes returns the types the page at rel may have.
+func allowedTypes(rel string) []string {
+	if rel == "index.md" || path.Base(rel) == "_index.md" {
+		return []string{"landing"}
+	}
+	section, _, ok := strings.Cut(rel, "/")
+	if !ok {
+		return nil
+	}
+	return sectionTypes[section]
+}
+
+var dateRE = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+
+// frontMatter is TestFrontMatter's rule. A release page has a version, and
+// a date unless its version is "unreleased" (C10); no other page has
+// either.
+func frontMatter(p page) []problem {
+	if p.front == nil {
+		return []problem{{1, "no front matter: the page must open with a --- block"}}
+	}
+	var out []problem
+	add := func(format string, a ...any) { out = append(out, problem{1, fmt.Sprintf(format, a...)}) }
+	for k := range p.front {
+		if !slices.Contains(frontKeys, k) {
+			add("front matter key %q is not one of %v", k, frontKeys)
+		}
+	}
+	for _, k := range []string{"title", "description"} {
+		if s, _ := p.front[k].(string); strings.TrimSpace(s) == "" {
+			add("front matter %s is missing or empty", k)
+		}
+	}
+	typ, _ := p.front["type"].(string)
+	if allowed := allowedTypes(p.path); !slices.Contains(allowed, typ) {
+		add("type %q is not allowed here: want one of %v", typ, allowed)
+	}
+	if w, has := p.front["weight"]; has {
+		if _, ok := w.(int); !ok {
+			add("weight %v is not an integer", w)
+		}
+	}
+	if a, has := p.front["audience"]; has {
+		list, ok := a.([]any)
+		if !ok || len(list) == 0 {
+			add("audience must be a non-empty list of %v", audiences)
+		}
+		for _, v := range list {
+			if s, _ := v.(string); !slices.Contains(audiences, s) {
+				add("audience %v is not one of %v", v, audiences)
+			}
+		}
+	}
+	if s, has := p.front["stub"]; has {
+		if _, ok := s.(bool); !ok {
+			add("stub %v is not true or false", s)
+		}
+	}
+	if e, has := p.front["edit"]; has {
+		if s, _ := e.(string); !strings.HasPrefix(s, "https://") {
+			add("edit must be an https address")
+		}
+	}
+	version, hasVersion := p.front["version"]
+	date, hasDate := p.front["date"]
+	if typ != "release" {
+		if hasVersion || hasDate {
+			add("only a release page has a version or a date")
+		}
+		return out
+	}
+	v, _ := version.(string)
+	switch {
+	case v == "":
+		add("a release page needs a version")
+	case v == "unreleased" && hasDate:
+		add("the unreleased page has no date")
+	case v != "unreleased":
+		d := fmt.Sprint(date)
+		if t, ok := date.(time.Time); ok {
+			d = t.Format(time.DateOnly)
+		}
+		if _, err := time.Parse(time.DateOnly, d); !hasDate || !dateRE.MatchString(d) || err != nil {
+			add("a release page needs a date as YYYY-MM-DD")
+		}
+	}
+	return out
+}
+
+func TestFrontMatter(t *testing.T) {
+	lintSource(t, frontMatter)
+	lintFixtures(t, "front-matter", frontMatter, map[string]string{
+		"how-to/no-front-matter.md":       "no front matter",
+		"how-to/no-title.md":              "title is missing",
+		"how-to/empty-description.md":     "description is missing",
+		"how-to/wrong-type.md":            `type "concept" is not allowed`,
+		"how-to/unknown-key.md":           `key "tags"`,
+		"how-to/bad-audience.md":          "audience admins",
+		"how-to/bad-weight.md":            "not an integer",
+		"how-to/has-version.md":           "only a release page",
+		"how-to/_index.md":                `type "how-to" is not allowed`,
+		"releases/v2.0.0.md":              "needs a date",
+		"releases/v2.0.1.md":              "needs a date",
+		"releases/unreleased.md":          "has no date",
+		"releases/no-version.md":          "needs a version",
+		"concepts/http-edit.md":           "https address",
+		"concepts/stub-not-bool.md":       "not true or false",
+		"getting-started/how-to-typed.md": `type "how-to" is not allowed`,
+	})
+}
+
+// TestFrontMatterBroken: a front matter that is not closed, or is not a
+// mapping, fails to load.
+func TestFrontMatterBroken(t *testing.T) {
+	for _, src := range []string{"---\ntitle: x\n", "---\n- a\n---\nbody\n"} {
+		if _, err := parsePage("how-to/x.md", []byte(src)); err == nil {
+			t.Errorf("%q parsed", src)
+		}
+	}
+	p, err := parsePage("how-to/x.md", []byte("---\n---\nbody\n"))
+	if err != nil || len(p.front) != 0 || p.first != 3 {
+		t.Errorf("an empty front matter: %+v, %v", p, err)
+	}
+}
+
+var (
+	slugRE    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	releaseRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+)
+
+// slugProblem is TestSlugs' rule (R-DC2) for the file at rel: every
+// directory and the file's name without its extension is a slug, except
+// index.md at the top, every _index.md, and releases/<tag>.md.
+func slugProblem(rel string) string {
+	segs := strings.Split(rel, "/")
+	for i, s := range segs {
+		last := i == len(segs)-1
+		name := s
+		if last {
+			name = strings.TrimSuffix(s, path.Ext(s))
+		}
+		switch {
+		case last && rel == "index.md", last && s == "_index.md" && i > 0:
+		case last && i == 1 && segs[0] == "releases" && path.Ext(s) == ".md" && releaseRE.MatchString(name):
+		case !slugRE.MatchString(name):
+			return fmt.Sprintf("%q is not a slug (lower-case words joined by single hyphens)", s)
+		}
+	}
+	return ""
+}
+
+func TestSlugs(t *testing.T) {
+	walk := func(fsys fs.FS, each func(rel string)) {
+		t.Helper()
+		err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				each(name)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	walk(docs.Source(), func(rel string) {
+		if msg := slugProblem(rel); msg != "" {
+			t.Errorf("%s: %s", rel, msg)
+		}
+	})
+	want := map[string]string{
+		"how-to/Enable-TLS.md":     `"Enable-TLS.md"`,
+		"how-to/enable_tls.md":     `"enable_tls.md"`,
+		"how-to/enable--tls.md":    `"enable--tls.md"`,
+		"How-To/x.md":              `"How-To"`,
+		"releases/v2.0.md":         `"v2.0.md"`,
+		"releases/v2.0.0-.md":      `"v2.0.0-.md"`,
+		"how-to/v2.0.0.md":         `"v2.0.0.md"`,
+		"how-to/sub/_index_x.md":   `"_index_x.md"`,
+		"_index.md":                `"_index.md"`,
+		"concepts/img/Diagram.svg": `"Diagram.svg"`,
+	}
+	seen := 0
+	walk(os.DirFS("testdata/lint/slugs/bad"), func(rel string) {
+		seen++
+		if w, ok := want[rel]; !ok {
+			t.Errorf("slugs/bad/%s: the test names no expected problem for it", rel)
+		} else if got := slugProblem(rel); !strings.Contains(got, w) {
+			t.Errorf("slugs/bad/%s: problem %q, want one holding %q", rel, got, w)
+		}
+	})
+	if seen != len(want) {
+		t.Errorf("slugs/bad holds %d fixtures, want %d", seen, len(want))
+	}
+	walk(os.DirFS("testdata/lint/slugs/ok"), func(rel string) {
+		if msg := slugProblem(rel); msg != "" {
+			t.Errorf("slugs/ok/%s: %s", rel, msg)
+		}
+	})
+}
+
+// --- Code blocks (TestFencesHaveLanguage) ---
+
+// fenceInfos are the info strings a fence may have (R-DC4).
+var fenceInfos = []string{
+	"sh", "yaml config", "yaml fragment", "yaml stream", "yaml other",
+	"json", "json stream", "text", "http", "go", "ini", "console",
+}
+
+// fenceLanguages is TestFencesHaveLanguage's rule: every fence has an info
+// string from fenceInfos, is closed and is indented less than 4 spaces,
+// and no "~~~" fence is used, since pkg/markdown renders those as text
+// (C8).
+func fenceLanguages(p page) []problem {
+	var out []problem
+	list, in := scanFences(p)
+	for _, f := range list {
+		info := strings.Join(strings.Fields(f.info), " ")
+		switch {
+		case info == "yaml":
+			out = append(out, problem{f.line, "a yaml fence names its kind: yaml config, fragment, stream or other"})
+		case !slices.Contains(fenceInfos, info):
+			out = append(out, problem{f.line, fmt.Sprintf("fence info %q is not one of %q", f.info, fenceInfos)})
+		}
+		if f.unclosed {
+			out = append(out, problem{f.line, "the fence is never closed"})
+		}
+		if f.indent >= 4 {
+			out = append(out, problem{f.line, "a fence indented 4 or more spaces renders as text: indent it less"})
+		}
+	}
+	for i, l := range p.lines {
+		if in[i] == outside && strings.HasPrefix(strings.TrimLeft(unquote(l), " \t"), "~~~") {
+			out = append(out, problem{p.lineNo(i), "a ~~~ fence is not supported: open it with three backticks"})
+		}
+	}
+	return out
+}
+
+func TestFencesHaveLanguage(t *testing.T) {
+	lintSource(t, fenceLanguages)
+	lintFixtures(t, "fences", fenceLanguages, map[string]string{
+		"how-to/no-language.md":         `fence info ""`,
+		"how-to/python.md":              `fence info "python"`,
+		"how-to/yaml-alone.md":          "names its kind",
+		"how-to/yaml-unknown.md":        `fence info "yaml file"`,
+		"how-to/sh-extra.md":            `fence info "sh session"`,
+		"how-to/unclosed.md":            "never closed",
+		"how-to/tilde.md":               "~~~ fence",
+		"how-to/indented-fence.md":      "indented 4 or more spaces",
+		"how-to/callout-no-language.md": `fence info ""`,
+	})
+}
+
+// --- Raw HTML (TestNoRawHTML) ---
+
+var (
+	tagStartRE    = regexp.MustCompile(`^<[A-Za-z/!?]`)
+	autolinkRE    = regexp.MustCompile(`^<https://[^\s<>]*>`)
+	placeholderAt = regexp.MustCompile(`^<([a-z][a-z0-9-]*)>`)
+)
+
+// rawHTML is TestNoRawHTML's rule: no "<" that starts a tag outside code.
+// An https autolink, a placeholder of the style guide's table and a "<"
+// escaped with a backslash are not tags.
+func rawHTML(p page) []problem {
+	var out []problem
+	for _, l := range proseLines(p) {
+		s := l.text
+		for i := 0; i < len(s); i++ {
+			if s[i] != '<' || (i > 0 && s[i-1] == '\\') || !tagStartRE.MatchString(s[i:]) {
+				continue
+			}
+			rest := s[i:]
+			if autolinkRE.MatchString(rest) {
+				continue
+			}
+			if m := placeholderAt.FindStringSubmatch(rest); m != nil && isPlaceholder(m[1]) {
+				continue
+			}
+			end := strings.IndexByte(rest, '>')
+			if end < 0 || end > 40 {
+				end = min(len(rest), 40) - 1
+			}
+			out = append(out, problem{l.line, fmt.Sprintf("raw HTML %q outside code", rest[:end+1])})
+		}
+	}
+	return out
+}
+
+func TestNoRawHTML(t *testing.T) {
+	lintSource(t, rawHTML)
+	lintFixtures(t, "raw-html", rawHTML, map[string]string{
+		"how-to/script.md":     `"<script>"`,
+		"how-to/div.md":        `"<div class=\"x\">"`,
+		"how-to/comment.md":    `"<!-- hidden -->"`,
+		"how-to/closing.md":    `"</p>"`,
+		"how-to/self-close.md": `"<br/>"`,
+		"how-to/not-a-ph.md":   `"<secret>"`,
+	})
+}
+
+// --- Placeholders and example values (TestExampleValues) ---
+
+// docsIterations is the iteration count of <password-hash> and of every
+// config the docs tests parse (config.Options.RequiredIterations).
+const docsIterations = 1000
+
+// docsConfigFile is where the docs tests say the config file lives, for
+// config.CheckPaths: the install layout's (R-DC5).
+const docsConfigFile = "/etc/openstreamer/openstreamer.yaml"
+
+// placeholders maps each placeholder of the style guide's table to the
+// value the docs tests substitute for it (R-DC4).
+var placeholders = map[string]string{
+	"<password-hash>":  auth.NewHash("docs-example-pw", []byte("docs-example-salt"), docsIterations).String(),
+	"<password>":       "docs-example-pw",
+	"<user>":           "ops",
+	"<token>":          "docs-example-token",
+	"<token-secret>":   strings.Repeat("k", 32),
+	"<srt-passphrase>": "docs-example-passphrase",
+	"<hook-secret>":    strings.Repeat("w", 32),
+	"<header-value>":   "Bearer docs-example",
+	"<version>":        "v2.0.0",
+	"<sha256>":         strings.Repeat("0", 64),
+	"<arch>":           "amd64",
+	"<stream>":         "demo",
+	"<name>":           "demo",
+	"<mount>":          "movies",
+	"<path>":           "clips/a.mp4",
+	"<label>":          "720p",
+	"<app>":            "live",
+	"<prefix>":         "cams",
+	"<seg>":            "cam1",
+	"<id>":             "s1",
+	"<file>":           "index.m3u8",
+	"<scheme>":         "rtmp",
+}
+
+// isPlaceholder reports whether <word> is in the placeholder table.
+func isPlaceholder(word string) bool {
+	_, ok := placeholders["<"+word+">"]
+	return ok
+}
+
+// substitute replaces every placeholder of s by its value.
+func substitute(s string) string {
+	pairs := make([]string, 0, 2*len(placeholders))
+	for k, v := range placeholders {
+		pairs = append(pairs, k, v)
+	}
+	return strings.NewReplacer(pairs...).Replace(s)
+}
+
+// The example values of R-DC5 and C4 (the style guide's example-values
+// table, TestPlaceholdersMatchStyleGuide).
+var (
+	allowedNets  = []string{"192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "233.252.0.0/24", "2001:db8::/32"}
+	allowedAddrs = []string{"127.0.0.1", "::1", "0.0.0.0", "::"}
+	allowedHosts = []string{"localhost", "example.net", "example.com", "example.org"}
+	projectURLs  = []string{"https://github.com/ntt0601zcoder/open-streamer", "https://ntt0601zcoder.github.io/open-streamer/"}
+	installPaths = []string{
+		"/etc/openstreamer/", "/var/lib/openstreamer/", "/srv/media/", "/usr/local/bin/",
+		"/usr/local/lib/openstreamer/", "/etc/systemd/system/openstreamer.service", "/dev/null",
+	}
+	urlPaths     = []string{"/api/v1/", "/live/", "/dvr/", "/console/", "/docs/", "/metrics", "/healthz", "/debug/pprof/"}
+	refusedPaths = []string{"/home/", "/Users/", "/root/", "~/", `C:\`}
+)
+
+// exampleValueKinds is the example-values table by its first column.
+func exampleValueKinds() map[string][]string {
+	return map[string][]string{
+		"Networks":      allowedNets,
+		"Addresses":     allowedAddrs,
+		"Hosts":         allowedHosts,
+		"Project URLs":  projectURLs,
+		"File paths":    installPaths,
+		"URL paths":     urlPaths,
+		"Refused paths": refusedPaths,
+	}
+}
+
+// noHostSchemes are the URL schemes whose authority names no host:
+// copy:// names a stream, publish:// has none, file:// is a path, and
+// movies:// is the VOD mount that <mount> stands for. A VOD URL is written
+// as <mount>://<path>, which no scheme pattern matches, or with the movies
+// mount; under any other scheme the authority is judged as a host.
+var noHostSchemes = []string{"copy", "publish", "file", "movies"}
+
+// valueLine is one line of text the value rules read.
+type valueLine struct {
+	line  int
+	text  string
+	curl  bool // part of a curl command
+	fence int  // the fence the line belongs to, counted from 1; 0 outside fences
+}
+
+var (
+	linkDestRE = regexp.MustCompile(`\]\([^)\s]*\)`)
+	autolinkIn = regexp.MustCompile(`<https://[^\s<>]*>`)
+)
+
+// valueText returns the text the value rules read (R-DC4's "What the value
+// rules read"): all is every body line and the title and description; free
+// is all with the destinations of prose links and autolinks removed (C5);
+// code is the code spans and the fence bodies. The rows of the style
+// guide's example-values table are left out: they are the rules' own
+// definitions.
+func valueText(p page) (all, free, code []valueLine) {
+	skip := map[int]bool{}
+	if p.path == "contribute/style-guide.md" {
+		for _, t := range tables(p) {
+			if slices.Contains(t.under, "Example values") {
+				for l := t.line; l <= t.line+1+len(t.rows); l++ {
+					skip[l] = true
+				}
+			}
+		}
+	}
+	for _, k := range []string{"title", "description"} {
+		if s, ok := p.front[k].(string); ok {
+			all = append(all, valueLine{line: 1, text: s, curl: strings.Contains(s, "curl")})
+			free = append(free, all[len(all)-1])
+		}
+	}
+	_, in := scanFences(p)
+	curl, continued := false, false
+	inside, quoted, fenceNo := false, false, 0
+	for i, l := range p.lines {
+		n := p.lineNo(i)
+		if skip[n] {
+			continue
+		}
+		switch in[i] {
+		case fenceLine:
+			curl, continued = false, false
+			if inside = !inside; inside {
+				fenceNo++
+				quoted = unquote(l) != l
+			}
+		case codeLine:
+			if quoted {
+				l = unquote(l)
+			}
+			curl = strings.Contains(l, "curl") || continued && curl
+			continued = strings.HasSuffix(strings.TrimSpace(l), `\`)
+			v := valueLine{line: n, text: l, curl: curl, fence: fenceNo}
+			all, free, code = append(all, v), append(free, v), append(code, v)
+		default:
+			c := strings.Contains(l, "curl")
+			all = append(all, valueLine{line: n, text: l, curl: c})
+			stripped := autolinkIn.ReplaceAllString(linkDestRE.ReplaceAllString(l, "]()"), "<>")
+			free = append(free, valueLine{line: n, text: stripped, curl: c})
+			for _, s := range spans(l) {
+				code = append(code, valueLine{line: n, text: s, curl: strings.Contains(s, "curl")})
+			}
+		}
+	}
+	return all, free, code
+}
+
+// exampleValues is TestExampleValues' rule. A generated page (edit set)
+// gets the IP, host and secret rules only (R-DC4).
+func exampleValues(p page) []problem {
+	all, free, code := valueText(p)
+	generated := isGenerated(p)
+	var out []problem
+	add := func(line int, format string, a ...any) {
+		out = append(out, problem{line, fmt.Sprintf(format, a...)})
+	}
+	for _, v := range all {
+		for _, msg := range ipProblems(v.text) {
+			add(v.line, "%s", msg)
+		}
+		for _, msg := range secretProblems(v) {
+			add(v.line, "%s", msg)
+		}
+		if generated {
+			continue
+		}
+		for _, msg := range pathProblems(v.text) {
+			add(v.line, "%s", msg)
+		}
+		for _, m := range placeholderRE.FindAllStringSubmatch(v.text, -1) {
+			if !isPlaceholder(m[1]) {
+				add(v.line, "placeholder <%s> is not in the style guide's placeholder table", m[1])
+			}
+		}
+	}
+	for _, v := range free {
+		for _, msg := range longTokenProblems(v.text) {
+			add(v.line, "%s", msg)
+		}
+	}
+	for _, v := range code {
+		for _, msg := range hostProblems(v.text) {
+			add(v.line, "%s", msg)
+		}
+	}
+	out = append(out, keyProblems(code)...)
+	return out
+}
+
+// placeholderRE is an angle-bracket word, escaped or not: "<stream>" or
+// "\<stream\>".
+var placeholderRE = regexp.MustCompile(`\\?<([A-Za-z][A-Za-z0-9_.-]*)\\?>`)
+
+var (
+	ipv4RE = regexp.MustCompile(`[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?:/[0-9]{1,2})?`)
+	ipv6RE = regexp.MustCompile(`[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:/[0-9]{1,3})?`)
+)
+
+// wordByte reports whether c is a letter, a digit or "_".
+func wordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// ipProblems names the IP addresses and networks of s outside the allowed
+// ones. Each candidate goes through net.ParseIP or net.ParseCIDR; one
+// that does not parse is no address.
+func ipProblems(s string) []string {
+	var out []string
+	for _, loc := range ipv4RE.FindAllStringIndex(s, -1) {
+		before, after := byte(' '), byte(' ')
+		if loc[0] > 0 {
+			before = s[loc[0]-1]
+		}
+		if loc[1] < len(s) {
+			after = s[loc[1]]
+		}
+		if wordByte(before) || before == '.' || after >= '0' && after <= '9' ||
+			after == '.' && loc[1]+1 < len(s) && s[loc[1]+1] >= '0' && s[loc[1]+1] <= '9' {
+			continue
+		}
+		if msg := ipProblem(s[loc[0]:loc[1]]); msg != "" {
+			out = append(out, msg)
+		}
+	}
+	for _, loc := range ipv6RE.FindAllStringIndex(s, -1) {
+		if loc[0] > 0 && wordByte(s[loc[0]-1]) || loc[1] < len(s) && wordByte(s[loc[1]]) {
+			continue
+		}
+		c := strings.TrimRight(s[loc[0]:loc[1]], ".")
+		if strings.HasSuffix(c, ":") && !strings.HasSuffix(c, "::") {
+			c = c[:len(c)-1]
+		}
+		if msg := ipProblem(c); msg != "" {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+// ipProblem judges one candidate: "" when it is no address or an allowed
+// one.
+func ipProblem(c string) string {
+	if strings.Contains(c, "/") {
+		ip, n, err := net.ParseCIDR(c)
+		if err != nil {
+			return ""
+		}
+		ones, bits := n.Mask.Size()
+		for _, a := range allowedNets {
+			_, an, _ := net.ParseCIDR(a)
+			aOnes, aBits := an.Mask.Size()
+			if aBits == bits && ones >= aOnes && an.Contains(ip) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("network %s is not in a documentation range", c)
+	}
+	ip := net.ParseIP(c)
+	if ip == nil {
+		return ""
+	}
+	for _, a := range allowedAddrs {
+		if ip.Equal(net.ParseIP(a)) && strings.Contains(a, ":") == strings.Contains(c, ":") {
+			return ""
+		}
+	}
+	for _, a := range allowedNets {
+		_, an, _ := net.ParseCIDR(a)
+		if an.Contains(ip) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("address %s is not in a documentation range", c)
+}
+
+var (
+	pathRE = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`>|])(/[^\\s\"'`)\\],;|]*)")
+	// homeRE is a home directory anywhere it is not part of a longer path
+	// segment or name: file:///home/x, 2>/root/x and x|/home/x included.
+	homeRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])(/home/|/Users/|/root/)`)
+	// fileURLRE is a URL with an empty authority, scheme:///p, read as the
+	// path /p.
+	fileURLRE = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://(/[^\\s\"'`)\\],;|]*)")
+	tildeRE   = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`])~/")
+	driveRE   = regexp.MustCompile(`(?:^|[^A-Za-z0-9])[A-Za-z]:\\`)
+	// cidrSuffixRE is a network's prefix length, as in 2001:db8::/48.
+	cidrSuffixRE = regexp.MustCompile(`^/[0-9]{1,3}$`)
+)
+
+// pathProblems names the absolute paths of s outside the install layout
+// and the server's URL paths (R-DC5, C7), and every home directory, "~/"
+// and drive letter. A home directory is found anywhere it is not part of a
+// longer name; a URL with an empty authority (file:///p) is judged as its
+// path.
+func pathProblems(s string) []string {
+	var out []string
+	if tildeRE.MatchString(s) {
+		out = append(out, "a ~/ path is refused: use the install layout")
+	}
+	if m := driveRE.FindString(s); m != "" {
+		out = append(out, "a drive letter path is refused: use the install layout")
+	}
+	for _, m := range homeRE.FindAllStringSubmatchIndex(s, -1) {
+		end := m[3] + strings.IndexAny(s[m[3]:]+" ", " \t\"'`)],;|")
+		out = append(out, fmt.Sprintf("path %s is in a home directory: use the install layout", s[m[2]:end]))
+	}
+	cands := pathRE.FindAllStringSubmatch(s, -1)
+	cands = append(cands, fileURLRE.FindAllStringSubmatch(s, -1)...)
+	for _, m := range cands {
+		c := strings.TrimRight(m[1], ".:")
+		if strings.HasPrefix(c, "//") || c == "/" || cidrSuffixRE.MatchString(c) || homeRE.MatchString(c) {
+			continue
+		}
+		ok := slices.ContainsFunc(slices.Concat(installPaths, urlPaths), func(a string) bool {
+			return c == a || c == strings.TrimSuffix(a, "/") || strings.HasSuffix(a, "/") && strings.HasPrefix(c, a)
+		})
+		if !ok {
+			out = append(out, fmt.Sprintf("path %s is outside the install layout and the server's URL paths", c))
+		}
+	}
+	return out
+}
+
+// urlPart is a URL found in text.
+type urlPart struct {
+	full, scheme, userinfo, host string
+}
+
+var urlRE = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.-]*)://([^\\s\"'`]*)")
+
+// urls returns the URLs of s.
+func urls(s string) []urlPart {
+	ms := urlRE.FindAllStringSubmatch(s, -1)
+	out := make([]urlPart, 0, len(ms))
+	for _, m := range ms {
+		u := urlPart{full: m[0], scheme: strings.ToLower(m[1])}
+		auth := m[2]
+		if i := strings.IndexAny(auth, "/?#"); i >= 0 {
+			auth = auth[:i]
+		}
+		auth = strings.TrimRight(auth, ")>].,;")
+		if i := strings.LastIndexByte(auth, '@'); i >= 0 {
+			u.userinfo, auth = auth[:i], auth[i+1:]
+		}
+		switch {
+		case strings.HasPrefix(auth, "["):
+			if i := strings.IndexByte(auth, ']'); i > 0 {
+				auth = auth[1:i]
+			}
+		case strings.Count(auth, ":") == 1:
+			auth, _, _ = strings.Cut(auth, ":")
+		}
+		u.host = strings.TrimSuffix(strings.ToLower(auth), ".")
+		out = append(out, u)
+	}
+	return out
+}
+
+var hostPortRE = regexp.MustCompile("(?:^|[\\s\"'(=\\[,@`])([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+):[0-9]{1,5}(?:[^0-9.]|$)")
+
+// hostProblems names the hosts of code text s that are not example hosts
+// (R-DC5, C4): in a URL of any scheme but noHostSchemes, outside the
+// project's URL prefixes, and in a host and port. Only a dotted name, an IP
+// address or localhost is a host, and an IP address is ipProblems' to
+// judge.
+func hostProblems(s string) []string {
+	var out []string
+	for _, u := range urls(s) {
+		if slices.Contains(noHostSchemes, u.scheme) ||
+			slices.ContainsFunc(projectURLs, func(p string) bool { return strings.HasPrefix(u.full, p) }) {
+			continue
+		}
+		if msg := hostProblem(u.host); msg != "" {
+			out = append(out, msg)
+		}
+	}
+	for _, m := range hostPortRE.FindAllStringSubmatch(s, -1) {
+		if msg := hostProblem(strings.ToLower(m[1])); msg != "" {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+// hostProblem judges one host.
+func hostProblem(host string) string {
+	if host == "" || strings.Contains(host, "<") || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
+		return ""
+	}
+	for _, a := range allowedHosts {
+		if host == a || strings.HasSuffix(host, "."+a) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("host %s is not an example host (example.net, example.com, example.org)", host)
+}
+
+var (
+	pemRE  = regexp.MustCompile(`-----BEGIN`)
+	hashRE = regexp.MustCompile(`pbkdf2-sha256\$[0-9]+\$([^$\s]*)`)
+	// pairRE is a name=value pair: a URL query's, a flag's or a shell
+	// assignment's.
+	pairRE = regexp.MustCompile("(?:^|[^A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*)=([^\\s&\"'`)\\],;]*)")
+	// keyRE is a YAML or JSON key and its value, quoted or not.
+	keyRE    = regexp.MustCompile("(?:^|[\\s{,\\[-])[\"']?([A-Za-z][A-Za-z0-9_-]*)[\"']?[ \t]*:[ \t]*[\"']?(\\$\\{[A-Za-z_]\\w*\\}|[^\\s\"',}\\]#]*)")
+	basicRE  = regexp.MustCompile(`\bBasic\s+([A-Za-z0-9+/]+={0,2})(?:[^A-Za-z0-9+/=]|$)`)
+	authzRE  = regexp.MustCompile("(?i)\\bauthorization[\"']?\\s*:\\s*[\"']?([^\\s\"'`]*)(?:[ \t]+([^\\s\"'`]*))?")
+	curlURE  = regexp.MustCompile("(?:^|\\s)(?:-u|--user)(?:\\s+|=)?['\"]?([^\\s'\"`]+)")
+	filledRE = regexp.MustCompile(`^(\\?<[a-z][a-z0-9-]*\\?>|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})$`)
+	// plainRE is a value that holds no secret: a YAML or JSON bool or null.
+	plainRE = regexp.MustCompile(`^(true|false|null|~)$`)
+	// intRE is a decimal integer, which only a size or a duration may hold
+	// under a secret name.
+	intRE = regexp.MustCompile(`^-?[0-9]+$`)
+	// blockRE is a YAML block scalar's indicator: its text is on the next
+	// lines.
+	blockRE = regexp.MustCompile(`^[|>][+-]?[0-9]?[+-]?$`)
+	// nestedRE opens a line that is structure, not a scalar: a list item or
+	// a key.
+	nestedRE = regexp.MustCompile(`^(?:-(?:\s|$)|["']?[A-Za-z_][\w-]*["']?\s*:(?:\s|$))`)
+	schemeRE = regexp.MustCompile(`^[A-Za-z]+$`)
+)
+
+// filled reports whether the whole value v is a placeholder (escaped or
+// not) or a shell variable ($NAME or ${NAME}), so no secret.
+func filled(v string) bool { return filledRE.MatchString(v) }
+
+// userinfoFilled reports whether a URL's or curl -u's user information is
+// placeholders or shell variables: a user, and a password after a colon.
+func userinfoFilled(v string) bool {
+	user, pw, ok := strings.Cut(v, ":")
+	return filled(user) && (!ok || filled(pw))
+}
+
+// secretProblems names what in v looks like a real secret (R-DC4, C6, C8).
+// The messages do not repeat the value.
+func secretProblems(v valueLine) []string {
+	var out []string
+	s := v.text
+	if pemRE.MatchString(s) {
+		out = append(out, "secret: a PEM block")
+	}
+	for _, m := range hashRE.FindAllStringSubmatch(s, -1) {
+		if m[1] != "" && !filled(m[1]) {
+			out = append(out, "secret: a password hash: write <password-hash>")
+		}
+	}
+	for _, m := range pairRE.FindAllStringSubmatch(s, -1) {
+		if secretValue(m[1], m[2]) {
+			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(m[1])))
+		}
+	}
+	for _, m := range basicRE.FindAllStringSubmatch(s, -1) {
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+			if b, err := enc.DecodeString(m[1]); err == nil && bytes.Contains(b, []byte(":")) {
+				out = append(out, "secret: Basic credentials")
+				break
+			}
+		}
+	}
+	for _, m := range authzRE.FindAllStringSubmatch(s, -1) {
+		cred := m[1]
+		if schemeRE.MatchString(m[1]) {
+			cred = m[2]
+		}
+		if cred != "" && !filled(cred) {
+			out = append(out, "secret: an Authorization value: write <header-value> or a scheme and <token>")
+		}
+	}
+	if v.curl {
+		for _, m := range curlURE.FindAllStringSubmatch(s, -1) {
+			if strings.Contains(m[1], ":") && !userinfoFilled(m[1]) {
+				out = append(out, "secret: curl -u with a user and password: write <user>:<password>")
+			}
+		}
+	}
+	for _, u := range urls(s) {
+		if u.userinfo != "" && !userinfoFilled(u.userinfo) {
+			out = append(out, "secret: user information in a URL: write <user>:<password>")
+		}
+	}
+	return out
+}
+
+// notSecretSuffixes end the names that redact.SecretName matches but the
+// server uses for no secret: an ID, a time, a duration, a file's path
+// (token_id, token_expires_at, max_token_ttl_sec, password_file).
+var notSecretSuffixes = []string{"_id", "_at", "_sec", "_ttl", "_file"}
+
+// secretValue reports whether v, the value of name, is a literal secret:
+// name is one that redact.SecretName matches and notSecretSuffixes do not
+// end, and v is none of: empty, filled, the redaction mask the server shows
+// for a secret, a command substitution other than echo or printf, a flow
+// collection ([ or {), a path of the install layout, a bool or null, or an
+// integer under a name ending _size.
+func secretValue(name, v string) bool {
+	n := strings.ToLower(name)
+	if !redact.SecretName(n) || slices.ContainsFunc(notSecretSuffixes, func(s string) bool { return strings.HasSuffix(n, s) }) {
+		return false
+	}
+	switch {
+	case v == "", filled(v), v == redact.Mask, plainRE.MatchString(v),
+		strings.HasPrefix(v, "["), strings.HasPrefix(v, "{"),
+		intRE.MatchString(v) && strings.HasSuffix(n, "_size"),
+		slices.ContainsFunc(installPaths, func(a string) bool { return strings.HasPrefix(v, a) }):
+		return false
+	case strings.HasPrefix(v, "$("):
+		word, _, _ := strings.Cut(strings.TrimPrefix(v, "$("), " ")
+		return word == "" || word == "echo" || word == "printf"
+	}
+	return true
+}
+
+// keyProblems names the YAML and JSON keys of code lines that hold a
+// literal secret (secretValue), as problems. Comment lines are skipped, and
+// an Authorization key is authzRE's. A key with no value on its line, or a
+// block scalar's indicator, is judged by the next non-blank line of its
+// fence, unless that line is a list item or a key.
+func keyProblems(code []valueLine) []problem {
+	var out []problem
+	for i, v := range code {
+		s := v.text
+		if t := strings.TrimSpace(s); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
+			continue
+		}
+		for _, m := range keyRE.FindAllStringSubmatchIndex(s, -1) {
+			name, val := s[m[2]:m[3]], s[m[4]:m[5]]
+			if strings.EqualFold(name, "authorization") {
+				continue
+			}
+			rest := strings.TrimSpace(s[m[1]:])
+			if (val == "" || blockRE.MatchString(val)) && (rest == "" || strings.HasPrefix(rest, "#")) && v.fence > 0 {
+				next := nextLine(code, i)
+				if next == "" || val == "" && nestedRE.MatchString(next) {
+					continue
+				}
+				val = strings.Trim(next, `"'`)
+			}
+			if secretValue(name, val) {
+				out = append(out, problem{v.line, fmt.Sprintf("secret: the key %s holds a value: write a placeholder", name)})
+			}
+		}
+	}
+	return out
+}
+
+// nextLine is the next non-blank line after code[i] in the same fence,
+// trimmed, or "".
+func nextLine(code []valueLine, i int) string {
+	for j := i + 1; j < len(code) && code[j].fence == code[i].fence; j++ {
+		if t := strings.TrimSpace(code[j].text); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+var (
+	longRE = regexp.MustCompile(`[A-Za-z0-9+/_=-]{32,}`)
+	hexRE  = regexp.MustCompile(`[0-9a-f]{32,}`)
+)
+
+// longTokenProblems names the runs of s that look like a key or a digest
+// (R-DC4): 32 or more of [A-Za-z0-9+/_=-] holding a digit, an upper-case
+// and a lower-case letter, or 32 or more lower-case hexadecimal digits.
+func longTokenProblems(s string) []string {
+	var out []string
+	for _, m := range longRE.FindAllString(s, -1) {
+		if strings.ContainsAny(m, "0123456789") && strings.ContainsFunc(m, isUpper) && strings.ContainsFunc(m, isLower) {
+			out = append(out, fmt.Sprintf("secret: a run of %d characters that looks like a key: use a placeholder", len(m)))
+		}
+	}
+	for _, m := range hexRE.FindAllString(s, -1) {
+		out = append(out, fmt.Sprintf("secret: a run of %d hexadecimal digits: write <sha256> or a placeholder", len(m)))
+	}
+	return out
+}
+
+func isUpper(r rune) bool { return r >= 'A' && r <= 'Z' }
+func isLower(r rune) bool { return r >= 'a' && r <= 'z' }
+
+func TestExampleValues(t *testing.T) {
+	lintSource(t, exampleValues)
+	lintFixtures(t, "values", exampleValues, map[string]string{
+		"how-to/ip-private.md":          "address 10.0.0.1",
+		"how-to/ip-public.md":           "address 8.8.8.8",
+		"how-to/ip-v6-public.md":        "address 2001:4860::1",
+		"how-to/ip-v6-link-local.md":    "address fe80::1",
+		"how-to/network-private.md":     "network 10.0.0.0/8",
+		"how-to/host-url.md":            "host live.realhost.tv",
+		"how-to/host-port.md":           "host media.realhost.tv",
+		"how-to/host-github-other.md":   "host github.com",
+		"how-to/path-home.md":           "path /home/alice/x.yaml is in a home directory",
+		"how-to/path-users.md":          "path /Users/alice/x is in a home directory",
+		"how-to/path-root.md":           "path /root/x is in a home directory",
+		"how-to/path-tilde.md":          "a ~/ path",
+		"how-to/path-drive.md":          "drive letter",
+		"how-to/path-tmp.md":            "path /tmp/x.yaml is outside",
+		"how-to/long-token.md":          "run of 43 characters",
+		"how-to/hex-digest.md":          "run of 64 hexadecimal digits",
+		"how-to/pem.md":                 "a PEM block",
+		"how-to/curl-user.md":           "curl -u",
+		"how-to/curl-continued.md":      "curl -u",
+		"how-to/password-hash.md":       "a password hash",
+		"how-to/token-query.md":         "a token= value",
+		"how-to/basic.md":               "Basic credentials",
+		"how-to/authorization.md":       "an Authorization value",
+		"how-to/undefined-ph.md":        "placeholder <secret>",
+		"how-to/escaped-ph.md":          "placeholder <epoch>",
+		"how-to/userinfo.md":            "user information in a URL",
+		"how-to/generated-ip.md":        "address 10.0.0.1",
+		"how-to/generated-secret.md":    "user information in a URL",
+		"how-to/title-ip.md":            "address 8.8.4.4",
+		"how-to/prose-link-userinfo.md": "user information in a URL",
+		"contribute/style-guide.md":     "path /home/alice is in a home directory",
+		// Fix round 1.
+		"how-to/authz-quoted-yaml.md":    "an Authorization value",
+		"how-to/authz-single-quoted.md":  "an Authorization value",
+		"how-to/authz-json.md":           "an Authorization value",
+		"how-to/query-passphrase.md":     "a passphrase= value",
+		"how-to/key-srt-passphrase.md":   "the key srt_passphrase",
+		"how-to/key-secret.md":           "the key secret",
+		"how-to/key-token-secret.md":     "the key token_secret",
+		"how-to/key-json-password.md":    "the key password",
+		"how-to/key-quoted-value.md":     "the key streamkey",
+		"how-to/path-file-url-home.md":   "path /home/alice/film.mp4 is in a home directory",
+		"how-to/path-redirect-root.md":   "path /root/err.log is in a home directory",
+		"how-to/path-pipe-home.md":       "path /home/alice/bin/tool is in a home directory",
+		"how-to/path-file-url-tmp.md":    "path /tmp/film.mp4 is outside",
+		"how-to/callout-fence-host.md":   "host media.realhost.tv",
+		"how-to/host-tcp.md":             "host media.realhost.tv",
+		"how-to/host-rist.md":            "host media.realhost.tv",
+		"how-to/host-vod-other-mount.md": "host film.mp4",
+		"how-to/partial-placeholder.md":  "a token= value",
+		"how-to/curl-partial-ph.md":      "curl -u",
+		"how-to/curl-no-space.md":        "curl -u",
+		"how-to/userinfo-partial.md":     "user information in a URL",
+		// Fix round 2.
+		"how-to/key-int-passphrase.md": "the key srt_passphrase",
+		"how-to/key-block-secret.md":   "the key secret",
+		"how-to/key-next-line.md":      "the key token_secret",
+		"how-to/key-folded.md":         "the key password",
+		"how-to/subst-echo.md":         "a token= value",
+		"how-to/subst-printf.md":       "a password= value",
+	})
+}
+
+// --- The secret placeholders (TestSecretPlaceholdersRefused) ---
+
+func TestSecretPlaceholdersRefused(t *testing.T) {
+	base := string(readFixture(t, "base.yaml"))
+	noStreams := strings.Replace(base, "streams: []\n", "", 1)
+	opt := configOptions()
+	for _, c := range []struct {
+		key, text, field string
+	}{
+		{"<password-hash>", base, "users[0].password"},
+		{"<token-secret>", base, "sessions.token_secret"},
+		{
+			"<hook-secret>",
+			base + "webhooks:\n  targets:\n    - name: ops\n      url: https://example.net/hook\n      secret: <hook-secret>\n",
+			"secret",
+		},
+		{
+			"<srt-passphrase>",
+			noStreams + "streams:\n  - name: demo\n    inputs:\n      - url: https://example.net/live/a.m3u8\n" +
+				"    outputs:\n      srt: true\n      srt_passphrase: <srt-passphrase>\n",
+			"srt_passphrase",
+		},
+	} {
+		t.Run(c.key, func(t *testing.T) {
+			// Only the placeholder under test stays as written.
+			raw := strings.ReplaceAll(substitute(strings.ReplaceAll(c.text, c.key, "\x00")), "\x00", c.key)
+			_, err := config.Parse([]byte(raw), opt)
+			if err == nil || !strings.Contains(err.Error(), c.field) {
+				t.Errorf("config.Parse with %s written at its key = %v, want an error naming %s", c.key, err, c.field)
+			}
+			if _, err := config.Parse([]byte(substitute(c.text)), opt); err != nil {
+				t.Errorf("config.Parse with every placeholder filled in: %v", err)
+			}
+		})
+	}
+	// The named exception: a header value may be any visible text, so the
+	// server accepts <header-value> as written (backlog: refuse a value that
+	// is exactly a documented placeholder).
+	text := noStreams +
+		"streams:\n  - name: demo\n    inputs:\n      - url: https://example.net/live/a.m3u8\n        headers:\n          X-Key: <header-value>\n"
+	text = strings.ReplaceAll(substitute(strings.ReplaceAll(text, "<header-value>", "\x00")), "\x00", "<header-value>")
+	if _, err := config.Parse([]byte(text), opt); err != nil {
+		t.Errorf("config.Parse with <header-value> at a header = %v, want it accepted (the named exception)", err)
+	}
+}
+
+// --- The style guide's tables (TestPlaceholdersMatchStyleGuide) ---
+
+// styleGuideTables compares the placeholder table and the example-values
+// table of the style guide page p with the tests' own lists
+// (placeholders, exampleValueKinds): the same placeholders, the same
+// kinds, and the same values of each kind in the same order. A
+// placeholder row whose third cell is only code spans gives the values
+// substituted, in the order of its first cell's placeholders, and they
+// must be the tests'.
+func styleGuideTables(p page) []problem {
+	var out []problem
+	add := func(format string, a ...any) { out = append(out, problem{0, fmt.Sprintf(format, a...)}) }
+	var got []string
+	for _, r := range rows(p, "Placeholders") {
+		if len(r) != 3 {
+			add("placeholder row %q has %d cells, want 3", r, len(r))
+			continue
+		}
+		keys := spans(r[0])
+		got = append(got, keys...)
+		if vals := spans(r[2]); strings.Trim(stripCode(r[2]), ", ") == "" && len(vals) == len(keys) {
+			for i, k := range keys {
+				if placeholders[k] != vals[i] {
+					add("the style guide substitutes %q for %s, the tests %q", vals[i], k, placeholders[k])
+				}
+			}
+		}
+	}
+	want := slices.Sorted(maps.Keys(placeholders))
+	if slices.Sort(got); !slices.Equal(got, want) {
+		add("the style guide's placeholders %q, the tests' %q", got, want)
+	}
+	kinds := exampleValueKinds()
+	seen := map[string]bool{}
+	for _, r := range rows(p, "Example values") {
+		if len(r) < 2 {
+			add("example-values row %q has too few cells", r)
+			continue
+		}
+		want, ok := kinds[r[0]]
+		if !ok {
+			add("the example-values table has a kind %q the tests do not know", r[0])
+			continue
+		}
+		seen[r[0]] = true
+		if got := spans(r[1]); !slices.Equal(got, want) {
+			add("example values %q: the style guide lists %q, the tests %q", r[0], got, want)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(kinds)) {
+		if !seen[k] {
+			add("the example-values table has no row %q", k)
+		}
+	}
+	return out
+}
+
+func TestPlaceholdersMatchStyleGuide(t *testing.T) {
+	p := pageAt(t, "contribute/style-guide.md")
+	for _, pr := range styleGuideTables(p) {
+		t.Errorf("%s: %s", p.path, pr.msg)
+	}
+	lintFixtures(t, "style-guide-tables", styleGuideTables, map[string]string{
+		"contribute/missing-placeholder.md": `placeholders [`,
+		"contribute/extra-placeholder.md":   `"<host>"`,
+		"contribute/wrong-value.md":         `substitutes "admin" for <user>`,
+		"contribute/short-row.md":           "has 2 cells, want 3",
+		"contribute/unknown-kind.md":        `a kind "Servers"`,
+		"contribute/missing-kind.md":        `no row "Hosts"`,
+		"contribute/wrong-values.md":        `example values "Hosts"`,
+	})
+}
+
+// --- Prose (TestStyleWords, TestSentenceLength) ---
+
+// bannedRE matches R-DC4's banned words, whole words in any case.
+var bannedRE = regexp.MustCompile(`(?i)\b(we|our|will|simply|just|easy|easily|obviously|of\s+course|please)\b`)
+
+// wordLines are the prose lines of p with inline code, link destinations
+// and autolinks removed, after the title and the description.
+func wordLines(p page) []numbered {
+	var out []numbered
+	for _, k := range []string{"title", "description"} {
+		if s, ok := p.front[k].(string); ok {
+			out = append(out, numbered{1, s})
+		}
+	}
+	for _, l := range proseLines(p) {
+		l.text = autolinkIn.ReplaceAllString(linkDestRE.ReplaceAllString(l.text, "]"), "")
+		out = append(out, l)
+	}
+	return out
+}
+
+// styleWords is TestStyleWords' rule, judged per prose unit (proseUnits),
+// so that a phrase wrapped across lines is still seen. A generated page is
+// skipped.
+func styleWords(p page) []problem {
+	if isGenerated(p) {
+		return nil
+	}
+	var out []problem
+	for _, l := range proseUnits(p) {
+		for _, w := range bannedRE.FindAllString(l.text, -1) {
+			out = append(out, problem{l.line, fmt.Sprintf("banned word %q", strings.ToLower(w))})
+		}
+	}
+	return out
+}
+
+func TestStyleWords(t *testing.T) {
+	lintSource(t, styleWords)
+	lintFixtures(t, "style-words", styleWords, map[string]string{
+		"how-to/we.md":          `banned word "we"`,
+		"how-to/will.md":        `banned word "will"`,
+		"how-to/our-heading.md": `banned word "our"`,
+		"how-to/of-course.md":   `banned word "of course"`,
+		"how-to/title.md":       `banned word "simply"`,
+		"how-to/table.md":       `banned word "just"`,
+	})
+}
+
+var (
+	listItemRE = regexp.MustCompile(`^(?:[-*+]|[0-9]+[.)])\s+`)
+	sentenceRE = regexp.MustCompile(`[.!?]+(?:\s+|$)`)
+)
+
+// proseUnits splits p's prose into the units judged on their own: a
+// paragraph, a list item, a table cell, a heading.
+func proseUnits(p page) []numbered {
+	var out []numbered
+	var cur *numbered
+	flush := func() {
+		if cur != nil {
+			out = append(out, *cur)
+			cur = nil
+		}
+	}
+	prev := -1
+	for _, l := range wordLines(p) {
+		if l.line != prev+1 || l.line == 1 {
+			flush()
+		}
+		prev = l.line
+		s := strings.TrimSpace(l.text)
+		for strings.HasPrefix(s, ">") {
+			s = strings.TrimSpace(s[1:])
+		}
+		switch {
+		case s == "":
+			flush()
+		case strings.HasPrefix(s, "|"):
+			flush()
+			if !delimRE.MatchString(s) {
+				for _, c := range cells(s) {
+					out = append(out, numbered{l.line, c})
+				}
+			}
+		case headingRE.MatchString(l.text):
+			flush()
+			out = append(out, numbered{l.line, strings.TrimLeft(s, "# ")})
+		case listItemRE.MatchString(s):
+			flush()
+			cur = &numbered{l.line, listItemRE.ReplaceAllString(s, "")}
+		case cur == nil:
+			cur = &numbered{l.line, s}
+		default:
+			cur.text += " " + s
+		}
+	}
+	flush()
+	return out
+}
+
+// maxWords is R-DC4's sentence length.
+const maxWords = 40
+
+// sentenceLength is TestSentenceLength's rule. A generated page is skipped.
+func sentenceLength(p page) []problem {
+	if isGenerated(p) {
+		return nil
+	}
+	var out []problem
+	for _, u := range proseUnits(p) {
+		for _, s := range sentenceRE.Split(u.text, -1) {
+			n := 0
+			for _, w := range strings.Fields(s) {
+				if strings.ContainsFunc(w, func(r rune) bool { return isUpper(r) || isLower(r) || r >= '0' && r <= '9' }) {
+					n++
+				}
+			}
+			if n > maxWords {
+				out = append(out, problem{u.line, fmt.Sprintf("a sentence of %d words, over %d", n, maxWords)})
+			}
+		}
+	}
+	return out
+}
+
+func TestSentenceLength(t *testing.T) {
+	lintSource(t, sentenceLength)
+	lintFixtures(t, "sentence-length", sentenceLength, map[string]string{
+		"how-to/paragraph.md":  "a sentence of 41 words",
+		"how-to/wrapped.md":    "a sentence of 41 words",
+		"how-to/list-item.md":  "a sentence of 41 words",
+		"how-to/table-cell.md": "a sentence of 41 words",
+	})
+}
+
+// --- Page structure (TestPageStructure) ---
+
+// structure is the "##" headings each page type needs (R-DC4).
+var structure = map[string][]string{
+	"tutorial": {"Objectives", "Before you begin", "Clean up", "What's next"},
+	"how-to":   {"Before you begin", "Steps", "Check it worked"},
+	"release":  {"Highlights", "Changes", "Upgrade guide"},
+}
+
+// tableRowProblem reports a table row of p at i that does not start with
+// "|": a delimiter row, a header row above a delimiter row, or a row below
+// a row that starts with "|".
+func tableRowProblem(p page, in []int, i int) string {
+	row := func(j int) string {
+		if j < 0 || j >= len(p.lines) || in[j] != outside {
+			return ""
+		}
+		return strings.TrimSpace(unquote(p.lines[j]))
+	}
+	l := row(i)
+	if !strings.Contains(l, "|") || strings.HasPrefix(l, "|") {
+		return ""
+	}
+	isDelim := func(r string) bool { return strings.Contains(r, "|") && delimRE.MatchString(r) }
+	if isDelim(l) || isDelim(row(i+1)) || strings.HasPrefix(row(i-1), "|") {
+		return "a table row must start with |"
+	}
+	return ""
+}
+
+var (
+	closingHashRE = regexp.MustCompile(`^ {0,3}#{1,4}[ \t].*[ \t]#+[ \t]*$`)
+	deepHeadingRE = regexp.MustCompile(`^ {0,3}#{5,}(\s|$)`)
+	linkTargetRE  = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+)
+
+// pageStructure is TestPageStructure's rule. On every page, the forms the
+// scanner and pkg/markdown read alike: no heading deeper than "####", no
+// heading closed by "#" signs, and every table row starting with "|". A
+// generated page or a stub is skipped otherwise.
+func pageStructure(p page) []problem {
+	var out []problem
+	_, in := scanFences(p)
+	for i, l := range p.lines {
+		if in[i] != outside {
+			continue
+		}
+		if deepHeadingRE.MatchString(l) {
+			out = append(out, problem{p.lineNo(i), "a heading deeper than ####"})
+		}
+		if closingHashRE.MatchString(l) {
+			out = append(out, problem{p.lineNo(i), "a heading closed by # signs: leave them out"})
+		}
+		if msg := tableRowProblem(p, in, i); msg != "" {
+			out = append(out, problem{p.lineNo(i), msg})
+		}
+	}
+	if isGenerated(p) || isStub(p) {
+		return out
+	}
+	typ, _ := p.front["type"].(string)
+	var h2 []string
+	for _, h := range headings(p) {
+		if h.level == 2 {
+			h2 = append(h2, h.text)
+		}
+	}
+	for _, want := range structure[typ] {
+		if !slices.Contains(h2, want) {
+			out = append(out, problem{0, fmt.Sprintf("a %s needs a \"## %s\" heading", typ, want)})
+		}
+	}
+	switch typ {
+	case "concept":
+		if slices.Contains(h2, "Steps") {
+			out = append(out, problem{0, "a concept has no \"## Steps\" heading"})
+		}
+		if !linksReference(p) {
+			out = append(out, problem{0, "a concept links at least one reference page"})
+		}
+	case "tutorial", "how-to":
+		if !slices.ContainsFunc(fences(p), func(f fence) bool { return strings.Fields(f.info + " x")[0] == "sh" }) {
+			out = append(out, problem{0, fmt.Sprintf("a %s needs at least one sh block", typ)})
+		}
+	}
+	return out
+}
+
+// linksReference reports whether a prose link of p leads to a page of
+// reference/.
+func linksReference(p page) bool {
+	for _, l := range proseLines(p) {
+		for _, m := range linkTargetRE.FindAllStringSubmatch(l.text, -1) {
+			dest, _, _ := strings.Cut(m[1], "#")
+			if strings.HasSuffix(dest, ".md") && strings.HasPrefix(path.Join(pageDir(p), dest), "reference/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestPageStructure(t *testing.T) {
+	lintSource(t, pageStructure)
+	lintFixtures(t, "structure", pageStructure, map[string]string{
+		"how-to/no-check.md":                 `"## Check it worked"`,
+		"how-to/no-sh.md":                    "at least one sh block",
+		"tutorials/no-clean-up.md":           `"## Clean up"`,
+		"concepts/steps.md":                  `no "## Steps"`,
+		"concepts/no-reference.md":           "links at least one reference page",
+		"releases/v2.0.0.md":                 `"## Upgrade guide"`,
+		"reference/deep-heading.md":          "deeper than ####",
+		"reference/generated-deep.md":        "deeper than ####",
+		"reference/table-no-leading-pipe.md": "must start with |",
+		"reference/table-header-no-pipe.md":  "must start with |",
+		"reference/table-body-no-pipe.md":    "must start with |",
+		"reference/heading-closing-hash.md":  "closed by # signs",
+	})
+}
+
+// --- Examples the server reads (TestConfigExamplesValid, TestStreamExamplesValid) ---
+
+// configOptions are the options the server parses its config file with
+// (internal/server's New, C9), at docsIterations.
+func configOptions() config.Options {
+	return config.Options{RequiredIterations: docsIterations, Listens: ingest.Listens, ListenApp: ingest.ListenApp}
+}
+
+// checkConfig parses text as the server parses its config file: Parse,
+// then CheckPaths with the config file in the install layout (C9).
+func checkConfig(text []byte) error {
+	parsed, err := config.Parse(text, configOptions())
+	if err != nil {
+		return err
+	}
+	return errors.Join(config.CheckPaths(parsed.Doc, docsConfigFile)...)
+}
+
+// overlay lays the top-level keys of fragment over those of base.
+func overlay(base, fragment []byte) ([]byte, error) {
+	var b, f yaml.Node
+	if err := yaml.Unmarshal(base, &b); err != nil {
+		return nil, fmt.Errorf("the base: %w", err)
+	}
+	if err := yaml.Unmarshal(fragment, &f); err != nil {
+		return nil, err
+	}
+	if len(f.Content) != 1 || f.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("a yaml fragment holds top-level config keys")
+	}
+	top := b.Content[0]
+	for i := 0; i+1 < len(f.Content[0].Content); i += 2 {
+		k, v := f.Content[0].Content[i], f.Content[0].Content[i+1]
+		j := slices.IndexFunc(top.Content, func(n *yaml.Node) bool { return n.Value == k.Value })
+		if j >= 0 && j%2 == 0 {
+			top.Content[j+1] = v
+		} else {
+			top.Content = append(top.Content, k, v)
+		}
+	}
+	return yaml.Marshal(&b)
+}
+
+// configExamples returns TestConfigExamplesValid's rule over base.
+func configExamples(base []byte) rule {
+	return func(p page) []problem {
+		var out []problem
+		for _, f := range fences(p) {
+			info := strings.Join(strings.Fields(f.info), " ")
+			if info != "yaml config" && info != "yaml fragment" {
+				continue
+			}
+			text := []byte(substitute(f.body))
+			if info == "yaml fragment" {
+				var err error
+				if text, err = overlay(base, text); err != nil {
+					out = append(out, problem{f.line, fmt.Sprintf("yaml fragment: %v", err)})
+					continue
+				}
+			}
+			if err := checkConfig(text); err != nil {
+				out = append(out, problem{f.line, fmt.Sprintf("%s: the server refuses it: %v", info, err)})
+			}
+		}
+		return out
+	}
+}
+
+func TestConfigExamplesValid(t *testing.T) {
+	base := []byte(substitute(string(readFixture(t, "base.yaml"))))
+	if err := checkConfig(base); err != nil {
+		t.Fatalf("testdata/base.yaml: %v", err)
+	}
+	r := configExamples(base)
+	lintSource(t, r)
+	lintFixtures(t, "config", r, map[string]string{
+		"how-to/unknown-key.md":        "field colour not found",
+		"how-to/no-editor.md":          "no editor",
+		"how-to/fragment-unknown.md":   "unknown_stream",
+		"how-to/fragment-list.md":      "holds top-level config keys",
+		"how-to/paths-overlap.md":      "one contains the other",       // config.CheckPaths only
+		"how-to/listen-in-template.md": "cannot hold a listen input",   // Options.Listens only
+		"how-to/listen-app-overlap.md": "overlaps templates[0] (cams)", // Options.ListenApp only
+	})
+}
+
+// streamTemplateMsg is the refusal of a stream block that names a
+// template (R-DC4).
+const streamTemplateMsg = "the stream names a template: write it as a yaml fragment with its template"
+
+// checkStream lays the one stream of body, a YAML mapping or a JSON
+// object, into base's streams and parses the result as the server parses
+// its config file (checkConfig): the path a PUT of the stream takes, with
+// config.Parse's strict decode.
+func checkStream(base []byte, info, body string) error {
+	dec := yaml.NewDecoder(strings.NewReader(body))
+	var doc, extra yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return err
+	}
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("a %s block holds one stream", info)
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("a %s block holds one stream", info)
+	}
+	stream := doc.Content[0]
+	for i := 0; i+1 < len(stream.Content); i += 2 {
+		if stream.Content[i].Value == "template" {
+			return errors.New(streamTemplateMsg)
+		}
+	}
+	frag, err := yaml.Marshal(map[string]any{"streams": []*yaml.Node{stream}})
+	if err != nil {
+		return err
+	}
+	text, err := overlay(base, frag)
+	if err != nil {
+		return err
+	}
+	return checkConfig(text)
+}
+
+// streamExamples returns TestStreamExamplesValid's rule over base.
+func streamExamples(base []byte) rule {
+	return func(p page) []problem {
+		var out []problem
+		for _, f := range fences(p) {
+			info := strings.Join(strings.Fields(f.info), " ")
+			if info != "yaml stream" && info != "json stream" {
+				continue
+			}
+			if err := checkStream(base, info, substitute(f.body)); err != nil {
+				out = append(out, problem{f.line, fmt.Sprintf("%s: %v", info, err)})
+			}
+		}
+		return out
+	}
+}
+
+func TestStreamExamplesValid(t *testing.T) {
+	r := streamExamples([]byte(substitute(string(readFixture(t, "base.yaml")))))
+	lintSource(t, r)
+	lintFixtures(t, "streams", r, map[string]string{
+		"how-to/template.md":      streamTemplateMsg,
+		"how-to/json-template.md": streamTemplateMsg,
+		"how-to/yaml-unknown.md":  "field colour not found",
+		"how-to/json-unknown.md":  "field colour not found",
+		"how-to/no-inputs.md":     "inputs: 0 inputs",
+		"how-to/two-docs.md":      "holds one stream",
+		"how-to/two-values.md":    "holds one stream",
+	})
+}

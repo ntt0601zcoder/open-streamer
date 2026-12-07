@@ -1,0 +1,215 @@
+---
+title: Style guide
+description: How the pages of this site are written, and the rules the docs tests enforce.
+type: reference
+audience: [developers]
+---
+
+This guide sets how every page of the site is written.
+The tests in `docs/lint_test.go` enforce its mechanical rules, and review enforces the rest.
+Each rule below names the test that checks it, when one does.
+[Write the docs](write-docs.md) shows how to add a page and run those tests.
+
+## Voice
+
+- Write in the second person, the present tense and the active voice: "The server refuses the file", not "The file is refused".
+- Put one idea in each sentence. A sentence has at most 40 words, and `TestSentenceLength` counts them. A table cell and a list item are judged on their own.
+- State only what the code does today. Take facts from the code and from this repository, never from another project's documentation.
+- Write in English.
+
+## Page types
+
+Each page has one type, set in its front matter. `TestPageStructure` checks that a page has the `##` headings its type needs, with the exact text below.
+
+| Type | What the page does | Required `##` headings |
+|---|---|---|
+| `tutorial` | Teaches by building something on a running server, start to finish. | Objectives, Before you begin, Clean up, What's next |
+| `how-to` | Does one task for a reader who knows what they want. | Before you begin, Steps, Check it worked; Troubleshooting and See also are optional |
+| `concept` | Explains how something works and why. | None, but no Steps heading, and at least one link to a reference page |
+| `reference` | Lists facts, one entry per item, with no steps. | None |
+| `release` | Says what a release changed. | Highlights, Changes, Upgrade guide |
+| `landing` | Opens the site or a section. | None |
+
+A tutorial or a how-to holds at least one `sh` block.
+A page whose front matter sets `stub: true` is a placeholder for a page not written yet, and the structure rules skip it.
+
+## Front matter
+
+A page starts with a front matter block: YAML between two `---` lines. `TestFrontMatter` refuses any key outside this table.
+
+| Key | Meaning |
+|---|---|
+| `title` | The page title, in sentence case. Required. |
+| `description` | One sentence that says what the page is for. Required. |
+| `type` | The page type, from the table above. Required. |
+| `weight` | An integer that orders the page within its section, lowest first. |
+| `audience` | A list of the readers the page is for: `users`, `operators` or `developers`. The home page has one path for each. |
+| `stub` | `true` while the page is a placeholder. |
+| `edit` | The `https` address of the file the page is generated from. Only a generated page sets it. |
+| `version` | A release page's version: its release tag, or `unreleased`. |
+| `date` | A release page's date, as `YYYY-MM-DD`. The `unreleased` page has none. |
+
+### Types by section
+
+The section a page is in decides which types it may have. `TestFrontMatter` checks it.
+
+| Section | Types |
+|---|---|
+| The home page and every `_index.md` | `landing` |
+| `getting-started/` and `tutorials/` | `tutorial` |
+| `how-to/` | `how-to` |
+| `concepts/` | `concept` |
+| `reference/` | `reference` |
+| `contribute/` | `how-to`, `concept` or `reference` |
+| `releases/` | `release` |
+
+### File names
+
+A page's file name is its slug: lower-case letters and digits in words joined by single hyphens, such as `enable-tls.md`. `TestSlugs` checks every file and directory name. The exceptions are `index.md`, every `_index.md`, and a release page, which is named after its release tag, such as `v2.1.0.md`.
+
+## Headings
+
+- Write headings in sentence case.
+- Use `##` to `####`. The page title comes from the front matter. `TestPageStructure` refuses a deeper heading, and a heading closed by `#` signs.
+- Start every row of a table, the delimiter row included, with `|`. `TestPageStructure` refuses a row that does not.
+- A reference entry is a `###` heading whose whole text is one code span, such as the entry for `server.api.cors.origins`. Its anchor keeps the dots.
+
+## Code blocks
+
+Every fence opens with three backticks and names its language. `TestFencesHaveLanguage` allows only these:
+
+| Info string | What the block holds |
+|---|---|
+| `sh` | Shell commands. |
+| `yaml config` | A whole config file. |
+| `yaml fragment` | Top-level config keys, laid over the base file. |
+| `yaml stream` | One stream, as written under `streams`. It names no template, and it is laid into the base file's streams. |
+| `yaml other` | YAML that is not Open Streamer's, such as a Prometheus scrape config. |
+| `json` | JSON. |
+| `json stream` | One stream as an API body, laid into the base file's streams. |
+| `text` | Plain output or text. |
+| `http` | An HTTP request or response. |
+| `go` | Go code. |
+| `ini` | An INI file, such as a systemd unit. |
+| `console` | A terminal session with prompts and output. |
+
+A stream that names a template is shown as a `yaml fragment` that holds the template and the stream, so that the two are checked together.
+A fence opened with tildes is not supported, and neither is a fence indented by 4 or more spaces. A fence that is never closed fails the test too. A fence inside a call-out is checked like any other.
+
+### Every example runnable
+
+Every example runs as written, once its placeholders are filled in. Two tests check the examples the server reads:
+
+- `TestConfigExamplesValid` parses each `yaml config` block, and each `yaml fragment` block laid over the base file, as the server parses its config file, path checks included.
+- `TestStreamExamplesValid` lays each `yaml stream` and `json stream` block into the base file's streams and parses the result the same way, as a stream sent to the API is checked.
+
+The base file, `docs/testdata/base.yaml`, holds the RTMP, RTSP and SRT listeners, one editor, a token secret, the VOD mount that `<mount>` stands for, and no streams. A stream that needs more is shown as a `yaml fragment` with the keys it needs.
+
+A `json stream` block holds the stream's `name`, so that it is checked as a whole stream. A `PUT /api/v1/streams/<name>` takes the name from its path instead.
+
+Both fill in each placeholder with the value in the third column of the placeholder table first.
+No test runs the `sh` blocks: the author of a page runs its commands by hand before the page changes.
+
+## Example values
+
+Examples use only the values below, so that no example points at a real machine, a real person or a real secret. `TestExampleValues` reads this table, and `TestPlaceholdersMatchStyleGuide` checks that it matches the test's own lists.
+
+| Kind | Values | Notes |
+|---|---|---|
+| Networks | `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `233.252.0.0/24`, `2001:db8::/32` | The documentation ranges for IPv4 and IPv6, and the multicast one. |
+| Addresses | `127.0.0.1`, `::1`, `0.0.0.0`, `::` | Loopback, and the listen-all addresses. |
+| Hosts | `localhost`, `example.net`, `example.com`, `example.org` | Their subdomains too. |
+| Project URLs | `https://github.com/ntt0601zcoder/open-streamer`, `https://ntt0601zcoder.github.io/open-streamer/` | Allowed in code, as prefixes. The first one covers the console repository and a clone URL ending in `.git`. |
+| File paths | `/etc/openstreamer/`, `/var/lib/openstreamer/`, `/srv/media/`, `/usr/local/bin/`, `/usr/local/lib/openstreamer/`, `/etc/systemd/system/openstreamer.service`, `/dev/null` | The install layout: the only absolute file paths an example may use. A directory may be written without its trailing slash. |
+| URL paths | `/api/v1/`, `/live/`, `/dvr/`, `/console/`, `/docs/`, `/metrics`, `/healthz`, `/debug/pprof/` | The server's own paths, each with or without its trailing slash, and the root path alone. |
+| Refused paths | `/home/`, `/Users/`, `/root/`, `~/`, `C:\` | Never allowed, and any drive letter is refused, not only C. |
+
+### Values that look real
+
+A value that must look real, such as a password hash, a token or a secret, is written as a placeholder from the next table.
+The lint refuses what looks like a real secret anywhere on a page:
+
+- the BEGIN line of a PEM block;
+- a password hash with a salt that is not a placeholder;
+- a `name=value` pair, such as a query's `token=` or `passphrase=`, whose name the server treats as secret and whose value is not a placeholder, a shell variable such as `$TOKEN`, or a command's output such as `$(openstreamer sign-token …)` (but not one of `echo` or `printf`);
+- a YAML or JSON key that the server treats as secret, such as `secret`, `token_secret`, `srt_passphrase` or `password`, with a value of its own, on its line or on the next one. A placeholder, a shell variable, the mask `xxxxx`, `true`, `false`, `null`, a list, a mapping and an install-layout path are no secret. Names ending in `_id`, `_at`, `_sec`, `_ttl` or `_file`, such as `token_id`, are not secret either;
+- `Basic` followed by base64 that decodes to text holding a colon;
+- an `Authorization` header value that is not a placeholder or a shell variable;
+- `curl -u` with a user and password that are not placeholders or shell variables;
+- a URL whose user information is not placeholders or shell variables, such as `<user>:<password>`;
+- a run of 32 or more letters, digits and `+/_=-` that holds a digit, an upper-case letter and a lower-case letter;
+- a run of 32 or more lower-case hexadecimal digits.
+
+## Placeholders
+
+A placeholder is a word in angle brackets that the reader replaces. Every placeholder a page uses is in this table, and no other angle-bracket word may appear on a page. The third column is the value the docs tests fill in.
+
+| Placeholder | Meaning | Substituted by |
+|---|---|---|
+| `<password-hash>` | The output of `openstreamer hash-password`. | `auth.NewHash("docs-example-pw", salt, n).String()`, where `n` is the `config.Options.RequiredIterations` the test parses with. |
+| `<password>` | A user's password, typed by the reader. | `docs-example-pw` |
+| `<user>` | A user name. | `ops` |
+| `<token>` | A minted play or publish token. | `docs-example-token` |
+| `<token-secret>` | The value of `sessions.token_secret`. | 32 times `k` |
+| `<srt-passphrase>` | A stream's `outputs.srt_passphrase`. | `docs-example-passphrase` |
+| `<hook-secret>` | A webhook target's `secret`. | 32 times `w` |
+| `<header-value>` | The value of an input's or a webhook's header. | `Bearer docs-example` |
+| `<version>` | A release tag, `vMAJOR.MINOR.PATCH`. | `v2.0.0` |
+| `<sha256>` | A hexadecimal SHA-256 digest. | 64 times `0` |
+| `<arch>` | `amd64` or `arm64`. | `amd64` |
+| `<stream>`, `<name>` | A stream name. | `demo`, `demo` |
+| `<mount>` | A VOD mount name. | `movies` |
+| `<path>` | A path inside a mount. | `clips/a.mp4` |
+| `<label>` | A rendition label. | `720p` |
+| `<app>` | An RTMP or RTSP app. | `live` |
+| `<prefix>`, `<seg>` | A template prefix and a path segment. | `cams`, `cam1` |
+| `<id>` | A session or token ID. | `s1` |
+| `<file>` | A file of an output. | `index.m3u8` |
+| `<scheme>` | An input scheme. | `rtmp` |
+
+The server refuses each secret placeholder where its secret belongs, so a config copied without filling them in does not start with a secret anyone can read here. `TestSecretPlaceholdersRefused` checks it. The one exception is `<header-value>`: a header value may be any visible text, so the server accepts it.
+
+## Call-outs
+
+A call-out is a block quote whose first words are `**Note:**`, `**Warning:**` or `**Caution:**`.
+
+- A note adds something useful that the reader may skip.
+- A warning names a step that can lose data or break a running stream.
+- A caution names a risk to security.
+
+## Terms
+
+- Open Streamer is the product. `openstreamer`, `ostranscoder` and `osconsole` are its binaries, written as code.
+- A stream has inputs and outputs. The transcoder makes renditions of it, and a ladder is the list of renditions.
+- A template holds settings that streams share. A runtime stream is one that a publisher creates through a template's prefix; it lives in memory only.
+- The roles are viewer, editor and token.
+- A key that takes effect only at the next start is restart-required.
+
+## Banned words
+
+`TestStyleWords` refuses these words outside code, in any case, as whole words: `we`, `our`, `will`, `simply`, `just`, `easy`, `easily`, `obviously`, `of course` and `please`.
+
+## Links
+
+- Link another page of the site by its relative `.md` path, such as `../reference/config.md#server.api.cors.origins`.
+- Link outside the site over `https` only.
+- Never link a page under `docs/superpowers/`. Link the file on GitHub instead.
+
+## Generated pages
+
+A page whose front matter sets `edit` is generated from another file, and nobody edits it by hand.
+Its text comes from that file, which may write grammar such as an angle-bracket word, or a path fragment.
+So the prose rules skip it: banned words, sentence length and page structure.
+The placeholder and path rules skip it too.
+It keeps the IP, host and secret rules.
+
+## What the value rules read
+
+- IP addresses, file paths, secrets and placeholders are read in all of a page's text: prose, code spans and code blocks.
+- Hosts, and YAML and JSON keys, are read in code spans and code blocks only. A host is read in a URL or a host and port. A prose link may point at any `https` host.
+- A host is a name with a dot in it, an IP address, or `localhost`. So the image tag `golang:1.26.11-bookworm` is no host.
+- The authority of a URL of any scheme is read as its host, except under `copy`, `publish` and `file`. So a VOD URL is written as `<mount>://<path>`, or with the mount `movies` that `<mount>` stands for.
+- A URL with an empty authority, such as a `file` URL, is read as the path that follows.
+- The secret rule on long runs skips the target of a prose link. The `token=` and user information rules read every URL.
+- An autolink, such as `<https://example.org/x>`, is neither raw HTML nor a placeholder.
+- `TestNoRawHTML` refuses an HTML tag outside code. A placeholder, an autolink, and an angle bracket escaped with a backslash are not tags.
