@@ -306,6 +306,8 @@ func TestEventsTypes(t *testing.T) {
 		pathEvents + "?types=nope":                         "types: entry 1 is not an event type or family",
 		pathEvents + "?types=stream.*,":                    "types: entry 2 is not an event type or family",
 		pathEvents + "?types=stream.*&types=session.*":     "each query key may appear once",
+		pathEvents + "?nope=1&types=bad,worse":             "the query takes only types and last_id", // unknown keys first
+		pathEvents + "?types=bad&types=x&zz=1":             "the query takes only types and last_id",
 		pathEvents + "?nope=1":                             "the query takes only types and last_id",
 		pathEvents + "?types=%zz":                          "the query cannot be parsed",
 		pathEvents + "?last_id=" + strings.Repeat("a", 65): "last_id is not an event ID",
@@ -447,5 +449,55 @@ func TestEventsEndsWithClient(t *testing.T) {
 	sub := feed.sub(t)
 	c.close()
 	sub.waitClosed(t)
+	e.returned(1)
+}
+
+// busySub always has a frame ready, as a buffer that is never empty
+// would: nothing but the handler's own check makes room for the
+// heartbeat.
+type busySub struct {
+	closes atomic.Int32
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (s *busySub) Next(context.Context) (FeedFrame, bool) {
+	time.Sleep(time.Millisecond)
+	return createdFrame, true
+}
+
+func (s *busySub) Close() {
+	s.closes.Add(1)
+	s.once.Do(func() { close(s.closed) })
+}
+
+type busyFeed struct{ sub *busySub }
+
+func (f busyFeed) Subscribe(string, func(events.Type) bool, string) (FeedSub, error) {
+	return f.sub, nil
+}
+
+// Steady traffic does not put off the users check: once the set is
+// replaced, a feed whose frames are always ready ends within about two
+// heartbeats.
+func TestEventsUsersChangedWhileBusy(t *testing.T) {
+	sub := &busySub{closed: make(chan struct{})}
+	e := newEnv(t)
+	e.api.opt.Feed = busyFeed{sub}
+	e.api.timing.heartbeat = 50 * time.Millisecond
+	c := openFeed(t, e.serve(nil))
+	require.Equal(t, http.StatusOK, c.res.StatusCode)
+	c.waitFor("event: stream.created", 5)
+	c.waitFor(": keep-alive\n\n", 2) // the heartbeat runs between frames
+	e.users.Store(usersWith(t, edPass, viPass))
+	changed := time.Now()
+	select {
+	case <-sub.closed:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the feed did not end after the users set was replaced")
+	}
+	assert.Less(t, time.Since(changed), 500*time.Millisecond, "within about two heartbeats")
+	c.waitEnd(5 * time.Second)
+	assert.Equal(t, int32(1), sub.closes.Load(), "closed once")
 	e.returned(1)
 }

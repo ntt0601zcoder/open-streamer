@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +76,16 @@ func eventsQuery(w http.ResponseWriter, r *http.Request) (match func(events.Type
 	}
 	patterns := []string{"*"}
 	lastID = r.Header.Get("Last-Event-ID")
-	for key, vals := range q {
+	// The keys in order, the unknown ones first: a query wrong in two
+	// ways always gets the same answer.
+	keys := slices.Sorted(maps.Keys(q))
+	for _, key := range keys {
+		if key != "types" && key != "last_id" {
+			return bad("the query takes only types and last_id")
+		}
+	}
+	for _, key := range keys {
+		vals := q[key]
 		if len(vals) != 1 {
 			return bad("each query key may appear once")
 		}
@@ -93,8 +104,6 @@ func eventsQuery(w http.ResponseWriter, r *http.Request) (match func(events.Type
 			}
 		case "last_id":
 			lastID = v
-		default:
-			return bad("the query takes only types and last_id")
 		}
 	}
 	if len(lastID) > maxLastID {
@@ -138,9 +147,11 @@ func (a *API) streamEvents(w http.ResponseWriter, r *http.Request) {
 	defer sub.Close()
 
 	rc := http.NewResponseController(w)
-	// The listener's ReadTimeout would end the request's context: a feed
-	// reads nothing more, so its read deadline is cleared. A writer that
-	// cannot (a test's recorder) has none to clear.
+	// Belt and braces: net/http already clears the read deadline of a GET
+	// with no body once it is read (Go 1.26.11 and 1.27.2), so the
+	// listener's ReadTimeout cannot end the request's context; this keeps
+	// it so should that change. A writer that cannot (a test's recorder)
+	// has none to clear.
 	_ = rc.SetReadDeadline(time.Time{})
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -171,6 +182,11 @@ func (a *API) streamEvents(w http.ResponseWriter, r *http.Request) {
 			if !write(frameBytes(f)) {
 				cancel()
 				return
+			}
+			if wait.Err() != nil {
+				// The heartbeat is due: steady traffic must not put off
+				// the users check.
+				break
 			}
 		}
 		expired := wait.Err() != nil
