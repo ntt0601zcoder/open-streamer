@@ -8,6 +8,7 @@ audience: [operators, developers]
 The server publishes what happens to it and to its streams as events.
 A webhook target is a place the server delivers them to: an HTTP receiver, which gets them as signed `POST` requests, or a local file, which gets one JSON line for each event.
 This guide adds a target of each kind, checks the signature in the receiver, chooses the events of a target, and sends a test event.
+The targets live in the config file: the API has no route that creates or deletes one.
 
 [Events](../reference/events.md) lists every event and its fields, and states the delivery rules in full.
 
@@ -122,8 +123,6 @@ Create it, and make sure that the user that runs the server can write in it:
 mkdir -p /var/lib/openstreamer/hooks
 ```
 
-No other path of the config may lie inside the directory or contain it.
-
 Then name the directory and add the target:
 
 ```yaml fragment
@@ -133,6 +132,15 @@ webhooks:
     - name: audit
       file: /var/lib/openstreamer/hooks/events.jsonl
 ```
+
+The file of a target goes inside the directory. Nothing else of the config may share it.
+The server refuses a config in which the directory is one of these paths, contains one, or lies inside one:
+
+- the config file;
+- the TLS files, `server.tls.cert_file` and `server.tls.key_file`;
+- `server.assets_dir`;
+- the `path` of a `vod` mount;
+- `dvr.dir`.
 
 The server creates the file, and rotates it at 100 MiB, keeping 5 rotated files.
 [`max_bytes`](../reference/config.md#webhooks.targets.max_bytes) and [`keep`](../reference/config.md#webhooks.targets.keep) change that.
@@ -201,6 +209,14 @@ The server answers 202 with the `id` of the event:
 The answer means that the event is queued, not that it is delivered.
 The event goes to that target alone, whatever its filters.
 
+So test the file target with a request of its own:
+
+```sh
+curl -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/webhooks/audit/test
+```
+
+The `id` ends with a count of the test events since the server started, so this answer holds `6f1c2a9e04b3d7a1-t2`.
+
 ## Check it worked
 
 Read the status of the targets:
@@ -258,7 +274,7 @@ tail -n 1 /var/lib/openstreamer/hooks/events.jsonl
 ```
 
 ```json
-{"version":1,"id":"6f1c2a9e04b3d7a1-t1","seq":0,"server":"edge-1","type":"webhook.test","time":"2026-12-08T10:00:04.976117974Z","data":{"target":"audit"}}
+{"version":1,"id":"6f1c2a9e04b3d7a1-t2","seq":0,"server":"edge-1","type":"webhook.test","time":"2026-12-08T10:00:04.976117974Z","data":{"target":"audit"}}
 ```
 
 ## Troubleshooting

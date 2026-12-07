@@ -47,7 +47,7 @@ On any other target, a gap may be an event that the target does not receive.
 
 Three kinds of value appear in the data of several events:
 
-- An `error` is a text for people, the one the status shows. It is not part of the contract. It holds at most 1024 bytes, and ends with `…` when it was cut.
+- An `error` is a text for people, the one the status shows. It is not part of the contract. It holds at most 1024 bytes, plus a `…` when it was cut.
 - An `error` never holds a host path. It names the config file by its role, the TLS files by their keys, and the transcoder by its key, `server.transcoder.binary`.
 - A `url`, and the `target` of a push event, is a URL as the stream's status shows it, with its secrets masked as `xxxxx`.
 
