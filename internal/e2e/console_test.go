@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -97,6 +99,18 @@ func (s consoleSecrets) sentinels() map[string]string {
 	}
 	for _, u := range s.users {
 		out[u.password] = "the password of " + u.name
+	}
+	return out
+}
+
+// basics lists each user's Basic credentials, base64(name:password), with
+// whose they are: a sentinel's raw form does not match an Authorization
+// header. They are the harness's own (hidden, consoleNoLeak), not passed
+// to the suite.
+func (s consoleSecrets) basics() map[string]string {
+	out := map[string]string{}
+	for _, u := range s.users {
+		out[base64.StdEncoding.EncodeToString([]byte(u.name+":"+u.password))] = "the Basic credentials of " + u.name
 	}
 	return out
 }
@@ -279,18 +293,21 @@ func TestConsoleSmoke(t *testing.T) {
 	docker, err := exec.LookPath("docker")
 	require.NoError(t, err, "the smoke test runs the suite in docker")
 
+	// An error of the paths below is printed without its path
+	// (e2ePathless): they are host paths, the operator's or the run's.
 	var site fs.FS
-	if dir := os.Getenv("OS_CONSOLE_SMOKE_SITE"); dir != "" {
-		_, err := os.Stat(filepath.Join(dir, "index.html"))
-		require.NoError(t, err, "OS_CONSOLE_SMOKE_SITE must be a built site/ (its index.html)")
-		site = os.DirFS(dir)
+	siteDir := os.Getenv("OS_CONSOLE_SMOKE_SITE")
+	if siteDir != "" {
+		_, err := os.Stat(filepath.Join(siteDir, "index.html"))
+		require.NoError(t, e2ePathless(err), "OS_CONSOLE_SMOKE_SITE must be a built site/ (its index.html)")
+		site = os.DirFS(siteDir)
 	}
 
 	// The server.
 	s := newConsoleSecrets()
 	assets, dvr, confDir := t.TempDir(), t.TempDir(), t.TempDir()
 	path := filepath.Join(confDir, "openstreamer.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(consoleConfig(s, assets, dvr, m5aSource(t))), 0o600))
+	require.NoError(t, e2ePathless(os.WriteFile(path, []byte(consoleConfig(s, assets, dvr, m5aSource(t))), 0o600)))
 	m := m5aStartWith(t, path, server.Options{ConsoleSite: site})
 	editor := s.users[0]
 	m = m.as(editor.name, editor.password)
@@ -312,20 +329,32 @@ func TestConsoleSmoke(t *testing.T) {
 	for v, what := range s.sentinels() {
 		hidden[v] = "<" + what + ">"
 	}
+	for v, what := range s.basics() {
+		hidden[v] = "<" + what + ">"
+	}
 	work := t.TempDir()
-	for _, p := range []string{checkout, work, confDir, assets, dvr} {
+	// The config the suite reads over the API holds the VOD mounts and the
+	// input URLs (fixtures, scratch), so a failing spec may print them.
+	paths := []string{checkout, work, confDir, assets, dvr, e2eFixtures(), e2eScratch()}
+	if siteDir != "" {
+		if abs, err := filepath.Abs(siteDir); err == nil {
+			paths = append(paths, abs)
+		}
+		paths = append(paths, siteDir)
+	}
+	for _, p := range paths {
 		hidden[p] = "<a host path>"
 	}
 	copyDir := filepath.Join(work, "console")
-	require.NoError(t, consoleCopy(checkout, copyDir))
+	require.NoError(t, e2ePathless(consoleCopy(checkout, copyDir)))
 	envFile := filepath.Join(work, "e2e.env")
-	require.NoError(t, os.WriteFile(envFile, []byte(strings.Join(consoleEnv(s, m.addrs.API), "\n")+"\n"), 0o600))
+	require.NoError(t, e2ePathless(os.WriteFile(envFile, []byte(strings.Join(consoleEnv(s, m.addrs.API), "\n")+"\n"), 0o600)))
 	runErr := consoleRunSuite(t, docker, copyDir, envFile, hidden)
-	assert.NoError(t, runErr, "the console's Playwright suite (its output is above, sentinels hidden)")
+	assert.NoError(t, e2ePathless(runErr), "the console's Playwright suite (its output is above, sentinels hidden)")
 
 	// What the specs leave in the config file.
 	text, err := os.ReadFile(path)
-	require.NoError(t, err)
+	require.NoError(t, e2ePathless(err))
 	p, err := config.Parse(text, config.Options{RequiredIterations: m5aIter})
 	require.NoError(t, err, "the config file after the run")
 	assert.Equal(t, s.tokenSecret, p.Doc.Sessions.TokenSecret, "sessions.token_secret changed: a save dropped a secret")
@@ -364,7 +393,7 @@ func TestConsoleSmoke(t *testing.T) {
 	// No sentinel in /metrics, nor in the whole log once the server stopped.
 	code, body = m.get(t, "/metrics")
 	require.Equal(t, http.StatusOK, code)
-	consoleNoLeak(t, "/metrics", string(body), s, nil)
+	consoleNoLeak(t, "/metrics", string(body), s, paths)
 	stopPush()
 	m.stop()
 	logs := m.logs.String()
@@ -378,10 +407,10 @@ func consoleCheckout(t *testing.T, dir string) {
 	t.Helper()
 	for _, f := range []string{"package-lock.json", "playwright.config.ts", "e2e/fixtures.ts"} {
 		_, err := os.Stat(filepath.Join(dir, f))
-		require.NoError(t, err, "OS_CONSOLE_SMOKE is not a console checkout of v2 (no %s)", f)
+		require.NoError(t, e2ePathless(err), "OS_CONSOLE_SMOKE is not a console checkout (no %s)", f)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "package.json"))
-	require.NoError(t, err, "OS_CONSOLE_SMOKE has no package.json")
+	require.NoError(t, e2ePathless(err), "OS_CONSOLE_SMOKE has no package.json")
 	var pkg struct {
 		Dev map[string]string `json:"devDependencies"`
 	}
@@ -390,16 +419,16 @@ func consoleCheckout(t *testing.T, dir string) {
 		"the checkout's @playwright/test must be the pinned image's (%s)", consoleImage)
 }
 
-// consoleSkip are the entries consoleCopy leaves out: what npm ci, a
-// build or a run makes, and the repository.
+// consoleSkip are the entries of the checkout's root that consoleCopy
+// leaves out: what npm ci, a build or a run makes, and the repository.
 var consoleSkip = map[string]bool{
 	"node_modules": true, ".git": true, ".e2e-bin": true, "site": true,
 	"test-results": true, "playwright-report": true, "coverage": true,
 }
 
 // consoleCopy copies the checkout src into dst, which it makes: the
-// directories and regular files, without consoleSkip's entries and without
-// links. The container's npm ci and test run write into the copy, never
+// directories and regular files, without consoleSkip's entries at its root
+// and without links. The container's npm ci and test run write into the copy, never
 // into the checkout.
 func consoleCopy(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
@@ -410,7 +439,7 @@ func consoleCopy(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		if rel != "." && consoleSkip[d.Name()] {
+		if rel != "." && filepath.Dir(rel) == "." && consoleSkip[d.Name()] {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -489,11 +518,12 @@ func consoleRunSuite(t *testing.T, docker, copyDir, envFile string, hidden map[s
 // consoleToken finds a token= value as the suite's noleak check does.
 var consoleToken = regexp.MustCompile(`token=([^&\s"'<>#\\]*)`)
 
-// consoleScrub hides every key of hidden, and every token= value but the
-// mask, in s.
+// consoleScrub hides every key of hidden, the longest first (a path inside
+// another is hidden whole), and every token= value but the mask, in s.
 func consoleScrub(s string, hidden map[string]string) string {
-	for v, as := range hidden {
-		s = strings.ReplaceAll(s, v, as)
+	keys := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	for _, v := range keys {
+		s = strings.ReplaceAll(s, v, hidden[v])
 	}
 	return consoleToken.ReplaceAllStringFunc(s, func(m string) string {
 		if m == "token=xxxxx" {
@@ -540,6 +570,9 @@ func (l *consoleLines) flush() {
 func consoleNoLeak(t *testing.T, where, text string, s consoleSecrets, paths []string) {
 	t.Helper()
 	for v, what := range s.sentinels() {
+		assert.NotContains(t, text, v, "%s holds a sentinel: %s", where, what)
+	}
+	for v, what := range s.basics() {
 		assert.NotContains(t, text, v, "%s holds a sentinel: %s", where, what)
 	}
 	for _, m := range consoleToken.FindAllStringSubmatch(text, -1) {
