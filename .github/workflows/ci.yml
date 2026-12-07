@@ -29,6 +29,21 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
 
+  # The vendored gosrt (third_party/gosrt, patched v0.13.0) is a module of
+  # its own, which ./... does not reach: its own tests run here. Without
+  # -race: upstream's TestEncryptionRetransmit swaps the connection's onSend
+  # hook while the connection's ticker reads it, a data race in the test.
+  gosrt:
+    name: vendored gosrt tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go test (third_party/gosrt)
+        run: cd third_party/gosrt && go test -count=1 ./...
+
   # The transcoder child (cmd/ostranscoder, -tags libav) on amd64: built
   # with cgo against the pinned FFmpeg 8.1 shared build (scripts/
   # ffmpeg-dev.sh) on Ubuntu 24.04, so that the bundle needs only glibc

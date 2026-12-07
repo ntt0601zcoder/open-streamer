@@ -1,7 +1,15 @@
-.PHONY: test test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer
+.PHONY: test test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer
 
 test:
 	go test -race -shuffle=on -count=1 -timeout=20m ./...
+
+# test-gosrt runs the tests of the vendored gosrt (third_party/gosrt, its own
+# module, which ./... does not reach). It runs without -race: upstream's
+# TestEncryptionRetransmit races on its own onSend hook (see the directory's
+# README.open-streamer). CI runs it as its own step, so make test leaves it
+# out and make check takes it.
+test-gosrt:
+	cd third_party/gosrt && go test -count=1 ./...
 
 # test-pinned is make test under go.mod's Go, the version CI installs: run it
 # before pushing when the host's Go is newer.
@@ -25,7 +33,7 @@ tidy:
 vet:
 	go vet ./...
 
-check: tidy vet lint test
+check: tidy vet lint test test-gosrt
 
 cover:
 	go test -race -shuffle=on -count=1 -timeout=20m -coverprofile=coverage.out ./...

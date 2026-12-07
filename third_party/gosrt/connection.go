@@ -583,11 +583,15 @@ func (c *srtConn) pop(p packet.Packet) {
 	// buffered payload is put back in clear after it. v0.13.0 encrypted the
 	// buffer in place once and resent that ciphertext under the current key's
 	// flag: after a key refresh the receiver decrypted it with the wrong key.
+	// The clear copy lives in a stack array, which needs no lock and no
+	// allocation; a payload larger than MAX_PAYLOAD_SIZE (none in practice)
+	// falls back to the heap.
+	var stack [packet.MAX_PAYLOAD_SIZE]byte
 	var plain []byte
 	if !p.Header().IsControlPacket {
 		c.cryptoLock.Lock()
 		if c.crypto != nil {
-			plain = append(plain, p.Data()...)
+			plain = append(stack[:0], p.Data()...)
 			p.Header().KeyBaseEncryptionFlag = c.keyBaseEncryption
 			c.crypto.EncryptOrDecryptPayload(p.Data(), p.Header().KeyBaseEncryptionFlag, p.Header().PacketSequenceNumber.Val())
 

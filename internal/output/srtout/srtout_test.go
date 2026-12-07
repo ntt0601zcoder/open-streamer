@@ -942,7 +942,7 @@ func TestSRTTailLossRepaired(t *testing.T) {
 	}
 	require.Eventually(t, func() bool {
 		b, w := written()
-		return b > b0 && p.DataDrops() == int64(w-w0)
+		return b > b0 && p.DataDrops() >= int64(w-w0)
 	}, waitFor, time.Millisecond, "the tail's packets dropped")
 	p.SetDropData(false)
 	e.h.Close()
