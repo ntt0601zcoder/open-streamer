@@ -33,6 +33,19 @@ func (s *source) releases() []string {
 			tags = append(tags, p.front.version)
 		}
 	}
+	return Releases(tags)
+}
+
+// Releases returns those of names that are release tags, vMAJOR.MINOR.PATCH with an optional
+// prerelease, newest first: the order of the version menu. osdocs versions lists the directories
+// of a published tree with it. names is left as it is.
+func Releases(names []string) []string {
+	var tags []string
+	for _, name := range names {
+		if releaseRE.MatchString(name) {
+			tags = append(tags, name)
+		}
+	}
 	slices.SortFunc(tags, func(a, b string) int { return compareVersions(b, a) })
 	return tags
 }

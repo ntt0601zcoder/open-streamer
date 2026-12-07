@@ -32,6 +32,10 @@ jobs:
   # The server builds with no Node or npm (R-CN17, M-13): the console is
   # committed under internal/console/site/ and pinned by console.lock, never
   # built here. Modules come from the network; the point is the missing Node.
+  # The documentation needs no toolchain either (M6c, R-DC1): the server
+  # builds /docs itself from the Markdown that package docs embeds, so the
+  # site builder's tests and the docs checks run here too, in an image that
+  # holds Go and nothing else.
   build-no-node:
     runs-on: ubuntu-24.04
     container: golang:1.26.11-bookworm
@@ -51,6 +55,23 @@ jobs:
         run: |
           go build -o /tmp/openstreamer ./cmd/openstreamer
           go test ./internal/console/
+      - name: Test the documentation site and its checks
+        run: go test ./internal/docsite/ ./docs/
+
+  # The documentation site builds with no network (M6c, Review Focus 5):
+  # after go mod download on the runner, make docs-offline runs osdocs build
+  # in golang:<go.mod's Go>-bookworm with --network none, the repository and
+  # the module cache mounted read-only, GOPROXY=off and
+  # GOFLAGS="-mod=readonly -buildvcs=false" (scripts/docs-offline.sh). A
+  # build that fetched anything fails here.
+  docs-offline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make docs-offline
 
   # site/ matches console.lock, and the lock pins a release (v2.0.0 since
   # Task 24) whose published tarball matches both (sha256 and tree; R-CN2).
