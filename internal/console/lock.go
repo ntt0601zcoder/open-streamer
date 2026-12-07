@@ -101,7 +101,8 @@ func isHex256(s string) bool {
 // regular file, paths relative to the root of fsys with no "./", sorted bytewise. It equals
 // `LC_ALL=C find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum`
 // run at that root. Directories are walked and not hashed; a symlink, a device or any other
-// non-regular entry is an error, as is a name sha256sum would escape (a newline or a backslash).
+// non-regular entry is an error, as is a name sha256sum would escape (a newline, a carriage
+// return or a backslash).
 // Errors name the path inside fsys, never a host path.
 func TreeHash(fsys fs.FS) (string, error) {
 	var paths []string
@@ -114,8 +115,8 @@ func TreeHash(fsys fs.FS) (string, error) {
 			return nil
 		case !d.Type().IsRegular():
 			return fmt.Errorf("%q is not a regular file", p)
-		case strings.ContainsAny(p, "\n\\"):
-			return errors.New("a name holds a newline or a backslash")
+		case strings.ContainsAny(p, "\n\r\\"):
+			return errors.New("a name holds a newline, a carriage return or a backslash")
 		}
 		paths = append(paths, p)
 		return nil

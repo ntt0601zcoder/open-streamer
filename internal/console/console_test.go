@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -262,6 +263,10 @@ func TestHandlerDotPaths(t *testing.T) {
 	}
 }
 
+// TestHandlerTraversal sends ".." paths straight to the handler (url.Parse keeps the dot
+// segments). It exercises the fs layer as much as the handler: the lock sits outside Site()'s
+// root and fs.FS forbids "..", so these rows would 404 even without sitePath's segment guard.
+// TestHandlerDotPaths is the test that covers the guard itself.
 func TestHandlerTraversal(t *testing.T) {
 	lock := mustLockBytes(t)
 	h := Handler(Options{})
@@ -277,12 +282,12 @@ func TestHandlerTraversal(t *testing.T) {
 		"/console/console.lock",
 	} {
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
-		u, err := r.URL.Parse(target)
+		u, err := url.Parse(target)
 		require.NoError(t, err, target)
 		r.URL = u
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		require.NotEqual(t, http.StatusOK, w.Code, target)
+		require.Equal(t, http.StatusNotFound, w.Code, target)
 		require.NotContains(t, w.Body.String(), string(lock), target)
 		require.NotContains(t, w.Body.String(), "version none", target)
 	}

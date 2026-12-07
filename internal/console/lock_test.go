@@ -27,10 +27,16 @@ func TestSiteMatchesLock(t *testing.T) {
 	require.Equal(t, l.Tree, h, "site/ differs from console.lock's tree")
 }
 
-func TestEmbeddedLockIsThePlaceholder(t *testing.T) {
+// TestEmbeddedLock checks the lock's shape for its version: the placeholder before the first
+// release, a pinned release (Task 24's sync) after it.
+func TestEmbeddedLock(t *testing.T) {
 	l, err := ReadLock()
 	require.NoError(t, err)
-	require.Equal(t, "none", l.Version)
+	if l.Version != "none" {
+		require.NotEqual(t, "-", l.URL, "a release lock names its tarball")
+		require.Regexp(t, `^[0-9a-f]{64}$`, l.SHA256, "a release lock pins its tarball")
+		return
+	}
 	require.Equal(t, "-", l.URL)
 	require.Equal(t, "-", l.SHA256)
 	b, err := fs.ReadFile(Site(), "index.html")
@@ -90,7 +96,7 @@ func TestTreeHashRefusesSymlink(t *testing.T) {
 }
 
 func TestTreeHashRefusesUnescapedNames(t *testing.T) {
-	for _, name := range []string{"a\nb", `a\b`} {
+	for _, name := range []string{"a\nb", "a\rb", `a\b`} {
 		_, err := TreeHash(fstest.MapFS{name: &fstest.MapFile{Data: []byte("x")}})
 		require.Error(t, err, "%q", name)
 	}
