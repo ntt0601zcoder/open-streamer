@@ -22,8 +22,8 @@ fail() {
 	exit 1
 }
 
-[ $# -eq 1 ] && [ -n "$1" ] || fail "usage: make console-smoke CONSOLE_DIR=<console checkout of v2>"
-[ -f "$1/package.json" ] && [ -d "$1/e2e" ] || fail "CONSOLE_DIR is not a console checkout of v2 (no package.json or e2e/)"
+[ $# -eq 1 ] && [ -n "$1" ] || fail "usage: make console-smoke CONSOLE_DIR=<console checkout at the lock's version>"
+[ -f "$1/package.json" ] && [ -d "$1/e2e" ] || fail "CONSOLE_DIR is not a console checkout (no package.json or e2e/)"
 CONSOLE_DIR=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 command -v docker > /dev/null || fail "docker is needed"

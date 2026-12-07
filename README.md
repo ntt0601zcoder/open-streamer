@@ -665,7 +665,7 @@ lock (`TestSiteMatchesLock`). The server embeds console
 | Target | What it does |
 |---|---|
 | `make console-sync VERSION=v2.0.0 SHA256=<hex>` | Downloads the release, checks it against the sha256 copied from the release's `SHA256SUMS`, and replaces `site/` and the lock. Commit both. |
-| `make console-check` | Checks `site/` against the lock and, for a release, the lock against the published tarball (it downloads it). CI's `console-embed` job runs it. |
+| `make console-check` | Checks `site/` against the lock and, for a release, the lock against the published tarball (it downloads it). CI's `console-embed` job runs it with `-require-release`, which also fails a lock that is not a release (`dev`, or a prerelease such as `v2.1.0-rc.1`). |
 | `make console-dev CONSOLE_DIR=<checkout>` | Installs the `site/` built in a console checkout as version `dev`, to try an unreleased console. Never commit a dev lock. |
 | `make console-smoke CONSOLE_DIR=<checkout>` | Runs the console's Playwright suite against a fresh in-process server, in embedded mode, in the pinned Playwright image (Docker needed). |
 

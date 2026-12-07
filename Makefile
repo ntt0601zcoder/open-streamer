@@ -61,7 +61,7 @@ openstreamer:
 console-sync: export OSC_VERSION := $(value VERSION)
 console-sync: export OSC_SHA256 := $(value SHA256)
 console-sync:
-	@test -n "$$OSC_VERSION" && test -n "$$OSC_SHA256" || { echo 'usage: make console-sync VERSION=v2.MINOR.PATCH SHA256=<hex from the release SHA256SUMS>' >&2; exit 2; }
+	@test -n "$$OSC_VERSION" && test -n "$$OSC_SHA256" || { echo 'usage: make console-sync VERSION=vMAJOR.MINOR.PATCH SHA256=<hex from the release SHA256SUMS>' >&2; exit 2; }
 	go run ./cmd/osconsolesync -version "$$OSC_VERSION" -sha256 "$$OSC_SHA256"
 
 # console-dev installs CONSOLE_DIR/site/, built there first (npm run build in
