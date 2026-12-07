@@ -618,7 +618,7 @@ func (s *scan) regionLine(line string, comment bool) string {
 	settled := false
 	for range 4 {
 		was := out
-		out = maskHeaderText(maskPassText(restOfLine(s.commentTokens(wholeRest(out)))), comment)
+		out = maskHeaderText(maskPassText(restOfLine(s.commentTokens(atRest(wholeRest(out))))), comment)
 		if settled = out == was; settled {
 			break
 		}
@@ -831,6 +831,33 @@ func restOfLine(line string) string {
 			return line[:t.at] + redact.Invalid
 		case !read && strings.Contains(line[t.at:t.end], redact.Mask):
 			return line[:t.end]
+		}
+	}
+	return line
+}
+
+// atRest is restOfLine's rule for a token that may be the start of a
+// password, applied before the tokens are redacted: when the rest of the
+// line from a token cannot be read as a URL and what follows the token
+// holds an '@', the line ends with redact.Invalid in the token's place.
+// A later token that cannot be read is redacted to redact.Invalid and ends
+// the line (commentTokens), taking that '@' with it: a "://" with no
+// scheme in the secret (rtsp://u:12 ://:A/@cam/s) starts such a token.
+func atRest(line string) string {
+	if len(line) > maxToken || !strings.Contains(line, "@") {
+		return line
+	}
+	ts := tokens(line)
+	if len(ts) > maxRests {
+		return line
+	}
+	for _, t := range ts {
+		rest := strings.TrimRight(line[t.at:], " \t\r")
+		if len(rest) == t.end-t.at || !strings.Contains(line[t.end:], "@") {
+			continue
+		}
+		if _, hid, read := hidesNew(strings.ReplaceAll(rest, "\t", " ")); !hid && !read {
+			return line[:t.at] + redact.Invalid
 		}
 	}
 	return line

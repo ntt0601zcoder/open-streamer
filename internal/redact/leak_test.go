@@ -395,6 +395,10 @@ func TestSchemelessUserinfoHidden(t *testing.T) {
 		"rtsp://u:" + secret + " a=://Qv9@cam/s",
 		"rtsp://u:" + secret + " \u00e9://Qv9@cam/s",
 		"\u0130://u:" + secret + " ://Qv9@cam/s",
+		// One whose second half no URL reads (FuzzSpacedSecretHidden's
+		// seed 2999b63db9bb772d): in a comment its token ends the line,
+		// and the '@' with it (config's atRest).
+		"rtsp://u:" + secret + " ://:Qv9/@cam/s",
 	} {
 		shown := map[string]string{
 			"URL":                      redact.URL(v),
