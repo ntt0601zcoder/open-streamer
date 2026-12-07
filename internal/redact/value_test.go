@@ -342,6 +342,11 @@ func TestWholeHidesMore(t *testing.T) {
 	assert.False(t, onlyHidesMore("b://h/xxxxx", "a://h/xxxxx%20t"), "another start")
 	assert.False(t, onlyHidesMore("a://h/xxxxx/s", "a://h/xxxxx/t"), "another end")
 	assert.False(t, onlyHidesMore("a://h/xxxxx/s", "a://h/s"), "the end overlaps the start")
+	// URL writes a nested URL's scheme in lower case and net/url only the
+	// outer one: ASCII case is no difference (FuzzViewsAgree's seed
+	// 0b0a3bca012267cc), while a letter that only Unicode folds is.
+	assert.True(t, onlyHidesMore("a:///a://%C2%A0:xxxxx@", "a:///A://%C2%A0:A%20@"))
+	assert.False(t, onlyHidesMore("a:///k://xxxxx", "a:///\u212a://xxxxx%20t"), "the Kelvin sign is no k")
 
 	// straddles: a start of the first token, one mask, an end of the rest.
 	first, rest := "http://gw/relay/rtsp://admin:p", " wSECRET@cam/s"
@@ -439,4 +444,14 @@ func TestValueBareURLNestedRTMP(t *testing.T) {
 	// One that holds no RTMP URL keeps URL's form.
 	assert.Equal(t, "srt:?mode=caller&passphrase=xxxxx", Value("srt:?mode=caller&passphrase=S3CR", true))
 	assert.Equal(t, "rtsp:#rtsp://u:xxxxx@h/s", Value("rtsp:#rtsp://u:pw@h/s", true))
+}
+
+// A URL nested in a url key's value whose secret runs past white space
+// that is not ASCII, in a scheme of capital letters (FuzzViewsAgree's seed
+// 0b0a3bca012267cc): the value is URL's form of the whole, as the stream
+// API shows it, and no tail of the secret is shown after a mask.
+func TestValueNestedSchemeCase(t *testing.T) {
+	v := "A:///A://\u00a0:A @"
+	assert.Equal(t, URLWhole(v), Value(v, true))
+	assert.Equal(t, "a:///a://%C2%A0:xxxxx@", Value(v, true))
 }

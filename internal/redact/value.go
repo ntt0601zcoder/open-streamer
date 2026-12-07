@@ -510,8 +510,11 @@ func WholeHidesMore(w string, isURL bool) (form string, ok bool) {
 
 // onlyHidesMore reports whether wr is tr with more of it under the mask:
 // the pieces of wr between its masks are found in tr in order, the first
-// at tr's start and the last at tr's end.
+// at tr's start and the last at tr's end. ASCII case is no difference:
+// URL writes a nested URL's scheme in lower case, net/url only the outer
+// one.
 func onlyHidesMore(wr, tr string) bool {
+	wr, tr = asciiLower(wr), asciiLower(tr)
 	ps := strings.Split(wr, Mask)
 	if len(ps) < 2 || !strings.HasPrefix(tr, ps[0]) || !strings.HasSuffix(tr, ps[len(ps)-1]) {
 		return false
@@ -525,6 +528,19 @@ func onlyHidesMore(wr, tr string) bool {
 		at += i + len(p)
 	}
 	return len(tr)-len(ps[len(ps)-1]) >= at
+}
+
+// asciiLower is s with its ASCII capital letters in lower case, and every
+// other byte as it is: the same length, so no letter beyond ASCII (the
+// Kelvin sign, U+0130) is read as one of ASCII's.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // straddles reports whether wr is a start of the first token, one mask,
