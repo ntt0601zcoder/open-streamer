@@ -239,7 +239,12 @@ const (
 
 // nextToken is redact.NextToken.
 func nextToken(s string, from int, wide bool) (span, bool) {
-	t, ok := redact.NextToken(s, from, wide)
+	return nextFrom(redact.NewFinder(s, wide), from)
+}
+
+// nextFrom is f's next token from from (redact.Finder), as a span.
+func nextFrom(f *redact.Finder, from int) (span, bool) {
+	t, ok := f.Next(from)
 	return span{t.At, t.End}, ok
 }
 
@@ -254,14 +259,12 @@ func pieces(tok string) (ps []span, cut, ok bool) {
 
 // tokens returns where the URL-shaped tokens of s are (redact.Tokens).
 func tokens(s string) []span {
-	var out []span
-	for at := 0; ; {
-		t, ok := nextToken(s, at, false)
-		if !ok {
-			return out
-		}
-		out, at = append(out, t), t.end
+	ts := redact.Tokens(s)
+	out := make([]span, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, span{t.At, t.End})
 	}
+	return out
 }
 
 // bothWays is redact.BothWays.
@@ -781,8 +784,9 @@ func wholeRest(line string) string {
 // white space that is not ASCII too, or nil when there are more than limit.
 func wideTokens(s string, limit int) []span {
 	var out []span
+	f := redact.NewFinder(s, true)
 	for at := 0; ; {
-		t, ok := nextToken(s, at, true)
+		t, ok := nextFrom(f, at)
 		if !ok {
 			return out
 		}
@@ -1074,13 +1078,14 @@ func cleanURL(p string) bool {
 // before. ok is false when there are more than maxNested.
 func nested(tok string) (starts []int, ok bool) {
 	starts = append(starts, 0)
+	f := redact.NewFinder(tok, false)
 	for {
 		at := starts[len(starts)-1]
 		i := strings.IndexByte(tok[at:], '#')
 		if i < 0 {
 			return starts, true
 		}
-		m, found := nextToken(tok, at+i+1, false)
+		m, found := nextFrom(f, at+i+1)
 		if !found {
 			return starts, true
 		}

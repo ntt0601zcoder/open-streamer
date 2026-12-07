@@ -392,3 +392,56 @@ func TestScrubBareURLs(t *testing.T) {
 		}
 	}
 }
+
+// Scrub's work grows with the line, and its constant is small: a line 8
+// times as long takes less than 32 times as long (64 were it quadratic),
+// and the longest is scrubbed under a ceiling. A "://" with no scheme is
+// a token where it may hold a credential, and the look-ahead for a
+// secret's '@' reads the line once for all its tokens (redact.Lookahead):
+// it read up to 4 KiB for each token, 2.8 s for 512 KiB of "://x ".
+func TestScrubIsLinear(t *testing.T) {
+	const small, times, ratioBound = 64 << 10, 8, 32.0
+	slow := time.Duration(1)
+	if raceEnabled {
+		slow = 10 // the race detector makes everything slower
+	}
+	for _, c := range []struct {
+		unit    string
+		ceiling time.Duration
+	}{
+		{"://x ", 200 * time.Millisecond},
+		{"://a=1 ", time.Second},
+		{"\u0130://u:p w ", time.Second},
+		{"rtsp://u:p w ", time.Second},
+		{"a://x ", time.Second},
+		{"://x@", time.Second},
+	} {
+		text := func(n int) string { return strings.Repeat(c.unit, n/len(c.unit)) }
+		best := func(s string) time.Duration {
+			d := time.Duration(1 << 62)
+			for range 2 {
+				start := time.Now()
+				Scrub(s)
+				d = min(d, time.Since(start))
+			}
+			return d
+		}
+		a, b := text(small), text(times*small)
+		ratio, large := 0.0, time.Duration(0)
+		for range 3 {
+			var short time.Duration
+			short, large = best(a), best(b)
+			ratio = float64(large) / float64(max(short, time.Millisecond))
+			t.Logf("%q: %d bytes in %s, %d bytes in %s: %.1f times", c.unit, len(a), short, len(b), large, ratio)
+			if ratio < ratioBound && large < slow*c.ceiling {
+				break
+			}
+		}
+		if ratio >= ratioBound {
+			t.Errorf("%q: the work grows %.1f times for %d times the line", c.unit, ratio, times)
+		}
+		if large >= slow*c.ceiling {
+			t.Errorf("%q: %d bytes in %s, over %s", c.unit, len(b), large, slow*c.ceiling)
+		}
+	}
+}

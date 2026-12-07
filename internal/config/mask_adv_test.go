@@ -387,23 +387,26 @@ func TestUnmaskTags(t *testing.T) {
 const linearRatio = 32.0
 
 // grows checks that the work timed by large, on a text 8 times as long as
-// small's, takes less than linearRatio times as long. It is a check on
-// growth, not on a time, as TestURLIsLinear's: the race detector, coverage
-// or a busy machine slow both alike. The small one is timed twice and the
-// best counts; the check is tried again before it fails.
-func grows(t *testing.T, small, large func() time.Duration) {
+// small's, takes less than linearRatio times as long, as TestURLIsLinear
+// checks: the race detector, coverage or a busy machine slow both alike.
+// The large one must also take less than ceiling, a generous bound that
+// catches a large constant factor, which the ratio does not. The small one
+// is timed twice and the best counts; the check is tried again before it
+// fails.
+func grows(t *testing.T, ceiling time.Duration, small, large func() time.Duration) {
 	t.Helper()
-	ratio := 0.0
+	ratio, b := 0.0, time.Duration(0)
 	for range 3 {
 		a := min(small(), small())
-		b := large()
+		b = large()
 		ratio = float64(b) / float64(max(a, time.Millisecond))
 		t.Logf("8 times the text: %s, then %s: %.1f times", a, b, ratio)
-		if ratio < linearRatio {
+		if ratio < linearRatio && b < ceiling {
 			return
 		}
 	}
 	assert.Less(t, ratio, linearRatio, "the work grows faster than the text")
+	assert.Less(t, b, ceiling, "the largest text")
 }
 
 // timed returns how long f took.
@@ -415,13 +418,14 @@ func timed(f func()) time.Duration {
 
 // I1: the work on one token is bounded, so Mask is linear in the text: a
 // config 8 times as large, made of the worst tokens, takes about 8 times
-// as long (grows), up to the largest size.
+// as long (grows), up to the largest size, which is masked in a time a
+// request can wait for (bound; before the fix 40 KiB took half a minute).
 func TestMaskIsLinear(t *testing.T) {
 	// The race detector makes everything some ten times slower, and it
 	// is not the timing it is there for: a quarter of the size.
-	size := MaxBytes
+	size, bound := MaxBytes, 8*time.Second
 	if raceEnabled {
-		size = MaxBytes / 4
+		size, bound = MaxBytes/4, 30*time.Second
 	}
 	fillTo := func(size int, line string) string {
 		text := head() + "streams:\n" + streamYAML("cam")
@@ -449,7 +453,7 @@ func TestMaskIsLinear(t *testing.T) {
 				return
 			}
 			small, large := fillTo(size/8, line), fillTo(size, line)
-			grows(t, func() time.Duration {
+			grows(t, bound, func() time.Duration {
 				return timed(func() { _, _ = Mask([]byte(small)) })
 			}, func() time.Duration {
 				var out []byte
@@ -518,7 +522,7 @@ func TestMaskIsLinear(t *testing.T) {
 			smallOut, err := Mask([]byte(small))
 			require.NoError(t, err)
 			var out []byte
-			grows(t, func() time.Duration {
+			grows(t, bound, func() time.Duration {
 				return timed(func() { _, _ = Mask([]byte(small)) })
 			}, func() time.Duration {
 				took := timed(func() { out, err = Mask([]byte(large)) })
@@ -531,7 +535,7 @@ func TestMaskIsLinear(t *testing.T) {
 			// grows as the text does.
 			edit := func(out []byte) []byte { return []byte(strings.Replace(string(out), "{", "{ ", 1)) }
 			var back []byte
-			grows(t, func() time.Duration {
+			grows(t, bound, func() time.Duration {
 				return timed(func() { _, _ = Unmask(edit(smallOut), []byte(small)) })
 			}, func() time.Duration {
 				took := timed(func() { back, err = Unmask(edit(out), []byte(large)) })
@@ -562,7 +566,7 @@ func TestMaskIsLinear(t *testing.T) {
 		smallStored, smallShown := entries(n / 8)
 		stored, shown := entries(n)
 		var err error
-		grows(t, func() time.Duration {
+		grows(t, bound, func() time.Duration {
 			return timed(func() { _, _ = Unmask(smallShown, []byte(smallStored)) })
 		}, func() time.Duration {
 			return timed(func() { _, err = Unmask(shown, []byte(stored)) })
@@ -608,7 +612,7 @@ func TestMaskIsLinear(t *testing.T) {
 		small, large := tokens(size/8), tokens(size)
 		var out []byte
 		var err error
-		grows(t, func() time.Duration {
+		grows(t, bound, func() time.Duration {
 			return timed(func() { _, _ = Mask([]byte(small)) })
 		}, func() time.Duration {
 			return timed(func() { out, err = Mask([]byte(large)) })

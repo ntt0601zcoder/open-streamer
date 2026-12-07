@@ -31,12 +31,33 @@ const (
 // (credentialAhead): no URL reads it, so it is hidden, while a
 // placeholder such as <vod_name>://<path> stays text.
 // It is written out, not a regular expression, because it runs over a
-// whole config text several times.
+// whole config text several times. A caller that finds a text's tokens in
+// order uses a Finder, which reads the text a fixed number of times.
 func NextToken(s string, from int, wide bool) (TextSpan, bool) {
-	// The end of the last run read, and the last '=' or '%' in it: a
-	// "://" that starts no token is followed by another in the same run,
-	// which ends there too, so a run is read once (://://… on one line).
-	runEnd, sign := -1, -1
+	return NewFinder(s, wide).Next(from)
+}
+
+// A Finder finds the URL-shaped tokens of one text (NextToken), asked
+// from places that come in order: it keeps the run it read last, and
+// where the next '@', line break and token with a scheme are
+// (credentialAhead), so that each part of the text is read a fixed number
+// of times however many "://" it holds.
+type Finder struct {
+	ahead         *Lookahead
+	wide          bool
+	runAt, runEnd int // the run last read, from runAt to runEnd
+	sign          int // its last '=' or '%', or -1
+}
+
+// NewFinder returns a Finder over s; with wide, a token also ends at white
+// space that is not ASCII.
+func NewFinder(s string, wide bool) *Finder {
+	return &Finder{ahead: NewLookahead(s), wide: wide, runAt: -1, runEnd: -1, sign: -1}
+}
+
+// Next is NextToken of the Finder's text from from.
+func (f *Finder) Next(from int) (TextSpan, bool) {
+	s := f.ahead.s
 	for from < len(s) {
 		i := strings.Index(s[from:], "://")
 		if i < 0 {
@@ -52,11 +73,15 @@ func NextToken(s string, from int, wide bool) (TextSpan, bool) {
 		for at < i && !isLetter(s[at]) {
 			at++
 		}
-		if i+3 > runEnd {
-			runEnd, sign = runAt(s, i+3, wide)
+		// A "://" that starts no token is followed by another in the
+		// same run, which ends there too: the run is read once
+		// (://://… on one line).
+		if i+3 < f.runAt || i+3 > f.runEnd {
+			f.runEnd, f.sign = runAt(s, i+3, f.wide)
+			f.runAt = i + 3
 		}
-		end := runEnd
-		if end > i+3 && (at < i || sign >= i+3 || credentialAhead(s, i, end)) {
+		end := f.runEnd
+		if end > i+3 && (at < i || f.sign >= i+3 || f.credentialAhead(i, end)) {
 			return TextSpan{at, end}, true
 		}
 		from = i + 1
@@ -89,45 +114,19 @@ func runAt(s string, i int, wide bool) (end, sign int) {
 }
 
 // credentialAhead reports whether the "://" at s[i:] with no scheme before
-// it, whose token runs to end, may hold a credential beside an '=' or a
-// '%' in the token (a secret's name and value, escaped or not), which
-// NextToken asks first: the rest of its line holds an '@' (a userinfo,
-// its secret perhaps holding white space, as Ahead follows it) before a
-// "://" with a scheme, and at most MaxToken bytes past the token. A "://"
-// with no scheme may be part of that secret (://u:12 ://x@h), so the
-// look-ahead goes on past it, past at most maxSkips of them; past more it
-// takes the "://" for one that may hold a credential. Each part between
-// two "://" is so read by at most maxSkips+1 places, and a text is read
-// a fixed number of times however many such places it holds.
-func credentialAhead(s string, i, end int) bool {
-	limit := min(len(s), end+MaxToken)
-	at := i + 3
-	for skips := 0; ; skips++ {
-		stop := limit
-		next := strings.Index(s[at:limit], "://")
-		if next >= 0 {
-			stop = at + next
-		}
-		part := s[at:stop]
-		brk := strings.IndexAny(part, "\n\r")
-		if brk >= 0 {
-			part = part[:brk]
-		}
-		if strings.IndexByte(part, '@') >= 0 {
-			return true
-		}
-		if brk >= 0 || next < 0 || schemedAt(s, at, stop) {
-			return false
-		}
-		if skips == maxSkips {
-			return true
-		}
-		at = stop + 3
-	}
+// it, whose token runs to end and holds no '=' or '%' (a secret's name and
+// value, escaped or not, which Next asks first), may hold a credential:
+// the rest of its line holds an '@' (a userinfo, its secret perhaps
+// holding white space, as Ahead follows it) before a token with a scheme
+// (NextSchemed) and at most MaxToken bytes past the token. A "://" with no
+// scheme may be part of that secret (://u:12 ://x@h), so the look-ahead
+// goes on past it. Where the next '@', line break and token with a scheme
+// are is kept (Lookahead), so the text is read once for all its "://".
+func (f *Finder) credentialAhead(i, end int) bool {
+	l := f.ahead
+	stop := min(len(l.s), end+MaxToken, l.nextSchemed(i+3), l.nextBreak(i+3))
+	return l.nextAt(i+3) < stop
 }
-
-// maxSkips is how many "://" with no scheme credentialAhead reads past.
-const maxSkips = 8
 
 // schemedAt reports whether the "://" at s[i:] has a scheme before it, a
 // run of scheme bytes after from that starts with a letter, and a byte
@@ -197,8 +196,9 @@ func Pieces(tok string) (ps []TextSpan, cut, ok bool) {
 	if !cut {
 		return nil, false, true
 	}
+	f := NewFinder(tok, true)
 	for at := 0; ; {
-		t, found := NextToken(tok, at, true)
+		t, found := f.Next(at)
 		if !found {
 			return ps, true, true
 		}
@@ -213,8 +213,9 @@ func Pieces(tok string) (ps []TextSpan, cut, ok bool) {
 // space.
 func Tokens(s string) []TextSpan {
 	var out []TextSpan
+	f := NewFinder(s, false)
 	for at := 0; ; {
-		t, ok := NextToken(s, at, false)
+		t, ok := f.Next(at)
 		if !ok {
 			return out
 		}
@@ -240,7 +241,43 @@ func Tokens(s string) []TextSpan {
 // look-ahead, so the reason written after an ordinary URL in a log line is
 // kept (R-P18). The cost: a URL of a host alone followed on its line by an
 // '@' (rtsp://cam failed, mail ops@example.org) loses what lies between.
+//
+// Ahead asks it of one token; a caller that asks it of each token of a
+// text in order uses a Lookahead, which reads the text once.
 func Ahead(s string, t TextSpan) (end int, ok bool) {
+	return NewLookahead(s).Ahead(t)
+}
+
+// Lookahead answers Ahead for the tokens of one text, asked in the order
+// they come: it keeps where the next token with a scheme, the next line
+// break and the next '@' are, and finds each again only once the tokens
+// have passed it. So a text with many tokens and no secret
+// (://x ://x …) is read a fixed number of times, not up to MaxToken bytes
+// for each token.
+type Lookahead struct {
+	s                string
+	schemed, brk, at int // where each next one is, len(s) for none
+	schemedFrom      int // where each was looked for from
+	brkFrom, atFrom  int
+}
+
+// NewLookahead returns a Lookahead over s.
+func NewLookahead(s string) *Lookahead {
+	return &Lookahead{s: s, schemed: -1, brk: -1, at: -1}
+}
+
+// next returns *pos, found again from from when it lies before from or
+// was looked for from after from.
+func (l *Lookahead) next(pos, was *int, from int, find func(from int) int) int {
+	if *pos < from || *was > from {
+		*pos, *was = find(from), from
+	}
+	return *pos
+}
+
+// Ahead is Ahead of the Lookahead's text and t.
+func (l *Lookahead) Ahead(t TextSpan) (end int, ok bool) {
+	s := l.s
 	tok := s[t.At:t.End]
 	i := strings.Index(tok, "://")
 	if i < 0 {
@@ -250,21 +287,47 @@ func Ahead(s string, t TextSpan) (end int, ok bool) {
 	if strings.ContainsAny(auth, "/?#") || strings.Contains(auth, "@") && URL(tok) != Invalid {
 		return 0, false
 	}
-	stop := NextSchemed(s, t.End, min(len(s), t.End+MaxToken))
-	if j := strings.IndexAny(s[t.End:stop], "\n\r"); j >= 0 {
-		stop = t.End + j
-	}
-	j := strings.LastIndexByte(s[t.End:stop], '@')
-	if j < 0 {
+	stop := min(len(s), t.End+MaxToken, l.nextSchemed(t.End), l.nextBreak(t.End))
+	if l.nextAt(t.End) >= stop {
 		return 0, false
 	}
-	return t.End + j + 1, true
+	return t.End + strings.LastIndexByte(s[t.End:stop], '@') + 1, true
+}
+
+// nextSchemed is where the next token with a scheme at or after from
+// starts (NextSchemed), or len(s).
+func (l *Lookahead) nextSchemed(from int) int {
+	return l.next(&l.schemed, &l.schemedFrom, from, func(from int) int { return NextSchemed(l.s, from, len(l.s)) })
+}
+
+// nextBreak is where the next line break at or after from is, or len(s).
+func (l *Lookahead) nextBreak(from int) int {
+	return l.next(&l.brk, &l.brkFrom, from, func(from int) int {
+		return index(l.s, from, func(r string) int { return strings.IndexAny(r, "\n\r") })
+	})
+}
+
+// nextAt is where the next '@' at or after from is, or len(s).
+func (l *Lookahead) nextAt(from int) int {
+	return l.next(&l.at, &l.atFrom, from, func(from int) int {
+		return index(l.s, from, func(r string) int { return strings.IndexByte(r, '@') })
+	})
+}
+
+// index is where find finds something in s[from:], as an offset into s,
+// or len(s).
+func index(s string, from int, find func(string) int) int {
+	if j := find(s[from:]); j >= 0 {
+		return from + j
+	}
+	return len(s)
 }
 
 // anyAhead reports whether a URL-shaped token of s is one Ahead reports.
 func anyAhead(s string) bool {
+	l := NewLookahead(s)
 	for _, t := range Tokens(s) {
-		if _, ok := Ahead(s, t); ok {
+		if _, ok := l.Ahead(t); ok {
 			return true
 		}
 	}
@@ -515,8 +578,9 @@ func runsPast(w string, wide bool) bool {
 // ASCII.
 func wideTokens(s string) []TextSpan {
 	var out []TextSpan
+	f := NewFinder(s, true)
 	for at := 0; ; {
-		t, ok := NextToken(s, at, true)
+		t, ok := f.Next(at)
 		if !ok {
 			return out
 		}

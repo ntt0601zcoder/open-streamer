@@ -97,6 +97,7 @@ func scrubTokens(s string) string {
 	}
 	var b strings.Builder
 	at := 0
+	ahead := redact.NewLookahead(s) // the text read once for all its tokens
 	for _, t := range ts {
 		if t.At < at {
 			// Already written as part of a secret's rest.
@@ -104,7 +105,7 @@ func scrubTokens(s string) string {
 		}
 		b.WriteString(s[at:t.At])
 		at = t.End
-		if end, ok := redact.Ahead(s, t); ok {
+		if end, ok := ahead.Ahead(t); ok {
 			stop := end
 			for stop < len(s) && !asciiSpace(s[stop]) {
 				stop++

@@ -396,8 +396,15 @@ func TestTokensAreLinear(t *testing.T) {
 	// machine's noise on a small text cannot fail it; quadratic work on
 	// the large one would still take seconds.
 	const n, times, bound = 128 << 10, 8, 32.0
+	// A generous ceiling on the largest text catches a large constant
+	// factor, which the ratio does not.
+	ceiling := time.Second
+	if raceEnabled {
+		ceiling *= 10
+	}
 	for name, shape := range map[string]func(n int) string{
 		"no scheme":         func(n int) string { return strings.Repeat("://", n/3) },
+		"no scheme, words":  func(n int) string { return strings.Repeat("://x ", n/5) },
 		"an '=' at the end": func(n int) string { return strings.Repeat("://", n/3) + "=" },
 		"an '@' ahead":      func(n int) string { return strings.Repeat("://a ", n/5) + "@" },
 		"other bytes":       func(n int) string { return strings.Repeat("\xc9://", n/4) },
@@ -412,16 +419,18 @@ func TestTokensAreLinear(t *testing.T) {
 			return d
 		}
 		small, large := shape(n), shape(times*n)
-		ratio := 0.0
+		ratio, b := 0.0, time.Duration(0)
 		for range 4 {
-			a, b := best(small), best(large)
+			var a time.Duration
+			a, b = best(small), best(large)
 			ratio = float64(b) / float64(max(a, time.Millisecond))
 			t.Logf("%s: %d bytes in %s, %d bytes in %s: %.1f times", name, len(small), a, len(large), b, ratio)
-			if ratio < bound {
+			if ratio < bound && b < ceiling {
 				break
 			}
 		}
 		assert.Less(t, ratio, bound, "%s: the work grows faster than the text", name)
+		assert.Less(t, b, ceiling, "%s: the largest text", name)
 	}
 }
 
