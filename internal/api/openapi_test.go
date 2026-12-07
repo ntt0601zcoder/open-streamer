@@ -144,6 +144,20 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodGet, "/api/v1/openapi.json").Code)
 }
 
+// TestOpenAPIDocumentIsACopy: OpenAPIDocument returns the bytes the route
+// serves, and a caller that changes them changes nothing here.
+func TestOpenAPIDocumentIsACopy(t *testing.T) {
+	want := string(openAPIDoc)
+	got := OpenAPIDocument()
+	require.Equal(t, want, string(got))
+	require.NotEmpty(t, got)
+	for i := range got {
+		got[i] = 'x'
+	}
+	assert.Equal(t, want, string(openAPIDoc), "the embedded document is untouched")
+	assert.Equal(t, want, string(OpenAPIDocument()), "the next copy is whole")
+}
+
 // jsonFields returns the JSON names of a struct type's fields, embedded
 // structs flattened as encoding/json does, and which of them are always
 // written.

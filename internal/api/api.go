@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	_ "embed"
@@ -672,6 +673,10 @@ func (a *API) Collect(w *metrics.Writer) {
 
 //go:embed openapi.json
 var openAPIDoc []byte
+
+// OpenAPIDocument returns a copy of the embedded OpenAPI document, the
+// bytes GET /api/v1/openapi.json serves.
+func OpenAPIDocument() []byte { return bytes.Clone(openAPIDoc) }
 
 func (a *API) healthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
