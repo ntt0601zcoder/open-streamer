@@ -282,7 +282,9 @@ func TestRun(t *testing.T) {
 		status, _ := r.get("/api/v1/streams/two")
 		return status == http.StatusOK
 	}, waitFor, 20*time.Millisecond)
-	assert.Equal(t, 1, r.reloads())
+	// The stream is served before the reload's log line is written.
+	require.Eventually(t, func() bool { return r.reloads() == 1 }, waitFor, 5*time.Millisecond,
+		"one config: reloaded line")
 	assert.Equal(t, 0, r.stop())
 	assert.NotContains(t, r.stderr.String(), "pbkdf2")
 }
