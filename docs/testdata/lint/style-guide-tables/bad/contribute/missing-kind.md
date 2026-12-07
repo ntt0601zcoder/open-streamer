@@ -13,6 +13,7 @@ type: reference
 | Project URLs | `https://github.com/ntt0601zcoder/open-streamer`, `https://ntt0601zcoder.github.io/open-streamer/` | Allowed in code, as prefixes. The first one covers the console repository and a clone URL ending in `.git`. |
 | File paths | `/etc/openstreamer/`, `/var/lib/openstreamer/`, `/srv/media/`, `/usr/local/bin/`, `/usr/local/lib/openstreamer/`, `/etc/systemd/system/openstreamer.service`, `/dev/null` | The install layout: the only absolute file paths an example may use. A directory may be written without its trailing slash. |
 | URL paths | `/api/v1/`, `/live/`, `/dvr/`, `/console/`, `/docs/`, `/metrics`, `/healthz`, `/debug/pprof/` | The server's own paths, each with or without its trailing slash, and the root path alone. |
+| System directories | `/etc`, `/sys`, `/proc`, `/boot`, `/dev`, `/run`, `/root` | The roots that `vod.path` refuses. Each is allowed bare only, with nothing after its name, not even a slash. A path below one is judged like any other. |
 | Refused paths | `/home/`, `/Users/`, `/root/`, `~/`, `C:\` | Never allowed, and any drive letter is refused, not only C. |
 
 ## Placeholders

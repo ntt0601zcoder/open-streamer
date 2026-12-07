@@ -1,6 +1,7 @@
 package docs_test
 
-// The docs lint (R-DC4, R-DC5 and the M6c pre-flight rulings C4 to C10).
+// The docs lint (R-DC4, R-DC5, the M6c pre-flight rulings C4 to C10 and the
+// controller's widenings W1 to W4).
 // Each rule runs on every page of docs.Source() and on its fixture pages
 // under testdata/lint/<rule>/: every page under bad/ must break the rule
 // with the message the test names for it, and no page under ok/ may break
@@ -475,20 +476,24 @@ var (
 		"/etc/openstreamer/", "/var/lib/openstreamer/", "/srv/media/", "/usr/local/bin/",
 		"/usr/local/lib/openstreamer/", "/etc/systemd/system/openstreamer.service", "/dev/null",
 	}
-	urlPaths     = []string{"/api/v1/", "/live/", "/dvr/", "/console/", "/docs/", "/metrics", "/healthz", "/debug/pprof/"}
+	urlPaths = []string{"/api/v1/", "/live/", "/dvr/", "/console/", "/docs/", "/metrics", "/healthz", "/debug/pprof/"}
+	// systemDirs are the roots that vod.path refuses (W4). Each passes bare
+	// only: with nothing after its name, not even a slash.
+	systemDirs   = []string{"/etc", "/sys", "/proc", "/boot", "/dev", "/run", "/root"}
 	refusedPaths = []string{"/home/", "/Users/", "/root/", "~/", `C:\`}
 )
 
 // exampleValueKinds is the example-values table by its first column.
 func exampleValueKinds() map[string][]string {
 	return map[string][]string{
-		"Networks":      allowedNets,
-		"Addresses":     allowedAddrs,
-		"Hosts":         allowedHosts,
-		"Project URLs":  projectURLs,
-		"File paths":    installPaths,
-		"URL paths":     urlPaths,
-		"Refused paths": refusedPaths,
+		"Networks":           allowedNets,
+		"Addresses":          allowedAddrs,
+		"Hosts":              allowedHosts,
+		"Project URLs":       projectURLs,
+		"File paths":         installPaths,
+		"URL paths":          urlPaths,
+		"System directories": systemDirs,
+		"Refused paths":      refusedPaths,
 	}
 }
 
@@ -711,13 +716,46 @@ var (
 	driveRE   = regexp.MustCompile(`(?:^|[^A-Za-z0-9])[A-Za-z]:\\`)
 	// cidrSuffixRE is a network's prefix length, as in 2001:db8::/48.
 	cidrSuffixRE = regexp.MustCompile(`^/[0-9]{1,3}$`)
+	// placeholderEndRE is a placeholder, escaped or not, that ends the text.
+	placeholderEndRE = regexp.MustCompile(`\\?<([a-z][a-z0-9-]*)\\?>$`)
 )
+
+// pathCandidates returns the absolute paths of s that pathRE finds, each
+// from its "/" at a boundary to its end. A "/" directly after the closing
+// ">" of a placeholder of the style guide's table starts none (W3):
+// <prefix>/<seg> and <app>/<name> are route shapes, not file paths. The
+// text after such a "/" is read on, so that a path at a boundary inside the
+// route, as in <name>/x:/tmp/y, is still found.
+func pathCandidates(s string) []string {
+	var out []string
+	for pos := 0; pos < len(s); {
+		m := pathRE.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			break
+		}
+		start, end := pos+m[2], pos+m[3]
+		ph := placeholderEndRE.FindStringSubmatch(s[:start])
+		switch {
+		case pos > 0 && m[2] == 0:
+			// Found by "^" at the cut after a placeholder's "/": a second
+			// "/", which is at no boundary.
+			pos++
+		case ph != nil && isPlaceholder(ph[1]):
+			pos = start + 1
+		default:
+			out = append(out, s[start:end])
+			pos = end
+		}
+	}
+	return out
+}
 
 // pathProblems names the absolute paths of s outside the install layout
 // and the server's URL paths (R-DC5, C7), and every home directory, "~/"
 // and drive letter. A home directory is found anywhere it is not part of a
-// longer name; a URL with an empty authority (file:///p) is judged as its
-// path.
+// longer name, after a placeholder too; a URL with an empty authority
+// (file:///p) is judged as its path; a bare system directory (systemDirs,
+// W4) passes, and nothing below one does on that account.
 func pathProblems(s string) []string {
 	var out []string
 	if tildeRE.MatchString(s) {
@@ -730,11 +768,14 @@ func pathProblems(s string) []string {
 		end := m[3] + strings.IndexAny(s[m[3]:]+" ", " \t\"'`)],;|")
 		out = append(out, fmt.Sprintf("path %s is in a home directory: use the install layout", s[m[2]:end]))
 	}
-	cands := pathRE.FindAllStringSubmatch(s, -1)
-	cands = append(cands, fileURLRE.FindAllStringSubmatch(s, -1)...)
-	for _, m := range cands {
-		c := strings.TrimRight(m[1], ".:")
-		if strings.HasPrefix(c, "//") || c == "/" || cidrSuffixRE.MatchString(c) || homeRE.MatchString(c) {
+	cands := pathCandidates(s)
+	for _, m := range fileURLRE.FindAllStringSubmatch(s, -1) {
+		cands = append(cands, m[1])
+	}
+	for _, c := range cands {
+		c = strings.TrimRight(c, ".:")
+		if strings.HasPrefix(c, "//") || c == "/" || cidrSuffixRE.MatchString(c) || homeRE.MatchString(c) ||
+			slices.Contains(systemDirs, c) {
 			continue
 		}
 		ok := slices.ContainsFunc(slices.Concat(installPaths, urlPaths), func(a string) bool {
@@ -853,9 +894,28 @@ func filled(v string) bool { return filledRE.MatchString(v) }
 
 // userinfoFilled reports whether a URL's or curl -u's user information is
 // placeholders or shell variables: a user, and a password after a colon.
-func userinfoFilled(v string) bool {
+// With mask, which the URL rule sets, the password may also be exactly
+// redact.Mask (W2): a response shows a URL's write-only password that way.
+// The user is never the mask.
+func userinfoFilled(v string, mask bool) bool {
 	user, pw, ok := strings.Cut(v, ":")
-	return filled(user) && (!ok || filled(pw))
+	return filled(user) && (!ok || filled(pw) || mask && pw == redact.Mask)
+}
+
+// flagValues are the values of a query flag (W1): a name=value pair that
+// holds exactly one of them is no secret, as in the API's ?secrets=1. A
+// YAML or JSON key (keyProblems) gets no such pass.
+var flagValues = []string{"0", "1", "true", "false"}
+
+// flagEndRE is what may follow a flag's value: nothing, a space, the next
+// query pair, a closing quote, or closing punctuation before one of those.
+// So the 1 of secret=1,234 is no flag.
+var flagEndRE = regexp.MustCompile("^[)\\],;]*(?:$|[\\s&\"'`])")
+
+// flagValue reports whether v, a pair's value followed by rest, is a
+// flag's.
+func flagValue(v, rest string) bool {
+	return slices.Contains(flagValues, v) && flagEndRE.MatchString(rest)
 }
 
 // secretProblems names what in v looks like a real secret (R-DC4, C6, C8).
@@ -871,9 +931,10 @@ func secretProblems(v valueLine) []string {
 			out = append(out, "secret: a password hash: write <password-hash>")
 		}
 	}
-	for _, m := range pairRE.FindAllStringSubmatch(s, -1) {
-		if secretValue(m[1], m[2]) {
-			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(m[1])))
+	for _, m := range pairRE.FindAllStringSubmatchIndex(s, -1) {
+		name, val := s[m[2]:m[3]], s[m[4]:m[5]]
+		if !flagValue(val, s[m[5]:]) && secretValue(name, val) {
+			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(name)))
 		}
 	}
 	for _, m := range basicRE.FindAllStringSubmatch(s, -1) {
@@ -895,13 +956,13 @@ func secretProblems(v valueLine) []string {
 	}
 	if v.curl {
 		for _, m := range curlURE.FindAllStringSubmatch(s, -1) {
-			if strings.Contains(m[1], ":") && !userinfoFilled(m[1]) {
+			if strings.Contains(m[1], ":") && !userinfoFilled(m[1], false) {
 				out = append(out, "secret: curl -u with a user and password: write <user>:<password>")
 			}
 		}
 	}
 	for _, u := range urls(s) {
-		if u.userinfo != "" && !userinfoFilled(u.userinfo) {
+		if u.userinfo != "" && !userinfoFilled(u.userinfo, true) {
 			out = append(out, "secret: user information in a URL: write <user>:<password>")
 		}
 	}
@@ -1068,6 +1129,22 @@ func TestExampleValues(t *testing.T) {
 		"how-to/key-folded.md":         "the key password",
 		"how-to/subst-echo.md":         "a token= value",
 		"how-to/subst-printf.md":       "a password= value",
+		// The controller's widenings W1 to W4: the nearest forms that
+		// still fail.
+		"how-to/w1-flag-two-digits.md":  "a secret= value",
+		"how-to/w1-flag-word.md":        "a token= value",
+		"how-to/w1-flag-continued.md":   "a secret= value",
+		"how-to/w1-key-flag.md":         "the key srt_passphrase",
+		"how-to/w2-literal-user.md":     "user information in a URL",
+		"how-to/w2-literal-password.md": "user information in a URL",
+		"how-to/w2-curl-mask.md":        "curl -u",
+		"how-to/w3-space-home.md":       "path /home/alice/x is in a home directory",
+		"how-to/w3-real-boundary.md":    "path /srv/other/<seg> is outside",
+		"how-to/w3-placeholder-home.md": "path /home/alice/x is in a home directory",
+		"how-to/w3-colon-inside.md":     "path /tmp/y is outside",
+		"how-to/w4-below-root.md":       "path /root/notes.txt is in a home directory",
+		"how-to/w4-below-etc.md":        "path /etc/passwd is outside",
+		"how-to/w4-trailing-slash.md":   "path /etc/ is outside",
 	})
 }
 

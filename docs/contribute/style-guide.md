@@ -122,6 +122,7 @@ Examples use only the values below, so that no example points at a real machine,
 | Project URLs | `https://github.com/ntt0601zcoder/open-streamer`, `https://ntt0601zcoder.github.io/open-streamer/` | Allowed in code, as prefixes. The first one covers the console repository and a clone URL ending in `.git`. |
 | File paths | `/etc/openstreamer/`, `/var/lib/openstreamer/`, `/srv/media/`, `/usr/local/bin/`, `/usr/local/lib/openstreamer/`, `/etc/systemd/system/openstreamer.service`, `/dev/null` | The install layout: the only absolute file paths an example may use. A directory may be written without its trailing slash. |
 | URL paths | `/api/v1/`, `/live/`, `/dvr/`, `/console/`, `/docs/`, `/metrics`, `/healthz`, `/debug/pprof/` | The server's own paths, each with or without its trailing slash, and the root path alone. |
+| System directories | `/etc`, `/sys`, `/proc`, `/boot`, `/dev`, `/run`, `/root` | The roots that `vod.path` refuses. Each is allowed bare only, with nothing after its name, not even a slash. A path below one is judged like any other. |
 | Refused paths | `/home/`, `/Users/`, `/root/`, `~/`, `C:\` | Never allowed, and any drive letter is refused, not only C. |
 
 ### Values that look real
@@ -131,12 +132,12 @@ The lint refuses what looks like a real secret anywhere on a page:
 
 - the BEGIN line of a PEM block;
 - a password hash with a salt that is not a placeholder;
-- a `name=value` pair, such as a query's `token=` or `passphrase=`, whose name the server treats as secret and whose value is not a placeholder, a shell variable such as `$TOKEN`, or a command's output such as `$(openstreamer sign-token …)` (but not one of `echo` or `printf`);
+- a `name=value` pair, such as a query's `token=` or `passphrase=`, whose name the server treats as secret and whose value is not a placeholder, a shell variable such as `$TOKEN`, or a command's output such as `$(openstreamer sign-token …)` (but not one of `echo` or `printf`). A flag's value, exactly `0`, `1`, `true` or `false`, is no secret either, as in the query `?secrets=1`;
 - a YAML or JSON key that the server treats as secret, such as `secret`, `token_secret`, `srt_passphrase` or `password`, with a value of its own, on its line or on the next one. A placeholder, a shell variable, the mask `xxxxx`, `true`, `false`, `null`, a list, a mapping and an install-layout path are no secret. Names ending in `_id`, `_at`, `_sec`, `_ttl` or `_file`, such as `token_id`, are not secret either;
 - `Basic` followed by base64 that decodes to text holding a colon;
 - an `Authorization` header value that is not a placeholder or a shell variable;
 - `curl -u` with a user and password that are not placeholders or shell variables;
-- a URL whose user information is not placeholders or shell variables, such as `<user>:<password>`;
+- a URL whose user information is not placeholders or shell variables, such as `<user>:<password>`. The password, never the user, may also be the mask `xxxxx`, as a response shows it: `rtsp://<user>:xxxxx@camera.example.net/stream1`;
 - a run of 32 or more letters, digits and `+/_=-` that holds a digit, an upper-case letter and a lower-case letter;
 - a run of 32 or more lower-case hexadecimal digits.
 
@@ -210,6 +211,7 @@ It keeps the IP, host and secret rules.
 - A host is a name with a dot in it, an IP address, or `localhost`. So the image tag `golang:1.26.11-bookworm` is no host.
 - The authority of a URL of any scheme is read as its host, except under `copy`, `publish` and `file`. So a VOD URL is written as `<mount>://<path>`, or with the mount `movies` that `<mount>` stands for.
 - A URL with an empty authority, such as a `file` URL, is read as the path that follows.
+- A `/` directly after a placeholder starts no file path: `<prefix>/<seg>` and `<app>/<name>` are route shapes. A home directory is refused there too.
 - The secret rule on long runs skips the target of a prose link. The `token=` and user information rules read every URL.
 - An autolink, such as `<https://example.org/x>`, is neither raw HTML nor a placeholder.
 - `TestNoRawHTML` refuses an HTML tag outside code. A placeholder, an autolink, and an angle bracket escaped with a backslash are not tags.
