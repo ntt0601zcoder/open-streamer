@@ -292,6 +292,79 @@ func TestBuildRewritesLinks(t *testing.T) {
 		require.Contains(t, home, `<a href="how-to/x/">X</a>`)
 		require.Contains(t, home, `<a href="./">here</a>`)
 		require.Equal(t, testSVG, read(t, site, "how-to/img/a.svg"))
+
+		// A path may open with ./ and climb with ../; an https address may hold a port, a user and an
+		// IPv6 host.
+		src, _ := plus("how-to/x.md", "[dot](./y.md), [dot up](./../reference/config.md#a), [port](https://example.net:8443/a), "+
+			"[v6](https://[2001:db8::1]/a), [ip](https://192.0.2.1/), [upper](https://Example.NET/A), [quote](https://example.net/it's)")
+		x = mainOf(t, read(t, build(t, src, opt), "how-to/x/index.html"))
+		for _, want := range []string{
+			`<a href="../y/">dot</a>`,
+			`<a href="../../reference/config/#a">dot up</a>`,
+			`<a href="https://example.net:8443/a">port</a>`,
+			`<a href="https://[2001:db8::1]/a">v6</a>`,
+			`<a href="https://192.0.2.1/">ip</a>`,
+			`<a href="https://Example.NET/A">upper</a>`,
+			`<a href="https://example.net/it&#39;s">quote</a>`,
+		} {
+			require.Contains(t, x, want)
+		}
+	}
+}
+
+// fullSVG is an SVG file that uses what the site allows: the declaration, a comment, a style with
+// a media query and a CDATA section, markers and gradients by "#id", xlink, tabs and CRLF line ends.
+const fullSVG = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- The pipeline. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1"
+	viewBox="0 0 200 80" width="200" height="80" role="img" aria-labelledby="t" xml:lang="en">
+	<title id="t">The pipeline</title>
+	<desc>An input, the hub and an output.</desc>
+	<style type="text/css"><![CDATA[
+		.box { fill: #fff; stroke: #333; }
+		text { font-family: "Segoe UI", sans-serif; font-size: 10px; }
+		@media (prefers-color-scheme: dark) { .box { fill: #222; stroke: #ddd; } }
+		.arrow { marker-end: url(#head); }
+	]]></style>
+	<defs>
+		<marker id="head" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+			<path d="M0,0 L6,3 L0,6 z"/>
+		</marker>
+		<linearGradient id="shade" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+			<stop offset="0" stop-color="#eee"/><stop offset="1" stop-color="#ccc" stop-opacity="0.5"/>
+		</linearGradient>
+		<clipPath id="clip"><rect width="200" height="80"/></clipPath>
+		<symbol id="node" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></symbol>
+	</defs>
+	<g clip-path="url(#clip)" transform="translate(0 0)">
+		<rect class="box" x="10" y="20" width="50" height="30" rx="4" fill="url(#shade)" style="stroke-width: 1.5"/>
+		<text x="35" y="38" text-anchor="middle" xml:space="preserve">A &amp; B &lt;in&gt;</text>
+		<line class="arrow" x1="60" y1="35" x2="110" y2="35" stroke="#333" stroke-dasharray="4 2" marker-end="url( '#head' )"/>
+		<use href="#node" x="120" y="30" width="10" height="10"/>
+		<use xlink:href="#node" x="140" y="30" width="10" height="10"/>
+		<ellipse cx="170" cy="35" rx="12" ry="8" opacity="0.8"/>
+		<polyline points="0,0 5,5" fill="none"/><polygon points="0,0 5,5 0,5"/>
+		<text><tspan dx="1" dy="1" font-weight="bold">out</tspan></text>
+	</g>
+</svg>
+`
+
+func TestBuildSVG(t *testing.T) {
+	for name, data := range map[string]string{
+		"full":                  fullSVG,
+		"CRLF":                  strings.ReplaceAll(fullSVG, "\n", "\r\n"),
+		"single quotes":         "<?xml version='1.0' encoding='utf-8'?>\n" + testSVG,
+		"no encoding":           "<?xml version=\"1.0\"?>\n" + testSVG,
+		"no declaration":        testSVG,
+		"a comment in a style":  `<svg xmlns="http://www.w3.org/2000/svg"><style>rect{}<!-- c -->circle{}</style></svg>`,
+		"text beyond ASCII":     `<svg xmlns="http://www.w3.org/2000/svg"><text>café → 日本</text></svg>`,
+		"a comment at the ends": "<!-- a -->\n" + testSVG + "<!-- b -->\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := testSource()
+			src["how-to/img/a.svg"] = &fstest.MapFile{Data: []byte(data)}
+			require.Equal(t, data, read(t, build(t, src, embedded()), "how-to/img/a.svg"))
+		})
 	}
 }
 
@@ -436,18 +509,124 @@ func TestBuildRefuses(t *testing.T) {
 		svg("an SVG with a character reference", `<a to="&#106;avascript:x()"/>`, "an SVG file must not hold a character reference or an entity declaration"),
 		svg("an SVG with an entity", `<!ENTITY x "javascript">`, "an SVG file must not hold a character reference or an entity declaration"),
 		file("an SVG in UTF-16", "how-to/img/bad.svg", "\xff\xfe<\x00s\x00v\x00g\x00", "how-to/img/bad.svg:1: an SVG file must be UTF-8 text"),
-		file("an SVG with a NUL", "how-to/img/bad.svg", "<svg>\x00</svg>", "how-to/img/bad.svg:1: an SVG file must be UTF-8 text"),
+		file("an SVG with a NUL", "how-to/img/bad.svg", "<svg>\x00</svg>", "how-to/img/bad.svg:1: an SVG file must not hold a control character"),
 		file("a front matter with a control character", "how-to/x.md", "---\ntitle: \"a\x01\"\n---\n", "how-to/x.md:1: the front matter is not YAML"),
 		line("a link with no destination", "[a]()", "the link has no destination"),
 
 		// Links and images.
 		line("a mail link", "<mailto:someone@example.net>", "an outside link must use https"),
-		line("a link to a directory", "[a](../reference/)", "no file reference"),
+		line("a link to a directory", "[a](../reference)", "no file reference"),
 		line("a link to a file that is not there", "[a](img/none.svg)", "no file how-to/img/none.svg"),
 		line("an anchor on a file", "[a](img/a.svg#b)", "only a page has anchors"),
 		line("a query on a page", "[a](y.md?b=c)", "no file how-to/y.md?b=c"),
 		line("a remote image", "![a](https://example.net/a.png)", "an image must be an .svg or .png file of the site"),
 		line("an image that is a page", "![a](y.md)", "an image must be an .svg or .png file of the site"),
+
+		// An https destination with no "//host" is a path of the page's own site to a browser.
+		line("https with one slash", "[a](https:/docs/x)", "an outside link must be an https:// address with a host"),
+		line("https with a relative path", "[a](https:../../../api/v1/config)", "an outside link must be an https:// address with a host"),
+		line("https with a name", "[a](https:foo)", "an outside link must be an https:// address with a host"),
+		line("https with no host", "[a](https://)", "an outside link must be an https:// address with a host"),
+		line("https with an empty host", "[a](https:///example.net/)", "an outside link must be an https:// address with a host"),
+		line("https with a query for a host", "[a](https://?b=c)", "an outside link must be an https:// address with a host"),
+		line("an https autolink with no host", "<https:foo>", "an outside link must be an https:// address with a host"),
+		line("https in upper case", "[a](HTTPS://example.net/)", "an outside link must be an https:// address with a host"),
+		line("an https image with one slash", "![a](https:/docs/img/a.svg)", "an outside link must be an https:// address with a host"),
+
+		// A path that is not written plainly would resolve after cleaning, and build.
+		line("a page with a trailing slash", "[a](y.md/)", "the link's path must be plain"),
+		line("a directory with its slash", "[a](../reference/)", "the link's path must be plain"),
+		line("a page with a trailing dot", "[a](y.md/.)", "the link's path must be plain"),
+		line("a page with a trailing slash and an anchor", "[a](../reference/config.md/#a)", "the link's path must be plain"),
+		line("a path through a directory and back", "[a](img/../y.md)", "the link's path must be plain"),
+		line("a path with two slashes", "[a](img//a.svg)", "the link's path must be plain"),
+		line("a path with two slashes after its dot", "[a](.//y.md)", "the link's path must be plain"),
+		line("the page's own directory", "[a](./)", "the link's path must be plain"),
+		line("an image with a trailing slash", "![a](img/a.svg/)", "the link's path must be plain"),
+
+		// A front matter of more than one YAML document: only the first would be checked.
+		front("a front matter with a second document", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\n--- \nweight: heavy",
+			"how-to/x.md:5: the front matter must be one YAML document"),
+		front("a front matter with a second document on its marker's line", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\n--- {tags: [a]}",
+			"how-to/x.md:5: the front matter must be one YAML document"),
+		front("a front matter with keys after its end", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\n...\nweight: heavy",
+			"how-to/x.md:5: the front matter is not YAML"),
+		front("a front matter with a broken second document", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\n--- \nweight: [",
+			"how-to/x.md:"),
+
+		// An SVG file a browser would decode as other markup than Build reads. ISO-2022-JP drops the
+		// escape sequence ESC ( B, so "scr", the sequence and "ipt" are "script" there.
+		svg("an SVG with a script split by an escape sequence", "<scr\x1b(Bipt>alert(1)</scr\x1b(Bipt>", "an SVG file must not hold a control character"),
+		svg("an SVG with an event handler split by an escape sequence", "<rect on\x1b(Bload=\"x()\"/>", "an SVG file must not hold a control character"),
+		file("an SVG that declares another encoding", "how-to/img/bad.svg", "<?xml version=\"1.0\" encoding=\"ISO-2022-JP\"?>\n"+testSVG,
+			"how-to/img/bad.svg:1: an SVG file's XML declaration must be"),
+		file("an SVG in another encoding, with a split script", "how-to/img/bad.svg",
+			"<?xml version=\"1.0\" encoding=\"ISO-2022-JP\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\">\n<scr\x1b(Bipt>alert(1)</scr\x1b(Bipt>\n</svg>\n",
+			"how-to/img/bad.svg:3: an SVG file must not hold a control character"),
+		file("an SVG that declares another encoding, spaced", "how-to/img/bad.svg", "<?xml version=\"1.0\" encoding = \"ISO-2022-JP\"?>\n"+testSVG,
+			"how-to/img/bad.svg:1: an SVG file's XML declaration must be"),
+		file("an SVG that declares another encoding, on a second line", "how-to/img/bad.svg", "<?xml version=\"1.0\"\nencoding=\"Shift_JIS\"?>\n"+testSVG,
+			"how-to/img/bad.svg:1: an SVG file's XML declaration must be"),
+		file("an SVG that declares no version", "how-to/img/bad.svg", "<?xml encoding=\"UTF-8\"?>\n"+testSVG,
+			"how-to/img/bad.svg:1: an SVG file's XML declaration must be"),
+		file("an SVG whose declaration mixes its quotes", "how-to/img/bad.svg", "<?xml version=\"1.0' encoding='UTF-8\"?>\n"+testSVG,
+			"how-to/img/bad.svg:1: an SVG file's XML declaration must be"),
+		file("an SVG in XML 1.1", "how-to/img/bad.svg", "<?xml version=\"1.1\"?>\n"+testSVG,
+			"how-to/img/bad.svg:1: an SVG file's XML declaration must be"),
+		file("an SVG whose declaration is not first", "how-to/img/bad.svg", "\n<?xml version=\"1.0\" encoding=\"ISO-2022-JP\"?>\n"+testSVG,
+			"how-to/img/bad.svg:2: an SVG file must not hold a processing instruction"),
+		file("an SVG with a byte-order mark", "how-to/img/bad.svg", "\xef\xbb\xbf"+testSVG, "how-to/img/bad.svg:1: an SVG file must be UTF-8 text with no byte-order mark"),
+		svg("an SVG with a DEL", "<rect/>\x7f", "an SVG file must not hold a control character"),
+		svgAt("an SVG with a form feed", "<rect/>\n\x0c", 3, "an SVG file must not hold a control character"),
+		svg("an SVG with a style sheet instruction", `<?xml-stylesheet href="#a"?>`, "an SVG file must not hold a processing instruction"),
+
+		// An SVG file holds only the elements and attributes of the list, in the SVG namespace.
+		svg("an SVG that animates a link", `<set attributeName="href" to="https://example.net/"/>`, `an SVG file must not hold the element "set"`),
+		svg("an SVG that animates a link, xlink", `<animate attributeName="xlink:href" values="https://example.net/"/>`, `an SVG file must not hold the element "animate"`),
+		svg("an SVG with an embed", `<embed src="a.png"/>`, `an SVG file must not hold the element "embed"`),
+		svg("an SVG with an image", `<image width="1" height="1"/>`, `an SVG file must not hold the element "image"`),
+		svg("an SVG with an XHTML frame", `<h:iframe xmlns:h="http://www.w3.org/1999/xhtml" src="https://example.net/"/>`, `the element "iframe" is not in the SVG namespace`),
+		svg("an SVG with an XHTML frame that holds a document", `<h:iframe xmlns:h="http://www.w3.org/1999/xhtml" srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"/>`,
+			`the element "iframe" is not in the SVG namespace`),
+		svg("an SVG with an XHTML picture", `<h:img xmlns:h="http://www.w3.org/1999/xhtml" src="https://example.net/a.png"/>`, `the element "img" is not in the SVG namespace`),
+		svg("an SVG with an XHTML refresh", `<h:meta xmlns:h="http://www.w3.org/1999/xhtml" http-equiv="refresh" content="0;https://example.net/"/>`,
+			`the element "meta" is not in the SVG namespace`),
+		svg("an SVG with an XHTML default namespace", `<g xmlns="http://www.w3.org/1999/xhtml"><img src="a.png"/></g>`, `the element "g" is not in the SVG namespace`),
+		svg("an SVG with a prefix that is not bound", `<x:rect/>`, `the element "rect" is not in the SVG namespace`),
+		file("an SVG with no namespace", "how-to/img/bad.svg", "<svg viewBox=\"0 0 1 1\"/>\n", `how-to/img/bad.svg:1: the element "svg" is not in the SVG namespace`),
+		svg("an SVG with an attribute off the list", `<rect data-x="1"/>`, `an SVG file must not hold the attribute "data-x"`),
+		svg("an SVG with an attribute off the list, xlink", `<use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:show="new"/>`, `an SVG file must not hold the attribute "xlink:show"`),
+		svg("an SVG with a base", `<g xml:base="https://example.net/"/>`, `an SVG file must not hold the attribute "xml:base"`),
+		svg("an SVG that binds another prefix", `<g xmlns:h="http://www.w3.org/1999/xhtml"/>`, `an SVG file must not hold the attribute "xmlns:h"`),
+		svg("an SVG with an attribute in another namespace", `<rect x:src="a.png"/>`, `the attribute "src" of an SVG file is in a namespace the site does not allow`),
+		svg("an SVG whose xlink prefix is another namespace", `<use xmlns:xlink="http://www.w3.org/1999/xhtml" xlink:href="#a"/>`,
+			`the attribute "href" of an SVG file is in a namespace the site does not allow`),
+		svgAt("an SVG with a bad attribute on a later element", "<g>\n<rect\n width=\"1\"\n data-x=\"1\"/>\n</g>", 3, `an SVG file must not hold the attribute "data-x"`),
+
+		// The CSS of an SVG file: no escape, and no word split by a comment or a CDATA section.
+		svg("an SVG with a CSS escape in a url", "<style>rect{fill:\\75rl(a.png)}</style>", "an SVG file must not hold a backslash"),
+		svg("an SVG with a CSS escape in an import", "<style>@\\69mport 'a.css';</style>", "an SVG file must not hold a backslash"),
+		svg("an SVG with a CSS escape in an attribute", "<rect style=\"fill:\\75rl(a.png)\"/>", "an SVG file must not hold a backslash"),
+		svg("an SVG with an image set", `<style>rect{fill:image-set("https://example.net/a.png" 1x)}</style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with an import split by a CDATA section", `<style>@imp<![CDATA[ort "a.css";]]></style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with an import split by a comment", `<style>@imp<!-- -->ort "a.css";</style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with a url split by a comment", `<style>rect{fill:ur<!-- -->l(a.png)}</style>`, "an SVG file may only link inside itself"),
+		svgAt("an SVG with a url split over a later style", "<style>rect{fill:red}</style>\n<style>\nrect{fill:ur<!--\n-->l(a.png)}</style>", 3, "an SVG file may only link inside itself"),
+		svg("an SVG with an element in its style", `<style>rect{}<g/></style>`, "a style element of an SVG file holds text only"),
+
+		// An SVG file is one well-formed svg element.
+		svgAt("an SVG that is not well formed", "<g>", 3, "an SVG file must be well-formed XML"),
+		svg("an SVG with a bare attribute", "<rect width=1/>", "an SVG file must be well-formed XML"),
+		svg("an SVG with an unknown entity", "<text>&nbsp;</text>", "an SVG file must be well-formed XML"),
+		file("an SVG that is cut short", "how-to/img/bad.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<g>\n", "how-to/img/bad.svg:3: an SVG file must be well-formed XML"),
+		file("an SVG with a DOCTYPE", "how-to/img/bad.svg", "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"a.dtd\">\n"+testSVG,
+			"how-to/img/bad.svg:1: an SVG file must not hold a DOCTYPE or another declaration"),
+		file("an SVG whose root is no svg", "how-to/img/bad.svg", "<g xmlns=\"http://www.w3.org/2000/svg\"/>\n", "how-to/img/bad.svg:1: an SVG file is one svg element"),
+		file("an SVG with two roots", "how-to/img/bad.svg", testSVG+testSVG, "how-to/img/bad.svg:2: an SVG file is one svg element"),
+		file("an SVG with text after it", "how-to/img/bad.svg", testSVG+"text\n", "how-to/img/bad.svg:1: an SVG file is one svg element"),
+		file("an SVG with text before it", "how-to/img/bad.svg", "text\n"+testSVG, "how-to/img/bad.svg:1: an SVG file is one svg element"),
+		file("an empty SVG", "how-to/img/bad.svg", "", "how-to/img/bad.svg:1: an SVG file is one svg element"),
+		file("an SVG that is a comment", "how-to/img/bad.svg", "<!-- nothing -->\n", "how-to/img/bad.svg:1: an SVG file is one svg element"),
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

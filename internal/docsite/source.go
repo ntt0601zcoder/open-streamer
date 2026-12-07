@@ -2,7 +2,10 @@ package docsite
 
 import (
 	"bytes"
+	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"regexp"
@@ -236,17 +239,32 @@ func readPage(name string, data []byte) (*page, error) {
 
 var yamlLineRE = regexp.MustCompile(`^yaml: line ([0-9]+): (.*)$`)
 
-// readFront decodes the front matter block strictly: a mapping of the known keys, each once, each
-// of its own kind. A node's line in the block is one less than its line in the file.
+// frontError is a failure of the YAML decoder as Build's error. The message is yaml's, about the
+// page's own text; its line is the block's, one less than the file's.
+func (p *page) frontError(err error) error {
+	if m := yamlLineRE.FindStringSubmatch(err.Error()); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return refuse(p.src, n+1, "the front matter is not YAML: %s", m[2])
+	}
+	return refuse(p.src, 1, "the front matter is not YAML")
+}
+
+// readFront decodes the front matter block strictly: one YAML document, a mapping of the known
+// keys, each once, each of its own kind. A node's line in the block is one less than its line in
+// the file.
 func (p *page) readFront(block string) error {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(block), &doc); err != nil {
-		// The message is yaml's, about the page's own text; its line is the block's.
-		if m := yamlLineRE.FindStringSubmatch(err.Error()); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			return refuse(p.src, n+1, "the front matter is not YAML: %s", m[2])
-		}
-		return refuse(p.src, 1, "the front matter is not YAML")
+	// A block may hold more than one document (after a "..." line, or a "--- " line that is not the
+	// closing one). Only the first would be checked, so a second one is refused.
+	dec := yaml.NewDecoder(strings.NewReader(block))
+	var doc, more yaml.Node
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return p.frontError(err)
+	}
+	switch err := dec.Decode(&more); {
+	case err == nil:
+		return refuse(p.src, more.Line+1, "the front matter must be one YAML document")
+	case !errors.Is(err, io.EOF):
+		return p.frontError(err)
 	}
 	var pairs []*yaml.Node
 	if len(doc.Content) > 0 {
@@ -355,13 +373,28 @@ func (p *page) checkFront(lines map[string]int) error {
 	return nil
 }
 
-// svgInside is the rule for anything an SVG file would load.
-const svgInside = "an SVG file may only link inside itself, with #id: it loads nothing"
+// The rules an SVG file is held to. An SVG file is served from the site's origin and a reader can
+// open it on its own, where a published page's policy does not apply, so it must run nothing and
+// load nothing. checkSVG holds it to that twice: the file's bytes may not hold what svgRules and
+// svgRefRE find, and the document they parse to holds only the elements and attributes of svgElements
+// and svgAttrs.
+const (
+	svgInside   = "an SVG file may only link inside itself, with #id: it loads nothing"
+	svgEncoding = "an SVG file must be UTF-8 text with no byte-order mark"
+	svgNS       = "http://www.w3.org/2000/svg"
+	xlinkNS     = "http://www.w3.org/1999/xlink"
+	xmlNS       = "http://www.w3.org/XML/1998/namespace"
+)
 
-// svgRules is the markup an SVG file may not hold. An SVG file is served from the site's origin and
-// a reader can open it on its own, where a published page's policy does not apply, so it must run
-// nothing and load nothing. An element may carry a namespace prefix. A character reference or an
-// entity could spell any of these another way, so neither is allowed.
+// svgDeclRE is the one XML declaration an SVG file may open with. A browser decodes the file by the
+// encoding its declaration names, and under another encoding the same bytes are other markup (in
+// ISO-2022-JP an escape sequence inside a name vanishes), so only UTF-8 may be declared. The form is
+// fixed, because a declaration written loosely is not read the same way by every parser.
+var svgDeclRE = regexp.MustCompile(`^<\?xml version=(?:"1\.0"|'1\.0')(?: encoding=(?:"(?i:utf-8)"|'(?i:utf-8)'))?(?: standalone=(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>`)
+
+// svgRules is the text an SVG file may not hold, anywhere. An element may carry a namespace prefix.
+// A character reference or an entity could spell any of these another way, and so could a CSS
+// escape, so there is none of them and no backslash.
 var svgRules = []struct {
 	re   *regexp.Regexp
 	rule string
@@ -371,19 +404,53 @@ var svgRules = []struct {
 	{regexp.MustCompile(`(?i)javascript:`), "an SVG file must not hold javascript:"},
 	{regexp.MustCompile(`(?i)<(?:[\w.-]+:)?foreignObject`), "an SVG file must not hold a foreignObject element"},
 	{regexp.MustCompile(`(?i)&#|<!ENTITY`), "an SVG file must not hold a character reference or an entity declaration"},
-	{regexp.MustCompile(`(?i)@import`), svgInside},
+	{regexp.MustCompile(`\\`), "an SVG file must not hold a backslash"},
+	{regexp.MustCompile(`<\?`), "an SVG file must not hold a processing instruction"},
+	{regexp.MustCompile(`(?i)@import|image-set\(`), svgInside},
 }
 
 // svgRefRE finds what an SVG file refers to: an href (xlink:href too) and a CSS url().
 var svgRefRE = regexp.MustCompile(`(?i)(?:href\s*=\s*["']?|url\(\s*["']?)([^"')\s>]*)`)
 
-// checkSVG refuses an SVG file that could run a script or load anything from outside itself. The
-// error names the line of the first fault.
-func checkSVG(name string, data []byte) error {
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return refuse(name, 1, "an SVG file must be UTF-8 text")
+// svgElements are the elements an SVG file may hold: shapes, text, groups and what paints them.
+// None of them runs, animates or loads anything.
+var svgElements = nameSet(`svg g defs symbol use title desc style
+	path rect circle ellipse line polyline polygon text tspan
+	marker linearGradient radialGradient stop clipPath mask pattern`)
+
+// svgAttrs are the attributes those elements may carry. An href is held to "#id" and a url() to
+// "#id" by svgRefRE. The two namespace declarations need no check of their value: one that names
+// another namespace puts its elements or attributes there, and those are refused.
+var svgAttrs = nameSet(`xmlns xmlns:xlink xml:lang xml:space version id class style lang role type media
+	aria-hidden aria-label aria-labelledby aria-describedby href xlink:href
+	viewBox preserveAspectRatio x y x1 y1 x2 y2 cx cy r rx ry fx fy fr width height d points dx dy rotate
+	textLength lengthAdjust pathLength transform gradientTransform patternTransform
+	gradientUnits spreadMethod offset stop-color stop-opacity
+	clipPathUnits maskUnits maskContentUnits patternUnits patternContentUnits
+	markerWidth markerHeight markerUnits refX refY orient marker-start marker-mid marker-end
+	fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-miterlimit
+	stroke-dasharray stroke-dashoffset stroke-opacity opacity color display visibility overflow
+	clip-path clip-rule mask paint-order vector-effect shape-rendering text-rendering
+	font-family font-size font-weight font-style font-variant font-stretch text-anchor text-decoration
+	dominant-baseline alignment-baseline baseline-shift letter-spacing word-spacing writing-mode
+	direction unicode-bidi`)
+
+// nameSet is the set of the names in list, which white space separates.
+func nameSet(list string) map[string]bool {
+	set := map[string]bool{}
+	for _, name := range strings.Fields(list) {
+		set[name] = true
 	}
-	at, rule := len(data), ""
+	return set
+}
+
+// lineAt is the line of data that the byte at offset i is on.
+func lineAt(data []byte, i int) int { return 1 + bytes.Count(data[:i], []byte("\n")) }
+
+// svgFault finds the first text in data that svgRules or svgRefRE refuse. It returns where the text
+// starts and the rule, or "" for the rule when there is none.
+func svgFault(data []byte) (at int, rule string) {
+	at = len(data)
 	for _, r := range svgRules {
 		if loc := r.re.FindIndex(data); loc != nil && loc[0] < at {
 			at, rule = loc[0], r.rule
@@ -394,16 +461,146 @@ func checkSVG(name string, data []byte) error {
 			at, rule = m[0], svgInside
 		}
 	}
-	if rule == "" {
-		return nil
-	}
-	// A match may open with the white space before an attribute: the fault is on the line after it.
-	rest := bytes.TrimLeft(data[at:], " \t\r\n")
-	return refuse(name, 1+bytes.Count(data[:len(data)-len(rest)], []byte("\n")), "%s", rule)
+	return at, rule
 }
 
-// httpsAddress reports whether s is an https URL with a host.
-func httpsAddress(s string) bool {
+// checkSVG refuses an SVG file that could run a script or load anything from outside itself. The
+// error names the line of the first fault in the file's text, or else of the first element that
+// breaks a rule.
+func checkSVG(name string, data []byte) error {
+	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
+		return refuse(name, 1, "%s", svgEncoding)
+	}
+	// XML allows no control character but the tab and the line ends. One could hide markup from
+	// this check and show it to a parser that reads the bytes another way.
+	if i := bytes.IndexFunc(data, func(r rune) bool { return r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0x7f }); i >= 0 {
+		return refuse(name, lineAt(data, i), "an SVG file must not hold a control character")
+	}
+	decl := svgDeclRE.Find(data)
+	if decl == nil && bytes.HasPrefix(data, []byte("<?xml")) {
+		return refuse(name, 1, `an SVG file's XML declaration must be <?xml version="1.0" encoding="UTF-8"?>`)
+	}
+	body := data[len(decl):]
+	if at, rule := svgFault(body); rule != "" {
+		// A match may open with the white space before an attribute: the fault is on the line after it.
+		rest := bytes.TrimLeft(body[at:], " \t\r\n")
+		return refuse(name, lineAt(data, len(data)-len(rest)), "%s", rule)
+	}
+	return checkSVGTree(name, data)
+}
+
+// checkSVGTree parses the SVG file at name and refuses a document that is not one svg element
+// holding only the elements of svgElements, in the SVG namespace, with the attributes of svgAttrs.
+// The text of a style element is checked again as the parser joins it: a comment or a CDATA section
+// can split a word that svgFault would have refused in one piece.
+func checkSVGTree(name string, data []byte) error {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	var (
+		depth, roots int
+		style        []byte // the text of the open style element; nil outside one
+		styleLine    int
+	)
+	for {
+		line, _ := d.InputPos()
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			// The parser's message is left out: the line is enough to find the fault.
+			var syntax *xml.SyntaxError
+			if errors.As(err, &syntax) {
+				line = syntax.Line
+			}
+			return refuse(name, line, "an SVG file must be well-formed XML")
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if msg := svgElementProblem(t, depth, roots, style != nil); msg != "" {
+				return refuse(name, line, "%s", msg)
+			}
+			if depth == 0 {
+				roots++
+			}
+			depth++
+			if t.Name.Local == "style" {
+				style, styleLine = []byte{}, line
+			}
+		case xml.EndElement:
+			depth--
+			if style != nil {
+				if _, rule := svgFault(style); rule != "" {
+					return refuse(name, styleLine, "%s", rule)
+				}
+				style = nil
+			}
+		case xml.CharData:
+			switch {
+			case depth == 0 && len(bytes.TrimSpace(t)) > 0:
+				return refuse(name, line, "an SVG file is one svg element")
+			case style != nil:
+				style = append(style, t...)
+			}
+		case xml.Directive:
+			return refuse(name, line, "an SVG file must not hold a DOCTYPE or another declaration")
+		case xml.Comment, xml.ProcInst:
+			// A comment is no content, and the one instruction is the declaration checkSVG has read.
+		}
+	}
+	if roots == 0 {
+		return refuse(name, 1, "an SVG file is one svg element")
+	}
+	return nil
+}
+
+// svgElementProblem says why the element t may not open here, or returns "". depth is the number of
+// open elements, roots the number of root elements read so far, and inStyle whether a style element
+// is open.
+func svgElementProblem(t xml.StartElement, depth, roots int, inStyle bool) string {
+	switch {
+	case t.Name.Space != svgNS:
+		return fmt.Sprintf("the element %q is not in the SVG namespace", t.Name.Local)
+	case depth == 0 && (roots > 0 || t.Name.Local != "svg"):
+		return "an SVG file is one svg element"
+	case inStyle:
+		return "a style element of an SVG file holds text only"
+	case !svgElements[t.Name.Local]:
+		return fmt.Sprintf("an SVG file must not hold the element %q", t.Name.Local)
+	}
+	for _, a := range t.Attr {
+		key := a.Name.Local
+		switch a.Name.Space {
+		case "":
+		case "xmlns":
+			key = "xmlns:" + key
+		case xlinkNS:
+			key = "xlink:" + key
+		case xmlNS:
+			key = "xml:" + key
+		default:
+			return fmt.Sprintf("the attribute %q of an SVG file is in a namespace the site does not allow", a.Name.Local)
+		}
+		if !svgAttrs[key] {
+			return fmt.Sprintf("an SVG file must not hold the attribute %q", key)
+		}
+	}
+	return ""
+}
+
+// httpsHost reports whether s opens as an https URL with a host: "https://" and then a letter, a
+// digit or the bracket of an IPv6 address. "https:" without the two slashes, or with no host, is no
+// address: on an https page a browser reads "https:x" and "https:/x" as paths of the page's own site.
+func httpsHost(s string) bool {
 	rest, ok := strings.CutPrefix(s, "https://")
-	return ok && rest != "" && rest[0] != '/' && !strings.ContainsAny(s, " \t\r\n\"'<>\\")
+	if !ok || rest == "" {
+		return false
+	}
+	c := rest[0]
+	return c == '[' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// httpsAddress reports whether s is an https URL with a host and none of the characters that would
+// end an attribute or a line.
+func httpsAddress(s string) bool {
+	return httpsHost(s) && !strings.ContainsAny(s, " \t\r\n\"'<>\\")
 }

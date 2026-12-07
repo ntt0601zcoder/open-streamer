@@ -226,6 +226,9 @@ func (p *page) renderError(err error) error {
 // images. Text is escaped in the renderer's output, so only an image of the page is an <img there.
 const linkMark = "docsite-link-"
 
+// markedImageRE finds the marks of images. It is bound to the exact text pkg/markdown writes for an
+// image, `<img src="…"`: if that changed, no destination would count as an image and any file could
+// be one. TestBuildRefuses' rows "a remote image" and "an image that is a page" fail then.
 var markedImageRE = regexp.MustCompile(`<img src="` + linkMark + `([0-9]+)"`)
 
 // scan is pass 1 for one page: its headings and their ids, its plain text, and which of its
@@ -297,15 +300,21 @@ func scheme(dest string) string {
 // resolve maps a link or image destination of the page from to the URL the built page uses, or
 // returns the rule it breaks. The renderer has dropped every scheme but http, https and mailto.
 //
-//   - An https address is kept as it is; no other scheme may leave the site.
+//   - An https address ("https://" and a host) is kept as it is; no other scheme may leave the site.
 //   - "#id" must be a heading of the page.
-//   - Anything else is a path relative to the page's source file: to a page (its .md file, with an
-//     optional "#id" that must be one of its headings), to an image of the sources or to an Extra
-//     file. It becomes that file's URL relative to the built page, so the site works under any root.
+//   - Anything else is a path relative to the page's source file, written plainly: to a page (its
+//     .md file, with an optional "#id" that must be one of its headings), to an image of the sources
+//     or to an Extra file. It becomes that file's URL relative to the built page, so the site works
+//     under any root.
 func (s *source) resolve(from *page, dest string, extra map[string][]byte) (out, rule string) {
 	if sc := scheme(dest); sc != "" {
-		if !strings.EqualFold(sc, "https") {
+		switch {
+		case !strings.EqualFold(sc, "https"):
 			return "", "an outside link must use https"
+		case !httpsHost(dest):
+			// "https:x" and "https:/x" are paths of the page's own site to a browser on an https page:
+			// they would pass for an outside link and skip every rule below.
+			return "", "an outside link must be an https:// address with a host"
 		}
 		return dest, ""
 	}
@@ -321,6 +330,11 @@ func (s *source) resolve(from *page, dest string, extra map[string][]byte) (out,
 			return "", "the page has no heading with the anchor #" + id
 		}
 		return dest, ""
+	}
+	// path.Join below cleans the path, so "y.md/" and "a/../y.md" would resolve as y.md does and
+	// build, while a browser would not follow the source as written to the same place.
+	if path.Clean(target) != strings.TrimPrefix(target, "./") {
+		return "", "the link's path must be plain: no trailing /, no // and no . or .. after its start"
 	}
 	full := path.Join(path.Dir(from.src), target)
 	if full == ".." || strings.HasPrefix(full, "../") {
