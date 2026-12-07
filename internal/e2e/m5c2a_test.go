@@ -674,7 +674,10 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 	eye := m.as(m5aViewer, m5aViewerPW)
 	for _, who := range []*m5a{eye, m} {
 		for _, rt := range api.Routes() {
-			if rt.Method != http.MethodGet {
+			// The live feed never ends, so a read of it would wait out the
+			// client's timeout; internal/server's TestServerEventsFeed
+			// checks its frames for secrets instead (P-2).
+			if rt.Method != http.MethodGet || rt.Path == "/api/v1/events" {
 				continue
 			}
 			var paths []string

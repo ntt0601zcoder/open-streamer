@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
+	"github.com/ntt0601zcoder/open-streamer/internal/eventfeed"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
@@ -99,6 +101,11 @@ type Options struct {
 	// time of its choosing. Tests only; cmd/openstreamer never sets it.
 	ReapHook func(reap func(now time.Time))
 
+	// ConsoleSite is the site the API listener serves under /console/
+	// (console.Options.Site); nil means the embedded one. Tests only;
+	// cmd/openstreamer never sets it.
+	ConsoleSite fs.FS
+
 	// sessionsNow is the sessions service's clock (sessions.Options.Now);
 	// nil means time.Now. Tests only, which drive its event bucket.
 	sessionsNow func() time.Time
@@ -141,6 +148,13 @@ type Server struct {
 	// New can no longer fail, and Run runs and stops both (R-W16).
 	bus   *events.Bus
 	hooks *webhook.Service
+	// feed is the live event feed of /api/v1/events (R-CN12), the bus's
+	// second handler, after hooks: it never blocks the bus. It is made in
+	// New and starts no goroutine; Run closes it before the API's shutdown,
+	// which ends every open feed's response.
+	feed *eventfeed.Feed
+	// consoleSite is Options.ConsoleSite.
+	consoleSite fs.FS
 
 	// sessions tracks the play sessions of every output and is their play
 	// gate (M6.4). It is made right after the bus, before any output
@@ -305,16 +319,19 @@ func New(path string, opt Options) (*Server, error) {
 		stopSRT:     func() {},
 		failed:      make(chan error, 4),
 		certPoll:    opt.CertPoll,
+		feed:        eventfeed.New(),
+		consoleSite: opt.ConsoleSite,
 	}
 	if s.certPoll <= 0 {
 		s.certPoll = certPoll
 	}
-	// The bus and the webhook service are made here, and neither starts a
-	// goroutine: a New that fails below leaves none. The workers start once
-	// nothing can fail any more.
+	// The bus, the webhook service and the feed are made here, and none
+	// starts a goroutine: a New that fails below leaves none. The workers
+	// start once nothing can fail any more. The bus hands each event to the
+	// webhooks, then to the feed (exactly one feed per bus); neither waits.
 	s.hooks = webhook.New(webhook.Options{Logger: log, Version: opt.Version, RootCAs: opt.RootCAs, Protected: s.protectedFiles()})
 	host, _ := os.Hostname() // "" leaves the field out
-	s.bus = events.New(events.Options{Handler: s.hooks.Handle, Server: host})
+	s.bus = events.New(events.Options{Handler: s.handleEvent, Server: host})
 	// The sessions service, before s.listen builds the output servers that
 	// take it; its lookup reads the manager through the pointer.
 	s.sessions = sessions.New(sessions.Options{
@@ -403,6 +420,10 @@ func New(path string, opt Options) (*Server, error) {
 		Metrics:  reg.Handler(),
 		Version:  opt.Version,
 		Logger:   log,
+		Feed:     feedAdapter{s.feed},
+		// A changed block takes effect at a restart, as every server key
+		// does (R-CN5): it is restart_required.
+		CORS: corsOptions(sec.API.CORS),
 	})
 	if err != nil {
 		s.closeListeners()
@@ -418,12 +439,13 @@ func New(path string, opt Options) (*Server, error) {
 	reg.Register(s.collect)
 	reg.Register(s.bus.Collect)
 	reg.Register(s.hooks.Collect)
+	reg.Register(s.feed.Collect)
 	header := opt.HeaderTimeout
 	if header <= 0 {
 		header = headerTimeout
 	}
 	s.apiSrv = &http.Server{
-		Handler:           a,
+		Handler:           s.apiHandler(a),
 		ReadHeaderTimeout: header,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -1099,6 +1121,9 @@ func (s *Server) Run(ctx context.Context) error {
 	// A TLS handshake that fails from here on is the stop's doing.
 	s.announceStop()
 	stopWatch()
+	// The feed closes first: every open /api/v1/events response ends at
+	// once, so the API's shutdown does not wait out shutdownWait for them.
+	s.feed.Close()
 	shutdown(ctx, s.apiSrv, s.apiTLS)
 	s.apiCancel() // a request still waiting for a rebuild
 	stopAuto()

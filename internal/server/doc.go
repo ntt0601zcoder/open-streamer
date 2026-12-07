@@ -155,6 +155,22 @@
 // streams have stopped, its Run ends and it closes (at most 5 s), before
 // the bus; the media server, stopped last, answers /dvr/ from what it knew.
 //
+// # The console, the live feed and CORS
+//
+// The API listener's handler is apiHandler (R-CN3): "/", "/console" and
+// "/console/…" go to internal/console's handler, the embedded site (or
+// Options.ConsoleSite in tests), and every other path to the API, whose
+// wrapper (CORS, auth, the request counter and the log) is the only way in
+// to an API route; the console is neither counted nor logged by it, and is
+// never on the media listener. New makes one eventfeed.Feed, the bus's
+// second handler after the webhook service (handleEvent), hands it to the
+// API through feedAdapter (ErrFull is api.ErrFeedFull, the reset frame is
+// {"", "reset", "{}"}) and registers its series. Run closes it right
+// before the API's shutdown, so every open /api/v1/events response ends at
+// once rather than at shutdownWait. server.api.cors is resolved at New and
+// handed to the API (corsOptions); like every server key, a change is
+// restart_required.
+//
 // # Goroutines
 //
 // New starts the RTSP and the SRT server's accept loops, the RTMP
