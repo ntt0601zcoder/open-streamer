@@ -70,7 +70,8 @@ A page's file name is its slug: lower-case letters and digits in words joined by
 ## Headings
 
 - Write headings in sentence case.
-- Use `##` to `####`. The page title comes from the front matter. `TestPageStructure` refuses a deeper heading.
+- Use `##` to `####`. The page title comes from the front matter. `TestPageStructure` refuses a deeper heading, and a heading closed by `#` signs.
+- Start every row of a table, the delimiter row included, with `|`. `TestPageStructure` refuses a row that does not.
 - A reference entry is a `###` heading whose whole text is one code span, such as the entry for `server.api.cors.origins`. Its anchor keeps the dots.
 
 ## Code blocks
@@ -81,11 +82,11 @@ Every fence opens with three backticks and names its language. `TestFencesHaveLa
 |---|---|
 | `sh` | Shell commands. |
 | `yaml config` | A whole config file. |
-| `yaml fragment` | Top-level config keys, laid over a base file that has one editor and no streams. |
-| `yaml stream` | One stream, as written under `streams`. It names no template. |
+| `yaml fragment` | Top-level config keys, laid over the base file. |
+| `yaml stream` | One stream, as written under `streams`. It names no template, and it is laid into the base file's streams. |
 | `yaml other` | YAML that is not Open Streamer's, such as a Prometheus scrape config. |
 | `json` | JSON. |
-| `json stream` | One stream as an API body. |
+| `json stream` | One stream as an API body, laid into the base file's streams. |
 | `text` | Plain output or text. |
 | `http` | An HTTP request or response. |
 | `go` | Go code. |
@@ -93,14 +94,16 @@ Every fence opens with three backticks and names its language. `TestFencesHaveLa
 | `console` | A terminal session with prompts and output. |
 
 A stream that names a template is shown as a `yaml fragment` that holds the template and the stream, so that the two are checked together.
-A fence opened with tildes is not supported, and a fence that is never closed fails the test.
+A fence opened with tildes is not supported, and neither is a fence indented by 4 or more spaces. A fence that is never closed fails the test too. A fence inside a call-out is checked like any other.
 
 ### Every example runnable
 
 Every example runs as written, once its placeholders are filled in. Two tests check the examples the server reads:
 
 - `TestConfigExamplesValid` parses each `yaml config` block, and each `yaml fragment` block laid over the base file, as the server parses its config file, path checks included.
-- `TestStreamExamplesValid` decodes each `yaml stream` and `json stream` block strictly, as one stream, and validates it.
+- `TestStreamExamplesValid` lays each `yaml stream` and `json stream` block into the base file's streams and parses the result the same way, as a stream sent to the API is checked.
+
+The base file, `docs/testdata/base.yaml`, holds one editor, a token secret, the VOD mount that `<mount>` stands for, and no streams. A stream that needs more, such as an RTMP listener, is shown as a `yaml fragment` with the keys it needs.
 
 Both fill in each placeholder with the value in the third column of the placeholder table first.
 No test runs the `sh` blocks: the author of a page runs its commands by hand before the page changes.
@@ -126,11 +129,12 @@ The lint refuses what looks like a real secret anywhere on a page:
 
 - the BEGIN line of a PEM block;
 - a password hash with a salt that is not a placeholder;
-- a `token=` query value that is not a placeholder or a shell variable such as `$TOKEN`;
+- a `name=value` pair, such as a query's `token=` or `passphrase=`, whose name the server treats as secret and whose value is not a placeholder or a shell variable such as `$TOKEN`;
+- a YAML or JSON key that the server treats as secret, such as `secret`, `token_secret`, `srt_passphrase` or `password`, with a value other than a placeholder, a shell variable, `true`, `false`, `null` or an integer;
 - `Basic` followed by base64 that decodes to text holding a colon;
 - an `Authorization` header value that is not a placeholder or a shell variable;
-- `curl -u` with a user and password that are not placeholders;
-- a URL whose user information is not `<user>:<password>`;
+- `curl -u` with a user and password that are not placeholders or shell variables;
+- a URL whose user information is not placeholders or shell variables, such as `<user>:<password>`;
 - a run of 32 or more letters, digits and `+/_=-` that holds a digit, an upper-case letter and a lower-case letter;
 - a run of 32 or more lower-case hexadecimal digits.
 
@@ -200,9 +204,10 @@ It keeps the IP, host and secret rules.
 ## What the value rules read
 
 - IP addresses, file paths, secrets and placeholders are read in all of a page's text: prose, code spans and code blocks.
-- Hosts are read in code spans and code blocks only, in a URL or a host and port. A prose link may point at any `https` host.
+- Hosts, and YAML and JSON keys, are read in code spans and code blocks only. A host is read in a URL or a host and port. A prose link may point at any `https` host.
 - A host is a name with a dot in it, an IP address, or `localhost`. So the image tag `golang:1.26.11-bookworm` is no host.
-- The host of a URL counts only for a network scheme, such as `https`, `rtmp`, `rtsp`, `srt` or `udp`. A VOD URL names a mount, not a host.
+- The authority of a URL of any scheme is read as its host, except under `copy`, `publish` and `file`. So a VOD URL is written as `<mount>://<path>`, or with the mount `movies` that `<mount>` stands for.
+- A URL with an empty authority, such as a `file` URL, is read as the path that follows.
 - The secret rule on long runs skips the target of a prose link. The `token=` and user information rules read every URL.
 - An autolink, such as `<https://example.org/x>`, is neither raw HTML nor a placeholder.
 - `TestNoRawHTML` refuses an HTML tag outside code. A placeholder, an autolink, and an angle bracket escaped with a backslash are not tags.

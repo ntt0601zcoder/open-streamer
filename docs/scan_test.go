@@ -52,12 +52,14 @@ type heading struct {
 }
 
 // fence is a fenced code block: its info string (trimmed), its body (the
-// lines between the fences, without the opening fence's indentation, joined
-// by "\n"), the file's line number of its opening fence, and whether the
-// page ends before a closing fence.
+// lines between the fences, without block-quote markers and the opening
+// fence's indentation, joined by "\n"), the file's line number of its
+// opening fence, its indentation, and whether the page ends before a
+// closing fence.
 type fence struct {
 	info, body string
 	line       int
+	indent     int // the opening fence's indentation, a tab counting 4
 	unclosed   bool
 }
 
@@ -174,35 +176,49 @@ const (
 	codeLine         // a line inside a fence
 )
 
+// quoteRE is the block-quote markers at the start of a line.
+var quoteRE = regexp.MustCompile(`^(?:[ \t]*>[ \t]?)+`)
+
+// unquote removes the block-quote markers at the start of line, so that a
+// fence inside a call-out is read as the fence pkg/markdown renders.
+func unquote(line string) string { return quoteRE.ReplaceAllString(line, "") }
+
 // scanFences returns p's fences, and each body line's role: outside,
-// fenceLine or codeLine.
+// fenceLine or codeLine. A fence is found after any block-quote markers,
+// which its body loses too.
 func scanFences(p page) ([]fence, []int) {
 	in := make([]int, len(p.lines))
 	var out []fence
 	for i := 0; i < len(p.lines); i++ {
-		m := fenceOpenRE.FindStringSubmatch(p.lines[i])
+		m := fenceOpenRE.FindStringSubmatch(unquote(p.lines[i]))
 		if m == nil {
 			continue
 		}
-		indent, ticks := len(m[1]), len(m[2])
-		f := fence{info: strings.TrimSpace(m[3]), line: p.lineNo(i), unclosed: true}
+		indent, ticks := width(m[1]), len(m[2])
+		f := fence{info: strings.TrimSpace(m[3]), line: p.lineNo(i), indent: indent, unclosed: true}
 		in[i] = fenceLine
 		var body []string
 		j := i + 1
 		for ; j < len(p.lines); j++ {
 			in[j] = codeLine
-			if closes(p.lines[j], ticks) {
+			l := unquote(p.lines[j])
+			if closes(l, ticks) {
 				in[j] = fenceLine
 				f.unclosed = false
 				break
 			}
-			body = append(body, dedent(p.lines[j], indent))
+			body = append(body, dedent(l, indent))
 		}
 		f.body = strings.Join(body, "\n")
 		out = append(out, f)
 		i = j
 	}
 	return out, in
+}
+
+// width is the width of the indentation s, a tab counting 4.
+func width(s string) int {
+	return len(s) + 3*strings.Count(s, "\t")
 }
 
 // closes reports whether line closes a fence opened with ticks backticks:
@@ -675,6 +691,16 @@ func TestScanner(t *testing.T) {
 	if len(f) != 2 || f[0].info != "sh" || f[0].line != 29 || f[0].body != "## not a heading\n| not | a table |\n|---|---|" ||
 		f[1].info != "yaml other" || f[1].body != "a: 1" || f[1].unclosed {
 		t.Errorf("fences: %+v", f)
+	}
+	q, err := parsePage("how-to/q.md", []byte("> **Note:** run:\n>\n> ```sh\n>   make build\n> ```\nafter\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qf := fences(q); len(qf) != 1 || qf[0].info != "sh" || qf[0].body != "  make build" || qf[0].unclosed || qf[0].line != 3 {
+		t.Errorf("a fence in a block quote: %+v", qf)
+	}
+	if got := prose(q); !slices.Equal(got, []string{"> **Note:** run:", ">", "after"}) {
+		t.Errorf("prose around a quoted fence: %q", got)
 	}
 	for _, l := range prose(p) {
 		if strings.Contains(l, "`") || strings.Contains(l, "not a heading") {

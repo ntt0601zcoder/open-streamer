@@ -9,7 +9,6 @@ package docs_test
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +30,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 )
 
 // problem is one finding of a rule: the file's line number (0 for the
@@ -321,8 +320,9 @@ var fenceInfos = []string{
 }
 
 // fenceLanguages is TestFencesHaveLanguage's rule: every fence has an info
-// string from fenceInfos and is closed, and no "~~~" fence is used, since
-// pkg/markdown renders it as text (C8).
+// string from fenceInfos, is closed and is indented less than 4 spaces,
+// and no "~~~" fence is used, since pkg/markdown renders those as text
+// (C8).
 func fenceLanguages(p page) []problem {
 	var out []problem
 	list, in := scanFences(p)
@@ -337,9 +337,12 @@ func fenceLanguages(p page) []problem {
 		if f.unclosed {
 			out = append(out, problem{f.line, "the fence is never closed"})
 		}
+		if f.indent >= 4 {
+			out = append(out, problem{f.line, "a fence indented 4 or more spaces renders as text: indent it less"})
+		}
 	}
 	for i, l := range p.lines {
-		if in[i] == outside && strings.HasPrefix(strings.TrimLeft(l, " \t"), "~~~") {
+		if in[i] == outside && strings.HasPrefix(strings.TrimLeft(unquote(l), " \t"), "~~~") {
 			out = append(out, problem{p.lineNo(i), "a ~~~ fence is not supported: open it with three backticks"})
 		}
 	}
@@ -349,13 +352,15 @@ func fenceLanguages(p page) []problem {
 func TestFencesHaveLanguage(t *testing.T) {
 	lintSource(t, fenceLanguages)
 	lintFixtures(t, "fences", fenceLanguages, map[string]string{
-		"how-to/no-language.md":  `fence info ""`,
-		"how-to/python.md":       `fence info "python"`,
-		"how-to/yaml-alone.md":   "names its kind",
-		"how-to/yaml-unknown.md": `fence info "yaml file"`,
-		"how-to/sh-extra.md":     `fence info "sh session"`,
-		"how-to/unclosed.md":     "never closed",
-		"how-to/tilde.md":        "~~~ fence",
+		"how-to/no-language.md":         `fence info ""`,
+		"how-to/python.md":              `fence info "python"`,
+		"how-to/yaml-alone.md":          "names its kind",
+		"how-to/yaml-unknown.md":        `fence info "yaml file"`,
+		"how-to/sh-extra.md":            `fence info "sh session"`,
+		"how-to/unclosed.md":            "never closed",
+		"how-to/tilde.md":               "~~~ fence",
+		"how-to/indented-fence.md":      "indented 4 or more spaces",
+		"how-to/callout-no-language.md": `fence info ""`,
 	})
 }
 
@@ -487,12 +492,12 @@ func exampleValueKinds() map[string][]string {
 	}
 }
 
-// hostSchemes are the URL schemes whose authority names a host. Any other
-// scheme (a VOD mount's, copy://, publish://) names no host.
-var hostSchemes = []string{
-	"http", "https", "rtmp", "rtmps", "rtmps+insecure", "rtsp", "rtsps", "rtsps+insecure",
-	"srt", "udp", "rtp", "ws", "wss", "ftp", "ssh", "git",
-}
+// noHostSchemes are the URL schemes whose authority names no host:
+// copy:// names a stream, publish:// has none, file:// is a path, and
+// movies:// is the VOD mount that <mount> stands for. A VOD URL is written
+// as <mount>://<path>, which no scheme pattern matches, or with the movies
+// mount; under any other scheme the authority is judged as a host.
+var noHostSchemes = []string{"copy", "publish", "file", "movies"}
 
 // valueLine is one line of text the value rules read.
 type valueLine struct {
@@ -542,7 +547,7 @@ func valueText(p page) (all, free, code []valueLine) {
 		case codeLine:
 			curl = strings.Contains(l, "curl") || continued && curl
 			continued = strings.HasSuffix(strings.TrimSpace(l), `\`)
-			v := valueLine{line: n, text: l, curl: curl}
+			v := valueLine{line: n, text: unquote(l), curl: curl}
 			all, free, code = append(all, v), append(free, v), append(code, v)
 		default:
 			c := strings.Contains(l, "curl")
@@ -592,6 +597,9 @@ func exampleValues(p page) []problem {
 	}
 	for _, v := range code {
 		for _, msg := range hostProblems(v.text) {
+			add(v.line, "%s", msg)
+		}
+		for _, msg := range keyProblems(v.text) {
 			add(v.line, "%s", msg)
 		}
 	}
@@ -685,16 +693,24 @@ func ipProblem(c string) string {
 }
 
 var (
-	pathRE  = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`])(/[^\\s\"'`)\\],;]*)")
-	tildeRE = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`])~/")
-	driveRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9])[A-Za-z]:\\`)
+	pathRE = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`>|])(/[^\\s\"'`)\\],;|]*)")
+	// homeRE is a home directory anywhere it is not part of a longer path
+	// segment or name: file:///home/x, 2>/root/x and x|/home/x included.
+	homeRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])(/home/|/Users/|/root/)`)
+	// fileURLRE is a URL with an empty authority, scheme:///p, read as the
+	// path /p.
+	fileURLRE = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://(/[^\\s\"'`)\\],;|]*)")
+	tildeRE   = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`])~/")
+	driveRE   = regexp.MustCompile(`(?:^|[^A-Za-z0-9])[A-Za-z]:\\`)
 	// cidrSuffixRE is a network's prefix length, as in 2001:db8::/48.
 	cidrSuffixRE = regexp.MustCompile(`^/[0-9]{1,3}$`)
 )
 
 // pathProblems names the absolute paths of s outside the install layout
 // and the server's URL paths (R-DC5, C7), and every home directory, "~/"
-// and drive letter.
+// and drive letter. A home directory is found anywhere it is not part of a
+// longer name; a URL with an empty authority (file:///p) is judged as its
+// path.
 func pathProblems(s string) []string {
 	var out []string
 	if tildeRE.MatchString(s) {
@@ -703,13 +719,15 @@ func pathProblems(s string) []string {
 	if m := driveRE.FindString(s); m != "" {
 		out = append(out, "a drive letter path is refused: use the install layout")
 	}
-	for _, m := range pathRE.FindAllStringSubmatch(s, -1) {
+	for _, m := range homeRE.FindAllStringSubmatchIndex(s, -1) {
+		end := m[3] + strings.IndexAny(s[m[3]:]+" ", " \t\"'`)],;|")
+		out = append(out, fmt.Sprintf("path %s is in a home directory: use the install layout", s[m[2]:end]))
+	}
+	cands := pathRE.FindAllStringSubmatch(s, -1)
+	cands = append(cands, fileURLRE.FindAllStringSubmatch(s, -1)...)
+	for _, m := range cands {
 		c := strings.TrimRight(m[1], ".:")
-		if strings.HasPrefix(c, "//") || c == "/" || cidrSuffixRE.MatchString(c) {
-			continue
-		}
-		if slices.ContainsFunc(refusedPaths, func(r string) bool { return strings.HasPrefix(c, r) }) {
-			out = append(out, fmt.Sprintf("path %s is in a home directory: use the install layout", c))
+		if strings.HasPrefix(c, "//") || c == "/" || cidrSuffixRE.MatchString(c) || homeRE.MatchString(c) {
 			continue
 		}
 		ok := slices.ContainsFunc(slices.Concat(installPaths, urlPaths), func(a string) bool {
@@ -760,13 +778,14 @@ func urls(s string) []urlPart {
 var hostPortRE = regexp.MustCompile("(?:^|[\\s\"'(=\\[,@`])([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+):[0-9]{1,5}(?:[^0-9.]|$)")
 
 // hostProblems names the hosts of code text s that are not example hosts
-// (R-DC5, C4): in a URL of a network scheme, outside the project's URL
-// prefixes, and in a host and port. Only a dotted name, an IP address or
-// localhost is a host, and an IP address is ipProblems' to judge.
+// (R-DC5, C4): in a URL of any scheme but noHostSchemes, outside the
+// project's URL prefixes, and in a host and port. Only a dotted name, an IP
+// address or localhost is a host, and an IP address is ipProblems' to
+// judge.
 func hostProblems(s string) []string {
 	var out []string
 	for _, u := range urls(s) {
-		if !slices.Contains(hostSchemes, u.scheme) ||
+		if slices.Contains(noHostSchemes, u.scheme) ||
 			slices.ContainsFunc(projectURLs, func(p string) bool { return strings.HasPrefix(u.full, p) }) {
 			continue
 		}
@@ -796,19 +815,32 @@ func hostProblem(host string) string {
 }
 
 var (
-	pemRE    = regexp.MustCompile(`-----BEGIN`)
-	hashRE   = regexp.MustCompile(`pbkdf2-sha256\$[0-9]+\$([^$\s]*)`)
-	tokenRE  = regexp.MustCompile("(?:^|[^A-Za-z0-9_])token=([^\\s&\"'`)\\]>,;]*)")
+	pemRE  = regexp.MustCompile(`-----BEGIN`)
+	hashRE = regexp.MustCompile(`pbkdf2-sha256\$[0-9]+\$([^$\s]*)`)
+	// pairRE is a name=value pair: a URL query's, a flag's or a shell
+	// assignment's.
+	pairRE = regexp.MustCompile("(?:^|[^A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*)=([^\\s&\"'`)\\],;]*)")
+	// keyRE is a YAML or JSON key and its value, quoted or not.
+	keyRE    = regexp.MustCompile("(?:^|[\\s{,\\[-])[\"']?([A-Za-z][A-Za-z0-9_-]*)[\"']?[ \t]*:[ \t]*[\"']?([^\\s\"',}\\]#]*)")
 	basicRE  = regexp.MustCompile(`\bBasic\s+([A-Za-z0-9+/]+={0,2})(?:[^A-Za-z0-9+/=]|$)`)
-	authzRE  = regexp.MustCompile("(?i)\\bauthorization:[ \t]*([^\\s\"'`]*)(?:[ \t]+([^\\s\"'`]*))?")
-	curlURE  = regexp.MustCompile("(?:^|\\s)(?:-u|--user)(?:\\s+|=)['\"]?([^\\s'\"`]+)")
+	authzRE  = regexp.MustCompile("(?i)\\bauthorization[\"']?\\s*:\\s*[\"']?([^\\s\"'`]*)(?:[ \t]+([^\\s\"'`]*))?")
+	curlURE  = regexp.MustCompile("(?:^|\\s)(?:-u|--user)(?:\\s+|=)?['\"]?([^\\s'\"`]+)")
+	filledRE = regexp.MustCompile(`^(\\?<[a-z][a-z0-9-]*\\?>|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})$`)
+	// plainRE is a value that holds no secret: a YAML or JSON bool or null,
+	// or a decimal integer, such as max_token_ttl_sec's.
+	plainRE  = regexp.MustCompile(`^(true|false|null|~|-?[0-9]+)$`)
 	schemeRE = regexp.MustCompile(`^[A-Za-z]+$`)
 )
 
-// filled reports whether a value is a placeholder (escaped or not) or a
-// shell variable, so no secret.
-func filled(v string) bool {
-	return strings.HasPrefix(v, "<") || strings.HasPrefix(v, `\<`) || strings.HasPrefix(v, "$")
+// filled reports whether the whole value v is a placeholder (escaped or
+// not) or a shell variable ($NAME or ${NAME}), so no secret.
+func filled(v string) bool { return filledRE.MatchString(v) }
+
+// userinfoFilled reports whether a URL's or curl -u's user information is
+// placeholders or shell variables: a user, and a password after a colon.
+func userinfoFilled(v string) bool {
+	user, pw, ok := strings.Cut(v, ":")
+	return filled(user) && (!ok || filled(pw))
 }
 
 // secretProblems names what in v looks like a real secret (R-DC4, C6, C8).
@@ -824,9 +856,10 @@ func secretProblems(v valueLine) []string {
 			out = append(out, "secret: a password hash: write <password-hash>")
 		}
 	}
-	for _, m := range tokenRE.FindAllStringSubmatch(s, -1) {
-		if m[1] != "" && !filled(m[1]) {
-			out = append(out, "secret: a token= value: write <token>")
+	for _, m := range pairRE.FindAllStringSubmatch(s, -1) {
+		// A command substitution, $(…), holds no literal either.
+		if redact.SecretName(m[1]) && m[2] != "" && !filled(m[2]) && !strings.HasPrefix(m[2], "$(") {
+			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(m[1])))
 		}
 	}
 	for _, m := range basicRE.FindAllStringSubmatch(s, -1) {
@@ -848,15 +881,36 @@ func secretProblems(v valueLine) []string {
 	}
 	if v.curl {
 		for _, m := range curlURE.FindAllStringSubmatch(s, -1) {
-			if user, pw, ok := strings.Cut(m[1], ":"); ok && (!filled(user) || !filled(pw)) {
+			if strings.Contains(m[1], ":") && !userinfoFilled(m[1]) {
 				out = append(out, "secret: curl -u with a user and password: write <user>:<password>")
 			}
 		}
 	}
 	for _, u := range urls(s) {
-		if u.userinfo != "" && u.userinfo != "<user>:<password>" {
+		if u.userinfo != "" && !userinfoFilled(u.userinfo) {
 			out = append(out, "secret: user information in a URL: write <user>:<password>")
 		}
+	}
+	return out
+}
+
+// keyProblems names the YAML and JSON keys of code text s that redact
+// treats as secret (redact.SecretName, the server's own list) and that
+// hold a value other than a placeholder, a shell variable, a bool, null or
+// an integer. Comment lines are skipped, and an Authorization key is
+// authzRE's.
+func keyProblems(s string) []string {
+	if t := strings.TrimSpace(s); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
+		return nil
+	}
+	var out []string
+	for _, m := range keyRE.FindAllStringSubmatch(s, -1) {
+		name, v := m[1], m[2]
+		if !redact.SecretName(name) || strings.EqualFold(name, "authorization") || v == "" ||
+			filled(v) || plainRE.MatchString(v) || strings.HasPrefix(v, "|") || strings.HasPrefix(v, ">") {
+			continue
+		}
+		out = append(out, fmt.Sprintf("secret: the key %s holds a value: write a placeholder", name))
 	}
 	return out
 }
@@ -919,6 +973,28 @@ func TestExampleValues(t *testing.T) {
 		"how-to/title-ip.md":            "address 8.8.4.4",
 		"how-to/prose-link-userinfo.md": "user information in a URL",
 		"contribute/style-guide.md":     "path /home/alice is in a home directory",
+		// Fix round 1.
+		"how-to/authz-quoted-yaml.md":    "an Authorization value",
+		"how-to/authz-single-quoted.md":  "an Authorization value",
+		"how-to/authz-json.md":           "an Authorization value",
+		"how-to/query-passphrase.md":     "a passphrase= value",
+		"how-to/key-srt-passphrase.md":   "the key srt_passphrase",
+		"how-to/key-secret.md":           "the key secret",
+		"how-to/key-token-secret.md":     "the key token_secret",
+		"how-to/key-json-password.md":    "the key password",
+		"how-to/key-quoted-value.md":     "the key streamkey",
+		"how-to/path-file-url-home.md":   "path /home/alice/film.mp4 is in a home directory",
+		"how-to/path-redirect-root.md":   "path /root/err.log is in a home directory",
+		"how-to/path-pipe-home.md":       "path /home/alice/bin/tool is in a home directory",
+		"how-to/path-file-url-tmp.md":    "path /tmp/film.mp4 is outside",
+		"how-to/callout-fence-host.md":   "host media.realhost.tv",
+		"how-to/host-tcp.md":             "host media.realhost.tv",
+		"how-to/host-rist.md":            "host media.realhost.tv",
+		"how-to/host-vod-other-mount.md": "host film.mp4",
+		"how-to/partial-placeholder.md":  "a token= value",
+		"how-to/curl-partial-ph.md":      "curl -u",
+		"how-to/curl-no-space.md":        "curl -u",
+		"how-to/userinfo-partial.md":     "user information in a URL",
 	})
 }
 
@@ -926,38 +1002,32 @@ func TestExampleValues(t *testing.T) {
 
 func TestSecretPlaceholdersRefused(t *testing.T) {
 	base := string(readFixture(t, "base.yaml"))
+	noStreams := strings.Replace(base, "streams: []\n", "", 1)
 	opt := configOptions()
 	for _, c := range []struct {
-		name, text, field string
+		key, text, field string
 	}{
-		{"users.password", base, "users[0].password"},
-		{"sessions.token_secret", base + "sessions:\n  token_secret: <token-secret>\n", "sessions.token_secret"},
+		{"<password-hash>", base, "users[0].password"},
+		{"<token-secret>", base, "sessions.token_secret"},
 		{
-			"webhooks.targets.secret",
+			"<hook-secret>",
 			base + "webhooks:\n  targets:\n    - name: ops\n      url: https://example.net/hook\n      secret: <hook-secret>\n",
 			"secret",
 		},
 		{
-			"outputs.srt_passphrase",
-			strings.Replace(base, "streams: []\n", "", 1) + "server:\n  srt:\n    listen: \":9000\"\n" +
+			"<srt-passphrase>",
+			noStreams + "server:\n  srt:\n    listen: \":9000\"\n" +
 				"streams:\n  - name: demo\n    inputs:\n      - url: https://example.net/live/a.m3u8\n" +
 				"    outputs:\n      srt: true\n      srt_passphrase: <srt-passphrase>\n",
 			"srt_passphrase",
 		},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(c.key, func(t *testing.T) {
 			// Only the placeholder under test stays as written.
-			key := map[string]string{
-				"users.password":          "<password-hash>",
-				"sessions.token_secret":   "<token-secret>",
-				"webhooks.targets.secret": "<hook-secret>",
-				"outputs.srt_passphrase":  "<srt-passphrase>",
-			}[c.name]
-			raw := strings.ReplaceAll(c.text, key, "\x00")
-			raw = strings.ReplaceAll(substitute(raw), "\x00", key)
+			raw := strings.ReplaceAll(substitute(strings.ReplaceAll(c.text, c.key, "\x00")), "\x00", c.key)
 			_, err := config.Parse([]byte(raw), opt)
 			if err == nil || !strings.Contains(err.Error(), c.field) {
-				t.Errorf("config.Parse with %s at %s = %v, want an error naming %s", key, c.name, err, c.field)
+				t.Errorf("config.Parse with %s written at its key = %v, want an error naming %s", c.key, err, c.field)
 			}
 			if _, err := config.Parse([]byte(substitute(c.text)), opt); err != nil {
 				t.Errorf("config.Parse with every placeholder filled in: %v", err)
@@ -967,7 +1037,7 @@ func TestSecretPlaceholdersRefused(t *testing.T) {
 	// The named exception: a header value may be any visible text, so the
 	// server accepts <header-value> as written (backlog: refuse a value that
 	// is exactly a documented placeholder).
-	text := strings.Replace(base, "streams: []\n", "", 1) +
+	text := noStreams +
 		"streams:\n  - name: demo\n    inputs:\n      - url: https://example.net/live/a.m3u8\n        headers:\n          X-Key: <header-value>\n"
 	text = strings.ReplaceAll(substitute(strings.ReplaceAll(text, "<header-value>", "\x00")), "\x00", "<header-value>")
 	if _, err := config.Parse([]byte(text), opt); err != nil {
@@ -1193,19 +1263,52 @@ var structure = map[string][]string{
 	"release":  {"Highlights", "Changes", "Upgrade guide"},
 }
 
+// tableRowProblem reports a table row of p at i that does not start with
+// "|": a delimiter row, a header row above a delimiter row, or a row below
+// a row that starts with "|".
+func tableRowProblem(p page, in []int, i int) string {
+	row := func(j int) string {
+		if j < 0 || j >= len(p.lines) || in[j] != outside {
+			return ""
+		}
+		return strings.TrimSpace(unquote(p.lines[j]))
+	}
+	l := row(i)
+	if !strings.Contains(l, "|") || strings.HasPrefix(l, "|") {
+		return ""
+	}
+	isDelim := func(r string) bool { return strings.Contains(r, "|") && delimRE.MatchString(r) }
+	if isDelim(l) || isDelim(row(i+1)) || strings.HasPrefix(row(i-1), "|") {
+		return "a table row must start with |"
+	}
+	return ""
+}
+
 var (
+	closingHashRE = regexp.MustCompile(`^ {0,3}#{1,4}[ \t].*[ \t]#+[ \t]*$`)
 	deepHeadingRE = regexp.MustCompile(`^ {0,3}#{5,}(\s|$)`)
 	linkTargetRE  = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 )
 
-// pageStructure is TestPageStructure's rule. No page has a heading deeper
-// than "####"; a generated page or a stub is skipped otherwise.
+// pageStructure is TestPageStructure's rule. On every page, the forms the
+// scanner and pkg/markdown read alike: no heading deeper than "####", no
+// heading closed by "#" signs, and every table row starting with "|". A
+// generated page or a stub is skipped otherwise.
 func pageStructure(p page) []problem {
 	var out []problem
 	_, in := scanFences(p)
 	for i, l := range p.lines {
-		if in[i] == outside && deepHeadingRE.MatchString(l) {
+		if in[i] != outside {
+			continue
+		}
+		if deepHeadingRE.MatchString(l) {
 			out = append(out, problem{p.lineNo(i), "a heading deeper than ####"})
+		}
+		if closingHashRE.MatchString(l) {
+			out = append(out, problem{p.lineNo(i), "a heading closed by # signs: leave them out"})
+		}
+		if msg := tableRowProblem(p, in, i); msg != "" {
+			out = append(out, problem{p.lineNo(i), msg})
 		}
 	}
 	if isGenerated(p) || isStub(p) {
@@ -1256,14 +1359,18 @@ func linksReference(p page) bool {
 func TestPageStructure(t *testing.T) {
 	lintSource(t, pageStructure)
 	lintFixtures(t, "structure", pageStructure, map[string]string{
-		"how-to/no-check.md":          `"## Check it worked"`,
-		"how-to/no-sh.md":             "at least one sh block",
-		"tutorials/no-clean-up.md":    `"## Clean up"`,
-		"concepts/steps.md":           `no "## Steps"`,
-		"concepts/no-reference.md":    "links at least one reference page",
-		"releases/v2.0.0.md":          `"## Upgrade guide"`,
-		"reference/deep-heading.md":   "deeper than ####",
-		"reference/generated-deep.md": "deeper than ####",
+		"how-to/no-check.md":                 `"## Check it worked"`,
+		"how-to/no-sh.md":                    "at least one sh block",
+		"tutorials/no-clean-up.md":           `"## Clean up"`,
+		"concepts/steps.md":                  `no "## Steps"`,
+		"concepts/no-reference.md":           "links at least one reference page",
+		"releases/v2.0.0.md":                 `"## Upgrade guide"`,
+		"reference/deep-heading.md":          "deeper than ####",
+		"reference/generated-deep.md":        "deeper than ####",
+		"reference/table-no-leading-pipe.md": "must start with |",
+		"reference/table-header-no-pipe.md":  "must start with |",
+		"reference/table-body-no-pipe.md":    "must start with |",
+		"reference/heading-closing-hash.md":  "closed by # signs",
 	})
 }
 
@@ -1357,60 +1464,66 @@ func TestConfigExamplesValid(t *testing.T) {
 // template (R-DC4).
 const streamTemplateMsg = "the stream names a template: write it as a yaml fragment with its template"
 
-// checkStream decodes body strictly as one stream, then validates it.
-func checkStream(info, body string) error {
-	var s spec.Stream
-	var extra any
-	switch info {
-	case "yaml stream":
-		dec := yaml.NewDecoder(strings.NewReader(body))
-		dec.KnownFields(true)
-		if err := dec.Decode(&s); err != nil {
-			return err
-		}
-		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-			return errors.New("a yaml stream block holds one YAML document")
-		}
-	case "json stream":
-		dec := json.NewDecoder(strings.NewReader(body))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&s); err != nil {
-			return err
-		}
-		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-			return errors.New("a json stream block holds one JSON value")
+// checkStream lays the one stream of body, a YAML mapping or a JSON
+// object, into base's streams and parses the result as the server parses
+// its config file (checkConfig): the path a PUT of the stream takes, with
+// config.Parse's strict decode.
+func checkStream(base []byte, info, body string) error {
+	dec := yaml.NewDecoder(strings.NewReader(body))
+	var doc, extra yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return err
+	}
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("a %s block holds one stream", info)
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("a %s block holds one stream", info)
+	}
+	stream := doc.Content[0]
+	for i := 0; i+1 < len(stream.Content); i += 2 {
+		if stream.Content[i].Value == "template" {
+			return errors.New(streamTemplateMsg)
 		}
 	}
-	if s.Template != "" {
-		return errors.New(streamTemplateMsg)
+	frag, err := yaml.Marshal(map[string]any{"streams": []*yaml.Node{stream}})
+	if err != nil {
+		return err
 	}
-	return s.Validate()
+	text, err := overlay(base, frag)
+	if err != nil {
+		return err
+	}
+	return checkConfig(text)
 }
 
-// streamExamples is TestStreamExamplesValid's rule.
-func streamExamples(p page) []problem {
-	var out []problem
-	for _, f := range fences(p) {
-		info := strings.Join(strings.Fields(f.info), " ")
-		if info != "yaml stream" && info != "json stream" {
-			continue
+// streamExamples returns TestStreamExamplesValid's rule over base.
+func streamExamples(base []byte) rule {
+	return func(p page) []problem {
+		var out []problem
+		for _, f := range fences(p) {
+			info := strings.Join(strings.Fields(f.info), " ")
+			if info != "yaml stream" && info != "json stream" {
+				continue
+			}
+			if err := checkStream(base, info, substitute(f.body)); err != nil {
+				out = append(out, problem{f.line, fmt.Sprintf("%s: %v", info, err)})
+			}
 		}
-		if err := checkStream(info, substitute(f.body)); err != nil {
-			out = append(out, problem{f.line, fmt.Sprintf("%s: %v", info, err)})
-		}
+		return out
 	}
-	return out
 }
 
 func TestStreamExamplesValid(t *testing.T) {
-	lintSource(t, streamExamples)
-	lintFixtures(t, "streams", streamExamples, map[string]string{
+	r := streamExamples([]byte(substitute(string(readFixture(t, "base.yaml")))))
+	lintSource(t, r)
+	lintFixtures(t, "streams", r, map[string]string{
 		"how-to/template.md":      streamTemplateMsg,
 		"how-to/json-template.md": streamTemplateMsg,
 		"how-to/yaml-unknown.md":  "field colour not found",
-		"how-to/json-unknown.md":  `unknown field "colour"`,
+		"how-to/json-unknown.md":  "field colour not found",
 		"how-to/no-inputs.md":     "inputs: 0 inputs",
-		"how-to/two-docs.md":      "one YAML document",
-		"how-to/two-values.md":    "one JSON value",
+		"how-to/two-docs.md":      "holds one stream",
+		"how-to/two-values.md":    "holds one stream",
 	})
 }

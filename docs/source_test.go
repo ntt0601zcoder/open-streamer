@@ -185,13 +185,18 @@ func TestSourceFileKinds(t *testing.T) {
 	}
 	for _, c := range []struct {
 		dir  string
-		want int
+		want []string
 	}{
-		{"testdata/lint/file-kinds/bad", 3},
-		{"testdata/lint/file-kinds/ok", 0},
+		{"testdata/lint/file-kinds/bad", []string{".hidden.md", "how-to/.gitkeep", "how-to/page.html"}},
+		{"testdata/lint/file-kinds/ok", nil},
 	} {
-		if got := fileKindProblems(t, os.DirFS(c.dir)); len(got) != c.want {
-			t.Errorf("%s: %d problems %q, want %d", c.dir, len(got), got, c.want)
+		var got []string
+		for _, msg := range fileKindProblems(t, os.DirFS(c.dir)) {
+			name, _, _ := strings.Cut(msg, ": ")
+			got = append(got, name)
+		}
+		if slices.Sort(got); !slices.Equal(got, c.want) {
+			t.Errorf("%s: problems with %q, want %q", c.dir, got, c.want)
 		}
 	}
 }

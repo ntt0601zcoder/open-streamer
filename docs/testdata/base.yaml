@@ -1,9 +1,16 @@
-# The base config of the docs tests (TestConfigExamplesValid): one editor
+# The base config of the docs tests: one editor, a token secret (for
+# publish:// inputs and play_auth), the VOD mount that <mount> stands for,
 # and no streams. A yaml fragment block's top-level keys replace this
-# file's.
+# file's (TestConfigExamplesValid); a yaml stream or json stream block is
+# laid into its streams (TestStreamExamplesValid).
 version: 1
 users:
   - name: ops
     role: editor
     password: <password-hash>
+sessions:
+  token_secret: <token-secret>
+vod:
+  - name: <mount>
+    path: /srv/media
 streams: []
