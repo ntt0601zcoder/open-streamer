@@ -3050,7 +3050,7 @@ M6b's rulings are in its plan:
 - R-CN15: the design, "the broadcast slate": the slate header, tally lamps (shape, colour and word), the palette and type, the rundown dashboard.
 - R-CN16: WCAG 2.1 AA, keyboard only, axe on every page in both themes.
 - R-CN17: CI in both repos: the console's `verify`, `go`, `e2e` and `release`; the server's `build-no-node`, `console-embed` and `console-smoke`.
-- R-CN18: console releases `v2.MINOR.PATCH` (`-rc.N` allowed; `v2.0.0` was released with no rc, by the user's decision of 2026-12-07), one pinned exactly by the server; MIT.
+- R-CN18: console releases `v2.MINOR.PATCH`; the server pins only `vMAJOR.MINOR.PATCH`, one exactly; no rc (user, 2026-12-07); MIT.
 - R-CN19: the same security headers in both modes: the CSP, `X-Frame-Options`, `Referrer-Policy`, `nosniff`, `Cross-Origin-Opener-Policy`.
 - R-CN20: MSE first (hls.js, dash.js), native `<video src>` only without MSE and only for an open stream; Task 0 chose Playwright's bundled Chromium in `mcr.microsoft.com/playwright:v1.65.1-noble`, amd64.
 - `server.api.console` (default true) turns the embedded console off (user, 2026-12-07).
