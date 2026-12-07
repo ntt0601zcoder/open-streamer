@@ -102,9 +102,10 @@ func eventsQuery(w http.ResponseWriter, r *http.Request) (match func(events.Type
 			if v == "" {
 				continue
 			}
-			// Counted before the split, so a huge list is refused without
-			// allocating it or validating any entry. The message never
-			// quotes the input (M-18).
+			// Counted before the split, so a huge list is refused before
+			// it is split into entries or any entry is validated
+			// (url.ParseQuery has copied the value already). The message
+			// never quotes the input (M-18).
 			if strings.Count(v, ",") >= maxTypes {
 				return bad("types: at most " + strconv.Itoa(maxTypes) + " entries")
 			}

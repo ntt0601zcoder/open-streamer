@@ -138,6 +138,9 @@ type Options struct {
 	// Feed is the live event feed (R-CN12); nil answers /api/v1/events
 	// 404.
 	Feed Feed
+	// CORS is the resolved server.api.cors block (R-CN5); the zero value,
+	// no origins, is CORS off.
+	CORS CORS
 }
 
 // Route is one route of the API. Role "" means open.
@@ -235,6 +238,7 @@ type API struct {
 	routes map[string]Route // by the mux's pattern, "METHOD path"
 	slots  chan struct{}    // the asset uploads that hold a slot
 	timing timing
+	cors   corsPolicy
 
 	vodSlots chan struct{} // the VOD uploads that hold a slot
 	vodReads *readBound    // the raw VOD reads running, per user and in all
@@ -267,6 +271,10 @@ func New(opt Options) (*API, error) {
 	case opt.Limiter == nil:
 		return nil, errors.New("api: new: no limiter")
 	}
+	cors, err := newCORSPolicy(opt.CORS)
+	if err != nil {
+		return nil, err
+	}
 	a := &API{
 		opt:      opt,
 		log:      opt.Logger,
@@ -280,6 +288,7 @@ func New(opt Options) (*API, error) {
 		vodSlots: make(chan struct{}, vodUploadSlots),
 		vodReads: newReadBound(vodReadsPerUser, vodReadsTotal),
 		vodLimit: vod.MaxFileBytes,
+		cors:     cors,
 	}
 	if a.log == nil {
 		a.log = slog.New(slog.DiscardHandler)
@@ -431,6 +440,17 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 
+	// 0. CORS, before the route is looked up: with it off, nothing here
+	// touches the answer. A preflight is answered here, whatever its
+	// route, and never looks at a credential.
+	if a.cors.on {
+		allowed := a.cors.apply(h, r)
+		if isPreflight(r) {
+			route = routePreflight
+			a.cors.preflight(rec, r, allowed)
+			return
+		}
+	}
 	// 1. The route, from the pattern only: the handler Handler returns has
 	// no path values and is never called.
 	_, pattern := a.mux.Handler(r)

@@ -293,6 +293,35 @@ everyone, and they share the one cap of 4, so a burst of first logins sees
 client address for the API (it is in the backlog): `sessions.trusted_proxies`
 applies to the media outputs only.
 
+**Cross-origin requests.** A page served from another origin, such as a
+standalone console, may call the API only from an origin listed in
+`server.api.cors`. It is off by default, and like every `server` key it
+takes a restart:
+
+```yaml
+server:
+  api:
+    cors:
+      origins: [http://127.0.0.1:8090]          # empty or absent: CORS off
+      methods: [GET, HEAD, PUT, DELETE, POST]   # the default
+      headers: [Authorization, If-Match, If-None-Match, Content-Type]  # the default
+      expose_headers: [ETag, Retry-After]       # the default is [ETag]
+      credentials: false                        # the default
+      max_age_sec: 600                          # the default; 0 to 86400
+```
+
+With `origins` empty no response carries a `Vary` or an `Access-Control-*`
+header. With origins listed, every API response has `Vary: Origin`, and a
+request whose `Origin` is listed (compared exactly; `*` alone allows any)
+gets `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers`, on
+every status, a 401 and a 429 included. A request from any other origin is
+served as before, without them. A preflight needs no credentials: it is
+answered 204 with the methods, the headers (`Authorization` and
+`X-Requested-By` are always added) and `Access-Control-Max-Age`, or 403
+`forbidden` from an origin that is not listed. Add `Retry-After` to
+`expose_headers` for a standalone console: without it the page cannot read
+how long a 429, or the 503 of a full event feed, asks it to wait.
+
 Create or replace a stream, served on every output:
 
 ```sh

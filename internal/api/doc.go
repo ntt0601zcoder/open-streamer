@@ -10,6 +10,7 @@
 // The outer wrapper, API.ServeHTTP, fixes the order, and nothing of ours
 // runs before its turn:
 //
+//  0. CORS (R-CN5), only while Options.CORS lists origins; see below.
 //  1. The route, from the pattern http.ServeMux.Handler returns and nothing
 //     else. A path the mux redirects (a doubled slash, a "..", a missing
 //     trailing slash) resolves to its target's route.
@@ -36,6 +37,31 @@
 //     that it only mints.
 //  7. The dispatch through the mux, which fills the path values. A handler
 //     of ours refuses a request the wrapper did not pass for its own route.
+//
+// # Cross-origin requests
+//
+// Options.CORS is the resolved server.api.cors block. With no origins,
+// the default, CORS is off: no response has a Vary or an Access-Control-*
+// header, and a preflight is a request as any other (the mux's 405).
+// With origins, step 0 adds Vary: Origin to every response, whatever its
+// Origin. A request with exactly one Origin header that equals a listed
+// origin as a string, or any Origin when "*" is listed, gets
+// Access-Control-Allow-Origin (the origin, or "*"), the expose list in
+// Access-Control-Expose-Headers and, with credentials,
+// Access-Control-Allow-Credentials: true, on every status, a 401 and a 429
+// included, so a page can read the error; any other request is served as
+// with CORS off, plus the Vary. A preflight, an OPTIONS with
+// Access-Control-Request-Method, is answered at step 0 under the route
+// label preflight, before any credential is looked at and never charged
+// to the limiter: 204 with the methods, the headers, the max age and, when
+// it was asked for, Access-Control-Allow-Private-Network: true, or 403
+// "this origin is not in server.api.cors.origins", which names no origin.
+// Authorization and X-Requested-By are always in
+// Access-Control-Allow-Headers, each once. New refuses "*" with
+// credentials. A standalone console should list Retry-After in
+// expose_headers beside ETag: without it a page cannot read the
+// Retry-After of a 429 or of a full feed's 503, and tells a full feed
+// apart by its error message only.
 //
 // # Secrets
 //
