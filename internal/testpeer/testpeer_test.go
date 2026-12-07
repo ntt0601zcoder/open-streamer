@@ -23,16 +23,81 @@ import (
 // the test.
 type recorder struct {
 	testing.TB
-	skipped, failed bool
-	skipMsg         string
+	skipped, failed  bool
+	skipMsg, failMsg string
 }
 
 func (r *recorder) Skipf(format string, args ...any) {
 	r.skipped = true
 	r.skipMsg = fmt.Sprintf(format, args...)
 }
-func (r *recorder) Fatalf(string, ...any) { r.failed = true }
-func (r *recorder) Helper()               {}
+
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.failed = true
+	r.failMsg = fmt.Sprintf(format, args...)
+}
+func (r *recorder) Helper() {}
+
+// TestMessagesNameNoPath: what a peer check skips or fails with names the
+// program or the environment variable, never a host path: not the binary's
+// path as the caller gave it, not the one inside a start failure, and not
+// the one a program that cannot load starts its line with.
+func TestMessagesNameNoPath(t *testing.T) {
+	dir := t.TempDir()
+	// What ld.so prints for a binary whose library is missing: the path
+	// it was run as, then the reason; the exit status is 127.
+	loader := `echo "$0: error while loading shared libraries: libavcodec.so.62: cannot open shared object file" >&2; exit 127`
+	noMuxer := script(t, dir, "ffmpeg", "#!/bin/sh\necho ' E  mpegts          MPEG-TS'\n")
+	fails := script(t, t.TempDir(), "ffmpeg", "#!/bin/sh\nexit 1\n")
+	unloadable := fakeTranscoder(t, loader)
+	absent := filepath.Join(dir, "absent", "ostranscoder")
+	for _, tt := range []struct {
+		name string
+		env  map[string]string
+		run  func(t testing.TB)
+		want string // the message holds it
+	}{
+		{"Require, an absent path", nil, func(t testing.TB) { Require(t, filepath.Join(dir, "absent", "ffprobe")) }, "peer ffprobe not found"},
+		{"Require, protocols of a failing binary", nil, func(t testing.TB) { Require(t, fails, "srt") }, "peer ffmpeg: listing protocols"},
+		{"Require, a protocol", nil, func(t testing.TB) { Require(t, noMuxer, "srt") }, "peer ffmpeg lacks protocol srt"},
+		{"RequireMuxer, an absent path", nil, func(t testing.TB) { RequireMuxer(t, filepath.Join(dir, "absent", "ffmpeg"), "rtsp") }, "peer ffmpeg not found"},
+		{"RequireMuxer, a failing binary", nil, func(t testing.TB) { RequireMuxer(t, fails, "rtsp") }, "peer ffmpeg: listing muxers"},
+		{"RequireMuxer, no such muxer", nil, func(t testing.TB) { RequireMuxer(t, noMuxer, "rtsp") }, "peer ffmpeg lacks muxer rtsp"},
+		{"FFmpeg8, OS_FFMPEG8 absent", map[string]string{EnvFFmpeg8: filepath.Join(dir, "absent", "ffmpeg")}, func(t testing.TB) { FFmpeg8(t) }, EnvFFmpeg8},
+		{"FFmpeg8, none on PATH", map[string]string{EnvFFmpeg8: "", "PATH": dir + "/absent"}, func(t testing.TB) { FFmpeg8(t) }, "no ffmpeg on PATH"},
+		{"OSTranscoder, OS_TRANSCODER absent", map[string]string{EnvTranscoder: absent}, func(t testing.TB) { OSTranscoder(t) }, EnvTranscoder + ": -version"},
+		{"OSTranscoder, OS_TRANSCODER cannot load", map[string]string{EnvTranscoder: unloadable}, func(t testing.TB) { OSTranscoder(t) }, "ostranscoder: error while loading shared libraries"},
+		{"OSTranscoder, PATH's cannot load", map[string]string{EnvTranscoder: "", "PATH": filepath.Dir(unloadable) + ":/usr/bin:/bin"}, func(t testing.TB) { OSTranscoder(t) }, "ostranscoder: error while loading shared libraries"},
+		{"OSTranscoder, none on PATH", map[string]string{EnvTranscoder: "", "PATH": dir + "/absent"}, func(t testing.TB) { OSTranscoder(t) }, "none on PATH"},
+		{"NVENC, an absent path", map[string]string{EnvNVENC: "1"}, func(t testing.TB) { NVENC(t, absent) }, "no NVENC device: "},
+		{"NVENC, cannot load", map[string]string{EnvNVENC: "1"}, func(t testing.TB) { NVENC(t, unloadable) }, "ostranscoder: error while loading shared libraries"},
+	} {
+		for _, must := range []string{"", "1"} {
+			t.Run(tt.name+"/require="+must, func(t *testing.T) {
+				t.Setenv(EnvRequire, must)
+				t.Setenv(EnvRequireNVENC, must)
+				t.Setenv(EnvFFmpeg8OnHost, "")
+				for k, v := range tt.env {
+					t.Setenv(k, v)
+				}
+				rec := &recorder{TB: t}
+				tt.run(rec)
+				msg := rec.skipMsg + rec.failMsg
+				require.True(t, rec.skipped || rec.failed, "the check skips or fails")
+				assert.Contains(t, msg, tt.want)
+				for _, p := range []string{dir, filepath.Dir(fails), filepath.Dir(unloadable), os.TempDir()} {
+					assert.NotContains(t, msg, p, "the message holds a host path")
+				}
+				assert.NotContains(t, msg, "/absent", "the message holds the path it was given")
+			})
+		}
+	}
+	assert.Equal(t, "exit status 3", pathless(errors.New("exit status 3")).Error())
+	assert.NoError(t, pathless(nil))
+	assert.Equal(t, "ffmpeg: no", named("/opt/x/ffmpeg: no", "/opt/x/ffmpeg"))
+	assert.Equal(t, "ffmpeg: no <dir>/lib", named("/opt/x/ffmpeg: no /opt/x/lib", "/opt/x/ffmpeg"))
+	assert.Equal(t, "/opt/x/ffmpeg: no", named("/opt/x/ffmpeg: no", "ffmpeg"), "a bare name hides nothing")
+}
 
 func TestRequire(t *testing.T) {
 	for _, tt := range []struct {
