@@ -13,7 +13,7 @@ Each entry states three things, and a secret states a fourth:
 
 - **Type:** the YAML value the key takes.
 - **Default:** the value in force when the key is absent, or `none`.
-- **Applies:** how a change of the key reaches the running server, as one of the values below.
+- **Applies:** how a change of the key reaches the running server, in the values of the table below.
 - **Secret:** `write-only` marks a key whose value no response shows. Every response shows `xxxxx` in its place, and `xxxxx` written back keeps the stored value.
 
 ## Applies values
@@ -24,8 +24,13 @@ Each entry states three things, and a secret states a fourth:
 | `live` | The change is applied without a restart. On a running stream, no output session ends and the transcoder is not restarted. |
 | `outputs` | A stream's key: only the stream's outputs are edited, in place. The outputs that did not change keep their viewers. |
 | `rebuild` | A stream's key: the stream is torn down and built again, and its viewers reconnect. |
+| `stopped` | A stream's key: the stream is torn down and not built again. It stays in the config. |
+| `started` | A stream's key: a stream that did not run is built. |
+| `deleted` | A stream's key: the stream is torn down, and its name is gone from the config. |
+| `created` | A stream's key: a stream is added under a new name, and built unless it is disabled. |
 
-For a stream, `live`, `outputs` and `rebuild` are also what the API answers after an edit.
+The value of a stream's key is also what the API answers for that stream after an edit.
+Most keys cause one of `outputs`, `live` and `rebuild`. The last four values belong to two keys, `streams.disabled` and `streams.name`.
 A stream that did not change is not touched, whatever else the edit changes.
 
 ## The file
@@ -209,7 +214,7 @@ Its value may not equal `server.rtmp.listen`, unless the port is 0.
 
 ### `server.rtmp.app`
 
-The app that both RTMP listeners serve streams under: a player asks for the app, a slash and the stream's name, as in `live/cam1`.
+The app that both RTMP listeners serve streams under. A player asks for `<app>/<name>`: the app, a slash and the stream's name, as in `live/cam1`.
 It may not start or end with a slash.
 
 - **Type:** string
@@ -238,7 +243,7 @@ Without `server.rtsp.srtp`, RTP is interleaved on the TLS connection.
 
 ### `server.rtsp.app`
 
-The app that both RTSP listeners serve streams under, as `server.rtmp.app` is for RTMP.
+The app that both RTSP listeners serve streams under: the path of a player's URL is `<app>/<name>`, as for RTMP.
 It may not start or end with a slash.
 
 - **Type:** string
@@ -275,7 +280,7 @@ An empty value turns it off. A stream may turn on its `srt` output only while th
 
 ### `server.srt.app`
 
-The app that the SRT listener serves streams under: a player's `streamid` is the app, a slash and the stream's name.
+The app that the SRT listener serves streams under: a player's `streamid` is `<app>/<name>`, the app, a slash and the stream's name.
 It may not start or end with a slash.
 
 - **Type:** string
@@ -439,7 +444,7 @@ It may not be an input scheme, such as `http` or `srt`, or a name kept for a lat
 ### `vod.path`
 
 The directory of the mount: an absolute, clean path of at most 4096 bytes.
-On Unix it may not be, contain or lie inside one of the system directories `etc`, `sys`, `proc`, `boot`, `root`, `dev` and `run` of the root directory.
+On Unix it may not be, contain or lie inside one of the system directories `/etc`, `/sys`, `/proc`, `/boot`, `/root`, `/dev` and `/run`.
 Two mounts may share or nest directories. No other path of the config may lie inside a mount or contain it.
 
 The server does not look at the directory when it reads the config. A mount whose directory is missing is not available, and it works as soon as the directory is there.
@@ -630,20 +635,22 @@ The server judges each stream of an edit by what differs in the stream it runs, 
 
 The name of the stream, which is part of every address it plays at. It matches `^[a-z0-9][a-z0-9-]{0,62}$`, is unique, and is not a Windows device name such as `con` or `nul`.
 
-The name identifies the stream. An entry written under a new name is another stream: the apply deletes the old one and creates the new one.
+The name identifies the stream, so no edit renames one. An entry written under a new name is another stream.
+The apply tears down the stream of the old name and builds one of the new name, and the answer lists the old name as `deleted` and the new one as `created`.
 
 - **Type:** string
 - **Default:** none; the key is required
-- **Applies:** `rebuild`
+- **Applies:** `deleted` and `created`: the stream of the old name ends, and one of the new name is built
 
 ### `streams.disabled`
 
 `true` keeps the stream in the config and does not run it.
-Setting it stops the stream, and clearing it starts the stream again. The API answers `stopped` and `started`.
+Setting it tears the stream down, and the API answers `stopped`. Clearing it builds the stream, and the API answers `started`.
+While it is set, an edit of the stream's other keys runs nothing, and the API answers `stopped` for it too.
 
 - **Type:** boolean
 - **Default:** `false`
-- **Applies:** `rebuild`
+- **Applies:** `stopped` or `started`: setting it ends the stream, and clearing it builds the stream
 
 ### `streams.template`
 
@@ -1021,7 +1028,13 @@ A change disconnects the stream's SRT players, and nothing else.
 
 ### `streams.outputs.push.url`
 
-A target the stream is pushed to: an `rtmp://` or `rtmps://` URL of at most 2048 bytes. A stream has at most 8 targets, none repeated.
+A target the stream is pushed to: an `rtmp://`, `rtmps://` or `rtmps+insecure://` URL of at most 2048 bytes.
+Its path holds an app and a stream key, the key last. A stream has at most 8 targets, none repeated.
+
+`rtmps://` verifies the target's certificate against the system's roots, with the URL's host as its name.
+A target that fails the check is a failed push, and its error gives the reason.
+
+> **Caution:** `rtmps+insecure://` turns that check off for the one target. The stream is still encrypted, but anyone who can get between the server and the target can read it and replace it.
 
 ```yaml stream
 name: cam1
@@ -1062,7 +1075,8 @@ The paths under which a publisher makes a stream of its own: 1 to 8 prefixes.
 A prefix is 1 to 4 segments joined by slashes, each of 1 to 61 lower-case letters and digits, and 61 bytes at most in all.
 No prefix may overlap another template's or one of `server.rtmp.app`, `server.rtsp.app` and `server.srt.app`.
 
-A publisher to `cams/cam1` under the prefix `cams` makes the stream `cams-cam1`, which lives in memory only.
+A publisher to `<prefix>/<seg>` makes the stream `<prefix>-<seg>`, which lives in memory only: under the prefix `cams`, a publisher to `cams/cam1` makes `cams-cam1`.
+A slash inside the prefix becomes a hyphen in the name too.
 A template with prefixes holds exactly one `publish://` input, no listen input and no push.
 
 - **Type:** list of strings
@@ -1081,7 +1095,8 @@ Turning it on ends the publishers that hold no token.
 ### `templates.max_streams`
 
 How many streams the template's prefixes may make at once, from 0 to 1000. `0` means no cap of the template's own.
-It needs `prefixes`, and a template without `publish_auth` needs a value from 1 to 1000.
+A template with prefixes and without `publish_auth` needs a value from 1 to 1000.
+A template without prefixes makes no streams: it leaves the key out, or writes `0`.
 A lower value ends no stream.
 
 - **Type:** integer
@@ -1247,6 +1262,11 @@ templates:
       - url: publish://
     layout: [video, audio]
     audio_language: en
+    transcode:
+      renditions:
+        - label: "480"
+          height: 480
+          bitrate_kbps: 1200
     thumbnail:
       interval_sec: 10
     dvr:
@@ -1328,7 +1348,7 @@ streams:
       hls: true
 ```
 
-The example leaves two things out:
+The example sets every key of this page but these:
 
 - `streams.outputs.push`, which the entry of `streams.outputs.push.url` shows.
 - `streams.transcode.watermark.image`: a watermark sets a text or an image, never both.

@@ -8,18 +8,28 @@ package docs_test
 
 import (
 	"encoding"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/markdown"
 )
 
@@ -33,12 +43,79 @@ const configPage = "reference/config.md"
 // document's own keys.
 var configSections = []string{"version", "server", "users", "sessions", "vod", "webhooks", "dvr", "streams", "templates"}
 
-// configApplies are the values an entry's "Applies" may hold (R-DC3, C22):
-// restart is a key read at start only, reported in restart_required; live,
-// outputs and rebuild are spec.Diff's three outcomes for a stream's key,
-// and live is also a key outside streams that is applied without a
-// restart.
-var configApplies = []string{"restart", "live", "outputs", "rebuild"}
+// configApplies are the values an entry's "Applies" may hold (R-DC3, C22).
+// restart is a key read at start only, reported in restart_required. live
+// outside streams is a key applied without a restart. On a stream's key the
+// value is what the API answers for the stream after the edit
+// (stream.Outcome's applied, TestConfigAppliesAreAnswers): outputs, live
+// and rebuild are spec.Diff's three outcomes, and stopped, started, deleted
+// and created are the answers to the two keys that Diff is never asked
+// about (configVaries).
+var configApplies = []string{"restart", "live", "outputs", "rebuild", "stopped", "started", "deleted", "created"}
+
+// configDiffed are the Applies values of a stream's key that is one of
+// spec.Diff's outcomes.
+var configDiffed = []string{"outputs", "live", "rebuild"}
+
+// configRestart are the keys outside server that the server reads at start
+// only, each with where the code says so. Every key of server is one too
+// (TestConfigRestartKeys holds both to the code).
+var configRestart = map[string]string{
+	"webhooks.file_root": "internal/server's apply lists it in restart_required when it differs from the root the server started with",
+	"dvr.dir":            "config.DVR.Diff reports it, and apply appends that to restart_required",
+}
+
+// configVaries are the entries whose Applies holds more than one value:
+// the values, in the page's order, and why no single one is true.
+var configVaries = map[string]struct {
+	values []string
+	why    string
+}{
+	"streams.name": {
+		[]string{"deleted", "created"},
+		"a stream is its name: Manager.plan pairs the old and the new set by name, so spec.Diff is never asked, and a new name is the old stream deleted and another one created",
+	},
+	"streams.disabled": {
+		[]string{"stopped", "started"},
+		"Manager.plan answers a stream that is disabled before it asks spec.Diff (stopped: its supervisor is cancelled), and one that is enabled again has no supervisor to edit (started)",
+	},
+	"streams.template": {
+		[]string{"outputs", "live", "rebuild"},
+		"spec.Diff clears Template (Stream.effective): what the two resolved documents differ in decides",
+	},
+}
+
+// configAppliesProblems returns what is wrong with values, the code spans
+// of the Applies line of the entry key, one text per problem. An entry
+// named in configVaries holds exactly its values. Every other entry holds
+// one: restart on a key of server and on a key of configRestart, and
+// nowhere else; one of configDiffed on any other key of streams; live on
+// the rest, which the apply path applies without a restart (C22).
+func configAppliesProblems(key string, values []string) []string {
+	if v, ok := configVaries[key]; ok {
+		if !slices.Equal(values, v.values) {
+			return []string{fmt.Sprintf("**Applies:** holds %q as code, want exactly %q: %s", values, v.values, v.why)}
+		}
+		return nil
+	}
+	if len(values) != 1 {
+		return []string{fmt.Sprintf("**Applies:** holds %d values as code, %q: only the entries of configVaries hold more than one", len(values), values)}
+	}
+	section, _, _ := strings.Cut(key, ".")
+	want, why := []string{"live"}, "the apply path applies the key without a restart"
+	switch {
+	case section == "server":
+		want, why = []string{"restart"}, "config.Server.Diff reports every key of server in restart_required"
+	case configRestart[key] != "":
+		want, why = []string{"restart"}, configRestart[key]
+	case section == "streams":
+		want, why = configDiffed, "a stream's key causes one of spec.Diff's outcomes"
+	}
+	if !slices.Contains(want, values[0]) {
+		return []string{fmt.Sprintf("**Applies:** is `%s`, want one of %q: %s", values[0], want, why)}
+	}
+	return nil
+}
 
 // configSecret is what an entry's "Secret" says: the only value.
 const configSecret = "write-only"
@@ -303,8 +380,9 @@ var configFields = []string{"Type", "Default", "Applies", "Secret"}
 
 // configEntries returns the entries of p by key, each with its fields and
 // its text: the lines outside fences from its heading to the next heading
-// of any level. A field written twice in one entry, or one that is not of
-// configFields, fails the test.
+// of any level. A field written twice in one entry, one that is not of
+// configFields, or an entry heading with an explicit "{#id}" fails the
+// test.
 func configEntries(t testing.TB, p page) map[string]configEntry {
 	t.Helper()
 	keys := entries(t, p)
@@ -322,6 +400,12 @@ func configEntries(t testing.TB, p page) map[string]configEntry {
 			if h.level == 3 && h.code != "" && keys[h.code] == n {
 				cur = h.code
 				out[cur] = configEntry{line: n, fields: map[string]string{}}
+				// headings leaves an explicit id out of the heading's text, and
+				// the id it would give the entry is not the key that the "see"
+				// links and every other page link to.
+				if m := headingRE.FindStringSubmatch(l); m != nil && idRE.MatchString(m[2]) {
+					t.Errorf("%s:%d: the entry %s has an explicit {#id}: an entry's anchor is its key", p.path, n, cur)
+				}
 			}
 			continue
 		}
@@ -367,9 +451,9 @@ func configSee(value string) (name, anchor string, ok bool) {
 // its text names another entry of the page, or the block that holds
 // entries (streams.inputs), and its anchor is that entry or an entry of
 // that block, which states its own values. Or Applies starts with a code
-// span and every code span of it is one of configApplies (a key whose
-// outcome depends on what else differs lists each). Secret, when there,
-// says configSecret.
+// span and every code span of it is one of configApplies; which of them an
+// entry may hold is configAppliesProblems' rule, by its key. Secret, when
+// there, says configSecret.
 func configEntryProblems(all map[string]configEntry, key string) []string {
 	e := all[key]
 	var out []string
@@ -438,7 +522,13 @@ func TestConfigEntriesComplete(t *testing.T) {
 		t.Fatalf("%s has no entries", p.path)
 	}
 	for _, key := range slices.Sorted(maps.Keys(all)) {
-		for _, msg := range configEntryProblems(all, key) {
+		problems := configEntryProblems(all, key)
+		// The value itself, by the entry's key: an entry that refers on
+		// states none, and one with a problem above has none to judge.
+		if _, _, see := configSee(all[key].fields["Applies"]); len(problems) == 0 && !see {
+			problems = configAppliesProblems(key, spans(all[key].fields["Applies"]))
+		}
+		for _, msg := range problems {
 			t.Errorf("%s:%d: the entry %s %s", p.path, all[key].line, key, msg)
 		}
 	}
@@ -544,7 +634,21 @@ func TestConfigEntryRules(t *testing.T) {
 	if len(rec.errs) != 2 || !strings.Contains(rec.errs[0], "has Type twice") || !strings.Contains(rec.errs[1], `a field "Range"`) {
 		t.Errorf("configEntries' errors: %q", rec.errs)
 	}
+
+	// An entry heading with an explicit id fails: its anchor is no longer
+	// its key. A heading that is no entry may have one.
+	rec = &recorder{TB: t}
+	ids, err := parsePage("reference/ids.md", []byte("## `a` {#top}\n\n### `a.b`\n\n### `a.c` {#c}  \n\n### Words {#words}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configEntries(rec, ids); len(got) != 2 || len(rec.errs) != 1 || !strings.Contains(rec.errs[0], "reference/ids.md:5: the entry a.c has an explicit {#id}") {
+		t.Errorf("configEntries with explicit ids: %d entries, errors %q", len(got), rec.errs)
+	}
 }
+
+// configExampleHeading is the "##" heading of the complete example.
+const configExampleHeading = "Complete example"
 
 // configComplete returns the text of the page's complete example: the one
 // yaml config block under "## Complete example", as written.
@@ -553,7 +657,7 @@ func configComplete(t *testing.T, p page) fence {
 	first, next := 0, 0
 	for _, h := range headings(p) {
 		switch {
-		case h.level == 2 && h.text == "Complete example" && first == 0:
+		case h.level == 2 && h.text == configExampleHeading && first == 0:
 			first = h.line
 		case h.level <= 2 && first != 0 && next == 0:
 			next = h.line
@@ -625,13 +729,7 @@ func configMaskedKeys(text []byte, keys []string) (masked []string, problems []s
 			case b.Value != redact.Mask:
 				problems = append(problems, at+": config.Mask changed part of the value: the example must hold no URL with a secret part")
 			default:
-				key := ""
-				for i := len(path); i > 0 && key == ""; i-- {
-					if k := strings.Join(path[:i], "."); slices.Contains(keys, k) {
-						key = k
-					}
-				}
-				if key == "" {
+				if key := configKeyAt(path, keys); key == "" {
 					problems = append(problems, at+": config.Mask hides the value, and no key of the config file starts its path")
 				} else {
 					found[key] = true
@@ -645,6 +743,107 @@ func configMaskedKeys(text []byte, keys []string) (masked []string, problems []s
 	}
 	walk(&before, &after, nil)
 	return slices.Sorted(maps.Keys(found)), problems
+}
+
+// configKeyAt returns the key of keys that the value at path belongs to:
+// the longest prefix of path that is one, or "". path has no list indexes,
+// and the names of a map are not part of its key
+// (streams.inputs.headers.Authorization is streams.inputs.headers).
+func configKeyAt(path, keys []string) string {
+	for i := len(path); i > 0; i-- {
+		if k := strings.Join(path[:i], "."); slices.Contains(keys, k) {
+			return k
+		}
+	}
+	return ""
+}
+
+// configSetKeys returns the keys of keys that text, a config, sets: each
+// key that a value of the text belongs to (configKeyAt), a value being a
+// scalar that is not null, or an empty list or mapping. A value that
+// belongs to no key is a problem, named by its path.
+func configSetKeys(text []byte, keys []string) (set []string, problems []string) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(text, &doc); err != nil {
+		return nil, []string{"the text is no YAML"}
+	}
+	found := map[string]bool{}
+	var walk func(n *yaml.Node, path []string)
+	walk = func(n *yaml.Node, path []string) {
+		switch {
+		case n.Kind == yaml.MappingNode && len(n.Content) > 0:
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				walk(n.Content[i+1], append(slices.Clone(path), n.Content[i].Value))
+			}
+		case (n.Kind == yaml.DocumentNode || n.Kind == yaml.SequenceNode) && len(n.Content) > 0:
+			for _, c := range n.Content {
+				walk(c, path)
+			}
+		case n.Kind == yaml.ScalarNode && n.Tag == "!!null", len(path) == 0:
+		default:
+			if key := configKeyAt(path, keys); key != "" {
+				found[key] = true
+			} else {
+				problems = append(problems, strings.Join(path, ".")+": no key of the config file starts its path")
+			}
+		}
+	}
+	walk(&doc, nil)
+	return slices.Sorted(maps.Keys(found)), problems
+}
+
+// configExampleOmits are the keys that the complete example leaves unset,
+// each with the reason. TestConfigExampleSetsEveryKey holds the example
+// and the list below it on the page to them, so that a key added to the
+// config file is set in the example, where TestConfigSecretsMarked sees
+// whether config.Mask hides it.
+var configExampleOmits = map[string]string{
+	"streams.outputs.push.url":          "a push target is an RTMP URL, and config.Mask masks the key of every RTMP URL, which TestConfigSecretsMarked refuses in the example; the key is no write-only secret",
+	"streams.transcode.watermark.image": "a watermark sets a text or an image, never both, and the example's watermark is a text; an asset's name is no secret",
+}
+
+// configBulletRE is a list item, as the items below the complete example.
+var configBulletRE = regexp.MustCompile(`^[-*][ \t]+(.*)$`)
+
+// configStatedOmits reads the list under "## Complete example" that says
+// what the example leaves out: each item starts with a code span that
+// names a key of keys, or a block that holds keys (streams.outputs.push).
+// It returns the keys named, a block as every key of it, and what is wrong
+// with an item, by its line.
+func configStatedOmits(p page, keys []string) (stated []string, problems []string) {
+	inside := false
+	_, in := scanFences(p)
+	heads := map[int]heading{}
+	for _, h := range headings(p) {
+		heads[h.line] = h
+	}
+	for i, l := range p.lines {
+		n := p.lineNo(i)
+		if h, ok := heads[n]; ok {
+			inside = h.level == 2 && h.text == configExampleHeading
+			continue
+		}
+		m := configBulletRE.FindStringSubmatch(strings.TrimSpace(l))
+		if !inside || in[i] != outside || m == nil {
+			continue
+		}
+		first := codeSpans(m[1])
+		if len(first) == 0 || first[0].start != 0 {
+			problems = append(problems, fmt.Sprintf("line %d: the item must start with the key it names, as code", n))
+			continue
+		}
+		name, found := first[0].content, false
+		for _, k := range keys {
+			if k == name || strings.HasPrefix(k, name+".") {
+				stated, found = append(stated, k), true
+			}
+		}
+		if !found {
+			problems = append(problems, fmt.Sprintf("line %d: %s is no key of the config file and holds none", n, name))
+		}
+	}
+	slices.Sort(stated)
+	return slices.Compact(stated), problems
 }
 
 // configRTMPRE is an RTMP URL's scheme, in any case, the +insecure form
@@ -736,4 +935,495 @@ func TestConfigMaskedKeys(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestConfigAppliesRules pins configAppliesProblems, the Applies value an
+// entry may hold by its key.
+func TestConfigAppliesRules(t *testing.T) {
+	for _, c := range []struct {
+		key    string
+		values []string
+		want   string
+	}{
+		{"server.log.level", []string{"restart"}, ""},
+		{"server.log.level", []string{"live"}, "is `live`, want one of [\"restart\"]: config.Server.Diff"},
+		{"server.api.docs", []string{"live"}, "want one of [\"restart\"]"}, // a key of server that is yet to come
+		{"server.log.level", []string{"restart", "live"}, "holds 2 values as code"},
+		{"webhooks.file_root", []string{"restart"}, ""},
+		{"webhooks.file_root", []string{"live"}, "want one of [\"restart\"]: internal/server's apply"},
+		{"dvr.dir", []string{"restart"}, ""},
+		{"dvr.dir", []string{"rebuild"}, "want one of [\"restart\"]: config.DVR.Diff"},
+		{"version", []string{"live"}, ""},
+		{"users.role", []string{"live"}, ""},
+		{"users.role", []string{"restart"}, "is `restart`, want one of [\"live\"]"},
+		{"sessions.max_token_ttl_sec", []string{"live", "restart"}, "holds 2 values as code"},
+		{"templates.prefixes", []string{"rebuild"}, "is `rebuild`, want one of [\"live\"]"},
+		{"webhooks.targets.url", []string{"stopped"}, "is `stopped`, want one of [\"live\"]"},
+		{"streams.outputs.hls", []string{"outputs"}, ""},
+		{"streams.inputs.url", []string{"live"}, ""},
+		{"streams.layout", []string{"rebuild"}, ""},
+		{"streams.layout", []string{"restart"}, "is `restart`, want one of [\"outputs\" \"live\" \"rebuild\"]"},
+		{"streams.layout", []string{"stopped"}, "is `stopped`, want one of"},
+		{"streams.layout", []string{"created"}, "is `created`, want one of"},
+		{"streams.layout", []string{"live", "rebuild"}, "only the entries of configVaries hold more than one"},
+		{"streams.layout", nil, "holds 0 values as code"},
+		{"streams.template", []string{"outputs", "live", "rebuild"}, ""},
+		{"streams.template", []string{"rebuild"}, "want exactly [\"outputs\" \"live\" \"rebuild\"]: spec.Diff clears Template"},
+		{"streams.name", []string{"deleted", "created"}, ""},
+		{"streams.name", []string{"rebuild"}, "want exactly [\"deleted\" \"created\"]: a stream is its name"},
+		{"streams.name", []string{"created", "deleted"}, "want exactly [\"deleted\" \"created\"]"},
+		{"streams.disabled", []string{"stopped", "started"}, ""},
+		{"streams.disabled", []string{"rebuild"}, "want exactly [\"stopped\" \"started\"]: Manager.plan answers"},
+	} {
+		got := configAppliesProblems(c.key, c.values)
+		switch {
+		case c.want == "" && len(got) > 0:
+			t.Errorf("%s with %q: %q, want no problem", c.key, c.values, got)
+		case c.want != "" && !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, c.want) }):
+			t.Errorf("%s with %q: %q, want a problem holding %q", c.key, c.values, got, c.want)
+		}
+	}
+
+	// The lists the rule reads hold only values and keys there are.
+	keys := configKeys()
+	for key, v := range configVaries {
+		if !slices.Contains(keys, key) || !strings.HasPrefix(key, "streams.") || len(v.values) < 2 || v.why == "" {
+			t.Errorf("configVaries: %s is no key of streams with several values and a reason", key)
+		}
+		for _, value := range v.values {
+			if !slices.Contains(configApplies, value) {
+				t.Errorf("configVaries: %s holds %q, which is no Applies value", key, value)
+			}
+		}
+	}
+	for _, value := range configDiffed {
+		if !slices.Contains(configApplies, value) {
+			t.Errorf("configDiffed holds %q, which is no Applies value", value)
+		}
+	}
+}
+
+// configFill sets every leaf of v, a struct of the config, to a value made
+// from n, so that two structs filled from different n differ in every key
+// whatever the defaults are. A kind it does not know panics.
+func configFill(v reflect.Value, n int) {
+	switch k := v.Kind(); {
+	case k == reflect.Struct:
+		for i := range v.NumField() {
+			configFill(v.Field(i), n)
+		}
+	case k == reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		configFill(v.Elem(), n)
+	case k == reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		configFill(v.Index(0), n)
+	case k == reflect.String:
+		v.SetString(fmt.Sprintf("v%d", n))
+	case k == reflect.Bool:
+		v.SetBool(n%2 == 1)
+	case v.CanInt():
+		v.SetInt(int64(n))
+	default:
+		panic(fmt.Sprintf("configFill: a %s is not known", v.Type()))
+	}
+}
+
+// TestConfigRestartKeys holds the keys that configAppliesProblems wants
+// marked restart to the code: config.Server.Diff reports every key of
+// server, and no other; config.DVR.Diff reports the dvr keys of
+// configRestart.
+func TestConfigRestartKeys(t *testing.T) {
+	keys := configKeys()
+	under := func(section string) []string {
+		var out []string
+		for _, k := range keys {
+			if strings.HasPrefix(k, section+".") {
+				out = append(out, k)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	var a, b config.Server
+	configFill(reflect.ValueOf(&a).Elem(), 1)
+	configFill(reflect.ValueOf(&b).Elem(), 2)
+	if got, want := a.Diff(b), under("server"); !slices.Equal(got, want) {
+		t.Errorf("config.Server.Diff of two servers that differ in every key:\n%q\nwant the keys of server:\n%q", got, want)
+	}
+
+	var c, d config.DVR
+	configFill(reflect.ValueOf(&c).Elem(), 1)
+	configFill(reflect.ValueOf(&d).Elem(), 2)
+	var want []string
+	for _, k := range slices.Sorted(maps.Keys(configRestart)) {
+		if !slices.Contains(keys, k) {
+			t.Errorf("configRestart names %s, which is no key of the config file", k)
+		}
+		if strings.HasPrefix(k, "dvr.") {
+			want = append(want, k)
+		}
+	}
+	if got := c.Diff(d); !slices.Equal(got, want) {
+		t.Errorf("config.DVR.Diff of two sections that differ in every key: %q, want configRestart's %q", got, want)
+	}
+}
+
+// TestConfigAppliesAreAnswers holds the Applies values of a stream's key to
+// what the API answers for a stream: the enum of Outcome.applied in
+// openapi.json, without unchanged, which no key causes.
+func TestConfigAppliesAreAnswers(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "api", "openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Enum []string `json:"enum"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	answers := slices.DeleteFunc(slices.Clone(doc.Components.Schemas["Outcome"].Properties["applied"].Enum), func(s string) bool { return s == "unchanged" })
+	slices.Sort(answers)
+	stream := slices.DeleteFunc(slices.Clone(configApplies), func(s string) bool { return s == "restart" })
+	slices.Sort(stream)
+	if len(answers) == 0 || !slices.Equal(stream, answers) {
+		t.Errorf("the Applies values of a stream's key are %q, and the API answers %q", stream, answers)
+	}
+}
+
+// TestConfigSetKeys pins configSetKeys and configStatedOmits on texts
+// written for them.
+func TestConfigSetKeys(t *testing.T) {
+	keys := []string{"version", "server.log.level", "streams.name", "streams.inputs.url", "streams.inputs.headers", "streams.inputs.pids", "streams.layout", "streams.outputs.push.url", "templates.inputs"}
+	text := strings.Join([]string{
+		"version: 1",
+		"server:",
+		"  log:",
+		"    level:", // null: not set
+		"streams:",
+		"  - name: a",
+		"    inputs:",
+		"      - url: https://example.net/a.m3u8",
+		"        headers: {X-Key: docs-example}",
+		"  - name: b",
+		"    layout: []",
+		"    inputs:",
+		"      - pids: [1, 2]",
+		"templates:",
+		"  - inputs:",
+		"      - url: publish://",
+		"",
+	}, "\n")
+	set, problems := configSetKeys([]byte(text), keys)
+	want := []string{"streams.inputs.headers", "streams.inputs.pids", "streams.inputs.url", "streams.layout", "streams.name", "templates.inputs", "version"}
+	if !slices.Equal(set, want) || len(problems) != 0 {
+		t.Errorf("configSetKeys: %q, problems %q; want %q and none", set, problems, want)
+	}
+	for _, c := range []struct{ name, text, want string }{
+		{"a value outside the keys", "streams:\n  - colour: red\n", "streams.colour: no key of the config file starts its path"},
+		{"an empty block", "streams:\n  - outputs:\n      push: []\n", "streams.outputs.push: no key of the config file starts its path"},
+		{"no YAML", "a: [", "the text is no YAML"},
+	} {
+		if _, problems := configSetKeys([]byte(c.text), keys); !slices.Contains(problems, c.want) {
+			t.Errorf("%s: problems %q, want %q", c.name, problems, c.want)
+		}
+	}
+
+	p, err := parsePage("reference/sample.md", []byte(strings.Join([]string{
+		"## Other", "", "- `version`: not under the example's heading", "",
+		"## Complete example", "", "```yaml config", "- `streams.name`: in a fence", "```", "",
+		"It leaves out:", "",
+		"- `streams.outputs.push`, a block.",
+		"* `streams.layout`: a key.",
+		"- The key `version`, named late.",
+		"- `streams.outputs`: holds a key.",
+		"- `streams.out`: half a name.",
+		"", "### Deeper", "", "- `version`: under another heading", "",
+	}, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stated, problems := configStatedOmits(p, keys)
+	wantProblems := []string{
+		"line 15: the item must start with the key it names, as code",
+		"line 17: streams.out is no key of the config file and holds none",
+	}
+	if want := []string{"streams.layout", "streams.outputs.push.url"}; !slices.Equal(stated, want) || !slices.Equal(problems, wantProblems) {
+		t.Errorf("configStatedOmits: %q, problems %q; want %q and %q", stated, problems, want, wantProblems)
+	}
+}
+
+// TestConfigExampleSetsEveryKey ties the complete example to the keys of
+// the config file: it sets every key but configExampleOmits, and the list
+// below it on the page names exactly those. A key that is documented and
+// not set there would escape TestConfigSecretsMarked.
+func TestConfigExampleSetsEveryKey(t *testing.T) {
+	p := pageAt(t, configPage)
+	example := configComplete(t, p)
+	keys := configKeys()
+	set, problems := configSetKeys([]byte(substitute(example.body)), keys)
+	for _, msg := range problems {
+		t.Errorf("%s:%d: the complete example: %s", p.path, example.line, msg)
+	}
+	for _, k := range keys {
+		_, omitted := configExampleOmits[k]
+		switch isSet := slices.Contains(set, k); {
+		case !isSet && !omitted:
+			t.Errorf("%s:%d: the complete example does not set %s: set it, or name it in configExampleOmits and in the list below the example", p.path, example.line, k)
+		case isSet && omitted:
+			t.Errorf("%s:%d: the complete example sets %s, which configExampleOmits says it leaves out", p.path, example.line, k)
+		}
+	}
+	for k, why := range configExampleOmits {
+		if !slices.Contains(keys, k) || why == "" {
+			t.Errorf("configExampleOmits: %s is no key of the config file with a reason", k)
+		}
+	}
+
+	stated, problems := configStatedOmits(p, keys)
+	for _, msg := range problems {
+		t.Errorf("%s: the list below the complete example: %s", p.path, msg)
+	}
+	if want := slices.Sorted(maps.Keys(configExampleOmits)); !slices.Equal(stated, want) {
+		t.Errorf("%s: the list below the complete example names %q, and the example leaves out %q", p.path, stated, want)
+	}
+}
+
+// configReloadPage is the how-to that shows the answers of a reload.
+const configReloadPage = "how-to/reload-the-config.md"
+
+// TestConfigStatusSample holds the two answers that the reload how-to
+// shows to the types the API writes them from, and the status sample's two
+// times to how the server sets them: apply sets loaded_at
+// (internal/server/apply.go), and Reload sets last_reload_at after apply
+// has returned, each from time.Now, which encoding/json prints with the
+// fraction of the second.
+func TestConfigStatusSample(t *testing.T) {
+	p := pageAt(t, configReloadPage)
+	strict := func(f fence, into any) {
+		t.Helper()
+		dec := json.NewDecoder(strings.NewReader(f.body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(into); err != nil {
+			t.Fatalf("%s:%d: the answer is not what the API writes: %v", p.path, f.line, err)
+		}
+	}
+	var results, statuses []fence
+	for _, f := range fences(p) {
+		switch {
+		case f.info != "json":
+		case strings.Contains(f.body, `"loaded_at"`):
+			statuses = append(statuses, f)
+		case strings.Contains(f.body, `"streams"`):
+			results = append(results, f)
+		}
+	}
+	if len(results) != 1 || len(statuses) != 1 {
+		t.Fatalf("%s shows %d reload answers and %d statuses, want one of each", p.path, len(results), len(statuses))
+	}
+	var res api.ApplyResult
+	strict(results[0], &res)
+	if len(res.Streams) == 0 || res.ETag == "" {
+		t.Errorf("%s:%d: the reload answer names no stream or no ETag", p.path, results[0].line)
+	}
+
+	f := statuses[0]
+	var st api.ConfigStatus
+	strict(f, &st)
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(f.body), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if st.LastReloadAt == nil {
+		t.Fatalf("%s:%d: the status after a reload has a last_reload_at", p.path, f.line)
+	}
+	for key, at := range map[string]time.Time{"loaded_at": st.LoadedAt, "last_reload_at": *st.LastReloadAt} {
+		written, _ := raw[key].(string)
+		printed, err := json.Marshal(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(printed) != `"`+written+`"` {
+			t.Errorf("%s:%d: %s is written %q, and the server prints that time as %s", p.path, f.line, key, written, printed)
+		}
+		if at.Nanosecond() == 0 {
+			t.Errorf("%s:%d: %s is a whole second: the server prints time.Now(), with the fraction of the second", p.path, f.line, key)
+		}
+	}
+	if d := st.LastReloadAt.Sub(st.LoadedAt); d <= 0 || d >= time.Second {
+		t.Errorf("%s:%d: last_reload_at is %v after loaded_at: a reload that worked sets loaded_at in the apply and last_reload_at just after it, so the two are never equal", p.path, f.line, d)
+	}
+
+	// The table below the sample names fields of the status only.
+	fields := map[string]bool{}
+	for i := range reflect.TypeFor[api.ConfigStatus]().NumField() {
+		name, _, _ := strings.Cut(reflect.TypeFor[api.ConfigStatus]().Field(i).Tag.Get("json"), ",")
+		fields[name] = true
+	}
+	named := rows(p, "Check it worked")
+	if len(named) == 0 {
+		t.Errorf("%s has no table under \"Check it worked\"", p.path)
+	}
+	for _, r := range named {
+		if s := spans(r[0]); len(s) != 1 || !fields[s[0]] {
+			t.Errorf("%s: the table under \"Check it worked\" names %s, which is no field of the status", p.path, r[0])
+		}
+	}
+}
+
+// configSchemeRE is a code span that is a URL scheme and nothing more, as
+// `rtmps://`.
+var configSchemeRE = regexp.MustCompile(`^[a-z][a-z0-9+.-]*://$`)
+
+// TestConfigClaims holds entries of the config reference to the code where
+// the first review found the page looser than it. Each claim is asked of
+// the code first, so that a change of the code fails here and names the
+// entry to rewrite.
+func TestConfigClaims(t *testing.T) {
+	p := pageAt(t, configPage)
+	all := configEntries(t, p)
+	entry := func(t *testing.T, key string) (text string, code []string) {
+		t.Helper()
+		e, ok := all[key]
+		if !ok {
+			t.Fatalf("%s has no entry %s", p.path, key)
+		}
+		return strings.Join(strings.Fields(e.text), " "), spans(e.text)
+	}
+	// parse checks a config of one editor, a token secret and the given
+	// sections as the server checks its config file.
+	parse := func(sections string) error {
+		const head = "version: 1\nusers:\n  - name: ops\n    role: editor\n    password: <password-hash>\nsessions:\n  token_secret: <token-secret>\n"
+		return checkConfig([]byte(substitute(head + sections)))
+	}
+
+	// internal/config/templates.go: max_streams and publish_auth need
+	// prefixes, and only an open template, one with prefixes and without
+	// publish_auth, needs a cap.
+	t.Run("templates.max_streams", func(t *testing.T) {
+		const prefixed = "    prefixes: [cams]\n    inputs:\n      - url: publish://\n"
+		for _, c := range []struct{ name, keys, refused string }{
+			{"no prefixes, no cap", "", ""},
+			{"no prefixes, a cap", "    max_streams: 5\n", "max_streams: needs prefixes"},
+			{"no prefixes, publish_auth", "    publish_auth: true\n", "publish_auth: needs prefixes"},
+			{"prefixes, open, no cap", prefixed, "max_streams"},
+			{"prefixes, open, a cap", prefixed + "    max_streams: 50\n", ""},
+			{"prefixes, publish_auth, no cap", prefixed + "    publish_auth: true\n", ""},
+		} {
+			err := parse("templates:\n  - name: cams\n" + c.keys)
+			switch {
+			case c.refused == "" && err != nil:
+				t.Fatalf("%s: the server refuses it: %v", c.name, err)
+			case c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)):
+				t.Fatalf("%s: %v, want an error holding %q", c.name, err, c.refused)
+			}
+		}
+		text, _ := entry(t, "templates.max_streams")
+		if want := "A template with prefixes and without `publish_auth` needs a value from 1 to 1000"; !strings.Contains(text, want) {
+			t.Errorf("%s: the entry templates.max_streams must say %q: a template without prefixes leaves the key at 0", p.path, want)
+		}
+		if !strings.Contains(text, "A template without prefixes") {
+			t.Errorf("%s: the entry templates.max_streams must say what a template without prefixes writes", p.path)
+		}
+	})
+
+	// internal/output/rtmppush's checkTarget: the schemes of a push target,
+	// and its path of an app and a stream key.
+	t.Run("streams.outputs.push.url", func(t *testing.T) {
+		h := hub.New(hub.Options{})
+		accepts := func(target string) bool {
+			_, err := rtmppush.New(h, target, rtmppush.Options{})
+			return err == nil
+		}
+		var want []string
+		for _, scheme := range []string{"rtmp://", "rtmps://", "rtmp+insecure://", "rtmps+insecure://", "srt://", "https://"} {
+			if accepts(scheme + "relay.example.net/live/demo") {
+				want = append(want, scheme)
+			}
+		}
+		text, code := entry(t, "streams.outputs.push.url")
+		var named []string
+		for _, c := range code {
+			if configSchemeRE.MatchString(c) && !slices.Contains(named, c) {
+				named = append(named, c)
+			}
+		}
+		if len(want) == 0 || !slices.Equal(named, want) {
+			t.Errorf("%s: the entry streams.outputs.push.url names the schemes %q, and the server accepts %q", p.path, named, want)
+		}
+		if accepts("rtmp://relay.example.net/live") || accepts("rtmp://relay.example.net/") {
+			t.Fatal("rtmppush accepts a target without an app or without a stream key")
+		}
+		if want := "an app and a stream key"; !strings.Contains(text, want) {
+			t.Errorf("%s: the entry streams.outputs.push.url must say that the URL's path holds %s", p.path, want)
+		}
+		// A scheme that gives up the peer's identity carries its caution.
+		for _, scheme := range want {
+			if !strings.HasSuffix(scheme, "+insecure://") {
+				continue
+			}
+			found := false
+			for _, l := range strings.Split(all["streams.outputs.push.url"].text, "\n") {
+				found = found || strings.HasPrefix(l, "> **Caution:**") && slices.Contains(spans(l), scheme)
+			}
+			if !found {
+				t.Errorf("%s: the entry streams.outputs.push.url names `%s` without a \"> **Caution:**\" that names it", p.path, scheme)
+			}
+		}
+	})
+
+	// internal/vod's checkRoot: a mount may not be, contain or lie inside
+	// a system directory. The entry names each as the path it is.
+	t.Run("vod.path", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the system directories are a Unix rule")
+		}
+		refused := func(dir string) bool {
+			_, errs := vod.New([]vod.Mount{{Name: "movies", Path: dir}})
+			return len(errs) > 0
+		}
+		if refused("/srv/media/movies") {
+			t.Fatal("vod.New refuses a directory of the install layout")
+		}
+		_, code := entry(t, "vod.path")
+		for _, dir := range systemDirs {
+			if !refused(dir) || !refused(dir+"/media") || !refused("/") {
+				t.Fatalf("vod.New accepts %s, a directory inside it, or the root directory", dir)
+			}
+			if !slices.Contains(code, dir) {
+				t.Errorf("%s: the entry vod.path does not name the system directory `%s`", p.path, dir)
+			}
+		}
+		for _, c := range code {
+			if strings.HasPrefix(c, "/") && !refused(c) {
+				t.Errorf("%s: the entry vod.path names `%s`, which the server accepts as a mount's directory", p.path, c)
+			}
+		}
+	})
+
+	// The route shapes, as the style guide's placeholders write them:
+	// spec.JoinName names the stream that a publisher to <prefix>/<seg>
+	// makes, and a stream plays under <app>/<name>.
+	t.Run("routes", func(t *testing.T) {
+		name := spec.JoinName("<prefix>", "<seg>")
+		if !spec.ValidName(substitute(name)) {
+			t.Fatalf("spec.JoinName gives %q, which is no stream name once filled in", name)
+		}
+		if _, code := entry(t, "templates.prefixes"); !slices.Contains(code, "<prefix>/<seg>") || !slices.Contains(code, name) {
+			t.Errorf("%s: the entry templates.prefixes must show the route `<prefix>/<seg>` and the stream `%s` that it makes", p.path, name)
+		}
+		for _, key := range []string{"server.rtmp.app", "server.rtsp.app", "server.srt.app"} {
+			if _, code := entry(t, key); !slices.Contains(code, "<app>/<name>") {
+				t.Errorf("%s: the entry %s must show the route `<app>/<name>`", p.path, key)
+			}
+		}
+	})
 }

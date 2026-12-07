@@ -78,20 +78,22 @@ curl -u <user>:<password> http://127.0.0.1:8081/api/v1/config/status
 ```json
 {
   "etag": "\"…\"",
-  "loaded_at": "2026-12-08T10:00:22Z",
+  "loaded_at": "2026-12-08T10:00:22.418305127Z",
   "stale": false,
   "load_errors": [],
-  "last_reload_at": "2026-12-08T10:00:22Z",
+  "last_reload_at": "2026-12-08T10:00:22.418391544Z",
   "restart_required": ["server.log.level"]
 }
 ```
+
+The two times are the server's clock, written with the fraction of the second, in the server's time zone. `Z` stands for UTC.
 
 The reload worked when all of these hold:
 
 | Field | What to look for |
 |---|---|
-| `last_reload_at` | The time of your reload. |
-| `loaded_at` | The same time: the config in force is the file you reloaded. |
+| `last_reload_at` | The time of your reload. Every reload sets it, a failed one too. |
+| `loaded_at` | A fraction of a second before `last_reload_at`: the reload made your file the config in force. After a failed reload it keeps an earlier time. |
 | `stale` | `false`: the file on disk is the text in force. |
 | `last_reload_error` | Absent. It holds the reason while the latest reload failed. |
 | `load_errors` | Empty, or the streams that cannot run, each with its reason. |
