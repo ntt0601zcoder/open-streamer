@@ -184,15 +184,22 @@ var quoteRE = regexp.MustCompile(`^(?:[ \t]*>[ \t]?)+`)
 func unquote(line string) string { return quoteRE.ReplaceAllString(line, "") }
 
 // scanFences returns p's fences, and each body line's role: outside,
-// fenceLine or codeLine. A fence is found after any block-quote markers,
-// which its body loses too.
+// fenceLine or codeLine. A fence is found after any block-quote markers;
+// the lines of a fence opened in a block quote lose theirs too.
 func scanFences(p page) ([]fence, []int) {
 	in := make([]int, len(p.lines))
 	var out []fence
 	for i := 0; i < len(p.lines); i++ {
-		m := fenceOpenRE.FindStringSubmatch(unquote(p.lines[i]))
+		open := unquote(p.lines[i])
+		m := fenceOpenRE.FindStringSubmatch(open)
 		if m == nil {
 			continue
+		}
+		// Only a fence opened in a block quote loses the quote markers of
+		// its lines: in any other fence, "> x" is code.
+		strip := func(l string) string { return l }
+		if open != p.lines[i] {
+			strip = unquote
 		}
 		indent, ticks := width(m[1]), len(m[2])
 		f := fence{info: strings.TrimSpace(m[3]), line: p.lineNo(i), indent: indent, unclosed: true}
@@ -201,7 +208,7 @@ func scanFences(p page) ([]fence, []int) {
 		j := i + 1
 		for ; j < len(p.lines); j++ {
 			in[j] = codeLine
-			l := unquote(p.lines[j])
+			l := strip(p.lines[j])
 			if closes(l, ticks) {
 				in[j] = fenceLine
 				f.unclosed = false
@@ -701,6 +708,13 @@ func TestScanner(t *testing.T) {
 	}
 	if got := prose(q); !slices.Equal(got, []string{"> **Note:** run:", ">", "after"}) {
 		t.Errorf("prose around a quoted fence: %q", got)
+	}
+	plainFence, err := parsePage("how-to/r.md", []byte("```text\n> quoted output\n```\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pf := fences(plainFence); len(pf) != 1 || pf[0].body != "> quoted output" {
+		t.Errorf("a fence outside a quote keeps its > lines: %+v", pf)
 	}
 	for _, l := range prose(p) {
 		if strings.Contains(l, "`") || strings.Contains(l, "not a heading") {

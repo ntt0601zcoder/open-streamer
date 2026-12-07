@@ -1,9 +1,17 @@
-# The base config of the docs tests: one editor, a token secret (for
-# publish:// inputs and play_auth), the VOD mount that <mount> stands for,
-# and no streams. A yaml fragment block's top-level keys replace this
-# file's (TestConfigExamplesValid); a yaml stream or json stream block is
-# laid into its streams (TestStreamExamplesValid).
+# The base config of the docs tests: the RTMP, RTSP and SRT listeners on
+# their usual ports (config text only: no test binds them), one editor, a
+# token secret (for publish:// inputs and play_auth), the VOD mount that
+# <mount> stands for, and no streams. A yaml fragment block's top-level
+# keys replace this file's (TestConfigExamplesValid); a yaml stream or json
+# stream block is laid into its streams (TestStreamExamplesValid).
 version: 1
+server:
+  rtmp:
+    listen: ":1935"
+  rtsp:
+    listen: ":554"
+  srt:
+    listen: ":9999"
 users:
   - name: ops
     role: editor

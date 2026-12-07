@@ -103,7 +103,9 @@ Every example runs as written, once its placeholders are filled in. Two tests ch
 - `TestConfigExamplesValid` parses each `yaml config` block, and each `yaml fragment` block laid over the base file, as the server parses its config file, path checks included.
 - `TestStreamExamplesValid` lays each `yaml stream` and `json stream` block into the base file's streams and parses the result the same way, as a stream sent to the API is checked.
 
-The base file, `docs/testdata/base.yaml`, holds one editor, a token secret, the VOD mount that `<mount>` stands for, and no streams. A stream that needs more, such as an RTMP listener, is shown as a `yaml fragment` with the keys it needs.
+The base file, `docs/testdata/base.yaml`, holds the RTMP, RTSP and SRT listeners, one editor, a token secret, the VOD mount that `<mount>` stands for, and no streams. A stream that needs more is shown as a `yaml fragment` with the keys it needs.
+
+A `json stream` block holds the stream's `name`, so that it is checked as a whole stream. A `PUT /api/v1/streams/<name>` takes the name from its path instead.
 
 Both fill in each placeholder with the value in the third column of the placeholder table first.
 No test runs the `sh` blocks: the author of a page runs its commands by hand before the page changes.
@@ -129,8 +131,8 @@ The lint refuses what looks like a real secret anywhere on a page:
 
 - the BEGIN line of a PEM block;
 - a password hash with a salt that is not a placeholder;
-- a `name=value` pair, such as a query's `token=` or `passphrase=`, whose name the server treats as secret and whose value is not a placeholder or a shell variable such as `$TOKEN`;
-- a YAML or JSON key that the server treats as secret, such as `secret`, `token_secret`, `srt_passphrase` or `password`, with a value other than a placeholder, a shell variable, `true`, `false`, `null` or an integer;
+- a `name=value` pair, such as a query's `token=` or `passphrase=`, whose name the server treats as secret and whose value is not a placeholder, a shell variable such as `$TOKEN`, or a command's output such as `$(openstreamer sign-token …)` (but not one of `echo` or `printf`);
+- a YAML or JSON key that the server treats as secret, such as `secret`, `token_secret`, `srt_passphrase` or `password`, with a value of its own, on its line or on the next one. A placeholder, a shell variable, the mask `xxxxx`, `true`, `false`, `null`, a list, a mapping and an install-layout path are no secret. Names ending in `_id`, `_at`, `_sec`, `_ttl` or `_file`, such as `token_id`, are not secret either;
 - `Basic` followed by base64 that decodes to text holding a colon;
 - an `Authorization` header value that is not a placeholder or a shell variable;
 - `curl -u` with a user and password that are not placeholders or shell variables;

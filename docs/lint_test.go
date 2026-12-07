@@ -501,9 +501,10 @@ var noHostSchemes = []string{"copy", "publish", "file", "movies"}
 
 // valueLine is one line of text the value rules read.
 type valueLine struct {
-	line int
-	text string
-	curl bool // part of a curl command
+	line  int
+	text  string
+	curl  bool // part of a curl command
+	fence int  // the fence the line belongs to, counted from 1; 0 outside fences
 }
 
 var (
@@ -536,6 +537,7 @@ func valueText(p page) (all, free, code []valueLine) {
 	}
 	_, in := scanFences(p)
 	curl, continued := false, false
+	inside, quoted, fenceNo := false, false, 0
 	for i, l := range p.lines {
 		n := p.lineNo(i)
 		if skip[n] {
@@ -544,10 +546,17 @@ func valueText(p page) (all, free, code []valueLine) {
 		switch in[i] {
 		case fenceLine:
 			curl, continued = false, false
+			if inside = !inside; inside {
+				fenceNo++
+				quoted = unquote(l) != l
+			}
 		case codeLine:
+			if quoted {
+				l = unquote(l)
+			}
 			curl = strings.Contains(l, "curl") || continued && curl
 			continued = strings.HasSuffix(strings.TrimSpace(l), `\`)
-			v := valueLine{line: n, text: unquote(l), curl: curl}
+			v := valueLine{line: n, text: l, curl: curl, fence: fenceNo}
 			all, free, code = append(all, v), append(free, v), append(code, v)
 		default:
 			c := strings.Contains(l, "curl")
@@ -599,10 +608,8 @@ func exampleValues(p page) []problem {
 		for _, msg := range hostProblems(v.text) {
 			add(v.line, "%s", msg)
 		}
-		for _, msg := range keyProblems(v.text) {
-			add(v.line, "%s", msg)
-		}
 	}
+	out = append(out, keyProblems(code)...)
 	return out
 }
 
@@ -821,14 +828,22 @@ var (
 	// assignment's.
 	pairRE = regexp.MustCompile("(?:^|[^A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*)=([^\\s&\"'`)\\],;]*)")
 	// keyRE is a YAML or JSON key and its value, quoted or not.
-	keyRE    = regexp.MustCompile("(?:^|[\\s{,\\[-])[\"']?([A-Za-z][A-Za-z0-9_-]*)[\"']?[ \t]*:[ \t]*[\"']?([^\\s\"',}\\]#]*)")
+	keyRE    = regexp.MustCompile("(?:^|[\\s{,\\[-])[\"']?([A-Za-z][A-Za-z0-9_-]*)[\"']?[ \t]*:[ \t]*[\"']?(\\$\\{[A-Za-z_]\\w*\\}|[^\\s\"',}\\]#]*)")
 	basicRE  = regexp.MustCompile(`\bBasic\s+([A-Za-z0-9+/]+={0,2})(?:[^A-Za-z0-9+/=]|$)`)
 	authzRE  = regexp.MustCompile("(?i)\\bauthorization[\"']?\\s*:\\s*[\"']?([^\\s\"'`]*)(?:[ \t]+([^\\s\"'`]*))?")
 	curlURE  = regexp.MustCompile("(?:^|\\s)(?:-u|--user)(?:\\s+|=)?['\"]?([^\\s'\"`]+)")
 	filledRE = regexp.MustCompile(`^(\\?<[a-z][a-z0-9-]*\\?>|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})$`)
-	// plainRE is a value that holds no secret: a YAML or JSON bool or null,
-	// or a decimal integer, such as max_token_ttl_sec's.
-	plainRE  = regexp.MustCompile(`^(true|false|null|~|-?[0-9]+)$`)
+	// plainRE is a value that holds no secret: a YAML or JSON bool or null.
+	plainRE = regexp.MustCompile(`^(true|false|null|~)$`)
+	// intRE is a decimal integer, which only a size or a duration may hold
+	// under a secret name.
+	intRE = regexp.MustCompile(`^-?[0-9]+$`)
+	// blockRE is a YAML block scalar's indicator: its text is on the next
+	// lines.
+	blockRE = regexp.MustCompile(`^[|>][+-]?[0-9]?[+-]?$`)
+	// nestedRE opens a line that is structure, not a scalar: a list item or
+	// a key.
+	nestedRE = regexp.MustCompile(`^(?:-(?:\s|$)|["']?[A-Za-z_][\w-]*["']?\s*:(?:\s|$))`)
 	schemeRE = regexp.MustCompile(`^[A-Za-z]+$`)
 )
 
@@ -857,8 +872,7 @@ func secretProblems(v valueLine) []string {
 		}
 	}
 	for _, m := range pairRE.FindAllStringSubmatch(s, -1) {
-		// A command substitution, $(…), holds no literal either.
-		if redact.SecretName(m[1]) && m[2] != "" && !filled(m[2]) && !strings.HasPrefix(m[2], "$(") {
+		if secretValue(m[1], m[2]) {
 			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(m[1])))
 		}
 	}
@@ -894,25 +908,77 @@ func secretProblems(v valueLine) []string {
 	return out
 }
 
-// keyProblems names the YAML and JSON keys of code text s that redact
-// treats as secret (redact.SecretName, the server's own list) and that
-// hold a value other than a placeholder, a shell variable, a bool, null or
-// an integer. Comment lines are skipped, and an Authorization key is
-// authzRE's.
-func keyProblems(s string) []string {
-	if t := strings.TrimSpace(s); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
-		return nil
+// notSecretSuffixes end the names that redact.SecretName matches but the
+// server uses for no secret: an ID, a time, a duration, a file's path
+// (token_id, token_expires_at, max_token_ttl_sec, password_file).
+var notSecretSuffixes = []string{"_id", "_at", "_sec", "_ttl", "_file"}
+
+// secretValue reports whether v, the value of name, is a literal secret:
+// name is one that redact.SecretName matches and notSecretSuffixes do not
+// end, and v is none of: empty, filled, the redaction mask the server shows
+// for a secret, a command substitution other than echo or printf, a flow
+// collection ([ or {), a path of the install layout, a bool or null, or an
+// integer under a name ending _size.
+func secretValue(name, v string) bool {
+	n := strings.ToLower(name)
+	if !redact.SecretName(n) || slices.ContainsFunc(notSecretSuffixes, func(s string) bool { return strings.HasSuffix(n, s) }) {
+		return false
 	}
-	var out []string
-	for _, m := range keyRE.FindAllStringSubmatch(s, -1) {
-		name, v := m[1], m[2]
-		if !redact.SecretName(name) || strings.EqualFold(name, "authorization") || v == "" ||
-			filled(v) || plainRE.MatchString(v) || strings.HasPrefix(v, "|") || strings.HasPrefix(v, ">") {
+	switch {
+	case v == "", filled(v), v == redact.Mask, plainRE.MatchString(v),
+		strings.HasPrefix(v, "["), strings.HasPrefix(v, "{"),
+		intRE.MatchString(v) && strings.HasSuffix(n, "_size"),
+		slices.ContainsFunc(installPaths, func(a string) bool { return strings.HasPrefix(v, a) }):
+		return false
+	case strings.HasPrefix(v, "$("):
+		word, _, _ := strings.Cut(strings.TrimPrefix(v, "$("), " ")
+		return word == "" || word == "echo" || word == "printf"
+	}
+	return true
+}
+
+// keyProblems names the YAML and JSON keys of code lines that hold a
+// literal secret (secretValue), as problems. Comment lines are skipped, and
+// an Authorization key is authzRE's. A key with no value on its line, or a
+// block scalar's indicator, is judged by the next non-blank line of its
+// fence, unless that line is a list item or a key.
+func keyProblems(code []valueLine) []problem {
+	var out []problem
+	for i, v := range code {
+		s := v.text
+		if t := strings.TrimSpace(s); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
 			continue
 		}
-		out = append(out, fmt.Sprintf("secret: the key %s holds a value: write a placeholder", name))
+		for _, m := range keyRE.FindAllStringSubmatchIndex(s, -1) {
+			name, val := s[m[2]:m[3]], s[m[4]:m[5]]
+			if strings.EqualFold(name, "authorization") {
+				continue
+			}
+			rest := strings.TrimSpace(s[m[1]:])
+			if (val == "" || blockRE.MatchString(val)) && (rest == "" || strings.HasPrefix(rest, "#")) && v.fence > 0 {
+				next := nextLine(code, i)
+				if next == "" || val == "" && nestedRE.MatchString(next) {
+					continue
+				}
+				val = strings.Trim(next, `"'`)
+			}
+			if secretValue(name, val) {
+				out = append(out, problem{v.line, fmt.Sprintf("secret: the key %s holds a value: write a placeholder", name)})
+			}
+		}
 	}
 	return out
+}
+
+// nextLine is the next non-blank line after code[i] in the same fence,
+// trimmed, or "".
+func nextLine(code []valueLine, i int) string {
+	for j := i + 1; j < len(code) && code[j].fence == code[i].fence; j++ {
+		if t := strings.TrimSpace(code[j].text); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 var (
@@ -995,6 +1061,13 @@ func TestExampleValues(t *testing.T) {
 		"how-to/curl-partial-ph.md":      "curl -u",
 		"how-to/curl-no-space.md":        "curl -u",
 		"how-to/userinfo-partial.md":     "user information in a URL",
+		// Fix round 2.
+		"how-to/key-int-passphrase.md": "the key srt_passphrase",
+		"how-to/key-block-secret.md":   "the key secret",
+		"how-to/key-next-line.md":      "the key token_secret",
+		"how-to/key-folded.md":         "the key password",
+		"how-to/subst-echo.md":         "a token= value",
+		"how-to/subst-printf.md":       "a password= value",
 	})
 }
 
@@ -1016,8 +1089,7 @@ func TestSecretPlaceholdersRefused(t *testing.T) {
 		},
 		{
 			"<srt-passphrase>",
-			noStreams + "server:\n  srt:\n    listen: \":9000\"\n" +
-				"streams:\n  - name: demo\n    inputs:\n      - url: https://example.net/live/a.m3u8\n" +
+			noStreams + "streams:\n  - name: demo\n    inputs:\n      - url: https://example.net/live/a.m3u8\n" +
 				"    outputs:\n      srt: true\n      srt_passphrase: <srt-passphrase>\n",
 			"srt_passphrase",
 		},
