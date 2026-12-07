@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -320,6 +321,36 @@ func TestEventsTypes(t *testing.T) {
 		assert.NotContains(t, rec.Body.String(), "nope", target)
 	}
 	assert.Len(t, feed.callList(), before)
+}
+
+func TestEventsTypesCap(t *testing.T) {
+	feed := &scriptFeed{end: true}
+	e := feedEnv(t, feed)
+	list := func(n int) string {
+		return strings.TrimSuffix(strings.Repeat("stream.*,", n), ",")
+	}
+
+	// The cap exactly is accepted, and a repeat matches as one copy.
+	rec := e.do(http.MethodGet, pathEvents+"?types="+list(maxTypes), viewer...)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = e.do(http.MethodGet, pathEvents+"?types=session.started,stream.*,session.started,stream.*", viewer...)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	calls := feed.callList()
+	require.Len(t, calls, 2)
+	match := calls[1].match
+	assert.True(t, match(events.StreamCreated.Type()))
+	assert.True(t, match(events.SessionStarted.Type()))
+	assert.False(t, match(events.SessionEnded.Type()))
+	assert.False(t, match(events.ServerStarted.Type()))
+
+	// One over the cap is a 400 that quotes nothing, and nothing subscribes.
+	rec = e.do(http.MethodGet, pathEvents+"?types="+list(maxTypes+1), viewer...)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	doc := errOf(t, rec)
+	assert.Equal(t, codeBadRequest, doc.Code)
+	assert.Equal(t, "types: at most "+strconv.Itoa(maxTypes)+" entries", doc.Message)
+	assert.NotContains(t, rec.Body.String(), "stream")
+	assert.Len(t, feed.callList(), 2)
 }
 
 func TestEventsResume(t *testing.T) {

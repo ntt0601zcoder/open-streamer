@@ -58,6 +58,13 @@ const (
 	// feedWriteWait is the write deadline set before each write of the
 	// feed, in place of the listener's WriteTimeout (R-CN12).
 	feedWriteWait = 30 * time.Second
+	// maxTypes bounds the entries of types. The match closure runs on the
+	// event bus goroutine for every event and every subscriber, so its
+	// cost must stay small however much a client sends. At the time of
+	// writing there are 25 event types, 10 families and "*", 36 distinct
+	// patterns at most, so 64 leaves room to grow while a list of
+	// everything, even with repeats, is still accepted.
+	maxTypes = 64
 )
 
 // eventsQuery reads the feed's query: types, a comma list of
@@ -95,6 +102,12 @@ func eventsQuery(w http.ResponseWriter, r *http.Request) (match func(events.Type
 			if v == "" {
 				continue
 			}
+			// Counted before the split, so a huge list is refused without
+			// allocating it or validating any entry. The message never
+			// quotes the input (M-18).
+			if strings.Count(v, ",") >= maxTypes {
+				return bad("types: at most " + strconv.Itoa(maxTypes) + " entries")
+			}
 			patterns = strings.Split(v, ",")
 			for i, p := range patterns {
 				if !events.ValidPattern(p) {
@@ -102,6 +115,15 @@ func eventsQuery(w http.ResponseWriter, r *http.Request) (match func(events.Type
 					return bad("types: entry " + strconv.Itoa(i+1) + " is not an event type or family")
 				}
 			}
+			// Repeats add nothing to the match; order is kept.
+			seen := make(map[string]struct{}, len(patterns))
+			patterns = slices.DeleteFunc(patterns, func(p string) bool {
+				if _, dup := seen[p]; dup {
+					return true
+				}
+				seen[p] = struct{}{}
+				return false
+			})
 		case "last_id":
 			lastID = v
 		}
