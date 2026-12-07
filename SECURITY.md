@@ -116,9 +116,11 @@ one check per attempt.
 
 Minting a play token through the API takes an editor or a user of the
 `token` role. A
-`token` user reaches the mint route and nothing else: every other route,
-the viewer's reads, `/metrics`, the OpenAPI document and pprof included,
-answers it 403, and only the open `/healthz` answers it 200. A user's
+`token` user reaches the mint route and its own `GET /api/v1/me`, which
+tells it its role and the streams it may mint for, and nothing else:
+every other route, the viewer's reads, `/metrics`, the OpenAPI document
+and pprof included, answers it 403, and the open `/healthz` answers it
+200. A user's
 `streams` list limits the streams it may mint for (absent, or `streams:`
 with no value, which is null, means every stream; `[]` is refused), and `sessions.max_token_ttl_sec` (at most 24 h) the lifetime of
 any minted token; `openstreamer sign-token` reads the secret from the
@@ -286,6 +288,84 @@ root protects against mistakes and against moving it live; it does not
 confine whoever chooses the root and restarts the server: an editor who
 writes it through the API and waits for a restart, or anyone who edits the
 file on disk.
+
+## The console
+
+The console that `openstreamer` serves at `/console/`, and `osconsole`,
+the standalone one, are a static site: the browser calls each server's
+API itself. The console's own notes are in the SECURITY.md of the
+[console repo](https://github.com/ntt0601zcoder/open-streamer-console).
+
+**Passwords live in the tab's memory only.** The console holds the Basic
+credential in one variable of the page: never in `localStorage`,
+`sessionStorage`, IndexedDB, a cookie or the page URL. A reload or a
+closed tab signs out. It sends every request with `credentials: 'omit'`,
+so the browser never adds a cookie or a login it remembers. The one
+`localStorage` key, `osc.prefs`, holds conveniences: the last server
+address and user name, typed addresses, the theme and the idle setting.
+
+**CORS lists exact origins.** `server.api.cors.origins` names each origin
+that may call the API from a browser, compared as a string. It costs
+nothing while it is off, the default: then the API sends no CORS header
+at all.
+
+- `*` lets a script on any web site that someone opens call the API from
+  that person's browser and read the answers. That reaches a server on a
+  private network the site itself cannot reach. Without a password it
+  reads `/healthz` and learns that the server is there, and it can try
+  passwords, which the login limits slow down but do not stop. List the
+  console's origins instead.
+- `credentials: true` lets a listed page send the browser's own cookies
+  and any login it remembers (from the browser's own login dialog), and
+  read the answers. Any script on that origin then acts as that user. The
+  console never needs it, and the server refuses it together with `*`.
+  Keep it `false`.
+
+**Tokens are shown once.** A token minted in the console is shown in the
+mint dialog only, and forgotten when it closes. The console never puts a
+token in the page URL, in storage, in a `<video src>` or in a log; it
+logs nothing at all. An editor's in-page player of a protected stream
+mints its own token, 900 s for that one stream, with the ID `console`.
+Two places outside the console's control still show that token:
+
+- **The browser's devtools.** When a player request that carries the
+  token fails, the browser prints an error whose source location is the
+  full URL, token included. Page code cannot stop that. Anyone who can
+  open devtools while a protected stream plays can read it.
+- **Resource Timing.** The browser records the URL of every playlist and
+  segment request, token included, and any script running on the
+  console's origin can read them (`performance.getEntries()`). The
+  console's Content-Security-Policy allows only its own scripts. The
+  token lasts 900 s and plays one stream: it cannot publish and cannot
+  reach the API.
+
+**`osconsole`'s server list.** `OPENSTREAMER_CONSOLE_SERVERS` is read by
+`osconsole` alone; `openstreamer` reads no console variable. The list
+names servers and their addresses, so `osconsole` serves it
+(`/config.json`) only when the request's `Host` is an IP literal,
+`localhost` or a name given in `-hosts`, and a 404 otherwise. A hostile
+page that points its own DNS name at the console's address (DNS
+rebinding) sends that name in `Host`, and so cannot read the list. A bad
+list stops `osconsole` with an error that names the entry and the rule,
+never the value.
+
+**Use `server.api.tls_listen` beyond loopback.** On the plain
+`server.api.listen`, the console's page and every password cross the
+network in clear: anyone on the path can read the password and change the
+page. Reach the console and the API from another machine over
+`server.api.tls_listen`, and serve `osconsole` beyond loopback with
+`-tls-cert` and `-tls-key`; it logs a warning at start when it does not.
+
+**The cleartext warning.** The console judges by the server the password
+goes to, not by the page. When that server is `http://` and its host is
+not loopback (`127.0.0.0/8`, `::1` or `localhost`), the login form and the
+header of every page say "Not encrypted: your password crosses the
+network in clear."
+
+**The event feed** (`GET /api/v1/events`) is open to viewers. Its events
+are the webhooks' JSON, which never holds a secret or a host path. A feed
+ends when the config's `users` change, so a removed user stops receiving
+events at the next keep-alive (at most 15 s).
 
 ## Scope
 

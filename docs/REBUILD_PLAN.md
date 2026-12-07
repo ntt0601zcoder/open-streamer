@@ -651,8 +651,9 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   gets process internals (pprof); since M5c2a nobody is shown a stored
   secret, an editor included (R-T3 of the M5c2a plan). M6.4 adds a third
   role, `token`, outside the viewer < editor order: it may call the mint
-  route (`POST /api/v1/streams/{name}/token`, the one route with
-  `api.Route.Token`) and gets 403 everywhere else but `/healthz`; and a
+  route (`POST /api/v1/streams/{name}/token`) and, since M6b, its own
+  `GET /api/v1/me` (the two routes with `api.Route.Token`), and gets 403
+  everywhere else but `/healthz`; and a
   user of any role may carry `streams`, the only streams it may mint for
   (R-SE21). A `token` user is not an editor. A hash is
   `pbkdf2-sha256$600000$<salt>$<key>` (PBKDF2-HMAC-SHA-256, a salt of at
@@ -780,7 +781,10 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   input 0's claim on the layout stays 10 s.
 - **API** (R-D7, `internal/api`): REST under `/api/v1` on `net/http.ServeMux`
   method and wildcard patterns, with no router library; auth, the body
-  limits and the request counter are hand-written wrappers. The config
+  limits and the request counter are hand-written wrappers. M6b adds
+  `server.api.cors` as the wrapper's step 0, and `GET /api/v1/me`,
+  `/api/v1/status` and `/api/v1/events` for the console (R-CN5, R-CN10 to
+  R-CN12). The config
   editor is `GET` and `PUT /api/v1/config` (YAML, `If-Match` required);
   `PUT` and `DELETE /api/v1/streams/{name}` (JSON) are thin wrappers over
   the same apply path. Since M5c2a every response is redacted for every role
@@ -877,6 +881,7 @@ Dropped from v1: `bluenviron/*`, `q191201771/lal`, `yapingcat/gomedia`,
 cmd/openstreamer/      server
 cmd/ostranscoder/      transcoder subprocess (cgo, tag libav)
 cmd/osconform/         conformance CLI: reads an output URL and runs the checks
+cmd/osconsolesync/     pins a console release into internal/console (M6b)
 internal/media/        Frame, TrackConfig, codecs, timebase
 internal/clock/        Clock
 internal/hub/          Hub and subscribers
@@ -903,6 +908,8 @@ internal/auth/         users, PBKDF2 password hashes, the failed-login limiter
 internal/asset/        the asset directory: images and fonts, checks, quota, atomic writes
 internal/stream/       supervisor and manager
 internal/api/          REST API and its OpenAPI document
+internal/console/      the embedded console: its pinned site, lock and handler (M6b)
+internal/eventfeed/    the live event feed behind GET /api/v1/events (M6b)
 internal/server/       the openstreamer process: listeners, wiring, the apply path
 internal/metrics/      Prometheus text exposition
 internal/logging/      slog with a scrubbing handler
@@ -940,7 +947,7 @@ thousands of execs a second.
 | M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
 | M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestM5dTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
 | M6 (done) | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates ([plan](superpowers/plans/2026-12-01-m6-5-templates-autopublish.md), done in M6.5: a stream names a template and inherits every unit it does not write (X13); a publisher to `<prefix>/<name>` over RTMP, RTMPS, SRT, RTSP or RTSPS makes a runtime stream named by the whole path, which lives in memory and ends 30 s after its publisher left; a stream's `publish://` input reads the publisher of its name; publish tokens and publish sessions on M6.4's service), play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestM62*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1); templates and auto-publish: R-TP1's ten points, every off value of X13 round-trips, every protocol publishes to a prefix and plays back within 10 s, refusals leave no trace, a rebuild keeps the publishers connected (M6.5) |
-| M6b | Console: a web UI for v2, written from scratch against the v2 API (not a port of `open-streamer-console`, which targets v1), built to static files and embedded in `openstreamer` with `go:embed`, served by the server itself (no nginx, no separate container) | M5a, M6 | Not yet planned. Proposed: an operator manages streams, outputs, assets, users' sessions and the whole config, and watches status and players, from the console alone, as the viewer and as the editor; secrets show as `xxxxx` and the mask written back keeps them (M5c2a); `make build` still works without Node. See "Console (M6b)" below |
+| M6b ([plan](superpowers/plans/2026-12-07-m6b-console.md), done) | Console: a web UI for v2, written from scratch against the v2 API in `open-streamer-console` (branch `v2`; not a port of v1's console), whose pinned release is committed under `internal/console/site/` and embedded in `openstreamer` with `go:embed`, served at `/console/` on the API listener (no nginx, no separate container); `osconsole`, its standalone server; `server.api.cors`; `GET /api/v1/me`, `/api/v1/status` and the `/api/v1/events` feed (`internal/eventfeed`) | M5a, M6 | R-CN1's ten points: an editor does every job from the console alone, a viewer only reads and a `token` user only mints; `osconsole` works against a server whose CORS lists it; the slate shows the server and the user; no secret in the browser's storage, the page URL, our console messages, the DOM after a mint, a `<video src>`, or a server log, metric, error, status or event; `xxxxx` written back keeps every secret; `go build ./cmd/openstreamer` with no Node; axe and the keyboard on every page; both smoke suites green; with `server.api.cors` absent every API response is as before. Proved by the console's e2e suite and `TestConsoleSmoke` with the console, eventfeed, api, config, server and osconsolesync suites; see "M6b, the console" below |
 | M6t | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Not yet planned (user, 2026-12-06). Proposed: every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is) |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
 | M7 | Cutover | M1–M6c | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run v2 for 7 days with no S1 or S2 finding; then v2 is merged to `main` |
@@ -968,6 +975,8 @@ rule of §2 is about the media server's Go code); CI (Node version, lint,
 typecheck, unit tests, a browser smoke test against a real server); and the
 console's own auth flow on Basic auth. The console's design work loads the UI/UX design skills available to the
 implementer (`frontend-design` and any others installed), at the user's request.
+
+Planned and done in M6b: see "M6b, the console" below, after M6.5.
 
 M3 starts after M1, in parallel with M2, with `pkg/hls` (parser and writer,
 which both `osconform` and M2's HLS pull need) and `pkg/dash`, then the
@@ -2445,7 +2454,7 @@ Out of M6.3:
 | The webhook URL's path hidden in the config text | Backlog (R-W18) |
 | A test that proves the stop ends the bus before the service | Backlog (needs a seam inside the bus) |
 | `flock` for two writers of one file; an alias check through symlinked directories | Not planned: one target per file |
-| An event stream for the console (SSE or WebSocket over the bus) | M6b, which may add a second handler |
+| An event stream for the console (SSE or WebSocket over the bus) | Done in M6b: `GET /api/v1/events`, Server-Sent Events from `internal/eventfeed`, the bus's second handler (R-CN12) |
 | Per-frame events (losses, packager errors) | Not planned: they are metrics (R-W5) |
 | v1's `metadata` merged into payloads | Not planned |
 | Webhook CRUD routes | Not planned (R-W15) |
@@ -2472,7 +2481,8 @@ runtime streams' and publishes' events (a runtime stream's
 and shows that a runtime stream's name, taken from a publish path, never
 holds a key. M6.2 adds `dvr.dir` to `config.CheckPaths` beside
 `webhooks.file_root`, and recording events, if wanted, by the same three
-steps. M6b can add a live event feed as a second handler on the bus.
+steps. M6b can add a live event feed as a second handler on the bus
+(done: `internal/eventfeed`, behind `GET /api/v1/events`).
 
 M6.4, play sessions and tokens
 ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done): every
@@ -2968,6 +2978,97 @@ reference pages, and its upgrade guide names `thumbnail: {}` off and the
 omitted absent units; M7's soak plan gets a runtime stream churn row and a
 template rebuild row. Every new stream field is a unit of X13, or says why
 not, and gets a `Resolve` row.
+
+M6b, the console
+([plan](superpowers/plans/2026-12-07-m6b-console.md), done): a web
+console for v2, written from scratch against the v2 API in the console
+repo ([open-streamer-console](https://github.com/ntt0601zcoder/open-streamer-console),
+branch `v2`). The server embeds one release of it, committed under
+`internal/console/site/` and pinned by `console.lock`, and serves it at
+`/console/` on the API listener, same-origin with `/api/v1`; so a pure-Go
+`make openstreamer` needs no Node. `osconsole`, a stdlib-only binary of the
+console repo, serves the same files standalone, with a named server list
+from `OPENSTREAMER_CONSOLE_SERVERS`, which nothing else reads. The browser
+always calls a server directly: another origin needs the server's new
+`server.api.cors` block (restart-required; with it absent every API
+response is as before). Auth is Basic, held in the tab's memory only. The
+server gained three routes, `GET /api/v1/me` (the token role reaches it),
+`/api/v1/status` and `/api/v1/events`, a Server-Sent Events feed from
+`internal/eventfeed`, the bus's second handler, with a 256-event replay
+ring. Proved by the console's e2e suite in its CI (standalone mode, axe on
+every page in both themes) and `TestConsoleSmoke` (embedded mode, in the
+pinned Playwright image, with the secret post-checks), with the console,
+eventfeed, api (`TestCORS*`, `TestEvents*`, `TestMe*`,
+`TestTokenRoleOnlyMints`), config, server (`TestServerConsole*`,
+`TestServerEvents*`, `TestServerCORS`, `TestServerReadsNoConsoleEnv`) and
+osconsolesync suites, and CI's `build-no-node` and `console-embed` jobs.
+`console-smoke` stays `continue-on-error` until the release is pinned.
+
+M6b's rulings are in its plan:
+
+- R-CN1: scope and the exit criterion, ten points (every editor job in the console, viewer reads only and the token role only mints, `osconsole` with CORS, the server picker and the slate, no secret in the browser or the server's outputs, masks round-trip, no Node to build, axe and keyboard, both smoke suites green, frozen behaviour with CORS absent).
+- R-CN2: the release build is committed under `internal/console/site/` with a four-line `console.lock` (version, URL, sha256, tree hash), synced by `osconsolesync` from a sha256 the person pinning copies; a placeholder and `version none` before the first release.
+- R-CN3: served on the API listener only (`/` 302, `/console` 301, `/console/…`), routed before the API's wrapper; GET and HEAD, no listing, 404 for a missing file, immutable `assets/`, gzip once, a generated `config.json` with no server list.
+- R-CN4: `osconsole` in the console repo, stdlib only: `-listen` (default `127.0.0.1:8090`), TLS, `-hosts` and the DNS-rebinding `Host` check on `/config.json`; no proxy, which would be SSRF.
+- R-CN5: `server.api.cors` (origins, methods, headers, expose_headers, credentials, max_age_sec), defaults and 422 rules, restart-required; `Vary: Origin` on every API response while origins are listed and no CORS header at all without; `Authorization` and `X-Requested-By` always allowed; preflight 204 or 403, never charged to the login limiter.
+- R-CN6: `OPENSTREAMER_CONSOLE_SERVERS` is `osconsole`'s only: `name=address` entries, at most 32, errors that name the entry and never the value; a typed address follows the same grammar.
+- R-CN7: Basic credentials in one module variable of the tab, `credentials: 'omit'`, `AbortSignal.timeout`; a reload signs out; `osc.prefs` holds conveniences only; idle sign-out off by default; the cleartext warning judged by the server's URL.
+- R-CN8: roles in the UI from `/me`: viewer reads, editor everything, token the Tokens page only; the server still decides.
+- R-CN9: a token exists only in the mint dialog's state and a player's own state; the preview mints 900 s with ID `console`; the browser's devtools logging is a known limit.
+- R-CN10: `GET /api/v1/me`, viewer role with `Route.Token`: name, role, streams, version and the bound media ports, never an IP or a path; play URLs are wrong behind a reverse proxy (README).
+- R-CN11: `GET /api/v1/status`, every configured and runtime stream's status in one read, sorted by name.
+- R-CN12: `GET /api/v1/events`, viewer role: `?types=`, resume by `?last_id=` or `Last-Event-ID`, a reset frame, a 15 s keep-alive, 16 feeds and 4 per user, a slow client cut; in the browser one feed per (server, user) shared over a Web Lock and a `BroadcastChannel`.
+- R-CN13: the pages and what each reads and writes; users edited in the config editor with PBKDF2 in the browser; inherited units, template changes and saves with their confirms.
+- R-CN14: the frontend stack: 13 runtime and 16 dev npm packages at exact versions, no UI kit, Node 24 LTS, hash routing, generated API types, a bundle budget, `check-forbidden`.
+- R-CN15: the design, "the broadcast slate": the slate header, tally lamps (shape, colour and word), the palette and type, the rundown dashboard.
+- R-CN16: WCAG 2.1 AA, keyboard only, axe on every page in both themes.
+- R-CN17: CI in both repos: the console's `verify`, `go`, `e2e` and `release`; the server's `build-no-node`, `console-embed` and `console-smoke`.
+- R-CN18: console releases `v2.MINOR.PATCH` (`-rc.N` first), one pinned exactly by the server; MIT.
+- R-CN19: the same security headers in both modes: the CSP, `X-Frame-Options`, `Referrer-Policy`, `nosniff`, `Cross-Origin-Opener-Policy`.
+- R-CN20: MSE first (hls.js, dash.js), native `<video src>` only without MSE and only for an open stream; Task 0 chose Playwright's bundled Chromium in `mcr.microsoft.com/playwright:v1.65.1-noble`, amd64.
+
+Facts the code settled, where they correct the plan's text (the plan file
+is left as reviewed):
+
+- **Playwright's fake clock does fire `AbortSignal.timeout`.** R4-4 and
+  R-CN7 assumed it did not. Production is unaffected, and the watchdog
+  e2e runs on the real clock.
+- **R-CN20's "Firefox is not the fallback" reason** was contradicted by
+  Task 0's data: Firefox 159 plays H.264/AAC through MSE (P1 to P3). The
+  rule stands for its other reasons.
+- **R-CN7's sign-in copy gained a hedged hint for an https page and an
+  http server:** "Safari blocks that… Otherwise, add the origin to
+  cors.origins…". WebKit blocks an https page calling an http server even
+  on loopback, where Chromium and Firefox allow it.
+
+Out of M6b:
+
+| Item | Where |
+|---|---|
+| A proxy in `osconsole` | Not planned (R-CN4) |
+| Live reload of `server.api.cors` | Not planned (R-CN5: restart-required, as all of `server`) |
+| A server-side console session (cookie or token); staying signed in across reloads | Not planned (R-CN7, the user's ruling) |
+| A named server list in the embedded console | Not planned (the user's decision: `osconsole` only) |
+| Templates and users routes in the API | Backlog (M6.5 R-TP5); the config editor covers them |
+| A conditional create of a stream (`If-None-Match: *` on `PUT /streams/{n}`) | Backlog |
+| Playing HTTP-TS, RTMP, RTSP or SRT in the browser | Not possible natively: their URLs are shown |
+| VOD file download and preview | Backlog |
+| A container image of `osconsole` | Backlog |
+| Translating the UI (it is English) | Backlog |
+| The API's forwarded client address behind a proxy; play URLs behind a proxy | Backlog (README) |
+| `/docs` beside `/console/` | M6c |
+
+What M6t, M6c and M7 start from is the M6b plan's "Hand-over": M6t
+keeps `internal/e2e/console_test.go`, named by feature, and its opt-in
+env (`OS_CONSOLE_SMOKE`, `OS_CONSOLE_SMOKE_SITE`); M6c adds `/docs` beside
+`/console/` as one more prefix in `internal/server/console.go`'s
+`apiHandler`, and its docs cover the console's pages, the
+`server.api.cors` block, `osconsole` and its env grammar, and what the
+browser keeps; M7's soak plan gets a row for a console tab open on the
+rundown for 24 h with idle sign-out Off (bounded memory, one `/events`
+connection, one reset after a server restart). The "redact hardening"
+backlog stays open (M6b deferred minors below): rare pre-existing URL
+forms, none of which the server emits today.
 
 M2 is split in three parts:
 
@@ -4188,6 +4289,24 @@ wordings). Accepted by the reviews and left as they are:
   URL in a `last_error` goes through `logging.Scrub`; other host paths a
   stream-level error might carry (a child's last word) were not traced,
   beyond the transcoder's path.
+
+#### M6b deferred minors
+
+- **Redact hardening** (found by the review of M6b's redact fixes; each
+  form is older than those fixes, and the server emits none of them
+  today): a full-width colon or slash in a URL
+  (`rtsp：//u:pw@cam`); a double-escaped nested URL (`%253A`);
+  `srt:?passphrase=` and `rtsp:/u:pw@h` in config notes and comments; a
+  passphrase that holds a space, and a no-break space after an RTMP key,
+  in `logging.Scrub`; `?streamName=` not yet a secret name; slow nested
+  RTMP chains (`config.Mask` of a 4 MiB config could take about a
+  minute); a password whose second half is a URL with a scheme of its own
+  (`rtsp://u:pw a://x@cam/s`: closing it would also hide the first of two
+  plain URLs, which needs a decision); a `%q`-quoted tab or no-break space
+  before a nested RTMP key, and `+` as a separator after one; a `://` in
+  an authority whose host ends in `:`; an `@` on the next line (by
+  design); and two views that differ on a URL value that does not parse,
+  with no secret shown.
 
 ### Carried from M1
 

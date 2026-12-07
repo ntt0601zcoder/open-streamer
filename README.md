@@ -84,9 +84,11 @@ All configuration is one YAML file. Start from
 which documents every key. Besides `version: 1` it has eight sections:
 
 - `server`: the listeners (`http`, `api`, `rtmp`, `rtsp`, `srt`), their TLS
-  siblings and the certificate ([TLS](#tls)), their apps, the transcoder
-  binary, the assets directory and logging. A change here needs a restart:
-  until then it is reported as `restart_required`.
+  siblings and the certificate ([TLS](#tls)), their apps, the origins
+  that may call the API from a browser (`api.cors`,
+  [`server.api.cors`](#serverapicors)), the transcoder binary, the assets
+  directory and logging. A change here needs a restart: until then it is
+  reported as `restart_required`.
 - `users`: the API's users, each a `name`, a `role`, a password hash and,
   optionally, the `streams` it may mint play tokens for.
 - `vod`: the [VOD mounts](#vod-library), named directories whose video
@@ -113,8 +115,8 @@ and publish sessions and `/metrics`. An `editor` also writes, reads and
 writes the config file through the API, kicks sessions, mints play and
 publish tokens and reaches pprof. A `token` user mints play tokens and does
 nothing else: it gets 403 on
-every route but `POST /api/v1/streams/{name}/token`, and only the open
-`/healthz` answers it. It is the account for a backend that hands out tokens,
+every route but `POST /api/v1/streams/{name}/token`, its own
+`GET /api/v1/me` and the open `/healthz`. It is the account for a backend that hands out tokens,
 so that the backend never holds an editor's password
 ([Play tokens](#play-tokens)). Nobody is ever shown a secret ([Secrets](#secrets)).
 A user of any role may have `streams: [cam1, cam2]`, the only streams it may
@@ -295,32 +297,9 @@ applies to the media outputs only.
 
 **Cross-origin requests.** A page served from another origin, such as a
 standalone console, may call the API only from an origin listed in
-`server.api.cors`. It is off by default, and like every `server` key it
-takes a restart:
-
-```yaml
-server:
-  api:
-    cors:
-      origins: [http://127.0.0.1:8090]          # empty or absent: CORS off
-      methods: [GET, HEAD, PUT, DELETE, POST]   # the default
-      headers: [Authorization, If-Match, If-None-Match, Content-Type]  # the default
-      expose_headers: [ETag, Retry-After]       # the default is [ETag]
-      credentials: false                        # the default
-      max_age_sec: 600                          # the default; 0 to 86400
-```
-
-With `origins` empty no response carries a `Vary` or an `Access-Control-*`
-header. With origins listed, every API response has `Vary: Origin`, and a
-request whose `Origin` is listed (compared exactly; `*` alone allows any)
-gets `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers`, on
-every status, a 401 and a 429 included. A request from any other origin is
-served as before, without them. A preflight needs no credentials: it is
-answered 204 with the methods, the headers (`Authorization` and
-`X-Requested-By` are always added) and `Access-Control-Max-Age`, or 403
-`forbidden` from an origin that is not listed. Add `Retry-After` to
-`expose_headers` for a standalone console: without it the page cannot read
-how long a 429, or the 503 of a full event feed, asks it to wait.
+`server.api.cors`. It is off by default, and then no API response carries
+a `Vary` or an `Access-Control-*` header. The block, key by key, is in
+[`server.api.cors`](#serverapicors).
 
 Create or replace a stream, served on every output:
 
@@ -339,10 +318,14 @@ is empty) is refused with 422 `invalid_spec`: turn the output off, or set the
 listener and restart. `GET /api/v1/streams/cam1/status` shows its state;
 `DELETE /api/v1/streams/cam1` removes it.
 
-The stream routes at a glance:
+The stream routes at a glance, with the three the [console](#the-console)
+starts from:
 
 | Route | Role | |
 |---|---|---|
+| `GET /api/v1/me` | viewer, and the `token` role | `{"name","role","streams","version","endpoints"}`: who signed in, the role, its `streams` list (`null` without one, which means every stream; always `null` for a viewer, who cannot mint), the server's version, and the ports the media listeners that are on are bound to, with the apps ([Play URLs behind a reverse proxy](#play-urls-behind-a-reverse-proxy)) |
+| `GET /api/v1/status` | viewer | `{"streams":[…]}`: the status of every configured and runtime stream in one read, each as `/streams/{name}/status` gives it, sorted by name |
+| `GET /api/v1/events` | viewer | the server's events, live, as Server-Sent Events ([The live event feed](#the-live-event-feed)) |
 | `GET /api/v1/streams` | viewer | `{"streams":[…],"runtime":[…]}`: the config's streams as written, and the [runtime streams](#runtime-streams) (`name`, `template`, `since`), each by name |
 | `GET /api/v1/streams/{name}` | viewer | the stream as written, with an `ETag`; 404 for a runtime stream |
 | `GET /api/v1/streams/{name}/resolved` | viewer | the document the stream runs, its [template](#templates)'s parts filled in, for a configured or a runtime stream; no `ETag` |
@@ -431,6 +414,268 @@ config file changed on disk; reload first"), so neither side overwrites the
 other. An invalid file at reload keeps the running config; the error is in the
 log and in `GET /api/v1/config/status`. A file that cannot be read at reload,
 or whose mode is no longer 0600, is 409 `config_unreadable` with the reason.
+
+### The console
+
+The server carries a web console and serves it at `/console/` on the API
+listener. Open the API's address in a browser: with the default
+`server.api.listen` that is `http://127.0.0.1:8081/`, and `/` redirects to
+`/console/`. The console covers the streams (each as written and as
+resolved), the runtime streams, sessions, tokens, the DVR timeline, assets
+and VOD files, the config file with its templates and users, live events,
+webhooks and metrics.
+
+The console is built in its own repository,
+[open-streamer-console](https://github.com/ntt0601zcoder/open-streamer-console)
+(branch `v2`). Its README covers the pages, `osconsole` and development.
+This section covers what the server does for it.
+
+It is served on `server.api.listen` and `server.api.tls_listen` only,
+never on the media listener. The page and the API share an origin, so it
+needs no CORS. To reach it from another machine, use
+`server.api.tls_listen`: on the plain listener the password crosses the
+network in clear ([The API](#the-api)).
+
+What the API listener answers besides the API:
+
+- `GET /` is a 302 to `/console/`, and `/console` a 301 to `/console/`.
+- `/console/` is the page, and `/console/<file>` the console's files.
+  `/console/config.json` is
+  `{"mode":"embedded","version":"<console version>"}`: the embedded
+  console has no list of servers.
+- Only `GET` and `HEAD` are answered (405 otherwise). There is no
+  directory listing, and a missing file is a 404, never the page.
+- Files under `assets/` are cached for a year (`immutable`); the page and
+  `config.json` are `no-cache`. Text files are sent gzipped when the
+  browser asks for it.
+- Every answer carries a `Content-Security-Policy` (`script-src 'self'`,
+  `frame-ancestors 'none'` and the rest), `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and
+  `Cross-Origin-Opener-Policy: same-origin`.
+- These paths are not API requests: they need no login, are not logged
+  and are not counted in the API's request metrics. The page asks for a
+  login itself.
+
+#### Signing in
+
+Sign in with a user of the config's `users`. The console sends it as HTTP
+Basic auth, as `curl -u` does, and calls `GET /api/v1/me` to learn the
+user's role, the streams it may mint for and the media ports.
+
+The password lives in the tab's memory only. Reloading or closing the tab
+signs out, and each tab signs in on its own. The browser keeps one
+`localStorage` key, `osc.prefs`, with conveniences only: the last server
+address and user name, up to 5 typed addresses, the theme and the idle
+setting. It never holds a password, a header value or a token. Sign-out
+after a time without activity is off by default; Settings turns it on for
+that browser.
+
+The console shows each role only what it can do. The server still decides
+every request, and a 403 reads "Your role (viewer) can't do this."
+
+| Role | In the console |
+|---|---|
+| `viewer` | Every page that reads. No write control is shown. |
+| `editor` | Everything: streams, the config file, kicks, uploads, tokens. |
+| `token` | The Tokens page only. It mints play tokens and reads its own `/api/v1/me`, nothing else. |
+
+#### Another server
+
+The login page offers **This server**, the page's own origin, the
+addresses you typed recently, and **Other address…**, where you type
+another server's API address as `[http://|https://]host:port`. The host
+is an IPv4 address, an IPv6 address in brackets or a DNS name; the port is
+required; `http://` is the default. The browser then calls that server directly, so it
+must list this page's origin in its
+[`server.api.cors.origins`](#serverapicors). For a console opened at
+`http://10.0.0.5:8081/console/`, that server lists:
+
+```yaml
+server:
+  api:
+    cors:
+      origins: [http://10.0.0.5:8081]
+```
+
+Switching server signs out first. The slate at the top of every page
+shows the server and the user, with the role.
+
+#### `osconsole`, the standalone console
+
+`osconsole` is a small Go binary from the console repository. It serves
+the same console on its own address (`127.0.0.1:8090` by default) and
+offers a named list of servers, read from `OPENSTREAMER_CONSOLE_SERVERS`:
+
+```sh
+OPENSTREAMER_CONSOLE_SERVERS='edge-1=192.0.2.10:8081,edge-2=https://edge-2.example.net:8444' \
+  ./osconsole
+```
+
+Only `osconsole` reads that variable. `openstreamer` reads no console
+variable, and its embedded console has no list. Each server picked in
+`osconsole` must list its origin, here `http://127.0.0.1:8090`, in
+`server.api.cors.origins`, and restart. `osconsole` has no proxy: the
+browser calls each server itself. Its flags, the list's grammar, `-hosts`
+and its releases are in the console repository's README.
+
+#### `server.api.cors`
+
+`server.api.cors` lists the origins whose pages may call the API from a
+browser: a standalone console, or another server's embedded one. It is
+off by default. Like every `server` key, a change takes a restart.
+
+```yaml
+server:
+  api:
+    cors:
+      origins: [http://127.0.0.1:8090]          # empty or absent: CORS off
+      methods: [GET, HEAD, PUT, DELETE, POST]   # the default
+      headers: [Authorization, If-Match, If-None-Match, Content-Type]  # the default
+      expose_headers: [ETag, Retry-After]       # the default is [ETag]
+      credentials: false                        # the default
+      max_age_sec: 600                          # the default; 0 to 86400
+```
+
+| Key | Value | Default |
+|---|---|---|
+| `origins` | At most 16 origins, none repeated. Each is `*` or `scheme://host[:port]` exactly as a browser sends it in `Origin`: `http` or `https`, a lower-case host, an IPv4 address as a dotted quad, an IPv6 address in brackets, no default port, and no path (not even `/`), query, fragment or user name. `*` allows any origin and goes alone | none: CORS off |
+| `methods` | The methods a preflight allows: only the API's, `GET`, `HEAD`, `PUT`, `DELETE` and `POST`, as written, none repeated | all five |
+| `headers` | The request headers a preflight allows: header names, none repeated ignoring case. `Authorization` and `X-Requested-By` are always added, whatever the list holds: every protected route needs the first, and every write the second | `Authorization`, `If-Match`, `If-None-Match`, `Content-Type` |
+| `expose_headers` | The response headers a page may read | `ETag` |
+| `credentials` | `true` lets a page send the browser's own cookies or remembered login. Refused with `*`. The console never needs it | `false` |
+| `max_age_sec` | How long a browser caches a preflight, 0 to 86400; 0 means not at all | 600 |
+
+An empty or absent list takes its default. An origin spelled another way
+than a browser sends it is refused with the one to write:
+`server.api.cors.origins[0]: write it as scheme http, host 127.0.0.1, port 8090`.
+
+**Add `Retry-After` to `expose_headers`** for a console on another origin,
+as the example does. Without it, the page cannot read how long a 429 asks
+it to wait, and a full event feed (503) is told from other 503s only by
+the body's text.
+
+What the API sends:
+
+- **CORS off** (`origins` empty or absent): no response has a `Vary` or an
+  `Access-Control-*` header. The API answers exactly as it did before the
+  block existed.
+- **CORS on:** every API response has `Vary: Origin`, also to a request
+  with no `Origin` or one that is not listed. A request whose `Origin` is
+  listed (compared as a string; `*` allows any) gets
+  `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers`, and
+  `Access-Control-Allow-Credentials: true` with `credentials`, on every
+  status, a 401 and a 429 included, so the page can read the error. A
+  request from any other origin is served without them.
+- **A preflight** (`OPTIONS` with `Access-Control-Request-Method`) needs no
+  login. From a listed origin it is a 204 with
+  `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers` and
+  `Access-Control-Max-Age`; from any other, a 403 `forbidden`, "this
+  origin is not in server.api.cors.origins". Either way it is counted
+  under the route `preflight`, and never against the login limits.
+
+#### Local Network Access and https pages
+
+- **Local Network Access.** Chrome may ask the user once before a page on
+  a public address (`https://console.example.net`) reaches a server on a
+  private or loopback address. Allow it. When a preflight asks for it
+  (`Access-Control-Request-Private-Network: true`), a listed origin also
+  gets `Access-Control-Allow-Private-Network: true`.
+- **An https page and an http server.** A console served over https
+  cannot call a non-loopback `http://` server: browsers block it as
+  mixed content, and the console refuses it before trying. Serve that
+  server's API over `server.api.tls_listen`. Loopback is the exception in
+  Chromium and Firefox, which let an https page call
+  `http://127.0.0.1:8081`. Safari does not: WebKit blocks it even on
+  loopback.
+
+#### The live event feed
+
+`GET /api/v1/events` (viewer) sends the server's events as they happen,
+as Server-Sent Events. Each event is the same JSON a webhook receives
+([Events](#events)):
+
+```sh
+curl -N -u ops 'http://127.0.0.1:8081/api/v1/events?types=stream.*,input.switched'
+```
+
+```text
+id: 6f1c2a9e04b3d7a1-42
+event: input.switched
+data: {"version":1,"id":"6f1c2a9e04b3d7a1-42","seq":42,…}
+
+```
+
+- **`types`** is a comma list of types and families, as a webhook's
+  `events` takes them, at most 64. The default `*` leaves out the opt-in
+  `session.*`. A bad entry is 400 `bad_request`, which names its position
+  and never quotes it.
+- **Resuming.** Send the last ID you read as `?last_id=` or as the
+  `Last-Event-ID` header; the query wins when both are sent. The server
+  holds the last 256 events of this run and sends those after that ID
+  first. When the ID is from an earlier run, or older than the oldest event
+  held, or one the server cannot place, the first frame is a reset instead, `event: reset` with
+  `data: {}` and no `id`: fetch everything again.
+- **Keep-alive.** A comment line, `: keep-alive`, every 15 s. The response
+  has `Cache-Control: no-store` and `X-Accel-Buffering: no`, so a proxy
+  such as nginx does not buffer it.
+- **Limits.** At most 16 feeds are open, 4 per user. Beyond that the
+  answer is 503 `unavailable`, "too many event feeds are open", with
+  `Retry-After: 5`.
+- **A slow reader** whose 256-frame buffer is full is cut, and resumes from
+  the last ID it read. Publishing never waits on a feed.
+- **A feed ends** at the next keep-alive after the config's `users`
+  change (sign in again), and when the server stops.
+
+Two series count the feeds, on `/metrics`:
+
+- `openstreamer_event_feed_subscribers`: the feeds open now;
+- `openstreamer_event_feed_overflows_total`: the feeds cut because their
+  buffer was full.
+
+#### Play URLs behind a reverse proxy
+
+The console builds play, publish and DVR URLs from two parts: the host of
+the server address you signed in to, and the ports in `/me`'s
+`endpoints`, which are the ports the media listeners are bound to. That
+is right when players reach the media listeners on the API's host. It is
+wrong when the API is behind a reverse proxy, or when the media listener
+binds another interface than the API (the API on `127.0.0.1:8081`, the
+media on a public address). Then the URLs shown, and the in-page player,
+use the wrong host or port: fix them by hand when you copy a URL. There is
+no setting for a public media address yet (it is in the backlog).
+
+#### The pinned build
+
+`openstreamer` embeds one release of the console, committed under
+`internal/console/site/` and pinned by `internal/console/console.lock`:
+four lines, its `version`, the release tarball's `url`, the tarball's
+`sha256` and the `tree` hash of `site/`. So `make openstreamer` needs no
+Node, no npm and no network. `make test` proves that `site/` matches the
+lock (`TestSiteMatchesLock`). Until a release is pinned the lock reads
+`version none`, and `/console/` serves a placeholder page.
+
+| Target | What it does |
+|---|---|
+| `make console-sync VERSION=v2.0.0 SHA256=<hex>` | Downloads the release, checks it against the sha256 copied from the release's `SHA256SUMS`, and replaces `site/` and the lock. Commit both. |
+| `make console-check` | Checks `site/` against the lock and, for a release, the lock against the published tarball (it downloads it). CI's `console-embed` job runs it. |
+| `make console-dev CONSOLE_DIR=<checkout>` | Installs the `site/` built in a console checkout as version `dev`, to try an unreleased console. Never commit a dev lock. |
+| `make console-smoke CONSOLE_DIR=<checkout>` | Runs the console's Playwright suite against a fresh in-process server, in embedded mode, in the pinned Playwright image (Docker needed). |
+
+`make console-smoke` takes a checkout of the console's `v2` and never
+writes to it; `CONSOLE_DIR` defaults to `../open-streamer-console`. While
+the lock is not a release, it first builds the checkout's `site/` in
+`node:<.nvmrc>-bookworm`. It runs `TestConsoleSmoke` in `internal/e2e`
+with two variables, which a direct `go test` run can set too:
+
+- `OS_CONSOLE_SMOKE`: the console checkout. Without it the test is
+  skipped.
+- `OS_CONSOLE_SMOKE_SITE`: a built `site/` to serve in place of the
+  embedded one.
+
+In CI, `build-no-node` builds the server in a container with no Node,
+`console-embed` runs the same check as `make console-check`, and `console-smoke`
+runs the smoke test. `console-smoke` is `continue-on-error` until a
+release is pinned.
 
 ### TLS
 
@@ -994,7 +1239,8 @@ versioned JSON objects, and delivers them to the **targets** of the config's
 `webhooks` section: HTTP receivers and local files. Publishing never waits:
 no stream, edit or API call waits on a target. A target that is slow or
 down holds and drops events in its own queue, counted, and never delays
-another target.
+another target. The same events also go, live, to the API's event feed
+([The live event feed](#the-live-event-feed)).
 
 ```yaml
 webhooks:
@@ -1761,8 +2007,9 @@ users:
 
 Without `streams`, or with `streams:` and no value (null), a user may mint
 for every stream; `streams: []` is refused. It can mint play tokens for `cam1` and
-`cam2` and do nothing else (a publish token is 403): every other route,
-the viewer's reads, `/metrics` and the OpenAPI document included, is 403.
+`cam2` and do nothing else (a publish token is 403): every other route
+but its own `GET /api/v1/me`, the viewer's reads, `/metrics` and the
+OpenAPI document included, is 403.
 Its logins go through the same limits as every user's.
 `sessions.max_token_ttl_sec` caps every mint, its own included. Mints are
 counted per user in `openstreamer_tokens_minted_total{user}`; past 256 user
