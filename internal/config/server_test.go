@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
@@ -390,10 +392,165 @@ func flowList(vs ...string) string {
 	return "[" + strings.Join(q, ", ") + "]"
 }
 
-const notOrigin = " is not an origin: write * or scheme://host[:port], with http or https and no path, query or credentials"
+// The fixed prose of R-CN5's refusals.
+const (
+	notOrigin = " is not an origin: write *, or a scheme (http or https), a host and an optional port, with no path, query or credentials"
+	notMethod = " is not a method of the API (GET, HEAD, PUT, DELETE, POST)"
+	notToken  = " is not a header name (an RFC 7230 token)"
+)
+
+// corsRow is one refused server.api.cors block: the texts Parse returns,
+// and, when the block holds one, a secret no text may show.
+type corsRow struct {
+	block  string
+	want   []string
+	secret string
+}
+
+// originRows are the refusals of single origins, each at origins[0].
+func originRows() []corsRow {
+	rows := []corsRow{}
+	one := func(v, want, secret string) {
+		rows = append(rows, corsRow{"{origins: " + flowList(v) + "}", []string{"server.api.cors.origins[0]: " + want}, secret})
+	}
+	// Quoted: no "://" and no '@'.
+	for _, v := range []string{"null", "h", "//h", "", "h:8090", "*.example", "http:h"} {
+		one(v, strconv.Quote(v)+notOrigin, "")
+	}
+	// Withheld: what logging.Scrub would read as a URL.
+	for _, v := range []string{
+		"http://h/", "http://h/x", "http://h?x", "http://h?", "http://h#f", "ftp://h", "http://h:0",
+		"http://h:65536", "http://", "http://h x", "http://[fe80::1%25eth0]", "http://[::ffff:127.0.0.1]",
+		"http://[127.0.0.1]", "http://é.example", "http://h%41", "HTTP://h/",
+		// Labels that end in a number but are no IPv4 address.
+		"http://h.1", "http://h.0x", "http://1.2.3.4.5", "http://256.0.0.1", "http://1.2.3.08", "http://0x100000000",
+		"http://1.16777216", "http://4294967296",
+	} {
+		one(v, "the value"+notOrigin, "")
+	}
+	// Withheld: a userinfo, with or without a scheme.
+	for _, c := range [][2]string{
+		{"http://u@h", ""},
+		{"http://admin:hunter2@h", "hunter2"},
+		{"admin:hunter2@h", "hunter2"},
+		{"https://tok-9@h.example:8443", "tok-9"},
+	} {
+		one(c[0], "the value"+notOrigin, c[1])
+	}
+	// Another spelling: the canonical one by its parts.
+	for _, c := range [][2]string{
+		{"HTTP://h", "scheme http, host h, no port"},
+		{"http://H.example", "scheme http, host h.example, no port"},
+		{"https://h:443", "scheme https, host h, no port"},
+		{"http://h:80", "scheme http, host h, no port"},
+		{"http://h:080", "scheme http, host h, no port"},
+		{"http://h:08090", "scheme http, host h, port 8090"},
+		{"http://h:", "scheme http, host h, no port"},
+		{"http://[::0001]:8090", "scheme http, host [::1], port 8090"},
+		{"http://[0:0:0:0:0:0:0:1]", "scheme http, host [::1], no port"},
+		{"http://h#", "scheme http, host h, no port"},
+		// IPv4 in the spellings a browser reads.
+		{"http://127.1", "scheme http, host 127.0.0.1, no port"},
+		{"http://0x7f.0.0.1:8090", "scheme http, host 127.0.0.1, port 8090"},
+		{"http://0X7F.0.0.1", "scheme http, host 127.0.0.1, no port"},
+		{"http://2130706433", "scheme http, host 127.0.0.1, no port"},
+		{"http://127.000.000.001", "scheme http, host 127.0.0.1, no port"},
+		{"http://0177.0.0.1", "scheme http, host 127.0.0.1, no port"},
+		{"http://127.0.0.1.", "scheme http, host 127.0.0.1, no port"},
+		{"http://0x", "scheme http, host 0.0.0.0, no port"},
+		{"http://10.0x10000", "scheme http, host 10.1.0.0, no port"},
+	} {
+		one(c[0], "write it as "+c[1], "")
+	}
+	return rows
+}
+
+// listRows are the refusals of whole lists and of a pair of keys.
+func listRows() []corsRow {
+	many := make([]string, 0, 17)
+	for i := range 17 {
+		many = append(many, "http://h:"+strconv.Itoa(8000+i))
+	}
+	return []corsRow{
+		{"{origins: " + flowList("http://h", "https://h", "http://h") + "}", []string{"server.api.cors.origins[2]: repeats origins[0]"}, ""},
+		{"{origins: " + flowList("http://h", "https://c.example:8443", "https://c.example:8443") + "}", []string{"server.api.cors.origins[2]: repeats origins[1]"}, ""},
+		{"{origins: " + flowList(many...) + "}", []string{"server.api.cors.origins: at most 16 origins"}, ""},
+		{"{origins: " + flowList("http://h", "*") + "}", []string{`server.api.cors.origins: "*" must be the only origin`}, ""},
+		{`{origins: ["*"], credentials: true}`, []string{`server.api.cors.credentials: cannot be true while origins holds "*"`}, ""},
+		{"{methods: [GET, PUT, GET]}", []string{`server.api.cors.methods[2]: "GET" repeats methods[0]`}, ""},
+		{"{max_age_sec: -1}", []string{"server.api.cors.max_age_sec: 0 to 86400"}, ""},
+		{"{max_age_sec: 86401}", []string{"server.api.cors.max_age_sec: 0 to 86400"}, ""},
+	}
+}
+
+// methodRows are the refusals of single methods, each at methods[1].
+func methodRows() []corsRow {
+	rows := make([]corsRow, 0, 10)
+	for _, c := range [][3]string{
+		{"PATCH", `"PATCH"`, ""},
+		{"get", `"get"`, ""},
+		{"TRACE", `"TRACE"`, ""},
+		{"OPTIONS", `"OPTIONS"`, ""},
+		{"", `""`, ""},
+		{" GET", `" GET"`, ""},
+		{"GET POST", "the value", ""},
+		{"GET:1", "the value", ""},
+		{"token=tok-6", "the value", "tok-6"},
+		{"Authorization: Bearer tok-7", "the value", "tok-7"},
+	} {
+		rows = append(rows, corsRow{"{methods: " + flowList("GET", c[0]) + "}", []string{"server.api.cors.methods[1]: " + c[1] + notMethod}, c[2]})
+	}
+	return rows
+}
+
+// headerRows are the refusals of the header name list key, each at
+// key[0] but the repeat.
+func headerRows(key string) []corsRow {
+	rows := []corsRow{}
+	for _, c := range [][3]string{
+		{"", `""`, ""},
+		{"é", `"é"`, ""},
+		{"(x)", `"(x)"`, ""},
+		{"a/b", `"a/b"`, ""},
+		{`a"b`, `"a\"b"`, ""},
+		{" X", `" X"`, ""},
+		// A ':', a '=' or white space after the first word: withheld.
+		{"X Bad", "the value", ""},
+		{"a:b", "the value", ""},
+		{"a\tb", "the value", ""},
+		{"X-A ", "the value", ""},
+		{"Authorization: Bearer eyJhbGciOi.abc.def", "the value", "eyJhbGciOi"},
+		{"X-Api-Key: s3cr3tvalue", "the value", "s3cr3tvalue"},
+		{"Cookie: sid=abc123", "the value", "abc123"},
+		{"password=hunter2", "the value", "hunter2"},
+	} {
+		rows = append(rows, corsRow{"{" + key + ": " + flowList(c[0]) + "}", []string{"server.api.cors." + key + "[0]: " + c[1] + notToken}, c[2]})
+	}
+	return append(rows, corsRow{
+		"{" + key + ": [If-Match, ETag, if-match]}", []string{"server.api.cors." + key + `[2]: "if-match" repeats ` + key + "[0]"}, "",
+	})
+}
+
+// allCORSRows are every refusal row of the block.
+func allCORSRows() []corsRow {
+	rows := slices.Concat(originRows(), listRows(), methodRows())
+	return slices.Concat(rows, headerRows("headers"), headerRows("expose_headers"))
+}
+
+// checkRows parses each row and compares its texts.
+func checkRows(t *testing.T, rows []corsRow) {
+	t.Helper()
+	for _, r := range rows {
+		got, _ := corsErrs(t, r.block)
+		assert.Equal(t, r.want, got, r.block)
+	}
+}
 
 func TestCORSOrigins(t *testing.T) {
-	for _, v := range []string{"*", "http://127.0.0.1:8090", "https://console.example", "http://[::1]:8090", "https://c.example:8443", "http://h_x.example"} {
+	for _, v := range []string{
+		"*", "http://127.0.0.1:8090", "https://console.example", "http://[::1]:8090", "https://c.example:8443",
+		"http://h_x.example", "http://h.example.", "http://10.0.0.1", "http://1x", "http://[::1]:443", "http://0x-a.example",
+	} {
 		got, c := corsErrs(t, "{origins: "+flowList(v)+"}")
 		assert.Nil(t, got, v)
 		assert.Equal(t, []string{v}, c.Origins, v)
@@ -401,64 +558,20 @@ func TestCORSOrigins(t *testing.T) {
 	got, c := corsErrs(t, "{origins: "+flowList("http://127.0.0.1:8090", "https://console.example", "http://[::1]:8090")+"}")
 	assert.Nil(t, got)
 	assert.Len(t, c.Origins, 3)
-
-	for _, c := range []struct{ v, want string }{
-		{"null", `"null"` + notOrigin},
-		{"http://h/", `"http://h/"` + notOrigin},
-		{"http://h/x", `"http://h/x"` + notOrigin},
-		{"HTTP://h", `write "http://h"`},
-		{"http://H.example", `write "http://h.example"`},
-		{"https://h:443", `write "https://h"`},
-		{"http://h:80", `write "http://h"`},
-		{"http://h:080", `write "http://h"`},
-		{"http://h:08090", `write "http://h:8090"`},
-		{"http://h:", `write "http://h"`},
-		{"http://[::0001]:8090", `write "http://[::1]:8090"`},
-		{"http://[0:0:0:0:0:0:0:1]", `write "http://[::1]"`},
-		{"http://u@h", `"http://u@h"` + notOrigin},
-		{"http://u:p@h", `"http://u:p@h"` + notOrigin},
-		{"http://h?x", `"http://h?x"` + notOrigin},
-		{"http://h?", `"http://h?"` + notOrigin},
-		{"http://h#f", `"http://h#f"` + notOrigin},
-		{"ftp://h", `"ftp://h"` + notOrigin},
-		{"http://h:0", `"http://h:0"` + notOrigin},
-		{"http://h:65536", `"http://h:65536"` + notOrigin},
-		{"http://", `"http://"` + notOrigin},
-		{"http:h", `"http:h"` + notOrigin},
-		{"//h", `"//h"` + notOrigin},
-		{"h", `"h"` + notOrigin},
-		{"", `""` + notOrigin},
-		{"http://[fe80::1%25eth0]", `"http://[fe80::1%25eth0]"` + notOrigin},
-		{"http://[::ffff:127.0.0.1]", `"http://[::ffff:127.0.0.1]"` + notOrigin},
-		{"http://[127.0.0.1]", `"http://[127.0.0.1]"` + notOrigin},
-		{"http://é.example", `"http://é.example"` + notOrigin},
-		{"http://h%41", `"http://h%41"` + notOrigin},
-		{"http://h x", `"http://h x"` + notOrigin},
-	} {
-		got, _ := corsErrs(t, "{origins: "+flowList(c.v)+"}")
-		assert.Equal(t, []string{"server.api.cors.origins[0]: " + c.want}, got, c.v)
-	}
-
-	// Only the value is quoted, cut as every quoted value is.
-	long := "http://" + strings.Repeat("a", 100) + "/"
-	got, _ = corsErrs(t, "{origins: "+flowList(long)+"}")
-	require.Len(t, got, 1)
-	assert.Equal(t, "server.api.cors.origins[0]: "+spec.Quote(long)+notOrigin, got[0])
-
-	got, _ = corsErrs(t, "{origins: "+flowList("http://h", "https://h", "http://h")+"}")
-	assert.Equal(t, []string{`server.api.cors.origins[2]: "http://h" is repeated`}, got)
-
-	many := make([]string, 0, 17)
-	for i := range 17 {
+	many := make([]string, 0, 16)
+	for i := range 16 {
 		many = append(many, "http://h:"+strconv.Itoa(8000+i))
 	}
 	got, _ = corsErrs(t, "{origins: "+flowList(many...)+"}")
-	assert.Equal(t, []string{"server.api.cors.origins: at most 16 origins"}, got)
-	got, _ = corsErrs(t, "{origins: "+flowList(many[:16]...)+"}")
 	assert.Nil(t, got)
 
-	got, _ = corsErrs(t, "{origins: "+flowList("http://h", "*")+"}")
-	assert.Equal(t, []string{`server.api.cors.origins: "*" must be the only origin`}, got)
+	checkRows(t, originRows())
+	checkRows(t, listRows()[:4])
+
+	// A quoted value is cut as every quoted value is.
+	long := strings.Repeat("a", 100)
+	got, _ = corsErrs(t, "{origins: "+flowList(long)+"}")
+	assert.Equal(t, []string{"server.api.cors.origins[0]: " + spec.Quote(long) + notOrigin}, got)
 
 	// Empty and absent are CORS off.
 	got, c = corsErrs(t, "{origins: []}")
@@ -483,14 +596,8 @@ func TestCORSMethods(t *testing.T) {
 	got, c = corsErrs(t, "{methods: [POST]}")
 	assert.Nil(t, got)
 	assert.Equal(t, []string{"POST"}, c.Methods)
-
-	const of = " is not a method of the API (GET, HEAD, PUT, DELETE, POST)"
-	for _, m := range []string{"PATCH", "get", "TRACE", "OPTIONS", ""} {
-		got, _ := corsErrs(t, "{methods: "+flowList("GET", m)+"}")
-		assert.Equal(t, []string{"server.api.cors.methods[1]: " + strconv.Quote(m) + of}, got, m)
-	}
-	got, _ = corsErrs(t, "{methods: [GET, PUT, GET]}")
-	assert.Equal(t, []string{`server.api.cors.methods[2]: "GET" is repeated`}, got)
+	checkRows(t, methodRows())
+	checkRows(t, listRows()[5:6])
 }
 
 func TestCORSHeaders(t *testing.T) {
@@ -504,14 +611,25 @@ func TestCORSHeaders(t *testing.T) {
 		got, c := corsErrs(t, "{"+key+": [X-Requested-By, If-Match, \"!#$%&'*+.^_`|~09Az-\"]}")
 		assert.Nil(t, got, key)
 		assert.Equal(t, []string{"X-Requested-By", "If-Match", "!#$%&'*+.^_`|~09Az-"}, pick(c), key)
+		checkRows(t, headerRows(key))
+	}
+}
 
-		const tok = " is not a header name (an RFC 7230 token)"
-		for _, h := range []string{"X Bad", "a:b", "", "é", "a\tb", "(x)", "a/b", `a"b`} {
-			got, _ := corsErrs(t, "{"+key+": "+flowList(h)+"}")
-			assert.Equal(t, []string{"server.api.cors." + key + "[0]: " + strconv.Quote(h) + tok}, got, key+" "+h)
+// TestCORSRefusalsShowNoSecret checks every refusal row on the surfaces an
+// operator reads, the API's 422 and the start's error, which both pass the
+// text through logging.Scrub: a row whose value holds no secret reads the
+// same after it, and no text shows a row's secret, before it or after.
+func TestCORSRefusalsShowNoSecret(t *testing.T) {
+	for _, r := range allCORSRows() {
+		got, _ := corsErrs(t, r.block)
+		require.NotEmpty(t, got, r.block)
+		for _, e := range got {
+			if r.secret != "" {
+				assert.NotContains(t, e, r.secret, r.block)
+				continue
+			}
+			assert.Equal(t, e, logging.Scrub(e), r.block)
 		}
-		got, _ = corsErrs(t, "{"+key+": [If-Match, ETag, if-match]}")
-		assert.Equal(t, []string{"server.api.cors." + key + `[2]: "if-match" is repeated`}, got, key)
 	}
 }
 
@@ -651,6 +769,47 @@ func TestMaskCORSHeaderNames(t *testing.T) {
 	got, err := Unmask(sent, text)
 	require.NoError(t, err)
 	assert.Contains(t, string(got), "headers: [Authorization, X-A]")
+
+	// A block list is shown too, and so is one with comments, which go
+	// whole as beside any headers key; each text passes Parse, Mask never
+	// fails on it, and the view written back unchanged is the stored text,
+	// comments and all.
+	const cors = "server:\n  api:\n    cors:\n"
+	for name, c := range map[string]struct{ block, shown, secret string }{
+		"a block list": {
+			cors + "      headers:\n        - Authorization\n        - X-A\n",
+			"      headers:\n        - Authorization\n        - X-A\n", "",
+		},
+		"a comment on the key": {
+			cors + "      headers: # the names a console sends sec-1\n        - X-A\n",
+			"      headers: # xxxxx\n        - X-A\n", "sec-1",
+		},
+		"a comment on a name": {
+			cors + "      headers:\n        - X-A # sec-2\n        - X-B\n",
+			"        - X-A # xxxxx\n        - X-B\n", "sec-2",
+		},
+		"a comment after a flow list": {
+			cors + "      headers: [X-A] # token sec-3\n",
+			"      headers: [X-A] # xxxxx\n", "sec-3",
+		},
+		"a comment after a flow list's last line": {
+			cors + "      headers: [X-A,\n        X-B] # sec-4\n",
+			"X-B] # xxxxx\n", "sec-4",
+		},
+	} {
+		text := []byte(head() + c.block)
+		_, err := Parse(text, testOpt)
+		require.NoError(t, err, name)
+		out, err := Mask(text)
+		require.NoError(t, err, name)
+		assert.Contains(t, string(out), c.shown, name)
+		if c.secret != "" {
+			assert.NotContains(t, string(out), c.secret, name)
+		}
+		back, err := Unmask(out, text)
+		require.NoError(t, err, name)
+		assert.Equal(t, string(text), string(back), name)
+	}
 
 	for name, c := range map[string]struct{ block, secret string }{
 		"a URL's password in the list": {

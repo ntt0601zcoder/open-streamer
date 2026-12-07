@@ -51,13 +51,17 @@
 // Without origins, or with an empty list, CORS is off, the default, and the
 // API sends no CORS header at all. Each origin is * or
 // scheme://host[:port] exactly as a browser sends it in an Origin header:
-// http or https, a lower-case host, an IPv6 address in brackets in its
-// RFC 5952 text (no zone, not IPv4-mapped), a port from 1 to 65535 and not
-// the scheme's default, and no userinfo, path (not even "/"), query,
-// fragment or percent-escape; a checked origin is canonical, so the API
-// compares origins as strings. Another spelling of an origin is refused
-// with the one to write ("server.api.cors.origins[0]: write
-// "http://h.example""). At most 16, none repeated; * goes alone and not
+// http or https, a lower-case host, an IPv4 address as a dotted quad, an
+// IPv6 address in brackets in its RFC 5952 text (no zone, not
+// IPv4-mapped), a port from 1 to 65535 and not the scheme's default, and
+// no userinfo, path (not even "/"), query, fragment or percent-escape; a
+// checked origin is canonical, so the API compares origins as strings.
+// Another spelling of an origin, an IPv4 address written as a browser
+// reads it (127.1, 0x7f.0.0.1, 2130706433) included, is refused with the
+// one to write by its parts ("server.api.cors.origins[0]: write it as
+// scheme http, host 127.0.0.1, port 8090"); a host that ends in a number
+// but is no IPv4 address is refused, as a browser refuses it. At most 16,
+// none repeated ("origins[2]: repeats origins[0]"); * goes alone and not
 // with credentials: true. methods lists only the API's methods (GET, HEAD,
 // PUT, DELETE, POST), as written, none repeated. headers, the names a
 // request may send, and expose_headers, the names a page may read, are RFC
@@ -66,12 +70,19 @@
 // methods, headers or expose_headers is its default (the five methods;
 // Authorization, If-Match, If-None-Match, Content-Type; ETag), and an
 // absent max_age_sec is 600 (0 to 86400; 0 means a preflight is not
-// cached); Server.Resolved fills them in, with lists of its own. A
-// per-entry error quotes the value as written (spec.Quote); no other quotes
+// cached); Server.Resolved fills them in, with lists of its own.
+//
+// The API and the start pass every error through logging.Scrub, and these
+// read the same after it: none holds "://". A per-entry error quotes the
+// value as written (spec.Quote), but for a value that may hold a secret or
+// a URL, which it names "the value": a method or a header name with a ':',
+// a '=' or white space after its first word (a pasted "Authorization:
+// Bearer …"), and an origin with an '@' or "://". No other error quotes
 // anything. The block holds no secret: Mask shows server.api.cors.headers
 // as written, a list of names that the headers rule (Secrets) would
 // otherwise hide, and that a write of the config editor's view would then
-// store as the mask. Like every server key, a change needs a restart, and
+// store as the mask; the comments beside it go whole, as beside any
+// headers key. Like every server key, a change needs a restart, and
 // Server.Diff names the key ("server.api.cors.origins"), a reorder
 // included.
 //

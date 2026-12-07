@@ -345,7 +345,16 @@ func (m *masker) node(n *yaml.Node) {
 			case passKey(k):
 				m.lineComment(k)
 				m.under(v)
-			case keyIs(k, headersKey) && v != m.names:
+			case keyIs(k, headersKey) && v == m.names:
+				// The names are shown, and the comments beside the key,
+				// the list and each name go whole, as under any headers
+				// key: the raw scan judges a headers line the same way.
+				m.lineComment(k)
+				m.lineComment(v)
+				for _, e := range v.Content {
+					m.lineComment(e)
+				}
+			case keyIs(k, headersKey):
 				m.lineComment(k)
 				m.headers(v)
 			}
@@ -370,9 +379,11 @@ func (m *masker) node(n *yaml.Node) {
 // editor must see to edit. Hidden under the headers rule, every write of
 // the config editor would store the mask as a header name, since Unmask
 // resolves only the sections that hold secrets. Its scalars are still
-// walked as every scalar is. Any other shape, a key written another way
-// (in another case, in base64, behind an alias) and any other headers key
-// is hidden as before; nil when there is no such list.
+// walked as every scalar is, and every line comment beside the key, the
+// list or a name is hidden whole, as under any headers key. Any other
+// shape, a key written another way (in another case, in base64, behind an
+// alias) and any other headers key is hidden as before; nil when there is
+// no such list.
 func corsHeaderNames(root *yaml.Node) *yaml.Node {
 	h := child(child(child(child(topMapping(root), "server"), "api"), "cors"), headersKey)
 	if h == nil || h.Kind != yaml.SequenceNode {

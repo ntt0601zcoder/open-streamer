@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -187,6 +188,8 @@ func (s Server) Diff(o Server) []string {
 // yaml path under prefix. A pointer is followed, so two equal values at
 // different addresses are equal ("<nil>" when there is none), and a list
 // is printed with each element quoted, so ["a b"] is not ["a", "b"].
+// A pointer to a struct must not be nil: a nil one is one key where a set
+// one is its fields' keys, which Diff, walking one side's keys, misses.
 func flatten(prefix string, v reflect.Value, out map[string]string) {
 	t := v.Type()
 	for i := range t.NumField() {
@@ -348,8 +351,11 @@ const maxCORSOrigins = 16
 var corsMethods = []string{"GET", "HEAD", "PUT", "DELETE", "POST"}
 
 // check returns every error of server.api.cors, the resolved block c
-// (R-CN5). An entry's error quotes the value as written with spec.Quote;
-// no other error quotes anything.
+// (R-CN5). Every text survives logging.Scrub, which the API and the start
+// run on it, unchanged: none holds "://". An entry's error quotes the
+// value as written (spec.Quote) unless it may hold a secret or a URL
+// (withheld), and then names the entry only, as "the value"; a repeat
+// names the entry it repeats. No other error quotes anything.
 func (c CORS) check() []error {
 	const key = "server.api.cors"
 	var errs []error
@@ -364,95 +370,211 @@ func (c CORS) check() []error {
 		canon, ok := canonicalOrigin(o)
 		switch {
 		case !ok:
-			errs = append(errs, fmt.Errorf("%s.origins[%d]: %s is not an origin: write * or scheme://host[:port], with http or https and no path, query or credentials", key, i, spec.Quote(o)))
-		case canon != o:
-			errs = append(errs, fmt.Errorf("%s.origins[%d]: write %s", key, i, spec.Quote(canon)))
-		case slices.Contains(c.Origins[:i], o):
-			errs = append(errs, fmt.Errorf("%s.origins[%d]: %s is repeated", key, i, spec.Quote(o)))
+			errs = append(errs, fmt.Errorf("%s.origins[%d]: %s is not an origin: write *, or a scheme (http or https), a host and an optional port, with no path, query or credentials", key, i, quoteEntry(o, withheldOrigin)))
+		case canon.String() != o:
+			errs = append(errs, fmt.Errorf("%s.origins[%d]: write it as %s", key, i, canon.hint()))
+		default:
+			if j := slices.Index(c.Origins[:i], o); j >= 0 {
+				errs = append(errs, fmt.Errorf("%s.origins[%d]: repeats origins[%d]", key, i, j))
+			}
 		}
 	}
 	if star && c.Credentials {
 		errs = append(errs, fmt.Errorf(`%s.credentials: cannot be true while origins holds "*"`, key))
 	}
 	for i, m := range c.Methods {
-		switch {
-		case !slices.Contains(corsMethods, m):
-			errs = append(errs, fmt.Errorf("%s.methods[%d]: %s is not a method of the API (%s)", key, i, spec.Quote(m), strings.Join(corsMethods, ", ")))
-		case slices.Contains(c.Methods[:i], m):
-			errs = append(errs, fmt.Errorf("%s.methods[%d]: %s is repeated", key, i, spec.Quote(m)))
+		if !slices.Contains(corsMethods, m) {
+			errs = append(errs, fmt.Errorf("%s.methods[%d]: %s is not a method of the API (%s)", key, i, quoteEntry(m, withheldName), strings.Join(corsMethods, ", ")))
+		} else if j := slices.Index(c.Methods[:i], m); j >= 0 {
+			errs = append(errs, fmt.Errorf("%s.methods[%d]: %s repeats methods[%d]", key, i, spec.Quote(m), j))
 		}
 	}
-	errs = append(errs, checkHeaderNames(key+".headers", c.Headers)...)
-	errs = append(errs, checkHeaderNames(key+".expose_headers", c.ExposeHeaders)...)
+	errs = append(errs, checkHeaderNames(key, "headers", c.Headers)...)
+	errs = append(errs, checkHeaderNames(key, "expose_headers", c.ExposeHeaders)...)
 	if c.MaxAgeSec != nil && (*c.MaxAgeSec < 0 || *c.MaxAgeSec > 86400) {
 		errs = append(errs, fmt.Errorf("%s.max_age_sec: 0 to 86400", key))
 	}
 	return errs
 }
 
-// checkHeaderNames returns the errors of the header name list names under
-// key: each must be an RFC 7230 token (1*tchar, tokenChar), and none may
-// repeat another, ignoring case.
-func checkHeaderNames(key string, names []string) []error {
+// checkHeaderNames returns the errors of the header name list names, the
+// key name under prefix: each must be an RFC 7230 token (1*tchar,
+// tokenChar), and none may repeat another, ignoring case.
+func checkHeaderNames(prefix, name string, names []string) []error {
 	var errs []error
 	for i, h := range names {
-		switch {
-		case h == "" || strings.ContainsFunc(h, func(r rune) bool { return r >= utf8.RuneSelf || !tokenChar(byte(r)) }):
-			errs = append(errs, fmt.Errorf("%s[%d]: %s is not a header name (an RFC 7230 token)", key, i, spec.Quote(h)))
-		case slices.ContainsFunc(names[:i], func(p string) bool { return strings.EqualFold(p, h) }):
-			errs = append(errs, fmt.Errorf("%s[%d]: %s is repeated", key, i, spec.Quote(h)))
+		if h == "" || strings.ContainsFunc(h, func(r rune) bool { return r >= utf8.RuneSelf || !tokenChar(byte(r)) }) {
+			errs = append(errs, fmt.Errorf("%s.%s[%d]: %s is not a header name (an RFC 7230 token)", prefix, name, i, quoteEntry(h, withheldName)))
+		} else if j := slices.IndexFunc(names[:i], func(p string) bool { return strings.EqualFold(p, h) }); j >= 0 {
+			errs = append(errs, fmt.Errorf("%s.%s[%d]: %s repeats %s[%d]", prefix, name, i, spec.Quote(h), name, j))
 		}
 	}
 	return errs
 }
 
+// quoteEntry is how a refused entry v is named in its error: spec.Quote(v), or
+// "the value" when withheld(v) says it may hold a secret or a URL.
+func quoteEntry(v string, withheld func(string) bool) string {
+	if withheld(v) {
+		return "the value"
+	}
+	return spec.Quote(v)
+}
+
+// withheldName reports whether a header name or a method v may hold a
+// secret: after its first word it holds a ':', a '=' or white space, as a
+// pasted "Authorization: Bearer …" or "token=…" does.
+func withheldName(v string) bool {
+	rest := strings.TrimLeftFunc(v, unicode.IsSpace)
+	return strings.ContainsAny(rest, ":=") || strings.ContainsFunc(rest, unicode.IsSpace)
+}
+
+// withheldOrigin reports whether an origin v is not quoted: it holds an
+// '@', a userinfo's end, or "://", which logging.Scrub would read as a URL
+// and may rewrite (a port it cannot parse, a closing quote taken with it).
+func withheldOrigin(v string) bool {
+	return strings.Contains(v, "@") || strings.Contains(v, "://")
+}
+
+// origin is a checked origin's parts: port is 0 when it is the scheme's
+// default.
+type origin struct {
+	scheme, host string
+	port         int
+}
+
+// String is the origin as a browser sends it in an Origin header.
+func (o origin) String() string {
+	if o.scheme == "" {
+		return o.host
+	}
+	if o.port == 0 {
+		return o.scheme + "://" + o.host
+	}
+	return o.scheme + "://" + o.host + ":" + strconv.Itoa(o.port)
+}
+
+// hint names the origin by its parts, a form logging.Scrub leaves as it
+// is: "scheme http, host [::1], port 8090", or "..., no port".
+func (o origin) hint() string {
+	port := "no port"
+	if o.port != 0 {
+		port = "port " + strconv.Itoa(o.port)
+	}
+	return "scheme " + o.scheme + ", host " + o.host + ", " + port
+}
+
 // canonicalOrigin reports whether v is an origin, "*" or
 // scheme://host[:port] with http or https and no userinfo, path (not even
 // "/"), query or fragment, and returns it as a browser sends it in an
-// Origin header: the scheme and a host name in lower case, an IPv6 address
-// in brackets in its RFC 5952 text, and the port without leading zeros,
-// left out when it is the scheme's default. A host name is ASCII letters,
-// digits, '.', '-' and '_'; a bracketed host must be an IPv6 address
-// without a zone, and not an IPv4-mapped one, whose text a browser writes
-// in a form Go does not; a port is 1 to 65535. No percent-escape is
-// accepted anywhere.
-func canonicalOrigin(v string) (string, bool) {
+// Origin header (origin.String): the scheme and a host name in lower case,
+// an IPv4 address as a dotted quad, an IPv6 address in brackets in its
+// RFC 5952 text, and the port without leading zeros, left out when it is
+// the scheme's default. A host name is ASCII letters, digits, '.', '-' and
+// '_'; one that ends in a number is an IPv4 address in any spelling a
+// browser reads (ipv4Host), and is refused when it is none; a bracketed
+// host must be an IPv6 address without a zone, and not an IPv4-mapped one,
+// whose text a browser writes in a form Go does not; a port is 1 to 65535.
+// No percent-escape is accepted anywhere. "*" is the origin with the host
+// "*" and no scheme.
+func canonicalOrigin(v string) (origin, bool) {
 	if v == "*" {
-		return v, true
+		return origin{host: v}, true
 	}
 	if strings.Contains(v, "%") {
-		return "", false
+		return origin{}, false
 	}
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" || u.User != nil ||
 		u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Host == "" {
-		return "", false
+		return origin{}, false
 	}
+	o := origin{scheme: u.Scheme}
 	name := u.Hostname()
-	var host string
 	if strings.HasPrefix(u.Host, "[") {
 		ip := net.ParseIP(name)
 		if ip == nil || ip.To4() != nil || !strings.Contains(name, ":") {
-			return "", false
+			return origin{}, false
 		}
-		host = "[" + ip.String() + "]"
+		o.host = "[" + ip.String() + "]"
 	} else {
 		if name == "" || strings.TrimLeft(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "" {
-			return "", false
+			return origin{}, false
 		}
-		host = strings.ToLower(name)
+		o.host = strings.ToLower(name)
+		if quad, isIP, ok := ipv4Host(o.host); isIP {
+			if !ok {
+				return origin{}, false
+			}
+			o.host = quad
+		}
 	}
-	canon := u.Scheme + "://" + host
 	if p := u.Port(); p != "" {
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 1 || n > 65535 {
-			return "", false
+			return origin{}, false
 		}
 		if def := map[string]int{"http": 80, "https": 443}[u.Scheme]; n != def {
-			canon += ":" + strconv.Itoa(n)
+			o.port = n
 		}
 	}
-	return canon, true
+	return o, true
+}
+
+// ipv4Host reads the lower-case host name h as the WHATWG URL standard
+// does: isIP when its last label (one empty last label dropped) is a
+// number, decimal or 0x hex, and then ok when it is an IPv4 address in one
+// to four labels, each decimal, octal (a leading 0) or hex (0x), the last
+// filling the bytes left, returned as a dotted quad (0x7f.1 is
+// 127.0.0.1). A browser refuses a host that ends in a number and is no
+// such address.
+func ipv4Host(h string) (quad string, isIP, ok bool) {
+	labels := strings.Split(h, ".")
+	if len(labels) > 1 && labels[len(labels)-1] == "" {
+		labels = labels[:len(labels)-1]
+	}
+	last := labels[len(labels)-1]
+	hex, isHex := strings.CutPrefix(last, "0x")
+	if last == "" || strings.Trim(last, "0123456789") != "" && (!isHex || strings.Trim(hex, "0123456789abcdef") != "") {
+		return "", false, false
+	}
+	if len(labels) > 4 {
+		return "", true, false
+	}
+	var n uint64
+	for i, l := range labels {
+		v, err := ipv4Label(l)
+		limit := uint64(255)
+		if i == len(labels)-1 {
+			limit = 1<<(8*(5-len(labels))) - 1
+		}
+		if err != nil || v > limit {
+			return "", true, false
+		}
+		if i == len(labels)-1 {
+			n = n<<(8*(5-len(labels))) | v
+		} else {
+			n = n<<8 | v
+		}
+	}
+	return fmt.Sprintf("%d.%d.%d.%d", n>>24, n>>16&0xff, n>>8&0xff, n&0xff), true, true
+}
+
+// ipv4Label is one label of an IPv4 host: 0x hex (0x alone is 0), octal
+// with a leading 0, or decimal.
+func ipv4Label(l string) (uint64, error) {
+	switch {
+	case l == "":
+		return 0, strconv.ErrSyntax
+	case strings.HasPrefix(l, "0x"):
+		if l == "0x" {
+			return 0, nil
+		}
+		return strconv.ParseUint(l[2:], 16, 32)
+	case len(l) > 1 && l[0] == '0':
+		return strconv.ParseUint(l[1:], 8, 32)
+	}
+	return strconv.ParseUint(l, 10, 32)
 }
 
 // checkListen accepts "" and host:port with a decimal port from 0 to

@@ -1530,6 +1530,25 @@ func FuzzMask(f *testing.F) {
 			f.Add([]byte(block), uint16(len(block)), uint8(which), sep)
 		}
 	}
+	// R-CN5: server.api.cors.headers, a list of names Mask shows, in flow
+	// and block form, bare and with a comment beside the key, a name and
+	// the list, the URL planted at the first name and at the end.
+	const cors = "server:\n  api:\n    cors:\n      origins: [\"http://127.0.0.1:8090\"]\n"
+	for _, text := range []string{
+		head() + cors + "      headers: [X-A, If-Match]\n      expose_headers: [ETag]\n",
+		head() + cors + "      headers:\n        - X-A\n        - If-Match\n",
+		head() + cors + "      headers: # the names a console sends\n        - X-A # was\n        - If-Match\n",
+		head() + cors + "      headers: [X-A,\n        If-Match] # was\n",
+	} {
+		at := []int{strings.Index(text, "X-A"), len(text)}
+		for which := range len(fuzzURLs) + 1 {
+			for _, sep := range []uint8{0, 1, 2, 8} {
+				for _, i := range at {
+					f.Add([]byte(text), uint16(i), uint8(which), sep)
+				}
+			}
+		}
+	}
 	seps := []string{" ", "\n", "\n# ", " # ", "\r\n", "\t", "#", ",#"}
 	f.Fuzz(func(t *testing.T, text []byte, pos uint16, which, sep uint8) {
 		if len(text) > 1<<12 {
