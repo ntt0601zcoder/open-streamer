@@ -991,13 +991,20 @@ func TestM5c1API(t *testing.T) {
 //     that openssl verifies, and plays once the CA is in the system's
 //     store, which a test cannot write.
 //
-// The source is a 180 s clip in the scratch mount, which the scenario ends
+// The source is a 180 s clip in the scratch mount, and the vlc group ends
 // before the VOD input loops: VLC 3 cannot play past an fMP4 discontinuity
-// (TestM3VLCClass, ruling R-T7a).
+// (TestM3VLCClass, ruling R-T7a). The group therefore runs in the test's
+// own body, right after cam starts. As a parallel group it waited for a
+// slot behind every parallel test of the package (93 s on an idle 8-core
+// host, longer on CI), and its hls-fmp4 row then met the loop: VLC's
+// "Failed to create demuxer (nil) MP4", no stats and a dump of the 3.76 s
+// before the loop. GStreamer's rows play across a loop and stay parallel.
 func TestM5c1Players(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
+	const loops = 180 * time.Second // 30 passes of the 6 s fixture
 	src := scratchURL(t, loopClip(t, ffmpeg, "h264_aac.ts", 30, 0))
+	started := time.Now() // before cam starts: an upper bound of its age
 	m := m5c1Server(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n"+
 		"    outputs: {hls: true, dash: true, httpts: true, rtmp: true, rtsp: true}\n")
 	m.running(t, "cam")
@@ -1005,8 +1012,8 @@ func TestM5c1Players(t *testing.T) {
 	m.listed(t, "cam", 5)
 	dirs := []string{m.caDir}
 
+	// Not parallel, so that it ends before the clip loops (see above).
 	t.Run("vlc", func(t *testing.T) {
-		t.Parallel()
 		ffprobe := testpeer.Require(t, "ffprobe")
 		trust := []string{"--gnutls-dir-trust", m.caDir, "--no-gnutls-system-trust"}
 		for _, row := range []struct {
@@ -1021,6 +1028,7 @@ func TestM5c1Players(t *testing.T) {
 				vlcPlaysWith(t, vlc, ffprobe, dirs, trust, m.tlsLive("cam")+row.path, true)
 			})
 		}
+		t.Logf("the VLC rows ended %v after cam started; its clip loops at %v", time.Since(started).Round(time.Second), loops)
 		// The trust directory is what verifies: with an empty one, and
 		// without the system's store, VLC plays nothing.
 		t.Run("hls-ts, an empty trust directory", func(t *testing.T) {
