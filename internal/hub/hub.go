@@ -198,6 +198,26 @@ func New(opt Options) *Hub {
 func (h *Hub) Write(f media.Frame) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.write(f)
+}
+
+// WriteAll is Write for each of frames in order, as one step: no Subscribe,
+// Live, TrackConfigs or other call sees the hub between two of them. A
+// writer hands it the frames that belong together, a Clock's release, so
+// that a hub whose audio came first is never live on the audio alone while
+// the keyframe of the same release is still to be written. Like Write, it
+// never blocks on a subscriber and does nothing after Close; it does not
+// keep the slice.
+func (h *Hub) WriteAll(frames []media.Frame) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, f := range frames {
+		h.write(f)
+	}
+}
+
+// write is Write's body. Called with h.mu held.
+func (h *Hub) write(f media.Frame) {
 	if h.closed {
 		return
 	}

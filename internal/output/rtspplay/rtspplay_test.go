@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1252,6 +1253,59 @@ func TestWaitAudioFinalRead(t *testing.T) {
 	assert.Equal(t, uint64(1), st.DescribeWaits)
 	assert.Zero(t, st.DescribeWaitsTimedOut, "audio came: the wait did not time out")
 	assert.False(t, s.recentlyNoAudio(h), "a stream with audio is not remembered as audio-less")
+}
+
+// A stream whose audio arrived before its first keyframe (every RTMP start)
+// reaches the hub as one release, audio first. A DESCRIBE that lands on it
+// answers the server's 404 or lists both tracks, never the audio alone,
+// whose frozen SDP would end the session at the first video frame: on 300
+// fresh hubs, a player that asks again until it is answered always gets
+// both. On one CPU it can pass by luck; it never fails by luck.
+func TestDescribeNeverAudioAloneAtStart(t *testing.T) {
+	frames := looped(t, "h264_aac.ts", 1)
+	k := firstKey(t, frames)
+	var release []media.Frame
+	for _, f := range frames[k+1:] {
+		if f.Kind() == media.KindAudio && f.PTS >= frames[k].PTS && len(release) < 46 {
+			release = append(release, f)
+		}
+	}
+	require.Len(t, release, 46)
+	release = append(release, frames[k])
+	for _, f := range frames[k+1:] {
+		if f.Kind() == media.KindVideo && len(release) < 49 {
+			release = append(release, f)
+		}
+	}
+
+	var cur atomic.Pointer[hub.Hub]
+	s := New(func(string) (*hub.Hub, bool) { return cur.Load(), true }, Options{})
+	defer func() { require.NoError(t, s.Close()) }()
+	for n := range 300 {
+		h := hub.New(hub.Options{})
+		cur.Store(h)
+		_, ok := s.Describe("live/cam")
+		require.False(t, ok, "hub %d is not live yet", n)
+		var (
+			wg    sync.WaitGroup
+			descs []rtsp.TrackDesc
+		)
+		started := make(chan struct{})
+		wg.Go(func() {
+			close(started)
+			for ok := false; !ok; {
+				descs, ok = s.Describe("live/cam")
+			}
+		})
+		<-started
+		h.WriteAll(release)
+		wg.Wait()
+		h.Close()
+		require.Len(t, descs, 2, "hub %d: the first DESCRIBE answered", n)
+		assert.Equal(t, rtsp.CodecH264, descs[0].Codec)
+		assert.Equal(t, rtsp.CodecAAC, descs[1].Codec)
+	}
+	assert.Zero(t, s.Stats().DescribeWaits, "no DESCRIBE saw the video alone either")
 }
 
 // A session freezes the SDP its player was described, not the stream's

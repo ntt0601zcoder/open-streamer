@@ -1149,6 +1149,11 @@ func nth(layout []media.Kind, k media.Kind, n int) int {
 // The anchor's Wall is the Clock's effective wall, the same wall the packager
 // advertises, so pacing waits out each epoch's presentation-end excess and
 // the walls never run ahead of the frames (see clock.Epoch).
+//
+// The frames of one write with nothing between them reach the hub as one
+// step (hub.WriteAll): a Clock release whose audio arrived before its
+// keyframe must not show the hub as live on the audio alone, since an output
+// that reads the tracks then (an RTSP DESCRIBE) keeps what it read.
 type writer struct {
 	h        *hub.Hub
 	c        *clock.Clock
@@ -1159,9 +1164,21 @@ type writer struct {
 	anchors  map[uint32]media.Anchor
 }
 
+// write hands frames to the hub in order. A run of frames ends, and is
+// written, before an anchor is recorded, before a pacing sleep and when ctx
+// is done; a frame is never written after the point where ctx was found
+// done.
 func (w *writer) write(ctx context.Context, frames []media.Frame) error {
-	for _, f := range frames {
+	start := 0 // frames[start:i] is the run not written yet
+	flush := func(end int) {
+		if end > start {
+			w.h.WriteAll(frames[start:end])
+		}
+		start = end
+	}
+	for i, f := range frames {
 		if f.Epoch > w.anchored {
+			flush(i)
 			for _, e := range w.c.Epochs() {
 				if e.ID > w.anchored {
 					a := media.Anchor{Epoch: e.ID, Start: e.Start, Wall: e.Wall}
@@ -1180,6 +1197,7 @@ func (w *writer) write(ctx context.Context, frames []media.Frame) error {
 			if a, ok := w.anchors[f.Epoch]; ok {
 				due := a.Wall.Add(media.ToDuration(f.DTS - a.Start))
 				if d := due.Sub(w.now()); d > 0 {
+					flush(i)
 					if err := w.sleep(ctx, d); err != nil {
 						return err
 					}
@@ -1187,10 +1205,11 @@ func (w *writer) write(ctx context.Context, frames []media.Frame) error {
 			}
 		}
 		if err := ctx.Err(); err != nil {
+			flush(i)
 			return err
 		}
-		w.h.Write(f)
 	}
+	flush(len(frames))
 	return nil
 }
 
