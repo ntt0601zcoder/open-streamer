@@ -6,7 +6,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1523,9 +1527,27 @@ func apPush(t *testing.T, u string) func() {
 	ctx, cancel := context.WithTimeout(context.Background(), apPeer)
 	// The listener lets one address hold 4 sessions that have not
 	// published yet (rtmpsrv's MaxPrePublishPerIP): 3 handshake at once.
-	apHandshakes <- struct{}{}
-	pc, err := rtmp.Publish(ctx, u, rtmp.Config{WriteTimeout: 10 * time.Second})
-	<-apHandshakes
+	// The server frees a slot only after its accept returned, which may be
+	// after our Publish did, so a burst can still meet the cap: the
+	// listener then closes or resets the handshake, and the publish is
+	// tried again, 50 ms later, as an encoder would, until m5aWait.
+	var pc *rtmp.PublishConn
+	retryUntil := time.Now().Add(m5aWait)
+	for {
+		apHandshakes <- struct{}{}
+		pc, err = rtmp.Publish(ctx, u, rtmp.Config{WriteTimeout: 10 * time.Second})
+		<-apHandshakes
+		if err == nil || !apHandshakeRefused(err) || !time.Now().Add(50*time.Millisecond).Before(retryUntil) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
 	if err != nil {
 		cancel()
 		assert.NoError(t, err, "the publish of %s", e2eScrub(u))
@@ -1563,6 +1585,30 @@ func apPush(t *testing.T, u string) func() {
 		_ = pc.Close()
 		<-done
 	}
+}
+
+// apHandshakeRefused reports whether err is the listener's refusal of a
+// handshake over its cap (rtmpsrv's MaxPrePublishPerIP): pkg/rtmp's
+// handshake stage ended by io.EOF or ECONNRESET. No other error is
+// retried.
+func apHandshakeRefused(err error) bool {
+	return strings.HasPrefix(err.Error(), "rtmp: client: handshake: ") &&
+		(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET))
+}
+
+// TestAPHandshakeRefused: apPush retries a handshake-stage EOF or reset
+// only.
+func TestAPHandshakeRefused(t *testing.T) {
+	t.Parallel()
+	hs := func(err error) error {
+		return fmt.Errorf("rtmp: client: handshake: %w", fmt.Errorf("rtmp: handshake: read S0+S1+S2: %w", err))
+	}
+	assert.True(t, apHandshakeRefused(hs(io.EOF)))
+	assert.True(t, apHandshakeRefused(hs(&net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)})))
+	assert.False(t, apHandshakeRefused(hs(io.ErrUnexpectedEOF)))
+	assert.False(t, apHandshakeRefused(fmt.Errorf("rtmp: client: dial: %w", syscall.ECONNRESET)))
+	assert.False(t, apHandshakeRefused(fmt.Errorf("rtmp: client: %w", io.EOF)))
+	assert.False(t, apHandshakeRefused(errors.New("rtmp: client: handshake: unsupported version 4")))
 }
 
 // apListsSegment reports whether the HLS playlist u, fetched with the
