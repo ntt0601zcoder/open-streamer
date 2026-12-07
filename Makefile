@@ -1,4 +1,4 @@
-.PHONY: test test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check
+.PHONY: test test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check console-smoke
 
 test:
 	go test -race -shuffle=on -count=1 -timeout=20m ./...
@@ -77,6 +77,17 @@ console-dev:
 # that the release tarball matches both (it downloads it).
 console-check:
 	go run ./cmd/osconsolesync -check
+
+# console-smoke runs the console's Playwright suite against a fresh
+# in-process server (TestConsoleSmoke, embedded mode) in the pinned
+# Playwright image. CONSOLE_DIR is a checkout of the console's v2, never
+# written to. While console.lock is not a release, its site/ is built first
+# from a copy, in node:<.nvmrc>-bookworm (osv2-console-build-<pid>). See
+# scripts/console-smoke.sh. CONSOLE_DIR defaults to ../open-streamer-console
+# here only: console-dev keeps requiring it.
+console-smoke: export OSC_CONSOLE_DIR := $(if $(value CONSOLE_DIR),$(value CONSOLE_DIR),../open-streamer-console)
+console-smoke:
+	@sh scripts/console-smoke.sh "$$OSC_CONSOLE_DIR"
 
 # The packages whose tests use ffmpeg, ffprobe, VLC or GStreamer, run in a
 # throwaway container of testdata/peers/Dockerfile.ci (CI's Ubuntu 24.04

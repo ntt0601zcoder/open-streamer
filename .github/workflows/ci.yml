@@ -64,6 +64,29 @@ jobs:
           go-version-file: go.mod
       - run: go run ./cmd/osconsolesync -check
 
+  # The browser smoke test (M6b, Task 21): the console's Playwright suite
+  # (its v2 branch) against a fresh in-process server, in embedded mode, in
+  # the pinned Playwright image (make console-smoke, TestConsoleSmoke).
+  # While console.lock is not a release, the checkout's site/ is built first
+  # in node:<.nvmrc>-bookworm. continue-on-error until Task 24; red until
+  # the console's v2 is pushed (R4-7), which is expected.
+  console-smoke:
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ntt0601zcoder/open-streamer-console
+          ref: v2
+          path: console
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make console-smoke CONSOLE_DIR=console
+
   # The vendored gosrt (third_party/gosrt, patched v0.13.0) is a module of
   # its own, which ./... does not reach: its own tests run here. Without
   # -race: upstream's TestEncryptionRetransmit swaps the connection's onSend
