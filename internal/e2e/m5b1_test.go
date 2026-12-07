@@ -91,12 +91,12 @@ func m5b1Clip(t *testing.T, ffmpeg string) string {
 	out := filepath.Join(clipDir, "clip.ts")
 	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-f", "mpegts", out).CombinedOutput()
-	require.NoError(t, err, string(b))
+	require.NoError(t, err, e2eShow(string(b)))
 	written := time.Now()
 	t.Cleanup(func() {
 		if d := time.Since(written); d > m5b1ClipLimit {
 			t.Errorf("the test ran %v past the writing of %s, a clip of %d s: its source may have ended under it, "+
-				"so its epoch counts prove nothing", d.Round(time.Second), out, 6*m5b1Passes)
+				"so its epoch counts prove nothing", d.Round(time.Second), e2eShow(out), 6*m5b1Passes)
 		}
 	})
 	return scratchInput(clipDir, "clip.ts")

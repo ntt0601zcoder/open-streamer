@@ -450,8 +450,8 @@ func m61Remux(t *testing.T, ffmpeg testpeer.Peer, src, dst string, extra ...stri
 	args = append(args, dst)
 	started := time.Now()
 	out, err := ffmpeg.Command(ctx, t, testpeer.Run{Dirs: []string{filepath.Dir(src), filepath.Dir(dst)}}, args...).CombinedOutput()
-	require.NoError(t, ctx.Err(), "ffmpeg ran into its deadline: %s", out)
-	require.NoError(t, err, "ffmpeg %v: %s", args, out)
+	require.NoError(t, ctx.Err(), "ffmpeg ran into its deadline: %s", e2eShow(out))
+	require.NoError(t, err, "ffmpeg %v: %s", e2eShow(args), e2eShow(out))
 	t.Logf("%s → %s in %v", filepath.Base(src), filepath.Base(dst), time.Since(started).Round(time.Millisecond))
 }
 
@@ -572,16 +572,16 @@ func TestM61Escapes(t *testing.T) {
 		body, err := json.Marshal(m61Spec("esc", spec.Input{URL: row.url}, spec.Outputs{HLS: true}))
 		require.NoError(t, err)
 		r := keep(m.do(t, http.MethodPut, "/api/v1/streams/esc", body, "Content-Type", "application/json"))
-		require.Equal(t, http.StatusUnprocessableEntity, r.code, "%q: %s", row.url, r.body)
+		require.Equal(t, http.StatusUnprocessableEntity, r.code, "%q: %s", e2eShow(row.url), r.body)
 		code, _, errs := m61Error(t, r)
-		assert.Equal(t, "invalid_spec", code, "%q", row.url)
-		if assert.Len(t, errs, 1, "%q", row.url) {
+		assert.Equal(t, "invalid_spec", code, "%q", e2eShow(row.url))
+		if assert.Len(t, errs, 1, "%q", e2eShow(row.url)) {
 			// The text ends "<url>: <reason>"; a URL that net/url cannot read
 			// is "<invalid url>" there, and the ':' after it stays.
-			assert.True(t, strings.HasPrefix(errs[0], `stream "esc": check: inputs[0]: ingest: parse `), "%q: %s", row.url, errs[0])
-			assert.True(t, strings.HasSuffix(errs[0], ": "+row.reason), "%q: %s", row.url, errs[0])
+			assert.True(t, strings.HasPrefix(errs[0], `stream "esc": check: inputs[0]: ingest: parse `), "%q: %s", e2eShow(row.url), errs[0])
+			assert.True(t, strings.HasSuffix(errs[0], ": "+row.reason), "%q: %s", e2eShow(row.url), errs[0])
 		}
-		assert.NotContains(t, string(r.body), "pw", "%q: the password stays hidden", row.url)
+		assert.NotContains(t, string(r.body), "pw", "%q: the password stays hidden", e2eShow(row.url))
 	}
 	code, _ := m.get(t, "/api/v1/streams/esc")
 	require.Equal(t, http.StatusNotFound, code, "no stream was created")

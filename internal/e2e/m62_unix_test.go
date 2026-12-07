@@ -43,7 +43,7 @@ func m62Build(t *testing.T) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/openstreamer").CombinedOutput()
-	require.NoError(t, err, "go build: %s", out)
+	require.NoError(t, err, "go build: %s", e2eShow(out))
 	return bin
 }
 
@@ -98,9 +98,9 @@ func m62Spawn(t *testing.T, bin, path string) *m62Proc {
 				p.addrs.API = addr
 			}
 		case <-p.done:
-			require.Failf(t, "the server process exited", "%v: %s", p.err, p.log.String())
+			require.Failf(t, "the server process exited", "%v: %s", p.err, e2eShow(p.log.String()))
 		case <-deadline:
-			require.Failf(t, "the server process printed no listeners", "%s", p.log.String())
+			require.Failf(t, "the server process printed no listeners", "%s", e2eShow(p.log.String()))
 		}
 	}
 	return p

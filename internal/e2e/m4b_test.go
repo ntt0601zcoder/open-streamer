@@ -753,7 +753,7 @@ func TestM4bSwitchTS(t *testing.T) {
 	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-f", "concat", "-safe", "0", "-i", listPath, "-f", "null", "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	require.NoError(t, cmd.Run(), stderr.String())
+	require.NoError(t, cmd.Run(), e2eShow(stderr.String()))
 	assert.Empty(t, stderr.String(), "ffmpeg stderr")
 
 	cmd = exec.CommandContext(ctx, ffprobe, "-v", "error", "-f", "concat", "-safe", "0", "-i", listPath,
@@ -761,7 +761,7 @@ func TestM4bSwitchTS(t *testing.T) {
 	stderr.Reset()
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	require.NoError(t, err, stderr.String())
+	require.NoError(t, err, e2eShow(stderr.String()))
 	assert.Empty(t, stderr.String(), "ffprobe stderr")
 	lines := strings.Fields(string(out))
 	pts := make([]int64, 0, len(lines))
@@ -1069,7 +1069,7 @@ func TestM4bRungGap(t *testing.T) {
 	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-i", fmt.Sprintf("%shls/v%d.m3u8", base, gapRung), "-f", "null", "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	require.NoError(t, cmd.Run(), stderr.String())
+	require.NoError(t, cmd.Run(), e2eShow(stderr.String()))
 	assert.Empty(t, stderr.String(), "ffmpeg stderr")
 }
 
@@ -1150,14 +1150,14 @@ func probeABR(t *testing.T, ffprobe, u string) (heights []int, audio int, stderr
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
-	require.NoError(t, err, "ffprobe %s: %s", u, errb.String())
+	require.NoError(t, err, "ffprobe %s: %s", u, e2eShow(errb.String()))
 	var v struct {
 		Streams []struct {
 			Type   string `json:"codec_type"`
 			Height int    `json:"height"`
 		} `json:"streams"`
 	}
-	require.NoError(t, json.Unmarshal(out, &v), "ffprobe %s: %s", u, out)
+	require.NoError(t, json.Unmarshal(out, &v), "ffprobe %s: %s", u, e2eShow(out))
 	for _, s := range v.Streams {
 		switch s.Type {
 		case "video":
@@ -1235,7 +1235,7 @@ func TestM4bPlayers(t *testing.T) {
 			p, base := liveABR(t, steps, m4bPlayerPasses)
 			waitListed(t, p, 3)
 			heights, audio, stderr := probeABR(t, ffprobe, base+f.path)
-			t.Logf("%s: video heights %v, %d audio streams; stderr %q", f.path, heights, audio, stderr)
+			t.Logf("%s: video heights %v, %d audio streams; stderr %q", f.path, heights, audio, e2eShow(stderr))
 			assert.Equal(t, want, heights, "the 4 rungs' video")
 			assert.Positive(t, audio, "audio")
 			assert.Empty(t, stderr, "ffprobe stderr")

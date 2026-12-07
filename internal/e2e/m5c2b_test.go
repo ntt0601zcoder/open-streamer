@@ -159,11 +159,11 @@ func m5c2bDecode(t *testing.T, ffmpeg string, args []string, u string) m5c2bRun 
 // frames written.
 func m5c2bDecoded(t *testing.T, what string, r m5c2bRun) {
 	t.Helper()
-	require.False(t, r.killed, "%s: ffmpeg was killed at its %v deadline: %s", what, m5c2bPeer, r.stderr)
-	require.NoError(t, r.err, "%s: ffmpeg: %s", what, r.stderr)
+	require.False(t, r.killed, "%s: ffmpeg was killed at its %v deadline: %s", what, m5c2bPeer, e2eShow(r.stderr))
+	require.NoError(t, r.err, "%s: ffmpeg: %s", what, e2eShow(r.stderr))
 	assert.Empty(t, r.stderr, "%s: ffmpeg reported errors", what)
 	frames, ok := m5c2aProgress(r.stdout, "frame")
-	require.True(t, ok, "%s: progress %q", what, r.stdout)
+	require.True(t, ok, "%s: progress %q", what, e2eShow(r.stdout))
 	assert.GreaterOrEqual(t, frames, int64(m5c2bFrames), "%s: video frames decoded in %d s", what, m5c2bSpan)
 	t.Logf("%-34s %d frames in %v", what, frames, r.took.Round(time.Millisecond))
 }
@@ -175,7 +175,7 @@ func m5c2bVerify(t *testing.T, m *m5c1, bin string) []string {
 	t.Helper()
 	r := m5c2bExecFor(t, m5c2bQuick, bin, "-hide_banner", "-h", "demuxer=rtsp")
 	require.False(t, r.killed, "%s -h: killed at its %v deadline", bin, m5c2bQuick)
-	require.NoError(t, r.err, "%s -h: %s", bin, r.stderr)
+	require.NoError(t, r.err, "%s -h: %s", bin, e2eShow(r.stderr))
 	if !strings.Contains(r.stdout, "tls_verify") || !strings.Contains(r.stdout, "ca_file") {
 		return nil
 	}
@@ -196,7 +196,7 @@ func m5c2bClip(t *testing.T, ffmpeg string, passes int) string {
 	r := m5c2bExecFor(t, m5c2bQuick, ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-f", "mpegts", out)
 	require.False(t, r.killed, "the clip: ffmpeg killed at its %v deadline", m5c2bQuick)
-	require.NoError(t, r.err, "the clip: %s", r.stderr)
+	require.NoError(t, r.err, "the clip: %s", e2eShow(r.stderr))
 	return out
 }
 
@@ -236,7 +236,7 @@ func m5c2bPublish(t *testing.T, m *m5c1, ffmpeg, name string, limit time.Duratio
 				}
 			}
 		}
-		require.True(t, time.Now().Before(deadline), "ffmpeg did not publish to %s: %v: %s", name, err, stderr.String())
+		require.True(t, time.Now().Before(deadline), "ffmpeg did not publish to %s: %v: %s", name, err, e2eShow(stderr.String()))
 		time.Sleep(100 * time.Millisecond)
 	}
 }
@@ -592,7 +592,7 @@ func TestM5c2bFFmpeg(t *testing.T) {
 	wg.Wait()
 	for _, r := range probes {
 		m5c1AV(t, r.what, r.u, r.streams, r.err)
-		t.Logf("%-34s %v %v", r.what, r.args, r.streams)
+		t.Logf("%-34s %v %v", r.what, e2eShow(r.args), r.streams)
 	}
 	for _, r := range decodes {
 		m5c2bDecoded(t, r.what, r.run)

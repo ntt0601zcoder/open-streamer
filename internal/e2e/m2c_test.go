@@ -73,7 +73,7 @@ func loopClip(t *testing.T, ffmpeg, name string, passes int, span time.Duration)
 		args = append(args, "-t", fmt.Sprintf("%.1f", span.Seconds()))
 	}
 	b, err := exec.CommandContext(t.Context(), ffmpeg, append(args, "-c", "copy", "-f", "mpegts", out)...).CombinedOutput()
-	require.NoError(t, err, string(b))
+	require.NoError(t, err, e2eShow(string(b)))
 	return out
 }
 
@@ -135,7 +135,7 @@ func rtspPublish(t *testing.T, ffmpeg, clip, url string) *ffmpegProc {
 	mp4 := strings.TrimSuffix(clip, ".ts") + ".mp4"
 	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-i", clip, "-c", "copy", "-f", "mp4", mp4).CombinedOutput()
-	require.NoError(t, err, string(b))
+	require.NoError(t, err, e2eShow(string(b)))
 	args := append(rateArgs(t, ffmpeg), "-i", mp4, "-c", "copy")
 	args = append(args, delayArgs(ffmpeg)...)
 	return startFFmpeg(t, ffmpeg, append(args, "-f", "rtsp", "-rtsp_transport", "tcp", url)...)

@@ -39,7 +39,7 @@ func m5b2Probe(t *testing.T, ffprobe, u string) (langs []string, stderr string) 
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
-	require.NoError(t, err, "ffprobe %s: %s", u, errb.String())
+	require.NoError(t, err, "ffprobe %s: %s", u, e2eShow(errb.String()))
 	var v struct {
 		Streams []struct {
 			Type string `json:"codec_type"`
@@ -48,7 +48,7 @@ func m5b2Probe(t *testing.T, ffprobe, u string) (langs []string, stderr string) 
 			} `json:"tags"`
 		} `json:"streams"`
 	}
-	require.NoError(t, json.Unmarshal(out, &v), "ffprobe %s: %s", u, out)
+	require.NoError(t, json.Unmarshal(out, &v), "ffprobe %s: %s", u, e2eShow(out))
 	for _, s := range v.Streams {
 		if s.Type == "audio" {
 			langs = append(langs, s.Tags.Language)
@@ -62,7 +62,7 @@ func m5b2Probe(t *testing.T, ffprobe, u string) (langs []string, stderr string) 
 func m5b2ProbeIs(t *testing.T, ffprobe, u, lang string) {
 	t.Helper()
 	langs, stderr := m5b2Probe(t, ffprobe, u)
-	t.Logf("ffprobe %s: audio languages %q; stderr %q", u, langs, stderr)
+	t.Logf("ffprobe %s: audio languages %q; stderr %q", u, langs, e2eShow(stderr))
 	require.NotEmpty(t, langs, "ffprobe %s: audio streams", u)
 	for i, l := range langs {
 		assert.Equal(t, lang, l, "ffprobe %s: the language tag of audio stream %d of %d", u, i, len(langs))
@@ -255,7 +255,7 @@ func TestM5b2AudioLanguageLadder(t *testing.T) {
 
 	m5b2Reads(t, master, "vi", []string{"vi"})
 	langs, stderr := m5b2Probe(t, ffprobe, master)
-	t.Logf("ffprobe %s: audio languages %q; stderr %q", master, langs, stderr)
+	t.Logf("ffprobe %s: audio languages %q; stderr %q", master, langs, e2eShow(stderr))
 	assert.Equal(t, []string{"vi", "vi"}, langs, "ffprobe: the audio of each of the two variants")
 	// The other two carry it as well (R-L4).
 	m5b2Reads(t, m.live("cam")+"cmaf/master.m3u8", "vi", []string{"vi"})
@@ -314,7 +314,7 @@ func TestM5b2Players(t *testing.T) {
 		t.Parallel()
 		base := replay(t, 3)
 		langs, stderr := m5b2Probe(t, ffprobe, base+"hls/index.m3u8")
-		t.Logf("hls/index.m3u8: audio languages %q; stderr %q", langs, stderr)
+		t.Logf("hls/index.m3u8: audio languages %q; stderr %q", langs, e2eShow(stderr))
 		require.NotEmpty(t, langs, "audio streams")
 		for i, l := range langs {
 			assert.Equal(t, "vi", l, "the language tag of audio stream %d of %d", i, len(langs))

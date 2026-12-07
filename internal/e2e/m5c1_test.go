@@ -258,7 +258,7 @@ func m5c1AV(t *testing.T, what, u string, streams []string, err error) {
 func m5c1RTSPVerifies(t *testing.T, ffprobe string) bool {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), ffprobe, "-hide_banner", "-h", "demuxer=rtsp").CombinedOutput()
-	require.NoError(t, err, "%s", out)
+	require.NoError(t, err, "%s", e2eShow(out))
 	return bytes.Contains(out, []byte("tls_verify")) && bytes.Contains(out, []byte("ca_file"))
 }
 
@@ -281,7 +281,7 @@ func m5c1Publish(t *testing.T, m *m5c1, ffmpeg, name string, args ...string) *ff
 				}
 			}
 		}
-		require.True(t, time.Now().Before(deadline), "ffmpeg did not publish to %s: %v: %s", name, p.err, p.stderr.String())
+		require.True(t, time.Now().Before(deadline), "ffmpeg did not publish to %s: %v: %s", name, p.err, e2eShow(p.stderr.String()))
 		time.Sleep(100 * time.Millisecond)
 	}
 }
@@ -318,7 +318,7 @@ func TestM5c1FFmpeg(t *testing.T) {
 	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-re", "-i", clip,
 		"-t", "2", "-c", "copy", "-f", "flv", "-tls_verify", "1", "-ca_file", other, pub).CombinedOutput()
 	cancel()
-	require.Error(t, err, "ffmpeg published to a server it cannot verify: %s", out)
+	require.Error(t, err, "ffmpeg published to a server it cannot verify: %s", e2eShow(out))
 	assert.Contains(t, string(out), "Peer certificate failed verification")
 	st := m.status(t, "cam")
 	assert.NotEqual(t, "running", st.State, "nothing was published")
@@ -406,7 +406,7 @@ func TestM5c1FFmpeg(t *testing.T) {
 			continue
 		}
 		m5c1AV(t, r.what, r.u, r.streams, r.err)
-		t.Logf("%-28s %v %v", r.what, r.args, r.streams)
+		t.Logf("%-28s %v %v", r.what, e2eShow(r.args), r.streams)
 	}
 	for _, f := range m5aFormats {
 		s := segmented[f.name]
@@ -415,7 +415,7 @@ func TestM5c1FFmpeg(t *testing.T) {
 	}
 	select {
 	case <-p.done:
-		require.Fail(t, "the publisher ended", "%v: %s", p.err, p.stderr.String())
+		require.Fail(t, "the publisher ended", "%v: %s", p.err, e2eShow(p.stderr.String()))
 	default:
 	}
 	assert.Equal(t, "running", m.status(t, "cam").State)
@@ -465,18 +465,18 @@ func m5c1Packets(t *testing.T, ffprobe, file string) map[string]int {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-count_packets",
 		"-show_entries", "stream=codec_type,nb_read_packets", "-of", "json", file).Output()
-	require.NoError(t, err, "ffprobe %s", file)
+	require.NoError(t, err, "ffprobe %s", e2eShow(file))
 	var v struct {
 		Streams []struct {
 			Type    string `json:"codec_type"`
 			Packets string `json:"nb_read_packets"`
 		} `json:"streams"`
 	}
-	require.NoError(t, json.Unmarshal(out, &v), "%s", out)
+	require.NoError(t, json.Unmarshal(out, &v), "%s", e2eShow(out))
 	counts := map[string]int{}
 	for _, s := range v.Streams {
 		n, err := strconv.Atoi(s.Packets)
-		require.NoError(t, err, "%s", out)
+		require.NoError(t, err, "%s", e2eShow(out))
 		counts[s.Type] += n
 	}
 	return counts
@@ -640,7 +640,7 @@ func TestM5c1PullPush(t *testing.T) {
 		require.Fail(t, "the recorder did not end with the push")
 	}
 	counts := m5c1Packets(t, ffprobe, recFile)
-	assert.GreaterOrEqual(t, counts["video"], m5c1Shared, "video packets in the recording (ffmpeg: %v %s)", rec.err, rec.stderr.String())
+	assert.GreaterOrEqual(t, counts["video"], m5c1Shared, "video packets in the recording (ffmpeg: %v %s)", rec.err, e2eShow(rec.stderr.String()))
 	assert.GreaterOrEqual(t, counts["audio"], m5c1Shared, "audio packets in the recording")
 	t.Logf("the recording: %v", counts)
 	select {

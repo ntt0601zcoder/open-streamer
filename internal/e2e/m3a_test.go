@@ -853,7 +853,7 @@ func TestM3aFFprobe(t *testing.T) {
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			b, err := cmd.Output()
-			require.NoError(t, err, stderr.String())
+			require.NoError(t, err, e2eShow(stderr.String()))
 			var res struct {
 				Streams []probeStream `json:"streams"`
 			}
@@ -862,7 +862,7 @@ func TestM3aFFprobe(t *testing.T) {
 			slices.SortFunc(got, func(a, b probeStream) int { return strings.Compare(a.CodecType, b.CodecType) })
 			assert.Equal(t, want, got, "streams %+v", res.Streams)
 			assert.Empty(t, stderr.String(), "ffprobe stderr")
-			t.Logf("%s: %+v in %v; stderr %q", out, res.Streams, time.Since(start).Round(time.Millisecond), stderr.String())
+			t.Logf("%s: %+v in %v; stderr %q", out, res.Streams, time.Since(start).Round(time.Millisecond), e2eShow(stderr.String()))
 		})
 	}
 }

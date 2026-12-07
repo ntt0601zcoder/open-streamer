@@ -486,7 +486,7 @@ func TestM2bFailoverRTMPtoSRT(t *testing.T) {
 	time.Sleep(6 * time.Second)
 	select {
 	case <-backup.done:
-		t.Fatalf("backup ffmpeg exited early: %v: %s", backup.err, backup.stderr.String())
+		t.Fatalf("backup ffmpeg exited early: %v: %s", backup.err, e2eShow(backup.stderr.String()))
 	default:
 	}
 	r.cancel()

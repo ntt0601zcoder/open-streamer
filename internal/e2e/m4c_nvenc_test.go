@@ -410,8 +410,8 @@ func probeVideoStream(t *testing.T, ffprobe, u string) videoStreamInfo {
 	var v struct {
 		Streams []videoStreamInfo `json:"streams"`
 	}
-	require.NoError(t, json.Unmarshal(out, &v), string(out))
-	require.Len(t, v.Streams, 1, "%s: one video stream; %s", u, out)
+	require.NoError(t, json.Unmarshal(out, &v), e2eShow(string(out)))
+	require.Len(t, v.Streams, 1, "%s: one video stream; %s", u, e2eShow(out))
 	return v.Streams[0]
 }
 
@@ -711,7 +711,7 @@ func longGOPClip(t *testing.T, ffmpeg string, env []string) []byte {
 		"-sc_threshold", "0", "-c:a", "aac", "-ac", "2", "-b:a", "64k", "-f", "mpegts", out)
 	cmd.Env = env
 	b, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(b))
+	require.NoError(t, err, e2eShow(string(b)))
 	data, err := os.ReadFile(out)
 	require.NoError(t, err)
 	return data
@@ -873,7 +873,7 @@ func writeHLSTree(t *testing.T, hlsBase, dir string) {
 			segs++
 		}
 	}
-	t.Logf("wrote index.m3u8, %d variant playlists and %d segments to %s", len(mv.Variants), segs, dir)
+	t.Logf("wrote index.m3u8, %d variant playlists and %d segments", len(mv.Variants), segs)
 }
 
 // checkHLSTree reads the tree in dir from disk and checks that every URI

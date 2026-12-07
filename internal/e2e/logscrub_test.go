@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,12 +17,54 @@ import (
 )
 
 // e2eScrub is what the package's test logs and failure messages print of
-// text that may hold a play URL or a peer's log: logging.Scrub, then every
-// token= value but the mask hidden, since a peer also logs a request's path
-// and query without a scheme (VLC's HTTP access, say), which no URL pattern
-// matches. Test logs are public in CI, and a test token is a secret there
-// too.
-func e2eScrub(s string) string { return consoleScrub(logging.Scrub(s), nil) }
+// text that may hold a play URL, a peer's log or its arguments:
+// logging.Scrub, then every token= value but the mask hidden, since a peer
+// also logs a request's path and query without a scheme (VLC's HTTP access,
+// say), which no URL pattern matches, then every host path of the run
+// (e2eHostPaths) as a placeholder. Test logs are public in CI, and a test
+// token is a secret there too.
+func e2eScrub(s string) string { return consoleScrub(logging.Scrub(s), e2eHostPaths()) }
+
+// e2eShow is v as e2eScrub prints it: a string, bytes, a fmt.Stringer
+// (a bytes.Buffer, say), or anything else as %v formats it (an args slice).
+func e2eShow(v any) string {
+	switch x := v.(type) {
+	case string:
+		return e2eScrub(x)
+	case []byte:
+		return e2eScrub(string(x))
+	case fmt.Stringer:
+		return e2eScrub(x.String())
+	default:
+		return e2eScrub(fmt.Sprint(x))
+	}
+}
+
+// e2eHostPaths are the directories whose paths e2eScrub hides, each with
+// its placeholder: the repository, the temporary directory (every
+// t.TempDir and the scratch directory are under it, or under /tmp), and
+// the home directory, both as written and with symlinks resolved.
+var e2eHostPaths = sync.OnceValue(func() map[string]string {
+	out := map[string]string{"/tmp/": "<tmp>/"}
+	add := func(dir, as string) {
+		if dir == "" || dir == "/" {
+			return
+		}
+		dir = filepath.Clean(dir)
+		out[dir] = as
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real != "/" {
+			out[real] = as
+		}
+	}
+	if repo, err := filepath.Abs(filepath.Join("..", "..")); err == nil {
+		add(repo, "<repo>")
+	}
+	add(os.TempDir(), "<tmp>")
+	if home, err := os.UserHomeDir(); err == nil {
+		add(home, "<home>")
+	}
+	return out
+})
 
 // e2eScrubErr is err as e2eScrub prints it, nil for nil: an HTTP client's
 // error quotes the URL it asked for.
@@ -110,6 +154,19 @@ func TestE2ELogScrub(t *testing.T) {
 	err := e2eScrubErr(fmt.Errorf("Get %q: EOF", "http://127.0.0.1:1/live/cam/hls/index.m3u8?token="+tok))
 	noSecret("an HTTP client's error", err.Error())
 	assert.NoError(t, e2eScrubErr(nil))
+
+	for _, dir := range []string{t.TempDir(), e2eFixtures(), e2eScratch()} {
+		shown := e2eShow([]string{"-ca_file", filepath.Join(dir, "ca.pem"), "-i", play})
+		for p := range e2eHostPaths() {
+			assert.NotContains(t, shown, p, "e2eShow hides a host path")
+		}
+		noSecret("e2eShow of an args slice", shown)
+	}
+	var buf strings.Builder
+	buf.WriteString(log)
+	noSecret("e2eShow of a Stringer", e2eShow(&buf))
+	noSecret("e2eShow of bytes", e2eShow([]byte(log)))
+	noSecret("m5c2aLine", m5c2aLine(log, "Input #0"))
 
 	_, err = os.Stat(t.TempDir() + "/none")
 	err = e2ePathless(err)

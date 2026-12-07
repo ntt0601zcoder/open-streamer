@@ -138,13 +138,13 @@ func decodePictures(t *testing.T, ffmpeg string, video []media.Frame, n int) []i
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	require.NoError(t, err, stderr.String())
+	require.NoError(t, err, e2eShow(stderr.String()))
 	w, h := cfg.Width, cfg.Height
 	size := w * h * 3
 	require.NotZero(t, size)
-	require.Zero(t, len(out)%size, "whole %dx%d rgb24 pictures; stderr %s", w, h, stderr.String())
+	require.Zero(t, len(out)%size, "whole %dx%d rgb24 pictures; stderr %s", w, h, e2eShow(stderr.String()))
 	if n > 0 {
-		require.Len(t, out, n*size, "%d pictures of %dx%d; stderr %s", n, w, h, stderr.String())
+		require.Len(t, out, n*size, "%d pictures of %dx%d; stderr %s", n, w, h, e2eShow(stderr.String()))
 	}
 	imgs := make([]image.Image, 0, len(out)/size)
 	for ; len(out) > 0; out = out[size:] {

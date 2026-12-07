@@ -164,14 +164,14 @@ var m5c2aSizes = regexp.MustCompile(`video:\s*(\d+)\S*\s+audio:\s*(\d+)`)
 func m5c2aDecoded(t *testing.T, what string, r m5c2aRun) {
 	t.Helper()
 	const span = m5c2aSpan
-	require.NoError(t, r.err, "%s: stderr %s", what, r.stderr)
+	require.NoError(t, r.err, "%s: stderr %s", what, e2eShow(r.stderr))
 	frames, ok := m5c2aProgress(r.stdout, "frame")
-	require.True(t, ok, "%s: progress %q", what, r.stdout)
+	require.True(t, ok, "%s: progress %q", what, e2eShow(r.stdout))
 	assert.GreaterOrEqual(t, float64(frames), 0.8*25*span.Seconds(), "%s: video frames decoded", what)
 	us, _ := m5c2aProgress(r.stdout, "out_time_us")
 	assert.GreaterOrEqual(t, time.Duration(us)*time.Microsecond, span-500*time.Millisecond, "%s: output time", what)
 	m := m5c2aSizes.FindStringSubmatch(r.stderr)
-	if assert.NotNil(t, m, "%s: the closing line; stderr %s", what, r.stderr) {
+	if assert.NotNil(t, m, "%s: the closing line; stderr %s", what, e2eShow(r.stderr)) {
 		assert.NotEqual(t, "0", m[1], "%s: video received", what)
 		assert.NotEqual(t, "0", m[2], "%s: audio received", what)
 	}
@@ -186,7 +186,7 @@ func m5c2aRefusedRun(t *testing.T, what string, r m5c2aRun, file string, marks .
 	t.Helper()
 	require.Error(t, r.err, "%s: ffmpeg is refused", what)
 	assert.True(t, slices.ContainsFunc(marks, func(m string) bool { return strings.Contains(r.stderr, m) }),
-		"%s: the log names the refusal (%q); stderr %s", what, marks, r.stderr)
+		"%s: the log names the refusal (%q); stderr %s", what, marks, e2eShow(r.stderr))
 	frames, _ := m5c2aProgress(r.stdout, "frame")
 	assert.Zero(t, frames, "%s: frames decoded", what)
 	if fi, err := os.Stat(file); err == nil {
@@ -197,11 +197,12 @@ func m5c2aRefusedRun(t *testing.T, what string, r m5c2aRun, file string, marks .
 	t.Logf("%s: refused in %v: %v; %s", what, r.took.Round(time.Millisecond), r.err, m5c2aLine(r.stderr, marks...))
 }
 
-// m5c2aLine is the first line of a log that holds one of marks.
+// m5c2aLine is the first line of a log that holds one of marks, scrubbed
+// (e2eScrub).
 func m5c2aLine(log string, marks ...string) string {
 	for line := range strings.Lines(log) {
 		if slices.ContainsFunc(marks, func(m string) bool { return strings.Contains(line, m) }) {
-			return strings.TrimSpace(line)
+			return e2eScrub(strings.TrimSpace(line))
 		}
 	}
 	return ""
@@ -309,7 +310,7 @@ func TestM5c2aSRTFFmpeg(t *testing.T) {
 		ch   <-chan m5c2aRun
 	}{{"ffprobe cam with the passphrase", probeCam}, {"ffprobe open", probeOpen}} {
 		r := m5c2aWait(t, p.what, p.ch, time.Minute)
-		require.NoError(t, r.err, "%s: %s", p.what, r.stderr)
+		require.NoError(t, r.err, "%s: %s", p.what, e2eShow(r.stderr))
 		var v struct {
 			Streams []struct {
 				Type  string `json:"codec_type"`

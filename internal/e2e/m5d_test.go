@@ -533,7 +533,7 @@ func TestM5dFFmpeg(t *testing.T) {
 		select {
 		case r := <-ch:
 			assert.False(t, r.killed, "ffmpeg %d ran into its deadline", i)
-			assert.NoError(t, r.err, "ffmpeg %d: %s", i, r.stderr)
+			assert.NoError(t, r.err, "ffmpeg %d: %s", i, e2eShow(r.stderr))
 			t.Logf("ffmpeg %d ran %v", i, r.took.Round(time.Millisecond))
 		case <-time.After(m5dPeer + 15*time.Second):
 			require.Fail(t, "ffmpeg did not exit", "feed %d", i)

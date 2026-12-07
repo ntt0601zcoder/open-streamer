@@ -81,7 +81,7 @@ func liveClip(t *testing.T, ffmpeg string) string {
 	out := filepath.Join(dir, "clip.ts")
 	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-f", "mpegts", out).CombinedOutput()
-	require.NoError(t, err, string(b))
+	require.NoError(t, err, e2eShow(string(b)))
 	return out
 }
 
@@ -225,7 +225,7 @@ func waitFiles(t *testing.T, dir string, names ...string) {
 			}
 		}
 		return true
-	}, 15*time.Second, 50*time.Millisecond, "files %v in %s", names, dir)
+	}, 15*time.Second, 50*time.Millisecond, "files %v in the directory", names)
 }
 
 // ffmpegProc is a running ffmpeg. done is closed when it has exited; err
@@ -822,7 +822,7 @@ func TestM2aEveryInput(t *testing.T) {
 				out := &flushWriter{w: w, rc: rc}
 				cmd.Stdout, cmd.Stderr = out, &stderr
 				if err := cmd.Run(); err != nil && req.Context().Err() == nil && !out.failed.Load() {
-					t.Errorf("ffmpeg: %v: %s", err, stderr.String())
+					t.Errorf("ffmpeg: %v: %s", err, e2eShow(stderr.String()))
 				}
 			}))
 			t.Cleanup(srv.Close)
@@ -939,7 +939,7 @@ func TestM2aFailoverSRTtoUDP(t *testing.T) {
 	time.Sleep(6 * time.Second)
 	select {
 	case <-backup.done:
-		t.Fatalf("backup ffmpeg exited early: %v: %s", backup.err, backup.stderr.String())
+		t.Fatalf("backup ffmpeg exited early: %v: %s", backup.err, e2eShow(backup.stderr.String()))
 	default:
 	}
 	r.cancel()

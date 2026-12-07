@@ -111,7 +111,7 @@ func audioOnlyClip(t *testing.T, ffmpeg string, passes int) string {
 	out := strings.TrimSuffix(clip, ".ts") + "-audio.ts"
 	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-i", clip, "-map", "0:a", "-c", "copy", "-f", "mpegts", out).CombinedOutput()
-	require.NoError(t, err, string(b))
+	require.NoError(t, err, e2eShow(string(b)))
 	return out
 }
 
@@ -341,7 +341,7 @@ func decodeBytes(t *testing.T, ffmpeg string, b []byte) string {
 		"-i", f, "-f", "null", "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	require.NoError(t, cmd.Run(), stderr.String())
+	require.NoError(t, cmd.Run(), e2eShow(stderr.String()))
 	return stderr.String()
 }
 
@@ -1242,9 +1242,9 @@ func TestHLSFFmpegAcrossGap(t *testing.T) {
 	case err = <-done:
 	case <-time.After(60 * time.Second):
 		_ = cmd.Process.Kill()
-		t.Fatalf("ffmpeg did not exit after the stream ended; stderr %s", stderr.String())
+		t.Fatalf("ffmpeg did not exit after the stream ended; stderr %s", e2eShow(stderr.String()))
 	}
-	require.NoError(t, err, stderr.String())
+	require.NoError(t, err, e2eShow(stderr.String()))
 	lines := parseFramecrc(t, stdout.Bytes())
 	agap, afrom, ato, an := largestGap(lines, 1)
 	vgap, _, _, vn := largestGap(lines, 0)
@@ -1260,7 +1260,7 @@ func TestHLSFFmpegAcrossGap(t *testing.T) {
 		}
 	}
 	t.Logf("ffmpeg: %d video frames (largest step %.3f s), %d audio frames: %d before %.3f s, %d from %.3f s (hole %.3f s); %d video frames in the hole; stderr:\n%s",
-		vn, vgap, an, before, afrom, after, ato, agap, during, stderr.String())
+		vn, vgap, an, before, afrom, after, ato, agap, during, e2eShow(stderr.String()))
 	assert.InDelta(t, 6, agap, 1.5, "the audio hole is the video-only stretch")
 	assert.Greater(t, before, 2*gopAudio, "audio decoded before the stretch")
 	assert.Greater(t, after, 2*gopAudio, "audio decoded after the stretch")
@@ -1523,7 +1523,7 @@ func TestM3b3SRTFFmpeg(t *testing.T) {
 	for l := range strings.SplitSeq(strings.TrimSpace(toEnd.stderr.String()), "\n") {
 		lines = append(lines, l)
 	}
-	require.True(t, len(lines) == 1 || len(lines) == 2, "ffmpeg stderr %q", toEnd.stderr.String())
+	require.True(t, len(lines) == 1 || len(lines) == 2, "ffmpeg stderr %q", e2eShow(toEnd.stderr.String()))
 	assert.Contains(t, lines[0], srtEOFLine)
 	if len(lines) == 2 {
 		assert.Contains(t, lines[1], srtEOFLine61)
@@ -1532,5 +1532,5 @@ func TestM3b3SRTFFmpeg(t *testing.T) {
 	st := o.srv.Stats()
 	assert.Equal(t, uint64(1), st.EndedHubClosed, "the second receiver read to the end")
 	assert.Zero(t, st.Resyncs)
-	t.Logf("hub %s; srt %+v; stderr to the end %q", kindCounts(r.col.frames), st, toEnd.stderr.String())
+	t.Logf("hub %s; srt %+v; stderr to the end %q", kindCounts(r.col.frames), st, e2eShow(toEnd.stderr.String()))
 }
