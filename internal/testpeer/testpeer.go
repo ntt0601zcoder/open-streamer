@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -467,7 +469,7 @@ func FFmpeg8(t testing.TB) string {
 	t.Helper()
 	if path := os.Getenv(EnvFFmpeg8); path != "" {
 		if major, ok := FFmpegMajor(t, path); !ok || major < 8 {
-			t.Fatalf("%s=%s: not an ffmpeg 8 or later (major %d, parsed %v)", EnvFFmpeg8, path, major, ok)
+			t.Fatalf("%s: not an ffmpeg 8 or later (major %d, parsed %v)", EnvFFmpeg8, major, ok)
 			return ""
 		}
 		return path
@@ -482,7 +484,7 @@ func FFmpeg8(t testing.TB) string {
 		return ""
 	}
 	if major, ok := FFmpegMajor(t, path); !ok || major < 8 {
-		missing(t, "peer ffmpeg 8: %s unset and %s is not 8 or later (major %d, parsed %v)", EnvFFmpeg8, path, major, ok)
+		missing(t, "peer ffmpeg 8: %s unset and the ffmpeg on PATH is not 8 or later (major %d, parsed %v)", EnvFFmpeg8, major, ok)
 		return ""
 	}
 	return path
@@ -534,7 +536,7 @@ func OSTranscoder(t testing.TB) string {
 	t.Helper()
 	if path := os.Getenv(EnvTranscoder); path != "" {
 		if err := transcoderVersion(t, path); err != nil {
-			t.Fatalf("%s=%s: -version: %v", EnvTranscoder, path, err)
+			t.Fatalf("%s: -version: %v", EnvTranscoder, err)
 			return ""
 		}
 		return path
@@ -545,18 +547,23 @@ func OSTranscoder(t testing.TB) string {
 		return ""
 	}
 	if err := transcoderVersion(t, path); err != nil {
-		missing(t, "peer ostranscoder: %s unset and %s -version: %v", EnvTranscoder, path, err)
+		missing(t, "peer ostranscoder: %s unset and the ostranscoder on PATH: -version: %v", EnvTranscoder, err)
 		return ""
 	}
 	return path
 }
 
 // transcoderVersion runs binary -version, which must succeed and print a
-// first line that starts with "ostranscoder wire ".
+// first line that starts with "ostranscoder wire ". Its error names no
+// path: a start failure keeps only its operation and cause.
 func transcoderVersion(t testing.TB, binary string) error {
 	out, err := exec.CommandContext(t.Context(), binary, "-version").CombinedOutput() //nolint:gosec // test peers
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = fmt.Errorf("%s: %w", pe.Op, pe.Err)
+		}
 		return fmt.Errorf("%w (%q)", err, line)
 	}
 	if !strings.HasPrefix(line, "ostranscoder wire ") {
