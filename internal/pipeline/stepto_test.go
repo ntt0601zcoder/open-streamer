@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
@@ -49,6 +50,36 @@ func TestStepToWaitsForTheSend(t *testing.T) {
 	}
 	stop()
 	assert.Equal(t, 100, inHub, "steps after which the hub had that step's frame")
+	assert.Equal(t, []int{0}, ev.actives())
+}
+
+// TestStepToWaitsForAReadyRead holds every Read 2 ms after it has returned
+// and before it leaves inFlight, where a Read counts as blocked in the
+// test's code. The reader is not timed: its 50 frames are there whenever Run
+// asks, so nothing but the Reads themselves shows that they are still to
+// come. After one stepTo, with the time where it was, all of them are in the
+// hub.
+func TestStepToWaitsForAReadyRead(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft, beforeAck: func() { time.Sleep(slowGoroutine) }}
+	steps := source{marker: 0, gop: idxGOP}.frames(0, 2*time.Second)
+	m := byURL{"fake://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+		if n > 0 {
+			return nil, errors.New("reopened")
+		}
+		return newFakeReader(videoOnly, ingest.Spec{}, steps, false), nil
+	}}}
+	h := hub.New(hub.Options{})
+	sub := h.Subscribe("t", 1<<16)
+	opt := multiOptions(ft, m, ev, "fake://0")
+	opt.Layout = videoOnly
+	p := set.build(h, opt)
+	stop := startRun(t, p)
+
+	stepTo(t, set, 0)
+	require.Len(t, drain(sub), len(steps), "every frame the reader had ready is in the hub")
+	assert.Zero(t, ft.elapsed(), "the time did not move")
+	stop()
 	assert.Equal(t, []int{0}, ev.actives())
 }
 

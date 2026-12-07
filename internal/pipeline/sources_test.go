@@ -60,7 +60,7 @@ func (s *timedSet) buildInputs(h *hub.Hub, opt Options) *Pipeline {
 		if r == nil {
 			return r, err
 		}
-		return &countedReader{Reader: r, s: s}, err
+		return s.counted(r), err
 	}
 	p := New(h, opt)
 	p.idle = make(chan chan bool)

@@ -106,14 +106,16 @@ type timedSet struct {
 	ft *fakeTime
 
 	// Test options of build: beforeOpen runs in the attempt's goroutine
-	// before Open, afterRead after a Read has returned and left inFlight,
-	// before the goroutine has the result.
-	beforeOpen, afterRead func()
+	// before Open, beforeAck after a Read has returned and before it leaves
+	// inFlight, afterRead after it has left inFlight, before the goroutine
+	// has the result.
+	beforeOpen, beforeAck, afterRead func()
 
 	mu       sync.Mutex
 	rs       []*timedReader
-	ps       []*Pipeline // built by build
-	inFlight int64       // Reads in progress and Opens parked (park)
+	cs       []*countedReader // every reader build and buildInputs wrapped
+	ps       []*Pipeline      // built by build
+	inFlight int64            // Reads in progress and Opens parked (park)
 }
 
 func (s *timedSet) reader(steps []step) *timedReader { return s.readerOf(nil, steps) }
@@ -128,9 +130,20 @@ func (s *timedSet) readerOf(kinds []media.Kind, steps []step) *timedReader {
 }
 
 // behindLocked reports whether a timed reader has a step due at now that
-// its Read has not handed back; s.mu is held.
+// its Read has not handed back, or a fake reader's Read in flight has a step
+// that it returns without waiting; s.mu is held.
 func (s *timedSet) behindLocked(now time.Time) bool {
-	return slices.ContainsFunc(s.rs, func(r *timedReader) bool { return r.due(now) })
+	return slices.ContainsFunc(s.rs, func(r *timedReader) bool { return r.due(now) }) ||
+		slices.ContainsFunc(s.cs, (*countedReader).returning)
+}
+
+// counted wraps r so that the set counts its Reads.
+func (s *timedSet) counted(r ingest.Reader) *countedReader {
+	c := &countedReader{Reader: r, s: s}
+	s.mu.Lock()
+	s.cs = append(s.cs, c)
+	s.mu.Unlock()
+	return c
 }
 
 // build returns New(h, opt) with opt.Open wrapped so that the set counts
@@ -147,7 +160,7 @@ func (s *timedSet) build(h *hub.Hub, opt Options) *Pipeline {
 		if r == nil {
 			return r, err
 		}
-		return &countedReader{Reader: r, s: s}, err
+		return s.counted(r), err
 	}
 	p := New(h, opt)
 	p.idle = make(chan chan bool)
@@ -173,23 +186,50 @@ func (s *timedSet) park(c <-chan struct{}) {
 // countedReader is a reader build wraps: each Read is in flight until it
 // returns, and a timed reader's acked moves as its call leaves inFlight,
 // under the same lock.
+//
+// A Read in flight counts as blocked in the test's code, which a Read that
+// returns at once is not: for the time it takes to return, it would show as
+// neither behind nor owed. A timed reader covers that with due. For a fake
+// reader the wrapper keeps the same two facts itself, reading and acked, so
+// that returning tells such a Read from one that waits.
 type countedReader struct {
 	ingest.Reader
 	s *timedSet
+
+	// Guarded by s.mu.
+	reading bool // a Read is in flight
+	acked   int  // a fake reader's steps handed back (its i, copied as the call leaves inFlight)
+}
+
+// returning reports whether a Read of a fake reader is in flight with a step
+// that it returns without waiting: one still to come, or still to be handed
+// back. A fake reader with steps ready that nobody reads is not returning.
+// c.s.mu is held.
+func (c *countedReader) returning() bool {
+	fr, ok := c.Reader.(*fakeReader)
+	return ok && c.reading && fr.readyAt(c.acked)
 }
 
 func (c *countedReader) Read() (ingest.Frame, error) {
 	s := c.s
 	s.mu.Lock()
 	s.inFlight++
+	c.reading = true
 	s.mu.Unlock()
 	f, err := c.Reader.Read()
+	if s.beforeAck != nil {
+		s.beforeAck()
+	}
 	s.mu.Lock()
 	s.inFlight--
-	if tr, ok := c.Reader.(*timedReader); ok {
-		tr.mu.Lock()
-		tr.acked = tr.i
-		tr.mu.Unlock()
+	c.reading = false
+	switch r := c.Reader.(type) {
+	case *timedReader:
+		r.mu.Lock()
+		r.acked = r.i
+		r.mu.Unlock()
+	case *fakeReader:
+		c.acked = r.i // this goroutine is the one that reads r
 	}
 	s.mu.Unlock()
 	if s.afterRead != nil {
