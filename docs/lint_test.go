@@ -1,6 +1,7 @@
 package docs_test
 
-// The docs lint (R-DC4, R-DC5 and the M6c pre-flight rulings C4 to C10).
+// The docs lint (R-DC4, R-DC5, the M6c pre-flight rulings C4 to C10 and the
+// controller's widenings W1 to W4).
 // Each rule runs on every page of docs.Source() and on its fixture pages
 // under testdata/lint/<rule>/: every page under bad/ must break the rule
 // with the message the test names for it, and no page under ok/ may break
@@ -23,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
@@ -475,20 +478,27 @@ var (
 		"/etc/openstreamer/", "/var/lib/openstreamer/", "/srv/media/", "/usr/local/bin/",
 		"/usr/local/lib/openstreamer/", "/etc/systemd/system/openstreamer.service", "/dev/null",
 	}
-	urlPaths     = []string{"/api/v1/", "/live/", "/dvr/", "/console/", "/docs/", "/metrics", "/healthz", "/debug/pprof/"}
+	urlPaths = []string{"/api/v1/", "/live/", "/dvr/", "/console/", "/docs/", "/metrics", "/healthz", "/debug/pprof/"}
+	// systemDirs are the roots that vod.path refuses (W4). Each passes bare
+	// only: with nothing after its name, not even a slash.
+	systemDirs   = []string{"/etc", "/sys", "/proc", "/boot", "/dev", "/run", "/root"}
 	refusedPaths = []string{"/home/", "/Users/", "/root/", "~/", `C:\`}
+	// homeDirs are the home directories of refusedPaths, as homeRE names
+	// them.
+	homeDirs = []string{"/home/", "/Users/", "/root/"}
 )
 
 // exampleValueKinds is the example-values table by its first column.
 func exampleValueKinds() map[string][]string {
 	return map[string][]string{
-		"Networks":      allowedNets,
-		"Addresses":     allowedAddrs,
-		"Hosts":         allowedHosts,
-		"Project URLs":  projectURLs,
-		"File paths":    installPaths,
-		"URL paths":     urlPaths,
-		"Refused paths": refusedPaths,
+		"Networks":           allowedNets,
+		"Addresses":          allowedAddrs,
+		"Hosts":              allowedHosts,
+		"Project URLs":       projectURLs,
+		"File paths":         installPaths,
+		"URL paths":          urlPaths,
+		"System directories": systemDirs,
+		"Refused paths":      refusedPaths,
 	}
 }
 
@@ -622,6 +632,9 @@ var (
 	ipv6RE = regexp.MustCompile(`[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:/[0-9]{1,3})?`)
 )
 
+// wordRune reports whether r is an ASCII letter, a digit or "_".
+func wordRune(r rune) bool { return r < utf8.RuneSelf && wordByte(byte(r)) }
+
 // wordByte reports whether c is a letter, a digit or "_".
 func wordByte(c byte) bool {
 	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
@@ -700,24 +713,185 @@ func ipProblem(c string) string {
 }
 
 var (
-	pathRE = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`>|])(/[^\\s\"'`)\\],;|]*)")
-	// homeRE is a home directory anywhere it is not part of a longer path
-	// segment or name: file:///home/x, 2>/root/x and x|/home/x included.
-	homeRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])(/home/|/Users/|/root/)`)
-	// fileURLRE is a URL with an empty authority, scheme:///p, read as the
-	// path /p.
-	fileURLRE = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://(/[^\\s\"'`)\\],;|]*)")
-	tildeRE   = regexp.MustCompile("(?:^|[\\s\"'(=\\[,:`])~/")
-	driveRE   = regexp.MustCompile(`(?:^|[^A-Za-z0-9])[A-Za-z]:\\`)
+	// homeRE is a home directory anywhere it is not a directory below
+	// another one, which only a letter or a digit before its "/" makes it:
+	// file:///home/x, 2>/root/x, x|/home/x, ../home/x and ./root/x included.
+	homeRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9])(/home/|/Users/|/root/)`)
+	// relHomeRE is a home directory without its leading "/", where it is
+	// not the end of a longer name or path: home/alice/x.
+	relHomeRE = regexp.MustCompile("(?:^|[^A-Za-z0-9._/~-])((?:home|Users|root)/[^\\s\"'`)\\],;|])")
+	// tildeRE is "~/" anywhere it is not the end of a longer name.
+	tildeRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9/~])~/`)
+	driveRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9])[A-Za-z]:\\`)
 	// cidrSuffixRE is a network's prefix length, as in 2001:db8::/48.
 	cidrSuffixRE = regexp.MustCompile(`^/[0-9]{1,3}$`)
+	// placeholderEndRE is a placeholder, escaped or not, that ends the text.
+	placeholderEndRE = regexp.MustCompile(`\\?<([a-z][a-z0-9-]*)\\?>$`)
+	// routeWordRE is a placeholder as a route holds it (W3): escaped on
+	// both sides or on neither.
+	routeWordRE = regexp.MustCompile(`(?:<([a-z][a-z0-9-]*)>|\\<([a-z][a-z0-9-]*)\\>)$`)
+	// closeTagRE is the rest of an XML closing tag after its "<": /MPD>.
+	closeTagRE = regexp.MustCompile(`^/[A-Za-z][A-Za-z0-9:._-]*>$`)
+	// dotSegmentRE is a "." or ".." segment of a path. A "." that ends the
+	// path is a sentence's full stop. A dot may be written %2e.
+	dotSegmentRE = regexp.MustCompile(`(?i)/(?:\.|%2e){2}(?:[/:?#]|$)|/(?:\.|%2e)[/:?#]|/%2e$`)
+	// braceWordRE is a shell variable or a route parameter in braces that
+	// ends the text, and shebangRE the "#!" that opens a script.
+	braceWordRE = regexp.MustCompile(`\$?\{[A-Za-z_][\w-]*\}$`)
+	shebangRE   = regexp.MustCompile("(?:^|[\\s\"'`])#!$")
 )
 
+// pathStops are the bytes that end a path: white space, a quote, and the
+// closing punctuation of a sentence, a list or a pipe. Each of them is also
+// a byte a path may start after (TestPathStopsStartPaths), so nothing that
+// ends one path hides the next.
+const pathStops = " \t\n\f\r\"'`)],;|"
+
+// pathEnd is the length of the path that starts s.
+func pathEnd(s string) int {
+	if i := strings.IndexAny(s, pathStops); i >= 0 {
+		return i
+	}
+	return len(s)
+}
+
+// pathInside reports whether a "/" after the text before is part of a longer
+// path or word, so that it starts no absolute path:
+//   - after a letter or a digit (and/or, example.net/x, a/b), unless they
+//     are a command's one-letter option, as in -o/tmp/x;
+//   - after "/", and after one or two dots (./x, ../x), unless the dots
+//     are glued to a placeholder, as in <prefix>./tmp/x;
+//   - after a variable or a parameter in braces (${DIR}/x, {name}/x);
+//   - after a script's "#!" (#!/bin/sh).
+//
+// After anything else, and at the start of the text, it starts one.
+func pathInside(before string) bool {
+	n := len(before)
+	if n == 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(before)
+	switch {
+	case unicode.IsLetter(r) || unicode.IsDigit(r):
+		option := n >= 2 && before[n-2] == '-' && isLetter(before[n-1]) && (n == 2 || !isLetter(before[n-3]) && !isDigit(before[n-3]))
+		return !option
+	case r == '/':
+		return true
+	case r == '.':
+		word := strings.TrimRight(before, ".")
+		return n-len(word) <= 2 && !placeholderEndRE.MatchString(word)
+	case r == '}':
+		return braceWordRE.MatchString(before)
+	case r == '!':
+		return shebangRE.MatchString(before)
+	}
+	return false
+}
+
+func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+func isDigit(c byte) bool  { return c >= '0' && c <= '9' }
+
+// routeWord returns where the placeholder that ends s starts, when it is
+// one a route may hold (W3): a placeholder of the style guide's table,
+// escaped on both sides or on neither, and not glued to a letter, a digit, a
+// "<" or a "\" before it. So a<id>, <<prefix>, <prefix\> and \<prefix> are
+// none.
+func routeWord(s string) (start int, ok bool) {
+	m := routeWordRE.FindStringSubmatchIndex(s)
+	if m == nil || !isPlaceholder(s[max(m[2], m[4]):max(m[3], m[5])]) {
+		return 0, false
+	}
+	if m[0] > 0 {
+		if c := s[m[0]-1]; isLetter(c) || isDigit(c) || c == '<' || c == '\\' {
+			return 0, false
+		}
+	}
+	return m[0], true
+}
+
+// routeTail reports whether tail, the text from a placeholder's "/" to the
+// end of its path, is the rest of a route (W3): placeholders (routeWord)
+// joined by "/", and then nothing, one more "/", or a query or a fragment
+// that holds no "/". n is the length of that route, without the query.
+func routeTail(tail string) (n int, ok bool) {
+	route := strings.TrimRight(tail, ".:")
+	n = len(tail)
+	if i := strings.IndexAny(tail, "?#"); i >= 0 {
+		if strings.Contains(tail[i:], "/") {
+			return 0, false
+		}
+		route, n = tail[:i], i
+	}
+	segs := strings.Split(route, "/")
+	for i, seg := range segs {
+		if seg == "" && i == len(segs)-1 {
+			continue
+		}
+		if start, ok := routeWord(seg); !ok || start != 0 {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
+// pathCandidates returns the absolute paths of s, each from a "/" that
+// starts one (pathInside) to its end (pathEnd). A "/" inside a path that
+// starts another, as in /srv/media/x:/tmp/y, gives that one too.
+//
+// A "/" directly after the closing ">" of a placeholder of the style
+// guide's table starts no path when the placeholder is a route's
+// (routeWord) and a route follows (W3, routeTail): <prefix>/<seg> and
+// <app>/<name> are route shapes, not file paths. With anything else after
+// it, it starts one: <prefix>/tmp/x is judged as /tmp/x. Inside a path such
+// a "/" goes on with it: /live/<stream>/x.
+//
+// Two or more "/" give the path after them, as one "/" does: scheme:///p,
+// a URL with an empty authority, is the path /p, and //tmp/x is /tmp/x. The
+// "//" of a URL's authority (scheme://host/p) and a "//" with no "/" after
+// its first word, a comment's, are given as they are, and are no path.
+func pathCandidates(s string) []string {
+	var out []string
+	inner := 0 // the end of the last path found
+	for i := 0; i < len(s); i++ {
+		if s[i] != '/' || pathInside(s[:i]) {
+			continue
+		}
+		end := i + pathEnd(s[i:])
+		if ph := placeholderEndRE.FindStringSubmatch(s[:i]); ph != nil && isPlaceholder(ph[1]) {
+			if i < inner {
+				continue
+			}
+			if _, ok := routeWord(s[:i]); ok {
+				if n, ok := routeTail(s[i+1 : end]); ok {
+					i += n
+					continue
+				}
+			}
+		}
+		if i > 0 && s[i-1] == '<' && closeTagRE.MatchString(s[i:end]) {
+			continue
+		}
+		c := s[i:end]
+		if rest := strings.TrimLeft(c, "/"); len(c)-len(rest) >= 2 {
+			authority := i > 0 && s[i-1] == ':' && len(c)-len(rest) == 2
+			if !authority && (len(c)-len(rest) > 2 || strings.Contains(rest, "/")) {
+				c = "/" + rest
+			}
+		}
+		out = append(out, c)
+		inner = max(inner, end)
+	}
+	return out
+}
+
 // pathProblems names the absolute paths of s outside the install layout
-// and the server's URL paths (R-DC5, C7), and every home directory, "~/"
-// and drive letter. A home directory is found anywhere it is not part of a
-// longer name; a URL with an empty authority (file:///p) is judged as its
-// path.
+// and the server's URL paths (R-DC5, C7), every path with a "." or ".."
+// segment, and every home directory, "~/" and drive letter. A home
+// directory is found wherever it is not a directory below another one: after
+// a placeholder, after "./" and "../", and without its leading "/" where a
+// word starts. A URL with an empty authority (file:///p) is judged as its
+// path (pathCandidates); a bare system directory (systemDirs, W4) passes,
+// and nothing below one does on that account.
 func pathProblems(s string) []string {
 	var out []string
 	if tildeRE.MatchString(s) {
@@ -726,15 +900,30 @@ func pathProblems(s string) []string {
 	if m := driveRE.FindString(s); m != "" {
 		out = append(out, "a drive letter path is refused: use the install layout")
 	}
-	for _, m := range homeRE.FindAllStringSubmatchIndex(s, -1) {
-		end := m[3] + strings.IndexAny(s[m[3]:]+" ", " \t\"'`)],;|")
-		out = append(out, fmt.Sprintf("path %s is in a home directory: use the install layout", s[m[2]:end]))
+	home := func(p string) {
+		msg := fmt.Sprintf("path %s is in a home directory: use the install layout", strings.TrimRight(p, ".:"))
+		if !slices.Contains(out, msg) {
+			out = append(out, msg)
+		}
 	}
-	cands := pathRE.FindAllStringSubmatch(s, -1)
-	cands = append(cands, fileURLRE.FindAllStringSubmatch(s, -1)...)
-	for _, m := range cands {
-		c := strings.TrimRight(m[1], ".:")
-		if strings.HasPrefix(c, "//") || c == "/" || cidrSuffixRE.MatchString(c) || homeRE.MatchString(c) {
+	for _, re := range []*regexp.Regexp{homeRE, relHomeRE} {
+		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+			home(s[m[2] : m[2]+pathEnd(s[m[2]:])])
+		}
+	}
+	for _, c := range pathCandidates(s) {
+		whole := c
+		c = strings.TrimRight(c, ".:")
+		switch {
+		case strings.HasPrefix(c, "//"), c == "/", cidrSuffixRE.MatchString(c):
+			continue
+		case slices.ContainsFunc(homeDirs, func(h string) bool { return strings.HasPrefix(c, h) }):
+			home(c)
+			continue
+		case dotSegmentRE.MatchString(whole):
+			out = append(out, fmt.Sprintf("path %s holds a . or .. segment: write the path without it", whole))
+			continue
+		case slices.Contains(systemDirs, c):
 			continue
 		}
 		ok := slices.ContainsFunc(slices.Concat(installPaths, urlPaths), func(a string) bool {
@@ -754,15 +943,27 @@ type urlPart struct {
 
 var urlRE = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.-]*)://([^\\s\"'`]*)")
 
+// authority is the text of s, what follows a URL's "://", up to the first
+// "/", "?" or "#".
+func authority(s string) string {
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
 // urls returns the URLs of s.
 func urls(s string) []urlPart {
 	ms := urlRE.FindAllStringSubmatch(s, -1)
 	out := make([]urlPart, 0, len(ms))
 	for _, m := range ms {
 		u := urlPart{full: m[0], scheme: strings.ToLower(m[1])}
-		auth := m[2]
-		if i := strings.IndexAny(auth, "/?#"); i >= 0 {
-			auth = auth[:i]
+		auth := authority(m[2])
+		// A password may hold "/", "?" or "#" as it is written, which ends
+		// the authority early. So the user information is everything
+		// before the URL's last "@", wherever that is.
+		if i := strings.LastIndexByte(m[2], '@'); i >= 0 {
+			auth = m[2][:i+1] + authority(m[2][i+1:])
 		}
 		auth = strings.TrimRight(auth, ")>].,;")
 		if i := strings.LastIndexByte(auth, '@'); i >= 0 {
@@ -824,9 +1025,16 @@ func hostProblem(host string) string {
 var (
 	pemRE  = regexp.MustCompile(`-----BEGIN`)
 	hashRE = regexp.MustCompile(`pbkdf2-sha256\$[0-9]+\$([^$\s]*)`)
-	// pairRE is a name=value pair: a URL query's, a flag's or a shell
-	// assignment's.
-	pairRE = regexp.MustCompile("(?:^|[^A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*)=([^\\s&\"'`)\\],;]*)")
+	// pairRE is the name of a name=value pair, a URL query's, a flag's or a
+	// shell assignment's, with its "=": the whole run before the "=", so
+	// that the dashes of --token= hide no name (pairName). valueRE is the
+	// value after it. A pair inside another one's value, as in
+	// url=rtmp://example.net/live?token=x, is a pair too.
+	pairRE  = regexp.MustCompile(`([A-Za-z0-9_-]+)=`)
+	valueRE = regexp.MustCompile("^[^\\s&\"'`)\\],;]*")
+	// optionRE is a command's option that takes its value as the next
+	// word: --password hunter2.
+	optionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]*)[ \t]+`)
 	// keyRE is a YAML or JSON key and its value, quoted or not.
 	keyRE    = regexp.MustCompile("(?:^|[\\s{,\\[-])[\"']?([A-Za-z][A-Za-z0-9_-]*)[\"']?[ \t]*:[ \t]*[\"']?(\\$\\{[A-Za-z_]\\w*\\}|[^\\s\"',}\\]#]*)")
 	basicRE  = regexp.MustCompile(`\bBasic\s+([A-Za-z0-9+/]+={0,2})(?:[^A-Za-z0-9+/=]|$)`)
@@ -853,9 +1061,140 @@ func filled(v string) bool { return filledRE.MatchString(v) }
 
 // userinfoFilled reports whether a URL's or curl -u's user information is
 // placeholders or shell variables: a user, and a password after a colon.
-func userinfoFilled(v string) bool {
+// With mask, which the URL rule sets, the password may also be exactly
+// redact.Mask (W2): a response shows a URL's write-only password that way.
+// The user is never the mask.
+func userinfoFilled(v string, mask bool) bool {
 	user, pw, ok := strings.Cut(v, ":")
-	return filled(user) && (!ok || filled(pw))
+	return filled(user) && (!ok || filled(pw) || mask && pw == redact.Mask)
+}
+
+// flagValues are the values of a query flag (W1): a name=value pair that
+// holds exactly one of them is no secret, as in the API's ?secrets=1. A
+// YAML or JSON key (keyProblems) gets no such pass.
+var flagValues = []string{"0", "1", "true", "false"}
+
+// valueEnds reports whether rest, the text after a pair's value, leaves that
+// value as it was read: nothing, a space, the next query pair, or a closing
+// quote (quoteEnds), each after closing punctuation or none. So the 1 of
+// secret=1,234 is no flag, and neither is the 1 of secret=1"x, which a shell
+// reads as 1x. With entry, the next entry of a JSON object may follow the
+// closing quote too (jsonNextRE).
+func valueEnds(rest string, entry bool) bool {
+	t := strings.TrimLeft(rest, ")],;")
+	return t == "" || strings.IndexByte(" \t\n\f\r&", t[0]) >= 0 || quoteEnds(t) || entry && jsonNext(t)
+}
+
+// jsonNextRE is the quote that closes a JSON string, the punctuation that
+// closes collections, a comma, and the quote that opens the next string.
+var jsonNextRE = regexp.MustCompile(`^"[}\]]*,[ \t]*"`)
+
+// jsonNext reports whether t opens with the quote that closes a JSON
+// string, before the next entry of its object: "…?token=<token>","name":.
+func jsonNext(t string) bool {
+	m := jsonNextRE.FindStringIndex(t)
+	return m != nil && entryRE.MatchString(t[m[1]-1:])
+}
+
+// quoteEnds reports whether t opens with a closing quote or backtick that
+// ends its text: after it only closing punctuation and the closing quotes
+// of enclosing texts may come, each kind of quote once, to the end or to
+// white space. A quote that comes twice opens a new text, as the second one
+// of secret=1"" does; a run of backticks is one, as it closes a code span.
+func quoteEnds(t string) bool {
+	seen := ""
+	for i := range len(t) {
+		switch c := t[i]; {
+		case c == '`' && i > 0 && t[i-1] == '`':
+		case strings.IndexByte("\"'`", c) >= 0 && strings.IndexByte(seen, c) < 0:
+			seen += string(c)
+		case strings.IndexByte(")]},;.:", c) >= 0 && seen != "":
+		default:
+			return seen != "" && strings.IndexByte(" \t\n\f\r", c) >= 0
+		}
+	}
+	return seen != ""
+}
+
+// entryRE opens the next entry of a flow mapping: a key, quoted or not.
+var entryRE = regexp.MustCompile(`^["']?[A-Za-z_][\w.-]*["']?[ \t]*:`)
+
+// pairName is the name in run, the text before a pair's "=": the run
+// without the dashes, underscores and digits it opens with, as in --token,
+// _PASSWORD and 2password.
+func pairName(run string) string { return strings.TrimLeft(run, "-_0123456789") }
+
+// flagValue reports whether v, a pair's value followed by rest, is a
+// flag's.
+func flagValue(v, rest string) bool {
+	return slices.Contains(flagValues, v) && valueEnds(rest, false)
+}
+
+// quotedValue returns the text of the quoted string that s opens with, up
+// to its closing quote or the end of s, what follows that quote, and
+// whether the quote is closed.
+func quotedValue(s string) (val, rest string, closed bool) {
+	if i := strings.IndexByte(s[1:], s[0]); i >= 0 {
+		return s[1 : 1+i], s[2+i:], true
+	}
+	return s[1:], "", false
+}
+
+// isQuote reports whether c opens a quoted value.
+func isQuote(c byte) bool { return c == '"' || c == '\'' }
+
+// keyEnds reports whether rest, the text after a key's value, leaves that
+// value as it was read: nothing, a comment, a closing quote (quoteEnds), or a
+// flow collection's punctuation before one of those. A second word, as in
+// "password: true hunter2", or text glued to the value, as in
+// "password: true,hunter2", "secret: xxxxx#x" and `password: true"x"`,
+// makes it another value.
+//
+// After a comma alone only the next entry of a flow mapping may come, a
+// key: "password: true, hunter2" is one plain scalar. After a closing "}"
+// or "]" more words may come only when the text before the key opens a
+// flow collection (open): "password: true} hunter2" is one scalar too.
+//
+// empty says that the value is an unquoted empty one, which a comment may
+// follow directly. flowValue says that it opens a flow collection of its
+// own, whose entries follow it.
+func keyEnds(rest string, empty, flowValue, open bool) bool {
+	const quotes = "\"'`"
+	t := strings.TrimLeft(rest, " \t")
+	if t == "" || (t != rest || empty) && t[0] == '#' {
+		return true
+	}
+	flow := strings.TrimLeft(t, ",}]")
+	punct := t[:len(t)-len(flow)]
+	if flowValue {
+		// The entries of the value's own collection follow.
+		if punct == "" {
+			return strings.ContainsRune(quotes, rune(t[0]))
+		}
+		return flow == "" || strings.ContainsRune(" \t"+quotes, rune(flow[0]))
+	}
+	next := strings.TrimLeft(flow, " \t")
+	switch {
+	case punct == "":
+		return quoteEnds(t) || jsonNext(t)
+	case flow == "":
+		return true
+	case strings.ContainsRune(quotes, rune(flow[0])):
+		return strings.ContainsAny(punct, "}]") && quoteEnds(flow) || entryRE.MatchString(flow)
+	case next == flow:
+		return false
+	case next == "" || next[0] == '#':
+		return true
+	case strings.ContainsAny(punct, "}]"):
+		return open
+	}
+	return entryRE.MatchString(next)
+}
+
+// flowOpen reports whether s, the text before a key, opens a flow
+// collection that it does not close.
+func flowOpen(s string) bool {
+	return strings.Count(s, "{")+strings.Count(s, "[") > strings.Count(s, "}")+strings.Count(s, "]")
 }
 
 // secretProblems names what in v looks like a real secret (R-DC4, C6, C8).
@@ -871,9 +1210,26 @@ func secretProblems(v valueLine) []string {
 			out = append(out, "secret: a password hash: write <password-hash>")
 		}
 	}
-	for _, m := range pairRE.FindAllStringSubmatch(s, -1) {
-		if secretValue(m[1], m[2]) {
-			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(m[1])))
+	for _, m := range pairRE.FindAllStringSubmatchIndex(s, -1) {
+		name := pairName(s[m[2]:m[3]])
+		// The quote before the name, which closes a quoted "name=".
+		var before byte
+		if m[2] > 0 {
+			before = s[m[2]-1]
+		}
+		if secretName(name) && pairSecret(name, s[m[1]:], before, v.fence > 0) {
+			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(name)))
+		}
+	}
+	for _, m := range optionRE.FindAllStringSubmatchIndex(s, -1) {
+		name, arg := s[m[2]:m[3]], s[m[1]:]
+		// The next option, a line's continuation and a redirect are no
+		// value.
+		if !optionName(name) || arg == "" || strings.ContainsRune(`-\<>|`, rune(arg[0])) && !filled(valueRE.FindString(arg)) {
+			continue
+		}
+		if pairSecret(name, arg, 0, v.fence > 0) {
+			out = append(out, fmt.Sprintf("secret: a %s value after its option: write a placeholder", strings.ToLower(name)))
 		}
 	}
 	for _, m := range basicRE.FindAllStringSubmatch(s, -1) {
@@ -895,17 +1251,52 @@ func secretProblems(v valueLine) []string {
 	}
 	if v.curl {
 		for _, m := range curlURE.FindAllStringSubmatch(s, -1) {
-			if strings.Contains(m[1], ":") && !userinfoFilled(m[1]) {
+			if strings.Contains(m[1], ":") && !userinfoFilled(m[1], false) {
 				out = append(out, "secret: curl -u with a user and password: write <user>:<password>")
 			}
 		}
 	}
 	for _, u := range urls(s) {
-		if u.userinfo != "" && !userinfoFilled(u.userinfo) {
+		if u.userinfo != "" && !userinfoFilled(u.userinfo, true) {
 			out = append(out, "secret: user information in a URL: write <user>:<password>")
 		}
 	}
 	return out
+}
+
+// pairSecret reports whether s, the text after the "=" of a pair with the
+// secret name, or after an option of that name, holds a value that is
+// refused. before is the byte before the name, or 0. fence says that the
+// text is a code block's.
+func pairSecret(name, s string, before byte, fence bool) bool {
+	val := valueRE.FindString(s)
+	rest := s[len(val):]
+	// A quote directly after the "=" opens the value. The same quote
+	// before the name closes a quoted "name=" instead.
+	switch {
+	case val != "" || rest == "":
+	case isQuote(rest[0]) && before != rest[0]:
+		val, rest, _ = quotedValue(rest)
+	case rest[0] == '`' && fence:
+		// In a code block a backtick opens a command substitution,
+		// judged as its $(…) form.
+		val, rest, _ = quotedValue(rest)
+		val = "$(" + val
+	}
+	// A value that is no secret must also end where it was read:
+	// "token=true,x" and "token=<token>,x" hold another value.
+	return !flagValue(val, rest) && (literalSecret(name, val, false) || !valueEnds(rest, true))
+}
+
+// optionName reports whether name, an option before a next word, is a
+// secret's that takes that word as its value: secretName, with "-" read as
+// "_" (--token-ttl), for another reason than ending in "key", and not
+// ending in "stdin". An option such as openssl's -newkey or -key takes an
+// algorithm or a file, and --password-stdin takes nothing.
+func optionName(name string) bool {
+	n := strings.ReplaceAll(strings.ToLower(name), "-", "_")
+	return secretName(n) && !strings.HasSuffix(n, "stdin") &&
+		(!strings.HasSuffix(n, "key") || secretName(strings.TrimRight(strings.TrimSuffix(n, "key"), "_")))
 }
 
 // notSecretSuffixes end the names that redact.SecretName matches but the
@@ -913,35 +1304,51 @@ func secretProblems(v valueLine) []string {
 // (token_id, token_expires_at, max_token_ttl_sec, password_file).
 var notSecretSuffixes = []string{"_id", "_at", "_sec", "_ttl", "_file"}
 
-// secretValue reports whether v, the value of name, is a literal secret:
-// name is one that redact.SecretName matches and notSecretSuffixes do not
-// end, and v is none of: empty, filled, the redaction mask the server shows
-// for a secret, a command substitution other than echo or printf, a flow
-// collection ([ or {), a path of the install layout, a bool or null, or an
-// integer under a name ending _size.
-func secretValue(name, v string) bool {
+// secretName reports whether name is one that redact.SecretName matches
+// and notSecretSuffixes do not end.
+func secretName(name string) bool {
 	n := strings.ToLower(name)
-	if !redact.SecretName(n) || slices.ContainsFunc(notSecretSuffixes, func(s string) bool { return strings.HasSuffix(n, s) }) {
-		return false
-	}
+	return redact.SecretName(n) &&
+		!slices.ContainsFunc(notSecretSuffixes, func(s string) bool { return strings.HasSuffix(n, s) })
+}
+
+// literalSecret reports whether v, the value of the secret name, is a
+// literal secret. It is none of: empty, filled, the redaction mask the
+// server shows for a secret, a command substitution other than echo or
+// printf, a path of the install layout, a bool or null, an integer under a
+// name ending _size, or, with flow, a flow collection ([ or {). Only an
+// unquoted YAML or JSON value is one: a quoted value and a pair's value that
+// open with a bracket are text.
+func literalSecret(name, v string, flow bool) bool {
 	switch {
 	case v == "", filled(v), v == redact.Mask, plainRE.MatchString(v),
-		strings.HasPrefix(v, "["), strings.HasPrefix(v, "{"),
-		intRE.MatchString(v) && strings.HasSuffix(n, "_size"),
+		flow && (strings.HasPrefix(v, "[") || strings.HasPrefix(v, "{")),
+		intRE.MatchString(v) && strings.HasSuffix(strings.ToLower(name), "_size"),
 		slices.ContainsFunc(installPaths, func(a string) bool { return strings.HasPrefix(v, a) }):
 		return false
 	case strings.HasPrefix(v, "$("):
-		word, _, _ := strings.Cut(strings.TrimPrefix(v, "$("), " ")
-		return word == "" || word == "echo" || word == "printf"
+		// The command is the name that opens the substitution, with or
+		// without a directory: $(echo x), $(/bin/echo x), $(echo"x").
+		text := strings.TrimPrefix(v, "$(")
+		cmd := text
+		if i := strings.IndexFunc(text, func(r rune) bool { return !wordRune(r) && !strings.ContainsRune("./-", r) }); i >= 0 {
+			cmd = text[:i]
+		}
+		if cmd == "" {
+			return text == "" || unicode.IsSpace([]rune(text)[0])
+		}
+		return slices.Contains([]string{"echo", "printf"}, path.Base(cmd))
 	}
 	return true
 }
 
 // keyProblems names the YAML and JSON keys of code lines that hold a
-// literal secret (secretValue), as problems. Comment lines are skipped, and
-// an Authorization key is authzRE's. A key with no value on its line, or a
-// block scalar's indicator, is judged by the next non-blank line of its
-// fence, unless that line is a list item or a key.
+// literal secret (secretName, literalSecret), as problems. Comment lines
+// are skipped, and an Authorization key is authzRE's. A quoted value is read
+// to its closing quote. A key with no value on its line, or a block scalar's
+// indicator, is judged by the next non-blank line of its fence, unless that
+// line is a list item or a key. A value that is no secret must also be the
+// whole value (keyEnds), unless it opens a command substitution.
 func keyProblems(code []valueLine) []problem {
 	var out []problem
 	for i, v := range code {
@@ -950,19 +1357,32 @@ func keyProblems(code []valueLine) []problem {
 			continue
 		}
 		for _, m := range keyRE.FindAllStringSubmatchIndex(s, -1) {
-			name, val := s[m[2]:m[3]], s[m[4]:m[5]]
-			if strings.EqualFold(name, "authorization") {
+			name, val, rest := s[m[2]:m[3]], s[m[4]:m[5]], s[m[5]:]
+			if strings.EqualFold(name, "authorization") || !secretName(name) {
 				continue
 			}
-			rest := strings.TrimSpace(s[m[1]:])
-			if (val == "" || blockRE.MatchString(val)) && (rest == "" || strings.HasPrefix(rest, "#")) && v.fence > 0 {
+			quoted := isQuote(s[m[4]-1])
+			if quoted {
+				var closed bool
+				val, rest, closed = quotedValue(s[m[4]-1:])
+				// An opening quote that ends the line: the text is on the
+				// next lines, as a key's with no value is.
+				quoted = closed || val != ""
+			}
+			after := strings.TrimSpace(rest)
+			switch {
+			case quoted:
+			case (val == "" || blockRE.MatchString(val)) && (after == "" || strings.HasPrefix(after, "#")) && v.fence > 0:
 				next := nextLine(code, i)
 				if next == "" || val == "" && nestedRE.MatchString(next) {
 					continue
 				}
-				val = strings.Trim(next, `"'`)
+				val, rest, quoted = strings.Trim(next, `"'`), "", isQuote(next[0])
 			}
-			if secretValue(name, val) {
+			// A command substitution's words go on after its first one.
+			flowValue := !quoted && (strings.HasPrefix(val, "[") || strings.HasPrefix(val, "{"))
+			whole := strings.HasPrefix(val, "$(") || keyEnds(rest, val == "" && !quoted, flowValue, flowOpen(s[:m[2]]))
+			if literalSecret(name, val, !quoted) || !whole {
 				out = append(out, problem{v.line, fmt.Sprintf("secret: the key %s holds a value: write a placeholder", name)})
 			}
 		}
@@ -1068,7 +1488,143 @@ func TestExampleValues(t *testing.T) {
 		"how-to/key-folded.md":         "the key password",
 		"how-to/subst-echo.md":         "a token= value",
 		"how-to/subst-printf.md":       "a password= value",
+		// The controller's widenings W1 to W4: the nearest forms that
+		// still fail.
+		"how-to/w1-flag-two-digits.md":  "a secret= value",
+		"how-to/w1-flag-word.md":        "a token= value",
+		"how-to/w1-flag-continued.md":   "a secret= value",
+		"how-to/w1-key-flag.md":         "the key srt_passphrase",
+		"how-to/w2-literal-user.md":     "user information in a URL",
+		"how-to/w2-literal-password.md": "user information in a URL",
+		"how-to/w2-curl-mask.md":        "curl -u",
+		"how-to/w3-space-home.md":       "path /home/alice/x is in a home directory",
+		"how-to/w3-real-boundary.md":    "path /srv/other/<seg> is outside",
+		"how-to/w3-placeholder-home.md": "path /home/alice/x is in a home directory",
+		"how-to/w3-colon-inside.md":     "path /tmp/y is outside",
+		"how-to/w4-below-root.md":       "path /root/notes.txt is in a home directory",
+		"how-to/w4-below-etc.md":        "path /etc/passwd is outside",
+		"how-to/w4-trailing-slash.md":   "path /etc/ is outside",
+		// The widenings' fix round 1. W3: a "/" after a placeholder starts
+		// no path only when a route follows.
+		"how-to/w3-route-home-below.md":  "path /x/home/alice/secret is outside",
+		"how-to/w3-route-dotdot-home.md": "path /home/alice/x is in a home directory",
+		"how-to/w3-route-dot-home.md":    "path /home/alice/x is in a home directory",
+		"how-to/w3-route-file-path.md":   "path /tmp/x is outside",
+		"how-to/w3-route-system-file.md": "path /etc/passwd is outside",
+		"how-to/w3-route-dotdot.md":      "path /../etc/shadow holds a . or .. segment",
+		"how-to/w3-redirect-in.md":       "path /tmp/sorted.txt is outside",
+		// W4: what ends a bare system directory starts the next path.
+		"how-to/w4-semicolon-after.md": "path /shadow is outside",
+		"how-to/w4-paren-after.md":     "path /shadow is outside",
+		"how-to/w4-bracket-after.md":   "path /x is outside",
+		// A quoted pair value.
+		"how-to/pair-double-quoted.md": "a openstreamer_admin_password= value",
+		"how-to/pair-single-quoted.md": "a openstreamer_admin_password= value",
+		"how-to/pair-quoted-words.md":  "a password= value",
+		// A URL password that holds "/", "?" or "#".
+		"how-to/userinfo-hash.md":       "user information in a URL",
+		"how-to/userinfo-slash.md":      "user information in a URL",
+		"how-to/userinfo-question.md":   "user information in a URL",
+		"how-to/userinfo-at-in-path.md": "user information in a URL",
+		// Home directories behind dot segments and without a leading "/".
+		"how-to/path-dotdot-home.md":         "path /home/alice/x is in a home directory",
+		"how-to/path-dot-home.md":            "path /home/alice/x is in a home directory",
+		"how-to/path-install-dotdot-home.md": "path /home/alice/x is in a home directory",
+		"how-to/path-install-dotdot.md":      "path /etc/openstreamer/../shadow holds a . or .. segment",
+		"how-to/path-relative-home.md":       "path home/alice/x is in a home directory",
+		// Where a path starts.
+		"how-to/path-after-star.md":       "path /tmp/x is outside",
+		"how-to/path-after-underscore.md": "path /tmp/x is outside",
+		"how-to/path-after-brace.md":      "path /tmp/x} is outside",
+		"how-to/path-after-hyphen.md":     "path /tmp/x is outside",
+		"how-to/path-after-plus.md":       "path /tmp/x is outside",
+		"how-to/path-after-semicolon.md":  "path /tmp/x is outside",
+		"how-to/path-after-paren.md":      "path /tmp/x is outside",
+		"how-to/path-after-at.md":         "path /tmp/body.json is outside",
+		"how-to/path-short-option.md":     "path /tmp/x is outside",
+		"how-to/path-redirect-in.md":      "path /tmp/x is outside",
+		"how-to/path-inside-path.md":      "path /tmp/y is outside",
+		"how-to/path-escaped-slash.md":    "path /tmp/x is outside",
+		"how-to/path-tilde-redirect.md":   "a ~/ path",
+		// A value that is no secret, with more after it.
+		"how-to/pair-plain-continued.md":       "a token= value",
+		"how-to/pair-placeholder-continued.md": "a token= value",
+		"how-to/pair-bracket.md":               "a password= value",
+		"how-to/pair-backtick-echo.md":         "a password= value",
+		"how-to/key-plain-continued.md":        "the key password",
+		"how-to/key-second-word.md":            "the key password",
+		"how-to/key-mask-comment-glued.md":     "the key secret",
+		"how-to/key-quoted-comma.md":           "the key password",
+		"how-to/key-quoted-bracket.md":         "the key password",
+		// The widenings' fix round 2. A pair's name behind dashes, an
+		// underscore or a digit, a pair inside another one's value, and an
+		// option with its value as the next word.
+		"how-to/pair-option-dashes.md":        "a token= value",
+		"how-to/pair-option-dashes-quoted.md": "a token= value",
+		"how-to/pair-option-one-dash.md":      "a secret= value",
+		"how-to/pair-underscore-lead.md":      "a password= value",
+		"how-to/pair-digit-lead.md":           "a token= value",
+		"how-to/pair-inside-value.md":         "a token= value",
+		"how-to/option-value.md":              "a password value after its option",
+		"how-to/option-value-quoted.md":       "a token value after its option",
+		// W1 and every value that is no secret: text glued to the quote
+		// that closes it.
+		"how-to/w1-flag-quote-glued.md":          "a secret= value",
+		"how-to/w1-flag-quote-comma.md":          "a secret= value",
+		"how-to/w1-url-quote-glued.md":           "a secrets= value",
+		"how-to/pair-placeholder-quote-glued.md": "a token= value",
+		"how-to/pair-quoted-name-glued.md":       "a password= value",
+		// W3: a path in a route's query or fragment, and a placeholder that
+		// is glued to a word or escaped on one side.
+		"how-to/w3-route-query-path.md":    "path /<seg>?x/home/alice/y is outside",
+		"how-to/w3-route-fragment-path.md": "path /<name>#x/root/.ssh/id_rsa is outside",
+		"how-to/w3-route-glued.md":         "path /<seg> is outside",
+		"how-to/w3-route-double-open.md":   "path /<seg> is outside",
+		"how-to/w3-route-escape-close.md":  "path /<seg> is outside",
+		"how-to/w3-route-escape-open.md":   "path /<seg> is outside",
+		// W2: an "@" after the masked user information.
+		"how-to/userinfo-mask-later-at.md":    "user information in a URL",
+		"how-to/userinfo-mask-at-password.md": "user information in a URL",
+		// Paths behind more than one "/", dots glued to a placeholder, and
+		// an encoded dot segment.
+		"how-to/path-double-slash.md":          "path /tmp/x is outside",
+		"how-to/path-placeholder-scheme.md":    "path /tmp/x is outside",
+		"how-to/path-placeholder-dot.md":       "path /tmp/x is outside",
+		"how-to/path-file-url-four-slashes.md": "path /etc/shadow is outside",
+		"how-to/path-encoded-dotdot.md":        "holds a . or .. segment",
+		// A key's value that is no secret, with more after it.
+		"how-to/key-subst-echo-tab.md":     "the key password",
+		"how-to/key-comma-word.md":         "the key password",
+		"how-to/key-mask-comma-word.md":    "the key secret",
+		"how-to/key-empty-quotes-glued.md": "the key password",
+		"how-to/key-plain-quote-glued.md":  "the key password",
+		"how-to/key-brace-word.md":         "the key password",
+		"how-to/key-empty-comma-glued.md":  "the key password",
+		"how-to/key-quote-reopened.md":     "the key password",
+		// A quote that opens again after the one that closes the value,
+		// echo behind a glued word, and an option inside a quoted command.
+		"how-to/w1-flag-quote-next-string.md": "a secret= value",
+		"how-to/w1-flag-json-next.md":         "a secrets= value",
+		"how-to/pair-quote-reopened.md":       "a token= value",
+		"how-to/subst-echo-glued.md":          "a password= value",
+		"how-to/option-value-in-quotes.md":    "a token value after its option",
 	})
+}
+
+// TestPathStopsStartPaths holds the path rule to what closes W4's hole: a
+// path may start after every byte that ends one, so the text after a path
+// that passes is judged too.
+func TestPathStopsStartPaths(t *testing.T) {
+	for _, stop := range pathStops {
+		before := "/etc" + string(stop)
+		if pathInside(before) {
+			t.Errorf("a path ends at %q, and no path starts after it", stop)
+		}
+		got := pathProblems(before + "/shadow")
+		if !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, "path /shadow is outside") }) {
+			t.Errorf("after /etc and %q the path /shadow is not judged; got %v", stop, got)
+		}
+	}
 }
 
 // --- The secret placeholders (TestSecretPlaceholdersRefused) ---
