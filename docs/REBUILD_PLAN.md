@@ -3001,13 +3001,24 @@ pinned Playwright image, with the secret post-checks), with the console,
 eventfeed, api (`TestCORS*`, `TestEvents*`, `TestMe*`,
 `TestTokenRoleOnlyMints`), config, server (`TestServerConsole*`,
 `TestServerEvents*`, `TestServerCORS`, `TestServerReadsNoConsoleEnv`) and
-osconsolesync suites, and CI's `build-no-node` and `console-embed` jobs.
-`console-smoke` stays `continue-on-error` until the release is pinned.
+osconsolesync suites, and CI's `build-no-node`, `console-embed` and
+`console-smoke` jobs.
+
+The server embeds console
+[v2.0.0](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.0)
+(Task 24, `make console-sync VERSION=v2.0.0`, tarball sha256
+`a73e220409e0f464a87c2e7e857c089d1fd2bc5d2d982ae9a0f4631fd8a0c2db`). The
+plan's `v2.0.0-rc.1` step was skipped by the user's decision of 2026-12-07:
+the console was released directly as `v2.0.0`, so the server pinned it
+once, with no rc. `console-embed` runs `osconsolesync -check
+-require-release`, and `console-smoke` is required: it checks out the
+console repo at the lock's version (R-CN17) and serves the embedded site,
+with no site build while the lock is a release.
 
 M6b's rulings are in its plan:
 
 - R-CN1: scope and the exit criterion, ten points (every editor job in the console, viewer reads only and the token role only mints, `osconsole` with CORS, the server picker and the slate, no secret in the browser or the server's outputs, masks round-trip, no Node to build, axe and keyboard, both smoke suites green, frozen behaviour with CORS absent).
-- R-CN2: the release build is committed under `internal/console/site/` with a four-line `console.lock` (version, URL, sha256, tree hash), synced by `osconsolesync` from a sha256 the person pinning copies; a placeholder and `version none` before the first release.
+- R-CN2: the release build is committed under `internal/console/site/` with a four-line `console.lock` (version, URL, sha256, tree hash), synced by `osconsolesync` from a sha256 the person pinning copies; a placeholder and `version none` before the first release, `v2.0.0` since Task 24.
 - R-CN3: served on the API listener only (`/` 302, `/console` 301, `/console/…`), routed before the API's wrapper; GET and HEAD, no listing, 404 for a missing file, immutable `assets/`, gzip once, a generated `config.json` with no server list.
 - R-CN4: `osconsole` in the console repo, stdlib only: `-listen` (default `127.0.0.1:8090`), TLS, `-hosts` and the DNS-rebinding `Host` check on `/config.json`; no proxy, which would be SSRF.
 - R-CN5: `server.api.cors` (origins, methods, headers, expose_headers, credentials, max_age_sec), defaults and 422 rules, restart-required; `Vary: Origin` on every API response while origins are listed and no CORS header at all without; `Authorization` and `X-Requested-By` always allowed; preflight 204 or 403, never charged to the login limiter.
@@ -3023,7 +3034,7 @@ M6b's rulings are in its plan:
 - R-CN15: the design, "the broadcast slate": the slate header, tally lamps (shape, colour and word), the palette and type, the rundown dashboard.
 - R-CN16: WCAG 2.1 AA, keyboard only, axe on every page in both themes.
 - R-CN17: CI in both repos: the console's `verify`, `go`, `e2e` and `release`; the server's `build-no-node`, `console-embed` and `console-smoke`.
-- R-CN18: console releases `v2.MINOR.PATCH` (`-rc.N` first), one pinned exactly by the server; MIT.
+- R-CN18: console releases `v2.MINOR.PATCH` (`-rc.N` allowed; `v2.0.0` was released with no rc, by the user's decision of 2026-12-07), one pinned exactly by the server; MIT.
 - R-CN19: the same security headers in both modes: the CSP, `X-Frame-Options`, `Referrer-Policy`, `nosniff`, `Cross-Origin-Opener-Policy`.
 - R-CN20: MSE first (hls.js, dash.js), native `<video src>` only without MSE and only for an open stream; Task 0 chose Playwright's bundled Chromium in `mcr.microsoft.com/playwright:v1.65.1-noble`, amd64.
 - `server.api.console` (default true) turns the embedded console off (user, 2026-12-07).

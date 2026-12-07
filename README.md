@@ -659,8 +659,8 @@ no setting for a public media address yet (it is in the backlog).
 four lines, its `version`, the release tarball's `url`, the tarball's
 `sha256` and the `tree` hash of `site/`. So `make openstreamer` needs no
 Node, no npm and no network. `make test` proves that `site/` matches the
-lock (`TestSiteMatchesLock`). Until a release is pinned the lock reads
-`version none`, and `/console/` serves a placeholder page.
+lock (`TestSiteMatchesLock`). The server embeds console
+[v2.0.0](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.0).
 
 | Target | What it does |
 |---|---|
@@ -669,9 +669,11 @@ lock (`TestSiteMatchesLock`). Until a release is pinned the lock reads
 | `make console-dev CONSOLE_DIR=<checkout>` | Installs the `site/` built in a console checkout as version `dev`, to try an unreleased console. Never commit a dev lock. |
 | `make console-smoke CONSOLE_DIR=<checkout>` | Runs the console's Playwright suite against a fresh in-process server, in embedded mode, in the pinned Playwright image (Docker needed). |
 
-`make console-smoke` takes a checkout of the console's `v2` and never
-writes to it; `CONSOLE_DIR` defaults to `../open-streamer-console`. While
-the lock is not a release, it first builds the checkout's `site/` in
+`make console-smoke` takes a checkout of the console at the version the
+lock pins (`v2.0.0`) and never writes to it; `CONSOLE_DIR` defaults to
+`../open-streamer-console`. With a release lock it serves the embedded
+site and builds nothing. Only with a lock that is not a release (a `dev`
+lock from `console-dev`) does it first build the checkout's `site/` in
 `node:<.nvmrc>-bookworm`. It runs `TestConsoleSmoke` in `internal/e2e`
 with two variables, which a direct `go test` run can set too:
 
@@ -681,9 +683,10 @@ with two variables, which a direct `go test` run can set too:
   embedded one.
 
 In CI, `build-no-node` builds the server in a container with no Node,
-`console-embed` runs the same check as `make console-check`, and `console-smoke`
-runs the smoke test. `console-smoke` is `continue-on-error` until a
-release is pinned.
+`console-embed` runs the same check as `make console-check` with
+`-require-release` (a lock that is not a release fails it), and the
+required `console-smoke` job checks out the console repo at the lock's
+version and runs the smoke test against the embedded site.
 
 ### TLS
 
