@@ -436,11 +436,24 @@ func TestValueBareURLNestedRTMP(t *testing.T) {
 		"rtsp:/u:pw@h/x?u=rtmps://h/live/" + secret + " a/b",
 		"srt:?mode=caller&u=RTMP+insecure://h/live/" + secret + " a/b",
 		"rtsp:#rtmp%3A%2F%2Fh/live/" + secret + " a/b",
+		"rtsp:#rtmp%3A//h/live/" + secret + " 000000000/0",
+		// An outer URL with "//" and white space after the nested one
+		// (the review's ruling): the bare mask too.
+		"rtsp://h/x?u=rtmp://h/live/" + secret + " 0/0",
+		"http://g/r/rtmp://h/live/" + secret + " 0/0",
+		"http://g/r/rtmp://h/live/" + secret + "\u00a00/0",
+		"http://g/r?u=rtmps%3A%2F%2Fh%2Flive%2F" + secret + " 0/0",
 	} {
-		got := Value(v, true)
-		assert.Equal(t, Mask, got, "%q", v)
-		assert.Equal(t, got, Value(got, true), "%q: shown again", v)
+		for _, got := range []string{Value(v, true), URLWhole(v)} {
+			assert.Equal(t, Mask, got, "%q", v)
+			assert.Equal(t, got, Value(got, true), "%q: shown again", v)
+		}
 	}
+	// A nested RTMP URL with no white space after it: its key is its last
+	// segment, hidden there; an outer RTMP URL is read whole, as the server
+	// reads it.
+	assert.Equal(t, "http://g/r?u=rtmp://h/live/Zqxxxxx", URLWhole("http://g/r?u=rtmp://h/live/"+secret))
+	assert.Equal(t, URLWhole("http://g/r?u=rtmp://h/live/"+secret), Value("http://g/r?u=rtmp://h/live/"+secret, true))
 	// One that holds no RTMP URL keeps URL's form.
 	assert.Equal(t, "srt:?mode=caller&passphrase=xxxxx", Value("srt:?mode=caller&passphrase=S3CR", true))
 	assert.Equal(t, "rtsp:#rtsp://u:xxxxx@h/s", Value("rtsp:#rtsp://u:pw@h/s", true))

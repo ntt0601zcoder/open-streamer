@@ -1725,6 +1725,19 @@ func TestMaskBareURLNestedRTMP(t *testing.T) {
 	require.NoError(t, err)
 	out = checkMask(t, text, fuzzSecret, "hunter")
 	assert.True(t, strings.HasSuffix(string(out), "    inputs:\n      - url: "+redact.Mask+"\n"), "%q", out)
+
+	// The stream API (GET /streams) shows each the same, the escaped form
+	// and an outer URL with "//" included (the review's ruling).
+	for _, u := range []string{
+		"rtsp:#rtmp://h/live/" + fuzzSecret + " 000000000/0",
+		"rtsp:#rtmp%3A//h/live/" + fuzzSecret + " 000000000/0",
+		"rtsp://h/x?u=rtmp://h/live/" + fuzzSecret + " 0/0",
+		"http://g/r/rtmp://h/live/" + fuzzSecret + " 0/0",
+	} {
+		api := spec.Stream{Inputs: []spec.Input{{URL: u}}}.Redacted().Inputs[0].URL
+		assert.Equal(t, redact.Mask, api, "%q", u)
+		assert.Equal(t, maskScalar(u, true), api, "%q: the config view", u)
+	}
 }
 
 // vodDoc is a config with a vod mount movies and the stream cam, whose

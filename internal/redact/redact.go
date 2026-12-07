@@ -208,15 +208,32 @@ func redactURL(rawURL string) (string, bool) {
 //
 // A network URL without "//" (rule 6, or a scheme followed by '?' or '#')
 // with white space around it is judged trimmed, as the server reads it,
-// and is the bare Mask when that hides something.
+// and is the bare Mask when that hides something; so is one that holds an
+// RTMP URL, and any field with an RTMP URL nested in it and white space
+// after that, as Value shows them.
 func URLWhole(rawURL string) string {
 	if literal(rawURL) {
 		return rawURL
 	}
-	if t := strings.TrimSpace(rawURL); t != rawURL && bare(t) && URL(t) != t {
+	t := strings.TrimSpace(rawURL)
+	if t != rawURL && bare(t) && URL(t) != t {
 		return Mask
 	}
-	return URL(rawURL)
+	// As Value shows a url key: a network URL without "//" that holds an
+	// RTMP URL, and an RTMP URL nested in any URL with white space after it,
+	// are the bare mask (nestedRTMP, nestedRTMPKey).
+	if nestedRTMPKey(t) || bare(t) && nestedRTMP(t) && masks(URL(t)) > masks(t) {
+		return Mask
+	}
+	return wholeURL(rawURL)
+}
+
+// wholeURL is URL of a whole field: a field that starts with "://" has
+// no scheme, and no placeholder is lent it (noScheme is for a token cut
+// out of a text), so it does not parse.
+func wholeURL(rawURL string) string {
+	out, _ := redactURL(rawURL)
+	return out
 }
 
 // bareName reports whether s matches [A-Za-z][A-Za-z0-9-]*.
@@ -545,8 +562,9 @@ type nest struct {
 // characters from its first letter, "://" and everything to the end. A
 // "://" with no such run before it (://u:pw@h, or a letter that is not
 // ASCII before it) starts the URL where what follows it may hold a
-// credential, as it starts a token (NextToken): it holds an '@', an '='
-// or a '%'. No URL reads it, so the value that holds it is hidden.
+// credential, as it starts a token (NextToken): it holds an '@' or an '='
+// (an escaped one decoded). No URL reads it, so the value that holds it
+// is hidden.
 func findNested(s string) (nest, bool) {
 	if !strings.Contains(s, "://") {
 		// Decoded, "://" needs an escaped ':' or '/'.
@@ -555,7 +573,7 @@ func findNested(s string) (nest, bool) {
 		}
 	}
 	d, at := decodeAt(s)
-	sign := strings.LastIndexAny(d, "@=%")
+	sign := strings.LastIndexAny(d, "@=")
 	for from := 0; ; {
 		i := strings.Index(d[from:], "://")
 		if i < 0 {

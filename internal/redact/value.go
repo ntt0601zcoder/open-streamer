@@ -347,8 +347,16 @@ func HidesNew(v string) (r string, hid, read bool) {
 // and where the nested URL ends (white space, a folded line) the whole
 // cannot tell, so what the server may read as the key could show.
 func Value(v string, isURL bool) string {
+	if isURL && nestedRTMPKey(strings.TrimSpace(v)) {
+		return Mask
+	}
 	if t := strings.TrimSpace(v); isURL && bare(t) {
-		if r := URL(t); masks(r) > masks(t) {
+		r := URL(t)
+		if r == Invalid {
+			// As URLWhole shows it: the bare mask.
+			return Mask
+		}
+		if masks(r) > masks(t) {
 			if t != v || nestedRTMP(t) || tokenValue(r, isURL) != r {
 				return Mask
 			}
@@ -362,11 +370,29 @@ func Value(v string, isURL bool) string {
 // URL (findNested), holds "://" after a scheme of the RTMP family, in any
 // ASCII case.
 func nestedRTMP(s string) bool {
+	return rtmpAt(decode(s), false) >= 0
+}
+
+// nestedRTMPKey reports whether s, a whole field, holds an RTMP URL nested
+// in another one (after its first byte, once percent-decoded) with white
+// space of any kind after it: URL takes the nested URL to the field's end
+// and hides only its last segment as the key, while where the nested URL
+// ends the whole cannot tell (rtsp://h/x?u=rtmp://h/live/<key> 0/0, a
+// folded line). Value under a url key and URLWhole show such a field as
+// the bare mask, so the config view and the stream API agree.
+func nestedRTMPKey(s string) bool {
 	d := decode(s)
+	a := rtmpAt(d, true)
+	return a >= 0 && strings.ContainsFunc(d[a:], func(r rune) bool { return tokenSpace(r) || unicode.IsSpace(r) })
+}
+
+// rtmpAt returns where the first scheme of the RTMP family before a "://"
+// in d starts, after d's first byte when nested, or -1.
+func rtmpAt(d string, nested bool) int {
 	for from := 0; ; {
 		i := strings.Index(d[from:], "://")
 		if i < 0 {
-			return false
+			return -1
 		}
 		i += from
 		a := i
@@ -376,8 +402,8 @@ func nestedRTMP(s string) bool {
 		for a < i && !isLetter(d[a]) {
 			a++
 		}
-		if a < i && rtmpFamily(d[a:i]) {
-			return true
+		if a < i && (!nested || a > 0) && rtmpFamily(d[a:i]) {
+			return a
 		}
 		from = i + 3
 	}
@@ -389,14 +415,14 @@ func tokenValue(v string, isURL bool) string {
 	if !strings.Contains(v, "://") || literal(strings.TrimSpace(v)) {
 		return v
 	}
-	if isURL && URL(strings.TrimSpace(v)) == Invalid {
+	if isURL && wholeURL(strings.TrimSpace(v)) == Invalid {
 		return Mask
 	}
 	r := settle(v, isURL)
 	switch {
 	case r == v:
 		return v
-	case isURL && URL(strings.TrimSpace(r)) == Invalid:
+	case isURL && wholeURL(strings.TrimSpace(r)) == Invalid:
 		// Hiding a token left a whole that no longer parses: shown
 		// again, it would be the bare mask.
 		return Mask

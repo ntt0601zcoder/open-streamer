@@ -1253,6 +1253,9 @@ func stream0(t *testing.T, text []byte, name string) spec.Stream {
 	return spec.Stream{}
 }
 
+// schemePrefix matches a text that starts with a scheme and its ':'.
+var schemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
 // FuzzViewsAgree compares what the config view (a url key's scalar) and
 // the stream API show of one value. They are the same text, but for a
 // value that is one URL from its start with white space in or after it,
@@ -1281,6 +1284,19 @@ func FuzzViewsAgree(f *testing.F) {
 			}
 		}
 	}
+	// Values with no "://" token: escaped nested URLs, URLs without "//",
+	// and the review's nested RTMP keys.
+	for _, v := range []string{
+		"rtsp:#rtmp%3A//h/live/" + fuzzSecret + " 000000000/0",
+		"rtsp:#rtmp%3A%2F%2Fh/live/" + fuzzSecret,
+		"srt:?passphrase=" + fuzzSecret,
+		"rtsp:/u:" + fuzzSecret + "@h/x",
+		"http%3A%2F%2Fu:" + fuzzSecret + "@h",
+		"rtsp://h/x?u=rtmp://h/live/" + fuzzSecret + " 0/0",
+		"http://g/r/rtmp://h/live/" + fuzzSecret + " 0/0",
+	} {
+		f.Add(v)
+	}
 	f.Fuzz(func(t *testing.T, v string) {
 		if len(v) > maxToken {
 			return
@@ -1294,7 +1310,18 @@ func FuzzViewsAgree(f *testing.F) {
 		// A value that holds the mask's letters of its own is shown as
 		// redact.URL normalises it, token by token here and whole there:
 		// nothing is hidden in it, and the case of a scheme may differ.
-		if cfgView != apiView && ok && (more || first.At != 0 || !space) && len(apiView) <= maxToken && masks(v) == 0 {
+		// A value with no "://" at all that starts with a scheme and is a
+		// network URL without "//" or holds an escaped ':' or '/' (an
+		// escaped nested URL) is judged as one URL by both views, which
+		// must agree. Left out, as older than this check (the report's
+		// backlog): white space around it, which the config view sets
+		// aside and the stream API does not (" A::// %"), and a value
+		// whose "://" starts no token, which the stream API judges as one
+		// URL and the config view does not ("0/:// 0?token=s").
+		lower := strings.ToLower(v)
+		noToken := !ok && strings.TrimSpace(v) == v && !strings.Contains(v, "://") &&
+			(redact.BareURL(v) || schemePrefix.MatchString(v) && (strings.Contains(lower, "%3a") || strings.Contains(lower, "%2f")))
+		if cfgView != apiView && (noToken || ok && (more || first.At != 0 || !space)) && len(apiView) <= maxToken && masks(v) == 0 {
 			t.Errorf("%q: the config shows %q, the stream API %q", v, cfgView, apiView)
 		}
 		// A value that starts with its one token and holds white space is
