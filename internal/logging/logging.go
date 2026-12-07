@@ -109,10 +109,9 @@ func scrubTokens(s string) string {
 			for stop < len(s) && !asciiSpace(s[stop]) {
 				stop++
 			}
-			if n, found := redact.NextToken(s, end, false); found && n.At < stop {
-				// The next token is judged on its own.
-				stop = n.At
-			}
+			// The next token with a scheme is judged on its own; one with
+			// none may be the rest of the secret.
+			stop = redact.NextSchemed(s, end, stop)
 			tok := s[t.At:t.End]
 			scheme := tok[:strings.Index(tok, "://")]
 			b.WriteString(scrubToken(scheme + "://" + redact.Mask + "@" + s[end:stop]))

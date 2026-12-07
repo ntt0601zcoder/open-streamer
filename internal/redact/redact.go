@@ -158,9 +158,34 @@ func SecretName(name string) bool {
 // is Invalid; and
 // one that does not start with a scheme and "://" and whose only "://" was
 // in a value that is hidden whole is the bare Mask.
+//
+// A string that starts with "://", a token NextToken found with no scheme
+// before it, is judged with a placeholder scheme (noScheme): what URL
+// hides in it is hidden, and the rest keeps its bytes.
 func URL(rawURL string) string {
+	if noScheme(rawURL) {
+		return dropScheme(URL(placeholder + rawURL))
+	}
 	out, _ := redactURL(rawURL)
 	return out
+}
+
+// placeholder is the scheme a string with no scheme before its "://" is
+// judged with: one of no rule's schemes, so only the rules every URL has
+// (a userinfo, a secret name's value) apply.
+const placeholder = "x"
+
+// noScheme reports whether s starts with "://": a token NextToken found
+// with no scheme before it, which no URL reads by itself.
+func noScheme(s string) bool { return strings.HasPrefix(s, "://") }
+
+// dropScheme is r, a form of placeholder + "://…", without the placeholder;
+// Invalid and the bare mask as they are.
+func dropScheme(r string) string {
+	if strings.HasPrefix(r, placeholder+"://") {
+		return r[len(placeholder):]
+	}
+	return r
 }
 
 // maxNest is how deep URLs inside URLs are read; one nested deeper is
@@ -1206,6 +1231,9 @@ func RTMPKey(path string) string {
 // cannot be told from a value that is the mask's five letters of its own
 // (http://h/x?mode=xxxxx): that is reported too.
 func Masked(rawURL string) bool {
+	if noScheme(rawURL) {
+		rawURL = placeholder + rawURL
+	}
 	return maskedDepth(rawURL, 0)
 }
 

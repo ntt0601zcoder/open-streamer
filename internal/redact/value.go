@@ -92,19 +92,84 @@ func runAt(s string, i int, wide bool) (end, sign int) {
 // it, whose token runs to end, may hold a credential beside an '=' or a
 // '%' in the token (a secret's name and value, escaped or not), which
 // NextToken asks first: the rest of its line holds an '@' (a userinfo,
-// its secret perhaps holding white space, as Ahead follows it), up to the
-// next "://" and at most MaxToken bytes past the token. The look-ahead
-// stops at the next "://", so a text is read once however many such
-// places it holds.
+// its secret perhaps holding white space, as Ahead follows it) before a
+// "://" with a scheme, and at most MaxToken bytes past the token. A "://"
+// with no scheme may be part of that secret (://u:12 ://x@h), so the
+// look-ahead goes on past it, past at most maxSkips of them; past more it
+// takes the "://" for one that may hold a credential. Each part between
+// two "://" is so read by at most maxSkips+1 places, and a text is read
+// a fixed number of times however many such places it holds.
 func credentialAhead(s string, i, end int) bool {
-	rest := s[i+3 : min(len(s), end+MaxToken)]
-	if j := strings.Index(rest, "://"); j >= 0 {
-		rest = rest[:j]
+	limit := min(len(s), end+MaxToken)
+	at := i + 3
+	for skips := 0; ; skips++ {
+		stop := limit
+		next := strings.Index(s[at:limit], "://")
+		if next >= 0 {
+			stop = at + next
+		}
+		part := s[at:stop]
+		brk := strings.IndexAny(part, "\n\r")
+		if brk >= 0 {
+			part = part[:brk]
+		}
+		if strings.IndexByte(part, '@') >= 0 {
+			return true
+		}
+		if brk >= 0 || next < 0 || schemedAt(s, at, stop) {
+			return false
+		}
+		if skips == maxSkips {
+			return true
+		}
+		at = stop + 3
 	}
-	if j := strings.IndexAny(rest, "\n\r"); j >= 0 {
-		rest = rest[:j]
+}
+
+// maxSkips is how many "://" with no scheme credentialAhead reads past.
+const maxSkips = 8
+
+// schemedAt reports whether the "://" at s[i:] has a scheme before it, a
+// run of scheme bytes after from that starts with a letter, and a byte
+// that is no white space after it: a token NextToken would start there.
+func schemedAt(s string, from, i int) bool {
+	if i+3 >= len(s) || tokenSpace(rune(s[i+3])) {
+		return false
 	}
-	return strings.IndexByte(rest, '@') >= 0
+	a := i
+	for a > from && schemeByte(s[a-1]) {
+		a--
+	}
+	for a < i && !isLetter(s[a]) {
+		a++
+	}
+	return a < i
+}
+
+// NextSchemed returns where, in s[from:limit], the next token with a
+// scheme starts (a "://" with none before it may be part of a secret that
+// holds white space: rtsp://u:123 ://x@cam/s), or limit when there is
+// none. Ahead and Scrub end a secret's look-ahead there.
+func NextSchemed(s string, from, limit int) int {
+	for at := from; at < limit; {
+		i := strings.Index(s[at:limit], "://")
+		if i < 0 {
+			break
+		}
+		i += at
+		if schemedAt(s, from, i) {
+			a := i
+			for a > from && schemeByte(s[a-1]) {
+				a--
+			}
+			for !isLetter(s[a]) {
+				a++
+			}
+			return a
+		}
+		at = i + 1
+	}
+	return limit
 }
 
 // tokenSpace reports whether r ends a token: the white space of a regular
@@ -167,8 +232,8 @@ func Tokens(s string) []TextSpan {
 // holds when both are true:
 //   - the token's authority is open: the text after its "://" holds none
 //     of '/', '?' and '#', and either no '@' or URL cannot read the token;
-//   - the rest of its line, up to the next URL-shaped token and at most
-//     MaxToken bytes, holds an '@'.
+//   - the rest of its line, up to the next URL-shaped token with a scheme
+//     (NextSchemed) and at most MaxToken bytes, holds an '@'.
 //
 // end is then just after the last such '@': the secret runs through it.
 // A token with a path, a query, a fragment or a userinfo it reads has no
@@ -185,14 +250,10 @@ func Ahead(s string, t TextSpan) (end int, ok bool) {
 	if strings.ContainsAny(auth, "/?#") || strings.Contains(auth, "@") && URL(tok) != Invalid {
 		return 0, false
 	}
-	stop := len(s)
-	if n, found := NextToken(s, t.End, false); found {
-		stop = n.At
-	}
+	stop := NextSchemed(s, t.End, min(len(s), t.End+MaxToken))
 	if j := strings.IndexAny(s[t.End:stop], "\n\r"); j >= 0 {
 		stop = t.End + j
 	}
-	stop = min(stop, t.End+MaxToken)
 	j := strings.LastIndexByte(s[t.End:stop], '@')
 	if j < 0 {
 		return 0, false
@@ -232,6 +293,13 @@ func replaceTokens(s string, f func(tok string) string) string {
 // and whether v could be read as a URL at all. A v that cannot be read
 // hides nothing here.
 func HidesNew(v string) (r string, hid, read bool) {
+	if noScheme(v) {
+		r, hid, read = HidesNew(placeholder + v)
+		if !read {
+			return v, false, false
+		}
+		return dropScheme(r), hid, true
+	}
 	u, err := url.Parse(v)
 	if err != nil {
 		return v, false, false

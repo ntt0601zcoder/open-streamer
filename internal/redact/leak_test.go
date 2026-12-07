@@ -9,6 +9,8 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
@@ -287,13 +289,30 @@ func FuzzSpacedSecretHidden(f *testing.F) {
 	f.Add("srt", "pass", "9000", "phrase")
 	f.Add("rtmp", "u", "12", "key")
 	f.Add("rtsps+insecure", "u", "my", "pw")
+	f.Add("rtsp", "u", "123456", "://x")
+	f.Add("rtsp", "u", "123", "a=://b")
+	f.Add("rtsp", "u", "12:34", "5/6")
 	f.Fuzz(func(t *testing.T, scheme, user, a, b string) {
 		// The scheme is a bare name, the grammar rule 0 looks for before
 		// "://": what makes a cut piece look literal; or one with
 		// "+insecure", which the RTMP and RTSP families take.
 		bare := strings.TrimSuffix(strings.ToLower(scheme), "+insecure")
+		// A half of the secret may also hold ':', and the second '/' too:
+		// " ://" in a password starts a token of its own (NextSchemed). A
+		// '/' before the space ends the authority, so for net/url and the
+		// server what follows is a path and there is no password.
+		half := func(s, also string) bool {
+			for _, c := range also {
+				s = strings.ReplaceAll(s, string(c), "")
+			}
+			return spacedPart(s)
+		}
 		if !spacedPart(bare) || strings.ContainsAny(bare, "._~") || !unicode.IsLetter(rune(bare[0])) ||
-			!spacedPart(user) || !spacedPart(a) || !spacedPart(b) {
+			!spacedPart(user) || !half(a, ":") || strings.HasSuffix(a, ":") || !half(b, ":/") ||
+			logging.URLPattern.MatchString(b+"@cam/s") {
+			// A second half that is a URL of its own, with a scheme
+			// (rtsp://u:123 a://x@cam/s), ends the look-ahead: a residual
+			// older than this test's widening, in the backlog.
 			return
 		}
 		secret := a + " " + b
@@ -308,7 +327,11 @@ func FuzzSpacedSecretHidden(f *testing.F) {
 		// The secret, or a half of it, must be no part of the fixed text
 		// around it, nor of Invalid ("d u" is in "<invalid url>") or the
 		// mask.
-		around := []string{redact.Invalid, redact.Mask, scrub(url("\x00")), strings.ToLower(scrub(url("\x00")))}
+		around := []string{
+			redact.Invalid, redact.Mask, scrub(url("\x00")), strings.ToLower(scrub(url("\x00"))),
+			// A half that holds ':' or '/' may be part of a mask's form.
+			strings.ToLower(scheme) + "://" + redact.Mask + "@cam/s", strings.ToLower(url(redact.Mask)),
+		}
 		for _, f := range texts {
 			around = append(around, f(url("\x00")))
 		}
@@ -366,6 +389,12 @@ func TestSchemelessUserinfoHidden(t *testing.T) {
 		"http://gw/x#\u0130://u:" + secret + "@h/s",
 		"http://gw/x?u=%3A%2F%2Fu:" + secret + "@h/s",
 		"rtmp://h/app/\u0130://u:" + secret + "@h/s",
+		// A secret that holds white space and a "://" with no scheme: the
+		// look-ahead for its '@' goes past that "://" (NextSchemed).
+		"rtsp://u:" + secret + " ://Qv9@cam/s",
+		"rtsp://u:" + secret + " a=://Qv9@cam/s",
+		"rtsp://u:" + secret + " \u00e9://Qv9@cam/s",
+		"\u0130://u:" + secret + " ://Qv9@cam/s",
 	} {
 		shown := map[string]string{
 			"URL":                      redact.URL(v),
@@ -394,9 +423,39 @@ func TestSchemelessUserinfoHidden(t *testing.T) {
 			shown["config.Mask "+name] = string(out)
 		}
 		for name, out := range shown {
-			if strings.Contains(out, secret) || strings.Contains(out, secret[3:]) {
+			if strings.Contains(out, secret) || strings.Contains(out, secret[3:]) || strings.Contains(out, "Qv9") {
 				t.Errorf("%s of %q = %q shows the secret", name, v, out)
 			}
 		}
 	}
+}
+
+// A "://" with no scheme and nothing to hide keeps its bytes: it is
+// judged as a URL with a placeholder scheme (redact.URL), and a
+// placeholder such as the VOD hint is no token at all. net/url's error and
+// net/http's stay readable, closing quote included.
+func TestSchemelessReadable(t *testing.T) {
+	for _, line := range []string{
+		`parse "://cam:554/live?channel=1": missing protocol scheme`,
+		`Get "://127.0.0.1:8080/x": unsupported protocol scheme ""`,
+		"write <vod_name>://<path in the VOD>; the VOD mounts are: clips, movies",
+		"listen udp://:5000 and http://127.0.0.1:8080 at 12:30:05",
+		"see ://h/x?mode=caller&latency=200 now",
+	} {
+		assert.Equal(t, line, logging.Scrub(line), "Scrub")
+		assert.Equal(t, line, redact.Value(line, false), "Value as text")
+		for _, text := range []string{"note: " + strconv.Quote(line) + "\n", "x: 1 # " + line + "\n"} {
+			out, err := config.Mask([]byte(text))
+			if assert.NoError(t, err, text) {
+				assert.Equal(t, text, string(out))
+			}
+		}
+	}
+	// What a URL hides in it is hidden, the rest kept.
+	assert.Equal(t, "://u:xxxxx@cam/s", redact.URL("://u:pw@cam/s"))
+	assert.Equal(t, "://h/x?token=xxxxx", redact.URL("://h/x?token=t0k"))
+	assert.True(t, redact.Masked("://u:xxxxx@cam/s"))
+	// Hidden, the token is URL's form, as one with a scheme is
+	// (parse "rtsp://u:xxxxx@cam/s%22: …).
+	assert.Equal(t, `parse "://u:xxxxx@cam/s%22: missing protocol scheme`, logging.Scrub(`parse "://u:pw@cam/s": missing protocol scheme`))
 }
