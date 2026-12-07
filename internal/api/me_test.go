@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -61,4 +63,18 @@ func TestMeTokenRole(t *testing.T) {
 	assert.JSONEq(t, `{"name":"backend","role":"token","streams":["a","b"],"version":"v2.0.0-test",`+
 		`"endpoints":{"http":8080,"https":8443,"rtmp":19350,"rtmps":19351,"rtmp_app":"live",`+
 		`"rtsp":5554,"rtsps":5555,"rtsp_app":"live","srt":9999,"srt_app":"live"}}`, rec.Body.String())
+}
+
+// A session naming a user its own set does not hold cannot be built by
+// the wrapper, but me still answers it with a plain 500, never a body
+// that names the user.
+func TestMeUnknownUserIs500(t *testing.T) {
+	e := newEnv(t)
+	req := httptest.NewRequest(http.MethodGet, pathMe, nil)
+	info := &session{pattern: "GET " + pathMe, user: "nobody", role: auth.Viewer, users: e.users.Load()}
+	rec := httptest.NewRecorder()
+	e.api.me(rec, req.WithContext(context.WithValue(req.Context(), sessionKey{}, info)))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "nobody")
+	assert.Empty(t, e.be.callList(), "no backend read for a refused caller")
 }
