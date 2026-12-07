@@ -1,13 +1,19 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
 func TestParseServer(t *testing.T) {
@@ -355,4 +361,319 @@ func TestRTSPSRTPConfig(t *testing.T) {
 	o.RTSP.SRTP = true
 	assert.Equal(t, []string{"server.rtsp.srtp"}, s.Diff(o))
 	assert.Equal(t, []string{"server.rtsp.srtp"}, o.Diff(s))
+}
+
+// corsErrs parses a config whose server.api.cors block is block (flow
+// YAML), and returns the parse's error texts, nil when it passes, and the
+// parsed block.
+func corsErrs(t *testing.T, block string) ([]string, CORS) {
+	t.Helper()
+	p, err := Parse([]byte(head()+"server: {api: {cors: "+block+"}}\n"), testOpt)
+	if err == nil {
+		return nil, p.Doc.Server.API.CORS
+	}
+	var es Errors
+	require.ErrorAs(t, err, &es, err.Error())
+	got := make([]string, 0, len(es))
+	for _, e := range es {
+		got = append(got, e.Error())
+	}
+	return got, CORS{}
+}
+
+// flowList is vs as a flow sequence of double-quoted YAML strings.
+func flowList(vs ...string) string {
+	q := make([]string, 0, len(vs))
+	for _, v := range vs {
+		q = append(q, strconv.Quote(v))
+	}
+	return "[" + strings.Join(q, ", ") + "]"
+}
+
+const notOrigin = " is not an origin: write * or scheme://host[:port], with http or https and no path, query or credentials"
+
+func TestCORSOrigins(t *testing.T) {
+	for _, v := range []string{"*", "http://127.0.0.1:8090", "https://console.example", "http://[::1]:8090", "https://c.example:8443", "http://h_x.example"} {
+		got, c := corsErrs(t, "{origins: "+flowList(v)+"}")
+		assert.Nil(t, got, v)
+		assert.Equal(t, []string{v}, c.Origins, v)
+	}
+	got, c := corsErrs(t, "{origins: "+flowList("http://127.0.0.1:8090", "https://console.example", "http://[::1]:8090")+"}")
+	assert.Nil(t, got)
+	assert.Len(t, c.Origins, 3)
+
+	for _, c := range []struct{ v, want string }{
+		{"null", `"null"` + notOrigin},
+		{"http://h/", `"http://h/"` + notOrigin},
+		{"http://h/x", `"http://h/x"` + notOrigin},
+		{"HTTP://h", `write "http://h"`},
+		{"http://H.example", `write "http://h.example"`},
+		{"https://h:443", `write "https://h"`},
+		{"http://h:80", `write "http://h"`},
+		{"http://h:080", `write "http://h"`},
+		{"http://h:08090", `write "http://h:8090"`},
+		{"http://h:", `write "http://h"`},
+		{"http://[::0001]:8090", `write "http://[::1]:8090"`},
+		{"http://[0:0:0:0:0:0:0:1]", `write "http://[::1]"`},
+		{"http://u@h", `"http://u@h"` + notOrigin},
+		{"http://u:p@h", `"http://u:p@h"` + notOrigin},
+		{"http://h?x", `"http://h?x"` + notOrigin},
+		{"http://h?", `"http://h?"` + notOrigin},
+		{"http://h#f", `"http://h#f"` + notOrigin},
+		{"ftp://h", `"ftp://h"` + notOrigin},
+		{"http://h:0", `"http://h:0"` + notOrigin},
+		{"http://h:65536", `"http://h:65536"` + notOrigin},
+		{"http://", `"http://"` + notOrigin},
+		{"http:h", `"http:h"` + notOrigin},
+		{"//h", `"//h"` + notOrigin},
+		{"h", `"h"` + notOrigin},
+		{"", `""` + notOrigin},
+		{"http://[fe80::1%25eth0]", `"http://[fe80::1%25eth0]"` + notOrigin},
+		{"http://[::ffff:127.0.0.1]", `"http://[::ffff:127.0.0.1]"` + notOrigin},
+		{"http://[127.0.0.1]", `"http://[127.0.0.1]"` + notOrigin},
+		{"http://é.example", `"http://é.example"` + notOrigin},
+		{"http://h%41", `"http://h%41"` + notOrigin},
+		{"http://h x", `"http://h x"` + notOrigin},
+	} {
+		got, _ := corsErrs(t, "{origins: "+flowList(c.v)+"}")
+		assert.Equal(t, []string{"server.api.cors.origins[0]: " + c.want}, got, c.v)
+	}
+
+	// Only the value is quoted, cut as every quoted value is.
+	long := "http://" + strings.Repeat("a", 100) + "/"
+	got, _ = corsErrs(t, "{origins: "+flowList(long)+"}")
+	require.Len(t, got, 1)
+	assert.Equal(t, "server.api.cors.origins[0]: "+spec.Quote(long)+notOrigin, got[0])
+
+	got, _ = corsErrs(t, "{origins: "+flowList("http://h", "https://h", "http://h")+"}")
+	assert.Equal(t, []string{`server.api.cors.origins[2]: "http://h" is repeated`}, got)
+
+	many := make([]string, 0, 17)
+	for i := range 17 {
+		many = append(many, "http://h:"+strconv.Itoa(8000+i))
+	}
+	got, _ = corsErrs(t, "{origins: "+flowList(many...)+"}")
+	assert.Equal(t, []string{"server.api.cors.origins: at most 16 origins"}, got)
+	got, _ = corsErrs(t, "{origins: "+flowList(many[:16]...)+"}")
+	assert.Nil(t, got)
+
+	got, _ = corsErrs(t, "{origins: "+flowList("http://h", "*")+"}")
+	assert.Equal(t, []string{`server.api.cors.origins: "*" must be the only origin`}, got)
+
+	// Empty and absent are CORS off.
+	got, c = corsErrs(t, "{origins: []}")
+	assert.Nil(t, got)
+	assert.Empty(t, c.Origins)
+}
+
+func TestCORSStarWithCredentials(t *testing.T) {
+	got, _ := corsErrs(t, `{origins: ["*"], credentials: true}`)
+	assert.Equal(t, []string{`server.api.cors.credentials: cannot be true while origins holds "*"`}, got)
+	got, c := corsErrs(t, `{origins: ["http://h"], credentials: true}`)
+	assert.Nil(t, got)
+	assert.True(t, c.Credentials)
+	got, _ = corsErrs(t, `{origins: ["*"], credentials: false}`)
+	assert.Nil(t, got)
+}
+
+func TestCORSMethods(t *testing.T) {
+	got, c := corsErrs(t, "{methods: [GET, HEAD, PUT, DELETE, POST]}")
+	assert.Nil(t, got)
+	assert.Equal(t, []string{"GET", "HEAD", "PUT", "DELETE", "POST"}, c.Methods)
+	got, c = corsErrs(t, "{methods: [POST]}")
+	assert.Nil(t, got)
+	assert.Equal(t, []string{"POST"}, c.Methods)
+
+	const of = " is not a method of the API (GET, HEAD, PUT, DELETE, POST)"
+	for _, m := range []string{"PATCH", "get", "TRACE", "OPTIONS", ""} {
+		got, _ := corsErrs(t, "{methods: "+flowList("GET", m)+"}")
+		assert.Equal(t, []string{"server.api.cors.methods[1]: " + strconv.Quote(m) + of}, got, m)
+	}
+	got, _ = corsErrs(t, "{methods: [GET, PUT, GET]}")
+	assert.Equal(t, []string{`server.api.cors.methods[2]: "GET" is repeated`}, got)
+}
+
+func TestCORSHeaders(t *testing.T) {
+	for _, key := range []string{"headers", "expose_headers"} {
+		pick := func(c CORS) []string {
+			if key == "headers" {
+				return c.Headers
+			}
+			return c.ExposeHeaders
+		}
+		got, c := corsErrs(t, "{"+key+": [X-Requested-By, If-Match, \"!#$%&'*+.^_`|~09Az-\"]}")
+		assert.Nil(t, got, key)
+		assert.Equal(t, []string{"X-Requested-By", "If-Match", "!#$%&'*+.^_`|~09Az-"}, pick(c), key)
+
+		const tok = " is not a header name (an RFC 7230 token)"
+		for _, h := range []string{"X Bad", "a:b", "", "é", "a\tb", "(x)", "a/b", `a"b`} {
+			got, _ := corsErrs(t, "{"+key+": "+flowList(h)+"}")
+			assert.Equal(t, []string{"server.api.cors." + key + "[0]: " + strconv.Quote(h) + tok}, got, key+" "+h)
+		}
+		got, _ = corsErrs(t, "{"+key+": [If-Match, ETag, if-match]}")
+		assert.Equal(t, []string{"server.api.cors." + key + `[2]: "if-match" is repeated`}, got, key)
+	}
+}
+
+func TestCORSMaxAge(t *testing.T) {
+	var s Server
+	require.NotNil(t, s.Resolved().API.CORS.MaxAgeSec)
+	assert.Equal(t, 600, *s.Resolved().API.CORS.MaxAgeSec)
+	for _, v := range []int{0, 1, 600, 86400} {
+		got, c := corsErrs(t, "{max_age_sec: "+strconv.Itoa(v)+"}")
+		assert.Nil(t, got, v)
+		require.NotNil(t, c.MaxAgeSec, v)
+		assert.Equal(t, v, *c.MaxAgeSec, v)
+		var o Server
+		o.API.CORS = c
+		assert.Equal(t, v, *o.Resolved().API.CORS.MaxAgeSec, "0 is kept, not the default")
+	}
+	for _, v := range []int{-1, 86401} {
+		got, _ := corsErrs(t, "{max_age_sec: "+strconv.Itoa(v)+"}")
+		assert.Equal(t, []string{"server.api.cors.max_age_sec: 0 to 86400"}, got, v)
+	}
+}
+
+func TestCORSDefaults(t *testing.T) {
+	want := func(t *testing.T, c CORS) {
+		t.Helper()
+		assert.Empty(t, c.Origins)
+		assert.Equal(t, []string{"GET", "HEAD", "PUT", "DELETE", "POST"}, c.Methods)
+		assert.Equal(t, []string{"Authorization", "If-Match", "If-None-Match", "Content-Type"}, c.Headers)
+		assert.Equal(t, []string{"ETag"}, c.ExposeHeaders)
+		assert.False(t, c.Credentials)
+		require.NotNil(t, c.MaxAgeSec)
+		assert.Equal(t, 600, *c.MaxAgeSec)
+	}
+	var s Server
+	r := s.Resolved().API.CORS
+	assert.Nil(t, r.Origins)
+	want(t, r)
+
+	// Empty lists take their defaults too.
+	got, c := corsErrs(t, "{origins: [], methods: [], headers: [], expose_headers: []}")
+	require.Nil(t, got)
+	s.API.CORS = c
+	want(t, s.Resolved().API.CORS)
+
+	// Resolved hands out its own lists: changing one changes no default.
+	r.Methods[0], r.Headers[0], r.ExposeHeaders[0] = "x", "x", "x"
+	*r.MaxAgeSec = 1
+	want(t, Server{}.Resolved().API.CORS)
+
+	// A list as written is kept, and never shared with the result.
+	var o Server
+	o.API.CORS.Headers = []string{"X-A"}
+	o.API.CORS.Origins = []string{"http://h"}
+	ro := o.Resolved().API.CORS
+	assert.Equal(t, []string{"X-A"}, ro.Headers)
+	assert.Equal(t, []string{"http://h"}, ro.Origins)
+	assert.Equal(t, ro, o.Resolved().Resolved().API.CORS)
+}
+
+func TestCORSRestartRequired(t *testing.T) {
+	var s Server
+	s.API.CORS.Origins = []string{"http://a", "http://b"}
+	n := func(v int) *int { return &v }
+	for key, set := range map[string]func(*Server){
+		"server.api.cors.origins":        func(o *Server) { o.API.CORS.Origins = []string{"http://a", "http://b", "http://c"} },
+		"server.api.cors.methods":        func(o *Server) { o.API.CORS.Methods = []string{"GET"} },
+		"server.api.cors.headers":        func(o *Server) { o.API.CORS.Headers = []string{"X-A"} },
+		"server.api.cors.expose_headers": func(o *Server) { o.API.CORS.ExposeHeaders = []string{"ETag", "Retry-After"} },
+		"server.api.cors.credentials":    func(o *Server) { o.API.CORS.Credentials = true },
+		"server.api.cors.max_age_sec":    func(o *Server) { o.API.CORS.MaxAgeSec = n(0) },
+	} {
+		o := s
+		set(&o)
+		assert.Equal(t, []string{key}, s.Diff(o), key)
+		assert.Equal(t, []string{key}, o.Diff(s), key)
+	}
+	for name, origins := range map[string][]string{
+		"removed":   {"http://a"},
+		"reordered": {"http://b", "http://a"},
+		"none":      nil,
+	} {
+		o := s
+		o.API.CORS.Origins = origins
+		assert.Equal(t, []string{"server.api.cors.origins"}, s.Diff(o), name)
+	}
+	// A value with a space is not two values.
+	o := s
+	o.API.CORS.Origins = []string{"http://a http://b"}
+	assert.Equal(t, []string{"server.api.cors.origins"}, s.Diff(o))
+
+	// Equal blocks, and the defaults absent against written out: none.
+	o = s
+	o.API.CORS.Origins = []string{"http://a", "http://b"}
+	assert.Empty(t, s.Diff(o))
+	var a Server
+	w := a
+	w.API.CORS.Methods = []string{"GET", "HEAD", "PUT", "DELETE", "POST"}
+	w.API.CORS.Headers = []string{"Authorization", "If-Match", "If-None-Match", "Content-Type"}
+	w.API.CORS.ExposeHeaders = []string{"ETag"}
+	w.API.CORS.MaxAgeSec = n(600)
+	w.API.CORS.Origins = []string{}
+	assert.Empty(t, a.Diff(w))
+	assert.Empty(t, w.Diff(a))
+	assert.Empty(t, a.Diff(a.Resolved()))
+}
+
+func TestFlattenDereferences(t *testing.T) {
+	x, y := 30, 30
+	var s, o Server
+	s.API.CORS.MaxAgeSec, o.API.CORS.MaxAgeSec = &x, &y
+	require.NotSame(t, s.API.CORS.MaxAgeSec, o.API.CORS.MaxAgeSec)
+	assert.Empty(t, s.Diff(o))
+
+	m := map[string]string{}
+	flatten("server", reflect.ValueOf(s), m)
+	assert.Equal(t, "30", m["server.api.cors.max_age_sec"])
+	flatten("server", reflect.ValueOf(Server{}), m)
+	assert.Equal(t, "<nil>", m["server.api.cors.max_age_sec"])
+	for k, v := range m {
+		assert.NotContains(t, v, "0x", k)
+	}
+}
+
+// TestMaskCORSHeaderNames checks that the config editor's view shows
+// server.api.cors.headers, a list of names, as written, so that a write of
+// that view keeps it, while every other headers key, and anything secret
+// in or beside the list, is hidden as before.
+func TestMaskCORSHeaderNames(t *testing.T) {
+	const block = "server:\n  api:\n    cors:\n      origins: [\"http://h\"]\n      headers: [Authorization, X-A]\n      expose_headers: [ETag]\n"
+	text := []byte(head() + block)
+	out, err := Mask(text)
+	require.NoError(t, err)
+	assert.Equal(t, string(text), string(out), "nothing to hide")
+
+	// A write of the view, changed elsewhere, keeps the list.
+	sent := bytes.Replace(out, []byte(`"http://h"`), []byte(`"http://g"`), 1)
+	got, err := Unmask(sent, text)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "headers: [Authorization, X-A]")
+
+	for name, c := range map[string]struct{ block, secret string }{
+		"a URL's password in the list": {
+			"server:\n  api:\n    cors:\n      headers: [\"http://u:pw-1@h.example/\"]\n", "pw-1",
+		},
+		"a comment beside the list": {
+			"server:\n  api:\n    cors:\n      headers: [X-A] # Authorization: Bearer tok-1\n", "tok-1",
+		},
+		"a mapping": {
+			"server:\n  api:\n    cors:\n      headers: {Authorization: tok-2}\n", "tok-2",
+		},
+		"another case": {
+			"server:\n  api:\n    cors:\n      Headers: [tok-3]\n", "tok-3",
+		},
+		"outside cors": {
+			"server:\n  api:\n    headers: [tok-4]\n", "tok-4",
+		},
+		"a list with a mapping": {
+			"server:\n  api:\n    cors:\n      headers: [X-A, {a: tok-5}]\n", "tok-5",
+		},
+	} {
+		out, err := Mask([]byte(head() + c.block))
+		require.NoError(t, err, name)
+		assert.NotContains(t, string(out), c.secret, name)
+	}
 }

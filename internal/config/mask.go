@@ -59,13 +59,14 @@ func ETag(text []byte) string {
 // secretKeys (srt_passphrase, a webhook's secret, sessions.token_secret),
 // in any case and anywhere, becomes redact.Mask, and so does every !!binary
 // scalar; under a headers key, in any case, every value becomes redact.Mask
-// and the names of its mapping are shown (R-D10); in every comment each
-// URL-shaped token goes through redact.URL, whatever follows a key of
-// secretKeys on a line (passRests) becomes the mask, and so does what
-// headerRest finds on a line (R-D11): what follows the word headers, and
-// the value of a lone pair whose name reads as a credential's or a
-// header's. Everything else is copied byte for byte, and a text that needs
-// nothing hidden is returned as it is, the same slice. When a scalar
+// and the names of its mapping are shown (R-D10), but for
+// server.api.cors.headers, a list of names (corsHeaderNames); in every
+// comment each URL-shaped token goes through redact.URL, whatever
+// follows a key of secretKeys on a line (passRests) becomes the mask, and
+// so does what headerRest finds on a line (R-D11): what follows the word
+// headers, and the value of a lone pair whose name reads as a credential's
+// or a header's. Everything else is copied byte for byte, and a text that
+// needs nothing hidden is returned as it is, the same slice. When a scalar
 // cannot be replaced in place, or the output's bytes still hold a
 // URL-shaped token with something to hide (a comment the parser dropped),
 // the document is re-encoded through the node tree, as SetStream does;
@@ -87,7 +88,7 @@ func Mask(text []byte) ([]byte, error) {
 		return nil, &SyntaxError{Err: err}
 	}
 	seen := newScan()
-	m := masker{scan: seen}
+	m := masker{scan: seen, names: corsHeaderNames(root)}
 	m.node(root)
 	if !m.changed() {
 		if seen.rawClean(text, root) {
@@ -122,7 +123,7 @@ func (s *scan) shown(out []byte, want *yaml.Node) bool {
 	if err != nil || (want != nil && !sameTree(root, want)) {
 		return false
 	}
-	m := masker{scan: s}
+	m := masker{scan: s, names: corsHeaderNames(root)}
 	m.node(root)
 	return !m.changed() && s.rawClean(out, root)
 }
@@ -305,6 +306,9 @@ type masker struct {
 	// can follow: a tag was dropped, or a value was reached through an
 	// alias.
 	recoded bool
+	// names is the value of server.api.cors.headers (corsHeaderNames), or
+	// nil: a list of header names, not of values, walked as every list is.
+	names *yaml.Node
 }
 
 func (m *masker) changed() bool {
@@ -341,7 +345,7 @@ func (m *masker) node(n *yaml.Node) {
 			case passKey(k):
 				m.lineComment(k)
 				m.under(v)
-			case keyIs(k, headersKey):
+			case keyIs(k, headersKey) && v != m.names:
 				m.lineComment(k)
 				m.headers(v)
 			}
@@ -358,6 +362,28 @@ func (m *masker) node(n *yaml.Node) {
 	case yaml.AliasNode:
 		// Its target is hidden where it is written.
 	}
+}
+
+// corsHeaderNames returns the value of server.api.cors.headers in the
+// document root when it is a list of plain scalars: the header names a
+// browser may send cross-origin (R-CN5), which hold no value and which an
+// editor must see to edit. Hidden under the headers rule, every write of
+// the config editor would store the mask as a header name, since Unmask
+// resolves only the sections that hold secrets. Its scalars are still
+// walked as every scalar is. Any other shape, a key written another way
+// (in another case, in base64, behind an alias) and any other headers key
+// is hidden as before; nil when there is no such list.
+func corsHeaderNames(root *yaml.Node) *yaml.Node {
+	h := child(child(child(child(topMapping(root), "server"), "api"), "cors"), headersKey)
+	if h == nil || h.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for _, e := range h.Content {
+		if e.Kind != yaml.ScalarNode || e.ShortTag() == binaryTag {
+			return nil
+		}
+	}
+	return h
 }
 
 // binaryTag is the tag of a scalar written in base64.

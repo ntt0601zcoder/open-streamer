@@ -45,6 +45,36 @@
 // files exist; the server asks it once, at start, so a file that
 // disappears later fails no edit.
 //
+// # CORS
+//
+// server.api.cors (R-CN5) names the origins whose pages may call the API.
+// Without origins, or with an empty list, CORS is off, the default, and the
+// API sends no CORS header at all. Each origin is * or
+// scheme://host[:port] exactly as a browser sends it in an Origin header:
+// http or https, a lower-case host, an IPv6 address in brackets in its
+// RFC 5952 text (no zone, not IPv4-mapped), a port from 1 to 65535 and not
+// the scheme's default, and no userinfo, path (not even "/"), query,
+// fragment or percent-escape; a checked origin is canonical, so the API
+// compares origins as strings. Another spelling of an origin is refused
+// with the one to write ("server.api.cors.origins[0]: write
+// "http://h.example""). At most 16, none repeated; * goes alone and not
+// with credentials: true. methods lists only the API's methods (GET, HEAD,
+// PUT, DELETE, POST), as written, none repeated. headers, the names a
+// request may send, and expose_headers, the names a page may read, are RFC
+// 7230 tokens, none repeated ignoring case; Authorization and
+// X-Requested-By are allowed whatever headers holds. An empty or absent
+// methods, headers or expose_headers is its default (the five methods;
+// Authorization, If-Match, If-None-Match, Content-Type; ETag), and an
+// absent max_age_sec is 600 (0 to 86400; 0 means a preflight is not
+// cached); Server.Resolved fills them in, with lists of its own. A
+// per-entry error quotes the value as written (spec.Quote); no other quotes
+// anything. The block holds no secret: Mask shows server.api.cors.headers
+// as written, a list of names that the headers rule (Secrets) would
+// otherwise hide, and that a write of the config editor's view would then
+// store as the mask. Like every server key, a change needs a restart, and
+// Server.Diff names the key ("server.api.cors.origins"), a reorder
+// included.
+//
 // # The vod section
 //
 // The vod section is a list of mounts, each a name and the absolute path of
@@ -211,7 +241,8 @@
 // after a '.', as in "# sessions.token_secret: ...", is one too, and a key
 // glued to a word by a letter, a digit or a '_' ("my_token_secret") is
 // none. Under a headers key (in any case) every value is the mask and the
-// names of its mapping are shown, and a comment on the key's line, beside
+// names of its mapping are shown (server.api.cors.headers, a list of
+// names, excepted: CORS), and a comment on the key's line, beside
 // it, after a flow mapping or after its opening brace, is the mask whole;
 // in a comment, what follows "headers:" or "headers=" on a line is the
 // mask, and so is the value of a line that is one "name: value" or "name =

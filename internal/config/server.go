@@ -3,11 +3,13 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
@@ -33,10 +35,12 @@ type Server struct {
 		Listen    string `yaml:"listen"`
 		TLSListen string `yaml:"tls_listen"`
 	} `yaml:"http"`
-	// API is the API listener; listen defaults to "127.0.0.1:8081".
+	// API is the API listener; listen defaults to "127.0.0.1:8081". CORS
+	// is the API's cross-origin block, off by default (R-CN5).
 	API struct {
 		Listen    string `yaml:"listen"`
 		TLSListen string `yaml:"tls_listen"`
+		CORS      CORS   `yaml:"cors"`
 	} `yaml:"api"`
 	// RTMP is the shared RTMP server: an empty listen turns the plain
 	// listener off; app defaults to "live" and is shared by both.
@@ -84,6 +88,22 @@ type Server struct {
 	} `yaml:"log"`
 }
 
+// CORS is server.api.cors, the origins whose pages may call the API
+// (R-CN5). An empty or absent origins turns CORS off, the default; an
+// origin is "*" or scheme://host[:port] exactly as a browser sends it, so
+// checked values compare as strings. An empty or absent methods, headers
+// or expose_headers takes its default (corsMethods, defaultCORSHeaders,
+// defaultCORSExposeHeaders), and an absent max_age_sec is 600; Resolved
+// fills them in.
+type CORS struct {
+	Origins       []string `yaml:"origins"`
+	Methods       []string `yaml:"methods"`
+	Headers       []string `yaml:"headers"`
+	ExposeHeaders []string `yaml:"expose_headers"`
+	Credentials   bool     `yaml:"credentials"`
+	MaxAgeSec     *int     `yaml:"max_age_sec"`
+}
+
 // The defaults of the server section.
 const (
 	defaultHTTPListen = ":8080"
@@ -92,6 +112,14 @@ const (
 	defaultLatencyMS  = 120
 	defaultLogLevel   = "info"
 	defaultLogFormat  = "json"
+	defaultCORSMaxAge = 600
+)
+
+// The default header lists of server.api.cors; the default methods are
+// corsMethods. Resolved hands out copies.
+var (
+	defaultCORSHeaders       = []string{"Authorization", "If-Match", "If-None-Match", "Content-Type"}
+	defaultCORSExposeHeaders = []string{"ETag"}
 )
 
 // Resolved returns s with the defaults filled in, from constants only: it
@@ -113,7 +141,30 @@ func (s Server) Resolved() Server {
 	}
 	def(&s.Log.Level, defaultLogLevel)
 	def(&s.Log.Format, defaultLogFormat)
+	s.API.CORS = s.API.CORS.resolved()
 	return s
+}
+
+// resolved returns c with its defaults filled in. Every list of the result
+// is its own copy, so a caller that changes one changes neither c nor a
+// default; origins stays nil when it was.
+func (c CORS) resolved() CORS {
+	list := func(v, def []string) []string {
+		if len(v) == 0 {
+			return slices.Clone(def)
+		}
+		return slices.Clone(v)
+	}
+	c.Origins = slices.Clone(c.Origins)
+	c.Methods = list(c.Methods, corsMethods)
+	c.Headers = list(c.Headers, defaultCORSHeaders)
+	c.ExposeHeaders = list(c.ExposeHeaders, defaultCORSExposeHeaders)
+	n := defaultCORSMaxAge
+	if c.MaxAgeSec != nil {
+		n = *c.MaxAgeSec
+	}
+	c.MaxAgeSec = &n
+	return c
 }
 
 // Diff returns the dotted keys whose resolved values differ, sorted, as
@@ -133,13 +184,23 @@ func (s Server) Diff(o Server) []string {
 }
 
 // flatten adds every leaf of the struct v to out, keyed by its dotted
-// yaml path under prefix.
+// yaml path under prefix. A pointer is followed, so two equal values at
+// different addresses are equal ("<nil>" when there is none), and a list
+// is printed with each element quoted, so ["a b"] is not ["a", "b"].
 func flatten(prefix string, v reflect.Value, out map[string]string) {
 	t := v.Type()
 	for i := range t.NumField() {
 		key := prefix + "." + strings.Split(t.Field(i).Tag.Get("yaml"), ",")[0]
-		if f := v.Field(i); f.Kind() == reflect.Struct {
+		f := v.Field(i)
+		for f.Kind() == reflect.Pointer && !f.IsNil() {
+			f = f.Elem()
+		}
+		if k := f.Kind(); k == reflect.Struct {
 			flatten(key, f, out)
+		} else if k == reflect.Pointer {
+			out[key] = "<nil>"
+		} else if k == reflect.Slice {
+			out[key] = fmt.Sprintf("%q", f.Interface())
 		} else {
 			out[key] = fmt.Sprint(f.Interface())
 		}
@@ -172,6 +233,7 @@ func (s Server) check() []error {
 	}
 	errs = append(errs, r.checkTLS()...)
 	errs = append(errs, r.checkRTSP()...)
+	errs = append(errs, r.API.CORS.check()...)
 	if r.SRT.LatencyMS < 1 || r.SRT.LatencyMS > 65535 {
 		errs = append(errs, fmt.Errorf("server.srt.latency_ms: %d, want 1 to 65535", r.SRT.LatencyMS))
 	}
@@ -276,6 +338,121 @@ func udpHost(addr string) (string, error) {
 		return ip.String() + "%" + zone, nil
 	}
 	return ip.String(), nil
+}
+
+// maxCORSOrigins is how many origins server.api.cors may list.
+const maxCORSOrigins = 16
+
+// corsMethods are the API's methods, the only ones server.api.cors.methods
+// may list, in the order the 422 names them; they are its default too.
+var corsMethods = []string{"GET", "HEAD", "PUT", "DELETE", "POST"}
+
+// check returns every error of server.api.cors, the resolved block c
+// (R-CN5). An entry's error quotes the value as written with spec.Quote;
+// no other error quotes anything.
+func (c CORS) check() []error {
+	const key = "server.api.cors"
+	var errs []error
+	if len(c.Origins) > maxCORSOrigins {
+		errs = append(errs, fmt.Errorf("%s.origins: at most %d origins", key, maxCORSOrigins))
+	}
+	star := slices.Contains(c.Origins, "*")
+	if star && len(c.Origins) > 1 {
+		errs = append(errs, fmt.Errorf(`%s.origins: "*" must be the only origin`, key))
+	}
+	for i, o := range c.Origins {
+		canon, ok := canonicalOrigin(o)
+		switch {
+		case !ok:
+			errs = append(errs, fmt.Errorf("%s.origins[%d]: %s is not an origin: write * or scheme://host[:port], with http or https and no path, query or credentials", key, i, spec.Quote(o)))
+		case canon != o:
+			errs = append(errs, fmt.Errorf("%s.origins[%d]: write %s", key, i, spec.Quote(canon)))
+		case slices.Contains(c.Origins[:i], o):
+			errs = append(errs, fmt.Errorf("%s.origins[%d]: %s is repeated", key, i, spec.Quote(o)))
+		}
+	}
+	if star && c.Credentials {
+		errs = append(errs, fmt.Errorf(`%s.credentials: cannot be true while origins holds "*"`, key))
+	}
+	for i, m := range c.Methods {
+		switch {
+		case !slices.Contains(corsMethods, m):
+			errs = append(errs, fmt.Errorf("%s.methods[%d]: %s is not a method of the API (%s)", key, i, spec.Quote(m), strings.Join(corsMethods, ", ")))
+		case slices.Contains(c.Methods[:i], m):
+			errs = append(errs, fmt.Errorf("%s.methods[%d]: %s is repeated", key, i, spec.Quote(m)))
+		}
+	}
+	errs = append(errs, checkHeaderNames(key+".headers", c.Headers)...)
+	errs = append(errs, checkHeaderNames(key+".expose_headers", c.ExposeHeaders)...)
+	if c.MaxAgeSec != nil && (*c.MaxAgeSec < 0 || *c.MaxAgeSec > 86400) {
+		errs = append(errs, fmt.Errorf("%s.max_age_sec: 0 to 86400", key))
+	}
+	return errs
+}
+
+// checkHeaderNames returns the errors of the header name list names under
+// key: each must be an RFC 7230 token (1*tchar, tokenChar), and none may
+// repeat another, ignoring case.
+func checkHeaderNames(key string, names []string) []error {
+	var errs []error
+	for i, h := range names {
+		switch {
+		case h == "" || strings.ContainsFunc(h, func(r rune) bool { return r >= utf8.RuneSelf || !tokenChar(byte(r)) }):
+			errs = append(errs, fmt.Errorf("%s[%d]: %s is not a header name (an RFC 7230 token)", key, i, spec.Quote(h)))
+		case slices.ContainsFunc(names[:i], func(p string) bool { return strings.EqualFold(p, h) }):
+			errs = append(errs, fmt.Errorf("%s[%d]: %s is repeated", key, i, spec.Quote(h)))
+		}
+	}
+	return errs
+}
+
+// canonicalOrigin reports whether v is an origin, "*" or
+// scheme://host[:port] with http or https and no userinfo, path (not even
+// "/"), query or fragment, and returns it as a browser sends it in an
+// Origin header: the scheme and a host name in lower case, an IPv6 address
+// in brackets in its RFC 5952 text, and the port without leading zeros,
+// left out when it is the scheme's default. A host name is ASCII letters,
+// digits, '.', '-' and '_'; a bracketed host must be an IPv6 address
+// without a zone, and not an IPv4-mapped one, whose text a browser writes
+// in a form Go does not; a port is 1 to 65535. No percent-escape is
+// accepted anywhere.
+func canonicalOrigin(v string) (string, bool) {
+	if v == "*" {
+		return v, true
+	}
+	if strings.Contains(v, "%") {
+		return "", false
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" || u.User != nil ||
+		u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Host == "" {
+		return "", false
+	}
+	name := u.Hostname()
+	var host string
+	if strings.HasPrefix(u.Host, "[") {
+		ip := net.ParseIP(name)
+		if ip == nil || ip.To4() != nil || !strings.Contains(name, ":") {
+			return "", false
+		}
+		host = "[" + ip.String() + "]"
+	} else {
+		if name == "" || strings.TrimLeft(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "" {
+			return "", false
+		}
+		host = strings.ToLower(name)
+	}
+	canon := u.Scheme + "://" + host
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+		if def := map[string]int{"http": 80, "https": 443}[u.Scheme]; n != def {
+			canon += ":" + strconv.Itoa(n)
+		}
+	}
+	return canon, true
 }
 
 // checkListen accepts "" and host:port with a decimal port from 0 to

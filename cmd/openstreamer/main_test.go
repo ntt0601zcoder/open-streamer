@@ -577,6 +577,50 @@ func TestExampleCommentedDVR(t *testing.T) {
 	assert.Equal(t, 20480, p.Doc.Streams[0].DVR.MaxSizeMB)
 }
 
+// TestExampleCommentedCORS uncomments the example's cors block under
+// server.api and parses it, so that it keeps up with the block's rules
+// (P-13).
+func TestExampleCommentedCORS(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	const start, indent, next = "    # cors:\n", "    ", "\n  # The shared RTMP listener"
+	i := strings.Index(text, start)
+	require.GreaterOrEqual(t, i, 0, "the example has no commented cors block")
+	end := strings.Index(text[i:], next)
+	require.Positive(t, end, "the cors block ends before rtmp's comment")
+	block := strings.Split(text[i:i+end], "\n")
+	for n, line := range block {
+		rest, ok := strings.CutPrefix(line, indent+"# ")
+		require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+		block[n] = indent + rest
+	}
+	text = text[:i] + strings.Join(block, "\n") + text[i+end:]
+	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
+	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
+	p, err := config.Parse([]byte(strings.ReplaceAll(text, placeholder, hash)), config.Options{RequiredIterations: 1000})
+	require.NoError(t, err)
+	c := p.Doc.Server.API.CORS
+	assert.Equal(t, []string{"http://127.0.0.1:8090"}, c.Origins)
+	assert.Equal(t, []string{"GET", "HEAD", "PUT", "DELETE", "POST"}, c.Methods)
+	assert.Equal(t, []string{"Authorization", "If-Match", "If-None-Match", "Content-Type"}, c.Headers)
+	assert.Equal(t, []string{"ETag", "Retry-After"}, c.ExposeHeaders)
+	assert.False(t, c.Credentials)
+	require.NotNil(t, c.MaxAgeSec)
+	assert.Equal(t, 600, *c.MaxAgeSec)
+	// Every key but expose_headers is written at its default.
+	var d config.Server
+	d.API.CORS = c
+	d.API.CORS.Origins, d.API.CORS.ExposeHeaders = nil, nil
+	assert.Empty(t, config.Server{}.Diff(d))
+
+	// The config editor shows the block as written: it holds no secret.
+	uncommented := strings.Join(block, "\n")
+	out, err := config.Mask([]byte(text))
+	require.NoError(t, err)
+	assert.Contains(t, string(out), uncommented)
+}
+
 // The TLS listeners are printed after their plain siblings, as bound.
 func TestRunPrintsTLS(t *testing.T) {
 	cert, key := tlstest.NewCA(t).Files(t, t.TempDir(), "127.0.0.1", "localhost")

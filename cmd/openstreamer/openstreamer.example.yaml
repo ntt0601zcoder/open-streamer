@@ -37,6 +37,23 @@ server:
     listen: "127.0.0.1:8081"
     # The API over HTTPS: the listener to reach it from the network.
     # tls_listen: ":8444"
+    # CORS, for a console on another origin, such as osconsole's. Without
+    # origins (the default) the API sends no CORS header at all. Each
+    # origin is * or an http or https scheme, a host and an optional port,
+    # written as a browser sends it: lower case, no default port, no path,
+    # not even /. At most 16; * goes alone and not with credentials. The
+    # other keys show their defaults, but for expose_headers, whose
+    # default is ETag alone: Retry-After lets a console read it on a 429.
+    # methods may list only the API's own; Authorization and
+    # X-Requested-By are always allowed, whatever headers holds.
+    # max_age_sec is 0 to 86400; 0 means a preflight is not cached.
+    # cors:
+    #   origins: [http://127.0.0.1:8090]
+    #   methods: [GET, HEAD, PUT, DELETE, POST]
+    #   headers: [Authorization, If-Match, If-None-Match, Content-Type]
+    #   expose_headers: [ETag, Retry-After]
+    #   credentials: false
+    #   max_age_sec: 600
   # The shared RTMP listener: players of rtmp://host:19350/live/<stream>,
   # and the streams' RTMP listen inputs on the same address. Leave listen
   # out to turn it off; the same goes for rtsp and srt. A stream may turn
