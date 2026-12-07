@@ -452,7 +452,7 @@ func TestFLVFramesHoldBound(t *testing.T) {
 		nal  []byte
 		ms   func(i int) uint32
 	}{
-		{"frames", maxHeldVideo, nalP, func(int) uint32 { return 0 }},
+		{"frames", maxHeldFrames, nalP, func(int) uint32 { return 0 }},
 		{"bytes", 4, big, func(i int) uint32 { return uint32(i * 40) }},
 	}
 	for _, c := range cases {
