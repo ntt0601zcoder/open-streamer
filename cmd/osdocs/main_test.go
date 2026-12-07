@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -258,6 +259,17 @@ func TestBuildWrites(t *testing.T) {
 		require.Equal(t, siteOf(t, docsite.ModePages, "dev"), tree(t, os.DirFS(out)))
 	})
 
+	t.Run("another label", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "site")
+		code, stdout, stderr := runTool(t, "build", "-version", "next-2.x", "-out", out)
+		require.Equal(t, 0, code, stderr)
+		assert.Regexp(t, `^osdocs: built the pages site, version next-2\.x: [0-9]+ files\n$`, stdout)
+		got := tree(t, os.DirFS(out))
+		require.Equal(t, siteOf(t, docsite.ModePages, "next-2.x"), got)
+		// No release page is named after it, so its pages are development docs.
+		assert.Contains(t, got["index.html"], "unreleased development docs")
+	})
+
 	t.Run("a release with no release page writes nothing", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "site")
 		code, stdout, stderr := runTool(t, "build", "-version", "v99.0.0", "-out", out)
@@ -379,10 +391,18 @@ func pagesTree(t *testing.T, dirs ...string) string {
 	return root
 }
 
-// TestVersionsPage: the root's index.html lists the release directories, newest first, then dev.
-// It forwards to latest/ when there is one, and .nojekyll is written.
+// TestVersionsPage: the root's index.html lists the release directories, newest first, then dev,
+// with the latest release first when there is one, and .nojekyll is written. The page is the "All
+// versions" that every published version links, so it never forwards to another page.
 func TestVersionsPage(t *testing.T) {
-	const refresh = `<meta http-equiv="refresh" content="0; url=latest/">`
+	// stays: index is a page a reader stays on, whose only http-equiv is its policy.
+	stays := func(t *testing.T, index string) {
+		t.Helper()
+		assert.NotContains(t, strings.ToLower(index), "refresh")
+		assert.Equal(t, 1, strings.Count(index, "http-equiv"))
+		assert.Contains(t, index, "<title>All versions: Open Streamer documentation</title>")
+		assert.Contains(t, index, "<h2>All versions</h2>")
+	}
 
 	t.Run("with latest", func(t *testing.T) {
 		root := pagesTree(t, "v2.0.0", "v2.1.0-rc.1", "v2.1.0", "dev", "latest")
@@ -395,7 +415,8 @@ func TestVersionsPage(t *testing.T) {
 		after := tree(t, os.DirFS(root))
 		index := after["index.html"]
 		assert.Equal(t, []string{"latest/", "v2.1.0/", "v2.1.0-rc.1/", "v2.0.0/", "dev/"}, hrefs(index))
-		assert.Contains(t, index, refresh)
+		stays(t, index)
+		assert.Contains(t, index, `<a href="latest/">The latest release</a>`)
 		assert.Contains(t, index, `<meta http-equiv="Content-Security-Policy" content="`+strings.ReplaceAll(docsite.MetaCSP, "'", "&#39;")+`">`)
 		assert.True(t, strings.HasPrefix(index, "<!doctype html>\n"))
 		// The page runs and loads nothing.
@@ -421,7 +442,8 @@ func TestVersionsPage(t *testing.T) {
 		assert.Equal(t, "osdocs: wrote index.html, 404.html and .nojekyll: 1 release and dev\n", stdout)
 		index := tree(t, os.DirFS(root))["index.html"]
 		assert.Equal(t, []string{"v2.1.0-rc.1/", "dev/"}, hrefs(index))
-		assert.NotContains(t, index, "refresh")
+		stays(t, index)
+		assert.NotContains(t, index, "The latest release")
 	})
 
 	t.Run("dev alone, then run again", func(t *testing.T) {
@@ -430,7 +452,9 @@ func TestVersionsPage(t *testing.T) {
 			code, stdout, stderr := runTool(t, "versions", "-root", root)
 			require.Equal(t, 0, code, stderr)
 			assert.Equal(t, "osdocs: wrote index.html, 404.html and .nojekyll: 0 releases and dev\n", stdout)
-			assert.Equal(t, []string{"dev/"}, hrefs(tree(t, os.DirFS(root))["index.html"]))
+			index := tree(t, os.DirFS(root))["index.html"]
+			assert.Equal(t, []string{"dev/"}, hrefs(index))
+			stays(t, index)
 		}
 	})
 
@@ -439,7 +463,9 @@ func TestVersionsPage(t *testing.T) {
 		code, stdout, stderr := runTool(t, "versions", "-root", root)
 		require.Equal(t, 0, code, stderr)
 		assert.Equal(t, "osdocs: wrote index.html, 404.html and .nojekyll: 1 release\n", stdout)
-		assert.Equal(t, []string{"latest/", "v2.0.0/"}, hrefs(tree(t, os.DirFS(root))["index.html"]))
+		index := tree(t, os.DirFS(root))["index.html"]
+		assert.Equal(t, []string{"latest/", "v2.0.0/"}, hrefs(index))
+		stays(t, index)
 	})
 
 	t.Run("refused", func(t *testing.T) {
@@ -503,7 +529,7 @@ func TestVersions404(t *testing.T) {
 		code, stdout, stderr := runTool(t, "versions", "-root", root, "-pages-url", bad)
 		assert.Equal(t, 2, code, bad)
 		assert.Empty(t, stdout)
-		assert.Equal(t, "osdocs: usage: versions: -pages-url: want an https address with no query and no fragment\n", stderr, bad)
+		assert.Equal(t, "osdocs: usage: versions: -pages-url: want an https address of a host and a plain path, with no user, query or fragment\n", stderr, bad)
 		assert.NotContains(t, tree(t, os.DirFS(root)), "404.html")
 	}
 }
@@ -572,6 +598,58 @@ func TestServeRebuilds(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, status)
 
 	assert.Equal(t, 0, s.stop())
+}
+
+// panicFS is a source whose every read panics as boom does.
+type panicFS struct{ boom func() }
+
+func (p panicFS) Open(string) (fs.File, error) {
+	p.boom()
+	return nil, fs.ErrNotExist
+}
+
+// TestServeBuildPanics: under serve -src a build that panics is a failed build: the handler's 503
+// and one line on stderr, which holds no stack and nothing of a value that may carry a path.
+func TestServeBuildPanics(t *testing.T) {
+	private := filepath.Join(t.TempDir(), "private")
+	for _, c := range []struct {
+		name string
+		boom func()
+		want string
+	}{
+		{"a runtime error", func() {
+			var none []int
+			_ = none[len(private)]
+		}, `^osdocs: serve: the build panicked: runtime error: index out of range \[[0-9]+\] with length 0\n$`},
+		{"an error that holds a path", func() {
+			panic(&fs.PathError{Op: "open", Path: private, Err: fs.ErrPermission})
+		}, `^osdocs: serve: the build panicked: a value of type \*fs\.PathError\n$`},
+		{"a text that holds a path", func() {
+			panic("cannot read " + private)
+		}, `^osdocs: serve: the build panicked: a value of type string\n$`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			h := (&tool{stdout: &stdout, stderr: &stderr}).rebuilding(panicFS{boom: c.boom})
+			rec := httptest.NewRecorder()
+			require.NotPanics(t, func() {
+				h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/docs/", nil))
+			})
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			assert.Equal(t, "the documentation could not be built\n", rec.Body.String())
+			assert.Equal(t, docsite.CSP, rec.Header().Get("Content-Security-Policy"))
+			assert.Regexp(t, c.want, stderr.String())
+			assert.NotContains(t, stderr.String(), "goroutine")
+			assertNoHostPath(t, stderr.String(), private)
+			assert.Empty(t, stdout.String())
+
+			// The next request builds again, and is answered the same way.
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/docs/how-to/x/", nil))
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			assert.Equal(t, 2, strings.Count(stderr.String(), "\n"), "one line for each failed build")
+		})
+	}
 }
 
 // TestServeSite: serve -site serves a built directory as it is, under /docs/ with the server's
@@ -765,17 +843,40 @@ func TestErrorsHoldNoHostPath(t *testing.T) {
 			{"build", "-mode", stray, "-out", stray},
 			{"versions", "-root", stray, "-pages-url", stray},
 			{"serve", "-src", stray, "-site", stray},
+			{"build", "-version", stray, "-out", stray},
+			// A flag the command does not have, and one the flag package cannot read: it would
+			// name each as it was typed.
+			{"-" + stray},
+			{"-=" + stray},
+			{"-x=" + stray},
+			{"build", "-" + stray},
+			{"build", "-=" + stray},
+			{"build", "-out", stray, "-x=" + stray},
+			{"gen", "-" + stray},
+			{"gen", "-=" + stray},
+			{"versions", "-root", stray, "-" + stray},
+			{"versions", "-=" + stray},
+			{"serve", "-src", stray, "-" + stray},
+			{"serve", "-=" + stray},
 		} {
 			code, stdout, stderr := runTool(t, args...)
 			assert.Equal(t, 2, code, args)
 			assert.Empty(t, stdout)
 			assertNoHostPath(t, stderr, stray)
+			assert.NotContains(t, stderr, "stray", args)
+			assert.Regexp(t, `^osdocs: usage: [^\n]+\n$`, stderr, args)
 		}
+		assert.NoDirExists(t, stray)
 	})
 }
 
 // TestUsage: the exit codes of a call that is not understood (2) and of a call for help (0).
 func TestUsage(t *testing.T) {
+	const (
+		badLabel = `build: -version: want dev, a release tag or another label of letters, digits, "." and "-"`
+		notKnown = ": a flag is not understood (osdocs -h lists the flags)"
+		tooEarly = "the command comes before its flags: build, gen, versions or serve"
+	)
 	out := filepath.Join(t.TempDir(), "site")
 	for _, c := range []struct {
 		args []string
@@ -788,7 +889,14 @@ func TestUsage(t *testing.T) {
 		{[]string{"build", "-out", out, "more"}, "build: unexpected argument"},
 		{[]string{"build", "-mode", "site", "-out", out}, "build: -mode: want pages or embedded"},
 		{[]string{"build", "-mode", "", "-out", out}, "build: -mode: want pages or embedded"},
-		{[]string{"build", "-version", "", "-out", out}, "build: -version: must not be empty"},
+		{[]string{"build", "-version", "", "-out", out}, badLabel},
+		{[]string{"build", "-version", "../../x", "-out", out}, badLabel},
+		{[]string{"build", "-version", "a/b", "-out", out}, badLabel},
+		{[]string{"build", "-version", "v2 0", "-out", out}, badLabel},
+		{[]string{"build", "-version", ".", "-out", out}, badLabel},
+		{[]string{"build", "-version", "-x", "-out", out}, badLabel},
+		{[]string{"build", "-version", "<b>", "-out", out}, badLabel},
+		{[]string{"build", "-version", strings.Repeat("a", 65), "-out", out}, badLabel},
 		{[]string{"build", "-mode", "embedded", "-version", "v2.0.0", "-out", out}, "build: -version: only with -mode pages (the embedded site names no version)"},
 		{[]string{"gen", "docs"}, "gen: unexpected argument"},
 		{[]string{"gen", "-root", ""}, "gen: -root: must not be empty"},
@@ -798,6 +906,28 @@ func TestUsage(t *testing.T) {
 		{[]string{"serve", "-src", "docs", "-site", out}, "serve: choose one of -src and -site"},
 		{[]string{"serve", "-src", "docs", "more"}, "serve: unexpected argument"},
 		{[]string{"serve", "-listen", "", "-src", "docs"}, "serve: -listen: must not be empty"},
+		// A flag the command does not have, or one the flag package cannot read: one line of the
+		// tool's own, which names nothing of what was typed.
+		{[]string{"-x"}, tooEarly},
+		{[]string{"-out", out, "build"}, tooEarly},
+		{[]string{"-=x"}, tooEarly},
+		{[]string{"build", "-x"}, "build" + notKnown},
+		{[]string{"build", "-out", out, "-x=1"}, "build" + notKnown},
+		{[]string{"build", "-=x"}, "build" + notKnown},
+		{[]string{"build", "---x"}, "build" + notKnown},
+		{[]string{"gen", "-x"}, "gen" + notKnown},
+		{[]string{"gen", "-out", out}, "gen" + notKnown},
+		{[]string{"versions", "-x"}, "versions" + notKnown},
+		{[]string{"serve", "-x"}, "serve" + notKnown},
+		// A flag of the command without its value is named: the name is the tool's own.
+		{[]string{"build", "-out"}, "build: -out: needs a value"},
+		{[]string{"build", "-out", out, "-mode"}, "build: -mode: needs a value"},
+		{[]string{"build", "-out", out, "-version"}, "build: -version: needs a value"},
+		{[]string{"gen", "-root"}, "gen: -root: needs a value"},
+		{[]string{"versions", "-root", out, "-pages-url"}, "versions: -pages-url: needs a value"},
+		{[]string{"serve", "-src", "docs", "-listen"}, "serve: -listen: needs a value"},
+		{[]string{"serve", "-src"}, "serve: -src: needs a value"},
+		{[]string{"serve", "-site"}, "serve: -site: needs a value"},
 	} {
 		code, stdout, stderr := runTool(t, c.args...)
 		assert.Equal(t, 2, code, c.args)
@@ -806,16 +936,17 @@ func TestUsage(t *testing.T) {
 	}
 	assert.NoDirExists(t, out)
 
-	// A flag the command does not have: the flag package names it, then the usage text.
-	for _, args := range [][]string{{"-x"}, {"build", "-x"}, {"gen", "-x"}, {"versions", "-x"}, {"serve", "-x"}} {
-		code, stdout, stderr := runTool(t, args...)
-		assert.Equal(t, 2, code, args)
-		assert.Empty(t, stdout, args)
-		assert.True(t, strings.HasPrefix(stderr, "flag provided but not defined: -x\n"), "%v: %s", args, stderr)
-		assert.True(t, strings.HasSuffix(stderr, usageText), args)
-	}
-
-	for _, args := range [][]string{{"-h"}, {"-help"}, {"build", "-h"}, {"gen", "-h"}, {"versions", "-help"}, {"serve", "-h"}} {
+	for _, args := range [][]string{
+		{"-h"},
+		{"-help"},
+		{"--help"},
+		{"build", "-h"},
+		{"gen", "-h"},
+		{"versions", "-help"},
+		{"serve", "-h"},
+		{"build", "-out", out, "-h"},
+		{"-h=" + out},
+	} {
 		code, stdout, stderr := runTool(t, args...)
 		assert.Equal(t, 0, code, args)
 		assert.Empty(t, stdout, args)
