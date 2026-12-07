@@ -274,17 +274,45 @@ func HidesNew(v string) (r string, hid, read bool) {
 // the bare mask when white space surrounds it, or when the token round
 // would change that form: a URL nested in it can end, after its mask, at
 // the bytes the whole wrote next, and be read again as a longer token,
-// so the form would not settle.
+// so the form would not settle. It is the bare mask, too, when it holds
+// an RTMP URL (nestedRTMP): URL hides that URL's last segment as its key,
+// and where the nested URL ends (white space, a folded line) the whole
+// cannot tell, so what the server may read as the key could show.
 func Value(v string, isURL bool) string {
 	if t := strings.TrimSpace(v); isURL && bare(t) {
 		if r := URL(t); masks(r) > masks(t) {
-			if t != v || tokenValue(r, isURL) != r {
+			if t != v || nestedRTMP(t) || tokenValue(r, isURL) != r {
 				return Mask
 			}
 			return r
 		}
 	}
 	return tokenValue(v, isURL)
+}
+
+// nestedRTMP reports whether s, once percent-decoded as URL reads a nested
+// URL (findNested), holds "://" after a scheme of the RTMP family, in any
+// ASCII case.
+func nestedRTMP(s string) bool {
+	d := decode(s)
+	for from := 0; ; {
+		i := strings.Index(d[from:], "://")
+		if i < 0 {
+			return false
+		}
+		i += from
+		a := i
+		for a > from && schemeByte(d[a-1]) {
+			a--
+		}
+		for a < i && !isLetter(d[a]) {
+			a++
+		}
+		if a < i && rtmpFamily(d[a:i]) {
+			return true
+		}
+		from = i + 3
+	}
 }
 
 // tokenValue is Value after its rule for a network URL without "//": the

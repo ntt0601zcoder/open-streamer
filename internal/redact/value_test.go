@@ -416,3 +416,27 @@ func TestTokensAreLinear(t *testing.T) {
 		assert.Less(t, ratio, bound, "%s: the work grows faster than the text", name)
 	}
 }
+
+// A url key's value that is a network URL without "//" and holds an RTMP
+// URL (FuzzMask's seed b3ab6fb48c4c7a03: rtsp:#rtmp://h/live/<key> and a
+// folded line after it): URL reads the nested URL to the value's end and
+// hides only its last segment as the key, so what the server may read as
+// the key showed. The RTMP key depends on where the nested URL ends, which
+// the whole cannot tell: the value is the bare mask, raw or escaped.
+func TestValueBareURLNestedRTMP(t *testing.T) {
+	const secret = "Zq7hunterZq7"
+	for _, v := range []string{
+		"rtsp:#rtmp://h/live/" + secret + " 000000000/0",
+		"rtsp:#rtmp://h/live/" + secret,
+		"rtsp:/u:pw@h/x?u=rtmps://h/live/" + secret + " a/b",
+		"srt:?mode=caller&u=RTMP+insecure://h/live/" + secret + " a/b",
+		"rtsp:#rtmp%3A%2F%2Fh/live/" + secret + " a/b",
+	} {
+		got := Value(v, true)
+		assert.Equal(t, Mask, got, "%q", v)
+		assert.Equal(t, got, Value(got, true), "%q: shown again", v)
+	}
+	// One that holds no RTMP URL keeps URL's form.
+	assert.Equal(t, "srt:?mode=caller&passphrase=xxxxx", Value("srt:?mode=caller&passphrase=S3CR", true))
+	assert.Equal(t, "rtsp:#rtsp://u:xxxxx@h/s", Value("rtsp:#rtsp://u:pw@h/s", true))
+}

@@ -1711,6 +1711,22 @@ func TestMaskBareURLWithNestedKey(t *testing.T) {
 	assert.True(t, strings.HasSuffix(string(out), "    inputs:\n      - url: \""+redact.Mask+"\"\n"), "%q", out)
 }
 
+// An RTMP URL nested in a url key's network URL without "//", a line
+// folded after it (FuzzMask's seed b3ab6fb48c4c7a03): the value is the
+// bare mask, in a flow mapping and in a stream's inputs, so no part of the
+// key shows.
+func TestMaskBareURLNestedRTMP(t *testing.T) {
+	flow := "000000: [{url: rtsp:#rtmp://h/live/" + fuzzSecret + "\n000000000/0}]"
+	out := checkMask(t, flow, fuzzSecret, "hunter")
+	assert.Contains(t, string(out), "url: "+redact.Mask)
+	text := head() + "streams:\n  - name: cam\n    inputs:\n" +
+		"      - url: rtsp:#rtmp://h/live/" + fuzzSecret + "\n          000000000/0\n"
+	_, _, err := ParseLenient([]byte(text), testOpt)
+	require.NoError(t, err)
+	out = checkMask(t, text, fuzzSecret, "hunter")
+	assert.True(t, strings.HasSuffix(string(out), "    inputs:\n      - url: "+redact.Mask+"\n"), "%q", out)
+}
+
 // vodDoc is a config with a vod mount movies and the stream cam, whose
 // inputs are the lines given.
 func vodDoc(lines ...string) string {
