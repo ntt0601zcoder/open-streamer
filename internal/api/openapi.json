@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Streamer API",
     "version": "1",
-    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file, of one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the one operation with x-token-role: true, POST /api/v1/streams/{name}/token, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. The answer of the mint route is the only response that ever holds a token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file, of one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the two operations with x-token-role: true, POST /api/v1/streams/{name}/token and GET /api/v1/me, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. The answer of the mint route is the only response that ever holds a token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
   },
   "security": [
     {
@@ -116,6 +116,150 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "operationId": "me",
+        "summary": "The signed-in user, the version and the media endpoints.",
+        "x-role": "viewer",
+        "x-token-role": true,
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
+        "responses": {
+          "200": {
+            "description": "The user's document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a role this route does not take; viewer, editor and token, the only roles there are, all take it."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "operationId": "listStatuses",
+        "summary": "Every stream's state.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The state of every configured and runtime stream in one read, sorted by name; each entry is the document GET /api/v1/streams/{name}/status answers for that stream.",
+        "responses": {
+          "200": {
+            "description": "The states.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "events",
+        "summary": "The live event feed.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "A text/event-stream of the server's events, the same JSON a webhook receives. Each event is the lines id: <event id>, event: <type> and data: <the event's JSON>, then an empty line. A reset frame, event: reset and data: {} with no id, comes first when the resume point is from another boot or older than the oldest event the feed holds: the client then refetches what it shows. A comment line, : keep-alive, comes every 15 s. The feed resumes after last_id, else after the Last-Event-ID header; the query wins when both are sent. It ends when the client goes, when the client falls 256 frames behind, at the heartbeat after the users section was replaced (the client signs in again), and when the server stops. At most 16 feeds are open, 4 per user. The answer has Cache-Control: no-store and X-Accel-Buffering: no.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/eventTypes"
+          },
+          {
+            "$ref": "#/components/parameters/eventLastID"
+          },
+          {
+            "$ref": "#/components/parameters/lastEventID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The feed, until it ends.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "Frames of id, event and data lines, each frame ended by an empty line, and : keep-alive comments."
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query key other than types and last_id, a key given twice, a types entry that is not an event type or family (named by its position, never quoted), a last_id or Last-Event-ID over 64 bytes, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: the server has no event feed."
           },
           "429": {
             "$ref": "#/components/responses/TooManyAttempts"
@@ -2172,6 +2316,36 @@
           "maximum": 5000,
           "default": 1000
         }
+      },
+      "eventTypes": {
+        "name": "types",
+        "in": "query",
+        "required": false,
+        "description": "A comma list of event types (stream.created), families (stream.*) and *, which takes every type but the opt-in session.*; * when absent or empty.",
+        "schema": {
+          "type": "string",
+          "default": "*"
+        }
+      },
+      "eventLastID": {
+        "name": "last_id",
+        "in": "query",
+        "required": false,
+        "description": "The ID of the last event the client received: the feed resumes after it. It wins over Last-Event-ID.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "lastEventID": {
+        "name": "Last-Event-ID",
+        "in": "header",
+        "required": false,
+        "description": "The resume point, as an EventSource sends it, when last_id is not sent.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
       }
     },
     "headers": {
@@ -2332,13 +2506,13 @@
         }
       },
       "Unavailable": {
-        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again.",
+        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable.",
         "headers": {
           "Retry-After": {
             "schema": {
               "type": "integer"
             },
-            "description": "Seconds to wait, when logins are waiting."
+            "description": "Seconds to wait, when the answer says to wait."
           }
         },
         "content": {
@@ -2969,6 +3143,22 @@
           "active_input",
           "input_switches",
           "tracks"
+        ]
+      },
+      "StatusList": {
+        "type": "object",
+        "description": "The state of every configured and runtime stream.",
+        "properties": {
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "description": "One Status per stream, sorted by name; [] when there is none."
+          }
+        },
+        "required": [
+          "streams"
         ]
       },
       "StatusTrack": {
@@ -3964,6 +4154,110 @@
           "queue",
           "write"
         ]
+      },
+      "Me": {
+        "type": "object",
+        "description": "The signed-in user, the server's version and its media endpoints.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The user's name."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "editor",
+              "token"
+            ],
+            "description": "The user's role."
+          },
+          "streams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The streams the user may mint tokens for; null when its entry has no streams list (it may mint for any stream its role allows), and always null for a viewer, who mints none."
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of the build."
+          },
+          "endpoints": {
+            "$ref": "#/components/schemas/Endpoints",
+            "description": "The media listeners' ports and the shared servers' apps."
+          }
+        },
+        "required": [
+          "endpoints",
+          "name",
+          "role",
+          "streams",
+          "version"
+        ]
+      },
+      "Endpoints": {
+        "type": "object",
+        "description": "The bound ports of the media listeners that are on and the apps of the shared servers, never an address or a path. A play URL is the host the client reached the API at with one of these ports.",
+        "properties": {
+          "http": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the HTTP media listener (server.http.listen); absent when it is off."
+          },
+          "https": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the HTTPS media listener (server.http.tls_listen); absent when it is off."
+          },
+          "rtmp": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTMP listener (server.rtmp.listen); absent when it is off."
+          },
+          "rtmps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTMPS listener (server.rtmp.tls_listen); absent when it is off."
+          },
+          "rtmp_app": {
+            "type": "string",
+            "description": "The app of the RTMP server (server.rtmp.app); absent when its listeners are off."
+          },
+          "rtsp": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTSP listener (server.rtsp.listen); absent when it is off."
+          },
+          "rtsps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTSPS listener (server.rtsp.tls_listen); absent when it is off."
+          },
+          "rtsp_app": {
+            "type": "string",
+            "description": "The app of the RTSP server (server.rtsp.app); absent when its listeners are off."
+          },
+          "srt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the SRT listener (server.srt.listen); absent when it is off."
+          },
+          "srt_app": {
+            "type": "string",
+            "description": "The app of the SRT server (server.srt.app); absent when its listeners are off."
+          }
+        }
       }
     }
   }

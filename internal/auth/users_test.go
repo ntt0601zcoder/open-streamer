@@ -608,3 +608,40 @@ func TestVerifyTokenUser(t *testing.T) {
 	assert.Equal(t, Mismatch, m)
 	assert.Equal(t, base, n.Load(), "Recall runs PBKDF2")
 }
+
+func TestUsersInfo(t *testing.T) {
+	h := testHash("some password 1")
+	u, err := NewUsers([]User{
+		{Name: "ed", Role: Editor, Hash: h},
+		{Name: "tok-ab", Role: Token, Hash: h, Streams: []string{"a", "b"}},
+		{Name: "view-a", Role: Viewer, Hash: h, Streams: []string{"a"}},
+	})
+	require.NoError(t, err)
+
+	role, streams, ok := u.Info("ed")
+	require.True(t, ok)
+	assert.Equal(t, Editor, role)
+	assert.Nil(t, streams, "no list")
+
+	role, streams, ok = u.Info("tok-ab")
+	require.True(t, ok)
+	assert.Equal(t, Token, role)
+	assert.Equal(t, []string{"a", "b"}, streams)
+	streams[0] = "zz" // a copy: the set is unchanged
+	_, again, _ := u.Info("tok-ab")
+	assert.Equal(t, []string{"a", "b"}, again)
+	assert.True(t, u.MayMint("tok-ab", "a"))
+
+	// A viewer's list is returned as configured: the caller decides.
+	role, streams, ok = u.Info("view-a")
+	require.True(t, ok)
+	assert.Equal(t, Viewer, role)
+	assert.Equal(t, []string{"a"}, streams)
+
+	for _, name := range []string{"nobody", ""} {
+		role, streams, ok = u.Info(name)
+		assert.False(t, ok, name)
+		assert.Empty(t, role)
+		assert.Nil(t, streams)
+	}
+}

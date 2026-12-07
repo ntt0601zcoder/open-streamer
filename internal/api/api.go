@@ -71,6 +71,12 @@ type Backend interface {
 	Asset(name string) (Asset, io.ReadSeekCloser, error)
 	PutAsset(ctx context.Context, name string, body io.Reader, ifMatch string, ifNoneMatch bool) (res AssetPut, created bool, err error)
 	DeleteAsset(ctx context.Context, name, ifMatch string) error
+	// Endpoints are the bound ports of the media listeners that are on,
+	// and the apps of the server section in force (R-CN10).
+	Endpoints() Endpoints
+	// Statuses is Status of every configured and runtime stream, sorted
+	// by name (R-CN11).
+	Statuses() []stream.Status
 }
 
 // ApplyResult is what a whole-config write or a reload did.
@@ -129,6 +135,9 @@ type Options struct {
 	// DVR is the recordings (M6.2's R-DV16); nil answers the DVR route
 	// 404.
 	DVR DVR
+	// Feed is the live event feed (R-CN12); nil answers /api/v1/events
+	// 404.
+	Feed Feed
 }
 
 // Route is one route of the API. Role "" means open.
@@ -136,8 +145,8 @@ type Route struct {
 	Method, Path string
 	Role         auth.Role
 	// Token says that a user of the token role may call the route too
-	// (R-SE21). Only the mint route sets it; every other route refuses that
-	// role, whatever Role is.
+	// (R-SE21). Only the mint route and /api/v1/me set it (R-CN10); every
+	// other route refuses that role, whatever Role is.
 	Token bool
 }
 
@@ -160,6 +169,9 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, "/healthz", "", false}, http.HandlerFunc(a.healthz)},
 		{Route{http.MethodGet, "/api/v1/version", auth.Viewer, false}, http.HandlerFunc(a.version)},
 		{Route{http.MethodGet, "/api/v1/openapi.json", auth.Viewer, false}, http.HandlerFunc(a.openAPI)},
+		{Route{http.MethodGet, pathMe, auth.Viewer, true}, http.HandlerFunc(a.me)},
+		{Route{http.MethodGet, pathStatus, auth.Viewer, false}, http.HandlerFunc(a.listStatuses)},
+		{Route{http.MethodGet, pathEvents, auth.Viewer, false}, http.HandlerFunc(a.streamEvents)},
 		{Route{http.MethodGet, pathStreams, auth.Viewer, false}, http.HandlerFunc(a.listStreams)},
 		{Route{http.MethodGet, pathStream, auth.Viewer, false}, http.HandlerFunc(a.getStream)},
 		{Route{http.MethodPut, pathStream, auth.Editor, false}, http.HandlerFunc(a.putStream)},

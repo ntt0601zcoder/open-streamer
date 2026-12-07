@@ -825,3 +825,43 @@ func TestDeleteRuntime(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Equal(t, codeNotFound, errOf(t, rec).Code)
 }
+
+// GET /api/v1/status (R-CN11): every configured and runtime stream, by
+// name, each entry byte-equal to its /streams/{name}/status body; [] when
+// there is none.
+func TestStatuses(t *testing.T) {
+	e := newEnv(t)
+	rec := e.do(http.MethodGet, pathStatus, viewer...)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "{\"streams\":[]}\n", rec.Body.String())
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+
+	e.seedCam()
+	since := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	e.be.statuses["cam"] = stream.Status{Name: "cam", State: "running", Generation: 2, Since: since, Sessions: map[string]int{"hls": 1}}
+	e.be.statuses["cams-x"] = stream.Status{Name: "cams-x", State: "running", Template: "cams", Runtime: true, Since: since}
+	e.be.statuses["door"] = stream.Status{Name: "door", State: "stopped"} // the zero time: since null
+	e.be.reset()
+	rec = e.do(http.MethodGet, pathStatus, viewer...)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"Statuses"}, e.be.callList(), "one read")
+	var doc struct {
+		Streams []json.RawMessage `json:"streams"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(rec.Body.Bytes()))
+	dec.DisallowUnknownFields()
+	require.NoError(t, dec.Decode(&doc))
+	names := []string{"cam", "cams-x", "door"}
+	require.Len(t, doc.Streams, len(names))
+	for i, name := range names {
+		one := e.do(http.MethodGet, "/api/v1/streams/"+name+"/status", viewer...)
+		require.Equal(t, http.StatusOK, one.Code, name)
+		assert.Equal(t, strings.TrimSuffix(one.Body.String(), "\n"), string(doc.Streams[i]), name)
+	}
+	assert.Contains(t, string(doc.Streams[2]), `"since":null`)
+	assert.Contains(t, string(doc.Streams[1]), `"runtime":true`)
+
+	// An editor reads it too; it takes no write.
+	assert.Equal(t, http.StatusOK, e.do(http.MethodGet, pathStatus, editor...).Code)
+	assert.Equal(t, http.StatusMethodNotAllowed, e.do(http.MethodPost, pathStatus, editor...).Code)
+}

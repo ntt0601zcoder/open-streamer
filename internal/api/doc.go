@@ -30,9 +30,10 @@
 //     Neither remembered case takes a place.
 //  6. A query that holds the key secrets (?secrets=1, ?secrets,
 //     ?x=1;secrets=0) is a 400 for every role, before the route's role is
-//     looked at; then the route's role: auth.Role.Allows, or, on the one
-//     route with Route.Token, the token role. A 403 names the roles the
-//     route takes, or tells a token user that it only mints.
+//     looked at; then the route's role: auth.Role.Allows, or, on the two
+//     routes with Route.Token (the mint route and /api/v1/me), the token
+//     role. A 403 names the roles the route takes, or tells a token user
+//     that it only mints.
 //  7. The dispatch through the mux, which fills the path values. A handler
 //     of ours refuses a request the wrapper did not pass for its own route.
 //
@@ -104,7 +105,8 @@
 // (1 to 10000, 1000 by default), each once; any other key is a 400. An ID
 // that is not 32 lower-case hex digits is a 404 without asking the
 // service. The mint, POST /api/v1/streams/{name}/token, is the one route a
-// user of the token role may call (R-SE21); an editor may too. Its checks
+// user of the token role may call (R-SE21) besides /api/v1/me; an editor
+// may too. Its checks
 // run in this order: the name (spec.ValidName, 404), the user's streams
 // list (auth.Users.MayMint, 403 whether or not the stream exists), the
 // optional body (at most 4 KiB, ttl_sec, id and action only, ttl_sec 0 to
@@ -127,6 +129,26 @@
 // document's times are RFC 3339 in UTC with milliseconds (Millis), and
 // ranges and gaps are [] when empty. No route writes or deletes a
 // recording.
+//
+// # The console's routes
+//
+// GET /api/v1/me (a viewer's, and a token user's, R-CN10) is the caller's
+// name, role and mint list (null when none, always null for a viewer), the
+// version and Backend.Endpoints: the bound ports of the media listeners
+// that are on and the apps, never an address or a path. GET /api/v1/status
+// (a viewer's, R-CN11) is Backend.Statuses, each entry the document
+// /api/v1/streams/{name}/status answers, sorted by name. GET
+// /api/v1/events (a viewer's, R-CN12) serves Options.Feed as a
+// text/event-stream; without one it is a 404. Its query takes types (a
+// comma list of events.ValidPattern patterns, "*" by default, which leaves
+// out the opt-in families; a bad entry is a 400 naming its position, never
+// its text) and last_id, which wins over Last-Event-ID; a feed beyond its
+// limits (ErrFeedFull) is a 503 with Retry-After: 5. The handler clears its
+// read deadline, sets a 30 s write deadline before each write and flushes
+// each frame, so the listener's timeouts never end it; it writes a
+// keep-alive every 15 s and, at each, ends the stream when the users set
+// in force is no longer the one the request was let in by. It ends with
+// its request or its subscription, which it closes once.
 //
 // The package starts no goroutine.
 package api

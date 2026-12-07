@@ -179,11 +179,37 @@ func (a *API) streamStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "no such stream", nil)
 		return
 	}
+	writeJSON(w, http.StatusOK, newStatusDoc(st))
+}
+
+// newStatusDoc is st as the API writes it: since null at the zero time.
+func newStatusDoc(st stream.Status) statusDoc {
 	doc := statusDoc{Status: st}
 	if !st.Since.IsZero() {
 		doc.Since = &st.Since
 	}
-	writeJSON(w, http.StatusOK, doc)
+	return doc
+}
+
+// pathStatus is the route of every stream's status (R-CN11).
+const pathStatus = "/api/v1/status"
+
+// statusList is GET /api/v1/status's document: the status of every
+// configured and runtime stream, by name; [] when there is none.
+type statusList struct {
+	Streams []statusDoc `json:"streams"`
+}
+
+// listStatuses answers every stream's status in one read (R-CN11), each
+// entry as /api/v1/streams/{name}/status writes it.
+func (a *API) listStatuses(w http.ResponseWriter, _ *http.Request) {
+	list := a.opt.Backend.Statuses()
+	slices.SortFunc(list, func(x, y stream.Status) int { return cmp.Compare(x.Name, y.Name) })
+	out := statusList{Streams: make([]statusDoc, len(list))}
+	for i, st := range list {
+		out.Streams[i] = newStatusDoc(st)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // thumbnail serves the latest shot, with its arrival time as Last-Modified

@@ -92,7 +92,8 @@ const (
 // to its kind's limit in memory while it is checked.
 const uploadSlots = 2
 
-// timing holds the asset routes' times (R-E6). It is a seam: the tests
+// timing holds the asset routes' times (R-E6) and the event feed's
+// heartbeat (M-6). It is a seam: the tests
 // scale it down.
 type timing struct {
 	base      time.Duration // the deadline of an empty body
@@ -100,6 +101,7 @@ type timing struct {
 	slotWait  time.Duration // the longest an upload waits for a slot
 	writeMore time.Duration // the write deadline of an upload, beyond its read deadline
 	readWait  time.Duration // the longest a raw VOD read waits for a place (R-V12)
+	heartbeat time.Duration // the event feed's keep-alive period (R-CN12)
 }
 
 var defaultTiming = timing{
@@ -108,6 +110,7 @@ var defaultTiming = timing{
 	slotWait:  30 * time.Second,
 	writeMore: 60 * time.Second,
 	readWait:  5 * time.Second,
+	heartbeat: 15 * time.Second,
 }
 
 // deadline is the time a body of n bytes may take to cross the wire: 30 s

@@ -415,12 +415,10 @@ func TestTokenRoleOnlyMints(t *testing.T) {
 	e.seedCam()
 	e.setUsers(tokenUser("backend"))
 	tok := []reqOpt{basic("backend", tokPass), xrb}
-	tokens := 0
+	var tokens []string
 	for _, rt := range Routes() {
 		if rt.Token {
-			tokens++
-			assert.Equal(t, pathToken, rt.Path)
-			assert.Equal(t, http.MethodPost, rt.Method)
+			tokens = append(tokens, rt.Method+" "+rt.Path)
 			continue
 		}
 		target, opts := routeRequest(rt)
@@ -437,7 +435,8 @@ func TestTokenRoleOnlyMints(t *testing.T) {
 		assert.Equal(t, "a user of the token role may only mint play tokens", doc.Message)
 		assert.Empty(t, e.be.callList(), "%s %s", rt.Method, target)
 	}
-	assert.Equal(t, 1, tokens, "exactly one route takes the token role")
+	assert.Equal(t, []string{"GET " + pathMe, "POST " + pathToken}, tokens,
+		"exactly the mint route and /api/v1/me take the token role (R-CN10)")
 	assert.Zero(t, e.metricsHit.Load())
 	assert.Empty(t, e.sess.mintList())
 	assert.Empty(t, e.sess.filterList())
@@ -446,7 +445,7 @@ func TestTokenRoleOnlyMints(t *testing.T) {
 	for _, target := range []string{
 		pathStreams, "/api/v1/streams/cam", "/api/v1/streams/cam/status", "/api/v1/streams/cam/thumbnail.jpg",
 		pathSessions, pathSessions + "/" + sessID, pathConfig, pathConfig + "/status", pathAssets,
-		"/api/v1/version", "/api/v1/openapi.json", "/metrics", pathPprof,
+		"/api/v1/version", "/api/v1/openapi.json", "/metrics", pathPprof, pathStatus, pathEvents,
 	} {
 		assert.Equal(t, http.StatusForbidden, e.do(http.MethodGet, target, tok...).Code, target)
 	}
@@ -455,6 +454,11 @@ func TestTokenRoleOnlyMints(t *testing.T) {
 	rec := e.do(http.MethodPost, "/api/v1/streams/cam/token", tok...)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, []mintCall{{"cam", 0, ""}}, e.sess.mintList())
+
+	// And its own document.
+	rec = e.do(http.MethodGet, pathMe, tok...)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "token", jsonOf(t, rec.Body.Bytes())["role"])
 }
 
 func TestMintAllowlist(t *testing.T) {

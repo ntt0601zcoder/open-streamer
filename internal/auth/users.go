@@ -243,6 +243,16 @@ func (u *Users) MayMint(name, stream string) bool {
 	return in
 }
 
+// Info returns the role of the user named name and a copy of its Streams,
+// nil when it has no list, whatever its role. An unknown name is false.
+func (u *Users) Info(name string) (role Role, streams []string, ok bool) {
+	e, ok := u.byName[name]
+	if !ok {
+		return "", nil, false
+	}
+	return e.role, slices.Clone(e.streams), true
+}
+
 // tag is HMAC-SHA-256(rememberKey, name ‖ 0x00 ‖ password). A valid name
 // holds no 0x00, so the split is unambiguous.
 func tag(name, password string) [sha256.Size]byte {

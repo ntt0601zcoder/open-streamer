@@ -195,6 +195,9 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Outputs":             reflect.TypeFor[spec.Outputs](),
 		"Push":                reflect.TypeFor[spec.Push](),
 		"Status":              reflect.TypeFor[statusDoc](), // stream.Status as the API writes it
+		"StatusList":          reflect.TypeFor[statusList](),
+		"Me":                  reflect.TypeFor[Me](),
+		"Endpoints":           reflect.TypeFor[Endpoints](),
 		"StatusTrack":         reflect.TypeFor[stream.Track](),
 		"StatusTranscoder":    reflect.TypeFor[stream.Transcoder](),
 		"StatusPush":          reflect.TypeFor[stream.Push](),

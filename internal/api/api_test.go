@@ -24,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/asset"
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -124,6 +125,7 @@ type fakeBackend struct {
 	etag     string
 	cstatus  ConfigStatus
 	result   ApplyResult
+	ends     Endpoints // what Endpoints returns
 
 	putErr, delErr, configErr, reloadErr error
 	validate                             bool // PutStream runs Validate, as the real apply path does
@@ -152,6 +154,7 @@ func newFakeBackend() *fakeBackend {
 		shots:    map[string]shotAt{},
 		text:     []byte("version: 1\n"),
 		etag:     config.ETag([]byte("version: 1\n")),
+		ends:     Endpoints{HTTP: 18080, RTMP: 19350, RTMPApp: "live"},
 	}
 }
 
@@ -409,6 +412,40 @@ func (f *fakeBackend) DeleteAsset(_ context.Context, name, ifMatch string) error
 	return f.assets.Delete(name, ifMatch)
 }
 
+func (f *fakeBackend) Endpoints() Endpoints {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("Endpoints")
+	return f.ends
+}
+
+// Statuses is every status the test set, configured and runtime alike,
+// unsorted on purpose.
+func (f *fakeBackend) Statuses() []stream.Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("Statuses")
+	out := make([]stream.Status, 0, len(f.statuses))
+	for _, st := range f.statuses {
+		out = append(out, st)
+	}
+	return out
+}
+
+// endedFeed is the env's event feed: every subscription ends at once, so
+// GET /api/v1/events answers 200 and returns. The TestEvents* tests set
+// their own.
+type endedFeed struct{}
+
+func (endedFeed) Subscribe(string, func(events.Type) bool, string) (FeedSub, error) {
+	return endedSub{}, nil
+}
+
+type endedSub struct{}
+
+func (endedSub) Next(context.Context) (FeedFrame, bool) { return FeedFrame{}, false }
+func (endedSub) Close()                                 {}
+
 // env is an API over a fake backend, with the users ops (editor) and eye
 // (viewer), a limiter on a fake clock and a captured log.
 type env struct {
@@ -467,6 +504,7 @@ func newEnv(t *testing.T) *env {
 		Webhooks: e.hooks,
 		Sessions: e.sess,
 		DVR:      e.dvr,
+		Feed:     endedFeed{},
 	})
 	require.NoError(t, err)
 	e.api = a
