@@ -255,20 +255,23 @@ func m62Conform(t *testing.T, u string, once, resets, aligned bool) conform.Capt
 	} else {
 		c, err = conform.ReadHLS(ctx, u, opt)
 	}
-	require.NoError(t, err, u)
+	// u may hold a play token (TestM62Protected): only its scrubbed form
+	// is printed.
+	shown := e2eScrub(u)
+	require.NoError(t, e2eScrubErr(err), shown)
 	for _, v := range c.Violations {
-		assert.Fail(t, "a conform violation", "%s: %s", u, v)
+		assert.Fail(t, "a conform violation", "%s: %s", shown, e2eScrub(fmt.Sprint(v)))
 	}
 	v, _ := byKind(c.Frames, media.KindVideo)
 	a, _ := byKind(c.Frames, media.KindAudio)
-	require.NotEmpty(t, v, "%s: video frames", u)
-	require.NotEmpty(t, a, "%s: audio frames", u)
+	require.NotEmpty(t, v, "%s: video frames", shown)
+	require.NotEmpty(t, a, "%s: audio frames", shown)
 	want := 0
 	if resets {
 		want = 1
 	}
-	assert.Equal(t, want, c.TimeResets, "%s: time resets", u)
-	t.Logf("%s: %d frames, %d epochs, %d time resets, %d gap entries", u, len(c.Frames), m62Epochs(c.Frames), c.TimeResets, c.HLSGaps)
+	assert.Equal(t, want, c.TimeResets, "%s: time resets", shown)
+	t.Logf("%s: %d frames, %d epochs, %d time resets, %d gap entries", shown, len(c.Frames), m62Epochs(c.Frames), c.TimeResets, c.HLSGaps)
 	return c
 }
 
@@ -1520,9 +1523,7 @@ func m62Gst(t *testing.T, gst testpeer.Peer, u string) gstResult {
 				res.times[sink] = append(res.times[sink], time.Now())
 			}
 		}
-		if strings.Contains(line, "ERROR") {
-			res.errLines = append(res.errLines, line)
-		}
+		res.add(line)
 	}
 	_ = pr.Close()
 	res.exit = cmd.Wait()

@@ -325,6 +325,18 @@ type gstResult struct {
 	exit      error
 }
 
+// add keeps line, scrubbed (e2eScrub), when it is an ERROR line or a
+// gstLinkLine: both are printed, and the pipeline's own lines quote its
+// location, a play URL with its token.
+func (r *gstResult) add(line string) {
+	if strings.Contains(line, "ERROR") {
+		r.errLines = append(r.errLines, e2eScrub(line))
+	}
+	if gstLinkLine(line) {
+		r.linkLines = append(r.linkLines, e2eScrub(line))
+	}
+}
+
 func (r gstResult) counts() map[string]int {
 	n := map[string]int{}
 	for sink, ts := range r.times {
@@ -415,12 +427,7 @@ func runGstDirs(t *testing.T, gst testpeer.Peer, dirs, pipeline []string, run ti
 					res.times[sink] = append(res.times[sink], time.Now())
 				}
 			}
-			if strings.Contains(line, "ERROR") {
-				res.errLines = append(res.errLines, line)
-			}
-			if gstLinkLine(line) {
-				res.linkLines = append(res.linkLines, line)
-			}
+			res.add(line)
 		}
 		_ = pr.Close()
 		res.exit = cmd.Wait()
@@ -729,18 +736,31 @@ func vlcBadLines(log string, tolerate bool) (bad []string, tolerated int) {
 	return bad, tolerated
 }
 
+// vlcT is what checkVLCLog reports to: a *testing.T, or a recorder in
+// TestE2ELogScrub.
+type vlcT interface {
+	Helper()
+	Logf(format string, args ...any)
+	Errorf(format string, args ...any)
+}
+
 // checkVLCLog checks the log part of the VLC pass rule on one process's
 // log, tolerating its start-up pair when tolerate is set (vlcBadLines); a
-// failure shows the 8 messages before the first offending line.
-func checkVLCLog(t *testing.T, name, log string, tolerate bool) {
+// failure shows the 8 messages before the first offending line. All it
+// prints of the log is scrubbed (e2eScrub): VLC logs the play URL.
+func checkVLCLog(t vlcT, name, log string, tolerate bool) {
 	t.Helper()
-	assert.Contains(t, log, "successfully opened", "%s: the input opened", name)
+	assert.True(t, strings.Contains(log, "successfully opened"), "%s: the input opened; log:\n%s", name, vlcErrors(log))
 	bad, tolerated := vlcBadLines(log, tolerate)
 	if tolerated > 0 {
 		t.Logf("R-T1c: %s: tolerated %d of VLC's start-up pairs, each after its own clock reset", name, tolerated)
 	}
-	if !assert.Empty(t, bad, "%s: decoder errors", name) {
-		t.Logf("%s: clock lines of the log:\n%s", name, strings.Join(vlcLogLines(log, "es_out_reset_pcr", "called too late"), "\n"))
+	shown := make([]string, len(bad))
+	for i, l := range bad {
+		shown[i] = e2eScrub(l)
+	}
+	if !assert.Empty(t, shown, "%s: decoder errors", name) {
+		t.Logf("%s: clock lines of the log:\n%s", name, e2eScrub(strings.Join(vlcLogLines(log, "es_out_reset_pcr", "called too late"), "\n")))
 		var lines []string
 		for line := range strings.SplitSeq(log, "\n") {
 			if strings.HasPrefix(line, "[") {
@@ -749,21 +769,21 @@ func checkVLCLog(t *testing.T, name, log string, tolerate bool) {
 		}
 		for i, line := range lines {
 			if slices.Contains(bad, line) {
-				t.Logf("%s: context of %q:\n%s", name, line, strings.Join(lines[max(0, i-8):i], "\n"))
+				t.Logf("%s: context of %q:\n%s", name, e2eScrub(line), e2eScrub(strings.Join(lines[max(0, i-8):i], "\n")))
 				break
 			}
 		}
 	}
 }
 
-// vlcErrors returns at most 20 error lines of a VLC log, for failure
-// messages.
+// vlcErrors returns at most 20 error lines of a VLC log, scrubbed
+// (e2eScrub), for failure messages.
 func vlcErrors(log string) string {
 	lines := vlcLogLines(log, " error", "warning")
 	if len(lines) > 20 {
 		lines = lines[len(lines)-20:]
 	}
-	return strings.Join(lines, "\n")
+	return e2eScrub(strings.Join(lines, "\n"))
 }
 
 // dumpSpans returns the media each kind of a TS dump covers: the sum of the
@@ -866,7 +886,7 @@ func (p *vlcPair) finish(t *testing.T, ffprobe string) {
 	checkVLCLog(t, "display", p.disp.log.String(), p.tolerate)
 	checkVLCLog(t, "dump", p.dump.log.String(), p.tolerate)
 	_, err := os.Stat(p.file)
-	require.NoError(t, err, "the dump exists; dump log:\n%s", vlcErrors(p.dump.log.String()))
+	require.NoError(t, e2ePathless(err), "the dump exists; dump log:\n%s", vlcErrors(p.dump.log.String()))
 	spans := dumpSpans(t, ffprobe, p.file)
 	assert.GreaterOrEqual(t, spans["video"], vlcMinDump, "video in the dump")
 	assert.GreaterOrEqual(t, spans["audio"], vlcMinDump, "audio in the dump")
@@ -892,7 +912,7 @@ func vlcPlaysWith(t *testing.T, vlc testpeer.Peer, ffprobe string, dirs, opts []
 	require.True(t, ok, "VLC answered stats; log:\n%s", vlcErrors(p.disp.log.String()))
 	assert.Positive(t, st.video, "video decoded")
 	assert.Positive(t, st.audio, "audio decoded")
-	t.Logf("%s (%s): stats %+v", u, vlc, st)
+	t.Logf("%s (%s): stats %+v", e2eScrub(u), vlc, st)
 }
 
 // gstPlays applies the GStreamer pass rule to a pipeline.

@@ -207,10 +207,11 @@ func m5c2aLine(log string, marks ...string) string {
 	return ""
 }
 
-// m5c2aLast is the last n lines of a log.
+// m5c2aLast is the last n lines of a log, scrubbed (e2eScrub): a peer
+// logs its URL, with the token or passphrase it holds.
 func m5c2aLast(log string, n int) string {
 	lines := strings.Split(strings.TrimSpace(log), "\n")
-	return strings.Join(lines[max(0, len(lines)-n):], " | ")
+	return e2eScrub(strings.Join(lines[max(0, len(lines)-n):], " | "))
 }
 
 // m5c2aSRTURL is the SRT URL of a served name with a passphrase, "" for

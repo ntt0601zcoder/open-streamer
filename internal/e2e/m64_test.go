@@ -558,7 +558,8 @@ func m64OpenURL(t *testing.T, m *m5a, r m64Row, u, ua string) *m64Client {
 		defer c.got()
 		err := c.run(ctx, m, r, u, ua)
 		c.mu.Lock()
-		c.err, c.ended = err, time.Now()
+		// An HTTP client's error quotes the URL, with its token.
+		c.err, c.ended = e2eScrubErr(err), time.Now()
 		c.mu.Unlock()
 	}()
 	t.Cleanup(c.end)

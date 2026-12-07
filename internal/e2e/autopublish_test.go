@@ -1528,7 +1528,7 @@ func apPush(t *testing.T, u string) func() {
 	<-apHandshakes
 	if err != nil {
 		cancel()
-		assert.NoError(t, err, "the publish of %s", u)
+		assert.NoError(t, err, "the publish of %s", e2eScrub(u))
 		return nil
 	}
 	done := make(chan struct{})

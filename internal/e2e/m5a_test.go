@@ -413,7 +413,7 @@ func m5aDoWith(t *testing.T, c *http.Client, method, u, user, password string, b
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
 	res, err := c.Do(req)
-	require.NoError(t, err)
+	require.NoError(t, e2eScrubErr(err))
 	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(res.Body)
 	require.NoError(t, err)

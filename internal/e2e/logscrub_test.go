@@ -1,0 +1,119 @@
+package e2e
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
+)
+
+// e2eScrub is what the package's test logs and failure messages print of
+// text that may hold a play URL or a peer's log: logging.Scrub, then every
+// token= value but the mask hidden, since a peer also logs a request's path
+// and query without a scheme (VLC's HTTP access, say), which no URL pattern
+// matches. Test logs are public in CI, and a test token is a secret there
+// too.
+func e2eScrub(s string) string { return consoleScrub(logging.Scrub(s), nil) }
+
+// e2eScrubErr is err as e2eScrub prints it, nil for nil: an HTTP client's
+// error quotes the URL it asked for.
+func e2eScrubErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(e2eScrub(err.Error()))
+}
+
+// e2ePathless is err without the path an *fs.PathError or *os.LinkError
+// names, which may be a host path of the run, nil for nil.
+func e2ePathless(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return fmt.Errorf("%s: %w", le.Op, le.Err)
+	}
+	return err
+}
+
+// e2eLogT records what a helper logs and fails with.
+type e2eLogT struct{ out strings.Builder }
+
+func (r *e2eLogT) Helper() {}
+
+func (r *e2eLogT) Logf(format string, args ...any) {
+	fmt.Fprintf(&r.out, format+"\n", args...)
+}
+
+func (r *e2eLogT) Errorf(format string, args ...any) {
+	fmt.Fprintf(&r.out, format+"\n", args...)
+}
+
+// TestE2ELogScrub: a token= value, a passphrase and a userinfo password
+// never reach what the package's log helpers print: e2eScrub, the VLC log
+// excerpts and checkVLCLog's report, a peer log's tail, GStreamer's
+// collected lines and an HTTP client's error.
+func TestE2ELogScrub(t *testing.T) {
+	t.Parallel()
+	const (
+		tok  = "SECRETTOKEN0123456789"
+		pass = "SECRETPASS0123456789"
+		pw   = "SECRETPW0123456789"
+	)
+	play := "rtmp://127.0.0.1:1/live/cam?token=" + tok
+	lines := []string{
+		"[0000] main input debug: `" + play + "' successfully opened",
+		"[0001] http stream debug: outgoing request: GET /live/cam/hls/index.m3u8?token=" + tok + " HTTP/1.1",
+		"[0002] main decoder error: cannot decode " + play,
+		"[0003] access_srt error: srt://127.0.0.1:1?streamid=#!::r=live/cam?token=" + tok + ",m=request failed",
+		"Input #0, flv, from 'rtmp://u:" + pw + "@127.0.0.1:1/live/cam?token=" + tok + "':",
+		"srt://127.0.0.1:1?mode=caller&passphrase=" + pass + ": error",
+		"ERROR: from element /GstPipeline:pipeline0/GstRTSPSrc:s: rtspsrc location=" + play,
+		"WARNING: Delayed linking failed: location=" + play,
+	}
+	log := strings.Join(lines, "\n")
+	noSecret := func(what, s string) {
+		t.Helper()
+		for _, v := range []string{tok, pass, pw} {
+			assert.NotContains(t, s, v, "%s holds a secret", what)
+		}
+	}
+
+	noSecret("e2eScrub", e2eScrub(log))
+	noSecret("e2eScrub of a play URL", e2eScrub(play))
+	noSecret("vlcErrors", vlcErrors(log))
+	noSecret("m5c2aLast", m5c2aLast(log, len(lines)))
+
+	var rec e2eLogT
+	checkVLCLog(&rec, "dump", strings.ReplaceAll(log, "successfully opened", "opened"), false)
+	assert.NotEmpty(t, rec.out.String(), "checkVLCLog reports the failure")
+	noSecret("checkVLCLog", rec.out.String())
+
+	res := gstResult{start: time.Now(), times: map[string][]time.Time{}}
+	for _, l := range lines {
+		res.add(l)
+	}
+	assert.NotEmpty(t, res.errLines)
+	assert.NotEmpty(t, res.linkLines)
+	noSecret("GStreamer's lines", strings.Join(res.errLines, "\n")+strings.Join(res.linkLines, "\n"))
+	noSecret("GStreamer's check", res.check().Error())
+
+	err := e2eScrubErr(fmt.Errorf("Get %q: EOF", "http://127.0.0.1:1/live/cam/hls/index.m3u8?token="+tok))
+	noSecret("an HTTP client's error", err.Error())
+	assert.NoError(t, e2eScrubErr(nil))
+
+	_, err = os.Stat(t.TempDir() + "/none")
+	err = e2ePathless(err)
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	assert.NotContains(t, err.Error(), "/", "e2ePathless drops the path")
+	assert.NoError(t, e2ePathless(nil))
+}
