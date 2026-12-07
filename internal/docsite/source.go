@@ -409,8 +409,9 @@ var svgRules = []struct {
 	{regexp.MustCompile(`(?i)@import|image-set\(`), svgInside},
 }
 
-// svgRefRE finds what an SVG file refers to: an href (xlink:href too) and a CSS url().
-var svgRefRE = regexp.MustCompile(`(?i)(?:href\s*=\s*["']?|url\(\s*["']?)([^"')\s>]*)`)
+// svgRefRE finds what an SVG file refers to: an href (xlink:href too) and a CSS url(), src() or
+// image(), the three functions that take an address.
+var svgRefRE = regexp.MustCompile(`(?i)(?:href\s*=\s*["']?|(?:url|src|image)\(\s*["']?)([^"')\s>]*)`)
 
 // svgElements are the elements an SVG file may hold: shapes, text, groups and what paints them.
 // None of them runs, animates or loads anything.
@@ -418,9 +419,9 @@ var svgElements = nameSet(`svg g defs symbol use title desc style
 	path rect circle ellipse line polyline polygon text tspan
 	marker linearGradient radialGradient stop clipPath mask pattern`)
 
-// svgAttrs are the attributes those elements may carry. An href is held to "#id" and a url() to
-// "#id" by svgRefRE. The two namespace declarations need no check of their value: one that names
-// another namespace puts its elements or attributes there, and those are refused.
+// svgAttrs are the attributes those elements may carry. An href is held to "#id" by svgRefRE, and so
+// is a url(), a src() and an image(). An xmlns that names another namespace puts its elements there,
+// and those are refused; an xmlns:xlink is held to the XLink namespace by svgElementProblem.
 var svgAttrs = nameSet(`xmlns xmlns:xlink xml:lang xml:space version id class style lang role type media
 	aria-hidden aria-label aria-labelledby aria-describedby href xlink:href
 	viewBox preserveAspectRatio x y x1 y1 x2 y2 cx cy r rx ry fx fy fr width height d points dx dy rotate
@@ -476,6 +477,10 @@ func checkSVG(name string, data []byte) error {
 	if i := bytes.IndexFunc(data, func(r rune) bool { return r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0x7f }); i >= 0 {
 		return refuse(name, lineAt(data, i), "an SVG file must not hold a control character")
 	}
+	// Nor does XML allow these two, and encoding/xml does not look for them inside a comment.
+	if i := bytes.IndexFunc(data, func(r rune) bool { return r == 0xfffe || r == 0xffff }); i >= 0 {
+		return refuse(name, lineAt(data, i), "an SVG file must not hold U+FFFE or U+FFFF")
+	}
 	decl := svgDeclRE.Find(data)
 	if decl == nil && bytes.HasPrefix(data, []byte("<?xml")) {
 		return refuse(name, 1, `an SVG file's XML declaration must be <?xml version="1.0" encoding="UTF-8"?>`)
@@ -493,6 +498,10 @@ func checkSVG(name string, data []byte) error {
 // holding only the elements of svgElements, in the SVG namespace, with the attributes of svgAttrs.
 // The text of a style element is checked again as the parser joins it: a comment or a CDATA section
 // can split a word that svgFault would have refused in one piece.
+//
+// encoding/xml reads a start tag more loosely than XML allows: an attribute may repeat, and two
+// attributes may touch. A browser shows a parse error in place of such a picture, so both are
+// refused here: the first by svgElementProblem, the second by spacedAttrs on the tag as written.
 func checkSVGTree(name string, data []byte) error {
 	d := xml.NewDecoder(bytes.NewReader(data))
 	var (
@@ -502,6 +511,7 @@ func checkSVGTree(name string, data []byte) error {
 	)
 	for {
 		line, _ := d.InputPos()
+		start := d.InputOffset()
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
 			break
@@ -518,6 +528,9 @@ func checkSVGTree(name string, data []byte) error {
 		case xml.StartElement:
 			if msg := svgElementProblem(t, depth, roots, style != nil); msg != "" {
 				return refuse(name, line, "%s", msg)
+			}
+			if !spacedAttrs(data[start:d.InputOffset()]) {
+				return refuse(name, line, "white space must separate the attributes of an SVG element")
 			}
 			if depth == 0 {
 				roots++
@@ -536,7 +549,8 @@ func checkSVGTree(name string, data []byte) error {
 			}
 		case xml.CharData:
 			switch {
-			case depth == 0 && len(bytes.TrimSpace(t)) > 0:
+			// Outside the root XML allows its own white space only, not every space of Unicode.
+			case depth == 0 && len(bytes.Trim(t, " \t\r\n")) > 0:
 				return refuse(name, line, "an SVG file is one svg element")
 			case style != nil:
 				style = append(style, t...)
@@ -567,12 +581,15 @@ func svgElementProblem(t xml.StartElement, depth, roots int, inStyle bool) strin
 	case !svgElements[t.Name.Local]:
 		return fmt.Sprintf("an SVG file must not hold the element %q", t.Name.Local)
 	}
+	seen := make(map[string]bool, len(t.Attr))
+	xlink := true // whether every xmlns:xlink of the element names the XLink namespace
 	for _, a := range t.Attr {
 		key := a.Name.Local
 		switch a.Name.Space {
 		case "":
 		case "xmlns":
 			key = "xmlns:" + key
+			xlink = xlink && a.Value == xlinkNS
 		case xlinkNS:
 			key = "xlink:" + key
 		case xmlNS:
@@ -583,24 +600,88 @@ func svgElementProblem(t xml.StartElement, depth, roots int, inStyle bool) strin
 		if !svgAttrs[key] {
 			return fmt.Sprintf("an SVG file must not hold the attribute %q", key)
 		}
+		if seen[key] {
+			return fmt.Sprintf("an SVG file must not hold the attribute %q twice on one element", key)
+		}
+		seen[key] = true
+	}
+	// The parser takes any binding. A browser refuses an empty one and one to a namespace XML
+	// reserves; the others would only move the xlink attributes out of the list.
+	if !xlink {
+		return fmt.Sprintf("an SVG file may bind the prefix xlink to %q only", xlinkNS)
 	}
 	return ""
 }
 
-// httpsHost reports whether s opens as an https URL with a host: "https://" and then a letter, a
-// digit or the bracket of an IPv6 address. "https:" without the two slashes, or with no host, is no
-// address: on an https page a browser reads "https:x" and "https:/x" as paths of the page's own site.
-func httpsHost(s string) bool {
-	rest, ok := strings.CutPrefix(s, "https://")
-	if !ok || rest == "" {
+// spacedAttrs reports whether white space comes before every attribute of tag, a start tag as it
+// is written, from its "<" to its ">". The parser has read the tag, so it is a name and then
+// attributes, each a name, "=" and a quoted value that holds no quote of its own kind; all that is
+// left to check is the white space XML requires and the parser does not. A tag of another shape is
+// refused.
+func spacedAttrs(tag []byte) bool {
+	if len(tag) == 0 || tag[0] != '<' {
 		return false
 	}
-	c := rest[0]
+	i := 1
+	// name moves past a name, which ends at white space or at one of end, and reports whether it
+	// held a byte; spaces moves past white space, and reports the same.
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+	name := func(end string) bool {
+		from := i
+		for i < len(tag) && !isSpace(tag[i]) && strings.IndexByte(end, tag[i]) < 0 {
+			i++
+		}
+		return i > from
+	}
+	spaces := func() bool {
+		from := i
+		for i < len(tag) && isSpace(tag[i]) {
+			i++
+		}
+		return i > from
+	}
+	name("/>")
+	for {
+		spaced := spaces()
+		if rest := tag[i:]; len(rest) == 1 && rest[0] == '>' || len(rest) == 2 && rest[0] == '/' && rest[1] == '>' {
+			return true
+		}
+		if !spaced || !name("=") {
+			return false
+		}
+		spaces()
+		if i >= len(tag) || tag[i] != '=' {
+			return false
+		}
+		i++
+		spaces()
+		if i >= len(tag) || tag[i] != '"' && tag[i] != '\'' {
+			return false
+		}
+		end := bytes.IndexByte(tag[i+1:], tag[i])
+		if end < 0 {
+			return false
+		}
+		i += end + 2
+	}
+}
+
+// httpsHost reports whether s opens as an https URL with a host: "https://" and then a letter, a
+// digit or the bracket of an IPv6 address. The scheme is https in any case, as it is to pkg/markdown
+// and to a browser. "https:" without the two slashes, or with no host, is no address: on an https
+// page a browser reads "https:x" and "https:/x" as paths of the page's own site.
+func httpsHost(s string) bool {
+	const prefix = "https://"
+	if len(s) <= len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return false
+	}
+	c := s[len(prefix)]
 	return c == '[' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-// httpsAddress reports whether s is an https URL with a host and none of the characters that would
-// end an attribute or a line.
+// httpsAddress reports whether s is an address the builder writes into a page for the site itself
+// (the edit key, Options.PagesURL and EditURL): written "https://", as the docs lint asks of the
+// edit key, with a host and none of the characters that would end an attribute or a line.
 func httpsAddress(s string) bool {
-	return httpsHost(s) && !strings.ContainsAny(s, " \t\r\n\"'<>\\")
+	return strings.HasPrefix(s, "https://") && httpsHost(s) && !strings.ContainsAny(s, " \t\r\n\"'<>\\")
 }
