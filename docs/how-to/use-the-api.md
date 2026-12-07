@@ -101,7 +101,11 @@ The answer carries the stream's new tag. A second write with the old tag gets 41
 
 ### Write a document back with its secrets masked
 
-No response shows a stored secret. In the document you read in the last step, the input's URL holds `xxxxx` where the camera's password was.
+No response shows a stored secret. In the document you read in the last step, the input holds the mask `xxxxx` where the camera's password was:
+
+```json
+{"url": "rtsp://<user>:xxxxx@camera.example.net/stream1"}
+```
 
 A write that sends `xxxxx` back keeps the stored secret. So the read, the edit and the write of the last step work as they are, and the client never holds the password.
 

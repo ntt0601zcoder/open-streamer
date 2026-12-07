@@ -231,9 +231,10 @@ func apiUnescaped(p page) page {
 }
 
 // TestAPIReferenceUnescapedValues: apiref escapes the document's text, and
-// an escape can split a name that the secret rule reads: "srt\_passphrase="
-// is no pair to it. So the value rules read the generated page a second
-// time, as it renders, beside TestExampleValues' reading of its source.
+// an escape can split a name that the secret rule reads: of
+// "token\_value=" it reads the name "value", which is no secret's. So the
+// value rules read the generated page a second time, as it renders, beside
+// TestExampleValues' reading of its source.
 func TestAPIReferenceUnescapedValues(t *testing.T) {
 	p := pageAt(t, apiPage)
 	for _, pr := range exampleValues(apiUnescaped(p)) {
@@ -241,7 +242,7 @@ func TestAPIReferenceUnescapedValues(t *testing.T) {
 	}
 
 	// The second reading finds what an escape hides from the first.
-	const hidden = "The pair srt\\_passphrase=opensesame is a secret, and so is \\<a\\> token\\_secret=opensesame."
+	const hidden = "The pair token\\_value=opensesame is a secret, and so is \\<a\\> secret\\_code=opensesame."
 	fp, err := parsePage(apiPage, []byte("---\ntitle: API\ndescription: A fixture.\ntype: reference\nedit: "+apiref.EditURL+"\n---\n\n"+hidden+"\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +251,7 @@ func TestAPIReferenceUnescapedValues(t *testing.T) {
 		t.Errorf("the escaped fixture is not hidden from the first reading: %v (the test needs another fixture)", got)
 	}
 	got := exampleValues(apiUnescaped(fp))
-	for _, want := range []string{"a srt_passphrase= value", "a token_secret= value"} {
+	for _, want := range []string{"a token_value= value", "a secret_code= value"} {
 		if !slices.ContainsFunc(got, func(pr problem) bool { return strings.Contains(pr.msg, want) }) {
 			t.Errorf("no problem holding %q in %v", want, got)
 		}
