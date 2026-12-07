@@ -105,6 +105,12 @@ type Options struct {
 	// (console.Options.Site); nil means the embedded one. Tests only;
 	// cmd/openstreamer never sets it.
 	ConsoleSite fs.FS
+	// DocsSite builds the site the API listener serves under /docs/
+	// (docsite.Handler calls it at most once, on the first request that
+	// needs the site); nil means the embedded sources, built with the
+	// API's OpenAPI document and no version (buildDocs, R-DC8). Tests
+	// only; cmd/openstreamer never sets it.
+	DocsSite func() (fs.FS, error)
 
 	// sessionsNow is the sessions service's clock (sessions.Options.Now);
 	// nil means time.Now. Tests only, which drive its event bucket.
@@ -153,8 +159,9 @@ type Server struct {
 	// New and starts no goroutine; Run closes it before the API's shutdown,
 	// which ends every open feed's response.
 	feed *eventfeed.Feed
-	// consoleSite is Options.ConsoleSite.
+	// consoleSite is Options.ConsoleSite, and docsSite Options.DocsSite.
 	consoleSite fs.FS
+	docsSite    func() (fs.FS, error)
 
 	// sessions tracks the play sessions of every output and is their play
 	// gate (M6.4). It is made right after the bus, before any output
@@ -321,6 +328,7 @@ func New(path string, opt Options) (*Server, error) {
 		certPoll:    opt.CertPoll,
 		feed:        eventfeed.New(),
 		consoleSite: opt.ConsoleSite,
+		docsSite:    opt.DocsSite,
 	}
 	if s.certPoll <= 0 {
 		s.certPoll = certPoll

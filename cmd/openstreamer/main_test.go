@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/docs"
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
@@ -358,18 +359,35 @@ func TestExampleConfig(t *testing.T) {
 	assert.Equal(t, "viewer", p.Doc.Users[1].Role)
 	require.Len(t, p.Doc.Streams, 1)
 	assert.True(t, sec.ConsoleOn())
+	assert.True(t, sec.DocsOn())
 
-	// The commented console line parses uncommented, as written and as
-	// false.
-	const line = "    # console: true\n"
-	require.Equal(t, 1, strings.Count(text, line))
-	for v, want := range map[string]bool{"true": true, "false": false} {
-		edited := strings.Replace(strings.ReplaceAll(text, placeholder, hash), line, "    console: "+v+"\n", 1)
-		p, err = config.Parse([]byte(edited), config.Options{RequiredIterations: 1000})
-		require.NoError(t, err, v)
-		require.NotNil(t, p.Doc.Server.API.Console, v)
-		assert.Equal(t, want, p.Doc.Server.ConsoleOn(), v)
+	// The commented console line and the commented docs line each parse
+	// uncommented, as written and as false, and leave the other switch on.
+	for _, sw := range []struct {
+		key       string
+		field     func(config.Server) *bool
+		on, other func(config.Server) bool
+	}{
+		{"console", func(s config.Server) *bool { return s.API.Console }, config.Server.ConsoleOn, config.Server.DocsOn},
+		{"docs", func(s config.Server) *bool { return s.API.Docs }, config.Server.DocsOn, config.Server.ConsoleOn},
+	} {
+		line := "    # " + sw.key + ": true\n"
+		require.Equal(t, 1, strings.Count(text, line), sw.key)
+		for v, want := range map[string]bool{"true": true, "false": false} {
+			edited := strings.Replace(strings.ReplaceAll(text, placeholder, hash), line, "    "+sw.key+": "+v+"\n", 1)
+			p, err = config.Parse([]byte(edited), config.Options{RequiredIterations: 1000})
+			require.NoError(t, err, "%s: %s", sw.key, v)
+			require.NotNil(t, sw.field(p.Doc.Server), "%s: %s", sw.key, v)
+			assert.Equal(t, want, sw.on(p.Doc.Server), "%s: %s", sw.key, v)
+			assert.True(t, sw.other(p.Doc.Server), "%s: %s", sw.key, v)
+		}
 	}
+	// The webhooks comment points at the events reference page, which is a
+	// page of the docs.
+	assert.NotContains(t, text, "README")
+	assert.Contains(t, text, "the docs'\n# reference/events page lists them")
+	_, err = fs.Stat(docs.Source(), "reference/events.md")
+	require.NoError(t, err)
 }
 
 // exampleHeader is the placeholder header value of the example's commented

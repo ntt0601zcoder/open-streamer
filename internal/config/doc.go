@@ -98,6 +98,19 @@
 // line. Like every server key, a change needs a restart, and Server.Diff
 // names it ("server.api.console").
 //
+// # The docs
+//
+// server.api.docs turns /docs on or off on both API listeners. It is true
+// by default. With false, /docs and every path under it answer as any
+// unknown path of the API does, none of the docs' headers is sent, and
+// the site is never built. A change takes effect at a restart
+// (restart_required). The key is read as server.api.console is (R-DC12):
+// a YAML bool, absent meaning true, which Server.Resolved fills in, so
+// absent and true are one value to Server.Diff; DocsOn reads it either
+// way; a value that is no bool is a *SyntaxError that names its line; and
+// Server.Diff names a change ("server.api.docs"). The two switches are
+// independent.
+//
 // # The vod section
 //
 // The vod section is a list of mounts, each a name and the absolute path of

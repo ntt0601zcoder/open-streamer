@@ -162,10 +162,10 @@
 // Options.ConsoleSite in tests), and every other path to the API, whose
 // wrapper (CORS, auth, the request counter and the log) is the only way in
 // to an API route; the console is neither counted nor logged by it, and is
-// never on the media listener. With server.api.console false the handler is
-// the API's alone, so the console's paths answer as any unknown path, and a
-// ".." path resolves as the API resolves any; like every server key, a
-// change is restart_required. New makes one eventfeed.Feed, the bus's
+// never on the media listener. With server.api.console false the console's
+// paths are the API's, so they answer as any unknown path, and a ".." path
+// resolves as the API resolves any; like every server key, a change is
+// restart_required. New makes one eventfeed.Feed, the bus's
 // second handler after the webhook service (handleEvent), hands it to the
 // API through feedAdapter (ErrFull is api.ErrFeedFull, the reset frame is
 // {"", "reset", "{}"}) and registers its series. Run closes it right before
@@ -177,6 +177,34 @@
 // unavailable" with no Retry-After. server.api.cors is resolved at New and
 // handed to the API (corsOptions); like every server key, a change is
 // restart_required.
+//
+// # The documentation
+//
+// apiHandler routes "/docs" and "/docs/…" (isDocsPath, on the path as
+// received) to docsite.Handler, after the console's paths and before the
+// API's wrapper (R-DC8): the documentation is on both API listeners, never
+// on the media listener, and is neither counted nor logged, asks for no
+// login and sends no CORS header. The handler answers "/docs" with a 301 to
+// "/docs/", a page by its directory URL, a page's URL without its slash
+// with a 301 to it, and anything else under "/docs/", a ".." path included,
+// with the site's 404 page; it takes GET and HEAD only, and sends the
+// console's headers with a stricter Content-Security-Policy (docsite.CSP).
+// The site is Options.DocsSite's, by default buildDocs: the sources
+// embedded in package docs, built in memory by docsite.Build in embedded
+// mode with the API's OpenAPI document as reference/openapi.json, and with
+// no version, since the pages are read without a login. It is built once,
+// on the goroutine of the first request that needs a file of it, so the
+// docs start no goroutine; a build that fails is a 503 "the documentation
+// could not be built" for the rest of the process, and nothing is logged.
+//
+// server.api.docs is the docs' switch, as server.api.console is the
+// console's, and the two are independent (R-DC12). With it false, "/docs"
+// and every path under it are the API's: they answer as any unknown path, a
+// ".." path resolves as the API resolves any, none of the docs' headers is
+// sent, and the site is never built. With both switches false apiHandler
+// is the API's handler itself. Like every server key, a change is
+// restart_required: the key is read once, from the section the process
+// started with.
 //
 // # Goroutines
 //

@@ -1030,4 +1030,4 @@ The API listeners answer these paths too. They are no routes of the API: they ta
 | `/console/` | The console, a web page that calls this API. |
 | `/docs/` | This documentation. |
 
-With `server.api.console` set to `false`, `/` and `/console/` answer as any path that no route has.
+With `server.api.console` set to `false`, `/` and `/console/` answer as any path that no route has. With `server.api.docs` set to `false`, `/docs/` does too.

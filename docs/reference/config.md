@@ -102,7 +102,7 @@ Its value may not equal `server.http.listen`, unless the port is 0.
 
 ### `server.api.listen`
 
-The address of the API listener, over plain HTTP. It serves the API, `/metrics`, the profiling routes and the console.
+The address of the API listener, over plain HTTP. It serves the API, `/metrics`, the profiling routes, the console and this documentation.
 Keep it on loopback: Basic credentials cross plain HTTP unencrypted. Use `server.api.tls_listen` to reach the API from the network.
 
 - **Type:** string, a listen address
@@ -188,6 +188,18 @@ How long a browser may cache a preflight answer, in seconds, from 0 to 86400. `0
 Turns the embedded console on or off on both API listeners.
 With `true`, the console is served under `/console/`, and `/` redirects to it.
 With `false`, those paths answer as any unknown path of the API does.
+
+- **Type:** boolean
+- **Default:** `true`
+- **Applies:** `restart`
+
+### `server.api.docs`
+
+`server.api.docs` turns `/docs` on or off on both API listeners. It is `true` by default.
+With `false`, `/docs` and every path under it answer as any unknown path of the API does, none of the docs' headers is sent, and the site is never built.
+A change takes effect at a restart (`restart_required`).
+
+With `true`, the API listeners serve this documentation under `/docs/`. Its pages ask for no login and do not show the server's version.
 
 - **Type:** boolean
 - **Default:** `true`
@@ -1186,6 +1198,7 @@ server:
       credentials: false
       max_age_sec: 600
     console: true
+    docs: true
   rtmp:
     listen: ":1935"
     tls_listen: ":1936"

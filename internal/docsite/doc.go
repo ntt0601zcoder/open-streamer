@@ -92,4 +92,35 @@
 // quoted. Build logs nothing and starts no goroutine.
 //
 // The built Site is an in-memory, read-only fs.FS, at most MaxSize bytes.
+//
+// # Serving
+//
+// Handler serves a site under EmbeddedRoot (R-DC8); the server routes /docs to it, and it takes the
+// function that builds the site, which it calls once, on the goroutine of the first request that
+// needs a file of the site. It takes GET and HEAD only: any other method is a 405 with "Allow: GET,
+// HEAD". The routes:
+//
+//   - /docs is a 301 to /docs/.
+//   - /docs/ is index.html, and /docs/<p>/ is <p>/index.html.
+//   - /docs/<p> is the file <p>. When there is none and <p>/index.html is a file of the site, it is a
+//     301 to /docs/<p>/. A redirect keeps the request's query.
+//   - Anything else is a 404 with the body of the site's 404.html, or the plain text "404 page not
+//     found" for a site that has none (a ModePages build): a missing file, a directory with no
+//     index.html, and a path that internal/static's Path refuses, which is one with an empty, "."
+//     or ".." segment or a segment that begins with a dot.
+//
+// Path runs before any name reaches the site, so no request reads outside it, and a redirect is
+// sent only to a directory of the site, so its Location is always a path under /docs/ and never
+// another host. No directory is listed.
+//
+// A file under assets/ has a content-hashed name and is sent with "Cache-Control: public,
+// max-age=31536000, immutable"; every other file, and each 404, 405 and 503, is "no-cache". A
+// redirect has no Cache-Control. Files carry an ETag and answer
+// a matching If-None-Match with a 304, and text is gzipped once and sent so when the client
+// accepts it: that is internal/static's Files. Every answer has the headers of
+// static.SetSecurityHeaders with CSP.
+//
+// When the build fails, every request that needs the site is a 503 with the text "the documentation
+// could not be built", for the rest of the process: the build is not tried again. The error is
+// neither written to the response nor logged; Handler logs nothing at all.
 package docsite

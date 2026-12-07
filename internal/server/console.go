@@ -9,6 +9,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/console"
+	"github.com/ntt0601zcoder/open-streamer/internal/docsite"
 	"github.com/ntt0601zcoder/open-streamer/internal/eventfeed"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 )
@@ -26,27 +27,47 @@ func isConsolePath(p string) bool {
 }
 
 // apiHandler is the API listener's handler: the console's paths go to the
-// console handler (R-CN3) and every other path to a, whose wrapper (CORS,
-// auth, the request counter, the log) is then the only way in to an API
-// route. The console is routed before that wrapper, so it is neither
-// counted nor logged by it. The console's site is Options.ConsoleSite, the
-// embedded one when nil. With server.api.console false apiHandler returns
-// a itself: every path, the console's included, is the API's, so "/",
+// console handler (R-CN3), the documentation's to the docs handler (R-DC8),
+// and every other path to a, whose wrapper (CORS, auth, the request
+// counter, the log) is then the only way in to an API route. Both are
+// routed before that wrapper, so neither is counted or logged by it, asks
+// for a login or sends a CORS header. The console's site is
+// Options.ConsoleSite, the embedded one when nil; the docs' is built by
+// Options.DocsSite, buildDocs when nil, on the first request that needs it.
+//
+// Each has its switch, and the two are independent (R-DC12). With
+// server.api.console false the console's paths are the API's, so "/",
 // "/console" and "/console/…" answer as any path no route has, and
-// nothing of the console, its headers included, is sent. The key is read
-// once, from the section the process started with: a change is
-// restart_required.
+// nothing of the console, its headers included, is sent. With
+// server.api.docs false the same holds for "/docs" and "/docs/…", and the
+// site is never built. With both false apiHandler returns a itself. The
+// keys are read once, from the section the process started with: a change
+// is restart_required.
 func (s *Server) apiHandler(a http.Handler) http.Handler {
-	if !s.started.ConsoleOn() {
+	consoleOn, docsOn := s.started.ConsoleOn(), s.started.DocsOn()
+	if !consoleOn && !docsOn {
 		return a
 	}
-	con := console.Handler(console.Options{Site: s.consoleSite})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isConsolePath(r.URL.Path) {
-			con.ServeHTTP(w, r)
-			return
+	var con, doc http.Handler
+	if consoleOn {
+		con = console.Handler(console.Options{Site: s.consoleSite})
+	}
+	if docsOn {
+		site := s.docsSite
+		if site == nil {
+			site = buildDocs
 		}
-		a.ServeHTTP(w, r)
+		doc = docsite.Handler(site)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := r.URL.Path; {
+		case con != nil && isConsolePath(p):
+			con.ServeHTTP(w, r)
+		case doc != nil && isDocsPath(p):
+			doc.ServeHTTP(w, r)
+		default:
+			a.ServeHTTP(w, r)
+		}
 	})
 }
 

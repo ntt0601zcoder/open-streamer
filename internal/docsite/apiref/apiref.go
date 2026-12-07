@@ -241,7 +241,8 @@ var otherPaths = []string{
 		"| `/` | A redirect to `/console/`. |\n" +
 		"| `/console/` | The console, a web page that calls this API. |\n" +
 		"| `/docs/` | This documentation. |",
-	"With `server.api.console` set to `false`, `/` and `/console/` answer as any path that no route has.",
+	"With `server.api.console` set to `false`, `/` and `/console/` answer as any path that no route has. " +
+		"With `server.api.docs` set to `false`, `/docs/` does too.",
 }
 
 // page collects the blocks of the page: paragraphs, headings and tables,
