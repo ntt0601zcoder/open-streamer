@@ -82,6 +82,7 @@ The answer to an edit lists every stream with what was done to it:
 
 `outputs`, `live` and `rebuild` are the three ways a running stream changes.
 Each stream key in the [config file reference](../reference/config.md#applies-values) names the one it causes.
+Two keys cause none of the three: `disabled` stops or starts the stream, and a new `name` deletes one stream and creates another.
 
 A `live` change of the input in use is one discontinuity for the players.
 A `rebuild` keeps the publishers of a stream that reads `publish://` connected.
