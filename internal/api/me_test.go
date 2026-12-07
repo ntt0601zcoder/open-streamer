@@ -70,7 +70,7 @@ func TestMeTokenRole(t *testing.T) {
 // that names the user.
 func TestMeUnknownUserIs500(t *testing.T) {
 	e := newEnv(t)
-	req := httptest.NewRequest(http.MethodGet, pathMe, nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, pathMe, nil)
 	info := &session{pattern: "GET " + pathMe, user: "nobody", role: auth.Viewer, users: e.users.Load()}
 	rec := httptest.NewRecorder()
 	e.api.me(rec, req.WithContext(context.WithValue(req.Context(), sessionKey{}, info)))
