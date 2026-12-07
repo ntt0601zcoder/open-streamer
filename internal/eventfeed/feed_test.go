@@ -426,6 +426,32 @@ func TestFeedNewBootStartsTheRing(t *testing.T) {
 	assert.Equal(t, []string{"c-2", "c-3"}, ids(t, s2, 2))
 }
 
+// TestFeedNewBootEvicted pins that a new boot forgets the old boot's
+// eviction: 300 events of b push b-1 … b-44 out, and the seq of the last
+// one evicted (44) must not make c-1, a lower seq of the new boot, look
+// older than the ring.
+func TestFeedNewBootEvicted(t *testing.T) {
+	f := New()
+	defer f.Close()
+	handleRange(f, "b", 300)
+	handleRange(f, "c", 3)
+
+	s, err := f.Subscribe("ann", all, "c-1")
+	require.NoError(t, err)
+	defer s.Close()
+	assert.Equal(t, []string{"c-2", "c-3"}, ids(t, s, 2))
+	assertNoFrame(t, s)
+}
+
+// assertNoFrame requires s to hold no frame now.
+func assertNoFrame(t *testing.T, s *Sub) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	fr, ok := s.Next(ctx)
+	assert.False(t, ok, "an extra frame: %+v", fr)
+}
+
 func TestFeedUnstampedEventIsLiveOnly(t *testing.T) {
 	f := New()
 	defer f.Close()
