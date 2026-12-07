@@ -17,7 +17,7 @@ const (
 	Ring       = 256 // the events held for a resume
 	Buffer     = 256 // the live buffer; the replay is a snapshot outside it
 	MaxSubs    = 16  // subscriptions in all
-	MaxPerUser = 4   // subscriptions per user
+	MaxPerUser = 4   // subscriptions per named user; the user "" (auth off) has no cap of its own
 )
 
 // Subscribe's errors.
@@ -51,6 +51,8 @@ type Feed struct {
 	boot      string     // the boot of every held event
 	ring      [Ring]held // circular: the oldest at start
 	start, n  int
+	evicted   uint64 // the seq of the last event pushed out of the ring, when hasEvicted
+	hasEvict  bool
 	subs      map[*Sub]struct{}
 	perUser   map[string]int
 	overflows uint64
@@ -100,12 +102,14 @@ func (f *Feed) hold(boot string, seq uint64, fr Frame) {
 	if boot != f.boot {
 		clear(f.ring[:])
 		f.boot, f.start, f.n = boot, 0, 0
+		f.evicted, f.hasEvict = 0, false
 	}
 	if f.n < Ring {
 		*f.at(f.n) = held{seq: seq, frame: fr}
 		f.n++
 		return
 	}
+	f.evicted, f.hasEvict = f.ring[f.start].seq, true
 	f.ring[f.start] = held{seq: seq, frame: fr}
 	f.start = (f.start + 1) % Ring
 }
@@ -152,8 +156,10 @@ func (f *Feed) resume(lastID string, match func(events.Type) bool) []Frame {
 	if !ok || f.n == 0 || boot != f.boot {
 		return []Frame{resetFrame()}
 	}
-	oldest, newest := f.at(0).seq, f.at(f.n-1).seq
-	if seq > newest || seq+1 < oldest {
+	// Every event handled after the last one evicted is held, so a client
+	// that saw that one or later missed nothing the feed handled; a seq the
+	// bus dropped (a gap) causes no reset.
+	if seq > f.at(f.n-1).seq || (f.hasEvict && seq < f.evicted) {
 		return []Frame{resetFrame()}
 	}
 	var out []Frame
@@ -168,7 +174,11 @@ func (f *Feed) resume(lastID string, match func(events.Type) bool) []Frame {
 
 // Subscribe opens a subscription of user to the events match takes (every event when match is
 // nil), resuming after lastID ("" for none): see the package doc. It is ErrFull beyond MaxSubs
-// in all or MaxPerUser for the user, and ErrClosed after Close.
+// in all or MaxPerUser for the user, and ErrClosed after Close. The user "" is what every client
+// is when auth is off: it has no per-user cap, only MaxSubs.
+//
+// match is called under the feed's lock, on the bus's goroutine (Handle) and in Subscribe: it
+// must be pure, fast and non-blocking, and must not call the Feed or the Sub.
 func (f *Feed) Subscribe(user string, match func(events.Type) bool, lastID string) (*Sub, error) {
 	if match == nil {
 		match = func(events.Type) bool { return true }
@@ -178,7 +188,7 @@ func (f *Feed) Subscribe(user string, match func(events.Type) bool, lastID strin
 	switch {
 	case f.closed:
 		return nil, ErrClosed
-	case len(f.subs) >= MaxSubs, f.perUser[user] >= MaxPerUser:
+	case len(f.subs) >= MaxSubs, user != "" && f.perUser[user] >= MaxPerUser:
 		return nil, ErrFull
 	}
 	s := &Sub{
@@ -190,7 +200,9 @@ func (f *Feed) Subscribe(user string, match func(events.Type) bool, lastID strin
 		done:  make(chan struct{}),
 	}
 	f.subs[s] = struct{}{}
-	f.perUser[user]++
+	if user != "" {
+		f.perUser[user]++
+	}
 	return s, nil
 }
 
@@ -200,6 +212,9 @@ func (f *Feed) remove(s *Sub) {
 		return
 	}
 	delete(f.subs, s)
+	if s.user == "" {
+		return
+	}
 	if f.perUser[s.user]--; f.perUser[s.user] <= 0 {
 		delete(f.perUser, s.user)
 	}
@@ -221,6 +236,7 @@ func (f *Feed) Close() {
 	clear(f.perUser)
 	clear(f.ring[:])
 	f.start, f.n = 0, 0
+	f.evicted, f.hasEvict = 0, false
 }
 
 // Collect writes the feed's two series.
@@ -275,7 +291,7 @@ func (s *Sub) Next(ctx context.Context) (Frame, bool) {
 		s.first[0] = Frame{}
 		s.first = s.first[1:]
 		s.mu.Unlock()
-		return fr, true
+		return s.deliver(fr)
 	}
 	s.mu.Unlock()
 	select {
@@ -284,13 +300,17 @@ func (s *Sub) Next(ctx context.Context) (Frame, bool) {
 	case <-ctx.Done():
 		return Frame{}, false
 	case fr := <-s.ch:
-		// The select picks at random among ready cases: an end that came
-		// first wins, so nothing is returned after it.
-		if s.ended() {
-			return Frame{}, false
-		}
-		return fr, true
+		return s.deliver(fr)
 	}
+}
+
+// deliver returns a frame Next has taken, unless the sub ended meanwhile: an end that came first
+// wins (a select picks at random among ready cases), so nothing is returned after it.
+func (s *Sub) deliver(fr Frame) (Frame, bool) {
+	if s.ended() {
+		return Frame{}, false
+	}
+	return fr, true
 }
 
 // ended reports whether the sub has ended.

@@ -88,6 +88,74 @@ func endsNow(t *testing.T, s *Sub) {
 	}
 }
 
+// probeCtx closes waiting the first time Done is called. Next calls Done only in its select,
+// after its end and ctx checks and after the snapshot, so a closed waiting proves Next is
+// committed to waiting.
+type probeCtx struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+// newProbe is a probeCtx over ctx.
+func newProbe(ctx context.Context) *probeCtx {
+	return &probeCtx{Context: ctx, waiting: make(chan struct{})}
+}
+
+// Done closes waiting, once, and is the parent's Done.
+func (p *probeCtx) Done() <-chan struct{} {
+	p.once.Do(func() { close(p.waiting) })
+	return p.Context.Done()
+}
+
+// reached reports whether Next got as far as its wait.
+func (p *probeCtx) reached() bool {
+	select {
+	case <-p.waiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// result is what a Next returned.
+type result struct {
+	fr Frame
+	ok bool
+}
+
+// park starts a Next on s under ctx and returns once it is committed to waiting; its result
+// arrives on the channel.
+func park(t *testing.T, s *Sub, ctx context.Context) <-chan result {
+	t.Helper()
+	p := newProbe(ctx)
+	got := make(chan result, 1)
+	go func() { //nolint:contextcheck // p wraps ctx; it only observes when Next reaches its wait
+		fr, ok := s.Next(p)
+		got <- result{fr, ok}
+	}()
+	select {
+	case <-p.waiting:
+	case r := <-got:
+		t.Fatalf("Next returned %v without waiting", r)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Next never reached its wait")
+	}
+	return got
+}
+
+// await is the parked Next's result, failing after 5 s.
+func await(t *testing.T, got <-chan result) result {
+	t.Helper()
+	select {
+	case r := <-got:
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("a parked Next did not return")
+		return result{}
+	}
+}
+
 // ids drains n frames and returns their IDs.
 func ids(t *testing.T, s *Sub, n int) []string {
 	t.Helper()
@@ -268,6 +336,51 @@ func TestFeedReplayNoOverflow(t *testing.T) {
 	assert.Equal(t, "b-302", mustNext(t, s).ID, "the sub is not ended")
 }
 
+func TestFeedReplayAcrossBusDrop(t *testing.T) {
+	// The bus dropped b-44: the feed handled b-1 … b-43 and b-45 … b-300, and the ring holds
+	// b-45 … b-300, b-43 being the last one evicted.
+	held := func(t *testing.T) *Feed {
+		t.Helper()
+		f := New()
+		t.Cleanup(f.Close)
+		handleRange(f, "b", 43)
+		for i := 45; i <= 300; i++ {
+			handle(f, ev("b", i, typStarted))
+		}
+		return f
+	}
+
+	t.Run("a client at the last evicted misses nothing the feed handled", func(t *testing.T) {
+		f := held(t)
+		s, err := f.Subscribe("ann", all, "b-43")
+		require.NoError(t, err)
+		defer s.Close()
+		got := ids(t, s, 256)
+		assert.Equal(t, seqIDs(45, 300), got, "no reset")
+	})
+
+	t.Run("older than the last evicted resets", func(t *testing.T) {
+		f := held(t)
+		s, err := f.Subscribe("ann", all, "b-42")
+		require.NoError(t, err)
+		defer s.Close()
+		handle(f, ev("b", 301, typStarted))
+		requireReset(t, mustNext(t, s))
+		assert.Equal(t, "b-301", mustNext(t, s).ID)
+	})
+
+	t.Run("a gap inside the ring", func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		handleRange(f, "b", 5)
+		handle(f, ev("b", 7, typStarted)) // b-6 dropped
+		s, err := f.Subscribe("ann", all, "b-6")
+		require.NoError(t, err)
+		defer s.Close()
+		assert.Equal(t, "b-7", mustNext(t, s).ID)
+	})
+}
+
 func TestFeedOtherBoot(t *testing.T) {
 	for _, lastID := range []string{
 		// Another boot, no seq, a bad seq, and a seq newer than the newest held (b-10).
@@ -377,6 +490,60 @@ func TestFeedLimits(t *testing.T) {
 	require.ErrorIs(t, err, ErrFull)
 }
 
+func TestFeedDoubleCloseFreesOneSlot(t *testing.T) {
+	f := New()
+	defer f.Close()
+	subs := make([]*Sub, 0, MaxPerUser)
+	for range MaxPerUser {
+		s, err := f.Subscribe("ann", all, "")
+		require.NoError(t, err)
+		subs = append(subs, s)
+	}
+	subs[0].Close()
+	subs[0].Close()
+	_, err := f.Subscribe("ann", all, "")
+	require.NoError(t, err)
+	_, err = f.Subscribe("ann", all, "")
+	require.ErrorIs(t, err, ErrFull)
+}
+
+func TestFeedAnonymousUser(t *testing.T) {
+	// With auth off every client is the user "": no per-user cap, MaxSubs only.
+	f := New()
+	defer f.Close()
+	subs := make([]*Sub, 0, MaxSubs)
+	for i := range MaxSubs {
+		s, err := f.Subscribe("", all, "")
+		require.NoError(t, err, i)
+		subs = append(subs, s)
+	}
+	_, err := f.Subscribe("", all, "")
+	require.ErrorIs(t, err, ErrFull)
+	_, err = f.Subscribe("ann", all, "")
+	require.ErrorIs(t, err, ErrFull)
+
+	subs[0].Close()
+	subs[0].Close()
+	s, err := f.Subscribe("", all, "")
+	require.NoError(t, err)
+	_, err = f.Subscribe("", all, "")
+	require.ErrorIs(t, err, ErrFull)
+
+	// Freed slots go to named users with their own cap.
+	s.Close()
+	for _, s := range subs[1 : MaxPerUser+1] {
+		s.Close()
+	}
+	for range MaxPerUser {
+		_, err := f.Subscribe("ann", all, "")
+		require.NoError(t, err)
+	}
+	_, err = f.Subscribe("ann", all, "")
+	require.ErrorIs(t, err, ErrFull)
+	_, err = f.Subscribe("", all, "")
+	require.NoError(t, err)
+}
+
 func TestFeedOverflowFreesASlot(t *testing.T) {
 	f := New()
 	defer f.Close()
@@ -412,17 +579,32 @@ func TestFeedNextCtx(t *testing.T) {
 		assert.Equal(t, "b-1", mustNext(t, s).ID)
 	})
 
-	t.Run("after the feed's Close, false within 10 ms", func(t *testing.T) {
+	t.Run("after the feed's Close, false at once", func(t *testing.T) {
 		f := New()
 		s, err := f.Subscribe("ann", all, "")
 		require.NoError(t, err)
 		defer s.Close()
 		handleRange(f, "b", 3)
 		f.Close()
-		start := time.Now()
-		_, ok := s.Next(context.Background())
+		p := newProbe(context.Background())
+		_, ok := s.Next(p)
 		require.False(t, ok)
-		assert.Less(t, time.Since(start), 10*time.Millisecond)
+		assert.False(t, p.reached(), "Next waited on an ended sub")
+		assert.Len(t, s.ch, 3, "nothing taken")
+	})
+
+	t.Run("an ended ctx returns before the wait", func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		s, err := f.Subscribe("ann", all, "")
+		require.NoError(t, err)
+		defer s.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		p := newProbe(ctx)
+		_, ok := s.Next(p)
+		require.False(t, ok)
+		assert.False(t, p.reached())
 	})
 
 	t.Run("the snapshot and the buffer, one frame per live call", func(t *testing.T) {
@@ -452,13 +634,9 @@ func TestFeedNextCtx(t *testing.T) {
 		require.NoError(t, err)
 		defer s.Close()
 		waiting, stop := context.WithCancel(t.Context())
-		got := make(chan bool, 1)
-		go func() {
-			_, ok := s.Next(waiting)
-			got <- ok
-		}()
+		got := park(t, s, waiting)
 		stop()
-		require.False(t, <-got)
+		require.False(t, await(t, got).ok)
 		handle(f, ev("b", 1, typStarted))
 		assert.Equal(t, "b-1", mustNext(t, s).ID)
 	})
@@ -469,18 +647,11 @@ func TestFeedNextCtx(t *testing.T) {
 		s, err := f.Subscribe("ann", all, "")
 		require.NoError(t, err)
 		defer s.Close()
-		woke := make(chan Frame, 1)
-		go func() {
-			fr, _ := s.Next(context.Background())
-			woke <- fr
-		}()
+		got := park(t, s, context.Background())
 		handle(f, ev("b", 1, typStarted))
-		select {
-		case fr := <-woke:
-			assert.Equal(t, "b-1", fr.ID)
-		case <-time.After(5 * time.Second):
-			t.Fatal("Next did not wake on a Handle")
-		}
+		r := await(t, got)
+		require.True(t, r.ok)
+		assert.Equal(t, "b-1", r.fr.ID)
 	})
 
 	t.Run("concurrent Nexts share the frames", func(t *testing.T) {
@@ -525,21 +696,12 @@ func TestFeedSubClose(t *testing.T) {
 	require.NoError(t, err)
 	handle(f, ev("b", 4, typStarted))
 
-	// A Next that waits on a live context ends with Close.
+	// A Next waiting on a live context ends with Close.
 	other, err := f.Subscribe("ann", all, "")
 	require.NoError(t, err)
-	got := make(chan bool, 1)
-	go func() {
-		_, ok := other.Next(context.Background())
-		got <- ok
-	}()
+	got := park(t, other, context.Background())
 	other.Close()
-	select {
-	case ok := <-got:
-		require.False(t, ok)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not end a waiting Next")
-	}
+	require.False(t, await(t, got).ok)
 
 	// Close is final: neither the replay nor the buffer is delivered.
 	s.Close()
@@ -559,20 +721,11 @@ func TestFeedClose(t *testing.T) {
 
 	waiting, err := f.Subscribe("cat", all, "")
 	require.NoError(t, err)
-	got := make(chan bool, 1)
-	go func() {
-		_, ok := waiting.Next(context.Background())
-		got <- ok
-	}()
+	got := park(t, waiting, context.Background())
 
 	f.Close()
 	f.Close()
-	select {
-	case ok := <-got:
-		require.False(t, ok)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the feed's Close did not end a waiting Next")
-	}
+	require.False(t, await(t, got).ok, "the feed's Close ends a waiting Next")
 	endsNow(t, a)
 	endsNow(t, b)
 	endsNow(t, waiting)
