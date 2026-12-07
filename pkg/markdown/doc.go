@@ -45,6 +45,10 @@
 //   - entity and numeric character references (&amp;, &#60;);
 //   - e-mail autolinks (<a@example.net>).
 //
+// A link inside an image's description is alt text: it is not resolved,
+// recorded or passed to Options.Link, and stays text even when the image does
+// not close.
+//
 // A link or image title ([a](u "t")) is dropped. A hard line break (two
 // trailing spaces or a trailing backslash) is a plain line ending, which
 // reads as a space.

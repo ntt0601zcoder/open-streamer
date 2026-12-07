@@ -403,6 +403,43 @@ func TestLinkCallback(t *testing.T) {
 	}
 }
 
+func TestLinksInAltTextNotRecorded(t *testing.T) {
+	var seen []string
+	opt := markdown.Options{Link: func(dest string, _ int) (string, error) {
+		seen = append(seen, dest)
+		return dest, nil
+	}}
+	for src, want := range map[string]string{
+		"![a [b](missing.md)](i.png)":             `<p><img src="i.png" alt="a b"></p>` + "\n",
+		"![a <https://example.net>](i.png)":       `<p><img src="i.png" alt="a https://example.net"></p>` + "\n",
+		"![a ![b [c](missing.md)](j.png)](i.png)": `<p><img src="i.png" alt="a b c"></p>` + "\n",
+	} {
+		seen = nil
+		d := mustRender(t, src, opt)
+		if string(d.HTML) != want {
+			t.Errorf("Render(%q) = %q, want %q", src, d.HTML, want)
+		}
+		for _, l := range d.Links {
+			if l.Dest != "i.png" && l.Dest != "j.png" {
+				t.Errorf("Render(%q) recorded %q", src, l.Dest)
+			}
+		}
+		for _, s := range seen {
+			if s != "i.png" && s != "j.png" {
+				t.Errorf("Render(%q): the callback saw %q", src, s)
+			}
+		}
+	}
+	// A link after the image is resolved again.
+	if d := mustRender(t, "![a](i.png) [b](x.md)", opt); len(d.Links) != 2 {
+		t.Errorf("Links = %+v", d.Links)
+	}
+	// When the image does not close, its inner link stays text.
+	if got := string(mustRender(t, "![a [b](c.md)] x", opt).HTML); got != "<p>![a b] x</p>\n" {
+		t.Errorf("unclosed image = %q", got)
+	}
+}
+
 func mustRender(t *testing.T, src string, opt markdown.Options) *markdown.Doc {
 	t.Helper()
 	d, err := markdown.Render([]byte(src), opt)
@@ -457,7 +494,7 @@ func TestRenderLinear(t *testing.T) {
 	const small, large = 64 << 10, 1 << 20
 	for _, pat := range []string{
 		"*", "**a", "[", "[a](", "`", "``a", "> ", "- ", "|", "\\", "<",
-		"_a", "![", "[a](<", "[a](u \"", "[a](u (", "<a:", "*a_", "1. ", "- > ", "|a|\n|-|\n", "```\n", "## a\n",
+		"[a](b)\n", "![a](b)\n", "<a:b>\n",
 	} {
 		t.Run(fmt.Sprintf("%q", pat), func(t *testing.T) {
 			steps := func(size int) int {

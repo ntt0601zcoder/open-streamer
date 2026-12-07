@@ -1,7 +1,6 @@
 package markdown
 
 import (
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -64,6 +63,7 @@ type inline struct {
 	dhead, dtail int
 
 	brackets []bracket
+	images   int // image openers on the bracket stack
 	seq      int
 	deact    int
 
@@ -71,17 +71,21 @@ type inline struct {
 	tickPos map[int]int   // the next unread run of each length
 
 	textStart int
+	lineIdx   int // the line lineAt last returned; offsets only grow
 }
 
 func (p *parser) newInline(s string, starts, lineNo []int) *inline {
 	return &inline{p: p, s: s, starts: starts, lineNo: lineNo, head: -1, tail: -1, dhead: -1, dtail: -1}
 }
 
-// lineAt returns the source line of offset i.
+// lineAt returns the source line of offset i. It is called at growing
+// offsets only, so it moves one index forward, one step per line passed.
 func (in *inline) lineAt(i int) int {
-	k := sort.Search(len(in.starts), func(j int) bool { return in.starts[j] > i }) - 1
-	in.p.steps += len(in.starts)/64 + 1
-	return in.lineNo[max(k, 0)]
+	for in.lineIdx+1 < len(in.starts) && in.starts[in.lineIdx+1] <= i {
+		in.p.steps++
+		in.lineIdx++
+	}
+	return in.lineNo[in.lineIdx]
 }
 
 func (in *inline) appendNode(n node) int {
@@ -380,6 +384,9 @@ func (in *inline) openBracket(i int, image bool) int {
 	in.p.steps++
 	k := in.text(in.s[i : i+w])
 	in.brackets = append(in.brackets, bracket{node: k, image: image, seq: in.seq, bottom: in.dtail})
+	if image {
+		in.images++
+	}
 	in.seq++
 	in.textStart = i + w
 	return i + w
@@ -395,6 +402,9 @@ func (in *inline) closeBracket(i int) int {
 	in.p.steps++
 	b := in.brackets[len(in.brackets)-1]
 	in.brackets = in.brackets[:len(in.brackets)-1]
+	if b.image {
+		in.images--
+	}
 	if !b.image && b.seq < in.deact {
 		in.text("]")
 		return i + 1
@@ -404,7 +414,7 @@ func (in *inline) closeBracket(i int) int {
 		in.text("]")
 		return i + 1
 	}
-	href, safe := in.p.resolve(dest, in.lineAt(i+1))
+	href, safe := in.link(dest, i+1, !b.image)
 	open, closing := nLinkOpen, nLinkClose
 	if b.image {
 		open, closing = nImgOpen, nImgClose
@@ -416,6 +426,16 @@ func (in *inline) closeBracket(i int) int {
 		in.deact = in.seq
 	}
 	return end
+}
+
+// link resolves a destination at offset i. A link inside an image's
+// description becomes alt text, so it is neither resolved nor recorded.
+func (in *inline) link(dest string, i int, isLink bool) (string, bool) {
+	line := in.lineAt(i)
+	if isLink && in.images > 0 {
+		return "", false
+	}
+	return in.p.resolve(dest, line)
 }
 
 // skipSpace skips spaces, tabs and line endings.
@@ -566,7 +586,7 @@ func (in *inline) autolink(i int) int {
 		return i + 1
 	}
 	in.flush(i)
-	href, safe := in.p.resolve(dest, in.lineAt(i))
+	href, safe := in.link(dest, i, true)
 	in.appendNode(node{kind: nLinkOpen, s: href, safe: safe})
 	in.text(dest)
 	in.appendNode(node{kind: nLinkClose, safe: safe})
