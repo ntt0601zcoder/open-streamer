@@ -1695,6 +1695,22 @@ func TestMaskVODInput(t *testing.T) {
 	assert.Equal(t, text, string(checkMask(t, text)))
 }
 
+// A stream input URL in double quotes, a network URL without "//" whose
+// lines (CR LF, then LF) fold into one value holding an RTMP URL (FuzzMask's
+// seed b558ca8f8983d6ad): ParseLenient accepts it, so Mask must show it,
+// with nothing of either secret, and Mask of that is the same text.
+func TestMaskBareURLWithNestedKey(t *testing.T) {
+	text := head() + "streams:\n  - name: cam\n    inputs:\n" +
+		"      - url: \"srt:?mode=calle\r\nrtmp://h/live/" + fuzzSecret + "\nr&passphrase=S3CRwcHBwcHB3Tzz\"\n"
+	_, _, err := ParseLenient([]byte(text), testOpt)
+	require.NoError(t, err)
+	out := checkMask(t, text, fuzzSecret, "hunter", "S3CR")
+	// The scalar spans lines, so it is not patched in place: the document
+	// is re-encoded, the URL the bare mask (redact.Value's rule for a form
+	// that would not settle).
+	assert.True(t, strings.HasSuffix(string(out), "    inputs:\n      - url: \""+redact.Mask+"\"\n"), "%q", out)
+}
+
 // vodDoc is a config with a vod mount movies and the stream cam, whose
 // inputs are the lines given.
 func vodDoc(lines ...string) string {

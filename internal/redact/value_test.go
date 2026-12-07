@@ -339,3 +339,28 @@ func TestWholeHidesMore(t *testing.T) {
 	assert.False(t, straddles("http://gw/relay/rtsp://admin:xxxxx@other/s", first, rest), "a tail that is not the rest's")
 	assert.False(t, straddles("http://gw/relay/rtsp://admin:xxxxx", first, " %zz"), "a rest that does not parse")
 }
+
+// A url key's value that is a network URL without "//" and holds another
+// URL (FuzzMask found it through config.Mask): URL's form of the whole
+// glued the nested RTMP key's mask to the "&passphrase=" after it, and the
+// token round read that glued token as a longer key and changed it again,
+// so Value of the result was not the result. A form the token round would
+// change does not settle: the value is the bare mask.
+func TestValueBareURLSettles(t *testing.T) {
+	const secret = "Zq7hunterZq7"
+	for _, v := range []string{
+		"srt:?mode=calle rtmp://h/live/" + secret + " r&passphrase=S3CRwcHBwcHB3Tzz",
+		"srt:?mode=calle rtmp://h/live/" + secret + "&passphrase=S3CRwcHBwcHB3Tzz",
+		"rtsp:/u:pw@h/x?u=rtmp://h/live/" + secret + " r&k=v",
+	} {
+		got := Value(v, true)
+		assert.Equal(t, got, Value(got, true), "%q: shown again", v)
+		assert.NotContains(t, got, "hunter", "%q", v)
+		assert.NotContains(t, got, "S3CR", "%q", v)
+		if got != v && masks(got) > masks(v) {
+			assert.True(t, got == Mask || Masked(got) || HoldsMask(got), "%q is shown as %q, no known mask", v, got)
+		}
+	}
+	// One whose form the token round leaves as it is keeps that form.
+	assert.Equal(t, "srt:?mode=caller&passphrase=xxxxx", Value("srt:?mode=caller&passphrase=S3CR", true))
+}

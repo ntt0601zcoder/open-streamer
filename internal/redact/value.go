@@ -230,16 +230,25 @@ func HidesNew(v string) (r string, hid, read bool) {
 // With isURL, a v whose trimmed text is a network URL without "//" (URL's
 // rule 6, rtsp:/user:pw@h/x, or a scheme and '?': srt:?passphrase=s) in
 // which URL hides something is URL of it, as the stream API shows it, and
-// the bare mask when white space surrounds it.
+// the bare mask when white space surrounds it, or when the token round
+// would change that form: a URL nested in it can end, after its mask, at
+// the bytes the whole wrote next, and be read again as a longer token,
+// so the form would not settle.
 func Value(v string, isURL bool) string {
 	if t := strings.TrimSpace(v); isURL && bare(t) {
 		if r := URL(t); masks(r) > masks(t) {
-			if t != v {
+			if t != v || tokenValue(r, isURL) != r {
 				return Mask
 			}
 			return r
 		}
 	}
+	return tokenValue(v, isURL)
+}
+
+// tokenValue is Value after its rule for a network URL without "//": the
+// whole of Value for r, a form URL wrote, where URL of r is r.
+func tokenValue(v string, isURL bool) string {
 	if !strings.Contains(v, "://") || literal(strings.TrimSpace(v)) {
 		return v
 	}
