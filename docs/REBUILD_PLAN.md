@@ -3015,6 +3015,22 @@ once, with no rc. `console-embed` runs `osconsolesync -check
 console repo at the lock's version (R-CN17) and serves the embedded site,
 with no site build while the lock is a release.
 
+Frozen behaviour with `server.api.cors` absent: every API response is as
+before M6b, apart from what M6b added and these exceptions (named by the
+final review):
+
+- **The console's paths.** With `server.api.console` true (the default,
+  Task 25), `/`, `/console` and `/console/…` on the API listener are the
+  console's (R-CN3), where they were the API's 404. With it false they
+  are the API's again, exactly as before M6b; a change is
+  `restart_required`.
+- **The mask and redact hardening** (M6b's redact fixes): `GET
+  /api/v1/config` and the stream views (`GET /api/v1/streams`,
+  `/streams/{name}` and `/resolved`) mask more than before (a credential
+  after a `://` with no scheme, a nested RTMP key, a bare URL whose form
+  would not settle, a comment's secret), never less. Only what is shown
+  changes: `xxxxx` written back keeps each value.
+
 M6b's rulings are in its plan:
 
 - R-CN1: scope and the exit criterion, ten points (every editor job in the console, viewer reads only and the token role only mints, `osconsole` with CORS, the server picker and the slate, no secret in the browser or the server's outputs, masks round-trip, no Node to build, axe and keyboard, both smoke suites green, frozen behaviour with CORS absent).
