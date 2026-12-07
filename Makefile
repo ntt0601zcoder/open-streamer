@@ -56,17 +56,22 @@ openstreamer:
 # console-sync pins a release: it downloads the tarball of VERSION, checks it
 # against SHA256 (copied from the release's SHA256SUMS), then replaces
 # internal/console/site/ and console.lock. Commit both.
+# The values reach the shell through the environment, never pasted into the
+# command line, so no quote or $ in them is interpreted.
+console-sync: export OSC_VERSION := $(value VERSION)
+console-sync: export OSC_SHA256 := $(value SHA256)
 console-sync:
-	@test -n '$(VERSION)' && test -n '$(SHA256)' || { echo 'usage: make console-sync VERSION=v2.MINOR.PATCH SHA256=<hex from the release SHA256SUMS>' >&2; exit 2; }
-	go run ./cmd/osconsolesync -version '$(VERSION)' -sha256 '$(SHA256)'
+	@test -n "$$OSC_VERSION" && test -n "$$OSC_SHA256" || { echo 'usage: make console-sync VERSION=v2.MINOR.PATCH SHA256=<hex from the release SHA256SUMS>' >&2; exit 2; }
+	go run ./cmd/osconsolesync -version "$$OSC_VERSION" -sha256 "$$OSC_SHA256"
 
 # console-dev installs CONSOLE_DIR/site/, built there first (npm run build in
 # the console checkout), as version dev, to try an unreleased console in the
 # server. Never commit a dev lock: CI's console-embed job refuses it once it
 # runs with -require-release.
+console-dev: export OSC_CONSOLE_DIR := $(value CONSOLE_DIR)
 console-dev:
-	@test -n '$(CONSOLE_DIR)' || { echo 'usage: make console-dev CONSOLE_DIR=<console checkout with site/ built>' >&2; exit 2; }
-	go run ./cmd/osconsolesync -from-dir '$(CONSOLE_DIR)'
+	@test -n "$$OSC_CONSOLE_DIR" || { echo 'usage: make console-dev CONSOLE_DIR=<console checkout with site/ built>' >&2; exit 2; }
+	go run ./cmd/osconsolesync -from-dir "$$OSC_CONSOLE_DIR"
 
 # console-check proves site/ matches console.lock and, for a release lock,
 # that the release tarball matches both (it downloads it).

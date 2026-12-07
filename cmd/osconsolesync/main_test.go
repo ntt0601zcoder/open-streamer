@@ -280,6 +280,9 @@ func TestSyncRefuses(t *testing.T) {
 		{"repeated", []tarEntry{file("site/index.html", "x"), file("site/zzsecret", "x"), file("site/zzsecret", "y")}, "an entry is repeated"},
 		{"file under file", []tarEntry{file("site/index.html", "x"), file("site/zzsecret", "x"), file("site/zzsecret/y", "y")}, "a file and a directory share a name"},
 		{"file over dir", []tarEntry{file("site/index.html", "x"), file("site/zzsecret/y", "y"), file("site/zzsecret", "x")}, "a file and a directory share a name"},
+		{"case", []tarEntry{file("site/index.html", "x"), file("site/zzSecret.js", "x"), file("site/zzsecret.js", "y")}, "two names differ only in case"},
+		{"case in a parent", []tarEntry{file("site/index.html", "x"), file("site/zzA/x.js", "x"), file("site/zza/y.js", "y")}, "two names differ only in case"},
+		{"case of a dir entry", []tarEntry{file("site/index.html", "x"), file("site/zzA/x.js", "x"), dir("site/zza/")}, "two names differ only in case"},
 		{"no index", []tarEntry{dir("site/"), file("site/zzsecret.js", "x")}, "the tarball holds no site/index.html"},
 		{"empty", nil, "the tarball holds no site/index.html"},
 		{"2001 entries", many, "the tarball holds more than 2000 entries"},
@@ -508,6 +511,16 @@ func TestCheckDetectsEditedSite(t *testing.T) {
 		assert.Equal(t, 1, code)
 		assert.Equal(t, "osconsolesync: check: site/ holds an entry that is neither a regular file nor a directory\n", errOut)
 	})
+	t.Run("name the tree hash refuses", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip(`"\" separates paths on Windows`)
+		}
+		root, f := installRelease(t)
+		require.NoError(t, os.WriteFile(filepath.Join(siteDir(root), `zz\secret`), nil, 0o644))
+		code, _, errOut := runTool(t, "-root", root, "-base-url", f.srv.URL, "-check")
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "osconsolesync: check: site/ holds a name the tree hash refuses\n", errOut)
+	})
 	t.Run("missing site", func(t *testing.T) {
 		root, f := installRelease(t)
 		require.NoError(t, os.RemoveAll(siteDir(root)))
@@ -649,7 +662,7 @@ func TestFromDir(t *testing.T) {
 	require.Equal(t, 0, code, errOut)
 	assert.Equal(t, l.Tree, readLock(t, root2).Tree)
 
-	// check passes on a dev lock, and refuses it as a release.
+	// check passes on a dev lock.
 	code, _, errOut = runTool(t, "-root", root, "-check")
 	assert.Equal(t, 0, code, errOut)
 }
@@ -695,6 +708,23 @@ func TestFromDirRefuses(t *testing.T) {
 		assert.Equal(t, 1, code)
 		assert.Contains(t, errOut, "osconsolesync: -from-dir: a name holds a NUL")
 		assert.NotContains(t, errOut, "zzsecret")
+	})
+	t.Run("case", func(t *testing.T) {
+		d := newConsoleDir(t)
+		// Only where the file system keeps both spellings.
+		require.NoError(t, os.WriteFile(filepath.Join(d, "site", "zzSecret.js"), []byte("a"), 0o644))
+		if err := os.WriteFile(filepath.Join(d, "site", "zzsecret.js"), []byte("b"), 0o644); err != nil {
+			t.Skip("the file system is case-insensitive")
+		}
+		if b, _ := os.ReadFile(filepath.Join(d, "site", "zzSecret.js")); string(b) != "a" {
+			t.Skip("the file system is case-insensitive")
+		}
+		root := newRoot(t)
+		before := snapshot(t, root)
+		code, _, errOut := runTool(t, "-root", root, "-from-dir", d)
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "osconsolesync: -from-dir: two names differ only in case\n", errOut)
+		assert.Equal(t, before, snapshot(t, root))
 	})
 	t.Run("limits", func(t *testing.T) {
 		old := maxEntries
@@ -840,4 +870,19 @@ func TestCheckRedirect(t *testing.T) {
 		via[i] = mk("https://a.example/x")
 	}
 	assert.ErrorIs(t, checkRedirect(mk("https://b.example/x"), via), errTooManyRedirects)
+}
+
+func TestRollbackError(t *testing.T) {
+	base := errors.New("osconsolesync: install: the lock file (internal/console/console.lock under -root) cannot be written")
+	assert.Same(t, base, rollbackError(base, true, true, ".site-new-1-old"))
+	assert.Equal(t, base.Error()+"; the rollback failed: site/ holds the new site with the previous lock, "+
+		"and the previous site is left in internal/console/.site-new-1-old under -root",
+		rollbackError(base, false, false, ".site-new-1-old").Error())
+	err := rollbackError(base, false, true, ".site-new-1-old")
+	assert.ErrorIs(t, err, base)
+	assert.Equal(t, base.Error()+"; the rollback failed: site/ is missing, "+
+		"and the previous site is left in internal/console/.site-new-1-old under -root", err.Error())
+	assertNoHostPath(t, err.Error())
+	assert.Equal(t, base.Error()+"; the rollback failed: site/ holds the new site with the previous lock",
+		rollbackError(base, false, false, "").Error())
 }

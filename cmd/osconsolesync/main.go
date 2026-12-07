@@ -289,19 +289,21 @@ func (t *tool) install(fill func(stage string) error, mk func(tree string) conso
 		}
 		old = ""
 	}
-	restore := func() {
-		if old != "" {
-			_ = os.Rename(old, t.p.site)
-		}
+	// restore puts the previous site back; false when it could not.
+	restore := func() bool {
+		return old == "" || os.Rename(old, t.p.site) == nil
+	}
+	oldName := "" // the leftover's base name, for a failed rollback's error
+	if old != "" {
+		oldName = filepath.Base(old)
 	}
 	if err := os.Rename(stage, t.p.site); err != nil {
-		restore()
-		return "", fsError("install", subjSite, "replaced", err)
+		return "", rollbackError(fsError("install", subjSite, "replaced", err), restore(), true, oldName)
 	}
 	if err := os.Rename(lockTmp, t.p.lock); err != nil {
-		_ = os.Rename(t.p.site, stage) // removed by the deferred RemoveAll
-		restore()
-		return "", fsError("install", subjLock, "written", err)
+		// The new site goes back to stage, removed by the deferred RemoveAll.
+		newOut := os.Rename(t.p.site, stage) == nil
+		return "", rollbackError(fsError("install", subjLock, "written", err), newOut && restore(), newOut, oldName)
 	}
 	if old != "" {
 		if err := os.RemoveAll(old); err != nil {
@@ -310,6 +312,28 @@ func (t *tool) install(fill func(stage string) error, mk func(tree string) conso
 		}
 	}
 	return tree, nil
+}
+
+// rollbackError adds to err what a failed rollback left behind: restored
+// is false when the previous site is not back in place, newOut false when
+// the new site still sits in site/ (beside the previous lock). oldName is the
+// base name of the dot directory holding the previous site ("" when there was
+// none), named under -root, never as a host path.
+func rollbackError(err error, restored, newOut bool, oldName string) error {
+	if restored {
+		return err
+	}
+	var where string
+	switch {
+	case !newOut:
+		where = "site/ holds the new site with the previous lock"
+	default:
+		where = "site/ is missing"
+	}
+	if oldName == "" { // there was no previous site
+		return fmt.Errorf("%w; the rollback failed: %s", err, where)
+	}
+	return fmt.Errorf("%w; the rollback failed: %s, and the previous site is left in internal/console/%s under -root", err, where, oldName)
 }
 
 // writeTemp writes b to a new 0644 file in dir and returns its name.
@@ -633,12 +657,13 @@ func checkHeader(h *tar.Header) (rel string, dir bool, rule string) {
 type listing struct {
 	kinds    map[string]bool // rel → is a directory; parents are added implicitly
 	explicit map[string]bool // rels named by an entry
+	folded   caseNames
 	entries  int
 	total    int64
 }
 
 func newListing() *listing {
-	return &listing{kinds: map[string]bool{"": true}, explicit: map[string]bool{}}
+	return &listing{kinds: map[string]bool{"": true}, explicit: map[string]bool{}, folded: caseNames{}}
 }
 
 func (l *listing) add(rel string, dir bool, size int64) string {
@@ -665,12 +690,35 @@ func (l *listing) add(rel string, dir bool, size int64) string {
 			if isDir, ok := l.kinds[parent]; ok && !isDir {
 				return "a file and a directory share a name"
 			}
+			if !l.folded.add(parent) {
+				return errCaseRule
+			}
 			l.kinds[parent] = true
 		}
+	}
+	if !l.folded.add(rel) {
+		return errCaseRule
 	}
 	l.kinds[rel] = dir
 	l.explicit[rel] = true
 	return ""
+}
+
+// errCaseRule is the rule a case-insensitive file system needs: there, one of
+// the two files would be lost, and the tree would differ from the lock's.
+const errCaseRule = "two names differ only in case"
+
+// caseNames maps each path, case-folded, to its first spelling.
+type caseNames map[string]string
+
+// add records p and reports whether no other spelling of it was recorded.
+func (c caseNames) add(p string) bool {
+	k := strings.ToLower(p)
+	if prev, ok := c[k]; ok {
+		return prev == p
+	}
+	c[k] = p
+	return true
 }
 
 func (l *listing) hasIndex() bool {
@@ -719,6 +767,7 @@ func copySite(src, dst string) error {
 	const op, subject = "-from-dir", "its site directory"
 	entries, total := 0, int64(0)
 	hasIndex := false
+	folded := caseNames{}
 	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return fsError(op, subject, "read", err)
@@ -742,6 +791,9 @@ func copySite(src, dst string) error {
 		entries++
 		if entries > maxEntries {
 			return errorf(op, "%s holds more than %d entries", subject, maxEntries)
+		}
+		if !folded.add(filepath.ToSlash(rel)) {
+			return errorf(op, "%s", errCaseRule)
 		}
 		out := filepath.Join(dst, rel)
 		switch {
@@ -816,7 +868,13 @@ func treeOf(dir, op string) (string, error) {
 	}
 	tree, err := console.TreeHash(fsys)
 	if err != nil {
-		return "", fsError(op, subjSite, "read", err)
+		// A read failure carries the system's error number; a refusal of a
+		// name (a newline, a carriage return or a backslash) does not.
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			return "", fsError(op, subjSite, "read", err)
+		}
+		return "", errorf(op, "site/ holds a name the tree hash refuses")
 	}
 	return tree, nil
 }
