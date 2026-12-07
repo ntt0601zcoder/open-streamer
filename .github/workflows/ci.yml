@@ -54,7 +54,7 @@ jobs:
 
   # site/ matches console.lock, and the lock pins a release (v2.0.0 since
   # Task 24) whose published tarball matches both (sha256 and tree; R-CN2).
-  # A placeholder or dev lock fails here (-require-release).
+  # A placeholder, dev or prerelease lock fails here (-require-release).
   console-embed:
     runs-on: ubuntu-latest
     steps:
@@ -81,7 +81,8 @@ jobs:
         id: lock
         run: |
           version=$(awk '$1 == "version" { print $2; exit }' internal/console/console.lock)
-          if printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          # osconsolesync's finalRE: a release, never a prerelease.
+          if printf '%s\n' "$version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
             echo "console.lock pins release $version: the console is checked out at that tag"
             echo "ref=$version" >> "$GITHUB_OUTPUT"
           else

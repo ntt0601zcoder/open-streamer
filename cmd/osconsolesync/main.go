@@ -69,6 +69,11 @@ const (
 // prerelease such as -rc.1 (R-CN18). "none" and "dev" are not releases.
 var versionRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$`)
 
+// finalRE is versionRE without a prerelease: the only lock -require-release
+// accepts, since the server embeds no rc (the user's ruling of 2026-12-07).
+// ci.yml's console-smoke job matches the lock's version with this pattern.
+var finalRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
 var (
 	errInsecureRedirect = errors.New("osconsolesync: a redirect left HTTPS")
 	errTooManyRedirects = errors.New("osconsolesync: too many redirects")
@@ -90,7 +95,8 @@ const usageText = `usage: osconsolesync [-root dir] -version V -sha256 H
                         internal/console/console.lock
   -check                check that site/ matches console.lock and, for a release lock,
                         that the release tarball matches both
-  -require-release      with -check: fail unless the lock pins a release
+  -require-release      with -check: fail unless the lock pins a release with no
+                        prerelease suffix (vMAJOR.MINOR.PATCH)
   -from-dir D           install D/site/ from a console checkout where it is built, as
                         version dev (dot paths such as .vite/ are left out)
   -root dir             the server repository's root (default ".")
@@ -400,6 +406,8 @@ func (t *tool) check(ctx context.Context, requireRelease bool) error {
 	switch {
 	case !versionRE.MatchString(l.Version):
 		return errorf("check", "the lock's version is not a release version")
+	case requireRelease && !finalRE.MatchString(l.Version):
+		return errorf("check", "the lock pins a prerelease, not a release")
 	case l.SHA256 == "-":
 		return errorf("check", "the lock's sha256 is not set")
 	case l.URL != t.releaseURL(l.Version):
