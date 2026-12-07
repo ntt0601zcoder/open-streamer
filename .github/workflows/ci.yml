@@ -29,6 +29,41 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
 
+  # The server builds with no Node or npm (R-CN17, M-13): the console is
+  # committed under internal/console/site/ and pinned by console.lock, never
+  # built here. Modules come from the network; the point is the missing Node.
+  build-no-node:
+    runs-on: ubuntu-24.04
+    container: golang:1.26.11-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      # The job runs as root on a workspace the runner's user owns: without
+      # this, git refuses it and go build fails to stamp the VCS state.
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: No node or npm in the image
+        run: |
+          if command -v node || command -v npm; then
+            echo "node or npm is on PATH: this job proves the server needs neither" >&2
+            exit 1
+          fi
+      - name: Build openstreamer and test internal/console
+        run: |
+          go build -o /tmp/openstreamer ./cmd/openstreamer
+          go test ./internal/console/
+
+  # site/ matches console.lock, and a release lock matches its published
+  # tarball (sha256 and tree; R-CN2). A placeholder or dev lock passes until
+  # the release is pinned, when -require-release is added.
+  console-embed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go run ./cmd/osconsolesync -check
+
   # The vendored gosrt (third_party/gosrt, patched v0.13.0) is a module of
   # its own, which ./... does not reach: its own tests run here. Without
   # -race: upstream's TestEncryptionRetransmit swaps the connection's onSend

@@ -1,4 +1,4 @@
-.PHONY: test test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer
+.PHONY: test test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check
 
 test:
 	go test -race -shuffle=on -count=1 -timeout=20m ./...
@@ -48,6 +48,30 @@ fixtures:
 # commit when there is none.
 openstreamer:
 	go build -ldflags "-X main.version=$(shell git describe --tags --always --dirty)" -o bin/openstreamer ./cmd/openstreamer
+
+# The embedded console (internal/console, R-CN2). The build itself never
+# fetches it: site/ and console.lock are committed, and these targets are
+# the only ones that touch the network or another checkout.
+#
+# console-sync pins a release: it downloads the tarball of VERSION, checks it
+# against SHA256 (copied from the release's SHA256SUMS), then replaces
+# internal/console/site/ and console.lock. Commit both.
+console-sync:
+	@test -n '$(VERSION)' && test -n '$(SHA256)' || { echo 'usage: make console-sync VERSION=v2.MINOR.PATCH SHA256=<hex from the release SHA256SUMS>' >&2; exit 2; }
+	go run ./cmd/osconsolesync -version '$(VERSION)' -sha256 '$(SHA256)'
+
+# console-dev installs CONSOLE_DIR/site/, built there first (npm run build in
+# the console checkout), as version dev, to try an unreleased console in the
+# server. Never commit a dev lock: CI's console-embed job refuses it once it
+# runs with -require-release.
+console-dev:
+	@test -n '$(CONSOLE_DIR)' || { echo 'usage: make console-dev CONSOLE_DIR=<console checkout with site/ built>' >&2; exit 2; }
+	go run ./cmd/osconsolesync -from-dir '$(CONSOLE_DIR)'
+
+# console-check proves site/ matches console.lock and, for a release lock,
+# that the release tarball matches both (it downloads it).
+console-check:
+	go run ./cmd/osconsolesync -check
 
 # The packages whose tests use ffmpeg, ffprobe, VLC or GStreamer, run in a
 # throwaway container of testdata/peers/Dockerfile.ci (CI's Ubuntu 24.04
