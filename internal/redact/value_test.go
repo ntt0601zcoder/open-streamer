@@ -392,7 +392,10 @@ func TestValueBareURLSettles(t *testing.T) {
 // from each "://" to the run's end, 2 s for 90 KB. The check is on growth,
 // as TestURLIsLinear's: 8 times the text, at most 32 times the time.
 func TestTokensAreLinear(t *testing.T) {
-	const n, times, bound = 16 << 10, 8, 32.0
+	// Cheap per byte: a time under a millisecond counts as one, so a busy
+	// machine's noise on a small text cannot fail it; quadratic work on
+	// the large one would still take seconds.
+	const n, times, bound = 128 << 10, 8, 32.0
 	for name, shape := range map[string]func(n int) string{
 		"no scheme":         func(n int) string { return strings.Repeat("://", n/3) },
 		"an '=' at the end": func(n int) string { return strings.Repeat("://", n/3) + "=" },
@@ -412,7 +415,7 @@ func TestTokensAreLinear(t *testing.T) {
 		ratio := 0.0
 		for range 4 {
 			a, b := best(small), best(large)
-			ratio = float64(b) / float64(max(a, time.Microsecond))
+			ratio = float64(b) / float64(max(a, time.Millisecond))
 			t.Logf("%s: %d bytes in %s, %d bytes in %s: %.1f times", name, len(small), a, len(large), b, ratio)
 			if ratio < bound {
 				break

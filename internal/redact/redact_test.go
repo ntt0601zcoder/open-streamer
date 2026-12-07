@@ -670,7 +670,9 @@ func TestURLIsLinear(t *testing.T) {
 		"nested URLs":                func(n int) string { return "a://h/" + strings.Repeat("a://b/", n/6) + "rtsp://u:" + vSecret + "@h/s" },
 		"escaped nested URLs":        func(n int) string { return "a://h/" + strings.Repeat("x%3A//y/", n/8) },
 		"URLs after '#'":             func(n int) string { return "a://h/#" + strings.Repeat("a://b#", n/6) },
-		"nested runs with no scheme": func(n int) string { return "a://h/x?u=" + strings.Repeat("\xc9://", n/4) + "@" },
+		// Cheap per byte: 8 times the length of the others, so that the
+		// small one is timed in milliseconds, not microseconds.
+		"nested runs with no scheme": func(n int) string { return "a://h/x?u=" + strings.Repeat("\xc9://", 2*n) + "@" },
 	} {
 		best := func(u string) time.Duration {
 			d := time.Duration(1 << 62)
