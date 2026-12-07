@@ -1588,12 +1588,17 @@ func TestM64MassExpiry(t *testing.T) {
 	})
 	require.Empty(t, errs, "every raw player plays")
 	t.Logf("the %d raw players play %v before exp", 2*n, time.Until(exp).Round(time.Millisecond))
-	require.Len(t, m64List(t, m, "?stream=cam&output=rtsp"), n)
-	require.Len(t, m64List(t, m, "?stream=cam&output=rtmp"), n)
+	// A player's record is opened by its play handler, which the server
+	// starts once the PLAY (or the play command) is answered: the last
+	// players' records may be a moment behind their answers. The wait
+	// ends where the next step starts, 1.5 s before exp.
+	listed := exp.Add(-1500 * time.Millisecond)
+	m64Wait(t, m, "?stream=cam&output=rtsp", n, time.Until(listed))
+	m64Wait(t, m, "?stream=cam&output=rtmp", n, time.Until(listed))
 
 	// Across exp: watched's last_seen_at, sampled from 1.5 s before exp
 	// to exp + 2 s, and the DELETE of kicked just after exp.
-	m5aSleepUntil(exp.Add(-1500 * time.Millisecond))
+	m5aSleepUntil(listed)
 	var seen []time.Time
 	deleted := false
 	for time.Now().Before(exp.Add(m64Leave)) {
