@@ -2406,8 +2406,9 @@ func TestM64Peers(t *testing.T) {
 		return playingOf(t, "cam", out)
 	}
 
+	// The vlc group does not run beside the gstreamer one: a dump instance
+	// that started late under the load of both missed vlcMinDump.
 	t.Run("vlc", func(t *testing.T) {
-		t.Parallel()
 		for _, row := range []struct {
 			name    string
 			r       m64Row

@@ -442,8 +442,11 @@ const (
 	// 4 s in, and its dump of a 6 s run held 1.3 to 1.6 s of media.
 	vlcStatsAfter = 6 * time.Second
 	vlcQuitAfter  = 10 * time.Second
-	// vlcMinDump is the least media of each kind a dump must hold.
+	// vlcMinDump is the least media of each kind a dump must hold, and
+	// vlcDumpCap bounds how long after the start the pair may run while
+	// its dump catches up (vlcPair.dumpHeld).
 	vlcMinDump = 4 * time.Second
+	vlcDumpCap = 30 * time.Second
 	// gstRun is when gst-launch-1.0 gets SIGINT; gstWithin bounds the wait
 	// for each sink's first buffer.
 	gstRun    = 12 * time.Second
@@ -877,6 +880,29 @@ func startVLCPairWith(t *testing.T, vlc testpeer.Peer, dirs, opts []string, u st
 	}
 }
 
+// dumpHeld waits, at most until vlcDumpCap after the start, for the dump
+// file to hold a byte, and returns when to quit: vlcMinDump plus 2 s after
+// that, no earlier than vlcQuitAfter and no later than vlcDumpCap after
+// the start. Under load the dump instance may start seconds after the
+// display one, so a fixed quit time cut its dump short.
+func (p *vlcPair) dumpHeld() time.Time {
+	limit := p.started.Add(vlcDumpCap)
+	for time.Now().Before(limit) {
+		if fi, err := os.Stat(p.file); err == nil && fi.Size() > 0 {
+			quit := time.Now().Add(vlcMinDump + 2*time.Second)
+			if at := p.started.Add(vlcQuitAfter); quit.Before(at) {
+				quit = at
+			}
+			if quit.After(limit) {
+				quit = limit
+			}
+			return quit
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return limit
+}
+
 // finish quits both instances and checks the log and dump parts of the
 // pass rule.
 func (p *vlcPair) finish(t *testing.T, ffprobe string) {
@@ -907,7 +933,7 @@ func vlcPlaysWith(t *testing.T, vlc testpeer.Peer, ffprobe string, dirs, opts []
 	p.tolerate = tolerate
 	time.Sleep(time.Until(p.started.Add(vlcStatsAfter)))
 	st, ok := p.disp.stats(t)
-	time.Sleep(time.Until(p.started.Add(vlcQuitAfter)))
+	time.Sleep(time.Until(p.dumpHeld()))
 	p.finish(t, ffprobe)
 	require.True(t, ok, "VLC answered stats; log:\n%s", vlcErrors(p.disp.log.String()))
 	assert.Positive(t, st.video, "video decoded")
