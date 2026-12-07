@@ -1,4 +1,4 @@
-version none
-url -
-sha256 -
-tree ca299c472cf47fd3b25fd58d0d383e84d4e7f8e8373b1719a24ceb90eef8079e
+version v2.0.0
+url https://github.com/ntt0601zcoder/open-streamer-console/releases/download/v2.0.0/open-streamer-console-v2.0.0-site.tar.gz
+sha256 a73e220409e0f464a87c2e7e857c089d1fd2bc5d2d982ae9a0f4631fd8a0c2db
+tree e43bc09e41c0a4e90af9e9b0dc3ef2d4d2b2e0b102c6fd47e1aaf5a4d7cc319b

@@ -66,8 +66,8 @@ console-sync:
 
 # console-dev installs CONSOLE_DIR/site/, built there first (npm run build in
 # the console checkout), as version dev, to try an unreleased console in the
-# server. Never commit a dev lock: CI's console-embed job refuses it once it
-# runs with -require-release.
+# server. Never commit a dev lock: CI's console-embed job refuses it
+# (-require-release).
 console-dev: export OSC_CONSOLE_DIR := $(value CONSOLE_DIR)
 console-dev:
 	@test -n "$$OSC_CONSOLE_DIR" || { echo 'usage: make console-dev CONSOLE_DIR=<console checkout with site/ built>' >&2; exit 2; }
@@ -80,9 +80,11 @@ console-check:
 
 # console-smoke runs the console's Playwright suite against a fresh
 # in-process server (TestConsoleSmoke, embedded mode) in the pinned
-# Playwright image. CONSOLE_DIR is a checkout of the console's v2, never
-# written to. While console.lock is not a release, its site/ is built first
-# from a copy, in node:<.nvmrc>-bookworm (osv2-console-build-<pid>). See
+# Playwright image. CONSOLE_DIR is a checkout of the console at the version
+# console.lock pins, never written to. With a release lock the embedded site
+# is served and nothing is built; with a lock that is not a release, the
+# checkout's site/ is built first from a copy, in node:<.nvmrc>-bookworm
+# (osv2-console-build-<pid>). See
 # scripts/console-smoke.sh. CONSOLE_DIR defaults to ../open-streamer-console
 # here only: console-dev keeps requiring it.
 console-smoke: export OSC_CONSOLE_DIR := $(if $(value CONSOLE_DIR),$(value CONSOLE_DIR),../open-streamer-console)

@@ -4,7 +4,8 @@
 #
 #   sh scripts/console-smoke.sh CONSOLE_DIR
 #
-# CONSOLE_DIR is a checkout (or worktree) of the console's v2; it is never
+# CONSOLE_DIR is a checkout (or worktree) of the console at the version
+# internal/console/console.lock pins (CI checks out that tag); it is never
 # written to. While internal/console/console.lock is not a release, the
 # checkout's site/ is built from a copy, in node:<.nvmrc>-bookworm
 # (osv2-console-build-<pid>, --rm, as the calling user), and the test serves

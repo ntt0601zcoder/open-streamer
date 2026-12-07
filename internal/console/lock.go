@@ -13,9 +13,9 @@ import (
 
 // Lock is console.lock: the console release that site/ holds.
 type Lock struct {
-	Version string // "none" before the first release
-	URL     string // the release tarball, "-" before the first release
-	SHA256  string // hex of the tarball, "-" before the first release
+	Version string // a release such as v2.0.0; "none" (the pre-release placeholder) and "dev" are not releases
+	URL     string // the release tarball, "-" when Version is not a release
+	SHA256  string // hex of the tarball, "-" when Version is not a release
 	Tree    string // TreeHash of site/
 }
 
