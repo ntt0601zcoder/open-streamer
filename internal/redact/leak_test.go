@@ -1,6 +1,7 @@
 package redact_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -339,4 +340,63 @@ func FuzzSpacedSecretHidden(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A "://" with no scheme before it that starts with a letter (FuzzSpaced-
+// SecretHidden's seed 4c7d144d7cf9a388: U+0130 lowers to 'i', so the fuzz
+// test took it for a bare name): no URL reads it, and a log line, a config
+// scalar or a URL that holds it nested showed the userinfo whole. net/url's own error quotes
+// such a URL, so a log line holds it whenever one is mistyped. Every path
+// hides the secret, with or without a space in it.
+func TestSchemelessUserinfoHidden(t *testing.T) {
+	const secret = "Zq7hunterZq7"
+	for _, v := range []string{
+		"\u0130://0:" + secret + " 0@cam/s",
+		"\u0130://u:" + secret + "@cam/s",
+		"\u212a://u:" + secret + "@cam/s",
+		"\u00e9://u:pw " + secret + "@cam/s",
+		"x\u0130://u:" + secret + "@cam/s",
+		"1://u:" + secret + "@cam/s",
+		"-://u:" + secret + "@cam/s",
+		"://u:" + secret + "@cam/s",
+		"://u:pw " + secret + "@cam/s",
+		// Nested in another URL, raw and escaped (findNested).
+		"http://gw/x?u=\u0130://u:" + secret + "@h/s",
+		"http://gw/relay/1://u:" + secret + "@h/s",
+		"http://gw/x#\u0130://u:" + secret + "@h/s",
+		"http://gw/x?u=%3A%2F%2Fu:" + secret + "@h/s",
+		"rtmp://h/app/\u0130://u:" + secret + "@h/s",
+	} {
+		shown := map[string]string{
+			"URL":                      redact.URL(v),
+			"Value(false)":             redact.Value(v, false),
+			"Value(true)":              redact.Value(v, true),
+			"Scrub":                    logging.Scrub("dial " + v + " failed"),
+			"Scrub of net/url's error": logging.Scrub(fmt.Sprintf("parse %q: missing protocol scheme", v)),
+		}
+		for name, f := range map[string]func(string) string{
+			"scalar":  func(v string) string { return "note: " + v + "\n" },
+			"flow":    func(v string) string { return "watermark: {text: " + v + "}\n" },
+			"comment": func(v string) string { return "x: 1 # " + v + "\n" },
+			"url": func(v string) string {
+				return "streams:\n  - name: cam\n    inputs:\n      - url: " + strconv.Quote(v) + "\n"
+			},
+		} {
+			out, err := config.Mask([]byte(f(v)))
+			var syntax *config.SyntaxError
+			if errors.As(err, &syntax) {
+				continue // {text: ://u:…} is no YAML
+			}
+			if err != nil {
+				t.Errorf("config.Mask %s of %q: %v", name, v, err)
+				continue
+			}
+			shown["config.Mask "+name] = string(out)
+		}
+		for name, out := range shown {
+			if strings.Contains(out, secret) || strings.Contains(out, secret[3:]) {
+				t.Errorf("%s of %q = %q shows the secret", name, v, out)
+			}
+		}
+	}
 }

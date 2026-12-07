@@ -3,6 +3,7 @@ package redact
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -20,6 +21,19 @@ func TestNextTokenAndTokens(t *testing.T) {
 		{"no url here", nil},
 		{"://x", nil},
 		{"1://x", nil},
+		// No scheme before "://", or none that starts with a letter, and
+		// what follows may hold a credential: the token starts at "://",
+		// which no URL reads, so it is hidden (İ://u:pw@h, 1://u:pw@h). A
+		// placeholder holds none and stays text.
+		{"\u0130://u:pw@h x", []string{"://u:pw@h"}},
+		{"1://u:pw@h", []string{"://u:pw@h"}},
+		{"\u0130://0:my pw@cam/s", []string{"://0:my"}},
+		{"-://h/x?token=t", []string{"://h/x?token=t"}},
+		{"://h/pass%3Dw", []string{"://h/pass%3Dw"}},
+		{"see ://u:pw@h, a://b", []string{"://u:pw@h,", "a://b"}},
+		{"write <vod_name>://<path in the VOD>; the VOD mounts are: a", nil},
+		{"\u0130://u:pw a://b@h", []string{"a://b@h"}},
+		{"\u0130://u:pw\nb@h", nil},
 		{"a://", nil},
 		{"udp://h:1", []string{"udp://h:1"}},
 		{"see rtsp://u:pw@h/s now", []string{"rtsp://u:pw@h/s"}},
@@ -60,6 +74,9 @@ func TestNextTokenAndTokens(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = NextToken("a://b", 1, false)
 	assert.False(t, ok, "from inside the scheme's \"://\"")
+	tok, ok = NextToken("a://u@b", 1, false)
+	assert.True(t, ok, "from the \"://\", the userinfo is a token's")
+	assert.Equal(t, TextSpan{1, 7}, tok)
 }
 
 func TestPieces(t *testing.T) {
@@ -363,4 +380,39 @@ func TestValueBareURLSettles(t *testing.T) {
 	}
 	// One whose form the token round leaves as it is keeps that form.
 	assert.Equal(t, "srt:?mode=caller&passphrase=xxxxx", Value("srt:?mode=caller&passphrase=S3CR", true))
+}
+
+// A run of "://" with no scheme before any, or with an '=' or an '@' to
+// find, is read once (NextToken keeps the run's end): it was read again
+// from each "://" to the run's end, 2 s for 90 KB. The check is on growth,
+// as TestURLIsLinear's: 8 times the text, at most 32 times the time.
+func TestTokensAreLinear(t *testing.T) {
+	const n, times, bound = 16 << 10, 8, 32.0
+	for name, shape := range map[string]func(n int) string{
+		"no scheme":         func(n int) string { return strings.Repeat("://", n/3) },
+		"an '=' at the end": func(n int) string { return strings.Repeat("://", n/3) + "=" },
+		"an '@' ahead":      func(n int) string { return strings.Repeat("://a ", n/5) + "@" },
+		"other bytes":       func(n int) string { return strings.Repeat("\xc9://", n/4) },
+	} {
+		best := func(s string) time.Duration {
+			d := time.Duration(1 << 62)
+			for range 5 {
+				start := time.Now()
+				Tokens(s)
+				d = min(d, time.Since(start))
+			}
+			return d
+		}
+		small, large := shape(n), shape(times*n)
+		ratio := 0.0
+		for range 4 {
+			a, b := best(small), best(large)
+			ratio = float64(b) / float64(max(a, time.Microsecond))
+			t.Logf("%s: %d bytes in %s, %d bytes in %s: %.1f times", name, len(small), a, len(large), b, ratio)
+			if ratio < bound {
+				break
+			}
+		}
+		assert.Less(t, ratio, bound, "%s: the work grows faster than the text", name)
+	}
 }

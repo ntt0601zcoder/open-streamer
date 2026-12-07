@@ -517,7 +517,11 @@ type nest struct {
 
 // findNested finds the first URL inside s, a part of a URL (a query piece,
 // a path, a fragment): in s once percent-decoded, a run of scheme
-// characters from its first letter, "://" and everything to the end.
+// characters from its first letter, "://" and everything to the end. A
+// "://" with no such run before it (://u:pw@h, or a letter that is not
+// ASCII before it) starts the URL where what follows it may hold a
+// credential, as it starts a token (NextToken): it holds an '@', an '='
+// or a '%'. No URL reads it, so the value that holds it is hidden.
 func findNested(s string) (nest, bool) {
 	if !strings.Contains(s, "://") {
 		// Decoded, "://" needs an escaped ':' or '/'.
@@ -526,6 +530,7 @@ func findNested(s string) (nest, bool) {
 		}
 	}
 	d, at := decodeAt(s)
+	sign := strings.LastIndexAny(d, "@=%")
 	for from := 0; ; {
 		i := strings.Index(d[from:], "://")
 		if i < 0 {
@@ -539,7 +544,7 @@ func findNested(s string) (nest, bool) {
 		for a < i && !isLetter(d[a]) {
 			a++
 		}
-		if a < i {
+		if a < i || sign >= i+3 {
 			v := strings.LastIndexAny(d[:a], "/=") + 1
 			return nest{
 				start: at[a], schemeEnd: at[i+3], value: at[v],

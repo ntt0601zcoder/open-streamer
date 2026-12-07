@@ -25,9 +25,18 @@ const (
 // as in a log line and as URL sees a URL; with wide true the token also
 // ends at white space that is not ASCII (NEL, a no-break space, U+3000,
 // LS, PS and the other separators). A token is judged both ways (Pieces).
+// A "://" with no scheme before it that starts with a letter (://u:pw@h,
+// 1://, or one after a letter that is not ASCII: U+0130://u:pw@h) starts
+// a token too, beyond the pattern, where it may hold a credential
+// (credentialAhead): no URL reads it, so it is hidden, while a
+// placeholder such as <vod_name>://<path> stays text.
 // It is written out, not a regular expression, because it runs over a
 // whole config text several times.
 func NextToken(s string, from int, wide bool) (TextSpan, bool) {
+	// The end of the last run read, and the last '=' or '%' in it: a
+	// "://" that starts no token is followed by another in the same run,
+	// which ends there too, so a run is read once (://://… on one line).
+	runEnd, sign := -1, -1
 	for from < len(s) {
 		i := strings.Index(s[from:], "://")
 		if i < 0 {
@@ -35,7 +44,7 @@ func NextToken(s string, from int, wide bool) (TextSpan, bool) {
 		}
 		i += from
 		// The scheme: the run of scheme bytes before "://", from its
-		// first letter.
+		// first letter; none, and the token starts at "://".
 		at := i
 		for at > from && schemeByte(s[at-1]) {
 			at--
@@ -43,27 +52,59 @@ func NextToken(s string, from int, wide bool) (TextSpan, bool) {
 		for at < i && !isLetter(s[at]) {
 			at++
 		}
-		end := i + 3
-		for end < len(s) {
-			r, w := rune(s[end]), 1
-			if r >= utf8.RuneSelf {
-				if !wide {
-					end++
-					continue
-				}
-				r, w = utf8.DecodeRuneInString(s[end:])
-			}
-			if tokenSpace(r) {
-				break
-			}
-			end += w
+		if i+3 > runEnd {
+			runEnd, sign = runAt(s, i+3, wide)
 		}
-		if at < i && end > i+3 {
+		end := runEnd
+		if end > i+3 && (at < i || sign >= i+3 || credentialAhead(s, i, end)) {
 			return TextSpan{at, end}, true
 		}
 		from = i + 1
 	}
 	return TextSpan{}, false
+}
+
+// runAt returns where the run of s that starts at i ends (tokenSpace,
+// with wide as NextToken's), and where its last '=' or '%' is, or -1.
+func runAt(s string, i int, wide bool) (end, sign int) {
+	end, sign = i, -1
+	for end < len(s) {
+		r, w := rune(s[end]), 1
+		if r >= utf8.RuneSelf {
+			if !wide {
+				end++
+				continue
+			}
+			r, w = utf8.DecodeRuneInString(s[end:])
+		}
+		if tokenSpace(r) {
+			break
+		}
+		if r == '=' || r == '%' {
+			sign = end
+		}
+		end += w
+	}
+	return end, sign
+}
+
+// credentialAhead reports whether the "://" at s[i:] with no scheme before
+// it, whose token runs to end, may hold a credential beside an '=' or a
+// '%' in the token (a secret's name and value, escaped or not), which
+// NextToken asks first: the rest of its line holds an '@' (a userinfo,
+// its secret perhaps holding white space, as Ahead follows it), up to the
+// next "://" and at most MaxToken bytes past the token. The look-ahead
+// stops at the next "://", so a text is read once however many such
+// places it holds.
+func credentialAhead(s string, i, end int) bool {
+	rest := s[i+3 : min(len(s), end+MaxToken)]
+	if j := strings.Index(rest, "://"); j >= 0 {
+		rest = rest[:j]
+	}
+	if j := strings.IndexAny(rest, "\n\r"); j >= 0 {
+		rest = rest[:j]
+	}
+	return strings.IndexByte(rest, '@') >= 0
 }
 
 // tokenSpace reports whether r ends a token: the white space of a regular

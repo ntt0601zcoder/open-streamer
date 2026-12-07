@@ -20,7 +20,9 @@ import (
 // ASCII's. config.Mask finds the same tokens in the config text with a
 // finder of its own (a test there holds the two equal), and judges each
 // a second time cut at white space that is not ASCII, which Scrub does
-// not.
+// not. Beyond the pattern, Scrub also judges a "://" with no scheme before
+// it where it may hold a credential (redact.NextToken): net/url reads no
+// such URL and quotes it in its error.
 var URLPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+`)
 
 // secretKeys are the lower-cased attribute names whose values are always
