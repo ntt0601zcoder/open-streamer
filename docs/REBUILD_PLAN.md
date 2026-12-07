@@ -150,6 +150,10 @@ One per (stream, rendition). Writes never block.
 - The hub keeps the current GOP. A new subscriber starts with it, so it starts
   on a keyframe and gets the current `TrackConfig` with the first frame.
 - Drops are counted per subscriber, under the subscriber's name.
+- The frames of a Clock release that nothing separates (an anchor, a pacing
+  sleep) are written as one step (`WriteAll`), so a reader of the hub's state
+  never sees them half written: a stream whose audio arrived before its
+  first keyframe is not live on the audio alone.
 
 ### 3.4 Output kit
 
@@ -3451,7 +3455,50 @@ Items accepted for later, not yet placed in a milestone:
   no attempt owes an item.) M4a runs added three that failed once under
   full parallel load and passed alone: `TestM2bFailoverRTMPtoSRT`,
   `TestM3b1SharedPort` ("connection starts at hub video frame 274") and
-  rtspplay's tests.
+  rtspplay's tests. `TestM3b1SharedPort`'s was not a load failure but a
+  product defect, fixed on `fix/session-start-order` (next item).
+- ~~**The start of a stream reached the hub out of order and in pieces**
+  (three recurring test failures, diagnosed 2026-12-08; two were product
+  defects that a viewer joining at the instant a stream starts could hit).~~
+  (Fixed on `fix/session-start-order`.)
+  - *An RTMP session's first second was not interleaved*
+    (`TestM3b1SharedPort`, "connection starts at hub video frame 274", and
+    its sibling "video received"). `flvFrames` held the first second of
+    video to learn the DTS shift and passed audio through, so the hub got
+    about 44 audio frames, then 26 video frames in a row. An RTMP player
+    that subscribed inside that second was served video only (the FLV
+    muxer's start hold is the same second) and ended at the first audio
+    frame with a codec change the stream never had. Fix: the audio that
+    arrives while video is held is held behind it and released in arrival
+    order; an audio frame one second after the first one held, and the
+    frame and byte bounds, end the hold too. The time to the first frame
+    at the hub is unchanged (1.003 s for a 1 s GOP, before and after).
+    Proved by `TestFLVFramesHoldKeepsArrivalOrder`,
+    `TestFLVFramesHoldAudioBound` and `TestRTMPSessionStartPlayerGetsAudio`.
+  - *A fresh hub's first release was not one step* (`TestTLSOutputs`,
+    "publish over RTMPS, play over RTSPS": an SDP with the audio track
+    alone, about 3% of runs). A Clock release reached the hub one
+    `Hub.Write` at a time, audio first, so the hub was live with only its
+    audio track listed until the keyframe was written; an RTSP DESCRIBE
+    there got a frozen audio-only SDP and its session ended at the first
+    video frame. Fix: `Hub.WriteAll` writes a run of frames under one hold
+    of the hub's lock, and the pipeline's writer sends each run with no
+    anchor, pacing sleep or context error inside it that way. That test is
+    phase-locked to the window (the fixture's 1000 ms GOP ends the FLV
+    hold on one of its 100 ms DESCRIBE ticks), which is what makes it a
+    good detector: keep the GOP and the tick. Proved by
+    `TestWriterReleaseReachesTheHubWhole`,
+    `TestPipelineStartNeverLiveOnAudioAlone`, `TestHubWriteAll*` and
+    `TestDescribeNeverAudioAloneAtStart`. Left open: a paced input whose
+    audio at or after the keyframe's PTS arrives before the keyframe with
+    a pacing sleep in between (none of the file fixtures does it), and an
+    FLV muxer that still takes one second of video in hub order as proof
+    of a video-only stream, for any other source of such a second.
+  - *`stepTo` called the pipeline idle during a Read that returns at
+    once* (`TestSourcesLayoutClaim`, 0 or 26 to 49 of 50 frames; test
+    harness only, no viewer could hit it). `countedReader` now keeps
+    `reading` and `acked`, and a reading fake reader with a ready step is
+    behind. Proved by `TestStepToWaitsForAReadyRead`.
 
 - **ABR: the respawn segment can raise TARGETDURATION** (M4b). While the
   child respawns, the copy rung goes on in the old epoch but rung 0, the
