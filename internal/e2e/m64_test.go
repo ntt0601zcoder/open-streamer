@@ -223,12 +223,12 @@ func m64Mint(t *testing.T, m *m5a, name, body string) m5aResp {
 func m64Minted(t *testing.T, m *m5a, body string) (string, time.Time) {
 	t.Helper()
 	r := m64Mint(t, m, "cam", body)
-	require.Equal(t, http.StatusOK, r.code, "the mint: %s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "the mint: %s", e2eShow(r.body))
 	var out struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	require.NoError(t, json.Unmarshal(r.body, &out), "%s", r.body)
+	require.NoError(t, json.Unmarshal(r.body, &out), "%s", e2eShow(r.body))
 	require.NotEmpty(t, out.Token)
 	return out.Token, out.ExpiresAt
 }
@@ -237,12 +237,12 @@ func m64Minted(t *testing.T, m *m5a, body string) (string, time.Time) {
 func m64List(t *testing.T, m *m5a, q string) []sessions.Record {
 	t.Helper()
 	code, body := m.as(m5aViewer, m5aViewerPW).get(t, "/api/v1/sessions"+q)
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var out struct {
 		Sessions []sessions.Record `json:"sessions"`
 		Total    int               `json:"total"`
 	}
-	require.NoError(t, json.Unmarshal(body, &out), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &out), "%s", e2eShow(body))
 	require.Len(t, out.Sessions, out.Total, "total counts the records (no limit is reached)")
 	return out.Sessions
 }
@@ -254,9 +254,9 @@ func m64Get(t *testing.T, m *m5a, id string) (sessions.Record, bool) {
 	if code == http.StatusNotFound {
 		return sessions.Record{}, false
 	}
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var rec sessions.Record
-	require.NoError(t, json.Unmarshal(body, &rec), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &rec), "%s", e2eShow(body))
 	return rec, true
 }
 
@@ -265,7 +265,7 @@ func m64Get(t *testing.T, m *m5a, id string) (sessions.Record, bool) {
 func m64Kick(t *testing.T, m *m5a, id string) {
 	t.Helper()
 	r := m.do(t, http.MethodDelete, "/api/v1/sessions/"+id, nil)
-	require.Equal(t, http.StatusNoContent, r.code, "DELETE session: %s", r.body)
+	require.Equal(t, http.StatusNoContent, r.code, "DELETE session: %s", e2eShow(r.body))
 }
 
 // m64Of returns the records of output out (and of the transport, when not
@@ -1152,7 +1152,7 @@ func m64Describe(t *testing.T, m *m5a, u string) {
 // m64ForbiddenHTTP requires a 403 with R-SE9's body and headers.
 func m64ForbiddenHTTP(t *testing.T, r m5aResp, what string) {
 	t.Helper()
-	require.Equal(t, http.StatusForbidden, r.code, "%s: %s", what, r.body)
+	require.Equal(t, http.StatusForbidden, r.code, "%s: %s", what, e2eShow(r.body))
 	assert.Equal(t, "forbidden\n", string(r.body), what)
 	assert.Equal(t, "no-store", r.header.Get("Cache-Control"), what)
 	assert.Equal(t, "*", r.header.Get("Access-Control-Allow-Origin"), what)
@@ -1201,7 +1201,7 @@ func m64RefuseOnce(t *testing.T, m *m5a, r m64Row, served, tok, ua string) {
 func m64DASHSegment(t *testing.T, mpd []byte) string {
 	t.Helper()
 	m := regexp.MustCompile(`media="([^"]+)"[^>]*startNumber="(\d+)"`).FindSubmatch(mpd)
-	require.NotNil(t, m, "a SegmentTemplate in %s", mpd)
+	require.NotNil(t, m, "a SegmentTemplate in %s", e2eShow(mpd))
 	return strings.ReplaceAll(html.UnescapeString(string(m[1])), "$Number$", string(m[2]))
 }
 
@@ -1655,7 +1655,7 @@ func m64Tokened(t *testing.T, body []byte, mpd bool) {
 			uris = append(uris, string(m[1]))
 		}
 	}
-	require.NotEmpty(t, uris, "URIs in %s", body)
+	require.NotEmpty(t, uris, "URIs in %s", e2eShow(body))
 	for _, u := range uris {
 		assert.Regexp(t, `[?&]token=`, u, "a URI of the rewritten text")
 	}
@@ -1774,7 +1774,7 @@ func TestM64LiveEdit(t *testing.T) {
 	text, etag = m.configText(t)
 	file := m.fileText(t)
 	r := m.putConfigRaw(t, m63Once(t, text, regexp.MustCompile(`(?m)^  token_secret: .*\n`), ""), etag)
-	assert.Equal(t, http.StatusUnprocessableEntity, r.code, "%s", r.body)
+	assert.Equal(t, http.StatusUnprocessableEntity, r.code, "%s", e2eShow(r.body))
 	assert.Contains(t, string(r.body), "outputs.play_auth: needs sessions.token_secret")
 	after, etag2 := m.configText(t)
 	assert.Equal(t, text, after, "the config is unchanged")
@@ -1885,7 +1885,7 @@ func TestM64NoTokenLeak(t *testing.T) {
 		}
 		for _, path := range paths {
 			code, body := who.get(t, path)
-			require.Equal(t, http.StatusOK, code, "%s as %s: %s", path, who.user, body)
+			require.Equal(t, http.StatusOK, code, "%s as %s: %s", path, who.user, e2eShow(body))
 			leak(path+" as "+who.user, string(body))
 			text := string(body)
 			if path == "/api/v1/sessions" {
@@ -1925,7 +1925,7 @@ func TestM64SecretMasked(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, code, "the viewer may not read the config")
 	for _, path := range append(slices.Clone(m64Bodies), "/api/v1/openapi.json") {
 		code, body := eye.get(t, path)
-		require.Equal(t, http.StatusOK, code, "%s: %s", path, body)
+		require.Equal(t, http.StatusOK, code, "%s: %s", path, e2eShow(body))
 		assert.NotContains(t, string(body), m64Secret, "%s as the viewer", path)
 	}
 	code, res := m.putConfig(t, text, etag)
@@ -2024,7 +2024,7 @@ func TestM64Unprotected(t *testing.T) {
 	pl := same("/live/cam/hls/index.m3u8", false)
 	same("/live/cam/cmaf/master.m3u8", false)
 	mpd := same("/live/cam/cmaf/index.mpd", true)
-	require.Len(t, m64Clock.FindAll(mpd, -1), 2, "the MPD's two clock attributes: %s", mpd)
+	require.Len(t, m64Clock.FindAll(mpd, -1), 2, "the MPD's two clock attributes: %s", e2eShow(mpd))
 	same("/live/cam/hls/"+m64Next(pl, false), false)
 }
 
@@ -2162,14 +2162,14 @@ func TestM64Events(t *testing.T) {
 			return slices.ContainsFunc(fe, func(ev events.Event) bool {
 				return ev.Type == events.StreamStarted.Type() && ev.Stream == "cam"
 			})
-		}, "%s has cam's stream.started", f)
-		assert.Empty(t, m64Family(fe), "%s has no session event", f)
+		}, "%s has cam's stream.started", filepath.Base(f))
+		assert.Empty(t, m64Family(fe), "%s has no session event", filepath.Base(f))
 	}
 	for _, f := range []string{ses, none, all} {
 		b, err := os.ReadFile(f)
-		require.NoError(t, err)
-		assert.NotContains(t, string(b), tok, "%s holds the token", f)
-		assert.NotContains(t, string(b), m64Sig(tok), "%s holds the token's signature", f)
+		require.NoError(t, e2ePathless(err))
+		assert.NotContains(t, string(b), tok, "%s holds the token", filepath.Base(f))
+		assert.NotContains(t, string(b), m64Sig(tok), "%s holds the token's signature", filepath.Base(f))
 	}
 }
 
@@ -2517,7 +2517,7 @@ func BenchmarkM64SegmentRequest(b *testing.B) {
 			get := func(path string) {
 				res, err := srv.Client().Get(srv.URL + path + q) //nolint:noctx // a benchmark's loopback request
 				if err != nil {
-					b.Fatal(err)
+					b.Fatal(e2eScrubErr(err)) // the error quotes the URL, token included
 				}
 				_, _ = io.Copy(io.Discard, res.Body)
 				_ = res.Body.Close()

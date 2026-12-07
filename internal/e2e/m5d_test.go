@@ -1143,7 +1143,7 @@ func TestM5dFrozen(t *testing.T) {
 	require.Contains(t, string(full), `"pids":[]`)
 	require.Contains(t, string(full), `"headers":{}`)
 	r := m.do(t, http.MethodPut, "/api/v1/streams/frozen", full, "Content-Type", "application/json")
-	require.Equal(t, http.StatusOK, r.code, "%s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
 	var put struct {
 		Applied string `json:"applied"`
 	}

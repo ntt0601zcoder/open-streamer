@@ -941,7 +941,7 @@ func TestM4cNVENCKeep(t *testing.T) {
 func TestM4cNVENCRecordedVLC(t *testing.T) {
 	dir := nvencMedia(t)
 	if _, err := os.Stat(filepath.Join(dir, "index.m3u8")); err != nil {
-		t.Skipf("%s=%s has no recorded presentation: %v", envNVENCMedia, os.Getenv(envNVENCMedia), err)
+		t.Skipf("the directory %s names has no recorded presentation: index.m3u8: %v", envNVENCMedia, e2ePathless(err))
 	}
 	vlc := testpeer.VLC(t, "adaptive", "ts", "avcodec")
 	ffprobe := testpeer.Require(t, "ffprobe")

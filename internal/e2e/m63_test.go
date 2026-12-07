@@ -361,9 +361,9 @@ func m63ClosedPort(t *testing.T) int {
 func m63Hooked(t *testing.T, m *m5a) api.WebhooksStatus {
 	t.Helper()
 	code, body := m.get(t, "/api/v1/webhooks")
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var st api.WebhooksStatus
-	require.NoError(t, json.Unmarshal(body, &st), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &st), "%s", e2eShow(body))
 	return st
 }
 
@@ -858,7 +858,7 @@ func m63Hung(t *testing.T, k *m63Kinds) {
 	// worker's request is cancelled) and the next generation's request is
 	// held in turn.
 	code, body := m.get(t, "/api/v1/webhooks")
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	assert.EqualValues(t, 1, r.connected(), "GET /api/v1/webhooks returned while the request is held")
 	text, etag := m.configText(t)
 	require.Equal(t, 1, strings.Count(text, "queue: 5\n"))
@@ -1003,14 +1003,14 @@ func m63NoLeak(t *testing.T, k *m63Kinds) {
 func m63Refused(t *testing.T, m *m5a, text, etag, field string) {
 	t.Helper()
 	resp := m.putConfigRaw(t, text, etag)
-	require.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", resp.body)
+	require.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", e2eShow(resp.body))
 	var doc struct {
 		Error struct {
 			Errors []string `json:"errors"`
 		} `json:"error"`
 	}
-	require.NoError(t, json.Unmarshal(resp.body, &doc), "%s", resp.body)
-	require.NotEmpty(t, doc.Error.Errors, "%s", resp.body)
+	require.NoError(t, json.Unmarshal(resp.body, &doc), "%s", e2eShow(resp.body))
+	require.NotEmpty(t, doc.Error.Errors, "%s", e2eShow(resp.body))
 	for _, e := range doc.Error.Errors {
 		assert.True(t, strings.HasPrefix(e, field+": "), "%q names %s", e, field)
 	}
@@ -1092,11 +1092,11 @@ func m63TestRoute(t *testing.T, k *m63Kinds) {
 	m := m63Server(t, "", m63Hooks("", m63Target("ops", r.url+"/hook"), m63Target("moved", moved.url+"/hook")), false)
 
 	resp := m.do(t, http.MethodPost, "/api/v1/webhooks/ops/test", nil)
-	require.Equal(t, http.StatusAccepted, resp.code, "%s", resp.body)
+	require.Equal(t, http.StatusAccepted, resp.code, "%s", e2eShow(resp.body))
 	var accepted struct {
 		ID string `json:"id"`
 	}
-	require.NoError(t, json.Unmarshal(resp.body, &accepted), "%s", resp.body)
+	require.NoError(t, json.Unmarshal(resp.body, &accepted), "%s", e2eShow(resp.body))
 	require.NotEmpty(t, accepted.ID)
 	tests := r.wait(t, events.WebhookTest.Type(), 1)
 	require.Len(t, tests, 1)
@@ -1114,7 +1114,7 @@ func m63TestRoute(t *testing.T, k *m63Kinds) {
 	assert.Equal(t, http.StatusNotFound, m.do(t, http.MethodPost, "/api/v1/webhooks/nobody/test", nil).code, "an unknown target")
 
 	resp = m.do(t, http.MethodPost, "/api/v1/webhooks/moved/test", nil)
-	require.Equal(t, http.StatusAccepted, resp.code, "%s", resp.body)
+	require.Equal(t, http.StatusAccepted, resp.code, "%s", e2eShow(resp.body))
 	m5aUntil(t, m5aWait, func() bool {
 		return strings.Contains(m63Status(t, m, "moved").LastError, "redirect not followed")
 	}, "moved's redirect is not followed")

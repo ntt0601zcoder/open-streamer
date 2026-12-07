@@ -83,7 +83,7 @@ func m62Spawn(t *testing.T, bin, path string) *m62Proc {
 					keep = append(keep, line)
 				}
 			}
-			t.Logf("the server process's log, its requests left out:\n%s", strings.Join(keep, "\n"))
+			t.Logf("the server process's log, its requests left out:\n%s", e2eShow(strings.Join(keep, "\n")))
 		}
 	})
 	deadline := time.After(m62Wait)

@@ -423,7 +423,7 @@ func TestM5b1ReplaceInputsLadder(t *testing.T) {
 	m5aSleepUntil(edited.Add(3 * time.Second))
 	select {
 	case res := <-reader:
-		require.Fail(t, "the HTTP-TS reader of cam_180 ended", "%d bytes, error %v", len(res.b), res.err)
+		require.Fail(t, "the HTTP-TS reader of cam_180 ended", "%d bytes, error %v", len(res.b), e2eShow(res.err))
 	default:
 	}
 	assert.EqualValues(t, 2, subscribers(), "the reader is still on the hub")
@@ -588,13 +588,13 @@ func m5b1Asset(t *testing.T, m *m5a, method, name string, body []byte) m5aResp {
 func m5b1AssetPut(t *testing.T, r m5aResp) api.AssetPut {
 	t.Helper()
 	var raw map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(r.body, &raw), "%s", r.body)
+	require.NoError(t, json.Unmarshal(r.body, &raw), "%s", e2eShow(r.body))
 	for _, k := range []string{"used_by", "refreshed", "retried"} {
-		require.Contains(t, raw, k, "%s", r.body)
+		require.Contains(t, raw, k, "%s", e2eShow(r.body))
 		assert.True(t, bytes.HasPrefix(raw[k], []byte("[")), "%s is a list: %s", k, raw[k])
 	}
 	var res api.AssetPut
-	require.NoError(t, json.Unmarshal(r.body, &res), "%s", r.body)
+	require.NoError(t, json.Unmarshal(r.body, &res), "%s", e2eShow(r.body))
 	return res
 }
 
@@ -607,7 +607,7 @@ func m5b1Error(t *testing.T, r m5aResp) (code string, errs []string) {
 			Errors []string `json:"errors"`
 		} `json:"error"`
 	}
-	require.NoError(t, json.Unmarshal(r.body, &doc), "%s", r.body)
+	require.NoError(t, json.Unmarshal(r.body, &doc), "%s", e2eShow(r.body))
 	return doc.Error.Code, doc.Error.Errors
 }
 
@@ -678,9 +678,9 @@ func TestM5b1Assets(t *testing.T) {
 
 	// 2. The upload: an editor's, and a viewer may read it.
 	res := m5b1Asset(t, viewer, http.MethodPut, "logo.png", magentaPNG())
-	require.Equal(t, http.StatusForbidden, res.code, "a viewer's upload: %s", res.body)
+	require.Equal(t, http.StatusForbidden, res.code, "a viewer's upload: %s", e2eShow(res.body))
 	res = m5b1Asset(t, m, http.MethodPut, "logo.png", magentaPNG())
-	require.Equal(t, http.StatusCreated, res.code, "the editor's upload: %s", res.body)
+	require.Equal(t, http.StatusCreated, res.code, "the editor's upload: %s", e2eShow(res.body))
 	put := m5b1AssetPut(t, res)
 	assert.Equal(t, "logo.png", put.Name)
 	assert.Equal(t, "image", put.Kind)
@@ -702,7 +702,7 @@ func TestM5b1Assets(t *testing.T) {
 	// 4. New bytes under the same name: the running stream redraws, with
 	// no stream PUT.
 	res = m5b1Asset(t, m, http.MethodPut, "logo.png", m5b1PNG(color.NRGBA{0, 255, 0, 255}))
-	require.Equal(t, http.StatusOK, res.code, "the second upload: %s", res.body)
+	require.Equal(t, http.StatusOK, res.code, "the second upload: %s", e2eShow(res.body))
 	put = m5b1AssetPut(t, res)
 	assert.Equal(t, []string{"cam"}, put.UsedBy, "used_by")
 	assert.Equal(t, []stream.Refreshed{{Stream: "cam", OK: true}}, put.Refreshed, "refreshed")
@@ -713,18 +713,18 @@ func TestM5b1Assets(t *testing.T) {
 
 	// 5. An asset a stream names is not deleted.
 	res = m5b1Asset(t, m, http.MethodDelete, "logo.png", nil)
-	require.Equal(t, http.StatusConflict, res.code, "DELETE of an asset in use: %s", res.body)
+	require.Equal(t, http.StatusConflict, res.code, "DELETE of an asset in use: %s", e2eShow(res.body))
 	code, errs := m5b1Error(t, res)
 	assert.Equal(t, "asset_in_use", code)
 	assert.Equal(t, []string{"cam"}, errs)
 	assert.NotContains(t, string(res.body), assetsDir, "the assets directory in the asset_in_use answer")
 	status, body := viewer.get(t, "/api/v1/assets")
-	require.Equal(t, http.StatusOK, status, "%s", body)
+	require.Equal(t, http.StatusOK, status, "%s", e2eShow(body))
 	var list struct {
 		Assets []api.Asset `json:"assets"`
 	}
-	require.NoError(t, json.Unmarshal(body, &list), "%s", body)
-	require.Len(t, list.Assets, 1, "%s", body)
+	require.NoError(t, json.Unmarshal(body, &list), "%s", e2eShow(body))
+	require.Len(t, list.Assets, 1, "%s", e2eShow(body))
 	assert.Equal(t, "logo.png", list.Assets[0].Name)
 	assert.Equal(t, []string{"cam"}, list.Assets[0].UsedBy)
 	same("5")
@@ -732,7 +732,7 @@ func TestM5b1Assets(t *testing.T) {
 	// 6. A font asset: the transcoder probed it, and eight i's are wider
 	// in a monospaced font.
 	res = m5b1Asset(t, m, http.MethodPut, "mono.ttf", font)
-	require.Equal(t, http.StatusCreated, res.code, "the font's upload: %s", res.body)
+	require.Equal(t, http.StatusCreated, res.code, "the font's upload: %s", e2eShow(res.body))
 	assert.Equal(t, "font", m5b1AssetPut(t, res).Kind)
 	cam.Transcode.Watermark = &spec.Watermark{Text: "iiiiiiii", Font: "mono.ttf", SizePct: 20}
 	m5b1Put(t, m, cam, "live")
@@ -756,17 +756,17 @@ func TestM5b1Assets(t *testing.T) {
 	// 7. No stream names them now.
 	for _, name := range []string{"logo.png", "mono.ttf"} {
 		res = m5b1Asset(t, m, http.MethodDelete, name, nil)
-		require.Equal(t, http.StatusNoContent, res.code, "DELETE %s: %s", name, res.body)
+		require.Equal(t, http.StatusNoContent, res.code, "DELETE %s: %s", name, e2eShow(res.body))
 	}
 
 	// 8. What is not an asset.
 	res = m5b1Asset(t, m, http.MethodPut, "evil.png", []byte("<!DOCTYPE html><html><script>alert(1)</script></html>"))
-	require.Equal(t, http.StatusUnprocessableEntity, res.code, "an HTML body as a PNG: %s", res.body)
+	require.Equal(t, http.StatusUnprocessableEntity, res.code, "an HTML body as a PNG: %s", e2eShow(res.body))
 	code, _ = m5b1Error(t, res)
 	assert.Equal(t, "invalid_asset", code)
 	assert.NotContains(t, string(res.body), assetsDir, "the assets directory in the invalid_asset answer")
 	res = m5b1Asset(t, m, http.MethodPut, "..%2Fx.png", magentaPNG())
-	require.Equal(t, http.StatusNotFound, res.code, "a name with a path: %s", res.body)
+	require.Equal(t, http.StatusNotFound, res.code, "a name with a path: %s", e2eShow(res.body))
 	assert.Empty(t, m5b1Names(t, assetsDir), "the assets directory")
 	assert.Equal(t, []string{"assets", "openstreamer.yaml"}, m5b1Names(t, filepath.Dir(assetsDir)), "the assets directory's parent")
 	status, body = m.get(t, "/api/v1/assets")

@@ -211,7 +211,8 @@ func readRTSPTLS(u string, c *tls.Config) <-chan capResult {
 }
 
 // m5c1Probe runs ffprobe with args on u and returns its streams as
-// type:codec; an error carries what ffprobe printed.
+// type:codec; an error carries args and what ffprobe printed, both as
+// e2eShow prints them (args name the CA file, and ffprobe quotes its URL).
 func m5c1Probe(ctx context.Context, ffprobe string, args []string, u string) ([]string, error) {
 	argv := slices.Concat([]string{"-v", "error"}, args, []string{"-show_entries", "stream=codec_type,codec_name", "-of", "json", u})
 	cmd := exec.CommandContext(ctx, ffprobe, argv...)
@@ -219,7 +220,7 @@ func m5c1Probe(ctx context.Context, ffprobe string, args []string, u string) ([]
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("ffprobe %v: %w: %s", args, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("ffprobe %s: %w: %s", e2eShow(args), e2ePathless(err), strings.TrimSpace(e2eShow(stderr.String())))
 	}
 	var v struct {
 		Streams []struct {
@@ -911,7 +912,7 @@ func TestM5c1API(t *testing.T) {
 				base = "http://" + m.addrs.API
 			}
 			resp = m5aDoWith(t, m.api, http.MethodPut, base+path, m5aEditor, m5aEditorPW, body, json1...)
-			assert.Equal(t, http.StatusBadRequest, resp.code, "a write without X-Requested-By: %s", resp.body)
+			assert.Equal(t, http.StatusBadRequest, resp.code, "a write without X-Requested-By: %s", e2eShow(resp.body))
 			assert.Equal(t, http.StatusNotFound, ops.do(t, http.MethodGet, path, nil).code, "nothing was created")
 
 			// The editor creates the stream and reads it back.
@@ -956,7 +957,7 @@ func TestM5c1API(t *testing.T) {
 	require.Greater(t, len(img), 4<<10, "the image is several chunks")
 	began := time.Now()
 	resp = m.slowPut(t, "logo.png", img, 512, 20*time.Millisecond)
-	require.Equal(t, http.StatusCreated, resp.code, "%s", resp.body)
+	require.Equal(t, http.StatusCreated, resp.code, "%s", e2eShow(resp.body))
 	t.Logf("%d bytes uploaded in %v", len(img), time.Since(began).Round(time.Millisecond))
 	ops := m.secure()
 	back := m5b1Asset(t, ops, http.MethodGet, "logo.png", nil)
@@ -1174,7 +1175,7 @@ func TestM5c1NoSecretsLeak(t *testing.T) {
 			if who == eye {
 				want = http.StatusForbidden
 			}
-			assert.Equal(t, want, resp.code, "the PUT of %s as %s: %s", c.name, who.user, resp.body)
+			assert.Equal(t, want, resp.code, "the PUT of %s as %s: %s", c.name, who.user, e2eShow(resp.body))
 			clean("the answer to the PUT of "+c.name+" as "+who.user, string(resp.body), all)
 		}
 	}

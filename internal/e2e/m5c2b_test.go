@@ -118,16 +118,17 @@ func m5c2bExecFor(t *testing.T, d time.Duration, bin string, args ...string) m5c
 }
 
 // m5c2bProbe runs ffprobe with args on u and returns its streams as
-// type:codec; an error carries what ffprobe printed.
+// type:codec; an error carries args and what ffprobe printed, both as
+// e2eShow prints them.
 func m5c2bProbe(t *testing.T, ffprobe string, args []string, u string) ([]string, error) {
 	t.Helper()
 	argv := slices.Concat([]string{"-v", "error"}, args, []string{"-show_entries", "stream=codec_type,codec_name", "-of", "json", u})
 	r := m5c2bExec(t, ffprobe, argv...)
 	if r.killed {
-		return nil, fmt.Errorf("ffprobe %v: killed at its %v deadline: %s", args, m5c2bPeer, strings.TrimSpace(r.stderr))
+		return nil, fmt.Errorf("ffprobe %s: killed at its %v deadline: %s", e2eShow(args), m5c2bPeer, strings.TrimSpace(e2eShow(r.stderr)))
 	}
 	if r.err != nil {
-		return nil, fmt.Errorf("ffprobe %v: %w: %s", args, r.err, strings.TrimSpace(r.stderr))
+		return nil, fmt.Errorf("ffprobe %s: %w: %s", e2eShow(args), e2ePathless(r.err), strings.TrimSpace(e2eShow(r.stderr)))
 	}
 	var v struct {
 		Streams []struct {

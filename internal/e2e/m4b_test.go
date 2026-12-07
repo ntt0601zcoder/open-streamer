@@ -767,7 +767,7 @@ func TestM4bSwitchTS(t *testing.T) {
 	pts := make([]int64, 0, len(lines))
 	for _, line := range lines {
 		v, err := strconv.ParseInt(strings.TrimSuffix(line, ","), 10, 64)
-		require.NoError(t, err, "frame pts %q", line)
+		require.NoError(t, err, "frame pts %q", e2eShow(line))
 		pts = append(pts, v)
 	}
 	// Every rung has the same frames per segment (they key at the same PTS).

@@ -72,7 +72,7 @@ func m61Error(t *testing.T, r m5aResp) (code, message string, errs []string) {
 			Errors  []string `json:"errors"`
 		} `json:"error"`
 	}
-	require.NoError(t, json.Unmarshal(r.body, &body), "%d %s", r.code, r.body)
+	require.NoError(t, json.Unmarshal(r.body, &body), "%d %s", r.code, e2eShow(r.body))
 	return body.Error.Code, body.Error.Message, body.Error.Errors
 }
 
@@ -94,9 +94,9 @@ func (m *m5a) m61PutFile(t *testing.T, mount, rel string, body []byte, hdr ...st
 func (m *m5a) m61Listing(t *testing.T, dir string) api.VODListing {
 	t.Helper()
 	code, body := m.get(t, "/api/v1/vod/scratch/files?dir="+url.QueryEscape(dir))
-	require.Equal(t, http.StatusOK, code, "the listing of %s: %s", dir, body)
+	require.Equal(t, http.StatusOK, code, "the listing of %s: %s", dir, e2eShow(body))
 	var ls api.VODListing
-	require.NoError(t, json.Unmarshal(body, &ls), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &ls), "%s", e2eShow(body))
 	return ls
 }
 
@@ -104,11 +104,11 @@ func (m *m5a) m61Listing(t *testing.T, dir string) api.VODListing {
 func (m *m5a) m61Mounts(t *testing.T) []api.VODMount {
 	t.Helper()
 	code, body := m.get(t, "/api/v1/vod")
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var res struct {
 		Mounts []api.VODMount `json:"mounts"`
 	}
-	require.NoError(t, json.Unmarshal(body, &res), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &res), "%s", e2eShow(body))
 	return res.Mounts
 }
 
@@ -469,7 +469,7 @@ func TestM61FFmpeg(t *testing.T) {
 	cancel()
 	require.NoError(t, err, "ffmpeg -version")
 	line, _, _ := strings.Cut(string(version), "\n")
-	t.Logf("%s", line)
+	t.Logf("%s", e2eShow(line))
 	dir := scratchDir(t)
 	files := []struct {
 		row   m61Row
@@ -572,7 +572,7 @@ func TestM61Escapes(t *testing.T) {
 		body, err := json.Marshal(m61Spec("esc", spec.Input{URL: row.url}, spec.Outputs{HLS: true}))
 		require.NoError(t, err)
 		r := keep(m.do(t, http.MethodPut, "/api/v1/streams/esc", body, "Content-Type", "application/json"))
-		require.Equal(t, http.StatusUnprocessableEntity, r.code, "%q: %s", e2eShow(row.url), r.body)
+		require.Equal(t, http.StatusUnprocessableEntity, r.code, "%q: %s", e2eShow(row.url), e2eShow(r.body))
 		code, _, errs := m61Error(t, r)
 		assert.Equal(t, "invalid_spec", code, "%q", e2eShow(row.url))
 		if assert.Len(t, errs, 1, "%q", e2eShow(row.url)) {
@@ -603,7 +603,7 @@ func TestM61Escapes(t *testing.T) {
 			} else {
 				r = keep(m.do(t, method, "/api/v1/vod/scratch/files/"+row.path, nil))
 			}
-			require.Equal(t, http.StatusNotFound, r.code, "%s %s: %s", method, row.path, r.body)
+			require.Equal(t, http.StatusNotFound, r.code, "%s %s: %s", method, row.path, e2eShow(r.body))
 			code, msg, _ := m61Error(t, r)
 			assert.Equal(t, "not_found", code, "%s %s", method, row.path)
 			assert.Equal(t, "no VOD file can have this path: "+row.reason, msg, "%s %s", method, row.path)
@@ -613,20 +613,20 @@ func TestM61Escapes(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist, "no PUT wrote outside the mount")
 	for _, q := range []string{"..%2Fx", base + "%2F..%2F..", "%2Fetc"} {
 		r := keep(m.do(t, http.MethodGet, "/api/v1/vod/scratch/files?dir="+q, nil))
-		require.Equal(t, http.StatusNotFound, r.code, "dir=%s: %s", q, r.body)
+		require.Equal(t, http.StatusNotFound, r.code, "dir=%s: %s", q, e2eShow(r.body))
 	}
 
 	// A lone %2F is a "/" inside the mount; a literal ".." is the mux's
 	// redirect to the cleaned path, inside the mount.
 	r := keep(m.do(t, http.MethodGet, "/api/v1/vod/scratch/files/"+base+"%2Fin.mp4", nil))
-	require.Equal(t, http.StatusOK, r.code, "%s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
 	assert.Equal(t, mp4, r.body)
 	noFollow := &http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	r = keep(m5aDoWith(t, noFollow, http.MethodGet, "http://"+m.addrs.API+"/api/v1/vod/scratch/files/"+base+"/x/../in.mp4",
 		m5aViewer, m5aViewerPW, nil))
-	require.Equal(t, http.StatusTemporaryRedirect, r.code, "%s", r.body)
+	require.Equal(t, http.StatusTemporaryRedirect, r.code, "%s", e2eShow(r.body))
 	assert.Equal(t, "/api/v1/vod/scratch/files/"+base+"/in.mp4", r.header.Get("Location"))
 
 	// The symlinks out, the drive and the FIFO: not listed, 404, and an
@@ -642,7 +642,7 @@ func TestM61Escapes(t *testing.T) {
 		{"esc-fifo", base + "/" + filepath.Base(fifo), "not a regular file"},
 	} {
 		r := keep(m.do(t, http.MethodGet, "/api/v1/vod/scratch/files/"+row.rel, nil))
-		require.Equal(t, http.StatusNotFound, r.code, "GET %s: %s", row.rel, r.body)
+		require.Equal(t, http.StatusNotFound, r.code, "GET %s: %s", row.rel, e2eShow(r.body))
 		_, msg, _ := m61Error(t, r)
 		assert.Equal(t, "no such VOD file", msg, "GET %s", row.rel)
 
@@ -713,7 +713,7 @@ func TestM61Refusal(t *testing.T) {
 				body, err := json.Marshal(m61Spec("cam", spec.Input{URL: u}, spec.Outputs{HLS: true}))
 				require.NoError(t, err)
 				r := m.do(t, http.MethodPut, "/api/v1/streams/cam", body, "Content-Type", "application/json")
-				require.Equal(t, http.StatusUnprocessableEntity, r.code, "%s: %s", u, r.body)
+				require.Equal(t, http.StatusUnprocessableEntity, r.code, "%s: %s", u, e2eShow(r.body))
 				code, _, errs := m61Error(t, r)
 				assert.Equal(t, "invalid_spec", code, u)
 				if assert.Len(t, errs, 1, u) {
@@ -740,7 +740,7 @@ func TestM61Library(t *testing.T) {
 	input := "scratch://" + rel
 
 	r := m.m61PutFile(t, "scratch", rel, data)
-	require.Equal(t, http.StatusCreated, r.code, "%s", r.body)
+	require.Equal(t, http.StatusCreated, r.code, "%s", e2eShow(r.body))
 	var ent api.VODEntry
 	require.NoError(t, json.Unmarshal(r.body, &ent))
 	assert.Equal(t, "b.mp4", ent.Name)
@@ -781,7 +781,7 @@ func TestM61Library(t *testing.T) {
 
 	// Raw reads: a range, and a conditional GET.
 	r = viewer.do(t, http.MethodGet, "/api/v1/vod/scratch/files/"+rel, nil, "Range", "bytes=100-199")
-	require.Equal(t, http.StatusPartialContent, r.code, "%s", r.body)
+	require.Equal(t, http.StatusPartialContent, r.code, "%s", e2eShow(r.body))
 	assert.Equal(t, data[100:200], r.body)
 	assert.Equal(t, "bytes 100-199/"+strconv.Itoa(len(data)), r.header.Get("Content-Range"))
 	assert.Equal(t, "video/mp4", r.header.Get("Content-Type"))
@@ -791,25 +791,25 @@ func TestM61Library(t *testing.T) {
 
 	// The upload conditions.
 	r = m.m61PutFile(t, "scratch", rel, data, "If-None-Match", "*")
-	require.Equal(t, http.StatusPreconditionFailed, r.code, "%s", r.body)
+	require.Equal(t, http.StatusPreconditionFailed, r.code, "%s", e2eShow(r.body))
 	code, _, _ := m61Error(t, r)
 	assert.Equal(t, "precondition_failed", code)
 	r = m.m61PutFile(t, "scratch", rel, data, "If-Match", tag)
-	require.Equal(t, http.StatusOK, r.code, "%s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
 	tag2 := r.header.Get("ETag")
 	assert.NotEmpty(t, tag2)
 	assert.NotEqual(t, tag, tag2, "a replacement has a new ETag")
 	r = m.m61PutFile(t, "scratch", rel, data, "If-Match", tag)
-	require.Equal(t, http.StatusPreconditionFailed, r.code, "the old version: %s", r.body)
+	require.Equal(t, http.StatusPreconditionFailed, r.code, "the old version: %s", e2eShow(r.body))
 
 	// The refusals: a path, the content, the conflicts.
 	r = m.m61PutFile(t, "scratch", unique+"/a/c.mkv", data)
-	require.Equal(t, http.StatusNotFound, r.code, "%s", r.body)
+	require.Equal(t, http.StatusNotFound, r.code, "%s", e2eShow(r.body))
 	code, msg, _ := m61Error(t, r)
 	assert.Equal(t, "not_found", code)
 	assert.Equal(t, "no VOD file can have this path: the file type must be .mp4, .m4v, .mov or .ts", msg)
 	r = m.m61PutFile(t, "scratch", unique+"/a/bad.mp4", []byte("these bytes are no MP4 file at all"))
-	require.Equal(t, http.StatusUnprocessableEntity, r.code, "%s", r.body)
+	require.Equal(t, http.StatusUnprocessableEntity, r.code, "%s", e2eShow(r.body))
 	code, _, _ = m61Error(t, r)
 	assert.Equal(t, "invalid_vod_file", code)
 	assert.NoFileExists(t, filepath.Join(e2eScratch(), unique, "a", "bad.mp4"))
@@ -817,25 +817,25 @@ func TestM61Library(t *testing.T) {
 	// the directory conflicts are a file under b.mp4, and a PUT onto a
 	// directory whose name has a file type.
 	r = m.m61PutFile(t, "scratch", unique+"/a", data)
-	require.Equal(t, http.StatusNotFound, r.code, "%s", r.body)
+	require.Equal(t, http.StatusNotFound, r.code, "%s", e2eShow(r.body))
 	r = m.m61PutFile(t, "scratch", rel+"/c.mp4", data)
-	require.Equal(t, http.StatusConflict, r.code, "%s", r.body)
+	require.Equal(t, http.StatusConflict, r.code, "%s", e2eShow(r.body))
 	code, msg, _ = m61Error(t, r)
 	assert.Equal(t, "conflict", code)
 	assert.Equal(t, "a parent of the path is a file", msg)
 	r = m.m61PutFile(t, "scratch", unique+"/d.mp4/e.mp4", data)
-	require.Equal(t, http.StatusCreated, r.code, "%s", r.body)
+	require.Equal(t, http.StatusCreated, r.code, "%s", e2eShow(r.body))
 	r = m.m61PutFile(t, "scratch", unique+"/d.mp4", data)
-	require.Equal(t, http.StatusConflict, r.code, "%s", r.body)
+	require.Equal(t, http.StatusConflict, r.code, "%s", e2eShow(r.body))
 	code, msg, _ = m61Error(t, r)
 	assert.Equal(t, "conflict", code)
 	assert.Equal(t, "the path is a directory", msg)
 
 	// The roles: a viewer reads, never writes.
 	r = viewer.m61PutFile(t, "scratch", rel, data)
-	assert.Equal(t, http.StatusForbidden, r.code, "%s", r.body)
+	assert.Equal(t, http.StatusForbidden, r.code, "%s", e2eShow(r.body))
 	r = viewer.do(t, http.MethodDelete, "/api/v1/vod/scratch/files/"+rel, nil)
-	assert.Equal(t, http.StatusForbidden, r.code, "%s", r.body)
+	assert.Equal(t, http.StatusForbidden, r.code, "%s", e2eShow(r.body))
 	assert.FileExists(t, filepath.Join(e2eScratch(), unique, "a", "b.mp4"))
 
 	// In use: the delete is refused, naming the stream.
@@ -848,7 +848,7 @@ func TestM61Library(t *testing.T) {
 		{Name: "scratch", Available: true, UsedBy: []string{"cam"}},
 	}, m.m61Mounts(t))
 	r = m.do(t, http.MethodDelete, "/api/v1/vod/scratch/files/"+rel, nil)
-	require.Equal(t, http.StatusConflict, r.code, "%s", r.body)
+	require.Equal(t, http.StatusConflict, r.code, "%s", e2eShow(r.body))
 	code, _, errs := m61Error(t, r)
 	assert.Equal(t, "vod_file_in_use", code)
 	assert.Equal(t, []string{"cam"}, errs)
@@ -857,7 +857,7 @@ func TestM61Library(t *testing.T) {
 	// The stream gone: deleted, and no longer listed.
 	m.del(t, "cam")
 	r = m.do(t, http.MethodDelete, "/api/v1/vod/scratch/files/"+rel, nil)
-	require.Equal(t, http.StatusNoContent, r.code, "%s", r.body)
+	require.Equal(t, http.StatusNoContent, r.code, "%s", e2eShow(r.body))
 	assert.NoFileExists(t, filepath.Join(e2eScratch(), unique, "a", "b.mp4"))
 	assert.Equal(t, []string{}, m61Names(m.m61Listing(t, unique+"/a")))
 	r = viewer.do(t, http.MethodGet, "/api/v1/vod/scratch/files/"+rel, nil)
@@ -924,7 +924,7 @@ func TestM61LiveEdits(t *testing.T) {
 	entry := "  - name: live\n    path: " + strconv.Quote(dir1) + "\n"
 	text, etag := m.configText(t)
 	r := m.putConfigRaw(t, m5aOnce(t, text, entry, ""), etag)
-	require.Equal(t, http.StatusUnprocessableEntity, r.code, "%s", r.body)
+	require.Equal(t, http.StatusUnprocessableEntity, r.code, "%s", e2eShow(r.body))
 	code, _, errs := m61Error(t, r)
 	assert.Equal(t, "invalid_spec", code)
 	assert.Equal(t, []string{`stream "cam": check: inputs[0]: ingest: vod: live://a.ts: no VOD mount is named "live"; ` +
@@ -970,7 +970,7 @@ func TestM61LiveEdits(t *testing.T) {
 	// a.ts replaced through the API by h264_aac.ts: the next pass is 320
 	// wide.
 	r = m.m61PutFile(t, "film", "a.ts", fixtureBytes(t, "h264_aac.ts"))
-	require.Equal(t, http.StatusOK, r.code, "%s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
 	var ent api.VODEntry
 	require.NoError(t, json.Unmarshal(r.body, &ent))
 	assert.Equal(t, []string{"cam"}, ent.UsedBy)
@@ -1029,7 +1029,7 @@ func m61RoundTrip(t *testing.T, prefix string) {
 
 	// The stream's GET, and its PUT back.
 	r := m.do(t, http.MethodGet, "/api/v1/streams/rt", nil)
-	require.Equal(t, http.StatusOK, r.code, "%s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
 	answers = append(answers, string(r.body))
 	var got spec.Stream
 	require.NoError(t, json.Unmarshal(r.body, &got))
@@ -1038,7 +1038,7 @@ func m61RoundTrip(t *testing.T, prefix string) {
 	tag := r.header.Get("ETag")
 	require.NotEmpty(t, tag)
 	r = m.do(t, http.MethodPut, "/api/v1/streams/rt", r.body, "Content-Type", "application/json", "If-Match", tag)
-	require.Equal(t, http.StatusOK, r.code, "%s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
 	assert.Contains(t, string(r.body), `"applied":"unchanged"`)
 	assert.Equal(t, tag, r.header.Get("ETag"))
 

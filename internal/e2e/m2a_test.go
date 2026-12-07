@@ -263,7 +263,7 @@ func (p *ffmpegProc) requireExited(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("ffmpeg still running")
 	}
-	require.NoError(t, p.err, p.stderr.String())
+	require.NoError(t, p.err, e2eShow(p.stderr.String()))
 }
 
 // collector takes every delivery of a hub subscriber, with the time it took

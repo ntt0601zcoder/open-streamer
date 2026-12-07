@@ -314,9 +314,9 @@ func (a *ap) statusOf(t *testing.T, name string) (stream.Status, bool) {
 	if code == http.StatusNotFound {
 		return stream.Status{}, false
 	}
-	require.Equal(t, http.StatusOK, code, "status of %s: %s", name, body)
+	require.Equal(t, http.StatusOK, code, "status of %s: %s", name, e2eShow(body))
 	var st stream.Status
-	require.NoError(t, json.Unmarshal(body, &st), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &st), "%s", e2eShow(body))
 	return st, true
 }
 
@@ -330,9 +330,9 @@ type apList struct {
 func (a *ap) list(t *testing.T) apList {
 	t.Helper()
 	code, body := a.as(m5aViewer, m5aViewerPW).get(t, "/api/v1/streams")
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var l apList
-	require.NoError(t, json.Unmarshal(body, &l), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &l), "%s", e2eShow(body))
 	return l
 }
 
@@ -1257,9 +1257,9 @@ func apTpl(httpts bool) string {
 func (a *ap) resolved(t *testing.T, name string) spec.Stream {
 	t.Helper()
 	code, body := a.as(m5aViewer, m5aViewerPW).get(t, "/api/v1/streams/"+name+"/resolved")
-	require.Equal(t, http.StatusOK, code, "%s/resolved: %s", name, body)
+	require.Equal(t, http.StatusOK, code, "%s/resolved: %s", name, e2eShow(body))
 	var sp spec.Stream
-	require.NoError(t, json.Unmarshal(body, &sp), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &sp), "%s", e2eShow(body))
 	return sp
 }
 
@@ -1267,9 +1267,9 @@ func (a *ap) resolved(t *testing.T, name string) spec.Stream {
 func (a *ap) dvrOn(t *testing.T, name string) bool {
 	t.Helper()
 	code, body := a.as(m5aViewer, m5aViewerPW).get(t, "/api/v1/streams/"+name+"/dvr")
-	require.Equal(t, http.StatusOK, code, "%s/dvr: %s", name, body)
+	require.Equal(t, http.StatusOK, code, "%s/dvr: %s", name, e2eShow(body))
 	var in api.DVRInfo
-	require.NoError(t, json.Unmarshal(body, &in), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &in), "%s", e2eShow(body))
 	return in.Enabled
 }
 
@@ -1278,7 +1278,7 @@ func (a *ap) dvrOn(t *testing.T, name string) bool {
 func (a *ap) variants(t *testing.T, name, tok string) int {
 	t.Helper()
 	r := a.mediaGet(t, m64With(a.url(stream.OutHLS, name), tok))
-	require.Equal(t, http.StatusOK, r.code, "%s's HLS with a token: %s", name, r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s's HLS with a token: %s", name, e2eShow(r.body))
 	return bytes.Count(r.body, []byte("#EXT-X-STREAM-INF"))
 }
 
@@ -1327,9 +1327,9 @@ func TestAutopublishInheritance(t *testing.T) {
 
 		// The raw record.
 		code, body := a.get(t, "/api/v1/streams/"+n)
-		require.Equal(t, http.StatusOK, code, "%s", body)
+		require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 		var raw spec.Stream
-		require.NoError(t, json.Unmarshal(body, &raw), "%s", body)
+		require.NoError(t, json.Unmarshal(body, &raw), "%s", e2eShow(body))
 		assert.Equal(t, "tpl", raw.Template, n)
 		assert.Empty(t, raw.Inputs, "%s: GET /streams/{name} is raw", n)
 	}
@@ -1477,7 +1477,7 @@ func TestAutopublishNoLeak(t *testing.T) {
 			"/api/v1/sessions", "/api/v1/sessions?direction=publish", "/api/v1/config/status", "/metrics",
 		} {
 			code, body := who.get(t, path)
-			require.Equal(t, http.StatusOK, code, "%s as %s: %s", path, who.user, body)
+			require.Equal(t, http.StatusOK, code, "%s as %s: %s", path, who.user, e2eShow(body))
 			leak(path+" as "+who.user, string(body))
 		}
 	}

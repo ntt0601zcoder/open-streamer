@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,8 @@ func e2eScrub(s string) string { return consoleScrub(logging.Scrub(s), e2eHostPa
 
 // e2eShow is v as e2eScrub prints it: a string, bytes, a fmt.Stringer
 // (a bytes.Buffer, say), or anything else as %v formats it (an args slice).
+// A nil pointer in a Stringer is "<nil>", as %v prints it: its String
+// method is not called.
 func e2eShow(v any) string {
 	switch x := v.(type) {
 	case string:
@@ -34,6 +37,9 @@ func e2eShow(v any) string {
 	case []byte:
 		return e2eScrub(string(x))
 	case fmt.Stringer:
+		if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return "<nil>"
+		}
 		return e2eScrub(x.String())
 	default:
 		return e2eScrub(fmt.Sprint(x))
@@ -166,6 +172,12 @@ func TestE2ELogScrub(t *testing.T) {
 	buf.WriteString(log)
 	noSecret("e2eShow of a Stringer", e2eShow(&buf))
 	noSecret("e2eShow of bytes", e2eShow([]byte(log)))
+	var none *strings.Builder
+	assert.Equal(t, "<nil>", e2eShow(none), "a nil pointer in a Stringer")
+	assert.Equal(t, "<nil>", e2eShow(nil))
+	// A body that holds a token: an MPD's templates, a redirect's link.
+	noSecret("e2eShow of an MPD", e2eShow([]byte(`<SegmentTemplate media="v-$Number$.m4s?token=`+tok+`" initialization="init.mp4?token=`+tok+`"/>`)))
+	noSecret("e2eShow of a 302's body", e2eShow([]byte(`<a href="/live/cam/dvr/index.m3u8?from=1&amp;dur=2&amp;token=`+tok+`">Found</a>.`)))
 	noSecret("m5c2aLine", m5c2aLine(log, "Input #0"))
 
 	_, err = os.Stat(t.TempDir() + "/none")

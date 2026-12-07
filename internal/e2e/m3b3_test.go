@@ -1166,7 +1166,7 @@ func parseFramecrc(t *testing.T, out []byte) []framecrcLine {
 			i, err1 := strconv.Atoi(idx)
 			n, err2 := strconv.ParseFloat(num, 64)
 			d, err3 := strconv.ParseFloat(den, 64)
-			require.NoError(t, errors.Join(err1, err2, err3), line)
+			require.NoError(t, errors.Join(err1, err2, err3), e2eShow(line))
 			tb[i] = n / d
 			continue
 		}
@@ -1174,11 +1174,11 @@ func parseFramecrc(t *testing.T, out []byte) []framecrcLine {
 			continue
 		}
 		f := strings.Split(line, ",")
-		require.GreaterOrEqual(t, len(f), 3, line)
+		require.GreaterOrEqual(t, len(f), 3, e2eShow(line))
 		s, err := strconv.Atoi(strings.TrimSpace(f[0]))
-		require.NoError(t, err, line)
+		require.NoError(t, err, e2eShow(line))
 		pts, err := strconv.ParseInt(strings.TrimSpace(f[2]), 10, 64)
-		require.NoError(t, err, line)
+		require.NoError(t, err, e2eShow(line))
 		lines = append(lines, framecrcLine{stream: s, at: float64(pts) * tb[s]})
 	}
 	require.NoError(t, sc.Err())

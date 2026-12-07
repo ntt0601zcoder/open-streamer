@@ -137,9 +137,9 @@ func (m *m62) doc(t *testing.T, name string) api.DVRInfo {
 		reader = m.m5a
 	}
 	code, body := reader.get(t, "/api/v1/streams/"+name+"/dvr")
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var in api.DVRInfo
-	require.NoError(t, json.Unmarshal(body, &in), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &in), "%s", e2eShow(body))
 	return in
 }
 
@@ -230,7 +230,7 @@ func (m *m62) raw(t *testing.T, u string) m5aResp {
 func (m *m62) body(t *testing.T, u string) []byte {
 	t.Helper()
 	r := m.mediaGet(t, u)
-	require.Equal(t, http.StatusOK, r.code, "%s: %s", u, r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s: %s", e2eScrub(u), e2eShow(r.body))
 	return r.body
 }
 
@@ -305,7 +305,7 @@ func (e m62Entry) end() time.Time { return e.start.Add(e.dur) }
 func m62Entries(t *testing.T, body []byte) (hls.MediaPlaylist, []m62Entry) {
 	t.Helper()
 	p, err := hls.ParseMedia(body)
-	require.NoError(t, err, "%s", body)
+	require.NoError(t, err, "%s", e2eShow(body))
 	var (
 		out []m62Entry
 		cur m62Entry
@@ -330,7 +330,7 @@ func m62Entries(t *testing.T, body []byte) (hls.MediaPlaylist, []m62Entry) {
 			cur = m62Entry{}
 		}
 	}
-	require.Len(t, out, len(p.Segments), "%s", body)
+	require.Len(t, out, len(p.Segments), "%s", e2eShow(body))
 	for i := range out {
 		s := p.Segments[i]
 		e := &out[i]
@@ -375,7 +375,7 @@ func m62Discs(es []m62Entry) int {
 func m62Periods(t *testing.T, body []byte) int {
 	t.Helper()
 	mpd, err := dash.Parse(body)
-	require.NoError(t, err, "%s", body)
+	require.NoError(t, err, "%s", e2eShow(body))
 	return len(mpd.Periods)
 }
 
@@ -696,7 +696,7 @@ func TestM62Range(t *testing.T) {
 
 	// No dur: a 302 to the same path with dur, which is conform.
 	r := m.raw(t, m.dvrURL(m62Name, "index.m3u8", fmt.Sprintf("from=%d", from.Unix())))
-	require.Equal(t, http.StatusFound, r.code, "%s", r.body)
+	require.Equal(t, http.StatusFound, r.code, "%s", e2eShow(r.body))
 	loc, err := url.Parse(r.header.Get("Location"))
 	require.NoError(t, err)
 	assert.Equal(t, "/dvr/"+m62Name+"/index.m3u8", loc.Path)
@@ -1111,7 +1111,7 @@ func TestM62Toggle(t *testing.T) {
 	before := rd.bytes.Load()
 	m5aUntil(t, m62Wait, func() bool { return rd.bytes.Load() > before }, "the HTTP-TS client still gets bytes")
 	if rd.ended() {
-		assert.Fail(t, "the HTTP-TS client's stream ended", "%v", rd.err)
+		assert.Fail(t, "the HTTP-TS client's stream ended", "%v", e2eShow(rd.err))
 	}
 	r.waitFor(t, "recording.started", m62Name, 2)
 	var seq []string
@@ -1222,7 +1222,7 @@ func TestM62Protected(t *testing.T) {
 	for _, f := range []string{"index.m3u8", "index.mpd"} {
 		m62Conform(t, m.dvrURL(m62Name, f, "token="+tok), false, false, false)
 		r := m.raw(t, m.dvrURL(m62Name, f, from+"&token="+tok))
-		require.Equal(t, http.StatusFound, r.code, "%s: %s", f, r.body)
+		require.Equal(t, http.StatusFound, r.code, "%s: %s", f, e2eShow(r.body))
 		loc, err := url.Parse(r.header.Get("Location"))
 		require.NoError(t, err)
 		assert.True(t, loc.Query().Get("token") == tok, "the 302 keeps the token (neither value is printed)")
@@ -1392,7 +1392,7 @@ func m62FFmpeg(t *testing.T, ffmpeg string, args ...string) (packets map[int]int
 		}
 		idx, _, _ := strings.Cut(line, ",")
 		n, cerr := strconv.Atoi(strings.TrimSpace(idx))
-		require.NoError(t, cerr, "a framecrc line: %q", line)
+		require.NoError(t, cerr, "a framecrc line: %q", e2eShow(line))
 		packets[n]++
 	}
 	return packets, errb.String(), err
@@ -1407,12 +1407,12 @@ func m62Sum(packets map[int]int) int {
 	return n
 }
 
-// m62Version is the first line of ffmpeg -version.
+// m62Version is the first line of ffmpeg -version, as e2eShow prints it.
 func m62Version(t *testing.T, ffmpeg string) string {
 	t.Helper()
 	out, _ := exec.CommandContext(t.Context(), ffmpeg, "-version").Output() //nolint:gosec // the test peer
 	line, _, _ := strings.Cut(string(out), "\n")
-	return line
+	return e2eShow(line)
 }
 
 // m62OneEpoch returns a range of 2 s inside one epoch of name's recording
@@ -1489,14 +1489,14 @@ func m62VLC(t *testing.T, vlc testpeer.Peer, u string) (last vlcStats, exited bo
 }
 
 // m62VLCErrors are the lines of a VLC log that report an error of the
-// input, the demuxers or the decoders: not the configure line, nor the
-// interfaces a headless VLC cannot load.
+// input, the demuxers or the decoders, each as e2eScrub prints it: not the
+// configure line, nor the interfaces a headless VLC cannot load.
 func m62VLCErrors(log string) []string {
 	var out []string
 	for _, line := range vlcLogLines(log, " error", "failed") {
 		if !strings.Contains(line, "configured with") && !strings.Contains(line, "interface") &&
 			!strings.Contains(line, "directory-extractor") {
-			out = append(out, line)
+			out = append(out, e2eScrub(line))
 		}
 	}
 	return out

@@ -176,7 +176,7 @@ func m5c2aDecoded(t *testing.T, what string, r m5c2aRun) {
 		assert.NotEqual(t, "0", m[2], "%s: audio received", what)
 	}
 	assert.NotContains(t, strings.ToLower(r.stderr), "corrupt", what)
-	t.Logf("%s: %d frames, %v of output, %s, in %v", what, frames, time.Duration(us)*time.Microsecond, m, r.took.Round(time.Millisecond))
+	t.Logf("%s: %d frames, %v of output, %s, in %v", what, frames, time.Duration(us)*time.Microsecond, e2eShow(m), r.took.Round(time.Millisecond))
 }
 
 // m5c2aRefusedRun requires a run of ffmpeg that was refused before it read
@@ -358,9 +358,9 @@ func TestM5c2aSRTFFmpeg(t *testing.T) {
 	edited.Outputs.SRTPassphrase = m5c2aNewPass
 	answer := m.m5c2aPut(t, edited)
 	row.edited()
-	require.Equal(t, http.StatusOK, answer.code, "%s", answer.body)
+	require.Equal(t, http.StatusOK, answer.code, "%s", e2eShow(answer.body))
 	var outcome stream.Outcome
-	require.NoError(t, json.Unmarshal(answer.body, &outcome), "%s", answer.body)
+	require.NoError(t, json.Unmarshal(answer.body, &outcome), "%s", e2eShow(answer.body))
 	assert.Equal(t, "outputs", outcome.Applied)
 	// The answer to the write that set it does not show it.
 	assert.NotContains(t, string(answer.body), m5c2aNewPass)
@@ -452,7 +452,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	// What both roles are shown.
 	for _, who := range []*m5a{m, eye} {
 		code, body := who.get(t, "/api/v1/streams/cam")
-		require.Equal(t, http.StatusOK, code, "%s", body)
+		require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 		clean("GET cam as "+who.user, string(body))
 		var shown spec.Stream
 		require.NoError(t, json.Unmarshal(body, &shown))
@@ -465,7 +465,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 		clean("GET streams as "+who.user, string(body))
 		for _, q := range []string{"?secrets=1", "?secrets=1&x=1"} {
 			code, body = who.get(t, "/api/v1/streams/cam"+q)
-			assert.Equal(t, http.StatusBadRequest, code, "GET cam%s as %s: %s", q, who.user, body)
+			assert.Equal(t, http.StatusBadRequest, code, "GET cam%s as %s: %s", q, who.user, e2eShow(body))
 			clean("GET cam"+q+" as "+who.user, string(body))
 		}
 	}
@@ -484,7 +484,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	require.NoError(t, err)
 	resp := m.do(t, http.MethodPut, "/api/v1/streams/cam", body, "Content-Type", "application/json", "If-Match", etag)
 	row.edited()
-	require.Equal(t, http.StatusOK, resp.code, "%s", resp.body)
+	require.Equal(t, http.StatusOK, resp.code, "%s", e2eShow(resp.body))
 	var put struct {
 		Stream  spec.Stream `json:"stream"`
 		Applied string      `json:"applied"`
@@ -698,7 +698,7 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 			for _, path := range paths {
 				r := who.do(t, http.MethodGet, path, nil)
 				if !strings.HasPrefix(path, "/debug/pprof/") {
-					assert.Less(t, r.code, 500, "GET %s as %s: %s", path, who.user, r.body)
+					assert.Less(t, r.code, 500, "GET %s as %s: %s", path, who.user, e2eShow(r.body))
 				}
 				what := "GET " + path + " as " + who.user
 				if path == "/api/v1/config" && who == m {
@@ -725,7 +725,7 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 			if who == eye {
 				want = http.StatusForbidden
 			}
-			assert.Equal(t, want, r.code, "the PUT of %s as %s: %s", c.name, who.user, r.body)
+			assert.Equal(t, want, r.code, "the PUT of %s as %s: %s", c.name, who.user, e2eShow(r.body))
 			clean("the answer to the PUT of "+c.name+" as "+who.user, string(r.body), all)
 			if c.name == "ghost" && who == m {
 				assert.Contains(t, string(r.body), m5c2aMaskText, "the 422 says why")

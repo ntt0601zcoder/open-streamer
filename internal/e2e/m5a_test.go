@@ -451,13 +451,13 @@ func (m *m5a) put(t *testing.T, sp spec.Stream) (code int, applied string) {
 	require.NoError(t, err)
 	r := m.do(t, http.MethodPut, "/api/v1/streams/"+sp.Name, body, "Content-Type", "application/json")
 	if r.code != http.StatusOK && r.code != http.StatusCreated {
-		t.Logf("PUT %s: %d %s", sp.Name, r.code, r.body)
+		t.Logf("PUT %s: %d %s", sp.Name, r.code, e2eShow(r.body))
 		return r.code, ""
 	}
 	var res struct {
 		Applied string `json:"applied"`
 	}
-	require.NoError(t, json.Unmarshal(r.body, &res), "%s", r.body)
+	require.NoError(t, json.Unmarshal(r.body, &res), "%s", e2eShow(r.body))
 	return r.code, res.Applied
 }
 
@@ -465,7 +465,7 @@ func (m *m5a) put(t *testing.T, sp spec.Stream) (code int, applied string) {
 func (m *m5a) del(t *testing.T, name string) {
 	t.Helper()
 	r := m.do(t, http.MethodDelete, "/api/v1/streams/"+name, nil)
-	require.Equal(t, http.StatusNoContent, r.code, "DELETE %s: %s", name, r.body)
+	require.Equal(t, http.StatusNoContent, r.code, "DELETE %s: %s", name, e2eShow(r.body))
 }
 
 // configText is the config in force as the editor's GET returns it, and its
@@ -473,7 +473,7 @@ func (m *m5a) del(t *testing.T, name string) {
 func (m *m5a) configText(t *testing.T) (text, etag string) {
 	t.Helper()
 	r := m.do(t, http.MethodGet, "/api/v1/config", nil)
-	require.Equal(t, http.StatusOK, r.code, "%s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
 	return string(r.body), r.header.Get("ETag")
 }
 
@@ -483,9 +483,9 @@ func (m *m5a) putConfig(t *testing.T, text, etag string) (code int, res api.Appl
 	t.Helper()
 	r := m.putConfigRaw(t, text, etag)
 	if r.code == http.StatusOK {
-		require.NoError(t, json.Unmarshal(r.body, &res), "%s", r.body)
+		require.NoError(t, json.Unmarshal(r.body, &res), "%s", e2eShow(r.body))
 	} else {
-		t.Logf("PUT config: %d %s", r.code, r.body)
+		t.Logf("PUT config: %d %s", r.code, e2eShow(r.body))
 	}
 	return r.code, res
 }
@@ -517,9 +517,9 @@ func (m *m5a) handEdit(t *testing.T, edit func(string) string) {
 func (m *m5a) reload(t *testing.T) api.ApplyResult {
 	t.Helper()
 	r := m.do(t, http.MethodPost, "/api/v1/reload", nil)
-	require.Equal(t, http.StatusOK, r.code, "reload: %s", r.body)
+	require.Equal(t, http.StatusOK, r.code, "reload: %s", e2eShow(r.body))
 	var res api.ApplyResult
-	require.NoError(t, json.Unmarshal(r.body, &res), "%s", r.body)
+	require.NoError(t, json.Unmarshal(r.body, &res), "%s", e2eShow(r.body))
 	return res
 }
 
@@ -527,9 +527,9 @@ func (m *m5a) reload(t *testing.T) api.ApplyResult {
 func (m *m5a) configStatus(t *testing.T) api.ConfigStatus {
 	t.Helper()
 	code, body := m.get(t, "/api/v1/config/status")
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var st api.ConfigStatus
-	require.NoError(t, json.Unmarshal(body, &st), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &st), "%s", e2eShow(body))
 	return st
 }
 
@@ -537,9 +537,9 @@ func (m *m5a) configStatus(t *testing.T) api.ConfigStatus {
 func (m *m5a) status(t *testing.T, name string) stream.Status {
 	t.Helper()
 	code, body := m.get(t, "/api/v1/streams/"+name+"/status")
-	require.Equal(t, http.StatusOK, code, "status of %s: %s", name, body)
+	require.Equal(t, http.StatusOK, code, "status of %s: %s", name, e2eShow(body))
 	var st stream.Status
-	require.NoError(t, json.Unmarshal(body, &st), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &st), "%s", e2eShow(body))
 	return st
 }
 
@@ -547,7 +547,7 @@ func (m *m5a) status(t *testing.T, name string) stream.Status {
 func (m *m5a) scrape(t *testing.T) []metricstest.Sample {
 	t.Helper()
 	code, body := m.get(t, "/metrics")
-	require.Equal(t, http.StatusOK, code, "%s", body)
+	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	samples, err := metricstest.Parse(bytes.NewReader(body))
 	require.NoError(t, err)
 	return samples
@@ -1218,7 +1218,7 @@ func (r *m5aRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Time) 
 		case s := <-ch:
 			r.segs[f.name] = s
 			t.Logf("%s: the %s reader ended %v after the edit: %v", r.name, f.name,
-				s.at.Sub(r.edits[len(r.edits)-1]).Round(time.Millisecond), s.err)
+				s.at.Sub(r.edits[len(r.edits)-1]).Round(time.Millisecond), e2eShow(s.err))
 		case <-time.After(max(time.Until(at), 0)):
 			require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends once %s is off", r.name, f.name, out)
 		}
@@ -1315,7 +1315,7 @@ func (r *m5aRow) end(t *testing.T, except ...stream.Output) {
 			}
 		case stream.OutHLS, stream.OutDASH:
 		}
-		require.True(t, running, "%s: the %s reader ended by itself before the DELETE (error: %v)", r.name, out, r.endErr[string(out)])
+		require.True(t, running, "%s: the %s reader ended by itself before the DELETE (error: %v)", r.name, out, e2eShow(r.endErr[string(out)]))
 	}
 	r.last = r.counters(t)
 	r.m.del(t, r.name)
@@ -1614,7 +1614,7 @@ func TestM5aEveryOutput(t *testing.T) {
 	var list struct {
 		Streams []spec.Stream `json:"streams"`
 	}
-	require.NoError(t, json.Unmarshal(body, &list), "%s", body)
+	require.NoError(t, json.Unmarshal(body, &list), "%s", e2eShow(body))
 	require.Len(t, list.Streams, 2)
 	assert.Equal(t, "cam", list.Streams[0].Name)
 	assert.Equal(t, "sink", list.Streams[1].Name)
@@ -1814,7 +1814,7 @@ func (o *m5aOther) end(t *testing.T) {
 	assert.Zero(t, st.Restarts+st.Rebuilds)
 	select {
 	case c := <-o.rtmp:
-		require.Fail(t, "other's player ended by itself", "%v", c.err)
+		require.Fail(t, "other's player ended by itself", "%v", e2eShow(c.err))
 	default:
 	}
 	o.m.del(t, "other")
@@ -1883,7 +1883,7 @@ func TestM5aConfigPut(t *testing.T) {
 	m5aSleepUntil(r.start.Add(m5aEdit))
 	resp := m.putConfigRaw(t, edited, etag)
 	r.edited()
-	require.Equal(t, http.StatusOK, resp.code, "%s", resp.body)
+	require.Equal(t, http.StatusOK, resp.code, "%s", e2eShow(resp.body))
 	var res api.ApplyResult
 	require.NoError(t, json.Unmarshal(resp.body, &res))
 	assert.Equal(t, []stream.Outcome{{Name: "cam", Applied: "outputs"}, {Name: "other", Applied: "unchanged"}, {Name: "sink", Applied: "unchanged"}}, res.Streams)
@@ -1904,7 +1904,7 @@ func TestM5aConfigPut(t *testing.T) {
 	assert.Equal(t, http.StatusPreconditionRequired, code, "no If-Match")
 	bad := m5aOnce(t, edited, "      rtsp: false\n", "      rtsp: false\n      rtsps: true\n")
 	resp = m.putConfigRaw(t, bad, res.ETag)
-	assert.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", resp.body)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", e2eShow(resp.body))
 	assert.Contains(t, string(resp.body), "rtsps", "the unknown key is listed")
 	assert.Equal(t, editedFile, m.fileText(t), "the file is untouched")
 	now, nowTag := m.configText(t)
@@ -1943,7 +1943,7 @@ func TestM5aReload(t *testing.T) {
 	time.Sleep(time.Second)
 	select {
 	case c := <-r.raw[stream.OutSRT]:
-		require.Fail(t, "cam's SRT reader ended before the reload", "%v", c.err)
+		require.Fail(t, "cam's SRT reader ended before the reload", "%v", e2eShow(c.err))
 	default:
 	}
 	assert.True(t, m.status(t, "cam").Outputs.SRT, "cam still serves SRT before the reload")
@@ -1982,7 +1982,7 @@ func TestM5aReload(t *testing.T) {
 	before := gens()
 	m.handEdit(t, func(text string) string { return text + "streams: [\n" })
 	resp := m.do(t, http.MethodPost, "/api/v1/reload", nil)
-	assert.Equal(t, http.StatusBadRequest, resp.code, "%s", resp.body)
+	assert.Equal(t, http.StatusBadRequest, resp.code, "%s", e2eShow(resp.body))
 	assert.Equal(t, before, gens(), "every stream keeps its generation")
 	st = m.configStatus(t)
 	assert.NotEmpty(t, st.LastReloadError, "config/status has last_reload_error")
@@ -2040,7 +2040,7 @@ func TestM5aHandEditThenWrite(t *testing.T) {
 		}
 	}
 	for i, resp := range writes() {
-		assert.Equal(t, http.StatusConflict, resp.code, "write %d: %s", i, resp.body)
+		assert.Equal(t, http.StatusConflict, resp.code, "write %d: %s", i, e2eShow(resp.body))
 		assert.Contains(t, string(resp.body), `"config_changed"`, "write %d", i)
 	}
 	assert.Equal(t, byHand, m.fileText(t), "the file still holds the hand edit, byte for byte")
@@ -2060,9 +2060,9 @@ func TestM5aHandEditThenWrite(t *testing.T) {
 	body, err := json.Marshal(b)
 	require.NoError(t, err)
 	resp := m.do(t, http.MethodPut, "/api/v1/streams/b", body, "Content-Type", "application/json")
-	assert.Equal(t, http.StatusCreated, resp.code, "%s", resp.body)
+	assert.Equal(t, http.StatusCreated, resp.code, "%s", e2eShow(resp.body))
 	resp = m.do(t, http.MethodDelete, "/api/v1/streams/cam", nil)
-	assert.Equal(t, http.StatusNoContent, resp.code, "%s", resp.body)
+	assert.Equal(t, http.StatusNoContent, resp.code, "%s", e2eShow(resp.body))
 	text, etag = m.configText(t)
 	code, _ = m.putConfig(t, text+"# Sent over the API.\n", etag)
 	assert.Equal(t, http.StatusOK, code)
@@ -2321,14 +2321,14 @@ func TestM5aNoSecretsLeak(t *testing.T) {
 		if who == eye {
 			want = http.StatusForbidden
 		}
-		assert.Equal(t, want, resp.code, "the PUT of a taken listen input as %s: %s", who.user, resp.body)
+		assert.Equal(t, want, resp.code, "the PUT of a taken listen input as %s: %s", who.user, e2eShow(resp.body))
 		clean("the answer to a PUT of a taken listen input as "+who.user, string(resp.body), all)
 		resp = who.do(t, http.MethodPut, "/api/v1/streams/cam3", badBody, "Content-Type", "application/json")
 		want = http.StatusUnprocessableEntity
 		if who == eye {
 			want = http.StatusForbidden
 		}
-		assert.Equal(t, want, resp.code, "the PUT of a bad URL as %s: %s", who.user, resp.body)
+		assert.Equal(t, want, resp.code, "the PUT of a bad URL as %s: %s", who.user, e2eShow(resp.body))
 		clean("the answer to a PUT of a bad URL as "+who.user, string(resp.body), all)
 	}
 	st := m.status(t, "cam2")
@@ -2345,11 +2345,11 @@ func TestM5aNoSecretsLeak(t *testing.T) {
 	require.NotEmpty(t, logs)
 	for line := range strings.SplitSeq(strings.TrimSuffix(logs, "\n"), "\n") {
 		var rec map[string]any
-		if !assert.NoError(t, json.Unmarshal([]byte(line), &rec), "a log line is one JSON object: %s", line) {
+		if !assert.NoError(t, json.Unmarshal([]byte(line), &rec), "a log line is one JSON object: %s", e2eShow(line)) {
 			continue
 		}
 		for _, key := range []string{"time", "level", "msg"} {
-			assert.Contains(t, rec, key, line)
+			assert.Contains(t, rec, key, e2eShow(line))
 		}
 	}
 
@@ -2439,7 +2439,7 @@ func TestM5aRoles(t *testing.T) {
 	} {
 		assert.Equal(t, http.StatusForbidden, eye.do(t, c.method, c.path, c.body, c.hdr...).code, "the viewer: %s %s", c.method, c.path)
 		resp := m.do(t, c.method, c.path, c.body, c.hdr...)
-		assert.Equal(t, c.want, resp.code, "the editor: %s %s: %.200s", c.method, c.path, resp.body)
+		assert.Equal(t, c.want, resp.code, "the editor: %s %s: %.200s", c.method, c.path, e2eShow(resp.body))
 	}
 	// ?secrets=1 is gone: a 400 for both.
 	for _, path := range []string{"/api/v1/streams/cam?secrets=1", "/api/v1/streams?secrets=1"} {
@@ -2463,7 +2463,7 @@ func TestM5aRoles(t *testing.T) {
 		{http.MethodPut, "/api/v1/config", []byte(text)},
 	} {
 		resp := m5aDo(t, c.method, api1+c.path, m5aEditor, m5aEditorPW, c.body, "Content-Type", "application/json")
-		assert.Equal(t, http.StatusBadRequest, resp.code, "%s %s without X-Requested-By: %s", c.method, c.path, resp.body)
+		assert.Equal(t, http.StatusBadRequest, resp.code, "%s %s without X-Requested-By: %s", c.method, c.path, e2eShow(resp.body))
 	}
 	assert.Equal(t, "running", m.running(t, "cam").State)
 
@@ -2479,7 +2479,7 @@ func TestM5aRoles(t *testing.T) {
 	// One that leaves no editor is refused.
 	text, etag = ops.configText(t)
 	resp := ops.putConfigRaw(t, m5aOnce(t, text, "role: editor", "role: viewer"), etag)
-	assert.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", resp.body)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", e2eShow(resp.body))
 	assert.Equal(t, http.StatusOK, ops.do(t, http.MethodGet, "/api/v1/config", nil).code, "the editor is still one")
 
 	// The media listener serves /live/ without credentials and has no API.
