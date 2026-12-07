@@ -1145,8 +1145,8 @@ m5c2a_test.go	m5c2aDecoded	func	srt_test.go	srtDecoded
 m5c2a_test.go	m5c2aRefusedRun	func	srt_test.go	refusedRun
 m5c2a_test.go	m5c2aLine	func	srt_test.go	srtLine
 m5c2a_test.go	m5a.m5c2aSRTURL	method	srt_test.go	harness.srtPassURL
-m5c2a_test.go	TestM5c2aSRTFFmpeg	func	srt_test.go	TestSRTPassphraseFFmpeg
-m5c2a_test.go	TestM5c2aPlayers	func	srt_test.go	TestSRTPassphrasePlayers
+m5c2a_test.go	TestM5c2aSRTFFmpeg	func	srt_test.go	TestSRTOutputPassphraseFFmpeg
+m5c2a_test.go	TestM5c2aPlayers	func	srt_test.go	TestSRTOutputPassphrasePlayers
 m5c2b_test.go	m5c2bPeer	const	srtp_test.go	srtpPeer
 m5c2b_test.go	m5c2bSpan	const	srtp_test.go	srtpSpan
 m5c2b_test.go	m5c2bFrames	const	srtp_test.go	srtpFrames
