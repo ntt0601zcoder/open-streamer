@@ -336,11 +336,12 @@ func TestConsoleSmoke(t *testing.T) {
 	// The config the suite reads over the API holds the VOD mounts and the
 	// input URLs (fixtures, scratch), so a failing spec may print them.
 	paths := []string{checkout, work, confDir, assets, dvr, e2eFixtures(), e2eScratch()}
+	// The site's absolute path only: a relative value (site, say) would
+	// match ordinary text.
 	if siteDir != "" {
 		if abs, err := filepath.Abs(siteDir); err == nil {
 			paths = append(paths, abs)
 		}
-		paths = append(paths, siteDir)
 	}
 	for _, p := range paths {
 		hidden[p] = "<a host path>"

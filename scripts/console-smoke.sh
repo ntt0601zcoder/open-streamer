@@ -43,8 +43,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 VERSION=$(awk '$1 == "version" { print $2; exit }' internal/console/console.lock)
-case "$VERSION" in
-v[0-9]*)
+# A release is osconsolesync's finalRE, as in ci.yml: an rc lock is not one.
+KIND=build
+if printf '%s\n' "$VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+	KIND=release
+fi
+case "$KIND" in
+release)
 	echo "console-smoke: console.lock is release $VERSION: the embedded site is served"
 	unset OS_CONSOLE_SMOKE_SITE
 	;;
