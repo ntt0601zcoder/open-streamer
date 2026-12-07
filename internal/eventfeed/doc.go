@@ -3,9 +3,9 @@
 //
 // Never blocking. Feed.Handle is called on the bus's goroutine. It holds Feed.mu, a leaf lock,
 // for a copy into the ring and one select … default send per matching subscriber, and never
-// waits: a subscriber whose live buffer (Buffer frames) is full is cut, which closes its
-// buffer, removes it and counts one overflow. A cut subscriber still reads what its buffer took,
-// then its Next is false; the client resumes from the last ID it read. The package starts no
+// waits: a subscriber whose live buffer (Buffer frames) is full is cut, which ends it, removes
+// it and counts one overflow. Its Next is false at once from then on, and what its buffer held
+// is never delivered; the client resumes from the last ID it read. The package starts no
 // goroutine.
 //
 // Resuming. An event ID is "<boot>-<seq>" (internal/events), split at its last "-". The ring

@@ -188,8 +188,10 @@ func TestFeedNeverBlocks(t *testing.T) {
 	handleRange(f, "b", 10000)
 	require.Less(t, time.Since(start), time.Second, "10 000 Handles with a sub never read")
 
-	// The sub keeps what its buffer took, then ends.
-	assert.Equal(t, seqIDs(1, Buffer), ids(t, s, Buffer))
+	// Cut once its buffer was full: it has ended, and what the buffer held
+	// is never delivered, now or after more events.
+	endsNow(t, s)
+	handleRange(f, "b", 3)
 	endsNow(t, s)
 	assert.Equal(t, uint64(1), f.overflowCount())
 	assert.Equal(t, 0, f.subscriberCount(), "the cut sub is removed")
@@ -394,55 +396,125 @@ func TestFeedOverflowFreesASlot(t *testing.T) {
 	}
 }
 
-func TestFeedNextContext(t *testing.T) {
-	f := New()
-	defer f.Close()
-	handleRange(f, "b", 3)
-	s, err := f.Subscribe("ann", all, "b-1") // replays b-2, b-3
-	require.NoError(t, err)
-	defer s.Close()
-	handle(f, ev("b", 4, typStarted))
+func TestFeedNextCtx(t *testing.T) {
+	t.Run("a cancelled ctx takes no frame", func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		s, err := f.Subscribe("ann", all, "")
+		require.NoError(t, err)
+		defer s.Close()
+		handleRange(f, "b", 3) // three frames buffered
 
-	ended, cancel := context.WithCancel(t.Context())
-	cancel()
-	// An ended context consumes no frame, from the replay or the buffer.
-	for range 3 {
-		_, ok := s.Next(ended)
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, ok := s.Next(cancelled)
 		require.False(t, ok)
-	}
-	assert.Equal(t, "b-2", mustNext(t, s).ID)
-	_, ok := s.Next(ended)
-	require.False(t, ok)
-	assert.Equal(t, "b-3", mustNext(t, s).ID)
-	_, ok = s.Next(ended)
-	require.False(t, ok)
-	assert.Equal(t, "b-4", mustNext(t, s).ID)
+		assert.Equal(t, "b-1", mustNext(t, s).ID)
+	})
 
-	// A Next that waits ends with its context and loses nothing.
-	waiting, stop := context.WithCancel(t.Context())
-	got := make(chan bool, 1)
-	go func() {
-		_, ok := s.Next(waiting)
-		got <- ok
-	}()
-	stop()
-	require.False(t, <-got)
-	handle(f, ev("b", 5, typStarted))
-	assert.Equal(t, "b-5", mustNext(t, s).ID)
+	t.Run("after the feed's Close, false within 10 ms", func(t *testing.T) {
+		f := New()
+		s, err := f.Subscribe("ann", all, "")
+		require.NoError(t, err)
+		defer s.Close()
+		handleRange(f, "b", 3)
+		f.Close()
+		start := time.Now()
+		_, ok := s.Next(context.Background())
+		require.False(t, ok)
+		assert.Less(t, time.Since(start), 10*time.Millisecond)
+	})
 
-	// A Next that waits wakes on a Handle.
-	woke := make(chan Frame, 1)
-	go func() {
-		fr, _ := s.Next(context.Background())
-		woke <- fr
-	}()
-	handle(f, ev("b", 6, typStarted))
-	select {
-	case fr := <-woke:
-		assert.Equal(t, "b-6", fr.ID)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Next did not wake on a Handle")
-	}
+	t.Run("the snapshot and the buffer, one frame per live call", func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		handleRange(f, "b", 3)
+		s, err := f.Subscribe("ann", all, "b-1") // replays b-2, b-3
+		require.NoError(t, err)
+		defer s.Close()
+		handle(f, ev("b", 4, typStarted))
+
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		for _, want := range []string{"b-2", "b-3", "b-4"} {
+			for range 3 {
+				_, ok := s.Next(ended)
+				require.False(t, ok)
+			}
+			assert.Equal(t, want, mustNext(t, s).ID)
+		}
+	})
+
+	t.Run("a waiting Next ends with its ctx and loses nothing", func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		s, err := f.Subscribe("ann", all, "")
+		require.NoError(t, err)
+		defer s.Close()
+		waiting, stop := context.WithCancel(t.Context())
+		got := make(chan bool, 1)
+		go func() {
+			_, ok := s.Next(waiting)
+			got <- ok
+		}()
+		stop()
+		require.False(t, <-got)
+		handle(f, ev("b", 1, typStarted))
+		assert.Equal(t, "b-1", mustNext(t, s).ID)
+	})
+
+	t.Run("a waiting Next wakes on a Handle", func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		s, err := f.Subscribe("ann", all, "")
+		require.NoError(t, err)
+		defer s.Close()
+		woke := make(chan Frame, 1)
+		go func() {
+			fr, _ := s.Next(context.Background())
+			woke <- fr
+		}()
+		handle(f, ev("b", 1, typStarted))
+		select {
+		case fr := <-woke:
+			assert.Equal(t, "b-1", fr.ID)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Next did not wake on a Handle")
+		}
+	})
+
+	t.Run("concurrent Nexts share the frames", func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		handleRange(f, "b", 100)
+		s, err := f.Subscribe("ann", all, "b-0") // replays b-1 … b-100
+		require.NoError(t, err)
+		defer s.Close()
+		handle(f, ev("b", 101, typStarted))
+		var mu sync.Mutex
+		seen := map[string]int{}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for {
+					ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+					fr, ok := s.Next(ctx)
+					cancel()
+					if !ok {
+						return
+					}
+					mu.Lock()
+					seen[fr.ID]++
+					mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+		assert.Len(t, seen, 101)
+		for id, n := range seen {
+			assert.Equal(t, 1, n, id)
+		}
+	})
 }
 
 func TestFeedSubClose(t *testing.T) {

@@ -56,15 +56,18 @@ type Feed struct {
 	overflows uint64
 }
 
-// Sub is one subscription. Next is called from one goroutine at a time; Close from any.
+// Sub is one subscription. Next, Close, the feed's Handle and the feed's Close may be called
+// from different goroutines.
 type Sub struct {
 	f     *Feed
 	user  string
 	match func(events.Type) bool
-	first []Frame       // the reset and the replay, drained before ch; Next's alone
-	ch    chan Frame    // the live buffer; closed when the sub is cut
-	done  chan struct{} // closed by Close or the feed's Close: Next is false at once
+	ch    chan Frame    // the live buffer; never closed
+	done  chan struct{} // closed once when the sub ends: cut, Close or the feed's Close
 	once  sync.Once
+
+	mu    sync.Mutex // a leaf lock, never held with Feed.mu or while Next waits
+	first []Frame    // the reset and the replay, drained before ch
 }
 
 // New returns an empty feed. It starts no goroutine.
@@ -128,8 +131,8 @@ func (f *Feed) Handle(ev events.Event, body []byte) {
 		select {
 		case s.ch <- fr:
 		default:
-			// Cut: its Next reads what the buffer took, then is false.
-			close(s.ch)
+			// Cut: it has ended, and what its buffer holds is never delivered.
+			s.end()
 			f.remove(s)
 			f.overflows++
 		}
@@ -247,42 +250,61 @@ func (f *Feed) overflowCount() uint64 {
 // end closes done, once.
 func (s *Sub) end() { s.once.Do(func() { close(s.done) }) }
 
-// Next returns the next frame: the reset, then the replay snapshot, then the live buffer,
-// waiting for one. It is false in two cases:
-//   - ctx has ended. No frame is consumed: one that was pending stays for the next Next on a
-//     live context, so a frame is never dropped while the subscription is live.
-//   - The subscription has ended: closed, or the feed closed, at once, with any frame not yet
-//     read never delivered; cut as a slow consumer, once it has read what its buffer took. From
-//     then on Next is false at once, even on a live context.
+// Next returns the next frame: the reset, then the replay snapshot, then the live buffer. Its
+// contract, which api.streamEvents relies on:
+//  1. It blocks until a frame is ready, ctx is done, or the Sub has ended.
+//  2. When it returns false because ctx is done, it has taken no frame: the next call with a
+//     live ctx returns that frame.
+//  3. Once the Sub has ended (cut as a slow consumer, the feed's Close or Close), every Next
+//     returns false at once, even with a live ctx, and never returns true again; what was not
+//     yet read is never delivered. While the Sub is open and ctx is live, Next never returns
+//     false.
+//  4. If ctx is already done when Next is called, it returns false before taking anything from
+//     the snapshot or the live buffer.
+//  5. Close is idempotent, and Next, Close, the feed's Handle and the feed's Close are safe to
+//     call from different goroutines.
 //
-// A ctx that ends while a frame arrives may still return that frame.
+// A frame that arrives as ctx ends may still be returned (true): it is never lost.
 func (s *Sub) Next(ctx context.Context) (Frame, bool) {
-	select {
-	case <-s.done:
-		return Frame{}, false
-	default:
-	}
-	if ctx.Err() != nil {
+	if s.ended() || ctx.Err() != nil {
 		return Frame{}, false
 	}
+	s.mu.Lock()
 	if len(s.first) > 0 {
 		fr := s.first[0]
 		s.first[0] = Frame{}
 		s.first = s.first[1:]
+		s.mu.Unlock()
 		return fr, true
 	}
+	s.mu.Unlock()
 	select {
 	case <-s.done:
 		return Frame{}, false
 	case <-ctx.Done():
 		return Frame{}, false
-	case fr, ok := <-s.ch:
-		return fr, ok
+	case fr := <-s.ch:
+		// The select picks at random among ready cases: an end that came
+		// first wins, so nothing is returned after it.
+		if s.ended() {
+			return Frame{}, false
+		}
+		return fr, true
 	}
 }
 
-// Close ends the subscription and frees its slot; Next is false at once. It may be called more
-// than once, and after the sub was cut or the feed closed.
+// ended reports whether the sub has ended.
+func (s *Sub) ended() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// Close ends the subscription and frees its slot; every Next is false at once. It may be called
+// more than once, and after the sub was cut or the feed closed.
 func (s *Sub) Close() {
 	s.end()
 	s.f.mu.Lock()
