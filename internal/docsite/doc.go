@@ -12,22 +12,26 @@
 //     <section>/<page>.md, in one of the site's seven sections. Every section has its _index.md.
 //   - An image is an .svg or a .png file, anywhere. A PNG file starts with the PNG signature. An
 //     SVG file can be opened on its own, where no page's policy applies, so it is held to a list:
-//     UTF-8 text with no control character, declared as nothing else; one svg element, well-formed,
-//     holding only the static elements and the attributes the builder lists (shapes, text, groups,
-//     markers, gradients, clips and a style), all in the SVG namespace; no script, no on… attribute,
-//     no javascript:, no foreignObject, no processing instruction, no DOCTYPE, no entity, no
-//     character reference and no backslash; and every href and CSS url() names the file's own
-//     "#id", with no @import and no image-set().
+//     UTF-8 text with no control character, declared as nothing else; one svg element, well-formed
+//     as a browser reads it (no attribute twice on an element, white space between attributes),
+//     holding only the static elements the builder lists (shapes, text, groups, markers, gradients,
+//     clips and a style), each in the SVG namespace, with only the attributes it lists, which carry
+//     no prefix or the xlink: or xml: one; no script, no on… attribute, no javascript:, no
+//     foreignObject, no processing instruction, no DOCTYPE, no entity declaration (the five
+//     entities of XML itself, such as &amp; and &lt;, are allowed), no character reference and no
+//     backslash; and every href and every CSS url(), src() and image() names the file's own "#id",
+//     with no @import and no image-set().
 //   - No other file, no dot file and no dot directory.
 //   - Every directory and file name is a slug, ^[a-z0-9]+(-[a-z0-9]+)*$, except index.md, _index.md
 //     and a release page, which is named after its tag.
 //
 // A page opens with a front matter block, YAML between two --- lines, decoded strictly: one
 // document, with only the keys title, description, type, weight, audience, stub, edit, version and
-// date, each once and of its kind. The title, the description and a type the section allows are required. A release page
-// has a version equal to its file name, and a date unless it is the unreleased page. These are the
-// rules of the docs lint (docs/lint_test.go, R-DC4); both hold them on purpose, since the lint runs
-// without the builder and the builder reads sources the lint has not seen.
+// date, each once and of its kind. The title, the description and a type the section allows are
+// required. A release page has a version equal to its file name, and a date unless it is the
+// unreleased page. These are the rules of the docs lint (docs/lint_test.go, R-DC4); both hold them
+// on purpose, since the lint runs without the builder and the builder reads sources the lint has
+// not seen.
 //
 // # The site
 //
@@ -43,9 +47,11 @@
 // sources or an Extra file. A link to a missing page, file or anchor, out of the sources, starting
 // with a slash, with a path that is not written plainly (a trailing slash, "//", a needless "." or
 // ".."), or to an outside address that is not "https://" and a host fails the build, as does an
-// image that is not an .svg or .png file of the site. Every link the builder writes is relative, so one build
-// works under /docs/ and under any directory of GitHub Pages; the embedded 404.html alone, which
-// the server answers at any depth, links from EmbeddedRoot.
+// image that is not an .svg or .png file of the site. The scheme of an outside address is https in
+// any case ("HTTPS://" too), as pkg/markdown and a browser read it, and the address is written to
+// the page as the source has it. Every link the builder writes is relative, so one build works
+// under /docs/ and under any directory of GitHub Pages; the embedded 404.html alone, which the
+// server answers at any depth, links from EmbeddedRoot.
 //
 // The navigation comes from the front matter: the sections by their section page's weight and
 // title, each section's pages by weight and title. The audience key is checked and not shown: the

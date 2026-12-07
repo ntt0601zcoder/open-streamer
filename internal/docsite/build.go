@@ -300,7 +300,8 @@ func scheme(dest string) string {
 // resolve maps a link or image destination of the page from to the URL the built page uses, or
 // returns the rule it breaks. The renderer has dropped every scheme but http, https and mailto.
 //
-//   - An https address ("https://" and a host) is kept as it is; no other scheme may leave the site.
+//   - An https address ("https://" and a host; the scheme in any case, as pkg/markdown reads it) is
+//     kept as it is written; no other scheme may leave the site.
 //   - "#id" must be a heading of the page.
 //   - Anything else is a path relative to the page's source file, written plainly: to a page (its
 //     .md file, with an optional "#id" that must be one of its headings), to an image of the sources

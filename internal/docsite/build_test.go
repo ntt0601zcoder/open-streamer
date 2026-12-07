@@ -294,9 +294,10 @@ func TestBuildRewritesLinks(t *testing.T) {
 		require.Equal(t, testSVG, read(t, site, "how-to/img/a.svg"))
 
 		// A path may open with ./ and climb with ../; an https address may hold a port, a user and an
-		// IPv6 host.
+		// IPv6 host, and its scheme is https in any case, as it is to pkg/markdown and to a browser.
 		src, _ := plus("how-to/x.md", "[dot](./y.md), [dot up](./../reference/config.md#a), [port](https://example.net:8443/a), "+
-			"[v6](https://[2001:db8::1]/a), [ip](https://192.0.2.1/), [upper](https://Example.NET/A), [quote](https://example.net/it's)")
+			"[v6](https://[2001:db8::1]/a), [ip](https://192.0.2.1/), [upper](https://Example.NET/A), [quote](https://example.net/it's), "+
+			"[scheme](HTTPS://example.net/a), [mixed](hTTps://example.net/b), <HTTPS://example.net/c>")
 		x = mainOf(t, read(t, build(t, src, opt), "how-to/x/index.html"))
 		for _, want := range []string{
 			`<a href="../y/">dot</a>`,
@@ -306,6 +307,9 @@ func TestBuildRewritesLinks(t *testing.T) {
 			`<a href="https://192.0.2.1/">ip</a>`,
 			`<a href="https://Example.NET/A">upper</a>`,
 			`<a href="https://example.net/it&#39;s">quote</a>`,
+			`<a href="HTTPS://example.net/a">scheme</a>`,
+			`<a href="hTTps://example.net/b">mixed</a>`,
+			`<a href="HTTPS://example.net/c">HTTPS://example.net/c</a>`,
 		} {
 			require.Contains(t, x, want)
 		}
@@ -359,12 +363,39 @@ func TestBuildSVG(t *testing.T) {
 		"a comment in a style":  `<svg xmlns="http://www.w3.org/2000/svg"><style>rect{}<!-- c -->circle{}</style></svg>`,
 		"text beyond ASCII":     `<svg xmlns="http://www.w3.org/2000/svg"><text>café → 日本</text></svg>`,
 		"a comment at the ends": "<!-- a -->\n" + testSVG + "<!-- b -->\n",
+		// What a start tag may look like: a quote of the other kind in a value, white space around
+		// "=", before ">" and "/>", and line ends between the attributes.
+		"start tags": "<svg xmlns=\"http://www.w3.org/2000/svg\"\n\tviewBox = '0 0 10 10' >" +
+			"<g\n><rect aria-label='say \"x\"=' x=\"1\"\r\n\ty\t=\n\"2\" /><text aria-label=\"it's='a'b\">a</text><g/><g /></g></svg>\n",
+		// The same name on two elements, and a plain href beside an xlink:href, are two attributes.
+		"names that only look repeated": `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
+			`<g id="a" lang="en" xml:lang="en"><use href="#a" xlink:href="#a"/><rect x="1"/><rect x="1"/></g></svg>`,
+		// White space of XML around the root, and any other space inside it.
+		"spaces": "\r\n\t <!-- a --> \n<svg xmlns=\"http://www.w3.org/2000/svg\"> \u00a0\u2028\u3000<text>a\u0085b</text><!-- \u2029 --></svg>\t\r\n ",
+		// A CSS function that names the file's own "#id" loads nothing, whichever function it is.
+		"functions that stay inside": `<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:url(#a);stroke:src("#a");mask:image( '#a' )}</style></svg>`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := testSource()
 			src["how-to/img/a.svg"] = &fstest.MapFile{Data: []byte(data)}
 			require.Equal(t, data, read(t, build(t, src, embedded()), "how-to/img/a.svg"))
 		})
+	}
+}
+
+// TestSpacedAttrs holds spacedAttrs to start tags alone: it is handed what the parser has read, and
+// it refuses any other shape instead of trusting that.
+func TestSpacedAttrs(t *testing.T) {
+	for _, tag := range []string{
+		`<g>`, `<g/>`, `<g >`, `<g />`, "<g\n\t>", `<g a="1">`, `<g a='1' b="2"/>`, `<g a = "1" b='"' >`, "<g a\n=\r\n'>'\tb=\"/>\"/>",
+	} {
+		require.True(t, spacedAttrs([]byte(tag)), tag)
+	}
+	for _, tag := range []string{
+		``, `g>`, `<g`, `<g a="1"`, `<g a="1"b="2">`, `<g a='1'b='2'/>`, `<g a="1" b>`, `<g a="1" b >`, `<g a="1" b=>`, `<g a=1>`, `<g a="1>`, `<g a="1" ="2">`,
+		`<g a="1"/ >`, `<g a="1">x`, `<g/a="1">`,
+	} {
+		require.False(t, spacedAttrs([]byte(tag)), tag)
 	}
 }
 
@@ -473,6 +504,7 @@ func TestBuildRefuses(t *testing.T) {
 		front("an unknown audience", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\naudience: [operators, admins]", `how-to/x.md:5: audience "admins" is not one of`),
 		front("a stub that is no bool", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\nstub: maybe", "how-to/x.md:5: stub must be true or false"),
 		front("an edit that is not https", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\nedit: http://example.net/a", "how-to/x.md:5: edit must be an https address"),
+		front("an edit whose scheme is in upper case", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\nedit: HTTPS://example.net/a", "how-to/x.md:5: edit must be an https address"),
 		front("a version outside releases", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\nversion: v2.0.0", "how-to/x.md:5: only a release page has a version or a date"),
 		front("a date outside releases", "how-to/x.md", "title: T\ndescription: D.\ntype: how-to\ndate: 2026-12-01", "how-to/x.md:5: only a release page has a version or a date"),
 		front("a release page with no version", "releases/v2.0.0.md", "title: T\ndescription: D.\ntype: release\ndate: 2026-12-01", "releases/v2.0.0.md:1: a release page needs a version"),
@@ -530,7 +562,11 @@ func TestBuildRefuses(t *testing.T) {
 		line("https with an empty host", "[a](https:///example.net/)", "an outside link must be an https:// address with a host"),
 		line("https with a query for a host", "[a](https://?b=c)", "an outside link must be an https:// address with a host"),
 		line("an https autolink with no host", "<https:foo>", "an outside link must be an https:// address with a host"),
-		line("https in upper case", "[a](HTTPS://example.net/)", "an outside link must be an https:// address with a host"),
+		line("https in upper case with one slash", "[a](HTTPS:/docs/x)", "an outside link must be an https:// address with a host"),
+		line("https in mixed case with a name", "[a](Https:foo)", "an outside link must be an https:// address with a host"),
+		line("https in upper case with no host", "<HTTPS://>", "an outside link must be an https:// address with a host"),
+		line("http in upper case", "[a](HTTP://example.net/)", "an outside link must use https"),
+		line("an https image in upper case", "![a](HTTPS://example.net/a.png)", "an image must be an .svg or .png file of the site"),
 		line("an https image with one slash", "![a](https:/docs/img/a.svg)", "an outside link must be an https:// address with a host"),
 
 		// A path that is not written plainly would resolve after cleaning, and build.
@@ -608,13 +644,47 @@ func TestBuildRefuses(t *testing.T) {
 		svg("an SVG with a CSS escape in an import", "<style>@\\69mport 'a.css';</style>", "an SVG file must not hold a backslash"),
 		svg("an SVG with a CSS escape in an attribute", "<rect style=\"fill:\\75rl(a.png)\"/>", "an SVG file must not hold a backslash"),
 		svg("an SVG with an image set", `<style>rect{fill:image-set("https://example.net/a.png" 1x)}</style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with a src function", `<style>rect{background:src("https://example.net/a.png")}</style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with an image function", `<style>rect{background:image("https://example.net/a.png")}</style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with an image function and a direction", `<style>rect{background:image(ltr 'a.png')}</style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with a src function in an attribute", `<rect style="fill:SRC( a.png )"/>`, "an SVG file may only link inside itself"),
+		svg("an SVG with an image function in an attribute", `<rect fill="Image('a.png')"/>`, "an SVG file may only link inside itself"),
+		svg("an SVG with a src function split by a comment", `<style>rect{fill:sr<!-- -->c(a.png)}</style>`, "an SVG file may only link inside itself"),
+		svg("an SVG with an image function split by a CDATA section", `<style>rect{fill:ima<![CDATA[ge("a.png")]]>}</style>`, "an SVG file may only link inside itself"),
 		svg("an SVG with an import split by a CDATA section", `<style>@imp<![CDATA[ort "a.css";]]></style>`, "an SVG file may only link inside itself"),
 		svg("an SVG with an import split by a comment", `<style>@imp<!-- -->ort "a.css";</style>`, "an SVG file may only link inside itself"),
 		svg("an SVG with a url split by a comment", `<style>rect{fill:ur<!-- -->l(a.png)}</style>`, "an SVG file may only link inside itself"),
 		svgAt("an SVG with a url split over a later style", "<style>rect{fill:red}</style>\n<style>\nrect{fill:ur<!--\n-->l(a.png)}</style>", 3, "an SVG file may only link inside itself"),
 		svg("an SVG with an element in its style", `<style>rect{}<g/></style>`, "a style element of an SVG file holds text only"),
 
-		// An SVG file is one well-formed svg element.
+		// An SVG file is one well-formed svg element. Go's XML reader lets an attribute repeat and two
+		// attributes touch; a browser shows a parse error in place of such a picture.
+		svg("an SVG with an attribute twice", `<rect x="1" x="2"/>`, `an SVG file must not hold the attribute "x" twice on one element`),
+		svg("an SVG with an attribute twice, far apart", `<rect width="1" height="1" fill="none" width="1"/>`, `an SVG file must not hold the attribute "width" twice on one element`),
+		svg("an SVG with an xlink attribute twice", `<use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#a" xlink:href="#a"/>`,
+			`an SVG file must not hold the attribute "xlink:href" twice on one element`),
+		file("an SVG with its namespace twice", "how-to/img/bad.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+			`how-to/img/bad.svg:1: an SVG file must not hold the attribute "xmlns" twice on one element`),
+		svgAt("an SVG with an attribute twice on a later element", "<g>\n<rect id=\"a\"/>\n<rect\n id=\"b\"\n id=\"c\"/>\n</g>", 4,
+			`an SVG file must not hold the attribute "id" twice on one element`),
+		svg("an SVG with two attributes that touch", `<rect x="1"y="2"/>`, "white space must separate the attributes of an SVG element"),
+		svg("an SVG with two attributes that touch, single quotes", `<rect x='1'y='2'/>`, "white space must separate the attributes of an SVG element"),
+		svg("an SVG with attributes that touch after a quoted quote", `<rect aria-label="it's" x='1'y="2"/>`, "white space must separate the attributes of an SVG element"),
+		svg("an SVG with attributes that touch after a spaced one", `<rect x = "1"y = "2"/>`, "white space must separate the attributes of an SVG element"),
+		svgAt("an SVG with attributes that touch on a later line", "<g>\n<rect\n x=\"1\"\n y=\"2\"width=\"3\"/>\n</g>", 3, "white space must separate the attributes of an SVG element"),
+		svg("an SVG whose xlink prefix is the XML namespace", `<rect xmlns:xlink="http://www.w3.org/XML/1998/namespace"/>`, `an SVG file may bind the prefix xlink to "http://www.w3.org/1999/xlink" only`),
+		svg("an SVG whose xlink prefix is the namespace of xmlns", `<g xmlns:xlink="http://www.w3.org/2000/xmlns/"/>`, `an SVG file may bind the prefix xlink to "http://www.w3.org/1999/xlink" only`),
+		svg("an SVG that unbinds its xlink prefix", `<use xmlns:xlink="" href="#a"/>`, `an SVG file may bind the prefix xlink to "http://www.w3.org/1999/xlink" only`),
+		file("an SVG whose root binds xlink to another namespace", "how-to/img/bad.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xhtml\"/>\n",
+			`how-to/img/bad.svg:1: an SVG file may bind the prefix xlink to "http://www.w3.org/1999/xlink" only`),
+		svg("an SVG with U+FFFE in a comment", "<!-- \ufffe -->", "an SVG file must not hold U+FFFE or U+FFFF"),
+		svgAt("an SVG with U+FFFF in a comment", "<rect/>\n<!--\n\uffff-->", 4, "an SVG file must not hold U+FFFE or U+FFFF"),
+		file("an SVG with a line separator after it", "how-to/img/bad.svg", testSVG+"\u2028\n", "how-to/img/bad.svg:1: an SVG file is one svg element"),
+		file("an SVG with a next-line character after it", "how-to/img/bad.svg", "<!-- a -->\n"+testSVG+"\u0085", "how-to/img/bad.svg:2: an SVG file is one svg element"),
+		file("an SVG with a wide space before it", "how-to/img/bad.svg", "\u3000"+testSVG, "how-to/img/bad.svg:1: an SVG file is one svg element"),
+		file("an SVG with a no-break space before it", "how-to/img/bad.svg", "<?xml version=\"1.0\"?>\n\u00a0\n"+testSVG, "how-to/img/bad.svg:1: an SVG file is one svg element"),
+		file("an SVG whose root has attributes that touch", "how-to/img/bad.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"viewBox=\"0 0 1 1\"/>\n",
+			"how-to/img/bad.svg:1: white space must separate the attributes of an SVG element"),
 		svgAt("an SVG that is not well formed", "<g>", 3, "an SVG file must be well-formed XML"),
 		svg("an SVG with a bare attribute", "<rect width=1/>", "an SVG file must be well-formed XML"),
 		svg("an SVG with an unknown entity", "<text>&nbsp;</text>", "an SVG file must be well-formed XML"),
@@ -1145,6 +1215,7 @@ func TestBuildOptions(t *testing.T) {
 		{"no mode", Options{}, "docsite: Options.Mode must be embedded or pages"},
 		{"an unknown mode", Options{Mode: "hugo"}, "docsite: Options.Mode must be embedded or pages"},
 		{"an http published address", Options{Mode: ModeEmbedded, PagesURL: "http://example.net/"}, "docsite: Options.PagesURL must be an https address"},
+		{"a published address whose scheme is in upper case", Options{Mode: ModePages, PagesURL: "HTTPS://example.net/"}, "docsite: Options.PagesURL must be an https address"},
 		{"a published address that is a path", Options{Mode: ModePages, PagesURL: "/srv/site/"}, "docsite: Options.PagesURL must be an https address"},
 		{"a published address with a query", Options{Mode: ModePages, PagesURL: "https://example.net/?a=b"}, "docsite: Options.PagesURL must be an https address"},
 		{"a published address with no host", Options{Mode: ModePages, PagesURL: "https://"}, "docsite: Options.PagesURL must be an https address"},
