@@ -84,11 +84,13 @@ func TestMessagesNameNoPath(t *testing.T) {
 				tt.run(rec)
 				msg := rec.skipMsg + rec.failMsg
 				require.True(t, rec.skipped || rec.failed, "the check skips or fails")
-				assert.Contains(t, msg, tt.want)
+				// No assertion here prints msg: a message that holds a
+				// path must not reach the test's output either.
+				assert.True(t, strings.Contains(msg, tt.want), "the message says %q", tt.want)
 				for _, p := range []string{dir, filepath.Dir(fails), filepath.Dir(unloadable), os.TempDir()} {
-					assert.NotContains(t, msg, p, "the message holds a host path")
+					assert.False(t, strings.Contains(msg, p), "the message holds a host path")
 				}
-				assert.NotContains(t, msg, "/absent", "the message holds the path it was given")
+				assert.False(t, strings.Contains(msg, "/absent"), "the message holds the path it was given")
 			})
 		}
 	}

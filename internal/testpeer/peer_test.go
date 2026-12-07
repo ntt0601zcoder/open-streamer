@@ -124,11 +124,11 @@ func TestPeerVersion(t *testing.T) {
 	assert.True(t, strings.HasPrefix(v, "prog 0 (--version: "), v)
 	// A binary that cannot be started, or that names itself: no path.
 	v = Peer{name: "gone", path: filepath.Join(dir, "gone")}.Version(t)
-	assert.NotContains(t, v, dir)
+	assert.False(t, strings.Contains(v, dir), "the version of a binary that cannot be started holds its path")
 	self := script(t, dir, "self", "#!/bin/sh\necho \"$0: cannot start\"\nexit 1\n")
 	v = Peer{name: "self", path: self}.Version(t)
-	assert.True(t, strings.HasPrefix(v, "self: cannot start (--version: "), v)
-	assert.NotContains(t, v, dir)
+	assert.True(t, strings.HasPrefix(v, "self: cannot start (--version: "), "the version line names the program")
+	assert.False(t, strings.Contains(v, dir), "the version line holds the binary's path")
 }
 
 func TestHostUser(t *testing.T) {
