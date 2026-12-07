@@ -167,7 +167,11 @@
 // API through feedAdapter (ErrFull is api.ErrFeedFull, the reset frame is
 // {"", "reset", "{}"}) and registers its series. Run closes it right
 // before the API's shutdown, so every open /api/v1/events response ends at
-// once rather than at shutdownWait. server.api.cors is resolved at New and
+// once rather than at shutdownWait. It closes after server.stopping is
+// published but does not wait for the bus to hand it on, so a feed usually
+// ends without that frame. A subscription asked for in the stop window, once
+// the feed has closed and before the listener has, is a 503 "the event feed
+// is unavailable" with no Retry-After. server.api.cors is resolved at New and
 // handed to the API (corsOptions); like every server key, a change is
 // restart_required.
 //

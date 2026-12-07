@@ -687,6 +687,10 @@ func TestCORSDefaults(t *testing.T) {
 	assert.Equal(t, []string{"X-A"}, ro.Headers)
 	assert.Equal(t, []string{"http://h"}, ro.Origins)
 	assert.Equal(t, ro, o.Resolved().Resolved().API.CORS)
+
+	// CORS.Resolved is the block as Server.Resolved resolves it.
+	want(t, CORS{}.Resolved())
+	assert.Equal(t, ro, o.API.CORS.Resolved())
 }
 
 func TestCORSRestartRequired(t *testing.T) {

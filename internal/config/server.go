@@ -146,6 +146,10 @@ func (s Server) Resolved() Server {
 	return s
 }
 
+// Resolved returns c with its defaults filled in, as Server.Resolved fills
+// server.api.cors: MaxAgeSec is never nil, and every list is a copy.
+func (c CORS) Resolved() CORS { return c.resolved() }
+
 // resolved returns c with its defaults filled in. Every list of the result
 // is its own copy, so a caller that changes one changes neither c nor a
 // default; origins stays nil when it was.

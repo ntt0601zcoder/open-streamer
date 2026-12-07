@@ -50,21 +50,17 @@ func (s *Server) handleEvent(ev events.Event, body []byte) {
 	s.feed.Handle(ev, body)
 }
 
-// corsOptions maps the resolved server.api.cors block to the API's (R-CN5).
-// c is from config.Server.Resolved, which always sets MaxAgeSec; a nil one
-// would be the default 600 there, and is 600 here too.
+// corsOptions maps the server.api.cors block to the API's (R-CN5), resolved
+// first: the defaults filled in, so MaxAgeSec is never nil.
 func corsOptions(c config.CORS) api.CORS {
-	maxAge := 600
-	if c.MaxAgeSec != nil {
-		maxAge = *c.MaxAgeSec
-	}
+	c = c.Resolved()
 	return api.CORS{
 		Origins:     c.Origins,
 		Methods:     c.Methods,
 		Headers:     c.Headers,
 		Expose:      c.ExposeHeaders,
 		Credentials: c.Credentials,
-		MaxAgeSec:   maxAge,
+		MaxAgeSec:   *c.MaxAgeSec,
 	}
 }
 

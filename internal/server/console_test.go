@@ -239,7 +239,6 @@ func TestCORSOptions(t *testing.T) {
 		Origins: []string{"http://127.0.0.1:1"}, Methods: []string{"GET"}, Headers: []string{"X-A"},
 		ExposeHeaders: []string{"ETag", "Retry-After"}, Credentials: true, MaxAgeSec: &zero,
 	}))
-	assert.Equal(t, 600, corsOptions(config.CORS{}).MaxAgeSec, "a nil max age is the default")
 }
 
 // sseFrame is one frame of the event feed as a client reads it.
@@ -405,6 +404,10 @@ func TestServerEventsFeed(t *testing.T) {
 	assert.Equal(t, created.id, hook.ID)
 	s.generation("cam")
 	f.wait(t, "stream.started", waitFor)
+	// input.active quotes the input's URL, redacted: without it the
+	// userinfo check below would hold vacuously.
+	active := f.wait(t, "input.active", waitFor)
+	assert.Contains(t, active.data, "src.example", "input.active quotes the input's URL")
 
 	// An update with new secrets, then a delete: their frames come too.
 	doc = strings.ReplaceAll(doc, "0123", "4567")
