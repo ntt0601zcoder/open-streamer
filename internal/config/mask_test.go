@@ -1740,6 +1740,29 @@ func TestMaskBareURLNestedRTMP(t *testing.T) {
 	}
 }
 
+// A password that holds a space and a "://" in a comment, on a line with
+// more URL-shaped tokens than are judged with their rest (maxRests): the
+// first half was shown, since every "://" with no scheme is a token
+// (round 2's review, Important 1). commentTokens ends the line where
+// redact.Ahead finds the secret, whatever the count. A second half that is
+// a URL with a scheme of its own ends Ahead's look-ahead; on a line of at
+// most maxRests tokens restOfLine hides it (the last row), on a longer one
+// it shows, as on 6d0fb0c (the report's backlog).
+func TestMaskCommentSecretPastManyTokens(t *testing.T) {
+	const half = "918273"
+	for _, v := range []string{
+		"rtsp://u:" + half + " ://x@cam/s a://1 b://2 c://3",
+		"a://1 b://2 c://3 rtsp://u:" + half + " ://x@cam/s",
+		"rtsp://u:" + half + " ://a ://b ://c ://d@cam/s",
+		"rtsp://u:" + half + " ://a ://b ://c ://d ://e ://f ://g ://h ://i@cam/s",
+		"rtsp://u:" + half + " a://x@cam/s",
+	} {
+		text := "x: 1 # " + v + "\n"
+		out := checkMask(t, text, half)
+		assert.True(t, strings.HasPrefix(string(out), "x: 1 # "), "%q", out)
+	}
+}
+
 // vodDoc is a config with a vod mount movies and the stream cam, whose
 // inputs are the lines given.
 func vodDoc(lines ...string) string {

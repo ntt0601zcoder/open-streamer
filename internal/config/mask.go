@@ -721,11 +721,21 @@ func commentStart(s string, at int) bool {
 // redacted (commentToken). Where a token cannot be read, the line ends
 // with redact.Invalid in its place: what follows may be the rest of a
 // secret that holds a space ("rtsp://admin:my pw@cam/s"), and a scalar
-// with such a token is hidden whole too.
+// with such a token is hidden whole too. So it does where redact.Ahead
+// finds a token may be the start of such a secret, as Scrub reads a log
+// line, however many tokens the line has (restOfLine reads the first
+// maxRests): a "://" in the secret ("rtsp://u:12 ://x@cam/s") is a token
+// of its own.
 func (s *scan) commentTokens(line string) string {
 	var b strings.Builder
 	at := 0
+	ahead := redact.NewLookahead(line)
 	for _, t := range tokens(line) {
+		if _, ok := ahead.Ahead(redact.TextSpan{At: t.at, End: t.end}); ok {
+			b.WriteString(line[at:t.at])
+			b.WriteString(redact.Invalid)
+			return b.String()
+		}
 		r := s.commentToken(line[t.at:t.end])
 		b.WriteString(line[at:t.at])
 		b.WriteString(r)
