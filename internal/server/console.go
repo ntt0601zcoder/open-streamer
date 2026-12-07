@@ -30,8 +30,16 @@ func isConsolePath(p string) bool {
 // auth, the request counter, the log) is then the only way in to an API
 // route. The console is routed before that wrapper, so it is neither
 // counted nor logged by it. The console's site is Options.ConsoleSite, the
-// embedded one when nil.
+// embedded one when nil. With server.api.console false apiHandler returns
+// a itself: every path, the console's included, is the API's, so "/",
+// "/console" and "/console/…" answer as any path no route has, and
+// nothing of the console, its headers included, is sent. The key is read
+// once, from the section the process started with: a change is
+// restart_required.
 func (s *Server) apiHandler(a http.Handler) http.Handler {
+	if !s.started.ConsoleOn() {
+		return a
+	}
 	con := console.Handler(console.Options{Site: s.consoleSite})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isConsolePath(r.URL.Path) {

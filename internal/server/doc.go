@@ -162,16 +162,19 @@
 // Options.ConsoleSite in tests), and every other path to the API, whose
 // wrapper (CORS, auth, the request counter and the log) is the only way in
 // to an API route; the console is neither counted nor logged by it, and is
-// never on the media listener. New makes one eventfeed.Feed, the bus's
+// never on the media listener. With server.api.console false the handler is
+// the API's alone, so the console's paths answer as any unknown path, and a
+// ".." path resolves as the API resolves any; like every server key, a
+// change is restart_required. New makes one eventfeed.Feed, the bus's
 // second handler after the webhook service (handleEvent), hands it to the
 // API through feedAdapter (ErrFull is api.ErrFeedFull, the reset frame is
-// {"", "reset", "{}"}) and registers its series. Run closes it right
-// before the API's shutdown, so every open /api/v1/events response ends at
-// once rather than at shutdownWait. It closes after server.stopping is
-// published but does not wait for the bus to hand it on, so a feed usually
-// ends without that frame. A subscription asked for in the stop window, once
-// the feed has closed and before the listener has, is a 503 "the event feed
-// is unavailable" with no Retry-After. server.api.cors is resolved at New and
+// {"", "reset", "{}"}) and registers its series. Run closes it right before
+// the API's shutdown, so every open /api/v1/events response ends at once
+// rather than at shutdownWait. It closes after server.stopping is published
+// but does not wait for the bus to hand it on, so a feed usually ends
+// without that frame. A subscription asked for in the stop window, once the
+// feed has closed and before the listener has, is a 503 "the event feed is
+// unavailable" with no Retry-After. server.api.cors is resolved at New and
 // handed to the API (corsOptions); like every server key, a change is
 // restart_required.
 //

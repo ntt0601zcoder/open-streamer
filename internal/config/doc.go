@@ -86,6 +86,18 @@
 // Server.Diff names the key ("server.api.cors.origins"), a reorder
 // included.
 //
+// # The console
+//
+// server.api.console turns the embedded console on or off on both API
+// listeners: a YAML bool, absent meaning true, the default. With false,
+// "/", "/console" and "/console/…" are the API's, answered as any path no
+// route has (a ".." path resolves as the API resolves any).
+// Server.Resolved fills in the absent key, so absent and true are one
+// value to Server.Diff; ConsoleOn reads it either way. A value that is no
+// bool is refused as every bool key's is, a *SyntaxError that names its
+// line. Like every server key, a change needs a restart, and Server.Diff
+// names it ("server.api.console").
+//
 // # The vod section
 //
 // The vod section is a list of mounts, each a name and the absolute path of

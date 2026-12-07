@@ -151,6 +151,143 @@ func TestServerConsoleSite(t *testing.T) {
 	assert.Equal(t, "public, max-age=31536000, immutable", res.header.Get("Cache-Control"))
 }
 
+// consoleYAML is the server section of the tests with server.api.console
+// written as v.
+func consoleYAML(v string) string {
+	return strings.Replace(baseText(), `api: {listen: "127.0.0.1:0"}`, `api: {listen: "127.0.0.1:0", console: `+v+`}`, 1)
+}
+
+// unknownAnswer is res as an unknown path's answer is compared: without
+// Date.
+func unknownAnswer(res response) response {
+	res.header = res.header.Clone()
+	res.header.Del("Date")
+	return res
+}
+
+// consoleOffPaths are the console's paths, each of which answers as an
+// unknown path does when server.api.console is false.
+var consoleOffPaths = []string{"/", "/console", "/console/", "/console/assets/x", "/console/config.json", "/console/index.html", "/console/nope.js"}
+
+// TestServerConsoleOff: with server.api.console false, every console path
+// answers on the API listener as a path no route has, byte for byte, for
+// every method and with or without credentials; "/" does not redirect, no
+// console header is sent, and the API is as it was.
+func TestServerConsoleOff(t *testing.T) {
+	s := testConfig(t, func(su *setup) { su.Text = consoleYAML("false") })
+	on := testConfig(t, nil)
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodOptions} {
+		for _, user := range []string{"", "ops"} {
+			want := unknownAnswer(s.raw(method, "/nope", user))
+			// The unknown path's answer is the one a server with the
+			// console has.
+			require.Equal(t, want, unknownAnswer(on.raw(method, "/nope", user)), "%s as %q", method, user)
+			for _, p := range consoleOffPaths {
+				got := unknownAnswer(s.raw(method, p, user))
+				assert.Equal(t, want, got, "%s %s as %q", method, p, user)
+				assert.Empty(t, got.header.Get("Location"), "%s %s", method, p)
+				assert.Empty(t, got.header.Get("Content-Security-Policy"), "%s %s", method, p)
+				assert.Empty(t, got.header.Get("X-Frame-Options"), "%s %s", method, p)
+			}
+		}
+	}
+	res := s.raw(http.MethodGet, "/", "")
+	assert.Equal(t, http.StatusNotFound, res.code)
+	assert.Equal(t, http.StatusFound, on.raw(http.MethodGet, "/", "").code, "the default is on")
+	// A ".." under /console/ is no longer the console's to refuse: it is
+	// the API's, which answers it as any other dot path, through its
+	// wrapper (a 401 without credentials, its cleaning redirect with).
+	for _, user := range []string{"", "ops"} {
+		want := unknownAnswer(s.raw(http.MethodGet, "/x/../api/v1/config", user))
+		assert.Equal(t, want, unknownAnswer(s.raw(http.MethodGet, "/console/../api/v1/config", user)), user)
+	}
+	assert.Equal(t, http.StatusUnauthorized, s.raw(http.MethodGet, "/console/../api/v1/config", "").code)
+
+	// The API is as it was.
+	me := s.do(http.MethodGet, "/api/v1/me", "ops", "")
+	require.Equal(t, http.StatusOK, me.code, me.body)
+	assert.Contains(t, me.body, `"name":"ops"`)
+	for _, p := range []string{"/healthz", "/api/v1/version", "/api/v1/status", "/metrics"} {
+		assert.Equal(t, http.StatusOK, s.do(http.MethodGet, p, "ops", "").code, p)
+	}
+	s.openFeed("eye", "").close()
+}
+
+// TestServerConsoleOn: server.api.console true is the default, written
+// out: the console's answers are the same bytes as with the key absent.
+func TestServerConsoleOn(t *testing.T) {
+	read := func(s *testServer) []response {
+		out := make([]response, 0, len(consoleOffPaths)+1)
+		for _, p := range append(slices.Clone(consoleOffPaths), "/nope") {
+			out = append(out, unknownAnswer(s.raw(http.MethodGet, p, "")))
+		}
+		return out
+	}
+	absent := testConfig(t, nil)
+	want := read(absent)
+	assert.Equal(t, http.StatusOK, want[2].code, "/console/ is served")
+	assert.Equal(t, want, read(testConfig(t, func(su *setup) { su.Text = consoleYAML("true") })))
+}
+
+// TestServerConsoleOffTLS: server.api.console false turns the console off
+// on the API's TLS listener too.
+func TestServerConsoleOffTLS(t *testing.T) {
+	ca, cert, key := tlsPair(t)
+	sec := strings.Replace(tlsServerYAML(cert, key), `tls_listen: "127.0.0.1:0"}`+"\n  rtmp", `tls_listen: "127.0.0.1:0", console: false}`+"\n  rtmp", 1)
+	require.Contains(t, sec, "console: false")
+	s := tlsStartPath(t, writeConfig(t, tlsText(sec)), ca, nil)
+	c := httpsClient(t, ca)
+	get := func(path string) response {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+s.Addrs().APITLS+path, nil)
+		require.NoError(t, err)
+		c := *c
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		res, err := c.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return unknownAnswer(response{code: res.StatusCode, body: string(b), header: res.Header})
+	}
+	want := get("/nope")
+	require.Equal(t, http.StatusNotFound, want.code)
+	for _, p := range consoleOffPaths {
+		assert.Equal(t, want, get(p), p)
+	}
+	assert.Equal(t, http.StatusOK, getStatus(t, c, "https://"+s.Addrs().APITLS+"/api/v1/me", true).StatusCode)
+}
+
+// TestServerConsoleReload: server.api.console is a server key, as
+// server.api.cors is: a change is restart_required, and the running
+// listener keeps what the process started with. true written out where
+// it was absent is no change; a value that is no bool is a 400, as any
+// bool key's.
+func TestServerConsoleReload(t *testing.T) {
+	s := testConfig(t, nil)
+	same := strings.Replace(s.fileText(), `api: {listen: "127.0.0.1:0"}`, `api: {listen: "127.0.0.1:0", console: true}`, 1)
+	put := s.putConfig(same)
+	require.Equal(t, http.StatusOK, put.code, put.body)
+	assert.NotContains(t, decodeApply(t, put).RestartRequired, "server.api.console")
+
+	put = s.putConfig(strings.Replace(s.fileText(), "console: true", "console: false", 1))
+	require.Equal(t, http.StatusOK, put.code, put.body)
+	assert.Contains(t, decodeApply(t, put).RestartRequired, "server.api.console")
+	assert.Contains(t, s.status().RestartRequired, "server.api.console")
+	assert.Equal(t, http.StatusOK, s.raw(http.MethodGet, "/console/", "").code, "still on until the restart")
+
+	bad := s.putConfig(strings.Replace(s.fileText(), "console: false", "console: maybe", 1))
+	assert.Equal(t, http.StatusBadRequest, bad.code, bad.body)
+	assert.Contains(t, bad.body, `"code":"bad_request"`)
+	assert.Contains(t, bad.body, "cannot unmarshal !!str `…` into bool")
+	assert.NotContains(t, bad.body, "maybe")
+
+	off := testConfig(t, func(su *setup) { su.Text = consoleYAML("false") })
+	put = off.putConfig(strings.Replace(off.fileText(), ", console: false", "", 1))
+	require.Equal(t, http.StatusOK, put.code, put.body)
+	assert.Contains(t, decodeApply(t, put).RestartRequired, "server.api.console")
+	assert.Equal(t, http.StatusNotFound, off.raw(http.MethodGet, "/console/", "").code, "still off until the restart")
+}
+
 // spyAPI records whether a request reached it.
 type spyAPI struct {
 	mu   sync.Mutex
@@ -220,6 +357,22 @@ func TestAPIHandlerNoBypass(t *testing.T) {
 	} {
 		assert.Equal(t, c.want, serve(c.method, c.path), "%s %s", c.method, c.path)
 		assert.Empty(t, spy.reset(), "%s %s reached the API", c.method, c.path)
+	}
+}
+
+// TestAPIHandlerConsoleOff: with server.api.console false, every path,
+// the console's included, goes to the API's handler.
+func TestAPIHandlerConsoleOff(t *testing.T) {
+	spy := &spyAPI{}
+	off := false
+	srv := &Server{}
+	srv.started.API.Console = &off
+	h := srv.apiHandler(spy)
+	for _, p := range append(slices.Clone(consoleOffPaths), "/console/../api/v1/config", "/api/v1/me") {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, p, nil))
+		assert.Equal(t, http.StatusTeapot, w.Code, p)
+		assert.Equal(t, []string{p}, spy.reset(), p)
 	}
 }
 

@@ -37,6 +37,9 @@ server:
     listen: "127.0.0.1:8081"
     # The API over HTTPS: the listener to reach it from the network.
     # tls_listen: ":8444"
+    # The embedded console at /console/, on both API listeners; / redirects
+    # to it. Default true; false turns it off.
+    # console: true
     # CORS, for a console on another origin, such as osconsole's. Without
     # origins (the default) the API sends no CORS header at all. Each
     # origin is * or an http or https scheme, a host and an optional port,

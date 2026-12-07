@@ -740,6 +740,60 @@ func TestCORSRestartRequired(t *testing.T) {
 	assert.Empty(t, a.Diff(a.Resolved()))
 }
 
+// TestConsoleKey: server.api.console, absent, is on; true is on; false is
+// off. A value that is no YAML bool is refused as every bool key's is, a
+// *SyntaxError naming its line, with the value withheld.
+func TestConsoleKey(t *testing.T) {
+	text := func(v string) string { return head() + "server:\n  api:\n    console: " + v + "\n" }
+	for v, want := range map[string]bool{"true": true, "false": false, "null": true} {
+		sec := parseOK(t, text(v)).Doc.Server
+		assert.Equal(t, want, sec.ConsoleOn(), v)
+		r := sec.Resolved()
+		require.NotNil(t, r.API.Console, v)
+		assert.Equal(t, want, *r.API.Console, v)
+		assert.Equal(t, want, r.ConsoleOn(), v)
+	}
+	for _, sec := range []Server{parseOK(t, head()+"server: {}\n").Doc.Server, parseOK(t, head()).Doc.Server, {}} {
+		assert.Nil(t, sec.API.Console)
+		assert.True(t, sec.ConsoleOn())
+		r := sec.Resolved()
+		require.NotNil(t, r.API.Console)
+		assert.True(t, *r.API.Console)
+	}
+	// Resolved's pointer is its own.
+	off := parseOK(t, text("false")).Doc.Server
+	r := off.Resolved()
+	require.NotSame(t, off.API.Console, r.API.Console)
+	*r.API.Console = true
+	assert.False(t, *off.API.Console)
+
+	for v, tag := range map[string]string{"1": "!!int `…`", "0": "!!int `…`", `"true"`: "!!str `…`", "maybe-secret": "!!str `…`", "[]": "!!seq", "{}": "!!map"} {
+		_, err := Parse([]byte(text(v)), testOpt)
+		var se *SyntaxError
+		require.ErrorAs(t, err, &se, v)
+		assert.Equal(t, "config: yaml: unmarshal errors: line 8: cannot unmarshal "+tag+" into bool", err.Error(), v)
+		assert.NotContains(t, err.Error(), "maybe-secret")
+	}
+}
+
+// TestConsoleRestartRequired: server.api.console is a server key, so a
+// change is restart_required, named by Server.Diff; absent and true are
+// one value.
+func TestConsoleRestartRequired(t *testing.T) {
+	b := func(v bool) *bool { return &v }
+	var absent, on, off Server
+	on.API.Console, off.API.Console = b(true), b(false)
+	assert.Empty(t, absent.Diff(on))
+	assert.Empty(t, on.Diff(absent))
+	assert.Empty(t, off.Diff(off.Resolved()))
+	for _, c := range [][2]Server{{absent, off}, {off, absent}, {on, off}, {off, on}} {
+		assert.Equal(t, []string{"server.api.console"}, c[0].Diff(c[1]))
+	}
+	m := map[string]string{}
+	flatten("server", reflect.ValueOf(absent.Resolved()), m)
+	assert.Equal(t, "true", m["server.api.console"])
+}
+
 func TestFlattenDereferences(t *testing.T) {
 	x, y := 30, 30
 	var s, o Server

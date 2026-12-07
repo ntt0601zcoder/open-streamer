@@ -295,6 +295,8 @@ The console that `openstreamer` serves at `/console/`, and `osconsole`,
 the standalone one, are a static site: the browser calls each server's
 API itself. The console's own notes are in the SECURITY.md of the
 [console repo](https://github.com/ntt0601zcoder/open-streamer-console).
+Operators who don't want a web UI on the API listener can turn the
+embedded one off with `server.api.console: false`.
 
 **Passwords live in the tab's memory only.** The console holds the Basic
 credential in one variable of the page: never in `localStorage`,

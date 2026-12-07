@@ -436,6 +436,14 @@ needs no CORS. To reach it from another machine, use
 `server.api.tls_listen`: on the plain listener the password crosses the
 network in clear ([The API](#the-api)).
 
+`server.api.console` turns it on or off; it is `true` by default. With
+`false`, neither API listener serves the console: `/console/`, `/console`
+and every path under them answer as any unknown path of the API does (a
+`..` path resolves as the API resolves any), `/` no longer redirects, and
+none of the console's headers is sent. The API, `/healthz` and `/metrics`
+are unchanged. Like every `server` key, a change takes effect at a restart
+(`restart_required`).
+
 What the API listener answers besides the API:
 
 - `GET /` is a 302 to `/console/`, and `/console` a 301 to `/console/`.

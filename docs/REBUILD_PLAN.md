@@ -3026,6 +3026,7 @@ M6b's rulings are in its plan:
 - R-CN18: console releases `v2.MINOR.PATCH` (`-rc.N` first), one pinned exactly by the server; MIT.
 - R-CN19: the same security headers in both modes: the CSP, `X-Frame-Options`, `Referrer-Policy`, `nosniff`, `Cross-Origin-Opener-Policy`.
 - R-CN20: MSE first (hls.js, dash.js), native `<video src>` only without MSE and only for an open stream; Task 0 chose Playwright's bundled Chromium in `mcr.microsoft.com/playwright:v1.65.1-noble`, amd64.
+- `server.api.console` (default true) turns the embedded console off (user, 2026-12-07).
 
 Facts the code settled, where they correct the plan's text (the plan file
 is left as reviewed):

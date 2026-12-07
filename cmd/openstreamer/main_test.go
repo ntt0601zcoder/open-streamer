@@ -357,6 +357,19 @@ func TestExampleConfig(t *testing.T) {
 	assert.Equal(t, "editor", p.Doc.Users[0].Role)
 	assert.Equal(t, "viewer", p.Doc.Users[1].Role)
 	require.Len(t, p.Doc.Streams, 1)
+	assert.True(t, sec.ConsoleOn())
+
+	// The commented console line parses uncommented, as written and as
+	// false.
+	const line = "    # console: true\n"
+	require.Equal(t, 1, strings.Count(text, line))
+	for v, want := range map[string]bool{"true": true, "false": false} {
+		edited := strings.Replace(strings.ReplaceAll(text, placeholder, hash), line, "    console: "+v+"\n", 1)
+		p, err = config.Parse([]byte(edited), config.Options{RequiredIterations: 1000})
+		require.NoError(t, err, v)
+		require.NotNil(t, p.Doc.Server.API.Console, v)
+		assert.Equal(t, want, p.Doc.Server.ConsoleOn(), v)
+	}
 }
 
 // exampleHeader is the placeholder header value of the example's commented
