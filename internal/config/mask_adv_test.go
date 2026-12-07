@@ -381,18 +381,49 @@ func TestUnmaskTags(t *testing.T) {
 	}
 }
 
-// I1: the work on one token is bounded, so Mask is linear in the text. A
-// config of the largest size made of the worst tokens is masked in a time
-// a request can wait for. The bound is loose: before the fix 40 KiB took
-// half a minute.
+// linearRatio bounds how much longer the work on a text 8 times as long
+// may take: 8 times, were it linear; 64 were it quadratic (before the fix
+// for I1, 40 KiB took half a minute).
+const linearRatio = 32.0
+
+// grows checks that the work timed by large, on a text 8 times as long as
+// small's, takes less than linearRatio times as long. It is a check on
+// growth, not on a time, as TestURLIsLinear's: the race detector, coverage
+// or a busy machine slow both alike. The small one is timed twice and the
+// best counts; the check is tried again before it fails.
+func grows(t *testing.T, small, large func() time.Duration) {
+	t.Helper()
+	ratio := 0.0
+	for range 3 {
+		a := min(small(), small())
+		b := large()
+		ratio = float64(b) / float64(max(a, time.Millisecond))
+		t.Logf("8 times the text: %s, then %s: %.1f times", a, b, ratio)
+		if ratio < linearRatio {
+			return
+		}
+	}
+	assert.Less(t, ratio, linearRatio, "the work grows faster than the text")
+}
+
+// timed returns how long f took.
+func timed(f func()) time.Duration {
+	start := time.Now()
+	f()
+	return time.Since(start)
+}
+
+// I1: the work on one token is bounded, so Mask is linear in the text: a
+// config 8 times as large, made of the worst tokens, takes about 8 times
+// as long (grows), up to the largest size.
 func TestMaskIsLinear(t *testing.T) {
 	// The race detector makes everything some ten times slower, and it
 	// is not the timing it is there for: a quarter of the size.
-	size, bound := MaxBytes, 8*time.Second
+	size := MaxBytes
 	if raceEnabled {
-		size, bound = MaxBytes/4, 30*time.Second
+		size = MaxBytes / 4
 	}
-	fill := func(line string) string {
+	fillTo := func(size int, line string) string {
 		text := head() + "streams:\n" + streamYAML("cam")
 		return text + strings.Repeat(line, (size-len(text))/len(line))
 	}
@@ -407,20 +438,30 @@ func TestMaskIsLinear(t *testing.T) {
 		"a scalar of URLs":                             "note: " + strings.Repeat("a://b#", (maxToken-8)/6) + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			text := fill(line)
 			if strings.HasPrefix(line, "note:") {
-				text = head() + line // one key, once
+				// One key, once: the token is the bound, not the text.
+				text := head() + line
+				out, err := Mask([]byte(text))
+				require.NoError(t, err)
+				again, err := Mask(out)
+				require.NoError(t, err)
+				assert.True(t, sameSlice(again, out))
+				return
 			}
-			start := time.Now()
-			out, err := Mask([]byte(text))
-			took := time.Since(start)
-			require.NoError(t, err)
-			t.Logf("%d bytes in %s", len(text), took)
-			assert.Less(t, took, bound, "%d bytes", len(text))
-			assert.NotContains(t, string(out), advSecret)
-			again, err := Mask(out)
-			require.NoError(t, err)
-			assert.True(t, sameSlice(again, out))
+			small, large := fillTo(size/8, line), fillTo(size, line)
+			grows(t, func() time.Duration {
+				return timed(func() { _, _ = Mask([]byte(small)) })
+			}, func() time.Duration {
+				var out []byte
+				var err error
+				took := timed(func() { out, err = Mask([]byte(large)) })
+				require.NoError(t, err)
+				assert.NotContains(t, string(out), advSecret)
+				again, err := Mask(out)
+				require.NoError(t, err)
+				assert.True(t, sameSlice(again, out))
+				return took
+			})
 		})
 	}
 
@@ -460,33 +501,43 @@ func TestMaskIsLinear(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		streams int
-		text    string
+		text    func(streams int) string
 	}{
-		"one line of JSON":                                {full, oneLine(full, `"`, "", "")},
-		"one line of JSON and a dropped comment":          {full, oneLine(full, `"`, "", " # was "+advURL+"\n")},
-		"one line of JSON, text that is not ASCII before": {full / 4, oneLine(full/4, `"`, `"note": "`+strings.Repeat("Trực tiếp 📺 ", 500)+`", `, "")},
-		"one line in single quotes":                       {full / 4, oneLine(full/4, "'", "", "")},
+		"one line of JSON":                       {full, func(n int) string { return oneLine(n, `"`, "", "") }},
+		"one line of JSON and a dropped comment": {full, func(n int) string { return oneLine(n, `"`, "", " # was "+advURL+"\n") }},
+		"one line of JSON, text that is not ASCII before": {full / 4, func(n int) string {
+			return oneLine(n, `"`, `"note": "`+strings.Repeat("Trực tiếp 📺 ", 500)+`", `, "")
+		}},
+		"one line in single quotes": {full / 4, func(n int) string { return oneLine(n, "'", "", "") }},
 	} {
-		streams, text := c.streams, c.text
+		streams := c.streams
+		small, large := c.text(streams/8), c.text(streams)
 		t.Run(name, func(t *testing.T) {
-			_, err := decodeNode([]byte(text))
+			_, err := decodeNode([]byte(large))
 			require.NoError(t, err)
-			start := time.Now()
-			out, err := Mask([]byte(text))
-			took := time.Since(start)
+			smallOut, err := Mask([]byte(small))
 			require.NoError(t, err)
-			t.Logf("%d bytes in %s", len(text), took)
-			assert.Less(t, took, bound, "%d bytes", len(text))
+			var out []byte
+			grows(t, func() time.Duration {
+				return timed(func() { _, _ = Mask([]byte(small)) })
+			}, func() time.Duration {
+				took := timed(func() { out, err = Mask([]byte(large)) })
+				require.NoError(t, err)
+				return took
+			})
 			assert.NotContains(t, string(out), advSecret)
 			assert.Equal(t, streams*33, strings.Count(string(out), "xxxxx"), "8 inputs with two masks each, 8 pushes with two, a passphrase")
-			// An edited text back: every mask is resolved.
-			edited := strings.Replace(string(out), "{", "{ ", 1)
-			start = time.Now()
-			back, err := Unmask([]byte(edited), []byte(text))
-			took = time.Since(start)
-			require.NoError(t, err)
-			t.Logf("Unmask in %s", took)
-			assert.Less(t, took, bound)
+			// An edited text back: every mask is resolved, in a time that
+			// grows as the text does.
+			edit := func(out []byte) []byte { return []byte(strings.Replace(string(out), "{", "{ ", 1)) }
+			var back []byte
+			grows(t, func() time.Duration {
+				return timed(func() { _, _ = Unmask(edit(smallOut), []byte(small)) })
+			}, func() time.Duration {
+				took := timed(func() { back, err = Unmask(edit(out), []byte(large)) })
+				require.NoError(t, err)
+				return took
+			})
 			assert.Equal(t, streams*33, strings.Count(string(back), advSecret))
 		})
 	}
@@ -498,19 +549,24 @@ func TestMaskIsLinear(t *testing.T) {
 		if raceEnabled {
 			n /= 10
 		}
-		var b strings.Builder
-		b.WriteString(head() + "streams:\n")
-		for i := range n {
-			fmt.Fprintf(&b, "  - {name: a, inputs: [{url: 'rtsp://u:%s%d@h/s'}], outputs: {srt_passphrase: p-%d}}\n", advSecret, i, i)
+		entries := func(n int) (stored string, shown []byte) {
+			var b strings.Builder
+			b.WriteString(head() + "streams:\n")
+			for i := range n {
+				fmt.Fprintf(&b, "  - {name: a, inputs: [{url: 'rtsp://u:%s%d@h/s'}], outputs: {srt_passphrase: p-%d}}\n", advSecret, i, i)
+			}
+			shown, err := Mask([]byte(b.String()))
+			require.NoError(t, err)
+			return b.String(), append(shown, "# edited\n"...)
 		}
-		stored := b.String()
-		shown, err := Mask([]byte(stored))
-		require.NoError(t, err)
-		start := time.Now()
-		_, err = Unmask(append(shown, "# edited\n"...), []byte(stored))
-		took := time.Since(start)
-		t.Logf("%d bytes in %s", len(stored), took)
-		assert.Less(t, took, bound)
+		smallStored, smallShown := entries(n / 8)
+		stored, shown := entries(n)
+		var err error
+		grows(t, func() time.Duration {
+			return timed(func() { _, _ = Unmask(smallShown, []byte(smallStored)) })
+		}, func() time.Duration {
+			return timed(func() { _, err = Unmask(shown, []byte(stored)) })
+		})
 		var es Errors
 		require.ErrorAs(t, err, &es)
 		require.Len(t, es, MaxErrors+1)
@@ -541,17 +597,23 @@ func TestMaskIsLinear(t *testing.T) {
 
 	// Nothing is remembered between these tokens: every one is different.
 	t.Run("different tokens", func(t *testing.T) {
-		var b strings.Builder
-		b.WriteString(head())
-		for i := 0; b.Len() < size-200; i++ {
-			fmt.Fprintf(&b, "# a%d://h:1%s b%d://u:pw@h:1\"}] c%d://x#d://y#e://u:pw@h/%d\n", i, strings.Repeat("}", maxTail+1), i, i, i)
+		tokens := func(size int) string {
+			var b strings.Builder
+			b.WriteString(head())
+			for i := 0; b.Len() < size-200; i++ {
+				fmt.Fprintf(&b, "# a%d://h:1%s b%d://u:pw@h:1\"}] c%d://x#d://y#e://u:pw@h/%d\n", i, strings.Repeat("}", maxTail+1), i, i, i)
+			}
+			return b.String()
 		}
-		start := time.Now()
-		out, err := Mask([]byte(b.String()))
-		took := time.Since(start)
+		small, large := tokens(size/8), tokens(size)
+		var out []byte
+		var err error
+		grows(t, func() time.Duration {
+			return timed(func() { _, _ = Mask([]byte(small)) })
+		}, func() time.Duration {
+			return timed(func() { out, err = Mask([]byte(large)) })
+		})
 		require.NoError(t, err)
-		t.Logf("%d bytes in %s", b.Len(), took)
-		assert.Less(t, took, bound, "%d bytes", b.Len())
 		assert.NotContains(t, string(out), ":pw@")
 	})
 
