@@ -1,0 +1,9 @@
+# The base config of the docs tests (TestConfigExamplesValid): one editor
+# and no streams. A yaml fragment block's top-level keys replace this
+# file's.
+version: 1
+users:
+  - name: ops
+    role: editor
+    password: <password-hash>
+streams: []
