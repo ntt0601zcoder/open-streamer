@@ -686,14 +686,13 @@ func clipFFmpeg(t *testing.T) (bin string, env []string) {
 	cmd := exec.CommandContext(t.Context(), bin, "-hide_banner", "-encoders")
 	cmd.Env = env
 	out, err := cmd.Output()
-	require.NoError(t, err, "%s -encoders (%s=%q)", bin, envNVENCFFmpeg, os.Getenv(envNVENCFFmpeg))
+	require.NoError(t, err, "%s -encoders (%s)", filepath.Base(bin), envNVENCFFmpeg)
 	for line := range strings.SplitSeq(string(out), "\n") {
 		if f := strings.Fields(line); len(f) > 1 && f[1] == "libx264" {
 			return bin, env
 		}
 	}
-	t.Skipf("%s has no libx264 encoder: the long-GOP clip cannot be made (%s=%q)", bin, envNVENCFFmpeg,
-		os.Getenv(envNVENCFFmpeg))
+	t.Skipf("%s has no libx264 encoder: the long-GOP clip cannot be made (%s)", filepath.Base(bin), envNVENCFFmpeg)
 	return "", nil
 }
 
@@ -728,7 +727,7 @@ func longGOPClip(t *testing.T, ffmpeg string, env []string) []byte {
 func TestM4cNVENCLongGOP(t *testing.T) {
 	bin := nvencBinary(t)
 	ffmpeg, env := clipFFmpeg(t)
-	t.Logf("clip made with %s", ffmpeg)
+	t.Logf("clip made with %s", filepath.Base(ffmpeg))
 	steps := dataSteps(t, longGOPClip(t, ffmpeg, env), newFakeClock(m3aT0).Now)
 	src := videoFrames(stepFrames(steps))
 	require.GreaterOrEqual(t, len(src), 700)

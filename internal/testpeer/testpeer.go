@@ -198,12 +198,14 @@ type Peer struct {
 // waits past -t for ever.
 func Host(path string) Peer { return Peer{name: filepath.Base(path), path: path} }
 
-// String names the program and where it runs.
+// String names the program and where it runs: its image, or the host. A
+// host peer's path is not shown, since logs print a peer and they never
+// hold a host path.
 func (p Peer) String() string {
 	if p.image != "" {
 		return p.name + " in " + p.image
 	}
-	return p.path
+	return p.name + " on the host"
 }
 
 // InImage reports whether the peer runs in the image.

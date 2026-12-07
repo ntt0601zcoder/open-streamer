@@ -70,7 +70,7 @@ func TestPeerCommandHost(t *testing.T) {
 	require.NoError(t, err)
 	p := Peer{name: "sh", path: sh}
 	assert.False(t, p.InImage())
-	assert.Equal(t, sh, p.String())
+	assert.Equal(t, "sh on the host", p.String())
 	out, err := p.Command(t.Context(), t, Run{}, "-c", "echo hi").Output()
 	require.NoError(t, err)
 	assert.Equal(t, "hi\n", string(out))
@@ -242,7 +242,7 @@ func TestHost(t *testing.T) {
 	p := Host(sh)
 	assert.Equal(t, Peer{name: "sh", path: sh}, p)
 	assert.False(t, p.InImage())
-	assert.Equal(t, sh, p.String())
+	assert.Equal(t, "sh on the host", p.String())
 	out, err := p.Command(t.Context(), t, Run{}, "-c", "echo hi").Output()
 	require.NoError(t, err)
 	assert.Equal(t, "hi\n", string(out))

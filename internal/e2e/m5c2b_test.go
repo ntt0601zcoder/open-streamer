@@ -174,8 +174,8 @@ func m5c2bDecoded(t *testing.T, what string, r m5c2bRun) {
 func m5c2bVerify(t *testing.T, m *m5c1, bin string) []string {
 	t.Helper()
 	r := m5c2bExecFor(t, m5c2bQuick, bin, "-hide_banner", "-h", "demuxer=rtsp")
-	require.False(t, r.killed, "%s -h: killed at its %v deadline", bin, m5c2bQuick)
-	require.NoError(t, r.err, "%s -h: %s", bin, e2eShow(r.stderr))
+	require.False(t, r.killed, "%s -h: killed at its %v deadline", filepath.Base(bin), m5c2bQuick)
+	require.NoError(t, r.err, "%s -h: %s", filepath.Base(bin), e2eShow(r.stderr))
 	if !strings.Contains(r.stdout, "tls_verify") || !strings.Contains(r.stdout, "ca_file") {
 		return nil
 	}
