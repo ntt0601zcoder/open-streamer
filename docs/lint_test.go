@@ -600,7 +600,7 @@ func exampleValues(p page) []problem {
 		if generated {
 			continue
 		}
-		for _, msg := range pathProblems(v.text) {
+		for _, msg := range pathProblems(v.text, v.fence == 0) {
 			add(v.line, "%s", msg)
 		}
 		for _, m := range placeholderRE.FindAllStringSubmatch(v.text, -1) {
@@ -747,6 +747,12 @@ var (
 // ends one path hides the next.
 const pathStops = " \t\n\f\r\"'`)],;|"
 
+// pathOpeners are the bytes after which a "/" plainly opens a path: white
+// space, a quote, an opening bracket, and the "=", ",", ":", ">" and "|"
+// of a command or a list. After one of them, and at the start of the text,
+// even a path of marks alone is judged (joins).
+const pathOpeners = " \t\n\f\r\"'`(=[,:>|"
+
 // pathEnd is the length of the path that starts s.
 func pathEnd(s string) int {
 	if i := strings.IndexAny(s, pathStops); i >= 0 {
@@ -773,8 +779,7 @@ func pathInside(before string) bool {
 	r, _ := utf8.DecodeLastRuneInString(before)
 	switch {
 	case unicode.IsLetter(r) || unicode.IsDigit(r):
-		option := n >= 2 && before[n-2] == '-' && isLetter(before[n-1]) && (n == 2 || !isLetter(before[n-3]) && !isDigit(before[n-3]))
-		return !option
+		return !shortOption(before)
 	case r == '/':
 		return true
 	case r == '.':
@@ -786,6 +791,110 @@ func pathInside(before string) bool {
 		return shebangRE.MatchString(before)
 	}
 	return false
+}
+
+// shortOption reports whether before ends with a command's one-letter
+// option, as in -o.
+func shortOption(before string) bool {
+	n := len(before)
+	return n >= 2 && before[n-2] == '-' && isLetter(before[n-1]) && (n == 2 || !isLetter(before[n-3]) && !isDigit(before[n-3]))
+}
+
+// What a "/" joins without starting a path (joins). Each pattern on the
+// text before the "/" ends there, and each one on the candidate is the
+// whole of it.
+var (
+	// slashOptionRE is an option after the "/": the --help of -h/--help.
+	slashOptionRE = regexp.MustCompile(`^/--?[A-Za-z][A-Za-z-]*[.:]*$`)
+	// groupEndRE is text in parentheses that holds no "/", or a link's
+	// destination; slashGroupRE is "(" or "[" after the "/", with no
+	// further "/": (HLS)/(DASH) and [a](x.md)/[b](y.md).
+	groupEndRE   = regexp.MustCompile(`(?:\([^()/]*\)|\]\([^()\s]*\))$`)
+	slashGroupRE = regexp.MustCompile(`^/[(\[][^/]*$`)
+	// substEndRE is a command substitution that holds no "/", and
+	// slashNameRE one file name after the "/": $(pwd)/openstreamer.yaml.
+	substEndRE  = regexp.MustCompile(`\$\([^()/]*\)$`)
+	slashNameRE = regexp.MustCompile(`^/[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	// refLeadRE is a $ref key and the "#" that opens its JSON pointer, and
+	// slashPointerRE a pointer into a schema document:
+	// $ref: '#/components/schemas/Stream'.
+	refLeadRE      = regexp.MustCompile(`\$ref["']?[ \t]*:[ \t]*["']#$`)
+	slashPointerRE = regexp.MustCompile(`^/(?:components|definitions|\$defs)(?:/[A-Za-z0-9_-]+)*[.:]*$`)
+	// percentEndRE and slashPercentRE are the two sides of 50%/50%.
+	percentEndRE   = regexp.MustCompile(`[0-9]%$`)
+	slashPercentRE = regexp.MustCompile(`^/[0-9]+(?:\.[0-9]+)?%[.:]*$`)
+	// slashWordRE is one word after the "/", in emphasis or not: the DASH
+	// of **HLS**/DASH and the **b** of **a**/**b**.
+	slashWordRE = regexp.MustCompile(`^/\**[A-Za-z0-9-]+\**[.:]*$`)
+	// namelessRE is a candidate that holds no letter, digit or dot: the /*
+	// of "Accept: */*" and the /- of +/-.
+	namelessRE = regexp.MustCompile(`^[^\pL\pN.]*$`)
+	// wordPairRE is a relative home directory that is two words of a
+	// sentence: the home/landing page.
+	wordPairRE = regexp.MustCompile(`^(?:home|Users|root)/[A-Za-z]+[.:]*$`)
+)
+
+// joins reports whether the "/" that opens the candidate c, after the text
+// before, joins two pieces of text and starts no path. Each form is one
+// that prose or a command writes, and none leaves a path with a second "/"
+// unread:
+//   - an option and its other spelling: -h/--help;
+//   - two texts in parentheses, or two links: (HLS)/(DASH);
+//   - one name below a command's output: $(pwd)/openstreamer.yaml;
+//   - a pointer into a schema document under $ref:
+//     '#/components/schemas/Stream';
+//   - two percentages: 50%/50%;
+//   - a word after bold or italic text: **HLS**/DASH;
+//   - marks alone, glued to a mark before them: */* and +/-.
+func joins(before, c string) bool {
+	switch {
+	case before != "" && strings.IndexByte(pathOpeners, before[len(before)-1]) < 0 && namelessRE.MatchString(c):
+	case shortOption(before) && slashOptionRE.MatchString(c):
+	case groupEndRE.MatchString(before) && slashGroupRE.MatchString(c):
+	case substEndRE.MatchString(before) && slashNameRE.MatchString(c):
+	case refLeadRE.MatchString(before) && slashPointerRE.MatchString(c):
+	case percentEndRE.MatchString(before) && slashPercentRE.MatchString(c):
+	case closesEmphasis(before) && slashWordRE.MatchString(c):
+	default:
+		return false
+	}
+	return true
+}
+
+// closesEmphasis reports whether before ends with the "*" run that closes
+// bold or italic text: the run is glued to the text before it, and the same
+// run opens that text earlier.
+func closesEmphasis(before string) bool {
+	text := strings.TrimRight(before, "*")
+	run := before[len(text):]
+	if run == "" || text == "" || strings.IndexByte(" \t", text[len(text)-1]) >= 0 {
+		return false
+	}
+	return strings.Contains(text, run)
+}
+
+// unmarked returns the candidate c without the emphasis markers that close
+// it, when the same markers open it before its "/": the path of **/etc** is
+// /etc, and the one of _/srv/media_ is /srv/media. The markers open it only
+// at the start of the text or after something that is no word.
+func unmarked(before, c string) string {
+	for _, mark := range []string{"*", "_"} {
+		lead := strings.TrimRight(before, mark)
+		run := before[len(lead):]
+		if run == "" || lead != "" && (wordByte(lead[len(lead)-1]) || lead[len(lead)-1] == '*') {
+			continue
+		}
+		if t := strings.TrimRight(c, ".:"); strings.HasSuffix(t, run) {
+			return strings.TrimSuffix(t, run) + c[len(t):]
+		}
+	}
+	return c
+}
+
+// inSpan reports whether the byte at i of the prose line s is in a code
+// span.
+func inSpan(s string, i int) bool {
+	return slices.ContainsFunc(codeSpans(s), func(c span) bool { return c.start <= i && i < c.end })
 }
 
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
@@ -849,6 +958,9 @@ func routeTail(tail string) (n int, ok bool) {
 // a URL with an empty authority, is the path /p, and //tmp/x is /tmp/x. The
 // "//" of a URL's authority (scheme://host/p) and a "//" with no "/" after
 // its first word, a comment's, are given as they are, and are no path.
+//
+// A "/" that joins two pieces of text gives no path (joins), and a path in
+// bold or italics is given without the markers that close it (unmarked).
 func pathCandidates(s string) []string {
 	var out []string
 	inner := 0 // the end of the last path found
@@ -871,7 +983,10 @@ func pathCandidates(s string) []string {
 		if i > 0 && s[i-1] == '<' && closeTagRE.MatchString(s[i:end]) {
 			continue
 		}
-		c := s[i:end]
+		if joins(s[:i], s[i:end]) {
+			continue
+		}
+		c := unmarked(s[:i], s[i:end])
 		if rest := strings.TrimLeft(c, "/"); len(c)-len(rest) >= 2 {
 			authority := i > 0 && s[i-1] == ':' && len(c)-len(rest) == 2
 			if !authority && (len(c)-len(rest) > 2 || strings.Contains(rest, "/")) {
@@ -891,8 +1006,10 @@ func pathCandidates(s string) []string {
 // a placeholder, after "./" and "../", and without its leading "/" where a
 // word starts. A URL with an empty authority (file:///p) is judged as its
 // path (pathCandidates); a bare system directory (systemDirs, W4) passes,
-// and nothing below one does on that account.
-func pathProblems(s string) []string {
+// and nothing below one does on that account. prose says that s is a line
+// outside the fences: there, outside a code span, a home directory's name
+// and one word after a "/" are two words of a sentence (wordPairRE).
+func pathProblems(s string, prose bool) []string {
 	var out []string
 	if tildeRE.MatchString(s) {
 		out = append(out, "a ~/ path is refused: use the install layout")
@@ -908,7 +1025,11 @@ func pathProblems(s string) []string {
 	}
 	for _, re := range []*regexp.Regexp{homeRE, relHomeRE} {
 		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-			home(s[m[2] : m[2]+pathEnd(s[m[2]:])])
+			p := s[m[2] : m[2]+pathEnd(s[m[2]:])]
+			if re == relHomeRE && prose && wordPairRE.MatchString(p) && !inSpan(s, m[2]) {
+				continue
+			}
+			home(p)
 		}
 	}
 	for _, c := range pathCandidates(s) {
@@ -1032,9 +1153,11 @@ var (
 	// url=rtmp://example.net/live?token=x, is a pair too.
 	pairRE  = regexp.MustCompile(`([A-Za-z0-9_-]+)=`)
 	valueRE = regexp.MustCompile("^[^\\s&\"'`)\\],;]*")
-	// optionRE is a command's option that takes its value as the next
-	// word: --password hunter2.
-	optionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]*)[ \t]+`)
+	// optionRE is a command's option: --password. Its value is the next
+	// word, which the match leaves unread, so that the white space before the
+	// next option is still that option's lead: in "-v --password hunter2"
+	// both options are found.
+	optionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]*)`)
 	// keyRE is a YAML or JSON key and its value, quoted or not.
 	keyRE    = regexp.MustCompile("(?:^|[\\s{,\\[-])[\"']?([A-Za-z][A-Za-z0-9_-]*)[\"']?[ \t]*:[ \t]*[\"']?(\\$\\{[A-Za-z_]\\w*\\}|[^\\s\"',}\\]#]*)")
 	basicRE  = regexp.MustCompile(`\bBasic\s+([A-Za-z0-9+/]+={0,2})(?:[^A-Za-z0-9+/=]|$)`)
@@ -1101,6 +1224,8 @@ func jsonNext(t string) bool {
 // of enclosing texts may come, each kind of quote once, to the end or to
 // white space. A quote that comes twice opens a new text, as the second one
 // of secret=1"" does; a run of backticks is one, as it closes a code span.
+// The "*" that closes bold or italic text around a code span is closing
+// punctuation too.
 func quoteEnds(t string) bool {
 	seen := ""
 	for i := range len(t) {
@@ -1108,7 +1233,7 @@ func quoteEnds(t string) bool {
 		case c == '`' && i > 0 && t[i-1] == '`':
 		case strings.IndexByte("\"'`", c) >= 0 && strings.IndexByte(seen, c) < 0:
 			seen += string(c)
-		case strings.IndexByte(")]},;.:", c) >= 0 && seen != "":
+		case strings.IndexByte(")]},;.:*", c) >= 0 && seen != "":
 		default:
 			return seen != "" && strings.IndexByte(" \t\n\f\r", c) >= 0
 		}
@@ -1182,7 +1307,9 @@ func keyEnds(rest string, empty, flowValue, open bool) bool {
 	case strings.ContainsRune(quotes, rune(flow[0])):
 		return strings.ContainsAny(punct, "}]") && quoteEnds(flow) || entryRE.MatchString(flow)
 	case next == flow:
-		return false
+		// The next item of a flow sequence, with no space after the comma:
+		// {"secret":"xxxxx"},{"name":…}. Its keys are read on their own.
+		return open && strings.ContainsAny(punct, "}]") && strings.HasSuffix(punct, ",") && strings.ContainsRune("{[", rune(flow[0]))
 	case next == "" || next[0] == '#':
 		return true
 	case strings.ContainsAny(punct, "}]"):
@@ -1211,24 +1338,44 @@ func secretProblems(v valueLine) []string {
 		}
 	}
 	for _, m := range pairRE.FindAllStringSubmatchIndex(s, -1) {
-		name := pairName(s[m[2]:m[3]])
+		run := s[m[2]:m[3]]
+		name, judged := pairName(run), pairName(run)
+		// Behind the dashes of an option a "-" in the name is read as "_",
+		// as optionName reads it: --token-ttl=60 names a duration.
+		option := strings.HasPrefix(run, "-")
+		if option {
+			judged = strings.ReplaceAll(name, "-", "_")
+		}
 		// The quote before the name, which closes a quoted "name=".
 		var before byte
 		if m[2] > 0 {
 			before = s[m[2]-1]
 		}
-		if secretName(name) && pairSecret(name, s[m[1]:], before, v.fence > 0) {
+		val := valueRE.FindString(s[m[1]:])
+		if option && countOption(name, val, s[m[1]+len(val):]) {
+			continue
+		}
+		if secretName(judged) && pairSecret(name, s[m[1]:], before, v.fence > 0, option) {
 			out = append(out, fmt.Sprintf("secret: a %s= value: write a placeholder", strings.ToLower(name)))
 		}
 	}
 	for _, m := range optionRE.FindAllStringSubmatchIndex(s, -1) {
-		name, arg := s[m[2]:m[3]], s[m[1]:]
-		// The next option, a line's continuation and a redirect are no
-		// value.
-		if !optionName(name) || arg == "" || strings.ContainsRune(`-\<>|`, rune(arg[0])) && !filled(valueRE.FindString(arg)) {
+		name, arg := s[m[2]:m[3]], strings.TrimLeft(s[m[1]:], " \t")
+		// The value is the next word: an option glued to other text has
+		// none. The next option, a line's continuation and a redirect are no
+		// value either.
+		if !optionName(name) || arg == "" || arg == s[m[1]:] ||
+			strings.ContainsRune(`-\<>|`, rune(arg[0])) && !filled(valueRE.FindString(arg)) {
 			continue
 		}
-		if pairSecret(name, arg, 0, v.fence > 0) {
+		if sourceOptions[strings.ToLower(name)] {
+			// openssl's -passin pass:<password>: the word after "pass:".
+			arg = strings.TrimLeft(strings.TrimPrefix(arg, "pass:"), " \t")
+		}
+		if optionTalk(arg, v.fence > 0) || countOption(name, valueRE.FindString(arg), arg[len(valueRE.FindString(arg)):]) {
+			continue
+		}
+		if pairSecret(name, arg, 0, v.fence > 0, true) {
 			out = append(out, fmt.Sprintf("secret: a %s value after its option: write a placeholder", strings.ToLower(name)))
 		}
 	}
@@ -1267,14 +1414,20 @@ func secretProblems(v valueLine) []string {
 // pairSecret reports whether s, the text after the "=" of a pair with the
 // secret name, or after an option of that name, holds a value that is
 // refused. before is the byte before the name, or 0. fence says that the
-// text is a code block's.
-func pairSecret(name, s string, before byte, fence bool) bool {
+// text is a code block's, and option that the name is behind an option's
+// dashes.
+func pairSecret(name, s string, before byte, fence, option bool) bool {
 	val := valueRE.FindString(s)
 	rest := s[len(val):]
 	// A quote directly after the "=" opens the value. The same quote
 	// before the name closes a quoted "name=" instead.
 	switch {
 	case val != "" || rest == "":
+	case quotedVarRE.MatchString(rest):
+		// A shell's single quote that closes the text before the value,
+		// and the variable in double quotes glued to it: '…?token='"$TOKEN".
+		m := quotedVarRE.FindStringSubmatch(rest)
+		val, rest = m[1], rest[len(m[0]):]
 	case isQuote(rest[0]) && before != rest[0]:
 		val, rest, _ = quotedValue(rest)
 	case rest[0] == '`' && fence:
@@ -1283,21 +1436,83 @@ func pairSecret(name, s string, before byte, fence bool) bool {
 		val, rest, _ = quotedValue(rest)
 		val = "$(" + val
 	}
+	if flagValue(val, rest) {
+		return false
+	}
+	if m := linkCloseRE.FindString(rest); m != "" && !fence && (m == rest || strings.IndexByte(" \t", rest[len(m)]) >= 0) {
+		// In prose a value may end a link's text, in a code span or not:
+		// [token=<token>](x.md). The link's destination and a sentence's
+		// punctuation after it are no part of the value. A flag's value
+		// gets no such pass (W1).
+		rest = rest[len(m):]
+	}
+	// An option's digest with its algorithm before it:
+	// --hash=sha256:<sha256>.
+	if digest, ok := strings.CutPrefix(val, "sha256:"); ok && option && filled(digest) {
+		val = digest
+	}
 	// A value that is no secret must also end where it was read:
-	// "token=true,x" and "token=<token>,x" hold another value.
-	return !flagValue(val, rest) && (literalSecret(name, val, false) || !valueEnds(rest, true))
+	// "token=true,x" and "token=<token>,x" hold another value. After a
+	// shell variable a ";" ends the command: TOKEN=$T;export TOKEN.
+	ends := valueEnds(rest, true) || strings.HasPrefix(val, "$") && filled(val) && strings.HasPrefix(rest, ";")
+	return literalSecret(name, val, false) || !ends
+}
+
+// linkCloseRE is the end of a link whose text ends here, with the backtick
+// of a code span before it or not, its destination, and the punctuation of
+// a sentence after it.
+var linkCloseRE = regexp.MustCompile("^`?\\]\\([^)\\s]*\\)[.,;:]*")
+
+// quotedVarRE is the single quote that closes a shell text, and a variable
+// in double quotes glued to it.
+var quotedVarRE = regexp.MustCompile(`^'"(\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})"`)
+
+// sourceOptions are openssl's options that say where a password comes
+// from: -passin pass:<password>. The word after "pass:" is the value.
+var sourceOptions = map[string]bool{"passin": true, "passout": true}
+
+// sourceLeadRE is one of sourceOptions before its value, so that the
+// "pass:" of that value is no YAML key (keyProblems).
+var sourceLeadRE = regexp.MustCompile(`(?:^|\s)-pass(?:in|out)[ \t]+$`)
+
+// talkRE is a word that follows an option's name in a sentence about that
+// option: "Use --token to pass it."
+var talkRE = regexp.MustCompile(`^(?:to|and|or|is|as|for|with|in|on|of|the|a|an)(?:[ \t]|$)`)
+
+// optionTalk reports whether arg, the text after an option in prose, opens
+// with a word of a sentence and not with the option's value. A code block
+// gets no such pass.
+func optionTalk(arg string, fence bool) bool { return !fence && talkRE.MatchString(arg) }
+
+// countRE is a number of at most three digits.
+var countRE = regexp.MustCompile(`^[0-9]{1,3}$`)
+
+// countOption reports whether the option name with the value val, followed
+// by rest, takes a small number and no secret: ffmpeg's -pass 2 and sort's
+// --key=2. Only these two names, exactly, behind an option's dashes.
+func countOption(name, val, rest string) bool {
+	return (name == "pass" || name == "key") && countRE.MatchString(val) && valueEnds(rest, false)
 }
 
 // optionName reports whether name, an option before a next word, is a
 // secret's that takes that word as its value: secretName, with "-" read as
 // "_" (--token-ttl), for another reason than ending in "key", and not
 // ending in "stdin". An option such as openssl's -newkey or -key takes an
-// algorithm or a file, and --password-stdin takes nothing.
+// algorithm or a file, and --password-stdin takes nothing. The two key
+// options of keyOptions take a secret, and are read.
 func optionName(name string) bool {
 	n := strings.ReplaceAll(strings.ToLower(name), "-", "_")
-	return secretName(n) && !strings.HasSuffix(n, "stdin") &&
-		(!strings.HasSuffix(n, "key") || secretName(strings.TrimRight(strings.TrimSuffix(n, "key"), "_")))
+	if !secretName(n) || strings.HasSuffix(n, "stdin") {
+		return false
+	}
+	return slices.Contains(keyOptions, strings.ReplaceAll(n, "_", "")) ||
+		!strings.HasSuffix(n, "key") || secretName(strings.TrimRight(strings.TrimSuffix(n, "key"), "_"))
 }
+
+// keyOptions are the options ending in "key" whose next word is a secret:
+// --api-key and --stream-key, with or without the "-" or "_". A bare --key
+// is not one: it usually names a key file.
+var keyOptions = []string{"apikey", "streamkey"}
 
 // notSecretSuffixes end the names that redact.SecretName matches but the
 // server uses for no secret: an ID, a time, a duration, a file's path
@@ -1335,7 +1550,9 @@ func literalSecret(name, v string, flow bool) bool {
 			cmd = text[:i]
 		}
 		if cmd == "" {
-			return text == "" || unicode.IsSpace([]rune(text)[0])
+			// No command name: only a redirect, $(</etc/openstreamer/x),
+			// or a variable as the command, $($CMD), prints no literal.
+			return !strings.HasPrefix(text, "<") && !strings.HasPrefix(text, "$")
 		}
 		return slices.Contains([]string{"echo", "printf"}, path.Base(cmd))
 	}
@@ -1356,9 +1573,13 @@ func keyProblems(code []valueLine) []problem {
 		if t := strings.TrimSpace(s); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
 			continue
 		}
-		for _, m := range keyRE.FindAllStringSubmatchIndex(s, -1) {
+		for _, m := range keyMatches(s) {
 			name, val, rest := s[m[2]:m[3]], s[m[4]:m[5]], s[m[5]:]
 			if strings.EqualFold(name, "authorization") || !secretName(name) {
+				continue
+			}
+			if name == "pass" && sourceLeadRE.MatchString(s[:m[2]]) {
+				// openssl's -passin pass:<password>: the option rule's.
 				continue
 			}
 			quoted := isQuote(s[m[4]-1])
@@ -1387,6 +1608,37 @@ func keyProblems(code []valueLine) []problem {
 			}
 		}
 	}
+	return out
+}
+
+// keyMatches returns keyRE's matches in s, in the order of the text: the
+// ones FindAllStringSubmatchIndex gives, and the ones it skips. A value that
+// opens a flow collection hides the first key inside, since the "{" or "["
+// that keyRE took as the value is that key's lead: {"outputs":{"srt_passphrase":…}}
+// and targets: [{secret: …}]. So the text is searched again from such a
+// value's start.
+func keyMatches(s string) [][]int {
+	out := keyRE.FindAllStringSubmatchIndex(s, -1)
+	seen := map[int]bool{}
+	for _, m := range out {
+		seen[m[2]] = true
+	}
+	for i := 0; i < len(out); i++ {
+		from := out[i][4]
+		if v := s[from:out[i][5]]; !strings.HasPrefix(v, "{") && !strings.HasPrefix(v, "[") || isQuote(s[from-1]) {
+			continue
+		}
+		m := keyRE.FindStringSubmatchIndex(s[from:])
+		if m == nil || seen[m[2]+from] {
+			continue
+		}
+		for j := range m {
+			m[j] += from
+		}
+		seen[m[2]] = true
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b []int) int { return a[2] - b[2] })
 	return out
 }
 
@@ -1608,7 +1860,259 @@ func TestExampleValues(t *testing.T) {
 		"how-to/pair-quote-reopened.md":       "a token= value",
 		"how-to/subst-echo-glued.md":          "a password= value",
 		"how-to/option-value-in-quotes.md":    "a token value after its option",
+		// The final round. A secret option that directly follows another
+		// option, and the two key options that take a secret.
+		"how-to/option-after-long-flag.md":       "a password value after its option",
+		"how-to/option-after-short-flag.md":      "a password value after its option",
+		"how-to/option-after-flag-user.md":       "a password value after its option",
+		"how-to/option-after-flag-login.md":      "a password value after its option",
+		"how-to/option-after-flag-token.md":      "a token value after its option",
+		"how-to/option-after-flag-passphrase.md": "a passphrase value after its option",
+		"how-to/option-after-flag-quoted.md":     "a password value after its option",
+		"how-to/option-after-secret-option.md":   "a password value after its option",
+		"how-to/option-api-key.md":               "a api-key value after its option",
+		"how-to/option-stream-key.md":            "a stream-key value after its option",
+		// A secret key that is the first key of a nested flow collection,
+		// with no white space after the bracket.
+		"how-to/key-nested-json-outputs.md":  "the key srt_passphrase",
+		"how-to/key-nested-json-sessions.md": "the key token_secret",
+		"how-to/key-nested-json-second.md":   "the key token_secret",
+		"how-to/key-nested-json-list.md":     "the key srt_passphrase",
+		"how-to/key-nested-json-targets.md":  "the key secret",
+		"how-to/key-nested-json-spaced.md":   "the key srt_passphrase",
+		"how-to/key-nested-curl-body.md":     "the key srt_passphrase",
+		"how-to/key-nested-flow-mapping.md":  "the key secret",
+		"how-to/key-nested-flow-list.md":     "the key secret",
+		"how-to/key-nested-flow-outputs.md":  "the key srt_passphrase",
+		"how-to/key-nested-flow-sessions.md": "the key token_secret",
+		"how-to/key-nested-flow-users.md":    "the key password",
+		// A quoted value that opens "$(" and then a mark: no command.
+		"how-to/key-subst-comma.md":   "the key password",
+		"how-to/key-subst-hash.md":    "the key password",
+		"how-to/key-subst-quote.md":   "the key password",
+		"how-to/key-subst-brace.md":   "the key password",
+		"how-to/key-subst-bracket.md": "the key password",
 	})
+}
+
+// valueContexts are the places a text may stand in on a page, as the value
+// rules tell them apart: prose, a code span, and a fence of each kind that
+// the rules read alike.
+var valueContexts = []string{"prose", "span", "sh", "text", "yaml other", "json"}
+
+// codeContexts are valueContexts without prose: where a YAML or JSON key is
+// read.
+var codeContexts = valueContexts[1:]
+
+// inContext returns a page that holds text in the context ctx, and whether
+// the context can hold it: a code span holds no text with a backtick.
+func inContext(t *testing.T, ctx, text string) (page, bool) {
+	t.Helper()
+	body := "```" + ctx + "\n" + text + "\n```\n"
+	switch ctx {
+	case "prose":
+		body = text + "\n"
+	case "span":
+		if strings.Contains(text, "`") {
+			return page{}, false
+		}
+		body = "It is `" + text + "` here.\n"
+	}
+	p, err := parsePage("how-to/x.md", []byte("---\ntitle: A fixture\ndescription: A fixture page of the docs lint.\ntype: how-to\n---\n\n"+body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, true
+}
+
+// TestValueFormsInEveryContext holds the final round's forms to each
+// context, which a fixture page shows in one only: a secret option after
+// another option and a secret key that opens a nested flow collection fail
+// wherever they stand, their nearest forms without a secret pass there, and
+// so does each text that the widenings' fix rounds refused by mistake.
+func TestValueFormsInEveryContext(t *testing.T) {
+	check := func(text string, contexts []string, want bool) {
+		t.Helper()
+		for _, ctx := range contexts {
+			p, ok := inContext(t, ctx, text)
+			if !ok {
+				continue
+			}
+			if probs := exampleValues(p); (len(probs) == 0) != want {
+				t.Errorf("%q in %s: passes = %v, want %v; problems %v", text, ctx, len(probs) == 0, want, probs)
+			}
+		}
+	}
+	prose := valueContexts[:1]
+	for _, c := range []struct {
+		name     string
+		contexts []string
+		pass     bool
+		texts    []string
+	}{
+		{"a secret option after another option", valueContexts, false, []string{
+			`tool --verbose --password hunter2`,
+			`tool -v --password hunter2`,
+			`mysql -v --password hunter2 -u ops`,
+			`docker login -q --password hunter2`,
+			`tool --rm --token abcdef123`,
+			`ffmpeg -y -passphrase hunter22abc -i x`,
+			`tool --verbose --password "hunter2"`,
+			`tool --token --password hunter2`,
+			`tool --api-key abcdef123`,
+			`tool --stream-key abcdef123`,
+			`tool -v --api-key 'abcdef123'`,
+			`tool -v --stream-key "abcdef123"`,
+			// The forms the option rule read before.
+			`tool --user ops --password hunter2`,
+			`tool --password hunter2 --verbose`,
+			`tool --api-key=abcdef123`,
+			`openssl pkcs12 -in x.p12 -passin pass:hunter2 -nodes`,
+			`ffmpeg -pass hunter2 -i a.mp4`,
+		}},
+		{"the nearest options without a secret", valueContexts, true, []string{
+			`tool --verbose --password <password>`,
+			`tool -v --password $PW`,
+			`mysql -v --password <password> -u ops`,
+			`docker login -q --password "$PW"`,
+			`tool --rm --token $TOKEN`,
+			`ffmpeg -y -passphrase <srt-passphrase> -i x`,
+			`tool --verbose --password "<password>"`,
+			`tool --token --password <password>`,
+			`tool --api-key <token>`,
+			`tool --stream-key $KEY`,
+			`tool --verbose --secrets 1`,
+			`tool --verbose --password-stdin`,
+			`tool -v --token-ttl 60`,
+			// A bare --key names a key file.
+			`tool --key abcdef123`,
+			`tool -v --key /etc/openstreamer/tls/key.pem`,
+		}},
+		{"a secret key that opens a nested flow collection", codeContexts, false, []string{
+			`{"outputs":{"srt_passphrase":"realpassphrase1"}}`,
+			`{"sessions":{"token_secret":"abcdefgh12345678"}}`,
+			`{"name":"demo","sessions":{"token_secret":"abcdefgh12345678"}}`,
+			`{"streams":[{"srt_passphrase":"realpassphrase1"}]}`,
+			`{"targets":[{"secret":"realsecret1"}]}`,
+			`{"outputs": {"srt_passphrase": "realpassphrase1"}}`,
+			`curl -d '{"outputs":{"srt_passphrase":"realpassphrase1"}}' http://127.0.0.1:8081/api/v1/streams/demo`,
+			`target: {secret: hunter2, name: ops}`,
+			`targets: [{secret: hunter2}]`,
+			`outputs: {srt_passphrase: realpassphrase1}`,
+			`sessions: {token_secret: abcdefgh12345678}`,
+			`users: [{password: hunter2, name: ops}]`,
+			`a: {b: {c: {secret: hunter2}}}`,
+			// The forms the key rule read before.
+			`[{"secret":"realsecret1"}]`,
+			`target: { secret: hunter2, name: ops }`,
+			`users: [{name: ops, password: hunter2}]`,
+			`{"webhooks":{"targets":[{"secret":"realsecret1"}]}}`,
+			`[{"name":"a","secret":"xxxxx"},{"name":"b","secret":"realsecret1"}]`,
+		}},
+		{"the nearest nested keys without a secret", valueContexts, true, []string{
+			`{"outputs":{"srt_passphrase":"xxxxx"}}`,
+			`{"outputs":{"srt_passphrase":"<srt-passphrase>"}}`,
+			`{"sessions":{"token_secret":"$SECRET"}}`,
+			`{"name":"demo","sessions":{"token_secret":"<token-secret>"}}`,
+			`{"streams":[{"srt_passphrase":"xxxxx"}]}`,
+			`{"targets":[{"secret":"<hook-secret>"}]}`,
+			`{"outputs": {"srt_passphrase": "xxxxx"}}`,
+			`curl -d '{"outputs":{"srt_passphrase":"<srt-passphrase>"}}' http://127.0.0.1:8081/api/v1/streams/demo`,
+			`target: {secret: xxxxx, name: ops}`,
+			`targets: [{secret: <hook-secret>}]`,
+			`outputs: {srt_passphrase: $PASSPHRASE}`,
+			`sessions: {token_secret: ${SECRET}}`,
+			`users: [{password: <password-hash>, name: ops}]`,
+		}},
+		{"a quoted substitution that opens with a mark", codeContexts, false, []string{
+			`password: "$(,hunter2)"`,
+			`password: "$(#hunter2)"`,
+			`password: "$('hunter2')"`,
+			`password: "$(}hunter2"`,
+			`password: "$(]hunter2"`,
+		}},
+		{"a substitution with a redirect or a variable for its command", valueContexts, true, []string{
+			`password: "$(</etc/openstreamer/admin.pw)"`,
+			`password: "$($HASH_COMMAND)"`,
+			`password: "$(cat /etc/openstreamer/admin.pw)"`,
+		}},
+		{"texts that hold no secret and no host path", valueContexts, true, []string{
+			`[{"name":"a","secret":"xxxxx"},{"name":"b","secret":"xxxxx"}]`,
+			`{"targets":[{"url":"https://example.net/hook","secret":"xxxxx"},{"file":"events.jsonl"}]}`,
+			`{"password":null},{"x":1}`,
+			`curl 'http://127.0.0.1:8080/live/demo/index.m3u8?token='"$TOKEN"`,
+			`openssl pkcs12 -in x.p12 -passin pass:<password> -nodes`,
+			`sort --key=2 file`,
+			`ffmpeg -pass 2 -i a.mp4`,
+			`x --hash=sha256:<sha256>`,
+			`x --token-ttl=60`,
+			`x --token-id=s1`,
+			`x -max-token-ttl-sec=60`,
+			"Add **`?token=<token>`** to it.",
+			`curl -H 'Accept: */*' http://127.0.0.1:8081/api/v1/me`,
+			`-h/--help`,
+			`-v/--verbose`,
+			`(HLS)/(DASH)`,
+			`**HLS**/DASH`,
+			`$(pwd)/openstreamer.yaml`,
+			`$ref: '#/components/schemas/Stream'`,
+			`50%/50%`,
+			`TOKEN=$T;export TOKEN`,
+			`+/-`,
+			`**/etc**`,
+			`*/etc*`,
+			`_/etc_`,
+			`**/etc/openstreamer**`,
+			`*/metrics*`,
+			`80%/90%`,
+			`[a](x.md)/[b](y.md)`,
+			`**a**/**b**`,
+		}},
+		{"texts of a sentence, which pass in prose", prose, true, []string{
+			`Use --token to pass it.`,
+			"See [`?token=<token>`](x.md).",
+			`[token=<token>](x.md)`,
+			`See [token=<token>](x.md).`,
+			`the home/landing page`,
+			`Users/roles are listed`,
+			`the root/admin user`,
+		}},
+		{"the nearest texts with a secret or a host path", valueContexts, false, []string{
+			`curl 'http://127.0.0.1:8080/live/demo/index.m3u8?token='"hunter2"`,
+			`curl 'http://127.0.0.1:8080/live/demo/index.m3u8?token='"$TOKEN"hunter2`,
+			`sort --key=hunter2 file`,
+			`x --hash=sha256:abcdef123`,
+			`x --token=60`,
+			`curl -H 'Accept: */*' /tmp/x`,
+			`-o/tmp/x`,
+			`(/etc)/shadow`,
+			`**HLS**/tmp/x`,
+			`$(pwd)/tmp/x`,
+			`$(echo /etc)/shadow`,
+			`$ref: '#/tmp/x'`,
+			`50%/tmp/x`,
+			`TOKEN=$T;export TOKEN=hunter2`,
+			`TOKEN=<token>;hunter2`,
+			`*/tmp/x*`,
+			`_/tmp/x_`,
+			`cat home/alice/x`,
+		}},
+		{"a value glued to a link, and a flag as a link's text", prose, false, []string{
+			`[token=<token>](x.md)hunter2`,
+			`[token=hunter2](x.md)`,
+			`[secret=1](x.md)`,
+		}},
+		{"a home directory of one name, outside prose", codeContexts, false, []string{
+			`cat home/alice`,
+			`Users/alice`,
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, text := range c.texts {
+				check(text, c.contexts, c.pass)
+			}
+		})
+	}
 }
 
 // TestPathStopsStartPaths holds the path rule to what closes W4's hole: a
@@ -1620,7 +2124,7 @@ func TestPathStopsStartPaths(t *testing.T) {
 		if pathInside(before) {
 			t.Errorf("a path ends at %q, and no path starts after it", stop)
 		}
-		got := pathProblems(before + "/shadow")
+		got := pathProblems(before+"/shadow", false)
 		if !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, "path /shadow is outside") }) {
 			t.Errorf("after /etc and %q the path /shadow is not judged; got %v", stop, got)
 		}
