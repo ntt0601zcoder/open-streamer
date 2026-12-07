@@ -243,17 +243,18 @@ func TestPipelineStartNeverLiveOnAudioAlone(t *testing.T) {
 		)
 		stop := make(chan struct{})
 		wg.Go(func() {
-			for {
-				if h.Live() {
-					first = kindsOf(h)
-					return
-				}
+			for !h.Live() {
 				select {
 				case <-stop:
-					return
+					// The run is over. A hub that is live by now is read
+					// below; one that is not never went live.
+					if !h.Live() {
+						return
+					}
 				default:
 				}
 			}
+			first = kindsOf(h)
 		})
 		err := New(h, Options{
 			Inputs: []string{"fake://0"}, Layout: avLayout, EndOnEOF: true, Parse: noParse,
