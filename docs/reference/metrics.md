@@ -7,7 +7,7 @@ audience: [operators]
 
 The server exports its metrics at `/metrics` on the API listeners, in the Prometheus text format, version 0.0.4.
 A scrape needs the credentials of a user with the viewer or the editor role.
-[Monitor with Prometheus](../how-to/monitor-with-prometheus.md) sets up a scrape and two alerts.
+[Monitor with Prometheus](../how-to/monitor-with-prometheus.md) sets up a scrape and alert rules.
 
 ## How to read the tables
 
@@ -21,7 +21,7 @@ Each table has one row per metric.
 The server computes every value when it is scraped, and it keeps no history.
 
 No label holds a secret, a token, a URL, an address, a session ID or a file path.
-The `route` label is a route's pattern, and the two `target` labels are a name from the config and an ID.
+The `route` label is a route's pattern, or one of the fixed words `unmatched` and `preflight`. The two `target` labels are a name from the config and an ID.
 
 ## The process and the Go runtime
 
@@ -81,7 +81,7 @@ These series exist only when the config has a `server.tls` pair.
 
 A generation is one build of a stream. The server makes a new one when the stream fails, or when an edit needs a rebuild.
 
-Each of the next metrics but the last has one series per stream that the server runs.
+Each of the next metrics but the last has series for each stream that the server runs.
 A stream that nothing runs, such as a disabled one, has none of them.
 
 | Metric | Type | Labels | Meaning |
@@ -296,7 +296,7 @@ A template has the three runtime-stream metrics once it has `prefixes`. The seri
 
 ## Recordings
 
-These series exist only when the config has `dvr.dir`. Each recording that is open has one series per metric, labelled with its stream's name.
+These series exist only when the config has `dvr.dir`. Each recording that is open has series of each of these metrics, labelled with its stream's name.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -323,12 +323,12 @@ These series exist only when the config has `server.assets_dir`, and while the s
 
 ## Events and webhooks
 
-The two event metrics always exist. `openstreamer_events_published_total` has one series per event type, zero included, and the [events reference](events.md) lists the types.
+The four metrics of the first table always exist. `openstreamer_events_published_total` has one series per event type, zero included, and the [events reference](events.md) lists the types.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `openstreamer_events_published_total` | counter | `type` | Events that the server published. |
-| `openstreamer_events_dropped_total` | counter | None | Events that the server dropped before it delivered them anywhere: its event queue was full, the server was stopping, or the event named no valid stream. |
+| `openstreamer_events_dropped_total` | counter | None | Events that the server dropped before it delivered them anywhere: its event queue was full, the server was stopping, the event named no valid stream, the event did not encode, or the event had no declared type. |
 | `openstreamer_event_feed_subscribers` | gauge | None | The open subscriptions to the live event feed, `GET /api/v1/events`. |
 | `openstreamer_event_feed_overflows_total` | counter | None | Subscriptions to the live event feed that the server cut because their buffer was full. |
 
@@ -361,5 +361,5 @@ These series always exist, except `openstreamer_api_requests_total`, which has a
 | `openstreamer_api_auth_blocked_total` | counter | None | Requests that the login limiter refused, with status 429. |
 
 - `method` is `GET`, `PUT`, `DELETE`, `POST`, `HEAD` or `OPTIONS`, and `other` for any other method.
-- `route` is the pattern of the route, such as `/api/v1/streams/{name}`, and never the path of the request. A request that no route answers has the route `unmatched`.
+- `route` is the pattern of the route, such as `/api/v1/streams/{name}`, and never the path of the request. A request that no route answers has the route `unmatched`. With `server.api.cors.origins` set, a CORS preflight has the route `preflight`, whatever its path.
 - `code` is the status code of the answer.

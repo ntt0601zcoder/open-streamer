@@ -47,13 +47,18 @@ func (f goFile) at(pos token.Pos) string {
 // What it reads and skips:
 //   - A file ending in _test.go is skipped: tests are no part of the
 //     server.
+//   - A file whose name starts with "." or "_" is skipped, as the go tool
+//     skips it.
 //   - A directory named testdata, or whose name starts with "." or "_", is
 //     skipped with everything below it, as the go tool skips it.
 //   - Build constraints are not applied. A file for another system
 //     (process_linux.go and process_other.go alike) is read, so the result
 //     does not depend on where the tests run.
-//   - A file that does not parse fails the test, and so does a directory
-//     that is missing: a renamed directory must not pass as an empty one.
+//   - A file that does not parse fails the test. So does each of dirs that
+//     is missing, or that has no such file in it or below it: a renamed
+//     directory must not pass as an empty one, also when another of dirs
+//     has files.
+//   - A file is returned once, also when two of dirs hold it.
 //
 // The files are parsed, not type-checked: a caller sees syntax (go/ast)
 // and resolves no identifier across files.
@@ -69,10 +74,14 @@ func goFiles(t *testing.T, dirs ...string) []goFile {
 // goFilesIn is goFiles over fsys, whose root stands for the repository's.
 // Its errors name a file by its path inside fsys.
 func goFilesIn(fsys fs.FS, dirs ...string) ([]goFile, error) {
+	if len(dirs) == 0 {
+		return nil, errors.New("no directory to read")
+	}
 	fset := token.NewFileSet()
 	var out []goFile
 	seen := map[string]bool{}
 	for _, dir := range dirs {
+		found := false
 		err := fs.WalkDir(fsys, dir, func(name string, d fs.DirEntry, err error) error {
 			if err != nil {
 				// An *fs.PathError of an fs.FS holds the name inside fsys,
@@ -86,7 +95,11 @@ func goFilesIn(fsys fs.FS, dirs ...string) ([]goFile, error) {
 				}
 				return nil
 			}
-			if !strings.HasSuffix(base, ".go") || strings.HasSuffix(base, "_test.go") || seen[name] {
+			if !strings.HasSuffix(base, ".go") || strings.HasSuffix(base, "_test.go") || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_") {
+				return nil
+			}
+			found = true
+			if seen[name] {
 				return nil
 			}
 			seen[name] = true
@@ -104,9 +117,9 @@ func goFilesIn(fsys fs.FS, dirs ...string) ([]goFile, error) {
 		if err != nil {
 			return nil, err
 		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("no Go file under " + strings.Join(dirs, ", "))
+		if !found {
+			return nil, errors.New("no Go file under " + dir)
+		}
 	}
 	slices.SortFunc(out, func(a, b goFile) int { return strings.Compare(a.path, b.path) })
 	return out, nil
@@ -135,6 +148,8 @@ func TestGoFiles(t *testing.T) {
 		"internal/a/a_test.go":       {Data: []byte("package a\n\nthis is no Go\n")},
 		"internal/a/a_linux.go":      {Data: []byte("//go:build linux\n\npackage a\n")},
 		"internal/a/a_other.go":      {Data: []byte("//go:build !linux\n\npackage a\n")},
+		"internal/a/_a.go":           {Data: []byte("not Go either\n")},
+		"internal/a/.a.go":           {Data: []byte("not Go either\n")},
 		"internal/a/notes.md":        {Data: []byte("# Notes\n")},
 		"internal/a/testdata/t.go":   {Data: []byte("not Go either\n")},
 		"internal/a/_skipped/s.go":   {Data: []byte("not Go either\n")},
@@ -146,6 +161,7 @@ func TestGoFiles(t *testing.T) {
 		"internal/broken/broken.go":  {Data: []byte("package broken\n\nfunc {\n")},
 		"internal/empty/README.md":   {Data: []byte("# Empty\n")},
 		"internal/empty/x_test.go":   {Data: []byte("package empty\n")},
+		"internal/empty/_x.go":       {Data: []byte("package empty\n")},
 		"internal/a/sub/deep/d2.txt": {Data: []byte("text\n")},
 	}
 	files, err := goFilesIn(fsys, "internal/a", "cmd")
@@ -187,6 +203,10 @@ func TestGoFiles(t *testing.T) {
 		{"a file that does not parse", []string{"internal/broken"}, "internal/broken/broken.go:3"},
 		{"a missing directory", []string{"internal/gone"}, "internal/gone"},
 		{"a directory with no Go file", []string{"internal/empty"}, "no Go file under internal/empty"},
+		{"a directory with no Go file, beside one with files", []string{"internal/a", "internal/empty"}, "no Go file under internal/empty"},
+		{"a directory with no Go file, before one with files", []string{"internal/empty", "cmd"}, "no Go file under internal/empty"},
+		{"a missing directory, beside one with files", []string{"cmd", "internal/gone"}, "internal/gone"},
+		{"no directory", nil, "no directory to read"},
 	} {
 		if _, err := goFilesIn(fsys, tc.dirs...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: error %v, want one holding %q", tc.name, err, tc.want)

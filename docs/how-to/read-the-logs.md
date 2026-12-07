@@ -65,7 +65,7 @@ Every line has the first three fields. The others depend on the message.
 
 The server writes one `api: request` line for each request to the API:
 
-- `route` is the pattern of the route, not the path of the request. It is `unmatched` for a request that no route answers.
+- `route` is the pattern of the route, not the path of the request. It is `unmatched` for a request that no route answers. With `server.api.cors.origins` set, it is `preflight` for a CORS preflight, whatever the path.
 - `status` is the status code of the answer.
 - `duration` is the time the request took, in nanoseconds.
 - `remote` is the address and the port of the client.
@@ -112,6 +112,8 @@ This is the line of an input that the server cannot reach. The input's URL holds
 ```json
 {"time":"2026-12-08T10:00:35.366040183Z","level":"WARN","msg":"stream: input failed","stream":"demo","input":0,"err":"pipeline: open: ingest: rtsp: open rtsp://<user>:xxxxx@camera.example.net/stream1 rtsp: dial: dial tcp 192.0.2.10:554: connect: connection refused"}
 ```
+
+The server writes the camera's user name where this example has `<user>`. It hides only the password.
 
 The server logs no line for a play request or a publish that it refuses.
 It counts them in `openstreamer_play_refused_total` and `openstreamer_publish_refused_total`, which the [metrics reference](../reference/metrics.md#play-sessions-and-tokens) describes.

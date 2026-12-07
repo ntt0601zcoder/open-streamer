@@ -146,7 +146,7 @@ Then ask Prometheus, in its expression browser, for `up{job="openstreamer"}`. Th
 ## Troubleshooting
 
 **The scrape gets 401.**
-The request has no credentials, or wrong ones. For a wrong password, the server logs `api: failed login` with the user name.
+The request has no credentials, or wrong ones. For a failed login the server logs `api: failed login` with the client's address and the user name. It logs that line at most once every 10 s, so one line can stand for many failures.
 Check `username` and `password` in the scrape job, and that the reload of the server's config worked.
 
 **The scrape gets 403.**
@@ -159,7 +159,7 @@ Too many logins failed for that user name from that address, and the server make
 By default the API listens on loopback only. Run Prometheus on the server's host, or set `server.api.tls_listen` and scrape it over HTTPS.
 
 **A stream's series are gone.**
-A stream that is disabled, or that the server cannot run, has no series of its own. It is counted in `openstreamer_streams` under `state="stopped"`.
+A stream that is disabled has no series of its own. A stream that is not disabled, and that the server left stopped, keeps its `openstreamer_stream_sessions` series and has none of the other series that [Streams](../reference/metrics.md#streams) lists for one stream. Both are counted in `openstreamer_streams` under `state="stopped"`.
 
 ## See also
 

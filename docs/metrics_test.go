@@ -7,6 +7,7 @@ package docs_test
 // metric name written on any page is one the server has.
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -170,8 +171,30 @@ func metricTableProblems(names []string, p page) []string {
 			problems = append(problems, fmt.Sprintf("%s:%d: the row of %q is stale: no Go source holds that name", p.path, line, name))
 		}
 	}
-	slices.Sort(problems)
+	metricSort(problems)
 	return problems
+}
+
+// metricPlaceRE is the place a problem starts with: a path, and a line
+// when it has one.
+var metricPlaceRE = regexp.MustCompile(`^([^: ]+)(?::(\d+))?: `)
+
+// metricSort sorts problems by path, then by line as a number (line 99
+// before line 100; a problem of the whole file first), then by text.
+func metricSort(problems []string) {
+	place := func(s string) (string, int) {
+		m := metricPlaceRE.FindStringSubmatch(s)
+		if m == nil {
+			return s, 0
+		}
+		line, _ := strconv.Atoi(m[2])
+		return m[1], line
+	}
+	slices.SortFunc(problems, func(a, b string) int {
+		pa, la := place(a)
+		pb, lb := place(b)
+		return cmp.Or(strings.Compare(pa, pb), cmp.Compare(la, lb), strings.Compare(a, b))
+	})
 }
 
 // metricFixture is a page built for a test.
@@ -294,93 +317,241 @@ func collect(w writer) {
 	} {
 		metricWant(t, tc.name, metricTableProblems(two, metricFixture(t, metricsPage, tc.body)), tc.want)
 	}
+
+	// The problems come in the order of the page: by line as a number.
+	sorted := []string{"b.md:100: x", "b.md:99: y", "b.md: z", "a.go:7: w", "b.md:99: a", "no place"}
+	metricSort(sorted)
+	if want := []string{"a.go:7: w", "b.md: z", "b.md:99: a", "b.md:99: y", "b.md:100: x", "no place"}; !slices.Equal(sorted, want) {
+		t.Errorf("sorted problems %q, want %q", sorted, want)
+	}
+}
+
+// metricDef is what the declarations of one scope say an identifier is.
+type metricDef struct {
+	values []string // the string literals it is defined as
+	other  bool     // a definition that is no string literal and is not put together: a parameter, a range variable, a var without a value
+	built  int      // the line of its first definition that holds a + or a call, 0 for none
+}
+
+// name is the string the identifier stands for: the one string literal
+// every definition of the scope gives it. An identifier with a definition
+// of another kind, or with two different literals, stands for nothing the
+// check can read: the check does not follow the order of statements.
+func (d *metricDef) name() (string, bool) {
+	if d.other || d.built != 0 || len(d.values) == 0 || len(slices.Compact(slices.Clone(d.values))) != 1 {
+		return "", false
+	}
+	return d.values[0], true
+}
+
+// metricBuilt reports whether e holds a + or a call: a value put together
+// at run time.
+func metricBuilt(e ast.Expr) bool {
+	built := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.BinaryExpr:
+			built = built || x.Op == token.ADD
+		case *ast.CallExpr:
+			built = true
+		}
+		return !built
+	})
+	return built
+}
+
+// metricDefs is the definitions of a scope, by identifier.
+type metricDefs map[string]*metricDef
+
+// add records that id is defined as e; a nil e is a definition without a
+// value the check can read.
+func (ds metricDefs) add(f goFile, id *ast.Ident, e ast.Expr) {
+	if id == nil || id.Name == "_" {
+		return
+	}
+	d := ds[id.Name]
+	if d == nil {
+		d = &metricDef{}
+		ds[id.Name] = d
+	}
+	s, isString := metricString(e)
+	switch {
+	case e == nil:
+		d.other = true
+	case isString:
+		d.values = append(d.values, s)
+	case metricBuilt(e):
+		if d.built == 0 {
+			d.built = f.fset.Position(e.Pos()).Line
+		}
+	default:
+		d.other = true
+	}
+}
+
+// addAll records names defined as values: one value each, or one value for
+// all of them (a call with several results), or none.
+func (ds metricDefs) addAll(f goFile, names []*ast.Ident, values []ast.Expr) {
+	for i, id := range names {
+		switch {
+		case len(values) == len(names):
+			ds.add(f, id, values[i])
+		case len(values) == 1:
+			ds.add(f, id, values[0])
+		default:
+			ds.add(f, id, nil)
+		}
+	}
+}
+
+// addFields records the names of a parameter, result or receiver list.
+func (ds metricDefs) addFields(f goFile, lists ...*ast.FieldList) {
+	for _, l := range lists {
+		if l == nil {
+			continue
+		}
+		for _, field := range l.List {
+			ds.addAll(f, field.Names, nil)
+		}
+	}
+}
+
+// metricFileDefs returns the definitions of f's top level: its constants
+// and variables.
+func metricFileDefs(f goFile) metricDefs {
+	ds := metricDefs{}
+	for _, d := range f.ast.Decls {
+		if g, ok := d.(*ast.GenDecl); ok {
+			for _, sp := range g.Specs {
+				if v, ok := sp.(*ast.ValueSpec); ok {
+					ds.addAll(f, v.Names, v.Values)
+				}
+			}
+		}
+	}
+	return ds
+}
+
+// metricLocalDefs returns the definitions inside the top-level declaration
+// d, a function as a rule: its constants and variables, its assignments,
+// its range variables and the parameters and results of the function and
+// of every function literal in it. The blocks of one function are read as
+// one scope, so two blocks that give one name two values make it unread
+// (metricDef.name), never wrong.
+func metricLocalDefs(f goFile, d ast.Decl) metricDefs {
+	ds := metricDefs{}
+	ast.Inspect(d, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			ds.addFields(f, x.Recv, x.Type.Params, x.Type.Results)
+		case *ast.FuncLit:
+			ds.addFields(f, x.Type.Params, x.Type.Results)
+		case *ast.ValueSpec:
+			ds.addAll(f, x.Names, x.Values)
+		case *ast.AssignStmt:
+			names := make([]*ast.Ident, len(x.Lhs))
+			for i, lhs := range x.Lhs {
+				names[i], _ = lhs.(*ast.Ident) // nil for a field or an element, which add skips
+			}
+			if x.Tok == token.ADD_ASSIGN {
+				// name += "_total": put together.
+				ds.add(f, names[0], &ast.BinaryExpr{X: x.Lhs[0], OpPos: x.TokPos, Op: token.ADD, Y: x.Rhs[0]})
+				break
+			}
+			if x.Tok != token.DEFINE && x.Tok != token.ASSIGN {
+				ds.addAll(f, names, nil) // another operator: no string
+				break
+			}
+			ds.addAll(f, names, x.Rhs)
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if id, ok := e.(*ast.Ident); ok {
+					ds.add(f, id, nil)
+				}
+			}
+		}
+		return true
+	})
+	return ds
 }
 
 // metricLiteralProblems returns what would hide a metric from the scan of
 // TestMetricsDocumented, or give the page a wrong type:
 //   - a call .Counter(…) or .Gauge(…) whose first argument, the name, holds
-//     a + or a call: a name put together at run time;
+//     a + or a call, or is an identifier that a definition of its function
+//     or of its file gives such a value: a name put together at run time;
 //   - a string literal that only starts a metric name (metricPrefixRE), or
 //     that starts with openstreamer_ and is no whole name, such as a format
 //     string: the pieces of such a name;
-//   - a .Gauge whose name, a literal or a constant of the same file, ends
-//     in _total, or a .Counter whose name does not: the page reads the type
-//     from the name (metricType).
+//   - a .Gauge whose name ends in _total, or a .Counter whose name does
+//     not: the page reads the type from the name (metricType).
+//
+// The prefix rule reads all three families, as the scan does: a literal
+// "go_" or "process_cpu_" anywhere outside a test is refused, a metric's
+// piece or not, because the scan could not tell the two apart. Write such
+// a string another way, or in two literals of other shapes.
+//
+// The name of a call is read when it is one string literal, or an
+// identifier that stands for one: in the function the call is in first
+// (metricLocalDefs), then at the file's top level (metricFileDefs). So the
+// same constant name in two functions is two names. An identifier of
+// another file, a field (f.name) and an element are not read.
 func metricLiteralProblems(files []goFile) []string {
 	var problems []string
 	for _, f := range files {
 		for _, l := range metricLiterals(f) {
 			switch {
 			case metricPrefixRE.MatchString(l.value):
-				problems = append(problems, fmt.Sprintf("%s: the literal %q only starts a metric name: write every metric name whole", l.at, l.value))
+				problems = append(problems, fmt.Sprintf("%s: the literal %q only starts a metric name of the families openstreamer_, go_ and process_: write every metric name whole", l.at, l.value))
 			case strings.HasPrefix(l.value, "openstreamer_") && !metricNameRE.MatchString(l.value):
 				problems = append(problems, fmt.Sprintf("%s: the literal %q starts like a metric name and is none: write every metric name whole", l.at, l.value))
 			}
 		}
-		// The constants and variables of the file that are one string
-		// literal, by name: enough to read the name of a call such as
-		// w.Counter(refused, …).
-		consts := map[string]string{}
-		ast.Inspect(f.ast, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.ValueSpec:
-				for i, id := range x.Names {
-					if i < len(x.Values) {
-						if s, ok := metricString(x.Values[i]); ok {
-							consts[id.Name] = s
-						}
+		file := metricFileDefs(f)
+		for _, d := range f.ast.Decls {
+			local := metricLocalDefs(f, d)
+			ast.Inspect(d, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Counter" && sel.Sel.Name != "Gauge" {
+					return true
+				}
+				arg := call.Args[0]
+				if metricBuilt(arg) {
+					problems = append(problems, fmt.Sprintf("%s: the name of a .%s is put together (a + or a call): write it as one string literal, so that the docs check finds it",
+						f.at(arg.Pos()), sel.Sel.Name))
+					return true
+				}
+				name, ok := metricString(arg)
+				if id, isID := arg.(*ast.Ident); !ok && isID {
+					def := local[id.Name]
+					if def == nil {
+						def = file[id.Name]
 					}
-				}
-			case *ast.AssignStmt:
-				for i, lhs := range x.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && i < len(x.Rhs) && x.Tok == token.DEFINE {
-						if s, ok := metricString(x.Rhs[i]); ok {
-							consts[id.Name] = s
-						}
+					if def == nil {
+						return true
 					}
+					if def.built != 0 {
+						problems = append(problems, fmt.Sprintf("%s: the name of a .%s, %s, is put together where it is defined, at line %d (a + or a call): write it as one string literal, so that the docs check finds it",
+							f.at(arg.Pos()), sel.Sel.Name, id.Name, def.built))
+						return true
+					}
+					name, ok = def.name()
 				}
-			}
-			return true
-		})
-		ast.Inspect(f.ast, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) == 0 {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "Counter" && sel.Sel.Name != "Gauge" {
-				return true
-			}
-			arg := call.Args[0]
-			built := false
-			ast.Inspect(arg, func(m ast.Node) bool {
-				switch x := m.(type) {
-				case *ast.BinaryExpr:
-					built = built || x.Op == token.ADD
-				case *ast.CallExpr:
-					built = true
+				if !ok || !metricNameRE.MatchString(name) {
+					return true
 				}
-				return !built
+				if want := map[string]string{"Counter": "counter", "Gauge": "gauge"}[sel.Sel.Name]; metricType(name) != want {
+					problems = append(problems, fmt.Sprintf("%s: %s is written as a %s: a counter's name ends in _total, and no gauge's does", f.at(arg.Pos()), name, want))
+				}
+				return true
 			})
-			if built {
-				problems = append(problems, fmt.Sprintf("%s: the name of a .%s is put together (a + or a call): write it as one string literal, so that the docs check finds it",
-					f.at(arg.Pos()), sel.Sel.Name))
-				return true
-			}
-			name, ok := metricString(arg)
-			if id, isID := arg.(*ast.Ident); !ok && isID {
-				name, ok = consts[id.Name]
-			}
-			if !ok || !metricNameRE.MatchString(name) {
-				return true
-			}
-			if want := map[string]string{"Counter": "counter", "Gauge": "gauge"}[sel.Sel.Name]; metricType(name) != want {
-				problems = append(problems, fmt.Sprintf("%s: %s is written as a %s: a counter's name ends in _total, and no gauge's does", f.at(arg.Pos()), name, want))
-			}
-			return true
-		})
+		}
 	}
-	slices.Sort(problems)
+	metricSort(problems)
 	return problems
 }
 
@@ -433,7 +604,38 @@ func TestMetricNamesAreLiterals(t *testing.T) {
 `, []string{`the name of a .Gauge is put together`}},
 		{"a name joined before the call", `	name := "openstreamer_a_" + kind
 	w.Gauge(name, "Help.", 1)
-`, []string{`internal/a/collect.go:6: the literal "openstreamer_a_" only starts a metric name`}},
+`, []string{
+			`internal/a/collect.go:6: the literal "openstreamer_a_" only starts a metric name`,
+			`internal/a/collect.go:7: the name of a .Gauge, name, is put together where it is defined, at line 6`,
+		}},
+		// The scan would read the phantom name openstreamer_a_push here.
+		{"a name joined before the call from a prefix that is shaped like a name", `	name := "openstreamer_a_push" + kind
+	w.Gauge(name, "Help.", 1)
+`, []string{`internal/a/collect.go:7: the name of a .Gauge, name, is put together where it is defined, at line 6`}},
+		{"a name from a function, before the call", `	name, ok := lookup(kind)
+	if ok {
+		w.Counter(name, "Help.", 1)
+	}
+`, []string{`internal/a/collect.go:8: the name of a .Counter, name, is put together where it is defined, at line 6`}},
+		{"a name that grows before the call", `	name := "openstreamer_a_things"
+	name += "_total"
+	w.Counter(name, "Help.", 1)
+`, []string{`internal/a/collect.go:8: the name of a .Counter, name, is put together where it is defined, at line 7`}},
+		{"a name joined in a constant of the file", `	w.Counter(joined, "Help.", 1)
+}
+
+const joined = "openstreamer_a_x" + "_total"
+
+func other() {
+`, []string{`internal/a/collect.go:6: the name of a .Counter, joined, is put together where it is defined, at line 9`}},
+		{"a parameter, a range variable and a var without a value are not read", `	var later string
+	w.Gauge(kind, "Help.", 1)
+	w.Gauge(later, "Help.", 1)
+	for _, name := range names {
+		w.Counter(name, "Help.", 1)
+	}
+	func(n string) { w.Gauge(n, "Help.", 1) }("openstreamer_a_up")
+`, nil},
 		{"a suffix joined to a whole name", `	w.Counter("openstreamer_a_x"+"_total", "Help.", 1)
 `, []string{`the name of a .Counter is put together`}},
 		{"the prefix alone", `	const prefix = "openstreamer_"
@@ -450,6 +652,68 @@ func TestMetricNamesAreLiterals(t *testing.T) {
 		{"a counter named like a gauge", `	name := "openstreamer_a_things"
 	w.Counter(name, "Help.", 1)
 `, []string{`openstreamer_a_things is written as a counter`}},
+		// Each function's constants are its own: the name n is two names.
+		{"one constant name in two functions, each right", `	const n = "openstreamer_a_up"
+	w.Gauge(n, "Help.", 1)
+}
+
+func other(w writer) {
+	const n = "openstreamer_b_things_total"
+	w.Counter(n, "Help.", 1)
+`, nil},
+		{"one constant name in two functions, the first wrong", `	const n = "openstreamer_a_things_total"
+	w.Gauge(n, "Help.", 1)
+}
+
+func other(w writer) {
+	const n = "openstreamer_b_up"
+	w.Gauge(n, "Help.", 1)
+`, []string{`internal/a/collect.go:7: openstreamer_a_things_total is written as a gauge`}},
+		{"one constant name in two functions, the second wrong", `	const n = "openstreamer_a_up"
+	w.Gauge(n, "Help.", 1)
+}
+
+func other(w writer) {
+	const n = "openstreamer_b_things"
+	w.Counter(n, "Help.", 1)
+`, []string{`internal/a/collect.go:12: openstreamer_b_things is written as a counter`}},
+		{"a constant of the file, read from a function", `	w.Gauge(things, "Help.", 1)
+}
+
+const things = "openstreamer_a_things_total"
+
+func other() {
+`, []string{`internal/a/collect.go:6: openstreamer_a_things_total is written as a gauge`}},
+		{"a function's constant before the file's of the same name", `	const things = "openstreamer_a_up"
+	w.Gauge(things, "Help.", 1)
+}
+
+const things = "openstreamer_a_things_total"
+
+func other(w writer) {
+	w.Counter(things, "Help.", 1)
+`, nil},
+		{"a parameter before the file's constant of the same name", `	w.Gauge(kind, "Help.", 1)
+}
+
+const kind = "openstreamer_a_things_total"
+
+func other() {
+`, nil},
+		// The check does not follow the order of statements, so a name
+		// with two values in one function is not read: never a wrong
+		// refusal.
+		{"a name with two values in one function is not read", `	n := "openstreamer_a_up"
+	w.Gauge(n, "Help.", 1)
+	n = "openstreamer_a_things_total"
+	w.Counter(n, "Help.", 1)
+`, nil},
+		{"a name given the same value twice", `	n := "openstreamer_a_things_total"
+	if kind == "" {
+		n = "openstreamer_a_things_total"
+	}
+	w.Gauge(n, "Help.", 1)
+`, []string{`internal/a/collect.go:10: openstreamer_a_things_total is written as a gauge`}},
 		{"another Counter method", `	stats.Counter(kind).Add(1)
 	w.Gauge(stats.Counter("x").Name(), "Help.", 1)
 `, []string{`internal/a/collect.go:7: the name of a .Gauge is put together`}},
