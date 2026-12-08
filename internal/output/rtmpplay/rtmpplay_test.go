@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -642,4 +643,73 @@ func TestPlayAudioOnly(t *testing.T) {
 			break
 		}
 	}
+}
+
+// behindVideo splits one epoch of frames, audio and video, the way a hub
+// holds a stream whose audio comes a second and more behind its video. cached
+// is what the hub holds when a connection joins: an audio frame from before
+// the first keyframe, then that keyframe's GOP, video alone. rest follows
+// once the connection has subscribed: 1.2 s of video from the keyframe,
+// still alone, then the stream. audio is the number of audio frames in rest.
+func behindVideo(t *testing.T, frames []media.Frame) (cached, rest []media.Frame, audio int) {
+	t.Helper()
+	k := slices.IndexFunc(frames, func(f media.Frame) bool { return f.Kind() == media.KindVideo && f.Key })
+	require.GreaterOrEqual(t, k, 0)
+	a := slices.IndexFunc(frames, func(f media.Frame) bool { return f.Kind() == media.KindAudio })
+	require.GreaterOrEqual(t, a, 0)
+	early := frames[a]
+	early.DTS, early.PTS = frames[k].DTS-1920, frames[k].DTS-1920
+	cached = append(cached, early)
+	from := frames[k].DTS + 12*media.ClockRate/10
+	inGOP := true
+	for i, f := range frames[k:] {
+		video := f.Kind() == media.KindVideo
+		if video && i > 0 && (f.Key || f.DTS-frames[k].DTS >= media.ClockRate) {
+			inGOP = false
+		}
+		switch {
+		case f.DTS >= from:
+			rest = append(rest, f)
+			if !video {
+				audio++
+			}
+		case video && inGOP:
+			cached = append(cached, f)
+		case video:
+			rest = append(rest, f)
+		}
+	}
+	require.Positive(t, audio)
+	return cached, rest, audio
+}
+
+// A player whose first second from the hub is video alone gets the stream's
+// audio when it follows, and plays to the end. The hub's order is its
+// source's: here the stream's audio was written before the keyframe the
+// player starts at, then a second and more of video in a row, and only then
+// the two together. The muxer's start hold took that second for a stream
+// without audio, and the first audio frame ended the player with a codec
+// change the stream never had; the hub's tracks tell it otherwise.
+func TestPlayAudioBehindASecondOfVideo(t *testing.T) {
+	e := start(t, Options{}, nil)
+	cached, rest, wantAudio := behindVideo(t, looped(t, "h264_aac.ts", 2))
+	e.h.WriteAll(cached)
+	require.True(t, e.srv.Live("s"))
+
+	c := play(t, e.url, rtmp.Config{})
+	msgs := collect(c, nil)
+	require.Eventually(t, func() bool { return len(e.h.Stats()) == 1 }, waitFor, time.Millisecond, "the player subscribed")
+	<-feed(t.Context(), e.h, rest, 8)
+	e.h.Close()
+	r := wait(t, msgs)
+	require.ErrorIs(t, r.err, io.EOF, "end of stream")
+	require.Eventually(t, func() bool { return e.srv.Stats().EndedHubClosed+e.srv.Stats().EndedCodecChange == 1 },
+		waitFor, time.Millisecond)
+	assert.Zero(t, e.srv.Stats().EndedCodecChange, "the stream's codecs never changed")
+
+	s := check(t, r.msgs)
+	assert.Equal(t, wantAudio, s.audio, "the player got the audio that followed")
+	assert.Equal(t, uint32(0), s.firstVideoTS, "from the keyframe it joined at")
+	_, ok := lookup(metadata(t, r.msgs), "audiocodecid")
+	assert.True(t, ok, "the opening onMetaData lists the audio")
 }

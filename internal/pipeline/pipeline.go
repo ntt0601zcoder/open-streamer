@@ -31,6 +31,7 @@ const (
 	firstRetry           = 500 * time.Millisecond // the first retry wait, doubled up to RetryInterval
 	healthyReset         = 10 * time.Second       // reading this long without failure resets the backoff
 	liveMaxDrift         = 2 * time.Second        // Clock MaxDrift for live inputs
+	writeRun             = 64                     // the most frames the writer hands a live hub as one step
 	maxProbeBytes        = 32 << 20               // a probe drops its held frames over this, until its next key
 )
 
@@ -59,7 +60,11 @@ type Options struct {
 	// input's own Timeout replaces it for that input. Input 0's claim on the
 	// layout (Layout nil) always lasts StartTimeout.
 	// StallTimeout bounds Run's wait for the next frame, excluding its pacing
-	// sleeps (4 s); a reader's Spec().StallTimeout raises it. A failed input
+	// sleeps (4 s); a reader's Spec().StallTimeout raises it. A frame that a
+	// reader has received and holds (ingest.Holder) counts for both limits
+	// as one it returned: see held. Such an input that goes quiet before its
+	// first frame comes out fails one stall limit after its last held frame
+	// (lookSooner), and at its start limit when it held none. A failed input
 	// is retried after 0.5 s, doubling up to RetryInterval (10 s), reset by
 	// 10 s of reading without failure. FailbackHold is how long an input above
 	// the active one must read without a stall before Run fails back to it
@@ -507,15 +512,15 @@ func (p *Pipeline) expire(ctx context.Context) error {
 	}
 	for _, in := range p.inputs {
 		a := in.a
-		if a == nil || a.deadline.IsZero() || now.Before(a.deadline) {
+		if a == nil || a.deadline.IsZero() || now.Before(a.deadline) || p.held(a, now) || p.lookSooner(a, now) {
 			continue
 		}
 		var err error
 		switch {
 		case a == p.act:
 			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, p.stall)
-		case !a.last.IsZero(): // a probe that delivered, before a break too
-			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, a.stall)
+		case !a.last.IsZero() || a.started: // a probe that delivered, before a break too, or an input that held frames
+			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, p.stallOf(a))
 		default:
 			err = startErr(a)
 		}
@@ -524,6 +529,79 @@ func (p *Pipeline) expire(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// held reports whether a, whose limit is due, is kept by a frame its reader
+// holds, and moves the limit when it is. A reader may keep the frames it
+// receives for a while before Read returns them (ingest.Holder: an RTMP
+// session's first second, video and the audio behind it). Such a frame is
+// one the input delivered: the limit runs from the newest of them as the
+// stall limit runs from a frame Read returned, so an input is not failed for
+// starting or resuming inside a hold, and one that goes quiet inside a hold
+// fails one stall limit after its last held frame: before its start limit
+// too, since lookSooner brings that deadline forward for a Holder. An
+// attempt that held a frame has started: from then on it is judged by its
+// stall limit, like one that returned a frame. A hold is bounded by the
+// reader, so this cannot go on without Read returning.
+func (p *Pipeline) held(a *attempt, now time.Time) bool {
+	h, ok := a.r.(ingest.Holder)
+	if !ok {
+		return false
+	}
+	at, ok := h.HeldAt()
+	if !ok {
+		return false
+	}
+	a.started = true
+	until := at.Add(p.stallOf(a))
+	if !until.After(now) {
+		return false
+	}
+	a.deadline = until
+	p.rearm = true
+	return true
+}
+
+// armStart arms a's start limit, its limit from now (startBy); lookSooner
+// may bring its deadline forward.
+func (p *Pipeline) armStart(a *attempt, now time.Time) {
+	a.startBy = now.Add(a.limit)
+	a.deadline = a.startBy
+	p.lookSooner(a, now)
+	p.rearm = true
+}
+
+// lookSooner moves the deadline of a, judged by its start limit and not yet
+// started, to one stall limit from now when its reader may hold frames
+// (ingest.Holder) and that comes before the start limit, and reports
+// whether it did. held then looks at the hold every stall limit until the
+// start limit: an input that holds frames and goes quiet fails one stall
+// limit after its last held frame, as one whose frames Read returned does,
+// and not at its start limit. One that holds nothing fails at its start
+// limit as before.
+func (p *Pipeline) lookSooner(a *attempt, now time.Time) bool {
+	if _, ok := a.r.(ingest.Holder); !ok || a.deadline.IsZero() || a.started || a == p.act ||
+		!a.last.IsZero() || !now.Before(a.startBy) {
+		return false
+	}
+	a.deadline = a.startBy
+	if t := now.Add(p.stallOf(a)); t.Before(a.deadline) {
+		a.deadline = t
+	}
+	p.rearm = true
+	return true
+}
+
+// stallOf is the stall limit of a, whose reader is open: the active
+// input's, a probe's own, or the one a would get at its first frame.
+func (p *Pipeline) stallOf(a *attempt) time.Duration {
+	switch {
+	case a == p.act:
+		return p.stall
+	case a.stall > 0:
+		return a.stall
+	}
+	return max(p.opt.StallTimeout, a.r.Spec().StallTimeout)
 }
 
 // startErr is the error of an attempt that delivered no frame within its
@@ -567,6 +645,8 @@ type attempt struct {
 	tracks   []int         // reader track → layout track, -1 unmapped; nil to recompute
 	deadline time.Time     // the start or stall limit; zero for none
 	limit    time.Duration // the start limit, the input's when the attempt started: an edit does not move it
+	startBy  time.Time     // when the start limit runs out (armStart); deadline may come sooner (lookSooner)
+	started  bool          // its reader held a frame when a limit was due (held): a later failure is a stall
 
 	// As a probe.
 	stall    time.Duration // the stall limit, set at the first frame
@@ -604,7 +684,7 @@ func (p *Pipeline) start(ctx context.Context, in int) {
 	a.limit = p.limit(in)
 	if !p.inputs[in].passive || p.act == nil {
 		// A passive input listening in the background is not judged.
-		a.deadline = p.now().Add(a.limit)
+		p.armStart(a, p.now())
 	}
 	p.inputs[in].a = a
 	p.rearm = true
@@ -715,7 +795,8 @@ func (p *Pipeline) stopAll() {
 // as does a discontinuity's flush when it wrote frames (it may have paced
 // them); an input of unmapped tracks or bare discontinuities stalls. The
 // stall limit runs from the end of each frame's processing, so pacing sleeps
-// never count.
+// never count. A frame the reader still holds is counted when a limit comes
+// due (held), whatever its track: the reader releases it within its bound.
 func (p *Pipeline) handle(ctx context.Context, it item) error {
 	a := it.a
 	switch {
@@ -732,6 +813,7 @@ func (p *Pipeline) handle(ctx context.Context, it item) error {
 		return p.fail(ctx, a, it.err)
 	case it.kind == itemOpened:
 		a.r = it.r
+		p.lookSooner(a, p.now())
 		p.opened(a)
 		return nil
 	case it.err == nil:
@@ -780,8 +862,7 @@ func (p *Pipeline) opened(a *attempt) {
 func (p *Pipeline) resumeWaiting() {
 	for _, w := range p.waiting {
 		if !w.deadline.IsZero() {
-			w.deadline = p.now().Add(w.limit)
-			p.rearm = true
+			p.armStart(w, p.now())
 		}
 		w.next()
 	}
@@ -1149,6 +1230,15 @@ func nth(layout []media.Kind, k media.Kind, n int) int {
 // The anchor's Wall is the Clock's effective wall, the same wall the packager
 // advertises, so pacing waits out each epoch's presentation-end excess and
 // the walls never run ahead of the frames (see clock.Epoch).
+//
+// The frames of one write with nothing between them reach a hub that is not
+// live yet as one step (hub.WriteAll): a Clock release whose audio arrived
+// before its keyframe must not show the hub as live on the audio alone,
+// since an output that reads the tracks then (an RTSP DESCRIBE) keeps what
+// it read. The hub's lock is held for a step, and every other user of the
+// hub waits for it, so on a hub that is live a step is writeRun frames at
+// most: it has its subscribers by then (a step costs one offer per frame
+// and subscriber), and nothing reads a live hub's state for its start.
 type writer struct {
 	h        *hub.Hub
 	c        *clock.Clock
@@ -1159,9 +1249,24 @@ type writer struct {
 	anchors  map[uint32]media.Anchor
 }
 
+// write hands frames to the hub in order. A run of frames ends, and is
+// written, before an anchor is recorded, before a pacing sleep, when ctx is
+// done, and at writeRun frames when the hub is live; a frame is never
+// written after the point where ctx was found done.
 func (w *writer) write(ctx context.Context, frames []media.Frame) error {
-	for _, f := range frames {
+	start := 0 // frames[start:i] is the run not written yet
+	flush := func(end int) {
+		if end > start {
+			w.h.WriteAll(frames[start:end])
+		}
+		start = end
+	}
+	for i, f := range frames {
+		if i-start >= writeRun && w.h.Live() {
+			flush(i)
+		}
 		if f.Epoch > w.anchored {
+			flush(i)
 			for _, e := range w.c.Epochs() {
 				if e.ID > w.anchored {
 					a := media.Anchor{Epoch: e.ID, Start: e.Start, Wall: e.Wall}
@@ -1180,6 +1285,7 @@ func (w *writer) write(ctx context.Context, frames []media.Frame) error {
 			if a, ok := w.anchors[f.Epoch]; ok {
 				due := a.Wall.Add(media.ToDuration(f.DTS - a.Start))
 				if d := due.Sub(w.now()); d > 0 {
+					flush(i)
 					if err := w.sleep(ctx, d); err != nil {
 						return err
 					}
@@ -1187,10 +1293,11 @@ func (w *writer) write(ctx context.Context, frames []media.Frame) error {
 			}
 		}
 		if err := ctx.Err(); err != nil {
+			flush(i)
 			return err
 		}
-		w.h.Write(f)
 	}
+	flush(len(frames))
 	return nil
 }
 

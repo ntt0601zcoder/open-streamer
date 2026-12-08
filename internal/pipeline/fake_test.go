@@ -189,6 +189,29 @@ func (r *fakeReader) Read() (ingest.Frame, error) {
 	return ingest.Frame{}, errFakeClosed
 }
 
+// readyAt reports whether a Read that finds r at step i returns without
+// waiting for the test: a step with no gate or with its gate closed or,
+// past the steps, the end of a reader that ends. A closed reader has none.
+// It reads no field that Read writes, so it is safe beside a Read.
+func (r *fakeReader) readyAt(i int) bool {
+	if r.isClosed() {
+		return false
+	}
+	if i >= len(r.steps) {
+		return r.eof
+	}
+	g := r.gates[i]
+	if g == nil {
+		return true
+	}
+	select {
+	case <-g:
+		return true
+	default:
+		return false
+	}
+}
+
 func (r *fakeReader) Kinds() []media.Kind { return append([]media.Kind(nil), r.kinds...) }
 func (r *fakeReader) Spec() ingest.Spec   { return r.spec }
 func (r *fakeReader) Stats() map[string]uint64 {

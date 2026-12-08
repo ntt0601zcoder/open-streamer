@@ -24,12 +24,20 @@ var frameDur = media.ToDuration(vDur)
 // timedReader is a live reader on the fake clock: it returns each step once
 // the fake time reaches the step's arrival (an error step's too), then blocks
 // until Close.
+//
+// A test may give it a hold, before it is read (holds): the times it
+// receives a frame that it keeps until release, as an RTMP session keeps its
+// first second. It reports them as an ingest.Holder; its steps are what Read
+// returns, from release on.
 type timedReader struct {
-	ft     *fakeTime
-	kinds  []media.Kind // nil: video only
-	steps  []step
-	closed chan struct{}
-	once   sync.Once
+	ft      *fakeTime
+	kinds   []media.Kind // nil: video only
+	steps   []step
+	held    []time.Duration    // after fakeT0, ascending
+	release time.Duration      // after fakeT0: the hold holds nothing from then on
+	gaps    [][2]time.Duration // after fakeT0: spans [from, to) inside which it holds nothing either
+	closed  chan struct{}
+	once    sync.Once
 
 	mu    sync.Mutex
 	i     int // steps returned
@@ -64,6 +72,37 @@ func (r *timedReader) Kinds() []media.Kind {
 }
 func (r *timedReader) Spec() ingest.Spec        { return ingest.Spec{} }
 func (r *timedReader) Stats() map[string]uint64 { return nil }
+
+// holds gives r a hold: a frame received every frame duration in [from, to),
+// all kept until to.
+func (r *timedReader) holds(from, to time.Duration) *timedReader {
+	for d := from; d < to; d += frameDur {
+		r.held = append(r.held, d)
+	}
+	r.release = to
+	return r
+}
+
+// HeldAt implements ingest.Holder: the newest frame of the hold received by
+// now, until the release.
+func (r *timedReader) HeldAt() (time.Time, bool) {
+	now := r.ft.Now()
+	if r.isClosed() || !now.Before(fakeT0.Add(r.release)) {
+		return time.Time{}, false
+	}
+	for _, g := range r.gaps {
+		if !now.Before(fakeT0.Add(g[0])) && now.Before(fakeT0.Add(g[1])) {
+			return time.Time{}, false
+		}
+	}
+	var at time.Time
+	for _, d := range r.held {
+		if t := fakeT0.Add(d); !t.After(now) {
+			at = t
+		}
+	}
+	return at, !at.IsZero()
+}
 
 func (r *timedReader) Close() error {
 	r.once.Do(func() { close(r.closed) })
@@ -106,14 +145,16 @@ type timedSet struct {
 	ft *fakeTime
 
 	// Test options of build: beforeOpen runs in the attempt's goroutine
-	// before Open, afterRead after a Read has returned and left inFlight,
-	// before the goroutine has the result.
-	beforeOpen, afterRead func()
+	// before Open, beforeAck after a Read has returned and before it leaves
+	// inFlight, afterRead after it has left inFlight, before the goroutine
+	// has the result.
+	beforeOpen, beforeAck, afterRead func()
 
 	mu       sync.Mutex
 	rs       []*timedReader
-	ps       []*Pipeline // built by build
-	inFlight int64       // Reads in progress and Opens parked (park)
+	cs       []*countedReader // every reader build and buildInputs wrapped
+	ps       []*Pipeline      // built by build
+	inFlight int64            // Reads in progress and Opens parked (park)
 }
 
 func (s *timedSet) reader(steps []step) *timedReader { return s.readerOf(nil, steps) }
@@ -128,9 +169,29 @@ func (s *timedSet) readerOf(kinds []media.Kind, steps []step) *timedReader {
 }
 
 // behindLocked reports whether a timed reader has a step due at now that
-// its Read has not handed back; s.mu is held.
+// its Read has not handed back, or a fake reader's Read in flight has a step
+// that it returns without waiting; s.mu is held.
 func (s *timedSet) behindLocked(now time.Time) bool {
-	return slices.ContainsFunc(s.rs, func(r *timedReader) bool { return r.due(now) })
+	return slices.ContainsFunc(s.rs, func(r *timedReader) bool { return r.due(now) }) ||
+		slices.ContainsFunc(s.cs, (*countedReader).returning)
+}
+
+// counted wraps r so that the set counts its Reads.
+func (s *timedSet) counted(r ingest.Reader) *countedReader {
+	c := &countedReader{Reader: r, s: s}
+	s.mu.Lock()
+	s.cs = append(s.cs, c)
+	s.mu.Unlock()
+	return c
+}
+
+// wrap returns r counted (counted), as an ingest.Holder when r is one.
+func (s *timedSet) wrap(r ingest.Reader) ingest.Reader {
+	c := s.counted(r)
+	if h, ok := r.(ingest.Holder); ok {
+		return countedHolder{countedReader: c, h: h}
+	}
+	return c
 }
 
 // build returns New(h, opt) with opt.Open wrapped so that the set counts
@@ -147,7 +208,7 @@ func (s *timedSet) build(h *hub.Hub, opt Options) *Pipeline {
 		if r == nil {
 			return r, err
 		}
-		return &countedReader{Reader: r, s: s}, err
+		return s.wrap(r), err
 	}
 	p := New(h, opt)
 	p.idle = make(chan chan bool)
@@ -173,23 +234,68 @@ func (s *timedSet) park(c <-chan struct{}) {
 // countedReader is a reader build wraps: each Read is in flight until it
 // returns, and a timed reader's acked moves as its call leaves inFlight,
 // under the same lock.
+//
+// A Read in flight counts as blocked in the test's code, which a Read that
+// returns at once is not: for the time it takes to return, it would show as
+// neither behind nor owed. A timed reader covers that with due. For a fake
+// reader the wrapper keeps the same two facts itself, reading and acked, so
+// that returning tells such a Read from one that waits.
 type countedReader struct {
 	ingest.Reader
 	s *timedSet
+
+	// Guarded by s.mu.
+	reading bool // a Read is in flight
+	// acked is a fake reader's steps handed back: its i, copied as a call
+	// enters and as it leaves inFlight. The copy on the way in is for a
+	// reader that was read before this wrapper had it (a second open of the
+	// same reader): its wrapper starts where the reader is, not at step 0.
+	acked int
+}
+
+// countedHolder is the countedReader of a reader that is an ingest.Holder:
+// the pipeline sees the wrapper, and treats a Holder differently (it looks
+// at its hold before the start limit), so only a Holder's wrapper is one.
+type countedHolder struct {
+	*countedReader
+	h ingest.Holder
+}
+
+// HeldAt implements ingest.Holder for the reader it wraps.
+func (c countedHolder) HeldAt() (time.Time, bool) { return c.h.HeldAt() }
+
+// returning reports whether a Read of a fake reader is in flight with a step
+// that it returns without waiting: one still to come, or still to be handed
+// back. A fake reader with steps ready that nobody reads is not returning.
+// c.s.mu is held.
+func (c *countedReader) returning() bool {
+	fr, ok := c.Reader.(*fakeReader)
+	return ok && c.reading && fr.readyAt(c.acked)
 }
 
 func (c *countedReader) Read() (ingest.Frame, error) {
 	s := c.s
 	s.mu.Lock()
 	s.inFlight++
+	c.reading = true
+	if r, ok := c.Reader.(*fakeReader); ok {
+		c.acked = r.i // this goroutine is the one that reads r
+	}
 	s.mu.Unlock()
 	f, err := c.Reader.Read()
+	if s.beforeAck != nil {
+		s.beforeAck()
+	}
 	s.mu.Lock()
 	s.inFlight--
-	if tr, ok := c.Reader.(*timedReader); ok {
-		tr.mu.Lock()
-		tr.acked = tr.i
-		tr.mu.Unlock()
+	c.reading = false
+	switch r := c.Reader.(type) {
+	case *timedReader:
+		r.mu.Lock()
+		r.acked = r.i
+		r.mu.Unlock()
+	case *fakeReader:
+		c.acked = r.i // this goroutine is the one that reads r
 	}
 	s.mu.Unlock()
 	if s.afterRead != nil {

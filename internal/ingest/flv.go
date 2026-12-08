@@ -23,12 +23,22 @@ const (
 
 const (
 	// holdSpan is the source time a session's first video frames are held
-	// for at most, to learn the initial DTS shift.
+	// for at most, to learn the initial DTS shift: one second of video. It
+	// is also how long the audio held with them waits at most, on its own
+	// time, and how much audio must be out before the video for none to be
+	// held.
 	holdSpan = media.ClockRate
-	// maxHeldVideo and maxHeldBytes bound the hold for a publisher whose
-	// timestamps do not advance and that sends no second keyframe.
-	maxHeldVideo = 512
-	maxHeldBytes = 16 << 20
+	// maxHeldFrames and maxHeldBytes bound the hold for a publisher whose
+	// timestamps do not advance and that sends no second keyframe. They
+	// count every frame the session's hold has taken, the audio held with
+	// the video included.
+	maxHeldFrames = 512
+	maxHeldBytes  = 16 << 20
+	// holdWallSpan bounds the hold in wall time, from the session's first
+	// held frame: timestamps that do not advance never reach holdSpan, and
+	// the frame bound is minutes at a low rate. A hold that stays open keeps
+	// an input alive (Holder) while nothing reaches the hub.
+	holdWallSpan = 2 * time.Second
 )
 
 // FourCC codec ids that onMetaData may carry as a number.
@@ -49,7 +59,12 @@ const (
 // absorbed by a DTS shift s that only grows, learned over the session's
 // first video frames, which are held until the second keyframe or holdSpan
 // of source time (see push). Audio is placed on the AAC sample grid (see
-// audioGrid).
+// audioGrid). The audio that arrives while video is held is held with it,
+// so that the session's first frames come out in the order the publisher
+// sent them, unless it was already flowing (see push).
+//
+// lastHeld is safe concurrently with push: a reader reports through it that
+// the session delivers while its frames are held (Holder).
 //
 // Configs come from the sequence headers and from in-band parameter sets,
 // through the shared ConfigCache, so a repeated identical header keeps the
@@ -73,15 +88,39 @@ type flvFrames struct {
 	lenSize int
 	cls     *media.NALClassifier
 
-	// The initial hold: frames keep their unshifted DTS until release.
+	// The initial hold: video frames keep their unshifted DTS until they
+	// are released. held starts with a video frame; the audio that arrives
+	// after it is held in arrival order. released is set once the shift is
+	// learned: no frame is held after it. learning is set at the session's
+	// first video frame, whose unshifted DTS is holdFrom; heldN, heldBytes
+	// and heldKeys count what the hold has taken since, frames released
+	// before its end included.
 	released  bool
-	held      []heldVideo
+	learning  bool
+	holdFrom  int64
+	holdWall  time.Time // wall of the session's first video frame, which started the hold
+	held      []heldFrame
+	heldN     int
 	heldBytes int
 	heldKeys  int
+	// audioFrom is the source time of the first audio frame held, when
+	// heldAudio is set. audioFree is set when audio is not held, or no
+	// longer: a second of it was out before the first video frame, or its
+	// wait behind the video reached holdSpan. audioOutFrom and audioOutTo
+	// are the source times of the first and the last audio frame returned
+	// before the first video frame, when audioOut is set.
+	heldAudio, audioFree, audioOut      bool
+	audioFrom, audioOutFrom, audioOutTo int64
+	// heldAt is when the newest frame still held was taken, by wall; nil
+	// while none is held. wall is now unless the reader's now is not the
+	// time of the push (publish://, whose now is a unit's arrival).
+	heldAt atomic.Pointer[time.Time]
+	wall   func() time.Time
 	// shift is s in 90 kHz ticks; lastDTS is the shifted DTS of the last
-	// video frame out; lateDelta is the sum of the late increases of s
-	// since a frame last went above lastDTS on its own.
+	// video frame out, once videoOut is set; lateDelta is the sum of the
+	// late increases of s since a frame last went above lastDTS on its own.
 	shift, lastDTS, lateDelta int64
+	videoOut                  bool
 
 	acfg *media.TrackConfig
 	grid audioGrid
@@ -100,10 +139,12 @@ type flvCounters struct {
 	reanchors, droppedAhead, seqEnds atomic.Uint64
 }
 
-// heldVideo is a held video frame with its composition offset in ticks.
-type heldVideo struct {
-	f   Frame
-	cts int64
+// heldFrame is a held frame: a video frame with its composition offset in
+// ticks, or an audio frame.
+type heldFrame struct {
+	f     Frame
+	cts   int64
+	audio bool
 }
 
 // paramSets holds video parameter sets by ID, the newest per ID.
@@ -188,11 +229,20 @@ func newFLVFrames(cache *media.ConfigCache, now func() time.Time) *flvFrames {
 	if now == nil {
 		now = time.Now
 	}
-	return &flvFrames{cache: cache, now: now, unw: unwrap.New(32), vsets: newParamSets()}
+	return &flvFrames{cache: cache, now: now, wall: now, unw: unwrap.New(32), vsets: newParamSets()}
+}
+
+// lastHeld returns when the session took the newest of the frames it still
+// holds, and false when it holds none. It is safe concurrently with push.
+func (f *flvFrames) lastHeld() (time.Time, bool) {
+	if at := f.heldAt.Load(); at != nil {
+		return *at, true
+	}
+	return time.Time{}, false
 }
 
 // push converts one message and returns the frames it completes: none, one,
-// or the held video frames at the end of the hold. Unsupported codecs are
+// or the held frames at the end of the hold. Unsupported codecs are
 // counted (unsupported_tags) and skipped, as are frames before their kind's
 // first sequence header or while the video config is invalid
 // (dropped_no_config), and sequence ends. A tag that does not parse, or
@@ -207,6 +257,29 @@ func newFLVFrames(cache *media.ConfigCache, now func() time.Time) *flvFrames {
 // with the shift s = max(0, −min composition offset) over them, so that B
 // frames keep PTS ≥ DTS without dropping. Held frames keep the arrival of
 // the push that received them.
+//
+// Audio is not shifted, but a frame that arrives while video is held is held
+// behind it and released with it, in arrival order: passed through, a second
+// of audio would reach the hub ahead of a second of video in a row, and a
+// player that joined inside that second would start without audio. Audio
+// before the session's first video frame, and all of it once the hold is
+// over, is returned at once.
+//
+// The audio never waits without limit, and audio that already flows is not
+// stopped:
+//   - An audio frame 1 s of source time after the first one held releases
+//     what is held, video included (a publisher whose video stops after one
+//     frame), and audio is returned at once from then on. The shift is still
+//     being learned: the video frames that follow are held, alone, until the
+//     second keyframe or 1 s of source time after the session's first, as
+//     they would have been, and released with the shift raised over them, so
+//     a B frame is not dropped for the audio's sake.
+//   - When 1 s of audio was returned before the session's first video frame
+//     (a publisher whose video starts late), the audio is already on its way
+//     to the hub and is not held at all.
+//   - The frame and byte counts include the audio held, and end the hold for
+//     good, as does 2 s of wall time since the session's first video frame
+//     (a publisher whose timestamps do not advance), checked at each push.
 func (f *flvFrames) push(m rtmp.Media) ([]Frame, error) {
 	var (
 		out []Frame
@@ -228,12 +301,13 @@ func (f *flvFrames) push(m rtmp.Media) ([]Frame, error) {
 	return out, nil
 }
 
-// flush releases the held video frames, in order, at the end of a session.
+// flush releases the held frames, video and audio, in order, at the end of a
+// session.
 func (f *flvFrames) flush() []Frame {
 	if f.released || len(f.held) == 0 {
 		return nil
 	}
-	out := f.release()
+	out := f.release(true)
 	f.n.frames.Add(uint64(len(out)))
 	return out
 }
@@ -506,27 +580,47 @@ func (f *flvFrames) videoFrame(codec media.Codec, ms uint32, tag rtmp.VideoTag) 
 // it while the initial shift is being learned.
 func (f *flvFrames) timeVideo(fr Frame, cts int64) []Frame {
 	if !f.released {
-		f.held = append(f.held, heldVideo{f: fr, cts: cts})
-		for _, n := range fr.Data {
-			f.heldBytes += len(n)
+		if !f.learning {
+			// The session's first video frame. Audio that has been out for
+			// holdSpan is flowing already: holding it now would stop it.
+			f.learning, f.holdFrom, f.holdWall = true, fr.DTS, f.wall()
+			f.audioFree = f.audioOut && f.audioOutTo-f.audioOutFrom >= holdSpan
 		}
+		f.hold(heldFrame{f: fr, cts: cts})
 		if fr.Key {
 			f.heldKeys++
 		}
-		if f.heldKeys >= 2 || fr.DTS-f.held[0].f.DTS >= holdSpan ||
-			len(f.held) >= maxHeldVideo || f.heldBytes >= maxHeldBytes {
-			return f.release()
+		// held starts with a video frame: audio is held only behind one.
+		if f.heldKeys >= 2 || fr.DTS-f.holdFrom >= holdSpan || f.holdOver() {
+			return f.release(true)
 		}
 		return nil
 	}
 	if cts < -f.shift {
-		// A late increase: frames from here on map lower by the increase,
-		// so those still below the last DTS out are raised past it. The
-		// increases add up until a frame goes above lastDTS on its own.
-		f.lateDelta += -cts - f.shift
-		f.shift = -cts
-		f.n.dtsShifts.Add(1)
+		f.raiseShift(-cts)
 	}
+	if fr, ok := f.place(fr); ok {
+		return []Frame{fr}
+	}
+	return nil
+}
+
+// raiseShift raises s to shift. Once a video frame is out it is a late
+// increase: frames from here on map lower by the increase, so those still
+// below the last DTS out are raised past it (place). The increases add up
+// until a frame goes above lastDTS on its own.
+func (f *flvFrames) raiseShift(shift int64) {
+	if f.videoOut {
+		f.lateDelta += shift - f.shift
+	}
+	f.shift = shift
+	f.n.dtsShifts.Add(1)
+}
+
+// place gives fr, a video frame whose DTS is unshifted, its DTS out; false
+// when a late increase of s left it no DTS between the last one out and its
+// PTS (dts_shift_late).
+func (f *flvFrames) place(fr Frame) (Frame, bool) {
 	dts := fr.DTS - f.shift
 	switch {
 	case dts > f.lastDTS:
@@ -535,32 +629,79 @@ func (f *flvFrames) timeVideo(fr Frame, cts int64) []Frame {
 		dts = f.lastDTS + 1
 		if dts > fr.PTS {
 			f.n.dtsShiftLate.Add(1)
-			return nil
+			return Frame{}, false
 		}
 	}
 	fr.DTS = dts
-	f.lastDTS = dts
-	return []Frame{fr}
+	f.lastDTS, f.videoOut = dts, true
+	return fr, true
 }
 
-// release ends the hold: the shift is learned over the held frames, which
-// are returned in order.
-func (f *flvFrames) release() []Frame {
+// hold takes h into the hold.
+func (f *flvFrames) hold(h heldFrame) {
+	f.held = append(f.held, h)
+	f.heldN++
+	for _, b := range h.f.Data {
+		f.heldBytes += len(b)
+	}
+	at := f.wall()
+	f.heldAt.Store(&at)
+}
+
+// holdAudio holds fr, an audio frame of source time ts that arrived while
+// video is held. When the audio held has spanned holdSpan, what is held is
+// released and audio is held no more, while the shift is still learned (see
+// push); a full hold ends for good.
+func (f *flvFrames) holdAudio(fr Frame, ts int64) []Frame {
+	if !f.heldAudio {
+		f.heldAudio, f.audioFrom = true, ts
+	}
+	f.hold(heldFrame{f: fr, audio: true})
+	switch {
+	case f.holdOver():
+		return f.release(true)
+	case ts-f.audioFrom >= holdSpan:
+		f.audioFree = true
+		return f.release(false)
+	}
+	return nil
+}
+
+// holdOver reports whether the hold has reached its frame or byte bound, or
+// holdWallSpan of wall time since the session's first video frame.
+func (f *flvFrames) holdOver() bool {
+	return f.heldN >= maxHeldFrames || f.heldBytes >= maxHeldBytes || f.wall().Sub(f.holdWall) >= holdWallSpan
+}
+
+// release returns the held frames in order, the video with the shift learned
+// over them; done ends the hold for good. Audio takes no part in the shift:
+// its composition offset is none, its DTS stays, and the last video DTS out
+// is a video frame's. After a release that did not end the hold, the shift
+// may be raised over video frames that follow ones already out: those go
+// through place like any frame after a late increase.
+func (f *flvFrames) release(done bool) []Frame {
 	minCTS := int64(0)
 	for _, h := range f.held {
-		minCTS = min(minCTS, h.cts)
+		if !h.audio {
+			minCTS = min(minCTS, h.cts)
+		}
 	}
-	if minCTS < 0 {
-		f.shift = -minCTS
-		f.n.dtsShifts.Add(1)
+	if -minCTS > f.shift {
+		f.raiseShift(-minCTS)
 	}
-	out := make([]Frame, len(f.held))
-	for i, h := range f.held {
-		h.f.DTS -= f.shift
-		out[i] = h.f
+	out := make([]Frame, 0, len(f.held))
+	for _, h := range f.held {
+		if h.audio {
+			out = append(out, h.f)
+			continue
+		}
+		if fr, ok := f.place(h.f); ok {
+			out = append(out, fr)
+		}
 	}
-	f.lastDTS = out[len(out)-1].DTS
-	f.held, f.heldBytes, f.heldKeys, f.released = nil, 0, 0, true
+	f.held, f.released = nil, done
+	f.heldAudio, f.audioFrom = false, 0
+	f.heldAt.Store(nil)
 	return out
 }
 
@@ -602,10 +743,20 @@ func (f *flvFrames) audio(m rtmp.Media) ([]Frame, error) {
 		f.n.droppedAhead.Add(1)
 		return nil, nil
 	}
-	return []Frame{{
+	fr := Frame{
 		Frame:   media.Frame{Track: flvAudioTrack, Config: f.acfg, PTS: pts, DTS: pts, Key: true, Data: [][]byte{tag.Data}},
 		Arrival: f.now(),
-	}}, nil
+	}
+	if !f.released && !f.audioFree && len(f.held) > 0 {
+		return f.holdAudio(fr, rtmpPTS), nil
+	}
+	if !f.learning {
+		if !f.audioOut {
+			f.audioOut, f.audioOutFrom = true, rtmpPTS
+		}
+		f.audioOutTo = max(f.audioOutTo, rtmpPTS)
+	}
+	return []Frame{fr}, nil
 }
 
 // metadata reads the codec ids of onMetaData for announced. Other data

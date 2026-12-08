@@ -43,6 +43,10 @@ type PlayOptions struct {
 	// Hold sends nothing after the tags and never ends the stream, like a
 	// live source gone silent.
 	Hold bool
+	// Pace sends each tag when its timestamp is due relative to the first,
+	// like a live source; without it the tags are sent at once. It is not
+	// combined with Aggregate.
+	Pace bool
 	// TLS makes the server an RTMPS one: every connection is a TLS server
 	// with this config, and URL returns rtmps://.
 	TLS *tls.Config
@@ -312,7 +316,12 @@ func (s *PlayServer) sendMetaData(p *playConn) error {
 // sendTags sends the tags one message each, or grouped into aggregates.
 func (s *PlayServer) sendTags(p *playConn) error {
 	if !s.opt.Aggregate {
+		start := time.Now()
 		for _, t := range s.tags {
+			if s.opt.Pace {
+				// A closed connection fails the write that follows.
+				time.Sleep(time.Until(start.Add(time.Duration(int32(t.Timestamp-s.tags[0].Timestamp)) * time.Millisecond)))
+			}
 			csid := uint32(csidData)
 			switch t.Type {
 			case rtmp.FLVAudio:

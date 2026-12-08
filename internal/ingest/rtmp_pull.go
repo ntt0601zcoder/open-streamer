@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
@@ -15,12 +16,12 @@ import (
 // rtmpPull is an RTMP or RTMPS pull input: it plays one stream from a server, one
 // session for the reader's life. A live pull never ends cleanly: when the
 // server ends the stream (Play.Stop, UnpublishNotify, StreamEOF or a
-// disconnect), Read returns the held video frames (flvFrames.flush), then
+// disconnect), Read returns the held frames (flvFrames.flush), then
 // io.ErrUnexpectedEOF, and the pipeline retries or fails over.
 //
 // Only the goroutine calling Read (Open's before it returns) reads the
-// connection and pushes into flvFrames; Kinds, Stats and Close are safe
-// concurrently with it.
+// connection and pushes into flvFrames; Kinds, Stats, HeldAt and Close are
+// safe concurrently with it.
 type rtmpPull struct {
 	rawURL string
 	spec   Spec
@@ -78,8 +79,8 @@ func openRTMPPull(ctx context.Context, rawURL string, p parsed, env Env) (Reader
 }
 
 // step reads one message and queues the frames it completes. At the end of
-// the stream it queues the held video frames and records the end: a clean
-// end becomes io.ErrUnexpectedEOF.
+// the stream it queues the held frames and records the end: a clean end
+// becomes io.ErrUnexpectedEOF.
 func (r *rtmpPull) step() {
 	m, err := r.conn.ReadMedia()
 	if err != nil {
@@ -121,6 +122,9 @@ func (r *rtmpPull) Kinds() []media.Kind {
 
 // Spec implements Reader.
 func (r *rtmpPull) Spec() Spec { return r.spec }
+
+// HeldAt implements Holder: the session's hold of its first frames.
+func (r *rtmpPull) HeldAt() (time.Time, bool) { return r.flv.lastHeld() }
 
 // Stats implements Reader: the flvFrames counters and the server commands
 // that did not decode (bad_commands).

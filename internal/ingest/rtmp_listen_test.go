@@ -154,7 +154,7 @@ func sourceFrames(t *testing.T, tags []rtmp.FLVTag) []media.Frame {
 	return out
 }
 
-// heldAtEnd is the number of video frames flvFrames still holds after tags.
+// heldAtEnd is the number of frames flvFrames still holds after tags.
 func heldAtEnd(t *testing.T, tags []rtmp.FLVTag) int {
 	t.Helper()
 	f := newFLVFrames(&media.ConfigCache{}, time.Now)
@@ -163,6 +163,24 @@ func heldAtEnd(t *testing.T, tags []rtmp.FLVTag) int {
 		require.NoError(t, err)
 	}
 	return len(f.flush())
+}
+
+// pastHold is the number of tags of a session after which its hold is over:
+// a publisher that sends that many and goes on idle has frames out. Fewer,
+// and what it sent is held (video, and the audio behind it) until the
+// session ends.
+func pastHold(t *testing.T, tags []rtmp.FLVTag) int {
+	t.Helper()
+	f := newFLVFrames(&media.ConfigCache{}, time.Now)
+	for i, tg := range tags {
+		_, err := f.push(rtmp.Media{Type: tg.Type, Timestamp: tg.Timestamp, Payload: tg.Data})
+		require.NoError(t, err)
+		if f.released {
+			return i + 1
+		}
+	}
+	t.Fatal("the session ends inside its hold")
+	return 0
 }
 
 func mediaFrames(frames []Frame) []media.Frame {
@@ -510,7 +528,8 @@ func TestRTMPListenPlayIsNotPublish(t *testing.T) {
 	mustNotPlay(t, url) // the route is idle
 	tags := fixtureTags(t, "h264_aac.flv")
 	p1 := dialPublisher(t, url)
-	for _, tg := range tags[:40] {
+	// Past the hold: p1 stays connected, so only then are its frames out.
+	for _, tg := range tags[:pastHold(t, tags)] {
 		require.NoError(t, p1.WriteTag(tg))
 	}
 	r := awaitOpen(t, ch)
@@ -863,6 +882,10 @@ func TestRTMPFFmpegPublish(t *testing.T) {
 func TestRTMPListenCloseUnblocks(t *testing.T) {
 	tags := fixtureTags(t, "h264_aac.flv")
 	want := sourceFrames(t, tags[:40])
+	// A publisher that ends inside its hold has its frames returned at its
+	// end; one that stays must send past the hold for a frame to come out.
+	live := pastHold(t, tags)
+	require.Greater(t, live, 40)
 	cycle := func(t *testing.T, endPublisher bool) {
 		port := stableTCPPort(t)
 		addr := "127.0.0.1:" + port
@@ -870,7 +893,11 @@ func TestRTMPListenCloseUnblocks(t *testing.T) {
 		waitListening(t, addr)
 		p, code, err := rtmptest.Dial(context.Background(), "rtmp://"+addr+"/live/s")
 		require.NoError(t, err, code)
-		for _, tg := range tags[:40] {
+		n := live
+		if endPublisher {
+			n = 40
+		}
+		for _, tg := range tags[:n] {
 			require.NoError(t, p.WriteTag(tg))
 		}
 		closed := make(chan struct{})

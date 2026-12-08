@@ -123,11 +123,14 @@ type videoTrack struct {
 	lastDTS int64
 }
 
-// TrackConfig is the last config written on one live track.
+// TrackConfig is the last config written on one live track, and the DTS of
+// the track's last frame, so that a caller can tell a track that still flows
+// from one that stopped inside LiveWindow.
 type TrackConfig struct {
-	Track  int
-	Kind   media.Kind
-	Config *media.TrackConfig
+	Track   int
+	Kind    media.Kind
+	Config  *media.TrackConfig
+	LastDTS int64
 }
 
 // trackInfo is the hub's record of one track with a config, for
@@ -198,6 +201,26 @@ func New(opt Options) *Hub {
 func (h *Hub) Write(f media.Frame) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.write(f)
+}
+
+// WriteAll is Write for each of frames in order, as one step: no Subscribe,
+// Live, TrackConfigs or other call sees the hub between two of them. A
+// writer hands it the frames that belong together, a Clock's release, so
+// that a hub whose audio came first is never live on the audio alone while
+// the keyframe of the same release is still to be written. Like Write, it
+// never blocks on a subscriber and does nothing after Close; it does not
+// keep the slice.
+func (h *Hub) WriteAll(frames []media.Frame) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, f := range frames {
+		h.write(f)
+	}
+}
+
+// write is Write's body. Called with h.mu held.
+func (h *Hub) write(f media.Frame) {
 	if h.closed {
 		return
 	}
@@ -270,7 +293,7 @@ func (h *Hub) TrackConfigs() []TrackConfig {
 	var out []TrackConfig
 	for id, ti := range h.tracks {
 		if h.latest-ti.lastDTS <= LiveWindow {
-			out = append(out, TrackConfig{Track: id, Kind: ti.cfg.Codec.Kind(), Config: ti.cfg})
+			out = append(out, TrackConfig{Track: id, Kind: ti.cfg.Codec.Kind(), Config: ti.cfg, LastDTS: ti.lastDTS})
 		}
 	}
 	slices.SortFunc(out, func(a, b TrackConfig) int { return a.Track - b.Track })

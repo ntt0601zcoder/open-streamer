@@ -924,8 +924,20 @@ func TestM3b1SharedPort(t *testing.T) {
 
 	r.check(t, []uint32{1})
 	f.requireExited(t)
-	for i, ch := range players {
-		got := waitCapture(t, ch)
+	// The session's first frames reached the hub interleaved, so a player
+	// that joined at the first keyframe found audio behind it.
+	assertStartInterleaved(t, r.col.frames)
+	captures := make([]conform.Capture, 0, len(players))
+	for _, ch := range players {
+		captures = append(captures, waitCapture(t, ch))
+	}
+	// A player is counted as ended after its end of stream is sent: wait
+	// for the three counts, so that a player the server cut is reported as
+	// cut and not as one that started at a wrong frame.
+	require.Eventually(t, func() bool { return endedPlayers(srv.Stats()) == 3 },
+		m3b1Read, 10*time.Millisecond, "three players ended")
+	assert.Zero(t, srv.Stats().EndedCodecChange, "no player was ended by a codec change")
+	for i, got := range captures {
 		assert.Empty(t, got.Violations, "player %d", i)
 		assert.Equal(t, []uint32{1}, epochs(got.Frames), "player %d", i)
 		assertMatchesHub(t, r.col.frames, got.Frames)

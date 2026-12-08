@@ -40,6 +40,9 @@ type pubConverter interface {
 	read() (Frame, error)
 	kinds() []media.Kind
 	stats() map[string]uint64
+	// heldAt is Holder's HeldAt for the publisher: an RTMP one's hold, none
+	// for the others. It is safe concurrently with read.
+	heldAt() (time.Time, bool)
 }
 
 // publishReader is a publish:// input (R-TP7): the reader of its stream's
@@ -71,8 +74,8 @@ type pubConverter interface {
 // rebuild attaches.
 //
 // Only the goroutine calling Read (Open's before it returns) takes
-// publishers and drives the converters; Kinds, Stats and Close are safe
-// concurrently with it.
+// publishers and drives the converters; Kinds, Stats, HeldAt and Close are
+// safe concurrently with it.
 type publishReader struct {
 	spec   Spec
 	now    func() time.Time
@@ -193,6 +196,9 @@ func (r *publishReader) newConv() (pubConverter, error) {
 	case "rtmp":
 		c := &publishRTMP{r: r}
 		c.flv = newFLVFrames(&r.cache, c.arrival)
+		// A unit's arrival may be long past when it is converted; a frame
+		// is held when it is converted.
+		c.flv.wall = r.now
 		return c, nil
 	case "srt":
 		return &publishTS{r: r}, nil
@@ -335,6 +341,18 @@ func (r *publishReader) Kinds() []media.Kind {
 // Spec implements Reader.
 func (r *publishReader) Spec() Spec { return r.spec }
 
+// HeldAt implements Holder: the hold of the current publisher's converter,
+// none while the reader waits for a publisher.
+func (r *publishReader) HeldAt() (time.Time, bool) {
+	r.mu.Lock()
+	c := r.active
+	r.mu.Unlock()
+	if c == nil {
+		return time.Time{}, false
+	}
+	return c.heldAt()
+}
+
 // Stats implements Reader: the converters' counters (an RTMP publisher's
 // flvFrames, a TS one's demuxer, an RTSP one's rtpSource), the publishers'
 // own (seq_gaps of SRT, discarded of RTSP record), and publishers, how many
@@ -388,7 +406,7 @@ type publishRTMP struct {
 func (c *publishRTMP) arrival() time.Time { return c.at }
 
 // pull converts one message; at the publisher's end it queues the held
-// video frames and keeps the end.
+// frames and keeps the end.
 func (c *publishRTMP) pull() {
 	u, err := c.r.unit(c.r.opCtx)
 	if err != nil {
@@ -426,8 +444,9 @@ func (c *publishRTMP) read() (Frame, error) {
 	}
 }
 
-func (c *publishRTMP) kinds() []media.Kind      { return rtmpKinds(c.flv.announced()) }
-func (c *publishRTMP) stats() map[string]uint64 { return c.flv.stats() }
+func (c *publishRTMP) kinds() []media.Kind       { return rtmpKinds(c.flv.announced()) }
+func (c *publishRTMP) stats() map[string]uint64  { return c.flv.stats() }
+func (c *publishRTMP) heldAt() (time.Time, bool) { return c.flv.lastHeld() }
 
 // publishTS converts an SRT publisher's TS packets with a tsReader, which
 // reads them through the converter's io.Reader.
@@ -471,6 +490,7 @@ func (c *publishTS) start(bool) error {
 func (c *publishTS) read() (Frame, error)     { return c.ts.Read() }
 func (c *publishTS) kinds() []media.Kind      { return c.ts.Kinds() }
 func (c *publishTS) stats() map[string]uint64 { return c.ts.Stats() }
+func (*publishTS) heldAt() (time.Time, bool)  { return time.Time{}, false }
 
 // publishRTP converts an RTSP record session's packets with an rtpSource
 // built from the SDP it announced.
@@ -509,6 +529,7 @@ func (c *publishRTP) read() (Frame, error) {
 
 func (c *publishRTP) kinds() []media.Kind      { return slices.Clone(c.src.kinds) }
 func (c *publishRTP) stats() map[string]uint64 { return c.src.stats() }
+func (*publishRTP) heldAt() (time.Time, bool)  { return time.Time{}, false }
 
 // packet is the rtpSource's packet func: the next RTP or RTCP packet of the
 // publisher.
