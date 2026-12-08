@@ -25,7 +25,9 @@ const (
 // The start hold: a connection that starts on a video keyframe holds its
 // frames until the first audio frame shows that audio is carried, so the
 // opening onMetaData lists every carried track. Without audio it ends after
-// holdSpan of video decode time or holdFrames held frames.
+// holdSpan of video decode time or holdFrames held frames. That much video
+// with no audio between is the order of the frames in the hub, not proof
+// that the stream has none: see Expect.
 const (
 	holdSpan   = media.ClockRate
 	holdFrames = 256
@@ -96,6 +98,8 @@ func (t *track) active() bool { return t != nil && !t.failed }
 // sequence header just before its next frame, built from that frame's Config.
 // The carried set is final once the start hold ends (or at once for an
 // audio-only connection); a kind appearing after that is ErrCodecChanged.
+// A hold that ends without an audio frame carries the audio track the hub
+// was live on, when Expect named one.
 //
 // A track whose sequence header cannot be built is skipped for the rest of the
 // connection and counted in SkippedTracks; the connection goes on with the
@@ -114,6 +118,7 @@ type Muxer struct {
 	video, audio *track
 	skipped      map[int]bool
 	held         []media.Frame
+	expAudio     *hub.TrackConfig // Expect's audio track; nil none
 	stats        MuxStats
 }
 
@@ -124,6 +129,28 @@ func NewMuxer() *Muxer {
 
 // Stats returns the counters.
 func (m *Muxer) Stats() MuxStats { return m.stats }
+
+// Expect tells the muxer the tracks the hub was live on when the connection
+// subscribed (hub.TrackConfigs), before its first Frame. The start hold
+// takes a second of video with no audio frame for a stream without audio,
+// but the frames come in hub order: a source whose audio reaches the hub a
+// second or more behind its video (or whose first audio was written before
+// the keyframe the connection starts at) gives a joining connection that
+// second too, and the audio frame that follows would then end it as a kind
+// that appeared, a codec change the stream never had. With Expect, a hold
+// that ends without an audio frame carries the hub's first audio track all
+// the same: onMetaData lists it and its frames are sent when they come. A
+// hub with no live audio track, or no call, leaves the connection video
+// only, as before.
+func (m *Muxer) Expect(tracks []hub.TrackConfig) {
+	m.expAudio = nil
+	for i, t := range tracks {
+		if t.Kind == media.KindAudio && t.Config != nil {
+			m.expAudio = &tracks[i]
+			return
+		}
+	}
+}
 
 // Resync restarts the output after frames were lost: frames are dropped until
 // the next video keyframe (the next audio frame on a connection without
@@ -293,10 +320,16 @@ func (m *Muxer) start(t *track, f media.Frame) ([]rtmp.Media, error) {
 }
 
 // release ends the hold: the carried set becomes final and the held video
-// frames are sent after onMetaData.
+// frames are sent after onMetaData. A hold that saw no audio frame carries
+// the audio track Expect named: its header is built now, so a config that
+// cannot be sent skips the track as it would at its first frame.
 func (m *Muxer) release() ([]rtmp.Media, error) {
 	held := m.held
 	m.held = nil
+	if e := m.expAudio; m.audio == nil && e != nil {
+		m.audio = &track{id: e.Track, codec: e.Config.Codec, cfg: e.Config}
+		m.tryHeader(m.audio, e.Config)
+	}
 	m.st, m.closed, m.metaDue = stateRun, true, true
 	var out []rtmp.Media
 	for _, f := range held {

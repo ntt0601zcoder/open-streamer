@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -1241,4 +1242,76 @@ func TestOnEvent(t *testing.T) {
 		}
 		assert.Equal(t, st.LastError, evs[len(evs)-1].Error)
 	})
+}
+
+// behindVideo splits one epoch of frames, audio and video, the way a hub
+// holds a stream whose audio comes a second and more behind its video. cached
+// is what the hub holds when a connection joins: an audio frame from before
+// the first keyframe, then that keyframe's GOP, video alone. rest follows
+// once the connection has subscribed: 1.2 s of video from the keyframe,
+// still alone, then the stream. audio is the number of audio frames in rest.
+func behindVideo(t *testing.T, frames []media.Frame) (cached, rest []media.Frame, audio int) {
+	t.Helper()
+	k := keyIndexes(frames)[0]
+	a := slices.IndexFunc(frames, func(f media.Frame) bool { return f.Kind() == media.KindAudio })
+	require.GreaterOrEqual(t, a, 0)
+	early := frames[a]
+	early.DTS, early.PTS = frames[k].DTS-1920, frames[k].DTS-1920
+	cached = append(cached, early)
+	from := frames[k].DTS + 12*media.ClockRate/10
+	inGOP := true
+	for i, f := range frames[k:] {
+		video := f.Kind() == media.KindVideo
+		if video && i > 0 && (f.Key || f.DTS-frames[k].DTS >= media.ClockRate) {
+			inGOP = false
+		}
+		switch {
+		case f.DTS >= from:
+			rest = append(rest, f)
+			if !video {
+				audio++
+			}
+		case video && inGOP:
+			cached = append(cached, f)
+		case video:
+			rest = append(rest, f)
+		}
+	}
+	require.Positive(t, audio)
+	return cached, rest, audio
+}
+
+// A push whose first second from the hub is video alone carries the stream's
+// audio when it follows, on the same connection: the hub's order is its
+// source's, and a second of video with no audio between is no proof of a
+// stream without audio. The muxer's start hold took it for one, and the
+// first audio frame made the pusher republish for a codec change the stream
+// never had.
+func TestPushAudioBehindASecondOfVideo(t *testing.T) {
+	h := hub.New(hub.Options{})
+	defer h.Close()
+	srv := rtmptest.NewPublishServer(t, rtmptest.PublishServerOptions{})
+	cached, rest, wantAudio := behindVideo(t, looped(t, "h264_aac.ts", 2))
+	h.WriteAll(cached)
+	require.True(t, h.Live())
+
+	w := &waits{}
+	p := newPusher(t, h, srv.URL("live/"+vKey), Options{After: w.After})
+	_, done := run(t, p)
+	require.Eventually(t, func() bool { return len(h.Stats()) == 1 }, waitFor, time.Millisecond, "the pusher subscribed")
+	<-feed(t.Context(), h, rest, 8)
+	h.Close()
+	require.NoError(t, waitRun(t, done))
+
+	st := p.Stats()
+	assert.Zero(t, st.Republishes, "the stream's codecs never changed")
+	assert.Equal(t, uint64(1), st.Connects)
+	assert.Zero(t, st.Failures)
+	require.Eventually(t, func() bool { return len(srv.Ends()) == 1 }, waitFor, time.Millisecond)
+	conns := split(srv.Media())
+	require.Len(t, conns, 1)
+	s := check(t, conns[0])
+	assert.Equal(t, 1, s.metas)
+	assert.Equal(t, wantAudio, s.audio, "the target got the audio that followed")
+	assert.Equal(t, uint32(0), s.firstVideoTS)
 }
