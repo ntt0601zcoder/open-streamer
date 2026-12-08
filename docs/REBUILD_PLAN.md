@@ -151,9 +151,12 @@ One per (stream, rendition). Writes never block.
   on a keyframe and gets the current `TrackConfig` with the first frame.
 - Drops are counted per subscriber, under the subscriber's name.
 - The frames of a Clock release that nothing separates (an anchor, a pacing
-  sleep) are written as one step (`WriteAll`), so a reader of the hub's state
-  never sees them half written: a stream whose audio arrived before its
-  first keyframe is not live on the audio alone.
+  sleep) are written as one step (`WriteAll`) into a hub that is not live
+  yet, so a reader of the hub's state never sees them half written: a
+  stream whose audio arrived before its first keyframe is not live on the
+  audio alone. The hub's lock is held for a step, so once the hub is live
+  (and has its subscribers) the pipeline's writer ends a step at 64 frames
+  (`writeRun`).
 
 ### 3.4 Output kit
 
@@ -782,7 +785,12 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   input). `timeout_sec` is that input's start limit (open to first frame)
   in place of `StartTimeout`'s 10 s, per attempt, and each reader's own
   open budget becomes the larger of its default and it, never smaller;
-  input 0's claim on the layout stays 10 s.
+  input 0's claim on the layout stays 10 s. A reader that keeps frames
+  before `Read` returns them (`ingest.Holder`: an RTMP session's first
+  second) reports when it took the newest one; the start and stall limits
+  count such a frame as one `Read` returned (`Pipeline.held`), so an input
+  is not failed for starting, or for a publisher coming back, inside a
+  hold, and one that goes quiet inside a hold fails by its stall limit.
 - **API** (R-D7, `internal/api`): REST under `/api/v1` on `net/http.ServeMux`
   method and wildcard patterns, with no router library; auth, the body
   limits and the request counter are hand-written wrappers. M6b adds
@@ -3480,6 +3488,46 @@ Items accepted for later, not yet placed in a milestone:
     is that much earlier.
     Proved by `TestFLVFramesHoldKeepsArrivalOrder`,
     `TestFLVFramesHoldAudioBound` and `TestRTMPSessionStartPlayerGetsAudio`.
+    Fix round 1 (both reviews) changed four things around it:
+    - *The limits.* With the audio held, an RTMP reader returns nothing for
+      a session's first second, where the audio used to pass: an input with
+      `timeout_sec: 1` was failed at 1 s and reopened without end while it
+      delivered, and a publisher that came back 3 to 4 s after the last
+      frame was taken for a stall, so a backup took over for a reconnect.
+      The RTMP readers now report the frames they hold (`ingest.Holder`),
+      and the pipeline counts them for both limits (§3.6, "Inputs").
+      A video-only RTMP input with `timeout_sec: 1`, which never started,
+      starts too. Proved by `TestStartLimitCountsHeldFrames`,
+      `TestHeldFramesStall`, `TestStallLimitCountsHeldFrames`,
+      `TestRTMPReadersReportTheirHold`, `TestRTMPPullStartsInsideItsHold`
+      and `TestRTMPPublisherReturnsInsideTheStallLimit`.
+    - *Audio that already flows is not held.* When a second of audio was
+      returned before the session's first video frame (a publisher whose
+      video starts late), the audio is on its way to the hub and is not
+      held. The threshold is the Clock's align window: audio out for less
+      is still held by the Clock. For a video+audio layout whose audio
+      leads by 1 to 5 s (the Clock still holds it, waiting for a keyframe)
+      this gives the start's order up again; the output-side guard below
+      keeps a player that joins there. `TestFLVFramesAudioAlreadyOut`.
+    - *The audio's bound does not end the shift's learning.* The audio's
+      second releases what is held and lets the audio flow; video is still
+      held, alone, until the second keyframe or a second after the
+      session's first video frame, as before the audio was held, so a
+      publisher with negative composition offsets whose video stops for a
+      second after its first frame no longer loses a B frame.
+      `TestFLVFramesAudioBoundKeepsLearning`.
+    - *The output-side guard.* `flv.Muxer.Expect` takes the hub's tracks at
+      subscribe: a start hold that ends on a second of video alone carries
+      the hub's audio track all the same, so the audio that follows is not
+      a codec change. rtmpplay and rtmppush call it. Such a connection
+      still starts with up to a second of video before its audio.
+      `TestMuxExpectedAudioIsCarried`, `TestPlayAudioBehindASecondOfVideo`,
+      `TestPushAudioBehindASecondOfVideo`.
+    Still open (by reading, not measured): an audio-only layout fed by a
+    publisher that sends video too starts later than before by the time
+    its video began after its audio, under a second (the audio is held
+    behind video that the layout drops; the ingest does not know the
+    layout).
   - *A fresh hub's first release was not one step* (`TestTLSOutputs`,
     "publish over RTMPS, play over RTSPS": an SDP with the audio track
     alone, about 3% of runs). A Clock release reached the hub one
@@ -3494,16 +3542,19 @@ Items accepted for later, not yet placed in a milestone:
     good detector: keep the GOP and the tick. Proved by
     `TestWriterReleaseReachesTheHubWhole`,
     `TestPipelineStartNeverLiveOnAudioAlone`, `TestHubWriteAll*` and
-    `TestDescribeNeverAudioAloneAtStart`. Left open: a paced input whose
+    `TestDescribeNeverAudioAloneAtStart`. Fix round 1: the one step is for
+    a hub that is not live yet; into a live hub, which has its subscribers
+    and whose lock a step holds, the writer ends a step at 64 frames
+    (`TestWriterBoundsAStepIntoALiveHub`). Left open: a paced input whose
     audio at or after the keyframe's PTS arrives before the keyframe with
-    a pacing sleep in between (none of the file fixtures does it), and an
-    FLV muxer that still takes one second of video in hub order as proof
-    of a video-only stream, for any other source of such a second.
+    a pacing sleep in between (none of the file fixtures does it).
   - *`stepTo` called the pipeline idle during a Read that returns at
     once* (`TestSourcesLayoutClaim`, 0 or 26 to 49 of 50 frames; test
     harness only, no viewer could hit it). `countedReader` now keeps
     `reading` and `acked`, and a reading fake reader with a ready step is
-    behind. Proved by `TestStepToWaitsForAReadyRead`.
+    behind. Proved by `TestStepToWaitsForAReadyRead`. Fix round 1: `acked`
+    is also read when a Read begins, for a reader that was read before its
+    wrapper had it (`TestCountedReaderStartsWhereItsReaderIs`).
 
 - **ABR: the respawn segment can raise TARGETDURATION** (M4b). While the
   child respawns, the copy rung goes on in the old epoch but rung 0, the

@@ -250,7 +250,11 @@ RTMP, an SRT caller's connect) when it is longer than they are, and never
 shortens them: a shorter limit is the start limit's alone, which ends the
 open. When the two are equal (an HTTP input without `timeout_sec`: both
 10 s), `last_error` says `start timeout (10s)` whichever ends the open
-first, since the start limit is what ran out. It changes neither the stall
+first, since the start limit is what ran out. An RTMP input (pull, listen or
+`publish://`) keeps a session's first second of frames before it hands them
+on; the frames it has received count as delivered, so `timeout_sec: 1` does
+not fail an RTMP input that is sending, and one that stops sending inside
+that second fails by the stall limit. It changes neither the stall
 limit, nor the retry interval, nor the fail-back hold. While the active input has failed the other inputs are tried
 one at a time, so during that failover search the next input waits for this
 one's whole `timeout_sec`: an input with `timeout_sec: 300` can hold the
