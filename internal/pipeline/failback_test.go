@@ -33,8 +33,9 @@ type timedReader struct {
 	ft      *fakeTime
 	kinds   []media.Kind // nil: video only
 	steps   []step
-	held    []time.Duration // after fakeT0, ascending
-	release time.Duration   // after fakeT0: the hold holds nothing from then on
+	held    []time.Duration    // after fakeT0, ascending
+	release time.Duration      // after fakeT0: the hold holds nothing from then on
+	gaps    [][2]time.Duration // after fakeT0: spans [from, to) inside which it holds nothing either
 	closed  chan struct{}
 	once    sync.Once
 
@@ -88,6 +89,11 @@ func (r *timedReader) HeldAt() (time.Time, bool) {
 	now := r.ft.Now()
 	if r.isClosed() || !now.Before(fakeT0.Add(r.release)) {
 		return time.Time{}, false
+	}
+	for _, g := range r.gaps {
+		if !now.Before(fakeT0.Add(g[0])) && now.Before(fakeT0.Add(g[1])) {
+			return time.Time{}, false
+		}
 	}
 	var at time.Time
 	for _, d := range r.held {

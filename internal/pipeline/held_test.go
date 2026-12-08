@@ -127,3 +127,62 @@ func TestStallLimitCountsHeldFrames(t *testing.T) {
 	assert.Equal(t, []int{0}, ev.actives(), "the backup did not take over")
 	assert.Zero(t, p.Stats().Switches)
 }
+
+// A probe is judged the same way: a pull input above the active one that
+// comes back inside a hold is not failed by its start limit, and when its
+// source reconnects later, inside a hold again, not by its stall limit. It
+// fails back once it has read for the fail-back hold.
+func TestProbeLimitsCountHeldFrames(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	up := 3 * time.Second                           // input 0 opens at its first retry after this
+	first := 5 * time.Second                        // its first frame comes out; held since it opened
+	gone := 6 * time.Second                         // its source leaves
+	back := gone - frameDur + 3300*time.Millisecond // and is back, held for a second
+	again := back + time.Second
+	src := source{marker: 0, gop: idxGOP}
+	steps := src.frames(first, gone)
+	steps = append(steps, step{f: ingest.Frame{Arrival: fakeT0.Add(back)}, err: ingest.ErrDiscontinuity})
+	steps = append(steps, src.frames(again, time.Minute)...)
+	var opened time.Duration
+	m := byURL{
+		"fake://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if ft.elapsed() < up {
+				return nil, errors.New("down")
+			}
+			if opened != 0 {
+				return nil, errors.New("reopened")
+			}
+			opened = ft.elapsed()
+			r := set.reader(steps).holds(opened+frameDur, first)
+			for d := back; d < again; d += frameDur {
+				r.held = append(r.held, d)
+			}
+			r.release = again
+			// Between the two holds the reader holds nothing.
+			r.gaps = [][2]time.Duration{{first, back}}
+			return r, nil
+		}},
+		"fake://1": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if n > 0 {
+				return nil, errors.New("reopened")
+			}
+			return set.reader(source{marker: 1, gop: idxGOP}.frames(0, time.Minute)), nil
+		}},
+	}
+	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
+	opt.Sources = []ingest.Input{{URL: "fake://0", Timeout: time.Second}, {URL: "fake://1"}}
+	opt.Layout = videoOnly
+	p := set.build(hub.New(hub.Options{}), opt)
+	stop := startRun(t, p)
+
+	waitActive(t, ev, 1)
+	stepTo(t, set, again+defaultFailbackHold+2*time.Second)
+	stop()
+	require.NotZero(t, opened)
+	require.Less(t, opened+time.Second, first, "the first frame comes out after the start limit")
+	for _, f := range ev.failures() {
+		assert.Contains(t, f.Err.Error(), "down", "input 0 failed only while it was down")
+	}
+	assert.Equal(t, []int{1, 0}, ev.actives(), "the probe failed back")
+}
