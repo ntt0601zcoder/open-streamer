@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
@@ -35,6 +36,31 @@ func LiveOutputs(dir, file string) []stream.Output {
 type mediaRoute struct {
 	pattern string
 	h       http.Handler
+}
+
+// The routes of the media mux, as indexes of mediaPatterns.
+const (
+	routeHTTPTS = iota // one endless MPEG-TS response
+	routeLive          // the HLS and DASH files
+	routeDVR           // the recordings' files
+	routeCount
+)
+
+// mediaPatterns are the patterns of the media mux's routes, in the order
+// of mediaRoutes, which takes each of its patterns from here.
+var mediaPatterns = [routeCount]string{
+	routeHTTPTS: "GET /live/{stream}/stream.ts",
+	routeLive:   "/live/{stream}/{dir}/{file}",
+	routeDVR:    "/dvr/{stream}/{file}",
+}
+
+// MediaPatterns returns the patterns of the media listener's routes, as
+// net/http's ServeMux takes them, in the order of the routes: a copy. The
+// outputs reference of the documentation is checked against it
+// (TestOutputsDocumented in docs), and TestMediaPatternsMatchRoutes keeps
+// it equal to the routes.
+func MediaPatterns() []string {
+	return slices.Clone(mediaPatterns[:])
 }
 
 // mediaHandler is the handler of the media listener: the mux of
@@ -72,13 +98,13 @@ func (s *Server) mediaRoutes() []mediaRoute {
 		return m.Packager(stream.OutDASH, name)
 	}
 	return []mediaRoute{
-		{"GET /live/{stream}/stream.ts", httpts.HandlerWith(func(n string) (*hub.Hub, bool) {
+		{mediaPatterns[routeHTTPTS], httpts.HandlerWith(func(n string) (*hub.Hub, bool) {
 			return s.lookup(stream.OutHTTPTS)(n)
 		}, 0, s.sessions)},
-		{"/live/{stream}/{dir}/{file}", s.gated(s.liveTarget, live.Handler(either))},
+		{mediaPatterns[routeLive], s.gated(s.liveTarget, live.Handler(either))},
 		// One method-less pattern, as live's: the handler answers GET, HEAD
 		// and OPTIONS, and the mux 405s no other method before the gate.
 		// Without dvr.dir it is there all the same, answering 404.
-		{"/dvr/{stream}/{file}", s.gated(dvrTarget, s.dvrHandler())},
+		{mediaPatterns[routeDVR], s.gated(dvrTarget, s.dvrHandler())},
 	}
 }

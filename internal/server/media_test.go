@@ -136,3 +136,29 @@ func cmafFiles(p *live.Packager) []string {
 		fmt.Sprintf("%d-%d.m4s", part.Track, part.N),
 	}
 }
+
+// TestMediaPatternsMatchRoutes: MediaPatterns is the patterns of the media
+// mux's routes, in their order, and a copy: the docs check reads it
+// (docs/io_test.go), so a route that is not in it would have no place in
+// the outputs reference.
+func TestMediaPatternsMatchRoutes(t *testing.T) {
+	routes := (&Server{}).mediaRoutes()
+	require.NotEmpty(t, routes)
+	want := make([]string, 0, len(routes))
+	for _, rt := range routes {
+		assert.NotNil(t, rt.h, "the route %q has no handler", rt.pattern)
+		want = append(want, rt.pattern)
+	}
+	got := MediaPatterns()
+	assert.Equal(t, want, got)
+
+	// The patterns are those the mux takes: each registers, none twice.
+	mux := http.NewServeMux()
+	for _, p := range got {
+		assert.NotPanics(t, func() { mux.Handle(p, http.NotFoundHandler()) }, "the pattern %q", p)
+	}
+
+	// A caller that changes the result changes nothing for the next one.
+	got[0] = "GET /changed"
+	assert.Equal(t, want, MediaPatterns())
+}
