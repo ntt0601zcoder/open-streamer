@@ -151,7 +151,6 @@ func TestFLVFramesSessionStartOrder(t *testing.T) {
 // video stamps.
 func TestFLVFramesHoldAudioBound(t *testing.T) {
 	vcfg := videoConfig(t, "h264_aac.ts")
-	aacMS := func(k int) uint32 { return uint32(int64(k) * 1024 * 1000 / 48000) }
 	big := append([]byte{0x41, 0xC0}, make([]byte, maxHeldBytes/4)...)
 	bigAudio := append([]byte{0x21}, make([]byte, maxHeldBytes/4)...)
 	cases := []struct {
@@ -255,4 +254,221 @@ func TestFLVFramesFlushHeldAudio(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, out, 1)
 	assert.Empty(t, a.flush())
+}
+
+// aacMS is the RTMP time of AAC frame k at 48 kHz.
+func aacMS(k int) uint32 { return uint32(int64(k) * 1024 * 1000 / 48000) }
+
+// The audio's wait ends without ending the learning of the shift. A
+// publisher with negative composition offsets (I P B B, −33 ms) whose video
+// stops for more than a second right after its first frame, while its audio
+// goes on: the audio held behind the keyframe is released after its second,
+// with the keyframe, and flows from then on; the video that follows is still
+// inside the session's first second of video, so it is held as it always
+// was, and released with the shift its B frames need. Ending the hold at the
+// audio's second made the shift a late one, which has no DTS left for the
+// first B frame: it was dropped.
+func TestFLVFramesAudioBoundKeepsLearning(t *testing.T) {
+	vcfg := videoConfig(t, "h264_aac.ts")
+	clk := &flvClock{at: flvBase}
+	f := newFLVFrames(&media.ConfigCache{}, clk.now)
+	push := func(m rtmp.Media) []Frame {
+		t.Helper()
+		out, err := f.push(m)
+		require.NoError(t, err)
+		return out
+	}
+	push(avcHeader(t, 0, vcfg))
+	push(audioMedia(0, true, asc48k))
+	require.Empty(t, push(avcFrame(0, true, 0, nalIDR)))
+
+	// The video stops; 48 audio frames span 1002 ms.
+	const audioSecond = 48
+	var video []Frame
+	for k := range audioSecond {
+		out := push(audioMedia(aacMS(k+1), false, []byte{0x21, byte(k)}))
+		if k < audioSecond-1 {
+			require.Empty(t, out, "audio %d is held behind the keyframe", k)
+			continue
+		}
+		require.Equal(t, 1+audioSecond, len(out), "the audio's second releases the keyframe and the audio")
+		require.Equal(t, media.KindVideo, out[0].Kind())
+		video = append(video, out[0])
+	}
+	_, held := f.lastHeld()
+	assert.False(t, held)
+	assert.False(t, f.released, "the shift is still being learned")
+
+	// The video comes back, stamped where it stopped: P B B P B B … at 33 ms
+	// steps. Frame 31, the first a second after the keyframe, ends the hold.
+	const frames, last = 61, 31
+	for i := 1; i < frames; i++ {
+		require.Len(t, push(audioMedia(aacMS(audioSecond+i), false, []byte{0x21, byte(i)})), 1,
+			"audio %d flows: its wait is over", i)
+		m := avcFrame(uint32(i*33), false, -33, nalB)
+		if (i-1)%3 == 0 {
+			m = avcFrame(uint32(i*33), false, 66, nalP)
+		}
+		out := push(m)
+		switch {
+		case i < last:
+			require.Empty(t, out, "video %d is held: the session's first second of video is not over", i)
+		case i == last:
+			require.Len(t, out, last, "video %d ends the hold", i)
+		default:
+			require.Len(t, out, 1, "video %d", i)
+		}
+		video = append(video, out...)
+	}
+	assert.True(t, f.released)
+	require.Len(t, video, frames, "no video frame is dropped")
+	const shift = 33 * 90
+	for i, fr := range video {
+		require.Equal(t, media.KindVideo, fr.Kind(), "frame %d", i)
+		assert.GreaterOrEqual(t, fr.PTS, fr.DTS, "video %d", i)
+		switch {
+		case i == 0:
+			assert.Zero(t, fr.DTS, "the keyframe went out before the shift was known")
+		case i == 1:
+			assert.Equal(t, int64(1), fr.DTS, "video 1 is raised past the keyframe")
+		default:
+			assert.Equal(t, int64(i*33)*90-shift, fr.DTS, "video %d has the learned shift", i)
+		}
+	}
+	st := f.stats()
+	assert.Zero(t, st["dts_shift_late"])
+	assert.Equal(t, uint64(1), st["dts_shifts"])
+	assert.Equal(t, uint64(frames+audioSecond+frames-1), st["frames"])
+}
+
+// Audio that is already flowing is not stopped. A publisher whose video
+// starts late has had its audio returned, frame by frame, for a second or
+// more when its first video frame is held: that audio is on its way to the
+// hub (a Clock releases audio alone after its align window when the layout
+// has no video, or once it gave up waiting for a keyframe), and holding it
+// behind the video would withhold a second of it and then send it in one
+// burst. Audio that has been out for less than a second is held: the Clock
+// still holds it.
+func TestFLVFramesAudioAlreadyOut(t *testing.T) {
+	vcfg := videoConfig(t, "h264_aac.ts")
+	for _, c := range []struct {
+		name  string
+		lead  int // audio frames returned before the first video frame
+		holds bool
+	}{
+		{"three seconds out", 141, false},
+		{"one second out", 48, false},
+		{"under a second out", 47, true},
+		{"none out", 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clk := &flvClock{at: flvBase}
+			f := newFLVFrames(&media.ConfigCache{}, clk.now)
+			push := func(m rtmp.Media) []Frame {
+				t.Helper()
+				out, err := f.push(m)
+				require.NoError(t, err)
+				return out
+			}
+			push(avcHeader(t, 0, vcfg))
+			push(audioMedia(0, true, asc48k))
+			for k := range c.lead {
+				require.Len(t, push(audioMedia(aacMS(k), false, []byte{0x21, byte(k)})), 1, "audio %d before the video", k)
+			}
+			startMS := aacMS(c.lead)
+			require.Empty(t, push(avcFrame(startMS, true, 0, nalIDR)), "the first video frame is held")
+			// 25 fps video with the audio of each frame's 40 ms ahead of it,
+			// to the frame a second after the first.
+			var got []Frame
+			k, behind := c.lead, 0
+			for i := 1; i <= 25; i++ {
+				at := startMS + uint32(i*40)
+				for ; aacMS(k) < at; k++ {
+					out := push(audioMedia(aacMS(k), false, []byte{0x21, byte(k)}))
+					behind++
+					if c.holds {
+						require.Zero(t, len(out), "audio %d is held behind the video", k)
+					} else {
+						require.Equal(t, 1, len(out), "audio %d is not withheld", k)
+					}
+				}
+				got = push(avcFrame(at, false, 0, nalP))
+				if i < 25 {
+					require.Zero(t, len(got), "video %d is held", i)
+				}
+			}
+			require.Greater(t, behind, 40, "the second of video has its audio")
+			want := 26
+			if c.holds {
+				want += behind
+			}
+			require.Len(t, got, want, "the hold ends a second after the first video frame")
+			assert.True(t, got[0].Key)
+			assert.True(t, f.released)
+			assert.Equal(t, uint64(c.lead+26+behind), f.stats()["frames"])
+		})
+	}
+}
+
+// lastHeld tells when the session took the newest frame it still holds, by
+// wall, which a publish:// session sets apart from its arrival clock: a
+// reader reports it so that the pipeline's limits count a session that is
+// delivering into its hold.
+func TestFLVFramesLastHeld(t *testing.T) {
+	vcfg := videoConfig(t, "h264_aac.ts")
+	clk, wall := &flvClock{at: flvBase}, &flvClock{at: flvBase.Add(time.Hour)}
+	f := newFLVFrames(&media.ConfigCache{}, clk.now)
+	f.wall = wall.now
+	step := func(m rtmp.Media) []Frame {
+		t.Helper()
+		wall.at = wall.at.Add(time.Second)
+		out, err := f.push(m)
+		require.NoError(t, err)
+		return out
+	}
+	none := func(why string) {
+		t.Helper()
+		_, ok := f.lastHeld()
+		require.False(t, ok, why)
+	}
+	heldNow := func(why string) {
+		t.Helper()
+		at, ok := f.lastHeld()
+		require.True(t, ok, why)
+		require.Equal(t, wall.at, at, why)
+	}
+	none("a new session")
+	step(avcHeader(t, 0, vcfg))
+	step(audioMedia(0, true, asc48k))
+	none("sequence headers are not frames")
+	require.Len(t, step(audioMedia(0, false, []byte{0x21, 0x01})), 1)
+	none("audio before the video is returned, not held")
+	require.Empty(t, step(avcFrame(0, true, 0, nalIDR)))
+	heldNow("the first video frame")
+	require.Empty(t, step(audioMedia(21, false, []byte{0x21, 0x02})))
+	heldNow("the audio behind it")
+	first := wall.at
+	_, err := f.push(audioMedia(0, false, nil)) // an empty AAC frame: a bad tag
+	require.Error(t, err)
+	at, _ := f.lastHeld()
+	require.Equal(t, first, at, "a tag that gives no frame is not one held")
+	require.Empty(t, step(avcFrame(40, false, 0, nalP)))
+	heldNow("the next video frame")
+	require.Len(t, step(avcFrame(1000, true, 0, nalIDR)), 4)
+	none("the hold is over")
+	require.Len(t, step(avcFrame(1040, false, 0, nalP)), 1)
+	none("nothing is held after it")
+
+	// A session that ends inside its hold holds nothing once flushed.
+	g := newFLVFrames(&media.ConfigCache{}, clk.now)
+	for _, m := range []rtmp.Media{avcHeader(t, 0, vcfg), avcFrame(0, true, 0, nalIDR)} {
+		_, err := g.push(m)
+		require.NoError(t, err)
+	}
+	at, ok := g.lastHeld()
+	require.True(t, ok)
+	assert.Equal(t, flvBase, at, "wall is the session's now unless it is set apart")
+	require.Len(t, g.flush(), 1)
+	_, ok = g.lastHeld()
+	assert.False(t, ok)
 }
