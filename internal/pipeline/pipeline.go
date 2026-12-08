@@ -62,7 +62,9 @@ type Options struct {
 	// StallTimeout bounds Run's wait for the next frame, excluding its pacing
 	// sleeps (4 s); a reader's Spec().StallTimeout raises it. A frame that a
 	// reader has received and holds (ingest.Holder) counts for both limits
-	// as one it returned: see held. A failed input
+	// as one it returned: see held. Such an input that goes quiet before its
+	// first frame comes out fails one stall limit after its last held frame
+	// (lookSooner), and at its start limit when it held none. A failed input
 	// is retried after 0.5 s, doubling up to RetryInterval (10 s), reset by
 	// 10 s of reading without failure. FailbackHold is how long an input above
 	// the active one must read without a stall before Run fails back to it
@@ -510,7 +512,7 @@ func (p *Pipeline) expire(ctx context.Context) error {
 	}
 	for _, in := range p.inputs {
 		a := in.a
-		if a == nil || a.deadline.IsZero() || now.Before(a.deadline) || p.held(a, now) {
+		if a == nil || a.deadline.IsZero() || now.Before(a.deadline) || p.held(a, now) || p.lookSooner(a, now) {
 			continue
 		}
 		var err error
@@ -536,7 +538,8 @@ func (p *Pipeline) expire(ctx context.Context) error {
 // one the input delivered: the limit runs from the newest of them as the
 // stall limit runs from a frame Read returned, so an input is not failed for
 // starting or resuming inside a hold, and one that goes quiet inside a hold
-// fails once its limit is due and its last frame is a stall limit old. An
+// fails one stall limit after its last held frame: before its start limit
+// too, since lookSooner brings that deadline forward for a Holder. An
 // attempt that held a frame has started: from then on it is judged by its
 // stall limit, like one that returned a frame. A hold is bounded by the
 // reader, so this cannot go on without Read returning.
@@ -555,6 +558,36 @@ func (p *Pipeline) held(a *attempt, now time.Time) bool {
 		return false
 	}
 	a.deadline = until
+	p.rearm = true
+	return true
+}
+
+// armStart arms a's start limit, its limit from now (startBy); lookSooner
+// may bring its deadline forward.
+func (p *Pipeline) armStart(a *attempt, now time.Time) {
+	a.startBy = now.Add(a.limit)
+	a.deadline = a.startBy
+	p.lookSooner(a, now)
+	p.rearm = true
+}
+
+// lookSooner moves the deadline of a, judged by its start limit and not yet
+// started, to one stall limit from now when its reader may hold frames
+// (ingest.Holder) and that comes before the start limit, and reports
+// whether it did. held then looks at the hold every stall limit until the
+// start limit: an input that holds frames and goes quiet fails one stall
+// limit after its last held frame, as one whose frames Read returned does,
+// and not at its start limit. One that holds nothing fails at its start
+// limit as before.
+func (p *Pipeline) lookSooner(a *attempt, now time.Time) bool {
+	if _, ok := a.r.(ingest.Holder); !ok || a.deadline.IsZero() || a.started || a == p.act ||
+		!a.last.IsZero() || !now.Before(a.startBy) {
+		return false
+	}
+	a.deadline = a.startBy
+	if t := now.Add(p.stallOf(a)); t.Before(a.deadline) {
+		a.deadline = t
+	}
 	p.rearm = true
 	return true
 }
@@ -612,6 +645,7 @@ type attempt struct {
 	tracks   []int         // reader track → layout track, -1 unmapped; nil to recompute
 	deadline time.Time     // the start or stall limit; zero for none
 	limit    time.Duration // the start limit, the input's when the attempt started: an edit does not move it
+	startBy  time.Time     // when the start limit runs out (armStart); deadline may come sooner (lookSooner)
 	started  bool          // its reader held a frame when a limit was due (held): a later failure is a stall
 
 	// As a probe.
@@ -650,7 +684,7 @@ func (p *Pipeline) start(ctx context.Context, in int) {
 	a.limit = p.limit(in)
 	if !p.inputs[in].passive || p.act == nil {
 		// A passive input listening in the background is not judged.
-		a.deadline = p.now().Add(a.limit)
+		p.armStart(a, p.now())
 	}
 	p.inputs[in].a = a
 	p.rearm = true
@@ -779,6 +813,7 @@ func (p *Pipeline) handle(ctx context.Context, it item) error {
 		return p.fail(ctx, a, it.err)
 	case it.kind == itemOpened:
 		a.r = it.r
+		p.lookSooner(a, p.now())
 		p.opened(a)
 		return nil
 	case it.err == nil:
@@ -827,8 +862,7 @@ func (p *Pipeline) opened(a *attempt) {
 func (p *Pipeline) resumeWaiting() {
 	for _, w := range p.waiting {
 		if !w.deadline.IsZero() {
-			w.deadline = p.now().Add(w.limit)
-			p.rearm = true
+			p.armStart(w, p.now())
 		}
 		w.next()
 	}

@@ -185,6 +185,15 @@ func (s *timedSet) counted(r ingest.Reader) *countedReader {
 	return c
 }
 
+// wrap returns r counted (counted), as an ingest.Holder when r is one.
+func (s *timedSet) wrap(r ingest.Reader) ingest.Reader {
+	c := s.counted(r)
+	if h, ok := r.(ingest.Holder); ok {
+		return countedHolder{countedReader: c, h: h}
+	}
+	return c
+}
+
 // build returns New(h, opt) with opt.Open wrapped so that the set counts
 // what the pipeline's attempts are blocked on in the test's code: each Read
 // of a reader Open returns is in flight from its call until it returns. An
@@ -199,7 +208,7 @@ func (s *timedSet) build(h *hub.Hub, opt Options) *Pipeline {
 		if r == nil {
 			return r, err
 		}
-		return s.counted(r), err
+		return s.wrap(r), err
 	}
 	p := New(h, opt)
 	p.idle = make(chan chan bool)
@@ -244,14 +253,16 @@ type countedReader struct {
 	acked int
 }
 
-// HeldAt implements ingest.Holder for the reader it wraps: the pipeline sees
-// the wrapper.
-func (c *countedReader) HeldAt() (time.Time, bool) {
-	if h, ok := c.Reader.(ingest.Holder); ok {
-		return h.HeldAt()
-	}
-	return time.Time{}, false
+// countedHolder is the countedReader of a reader that is an ingest.Holder:
+// the pipeline sees the wrapper, and treats a Holder differently (it looks
+// at its hold before the start limit), so only a Holder's wrapper is one.
+type countedHolder struct {
+	*countedReader
+	h ingest.Holder
 }
+
+// HeldAt implements ingest.Holder for the reader it wraps.
+func (c countedHolder) HeldAt() (time.Time, bool) { return c.h.HeldAt() }
 
 // returning reports whether a Read of a fake reader is in flight with a step
 // that it returns without waiting: one still to come, or still to be handed

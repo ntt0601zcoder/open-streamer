@@ -790,7 +790,10 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   second) reports when it took the newest one; the start and stall limits
   count such a frame as one `Read` returned (`Pipeline.held`), so an input
   is not failed for starting, or for a publisher coming back, inside a
-  hold, and one that goes quiet inside a hold fails by its stall limit.
+  hold, and one that goes quiet inside a hold fails one stall limit after
+  its last held frame, before its start limit too: until the start limit,
+  a Holder that has returned no frame has its hold looked at every stall
+  limit (`Pipeline.lookSooner`).
 - **API** (R-D7, `internal/api`): REST under `/api/v1` on `net/http.ServeMux`
   method and wildcard patterns, with no router library; auth, the body
   limits and the request counter are hand-written wrappers. M6b adds

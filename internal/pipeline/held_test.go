@@ -186,3 +186,53 @@ func TestProbeLimitsCountHeldFrames(t *testing.T) {
 	}
 	assert.Equal(t, []int{1, 0}, ev.actives(), "the probe failed back")
 }
+
+// An input that goes quiet inside its reader's hold before its start limit
+// fails one stall limit after its last held frame, not at its start limit:
+// an RTMP session that delivers half a second and hangs is judged as one
+// whose frames Read returned. The error names the stall limit, the one that
+// ran out.
+func TestHeldFramesStallBeforeTheStartLimit(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	const last = 500 * time.Millisecond
+	r := set.reader(nil).holds(frameDur, last+frameDur)
+	r.release = time.Hour
+	opt := multiOptions(ft, byURL{"fake://0": onceOpener(r)}, ev, "fake://0")
+	opt.StartTimeout, opt.StallTimeout = 10*time.Second, 4*time.Second
+	opt.Layout = videoOnly
+	p := set.build(hub.New(hub.Options{}), opt)
+	stop := startRun(t, p)
+
+	stepTo(t, set, last+4*time.Second-frameDur)
+	require.Empty(t, ev.failures(), "within the stall limit of the last frame held")
+	stepTo(t, set, last+4*time.Second)
+	stop()
+	fails := ev.failures()
+	require.NotEmpty(t, fails, "failed one stall limit after the last held frame, before the start limit")
+	assert.EqualError(t, fails[0].Err, "pipeline: read: no frame within the stall timeout (4s)")
+}
+
+// An input whose reader never holds a frame is judged by its start limit as
+// before, and the error names the start limit: polling its hold at stall
+// intervals does not fail it early.
+func TestHolderWithoutFramesFailsAtTheStartLimit(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	r := set.reader(nil)
+	r.release = time.Hour
+	opt := multiOptions(ft, byURL{"fake://0": onceOpener(r)}, ev, "fake://0")
+	opt.StartTimeout, opt.StallTimeout = 10*time.Second, 4*time.Second
+	opt.Layout = videoOnly
+	p := set.build(hub.New(hub.Options{}), opt)
+	stop := startRun(t, p)
+
+	stepTo(t, set, 10*time.Second-frameDur)
+	require.Empty(t, ev.failures(), "inside the start limit")
+	stepTo(t, set, 10*time.Second)
+	stop()
+	fails := ev.failures()
+	require.NotEmpty(t, fails)
+	assert.ErrorIs(t, fails[0].Err, errNoStart)
+	assert.EqualError(t, fails[0].Err, "pipeline: start: no frame within the start timeout (10s)")
+}

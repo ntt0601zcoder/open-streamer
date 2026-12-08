@@ -254,8 +254,10 @@ first, since the start limit is what ran out. An RTMP input (pull, listen or
 `publish://`) keeps a session's first second of frames before it hands them
 on; the frames it has received count as delivered, so `timeout_sec: 1` does
 not fail an RTMP input that is sending, and one that stops sending inside
-that second fails by the stall limit. It changes neither the stall
-limit, nor the retry interval, nor the fail-back hold. While the active input has failed the other inputs are tried
+that second fails one stall limit (4 s by default) after the last frame it
+sent, with a stall error, whether that is before or after its start
+limit. It changes neither the stall limit, nor the retry interval, nor the
+fail-back hold. While the active input has failed the other inputs are tried
 one at a time, so during that failover search the next input waits for this
 one's whole `timeout_sec`: an input with `timeout_sec: 300` can hold the
 search for 5 minutes.
