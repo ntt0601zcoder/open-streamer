@@ -59,7 +59,7 @@ func TestFLVFramesHoldKeepsArrivalOrder(t *testing.T) {
 		audioTS []uint32 // the RTMP time of each audio frame pushed in the hold
 	)
 	for i, m := range msgs {
-		clk.at = flvBase.Add(time.Duration(i) * time.Second)
+		clk.at = flvBase.Add(time.Duration(i) * arrivalStep)
 		out, err := f.push(m)
 		require.NoError(t, err, "message %d", i)
 		kinds := codedKinds([]rtmp.Media{m})
@@ -229,7 +229,7 @@ func TestFLVFramesFlushHeldAudio(t *testing.T) {
 		avcFrame(66, false, -33, nalB),
 	}
 	for i, m := range msgs {
-		clk.at = flvBase.Add(time.Duration(i) * time.Second)
+		clk.at = flvBase.Add(time.Duration(i) * arrivalStep)
 		out, err := f.push(m)
 		require.NoError(t, err)
 		require.Empty(t, out, "message %d", i)
@@ -237,7 +237,7 @@ func TestFLVFramesFlushHeldAudio(t *testing.T) {
 	got := f.flush()
 	require.Equal(t, codedKinds(msgs), kindsOfFrames(got))
 	for i, fr := range got {
-		assert.Equal(t, flvBase.Add(time.Duration(i+2)*time.Second), fr.Arrival)
+		assert.Equal(t, flvBase.Add(time.Duration(i+2)*arrivalStep), fr.Arrival)
 	}
 	assert.Equal(t, []int64{-33 * 90, 0, 33 * 90}, []int64{got[0].DTS, got[2].DTS, got[4].DTS},
 		"the shift is learned from the flushed video")
@@ -421,7 +421,7 @@ func TestFLVFramesLastHeld(t *testing.T) {
 	f.wall = wall.now
 	step := func(m rtmp.Media) []Frame {
 		t.Helper()
-		wall.at = wall.at.Add(time.Second)
+		wall.at = wall.at.Add(arrivalStep)
 		out, err := f.push(m)
 		require.NoError(t, err)
 		return out
@@ -471,4 +471,54 @@ func TestFLVFramesLastHeld(t *testing.T) {
 	require.Len(t, g.flush(), 1)
 	_, ok = g.lastHeld()
 	assert.False(t, ok)
+}
+
+// The hold is bounded by wall time too. A publisher whose video timestamps
+// do not advance and that sends no second keyframe never reaches the hold's
+// bounds in source time, and its frame bound is 512 frames: minutes at a
+// low rate. The hold ends 2 s of wall time after its first frame, at the
+// first push from then on, and every frame comes out (an input is not kept
+// alive by a hold that never releases, nor its frames delayed past 2 s).
+func TestFLVFramesHoldWallBound(t *testing.T) {
+	vcfg := videoConfig(t, "h264_aac.ts")
+	for _, c := range []struct {
+		name    string
+		every   time.Duration
+		release int // the frame whose push ends the hold
+	}{
+		{"frozen stamps 40ms apart", 40 * time.Millisecond, 50},
+		{"one frame every 3s", 3 * time.Second, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clk := &flvClock{at: flvBase}
+			f := newFLVFrames(&media.ConfigCache{}, clk.now)
+			_, err := f.push(avcHeader(t, 0, vcfg))
+			require.NoError(t, err)
+			const frames = 146
+			var got []Frame
+			for i := range frames {
+				clk.at = flvBase.Add(time.Duration(i) * c.every)
+				m := avcFrame(0, false, 0, nalP)
+				if i == 0 {
+					m = avcFrame(0, true, 0, nalIDR)
+				}
+				out, err := f.push(m)
+				require.NoError(t, err)
+				switch {
+				case i < c.release:
+					require.Empty(t, out, "frame %d at %v is held", i, clk.at.Sub(flvBase))
+				case i == c.release:
+					require.Len(t, out, i+1, "frame %d at %v ends the hold", i, clk.at.Sub(flvBase))
+				default:
+					require.Len(t, out, 1, "frame %d comes out at once", i)
+				}
+				got = append(got, out...)
+			}
+			assert.True(t, f.released, "the hold is over for good")
+			_, held := f.lastHeld()
+			assert.False(t, held)
+			assert.Len(t, got, frames, "no frame is lost")
+			assert.Empty(t, f.flush())
+		})
+	}
 }

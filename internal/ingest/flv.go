@@ -34,6 +34,11 @@ const (
 	// the video included.
 	maxHeldFrames = 512
 	maxHeldBytes  = 16 << 20
+	// holdWallSpan bounds the hold in wall time, from the session's first
+	// held frame: timestamps that do not advance never reach holdSpan, and
+	// the frame bound is minutes at a low rate. A hold that stays open keeps
+	// an input alive (Holder) while nothing reaches the hub.
+	holdWallSpan = 2 * time.Second
 )
 
 // FourCC codec ids that onMetaData may carry as a number.
@@ -93,6 +98,7 @@ type flvFrames struct {
 	released  bool
 	learning  bool
 	holdFrom  int64
+	holdWall  time.Time // wall of the session's first video frame, which started the hold
 	held      []heldFrame
 	heldN     int
 	heldBytes int
@@ -272,7 +278,8 @@ func (f *flvFrames) lastHeld() (time.Time, bool) {
 //     (a publisher whose video starts late), the audio is already on its way
 //     to the hub and is not held at all.
 //   - The frame and byte counts include the audio held, and end the hold for
-//     good.
+//     good, as does 2 s of wall time since the session's first video frame
+//     (a publisher whose timestamps do not advance), checked at each push.
 func (f *flvFrames) push(m rtmp.Media) ([]Frame, error) {
 	var (
 		out []Frame
@@ -576,7 +583,7 @@ func (f *flvFrames) timeVideo(fr Frame, cts int64) []Frame {
 		if !f.learning {
 			// The session's first video frame. Audio that has been out for
 			// holdSpan is flowing already: holding it now would stop it.
-			f.learning, f.holdFrom = true, fr.DTS
+			f.learning, f.holdFrom, f.holdWall = true, fr.DTS, f.wall()
 			f.audioFree = f.audioOut && f.audioOutTo-f.audioOutFrom >= holdSpan
 		}
 		f.hold(heldFrame{f: fr, cts: cts})
@@ -584,7 +591,7 @@ func (f *flvFrames) timeVideo(fr Frame, cts int64) []Frame {
 			f.heldKeys++
 		}
 		// held starts with a video frame: audio is held only behind one.
-		if f.heldKeys >= 2 || fr.DTS-f.holdFrom >= holdSpan || f.holdFull() {
+		if f.heldKeys >= 2 || fr.DTS-f.holdFrom >= holdSpan || f.holdOver() {
 			return f.release(true)
 		}
 		return nil
@@ -651,7 +658,7 @@ func (f *flvFrames) holdAudio(fr Frame, ts int64) []Frame {
 	}
 	f.hold(heldFrame{f: fr, audio: true})
 	switch {
-	case f.holdFull():
+	case f.holdOver():
 		return f.release(true)
 	case ts-f.audioFrom >= holdSpan:
 		f.audioFree = true
@@ -660,9 +667,10 @@ func (f *flvFrames) holdAudio(fr Frame, ts int64) []Frame {
 	return nil
 }
 
-// holdFull reports whether the hold has reached its frame or byte bound.
-func (f *flvFrames) holdFull() bool {
-	return f.heldN >= maxHeldFrames || f.heldBytes >= maxHeldBytes
+// holdOver reports whether the hold has reached its frame or byte bound, or
+// holdWallSpan of wall time since the session's first video frame.
+func (f *flvFrames) holdOver() bool {
+	return f.heldN >= maxHeldFrames || f.heldBytes >= maxHeldBytes || f.wall().Sub(f.holdWall) >= holdWallSpan
 }
 
 // release returns the held frames in order, the video with the shift learned
