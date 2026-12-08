@@ -1,0 +1,4264 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Open Streamer API",
+    "version": "1",
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file, of one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the two operations with x-token-role: true, POST /api/v1/streams/{name}/token and GET /api/v1/me, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. The answer of the mint route is the only response that ever holds a token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. Cross-origin requests follow server.api.cors, off by default: with no origins no response has a Vary or an Access-Control-* header. With origins, every response has Vary: Origin; a request from a listed origin (an exact compare, or any with \"*\") gets Access-Control-Allow-Origin, Access-Control-Expose-Headers (expose_headers, ETag by default; add Retry-After for a standalone console) and, with credentials, Access-Control-Allow-Credentials, on every status, 401 and 429 included. A preflight (OPTIONS with Access-Control-Request-Method) needs no credentials: 204 with the methods, the headers (always with Authorization and X-Requested-By) and Access-Control-Max-Age, or 403 forbidden from an origin that is not listed. The editor also has net/http/pprof under /debug/pprof/. The API has no TLS before M5c: keep it on loopback or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+  },
+  "security": [
+    {
+      "basicAuth": []
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Whether the server answers.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The server answers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "ok",
+                      "description": "Always ok."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/version": {
+      "get": {
+        "operationId": "version",
+        "summary": "The server's version.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "string",
+                      "description": "The version of the build."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "summary": "This document.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "operationId": "me",
+        "summary": "The signed-in user, the version and the media endpoints.",
+        "x-role": "viewer",
+        "x-token-role": true,
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
+        "responses": {
+          "200": {
+            "description": "The user's document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a role this route does not take; viewer, editor and token, the only roles there are, all take it."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "operationId": "listStatuses",
+        "summary": "Every stream's state.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The state of every configured and runtime stream in one read, sorted by name; each entry is the document GET /api/v1/streams/{name}/status answers for that stream.",
+        "responses": {
+          "200": {
+            "description": "The states.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "events",
+        "summary": "The live event feed.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "A text/event-stream of the server's events, the same JSON a webhook receives. Each event is the lines id: <event id>, event: <type> and data: <the event's JSON>, then an empty line. A reset frame, event: reset and data: {} with no id, comes first when the resume point is from another boot or older than the oldest event the feed holds: the client then refetches what it shows. A comment line, : keep-alive, comes every 15 s. The feed resumes after last_id, else after the Last-Event-ID header; the query wins when both are sent. It ends when the client goes, when the client falls 256 frames behind, at the heartbeat after the users section was replaced (the client signs in again), and when the server stops. At most 16 feeds are open, 4 per user. The answer has Cache-Control: no-store and X-Accel-Buffering: no.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/eventTypes"
+          },
+          {
+            "$ref": "#/components/parameters/eventLastID"
+          },
+          {
+            "$ref": "#/components/parameters/lastEventID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The feed, until it ends.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "Frames of id, event and data lines, each frame ended by an empty line, and : keep-alive comments."
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query key other than types and last_id, a key given twice, a types entry that is not an event type or family (named by its position, never quoted), a last_id or Last-Event-ID over 64 bytes, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: the server has no event feed."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/streams": {
+      "get": {
+        "operationId": "listStreams",
+        "summary": "Every stream's document, sorted by name, and the runtime streams.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The streams.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "streams",
+                    "runtime"
+                  ],
+                  "properties": {
+                    "streams": {
+                      "type": "array",
+                      "description": "The streams, sorted by name.",
+                      "items": {
+                        "$ref": "#/components/schemas/Stream"
+                      }
+                    },
+                    "runtime": {
+                      "type": "array",
+                      "description": "The runtime streams, sorted by name; [] when none.",
+                      "items": {
+                        "$ref": "#/components/schemas/RuntimeStream"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "description": "streams holds the config's raw records, as written: a stream that names a template shows only what it writes (GET /api/v1/streams/{name}/resolved shows what it runs). runtime holds the runtime streams, which an auto-publish made from a template and which exist in memory only: they have no record, so no runtime name is in streams."
+      }
+    },
+    "/api/v1/streams/{name}": {
+      "get": {
+        "operationId": "getStream",
+        "summary": "One stream's document, as the config holds it.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stream.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stream"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, no stream of that name in the config, or a runtime stream's name."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "description": "The raw record, as written, with its ETag: a unit the stream leaves to its template is absent here (GET /api/v1/streams/{name}/resolved shows it). A runtime stream has no record: its name is a 404 here, and /status and /resolved show it."
+      },
+      "put": {
+        "operationId": "putStream",
+        "summary": "Create or replace one stream.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The edit is written to the config file and applied: only what differs is touched. The whole resulting config is judged. The name of a runtime stream creates the configured stream (201), and the runtime stream ends: it has no stored document, so only an absent If-Match passes for it (* and any ETag are 412).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/ifMatchOptional"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The stream's document, at most 1048576 bytes; unknown fields are refused. A URL or srt_passphrase that holds xxxxx keeps the secret the stream's resolved stored document holds for it (its own, or its template's, so a document taken from /resolved can be written back as the stream's own), and is refused (422) when there is none.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Stream"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stream was replaced, or nothing differed.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutStreamResult"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The stream was created.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutStreamResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteStream",
+        "summary": "Delete one stream.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/ifMatchOptional"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The stream is gone."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "runtime_stream: the name is a runtime stream's, which is not in the config; kick its publisher (DELETE /api/v1/sessions/{id}). config_changed: the config file was edited by hand; reload first."
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "description": "Deletes a stream of the config. A runtime stream is not in the config: its name is a 409 runtime_stream."
+      }
+    },
+    "/api/v1/streams/{name}/dvr": {
+      "get": {
+        "operationId": "streamDVR",
+        "summary": "One stream's recording and its timeline.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The recording of a stream in force, configured (whether it runs or not) or runtime (only while it exists), and its timeline within the window from to to: the recorded ranges, ascending and merged (a range that starts within 1 s of the previous one's end continues it), clipped to the retention floor and to the window, and the gaps between consecutive ranges. A gap says when nothing was recorded, not why. With more ranges than limit the newest limit are returned and truncated is true: oldest is then the start of the oldest range returned, not of the archive. Times are RFC 3339 in UTC with milliseconds. retention_hours and max_size_mb are the archive's own limits, which it keeps when the stream's dvr is turned off or the stream is deleted (the archive is never deleted by an edit); enabled is the stream's dvr.retention_hours above 0. A stream without an archive (none was ever recorded, or the server runs without dvr.dir) has zero counts and empty lists. No route writes or deletes a recording. The recordings are played under /dvr/{stream}/ on the media listener.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/dvrFrom"
+          },
+          {
+            "$ref": "#/components/parameters/dvrTo"
+          },
+          {
+            "$ref": "#/components/parameters/dvrLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The recording.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DVRInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query key other than from, to and limit, a key given twice, a from or to that is not a whole number of Unix seconds from 0 to 253402300799, a to not after from, a limit outside 1 to 5000, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, or no configured or runtime stream of that name (a runtime stream's archive is served only while the stream exists)."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the recording is still opening (with Retry-After: 1; the route waits for it 5 s), the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
+    "/api/v1/streams/{name}/status": {
+      "get": {
+        "operationId": "streamStatus",
+        "summary": "One stream's state.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "description": "The state of a configured or a runtime stream; template and runtime say where it comes from."
+      }
+    },
+    "/api/v1/streams/{name}/resolved": {
+      "get": {
+        "operationId": "resolvedStream",
+        "summary": "The document a stream runs.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resolved document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stream"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, or no configured or runtime stream of that name."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/streams/{name}/thumbnail.jpg": {
+      "get": {
+        "operationId": "streamThumbnail",
+        "summary": "The stream's latest thumbnail.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The JPEG. Cache-Control is no-cache; the ETag is \"<epoch>-<pts>\".",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match holds the shot's ETag."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/streams/{name}/token": {
+      "post": {
+        "operationId": "mintToken",
+        "summary": "Mint a play or a publish token of one stream.",
+        "x-role": "editor",
+        "x-token-role": true,
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Signs a token of the stream under sessions.token_secret, for an editor or a user of the token role whose streams list, if any, holds the stream. action play (the default) mints a play token, for a name the config has, a runtime stream has, or a prefix route of a template can make (<prefix joined by ->-<segment>); the stream need not have outputs.play_auth. action publish mints a publish token, for editors only, for a configured stream with a publish:// input or a name a prefix route of a template with publish_auth can make. The answer is the only response that ever holds a token: it has Cache-Control: no-store, and is not to be stored or logged; nothing of the token is logged by the server. Each mint counts in openstreamer_tokens_minted_total{user}. The checks run in this order: the name (404), the user's streams list (403, whether or not the stream exists), the body (400), the action's role (403), the name for the action (404), the secret (409).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Optional: an empty body is the defaults. At most 4096 bytes; unknown fields are refused.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ttl_sec": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 86400,
+                    "description": "The token's lifetime in seconds, at most sessions.max_token_ttl_sec; 0 or absent is 3600, or that maximum when it is lower."
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "An ID the token carries and its sessions show as token_id; absent for none."
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "play",
+                      "publish"
+                    ],
+                    "description": "What the token allows: play (absent or empty: play) or publish. A publish token is an editor's only."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Token"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec, id and action only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ -, an action other than play and publish, or a write without X-Requested-By."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a viewer, a stream outside the user's streams list, whether or not the stream exists, or a user of the token role asking for a publish token, whatever the name."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: a name no stream can have, or one the action takes no token for: for play, no configured or runtime stream of that name and no prefix route that can make it; for publish, no configured stream of that name with a publish:// input and no prefix route of a publish_auth template that can make it."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "no_token_secret: sessions.token_secret is not set."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/assets": {
+      "get": {
+        "operationId": "listAssets",
+        "summary": "Every asset, sorted by name.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The assets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "assets"
+                  ],
+                  "properties": {
+                    "assets": {
+                      "type": "array",
+                      "description": "The assets, sorted by name. A file that is not a regular file, has no asset name, or is over its kind's limit is not listed.",
+                      "items": {
+                        "$ref": "#/components/schemas/Asset"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{name}": {
+      "get": {
+        "operationId": "getAsset",
+        "summary": "One asset's file.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/assetName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bytes, streamed. Content-Type is the asset's type, Content-Disposition is attachment, Cache-Control is no-cache; Range requests are served.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "font/ttf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "font/otf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match holds the asset's ETag."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putAsset",
+        "summary": "Create or replace one asset.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The body is checked (an image must decode as the format its name says, a font must be a single sfnt face that the font probe accepts) and stored whole: a reader sees the old bytes or the new ones. Every stream with a supervisor that names the asset is given the new bytes, and every stream left stopped that names it is tried again. At most 2 uploads run at once: an upload waits up to 30 s for a slot. Once it has one, its body must arrive within 30 s plus 1 s per 256 KiB of its kind's limit (34 s for an image, 126 s for a font).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/assetName"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/assetIfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/ifNoneMatchStar"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The file's bytes: at most 1048576 for an image, 25165824 for a font. A larger Content-Length is refused before the body is read.",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The asset was replaced.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetPut"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The asset was created.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetPut"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAsset",
+        "summary": "Delete one asset.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Refused while a stream or a template names the asset (asset_in_use) or while the config holds entries the start skipped (config_invalid_entries).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/assetName"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/assetIfMatch"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The asset is gone."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vod": {
+      "get": {
+        "operationId": "listVODMounts",
+        "summary": "Every VOD mount, sorted by name.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The mounts of the config's vod section, without their directories: no VOD answer carries a host path. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity.",
+        "responses": {
+          "200": {
+            "description": "The mounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "mounts"
+                  ],
+                  "properties": {
+                    "mounts": {
+                      "type": "array",
+                      "description": "The mounts, sorted by name; [] when the config has none.",
+                      "items": {
+                        "$ref": "#/components/schemas/VODMount"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vod/{mount}/files": {
+      "get": {
+        "operationId": "listVODFiles",
+        "summary": "One level of a mount's directory.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The directories, then the files, each by name in byte order, at most 10000 entries (truncated says there are more). Shown are the directories and the files a VOD input can name: a name that starts with '.', a name no VOD path can have, another extension, and anything that is no regular file or directory once symlinks are resolved inside the mount (a symlink that leaves it is not shown) are left out. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodDir"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VODListing"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vod/{mount}/files/{path}": {
+      "get": {
+        "operationId": "getVODFile",
+        "summary": "One VOD file's bytes.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Served with ranges, If-None-Match (304) and If-Range; HEAD answers the headers alone. At most 8 reads run at once per user and 64 for the server: a read waits up to 5 s for a place, then gets 503 with Retry-After: 1. The write deadline is 30 s plus 1 s per 256 KiB of the file's size.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodPath"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bytes, streamed. Content-Type is by the extension (video/mp2t, video/mp4, video/x-m4v, video/quicktime), Content-Disposition is inline with the file's name as filename* (UTF-8, percent-encoded), Cache-Control is no-cache.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "video/mp2t": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/x-m4v": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The range asked for.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "video/mp2t": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/x-m4v": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match holds the file's ETag."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "412": {
+            "description": "If-Match or If-Unmodified-Since does not hold for the file."
+          },
+          "416": {
+            "description": "The range is outside the file."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putVODFile",
+        "summary": "Create or replace one VOD file.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The body is the file's raw bytes. Its first 512 bytes are checked before the rest is written: a .ts file starts with the sync byte 0x47 and holds it at byte 188, an MP4, MOV or M4V file starts with an ftyp, styp, moov, mdat, free, skip, wide or pnot box; nothing deeper is checked. Missing parent directories are created. The file is written whole beside its target and renamed over it, so a reader sees the old bytes or the new ones; the conditions are checked again right before the rename. A target that is a directory, or a parent that is a file, is a 409 before the body is read. At most 2 VOD uploads run at once: an upload waits up to 30 s for a slot. Once it has one, its body must arrive within 30 s plus 1 s per 256 KiB of its Content-Length (of the limit when it is unknown), and the answer within 60 s more.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodPath"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/vodIfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/vodIfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The file's bytes: at most 34359738368. A larger Content-Length is refused before the body is read, a longer body with nothing stored.",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file was replaced.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VODEntry"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The file was created.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VODEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteVODFile",
+        "summary": "Delete one VOD file.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Removes one regular file, or a symlink itself and never its target; a directory is a 404. Refused with vod_file_in_use while a stream (in any state) uses the file: by name (an input names the mount and the path as written) or by identity (an input's file, symlinks followed, or its own entry, not followed, is the entry this path names, symlink not followed), so an alias of a file in use is refused too; errors lists the streams. Not protected: a symlink in the middle of a chain of symlinks, and a symlink to a directory an input's path goes through (deleting one fails those streams at their next pass; they recover when it is back). Refused with config_invalid_entries while the config holds entries the start skipped. Every VOD input's file is stated while the config is held, so on a slow file system a delete takes a while and edits wait for it; an I/O error in those checks answers 503 and deletes nothing.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/vodMount"
+          },
+          {
+            "$ref": "#/components/parameters/vodPath"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/vodIfMatch"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The file is gone."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/config": {
+      "get": {
+        "operationId": "getConfig",
+        "summary": "The whole config file, masked.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The YAML text as last loaded, reloaded or written, with every stream secret masked as xxxxx (a URL's credentials, an SRT passphrase, and the URLs in comments) and sessions.token_secret masked too; a PUT that sends it back keeps the stored secrets. It still holds the users' password hashes. The ETag is a keyed tag of the stored text, which changes when the server restarts.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/yaml": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 4194304
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "If-None-Match holds the config's ETag."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putConfig",
+        "summary": "Replace the whole config file.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/ifMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The YAML text, at most 4194304 bytes. A stream's input URL, push URL or srt_passphrase that holds xxxxx keeps the secret the stored entry of the same name holds for it, and a sessions.token_secret that is xxxxx keeps the stored one; either is refused (422) when there is none; a text without a mask is written byte for byte as sent.",
+          "content": {
+            "application/yaml": {
+              "schema": {
+                "type": "string",
+                "maxLength": 4194304
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The config was written, its masks resolved, and applied.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/config/status": {
+      "get": {
+        "operationId": "configStatus",
+        "summary": "The state of the config and of the file.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/reload": {
+      "post": {
+        "operationId": "reload",
+        "summary": "Reload the config file, as SIGHUP does.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "No body.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file was read and applied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks": {
+      "get": {
+        "operationId": "webhookStatus",
+        "summary": "Every webhook target's state, and the event bus's counters.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Targets are edited in the config (webhooks section, PUT /api/v1/config); there is no route that creates or changes one. A target is shown by its URL's origin or by its file's path inside webhooks.file_root, never by its URL's path or query, its secret, its headers or a host path.",
+        "responses": {
+          "200": {
+            "description": "The state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhooksStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: the server runs no webhook service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/{name}/test": {
+      "post": {
+        "operationId": "testWebhook",
+        "summary": "Queue one webhook.test event to one target.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "No body. The event goes to the named target alone, whatever its events and streams filters, through its queue like any other event: the 202 says it was queued, not delivered. Its delivery shows in the target's status (delivered, failures, last_error). Every call, one answered 404 included, counts one webhook.test in openstreamer_events_published_total and in the bus's published.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/webhookName"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The event was queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "The id of the queued webhook.test event, as its body carries it."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no enabled target has this name (an unknown or a disabled one, or one removed or stopped before the event was queued), or the server runs no webhook service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the target's queue is full and every event in it is in flight, so the test event was dropped; try again. Also the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
+    "/api/v1/sessions": {
+      "get": {
+        "operationId": "listSessions",
+        "summary": "The live play and publish sessions.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Every live session of every output and of every publish, ordered by started_at then id: total counts every match, sessions holds the first limit of them. The sessions are in memory only, and a restart forgets them. A record holds the viewer's or the publisher's address, never a token, a query, a URL, a User-Agent or a header.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/sessionStream"
+          },
+          {
+            "$ref": "#/components/parameters/sessionOutput"
+          },
+          {
+            "$ref": "#/components/parameters/sessionDirection"
+          },
+          {
+            "$ref": "#/components/parameters/sessionLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query key other than stream, output, direction and limit, a key given twice, a stream that is no stream name, an unknown output, a direction other than play and publish, a limit outside 1 to 10000, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{id}": {
+      "get": {
+        "operationId": "getSession",
+        "summary": "One live session.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/sessionID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no live session has this ID, the ID is not 32 lower-case hex digits, or the server runs no session service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "kickSession",
+        "summary": "End one live session.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The session ends with the reason kicked, and its viewer is refused for 60 s: the same stream and output, the same address (an IPv6 one by its /64), and the same token or none. A kicked publisher is refused for 60 s on every publish protocol, by the same rule; its runtime stream, if it made one, ends when its publish slot goes idle. A connection output closes its connection; an HLS or DASH player is answered 403 on its next request. The token itself stays valid for other viewers until it expires.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/sessionID"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The session was ended."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no live session has this ID, the ID is not 32 lower-case hex digits, or the server runs no session service."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "summary": "The Prometheus exposition.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The metrics, in the text format 0.0.4.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "basicAuth": {
+        "type": "http",
+        "scheme": "basic"
+      }
+    },
+    "parameters": {
+      "name": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "description": "The stream's name. A name no stream can have is a 404.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        }
+      },
+      "ifMatchOptional": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "description": "One tag, exactly as an ETag header gave it, or *: the write is refused with 412 when the stream has another tag, and also when the stream does not exist (a DELETE of a missing name with If-Match is 412, not 404). A list of tags and a weak tag (W/) never match.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ifMatchRequired": {
+        "name": "If-Match",
+        "in": "header",
+        "required": true,
+        "description": "The config's ETag, one tag exactly as GET /api/v1/config returned it; 428 without it, 412 when the config has another. A list of tags, a weak tag (W/) and * never match.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "requestedBy": {
+        "name": "X-Requested-By",
+        "in": "header",
+        "required": true,
+        "description": "Any non-empty value. Every PUT, DELETE and POST needs it: a cross-site form cannot set it. Checked before the credentials.",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "assetName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "description": "The asset's name: an image (.png, .jpg, .jpeg) or a font (.ttf, .otf), lower case. A name no asset can have is a 404, and the server is not asked.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}\\.(png|jpg|jpeg|ttf|otf)$"
+        }
+      },
+      "assetIfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "description": "One tag, exactly as an ETag header gave it, or *: the write is refused with 412 when the asset has another tag, and also when it does not exist. The header is compared as one exact strong tag, so a list of tags or a weak tag (W/\"…\") answers 412, even when it names the asset's tag. The tag is cached by the file's identity, size and modification time: a file edited in place by hand, at the same size within one tick of the file system's clock, can keep its old tag, and a write with that tag is then accepted (hand edits are outside the API's contract).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ifNoneMatchStar": {
+        "name": "If-None-Match",
+        "in": "header",
+        "required": false,
+        "description": "Only *: the upload is refused with 412 when the asset exists. Any other value is a 400.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "*"
+          ]
+        }
+      },
+      "vodMount": {
+        "name": "mount",
+        "in": "path",
+        "required": true,
+        "description": "The mount's name, as in the config's vod section. A name no mount can have is a 404, and the server is not asked.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        }
+      },
+      "vodPath": {
+        "name": "path",
+        "in": "path",
+        "required": true,
+        "description": "The file's path from the mount's root, '/'-separated, with its slashes as they are (not escaped): the path of a VOD input <mount>://<path>, taken literally. Refused with a 404 that says why: an empty path or segment, a leading '/', a segment that starts with '.', a \\, %, ?, #, @ or =, a control or invisible formatting character, invalid UTF-8, more than 1024 bytes, a segment over 255 bytes, more than 32 segments, or an extension other than .mp4, .m4v, .mov and .ts (ASCII case ignored). Spaces and the rest of UTF-8 are allowed. The path is decoded before it is judged, so an escaped '..' or '\\' is refused like a plain one.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "vodDir": {
+        "name": "dir",
+        "in": "query",
+        "required": false,
+        "description": "The directory to list, from the mount's root, '/'-separated; empty or absent is the root. The segment rules of a file's path apply, not the extension rule.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "vodIfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "description": "One tag, exactly as an ETag header gave it, or *: the write is refused with 412 when the file has another tag, and also when it does not exist. A list of tags or a weak tag (W/) answers 412. A symlink's tag is its target's. The tag is a hash of the file's identity, size and modification time: a replacement always changes it, but a file edited in place by hand, at the same size within one tick of the file system's clock, can keep it (hand edits are outside the API's contract).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "vodIfNoneMatch": {
+        "name": "If-None-Match",
+        "in": "header",
+        "required": false,
+        "description": "Only *: the upload is refused with 412 when the file exists. Any other value is a 400.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "*"
+          ]
+        }
+      },
+      "webhookName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "description": "The target's name, as in the config's webhooks.targets. A name no enabled target has is a 404.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+        }
+      },
+      "sessionID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "The session's ID, as the list gives it. An ID that is not 32 lower-case hex digits is a 404, and the server is not asked.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "sessionStream": {
+        "name": "stream",
+        "in": "query",
+        "required": false,
+        "description": "Only the sessions whose stream is this one, by its name exactly. A value that is no stream name is a 400.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        }
+      },
+      "sessionOutput": {
+        "name": "output",
+        "in": "query",
+        "required": false,
+        "description": "Only the sessions of this output.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "hls",
+            "dash",
+            "httpts",
+            "rtmp",
+            "rtsp",
+            "srt"
+          ]
+        }
+      },
+      "sessionDirection": {
+        "name": "direction",
+        "in": "query",
+        "required": false,
+        "description": "Only the sessions of this direction: play (viewers) or publish (publishers).",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "play",
+            "publish"
+          ]
+        }
+      },
+      "sessionLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "The most sessions listed, 1 to 10000; 1000 when absent. total still counts every match.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 1000
+        }
+      },
+      "dvrFrom": {
+        "name": "from",
+        "in": "query",
+        "required": false,
+        "description": "The window's start, in Unix seconds; absent: the archive's oldest.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        }
+      },
+      "dvrTo": {
+        "name": "to",
+        "in": "query",
+        "required": false,
+        "description": "The window's end, in Unix seconds, after from; absent: the archive's newest.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        }
+      },
+      "dvrLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "The most ranges returned, 1 to 5000; 1000 when absent. When more match, the newest are returned and truncated is true.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000,
+          "default": 1000
+        }
+      },
+      "eventTypes": {
+        "name": "types",
+        "in": "query",
+        "required": false,
+        "description": "A comma list of event types (stream.created), families (stream.*) and *, which takes every type but the opt-in session.*; * when absent or empty.",
+        "schema": {
+          "type": "string",
+          "default": "*"
+        }
+      },
+      "eventLastID": {
+        "name": "last_id",
+        "in": "query",
+        "required": false,
+        "description": "The ID of the last event the client received: the feed resumes after it. It wins over Last-Event-ID.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "lastEventID": {
+        "name": "Last-Event-ID",
+        "in": "header",
+        "required": false,
+        "description": "The resume point, as an EventSource sends it, when last_id is not sent.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "headers": {
+      "ETag": {
+        "description": "The entity tag of the document, for If-Match and If-None-Match. A stream's tag is keyed per process: it changes when the server restarts.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "bad_request: a body that is not one document of the expected shape or could not be read, a name other than the path's, an asset upload's If-None-Match other than *, a write without X-Requested-By, or a query that holds the key secrets: ?secrets=1 is gone, since secrets are write-only. For a VOD upload too: an If-None-Match other than *, or a body that could not be read. For the sessions list: a query key other than stream, output and limit, a key given twice, a stream that is no stream name, an unknown output, or a limit outside 1 to 10000. For a token: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec and id only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, or an id that is not 1 to 64 of A-Z a-z 0-9 _ -.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "unauthorized: no, malformed or wrong credentials.",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string",
+              "const": "Basic realm=\"openstreamer\""
+            },
+            "description": "The challenge."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "forbidden: a viewer on an editor's route; a user of the token role on any route but POST /api/v1/streams/{name}/token; on that route, a stream outside the user's streams list.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "not_found: no such stream or asset, an invalid name in the path, or no thumbnail yet. On a VOD route: no VOD library, no such VOD mount, a path no VOD file can have (message says why), or no such VOD file or directory. On a webhook route: no webhook service, or no enabled target of that name. On a session route: no session service, an ID that is not 32 lower-case hex digits, or no live session of that ID.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "conflict: a listen address or a copy:// cycle conflicts with another stream or the server (errors lists each). config_changed: the config file was edited by hand; reload first. config_unreadable (a reload only): the config file cannot be read, or on Unix is not mode 0600; message says why, and nothing changed. assets_off (the asset routes): server.assets_dir is not set. asset_in_use (an asset DELETE): streams or templates name the asset; errors lists the streams, then each template as template <name>. config_invalid_entries (an asset DELETE): the config holds entries the start skipped, which could name the asset; fix or remove them first. conflict (a VOD upload): the path is a directory, or a parent of it is a file. vod_file_in_use (a VOD DELETE): streams use the file, by name or by identity; errors lists them. config_invalid_entries (a VOD DELETE): the config holds entries the start skipped. no_token_secret (POST /api/v1/streams/{name}/token): sessions.token_secret is not set. runtime_stream (a stream DELETE): the name is a runtime stream's, which is not in the config; kick its publisher (DELETE /api/v1/sessions/{id}).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PreconditionFailed": {
+        "description": "precondition_failed: the If-Match header does not match; for an asset upload, also If-None-Match: * on an asset that exists. For a VOD upload, also If-None-Match: * on a file that exists.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "too_large: the body is over the limit (an asset: 1048576 bytes for an image, 25165824 for a font; a VOD file: 34359738368 bytes).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "unsupported_media_type: the Content-Type is not the one the route takes.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unprocessable": {
+        "description": "invalid_config: the config that would result is invalid. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InsufficientStorage": {
+        "description": "assets_full: the assets directory would hold more than 256 files or 536870912 bytes. vod_full (a VOD upload): the file system of the mount is full or over its quota.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PreconditionRequired": {
+        "description": "precondition_required: the If-Match header is required.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooManyAttempts": {
+        "description": "too_many_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Seconds to wait."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "config_write_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset_write_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod_write_failed (a VOD write): the file could not be written or removed; the cause is in the server's log.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Seconds to wait, when the answer says to wait."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Stream": {
+        "type": "object",
+        "description": "One stream's document.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The stream's name; in a PUT body it may be empty and must otherwise equal the path's. Not a Windows device name.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "The stream is kept in the config and does not run."
+          },
+          "template": {
+            "type": "string",
+            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "inputs": {
+            "type": "array",
+            "description": "The sources by priority, first highest; absent or empty, the template's. The resolved stream has 1 to 8.",
+            "items": {
+              "$ref": "#/components/schemas/Input"
+            },
+            "maxItems": 8
+          },
+          "layout": {
+            "type": "array",
+            "description": "The track kinds to carry; empty means both.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "video",
+                "audio"
+              ]
+            },
+            "uniqueItems": true,
+            "maxItems": 2
+          },
+          "audio_language": {
+            "type": "string",
+            "description": "BCP 47 tag of the stream's audio, written to the HLS masters and the MPD; absent or \"\": not declared.",
+            "maxLength": 35
+          },
+          "transcode": {
+            "description": "The ladder; absent, or without renditions, for a passthrough stream.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Transcode"
+              }
+            ]
+          },
+          "thumbnail": {
+            "description": "The operator preview of the source; absent for none. It is on only with an interval_sec above 0: {} is off.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Thumbnail"
+              }
+            ]
+          },
+          "dvr": {
+            "description": "The stream's recording; absent, or a retention_hours of 0, for none. Turning it off keeps the recording until it ages out. An edit of it alone is applied live.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
+          "outputs": {
+            "description": "The outputs the stream is served on, and where it is pushed; absent, or {}, every output is off.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Outputs"
+              }
+            ]
+          }
+        }
+      },
+      "RuntimeStream": {
+        "type": "object",
+        "description": "A runtime stream: one an auto-publish made from a template, which exists in memory only and has no record in the config.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The stream's name: the publish path joined by -.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "template": {
+            "type": "string",
+            "description": "The template it was made from."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was made."
+          }
+        },
+        "required": [
+          "name",
+          "template",
+          "since"
+        ]
+      },
+      "Template": {
+        "type": "object",
+        "description": "A template of the config's templates section, edited through PUT /api/v1/config (no route serves one alone). Its units have the stream document's names and shapes, and a stream that names it inherits every unit it leaves out. A template with prefixes also takes auto-publishes: a publish to <prefix>/<segment> makes a runtime stream named <prefix joined by ->-<segment>. The config text shows its secrets as xxxxx, as a stream's.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The template's name, which a stream's template key names.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "prefixes": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "The auto-publish paths: 1 to 4 segments of a-z and 0-9 joined by /, at most 61 bytes; none overlaps another's or a protocol's app. Absent: no auto-publish.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "publish_auth": {
+            "type": "boolean",
+            "description": "A publish to a prefix needs a publish token; it needs sessions.token_secret. Absent: open."
+          },
+          "max_streams": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "The most runtime streams of this template at once; 0 or absent: no cap of its own. A template with prefixes and without publish_auth needs 1 to 1000."
+          },
+          "inputs": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "As a stream's; a template with prefixes holds exactly one publish:// input and no listen input.",
+            "items": {
+              "$ref": "#/components/schemas/Input"
+            }
+          },
+          "layout": {
+            "type": "array",
+            "description": "As a stream's.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "video",
+                "audio"
+              ]
+            }
+          },
+          "audio_language": {
+            "type": "string",
+            "description": "As a stream's."
+          },
+          "transcode": {
+            "description": "As a stream's: renditions, audio and watermark are three units.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Transcode"
+              }
+            ]
+          },
+          "thumbnail": {
+            "description": "As a stream's.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Thumbnail"
+              }
+            ]
+          },
+          "dvr": {
+            "description": "As a stream's.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
+          "outputs": {
+            "description": "As a stream's, protection included; a template with prefixes cannot push.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Outputs"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "Input": {
+        "type": "object",
+        "description": "One source of a stream.",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The ingest URL. A file is read through a VOD mount, as <vod_name>://<path in the VOD> (a mount of the config's vod section, the path in it taken literally); a bare path and a file:// URL are refused. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "program": {
+            "type": "integer",
+            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https and a .ts VOD file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "pids": {
+            "type": "array",
+            "description": "The elementary-stream PIDs of the selected program to keep, in decimal; absent or empty keeps them all. The PAT and the PMT are always read. A listed PID that is not an elementary stream of the program's current PMT selects nothing and is no error; when none of them is, the input fails. For the MPEG-TS inputs only, as program.",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8191
+            },
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "headers": {
+            "type": "object",
+            "description": "HTTP request headers, by name, for http and https inputs only. They are sent on every request of the input whose host and port are the URL's (an http URL on port 80 also sends them to https on port 443), and never to another host or port, by redirect or by playlist. A name is an RFC 9110 token of at most 64 bytes; framing and hop-by-hop headers, Range, Accept-Encoding and every If- header are refused, and names equal but for case are a repeat. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, without a space or tab at either end. Every value is write-only: a response shows xxxxx in its place, the names in the clear, and the mask written back keeps the stored value of the stored input with the same URL under the same name (case ignored); a mask that stands for no stored value is refused.",
+            "maxProperties": 16,
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "The input's start limit in seconds: how long an open may take to deliver the first frame before the attempt fails, in place of the default 10 s. It also raises, never lowers, the input's own connect, handshake and response-header budgets to this value. Absent or 0 keeps the defaults. It does not change the stall limit, the retry backoff or the fail-back hold.",
+            "minimum": 0,
+            "maximum": 300
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "Transcode": {
+        "type": "object",
+        "description": "A stream's ladder.",
+        "properties": {
+          "renditions": {
+            "type": "array",
+            "description": "The rungs, each served as <name>_<label>; labels are distinct. [] is no ladder: no transcoder runs, the audio may only be copied and the watermark only be off.",
+            "items": {
+              "$ref": "#/components/schemas/Rendition"
+            },
+            "maxItems": 8
+          },
+          "audio": {
+            "description": "The audio of every rung; absent, the audio is encoded with the defaults. {copy: true} carries the source's audio, and is the only audio a transcode without renditions takes.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Audio"
+              }
+            ]
+          },
+          "watermark": {
+            "description": "A text or an image drawn on every encoded rung; {} is off. A watermark that draws needs renditions.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Watermark"
+              }
+            ]
+          }
+        }
+      },
+      "Rendition": {
+        "type": "object",
+        "description": "One rung of a ladder: a copy of the source, or an encode.",
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The rung's label, distinct within the ladder.",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "copy": {
+            "type": "boolean",
+            "description": "The rung is the source, not encoded; a copy rung sets nothing but its label."
+          },
+          "height": {
+            "type": "integer",
+            "description": "The encoded height in pixels, even.",
+            "minimum": 2,
+            "maximum": 4320,
+            "multipleOf": 2
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "description": "The video bitrate in kbit/s.",
+            "exclusiveMinimum": 0
+          },
+          "max_bitrate_kbps": {
+            "type": "integer",
+            "description": "The peak video bitrate in kbit/s; 0 means the encoder's default."
+          },
+          "b_frames": {
+            "type": "integer",
+            "description": "The number of B-frames; 0 means none."
+          },
+          "preset": {
+            "type": "string",
+            "description": "The encoder's preset; empty means its default."
+          },
+          "encoder": {
+            "type": "string",
+            "description": "The encoder; empty means the server's choice.",
+            "enum": [
+              "",
+              "x264",
+              "nvenc"
+            ]
+          },
+          "no_fallback": {
+            "type": "boolean",
+            "description": "Fail the ladder when NVENC cannot be opened for this rendition, instead of encoding it with libx264; needs encoder nvenc."
+          }
+        },
+        "required": [
+          "label"
+        ]
+      },
+      "Audio": {
+        "type": "object",
+        "description": "The audio of every rung of a ladder.",
+        "properties": {
+          "copy": {
+            "type": "boolean",
+            "description": "The source's audio is carried as it is."
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "description": "The AAC bitrate in kbit/s; 0 means the default."
+          },
+          "sample_rate": {
+            "type": "integer",
+            "description": "The sample rate in Hz; 0 means the source's."
+          },
+          "channels": {
+            "type": "integer",
+            "description": "The channel count; 0 means the source's."
+          }
+        }
+      },
+      "Watermark": {
+        "type": "object",
+        "description": "A text or an image drawn on every encoded rung; exactly one of text and image is set, or nothing, which is off.",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to draw."
+          },
+          "image": {
+            "type": "string",
+            "description": "The name of a PNG or JPEG file in the assets directory.",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}\\.(png|jpg|jpeg)$"
+          },
+          "position": {
+            "type": "string",
+            "description": "The corner, or c for the centre; empty means tl.",
+            "enum": [
+              "",
+              "tl",
+              "tr",
+              "bl",
+              "br",
+              "c"
+            ]
+          },
+          "opacity_pct": {
+            "type": "integer",
+            "description": "The opacity in percent; 0 means the default."
+          },
+          "size_pct": {
+            "type": "integer",
+            "description": "The size in percent of the picture's height; 0 means the default."
+          },
+          "time_zone": {
+            "type": "string",
+            "description": "An IANA time zone for a clock in the text; empty means none."
+          },
+          "font": {
+            "type": "string",
+            "description": "The name of a TTF or OTF file in the assets directory, for a text watermark; the built-in DejaVu Sans when empty.",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}\\.(ttf|otf)$"
+          }
+        }
+      },
+      "Thumbnail": {
+        "type": "object",
+        "description": "The operator preview of the source.",
+        "properties": {
+          "interval_sec": {
+            "type": "integer",
+            "description": "The seconds between shots, 1 to 3600; 0 turns the thumbnail off."
+          },
+          "height": {
+            "type": "integer",
+            "description": "The shot's height in pixels; 0 means the default."
+          },
+          "quality": {
+            "type": "integer",
+            "description": "The JPEG quality; 0 means the default."
+          }
+        }
+      },
+      "DVR": {
+        "type": "object",
+        "description": "A stream's recording.",
+        "properties": {
+          "retention_hours": {
+            "type": "integer",
+            "description": "The hours of recording kept, 0 to 8760 (365 days); 0 means no DVR.",
+            "minimum": 0,
+            "maximum": 8760
+          },
+          "max_size_mb": {
+            "type": "integer",
+            "description": "The cap on the recording's size in MB: 0 for no cap, or 100 to 104857600 (100 TiB). Needs a retention_hours above 0.",
+            "minimum": 0,
+            "maximum": 104857600
+          }
+        }
+      },
+      "Outputs": {
+        "type": "object",
+        "description": "The outputs a stream is served on, and where it is pushed.",
+        "properties": {
+          "hls": {
+            "type": "boolean",
+            "description": "HLS: hls/* and cmaf/*.m3u8."
+          },
+          "dash": {
+            "type": "boolean",
+            "description": "DASH: cmaf/*.mpd."
+          },
+          "httpts": {
+            "type": "boolean",
+            "description": "MPEG-TS over HTTP."
+          },
+          "rtmp": {
+            "type": "boolean",
+            "description": "RTMP play."
+          },
+          "rtsp": {
+            "type": "boolean",
+            "description": "RTSP play."
+          },
+          "srt": {
+            "type": "boolean",
+            "description": "SRT play."
+          },
+          "srt_passphrase": {
+            "type": "string",
+            "description": "Required of SRT players of this stream: 10 to 79 characters of A-Z, a-z, 0-9, '.', '_', '~' and '-'. Write-only: a response shows xxxxx when one is stored, and xxxxx written back keeps it"
+          },
+          "play_auth": {
+            "type": "boolean",
+            "description": "Every output of this stream needs a play token (?token=), signed with sessions.token_secret, which a config with this set must hold. Pushes, copy:// inputs and the thumbnail are not covered. An edit is applied in place: the viewers without a token are ended."
+          },
+          "push": {
+            "type": "array",
+            "description": "The targets the stream is pushed to; URLs are distinct.",
+            "items": {
+              "$ref": "#/components/schemas/Push"
+            },
+            "maxItems": 8
+          }
+        }
+      },
+      "Push": {
+        "type": "object",
+        "description": "One target the stream is pushed to.",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The target URL; write-only like an input URL.",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "Status": {
+        "type": "object",
+        "description": "A stream's state.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The stream's name."
+          },
+          "state": {
+            "type": "string",
+            "description": "The state of the stream.",
+            "enum": [
+              "stopped",
+              "starting",
+              "running",
+              "no_input",
+              "backoff"
+            ]
+          },
+          "template": {
+            "type": "string",
+            "description": "The stream's template: the template key of its document, or the template a runtime stream was made from. Absent without one."
+          },
+          "runtime": {
+            "type": "boolean",
+            "description": "True for a runtime stream: one an auto-publish made from a template, which exists in memory only. Absent otherwise."
+          },
+          "generation": {
+            "type": "integer",
+            "description": "The number of the running generation; it grows with every rebuild."
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the generation started; null between generations."
+          },
+          "restarts": {
+            "type": "integer",
+            "description": "Rebuilds after a failure."
+          },
+          "rebuilds": {
+            "type": "integer",
+            "description": "Rebuilds for an edit."
+          },
+          "last_error": {
+            "type": "string",
+            "description": "The last error, with URLs redacted; prefixed with the part it came from."
+          },
+          "last_error_at": {
+            "type": "string",
+            "description": "When last_error was recorded.",
+            "format": "date-time"
+          },
+          "served": {
+            "type": "array",
+            "description": "The names the stream is served under.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "outputs": {
+            "description": "The outputs that are on, push URLs redacted.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Outputs"
+              }
+            ]
+          },
+          "sessions": {
+            "type": "object",
+            "description": "The live play sessions by output (hls, dash, httpts, rtmp, rtsp, srt), for each output that is on, zeros included.",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "inputs": {
+            "type": "array",
+            "description": "The input URLs, redacted.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "active_input": {
+            "type": "integer",
+            "description": "The index of the input in use; -1 when none.",
+            "minimum": -1
+          },
+          "input_switches": {
+            "type": "integer",
+            "description": "How often the active input changed."
+          },
+          "tracks": {
+            "type": "array",
+            "description": "The live tracks of the source.",
+            "items": {
+              "$ref": "#/components/schemas/StatusTrack"
+            }
+          },
+          "transcoder": {
+            "description": "The transcoder or thumbnailer, when the stream has one.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StatusTranscoder"
+              }
+            ]
+          },
+          "pushes": {
+            "type": "array",
+            "description": "The state of each push.",
+            "items": {
+              "$ref": "#/components/schemas/StatusPush"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "generation",
+          "since",
+          "restarts",
+          "rebuilds",
+          "served",
+          "outputs",
+          "sessions",
+          "inputs",
+          "active_input",
+          "input_switches",
+          "tracks"
+        ]
+      },
+      "StatusList": {
+        "type": "object",
+        "description": "The state of every configured and runtime stream.",
+        "properties": {
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "description": "One Status per stream, sorted by name; [] when there is none."
+          }
+        },
+        "required": [
+          "streams"
+        ]
+      },
+      "StatusTrack": {
+        "type": "object",
+        "description": "One live track of the source.",
+        "properties": {
+          "track": {
+            "type": "integer",
+            "description": "The track's index."
+          },
+          "kind": {
+            "type": "string",
+            "description": "video or audio."
+          },
+          "codec": {
+            "type": "string",
+            "description": "The codec's name."
+          }
+        },
+        "required": [
+          "track",
+          "kind",
+          "codec"
+        ]
+      },
+      "StatusTranscoder": {
+        "type": "object",
+        "description": "The state of a stream's transcoder or thumbnailer.",
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "description": "The process ID of the child; 0 while none runs."
+          },
+          "spawns": {
+            "type": "integer",
+            "description": "How often the child was started."
+          },
+          "exits": {
+            "type": "integer",
+            "description": "How often the child exited."
+          },
+          "encoder_fallbacks": {
+            "type": "integer",
+            "description": "How often an encoder fell back to another."
+          },
+          "encoder_refusals": {
+            "type": "integer",
+            "description": "Transcoder children that ended because a no_fallback rendition could not open its encoder."
+          },
+          "thumbnails": {
+            "type": "integer",
+            "description": "The shots made."
+          }
+        },
+        "required": [
+          "pid",
+          "spawns",
+          "exits",
+          "encoder_fallbacks",
+          "encoder_refusals",
+          "thumbnails"
+        ]
+      },
+      "StatusPush": {
+        "type": "object",
+        "description": "The state of one push.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The first 8 hex digits of a keyed tag of the stream's name and the URL, which changes when the server restarts: the target label of the metrics. It shows nothing of the URL, which is write-only, and two streams that push to one URL have different ids."
+          },
+          "target": {
+            "type": "string",
+            "description": "The target URL, redacted."
+          },
+          "state": {
+            "type": "string",
+            "description": "The state of the push."
+          },
+          "connects": {
+            "type": "integer",
+            "description": "Successful connections."
+          },
+          "failures": {
+            "type": "integer",
+            "description": "Failed connections and broken sessions."
+          },
+          "last_error": {
+            "type": "string",
+            "description": "The last error, redacted."
+          }
+        },
+        "required": [
+          "id",
+          "target",
+          "state",
+          "connects",
+          "failures"
+        ]
+      },
+      "Outcome": {
+        "type": "object",
+        "description": "What an edit did to one stream.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The stream's name."
+          },
+          "applied": {
+            "type": "string",
+            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio language or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
+            "enum": [
+              "created",
+              "started",
+              "stopped",
+              "unchanged",
+              "outputs",
+              "live",
+              "rebuild",
+              "deleted"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "applied"
+        ]
+      },
+      "PutStreamResult": {
+        "type": "object",
+        "description": "The answer to a stream PUT.",
+        "properties": {
+          "stream": {
+            "description": "The document as stored, redacted like every response.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Stream"
+              }
+            ]
+          },
+          "applied": {
+            "type": "string",
+            "description": "What the edit did; see Outcome.applied.",
+            "enum": [
+              "created",
+              "started",
+              "stopped",
+              "unchanged",
+              "outputs",
+              "live",
+              "rebuild",
+              "deleted"
+            ]
+          }
+        },
+        "required": [
+          "stream",
+          "applied"
+        ]
+      },
+      "ApplyResult": {
+        "type": "object",
+        "description": "What a whole-config write or a reload did.",
+        "properties": {
+          "streams": {
+            "type": "array",
+            "description": "One outcome per stream of the old and the new config, by name.",
+            "items": {
+              "$ref": "#/components/schemas/Outcome"
+            }
+          },
+          "restart_required": {
+            "type": "array",
+            "description": "The server keys that differ from the running ones and need a restart; empty when none.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "etag": {
+            "type": "string",
+            "description": "The ETag of the config now in force."
+          }
+        },
+        "required": [
+          "streams",
+          "restart_required",
+          "etag"
+        ]
+      },
+      "ConfigStatus": {
+        "type": "object",
+        "description": "The state of the config in force and of the file.",
+        "properties": {
+          "etag": {
+            "type": "string",
+            "description": "The ETag of the config in force."
+          },
+          "loaded_at": {
+            "type": "string",
+            "description": "When the config in force was loaded, reloaded or written.",
+            "format": "date-time"
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "The file on disk differs: a reload is pending, and API writes are refused until then."
+          },
+          "load_errors": {
+            "type": "array",
+            "description": "The entries the start skipped, until an edit or a reload is applied, and the streams that cannot run and are left stopped, each with the reason of the last edit or reload, which tried it again.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_reload_at": {
+            "type": "string",
+            "description": "When the last reload was tried.",
+            "format": "date-time"
+          },
+          "last_reload_error": {
+            "type": "string",
+            "description": "Why the last reload failed; absent when it did not."
+          },
+          "restart_required": {
+            "type": "array",
+            "description": "The server keys that differ from the running ones.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "certificate": {
+            "description": "The certificate of the TLS listeners, read at the time of the request; absent without server.tls.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CertStatus"
+              }
+            ]
+          }
+        },
+        "required": [
+          "etag",
+          "loaded_at",
+          "stale",
+          "load_errors",
+          "restart_required"
+        ]
+      },
+      "CertStatus": {
+        "type": "object",
+        "description": "The certificate pair in force. Its files are read again every 30 s when they changed, and at every reload; the paths themselves need a restart.",
+        "properties": {
+          "not_after": {
+            "type": "string",
+            "description": "When the leaf in force expires.",
+            "format": "date-time"
+          },
+          "names": {
+            "type": "array",
+            "description": "The leaf's subject alternative names: DNS names and IP addresses.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "loaded_at": {
+            "type": "string",
+            "description": "When the leaf in force was first read.",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string",
+            "description": "Why the latest read of the pair failed; the certificate in force is the one before it. Absent when it did not fail."
+          }
+        },
+        "required": [
+          "not_after",
+          "names",
+          "loaded_at"
+        ]
+      },
+      "Asset": {
+        "type": "object",
+        "description": "One asset: a watermark image or a font in server.assets_dir.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The asset's name."
+          },
+          "kind": {
+            "type": "string",
+            "description": "What the asset is, by its name.",
+            "enum": [
+              "image",
+              "font"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "description": "The media type, by the content: image/png, image/jpeg, font/ttf or font/otf."
+          },
+          "size": {
+            "type": "integer",
+            "description": "The size in bytes."
+          },
+          "modified": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The file's modification time."
+          },
+          "etag": {
+            "type": "string",
+            "description": "The entity tag: a hash of the bytes, the same value as the ETag header."
+          },
+          "used_by": {
+            "type": "array",
+            "description": "The streams whose spec names the asset, sorted; [] when none.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "type",
+          "size",
+          "modified",
+          "etag",
+          "used_by"
+        ]
+      },
+      "AssetPut": {
+        "type": "object",
+        "description": "The answer to an asset upload: the asset, and what each stream that names it did with the new bytes.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The asset's name."
+          },
+          "kind": {
+            "type": "string",
+            "description": "What the asset is, by its name.",
+            "enum": [
+              "image",
+              "font"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "description": "The media type, by the content: image/png, image/jpeg, font/ttf or font/otf."
+          },
+          "size": {
+            "type": "integer",
+            "description": "The size in bytes."
+          },
+          "modified": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The file's modification time."
+          },
+          "etag": {
+            "type": "string",
+            "description": "The entity tag: a hash of the bytes, the same value as the ETag header."
+          },
+          "used_by": {
+            "type": "array",
+            "description": "The streams whose spec names the asset, sorted; [] when none.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refreshed": {
+            "type": "array",
+            "description": "One per stream with a supervisor that names the asset; [] when none.",
+            "items": {
+              "type": "object",
+              "required": [
+                "stream",
+                "ok"
+              ],
+              "properties": {
+                "stream": {
+                  "type": "string",
+                  "description": "The stream's name."
+                },
+                "ok": {
+                  "type": "boolean",
+                  "description": "The transcoder took the new bytes; the child may not have drawn them yet."
+                },
+                "error": {
+                  "type": "string",
+                  "description": "Why it did not; absent when ok. Between two generations, the next build takes the new bytes."
+                }
+              }
+            }
+          },
+          "retried": {
+            "type": "array",
+            "description": "The streams left stopped that name the asset (one could not run for a missing or bad asset), tried again; [] when none.",
+            "items": {
+              "$ref": "#/components/schemas/Outcome"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "type",
+          "size",
+          "modified",
+          "etag",
+          "used_by",
+          "refreshed",
+          "retried"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "description": "The error document.",
+        "properties": {
+          "error": {
+            "description": "The error.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetail"
+              }
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "description": "One error.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The machine-readable code.",
+            "enum": [
+              "bad_request",
+              "unauthorized",
+              "forbidden",
+              "not_found",
+              "conflict",
+              "config_changed",
+              "config_unreadable",
+              "precondition_failed",
+              "too_large",
+              "unsupported_media_type",
+              "invalid_config",
+              "invalid_spec",
+              "precondition_required",
+              "too_many_attempts",
+              "config_write_failed",
+              "internal",
+              "unavailable",
+              "invalid_asset",
+              "assets_full",
+              "assets_off",
+              "asset_in_use",
+              "asset_write_failed",
+              "probe_failed",
+              "config_invalid_entries",
+              "runtime_stream"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "A sentence for a person."
+          },
+          "errors": {
+            "type": "array",
+            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "VODMount": {
+        "type": "object",
+        "description": "One mount of the VOD library: a name for a directory of the server, which no answer shows.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The mount's name, the scheme of its VOD inputs."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Whether the mount's directory can be opened now."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The streams with an input on this mount, by name, sorted; [] when none."
+          }
+        },
+        "required": [
+          "name",
+          "available",
+          "used_by"
+        ]
+      },
+      "VODEntry": {
+        "type": "object",
+        "description": "One file or directory of a mount.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The entry's name, the last segment of its path."
+          },
+          "path": {
+            "type": "string",
+            "description": "The path from the mount's root, '/'-separated."
+          },
+          "dir": {
+            "type": "boolean",
+            "description": "Whether the entry is a directory."
+          },
+          "size": {
+            "type": "integer",
+            "description": "The size in bytes; 0 for a directory."
+          },
+          "modified": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The modification time."
+          },
+          "etag": {
+            "type": "string",
+            "description": "The entity tag, the same value as the ETag header of the file; \"\" for a directory."
+          },
+          "input": {
+            "type": "string",
+            "description": "The VOD input that plays the file, <mount>://<path>; \"\" for a directory."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The streams with an input that names this file as written (the mount and the path), sorted; [] when none. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity."
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "dir",
+          "size",
+          "modified",
+          "etag",
+          "input",
+          "used_by"
+        ]
+      },
+      "VODListing": {
+        "type": "object",
+        "description": "One level of a mount's directory.",
+        "properties": {
+          "mount": {
+            "type": "string",
+            "description": "The mount's name."
+          },
+          "dir": {
+            "type": "string",
+            "description": "The directory listed, from the mount's root; \"\" is the root."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VODEntry"
+            },
+            "description": "The directories, then the files, each by name in byte order; [] when none."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether the directory holds more entries than the 10000 listed."
+          }
+        },
+        "required": [
+          "mount",
+          "dir",
+          "entries",
+          "truncated"
+        ]
+      },
+      "WebhooksStatus": {
+        "type": "object",
+        "description": "The webhook targets and the event bus.",
+        "properties": {
+          "targets": {
+            "type": "array",
+            "description": "Every target, in config order, disabled ones included; [] when the config has none.",
+            "items": {
+              "$ref": "#/components/schemas/WebhookTargetStatus"
+            }
+          },
+          "events": {
+            "$ref": "#/components/schemas/EventStats",
+            "description": "The event bus's counters since the server started."
+          }
+        },
+        "required": [
+          "targets",
+          "events"
+        ]
+      },
+      "WebhookTargetStatus": {
+        "type": "object",
+        "description": "One webhook target's state. The counters belong to the target's name: they outlive an edit of the target and go with its removal. A disabled target shows zero counts.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The target's name."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "file"
+            ],
+            "description": "http for a URL target, file for a file target."
+          },
+          "target": {
+            "type": "string",
+            "description": "The URL's origin, or the file's path inside webhooks.file_root: scheme://host[:port] of an http target (no credential, path or query), the path of a file target relative to the root (never a host path)."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Whether the target is disabled in the config: nothing is queued or delivered to it."
+          },
+          "queued": {
+            "type": "integer",
+            "description": "Events queued for the target, the batch in flight included."
+          },
+          "delivered": {
+            "type": "integer",
+            "description": "Events delivered: a 2xx answer, or a file write that ended."
+          },
+          "failures": {
+            "type": "integer",
+            "description": "Delivery attempts that failed, of every reason (timeout, transport, status_4xx, status_5xx, status_other, file). A failed batch is retried after a backoff, as it was, until it has had the target's max_attempts attempts (1 to 1000, 20 by default); then it is dropped. A batch the receiver rejected (400, 413, 415, 422) is counted here too, and dropped at once, not retried."
+          },
+          "dropped": {
+            "type": "integer",
+            "description": "Events given up, of every reason: the queue was full, the receiver rejected the batch (400, 413, 415, 422), the target was removed or disabled, the server stopped with them queued, or their batch failed the target's max_attempts attempts (reason attempts in openstreamer_webhook_dropped_total)."
+          },
+          "last_error": {
+            "type": "string",
+            "description": "Why the latest failed attempt failed, a scrubbed text without a URL path, a header value, the secret or a response body. Absent when no attempt failed."
+          },
+          "last_error_at": {
+            "type": "string",
+            "description": "When the latest failed attempt failed. Absent when no attempt failed.",
+            "format": "date-time"
+          },
+          "last_delivered_at": {
+            "type": "string",
+            "description": "When the latest delivery ended. Absent before the first one.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "target",
+          "disabled",
+          "queued",
+          "delivered",
+          "failures",
+          "dropped"
+        ]
+      },
+      "EventStats": {
+        "type": "object",
+        "description": "The event bus's counters since the server started.",
+        "properties": {
+          "published": {
+            "type": "integer",
+            "description": "Events stamped by the bus, of every type, webhook.test events included: each call of POST /api/v1/webhooks/{name}/test counts one, also one answered 404."
+          },
+          "dropped": {
+            "type": "integer",
+            "description": "Events the bus dropped before any target saw them: its buffer was full, it had stopped, the stream's name was not valid, the event did not encode, or it had no declared type (a programming error)."
+          }
+        },
+        "required": [
+          "published",
+          "dropped"
+        ]
+      },
+      "Session": {
+        "type": "object",
+        "description": "A live session: a viewer's (direction play) or a publisher's (direction publish). It never holds a token, a query, a URL, a User-Agent, a Referer, an SDP, a key, a header or a passphrase.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "32 lower-case hex digits, random."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "play",
+              "publish"
+            ],
+            "description": "play: a viewer; publish: a publisher, whose output is the protocol it arrived on and whose bytes are what it sent."
+          },
+          "stream": {
+            "type": "string",
+            "description": "The stream played."
+          },
+          "served": {
+            "type": "string",
+            "description": "The name the viewer asked for."
+          },
+          "output": {
+            "type": "string",
+            "enum": [
+              "hls",
+              "dash",
+              "httpts",
+              "rtmp",
+              "rtsp",
+              "srt"
+            ],
+            "description": "The output played."
+          },
+          "remote": {
+            "type": "string",
+            "description": "The viewer's address, ip:port; the IP alone when the session is inferred or the address came from X-Forwarded-For."
+          },
+          "secure": {
+            "type": "boolean",
+            "description": "HTTPS, RTMPS, RTSPS, or SRT with a passphrase."
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "tcp",
+              "udp"
+            ],
+            "description": "RTSP only: the RTP transport."
+          },
+          "srtp": {
+            "type": "boolean",
+            "description": "RTSP only: the media is SRTP."
+          },
+          "inferred": {
+            "type": "boolean",
+            "description": "An HLS, DASH or HTTP-TS session inferred from requests, which ends when they stop."
+          },
+          "timeshift": {
+            "type": "boolean",
+            "description": "A viewer of the DVR's /dvr/ routes."
+          },
+          "authorized": {
+            "type": "boolean",
+            "description": "The session holds a verified token, whether or not the stream requires one."
+          },
+          "token_id": {
+            "type": "string",
+            "description": "The id the token carries; absent without one."
+          },
+          "token_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session's token expires; absent without a verified token."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session started."
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session last moved, at 1 s resolution."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "What the output wrote to the transport for this session."
+          }
+        },
+        "required": [
+          "id",
+          "direction",
+          "stream",
+          "served",
+          "output",
+          "remote",
+          "secure",
+          "authorized",
+          "started_at",
+          "last_seen_at",
+          "bytes"
+        ]
+      },
+      "SessionList": {
+        "type": "object",
+        "description": "The live play and publish sessions.",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session"
+            },
+            "description": "The first limit matches, ordered by started_at then id; [] when none."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many sessions match, beyond the limit too."
+          }
+        },
+        "required": [
+          "sessions",
+          "total"
+        ]
+      },
+      "Token": {
+        "type": "object",
+        "description": "A play or a publish token: the only document that ever holds one. It is not to be stored or logged.",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token, as a viewer presents it to the play routes, or a publisher to the publish routes."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the token expires, to the second."
+          }
+        },
+        "required": [
+          "token",
+          "expires_at"
+        ]
+      },
+      "DVRInfo": {
+        "type": "object",
+        "description": "A stream's recording and its timeline (GET /api/v1/streams/{name}/dvr). Every time is RFC 3339 in UTC with milliseconds.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "The stream's dvr.retention_hours is above 0: it records while it runs, and its recordings are played."
+          },
+          "attached": {
+            "type": "boolean",
+            "description": "A running stream feeds the recording."
+          },
+          "recording": {
+            "type": "boolean",
+            "description": "Media is arriving: a feed is attached and the newest media is recent."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "The bytes the archive holds on disk."
+          },
+          "retention_hours": {
+            "type": "integer",
+            "description": "The archive's own retention; 0 when there is no archive. It is the stream's while the stream records, and the last one it had otherwise."
+          },
+          "max_size_mb": {
+            "type": "integer",
+            "description": "The archive's own size cap in MiB; 0: no cap, or no archive."
+          },
+          "oldest": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The start of the oldest range returned; absent when none is. With truncated, not the archive's oldest."
+          },
+          "newest": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of the newest range returned; absent when none is."
+          },
+          "ranges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DVRRange"
+            },
+            "description": "The recorded ranges in the window, ascending, merged and clipped to the retention floor and to the window; [] when none."
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DVRGap"
+            },
+            "description": "The holes between consecutive ranges, ascending; [] when none."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More ranges matched than limit: the newest limit are returned."
+          },
+          "segments": {
+            "type": "integer",
+            "description": "The segments the archive lists."
+          },
+          "dropped": {
+            "$ref": "#/components/schemas/DVRDropped",
+            "description": "The segments the recording dropped since the server started, by reason."
+          },
+          "last_error": {
+            "type": "string",
+            "description": "The recording's last error, which names no path; absent when none."
+          },
+          "last_error_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When last_error happened; absent with it."
+          }
+        },
+        "required": [
+          "attached",
+          "dropped",
+          "enabled",
+          "gaps",
+          "max_size_mb",
+          "ranges",
+          "recording",
+          "retention_hours",
+          "segments",
+          "size_bytes",
+          "truncated"
+        ]
+      },
+      "DVRRange": {
+        "type": "object",
+        "description": "A recorded range.",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Where the range starts."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Where the range ends."
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ]
+      },
+      "DVRGap": {
+        "type": "object",
+        "description": "A hole between two consecutive recorded ranges: nothing is recorded from start to end. It says nothing of why.",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of the range before."
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The start of the range after."
+          }
+        },
+        "required": [
+          "end",
+          "start"
+        ]
+      },
+      "DVRDropped": {
+        "type": "object",
+        "description": "Dropped segments by reason.",
+        "properties": {
+          "queue": {
+            "type": "integer",
+            "description": "The writer fell behind and its queue was full."
+          },
+          "write": {
+            "type": "integer",
+            "description": "A write to the disk failed; last_error says why."
+          },
+          "empty": {
+            "type": "integer",
+            "description": "A segment had no media to record."
+          }
+        },
+        "required": [
+          "empty",
+          "queue",
+          "write"
+        ]
+      },
+      "Me": {
+        "type": "object",
+        "description": "The signed-in user, the server's version and its media endpoints.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The user's name."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "editor",
+              "token"
+            ],
+            "description": "The user's role."
+          },
+          "streams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The streams the user may mint tokens for; null when its entry has no streams list (it may mint for any stream its role allows), and always null for a viewer, who mints none."
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of the build."
+          },
+          "endpoints": {
+            "$ref": "#/components/schemas/Endpoints",
+            "description": "The media listeners' ports and the shared servers' apps."
+          }
+        },
+        "required": [
+          "endpoints",
+          "name",
+          "role",
+          "streams",
+          "version"
+        ]
+      },
+      "Endpoints": {
+        "type": "object",
+        "description": "The bound ports of the media listeners that are on and the apps of the shared servers, never an address or a path. A play URL is the host the client reached the API at with one of these ports.",
+        "properties": {
+          "http": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the HTTP media listener (server.http.listen); absent when it is off."
+          },
+          "https": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the HTTPS media listener (server.http.tls_listen); absent when it is off."
+          },
+          "rtmp": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTMP listener (server.rtmp.listen); absent when it is off."
+          },
+          "rtmps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTMPS listener (server.rtmp.tls_listen); absent when it is off."
+          },
+          "rtmp_app": {
+            "type": "string",
+            "description": "The app of the RTMP server (server.rtmp.app); absent when its listeners are off."
+          },
+          "rtsp": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTSP listener (server.rtsp.listen); absent when it is off."
+          },
+          "rtsps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the RTSPS listener (server.rtsp.tls_listen); absent when it is off."
+          },
+          "rtsp_app": {
+            "type": "string",
+            "description": "The app of the RTSP server (server.rtsp.app); absent when its listeners are off."
+          },
+          "srt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The bound port of the SRT listener (server.srt.listen); absent when it is off."
+          },
+          "srt_app": {
+            "type": "string",
+            "description": "The app of the SRT server (server.srt.app); absent when its listeners are off."
+          }
+        }
+      }
+    }
+  }
+}

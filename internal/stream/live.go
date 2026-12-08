@@ -1,0 +1,229 @@
+package stream
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+)
+
+// ErrNoGeneration is Refresh's answer between generations.
+var ErrNoGeneration = errors.New("stream: no generation is running")
+
+// The prefixes of the last errors a live edit records, and clears when the
+// part they name is replaced.
+const (
+	prefixWatermark = "watermark: "
+	prefixInputs    = "inputs: "
+	prefixInput     = "input " // "input N: ", an input's failure
+	prefixDVR       = "dvr: "  // a recording that could not start
+)
+
+// Refresh makes the running generation build its watermark again from the
+// asset directory and hand it to the transcoder (R-E7). The channel gets one
+// value and is closed: nil when the transcoder took the watermark,
+// ErrNoGeneration when the stream is between generations (its next build
+// reads the asset), or why the watermark could not be built (the old one
+// stays). It is closed without a value when the supervisor has stopped.
+// Refresh never blocks.
+func (s *Supervisor) Refresh() <-chan error {
+	e := edit{refresh: true, ref: make(chan error, 1)}
+	s.post(e)
+	return e.ref
+}
+
+// watermarkOf returns the transcoder's watermark for sp, read from
+// env.AssetsDir; nil without one. ladderOf, and so Check and build, use it;
+// so does the live edit. Its errors do not say "watermark": the callers
+// prefix them.
+func watermarkOf(sp spec.Stream, env Env) (*picture.Watermark, error) {
+	if !sp.Watermarked() {
+		return nil, nil //nolint:nilnil // no watermark, or one that is off, is an answer, not an error
+	}
+	w := sp.Transcode.Watermark
+	pos, ok := positions[w.Position]
+	if !ok {
+		return nil, fmt.Errorf("unknown position %q", w.Position)
+	}
+	pw := &picture.Watermark{
+		Text: w.Text, Position: pos, OpacityPct: w.OpacityPct, SizePct: w.SizePct, TimeZone: w.TimeZone,
+	}
+	if w.Image != "" {
+		if env.AssetsDir == "" {
+			return nil, errors.New("an image needs the assets directory, which is not configured")
+		}
+		img, err := picture.LoadAsset(env.AssetsDir, w.Image)
+		if err != nil {
+			return nil, err //nolint:wrapcheck // the callers prefix it
+		}
+		pw.Image = img
+	}
+	if w.Font != "" {
+		if env.AssetsDir == "" {
+			return nil, errors.New("a font needs the assets directory, which is not configured")
+		}
+		font, err := picture.LoadFont(env.AssetsDir, w.Font)
+		if err != nil {
+			return nil, err //nolint:wrapcheck // the callers prefix it
+		}
+		pw.Font = font
+	}
+	return pw, nil
+}
+
+// sameWatermark reports whether a and b have the same watermark setting; a
+// watermark that is off (watermark {}) is the same as none.
+func sameWatermark(a, b spec.Stream) bool {
+	var wa, wb *spec.Watermark
+	if a.Watermarked() {
+		wa = a.Transcode.Watermark
+	}
+	if b.Watermarked() {
+		wb = b.Transcode.Watermark
+	}
+	return reflect.DeepEqual(wa, wb)
+}
+
+// applyLive takes g from old to new, which differ in the inputs, the
+// watermark, the audio language, the DVR and maybe the outputs, without
+// ending a session (R-E3, R-E4, R-L5, R-DV5).
+// Run goroutine only. It never holds s.mu across a call into the pipeline or
+// the transcoder: SetSources waits for the pipeline's loop, whose OnEvent
+// takes s.mu, and Status must not wait behind either.
+func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
+	// 1. The spec first, so that the status never shows a new active input
+	// against the old inputs. Until step 3 returns it may show the old index
+	// against the new list.
+	s.setSpec(new)
+	// 2. The watermark. On an error the old one stays.
+	if !sameWatermark(old, new) {
+		_ = s.applyWatermark(g, new)
+	}
+	// 3. The inputs, compared whole (R-D13): a URL, program, PIDs, headers
+	// or timeout_sec that changed. The pipeline reopens an input whose
+	// source changed and keeps one whose timeout_sec alone did.
+	if was, srcs := sourcesOf(old), sourcesOf(new); !slices.EqualFunc(was, srcs, ingest.Input.Equal) {
+		set := func(ctx context.Context) error { return g.pipe.SetSources(ctx, srcs) }
+		if s.setInputs != nil {
+			urls := inputsOf(new)
+			set = func(ctx context.Context) error { return s.setInputs(ctx, urls) }
+		}
+		err := set(g.ctx)
+		switch {
+		case err == nil:
+			// It may name an input that is gone. A timeout_sec edit keeps
+			// every input and its reader, and so the error of one.
+			if !slices.EqualFunc(was, srcs, ingest.Input.SameSource) {
+				s.clearErr(prefixInput)
+			}
+		case errors.Is(err, pipeline.ErrNotRunning), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			// The generation is ending: the next one is built from the new
+			// spec.
+		default:
+			// Check parsed these inputs, so this does not happen; it is
+			// reported rather than assumed away.
+			s.fail(prefixInputs, err)
+			s.log.Error("stream: inputs not replaced", "err", err)
+		}
+	}
+	// 4. The recording turned on, before the outputs: a packager that runs
+	// now gets the feed by SetSink, though the same edit may turn HLS and
+	// DASH off, and step 5 then keeps it. With none running, the packagers
+	// start here, published under the old outputs: step 5 announces the
+	// new ones once their sessions can subscribe.
+	if !old.Recorded() && new.Recorded() {
+		on := new
+		on.Outputs = old.Outputs
+		s.syncDVR(g, on)
+	}
+	// 5. The outputs, as for an output edit.
+	if spec.Diff(spec.Stream{Outputs: old.Outputs}, spec.Stream{Outputs: new.Outputs}) != spec.ChangeNone {
+		s.reattach(g, old.Out(), new.Out())
+	}
+	// 6. The audio language, handed to every running packager; one that
+	// step 4 or 5 started already has it. SetAudioLanguage is an atomic
+	// store, so s.mu is not needed.
+	if old.Language() != new.Language() {
+		for _, r := range g.packs {
+			r.p.SetAudioLanguage(new.Language())
+		}
+	}
+	// 7. The recording turned off, last: step 5 kept the packagers running
+	// while the feed was on, so with HLS and DASH off they are flushed and
+	// stopped here. A change of the hours or of the cap alone does nothing
+	// here (R-DV5): the library applies it. A recording that could not
+	// begin is not tried again by an edit: its causes (no dvr.dir, a closed
+	// library) last until the server restarts.
+	if old.Recorded() && !new.Recorded() {
+		s.syncDVR(g, new)
+	}
+}
+
+// applyWatermark builds sp's watermark and hands it to g's transcoder; a
+// generation without one has nothing to do. An error is recorded as the last
+// error, and the transcoder keeps the watermark it had; a success clears a
+// last error that an earlier failure of this left.
+func (s *Supervisor) applyWatermark(g *generation, sp spec.Stream) error {
+	if g.tr == nil {
+		return nil
+	}
+	w, err := watermarkOf(sp, s.env)
+	if err == nil {
+		set := (*transcode.Transcoder).SetWatermark
+		if s.setWatermark != nil {
+			set = s.setWatermark
+		}
+		// SetWatermark's error is "transcode: set watermark: <why>": the
+		// last error says "watermark: <why>", the word once.
+		if err = set(g.tr, w); err != nil {
+			if why := errors.Unwrap(err); why != nil {
+				err = why
+			}
+		}
+	}
+	if err != nil {
+		s.fail(prefixWatermark, err)
+		s.log.Warn("stream: watermark not replaced", "err", err)
+		return err
+	}
+	s.clearErr(prefixWatermark)
+	return nil
+}
+
+// refresh is Refresh in a generation: the watermark of the spec in force,
+// built again. A spec without a watermark has nothing to build.
+func (s *Supervisor) refresh(g *generation) error {
+	if !s.spec.Watermarked() {
+		return nil
+	}
+	return s.applyWatermark(g, s.spec)
+}
+
+// liveIdle is a live edit between generations: the next one is built from
+// e's spec. The last error belongs to a generation built from a spec that is
+// gone, so it is cleared, as rebuildFor does.
+func (s *Supervisor) liveIdle(e edit) {
+	s.mu.Lock()
+	s.spec = e.sp
+	s.lastErr, s.lastErrAt = "", time.Time{}
+	s.mu.Unlock()
+	e.answer(spec.ChangeLive)
+}
+
+// clearErr drops the last error when it starts with prefix.
+func (s *Supervisor) clearErr(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.HasPrefix(s.lastErr, prefix) {
+		s.lastErr, s.lastErrAt = "", time.Time{}
+	}
+}
