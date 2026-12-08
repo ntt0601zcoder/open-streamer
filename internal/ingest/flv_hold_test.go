@@ -326,10 +326,10 @@ func TestFLVFramesAudioBoundKeepsLearning(t *testing.T) {
 	for i, fr := range video {
 		require.Equal(t, media.KindVideo, fr.Kind(), "frame %d", i)
 		assert.GreaterOrEqual(t, fr.PTS, fr.DTS, "video %d", i)
-		switch {
-		case i == 0:
+		switch i {
+		case 0:
 			assert.Zero(t, fr.DTS, "the keyframe went out before the shift was known")
-		case i == 1:
+		case 1:
 			assert.Equal(t, int64(1), fr.DTS, "video 1 is raised past the keyframe")
 		default:
 			assert.Equal(t, int64(i*33)*90-shift, fr.DTS, "video %d has the learned shift", i)

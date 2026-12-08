@@ -66,14 +66,16 @@ func TestRTMPReadersReportTheirHold(t *testing.T) {
 		waitReleased(t, r)
 		log.waitCount(t, 1)
 
-		// The next publisher's hold is reported too, and ends with it.
-		require.NoError(t, p.Close())
+		// The next publisher's hold is reported too, and ends with it. Close
+		// returns once the server has closed the publisher, with an error
+		// or not: the reader has retired it by then.
+		_ = p.Close()
 		p2 := dialPublisher(t, url)
 		for _, tg := range tags[:heldTags] {
 			require.NoError(t, p2.WriteTag(tg))
 		}
 		waitHeld(t, r, at)
-		require.NoError(t, p2.Close())
+		_ = p2.Close()
 		waitReleased(t, r)
 		log.stop(t, r)
 		assert.Len(t, log.breaks, 1)
