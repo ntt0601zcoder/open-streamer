@@ -361,6 +361,9 @@ type runOptions struct {
 	// prepare subscribes to the hub before the pipeline runs; the hub is
 	// closed after the run, before the test's cleanups.
 	prepare func(h *hub.Hub)
+	// tune changes the pipeline's options before it is built: an input's
+	// timeout, a limit, the layout.
+	tune func(o *pipeline.Options)
 }
 
 // startRun starts a pipeline that ends at an input's end (EndOnEOF).
@@ -393,6 +396,9 @@ func startRun(t *testing.T, o runOptions) *m2aRun {
 		popt.OpenInput = func(ctx context.Context, in ingest.Input) (ingest.Reader, error) {
 			return ingest.OpenDev(ctx, in, env)
 		}
+	}
+	if o.tune != nil {
+		o.tune(&popt)
 	}
 	r.p = pipeline.New(h, popt)
 	go func() { r.done <- r.p.Run(ctx) }()

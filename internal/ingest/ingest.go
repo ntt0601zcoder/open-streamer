@@ -80,6 +80,18 @@ type Reader interface {
 	Close() error
 }
 
+// Holder is a Reader that may keep frames it has received for a while
+// before Read returns them: an RTMP session holds its first second (see
+// flvFrames). While it does, Read returns nothing although the input
+// delivers, so the pipeline asks before it takes a Read that did not return
+// in time for an input that does not start or has stalled.
+type Holder interface {
+	// HeldAt returns when the reader took the newest of the frames it still
+	// holds, on Env.Now's clock; false when it holds none. It is safe
+	// concurrently with Read.
+	HeldAt() (time.Time, bool)
+}
+
 // Env carries what readers need from the process.
 type Env struct {
 	// Lookup finds another stream's hub for copy://; nil disables it.

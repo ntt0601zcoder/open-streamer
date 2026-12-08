@@ -24,12 +24,19 @@ var frameDur = media.ToDuration(vDur)
 // timedReader is a live reader on the fake clock: it returns each step once
 // the fake time reaches the step's arrival (an error step's too), then blocks
 // until Close.
+//
+// A test may give it a hold, before it is read (holds): the times it
+// receives a frame that it keeps until release, as an RTMP session keeps its
+// first second. It reports them as an ingest.Holder; its steps are what Read
+// returns, from release on.
 type timedReader struct {
-	ft     *fakeTime
-	kinds  []media.Kind // nil: video only
-	steps  []step
-	closed chan struct{}
-	once   sync.Once
+	ft      *fakeTime
+	kinds   []media.Kind // nil: video only
+	steps   []step
+	held    []time.Duration // after fakeT0, ascending
+	release time.Duration   // after fakeT0: the hold holds nothing from then on
+	closed  chan struct{}
+	once    sync.Once
 
 	mu    sync.Mutex
 	i     int // steps returned
@@ -64,6 +71,32 @@ func (r *timedReader) Kinds() []media.Kind {
 }
 func (r *timedReader) Spec() ingest.Spec        { return ingest.Spec{} }
 func (r *timedReader) Stats() map[string]uint64 { return nil }
+
+// holds gives r a hold: a frame received every frame duration in [from, to),
+// all kept until to.
+func (r *timedReader) holds(from, to time.Duration) *timedReader {
+	for d := from; d < to; d += frameDur {
+		r.held = append(r.held, d)
+	}
+	r.release = to
+	return r
+}
+
+// HeldAt implements ingest.Holder: the newest frame of the hold received by
+// now, until the release.
+func (r *timedReader) HeldAt() (time.Time, bool) {
+	now := r.ft.Now()
+	if r.isClosed() || !now.Before(fakeT0.Add(r.release)) {
+		return time.Time{}, false
+	}
+	var at time.Time
+	for _, d := range r.held {
+		if t := fakeT0.Add(d); !t.After(now) {
+			at = t
+		}
+	}
+	return at, !at.IsZero()
+}
 
 func (r *timedReader) Close() error {
 	r.once.Do(func() { close(r.closed) })
@@ -199,6 +232,15 @@ type countedReader struct {
 	// Guarded by s.mu.
 	reading bool // a Read is in flight
 	acked   int  // a fake reader's steps handed back (its i, copied as the call leaves inFlight)
+}
+
+// HeldAt implements ingest.Holder for the reader it wraps: the pipeline sees
+// the wrapper.
+func (c *countedReader) HeldAt() (time.Time, bool) {
+	if h, ok := c.Reader.(ingest.Holder); ok {
+		return h.HeldAt()
+	}
+	return time.Time{}, false
 }
 
 // returning reports whether a Read of a fake reader is in flight with a step

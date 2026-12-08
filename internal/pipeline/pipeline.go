@@ -59,7 +59,9 @@ type Options struct {
 	// input's own Timeout replaces it for that input. Input 0's claim on the
 	// layout (Layout nil) always lasts StartTimeout.
 	// StallTimeout bounds Run's wait for the next frame, excluding its pacing
-	// sleeps (4 s); a reader's Spec().StallTimeout raises it. A failed input
+	// sleeps (4 s); a reader's Spec().StallTimeout raises it. A frame that a
+	// reader has received and holds (ingest.Holder) counts for both limits
+	// as one it returned: see held. A failed input
 	// is retried after 0.5 s, doubling up to RetryInterval (10 s), reset by
 	// 10 s of reading without failure. FailbackHold is how long an input above
 	// the active one must read without a stall before Run fails back to it
@@ -507,15 +509,15 @@ func (p *Pipeline) expire(ctx context.Context) error {
 	}
 	for _, in := range p.inputs {
 		a := in.a
-		if a == nil || a.deadline.IsZero() || now.Before(a.deadline) {
+		if a == nil || a.deadline.IsZero() || now.Before(a.deadline) || p.held(a, now) {
 			continue
 		}
 		var err error
 		switch {
 		case a == p.act:
 			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, p.stall)
-		case !a.last.IsZero(): // a probe that delivered, before a break too
-			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, a.stall)
+		case !a.last.IsZero() || a.started: // a probe that delivered, before a break too, or an input that held frames
+			err = fmt.Errorf("pipeline: read: %w (%v)", errStalled, p.stallOf(a))
 		default:
 			err = startErr(a)
 		}
@@ -524,6 +526,48 @@ func (p *Pipeline) expire(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// held reports whether a, whose limit is due, is kept by a frame its reader
+// holds, and moves the limit when it is. A reader may keep the frames it
+// receives for a while before Read returns them (ingest.Holder: an RTMP
+// session's first second, video and the audio behind it). Such a frame is
+// one the input delivered: the limit runs from the newest of them as the
+// stall limit runs from a frame Read returned, so an input is not failed for
+// starting or resuming inside a hold, and one that goes quiet inside a hold
+// fails once its limit is due and its last frame is a stall limit old. An
+// attempt that held a frame has started: from then on it is judged by its
+// stall limit, like one that returned a frame. A hold is bounded by the
+// reader, so this cannot go on without Read returning.
+func (p *Pipeline) held(a *attempt, now time.Time) bool {
+	h, ok := a.r.(ingest.Holder)
+	if !ok {
+		return false
+	}
+	at, ok := h.HeldAt()
+	if !ok {
+		return false
+	}
+	a.started = true
+	until := at.Add(p.stallOf(a))
+	if !until.After(now) {
+		return false
+	}
+	a.deadline = until
+	p.rearm = true
+	return true
+}
+
+// stallOf is the stall limit of a, whose reader is open: the active
+// input's, a probe's own, or the one a would get at its first frame.
+func (p *Pipeline) stallOf(a *attempt) time.Duration {
+	switch {
+	case a == p.act:
+		return p.stall
+	case a.stall > 0:
+		return a.stall
+	}
+	return max(p.opt.StallTimeout, a.r.Spec().StallTimeout)
 }
 
 // startErr is the error of an attempt that delivered no frame within its
@@ -567,6 +611,7 @@ type attempt struct {
 	tracks   []int         // reader track → layout track, -1 unmapped; nil to recompute
 	deadline time.Time     // the start or stall limit; zero for none
 	limit    time.Duration // the start limit, the input's when the attempt started: an edit does not move it
+	started  bool          // its reader held a frame when a limit was due (held): a later failure is a stall
 
 	// As a probe.
 	stall    time.Duration // the stall limit, set at the first frame
@@ -715,7 +760,8 @@ func (p *Pipeline) stopAll() {
 // as does a discontinuity's flush when it wrote frames (it may have paced
 // them); an input of unmapped tracks or bare discontinuities stalls. The
 // stall limit runs from the end of each frame's processing, so pacing sleeps
-// never count.
+// never count. A frame the reader still holds is counted when a limit comes
+// due (held), whatever its track: the reader releases it within its bound.
 func (p *Pipeline) handle(ctx context.Context, it item) error {
 	a := it.a
 	switch {
