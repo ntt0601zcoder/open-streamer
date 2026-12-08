@@ -495,7 +495,7 @@ func TestFLVFramesHoldWallBound(t *testing.T) {
 			_, err := f.push(avcHeader(t, 0, vcfg))
 			require.NoError(t, err)
 			const frames = 146
-			var got []Frame
+			got := make([]Frame, 0, frames)
 			for i := range frames {
 				clk.at = flvBase.Add(time.Duration(i) * c.every)
 				m := avcFrame(0, false, 0, nalP)
