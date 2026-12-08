@@ -31,6 +31,13 @@ const (
 const (
 	holdSpan   = media.ClockRate
 	holdFrames = 256
+	// expectLag is how far behind the hub's newest video frame the last
+	// audio frame may be for Expect to take the audio as flowing: a second
+	// of audio behind its video in hub order is what Expect is for, and
+	// half a second more is margin. Audio further behind has stopped (a
+	// failover to a video-only source, a publisher that dropped its audio)
+	// though the hub still lists it, for LiveWindow.
+	expectLag = holdSpan + holdSpan/2
 )
 
 // MuxStats counts what a Muxer dropped or skipped.
@@ -140,13 +147,22 @@ func (m *Muxer) Stats() MuxStats { return m.stats }
 // that appeared, a codec change the stream never had. With Expect, a hold
 // that ends without an audio frame carries the hub's first audio track all
 // the same: onMetaData lists it and its frames are sent when they come. A
-// hub with no live audio track, or no call, leaves the connection video
-// only, as before.
+// hub with no live audio track, an audio track whose last frame is more
+// than expectLag behind the newest video frame (it has stopped), or no call,
+// leaves the connection video only, as before.
 func (m *Muxer) Expect(tracks []hub.TrackConfig) {
 	m.expAudio = nil
+	video, ok := int64(0), false
+	for _, t := range tracks {
+		if t.Kind == media.KindVideo && (!ok || t.LastDTS > video) {
+			video, ok = t.LastDTS, true
+		}
+	}
 	for i, t := range tracks {
 		if t.Kind == media.KindAudio && t.Config != nil {
-			m.expAudio = &tracks[i]
+			if !ok || video-t.LastDTS <= expectLag {
+				m.expAudio = &tracks[i]
+			}
 			return
 		}
 	}
