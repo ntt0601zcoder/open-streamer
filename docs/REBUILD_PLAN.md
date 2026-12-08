@@ -3526,6 +3526,24 @@ Items accepted for later, not yet placed in a milestone:
       still starts with up to a second of video before its audio.
       `TestMuxExpectedAudioIsCarried`, `TestPlayAudioBehindASecondOfVideo`,
       `TestPushAudioBehindASecondOfVideo`.
+    Fix round 2 (review 3's three Minors):
+    - *Quiet inside the hold before the start limit.* An input that held
+      half a second and went quiet was judged only at its start limit
+      (10 s), with an error naming the stall limit. Until its start limit,
+      a Holder that has returned no frame has its hold looked at every
+      stall limit (`Pipeline.lookSooner`), so it fails one stall limit
+      after its last held frame, as at 29427bb.
+      `TestHeldFramesStallBeforeTheStartLimit`,
+      `TestHolderWithoutFramesFailsAtTheStartLimit`.
+    - *A wall bound on the hold.* Frozen video timestamps with no second
+      keyframe kept the hold, and so the input, alive for up to 512
+      frames. The hold now also ends 2 s of wall time after the session's
+      first video frame. `TestFLVFramesHoldWallBound`.
+    - *Expect only flowing audio.* `hub.TrackConfig` carries the track's
+      `LastDTS`, and `Expect` takes the audio only when its last frame is
+      at most 1.5 s behind the newest video frame: a stream that went on
+      with video alone is not announced to a joiner with audio.
+      `TestMuxExpectSkipsStoppedAudio`.
     Still open (by reading, not measured): an audio-only layout fed by a
     publisher that sends video too starts later than before by the time
     its video began after its audio, under a second (the audio is held
