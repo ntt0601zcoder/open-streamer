@@ -3473,6 +3473,11 @@ Items accepted for later, not yet placed in a milestone:
     order; an audio frame one second after the first one held, and the
     frame and byte bounds, end the hold too. The time to the first frame
     at the hub is unchanged (1.003 s for a 1 s GOP, before and after).
+    One side effect: the first frame the Clock holds is now the keyframe,
+    so the epoch's wall is the keyframe's arrival, where it was the arrival
+    of the first audio frame kept (83 ms after the publisher's start for
+    the fixture, 2 ms now); every wall time an RTMP-fed stream advertises
+    is that much earlier.
     Proved by `TestFLVFramesHoldKeepsArrivalOrder`,
     `TestFLVFramesHoldAudioBound` and `TestRTMPSessionStartPlayerGetsAudio`.
   - *A fresh hub's first release was not one step* (`TestTLSOutputs`,
