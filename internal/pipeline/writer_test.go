@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -227,7 +228,8 @@ func TestWriterWritesBeforeItAnchors(t *testing.T) {
 // RTMP start) never shows the hub as live with the audio alone: a watcher
 // that spins on Live and reads TrackConfigs the instant it is true sees both
 // tracks, on each of 300 fresh hubs. On one CPU it can pass by luck; it
-// never fails by luck.
+// never fails by luck. It yields between polls, so that there it does not
+// hold the only CPU.
 func TestPipelineStartNeverLiveOnAudioAlone(t *testing.T) {
 	release := audioFirst(46, 0)
 	steps := make([]step, 0, len(release))
@@ -252,6 +254,7 @@ func TestPipelineStartNeverLiveOnAudioAlone(t *testing.T) {
 						return
 					}
 				default:
+					runtime.Gosched()
 				}
 			}
 			first = kindsOf(h)

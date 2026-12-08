@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 
@@ -88,6 +89,13 @@ func TestHubWriteAllIsWriteInOrder(t *testing.T) {
 // A release reaches the hub as one step: a reader woken by its first frame,
 // an audio frame, finds the hub live with both tracks, because Live waits
 // for the whole call. An empty call changes nothing.
+//
+// This is a watcher: it cannot fail on a hub that is right, and it can pass
+// on one that is wrong. A WriteAll that wrote one frame at a time fails it
+// only when the reader runs between two of them (2 runs of 3 on 8 cores; on
+// one CPU the reader runs after the writer, so never). Nothing can be made
+// to run inside WriteAll, so the hub's one step has no deterministic test:
+// the writer's use of it has one (TestWriterReleaseReachesTheHubWhole).
 func TestHubWriteAllIsOneStep(t *testing.T) {
 	h := New(Options{})
 	sub := h.Subscribe("t", 1<<10)
@@ -113,11 +121,16 @@ func TestHubWriteAllIsOneStep(t *testing.T) {
 	assert.Equal(t, videoAudio, got)
 }
 
-// On 300 fresh hubs, a watcher that spins on Live and reads TrackConfigs the
+// On 300 fresh hubs, a watcher that polls Live and reads TrackConfigs the
 // instant it is true never sees the audio alone. Written one frame at a
 // time, the same release shows it: that is the state WriteAll removes (the
 // counterpart is logged, not asserted, since nothing makes the watcher run
 // inside so short a window).
+//
+// A watcher too: it never fails by luck, and on one CPU it passes whatever
+// the hub does. It yields between polls, so that there it costs no more
+// than the writes: a watcher that spun kept the only CPU from the writer
+// for a scheduler slice per hub.
 func TestHubWriteAllNeverLiveOnAudioAlone(t *testing.T) {
 	release := audioFirst(46)
 	watch := func(write func(h *Hub)) (audioOnly int) {
@@ -131,6 +144,7 @@ func TestHubWriteAllNeverLiveOnAudioAlone(t *testing.T) {
 			wg.Go(func() {
 				close(started)
 				for !h.Live() {
+					runtime.Gosched()
 				}
 				first = kinds(h)
 			})

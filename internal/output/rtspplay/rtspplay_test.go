@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -1260,7 +1261,9 @@ func TestWaitAudioFinalRead(t *testing.T) {
 // answers the server's 404 or lists both tracks, never the audio alone,
 // whose frozen SDP would end the session at the first video frame: on 300
 // fresh hubs, a player that asks again until it is answered always gets
-// both. On one CPU it can pass by luck; it never fails by luck.
+// both. On one CPU it can pass by luck; it never fails by luck. The player
+// yields between two DESCRIBEs, so that on one CPU it does not keep the
+// writer waiting for a scheduler slice per hub.
 func TestDescribeNeverAudioAloneAtStart(t *testing.T) {
 	frames := looped(t, "h264_aac.ts", 1)
 	k := firstKey(t, frames)
@@ -1294,7 +1297,9 @@ func TestDescribeNeverAudioAloneAtStart(t *testing.T) {
 		wg.Go(func() {
 			close(started)
 			for ok := false; !ok; {
-				descs, ok = s.Describe("live/cam")
+				if descs, ok = s.Describe("live/cam"); !ok {
+					runtime.Gosched()
+				}
 			}
 		})
 		<-started

@@ -231,7 +231,11 @@ type countedReader struct {
 
 	// Guarded by s.mu.
 	reading bool // a Read is in flight
-	acked   int  // a fake reader's steps handed back (its i, copied as the call leaves inFlight)
+	// acked is a fake reader's steps handed back: its i, copied as a call
+	// enters and as it leaves inFlight. The copy on the way in is for a
+	// reader that was read before this wrapper had it (a second open of the
+	// same reader): its wrapper starts where the reader is, not at step 0.
+	acked int
 }
 
 // HeldAt implements ingest.Holder for the reader it wraps: the pipeline sees
@@ -257,6 +261,9 @@ func (c *countedReader) Read() (ingest.Frame, error) {
 	s.mu.Lock()
 	s.inFlight++
 	c.reading = true
+	if r, ok := c.Reader.(*fakeReader); ok {
+		c.acked = r.i // this goroutine is the one that reads r
+	}
 	s.mu.Unlock()
 	f, err := c.Reader.Read()
 	if s.beforeAck != nil {
