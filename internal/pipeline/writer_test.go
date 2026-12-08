@@ -270,3 +270,62 @@ func TestPipelineStartNeverLiveOnAudioAlone(t *testing.T) {
 		require.Equal(t, avLayout, first, "hub %d: the tracks a DESCRIBE reads the instant the hub is live", n)
 	}
 }
+
+// A step into the hub is bounded once the hub is live. The hub's lock is
+// held for a whole step and every subscriber is offered every frame of it,
+// so a long release written as one step keeps Live, Subscribe and the other
+// writers of a hub with many subscribers waiting. A hub that is not live
+// yet takes its first release whole, whatever its length (that step is what
+// keeps it from being live on the audio alone); a live one takes at most
+// writeRun frames a step.
+func TestWriterBoundsAStepIntoALiveHub(t *testing.T) {
+	const n = 4*writeRun + 10
+	release := func(epoch uint32, from int) []media.Frame {
+		out := make([]media.Frame, 0, n)
+		for i := range n {
+			dts := int64((from + i) * vDur)
+			out = append(out, media.Frame{Track: 0, Epoch: epoch, Config: videoCfg, DTS: dts, PTS: dts, Key: i == 0, Data: [][]byte{{1}}})
+		}
+		return out
+	}
+	h := hub.New(hub.Options{})
+	sub := h.Subscribe("t", 1<<12)
+	now := time.Unix(1000, 0)
+	var inHub []int // the frames in the hub each time the writer reads the time: before each frame
+	w := &writer{
+		h:    h,
+		pace: true,
+		now: func() time.Time {
+			inHub = append(inHub, len(sub.C()))
+			return now
+		},
+		sleep: func(context.Context, time.Duration) error {
+			t.Error("every frame is due: the writer must not sleep")
+			return nil
+		},
+		anchored: 1,
+		anchors:  map[uint32]media.Anchor{1: {Epoch: 1, Start: 0, Wall: now.Add(-time.Hour)}},
+	}
+
+	// The hub is not live: its first release is one step.
+	require.NoError(t, w.write(context.Background(), release(1, 0)))
+	require.Len(t, inHub, n)
+	for i, got := range inHub {
+		require.Zero(t, got, "before frame %d of the first release, nothing of it is in the hub", i)
+	}
+	require.True(t, h.Live())
+	require.Len(t, sub.C(), n)
+
+	// The hub is live: the next release goes in steps of writeRun frames.
+	inHub = nil
+	require.NoError(t, w.write(context.Background(), release(1, n)))
+	require.Len(t, inHub, n)
+	for i, got := range inHub {
+		require.Equal(t, n+i/writeRun*writeRun, got, "before frame %d of the second release", i)
+	}
+	ds := drain(sub)
+	require.Len(t, ds, 2*n, "every frame, once")
+	for i, d := range ds {
+		require.Equal(t, int64(i*vDur), d.Frame.DTS, "in order")
+	}
+}

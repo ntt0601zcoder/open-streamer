@@ -31,6 +31,7 @@ const (
 	firstRetry           = 500 * time.Millisecond // the first retry wait, doubled up to RetryInterval
 	healthyReset         = 10 * time.Second       // reading this long without failure resets the backoff
 	liveMaxDrift         = 2 * time.Second        // Clock MaxDrift for live inputs
+	writeRun             = 64                     // the most frames the writer hands a live hub as one step
 	maxProbeBytes        = 32 << 20               // a probe drops its held frames over this, until its next key
 )
 
@@ -1196,10 +1197,14 @@ func nth(layout []media.Kind, k media.Kind, n int) int {
 // advertises, so pacing waits out each epoch's presentation-end excess and
 // the walls never run ahead of the frames (see clock.Epoch).
 //
-// The frames of one write with nothing between them reach the hub as one
-// step (hub.WriteAll): a Clock release whose audio arrived before its
-// keyframe must not show the hub as live on the audio alone, since an output
-// that reads the tracks then (an RTSP DESCRIBE) keeps what it read.
+// The frames of one write with nothing between them reach a hub that is not
+// live yet as one step (hub.WriteAll): a Clock release whose audio arrived
+// before its keyframe must not show the hub as live on the audio alone,
+// since an output that reads the tracks then (an RTSP DESCRIBE) keeps what
+// it read. The hub's lock is held for a step, and every other user of the
+// hub waits for it, so on a hub that is live a step is writeRun frames at
+// most: it has its subscribers by then (a step costs one offer per frame
+// and subscriber), and nothing reads a live hub's state for its start.
 type writer struct {
 	h        *hub.Hub
 	c        *clock.Clock
@@ -1211,9 +1216,9 @@ type writer struct {
 }
 
 // write hands frames to the hub in order. A run of frames ends, and is
-// written, before an anchor is recorded, before a pacing sleep and when ctx
-// is done; a frame is never written after the point where ctx was found
-// done.
+// written, before an anchor is recorded, before a pacing sleep, when ctx is
+// done, and at writeRun frames when the hub is live; a frame is never
+// written after the point where ctx was found done.
 func (w *writer) write(ctx context.Context, frames []media.Frame) error {
 	start := 0 // frames[start:i] is the run not written yet
 	flush := func(end int) {
@@ -1223,6 +1228,9 @@ func (w *writer) write(ctx context.Context, frames []media.Frame) error {
 		start = end
 	}
 	for i, f := range frames {
+		if i-start >= writeRun && w.h.Live() {
+			flush(i)
+		}
 		if f.Epoch > w.anchored {
 			flush(i)
 			for _, e := range w.c.Epochs() {
