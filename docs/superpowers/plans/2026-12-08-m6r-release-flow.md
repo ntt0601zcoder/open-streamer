@@ -81,16 +81,17 @@ Each ruling ends with what it costs if it is wrong.
 - **R-RL4 (the release workflow).** `.github/workflows/release.yml`, the same shape in both repos.
   - **Triggers:** `push` to `release`, and `workflow_dispatch` for a rehearsal. No workflow file written by this plan has a tag trigger (a tag made with `GITHUB_TOKEN` starts no workflow: shown, facts §Item 4, so everything is one run; creating `release` at its first commit started no run either, T1a). Older commits still carry tag-triggered files, and a tag pushed by hand onto one of them runs them (an owner's tag push did start `push: tags` workflows, facts §Item 4): R-RL13 and R-RL11 row 10.
   - **Token:** `permissions: contents: read` at the top. Only `publish` has `contents: write`.
-  - **Concurrency:** the group is `release` for a push and `rehearsal` for a run started by hand, with `cancel-in-progress: false`. A running release is never cancelled. GitHub keeps one pending run per group, so a third merge replaces a waiting second one; its commit contains the replaced one. A re-run of an old run takes the waiting place the same way (R-RL11 row 17). All three clauses are shown (T14). Rehearsals have their own group, so one can never replace a waiting release.
+  - **Concurrency:** the group is `release` for a push and `rehearsal` for a run started by hand, with `cancel-in-progress: false`. A running release is never cancelled. GitHub keeps one pending run per group, so a newer pending run replaces the waiting one, whether it is a merge or a re-run (T14 showed a merge run replaced by a re-run, and that re-run replaced by a merge run; a merge replacing a merge is the same mechanism, not seen directly). A replacing merge's commit contains the replaced one; a re-run of an old run does not, which is R-RL11 row 17. Rehearsals have their own group, so one can never replace a waiting release.
+    - GitHub's concurrency settings also offer `queue: max` (up to 100 pending runs, none replaced). With it a re-run of an old run would no longer cancel a waiting newer run, but every superseded merge would run its full CI (up to an hour on the server) before P4 stops it. The plan keeps the default: one release at a time is the normal case, and row 17 says how to recover.
   - **The called CI has its own group.** The console's `ci.yml` cancels in progress by group. Its group becomes `ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}`: in a called workflow both names are the caller's (T6 (iii) shown: the callee printed `Release push` in the release run and `CI pull_request` on a PR), so a release's CI, a rehearsal's CI and `main`'s push CI can never cancel one another. The server's `ci.yml` has no concurrency rule.
   - **`plan`** (about 20 s): full-history checkout, which brings `origin/main` and every tag with no extra fetch (T13 shown, push and PR runs alike), `sh scripts/release/plan.sh`, outputs `tag` and `todo`. `todo=false` (this commit is already tagged with this version) skips `ci` and `build` (T6 (iv) shown); `publish` then runs its check alone (below).
   - **`ci`**: `uses: ./.github/workflows/ci.yml`. The server passes `release: true`, which skips the `coverage` job (D7; `if: ${{ !inputs.release }}` runs `coverage` on a PR and skips it in a release, T6 (ii) shown).
-  - **`build`**: read-only; checks out without credentials, downloads the artifacts CI made in this same run (the console's `site`, the server's two `ostranscoder` bundles; nothing is rebuilt that CI tested; a job after the called CI downloads its artifacts, T6 (i) shown), runs `scripts/release/build.sh`, uploads one artifact `release` holding `dist/` and `notes/NOTES.md`. Its time limit is 20 minutes in the console and 45 in the server (37 cold cross-compiles take 15 to 20 minutes on a runner, then `gzip -9` of two 212 MB bundles).
+  - **`build`**: read-only; checks out without credentials, downloads the artifacts CI made in this same run (the console's `site`, the server's two `ostranscoder` bundles; nothing is rebuilt that CI tested; a job after the called CI downloads its artifacts, T6 (i) shown with `upload-artifact` v7.0.2 and `download-artifact` v8.0.2. The server's bundles are uploaded by the transcoder jobs with v4.6.2 and downloaded by `build` with v8.0.2, a pair the trial did not try: the first place it is seen is the optional rehearsal on `rebuild` (R-RL13), or else Task 16 Step 5's rehearsal, before anything is published), runs `scripts/release/build.sh`, uploads one artifact `release` holding `dist/` and `notes/NOTES.md`. Its time limit is 20 minutes in the console and 45 in the server (37 cold cross-compiles take 15 to 20 minutes on a runner, then `gzip -9` of two 212 MB bundles).
   - **`publish`**: runs only for a push to `release`, in one of two modes. It checks out `scripts/release` alone, without credentials, and runs `scripts/release/publish.sh`. It builds nothing, installs nothing and runs no other repository code (E§2.7 item 9). The script is the workflow's own logic moved into a file so that it can be tested; it is from the same commit as the workflow that calls it.
     - **Publish mode** (`todo=true`, after `build` succeeded): it downloads `release` and creates the pre-release (P1 to P10 of Task 4).
-    - **Check mode** (`todo=false`): nothing was built. It checks that the tag GitHub holds is at this commit and that it has a public release, and writes nothing. A tag at this commit without a public release fails the run with P6's message.
+    - **Check mode** (`todo=false`, or any value other than `true`): nothing was built. It checks that the tag GitHub holds is at this commit and that it has a public release, and writes nothing. A tag at this commit without a public release fails the run with P6's message.
     - **Why check mode exists (facts §Item 6).** In the trial a run that left a tag and no release, then "Re-run all jobs", ended **green with nothing published**: `plan` saw the tag at HEAD and answered `nothing to do`, and every later job was skipped. The rule is: **`todo=false` is green only when GitHub holds a public release for that tag at this commit; otherwise the run fails loudly.** It never finishes the release on that tag: "tag here, no public release" is a withdrawn candidate or a hand-pushed tag (next bullet), never a half-finished run, so finishing it would undo a withdrawal.
-    - The job's `if` is `${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo == 'false' || needs.build.result == 'success') }}`: `!cancelled()` lets it run while `build` is skipped. This `if` is GitHub's documented status-function behaviour, not one the trial tried; Task 14 Step 8 tries it on the console with one "Re-run all jobs" of the published run.
+    - The job's `if` is `${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo != 'true' || needs.build.result == 'success') }}`: `!cancelled()` lets it run while `build` is skipped. The clause is `todo != 'true'`, not `todo == 'false'`: if `plan` ever succeeded with an empty or garbled `todo`, `ci` and `build` would be skipped and a `== 'false'` clause would skip `publish` too, leaving a green push run with nothing published. With `!= 'true'` that value reaches `publish.sh`, which accepts only `false` and refuses anything else (`the plan job gave no todo`). This `if` is GitHub's documented status-function behaviour, not one the trial tried: Task 13's optional Step 6 can try it on the scratch repository first, and Task 14 Step 8 tries it on the console with one "Re-run all jobs" of the published run.
   - **`rehearse`**: runs only for `workflow_dispatch`, read-only, the same script with `RELEASE_DRY_RUN=1`: it judges the built assets, reads GitHub, says what a real run would do, and writes nothing. It proves the wiring of the jobs on the real repository without publishing (T12 (a) shown: a dispatch runs `rehearse` and skips `publish`). A read-only token does not see drafts (facts §T7, information), so the dry run says nothing about drafts.
   - **Idempotent re-runs:** `publish.sh` re-checks everything `plan` checked that can have changed since (E§2.7 item 7), exits 0 without a write when the release is already public, and deletes a leftover draft of the same tag before creating again. Shown on GitHub: a write token lists a draft and deletes it by id (T7 (i)), and "Re-run failed jobs" after a failure that left a draft deleted it and published (facts §Item 6).
   - **A withdrawn candidate is never published again.** `gh release create` makes the tag only when it publishes the draft (T7 (ii) shown: a draft with both assets left no tag). So "the tag is at this commit and no release is public" is never a half-finished run: it is a candidate withdrawn as R-RL11 row 12 says, or a tag pushed by hand. `publish.sh` refuses that state in both modes.
@@ -141,7 +142,7 @@ Each ruling ends with what it costs if it is wrong.
     |---|---|
     | **Builds (37)** | `aix/ppc64`, `android/arm64`, `darwin/amd64`, `darwin/arm64`, `dragonfly/amd64`, `freebsd/386`, `freebsd/amd64`, `freebsd/arm`, `freebsd/arm64`, `illumos/amd64`, `linux/386`, `linux/amd64`, `linux/arm`, `linux/arm64`, `linux/loong64`, `linux/mips`, `linux/mips64`, `linux/mips64le`, `linux/mipsle`, `linux/ppc64`, `linux/ppc64le`, `linux/riscv64`, `linux/s390x`, `netbsd/386`, `netbsd/amd64`, `netbsd/arm`, `netbsd/arm64`, `openbsd/386`, `openbsd/amd64`, `openbsd/arm`, `openbsd/arm64`, `openbsd/ppc64`, `openbsd/riscv64`, `solaris/amd64`, `windows/386`, `windows/amd64`, `windows/arm64` |
     | Does not build: Go needs cgo to link it (5) | `android/386`, `android/amd64`, `android/arm`, `ios/amd64`, `ios/arm64` |
-    | Does not build: the vendored gosrt uses socket options the target lacks (5) | `js/wasm`, `wasip1/wasm`, `plan9/386`, `plan9/amd64`, `plan9/arm` |
+    | Does not build: the target lacks a syscall constant or socket option the server uses (5). For `plan9` the first failure is `syscall.EPIPE` undefined in `internal/output/rtspplay`; for the two `wasm` targets, the vendored gosrt's socket options | `js/wasm`, `wasip1/wasm`, `plan9/386`, `plan9/amd64`, `plan9/arm` |
 
     So a release has 37 archives and `SHA256SUMS`: 38 assets. A stripped `openstreamer` is 18.9 MB, 7.3 MB gzipped (measured for `linux/amd64`).
 
@@ -195,7 +196,7 @@ Each ruling ends with what it costs if it is wrong.
     1. Console: PR with the change and the bump into `main`.
     2. Console: PR `main` → `release`, Merge. About 10 minutes later the pre-release `vA.B.c` is public.
     3. Server: PR into `main` that runs `make console-sync VERSION=vA.B.c SHA256=<its line in SHA256SUMS>` and bumps `VERSION` (to the same `A.B`). `console-embed` and `console-smoke` prove the pin.
-    4. Server: PR `main` → `release`, Merge. About 45 minutes later the pre-release is public.
+    4. Server: PR `main` → `release`, Merge. About 45 to 70 minutes later (the server's CI took 24 to 45 minutes lately, then the build) the pre-release is public.
     5. The user tries the pair, then promotes the console, then the server.
   - **A server-only patch:** bump `VERSION`'s PATCH, PR into `main`, PR into `release`, Merge, promote. `console.lock` is untouched: F10 only compares `MAJOR.MINOR`.
   - **A console-only patch:** the console releases `vA.B.(c+1)` alone; `osconsole` users have it at once. The server embeds it at its next release, by re-pinning. No server release is needed.
@@ -225,6 +226,7 @@ Each ruling ends with what it costs if it is wrong.
   | 15 | `released` did not start `Promoted` | Actions → Promoted → Run workflow, with the tag. (The trial saw it fire every time, T8; this stays the fallback.) |
   | 16 | A hotfix | Fix on `main`, bump PATCH, release. What is half done on `main` ships or is reverted first. |
   | 17 | An old run is re-run while a newer run waits | The re-run takes the waiting place and the newer run is cancelled (T14). Do not re-run an old release run while another is queued. If it happened: when the group is free, use "Re-run all jobs" on the cancelled run. |
+  | 18 | The merge commit's message holds `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or `[actions skip]` | GitHub starts no `Release` run: nothing is published and there is no run to re-run. Keep the Merge button's default message. Recovery: the next merge into `release` (a new commit on `main`, then a release pull request). |
 
 - **R-RL12 (how each guard is proven without publishing).**
 
@@ -234,7 +236,7 @@ Each ruling ends with what it costs if it is wrong.
   | The same checks before the merge | `release-gate` runs `plan.sh --pr` on every PR into `release`. |
   | The asset list, `SHA256SUMS`, the notes | `scripts/release/build.test.sh` on fixture files (Tasks 3 and 9). |
   | The real build | Console: the `go` job runs `build.sh` on every PR and push (Task 3). Server: `vet` compiles every line of `platforms.txt` on every PR (Task 9). |
-  | Every `publish.sh` refusal, the `already public` exit, the draft clean-up, the check mode (a tag without a public release fails), a `--target` that GitHub ignored, the dry run | `scripts/release/publish.test.sh` against `fake-gh.sh`, which records every call: the tests assert that no write call was made (Tasks 4 and 8). |
+  | Every `publish.sh` refusal, the `already public` exit, the draft clean-up, the check mode (a tag without a public release fails: rows `check-public`, `check-no-release`, `check-draft-only`, `check-tag-elsewhere`, `check-tag-gone`, `check-read-fails`, `check-tip-moved`), a `todo` that is neither `true` nor `false` (rows `todo-empty`, `todo-garbled`), a `--target` that GitHub ignored (row `create-target-ignored`), the dry run | `scripts/release/publish.test.sh` against `fake-gh.sh`, which records every call: the tests assert that no write call was made (Tasks 4 and 8). |
   | `promoted.sh`, its retry of Latest | `scripts/release/promoted.test.sh` against the fake (Task 10). |
   | The workflows' shape: triggers, permissions, which job may write, the `publish` condition and its two modes, pinned actions, no tag trigger, the `coverage` skip, the called CI's concurrency group | Server: `internal/release/workflow_test.go` parses the YAML (Task 10). Console: `scripts/release-workflow.test.mjs` (Task 5). These tests see only the tree they run in: an older commit's tag trigger is out of their reach (R-RL13). |
   | The shared scripts do not drift between the repos | `scripts/release/shared.test.sh` in both repos checks the five shared files against `scripts/release/shared.sha256` on every pull request (Tasks 4 and 8); Task 12 compares the two repos' copies once more. |
@@ -251,7 +253,7 @@ Each ruling ends with what it costs if it is wrong.
     - Server: every v1 commit (all of `main` before #53, and `3543c62`, the first head of `release`) carries v1's `release.yml`: `on: push: tags: v*`, `contents: write`, a Docker push, `softprops/action-gh-release`. A `v*` tag pushed by hand onto one of them publishes a v1 build as a full release.
     - Console: every commit of `main` from `2de6c29` to the merge of Task 12's pull request carries the tag-triggered `release.yml` with `package.json` at `2.0.0`. A `v2.0.0` tag pushed onto one of them passes the old `check-tag` and is published without `--prerelease`, so it becomes Latest, and F7 then refuses the real release.
     - Task 14 opens exactly that window in the console: the remote tag is deleted while local clones still hold `v2.0.0` at `18a73ec`, and one `git push --tags` would publish the old commit. Task 14 deletes the local tags first.
-  - **The guards against a hand-pushed tag** are: the rule "never push a `v*` tag by hand" in both READMEs and the server's `CLAUDE.md`; and Task 14's clean-up of local tags. Nothing on GitHub refuses one (T17 refuted): a personal repository refuses the GitHub Actions app as a bypass actor (`422 … must be part of the ruleset source or owner organization`); a creation rule without that bypass blocks the release run's own tag; and a "Repository admin" bypass would free the owner too. So the tag ruleset is variant A (Task 14 Step 6): it stops a `v*` tag being moved or deleted, by anyone (T4 shown), and the release run still creates its tag under it. `TestNoTagTrigger` proves only that the tree it runs in has no tag trigger. R-RL11 row 10 says what to do when it happened.
+  - **The guards against a hand-pushed tag** are: the rule "never push a `v*` tag by hand" in both READMEs and the server's `CLAUDE.md`; and Task 14's clean-up of local tags. Nothing on GitHub refuses one (T17 refuted): a personal repository refuses the GitHub Actions app as a bypass actor (`422 … must be part of the ruleset source or owner organization`); a creation rule without that bypass blocks the release run's own tag; and a "Repository admin" bypass would free the owner too. So the tag ruleset is variant A (Task 14 Step 8): it stops a `v*` tag being moved or deleted, by anyone (T4 shown), and the release run still creates its tag under it. `TestNoTagTrigger` proves only that the tree it runs in has no tag trigger. R-RL11 row 10 says what to do when it happened.
   - **Before #53 merges,** on `rebuild`: every script and its tests, the workflow shape tests, `vet`'s compile of every platform, the PR into `rebuild` with green CI, and the console's whole rollout (Tasks 13 to 15), including the server's re-pin.
   - **Only after #53 merges:** the server's `release` branch and rulesets, its rehearsal, its first pre-release and promotion, immutable releases, and the console's switch of its `e2e` server branch from `rebuild` to `main`. The flow releases what `main` holds, and `main` is v1 until #53.
   - `docs/REBUILD_PLAN.md` puts that merge in M7, after the 7-day soak. **So the server's `v2.0.0` pre-release waits for M7**, unless the user merges #53 earlier (open question Q2).
@@ -283,7 +285,7 @@ Each row states what the plan assumed before the trial, so `shown` means "as the
 | T1c | The same after `main` changed a file under `.github/workflows/`: **refused** with 404 or 403, no tag, nothing public | **refuted** (facts §T1c: `v0.1.2` published; probes: the bot is refused, HTTP 403, only for a target that **no branch reaches** and that differs from `main` in `.github/workflows/`) | Fallback applied: R-RL2 rewritten; R-RL11 row 7 is "not expected"; the freeze of `main` during a release run is dropped (Tasks 14 and 17, S3, S8, Q7), and so is the READMEs' warning (Tasks 6, 11). `publish.sh`'s `GitHub refused the release` message stays | 6, 11, 14, 17 |
 | T2 | A `pull_request` workflow on PRs into `release` runs even when the base commit has no such file; its checkout is a merge commit whose second parent is the PR head; a required check that is red blocks the Merge button | **shown** (facts §T2; `gh pr merge` stood for the button: refused, also with `--admin`) | `release-gate` on `pull_request` as planned; R-RL3 says what the owner sees | 5, 10, 13, 16 |
 | T3 | On a personal public repository a ruleset on one branch can require a PR with 0 approvals, allow only merge commits, block force-push and deletion, and bind the owner when the bypass list is empty | **shown** (facts §T3, by API; Task 13 Step 3's JSON exactly) | Task 13's ruleset as written; no native source-branch rule exists, so `release-gate` is the source rule (facts §Item 8) | 13, 16 |
-| T4 | A tag ruleset that blocks update and deletion, and not creation, lets the release API create the tag | **shown** (facts §T4: `v0.1.8` created under it; the owner can neither delete nor move a `v*` tag; `gh release delete --cleanup-tag` deletes the release, then fails on the tag with 422) | Variant A is the tag ruleset. It is created after the console's `v2.0.0` is deleted (Task 14 Step 6); a withdrawal never passes `--cleanup-tag` (R-RL11 row 12) | 14, 16 |
+| T4 | A tag ruleset that blocks update and deletion, and not creation, lets the release API create the tag | **shown** (facts §T4: `v0.1.8` created under it; the owner can neither delete nor move a `v*` tag; `gh release delete --cleanup-tag` deletes the release, then fails on the tag with 422) | Variant A is the tag ruleset. It is created after the console's `v2.0.0` is cut again and re-pinned (Task 14 Step 8); a withdrawal never passes `--cleanup-tag` (R-RL11 row 12) | 14, 16 |
 | T5 | The Merge button's commit has the base as first parent and the head as second; its tree equals the head's when `release` had nothing of its own; the push starts the workflow with `GITHUB_SHA` on that commit | **shown** (facts §T5) | F2 to F6 as written | 2, 8 |
 | T6 | (i) A job after `uses: ./.github/workflows/ci.yml` downloads artifacts the called jobs uploaded. (ii) A `workflow_call` boolean input reads as false-ish on a `pull_request` run, so `if: ${{ !inputs.release }}` runs `coverage` on PRs and skips it in a release. (iii) In the called workflow `github.workflow` and `github.event_name` are the caller's. (iv) A run whose `plan` says `todo=false` skips `ci`, `build`, `publish` and `rehearse` and ends green, also as "Re-run all jobs" of a run that published | **shown**, all four clauses (facts §T6) | As planned, except (iv): because a tag with no release also gives `todo=false` and a green, silent run (facts §Item 6), `publish` now runs on `todo=false` in check mode (R-RL4) | 4, 5, 8, 10 |
 | T7 | `gh release create` with assets makes a draft, uploads, then publishes, so a failed upload leaves a draft. (i) Inside a job, `GITHUB_TOKEN` with `contents: write` sees drafts in the REST list of releases and can delete one by id. (ii) A draft creates no tag. Information: whether a read-only token sees drafts | **shown** (i) and (ii) (facts §T7; a failed upload left a draft and no tag, facts §Item 6). Information: a read-only token does **not** see drafts | `publish.sh` as planned. The dry run no longer prints `would delete draft` (the rehearsal's token cannot see one) | 4, 8 |
@@ -293,10 +295,10 @@ Each row states what the plan assumed before the trial, so `shown` means "as the
 | T11 | With immutable releases off, a release and its tag can be deleted and the same tag created again on another commit, and the asset URL then serves the new bytes | **shown**, with a cache caveat (facts §T11: the URL served the **old** bytes for about a minute after the deletion and after the re-creation) | Task 14's re-pin takes the sha256 from the run's own `SHA256SUMS`, checks a fresh download against it, and retries with a delay; it never trusts the URL alone | 14 |
 | T12 | `workflow_dispatch` on `release.yml` skips `publish`; and `gh workflow run <file> --ref <branch>` runs that branch's file when the default branch has another file at the same path | **shown**, both (facts §T12) | As planned; a rehearsal on `rebuild` before #53 is possible (optional, R-RL13) | 13, 16 |
 | T13 | `actions/checkout` with `fetch-depth: 0` gives, in the push run and in the `pull_request` run alike: a checkout that is not shallow, `origin/main`, and every tag | **shown** (facts §T13) | No extra `git fetch` step | 5, 10 |
-| T14 | In the group `release` with `cancel-in-progress: false`: a second merge during a run waits and the running one is not cancelled; a third merge replaces the waiting second; a re-run of an old run takes the waiting place the same way | **shown**, all clauses (facts §T14). Information: run A, no longer the head of `release`, still published on its own commit | R-RL11 rows 8 and 17 as written | 6, 11 |
+| T14 | In the group `release` with `cancel-in-progress: false`: a second merge during a run waits and the running one is not cancelled; a third merge replaces the waiting second; a re-run of an old run takes the waiting place the same way | **shown** (facts §T14): B waited while A ran; a re-run replaced the waiting B; a merge run C replaced the waiting re-run; A was never cancelled. "A merge replaces a waiting merge" was not seen directly; it is the same mechanism. Information: run A, no longer the head of `release`, still published on its own commit | R-RL4 says "a newer pending run replaces the waiting one, whether a merge or a re-run"; R-RL11 rows 8 and 17 as written | 6, 11 |
 | T15 | Deleting the release that is Latest makes Latest the highest remaining full release | **shown**, by API (facts §T15) | Task 14 Step 4 asserts Latest after the deletion | 14 |
 | T16 | R-RL11 row 9's recovery works for the owner: disable the branch ruleset, force-push `release` back, enable it; the push to a tagged commit starts a run that ends green with nothing to do; force-push is refused again afterwards | **shown**, by API (facts §T16) | R-RL11 row 9 as written | 6, 11, 13, 16 |
-| T17 | A tag ruleset on `refs/tags/v*` that restricts **creation** too, with the GitHub Actions app as its only bypass actor, can be created on a personal repository; the owner's push of a `v*` tag is then refused; the release run's `publish` still creates its tag | **refuted** (facts §T17: `422 … Actor GitHub Actions integration must be part of the ruleset source or owner organization`; a creation rule with no bypass blocks the bot too; a "Repository admin" bypass frees the owner) | Fallback applied: variant A only (R-RL13; Task 14 Step 6; Task 16 Step 4); a hand-pushed tag is stopped by nothing but the READMEs' rule and Task 14's clean-up; Q8 dropped | 14, 16 |
+| T17 | A tag ruleset on `refs/tags/v*` that restricts **creation** too, with the GitHub Actions app as its only bypass actor, can be created on a personal repository; the owner's push of a `v*` tag is then refused; the release run's `publish` still creates its tag | **refuted** (facts §T17: `422 … Actor GitHub Actions integration must be part of the ruleset source or owner organization`; a creation rule with no bypass blocks the bot too; a "Repository admin" bypass frees the owner) | Fallback applied: variant A only (R-RL13; Task 14 Step 8; Task 16 Step 4); a hand-pushed tag is stopped by nothing but the READMEs' rule and Task 14's clean-up; Q8 dropped | 14, 16 |
 
 The controller's twelve extra items (facts, the rows "1" to "12" and their sections) confirm T1a to T17 above, with two findings no T-row named: **item 6** (a tag without a release makes "Re-run all jobs" green and silent; `gh release create --target` is ignored when the tag exists) and **item 12** (Pages deploys from a tag only with a `v*` tag policy on `github-pages`; a failed deploy is re-run by dispatch). Both are applied (R-RL4, Task 4, "Hand-over").
 
@@ -304,7 +306,7 @@ The controller's twelve extra items (facts, the rows "1" to "12" and their secti
 
 ## File structure
 
-**Console (`open-streamer-console`, branch `m6r/release-flow` off `origin/main`):**
+**Console (`open-streamer-console`, branch `m6r/release-flow` off `origin/main`, in the worktree `/home/ntt/Desktop/workplace/osv2-m6r-console`, made from the clone `/home/ntt/Desktop/workplace/open-streamer-console`):**
 
 | File | Responsibility |
 |---|---|
@@ -324,7 +326,7 @@ The controller's twelve extra items (facts, the rows "1" to "12" and their secti
 | `.github/workflows/ci.yml` | One step added to `verify`, one to `go`; the concurrency group; the header comment. |
 | `package.json`, `README.md`, `CHANGELOG.md` | The `release:check` script; "Releasing"; the conventions. |
 
-**Server (`open-streamer`, branch `m6r/impl` off `rebuild`):**
+**Server (`open-streamer`, branch `m6r/impl` off `rebuild`, in the worktree `/home/ntt/Desktop/workplace/osv2-m6r`):**
 
 | File | Responsibility |
 |---|---|
@@ -421,13 +423,14 @@ Five conditions the spec implies and no task above would otherwise test, most li
 | S0 | 1 | Creating the public scratch repository `release-flow-scratch` in the user's account (D8 allows it; the question names the repository and says it is left for the user to delete). **Given; the trial has run.** |
 | S1 | 12 | Pushing the console branch `m6r/release-flow`, opening its PR into `main`, and merging it when `verify`, `go` and `e2e` are green. |
 | S2 | 13 | Console settings: the branch `release` at `18a73ec`, and the ruleset "release branch" (the JSON is shown). Then one rehearsal run. |
-| S3 | 14 | One step, every act of Task 14 named in the question: the changelog PR; the pre-flight, which checks among other things that immutable releases are off in the console and that it has no tag ruleset; saving the old release's files; deleting `v2.0.0` in the local clones, then the console's `v2.0.0` release and tag on GitHub; the PR `main` → `release` and its Merge; once the new `v2.0.0` exists, the ruleset "release tags" (variant A, its JSON is shown; from then on no `v*` tag can be deleted or moved without disabling it); the server's re-pin; one "Re-run all jobs" of the published run, which writes nothing; and the abort rule (after two failed runs or 60 minutes the old `v2.0.0` is restored from the saved files, which creates the tag again at `18a73ec`). No freeze of the console's `main` is asked: merges into `main` during the run do not stop the release (T1b, T1c). D4 confirmed the deletion; this question confirms the moment. |
+| S2a | 13 | Optional: changing the scratch repository's miniature `publish` job and running one release and one "Re-run all jobs" there (Task 13 Step 6). Nothing touches the real repositories. |
+| S3 | 14 | One step, every act of Task 14 named in the question: the changelog PR; the pre-flight, which checks among other things that immutable releases are off in the console and that it has no tag ruleset; saving the old release's files; deleting `v2.0.0` in the local clones, then the console's `v2.0.0` release and tag on GitHub; the PR `main` → `release` and its Merge, which the controller runs with `gh pr merge --merge` under this yes unless the user chooses to click (then the controller confirms the user is present before the deletion); the server's re-pin; after the re-pin is merged, the ruleset "release tags" (variant A, its JSON is shown; from then on no `v*` tag can be deleted or moved without disabling it); one "Re-run all jobs" of the published run, which writes nothing; the abort rule (after two failed runs or 60 minutes the old `v2.0.0` is restored from the saved files, which creates the tag again at `18a73ec`, and the old `Release` run that this tag may start at `18a73ec` is cancelled with `gh run cancel`); and the go-back (deleting the new `v2.0.0` and its tag, then the restore). No freeze of the console's `main` is asked: merges into `main` during the run do not stop the release (T1b, T1c). D4 confirmed the deletion; this question confirms the moment. |
 | S4 | — | Folded into S3 (the tag ruleset is asked there, so that no question waits inside the red window). |
 | S5 | 15 | The user promotes the console's `v2.0.0` in the Releases page. |
 | S6 | 15 | Console: immutable releases on. The question says that `v2.0.0`, published before the switch, stays mutable; and that from then on every release the flow publishes, pre-releases included, is immutable at once: its files cannot change, and once a candidate is deleted its number can never be used again, so a failed pre-release can never be re-cut under the same number (T10). |
 | S7 | 16 | After #53. Console: the one-line PR into `main` that points its `e2e` job at the server's `main`, and its merge. Server: the branch `release` at `3543c62`, the two rulesets ("release branch" and "release tags" variant A; the JSON is shown), one rehearsal run. |
 | S8 | 17 | Server: the PR `main` → `release` and its Merge. |
-| S9 | 18 | The user promotes the server's `v2.0.0`. |
+| S9 | 18 | The user promotes the server's `v2.0.0`. The question also names Task 18 Step 2's fallback: if no `Promoted` run starts, the controller runs `gh workflow run promoted.yml -R ntt0601zcoder/open-streamer --ref main -f tag=v2.0.0`, which only reads today, and which also publishes the docs to GitHub Pages once M6c's `docs` job is in `promoted.yml`. |
 | S10 | 18 | Server: immutable releases on (the question says what S6's says, for the server: `v2.0.0` stays mutable, and every later candidate is immutable at once and its number unrecoverable), and the closing PR into the server's `main` that marks the release done in `docs/REBUILD_PLAN.md`. |
 
 The server's branch `m6r/impl`, its PR into `rebuild` (Task 12), the re-pin's PR into `rebuild` (Task 14, also named in S3) and the PR that marks M6r done (Task 15) are routine, as pushes to `rebuild` are.
@@ -824,7 +827,7 @@ both. A change made in one repository alone turns that repository's test red.
   | `sums-short` | drop one line of `SHA256SUMS` (the file stays) | the same |
   | `tip-moved` | `tip` = 40 × `2` | exit 1, `release has moved on from this commit: nothing is published`; `calls` empty |
   | `tag-raced` | `tag-v2.0.1` = `commit <40 × 2>` | exit 1, `v2.0.1 is already tagged at another commit`; `calls` empty |
-  | `tag-annotated` | `tag-v2.0.1` = `tag <40 × 3>` | the same |
+  | `tag-annotated` | `tag-v2.0.1` = `tag <40 × 3>` | the same. The wording is knowingly loose: P5 compares the ref's object, so an annotated tag is reported as "at another commit" even when it points at this one. The flow's own tags are lightweight (the release API makes them; facts §T1a: the remote tag named the merge commit itself, as P10 requires); an annotated `v*` tag is a hand-made one, and refusing it is right |
   | `already-public` | `tag-v2.0.1` = `commit <40 × 1>`; `releases` = `7 false true v2.0.1` | exit 0, stderr `release: v2.0.1 is already public: nothing to do`; `calls` empty |
   | `draft-left` | `releases` = `8 true false v2.0.1` and `9 true false v2.0.1` | exit 0; `calls` is `DELETE 8`, `DELETE 9`, then one `CREATE` |
   | `draft-beside-public` | `tag-v2.0.1` at this commit; `releases` = `7 false true v2.0.1` and `8 true false v2.0.1` | exit 0, `already public`; `calls` empty |
@@ -840,7 +843,8 @@ both. A change made in one repository alone turns that repository's test red.
   | `after-wrong` | `after` = `false false 6` | exit 1, `the published release is not what was built` |
   | `after-short` | `after` = `false true 5` | the same |
   | `create-target-ignored` | `create-tag` = `commit <40 × 2>` (the tag appeared at another commit between P5 and P9, and GitHub ignored `--target`) | exit 1, `the published release is not what was built`; `calls` is the one `CREATE` |
-  | `todo-empty` | `RELEASE_TODO=` | exit 1, `the plan job gave no todo`; `calls` empty |
+  | `todo-empty` | `RELEASE_TODO=`; `$T/rel` removed (the workflow reaches this: with `todo` empty the `if` holds through `todo != 'true'` and the download step is skipped) | exit 1, `the plan job gave no todo`; `calls` empty |
+  | `todo-garbled` | `RELEASE_TODO=yes`; `$T/rel` removed | the same |
   | `check-public` | `RELEASE_TODO=false`; `$T/rel` removed; `tag-v2.0.1` = `commit <40 × 1>`; `releases` = `7 false true v2.0.1` | exit 0, stderr `release: v2.0.1 is already public: nothing to do`; `calls` empty |
   | `check-no-release` | `RELEASE_TODO=false`; `$T/rel` removed; `tag-v2.0.1` = `commit <40 × 1>`; `releases` empty (the trial's hazard, facts §Item 6) | exit 1, `v2.0.1 is tagged at this commit but has no release: it was withdrawn or tagged by hand; release the next PATCH`; `calls` empty |
   | `check-draft-only` | as `check-no-release` with `releases` = `8 true false v2.0.1` | the same; `calls` empty (the draft is not deleted) |
@@ -911,7 +915,7 @@ describe('release.yml', () => {
   });
   it('publishes only for a push to release, and checks when plan has nothing to do', () => {
     expect(job(rel, 'publish')).toContain(
-      "if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo == 'false' || needs.build.result == 'success') }}",
+      "if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo != 'true' || needs.build.result == 'success') }}",
     );
     expect(job(rel, 'publish')).toContain('RELEASE_TODO: ${{ needs.plan.outputs.todo }}');
     expect(job(rel, 'publish')).toMatch(/- if: needs\.plan\.outputs\.todo == 'true'\n\s+uses: actions\/download-artifact@/);
@@ -1055,7 +1059,7 @@ jobs:
   # release, and fails if it has none, so such a run is never green and silent.
   publish:
     needs: [plan, build]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo == 'false' || needs.build.result == 'success') }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo != 'true' || needs.build.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1101,7 +1105,7 @@ jobs:
 
   A rehearsal on `main` is green from end to end: the dispatched commit is not the head of `release`, so `rehearse` logs `dry run: a real run would stop: release has moved on from this commit: nothing is published` and goes on to the `would publish` line.
 
-  `publish`'s `if` must be one `${{ }}` expression: a bare `!` starts a YAML tag. `!cancelled()` is what lets `publish` run while `build` is skipped (todo=false); without a status function GitHub skips a job whose need was skipped. When `ci` or `build` fails with todo=true, `needs.build.result` is not `success` and `publish` is skipped.
+  `publish`'s `if` must be one `${{ }}` expression: a bare `!` starts a YAML tag. `!cancelled()` is what lets `publish` run while `build` is skipped (todo=false); without a status function GitHub skips a job whose need was skipped. When `ci` or `build` fails with todo=true, `needs.build.result` is not `success` and `publish` is skipped. The clause reads `todo != 'true'` so that a `todo` that is neither `true` nor `false` still reaches `publish.sh`, which refuses it, instead of skipping every job and leaving the run green (R-RL4).
 
 - [ ] **Step 4: Write `.github/workflows/release-gate.yml`.**
 
@@ -1171,7 +1175,8 @@ git commit -m "ci(release): a merge into release cuts a pre-release; no tag trig
   - Then a paragraph **"Never push a `v*` tag by hand."** The release run makes the tag. A tag pushed by hand onto an older commit of `main` starts the tag-triggered workflow that commit still carries, which publishes that commit as a full release and as Latest. Before any `git push --tags`, check `git tag -l 'v*'` against `git ls-remote --tags origin`.
   - Then a paragraph **"`GitHub refused the release`"**: what it means (GitHub answered 404 or 403 to the release run's own token; it does that only for a commit that no branch reaches, so it is not expected here), that nothing was published and the number is free, and what to do ("Re-run failed jobs" once; if it is refused again, report it).
   - Then a paragraph **"A run that fails with `tagged at this commit but has no release`"**: the commit carries the version's tag but no public release (a withdrawn candidate, or a tag pushed by hand); nothing is published again; bump and release the next PATCH.
-  - Then the table "When something goes wrong": R-RL11's rows 1 to 12, 14 and 17, in the console's terms.
+  - Then the table "When something goes wrong": R-RL11's rows 1 to 12, 14, 17 and 18, in the console's terms.
+  - Then one sentence: **do not draft a release for a version by hand** in the Releases page: the release run deletes every draft of its tag before it publishes (P8); edit the notes after publication instead.
   - Then "What the workflow does": the four jobs in one sentence each, and that Actions → Release → Run workflow is a rehearsal that publishes nothing.
 
 - [ ] **Step 2: In "CI"** add: `verify` runs the release scripts' tests, `go` runs the release build, and a pull request into `release` runs `release-gate` alone.
@@ -1180,8 +1185,8 @@ git commit -m "ci(release): a merge into release cuts a pre-release; no tag trig
 
 - [ ] **Step 4: Check.**
 
-  Run: `grep -n -- '-rc' README.md; grep -c 'GitHub refused the release' README.md; grep -c 'by hand' README.md; grep -c 'has no release' README.md; grep -ci 'merge nothing' README.md; npm run lint`
-  Expected: the only `-rc` lines are the ones that say there are none; the first three counts are at least 1; the last is 0 (no freeze of `main`); lint passes.
+  Run: `grep -n -- '-rc' README.md; grep -c 'GitHub refused the release' README.md; grep -c 'by hand' README.md; grep -c 'has no release' README.md; grep -c 'skip ci' README.md; npm run lint`
+  Expected: the only `-rc` lines are the ones that say there are none; every count is at least 1; lint passes.
 
 - [ ] **Step 5: Commit.**
 
@@ -1300,7 +1305,7 @@ git commit -m "build: VERSION is the server's version; the release platforms are
 ### Task 8: [server] The shared scripts, `repo.sh`, and the Go wrapper
 
 **Files:**
-- Create (copied byte for byte from the console's `m6r/release-flow`): `scripts/release/lib.sh`, `plan.sh`, `publish.sh`, `fake-gh.sh`, `testlib.sh`, `shared.sha256`, `shared.test.sh`
+- Create (copied byte for byte from the console's `m6r/release-flow`, in `/home/ntt/Desktop/workplace/osv2-m6r-console/scripts/release/`): `scripts/release/lib.sh`, `plan.sh`, `publish.sh`, `fake-gh.sh`, `testlib.sh`, `shared.sha256`, `shared.test.sh`
 - Create: `scripts/release/repo.sh`, `scripts/release/fixture.sh`, `scripts/release/plan.test.sh`, `scripts/release/publish.test.sh`, `internal/release/scripts_test.go`
 - Modify: `Makefile` (target `test-release`)
 
@@ -1327,7 +1332,7 @@ release_assets V    # "SHA256SUMS" and, for each line of scripts/release/platfor
 func TestReleaseScripts(t *testing.T)
 ```
 
-- [ ] **Step 1: Write the failing tests.** `plan.test.sh` is the console's table (Task 2 Step 1) with these changes:
+- [ ] **Step 1: Write the failing tests.** `plan.test.sh` is the console's table (Task 2 Step 1; the file is `/home/ntt/Desktop/workplace/osv2-m6r-console/scripts/release/plan.test.sh`, read it there) with these changes:
   - `raw` cases write `VERSION`, so `v-twice` becomes `raw vv2.0.1`, `rc` is `raw v2.0.1-rc.1`, `two-parts` `raw v2.0`, `leading-zero` `raw v2.01.0`, `space` `raw 'v2.0.1 '`, `crlf` `raw "$(printf 'v2.0.1\r')"`; add `no-v` (`raw 2.0.1`, F1), `bom` (`VERSION` starting with the bytes EF BB BF, F1) and `two-lines` (`printf 'v2.0.1\nv2.0.2\n'`, F1).
   - Drop `no-changelog`. Add:
 
@@ -1342,7 +1347,7 @@ func TestReleaseScripts(t *testing.T)
   | `lock-newer-patch` | `LOCK=v2.0.9 bump v2.0.1; merge_main` | 0, `P`, empty (PATCH numbers are independent) |
   | `lock-missing` | remove `console.lock`, commit; `merge_main` | 1, empty, `console.lock does not pin a release` |
 
-  `publish.test.sh` is the console's (Task 4 Step 1) with `stage` making the files of the server's `release_assets v2.0.1` and `after` = `false true <that count>`.
+  `publish.test.sh` is the console's (Task 4 Step 1; `/home/ntt/Desktop/workplace/osv2-m6r-console/scripts/release/publish.test.sh`) with `stage` making the files of the server's `release_assets v2.0.1` and `after` = `false true <that count>`.
 
 - [ ] **Step 2: Run them and see them fail.**
 
@@ -1397,7 +1402,7 @@ sh scripts/release/archives.sh TAG STAGE DIST
 
 sh scripts/release/notes.sh TAG
   stdout: R-RL8's server notes, read from internal/console/console.lock (version and sha256),
-          scripts/release/platforms.txt (the names) and scripts/ffmpeg-dev.sh (the lines release= and asset=)
+          scripts/release/platforms.txt (the names) and scripts/ffmpeg-dev.sh (the line release=, and both asset= lines, which sit tab-indented in a case on the architecture: each is printed with its arch, amd64 and arm64)
 
 sh scripts/release/build.sh --compile-only
   compiles every line of platforms.txt with CGO_ENABLED=0 to /dev/null; prints "ok <name>" per platform;
@@ -1431,7 +1436,7 @@ sh scripts/release/build.sh TAG OUT BUNDLES
   | `deterministic` | run again into `$T/d2`, after `touch` on every staged file | the sha256 of each of the three files is equal in `d1` and `d2` |
   | `no-epoch` | without `SOURCE_DATE_EPOCH` | exit 1, `release: SOURCE_DATE_EPOCH is not set` |
   | `symlink` | a symlink in the stage | exit 1, `release: the stage holds a symlink or a special file` |
-  | `notes` | `notes.sh v2.0.1` in a directory holding a fixture lock (`version v2.0.0`, `sha256 <64 × b>`), a two-line `platforms.txt` and an `ffmpeg-dev.sh` fixture with `release=autobuild-X` | stdout holds `Open Streamer v2.0.1`, `console v2.0.0`, 64 `b`, `autobuild-X`, `sha256sum -c`, and the sentence that only `linux-amd64` and `linux-arm64` carry the transcoder |
+  | `notes` | `notes.sh v2.0.1` in a directory holding a fixture lock (`version v2.0.0`, `sha256 <64 × b>`), a two-line `platforms.txt` and an `ffmpeg-dev.sh` fixture with `release=autobuild-X` and a `case` whose `amd64)` and `arm64)` branches each hold a tab-indented `asset=` line (`asset=ff-amd64.tar.xz`, `asset=ff-arm64.tar.xz`) | stdout holds `Open Streamer v2.0.1`, `console v2.0.0`, 64 `b`, `autobuild-X`, `ff-amd64.tar.xz` beside `amd64` and `ff-arm64.tar.xz` beside `arm64`, `sha256sum -c`, and the sentence that only `linux-amd64` and `linux-arm64` carry the transcoder |
   | `build-bad-tag` | `build.sh v2.0 "$T/o" "$T/b"` | exit 1, F1's message; `$T/o` not created |
   | `build-no-bundle` | `build.sh v2.0.1 "$T/o" "$T/empty"` | exit 1, `release: a transcoder bundle is missing`, before any `go build` (the test puts a `go` that exits 99 first on PATH and asserts it was not run) |
 
@@ -1524,11 +1529,16 @@ func TestReleaseTriggers(t *testing.T)
 // onto an older commit runs that commit's files, R-RL13.)
 func TestNoTagTrigger(t *testing.T)
 // TestReleasePermissions: release.yml's top permissions are exactly {contents: read}; the only job with a
-// permissions key is publish, with exactly {contents: write}. promoted.yml and release-gate.yml: {contents: read}, no job override.
+// permissions key is publish, with exactly {contents: write}. release-gate.yml: {contents: read}, no job override.
+// promoted.yml: top {contents: read}; the one job that may have a permissions key is a job named docs (M6c's),
+// with exactly {contents: read, pages: write, id-token: write}; check has none. No job in any of the three files
+// other than promoted.yml's docs holds pages or id-token, and no job anywhere in promoted.yml holds contents: write.
+// Today promoted.yml has no docs job, so its exemption is tested with a fixture YAML in the test itself (one docs job
+// with those three permissions passes; the same job with contents: write, or a job named other with pages: write, fails).
 func TestReleasePermissions(t *testing.T)
 // TestReleaseConcurrency: the group is "${{ github.event_name == 'push' && 'release' || 'rehearsal' }}" and cancel-in-progress is false.
 func TestReleaseConcurrency(t *testing.T)
-// TestPublishJob: if is "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo == 'false' || needs.build.result == 'success') }}";
+// TestPublishJob: if is "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo != 'true' || needs.build.result == 'success') }}";
 // exactly one step has run, and it is `sh scripts/release/publish.sh "$RUNNER_TEMP/release"`, with env
 // RELEASE_TODO "${{ needs.plan.outputs.todo }}"; the download-artifact step has if
 // "needs.plan.outputs.todo == 'true'"; the checkout step has sparse-checkout "scripts/release" and
@@ -1675,7 +1685,7 @@ jobs:
   # release, and fails if it has none, so such a run is never green and silent.
   publish:
     needs: [plan, build]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo == 'false' || needs.build.result == 'success') }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/release' && needs.plan.result == 'success' && (needs.plan.outputs.todo != 'true' || needs.build.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1824,14 +1834,15 @@ git commit -m "ci(release): the release, gate and promoted workflows; a release 
   2. In a pull request into `main`: edit `VERSION`. To embed a newer console, pin it in the same pull request (`make console-sync VERSION=… SHA256=…`); a console pre-release can be pinned.
   3. Open a pull request from `main` into `release`, titled `Release vX.Y.Z`. `release-gate` must be green. Never click "Update branch" on it.
   4. Merge it with "Create a merge commit". Work on `main` can go on meanwhile: the release is cut from the merge commit, whatever is merged into `main` during the run.
-  5. About 45 minutes later (the whole CI without `coverage`, then the build of every platform) the Releases page shows `vX.Y.Z` as a pre-release: one archive per platform and `SHA256SUMS`. It is public; "Latest" has not moved. The tag is on the merge commit on `release`, not on `main`.
+  5. About 45 to 70 minutes later (the whole CI without `coverage`, then the build of every platform) the Releases page shows `vX.Y.Z` as a pre-release: one archive per platform and `SHA256SUMS`. It is public; "Latest" has not moved. The tag is on the merge commit on `release`, not on `main`.
   6. Try it with the console. Then promote the console first if it is still a pre-release, then the server: Edit, clear "Set as a pre-release", tick "Set as the latest release", Update. The `Promoted` workflow checks it.
   7. A bad candidate: delete the release (without `--cleanup-tag`: the tag ruleset refuses the tag's deletion), keep the tag, fix on `main`, release the next PATCH. Once immutable releases are on, that number can never be used again on GitHub either.
   - A paragraph **"Never push a `v*` tag by hand."** The release run makes the tag. A tag pushed by hand onto a v1 commit starts v1's release workflow, which that commit still carries, and publishes a v1 build as a full release. Before any `git push --tags`, check `git tag -l 'v*'` against `git ls-remote --tags origin`.
   - A paragraph **"`GitHub refused the release`"**: what it means (GitHub answered 404 or 403 to the release run's own token; it does that only for a commit that no branch reaches, so it is not expected here), that nothing was published and the number is free, and what to do ("Re-run failed jobs" once; if it is refused again, report it).
   - A paragraph **"A run that fails with `tagged at this commit but has no release`"**: the commit carries the version's tag but no public release (a withdrawn candidate, or a tag pushed by hand); nothing is published again; bump and release the next PATCH.
   - A table "What each archive holds and where it was tested" (R-RL7's two tables, shortened).
-  - The table "When something goes wrong": R-RL11, all seventeen rows.
+  - The table "When something goes wrong": R-RL11, all eighteen rows.
+  - One sentence: **do not draft a release for a version by hand** in the Releases page: the release run deletes every draft of its tag before it publishes (P8); edit the notes after publication instead.
   - "A rehearsal": Actions → Release → Run workflow publishes nothing.
   - One sentence on development builds: `make openstreamer` prints `vX.Y.Z-dev+<commit>`.
   - One sentence on the shared scripts: `lib.sh`, `plan.sh`, `publish.sh`, `fake-gh.sh` and `testlib.sh` are the console repository's, byte for byte; a change is made there first, with `shared.sha256`, and copied here.
@@ -1842,8 +1853,8 @@ git commit -m "ci(release): the release, gate and promoted workflows; a release 
 
 - [ ] **Step 4: Check.**
 
-  Run: `make test` (the README tests of `internal/events` and others read it) `&& make lint && grep -c 'GitHub refused the release' README.md && grep -c 'has no release' README.md && grep -c 'by hand' README.md CLAUDE.md; grep -ci 'merge nothing' README.md`
-  Expected: pass; every count is at least 1, except the last, which is 0 (no freeze of `main`).
+  Run: `make test` (the README tests of `internal/events` and others read it) `&& make lint && grep -c 'GitHub refused the release' README.md && grep -c 'has no release' README.md && grep -c 'by hand' README.md CLAUDE.md && grep -c 'skip ci' README.md`
+  Expected: pass; every count is at least 1.
 
 - [ ] **Step 5: Commit.**
 
@@ -1859,17 +1870,17 @@ git commit -m "docs: releasing the server through the release branch"
 **Files:** none new.
 
 **Interfaces:**
-- Consumes: the console branch `m6r/release-flow` (Tasks 2 to 6) and the server branch `m6r/impl` (Tasks 7 to 11), both local.
+- Consumes: the console branch `m6r/release-flow` (Tasks 2 to 6) in `/home/ntt/Desktop/workplace/osv2-m6r-console` and the server branch `m6r/impl` (Tasks 7 to 11) in `/home/ntt/Desktop/workplace/osv2-m6r`, both local.
 - Produces: two pull requests.
 
 - [ ] **Step 1: The shared files are equal.**
 
-  Run: `for f in lib.sh plan.sh publish.sh fake-gh.sh testlib.sh shared.sha256 shared.test.sh; do cmp <console>/scripts/release/$f <server>/scripts/release/$f || echo "DIFFERS $f"; done`, and `sh scripts/release/shared.test.sh` in each checkout.
+  Run: `for f in lib.sh plan.sh publish.sh fake-gh.sh testlib.sh shared.sha256 shared.test.sh; do cmp /home/ntt/Desktop/workplace/osv2-m6r-console/scripts/release/$f /home/ntt/Desktop/workplace/osv2-m6r/scripts/release/$f || echo "DIFFERS $f"; done`, and `sh scripts/release/shared.test.sh` in each checkout.
   Expected: no output from the loop; both tests pass. A difference is fixed in the console's copy first, then copied. After this step drift is caught in each repo by its own `shared.test.sh`, on every pull request.
 
-- [ ] **Step 2: The console's gate.** `npm run ci` and `OSV2_SERVER_DIR=<server checkout> npm run e2e:local`. Expected: both exit 0.
+- [ ] **Step 2: The console's gate.** `npm run ci` and `OSV2_SERVER_DIR=/home/ntt/Desktop/workplace/osv2-m6r npm run e2e:local`. Expected: both exit 0.
 
-- [ ] **Step 3: The server's gate.** With the `osv2-mtx-m2c` container running: `sh /home/ntt/Desktop/workplace/open-streamer-rebuild/.superpowers/scripts/gate.sh <the m6r/impl worktree> <an output folder in the scratch folder>` (cover, covercheck, the pinned toolchain, lint, vet for Linux, Windows and macOS, tidy, gosrt, the transcoder tests, the CI peers). Expected: every line of `summary` ends in `rc=0`; `cover.log` lists `internal/release` as `ok`.
+- [ ] **Step 3: The server's gate.** With the `osv2-mtx-m2c` container running: `sh /home/ntt/Desktop/workplace/open-streamer-rebuild/.superpowers/scripts/gate.sh /home/ntt/Desktop/workplace/osv2-m6r <an output folder in the scratch folder>` (cover, covercheck, the pinned toolchain, lint, vet for Linux, Windows and macOS, tidy, gosrt, the transcoder tests, the CI peers). Expected: every line of `summary` ends in `rc=0`; `cover.log` lists `internal/release` as `ok`.
 
 - [ ] **Step 4: No secret, no path.**
 
@@ -1938,7 +1949,12 @@ gh api -X POST repos/ntt0601zcoder/open-streamer-console/rulesets --input releas
   Expected: `release branch active`; `deletion non_fast_forward pull_request required_status_checks`; `gh api repos/ntt0601zcoder/open-streamer-console/rulesets/<id> --jq .current_user_can_bypass` prints `never` (as in the trial); `release` still names `18a73ec`. The `main` protection is unchanged (`verify`, `e2e`, `go`).
 
 - [ ] **Step 5: One rehearsal.** `gh workflow run release.yml -R ntt0601zcoder/open-streamer-console --ref main`.
-  Expected: `plan`, `ci` (three jobs), `build` and `rehearse` green; `publish` skipped. The log of `rehearse` holds three lines: `dry run: a real run would stop: release has moved on from this commit: nothing is published`, `dry run: a real run would stop: v2.0.0 is already tagged at another commit` (the old `v2.0.0` still names `18a73ec`), and `dry run: would publish v2.0.0 at <the dispatched sha> with 6 assets`. It holds no line about drafts (its token cannot see them, facts §T7) and no `already public`: that exit needs the tag at the commit of the run. No release and no tag were created: `gh release list` and `git ls-remote --tags` are as before. `main`'s own CI may run at the same time: the two are in different groups (Task 5 Step 5).
+  Expected: `plan`, `ci` (three jobs), `build` and `rehearse` green; `publish` skipped. The log of `rehearse` holds three lines: `dry run: a real run would stop: release has moved on from this commit: nothing is published`, `dry run: a real run would stop: v2.0.0 is already tagged at another commit` (the old `v2.0.0` is an annotated tag, object `4ff1abb`, pointing at `18a73ec`: either way not the dispatched commit), and `dry run: would publish v2.0.0 at <the dispatched sha> with 6 assets`. It holds no line about drafts (its token cannot see them, facts §T7) and no `already public`: that exit needs the tag at the commit of the run. No release and no tag were created: `gh release list` and `git ls-remote --tags` are as before. `main`'s own CI may run at the same time: the two are in different groups (Task 5 Step 5).
+
+- [ ] **Step 6 (optional; stop point S2a): try `publish`'s `if` on the scratch repository first.** The condition of R-RL4 is first run on a real repository in Task 14 Step 8, after the deletion. The scratch repository `release-flow-scratch` still exists (Q6), so it can be tried there first. Ask the user (D8 allows the scratch repository; nothing touches the two real repositories). Skip this step if the user declines; Task 14 Step 8 still tries the condition.
+  - In the scratch `main`, change the miniature's `publish` job: its `if` becomes R-RL4's expression exactly, and its one step, when `needs.plan.outputs.todo != 'true'`, prints `check mode todo=<the value>` and exits 0 without calling `gh` (the miniature's own script would try to create the release again); otherwise it publishes as before. Merge it into `main`, then into `release` with `VERSION` bumped, and let that run publish.
+  - Then `gh run rerun <that run>` ("Re-run all jobs").
+  - Expected: `plan` prints `todo=false`; `ci` and `build` are skipped; `publish` runs and prints `check mode todo=false`; the run is green; the releases and tags are as before. If `publish` was skipped, R-RL4's condition does not work on GitHub: stop, report, and the plan goes back to its writer before Task 14.
 
 ---
 
@@ -1955,17 +1971,17 @@ gh api -X POST repos/ntt0601zcoder/open-streamer-console/rulesets --input releas
 
 **Why one step:** from the deletion until the server's re-pin is on `rebuild`, `console-embed` fails on every server pull request and on PR #53, because the pinned URL answers 404 and then serves other bytes. Every open server branch must take the re-pin from `rebuild` afterwards.
 
-**The red window** opens at Step 4 (the deletion) and closes when Step 7's re-pin is merged into `rebuild`: about 45 minutes when all goes well (10 for the console's run, up to 5 for the URL to serve the new bytes, 35 for the re-pin's CI). No question to the user waits inside it: everything is asked at Step 1.
+**The red window** opens at Step 4 (the deletion) and closes when Step 7's re-pin is merged into `rebuild`: about 50 to 75 minutes when all goes well (10 for the console's run, up to 5 for the URL to serve the new bytes, 35 to 60 for the re-pin's CI, which took 24 to 45 minutes on `rebuild` lately). No question to the user waits inside it: everything is asked at Step 1, including who clicks Merge in Step 5 (by default the controller, under S3's yes; Q5).
 
 **No freeze of the console's `main`.** Merges into `main` during the release run do not stop it (T1b, T1c, facts §T14). What must hold is narrower: the release pull request merges the commit that Step 3's pre-flight tested; Step 5 checks it.
 
-**The order of the two settings.** Every deletion and re-creation of `v2.0.0` in this task, the restore and the go-back included, happens while immutable releases are **off** in the console (Step 3 checks it; S6 turns them on only in Task 15): with them on, a deleted `v2.0.0` could never be created again (T10). Tag ruleset A is created only in Step 6, after the new `v2.0.0` exists: with A active, the deletion of Step 4 would delete the release and fail on the tag (T4).
+**The order of the two settings.** Every deletion and re-creation of `v2.0.0` in this task, the restore and the go-back included, happens while immutable releases are **off** in the console (Step 3 checks it; S6 turns them on only in Task 15): with them on, a deleted `v2.0.0` could never be created again (T10). Tag ruleset A is created only in Step 8, after the re-pin is merged: with A active, the deletion of Step 4, the restore's checks and the go-back's tag deletion would each fail on the tag (T4). There is no reason to create it earlier: between Step 6 and Step 8 the only tag at risk is the new `v2.0.0`, and nothing in this task moves or deletes it unless the go-back is chosen.
 
 **The abort rule.** Stop trying and restore the old release when one of these is true:
 - two attempts of the `Release` run on `release` have failed (a first run and a re-run count as two), or
 - 60 minutes have passed since Step 4 and no pre-release `v2.0.0` is published.
 
-The restore, after checking that `git ls-remote --tags https://github.com/ntt0601zcoder/open-streamer-console.git v2.0.0` prints nothing (a tag there means stop and ask the user). Ruleset A does not exist yet when the abort rule applies (Step 6 creates it only after a published `v2.0.0`), so no ruleset is touched:
+The restore, after checking that `git ls-remote --tags https://github.com/ntt0601zcoder/open-streamer-console.git v2.0.0` prints nothing (a tag there means stop and ask the user). Ruleset A does not exist yet when the abort rule applies (Step 8 creates it only after the re-pin is merged), so no ruleset is touched:
 
 ```bash
 gh release create v2.0.0 -R ntt0601zcoder/open-streamer-console \
@@ -1976,19 +1992,19 @@ gh release create v2.0.0 -R ntt0601zcoder/open-streamer-console \
 - It runs with the user's token, which Step 3 checks holds `repo` and `workflow`, the scopes the trial's owner actions used. GitHub's workflow-file rule is not expected to bite: `18a73ec` is on `main` and `release`, and the rule needs a commit no branch reaches (facts §T1c).
 - It makes the tag with the user's token, and `18a73ec` carries the tag-triggered `release.yml`; an owner's tag starts such a workflow (facts §Item 4, shown for `git push`; for a tag made through the release API it was not tried). If an old `Release` run starts there, cancel it at once (`gh run list -R ntt0601zcoder/open-streamer-console --workflow release.yml --event push --limit 1`, then `gh run cancel <id>`). Left alone it would fail at its last step, because the release exists already.
 - Expected afterwards: a full release with six files; a fresh download of the tarball has the sha256 `a73e220409e0f464a87c2e7e857c089d1fd2bc5d2d982ae9a0f4631fd8a0c2db`, checked as in Step 7 (retry every 30 s for up to 5 minutes, because the URL may still serve the bytes of the deleted state, T11); a re-run of `console-embed` on a server pull request is green.
-- Then stop and report to the user. `release` keeps whatever merge commit it has. A later attempt is a new S3.
+- Then stop and report to the user. `release` keeps whatever merge commit it has. A later attempt is a new S3, and a pull request `main` → `release` cannot be opened while `main` has no commit that `release` lacks. So the later attempt is either "Re-run all jobs" of the run at the head of `release`, after the restored `v2.0.0` is deleted again as in Step 4 (`plan` then finds no tag and publishes that merge commit), or, when a fix is needed, a new commit on `main` and a new release pull request.
 
-**If the pre-release is published but the re-pin's CI is red because of the new console** (Step 7), the 60 minutes do not apply. Stop and ask the user, offering: fix forward (the console's `v2.0.1` through the flow, pinned instead; about an hour more of red), or go back. Going back deletes the new `v2.0.0` and its tag, then runs the restore above. Ruleset A is active by then and refuses the tag's deletion (T4), so the go-back disables it for that one call and enables it right after (`gh api -X PUT repos/ntt0601zcoder/open-streamer-console/rulesets/<id> -f enforcement=disabled`, then `-f enforcement=active`); immutable releases are still off, so `v2.0.0` can be created again. Step 3's pair test exists to make this case unlikely.
+**If the pre-release is published but the re-pin's CI is red because of the new console** (Step 7), the 60 minutes do not apply. Stop and ask the user, offering: fix forward (the console's `v2.0.1` through the flow, pinned instead; about an hour more of red), or go back. Going back deletes the new `v2.0.0` and its tag (`gh release delete v2.0.0 --cleanup-tag --yes`), then runs the restore above. Ruleset A does not exist yet (Step 8 creates it only after the re-pin is merged), so no ruleset is touched; immutable releases are still off, so `v2.0.0` can be created again. Step 3's pair test exists to make this case unlikely.
 
-- [ ] **Step 1 (stop point S3):** ask the user, naming every act of Steps 2 to 8, the red window and its length, the abort rule with its restore and the go-back, and showing the JSON of the tag ruleset that Step 6 will create.
+- [ ] **Step 1 (stop point S3):** ask the user, naming every act of Steps 2 to 8, the red window and its length, the abort rule with its restore (and the `gh run cancel` of the old `Release` run the restored tag may start) and the go-back, and showing the JSON of the tag ruleset that Step 8 will create. The question also asks who clicks Merge in Step 5: by default the controller runs `gh pr merge --merge` under this yes, because the abort clock runs from Step 4; if the user wants to click, the controller confirms the user is present just before Step 4.
 
-- [ ] **Step 2: The changelog.** In a PR into the console's `main`: move every entry under `## Unreleased` into `## v2.0.0`, set that heading's date to today, leave an empty `## Unreleased`. `package.json` stays `2.0.0`. Merge when `verify`, `go` and `e2e` are green. Nothing is deleted before this is merged.
+- [ ] **Step 2: The changelog.** First, before anything is written: **the token can restore**: `gh api -i user 2>/dev/null | grep -i '^x-oauth-scopes:'` lists `repo` and `workflow` (the line holds scope names only, no token). A missing scope stops the task here, before any merge. Then, in a PR into the console's `main`: move every entry under `## Unreleased` into `## v2.0.0`, set that heading's date to today, leave an empty `## Unreleased`. `package.json` stays `2.0.0`. Merge when `verify`, `go` and `e2e` are green. Nothing is deleted before this is merged.
 
 - [ ] **Step 3: Pre-flight. Nothing is deleted yet; a failure of any line stops the task here.**
   - **`main` is green:** `gh run list -R ntt0601zcoder/open-streamer-console --branch main --workflow ci.yml --limit 1 --json conclusion,headSha` prints `success` at `main`'s head. Write that sha down: Step 5 compares it.
+  - **The server's `rebuild` is green:** `gh run list -R ntt0601zcoder/open-streamer --branch rebuild --limit 3 --json conclusion` shows the newest finished run `success`; a red `rebuild` would turn Step 7's re-pin into a long red window.
   - **Immutable releases are off:** `gh api repos/ntt0601zcoder/open-streamer-console/immutable-releases --jq .enabled` prints `false`.
   - **No tag ruleset exists:** `gh api repos/ntt0601zcoder/open-streamer-console/rulesets --jq '[.[] | select(.target == "tag")] | length'` prints `0`.
-  - **The token can restore:** `gh api -i user 2>/dev/null | grep -i '^x-oauth-scopes:'` lists `repo` and `workflow` (the line holds scope names only, no token).
   - **The old release is saved:**
 
     ```bash
@@ -2016,9 +2032,9 @@ gh api repos/ntt0601zcoder/open-streamer-console/releases/latest --jq .tag_name
 
   Expected: the `ls-remote` prints nothing; Latest is `v1.1.0`, the v1 console (T15 shown; if it still names `v2.0.0`, read it again after 10 seconds, as Latest lagged a few seconds in the trial). Note the time: the abort rule's 60 minutes start now.
 
-- [ ] **Step 5: The release pull request.** First: `gh api repos/ntt0601zcoder/open-streamer-console/git/ref/heads/main --jq .object.sha` equals the sha written down in Step 3. If `main` moved, repeat Step 3's last two lines on the new head first. Then `gh pr create -R ntt0601zcoder/open-streamer-console --base release --head main --title "Release v2.0.0" --body "The first release cut by the release branch."` Wait for `release-gate`. **The user merges it** with "Create a merge commit" (or the controller runs `gh pr merge --merge` on the user's word).
+- [ ] **Step 5: The release pull request.** First: `gh api repos/ntt0601zcoder/open-streamer-console/git/ref/heads/main --jq .object.sha` equals the sha written down in Step 3. If `main` moved, repeat Step 3's last two lines on the new head first. Then `gh pr create -R ntt0601zcoder/open-streamer-console --base release --head main --title "Release v2.0.0" --body "The first release cut by the release branch."` Wait for `release-gate`. Merge it with "Create a merge commit": the controller runs `gh pr merge --merge` under S3's yes, unless the user chose to click (Step 1).
 
-- [ ] **Step 6: Watch the run, then the tag ruleset.** `gh run watch` on the `Release` run of `release`.
+- [ ] **Step 6: Watch the run.** `gh run watch` on the `Release` run of `release`.
   Expected: four jobs green, `rehearse` skipped. A failed attempt counts towards the abort rule; `GitHub refused the release` is R-RL11 row 7. Then:
 
 ```bash
@@ -2031,7 +2047,32 @@ git -C /home/ntt/Desktop/workplace/open-streamer-console rev-parse 'v2.0.0^{comm
 
   Expected: `true false 6`; the tag names the head of `release`; after the fetch the local tag names the same commit, so no local clone holds the old `v2.0.0` any more. Latest is as Step 4 left it until Task 15.
 
-  Now create the tag ruleset, **variant A** (T4 shown; T17 refuted, so no variant restricts creation), from `release-tags.json`, and read it back:
+- [ ] **Step 7: Re-pin the server,** on a branch off `rebuild`. The sha256 comes from the run's own `SHA256SUMS` (the artifact `release`), never from the release's URL, which may serve the deleted release's bytes for about a minute (T11). The public tarball is then downloaded until it matches, 30 s apart, for up to 5 minutes:
+
+```bash
+run=$(gh run list -R ntt0601zcoder/open-streamer-console --workflow release.yml --branch release --event push \
+  --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$run" -R ntt0601zcoder/open-streamer-console -n release -D <scratch>/rel
+sum=$(awk '$2 == "open-streamer-console-v2.0.0-site.tar.gz" { print $1 }' <scratch>/rel/dist/SHA256SUMS)
+[ -n "$sum" ]                                                                     # the artifact names the tarball
+[ "$sum" != a73e220409e0f464a87c2e7e857c089d1fd2bc5d2d982ae9a0f4631fd8a0c2db ]   # not the old tarball
+url=https://github.com/ntt0601zcoder/open-streamer-console/releases/download/v2.0.0
+ok=no
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  got=$(curl -fsSL "$url/open-streamer-console-v2.0.0-site.tar.gz" | sha256sum | cut -d' ' -f1)
+  pub=$(curl -fsSL "$url/SHA256SUMS" | awk '$2 == "open-streamer-console-v2.0.0-site.tar.gz" { print $1 }')
+  if [ "$got" = "$sum" ] && [ "$pub" = "$sum" ]; then ok=yes; break; fi
+  sleep 30
+done
+[ "$ok" = yes ]
+make console-sync VERSION=v2.0.0 SHA256="$sum"
+make console-check && go test ./internal/console/
+```
+
+  Expected: the loop ends with `ok=yes` (a stale answer only delays it; after 5 minutes stop and report, as the URL then serves something other than what the run built); `console-sync`, which downloads the tarball again and checks it against `$sum`, passes; `console.lock`'s `sha256` and `tree` changed, its `version` and `url` did not; both commands pass. Commit `internal/console/`, open the PR into `rebuild`, wait for every check (`console-embed` and `console-smoke` prove the pin), merge. A `console-embed` sha256 mismatch in the first minutes may be another download-cache edge still serving the old bytes (T11): re-run that job once before treating it as a defect. The red window closes here.
+
+- [ ] **Step 8: The tag ruleset, `publish`'s check mode, and the ledger.**
+  - **The tag ruleset, variant A** (T4 shown; T17 refuted, so no variant restricts creation), now that the re-pin is merged and no step of this task deletes a tag any more. From `release-tags.json`, then read it back:
 
 ```json
 {
@@ -2050,32 +2091,7 @@ gh api repos/ntt0601zcoder/open-streamer-console/rulesets --jq '.[] | "\(.name) 
 ```
 
   Expected: `release tags tag active` beside `release branch branch active`; the ruleset's `current_user_can_bypass` is `never`. From now on no `v*` tag of the console can be deleted or moved, by the owner either, without disabling this ruleset for that call. The release run still creates its tags (T4).
-
-- [ ] **Step 7: Re-pin the server,** on a branch off `rebuild`. The sha256 comes from the run's own `SHA256SUMS` (the artifact `release`), never from the release's URL, which may serve the deleted release's bytes for about a minute (T11). The public tarball is then downloaded until it matches, 30 s apart, for up to 5 minutes:
-
-```bash
-run=$(gh run list -R ntt0601zcoder/open-streamer-console --workflow release.yml --branch release --event push \
-  --limit 1 --json databaseId --jq '.[0].databaseId')
-gh run download "$run" -R ntt0601zcoder/open-streamer-console -n release -D <scratch>/rel
-sum=$(awk '$2 == "open-streamer-console-v2.0.0-site.tar.gz" { print $1 }' <scratch>/rel/dist/SHA256SUMS)
-[ "$sum" != a73e220409e0f464a87c2e7e857c089d1fd2bc5d2d982ae9a0f4631fd8a0c2db ]   # not the old tarball
-url=https://github.com/ntt0601zcoder/open-streamer-console/releases/download/v2.0.0
-ok=no
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  got=$(curl -fsSL "$url/open-streamer-console-v2.0.0-site.tar.gz" | sha256sum | cut -d' ' -f1)
-  pub=$(curl -fsSL "$url/SHA256SUMS" | awk '$2 == "open-streamer-console-v2.0.0-site.tar.gz" { print $1 }')
-  if [ "$got" = "$sum" ] && [ "$pub" = "$sum" ]; then ok=yes; break; fi
-  sleep 30
-done
-[ "$ok" = yes ]
-make console-sync VERSION=v2.0.0 SHA256="$sum"
-make console-check && go test ./internal/console/
-```
-
-  Expected: the loop ends with `ok=yes` (a stale answer only delays it; after 5 minutes stop and report, as the URL then serves something other than what the run built); `console-sync`, which downloads the tarball again and checks it against `$sum`, passes; `console.lock`'s `sha256` and `tree` changed, its `version` and `url` did not; both commands pass. Commit `internal/console/`, open the PR into `rebuild`, wait for every check (`console-embed` and `console-smoke` prove the pin), merge. The red window closes here.
-
-- [ ] **Step 8: Try `publish`'s check mode, and tell the ledger.**
-  - "Re-run all jobs" of Step 6's run (`gh run rerun <run>` with the id of Step 7): `plan` answers `v2.0.0 is already tagged at this commit: nothing to do`, `ci` and `build` are skipped, `publish` runs and logs `release: v2.0.0 is already public: nothing to do`, and the run is green. `gh release view v2.0.0` and `git ls-remote --tags` are unchanged. This is the first run on GitHub of the `publish` job's `if` with `!cancelled()` (R-RL4); if `publish` was skipped instead, the rule of R-RL4 does not hold on GitHub: stop and report before Task 15.
+  - "Re-run all jobs" of Step 6's run: `gh run rerun <run>` with the id of Step 7, **without** `--failed` (`gh run rerun` alone is "Re-run all jobs"; `--failed` would re-run nothing, as no job failed): `plan` answers `v2.0.0 is already tagged at this commit: nothing to do`, `ci` and `build` are skipped, `publish` runs and logs `release: v2.0.0 is already public: nothing to do`, and the run is green. `gh release view v2.0.0` and `git ls-remote --tags` are unchanged. This is the first run on GitHub of the `publish` job's `if` with `!cancelled()` (R-RL4); if `publish` was skipped instead, the rule of R-RL4 does not hold on GitHub: stop and report before Task 15.
   - Tell the ledger that every open server branch (`m6c/impl`, the fix branches; PR #53's head is `rebuild` itself) needs `rebuild` merged in before its `console-embed` is green again. `<keep>` stays until Task 15 is done, then it is removed.
 
 ---
@@ -2120,7 +2136,7 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
 - Consumes: PR open-streamer#53 merged into `main` (not this plan's act: M7, or the user's earlier decision, Q2); Task 15.
 - Produces: the server's branch `release` at `3543c62be657cd0ca75b3fba6b324e8619936a7c` (the commit `v1.1.0` names, on `main`; at that commit `ci.yml` runs on pull requests only, `release.yml` on tags and by hand, and `builder-image.yml` on pushes to `main` and `native-transcoder`, so creating the branch starts no run); the two rulesets.
 
-- [ ] **Step 1: Precondition.** `gh pr view 53 -R ntt0601zcoder/open-streamer --json state --jq .state` prints `MERGED`; after `git fetch origin`, `git cat-file -e origin/main:VERSION` succeeds and `git show origin/main:.github/workflows/release.yml | grep -c 'tags:'` prints 0 (the file is this plan's, not v1's). Otherwise stop: this wave waits.
+- [ ] **Step 1: Precondition.** `gh pr view 53 -R ntt0601zcoder/open-streamer --json state --jq .state` prints `MERGED`; after `git fetch origin`, `git cat-file -e origin/main:VERSION` succeeds and `! git show origin/main:.github/workflows/release.yml | grep -q 'tags:'` succeeds (the file is this plan's, not v1's; written with `!` and `-q` so that the good case exits 0 under `set -e`). Otherwise stop: this wave waits.
 
 - [ ] **Step 2 (stop point S7):** ask the user. The question names the console's pull request of Step 3 (a push, a pull request and a merge on the console's `main`), the server's branch and the two rulesets with their JSON, and the rehearsal, and shows the commands. Nothing of Steps 3 to 5 runs before the yes.
 
@@ -2128,11 +2144,11 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
 
 - [ ] **Step 4: The branch and the rulesets.** With `repos/ntt0601zcoder/open-streamer` and the sha `3543c62be657cd0ca75b3fba6b324e8619936a7c`:
   - the branch and the ruleset "release branch" as Task 13 Steps 2 to 4;
-  - the ruleset "release tags", variant A, with the JSON of Task 14 Step 6 (T4 shown; T17 refuted). It is created now, before the first v2 tag: the server has no tag to delete first, and from now on `v1.0.0` and `v1.1.0` cannot be deleted or moved either. It does not stop a `v*` tag pushed by hand onto a v1 commit: only the READMEs' rule does (R-RL13).
+  - the ruleset "release tags", variant A, with the JSON of Task 14 Step 8 (T4 shown; T17 refuted). It is created now, before the first v2 tag: the server has no tag to delete first, and from now on `v1.0.0` and `v1.1.0` cannot be deleted or moved either. It does not stop a `v*` tag pushed by hand onto a v1 commit: only the READMEs' rule does (R-RL13).
   - Read both back the same way; confirm `main`'s twelve required checks are unchanged, and that `v1.0.0` and `v1.1.0` still exist.
 
 - [ ] **Step 5: One rehearsal.** `gh workflow run release.yml -R ntt0601zcoder/open-streamer --ref main`.
-  Expected (about 45 minutes): `plan` green; `ci` green with `coverage` skipped; `build` green with the artifact `release` holding 37 archives and `SHA256SUMS`; `publish` skipped; `rehearse` green, its log holding `dry run: a real run would stop: release has moved on from this commit: nothing is published` and ending with `dry run: would publish v2.0.0 at <sha> with 38 assets`. No release, no tag. Note the times of `ci` and `build` in the ledger; if `build` came near its 45 minutes, raise the limit in a pull request before Task 17.
+  Expected (about 45 to 70 minutes): `plan` green; `ci` green with `coverage` skipped; `build` green with the artifact `release` holding 37 archives and `SHA256SUMS`; `publish` skipped; `rehearse` green, its log holding `dry run: a real run would stop: release has moved on from this commit: nothing is published` and ending with `dry run: would publish v2.0.0 at <sha> with 38 assets`. No release, no tag. Note the times of `ci` and `build` in the ledger; if `build` came near its 45 minutes, raise the limit in a pull request before Task 17.
 
 ---
 
@@ -2144,11 +2160,11 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
 - Consumes: Task 16; `main` holds `VERSION` `v2.0.0` and a `console.lock` pinning the console's `v2.0.0` of Task 14.
 - Produces: the server's pre-release `v2.0.0`.
 
-- [ ] **Step 1 (stop point S8):** ask the user. The question names the pull request and its Merge, and says that the run takes about 45 minutes and that merges into the server's `main` meanwhile do not affect it (T1b, T1c).
+- [ ] **Step 1 (stop point S8):** ask the user. The question names the pull request and its Merge, and says that the run takes about 45 to 70 minutes and that merges into the server's `main` meanwhile do not affect it (T1b, T1c).
 
-- [ ] **Step 2: The release pull request.** First check that `main` is green: `gh run list -R ntt0601zcoder/open-streamer --branch main --limit 5` shows its newest finished run `success`. Then `gh pr create -R ntt0601zcoder/open-streamer --base release --head main --title "Release v2.0.0" --body "The first v2 release."` Its diff is the whole of v2 against v1.1.0. Wait for `release-gate`. **The user merges it** with "Create a merge commit".
+- [ ] **Step 2: The release pull request.** First check that `main` is green: `gh run list -R ntt0601zcoder/open-streamer --branch main --limit 5` shows its newest finished run `success` (3 of 8 recent server runs failed, so a red `main` is a real possibility; fix or re-run first). Then `gh pr create -R ntt0601zcoder/open-streamer --base release --head main --title "Release v2.0.0" --body "The first v2 release."` Its diff is the whole of v2 against v1.1.0. Wait for `release-gate`. **The user merges it** with "Create a merge commit".
 
-- [ ] **Step 3: Watch the run** (about 45 minutes). A flake in `ci` is re-run with "Re-run failed jobs". If `publish` ends with `GitHub refused the release`, nothing is public: follow R-RL11 row 7 (not expected, T1c), and report to the user before anything more.
+- [ ] **Step 3: Watch the run** (about 45 to 70 minutes). A flake in `ci` is re-run with "Re-run failed jobs". If `publish` ends with `GitHub refused the release`, nothing is public: follow R-RL11 row 7 (not expected, T1c), and report to the user before anything more.
   Expected afterwards: `gh release view v2.0.0 -R ntt0601zcoder/open-streamer --json isPrerelease,isDraft,assets --jq '"\(.isPrerelease) \(.isDraft) \(.assets | length)"'` prints `true false 38`; Latest is still `v1.1.0`; v1's old workflows started no run.
 
 - [ ] **Step 4: Try one archive.** Download `open-streamer-v2.0.0-linux-amd64.tar.gz` and `SHA256SUMS` into the scratch folder, `sha256sum -c --ignore-missing SHA256SUMS`, unpack, run `./openstreamer -version` (expected: `v2.0.0`) and `./ostranscoder -version`.
@@ -2182,6 +2198,9 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
   - **No job may create, edit or delete a release with `GITHUB_TOKEN`,** in `docs.yml`, in `promoted.yml` or anywhere else. This is a policy (R-RL9), not a GitHub limit: the token could promote (facts §T1c), but promotion is the user's act, and a promotion by the token starts no `released` event (facts §Item 3), so the docs would not follow. A docs job reads releases and writes Pages, nothing more.
   - `docs.yml` must have no `push: tags` trigger: a tag made by the release run starts no workflow, a candidate must not be published as docs, and `TestNoTagTrigger` (Task 10) fails on one.
   - The per-release publish attaches to `promoted.yml`: a job `docs` with `needs: check` that calls `docs.yml` through `workflow_call` with `needs.check.outputs.tag`. Its push trigger for the development docs stays.
+  - **Its permissions are already allowed.** `docs.yml` declares `pages: write` and `id-token: write` (M6c plan, R-DC7), so the calling job needs a job-level `permissions`. `TestReleasePermissions` (Task 10) allows exactly that to one job, the job named `docs` in `promoted.yml`, with exactly `{contents: read, pages: write, id-token: write}`; any other job holding `pages` or `id-token`, or `docs` holding `contents: write`, fails the test. M6c does not change the test; it names its job `docs`.
+  - **Controller action before M6c's Tasks 10 and 21 run:** revise the M6c plan (R-DC7, Task 10 Step 5, Task 21) to this hand-over. As written, its Task 10 Step 5 adds `push: tags: ['v*']` to `docs.yml`, which `TestNoTagTrigger` refuses, and it says `release.yml` runs on `v*` tags.
+  - **Merge order into `rebuild`.** `m6c/impl` is under way and merges first; `m6r/impl` then merges `rebuild` in and resolves `ci.yml` and `README.md` (M6r's edits there are small: Tasks 9 to 11). If `m6r/impl` is ready first, it merges first and `m6c/impl` takes it the same way; either way the second branch's CI runs both sets of tests, so a conflict between `docs.yml` and `TestNoTagTrigger` or `TestReleasePermissions` shows there.
   - `scripts/docs-pages.sh` must build only **promoted** releases, not every tag of the final form: the list is `gh api "repos/$GH_REPO/releases?per_page=100" --paginate --jq '.[] | select(.draft or .prerelease | not) | .tag_name'`, and `latest/` is `gh api "repos/$GH_REPO/releases/latest" --jq .tag_name`. Tags are on `release`, so its worktrees check out tags, not `main`.
   - **The `github-pages` environment needs a deployment policy for tags `v*`** (already in R-DC7's stop point; now shown, facts §Item 12). A `released` run has `GITHUB_REF=refs/tags/vX.Y.Z` (T8), and by default `github-pages` allows only the branch `main`: the trial's first deploy from a promotion failed with `Tag "v0.1.7" is not allowed to deploy to github-pages due to environment protection rules.` After `gh api -X POST repos/{owner}/{repo}/environments/github-pages/deployment-branch-policies -f name='v*' -f type=tag` it deployed, from `released` and from a dispatch with `--ref vX.Y.Z` alike. M6c's stop point adds this policy, read back, before the first promotion that should publish docs.
   - **A failed Pages deploy is re-run with the dispatch, never with "Re-run failed jobs".** In the trial a deploy failed (`No artifacts named "github-pages" were found`), and its "Re-run failed jobs" failed again with `Multiple artifacts named "github-pages" were unexpectedly found`, the first attempt's artifact (that is `actions/deploy-pages@v5`'s behaviour, facts §Item 12). M6c's procedure says: Actions → Promoted → Run workflow with the tag (`gh workflow run promoted.yml -f tag=vX.Y.Z`), which starts a new run with fresh artifacts.
@@ -2197,9 +2216,9 @@ Each has the default the plan is written on, and what the default costs if it is
 
 - **Q1. When is the console's `v2.0.0` promoted?** *Default:* as soon as the server's re-pin is green on `rebuild` (Task 15), without waiting for the server's own release. Until then the console's Latest is `v1.1.0`, the v1 console. *Cost if wrong:* if a defect of the pair is found later, the console needs `v2.0.1` and the server re-pins, which is the normal path anyway. Waiting instead leaves `/releases/latest` on v1 for as long as M7 takes.
 - **Q2. Does the server's `v2.0.0` wait for M7?** *Default:* yes: it needs PR #53 merged, and `REBUILD_PLAN.md` merges it after the soak. *Cost if wrong:* if the user wants the candidate to be what is soaked, #53 merges first and Tasks 16 and 17 run before the soak; the plan's tasks do not change, only their date.
-- **Q3. The platform list.** *Default:* everything that compiles (R-RL7's table), including targets nobody is known to run. *Cost if wrong:* each unwanted platform is one line of `platforms.txt` and about 7 MB per release; the 37 archives are about 260 MB plus the two transcoder bundles. The list also costs time: every server pull request compiles all 37 in `vet` (15 to 20 minutes, cold each time), and a release run takes about 45 minutes.
+- **Q3. The platform list.** *Default:* everything that compiles (R-RL7's table), including targets nobody is known to run. *Cost if wrong:* each unwanted platform is one line of `platforms.txt` and about 7 MB per release; the 37 archives are about 260 MB plus the two transcoder bundles. The list also costs time: every server pull request compiles all 37 in `vet` (15 to 20 minutes, cold each time), and a release run takes about 45 to 70 minutes.
 - **Q4. The tag is on `release`'s merge commit, not on `main`** (R-RL2). *Default:* accepted, as D1 accepts the merge commit. *Cost if wrong:* see R-RL2.
-- **Q5. Who clicks Merge on a release pull request?** *Default:* the user (D1 names the Merge button); the controller opens the pull request and may run `gh pr merge --merge` only on the user's word each time. *Cost if wrong:* one more message per release.
+- **Q5. Who clicks Merge on a release pull request?** *Default:* the user (D1 names the Merge button); the controller opens the pull request and may run `gh pr merge --merge` only on the user's word each time. **One exception:** in Task 14 the controller merges under S3's yes by default, because the abort clock already runs; S3 asks, and if the user wants to click, the controller confirms the user is present before the deletion. *Cost if wrong:* one more message per release; in Task 14, a needless restore if the user is away.
 - **Q6. The scratch repository afterwards.** *Default:* it is left as it is for the user to delete; the trial did not delete it (that needs a token scope the plan does not ask for). Its state is listed at the end of the facts file (immutable releases on, Pages on, rulesets active). *Cost if wrong:* one stray public repository.
 - **Q9. The abort rule of the console's re-release (Task 14).** *Default:* after two failed runs or 60 minutes without a published `v2.0.0`, the old release is restored from the saved files at `18a73ec`, so the server's CI is green again, and the step stops. *Cost if wrong:* a restore that was not needed costs a second deletion later (a new S3). Not restoring leaves every server pull request red for as long as the fix takes.
 
@@ -2220,7 +2239,7 @@ One line per finding. No finding of either round contradicts a decision of the u
 - **I2 (the trial does not exercise what the plan relies on):** adopted, all eight. (a) T6 (iv) and Task 1 Step 4; (b) T13 and the prints in the miniature jobs; (c) T7 (ii) and the lists inside `publish` and `rehearse`; (d) T1a, recorded in Step 3; (e) T14 and Step 6; (f) T15 and Step 8; (g) T9's verdict is fixed as `not settled` and "tick it" stays; (h) T16 and Step 7.
 - **I3 (T1 contradicts GitHub's documentation):** adopted; superseded at G1 (T1c refuted: the freeze and the READMEs' warning are gone). T1c's assumed behaviour is "refused"; R-RL2 quotes the rule; R-RL11 row 7 is an expected path; both READMEs say not to merge a workflow change into `main` during a run and what `GitHub refused the release` means (Tasks 6 and 11); Tasks 14 and 17 freeze merges into `main`; the M6c hand-over forbids any job that edits a release; R-RL9 says the same of promotion.
 - **I4 (a hand-pushed tag publishes the wrong commit):** adopted; its tag ruleset part superseded at G1 (T17 refuted: variant A only). Stated in R-RL13, R-RL11 row 10, R-RL4 and both READMEs; Task 14 deletes the local tags before the remote one and refreshes them afterwards; T17 tries a tag ruleset that refuses creation, adopted when shown (Task 14 Step 5, Task 16 Step 4, Q8).
-- **I5 (Task 14 has no way back; S4 sits in the red window):** adopted. Task 14 has a pre-flight (the old files saved and checked against `console.lock`, `plan.sh` on a simulated merge, `main` green, the freeze) and an abort rule with the restore command. S4 is folded into S3.
+- **I5 (Task 14 has no way back; S4 sits in the red window):** adopted (the freeze it names superseded at G1). Task 14 has a pre-flight (the old files saved and checked against `console.lock`, `plan.sh` on a simulated merge, `main` green, the freeze) and an abort rule with the restore command. S4 is folded into S3.
 - **I6 (`publish.sh` publishes a withdrawn candidate again):** adopted. P6 refuses "tagged at this commit, no public release"; the rows `tag-here-no-release`, `tag-here-draft-only` and `dry-run-withdrawn` assert exit 1 (0 in the dry run) and no write call. T7 (ii) carries the fallback.
 - **I7 (changes to the real repositories without a stop point):** adopted. Task 16's console pull request is named in S7 and comes after the question; Task 18's pull request into the server's `main` is named in S10. Global Constraints now names the one standing exception (work branches and pull requests into `rebuild`).
 - **M1:** adopted (Task 13 Step 5's expectation; the row `dry-run-tag-elsewhere` pins it).
@@ -2244,9 +2263,9 @@ One line per trial item that changed something in this plan. Every other verdict
 
 - **T1c (refuted):** GitHub refused `GITHUB_TOKEN` only for a target no branch reaches that differs from `main` in `.github/workflows/`. R-RL2 rewritten; R-RL11 row 7 is "not expected" and offers no personal access token; R-RL11 row 6 needs no freeze; the freeze of `main` is gone from Tasks 14 and 17, S3, S8 and both READMEs (Tasks 6 and 11); Q7 dropped. `publish.sh`'s `GitHub refused the release` message stays.
 - **T1c probe (the bot promoted a release):** R-RL9's "`GITHUB_TOKEN` can never promote" is replaced by a stated policy (no workflow edits, promotes or deletes a release); Global Constraints, "Out of M6r", `promoted.yml`'s header, the server's `CLAUDE.md` paragraph and the M6c hand-over say the same.
-- **T17 (refuted):** variant A only (update and deletion, no bypass). Task 14's old Step 5 (variant B) is gone; Task 14 Step 6 creates A after the new `v2.0.0` exists, so the deletion of Step 4 happens before A is on, and the go-back disables A for its one tag deletion. Task 16 Step 4, R-RL13, R-RL11 rows 10 and 12, S3, S7; Q8 dropped.
+- **T17 (refuted):** variant A only (update and deletion, no bypass). Task 14's old Step 5 (variant B) is gone; Task 14 Step 8 creates A after the re-pin is merged, so the deletion of Step 4, the restore and the go-back all happen before A exists and touch no ruleset. Task 16 Step 4, R-RL13, R-RL11 rows 10 and 12, S3, S7; Q8 dropped.
 - **T4 (shown, with a side effect):** with A active, `gh release delete --cleanup-tag` deletes the release and fails on the tag: R-RL11 row 12 and the server README withdraw without `--cleanup-tag`; Task 14 Step 3 checks that no tag ruleset exists before the deletion.
-- **T6 (iv) with item 6 (a tag without a release makes "Re-run all jobs" green and silent):** `publish` now also runs when `todo=false`, in check mode: green only when the tag at this commit has a public release, otherwise red with P6's message; it never finishes a release on an existing tag (R-RL4, R-RL5). Tests: `publish.test.sh` rows `check-public`, `check-no-release`, `check-draft-only`, `check-tag-elsewhere`, `check-tag-gone`, `check-read-fails`, `check-tip-moved`, `todo-empty` (Task 4); the `publish` `if` and `RELEASE_TODO` in both shape tests (Tasks 5 and 10); one "Re-run all jobs" on the console (Task 14 Step 8).
+- **T6 (iv) with item 6 (a tag without a release makes "Re-run all jobs" green and silent):** `publish` now also runs when `todo` is not `true`, in check mode: green only when the tag at this commit has a public release, otherwise red with P6's message; a `todo` that is neither `true` nor `false` is refused; it never finishes a release on an existing tag (R-RL4, R-RL5). The job's `if` ends in `(needs.plan.outputs.todo != 'true' || needs.build.result == 'success')`. Tests: `publish.test.sh` rows `check-public`, `check-no-release`, `check-draft-only`, `check-tag-elsewhere`, `check-tag-gone`, `check-read-fails`, `check-tip-moved`, `todo-empty`, `todo-garbled` (Task 4); the `publish` `if` and `RELEASE_TODO` in both shape tests (Tasks 5 and 10); optionally on the scratch repository (Task 13 Step 6, S2a); one "Re-run all jobs" on the console (Task 14 Step 8).
 - **Item 6 (`--target` ignored when the tag exists):** `publish.sh` reads the tag's commit through `git/ref/tags` before and after the create and never reads `targetCommitish` (R-RL4, P10); the fake gains `create-tag`, and the row `create-target-ignored` proves it.
 - **T7 information (a read-only token sees no drafts):** the dry run no longer prints `would delete draft` (P8 skipped in a dry run; row `dry-run` changed; Task 13 Step 5's expectation).
 - **T9 (not settled, as fixed):** the fallback stays ("tick Set as the latest release"; `promoted.sh` checks Latest). Because Latest lagged a few seconds after the trial's promotion, `promoted.sh` reads it up to 6 times, 5 s apart (Task 10; the fake's `latest` takes one line per read; rows `latest-lags`, `latest-not-moved`); Tasks 14 Step 4 and 15 Step 2 read Latest again after a few seconds.
@@ -2256,3 +2275,41 @@ One line per trial item that changed something in this plan. Every other verdict
 - **T2, T3, item 8 (shown; no native source-branch rule):** R-RL3 says the ruleset's required `release-gate` is the source rule, why a ruleset and not classic protection, and what the owner sees (the refusal texts); Task 13 Step 4 reads `current_user_can_bypass: never` back.
 - **T12 (b) (shown):** R-RL13: a rehearsal on `rebuild` before #53 is possible; it stays optional and is not a task.
 - **Item 12 (Pages from a tag):** the M6c hand-over requires the `v*` tag policy on `github-pages` (the default allows only `main`), and says to re-run a failed Pages deploy with the dispatch, not "Re-run failed jobs" (`Multiple artifacts named "github-pages"`).
+
+### Round 3 resolutions
+
+Round 3 (`.superpowers/sdd/m6r-plan-review-latest.md`) had no Critical and no Important finding; its sixteen minors, one line each.
+
+- **1 (the user's Merge click inside the red window):** adopted. S3 asks who merges; by default the controller runs `gh pr merge --merge` under S3's yes (Task 14 Steps 1 and 5, Q5); if the user clicks, the controller confirms the user is present before Step 4. The pre-flight stays after S3: it saves files and builds on the real repositories' current state, so moving it before the question would make its results stale in the same way.
+- **2 (trial gaps):** overtaken by the trial. (a) Promotion with a differing workflow file: the T1c probes show the rule bites only a commit no branch reaches, and every tag of this flow is on `release`. (b) The restore's tag starting the old workflow: not tried; the restore cancels such a run, and S3 now names that cancel. (c) The `upload-artifact` v4.6.2 / `download-artifact` v8.0.2 pair: not tried; R-RL4 says the rehearsal on `rebuild` or Task 16 Step 5 sees it first, before any publication. (d) `queue: max`: see 8.
+- **3 (retry after an abort; go-back under A):** adopted. Task 14 says a later attempt is "Re-run all jobs" of the run at the head of `release` after the restored tag is deleted, or a new commit on `main`; the go-back needs no ruleset change because A is created only after the re-pin (G1 review, Minor 1).
+- **4 (acts not named at S3 and S9):** adopted. S3 names the `gh run cancel` of the old run and the go-back; S9 names Task 18 Step 2's dispatch fallback, which publishes the docs once M6c's `docs` job exists.
+- **5 (the scope check after the changelog merge):** adopted. The scope check is the first line of Task 14 Step 2, before any write.
+- **6 (M6c conflicts):** adopted. `TestReleasePermissions` allows exactly `{contents: read, pages: write, id-token: write}` to the job named `docs` in `promoted.yml` and to no other job, tested with a fixture (Task 10); the M6c hand-over says so, adds the controller action to revise M6c's R-DC7, Task 10 Step 5 and Task 21 before they run (the `v*` tag trigger), and sets the merge order (`m6c/impl` first, as it is under way; the second branch merges `rebuild` in).
+- **7 (M7 bullet, Task 16 Step 3):** adopted at G1.
+- **8 (`queue: max`):** answered in R-RL4: the default (one pending run, replaced) is kept, because `queue: max` would run a full CI for every superseded merge before P4 stops it; R-RL11 row 17 covers the re-run case.
+- **9 (Task 8 cannot see the console's test files):** adopted. "File structure", Task 8 and Task 12 name the worktrees `/home/ntt/Desktop/workplace/osv2-m6r-console` (`m6r/release-flow`) and `/home/ntt/Desktop/workplace/osv2-m6r` (`m6r/impl`) and the exact files to read.
+- **10 (P8 deletes a hand-made draft):** adopted. Both READMEs say not to draft a release for a version by hand (Tasks 6 and 11).
+- **11 (`[skip ci]` in a merge message):** adopted. R-RL11 row 18; both READMEs carry it, and Steps 4 of Tasks 6 and 11 grep for it.
+- **12 (timings):** adopted. Server release runs say 45 to 70 minutes (R-RL10, Task 11, Tasks 16 and 17, Q3); Task 14's red window says 50 to 75 minutes with 35 to 60 for the re-pin's CI; Task 14 Step 3 checks `rebuild` is green before the deletion and Task 17 Step 2 checks `main`.
+- **13 (the console's `v2.0.0` is annotated):** adopted. Task 13 Step 5's parenthesis names the annotated tag; the row `tag-annotated` says P5's wording is knowingly loose and why that is right.
+- **14 (`asset=` twice in `ffmpeg-dev.sh`):** adopted. `notes.sh` prints both, each with its arch, and the row `notes` checks both.
+- **15 (plan9's reason):** adopted. R-RL7's table gives `syscall.EPIPE` in `internal/output/rtspplay` for plan9.
+- **16 (`grep -c` exits 1 in the good case):** adopted. Task 16 Step 1 uses `! … | grep -q 'tags:'`.
+
+### G1 review resolutions
+
+The review of 880441d (`.superpowers/sdd/m6r-plan-review-g1.md`): 0 Critical, 3 Important, 9 Minor.
+
+- **Important 1 (a missing `todo` gives a green, silent run):** adopted. The `publish` `if` ends in `todo != 'true'` in both `release.yml` files, both shape tests and R-RL4; Task 5 Step 3's note says why; the rows `todo-empty` and `todo-garbled` now test a path the workflow reaches (the download step stays `todo == 'true'`).
+- **Important 2 (acts not named at stop points):** adopted. S9 names the `promoted.yml` dispatch and its Pages deploy after M6c; S3 names the restore's `gh run cancel`.
+- **Important 3 (round 3's minors):** adopted: "Round 3 resolutions" above, one line per minor.
+- **Minor 1 (ruleset A before the re-pin):** adopted. A moves to Task 14 Step 8, after the re-pin is merged; no concrete reason required it earlier ("The order of the two settings" says so), and the go-back now touches no ruleset.
+- **Minor 2 (try the new `if` on the scratch repository):** adopted as an optional step, not done now: Task 13 Step 6, after its own question (S2a); if it shows `publish` skipped, the plan goes back to its writer before Task 14.
+- **Minor 3 (the v4.6.2 / v8.0.2 artifact pair):** adopted. R-RL4's `build` bullet names it as untried and the rehearsals that see it first.
+- **Minor 4 (R-RL12's `publish.sh` row):** adopted. The row names every `check-*` row, `todo-empty`, `todo-garbled` and `create-target-ignored`.
+- **Minor 5 (an empty sum; a cached mismatch in `console-embed`):** adopted. Task 14 Step 7 adds `[ -n "$sum" ]` and says to re-run `console-embed` once on an early mismatch (T11).
+- **Minor 6 (`gh run rerun` is "Re-run all jobs"):** adopted in Task 14 Step 8.
+- **Minor 7 (I5 still names the freeze):** adopted.
+- **Minor 8 (`grep -ci 'merge nothing'` can only be 0):** adopted: dropped from Tasks 6 and 11; they grep for `skip ci` instead.
+- **Minor 9 (what T14 showed):** adopted. R-RL4 and the T14 row say a newer pending run replaces the waiting one, whether a merge or a re-run, and that merge-replaces-merge was not seen directly.
