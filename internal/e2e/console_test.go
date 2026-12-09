@@ -49,7 +49,7 @@ import (
 // e2e/README.md) lists, with names of its own: four users with random
 // passwords, a random token secret, the templates prot (play_auth and an
 // SRT passphrase), cfg and the prefix template cams, every stream of the
-// contract on the looped fixture (m5aSource), and a runtime stream,
+// contract on the looped fixture (fixtureSource), and a runtime stream,
 // cams-cam1, pushed with pkg/rtmp for the whole run. Its specs change the
 // server's state, so every run starts a server of its own (the ruling).
 
@@ -167,12 +167,12 @@ func consoleConfig(s consoleSecrets, assets, dvr, src string) string {
 		if len(u.streams) > 0 {
 			w("    streams: [%s]", strings.Join(u.streams, ", "))
 		}
-		w("    password: %s", q(auth.NewHash(u.password, consoleRand(16), m5aIter).String()))
+		w("    password: %s", q(auth.NewHash(u.password, consoleRand(16), hashIter).String()))
 	}
 	w("sessions:")
 	w("  token_secret: %s", q(s.tokenSecret))
 	w("  idle_timeout_sec: 120")
-	b.WriteString(m5aVOD())
+	b.WriteString(srvVOD())
 	w("dvr:")
 	w("  dir: %s", q(dvr))
 	w("templates:")
@@ -307,18 +307,18 @@ func TestConsoleSmoke(t *testing.T) {
 	s := newConsoleSecrets()
 	assets, dvr, confDir := t.TempDir(), t.TempDir(), t.TempDir()
 	path := filepath.Join(confDir, "openstreamer.yaml")
-	require.NoError(t, e2ePathless(os.WriteFile(path, []byte(consoleConfig(s, assets, dvr, m5aSource(t))), 0o600)))
-	m := m5aStartWith(t, path, server.Options{ConsoleSite: site})
+	require.NoError(t, e2ePathless(os.WriteFile(path, []byte(consoleConfig(s, assets, dvr, fixtureSource(t))), 0o600)))
+	m := startServerWith(t, path, server.Options{ConsoleSite: site})
 	editor := s.users[0]
 	m = m.as(editor.name, editor.password)
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		return m.do(t, http.MethodGet, "/healthz", nil).code == http.StatusOK
 	}, "the server's /healthz")
 
 	// The runtime stream, pushed for the whole run.
 	stopPush := consolePush(t, "rtmp://"+m.addrs.RTMP+"/cams/cam1")
 	t.Cleanup(stopPush)
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		code, body := m.get(t, "/api/v1/streams")
 		var l apList
 		return code == http.StatusOK && json.Unmarshal(body, &l) == nil && slices.Contains(l.runtimeNames(), consoleRuntime)
@@ -356,7 +356,7 @@ func TestConsoleSmoke(t *testing.T) {
 	// What the specs leave in the config file.
 	text, err := os.ReadFile(path)
 	require.NoError(t, e2ePathless(err))
-	p, err := config.Parse(text, config.Options{RequiredIterations: m5aIter})
+	p, err := config.Parse(text, config.Options{RequiredIterations: hashIter})
 	require.NoError(t, err, "the config file after the run")
 	assert.Equal(t, s.tokenSecret, p.Doc.Sessions.TokenSecret, "sessions.token_secret changed: a save dropped a secret")
 	if prot, ok := p.Templates[consoleProtTmpl]; assert.True(t, ok, "template prot") && assert.NotNil(t, prot.Outputs) {

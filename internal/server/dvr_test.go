@@ -555,7 +555,7 @@ func TestServerDVRStartFails(t *testing.T) {
 	}
 }
 
-func TestM64GateDVR(t *testing.T) {
+func TestServerDVRPlayAuthGate(t *testing.T) {
 	dir := t.TempDir()
 	s := testConfig(t, func(su *setup) {
 		su.Text = dvrText(dir,

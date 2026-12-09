@@ -39,106 +39,106 @@ import (
 // one. The scenarios are passthrough.
 
 const (
-	// m5c2aPass is the SRT passphrase of the scenarios' locked streams, and
-	// m5c2aNewPass the one TestM5c2aSRTFFmpeg changes it to.
-	m5c2aPass    = "outpass-0123456789"
-	m5c2aNewPass = "outpass-9876543210"
-	// m5c2aWrongPass is a passphrase no stream has.
-	m5c2aWrongPass = "wrongpass-0123456789"
-	// m5c2aPushKey is the stream key of the scenarios' pushes, and
-	// m5c2aRTSPPW the password of their RTSP inputs.
-	m5c2aPushKey = "pushkey-0123456789"
-	m5c2aRTSPPW  = "hunter2-pw"
-	// m5c2aSpan is the media an ffmpeg player of TestM5c2aSRTFFmpeg
+	// srtPassphrase is the SRT passphrase of the scenarios' locked streams, and
+	// newPass the one TestSRTOutputPassphraseFFmpeg changes it to.
+	srtPassphrase = "outpass-0123456789"
+	newPass       = "outpass-9876543210"
+	// wrongPassphrase is a passphrase no stream has.
+	wrongPassphrase = "wrongpass-0123456789"
+	// secretPushKey is the stream key of the scenarios' pushes, and
+	// secretRTSPPW the password of their RTSP inputs.
+	secretPushKey = "pushkey-0123456789"
+	secretRTSPPW  = "hunter2-pw"
+	// srtSpan is the media an ffmpeg player of TestSRTOutputPassphraseFFmpeg
 	// decodes.
-	m5c2aSpan = 5 * time.Second
+	srtSpan = 5 * time.Second
 )
 
-// m5c2aMaskText is what a 422 says of a mask that could not be resolved
+// maskText is what a 422 says of a mask that could not be resolved
 // (spec.MaskRefusal).
-const m5c2aMaskText = "holds the redaction mask"
+const maskText = "holds the redaction mask"
 
-// m5c2aDebugServer is m5aServer without streams, logging at debug level:
+// debugServer is serverWithStreams without streams, logging at debug level:
 // a leak scan must read every line the server can write.
-func m5c2aDebugServer(t *testing.T) *m5a {
+func debugServer(t *testing.T) *harness {
 	t.Helper()
-	text := m5aConfig("", "")
+	text := serverConfig("", "")
 	require.Contains(t, text, "log: {level: info,")
 	path := filepath.Join(t.TempDir(), "openstreamer.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(text, "log: {level: info,", "log: {level: debug,", 1)), 0o600))
-	return m5aStart(t, path)
+	return startServer(t, path)
 }
 
-// m5c2aPut writes sp over the API and returns the whole answer.
-func (m *m5a) m5c2aPut(t *testing.T, sp spec.Stream) m5aResp {
+// putStream writes sp over the API and returns the whole answer.
+func (m *harness) putStream(t *testing.T, sp spec.Stream) apiResp {
 	t.Helper()
 	body, err := json.Marshal(sp)
 	require.NoError(t, err)
 	return m.do(t, http.MethodPut, "/api/v1/streams/"+sp.Name, body, "Content-Type", "application/json")
 }
 
-// m5c2aSecrets are every literal the scans look for: the M5a stream
+// secretSecrets are every literal the scans look for: the M5a stream
 // secrets, the SRT output's passphrase, and the credentials embedded in a
 // path, a query and a stream ID (R-T2).
-var m5c2aSecrets = []string{
+var secretSecrets = []string{
 	"hunter2-pw", "pushkey-0123456789", "listenkey-0123456789", "srtpass-0123456789", "outpass-0123456789",
 	"tlJwpbo6", "hunter2-q", "abc123tok", "pw12345",
 }
 
-// m5c2aBudget fails the test when it took longer than d.
-func m5c2aBudget(t *testing.T, start time.Time, d time.Duration) {
+// testBudget fails the test when it took longer than d.
+func testBudget(t *testing.T, start time.Time, d time.Duration) {
 	t.Helper()
 	took := time.Since(start)
 	t.Logf("wall time %v of a %v budget", took.Round(time.Millisecond), d)
 	assert.LessOrEqual(t, took, d, "the scenario's budget")
 }
 
-// m5c2aRun is one ffmpeg or ffprobe run that has ended.
-type m5c2aRun struct {
+// srtRun is one ffmpeg or ffprobe run that has ended.
+type srtRun struct {
 	stdout, stderr string
 	err            error
 	took           time.Duration
 }
 
-// m5c2aExec runs bin with args in the background until it exits or ctx
+// srtExec runs bin with args in the background until it exits or ctx
 // ends.
-func m5c2aExec(ctx context.Context, bin string, args ...string) <-chan m5c2aRun {
-	ch := make(chan m5c2aRun, 1)
+func srtExec(ctx context.Context, bin string, args ...string) <-chan srtRun {
+	ch := make(chan srtRun, 1)
 	go func() {
 		start := time.Now()
 		cmd := exec.CommandContext(ctx, bin, args...)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		err := cmd.Run()
-		ch <- m5c2aRun{out.String(), errb.String(), err, time.Since(start)}
+		ch <- srtRun{out.String(), errb.String(), err, time.Since(start)}
 	}()
 	return ch
 }
 
-// m5c2aWait waits for a run, for at most d.
-func m5c2aWait(t *testing.T, what string, ch <-chan m5c2aRun, d time.Duration) m5c2aRun {
+// srtWait waits for a run, for at most d.
+func srtWait(t *testing.T, what string, ch <-chan srtRun, d time.Duration) srtRun {
 	t.Helper()
 	select {
 	case r := <-ch:
 		return r
 	case <-time.After(d):
 		require.Failf(t, "a peer did not exit", "%s within %v", what, d)
-		return m5c2aRun{}
+		return srtRun{}
 	}
 }
 
-// m5c2aFFmpeg is ffmpeg's argument list that reads in, with the input
+// srtFFmpeg is ffmpeg's argument list that reads in, with the input
 // options before it, writes -progress to stdout and logs at info, so that
 // its closing line counts what each kind of output received.
-func m5c2aFFmpeg(in string, inOpts []string, out ...string) []string {
+func srtFFmpeg(in string, inOpts []string, out ...string) []string {
 	args := []string{"-hide_banner", "-nostdin", "-v", "info", "-progress", "pipe:1"}
 	args = append(args, inOpts...)
 	return append(append(args, "-i", in), out...)
 }
 
-// m5c2aProgress is the last value of key in ffmpeg's -progress output, and
+// srvProgress is the last value of key in ffmpeg's -progress output, and
 // whether there was one.
-func m5c2aProgress(out, key string) (int64, bool) {
+func srvProgress(out, key string) (int64, bool) {
 	var n int64
 	ok := false
 	for line := range strings.Lines(out) {
@@ -151,26 +151,26 @@ func m5c2aProgress(out, key string) (int64, bool) {
 	return n, ok
 }
 
-// m5c2aSizes matches ffmpeg's closing line of an output, which says how
+// srtSizes matches ffmpeg's closing line of an output, which says how
 // much video and audio it received ("video:123KiB audio:45KiB", or kB in
 // ffmpeg 6.1).
-var m5c2aSizes = regexp.MustCompile(`video:\s*(\d+)\S*\s+audio:\s*(\d+)`)
+var srtSizes = regexp.MustCompile(`video:\s*(\d+)\S*\s+audio:\s*(\d+)`)
 
-// m5c2aDecoded requires a run of ffmpeg ... -t <m5c2aSpan> -f null - that
-// decoded m5c2aSpan of video and audio: it exited cleanly, its progress
+// srtDecoded requires a run of ffmpeg ... -t <srtSpan> -f null - that
+// decoded srtSpan of video and audio: it exited cleanly, its progress
 // reports that much output and at least 80 % of its video frames (the
 // fixture is 25 fps), its closing line counts video and audio, and its log
 // has no "corrupt".
-func m5c2aDecoded(t *testing.T, what string, r m5c2aRun) {
+func srtDecoded(t *testing.T, what string, r srtRun) {
 	t.Helper()
-	const span = m5c2aSpan
+	const span = srtSpan
 	require.NoError(t, r.err, "%s: stderr %s", what, e2eShow(r.stderr))
-	frames, ok := m5c2aProgress(r.stdout, "frame")
+	frames, ok := srvProgress(r.stdout, "frame")
 	require.True(t, ok, "%s: progress %q", what, e2eShow(r.stdout))
 	assert.GreaterOrEqual(t, float64(frames), 0.8*25*span.Seconds(), "%s: video frames decoded", what)
-	us, _ := m5c2aProgress(r.stdout, "out_time_us")
+	us, _ := srvProgress(r.stdout, "out_time_us")
 	assert.GreaterOrEqual(t, time.Duration(us)*time.Microsecond, span-500*time.Millisecond, "%s: output time", what)
-	m := m5c2aSizes.FindStringSubmatch(r.stderr)
+	m := srtSizes.FindStringSubmatch(r.stderr)
 	if assert.NotNil(t, m, "%s: the closing line; stderr %s", what, e2eShow(r.stderr)) {
 		assert.NotEqual(t, "0", m[1], "%s: video received", what)
 		assert.NotEqual(t, "0", m[2], "%s: audio received", what)
@@ -179,27 +179,27 @@ func m5c2aDecoded(t *testing.T, what string, r m5c2aRun) {
 	t.Logf("%s: %d frames, %v of output, %s, in %v", what, frames, time.Duration(us)*time.Microsecond, e2eShow(m), r.took.Round(time.Millisecond))
 }
 
-// m5c2aRefusedRun requires a run of ffmpeg that was refused before it read
+// refusedRun requires a run of ffmpeg that was refused before it read
 // a frame: it failed, its log holds one of marks, its progress counts no
 // frame, and the output file it was given does not exist or is empty.
-func m5c2aRefusedRun(t *testing.T, what string, r m5c2aRun, file string, marks ...string) {
+func refusedRun(t *testing.T, what string, r srtRun, file string, marks ...string) {
 	t.Helper()
 	require.Error(t, r.err, "%s: ffmpeg is refused", what)
 	assert.True(t, slices.ContainsFunc(marks, func(m string) bool { return strings.Contains(r.stderr, m) }),
 		"%s: the log names the refusal (%q); stderr %s", what, marks, e2eShow(r.stderr))
-	frames, _ := m5c2aProgress(r.stdout, "frame")
+	frames, _ := srvProgress(r.stdout, "frame")
 	assert.Zero(t, frames, "%s: frames decoded", what)
 	if fi, err := os.Stat(file); err == nil {
 		assert.Zero(t, fi.Size(), "%s: ffmpeg wrote output", what)
 	} else {
 		assert.ErrorIs(t, err, os.ErrNotExist, what)
 	}
-	t.Logf("%s: refused in %v: %v; %s", what, r.took.Round(time.Millisecond), r.err, m5c2aLine(r.stderr, marks...))
+	t.Logf("%s: refused in %v: %v; %s", what, r.took.Round(time.Millisecond), r.err, srvLine(r.stderr, marks...))
 }
 
-// m5c2aLine is the first line of a log that holds one of marks, scrubbed
+// srvLine is the first line of a log that holds one of marks, scrubbed
 // (e2eScrub).
-func m5c2aLine(log string, marks ...string) string {
+func srvLine(log string, marks ...string) string {
 	for line := range strings.Lines(log) {
 		if slices.ContainsFunc(marks, func(m string) bool { return strings.Contains(line, m) }) {
 			return e2eScrub(strings.TrimSpace(line))
@@ -208,16 +208,16 @@ func m5c2aLine(log string, marks ...string) string {
 	return ""
 }
 
-// m5c2aLast is the last n lines of a log, scrubbed (e2eScrub): a peer
+// srvLast is the last n lines of a log, scrubbed (e2eScrub): a peer
 // logs its URL, with the token or passphrase it holds.
-func m5c2aLast(log string, n int) string {
+func srvLast(log string, n int) string {
 	lines := strings.Split(strings.TrimSpace(log), "\n")
 	return e2eScrub(strings.Join(lines[max(0, len(lines)-n):], " | "))
 }
 
-// m5c2aSRTURL is the SRT URL of a served name with a passphrase, "" for
+// srtPassURL is the SRT URL of a served name with a passphrase, "" for
 // none.
-func (m *m5a) m5c2aSRTURL(served, pass string) string {
+func (m *harness) srtPassURL(served, pass string) string {
 	u := m.url(stream.OutSRT, served)
 	if pass != "" {
 		u += "&passphrase=" + pass
@@ -225,23 +225,23 @@ func (m *m5a) m5c2aSRTURL(served, pass string) string {
 	return u
 }
 
-// m5c2aRejected is the SRT output's refusals of a reason.
-func (m *m5a) m5c2aRejected(t *testing.T, reason string) float64 {
+// srvRejected is the SRT output's refusals of a reason.
+func (m *harness) srvRejected(t *testing.T, reason string) float64 {
 	t.Helper()
 	return m.metric(t, "openstreamer_output_rejected_total", "output", "srt", "reason", reason)
 }
 
-// m5c2aCreate is a stream PUT that must create the stream.
-func (m *m5a) m5c2aCreate(t *testing.T, sp spec.Stream) {
+// createStream is a stream PUT that must create the stream.
+func (m *harness) createStream(t *testing.T, sp spec.Stream) {
 	t.Helper()
 	code, applied := m.put(t, sp)
 	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
 	require.Equal(t, "created", applied, "PUT %s", sp.Name)
 }
 
-// TestM5c2aSRTFFmpeg is the exit criterion's SRT half with ffmpeg alone
+// TestSRTOutputPassphraseFFmpeg is the exit criterion's SRT half with ffmpeg alone
 // (it runs in the arm64 job too). cam is a passthrough stream with SRT and
-// HTTP-TS on and srt_passphrase m5c2aPass; open has SRT on and none.
+// HTTP-TS on and srt_passphrase srtPassphrase; open has SRT on and none.
 //   - ffprobe with the passphrase lists h264 and aac; ffmpeg -f null
 //     decodes 5 s of both without "corrupt" in its log, and so it does with
 //     -pbkeylen 32; conform.ReadTS (our own client) reads it without a
@@ -258,24 +258,24 @@ func (m *m5a) m5c2aCreate(t *testing.T, sp spec.Stream) {
 //     rebuilds did not move and its HTTP-TS reader was not interrupted.
 //
 // Budget 90 s.
-func TestM5c2aSRTFFmpeg(t *testing.T) {
+func TestSRTOutputPassphraseFFmpeg(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 90*time.Second)
+	defer testBudget(t, start, 90*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "srt")
 	ffprobe := testpeer.Require(t, "ffprobe", "srt")
 	if major, ok := testpeer.FFmpegMajor(t, ffmpeg); ok {
 		t.Logf("ffmpeg %d", major)
 	}
-	m := m5aServer(t, "")
-	src := m5aSource(t)
+	m := serverWithStreams(t, "")
+	src := fixtureSource(t)
 	cam := spec.Stream{
 		Name:    "cam",
 		Inputs:  []spec.Input{{URL: src}},
-		Outputs: &spec.Outputs{HTTPTS: true, SRT: true, SRTPassphrase: m5c2aPass},
+		Outputs: &spec.Outputs{HTTPTS: true, SRT: true, SRTPassphrase: srtPassphrase},
 	}
-	m.m5c2aCreate(t, cam)
-	m.m5c2aCreate(t, spec.Stream{Name: "open", Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{SRT: true}})
+	m.createStream(t, cam)
+	m.createStream(t, spec.Stream{Name: "open", Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{SRT: true}})
 	m.running(t, "cam")
 	m.running(t, "open")
 	dir := t.TempDir()
@@ -283,33 +283,33 @@ func TestM5c2aSRTFFmpeg(t *testing.T) {
 	// that a slow run fails on its budget and not on a killed peer.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	locked := m.m5c2aSRTURL("cam", m5c2aPass)
+	locked := m.srtPassURL("cam", srtPassphrase)
 
 	// What plays, side by side.
-	probe := func(u string) <-chan m5c2aRun {
-		return m5c2aExec(ctx, ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", u)
+	probe := func(u string) <-chan srtRun {
+		return srtExec(ctx, ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", u)
 	}
-	decode := func(u string, inOpts ...string) <-chan m5c2aRun {
-		return m5c2aExec(ctx, ffmpeg, m5c2aFFmpeg(u, inOpts, "-t", strconv.Itoa(int(m5c2aSpan.Seconds())), "-f", "null", "-")...)
+	decode := func(u string, inOpts ...string) <-chan srtRun {
+		return srtExec(ctx, ffmpeg, srtFFmpeg(u, inOpts, "-t", strconv.Itoa(int(srtSpan.Seconds())), "-f", "null", "-")...)
 	}
-	refusedAt := func(u, file string) <-chan m5c2aRun {
-		return m5c2aExec(ctx, ffmpeg, m5c2aFFmpeg(u, nil, "-t", "5", "-c", "copy", "-f", "mpegts", file)...)
+	refusedAt := func(u, file string) <-chan srtRun {
+		return srtExec(ctx, ffmpeg, srtFFmpeg(u, nil, "-t", "5", "-c", "copy", "-f", "mpegts", file)...)
 	}
-	probeCam, probeOpen := probe(locked), probe(m.m5c2aSRTURL("open", ""))
+	probeCam, probeOpen := probe(locked), probe(m.srtPassURL("open", ""))
 	decCam, decCam32 := decode(locked), decode(locked, "-pbkeylen", "32")
-	decOpen := decode(m.m5c2aSRTURL("open", ""))
-	modeBefore := m.m5c2aRejected(t, "mode")
-	openLocked := refusedAt(m.m5c2aSRTURL("open", m5c2aPass), filepath.Join(dir, "open-pass.ts"))
+	decOpen := decode(m.srtPassURL("open", ""))
+	modeBefore := m.srvRejected(t, "mode")
+	openLocked := refusedAt(m.srtPassURL("open", srtPassphrase), filepath.Join(dir, "open-pass.ts"))
 	own := make(chan capResult, 1)
 	go func() {
-		c, err := conform.ReadTS(ctx, locked, conform.ReadOptions{Duration: 3 * time.Second, Timeout: m5aRead})
+		c, err := conform.ReadTS(ctx, locked, conform.ReadOptions{Duration: 3 * time.Second, Timeout: readLimit})
 		own <- capResult{c, err}
 	}()
 	for _, p := range []struct {
 		what string
-		ch   <-chan m5c2aRun
+		ch   <-chan srtRun
 	}{{"ffprobe cam with the passphrase", probeCam}, {"ffprobe open", probeOpen}} {
-		r := m5c2aWait(t, p.what, p.ch, time.Minute)
+		r := srtWait(t, p.what, p.ch, time.Minute)
 		require.NoError(t, r.err, "%s: %s", p.what, e2eShow(r.stderr))
 		var v struct {
 			Streams []struct {
@@ -324,54 +324,54 @@ func TestM5c2aSRTFFmpeg(t *testing.T) {
 		}
 		assert.ElementsMatch(t, []string{"video:h264", "audio:aac"}, got, p.what)
 	}
-	m5c2aDecoded(t, "ffmpeg cam with the passphrase", m5c2aWait(t, "ffmpeg cam", decCam, time.Minute))
-	m5c2aDecoded(t, "ffmpeg cam with -pbkeylen 32", m5c2aWait(t, "ffmpeg cam -pbkeylen 32", decCam32, time.Minute))
-	m5c2aDecoded(t, "ffmpeg open without a passphrase", m5c2aWait(t, "ffmpeg open", decOpen, time.Minute))
-	r := m5c2aWait(t, "ffmpeg open with a passphrase", openLocked, time.Minute)
+	srtDecoded(t, "ffmpeg cam with the passphrase", srtWait(t, "ffmpeg cam", decCam, time.Minute))
+	srtDecoded(t, "ffmpeg cam with -pbkeylen 32", srtWait(t, "ffmpeg cam -pbkeylen 32", decCam32, time.Minute))
+	srtDecoded(t, "ffmpeg open without a passphrase", srtWait(t, "ffmpeg open", decOpen, time.Minute))
+	r := srtWait(t, "ffmpeg open with a passphrase", openLocked, time.Minute)
 	require.Error(t, r.err, "ffmpeg with a passphrase is refused by open")
 	assert.NoFileExists(t, filepath.Join(dir, "open-pass.ts"))
-	assert.GreaterOrEqual(t, m.m5c2aRejected(t, "mode")-modeBefore, 1.0, "an encrypted request to open is refused by mode, as at HEAD")
-	t.Logf("open with a passphrase: %v; %s", r.err, m5c2aLast(r.stderr, 3))
-	c := m5aWaitCap(t, "conform.ReadTS of cam", own)
-	m5aAV(t, "conform.ReadTS of cam with the passphrase", c.c, c.err)
+	assert.GreaterOrEqual(t, m.srvRejected(t, "mode")-modeBefore, 1.0, "an encrypted request to open is refused by mode, as at HEAD")
+	t.Logf("open with a passphrase: %v; %s", r.err, srvLast(r.stderr, 3))
+	c := waitCap(t, "conform.ReadTS of cam", own)
+	avEpochs(t, "conform.ReadTS of cam with the passphrase", c.c, c.err)
 
 	// The refusals.
-	before := m.m5c2aRejected(t, "secret")
+	before := m.srvRejected(t, "secret")
 	noPass, wrong := filepath.Join(dir, "no-pass.ts"), filepath.Join(dir, "wrong.ts")
-	noPassRun := refusedAt(m.m5c2aSRTURL("cam", ""), noPass)
-	wrongRun := refusedAt(m.m5c2aSRTURL("cam", m5c2aWrongPass), wrong)
-	m5c2aRefusedRun(t, "no passphrase", m5c2aWait(t, "ffmpeg without a passphrase", noPassRun, time.Minute), noPass,
+	noPassRun := refusedAt(m.srtPassURL("cam", ""), noPass)
+	wrongRun := refusedAt(m.srtPassURL("cam", wrongPassphrase), wrong)
+	refusedRun(t, "no passphrase", srtWait(t, "ffmpeg without a passphrase", noPassRun, time.Minute), noPass,
 		"UNSECURE", "Password required")
-	m5c2aRefusedRun(t, "a wrong passphrase", m5c2aWait(t, "ffmpeg with a wrong passphrase", wrongRun, time.Minute), wrong,
+	refusedRun(t, "a wrong passphrase", srtWait(t, "ffmpeg with a wrong passphrase", wrongRun, time.Minute), wrong,
 		"BADSECRET", "Incorrect passphrase")
-	after := m.m5c2aRejected(t, "secret")
+	after := m.srvRejected(t, "secret")
 	assert.GreaterOrEqual(t, after-before, 2.0, "the secret refusals")
-	t.Logf("secret refusals %v -> %v, limited %v", before, after, m.m5c2aRejected(t, "limited"))
+	t.Logf("secret refusals %v -> %v, limited %v", before, after, m.srvRejected(t, "limited"))
 
 	// The passphrase changed under a player.
-	row := m5aOpen(t, m, "cam", m5aRowOpt{sessions: []stream.Output{stream.OutHTTPTS}, segmented: []string{}})
-	playing := m5c2aExec(ctx, ffmpeg, m5c2aFFmpeg(locked, nil, "-f", "null", "-")...)
-	m5aUntil(t, m5aWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "srt") == 1 },
+	row := openRow(t, m, "cam", outputRowOpt{sessions: []stream.Output{stream.OutHTTPTS}, segmented: []string{}})
+	playing := srtExec(ctx, ffmpeg, srtFFmpeg(locked, nil, "-f", "null", "-")...)
+	pollUntil(t, serverWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "srt") == 1 },
 		"ffmpeg plays cam")
 	time.Sleep(time.Second)
 	edited := cam.Clone()
-	edited.Outputs.SRTPassphrase = m5c2aNewPass
-	answer := m.m5c2aPut(t, edited)
+	edited.Outputs.SRTPassphrase = newPass
+	answer := m.putStream(t, edited)
 	row.edited()
 	require.Equal(t, http.StatusOK, answer.code, "%s", e2eShow(answer.body))
 	var outcome stream.Outcome
 	require.NoError(t, json.Unmarshal(answer.body, &outcome), "%s", e2eShow(answer.body))
 	assert.Equal(t, "outputs", outcome.Applied)
 	// The answer to the write that set it does not show it.
-	assert.NotContains(t, string(answer.body), m5c2aNewPass)
-	assert.NotContains(t, string(answer.body), m5c2aPass)
-	r = m5c2aWait(t, "the player admitted under the old passphrase", playing, 5*time.Second)
+	assert.NotContains(t, string(answer.body), newPass)
+	assert.NotContains(t, string(answer.body), srtPassphrase)
+	r = srtWait(t, "the player admitted under the old passphrase", playing, 5*time.Second)
 	t.Logf("the old player ended %v after the edit: %v; %s", time.Since(row.edits[0]).Round(time.Millisecond), r.err,
-		m5c2aLast(r.stderr, 2))
-	frames, _ := m5c2aProgress(r.stdout, "frame")
+		srvLast(r.stderr, 2))
+	frames, _ := srvProgress(r.stdout, "frame")
 	assert.Positive(t, frames, "the old player decoded before the edit")
-	m5c2aDecoded(t, "ffmpeg cam with the new passphrase",
-		m5c2aWait(t, "ffmpeg with the new passphrase", decode(m.m5c2aSRTURL("cam", m5c2aNewPass)), time.Minute))
+	srtDecoded(t, "ffmpeg cam with the new passphrase",
+		srtWait(t, "ffmpeg with the new passphrase", decode(m.srtPassURL("cam", newPass)), time.Minute))
 	row.settled(t)
 	row.end(t)
 	assertUninterrupted(t, row)
@@ -381,14 +381,14 @@ func TestM5c2aSRTFFmpeg(t *testing.T) {
 	// had, and the wrong one a player sent.
 	logs := m.logs.String()
 	require.NotEmpty(t, logs)
-	for _, p := range []string{m5c2aPass, m5c2aNewPass, m5c2aWrongPass} {
+	for _, p := range []string{srtPassphrase, newPass, wrongPassphrase} {
 		assert.NotContains(t, logs, p, "the log")
 	}
 }
 
-// m5c2aDial is one gosrt caller of a stream ID with a passphrase ("" for
+// secretDial is one gosrt caller of a stream ID with a passphrase ("" for
 // none); it returns how its request was answered.
-func m5c2aDial(addr, streamID, pass string) error {
+func secretDial(addr, streamID, pass string) error {
 	cfg := srt.DefaultConfig()
 	cfg.StreamId = streamID
 	cfg.Passphrase = pass
@@ -400,7 +400,7 @@ func m5c2aDial(addr, streamID, pass string) error {
 	return c.Close() //nolint:wrapcheck // the caller reports it
 }
 
-// TestM5c2aWriteOnly is Review Focus 1 and 2 over the real API, as the
+// TestSecretsWriteOnly is Review Focus 1 and 2 over the real API, as the
 // editor. cam has an RTSP input with a password (nothing listens), the M5a
 // source as its second input, an RTMP push with a key (to sink, on the
 // server's own RTMP listener) and the SRT passphrase.
@@ -421,27 +421,27 @@ func m5c2aDial(addr, streamID, pass string) error {
 //   - Two streams pushing to the same URL show different push ids.
 //
 // Budget 60 s.
-func TestM5c2aWriteOnly(t *testing.T) {
+func TestSecretsWriteOnly(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 60*time.Second)
-	m := m5aServer(t, "")
-	eye := m.as(m5aViewer, m5aViewerPW)
-	src := m5aSource(t)
-	rtspIn := "rtsp://admin:" + m5c2aRTSPPW + "@127.0.0.1:1/x"
-	push := "rtmp://" + m.addrs.RTMP + "/in/" + m5c2aPushKey
-	m.m5c2aCreate(t, spec.Stream{Name: "sink", Inputs: []spec.Input{{URL: push + "?mode=listen"}}, Outputs: &spec.Outputs{HTTPTS: true}})
+	defer testBudget(t, start, 60*time.Second)
+	m := serverWithStreams(t, "")
+	eye := m.as(viewerUser, viewerPW)
+	src := fixtureSource(t)
+	rtspIn := "rtsp://admin:" + secretRTSPPW + "@127.0.0.1:1/x"
+	push := "rtmp://" + m.addrs.RTMP + "/in/" + secretPushKey
+	m.createStream(t, spec.Stream{Name: "sink", Inputs: []spec.Input{{URL: push + "?mode=listen"}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	cam := spec.Stream{
 		Name:   "cam",
 		Inputs: []spec.Input{{URL: rtspIn}, {URL: src}},
 		Outputs: &spec.Outputs{
-			HTTPTS: true, SRT: true, SRTPassphrase: m5c2aPass,
+			HTTPTS: true, SRT: true, SRTPassphrase: srtPassphrase,
 			Push: []spec.Push{{URL: push}},
 		},
 	}
-	m.m5c2aCreate(t, cam)
-	m5aUntil(t, m5aWait, func() bool { return m.status(t, "cam").ActiveInput == 1 }, "cam runs on its second input")
-	secrets := []string{m5c2aRTSPPW, m5c2aPushKey, m5c2aPass}
+	m.createStream(t, cam)
+	pollUntil(t, serverWait, func() bool { return m.status(t, "cam").ActiveInput == 1 }, "cam runs on its second input")
+	secrets := []string{secretRTSPPW, secretPushKey, srtPassphrase}
 	clean := func(what, text string) {
 		t.Helper()
 		for _, s := range secrets {
@@ -450,7 +450,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	}
 
 	// What both roles are shown.
-	for _, who := range []*m5a{m, eye} {
+	for _, who := range []*harness{m, eye} {
 		code, body := who.get(t, "/api/v1/streams/cam")
 		require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 		clean("GET cam as "+who.user, string(body))
@@ -471,7 +471,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	}
 
 	// The editor's read, change and write of cam.
-	row := m5aOpen(t, m, "cam", m5aRowOpt{sessions: []stream.Output{stream.OutHTTPTS}, segmented: []string{}})
+	row := openRow(t, m, "cam", outputRowOpt{sessions: []stream.Output{stream.OutHTTPTS}, segmented: []string{}})
 	before := m.status(t, "cam")
 	got := m.do(t, http.MethodGet, "/api/v1/streams/cam", nil)
 	require.Equal(t, http.StatusOK, got.code)
@@ -495,7 +495,7 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	assert.Equal(t, "xxxxx", put.Stream.Outputs.SRTPassphrase, "the answer shows the mask")
 	assert.NotEqual(t, etag, resp.header.Get("ETag"), "a new ETag")
 	file := m.fileText(t)
-	for _, s := range []string{rtspIn, push, "srt_passphrase: " + m5c2aPass, "audio_language: en"} {
+	for _, s := range []string{rtspIn, push, "srt_passphrase: " + srtPassphrase, "audio_language: en"} {
 		assert.Contains(t, file, s, "the file holds the real values")
 	}
 	assert.NotContains(t, file, "xxxxx", "the file holds no mask")
@@ -546,14 +546,14 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	moved.Inputs[0].URL = strings.Replace(moved.Inputs[0].URL, "127.0.0.1:1", ln.Addr().String(), 1)
 	require.Contains(t, moved.Inputs[0].URL, "xxxxx")
 	stored := m.fileText(t)
-	refused := m.m5c2aPut(t, moved)
+	refused := m.putStream(t, moved)
 	assert.Equal(t, http.StatusUnprocessableEntity, refused.code, "the mask with another host")
-	assert.Contains(t, string(refused.body), m5c2aMaskText, "the mask with another host")
+	assert.Contains(t, string(refused.body), maskText, "the mask with another host")
 	renamed := masked
 	renamed.Name = "cam2"
-	refused = m.m5c2aPut(t, renamed)
+	refused = m.putStream(t, renamed)
 	assert.Equal(t, http.StatusUnprocessableEntity, refused.code, "the masked body under a new name")
-	assert.Contains(t, string(refused.body), m5c2aMaskText, "the masked body under a new name")
+	assert.Contains(t, string(refused.body), maskText, "the masked body under a new name")
 	assert.Equal(t, stored, m.fileText(t), "nothing was stored")
 	time.Sleep(time.Second)
 	assert.Zero(t, dialed.Load(), "the listener saw no connection")
@@ -573,12 +573,12 @@ func TestM5c2aWriteOnly(t *testing.T) {
 
 	// Two streams pushing to the same URL: a push's id is tagged over the
 	// stream's name too.
-	same := "rtmp://127.0.0.1:1/live/" + m5c2aPushKey
+	same := "rtmp://127.0.0.1:1/live/" + secretPushKey
 	for _, name := range []string{"p1", "p2"} {
-		m.m5c2aCreate(t, spec.Stream{Name: name, Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{Push: []spec.Push{{URL: same}}}})
+		m.createStream(t, spec.Stream{Name: name, Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{Push: []spec.Push{{URL: same}}}})
 	}
 	var ids []string
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		ids = ids[:0]
 		for _, name := range []string{"p1", "p2"} {
 			if p := m.status(t, name).Pushes; len(p) == 1 && p[0].ID != "" {
@@ -590,28 +590,28 @@ func TestM5c2aWriteOnly(t *testing.T) {
 	assert.NotEqual(t, ids[0], ids[1], "the push ids of two streams pushing to the same URL")
 }
 
-// TestM5c2aNoSecretsLeak is TestM5c1NoSecretsLeak's scan, extended to
+// TestSecretsNoLeak is TestTLSNoSecretsLeak's scan, extended to
 // R-T2's embedded credentials and the SRT passphrase. Each stream's first
 // input fails, so that its URL reaches errors and logs, and the M5a source
 // is its second: an XMeye path (user=admin_password=…), a query
 // (?user=&password=), a path token (/token=…/), a MediaMTX stream ID
 // (publish:<path>:<user>:<pass>), and M5a's four forms (a URL password, a
 // push key, an SRT input passphrase, an RTMP listen key). One stream has
-// srt_passphrase m5c2aPass, and a caller with a wrong passphrase and one
+// srt_passphrase srtPassphrase, and a caller with a wrong passphrase and one
 // without are refused.
 //
-// Scanned for every literal of m5c2aSecrets: the log; /metrics; every GET
+// Scanned for every literal of secretSecrets: the log; /metrics; every GET
 // route as the viewer and as the editor, GET /api/v1/config included, for
 // every stream; and the answers to a PUT of a taken listen input, of a URL
 // that cannot be an input and of an unresolvable mask. The editor's GET
 // /api/v1/config holds no user password either, and does hold the users'
 // hashes (R-T8: recorded, not hidden).
-func TestM5c2aNoSecretsLeak(t *testing.T) {
+func TestSecretsNoLeak(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 60*time.Second)
-	m := m5c2aDebugServer(t)
-	src := m5aSource(t)
+	defer testBudget(t, start, 60*time.Second)
+	m := debugServer(t)
+	src := fixtureSource(t)
 	listenInput := "rtmp://" + m.addrs.RTMP + "/in/listenkey-0123456789?mode=listen"
 	failing := []struct{ name, url string }{
 		{"xmeye", "rtsp://127.0.0.1:1/user=admin_password=tlJwpbo6_channel=1_stream=0.sdp?real_stream"},
@@ -626,14 +626,14 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 		sp := spec.Stream{Name: f.name, Inputs: []spec.Input{{URL: f.url}, {URL: src}}, Outputs: &spec.Outputs{HTTPTS: true}}
 		if f.name == "userinfo" {
 			sp.Outputs.Push = []spec.Push{{URL: "rtmp://127.0.0.1:1/live/pushkey-0123456789"}}
-			sp.Outputs.SRT, sp.Outputs.SRTPassphrase = true, m5c2aPass
+			sp.Outputs.SRT, sp.Outputs.SRTPassphrase = true, srtPassphrase
 		}
-		m.m5c2aCreate(t, sp)
+		m.createStream(t, sp)
 		names = append(names, f.name)
 	}
-	m.m5c2aCreate(t, spec.Stream{Name: "listen", Inputs: []spec.Input{{URL: listenInput}, {URL: src}}, Outputs: &spec.Outputs{HTTPTS: true}})
+	m.createStream(t, spec.Stream{Name: "listen", Inputs: []spec.Input{{URL: listenInput}, {URL: src}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	names = append(names, "listen")
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		for _, f := range failing {
 			st := m.status(t, f.name)
 			if st.LastError == "" || st.ActiveInput != 1 {
@@ -652,15 +652,15 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 	}
 
 	// The SRT passphrase's refusals.
-	before := m.m5c2aRejected(t, "secret")
-	require.Error(t, m5c2aDial(m.addrs.SRT, "live/userinfo", ""), "a caller without the passphrase")
-	require.Error(t, m5c2aDial(m.addrs.SRT, "live/userinfo", m5c2aWrongPass), "a caller with a wrong passphrase")
-	assert.GreaterOrEqual(t, m.m5c2aRejected(t, "secret")-before, 2.0, "the secret refusals")
-	require.NoError(t, m5c2aDial(m.addrs.SRT, "live/userinfo", m5c2aPass), "a caller with the passphrase")
+	before := m.srvRejected(t, "secret")
+	require.Error(t, secretDial(m.addrs.SRT, "live/userinfo", ""), "a caller without the passphrase")
+	require.Error(t, secretDial(m.addrs.SRT, "live/userinfo", wrongPassphrase), "a caller with a wrong passphrase")
+	assert.GreaterOrEqual(t, m.srvRejected(t, "secret")-before, 2.0, "the secret refusals")
+	require.NoError(t, secretDial(m.addrs.SRT, "live/userinfo", srtPassphrase), "a caller with the passphrase")
 
-	users := []string{m5aEditorPW, m5aViewerPW}
-	hashes := []string{m5aHash(m5aEditorPW), m5aHash(m5aViewerPW)}
-	all := slices.Concat(m5c2aSecrets, users, hashes)
+	users := []string{editorPW, viewerPW}
+	hashes := []string{passwordHash(editorPW), passwordHash(viewerPW)}
+	all := slices.Concat(secretSecrets, users, hashes)
 	clean := func(what, text string, secrets []string) {
 		t.Helper()
 		for _, s := range secrets {
@@ -673,8 +673,8 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 	require.NoError(t, err)
 	ghost, err := json.Marshal(spec.Stream{Name: "ghost", Inputs: []spec.Input{{URL: "rtsp://user:xxxxx@127.0.0.1:1/x"}}})
 	require.NoError(t, err)
-	eye := m.as(m5aViewer, m5aViewerPW)
-	for _, who := range []*m5a{eye, m} {
+	eye := m.as(viewerUser, viewerPW)
+	for _, who := range []*harness{eye, m} {
 		for _, rt := range api.Routes() {
 			// The live feed never ends, so a read of it would wait out the
 			// client's timeout; internal/server's TestServerEventsFeed
@@ -702,7 +702,7 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 				}
 				what := "GET " + path + " as " + who.user
 				if path == "/api/v1/config" && who == m {
-					clean(what, string(r.body), slices.Concat(m5c2aSecrets, users))
+					clean(what, string(r.body), slices.Concat(secretSecrets, users))
 					for _, h := range hashes {
 						assert.Contains(t, string(r.body), h, "the editor reads the users' hashes (R-T8)")
 					}
@@ -728,14 +728,14 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 			assert.Equal(t, want, r.code, "the PUT of %s as %s: %s", c.name, who.user, e2eShow(r.body))
 			clean("the answer to the PUT of "+c.name+" as "+who.user, string(r.body), all)
 			if c.name == "ghost" && who == m {
-				assert.Contains(t, string(r.body), m5c2aMaskText, "the 422 says why")
+				assert.Contains(t, string(r.body), maskText, "the 422 says why")
 			}
 		}
 	}
 
 	logs := m.logs.String()
 	require.NotEmpty(t, logs)
-	clean("the log", logs, slices.Concat(all, []string{m5c2aWrongPass}))
+	clean("the log", logs, slices.Concat(all, []string{wrongPassphrase}))
 	// The failures are in the log, redacted: the scan above looked at
 	// lines that were written.
 	assert.Contains(t, logs, "password=xxxxx")
@@ -744,35 +744,35 @@ func TestM5c2aNoSecretsLeak(t *testing.T) {
 	for _, f := range failing {
 		assert.Contains(t, file, f.url)
 	}
-	assert.Contains(t, file, m5c2aPass)
+	assert.Contains(t, file, srtPassphrase)
 }
 
-// TestM5c2aPlayers plays cam's SRT output, which requires m5c2aPass, with
+// TestSRTOutputPassphrasePlayers plays cam's SRT output, which requires srtPassphrase, with
 // the VLC-class clients (the amd64 test job only: VLC and GStreamer). Both
 // rows are † (R-T11): a peer that provably cannot do one is dropped and
 // recorded as a known limit.
 //   - GStreamer: srtsrc uri=<the URL without the passphrase>
-//     passphrase=m5c2aPass ! tsdemux, by gstPlays' rule.
+//     passphrase=srtPassphrase ! tsdemux, by gstPlays' rule.
 //   - VLC: the passphrase as an option and the stream ID in the URL, as the
 //     M3b3 VLC row passes it, by vlcPlays' rule. VLC 3.0.20's access_srt
 //     names its options --passphrase and --streamid ("vlc -p access_srt");
 //     it refuses --srt-passphrase as an unknown option and exits. Playing
 //     at all proves the passphrase was used: the output refuses an
 //     unencrypted request.
-func TestM5c2aPlayers(t *testing.T) {
+func TestSRTOutputPassphrasePlayers(t *testing.T) {
 	t.Parallel()
-	m := m5aServer(t, "")
-	m.m5c2aCreate(t, spec.Stream{
-		Name: "cam", Inputs: []spec.Input{{URL: m5aSource(t)}},
-		Outputs: &spec.Outputs{SRT: true, SRTPassphrase: m5c2aPass},
+	m := serverWithStreams(t, "")
+	m.createStream(t, spec.Stream{
+		Name: "cam", Inputs: []spec.Input{{URL: fixtureSource(t)}},
+		Outputs: &spec.Outputs{SRT: true, SRTPassphrase: srtPassphrase},
 	})
 	m.running(t, "cam")
-	u := m.m5c2aSRTURL("cam", "")
+	u := m.srtPassURL("cam", "")
 	t.Run("gstreamer", func(t *testing.T) {
 		t.Parallel()
 		gst := testpeer.GStreamer(t, "srtsrc", "tsdemux", "h264parse", "aacparse", "avdec_h264", "avdec_aac", "queue", "fakesink")
 		gstPlays(t, gst, []string{
-			"srtsrc", "uri=" + u, "passphrase=" + m5c2aPass,
+			"srtsrc", "uri=" + u, "passphrase=" + srtPassphrase,
 			"!", "tsdemux", "name=d",
 			"d.", "!", "video/x-h264", "!", "h264parse", "!", "avdec_h264", "!", "queue", "!", "fakesink", "name=v", "silent=false",
 			"d.", "!", "audio/mpeg", "!", "aacparse", "!", "avdec_aac", "!", "queue", "!", "fakesink", "name=a", "silent=false",
@@ -782,6 +782,6 @@ func TestM5c2aPlayers(t *testing.T) {
 		t.Parallel()
 		vlc := testpeer.VLC(t, "access_srt", "ts", "avcodec")
 		ffprobe := testpeer.Require(t, "ffprobe")
-		vlcPlaysWith(t, vlc, ffprobe, nil, []string{"--passphrase=" + m5c2aPass}, u, false)
+		vlcPlaysWith(t, vlc, ffprobe, nil, []string{"--passphrase=" + srtPassphrase}, u, false)
 	})
 }

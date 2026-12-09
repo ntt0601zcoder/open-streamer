@@ -330,11 +330,11 @@ func (c *collector) span() time.Duration {
 	return c.recv[len(c.recv)-1].Sub(c.recv[0])
 }
 
-// m2aRun is a pipeline running into a hub with a collector. Once ended is
+// pipelineRun is a pipeline running into a hub with a collector. Once ended is
 // closed, the first input failure (a passive input's stall, a pull input
 // whose source has gone) cancels the run; an input that reaches its end
 // ends the run by itself.
-type m2aRun struct {
+type pipelineRun struct {
 	p      *pipeline.Pipeline
 	h      *hub.Hub
 	col    *collector
@@ -367,10 +367,10 @@ type runOptions struct {
 }
 
 // startRun starts a pipeline that ends at an input's end (EndOnEOF).
-func startRun(t *testing.T, o runOptions) *m2aRun {
+func startRun(t *testing.T, o runOptions) *pipelineRun {
 	t.Helper()
 	h := hub.New(hub.Options{})
-	r := &m2aRun{
+	r := &pipelineRun{
 		h:      h,
 		col:    collect(h, "e2e"),
 		done:   make(chan error, 1),
@@ -413,10 +413,10 @@ func startRun(t *testing.T, o runOptions) *m2aRun {
 // starts a pipeline: the returned run has no pipeline, ends when fd returns,
 // and its check skips the pipeline's stats. prepare, when given, subscribes
 // to the hub before the first write, as runOptions.prepare.
-func startFeed(t *testing.T, fd feed, prepare ...func(h *hub.Hub)) *m2aRun {
+func startFeed(t *testing.T, fd feed, prepare ...func(h *hub.Hub)) *pipelineRun {
 	t.Helper()
 	h := hub.New(hub.Options{})
-	r := &m2aRun{
+	r := &pipelineRun{
 		h:      h,
 		col:    collect(h, "e2e"),
 		done:   make(chan error, 1),
@@ -437,7 +437,7 @@ func startFeed(t *testing.T, fd feed, prepare ...func(h *hub.Hub)) *m2aRun {
 	return r
 }
 
-func (r *m2aRun) onEvent(ev pipeline.Event) {
+func (r *pipelineRun) onEvent(ev pipeline.Event) {
 	r.mu.Lock()
 	r.events = append(r.events, ev)
 	r.mu.Unlock()
@@ -458,11 +458,11 @@ func (r *m2aRun) onEvent(ev pipeline.Event) {
 }
 
 // end marks the source ended.
-func (r *m2aRun) end() { r.endMu.Do(func() { close(r.ended) }) }
+func (r *pipelineRun) end() { r.endMu.Do(func() { close(r.ended) }) }
 
 // endWith marks the source ended once done is closed, unless the run ends
 // first (a failure path where the source never ends).
-func (r *m2aRun) endWith(done <-chan struct{}) {
+func (r *pipelineRun) endWith(done <-chan struct{}) {
 	go func() {
 		select {
 		case <-done:
@@ -474,7 +474,7 @@ func (r *m2aRun) endWith(done <-chan struct{}) {
 
 // wait waits for Run to return, then closes the hub and waits for the
 // collector.
-func (r *m2aRun) wait() {
+func (r *pipelineRun) wait() {
 	r.waitOnce.Do(func() {
 		r.err = <-r.done
 		close(r.stop)
@@ -487,7 +487,7 @@ func (r *m2aRun) wait() {
 }
 
 // waitActive waits for the activation of input in.
-func (r *m2aRun) waitActive(t *testing.T, in int, d time.Duration) {
+func (r *pipelineRun) waitActive(t *testing.T, in int, d time.Duration) {
 	t.Helper()
 	select {
 	case got := <-r.active:
@@ -498,7 +498,7 @@ func (r *m2aRun) waitActive(t *testing.T, in int, d time.Duration) {
 }
 
 // failures describes the EventFailed events.
-func (r *m2aRun) failures() []string {
+func (r *pipelineRun) failures() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []string
@@ -513,13 +513,13 @@ func (r *m2aRun) failures() []string {
 // check waits for the run to end and checks that the frames are clean, in
 // the given epochs, with nothing lost in the hub and, for a pipeline, no
 // drift epoch.
-func (r *m2aRun) check(t *testing.T, wantEpochs []uint32) {
+func (r *pipelineRun) check(t *testing.T, wantEpochs []uint32) {
 	t.Helper()
 	r.checkWith(t, wantEpochs, conform.FrameOptions{})
 }
 
 // checkWith is check with the frame rules tuned by opt.
-func (r *m2aRun) checkWith(t *testing.T, wantEpochs []uint32, opt conform.FrameOptions) {
+func (r *pipelineRun) checkWith(t *testing.T, wantEpochs []uint32, opt conform.FrameOptions) {
 	t.Helper()
 	r.wait()
 	require.NotErrorIs(t, r.err, context.DeadlineExceeded, "the run did not end within %v", runLimit)
@@ -649,7 +649,7 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // io.Writer contract
 }
 
-// everyRow is one input of TestM2aEveryInput. prepare starts the row's
+// everyRow is one input of TestTSEveryInput. prepare starts the row's
 // source, or its run when the run listens; the start it returns is called
 // once every row has prepared, so that the rows' waits overlap, and starts
 // whatever remains.
@@ -664,11 +664,11 @@ type everyRow struct {
 // rowRun is a started row: its run, and a function that waits for the
 // source's end and returns the source's frame counts.
 type rowRun struct {
-	r      *m2aRun
+	r      *pipelineRun
 	source func(t *testing.T) kindMap
 }
 
-// TestM2aEveryInput runs every M2a input once. The live rows read the
+// TestTSEveryInput runs every M2a input once. The live rows read the
 // 36 s live clip from ffmpeg in real time, or join our outputs fed by it
 // 3.5 s in, mid-GOP, and must read for liveSpan with drift evaluated and
 // no drift epoch. Each row delivers one epoch of clean frames, counted
@@ -696,7 +696,7 @@ type rowRun struct {
 // defaults to the CPU count, does not queue rows that mostly wait on real
 // time; each row's checks then run in its own subtest. So -run selecting
 // one row still starts every row; that is accepted.
-func TestM2aEveryInput(t *testing.T) {
+func TestTSEveryInput(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg", "udp", "rtp", "srt")
 	clip := liveClip(t, ffmpeg)
@@ -894,7 +894,7 @@ func TestM2aEveryInput(t *testing.T) {
 	}
 }
 
-// TestM2aFailoverSRTtoUDP kills the ffmpeg feeding the primary SRT input
+// TestFailoverSRTtoUDP kills the ffmpeg feeding the primary SRT input
 // mid-stream; the pipeline fails over to the UDP backup, fed by a second
 // ffmpeg, in exactly one epoch change. The frames lost are bounded by
 // StallTimeout worth of source frames plus the backup's wait for a key: the
@@ -903,7 +903,7 @@ func TestM2aEveryInput(t *testing.T) {
 // (Clock rule 5); 0.5 s more covers the demuxer's hold-back and scheduling.
 // A live packager on the same hub lists one discontinuity and reads back
 // clean.
-func TestM2aFailoverSRTtoUDP(t *testing.T) {
+func TestFailoverSRTtoUDP(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	ffmpeg := testpeer.Require(t, "ffmpeg", "udp", "srt")
@@ -921,7 +921,7 @@ func TestM2aFailoverSRTtoUDP(t *testing.T) {
 			fmt.Sprintf("udp://@:%d", udpPort),
 		},
 		prepare: func(h *hub.Hub) {
-			pk = live.NewPackager(h, live.Options{Window: m3aWindow})
+			pk = live.NewPackager(h, live.Options{Window: packWindow})
 			sub := h.Subscribe("packager", bigQueue)
 			go func() {
 				defer close(pkDone)
@@ -1051,7 +1051,7 @@ func sendTS(t *testing.T, port int, data []byte) <-chan struct{} {
 // udpFixtureRun sends a fixture over UDP in real time into a pipeline
 // listening for it, and returns the run once its source has ended; the run
 // ends when the input stalls.
-func udpFixtureRun(t *testing.T, name string, open func(context.Context, string) (ingest.Reader, error)) *m2aRun {
+func udpFixtureRun(t *testing.T, name string, open func(context.Context, string) (ingest.Reader, error)) *pipelineRun {
 	t.Helper()
 	port := freeUDPPort(t)
 	r := startRun(t, runOptions{inputs: []string{fmt.Sprintf("udp://@:%d", port)}, open: open})
@@ -1060,10 +1060,10 @@ func udpFixtureRun(t *testing.T, name string, open func(context.Context, string)
 	return r
 }
 
-// TestM2aPMTChange sends h264_aac_pmtchange.ts over UDP: the PMT change
+// TestTSPMTChange sends h264_aac_pmtchange.ts over UDP: the PMT change
 // that moves every track to new PIDs is one epoch change, and every track
 // carries on.
-func TestM2aPMTChange(t *testing.T) {
+func TestTSPMTChange(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	r := udpFixtureRun(t, "h264_aac_pmtchange.ts", nil)
@@ -1106,12 +1106,12 @@ func (r *tapReader) Close() error {
 	return r.Reader.Close() //nolint:wrapcheck // the reader's errors pass through
 }
 
-// TestM2aOpenGOP sends h264_opengop_midgop.ts, an H.264 open-GOP feed cut
+// TestTSOpenGOP sends h264_opengop_midgop.ts, an H.264 open-GOP feed cut
 // mid-GOP, over UDP: video starts at its first recovery point (PTS 57600
 // from the start of the file, testdata/fixtures/README.md), the leading
 // pictures of that GOP are dropped, and every later video frame is
 // delivered.
-func TestM2aOpenGOP(t *testing.T) {
+func TestTSOpenGOP(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var taps []*tapReader

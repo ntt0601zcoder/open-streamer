@@ -30,7 +30,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 )
 
-// TestM3VLCClass plays every output with a VLC-class client, the one Task 7's
+// TestVLCClass plays every output with a VLC-class client, the one Task 7's
 // probe chose per output (see the M3b3 report): VLC 3 for HLS fMP4, HLS TS,
 // DASH, HTTP-TS, SRT and RTMP play, GStreamer's rtspsrc for RTSP play and
 // for the RTMP push-out played back from MediaMTX's RTSP (Ubuntu's VLC has
@@ -55,7 +55,7 @@ import (
 // message. The exit code is never a pass.
 //
 // The VLC rows run one after the other (ruling R-T7b); the GStreamer rows
-// are TestM3GStreamerClass, which overlaps them. On the HLS TS, HLS fMP4
+// are TestGStreamerClass, which overlaps them. On the HLS TS, HLS fMP4
 // and DASH rows, VLC 3.0.20 may reset its clock at the live start and then
 // log two decoder errors ("Timestamp conversion failed for N: no reference
 // clock", "Could not convert timestamp 0 for FFmpeg"). Measured in the
@@ -74,10 +74,10 @@ import (
 // HLS fMP4 across a failover (ruling R-T7a): VLC 3 cannot play past any
 // fMP4 discontinuity, so hls-fmp4-across-gap/vlc and
 // hls-fmp4-epoch-change/vlc skip, citing the evidence; the GStreamer rows
-// are in TestM3GStreamerClass. With OS_PEER_LIMITS=1 the skipped rows
+// are in TestGStreamerClass. With OS_PEER_LIMITS=1 the skipped rows
 // instead probe the limitation and fail if the client no longer has it, so
 // that an upgrade that fixes it shows.
-func TestM3VLCClass(t *testing.T) {
+func TestVLCClass(t *testing.T) {
 	t.Parallel()
 	for _, out := range []struct {
 		name, path string
@@ -134,16 +134,16 @@ func TestM3VLCClass(t *testing.T) {
 	})
 }
 
-// TestM3GStreamerClass plays the outputs whose VLC-class client is
-// GStreamer, with the GStreamer pass rule (see TestM3VLCClass): RTSP play
+// TestGStreamerClass plays the outputs whose VLC-class client is
+// GStreamer, with the GStreamer pass rule (see TestVLCClass): RTSP play
 // over TCP, the RTMP push-out played back from MediaMTX's RTSP, and HLS
 // fMP4 across an epoch change with no gap (A/V, then 6 s of
 // h264_aac_640.ts, then A/V: two discontinuities with new EXT-X-MAPs),
 // where each sink must also get buffers after the second failover. Across
 // the video-only stretch of gapSource GStreamer loads the EXT-X-GAP URIs and
 // stops (ruling R-T7a): that row skips, or with OS_PEER_LIMITS=1 probes the
-// limitation. It runs alongside TestM3VLCClass's serial VLC rows.
-func TestM3GStreamerClass(t *testing.T) {
+// limitation. It runs alongside TestVLCClass's serial VLC rows.
+func TestGStreamerClass(t *testing.T) {
 	t.Parallel()
 	t.Run("rtsp-play", func(t *testing.T) {
 		t.Parallel()
@@ -164,10 +164,10 @@ func TestM3GStreamerClass(t *testing.T) {
 		gst := testpeer.GStreamer(t, rtspElements...)
 		ffmpeg := testpeer.Require(t, "ffmpeg")
 		r := startRun(t, runOptions{inputs: []string{fileURL(loopClip(t, ffmpeg, "h264_aac.ts", 4, 0), "")}})
-		push, err := rtmppush.New(r.h, "rtmp://"+mtxRTMP+"/live/"+m3b3PushPath, rtmppush.Options{})
+		push, err := rtmppush.New(r.h, "rtmp://"+mtxRTMP+"/live/"+pushPath, rtmppush.Options{})
 		require.NoError(t, err)
 		runPusher(t, push)
-		u := "rtsp://" + mtxRTSP + "/" + m3b3PushPath
+		u := "rtsp://" + mtxRTSP + "/" + pushPath
 		settleRTSP(t, u+"?transport=tcp")
 		gstPlays(t, gst, rtspPipeline(u))
 		t.Logf("push %+v", push.Stats())
@@ -451,10 +451,10 @@ const (
 	// for each sink's first buffer.
 	gstRun    = 12 * time.Second
 	gstWithin = 10 * time.Second
-	// m3b3PushPath is the path of the RTSP MediaMTX that pulls, on demand,
+	// pushPath is the path of the RTSP MediaMTX that pulls, on demand,
 	// the push-out's target on the RTMP MediaMTX (OS_MEDIAMTX_RTMP):
 	// live/m3b3push (MTX_PATHS_M3B3PUSH_SOURCE).
-	m3b3PushPath = "m3b3push"
+	pushPath = "m3b3push"
 )
 
 // rtspElements are the GStreamer elements of rtspPipeline.

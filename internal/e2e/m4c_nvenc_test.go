@@ -31,7 +31,7 @@ import (
 
 // The NVENC scenarios (ruling R-C12) run ladders with NVENC rungs on the
 // host's GPU, under make test-nvenc (scripts/test-nvenc.sh). Every one but
-// TestM4cNVENCRecordedVLC starts with testpeer.NVENC, so they are opt-in:
+// TestNVENCRecordedVLC starts with testpeer.NVENC, so they are opt-in:
 // without OS_NVENC=1 or OS_REQUIRE_NVENC=1, which make test-nvenc sets once
 // it has found the GPU free, they skip without opening an NVENC session
 // (a plain go test or make test on the GPU host must not disturb other
@@ -43,12 +43,12 @@ import (
 // the recorded runs may run in parallel.
 
 // envNVENCMedia names the directory, relative to the repository root unless
-// it is absolute, that TestM4cNVENCKeep writes the recorded NVENC
-// presentation to and TestM4cNVENCRecordedVLC plays.
+// it is absolute, that TestNVENCKeep writes the recorded NVENC
+// presentation to and TestNVENCRecordedVLC plays.
 const envNVENCMedia = "OS_NVENC_MEDIA"
 
 // envNVENCShared, set to "1", lets the NVENC scenarios run while other
-// processes hold NVENC sessions: TestM4cNVENCSessions then asserts a rise
+// processes hold NVENC sessions: TestNVENCSessions then asserts a rise
 // by 3 over the count before the run instead of 0, 3, 0.
 const envNVENCShared = "OS_NVENC_SHARED"
 
@@ -64,11 +64,11 @@ func nvencBinary(t *testing.T) string {
 	return bin
 }
 
-// nvencLadder is m4aLadder with its three encoded rungs (t240, t180, t120)
+// nvencLadder is baseLadder with its three encoded rungs (t240, t180, t120)
 // on NVENC with bframes (-1 none, 0 the encoder default of 2), the copy rung
 // kept, and the presentation hub on.
 func nvencLadder(binary string, bframes int) transcode.Options {
-	opt := m4aLadder(binary)
+	opt := baseLadder(binary)
 	for i := range opt.Renditions {
 		v := &opt.Renditions[i].Video
 		if !v.Copy {
@@ -81,20 +81,20 @@ func nvencLadder(binary string, bframes int) transcode.Options {
 }
 
 // serialRun runs one transcoder with opt (which must have the
-// presentation) over src and checks the run as m4bRuns does: clean (one
+// presentation) over src and checks the run as abrRuns does: clean (one
 // child, no exit, no loss, nothing dropped, an anchor before every epoch),
 // nothing dropped by the presentation's merger, the rendition hubs (except
-// for m4bLowFPS) and the presentation starting with video, every
-// presentation epoch starting with rung 0's IDR; and, since m4bRun carries
+// for lowFPS) and the presentation starting with video, every
+// presentation epoch starting with rung 0's IDR; and, since abrRun carries
 // no stats, no rung fallen back from NVENC to x264 (EncoderFallbacks 0).
 // name labels the logs.
-func serialRun(t *testing.T, opt transcode.Options, name string, src feed) m4bRun {
+func serialRun(t *testing.T, opt transcode.Options, name string, src feed) abrRun {
 	t.Helper()
 	require.True(t, opt.Presentation, "serialRun needs the presentation")
 	start := time.Now()
 	run := recordTranscode(t, src, opt, nil)
 	for i, s := range run.renditions {
-		if !m4bLowFPS[name] {
+		if !lowFPS[name] {
 			requireVideoFirst(t, stepFrames(s), opt.Renditions[i].Name)
 		}
 		t.Logf("%s: %s", opt.Renditions[i].Name, kindCounts(stepFrames(s)))
@@ -107,17 +107,17 @@ func serialRun(t *testing.T, opt transcode.Options, name string, src feed) m4bRu
 	requireRungZeroFirst(t, pres, len(opt.Renditions))
 	t.Logf("presentation: %s", trackCounts(pres))
 	t.Logf("%s transcoded in %v; stats %+v", name, time.Since(start).Round(time.Millisecond), run.stats)
-	return m4bRun{presentation: run.presentation, renditions: run.renditions}
+	return abrRun{presentation: run.presentation, renditions: run.renditions}
 }
 
 // serialRuns transcodes each named fixture through opt, one after another
-// and never in parallel (m4aRuns and m4bRuns run their fixtures in
+// and never in parallel (txRuns and abrRuns run their fixtures in
 // parallel and fix their ladder), each run checked by serialRun. A name
 // "<fixture>*<n>" feeds the fixture n times as one timeline (loopSteps) at
-// its pace; a plain fixture name feeds it once, as m4aSource does.
-func serialRuns(t *testing.T, opt transcode.Options, names ...string) map[string]m4bRun {
+// its pace; a plain fixture name feeds it once, as txSource does.
+func serialRuns(t *testing.T, opt transcode.Options, names ...string) map[string]abrRun {
 	t.Helper()
-	out := make(map[string]m4bRun, len(names))
+	out := make(map[string]abrRun, len(names))
 	t.Run("transcode", func(t *testing.T) {
 		for _, name := range names {
 			t.Run(name, func(t *testing.T) {
@@ -136,7 +136,7 @@ func serialSource(t *testing.T, name string) feed {
 	t.Helper()
 	fixture, passes, looped := strings.Cut(name, "*")
 	if !looped {
-		return m4aSource(t, name)
+		return txSource(t, name)
 	}
 	n, err := strconv.Atoi(passes)
 	require.NoError(t, err, "serialRuns name %q", name)
@@ -171,7 +171,7 @@ func assertNVENCFrames(t *testing.T, frames []media.Frame, name string) {
 // carries x264's SEI, and the presentation, packaged in ABR mode and read
 // back as hls-ts, hls-fmp4 and dash with AlignedSequences (feedABR), has no
 // violation and carries every frame (assertCompleteABR).
-func assertNVENCLadder(t *testing.T, opt transcode.Options, run m4bRun, fixture string) {
+func assertNVENCLadder(t *testing.T, opt transcode.Options, run abrRun, fixture string) {
 	t.Helper()
 	want := keySet(shiftedSource(t, fixture))
 	require.NotEmpty(t, want)
@@ -279,13 +279,13 @@ func dashNoReorder(t *testing.T, base string, frames []media.Frame) {
 	t.Logf("dash (conform, %d periods): %d frames, none reordered", len(epochs(c.Frames)), len(got))
 }
 
-// assertM4aRows runs TestM4aMatrix's steady-state, epoch-change and
+// assertM4aRows runs TestTranscodeMatrix's steady-state, epoch-change and
 // no-bframes rows, with their assertions, on rendition i of runs (keyed by
 // fixture): h264_aac.ts, h264_aac_then_640.ts and h264_aac_nob.ts each
 // packaged and read back clean with every frame (feedScenario); one epoch,
 // no discontinuity and one period for the first, epochs [1 2] in hls-ts,
 // hls-fmp4 and dash for the second.
-func assertM4aRows(t *testing.T, runs map[string]m4bRun, i int) {
+func assertM4aRows(t *testing.T, runs map[string]abrRun, i int) {
 	t.Helper()
 	t.Run("steady-state", func(t *testing.T) {
 		t.Parallel()
@@ -308,7 +308,7 @@ func assertM4aRows(t *testing.T, runs map[string]m4bRun, i int) {
 	})
 }
 
-// TestM4cNVENCMatrix runs two NVENC ladders over the M4a fixtures, one
+// TestNVENCMatrix runs two NVENC ladders over the M4a fixtures, one
 // fixture after another (serialRuns: clean runs, EncoderFallbacks 0). For
 // every fixture and ladder: the encoded rungs' keyframe PTS are the
 // source's + D, no NVENC rung frame carries x264's SEI, and the
@@ -318,13 +318,13 @@ func assertM4aRows(t *testing.T, runs map[string]m4bRun, i int) {
 //     h264_aac_nob.ts and h264_pyramid.ts: every rendition passes
 //     assertM4aRows; every NVENC rung, on every fixture, has nothing
 //     reordered in the hub or on the HTTP outputs (assertNoReorder); the
-//     copy rung of h264_pyramid.ts passes testM4aBFrames(steps, true).
+//     copy rung of h264_pyramid.ts passes testBFrames(steps, true).
 //   - B, nvencLadder(bin, 0) (2 B-frames): on h264_pyramid.ts every NVENC
-//     rung passes testM4aBFrames(steps, false), reordered packets
+//     rung passes testBFrames(steps, false), reordered packets
 //     included, and the copy rung (steps, true); on h264_aac.ts every
 //     NVENC rung's hub frames have some PTS > DTS, strictly increasing DTS
 //     and the source's PTS + D, and feedScenario reads the rung clean.
-func TestM4cNVENCMatrix(t *testing.T) {
+func TestNVENCMatrix(t *testing.T) {
 	bin := nvencBinary(t)
 	ffprobe := testpeer.Require(t, "ffprobe")
 	t.Run("noB", func(t *testing.T) {
@@ -344,7 +344,7 @@ func TestM4cNVENCMatrix(t *testing.T) {
 				if r.Video.Copy {
 					t.Run("b-frames", func(t *testing.T) {
 						t.Parallel()
-						testM4aBFrames(t, runs["h264_pyramid.ts"].renditions[i], true)
+						testBFrames(t, runs["h264_pyramid.ts"].renditions[i], true)
 					})
 					return
 				}
@@ -372,7 +372,7 @@ func TestM4cNVENCMatrix(t *testing.T) {
 				t.Parallel()
 				t.Run("b-frames", func(t *testing.T) {
 					t.Parallel()
-					testM4aBFrames(t, runs["h264_pyramid.ts"].renditions[i], r.Video.Copy)
+					testBFrames(t, runs["h264_pyramid.ts"].renditions[i], r.Video.Copy)
 				})
 				if r.Video.Copy {
 					return
@@ -441,7 +441,7 @@ func videoKbps(frames []media.Frame) int {
 	return int(float64(size) * 8 / secs / 1000)
 }
 
-// TestM4cNVENCProbe transcodes h264_aac.ts through both NVENC ladders and
+// TestNVENCProbe transcodes h264_aac.ts through both NVENC ladders and
 // runs ffprobe on each rung's HLS TS (packaged as probeSteps does): every
 // NVENC rung is h264, High profile, 320x240, 240x180 and 160x120 for t240,
 // t180 and t120, with has_b_frames 0 on the noB ladder and 1 on the B
@@ -449,7 +449,7 @@ func videoKbps(frames []media.Frame) int {
 // logged as one line, "nvenc-rung <ladder> <rung> <codec> <profile> <w>x<h>
 // has_b_frames=<n> kbps=<payload kbps>", which scripts/test-nvenc.sh
 // collects.
-func TestM4cNVENCProbe(t *testing.T) {
+func TestNVENCProbe(t *testing.T) {
 	bin := nvencBinary(t)
 	ffprobe := testpeer.Require(t, "ffprobe")
 	srcPath, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", "h264_aac.ts"))
@@ -547,7 +547,7 @@ func pollSessions(ctx context.Context, smi string) func() ([]sessionPoll, int) {
 	}
 }
 
-// TestM4cNVENCSessions feeds h264_aac.ts twice at its pace (12 s) through
+// TestNVENCSessions feeds h264_aac.ts twice at its pace (12 s) through
 // nvencLadder(bin, -1) while nvidia-smi's encoder.stats.sessionCount is
 // polled every 250 ms: some poll before the feed ends reads base + 3, where
 // base is the count before the run (0 unless OS_NVENC_SHARED=1), no poll
@@ -555,7 +555,7 @@ func pollSessions(ctx context.Context, smi string) func() ([]sessionPoll, int) {
 // within 10 s. It logs "nvenc-sessions base=… peak=… after=…", which
 // scripts/test-nvenc.sh collects. Without nvidia-smi on PATH it fails under
 // OS_REQUIRE_NVENC=1 and skips otherwise.
-func TestM4cNVENCSessions(t *testing.T) {
+func TestNVENCSessions(t *testing.T) {
 	bin := nvencBinary(t)
 	smi, err := exec.LookPath("nvidia-smi")
 	if err != nil {
@@ -620,14 +620,14 @@ func countBefore(polls []sessionPoll, at time.Time) int {
 	return n
 }
 
-// TestM4cNVENCMixed transcodes h264_pyramid.ts through a mixed ladder,
+// TestNVENCMixed transcodes h264_pyramid.ts through a mixed ladder,
 // {t240 nvenc BFrames −1, t180 x264 (2 B-frames), t120 nvenc (2 B-frames),
 // src copy} with the presentation: a clean run with EncoderFallbacks 0
 // (serialRuns), the encoded rungs' keyframes the source's + D, and the
 // presentation read back in ABR mode with no violation and every frame.
-func TestM4cNVENCMixed(t *testing.T) {
+func TestNVENCMixed(t *testing.T) {
 	bin := nvencBinary(t)
-	opt := m4aLadder(bin)
+	opt := baseLadder(bin)
 	opt.Renditions[0].Video.Encoder, opt.Renditions[0].Video.BFrames = transcode.EncoderNVENC, -1
 	opt.Renditions[1].Video.Encoder = transcode.EncoderX264
 	opt.Renditions[2].Video.Encoder = transcode.EncoderNVENC
@@ -636,7 +636,7 @@ func TestM4cNVENCMixed(t *testing.T) {
 	assertNVENCLadder(t, opt, run, "h264_pyramid.ts")
 }
 
-// TestM4cNVENCEpochChangeABR transcodes h264_aac_then_640.ts, whose
+// TestNVENCEpochChangeABR transcodes h264_aac_then_640.ts, whose
 // resolution changes mid-stream, through nvencLadder with B-frames (copy +
 // three NVENC rungs, the presentation on), so that every NVENC encoder is
 // reopened at the epoch change while the copy rung runs on. It validates the
@@ -645,7 +645,7 @@ func TestM4cNVENCMixed(t *testing.T) {
 // (serialRuns), and the presentation read back in ABR mode has every frame,
 // epochs [1 2] in every format, one aligned discontinuity, and no rung left
 // out of any segment (Packager.Rungs all zero).
-func TestM4cNVENCEpochChangeABR(t *testing.T) {
+func TestNVENCEpochChangeABR(t *testing.T) {
 	bin := nvencBinary(t)
 	opt := nvencLadder(bin, 0)
 	const fixture = "h264_aac_then_640.ts"
@@ -666,7 +666,7 @@ func TestM4cNVENCEpochChangeABR(t *testing.T) {
 	t.Logf("rungs %+v", rungs)
 }
 
-// envNVENCFFmpeg names the ffmpeg TestM4cNVENCLongGOP makes its clip with:
+// envNVENCFFmpeg names the ffmpeg TestNVENCLongGOP makes its clip with:
 // scripts/test-nvenc.sh sets it to the pinned GPL FFmpeg build
 // (<prefix>/bin/ffmpeg, whose shared libraries are in <prefix>/lib), so
 // that the clip does not depend on the host's ffmpeg. Unset, the ffmpeg on
@@ -716,7 +716,7 @@ func longGOPClip(t *testing.T, ffmpeg string, env []string) []byte {
 	return data
 }
 
-// TestM4cNVENCLongGOP transcodes longGOPClip (720 pictures at 24 fps, a
+// TestNVENCLongGOP transcodes longGOPClip (720 pictures at 24 fps, a
 // keyframe every 48, made by clipFFmpeg's ffmpeg) at its pace through a mixed ladder, {t240 nvenc
 // (2 B-frames), t180 x264, t120 nvenc BFrames −1}, with the presentation:
 // a clean run with EncoderFallbacks 0, and on every rung one frame per
@@ -724,11 +724,11 @@ func longGOPClip(t *testing.T, ffmpeg string, env []string) []byte {
 // pins NVENC's 600-picture GOP counter restarting at every forced IDR (and
 // x264's keyint=600): picture 600 is mid-GOP here, where the 25-frame GOPs
 // of the fixtures put a source keyframe.
-func TestM4cNVENCLongGOP(t *testing.T) {
+func TestNVENCLongGOP(t *testing.T) {
 	bin := nvencBinary(t)
 	ffmpeg, env := clipFFmpeg(t)
 	t.Logf("clip made with %s", filepath.Base(ffmpeg))
-	steps := dataSteps(t, longGOPClip(t, ffmpeg, env), newFakeClock(m3aT0).Now)
+	steps := dataSteps(t, longGOPClip(t, ffmpeg, env), newFakeClock(packT0).Now)
 	src := videoFrames(stepFrames(steps))
 	require.GreaterOrEqual(t, len(src), 700)
 	var want []int64
@@ -767,18 +767,18 @@ func TestM4cNVENCLongGOP(t *testing.T) {
 	}
 }
 
-// TestM4cNVENCWatermarkThumbnails transcodes h264_aac.ts fed four times as
-// one timeline (24 s) at its pace through m4cLadder(bin, "nvenc") with the
+// TestNVENCWatermarkThumbnails transcodes h264_aac.ts fed four times as
+// one timeline (24 s) at its pace through pictureLadder(bin, "nvenc") with the
 // image mark and Thumbnail{2, 120, 80}: a clean run with EncoderFallbacks
 // 0 and no x264 SEI on any rung; on every rung the first picture's mark
 // region is within 40 of magenta and its bottom right is not
-// (TestM4cWatermarkEveryRung's rule); at least 11 shots, 2 s apart or
+// (TestWatermarkEveryRung's rule); at least 11 shots, 2 s apart or
 // more, each a 160×120 JPEG, as many as the children counted, none failed.
-func TestM4cNVENCWatermarkThumbnails(t *testing.T) {
+func TestNVENCWatermarkThumbnails(t *testing.T) {
 	bin := nvencBinary(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	var log shotLog
-	opt := m4cLadder(bin, transcode.EncoderNVENC)
+	opt := pictureLadder(bin, transcode.EncoderNVENC)
 	opt.Watermark = imageMark()
 	opt.Thumbnail = &picture.Thumbnail{IntervalSec: 2, Height: 120, Quality: 80}
 	opt.OnShot = log.add
@@ -899,7 +899,7 @@ func checkHLSTree(t *testing.T, dir string) int {
 	return len(mv.Variants)
 }
 
-// TestM4cNVENCKeep, when OS_NVENC_MEDIA names a directory, records the B
+// TestNVENCKeep, when OS_NVENC_MEDIA names a directory, records the B
 // ladder (nvencLadder(bin, 0)) over h264_aac.ts fed four times as one
 // timeline (24 s; vlcPlays samples at 6 s, quits at 10 s and wants 4 s of
 // video and audio) through serialRuns, and writes its presentation,
@@ -909,7 +909,7 @@ func checkHLSTree(t *testing.T, dir string) int {
 // (AlignedSequences, Once) has no violation, 4 video tracks and every
 // frame, and every URI its playlists list is a non-empty file. Otherwise
 // it skips.
-func TestM4cNVENCKeep(t *testing.T) {
+func TestNVENCKeep(t *testing.T) {
 	bin := nvencBinary(t)
 	dir := nvencMedia(t)
 	const name = "h264_aac.ts*4"
@@ -931,14 +931,14 @@ func TestM4cNVENCKeep(t *testing.T) {
 	t.Logf("read back %d frames, per epoch/track %s", len(c.Frames), trackCounts(c.Frames))
 }
 
-// TestM4cNVENCRecordedVLC needs no device: when OS_NVENC_MEDIA names a
-// directory with index.m3u8 (TestM4cNVENCKeep's tree), it serves the
+// TestNVENCRecordedVLC needs no device: when OS_NVENC_MEDIA names a
+// directory with index.m3u8 (TestNVENCKeep's tree), it serves the
 // directory from an http.FileServer and plays index.m3u8 and v0.m3u8 (the
 // t240 NVENC rung, 2 B-frames) with VLC, by the pass rule of the HLS-TS
 // rows (vlcPlays with tolerate true: R-T1c's start-up pair only; any
 // decoder error, "buffer deadlock prevented" among them, fails); otherwise
 // it skips naming OS_NVENC_MEDIA.
-func TestM4cNVENCRecordedVLC(t *testing.T) {
+func TestNVENCRecordedVLC(t *testing.T) {
 	dir := nvencMedia(t)
 	if _, err := os.Stat(filepath.Join(dir, "index.m3u8")); err != nil {
 		t.Skipf("the directory %s names has no recorded presentation: index.m3u8: %v", envNVENCMedia, e2ePathless(err))

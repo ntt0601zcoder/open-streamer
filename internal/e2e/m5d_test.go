@@ -45,54 +45,54 @@ import (
 
 const (
 	// The Authorization values of the header scenarios: the origin requires
-	// m5dSecret1, then m5dSecret2; m5dWrong is a value it never takes, and
-	// m5dCommented sits in a commented-out input of the file. None may be
+	// optSecret1, then optSecret2; optWrong is a value it never takes, and
+	// optCommented sits in a commented-out input of the file. None may be
 	// printed by a test either: every message that could hold one goes
-	// through m5dScrub.
-	m5dSecret1   = "Bearer M5D-SECRET-1"
-	m5dSecret2   = "Bearer M5D-SECRET-2"
-	m5dWrong     = "Bearer M5D-WRONG-0"
-	m5dCommented = "Bearer M5D-SECRET-3"
+	// through optScrub.
+	optSecret1   = "Bearer M5D-SECRET-1"
+	optSecret2   = "Bearer M5D-SECRET-2"
+	optWrong     = "Bearer M5D-WRONG-0"
+	optCommented = "Bearer M5D-SECRET-3"
 	// The elementary-stream PIDs of mpts_2prog.ts's program 101
 	// (testdata/fixtures/README.md).
-	m5dVideo101 = 256
-	m5dAudio101 = 257
-	// m5dFeed is how long ffmpeg sends the two-program feed, and m5dPeer the
+	optVideo101 = 256
+	optAudio101 = 257
+	// optFeed is how long ffmpeg sends the two-program feed, and optPeer the
 	// deadline of its run, at which its process group is killed.
-	m5dFeed = 12 * time.Second
-	m5dPeer = 30 * time.Second
-	// m5dLead is how many audio frames of a program may precede its first
+	optFeed = 12 * time.Second
+	optPeer = 30 * time.Second
+	// optLead is how many audio frames of a program may precede its first
 	// video frame and so never reach the hub, which is written from the
 	// first video frame on.
-	m5dLead = 2
+	optLead = 2
 )
 
-// m5dScanned are the literals no response, log line or metric may hold:
+// optScanned are the literals no response, log line or metric may hold:
 // the token of each value, and their common prefix.
-var m5dScanned = []string{"M5D-SECRET-1", "M5D-SECRET-2", "M5D-WRONG-0", "M5D-SECRET-3", "Bearer M5D"}
+var optScanned = []string{"M5D-SECRET-1", "M5D-SECRET-2", "M5D-WRONG-0", "M5D-SECRET-3", "Bearer M5D"}
 
-// m5dScrub is s with every scanned literal replaced, for a message.
-func m5dScrub(s string) string {
-	for _, v := range m5dScanned {
+// optScrub is s with every scanned literal replaced, for a message.
+func optScrub(s string) string {
+	for _, v := range optScanned {
 		s = strings.ReplaceAll(s, v, "<scanned>")
 	}
 	return s
 }
 
-// m5dClean fails the test when text holds a scanned literal, naming the
+// optClean fails the test when text holds a scanned literal, naming the
 // literal by its index only.
-func m5dClean(t *testing.T, what, text string) {
+func optClean(t *testing.T, what, text string) {
 	t.Helper()
-	for i, v := range m5dScanned {
+	for i, v := range optScanned {
 		if strings.Contains(text, v) {
 			t.Errorf("%s holds scanned literal %d", what, i)
 		}
 	}
 }
 
-// m5dFileHolds fails the test when the config file's text lacks one of
+// fileHolds fails the test when the config file's text lacks one of
 // values, naming it by its index only.
-func m5dFileHolds(t *testing.T, text string, values ...string) {
+func fileHolds(t *testing.T, text string, values ...string) {
 	t.Helper()
 	for i, v := range values {
 		if !strings.Contains(text, v) {
@@ -101,38 +101,38 @@ func m5dFileHolds(t *testing.T, text string, values ...string) {
 	}
 }
 
-// m5dPut is the per-stream PUT; applied is "" unless the answer is 200 or
+// optPut is the per-stream PUT; applied is "" unless the answer is 200 or
 // 201. A refusal is logged scrubbed.
-func m5dPut(t *testing.T, m *m5a, sp spec.Stream) (code int, applied string) {
+func optPut(t *testing.T, m *harness, sp spec.Stream) (code int, applied string) {
 	t.Helper()
-	r := m.m5c2aPut(t, sp)
+	r := m.putStream(t, sp)
 	if r.code != http.StatusOK && r.code != http.StatusCreated {
-		t.Logf("PUT %s: %d %s", sp.Name, r.code, m5dScrub(string(r.body)))
+		t.Logf("PUT %s: %d %s", sp.Name, r.code, optScrub(string(r.body)))
 		return r.code, ""
 	}
 	var res struct {
 		Applied string `json:"applied"`
 	}
-	require.NoError(t, json.Unmarshal(r.body, &res), "%s", m5dScrub(string(r.body)))
+	require.NoError(t, json.Unmarshal(r.body, &res), "%s", optScrub(string(r.body)))
 	return r.code, res.Applied
 }
 
-// m5dPutOK is m5dPut, which must answer want and applied.
-func m5dPutOK(t *testing.T, m *m5a, sp spec.Stream, want int, applied string) {
+// putOK is optPut, which must answer want and applied.
+func putOK(t *testing.T, m *harness, sp spec.Stream, want int, applied string) {
 	t.Helper()
-	code, got := m5dPut(t, m, sp)
+	code, got := optPut(t, m, sp)
 	require.Equal(t, want, code, "PUT %s", sp.Name)
 	require.Equal(t, applied, got, "PUT %s: applied", sp.Name)
 }
 
-// m5dMedia is the payloads of frames per kind, in the order they came, and
+// optMedia is the payloads of frames per kind, in the order they came, and
 // the first video width and audio channel count.
-type m5dMedia struct {
+type optMedia struct {
 	video, audio    [][][]byte
 	width, channels int
 }
 
-func (m *m5dMedia) add(f media.Frame) {
+func (m *optMedia) add(f media.Frame) {
 	switch f.Kind() {
 	case media.KindVideo:
 		if len(m.video) == 0 {
@@ -148,24 +148,24 @@ func (m *m5dMedia) add(f media.Frame) {
 	}
 }
 
-// m5dOf is the media of frames.
-func m5dOf(frames []media.Frame) m5dMedia {
-	var m m5dMedia
+// optOf is the media of frames.
+func optOf(frames []media.Frame) optMedia {
+	var m optMedia
 	for _, f := range frames {
 		m.add(f)
 	}
 	return m
 }
 
-// m5dProgram is the media of the fixture that made program n of
+// optProgram is the media of the fixture that made program n of
 // mpts_2prog.ts, demuxed alone.
-func m5dProgram(t *testing.T, n int) m5dMedia {
+func optProgram(t *testing.T, n int) optMedia {
 	t.Helper()
 	name := map[int]string{101: "h264_aac.ts", 202: "h264_640_tone.ts"}[n]
 	require.NotEmpty(t, name, "program %d", n)
 	d, err := ts.NewDemuxerWithOptions(bytes.NewReader(fixtureBytes(t, name)), ts.DemuxOptions{Remap: true})
 	require.NoError(t, err)
-	var m m5dMedia
+	var m optMedia
 	for {
 		f, err := d.Read()
 		if errors.Is(err, io.EOF) {
@@ -179,15 +179,15 @@ func m5dProgram(t *testing.T, n int) m5dMedia {
 	return m
 }
 
-// m5dRequireSame requires got to be want, each frame once: the count per
-// kind and every payload, in order. Up to m5dLead of want's first audio
+// requireSame requires got to be want, each frame once: the count per
+// kind and every payload, in order. Up to optLead of want's first audio
 // frames may be missing (they precede the first video frame). Timestamps
 // are not compared: the normaliser re-anchors them.
-func m5dRequireSame(t *testing.T, what string, want, got m5dMedia) {
+func requireSame(t *testing.T, what string, want, got optMedia) {
 	t.Helper()
 	lead := len(want.audio) - len(got.audio)
 	require.GreaterOrEqual(t, lead, 0, "%s: more audio frames than the program's (%d, %d)", what, len(got.audio), len(want.audio))
-	require.LessOrEqual(t, lead, m5dLead, "%s: audio frames missing before the first video frame", what)
+	require.LessOrEqual(t, lead, optLead, "%s: audio frames missing before the first video frame", what)
 	for _, k := range []struct {
 		kind string
 		w, g [][][]byte
@@ -199,12 +199,12 @@ func m5dRequireSame(t *testing.T, what string, want, got m5dMedia) {
 	}
 }
 
-// m5dTail is what a live sender appends to the fixture so that the reader,
+// optTail is what a live sender appends to the fixture so that the reader,
 // which never sees the end of a UDP input, returns every frame: a PAT that
 // lists only a program 303, and its PMT, three times (one may repeat the
 // fixture's last continuity counter). The PAT no longer lists the selected
 // program, so the demuxer flushes what it holds and fails the input.
-func m5dTail(t *testing.T) []byte {
+func optTail(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := mpegts.NewWriter(&buf)
@@ -217,26 +217,26 @@ func m5dTail(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// m5dMPTS is mpts_2prog.ts followed by m5dTail.
-func m5dMPTS(t *testing.T) []byte {
+// optMPTS is mpts_2prog.ts followed by optTail.
+func optMPTS(t *testing.T) []byte {
 	t.Helper()
-	return append(fixtureBytes(t, "mpts_2prog.ts"), m5dTail(t)...)
+	return append(fixtureBytes(t, "mpts_2prog.ts"), optTail(t)...)
 }
 
-// m5dUDP is a UDP input on port with options.
-func m5dUDP(port int, in spec.Input) spec.Input {
+// optUDP is a UDP input on port with options.
+func optUDP(port int, in spec.Input) spec.Input {
 	in.URL = "udp://127.0.0.1:" + strconv.Itoa(port)
 	return in
 }
 
-// m5dSendLoop sends data to a local UDP port again and again, seven TS
+// sendLoop sends data to a local UDP port again and again, seven TS
 // packets per datagram, each pass paced in real time by its PCRs (as sendTS
 // paces) and followed by a 50 ms pause, until the returned stop is called or
 // the test ends. A refused write is ignored: an input that fails, or one an
 // edit reopens, closes its socket, and a write to a closed port is refused
 // (sendTS fails the test on one). The input's next socket gets the next
 // datagrams.
-func m5dSendLoop(t *testing.T, port int, data []byte) (stop func()) {
+func sendLoop(t *testing.T, port int, data []byte) (stop func()) {
 	t.Helper()
 	conn, err := new(net.Dialer).DialContext(t.Context(), "udp", "127.0.0.1:"+strconv.Itoa(port))
 	require.NoError(t, err)
@@ -294,59 +294,59 @@ func m5dSendLoop(t *testing.T, port int, data []byte) (stop func()) {
 	return stop
 }
 
-// m5dHold is how long m5dSettled watches a tap's counts stay put.
-const m5dHold = 2 * time.Second
+// optHold is how long optSettled watches a tap's counts stay put.
+const optHold = 2 * time.Second
 
-// m5dSettled waits until the tap holds at least video video frames and
-// audio audio frames, then requires that, m5dHold later, the video count
+// optSettled waits until the tap holds at least video video frames and
+// audio audio frames, then requires that, optHold later, the video count
 // has stayed put and the audio count has grown to at most maxAudio (a
 // duplicate, or a frame that should not be there, arriving late), and
 // returns the media. The audio may still grow during the hold: the first
 // sample can fall between the last video frame and the last audio frames,
-// and audio is the minimum allowing m5dLead.
-func m5dSettled(t *testing.T, what string, r *hubRecorder, video, audio, maxAudio int) m5dMedia {
+// and audio is the minimum allowing optLead.
+func optSettled(t *testing.T, what string, r *hubRecorder, video, audio, maxAudio int) optMedia {
 	t.Helper()
-	m5aUntil(t, m5aWait, func() bool {
-		got := m5dOf(m5b1Frames(r))
+	pollUntil(t, serverWait, func() bool {
+		got := optOf(srvFrames(r))
 		return len(got.video) >= video && len(got.audio) >= audio
 	}, "%s: %d video and %d audio frames in the hub", what, video, audio)
-	got := m5dOf(m5b1Frames(r))
-	time.Sleep(m5dHold)
-	again := m5dOf(m5b1Frames(r))
-	require.Len(t, again.video, len(got.video), "%s: video frames, %v later", what, m5dHold)
-	require.GreaterOrEqual(t, len(again.audio), len(got.audio), "%s: audio frames, %v later", what, m5dHold)
-	require.LessOrEqual(t, len(again.audio), maxAudio, "%s: audio frames, %v later", what, m5dHold)
+	got := optOf(srvFrames(r))
+	time.Sleep(optHold)
+	again := optOf(srvFrames(r))
+	require.Len(t, again.video, len(got.video), "%s: video frames, %v later", what, optHold)
+	require.GreaterOrEqual(t, len(again.audio), len(got.audio), "%s: audio frames, %v later", what, optHold)
+	require.LessOrEqual(t, len(again.audio), maxAudio, "%s: audio frames, %v later", what, optHold)
 	return again
 }
 
-// TestM5dProgram: a server; stream "p202" reads udp://127.0.0.1:<port> with
+// TestInputOptionsProgram: a server; stream "p202" reads udp://127.0.0.1:<port> with
 // program 202 and "p101" another port with 101. mpts_2prog.ts is sent to
 // both ports once (sendTS, which paces by the largest PCR step of either
-// program: the two programs' clocks start together), followed by m5dTail.
+// program: the two programs' clocks start together), followed by optTail.
 // Each stream's hub recorder holds exactly the frames of that program
 // (count per kind and payload, video and audio, against the source fixture
 // demuxed alone), each once. A third stream has two inputs: the fixture's
 // port with program 7, and a file. Its input 0 never becomes active and
 // last_error holds "input 0: " and "program 7 is not in the PAT (it lists
 // 101, 202)"; the stream itself is live on input 1, the file.
-func TestM5dProgram(t *testing.T) {
+func TestInputOptionsProgram(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 60*time.Second)
-	m := m5aServer(t, "")
-	data := m5dMPTS(t)
+	defer testBudget(t, start, 60*time.Second)
+	m := serverWithStreams(t, "")
+	data := optMPTS(t)
 	ports := map[int]int{202: freeUDPPort(t), 101: freeUDPPort(t), 7: freeUDPPort(t)}
 	taps := map[int]*hubRecorder{}
 	for _, n := range []int{202, 101} {
 		name := fmt.Sprintf("p%d", n)
-		m5b1Create(t, m, spec.Stream{
-			Name: name, Inputs: []spec.Input{m5dUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HTTPTS: true},
+		putCreated(t, m, spec.Stream{
+			Name: name, Inputs: []spec.Input{optUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HTTPTS: true},
 		})
 		taps[n] = m.tap(t, name)
 	}
-	m5b1Create(t, m, spec.Stream{
+	putCreated(t, m, spec.Stream{
 		Name:    "p7",
-		Inputs:  []spec.Input{m5dUDP(ports[7], spec.Input{Program: 7}), {URL: m5aSource(t)}},
+		Inputs:  []spec.Input{optUDP(ports[7], spec.Input{Program: 7}), {URL: fixtureSource(t)}},
 		Outputs: &spec.Outputs{HTTPTS: true},
 	})
 	for _, p := range ports {
@@ -356,13 +356,13 @@ func TestM5dProgram(t *testing.T) {
 	for _, n := range []int{202, 101} {
 		sent = append(sent, sendTS(t, ports[n], data))
 	}
-	stopTables := m5dSendLoop(t, ports[7], data[:7*mpegts.PacketSize])
+	stopTables := sendLoop(t, ports[7], data[:7*mpegts.PacketSize])
 
 	// p7, while its port is sent the fixture's tables: its first input fails
 	// at the PAT, and the file is active.
 	const absent = "program 7 is not in the PAT (it lists 101, 202)"
 	var st stream.Status
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		st = m.status(t, "p7")
 		require.NotEqual(t, 0, st.ActiveInput, "p7's input 0 became active")
 		return st.State == "running" && st.ActiveInput == 1 &&
@@ -378,27 +378,27 @@ func TestM5dProgram(t *testing.T) {
 	assert.Zero(t, st.Switches, "p7's input switches")
 
 	for _, n := range []int{202, 101} {
-		want := m5dProgram(t, n)
+		want := optProgram(t, n)
 		what := fmt.Sprintf("p%d", n)
-		got := m5dSettled(t, what, taps[n], len(want.video), len(want.audio)-m5dLead, len(want.audio))
-		m5dRequireSame(t, what, want, got)
+		got := optSettled(t, what, taps[n], len(want.video), len(want.audio)-optLead, len(want.audio))
+		requireSame(t, what, want, got)
 		assert.Equal(t, want.width, got.width, "%s: the video's width", what)
 		assert.Equal(t, want.channels, got.channels, "%s: the audio's channels", what)
 		t.Logf("%s: %d video and %d audio frames, %d wide, %d channels", what, len(got.video), len(got.audio), got.width, got.channels)
 	}
-	w202, w101 := m5dProgram(t, 202), m5dProgram(t, 101)
+	w202, w101 := optProgram(t, 202), optProgram(t, 101)
 	require.NotEqual(t, w202.width, w101.width, "the programs' widths differ")
 	require.NotEqual(t, w202.channels, w101.channels, "the programs' channels differ")
 }
 
-// m5dVideoOnly requires that conform reads the window of the stream's
+// optVideoOnly requires that conform reads the window of the stream's
 // HLS-TS playlist once without a violation, and that it holds video and no
 // audio.
-func m5dVideoOnly(t *testing.T, m *m5a, name string) {
+func optVideoOnly(t *testing.T, m *harness, name string) {
 	t.Helper()
 	m.listed(t, name, 2)
 	select {
-	case s := <-m.readSegmented(m5aHLSTS, name, 0):
+	case s := <-m.readSegmented(pathHLSTS, name, 0):
 		require.NoError(t, s.err, "conform of %s's HLS", name)
 		for _, v := range s.c.Violations {
 			assert.Fail(t, "a conform violation", "%s: %s", name, v)
@@ -413,61 +413,61 @@ func m5dVideoOnly(t *testing.T, m *m5a, name string) {
 	}
 }
 
-// TestM5dPIDs: the fixture over UDP with program 101 and pids [its video
+// TestInputOptionsPIDs: the fixture over UDP with program 101 and pids [its video
 // PID]: the status lists one video track and no audio, the hub holds no
 // audio frame, and the stream's HLS passes conform. A live edit to pids
 // [video, audio] is applied "live" and audio frames arrive after the
 // fixture is sent again.
-func TestM5dPIDs(t *testing.T) {
+func TestInputOptionsPIDs(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 60*time.Second)
-	m := m5aServer(t, "")
+	defer testBudget(t, start, 60*time.Second)
+	m := serverWithStreams(t, "")
 	port := freeUDPPort(t)
 	sp := spec.Stream{
 		Name:    "pids",
-		Inputs:  []spec.Input{m5dUDP(port, spec.Input{Program: 101, PIDs: []int{m5dVideo101}})},
+		Inputs:  []spec.Input{optUDP(port, spec.Input{Program: 101, PIDs: []int{optVideo101}})},
 		Outputs: &spec.Outputs{HLS: true},
 	}
-	m5b1Create(t, m, sp)
+	putCreated(t, m, sp)
 	tap := m.tap(t, "pids")
 	waitBound(t, port)
-	data := m5dMPTS(t)
+	data := optMPTS(t)
 	sent := sendTS(t, port, data)
 	var st stream.Status
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		st = m.status(t, "pids")
 		return st.State == "running" && len(st.Tracks) > 0
 	}, "pids running: %+v", &st)
 	require.Len(t, st.Tracks, 1, "pids' tracks: %+v", st.Tracks)
 	assert.Equal(t, "video", st.Tracks[0].Kind, "pids' track")
-	m5dVideoOnly(t, m, "pids")
+	optVideoOnly(t, m, "pids")
 	<-sent
-	got := m5dSettled(t, "pids", tap, len(m5dProgram(t, 101).video), 0, 0)
+	got := optSettled(t, "pids", tap, len(optProgram(t, 101).video), 0, 0)
 	assert.NotEmpty(t, got.video, "video frames in the hub")
 	assert.Empty(t, got.audio, "audio frames in the hub")
 	t.Logf("pids [video]: %d video and %d audio frames in the hub", len(got.video), len(got.audio))
 
-	sp.Inputs = []spec.Input{m5dUDP(port, spec.Input{Program: 101, PIDs: []int{m5dVideo101, m5dAudio101}})}
-	m5b1Put(t, m, sp, "live")
+	sp.Inputs = []spec.Input{optUDP(port, spec.Input{Program: 101, PIDs: []int{optVideo101, optAudio101}})}
+	putApplied(t, m, sp, "live")
 	// The edit reopens the input. The fixture is sent in a loop, ignoring
 	// refusals, until audio arrives: what reaches the old socket, or none,
 	// is lost, and the new socket gets the next pass.
 	video := len(got.video)
-	stop := m5dSendLoop(t, port, fixtureBytes(t, "mpts_2prog.ts"))
-	m5aUntil(t, m5aWait, func() bool {
-		a := m5dOf(m5b1Frames(tap))
+	stop := sendLoop(t, port, fixtureBytes(t, "mpts_2prog.ts"))
+	pollUntil(t, serverWait, func() bool {
+		a := optOf(srvFrames(tap))
 		return len(a.audio) > 0 && len(a.video) > video
 	}, "audio frames in the hub after the edit")
 	stop()
-	got = m5dOf(m5b1Frames(tap))
+	got = optOf(srvFrames(tap))
 	t.Logf("pids [video, audio]: %d video and %d audio frames in the hub in all", len(got.video), len(got.audio))
 }
 
-// m5dFeedTo starts ffmpeg sending the Peers section's two-program feed to a
-// local UDP port for m5dFeed, under the m5dPeer deadline, in a process
+// feedTo starts ffmpeg sending the Peers section's two-program feed to a
+// local UDP port for optFeed, under the optPeer deadline, in a process
 // group of its own that is killed whole at the deadline.
-func m5dFeedTo(t *testing.T, ffmpeg string, port int) <-chan m5c2bRun {
+func feedTo(t *testing.T, ffmpeg string, port int) <-chan srvRun {
 	t.Helper()
 	fix := func(name string) string {
 		p, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", name))
@@ -481,50 +481,50 @@ func m5dFeedTo(t *testing.T, ffmpeg string, port int) <-chan m5c2bRun {
 		"-map", "0:v", "-map", "0:a", "-map", "1:v", "-map", "1:a", "-c", "copy",
 		"-program", "program_num=101:title=one:st=0:st=1",
 		"-program", "program_num=202:title=two:st=2:st=3",
-		"-t", strconv.Itoa(int(m5dFeed.Seconds())),
+		"-t", strconv.Itoa(int(optFeed.Seconds())),
 		"-f", "mpegts", "udp://127.0.0.1:" + strconv.Itoa(port) + "?pkt_size=1316",
 	}
-	ch := make(chan m5c2bRun, 1)
-	go func() { ch <- m5c2bExecFor(t, m5dPeer, ffmpeg, args...) }()
+	ch := make(chan srvRun, 1)
+	go func() { ch <- execFor(t, optPeer, ffmpeg, args...) }()
 	return ch
 }
 
-// TestM5dFFmpeg (a peer row; the host's ffmpeg 8, ffmpeg 6.1 in make
+// TestInputOptionsFFmpeg (a peer row; the host's ffmpeg 8, ffmpeg 6.1 in make
 // test-ci-peers, apt's on arm64): ffmpeg sends the Peers section's
 // two-program feed over UDP for 12 s. With program 202 the stream goes
 // live with a 640-wide video track and mono audio; with program 101, with
 // the other clip's width and channels; conform reads each stream's HLS
 // without a violation. The ffmpeg run has a 30 s deadline and is killed by
 // group.
-func TestM5dFFmpeg(t *testing.T) {
+func TestInputOptionsFFmpeg(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 60*time.Second)
+	defer testBudget(t, start, 60*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "udp")
-	m := m5aServer(t, "")
+	m := serverWithStreams(t, "")
 	ports := map[int]int{202: freeUDPPort(t), 101: freeUDPPort(t)}
 	taps := map[int]*hubRecorder{}
 	for _, n := range []int{202, 101} {
 		name := fmt.Sprintf("p%d", n)
-		m5b1Create(t, m, spec.Stream{
-			Name: name, Inputs: []spec.Input{m5dUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HLS: true},
+		putCreated(t, m, spec.Stream{
+			Name: name, Inputs: []spec.Input{optUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HLS: true},
 		})
 		taps[n] = m.tap(t, name)
 	}
-	feeds := make([]<-chan m5c2bRun, 0, len(ports))
+	feeds := make([]<-chan srvRun, 0, len(ports))
 	for _, n := range []int{202, 101} {
 		waitBound(t, ports[n])
-		feeds = append(feeds, m5dFeedTo(t, ffmpeg, ports[n]))
+		feeds = append(feeds, feedTo(t, ffmpeg, ports[n]))
 	}
 	for _, n := range []int{202, 101} {
 		m.running(t, fmt.Sprintf("p%d", n))
 	}
-	m5c2bConform(t, &m5c1{m5a: m}, "p202", "p101")
-	want := map[int]m5dMedia{202: m5dProgram(t, 202), 101: m5dProgram(t, 101)}
+	srvConform(t, &tlsHarness{harness: m}, "p202", "p101")
+	want := map[int]optMedia{202: optProgram(t, 202), 101: optProgram(t, 101)}
 	require.Equal(t, 640, want[202].width, "h264_640_tone.ts's width")
 	require.Equal(t, 1, want[202].channels, "h264_640_tone.ts's channels")
 	for _, n := range []int{202, 101} {
-		got := m5dOf(m5b1Frames(taps[n]))
+		got := optOf(srvFrames(taps[n]))
 		assert.Equal(t, want[n].width, got.width, "p%d: the video's width", n)
 		assert.Equal(t, want[n].channels, got.channels, "p%d: the audio's channels", n)
 		t.Logf("p%d: %d wide, %d channels; %d video and %d audio frames so far", n, got.width, got.channels, len(got.video), len(got.audio))
@@ -535,49 +535,49 @@ func TestM5dFFmpeg(t *testing.T) {
 			assert.False(t, r.killed, "ffmpeg %d ran into its deadline", i)
 			assert.NoError(t, r.err, "ffmpeg %d: %s", i, e2eShow(r.stderr))
 			t.Logf("ffmpeg %d ran %v", i, r.took.Round(time.Millisecond))
-		case <-time.After(m5dPeer + 15*time.Second):
+		case <-time.After(optPeer + 15*time.Second):
 			require.Fail(t, "ffmpeg did not exit", "feed %d", i)
 		}
 	}
 }
 
-// m5dReq is one request the header origin answered.
-type m5dReq struct {
+// optReq is one request the header origin answered.
+type optReq struct {
 	path string
 	anon bool // the query marks the stream that sends no header
-	sent int  // which value came: 0 none, 1 m5dSecret1, 2 m5dSecret2, -1 another
+	sent int  // which value came: 0 none, 1 optSecret1, 2 optSecret2, -1 another
 	ok   bool // forwarded; refused with 401 otherwise
 	at   time.Time
 }
 
-// m5dOrigin is the Peers section's header origin: a reverse proxy in front
+// optOrigin is the Peers section's header origin: a reverse proxy in front
 // of the server's media listener that answers 401 unless the request
 // carries the Authorization value it requires, removes the header before it
 // forwards, and records every request.
-type m5dOrigin struct {
+type optOrigin struct {
 	srv  *httptest.Server
 	want atomic.Int32 // the value it requires: 1 or 2
 	mu   sync.Mutex
-	reqs []m5dReq
+	reqs []optReq
 }
 
-// m5dSent says which value an Authorization header holds.
-func m5dSent(v string) int {
+// optSent says which value an Authorization header holds.
+func optSent(v string) int {
 	switch v {
 	case "":
 		return 0
-	case m5dSecret1:
+	case optSecret1:
 		return 1
-	case m5dSecret2:
+	case optSecret2:
 		return 2
 	default:
 		return -1
 	}
 }
 
-// m5dNewOrigin starts an origin in front of backend (host:port), on
+// newOrigin starts an origin in front of backend (host:port), on
 // 127.0.0.1:0, closed at the end of the test.
-func m5dNewOrigin(t *testing.T, backend string) *m5dOrigin {
+func newOrigin(t *testing.T, backend string) *optOrigin {
 	t.Helper()
 	target := &url.URL{Scheme: "http", Host: backend}
 	proxy := &httputil.ReverseProxy{
@@ -588,13 +588,13 @@ func m5dNewOrigin(t *testing.T, backend string) *m5dOrigin {
 		FlushInterval: -1, // HTTP-TS is one endless body
 		ErrorLog:      log.New(io.Discard, "", 0),
 	}
-	o := &m5dOrigin{}
+	o := &optOrigin{}
 	o.want.Store(1)
 	o.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sent := m5dSent(r.Header.Get("Authorization"))
+		sent := optSent(r.Header.Get("Authorization"))
 		ok := sent == int(o.want.Load())
 		o.mu.Lock()
-		o.reqs = append(o.reqs, m5dReq{path: r.URL.Path, anon: r.URL.Query().Has("anon"), sent: sent, ok: ok, at: time.Now()})
+		o.reqs = append(o.reqs, optReq{path: r.URL.Path, anon: r.URL.Query().Has("anon"), sent: sent, ok: ok, at: time.Now()})
 		o.mu.Unlock()
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -612,10 +612,10 @@ func m5dNewOrigin(t *testing.T, backend string) *m5dOrigin {
 
 // requests are the requests answered since, of the streams that send the
 // header (anon false) or of the one that does not.
-func (o *m5dOrigin) requests(since time.Time, anon bool) []m5dReq {
+func (o *optOrigin) requests(since time.Time, anon bool) []optReq {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var out []m5dReq
+	var out []optReq
 	for _, r := range o.reqs {
 		if r.anon == anon && !r.at.Before(since) {
 			out = append(out, r)
@@ -626,66 +626,66 @@ func (o *m5dOrigin) requests(since time.Time, anon bool) []m5dReq {
 
 // served waits until the origin has forwarded, since, a request with value
 // sent for a path that ends in suffix.
-func (o *m5dOrigin) served(t *testing.T, since time.Time, sent int, suffix string) {
+func (o *optOrigin) served(t *testing.T, since time.Time, sent int, suffix string) {
 	t.Helper()
-	m5aUntil(t, m5aWait, func() bool {
-		return slices.ContainsFunc(o.requests(since, false), func(r m5dReq) bool {
+	pollUntil(t, serverWait, func() bool {
+		return slices.ContainsFunc(o.requests(since, false), func(r optReq) bool {
 			return r.ok && r.sent == sent && strings.HasSuffix(r.path, suffix)
 		})
 	}, "the origin forwards a request for *%s with value %d", suffix, sent)
 }
 
-// m5dHeaders is the server of the header scenarios: a debug-level server
+// optHeaders is the server of the header scenarios: a debug-level server
 // with stream src (HLS and HTTP-TS on), the origin in front of its media
 // listener, and the streams hls and ts, which pull src's HLS-TS playlist
-// and its HTTP-TS through the origin with m5dSecret1, and nohdr, which
-// pulls the playlist without the header. src reads an m5b1Clip, whose first
+// and its HTTP-TS through the origin with optSecret1, and nohdr, which
+// pulls the playlist without the header. src reads an fxClip, whose first
 // pass outlasts the scenario: the looping fixture's 6 s epochs reach the pulls as
 // discontinuities, each of which can close a very short segment that
 // slides their HLS window faster than a reader fetches it, and a segment
 // out of the window is a 404 at once (internal/output/live/http.go).
-type m5dHeaders struct {
-	m             *m5a
-	o             *m5dOrigin
+type optHeaders struct {
+	m             *harness
+	o             *optOrigin
 	hlsURL, tsURL string
 	start         time.Time
 }
 
-// m5dHLSPath and m5dTSPath end the paths src's outputs are served at.
+// hlsPath and tsPath end the paths src's outputs are served at.
 const (
-	m5dHLSPath = "/hls/index.m3u8"
-	m5dTSPath  = "/stream.ts"
+	hlsPath = "/hls/index.m3u8"
+	tsPath  = "/stream.ts"
 )
 
-// m5dPull is a stream that pulls u with headers and serves HLS.
-func m5dPull(name, u string, headers map[string]string) spec.Stream {
+// optPull is a stream that pulls u with headers and serves HLS.
+func optPull(name, u string, headers map[string]string) spec.Stream {
 	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: u, Headers: headers}}, Outputs: &spec.Outputs{HLS: true}}
 }
 
-// m5dHeaderServer starts the server of the header scenarios and its origin.
-func m5dHeaderServer(t *testing.T) *m5dHeaders {
+// headerServer starts the server of the header scenarios and its origin.
+func headerServer(t *testing.T) *optHeaders {
 	t.Helper()
-	clip := m5b1Clip(t, testpeer.Require(t, "ffmpeg"))
-	m := m5c2aDebugServer(t)
-	m5b1Create(t, m, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: clip}}, Outputs: &spec.Outputs{HLS: true, HTTPTS: true}})
+	clip := fxClip(t, testpeer.Require(t, "ffmpeg"))
+	m := debugServer(t)
+	putCreated(t, m, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: clip}}, Outputs: &spec.Outputs{HLS: true, HTTPTS: true}})
 	m.listed(t, "src", 2)
-	o := m5dNewOrigin(t, m.addrs.HTTP)
-	h := &m5dHeaders{
+	o := newOrigin(t, m.addrs.HTTP)
+	h := &optHeaders{
 		m: m, o: o, start: time.Now(),
-		hlsURL: o.srv.URL + "/live/src" + m5dHLSPath,
-		tsURL:  o.srv.URL + "/live/src" + m5dTSPath,
+		hlsURL: o.srv.URL + "/live/src" + hlsPath,
+		tsURL:  o.srv.URL + "/live/src" + tsPath,
 	}
-	require.Equal(t, m.url(stream.OutHLS, "src"), "http://"+m.addrs.HTTP+"/live/src"+m5dHLSPath, "the HLS path")
-	require.Equal(t, m.url(stream.OutHTTPTS, "src"), "http://"+m.addrs.HTTP+"/live/src"+m5dTSPath, "the HTTP-TS path")
-	auth := map[string]string{"Authorization": m5dSecret1}
-	m5b1Create(t, m, m5dPull("hls", h.hlsURL, auth))
-	m5b1Create(t, m, m5dPull("ts", h.tsURL, auth))
-	m5b1Create(t, m, m5dPull("nohdr", h.hlsURL+"?anon=1", nil))
+	require.Equal(t, m.url(stream.OutHLS, "src"), "http://"+m.addrs.HTTP+"/live/src"+hlsPath, "the HLS path")
+	require.Equal(t, m.url(stream.OutHTTPTS, "src"), "http://"+m.addrs.HTTP+"/live/src"+tsPath, "the HTTP-TS path")
+	auth := map[string]string{"Authorization": optSecret1}
+	putCreated(t, m, optPull("hls", h.hlsURL, auth))
+	putCreated(t, m, optPull("ts", h.tsURL, auth))
+	putCreated(t, m, optPull("nohdr", h.hlsURL+"?anon=1", nil))
 	return h
 }
 
-// TestM5dHeaders: a debug-level server with stream "src" (a file, HLS and
-// HTTP-TS on; an m5b1Clip, see m5dHeaders). The header origin of the
+// TestInputOptionsHeaders: a debug-level server with stream "src" (a file, HLS and
+// HTTP-TS on; an fxClip, see optHeaders). The header origin of the
 // Peers section fronts it; the proxy removes Authorization before it
 // forwards, so the server's own outputs never see it. Stream "hls" pulls <origin>/live/src/hls/index.m3u8 (the
 // path m.url gives) and "ts" the HTTP-TS route, each with headers
@@ -693,25 +693,25 @@ func m5dHeaderServer(t *testing.T) *m5dHeaders {
 //   - "hls" and "ts" become live and conform passes; the origin saw the
 //     header on every request, playlists and segments;
 //   - the third stays down with "status 401 Unauthorized" in last_error.
-func TestM5dHeaders(t *testing.T) {
+func TestInputOptionsHeaders(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 60*time.Second)
-	h := m5dHeaderServer(t)
+	defer testBudget(t, start, 60*time.Second)
+	h := headerServer(t)
 	m, o := h.m, h.o
 	m.running(t, "hls")
 	m.running(t, "ts")
-	m5c2bConform(t, &m5c1{m5a: m}, "hls", "ts")
-	o.served(t, h.start, 1, m5dHLSPath)
+	srvConform(t, &tlsHarness{harness: m}, "hls", "ts")
+	o.served(t, h.start, 1, hlsPath)
 	o.served(t, h.start, 1, ".ts") // a segment, or the HTTP-TS route
 	reqs := o.requests(h.start, false)
 	var playlists, segments, streams int
 	for _, r := range reqs {
 		assert.True(t, r.ok && r.sent == 1, "the request for %s came with the header", r.path)
 		switch {
-		case strings.HasSuffix(r.path, m5dHLSPath):
+		case strings.HasSuffix(r.path, hlsPath):
 			playlists++
-		case r.path == "/live/src"+m5dTSPath:
+		case r.path == "/live/src"+tsPath:
 			streams++
 		default:
 			segments++
@@ -723,7 +723,7 @@ func TestM5dHeaders(t *testing.T) {
 	t.Logf("the origin forwarded %d playlist, %d segment and %d HTTP-TS requests, each with the header", playlists, segments, streams)
 
 	var st stream.Status
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		st = m.status(t, "nohdr")
 		return strings.Contains(st.LastError, "status 401 Unauthorized")
 	}, "nohdr's last error: %+v", &st)
@@ -742,27 +742,27 @@ func TestM5dHeaders(t *testing.T) {
 	t.Logf("nohdr: %s, after %d refused requests", st.LastError, len(anon))
 }
 
-// m5dGet is GET /api/v1/streams/<name> as who, decoded, with its ETag.
-func m5dGet(t *testing.T, who *m5a, name string) (sp spec.Stream, body []byte, etag string) {
+// optGet is GET /api/v1/streams/<name> as who, decoded, with its ETag.
+func optGet(t *testing.T, who *harness, name string) (sp spec.Stream, body []byte, etag string) {
 	t.Helper()
 	r := who.do(t, http.MethodGet, "/api/v1/streams/"+name, nil)
-	require.Equal(t, http.StatusOK, r.code, "GET %s as %s: %s", name, who.user, m5dScrub(string(r.body)))
+	require.Equal(t, http.StatusOK, r.code, "GET %s as %s: %s", name, who.user, optScrub(string(r.body)))
 	require.NoError(t, json.Unmarshal(r.body, &sp))
 	return sp, r.body, r.header.Get("ETag")
 }
 
-// m5dMasked reports whether headers is {"Authorization": "xxxxx"}.
-func m5dMasked(headers map[string]string) bool {
+// optMasked reports whether headers is {"Authorization": "xxxxx"}.
+func optMasked(headers map[string]string) bool {
 	return len(headers) == 1 && headers["Authorization"] == "xxxxx"
 }
 
-// m5dWindow is the segment URIs the HLS-TS playlist of a stream lists (its
+// optWindow is the segment URIs the HLS-TS playlist of a stream lists (its
 // first variant's, for a master).
-func m5dWindow(t *testing.T, m *m5a, name string) []string {
+func optWindow(t *testing.T, m *harness, name string) []string {
 	t.Helper()
 	body := m.mediaGet(t, m.url(stream.OutHLS, name)).body
 	if bytes.Contains(body, []byte("#EXT-X-STREAM-INF")) {
-		body = m.mediaGet(t, m.live(name)+"hls/"+m5aFirstURI(body)).body
+		body = m.mediaGet(t, m.live(name)+"hls/"+firstURI(body)).body
 	}
 	var uris []string
 	for line := range strings.SplitSeq(string(body), "\n") {
@@ -773,15 +773,15 @@ func m5dWindow(t *testing.T, m *m5a, name string) []string {
 	return uris
 }
 
-// m5dFreshWindow waits until the stream's HLS-TS playlist lists at least
+// freshWindow waits until the stream's HLS-TS playlist lists at least
 // two segments, none of them in old (the window before an edit): a reader
 // started then reads what the edited stream wrote, and not a window the
 // edit may have replaced under it.
-func m5dFreshWindow(t *testing.T, m *m5a, name string, old []string) {
+func freshWindow(t *testing.T, m *harness, name string, old []string) {
 	t.Helper()
 	var now []string
-	m5aUntil(t, m5aWait, func() bool {
-		now = m5dWindow(t, m, name)
+	pollUntil(t, serverWait, func() bool {
+		now = optWindow(t, m, name)
 		fresh := 0
 		for _, u := range now {
 			if !slices.Contains(old, u) {
@@ -792,9 +792,9 @@ func m5dFreshWindow(t *testing.T, m *m5a, name string, old []string) {
 	}, "%s's playlist lists two segments written after the edit; before %v, now %v", name, old, &now)
 }
 
-// m5dAfterName replaces the first old after the line "- name: <name>" of a
+// afterName replaces the first old after the line "- name: <name>" of a
 // config text, which must hold both.
-func m5dAfterName(t *testing.T, text, name, old, repl string) string {
+func afterName(t *testing.T, text, name, old, repl string) string {
 	t.Helper()
 	at := strings.Index(text, "- name: "+name+"\n")
 	require.GreaterOrEqual(t, at, 0, "the entry of %s", name)
@@ -804,30 +804,30 @@ func m5dAfterName(t *testing.T, text, name, old, repl string) string {
 	return text[:i] + repl + text[i+len(old):]
 }
 
-// m5dWriteOnly is TestM5dWriteOnly's steps, on h.
-func m5dWriteOnly(t *testing.T, h *m5dHeaders) {
+// optWriteOnly is TestInputOptionsWriteOnly's steps, on h.
+func optWriteOnly(t *testing.T, h *optHeaders) {
 	t.Helper()
 	m, o := h.m, h.o
-	eye := m.as(m5aViewer, m5aViewerPW)
+	eye := m.as(viewerUser, viewerPW)
 	m.running(t, "hls")
 	m.running(t, "ts")
 
 	// What both roles are shown.
-	for _, who := range []*m5a{eye, m} {
-		shown, body, _ := m5dGet(t, who, "hls")
-		m5dClean(t, "GET hls as "+who.user, string(body))
+	for _, who := range []*harness{eye, m} {
+		shown, body, _ := optGet(t, who, "hls")
+		optClean(t, "GET hls as "+who.user, string(body))
 		require.Len(t, shown.Inputs, 1)
-		assert.True(t, m5dMasked(shown.Inputs[0].Headers), "GET hls as %s shows the header masked: %s", who.user, m5dScrub(string(body)))
+		assert.True(t, optMasked(shown.Inputs[0].Headers), "GET hls as %s shows the header masked: %s", who.user, optScrub(string(body)))
 	}
 
 	// The body written back changes nothing, and the pull goes on.
-	shown, _, _ := m5dGet(t, m, "hls")
+	shown, _, _ := optGet(t, m, "hls")
 	before := m.status(t, "hls")
 	stored := m.fileText(t)
-	m5dPutOK(t, m, shown, http.StatusOK, "unchanged")
+	putOK(t, m, shown, http.StatusOK, "unchanged")
 	at := time.Now()
 	assert.True(t, stored == m.fileText(t), "the file is unchanged")
-	o.served(t, at, 1, m5dHLSPath)
+	o.served(t, at, 1, hlsPath)
 	after := m.status(t, "hls")
 	assert.Equal(t, before.Generation, after.Generation, "hls's generation")
 	assert.Equal(t, "running", after.State, "hls's state")
@@ -835,72 +835,72 @@ func m5dWriteOnly(t *testing.T, h *m5dHeaders) {
 	// An outputs edit keeps the header.
 	edited := shown.Clone()
 	edited.Outputs.HTTPTS = true
-	window := m5dWindow(t, m, "hls")
-	code, applied := m5dPut(t, m, edited)
+	window := optWindow(t, m, "hls")
+	code, applied := optPut(t, m, edited)
 	require.Equal(t, http.StatusOK, code, "PUT hls with HTTP-TS on")
 	require.Contains(t, []string{"outputs", "live"}, applied, "PUT hls with HTTP-TS on: applied")
 	at = time.Now()
-	o.served(t, at, 1, m5dHLSPath)
+	o.served(t, at, 1, hlsPath)
 	o.served(t, at, 1, ".ts")
-	m5dFreshWindow(t, m, "hls", window)
-	m5c2bConform(t, &m5c1{m5a: m}, "hls")
+	freshWindow(t, m, "hls", window)
+	srvConform(t, &tlsHarness{harness: m}, "hls")
 	for _, r := range o.requests(at, false) {
 		assert.True(t, r.ok, "after the outputs edit, the request for %s was forwarded", r.path)
 	}
-	m5dFileHolds(t, m.fileText(t), m5dSecret1)
+	fileHolds(t, m.fileText(t), optSecret1)
 
 	// The mask with another path is refused, and nothing is stored.
 	moved := edited
 	moved.Inputs = []spec.Input{{URL: h.tsURL, Headers: edited.Inputs[0].Headers}}
 	stored = m.fileText(t)
-	r := m.m5c2aPut(t, moved)
-	assert.Equal(t, http.StatusUnprocessableEntity, r.code, "the mask with another path: %s", m5dScrub(string(r.body)))
-	m5dClean(t, "the 422", string(r.body))
-	ecode, errs := m5b1Error(t, r)
+	r := m.putStream(t, moved)
+	assert.Equal(t, http.StatusUnprocessableEntity, r.code, "the mask with another path: %s", optScrub(string(r.body)))
+	optClean(t, "the 422", string(r.body))
+	ecode, errs := srvError(t, r)
 	assert.Equal(t, "invalid_config", ecode)
 	assert.True(t, slices.ContainsFunc(errs, func(e string) bool {
-		return strings.Contains(e, `inputs[0].headers["Authorization"]`) && strings.Contains(e, m5c2aMaskText)
-	}), "the 422 names the header: %s", m5dScrub(fmt.Sprintf("%q", errs)))
+		return strings.Contains(e, `inputs[0].headers["Authorization"]`) && strings.Contains(e, maskText)
+	}), "the 422 names the header: %s", optScrub(fmt.Sprintf("%q", errs)))
 	assert.True(t, stored == m.fileText(t), "nothing was stored")
 
 	// A new value, which the origin now requires.
 	renewed := edited
-	renewed.Inputs = []spec.Input{{URL: h.hlsURL, Headers: map[string]string{"Authorization": m5dSecret2}}}
-	window = m5dWindow(t, m, "hls")
+	renewed.Inputs = []spec.Input{{URL: h.hlsURL, Headers: map[string]string{"Authorization": optSecret2}}}
+	window = optWindow(t, m, "hls")
 	o.want.Store(2)
-	m5dPutOK(t, m, renewed, http.StatusOK, "live")
+	putOK(t, m, renewed, http.StatusOK, "live")
 	at = time.Now()
-	o.served(t, at, 2, m5dHLSPath)
+	o.served(t, at, 2, hlsPath)
 	o.served(t, at, 2, ".ts")
-	m5dFreshWindow(t, m, "hls", window)
-	m5c2bConform(t, &m5c1{m5a: m}, "hls")
+	freshWindow(t, m, "hls", window)
+	srvConform(t, &tlsHarness{harness: m}, "hls")
 	file := m.fileText(t)
-	m5dFileHolds(t, file, m5dSecret2, m5dSecret1)
+	fileHolds(t, file, optSecret2, optSecret1)
 
 	// The config editor: the mask written back keeps the value, and the mask
 	// with the entry's URL edited is refused.
 	text, etag := m.configText(t)
-	m5dClean(t, "GET /api/v1/config", text)
+	optClean(t, "GET /api/v1/config", text)
 	assert.Contains(t, text, "xxxxx", "GET /api/v1/config shows the mask")
 	rc := m.putConfigRaw(t, text, etag)
-	require.Equal(t, http.StatusOK, rc.code, "the config written back: %s", m5dScrub(string(rc.body)))
+	require.Equal(t, http.StatusOK, rc.code, "the config written back: %s", optScrub(string(rc.body)))
 	var res api.ApplyResult
 	require.NoError(t, json.Unmarshal(rc.body, &res))
 	for _, oc := range res.Streams {
 		assert.Equal(t, "unchanged", oc.Applied, "the config written back: %s", oc.Name)
 	}
 	assert.True(t, file == m.fileText(t), "the config written back leaves the file as it was")
-	m5dFileHolds(t, m.fileText(t), m5dSecret2)
+	fileHolds(t, m.fileText(t), optSecret2)
 	text, etag = m.configText(t)
-	edit := m5dAfterName(t, text, "hls", h.hlsURL, h.tsURL)
+	edit := afterName(t, text, "hls", h.hlsURL, h.tsURL)
 	rc = m.putConfigRaw(t, edit, etag)
-	assert.Equal(t, http.StatusUnprocessableEntity, rc.code, "the config with hls's url edited and the mask kept: %s", m5dScrub(string(rc.body)))
-	m5dClean(t, "the config's 422", string(rc.body))
-	assert.Contains(t, string(rc.body), m5c2aMaskText, "the config's 422 says why")
+	assert.Equal(t, http.StatusUnprocessableEntity, rc.code, "the config with hls's url edited and the mask kept: %s", optScrub(string(rc.body)))
+	optClean(t, "the config's 422", string(rc.body))
+	assert.Contains(t, string(rc.body), maskText, "the config's 422 says why")
 	assert.True(t, file == m.fileText(t), "nothing was stored")
 }
 
-// TestM5dWriteOnly: on the server of TestM5dHeaders' shape.
+// TestInputOptionsWriteOnly: on the server of TestInputOptionsHeaders' shape.
 //   - GET /api/v1/streams/hls as viewer and as editor shows headers
 //     {"Authorization": "xxxxx"};
 //   - PUT of that body changes nothing ("unchanged") and the pull goes on;
@@ -913,30 +913,30 @@ func m5dWriteOnly(t *testing.T, h *m5dHeaders) {
 //   - GET /api/v1/config shows the mask; the text written back unchanged is
 //     accepted and the file still holds the real value; the text with the
 //     entry's url edited and the mask kept is 422.
-func TestM5dWriteOnly(t *testing.T) {
+func TestInputOptionsWriteOnly(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 90*time.Second)
-	m5dWriteOnly(t, m5dHeaderServer(t))
+	defer testBudget(t, start, 90*time.Second)
+	optWriteOnly(t, headerServer(t))
 }
 
-// TestM5dNoHeaderLeak: after TestM5dWriteOnly's steps, and with one more
+// TestInputOptionsNoHeaderLeak: after TestInputOptionsWriteOnly's steps, and with one more
 // stream whose header is wrong (401 forever) and one commented-out input
 // with a headers block in the file (hand edit, then reload): neither
 // secret, nor "Bearer M5D", is in the log, in /metrics, in any GET of
 // /api/v1/streams, /api/v1/streams/<name>, any status, or /api/v1/config.
 // The config file holds them, and only it.
-func TestM5dNoHeaderLeak(t *testing.T) {
+func TestInputOptionsNoHeaderLeak(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 120*time.Second)
-	h := m5dHeaderServer(t)
+	defer testBudget(t, start, 120*time.Second)
+	h := headerServer(t)
 	m := h.m
-	m5dWriteOnly(t, h)
+	optWriteOnly(t, h)
 
-	m5b1Create(t, m, m5dPull("wrong", h.hlsURL, map[string]string{"Authorization": m5dWrong}))
+	putCreated(t, m, optPull("wrong", h.hlsURL, map[string]string{"Authorization": optWrong}))
 	var st stream.Status
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		st = m.status(t, "wrong")
 		return strings.Contains(st.LastError, "status 401 Unauthorized")
 	}, "wrong's last error: %+v", &st)
@@ -946,10 +946,10 @@ func TestM5dNoHeaderLeak(t *testing.T) {
 	entry := "  # spare: a hand edit, with an input commented out.\n" +
 		"  - name: spare\n" +
 		"    inputs:\n" +
-		"      - url: \"" + m5aSource(t) + "\"\n" +
+		"      - url: \"" + fixtureSource(t) + "\"\n" +
 		"      # - url: \"" + h.hlsURL + "\"\n" +
 		"      #   headers:\n" +
-		"      #     Authorization: \"" + m5dCommented + "\"\n" +
+		"      #     Authorization: \"" + optCommented + "\"\n" +
 		"    outputs: {httpts: true}\n"
 	m.handEdit(t, func(s string) string { return s + entry })
 	res := m.reload(t)
@@ -957,8 +957,8 @@ func TestM5dNoHeaderLeak(t *testing.T) {
 	m.running(t, "spare")
 
 	names := []string{"src", "hls", "ts", "nohdr", "wrong", "spare"}
-	eye := m.as(m5aViewer, m5aViewerPW)
-	for _, who := range []*m5a{eye, m} {
+	eye := m.as(viewerUser, viewerPW)
+	for _, who := range []*harness{eye, m} {
 		for _, rt := range api.Routes() {
 			// The live feed never ends, so a read of it would wait out the
 			// client's timeout; internal/server's TestServerEventsFeed
@@ -982,27 +982,27 @@ func TestM5dNoHeaderLeak(t *testing.T) {
 			for _, path := range paths {
 				r := who.do(t, http.MethodGet, path, nil)
 				if !strings.HasPrefix(path, "/debug/pprof/") {
-					assert.Less(t, r.code, 500, "GET %s as %s: %s", path, who.user, m5dScrub(string(r.body)))
+					assert.Less(t, r.code, 500, "GET %s as %s: %s", path, who.user, optScrub(string(r.body)))
 				}
-				m5dClean(t, "GET "+path+" as "+who.user, string(r.body))
+				optClean(t, "GET "+path+" as "+who.user, string(r.body))
 			}
 		}
 	}
 	_, body := m.get(t, "/metrics")
-	m5dClean(t, "/metrics", string(body))
+	optClean(t, "/metrics", string(body))
 	text, _ := m.configText(t)
-	m5dClean(t, "GET /api/v1/config", text)
+	optClean(t, "GET /api/v1/config", text)
 	assert.Contains(t, text, "Authorization: xxxxx", "the commented-out header is shown masked")
 	logs := m.logs.String()
 	require.NotEmpty(t, logs)
-	m5dClean(t, "the log", logs)
+	optClean(t, "the log", logs)
 	assert.Contains(t, logs, "401", "the log holds the refusals the scan looked at")
-	m5dFileHolds(t, m.fileText(t), m5dSecret1, m5dSecret2, m5dWrong, m5dCommented)
+	fileHolds(t, m.fileText(t), optSecret1, optSecret2, optWrong, optCommented)
 }
 
-// m5dHang is a TCP listener that accepts and never answers; the
+// optHang is a TCP listener that accepts and never answers; the
 // connections are held until the test ends.
-func m5dHang(t *testing.T) string {
+func optHang(t *testing.T) string {
 	t.Helper()
 	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -1035,7 +1035,7 @@ func m5dHang(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// TestM5dTimeout: a TCP listener that accepts and never answers. Stream
+// TestInputOptionsTimeout: a TCP listener that accepts and never answers. Stream
 // "slow" has inputs [http://<it>/x.ts with timeout_sec: 1, a file]; "dflt"
 // the same without timeout_sec. Both go live on the file at once: the
 // supervisor always passes a layout, so every input opens together and the
@@ -1045,16 +1045,16 @@ func m5dHang(t *testing.T) string {
 // timeout_sec: 2 is applied "live", its file input keeps its session (no
 // epoch change), and input 0's next failure says "(2s)".
 //
-// slow's file is an m5b1Clip, whose first pass outlasts the scenario, so
+// slow's file is an fxClip, whose first pass outlasts the scenario, so
 // that its hub has one epoch; dflt's is the looping fixture.
-func TestM5dTimeout(t *testing.T) {
+func TestInputOptionsTimeout(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	defer m5c2aBudget(t, start, 60*time.Second)
+	defer testBudget(t, start, 60*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
-	clip := m5b1Clip(t, ffmpeg)
-	m := m5aServer(t, "")
-	hang := "http://" + m5dHang(t) + "/x.ts"
+	clip := fxClip(t, ffmpeg)
+	m := serverWithStreams(t, "")
+	hang := "http://" + optHang(t) + "/x.ts"
 	slow := spec.Stream{
 		Name:    "slow",
 		Inputs:  []spec.Input{{URL: hang, TimeoutSec: 1}, {URL: clip}},
@@ -1062,16 +1062,16 @@ func TestM5dTimeout(t *testing.T) {
 	}
 	dflt := spec.Stream{
 		Name:    "dflt",
-		Inputs:  []spec.Input{{URL: hang}, {URL: m5aSource(t)}},
+		Inputs:  []spec.Input{{URL: hang}, {URL: fixtureSource(t)}},
 		Outputs: &spec.Outputs{HTTPTS: true},
 	}
 	created := time.Now()
-	m5b1Create(t, m, slow)
-	m5b1Create(t, m, dflt)
+	putCreated(t, m, slow)
+	putCreated(t, m, dflt)
 	tap := m.tap(t, "slow")
 	for _, name := range []string{"slow", "dflt"} {
 		var st stream.Status
-		m5aUntil(t, m5aWait, func() bool {
+		pollUntil(t, serverWait, func() bool {
 			st = m.status(t, name)
 			return st.State == "running" && st.ActiveInput == 1
 		}, "%s live on its file: %+v", name, &st)
@@ -1079,7 +1079,7 @@ func TestM5dTimeout(t *testing.T) {
 
 	const input0 = "input 0: "
 	var st stream.Status
-	m5aUntil(t, time.Until(created.Add(3*time.Second)), func() bool {
+	pollUntil(t, time.Until(created.Add(3*time.Second)), func() bool {
 		st = m.status(t, "slow")
 		return strings.Contains(st.LastError, input0) && strings.Contains(st.LastError, "start timeout (1s)")
 	}, "slow's input 0 times out at 1 s: %+v", &st)
@@ -1091,7 +1091,7 @@ func TestM5dTimeout(t *testing.T) {
 	// larger of its default and timeout_sec), and it runs from the request,
 	// a moment after the attempt's start: whichever 10 s timer fires first,
 	// the start limit is what ran out, and the pipeline says so.
-	m5aUntil(t, time.Until(created.Add(12*time.Second)), func() bool {
+	pollUntil(t, time.Until(created.Add(12*time.Second)), func() bool {
 		d = m.status(t, "dflt")
 		return strings.Contains(d.LastError, input0) && strings.Contains(d.LastError, "start timeout (10s)")
 	}, "dflt's input 0 times out at 10 s: %+v", &d)
@@ -1100,32 +1100,32 @@ func TestM5dTimeout(t *testing.T) {
 	assert.GreaterOrEqual(t, d.LastErrorAt.Sub(created), 10*time.Second-100*time.Millisecond, "dflt's input 0 failed after 10 s")
 	t.Logf("dflt: %q after %v", d.LastError, d.LastErrorAt.Sub(created).Round(time.Millisecond))
 
-	epochs := len(m5b1Epochs(tap))
+	epochs := len(srvEpochs(tap))
 	require.Equal(t, 1, epochs, "slow's hub: epochs before the edit")
 	before := m.status(t, "slow")
 	slow.Inputs[0].TimeoutSec = 2
-	m5b1Put(t, m, slow, "live")
-	m5aUntil(t, m5aWait, func() bool {
+	putApplied(t, m, slow, "live")
+	pollUntil(t, serverWait, func() bool {
 		st = m.status(t, "slow")
 		return strings.Contains(st.LastError, input0) && strings.Contains(st.LastError, "start timeout (2s)")
 	}, "slow's input 0 times out at 2 s after the edit: %+v", &st)
 	t.Logf("slow after the edit: %q", st.LastError)
-	m5b1EpochsStay(t, tap, 1, time.Second, "slow after the edit")
+	epochsStay(t, tap, 1, time.Second, "slow after the edit")
 	after := m.status(t, "slow")
 	assert.Equal(t, 1, after.ActiveInput, "slow's active input")
 	assert.Equal(t, before.Generation, after.Generation, "slow's generation")
 	assert.Equal(t, before.Switches, after.Switches, "slow's input switches")
 }
 
-// TestM5dFrozen: a stream with a bare input, and the same stream written
+// TestInputOptionsFrozen: a stream with a bare input, and the same stream written
 // with program: 0, pids: [], headers: {} and timeout_sec: 0: the second PUT
 // is "unchanged", the ETag is the same, and GET shows no new key.
-func TestM5dFrozen(t *testing.T) {
+func TestInputOptionsFrozen(t *testing.T) {
 	t.Parallel()
-	m := m5aServer(t, "")
-	bare := spec.Stream{Name: "frozen", Inputs: []spec.Input{{URL: m5aSource(t)}}, Outputs: &spec.Outputs{HTTPTS: true}}
-	m5b1Create(t, m, bare)
-	_, body, etag := m5dGet(t, m, "frozen")
+	m := serverWithStreams(t, "")
+	bare := spec.Stream{Name: "frozen", Inputs: []spec.Input{{URL: fixtureSource(t)}}, Outputs: &spec.Outputs{HTTPTS: true}}
+	putCreated(t, m, bare)
+	_, body, etag := optGet(t, m, "frozen")
 	require.NotEmpty(t, etag)
 	file := m.fileText(t)
 
@@ -1150,7 +1150,7 @@ func TestM5dFrozen(t *testing.T) {
 	require.NoError(t, json.Unmarshal(r.body, &put))
 	assert.Equal(t, "unchanged", put.Applied)
 
-	_, again, etag2 := m5dGet(t, m, "frozen")
+	_, again, etag2 := optGet(t, m, "frozen")
 	assert.Equal(t, etag, etag2, "the ETag")
 	assert.JSONEq(t, string(body), string(again), "GET")
 	for _, key := range []string{"program", "pids", "headers", "timeout_sec"} {

@@ -94,7 +94,7 @@ func (l *readerLog) stats() map[string]uint64 {
 // does, with the audio frames that the RTMP inputs' audio grid dropped as
 // ahead of it (audio_dropped_ahead) accounted for, and checks that no tag
 // was bad and no frame was dropped for want of a config.
-func assertRTMPCounts(t *testing.T, want, got kindMap, r *m2aRun, st map[string]uint64, b rowBounds) {
+func assertRTMPCounts(t *testing.T, want, got kindMap, r *pipelineRun, st map[string]uint64, b rowBounds) {
 	t.Helper()
 	adjusted := kindMap{}
 	for k, n := range got {
@@ -239,7 +239,7 @@ func mtxPath(name string) string {
 
 // mtxEnd closes ended and marks the run's source ended once done is closed,
 // unless the run ends first.
-func mtxEnd(r *m2aRun, done <-chan struct{}, ended chan<- struct{}) {
+func mtxEnd(r *pipelineRun, done <-chan struct{}, ended chan<- struct{}) {
 	go func() {
 		select {
 		case <-done:
@@ -308,7 +308,7 @@ func videoFromKey(t *testing.T, tags []rtmp.FLVTag, after time.Duration) (frames
 	return frames, keys
 }
 
-// TestM2bRTMPListenFFmpeg has ffmpeg publish the 36 s live clip into our
+// TestRTMPListenFFmpeg has ffmpeg publish the 36 s live clip into our
 // RTMP listener in real time. The run reads for liveSpan, with drift
 // evaluated and no drift epoch, and delivers one epoch of clean frames,
 // every frame of the clip accounted for. The audio grid drops a few audio
@@ -317,7 +317,7 @@ func videoFromKey(t *testing.T, tags []rtmp.FLVTag, after time.Duration) (frames
 // the same in the TS clip and the FLV ffmpeg makes of it), and the grid
 // drops a frame whenever the lead passes one frame, so at most one per
 // concatenation point.
-func TestM2bRTMPListenFFmpeg(t *testing.T) {
+func TestRTMPListenFFmpeg(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp")
 	clip := liveClip(t, ffmpeg)
@@ -343,11 +343,11 @@ func TestM2bRTMPListenFFmpeg(t *testing.T) {
 		src, got, r.col.span().Round(time.Millisecond), r.stats.Clock, st, r.failures())
 }
 
-// TestM2bRTMPListenHEVC replays the tags of h265_aac.flv, which ffmpeg
+// TestRTMPListenHEVC replays the tags of h265_aac.flv, which ffmpeg
 // wrote as enhanced FLV, into our RTMP listener with our publisher, in real
 // time: one epoch of clean H.265 and AAC frames, every coded frame of the
 // file accounted for.
-func TestM2bRTMPListenHEVC(t *testing.T) {
+func TestRTMPListenHEVC(t *testing.T) {
 	t.Parallel()
 	tags := flvTags(t, "h265_aac.flv")
 	src := tagCounts(t, tags)
@@ -440,12 +440,12 @@ func TestRTMPMediaMTXHEVC(t *testing.T) {
 		join.Round(time.Millisecond), b, src, got, r.stats.Clock, st)
 }
 
-// TestM2bFailoverRTMPtoSRT kills the ffmpeg publishing into the primary
+// TestFailoverRTMPtoSRT kills the ffmpeg publishing into the primary
 // RTMP listen input mid-stream; the pipeline fails over to the SRT listener
 // backup, fed by a second ffmpeg, in exactly one epoch change, with the
-// frames lost bounded as in TestM2aFailoverSRTtoUDP. A live packager on the
+// frames lost bounded as in TestFailoverSRTtoUDP. A live packager on the
 // same hub lists one discontinuity and reads back clean.
-func TestM2bFailoverRTMPtoSRT(t *testing.T) {
+func TestFailoverRTMPtoSRT(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp", "srt")
@@ -460,7 +460,7 @@ func TestM2bFailoverRTMPtoSRT(t *testing.T) {
 			fmt.Sprintf("srt://127.0.0.1:%d?mode=listener&streamid=cam&latency=200", srtPort),
 		},
 		prepare: func(h *hub.Hub) {
-			pk = live.NewPackager(h, live.Options{Window: m3aWindow})
+			pk = live.NewPackager(h, live.Options{Window: packWindow})
 			sub := h.Subscribe("packager", bigQueue)
 			go func() {
 				defer close(pkDone)
@@ -540,13 +540,13 @@ func TestM2bFailoverRTMPtoSRT(t *testing.T) {
 		kindCounts(c.Frames), r.failures(), time.Since(start).Round(time.Millisecond))
 }
 
-// TestM2bRTMPReconnect has ffmpeg publish h264_aac.ts into our RTMP
+// TestRTMPReconnect has ffmpeg publish h264_aac.ts into our RTMP
 // listener twice, the second publisher starting as soon as the first has
 // exited: one epoch change, every frame of both publishes accounted for
 // (each epoch at most one frame short, dropped by the Clock before the
 // epoch's keyframe), and the TCP listener up throughout, without a stall in
 // between.
-func TestM2bRTMPReconnect(t *testing.T) {
+func TestRTMPReconnect(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp")
 	clip, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", "h264_aac.ts"))

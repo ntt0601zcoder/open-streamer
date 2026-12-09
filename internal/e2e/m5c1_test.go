@@ -45,23 +45,23 @@ import (
 // same config, users, source and helpers.
 
 const (
-	// m5c1Poll is how often the scenarios' servers look at the certificate
+	// srvPoll is how often the scenarios' servers look at the certificate
 	// files.
-	m5c1Poll = 100 * time.Millisecond
-	// m5c1Hub is how long a stream that pulls or takes a push over TLS has
+	srvPoll = 100 * time.Millisecond
+	// srvHub is how long a stream that pulls or takes a push over TLS has
 	// to get video and audio.
-	m5c1Hub = 15 * time.Second
-	// m5c1Key is the stream key of the scenarios' RTMPS publish paths.
-	m5c1Key = "tlskey-0123456789"
-	// m5c1Shared is the least a hub shares, frame for frame, with the hub
+	srvHub = 15 * time.Second
+	// tlsKey is the stream key of the scenarios' RTMPS publish paths.
+	tlsKey = "tlskey-0123456789"
+	// tlsShared is the least a hub shares, frame for frame, with the hub
 	// it was fed from: 2 s of the fixture's video, and as many audio frames.
-	m5c1Shared = 50
+	tlsShared = 50
 )
 
-// m5c1 is a running server with TLS on, and what a client needs to verify
+// tlsHarness is a running server with TLS on, and what a client needs to verify
 // it.
-type m5c1 struct {
-	*m5a
+type tlsHarness struct {
+	*harness
 	ca        *tlstest.CA
 	caDir     string // holds only caFile: a trust directory
 	caFile    string // the CA as PEM, for a peer's -ca_file
@@ -71,19 +71,19 @@ type m5c1 struct {
 	client, api *http.Client
 }
 
-// m5c1Server is m5aServer with server.tls (a tlstest leaf for 127.0.0.1 and
+// startTLSServer is serverWithStreams with server.tls (a tlstest leaf for 127.0.0.1 and
 // localhost), a tls_listen beside each of the four listeners that can have
 // one, an assets directory, the test CA as the roots of the streams' TLS
-// clients, and a certificate poll of m5c1Poll.
-func m5c1Server(t *testing.T, streams string) *m5c1 {
+// clients, and a certificate poll of srvPoll.
+func startTLSServer(t *testing.T, streams string) *tlsHarness {
 	t.Helper()
-	return m5c1ServerEdit(t, streams, nil)
+	return tlsServerEdit(t, streams, nil)
 }
 
-// m5c1ServerEdit is m5c1Server with edit applied to the config text before
+// tlsServerEdit is startTLSServer with edit applied to the config text before
 // it is written, when edit is not nil: a later scenario adds keys to a
 // listener's line or changes the log level.
-func m5c1ServerEdit(t *testing.T, streams string, edit func(string) string) *m5c1 {
+func tlsServerEdit(t *testing.T, streams string, edit func(string) string) *tlsHarness {
 	t.Helper()
 	dir := t.TempDir()
 	sub := func(name string) string {
@@ -92,17 +92,17 @@ func m5c1ServerEdit(t *testing.T, streams string, edit func(string) string) *m5c
 		return d
 	}
 	ca := tlstest.NewCA(t)
-	m := &m5c1{ca: ca, caDir: sub("ca")}
+	m := &tlsHarness{ca: ca, caDir: sub("ca")}
 	m.caFile = ca.PEMFile(t, m.caDir)
 	m.cert, m.key = ca.Files(t, sub("tls"), "127.0.0.1", "localhost")
 
-	text := m5aConfig(streams, "")
+	text := serverConfig(streams, "")
 	for _, l := range []string{"http", "api", "rtmp", "rtsp"} {
-		text = m5aOnce(t, text, "  "+l+": {listen: \"127.0.0.1:0\"}\n",
+		text = replaceOnce(t, text, "  "+l+": {listen: \"127.0.0.1:0\"}\n",
 			"  "+l+": {listen: \"127.0.0.1:0\", tls_listen: \"127.0.0.1:0\"}\n")
 	}
 	const before = "  log: {level: info, format: json}\n"
-	text = m5aOnce(t, text, before,
+	text = replaceOnce(t, text, before,
 		"  # The pair every TLS listener presents.\n"+
 			"  tls: {cert_file: \""+m.cert+"\", key_file: \""+m.key+"\"}\n"+
 			"  assets_dir: \""+sub("assets")+"\"\n"+before)
@@ -111,7 +111,7 @@ func m5c1ServerEdit(t *testing.T, streams string, edit func(string) string) *m5c
 	}
 	path := filepath.Join(dir, "openstreamer.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
-	m.m5a = m5aStartWith(t, path, server.Options{RootCAs: ca.Pool(), CertPoll: m5c1Poll})
+	m.harness = startServerWith(t, path, server.Options{RootCAs: ca.Pool(), CertPoll: srvPoll})
 	for what, addr := range map[string]string{
 		"https": m.addrs.HTTPS, "api": m.addrs.APITLS, "rtmps": m.addrs.RTMPS, "rtsps": m.addrs.RTSPS,
 	} {
@@ -125,19 +125,19 @@ func m5c1ServerEdit(t *testing.T, streams string, edit func(string) string) *m5c
 }
 
 // secure is the server's helpers over the API's TLS listener.
-func (m *m5c1) secure() *m5a {
-	c := *m.m5a
+func (m *tlsHarness) secure() *harness {
+	c := *m.harness
 	c.base, c.hc = "https://"+m.addrs.APITLS, m.api
 	return &c
 }
 
 // tlsLive is live over the HTTPS listener.
-func (m *m5c1) tlsLive(served string) string {
+func (m *tlsHarness) tlsLive(served string) string {
 	return "https://" + m.addrs.HTTPS + "/live/" + served + "/"
 }
 
-// tlsURL is m5a.url over the TLS listeners; SRT has none.
-func (m *m5c1) tlsURL(out stream.Output, served string) string {
+// tlsURL is harness.url over the TLS listeners; SRT has none.
+func (m *tlsHarness) tlsURL(out stream.Output, served string) string {
 	switch out {
 	case stream.OutHLS:
 		return m.tlsLive(served) + "hls/index.m3u8"
@@ -157,7 +157,7 @@ func (m *m5c1) tlsURL(out stream.Output, served string) string {
 }
 
 // create is a per-stream PUT that must create the stream.
-func (m *m5c1) create(t *testing.T, sp spec.Stream) {
+func (m *tlsHarness) create(t *testing.T, sp spec.Stream) {
 	t.Helper()
 	code, applied := m.put(t, sp)
 	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
@@ -165,19 +165,19 @@ func (m *m5c1) create(t *testing.T, sp spec.Stream) {
 }
 
 // hub waits until a stream that is fed over TLS runs with a video and an
-// audio track, within m5c1Hub of since.
-func (m *m5c1) hub(t *testing.T, name string, since time.Time) {
+// audio track, within srvHub of since.
+func (m *tlsHarness) hub(t *testing.T, name string, since time.Time) {
 	t.Helper()
 	var st stream.Status
-	m5aUntil(t, max(time.Until(since.Add(m5c1Hub)), 0), func() bool {
+	pollUntil(t, max(time.Until(since.Add(srvHub)), 0), func() bool {
 		st = m.status(t, name)
 		return st.State == "running" && len(st.Tracks) == 2
-	}, "%s gets video and audio within %v: %+v", name, m5c1Hub, &st)
+	}, "%s gets video and audio within %v: %+v", name, srvHub, &st)
 	t.Logf("%s: video and audio %v after its source was there", name, time.Since(since).Round(time.Millisecond))
 }
 
-// m5c1Budget fails a scenario that took longer than d from start.
-func m5c1Budget(t *testing.T, start time.Time, d time.Duration) {
+// scenarioBudget fails a scenario that took longer than d from start.
+func scenarioBudget(t *testing.T, start time.Time, d time.Duration) {
 	t.Helper()
 	took := time.Since(start)
 	t.Logf("took %v of a budget of %v", took.Round(time.Millisecond), d)
@@ -192,7 +192,7 @@ func readPlayTLS(u string, c *tls.Config) <-chan capResult {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		got, err := conform.ReadRTMP(ctx, u, conform.ReadOptions{Timeout: m3b1Read, TLS: c})
+		got, err := conform.ReadRTMP(ctx, u, conform.ReadOptions{Timeout: rtmpOutRead, TLS: c})
 		ch <- capResult{got, err}
 	}()
 	return ch
@@ -204,16 +204,16 @@ func readRTSPTLS(u string, c *tls.Config) <-chan capResult {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		got, err := conform.ReadRTSP(ctx, u, conform.ReadOptions{Timeout: m3b2Read, TLS: c})
+		got, err := conform.ReadRTSP(ctx, u, conform.ReadOptions{Timeout: rtspOutRead, TLS: c})
 		ch <- capResult{got, err}
 	}()
 	return ch
 }
 
-// m5c1Probe runs ffprobe with args on u and returns its streams as
+// tlsProbe runs ffprobe with args on u and returns its streams as
 // type:codec; an error carries args and what ffprobe printed, both as
 // e2eShow prints them (args name the CA file, and ffprobe quotes its URL).
-func m5c1Probe(ctx context.Context, ffprobe string, args []string, u string) ([]string, error) {
+func tlsProbe(ctx context.Context, ffprobe string, args []string, u string) ([]string, error) {
 	argv := slices.Concat([]string{"-v", "error"}, args, []string{"-show_entries", "stream=codec_type,codec_name", "-of", "json", u})
 	cmd := exec.CommandContext(ctx, ffprobe, argv...)
 	var stderr bytes.Buffer
@@ -238,11 +238,11 @@ func m5c1Probe(ctx context.Context, ffprobe string, args []string, u string) ([]
 	return s, nil
 }
 
-// m5c1AV requires that a probe found one H.264 video stream and one AAC
+// probeAV requires that a probe found one H.264 video stream and one AAC
 // audio stream. ffmpeg's FLV demuxer shows an onMetaData that is not at
-// timestamp 0 as a text stream of its own (see TestM5aPeers): that one
+// timestamp 0 as a text stream of its own (see TestAPIPeers): that one
 // stream, on an RTMP URL, is left out.
-func m5c1AV(t *testing.T, what, u string, streams []string, err error) {
+func probeAV(t *testing.T, what, u string, streams []string, err error) {
 	t.Helper()
 	if !assert.NoError(t, err, "%s: %s", what, u) {
 		return
@@ -254,22 +254,22 @@ func m5c1AV(t *testing.T, what, u string, streams []string, err error) {
 	assert.ElementsMatch(t, []string{"video:h264", "audio:aac"}, got, "%s: %s: streams %v", what, u, streams)
 }
 
-// m5c1RTSPVerifies reports whether ffprobe's RTSP demuxer has the options
+// tlsRTSPVerifies reports whether ffprobe's RTSP demuxer has the options
 // that verify an rtsps:// server: ffmpeg 8 has them, ffmpeg 6.1 has not.
-func m5c1RTSPVerifies(t *testing.T, ffprobe string) bool {
+func tlsRTSPVerifies(t *testing.T, ffprobe string) bool {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), ffprobe, "-hide_banner", "-h", "demuxer=rtsp").CombinedOutput()
 	require.NoError(t, err, "%s", e2eShow(out))
 	return bytes.Contains(out, []byte("tls_verify")) && bytes.Contains(out, []byte("ca_file"))
 }
 
-// m5c1Publish starts ffmpeg with args, which publish to the listen input of
+// tlsPublish starts ffmpeg with args, which publish to the listen input of
 // the stream name, and waits until the stream runs with both tracks. The
 // publish route is there only once the stream has opened its input, so an
 // ffmpeg that was refused is started again.
-func m5c1Publish(t *testing.T, m *m5c1, ffmpeg, name string, args ...string) *ffmpegProc {
+func tlsPublish(t *testing.T, m *tlsHarness, ffmpeg, name string, args ...string) *ffmpegProc {
 	t.Helper()
-	deadline := time.Now().Add(m5aWait)
+	deadline := time.Now().Add(serverWait)
 	for {
 		p := startFFmpeg(t, ffmpeg, args...)
 		for exited := false; !exited; {
@@ -287,7 +287,7 @@ func m5c1Publish(t *testing.T, m *m5c1, ffmpeg, name string, args ...string) *ff
 	}
 }
 
-// TestM5c1FFmpeg is the exit criterion's ffmpeg half. cam is a passthrough
+// TestTLSFFmpeg is the exit criterion's ffmpeg half. cam is a passthrough
 // stream whose input is an RTMPS listen input on the server's RTMPS
 // listener, with every output on. ffmpeg publishes the M5a source to it
 // over TLS, verifying the server against the CA; with another CA it fails
@@ -299,14 +299,14 @@ func m5c1Publish(t *testing.T, m *m5c1, ffmpeg, name string, args ...string) *ff
 // over HTTPS without a violation; and the plain RTMP, RTSP and HTTP URLs of
 // the same stream still play. Budget 120 s. ffmpeg only: it runs in the
 // arm64 job too.
-func TestM5c1FFmpeg(t *testing.T) {
+func TestTLSFFmpeg(t *testing.T) {
 	t.Parallel()
-	defer m5c1Budget(t, time.Now(), 120*time.Second)
+	defer scenarioBudget(t, time.Now(), 120*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmps")
 	ffprobe := testpeer.Require(t, "ffprobe", "rtmps", "https", "rtmp", "http", "tcp")
-	m := m5c1Server(t, "")
-	pub := "rtmps://" + m.addrs.RTMPS + "/pub/" + m5c1Key
-	m.create(t, m5aSpec("cam", pub+"?mode=listen"))
+	m := startTLSServer(t, "")
+	pub := "rtmps://" + m.addrs.RTMPS + "/pub/" + tlsKey
+	m.create(t, allOutputsSpec("cam", pub+"?mode=listen"))
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 20, 0)
 	other := tlstest.NewCA(t).PEMFile(t, t.TempDir())
 	failures := func() float64 {
@@ -324,16 +324,16 @@ func TestM5c1FFmpeg(t *testing.T) {
 	st := m.status(t, "cam")
 	assert.NotEqual(t, "running", st.State, "nothing was published")
 	assert.Empty(t, st.Tracks, "nothing was published")
-	m5aUntil(t, 5*time.Second, func() bool { return failures() > before }, "the refused handshake is counted")
+	pollUntil(t, 5*time.Second, func() bool { return failures() > before }, "the refused handshake is counted")
 
 	// The CA: ffmpeg publishes.
-	p := m5c1Publish(t, m, ffmpeg, "cam", "-re", "-i", clip, "-c", "copy", "-f", "flv",
+	p := tlsPublish(t, m, ffmpeg, "cam", "-re", "-i", clip, "-c", "copy", "-f", "flv",
 		"-tls_verify", "1", "-ca_file", m.caFile, pub)
 	m.listed(t, "cam", 3)
 
 	verify := []string{"-tls_verify", "1", "-ca_file", m.caFile}
 	wrong := []string{"-tls_verify", "1", "-ca_file", other}
-	rtspVerifies := m5c1RTSPVerifies(t, ffprobe)
+	rtspVerifies := tlsRTSPVerifies(t, ffprobe)
 	rtsps := func(base []string, args ...string) []string {
 		if !rtspVerifies {
 			return args // ffmpeg 6.1: nothing verifies an rtsps:// server
@@ -376,18 +376,18 @@ func TestM5c1FFmpeg(t *testing.T) {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			r.streams, r.err = m5c1Probe(ctx, ffprobe, r.args, r.u)
+			r.streams, r.err = tlsProbe(ctx, ffprobe, r.args, r.u)
 		})
 	}
 	// conform, with a client that trusts the CA.
-	segmented := map[string]*m5aSeg{}
+	segmented := map[string]*srvSeg{}
 	var mu sync.Mutex
-	for _, f := range m5aFormats {
+	for _, f := range srvFormats {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 			defer cancel()
-			opt := conform.ReadOptions{Duration: 4 * time.Second, Timeout: m5aRead, AlignedSequences: true, Client: m.client}
-			var s m5aSeg
+			opt := conform.ReadOptions{Duration: 4 * time.Second, Timeout: readLimit, AlignedSequences: true, Client: m.client}
+			var s srvSeg
 			if f.out == stream.OutDASH {
 				s.c, s.err = conform.ReadDASH(ctx, m.tlsLive("cam")+f.file, opt)
 			} else {
@@ -406,12 +406,12 @@ func TestM5c1FFmpeg(t *testing.T) {
 			}
 			continue
 		}
-		m5c1AV(t, r.what, r.u, r.streams, r.err)
+		probeAV(t, r.what, r.u, r.streams, r.err)
 		t.Logf("%-28s %v %v", r.what, e2eShow(r.args), r.streams)
 	}
-	for _, f := range m5aFormats {
+	for _, f := range srvFormats {
 		s := segmented[f.name]
-		m5aAV(t, "conform over https: "+f.name, s.c, s.err)
+		avEpochs(t, "conform over https: "+f.name, s.c, s.err)
 		t.Logf("conform over https: %-8s %s", f.name, kindCounts(s.c.Frames))
 	}
 	select {
@@ -422,8 +422,8 @@ func TestM5c1FFmpeg(t *testing.T) {
 	assert.Equal(t, "running", m.status(t, "cam").State)
 }
 
-// m5c1Payloads is the payload of every frame of kind, each as one string.
-func m5c1Payloads(frames []media.Frame, kind media.Kind) []string {
+// tlsPayloads is the payload of every frame of kind, each as one string.
+func tlsPayloads(frames []media.Frame, kind media.Kind) []string {
 	var out []string
 	for _, f := range frames {
 		if f.Kind() == kind {
@@ -433,12 +433,12 @@ func m5c1Payloads(frames []media.Frame, kind media.Kind) []string {
 	return out
 }
 
-// m5c1Overlap is the number of frames two recordings of one live stream
+// tlsOverlap is the number of frames two recordings of one live stream
 // share: the longest run on which one, laid over the other from some frame
 // on, agrees with it frame for frame to the end of the shorter. Every
 // alignment is tried and the best kept, since the fixture loops and its
 // audio payloads repeat; 0 when none agrees.
-func m5c1Overlap(a, b []string) int {
+func tlsOverlap(a, b []string) int {
 	best := 0
 	for range 2 {
 		for i := range a {
@@ -459,8 +459,8 @@ func m5c1Overlap(a, b []string) int {
 	return best
 }
 
-// m5c1Packets counts the video and audio packets ffprobe reads from a file.
-func m5c1Packets(t *testing.T, ffprobe, file string) map[string]int {
+// tlsPackets counts the video and audio packets ffprobe reads from a file.
+func tlsPackets(t *testing.T, ffprobe, file string) map[string]int {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -483,7 +483,7 @@ func m5c1Packets(t *testing.T, ffprobe, file string) map[string]int {
 	return counts
 }
 
-// TestM5c1PullPush is the exit criterion's other half: our server pulls
+// TestTLSPullPush is the exit criterion's other half: our server pulls
 // from and pushes to a peer over RTMPS, and pulls RTSPS.
 //
 //	(a) Our own listeners as the peer, fully verified: relay pulls
@@ -505,13 +505,13 @@ func m5c1Packets(t *testing.T, ffprobe, file string) map[string]int {
 //	    and the same URL with +insecure plays.
 //
 // Budget 90 s.
-func TestM5c1PullPush(t *testing.T) {
+func TestTLSPullPush(t *testing.T) {
 	t.Parallel()
-	defer m5c1Budget(t, time.Now(), 90*time.Second)
+	defer scenarioBudget(t, time.Now(), 90*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp")
 	ffprobe := testpeer.Require(t, "ffprobe")
-	m := m5c1Server(t, "")
-	src := m5aSource(t)
+	m := startTLSServer(t, "")
+	src := fixtureSource(t)
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 15, 0)
 	hls := func(name, input string) spec.Stream {
 		return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: &spec.Outputs{HLS: true}}
@@ -533,10 +533,10 @@ func TestM5c1PullPush(t *testing.T) {
 
 	// (a) and (b): sink first, so that cam's push finds its route; relay,
 	// viars and ffpull once cam is live.
-	sinkPush := "rtmps://" + m.addrs.RTMPS + "/in/" + m5c1Key
+	sinkPush := "rtmps://" + m.addrs.RTMPS + "/in/" + tlsKey
 	recPush := "rtmps://" + recFront + "/live/" + recKey
 	m.create(t, hls("sink", sinkPush+"?mode=listen"))
-	cam := m5aSpec("cam", src)
+	cam := allOutputsSpec("cam", src)
 	cam.Outputs.Push = []spec.Push{{URL: sinkPush}, {URL: recPush}}
 	m.create(t, cam)
 	m.running(t, "cam")
@@ -552,7 +552,7 @@ func TestM5c1PullPush(t *testing.T) {
 		taps[name] = m.tap(t, name)
 	}
 	var pushes []stream.Push
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		pushes = m.status(t, "cam").Pushes
 		return len(pushes) == 2 && pushes[0].State == "publishing" && pushes[1].State == "publishing"
 	}, "both of cam's pushes publish: %+v", &pushes)
@@ -585,14 +585,14 @@ func TestM5c1PullPush(t *testing.T) {
 	badURL := "rtmps://viewer:" + password + "@" + badFront + "/live/" + feed
 	m.create(t, hls("bad", badURL))
 	var bad stream.Status
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		bad = m.status(t, "bad")
 		return strings.Contains(bad.LastError, "x509")
 	}, "bad's status carries the x509 reason: %+v", &bad)
 	firstAt := bad.LastErrorAt
 	require.NotNil(t, firstAt)
 	// It stays in its retry loop: a later attempt fails the same way.
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		bad = m.status(t, "bad")
 		return bad.LastErrorAt != nil && bad.LastErrorAt.After(*firstAt)
 	}, "bad tries again: %+v", &bad)
@@ -613,20 +613,20 @@ func TestM5c1PullPush(t *testing.T) {
 	m.hub(t, "bad", at)
 
 	// (a): each hub shares its frames with cam's.
-	time.Sleep(time.Until(live.Add(m5c1Hub / 2)))
-	camFrames := m5b1Frames(camTap)
+	time.Sleep(time.Until(live.Add(srvHub / 2)))
+	camFrames := srvFrames(camTap)
 	for _, name := range fed {
-		frames := m5b1Frames(taps[name])
+		frames := srvFrames(taps[name])
 		for _, kind := range []media.Kind{media.KindVideo, media.KindAudio} {
-			want, got := m5c1Payloads(camFrames, kind), m5c1Payloads(frames, kind)
-			assert.GreaterOrEqual(t, m5c1Overlap(want, got), m5c1Shared,
+			want, got := tlsPayloads(camFrames, kind), tlsPayloads(frames, kind)
+			assert.GreaterOrEqual(t, tlsOverlap(want, got), tlsShared,
 				"%s, kind %d: %d frames, cam has %d", name, kind, len(got), len(want))
 		}
 		t.Logf("%-6s %s; cam %s", name, kindCounts(frames), kindCounts(camFrames))
 	}
-	ff := m5b1Frames(taps["ffpull"])
-	assert.GreaterOrEqual(t, len(m5c1Payloads(ff, media.KindVideo)), m5c1Shared, "ffpull's video")
-	assert.GreaterOrEqual(t, len(m5c1Payloads(ff, media.KindAudio)), m5c1Shared, "ffpull's audio")
+	ff := srvFrames(taps["ffpull"])
+	assert.GreaterOrEqual(t, len(tlsPayloads(ff, media.KindVideo)), tlsShared, "ffpull's video")
+	assert.GreaterOrEqual(t, len(tlsPayloads(ff, media.KindAudio)), tlsShared, "ffpull's audio")
 
 	// (b): the recorder took cam's push. Taking the push away ends its
 	// connection, and ffmpeg closes its file.
@@ -637,12 +637,12 @@ func TestM5c1PullPush(t *testing.T) {
 	require.Equal(t, "outputs", applied)
 	select {
 	case <-rec.done:
-	case <-time.After(m5aRead):
+	case <-time.After(readLimit):
 		require.Fail(t, "the recorder did not end with the push")
 	}
-	counts := m5c1Packets(t, ffprobe, recFile)
-	assert.GreaterOrEqual(t, counts["video"], m5c1Shared, "video packets in the recording (ffmpeg: %v %s)", rec.err, e2eShow(rec.stderr.String()))
-	assert.GreaterOrEqual(t, counts["audio"], m5c1Shared, "audio packets in the recording")
+	counts := tlsPackets(t, ffprobe, recFile)
+	assert.GreaterOrEqual(t, counts["video"], tlsShared, "video packets in the recording (ffmpeg: %v %s)", rec.err, e2eShow(rec.stderr.String()))
+	assert.GreaterOrEqual(t, counts["audio"], tlsShared, "audio packets in the recording")
 	t.Logf("the recording: %v", counts)
 	select {
 	case <-mtxDone:
@@ -651,14 +651,14 @@ func TestM5c1PullPush(t *testing.T) {
 	}
 }
 
-// m5c1Serial is the serial of the first certificate of a PEM file.
-func m5c1Serial(t *testing.T, certFile string) *big.Int {
+// tlsSerial is the serial of the first certificate of a PEM file.
+func tlsSerial(t *testing.T, certFile string) *big.Int {
 	t.Helper()
-	return m5c1Leaf(t, certFile).SerialNumber
+	return tlsLeaf(t, certFile).SerialNumber
 }
 
-// m5c1Leaf is the first certificate of a PEM file.
-func m5c1Leaf(t *testing.T, certFile string) *x509.Certificate {
+// tlsLeaf is the first certificate of a PEM file.
+func tlsLeaf(t *testing.T, certFile string) *x509.Certificate {
 	t.Helper()
 	data, err := os.ReadFile(certFile)
 	require.NoError(t, err)
@@ -669,19 +669,19 @@ func m5c1Leaf(t *testing.T, certFile string) *x509.Certificate {
 	return cert
 }
 
-// m5c1Replace writes data to a temporary name beside path and renames it
+// tlsReplace writes data to a temporary name beside path and renames it
 // over path, as a rotation tool does: no reader sees half a file.
-func m5c1Replace(t *testing.T, path string, data []byte) {
+func tlsReplace(t *testing.T, path string, data []byte) {
 	t.Helper()
 	tmp := path + ".tmp"
 	require.NoError(t, os.WriteFile(tmp, data, 0o600))
 	require.NoError(t, os.Rename(tmp, path))
 }
 
-// m5c1Dial is a TLS connection to addr, its handshake done, within m5aRead.
-func m5c1Dial(t *testing.T, addr string, c *tls.Config) (*tls.Conn, error) {
+// srvDial is a TLS connection to addr, its handshake done, within readLimit.
+func srvDial(t *testing.T, addr string, c *tls.Config) (*tls.Conn, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), m5aRead)
+	ctx, cancel := context.WithTimeout(t.Context(), readLimit)
 	defer cancel()
 	conn, err := (&tls.Dialer{Config: c}).DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -692,13 +692,13 @@ func m5c1Dial(t *testing.T, addr string, c *tls.Config) (*tls.Conn, error) {
 
 // serves reports whether a new handshake with each of the four TLS
 // listeners is presented the certificate of serial.
-func (m *m5c1) serves(t *testing.T, serial *big.Int) bool {
+func (m *tlsHarness) serves(t *testing.T, serial *big.Int) bool {
 	t.Helper()
 	all := true
 	for what, addr := range map[string]string{
 		"https": m.addrs.HTTPS, "api": m.addrs.APITLS, "rtmps": m.addrs.RTMPS, "rtsps": m.addrs.RTSPS,
 	} {
-		conn, err := m5c1Dial(t, addr, m.ca.Client())
+		conn, err := srvDial(t, addr, m.ca.Client())
 		require.NoError(t, err, what)
 		got := conn.ConnectionState().PeerCertificates[0].SerialNumber
 		_ = conn.Close()
@@ -707,8 +707,8 @@ func (m *m5c1) serves(t *testing.T, serial *big.Int) bool {
 	return all
 }
 
-// m5c1Series are the series of one family in a scrape, by their labels.
-func m5c1Series(samples []metricstest.Sample, name string) map[string]float64 {
+// tlsSeries are the series of one family in a scrape, by their labels.
+func tlsSeries(samples []metricstest.Sample, name string) map[string]float64 {
 	out := map[string]float64{}
 	for _, s := range samples {
 		if s.Name != name {
@@ -724,7 +724,7 @@ func m5c1Series(samples []metricstest.Sample, name string) map[string]float64 {
 	return out
 }
 
-// TestM5c1Rotate rotates the certificate under a row of session readers
+// TestTLSRotate rotates the certificate under a row of session readers
 // that came through the TLS listeners: HTTP-TS over HTTPS, RTMPS and RTSPS.
 // A new pair is written: within 5 s a new handshake with each of the four
 // TLS listeners is presented the new serial, and the config status shows
@@ -738,53 +738,53 @@ func m5c1Series(samples []metricstest.Sample, name string) map[string]float64 {
 //
 // The ffprobe row comes after the row's end, not between the rotations: a
 // player that comes and goes moves the counters the row compares.
-func TestM5c1Rotate(t *testing.T) {
+func TestTLSRotate(t *testing.T) {
 	t.Parallel()
-	defer m5c1Budget(t, time.Now(), 45*time.Second)
+	defer scenarioBudget(t, time.Now(), 45*time.Second)
 	ffprobe := testpeer.Require(t, "ffprobe", "rtmps")
-	src := m5aSource(t)
-	m := m5c1Server(t, "streams:\n"+
+	src := fixtureSource(t)
+	m := startTLSServer(t, "streams:\n"+
 		"  - name: cam\n    inputs:\n      - url: \""+src+"\"\n"+
 		"    outputs: {hls: true, dash: true, httpts: true, rtmp: true, rtsp: true, srt: true}\n"+
 		"  - name: other\n    inputs:\n      - url: \""+src+"\"\n    outputs: {rtmp: true}\n")
 	m.running(t, "other")
-	row := m5aOpen(t, m.m5a, "cam", m5aRowOpt{
+	row := openRow(t, m.harness, "cam", outputRowOpt{
 		sessions:  []stream.Output{stream.OutRTMP, stream.OutRTSP, stream.OutHTTPTS},
 		segmented: []string{},
 		tls:       m,
 	})
 	const ended = "openstreamer_output_sessions_ended_total"
-	endedBefore := m5c1Series(m.scrape(t), ended)
+	endedBefore := tlsSeries(m.scrape(t), ended)
 	reloads := func(result string) float64 {
 		return m.metric(t, "openstreamer_tls_certificate_reloads_total", "result", result)
 	}
-	first := m5c1Serial(t, m.cert)
+	first := tlsSerial(t, m.cert)
 	require.True(t, m.serves(t, first), "the start's pair")
 
 	// A new pair: the poll takes it.
 	certPEM, keyPEM := m.ca.Issue(t, 48*time.Hour, "127.0.0.1", "localhost")
-	m5c1Replace(t, m.cert, certPEM)
-	m5c1Replace(t, m.key, keyPEM)
-	second := m5c1Serial(t, m.cert)
+	tlsReplace(t, m.cert, certPEM)
+	tlsReplace(t, m.key, keyPEM)
+	second := tlsSerial(t, m.cert)
 	require.NotEqual(t, first, second)
 	began := time.Now()
-	m5aUntil(t, 5*time.Second, func() bool { return m.serves(t, second) }, "every TLS listener presents the new serial")
+	pollUntil(t, 5*time.Second, func() bool { return m.serves(t, second) }, "every TLS listener presents the new serial")
 	t.Logf("the new serial was served %v after it was written", time.Since(began).Round(time.Millisecond))
 	st := m.configStatus(t)
-	m5aUntil(t, 5*time.Second, func() bool {
+	pollUntil(t, 5*time.Second, func() bool {
 		st = m.configStatus(t)
 		return st.Certificate != nil && st.Certificate.LastError == ""
 	}, "the certificate's status has no error: %+v", &st)
-	assert.True(t, m5c1Leaf(t, m.cert).NotAfter.Equal(st.Certificate.NotAfter), "not_after is the new leaf's: %v", st.Certificate.NotAfter)
+	assert.True(t, tlsLeaf(t, m.cert).NotAfter.Equal(st.Certificate.NotAfter), "not_after is the new leaf's: %v", st.Certificate.NotAfter)
 	assert.Empty(t, st.RestartRequired)
 
 	// Only a new certificate: its key does not match, and the pair in
 	// force stays.
 	failed := reloads("error")
 	certPEM, keyPEM = m.ca.Issue(t, 72*time.Hour, "127.0.0.1", "localhost")
-	m5c1Replace(t, m.cert, certPEM)
-	third := m5c1Serial(t, m.cert)
-	m5aUntil(t, 5*time.Second, func() bool {
+	tlsReplace(t, m.cert, certPEM)
+	third := tlsSerial(t, m.cert)
+	pollUntil(t, 5*time.Second, func() bool {
 		st = m.configStatus(t)
 		return st.Certificate.LastError != "" && reloads("error") > failed
 	}, "a key that does not match is reported: %+v", &st)
@@ -796,16 +796,16 @@ func TestM5c1Rotate(t *testing.T) {
 	}
 
 	// The matching key, then a reload: the newest serial at once.
-	m5c1Replace(t, m.key, keyPEM)
+	tlsReplace(t, m.key, keyPEM)
 	m.reload(t)
 	assert.True(t, m.serves(t, third), "the newest serial, after POST /api/v1/reload")
 	st = m.configStatus(t)
 	assert.Empty(t, st.Certificate.LastError)
-	assert.True(t, m5c1Leaf(t, m.cert).NotAfter.Equal(st.Certificate.NotAfter))
+	assert.True(t, tlsLeaf(t, m.cert).NotAfter.Equal(st.Certificate.NotAfter))
 	assert.Empty(t, st.RestartRequired)
 
 	// No session ended, and the row was not interrupted.
-	assert.Equal(t, endedBefore, m5c1Series(m.scrape(t), ended), "no %s series moved", ended)
+	assert.Equal(t, endedBefore, tlsSeries(m.scrape(t), ended), "no %s series moved", ended)
 	row.edited()
 	row.end(t)
 	assertUninterrupted(t, row)
@@ -813,12 +813,12 @@ func TestM5c1Rotate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	u := m.tlsURL(stream.OutRTMP, "other")
-	streams, err := m5c1Probe(ctx, ffprobe, []string{"-tls_verify", "1", "-ca_file", m.caFile}, u)
-	m5c1AV(t, "ffprobe after the rotations", u, streams, err)
+	streams, err := tlsProbe(ctx, ffprobe, []string{"-tls_verify", "1", "-ca_file", m.caFile}, u)
+	probeAV(t, "ffprobe after the rotations", u, streams, err)
 }
 
-// m5c1Noise is a 64×64 PNG of pixels that do not compress: a few KiB.
-func m5c1Noise() []byte {
+// tlsNoise is a 64×64 PNG of pixels that do not compress: a few KiB.
+func tlsNoise() []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
 	x := uint32(0x9e3779b9)
 	for i := range img.Pix {
@@ -843,15 +843,15 @@ func m5c1Noise() []byte {
 // slowPut uploads an asset over the API's TLS listener as the editor,
 // writing the body chunk bytes at a time with a pause after each, on a
 // connection of its own.
-func (m *m5c1) slowPut(t *testing.T, name string, body []byte, chunk int, pause time.Duration) m5aResp {
+func (m *tlsHarness) slowPut(t *testing.T, name string, body []byte, chunk int, pause time.Duration) apiResp {
 	t.Helper()
-	conn, err := m5c1Dial(t, m.addrs.APITLS, m.ca.Client())
+	conn, err := srvDial(t, m.addrs.APITLS, m.ca.Client())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(time.Minute)))
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, "https://"+m.addrs.APITLS+"/api/v1/assets/"+name, nil)
 	require.NoError(t, err)
-	req.SetBasicAuth(m5aEditor, m5aEditorPW)
+	req.SetBasicAuth(editorUser, editorPW)
 	head := "PUT " + req.URL.Path + " HTTP/1.1\r\nHost: " + m.addrs.APITLS + "\r\nAuthorization: " + req.Header.Get("Authorization") +
 		"\r\nX-Requested-By: e2e\r\nContent-Type: application/octet-stream\r\nContent-Length: " + strconv.Itoa(len(body)) +
 		"\r\nConnection: close\r\n\r\n"
@@ -868,10 +868,10 @@ func (m *m5c1) slowPut(t *testing.T, name string, body []byte, chunk int, pause 
 	var b bytes.Buffer
 	_, err = b.ReadFrom(res.Body)
 	require.NoError(t, err)
-	return m5aResp{code: res.StatusCode, body: b.Bytes(), header: res.Header}
+	return apiResp{code: res.StatusCode, body: b.Bytes(), header: res.Header}
 }
 
-// TestM5c1API drives the API over its TLS listener, and the same requests
+// TestTLSAPI drives the API over its TLS listener, and the same requests
 // over the plain one on loopback: the editor creates a stream (201) and
 // reads it back; the viewer's PUT is 403; no credentials is 401; a write
 // without X-Requested-By is 400; GET /api/v1/config returns the text with
@@ -881,16 +881,16 @@ func (m *m5c1) slowPut(t *testing.T, name string, body []byte, chunk int, pause 
 // in small chunks with pauses, well inside its size-based deadline (M5b1's
 // R-E6), is 201 and reads back the same bytes. (The stalled upload is
 // TestAssetDeadlinesTLS, where the deadlines can be scaled.)
-func TestM5c1API(t *testing.T) {
+func TestTLSAPI(t *testing.T) {
 	t.Parallel()
-	m := m5c1Server(t, "")
-	src := m5aSource(t)
+	m := startTLSServer(t, "")
+	src := fixtureSource(t)
 	for _, c := range []struct {
 		what, name string
-		ops        *m5a
+		ops        *harness
 	}{
 		{"https", "overtls", m.secure()},
-		{"plain", "overplain", m.m5a},
+		{"plain", "overplain", m.harness},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			ops, name := c.ops, c.name
@@ -901,7 +901,7 @@ func TestM5c1API(t *testing.T) {
 			json1 := []string{"Content-Type", "application/json"}
 
 			// Who may do what, before the stream is there.
-			eye, none := ops.as(m5aViewer, m5aViewerPW), ops.as("", "")
+			eye, none := ops.as(viewerUser, viewerPW), ops.as("", "")
 			assert.Equal(t, http.StatusForbidden, eye.do(t, http.MethodPut, path, body, json1...).code, "the viewer's PUT")
 			resp := none.do(t, http.MethodPut, path, body, json1...)
 			assert.Equal(t, http.StatusUnauthorized, resp.code, "no credentials")
@@ -911,7 +911,7 @@ func TestM5c1API(t *testing.T) {
 			if base == "" {
 				base = "http://" + m.addrs.API
 			}
-			resp = m5aDoWith(t, m.api, http.MethodPut, base+path, m5aEditor, m5aEditorPW, body, json1...)
+			resp = doRequestWith(t, m.api, http.MethodPut, base+path, editorUser, editorPW, body, json1...)
 			assert.Equal(t, http.StatusBadRequest, resp.code, "a write without X-Requested-By: %s", e2eShow(resp.body))
 			assert.Equal(t, http.StatusNotFound, ops.do(t, http.MethodGet, path, nil).code, "nothing was created")
 
@@ -948,25 +948,25 @@ func TestM5c1API(t *testing.T) {
 	}
 
 	// Plain HTTP on the TLS port.
-	resp := m5aDo(t, http.MethodGet, "http://"+m.addrs.APITLS+"/healthz", "", "", nil)
+	resp := doRequest(t, http.MethodGet, "http://"+m.addrs.APITLS+"/healthz", "", "", nil)
 	assert.Equal(t, http.StatusBadRequest, resp.code)
 	assert.Contains(t, strings.ToLower(string(resp.body)), "client sent an http request to an https server")
 
 	// An asset over TLS, written slowly.
-	img := m5c1Noise()
+	img := tlsNoise()
 	require.Greater(t, len(img), 4<<10, "the image is several chunks")
 	began := time.Now()
 	resp = m.slowPut(t, "logo.png", img, 512, 20*time.Millisecond)
 	require.Equal(t, http.StatusCreated, resp.code, "%s", e2eShow(resp.body))
 	t.Logf("%d bytes uploaded in %v", len(img), time.Since(began).Round(time.Millisecond))
 	ops := m.secure()
-	back := m5b1Asset(t, ops, http.MethodGet, "logo.png", nil)
+	back := srvAsset(t, ops, http.MethodGet, "logo.png", nil)
 	require.Equal(t, http.StatusOK, back.code)
 	assert.Equal(t, img, back.body, "GET returns the bytes that were sent")
-	assert.Equal(t, img, m5b1Asset(t, m.m5a, http.MethodGet, "logo.png", nil).body, "over the plain listener too")
+	assert.Equal(t, img, srvAsset(t, m.harness, http.MethodGet, "logo.png", nil).body, "over the plain listener too")
 }
 
-// TestM5c1Players plays cam over TLS with VLC and GStreamer (the amd64 test
+// TestTLSPlayers plays cam over TLS with VLC and GStreamer (the amd64 test
 // job only).
 //
 //   - VLC plays https://…/cam/hls/index.m3u8 and cmaf/master.m3u8, trusting
@@ -993,22 +993,22 @@ func TestM5c1API(t *testing.T) {
 //
 // The source is a 180 s clip in the scratch mount, and the vlc group ends
 // before the VOD input loops: VLC 3 cannot play past an fMP4 discontinuity
-// (TestM3VLCClass, ruling R-T7a). The group therefore runs in the test's
+// (TestVLCClass, ruling R-T7a). The group therefore runs in the test's
 // own body, right after cam starts. As a parallel group it waited for a
 // slot behind every parallel test of the package (93 s on an idle 8-core
 // host, longer on CI), and its hls-fmp4 row then met the loop: VLC's
 // "Failed to create demuxer (nil) MP4", no stats and a dump of the 3.76 s
 // before the loop. GStreamer's rows play across a loop and stay parallel.
-func TestM5c1Players(t *testing.T) {
+func TestTLSPlayers(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	const loops = 180 * time.Second // 30 passes of the 6 s fixture
 	src := scratchURL(t, loopClip(t, ffmpeg, "h264_aac.ts", 30, 0))
 	started := time.Now() // before cam starts: an upper bound of its age
-	m := m5c1Server(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n"+
+	m := startTLSServer(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n"+
 		"    outputs: {hls: true, dash: true, httpts: true, rtmp: true, rtsp: true}\n")
 	m.running(t, "cam")
-	// A window of five segments, as TestM3VLCClass waits for.
+	// A window of five segments, as TestVLCClass waits for.
 	m.listed(t, "cam", 5)
 	dirs := []string{m.caDir}
 
@@ -1073,7 +1073,7 @@ func TestM5c1Players(t *testing.T) {
 	})
 }
 
-// TestM5c1NoSecretsLeak is TestM5aNoSecretsLeak's scan with the TLS forms
+// TestTLSNoSecretsLeak is TestAPINoSecretsLeak's scan with the TLS forms
 // holding the secrets: an RTMPS listen input's key; an rtmps+insecure pull
 // with user:password and ?token=; an rtsps pull with user:password; and an
 // RTMPS push with a key and ?token= to a front whose leaf is from another
@@ -1083,7 +1083,7 @@ func TestM5c1Players(t *testing.T) {
 // log, in /metrics, in any GET as the viewer over HTTPS or in any status,
 // and neither is a PEM marker of a key ("PRIVATE KEY") or a line of either
 // key file.
-func TestM5c1NoSecretsLeak(t *testing.T) {
+func TestTLSNoSecretsLeak(t *testing.T) {
 	t.Parallel()
 	const (
 		listenKey = "listenkey-0123456789"
@@ -1094,8 +1094,8 @@ func TestM5c1NoSecretsLeak(t *testing.T) {
 		pushKey   = "pushkey-0123456789"
 		pushToken = "pushtoken-0123456789"
 	)
-	m := m5c1Server(t, "")
-	src := m5aSource(t)
+	m := startTLSServer(t, "")
+	src := fixtureSource(t)
 	// Fronts that present a leaf of another CA: the push and the rtsps pull
 	// reach TLS and fail verification, with their secrets in the URL.
 	other := tlstest.NewCA(t)
@@ -1106,16 +1106,16 @@ func TestM5c1NoSecretsLeak(t *testing.T) {
 	rtspPull := "rtsps://user:" + rtspPW + "@" + badRTSPS + "/live/cam3"
 	push := "rtmps://" + badFront + "/live/" + pushKey + "?token=" + pushToken
 
-	m.create(t, m5aSpec("lis", listenInput))
-	cam2 := m5aSpec("cam2", pull)
+	m.create(t, allOutputsSpec("lis", listenInput))
+	cam2 := allOutputsSpec("cam2", pull)
 	cam2.Inputs = append(cam2.Inputs, spec.Input{URL: src})
 	cam2.Outputs.Push = []spec.Push{{URL: push}}
 	m.create(t, cam2)
-	cam3 := m5aSpec("cam3", rtspPull)
+	cam3 := allOutputsSpec("cam3", rtspPull)
 	cam3.Inputs = append(cam3.Inputs, spec.Input{URL: src})
 	m.create(t, cam3)
 	var st2, st3 stream.Status
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		st2, st3 = m.status(t, "cam2"), m.status(t, "cam3")
 		return st2.LastError != "" && st2.ActiveInput == 1 && len(st2.Pushes) == 1 && st2.Pushes[0].LastError != "" &&
 			st3.LastError != "" && st3.ActiveInput == 1
@@ -1128,9 +1128,9 @@ func TestM5c1NoSecretsLeak(t *testing.T) {
 	oldKey, err := os.ReadFile(m.key)
 	require.NoError(t, err)
 	certPEM, newKey := m.ca.Issue(t, 48*time.Hour, "127.0.0.1", "localhost")
-	m5c1Replace(t, m.cert, certPEM)
+	tlsReplace(t, m.cert, certPEM)
 	cs := m.configStatus(t)
-	m5aUntil(t, 5*time.Second, func() bool {
+	pollUntil(t, 5*time.Second, func() bool {
 		cs = m.configStatus(t)
 		return cs.Certificate != nil && cs.Certificate.LastError != ""
 	}, "the certificate's reload failed: %+v", &cs)
@@ -1143,7 +1143,7 @@ func TestM5c1NoSecretsLeak(t *testing.T) {
 			}
 		}
 	}
-	userSecrets := []string{m5aEditorPW, m5aViewerPW, m5aHash(m5aEditorPW), m5aHash(m5aViewerPW)}
+	userSecrets := []string{editorPW, viewerPW, passwordHash(editorPW), passwordHash(viewerPW)}
 	all := slices.Concat(secrets, userSecrets)
 	clean := func(what, text string, secrets []string) {
 		t.Helper()
@@ -1152,17 +1152,17 @@ func TestM5c1NoSecretsLeak(t *testing.T) {
 		}
 	}
 	ops := m.secure()
-	eye := ops.as(m5aViewer, m5aViewerPW)
+	eye := ops.as(viewerUser, viewerPW)
 	// A second stream on lis's listen address and publish path: the
 	// conflict's text names the address, never the path.
-	dup, err := json.Marshal(m5aSpec("dup", listenInput))
+	dup, err := json.Marshal(allOutputsSpec("dup", listenInput))
 	require.NoError(t, err)
 	// A URL that cannot be an input, carrying a password: +insecure is
 	// refused on a listen input.
-	bad, err := json.Marshal(m5aSpec("bad", "rtmps+insecure://user:"+pullPW+"@"+m.addrs.RTMPS+"/in/"+pullKey+"?mode=listen"))
+	bad, err := json.Marshal(allOutputsSpec("bad", "rtmps+insecure://user:"+pullPW+"@"+m.addrs.RTMPS+"/in/"+pullKey+"?mode=listen"))
 	require.NoError(t, err)
 	names := []string{"lis", "cam2", "cam3"}
-	for _, who := range []*m5a{eye, ops} {
+	for _, who := range []*harness{eye, ops} {
 		paths := make([]string, 0, 3+2*len(names))
 		paths = append(paths, "/metrics", "/api/v1/streams", "/api/v1/config/status")
 		for _, name := range names {
@@ -1198,7 +1198,7 @@ func TestM5c1NoSecretsLeak(t *testing.T) {
 	// There is no exception any more (R-T6): ?secrets=1 is a 400 for the
 	// editor too, and its config text is masked (R-T8).
 	for _, name := range []string{"lis", "cam2", "cam3"} {
-		for _, who := range []*m5a{ops, eye} {
+		for _, who := range []*harness{ops, eye} {
 			code, body := who.get(t, "/api/v1/streams/"+name+"?secrets=1")
 			assert.Equal(t, http.StatusBadRequest, code, "GET %s?secrets=1 as %s", name, who.user)
 			clean("GET "+name+"?secrets=1 as "+who.user, string(body), all)

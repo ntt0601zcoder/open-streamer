@@ -122,21 +122,21 @@ func TestRTMPSessionStartPlayerGetsAudio(t *testing.T) {
 
 	select {
 	case <-gate.paused:
-	case <-time.After(m3b1Read):
+	case <-time.After(rtmpOutRead):
 		t.Fatal("the hub did not go live")
 	}
 	require.True(t, play.srv.Live("s"))
 	got := readPlay(play.url())
 	require.Eventually(t, func() bool {
 		return slices.ContainsFunc(r.h.Stats(), func(s hub.SubStats) bool { return s.Name == "rtmp s" })
-	}, m3b1Read, time.Millisecond, "the player subscribed")
+	}, rtmpOutRead, time.Millisecond, "the player subscribed")
 	gate.release()
 
 	r.check(t, []uint32{1})
 	require.NoError(t, *perr)
 	c := waitCapture(t, got)
 	require.Eventually(t, func() bool { return endedPlayers(play.srv.Stats()) == 1 },
-		m3b1Read, 10*time.Millisecond, "the player ended")
+		rtmpOutRead, 10*time.Millisecond, "the player ended")
 	st := play.srv.Stats()
 	assert.Zero(t, st.EndedCodecChange, "the stream's codecs never changed")
 	assert.Equal(t, uint64(1), st.EndedHubClosed, "the player played to the end of the stream")

@@ -37,26 +37,26 @@ import (
 // are read by muxing a rendition's GOP with internal/ts and decoding it with
 // ffmpeg; shots are decoded with image/jpeg.
 
-// m4cMarkPct is the image watermark's SizePct in every M4c scenario.
-const m4cMarkPct = 25
+// markPct is the image watermark's SizePct in every M4c scenario.
+const markPct = 25
 
-// m4cMarkTol is how far, per channel, a mark region's mean colour may be
+// markTol is how far, per channel, a mark region's mean colour may be
 // from magenta to count as carrying the mark.
-const m4cMarkTol = 40
+const markTol = 40
 
-// m4cSpeed is the pace of the thumbnail scenarios' paced feeds, in times
+// picSpeed is the pace of the thumbnail scenarios' paced feeds, in times
 // the fixture's own: the passthrough child shoots keyframes alone, so it
 // keeps up.
-const m4cSpeed = 4
+const picSpeed = 4
 
-// m4cShotStep is the thumbnail interval of the M4c scenarios, 2 s, in
+// shotStep is the thumbnail interval of the M4c scenarios, 2 s, in
 // 90 kHz ticks.
-const m4cShotStep = 2 * media.ClockRate
+const shotStep = 2 * media.ClockRate
 
-// m4cLadder is the ladder of the M4c watermark scenarios: m4aLadder's three
+// pictureLadder is the ladder of the M4c watermark scenarios: baseLadder's three
 // encoded rungs, each with Encoder set, and no copy rung, since a
 // watermarked ladder may not copy its video (ruling R-C5).
-func m4cLadder(binary, encoder string) transcode.Options {
+func pictureLadder(binary, encoder string) transcode.Options {
 	return transcode.Options{
 		Binary: binary,
 		Renditions: []transcode.Rendition{
@@ -86,7 +86,7 @@ func magentaPNG() []byte {
 
 // imageMark is the image watermark of the M4c scenarios.
 func imageMark() *picture.Watermark {
-	return &picture.Watermark{Image: magentaPNG(), SizePct: m4cMarkPct, Position: picture.TopLeft}
+	return &picture.Watermark{Image: magentaPNG(), SizePct: markPct, Position: picture.TopLeft}
 }
 
 // firstPicture muxes the first GOP of frames' video (from its first video
@@ -194,12 +194,12 @@ func markRegion(img image.Image, pos picture.Position, sizePct int) (r, g, b flo
 	return r / float64(n), g / float64(n), b / float64(n)
 }
 
-// marked reports whether img's mark region at pos is within m4cMarkTol of
+// marked reports whether img's mark region at pos is within markTol of
 // magenta on every channel, and returns the region's colour for messages.
 func marked(img image.Image, pos picture.Position) (bool, [3]float64) {
-	r, g, b := markRegion(img, pos, m4cMarkPct)
+	r, g, b := markRegion(img, pos, markPct)
 	c := [3]float64{r, g, b}
-	return math.Abs(r-255) <= m4cMarkTol && g <= m4cMarkTol && math.Abs(b-255) <= m4cMarkTol, c
+	return math.Abs(r-255) <= markTol && g <= markTol && math.Abs(b-255) <= markTol, c
 }
 
 // topLeftBand is the rectangle of img that a short text watermark of the
@@ -229,11 +229,11 @@ func meanAbsDiff(a, b image.Image, r image.Rectangle) float64 {
 	return s / float64(n)
 }
 
-// m4cRuns runs transcodeSteps once per named Options, each over its own
+// picRuns runs transcodeSteps once per named Options, each over its own
 // src(t), in parallel.
-func m4cRuns(t *testing.T, src func(t *testing.T) feed, opts map[string]transcode.Options) map[string]m4aRun {
+func picRuns(t *testing.T, src func(t *testing.T) feed, opts map[string]transcode.Options) map[string]txRun {
 	t.Helper()
-	out := map[string]m4aRun{}
+	out := map[string]txRun{}
 	var mu sync.Mutex
 	t.Run("transcode", func(t *testing.T) {
 		for name, opt := range opts {
@@ -245,7 +245,7 @@ func m4cRuns(t *testing.T, src func(t *testing.T) feed, opts map[string]transcod
 				}
 				t.Logf("stats %+v", st)
 				mu.Lock()
-				out[name] = m4aRun{steps, st}
+				out[name] = txRun{steps, st}
 				mu.Unlock()
 			})
 		}
@@ -256,14 +256,14 @@ func m4cRuns(t *testing.T, src func(t *testing.T) feed, opts map[string]transcod
 	return out
 }
 
-// pacedFast writes steps at m4cSpeed times their own pace: each frame at
-// (DTS − the first DTS) / m4cSpeed after the start.
+// pacedFast writes steps at picSpeed times their own pace: each frame at
+// (DTS − the first DTS) / picSpeed after the start.
 func pacedFast(steps []step) feed {
 	return func(ctx context.Context, h *hub.Hub) error {
 		start := time.Now()
 		first := steps[0].f.DTS
 		for _, s := range steps {
-			due := start.Add(media.ToDuration(s.f.DTS-first) / m4cSpeed)
+			due := start.Add(media.ToDuration(s.f.DTS-first) / picSpeed)
 			if d := time.Until(due); d > 0 {
 				select {
 				case <-ctx.Done():
@@ -277,22 +277,22 @@ func pacedFast(steps []step) feed {
 	}
 }
 
-// m4cSettle is how long the thumbnail scenarios of a child that is offered
+// picSettle is how long the thumbnail scenarios of a child that is offered
 // keyframes wait after subscribing before they feed: time for the child to
 // say Hello, so that the first key is normally taken and the bounds that
 // hold when no key is skipped are exercised. Neither the Transcoder nor the
 // Thumbnailer exports a Hello signal (EventSpawned comes before it), so the
 // wait is fixed; a slower child only skips keys, which the bounds allow
 // for, and the scenarios log a COVERAGE line when it does.
-const m4cSettle = time.Second
+const picSettle = time.Second
 
-// settled runs fd after m4cSettle.
+// settled runs fd after picSettle.
 func settled(fd feed) feed {
 	return func(ctx context.Context, h *hub.Hub) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(m4cSettle):
+		case <-time.After(picSettle):
 		}
 		return fd(ctx, h)
 	}
@@ -302,7 +302,7 @@ func settled(fd feed) feed {
 // (loopSteps).
 func loopedFixture(t *testing.T, name string, n int) []step {
 	t.Helper()
-	return loopSteps(clockSteps(t, name, newFakeClock(m3aT0).Now), n)
+	return loopSteps(clockSteps(t, name, newFakeClock(packT0).Now), n)
 }
 
 // frameID is what the frozen comparisons compare of a frame: its timing,
@@ -400,7 +400,7 @@ func decodeShot(t *testing.T, s picture.Shot) image.Image {
 }
 
 // checkShots checks that every shot decodes to w × h and that, within an
-// epoch, consecutive shots are at least m4cShotStep apart and, when maxStep
+// epoch, consecutive shots are at least shotStep apart and, when maxStep
 // is positive, at most maxStep.
 //
 //nolint:unparam // the shot size is part of the helper's contract; every row so far shoots 160×120
@@ -415,7 +415,7 @@ func checkShots(t *testing.T, shots []picture.Shot, w, h int, maxStep int64) {
 			continue
 		}
 		d := s.PTS - shots[i-1].PTS
-		assert.GreaterOrEqual(t, d, int64(m4cShotStep), "shot %d: %d after shot %d", i, d, i-1)
+		assert.GreaterOrEqual(t, d, int64(shotStep), "shot %d: %d after shot %d", i, d, i-1)
 		if maxStep > 0 {
 			assert.LessOrEqual(t, d, maxStep, "shot %d: %d after shot %d", i, d, i-1)
 		}
@@ -423,33 +423,33 @@ func checkShots(t *testing.T, shots []picture.Shot, w, h int, maxStep int64) {
 	t.Logf("%d shots at PTS %v", len(shots), pts)
 }
 
-// TestM4cWatermarkEveryRung transcodes h264_aac.ts through m4cLadder three
+// TestWatermarkEveryRung transcodes h264_aac.ts through pictureLadder three
 // times: with the image mark (magentaPNG, SizePct 25, TopLeft), with the
 // text mark "%Y-%m-%d %H:%M:%S" in Asia/Ho_Chi_Minh, and with none.
 //   - image: on every rendition the first picture's mark region is within
 //     40 of (255,0,255) and its BottomRight region is not; every rendition
 //     packaged and read back as feedScenario does has no violation; every
 //     rung's keyframe PTS set is the source's + D (as
-//     TestM4aKeyframesAligned).
+//     TestTranscodeKeyframesAligned).
 //   - text: on every rendition the top-left band of the first picture
 //     differs from the unmarked run's by a mean absolute difference above 2.
-func TestM4cWatermarkEveryRung(t *testing.T) {
+func TestWatermarkEveryRung(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	withMark := func(w *picture.Watermark) transcode.Options {
-		opt := m4cLadder(bin, "")
+		opt := pictureLadder(bin, "")
 		opt.Watermark = w
 		return opt
 	}
-	runs := m4cRuns(t, func(t *testing.T) feed { return m4aSource(t, "h264_aac.ts") }, map[string]transcode.Options{
+	runs := picRuns(t, func(t *testing.T) feed { return txSource(t, "h264_aac.ts") }, map[string]transcode.Options{
 		"image": withMark(imageMark()),
 		"text":  withMark(&picture.Watermark{Text: "%Y-%m-%d %H:%M:%S", TimeZone: "Asia/Ho_Chi_Minh"}),
 		"plain": withMark(nil),
 	})
 	want := keySet(shiftedSource(t, "h264_aac.ts"))
 	require.NotEmpty(t, want)
-	for i, r := range m4cLadder(bin, "").Renditions {
+	for i, r := range pictureLadder(bin, "").Renditions {
 		t.Run(r.Name, func(t *testing.T) {
 			t.Parallel()
 			steps := runs["image"].steps[i]
@@ -473,18 +473,18 @@ func TestM4cWatermarkEveryRung(t *testing.T) {
 	}
 }
 
-// TestM4cWatermarkABR transcodes h264_aac.ts through m4cLadder with the
+// TestWatermarkABR transcodes h264_aac.ts through pictureLadder with the
 // image mark and the presentation: the presentation packaged in ABR mode
 // (feedABR) has no violation and carries every frame, and every variant's
 // first picture carries the mark.
-func TestM4cWatermarkABR(t *testing.T) {
+func TestWatermarkABR(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
-	opt := m4cLadder(bin, "")
+	opt := pictureLadder(bin, "")
 	opt.Watermark = imageMark()
 	opt.Presentation = true
-	run := recordTranscode(t, m4aSource(t, "h264_aac.ts"), opt, nil)
+	run := recordTranscode(t, txSource(t, "h264_aac.ts"), opt, nil)
 	requireCleanRun(t, run.stats)
 	require.Zero(t, run.stats.PresentationDropped, "%+v", run.stats)
 	pres := stepFrames(run.presentation)
@@ -500,16 +500,16 @@ func TestM4cWatermarkABR(t *testing.T) {
 	}
 }
 
-// TestM4cWatermarkLiveUpdate feeds h264_aac.ts twice at its pace through
-// m4cLadder with no watermark, and sets the image mark 4 s into the feed:
+// TestWatermarkLiveUpdate feeds h264_aac.ts twice at its pace through
+// pictureLadder with no watermark, and sets the image mark 4 s into the feed:
 // every rendition has exactly one epoch, there is one child, and on every
 // rendition the first picture has no mark and the first picture of the last
 // GOP has it.
-func TestM4cWatermarkLiveUpdate(t *testing.T) {
+func TestWatermarkLiveUpdate(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
-	opt := m4cLadder(bin, "")
+	opt := pictureLadder(bin, "")
 	steps := loopedFixture(t, "h264_aac.ts", 2)
 	var tr *transcode.Transcoder
 	set := make(chan error, 1)
@@ -544,16 +544,16 @@ func TestM4cWatermarkLiveUpdate(t *testing.T) {
 	}
 }
 
-// TestM4cWatermarkRespawn feeds h264_aac.ts twice at its pace through
-// m4cLadder with the image mark, and kills the child after its 3rd output
+// TestWatermarkRespawn feeds h264_aac.ts twice at its pace through
+// pictureLadder with the image mark, and kills the child after its 3rd output
 // keyframe on t240 (killAfterKeyframes): there are two children, every
 // rendition has epochs [1 2], and the first picture of epoch 2 on every
 // rendition carries the mark.
-func TestM4cWatermarkRespawn(t *testing.T) {
+func TestWatermarkRespawn(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
-	opt := m4cLadder(bin, "")
+	opt := pictureLadder(bin, "")
 	opt.Watermark = imageMark()
 	var killed func() time.Time
 	run := recordTranscode(t, pacedSteps(loopedFixture(t, "h264_aac.ts", 2)), opt, func(tr *transcode.Transcoder) {
@@ -581,17 +581,17 @@ func TestM4cWatermarkRespawn(t *testing.T) {
 	}
 }
 
-// TestM4cWatermarkTextTempDir is TestM4cWatermarkRespawn with the text
+// TestWatermarkTextTempDir is TestWatermarkRespawn with the text
 // watermark, the children's TMPDIR a test directory: the killed child
 // never removes its ostx-wm-<pid>-* directory (it holds the 760 KB font),
 // so the respawned child sweeps it when it builds its watermark. A sampler
 // sees both children's directories during the run, and none remains after
 // it (the second child removes its own when it stops).
-func TestM4cWatermarkTextTempDir(t *testing.T) {
+func TestWatermarkTextTempDir(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	tmp := t.TempDir()
-	opt := m4cLadder(bin, "")
+	opt := pictureLadder(bin, "")
 	opt.Watermark = &picture.Watermark{Text: "%H:%M:%S", Position: picture.BottomRight}
 	opt.Env = []string{"TMPDIR=" + tmp}
 	dirs := func() []string {
@@ -646,7 +646,7 @@ func TestM4cWatermarkTextTempDir(t *testing.T) {
 // requireFirstDue checks that each shot is the first picture due: an
 // epoch's first shot is the epoch's first picture of frames (a
 // rendition's), in PTS order, and for every later one no picture lies at
-// or above the previous shot + m4cShotStep and below it. Within a pass of the
+// or above the previous shot + shotStep and below it. Within a pass of the
 // fixture, whose pictures are 3600 apart, the shots are then at most
 // 180000 + 3600 apart; across a loopSteps seam the gap between the passes
 // adds to that (passDelta shifts a pass by the last PTS + one frame − the
@@ -673,25 +673,25 @@ func requireFirstDue(t *testing.T, shots []picture.Shot, frames []media.Frame) {
 		j, found := slices.BinarySearch(p, b.PTS)
 		require.True(t, found, "shot %d at PTS %d is a picture of the rendition", i, b.PTS)
 		require.Positive(t, j, "shot %d", i)
-		assert.Less(t, p[j-1], a.PTS+m4cShotStep,
+		assert.Less(t, p[j-1], a.PTS+shotStep,
 			"shot %d at PTS %d: the picture at %d before it was already due", i, b.PTS, p[j-1])
 		steps = append(steps, b.PTS-a.PTS)
 	}
 	t.Logf("steps between shots %v", steps)
 }
 
-// TestM4cThumbnailsTranscoded feeds h264_aac.ts four times as one timeline
-// (24 s) at its pace through m4cLadder with Thumbnail{IntervalSec: 2,
+// TestThumbnailsTranscoded feeds h264_aac.ts four times as one timeline
+// (24 s) at its pace through pictureLadder with Thumbnail{IntervalSec: 2,
 // Height: 120}, the shots collected by OnShot: at least 11; within an
 // epoch, consecutive PTS differ by at least 180000 and each shot is the
 // first picture due (requireFirstDue: at most 180000 + 3600 apart within a
 // pass); every JPEG decodes to 160×120; the first and the last differ;
 // Shot returns the last one.
-func TestM4cThumbnailsTranscoded(t *testing.T) {
+func TestThumbnailsTranscoded(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	var log shotLog
-	opt := m4cLadder(bin, "")
+	opt := pictureLadder(bin, "")
 	opt.Thumbnail = &picture.Thumbnail{IntervalSec: 2, Height: 120}
 	opt.OnShot = log.add
 	var tr *transcode.Transcoder
@@ -711,7 +711,7 @@ func TestM4cThumbnailsTranscoded(t *testing.T) {
 }
 
 // thumbnailerRun runs a Thumbnailer (interval 2 s, height 120) on a hub fed
-// steps at m4cSpeed times their pace, m4cSettle after the Thumbnailer has
+// steps at picSpeed times their pace, picSettle after the Thumbnailer has
 // subscribed.
 // Once the feed has ended it waits for the shot of every key sent, then
 // closes the hub; it returns the shots, in order, and the final stats.
@@ -722,7 +722,7 @@ func thumbnailerRun(t *testing.T, bin string, steps []step) ([]picture.Shot, tra
 	th, err := transcode.NewThumbnailer(h, transcode.ThumbnailerOptions{
 		Binary:    bin,
 		Thumbnail: picture.Thumbnail{IntervalSec: 2, Height: 120},
-		Logger:    m4aLogger(t),
+		Logger:    txLogger(t),
 		OnShot:    log.add,
 	})
 	require.NoError(t, err)
@@ -745,7 +745,7 @@ func thumbnailerRun(t *testing.T, bin string, steps []step) ([]picture.Shot, tra
 	return log.get(), st
 }
 
-// TestM4cThumbnailsPassthrough runs a hub with only a Thumbnailer
+// TestThumbnailsPassthrough runs a hub with only a Thumbnailer
 // (interval 2, height 120), fed at 4 times the fixture's pace so that the
 // child keeps up:
 //   - h264_aac.ts four times as one timeline (6 s): a shot for every key
@@ -754,7 +754,7 @@ func thumbnailerRun(t *testing.T, bin string, steps []step) ([]picture.Shot, tra
 //     keyframes are 1 s apart); 160×120.
 //   - h264_opengop.ts and h265_aac51.ts, twice each: a shot for every key
 //     sent; at least 4 − KeysSkipped shots, all decodable.
-func TestM4cThumbnailsPassthrough(t *testing.T) {
+func TestThumbnailsPassthrough(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	for _, row := range []struct {
@@ -807,10 +807,10 @@ func copyLadder(binary string, th *picture.Thumbnail, onShot func(picture.Shot))
 	}
 }
 
-// TestM4cThumbnailsCopyVideo runs a ladder that copies its video, with the
+// TestThumbnailsCopyVideo runs a ladder that copies its video, with the
 // audio re-encoded to AAC, so its child decodes no video and is offered the
 // keyframes to shoot (ruling R-C10a), fed at 4 times the fixture's pace
-// (after m4cSettle):
+// (after picSettle):
 //   - h264_aac.ts four times as one timeline with Thumbnail{2, 120, 80}:
 //     one child; at least 11 − ShotKeysSkipped shots, at least 2 s apart,
 //     each decoding to 160×120; Stats.Child.Thumbnails equals the shots
@@ -819,7 +819,7 @@ func copyLadder(binary string, th *picture.Thumbnail, onShot func(picture.Shot))
 //   - h264_aac_then_640.ts with interval 3600: one child and one shot per
 //     epoch, at the epoch's first keyframe or one at most ShotKeysSkipped
 //     keyframes after it; the second, of 640×360, 214×120.
-func TestM4cThumbnailsCopyVideo(t *testing.T) {
+func TestThumbnailsCopyVideo(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	t.Run("h264_aac.ts", func(t *testing.T) {
@@ -864,7 +864,7 @@ func TestM4cThumbnailsCopyVideo(t *testing.T) {
 	t.Run("h264_aac_then_640.ts", func(t *testing.T) {
 		t.Parallel()
 		var log shotLog
-		run := recordTranscode(t, settled(pacedFast(clockSteps(t, "h264_aac_then_640.ts", newFakeClock(m3aT0).Now))),
+		run := recordTranscode(t, settled(pacedFast(clockSteps(t, "h264_aac_then_640.ts", newFakeClock(packT0).Now))),
 			copyLadder(bin, &picture.Thumbnail{IntervalSec: 3600, Height: 120}, log.add), nil)
 		requireCleanRun(t, run.stats)
 		st := run.stats
@@ -904,35 +904,35 @@ func TestM4cThumbnailsCopyVideo(t *testing.T) {
 	})
 }
 
-// m4cNoise bounds the mean difference, per channel 0..255, between two
+// picNoise bounds the mean difference, per channel 0..255, between two
 // encodes of the same picture: two runs of the same input can differ in a
 // few bits, probably because the encoder's input varies between runs (see
 // the spec's Backlog; as the native tests' rungNoise).
-const m4cNoise = 4.0
+const picNoise = 4.0
 
-// TestM4cFrozen transcodes h264_aac.ts through m4aLadder twice, once as M4b
+// TestPictureFrozen transcodes h264_aac.ts through baseLadder twice, once as M4b
 // ran it and once with Watermark nil, Thumbnail nil and Encoder "x264"
 // spelled out on every encoded rung. Per rendition and track, the frames
 // have the same PTS, DTS, Key, Epoch and Config (codec, size, VPS, SPS,
 // PPS, rate, channels, ASC); the audio and the copied video the same Data.
 // An encoded rung's Data cannot be compared byte for byte (runs of the
-// same input differ, see m4cNoise): its first IDR's x264 options SEI must
+// same input differ, see picNoise): its first IDR's x264 options SEI must
 // be the same, which pins the encoder's settings (preset, refs, profile,
 // rate control), and its pictures, all decoded, must match within
-// m4cNoise.
-func TestM4cFrozen(t *testing.T) {
+// picNoise.
+func TestPictureFrozen(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
-	spelled := m4aLadder(bin)
+	spelled := baseLadder(bin)
 	spelled.Watermark, spelled.Thumbnail = nil, nil
 	for i := range spelled.Renditions {
 		if !spelled.Renditions[i].Video.Copy {
 			spelled.Renditions[i].Video.Encoder = transcode.EncoderX264
 		}
 	}
-	runs := m4cRuns(t, func(t *testing.T) feed { return m4aSource(t, "h264_aac.ts") }, map[string]transcode.Options{
-		"m4b":     m4aLadder(bin),
+	runs := picRuns(t, func(t *testing.T) feed { return txSource(t, "h264_aac.ts") }, map[string]transcode.Options{
+		"m4b":     baseLadder(bin),
 		"spelled": spelled,
 	})
 	for i, r := range spelled.Renditions {
@@ -983,7 +983,7 @@ func TestM4cFrozen(t *testing.T) {
 				require.Equal(t, pa[j].Bounds(), pb[j].Bounds(), "picture %d", j)
 				d := meanAbsDiff(pa[j], pb[j], pa[j].Bounds())
 				worst = max(worst, d)
-				assert.Less(t, d, m4cNoise, "picture %d", j)
+				assert.Less(t, d, picNoise, "picture %d", j)
 			}
 			t.Logf("%d pictures, worst mean difference %.2f", len(pa), worst)
 		})

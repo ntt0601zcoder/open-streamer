@@ -27,10 +27,10 @@ import (
 // by our own HLS pull, and real players play that master over a live
 // sliding window as they did without the entry.
 
-// m5b2Probe runs ffprobe on u and returns the language tag of every audio
+// langProbe runs ffprobe on u and returns the language tag of every audio
 // stream it lists ("" for a stream without one), in its order, and its
 // stderr.
-func m5b2Probe(t *testing.T, ffprobe, u string) (langs []string, stderr string) {
+func langProbe(t *testing.T, ffprobe, u string) (langs []string, stderr string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -57,11 +57,11 @@ func m5b2Probe(t *testing.T, ffprobe, u string) (langs []string, stderr string) 
 	return langs, errb.String()
 }
 
-// m5b2ProbeIs requires that ffprobe lists audio on u and tags every audio
+// probeIs requires that ffprobe lists audio on u and tags every audio
 // stream with lang.
-func m5b2ProbeIs(t *testing.T, ffprobe, u, lang string) {
+func probeIs(t *testing.T, ffprobe, u, lang string) {
 	t.Helper()
-	langs, stderr := m5b2Probe(t, ffprobe, u)
+	langs, stderr := langProbe(t, ffprobe, u)
 	t.Logf("ffprobe %s: audio languages %q; stderr %q", u, langs, e2eShow(stderr))
 	require.NotEmpty(t, langs, "ffprobe %s: audio streams", u)
 	for i, l := range langs {
@@ -69,24 +69,24 @@ func m5b2ProbeIs(t *testing.T, ffprobe, u, lang string) {
 	}
 }
 
-// m5b2Read reads the window of a master or an MPD once, expecting lang on
+// langRead reads the window of a master or an MPD once, expecting lang on
 // its audio ("" expects nothing), and returns the capture.
-func m5b2Read(ctx context.Context, u, lang string) (conform.Capture, error) {
-	opt := conform.ReadOptions{Once: true, Timeout: m5aRead, AlignedSequences: true, AudioLanguage: lang}
+func langRead(ctx context.Context, u, lang string) (conform.Capture, error) {
+	opt := conform.ReadOptions{Once: true, Timeout: readLimit, AlignedSequences: true, AudioLanguage: lang}
 	if strings.HasSuffix(u, ".mpd") {
 		return conform.ReadDASH(ctx, u, opt)
 	}
 	return conform.ReadHLS(ctx, u, opt)
 }
 
-// m5b2Reads requires that a read of u expecting lang has video and audio,
+// langReads requires that a read of u expecting lang has video and audio,
 // no violation, and exactly the languages want.
-func m5b2Reads(t *testing.T, u, lang string, want []string) {
+func langReads(t *testing.T, u, lang string, want []string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 	defer cancel()
-	c, err := m5b2Read(ctx, u, lang)
-	m5aAV(t, u, c, err)
+	c, err := langRead(ctx, u, lang)
+	avEpochs(t, u, c, err)
 	if len(want) == 0 {
 		assert.Empty(t, c.AudioLanguages, "%s: the audio languages read", u)
 		return
@@ -94,7 +94,7 @@ func m5b2Reads(t *testing.T, u, lang string, want []string) {
 	assert.Equal(t, want, c.AudioLanguages, "%s: the audio languages read", u)
 }
 
-// TestM5b2AudioLanguage is the M5b2 exit criterion on a passthrough stream:
+// TestAudioLanguage is the M5b2 exit criterion on a passthrough stream:
 // cam, with HLS, DASH and HTTP-TS on and audio_language "vi". conform reads
 // "vi" from the CMAF master and from the MPD without a violation, and
 // ffprobe tags the audio stream of each with "vi". Then, under an HTTP-TS
@@ -103,25 +103,25 @@ func m5b2Reads(t *testing.T, u, lang string, want []string) {
 // the generation unchanged, the first master and MPD fetched after each
 // answer carry the new value (after the removal, no LANGUAGE and no lang),
 // no session ended, and the reader holds every hub frame once.
-func TestM5b2AudioLanguage(t *testing.T) {
+func TestAudioLanguage(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	ffprobe := testpeer.Require(t, "ffprobe")
-	m := m5aServer(t, "")
+	m := serverWithStreams(t, "")
 	cam := spec.Stream{
 		Name:          "cam",
-		Inputs:        []spec.Input{{URL: m5b1Clip(t, ffmpeg)}},
+		Inputs:        []spec.Input{{URL: fxClip(t, ffmpeg)}},
 		Outputs:       &spec.Outputs{HLS: true, DASH: true, HTTPTS: true},
 		AudioLanguage: spec.Lang("vi"),
 	}
-	m5b1Create(t, m, cam)
+	putCreated(t, m, cam)
 	m.running(t, "cam")
 	m.listed(t, "cam", 2)
 	master, mpd := m.live("cam")+"cmaf/master.m3u8", m.url(stream.OutDASH, "cam")
 
 	for _, u := range []string{master, mpd} {
-		m5b2Reads(t, u, "vi", []string{"vi"})
-		m5b2ProbeIs(t, ffprobe, u, "vi")
+		langReads(t, u, "vi", []string{"vi"})
+		probeIs(t, ffprobe, u, "vi")
 	}
 	// HLS-TS without a ladder is a media playlist: no master, no language
 	// (R-L4), and conform says so when one is expected (R-L6 (d)).
@@ -130,7 +130,7 @@ func TestM5b2AudioLanguage(t *testing.T) {
 		u := m.url(stream.OutHLS, "cam")
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		c, err := m5b2Read(ctx, u, "vi")
+		c, err := langRead(ctx, u, "vi")
 		require.NoError(t, err, u)
 		var lang []conform.Violation
 		for _, v := range c.Violations {
@@ -141,16 +141,16 @@ func TestM5b2AudioLanguage(t *testing.T) {
 		assert.Len(t, lang, 1, "%s: R-L6 (d), one audio-language violation for a media playlist", u)
 	}()
 
-	// No segmented reader, as in TestM5b1ReplaceInputs: the source is one
+	// No segmented reader, as in TestLiveEditInputs: the source is one
 	// pass of a clip, not a loop. The playlist poller and the two samplers
 	// hold HLS and DASH instead.
-	r := m5aOpen(t, m, "cam", m5aRowOpt{sessions: []stream.Output{stream.OutHTTPTS}, segmented: []string{}, watch: stream.OutHLS})
+	r := openRow(t, m, "cam", outputRowOpt{sessions: []stream.Output{stream.OutHTTPTS}, segmented: []string{}, watch: stream.OutHLS})
 	dash := m.watchPackager(stream.OutDASH, "cam")
 	t.Cleanup(dash.end)
-	playlist := m5b1WatchPlaylist(m.url(stream.OutHLS, "cam"))
+	playlist := watchPlaylist(m.url(stream.OutHLS, "cam"))
 	t.Cleanup(playlist.end)
 	before := m.status(t, "cam")
-	endedBefore := m5b1Ended(t, m)
+	endedBefore := srvEnded(t, m)
 	unchanged := func(what string) {
 		t.Helper()
 		st := m.status(t, "cam")
@@ -171,7 +171,7 @@ func TestM5b2AudioLanguage(t *testing.T) {
 	// "vi" to "en": the first master and MPD fetched after the answer carry
 	// it (R-L5), and within 5 s both reads report it alone.
 	cam.AudioLanguage = spec.Lang("en")
-	m5b1Put(t, m, cam, "live")
+	putApplied(t, m, cam, "live")
 	r.edited()
 	edited := time.Now()
 	hlsText, dashText := bodies()
@@ -181,7 +181,7 @@ func TestM5b2AudioLanguage(t *testing.T) {
 	assert.NotContains(t, dashText, `lang="vi"`, "the MPD fetched after the answer")
 	unchanged("after \"en\"")
 	for _, u := range []string{master, mpd} {
-		m5b2Reads(t, u, "en", []string{"en"})
+		langReads(t, u, "en", []string{"en"})
 	}
 	assert.Less(t, time.Since(edited), 5*time.Second, "both reads report \"en\" within 5 s of the answer")
 	assert.Contains(t, m.fileText(t), "audio_language: en", "the config file holds the language")
@@ -189,24 +189,24 @@ func TestM5b2AudioLanguage(t *testing.T) {
 
 	// "en" to none.
 	cam.AudioLanguage = nil
-	m5b1Put(t, m, cam, "live")
+	putApplied(t, m, cam, "live")
 	r.edited()
 	hlsText, dashText = bodies()
 	assert.NotContains(t, hlsText, "LANGUAGE", "the master fetched after the removal")
 	assert.NotContains(t, dashText, "lang=", "the MPD fetched after the removal")
 	unchanged("after the removal")
 	for _, u := range []string{master, mpd} {
-		m5b2Reads(t, u, "", nil)
+		langReads(t, u, "", nil)
 	}
 	assert.NotContains(t, m.fileText(t), "audio_language", "the config file holds no language")
 
 	// The media sequence goes on once the window is full.
-	m5aUntil(t, m5aWait, playlist.slid, "the HLS window slides")
+	pollUntil(t, serverWait, playlist.slid, "the HLS window slides")
 	playlist.end()
 	dash.end()
 	// Read last, just before the row ends the stream: it covers the whole
 	// run.
-	assert.Equal(t, endedBefore, m5b1Ended(t, m), "no openstreamer_output_sessions_ended_total series moved")
+	assert.Equal(t, endedBefore, srvEnded(t, m), "no openstreamer_output_sessions_ended_total series moved")
 	r.end(t)
 	assertUninterrupted(t, r)
 	t.Run("dash packager", dash.check)
@@ -214,7 +214,7 @@ func TestM5b2AudioLanguage(t *testing.T) {
 	assert.Len(t, epochs(r.hubs[0]), 1, "the hub's epochs from the tap's start to the stream's end: no edit changed the source")
 }
 
-// TestM5b2AudioLanguageLadder is R-L4's new form under the real child: cam
+// TestAudioLanguageLadder is R-L4's new form under the real child: cam
 // reads a clip through a ladder of two x264 rungs with the audio copied,
 // HLS and DASH on, audio_language "vi". hls/index.m3u8, the ABR TS master,
 // has exactly one audio entry, without a URI, with LANGUAGE="vi", and
@@ -224,16 +224,16 @@ func TestM5b2AudioLanguage(t *testing.T) {
 // input and has video and audio on its hub within 15 s.
 //
 // It runs in the arm64 job too: its only peers are ffmpeg and ffprobe.
-func TestM5b2AudioLanguageLadder(t *testing.T) {
+func TestAudioLanguageLadder(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	ffprobe := testpeer.Require(t, "ffprobe")
-	m, _ := m5b1Server(t, bin, false, server.Options{})
-	cam := m5b1Ladder(m5b1Clip(t, ffmpeg), 180, 120)
+	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
+	cam := srvLadder(fxClip(t, ffmpeg), 180, 120)
 	cam.Outputs = &spec.Outputs{HLS: true, DASH: true}
 	cam.AudioLanguage = spec.Lang("vi")
-	m5b1Create(t, m, cam)
+	putCreated(t, m, cam)
 	m.running(t, "cam")
 	m.listed(t, "cam", 2)
 	master := m.url(stream.OutHLS, "cam")
@@ -253,20 +253,20 @@ func TestM5b2AudioLanguageLadder(t *testing.T) {
 		assert.Equal(t, "aud", v.Audio, "AUDIO of the variant %s", v.URI)
 	}
 
-	m5b2Reads(t, master, "vi", []string{"vi"})
-	langs, stderr := m5b2Probe(t, ffprobe, master)
+	langReads(t, master, "vi", []string{"vi"})
+	langs, stderr := langProbe(t, ffprobe, master)
 	t.Logf("ffprobe %s: audio languages %q; stderr %q", master, langs, e2eShow(stderr))
 	assert.Equal(t, []string{"vi", "vi"}, langs, "ffprobe: the audio of each of the two variants")
 	// The other two carry it as well (R-L4).
-	m5b2Reads(t, m.live("cam")+"cmaf/master.m3u8", "vi", []string{"vi"})
-	m5b2Reads(t, m.url(stream.OutDASH, "cam"), "vi", []string{"vi"})
+	langReads(t, m.live("cam")+"cmaf/master.m3u8", "vi", []string{"vi"})
+	langReads(t, m.url(stream.OutDASH, "cam"), "vi", []string{"vi"})
 
 	// Our own pull of that master (Review Focus 2).
-	m5b1Create(t, m, spec.Stream{Name: "pull", Inputs: []spec.Input{{URL: master}}, Outputs: &spec.Outputs{HTTPTS: true}})
+	putCreated(t, m, spec.Stream{Name: "pull", Inputs: []spec.Input{{URL: master}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	tap := m.tap(t, "pull")
 	var video, sound int
-	m5aUntil(t, 15*time.Second, func() bool {
-		frames := m5b1Frames(tap)
+	pollUntil(t, 15*time.Second, func() bool {
+		frames := srvFrames(tap)
 		v, _ := byKind(frames, media.KindVideo)
 		a, _ := byKind(frames, media.KindAudio)
 		video, sound = len(v), len(a)
@@ -277,8 +277,8 @@ func TestM5b2AudioLanguageLadder(t *testing.T) {
 	m.del(t, "cam")
 }
 
-// TestM5b2Players is Review Focus 1: the ABR presentation of h264_aac.ts
-// (TestM4bPlayers' replay), with the language "vi" set on the packager
+// TestAudioLanguagePlayers is Review Focus 1: the ABR presentation of h264_aac.ts
+// (TestABRPlayers' replay), with the language "vi" set on the packager
 // before any playlist is asked for, is served over a live sliding window,
 // each row on its own replay:
 //
@@ -290,16 +290,16 @@ func TestM5b2AudioLanguageLadder(t *testing.T) {
 //
 // It needs the transcoder bundle and the players, so it is not in the
 // arm64 job's list.
-func TestM5b2Players(t *testing.T) {
+func TestAudioLanguagePlayers(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffprobe := testpeer.Require(t, "ffprobe")
-	steps := m4bRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation
+	steps := abrRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation
 	// replay starts a replay with the language set and returns its base
 	// URL once n segments are listed. It checks what the players are given.
 	replay := func(t *testing.T, n int) string {
 		t.Helper()
-		p, base := liveABR(t, steps, m4bPlayerPasses)
+		p, base := liveABR(t, steps, playerPasses)
 		p.SetAudioLanguage("vi")
 		waitListed(t, p, n)
 		text := string(get(t, base+"hls/index.m3u8"))
@@ -313,7 +313,7 @@ func TestM5b2Players(t *testing.T) {
 	t.Run("ffprobe/hls-ts", func(t *testing.T) {
 		t.Parallel()
 		base := replay(t, 3)
-		langs, stderr := m5b2Probe(t, ffprobe, base+"hls/index.m3u8")
+		langs, stderr := langProbe(t, ffprobe, base+"hls/index.m3u8")
 		t.Logf("hls/index.m3u8: audio languages %q; stderr %q", langs, e2eShow(stderr))
 		require.NotEmpty(t, langs, "audio streams")
 		for i, l := range langs {
@@ -324,7 +324,7 @@ func TestM5b2Players(t *testing.T) {
 	t.Run("gstreamer/hls-ts", func(t *testing.T) {
 		t.Parallel()
 		gst := testpeer.GStreamer(t, "uridecodebin3", "hlsdemux2", "tsdemux", "avdec_h264", "avdec_aac", "queue", "fakesink")
-		// Five segments, as TestM4bPlayers' GStreamer rows.
+		// Five segments, as TestABRPlayers' GStreamer rows.
 		base := replay(t, 5)
 		gstPlays(t, gst, hlsPipeline(base+"hls/index.m3u8"))
 	})
@@ -339,7 +339,7 @@ func TestM5b2Players(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				vlc := testpeer.VLC(t, row.modules...)
-				// A window of five segments, as TestM4bPlayers' VLC rows.
+				// A window of five segments, as TestABRPlayers' VLC rows.
 				base := replay(t, 5)
 				vlcPlays(t, vlc, ffprobe, base+row.path, true)
 			})

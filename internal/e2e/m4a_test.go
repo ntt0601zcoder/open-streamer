@@ -31,12 +31,12 @@ import (
 
 // envTranscodeArm is set to 1 by the arm64 CI job, whose only peers are
 // apt's ffmpeg and ffprobe: the srt and rtsp rows skip there. The job's one
-// SRT row is TestM5c2aSRTFFmpeg, which needs only ffmpeg.
+// SRT row is TestSRTOutputPassphraseFFmpeg, which needs only ffmpeg.
 const envTranscodeArm = "OS_TRANSCODE_E2E_ARM"
 
-// m4aLadder is the ladder of every M4a scenario: three encoded rungs and a
+// baseLadder is the ladder of every M4a scenario: three encoded rungs and a
 // copy of the source video, with the audio re-encoded to AAC at 96 kbps.
-func m4aLadder(binary string) transcode.Options {
+func baseLadder(binary string) transcode.Options {
 	return transcode.Options{
 		Binary: binary,
 		Renditions: []transcode.Rendition{
@@ -52,8 +52,8 @@ func m4aLadder(binary string) transcode.Options {
 	}
 }
 
-// m4aLogger logs the transcoder's warnings into the test's output.
-func m4aLogger(t *testing.T) *slog.Logger {
+// txLogger logs the transcoder's warnings into the test's output.
+func txLogger(t *testing.T) *slog.Logger {
 	return slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn}))
 }
 
@@ -114,7 +114,7 @@ func recordTranscode(t *testing.T, src feed, opt transcode.Options, hook func(tr
 	t.Helper()
 	h := hub.New(hub.Options{})
 	if opt.Logger == nil {
-		opt.Logger = m4aLogger(t)
+		opt.Logger = txLogger(t)
 	}
 	tr, err := transcode.New(h, opt)
 	require.NoError(t, err)
@@ -327,15 +327,15 @@ func pacedFeed(steps []step, n int) feed {
 	}
 }
 
-// m4aSource is the source feed of a fixture: its Clock steps, anchored at
-// m3aT0, written at the fixture's own pace (each frame at its DTS after the
+// txSource is the source feed of a fixture: its Clock steps, anchored at
+// packT0, written at the fixture's own pace (each frame at its DTS after the
 // first). Pacing matters to the copy renditions: their video goes straight
 // to the merger while the child encodes the audio, and the merger holds a
 // track for at most 2 s of stream time, which an unpaced feed spends at
 // once.
-func m4aSource(t *testing.T, name string) feed {
+func txSource(t *testing.T, name string) feed {
 	t.Helper()
-	steps := clockSteps(t, name, newFakeClock(m3aT0).Now)
+	steps := clockSteps(t, name, newFakeClock(packT0).Now)
 	return func(ctx context.Context, h *hub.Hub) error {
 		start := time.Now()
 		first := steps[0].f.DTS
@@ -353,30 +353,30 @@ func m4aSource(t *testing.T, name string) feed {
 	}
 }
 
-// m4aRun is one transcoder run over a fixture, shared by the scenarios that
+// txRun is one transcoder run over a fixture, shared by the scenarios that
 // use it.
-type m4aRun struct {
+type txRun struct {
 	steps [][]step // per rendition
 	stats transcode.Stats
 }
 
-// m4aRuns transcodes each fixture once, in parallel.
-func m4aRuns(t *testing.T, bin string, names ...string) map[string]m4aRun {
+// txRuns transcodes each fixture once, in parallel.
+func txRuns(t *testing.T, bin string, names ...string) map[string]txRun {
 	t.Helper()
-	out := map[string]m4aRun{}
+	out := map[string]txRun{}
 	var mu sync.Mutex
 	t.Run("transcode", func(t *testing.T) {
 		for _, name := range names {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				start := time.Now()
-				steps, st := transcodeSteps(t, m4aSource(t, name), m4aLadder(bin))
+				steps, st := transcodeSteps(t, txSource(t, name), baseLadder(bin))
 				for i, s := range steps {
-					t.Logf("%s: %s", m4aLadder(bin).Renditions[i].Name, kindCounts(stepFrames(s)))
+					t.Logf("%s: %s", baseLadder(bin).Renditions[i].Name, kindCounts(stepFrames(s)))
 				}
 				t.Logf("transcoded in %v; stats %+v", time.Since(start).Round(time.Millisecond), st)
 				mu.Lock()
-				out[name] = m4aRun{steps, st}
+				out[name] = txRun{steps, st}
 				mu.Unlock()
 			})
 		}
@@ -400,7 +400,7 @@ func skipOnArm(t *testing.T) {
 // carries every frame.
 func feedScenario(t *testing.T, steps []step) (*live.Packager, string, map[string]conform.Capture) {
 	t.Helper()
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	fd := stepsFeed(steps)
 	p, written := packFeed(t, fd, clk.Now)
 	content := advance(t, p, clk)
@@ -439,7 +439,7 @@ func keySet(frames []media.Frame) []int64 {
 // shifted by D.
 func shiftedSource(t *testing.T, name string) []media.Frame {
 	t.Helper()
-	steps := clockSteps(t, name, newFakeClock(m3aT0).Now)
+	steps := clockSteps(t, name, newFakeClock(packT0).Now)
 	out := make([]media.Frame, 0, len(steps))
 	for _, s := range steps {
 		f := s.f
@@ -450,7 +450,7 @@ func shiftedSource(t *testing.T, name string) []media.Frame {
 	return out
 }
 
-// TestM4aMatrix runs every rendition of the ladder (t240, t180, t120 and
+// TestTranscodeMatrix runs every rendition of the ladder (t240, t180, t120 and
 // src, a copy) through the M3 scenarios:
 //
 //   - steady-state: h264_aac.ts packaged and read back from HLS-TS, HLS
@@ -467,11 +467,11 @@ func shiftedSource(t *testing.T, name string) []media.Frame {
 //
 // t180 also runs srt-steady (M3's srt/steady-state) and rtsp-steady
 // (ReadRTSP clean) on its replayed rendition.
-func TestM4aMatrix(t *testing.T) {
+func TestTranscodeMatrix(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
-	runs := m4aRuns(t, bin, "h264_aac.ts", "h264_aac_then_640.ts", "h264_aac_nob.ts", "h264_pyramid.ts")
-	ladder := m4aLadder(bin).Renditions
+	runs := txRuns(t, bin, "h264_aac.ts", "h264_aac_then_640.ts", "h264_aac_nob.ts", "h264_pyramid.ts")
+	ladder := baseLadder(bin).Renditions
 	for i, r := range ladder {
 		t.Run(r.Name, func(t *testing.T) {
 			t.Parallel()
@@ -492,7 +492,7 @@ func TestM4aMatrix(t *testing.T) {
 			})
 			t.Run("slow-consumer", func(t *testing.T) {
 				steps := runs["h264_aac.ts"].steps[i]
-				testHTTPTSSlowConsumer(t, func(t *testing.T) *m2aRun {
+				testHTTPTSSlowConsumer(t, func(t *testing.T) *pipelineRun {
 					t.Helper()
 					return startFeed(t, pacedFeed(steps, 3))
 				})
@@ -503,7 +503,7 @@ func TestM4aMatrix(t *testing.T) {
 			})
 			t.Run("b-frames", func(t *testing.T) {
 				t.Parallel()
-				testM4aBFrames(t, runs["h264_pyramid.ts"].steps[i], r.Video.Copy)
+				testBFrames(t, runs["h264_pyramid.ts"].steps[i], r.Video.Copy)
 			})
 			if r.Name != "t180" {
 				return
@@ -511,7 +511,7 @@ func TestM4aMatrix(t *testing.T) {
 			t.Run("srt-steady", func(t *testing.T) {
 				skipOnArm(t)
 				steps := runs["h264_aac.ts"].steps[i]
-				testSRTSteady(t, func(t *testing.T) *m2aRun {
+				testSRTSteady(t, func(t *testing.T) *pipelineRun {
 					t.Helper()
 					return startFeed(t, pacedFeed(steps, 3))
 				}, media.CodecH264, []string{"video:h264", "audio:aac"})
@@ -519,7 +519,7 @@ func TestM4aMatrix(t *testing.T) {
 			t.Run("rtsp-steady", func(t *testing.T) {
 				skipOnArm(t)
 				t.Parallel()
-				testM4aRTSPSteady(t, runs["h264_aac.ts"].steps[i])
+				testRTSPSteady(t, runs["h264_aac.ts"].steps[i])
 			})
 		})
 	}
@@ -527,7 +527,7 @@ func TestM4aMatrix(t *testing.T) {
 
 // bframeOutputs are the HTTP outputs ffprobe reads in the b-frames rows.
 // Our MPD stays dynamic after the stream ends, so ffprobe reads the first
-// 5 s of DASH (as in TestM3Matrix).
+// 5 s of DASH (as in TestOutputsMatrix).
 var bframeOutputs = []struct {
 	name, path string
 	extra      []string
@@ -538,7 +538,7 @@ var bframeOutputs = []struct {
 	{"http-ts", "stream.ts", nil},
 }
 
-// testM4aBFrames reads a rendition of h264_pyramid.ts back from the four
+// testBFrames reads a rendition of h264_pyramid.ts back from the four
 // HTTP outputs with conform and ffprobe, against ffprobe's reading of the
 // source stream packaged the same way (probeBase), whose time origin on
 // each output it shares.
@@ -546,7 +546,7 @@ var bframeOutputs = []struct {
 //     every packet D after the source stream's.
 //   - an encoded rung: the PTS set is the source's + D, the DTS strictly
 //     increase, and some packet has PTS > DTS.
-func testM4aBFrames(t *testing.T, steps []step, copied bool) {
+func testBFrames(t *testing.T, steps []step, copied bool) {
 	t.Helper()
 	feedScenario(t, steps)
 	ffprobe := testpeer.Require(t, "ffprobe")
@@ -631,10 +631,10 @@ func probeSteps(t *testing.T, steps []step) string {
 	return serve(t, p, fd)
 }
 
-// testM4aRTSPSteady plays a rendition, replayed three times at its pace,
+// testRTSPSteady plays a rendition, replayed three times at its pace,
 // over RTSP (TCP and UDP) and reads it back clean with exactly the hub's
 // frames.
-func testM4aRTSPSteady(t *testing.T, steps []step) {
+func testRTSPSteady(t *testing.T, steps []step) {
 	t.Helper()
 	r := startFeed(t, pacedFeed(steps, 3))
 	o := serveRTSP(t, "", rtspplay.Options{}, map[string]*hub.Hub{"s": r.h})
@@ -660,14 +660,14 @@ func testM4aRTSPSteady(t *testing.T, steps []step) {
 	t.Logf("hub %s; play %+v", kindCounts(r.col.frames), ps)
 }
 
-// TestM4aKeyframesAligned checks that the four renditions of h264_aac.ts
+// TestTranscodeKeyframesAligned checks that the four renditions of h264_aac.ts
 // have the same keyframe PTS set, the source's + D, and that their HLS-TS
 // segments have the same boundaries.
-func TestM4aKeyframesAligned(t *testing.T) {
+func TestTranscodeKeyframesAligned(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
-	opt := m4aLadder(bin)
-	feeds := transcodeFeed(t, m4aSource(t, "h264_aac.ts"), opt)
+	opt := baseLadder(bin)
+	feeds := transcodeFeed(t, txSource(t, "h264_aac.ts"), opt)
 	want := keySet(shiftedSource(t, "h264_aac.ts"))
 	require.NotEmpty(t, want)
 	type bound struct {
@@ -678,7 +678,7 @@ func TestM4aKeyframesAligned(t *testing.T) {
 	var refExtinf []time.Duration
 	for i, fd := range feeds {
 		name := opt.Renditions[i].Name
-		clk := newFakeClock(m3aT0)
+		clk := newFakeClock(packT0)
 		p, written := packFeed(t, fd, clk.Now)
 		assert.Equal(t, want, keySet(written), "%s: keyframe PTS set", name)
 		advance(t, p, clk)
@@ -741,7 +741,7 @@ func (a *arrivals) get() map[uint32]time.Time {
 	return maps.Clone(a.first)
 }
 
-// TestM4aRespawn kills the child with SIGKILL mid-stream. The transcoder is
+// TestTranscodeRespawn kills the child with SIGKILL mid-stream. The transcoder is
 // fed h264_aac_then_640.ts looped twice at its pace (upstream epochs 1 to
 // 4, the second of each pass video-only at 640x360), and the child is
 // killed at most 0.5 s after the first encoded video frame (t240), inside
@@ -750,11 +750,11 @@ func (a *arrivals) get() map[uint32]time.Time {
 // starting on a keyframe; the later upstream epochs map above it; and each
 // rendition's HLS fMP4, read back, has exactly one discontinuity more than
 // the source's epoch changes, and no violation.
-func TestM4aRespawn(t *testing.T) {
+func TestTranscodeRespawn(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
-	opt := m4aLadder(bin)
-	opt.Logger = m4aLogger(t)
+	opt := baseLadder(bin)
+	opt.Logger = txLogger(t)
 	src := hub.New(hub.Options{})
 	tr, err := transcode.New(src, opt)
 	require.NoError(t, err)
@@ -766,7 +766,7 @@ func TestM4aRespawn(t *testing.T) {
 	for _, h := range tr.Hubs() {
 		cols = append(cols, collect(h, "e2e"))
 		arr = append(arr, watchEpochs(h))
-		p := live.NewPackager(h, live.Options{Window: m3aWindow})
+		p := live.NewPackager(h, live.Options{Window: packWindow})
 		sub := h.Subscribe("packager", bigQueue)
 		pwg.Go(func() { p.Run(context.Background(), sub) })
 		packs = append(packs, p)
@@ -889,17 +889,17 @@ func TestM4aRespawn(t *testing.T) {
 	}
 }
 
-// TestM4aVLC plays the t180 rendition's HLS TS in VLC with the pass rule of
-// TestM3VLCClass's hls-ts row, the start-up pair's tolerance of ruling
+// TestTranscodeVLC plays the t180 rendition's HLS TS in VLC with the pass rule of
+// TestVLCClass's hls-ts row, the start-up pair's tolerance of ruling
 // R-T1c included (ruling R-T7a'): the rendition of h264_aac.ts replayed four
 // times at its pace, packaged live as the M3 row does.
-func TestM4aVLC(t *testing.T) {
+func TestTranscodeVLC(t *testing.T) {
 	bin := testpeer.OSTranscoder(t)
 	vlc := testpeer.VLC(t, "adaptive", "ts", "avcodec")
 	ffprobe := testpeer.Require(t, "ffprobe")
-	opt := m4aLadder(bin)
+	opt := baseLadder(bin)
 	idx := slices.IndexFunc(opt.Renditions, func(r transcode.Rendition) bool { return r.Name == "t180" })
-	recorded, _ := transcodeSteps(t, m4aSource(t, "h264_aac.ts"), opt)
+	recorded, _ := transcodeSteps(t, txSource(t, "h264_aac.ts"), opt)
 	var p *live.Packager
 	done := make(chan struct{})
 	r := startFeed(t, pacedFeed(recorded[idx], 4), func(h *hub.Hub) {

@@ -144,7 +144,7 @@ func rtspPublish(t *testing.T, ffmpeg, clip, url string) *ffmpegProc {
 // checkRTSP waits for the run to end and checks that the frames are clean
 // (conform's default rules, the 40 ms start offset included), in the epochs
 // wantEpochs, with nothing lost in the hub and no drift epoch.
-func checkRTSP(t *testing.T, r *m2aRun, wantEpochs ...uint32) {
+func checkRTSP(t *testing.T, r *pipelineRun, wantEpochs ...uint32) {
 	t.Helper()
 	r.check(t, wantEpochs)
 }
@@ -168,7 +168,7 @@ func settleRTSP(t *testing.T, u string) {
 // (looped as needed) into MediaMTX over TCP, and our RTSP pull plays it over
 // transport once the path is ready. It returns the run, the source's frame
 // counts and the bounds on what the join may have missed.
-func mtxRTSP(t *testing.T, name, transport string, span time.Duration) (r *m2aRun, src kindMap, rl *readerLog, b rowBounds, join time.Duration) {
+func mtxRTSP(t *testing.T, name, transport string, span time.Duration) (r *pipelineRun, src kindMap, rl *readerLog, b rowBounds, join time.Duration) {
 	t.Helper()
 	mtx := testpeer.MediaMTXRTSP(t)
 	ffmpeg := ffmpegRTSP(t)
@@ -205,13 +205,13 @@ func mtxRTSP(t *testing.T, name, transport string, span time.Duration) (r *m2aRu
 	return r, src, rl, joinBounds(join, 0), join
 }
 
-// TestM2cRTSPMediaMTXH264 has ffmpeg publish h264_pyramid.ts (a B-pyramid
+// TestRTSPMediaMTXH264 has ffmpeg publish h264_pyramid.ts (a B-pyramid
 // with AAC), looped, into MediaMTX for 34 s, and plays it over TCP
 // interleaved: one epoch of clean frames (the default 40 ms start-offset
 // rule included), nothing lost over TCP, no offset jump, drift evaluated and
 // no drift epoch. MediaMTX sends sender reports every 10 s, so 32 s covers
 // three rounds.
-func TestM2cRTSPMediaMTXH264(t *testing.T) {
+func TestRTSPMediaMTXH264(t *testing.T) {
 	t.Parallel()
 	r, src, rl, b, join := mtxRTSP(t, "h264_pyramid.ts", "tcp", spanH264)
 	st := rl.stats()
@@ -229,12 +229,12 @@ func TestM2cRTSPMediaMTXH264(t *testing.T) {
 		r.stats.Clock, st, r.failures())
 }
 
-// TestM2cRTSPMediaMTXH265UDP has ffmpeg publish h265_aac51.ts (H.265 with an
+// TestRTSPMediaMTXH265UDP has ffmpeg publish h265_aac51.ts (H.265 with an
 // open GOP, and 5.1 AAC), looped, into MediaMTX, and plays it over UDP: one
 // epoch of clean H.265 and AAC frames: nothing is delivered before the
 // first keyframe, and the RASL pictures of the CRAs that follow it are
 // (the conformance rules check that none follows a joining keyframe).
-func TestM2cRTSPMediaMTXH265UDP(t *testing.T) {
+func TestRTSPMediaMTXH265UDP(t *testing.T) {
 	t.Parallel()
 	r, src, rl, b, join := mtxRTSP(t, "h265_aac51.ts", "udp", 15*time.Second)
 	st := rl.stats()
@@ -353,11 +353,11 @@ func splitAnnexB(b []byte) [][]byte {
 	return out
 }
 
-// TestM2cRTSPLossyUDP plays a scripted server that drops 1 % of its UDP RTP
+// TestRTSPLossyUDP plays a scripted server that drops 1 % of its UDP RTP
 // packets (and nothing else) for 10 s: one epoch of clean frames, every
 // lost packet counted by the reader, the access units they hit dropped, and
 // the frames after them delivered.
-func TestM2cRTSPLossyUDP(t *testing.T) {
+func TestRTSPLossyUDP(t *testing.T) {
 	t.Parallel()
 	srv := rtsptest.NewServer(t, rtsptest.ServerOptions{
 		Media: rtspFixtureSources(t, "h264_aac.ts"), UDPLoss: 0.01, SRAfter: 200 * time.Millisecond, Seed: 11,
@@ -389,12 +389,12 @@ func TestM2cRTSPLossyUDP(t *testing.T) {
 		injected, got, r.col.span().Round(time.Millisecond), r.stats.Clock, st, r.failures())
 }
 
-// TestM2cFailoverRTSPtoRTMP kills the ffmpeg publishing the primary's
+// TestFailoverRTSPtoRTMP kills the ffmpeg publishing the primary's
 // MediaMTX path mid-stream; MediaMTX closes our RTSP session and the
 // pipeline fails over to the RTMP listen backup, fed by our publisher, in
 // exactly one epoch change. A live packager on the same hub lists one
 // discontinuity and reads back clean.
-func TestM2cFailoverRTSPtoRTMP(t *testing.T) {
+func TestFailoverRTSPtoRTMP(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	mtx := testpeer.MediaMTXRTSP(t)
@@ -411,7 +411,7 @@ func TestM2cFailoverRTSPtoRTMP(t *testing.T) {
 		inputs: []string{url + "?transport=tcp", rtmpListen(rtmpPort)},
 		open:   rl.wrap(openWhenReady(url + "?transport=tcp")),
 		prepare: func(h *hub.Hub) {
-			pk = live.NewPackager(h, live.Options{Window: m3aWindow})
+			pk = live.NewPackager(h, live.Options{Window: packWindow})
 			sub := h.Subscribe("packager", bigQueue)
 			go func() {
 				defer close(pkDone)
@@ -537,14 +537,14 @@ func repackPES(t *testing.T, stype uint8, frames []media.Frame, per int) []byte 
 	return buf.Bytes()
 }
 
-// TestM2cTSReorderedPES sends h264_pyramid.ts's video over UDP packed three
+// TestTSReorderedPES sends h264_pyramid.ts's video over UDP packed three
 // access units to a PES, each PES carrying only its first unit's timestamps.
 // The TS reader recovers the other units with the picture order counts, once
 // it has calibrated them: of the 150 units, all but the 8 the calibration
 // and the POC resets (IDRs at 25, 50, 100, 125) cost are delivered (the
 // ts package's TestVideoPESManyAUsReordered pins which), and the frames
 // are clean.
-func TestM2cTSReorderedPES(t *testing.T) {
+func TestTSReorderedPES(t *testing.T) {
 	t.Parallel()
 	d, err := ts.NewDemuxerWithOptions(bytes.NewReader(fixtureBytes(t, "h264_pyramid.ts")), ts.DemuxOptions{Remap: true})
 	require.NoError(t, err)

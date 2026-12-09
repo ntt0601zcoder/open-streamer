@@ -50,100 +50,100 @@ import (
 // The source of every stream is testdata/fixtures/h264_aac.ts as a VOD
 // input of the fixtures mount: it is paced in real time, and each 6 s loop
 // is one epoch change, which every reader must survive too. A scenario's
-// file source against a server is m5aSource or scratchURL, never a file
+// file source against a server is fixtureSource or scratchURL, never a file
 // input (R-V19).
 
 const (
-	// m5aIter is the iteration count of the scenarios' password hashes; the
+	// hashIter is the iteration count of the scenarios' password hashes; the
 	// servers are started with Options.RequiredIterations set to it.
-	m5aIter = 1000
+	hashIter = 1000
 	// The API users of every scenario's config.
-	m5aEditor   = "ops"
-	m5aEditorPW = "ops-password-for-e2e"
-	m5aViewer   = "eye"
-	m5aViewerPW = "eye-password-for-e2e"
-	// m5aSinkKey is the stream key of the push from cam to sink.
-	m5aSinkKey = "k0123456789"
-	// m5aWait bounds every wait for the server to reach a state.
-	m5aWait = 20 * time.Second
-	// m5aRead bounds every set-up and every stall of a reader.
-	m5aRead = 15 * time.Second
-	// m5aSegmented is the media a segmented reader of a row captures. The
+	editorUser = "ops"
+	editorPW   = "ops-password-for-e2e"
+	viewerUser = "eye"
+	viewerPW   = "eye-password-for-e2e"
+	// sinkKey is the stream key of the push from cam to sink.
+	sinkKey = "k0123456789"
+	// serverWait bounds every wait for the server to reach a state.
+	serverWait = 20 * time.Second
+	// readLimit bounds every set-up and every stall of a reader.
+	readLimit = 15 * time.Second
+	// srvSegmented is the media a segmented reader of a row captures. The
 	// edits come 5 s and 10 s after the readers start and the window may
 	// already list 12 s, so a reader returns 14 s to 26 s after its start:
 	// always after the second edit. The rows do not rely on that: they
 	// record when each reader returned.
-	m5aSegmented = 26 * time.Second
-	// m5aEdit is the time from the readers' start to the first edit, and
+	srvSegmented = 26 * time.Second
+	// apiEdit is the time from the readers' start to the first edit, and
 	// from the first edit to the second.
-	m5aEdit = 5 * time.Second
-	// m5aOwnEnds is how long a session reader of an output has to end
+	apiEdit = 5 * time.Second
+	// srvOwnEnds is how long a session reader of an output has to end
 	// after the edit that turned the output off.
-	m5aOwnEnds = 2 * time.Second
+	srvOwnEnds = 2 * time.Second
 )
 
 // The three segmented formats, by the name the rows give them.
 const (
-	m5aHLSTS   = "hls-ts"
-	m5aHLSFMP4 = "hls-fmp4"
-	m5aDASH    = "dash"
+	pathHLSTS   = "hls-ts"
+	pathHLSFMP4 = "hls-fmp4"
+	pathDASH    = "dash"
 )
 
-// m5aFormats are the segmented formats in the order they are checked, with
+// srvFormats are the segmented formats in the order they are checked, with
 // the output each belongs to and its file under /live/<name>/.
-var m5aFormats = []struct {
+var srvFormats = []struct {
 	name string
 	out  stream.Output
 	file string
 }{
-	{m5aHLSTS, stream.OutHLS, "hls/index.m3u8"},
-	{m5aHLSFMP4, stream.OutHLS, "cmaf/master.m3u8"},
-	{m5aDASH, stream.OutDASH, "cmaf/index.mpd"},
+	{pathHLSTS, stream.OutHLS, "hls/index.m3u8"},
+	{pathHLSFMP4, stream.OutHLS, "cmaf/master.m3u8"},
+	{pathDASH, stream.OutDASH, "cmaf/index.mpd"},
 }
 
-// m5aLog is a server's captured log.
-type m5aLog struct {
+// srvLog is a server's captured log.
+type srvLog struct {
 	mu sync.Mutex
 	b  bytes.Buffer
 }
 
-func (l *m5aLog) Write(p []byte) (int, error) {
+func (l *srvLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.Write(p)
 }
 
-func (l *m5aLog) String() string {
+func (l *srvLog) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
 }
 
-// m5a is a running server and the credentials its helpers use.
-type m5a struct {
+// harness is a running server and the credentials its helpers use.
+type harness struct {
 	srv            *server.Server
 	addrs          server.Addrs
 	path           string // the config file
-	logs           *m5aLog
+	logs           *srvLog
 	user, password string
 	stop           func() // cancels Run and waits for it; idempotent
 	// base is the API's origin and hc the client of the API requests; ""
-	// and nil mean the plain listener and m5aClient (the M5c1 scenarios
+	// and nil mean the plain listener and apiClient (the M5c1 scenarios
 	// set them to the TLS listener and a client that trusts its CA).
 	base string
 	hc   *http.Client
 }
 
-// m5aHash is the hash of password at the scenarios' iteration count.
-func m5aHash(password string) string {
-	return auth.NewHash(password, []byte("0123456789abcdef"), m5aIter).String()
+// passwordHash is the hash of password at the scenarios' iteration count.
+func passwordHash(password string) string {
+	return auth.NewHash(password, []byte("0123456789abcdef"), hashIter).String()
 }
 
-// m5aConfig is the scenarios' config: a commented template with every
+// serverConfig is the scenarios' config: a commented template with every
 // listener on 127.0.0.1:0, the users ops (editor) and eye (viewer), the
-// harness's VOD mounts (m5aVOD), the transcoder when one is given, and the
+// harness's VOD mounts (srvVOD), the transcoder when one is given, and the
 // streams section as given ("" means an empty list).
-func m5aConfig(streams, transcoder string) string {
+func serverConfig(streams, transcoder string) string {
 	if streams == "" {
 		streams = "streams: []\n"
 	}
@@ -167,9 +167,9 @@ func m5aConfig(streams, transcoder string) string {
 		"  log: {level: info, format: json}\n\n" +
 		"# The API's users.\n" +
 		"users:\n" +
-		"  - name: " + m5aEditor + "\n    role: editor\n    password: \"" + m5aHash(m5aEditorPW) + "\"\n" +
-		"  - name: " + m5aViewer + "\n    role: viewer\n    password: \"" + m5aHash(m5aViewerPW) + "\"\n\n" +
-		m5aVOD() +
+		"  - name: " + editorUser + "\n    role: editor\n    password: \"" + passwordHash(editorPW) + "\"\n" +
+		"  - name: " + viewerUser + "\n    role: viewer\n    password: \"" + passwordHash(viewerPW) + "\"\n\n" +
+		srvVOD() +
 		"# The streams.\n" +
 		streams
 }
@@ -178,7 +178,7 @@ func m5aConfig(streams, transcoder string) string {
 // scratch a directory of the test process, made at its first use and
 // removed by TestMain. Both paths are absolute with their symlinks
 // resolved, so each is the real directory; a failure to make or resolve
-// one panics, as m5aHash does for a bad salt.
+// one panics, as passwordHash does for a bad salt.
 var (
 	e2eFixtures = sync.OnceValue(func() string {
 		p, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures"))
@@ -192,7 +192,7 @@ var (
 		if e2eGuard(dir) != nil && runtime.GOOS != "windows" {
 			// A TMPDIR under a directory the VOD guard refuses (such as
 			// /run/user/1000): /tmp instead. The guard is not weakened;
-			// m5aStartWith fails the scenario if /tmp is refused too.
+			// startServerWith fails the scenario if /tmp is refused too.
 			_ = os.RemoveAll(dir)
 			e2eScratchMade = ""
 			dir = e2eMakeScratch("/tmp")
@@ -236,27 +236,27 @@ func e2eGuard(dir string) error {
 	return errs[0]
 }
 
-// m5aMounts are the harness's VOD mounts, in the order m5aVOD lists them.
-func m5aMounts() []vod.Mount {
+// srvMounts are the harness's VOD mounts, in the order srvVOD lists them.
+func srvMounts() []vod.Mount {
 	return []vod.Mount{{Name: "fixtures", Path: e2eFixtures()}, {Name: "scratch", Path: e2eScratch()}}
 }
 
-// m5aVOD is the vod section of m5aConfig, one block that ends with a blank
-// line: a scenario that needs a config without one strips it with m5aOnce.
-func m5aVOD() string {
+// srvVOD is the vod section of serverConfig, one block that ends with a blank
+// line: a scenario that needs a config without one strips it with replaceOnce.
+func srvVOD() string {
 	out := "# The VOD mounts: the fixtures, and a scratch directory of the test process.\nvod:\n"
-	for _, m := range m5aMounts() {
+	for _, m := range srvMounts() {
 		out += "  - name: " + m.Name + "\n    path: " + strconv.Quote(m.Path) + "\n"
 	}
 	return out + "\n"
 }
 
-// m5aGuardMounts fails the test at once when the VOD guard refuses one of
+// guardMounts fails the test at once when the VOD guard refuses one of
 // the harness's mounts, with how to fix it, rather than with a config error
 // per scenario.
-func m5aGuardMounts(t *testing.T) {
+func guardMounts(t *testing.T) {
 	t.Helper()
-	for _, m := range m5aMounts() {
+	for _, m := range srvMounts() {
 		if err := e2eGuard(m.Path); err != nil {
 			t.Fatalf("e2e: the harness mounts %s under a directory the VOD system-directory guard refuses (%v): "+
 				"set TMPDIR outside /etc, /sys, /proc, /boot, /root, /dev and /run, and keep the checkout outside them", m.Name, err)
@@ -299,9 +299,9 @@ func scratchURL(t *testing.T, src string) string {
 // mount sets the VOD mount name to the directory dir (its symlinks
 // resolved) with a whole-config edit, which must be applied, and returns
 // the edit's result: an entry of that name has its path replaced, otherwise
-// one is added. It is for TestM61LiveEdits only; a scenario's own files go
+// one is added. It is for TestVODLiveEdits only; a scenario's own files go
 // in the scratch mount (scratchURL).
-func (m *m5a) mount(t *testing.T, name, dir string) api.ApplyResult {
+func (m *harness) mount(t *testing.T, name, dir string) api.ApplyResult {
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(dir)
 	require.NoError(t, err)
@@ -320,40 +320,40 @@ func (m *m5a) mount(t *testing.T, name, dir string) api.ApplyResult {
 	switch {
 	case replaced:
 	case strings.Contains(text, "\nvod:\n"):
-		text = m5aOnce(t, text, "\nvod:\n", "\nvod:\n"+entry)
+		text = replaceOnce(t, text, "\nvod:\n", "\nvod:\n"+entry)
 	default:
-		text = m5aOnce(t, text, "# The streams.\n", "vod:\n"+entry+"\n# The streams.\n")
+		text = replaceOnce(t, text, "# The streams.\n", "vod:\n"+entry+"\n# The streams.\n")
 	}
 	code, res := m.putConfig(t, text, etag)
 	require.Equal(t, http.StatusOK, code, "the mount %s", name)
 	return res
 }
 
-// m5aServer writes the scenarios' config with the given streams section
+// serverWithStreams writes the scenarios' config with the given streams section
 // into a new directory, mode 0600, starts a server from it and stops it
 // when the test ends. The helpers of the result act as the editor.
-func m5aServer(t *testing.T, streams string) *m5a {
+func serverWithStreams(t *testing.T, streams string) *harness {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "openstreamer.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(m5aConfig(streams, "")), 0o600))
-	return m5aStart(t, path)
+	require.NoError(t, os.WriteFile(path, []byte(serverConfig(streams, "")), 0o600))
+	return startServer(t, path)
 }
 
-// m5aStart starts a server from the config file path and stops it when the
+// startServer starts a server from the config file path and stops it when the
 // test ends, or earlier through its stop.
-func m5aStart(t *testing.T, path string) *m5a {
+func startServer(t *testing.T, path string) *harness {
 	t.Helper()
-	return m5aStartWith(t, path, server.Options{})
+	return startServerWith(t, path, server.Options{})
 }
 
-// m5aStartWith is m5aStart with the options a scenario adds (the
+// startServerWith is startServer with the options a scenario adds (the
 // transcoder's environment, say): Version, LogOut and RequiredIterations
 // are the scenarios' own whatever opt holds.
-func m5aStartWith(t *testing.T, path string, opt server.Options) *m5a {
+func startServerWith(t *testing.T, path string, opt server.Options) *harness {
 	t.Helper()
-	m5aGuardMounts(t)
-	logs := &m5aLog{}
-	opt.Version, opt.LogOut, opt.RequiredIterations = "e2e", logs, m5aIter
+	guardMounts(t)
+	logs := &srvLog{}
+	opt.Version, opt.LogOut, opt.RequiredIterations = "e2e", logs, hashIter
 	srv, err := server.New(path, opt)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -366,43 +366,43 @@ func m5aStartWith(t *testing.T, path string, opt server.Options) *m5a {
 			select {
 			case err := <-done:
 				assert.NoError(t, err, "Run")
-			case <-time.After(m5aWait):
+			case <-time.After(serverWait):
 				assert.Fail(t, "Run did not return")
 			}
 		})
 	}
 	t.Cleanup(stop)
-	return &m5a{srv: srv, addrs: srv.Addrs(), path: path, logs: logs, user: m5aEditor, password: m5aEditorPW, stop: stop}
+	return &harness{srv: srv, addrs: srv.Addrs(), path: path, logs: logs, user: editorUser, password: editorPW, stop: stop}
 }
 
 // as returns the same server with other credentials; an empty user sends
 // none.
-func (m *m5a) as(user, password string) *m5a {
+func (m *harness) as(user, password string) *harness {
 	c := *m
 	c.user, c.password = user, password
 	return &c
 }
 
-// m5aResp is one HTTP answer.
-type m5aResp struct {
+// apiResp is one HTTP answer.
+type apiResp struct {
 	code   int
 	body   []byte
 	header http.Header
 }
 
-// m5aClient makes the API and the media requests. A request that waits for
+// apiClient makes the API and the media requests. A request that waits for
 // a rebuild, a pprof profile of 1 s and a segment all fit in its timeout.
-var m5aClient = &http.Client{Timeout: time.Minute}
+var apiClient = &http.Client{Timeout: time.Minute}
 
-// m5aDo sends one request. hdr are header pairs; user "" sends no
+// doRequest sends one request. hdr are header pairs; user "" sends no
 // credentials.
-func m5aDo(t *testing.T, method, u, user, password string, body []byte, hdr ...string) m5aResp {
+func doRequest(t *testing.T, method, u, user, password string, body []byte, hdr ...string) apiResp {
 	t.Helper()
-	return m5aDoWith(t, m5aClient, method, u, user, password, body, hdr...)
+	return doRequestWith(t, apiClient, method, u, user, password, body, hdr...)
 }
 
-// m5aDoWith is m5aDo through the client c.
-func m5aDoWith(t *testing.T, c *http.Client, method, u, user, password string, body []byte, hdr ...string) m5aResp {
+// doRequestWith is doRequest through the client c.
+func doRequestWith(t *testing.T, c *http.Client, method, u, user, password string, body []byte, hdr ...string) apiResp {
 	t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), method, u, bytes.NewReader(body))
 	require.NoError(t, err)
@@ -417,12 +417,12 @@ func m5aDoWith(t *testing.T, c *http.Client, method, u, user, password string, b
 	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
-	return m5aResp{code: res.StatusCode, body: b, header: res.Header}
+	return apiResp{code: res.StatusCode, body: b, header: res.Header}
 }
 
 // do sends one API request with the helper's credentials, and
 // X-Requested-By on a write.
-func (m *m5a) do(t *testing.T, method, path string, body []byte, hdr ...string) m5aResp {
+func (m *harness) do(t *testing.T, method, path string, body []byte, hdr ...string) apiResp {
 	t.Helper()
 	if method != http.MethodGet {
 		hdr = append([]string{"X-Requested-By", "e2e"}, hdr...)
@@ -432,20 +432,20 @@ func (m *m5a) do(t *testing.T, method, path string, body []byte, hdr ...string) 
 		base = "http://" + m.addrs.API
 	}
 	if c == nil {
-		c = m5aClient
+		c = apiClient
 	}
-	return m5aDoWith(t, c, method, base+path, m.user, m.password, body, hdr...)
+	return doRequestWith(t, c, method, base+path, m.user, m.password, body, hdr...)
 }
 
 // get reads an API path.
-func (m *m5a) get(t *testing.T, path string) (int, []byte) {
+func (m *harness) get(t *testing.T, path string) (int, []byte) {
 	t.Helper()
 	r := m.do(t, http.MethodGet, path, nil)
 	return r.code, r.body
 }
 
 // put is the per-stream PUT; applied is "" unless the answer is 200 or 201.
-func (m *m5a) put(t *testing.T, sp spec.Stream) (code int, applied string) {
+func (m *harness) put(t *testing.T, sp spec.Stream) (code int, applied string) {
 	t.Helper()
 	body, err := json.Marshal(sp)
 	require.NoError(t, err)
@@ -462,7 +462,7 @@ func (m *m5a) put(t *testing.T, sp spec.Stream) (code int, applied string) {
 }
 
 // del deletes a stream, which must succeed.
-func (m *m5a) del(t *testing.T, name string) {
+func (m *harness) del(t *testing.T, name string) {
 	t.Helper()
 	r := m.do(t, http.MethodDelete, "/api/v1/streams/"+name, nil)
 	require.Equal(t, http.StatusNoContent, r.code, "DELETE %s: %s", name, e2eShow(r.body))
@@ -470,7 +470,7 @@ func (m *m5a) del(t *testing.T, name string) {
 
 // configText is the config in force as the editor's GET returns it, and its
 // ETag.
-func (m *m5a) configText(t *testing.T) (text, etag string) {
+func (m *harness) configText(t *testing.T) (text, etag string) {
 	t.Helper()
 	r := m.do(t, http.MethodGet, "/api/v1/config", nil)
 	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
@@ -479,7 +479,7 @@ func (m *m5a) configText(t *testing.T) (text, etag string) {
 
 // putConfig is the whole-config PUT; etag "" sends no If-Match. res is
 // decoded from a 200 only.
-func (m *m5a) putConfig(t *testing.T, text, etag string) (code int, res api.ApplyResult) {
+func (m *harness) putConfig(t *testing.T, text, etag string) (code int, res api.ApplyResult) {
 	t.Helper()
 	r := m.putConfigRaw(t, text, etag)
 	if r.code == http.StatusOK {
@@ -490,7 +490,7 @@ func (m *m5a) putConfig(t *testing.T, text, etag string) (code int, res api.Appl
 	return r.code, res
 }
 
-func (m *m5a) putConfigRaw(t *testing.T, text, etag string) m5aResp {
+func (m *harness) putConfigRaw(t *testing.T, text, etag string) apiResp {
 	t.Helper()
 	hdr := []string{"Content-Type", "application/yaml"}
 	if etag != "" {
@@ -500,7 +500,7 @@ func (m *m5a) putConfigRaw(t *testing.T, text, etag string) m5aResp {
 }
 
 // fileText is the config file as it is on disk.
-func (m *m5a) fileText(t *testing.T) string {
+func (m *harness) fileText(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(m.path)
 	require.NoError(t, err)
@@ -508,13 +508,13 @@ func (m *m5a) fileText(t *testing.T) string {
 }
 
 // handEdit rewrites the config file on disk, as an operator's editor would.
-func (m *m5a) handEdit(t *testing.T, edit func(string) string) {
+func (m *harness) handEdit(t *testing.T, edit func(string) string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(m.path, []byte(edit(m.fileText(t))), 0o600))
 }
 
 // reload is POST /api/v1/reload, which must succeed.
-func (m *m5a) reload(t *testing.T) api.ApplyResult {
+func (m *harness) reload(t *testing.T) api.ApplyResult {
 	t.Helper()
 	r := m.do(t, http.MethodPost, "/api/v1/reload", nil)
 	require.Equal(t, http.StatusOK, r.code, "reload: %s", e2eShow(r.body))
@@ -524,7 +524,7 @@ func (m *m5a) reload(t *testing.T) api.ApplyResult {
 }
 
 // configStatus is GET /api/v1/config/status.
-func (m *m5a) configStatus(t *testing.T) api.ConfigStatus {
+func (m *harness) configStatus(t *testing.T) api.ConfigStatus {
 	t.Helper()
 	code, body := m.get(t, "/api/v1/config/status")
 	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
@@ -534,7 +534,7 @@ func (m *m5a) configStatus(t *testing.T) api.ConfigStatus {
 }
 
 // status is GET /api/v1/streams/<name>/status.
-func (m *m5a) status(t *testing.T, name string) stream.Status {
+func (m *harness) status(t *testing.T, name string) stream.Status {
 	t.Helper()
 	code, body := m.get(t, "/api/v1/streams/"+name+"/status")
 	require.Equal(t, http.StatusOK, code, "status of %s: %s", name, e2eShow(body))
@@ -544,7 +544,7 @@ func (m *m5a) status(t *testing.T, name string) stream.Status {
 }
 
 // scrape is one parsed scrape of /metrics.
-func (m *m5a) scrape(t *testing.T) []metricstest.Sample {
+func (m *harness) scrape(t *testing.T) []metricstest.Sample {
 	t.Helper()
 	code, body := m.get(t, "/metrics")
 	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
@@ -555,13 +555,13 @@ func (m *m5a) scrape(t *testing.T) []metricstest.Sample {
 
 // metric is the one series of name whose labels include the given pairs,
 // in a new scrape.
-func (m *m5a) metric(t *testing.T, name string, labels ...string) float64 {
+func (m *harness) metric(t *testing.T, name string, labels ...string) float64 {
 	t.Helper()
-	return m5aFind(t, m.scrape(t), name, labels...)
+	return srvFind(t, m.scrape(t), name, labels...)
 }
 
-// m5aFind is metricstest.Find, which must find exactly one series.
-func m5aFind(t *testing.T, samples []metricstest.Sample, name string, labels ...string) float64 {
+// srvFind is metricstest.Find, which must find exactly one series.
+func srvFind(t *testing.T, samples []metricstest.Sample, name string, labels ...string) float64 {
 	t.Helper()
 	v, ok := metricstest.Find(samples, name, labels...)
 	require.True(t, ok, "one series %s %v", name, labels)
@@ -569,11 +569,13 @@ func m5aFind(t *testing.T, samples []metricstest.Sample, name string, labels ...
 }
 
 // live is the base of a served name's files on the media listener.
-func (m *m5a) live(served string) string { return "http://" + m.addrs.HTTP + "/live/" + served + "/" }
+func (m *harness) live(served string) string {
+	return "http://" + m.addrs.HTTP + "/live/" + served + "/"
+}
 
 // url is the play URL of an output of a served name; HLS is the HLS-TS
 // playlist (the fMP4 master is live(served) + "cmaf/master.m3u8").
-func (m *m5a) url(out stream.Output, served string) string {
+func (m *harness) url(out stream.Output, served string) string {
 	switch out {
 	case stream.OutHLS:
 		return m.live(served) + "hls/index.m3u8"
@@ -593,13 +595,13 @@ func (m *m5a) url(out stream.Output, served string) string {
 }
 
 // mediaGet fetches a URL of the media listener, without credentials.
-func (m *m5a) mediaGet(t *testing.T, u string) m5aResp {
+func (m *harness) mediaGet(t *testing.T, u string) apiResp {
 	t.Helper()
-	return m5aDo(t, http.MethodGet, u, "", "", nil)
+	return doRequest(t, http.MethodGet, u, "", "", nil)
 }
 
-// m5aUntil polls ok every 20 ms until it holds, for at most d.
-func m5aUntil(t *testing.T, d time.Duration, ok func() bool, format string, args ...any) {
+// pollUntil polls ok every 20 ms until it holds, for at most d.
+func pollUntil(t *testing.T, d time.Duration, ok func() bool, format string, args ...any) {
 	t.Helper()
 	deadline := time.Now().Add(d)
 	for !ok() {
@@ -610,8 +612,8 @@ func m5aUntil(t *testing.T, d time.Duration, ok func() bool, format string, args
 	}
 }
 
-// m5aSleepUntil sleeps until at.
-func m5aSleepUntil(at time.Time) {
+// sleepUntil sleeps until at.
+func sleepUntil(at time.Time) {
 	if d := time.Until(at); d > 0 {
 		time.Sleep(d)
 	}
@@ -621,7 +623,7 @@ func m5aSleepUntil(at time.Time) {
 // or a rendition's hub) without loss, from now to its end. The hub is
 // polled for: a "created" answer comes back before the supervisor has
 // published its first View.
-func (m *m5a) tap(t *testing.T, served string) *hubRecorder {
+func (m *harness) tap(t *testing.T, served string) *hubRecorder {
 	t.Helper()
 	var h *hub.Hub
 	deadline := time.Now().Add(5 * time.Second)
@@ -638,10 +640,10 @@ func (m *m5a) tap(t *testing.T, served string) *hubRecorder {
 
 // running waits until the stream is running with a video and an audio
 // track, and returns its status.
-func (m *m5a) running(t *testing.T, name string) stream.Status {
+func (m *harness) running(t *testing.T, name string) stream.Status {
 	t.Helper()
 	var st stream.Status
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		st = m.status(t, name)
 		return st.State == "running" && len(st.Tracks) == 2
 	}, "%s running with two tracks", name)
@@ -652,7 +654,7 @@ func (m *m5a) running(t *testing.T, name string) stream.Status {
 // answer and its HLS-TS playlist lists n segments (the playlist of its
 // first variant, for a ladder); for a stream without HLS, until its MPD
 // answers.
-func (m *m5a) listed(t *testing.T, served string, n int) {
+func (m *harness) listed(t *testing.T, served string, n int) {
 	t.Helper()
 	// A served name is a stream's, or <stream>_<label>. A stream of the
 	// whole name comes first, so a name that holds a "_" is not cut.
@@ -662,9 +664,9 @@ func (m *m5a) listed(t *testing.T, served string, n int) {
 			name = served[:i]
 		}
 	}
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		outs := m.status(t, name).Outputs
-		for _, f := range m5aFormats {
+		for _, f := range srvFormats {
 			on := outs.HLS
 			if f.out == stream.OutDASH {
 				on = outs.DASH
@@ -678,14 +680,14 @@ func (m *m5a) listed(t *testing.T, served string, n int) {
 		}
 		body := m.mediaGet(t, m.url(stream.OutHLS, served)).body
 		if bytes.Contains(body, []byte("#EXT-X-STREAM-INF")) {
-			body = m.mediaGet(t, m.live(served)+"hls/"+m5aFirstURI(body)).body
+			body = m.mediaGet(t, m.live(served)+"hls/"+firstURI(body)).body
 		}
 		return bytes.Count(body, []byte("#EXTINF")) >= n
 	}, "%s lists %d segments", served, n)
 }
 
-// m5aFirstURI is the first URI line of a playlist.
-func m5aFirstURI(body []byte) string {
+// firstURI is the first URI line of a playlist.
+func firstURI(body []byte) string {
 	for line := range strings.SplitSeq(string(body), "\n") {
 		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
 			return line
@@ -694,14 +696,14 @@ func m5aFirstURI(body []byte) string {
 	return ""
 }
 
-// m5aSource is the fixture as a VOD input, which always loops.
-func m5aSource(t *testing.T) string {
+// fixtureSource is the fixture as a VOD input, which always loops.
+func fixtureSource(t *testing.T) string {
 	t.Helper()
 	return "fixtures://h264_aac.ts"
 }
 
-// m5aSpec is a stream with every output on and no push.
-func m5aSpec(name, input string) spec.Stream {
+// allOutputsSpec is a stream with every output on and no push.
+func allOutputsSpec(name, input string) spec.Stream {
 	return spec.Stream{
 		Name:    name,
 		Inputs:  []spec.Input{{URL: input}},
@@ -711,19 +713,19 @@ func m5aSpec(name, input string) spec.Stream {
 
 // sinkPush is the URL cam pushes to, and sinkInput the listen input of
 // sink that takes it, on the server's shared RTMP listener.
-func (m *m5a) sinkPush() string  { return "rtmp://" + m.addrs.RTMP + "/in/" + m5aSinkKey }
-func (m *m5a) sinkInput() string { return m.sinkPush() + "?mode=listen" }
+func (m *harness) sinkPush() string  { return "rtmp://" + m.addrs.RTMP + "/in/" + sinkKey }
+func (m *harness) sinkInput() string { return m.sinkPush() + "?mode=listen" }
 
 // camAndSink creates sink (an RTMP listen input, served over HLS) and cam
 // (every output, pushed to sink) with per-stream PUTs, and returns cam's
 // spec.
-func (m *m5a) camAndSink(t *testing.T) spec.Stream {
+func (m *harness) camAndSink(t *testing.T) spec.Stream {
 	t.Helper()
 	sink := spec.Stream{Name: "sink", Inputs: []spec.Input{{URL: m.sinkInput()}}, Outputs: &spec.Outputs{HLS: true}}
 	code, applied := m.put(t, sink)
 	require.Equal(t, http.StatusCreated, code)
 	require.Equal(t, "created", applied)
-	cam := m5aSpec("cam", m5aSource(t))
+	cam := allOutputsSpec("cam", fixtureSource(t))
 	cam.Outputs.Push = []spec.Push{{URL: m.sinkPush()}}
 	code, applied = m.put(t, cam)
 	require.Equal(t, http.StatusCreated, code)
@@ -736,9 +738,9 @@ func (m *m5a) camAndSink(t *testing.T) spec.Stream {
 // other, which no edit of the scenario touches. Only cam writes its
 // outputs one per line, so "      rtsp: true\n" and "      srt: true\n" are
 // cam's.
-func (m *m5a) editorStreams(t *testing.T) string {
+func (m *harness) editorStreams(t *testing.T) string {
 	t.Helper()
-	src := m5aSource(t)
+	src := fixtureSource(t)
 	return "streams:\n" +
 		"  # cam: every output, and a push to sink.\n" +
 		"  - name: cam\n" +
@@ -766,8 +768,8 @@ func (m *m5a) editorStreams(t *testing.T) string {
 		"    outputs: {hls: true, rtmp: true, rtsp: true}\n"
 }
 
-// m5aSeg is what one segmented reader returned, and when.
-type m5aSeg struct {
+// srvSeg is what one segmented reader returned, and when.
+type srvSeg struct {
 	c   conform.Capture
 	err error
 	at  time.Time
@@ -775,39 +777,39 @@ type m5aSeg struct {
 
 // readSegmented reads one segmented format of a served name for d of
 // media (0 reads the window once), in the background.
-func (m *m5a) readSegmented(format, served string, d time.Duration) <-chan m5aSeg {
-	ch := make(chan m5aSeg, 1)
+func (m *harness) readSegmented(format, served string, d time.Duration) <-chan srvSeg {
+	ch := make(chan srvSeg, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		opt := conform.ReadOptions{Duration: d, Once: d == 0, Timeout: m5aRead, AlignedSequences: true}
+		opt := conform.ReadOptions{Duration: d, Once: d == 0, Timeout: readLimit, AlignedSequences: true}
 		var (
 			c   conform.Capture
 			err error
 		)
 		switch format {
-		case m5aHLSTS:
+		case pathHLSTS:
 			c, err = conform.ReadHLS(ctx, m.live(served)+"hls/index.m3u8", opt)
-		case m5aHLSFMP4:
+		case pathHLSFMP4:
 			c, err = conform.ReadHLS(ctx, m.live(served)+"cmaf/master.m3u8", opt)
-		case m5aDASH:
+		case pathDASH:
 			c, err = conform.ReadDASH(ctx, m.live(served)+"cmaf/index.mpd", opt)
 		default:
 			err = fmt.Errorf("e2e: no segmented format %q", format)
 		}
-		ch <- m5aSeg{c, err, time.Now()}
+		ch <- srvSeg{c, err, time.Now()}
 	}()
 	return ch
 }
 
 // readSession reads a session output of a served name for d of media
 // with conform, in the background.
-func (m *m5a) readSession(out stream.Output, served string, d time.Duration) <-chan capResult {
+func (m *harness) readSession(out stream.Output, served string, d time.Duration) <-chan capResult {
 	ch := make(chan capResult, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		opt := conform.ReadOptions{Duration: d, Timeout: m5aRead}
+		opt := conform.ReadOptions{Duration: d, Timeout: readLimit}
 		var (
 			c   conform.Capture
 			err error
@@ -827,11 +829,11 @@ func (m *m5a) readSession(out stream.Output, served string, d time.Duration) <-c
 	return ch
 }
 
-// m5aAV requires a capture without an error and without a violation that
+// avEpochs requires a capture without an error and without a violation that
 // holds video and audio frames, and returns the number of capture epochs it holds. (A segmented read ends when one
 // playlist has its span, and the audio playlist of an fMP4 master can be a
 // segment ahead of the video's, so the count is over every track.)
-func m5aAV(t *testing.T, what string, c conform.Capture, err error) int {
+func avEpochs(t *testing.T, what string, c conform.Capture, err error) int {
 	t.Helper()
 	require.NoError(t, err, what)
 	for _, v := range c.Violations {
@@ -851,15 +853,15 @@ func m5aAV(t *testing.T, what string, c conform.Capture, err error) int {
 // fresh reads 2 s of an output of a served name with a new reader, which
 // must get video and audio without a violation. For HLS it reads both the
 // HLS-TS playlist and the fMP4 master.
-func (m *m5a) fresh(t *testing.T, out stream.Output, served string) {
+func (m *harness) fresh(t *testing.T, out stream.Output, served string) {
 	t.Helper()
 	const span = 2 * time.Second
 	session := func() {
 		t.Helper()
 		select {
 		case r := <-m.readSession(out, served, span):
-			m5aAV(t, "a new reader of "+string(out), r.c, r.err)
-		case <-time.After(span + 2*m5aRead):
+			avEpochs(t, "a new reader of "+string(out), r.c, r.err)
+		case <-time.After(span + 2*readLimit):
 			require.Fail(t, "a new reader of "+string(out)+" did not return")
 		}
 	}
@@ -867,17 +869,17 @@ func (m *m5a) fresh(t *testing.T, out stream.Output, served string) {
 		t.Helper()
 		select {
 		case r := <-m.readSegmented(format, served, span):
-			m5aAV(t, "a new reader of "+format, r.c, r.err)
-		case <-time.After(span + 2*m5aRead):
+			avEpochs(t, "a new reader of "+format, r.c, r.err)
+		case <-time.After(span + 2*readLimit):
 			require.Fail(t, "a new reader of "+format+" did not return")
 		}
 	}
 	switch out {
 	case stream.OutHLS:
-		segmented(m5aHLSTS)
-		segmented(m5aHLSFMP4)
+		segmented(pathHLSTS)
+		segmented(pathHLSFMP4)
 	case stream.OutDASH:
-		segmented(m5aDASH)
+		segmented(pathDASH)
 	case stream.OutHTTPTS, stream.OutRTMP, stream.OutRTSP, stream.OutSRT:
 		session()
 	}
@@ -886,7 +888,7 @@ func (m *m5a) fresh(t *testing.T, out stream.Output, served string) {
 // refused requires that a new session of a session output of a served name
 // is refused: RTSP DESCRIBE 404, RTMP play refused, SRT rejected, GET
 // stream.ts 404.
-func (m *m5a) refused(t *testing.T, out stream.Output, served string) { //nolint:unparam // a helper for later milestones too, whose streams have other names
+func (m *harness) refused(t *testing.T, out stream.Output, served string) { //nolint:unparam // a helper for later milestones too, whose streams have other names
 	t.Helper()
 	switch out {
 	case stream.OutRTSP:
@@ -896,16 +898,16 @@ func (m *m5a) refused(t *testing.T, out stream.Output, served string) { //nolint
 		assert.Equal(t, "DESCRIBE", se.Method)
 		assert.Equal(t, 404, se.Code)
 	case stream.OutRTMP:
-		ctx, cancel := context.WithTimeout(context.Background(), m5aRead)
+		ctx, cancel := context.WithTimeout(context.Background(), readLimit)
 		defer cancel()
-		_, err := conform.ReadRTMP(ctx, m.url(out, served), conform.ReadOptions{Duration: time.Second, Timeout: m5aRead})
+		_, err := conform.ReadRTMP(ctx, m.url(out, served), conform.ReadOptions{Duration: time.Second, Timeout: readLimit})
 		require.Error(t, err, "a new RTMP play is refused")
 		assert.Contains(t, err.Error(), "NetStream.Play.StreamNotFound")
 	case stream.OutSRT:
 		select {
 		case r := <-rawSRT(m.addrs.SRT, "live/"+served):
 			require.Error(t, r.err, "a new SRT receiver is rejected (it got %d bytes)", len(r.b))
-		case <-time.After(2 * m5aRead):
+		case <-time.After(2 * readLimit):
 			require.Fail(t, "the SRT receiver was neither accepted nor rejected")
 		}
 	case stream.OutHTTPTS:
@@ -915,10 +917,10 @@ func (m *m5a) refused(t *testing.T, out stream.Output, served string) { //nolint
 	}
 }
 
-// m5aWatch samples a stream's packager every 200 ms: the pointer the
+// packagerWatch samples a stream's packager every 200 ms: the pointer the
 // manager answers for one output, and the Seq of every segment in its
 // window.
-type m5aWatch struct {
+type packagerWatch struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	what   string
@@ -930,9 +932,9 @@ type m5aWatch struct {
 }
 
 // watchPackager starts sampling Packager(out, served).
-func (m *m5a) watchPackager(out stream.Output, served string) *m5aWatch {
+func (m *harness) watchPackager(out stream.Output, served string) *packagerWatch {
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &m5aWatch{
+	w := &packagerWatch{
 		cancel: cancel, done: make(chan struct{}), what: fmt.Sprintf("Packager(%s, %s)", out, served),
 		seqs: map[uint64]bool{},
 	}
@@ -965,7 +967,7 @@ func (m *m5a) watchPackager(out stream.Output, served string) *m5aWatch {
 }
 
 // end stops the sampling.
-func (w *m5aWatch) end() {
+func (w *packagerWatch) end() {
 	w.cancel()
 	<-w.done
 }
@@ -973,7 +975,7 @@ func (w *m5aWatch) end() {
 // check is rule (d) of the segmented outputs: one packager for the whole
 // row, and the Seqs of the segments its windows held, taken together, one
 // run without a hole.
-func (w *m5aWatch) check(t *testing.T) {
+func (w *packagerWatch) check(t *testing.T) {
 	t.Helper()
 	assert.Zero(t, w.missing, "%s: samples without a packager, of %d", w.what, w.samples)
 	assert.Len(t, w.packs, 1, "%s: the same packager at every sample", w.what)
@@ -984,11 +986,11 @@ func (w *m5aWatch) check(t *testing.T) {
 	}
 }
 
-// m5aSessions are the session outputs, in the order they are checked.
-var m5aSessions = []stream.Output{stream.OutRTMP, stream.OutRTSP, stream.OutHTTPTS, stream.OutSRT}
+// srvSessions are the session outputs, in the order they are checked.
+var srvSessions = []stream.Output{stream.OutRTMP, stream.OutRTSP, stream.OutHTTPTS, stream.OutSRT}
 
-// m5aRowOpt is what a row has beside the stream it measures.
-type m5aRowOpt struct {
+// outputRowOpt is what a row has beside the stream it measures.
+type outputRowOpt struct {
 	// otherRTMP is how many RTMP players of other streams run for the whole
 	// row: openstreamer_output_sessions counts them too.
 	otherRTMP int
@@ -1004,24 +1006,24 @@ type m5aRowOpt struct {
 	watch stream.Output
 	// tls, when set, has the row's RTMP, RTSP and HTTP-TS readers come
 	// through the server's TLS listeners, verifying it against its CA.
-	tls *m5c1
+	tls *tlsHarness
 }
 
-// m5aRow measures "not interrupted" for one stream (R-D12): a tap, one
+// outputRow measures "not interrupted" for one stream (R-D12): a tap, one
 // long-lived reader per output, the counters before and after, and a
 // packager sampler.
-type m5aRow struct {
-	m    *m5a
+type outputRow struct {
+	m    *harness
 	name string
-	opt  m5aRowOpt
+	opt  outputRowOpt
 
 	taps  []*hubRecorder
 	start time.Time // when the readers started
 	rtmp  <-chan capResult
 	rtsp  <-chan capResult
 	raw   map[stream.Output]<-chan rawResult // httpts and srt
-	seg   map[string]<-chan m5aSeg
-	watch *m5aWatch
+	seg   map[string]<-chan srvSeg
+	watch *packagerWatch
 
 	base, last map[string]float64     // the counters after the readers connected, and just before the DELETE
 	edits      []time.Time            // when each edit's answer came
@@ -1032,30 +1034,30 @@ type m5aRow struct {
 	hubs   [][]media.Frame
 	caps   map[stream.Output]capResult
 	bytes  map[stream.Output][]byte
-	segs   map[string]m5aSeg
+	segs   map[string]srvSeg
 	ended  bool
 	endErr map[string]error
 }
 
-// m5aOpen starts a row on the running stream name: the taps (before any
+// openRow starts a row on the running stream name: the taps (before any
 // reader, so every reader joins at or after a tap's first keyframe), the
 // readers, the wait until they are connected, then the baseline.
-func m5aOpen(t *testing.T, m *m5a, name string, opt m5aRowOpt) *m5aRow { //nolint:unparam // a helper for later milestones too, whose streams have other names
+func openRow(t *testing.T, m *harness, name string, opt outputRowOpt) *outputRow { //nolint:unparam // a helper for later milestones too, whose streams have other names
 	t.Helper()
 	if opt.sessions == nil {
-		opt.sessions = m5aSessions
+		opt.sessions = srvSessions
 	}
 	if opt.segmented == nil {
-		opt.segmented = []string{m5aHLSTS, m5aHLSFMP4, m5aDASH}
+		opt.segmented = []string{pathHLSTS, pathHLSFMP4, pathDASH}
 	}
 	if opt.taps == nil {
 		opt.taps = []string{name}
 	}
-	r := &m5aRow{
+	r := &outputRow{
 		m: m, name: name, opt: opt,
-		raw: map[stream.Output]<-chan rawResult{}, seg: map[string]<-chan m5aSeg{},
+		raw: map[stream.Output]<-chan rawResult{}, seg: map[string]<-chan srvSeg{},
 		fresh: map[stream.Output]int{}, taken: map[stream.Output]bool{},
-		caps: map[stream.Output]capResult{}, bytes: map[stream.Output][]byte{}, segs: map[string]m5aSeg{},
+		caps: map[stream.Output]capResult{}, bytes: map[stream.Output][]byte{}, segs: map[string]srvSeg{},
 		endErr: map[string]error{},
 	}
 	st := m.running(t, name)
@@ -1066,7 +1068,7 @@ func m5aOpen(t *testing.T, m *m5a, name string, opt m5aRowOpt) *m5aRow { //nolin
 	// The hub's subscribers before the readers: the tap, the packagers and
 	// the pushers that are there.
 	if len(st.Pushes) > 0 {
-		m5aUntil(t, m5aWait, func() bool {
+		pollUntil(t, serverWait, func() bool {
 			p := m.status(t, name).Pushes
 			return len(p) > 0 && p[0].State == "publishing"
 		}, "%s: the push is publishing", name)
@@ -1101,7 +1103,7 @@ func m5aOpen(t *testing.T, m *m5a, name string, opt m5aRowOpt) *m5aRow { //nolin
 		}
 	}
 	for _, f := range opt.segmented {
-		r.seg[f] = m.readSegmented(f, name, m5aSegmented)
+		r.seg[f] = m.readSegmented(f, name, srvSegmented)
 	}
 
 	// Connected: the session gauges, and the hub's subscribers (the only
@@ -1112,14 +1114,14 @@ func m5aOpen(t *testing.T, m *m5a, name string, opt m5aRowOpt) *m5aRow { //nolin
 			want[string(out)]++
 		}
 	}
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		s := m.scrape(t)
 		for out, n := range want {
-			if m5aFind(t, s, "openstreamer_output_sessions", "output", out) != n {
+			if srvFind(t, s, "openstreamer_output_sessions", "output", out) != n {
 				return false
 			}
 		}
-		return m5aFind(t, s, "openstreamer_hub_subscribers", "name", name) == before+float64(len(opt.sessions))
+		return srvFind(t, s, "openstreamer_hub_subscribers", "name", name) == before+float64(len(opt.sessions))
 	}, "%s: the readers are connected: sessions %v, %v + %d hub subscribers", name, want, before, len(opt.sessions))
 	r.base = r.counters(t)
 	if opt.watch != "" {
@@ -1132,18 +1134,18 @@ func m5aOpen(t *testing.T, m *m5a, name string, opt m5aRowOpt) *m5aRow { //nolin
 
 // counters reads what a row compares: the hub's subscribers, the session
 // gauges and counters of every output, and the stream's status.
-func (r *m5aRow) counters(t *testing.T) map[string]float64 {
+func (r *outputRow) counters(t *testing.T) map[string]float64 {
 	t.Helper()
 	s := r.m.scrape(t)
 	c := map[string]float64{
-		"hub_subscribers": m5aFind(t, s, "openstreamer_hub_subscribers", "name", r.name),
+		"hub_subscribers": srvFind(t, s, "openstreamer_hub_subscribers", "name", r.name),
 	}
 	for _, out := range []string{"rtmp", "rtsp", "srt"} {
-		c["output_sessions "+out] = m5aFind(t, s, "openstreamer_output_sessions", "output", out)
-		c["output_resyncs_total "+out] = m5aFind(t, s, "openstreamer_output_resyncs_total", "output", out)
+		c["output_sessions "+out] = srvFind(t, s, "openstreamer_output_sessions", "output", out)
+		c["output_resyncs_total "+out] = srvFind(t, s, "openstreamer_output_resyncs_total", "output", out)
 	}
 	for _, out := range []string{"rtmp", "rtsp"} {
-		c["output_sessions_started_total "+out] = m5aFind(t, s, "openstreamer_output_sessions_started_total", "output", out)
+		c["output_sessions_started_total "+out] = srvFind(t, s, "openstreamer_output_sessions_started_total", "output", out)
 	}
 	st := r.m.status(t, r.name)
 	c["generation"] = float64(st.Generation)
@@ -1153,7 +1155,7 @@ func (r *m5aRow) counters(t *testing.T) map[string]float64 {
 	if len(st.Pushes) > 0 {
 		c["pushes[0].connects"] = float64(st.Pushes[0].Connects)
 		// A push that was not touched lost no frame.
-		c["pushes[0].resyncs"] = m5aFind(t, s, "openstreamer_push_resyncs_total", "target", st.Pushes[0].ID)
+		c["pushes[0].resyncs"] = srvFind(t, s, "openstreamer_push_resyncs_total", "target", st.Pushes[0].ID)
 	}
 	if st.Transcoder != nil {
 		c["transcoder.pid"] = float64(st.Transcoder.PID)
@@ -1163,19 +1165,19 @@ func (r *m5aRow) counters(t *testing.T) map[string]float64 {
 }
 
 // edited records that an edit's answer has just come.
-func (r *m5aRow) edited() { r.edits = append(r.edits, time.Now()) }
+func (r *outputRow) edited() { r.edits = append(r.edits, time.Now()) }
 
 // ownEnds requires that the row's reader of a session output ends within
-// m5aOwnEnds of the last edit, and takes it.
-func (r *m5aRow) ownEnds(t *testing.T, out stream.Output) {
+// srvOwnEnds of the last edit, and takes it.
+func (r *outputRow) ownEnds(t *testing.T, out stream.Output) {
 	t.Helper()
-	left := time.Until(r.edits[len(r.edits)-1].Add(m5aOwnEnds))
+	left := time.Until(r.edits[len(r.edits)-1].Add(srvOwnEnds))
 	timeout := time.After(max(left, 0))
 	ended := func() {
 		t.Logf("%s: the %s reader ended %v after the edit", r.name, out, time.Since(r.edits[len(r.edits)-1]).Round(time.Millisecond))
 	}
 	fail := func() {
-		require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends within %v of the edit", r.name, out, m5aOwnEnds)
+		require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends within %v of the edit", r.name, out, srvOwnEnds)
 	}
 	r.taken[out] = true
 	switch out {
@@ -1207,9 +1209,9 @@ func (r *m5aRow) ownEnds(t *testing.T, out stream.Output) {
 
 // ownSegmentedEnd requires that the row's readers of a segmented output
 // that an edit turned off have returned by at, and takes them.
-func (r *m5aRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Time) {
+func (r *outputRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Time) {
 	t.Helper()
-	for _, f := range m5aFormats {
+	for _, f := range srvFormats {
 		ch := r.seg[f.name]
 		if f.out != out || ch == nil {
 			continue
@@ -1228,11 +1230,11 @@ func (r *m5aRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Time) 
 // settled waits until the stream's counters are the baseline changed by
 // except's rule: the row's own sessions have come and gone on the server's
 // side too.
-func (r *m5aRow) settled(t *testing.T, except ...stream.Output) {
+func (r *outputRow) settled(t *testing.T, except ...stream.Output) {
 	t.Helper()
 	want := r.expected(except)
 	var got map[string]float64
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		got = r.counters(t)
 		return maps.Equal(want, got)
 	}, "%s: the counters settle at %v; they are %v", r.name, want, &got)
@@ -1241,7 +1243,7 @@ func (r *m5aRow) settled(t *testing.T, except ...stream.Output) {
 // expected is the baseline with what the row's own outputs change: a
 // session reader that ended is one session and one hub subscriber less,
 // and every new session the row opened afterwards is one more started.
-func (r *m5aRow) expected(except []stream.Output) map[string]float64 {
+func (r *outputRow) expected(except []stream.Output) map[string]float64 {
 	want := maps.Clone(r.base)
 	for _, out := range except {
 		if !slices.Contains(r.opt.sessions, out) {
@@ -1264,11 +1266,11 @@ func (r *m5aRow) expected(except []stream.Output) map[string]float64 {
 // still running; reads the counters; and only then ends the stream with a
 // DELETE, which is what ends the session readers and the taps on the same
 // frame. It then collects what they read.
-func (r *m5aRow) end(t *testing.T, except ...stream.Output) {
+func (r *outputRow) end(t *testing.T, except ...stream.Output) {
 	t.Helper()
 	require.NotEmpty(t, r.edits, "a row has an edit")
 	last := r.edits[len(r.edits)-1]
-	for _, f := range m5aFormats {
+	for _, f := range srvFormats {
 		ch := r.seg[f.name]
 		if ch == nil || slices.Contains(except, f.out) {
 			continue
@@ -1327,15 +1329,15 @@ func (r *m5aRow) end(t *testing.T, except ...stream.Output) {
 		}
 		switch out {
 		case stream.OutRTMP:
-			r.caps[out] = m5aWaitCap(t, r.name+": rtmp", r.rtmp)
+			r.caps[out] = waitCap(t, r.name+": rtmp", r.rtmp)
 		case stream.OutRTSP:
-			r.caps[out] = m5aWaitCap(t, r.name+": rtsp", r.rtsp)
+			r.caps[out] = waitCap(t, r.name+": rtsp", r.rtsp)
 		case stream.OutHTTPTS, stream.OutSRT:
 			select {
 			case res := <-r.raw[out]:
 				require.NoError(t, res.err, "%s: %s", r.name, out)
 				r.bytes[out] = res.b
-			case <-time.After(m5aWait):
+			case <-time.After(serverWait):
 				require.Failf(t, "a reader did not end with the stream", "%s: %s", r.name, out)
 			}
 		case stream.OutHLS, stream.OutDASH:
@@ -1344,20 +1346,20 @@ func (r *m5aRow) end(t *testing.T, except ...stream.Output) {
 	for i, tap := range r.taps {
 		select {
 		case <-tap.done:
-		case <-time.After(m5aWait):
+		case <-time.After(serverWait):
 			require.Failf(t, "a tap did not end with the stream", "%s: %s", r.name, r.opt.taps[i])
 		}
 		r.hubs = append(r.hubs, stepFrames(tap.wait(t, "the tap of "+r.opt.taps[i])))
 	}
 }
 
-// m5aWaitCap waits for a session reader that the stream's end ends.
-func m5aWaitCap(t *testing.T, what string, ch <-chan capResult) capResult {
+// waitCap waits for a session reader that the stream's end ends.
+func waitCap(t *testing.T, what string, ch <-chan capResult) capResult {
 	t.Helper()
 	select {
 	case c := <-ch:
 		return c
-	case <-time.After(m5aWait):
+	case <-time.After(serverWait):
 		require.Failf(t, "a reader did not end with the stream", "%s", what)
 		return capResult{}
 	}
@@ -1372,8 +1374,8 @@ func m5aWaitCap(t *testing.T, what string, ch <-chan capResult) capResult {
 // are compared frame for frame. A segmented output has no session to end
 // with the stream: its capture shares neither a start nor an end with the
 // tap, and its timeline is the packager's, so it is held to the weaker
-// rule of m5aAssertSegmented.
-func assertUninterrupted(t *testing.T, r *m5aRow, except ...stream.Output) {
+// rule of assertSegmented.
+func assertUninterrupted(t *testing.T, r *outputRow, except ...stream.Output) {
 	t.Helper()
 	require.True(t, r.ended, "the row has ended")
 	held := func(out stream.Output) bool { return !slices.Contains(except, out) }
@@ -1395,7 +1397,7 @@ func assertUninterrupted(t *testing.T, r *m5aRow, except ...stream.Output) {
 				assert.Empty(t, c.c.Violations)
 				assert.Zero(t, c.c.RTPLost, "RTP packets lost")
 				assert.Equal(t, 2, c.c.ByeTracks, "a BYE on both tracks")
-				assertRTSPMatchesHub(t, m5aRTSPEpochs(hub), c.c.Frames)
+				assertRTSPMatchesHub(t, rtspEpochs(hub), c.c.Frames)
 			case stream.OutHTTPTS, stream.OutSRT:
 				b := r.bytes[out]
 				require.NotEmpty(t, b)
@@ -1406,14 +1408,14 @@ func assertUninterrupted(t *testing.T, r *m5aRow, except ...stream.Output) {
 			}
 		})
 	}
-	for _, f := range m5aFormats {
+	for _, f := range srvFormats {
 		if r.seg[f.name] == nil || !held(f.out) {
 			continue
 		}
 		t.Run(f.name, func(t *testing.T) {
 			s := r.segs[f.name]
 			require.NoError(t, s.err)
-			m5aAssertSegmented(t, s.c, r.hubs)
+			assertSegmented(t, s.c, r.hubs)
 		})
 	}
 	if r.watch != nil {
@@ -1427,7 +1429,7 @@ func assertUninterrupted(t *testing.T, r *m5aRow, except ...stream.Output) {
 	}
 }
 
-// m5aRTSPEpochs returns the tap's frames with the epochs an RTSP capture
+// rtspEpochs returns the tap's frames with the epochs an RTSP capture
 // has: RTSP has no signal for an epoch change, so conform.ReadRTSP opens a
 // capture epoch where the video parameter sets change, and the loops of
 // one file, whose parameter sets are the same, are one capture epoch with
@@ -1435,13 +1437,13 @@ func assertUninterrupted(t *testing.T, r *m5aRow, except ...stream.Output) {
 // the hub's, which holds as it is only when every hub epoch changes the
 // parameter sets; with the epochs counted this way it holds the capture to
 // the tap frame for frame across the loops too.
-func m5aRTSPEpochs(frames []media.Frame) []media.Frame {
+func rtspEpochs(frames []media.Frame) []media.Frame {
 	out := slices.Clone(frames)
 	last, epoch := "", uint32(1)
 	for i := range out {
 		f := &out[i]
 		if f.Kind() == media.KindVideo && f.Config != nil {
-			if sets := m5aParameterSets(f.Config); sets != last {
+			if sets := parameterSets(f.Config); sets != last {
 				if last != "" {
 					epoch++
 				}
@@ -1453,8 +1455,8 @@ func m5aRTSPEpochs(frames []media.Frame) []media.Frame {
 	return out
 }
 
-// m5aParameterSets is the identity of a video config's parameter sets.
-func m5aParameterSets(c *media.TrackConfig) string {
+// parameterSets is the identity of a video config's parameter sets.
+func parameterSets(c *media.TrackConfig) string {
 	var b strings.Builder
 	for _, sets := range [][][]byte{c.VPS, c.SPS, c.PPS} {
 		for _, s := range sets {
@@ -1465,9 +1467,9 @@ func m5aParameterSets(c *media.TrackConfig) string {
 	return b.String()
 }
 
-// m5aSteps returns, per capture or hub epoch, the frame count of the
+// srvSteps returns, per capture or hub epoch, the frame count of the
 // frames, and the set of DTS steps between neighbours inside an epoch.
-func m5aSteps(frames []media.Frame) (counts map[uint32]int, steps map[int64]int) {
+func srvSteps(frames []media.Frame) (counts map[uint32]int, steps map[int64]int) {
 	byEpoch := map[uint32][]int64{}
 	for _, f := range frames {
 		byEpoch[f.Epoch] = append(byEpoch[f.Epoch], f.DTS)
@@ -1483,9 +1485,9 @@ func m5aSteps(frames []media.Frame) (counts map[uint32]int, steps map[int64]int)
 	return counts, steps
 }
 
-// m5aInner returns the counts of the epochs that are neither the first nor
+// srvInner returns the counts of the epochs that are neither the first nor
 // the last, in epoch order.
-func m5aInner(counts map[uint32]int) []int {
+func srvInner(counts map[uint32]int) []int {
 	epochs := slices.Sorted(maps.Keys(counts))
 	var out []int
 	for i, e := range epochs {
@@ -1496,7 +1498,7 @@ func m5aInner(counts map[uint32]int) []int {
 	return out
 }
 
-// m5aAssertSegmented is the rule of a segmented output's capture, which
+// assertSegmented is the rule of a segmented output's capture, which
 // shares neither a start nor an end with the tap: (a) no conform violation
 // over the poll (segment continuity, durations, a discontinuity at every
 // epoch change and nowhere else); (b) inside every capture epoch, every
@@ -1508,7 +1510,7 @@ func m5aInner(counts map[uint32]int) []int {
 //
 // Capture video track i is compared with hubs[i] (a ladder's rendition i),
 // every audio track with hubs[0], whose audio every rendition shares.
-func m5aAssertSegmented(t *testing.T, c conform.Capture, hubs [][]media.Frame) {
+func assertSegmented(t *testing.T, c conform.Capture, hubs [][]media.Frame) {
 	t.Helper()
 	assert.Empty(t, c.Violations, "(a) no violation over the poll")
 	cv, ca := byTrack(c.Frames)
@@ -1516,16 +1518,16 @@ func m5aAssertSegmented(t *testing.T, c conform.Capture, hubs [][]media.Frame) {
 	require.NotEmpty(t, ca, "audio tracks in the capture")
 	check := func(what string, got, tapped []media.Frame) {
 		t.Helper()
-		tapCounts, tapSteps := m5aSteps(tapped)
-		whole := m5aInner(tapCounts)
+		tapCounts, tapSteps := srvSteps(tapped)
+		whole := srvInner(tapCounts)
 		require.NotEmpty(t, whole, "%s: the tap has a whole epoch", what)
 		require.NotEmpty(t, tapSteps, "%s: the tap has DTS steps", what)
-		counts, steps := m5aSteps(got)
+		counts, steps := srvSteps(got)
 		for step, n := range steps {
 			assert.Contains(t, tapSteps, step, "(b) %s: %d DTS steps of %d ticks inside an epoch; the tap's steps are %v",
 				what, n, step, tapSteps)
 		}
-		inner := m5aInner(counts)
+		inner := srvInner(counts)
 		require.NotEmpty(t, inner, "(c) %s: the capture holds a whole epoch; per epoch %v", what, counts)
 		for _, n := range inner {
 			assert.Contains(t, whole, n, "(c) %s: a whole capture epoch holds %d frames; the tap's whole epochs hold %v; per capture epoch %v",
@@ -1543,15 +1545,15 @@ func m5aAssertSegmented(t *testing.T, c conform.Capture, hubs [][]media.Frame) {
 	}
 }
 
-// TestM5aEveryOutput creates two streams over the API on a server that
+// TestAPIEveryOutput creates two streams over the API on a server that
 // started with none: sink, an RTMP listen input, and cam, the looping
 // fixture with every output on and a push to sink. Every output of cam
 // plays for 8 s without a violation, across an epoch change, and sink's HLS
 // carries what cam pushed.
-func TestM5aEveryOutput(t *testing.T) {
-	m := m5aServer(t, "")
+func TestAPIEveryOutput(t *testing.T) {
+	m := serverWithStreams(t, "")
 	m.camAndSink(t)
-	p, err := config.Parse([]byte(m.fileText(t)), config.Options{RequiredIterations: m5aIter})
+	p, err := config.Parse([]byte(m.fileText(t)), config.Options{RequiredIterations: hashIter})
 	require.NoError(t, err)
 	names := make([]string, 0, len(p.Doc.Streams))
 	for _, sp := range p.Doc.Streams {
@@ -1562,35 +1564,35 @@ func TestM5aEveryOutput(t *testing.T) {
 	m.running(t, "cam")
 	m.listed(t, "cam", 1)
 	const span = 8 * time.Second
-	segmented := map[string]<-chan m5aSeg{}
-	for _, f := range m5aFormats {
+	segmented := map[string]<-chan srvSeg{}
+	for _, f := range srvFormats {
 		segmented[f.name] = m.readSegmented(f.name, "cam", span)
 	}
 	sessions := map[stream.Output]<-chan capResult{}
-	for _, out := range m5aSessions {
+	for _, out := range srvSessions {
 		sessions[out] = m.readSession(out, "cam", span)
 	}
-	for _, f := range m5aFormats {
+	for _, f := range srvFormats {
 		select {
 		case r := <-segmented[f.name]:
-			epochs := m5aAV(t, f.name, r.c, r.err)
+			epochs := avEpochs(t, f.name, r.c, r.err)
 			assert.GreaterOrEqual(t, epochs, 2, "%s: an epoch change survived", f.name)
 			t.Logf("%-8s %s", f.name, kindCounts(r.c.Frames))
-		case <-time.After(span + 2*m5aRead):
+		case <-time.After(span + 2*readLimit):
 			require.Fail(t, f.name+" did not return")
 		}
 	}
-	for _, out := range m5aSessions {
+	for _, out := range srvSessions {
 		select {
 		case r := <-sessions[out]:
-			m5aAV(t, string(out), r.c, r.err)
+			avEpochs(t, string(out), r.c, r.err)
 			// The file loops every 6 s, so 7 s of video cross a loop: an
 			// epoch change, which RTMP carries as a new capture epoch and
 			// the others as continuing timestamps.
 			v, _ := byKind(r.c.Frames, media.KindVideo)
 			assert.GreaterOrEqual(t, len(v), 7*25, "%s: the capture crosses a loop of the file", out)
 			t.Logf("%-8s %s", out, kindCounts(r.c.Frames))
-		case <-time.After(span + 2*m5aRead):
+		case <-time.After(span + 2*readLimit):
 			require.Fail(t, string(out)+" did not return")
 		}
 	}
@@ -1598,8 +1600,8 @@ func TestM5aEveryOutput(t *testing.T) {
 	// sink has frames: the push arrived and the listen input took it.
 	m.running(t, "sink")
 	m.listed(t, "sink", 1)
-	r := <-m.readSegmented(m5aHLSTS, "sink", 0)
-	m5aAV(t, "sink's HLS", r.c, r.err)
+	r := <-m.readSegmented(pathHLSTS, "sink", 0)
+	avEpochs(t, "sink's HLS", r.c, r.err)
 
 	st := m.status(t, "cam")
 	assert.Equal(t, "running", st.State)
@@ -1618,11 +1620,11 @@ func TestM5aEveryOutput(t *testing.T) {
 	require.Len(t, list.Streams, 2)
 	assert.Equal(t, "cam", list.Streams[0].Name)
 	assert.Equal(t, "sink", list.Streams[1].Name)
-	assert.NotContains(t, string(body), m5aSinkKey, "the list is redacted")
+	assert.NotContains(t, string(body), sinkKey, "the list is redacted")
 }
 
-// m5aEditRow is one row of TestM5aEditOutputs.
-type m5aEditRow struct {
+// editRow is one row of TestAPIEditOutputs.
+type editRow struct {
 	name string
 	outs []stream.Output       // the row's own outputs: what its edit turns off
 	off  func(o *spec.Outputs) // the first edit
@@ -1631,14 +1633,14 @@ type m5aEditRow struct {
 	watch stream.Output
 }
 
-// TestM5aEditOutputs is the done criterion's second half, one output at a
+// TestAPIEditOutputs is the done criterion's second half, one output at a
 // time: with a reader on every output of cam, an edit turns one output off
 // and a second one turns it back on, as per-stream PUTs. The row's own
 // output ends and comes back; every other reader is held to the
 // capture-to-tap table of assertUninterrupted, and the counters say that
 // nothing else was touched.
-func TestM5aEditOutputs(t *testing.T) {
-	rows := []m5aEditRow{
+func TestAPIEditOutputs(t *testing.T) {
+	rows := []editRow{
 		{"rtsp", []stream.Output{stream.OutRTSP}, func(o *spec.Outputs) { o.RTSP = false }, stream.OutHLS},
 		{"rtmp", []stream.Output{stream.OutRTMP}, func(o *spec.Outputs) { o.RTMP = false }, stream.OutHLS},
 		{"srt", []stream.Output{stream.OutSRT}, func(o *spec.Outputs) { o.SRT = false }, stream.OutHLS},
@@ -1651,16 +1653,16 @@ func TestM5aEditOutputs(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			m5aEditOutputs(t, row)
+			editOutputs(t, row)
 		})
 	}
 }
 
-func m5aEditOutputs(t *testing.T, row m5aEditRow) {
-	m := m5aServer(t, "")
+func editOutputs(t *testing.T, row editRow) {
+	m := serverWithStreams(t, "")
 	cam := m.camAndSink(t)
-	r := m5aOpen(t, m, "cam", m5aRowOpt{watch: row.watch})
-	session := len(row.outs) == 1 && slices.Contains(m5aSessions, row.outs[0])
+	r := openRow(t, m, "cam", outputRowOpt{watch: row.watch})
+	session := len(row.outs) == 1 && slices.Contains(srvSessions, row.outs[0])
 	own := func(out stream.Output) bool { return slices.Contains(row.outs, out) }
 	first, _ := m.srv.Manager().Packager(stream.OutHLS, "cam")
 	require.NotNil(t, first)
@@ -1668,27 +1670,27 @@ func m5aEditOutputs(t *testing.T, row m5aEditRow) {
 	// The first edit: the row's output off.
 	edited := cam.Clone()
 	row.off(edited.Outputs)
-	m5aSleepUntil(r.start.Add(m5aEdit))
+	sleepUntil(r.start.Add(apiEdit))
 	code, applied := m.put(t, edited)
 	r.edited()
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "outputs", applied)
-	second := r.start.Add(2 * m5aEdit)
+	second := r.start.Add(2 * apiEdit)
 	switch {
 	case session:
 		// The row's own reader ends, and a new session is refused until
 		// the second edit.
 		r.ownEnds(t, row.outs[0])
 		m.refused(t, row.outs[0], "cam")
-		m5aSleepUntil(second.Add(-time.Second))
+		sleepUntil(second.Add(-time.Second))
 		m.refused(t, row.outs[0], "cam")
 	case row.name == "push":
 		assert.Empty(t, m.status(t, "cam").Pushes, "no push")
-		m5aUntil(t, 5*time.Second, func() bool { return m.status(t, "sink").ActiveInput < 0 }, "sink's input goes quiet within 5 s")
+		pollUntil(t, 5*time.Second, func() bool { return m.status(t, "sink").ActiveInput < 0 }, "sink's input goes quiet within 5 s")
 	default:
 		// HLS is hls/* and cmaf/*.m3u8, DASH is cmaf/*.mpd: an output that
 		// is off answers 404 at once, the other one still plays.
-		for _, f := range m5aFormats {
+		for _, f := range srvFormats {
 			want := http.StatusOK
 			if own(f.out) {
 				want = http.StatusNotFound
@@ -1706,7 +1708,7 @@ func m5aEditOutputs(t *testing.T, row m5aEditRow) {
 	}
 
 	// The second edit: back on, and the output works again.
-	m5aSleepUntil(second)
+	sleepUntil(second)
 	code, applied = m.put(t, cam)
 	r.edited()
 	require.Equal(t, http.StatusOK, code)
@@ -1716,7 +1718,7 @@ func m5aEditOutputs(t *testing.T, row m5aEditRow) {
 		m.fresh(t, row.outs[0], "cam")
 		r.fresh[row.outs[0]]++
 	case row.name == "push":
-		m5aUntil(t, m5aWait, func() bool {
+		pollUntil(t, serverWait, func() bool {
 			p := m.status(t, "cam").Pushes
 			return len(p) == 1 && p[0].State == "publishing" && m.status(t, "sink").ActiveInput == 0
 		}, "the new pusher publishes and sink's input is back")
@@ -1745,20 +1747,20 @@ func m5aEditOutputs(t *testing.T, row m5aEditRow) {
 	assert.EqualValues(t, 1, r.last["pushes[0].connects"], "pushes[0].connects at the end")
 }
 
-// TestM5aRebuildIsTheOtherRoute is the contrast that keeps
-// TestM5aEditOutputs honest: an edit outside outputs rebuilds the stream,
+// TestAPIRebuildIsTheOtherRoute is the contrast that keeps
+// TestAPIEditOutputs honest: an edit outside outputs rebuilds the stream,
 // and then a reader does end. Up to the rebuild it lost nothing, and
 // afterwards every output plays again from the new generation.
-func TestM5aRebuildIsTheOtherRoute(t *testing.T) {
-	m := m5aServer(t, "")
-	cam := m5aSpec("cam", m5aSource(t))
+func TestAPIRebuildIsTheOtherRoute(t *testing.T) {
+	m := serverWithStreams(t, "")
+	cam := allOutputsSpec("cam", fixtureSource(t))
 	code, applied := m.put(t, cam)
 	require.Equal(t, http.StatusCreated, code)
 	require.Equal(t, "created", applied)
 	m.running(t, "cam")
 	tap := m.tap(t, "cam")
 	got := readPlay(m.url(stream.OutRTMP, "cam"))
-	m5aUntil(t, m5aWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "rtmp") == 1 }, "the player is connected")
+	pollUntil(t, serverWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "rtmp") == 1 }, "the player is connected")
 	require.EqualValues(t, 1, m.status(t, "cam").Generation)
 	time.Sleep(3 * time.Second)
 
@@ -1768,12 +1770,12 @@ func TestM5aRebuildIsTheOtherRoute(t *testing.T) {
 	code, applied = m.put(t, cam)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "rebuild", applied)
-	c := m5aWaitCap(t, "the RTMP player", got)
+	c := waitCap(t, "the RTMP player", got)
 	require.NoError(t, c.err)
 	assert.Empty(t, c.c.Violations)
 	select {
 	case <-tap.done:
-	case <-time.After(m5aWait):
+	case <-time.After(serverWait):
 		require.Fail(t, "the tap did not end: the old hub was not closed")
 	}
 	assertMatchesHub(t, stepFrames(tap.wait(t, "the tap")), c.c.Frames)
@@ -1788,26 +1790,26 @@ func TestM5aRebuildIsTheOtherRoute(t *testing.T) {
 	assert.EqualValues(t, 2, m.status(t, "cam").Generation)
 }
 
-// m5aOther is the stream of the config-editor scenarios that no edit
+// apiOther is the stream of the config-editor scenarios that no edit
 // touches: a tap and an RTMP player for its whole life.
-type m5aOther struct {
-	m    *m5a
+type apiOther struct {
+	m    *harness
 	tap  *hubRecorder
 	rtmp <-chan capResult
 }
 
-func m5aOpenOther(t *testing.T, m *m5a) *m5aOther {
+func openOther(t *testing.T, m *harness) *apiOther {
 	t.Helper()
 	m.running(t, "other")
-	o := &m5aOther{m: m, tap: m.tap(t, "other")}
+	o := &apiOther{m: m, tap: m.tap(t, "other")}
 	o.rtmp = readPlay(m.url(stream.OutRTMP, "other"))
-	m5aUntil(t, m5aWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "rtmp") == 1 }, "other's player is connected")
+	pollUntil(t, serverWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "rtmp") == 1 }, "other's player is connected")
 	return o
 }
 
 // end requires that other is still in its first generation with its player
 // running, deletes it, and holds the player to the tap frame for frame.
-func (o *m5aOther) end(t *testing.T) {
+func (o *apiOther) end(t *testing.T) {
 	t.Helper()
 	st := o.m.status(t, "other")
 	assert.EqualValues(t, 1, st.Generation, "other's generation never moved")
@@ -1818,24 +1820,24 @@ func (o *m5aOther) end(t *testing.T) {
 	default:
 	}
 	o.m.del(t, "other")
-	c := m5aWaitCap(t, "other's player", o.rtmp)
+	c := waitCap(t, "other's player", o.rtmp)
 	require.NoError(t, c.err)
 	assert.Empty(t, c.c.Violations)
 	select {
 	case <-o.tap.done:
-	case <-time.After(m5aWait):
+	case <-time.After(serverWait):
 		require.Fail(t, "other's tap did not end")
 	}
 	assertMatchesHub(t, stepFrames(o.tap.wait(t, "other's tap")), c.c.Frames)
 }
 
-// m5aEditorSetup starts a server and gives it the commented streams of the
+// editorSetup starts a server and gives it the commented streams of the
 // config-editor scenarios through PUT /api/v1/config (the push and the
 // listen input name the RTMP listener, whose port only a started server
 // knows). It returns the text in force.
-func m5aEditorSetup(t *testing.T) (*m5a, string) {
+func editorSetup(t *testing.T) (*harness, string) {
 	t.Helper()
-	m := m5aServer(t, "")
+	m := serverWithStreams(t, "")
 	text, etag := m.configText(t)
 	require.Contains(t, text, "streams: []\n")
 	text = strings.Replace(text, "streams: []\n", m.editorStreams(t), 1)
@@ -1845,32 +1847,32 @@ func m5aEditorSetup(t *testing.T) (*m5a, string) {
 	return m, text
 }
 
-// m5aOnce replaces the one occurrence of old in text.
-func m5aOnce(t *testing.T, text, old, new string) string {
+// replaceOnce replaces the one occurrence of old in text.
+func replaceOnce(t *testing.T, text, old, new string) string {
 	t.Helper()
 	require.Equal(t, 1, strings.Count(text, old), "%q occurs once", old)
 	return strings.Replace(text, old, new, 1)
 }
 
-// TestM5aConfigPut is the done criterion through the config editor: one
+// TestAPIConfigPut is the done criterion through the config editor: one
 // line of the YAML that GET /api/v1/config returned is changed (cam's
 // rtsp) and the text is PUT back. Only cam's RTSP ends; cam's other
 // outputs, and the other streams, are not interrupted. The text the GET
 // returns is masked (R-T8): the stream keys in it are xxxxx, and the PUT
 // resolves them, so the file is the text that was first written with the
 // one line changed, every comment and every real key included.
-func TestM5aConfigPut(t *testing.T) {
-	m, sent := m5aEditorSetup(t)
-	other := m5aOpenOther(t, m)
-	r := m5aOpen(t, m, "cam", m5aRowOpt{otherRTMP: 1, watch: stream.OutHLS})
+func TestAPIConfigPut(t *testing.T) {
+	m, sent := editorSetup(t)
+	other := openOther(t, m)
+	r := openRow(t, m, "cam", outputRowOpt{otherRTMP: 1, watch: stream.OutHLS})
 
 	text, etag := m.configText(t)
 	require.Equal(t, sent, m.fileText(t), "the file holds the text that was sent, keys and all")
-	require.Contains(t, sent, m5aSinkKey)
+	require.Contains(t, sent, sinkKey)
 	shown, err := config.Mask([]byte(sent))
 	require.NoError(t, err)
 	assert.Equal(t, string(shown), text, "GET /api/v1/config returns the file masked")
-	assert.NotContains(t, text, m5aSinkKey)
+	assert.NotContains(t, text, sinkKey)
 	assert.Contains(t, text, "xxxxx")
 	for _, comment := range []string{
 		"# The config of an M5a scenario.", "# cam: every output, and a push to sink.",
@@ -1878,9 +1880,9 @@ func TestM5aConfigPut(t *testing.T) {
 	} {
 		require.Contains(t, text, comment)
 	}
-	edited := m5aOnce(t, text, "      rtsp: true\n", "      rtsp: false\n")
-	editedFile := m5aOnce(t, sent, "      rtsp: true\n", "      rtsp: false\n")
-	m5aSleepUntil(r.start.Add(m5aEdit))
+	edited := replaceOnce(t, text, "      rtsp: true\n", "      rtsp: false\n")
+	editedFile := replaceOnce(t, sent, "      rtsp: true\n", "      rtsp: false\n")
+	sleepUntil(r.start.Add(apiEdit))
 	resp := m.putConfigRaw(t, edited, etag)
 	r.edited()
 	require.Equal(t, http.StatusOK, resp.code, "%s", e2eShow(resp.body))
@@ -1902,7 +1904,7 @@ func TestM5aConfigPut(t *testing.T) {
 	assert.Equal(t, http.StatusPreconditionFailed, code, "the old ETag")
 	code, _ = m.putConfig(t, text, "")
 	assert.Equal(t, http.StatusPreconditionRequired, code, "no If-Match")
-	bad := m5aOnce(t, edited, "      rtsp: false\n", "      rtsp: false\n      rtsps: true\n")
+	bad := replaceOnce(t, edited, "      rtsp: false\n", "      rtsp: false\n      rtsps: true\n")
 	resp = m.putConfigRaw(t, bad, res.ETag)
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", e2eShow(resp.body))
 	assert.Contains(t, string(resp.body), "rtsps", "the unknown key is listed")
@@ -1917,24 +1919,24 @@ func TestM5aConfigPut(t *testing.T) {
 	other.end(t)
 }
 
-// TestM5aReload applies a hand edit of the file by POST /api/v1/reload:
+// TestAPIReload applies a hand edit of the file by POST /api/v1/reload:
 // cam's SRT off, a new stream, a comment. Nothing changes before the
 // reload; after it only cam's SRT has ended. A file that does not parse
 // changes nothing and is reported, and a change of the server section is
 // reported as restart_required and not applied.
-func TestM5aReload(t *testing.T) {
-	m, _ := m5aEditorSetup(t)
-	other := m5aOpenOther(t, m)
-	r := m5aOpen(t, m, "cam", m5aRowOpt{otherRTMP: 1, watch: stream.OutHLS})
+func TestAPIReload(t *testing.T) {
+	m, _ := editorSetup(t)
+	other := openOther(t, m)
+	r := openRow(t, m, "cam", outputRowOpt{otherRTMP: 1, watch: stream.OutHLS})
 
 	extra := "  # extra: added by hand.\n" +
 		"  - name: extra\n" +
 		"    inputs:\n" +
-		"      - url: \"" + m5aSource(t) + "\"\n" +
+		"      - url: \"" + fixtureSource(t) + "\"\n" +
 		"    outputs: {hls: true}\n"
-	m5aSleepUntil(r.start.Add(m5aEdit - time.Second))
+	sleepUntil(r.start.Add(apiEdit - time.Second))
 	m.handEdit(t, func(text string) string {
-		return m5aOnce(t, text, "      srt: true\n", "      # Turned off by hand.\n      srt: false\n") + extra
+		return replaceOnce(t, text, "      srt: true\n", "      # Turned off by hand.\n      srt: false\n") + extra
 	})
 	byHand := m.fileText(t)
 	// Before the reload nothing changed: the file is stale, and cam still
@@ -1968,8 +1970,8 @@ func TestM5aReload(t *testing.T) {
 	// extra plays over HLS.
 	m.running(t, "extra")
 	m.listed(t, "extra", 1)
-	seg := <-m.readSegmented(m5aHLSTS, "extra", 0)
-	m5aAV(t, "extra's HLS", seg.c, seg.err)
+	seg := <-m.readSegmented(pathHLSTS, "extra", 0)
+	avEpochs(t, "extra's HLS", seg.c, seg.err)
 
 	// A file that does not parse: the error, and nothing changes.
 	gens := func() map[string]uint64 {
@@ -1997,7 +1999,7 @@ func TestM5aReload(t *testing.T) {
 
 	// A change of the server section is reported, not applied.
 	m.handEdit(t, func(text string) string {
-		return m5aOnce(t, text, "  rtsp: {listen: \"127.0.0.1:0\"}\n", "  rtsp: {listen: \"127.0.0.1:1\"}\n")
+		return replaceOnce(t, text, "  rtsp: {listen: \"127.0.0.1:0\"}\n", "  rtsp: {listen: \"127.0.0.1:1\"}\n")
 	})
 	res = m.reload(t)
 	assert.Equal(t, []string{"server.rtsp.listen"}, res.RestartRequired)
@@ -2015,25 +2017,25 @@ func TestM5aReload(t *testing.T) {
 	other.end(t)
 }
 
-// TestM5aHandEditThenWrite checks that the API never overwrites a hand
+// TestAPIHandEditThenWrite checks that the API never overwrites a hand
 // edit: while the file differs from the config in force every write is 409
 // config_changed and changes nothing; after a reload the same writes
 // succeed and keep what was written by hand.
-func TestM5aHandEditThenWrite(t *testing.T) {
-	src := m5aSource(t)
-	m := m5aServer(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n    outputs: {hls: true}\n")
+func TestAPIHandEditThenWrite(t *testing.T) {
+	src := fixtureSource(t)
+	m := serverWithStreams(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n    outputs: {hls: true}\n")
 	st := m.running(t, "cam")
 	const comment = "# Written by hand: keep me.\n"
 	m.handEdit(t, func(text string) string { return comment + text })
 	byHand := m.fileText(t)
 
-	b := m5aSpec("b", src)
+	b := allOutputsSpec("b", src)
 	_, etag := m.configText(t)
 	text, _ := m.configText(t)
-	writes := func() []m5aResp {
+	writes := func() []apiResp {
 		body, err := json.Marshal(b)
 		require.NoError(t, err)
-		return []m5aResp{
+		return []apiResp{
 			m.do(t, http.MethodPut, "/api/v1/streams/b", body, "Content-Type", "application/json"),
 			m.do(t, http.MethodDelete, "/api/v1/streams/cam", nil),
 			m.putConfigRaw(t, text+"# Sent over the API.\n", etag),
@@ -2073,16 +2075,16 @@ func TestM5aHandEditThenWrite(t *testing.T) {
 	assert.NotContains(t, file, "name: cam")
 }
 
-// TestM5aRestartRestores stops the server and starts another one from the
+// TestAPIRestartRestores stops the server and starts another one from the
 // same file: the streams are the ones the API created, with their secrets.
 // A third start, with an entry added by hand that does not parse, runs the
 // good streams, reports the bad entry and leaves it in the file.
-func TestM5aRestartRestores(t *testing.T) {
-	src := m5aSource(t)
-	m := m5aServer(t, "")
-	off := m5aSpec("off", "rtsp://user:restart-secret@127.0.0.1:1/x")
+func TestAPIRestartRestores(t *testing.T) {
+	src := fixtureSource(t)
+	m := serverWithStreams(t, "")
+	off := allOutputsSpec("off", "rtsp://user:restart-secret@127.0.0.1:1/x")
 	off.Disabled = true
-	for _, sp := range []spec.Stream{m5aSpec("cam", src), off, m5aSpec("third", src)} {
+	for _, sp := range []spec.Stream{allOutputsSpec("cam", src), off, allOutputsSpec("third", src)} {
 		code, _ := m.put(t, sp)
 		require.Equal(t, http.StatusCreated, code)
 	}
@@ -2099,7 +2101,7 @@ func TestM5aRestartRestores(t *testing.T) {
 	require.Contains(t, file, "rtsp://user:restart-secret@127.0.0.1:1/x")
 	m.stop()
 
-	m2 := m5aStart(t, m.path)
+	m2 := startServer(t, m.path)
 	code, after := m2.get(t, "/api/v1/streams")
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, string(before), string(after), "the streams after the restart")
@@ -2107,8 +2109,8 @@ func TestM5aRestartRestores(t *testing.T) {
 	m2.running(t, "cam")
 	m2.running(t, "third")
 	m2.listed(t, "cam", 1)
-	seg := <-m2.readSegmented(m5aHLSTS, "cam", 0)
-	m5aAV(t, "cam's HLS after the restart", seg.c, seg.err)
+	seg := <-m2.readSegmented(pathHLSTS, "cam", 0)
+	avEpochs(t, "cam's HLS after the restart", seg.c, seg.err)
 	assert.Equal(t, "stopped", m2.status(t, "off").State)
 	assert.Empty(t, m2.configStatus(t).LoadErrors)
 	m2.stop()
@@ -2116,7 +2118,7 @@ func TestM5aRestartRestores(t *testing.T) {
 	const bad = "  - name: bad\n    inputs:\n      - url: \"udp://127.0.0.1:1\"\n    outputs: {hls: true}\n    bogus_key: 1\n"
 	m2.handEdit(t, func(text string) string { return text + bad })
 	byHand := m2.fileText(t)
-	m3 := m5aStart(t, m.path)
+	m3 := startServer(t, m.path)
 	m3.running(t, "cam")
 	m3.running(t, "third")
 	assert.Equal(t, "stopped", m3.status(t, "off").State)
@@ -2131,19 +2133,19 @@ func TestM5aRestartRestores(t *testing.T) {
 	assert.Equal(t, byHand, m3.fileText(t), "the bad entry is still in the file, untouched")
 }
 
-// TestM5aLadder runs a stream with a ladder of two encoded rungs and a
+// TestAPILadder runs a stream with a ladder of two encoded rungs and a
 // thumbnail through the server: the names it is served under, the
 // thumbnail, the transcoder's metrics, and an edit of its outputs, which
 // touches neither the players nor the child.
 //
 // It runs in the arm64 job too: its readers are our own (conform's RTSP,
 // RTMP and segmented readers), with no external SRT or RTSP peer.
-func TestM5aLadder(t *testing.T) {
+func TestAPILadder(t *testing.T) {
 	bin := testpeer.OSTranscoder(t)
 	path := filepath.Join(t.TempDir(), "openstreamer.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(m5aConfig("", bin)), 0o600))
-	m := m5aStart(t, path)
-	cam := m5aSpec("cam", m5aSource(t))
+	require.NoError(t, os.WriteFile(path, []byte(serverConfig("", bin)), 0o600))
+	m := startServer(t, path)
+	cam := allOutputsSpec("cam", fixtureSource(t))
 	cam.Transcode = &spec.Transcode{
 		Renditions: []spec.Rendition{
 			{Label: "360", Height: 360, BitrateKbps: 800, Encoder: "x264"},
@@ -2160,16 +2162,16 @@ func TestM5aLadder(t *testing.T) {
 
 	// The names (R-D3): the ABR presentation under cam, each rendition
 	// alone under cam_<label>, and nothing else.
-	for _, f := range m5aFormats {
+	for _, f := range srvFormats {
 		seg := <-m.readSegmented(f.name, "cam", 0)
-		m5aAV(t, f.name, seg.c, seg.err)
+		avEpochs(t, f.name, seg.c, seg.err)
 		video, _ := byTrack(seg.c.Frames)
 		assert.Len(t, video, 2, "%s lists 2 video variants", f.name)
 	}
 	for _, served := range []string{"cam_360", "cam_180"} {
 		m.listed(t, served, 1)
-		seg := <-m.readSegmented(m5aHLSTS, served, 0)
-		m5aAV(t, served+"'s HLS", seg.c, seg.err)
+		seg := <-m.readSegmented(pathHLSTS, served, 0)
+		avEpochs(t, served+"'s HLS", seg.c, seg.err)
 		video, _ := byTrack(seg.c.Frames)
 		assert.Len(t, video, 1, "%s is a single-rendition stream", served)
 		m.fresh(t, stream.OutRTSP, served)
@@ -2177,8 +2179,8 @@ func TestM5aLadder(t *testing.T) {
 	for _, f := range []string{"hls/index.m3u8", "cmaf/master.m3u8", "cmaf/index.mpd", "stream.ts"} {
 		assert.Equal(t, http.StatusNotFound, m.mediaGet(t, m.live("cam_abr")+f).code, "/live/cam_abr/%s", f)
 	}
-	var shot m5aResp
-	m5aUntil(t, m5aWait, func() bool {
+	var shot apiResp
+	pollUntil(t, serverWait, func() bool {
 		shot = m.do(t, http.MethodGet, "/api/v1/streams/cam/thumbnail.jpg", nil)
 		return shot.code == http.StatusOK
 	}, "the API has a thumbnail")
@@ -2187,18 +2189,18 @@ func TestM5aLadder(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, m.mediaGet(t, m.live("cam")+"thumbnail.jpg").code, "the media listener has no thumbnail")
 	assert.Zero(t, m.metric(t, "openstreamer_transcoder_encoder_fallbacks_total", "stream", "cam"))
 	assert.EqualValues(t, 1, m.metric(t, "openstreamer_transcoder_up", "stream", "cam"))
-	m5aUntil(t, m5aWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "rtsp") == 0 }, "the RTSP readers are gone")
+	pollUntil(t, serverWait, func() bool { return m.metric(t, "openstreamer_output_sessions", "output", "rtsp") == 0 }, "the RTSP readers are gone")
 
 	// The edit: DASH off. The RTMP player of live/cam (rendition 0) and the
 	// ABR HLS-TS reader are not touched, nor is the child.
-	r := m5aOpen(t, m, "cam", m5aRowOpt{
-		sessions: []stream.Output{stream.OutRTMP}, segmented: []string{m5aHLSTS},
+	r := openRow(t, m, "cam", outputRowOpt{
+		sessions: []stream.Output{stream.OutRTMP}, segmented: []string{pathHLSTS},
 		taps: []string{"cam_360", "cam_180"}, watch: stream.OutHLS,
 	})
 	require.NotZero(t, r.base["transcoder.pid"])
 	edited := cam.Clone()
 	edited.Outputs.DASH = false
-	m5aSleepUntil(r.start.Add(m5aEdit))
+	sleepUntil(r.start.Add(apiEdit))
 	code, applied = m.put(t, edited)
 	r.edited()
 	require.Equal(t, http.StatusOK, code)
@@ -2210,12 +2212,12 @@ func TestM5aLadder(t *testing.T) {
 	assert.Equal(t, r.base["transcoder.spawns"], r.last["transcoder.spawns"])
 }
 
-// TestM5aPeers has ffprobe read each of cam's seven URLs: one h264 video
+// TestAPIPeers has ffprobe read each of cam's seven URLs: one h264 video
 // stream and one aac audio stream on each.
-func TestM5aPeers(t *testing.T) {
+func TestAPIPeers(t *testing.T) {
 	ffprobe := testpeer.Require(t, "ffprobe", "http", "rtmp", "srt")
-	m := m5aServer(t, "")
-	code, _ := m.put(t, m5aSpec("cam", m5aSource(t)))
+	m := serverWithStreams(t, "")
+	code, _ := m.put(t, allOutputsSpec("cam", fixtureSource(t)))
 	require.Equal(t, http.StatusCreated, code)
 	m.running(t, "cam")
 	m.listed(t, "cam", 3)
@@ -2252,42 +2254,42 @@ func TestM5aPeers(t *testing.T) {
 	}
 }
 
-// m5aSecrets are what must never leave the server but where an editor asks
+// apiSecrets are what must never leave the server but where an editor asks
 // for it: the stream secrets and the API users' passwords and hashes.
-func m5aSecrets() (streams, users []string) {
+func apiSecrets() (streams, users []string) {
 	return []string{"hunter2-pw", "pushkey-0123456789", "listenkey-0123456789", "srtpass-0123456789"},
-		[]string{m5aEditorPW, m5aViewerPW, m5aHash(m5aEditorPW), m5aHash(m5aViewerPW)}
+		[]string{editorPW, viewerPW, passwordHash(editorPW), passwordHash(viewerPW)}
 }
 
-// TestM5aNoSecretsLeak runs a stream whose first input and whose push hold
+// TestAPINoSecretsLeak runs a stream whose first input and whose push hold
 // a secret and are refused, so that both end up in errors; a stream whose
 // first input is an SRT caller with a passphrase that nobody answers; and a
 // stream that waits on an RTMP listen input, whose publish path is its key.
 // Then it looks for the secrets in everything the server says.
-func TestM5aNoSecretsLeak(t *testing.T) {
+func TestAPINoSecretsLeak(t *testing.T) {
 	const input, push = "rtsp://user:hunter2-pw@127.0.0.1:1/x", "rtmp://127.0.0.1:1/live/pushkey-0123456789"
 	const srtInput = "srt://127.0.0.1:1?passphrase=srtpass-0123456789"
-	m := m5aServer(t, "")
+	m := serverWithStreams(t, "")
 	listenInput := "rtmp://" + m.addrs.RTMP + "/in/listenkey-0123456789?mode=listen"
-	cam2 := m5aSpec("cam2", input)
-	cam2.Inputs = append(cam2.Inputs, spec.Input{URL: m5aSource(t)})
+	cam2 := allOutputsSpec("cam2", input)
+	cam2.Inputs = append(cam2.Inputs, spec.Input{URL: fixtureSource(t)})
 	cam2.Outputs.Push = []spec.Push{{URL: push}}
 	code, _ := m.put(t, cam2)
 	require.Equal(t, http.StatusCreated, code)
-	cam5 := m5aSpec("cam5", srtInput)
-	cam5.Inputs = append(cam5.Inputs, spec.Input{URL: m5aSource(t)})
+	cam5 := allOutputsSpec("cam5", srtInput)
+	cam5.Inputs = append(cam5.Inputs, spec.Input{URL: fixtureSource(t)})
 	code, _ = m.put(t, cam5)
 	require.Equal(t, http.StatusCreated, code)
-	code, _ = m.put(t, m5aSpec("cam6", listenInput))
+	code, _ = m.put(t, allOutputsSpec("cam6", listenInput))
 	require.Equal(t, http.StatusCreated, code)
 	// Both failures are in the statuses before anything is read.
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		st2, st5 := m.status(t, "cam2"), m.status(t, "cam5")
 		return st2.LastError != "" && len(st2.Pushes) == 1 && st2.Pushes[0].LastError != "" && st2.ActiveInput == 1 &&
 			st5.LastError != "" && st5.ActiveInput == 1
 	}, "cam2 and cam5 run on their second inputs, with their failures as last errors")
 
-	streamSecrets, userSecrets := m5aSecrets()
+	streamSecrets, userSecrets := apiSecrets()
 	all := slices.Concat(streamSecrets, userSecrets)
 	clean := func(what, text string, secrets []string) {
 		t.Helper()
@@ -2296,15 +2298,15 @@ func TestM5aNoSecretsLeak(t *testing.T) {
 		}
 	}
 	// A PUT with a URL that cannot be an input, carrying the password.
-	bad := m5aSpec("cam3", "gopher://user:hunter2-pw@127.0.0.1:1/x")
+	bad := allOutputsSpec("cam3", "gopher://user:hunter2-pw@127.0.0.1:1/x")
 	badBody, err := json.Marshal(bad)
 	require.NoError(t, err)
 	// A second stream on cam6's listen address and publish path: the
 	// conflict's text names the address, never the path.
-	dup, err := json.Marshal(m5aSpec("cam7", listenInput))
+	dup, err := json.Marshal(allOutputsSpec("cam7", listenInput))
 	require.NoError(t, err)
-	eye := m.as(m5aViewer, m5aViewerPW)
-	for _, who := range []*m5a{eye, m} {
+	eye := m.as(viewerUser, viewerPW)
+	for _, who := range []*harness{eye, m} {
 		names := []string{"cam2", "cam5", "cam6"}
 		paths := make([]string, 0, 3+2*len(names))
 		paths = append(paths, "/metrics", "/api/v1/streams", "/api/v1/config/status")
@@ -2356,7 +2358,7 @@ func TestM5aNoSecretsLeak(t *testing.T) {
 	// There is no exception any more: ?secrets=1 is a 400 for every role,
 	// and the editor's config text is masked (R-T6, R-T8).
 	for _, name := range []string{"cam2", "cam5", "cam6"} {
-		for _, who := range []*m5a{eye, m} {
+		for _, who := range []*harness{eye, m} {
 			code, body := who.get(t, "/api/v1/streams/"+name+"?secrets=1")
 			assert.Equal(t, http.StatusBadRequest, code, "GET %s?secrets=1 as %s", name, who.user)
 			clean("GET "+name+"?secrets=1 as "+who.user, string(body), all)
@@ -2366,15 +2368,15 @@ func TestM5aNoSecretsLeak(t *testing.T) {
 	shown, err := config.Mask([]byte(m.fileText(t)))
 	require.NoError(t, err)
 	assert.Equal(t, string(shown), text, "GET /api/v1/config is the file masked")
-	clean("GET /api/v1/config", text, slices.Concat(streamSecrets, []string{m5aEditorPW, m5aViewerPW}))
-	for _, s := range []string{m5aHash(m5aEditorPW), m5aHash(m5aViewerPW)} {
+	clean("GET /api/v1/config", text, slices.Concat(streamSecrets, []string{editorPW, viewerPW}))
+	for _, s := range []string{passwordHash(editorPW), passwordHash(viewerPW)} {
 		assert.Contains(t, text, s, "the users' hashes are not masked")
 	}
 	assert.Equal(t, http.StatusForbidden, eye.do(t, http.MethodGet, "/api/v1/config", nil).code)
 
 	// On disk the file holds the stream secrets verbatim, which is what
 	// makes a restart possible.
-	p, err := config.Parse([]byte(m.fileText(t)), config.Options{RequiredIterations: m5aIter})
+	p, err := config.Parse([]byte(m.fileText(t)), config.Options{RequiredIterations: hashIter})
 	require.NoError(t, err)
 	require.Len(t, p.Doc.Streams, 3)
 	assert.Equal(t, input, p.Doc.Streams[0].Inputs[0].URL)
@@ -2383,17 +2385,17 @@ func TestM5aNoSecretsLeak(t *testing.T) {
 	assert.Equal(t, listenInput, p.Doc.Streams[2].Inputs[0].URL)
 }
 
-// TestM5aRoles checks who may do what: nothing without credentials but
+// TestAPIRoles checks who may do what: nothing without credentials but
 // /healthz, reads for the viewer, everything for the editor, the header a
 // write needs, the login limiter, a change of the users through the config
 // editor, and the media listener, which has no API.
-func TestM5aRoles(t *testing.T) {
-	src := m5aSource(t)
-	m := m5aServer(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n    outputs: {hls: true}\n")
+func TestAPIRoles(t *testing.T) {
+	src := fixtureSource(t)
+	m := serverWithStreams(t, "streams:\n  - name: cam\n    inputs:\n      - url: \""+src+"\"\n    outputs: {hls: true}\n")
 	api1 := "http://" + m.addrs.API
-	camBody, err := json.Marshal(m5aSpec("cam", src))
+	camBody, err := json.Marshal(allOutputsSpec("cam", src))
 	require.NoError(t, err)
-	newBody, err := json.Marshal(m5aSpec("new", src))
+	newBody, err := json.Marshal(allOutputsSpec("new", src))
 	require.NoError(t, err)
 
 	// Without credentials.
@@ -2411,7 +2413,7 @@ func TestM5aRoles(t *testing.T) {
 	assert.Equal(t, http.StatusOK, none.do(t, http.MethodGet, "/healthz", nil).code)
 
 	// The viewer reads, as the soak's Prometheus will.
-	eye := m.as(m5aViewer, m5aViewerPW)
+	eye := m.as(viewerUser, viewerPW)
 	for _, path := range []string{
 		"/api/v1/streams", "/api/v1/streams/cam", "/api/v1/streams/cam/status", "/api/v1/config/status", "/metrics",
 		"/api/v1/version", "/api/v1/openapi.json",
@@ -2443,7 +2445,7 @@ func TestM5aRoles(t *testing.T) {
 	}
 	// ?secrets=1 is gone: a 400 for both.
 	for _, path := range []string{"/api/v1/streams/cam?secrets=1", "/api/v1/streams?secrets=1"} {
-		for _, who := range []*m5a{eye, m} {
+		for _, who := range []*harness{eye, m} {
 			assert.Equal(t, http.StatusBadRequest, who.do(t, http.MethodGet, path, nil).code, "%s: GET %s", who.user, path)
 		}
 	}
@@ -2462,7 +2464,7 @@ func TestM5aRoles(t *testing.T) {
 		{http.MethodPost, "/api/v1/reload", nil},
 		{http.MethodPut, "/api/v1/config", []byte(text)},
 	} {
-		resp := m5aDo(t, c.method, api1+c.path, m5aEditor, m5aEditorPW, c.body, "Content-Type", "application/json")
+		resp := doRequest(t, c.method, api1+c.path, editorUser, editorPW, c.body, "Content-Type", "application/json")
 		assert.Equal(t, http.StatusBadRequest, resp.code, "%s %s without X-Requested-By: %s", c.method, c.path, e2eShow(resp.body))
 	}
 	assert.Equal(t, "running", m.running(t, "cam").State)
@@ -2471,14 +2473,14 @@ func TestM5aRoles(t *testing.T) {
 	// is refused and the new one served on the next request.
 	const newPW = "ops-second-password"
 	text, etag = m.configText(t)
-	code, _ = m.putConfig(t, m5aOnce(t, text, m5aHash(m5aEditorPW), m5aHash(newPW)), etag)
+	code, _ = m.putConfig(t, replaceOnce(t, text, passwordHash(editorPW), passwordHash(newPW)), etag)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, http.StatusUnauthorized, m.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the old password")
-	ops := m.as(m5aEditor, newPW)
+	ops := m.as(editorUser, newPW)
 	assert.Equal(t, http.StatusOK, ops.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the new password")
 	// One that leaves no editor is refused.
 	text, etag = ops.configText(t)
-	resp := ops.putConfigRaw(t, m5aOnce(t, text, "role: editor", "role: viewer"), etag)
+	resp := ops.putConfigRaw(t, replaceOnce(t, text, "role: editor", "role: viewer"), etag)
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.code, "%s", e2eShow(resp.body))
 	assert.Equal(t, http.StatusOK, ops.do(t, http.MethodGet, "/api/v1/config", nil).code, "the editor is still one")
 
@@ -2487,12 +2489,12 @@ func TestM5aRoles(t *testing.T) {
 	media1 := "http://" + m.addrs.HTTP
 	assert.Equal(t, http.StatusOK, m.mediaGet(t, m.url(stream.OutHLS, "cam")).code)
 	for _, path := range []string{"/api/v1/streams", "/api/v1/config", "/metrics", "/healthz", "/debug/pprof/"} {
-		assert.Equal(t, http.StatusNotFound, m5aDo(t, http.MethodGet, media1+path, m5aEditor, newPW, nil).code, "the media listener: %s", path)
+		assert.Equal(t, http.StatusNotFound, doRequest(t, http.MethodGet, media1+path, editorUser, newPW, nil).code, "the media listener: %s", path)
 	}
 
 	// Six wrong passwords for eye: the sixth is not even tried. ops, from
 	// the same address, is still served.
-	wrong := m.as(m5aViewer, "not-the-password")
+	wrong := m.as(viewerUser, "not-the-password")
 	for i := 1; i <= 5; i++ {
 		assert.Equal(t, http.StatusUnauthorized, wrong.do(t, http.MethodGet, "/api/v1/streams", nil).code, "wrong password %d", i)
 	}

@@ -141,7 +141,7 @@ func TestE2ELogScrub(t *testing.T) {
 	noSecret("e2eScrub", e2eScrub(log))
 	noSecret("e2eScrub of a play URL", e2eScrub(play))
 	noSecret("vlcErrors", vlcErrors(log))
-	noSecret("m5c2aLast", m5c2aLast(log, len(lines)))
+	noSecret("m5c2aLast", srvLast(log, len(lines)))
 
 	var rec e2eLogT
 	checkVLCLog(&rec, "dump", strings.ReplaceAll(log, "successfully opened", "opened"), false)
@@ -178,7 +178,7 @@ func TestE2ELogScrub(t *testing.T) {
 	// A body that holds a token: an MPD's templates, a redirect's link.
 	noSecret("e2eShow of an MPD", e2eShow([]byte(`<SegmentTemplate media="v-$Number$.m4s?token=`+tok+`" initialization="init.mp4?token=`+tok+`"/>`)))
 	noSecret("e2eShow of a 302's body", e2eShow([]byte(`<a href="/live/cam/dvr/index.m3u8?from=1&amp;dur=2&amp;token=`+tok+`">Found</a>.`)))
-	noSecret("m5c2aLine", m5c2aLine(log, "Input #0"))
+	noSecret("m5c2aLine", srvLine(log, "Input #0"))
 
 	_, err = os.Stat(t.TempDir() + "/none")
 	err = e2ePathless(err)

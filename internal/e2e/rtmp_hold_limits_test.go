@@ -46,7 +46,7 @@ func TestRTMPPullStartsInsideItsHold(t *testing.T) {
 			o.Layout = avLayout
 		},
 	})
-	r.waitActive(t, 0, m3b1Read)
+	r.waitActive(t, 0, rtmpOutRead)
 	require.Empty(t, r.failures(), "the input was failed while it delivered into its hold")
 	r.end() // the server ends the stream: the pull's failure then ends the run
 

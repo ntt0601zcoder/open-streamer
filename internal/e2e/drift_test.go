@@ -42,7 +42,7 @@ func TestPacedLoopDoesNotDrift(t *testing.T) {
 	clip := headClip(t, "h264_aac.ts", 120)
 	const loops = 1000
 
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	h := hub.New(hub.Options{})
 	sub := h.Subscribe("packager", 1<<12)
 	defer sub.Close()
@@ -78,7 +78,7 @@ func TestPacedLoopDoesNotDrift(t *testing.T) {
 			if minListed < 0 || s.Listed < minListed {
 				minListed = s.Listed
 			}
-			require.GreaterOrEqual(t, s.Listed, s.Window-1, "listed at %v, %d epochs", clk.Now().Sub(m3aT0), len(opens))
+			require.GreaterOrEqual(t, s.Listed, s.Window-1, "listed at %v, %d epochs", clk.Now().Sub(packT0), len(opens))
 		}
 	}
 	// The clip loops inside one file reader: each loop is an
@@ -133,5 +133,5 @@ func TestPacedLoopDoesNotDrift(t *testing.T) {
 	assert.Less(t, hi, bound)
 	assert.InDelta(t, float64(leads[2]), float64(leads[last]), float64(time.Millisecond), "lead does not grow")
 	t.Logf("%d epochs over %v of wall; lead epoch 2 %v, epoch %d %v, max %v; min listed %d",
-		loops, clk.Now().Sub(m3aT0), leads[2], last, leads[last], hi, minListed)
+		loops, clk.Now().Sub(packT0), leads[2], last, leads[last], hi, minListed)
 }

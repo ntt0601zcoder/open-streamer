@@ -91,12 +91,12 @@ type apOpt struct {
 	udp        bool   // RTSP over UDP on the plain listener
 	debug      bool   // log at the debug level
 	dvr        bool   // a dvr section
-	hooks      string // a webhooks section (m63Hooks)
+	hooks      string // a webhooks section (hookHooks)
 }
 
 // ap is a running server of a scenario.
 type ap struct {
-	*m5a
+	*harness
 	caFile string // the CA of the TLS listeners, with tls
 	dvrDir string // dvr.dir, with dvr
 
@@ -110,7 +110,7 @@ func apStart(t *testing.T, o apOpt) *ap {
 	t.Helper()
 	dir := t.TempDir()
 	a := &ap{}
-	text := m5aConfig(o.streams, o.transcoder)
+	text := serverConfig(o.streams, o.transcoder)
 	rtspLine := `  rtsp: {listen: "127.0.0.1:0"`
 	opt := server.Options{}
 	if o.tls {
@@ -122,23 +122,23 @@ func apStart(t *testing.T, o apOpt) *ap {
 		require.NoError(t, os.Mkdir(tlsDir, 0o700))
 		cert, key := ca.Files(t, tlsDir, "127.0.0.1", "localhost")
 		for _, l := range []string{"http", "api", "rtmp"} {
-			text = m5aOnce(t, text, "  "+l+": {listen: \"127.0.0.1:0\"}\n",
+			text = replaceOnce(t, text, "  "+l+": {listen: \"127.0.0.1:0\"}\n",
 				"  "+l+": {listen: \"127.0.0.1:0\", tls_listen: \"127.0.0.1:0\"}\n")
 		}
 		rtspLine += `, tls_listen: "127.0.0.1:0"`
-		text = m5aOnce(t, text, "  log: {level: info, format: json}\n",
+		text = replaceOnce(t, text, "  log: {level: info, format: json}\n",
 			"  tls: {cert_file: "+strconv.Quote(cert)+", key_file: "+strconv.Quote(key)+"}\n  log: {level: info, format: json}\n")
 		opt.RootCAs = ca.Pool()
 	}
 	if o.udp {
 		rtspLine += ", udp: true"
 	}
-	text = m5aOnce(t, text, "  rtsp: {listen: \"127.0.0.1:0\"}\n", rtspLine+"}\n")
+	text = replaceOnce(t, text, "  rtsp: {listen: \"127.0.0.1:0\"}\n", rtspLine+"}\n")
 	if o.debug {
-		text = m5aOnce(t, text, "log: {level: info,", "log: {level: debug,")
+		text = replaceOnce(t, text, "log: {level: info,", "log: {level: debug,")
 	}
 	if o.tokens {
-		text += m64Section([]string{`token_secret: "` + apSecret + `"`, "idle_timeout_sec: 5"})
+		text += sessSection([]string{`token_secret: "` + apSecret + `"`, "idle_timeout_sec: 5"})
 	}
 	text += o.hooks
 	if o.dvr {
@@ -155,7 +155,7 @@ func apStart(t *testing.T, o apOpt) *ap {
 		defer a.mu.Unlock()
 		a.reap = reap
 	}
-	a.m5a = m5aStartWith(t, path, opt)
+	a.harness = startServerWith(t, path, opt)
 	return a
 }
 
@@ -185,7 +185,7 @@ func apAuthed(name string) string {
 // the token ID id.
 func apToken(t *testing.T, name string, exp time.Time, id string) string {
 	t.Helper()
-	return m64Sign(t, apSecret, token.Publish, name, exp, id)
+	return sessSign(t, apSecret, token.Publish, name, exp, id)
 }
 
 // apHour is a publish token of name valid for an hour.
@@ -223,8 +223,8 @@ func (a *ap) pubArgs(proto, path, tok string) []string {
 	if tok != "" {
 		q = "?token=" + tok
 	}
-	ts := []string{"-re", "-stream_loop", "-1", "-i", m61Fixture("h264_aac.ts"), "-c", "copy"}
-	mp4 := []string{"-re", "-stream_loop", "-1", "-i", m61Fixture("h264_aac.mp4"), "-c", "copy", "-f", "rtsp"}
+	ts := []string{"-re", "-stream_loop", "-1", "-i", fxFixture("h264_aac.ts"), "-c", "copy"}
+	mp4 := []string{"-re", "-stream_loop", "-1", "-i", fxFixture("h264_aac.mp4"), "-c", "copy", "-f", "rtsp"}
 	switch proto {
 	case apRTMP:
 		return append(ts, "-f", "flv", "rtmp://"+a.addrs.RTMP+"/"+path+q)
@@ -255,11 +255,11 @@ func apFFmpegPeer(t *testing.T) string {
 
 // apFFmpeg starts ffmpeg with args in the background, killed with its
 // process group at apPeer or the test's end.
-func apFFmpeg(t *testing.T, ffmpeg, what string, args ...string) *m64Proc {
+func apFFmpeg(t *testing.T, ffmpeg, what string, args ...string) *peerProc {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), apPeer)
 	argv := slices.Concat([]string{"-hide_banner", "-nostdin", "-loglevel", "error"}, args)
-	p := &m64Proc{what: what, cancel: cancel, done: make(chan struct{}), log: &m64Log{}}
+	p := &peerProc{what: what, cancel: cancel, done: make(chan struct{}), log: &peerLog{}}
 	p.cmd = testpeer.Host(ffmpeg).Command(ctx, t, testpeer.Run{}, argv...)
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
 	if err := p.cmd.Start(); err != nil {
@@ -277,13 +277,13 @@ func apFFmpeg(t *testing.T, ffmpeg, what string, args ...string) *m64Proc {
 }
 
 // publish starts ffmpeg publishing to path over proto with tok.
-func (a *ap) publish(t *testing.T, ffmpeg, proto, path, tok string) *m64Proc {
+func (a *ap) publish(t *testing.T, ffmpeg, proto, path, tok string) *peerProc {
 	t.Helper()
 	return apFFmpeg(t, ffmpeg, proto+" "+path, a.pubArgs(proto, path, tok)...)
 }
 
 // alive reports whether ffmpeg is still running.
-func apAlive(p *m64Proc) bool {
+func apAlive(p *peerProc) bool {
 	select {
 	case <-p.done:
 		return false
@@ -294,9 +294,9 @@ func apAlive(p *m64Proc) bool {
 
 // up waits until name runs with a video and an audio track, failing early
 // when the publisher p exits, and returns how long it took from since.
-func (a *ap) up(t *testing.T, name string, p *m64Proc, since time.Time, d time.Duration) time.Duration {
+func (a *ap) up(t *testing.T, name string, p *peerProc, since time.Time, d time.Duration) time.Duration {
 	t.Helper()
-	m5aUntil(t, d, func() bool {
+	pollUntil(t, d, func() bool {
 		if p != nil && !apAlive(p) {
 			require.Failf(t, "the publisher exited", "%s: %v: %s", p.what, p.err, p.tail())
 		}
@@ -329,7 +329,7 @@ type apList struct {
 // list is GET /api/v1/streams as the viewer.
 func (a *ap) list(t *testing.T) apList {
 	t.Helper()
-	code, body := a.as(m5aViewer, m5aViewerPW).get(t, "/api/v1/streams")
+	code, body := a.as(viewerUser, viewerPW).get(t, "/api/v1/streams")
 	require.Equal(t, http.StatusOK, code, "%s", e2eShow(body))
 	var l apList
 	require.NoError(t, json.Unmarshal(body, &l), "%s", e2eShow(body))
@@ -386,7 +386,7 @@ func (e *apProbeError) Error() string { return "ffprobe: " + e.err.Error() + ": 
 func apPlays(t *testing.T, ffprobe, what, u string, args ...string) {
 	t.Helper()
 	streams, err := apProbe(t, ffprobe, u, args...)
-	m5c1AV(t, what, u, streams, err)
+	probeAV(t, what, u, streams, err)
 }
 
 // TestAutopublishProtocols is R-TP1.3 on every publish protocol: ffmpeg
@@ -403,13 +403,13 @@ func TestAutopublishProtocols(t *testing.T) {
 	ffprobe := testpeer.Require(t, "ffprobe")
 	a := apStart(t, apOpt{tls: true, udp: true, templates: apOpen("hls: true, rtsp: true", 10)})
 	rows := []string{apRTMP, apRTMPS, apSRT, apSRTPub, apRTSPTCP, apRTSPUDP, apRTSPSTCP}
-	pubs := map[string]*m64Proc{}
+	pubs := map[string]*peerProc{}
 	start := time.Now()
 	for _, r := range rows {
 		pubs[r] = a.publish(t, ffmpeg, r, "cams/"+r, "")
 	}
 	for _, r := range rows {
-		took := a.up(t, "cams-"+r, pubs[r], start, m5aWait)
+		took := a.up(t, "cams-"+r, pubs[r], start, serverWait)
 		t.Logf("%s: cams-%s runs %v after its publisher started", r, r, took.Round(time.Millisecond))
 		assert.LessOrEqual(t, took, apUp, "%s: the runtime stream runs within %v", r, apUp)
 	}
@@ -420,7 +420,7 @@ func TestAutopublishProtocols(t *testing.T) {
 	}
 	assert.ElementsMatch(t, want, l.runtimeNames(), "the runtime list")
 	assert.Empty(t, l.Streams, "no runtime stream is a config stream")
-	recs := m64Wait(t, a.m5a, "?direction=publish", len(rows), m5aWait)
+	recs := sessWait(t, a.harness, "?direction=publish", len(rows), serverWait)
 	for _, rec := range recs {
 		r := strings.TrimPrefix(rec.Stream, "cams-")
 		assert.Equal(t, sessions.DirPublish, rec.Direction, "%s's record", r)
@@ -431,7 +431,7 @@ func TestAutopublishProtocols(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, r := range rows {
 		name := "cams-" + r
-		m64Listed(t, a.m5a, name)
+		sessListed(t, a.harness, name)
 		wg.Go(func() { apPlays(t, ffprobe, name+" over HLS", a.url(stream.OutHLS, name)) })
 		wg.Go(func() {
 			apPlays(t, ffprobe, name+" over RTSP", a.url(stream.OutRTSP, name), "-rtsp_transport", "tcp")
@@ -598,7 +598,7 @@ func apContinuous(t *testing.T, what string, cyc map[string]int, video []apFrame
 // apUpdated is the applied value of a stream.updated event.
 func apUpdated(t *testing.T, ev events.Event) string {
 	t.Helper()
-	return m63Of(t, ev).Applied
+	return hookOf(t, ev).Applied
 }
 
 // apPassFrames is more video frames than one pass of the looped fixture
@@ -637,14 +637,14 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := apFFmpegPeer(t)
-	recv := m63Receiver(t)
+	recv := hookReceiver(t)
 	tpl := func(kbps int) string {
 		return "  - name: cams\n    prefixes: [cams]\n    max_streams: 5\n" +
 			"    inputs:\n      - url: \"publish://\"\n" + apLadder(kbps) + "    outputs: {hls: true}\n"
 	}
 	a := apStart(t, apOpt{
 		transcoder: bin, templates: tpl(300),
-		hooks: m63Hooks("", m63Target("ops", recv.url, `events: ["stream.*", "session.*"]`)),
+		hooks: hookHooks("", hookTarget("ops", recv.url, `events: ["stream.*", "session.*"]`)),
 	})
 	rows := []apRebuildRow{
 		{apRTMP, "cams/cam1", "cams-cam1", true},
@@ -659,7 +659,7 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 		}
 		return n
 	}
-	pubs := map[string]*m64Proc{}
+	pubs := map[string]*peerProc{}
 	start := time.Now()
 	for _, r := range rows {
 		pubs[r.name] = a.publish(t, ffmpeg, r.proto, r.path, "")
@@ -668,24 +668,24 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 	oldPack := map[string]*live.Packager{}
 	gen := map[string]uint64{}
 	for _, r := range rows {
-		a.up(t, r.name, pubs[r.name], start, m5aWait)
+		a.up(t, r.name, pubs[r.name], start, serverWait)
 		h, ok := a.srv.Manager().CopyHub(r.name)
 		require.True(t, ok)
 		old[r.name] = apTapOf(h)
 		gen[r.name] = a.status(t, r.name).Generation
 	}
 	for _, r := range rows {
-		m64Listed(t, a.m5a, r.name)
+		sessListed(t, a.harness, r.name)
 		p, ok := a.srv.Manager().Packager(stream.OutHLS, r.name)
 		require.True(t, ok)
 		oldPack[r.name] = p
 	}
-	recs := m64Wait(t, a.m5a, "?direction=publish", len(rows), m5aWait)
+	recs := sessWait(t, a.harness, "?direction=publish", len(rows), serverWait)
 	startedBefore := started()
 	recv.wait(t, events.SessionStarted.Type(), len(rows))
 	// More than one pass of the fixture in each old hub: the tap learns
 	// the order of its frames from it.
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		for _, r := range rows {
 			if fs, _ := old[r.name].frames(); len(apVideo(fs)) <= apPassFrames {
 				return false
@@ -695,7 +695,7 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 	}, "each old tap holds a whole pass of the fixture")
 
 	text, etag := a.configText(t)
-	code, res := a.putConfig(t, m5aOnce(t, text, "bitrate_kbps: 300}", "bitrate_kbps: 400}"), etag)
+	code, res := a.putConfig(t, replaceOnce(t, text, "bitrate_kbps: 300}", "bitrate_kbps: 400}"), etag)
 	require.Equal(t, http.StatusOK, code)
 	for _, r := range rows {
 		i := slices.IndexFunc(res.Streams, func(o stream.Outcome) bool { return o.Name == r.name })
@@ -707,7 +707,7 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 	// new generation's own HLS packager first lists a segment.
 	fresh := map[string]*apTap{}
 	listedAt := map[string]time.Time{}
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		done := true
 		for _, r := range rows {
 			if fresh[r.name] == nil {
@@ -737,7 +737,7 @@ func TestAutopublishSurvivesRebuild(t *testing.T) {
 	assert.Len(t, recv.events(events.SessionStarted.Type()), len(rows), "no new session.started")
 	assert.Empty(t, recv.events(events.SessionEnded.Type()), "no publish session ended")
 	assert.InDelta(t, startedBefore, started(), 0, "no new publish session")
-	assert.Equal(t, m64IDs(recs), m64IDs(m64List(t, a.m5a, "?direction=publish")), "the same publish sessions")
+	assert.Equal(t, sessIDs(recs), sessIDs(sessList(t, a.harness, "?direction=publish")), "the same publish sessions")
 }
 
 // apHLSBound bounds the time from a new generation's first source frame
@@ -764,14 +764,14 @@ func apRebuilt(t *testing.T, a *ap, r apRebuildRow, old, fresh *apTap, gen uint6
 	t.Helper()
 	select {
 	case <-old.done:
-	case <-time.After(m5aWait):
-		require.Fail(t, "the old source hub did not close", "%s, within %v of the new one's start", r.name, m5aWait)
+	case <-time.After(serverWait):
+		require.Fail(t, "the old source hub did not close", "%s, within %v of the new one's start", r.name, serverWait)
 	}
 	oldFs, oldLost := old.frames()
 	require.Zero(t, oldLost, "%s: the old tap lost frames", r.name)
 	oldV := apVideo(oldFs)
 	var newV []apFrame
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		fs, _ := fresh.frames()
 		newV = apVideo(fs)
 		return len(newV) >= 2
@@ -793,7 +793,7 @@ func apRebuilt(t *testing.T, a *ap, r apRebuildRow, old, fresh *apTap, gen uint6
 	flows, hls := firstNew.Sub(st.Since), listedAt.Sub(firstNew)
 	t.Logf("%s: generation %d since %s; the old generation's last source frame %s, the new one's first %s: gap %v; "+
 		"media %v after the new generation's start, its HLS listed a segment %v after that (%v after the start)",
-		r.name, st.Generation, m62Stamp(st.Since), m62Stamp(oldV[len(oldV)-1].at), m62Stamp(firstNew),
+		r.name, st.Generation, srvStamp(st.Since), srvStamp(oldV[len(oldV)-1].at), srvStamp(firstNew),
 		gap.Round(time.Millisecond), flows.Round(time.Millisecond), hls.Round(time.Millisecond),
 		listedAt.Sub(st.Since).Round(time.Millisecond))
 	assert.Less(t, gap, publish.ReparkTimeout, "%s: the publisher was re-attached before its park ended", r.name)
@@ -873,10 +873,10 @@ func (a *ap) refusedOnce(t *testing.T, ffmpeg, proto, path, tok, name, reason st
 	out := apOutput(proto)
 	before := a.refused(t, out, reason)
 	p := a.publish(t, ffmpeg, proto, path, tok)
-	require.True(t, p.exited(m64Refusal), "%s: ffmpeg was refused and exited", p.what)
+	require.True(t, p.exited(sessRefusal), "%s: ffmpeg was refused and exited", p.what)
 	assert.Error(t, p.err, "%s: a refused ffmpeg exits non-zero: %s", p.what, p.tail())
 	var all map[string]float64
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		all = a.refusedAll(t, out)
 		return all[reason] > before
 	}, "%s: refused %q is counted (%v)", p.what, reason, &all)
@@ -888,10 +888,10 @@ func (a *ap) refusedOnce(t *testing.T, ffmpeg, proto, path, tok, name, reason st
 
 // ended waits until the receiver has a session.ended of a publish session
 // of name, and returns its data and when the event was published.
-func apEnded(t *testing.T, recv *m63Recv, name string, d time.Duration) (events.SessionEnd, time.Time) { //nolint:unparam // a helper of any runtime stream
+func apEnded(t *testing.T, recv *hookRecv, name string, d time.Duration) (events.SessionEnd, time.Time) { //nolint:unparam // a helper of any runtime stream
 	t.Helper()
 	var ev events.Event
-	m5aUntil(t, d, func() bool {
+	pollUntil(t, d, func() bool {
 		for _, e := range recv.of(events.SessionEnded.Type(), name) {
 			if apData[events.SessionEnd](t, e).Direction == sessions.DirPublish {
 				ev = e
@@ -904,8 +904,8 @@ func apEnded(t *testing.T, recv *m63Recv, name string, d time.Duration) (events.
 }
 
 // apWatch is an HTTP webhook target of every stream and session event.
-func apWatch(recv *m63Recv) string {
-	return m63Hooks("", m63Target("ops", recv.url, `events: ["stream.*", "session.*"]`))
+func apWatch(recv *hookRecv) string {
+	return hookHooks("", hookTarget("ops", recv.url, `events: ["stream.*", "session.*"]`))
 }
 
 // TestAutopublishLifecycle is R-TP1.5 and R-TP10 on the wall clock: ffmpeg
@@ -922,29 +922,29 @@ func TestAutopublishLifecycle(t *testing.T) {
 	t.Parallel()
 	ffmpeg := apFFmpegPeer(t)
 	ffprobe := testpeer.Require(t, "ffprobe")
-	recv := m63Receiver(t)
+	recv := hookReceiver(t)
 	a := apStart(t, apOpt{templates: apOpen("hls: true", 1), hooks: apWatch(recv)})
 	start := time.Now()
 	p1 := a.publish(t, ffmpeg, apRTMP, "cams/cam1", "")
-	a.up(t, "cams-cam1", p1, start, m5aWait)
-	m64Listed(t, a.m5a, "cams-cam1")
+	a.up(t, "cams-cam1", p1, start, serverWait)
+	sessListed(t, a.harness, "cams-cam1")
 	apPlays(t, ffprobe, "cams-cam1 over HLS", a.url(stream.OutHLS, "cams-cam1"))
 	l := a.list(t)
 	require.Len(t, l.Runtime, 1)
 	since := l.Runtime[0].Since
 	assert.Equal(t, "cams", l.Runtime[0].Template)
-	first := m64Wait(t, a.m5a, "?direction=publish", 1, m5aWait)
+	first := sessWait(t, a.harness, "?direction=publish", 1, serverWait)
 
 	a.refusedOnce(t, ffmpeg, apRTMP, "cams/cam2", "", "cams-cam2", "limit")
 
 	p1.kill()
 	killed := time.Now()
-	m5aSleepUntil(killed.Add(2 * time.Second))
+	sleepUntil(killed.Add(2 * time.Second))
 	p2 := a.publish(t, ffmpeg, apRTMP, "cams/cam1", "")
 	var recs []sessions.Record
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		require.True(t, apAlive(p2), "the second ffmpeg runs: %s", p2.tail())
-		recs = m64List(t, a.m5a, "?direction=publish")
+		recs = sessList(t, a.harness, "?direction=publish")
 		return len(recs) == 1 && recs[0].ID != first[0].ID
 	}, "the second publisher's session")
 	a.running(t, "cams-cam1")
@@ -957,7 +957,7 @@ func TestAutopublishLifecycle(t *testing.T) {
 	p2.kill()
 	killed = time.Now()
 	var del []events.Event
-	m5aUntil(t, autopublishIdleWait, func() bool {
+	pollUntil(t, autopublishIdleWait, func() bool {
 		del = recv.of(events.StreamDeleted.Type(), "cams-cam1")
 		return len(del) > 0
 	}, "cams-cam1 ends")
@@ -990,14 +990,14 @@ func TestAutopublishPublishAuth(t *testing.T) {
 	a := apStart(t, apOpt{tokens: true, templates: apAuthed("cams") + apAuthed("other")})
 	a.refusedOnce(t, ffmpeg, apSRTPub, "cams/cam1", "", "cams-cam1", "missing")
 	a.refusedOnce(t, ffmpeg, apRTSPTCP, "cams/cam1", apHour(t, "other-cam1"), "cams-cam1", "invalid")
-	play := m64Sign(t, apSecret, token.Play, "cams-cam1", time.Now().Add(time.Hour), "")
+	play := sessSign(t, apSecret, token.Play, "cams-cam1", time.Now().Add(time.Hour), "")
 	a.refusedOnce(t, ffmpeg, apRTMP, "cams/cam1", play, "cams-cam1", "invalid")
 	assert.Empty(t, a.list(t).Runtime, "no refused push made a stream")
 
 	start := time.Now()
 	p := a.publish(t, ffmpeg, apRTMP, "cams/cam1", apToken(t, "cams-cam1", time.Now().Add(time.Hour), "CAM1"))
-	a.up(t, "cams-cam1", p, start, m5aWait)
-	recs := m64Wait(t, a.m5a, "?direction=publish", 1, m5aWait)
+	a.up(t, "cams-cam1", p, start, serverWait)
+	recs := sessWait(t, a.harness, "?direction=publish", 1, serverWait)
 	assert.True(t, recs[0].Authorized)
 	assert.Equal(t, "CAM1", recs[0].TokenID)
 	assert.Equal(t, []string{"cams-cam1"}, a.list(t).runtimeNames())
@@ -1011,21 +1011,21 @@ func TestAutopublishPublishAuth(t *testing.T) {
 func TestAutopublishPublishAuthOn(t *testing.T) {
 	t.Parallel()
 	ffmpeg := apFFmpegPeer(t)
-	recv := m63Receiver(t)
+	recv := hookReceiver(t)
 	a := apStart(t, apOpt{tokens: true, templates: apOpen("hls: true", 5), hooks: apWatch(recv)})
 	start := time.Now()
 	p := a.publish(t, ffmpeg, apRTMP, "cams/cam1", "")
-	a.up(t, "cams-cam1", p, start, m5aWait)
-	m64Wait(t, a.m5a, "?direction=publish", 1, m5aWait)
+	a.up(t, "cams-cam1", p, start, serverWait)
+	sessWait(t, a.harness, "?direction=publish", 1, serverWait)
 
 	text, etag := a.configText(t)
 	sent := time.Now()
-	code, res := a.putConfig(t, m5aOnce(t, text, "    max_streams: 5\n", "    max_streams: 5\n    publish_auth: true\n"), etag)
+	code, res := a.putConfig(t, replaceOnce(t, text, "    max_streams: 5\n", "    max_streams: 5\n    publish_auth: true\n"), etag)
 	require.Equal(t, http.StatusOK, code)
 	for _, o := range res.Streams {
 		assert.NotEqual(t, "rebuild", o.Applied, "%s: publish_auth is no stream unit", o.Name)
 	}
-	end, at := apEnded(t, recv, "cams-cam1", m5aWait)
+	end, at := apEnded(t, recv, "cams-cam1", serverWait)
 	t.Logf("the publish session ended %v after the edit was sent", at.Sub(sent).Round(time.Millisecond))
 	assert.Equal(t, sessions.Auth, end.Reason)
 	assert.LessOrEqual(t, at.Sub(sent), apEnd, "the session ends within 2 s")
@@ -1042,32 +1042,32 @@ func TestAutopublishPublishAuthOn(t *testing.T) {
 func TestAutopublishKick(t *testing.T) {
 	t.Parallel()
 	ffmpeg := apFFmpegPeer(t)
-	recv := m63Receiver(t)
+	recv := hookReceiver(t)
 	a := apStart(t, apOpt{templates: apOpen("hls: true", 5), hooks: apWatch(recv)})
 	start := time.Now()
 	p := a.publish(t, ffmpeg, apRTMP, "cams/cam1", "")
-	a.up(t, "cams-cam1", p, start, m5aWait)
-	recs := m64Wait(t, a.m5a, "?direction=publish&stream=cams-cam1", 1, m5aWait)
+	a.up(t, "cams-cam1", p, start, serverWait)
+	recs := sessWait(t, a.harness, "?direction=publish&stream=cams-cam1", 1, serverWait)
 	assert.Equal(t, sessions.DirPublish, recs[0].Direction)
 	assert.Equal(t, sessions.RTMP, recs[0].Output)
-	assert.Empty(t, m64List(t, a.m5a, "?direction=play"), "a publisher is no player")
+	assert.Empty(t, sessList(t, a.harness, "?direction=play"), "a publisher is no player")
 
-	m64Kick(t, a.m5a, recs[0].ID)
+	sessKick(t, a.harness, recs[0].ID)
 	kicked := time.Now()
 	require.True(t, p.exited(apEnd+3*time.Second), "ffmpeg's connection ended: %s", p.tail())
 	t.Logf("ffmpeg exited %v after the kick", p.at.Sub(kicked).Round(time.Millisecond))
-	end, at := apEnded(t, recv, "cams-cam1", m5aWait)
+	end, at := apEnded(t, recv, "cams-cam1", serverWait)
 	assert.Equal(t, sessions.Kicked, end.Reason)
 	assert.LessOrEqual(t, at.Sub(kicked), apEnd, "the session ends within 2 s")
 
 	a.refusedOnce(t, ffmpeg, apSRTPub, "cams/cam1", "", "", "held")
-	m5aSleepUntil(kicked.Add(50 * time.Second))
+	sleepUntil(kicked.Add(50 * time.Second))
 	a.refusedOnce(t, ffmpeg, apRTSPTCP, "cams/cam1", "", "", "held")
-	m5aSleepUntil(kicked.Add(61 * time.Second))
+	sleepUntil(kicked.Add(61 * time.Second))
 	start = time.Now()
 	q := a.publish(t, ffmpeg, apRTSPTCP, "cams/cam1", "")
-	a.up(t, "cams-cam1", q, start, m5aWait)
-	m64Wait(t, a.m5a, "?direction=publish&output=rtsp", 1, m5aWait)
+	a.up(t, "cams-cam1", q, start, serverWait)
+	sessWait(t, a.harness, "?direction=publish&output=rtsp", 1, serverWait)
 }
 
 // TestAutopublishExpiry is R-TP1.6's expiry: a publish token of cams-cam1
@@ -1077,14 +1077,14 @@ func TestAutopublishKick(t *testing.T) {
 func TestAutopublishExpiry(t *testing.T) {
 	t.Parallel()
 	ffmpeg := apFFmpegPeer(t)
-	recv := m63Receiver(t)
+	recv := hookReceiver(t)
 	a := apStart(t, apOpt{tokens: true, templates: apAuthed("cams"), hooks: apWatch(recv)})
 	exp := time.Unix(time.Now().Add(6*time.Second).Unix(), 0)
 	start := time.Now()
 	p := a.publish(t, ffmpeg, apRTMP, "cams/cam1", apToken(t, "cams-cam1", exp, ""))
-	a.up(t, "cams-cam1", p, start, m5aWait)
+	a.up(t, "cams-cam1", p, start, serverWait)
 	require.True(t, time.Now().Before(exp), "the publisher ran before its token expired")
-	end, at := apEnded(t, recv, "cams-cam1", m5aWait)
+	end, at := apEnded(t, recv, "cams-cam1", serverWait)
 	t.Logf("the publish session ended %v after the token's expiry", at.Sub(exp).Round(time.Millisecond))
 	assert.Equal(t, sessions.TokenExpired, end.Reason)
 	assert.False(t, at.Before(exp), "not before the expiry")
@@ -1102,12 +1102,12 @@ func TestAutopublishExpiry(t *testing.T) {
 func TestAutopublishReplacedDropsTokenless(t *testing.T) {
 	t.Parallel()
 	ffmpeg := apFFmpegPeer(t)
-	recv := m63Receiver(t)
+	recv := hookReceiver(t)
 	a := apStart(t, apOpt{tokens: true, templates: apOpen("hls: true", 5), hooks: apWatch(recv)})
 	start := time.Now()
 	p := a.publish(t, ffmpeg, apRTMP, "cams/cam1", "")
-	a.up(t, "cams-cam1", p, start, m5aWait)
-	m64Wait(t, a.m5a, "?direction=publish", 1, m5aWait)
+	a.up(t, "cams-cam1", p, start, serverWait)
+	sessWait(t, a.harness, "?direction=publish", 1, serverWait)
 
 	sp := spec.Stream{Name: "cams-cam1", Inputs: []spec.Input{{URL: "publish://"}}, Outputs: &spec.Outputs{HLS: true}}
 	put := time.Now()
@@ -1118,14 +1118,14 @@ func TestAutopublishReplacedDropsTokenless(t *testing.T) {
 	assert.Equal(t, events.Deleted{Runtime: true, Reason: stream.EndReplaced}, apData[events.Deleted](t, del[0]))
 	require.True(t, p.exited(publish.ReparkTimeout/2), "the tokenless publisher was closed: %s", p.tail())
 	t.Logf("ffmpeg exited %v after the PUT", p.at.Sub(put).Round(time.Millisecond))
-	end, _ := apEnded(t, recv, "cams-cam1", m5aWait)
+	end, _ := apEnded(t, recv, "cams-cam1", serverWait)
 	t.Logf("the publish session ended with reason %s", end.Reason)
 	l := a.list(t)
 	assert.Empty(t, l.Runtime)
 	assert.Len(t, l.Streams, 1, "the configured stream")
 	st := a.status(t, "cams-cam1")
 	assert.False(t, st.Runtime)
-	assert.Empty(t, m64List(t, a.m5a, "?direction=publish"), "no publisher took the configured stream without a token")
+	assert.Empty(t, sessList(t, a.harness, "?direction=publish"), "no publisher took the configured stream without a token")
 }
 
 // TestAutopublishConfiguredPublish is R-TP1.8 and R-TP20: cam5 is a
@@ -1139,19 +1139,19 @@ func TestAutopublishConfiguredPublish(t *testing.T) {
 	t.Parallel()
 	ffmpeg := apFFmpegPeer(t)
 	a := apStart(t, apOpt{tokens: true})
-	src := m5aSpec("src", m5aSource(t))
+	src := allOutputsSpec("src", fixtureSource(t))
 	src.Outputs = &spec.Outputs{HTTPTS: true}
-	m63Create(t, a.m5a, src)
+	hookCreate(t, a.harness, src)
 	a.running(t, "src")
 	cam := spec.Stream{
 		Name:    "cam5",
 		Inputs:  []spec.Input{{URL: "publish://"}, {URL: a.live("src") + "stream.ts"}},
 		Outputs: &spec.Outputs{HLS: true},
 	}
-	m63Create(t, a.m5a, cam)
+	hookCreate(t, a.harness, cam)
 	active := func(in int, what string) {
 		t.Helper()
-		m5aUntil(t, m5aWait, func() bool {
+		pollUntil(t, serverWait, func() bool {
 			st := a.status(t, "cam5")
 			return st.State == "running" && st.ActiveInput == in && len(st.Tracks) == 2
 		}, "cam5 runs on input %d: %s", in, what)
@@ -1162,7 +1162,7 @@ func TestAutopublishConfiguredPublish(t *testing.T) {
 		p := a.publish(t, ffmpeg, proto, "live/cam5", tok)
 		active(0, proto+" publishes")
 		require.True(t, apAlive(p), "%s: %s", proto, p.tail())
-		recs := m64Wait(t, a.m5a, "?direction=publish&stream=cam5", 1, m5aWait)
+		recs := sessWait(t, a.harness, "?direction=publish&stream=cam5", 1, serverWait)
 		assert.Equal(t, apOutput(proto), recs[0].Output, proto)
 		assert.True(t, recs[0].Authorized, proto)
 		p.kill()
@@ -1171,7 +1171,7 @@ func TestAutopublishConfiguredPublish(t *testing.T) {
 }
 
 // TestAutopublishEvents is R-TP10's and R-TP15's events at an HTTP target
-// (TestM63/EveryKindPublished proves the kinds; this proves the new
+// (TestWebhooks/EveryKindPublished proves the kinds; this proves the new
 // fields): an RTMP publisher of cams/cam1 gives stream.created {runtime:
 // true, template: cams} and session.started {direction: publish, output:
 // rtmp}; a configured stream of the same name replaces it: stream.deleted
@@ -1181,11 +1181,11 @@ func TestAutopublishConfiguredPublish(t *testing.T) {
 func TestAutopublishEvents(t *testing.T) {
 	t.Parallel()
 	ffmpeg := apFFmpegPeer(t)
-	recv := m63Receiver(t)
+	recv := hookReceiver(t)
 	a := apStart(t, apOpt{tokens: true, templates: apOpen("hls: true", 5), hooks: apWatch(recv)})
 	start := time.Now()
 	p := a.publish(t, ffmpeg, apRTMP, "cams/cam1", "")
-	a.up(t, "cams-cam1", p, start, m5aWait)
+	a.up(t, "cams-cam1", p, start, serverWait)
 	created := recv.waitFor(t, events.StreamCreated.Type(), "cams-cam1", 1)
 	assert.Equal(t, events.Created{Runtime: true, Template: "cams"}, apData[events.Created](t, created[0]))
 	st := recv.waitFor(t, events.SessionStarted.Type(), "cams-cam1", 1)
@@ -1198,7 +1198,7 @@ func TestAutopublishEvents(t *testing.T) {
 	code, _ := a.put(t, sp)
 	require.Equal(t, http.StatusCreated, code)
 	recv.waitFor(t, events.StreamCreated.Type(), "cams-cam1", 2)
-	end, _ := apEnded(t, recv, "cams-cam1", m5aWait)
+	end, _ := apEnded(t, recv, "cams-cam1", serverWait)
 	assert.Equal(t, ss.ID, end.ID, "the publish session's end")
 	// In the bus's order (seq), whatever order the batches arrived in.
 	evs := slices.SortedFunc(slices.Values(recv.all()), func(x, y events.Event) int { return cmp.Compare(x.Seq, y.Seq) })
@@ -1256,7 +1256,7 @@ func apTpl(httpts bool) string {
 // resolved is GET /api/v1/streams/{name}/resolved as the viewer.
 func (a *ap) resolved(t *testing.T, name string) spec.Stream {
 	t.Helper()
-	code, body := a.as(m5aViewer, m5aViewerPW).get(t, "/api/v1/streams/"+name+"/resolved")
+	code, body := a.as(viewerUser, viewerPW).get(t, "/api/v1/streams/"+name+"/resolved")
 	require.Equal(t, http.StatusOK, code, "%s/resolved: %s", name, e2eShow(body))
 	var sp spec.Stream
 	require.NoError(t, json.Unmarshal(body, &sp), "%s", e2eShow(body))
@@ -1266,7 +1266,7 @@ func (a *ap) resolved(t *testing.T, name string) spec.Stream {
 // dvrOn is the DVR route's enabled of name.
 func (a *ap) dvrOn(t *testing.T, name string) bool {
 	t.Helper()
-	code, body := a.as(m5aViewer, m5aViewerPW).get(t, "/api/v1/streams/"+name+"/dvr")
+	code, body := a.as(viewerUser, viewerPW).get(t, "/api/v1/streams/"+name+"/dvr")
 	require.Equal(t, http.StatusOK, code, "%s/dvr: %s", name, e2eShow(body))
 	var in api.DVRInfo
 	require.NoError(t, json.Unmarshal(body, &in), "%s", e2eShow(body))
@@ -1277,7 +1277,7 @@ func (a *ap) dvrOn(t *testing.T, name string) bool {
 // the play token tok: 0 when it is a media playlist.
 func (a *ap) variants(t *testing.T, name, tok string) int {
 	t.Helper()
-	r := a.mediaGet(t, m64With(a.url(stream.OutHLS, name), tok))
+	r := a.mediaGet(t, sessWith(a.url(stream.OutHLS, name), tok))
 	require.Equal(t, http.StatusOK, r.code, "%s's HLS with a token: %s", name, e2eShow(r.body))
 	return bytes.Count(r.body, []byte("#EXT-X-STREAM-INF"))
 }
@@ -1308,7 +1308,7 @@ func TestAutopublishInheritance(t *testing.T) {
 		a.running(t, n)
 	}
 	tok := func(name string) string {
-		return m64Sign(t, apSecret, token.Play, name, time.Now().Add(time.Hour), "")
+		return sessSign(t, apSecret, token.Play, name, time.Now().Add(time.Hour), "")
 	}
 	for _, n := range names {
 		st := a.status(t, n)
@@ -1337,7 +1337,7 @@ func TestAutopublishInheritance(t *testing.T) {
 		if n == "s-out" {
 			continue
 		}
-		m64Listed(t, a.m5a, n)
+		sessListed(t, a.harness, n)
 		assert.Equal(t, http.StatusForbidden, a.mediaGet(t, a.url(stream.OutHLS, n)).code, "%s: HLS without a token", n)
 		assert.Equal(t, http.StatusForbidden, a.mediaGet(t, a.url(stream.OutDASH, n)).code, "%s: DASH without a token", n)
 		assert.Equal(t, http.StatusNotFound, a.mediaGet(t, a.url(stream.OutHTTPTS, n)).code, "%s: no HTTP-TS", n)
@@ -1346,24 +1346,24 @@ func TestAutopublishInheritance(t *testing.T) {
 			want = 0
 		}
 		assert.Equal(t, want, a.variants(t, n, tok(n)), "%s: the HLS variants", n)
-		assert.Equal(t, http.StatusOK, a.mediaGet(t, m64With(a.url(stream.OutDASH, n), tok(n))).code, "%s: DASH with a token", n)
+		assert.Equal(t, http.StatusOK, a.mediaGet(t, sessWith(a.url(stream.OutDASH, n), tok(n))).code, "%s: DASH with a token", n)
 	}
 	assert.Equal(t, http.StatusNotFound, a.mediaGet(t, a.url(stream.OutHLS, "s-out")).code, "s-out: no HLS")
-	cr := m5aWaitCap(t, "s-out's HTTP-TS", a.readSession(stream.OutHTTPTS, "s-out", 3*time.Second))
-	m5aAV(t, "s-out's HTTP-TS, without a token", cr.c, cr.err)
-	m5aUntil(t, m5aWait, func() bool {
-		return a.mediaGet(t, m64With(a.dvrURL("s-all"), tok("s-all"))).code == http.StatusOK
+	cr := waitCap(t, "s-out's HTTP-TS", a.readSession(stream.OutHTTPTS, "s-out", 3*time.Second))
+	avEpochs(t, "s-out's HTTP-TS, without a token", cr.c, cr.err)
+	pollUntil(t, serverWait, func() bool {
+		return a.mediaGet(t, sessWith(a.dvrURL("s-all"), tok("s-all"))).code == http.StatusOK
 	}, "s-all's archive plays with a token")
 	assert.Equal(t, http.StatusForbidden, a.mediaGet(t, a.dvrURL("s-all")).code, "s-all's archive without a token")
 	raw := a.fileText(t)
 	require.Contains(t, raw, apInheriting, "the config file holds the raw entries")
 
 	// The template edit: HTTP-TS on. s-all's HLS viewer stays.
-	viewer := m64OpenURL(t, a.m5a, m64HLS, m64With(a.url(stream.OutHLS, "s-all"), tok("s-all")), "ap-viewer")
+	viewer := openURL(t, a.harness, sessHLS, sessWith(a.url(stream.OutHLS, "s-all"), tok("s-all")), "ap-viewer")
 	viewer.started(t)
-	before := m64Wait(t, a.m5a, "?stream=s-all&output=hls", 1, m5aWait)
+	before := sessWait(t, a.harness, "?stream=s-all&output=hls", 1, serverWait)
 	text, etag := a.configText(t)
-	code, res := a.putConfig(t, m5aOnce(t, text, apTpl(false), apTpl(true)), etag)
+	code, res := a.putConfig(t, replaceOnce(t, text, apTpl(false), apTpl(true)), etag)
 	require.Equal(t, http.StatusOK, code)
 	applied := map[string]string{}
 	for _, o := range res.Streams {
@@ -1372,11 +1372,11 @@ func TestAutopublishInheritance(t *testing.T) {
 	assert.Equal(t, map[string]string{
 		"s-all": "outputs", "s-nodvr": "outputs", "s-out": "unchanged", "s-noladder": "outputs", "s-copy": "outputs",
 	}, applied, "the outcome of the template edit")
-	m5aUntil(t, m5aWait, func() bool {
-		return a.mediaGet(t, m64With(a.url(stream.OutHTTPTS, "s-all"), "")).code == http.StatusForbidden
+	pollUntil(t, serverWait, func() bool {
+		return a.mediaGet(t, sessWith(a.url(stream.OutHTTPTS, "s-all"), "")).code == http.StatusForbidden
 	}, "s-all's HTTP-TS is on, behind play_auth")
-	cr = m5aWaitCap(t, "s-all's HTTP-TS", apReadTS(m64With(a.url(stream.OutHTTPTS, "s-all"), tok("s-all")), 3*time.Second))
-	m5aAV(t, "s-all's HTTP-TS with a token", cr.c, cr.err)
+	cr = waitCap(t, "s-all's HTTP-TS", apReadTS(sessWith(a.url(stream.OutHTTPTS, "s-all"), tok("s-all")), 3*time.Second))
+	avEpochs(t, "s-all's HTTP-TS with a token", cr.c, cr.err)
 	// The viewer goes on: three more rounds of its playlist, variant and
 	// newest segment are answered after the edit, with media, and none
 	// is refused.
@@ -1386,7 +1386,7 @@ func TestAutopublishInheritance(t *testing.T) {
 		return viewer.codes[http.StatusOK], viewer.codes[http.StatusForbidden], viewer.n.Load()
 	}
 	ok0, _, n0 := answered()
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		select {
 		case <-viewer.done:
 			require.Fail(t, "s-all's HLS viewer ended", "%v", viewer.result())
@@ -1397,8 +1397,8 @@ func TestAutopublishInheritance(t *testing.T) {
 	}, "s-all's HLS viewer fetches on after the edit")
 	_, refused, _ := answered()
 	assert.Zero(t, refused, "s-all's HLS viewer was never refused")
-	after := m64List(t, a.m5a, "?stream=s-all&output=hls")
-	assert.Equal(t, m64IDs(before), m64IDs(after), "s-all's HLS viewer kept its session")
+	after := sessList(t, a.harness, "?stream=s-all&output=hls")
+	assert.Equal(t, sessIDs(before), sessIDs(after), "s-all's HLS viewer kept its session")
 	viewer.end()
 	assert.Contains(t, a.fileText(t), apInheriting, "the config file still holds the raw entries")
 }
@@ -1409,7 +1409,7 @@ func apReadTS(u string, d time.Duration) <-chan capResult {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		c, err := conform.ReadTS(ctx, u, conform.ReadOptions{Duration: d, Timeout: m5aRead})
+		c, err := conform.ReadTS(ctx, u, conform.ReadOptions{Duration: d, Timeout: readLimit})
 		ch <- capResult{c, err}
 	}()
 	return ch
@@ -1437,17 +1437,17 @@ func TestAutopublishNoLeak(t *testing.T) {
 	file := filepath.Join(root, "audit.jsonl")
 	a := apStart(t, apOpt{
 		debug: true, tokens: true, templates: apAuthed("cams"),
-		hooks: m63Hooks(root, m64FileTarget("audit", file, `["*", "session.*"]`)),
+		hooks: hookHooks(root, sessFileTarget("audit", file, `["*", "session.*"]`)),
 	})
 	hour := time.Now().Add(time.Hour)
 	good := apToken(t, "cams-cam1", hour, "APLEAKID")
-	bad := m64Sign(t, apForeign, token.Publish, "cams-cam1", hour, "")
+	bad := sessSign(t, apForeign, token.Publish, "cams-cam1", hour, "")
 	expired := apToken(t, "cams-cam3", time.Now().Add(-time.Minute), "")
 	const key = "APLEAKKEY0123456789"
 	start := time.Now()
 	p := a.publish(t, ffmpeg, apRTMP, "cams/cam1", good)
-	a.up(t, "cams-cam1", p, start, m5aWait)
-	m64Wait(t, a.m5a, "?direction=publish", 1, m5aWait)
+	a.up(t, "cams-cam1", p, start, serverWait)
+	sessWait(t, a.harness, "?direction=publish", 1, serverWait)
 	for _, proto := range []string{apRTMP, apSRTPub, apRTSPTCP} {
 		a.refusedOnce(t, ffmpeg, proto, "cams/cam2", bad, "cams-cam2", "invalid")
 	}
@@ -1455,13 +1455,13 @@ func TestAutopublishNoLeak(t *testing.T) {
 	a.refusedOnce(t, ffmpeg, apRTMP, "cams/"+key, "", "", "unknown")
 	a.refusedOnce(t, ffmpeg, apSRTPub, "keys/"+key, "", "", "unknown")
 	a.refusedOnce(t, ffmpeg, apRTSPTCP, "live/"+key, "", "", "unknown")
-	m5aUntil(t, m5aWait, func() bool {
-		evs, _ := m63FileEvents(file)
+	pollUntil(t, serverWait, func() bool {
+		evs, _ := fileEvents(file)
 		return slices.ContainsFunc(evs, func(ev events.Event) bool { return ev.Type == events.SessionStarted.Type() })
 	}, "the file target holds the publish session.started")
 
 	secrets := []string{
-		good, m64Sig(good), bad, m64Sig(bad), expired, m64Sig(expired), key, "?token=",
+		good, sessSig(good), bad, sessSig(bad), expired, sessSig(expired), key, "?token=",
 		filepath.Dir(a.path), e2eFixtures(), root,
 	}
 	leak := func(what, text string) {
@@ -1470,8 +1470,8 @@ func TestAutopublishNoLeak(t *testing.T) {
 			assert.NotContains(t, text, s, "%s", what)
 		}
 	}
-	eye := a.as(m5aViewer, m5aViewerPW)
-	for _, who := range []*m5a{a.m5a, eye} {
+	eye := a.as(viewerUser, viewerPW)
+	for _, who := range []*harness{a.harness, eye} {
 		for _, path := range []string{
 			"/api/v1/streams", "/api/v1/streams/cams-cam1/status", "/api/v1/streams/cams-cam1/resolved",
 			"/api/v1/sessions", "/api/v1/sessions?direction=publish", "/api/v1/config/status", "/metrics",
@@ -1481,7 +1481,7 @@ func TestAutopublishNoLeak(t *testing.T) {
 			leak(path+" as "+who.user, string(body))
 		}
 	}
-	recs := m64List(t, a.m5a, "?direction=publish")
+	recs := sessList(t, a.harness, "?direction=publish")
 	require.Len(t, recs, 1)
 	assert.Equal(t, "APLEAKID", recs[0].TokenID, "the token's ID is shown, not the token")
 	p.kill()
@@ -1504,7 +1504,7 @@ const (
 
 // apFLV is the tags of testdata/fixtures/h264_aac.flv.
 var apFLV = sync.OnceValues(func() ([]rtmp.FLVTag, error) {
-	b, err := os.ReadFile(m61Fixture("h264_aac.flv"))
+	b, err := os.ReadFile(fxFixture("h264_aac.flv"))
 	if err != nil {
 		return nil, err
 	}
@@ -1530,9 +1530,9 @@ func apPush(t *testing.T, u string) func() {
 	// The server frees a slot only after its accept returned, which may be
 	// after our Publish did, so a burst can still meet the cap: the
 	// listener then closes or resets the handshake, and the publish is
-	// tried again, 50 ms later, as an encoder would, until m5aWait.
+	// tried again, 50 ms later, as an encoder would, until serverWait.
 	var pc *rtmp.PublishConn
-	retryUntil := time.Now().Add(m5aWait)
+	retryUntil := time.Now().Add(serverWait)
 	for {
 		apHandshakes <- struct{}{}
 		pc, err = rtmp.Publish(ctx, u, rtmp.Config{WriteTimeout: 10 * time.Second})
@@ -1648,11 +1648,11 @@ func apListsSegment(hc *http.Client, u, ua string) bool {
 func TestAutopublishChurn(t *testing.T) {
 	a := apStart(t, apOpt{tokens: true, templates: apOpen("hls: true", apChurnNames)})
 	tr := &http.Transport{}
-	hc := &http.Client{Transport: tr, Timeout: m5aWait}
+	hc := &http.Client{Transport: tr, Timeout: serverWait}
 	defer tr.CloseIdleConnections()
 	// The baseline, once the server's own goroutines (and an idle API
 	// client) have settled.
-	m5aSleepUntil(time.Now().Add(time.Second))
+	sleepUntil(time.Now().Add(time.Second))
 	base := runtime.NumGoroutine()
 
 	sem := make(chan struct{}, apChurnAtOnce)
@@ -1668,7 +1668,7 @@ func TestAutopublishChurn(t *testing.T) {
 			if stop == nil {
 				return
 			}
-			deadline := time.Now().Add(m5aWait)
+			deadline := time.Now().Add(serverWait)
 			for !apListsSegment(hc, a.url(stream.OutHLS, name), "ap-churn-"+name) {
 				if !assert.True(t, time.Now().Before(deadline), "%s's HLS lists a segment", name) {
 					break
@@ -1686,20 +1686,20 @@ func TestAutopublishChurn(t *testing.T) {
 	tr.CloseIdleConnections()
 	assert.InDelta(t, apChurnNames, a.metric(t, "openstreamer_runtime_streams_created_total", "template", "cams"), 0)
 
-	m5aSleepUntil(last.Add(autopublish.IdleTimeout + time.Second))
+	sleepUntil(last.Add(autopublish.IdleTimeout + time.Second))
 	a.reapNow(time.Now())
-	m5aUntil(t, m5aWait, func() bool { return len(a.list(t).Runtime) == 0 }, "every runtime stream ended")
+	pollUntil(t, serverWait, func() bool { return len(a.list(t).Runtime) == 0 }, "every runtime stream ended")
 	assert.InDelta(t, apChurnNames, a.metric(t, "openstreamer_runtime_streams_ended_total", "template", "cams", "reason", stream.EndIdle), 0)
 	assert.Zero(t, a.metric(t, "openstreamer_runtime_streams", "template", "cams"))
 	assert.Zero(t, a.metric(t, "openstreamer_publish_sessions", "protocol", "rtmp"))
-	m5aUntil(t, m5aWait, func() bool { return len(m64List(t, a.m5a, "")) == 0 }, "every session ended")
+	pollUntil(t, serverWait, func() bool { return len(sessList(t, a.harness, "")) == 0 }, "every session ended")
 	for _, x := range a.scrape(t) {
 		if x.Name == "openstreamer_stream_sessions" {
 			assert.NotContains(t, x.Labels["stream"], "cams-", "a series of an ended runtime stream")
 		}
 	}
 	var n int
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		n = runtime.NumGoroutine()
 		return n <= base+5
 	}, "the goroutines return to the baseline %d (%d now)", base, &n)

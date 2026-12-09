@@ -43,26 +43,26 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
-// The M3b3 scenarios close the M3 matrix. TestM3Matrix fills the cells that
+// The M3b3 scenarios close the M3 matrix. TestOutputsMatrix fills the cells that
 // no earlier scenario covers, each read back with conform and with ffprobe
 // or ffmpeg: B-frames on the HTTP outputs, the slow consumer on HTTP-TS,
 // and all four scenarios on SRT. TestHLSFFmpegAcrossGap and
-// TestM3b3HLSAlignment run the live packager across a failover to a
-// video-only source and back; TestM3b3MediaMTXPull has MediaMTX pull our
-// HLS and SRT outputs; TestM3b3SRTFFmpeg has libsrt's ffmpeg decode our SRT
+// TestHLSAlignment run the live packager across a failover to a
+// video-only source and back; TestOutputsMediaMTXPull has MediaMTX pull our
+// HLS and SRT outputs; TestSRTOutputFFmpeg has libsrt's ffmpeg decode our SRT
 // output. The VLC-class clients are in vlc_test.go.
 
 const (
-	// m3b3SRTAddr and m3b3HTTPAddr are the fixed SRT and HTTP addresses
+	// srtAddr and httpAddr are the fixed SRT and HTTP addresses
 	// that the RTSP MediaMTX pulls its paths m3b3hls, m3b3hlsts and
 	// m3b3srt from (CI's step and the local container set
 	// MTX_PATHS_M3B3*_SOURCE to them).
-	m3b3SRTAddr  = "127.0.0.1:19363"
-	m3b3HTTPAddr = "127.0.0.1:19364"
-	// m3b3App is the app of every SRT stream ID: live/<name>.
-	m3b3App = "live"
-	// m3b3Read bounds every read's set-up and every wait for the next data.
-	m3b3Read = 15 * time.Second
+	srtAddr  = "127.0.0.1:19363"
+	httpAddr = "127.0.0.1:19364"
+	// tsOutApp is the app of every SRT stream ID: live/<name>.
+	tsOutApp = "live"
+	// tsOutRead bounds every read's set-up and every wait for the next data.
+	tsOutRead = 15 * time.Second
 	// The TS PIDs of tsstream's tracks 0 (video) and 1 (audio).
 	videoPID = 256
 	audioPID = 257
@@ -117,7 +117,7 @@ func audioOnlyClip(t *testing.T, ffmpeg string, passes int) string {
 
 // liveRun starts a run over inputs (open as in runOptions) with a live
 // packager on the real clock, subscribed before the first write.
-func liveRun(t *testing.T, inputs []string, open func(ctx context.Context, u string) (ingest.Reader, error)) (*m2aRun, *live.Packager) {
+func liveRun(t *testing.T, inputs []string, open func(ctx context.Context, u string) (ingest.Reader, error)) (*pipelineRun, *live.Packager) {
 	t.Helper()
 	var p *live.Packager
 	done := make(chan struct{})
@@ -181,7 +181,7 @@ func serveHTTP(t *testing.T, addr string, hubs map[string]*hub.Hub, packs map[st
 		p, ok := packs[name]
 		return p, ok
 	}))
-	srv := &httptest.Server{Listener: l, Config: &http.Server{Handler: mux, ReadHeaderTimeout: m3b3Read}}
+	srv := &httptest.Server{Listener: l, Config: &http.Server{Handler: mux, ReadHeaderTimeout: tsOutRead}}
 	srv.Start()
 	t.Cleanup(func() {
 		srv.CloseClientConnections()
@@ -215,7 +215,7 @@ func serveSRT(t *testing.T, addr string, opt srtout.Options, hubs map[string]*hu
 		select {
 		case err := <-served:
 			assert.ErrorIs(t, err, srtout.ErrServerClosed)
-		case <-time.After(m3b3Read):
+		case <-time.After(tsOutRead):
 			t.Error("Serve did not return after Close")
 		}
 	})
@@ -224,7 +224,7 @@ func serveSRT(t *testing.T, addr string, opt srtout.Options, hubs map[string]*hu
 
 // url is the SRT URL of the stream s, with the plain stream ID.
 func (o *srtOut) url() string {
-	return "srt://" + o.addr + "?streamid=" + m3b3App + "/s"
+	return "srt://" + o.addr + "?streamid=" + tsOutApp + "/s"
 }
 
 // readTS reads u with conform.ReadTS until the end of the stream, in the
@@ -234,7 +234,7 @@ func readTS(u string) <-chan capResult {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		c, err := conform.ReadTS(ctx, u, conform.ReadOptions{Timeout: m3b3Read})
+		c, err := conform.ReadTS(ctx, u, conform.ReadOptions{Timeout: tsOutRead})
 		ch <- capResult{c, err}
 	}()
 	return ch
@@ -253,7 +253,7 @@ func rawSRT(addr, streamID string) <-chan rawResult {
 	go func() {
 		cfg := srt.DefaultConfig()
 		cfg.StreamId = streamID
-		cfg.ConnectionTimeout = m3b3Read
+		cfg.ConnectionTimeout = tsOutRead
 		c, err := srt.Dial("srt", addr, cfg)
 		if err != nil {
 			ch <- rawResult{err: err}
@@ -312,7 +312,7 @@ func waitRawResult(t *testing.T, ch <-chan rawResult) []byte {
 		require.NoError(t, r.err)
 		require.NotEmpty(t, r.b)
 		return r.b
-	case <-time.After(runLimit + m3b3Read):
+	case <-time.After(runLimit + tsOutRead):
 		t.Fatal("the raw read did not end")
 		return nil
 	}
@@ -325,9 +325,9 @@ func conformBytes(t *testing.T, b []byte) conform.Capture {
 		_, _ = w.Write(b)
 	}))
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), m3b3Read)
+	ctx, cancel := context.WithTimeout(context.Background(), tsOutRead)
 	defer cancel()
-	c, err := conform.ReadTS(ctx, srv.URL+"/s.ts", conform.ReadOptions{Timeout: m3b3Read})
+	c, err := conform.ReadTS(ctx, srv.URL+"/s.ts", conform.ReadOptions{Timeout: tsOutRead})
 	require.NoError(t, err)
 	return c
 }
@@ -771,7 +771,7 @@ func hubTimes(frames []media.Frame) []probeTime {
 	return out
 }
 
-// probeBase packages and serves the fixture name as TestM3aFFprobe does,
+// probeBase packages and serves the fixture name as TestPackagerFFprobe does,
 // for ffprobe, until the test ends, and returns the stream's base URL.
 func probeBase(t *testing.T, name string) string {
 	t.Helper()
@@ -786,7 +786,7 @@ func probeBase(t *testing.T, name string) string {
 	return serve(t, p, fd)
 }
 
-// TestM3Matrix fills the M3 matrix cells that no earlier scenario covers
+// TestOutputsMatrix fills the M3 matrix cells that no earlier scenario covers
 // (the audit is in the M3b3 report): each output read back with conform,
 // and with ffprobe or ffmpeg.
 //
@@ -821,7 +821,7 @@ func probeBase(t *testing.T, name string) string {
 // outruns their paced writers (srtout's token bucket), not because of the
 // network: an SRT link slower than the stream ends the viewer as stalled
 // instead (TestSRTStalledReceiverEnded).
-func TestM3Matrix(t *testing.T) {
+func TestOutputsMatrix(t *testing.T) {
 	t.Parallel()
 	// One conform read of the four HTTP outputs and one packaging for
 	// ffprobe serve the four b-frames cells.
@@ -853,7 +853,7 @@ func TestM3Matrix(t *testing.T) {
 		})
 	}
 	t.Run("http-ts/slow-consumer", func(t *testing.T) {
-		testHTTPTSSlowConsumer(t, func(t *testing.T) *m2aRun {
+		testHTTPTSSlowConsumer(t, func(t *testing.T) *pipelineRun {
 			t.Helper()
 			clip := loopClip(t, testpeer.Require(t, "ffmpeg"), "h264_aac.ts", 3, 0)
 			return startRun(t, runOptions{inputs: []string{fileURL(clip, "")}})
@@ -863,7 +863,7 @@ func TestM3Matrix(t *testing.T) {
 		t.Parallel()
 		for _, tc := range srtSteadyClips {
 			t.Run(tc.name, func(t *testing.T) {
-				testSRTSteady(t, func(t *testing.T) *m2aRun {
+				testSRTSteady(t, func(t *testing.T) *pipelineRun {
 					t.Helper()
 					clip := loopClip(t, testpeer.Require(t, "ffmpeg"), tc.name, 2, 0)
 					return startRun(t, runOptions{inputs: []string{fileURL(clip, "")}})
@@ -879,7 +879,7 @@ func TestM3Matrix(t *testing.T) {
 
 // testHTTPTSSlowConsumer runs the http-ts/slow-consumer cell on the run
 // that start starts: a single-epoch stream of about 18 s.
-func testHTTPTSSlowConsumer(t *testing.T, start func(t *testing.T) *m2aRun) {
+func testHTTPTSSlowConsumer(t *testing.T, start func(t *testing.T) *pipelineRun) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	r := start(t)
@@ -922,7 +922,7 @@ var srtSteadyClips = []struct {
 // testSRTSteady runs the srt/steady-state cell on the run that start
 // starts, a single-epoch stream with AAC audio and video in codec video,
 // which ffprobe lists as probe.
-func testSRTSteady(t *testing.T, start func(t *testing.T) *m2aRun, video media.Codec, probe []string) {
+func testSRTSteady(t *testing.T, start func(t *testing.T) *pipelineRun, video media.Codec, probe []string) {
 	t.Parallel()
 	ffprobe := testpeer.Require(t, "ffprobe", "srt")
 	r := start(t)
@@ -941,7 +941,7 @@ func testSRTSteady(t *testing.T, start func(t *testing.T) *m2aRun, video media.C
 	pr := <-probeCh
 	require.NoError(t, pr.err)
 	assert.ElementsMatch(t, probe, pr.v)
-	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, m3b3Read, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, tsOutRead, 10*time.Millisecond)
 	st := o.srv.Stats()
 	assert.Zero(t, st.Resyncs)
 	assert.Zero(t, st.EndedStalled)
@@ -968,7 +968,7 @@ func testSRTEpochChange(t *testing.T) {
 	ffmpeg := testpeer.FFmpegSRT(t)
 	// ffmpeg decodes 15 s of stream: the 12 s primary and 3 s of the 6 s
 	// backup. libsrt reports a sender's end of stream as an I/O error,
-	// which -xerror makes fatal (TestM3b3SRTFFmpeg). An output's -t waits
+	// which -xerror makes fatal (TestSRTOutputFFmpeg). An output's -t waits
 	// for every stream of the output to reach it, so the audio of the
 	// video-only row has an output of its own, which ends before the
 	// failover.
@@ -999,7 +999,7 @@ func testSRTEpochChange(t *testing.T) {
 			assert.Equal(t, []int{320, 640}, widths(c.Frames))
 			f.requireExited(t)
 			assert.Empty(t, f.stderr.String(), "ffmpeg stderr")
-			require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, m3b3Read, 10*time.Millisecond)
+			require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, tsOutRead, 10*time.Millisecond)
 			st := o.srv.Stats()
 			assert.Zero(t, st.EndedCodecChange)
 			assert.Zero(t, st.Resyncs)
@@ -1027,8 +1027,8 @@ func testSRTSlowConsumer(t *testing.T) {
 	})
 	waitAV(t, h)
 	capCh := readTS(o.url())
-	rawCh := rawSRT(o.addr, m3b3App+"/s")
-	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 2 }, m3b3Read, 5*time.Millisecond, "two receivers")
+	rawCh := rawSRT(o.addr, tsOutApp+"/s")
+	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 2 }, tsOutRead, 5*time.Millisecond, "two receivers")
 	close(ready)
 
 	select {
@@ -1039,7 +1039,7 @@ func testSRTSlowConsumer(t *testing.T) {
 	<-tap.done
 	c := waitCapture(t, capCh)
 	raw := waitRawResult(t, rawCh)
-	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, m3b3Read, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, tsOutRead, 10*time.Millisecond)
 	st := o.srv.Stats()
 	assert.Empty(t, c.Violations)
 	require.Positive(t, st.Resyncs, "the receivers lost frames")
@@ -1098,7 +1098,7 @@ func testPushOutFFprobe(t *testing.T) {
 		s, err := probeStreams(ctx, ffprobe, u)
 		streams = s
 		return err == nil && len(s) == 2
-	}, m3b1MTXReady, 100*time.Millisecond, "ffprobe reads the push target")
+	}, outMTXReady, 100*time.Millisecond, "ffprobe reads the push target")
 	assert.ElementsMatch(t, []string{"video:h264", "audio:aac"}, streams)
 	ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 	defer cancel()
@@ -1126,14 +1126,14 @@ func testPushOutFFprobe(t *testing.T) {
 // video-only 640x360), then h264_aac.ts looped av times, one input after
 // the other (two failovers, three epochs), and serves the HTTP outputs as
 // stream s. It returns the origin.
-func gapSource(t *testing.T, ffmpeg string, av int) (*m2aRun, *live.Packager, string) {
+func gapSource(t *testing.T, ffmpeg string, av int) (*pipelineRun, *live.Packager, string) {
 	t.Helper()
 	return failoverSource(t, ffmpeg, "h264_640.ts", 3, av)
 }
 
 // failoverSource is gapSource with mid, looped midPasses times, between
 // the two runs of h264_aac.ts.
-func failoverSource(t *testing.T, ffmpeg, mid string, midPasses, av int) (*m2aRun, *live.Packager, string) {
+func failoverSource(t *testing.T, ffmpeg, mid string, midPasses, av int) (*pipelineRun, *live.Packager, string) {
 	t.Helper()
 	inputs := []string{
 		fileURL(loopClip(t, ffmpeg, "h264_aac.ts", 2, 0), ""),
@@ -1275,7 +1275,7 @@ type hlsEntry struct {
 	disc, gap   bool
 }
 
-// TestM3b3HLSAlignment runs gapSource (12 s of A/V, 6 s of video only, 18 s
+// TestHLSAlignment runs gapSource (12 s of A/V, 6 s of video only, 18 s
 // of A/V; a 6-segment window, so the gaps slide out of it) and refreshes
 // the HLS fMP4 playlists every 200 ms until EXT-X-ENDLIST. At every refresh
 // taken while the packager's window did not change, the renditions have
@@ -1284,7 +1284,7 @@ type hlsEntry struct {
 // 8216 section 6.2.1); the audio rendition lists gap entries during the
 // stretch, which answer 404, and none once the window has slid past them.
 // conform.ReadHLS, polling with AlignedSequences, reads the stream clean.
-func TestM3b3HLSAlignment(t *testing.T) {
+func TestHLSAlignment(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	r, p, origin := gapSource(t, ffmpeg, 3)
@@ -1297,7 +1297,7 @@ func TestM3b3HLSAlignment(t *testing.T) {
 		// A polling read stops at EXT-X-ENDLIST or once Duration is
 		// captured, so Duration is longer than the stream.
 		c, err := conform.ReadHLS(ctx, base+"master.m3u8",
-			conform.ReadOptions{AlignedSequences: true, Timeout: m3b3Read, Duration: runLimit})
+			conform.ReadOptions{AlignedSequences: true, Timeout: tsOutRead, Duration: runLimit})
 		capCh <- capResult{c, err}
 	}()
 	go r.wait() // closes the hub at the source's end, which ends the playlists
@@ -1392,12 +1392,12 @@ func TestM3b3HLSAlignment(t *testing.T) {
 		assert.Empty(t, res.c.Violations)
 		assert.Positive(t, res.c.HLSGaps)
 		t.Logf("conform: %d frames %s, %d gap entries", len(res.c.Frames), kindCounts(res.c.Frames), res.c.HLSGaps)
-	case <-time.After(m3b3Read):
+	case <-time.After(tsOutRead):
 		t.Fatal("conform.ReadHLS did not end")
 	}
 }
 
-// TestM3b3MediaMTXPull has MediaMTX pull, on demand, our HLS fMP4 (path
+// TestOutputsMediaMTXPull has MediaMTX pull, on demand, our HLS fMP4 (path
 // m3b3hls), HLS TS (m3b3hlsts) and SRT (m3b3srt) outputs of h264_aac.ts
 // looped four times, from the fixed ports 19364 (HTTP) and 19363 (SRT), and
 // our RTSP pull read each path over TCP: one epoch of violation-free frames
@@ -1406,7 +1406,7 @@ func TestM3b3HLSAlignment(t *testing.T) {
 // warmed with a throwaway reader and joined 1 s later (settleRTSP); an HLS
 // path is warmed 1 s after a segment is listed, and an HLS row whose read
 // MediaMTX still ends runs once more (the retry is logged).
-func TestM3b3MediaMTXPull(t *testing.T) {
+func TestOutputsMediaMTXPull(t *testing.T) {
 	t.Parallel()
 	mtx := testpeer.MediaMTXPull(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
@@ -1447,7 +1447,7 @@ func TestM3b3MediaMTXPull(t *testing.T) {
 // still hold exactly.
 const mtxPullStartOffset = 3600 + 14400
 
-// mediaMTXPullRow runs one row of TestM3b3MediaMTXPull. When mayRetry is
+// mediaMTXPullRow runs one row of TestOutputsMediaMTXPull. When mayRetry is
 // set and MediaMTX ended our read (unexpected EOF, its source stopped), it
 // returns true without checking.
 func mediaMTXPullRow(t *testing.T, mtx, ffmpeg, path string, mayRetry bool) (retry bool) {
@@ -1455,8 +1455,8 @@ func mediaMTXPullRow(t *testing.T, mtx, ffmpeg, path string, mayRetry bool) (ret
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 4, 0)
 	src, p := liveRun(t, []string{fileURL(clip, "")}, nil)
 	hubs := map[string]*hub.Hub{"m3b3": src.h, "m3b3srt": src.h}
-	serveHTTP(t, m3b3HTTPAddr, hubs, map[string]*live.Packager{"m3b3": p}, 0, nil)
-	o := serveSRT(t, m3b3SRTAddr, srtout.Options{}, hubs)
+	serveHTTP(t, httpAddr, hubs, map[string]*live.Packager{"m3b3": p}, 0, nil)
+	o := serveSRT(t, srtAddr, srtout.Options{}, hubs)
 	waitAV(t, src.h)
 	if path != "m3b3srt" {
 		// MediaMTX's HLS client (gohlslib) treats a reload that finds no
@@ -1499,14 +1499,14 @@ const (
 	srtEOFLine61 = "Error retrieving a packet from demuxer: Input/output error"
 )
 
-// TestM3b3SRTFFmpeg has ffmpeg with libsrt, an SRT receiver independent of
+// TestSRTOutputFFmpeg has ffmpeg with libsrt, an SRT receiver independent of
 // gosrt, read our SRT output of h264_aac.ts looped twice (12 s) with the
 // plain stream ID, twice at once: with -xerror -v error for 10 s of stream,
 // it exits 0 and writes nothing to stderr; with -v error until the stream
 // ends, it exits 0 and its stderr is the end-of-stream line alone
 // (srtEOFLine, followed by srtEOFLine61 on ffmpeg 6.1), which -xerror would
 // make fatal.
-func TestM3b3SRTFFmpeg(t *testing.T) {
+func TestSRTOutputFFmpeg(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.FFmpegSRT(t)
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 2, 0)
@@ -1528,7 +1528,7 @@ func TestM3b3SRTFFmpeg(t *testing.T) {
 	if len(lines) == 2 {
 		assert.Contains(t, lines[1], srtEOFLine61)
 	}
-	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, m3b3Read, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 0 }, tsOutRead, 10*time.Millisecond)
 	st := o.srv.Stats()
 	assert.Equal(t, uint64(1), st.EndedHubClosed, "the second receiver read to the end")
 	assert.Zero(t, st.Resyncs)

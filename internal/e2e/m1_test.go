@@ -81,7 +81,7 @@ func counts(frames []media.Frame) map[epochTrack]int {
 	return out
 }
 
-// TestM1Fixtures checks every fixture and the exact number of frames each
+// TestCoreFixtures checks every fixture and the exact number of frames each
 // track delivers in each epoch, so a missing track or a lost GOP fails.
 //
 // Where the counts fall short of the demuxed frames (track 0 is video,
@@ -93,7 +93,7 @@ func counts(frames []media.Frame) map[epochTrack]int {
 //     and the continuity check drops the PES still being assembled, the
 //     first clip's last video frame (M2 counts this loss).
 //   - midgop drops audio before the first keyframe.
-func TestM1Fixtures(t *testing.T) {
+func TestCoreFixtures(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		want map[epochTrack]int
@@ -114,7 +114,7 @@ func TestM1Fixtures(t *testing.T) {
 	}
 }
 
-func TestM1LoopEpochs(t *testing.T) {
+func TestCoreLoopEpochs(t *testing.T) {
 	got := delivered(t, "h264_aac_loop.ts")
 	assert.Equal(t, []uint32{1, 2}, epochs(got))
 	var last int64
@@ -124,12 +124,12 @@ func TestM1LoopEpochs(t *testing.T) {
 	assert.Less(t, last, int64(13*media.ClockRate))
 }
 
-func TestM1ConfigChangeEpochs(t *testing.T) {
+func TestCoreConfigChangeEpochs(t *testing.T) {
 	got := delivered(t, "h264_aac_then_640.ts")
 	assert.Equal(t, []uint32{1, 2}, epochs(got))
 }
 
-func TestM1WrapStartsAtZero(t *testing.T) {
+func TestCoreWrapStartsAtZero(t *testing.T) {
 	got := delivered(t, "h264_aacmono_wrap.ts")
 	require.NotEmpty(t, got)
 	first, last := int64(1<<62), int64(0)
@@ -141,7 +141,7 @@ func TestM1WrapStartsAtZero(t *testing.T) {
 	assert.Less(t, last, int64(7*media.ClockRate))
 }
 
-func TestM1SlowConsumer(t *testing.T) {
+func TestCoreSlowConsumer(t *testing.T) {
 	frames := timed(t, "h264_aac_loop.ts")
 	h := hub.New(hub.Options{})
 	sub := h.Subscribe("slow", 8)

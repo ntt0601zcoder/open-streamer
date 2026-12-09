@@ -31,15 +31,15 @@ import (
 // frames it read back to the hub's to prove every resume is a keyframe.
 
 const (
-	// m3b2App is the play app of every scenario: players read live/<name>.
-	m3b2App = "live"
-	// m3b2Read bounds the RTSP set-up and every wait for the next packet: it
+	// rtspOutApp is the play app of every scenario: players read live/<name>.
+	rtspOutApp = "live"
+	// rtspOutRead bounds the RTSP set-up and every wait for the next packet: it
 	// covers a failover's gap and a throttled player's pause.
-	m3b2Read = 15 * time.Second
-	// m3b2PullAddr is the play address that the RTSP MediaMTX pulls its
+	rtspOutRead = 15 * time.Second
+	// rtspOutPullAddr is the play address that the RTSP MediaMTX pulls its
 	// paths m3b2pull and m3b2pullhevc from (CI's step and the local
 	// container set MTX_PATHS_M3B2PULL*_SOURCE to it).
-	m3b2PullAddr = "127.0.0.1:19362"
+	rtspOutPullAddr = "127.0.0.1:19362"
 )
 
 // rtspOut is an RTSP play output on its own listener, with UDP on
@@ -56,7 +56,7 @@ func serveRTSP(t *testing.T, addr string, opt rtspplay.Options, hubs map[string]
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
-	opt.App = m3b2App
+	opt.App = rtspOutApp
 	opt.Server.UDPHost = "127.0.0.1"
 	srv := rtspplay.New(func(name string) (*hub.Hub, bool) {
 		h, ok := hubs[name]
@@ -71,16 +71,16 @@ func serveRTSP(t *testing.T, addr string, opt rtspplay.Options, hubs map[string]
 		select {
 		case err := <-served:
 			assert.ErrorIs(t, err, rtsp.ErrServerClosed)
-		case <-time.After(m3b2Read):
+		case <-time.After(rtspOutRead):
 			t.Error("Serve did not return after Close")
 		}
 	})
-	require.Eventually(t, func() bool { return srv.UDPPorts()[0] != 0 }, m3b2Read, time.Millisecond, "UDP pair bound")
+	require.Eventually(t, func() bool { return srv.UDPPorts()[0] != 0 }, rtspOutRead, time.Millisecond, "UDP pair bound")
 	return &rtspOut{srv: srv, addr: l.Addr().String()}
 }
 
 // url is the play URL of the stream s.
-func (o *rtspOut) url() string { return "rtsp://" + o.addr + "/" + m3b2App + "/s" }
+func (o *rtspOut) url() string { return "rtsp://" + o.addr + "/" + rtspOutApp + "/s" }
 
 // waitAV waits until the hub is live with a video and an audio track, so
 // that DESCRIBE lists both at once.
@@ -97,7 +97,7 @@ func readRTSP(u string) <-chan capResult {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 		defer cancel()
-		c, err := conform.ReadRTSP(ctx, u, conform.ReadOptions{Timeout: m3b2Read})
+		c, err := conform.ReadRTSP(ctx, u, conform.ReadOptions{Timeout: rtspOutRead})
 		ch <- capResult{c, err}
 	}()
 	return ch
@@ -105,7 +105,7 @@ func readRTSP(u string) <-chan capResult {
 
 // pullRTSP reads u with our RTSP pull input in a pipeline of its own, until
 // src has ended and the play output's session with it has ended.
-func pullRTSP(t *testing.T, src *m2aRun, u string) (*m2aRun, *readerLog) {
+func pullRTSP(t *testing.T, src *pipelineRun, u string) (*pipelineRun, *readerLog) {
 	t.Helper()
 	ended := make(chan struct{})
 	rl := &readerLog{}
@@ -355,7 +355,7 @@ func aacChannelConfig(asc []byte) int {
 // session and closing it at once.
 func describe(t *testing.T, u string) (rtsp.Description, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), m3b2Read)
+	ctx, cancel := context.WithTimeout(context.Background(), rtspOutRead)
 	defer cancel()
 	c, err := rtsp.Dial(ctx, u, rtsp.Config{})
 	if err != nil {
@@ -366,13 +366,13 @@ func describe(t *testing.T, u string) (rtsp.Description, error) {
 	return d, nil
 }
 
-// TestM3b2SteadyState plays h264_aac.ts and h265_aac51.ts, looped twice,
+// TestRTSPPlaySteadyState plays h264_aac.ts and h265_aac51.ts, looped twice,
 // from the RTSP play output: conform.ReadRTSP reads one clean epoch over
 // TCP and over UDP, each exactly the hub's frames from the keyframe it
 // joined at (the cached one over TCP, the next live one over UDP) with no
 // RTP packet lost; ffprobe sees both streams; our RTSP pull input reads one
 // clean epoch with no A/V correction and no offset jump.
-func TestM3b2SteadyState(t *testing.T) {
+func TestRTSPPlaySteadyState(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	ffprobe := testpeer.Require(t, "ffprobe")
@@ -437,7 +437,7 @@ func TestM3b2SteadyState(t *testing.T) {
 	}
 }
 
-// TestM3b2EpochChange fails over from h264_aac.ts (looped twice) to
+// TestRTSPPlayEpochChange fails over from h264_aac.ts (looped twice) to
 // h264_aac_640.ts (a new resolution, audio kept), to the video-only
 // h264_640.ts (the audio track disappears, the session goes on with video)
 // and to h265_aac51.ts (a codec change). Within a codec, conform.ReadRTSP
@@ -447,7 +447,7 @@ func TestM3b2SteadyState(t *testing.T) {
 // session with a BYE per track after the last H.264 frame; a fresh
 // DESCRIBE then lists H.265 and the 5.1 AAC, and a new ReadRTSP reads the
 // H.265 epoch clean.
-func TestM3b2EpochChange(t *testing.T) {
+func TestRTSPPlayEpochChange(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	for _, tc := range []struct {
@@ -509,16 +509,16 @@ func TestM3b2EpochChange(t *testing.T) {
 	}
 }
 
-// codecChange runs the codec-change row of TestM3b2EpochChange: capCh is a
+// codecChange runs the codec-change row of TestRTSPPlayEpochChange: capCh is a
 // ReadRTSP of the stream from before the failover.
-func codecChange(t *testing.T, r *m2aRun, o *rtspOut, capCh <-chan capResult) {
+func codecChange(t *testing.T, r *pipelineRun, o *rtspOut, capCh <-chan capResult) {
 	t.Helper()
 	c := waitCapture(t, capCh)
 	assert.Empty(t, c.Violations)
 	assert.Equal(t, []uint32{1}, epochs(c.Frames))
 	assert.Zero(t, c.RTPLost)
 	assertCodecs(t, c.Frames, media.CodecH264, media.CodecAAC)
-	require.Eventually(t, func() bool { return o.srv.Stats().EndedCodecChange == 1 }, m3b2Read, time.Millisecond,
+	require.Eventually(t, func() bool { return o.srv.Stats().EndedCodecChange == 1 }, rtspOutRead, time.Millisecond,
 		"the session ended for the codec change")
 
 	var desc rtsp.Description
@@ -530,7 +530,7 @@ func codecChange(t *testing.T, r *m2aRun, o *rtspOut, capCh <-chan capResult) {
 		desc = d
 		v, a := d.Media[0], d.Media[1]
 		return v.Codec == rtsp.CodecH265 && a.Codec == rtsp.CodecAAC && a.AAC != nil && aacChannelConfig(a.AAC.Config) == 6
-	}, m3b2Read, 20*time.Millisecond, "a fresh DESCRIBE lists H.265 and 5.1 AAC")
+	}, rtspOutRead, 20*time.Millisecond, "a fresh DESCRIBE lists H.265 and 5.1 AAC")
 	hevcCh := readRTSP(o.url())
 
 	r.check(t, []uint32{1, 2})
@@ -558,7 +558,7 @@ func codecChange(t *testing.T, r *m2aRun, o *rtspOut, capCh <-chan capResult) {
 		kindCounts(c.Frames), len(desc.Media), kindCounts(h.Frames), st)
 }
 
-// TestM3b2SlowConsumer plays h264_aac.ts, looped three times, to a normal
+// TestRTSPPlaySlowConsumer plays h264_aac.ts, looped three times, to a normal
 // TCP player and, through slowProxy, to a throttled one that stops reading
 // for 4 s once 150 KiB have been relayed, about 3 s in (so after its first
 // GOP, audio included, has been read), with session queues of the cached
@@ -568,7 +568,7 @@ func codecChange(t *testing.T, r *m2aRun, o *rtspOut, capCh <-chan capResult) {
 // one capture epoch (the parameter sets did not change) and with no RTP
 // packet missing (dropped frames consume no sequence numbers). The normal
 // player receives exactly the hub's frames.
-func TestM3b2SlowConsumer(t *testing.T) {
+func TestRTSPPlaySlowConsumer(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 3, 0)
@@ -578,12 +578,12 @@ func TestM3b2SlowConsumer(t *testing.T) {
 	waitAV(t, r.h)
 	normalCh := readRTSP(o.url())
 	proxy := slowProxy(t, o.addr, 150<<10, 4*time.Second)
-	slowCh := readRTSP("rtsp://" + proxy + "/" + m3b2App + "/s")
+	slowCh := readRTSP("rtsp://" + proxy + "/" + rtspOutApp + "/s")
 
 	r.check(t, []uint32{1})
 	normal := waitCapture(t, normalCh)
 	slow := waitCapture(t, slowCh)
-	require.Eventually(t, func() bool { return o.srv.Stats().EndedHubClosed == 2 }, m3b2Read, time.Millisecond,
+	require.Eventually(t, func() bool { return o.srv.Stats().EndedHubClosed == 2 }, rtspOutRead, time.Millisecond,
 		"both players read to the end")
 	st := o.srv.Stats()
 	assert.Empty(t, normal.Violations)
@@ -604,7 +604,7 @@ func TestM3b2SlowConsumer(t *testing.T) {
 		kindCounts(r.col.frames), kindCounts(normal.Frames), kindCounts(slow.Frames), jumps, st)
 }
 
-// TestM3b2BFrames plays h264_pyramid.ts (a B-pyramid, decode delay 3) to
+// TestRTSPPlayBFrames plays h264_pyramid.ts (a B-pyramid, decode delay 3) to
 // ffprobe over TCP: the video stream's time base is 1/90000 (the RTP
 // clock), and from the first keyframe ffprobe receives on, every packet's
 // pts equals the hub frame's PTS exactly, up to one offset (libavformat
@@ -613,7 +613,7 @@ func TestM3b2SlowConsumer(t *testing.T) {
 // ffprobe's dts is libavformat's estimate (absent for the first packets):
 // only checked increasing and at most the pts where present.
 // conform.ReadRTSP, a second player, reads exactly the hub's frames, clean.
-func TestM3b2BFrames(t *testing.T) {
+func TestRTSPPlayBFrames(t *testing.T) {
 	t.Parallel()
 	ffprobe := testpeer.Require(t, "ffprobe")
 	r := startRun(t, runOptions{inputs: []string{fixtureFile(t, "h264_pyramid.ts")}})
@@ -684,13 +684,13 @@ func TestM3b2BFrames(t *testing.T) {
 		kindCounts(r.col.frames), len(pr.pkts), j0, pkts[0].hasPTS, off, withDTS, k, reordered, kindCounts(c.Frames))
 }
 
-// TestM3b2MediaMTXPull has MediaMTX pull our RTSP play output on demand,
+// TestRTSPPlayMediaMTXPull has MediaMTX pull our RTSP play output on demand,
 // over TCP, for H.264+AAC (path m3b2pull) and H.265+AAC (m3b2pullhevc), and
 // our RTSP pull read it from MediaMTX over TCP: one epoch of
 // violation-free frames with no offset jump. Each path is warmed with a
 // throwaway reader and joined 1 s later, once the relay's sender-report
-// mapping has settled (as TestM2cRTSPMediaMTXH264 does).
-func TestM3b2MediaMTXPull(t *testing.T) {
+// mapping has settled (as TestRTSPMediaMTXH264 does).
+func TestRTSPPlayMediaMTXPull(t *testing.T) {
 	t.Parallel()
 	mtx := testpeer.MediaMTXPull(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
@@ -706,7 +706,7 @@ func TestM3b2MediaMTXPull(t *testing.T) {
 		t.Run(row.path, func(t *testing.T) {
 			clip := loopClip(t, ffmpeg, row.fixture, 4, 0)
 			src := startRun(t, runOptions{inputs: []string{fileURL(clip, "")}})
-			o := serveRTSP(t, m3b2PullAddr, rtspplay.Options{}, map[string]*hub.Hub{row.path: src.h})
+			o := serveRTSP(t, rtspOutPullAddr, rtspplay.Options{}, map[string]*hub.Hub{row.path: src.h})
 			waitAV(t, src.h)
 			u := "rtsp://" + mtx + "/" + row.path + "?transport=tcp"
 			settleRTSP(t, u)

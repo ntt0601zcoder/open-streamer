@@ -37,12 +37,12 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
-// m3aT0 is the fake wallclock every epoch is anchored at.
-var m3aT0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+// packT0 is the fake wallclock every epoch is anchored at.
+var packT0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 const (
-	m3aWindow = 100     // holds every segment of every fixture
-	bigQueue  = 1 << 16 // holds a whole clip
+	packWindow = 100     // holds every segment of every fixture
+	bigQueue   = 1 << 16 // holds a whole clip
 )
 
 // fakeClock is a settable wallclock safe for concurrent use.
@@ -173,7 +173,7 @@ func packFeed(t *testing.T, fd feed, now func() time.Time) (*live.Packager, []me
 	h := hub.New(hub.Options{})
 	sub := h.Subscribe("packager", bigQueue)
 	tap := h.Subscribe("tap", bigQueue)
-	p := live.NewPackager(h, live.Options{Window: m3aWindow, Now: now})
+	p := live.NewPackager(h, live.Options{Window: packWindow, Now: now})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -206,7 +206,7 @@ func advance(t *testing.T, p *live.Packager, clk *fakeClock) time.Duration {
 			end = w
 		}
 	}
-	content := end.Sub(m3aT0)
+	content := end.Sub(packT0)
 	clk.Set(end.Add(time.Second))
 	s = p.Snapshot()
 	require.Len(t, s.Segments, s.Listed, "every segment is listed")
@@ -353,7 +353,7 @@ func assertComplete(t *testing.T, caps map[string]conform.Capture, written []med
 func pipelineScenario(t *testing.T, data []byte) (*live.Packager, string, map[string]conform.Capture) {
 	t.Helper()
 	start := time.Now()
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	fd := pipelineFeed(data, clk.Now)
 	p, written := packFeed(t, fd, clk.Now)
 	content := advance(t, p, clk)
@@ -420,7 +420,7 @@ func mpd(t *testing.T, base string) dash.MPD {
 	return m
 }
 
-func TestM3aSteady(t *testing.T) {
+func TestPackagerSteady(t *testing.T) {
 	for _, name := range []string{"h264_aac.ts", "h265_aac51.ts"} {
 		t.Run(name, func(t *testing.T) {
 			p, base, _ := pipelineScenario(t, fixtureBytes(t, name))
@@ -431,7 +431,7 @@ func TestM3aSteady(t *testing.T) {
 	}
 }
 
-func TestM3aLoop(t *testing.T) {
+func TestPackagerLoop(t *testing.T) {
 	p, base, caps := pipelineScenario(t, fixtureBytes(t, "h264_aac_loop.ts"))
 	assert.Len(t, p.Snapshot().Epochs, 2)
 	assert.Equal(t, 1, discontinuities(mediaPlaylist(t, base+"hls/index.m3u8")), "hls-ts")
@@ -444,7 +444,7 @@ func TestM3aLoop(t *testing.T) {
 	}
 }
 
-func TestM3aConfigChange(t *testing.T) {
+func TestPackagerConfigChange(t *testing.T) {
 	p, base, caps := pipelineScenario(t, fixtureBytes(t, "h264_aac_then_640.ts"))
 	snap := p.Snapshot()
 	require.Len(t, snap.Epochs, 2)
@@ -526,7 +526,7 @@ func slowPackage(t *testing.T, clk *fakeClock, queue, every, burst int) slowRun 
 	r := slowRun{steps: clockSteps(t, "h264_aac_loop.ts", clk.Now)}
 	h := hub.New(hub.Options{})
 	sub := h.Subscribe("slow", queue)
-	r.p = live.NewPackager(h, live.Options{Window: m3aWindow, Now: clk.Now})
+	r.p = live.NewPackager(h, live.Options{Window: packWindow, Now: clk.Now})
 	take := func(dl hub.Delivery) {
 		if dl.Lost > 0 {
 			r.lost++
@@ -622,15 +622,15 @@ func epochRange(n uint32) []uint32 {
 	return out
 }
 
-// TestM3aSlowPackager hands the packager 8 deliveries every 40 writes from
+// TestPackagerSlow hands the packager 8 deliveries every 40 writes from
 // a queue-8 subscriber. The fixture muxes audio about 300 ms behind video,
 // so each burst after a loss holds the keyframe that opens the next
 // segment and audio presented before it, which the segmenter drops; the
 // audio that would fall inside the segment is lost in the hub. The outputs
 // carry every handed video frame and no audio.
-func TestM3aSlowPackager(t *testing.T) {
+func TestPackagerSlow(t *testing.T) {
 	start := time.Now()
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	r := slowPackage(t, clk, 8, 40, 8)
 	content := advance(t, r.p, clk)
 	snap := r.p.Snapshot()
@@ -685,12 +685,12 @@ func TestM3aSlowPackager(t *testing.T) {
 	t.Logf("scenario took %v", time.Since(start).Round(time.Millisecond))
 }
 
-// TestM3aSlowPackagerAudio hands bursts long enough to reach past the
+// TestPackagerSlowAudio hands bursts long enough to reach past the
 // audio mux lag, so audio survives each loss: its part after a loss is
 // discontinuous and every track's part numbers stay hole-free.
-func TestM3aSlowPackagerAudio(t *testing.T) {
+func TestPackagerSlowAudio(t *testing.T) {
 	start := time.Now()
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	r := slowPackage(t, clk, slowAudioBurst, slowAudioEvery, slowAudioBurst)
 	content := advance(t, r.p, clk)
 	snap := r.p.Snapshot()
@@ -784,7 +784,7 @@ func garbled(t *testing.T, cut int) []byte {
 	return append(out, clip...)
 }
 
-func TestM3aGarbageInput(t *testing.T) {
+func TestPackagerGarbageInput(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		cut          int
@@ -817,10 +817,10 @@ type probeStream struct {
 	SampleRate string `json:"sample_rate"`
 }
 
-// TestM3aFFprobe has ffprobe read every output of h264_aac.ts. The packager
+// TestPackagerFFprobe has ffprobe read every output of h264_aac.ts. The packager
 // runs on the real clock with the epoch anchored in the past, so DASH and
 // HLS clients see every segment available.
-func TestM3aFFprobe(t *testing.T) {
+func TestPackagerFFprobe(t *testing.T) {
 	ffprobe, err := exec.LookPath("ffprobe")
 	if err != nil {
 		t.Skip("ffprobe not installed")

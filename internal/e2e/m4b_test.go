@@ -37,45 +37,45 @@ import (
 // presentation over HLS-TS, HLS fMP4 and DASH, with every read checking
 // the ABR rules (variant-aligned, variant-bandwidth).
 
-// m4bLadder is m4aLadder with the presentation hub.
-func m4bLadder(binary string) transcode.Options {
-	opt := m4aLadder(binary)
+// abrLadder is baseLadder with the presentation hub.
+func abrLadder(binary string) transcode.Options {
+	opt := baseLadder(binary)
 	opt.Presentation = true
 	return opt
 }
 
-// m4bLowFPS are the fixtures whose encoded rungs trail their source by
+// lowFPS are the fixtures whose encoded rungs trail their source by
 // MergeHold or more of stream time. The rendition hubs' mergers keep the
 // fixed hold (M4a is frozen), so an encoded rendition's hub there can start
-// with audio, ahead of its video: m4bRuns does not require video first on
+// with audio, ahead of its video: abrRuns does not require video first on
 // the rendition hubs of these (Backlog: low-fps A/V interleave in the
 // rendition hubs). The presentation is held to every requirement.
-var m4bLowFPS = map[string]bool{"h264_aac_15fps.ts": true, "h264_aac_10fps.ts": true}
+var lowFPS = map[string]bool{"h264_aac_15fps.ts": true, "h264_aac_10fps.ts": true}
 
-// m4bRun is one transcoder run over a fixture with the presentation on.
-type m4bRun struct {
+// abrRun is one transcoder run over a fixture with the presentation on.
+type abrRun struct {
 	presentation []step
-	renditions   [][]step // per rendition, in m4bLadder order
+	renditions   [][]step // per rendition, in abrLadder order
 }
 
-// m4bRuns transcodes each fixture once through m4bLadder, in parallel.
+// abrRuns transcodes each fixture once through abrLadder, in parallel.
 // Each run must be clean as transcodeSteps requires, with nothing dropped
 // by the presentation's merger, and every epoch of the presentation must
 // start with rung 0's IDR, followed by the other rungs' IDRs at its PTS.
-// The rendition hubs must start with video, except for m4bLowFPS.
-func m4bRuns(t *testing.T, bin string, names ...string) map[string]m4bRun {
+// The rendition hubs must start with video, except for lowFPS.
+func abrRuns(t *testing.T, bin string, names ...string) map[string]abrRun {
 	t.Helper()
-	out := map[string]m4bRun{}
+	out := map[string]abrRun{}
 	var mu sync.Mutex
 	t.Run("transcode", func(t *testing.T) {
 		for _, name := range names {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				start := time.Now()
-				opt := m4bLadder(bin)
-				run := recordTranscode(t, m4aSource(t, name), opt, nil)
+				opt := abrLadder(bin)
+				run := recordTranscode(t, txSource(t, name), opt, nil)
 				for i, s := range run.renditions {
-					if !m4bLowFPS[name] {
+					if !lowFPS[name] {
 						requireVideoFirst(t, stepFrames(s), opt.Renditions[i].Name)
 					}
 					t.Logf("%s: %s", opt.Renditions[i].Name, kindCounts(stepFrames(s)))
@@ -88,7 +88,7 @@ func m4bRuns(t *testing.T, bin string, names ...string) map[string]m4bRun {
 				t.Logf("presentation: %s", trackCounts(pres))
 				t.Logf("transcoded in %v; stats %+v", time.Since(start).Round(time.Millisecond), run.stats)
 				mu.Lock()
-				out[name] = m4bRun{presentation: run.presentation, renditions: run.renditions}
+				out[name] = abrRun{presentation: run.presentation, renditions: run.renditions}
 				mu.Unlock()
 			})
 		}
@@ -186,12 +186,12 @@ func packABR(t *testing.T, steps []step, queue int, slow *handBursts) abrScenari
 	if queue == 0 {
 		queue = bigQueue
 	}
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	fd := stepsFeed(steps)
 	h := hub.New(hub.Options{})
 	sub := h.Subscribe("packager", queue)
 	tap := h.Subscribe("tap", bigQueue)
-	p := live.NewPackager(h, live.Options{Window: m3aWindow, Now: clk.Now, ABR: true})
+	p := live.NewPackager(h, live.Options{Window: packWindow, Now: clk.Now, ABR: true})
 	r := abrScenario{p: p}
 	take := func(dl hub.Delivery) {
 		if dl.Lost > 0 {
@@ -516,7 +516,7 @@ func presentationTrackFrames(frames []media.Frame, tr int) []media.Frame {
 // assertPresentationIsRenditions checks that presentation track i holds
 // exactly rendition i's video frames (PTS, DTS, Key, Epoch, Data), in
 // order, and the audio track once.
-func assertPresentationIsRenditions(t *testing.T, run m4bRun) {
+func assertPresentationIsRenditions(t *testing.T, run abrRun) {
 	t.Helper()
 	pres := stepFrames(run.presentation)
 	type frameID struct {
@@ -613,7 +613,7 @@ const (
 	slowABRBurst = 56
 )
 
-// TestM4bMatrix runs the presentation of the M4a ladder (t240, t180, t120,
+// TestABRMatrix runs the presentation of the M4a ladder (t240, t180, t120,
 // src) through the M3 scenarios, packaged in ABR mode and read back as
 // hls-ts, hls-fmp4 and dash with the ABR rules:
 //
@@ -623,7 +623,7 @@ const (
 //   - epoch-change: h264_aac_then_640.ts; epochs [1 2] in every format, and
 //     one discontinuity, at the same msn, in every playlist.
 //   - slow-consumer: h264_aac.ts's presentation replayed 3× into a packager
-//     subscription of slowABRQueue handed bursts, as TestM3aSlowPackager
+//     subscription of slowABRQueue handed bursts, as TestPackagerSlow
 //     does: Lost > 0, no violation, every playlist's discontinuities at the
 //     same msn (completeness is not asserted: the hub dropped frames).
 //   - no-bframes (h264_aac_nob.ts), b-frames (h264_pyramid.ts): no
@@ -633,13 +633,13 @@ const (
 //     for sources whose encoded rungs trail the copy rung by 2 s and 3 s of
 //     stream time, MergeHold and more (finding C1): the presentation's
 //     merger follows that lag, so every epoch still starts on rung 0's IDR
-//     (m4bRuns) and no rung is left out of any segment (Packager.Rungs).
-func TestM4bMatrix(t *testing.T) {
+//     (abrRuns) and no rung is left out of any segment (Packager.Rungs).
+func TestABRMatrix(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
-	runs := m4bRuns(t, bin, "h264_aac.ts", "h264_aac_then_640.ts", "h264_aac_nob.ts", "h264_pyramid.ts",
+	runs := abrRuns(t, bin, "h264_aac.ts", "h264_aac_then_640.ts", "h264_aac_nob.ts", "h264_pyramid.ts",
 		"h264_aac_15fps.ts", "h264_aac_10fps.ts")
-	n := len(m4bLadder(bin).Renditions)
+	n := len(abrLadder(bin).Renditions)
 	t.Run("steady-state", func(t *testing.T) {
 		t.Parallel()
 		steps := runs["h264_aac.ts"].presentation
@@ -696,18 +696,18 @@ func TestM4bMatrix(t *testing.T) {
 	}
 }
 
-// TestM4bSwitchTS switches variants at every segment boundary: segment n
+// TestABRSwitchTS switches variants at every segment boundary: segment n
 // of the h264_aac.ts presentation, looped twice (loopSteps) so that its six
 // segments reach every variant, the copy included, is fetched from variant
 // n%4 of hls/index.m3u8 (the next variant with a real entry when that one
 // lists a gap), and the files, listed for ffmpeg's concat demuxer, decode
 // with no error, every video frame once, their PTS strictly increasing.
-func TestM4bSwitchTS(t *testing.T) {
+func TestABRSwitchTS(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	ffprobe := testpeer.Require(t, "ffprobe")
-	steps := loopSteps(m4bRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation, 2)
+	steps := loopSteps(abrRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation, 2)
 	_, base, _ := feedABR(t, steps, 0)
 
 	variants := multivariant(t, base+"hls/index.m3u8").Variants
@@ -717,7 +717,7 @@ func TestM4bSwitchTS(t *testing.T) {
 		uris = append(uris, v.URI)
 		lists = append(lists, mediaPlaylist(t, base+"hls/"+v.URI))
 	}
-	require.Len(t, lists, len(m4bLadder(bin).Renditions))
+	require.Len(t, lists, len(abrLadder(bin).Renditions))
 	for i, pl := range lists[1:] {
 		require.Equal(t, lists[0].MediaSequence, pl.MediaSequence, uris[i+1])
 		require.Len(t, pl.Segments, len(lists[0].Segments), uris[i+1])
@@ -780,7 +780,7 @@ func TestM4bSwitchTS(t *testing.T) {
 		pts[0], pts[len(pts)-1])
 }
 
-// pacedSteps writes steps at their own pace, as m4aSource writes a
+// pacedSteps writes steps at their own pace, as txSource writes a
 // fixture: each frame at its DTS after the first.
 func pacedSteps(steps []step) feed {
 	return func(ctx context.Context, h *hub.Hub) error {
@@ -839,7 +839,7 @@ func killAfterKeys(t *testing.T, tr *transcode.Transcoder, h *hub.Hub, n int) <-
 	return out
 }
 
-// TestM4bRespawn kills the child with SIGKILL once, after its 3rd output
+// TestABRRespawn kills the child with SIGKILL once, after its 3rd output
 // keyframe on t240, while h264_aac.ts is fed twice at its pace
 // (loopSteps, pacedSteps: one upstream epoch, the second pass shifted). The presentation gets
 // exactly one new epoch, which starts with rung 0's IDR: its epochs are
@@ -854,12 +854,12 @@ func killAfterKeys(t *testing.T, tr *transcode.Transcoder, h *hub.Hub, n int) <-
 // for the backoff (RespawnMin 250 ms), the new child's start-up and Hello,
 // and its first IDR. A single pass would leave one keyframe, at 5.48 s,
 // which a loaded runner (arm64, -race, parallel children) can miss.
-func TestM4bRespawn(t *testing.T) {
+func TestABRRespawn(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
-	opt := m4bLadder(bin)
+	opt := abrLadder(bin)
 	var killed <-chan time.Time
-	src := pacedSteps(loopSteps(clockSteps(t, "h264_aac.ts", newFakeClock(m3aT0).Now), 2))
+	src := pacedSteps(loopSteps(clockSteps(t, "h264_aac.ts", newFakeClock(packT0).Now), 2))
 	run := recordTranscode(t, src, opt, func(tr *transcode.Transcoder) {
 		killed = killAfterKeys(t, tr, tr.Hubs()[0], 3)
 	})
@@ -916,10 +916,10 @@ func tsAudioFrames(t *testing.T, seg live.SegmentInfo, tr int) int {
 	}
 }
 
-// gapRung is the rung TestM4bRungGap leaves out: t120.
+// gapRung is the rung TestABRRungGap leaves out: t120.
 const gapRung = 2
 
-// TestM4bRungGap shows ruling R-B8's other half end to end (Review Focus
+// TestABRRungGap shows ruling R-B8's other half end to end (Review Focus
 // 2): a rung whose IDR a loss swallowed lists a gap rather than a part
 // that starts mid-GOP. The h264_aac.ts presentation is handed to an ABR
 // packager directly, with rung 2's frames dropped from its IDR at the
@@ -931,10 +931,10 @@ const gapRung = 2
 // every format reads back with no violation, rung 2's frames from its next
 // keyframe on and every other frame once; and ffmpeg decodes hls/v2.m3u8
 // with no error.
-func TestM4bRungGap(t *testing.T) {
+func TestABRRungGap(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
-	steps := m4bRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation
+	steps := abrRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation
 	rung := transcode.PresentationTrack(gapRung)
 
 	// K: the second segment's start, as the barrier makes it, two
@@ -962,14 +962,14 @@ func TestM4bRungGap(t *testing.T) {
 	require.Positive(t, dropped)
 	kept[lostAt].Lost = uint64(dropped)
 
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	h := hub.New(hub.Options{})
 	for _, s := range steps {
 		for _, a := range s.anchors {
 			h.SetAnchor(a)
 		}
 	}
-	p := live.NewPackager(h, live.Options{Window: m3aWindow, Now: clk.Now, ABR: true})
+	p := live.NewPackager(h, live.Options{Window: packWindow, Now: clk.Now, ABR: true})
 	for _, d := range kept {
 		p.Handle(d)
 	}
@@ -985,7 +985,7 @@ func TestM4bRungGap(t *testing.T) {
 	seg := snap.Segments[at]
 	assert.True(t, seg.Discontinuity, "the segment at K follows the loss")
 	msn := seg.Seq
-	for track := range len(m4bLadder(bin).Renditions) {
+	for track := range len(abrLadder(bin).Renditions) {
 		for _, f := range []struct{ dir, ext string }{{"hls", "ts"}, {"cmaf", "m4s"}} {
 			pl := mediaPlaylist(t, fmt.Sprintf("%s%s/v%d.m3u8", base, f.dir, track))
 			i := int(msn - pl.MediaSequence)
@@ -1073,18 +1073,18 @@ func TestM4bRungGap(t *testing.T) {
 	assert.Empty(t, stderr.String(), "ffmpeg stderr")
 }
 
-// m4bPlayerPasses is how many times TestM4bPlayers replays the
+// playerPasses is how many times TestABRPlayers replays the
 // presentation, at its pace, into each player's live packager: 4 (20 s), as
-// TestM4aVLC, rather than 3. GStreamer 1.28's DASH client joins
+// TestTranscodeVLC, rather than 3. GStreamer 1.28's DASH client joins
 // suggestedPresentationDelay (6 s) behind the live edge of a five-segment
 // window (10.08 s), so at 4.08 s, and buffers 10 s before its first buffer:
 // media up to 14.08 s, exactly the end of the last segment a 15 s replay
 // closes (the open one never closes). VLC's DASH dump held 5.3 s of the
 // 4 s it needs with 3.
-const m4bPlayerPasses = 4
+const playerPasses = 4
 
 // gstDASHWindowLimit is GStreamer 1.24's defect with a live DASH
-// SegmentTimeline whose window slides (TestM4bPlayers' gstreamer/dash row,
+// SegmentTimeline whose window slides (TestABRPlayers' gstreamer/dash row,
 // ruling R-B9).
 const gstDASHWindowLimit = "GStreamer 1.24's dashdemux2 (1.24.2) skips segments of a live DASH SegmentTimeline " +
 	"after each MPD update that evicted segments: it asks for fragments ahead of the live edge (Download waiting " +
@@ -1095,7 +1095,7 @@ const gstDASHWindowLimit = "GStreamer 1.24's dashdemux2 (1.24.2) skips segments 
 	"Both 1.24.2 and 1.28.2 play a window they join young (no segment evicted yet); 1.28.2 passes the pass rule " +
 	"on ours only then (first buffer after 6 to 8 s, joined with four of six segments listed); see the Backlog for what it does over 30 s"
 
-// gstYoungListed is how many segments TestM4bPlayers' gstreamer/dash row
+// gstYoungListed is how many segments TestABRPlayers' gstreamer/dash row
 // waits for before GStreamer joins: fewer than the packager's window of
 // six, so that the window has not slid when GStreamer joins it.
 const gstYoungListed = 4
@@ -1191,19 +1191,19 @@ func gstBefore128(t *testing.T, gst testpeer.Peer) (before, ok bool) {
 	return major < 1 || major == 1 && minor < 28, true
 }
 
-// TestM4bPlayers plays the ABR presentation of h264_aac.ts (the M4a
+// TestABRPlayers plays the ABR presentation of h264_aac.ts (the M4a
 // ladder: t240, t180, t120 and src, a copy of the 320x240 source), replayed
-// m4bPlayerPasses times at its pace into a live ABR packager per row, with
+// playerPasses times at its pace into a live ABR packager per row, with
 // real players:
 //
 //   - ffprobe on hls/index.m3u8, cmaf/master.m3u8 and cmaf/index.mpd lists
 //     4 video streams, of heights 240, 180, 120 and the source's (240), and
 //     audio, with nothing on stderr.
-//   - VLC plays each of the three with TestM3VLCClass's pass rule (6 s to
+//   - VLC plays each of the three with TestVLCClass's pass rule (6 s to
 //     the stats, the dump of at least 4 s of each kind), tolerating its
-//     start-up pair as that test's adaptive rows and TestM4aVLC do (ruling
+//     start-up pair as that test's adaptive rows and TestTranscodeVLC do (ruling
 //     R-T1c); any other decoder error fails.
-//   - GStreamer (uridecodebin3, as TestM3GStreamerClass) plays
+//   - GStreamer (uridecodebin3, as TestGStreamerClass) plays
 //     hls/index.m3u8 and cmaf/index.mpd with the GStreamer pass rule: each
 //     sink gets a buffer within 10 s, and no ERROR in 12 s. GStreamer 1.24
 //     cannot play a live DASH window that slides (gstDASHWindowLimit): on
@@ -1212,15 +1212,15 @@ func gstBefore128(t *testing.T, gst testpeer.Peer) (before, ok bool) {
 //     that GStreamer still gets video buffers in the run's last
 //     gstLimitTail, or logs an ERROR (ruling R-B9).
 //
-// The VLC rows run one after the other (as TestM3VLCClass's); the ffprobe
+// The VLC rows run one after the other (as TestVLCClass's); the ffprobe
 // and GStreamer rows overlap them, each on its own replay.
-func TestM4bPlayers(t *testing.T) {
+func TestABRPlayers(t *testing.T) {
 	bin := testpeer.OSTranscoder(t)
 	ffprobe := testpeer.Require(t, "ffprobe")
-	steps := m4bRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation
+	steps := abrRuns(t, bin, "h264_aac.ts")["h264_aac.ts"].presentation
 	srcHeight := 0
 	for _, f := range stepFrames(steps) {
-		if f.Track == transcode.PresentationTrack(len(m4bLadder(bin).Renditions)-1) && f.Config != nil {
+		if f.Track == transcode.PresentationTrack(len(abrLadder(bin).Renditions)-1) && f.Config != nil {
 			srcHeight = f.Config.Height
 			break
 		}
@@ -1232,7 +1232,7 @@ func TestM4bPlayers(t *testing.T) {
 	for _, f := range abrFormats {
 		t.Run("ffprobe/"+f.name, func(t *testing.T) {
 			t.Parallel()
-			p, base := liveABR(t, steps, m4bPlayerPasses)
+			p, base := liveABR(t, steps, playerPasses)
 			waitListed(t, p, 3)
 			heights, audio, stderr := probeABR(t, ffprobe, base+f.path)
 			t.Logf("%s: video heights %v, %d audio streams; stderr %q", f.path, heights, audio, e2eShow(stderr))
@@ -1253,8 +1253,8 @@ func TestM4bPlayers(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				vlc := testpeer.VLC(t, row.modules...)
-				p, base := liveABR(t, steps, m4bPlayerPasses)
-				// A window of five segments (10 s), as TestM3VLCClass:
+				p, base := liveABR(t, steps, playerPasses)
+				// A window of five segments (10 s), as TestVLCClass:
 				// VLC's DASH client starts suggestedPresentationDelay (6 s)
 				// behind the live edge.
 				waitListed(t, p, 5)
@@ -1274,7 +1274,7 @@ func TestM4bPlayers(t *testing.T) {
 		t.Run("gstreamer/"+row.name, func(t *testing.T) {
 			t.Parallel()
 			gst := testpeer.GStreamer(t, row.elements...)
-			limited, passes := false, m4bPlayerPasses
+			limited, passes := false, playerPasses
 			if row.name == "dash" {
 				before, ok := gstBefore128(t, gst)
 				require.True(t, ok, "%s: version %q", gst, gst.Version(t))
@@ -1289,7 +1289,7 @@ func TestM4bPlayers(t *testing.T) {
 				// when it joins it young (ruling R-B9, as corrected by
 				// M6.4's Task 15), so the row joins with four of the six
 				// segments the window holds listed, and none evicted yet,
-				// as TestM64Peers' row does: joined at five, a sixth and a
+				// as TestSessionsPeers' row does: joined at five, a sixth and a
 				// seventh came within GStreamer's start-up and 2 runs in 8
 				// failed on 1.28.2 (12 of 12 passed joined at four, on
 				// 2026-11-30). dashdemux2 joins suggestedPresentationDelay
