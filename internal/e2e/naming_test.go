@@ -24,7 +24,9 @@ import (
 
 // TestNamingNoMilestoneIdentifiers fails on any function, method, type,
 // const or var of the package, at any depth, whose name starts with a
-// milestone (m5a, M62, TestM4c, testM4a, …); M3U8 is a format, not one.
+// milestone: m or M, a number, an optional letter and number, then a
+// capital, an underscore or the end, optionally after Test, Benchmark or
+// test. M3U8 is a format, not a milestone.
 func TestNamingNoMilestoneIdentifiers(t *testing.T) {
 	milestone := regexp.MustCompile(`^(Test|Benchmark|test)?[mM][0-9]+[a-z]?[0-9]*[a-z]?([A-Z_]|$)`)
 	prefix := regexp.MustCompile(`^(Test|Benchmark|test)?`)
@@ -64,16 +66,16 @@ func TestNamingNoMilestoneIdentifiers(t *testing.T) {
 	assert.Empty(t, bad, "milestone-prefixed names (file:line name):\n%s", strings.Join(bad, "\n"))
 }
 
-// TestNamingRefsExist fails on a Test name in .github/workflows/*.yml, the
-// Makefile or scripts/*.sh that is neither a top-level Test of some
-// _test.go of the repository nor a prefix of one. TestX is the Makefile's
+// TestNamingRefsExist fails on a Test name in .github/workflows/*.yml or
+// *.yaml, the Makefile, scripts/*.sh or scripts/*/*.sh that is neither a
+// top-level Test of some _test.go of the repository nor a prefix of one. TestX is the Makefile's
 // placeholder (ARGS='-run ^TestX$ …').
 func TestNamingRefsExist(t *testing.T) {
 	root := filepath.Join("..", "..")
 	tokenRE := regexp.MustCompile(`\bTest[A-Z][A-Za-z0-9_]*`)
 
 	var refFiles []string
-	for _, pat := range []string{".github/workflows/*.yml", "Makefile", "scripts/*.sh"} {
+	for _, pat := range []string{".github/workflows/*.yml", ".github/workflows/*.yaml", "Makefile", "scripts/*.sh", "scripts/*/*.sh"} {
 		m, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pat)))
 		require.NoError(t, err)
 		refFiles = append(refFiles, m...)
