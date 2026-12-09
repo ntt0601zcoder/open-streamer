@@ -949,21 +949,21 @@ thousands of execs a second.
 |---|---|---|---|
 | M1 | Media core: Frame, TS demuxer, Clock, hub, frame checks, fixtures | – | Every fixture goes demux → Clock → hub with no check violation, including the PTS-wrap and looped-source fixtures |
 | M2 (done) | Ingest: `pkg/h26x`, `pkg/rtmp` server and client, `pkg/rtsp` client; every input protocol to Frames; input failover; H.264 open GOP in the TS demuxer | M1 | Our RTMP and RTSP libraries interoperate with ffmpeg and MediaMTX as peers; each input, fed by MediaMTX or ffmpeg in tests, produces violation-free frames; failover produces exactly one epoch change; a PMT change remaps the demuxer's tracks as one epoch change; an H.264 open-GOP broadcast feed starts video at its first recovery point |
-| M3 (done) | Outputs: `pkg/hls`, `pkg/dash`, segmenter, muxers, `pkg/rtsp` server, RTMP play and push, every output protocol, `osconform` | M1 (M2's `pkg/rtmp` and `pkg/rtsp` for the RTMP and RTSP outputs) | ffmpeg and VLC-class clients play every output, and MediaMTX pulls every output it can take as a source (DASH and HTTP-TS are not MediaMTX sources; see Out of M3b3); for every output, `osconform` passes the steady-state, epoch-change, slow-consumer and B-frame scenarios, and ffprobe reads it. Proved by `TestM3Matrix` (every output under the four scenarios), `TestM3VLCClass` and `TestM3GStreamerClass` (VLC-class clients), `TestM3b3MediaMTXPull`, `TestM3b3SRTFFmpeg`, `TestHLSFFmpegAcrossGap` and `TestM3b3HLSAlignment`, with the M3a, M3b1 and M3b2 scenarios for the cells they cover |
-| M4a ([plan](superpowers/plans/2026-11-24-m4a-transcoder-core.md), done) | Transcoder core: the segmenter fix that cuts audio at the video keyframe's PTS, `internal/transcode` (host, wire protocol, native libav pipeline, `cmd/ostranscoder`), a software H.264 ladder with AAC re-encode or copy, per-track passthrough, respawn, CI on Linux amd64 and arm64. Each rendition is served as its own stream, `<name>_<label>` | M1, M3 | A 3-rung software ladder plus a copied rendition passes M3's scenarios per rendition; the rungs' keyframes and segments align with the source's; a killed subprocess comes back as exactly one new epoch per rendition; the same on arm64 in CI. Proved by `TestM4aMatrix` (every rendition under steady-state, epoch-change, slow-consumer, no-B-frames and B-frames, plus SRT and RTSP on `t180`), `TestM4aKeyframesAligned`, `TestM4aRespawn`, `TestM4aVLC`, `TestSupervisorRealChild`, the native and supervisor suites (`internal/transcode/...`), and the `transcode-e2e-arm64` CI job |
-| M4b ([plan](superpowers/plans/2026-11-25-m4b-abr-outputs.md), done) | ABR outputs: the transcoder's presentation hub with its keyframe barrier, the segmenter's `AlignVideo` (a rung that misses a segment start lists a gap), the packager's ABR mode (HLS TS variants under a multivariant playlist, the HLS fMP4 master, DASH Representations in one video set), `osconform`'s ABR rules (variants aligned, BANDWIDTH honest), osdev's `<name>_abr` | M4a | A ladder is served as one ABR presentation that passes M3's scenarios. Proved by `TestM4bMatrix` (steady-state, epoch-change, slow-consumer, no-B-frames, B-frames, and 15 fps and 10 fps sources, whose encoders trail by 2 s and 3 s of stream time, each read back over HLS TS, HLS fMP4 and DASH with the ABR rules, every frame once, discontinuities at the same media sequence number in every playlist), `TestM4bSwitchTS` (segments from alternating TS variants decode as one stream), `TestM4bRespawn` (the clip fed twice; a killed child is exactly one new epoch, at one media sequence number in every variant, opened by rung 0's IDR), `TestM4bRungGap` (a rung whose IDR a loss swallowed lists a gap, end to end), `TestM4bPlayers` (ffprobe, VLC and GStreamer; GStreamer DASH on 1.28 only, ruling R-B9), the segmenter, transcoder, packager, conform and osdev suites, and the `transcode-e2e-arm64` CI job (`TestM4bMatrix`, `TestM4bRespawn`, `TestM4bSwitchTS`, `TestM4bRungGap`) |
-| M4c ([plan](superpowers/plans/2026-11-25-m4c-picture-features.md), done) | Picture features: NVENC rungs (`h264_nvenc`, chosen per rung, with a per-rung fallback to libx264), the watermark (text with time directives, or an image from the asset library) drawn before the ladder and updated live, thumbnails from the decoder for transcoded, copy-video and passthrough streams, wire version 2, osdev's `-watermark`, `-thumbnail` and `/live/<name>/thumbnail.jpg`, and the root cause of R-T7b' | M4a | On the GPU host (this machine, a GTX 1650): the same ladder with 3 NVENC rungs, run by a make target and recorded in the PR. The watermark appears on every rung; thumbnails refresh at the configured interval on transcoded and passthrough streams. Proved by `TestM4cNVENCMatrix`, `TestM4cNVENCProbe` and `TestM4cNVENCSessions` (run by `make test-nvenc`, evidence below), `TestM4cWatermarkEveryRung`, `TestM4cWatermarkABR`, `TestM4cThumbnailsTranscoded`, `TestM4cThumbnailsPassthrough` and `TestM4cThumbnailsCopyVideo`, with `TestM4cWatermarkLiveUpdate`, `TestM4cWatermarkRespawn`, `TestM4cFrozen` (no watermark, no thumbnails and x264 rungs give M4b's output), the picture, native, transcode and osdev suites, and the `transcode-e2e-arm64` CI job |
-| M5a ([plan](superpowers/plans/2026-11-26-m5a-control-plane-core.md), done) | Control-plane core: the stream document (`internal/spec`), one YAML config file for server settings, users and streams (`internal/config`) with atomic rewrites and reload on SIGHUP, the per-stream supervisor with in-place output edits, the manager, the REST API with Basic auth and two roles (`internal/auth`), its whole-config editor and its OpenAPI document, Prometheus metrics (with `EncoderFallbacks`), redacted JSON logs, `cmd/openstreamer` and its config, and the product names of a ladder (R-D3) | M2, M3, M4 | A spec created over the API serves every output; editing outputs does not interrupt other outputs; a restart restores every stream. Proved by `TestM5aEveryOutput`, `TestM5aEditOutputs` (each output switched off and on while a reader of every other output must hold every hub frame once), `TestM5aConfigPut` (the same through the whole-config editor, comments kept), `TestM5aReload`, `TestM5aHandEditThenWrite`, `TestM5aRebuildIsTheOtherRoute`, `TestM5aRestartRestores`, `TestM5aLadder`, `TestM5aPeers`, `TestM5aNoSecretsLeak` and `TestM5aRoles`, with the spec, config, auth, stream, api, metrics, logging and server suites |
-| M5b1 ([plan](superpowers/plans/2026-11-26-m5b1-live-edits-assets.md), done) | Live edits and assets: a running pipeline's inputs edited in place, the live watermark edit, the asset API (upload, listing, replacement; R-C8) with operator fonts (R-C7), `no_fallback` on an NVENC rung (wire version 3), and M5a's three carry items (`TestManagerConcurrentReplaces` on held sockets, error lists capped, the listener notes in the README) | M5a | Replacing a running stream's inputs is exactly one epoch change and ends no output session; an uploaded image and font appear on every rung; a strict NVENC rung fails instead of falling back and is counted. Proved by `TestM5b1ReplaceInputs`, `TestM5b1ReplaceInputsLadder`, `TestM5b1Assets` and `TestM5b1NoFallback`, with the pipeline, spec, asset, transcode, native, stream, api and server suites |
-| M5b2 ([plan](superpowers/plans/2026-11-26-m5b2-audio-language.md), done) | Audio language: the spec field, the HLS masters' `LANGUAGE`, the MPD's `lang` | M5a | `osconform` reads the languages. Proved by `TestM5b2AudioLanguage`, `TestM5b2AudioLanguageLadder` and `TestM5b2Players`, with the media, hls, dash, ingest, spec, live, stream and conform suites |
+| M3 (done) | Outputs: `pkg/hls`, `pkg/dash`, segmenter, muxers, `pkg/rtsp` server, RTMP play and push, every output protocol, `osconform` | M1 (M2's `pkg/rtmp` and `pkg/rtsp` for the RTMP and RTSP outputs) | ffmpeg and VLC-class clients play every output, and MediaMTX pulls every output it can take as a source (DASH and HTTP-TS are not MediaMTX sources; see Out of M3b3); for every output, `osconform` passes the steady-state, epoch-change, slow-consumer and B-frame scenarios, and ffprobe reads it. Proved by `TestOutputsMatrix` (every output under the four scenarios), `TestVLCClass` and `TestGStreamerClass` (VLC-class clients), `TestOutputsMediaMTXPull`, `TestSRTOutputFFmpeg`, `TestHLSFFmpegAcrossGap` and `TestHLSAlignment`, with the M3a, M3b1 and M3b2 scenarios for the cells they cover |
+| M4a ([plan](superpowers/plans/2026-11-24-m4a-transcoder-core.md), done) | Transcoder core: the segmenter fix that cuts audio at the video keyframe's PTS, `internal/transcode` (host, wire protocol, native libav pipeline, `cmd/ostranscoder`), a software H.264 ladder with AAC re-encode or copy, per-track passthrough, respawn, CI on Linux amd64 and arm64. Each rendition is served as its own stream, `<name>_<label>` | M1, M3 | A 3-rung software ladder plus a copied rendition passes M3's scenarios per rendition; the rungs' keyframes and segments align with the source's; a killed subprocess comes back as exactly one new epoch per rendition; the same on arm64 in CI. Proved by `TestTranscodeMatrix` (every rendition under steady-state, epoch-change, slow-consumer, no-B-frames and B-frames, plus SRT and RTSP on `t180`), `TestTranscodeKeyframesAligned`, `TestTranscodeRespawn`, `TestTranscodeVLC`, `TestSupervisorRealChild`, the native and supervisor suites (`internal/transcode/...`), and the `transcode-e2e-arm64` CI job |
+| M4b ([plan](superpowers/plans/2026-11-25-m4b-abr-outputs.md), done) | ABR outputs: the transcoder's presentation hub with its keyframe barrier, the segmenter's `AlignVideo` (a rung that misses a segment start lists a gap), the packager's ABR mode (HLS TS variants under a multivariant playlist, the HLS fMP4 master, DASH Representations in one video set), `osconform`'s ABR rules (variants aligned, BANDWIDTH honest), osdev's `<name>_abr` | M4a | A ladder is served as one ABR presentation that passes M3's scenarios. Proved by `TestABRMatrix` (steady-state, epoch-change, slow-consumer, no-B-frames, B-frames, and 15 fps and 10 fps sources, whose encoders trail by 2 s and 3 s of stream time, each read back over HLS TS, HLS fMP4 and DASH with the ABR rules, every frame once, discontinuities at the same media sequence number in every playlist), `TestABRSwitchTS` (segments from alternating TS variants decode as one stream), `TestABRRespawn` (the clip fed twice; a killed child is exactly one new epoch, at one media sequence number in every variant, opened by rung 0's IDR), `TestABRRungGap` (a rung whose IDR a loss swallowed lists a gap, end to end), `TestABRPlayers` (ffprobe, VLC and GStreamer; GStreamer DASH on 1.28 only, ruling R-B9), the segmenter, transcoder, packager, conform and osdev suites, and the `transcode-e2e-arm64` CI job (`TestABRMatrix`, `TestABRRespawn`, `TestABRSwitchTS`, `TestABRRungGap`) |
+| M4c ([plan](superpowers/plans/2026-11-25-m4c-picture-features.md), done) | Picture features: NVENC rungs (`h264_nvenc`, chosen per rung, with a per-rung fallback to libx264), the watermark (text with time directives, or an image from the asset library) drawn before the ladder and updated live, thumbnails from the decoder for transcoded, copy-video and passthrough streams, wire version 2, osdev's `-watermark`, `-thumbnail` and `/live/<name>/thumbnail.jpg`, and the root cause of R-T7b' | M4a | On the GPU host (this machine, a GTX 1650): the same ladder with 3 NVENC rungs, run by a make target and recorded in the PR. The watermark appears on every rung; thumbnails refresh at the configured interval on transcoded and passthrough streams. Proved by `TestNVENCMatrix`, `TestNVENCProbe` and `TestNVENCSessions` (run by `make test-nvenc`, evidence below), `TestWatermarkEveryRung`, `TestWatermarkABR`, `TestThumbnailsTranscoded`, `TestThumbnailsPassthrough` and `TestThumbnailsCopyVideo`, with `TestWatermarkLiveUpdate`, `TestWatermarkRespawn`, `TestPictureFrozen` (no watermark, no thumbnails and x264 rungs give M4b's output), the picture, native, transcode and osdev suites, and the `transcode-e2e-arm64` CI job |
+| M5a ([plan](superpowers/plans/2026-11-26-m5a-control-plane-core.md), done) | Control-plane core: the stream document (`internal/spec`), one YAML config file for server settings, users and streams (`internal/config`) with atomic rewrites and reload on SIGHUP, the per-stream supervisor with in-place output edits, the manager, the REST API with Basic auth and two roles (`internal/auth`), its whole-config editor and its OpenAPI document, Prometheus metrics (with `EncoderFallbacks`), redacted JSON logs, `cmd/openstreamer` and its config, and the product names of a ladder (R-D3) | M2, M3, M4 | A spec created over the API serves every output; editing outputs does not interrupt other outputs; a restart restores every stream. Proved by `TestAPIEveryOutput`, `TestAPIEditOutputs` (each output switched off and on while a reader of every other output must hold every hub frame once), `TestAPIConfigPut` (the same through the whole-config editor, comments kept), `TestAPIReload`, `TestAPIHandEditThenWrite`, `TestAPIRebuildIsTheOtherRoute`, `TestAPIRestartRestores`, `TestAPILadder`, `TestAPIPeers`, `TestAPINoSecretsLeak` and `TestAPIRoles`, with the spec, config, auth, stream, api, metrics, logging and server suites |
+| M5b1 ([plan](superpowers/plans/2026-11-26-m5b1-live-edits-assets.md), done) | Live edits and assets: a running pipeline's inputs edited in place, the live watermark edit, the asset API (upload, listing, replacement; R-C8) with operator fonts (R-C7), `no_fallback` on an NVENC rung (wire version 3), and M5a's three carry items (`TestManagerConcurrentReplaces` on held sockets, error lists capped, the listener notes in the README) | M5a | Replacing a running stream's inputs is exactly one epoch change and ends no output session; an uploaded image and font appear on every rung; a strict NVENC rung fails instead of falling back and is counted. Proved by `TestLiveEditInputs`, `TestLiveEditInputsLadder`, `TestLiveEditAssets` and `TestLiveEditNoFallback`, with the pipeline, spec, asset, transcode, native, stream, api and server suites |
+| M5b2 ([plan](superpowers/plans/2026-11-26-m5b2-audio-language.md), done) | Audio language: the spec field, the HLS masters' `LANGUAGE`, the MPD's `lang` | M5a | `osconform` reads the languages. Proved by `TestAudioLanguage`, `TestAudioLanguageLadder` and `TestAudioLanguagePlayers`, with the media, hls, dash, ingest, spec, live, stream and conform suites |
 | Multi-audio | Several audio tracks chosen and labelled by language, languages from the source, the TS language descriptor, M4b's multi-audio minors | M5b2 | Not yet planned |
-| M5c1 ([plan](superpowers/plans/2026-11-26-m5c1-tls.md), done) | TLS: one certificate in the config file, reloaded without a restart; HTTPS for the API and the media listener; RTMPS listen, pull and push; RTSPS listen (interleaved) and pull | M5a | ffmpeg publishes over RTMPS and plays over RTMPS, RTSPS and HTTPS (HLS, DASH, HTTP-TS) against our server; our server pulls from and pushes to a peer over RTMPS and pulls RTSPS (R-S1). Proved by `TestM5c1FFmpeg`, `TestM5c1PullPush`, `TestM5c1Rotate`, `TestM5c1API`, `TestM5c1Players` and `TestM5c1NoSecretsLeak`, with the certs, config, redact, rtmp, rtsp, rtmpsrv, rtmppush, ingest, stream, server and auth suites |
-| M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestM5c2aSRTFFmpeg`, `TestM5c2aWriteOnly`, `TestM5c2aNoSecretsLeak` and `TestM5c2aPlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
-| M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestM5c2bFFmpeg`, `TestM5c2bPull` and `TestM5c2bNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
-| M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestM5dTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestM5dProgram`, `TestM5dPIDs`, `TestM5dFFmpeg`, `TestM5dHeaders`, `TestM5dWriteOnly`, `TestM5dNoHeaderLeak`, `TestM5dTimeout` and `TestM5dFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
-| M6 (done) | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates ([plan](superpowers/plans/2026-12-01-m6-5-templates-autopublish.md), done in M6.5: a stream names a template and inherits every unit it does not write (X13); a publisher to `<prefix>/<name>` over RTMP, RTMPS, SRT, RTSP or RTSPS makes a runtime stream named by the whole path, which lives in memory and ends 30 s after its publisher left; a stream's `publish://` input reads the publisher of its name; publish tokens and publish sessions on M6.4's service), play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestM62*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1); templates and auto-publish: R-TP1's ten points, every off value of X13 round-trips, every protocol publishes to a prefix and plays back within 10 s, refusals leave no trace, a rebuild keeps the publishers connected (M6.5) |
+| M5c1 ([plan](superpowers/plans/2026-11-26-m5c1-tls.md), done) | TLS: one certificate in the config file, reloaded without a restart; HTTPS for the API and the media listener; RTMPS listen, pull and push; RTSPS listen (interleaved) and pull | M5a | ffmpeg publishes over RTMPS and plays over RTMPS, RTSPS and HTTPS (HLS, DASH, HTTP-TS) against our server; our server pulls from and pushes to a peer over RTMPS and pulls RTSPS (R-S1). Proved by `TestTLSFFmpeg`, `TestTLSPullPush`, `TestTLSRotate`, `TestTLSAPI`, `TestTLSPlayers` and `TestTLSNoSecretsLeak`, with the certs, config, redact, rtmp, rtsp, rtmpsrv, rtmppush, ingest, stream, server and auth suites |
+| M5c2a ([plan](superpowers/plans/2026-11-27-m5c2-secrets-srtp.md), done) | Secrets: credentials in URL paths, queries and stream IDs redacted; secrets write-only over the API (every response masked, the mask keeps the stored secret, the config editor included); SRT output encryption with a per-stream passphrase | M5c1 | ffmpeg 6.1 and 8 and our own client play an SRT output that requires a passphrase, and a caller without it or with a wrong one is refused; no secret, the credentials embedded in a URL path or query and the write-only field included, appears in any response to any role, in a log or in a metric; an editor's read, change and write of a stream and of the whole config keeps every stored secret without ever being shown one (R-T1). Proved by `TestSRTOutputPassphraseFFmpeg`, `TestSecretsWriteOnly`, `TestSecretsNoLeak` and `TestSRTOutputPassphrasePlayers`, with the redact, logging, spec, config, srtout, conform, stream, api and server suites |
+| M5c2b ([plan](superpowers/plans/2026-11-27-m5c2b-srtp.md), done) | SRTP for RTSP: `pkg/srtp`; `RTP/SAVP` with SDES keys inside RTSPS for the server (opt-in, `server.rtsp.srtp`); the pull client decrypts an SDP with an SDES key, and pulls `rtsps://` over UDP with one | M5c1 | With `server.rtsp.srtp` on, ffmpeg 6.1 and 8 play `rtsps://` with SRTP over the interleaved channel against our server (ffmpeg never uses UDP for `rtsps://`), our client pulls the same stream over `rtsps://` interleaved and over UDP and its HLS passes `conform`, every existing test passes with it off, a packet under a wrong key, tampered or replayed is dropped and counted on both sides, and no key appears in a log, a metric, an error, a status or a response (R-P1). Proved by `TestSRTPFFmpeg`, `TestSRTPPull` and `TestSRTPNoKeysLeak`, with the srtp, rtsp, ingest, stream, config, server, redact, pipeline and hub suites |
+| M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestInputOptionsTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestInputOptionsProgram`, `TestInputOptionsPIDs`, `TestInputOptionsFFmpeg`, `TestInputOptionsHeaders`, `TestInputOptionsWriteOnly`, `TestInputOptionsNoHeaderLeak`, `TestInputOptionsTimeout` and `TestInputOptionsFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
+| M6 (done) | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates ([plan](superpowers/plans/2026-12-01-m6-5-templates-autopublish.md), done in M6.5: a stream names a template and inherits every unit it does not write (X13); a publisher to `<prefix>/<name>` over RTMP, RTMPS, SRT, RTSP or RTSPS makes a runtime stream named by the whole path, which lives in memory and ends 30 s after its publisher left; a stream's `publish://` input reads the publisher of its name; publish tokens and publish sessions on M6.4's service), play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestDVR*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1); templates and auto-publish: R-TP1's ten points, every off value of X13 round-trips, every protocol publishes to a prefix and plays back within 10 s, refusals leave no trace, a rebuild keeps the publishers connected (M6.5) |
 | M6b ([plan](superpowers/plans/2026-12-07-m6b-console.md), done) | Console: a web UI for v2, written from scratch against the v2 API in `open-streamer-console` (branch `v2`; not a port of v1's console), whose pinned release is committed under `internal/console/site/` and embedded in `openstreamer` with `go:embed`, served at `/console/` on the API listener (no nginx, no separate container); `osconsole`, its standalone server; `server.api.cors`; `GET /api/v1/me`, `/api/v1/status` and the `/api/v1/events` feed (`internal/eventfeed`) | M5a, M6 | R-CN1's ten points: an editor does every job from the console alone, a viewer only reads and a `token` user only mints; `osconsole` works against a server whose CORS lists it; the slate shows the server and the user; no secret in the browser's storage, the page URL, our console messages, the DOM after a mint, a `<video src>`, or a server log, metric, error, status or event; `xxxxx` written back keeps every secret; `go build ./cmd/openstreamer` with no Node; axe and the keyboard on every page; both smoke suites green; with `server.api.cors` absent every API response is as before. Proved by the console's e2e suite and `TestConsoleSmoke` with the console, eventfeed, api, config, server and osconsolesync suites; see "M6b, the console" below |
-| M6t | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Not yet planned (user, 2026-12-06). Proposed: every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is) |
+| M6t ([plan](superpowers/plans/2026-12-07-m6t-e2e-refactor.md), in progress) | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Not yet planned (user, 2026-12-06). Proposed: every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is) |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
 | M7 | Cutover | M1–M6c | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run v2 for 7 days with no S1 or S2 finding; then v2 is merged to `main` |
 
@@ -1015,8 +1015,8 @@ play our RTMP output for H.264+AAC and H.265+AAC; our push-out is accepted by
 ffmpeg's RTMP listener and by MediaMTX; for the RTMP play output and the
 push-out, `osconform`/`ReadRTMP` passes the steady-state, epoch-change,
 slow-consumer and B-frame scenarios and ffprobe reads it; publishers and
-players share one port without exposing publish keys. The `TestM3b1`
-scenarios in `internal/e2e` prove them, with `TestServerPlayFFmpeg` and
+players share one port without exposing publish keys. The scenarios of
+`rtmp_output_test.go` in `internal/e2e` prove them, with `TestServerPlayFFmpeg` and
 `TestPublishFFmpegListener`/`TestPublishMediaMTX` (`pkg/rtmp`) and
 `TestPushFFmpegListener` (`internal/output/rtmppush`) for the exchanges with
 each peer. `ReadRTMP` reads only our own output; what passed through MediaMTX
@@ -1043,17 +1043,17 @@ checked in M3b3 for every output): ffmpeg/ffprobe (over TCP and UDP) and
 MediaMTX (as a puller) play our RTSP output for H.264+AAC and H.265+AAC; for
 the RTSP play output, `osconform`/`ReadRTSP` passes the steady-state,
 epoch-change, slow-consumer and B-frame scenarios and ffprobe reads it. The
-`TestM3b2` scenarios in `internal/e2e` prove them (our RTSP pull input reads
+scenarios of `rtsp_output_test.go` in `internal/e2e` prove them (our RTSP pull input reads
 the output with no A/V correction and no offset jump; MediaMTX pulls it on
 demand, over TCP, from port 19362 in CI's host-network RTSP MediaMTX), with
 `TestServerFFprobeTCP`/`TestServerFFprobeUDP` (`pkg/rtsp`) and
 `TestPlayFFmpegDecodes` (`internal/output/rtspplay`) for the exchanges with
 each peer. Over TCP a player that falls behind loses hub frames, not RTP
-packets (dropped frames consume no sequence numbers), so `TestM3b2SlowConsumer`
+packets (dropped frames consume no sequence numbers), so `TestRTSPPlaySlowConsumer`
 maps the frames read back to the hub's to prove each resume is a keyframe.
 libavformat outputs the first access unit of an RTSP stream without a pts
 (its packets carry no byte position), on our output and on MediaMTX's alike,
-so `TestM3b2BFrames` aligns ffprobe's pts at the first packet that has one.
+so `TestRTSPPlayBFrames` aligns ffprobe's pts at the first packet that has one.
 
 Out of M3b2:
 
@@ -1081,8 +1081,9 @@ and ffprobe under the steady-state, epoch-change, slow-consumer (defined per
 output: a slow packager subscriber for segment outputs, hub loss from a slow
 writer for streaming ones) and B-frame scenarios. CMAF HLS renditions keep
 equal media sequence numbers and discontinuity counts at every refresh, across
-a video-only stretch and across window eviction. The `TestM3b3` scenarios and
-`TestM3Matrix` in `internal/e2e` prove them (`TestM3b3MediaMTXPull` pulls from
+a video-only stretch and across window eviction. The scenarios of `outputs_test.go`
+(`TestOutputsMatrix` among them), `hls_dash_test.go` and `srt_test.go` in
+`internal/e2e` prove them (`TestOutputsMediaMTXPull` pulls from
 ports 19363 for SRT and 19364 for HTTP in CI's host-network MediaMTX), with
 `TestStreamResyncAfterLoss` (`internal/output/tsstream`),
 `TestHLSPerSegmentEntries` and `TestHLSGapEviction` (`internal/output/live`),
@@ -1107,7 +1108,7 @@ Out of M3b3:
 
 M4a's rulings are in its plan (R-M4a to R-M4d, and R-T1c to R-T7b' made while
 it ran); the design is §3.5. The VLC-class check runs on `t180`'s HLS TS
-(`TestM4aVLC`, with ruling R-T1c's start-up tolerance). The arm64 job runs
+(`TestTranscodeVLC`, with ruling R-T1c's start-up tolerance). The arm64 job runs
 only ffmpeg and ffprobe as peers, so the VLC, GStreamer, SRT and RTSP rows
 are amd64-only.
 
@@ -1139,22 +1140,22 @@ an HLS playlist whose first entry in an epoch is a gap may start late in
 that epoch, since R-B8 starts that rung late by design: by the summed
 EXTINF of its gaps before its first real entry, plus the usual offset
 (bounded by the final review; a track starting later than its gaps declare
-is flagged). `TestM4bRespawn` feeds h264_aac.ts twice at its pace, so that seven
+is flagged). `TestABRRespawn` feeds h264_aac.ts twice at its pace, so that seven
 source keyframes remain after the kill for the respawn's backoff and
 start-up. The players
-(`TestM4bPlayers`) run on the h264_aac.ts presentation replayed four times at
+(`TestABRPlayers`) run on the h264_aac.ts presentation replayed four times at
 its pace into a live packager per row: ffprobe lists the four rungs and the
 audio on every output; VLC 3.0.20 plays all three with M3's pass rule and
 ruling R-T1c's start-up tolerance; GStreamer plays HLS TS, and DASH on 1.28.
 **Ruling R-B9:** GStreamer 1.24's dashdemux2 cannot play a live DASH
-window that slides, so on GStreamers before 1.28 `TestM4bPlayers`'
+window that slides, so on GStreamers before 1.28 `TestABRPlayers`'
 gstreamer/dash row skips naming the limitation, and with `OS_PEER_LIMITS=1`
 probes it (a 60 s replay, a 30 s run; it fails if GStreamer still gets video
 buffers in the last 10 s, or logs an ERROR). Evidence:
 
 | Live DASH, sliding window | GStreamer 1.24.2 | GStreamer 1.28.2 | VLC 3.0.20 |
 |---|---|---|---|
-| Ours (the ABR presentation; also plain M3 DASH and a seamless video-only loop) | No buffer, or 225 to 308 video buffers and none after 8.2 s, in 30 s (6 probe runs); asks for fragments ahead of the live edge after each MPD update that evicts segments ("Seek to after last segment") | Passes the 12 s rule when it joins a young window (the row joins with no segment evicted yet), first buffer after 4 to 6 s; over 30 to 40 s, 300 to 390 video buffers and once a 17 s jump forward | Plays (`TestM4bPlayers/vlc/dash`) |
+| Ours (the ABR presentation; also plain M3 DASH and a seamless video-only loop) | No buffer, or 225 to 308 video buffers and none after 8.2 s, in 30 s (6 probe runs); asks for fragments ahead of the live edge after each MPD update that evicts segments ("Seek to after last segment") | Passes the 12 s rule when it joins a young window (the row joins with no segment evicted yet), first buffer after 4 to 6 s; over 30 to 40 s, 300 to 390 video buffers and once a 17 s jump forward | Plays (`TestABRPlayers/vlc/dash`) |
 | Ours, by the age of the window at the join (M6.4 Task 15, 2026-11-30, the whole server, the looped fixture, with a token and without) | A young window (first segment 0) plays, first buffer in about 0.1 s | A young window plays, first buffer in about 0.1 s; a few evicted segments in (first segment 3) still played, past about 8 evicted no buffer came in 12 s (the boundary is not sharp: one run at first segment 4 got none) | (not run) |
 | Reference: ffmpeg 6.1.1's dash muxer (`-window_size 5 -extra_window_size 0 -seg_duration 2 -use_template 1 -use_timeline 1`, two libx264 Representations, AAC) | No buffer in any of 4 sessions (12 s, 30 s and 40 s runs); fetched one segment per stream and stopped | No buffer in 12 s, 30 s and 40 s runs (3 sessions); "Download waiting for 28 s", then "Seek to after last segment" 14 times | Plays segments 3 to 17 in order in 25 s, no decoder error |
 
@@ -1164,12 +1165,12 @@ M6.4's Task 15:** both GStreamers (1.24.2 and 1.28.2) play a live DASH
 window of ours only when they join it young: a young window plays on both,
 and on 1.28.2 a few evicted segments still play while past about 8 none
 does. So "1.28.2 passes on ours" held only for young windows, and the limit
-is not 1.24's alone; `TestM4bPlayers`' and `TestM64Peers`' gstreamer/dash
+is not 1.24's alone; `TestABRPlayers`' and `TestSessionsPeers`' gstreamer/dash
 rows join before a segment is evicted. 1.28's long-run
 behaviour on our output is in the Backlog, as a gate before M7 if the soak
-uses GStreamer. The arm64 job runs `TestM4bMatrix`, `TestM4bRespawn`,
-`TestM4bSwitchTS` and `TestM4bRungGap`, whose only peers are ffmpeg and
-ffprobe; `TestM4bPlayers` runs in the amd64 `test` job.
+uses GStreamer. The arm64 job runs `TestABRMatrix`, `TestABRRespawn`,
+`TestABRSwitchTS` and `TestABRRungGap`, whose only peers are ffmpeg and
+ffprobe; `TestABRPlayers` runs in the amd64 `test` job.
 
 Out of M4b:
 
@@ -1186,10 +1187,10 @@ M4c's rulings are in its plan (R-C1 to R-C13 and R-C10a); the design is
 §3.5's NVENC, watermark and thumbnail bullets, and §3.5's keyframes bullet
 states the cause found for R-T7b'. The software scenarios run in CI: the
 `test` job runs them all, and `transcode-e2e-arm64` runs
-`TestM4cWatermarkEveryRung`, `TestM4cWatermarkABR`,
-`TestM4cThumbnailsTranscoded`, `TestM4cThumbnailsPassthrough`,
-`TestM4cThumbnailsCopyVideo` and `TestM4cFrozen`. libx264 does not repeat
-its bytes between runs of the same input (Backlog), so `TestM4cFrozen`
+`TestWatermarkEveryRung`, `TestWatermarkABR`,
+`TestThumbnailsTranscoded`, `TestThumbnailsPassthrough`,
+`TestThumbnailsCopyVideo` and `TestPictureFrozen`. libx264 does not repeat
+its bytes between runs of the same input (Backlog), so `TestPictureFrozen`
 compares an encoded rung by its PTS, DTS, key flags, epochs, configs and
 x264 options SEI exactly and by its decoded pictures within a mean
 difference of 4 of 255, and the audio and copied video by their bytes. The
@@ -1200,15 +1201,15 @@ on this host (R-C12): it refuses to start unless `nvidia-smi` reports no
 encoder session and no compute process, runs the NVENC scenarios one after
 another with `OS_REQUIRE_NVENC=1` (at most 3 sessions open), has VLC 3.0.20
 in the peers image play the recorded NVENC presentation with B-frames on
-(`TestM4cNVENCRecordedVLC`), and writes `dist/nvenc-report/report.md`.
+(`TestNVENCRecordedVLC`), and writes `dist/nvenc-report/report.md`.
 ffprobe 8 does not finish reading the two-period live DASH of
 h264_aac_then_640.ts (ffmpeg's DASH demuxer), so that one cell of
-`TestM4cNVENCMatrix` reads DASH with `conform.ReadDASH` instead (no
+`TestNVENCMatrix` reads DASH with `conform.ReadDASH` instead (no
 violation, every frame in order with its key flag, DTS equal to PTS); every
 other cell uses ffprobe. The recorded evidence is the body of
 `dist/nvenc-report/report.md` from the clean-tree run at 9f13022 (Task 11's
 last commit; the same tree was cherry-picked as 219414a), below, with its
-level-two headings set in bold. The same target passed again, 16 of 16 with
+level-two headings set in bold and its test names as renamed in M6t. The same target passed again, 16 of 16 with
 sessions 0, 3 and 0, at a629ae8 when M4c closed.
 
 - Date: 2026-11-25T14:55:56Z
@@ -1216,10 +1217,10 @@ sessions 0, 3 and 0, at a629ae8 when M4c closed.
 - FFmpeg: ffmpeg-n8.1.3-27-g8dca1586f4-linux64-gpl-shared-8.1.tar.xz
 - ostranscoder: ostranscoder wire 2 libavcodec 62.28.103
 - Commit: 9f13022ac32acd43bc7890c77269a2e200548acd
-- NVENC sessions: before 0; during (TestM4cNVENCSessions) base=0 peak=3 after=0 (51 polls, 49 before the feed ended at 2026-11-25T14:53:52Z); after 0
-- The two-period DASH cell of h264_aac_then_640.ts (TestM4cNVENCMatrix/noB no-reorder) is read with conform instead of ffprobe: ffprobe 8 does not finish reading that MPD.
+- NVENC sessions: before 0; during (TestNVENCSessions) base=0 peak=3 after=0 (51 polls, 49 before the feed ended at 2026-11-25T14:53:52Z); after 0
+- The two-period DASH cell of h264_aac_then_640.ts (TestNVENCMatrix/noB no-reorder) is read with conform instead of ffprobe: ffprobe 8 does not finish reading that MPD.
 
-**NVENC rungs (TestM4cNVENCProbe, h264_aac.ts)**
+**NVENC rungs (TestNVENCProbe, h264_aac.ts)**
 
 ```
 nvenc-rung noB t240 h264 High 320x240 has_b_frames=0 kbps=594
@@ -1233,13 +1234,13 @@ nvenc-rung B t120 h264 High 160x120 has_b_frames=1 kbps=146
 **Results**
 
 ```
---- PASS: TestM4cNVENCMatrix (44.72s)
---- PASS: TestM4cNVENCProbe (14.39s)
---- PASS: TestM4cNVENCSessions (13.12s)
---- PASS: TestM4cNVENCMixed (7.29s)
---- PASS: TestM4cNVENCLongGOP (31.91s)
---- PASS: TestM4cNVENCWatermarkThumbnails (25.58s)
---- PASS: TestM4cNVENCKeep (27.76s)
+--- PASS: TestNVENCMatrix (44.72s)
+--- PASS: TestNVENCProbe (14.39s)
+--- PASS: TestNVENCSessions (13.12s)
+--- PASS: TestNVENCMixed (7.29s)
+--- PASS: TestNVENCLongGOP (31.91s)
+--- PASS: TestNVENCWatermarkThumbnails (25.58s)
+--- PASS: TestNVENCKeep (27.76s)
 --- PASS: TestNVENCOptions (0.00s)
 --- PASS: TestNVENCFallback (0.35s)
 --- PASS: TestNVENCMissingEncoder (0.06s)
@@ -1248,84 +1249,84 @@ nvenc-rung B t120 h264 High 160x120 has_b_frames=1 kbps=146
 --- PASS: TestNVENCMixedLadder (1.06s)
 --- PASS: TestNVENCAcrossConfigChange (0.95s)
 --- PASS: TestProbeNVENC (0.22s)
---- PASS: TestM4cNVENCRecordedVLC (20.34s)
+--- PASS: TestNVENCRecordedVLC (20.34s)
 ```
 
 <details><summary>Subtests</summary>
 
 ```
-    --- PASS: TestM4cNVENCMatrix/noB (28.12s)
-        --- PASS: TestM4cNVENCMatrix/noB/transcode (28.11s)
-            --- PASS: TestM4cNVENCMatrix/noB/transcode/h264_aac.ts (6.54s)
-            --- PASS: TestM4cNVENCMatrix/noB/transcode/h264_aac_then_640.ts (8.60s)
-            --- PASS: TestM4cNVENCMatrix/noB/transcode/h264_aac_nob.ts (6.47s)
-            --- PASS: TestM4cNVENCMatrix/noB/transcode/h264_pyramid.ts (6.50s)
-        --- PASS: TestM4cNVENCMatrix/noB/ladder/h264_pyramid.ts (0.61s)
-        --- PASS: TestM4cNVENCMatrix/noB/ladder/h264_aac.ts (0.66s)
-        --- PASS: TestM4cNVENCMatrix/noB/ladder/h264_aac_nob.ts (0.72s)
-        --- PASS: TestM4cNVENCMatrix/noB/ladder/h264_aac_then_640.ts (0.82s)
-        --- PASS: TestM4cNVENCMatrix/noB/t180 (0.02s)
-            --- PASS: TestM4cNVENCMatrix/noB/t180/steady-state (0.21s)
-            --- PASS: TestM4cNVENCMatrix/noB/t180/no-reorder/h264_aac_then_640.ts (0.55s)
-            --- PASS: TestM4cNVENCMatrix/noB/t180/no-bframes (0.22s)
-            --- PASS: TestM4cNVENCMatrix/noB/t180/no-reorder/h264_pyramid.ts (0.60s)
-            --- PASS: TestM4cNVENCMatrix/noB/t180/epoch-change (0.26s)
-            --- PASS: TestM4cNVENCMatrix/noB/t180/no-reorder/h264_aac_nob.ts (0.63s)
-            --- PASS: TestM4cNVENCMatrix/noB/t180/no-reorder/h264_aac.ts (0.58s)
-        --- PASS: TestM4cNVENCMatrix/noB/src (0.01s)
-            --- PASS: TestM4cNVENCMatrix/noB/src/no-bframes (0.23s)
-            --- PASS: TestM4cNVENCMatrix/noB/src/steady-state (0.26s)
-            --- PASS: TestM4cNVENCMatrix/noB/src/epoch-change (0.33s)
-            --- PASS: TestM4cNVENCMatrix/noB/src/b-frames (1.39s)
-        --- PASS: TestM4cNVENCMatrix/noB/t240 (0.02s)
-            --- PASS: TestM4cNVENCMatrix/noB/t240/steady-state (0.27s)
-            --- PASS: TestM4cNVENCMatrix/noB/t240/no-bframes (0.27s)
-            --- PASS: TestM4cNVENCMatrix/noB/t240/no-reorder/h264_pyramid.ts (0.59s)
-            --- PASS: TestM4cNVENCMatrix/noB/t240/no-reorder/h264_aac_then_640.ts (0.57s)
-            --- PASS: TestM4cNVENCMatrix/noB/t240/epoch-change (0.33s)
-            --- PASS: TestM4cNVENCMatrix/noB/t240/no-reorder/h264_aac.ts (0.60s)
-            --- PASS: TestM4cNVENCMatrix/noB/t240/no-reorder/h264_aac_nob.ts (0.61s)
-        --- PASS: TestM4cNVENCMatrix/noB/t120 (0.02s)
-            --- PASS: TestM4cNVENCMatrix/noB/t120/no-bframes (0.13s)
-            --- PASS: TestM4cNVENCMatrix/noB/t120/steady-state (0.13s)
-            --- PASS: TestM4cNVENCMatrix/noB/t120/epoch-change (0.12s)
-            --- PASS: TestM4cNVENCMatrix/noB/t120/no-reorder/h264_aac.ts (0.48s)
-            --- PASS: TestM4cNVENCMatrix/noB/t120/no-reorder/h264_aac_then_640.ts (0.39s)
-            --- PASS: TestM4cNVENCMatrix/noB/t120/no-reorder/h264_pyramid.ts (0.45s)
-            --- PASS: TestM4cNVENCMatrix/noB/t120/no-reorder/h264_aac_nob.ts (0.46s)
-    --- PASS: TestM4cNVENCMatrix/B (13.05s)
-        --- PASS: TestM4cNVENCMatrix/B/transcode (13.04s)
-            --- PASS: TestM4cNVENCMatrix/B/transcode/h264_pyramid.ts (6.52s)
-            --- PASS: TestM4cNVENCMatrix/B/transcode/h264_aac.ts (6.52s)
-        --- PASS: TestM4cNVENCMatrix/B/ladder/h264_aac.ts (0.57s)
-        --- PASS: TestM4cNVENCMatrix/B/ladder/h264_pyramid.ts (0.57s)
-        --- PASS: TestM4cNVENCMatrix/B/t120 (0.01s)
-            --- PASS: TestM4cNVENCMatrix/B/t120/steady-state (0.20s)
-            --- PASS: TestM4cNVENCMatrix/B/t120/b-frames (1.12s)
-        --- PASS: TestM4cNVENCMatrix/B/t180 (0.01s)
-            --- PASS: TestM4cNVENCMatrix/B/t180/steady-state (0.20s)
-            --- PASS: TestM4cNVENCMatrix/B/t180/b-frames (1.18s)
-        --- PASS: TestM4cNVENCMatrix/B/src (0.00s)
-            --- PASS: TestM4cNVENCMatrix/B/src/b-frames (1.22s)
-        --- PASS: TestM4cNVENCMatrix/B/t240 (0.01s)
-            --- PASS: TestM4cNVENCMatrix/B/t240/steady-state (0.38s)
-            --- PASS: TestM4cNVENCMatrix/B/t240/b-frames (1.30s)
-    --- PASS: TestM4cNVENCProbe/noB (7.00s)
-        --- PASS: TestM4cNVENCProbe/noB/transcode (6.52s)
-            --- PASS: TestM4cNVENCProbe/noB/transcode/h264_aac.ts (6.52s)
-    --- PASS: TestM4cNVENCProbe/B (6.96s)
-        --- PASS: TestM4cNVENCProbe/B/transcode (6.52s)
-            --- PASS: TestM4cNVENCProbe/B/transcode/h264_aac.ts (6.52s)
-    --- PASS: TestM4cNVENCMixed/transcode (6.44s)
-        --- PASS: TestM4cNVENCMixed/transcode/h264_pyramid.ts (6.44s)
-    --- PASS: TestM4cNVENCKeep/transcode (24.82s)
-        --- PASS: TestM4cNVENCKeep/transcode/h264_aac.ts*4 (24.82s)
+    --- PASS: TestNVENCMatrix/noB (28.12s)
+        --- PASS: TestNVENCMatrix/noB/transcode (28.11s)
+            --- PASS: TestNVENCMatrix/noB/transcode/h264_aac.ts (6.54s)
+            --- PASS: TestNVENCMatrix/noB/transcode/h264_aac_then_640.ts (8.60s)
+            --- PASS: TestNVENCMatrix/noB/transcode/h264_aac_nob.ts (6.47s)
+            --- PASS: TestNVENCMatrix/noB/transcode/h264_pyramid.ts (6.50s)
+        --- PASS: TestNVENCMatrix/noB/ladder/h264_pyramid.ts (0.61s)
+        --- PASS: TestNVENCMatrix/noB/ladder/h264_aac.ts (0.66s)
+        --- PASS: TestNVENCMatrix/noB/ladder/h264_aac_nob.ts (0.72s)
+        --- PASS: TestNVENCMatrix/noB/ladder/h264_aac_then_640.ts (0.82s)
+        --- PASS: TestNVENCMatrix/noB/t180 (0.02s)
+            --- PASS: TestNVENCMatrix/noB/t180/steady-state (0.21s)
+            --- PASS: TestNVENCMatrix/noB/t180/no-reorder/h264_aac_then_640.ts (0.55s)
+            --- PASS: TestNVENCMatrix/noB/t180/no-bframes (0.22s)
+            --- PASS: TestNVENCMatrix/noB/t180/no-reorder/h264_pyramid.ts (0.60s)
+            --- PASS: TestNVENCMatrix/noB/t180/epoch-change (0.26s)
+            --- PASS: TestNVENCMatrix/noB/t180/no-reorder/h264_aac_nob.ts (0.63s)
+            --- PASS: TestNVENCMatrix/noB/t180/no-reorder/h264_aac.ts (0.58s)
+        --- PASS: TestNVENCMatrix/noB/src (0.01s)
+            --- PASS: TestNVENCMatrix/noB/src/no-bframes (0.23s)
+            --- PASS: TestNVENCMatrix/noB/src/steady-state (0.26s)
+            --- PASS: TestNVENCMatrix/noB/src/epoch-change (0.33s)
+            --- PASS: TestNVENCMatrix/noB/src/b-frames (1.39s)
+        --- PASS: TestNVENCMatrix/noB/t240 (0.02s)
+            --- PASS: TestNVENCMatrix/noB/t240/steady-state (0.27s)
+            --- PASS: TestNVENCMatrix/noB/t240/no-bframes (0.27s)
+            --- PASS: TestNVENCMatrix/noB/t240/no-reorder/h264_pyramid.ts (0.59s)
+            --- PASS: TestNVENCMatrix/noB/t240/no-reorder/h264_aac_then_640.ts (0.57s)
+            --- PASS: TestNVENCMatrix/noB/t240/epoch-change (0.33s)
+            --- PASS: TestNVENCMatrix/noB/t240/no-reorder/h264_aac.ts (0.60s)
+            --- PASS: TestNVENCMatrix/noB/t240/no-reorder/h264_aac_nob.ts (0.61s)
+        --- PASS: TestNVENCMatrix/noB/t120 (0.02s)
+            --- PASS: TestNVENCMatrix/noB/t120/no-bframes (0.13s)
+            --- PASS: TestNVENCMatrix/noB/t120/steady-state (0.13s)
+            --- PASS: TestNVENCMatrix/noB/t120/epoch-change (0.12s)
+            --- PASS: TestNVENCMatrix/noB/t120/no-reorder/h264_aac.ts (0.48s)
+            --- PASS: TestNVENCMatrix/noB/t120/no-reorder/h264_aac_then_640.ts (0.39s)
+            --- PASS: TestNVENCMatrix/noB/t120/no-reorder/h264_pyramid.ts (0.45s)
+            --- PASS: TestNVENCMatrix/noB/t120/no-reorder/h264_aac_nob.ts (0.46s)
+    --- PASS: TestNVENCMatrix/B (13.05s)
+        --- PASS: TestNVENCMatrix/B/transcode (13.04s)
+            --- PASS: TestNVENCMatrix/B/transcode/h264_pyramid.ts (6.52s)
+            --- PASS: TestNVENCMatrix/B/transcode/h264_aac.ts (6.52s)
+        --- PASS: TestNVENCMatrix/B/ladder/h264_aac.ts (0.57s)
+        --- PASS: TestNVENCMatrix/B/ladder/h264_pyramid.ts (0.57s)
+        --- PASS: TestNVENCMatrix/B/t120 (0.01s)
+            --- PASS: TestNVENCMatrix/B/t120/steady-state (0.20s)
+            --- PASS: TestNVENCMatrix/B/t120/b-frames (1.12s)
+        --- PASS: TestNVENCMatrix/B/t180 (0.01s)
+            --- PASS: TestNVENCMatrix/B/t180/steady-state (0.20s)
+            --- PASS: TestNVENCMatrix/B/t180/b-frames (1.18s)
+        --- PASS: TestNVENCMatrix/B/src (0.00s)
+            --- PASS: TestNVENCMatrix/B/src/b-frames (1.22s)
+        --- PASS: TestNVENCMatrix/B/t240 (0.01s)
+            --- PASS: TestNVENCMatrix/B/t240/steady-state (0.38s)
+            --- PASS: TestNVENCMatrix/B/t240/b-frames (1.30s)
+    --- PASS: TestNVENCProbe/noB (7.00s)
+        --- PASS: TestNVENCProbe/noB/transcode (6.52s)
+            --- PASS: TestNVENCProbe/noB/transcode/h264_aac.ts (6.52s)
+    --- PASS: TestNVENCProbe/B (6.96s)
+        --- PASS: TestNVENCProbe/B/transcode (6.52s)
+            --- PASS: TestNVENCProbe/B/transcode/h264_aac.ts (6.52s)
+    --- PASS: TestNVENCMixed/transcode (6.44s)
+        --- PASS: TestNVENCMixed/transcode/h264_pyramid.ts (6.44s)
+    --- PASS: TestNVENCKeep/transcode (24.82s)
+        --- PASS: TestNVENCKeep/transcode/h264_aac.ts*4 (24.82s)
     --- PASS: TestNVENCFallback/one_rung (0.20s)
     --- PASS: TestNVENCFallback/two_rungs (0.14s)
     --- PASS: TestNVENCBFrames/default_2 (0.31s)
     --- PASS: TestNVENCBFrames/3 (0.29s)
-    --- PASS: TestM4cNVENCRecordedVLC/index.m3u8 (10.17s)
-    --- PASS: TestM4cNVENCRecordedVLC/v0.m3u8 (10.13s)
+    --- PASS: TestNVENCRecordedVLC/index.m3u8 (10.17s)
+    --- PASS: TestNVENCRecordedVLC/v0.m3u8 (10.13s)
 ```
 
 </details>
@@ -1409,7 +1410,7 @@ through `Manager.Load`, so a server it returns must be run. The e2e
 scenarios run in `make test` and the amd64 `test` job; after M5c1 the
 package takes about 357 s on the host (`make test` and `make cover` allow
 20 min per package: CI's 2-core runners are slower than a local machine and the
-transcode scenarios contend for CPU, which overran the earlier 10 min); `transcode-e2e-arm64` runs `TestM5aLadder` against the arm64
+transcode scenarios contend for CPU, which overran the earlier 10 min); `transcode-e2e-arm64` runs `TestAPILadder` against the arm64
 bundle; the `test` job builds `cmd/openstreamer` for Linux, Windows and
 macOS.
 
@@ -1460,11 +1461,11 @@ playlist and MPD is byte for byte what M5b1 wrote. `conform` reports the
 languages it read (`Capture.AudioLanguages`) and its rule `audio-language`
 checks them against an expected one (`osconform -audio-language`, for
 `.m3u8` and `.mpd` URLs only); it compares tags without regard to case, and
-judges an MPD as a whole across its periods. `TestM5b2Players` plays the
+judges an MPD as a whole across its periods. `TestAudioLanguagePlayers` plays the
 URI-less entry over a live sliding window with ffprobe 6.1 and 8, VLC
 3.0.20 and GStreamer 1.24. `transcode-e2e-arm64` runs
-`TestM5b2AudioLanguageLadder`, whose only peers are ffmpeg and ffprobe;
-`TestM5b2Players` runs in the amd64 `test` job.
+`TestAudioLanguageLadder`, whose only peers are ffmpeg and ffprobe;
+`TestAudioLanguagePlayers` runs in the amd64 `test` job.
 
 Out of M5b2 (R-L1), and its known limits:
 
@@ -1476,7 +1477,7 @@ Out of M5b2 (R-L1), and its known limits:
 | RTMP and RTSP metadata | The Multi-audio milestone |
 | An `osdev` flag | The Multi-audio milestone |
 | Known limit: when the lowest known audio track has left the window while a higher one continues, the MPD drops `lang`, while the CMAF master still labels the gap-only track | R-L3 as written: both label the lowest known audio track, which has no set in the MPD; the Multi-audio milestone |
-| Known limit: no player or e2e row covers the audio-only CMAF master's URI-less entry | Conform covers it (`TestAudioLanguageConforms`); players are proved on the ABR TS master's entry (`TestM5b2Players`) |
+| Known limit: no player or e2e row covers the audio-only CMAF master's URI-less entry | Conform covers it (`TestAudioLanguageConforms`); players are proved on the ABR TS master's entry (`TestAudioLanguagePlayers`) |
 
 M5c1's rulings are in its plan: R-S1 (the split of M5c and M5c1's exit
 criterion), R-S2 (one certificate), R-S3 (the certificate reloads without a
@@ -1535,7 +1536,7 @@ Facts the code settled while it ran, beyond the rulings:
   `internal/`, so that `pkg/rtmp` and `pkg/rtsp` can use it), and
   `conform.ReadOptions.TLS` is the client config of an `rtmps://` or
   `rtsps://` read.
-- `TestM5c1FFmpeg` runs in the `transcode-e2e-arm64` job too; the other
+- `TestTLSFFmpeg` runs in the `transcode-e2e-arm64` job too; the other
   M5c1 scenarios run in the amd64 `test` job.
 
 Known limits of the peers, found by the M5c1 scenarios:
@@ -1712,9 +1713,9 @@ Facts the code settled while it ran, beyond the rulings:
   wrapper.
 - **VLC 3.0.20's SRT options** are `--passphrase` and `--streamid` (`vlc -p
   access_srt`); it refuses `--srt-passphrase` as an unknown option and
-  exits. `TestM5c2aPlayers` passes `--passphrase` and the stream ID in the
+  exits. `TestSRTOutputPassphrasePlayers` passes `--passphrase` and the stream ID in the
   URL, as M3b3's VLC row does.
-- `TestM5c2aSRTFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs
+- `TestSRTOutputPassphraseFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs
   only ffmpeg); the other M5c2a scenarios run in the amd64 `test` job.
 
 Peers: what the M5c2a plan checked (2026-11-27, the host's ffmpeg 8.0.1 and
@@ -1730,10 +1731,10 @@ of 1000 frames), and what its scenarios proved against the server:
 | ffmpeg 8 | a wrong passphrase, with `REJ_BADSECRET` | "ERROR:BADSECRET … Incorrect passphrase", exit 251 |
 | ffmpeg 8 | no passphrase, with `REJ_UNSECURE` | "ERROR:UNSECURE … Password required or unexpected", exit 251 |
 | ffmpeg 8 | passphrases of 79 and 80 bytes | both play |
-| ffmpeg 6.1 and 8 against the server (`TestM5c2aSRTFFmpeg`) | ffprobe, 5 s decoded with and without `-pbkeylen 32`, no passphrase, a wrong one, a changed one | h264 and aac; 117 to 125 frames and audio, no "corrupt"; "ERROR:UNSECURE" and "ERROR:BADSECRET" with exit 251 and no frame; the player of the old passphrase ends within 0.4 s of the edit |
+| ffmpeg 6.1 and 8 against the server (`TestSRTOutputPassphraseFFmpeg`) | ffprobe, 5 s decoded with and without `-pbkeylen 32`, no passphrase, a wrong one, a changed one | h264 and aac; 117 to 125 frames and audio, no "corrupt"; "ERROR:UNSECURE" and "ERROR:BADSECRET" with exit 251 and no frame; the player of the old passphrase ends within 0.4 s of the edit |
 | GStreamer 1.24 | `srtsrc uri=… passphrase=…` | Connects encrypted and takes every packet; decoding was not asserted (†) |
-| GStreamer 1.24 against the server (`TestM5c2aPlayers`) | `srtsrc … passphrase=… ! tsdemux`, gstPlays' rule | Plays: both sinks get buffers within 1.2 s |
-| VLC 3.0.20 against the server (`TestM5c2aPlayers`) | `--passphrase`, vlcPlays' rule | Plays: video and audio decoded, a dump of 10 s of each |
+| GStreamer 1.24 against the server (`TestSRTOutputPassphrasePlayers`) | `srtsrc … passphrase=… ! tsdemux`, gstPlays' rule | Plays: both sinks get buffers within 1.2 s |
+| VLC 3.0.20 against the server (`TestSRTOutputPassphrasePlayers`) | `--passphrase`, vlcPlays' rule | Plays: video and audio decoded, a dump of 10 s of each |
 | host and image | `which srt-live-transmit` | Absent in both (R-T11) |
 
 No † row was dropped.
@@ -1907,7 +1908,7 @@ Facts the code settled while it ran, beyond the rulings:
   `Run` is idle and no attempt owes an item, before each step (500 of 500
   runs twice, the second under load); `TestSetInputsKeepsActive` had passed
   at HEAD only by a late step, and its input C's keys moved to phase 15.
-- `TestM5c2bFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs only
+- `TestSRTPFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs only
   ffmpeg); the other M5c2b scenarios run in the amd64 `test` job.
 
 Peers: what the M5c2a hand-over measured (above), and what M5c2b's Task 0
@@ -2029,7 +2030,7 @@ Facts the code settled while it ran, beyond the rulings:
   deadline is the start timeout (the final review), and a silent HTTP
   origin's failure names the start limit (`start timeout (10s)` by
   default) whichever timer fires first
-  (`TestM5dTimeout`, `TestPipelineOpenErrAtStartDeadline`; a passive
+  (`TestInputOptionsTimeout`, `TestPipelineOpenErrAtStartDeadline`; a passive
   input's open error keeps its own text). A
   `timeout_sec` edit alone keeps the input, its reader and its retry
   state, and keeps a one-at-a-time
@@ -2086,7 +2087,7 @@ Facts the code settled while it ran, beyond the rulings:
 - **The hub sees one program.** `TestProgramThroughPipeline` found the hub
   writing from the program's first video frame: the one audio frame
   before it is not written.
-- `TestM5dFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs only
+- `TestInputOptionsFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs only
   ffmpeg, so apt's ffmpeg on arm64 is the two-program source); the other
   M5d scenarios run in the amd64 `test` job.
 
@@ -2101,8 +2102,8 @@ Peers: what the M5d plan measured on 2026-11-29 with the host's ffmpeg
 | – | `gen.sh`'s tone command on 6.1.1 | Runs, but its AAC encoder writes other bytes than 8.0.1's; the committed `h264_640_tone.ts` is the host's |
 
 What follows from it: the PIDs of a live ffmpeg feed are the same on 6.1
-and 8; the ffmpeg row (`TestM5dFFmpeg`) selects by `program` alone all the
-same, and the `pids` rows (`TestM5dPIDs`) use the committed fixture. Each program of `mpts_2prog.ts` is its source clip's
+and 8; the ffmpeg row (`TestInputOptionsFFmpeg`) selects by `program` alone all the
+same, and the `pids` rows (`TestInputOptionsPIDs`) use the committed fixture. Each program of `mpts_2prog.ts` is its source clip's
 elementary streams byte for byte, and the two programs differ in both
 tracks. Not peers: VLC and GStreamer do not send an MPTS.
 
@@ -2144,9 +2145,9 @@ API that lists, uploads, deletes and serves their files raw
 (`/api/v1/vod/`), and inputs written `<vod_name>://<path in the VOD>` that
 always loop, read MP4, MOV, M4V and TS, can never leave their mount, and
 are the only file input: a bare path and a `file://` URL are refused with
-an error that names the mounts. Proved by `TestM61Containers`,
-`TestM61FFmpeg`, `TestM61Escapes`, `TestM61Refusal`, `TestM61Library`,
-`TestM61LiveEdits` and `TestM61RoundTrip`, with the vod, fmp4, redact,
+an error that names the mounts. Proved by `TestVODContainers`,
+`TestVODFFmpeg`, `TestVODEscapes`, `TestVODRefusal`, `TestVODLibrary`,
+`TestVODLiveEdits` and `TestVODRoundTrip`, with the vod, fmp4, redact,
 ingest, config, api, stream and server suites.
 
 M6.1's rulings are in its plan: R-V1 (scope and exit criterion), R-V2 (the
@@ -2293,7 +2294,7 @@ Facts the code settled while it ran, beyond the rulings:
   input one failed pass (the mounts are stored first). Store-first is
   pinned by a `slog.Handler` that records the mounts when a supervisor's
   logger is derived inside `m.start`.
-- `TestM61FFmpeg` runs in the `transcode-e2e-arm64` job too (it needs
+- `TestVODFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs
   only ffmpeg); the other M6.1 scenarios run in the amd64 `test` job, about
   45 s with `-race`.
 
@@ -2306,7 +2307,7 @@ Peers: what the M6.1 plan measured on 2026-11-29 with the host's ffmpeg
 |---|---|---|
 | P1 | MOV audio | `ftyp qt  `, a `wide` box, `mdat` before `moov`. `mp4a` is a QuickTime sound description **version 1** (167 bytes) holding `wave` { `frma`, `mp4a`, `esds`, a terminator box of size 8 } and a `chan` box; `minf` has a second `hdlr`. `mp4.DecodeFile` fails on it: `non-matching children box sizes, parentSize=167`. The same for H.265 with `-tag:v hvc1` |
 | P2 | MP4 and M4V | `ftyp isom` and `ftyp M4V `; `mp4a` version 0 with `esds`; mp4ff decodes both. Video `elst`: an empty edit of 21 (movie timescale 1000), then media time 7200 (two frames of B-frame delay at 90000); audio `elst`: media time 0 |
-| P1, P2 on 6.1.1 | The same commands | The same structures and the same mp4ff failure. After R-V9's in-place patch every `trak` decodes, `Esds` object type 0x40, AudioSpecificConfig `1190` (H.264 clip) and `1230` (H.265 clip). All five remuxes of `TestM61FFmpeg` pass `MatchTS` on 6.1.1, the H.265 MOV only with the trailing-zero rule above |
+| P1, P2 on 6.1.1 | The same commands | The same structures and the same mp4ff failure. After R-V9's in-place patch every `trak` decodes, `Esds` object type 0x40, AudioSpecificConfig `1190` (H.264 clip) and `1230` (H.265 clip). All five remuxes of `TestVODFFmpeg` pass `MatchTS` on 6.1.1, the H.265 MOV only with the trailing-zero rule above |
 
 Out of M6.1:
 
@@ -2330,7 +2331,7 @@ opened through `os.Root`, and nothing else in the server reads a local
 media file; an edit is a `stream.Set` (streams and mounts) that
 `Manager.ReplaceSet` takes whole; M6.2 appends `dvr.dir` and M6.3
 `webhooks.file_root` to `config.pathsOf`, each with its rows in
-`TestCheckPaths`; a scenario's file source is `m5aSource` or `scratchURL`,
+`TestCheckPaths`; a scenario's file source is `fixtureSource` or `scratchURL`,
 and `internal/e2e/main_test.go` exists; the VOD routes are API reads under
 Basic auth that open no play session, and M6.4's `token` role is to get
 403 on them; the console never sees a host path and has 8 raw reads per user.
@@ -2345,7 +2346,7 @@ receivers (batched, retried with backoff up to `max_attempts`, optionally
 HMAC-signed, custom headers, every secret write-only) and JSON-lines files
 inside the root directory the server started with, rotated by size. v2
 uses its own event names only; the README lists every v1 name, kept,
-renamed or dropped (X4). Proved by `TestM63` (`HTTP`, `File`, `Failover`,
+renamed or dropped (X4). Proved by `TestWebhooks` (`HTTP`, `File`, `Failover`,
 `Filters`, `HungReceiver`, `NoLeak`, `WriteOnly`, `TestRoute`, `Shutdown`
 and `EveryKindPublished`), with the events, webhook, config, pipeline,
 rtmppush, stream, api and server suites; R-W1.4's file containment is
@@ -2440,7 +2441,7 @@ Facts the code settled while it ran, beyond the rulings:
   service (R-W16); a test cannot tell the reverse order apart without a
   seam inside the bus, so that one mutant survives. A test event dropped
   at once is 503 `unavailable`.
-- **The scenarios (Task 10).** `TestM63/Failover` builds its two-input
+- **The scenarios (Task 10).** `TestWebhooks/Failover` builds its two-input
   stream by a live edit, since the file input always wins the start;
   `HTTP` proves one `input.active` across a loop by a second epoch on the
   hub (a VOD input loops inside its reader; `TestLoopingInputOnce` covers
@@ -2482,7 +2483,7 @@ an event is one declaration in `internal/events/types.go` (R-W6's field
 types, `events.RedactURL` for a URL, `events.ErrorOf` for an error, each
 new `plain` field in `TestPlainFieldsReviewed`), one row in the README's
 event table (`TestREADMEListsEvents`) and one publish call with a test
-that sees it (`TestM63/EveryKindPublished`); no config change is needed,
+that sees it (`TestWebhooks/EveryKindPublished`); no config change is needed,
 since the `events` filter accepts a declared type and its family at once.
 The streams reach the bus through `stream.Env.Events` and the server holds
 it as `s.bus`; `Publish` never waits and is safe from any goroutine, and
@@ -2513,13 +2514,13 @@ or a user of the new `token` role, limited by its `streams`) and one
 the gate and the tracker; the outputs ask the gate before they subscribe,
 through `rtsp.ServerConfig.Authorize` and `rtmpsrv.PlayGate` for RTSP and
 RTMP. Sessions are in memory only; `session.started` and `session.ended`
-are opt-in webhook events. Proved by the `TestM64` scenarios of
-`internal/e2e` (`TestM64Sessions`, `TestM64Kick`, `TestM64Gate`,
-`TestM64Expiry`, `TestM64MassExpiry`, `TestM64LiveEdit`,
-`TestM64NoTokenLeak`, `TestM64SecretMasked`, `TestM64CountsAgree`,
-`TestM64Unprotected`, `TestM64TokenRole`, `TestM64Events`,
-`TestM64EventFlood`, `TestM64Proxy` and `TestM64Peers`, with the
-end-to-end sanity benchmark `BenchmarkM64SegmentRequest`), with the token,
+are opt-in webhook events. Proved by the `TestSessions*` scenarios of
+`internal/e2e` (`TestSessions`, `TestSessionsKick`, `TestSessionsGate`,
+`TestSessionsExpiry`, `TestSessionsMassExpiry`, `TestSessionsLiveEdit`,
+`TestSessionsNoTokenLeak`, `TestSessionsSecretMasked`, `TestSessionsCountsAgree`,
+`TestSessionsUnprotected`, `TestSessionsTokenRole`, `TestSessionsEvents`,
+`TestSessionsEventFlood`, `TestSessionsProxy` and `TestSessionsPeers`, with the
+end-to-end sanity benchmark `BenchmarkSessionsSegmentRequest`), with the token,
 sessions, config, auth, rtsp, rtmpsrv, httpts, rtmpplay, rtspplay, srtout,
 stream, api and server suites.
 
@@ -2630,7 +2631,7 @@ and fuzz runs (load average 4 to 10), so its ranges are high:
 | The same with `play_auth` | `BenchmarkHTTPSegmentProtected-8` | 3.2 to 4.6 µs/op, 896 B/op, 7 allocs/op (`token.Verify`'s) | ≤ 5 µs over the bare handler |
 | A playlist rewrite | `BenchmarkRewrite4K-8` (4 KiB) | 8.9 to 10.7 µs/op at load 4, 11 to 19 µs/op at load 10, 0 allocs/op | ≤ 20 µs |
 
-End to end over loopback, `BenchmarkM64SegmentRequest` (Task 15,
+End to end over loopback, `BenchmarkSessionsSegmentRequest` (Task 15,
 2026-11-30, same host, Linux 7.0.0-44, Go 1.27.2, load average 0.8; `go
 test -run '^$' -bench M64 -benchmem ./internal/e2e/`) serves a 1 MiB
 segment in 944 µs/op bare (6117 B/op, 71 allocs/op), 890 µs/op behind
@@ -2694,13 +2695,13 @@ chunks after the RFC 8216 §6.2.2 grace, writing nothing. `GET
 /api/v1/streams/{name}/dvr` reports the archive and its recorded ranges
 and gaps; `recording.started`, `recording.stopped` and `recording.dropped`
 are published; eight `openstreamer_dvr_*` families are in `/metrics`.
-Proved by the `TestM62` scenarios of `internal/e2e` (`TestM62NoFlap`,
-`TestM62Rolling`, `TestM62Range`, `TestM62EqualsLive`, `TestM62Failover`,
-`TestM62Ladder`, `TestM62LadderChange`, `TestM62AcrossRebuild`,
-`TestM62StopStart`, `TestM62AcrossRestart`, `TestM62Kill`,
-`TestM62DiskFull`, `TestM62Retention`, `TestM62Toggle`,
-`TestM62OffKeepsArchive`, `TestM62Protected`, `TestM62Events` and
-`TestM62Peers`; `TestM62Ladder` and `TestM62LadderChange` in `make
+Proved by the `TestDVR*` scenarios of `internal/e2e` (`TestDVRNoFlap`,
+`TestDVRRolling`, `TestDVRRange`, `TestDVREqualsLive`, `TestDVRFailover`,
+`TestDVRLadderRungs`, `TestDVRLadderChange`, `TestDVRPlaybackAcrossRebuild`,
+`TestDVRStopStart`, `TestDVRAcrossRestart`, `TestDVRKill`,
+`TestDVRDiskFull`, `TestDVRRetention`, `TestDVRToggle`,
+`TestDVROffKeepsArchive`, `TestDVRProtected`, `TestDVRRecordingEvents` and
+`TestDVRPeers`; `TestDVRLadderRungs` and `TestDVRLadderChange` in `make
 test-transcode`), with the dvr, live, hls, dash, conform, spec, config,
 stream, sessions, events, api and server suites.
 
@@ -2792,9 +2793,9 @@ Measured, on the development host (AMD Ryzen 7 3750H, 8 threads, Linux
 | A rolling 2 h rebuild over more sealed chunks than the 8 kept (`BenchmarkRolling2hManyChunks`, `-benchtime=50x`) | 30.3 ms and 3.02 index loads per rebuild, 0 per part (75.7 ms, 10.02 and 1.00 before `run` read uncached chunks without keeping them); one index load of 10 min (300 segments) about 6.5 ms | Task 11, 2026-11-30 |
 | A 6 h range MPD of the largest ladder | 246 KB with `S@r` runs (4.38 MB without, over M6.4's 4 MiB rewrite cap) | Task 11's review, 2026-12-01 |
 | The largest real summary | 370 KB, 35 % of the 1 MiB cap | Task 5's review, 2026-11-30 |
-| `TestM62*` (`go test -race -shuffle=on -count=1`) | 49 to 55 s on the host, 149 to 154 s under `taskset -c 0,1` | Task 13, 2026-12-01 |
+| `TestDVR*` (`go test -race -shuffle=on -count=1`) | 49 to 55 s on the host, 149 to 154 s under `taskset -c 0,1` | Task 13, 2026-12-01 |
 
-Peers, measured by Task 13 on 2026-12-01 (`TestM62Peers`; on the host
+Peers, measured by Task 13 on 2026-12-01 (`TestDVRPeers`; on the host
 ffmpeg 8.0.1 and GStreamer 1.28.2, no VLC; in `osv2-ci-peers:m4a` ffmpeg
 6.1.1, VLC 3.0.20 and GStreamer 1.24.2; each run under 30 s, killed by
 process group; the rows read `-f framecrc -` to count packets per stream,
@@ -3124,7 +3125,7 @@ M2 is split in three parts:
 M2a's exit criteria are the M2 row's, for its inputs: each, fed by ffmpeg,
 produces violation-free frames; failover is exactly one epoch change; a PMT
 change is one epoch change; an H.264 open-GOP feed starts video at its first
-recovery point. The `TestM2a` scenarios in `internal/e2e` prove them.
+recovery point. The scenarios of `ts_inputs_test.go` and `failover_test.go` in `internal/e2e` prove them.
 
 HE-AAC in the TS muxer's ADTS writer was deferred from M3a to M2b, then
 done in M2a, whose fMP4 HLS pull is the first HE-AAC input.
@@ -3151,7 +3152,7 @@ we pull from ffmpeg and from MediaMTX); each RTMP input fed by them produces
 violation-free frames; failover between an RTMP input and an M2a input is
 exactly one epoch change; H.265 over enhanced RTMP works end to end with an
 independent writer (an ffmpeg-made enhanced-FLV fixture, and MediaMTX). The
-`TestM2b` and `TestRTMPMediaMTX` scenarios in `internal/e2e` prove them, with
+scenarios of `rtmp_input_test.go` and `failover_test.go` in `internal/e2e` prove them, with
 `TestRTMPFFmpegServerPull` (`internal/ingest`) and `TestClientFFmpegServer`
 (`pkg/rtmp`) for the pull from ffmpeg; CI runs MediaMTX as a service
 container.
@@ -3173,7 +3174,8 @@ produce violation-free frames for H.264 with B-pyramids, H.265 open GOP and
 AAC; failover between an RTSP input and an RTMP input is exactly one epoch
 change; `pkg/h26x`'s DTS equals ffmpeg's minus one constant on the fixtures;
 the TS demuxer recovers reordered access units packed in one PES. The
-`TestM2c` scenarios in `internal/e2e` prove them (CI runs a second MediaMTX
+scenarios of `rtsp_input_test.go`, `ts_inputs_test.go` and
+`failover_test.go` in `internal/e2e` prove them (CI runs a second MediaMTX
 on the host network for RTSP, so that UDP works), with `pkg/h26x`'s DTS
 tests against ffmpeg for the DTS criterion. MediaMTX's RTP-Info carries
 `rtptime` over UDP but only URLs over TCP, it
@@ -3227,24 +3229,24 @@ Items accepted for later, not yet placed in a milestone:
   arrival-based sender reports move with their publisher's pacing (a client
   that joins MediaMTX while its publisher starts gets one discontinuity; the
   e2e scenarios that pull from MediaMTX join after it settles, see
-  `TestM2cRTSPMediaMTXH264`, M3b1's `TestM3b1MediaMTXPull` and M3b2's
-  `TestM3b2MediaMTXPull`).
+  `TestRTSPMediaMTXH264`, M3b1's `TestRTMPPlayMediaMTXPull` and M3b2's
+  `TestRTSPPlayMediaMTXPull`).
 
 - **Silent AAC placeholder parts instead of `EXT-X-GAP` entries.** GStreamer's
   hlsdemux2 (1.24 and 1.28) loads consecutive gap URIs, gets 404 and stops
-  (`TestM3GStreamerClass/hls-fmp4-across-gap` is skipped with this evidence;
+  (`TestGStreamerClass/hls-fmp4-across-gap` is skipped with this evidence;
   `OS_PEER_LIMITS=1` probes the limitation). It would very likely make
   GStreamer play across an audio-less stretch, and also help hls.js if stalls
   are reported there.
 - **VLC 3's start-up "no reference clock" pair on HLS fMP4 and DASH.** On
   HLS fMP4 it appears in about 20 % of runs whether or not segments are
   aligned (30-run R-F3 A/B: 7/30 before, 6/30 after). DASH was not part of
-  that A/B; with R-F3 it appeared in 2 of 3 runs. `TestM3VLCClass` tolerates
-  it on the `hls-fmp4`, `hls-ts` and `dash` rows, and `TestM4aVLC` on HLS TS
+  that A/B; with R-F3 it appeared in 2 of 3 runs. `TestVLCClass` tolerates
+  it on the `hls-fmp4`, `hls-ts` and `dash` rows, and `TestTranscodeVLC` on HLS TS
   (rulings R-T1c and R-T7a'). Next: investigate VLC's fMP4/DASH clock
   start, and measure DASH as HLS fMP4 was. Normal priority.
 - **VLC 3 HLS-TS: R-F3 adds one deterministic clock reset at live start** (in
-  `TestM3VLCClass` it lands on the loop seam of the 4× concatenated source,
+  `TestVLCClass` it lands on the loop seam of the 4× concatenated source,
   `hls/6.ts`; the 'no reference clock' pair follows in 1 of 30 runs).
   Measure with a seamless source. If the reset is real, start each TS
   segment's audio at or before the keyframe PTS (a TS-only layout; CMAF keeps
@@ -3304,7 +3306,7 @@ Items accepted for later, not yet placed in a milestone:
   since only 4 to 6 packets are fed against the 8 needed; at that reset the
   dump instance also logs about 5 pictures too late to be displayed, 544 to
   833 ms late. What a viewer sees there was not observed (no display
-  capture). `TestM4bMatrix`'s 15 and 10 fps rows have no VLC play, and a VLC
+  capture). `TestABRMatrix`'s 15 and 10 fps rows have no VLC play, and a VLC
   row there would fail on the line today. The lever on our side is the PCR
   lead above.
 - **NVENC reference B-frames (`b_ref_mode`), once R-T7b' is understood.**
@@ -3315,7 +3317,7 @@ Items accepted for later, not yet placed in a milestone:
   is a margin that would admit depth 2 (the PCR lead and low frame rates,
   above), and `b_ref_mode` itself was not measured. Turning it on gives back
   NVENC's efficiency on cards that have it, and needs the VLC rows
-  (`TestM4aVLC`, `TestM4bPlayers`, `TestM4cNVENCRecordedVLC`) and a ruling
+  (`TestTranscodeVLC`, `TestABRPlayers`, `TestNVENCRecordedVLC`) and a ruling
   on R-C11's depth limit.
 - **Full-GPU transcode path** (R-C2). cuvid decode → `scale_cuda` →
   `h264_nvenc`, with `overlay_cuda`, so the decode, the scalers and the
@@ -3413,7 +3415,7 @@ Items accepted for later, not yet placed in a milestone:
   to be rebuilt.
 - **RTMP: ffprobe sees an extra `subtitle:text` stream** when an
   `onMetaData` arrives mid-stream at an epoch change (M3 behaviour, seen by
-  `TestM5aPeers`).
+  `TestAPIPeers`).
 - **JSON stream bodies decode looser than YAML**: `encoding/json` matches
   keys case-insensitively and accepts duplicate keys, while the config file
   refuses both.
@@ -3423,7 +3425,7 @@ Items accepted for later, not yet placed in a milestone:
   crash-loops the whole ladder, video included. Drop that track after
   repeated failures, count it, and keep the video rungs running (M4a final
   review, M3).
-- **`TestM4aRespawn`: add an HTTP-TS read** of the respawned rendition.
+- **`TestTranscodeRespawn`: add an HTTP-TS read** of the respawned rendition.
   The merger now waits for an encoded rung's video in every new epoch (the
   router announces it when it sends the epoch's first video frame to the
   child), so a direct output no longer gets the new child's first second
@@ -3452,7 +3454,7 @@ Items accepted for later, not yet placed in a milestone:
   of `TestHLSFFmpegAcrossGap` with the 320x240 parameter sets ("Reference N
   >= M", "corrupt decoded frame").
 - **Timing-sensitive tests to watch in CI**: `TestSRTOpenContextAbortsListener`,
-  `TestSRTLossyLink` (299 of 300 video frames) and `TestM3b2SteadyState`'s UDP
+  `TestSRTLossyLink` (299 of 300 video frames) and `TestRTSPPlaySteadyState`'s UDP
   player (273 of 275 video frames, 0 RTP lost) each failed once locally, only
   under soak load, and passed alone and in CI. `TestShotsFromAudioOnlyChild`'s
   respawn row (M4c, `internal/transcode`) compares two paced runs, so it is
@@ -3464,16 +3466,16 @@ Items accepted for later, not yet placed in a milestone:
   a handshake that `Run` is idle after each step (13 call sites); raise if CI
   hits it.~~ (Done in M5c2b, R-P21: `stepTo` waits until `Run` is idle and
   no attempt owes an item.) M4a runs added three that failed once under
-  full parallel load and passed alone: `TestM2bFailoverRTMPtoSRT`,
-  `TestM3b1SharedPort` ("connection starts at hub video frame 274") and
-  rtspplay's tests. `TestM3b1SharedPort`'s was not a load failure but a
+  full parallel load and passed alone: `TestFailoverRTMPtoSRT`,
+  `TestRTMPSharedPort` ("connection starts at hub video frame 274") and
+  rtspplay's tests. `TestRTMPSharedPort`'s was not a load failure but a
   product defect, fixed on `fix/session-start-order` (next item).
 - ~~**The start of a stream reached the hub out of order and in pieces**
   (three recurring test failures, diagnosed 2026-12-08; two were product
   defects that a viewer joining at the instant a stream starts could hit).~~
   (Fixed on `fix/session-start-order`.)
   - *An RTMP session's first second was not interleaved*
-    (`TestM3b1SharedPort`, "connection starts at hub video frame 274", and
+    (`TestRTMPSharedPort`, "connection starts at hub video frame 274", and
     its sibling "video received"). `flvFrames` held the first second of
     video to learn the DTS shift and passed audio through, so the hub got
     about 44 audio frames, then 26 video frames in a row. An RTMP player
@@ -3581,7 +3583,7 @@ Items accepted for later, not yet placed in a milestone:
   child respawns, the copy rung goes on in the old epoch but rung 0, the
   encoded anchor, is silent, so the presentation's last old-epoch segment
   closes only at the epoch change or `MaxDuration`, without a cut. Each TS
-  variant lists it with its own span (R-B4; in `TestM4bRespawn` rung 0's
+  variant lists it with its own span (R-B4; in `TestABRRespawn` rung 0's
   part held one frame and the copy's 2 s), so a variant's EXTINF and
   BANDWIDTH are honest, but when the copy rung runs past the target the
   shared TARGETDURATION of the TS variants (and the CMAF one) rises, and it
@@ -3668,17 +3670,17 @@ Items accepted for later, not yet placed in a milestone:
   requires that). Where an encoder reorders across a source PTS jump inside
   an epoch, the decode duration is short in the segment before the jump and
   long in the one after, so a Representation's S@t + S@d passes the next
-  S@t, by up to the jump (x264 at `TestM4bRespawn`'s loop seam: 8640 ticks,
+  S@t, by up to the jump (x264 at `TestABRRespawn`'s loop seam: 8640 ticks,
   96 ms). conform's `variant-aligned` ends a segment at the earlier of S@t +
   S@d and the next S@t. Cost if wrong: a player that does not trim at the
   next S@t could render up to the jump twice. Making S@d the presentation
   span instead would break `timeline-matches-media`; a ruling for DASH as a
   whole.
 - **GStreamer on a sliding live DASH window** (ruling R-B9; found by
-  `TestM4bPlayers`, not ABR-specific, and M3 had no GStreamer DASH row).
+  `TestABRPlayers`, not ABR-specific, and M3 had no GStreamer DASH row).
   GStreamer 1.24.2's dashdemux2 skips segments after each MPD update that
   evicts some, asks for fragments ahead of the live edge and stalls, on our
-  output and on ffmpeg's dash muxer alike (`TestM4bPlayers/gstreamer/dash`
+  output and on ffmpeg's dash muxer alike (`TestABRPlayers/gstreamer/dash`
   skips on GStreamers before 1.28; `OS_PEER_LIMITS=1` probes it). With a
   window that does not slide it plays ours, but its first buffer comes 8.5
   to over 12 s in (it finds new segments only at each 2 s MPD refresh while
@@ -3688,7 +3690,7 @@ Items accepted for later, not yet placed in a milestone:
   played and one past about 8 evicted got no buffer in 12 s, so what
   decides a join is how far eviction has gone, not the number of Periods.
   1.28.2 passes the 12 s pass rule on ours only when it joins young (first
-  buffer after 4 to 8 s; `TestM4bPlayers` now joins with four of the
+  buffer after 4 to 8 s; `TestABRPlayers` now joins with four of the
   window's six segments listed: joined at five it failed 2 runs in 8 on
   1.28.2, at four it passed 12 of 12, first buffer after 6 to 8 s), but
   over 30 to 40 s runs
@@ -3709,7 +3711,7 @@ Items accepted for later, not yet placed in a milestone:
   under 1 (at most 0.99). libx264 is meant to repeat its output for the same input and
   settings with threads (its `non-deterministic` option is off), so the
   encoder's input may vary between runs (the decoder, the scaler or side
-  data). `TestM4cFrozen` and the native rung tests compare encoded rungs by
+  data). `TestPictureFrozen` and the native rung tests compare encoded rungs by
   timing exactly and by decoded picture within 4 of 255 for that reason.
   Find what varies; a deterministic path would let them compare bytes.
 - **Thumbnails read BT.709 sources with the BT.601 matrix** (M4c Task 6).
@@ -3971,7 +3973,7 @@ Items accepted for later, not yet placed in a milestone:
     review).
   - Live DASH's `timeShiftBufferDepth` (target × window) falls short of
     the span its timeline lists when segments run long or are forced
-    (`TestM3aKeyframesStop`); `osconform`'s `timeshift-depth` is opt-in
+    (`TestKeyframesStop`); `osconform`'s `timeshift-depth` is opt-in
     until it is fixed (preflight I-4).
   - The index cache's eviction race: a load and an eviction of one chunk
     at once can load it twice (Task 8's review; harmless).
@@ -4027,7 +4029,7 @@ Items accepted for later, not yet placed in a milestone:
   `ReadOptions` field.
 - testpeer's host peers survive Ctrl-C; set `Pdeathsig` on Linux.
 - procgroup's `Cancel` should map `ESRCH` to `os.ErrProcessDone`.
-- `TestM3VLCClass` should assert VLC's `lost` stats delta.
+- `TestVLCClass` should assert VLC's `lost` stats delta.
 - `store.learn` keeps a nil `Init` when a track's first part in an epoch had
   none, so the gap's `EXT-X-MAP` gets 404 (only if `fmp4.Init` fails).
 
@@ -4067,7 +4069,7 @@ Items accepted for later, not yet placed in a milestone:
   so a copy IDR may precede rung 0's (R-B8 (1) catches it, degraded);
   audio before the barrier sits ahead of rung 0's IDR, where the GOP cache
   misses it (re-keying in `barrier()` needs a ruling); no end-to-end
-  barrier test with per-rung timestamps in the fake child (`TestM4bMatrix`
+  barrier test with per-rung timestamps in the fake child (`TestABRMatrix`
   covers it with the real child).
 - conform: in once mode an extra master read feeds the CODECS union
   (benign); the open-GOP DASH test could say why mutating frame 2 works;
@@ -4082,8 +4084,8 @@ Items accepted for later, not yet placed in a milestone:
   optionally reject `copy://<ladder>_abr` at config time; the presentation
   URL list is hard-coded separately; no SRT lookup-exclusion test.
 - e2e: `assertCompleteABR` joins all audio tracks (fixtures with several
-  audio tracks would need per-track checks); `TestM4bSwitchTS` reruns a
-  transcode `TestM4bMatrix` already does; `TestM4bRungGap` checks hls-ts
+  audio tracks would need per-track checks); `TestABRSwitchTS` reruns a
+  transcode `TestABRMatrix` already does; `TestABRRungGap` checks hls-ts
   audio by counts only.
 
 #### M4c deferred minors
@@ -4281,7 +4283,7 @@ branches. That is a repository setting, which no commit can change.
     before `Run` logs the line twice);
   - minors 2, 5 and 6 of Task 9b's review.
 - e2e and conform (Task 11):
-  - `TestM5c1Rotate`'s ffprobe row comes after the row's end, not between
+  - `TestTLSRotate`'s ffprobe row comes after the row's end, not between
     the rotations, since a player that comes and goes moves the counters
     the row compares;
   - ffprobe's HLS and DASH rows pass `-tls_verify 1 -ca_file`, but which
@@ -4290,7 +4292,7 @@ branches. That is a repository setting, which no commit can change.
   - the "rtsps without `-rtsp_transport`" row does not assert that ffmpeg
     offered UDP first: the 461 branch is pinned by `pkg/rtsp`'s tests;
   - a push's failure is in its status and is not logged at info, so
-    `TestM5c1NoSecretsLeak` finds its x509 reason in the status only.
+    `TestTLSNoSecretsLeak` finds its x509 reason in the status only.
 
 #### M5c2a deferred minors
 
@@ -4313,7 +4315,7 @@ branches. That is a repository setting, which no commit can change.
     hidden is swallowed (`…?user=admin&password=xxxxx rtsp: dial`), since
     the URL token runs to the next white space; cosmetic, and so before
     M5c2a for `?password=`;
-  - `TestM5c2aWriteOnly`'s two push ids come from two streams pushing to
+  - `TestSecretsWriteOnly`'s two push ids come from two streams pushing to
     one unreachable URL, not from cam's push: sink's listen path takes one
     publisher.
 
@@ -4389,7 +4391,7 @@ Accepted by the reviews and left as they are:
   they read the mounts and the refs under `server.cfg`.
 - api (Task 6): a `HEAD` of a VOD file holds a raw-read place for its
   call.
-- e2e (Task 11): `TestM61Containers` is not parallel (30 readers and a
+- e2e (Task 11): `TestVODContainers` is not parallel (30 readers and a
   pacing bound); the M6.1 scenarios add about 45 s to the package.
 
 #### M6.3 deferred minors
@@ -4429,7 +4431,7 @@ wordings). Accepted by the reviews and left as they are:
   drop does not reset the backoff (only a success or an edit does).
 - stream (Task 7): no push event is published after its generation's
   context ends.
-- server (Task 9): no unit test proves the stop's order (`TestM63/Shutdown`
+- server (Task 9): no unit test proves the stop's order (`TestWebhooks/Shutdown`
   receives `server.stopping` and every `stream.stopped` on both targets,
   which only that order gives); a short config file name is replaced
   wherever it occurs in `config.reload_failed` (it only removes text);
@@ -4467,12 +4469,12 @@ The M2 items are done in M2a.
 - **M2, H.264 open GOP (done):** an I-slice carrying a recovery point SEI is
   `Key`, and the frames after it presented before it (PTS below its PTS) are
   marked RASL-equivalent, so a broadcast feed starts video at its first
-  recovery point (`TestM2aOpenGOP`).
+  recovery point (`TestTSOpenGOP`).
 - **M2, readers (done):** pass `Kinds` to the Clock, and keep `Config`
   pointers stable across repeated identical sequence headers, segments,
   demuxer instances and file loops.
 - **M2, tests (done):** failover tests assert both the epoch count and the
-  frames lost (`TestM2aFailoverSRTtoUDP`); frames lost to continuity-counter
+  frames lost (`TestFailoverSRTtoUDP`); frames lost to continuity-counter
   discontinuities are counted (`pkg/mpegts` reports them); the
   one-PES-per-access-unit and PES-without-PTS assumptions have broadcast-style
   tests.
