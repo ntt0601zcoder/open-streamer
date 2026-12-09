@@ -98,10 +98,12 @@ func TestPlatformsFile(t *testing.T) {
 		if len(p.fields) == 4 && !platformVarRE.MatchString(p.fields[3]) {
 			t.Errorf("line %d: fourth field %q does not match %s", i+1, p.fields[3], platformVarRE)
 		}
-		// The name is the target, GOOS-GOARCH; only a line with a fourth
-		// field (linux-armv6) names its variant instead.
+		// The name is the target, GOOS-GOARCH; a line with a fourth field
+		// (linux-armv6) names its variant after the target instead.
 		if target := p.fields[1] + "-" + p.fields[2]; len(p.fields) == 3 && name != target {
 			t.Errorf("line %d: name %q is not its target %q", i+1, name, target)
+		} else if len(p.fields) == 4 && (!strings.HasPrefix(name, target) || name == target) {
+			t.Errorf("line %d: name %q is not its target %q and a variant", i+1, name, target)
 		}
 		target := strings.Join(p.fields[1:], " ")
 		if targets[target] {
