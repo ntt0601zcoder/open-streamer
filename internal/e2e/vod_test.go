@@ -28,13 +28,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
-// The M6.1 scenarios prove the VOD library's done criterion (R-V1) on the
-// whole server: every container plays through HLS and DASH across passes,
-// every escape is refused, a local file form is refused with the mounts
-// named, the API manages the files, live edits behave as R-V11 rules, and a
-// VOD path with a space and UTF-8 survives both PUTs as written. A file of
-// a scenario is in the fixtures mount or in a directory of the scratch
-// mount (scratchDir); TestVODLiveEdits alone mounts its own directory.
+// The VOD scenarios prove the VOD library's done criterion (R-V1) on the whole
+// server: every container plays through HLS and DASH across passes, every
+// escape is refused, a local file form is refused with the mounts named, the
+// API manages the files, live edits behave as R-V11 rules, and a VOD path with
+// a space and UTF-8 survives both PUTs as written. A file of a scenario is in
+// the fixtures mount or in a directory of the scratch mount (scratchDir);
+// TestVODLiveEdits alone mounts its own directory.
 
 const (
 	// vodWindow is the media TestVODContainers reads per format: more

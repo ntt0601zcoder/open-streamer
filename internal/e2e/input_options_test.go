@@ -34,14 +34,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
-// The M5d scenarios prove the milestone's exit criterion (R-D1) over the
-// whole server (M5a's harness): a two-program TS over UDP, from the
-// committed fixture and from ffmpeg, yields the chosen program only; pids
-// keeps only the listed elementary streams; an HLS and an HTTP-TS pull
-// whose origin requires an Authorization header play, and the header's
-// value is write-only and leaks nowhere; timeout_sec shortens an input's
-// start limit; and an input with none of the four options set is the input
-// it was before M5d.
+// The input-option scenarios prove M5d's exit criterion (R-D1) over the whole
+// server (M5a's harness): a two-program TS over UDP, from the committed fixture
+// and from ffmpeg, yields the chosen program only; pids keeps only the listed
+// elementary streams; an HLS and an HTTP-TS pull whose origin requires an
+// Authorization header play, and the header's value is write-only and leaks
+// nowhere; timeout_sec shortens an input's start limit; and an input with none
+// of the four options set is the input it was before M5d.
 
 const (
 	// The Authorization values of the header scenarios: the origin requires
@@ -254,16 +253,16 @@ func optSettled(t *testing.T, what string, r *hubRecorder, video, audio, maxAudi
 	return again
 }
 
-// TestInputOptionsProgram: a server; stream "p202" reads udp://127.0.0.1:<port> with
-// program 202 and "p101" another port with 101. mpts_2prog.ts is sent to
+// TestInputOptionsProgram: a server; stream "p202" reads udp://127.0.0.1:<port>
+// with program 202 and "p101" another port with 101. mpts_2prog.ts is sent to
 // both ports once (sendTS, which paces by the largest PCR step of either
-// program: the two programs' clocks start together), followed by optTail.
-// Each stream's hub recorder holds exactly the frames of that program
-// (count per kind and payload, video and audio, against the source fixture
-// demuxed alone), each once. A third stream has two inputs: the fixture's
-// port with program 7, and a file. Its input 0 never becomes active and
-// last_error holds "input 0: " and "program 7 is not in the PAT (it lists
-// 101, 202)"; the stream itself is live on input 1, the file.
+// program: the two programs' clocks start together), followed by optTail. Each
+// stream's hub recorder holds exactly the frames of that program (count per
+// kind and payload, video and audio, against the source fixture demuxed alone),
+// each once. A third stream has two inputs: the fixture's port with program 7,
+// and a file. Its input 0 never becomes active and last_error holds "input 0: "
+// and "program 7 is not in the PAT (it lists 101, 202)"; the stream itself is
+// live on input 1, the file.
 func TestInputOptionsProgram(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -348,11 +347,11 @@ func optVideoOnly(t *testing.T, m *harness, name string) {
 	}
 }
 
-// TestInputOptionsPIDs: the fixture over UDP with program 101 and pids [its video
-// PID]: the status lists one video track and no audio, the hub holds no
-// audio frame, and the stream's HLS passes conform. A live edit to pids
-// [video, audio] is applied "live" and audio frames arrive after the
-// fixture is sent again.
+// TestInputOptionsPIDs: the fixture over UDP with program 101 and pids [its
+// video PID]: the status lists one video track and no audio, the hub holds no
+// audio frame, and the stream's HLS passes conform. A live edit to pids [video,
+// audio] is applied "live" and audio frames arrive after the fixture is sent
+// again.
 func TestInputOptionsPIDs(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -570,15 +569,15 @@ func (o *optOrigin) served(t *testing.T, since time.Time, sent int, suffix strin
 	}, "the origin forwards a request for *%s with value %d", suffix, sent)
 }
 
-// optHeaders is the server of the header scenarios: a debug-level server
-// with stream src (HLS and HTTP-TS on), the origin in front of its media
-// listener, and the streams hls and ts, which pull src's HLS-TS playlist
-// and its HTTP-TS through the origin with optSecret1, and nohdr, which
-// pulls the playlist without the header. src reads an fxClip, whose first
-// pass outlasts the scenario: the looping fixture's 6 s epochs reach the pulls as
-// discontinuities, each of which can close a very short segment that
-// slides their HLS window faster than a reader fetches it, and a segment
-// out of the window is a 404 at once (internal/output/live/http.go).
+// optHeaders is the server of the header scenarios: a debug-level server with
+// stream src (HLS and HTTP-TS on), the origin in front of its media listener,
+// and the streams hls and ts, which pull src's HLS-TS playlist and its HTTP-TS
+// through the origin with optSecret1, and nohdr, which pulls the playlist
+// without the header. src reads an fxClip, whose first pass outlasts the
+// scenario: the looping fixture's 6 s epochs reach the pulls as
+// discontinuities, each of which can close a very short segment that slides
+// their HLS window faster than a reader fetches it, and a segment out of the
+// window is a 404 at once (internal/output/live/http.go).
 type optHeaders struct {
 	m             *harness
 	o             *optOrigin
@@ -619,12 +618,13 @@ func headerServer(t *testing.T) *optHeaders {
 	return h
 }
 
-// TestInputOptionsHeaders: a debug-level server with stream "src" (a file, HLS and
-// HTTP-TS on; an fxClip, see optHeaders). The header origin of the
-// Peers section fronts it; the proxy removes Authorization before it
-// forwards, so the server's own outputs never see it. Stream "hls" pulls <origin>/live/src/hls/index.m3u8 (the
-// path m.url gives) and "ts" the HTTP-TS route, each with headers
-// {Authorization: "Bearer M5D-SECRET-1"}; a third pulls without the header.
+// TestInputOptionsHeaders: a debug-level server with stream "src" (a file, HLS
+// and HTTP-TS on; an fxClip, see optHeaders). The header origin of the Peers
+// section fronts it; the proxy removes Authorization before it forwards, so the
+// server's own outputs never see it. Stream "hls" pulls
+// <origin>/live/src/hls/index.m3u8 (the path m.url gives) and "ts" the HTTP-TS
+// route, each with headers {Authorization: "Bearer M5D-SECRET-1"}; a third
+// pulls without the header.
 //   - "hls" and "ts" become live and conform passes; the origin saw the
 //     header on every request, playlists and segments;
 //   - the third stays down with "status 401 Unauthorized" in last_error.
@@ -855,12 +855,12 @@ func TestInputOptionsWriteOnly(t *testing.T) {
 	optWriteOnly(t, headerServer(t))
 }
 
-// TestInputOptionsNoHeaderLeak: after TestInputOptionsWriteOnly's steps, and with one more
-// stream whose header is wrong (401 forever) and one commented-out input
-// with a headers block in the file (hand edit, then reload): neither
-// secret, nor "Bearer M5D", is in the log, in /metrics, in any GET of
-// /api/v1/streams, /api/v1/streams/<name>, any status, or /api/v1/config.
-// The config file holds them, and only it.
+// TestInputOptionsNoHeaderLeak: after TestInputOptionsWriteOnly's steps, and
+// with one more stream whose header is wrong (401 forever) and one
+// commented-out input with a headers block in the file (hand edit, then
+// reload): neither secret, nor "Bearer M5D", is in the log, in /metrics, in any
+// GET of /api/v1/streams, /api/v1/streams/<name>, any status, or
+// /api/v1/config. The config file holds them, and only it.
 func TestInputOptionsNoHeaderLeak(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -970,15 +970,15 @@ func optHang(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// TestInputOptionsTimeout: a TCP listener that accepts and never answers. Stream
-// "slow" has inputs [http://<it>/x.ts with timeout_sec: 1, a file]; "dflt"
-// the same without timeout_sec. Both go live on the file at once: the
+// TestInputOptionsTimeout: a TCP listener that accepts and never answers.
+// Stream "slow" has inputs [http://<it>/x.ts with timeout_sec: 1, a file];
+// "dflt" the same without timeout_sec. Both go live on the file at once: the
 // supervisor always passes a layout, so every input opens together and the
 // first to deliver is active. Within 3 s "slow" has "input 0: " and "start
-// timeout (1s)" in last_error; at that moment "dflt" has no input-0 error,
-// and it has one with "(10s)" by 12 s. A live edit of "slow" to
-// timeout_sec: 2 is applied "live", its file input keeps its session (no
-// epoch change), and input 0's next failure says "(2s)".
+// timeout (1s)" in last_error; at that moment "dflt" has no input-0 error, and
+// it has one with "(10s)" by 12 s. A live edit of "slow" to timeout_sec: 2 is
+// applied "live", its file input keeps its session (no epoch change), and input
+// 0's next failure says "(2s)".
 //
 // slow's file is an fxClip, whose first pass outlasts the scenario, so
 // that its hub has one epoch; dflt's is the looping fixture.
@@ -1052,9 +1052,9 @@ func TestInputOptionsTimeout(t *testing.T) {
 	assert.Equal(t, before.Switches, after.Switches, "slow's input switches")
 }
 
-// TestInputOptionsFrozen: a stream with a bare input, and the same stream written
-// with program: 0, pids: [], headers: {} and timeout_sec: 0: the second PUT
-// is "unchanged", the ETag is the same, and GET shows no new key.
+// TestInputOptionsFrozen: a stream with a bare input, and the same stream
+// written with program: 0, pids: [], headers: {} and timeout_sec: 0: the second
+// PUT is "unchanged", the ETag is the same, and GET shows no new key.
 func TestInputOptionsFrozen(t *testing.T) {
 	t.Parallel()
 	m := serverWithStreams(t, "")

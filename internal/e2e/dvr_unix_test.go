@@ -25,6 +25,9 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
+// The DVR scenario that needs Unix process groups: TestDVRKill runs the
+// server as a process of its own and kills it with SIGKILL while it records.
+
 // dvrProc is a server process of cmd/openstreamer in a process group of
 // its own.
 type dvrProc struct {

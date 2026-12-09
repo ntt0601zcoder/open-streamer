@@ -38,14 +38,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
-// The M6.2 scenarios prove R-DV1's exit criterion against the whole server
-// (the M5a harness): a stream with dvr.retention_hours records its live
-// CMAF output under dvr.dir and plays it back at /dvr/<stream>/ over HLS
-// and DASH, rolling, delayed and as closed ranges, across a failover, a
-// ladder, a rebuild, a restart and a SIGKILL; every such playback passes
-// conform, and the API route reports the recorded ranges and the gaps
-// between them exactly (the user's scope change: a gap is {start, end},
-// with no reason).
+// The DVR scenarios prove R-DV1's exit criterion against the whole server (the
+// M5a harness): a stream with dvr.retention_hours records its live CMAF output
+// under dvr.dir and plays it back at /dvr/<stream>/ over HLS and DASH, rolling,
+// delayed and as closed ranges, across a failover, a ladder, a rebuild, a
+// restart and a SIGKILL; every such playback passes conform, and the API route
+// reports the recorded ranges and the gaps between them exactly (the user's
+// scope change: a gap is {start, end}, with no reason).
 //
 // Each test starts its own server whose dvr.dir is a directory of its own
 // t.TempDir(), beside the harness's VOD mounts; its stream s reads the
@@ -1017,8 +1016,8 @@ func TestDVRDiskFull(t *testing.T) {
 	assert.Equal(t, []string{"write"}, dvrReasons(t, r, "recording.dropped"), "one recording.dropped per run of drops")
 }
 
-// TestDVRRecordingEvents (R-DV24): recording.started, recording.dropped{write} and
-// recording.stopped{stream_stopped} reach M6.3's receiver, signed, in that
+// TestDVRRecordingEvents (R-DV24): recording.started, recording.dropped{write}
+// and recording.stopped{stream_stopped} reach M6.3's receiver, signed, in that
 // order: a start, a run of failed writes, a disable.
 func TestDVRRecordingEvents(t *testing.T) {
 	t.Parallel()
