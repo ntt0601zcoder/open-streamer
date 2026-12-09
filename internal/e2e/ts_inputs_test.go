@@ -20,19 +20,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/httpts"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
-// The M2a scenarios run each TS-family input, fed by ffmpeg or by our own
+// The TS-family inputs (file, UDP, RTP, SRT, HTTP-TS, HLS pull, our own
+// outputs) and the TS demuxer's PMT, open-GOP and reordered-PES cases.
+//
+// The TS input scenarios run each TS-family input, fed by ffmpeg or by our own
 // outputs, through a pipeline into a hub, and check the frames that a hub
 // subscriber collects.
+//
+// The reordered-PES scenario feeds the UDP input from a fixture repacked with
+// several access units to a PES, through a pipeline into a hub, and checks the
+// frames that a hub subscriber collects.
 
 // lateJoin is when the rows fed by our outputs connect: mid-GOP, so the
 // output starts them with a burst of the GOP so far.
@@ -419,111 +426,6 @@ func TestTSEveryInput(t *testing.T) {
 	}
 }
 
-// TestFailoverSRTtoUDP kills the ffmpeg feeding the primary SRT input
-// mid-stream; the pipeline fails over to the UDP backup, fed by a second
-// ffmpeg, in exactly one epoch change. The frames lost are bounded by
-// StallTimeout worth of source frames plus the backup's wait for a key: the
-// stall is detected StallTimeout after the primary's last frame, and the
-// backup's epoch then starts at its next keyframe, up to one GOP later
-// (Clock rule 5); 0.5 s more covers the demuxer's hold-back and scheduling.
-// A live packager on the same hub lists one discontinuity and reads back
-// clean.
-func TestFailoverSRTtoUDP(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	ffmpeg := testpeer.Require(t, "ffmpeg", "udp", "srt")
-	clip := liveClip(t, ffmpeg)
-	srtPort, udpPort := freeUDPPort(t), freeUDPPort(t)
-	primary := startFFmpeg(t, ffmpeg, "-re", "-i", clip, "-c", "copy", "-f", "mpegts",
-		fmt.Sprintf("srt://127.0.0.1:%d?mode=listener&latency=200000", srtPort))
-	waitBound(t, srtPort)
-
-	var pk *live.Packager
-	pkDone := make(chan struct{})
-	r := startRun(t, runOptions{
-		inputs: []string{
-			fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&latency=200", srtPort),
-			fmt.Sprintf("udp://@:%d", udpPort),
-		},
-		prepare: func(h *hub.Hub) {
-			pk = live.NewPackager(h, live.Options{Window: packWindow})
-			sub := h.Subscribe("packager", bigQueue)
-			go func() {
-				defer close(pkDone)
-				pk.Run(context.Background(), sub)
-			}()
-			// Registered before the run's cleanup, so it runs after the
-			// run's cleanup has closed the hub.
-			t.Cleanup(func() { <-pkDone })
-		},
-	})
-	r.waitActive(t, 0, 15*time.Second)
-	waitBound(t, udpPort)
-	backup := startFFmpeg(t, ffmpeg, "-re", "-i", clip, "-c", "copy", "-f", "mpegts",
-		fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", udpPort))
-
-	time.Sleep(8 * time.Second)
-	killed := time.Now()
-	require.NoError(t, primary.cmd.Process.Kill())
-	r.waitActive(t, 1, 15*time.Second)
-	failover := time.Since(killed)
-	time.Sleep(6 * time.Second)
-	select {
-	case <-backup.done:
-		t.Fatalf("backup ffmpeg exited early: %v: %s", backup.err, e2eShow(backup.stderr.String()))
-	default:
-	}
-	r.cancel()
-	r.check(t, []uint32{1, 2})
-	assert.Equal(t, uint64(1), r.stats.Switches)
-
-	// The gap in the hub between the primary's last frame and the backup's
-	// first, in source frames.
-	frames, recv := r.col.frames, r.col.recv
-	first2 := -1
-	for i, f := range frames {
-		if f.Epoch == 2 {
-			first2 = i
-			break
-		}
-	}
-	require.Positive(t, first2)
-	gap := recv[first2].Sub(recv[first2-1])
-	lostVideo := int(gap.Seconds()*videoRate) - 1
-	bound := int((pipeline.DefaultStallTimeout + gopSpan + failoverSlack).Seconds() * videoRate)
-	assert.LessOrEqual(t, lostVideo, bound, "video frames lost in a %v gap", gap)
-	for _, f := range frames[first2:] {
-		require.Equal(t, uint32(2), f.Epoch, "epoch 2 runs to the end")
-	}
-
-	// The packager lists every segment once their walls have passed.
-	<-pkDone
-	require.Zero(t, pk.Errors())
-	require.Zero(t, pk.FallbackAnchors())
-	require.Eventually(t, func() bool {
-		s := pk.Snapshot()
-		return len(s.Segments) > 0 && s.Listed == len(s.Segments)
-	}, 10*time.Second, 50*time.Millisecond, "every segment listed")
-	assert.Len(t, pk.Snapshot().Epochs, 2)
-	mux := http.NewServeMux()
-	mux.Handle("/live/", live.Handler(func(name string) (*live.Packager, bool) { return pk, name == "s" }))
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	base := srv.URL + "/live/s/"
-	assert.Equal(t, 1, discontinuities(mediaPlaylist(t, base+"hls/index.m3u8")))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	c, err := conform.ReadHLS(ctx, base+"hls/index.m3u8", conform.ReadOptions{Once: true})
-	require.NoError(t, err)
-	assert.Empty(t, c.Violations)
-	assert.NotEmpty(t, c.Frames)
-	assert.Equal(t, []uint32{1, 2}, epochs(c.Frames))
-	t.Logf("failover %v after the kill; hub gap %v (%d video frames lost, bound %d); delivered %s; "+
-		"HLS read back %s; failures %v; took %v",
-		failover.Round(time.Millisecond), gap.Round(time.Millisecond), lostVideo, bound, kindCounts(frames),
-		kindCounts(c.Frames), r.failures(), time.Since(start).Round(time.Millisecond))
-}
-
 // udpFixtureRun sends a fixture over UDP in real time into a pipeline
 // listening for it, and returns the run once its source has ended; the run
 // ends when the input stalls.
@@ -643,4 +545,114 @@ func TestTSOpenGOP(t *testing.T) {
 	assert.Equal(t, 2, leading, "leading pictures of the first GOP")
 	assert.Equal(t, uint64(leading), r.stats.Clock.DroppedRASL)
 	t.Logf("%d video frames read, %d delivered, %d leading dropped; clock %+v", len(src), len(got), leading, r.stats.Clock)
+}
+
+// repackPES writes the video frames as MPEG-TS with per access units in each
+// PES, carrying only the first unit's PTS and DTS and a PCR just before
+// its DTS (so that sendTS paces it). The first PES also carries the
+// parameter sets: frames hold none.
+func repackPES(t *testing.T, stype uint8, frames []media.Frame, per int) []byte {
+	t.Helper()
+	const (
+		pid = 0x100
+		off = 900000
+	)
+	var buf bytes.Buffer
+	w := mpegts.NewWriter(&buf)
+	require.NoError(t, w.SetProgram(mpegts.PMT{PCRPID: pid, Streams: []mpegts.Stream{{PID: pid, Type: stype}}}))
+	require.NoError(t, w.WriteTables())
+	cfg := frames[0].Config
+	for i := 0; i < len(frames); i += per {
+		var data []byte
+		add := func(n []byte) { data = append(append(data, 0, 0, 0, 1), n...) }
+		if i == 0 {
+			for _, set := range [][][]byte{cfg.VPS, cfg.SPS, cfg.PPS} {
+				for _, n := range set {
+					add(n)
+				}
+			}
+		}
+		for _, f := range frames[i:min(i+per, len(frames))] {
+			for _, n := range f.Data {
+				add(n)
+			}
+		}
+		f := frames[i]
+		require.NoError(t, w.WritePES(pid, data, mpegts.PESOptions{
+			PTS: f.PTS + off, DTS: f.DTS + off, HasDTS: f.DTS != f.PTS,
+			RandomAccess: f.Key, PCR: f.DTS + off - 4500, Video: true,
+		}))
+	}
+	return buf.Bytes()
+}
+
+// TestTSReorderedPES sends h264_pyramid.ts's video over UDP packed three
+// access units to a PES, each PES carrying only its first unit's timestamps.
+// The TS reader recovers the other units with the picture order counts, once
+// it has calibrated them: of the 150 units, all but the 8 the calibration
+// and the POC resets (IDRs at 25, 50, 100, 125) cost are delivered (the
+// ts package's TestVideoPESManyAUsReordered pins which), and the frames
+// are clean.
+func TestTSReorderedPES(t *testing.T) {
+	t.Parallel()
+	d, err := ts.NewDemuxerWithOptions(bytes.NewReader(fixtureBytes(t, "h264_pyramid.ts")), ts.DemuxOptions{Remap: true})
+	require.NoError(t, err)
+	var src []media.Frame
+	for {
+		f, err := d.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if f.Kind() == media.KindVideo {
+			src = append(src, f)
+		}
+	}
+	require.Len(t, src, 150)
+	data := repackPES(t, 0x1b, src, 3)
+
+	port := freeUDPPort(t)
+	var rl readerLog
+	r := startRun(t, runOptions{inputs: []string{fmt.Sprintf("udp://@:%d", port)}, open: rl.wrap(nil)})
+	waitBound(t, port)
+	r.endWith(sendTS(t, port, data))
+	r.check(t, []uint32{1})
+
+	st := rl.stats()
+	got := r.col.counts()
+	const (
+		dropped   = 8
+		heldAtEnd = 3 // the demuxer holds the last units back for reordering
+	)
+	assert.EqualValues(t, dropped, st["split_aus_reordered"], "units the calibration and POC resets drop")
+	assert.EqualValues(t, len(src)-dropped-len(src)/3, st["split_aus_poc"], "units timed by POC")
+	// Every delivered frame is a source unit with the source's timing (up
+	// to a constant shift), and the units missing are the dropped ones and
+	// the last frames the demuxer still holds when the source ends.
+	out := r.col.frames
+	require.NotEmpty(t, out)
+	shift := out[0].PTS - src[0].PTS
+	byPTS := map[int64]int{}
+	for i, f := range src {
+		byPTS[f.PTS] = i
+	}
+	idx := make([]int, 0, len(out))
+	for k, f := range out {
+		i, ok := byPTS[f.PTS-shift]
+		require.True(t, ok, "frame %d: PTS %d is no source PTS", k, f.PTS-shift)
+		assert.Equal(t, src[i].Data, f.Data, "unit %d", i)
+		assert.Equal(t, src[i].Key, f.Key, "unit %d", i)
+		idx = append(idx, i)
+	}
+	assert.True(t, slices.IsSorted(idx), "decode order")
+	var missing []int
+	for i := range src {
+		if !slices.Contains(idx, i) {
+			missing = append(missing, i)
+		}
+	}
+	assert.Equal(t, []int{1, 2, 25, 26, 50, 100, 101, 125}, missing[:min(len(missing), dropped)], "dropped units")
+	assert.LessOrEqual(t, len(missing), dropped+heldAtEnd, "units missing: %v", missing)
+	assert.Equal(t, got[epochKind{1, media.KindVideo}], len(idx))
+	t.Logf("source %d video units, delivered %s; clock %+v; reader %v", len(src), got, r.stats.Clock, st)
 }

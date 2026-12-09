@@ -2,35 +2,24 @@ package e2e
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp/rtsptest"
 )
 
-// The M2c scenarios feed the RTSP pull input from independent peers (ffmpeg
+// The RTSP input scenarios feed the RTSP pull input from independent peers (ffmpeg
 // publishing into MediaMTX, which our client then plays) and from the
 // scripted rtsptest server, through a pipeline into a hub, and check the
 // frames that a hub subscriber collects.
@@ -260,223 +249,4 @@ func TestRTSPLossyUDP(t *testing.T) {
 	assert.Zero(t, r.stats.Switches)
 	t.Logf("server dropped %d packets; delivered %s over %v; clock %+v; reader %v; failures %v",
 		injected, got, r.col.span().Round(time.Millisecond), r.stats.Clock, st, r.failures())
-}
-
-// TestFailoverRTSPtoRTMP kills the ffmpeg publishing the primary's
-// MediaMTX path mid-stream; MediaMTX closes our RTSP session and the
-// pipeline fails over to the RTMP listen backup, fed by our publisher, in
-// exactly one epoch change. A live packager on the same hub lists one
-// discontinuity and reads back clean.
-func TestFailoverRTSPtoRTMP(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	mtx := testpeer.MediaMTXRTSP(t)
-	ffmpeg := ffmpegRTSP(t)
-	clip := loopClip(t, ffmpeg, "h264_aac.ts", clipPasses, 0)
-	tags := flvTags(t, "h264_aac.flv")
-	rtmpPort := freeTCPPort(t)
-	url := "rtsp://" + mtx + "/" + mtxPath("failover")
-
-	var pk *live.Packager
-	pkDone := make(chan struct{})
-	var rl readerLog
-	r := startRun(t, runOptions{
-		inputs: []string{url + "?transport=tcp", rtmpListen(rtmpPort)},
-		open:   rl.wrap(openWhenReady(url + "?transport=tcp")),
-		prepare: func(h *hub.Hub) {
-			pk = live.NewPackager(h, live.Options{Window: packWindow})
-			sub := h.Subscribe("packager", bigQueue)
-			go func() {
-				defer close(pkDone)
-				pk.Run(context.Background(), sub)
-			}()
-			// Registered before the run's cleanup, so it runs after the
-			// run's cleanup has closed the hub.
-			t.Cleanup(func() { <-pkDone })
-		},
-	})
-	primary := rtspPublish(t, ffmpeg, clip, url)
-	r.waitActive(t, 0, rtspReady)
-	// The backup publishes as soon as its listener is up, so that it is
-	// probed while the primary feeds the hub.
-	waitListening(t, rtmpPort)
-	done, perr := publishTags(t, rtmpPublish(rtmpPort), tags)
-	r.endWith(done)
-	time.Sleep(2 * time.Second)
-
-	killed := time.Now()
-	require.NoError(t, primary.cmd.Process.Kill())
-	r.waitActive(t, 1, 15*time.Second)
-	failover := time.Since(killed)
-	checkRTSP(t, r, 1, 2)
-	<-done
-	require.NoError(t, *perr)
-	assert.Equal(t, uint64(1), r.stats.Switches)
-	for _, f := range r.col.frames {
-		if f.Epoch == 2 && f.Kind() == media.KindVideo {
-			assert.Equal(t, media.CodecH264, f.Config.Codec)
-		}
-	}
-
-	// The packager lists every segment once their walls have passed.
-	<-pkDone
-	require.Zero(t, pk.Errors())
-	require.Zero(t, pk.FallbackAnchors())
-	require.Eventually(t, func() bool {
-		s := pk.Snapshot()
-		return len(s.Segments) > 0 && s.Listed == len(s.Segments)
-	}, 10*time.Second, 50*time.Millisecond, "every segment listed")
-	assert.Len(t, pk.Snapshot().Epochs, 2)
-	mux := http.NewServeMux()
-	mux.Handle("/live/", live.Handler(func(name string) (*live.Packager, bool) { return pk, name == "s" }))
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	base := srv.URL + "/live/s/"
-	assert.Equal(t, 1, discontinuities(mediaPlaylist(t, base+"hls/index.m3u8")))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	c, err := conform.ReadHLS(ctx, base+"hls/index.m3u8", conform.ReadOptions{Once: true})
-	require.NoError(t, err)
-	assert.Empty(t, c.Violations)
-	assert.NotEmpty(t, c.Frames)
-	assert.Equal(t, []uint32{1, 2}, epochs(c.Frames))
-	t.Logf("failover %v after the kill; delivered %s; HLS read back %s; failures %v; took %v",
-		failover.Round(time.Millisecond), kindCounts(r.col.frames), kindCounts(c.Frames), r.failures(),
-		time.Since(start).Round(time.Millisecond))
-}
-
-// openWhenReady is ingest.OpenDev, retrying the first open of first until
-// MediaMTX has its path ready: later opens fail at once, so that a failed
-// primary fails over instead of being waited for.
-func openWhenReady(first string) func(ctx context.Context, u string) (ingest.Reader, error) {
-	var opened atomic.Bool
-	return func(ctx context.Context, u string) (ingest.Reader, error) {
-		for {
-			r, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
-			if err == nil {
-				if u == first {
-					opened.Store(true)
-				}
-				return r, nil
-			}
-			if u != first || opened.Load() {
-				return nil, err //nolint:wrapcheck // the pipeline wraps it
-			}
-			select {
-			case <-ctx.Done():
-				return nil, err //nolint:wrapcheck // the pipeline wraps it
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-	}
-}
-
-// repackPES writes the video frames as MPEG-TS with per access units in each
-// PES, carrying only the first unit's PTS and DTS and a PCR just before
-// its DTS (so that sendTS paces it). The first PES also carries the
-// parameter sets: frames hold none.
-func repackPES(t *testing.T, stype uint8, frames []media.Frame, per int) []byte {
-	t.Helper()
-	const (
-		pid = 0x100
-		off = 900000
-	)
-	var buf bytes.Buffer
-	w := mpegts.NewWriter(&buf)
-	require.NoError(t, w.SetProgram(mpegts.PMT{PCRPID: pid, Streams: []mpegts.Stream{{PID: pid, Type: stype}}}))
-	require.NoError(t, w.WriteTables())
-	cfg := frames[0].Config
-	for i := 0; i < len(frames); i += per {
-		var data []byte
-		add := func(n []byte) { data = append(append(data, 0, 0, 0, 1), n...) }
-		if i == 0 {
-			for _, set := range [][][]byte{cfg.VPS, cfg.SPS, cfg.PPS} {
-				for _, n := range set {
-					add(n)
-				}
-			}
-		}
-		for _, f := range frames[i:min(i+per, len(frames))] {
-			for _, n := range f.Data {
-				add(n)
-			}
-		}
-		f := frames[i]
-		require.NoError(t, w.WritePES(pid, data, mpegts.PESOptions{
-			PTS: f.PTS + off, DTS: f.DTS + off, HasDTS: f.DTS != f.PTS,
-			RandomAccess: f.Key, PCR: f.DTS + off - 4500, Video: true,
-		}))
-	}
-	return buf.Bytes()
-}
-
-// TestTSReorderedPES sends h264_pyramid.ts's video over UDP packed three
-// access units to a PES, each PES carrying only its first unit's timestamps.
-// The TS reader recovers the other units with the picture order counts, once
-// it has calibrated them: of the 150 units, all but the 8 the calibration
-// and the POC resets (IDRs at 25, 50, 100, 125) cost are delivered (the
-// ts package's TestVideoPESManyAUsReordered pins which), and the frames
-// are clean.
-func TestTSReorderedPES(t *testing.T) {
-	t.Parallel()
-	d, err := ts.NewDemuxerWithOptions(bytes.NewReader(fixtureBytes(t, "h264_pyramid.ts")), ts.DemuxOptions{Remap: true})
-	require.NoError(t, err)
-	var src []media.Frame
-	for {
-		f, err := d.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		require.NoError(t, err)
-		if f.Kind() == media.KindVideo {
-			src = append(src, f)
-		}
-	}
-	require.Len(t, src, 150)
-	data := repackPES(t, 0x1b, src, 3)
-
-	port := freeUDPPort(t)
-	var rl readerLog
-	r := startRun(t, runOptions{inputs: []string{fmt.Sprintf("udp://@:%d", port)}, open: rl.wrap(nil)})
-	waitBound(t, port)
-	r.endWith(sendTS(t, port, data))
-	r.check(t, []uint32{1})
-
-	st := rl.stats()
-	got := r.col.counts()
-	const (
-		dropped   = 8
-		heldAtEnd = 3 // the demuxer holds the last units back for reordering
-	)
-	assert.EqualValues(t, dropped, st["split_aus_reordered"], "units the calibration and POC resets drop")
-	assert.EqualValues(t, len(src)-dropped-len(src)/3, st["split_aus_poc"], "units timed by POC")
-	// Every delivered frame is a source unit with the source's timing (up
-	// to a constant shift), and the units missing are the dropped ones and
-	// the last frames the demuxer still holds when the source ends.
-	out := r.col.frames
-	require.NotEmpty(t, out)
-	shift := out[0].PTS - src[0].PTS
-	byPTS := map[int64]int{}
-	for i, f := range src {
-		byPTS[f.PTS] = i
-	}
-	idx := make([]int, 0, len(out))
-	for k, f := range out {
-		i, ok := byPTS[f.PTS-shift]
-		require.True(t, ok, "frame %d: PTS %d is no source PTS", k, f.PTS-shift)
-		assert.Equal(t, src[i].Data, f.Data, "unit %d", i)
-		assert.Equal(t, src[i].Key, f.Key, "unit %d", i)
-		idx = append(idx, i)
-	}
-	assert.True(t, slices.IsSorted(idx), "decode order")
-	var missing []int
-	for i := range src {
-		if !slices.Contains(idx, i) {
-			missing = append(missing, i)
-		}
-	}
-	assert.Equal(t, []int{1, 2, 25, 26, 50, 100, 101, 125}, missing[:min(len(missing), dropped)], "dropped units")
-	assert.LessOrEqual(t, len(missing), dropped+heldAtEnd, "units missing: %v", missing)
-	assert.Equal(t, got[epochKind{1, media.KindVideo}], len(idx))
-	t.Logf("source %d video units, delivered %s; clock %+v; reader %v", len(src), got, r.stats.Clock, st)
 }

@@ -18,6 +18,11 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
+// The core scenarios run each fixture through demux, the Clock and a hub, and
+// check the frames that a hub subscriber collects: their counts per epoch and
+// track, the epoch changes, the timestamps across a wrap, and a slow
+// subscriber's loss.
+
 // timed returns the frames of a fixture after demux and clock.
 func timed(t *testing.T, name string) []media.Frame {
 	t.Helper()

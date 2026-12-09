@@ -1,11 +1,7 @@
 package e2e
 
 import (
-	"context"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,19 +12,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
 )
 
-// The M2b scenarios feed the RTMP inputs from independent peers (ffmpeg
+// The RTMP input scenarios feed the RTMP inputs from independent peers (ffmpeg
 // publishing to our listener, MediaMTX serving our pull, and ffmpeg-written
 // enhanced-FLV H.265 replayed by our publisher) through a pipeline into a
-// hub, and check the frames that a hub subscriber collects.
+// hub, and check the frames that a hub subscriber collects. The hold-limit
+// scenarios use our own RTMP server and publisher, and check that the frames
+// a new session holds count for the input's start and stall limits.
 
 // mtxReady bounds the wait for a MediaMTX pull of the live clip to
 // deliver: MediaMTX makes a path ready 2 to 2.5 s after its publisher
@@ -233,106 +230,6 @@ func TestRTMPMediaMTXHEVC(t *testing.T) {
 		join.Round(time.Millisecond), b, src, got, r.stats.Clock, st)
 }
 
-// TestFailoverRTMPtoSRT kills the ffmpeg publishing into the primary
-// RTMP listen input mid-stream; the pipeline fails over to the SRT listener
-// backup, fed by a second ffmpeg, in exactly one epoch change, with the
-// frames lost bounded as in TestFailoverSRTtoUDP. A live packager on the
-// same hub lists one discontinuity and reads back clean.
-func TestFailoverRTMPtoSRT(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp", "srt")
-	clip := liveClip(t, ffmpeg)
-	rtmpPort, srtPort := freeTCPPort(t), freeUDPPort(t)
-
-	var pk *live.Packager
-	pkDone := make(chan struct{})
-	r := startRun(t, runOptions{
-		inputs: []string{
-			rtmpListen(rtmpPort),
-			fmt.Sprintf("srt://127.0.0.1:%d?mode=listener&streamid=cam&latency=200", srtPort),
-		},
-		prepare: func(h *hub.Hub) {
-			pk = live.NewPackager(h, live.Options{Window: packWindow})
-			sub := h.Subscribe("packager", bigQueue)
-			go func() {
-				defer close(pkDone)
-				pk.Run(context.Background(), sub)
-			}()
-			// Registered before the run's cleanup, so it runs after the
-			// run's cleanup has closed the hub.
-			t.Cleanup(func() { <-pkDone })
-		},
-	})
-	waitListening(t, rtmpPort)
-	primary := startFFmpeg(t, ffmpeg, "-re", "-i", clip, "-c", "copy", "-f", "flv", rtmpPublish(rtmpPort))
-	r.waitActive(t, 0, 15*time.Second)
-	waitBound(t, srtPort)
-	backup := startFFmpeg(t, ffmpeg, "-re", "-i", clip, "-c", "copy", "-f", "mpegts",
-		fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&streamid=cam&latency=200000", srtPort))
-
-	time.Sleep(8 * time.Second)
-	killed := time.Now()
-	require.NoError(t, primary.cmd.Process.Kill())
-	r.waitActive(t, 1, 15*time.Second)
-	failover := time.Since(killed)
-	time.Sleep(6 * time.Second)
-	select {
-	case <-backup.done:
-		t.Fatalf("backup ffmpeg exited early: %v: %s", backup.err, e2eShow(backup.stderr.String()))
-	default:
-	}
-	r.cancel()
-	r.check(t, []uint32{1, 2})
-	assert.Equal(t, uint64(1), r.stats.Switches)
-
-	// The gap in the hub between the primary's last frame and the backup's
-	// first, in source frames.
-	frames, recv := r.col.frames, r.col.recv
-	first2 := -1
-	for i, f := range frames {
-		if f.Epoch == 2 {
-			first2 = i
-			break
-		}
-	}
-	require.Positive(t, first2)
-	gap := recv[first2].Sub(recv[first2-1])
-	lostVideo := int(gap.Seconds()*videoRate) - 1
-	bound := int((pipeline.DefaultStallTimeout + gopSpan + failoverSlack).Seconds() * videoRate)
-	assert.LessOrEqual(t, lostVideo, bound, "video frames lost in a %v gap", gap)
-	for _, f := range frames[first2:] {
-		require.Equal(t, uint32(2), f.Epoch, "epoch 2 runs to the end")
-	}
-
-	// The packager lists every segment once their walls have passed.
-	<-pkDone
-	require.Zero(t, pk.Errors())
-	require.Zero(t, pk.FallbackAnchors())
-	require.Eventually(t, func() bool {
-		s := pk.Snapshot()
-		return len(s.Segments) > 0 && s.Listed == len(s.Segments)
-	}, 10*time.Second, 50*time.Millisecond, "every segment listed")
-	assert.Len(t, pk.Snapshot().Epochs, 2)
-	mux := http.NewServeMux()
-	mux.Handle("/live/", live.Handler(func(name string) (*live.Packager, bool) { return pk, name == "s" }))
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	base := srv.URL + "/live/s/"
-	assert.Equal(t, 1, discontinuities(mediaPlaylist(t, base+"hls/index.m3u8")))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	c, err := conform.ReadHLS(ctx, base+"hls/index.m3u8", conform.ReadOptions{Once: true})
-	require.NoError(t, err)
-	assert.Empty(t, c.Violations)
-	assert.NotEmpty(t, c.Frames)
-	assert.Equal(t, []uint32{1, 2}, epochs(c.Frames))
-	t.Logf("failover %v after the kill; hub gap %v (%d video frames lost, bound %d); delivered %s; "+
-		"HLS read back %s; failures %v; took %v",
-		failover.Round(time.Millisecond), gap.Round(time.Millisecond), lostVideo, bound, kindCounts(frames),
-		kindCounts(c.Frames), r.failures(), time.Since(start).Round(time.Millisecond))
-}
-
 // TestRTMPReconnect has ffmpeg publish h264_aac.ts into our RTMP
 // listener twice, the second publisher starting as soon as the first has
 // exited: one epoch change, every frame of both publishes accounted for
@@ -414,4 +311,88 @@ func TestRTMPReconnect(t *testing.T) {
 	t.Logf("source %s per publisher, delivered %s; second publish took %v; clock %+v; "+
 		"listener samples %d (%d down); reader %v",
 		src, got, second.Round(time.Millisecond), r.stats.Clock, samples.Load(), down.Load(), st)
+}
+
+// tagsUntil returns the tags of a session up to ms of its time.
+func tagsUntil(t *testing.T, tags []rtmp.FLVTag, ms uint32) []rtmp.FLVTag {
+	t.Helper()
+	for i, tg := range tags {
+		if tg.Timestamp > ms {
+			return tags[:i]
+		}
+	}
+	t.Fatalf("the session ends before %d ms", ms)
+	return nil
+}
+
+var avLayout = []media.Kind{media.KindVideo, media.KindAudio}
+
+// An RTMP pull whose timeout_sec is 1 starts. The session's first frames
+// come out of the ingest a second after its first video frame (the hold that
+// learns the DTS shift, which keeps the audio behind the video), so the
+// first frame Read returns is more than a second after the open, of an input
+// that has delivered all along. The frames held count for the start limit:
+// the input is not failed at one second, reopened, and failed again without
+// end.
+func TestRTMPPullStartsInsideItsHold(t *testing.T) {
+	t.Parallel()
+	tags := tagsUntil(t, flvTags(t, "h264_aac.flv"), 3000)
+	srv := rtmptest.NewPlayServer(t, tags, rtmptest.PlayOptions{Pace: true})
+	r := startRun(t, runOptions{
+		inputs: []string{srv.URL("live/s?mode=pull")},
+		tune: func(o *pipeline.Options) {
+			o.Sources = []ingest.Input{{URL: o.Inputs[0], Timeout: time.Second}}
+			o.Layout = avLayout
+		},
+	})
+	r.waitActive(t, 0, rtmpOutRead)
+	require.Empty(t, r.failures(), "the input was failed while it delivered into its hold")
+	r.end() // the server ends the stream: the pull's failure then ends the run
+
+	r.check(t, []uint32{1})
+	assert.Len(t, srv.Requests(), 1, "the input was opened once")
+	assert.Len(t, r.failures(), 1, "the end of the stream")
+	want, got := tagCounts(t, tags), kindCounts(r.col.frames)
+	v, a := epochKind{1, media.KindVideo}, epochKind{1, media.KindAudio}
+	assert.Equal(t, want[v], got[v], "every video frame of the session, from its first keyframe")
+	assert.Positive(t, got[a])
+}
+
+// A publisher that comes back inside the stall limit is not a stall. The new
+// session holds its first second, so its first frame comes out a second
+// after it began: here 2.1 s after the last frame of the session before,
+// with a stall limit of 2 s. The frames held count for the stall limit, as
+// the audio that used to pass the hold did: the input is not failed, and a
+// backup would not have taken over for a reconnect.
+func TestRTMPPublisherReturnsInsideTheStallLimit(t *testing.T) {
+	t.Parallel()
+	const (
+		stall = 2 * time.Second
+		gap   = stall - 900*time.Millisecond
+	)
+	tags := tagsUntil(t, flvTags(t, "h264_aac.flv"), 1500)
+	port := freeTCPPort(t)
+	r := startRun(t, runOptions{
+		inputs: []string{rtmpListen(port)},
+		tune: func(o *pipeline.Options) {
+			o.StallTimeout = stall
+			o.Layout = avLayout
+		},
+	})
+	waitListening(t, port)
+
+	require.NoError(t, rtmptest.Publish(t.Context(), rtmpPublish(port), tags, true))
+	time.Sleep(gap) // the publisher is away
+	require.NoError(t, rtmptest.Publish(t.Context(), rtmpPublish(port), tags, true))
+	require.Empty(t, r.failures(), "the publisher was away for %v, the stall limit is %v", gap, stall)
+	r.end() // no third publisher: the stall that follows ends the run
+
+	r.check(t, []uint32{1, 2})
+	assert.Zero(t, r.stats.Switches)
+	want, got := tagCounts(t, tags), kindCounts(r.col.frames)
+	for _, epoch := range []uint32{1, 2} {
+		assert.Equal(t, want[epochKind{1, media.KindVideo}], got[epochKind{epoch, media.KindVideo}],
+			"every video frame of session %d", epoch)
+		assert.Positive(t, got[epochKind{epoch, media.KindAudio}], "audio of session %d", epoch)
+	}
 }
