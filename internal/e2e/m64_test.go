@@ -248,6 +248,8 @@ func sessRevoked(t *testing.T, m *harness, out sessions.Output, reason string) f
 	return m.metric(t, "openstreamer_sessions_revoked_total", "output", string(out), "reason", reason)
 }
 
+// The rows: sessEvery is every output (RTSP over TCP), sessConns the
+// connection outputs, sessInferred HLS and DASH.
 var (
 	sessDASH     = sessRow{"dash", sessions.DASH, ""}
 	sessHTTPTS   = sessRow{"httpts", sessions.HTTPTS, ""}

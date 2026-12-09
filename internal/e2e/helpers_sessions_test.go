@@ -161,8 +161,8 @@ type sessRow struct {
 	transport string // rtsp: "tcp" or "udp"
 }
 
-// The rows: sessEvery is every output (RTSP over TCP), sessConns the
-// connection outputs, sessInferred HLS and DASH.
+// sessHLS is the HLS row; its sessions are inferred. The other rows are
+// declared with the sessions tests.
 var sessHLS = sessRow{"hls", sessions.HLS, ""}
 
 // inferred reports whether the row's sessions are inferred (HLS, DASH).
