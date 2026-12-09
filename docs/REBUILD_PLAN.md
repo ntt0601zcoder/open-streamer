@@ -1081,9 +1081,9 @@ and ffprobe under the steady-state, epoch-change, slow-consumer (defined per
 output: a slow packager subscriber for segment outputs, hub loss from a slow
 writer for streaming ones) and B-frame scenarios. CMAF HLS renditions keep
 equal media sequence numbers and discontinuity counts at every refresh, across
-a video-only stretch and across window eviction. The scenarios of `outputs_test.go`,
-`hls_dash_test.go` and `srt_test.go` and
-`TestOutputsMatrix` in `internal/e2e` prove them (`TestOutputsMediaMTXPull` pulls from
+a video-only stretch and across window eviction. The scenarios of `outputs_test.go`
+(`TestOutputsMatrix` among them), `hls_dash_test.go` and `srt_test.go` in
+`internal/e2e` prove them (`TestOutputsMediaMTXPull` pulls from
 ports 19363 for SRT and 19364 for HTTP in CI's host-network MediaMTX), with
 `TestStreamResyncAfterLoss` (`internal/output/tsstream`),
 `TestHLSPerSegmentEntries` and `TestHLSGapEviction` (`internal/output/live`),
@@ -1209,7 +1209,7 @@ violation, every frame in order with its key flag, DTS equal to PTS); every
 other cell uses ffprobe. The recorded evidence is the body of
 `dist/nvenc-report/report.md` from the clean-tree run at 9f13022 (Task 11's
 last commit; the same tree was cherry-picked as 219414a), below, with its
-level-two headings set in bold. The same target passed again, 16 of 16 with
+level-two headings set in bold and its test names as renamed in M6t. The same target passed again, 16 of 16 with
 sessions 0, 3 and 0, at a629ae8 when M4c closed.
 
 - Date: 2026-11-25T14:55:56Z
