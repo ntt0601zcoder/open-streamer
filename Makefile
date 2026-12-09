@@ -45,12 +45,17 @@ fixtures:
 	sh testdata/fixtures/gen.sh
 
 # The server, pure Go, at bin/openstreamer. A development build prints
-# VERSION's content, "-dev+", the commit, and ".dirty" when the tree differs:
-# only the release workflow stamps the bare version.
+# VERSION's content, "-dev+", the commit, and ".dirty" when the tree differs;
+# "unknown" instead of the commit outside a git checkout of this repository
+# (a tarball). Only the release workflow stamps the bare version.
 openstreamer:
-	@c=$$(git rev-parse --short=12 HEAD 2>/dev/null) || c=unknown; \
+	@v=$$(cat VERSION) || exit 1; \
+	c=unknown; \
+	if [ "$$(git rev-parse --show-toplevel 2>/dev/null)" = "$(CURDIR)" ]; then \
+		c=$$(git rev-parse --short=12 HEAD 2>/dev/null) || c=unknown; \
+	fi; \
 	if [ "$$c" != unknown ] && ! git diff --quiet HEAD; then c=$$c.dirty; fi; \
-	go build -ldflags "-X main.version=$$(cat VERSION)-dev+$$c" -o bin/openstreamer ./cmd/openstreamer
+	go build -ldflags "-X main.version=$$v-dev+$$c" -o bin/openstreamer ./cmd/openstreamer
 
 # The embedded console (internal/console, R-CN2). The build itself never
 # fetches it: site/ and console.lock are committed, and these targets are

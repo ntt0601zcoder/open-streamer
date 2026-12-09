@@ -75,6 +75,7 @@ func TestPlatformsFile(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	lines := map[string]bool{}
+	targets := map[string]bool{}
 	prev := ""
 	for i, p := range ps {
 		lines[p.line] = true
@@ -97,6 +98,16 @@ func TestPlatformsFile(t *testing.T) {
 		if len(p.fields) == 4 && !platformVarRE.MatchString(p.fields[3]) {
 			t.Errorf("line %d: fourth field %q does not match %s", i+1, p.fields[3], platformVarRE)
 		}
+		// The name is the target, GOOS-GOARCH; only a line with a fourth
+		// field (linux-armv6) names its variant instead.
+		if target := p.fields[1] + "-" + p.fields[2]; len(p.fields) == 3 && name != target {
+			t.Errorf("line %d: name %q is not its target %q", i+1, name, target)
+		}
+		target := strings.Join(p.fields[1:], " ")
+		if targets[target] {
+			t.Errorf("line %d: target %q is listed twice", i+1, target)
+		}
+		targets[target] = true
 	}
 	for _, want := range []string{
 		"linux-amd64 linux amd64",
