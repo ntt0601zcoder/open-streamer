@@ -68,8 +68,8 @@ func TestNamingNoMilestoneIdentifiers(t *testing.T) {
 
 // TestNamingRefsExist fails on a Test name in .github/workflows/*.yml or
 // *.yaml, the Makefile, scripts/*.sh or scripts/*/*.sh that is neither a
-// top-level Test of some _test.go of the repository nor a prefix of one. TestX is the Makefile's
-// placeholder (ARGS='-run ^TestX$ …').
+// top-level Test of some _test.go of the repository nor a prefix of one.
+// TestX is the Makefile's placeholder (ARGS='-run ^TestX$ …').
 func TestNamingRefsExist(t *testing.T) {
 	root := filepath.Join("..", "..")
 	tokenRE := regexp.MustCompile(`\bTest[A-Z][A-Za-z0-9_]*`)
