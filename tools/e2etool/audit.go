@@ -112,6 +112,9 @@ func Audit(m *Map, o AuditOptions, w io.Writer) (bool, error) {
 		if b, h := base.Files[bu.File].Build, head.Files[hu.File].Build; b != h {
 			add("build line: %s: base %q, head %q", r.NewName, b, h)
 		}
+		if b, h := base.Files[bu.File].Builds, head.Files[hu.File].Builds; b != h {
+			add("build: %s: base %s, head %s", r.NewName, b, h)
+		}
 		for _, n := range unionKeys(bu.Pairs, hu.Pairs) {
 			if bu.Pairs[n] != hu.Pairs[n] {
 				add("imports: %s: %s is %q at base, %q at head", r.NewName, n, bu.Pairs[n], hu.Pairs[n])

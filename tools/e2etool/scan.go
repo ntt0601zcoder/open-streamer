@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,6 +132,7 @@ type SrcFile struct {
 	Fset    *token.FileSet
 	AST     *ast.File
 	Build   string // the //go:build line, "" if none
+	Builds  string // which of the platforms of buildMatches include the file
 	Imports []ImportSpec
 	Chunks  []*Chunk
 
@@ -289,6 +293,11 @@ func newSrcFile(name string, src []byte, fset *token.FileSet, f *ast.File, pkgNa
 		}
 		sf.Imports = append(sf.Imports, spec)
 	}
+	builds, err := buildMatches(name, src)
+	if err != nil {
+		return nil, err
+	}
+	sf.Builds = builds
 	sf.PreEnd = lineEnd(src, off(f.Name.End()))
 	sf.ImportEnd = sf.PreEnd
 	var decls []ast.Decl
@@ -341,6 +350,30 @@ func newSrcFile(name string, src []byte, fset *token.FileSet, f *ast.File, pkgNa
 		sf.Chunks = append(sf.Chunks, c)
 	}
 	return sf, nil
+}
+
+// platforms are the builds whose inclusion of a file the audit compares.
+var platforms = [][2]string{{"linux", "amd64"}, {"windows", "amd64"}, {"darwin", "arm64"}}
+
+// buildMatches says, per platform, whether go/build includes the file:
+// //go:build and // +build lines, "ignore", and GOOS/GOARCH file-name
+// suffixes all count.
+func buildMatches(name string, src []byte) (string, error) {
+	var out []string
+	for _, p := range platforms {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH = p[0], p[1]
+		ctx.BuildTags, ctx.ToolTags = nil, nil
+		ctx.CgoEnabled = false
+		ctx.JoinPath = func(elem ...string) string { return elem[len(elem)-1] }
+		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+		ok, err := ctx.MatchFile(".", name)
+		if err != nil {
+			return "", fmt.Errorf("%s: build constraints: %w", name, err)
+		}
+		out = append(out, fmt.Sprintf("%s/%s=%t", p[0], p[1], ok))
+	}
+	return strings.Join(out, " "), nil
 }
 
 func (sf *SrcFile) off(p token.Pos) int { return sf.Fset.Position(p).Offset }

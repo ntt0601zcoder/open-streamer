@@ -347,6 +347,17 @@ func render(pkg *Pkg, name string, frs []*frag) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: format: %w", name, err)
 	}
+	// The file's name and lines must include it in the same builds as
+	// every unit's source file (a _windows suffix limits like a tag).
+	builds, err := buildMatches(name, out)
+	if err != nil {
+		return nil, err
+	}
+	for _, fr := range frs {
+		if fr.file.Builds != builds {
+			return nil, fmt.Errorf("%s: built for %s in %s, for %s in %s", fr.units[0].Name, fr.file.Builds, fr.file.Name, builds, name)
+		}
+	}
 	return out, nil
 }
 

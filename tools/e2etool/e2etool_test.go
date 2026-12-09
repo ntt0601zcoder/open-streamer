@@ -444,6 +444,11 @@ func TestMoveBuildTag(t *testing.T) {
 	if !strings.Contains(read(t, filepath.Join(dir, "plain_test.go")), "func plain()") {
 		t.Error("a failed move changed a file")
 	}
+
+	// A file-name suffix limits the builds as a tag does.
+	m = mapOf(t, "dvr_unix_test.go tagged func dvr_unix_test.go tagged", "plain_test.go plain func plain_windows_test.go plain",
+		"plain_test.go stays func plain_test.go stays")
+	wantErr(t, Move(m, dir, []string{"plain_windows_test.go"}), "plain", "plain_windows_test.go")
 }
 
 func TestMoveDeletesEmptySource(t *testing.T) {
@@ -851,5 +856,26 @@ func TestAuditTwins(t *testing.T) {
 	}
 	if out, ok, _ := runAudit(t, m, base, head, false); ok || !strings.Contains(out, "wrong file: vodMkfifo in m61_unix_test.go") {
 		t.Errorf("twins in their old files passed:\n%s", out)
+	}
+}
+
+// TestAuditPlusBuild: a change of which builds include a unit fails the
+// audit even when its //go:build text is the same: a // +build line, or a
+// file-name suffix that limits the file to one GOOS.
+func TestAuditPlusBuild(t *testing.T) {
+	src := "package e2e\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { t.Log(1) }\n"
+	base := pkgDir(t, map[string]string{"a_test.go": src})
+	m := mapOf(t, "a_test.go TestA func a_test.go TestA")
+	if out, ok, _ := runAudit(t, m, base, copyDir(t, base), false); !ok {
+		t.Fatalf("audit:\n%s", out)
+	}
+	head := pkgDir(t, map[string]string{"a_test.go": "// +build ignore\n\n" + src})
+	if out, ok, _ := runAudit(t, m, base, head, false); ok || !strings.Contains(out, "build: TestA") {
+		t.Errorf("// +build ignore passed:\n%s", out)
+	}
+	m = mapOf(t, "a_test.go TestA func a_windows_test.go TestA")
+	head = pkgDir(t, map[string]string{"a_windows_test.go": src})
+	if out, ok, _ := runAudit(t, m, base, head, false); ok || !strings.Contains(out, "build: TestA") {
+		t.Errorf("a _windows suffix passed:\n%s", out)
 	}
 }
