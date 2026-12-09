@@ -44,10 +44,13 @@ covercheck:
 fixtures:
 	sh testdata/fixtures/gen.sh
 
-# The server, pure Go, at bin/openstreamer. The version is the tag, or the
-# commit when there is none.
+# The server, pure Go, at bin/openstreamer. A development build prints
+# VERSION's content, "-dev+", the commit, and ".dirty" when the tree differs:
+# only the release workflow stamps the bare version.
 openstreamer:
-	go build -ldflags "-X main.version=$(shell git describe --tags --always --dirty)" -o bin/openstreamer ./cmd/openstreamer
+	@c=$$(git rev-parse --short=12 HEAD 2>/dev/null) || c=unknown; \
+	if [ "$$c" != unknown ] && ! git diff --quiet HEAD; then c=$$c.dirty; fi; \
+	go build -ldflags "-X main.version=$$(cat VERSION)-dev+$$c" -o bin/openstreamer ./cmd/openstreamer
 
 # The embedded console (internal/console, R-CN2). The build itself never
 # fetches it: site/ and console.lock are committed, and these targets are

@@ -9,6 +9,8 @@ exclude:
   paths:
     # test-only package; it has no production code
     - ^internal/e2e
+    # test-only package; it has no production code
+    - ^internal/release
     # test-helper package: it is exercised by the pkg/rtmp, internal/ingest
     # and internal/e2e tests, which go test does not count towards it
     # without -coverpkg
