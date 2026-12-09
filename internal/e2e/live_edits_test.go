@@ -26,17 +26,15 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
-// The M5b1 scenarios prove R-E10 on the whole server, over its API: an
+// The live-edit scenarios prove R-E10 on the whole server, over its API: an
 // input replaced under a running stream (passthrough, and a ladder with the
-// real child), the asset lifecycle with a watermark refreshed while the
-// stream runs, and no_fallback. They are on M5a's harness and M4c's picture
-// helpers.
+// real child), the asset lifecycle with a watermark refreshed while the stream
+// runs, and no_fallback. They are on M5a's harness and M4c's picture helpers.
 //
-// They count epochs, discontinuities and encoder opens, so their sources
-// make none of their own: every stream reads an fxClip, a VOD file that
-// loops but whose first paced pass outlasts the scenario, and every scenario
-// ends with a check that its hubs
-// hold the epochs its own edits account for and no other.
+// They count epochs, discontinuities and encoder opens, so their sources make
+// none of their own: every stream reads an fxClip, a VOD file that loops but
+// whose first paced pass outlasts the scenario, and every scenario ends with a
+// check that its hubs hold the epochs its own edits account for and no other.
 
 const (
 	// A pixel is lit by a text watermark, whose glyphs are white in a black

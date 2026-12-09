@@ -34,12 +34,12 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
 
-// The M5c1 scenarios run the whole server with one certificate pair and
-// every TLS listener beside its plain one, and prove M5c1's exit criterion
-// (R-S1): ffmpeg publishes over RTMPS and plays over RTMPS, RTSPS and HTTPS
-// (HLS, DASH, HTTP-TS) against our server; our server pulls from and pushes
-// to a peer over RTMPS and pulls RTSPS. They build on the M5a harness: the
-// same config, users, source and helpers.
+// The TLS scenarios run the whole server with one certificate pair and every
+// TLS listener beside its plain one, and prove M5c1's exit criterion (R-S1):
+// ffmpeg publishes over RTMPS and plays over RTMPS, RTSPS and HTTPS (HLS, DASH,
+// HTTP-TS) against our server; our server pulls from and pushes to a peer over
+// RTMPS and pulls RTSPS. They build on the M5a harness: the same config, users,
+// source and helpers.
 
 const (
 	// tlsKey is the stream key of the scenarios' RTMPS publish paths.

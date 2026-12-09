@@ -22,13 +22,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 )
 
-// The M5a scenarios run the whole server (internal/server) from one config
-// file and drive it over its API, with Basic credentials: they prove M5's
-// done criterion, "a spec created over the API serves every output; editing
-// outputs does not interrupt other outputs". The only in-process access is
-// the tap (a lossless subscriber of the hub a stream serves, which the
-// captures are compared with) and the packager's identity; a hand edit is a
-// write to the file.
+// The API scenarios run the whole server (internal/server) from one config file
+// and drive it over its API, with Basic credentials: they prove M5's done
+// criterion, "a spec created over the API serves every output; editing outputs
+// does not interrupt other outputs". The only in-process access is the tap (a
+// lossless subscriber of the hub a stream serves, which the captures are
+// compared with) and the packager's identity; a hand edit is a write to the
+// file.
 //
 // The source of every stream is testdata/fixtures/h264_aac.ts as a VOD
 // input of the fixtures mount: it is paced in real time, and each 6 s loop

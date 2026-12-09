@@ -20,12 +20,12 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 )
 
-// The M5b2 scenarios prove the audio language on the whole server: the
-// declared language is what conform and ffprobe read from the masters and
-// the MPD, an edit to it is applied under the readers without ending
-// anything (R-L5), the ABR TS master's URI-less audio entry (R-L4) is read
-// by our own HLS pull, and real players play that master over a live
-// sliding window as they did without the entry.
+// The audio-language scenarios prove the audio language on the whole server:
+// the declared language is what conform and ffprobe read from the masters and
+// the MPD, an edit to it is applied under the readers without ending anything
+// (R-L5), the ABR TS master's URI-less audio entry (R-L4) is read by our own
+// HLS pull, and real players play that master over a live sliding window as
+// they did without the entry.
 
 // langProbe runs ffprobe on u and returns the language tag of every audio
 // stream it lists ("" for a stream without one), in its order, and its
@@ -277,10 +277,10 @@ func TestAudioLanguageLadder(t *testing.T) {
 	m.del(t, "cam")
 }
 
-// TestAudioLanguagePlayers is Review Focus 1: the ABR presentation of h264_aac.ts
-// (TestABRPlayers' replay), with the language "vi" set on the packager
-// before any playlist is asked for, is served over a live sliding window,
-// each row on its own replay:
+// TestAudioLanguagePlayers is Review Focus 1: the ABR presentation of
+// h264_aac.ts (TestABRPlayers' replay), with the language "vi" set on the
+// packager before any playlist is asked for, is served over a live sliding
+// window, each row on its own replay:
 //
 //   - ffprobe on hls/index.m3u8, whose audio entry has no URI, tags the
 //     audio of every variant with "vi", with nothing on stderr;
