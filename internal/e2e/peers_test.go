@@ -3,6 +3,7 @@ package e2e
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,29 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 )
+
+// Every output played by a VLC-class client (VLC 3 or GStreamer), by the
+// pass rules of ruling R-T1c.
+//
+// TestVLCClass plays the outputs whose client is VLC 3, one row after the
+// other, and TestGStreamerClass, alongside it, those whose client is
+// GStreamer; TestVLCClass's doc states both pass rules. Its audio-only
+// stretch rows play A/V, then audio alone (audioOnlyClip), then A/V again.
+// A row that a known limitation of the client skips probes that limitation
+// instead with OS_PEER_LIMITS=1. TestVLCLogTolerance checks the matcher of
+// ruling R-T1c on log excerpts shaped like VLC 3.0.20's.
+
+// audioOnlyClip writes the audio of h264_aac.ts, looped passes times, into
+// a temporary TS file and returns its path.
+func audioOnlyClip(t *testing.T, ffmpeg string, passes int) string {
+	t.Helper()
+	clip := loopClip(t, ffmpeg, "h264_aac.ts", passes, 0)
+	out := strings.TrimSuffix(clip, ".ts") + "-audio.ts"
+	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+		"-i", clip, "-map", "0:a", "-c", "copy", "-f", "mpegts", out).CombinedOutput()
+	require.NoError(t, err, e2eShow(string(b)))
+	return out
+}
 
 // TestVLCClass plays every output with a VLC-class client, the one Task 7's
 // probe chose per output (see the M3b3 report): VLC 3 for HLS fMP4, HLS TS,

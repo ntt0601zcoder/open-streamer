@@ -20,13 +20,14 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
 
-// The M3b2 scenarios run fixtures through a pipeline into a hub and out of
-// the RTSP play output, read by conform.ReadRTSP (over TCP and UDP),
-// ffprobe, ffmpeg, our RTSP pull input and MediaMTX (pulling it on demand
-// for its own RTSP readers). Over TCP a player that falls behind loses hub
-// frames, not RTP packets (dropped frames consume no sequence numbers), so
-// ReadRTSP cannot see where it resumed: the slow-consumer scenario maps the
-// frames it read back to the hub's to prove every resume is a keyframe.
+// The RTSP output scenarios run fixtures through a pipeline into a hub and
+// out of the RTSP play output, read by conform.ReadRTSP (over TCP and
+// UDP), ffprobe, ffmpeg, our RTSP pull input and MediaMTX (pulling it on
+// demand for its own RTSP readers). Over TCP a player that falls behind
+// loses hub frames, not RTP packets (dropped frames consume no sequence
+// numbers), so ReadRTSP cannot see where it resumed: the slow-consumer
+// scenario maps the frames it read back to the hub's to prove every resume
+// is a keyframe.
 
 // rtspOutPullAddr is the play address that the RTSP MediaMTX pulls its
 // paths m3b2pull and m3b2pullhevc from (CI's step and the local

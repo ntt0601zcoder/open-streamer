@@ -1,15 +1,19 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand"
+	"net/http"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,11 +21,32 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
+
+// HLS and DASH: the packager on a fake clock, and HLS read by ffmpeg across
+// a gap and refreshed across window eviction.
+//
+// The packager scenarios run a fixture through a pipeline into a live
+// packager on a fake clock, serve its outputs over HTTP and read every one
+// back (pipelineScenario): steady state, a loop and a config change (their
+// epochs, discontinuities and periods), and garbage before the fixture with
+// a cut inside it. The slow ones hand the packager a slow subscriber's
+// deliveries, which lose hub frames inside an epoch, with or without the
+// audio surviving. TestPackagerFFprobe has ffprobe read every output, the
+// packager on the real clock.
+//
+// The HLS scenarios run the live packager on the real clock across a
+// failover to a video-only source and back (gapSource):
+// TestHLSFFmpegAcrossGap has ffmpeg 8 read the HLS fMP4 master across the
+// stretch, and TestHLSAlignment refreshes the playlists while the gaps
+// slide out of the window.
 
 func TestPackagerSteady(t *testing.T) {
 	for _, name := range []string{"h264_aac.ts", "h265_aac51.ts"} {
@@ -420,9 +445,9 @@ type probeStream struct {
 	SampleRate string `json:"sample_rate"`
 }
 
-// TestPackagerFFprobe has ffprobe read every output of h264_aac.ts. The packager
-// runs on the real clock with the epoch anchored in the past, so DASH and
-// HLS clients see every segment available.
+// TestPackagerFFprobe has ffprobe read every output of h264_aac.ts. The
+// packager runs on the real clock with the epoch anchored in the past, so
+// DASH and HLS clients see every segment available.
 func TestPackagerFFprobe(t *testing.T) {
 	ffprobe, err := exec.LookPath("ffprobe")
 	if err != nil {
@@ -482,3 +507,265 @@ const (
 	slowAudioBurst = 48
 	slowAudioEvery = 64
 )
+
+// gapSource runs, through a live packager on the real clock, h264_aac.ts
+// looped twice (12 s), then h264_640.ts looped three times (6 s of
+// video-only 640x360), then h264_aac.ts looped av times, one input after
+// the other (two failovers, three epochs), and serves the HTTP outputs as
+// stream s. It returns the origin.
+func gapSource(t *testing.T, ffmpeg string, av int) (*pipelineRun, *live.Packager, string) {
+	t.Helper()
+	return failoverSource(t, ffmpeg, "h264_640.ts", 3, av)
+}
+
+// framecrcLine is one frame of ffmpeg's framecrc output, in seconds.
+type framecrcLine struct {
+	stream int
+	at     float64
+}
+
+// parseFramecrc parses ffmpeg's framecrc output: "#tb N: num/den" headers,
+// then "stream, dts, pts, duration, size, crc" per frame.
+func parseFramecrc(t *testing.T, out []byte) []framecrcLine {
+	t.Helper()
+	tb := map[int]float64{}
+	var lines []framecrcLine
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if rest, ok := strings.CutPrefix(line, "#tb "); ok {
+			idx, frac, _ := strings.Cut(rest, ":")
+			num, den, _ := strings.Cut(strings.TrimSpace(frac), "/")
+			i, err1 := strconv.Atoi(idx)
+			n, err2 := strconv.ParseFloat(num, 64)
+			d, err3 := strconv.ParseFloat(den, 64)
+			require.NoError(t, errors.Join(err1, err2, err3), e2eShow(line))
+			tb[i] = n / d
+			continue
+		}
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Split(line, ",")
+		require.GreaterOrEqual(t, len(f), 3, e2eShow(line))
+		s, err := strconv.Atoi(strings.TrimSpace(f[0]))
+		require.NoError(t, err, e2eShow(line))
+		pts, err := strconv.ParseInt(strings.TrimSpace(f[2]), 10, 64)
+		require.NoError(t, err, e2eShow(line))
+		lines = append(lines, framecrcLine{stream: s, at: float64(pts) * tb[s]})
+	}
+	require.NoError(t, sc.Err())
+	return lines
+}
+
+// largestGap returns the largest step between consecutive times of stream
+// s (sorted), with the times around it.
+func largestGap(lines []framecrcLine, s int) (gap, from, to float64, n int) {
+	var at []float64
+	for _, l := range lines {
+		if l.stream == s {
+			at = append(at, l.at)
+		}
+	}
+	slices.Sort(at)
+	for i := 1; i < len(at); i++ {
+		if d := at[i] - at[i-1]; d > gap {
+			gap, from, to = d, at[i-1], at[i]
+		}
+	}
+	return gap, from, to, len(at)
+}
+
+// TestHLSFFmpegAcrossGap has ffmpeg read the HLS fMP4 master of a live
+// stream across a video-only stretch (gapSource: 12 s of A/V, 6 s of video
+// only, 12 s of A/V), from its first listed segment until EXT-X-ENDLIST,
+// decoding both streams to framecrc: ffmpeg exits 0, audio is decoded
+// before the stretch and after it, with the stretch as its only hole, and
+// video throughout. Its warnings (the gap entries it may try to load) are
+// recorded.
+//
+// The reader is ffmpeg 8 or later (testpeer.FFmpeg8; CI's is a pinned
+// static build), not the distribution's ffmpeg: ffmpeg 6.1 (Ubuntu 24.04's)
+// loads gap entries' URIs, which fail, and its HLS demuxer then reads no
+// more of that rendition, so the audio ends at the stretch. It does the same
+// with a VOD playlist and segments written by its own hls muxer, three audio
+// segments missing and no EXT-X-GAP or EXT-X-DISCONTINUITY (259 of 863
+// audio frames, none after the first missing one), where ffmpeg 8 resumes
+// after the hole. 7 is untried.
+func TestHLSFFmpegAcrossGap(t *testing.T) {
+	t.Parallel()
+	ffmpeg := testpeer.Require(t, "ffmpeg")
+	ffmpeg8 := testpeer.FFmpeg8(t)
+	r, p, origin := gapSource(t, ffmpeg, 2)
+	waitListed(t, p, 2)
+	ctx, cancel := context.WithTimeout(context.Background(), runLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg8, "-hide_banner", "-nostdin", "-v", "warning",
+		"-live_start_index", "0", "-i", origin+"/live/s/cmaf/master.m3u8",
+		"-map", "0:v", "-map", "0:a", "-f", "framecrc", "-")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	require.NoError(t, cmd.Start())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	r.check(t, []uint32{1, 2, 3})
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(60 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("ffmpeg did not exit after the stream ended; stderr %s", e2eShow(stderr.String()))
+	}
+	require.NoError(t, err, e2eShow(stderr.String()))
+	lines := parseFramecrc(t, stdout.Bytes())
+	agap, afrom, ato, an := largestGap(lines, 1)
+	vgap, _, _, vn := largestGap(lines, 0)
+	var before, after, during int
+	for _, l := range lines {
+		switch {
+		case l.stream == 1 && l.at <= afrom:
+			before++
+		case l.stream == 1 && l.at >= ato:
+			after++
+		case l.stream == 0 && l.at > afrom && l.at < ato:
+			during++
+		}
+	}
+	t.Logf("ffmpeg: %d video frames (largest step %.3f s), %d audio frames: %d before %.3f s, %d from %.3f s (hole %.3f s); %d video frames in the hole; stderr:\n%s",
+		vn, vgap, an, before, afrom, after, ato, agap, during, e2eShow(stderr.String()))
+	assert.InDelta(t, 6, agap, 1.5, "the audio hole is the video-only stretch")
+	assert.Greater(t, before, 2*gopAudio, "audio decoded before the stretch")
+	assert.Greater(t, after, 2*gopAudio, "audio decoded after the stretch")
+	assert.Greater(t, during, 4*gopVideo, "video decoded through the stretch")
+	assert.Less(t, vgap, 1.0, "no hole in the video")
+}
+
+// hlsEntry is what one playlist lists for one media sequence number.
+type hlsEntry struct {
+	uri, mapURI string
+	dur         time.Duration
+	disc, gap   bool
+}
+
+// TestHLSAlignment runs gapSource (12 s of A/V, 6 s of video only, 18 s
+// of A/V; a 6-segment window, so the gaps slide out of it) and refreshes
+// the HLS fMP4 playlists every 200 ms until EXT-X-ENDLIST. At every refresh
+// taken while the packager's window did not change, the renditions have
+// equal MEDIA-SEQUENCE, DISCONTINUITY-SEQUENCE, entry counts and
+// discontinuity flags; no listed entry ever changes between refreshes (RFC
+// 8216 section 6.2.1); the audio rendition lists gap entries during the
+// stretch, which answer 404, and none once the window has slid past them.
+// conform.ReadHLS, polling with AlignedSequences, reads the stream clean.
+func TestHLSAlignment(t *testing.T) {
+	t.Parallel()
+	ffmpeg := testpeer.Require(t, "ffmpeg")
+	r, p, origin := gapSource(t, ffmpeg, 3)
+	base := origin + "/live/s/cmaf/"
+	waitListed(t, p, 1)
+	capCh := make(chan capResult, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
+		defer cancel()
+		// A polling read stops at EXT-X-ENDLIST or once Duration is
+		// captured, so Duration is longer than the stream.
+		c, err := conform.ReadHLS(ctx, base+"master.m3u8",
+			conform.ReadOptions{AlignedSequences: true, Timeout: tsOutRead, Duration: runLimit})
+		capCh <- capResult{c, err}
+	}()
+	go r.wait() // closes the hub at the source's end, which ends the playlists
+
+	seen := map[string]map[uint64]hlsEntry{}
+	type window struct {
+		first  uint64
+		listed int
+		ended  bool
+	}
+	key := func() window {
+		s := p.Snapshot()
+		w := window{listed: s.Listed, ended: s.Ended}
+		if len(s.Segments) > 0 {
+			w.first = s.Segments[0].Seq
+		}
+		return w
+	}
+	var refreshes, skipped, maxGaps, lastGaps int
+	gap404 := false
+	deadline := time.Now().Add(runLimit)
+	for time.Now().Before(deadline) {
+		before := key()
+		m, err := hls.ParseMultivariant(get(t, base+"master.m3u8"))
+		require.NoError(t, err)
+		pls := map[string]hls.MediaPlaylist{}
+		var names []string
+		for _, v := range m.Variants {
+			names = append(names, v.URI)
+		}
+		for _, rd := range m.Renditions {
+			if rd.URI != "" {
+				names = append(names, rd.URI)
+			}
+		}
+		for _, n := range names {
+			pls[n] = mediaPlaylist(t, base+n)
+		}
+		if key() != before {
+			skipped++
+			continue
+		}
+		refreshes++
+		ended := true
+		gaps := 0
+		ref := pls[names[0]]
+		for _, n := range names {
+			pl := pls[n]
+			ended = ended && pl.Ended
+			require.Equal(t, ref.MediaSequence, pl.MediaSequence, "refresh %d: %s MEDIA-SEQUENCE", refreshes, n)
+			require.Equal(t, ref.DiscontinuitySequence, pl.DiscontinuitySequence, "refresh %d: %s DISCONTINUITY-SEQUENCE", refreshes, n)
+			require.Len(t, pl.Segments, len(ref.Segments), "refresh %d: %s entries", refreshes, n)
+			if seen[n] == nil {
+				seen[n] = map[uint64]hlsEntry{}
+			}
+			for i, s := range pl.Segments {
+				require.Equal(t, ref.Segments[i].Discontinuity, s.Discontinuity, "refresh %d: %s entry %d discontinuity", refreshes, n, i)
+				msn := pl.MediaSequence + uint64(i)
+				e := hlsEntry{uri: s.URI, mapURI: s.Map, dur: s.Duration, disc: s.Discontinuity, gap: s.Gap}
+				if old, ok := seen[n][msn]; ok {
+					require.Equal(t, old, e, "refresh %d: %s entry %d changed", refreshes, n, msn)
+				}
+				seen[n][msn] = e
+				if s.Gap {
+					gaps++
+					if !gap404 {
+						resp, err := http.Get(base + s.URI) //nolint:noctx // test against a local server
+						require.NoError(t, err)
+						_ = resp.Body.Close()
+						assert.Equal(t, http.StatusNotFound, resp.StatusCode, s.URI)
+						gap404 = true
+					}
+				}
+			}
+		}
+		maxGaps, lastGaps = max(maxGaps, gaps), gaps
+		if ended {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	r.check(t, []uint32{1, 2, 3})
+	t.Logf("%d refreshes (%d skipped while the window moved); at most %d gap entries listed, %d at the end; playlists %v",
+		refreshes, skipped, maxGaps, lastGaps, slices.Sorted(maps.Keys(seen)))
+	assert.Greater(t, refreshes, 50)
+	assert.Positive(t, maxGaps, "gap entries during the video-only stretch")
+	assert.True(t, gap404, "a gap URI answered")
+	assert.Zero(t, lastGaps, "the window slid past the gaps")
+	select {
+	case res := <-capCh:
+		require.NoError(t, res.err)
+		assert.Empty(t, res.c.Violations)
+		assert.Positive(t, res.c.HLSGaps)
+		t.Logf("conform: %d frames %s, %d gap entries", len(res.c.Frames), kindCounts(res.c.Frames), res.c.HLSGaps)
+	case <-time.After(tsOutRead):
+		t.Fatal("conform.ReadHLS did not end")
+	}
+}
