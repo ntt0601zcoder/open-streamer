@@ -1,18 +1,13 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,13 +18,11 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
 )
 
 // The M2b scenarios feed the RTMP inputs from independent peers (ffmpeg
@@ -51,129 +44,6 @@ const (
 // ffmpegBurst is how far ahead of real time ffmpeg -re sends at its start
 // (its -readrate_initial_burst default, 0.5 s since ffmpeg 6.1).
 const ffmpegBurst = 500 * time.Millisecond
-
-// readerLog records the readers a pipeline opens, so that their counters
-// can be read once the run has ended.
-type readerLog struct {
-	mu      sync.Mutex
-	readers []ingest.Reader
-}
-
-// wrap returns open, ingest.OpenDev when nil, recording every reader it opens.
-func (l *readerLog) wrap(open func(ctx context.Context, u string) (ingest.Reader, error)) func(ctx context.Context, u string) (ingest.Reader, error) {
-	if open == nil {
-		open = func(ctx context.Context, u string) (ingest.Reader, error) {
-			return ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
-		}
-	}
-	return func(ctx context.Context, u string) (ingest.Reader, error) {
-		r, err := open(ctx, u)
-		if err == nil {
-			l.mu.Lock()
-			l.readers = append(l.readers, r)
-			l.mu.Unlock()
-		}
-		return r, err
-	}
-}
-
-// stats sums the counters of every reader opened.
-func (l *readerLog) stats() map[string]uint64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := map[string]uint64{}
-	for _, r := range l.readers {
-		for k, v := range r.Stats() {
-			out[k] += v
-		}
-	}
-	return out
-}
-
-// assertRTMPCounts checks got against want within b, as assertRowCounts
-// does, with the audio frames that the RTMP inputs' audio grid dropped as
-// ahead of it (audio_dropped_ahead) accounted for, and checks that no tag
-// was bad and no frame was dropped for want of a config.
-func assertRTMPCounts(t *testing.T, want, got kindMap, r *pipelineRun, st map[string]uint64, b rowBounds) {
-	t.Helper()
-	adjusted := kindMap{}
-	for k, n := range got {
-		adjusted[k] = n
-	}
-	adjusted[epochKind{1, media.KindAudio}] += int(st["audio_dropped_ahead"])
-	assertRowCounts(t, want, adjusted, r.stats.Clock, b)
-	assert.Zero(t, st["bad_tags"], "bad tags")
-	assert.Zero(t, st["dropped_no_config"], "dropped for want of a config")
-}
-
-// freeTCPPort returns a TCP port that was free a moment ago and that no
-// other test of this package was given (see freeUDPPort).
-func freeTCPPort(t *testing.T) int {
-	t.Helper()
-	portsMu.Lock()
-	defer portsMu.Unlock()
-	for {
-		l, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		port := l.Addr().(*net.TCPAddr).Port
-		require.NoError(t, l.Close())
-		if !ports[port] {
-			ports[port] = true
-			return port
-		}
-	}
-}
-
-// tcpListening reports whether a TCP socket listens on port, from procfs;
-// known is false where there is no procfs.
-func tcpListening(port int) (listening, known bool) {
-	suffix := fmt.Sprintf(":%04X", port)
-	for _, name := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		b, err := os.ReadFile(name)
-		if err != nil {
-			continue
-		}
-		known = true
-		for line := range strings.SplitSeq(string(b), "\n") {
-			// sl local_address rem_address st …; st 0A is LISTEN.
-			if f := strings.Fields(line); len(f) > 3 && strings.HasSuffix(f[1], suffix) && f[3] == "0A" {
-				return true, true
-			}
-		}
-	}
-	return false, known
-}
-
-// waitListening waits until a TCP socket listens on port: procfs where
-// there is one, else a connection that our RTMP listener drops at once.
-func waitListening(t *testing.T, port int) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		if up, known := tcpListening(port); known {
-			return up
-		}
-		c, err := new(net.Dialer).DialContext(t.Context(), "tcp", "127.0.0.1:"+strconv.Itoa(port))
-		if err != nil {
-			return false
-		}
-		_ = c.Close()
-		return true
-	}, 10*time.Second, 20*time.Millisecond, "tcp port %d listening", port)
-}
-
-// rtmpListen is the URL of an RTMP listen input for live/s on port, and
-// rtmpPublish the URL a publisher pushes to.
-func rtmpListen(port int) string  { return fmt.Sprintf("rtmp://127.0.0.1:%d/live/s?mode=listen", port) }
-func rtmpPublish(port int) string { return fmt.Sprintf("rtmp://127.0.0.1:%d/live/s", port) }
-
-// flvTags reads a fixture's FLV tags.
-func flvTags(t *testing.T, name string) []rtmp.FLVTag {
-	t.Helper()
-	tags, err := rtmp.ReadFLV(bytes.NewReader(fixtureBytes(t, name)))
-	require.NoError(t, err)
-	require.NotEmpty(t, tags)
-	return tags
-}
 
 // tagCounts counts the coded video frames and the AAC frames in tags, as
 // epoch 1.
@@ -200,83 +70,6 @@ func tagCounts(t *testing.T, tags []rtmp.FLVTag) kindMap {
 		}
 	}
 	return out
-}
-
-// publishTags publishes tags with our publisher, paced, in the background;
-// the returned channel is closed once the publish has ended, and err holds
-// its result by then.
-func publishTags(t *testing.T, url string, tags []rtmp.FLVTag) (done <-chan struct{}, err *error) {
-	t.Helper()
-	ch := make(chan struct{})
-	var perr error
-	go func() {
-		defer close(ch)
-		perr = rtmptest.Publish(t.Context(), url, tags, true)
-	}()
-	t.Cleanup(func() { <-ch })
-	return ch, &perr
-}
-
-// assertCodecs checks that frames has both kinds, and that every frame of
-// each kind carries the codec.
-func assertCodecs(t *testing.T, frames []media.Frame, video, audio media.Codec) { //nolint:unparam // every scenario carries AAC audio; the parameter names what is checked
-	t.Helper()
-	want := map[media.Kind]media.Codec{media.KindVideo: video, media.KindAudio: audio}
-	seen := map[media.Kind]bool{}
-	for i, f := range frames {
-		require.Equal(t, want[f.Kind()], f.Config.Codec, "frame %d", i)
-		seen[f.Kind()] = true
-	}
-	assert.True(t, seen[media.KindVideo], "video delivered")
-	assert.True(t, seen[media.KindAudio], "audio delivered")
-}
-
-// mtxPath is a MediaMTX path unique to this test run, so that tests sharing
-// one MediaMTX never meet.
-func mtxPath(name string) string {
-	return "osv2/" + name + "-" + rand.Text()[:10]
-}
-
-// mtxEnd closes ended and marks the run's source ended once done is closed,
-// unless the run ends first.
-func mtxEnd(r *pipelineRun, done <-chan struct{}, ended chan<- struct{}) {
-	go func() {
-		select {
-		case <-done:
-			close(ended)
-			r.end()
-		case <-r.stop:
-		}
-	}()
-}
-
-// mtxOpen opens the pull input, retrying until MediaMTX has the path ready:
-// a path exists only once its publisher's tracks are known. Once ended is
-// closed it stops retrying, so that the run's end is not delayed.
-func mtxOpen(ended <-chan struct{}) func(ctx context.Context, u string) (ingest.Reader, error) {
-	return func(ctx context.Context, u string) (ingest.Reader, error) {
-		for {
-			r, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
-			if err == nil {
-				return r, nil
-			}
-			select {
-			case <-ended:
-				return nil, err //nolint:wrapcheck // the pipeline wraps it
-			case <-ctx.Done():
-				return nil, err //nolint:wrapcheck // the pipeline wraps it
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-	}
-}
-
-// joinBounds bounds a pull row that joins a live source after join: the
-// frames the source sent before then (burst is how far ahead of real time
-// the publisher started: ffmpegBurst for ffmpeg, 0 for our publisher) and up
-// to one GOP more, while MediaMTX waits for a key, may be missing.
-func joinBounds(join, burst time.Duration) rowBounds {
-	return rowBounds{short: within(join + burst + gopSpan + failoverSlack)}
 }
 
 // videoFromKey counts the coded video frames of tags from the first

@@ -1,12 +1,16 @@
 package e2e
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +20,28 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 )
+
+// Log scrubbing for every feature: what the package's test logs and
+// failure messages print of text that may hold a token, a passphrase
+// or a host path, and its unit test.
+
+// consoleToken finds a token= value as the suite's noleak check does.
+var consoleToken = regexp.MustCompile(`token=([^&\s"'<>#\\]*)`)
+
+// consoleScrub hides every key of hidden, the longest first (a path inside
+// another is hidden whole), and every token= value but the mask, in s.
+func consoleScrub(s string, hidden map[string]string) string {
+	keys := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	for _, v := range keys {
+		s = strings.ReplaceAll(s, v, hidden[v])
+	}
+	return consoleToken.ReplaceAllStringFunc(s, func(m string) string {
+		if m == "token=xxxxx" {
+			return m
+		}
+		return "token=<hidden>"
+	})
+}
 
 // e2eScrub is what the package's test logs and failure messages print of
 // text that may hold a play URL, a peer's log or its arguments:

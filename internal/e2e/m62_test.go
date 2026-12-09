@@ -424,9 +424,6 @@ func (m *dvrHarness) checkTimeline(t *testing.T, in api.DVRInfo) {
 	}
 }
 
-// srvStamp is t in UTC with milliseconds, for a log line.
-func srvStamp(t time.Time) string { return t.UTC().Format("15:04:05.000") }
-
 // dvrReader reads a session URL (HTTP-TS) until cancelled, counting bytes.
 type dvrReader struct {
 	cancel context.CancelFunc

@@ -6,14 +6,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/jpeg"
-	"image/png"
 	"math"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -26,7 +21,6 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
 // The M4c scenarios run the picture features of the real transcoder child
@@ -37,170 +31,10 @@ import (
 // are read by muxing a rendition's GOP with internal/ts and decoding it with
 // ffmpeg; shots are decoded with image/jpeg.
 
-// markPct is the image watermark's SizePct in every M4c scenario.
-const markPct = 25
-
-// markTol is how far, per channel, a mark region's mean colour may be
-// from magenta to count as carrying the mark.
-const markTol = 40
-
 // picSpeed is the pace of the thumbnail scenarios' paced feeds, in times
 // the fixture's own: the passthrough child shoots keyframes alone, so it
 // keeps up.
 const picSpeed = 4
-
-// shotStep is the thumbnail interval of the M4c scenarios, 2 s, in
-// 90 kHz ticks.
-const shotStep = 2 * media.ClockRate
-
-// pictureLadder is the ladder of the M4c watermark scenarios: baseLadder's three
-// encoded rungs, each with Encoder set, and no copy rung, since a
-// watermarked ladder may not copy its video (ruling R-C5).
-func pictureLadder(binary, encoder string) transcode.Options {
-	return transcode.Options{
-		Binary: binary,
-		Renditions: []transcode.Rendition{
-			{Name: "t240", Video: transcode.Video{Height: 240, BitrateKbps: 600, Encoder: encoder}},
-			{Name: "t180", Video: transcode.Video{Height: 180, BitrateKbps: 300, Encoder: encoder}},
-			{Name: "t120", Video: transcode.Video{Height: 120, BitrateKbps: 150, Encoder: encoder}},
-		},
-		Audio: transcode.Audio{BitrateKbps: 96},
-		Queue: 2048,
-	}
-}
-
-// magentaPNG is a 64×64 opaque PNG of RGB 255,0,255: the image watermark.
-func magentaPNG() []byte {
-	img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
-	for y := range 64 {
-		for x := range 64 {
-			img.SetNRGBA(x, y, color.NRGBA{255, 0, 255, 255})
-		}
-	}
-	var b bytes.Buffer
-	if err := png.Encode(&b, img); err != nil {
-		panic(err) // an in-memory encode of a valid image does not fail
-	}
-	return b.Bytes()
-}
-
-// imageMark is the image watermark of the M4c scenarios.
-func imageMark() *picture.Watermark {
-	return &picture.Watermark{Image: magentaPNG(), SizePct: markPct, Position: picture.TopLeft}
-}
-
-// firstPicture muxes the first GOP of frames' video (from its first video
-// keyframe to the next, in the order given) to a TS file with internal/ts,
-// as track 0, and returns its first picture as ffmpeg decodes it (-frames:v
-// 1 -f rawvideo -pix_fmt rgb24), at the keyframe's configured size.
-func firstPicture(t *testing.T, ffmpeg string, frames []media.Frame) image.Image {
-	t.Helper()
-	video := videoFrames(frames)
-	start := slices.IndexFunc(video, func(f media.Frame) bool { return f.Key })
-	require.GreaterOrEqual(t, start, 0, "a video keyframe")
-	gop := []media.Frame{video[start]}
-	for _, f := range video[start+1:] {
-		if f.Key {
-			break
-		}
-		gop = append(gop, f)
-	}
-	return decodePictures(t, ffmpeg, gop, 1)[0]
-}
-
-// decodePictures muxes video, video frames in decode order that start on a
-// keyframe and keep its config, to a TS file with internal/ts, as track 0,
-// and returns the first n pictures ffmpeg decodes of it (all when n is 0),
-// as rgb24 at the keyframe's configured size.
-func decodePictures(t *testing.T, ffmpeg string, video []media.Frame, n int) []image.Image {
-	t.Helper()
-	require.NotEmpty(t, video)
-	require.True(t, video[0].Key, "the frames start on a keyframe")
-	cfg := video[0].Config
-	require.NotNil(t, cfg, "the keyframe's config")
-	var buf bytes.Buffer
-	m, err := ts.NewMuxer(&buf, []*media.TrackConfig{cfg})
-	require.NoError(t, err)
-	for _, f := range video {
-		f.Track = 0
-		require.NoError(t, m.WriteFrame(f))
-	}
-	path := filepath.Join(t.TempDir(), "video.ts")
-	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	args := []string{"-nostdin", "-v", "error", "-i", path}
-	if n > 0 {
-		args = append(args, "-frames:v", strconv.Itoa(n))
-	}
-	args = append(args, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")
-	cmd := exec.CommandContext(ctx, ffmpeg, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	require.NoError(t, err, e2eShow(stderr.String()))
-	w, h := cfg.Width, cfg.Height
-	size := w * h * 3
-	require.NotZero(t, size)
-	require.Zero(t, len(out)%size, "whole %dx%d rgb24 pictures; stderr %s", w, h, e2eShow(stderr.String()))
-	if n > 0 {
-		require.Len(t, out, n*size, "%d pictures of %dx%d; stderr %s", n, w, h, e2eShow(stderr.String()))
-	}
-	imgs := make([]image.Image, 0, len(out)/size)
-	for ; len(out) > 0; out = out[size:] {
-		img := image.NewRGBA(image.Rect(0, 0, w, h))
-		for i := range w * h {
-			img.Pix[4*i], img.Pix[4*i+1], img.Pix[4*i+2], img.Pix[4*i+3] = out[3*i], out[3*i+1], out[3*i+2], 255
-		}
-		imgs = append(imgs, img)
-	}
-	return imgs
-}
-
-// markRegion is the mean RGB of the middle half, in each dimension, of the
-// square a mark sizePct % of img's width occupies at pos, 2 % of img's
-// height from its edges (picture.Margin), as the child places a square
-// image watermark.
-func markRegion(img image.Image, pos picture.Position, sizePct int) (r, g, b float64) {
-	bd := img.Bounds()
-	bw, bh := bd.Dx(), bd.Dy()
-	side := int(math.Round(float64(bw) * float64(sizePct) / 100))
-	m := picture.Margin(bh)
-	var x, y int
-	switch pos {
-	case picture.TopLeft:
-		x, y = m, m
-	case picture.TopRight:
-		x, y = bw-side-m, m
-	case picture.BottomLeft:
-		x, y = m, bh-side-m
-	case picture.BottomRight:
-		x, y = bw-side-m, bh-side-m
-	case picture.Center:
-		x, y = (bw-side)/2, (bh-side)/2
-	}
-	q := side / 4
-	rect := image.Rect(x+q, y+q, x+side-q, y+side-q).Add(bd.Min)
-	n := 0
-	for py := rect.Min.Y; py < rect.Max.Y; py++ {
-		for px := rect.Min.X; px < rect.Max.X; px++ {
-			c := color.NRGBAModel.Convert(img.At(px, py)).(color.NRGBA)
-			r += float64(c.R)
-			g += float64(c.G)
-			b += float64(c.B)
-			n++
-		}
-	}
-	return r / float64(n), g / float64(n), b / float64(n)
-}
-
-// marked reports whether img's mark region at pos is within markTol of
-// magenta on every channel, and returns the region's colour for messages.
-func marked(img image.Image, pos picture.Position) (bool, [3]float64) {
-	r, g, b := markRegion(img, pos, markPct)
-	c := [3]float64{r, g, b}
-	return math.Abs(r-255) <= markTol && g <= markTol && math.Abs(b-255) <= markTol, c
-}
 
 // topLeftBand is the rectangle of img that a short text watermark of the
 // default size (5 %) covers at the top left, scaled from the 85 × 16 px band
@@ -298,13 +132,6 @@ func settled(fd feed) feed {
 	}
 }
 
-// loopedFixture is a fixture's Clock steps looped n times as one timeline
-// (loopSteps).
-func loopedFixture(t *testing.T, name string, n int) []step {
-	t.Helper()
-	return loopSteps(clockSteps(t, name, newFakeClock(packT0).Now), n)
-}
-
 // frameID is what the frozen comparisons compare of a frame: its timing,
 // its config (configID) and its data.
 type frameID struct {
@@ -370,57 +197,6 @@ func killAfterKeyframes(t *testing.T, tr *transcode.Transcoder, h *hub.Hub, n in
 		require.True(t, ok, "the child was killed after output keyframe %d", n)
 		return at
 	}
-}
-
-// shotLog collects the shots of an OnShot callback.
-type shotLog struct {
-	mu    sync.Mutex
-	shots []picture.Shot
-}
-
-func (l *shotLog) add(s picture.Shot) {
-	l.mu.Lock()
-	l.shots = append(l.shots, s)
-	l.mu.Unlock()
-}
-
-func (l *shotLog) get() []picture.Shot {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.shots)
-}
-
-// decodeShot decodes s's JPEG, which must be s.Width × s.Height.
-func decodeShot(t *testing.T, s picture.Shot) image.Image {
-	t.Helper()
-	img, err := jpeg.Decode(bytes.NewReader(s.JPEG))
-	require.NoError(t, err, "shot at PTS %d", s.PTS)
-	require.Equal(t, image.Pt(s.Width, s.Height), img.Bounds().Size(), "shot at PTS %d: decoded size", s.PTS)
-	return img
-}
-
-// checkShots checks that every shot decodes to w × h and that, within an
-// epoch, consecutive shots are at least shotStep apart and, when maxStep
-// is positive, at most maxStep.
-//
-//nolint:unparam // the shot size is part of the helper's contract; every row so far shoots 160×120
-func checkShots(t *testing.T, shots []picture.Shot, w, h int, maxStep int64) {
-	t.Helper()
-	pts := make([]int64, 0, len(shots))
-	for i, s := range shots {
-		pts = append(pts, s.PTS)
-		decodeShot(t, s)
-		assert.Equal(t, image.Pt(w, h), image.Pt(s.Width, s.Height), "shot %d", i)
-		if i == 0 || shots[i-1].Epoch != s.Epoch {
-			continue
-		}
-		d := s.PTS - shots[i-1].PTS
-		assert.GreaterOrEqual(t, d, int64(shotStep), "shot %d: %d after shot %d", i, d, i-1)
-		if maxStep > 0 {
-			assert.LessOrEqual(t, d, maxStep, "shot %d: %d after shot %d", i, d, i-1)
-		}
-	}
-	t.Logf("%d shots at PTS %v", len(shots), pts)
 }
 
 // TestWatermarkEveryRung transcodes h264_aac.ts through pictureLadder three

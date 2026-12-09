@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os/exec"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
@@ -30,78 +28,10 @@ import (
 // ReadRTSP cannot see where it resumed: the slow-consumer scenario maps the
 // frames it read back to the hub's to prove every resume is a keyframe.
 
-const (
-	// rtspOutApp is the play app of every scenario: players read live/<name>.
-	rtspOutApp = "live"
-	// rtspOutRead bounds the RTSP set-up and every wait for the next packet: it
-	// covers a failover's gap and a throttled player's pause.
-	rtspOutRead = 15 * time.Second
-	// rtspOutPullAddr is the play address that the RTSP MediaMTX pulls its
-	// paths m3b2pull and m3b2pullhevc from (CI's step and the local
-	// container set MTX_PATHS_M3B2PULL*_SOURCE to it).
-	rtspOutPullAddr = "127.0.0.1:19362"
-)
-
-// rtspOut is an RTSP play output on its own listener, with UDP on
-// 127.0.0.1.
-type rtspOut struct {
-	srv  *rtspplay.Server
-	addr string
-}
-
-// serveRTSP serves hubs by stream name on addr (a free port when empty)
-// until the test ends.
-func serveRTSP(t *testing.T, addr string, opt rtspplay.Options, hubs map[string]*hub.Hub) *rtspOut {
-	t.Helper()
-	if addr == "" {
-		addr = "127.0.0.1:0"
-	}
-	opt.App = rtspOutApp
-	opt.Server.UDPHost = "127.0.0.1"
-	srv := rtspplay.New(func(name string) (*hub.Hub, bool) {
-		h, ok := hubs[name]
-		return h, ok
-	}, opt)
-	l, err := new(net.ListenConfig).Listen(context.Background(), "tcp", addr)
-	require.NoError(t, err)
-	served := make(chan error, 1)
-	go func() { served <- srv.Serve(l) }()
-	t.Cleanup(func() {
-		assert.NoError(t, srv.Close())
-		select {
-		case err := <-served:
-			assert.ErrorIs(t, err, rtsp.ErrServerClosed)
-		case <-time.After(rtspOutRead):
-			t.Error("Serve did not return after Close")
-		}
-	})
-	require.Eventually(t, func() bool { return srv.UDPPorts()[0] != 0 }, rtspOutRead, time.Millisecond, "UDP pair bound")
-	return &rtspOut{srv: srv, addr: l.Addr().String()}
-}
-
-// url is the play URL of the stream s.
-func (o *rtspOut) url() string { return "rtsp://" + o.addr + "/" + rtspOutApp + "/s" }
-
-// waitAV waits until the hub is live with a video and an audio track, so
-// that DESCRIBE lists both at once.
-func waitAV(t *testing.T, h *hub.Hub) {
-	t.Helper()
-	require.Eventually(t, func() bool { return h.Live() && len(h.TrackConfigs()) >= 2 }, 15*time.Second,
-		5*time.Millisecond, "hub live with video and audio")
-}
-
-// readRTSP reads u with conform.ReadRTSP until the end of the stream, in
-// the background.
-func readRTSP(u string) <-chan capResult {
-	ch := make(chan capResult, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
-		defer cancel()
-		c, err := conform.ReadRTSP(ctx, u, conform.ReadOptions{Timeout: rtspOutRead})
-		ch <- capResult{c, err}
-	}()
-	return ch
-}
+// rtspOutPullAddr is the play address that the RTSP MediaMTX pulls its
+// paths m3b2pull and m3b2pullhevc from (CI's step and the local
+// container set MTX_PATHS_M3B2PULL*_SOURCE to it).
+const rtspOutPullAddr = "127.0.0.1:19362"
 
 // pullRTSP reads u with our RTSP pull input in a pipeline of its own, until
 // src has ended and the play output's session with it has ended.
@@ -112,104 +42,6 @@ func pullRTSP(t *testing.T, src *pipelineRun, u string) (*pipelineRun, *readerLo
 	back := startRun(t, runOptions{inputs: []string{u}, open: rl.wrap(mtxOpen(ended))})
 	mtxEnd(back, src.stop, ended)
 	return back, rl
-}
-
-// epochStarts returns the PTS of the first video frame of each hub epoch
-// after the first in hv.
-func epochStarts(hv []media.Frame) []int64 {
-	var out []int64
-	for i := 1; i < len(hv); i++ {
-		if hv[i].Epoch != hv[i-1].Epoch {
-			out = append(out, hv[i].PTS)
-		}
-	}
-	return out
-}
-
-// joinedVideo returns the hub video frames a subscriber that joined at the
-// keyframe hv[k] receives: from it on, but for the RASL frames the hub's
-// join gate drops after it (those up to the first trailing picture, a
-// non-RASL frame presented after the keyframe), whose references precede
-// the join.
-func joinedVideo(hv []media.Frame, k int) []media.Frame {
-	out := []media.Frame{hv[k]}
-	gated := true
-	for _, f := range hv[k+1:] {
-		if gated && !f.RASL && f.PTS > hv[k].PTS {
-			gated = false
-		}
-		if gated && f.RASL {
-			continue
-		}
-		out = append(out, f)
-	}
-	return out
-}
-
-// rtspJoin returns the hub keyframe a player that received n video frames
-// up to the end of hv joined at, and the video frames it was sent.
-func rtspJoin(t *testing.T, hv []media.Frame, n int) (int, []media.Frame) {
-	t.Helper()
-	for k := len(hv) - 1; k >= 0; k-- {
-		if !hv[k].Key {
-			continue
-		}
-		if w := joinedVideo(hv, k); len(w) == n {
-			return k, w
-		} else if len(w) > n {
-			break
-		}
-	}
-	require.Failf(t, "no join keyframe", "%d video frames received, the hub has %d", n, len(hv))
-	return 0, nil
-}
-
-// assertRTSPMatchesHub checks that a player that never lost a frame
-// received exactly the hub's frames from its join keyframe on, up to the
-// end of hubFrames: every video frame (but the RASL frames the hub's join
-// gate drops), with PTS PTS−b in 90 kHz ticks (b the keyframe's DTS, the
-// RTP-Info origin), its key flag, the parameter sets of its hub config (in
-// band, as ReadRTSP rebuilds the config from them) and its capture epoch
-// numbered from the keyframe's hub epoch; and every audio frame written
-// after that keyframe and presented at or after it, with PTS PTS−b within
-// one tick (the audio clock's rounding) and the capture epoch its PTS falls
-// in.
-func assertRTSPMatchesHub(t *testing.T, hubFrames, got []media.Frame) {
-	t.Helper()
-	hv, hvAt := byKind(hubFrames, media.KindVideo)
-	gv, _ := byKind(got, media.KindVideo)
-	require.NotEmpty(t, gv, "video received")
-	k, wv := rtspJoin(t, hv, len(gv))
-	base, keyPTS, epoch0 := hv[k].DTS, hv[k].PTS, hv[k].Epoch
-	for i, f := range gv {
-		w := wv[i]
-		require.Equal(t, w.PTS-base, f.PTS, "video %d PTS", i)
-		require.Equal(t, w.Key, f.Key, "video %d key", i)
-		require.Equal(t, w.Epoch-epoch0+1, f.Epoch, "video %d epoch", i)
-		require.Equal(t, w.Config.SPS, f.Config.SPS, "video %d SPS", i)
-		require.Equal(t, w.Config.PPS, f.Config.PPS, "video %d PPS", i)
-		require.Equal(t, w.Config.VPS, f.Config.VPS, "video %d VPS", i)
-	}
-	starts := epochStarts(hv[k:])
-	var want []media.Frame
-	for _, f := range hubFrames[hvAt[k]:] {
-		if f.Kind() == media.KindAudio && f.PTS >= keyPTS {
-			want = append(want, f)
-		}
-	}
-	ga, _ := byKind(got, media.KindAudio)
-	require.Len(t, ga, len(want), "audio frames from the join keyframe on")
-	for i, f := range ga {
-		d := f.PTS - (want[i].PTS - base)
-		require.LessOrEqual(t, max(d, -d), int64(1), "audio %d PTS: got %d, hub %d", i, f.PTS, want[i].PTS-base)
-		ep := uint32(1)
-		for _, s := range starts {
-			if f.PTS >= s-base {
-				ep++
-			}
-		}
-		require.Equal(t, ep, f.Epoch, "audio %d epoch", i)
-	}
 }
 
 // kindEpochs returns the epochs of the frames of kind k, in order. A
@@ -269,30 +101,6 @@ func resumesAtKeys(t *testing.T, hubFrames, got []media.Frame) (jumps int) {
 	return jumps
 }
 
-// probeRTSPStreams runs ffprobe on u over transport and returns its
-// streams as type:codec.
-func probeRTSPStreams(ctx context.Context, ffprobe, u, transport string) ([]string, error) {
-	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-rtsp_transport", transport,
-		"-show_entries", "stream=codec_type,codec_name", "-of", "json", u).Output()
-	if err != nil {
-		return nil, fmt.Errorf("ffprobe: %w", err)
-	}
-	var v struct {
-		Streams []struct {
-			Type  string `json:"codec_type"`
-			Codec string `json:"codec_name"`
-		} `json:"streams"`
-	}
-	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, fmt.Errorf("ffprobe: %w", err)
-	}
-	s := make([]string, 0, len(v.Streams))
-	for _, st := range v.Streams {
-		s = append(s, st.Type+":"+st.Codec)
-	}
-	return s, nil
-}
-
 // rtspPacket is one video packet as ffprobe reports it, in the stream's
 // time base; a timestamp is absent (has false) where ffprobe has none.
 type rtspPacket struct {
@@ -349,21 +157,6 @@ func aacChannelConfig(asc []byte) int {
 		return -1
 	}
 	return int(asc[1]>>3) & 0x0f
-}
-
-// describe returns the SDP the play output answers for u, opening a
-// session and closing it at once.
-func describe(t *testing.T, u string) (rtsp.Description, error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), rtspOutRead)
-	defer cancel()
-	c, err := rtsp.Dial(ctx, u, rtsp.Config{})
-	if err != nil {
-		return rtsp.Description{}, fmt.Errorf("e2e: describe: %w", err)
-	}
-	d := c.Description()
-	_ = c.Close()
-	return d, nil
 }
 
 // TestRTSPPlaySteadyState plays h264_aac.ts and h265_aac51.ts, looped twice,

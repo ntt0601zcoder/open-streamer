@@ -71,10 +71,6 @@ const (
 	srtpClients = 3
 )
 
-// srtpLine is the rtsp line of the scenarios' servers with SRTP on:
-// both listeners, SRTP for the TLS one and the one UDP pair (R-P6).
-const srtpLine = "  rtsp: {listen: \"127.0.0.1:0\", tls_listen: \"127.0.0.1:0\", srtp: true, udp: true}\n"
-
 // srtpServer is startTLSServer with srtp and udp on the RTSP listeners, and
 // logging at debug level when debug is set: a leak scan must read every
 // line the server can write.
@@ -89,32 +85,11 @@ func srtpServer(t *testing.T, debug bool) *tlsHarness {
 	})
 }
 
-// srvRun is one ffmpeg or ffprobe run that has ended.
-type srvRun struct {
-	stdout, stderr string
-	err            error
-	killed         bool // the deadline ended it
-	took           time.Duration
-}
-
 // srtpExec runs bin with args through testpeer's process group, killed
 // whole at srtpPeer or at the end of the test.
 func srtpExec(t *testing.T, bin string, args ...string) srvRun {
 	t.Helper()
 	return execFor(t, srtpPeer, bin, args...)
-}
-
-// execFor is srtpExec with the deadline d.
-func execFor(t *testing.T, d time.Duration, bin string, args ...string) srvRun {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), d)
-	defer cancel()
-	cmd := testpeer.Host(bin).Command(ctx, t, testpeer.Run{}, args...)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	start := time.Now()
-	err := cmd.Run()
-	return srvRun{out.String(), errb.String(), err, ctx.Err() != nil, time.Since(start)}
 }
 
 // srtpProbe runs ffprobe with args on u and returns its streams as
@@ -613,26 +588,6 @@ func TestSRTPFFmpeg(t *testing.T) {
 // srtpHLS is a stream that pulls input and serves HLS.
 func srtpHLS(name, input string) spec.Stream {
 	return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: &spec.Outputs{HLS: true}}
-}
-
-// srvConform requires that conform reads 4 s of the HLS-TS playlist of
-// each named stream without a violation, the reads at the same time.
-func srvConform(t *testing.T, m *tlsHarness, names ...string) {
-	t.Helper()
-	chans := make([]<-chan srvSeg, len(names))
-	for i, name := range names {
-		m.listed(t, name, 2)
-		chans[i] = m.readSegmented(pathHLSTS, name, 4*time.Second)
-	}
-	for i, name := range names {
-		select {
-		case s := <-chans[i]:
-			avEpochs(t, "conform of "+name+"'s HLS", s.c, s.err)
-			t.Logf("conform of %s's HLS: %s", name, kindCounts(s.c.Frames))
-		case <-time.After(runLimit):
-			require.Fail(t, "conform did not return", name)
-		}
-	}
 }
 
 // TestSRTPPull is the exit criterion's pull half, with no peer but our

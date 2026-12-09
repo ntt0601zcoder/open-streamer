@@ -9,11 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,131 +35,7 @@ import (
 // scripted rtsptest server, through a pipeline into a hub, and check the
 // frames that a hub subscriber collects.
 
-// rtspReady bounds the wait for a MediaMTX pull to deliver: a path is ready
-// once its publisher's tracks are known, 2 to 2.5 s after it connects.
-const (
-	rtspReady = 8 * time.Second
-	spanH264  = 34 * time.Second
-)
-
-// ffmpegRTSP returns ffmpeg once it is known to publish RTSP over TCP.
-func ffmpegRTSP(t *testing.T) string {
-	t.Helper()
-	ffmpeg := testpeer.Require(t, "ffmpeg", "tcp")
-	testpeer.RequireMuxer(t, ffmpeg, "rtsp")
-	return ffmpeg
-}
-
-// loopClip writes the fixture name repeated passes times, cut to span when
-// that is positive, into a temporary file and returns its path (see
-// liveClip for why concat rather than -stream_loop).
-func loopClip(t *testing.T, ffmpeg, name string, passes int, span time.Duration) string {
-	t.Helper()
-	src, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", name))
-	require.NoError(t, err)
-	dir := t.TempDir()
-	var list strings.Builder
-	for range passes {
-		fmt.Fprintf(&list, "file '%s'\n", src)
-	}
-	listPath := filepath.Join(dir, "list.txt")
-	require.NoError(t, os.WriteFile(listPath, []byte(list.String()), 0o600))
-	out := filepath.Join(dir, "clip.ts")
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "concat", "-safe", "0", "-i", listPath}
-	if span > 0 {
-		args = append(args, "-t", fmt.Sprintf("%.1f", span.Seconds()))
-	}
-	b, err := exec.CommandContext(t.Context(), ffmpeg, append(args, "-c", "copy", "-f", "mpegts", out)...).CombinedOutput()
-	require.NoError(t, err, e2eShow(string(b)))
-	return out
-}
-
-var (
-	helpOnce sync.Once
-	helpText []byte
-)
-
-// ffmpegHelp returns ffmpeg's full help, read once (the tests use one
-// ffmpeg); nil when it cannot be read.
-func ffmpegHelp(ffmpeg string) []byte {
-	helpOnce.Do(func() {
-		out, err := exec.CommandContext(context.Background(), ffmpeg, "-hide_banner", "-h", "full").CombinedOutput()
-		if err == nil {
-			helpText = out
-		}
-	})
-	return helpText
-}
-
-// rateArgs paces ffmpeg at real time with no initial burst, and, where ffmpeg
-// has the option (7.1 and later), no catch-up: the default catch-up of 1.05
-// would send the first seconds 5 % fast, which skews a relay's sender
-// reports.
-func rateArgs(t *testing.T, ffmpeg string) []string {
-	t.Helper()
-	args := []string{"-readrate", "1", "-readrate_initial_burst", "0"}
-	if bytes.Contains(ffmpegHelp(ffmpeg), []byte("readrate_catchup")) {
-		args = append(args, "-readrate_catchup", "1")
-	}
-	return args
-}
-
-// delayArgs returns the option that sets the muxer's maximum delay to 0
-// (see rtspPublish).
-func delayArgs(ffmpeg string) []string { return delayArgsFrom(ffmpegHelp(ffmpeg)) }
-
-// delayArgsFrom picks "-max_delay 0" when ffmpeg's help lists it, else the
-// older "-muxdelay 0", which sets the same field.
-func delayArgsFrom(help []byte) []string {
-	if bytes.Contains(help, []byte("-max_delay")) {
-		return []string{"-max_delay", "0"}
-	}
-	return []string{"-muxdelay", "0"}
-}
-
-// rtspPublish starts ffmpeg publishing the TS clip, in real time, to
-// MediaMTX at url. "-max_delay 0" (or "-muxdelay 0" on an ffmpeg without
-// it, delayArgs) matters: ffmpeg's RTP muxer holds AAC
-// frames back, aggregating them into one packet for up to the muxer's
-// max_delay (0.7 s for RTSP), which makes the audio arrive 120 to 200 ms
-// behind its video; a pull of the relay cannot know that, since MediaMTX
-// builds its sender reports from arrival, and the tracks would start that
-// far apart. ffmpeg's RTSP muxer refuses AAC without global headers,
-// which a TS carries only as ADTS, so the clip is remuxed to MP4 first (a
-// copy of every packet).
-func rtspPublish(t *testing.T, ffmpeg, clip, url string) *ffmpegProc {
-	t.Helper()
-	mp4 := strings.TrimSuffix(clip, ".ts") + ".mp4"
-	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-		"-i", clip, "-c", "copy", "-f", "mp4", mp4).CombinedOutput()
-	require.NoError(t, err, e2eShow(string(b)))
-	args := append(rateArgs(t, ffmpeg), "-i", mp4, "-c", "copy")
-	args = append(args, delayArgs(ffmpeg)...)
-	return startFFmpeg(t, ffmpeg, append(args, "-f", "rtsp", "-rtsp_transport", "tcp", url)...)
-}
-
-// checkRTSP waits for the run to end and checks that the frames are clean
-// (conform's default rules, the 40 ms start offset included), in the epochs
-// wantEpochs, with nothing lost in the hub and no drift epoch.
-func checkRTSP(t *testing.T, r *pipelineRun, wantEpochs ...uint32) {
-	t.Helper()
-	r.check(t, wantEpochs)
-}
-
-// settleRTSP waits until the path at u answers DESCRIBE (a probe session that
-// is closed at once), then one second more.
-func settleRTSP(t *testing.T, u string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		r, err := ingest.OpenDev(t.Context(), ingest.Input{URL: u}, ingest.Env{})
-		if err != nil {
-			return false
-		}
-		_ = r.Close()
-		return true
-	}, rtspReady, 50*time.Millisecond, "path answers DESCRIBE")
-	time.Sleep(time.Second)
-}
+const spanH264 = 34 * time.Second
 
 // mtxRTSP runs one MediaMTX row: ffmpeg publishes span of the fixture name
 // (looped as needed) into MediaMTX over TCP, and our RTSP pull plays it over
@@ -606,12 +479,4 @@ func TestTSReorderedPES(t *testing.T) {
 	assert.LessOrEqual(t, len(missing), dropped+heldAtEnd, "units missing: %v", missing)
 	assert.Equal(t, got[epochKind{1, media.KindVideo}], len(idx))
 	t.Logf("source %d video units, delivered %s; clock %+v; reader %v", len(src), got, r.stats.Clock, st)
-}
-
-func TestDelayArgs(t *testing.T) {
-	assert.Equal(t, []string{"-max_delay", "0"},
-		delayArgsFrom([]byte("  -max_delay         <int>        ED......... maximum muxing or demuxing delay")))
-	assert.Equal(t, []string{"-muxdelay", "0"},
-		delayArgsFrom([]byte("-muxdelay <seconds>  set the maximum demux-decode delay")))
-	assert.Equal(t, []string{"-muxdelay", "0"}, delayArgsFrom(nil))
 }

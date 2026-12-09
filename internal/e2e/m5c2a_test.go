@@ -39,12 +39,7 @@ import (
 // one. The scenarios are passthrough.
 
 const (
-	// srtPassphrase is the SRT passphrase of the scenarios' locked streams, and
-	// newPass the one TestSRTOutputPassphraseFFmpeg changes it to.
-	srtPassphrase = "outpass-0123456789"
-	newPass       = "outpass-9876543210"
-	// wrongPassphrase is a passphrase no stream has.
-	wrongPassphrase = "wrongpass-0123456789"
+	newPass = "outpass-9876543210"
 	// secretPushKey is the stream key of the scenarios' pushes, and
 	// secretRTSPPW the password of their RTSP inputs.
 	secretPushKey = "pushkey-0123456789"
@@ -54,43 +49,12 @@ const (
 	srtSpan = 5 * time.Second
 )
 
-// maskText is what a 422 says of a mask that could not be resolved
-// (spec.MaskRefusal).
-const maskText = "holds the redaction mask"
-
-// debugServer is serverWithStreams without streams, logging at debug level:
-// a leak scan must read every line the server can write.
-func debugServer(t *testing.T) *harness {
-	t.Helper()
-	text := serverConfig("", "")
-	require.Contains(t, text, "log: {level: info,")
-	path := filepath.Join(t.TempDir(), "openstreamer.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(text, "log: {level: info,", "log: {level: debug,", 1)), 0o600))
-	return startServer(t, path)
-}
-
-// putStream writes sp over the API and returns the whole answer.
-func (m *harness) putStream(t *testing.T, sp spec.Stream) apiResp {
-	t.Helper()
-	body, err := json.Marshal(sp)
-	require.NoError(t, err)
-	return m.do(t, http.MethodPut, "/api/v1/streams/"+sp.Name, body, "Content-Type", "application/json")
-}
-
 // secretSecrets are every literal the scans look for: the M5a stream
 // secrets, the SRT output's passphrase, and the credentials embedded in a
 // path, a query and a stream ID (R-T2).
 var secretSecrets = []string{
 	"hunter2-pw", "pushkey-0123456789", "listenkey-0123456789", "srtpass-0123456789", "outpass-0123456789",
 	"tlJwpbo6", "hunter2-q", "abc123tok", "pw12345",
-}
-
-// testBudget fails the test when it took longer than d.
-func testBudget(t *testing.T, start time.Time, d time.Duration) {
-	t.Helper()
-	took := time.Since(start)
-	t.Logf("wall time %v of a %v budget", took.Round(time.Millisecond), d)
-	assert.LessOrEqual(t, took, d, "the scenario's budget")
 }
 
 // srtRun is one ffmpeg or ffprobe run that has ended.
@@ -134,21 +98,6 @@ func srtFFmpeg(in string, inOpts []string, out ...string) []string {
 	args := []string{"-hide_banner", "-nostdin", "-v", "info", "-progress", "pipe:1"}
 	args = append(args, inOpts...)
 	return append(append(args, "-i", in), out...)
-}
-
-// srvProgress is the last value of key in ffmpeg's -progress output, and
-// whether there was one.
-func srvProgress(out, key string) (int64, bool) {
-	var n int64
-	ok := false
-	for line := range strings.Lines(out) {
-		if v, found := strings.CutPrefix(strings.TrimSpace(line), key+"="); found {
-			if k, err := strconv.ParseInt(v, 10, 64); err == nil {
-				n, ok = k, true
-			}
-		}
-	}
-	return n, ok
 }
 
 // srtSizes matches ffmpeg's closing line of an output, which says how
@@ -197,24 +146,6 @@ func refusedRun(t *testing.T, what string, r srtRun, file string, marks ...strin
 	t.Logf("%s: refused in %v: %v; %s", what, r.took.Round(time.Millisecond), r.err, srvLine(r.stderr, marks...))
 }
 
-// srvLine is the first line of a log that holds one of marks, scrubbed
-// (e2eScrub).
-func srvLine(log string, marks ...string) string {
-	for line := range strings.Lines(log) {
-		if slices.ContainsFunc(marks, func(m string) bool { return strings.Contains(line, m) }) {
-			return e2eScrub(strings.TrimSpace(line))
-		}
-	}
-	return ""
-}
-
-// srvLast is the last n lines of a log, scrubbed (e2eScrub): a peer
-// logs its URL, with the token or passphrase it holds.
-func srvLast(log string, n int) string {
-	lines := strings.Split(strings.TrimSpace(log), "\n")
-	return e2eScrub(strings.Join(lines[max(0, len(lines)-n):], " | "))
-}
-
 // srtPassURL is the SRT URL of a served name with a passphrase, "" for
 // none.
 func (m *harness) srtPassURL(served, pass string) string {
@@ -223,20 +154,6 @@ func (m *harness) srtPassURL(served, pass string) string {
 		u += "&passphrase=" + pass
 	}
 	return u
-}
-
-// srvRejected is the SRT output's refusals of a reason.
-func (m *harness) srvRejected(t *testing.T, reason string) float64 {
-	t.Helper()
-	return m.metric(t, "openstreamer_output_rejected_total", "output", "srt", "reason", reason)
-}
-
-// createStream is a stream PUT that must create the stream.
-func (m *harness) createStream(t *testing.T, sp spec.Stream) {
-	t.Helper()
-	code, applied := m.put(t, sp)
-	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
-	require.Equal(t, "created", applied, "PUT %s", sp.Name)
 }
 
 // TestSRTOutputPassphraseFFmpeg is the exit criterion's SRT half with ffmpeg alone

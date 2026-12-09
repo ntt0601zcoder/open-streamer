@@ -4,15 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +16,6 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmpplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
@@ -38,88 +32,10 @@ import (
 // in the legacy form, which the strict RTMP rules would flag, so what passed
 // through MediaMTX is read with our inputs and checked as frames.
 
-const (
-	// rtmpOutApp is the play app of every scenario: players read live/<name>.
-	rtmpOutApp = "live"
-	// rtmpOutRead bounds the RTMP set-up and every wait for the next message:
-	// it covers the muxer's start hold (at most 1 s), a failover's gap and a
-	// throttled player's pause.
-	rtmpOutRead = 15 * time.Second
-	// rtmpOutPullAddr is the play address that the RTSP MediaMTX pulls its
-	// paths m3b1pull and m3b1pullhevc from (CI's step and the local
-	// container set MTX_PATHS_M3B1PULL*_SOURCE to it).
-	rtmpOutPullAddr = "127.0.0.1:19361"
-	// outMTXReady bounds the wait for a read-back of MediaMTX to deliver:
-	// MediaMTX makes a path ready 2 to 2.5 s after its publisher connects
-	// (mtxReady), more when the whole suite loads the machine.
-	outMTXReady = 10 * time.Second
-)
-
-// playOut is an RTMP play output on its own registry and listener.
-type playOut struct {
-	srv  *rtmpplay.Server
-	reg  *rtmpsrv.Registry
-	addr string
-}
-
-// servePlay serves hubs by stream name on addr (a free port when empty).
-// hook, when set, sees every accepted connection.
-func servePlay(t *testing.T, addr string, opt rtmpplay.Options, hook func(net.Conn), hubs map[string]*hub.Hub) *playOut {
-	t.Helper()
-	if addr == "" {
-		addr = fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))
-	}
-	srv := rtmpplay.New(func(name string) (*hub.Hub, bool) {
-		h, ok := hubs[name]
-		return h, ok
-	}, opt)
-	reg := &rtmpsrv.Registry{ConnHook: hook}
-	unregister, err := reg.RegisterPlay(addr, rtmpOutApp, srv, rtmp.Config{}, rtmpsrv.Policy{})
-	require.NoError(t, err)
-	t.Cleanup(unregister)
-	return &playOut{srv: srv, reg: reg, addr: addr}
-}
-
-// url is the play URL of the stream s.
-func (p *playOut) url() string { return "rtmp://" + p.addr + "/" + rtmpOutApp + "/s" }
-
-// waitLive waits until the stream can be played.
-func waitLive(t *testing.T, srv *rtmpplay.Server, name string) {
-	t.Helper()
-	require.Eventually(t, func() bool { return srv.Live(name) }, 15*time.Second, 5*time.Millisecond,
-		"stream %s live", name)
-}
-
-// capResult is what one conform.ReadRTMP returned.
-type capResult struct {
-	c   conform.Capture
-	err error
-}
-
-// readPlay reads u with conform.ReadRTMP until the end of the stream, in the
-// background.
-func readPlay(u string) <-chan capResult {
-	ch := make(chan capResult, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
-		defer cancel()
-		c, err := conform.ReadRTMP(ctx, u, conform.ReadOptions{Timeout: rtmpOutRead})
-		ch <- capResult{c, err}
-	}()
-	return ch
-}
-
-func waitCapture(t *testing.T, ch <-chan capResult) conform.Capture {
-	t.Helper()
-	select {
-	case r := <-ch:
-		require.NoError(t, r.err)
-		return r.c
-	case <-time.After(runLimit + rtmpOutRead):
-		t.Fatal("the RTMP read did not end")
-		return conform.Capture{}
-	}
-}
+// rtmpOutPullAddr is the play address that the RTSP MediaMTX pulls its
+// paths m3b1pull and m3b1pullhevc from (CI's step and the local
+// container set MTX_PATHS_M3B1PULL*_SOURCE to it).
+const rtmpOutPullAddr = "127.0.0.1:19361"
 
 // waitRaw returns the messages of a rawPlay, failing the test if the read
 // does not end within the run limit plus rtmpOutRead.
@@ -208,96 +124,6 @@ func countMsgs(t *testing.T, msgs []rtmp.Media) msgCounts {
 	return n
 }
 
-// floorMS is a span of 90 kHz ticks in ms, rounded down.
-func floorMS(ticks int64) int64 {
-	q := ticks / 90
-	if ticks%90 != 0 && ticks < 0 {
-		q--
-	}
-	return q
-}
-
-// byKind returns the frames of kind k with their indexes in frames.
-func byKind(frames []media.Frame, k media.Kind) (out []media.Frame, at []int) {
-	for i, f := range frames {
-		if f.Kind() == k {
-			out = append(out, f)
-			at = append(at, i)
-		}
-	}
-	return out, at
-}
-
-// joinKey returns the index, among the hub's video frames hv, of the
-// keyframe a connection that received n video frames up to the hub's end
-// started at.
-func joinKey(t *testing.T, hv []media.Frame, n int) int {
-	t.Helper()
-	k := len(hv) - n
-	require.GreaterOrEqual(t, k, 0, "%d video frames received, the hub has %d", n, len(hv))
-	require.True(t, hv[k].Key, "the connection starts at hub video frame %d, a keyframe", k)
-	return k
-}
-
-// assertMatchesHub checks that a player that never lost a frame received
-// exactly the hub's frames from its start keyframe on: every video frame,
-// and every audio frame written after that keyframe and presented at or
-// after it, each with DTS floor((DTS−b)/90) ms and PTS floor((PTS−b)/90)
-// ms, b the keyframe's DTS, its key flag, and its capture epoch numbered
-// from the keyframe's hub epoch (one onMetaData per hub epoch).
-func assertMatchesHub(t *testing.T, hubFrames, got []media.Frame) {
-	t.Helper()
-	hv, hvAt := byKind(hubFrames, media.KindVideo)
-	gv, _ := byKind(got, media.KindVideo)
-	require.NotEmpty(t, gv, "video received")
-	k := joinKey(t, hv, len(gv))
-	base, keyPTS, epoch0 := hv[k].DTS, hv[k].PTS, hv[k].Epoch
-	match := func(kind string, i int, want, f media.Frame) {
-		t.Helper()
-		require.Equal(t, floorMS(want.DTS-base)*90, f.DTS, "%s %d DTS", kind, i)
-		require.Equal(t, floorMS(want.PTS-base)*90, f.PTS, "%s %d PTS", kind, i)
-		require.Equal(t, want.Epoch-epoch0+1, f.Epoch, "%s %d epoch", kind, i)
-	}
-	for i, f := range gv {
-		match("video", i, hv[k+i], f)
-		require.Equal(t, hv[k+i].Key, f.Key, "video %d key", i)
-	}
-	var want []media.Frame
-	for _, f := range hubFrames[hvAt[k]:] {
-		if f.Kind() == media.KindAudio && f.PTS >= keyPTS {
-			want = append(want, f)
-		}
-	}
-	ga, _ := byKind(got, media.KindAudio)
-	require.Len(t, ga, len(want), "audio frames from the start keyframe on")
-	for i, f := range ga {
-		match("audio", i, want[i], f)
-	}
-}
-
-// probeStreams runs ffprobe on u and returns its streams as type:codec.
-func probeStreams(ctx context.Context, ffprobe, u string) ([]string, error) {
-	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name",
-		"-of", "json", u).Output()
-	if err != nil {
-		return nil, fmt.Errorf("ffprobe: %w", err)
-	}
-	var v struct {
-		Streams []struct {
-			Type  string `json:"codec_type"`
-			Codec string `json:"codec_name"`
-		} `json:"streams"`
-	}
-	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, fmt.Errorf("ffprobe: %w", err)
-	}
-	var s []string
-	for _, st := range v.Streams {
-		s = append(s, st.Type+":"+st.Codec)
-	}
-	return s, nil
-}
-
 // probePacket is one video packet as ffprobe reports it, in ms.
 type probePacket struct {
 	PTS   int64  `json:"pts"`
@@ -320,14 +146,6 @@ func probeVideoPackets(ctx context.Context, ffprobe, u string) ([]probePacket, e
 		return nil, fmt.Errorf("ffprobe: %w", err)
 	}
 	return v.Packets, nil
-}
-
-// fixtureFile is a fixture's absolute file:// URL.
-func fixtureFile(t *testing.T, name string) string {
-	t.Helper()
-	p, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", name))
-	require.NoError(t, err)
-	return fileURL(p, "")
 }
 
 // TestRTMPPlaySteadyState plays h264_aac.ts and h265_aac51.ts, looped twice,
@@ -380,74 +198,6 @@ func TestRTMPPlaySteadyState(t *testing.T) {
 			t.Logf("hub %s; read %s; ffprobe %v; play %+v", kindCounts(r.col.frames), kindCounts(c.Frames), pr.streams, st)
 		})
 	}
-}
-
-// errPrimaryEnded reports the end of failAtEOF's first input as a failure.
-var errPrimaryEnded = errors.New("e2e: primary ended")
-
-// eofFails turns a reader's end into a failure, calling ended first.
-type eofFails struct {
-	ingest.Reader
-	ended func()
-}
-
-func (r eofFails) Read() (ingest.Frame, error) {
-	f, err := r.Reader.Read()
-	if errors.Is(err, io.EOF) {
-		r.ended()
-		return f, errPrimaryEnded
-	}
-	return f, err //nolint:wrapcheck // the reader's errors pass through
-}
-
-// failAtEOF is ingest.OpenDev, except that first opens only once and its end is
-// a failure, and that the other inputs open only once first has ended: the
-// pipeline, which opens every input at once at start-up, starts on first
-// however loaded the machine, fails over to the next input at first's end
-// and stays there.
-func failAtEOF(first string) func(ctx context.Context, u string) (ingest.Reader, error) {
-	var (
-		opened   atomic.Bool
-		once     sync.Once
-		firstEnd = make(chan struct{})
-	)
-	ended := func() { once.Do(func() { close(firstEnd) }) }
-	return func(ctx context.Context, u string) (ingest.Reader, error) {
-		if u != first {
-			select {
-			case <-firstEnd:
-			case <-ctx.Done():
-				return nil, ctx.Err() //nolint:wrapcheck // the pipeline wraps it
-			}
-			return ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{}) //nolint:wrapcheck // the pipeline wraps it
-		}
-		if opened.Swap(true) {
-			return nil, errPrimaryEnded
-		}
-		r, err := ingest.OpenDev(ctx, ingest.Input{URL: u}, ingest.Env{})
-		if err != nil {
-			return nil, err //nolint:wrapcheck // the pipeline wraps it
-		}
-		return eofFails{Reader: r, ended: ended}, nil
-	}
-}
-
-// runPusher runs p until the hub closes; done is closed once Run has
-// returned, and err holds its result by then.
-func runPusher(t *testing.T, p *rtmppush.Pusher) (done <-chan struct{}, err *error) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan struct{})
-	var perr error
-	go func() {
-		defer close(ch)
-		perr = p.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-ch
-	})
-	return ch, &perr
 }
 
 // pushRow is a push-out to MediaMTX and our RTMP pull reading it back.
@@ -554,100 +304,6 @@ func TestRTMPPlayEpochChange(t *testing.T) {
 				kindCounts(push.back.col.frames), push.rl.stats())
 		})
 	}
-}
-
-// shrinkSend shrinks the send buffer of an accepted connection, so that a
-// player that reads slowly blocks the server's writes early.
-func shrinkSend(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.SetWriteBuffer(4096)
-	}
-}
-
-// slowProxy relays TCP connections to upstream. On each it stops reading
-// from upstream for pause once it has relayed after bytes downstream; its
-// upstream socket has a small receive buffer, so the server's writes block
-// soon after. It returns the proxy's address.
-func slowProxy(t *testing.T, upstream string, after int, pause time.Duration) string {
-	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	stop := make(chan struct{})
-	var (
-		wg    sync.WaitGroup
-		mu    sync.Mutex
-		conns []net.Conn
-	)
-	track := func(c net.Conn) {
-		mu.Lock()
-		conns = append(conns, c)
-		mu.Unlock()
-	}
-	relay := func(client net.Conn) {
-		defer wg.Done()
-		defer client.Close()
-		up, err := new(net.Dialer).DialContext(context.Background(), "tcp", upstream)
-		if err != nil {
-			return
-		}
-		defer up.Close()
-		track(up)
-		if tc, ok := up.(*net.TCPConn); ok {
-			_ = tc.SetReadBuffer(4096)
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _ = io.Copy(up, client)
-			_ = up.Close()
-		}()
-		buf := make([]byte, 4096)
-		total, paused := 0, false
-		for {
-			n, err := up.Read(buf)
-			if n > 0 {
-				if _, werr := client.Write(buf[:n]); werr != nil {
-					return
-				}
-				total += n
-				if total >= after && !paused {
-					paused = true
-					select {
-					case <-time.After(pause):
-					case <-stop:
-						return
-					}
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			track(c)
-			wg.Add(1)
-			go relay(c)
-		}
-	}()
-	t.Cleanup(func() {
-		close(stop)
-		_ = ln.Close()
-		mu.Lock()
-		for _, c := range conns {
-			_ = c.Close()
-		}
-		mu.Unlock()
-		wg.Wait()
-	})
-	return ln.Addr().String()
 }
 
 // TestRTMPPlaySlowConsumer plays h264_aac.ts, looped three times, to a normal

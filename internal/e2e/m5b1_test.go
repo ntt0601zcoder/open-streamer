@@ -2,22 +2,15 @@ package e2e
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
 	"image"
 	"image/color"
 	"image/png"
-	"io"
-	"maps"
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +24,6 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
-	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
 // The M5b1 scenarios prove R-E10 on the whole server, over its API: an
@@ -47,15 +39,6 @@ import (
 // hold the epochs its own edits account for and no other.
 
 const (
-	// srvPasses is how many times an fxClip repeats h264_aac.ts: 120 s,
-	// longer than any scenario.
-	srvPasses = 20
-	// clipLimit is how far into a clip a scenario may run: past it the
-	// source would end under the test, which is a new epoch.
-	clipLimit = 100 * time.Second
-	// srvHold is how long an epoch count is watched after it was reached,
-	// to see that it stays.
-	srvHold = 3 * time.Second
 	// A pixel is lit by a text watermark, whose glyphs are white in a black
 	// border, when every channel is at least editLit and its row has a
 	// pixel with no channel above editDark within editStroke pixels on
@@ -68,224 +51,9 @@ const (
 	editStroke = 4
 )
 
-// fxClip writes h264_aac.ts srvPasses times back to back into a file of
-// its own in a new directory of the scratch mount, with ffmpeg's concat
-// demuxer and stream copy as liveClip does (continuous timestamps, every
-// keyframe kept), and returns it as a VOD input (scratch://<unique>/clip.ts).
-// A VOD input always loops, but a scenario ends before the clip does: one
-// paced pass, one epoch. Two calls are the same media under two paths, so
-// two URL texts. The test fails if it is still running clipLimit after
-// the call.
-func fxClip(t *testing.T, ffmpeg string) string {
-	t.Helper()
-	src, err := filepath.Abs(filepath.Join("..", "..", "testdata", "fixtures", "h264_aac.ts"))
-	require.NoError(t, err)
-	dir := t.TempDir()
-	var list strings.Builder
-	for range srvPasses {
-		fmt.Fprintf(&list, "file '%s'\n", src)
-	}
-	listPath := filepath.Join(dir, "list.txt")
-	require.NoError(t, os.WriteFile(listPath, []byte(list.String()), 0o600))
-	clipDir := scratchDir(t)
-	out := filepath.Join(clipDir, "clip.ts")
-	b, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-		"-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-f", "mpegts", out).CombinedOutput()
-	require.NoError(t, err, e2eShow(string(b)))
-	written := time.Now()
-	t.Cleanup(func() {
-		if d := time.Since(written); d > clipLimit {
-			t.Errorf("the test ran %v past the writing of %s, a clip of %d s: its source may have ended under it, "+
-				"so its epoch counts prove nothing", d.Round(time.Second), e2eShow(out), 6*srvPasses)
-		}
-	})
-	return scratchInput(clipDir, "clip.ts")
-}
-
-// serverWithTranscoder starts a server with the transcoder bin, an assets directory
-// next to its config file when assets is set, and opt.
-func serverWithTranscoder(t *testing.T, bin string, assets bool, opt server.Options) (m *harness, assetsDir string) {
-	t.Helper()
-	dir := t.TempDir()
-	text := serverConfig("", bin)
-	if assets {
-		assetsDir = filepath.Join(dir, "assets")
-		require.NoError(t, os.Mkdir(assetsDir, 0o700))
-		const before = "  log: {level: info, format: json}\n"
-		require.Contains(t, text, before)
-		text = strings.Replace(text, before, "  assets_dir: \""+assetsDir+"\"\n"+before, 1)
-	}
-	path := filepath.Join(dir, "openstreamer.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
-	return startServerWith(t, path, opt), assetsDir
-}
-
-// srvFrames are the frames a tap has recorded so far.
-func srvFrames(r *hubRecorder) []media.Frame {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return stepFrames(r.steps)
-}
-
 // editVideo is how many video frames a tap has recorded so far.
 func editVideo(r *hubRecorder) int {
 	return len(videoFrames(srvFrames(r)))
-}
-
-// srvEpochs are the epochs of the frames a tap has recorded so far, in
-// the order they came.
-func srvEpochs(r *hubRecorder) []uint32 {
-	return epochs(srvFrames(r))
-}
-
-// epochsStay requires that the tap holds frames of exactly n epochs
-// within d, and still exactly n after srvHold more.
-func epochsStay(t *testing.T, r *hubRecorder, n int, d time.Duration, what string) {
-	t.Helper()
-	var got []uint32
-	pollUntil(t, d, func() bool {
-		got = srvEpochs(r)
-		return len(got) >= n
-	}, "%s: frames of %d epochs; the tap has %v", what, n, &got)
-	require.Len(t, srvEpochs(r), n, "%s: epochs", what)
-	time.Sleep(srvHold)
-	require.Len(t, srvEpochs(r), n, "%s: epochs, %v later", what, srvHold)
-}
-
-// putApplied is a stream PUT that must answer 200 and the given applied.
-func putApplied(t *testing.T, m *harness, sp spec.Stream, applied string) {
-	t.Helper()
-	code, got := m.put(t, sp)
-	require.Equal(t, http.StatusOK, code, "PUT %s", sp.Name)
-	require.Equal(t, applied, got, "PUT %s: applied", sp.Name)
-}
-
-// putCreated is a stream PUT that must create the stream.
-func putCreated(t *testing.T, m *harness, sp spec.Stream) {
-	t.Helper()
-	code, got := m.put(t, sp)
-	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
-	require.Equal(t, "created", got, "PUT %s: applied", sp.Name)
-}
-
-// srvEnded are the openstreamer_output_sessions_ended_total series that
-// are not zero, by their labels.
-func srvEnded(t *testing.T, m *harness) map[string]float64 {
-	t.Helper()
-	out := map[string]float64{}
-	for _, s := range m.scrape(t) {
-		if s.Name != "openstreamer_output_sessions_ended_total" || s.Value == 0 {
-			continue
-		}
-		var key []string
-		for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
-			key = append(key, k+"="+s.Labels[k])
-		}
-		out[strings.Join(key, ",")] = s.Value
-	}
-	return out
-}
-
-// srvPlaylist polls a media playlist every 200 ms, from its start to end.
-type srvPlaylist struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-
-	mu    sync.Mutex
-	polls int
-	errs  []string
-	msn   []uint64        // the media sequence of every poll
-	discs map[uint64]bool // the media sequence numbers of the segments that carry EXT-X-DISCONTINUITY
-	gone  uint64          // the last EXT-X-DISCONTINUITY-SEQUENCE: the discontinuities that left the window
-}
-
-func watchPlaylist(u string) *srvPlaylist {
-	ctx, cancel := context.WithCancel(context.Background())
-	w := &srvPlaylist{cancel: cancel, done: make(chan struct{}), discs: map[uint64]bool{}}
-	go func() {
-		defer close(w.done)
-		tick := time.NewTicker(200 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			w.poll(ctx, u)
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	return w
-}
-
-func (w *srvPlaylist) poll(ctx context.Context, u string) {
-	pl, err := readPlaylist(ctx, u)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if err != nil {
-		if ctx.Err() == nil {
-			w.errs = append(w.errs, err.Error())
-		}
-		return
-	}
-	w.polls++
-	w.msn = append(w.msn, pl.MediaSequence)
-	w.gone = pl.DiscontinuitySequence
-	for i, s := range pl.Segments {
-		if s.Discontinuity {
-			w.discs[pl.MediaSequence+uint64(i)] = true //nolint:gosec // an index
-		}
-	}
-}
-
-// readPlaylist fetches and parses a media playlist.
-func readPlaylist(ctx context.Context, u string) (hls.MediaPlaylist, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return hls.MediaPlaylist{}, err
-	}
-	res, err := apiClient.Do(req)
-	if err != nil {
-		return hls.MediaPlaylist{}, err
-	}
-	defer func() { _ = res.Body.Close() }()
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return hls.MediaPlaylist{}, err
-	}
-	if res.StatusCode != http.StatusOK {
-		return hls.MediaPlaylist{}, fmt.Errorf("GET %s: status %d", u, res.StatusCode)
-	}
-	return hls.ParseMedia(body)
-}
-
-// slid reports whether the window has slid since the first poll: the media
-// sequence of the last poll is beyond the first one's.
-func (w *srvPlaylist) slid() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return len(w.msn) > 0 && w.msn[len(w.msn)-1] > w.msn[0]
-}
-
-// end stops the polling.
-func (w *srvPlaylist) end() {
-	w.cancel()
-	<-w.done
-}
-
-// check requires that every poll answered, that the media sequence went on
-// and never back, and that the polls saw n discontinuities in all, none of
-// which left the window unseen.
-func (w *srvPlaylist) check(t *testing.T, n int) {
-	t.Helper()
-	assert.Empty(t, w.errs, "polls that failed, beside %d that answered", w.polls)
-	require.Greater(t, w.polls, 10, "polls")
-	for i := 1; i < len(w.msn); i++ {
-		require.GreaterOrEqual(t, w.msn[i], w.msn[i-1], "the media sequence at poll %d", i)
-	}
-	assert.Greater(t, w.msn[len(w.msn)-1], w.msn[0], "the media sequence went on")
-	assert.Len(t, w.discs, n, "the segments with EXT-X-DISCONTINUITY that the polls saw: %v", slices.Sorted(maps.Keys(w.discs)))
-	assert.LessOrEqual(t, w.gone, uint64(n), "EXT-X-DISCONTINUITY-SEQUENCE at the last poll") //nolint:gosec // a small count
 }
 
 // TestLiveEditInputs is clause 1 of R-E10 on a passthrough stream: cam,
@@ -364,22 +132,6 @@ func TestLiveEditInputs(t *testing.T) {
 	t.Run("dash packager", dash.check)
 	playlist.check(t, 1)
 	assert.Len(t, epochs(r.hubs[0]), 2, "the hub's epochs from the tap's start to the stream's end: the one edit that changed the source")
-}
-
-// srvLadder is cam reading input through a ladder of x264 rungs of the
-// given heights, labelled by them, with the audio copied and HTTP-TS on.
-func srvLadder(input string, heights ...int) spec.Stream {
-	sp := spec.Stream{
-		Name:      "cam",
-		Inputs:    []spec.Input{{URL: input}},
-		Transcode: &spec.Transcode{Audio: &spec.Audio{Copy: true}},
-		Outputs:   &spec.Outputs{HTTPTS: true},
-	}
-	for _, h := range heights {
-		sp.Transcode.Renditions = append(sp.Transcode.Renditions,
-			spec.Rendition{Label: fmt.Sprint(h), Height: h, BitrateKbps: 2 * h, Encoder: "x264"})
-	}
-	return sp
 }
 
 // editChild requires a status with a running transcoder and returns its
@@ -573,16 +325,6 @@ func editNear(img image.Image, want [3]float64) bool {
 	return math.Abs(r-want[0]) <= markTol && math.Abs(g-want[1]) <= markTol && math.Abs(b-want[2]) <= markTol
 }
 
-// srvAsset is an asset request as the editor, or as who m is.
-func srvAsset(t *testing.T, m *harness, method, name string, body []byte) apiResp {
-	t.Helper()
-	var hdr []string
-	if method == http.MethodPut {
-		hdr = []string{"Content-Type", "application/octet-stream"}
-	}
-	return m.do(t, method, "/api/v1/assets/"+name, body, hdr...)
-}
-
 // assetPut decodes the answer to an upload, whose three lists must be
 // there: [] when empty, never null.
 func assetPut(t *testing.T, r apiResp) api.AssetPut {
@@ -596,19 +338,6 @@ func assetPut(t *testing.T, r apiResp) api.AssetPut {
 	var res api.AssetPut
 	require.NoError(t, json.Unmarshal(r.body, &res), "%s", e2eShow(r.body))
 	return res
-}
-
-// srvError decodes an error document.
-func srvError(t *testing.T, r apiResp) (code string, errs []string) {
-	t.Helper()
-	var doc struct {
-		Error struct {
-			Code   string   `json:"code"`
-			Errors []string `json:"errors"`
-		} `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal(r.body, &doc), "%s", e2eShow(r.body))
-	return doc.Error.Code, doc.Error.Errors
 }
 
 // TestLiveEditAssets is clause 2 of R-E10 and the live watermark edit, on one

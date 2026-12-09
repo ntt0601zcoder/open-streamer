@@ -133,23 +133,6 @@ func vodNames(ls api.VODListing) []string {
 	return out
 }
 
-// fxCopy writes the file src to dst, its directory made, through a hidden
-// temporary file and a rename, so that a reader sees no partial file.
-func fxCopy(t *testing.T, src, dst string) {
-	t.Helper()
-	b, err := os.ReadFile(src)
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(dst), 0o755))
-	tmp := filepath.Join(filepath.Dir(dst), "."+filepath.Base(dst)+".part")
-	require.NoError(t, os.WriteFile(tmp, b, 0o644))
-	require.NoError(t, os.Rename(tmp, dst))
-}
-
-// fxFixture is the path of a fixture.
-func fxFixture(name string) string {
-	return filepath.Join(e2eFixtures(), name)
-}
-
 // passKinds reads one pass of the VOD input in as a stream's reader
 // does, through the harness's mounts, and counts its frames per kind.
 func passKinds(t *testing.T, in spec.Input) map[media.Kind]int {

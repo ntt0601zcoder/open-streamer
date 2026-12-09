@@ -320,12 +320,6 @@ func (a *ap) statusOf(t *testing.T, name string) (stream.Status, bool) {
 	return st, true
 }
 
-// apList is GET /api/v1/streams.
-type apList struct {
-	Streams []json.RawMessage    `json:"streams"`
-	Runtime []stream.RuntimeInfo `json:"runtime"`
-}
-
 // list is GET /api/v1/streams as the viewer.
 func (a *ap) list(t *testing.T) apList {
 	t.Helper()
@@ -334,15 +328,6 @@ func (a *ap) list(t *testing.T) apList {
 	var l apList
 	require.NoError(t, json.Unmarshal(body, &l), "%s", e2eShow(body))
 	return l
-}
-
-// runtimeNames are the names of the runtime list.
-func (l apList) runtimeNames() []string {
-	out := make([]string, 0, len(l.Runtime))
-	for _, r := range l.Runtime {
-		out = append(out, r.Name)
-	}
-	return out
 }
 
 // probe runs ffprobe with args on u, bounded by apPeer and killed with its
@@ -1501,15 +1486,6 @@ const (
 	apChurnNames  = 200
 	apChurnAtOnce = 20
 )
-
-// apFLV is the tags of testdata/fixtures/h264_aac.flv.
-var apFLV = sync.OnceValues(func() ([]rtmp.FLVTag, error) {
-	b, err := os.ReadFile(fxFixture("h264_aac.flv"))
-	if err != nil {
-		return nil, err
-	}
-	return rtmp.ReadFLV(bytes.NewReader(b))
-})
 
 // apHandshakes bounds apPush's handshakes in flight.
 var apHandshakes = make(chan struct{}, 3)

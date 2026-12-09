@@ -56,16 +56,6 @@ func delivered(t *testing.T, name string) []media.Frame {
 	return got
 }
 
-func epochs(frames []media.Frame) []uint32 {
-	var ids []uint32
-	for _, f := range frames {
-		if len(ids) == 0 || ids[len(ids)-1] != f.Epoch {
-			ids = append(ids, f.Epoch)
-		}
-	}
-	return ids
-}
-
 // epochTrack names one track within one epoch.
 type epochTrack struct {
 	epoch uint32

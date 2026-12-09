@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -11,13 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -514,24 +511,6 @@ func consoleRunSuite(t *testing.T, docker, copyDir, envFile string, hidden map[s
 		return fmt.Errorf("the container exited %d", exit.ExitCode())
 	}
 	return err
-}
-
-// consoleToken finds a token= value as the suite's noleak check does.
-var consoleToken = regexp.MustCompile(`token=([^&\s"'<>#\\]*)`)
-
-// consoleScrub hides every key of hidden, the longest first (a path inside
-// another is hidden whole), and every token= value but the mask, in s.
-func consoleScrub(s string, hidden map[string]string) string {
-	keys := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-	for _, v := range keys {
-		s = strings.ReplaceAll(s, v, hidden[v])
-	}
-	return consoleToken.ReplaceAllStringFunc(s, func(m string) string {
-		if m == "token=xxxxx" {
-			return m
-		}
-		return "token=<hidden>"
-	})
 }
 
 // consoleLines is the container's output, logged a scrubbed line at a time.

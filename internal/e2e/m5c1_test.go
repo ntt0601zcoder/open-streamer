@@ -1,10 +1,8 @@
 package e2e
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -30,7 +28,6 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
-	"github.com/ntt0601zcoder/open-streamer/internal/server"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
@@ -45,170 +42,12 @@ import (
 // same config, users, source and helpers.
 
 const (
-	// srvPoll is how often the scenarios' servers look at the certificate
-	// files.
-	srvPoll = 100 * time.Millisecond
-	// srvHub is how long a stream that pulls or takes a push over TLS has
-	// to get video and audio.
-	srvHub = 15 * time.Second
 	// tlsKey is the stream key of the scenarios' RTMPS publish paths.
 	tlsKey = "tlskey-0123456789"
 	// tlsShared is the least a hub shares, frame for frame, with the hub
 	// it was fed from: 2 s of the fixture's video, and as many audio frames.
 	tlsShared = 50
 )
-
-// tlsHarness is a running server with TLS on, and what a client needs to verify
-// it.
-type tlsHarness struct {
-	*harness
-	ca        *tlstest.CA
-	caDir     string // holds only caFile: a trust directory
-	caFile    string // the CA as PEM, for a peer's -ca_file
-	cert, key string // the pair the server serves
-	// client trusts only the CA and has no timeout (a session reader's);
-	// api is the same with the API requests' timeout.
-	client, api *http.Client
-}
-
-// startTLSServer is serverWithStreams with server.tls (a tlstest leaf for 127.0.0.1 and
-// localhost), a tls_listen beside each of the four listeners that can have
-// one, an assets directory, the test CA as the roots of the streams' TLS
-// clients, and a certificate poll of srvPoll.
-func startTLSServer(t *testing.T, streams string) *tlsHarness {
-	t.Helper()
-	return tlsServerEdit(t, streams, nil)
-}
-
-// tlsServerEdit is startTLSServer with edit applied to the config text before
-// it is written, when edit is not nil: a later scenario adds keys to a
-// listener's line or changes the log level.
-func tlsServerEdit(t *testing.T, streams string, edit func(string) string) *tlsHarness {
-	t.Helper()
-	dir := t.TempDir()
-	sub := func(name string) string {
-		d := filepath.Join(dir, name)
-		require.NoError(t, os.Mkdir(d, 0o755)) //nolint:gosec // a peer in the image reads the CA's directory as another user
-		return d
-	}
-	ca := tlstest.NewCA(t)
-	m := &tlsHarness{ca: ca, caDir: sub("ca")}
-	m.caFile = ca.PEMFile(t, m.caDir)
-	m.cert, m.key = ca.Files(t, sub("tls"), "127.0.0.1", "localhost")
-
-	text := serverConfig(streams, "")
-	for _, l := range []string{"http", "api", "rtmp", "rtsp"} {
-		text = replaceOnce(t, text, "  "+l+": {listen: \"127.0.0.1:0\"}\n",
-			"  "+l+": {listen: \"127.0.0.1:0\", tls_listen: \"127.0.0.1:0\"}\n")
-	}
-	const before = "  log: {level: info, format: json}\n"
-	text = replaceOnce(t, text, before,
-		"  # The pair every TLS listener presents.\n"+
-			"  tls: {cert_file: \""+m.cert+"\", key_file: \""+m.key+"\"}\n"+
-			"  assets_dir: \""+sub("assets")+"\"\n"+before)
-	if edit != nil {
-		text = edit(text)
-	}
-	path := filepath.Join(dir, "openstreamer.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
-	m.harness = startServerWith(t, path, server.Options{RootCAs: ca.Pool(), CertPoll: srvPoll})
-	for what, addr := range map[string]string{
-		"https": m.addrs.HTTPS, "api": m.addrs.APITLS, "rtmps": m.addrs.RTMPS, "rtsps": m.addrs.RTSPS,
-	} {
-		require.NotEmpty(t, addr, "the %s listener", what)
-	}
-	tr := &http.Transport{TLSClientConfig: ca.Client()}
-	t.Cleanup(tr.CloseIdleConnections)
-	m.client = &http.Client{Transport: tr}
-	m.api = &http.Client{Transport: tr, Timeout: time.Minute}
-	return m
-}
-
-// secure is the server's helpers over the API's TLS listener.
-func (m *tlsHarness) secure() *harness {
-	c := *m.harness
-	c.base, c.hc = "https://"+m.addrs.APITLS, m.api
-	return &c
-}
-
-// tlsLive is live over the HTTPS listener.
-func (m *tlsHarness) tlsLive(served string) string {
-	return "https://" + m.addrs.HTTPS + "/live/" + served + "/"
-}
-
-// tlsURL is harness.url over the TLS listeners; SRT has none.
-func (m *tlsHarness) tlsURL(out stream.Output, served string) string {
-	switch out {
-	case stream.OutHLS:
-		return m.tlsLive(served) + "hls/index.m3u8"
-	case stream.OutDASH:
-		return m.tlsLive(served) + "cmaf/index.mpd"
-	case stream.OutHTTPTS:
-		return m.tlsLive(served) + "stream.ts"
-	case stream.OutRTMP:
-		return "rtmps://" + m.addrs.RTMPS + "/live/" + served
-	case stream.OutRTSP:
-		return "rtsps://" + m.addrs.RTSPS + "/live/" + served
-	case stream.OutSRT:
-		return ""
-	default:
-		return ""
-	}
-}
-
-// create is a per-stream PUT that must create the stream.
-func (m *tlsHarness) create(t *testing.T, sp spec.Stream) {
-	t.Helper()
-	code, applied := m.put(t, sp)
-	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
-	require.Equal(t, "created", applied, "PUT %s", sp.Name)
-}
-
-// hub waits until a stream that is fed over TLS runs with a video and an
-// audio track, within srvHub of since.
-func (m *tlsHarness) hub(t *testing.T, name string, since time.Time) {
-	t.Helper()
-	var st stream.Status
-	pollUntil(t, max(time.Until(since.Add(srvHub)), 0), func() bool {
-		st = m.status(t, name)
-		return st.State == "running" && len(st.Tracks) == 2
-	}, "%s gets video and audio within %v: %+v", name, srvHub, &st)
-	t.Logf("%s: video and audio %v after its source was there", name, time.Since(since).Round(time.Millisecond))
-}
-
-// scenarioBudget fails a scenario that took longer than d from start.
-func scenarioBudget(t *testing.T, start time.Time, d time.Duration) {
-	t.Helper()
-	took := time.Since(start)
-	t.Logf("took %v of a budget of %v", took.Round(time.Millisecond), d)
-	if took > d {
-		t.Errorf("the scenario took %v, over its budget of %v", took.Round(time.Millisecond), d)
-	}
-}
-
-// readPlayTLS is readPlay of an rtmps:// URL with the client config c.
-func readPlayTLS(u string, c *tls.Config) <-chan capResult {
-	ch := make(chan capResult, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
-		defer cancel()
-		got, err := conform.ReadRTMP(ctx, u, conform.ReadOptions{Timeout: rtmpOutRead, TLS: c})
-		ch <- capResult{got, err}
-	}()
-	return ch
-}
-
-// readRTSPTLS is readRTSP of an rtsps:// URL with the client config c.
-func readRTSPTLS(u string, c *tls.Config) <-chan capResult {
-	ch := make(chan capResult, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), runLimit)
-		defer cancel()
-		got, err := conform.ReadRTSP(ctx, u, conform.ReadOptions{Timeout: rtspOutRead, TLS: c})
-		ch <- capResult{got, err}
-	}()
-	return ch
-}
 
 // tlsProbe runs ffprobe with args on u and returns its streams as
 // type:codec; an error carries args and what ffprobe printed, both as
@@ -236,22 +75,6 @@ func tlsProbe(ctx context.Context, ffprobe string, args []string, u string) ([]s
 		s = append(s, st.Type+":"+st.Codec)
 	}
 	return s, nil
-}
-
-// probeAV requires that a probe found one H.264 video stream and one AAC
-// audio stream. ffmpeg's FLV demuxer shows an onMetaData that is not at
-// timestamp 0 as a text stream of its own (see TestAPIPeers): that one
-// stream, on an RTMP URL, is left out.
-func probeAV(t *testing.T, what, u string, streams []string, err error) {
-	t.Helper()
-	if !assert.NoError(t, err, "%s: %s", what, u) {
-		return
-	}
-	got := streams
-	if strings.HasPrefix(u, "rtmp") {
-		got = slices.DeleteFunc(slices.Clone(streams), func(s string) bool { return s == "subtitle:text" })
-	}
-	assert.ElementsMatch(t, []string{"video:h264", "audio:aac"}, got, "%s: %s: streams %v", what, u, streams)
 }
 
 // tlsRTSPVerifies reports whether ffprobe's RTSP demuxer has the options
@@ -678,35 +501,6 @@ func tlsReplace(t *testing.T, path string, data []byte) {
 	require.NoError(t, os.Rename(tmp, path))
 }
 
-// srvDial is a TLS connection to addr, its handshake done, within readLimit.
-func srvDial(t *testing.T, addr string, c *tls.Config) (*tls.Conn, error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), readLimit)
-	defer cancel()
-	conn, err := (&tls.Dialer{Config: c}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller reports it
-	}
-	return conn.(*tls.Conn), nil
-}
-
-// serves reports whether a new handshake with each of the four TLS
-// listeners is presented the certificate of serial.
-func (m *tlsHarness) serves(t *testing.T, serial *big.Int) bool {
-	t.Helper()
-	all := true
-	for what, addr := range map[string]string{
-		"https": m.addrs.HTTPS, "api": m.addrs.APITLS, "rtmps": m.addrs.RTMPS, "rtsps": m.addrs.RTSPS,
-	} {
-		conn, err := srvDial(t, addr, m.ca.Client())
-		require.NoError(t, err, what)
-		got := conn.ConnectionState().PeerCertificates[0].SerialNumber
-		_ = conn.Close()
-		all = all && got.Cmp(serial) == 0
-	}
-	return all
-}
-
 // tlsSeries are the series of one family in a scrape, by their labels.
 func tlsSeries(samples []metricstest.Sample, name string) map[string]float64 {
 	out := map[string]float64{}
@@ -838,37 +632,6 @@ func tlsNoise() []byte {
 		panic(err) // an in-memory encode of a valid image does not fail
 	}
 	return b.Bytes()
-}
-
-// slowPut uploads an asset over the API's TLS listener as the editor,
-// writing the body chunk bytes at a time with a pause after each, on a
-// connection of its own.
-func (m *tlsHarness) slowPut(t *testing.T, name string, body []byte, chunk int, pause time.Duration) apiResp {
-	t.Helper()
-	conn, err := srvDial(t, m.addrs.APITLS, m.ca.Client())
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-	require.NoError(t, conn.SetDeadline(time.Now().Add(time.Minute)))
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, "https://"+m.addrs.APITLS+"/api/v1/assets/"+name, nil)
-	require.NoError(t, err)
-	req.SetBasicAuth(editorUser, editorPW)
-	head := "PUT " + req.URL.Path + " HTTP/1.1\r\nHost: " + m.addrs.APITLS + "\r\nAuthorization: " + req.Header.Get("Authorization") +
-		"\r\nX-Requested-By: e2e\r\nContent-Type: application/octet-stream\r\nContent-Length: " + strconv.Itoa(len(body)) +
-		"\r\nConnection: close\r\n\r\n"
-	_, err = conn.Write([]byte(head))
-	require.NoError(t, err)
-	for i := 0; i < len(body); i += chunk {
-		_, err = conn.Write(body[i:min(i+chunk, len(body))])
-		require.NoError(t, err)
-		time.Sleep(pause)
-	}
-	res, err := http.ReadResponse(bufio.NewReader(conn), req)
-	require.NoError(t, err)
-	defer func() { _ = res.Body.Close() }()
-	var b bytes.Buffer
-	_, err = b.ReadFrom(res.Body)
-	require.NoError(t, err)
-	return apiResp{code: res.StatusCode, body: b.Bytes(), header: res.Header}
 }
 
 // TestTLSAPI drives the API over its TLS listener, and the same requests
