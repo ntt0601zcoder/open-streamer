@@ -28,12 +28,14 @@ import (
 // pipeline into a hub, and checks the frames that a hub subscriber collects.
 //
 // The RTMP-to-SRT scenario feeds the RTMP listen input from ffmpeg publishing
-// to our listener through a pipeline into a hub, and checks the frames that a
-// hub subscriber collects.
+// to our listener, with an SRT listener backup fed by a second ffmpeg,
+// through a pipeline into a hub, and checks the frames that a hub subscriber
+// collects.
 //
 // The RTSP-to-RTMP scenario feeds the RTSP pull input from ffmpeg publishing
-// into MediaMTX, which our client then plays, through a pipeline into a hub,
-// and checks the frames that a hub subscriber collects.
+// into MediaMTX, which our client then plays, with an RTMP listen backup fed
+// by our publisher, through a pipeline into a hub, and checks the frames that
+// a hub subscriber collects.
 
 // TestFailoverSRTtoUDP kills the ffmpeg feeding the primary SRT input
 // mid-stream; the pipeline fails over to the UDP backup, fed by a second

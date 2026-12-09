@@ -19,9 +19,9 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp/rtsptest"
 )
 
-// The RTSP input scenarios feed the RTSP pull input from independent peers (ffmpeg
-// publishing into MediaMTX, which our client then plays) and from the
-// scripted rtsptest server, through a pipeline into a hub, and check the
+// The RTSP input scenarios feed the RTSP pull input from independent peers
+// (ffmpeg publishing into MediaMTX, which our client then plays) and from
+// the scripted rtsptest server, through a pipeline into a hub, and check the
 // frames that a hub subscriber collects.
 
 const spanH264 = 34 * time.Second
