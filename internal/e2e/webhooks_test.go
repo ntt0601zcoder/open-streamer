@@ -28,13 +28,12 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
 )
 
-// The M6.3 scenarios prove R-W1's exit criterion against the whole server:
-// every declared event is published at its point to an HTTP and a file
-// target; a failover says input.switched; a stream added, edited and
-// deleted says its events in order; a looping file says input.active
-// once; a receiver that holds every request stops no API call, no
-// playlist and no stop beyond its bound; and no secret leaves the server
-// but in the config text an editor reads.
+// The webhook scenarios prove R-W1's exit criterion against the whole server:
+// every declared event is published at its point to an HTTP and a file target;
+// a failover says input.switched; a stream added, edited and deleted says its
+// events in order; a looping file says input.active once; a receiver that holds
+// every request stops no API call, no playlist and no stop beyond its bound;
+// and no secret leaves the server but in the config text an editor reads.
 //
 // They are the ordered subtests of one TestWebhooks, as `make test` shuffles
 // the top-level tests and EveryKindPublished, the last, relies on what the

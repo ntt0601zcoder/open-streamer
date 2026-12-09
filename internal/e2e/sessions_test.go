@@ -42,14 +42,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
 
-// The M6.4 scenarios prove R-SE1's exit criterion against the whole server
-// (the M5a harness): every viewer of every output is a session record that
-// the API lists and kicks; a stream with play_auth refuses every bad token
-// on every output and plays a good one; a token's expiry ends its viewers;
-// a live edit ends exactly the viewers it should; no token or secret leaves
-// the server; the counts agree; the session events reach only the targets
-// that ask for them; and a trusted proxy's X-Forwarded-For names the
-// viewer.
+// The session scenarios prove R-SE1's exit criterion against the whole server
+// (the M5a harness): every viewer of every output is a session record that the
+// API lists and kicks; a stream with play_auth refuses every bad token on every
+// output and plays a good one; a token's expiry ends its viewers; a live edit
+// ends exactly the viewers it should; no token or secret leaves the server; the
+// counts agree; the session events reach only the targets that ask for them;
+// and a trusted proxy's X-Forwarded-For names the viewer.
 //
 // Each test starts its own server with cam (the looped fixture, every
 // output on) and makes its own plays: the suite is shuffled and no test
@@ -397,11 +396,11 @@ func (w *sessSeen) when(id string) (first, last time.Time) {
 // RTSPS with SRTP; each record is listed within 2 s of its player's first
 // byte (ffmpeg's "Input #0", written once it has read and probed the
 // input, with -probesize 32 -analyzeduration 0 so that the probe is the
-// first bytes; our client's first packet), with the fields of R-SE12; between two
-// reads every record's bytes grow and its last_seen_at advances; the
-// status and openstreamer_stream_sessions agree with the list; each player
-// is stopped and its record goes, within 2 s for a connection and within
-// idle_timeout_sec (5) + 2 s for HLS and DASH.
+// first bytes; our client's first packet), with the fields of R-SE12;
+// between two reads every record's bytes grow and its last_seen_at
+// advances; the status and openstreamer_stream_sessions agree with the
+// list; each player is stopped and its record goes, within 2 s for a
+// connection and within idle_timeout_sec (5) + 2 s for HLS and DASH.
 func TestSessions(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
@@ -1611,16 +1610,16 @@ func sessFamily(evs []events.Event) []events.Event {
 	return out
 }
 
-// TestSessionsEvents is R-SE18, the proof TestWebhooks/EveryKindPublished's list of
-// kinds proved elsewhere names for session.started and session.ended.
-// Three file targets: ses with events ["session.*"], none with no events
-// list, all with ["*"]. On cam (play_auth), with a token whose id is
-// EVID, an RTMP player and an HLS player start and are stopped, and an
-// HTTP-TS player is kicked. ses has a session.started and a session.ended
-// for each, of stream cam, with the reasons left (RTMP), idle (HLS) and
-// kicked (HTTP-TS), the token's ID, and the started data's ID in the
-// ended; no line of any file holds the token's text; none and all have
-// cam's stream.started and no session event.
+// TestSessionsEvents is R-SE18, the proof TestWebhooks/EveryKindPublished's
+// list of kinds proved elsewhere names for session.started and session.ended.
+// Three file targets: ses with events ["session.*"], none with no events list,
+// all with ["*"]. On cam (play_auth), with a token whose id is EVID, an RTMP
+// player and an HLS player start and are stopped, and an HTTP-TS player is
+// kicked. ses has a session.started and a session.ended for each, of stream
+// cam, with the reasons left (RTMP), idle (HLS) and kicked (HTTP-TS), the
+// token's ID, and the started data's ID in the ended; no line of any file holds
+// the token's text; none and all have cam's stream.started and no session
+// event.
 func TestSessionsEvents(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
