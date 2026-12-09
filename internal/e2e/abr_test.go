@@ -30,11 +30,11 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
-// The M4b scenarios run the M4a ladder with the presentation hub on
-// (ruling R-B1): one transcoder run per fixture is recorded, its
-// presentation is packaged in ABR mode and read back as one aligned ABR
-// presentation over HLS-TS, HLS fMP4 and DASH, with every read checking
-// the ABR rules (variant-aligned, variant-bandwidth).
+// The ABR scenarios run the transcode scenarios' ladder with the presentation
+// hub on (abrLadder, ruling R-B1): one transcoder run per fixture is recorded,
+// its presentation is packaged in ABR mode and read back as one aligned ABR
+// presentation over HLS-TS, HLS fMP4 and DASH, with every read checking the ABR
+// rules (variant-aligned, variant-bandwidth).
 
 // assertABRManifests checks that both masters list the ladder's variants
 // in rendition order (v0..v{n-1}.m3u8), and that every period of the MPD
@@ -46,7 +46,7 @@ func assertABRManifests(t *testing.T, base string, n, periods int) {
 		want = append(want, fmt.Sprintf("v%d.m3u8", transcode.PresentationTrack(i)))
 	}
 	for _, u := range []string{base + "hls/index.m3u8", base + "cmaf/master.m3u8"} {
-		var got []string
+		var got []string //nolint:prealloc // the variant count is known only once the range expression parses the master
 		for _, v := range multivariant(t, u).Variants {
 			got = append(got, v.URI)
 		}
@@ -295,11 +295,11 @@ func TestABRSwitchTS(t *testing.T) {
 
 // TestABRRespawn kills the child with SIGKILL once, after its 3rd output
 // keyframe on t240, while h264_aac.ts is fed twice at its pace
-// (loopSteps, pacedSteps: one upstream epoch, the second pass shifted). The presentation gets
-// exactly one new epoch, which starts with rung 0's IDR: its epochs are
-// [1 2]; read back, every frame is there once; in hls-ts and hls-fmp4
-// every playlist has exactly one discontinuity, at the same msn; the MPD
-// has 2 periods, each with the 4 video Representations.
+// (loopSteps, pacedSteps: one upstream epoch, the second pass shifted). The
+// presentation gets exactly one new epoch, which starts with rung 0's IDR: its
+// epochs are [1 2]; read back, every frame is there once; in hls-ts and
+// hls-fmp4 every playlist has exactly one discontinuity, at the same msn; the
+// MPD has 2 periods, each with the 4 video Representations.
 //
 // Timing budget: the source keys every second from 1.48 s. t240's 3rd
 // output keyframe is source key 3.48 s, reached about 2 s after the feed
@@ -619,8 +619,8 @@ func gstBefore128(t *testing.T, gst testpeer.Peer) (before, ok bool) {
 //     audio, with nothing on stderr.
 //   - VLC plays each of the three with TestVLCClass's pass rule (6 s to
 //     the stats, the dump of at least 4 s of each kind), tolerating its
-//     start-up pair as that test's adaptive rows and TestTranscodeVLC do (ruling
-//     R-T1c); any other decoder error fails.
+//     start-up pair as that test's adaptive rows and TestTranscodeVLC do
+//     (ruling R-T1c); any other decoder error fails.
 //   - GStreamer (uridecodebin3, as TestGStreamerClass) plays
 //     hls/index.m3u8 and cmaf/index.mpd with the GStreamer pass rule: each
 //     sink gets a buffer within 10 s, and no ERROR in 12 s. GStreamer 1.24

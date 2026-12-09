@@ -23,13 +23,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
-// The M4c scenarios run the picture features of the real transcoder child
-// with software encoders: the watermark on every encoded rung (image and
-// text, set at the start, live, and across a respawn), the thumbnails of a
-// transcoded ladder, of a passthrough stream (Thumbnailer) and of a ladder
-// that copies its video, and the frozen behaviour without them. Pictures
-// are read by muxing a rendition's GOP with internal/ts and decoding it with
-// ffmpeg; shots are decoded with image/jpeg.
+// The picture scenarios run the picture features of the real transcoder child
+// with software encoders: the watermark on every encoded rung (image and text,
+// set at the start, live, and across a respawn), the thumbnails of a transcoded
+// ladder, of a passthrough stream (Thumbnailer) and of a ladder that copies its
+// video, and the frozen behaviour without them. Pictures are read by muxing a
+// rendition's GOP with internal/ts and decoding it with ffmpeg; shots are
+// decoded with image/jpeg.
 
 // picSpeed is the pace of the thumbnail scenarios' paced feeds, in times
 // the fixture's own: the passthrough child shoots keyframes alone, so it
@@ -686,11 +686,11 @@ func TestThumbnailsCopyVideo(t *testing.T) {
 // the spec's Backlog; as the native tests' rungNoise).
 const picNoise = 4.0
 
-// TestPictureFrozen transcodes h264_aac.ts through baseLadder twice, once as M4b
-// ran it and once with Watermark nil, Thumbnail nil and Encoder "x264"
-// spelled out on every encoded rung. Per rendition and track, the frames
-// have the same PTS, DTS, Key, Epoch and Config (codec, size, VPS, SPS,
-// PPS, rate, channels, ASC); the audio and the copied video the same Data.
+// TestPictureFrozen transcodes h264_aac.ts through baseLadder twice, once as
+// M4b ran it and once with Watermark nil, Thumbnail nil and Encoder "x264"
+// spelled out on every encoded rung. Per rendition and track, the frames have
+// the same PTS, DTS, Key, Epoch and Config (codec, size, VPS, SPS, PPS, rate,
+// channels, ASC); the audio and the copied video the same Data.
 // An encoded rung's Data cannot be compared byte for byte (runs of the
 // same input differ, see picNoise): its first IDR's x264 options SEI must
 // be the same, which pins the encoder's settings (preset, refs, profile,

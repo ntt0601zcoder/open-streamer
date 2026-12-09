@@ -696,11 +696,11 @@ func clipFFmpeg(t *testing.T) (bin string, env []string) {
 	return "", nil
 }
 
-// longGOPClip writes, with ffmpeg (run in env) and libx264, a 30 s clip of 320x240 at
-// 24 fps with a closed 48-frame GOP (720 pictures, 15 keyframes) and AAC
-// stereo, and returns its bytes. 48 does not divide 600, the encoders' GOP,
-// so a GOP counter that a forced IDR did not reset would put an IDR at
-// picture 600, inside a source GOP.
+// longGOPClip writes, with ffmpeg (run in env) and libx264, a 30 s clip of
+// 320x240 at 24 fps with a closed 48-frame GOP (720 pictures, 15 keyframes) and
+// AAC stereo, and returns its bytes. 48 does not divide 600, the encoders' GOP,
+// so a GOP counter that a forced IDR did not reset would put an IDR at picture
+// 600, inside a source GOP.
 func longGOPClip(t *testing.T, ffmpeg string, env []string) []byte {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "longgop.ts")
@@ -716,14 +716,14 @@ func longGOPClip(t *testing.T, ffmpeg string, env []string) []byte {
 	return data
 }
 
-// TestNVENCLongGOP transcodes longGOPClip (720 pictures at 24 fps, a
-// keyframe every 48, made by clipFFmpeg's ffmpeg) at its pace through a mixed ladder, {t240 nvenc
-// (2 B-frames), t180 x264, t120 nvenc BFrames −1}, with the presentation:
-// a clean run with EncoderFallbacks 0, and on every rung one frame per
-// source picture and the keyframe PTS set exactly the source's + D. That
-// pins NVENC's 600-picture GOP counter restarting at every forced IDR (and
-// x264's keyint=600): picture 600 is mid-GOP here, where the 25-frame GOPs
-// of the fixtures put a source keyframe.
+// TestNVENCLongGOP transcodes longGOPClip (720 pictures at 24 fps, a keyframe
+// every 48, made by clipFFmpeg's ffmpeg) at its pace through a mixed ladder,
+// {t240 nvenc (2 B-frames), t180 x264, t120 nvenc BFrames −1}, with the
+// presentation: a clean run with EncoderFallbacks 0, and on every rung one
+// frame per source picture and the keyframe PTS set exactly the source's + D.
+// That pins NVENC's 600-picture GOP counter restarting at every forced IDR
+// (and x264's keyint=600): picture 600 is mid-GOP here, where the 25-frame
+// GOPs of the fixtures put a source keyframe.
 func TestNVENCLongGOP(t *testing.T) {
 	bin := nvencBinary(t)
 	ffmpeg, env := clipFFmpeg(t)

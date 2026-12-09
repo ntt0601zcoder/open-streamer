@@ -22,11 +22,11 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 )
 
-// The M4a scenarios run the software ladder of the real transcoder child
-// (cmd/ostranscoder, found by testpeer.OSTranscoder) under the M3
-// scenarios. Each rendition is its own stream (ruling R-M4a): a transcoder
-// run over a fixture is recorded per rendition hub as steps, which are then
-// replayed into the M3 machinery like any source.
+// The transcode scenarios run the software ladder of the real transcoder child
+// (cmd/ostranscoder, found by testpeer.OSTranscoder) under the M3 scenarios.
+// Each rendition is its own stream (ruling R-M4a): a transcoder run over a
+// fixture is recorded per rendition hub as steps, which are then replayed into
+// the M3 machinery like any source.
 
 // envTranscodeArm is set to 1 by the arm64 CI job, whose only peers are
 // apt's ffmpeg and ffprobe: the srt and rtsp rows skip there. The job's one
@@ -266,11 +266,11 @@ func (a *arrivals) get() map[uint32]time.Time {
 	return maps.Clone(a.first)
 }
 
-// TestTranscodeRespawn kills the child with SIGKILL mid-stream. The transcoder is
-// fed h264_aac_then_640.ts looped twice at its pace (upstream epochs 1 to
-// 4, the second of each pass video-only at 640x360), and the child is
-// killed at most 0.5 s after the first encoded video frame (t240), inside
-// upstream epoch 1.
+// TestTranscodeRespawn kills the child with SIGKILL mid-stream. The
+// transcoder is fed h264_aac_then_640.ts looped twice at its pace (upstream
+// epochs 1 to 4, the second of each pass video-only at 640x360), and the
+// child is killed at most 0.5 s after the first encoded video frame (t240),
+// inside upstream epoch 1.
 // Every rendition hub gets exactly one new epoch within 5 s of the kill,
 // starting on a keyframe; the later upstream epochs map above it; and each
 // rendition's HLS fMP4, read back, has exactly one discontinuity more than
@@ -414,10 +414,10 @@ func TestTranscodeRespawn(t *testing.T) {
 	}
 }
 
-// TestTranscodeVLC plays the t180 rendition's HLS TS in VLC with the pass rule of
-// TestVLCClass's hls-ts row, the start-up pair's tolerance of ruling
-// R-T1c included (ruling R-T7a'): the rendition of h264_aac.ts replayed four
-// times at its pace, packaged live as the M3 row does.
+// TestTranscodeVLC plays the t180 rendition's HLS TS in VLC with the pass rule
+// of TestVLCClass's hls-ts row, the start-up pair's tolerance of ruling R-T1c
+// included (ruling R-T7a'): the rendition of h264_aac.ts replayed four times at
+// its pace, packaged live as the M3 row does.
 func TestTranscodeVLC(t *testing.T) {
 	bin := testpeer.OSTranscoder(t)
 	vlc := testpeer.VLC(t, "adaptive", "ts", "avcodec")
