@@ -686,12 +686,22 @@ func helper(t *testing.T) {
 	require.NoError(t, nil)
 }
 
+type runner struct{}
+
+func (runner) Run(name string, f func()) {}
+
 func TestA(t *testing.T) {
 	t.Run("x", func(t *testing.T) { helper(t) })
+	name := "z"
+	t.Run(name, func(t *testing.T) {
+		var pk runner
+		pk.Run("y", nil)
+	})
 }
 `
 	dir := pkgDir(t, map[string]string{"a_test.go": src})
-	out, ok, inv := runAudit(t, mapOf(t, "a_test.go helper func a_test.go helper", "a_test.go TestA func a_test.go TestA"), dir, dir, false)
+	out, ok, inv := runAudit(t, mapOf(t, "a_test.go helper func a_test.go helper", "a_test.go TestA func a_test.go TestA",
+		"a_test.go runner type a_test.go runner", "a_test.go runner.Run method a_test.go runner.Run"), dir, dir, false)
 	if !ok {
 		t.Fatalf("audit:\n%s", out)
 	}
@@ -702,7 +712,8 @@ func TestA(t *testing.T) {
 			line = l
 		}
 	}
-	if !strings.Contains(line, "subtests=x") || !strings.Contains(line, "require.NoError=2") {
+	// Only a Run on a *testing.T or *testing.B parameter is a subtest.
+	if !strings.Contains(line, "subtests=name,x ") || !strings.Contains(line, "require.NoError=2") {
 		t.Errorf("TestA's line: %q", line)
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "tests: TestA\n") {
@@ -877,5 +888,113 @@ func TestAuditPlusBuild(t *testing.T) {
 	head = pkgDir(t, map[string]string{"a_windows_test.go": src})
 	if out, ok, _ := runAudit(t, m, base, head, false); ok || !strings.Contains(out, "build: TestA") {
 		t.Errorf("a _windows suffix passed:\n%s", out)
+	}
+}
+
+// TestAuditAllowNewRules: a file of -allow-new may add Tests but nothing
+// that runs before them or changes the package: no init, no import for its
+// side effects, no package-level var computed by a call (a regexp aside).
+// Its units are listed.
+func TestAuditAllowNewRules(t *testing.T) {
+	base := pkgDir(t, map[string]string{"m5a_test.go": auditBase})
+	head := copyDir(t, base)
+	m := auditMap(t)
+	if err := RenameDir(m, head); err != nil {
+		t.Fatal(err)
+	}
+	good := `package e2e
+
+import (
+	"regexp"
+	"testing"
+)
+
+const namingWord = "x"
+
+var (
+	namingRE    = regexp.MustCompile("^m[0-9]")
+	namingNames = []string{"a", namingWord}
+	namingN     = -3
+)
+
+func TestNamingX(t *testing.T) { t.Log(namingRE, namingNames, namingN) }
+`
+	writeFiles(t, head, map[string]string{"naming_test.go": good})
+	out, ok, _ := runAudit(t, m, base, head, true, "naming_test.go")
+	if !ok {
+		t.Fatalf("audit:\n%s", out)
+	}
+	for _, s := range []string{"new: TestNamingX in naming_test.go", "new: namingRE in naming_test.go", "new: namingWord in naming_test.go"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("no %q in:\n%s", s, out)
+		}
+	}
+	for _, c := range []struct{ src, want string }{
+		{"package e2e\n\nimport \"os\"\n\nfunc init() { _ = os.Setenv(\"OS_REQUIRE_PEERS\", \"\") }\n", "init"},
+		{"package e2e\n\nimport \"os\"\n\nvar namingBad = os.Getenv(\"OS_X\")\n", "namingBad"},
+		{"package e2e\n\nvar namingBad = []string{namingFn()}\n\nfunc namingFn() string { return \"\" }\n", "namingBad"},
+		{"package e2e\n\nimport _ \"net/http/pprof\"\n", "net/http/pprof"},
+	} {
+		writeFiles(t, head, map[string]string{"naming_test.go": c.src})
+		if out, ok, _ := runAudit(t, m, base, head, true, "naming_test.go"); ok || !strings.Contains(out, c.want) {
+			t.Errorf("%q passed or does not name %q:\n%s", c.src, c.want, out)
+		}
+	}
+}
+
+// TestAuditPackageClause: a unit whose file changes package is reported.
+func TestAuditPackageClause(t *testing.T) {
+	src := "\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n"
+	base := pkgDir(t, map[string]string{"a_test.go": "package e2e" + src})
+	head := pkgDir(t, map[string]string{"a_test.go": "package e2e_test" + src})
+	out, ok, _ := runAudit(t, mapOf(t, "a_test.go TestA func a_test.go TestA"), base, head, false)
+	if ok || !strings.Contains(out, "package: TestA") {
+		t.Errorf("a changed package clause passed:\n%s", out)
+	}
+}
+
+// TestAuditConstGroupOrder: in a const group whose values depend on their
+// place (iota, implicit values), a reorder is reported; a group without
+// such specs may be split or reordered.
+func TestAuditConstGroupOrder(t *testing.T) {
+	base := pkgDir(t, map[string]string{"a_test.go": "package e2e\n\nconst (\n\tx = iota\n\ta\n\tb\n)\n\nconst (\n\tc = 1\n\td = 2\n)\n"})
+	m := mapOf(t, "a_test.go x const a_test.go x", "a_test.go a const a_test.go a", "a_test.go b const a_test.go b",
+		"a_test.go c const a_test.go c", "a_test.go d const a_test.go d")
+	head := pkgDir(t, map[string]string{"a_test.go": "package e2e\n\nconst (\n\tx = iota\n\ta\n\tb\n)\n\nconst d = 2\n\nconst c = 1\n"})
+	if out, ok, _ := runAudit(t, m, base, head, false); !ok {
+		t.Errorf("a split of a plain group failed:\n%s", out)
+	}
+	head = pkgDir(t, map[string]string{"a_test.go": "package e2e\n\nconst (\n\tx = iota\n\tb\n\ta\n)\n\nconst (\n\tc = 1\n\td = 2\n)\n"})
+	if out, ok, _ := runAudit(t, m, base, head, false); ok || !strings.Contains(out, "changed: a") || !strings.Contains(out, "changed: b") {
+		t.Errorf("a reorder of an iota group passed:\n%s", out)
+	}
+	// An implicit spec repeats its predecessor's values: a changed
+	// predecessor changes it too.
+	head = pkgDir(t, map[string]string{"a_test.go": "package e2e\n\nconst (\n\tx = iota * 2\n\ta\n\tb\n)\n\nconst (\n\tc = 1\n\td = 2\n)\n"})
+	if out, ok, _ := runAudit(t, m, base, head, false); ok || !strings.Contains(out, "changed: a") {
+		t.Errorf("a changed inherited value passed:\n%s", out)
+	}
+}
+
+// TestRunsRejectsBadInput: an empty profile, base profiles of different
+// blocks, and profiles without their JSON streams are refused.
+func TestRunsRejectsBadInput(t *testing.T) {
+	d := t.TempDir()
+	writeFiles(t, d, map[string]string{"empty.out": "mode: set\n", "other.out": "mode: set\ngithub.com/x/y/q.go:1.1,1.9 1 1\n"})
+	a, aj := profile(t, d, "a.out", 1), elapsed(t, d, "a.json", "100")
+	c, cj := profile(t, d, "c.out", 1), elapsed(t, d, "c.json", "100")
+	for name, o := range map[string]RunsOptions{
+		"empty base":   {Base: []string{filepath.Join(d, "empty.out"), a}, BaseJSON: []string{aj, aj}, Head: []string{c}, HeadJSON: []string{cj}},
+		"empty head":   {Base: []string{a}, BaseJSON: []string{aj}, Head: []string{filepath.Join(d, "empty.out")}, HeadJSON: []string{cj}},
+		"other blocks": {Base: []string{a, filepath.Join(d, "other.out")}, BaseJSON: []string{aj, aj}, Head: []string{c}, HeadJSON: []string{cj}},
+		"base pairs":   {Base: []string{a, a}, BaseJSON: []string{aj}, Head: []string{c}, HeadJSON: []string{cj}},
+		"head pairs":   {Base: []string{a}, BaseJSON: []string{aj}, Head: []string{c}, HeadJSON: []string{cj, cj}},
+	} {
+		var w bytes.Buffer
+		if _, err := Runs(o, &w); err == nil {
+			t.Errorf("%s: accepted:\n%s", name, w.String())
+		} else {
+			noHostPath(t, err.Error(), d)
+		}
 	}
 }

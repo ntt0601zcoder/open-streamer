@@ -115,6 +115,9 @@ func Audit(m *Map, o AuditOptions, w io.Writer) (bool, error) {
 		if b, h := base.Files[bu.File].Builds, head.Files[hu.File].Builds; b != h {
 			add("build: %s: base %s, head %s", r.NewName, b, h)
 		}
+		if b, h := base.Files[bu.File].AST.Name.Name, head.Files[hu.File].AST.Name.Name; b != h {
+			add("package: %s: base %q, head %q", r.NewName, b, h)
+		}
 		for _, n := range unionKeys(bu.Pairs, hu.Pairs) {
 			if bu.Pairs[n] != hu.Pairs[n] {
 				add("imports: %s: %s is %q at base, %q at head", r.NewName, n, bu.Pairs[n], hu.Pairs[n])
@@ -124,6 +127,19 @@ func Audit(m *Map, o AuditOptions, w io.Writer) (bool, error) {
 	for _, hu := range head.Units() {
 		if !allow[hu.File] && !matched[hu] {
 			add("added: %s in %s", hu.Name, hu.File)
+		}
+	}
+	var news []string
+	for _, n := range head.Names {
+		if allow[n] {
+			for _, u := range head.Units() {
+				if u.File == n {
+					news = append(news, fmt.Sprintf("new: %s in %s", u.Name, n))
+				}
+			}
+			for _, d := range allowNewRefusals(head.Files[n]) {
+				add("%s", d)
+			}
 		}
 	}
 
@@ -142,6 +158,9 @@ func Audit(m *Map, o AuditOptions, w io.Writer) (bool, error) {
 	for _, d := range diffs {
 		fmt.Fprintln(w, d)
 	}
+	for _, n := range news {
+		fmt.Fprintln(w, n)
+	}
 	fmt.Fprintln(w, totals)
 	if len(diffs) > 0 {
 		fmt.Fprintf(w, "audit: %d differences\n", len(diffs))
@@ -151,12 +170,134 @@ func Audit(m *Map, o AuditOptions, w io.Writer) (bool, error) {
 	return true, nil
 }
 
+// allowNewRefusals lists what an -allow-new file may not hold: anything
+// that runs before the tests or changes the package's behaviour. An init
+// func, a blank or dot import, and a package-level var whose value is not
+// static (literals, names, selectors, operators and composite literals of
+// those, or regexp.MustCompile of a string literal) are refused.
+func allowNewRefusals(f *SrcFile) []string {
+	var out []string
+	for _, is := range f.Imports {
+		if is.Name == "_" || is.Name == "." {
+			out = append(out, fmt.Sprintf("allow-new: %s imports %q for its side effects", f.Name, is.Path))
+		}
+	}
+	for _, d := range f.AST.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.Name == "init" {
+				out = append(out, fmt.Sprintf("allow-new: %s declares an init func", f.Name))
+			}
+		case *ast.GenDecl:
+			if d.Tok != token.VAR {
+				continue
+			}
+			for _, sp := range d.Specs {
+				vs := sp.(*ast.ValueSpec)
+				for i, v := range vs.Values {
+					if !staticExpr(v) {
+						name := vs.Names[min(i, len(vs.Names)-1)].Name
+						out = append(out, fmt.Sprintf("allow-new: %s: var %s is computed at package init", f.Name, name))
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func staticExpr(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.BasicLit, *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		_, ok := e.X.(*ast.Ident)
+		return ok
+	case *ast.ParenExpr:
+		return staticExpr(e.X)
+	case *ast.UnaryExpr:
+		return e.Op != token.ARROW && staticExpr(e.X)
+	case *ast.BinaryExpr:
+		return staticExpr(e.X) && staticExpr(e.Y)
+	case *ast.KeyValueExpr:
+		return staticExpr(e.Key) && staticExpr(e.Value)
+	case *ast.CompositeLit:
+		for _, el := range e.Elts {
+			if !staticExpr(el) {
+				return false
+			}
+		}
+		return true
+	case *ast.CallExpr:
+		se, ok := e.Fun.(*ast.SelectorExpr)
+		if !ok || len(e.Args) != 1 {
+			return false
+		}
+		x, ok := se.X.(*ast.Ident)
+		lit, isLit := e.Args[0].(*ast.BasicLit)
+		return ok && x.Name == "regexp" && (se.Sel.Name == "MustCompile" || se.Sel.Name == "MustCompilePOSIX") &&
+			isLit && lit.Kind == token.STRING
+	}
+	return false
+}
+
+// unitToks is a unit's tokens: its keyword for a spec, then its code. A
+// const spec of a group whose values depend on their place (iota, or a
+// spec without values) also carries its index in the group and, when it
+// has no values, the type and values it repeats: a reorder changes them.
+// Other groups carry no index, so a move may split them.
 func unitToks(f *SrcFile, u *Unit, m *Map) []Tok {
 	var out []Tok
 	if u.Keyword != token.ILLEGAL {
 		out = append(out, Tok{u.Keyword, u.Keyword.String()})
 	}
+	out = append(out, constContext(f, u, m)...)
 	return append(out, UnitTokens(f.Src, u.CodeStart, u.CodeEnd, m)...)
+}
+
+func constContext(f *SrcFile, u *Unit, m *Map) []Tok {
+	g, ok := u.Chunk.Decl.(*ast.GenDecl)
+	if !ok || g.Tok != token.CONST || !g.Lparen.IsValid() {
+		return nil
+	}
+	dependent := false
+	for _, sp := range g.Specs {
+		vs := sp.(*ast.ValueSpec)
+		if len(vs.Values) == 0 {
+			dependent = true
+		}
+		ast.Inspect(vs, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == "iota" {
+				dependent = true
+			}
+			return !dependent
+		})
+	}
+	if !dependent {
+		return nil
+	}
+	for i, sp := range g.Specs {
+		if sp != u.Spec {
+			continue
+		}
+		out := []Tok{{token.INT, fmt.Sprintf("#%d", i)}}
+		if len(sp.(*ast.ValueSpec).Values) > 0 {
+			return out
+		}
+		for j := i - 1; j >= 0; j-- {
+			p := g.Specs[j].(*ast.ValueSpec)
+			if len(p.Values) == 0 {
+				continue
+			}
+			start := p.Values[0].Pos()
+			if p.Type != nil {
+				start = p.Type.Pos()
+			}
+			return append(out, UnitTokens(f.Src, f.off(start), f.off(p.End()), m)...)
+		}
+		return out
+	}
+	return nil
 }
 
 func firstDiff(a, b []Tok) int {
@@ -357,7 +498,7 @@ func countChecks(f *SrcFile, node ast.Node, m *Map, ui *unitInv) {
 		switch {
 		case (x.Name == "assert" || x.Name == "require") && x.Obj == nil: //nolint:staticcheck // file-scope resolution
 			ui.counts[x.Name+"."+sel]++
-		case sel == "Run" && len(call.Args) == 2:
+		case sel == "Run" && len(call.Args) == 2 && testingParam(x):
 			toks := UnitTokens(f.Src, f.off(call.Args[0].Pos()), f.off(call.Args[0].End()), m)
 			name := ""
 			if len(toks) == 1 && toks[0].Tok == token.STRING {
@@ -378,4 +519,28 @@ func countChecks(f *SrcFile, node ast.Node, m *Map, ui *unitInv) {
 		}
 		return true
 	})
+}
+
+// testingParam reports whether x names a parameter declared as
+// *testing.T or *testing.B (the parser's resolution within the file): the
+// receiver of a subtest's Run. The rule is syntactic and the same at base
+// and head; a Run on anything else (a packager's Run, say) is no subtest.
+func testingParam(x *ast.Ident) bool {
+	if x.Obj == nil { //nolint:staticcheck // file-scope resolution
+		return false
+	}
+	fd, ok := x.Obj.Decl.(*ast.Field) //nolint:staticcheck // file-scope resolution
+	if !ok {
+		return false
+	}
+	st, ok := fd.Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	se, ok := st.X.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := se.X.(*ast.Ident)
+	return ok && pkg.Name == "testing" && (se.Sel.Name == "T" || se.Sel.Name == "B")
 }

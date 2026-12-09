@@ -31,6 +31,10 @@ func Runs(o RunsOptions, w io.Writer) (bool, error) {
 	if len(o.Base) == 0 || len(o.Head) == 0 || len(o.BaseJSON) == 0 || len(o.HeadJSON) == 0 {
 		return false, fmt.Errorf("runs: need base and head profiles and JSON streams")
 	}
+	if len(o.Base) != len(o.BaseJSON) || len(o.Head) != len(o.HeadJSON) {
+		return false, fmt.Errorf("runs: each run needs one profile and one JSON stream: base %d and %d, head %d and %d",
+			len(o.Base), len(o.BaseJSON), len(o.Head), len(o.HeadJSON))
+	}
 	load := func(paths []string) ([]*profileData, error) {
 		var out []*profileData
 		for _, p := range paths {
@@ -50,6 +54,17 @@ func Runs(o RunsOptions, w io.Writer) (bool, error) {
 	head, err := load(o.Head)
 	if err != nil {
 		return false, err
+	}
+	// Every run covers the same blocks of the same code (one -coverpkg).
+	all := append(append([]*profileData{}, base...), head...)
+	names := append(append([]string{}, o.Base...), o.Head...)
+	for i, p := range all {
+		if len(p.stmts) == 0 {
+			return false, fmt.Errorf("runs: %s: no blocks", filepath.Base(names[i]))
+		}
+		if !sameBlocks(p, all[0]) {
+			return false, fmt.Errorf("runs: %s and %s list different blocks", filepath.Base(names[0]), filepath.Base(names[i]))
+		}
 	}
 	ok := true
 	var lost []string
@@ -214,4 +229,16 @@ func readJSON(path string) (float64, []string, error) {
 		return 0, nil, fmt.Errorf("runs: %s: no pass or fail of the e2e package", filepath.Base(path))
 	}
 	return elapsed, fails, nil
+}
+
+func sameBlocks(a, b *profileData) bool {
+	if len(a.stmts) != len(b.stmts) {
+		return false
+	}
+	for k := range a.stmts {
+		if _, ok := b.stmts[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
