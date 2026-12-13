@@ -153,6 +153,9 @@ func TestOsdevErrText(t *testing.T) {
 	assert.Equal(t, fileInputText, inputText("file:"+path))
 	assert.Equal(t, fileInputText, inputText("in.ts"))
 	assert.Equal(t, "copy://b", inputText("copy://b"))
+	assert.Equal(t, fileInputText, inputText(dir+"/a://b"), "no scheme before ://")
+	assert.Equal(t, fileInputText, inputText(dir+"%zz://b"), "refused, no scheme before ://")
+	assert.Equal(t, "<invalid url>", inputText("srt://h:1%zz"), "refused, a scheme: redacted as a network input")
 }
 
 // The report line of a stream whose active input is a file.

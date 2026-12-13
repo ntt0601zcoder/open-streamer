@@ -1025,12 +1025,33 @@ func startRTSP(ctx context.Context, cfg *config, lookup func(string) (*hub.Hub, 
 // fileInputText is how osdev names a file input: never by its path.
 const fileInputText = "a file input"
 
-// isFileInput reports whether in reads a local file: a bare path, a file:
-// URL (ParseDev's forms), or anything else with no "scheme://" that
-// url.Parse reads, which ingest would treat as a path.
+// isFileInput reports whether in reads a local file, or may be a path: a
+// bare path, a file: URL (ParseDev's forms), a text whose "://" url.Parse
+// finds no scheme before, and one url.Parse refuses whose text before "://"
+// is no scheme.
 func isFileInput(in string) bool {
+	i := strings.Index(in, "://")
+	if i < 0 {
+		return true
+	}
 	u, err := url.Parse(in)
-	return !strings.Contains(in, "://") || err != nil || u.Scheme == "" || strings.EqualFold(u.Scheme, "file")
+	if err != nil {
+		return !isScheme(in[:i])
+	}
+	return u.Scheme == "" || strings.EqualFold(u.Scheme, "file")
+}
+
+// isScheme reports whether s has a URL scheme's syntax (RFC 3986): a letter,
+// then letters, digits, '+', '-' and '.'.
+func isScheme(s string) bool {
+	for i, c := range s {
+		letter := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+		other := '0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'
+		if !letter && (i == 0 || !other) {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // inputText names an input as osdev prints it: a file input generically,
