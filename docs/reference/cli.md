@@ -22,7 +22,7 @@ The other four are tools for developers.
 
 ## How flags are read
 
-Every binary reads its flags with Go's `flag` package, so they share these rules:
+Every binary but `ostranscoder` reads its flags with Go's `flag` package, so they share these rules:
 
 - A flag starts with one dash or two: `-config` and `--config` are the same flag.
 - A value follows its flag as the next argument, or after an `=`: `-ttl 1h` or `-ttl=1h`.
@@ -146,11 +146,12 @@ openstreamer sign-token -config /etc/openstreamer/openstreamer.yaml -stream <str
 | `-id` | 1 to 64 of `A-Z`, `a-z`, `0-9`, `_` and `-` | None | The token's ID, which the session records show. Left out, the token has no ID. An empty `-id` exits 2. |
 | `-action` | `play` or `publish` | `play` | What the token allows. |
 
-- It reads the config file, which must have mode 0600 as for the server, and writes nothing to disk. A running server is not involved.
+- It reads the config file, and writes nothing to disk. A running server is not involved.
+- On Unix, the config file's group and others may have no permission on it, as for the server: mode 0600 or 0400 is accepted, 0640 exits 2. Other systems do not check the mode.
 - The token holds the expiry in Unix seconds, the ID when there is one, and the signature, separated by dots.
 - [`sessions.max_token_ttl_sec`](config.md#sessions.max_token_ttl_sec) limits the tokens of the API only: `sign-token` does not apply it.
 - `-h` prints its usage line on stderr and exits 0.
-- Any failure prints one line on stderr and exits 2. The line names the flag, the setting or the config file at fault, and never quotes the secret or a flag's value.
+- Any failure prints one line on stderr and exits 2. The line names the flag, the setting or the config file at fault, and never quotes the secret or a flag's value. An unknown or malformed flag, and an argument after the flags, are reported without a name: `unknown or malformed flag` and `unexpected arguments`.
 
 [Require play tokens](../how-to/require-play-tokens.md) puts the token to use.
 
@@ -171,6 +172,7 @@ usage: ostranscoder [-version | -probe nvenc | -probe font FILE]
 | `-probe` | `nvenc`, or `font` and a file | None | Runs one check and exits. |
 
 `ostranscoder` reads these flags alone, each as the whole command line: it takes no other argument, in no other order.
+It does not use Go's `flag` package and compares its arguments as written, so a flag takes exactly one dash and its value is the next argument: `--version` and `-probe=nvenc` print the usage line and exit 2.
 Without arguments, it serves the wire protocol on file descriptor 3, which only the server opens for it.
 It writes the log of FFmpeg's libraries to stderr, at warning level.
 
@@ -320,7 +322,7 @@ Writes the root of a published tree: `index.html`, the list of versions, then `4
 | `-root` | A directory | None | The directory that holds one built site for each version, under its release tag, `dev` or `latest`. It is required. |
 | `-pages-url` | An `https` URL | `https://ntt0601zcoder.github.io/open-streamer/` | Where the tree is published. The links of `404.html` start at its path. |
 
-It prints `osdocs: wrote index.html, 404.html and .nojekyll:` and the versions it found.
+It prints `osdocs: wrote index.html, 404.html and .nojekyll:` and how many versions it found, such as `2 releases and dev`.
 
 ### `osdocs serve`
 
@@ -373,10 +375,10 @@ osdev -stream demo=in.ts -loop -listen 127.0.0.1:8080
 | `-srt-latency` | A duration | `120ms` | The SRT latency of `-srt-play`, at most `65535ms`. |
 | `-ostranscoder` | A file path | None | The transcoder, needed to encode a `-rung`, an `aac` `-audio` or a `-thumbnail`. |
 | `-rung` | `name=label:height:kbps`, or `name=label:copy`, repeatable | None | A rendition of a stream, served as the stream `<name>_<label>`. An encoded rung may end in `:nvenc` or `:x264`. The label `abr` is reserved for the adaptive presentation, `<name>_abr`. |
-| `-audio` | `name=copy` or `name=aac`, with an optional `:kbps` | `aac` at 128 kbps | The audio of every rendition of a stream. |
+| `-audio` | `name=copy` or `name=aac`, with an optional `:kbps`, once per stream | `aac` at 128 kbps | The audio of every rendition of a stream. The stream needs a `-rung`. |
 | `-assets` | A directory | None | The images that a `-watermark` names. |
-| `-watermark` | A stream's name and settings, such as `demo=pos=br,opacity=80`, repeatable | None | A watermark on every encoded picture of a stream's renditions. The settings are `pos`, `opacity`, `size`, `tz`, `image` and `text`, which comes last and takes the rest of the value. |
-| `-thumbnail` | `name=SECONDS`, with optional `:HEIGHT` and `:QUALITY`, repeatable | None | A JPEG preview of a stream every SECONDS seconds, at `/live/<name>/thumbnail.jpg`. |
+| `-watermark` | A stream's name and settings, such as `demo=pos=br,opacity=80`, once per stream | None | A watermark on every encoded picture of a stream's renditions. The stream needs a `-rung`, and none of its rungs may copy video. The settings are `pos`, `opacity`, `size`, `tz`, `image` and `text`, which comes last and takes the rest of the value. |
+| `-thumbnail` | `name=SECONDS`, with optional `:HEIGHT` and `:QUALITY`, once per stream | None | A JPEG preview of a stream every SECONDS seconds, at `/live/<name>/thumbnail.jpg`. |
 
 Once it listens, `osdev` prints `listening on` and the address, then one URL per line on stdout for every output of every stream.
 It reports each stream's counters on stderr every 30 seconds and at the end.
@@ -391,13 +393,15 @@ A `SIGINT` stops it.
 ## Environment
 
 `openstreamer` takes every setting from its config file, and its own code reads no environment variable.
-Go's standard library still reads some on its behalf:
+Go's standard library still reads some on its behalf, and on behalf of the other binaries:
 
 - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or their lower-case forms, send the server's HTTP requests through a proxy. Those are the pulls of HLS and HTTP-TS inputs, and the webhooks.
+- On Linux and the BSDs, `SSL_CERT_FILE` and `SSL_CERT_DIR` name the file and the directories of the trusted roots, in place of the system's own. Every TLS client of the server checks its peer against those roots: `https://` inputs, `rtmps://` and `rtsps://` inputs, `rtmps://` pushes and HTTPS webhooks. To trust a private CA, add it to the system's store, or name a file that holds it and every other root to trust. On macOS and Windows, Go uses the system's store and ignores both.
+- `TMPDIR` sets the temporary directory: `ostranscoder` writes the font of a watermark into a private directory there, and `osconsolesync` unpacks a download there.
 - Go's runtime reads its own variables in every binary, such as `GOMAXPROCS` and `GOMEMLIMIT`.
 
 The server passes its environment on to each `ostranscoder` it starts.
 The developer tools read no variable of their own. The HTTP requests of `osconform`, `osconsolesync` and `osdev` go through the same proxy variables.
 
-The tests read variables whose names start with `OS_`, such as `OS_TRANSCODER` and `OS_NVENC`, for their peers, a GPU and a built transcoder.
+The tests read variables whose names start with `OS_`, such as `OS_TRANSCODER` and `OS_NVENC`, for their peers, a GPU and a built transcoder. They also read `CI`, which they pass on to the console's browser tests, and `UPDATE_GOLDEN`, which rewrites the golden files of the HTTP-TS output's tests.
 [Testing and CI](../contribute/testing-and-ci.md) lists them.
