@@ -36,18 +36,21 @@ var (
 	// namingInfix is a milestone inside a name: M after a lower-case letter,
 	// a digit or an underscore, or m after an underscore.
 	namingInfix = regexp.MustCompile(`(?:[a-z0-9_](M[0-9]+[a-z]?[0-9]*[a-z]?)|_(m[0-9]+[a-z]?[0-9]*[a-z]?))(?:[A-Z_]|$)`)
-	// namingFormats are formats, not milestones. Case matters: M4a is a
-	// milestone, M4A a format.
-	namingFormats = []string{"m3u8", "m4s", "m4v", "M3U8", "M4A", "M4S", "M4V"}
+	// namingFormats are formats, not milestones (m3u covers m3u8). Case
+	// matters: M4a is a milestone, M4A a format.
+	namingFormats = []string{"m2ts", "m3u", "m4s", "m4v", "M2TS", "M3U", "M4A", "M4S", "M4V"}
 	// namingFilePart is a milestone as one underscore-separated word of a
 	// file name.
 	namingFilePart = regexp.MustCompile(`^m[0-9]+[a-z]?[0-9]*[a-z]?$`)
 	// namingLocal is a bare m and a number, which below package level is a
 	// local such as a second server (m2), not a milestone.
 	namingLocal = regexp.MustCompile(`^m[0-9]+$`)
-	// namingTokenRE is a Test name in a selector; a name closed by $ (or \$,
-	// or the Makefile's $$) keeps the $, and must then be a whole name.
-	namingTokenRE = regexp.MustCompile(`\bTest[A-Z][A-Za-z0-9_]*(\\?\$)?`)
+	// namingTokenRE is a Test name in a selector.
+	namingTokenRE = regexp.MustCompile(`\bTest[A-Z][A-Za-z0-9_]*`)
+	// namingClosed is what follows a name that must be a whole name: the rest
+	// of its alternation up to the ")", if it is in one, then $ (or \$, or the
+	// Makefile's $$) that does not start a variable ($1, ${X}, $(X), ${{ x }}).
+	namingClosed = regexp.MustCompile(`^(?:(?:\|[A-Za-z0-9_|]*)?\))?\\?\$\$?(?:[^A-Za-z0-9_({$]|$)`)
 )
 
 // namingIsFormat reports whether rest starts with a format name.
@@ -112,29 +115,30 @@ func namingMilestoneIdents(fset *token.FileSet, f *ast.File) []string {
 	return bad
 }
 
-// TestNamingNoMilestoneIdentifiers fails on any function, method, type,
-// const or var of the package, at any depth, whose name holds a milestone:
-// m or M, a number, an optional letter and number, then a capital, an
-// underscore or the end, either at the start (optionally after Test,
-// Benchmark or test, and an underscore) or inside a name as M after a
-// lower-case letter, a digit or an underscore (assertM4aRows,
-// Test_M5aRoles), or as m after an underscore. m3u8, m4s and m4v (at the
-// start or after an underscore) and M3U8, M4A, M4S and M4V are formats, not
-// milestones. A lower-case m inside a camel-case name is not checked: cam1
-// and arm64 are not milestones. Neither is a const or var named m and a
-// number below package level (m2, a second server). Struct fields,
-// parameters and := locals are not checked.
+// TestNamingNoMilestoneIdentifiers fails on any function, method, type, const
+// or var of the package, at any depth, whose name holds a milestone: m or M, a
+// number, an optional letter and number, then a capital, an underscore or the
+// end, either at the start (optionally after Test, Benchmark or test, and an
+// underscore) or inside a name as M after a lower-case letter, a digit or an
+// underscore (assertM4aRows, Test_M5aRoles), or as m after an underscore. m2ts,
+// m3u (m3u8), m4s and m4v (at the start or after an underscore) and M2TS, M3U,
+// M4A, M4S and M4V are formats, not milestones. A lower-case m inside a
+// camel-case name is not checked: cam1 and arm64 are not milestones. Neither is
+// a const or var named m and a number below package level (m2, a second
+// server). Struct fields, parameters and := locals are not checked.
 func TestNamingNoMilestoneIdentifiers(t *testing.T) {
 	// "Test" is joined on so that a grep for old Test names finds none here.
 	for _, name := range []string{
 		"m5aStart", "Test" + "M4aMatrix", "testM4aBFrames", "m62", "assertM4aRows", "fooM6tBar", "runM5c2a",
 		"Test_" + "M5aRoles", "TestSessions_" + "M64Kick", "Test_" + "m5aRoles", "foo_m5aBar", "m4aRun",
+		"m2aStart", "runM2b", "m3b3Feed", "Test" + "M3aX", "m2Start", "closeM3Out",
 	} {
 		assert.True(t, namingIsMilestone(name), "the guard catches %s", name)
 	}
 	for _, name := range []string{
 		"m3u8Line", "rewriteM3U8", "typeM4S", "clipM4A", "cam1", "arm64", "h264", "decCam32",
 		"m4sName", "m4vFile", "segM4S", "seg_m4s", "Test_M3U8", "TestHLS_M4S",
+		"m3uList", "parseM3U", "m2tsFile", "Test" + "M2TSInput",
 	} {
 		assert.False(t, namingIsMilestone(name), "the guard passes %s", name)
 	}
@@ -244,12 +248,12 @@ func namingFileProblems(name string, src []byte) []string {
 }
 
 // TestNamingFiles fails on a .go file of the package whose name is not
-// lower-case words joined by underscores, has a milestone (m and a number)
-// as one of its words (m3u8, m4s and m4v are formats), or carries a GOOS or
-// GOARCH suffix. It reads the build lines before the package clause, as Go
-// does, and allows only //go:build unix, in a file named *_unix_test.go,
-// and //go:build !unix, in a file named *_other_test.go; each of those
-// names needs its line.
+// lower-case words joined by underscores, has a milestone (m and a number) as
+// one of its words (m2ts, m3u, m3u8, m4s and m4v are formats), or carries a
+// GOOS or GOARCH suffix. It reads the build lines before the package clause, as
+// Go does, and allows only //go:build unix, in a file named *_unix_test.go, and
+// //go:build !unix, in a file named *_other_test.go; each of those names needs
+// its line.
 func TestNamingFiles(t *testing.T) {
 	const plain = "package e2e\n"
 	const unix = "//go:build unix\n\npackage e2e\n"
@@ -289,6 +293,8 @@ func TestNamingFiles(t *testing.T) {
 		{"hls_m4s_test.go", plain},
 		{"h264_test.go", plain},
 		{"cam1_test.go", plain},
+		{"input_m2ts_test.go", plain},
+		{"m3u_test.go", plain},
 	} {
 		assert.Empty(t, namingFileProblems(c.name, []byte(c.src)), "the guard passes %s with %q", c.name, c.src)
 	}
@@ -304,41 +310,48 @@ func TestNamingFiles(t *testing.T) {
 	}
 }
 
-// namingRefExists reports whether the selector token tok selects one of
-// names, which are sorted: a whole name when tok ends in $, a prefix
-// otherwise.
-func namingRefExists(names []string, tok string) bool {
-	name := strings.TrimRight(tok, `\$`)
+// namingRefExists reports whether name selects one of names, which are
+// sorted: as a whole name when whole is set, as a prefix otherwise.
+func namingRefExists(names []string, name string, whole bool) bool {
 	i := sort.SearchStrings(names, name)
-	if name != tok {
+	if whole {
 		return i < len(names) && names[i] == name
 	}
 	return i < len(names) && strings.HasPrefix(names[i], name)
 }
 
-// namingMissingRefs lists the Test names in text that select none of names.
-// TestX is the Makefile's placeholder.
+// namingMissingRefs lists the Test names in text that select none of names,
+// with a $ after a name that had to be whole. TestX is the Makefile's
+// placeholder.
 func namingMissingRefs(names []string, text string) []string {
 	var missing []string
-	for _, tok := range namingTokenRE.FindAllString(text, -1) {
-		if strings.TrimRight(tok, `\$`) != "TestX" && !namingRefExists(names, tok) {
-			missing = append(missing, tok)
+	for _, at := range namingTokenRE.FindAllStringIndex(text, -1) {
+		name, whole := text[at[0]:at[1]], namingClosed.MatchString(text[at[1]:])
+		if name == "TestX" || namingRefExists(names, name, whole) {
+			continue
 		}
+		if whole {
+			name += "$"
+		}
+		missing = append(missing, name)
 	}
 	return missing
 }
 
 // namingSkipDir reports whether the walk for Test names skips a directory:
-// dot-directories (.git, a nested worktree), dependencies, build output and
-// test data.
+// the ones Go ignores (.git, a nested worktree, _old), dependencies, build
+// output and test data.
 func namingSkipDir(name string) bool {
-	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "dist" || name == "testdata"
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
+		name == "node_modules" || name == "dist" || name == "testdata"
 }
 
 // TestNamingRefsExist fails on a Test name in .github/workflows/*.yml or
 // *.yaml, the Makefile, scripts/*.sh or scripts/*/*.sh that is neither a
-// top-level Test of some _test.go of the repository nor a prefix of one; a
-// name closed by $ must be a whole name. TestX is the Makefile's placeholder
+// top-level Test of some _test.go of the repository nor a prefix of one. A
+// name closed by $ (or \$, or $$), alone or as an alternative of a group
+// that $ closes, must be a whole name; a $ that starts a variable ($1, ${X},
+// $(X)) closes nothing. TestX is the Makefile's placeholder
 // (ARGS='-run ^TestX$ …').
 func TestNamingRefsExist(t *testing.T) {
 	names := []string{"TestConsoleSmokeRenamed", "TestNVENCMatrix", "TestNVENCRecordedVLC"}
@@ -349,6 +362,10 @@ func TestNamingRefsExist(t *testing.T) {
 		"-run '^(TestNVENCMatrix|TestNVENCRecordedVLC)$'",
 		"ARGS='-run ^TestX$$ ./internal/e2e/'",
 		"-run 'TestNVENCMatrix$$'",
+		`-run "^TestNVENC${SUFFIX}"`,
+		`-run "^TestNVENC$1"`,
+		"-run '^TestNVENC$(SUFFIX)'",
+		"-run '^TestNVENC${{ matrix.kind }}$'",
 	} {
 		assert.Empty(t, namingMissingRefs(names, text), "the guard passes %s", text)
 	}
@@ -359,10 +376,13 @@ func TestNamingRefsExist(t *testing.T) {
 		"-run 'TestNVENCRecorded$$'",
 		"E2E_TESTS: TestNVENCRecordedVLCX",
 		"-run '^Test" + "M4aMatrix'",
+		"-run '^(TestNVENCMatrix|TestNVENCRecorded)$'",
+		"-run '^(TestNVENCRecorded)$'",
+		`-run "^(TestNVENCMatrix|TestNVENCRecorded)\$"`,
 	} {
 		assert.NotEmpty(t, namingMissingRefs(names, text), "the guard catches %s", text)
 	}
-	for _, d := range []string{".git", ".worktrees", ".superpowers", "node_modules", "dist", "testdata"} {
+	for _, d := range []string{".git", ".worktrees", ".superpowers", "_old", "node_modules", "dist", "testdata"} {
 		assert.True(t, namingSkipDir(d), "the walk skips %s", d)
 	}
 	for _, d := range []string{"internal", "tools", "scripts", "third_party"} {
