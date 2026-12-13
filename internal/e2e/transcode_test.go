@@ -442,6 +442,6 @@ func TestTranscodeVLC(t *testing.T) {
 	})
 	origin := serveHTTP(t, "", map[string]*hub.Hub{"s": r.h}, map[string]*live.Packager{"s": p}, 0, nil)
 	waitAV(t, r.h)
-	waitListed(t, p, 5) // as the M3 row: a window of five segments
+	waitListed(t, p, 5) // as TestVLCClass's hls-ts row: a window of five segments
 	vlcPlays(t, vlc, ffprobe, origin+"/live/s/hls/index.m3u8", true)
 }

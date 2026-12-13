@@ -963,7 +963,7 @@ thousands of execs a second.
 | M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestInputOptionsTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestInputOptionsProgram`, `TestInputOptionsPIDs`, `TestInputOptionsFFmpeg`, `TestInputOptionsHeaders`, `TestInputOptionsWriteOnly`, `TestInputOptionsNoHeaderLeak`, `TestInputOptionsTimeout` and `TestInputOptionsFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
 | M6 (done) | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates ([plan](superpowers/plans/2026-12-01-m6-5-templates-autopublish.md), done in M6.5: a stream names a template and inherits every unit it does not write (X13); a publisher to `<prefix>/<name>` over RTMP, RTMPS, SRT, RTSP or RTSPS makes a runtime stream named by the whole path, which lives in memory and ends 30 s after its publisher left; a stream's `publish://` input reads the publisher of its name; publish tokens and publish sessions on M6.4's service), play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestDVR*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1); templates and auto-publish: R-TP1's ten points, every off value of X13 round-trips, every protocol publishes to a prefix and plays back within 10 s, refusals leave no trace, a rebuild keeps the publishers connected (M6.5) |
 | M6b ([plan](superpowers/plans/2026-12-07-m6b-console.md), done) | Console: a web UI for v2, written from scratch against the v2 API in `open-streamer-console` (branch `v2`; not a port of v1's console), whose pinned release is committed under `internal/console/site/` and embedded in `openstreamer` with `go:embed`, served at `/console/` on the API listener (no nginx, no separate container); `osconsole`, its standalone server; `server.api.cors`; `GET /api/v1/me`, `/api/v1/status` and the `/api/v1/events` feed (`internal/eventfeed`) | M5a, M6 | R-CN1's ten points: an editor does every job from the console alone, a viewer only reads and a `token` user only mints; `osconsole` works against a server whose CORS lists it; the slate shows the server and the user; no secret in the browser's storage, the page URL, our console messages, the DOM after a mint, a `<video src>`, or a server log, metric, error, status or event; `xxxxx` written back keeps every secret; `go build ./cmd/openstreamer` with no Node; axe and the keyboard on every page; both smoke suites green; with `server.api.cors` absent every API response is as before. Proved by the console's e2e suite and `TestConsoleSmoke` with the console, eventfeed, api, config, server and osconsolesync suites; see "M6b, the console" below |
-| M6t ([plan](superpowers/plans/2026-12-07-m6t-e2e-refactor.md), done) | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is). Proved by `e2etool audit` (`tools/e2etool` at commit 69381be, removed after the proof: every unit token-identical to the base, the inventory of 180 Tests (`TestMain` and one benchmark included), 220 subtests and 17435 assertion calls identical), the coverage of the packages e2e exercises (no stable block lost; 73.5 % in both base runs → 73.5 % and 73.6 % in the two head runs), the e2e package's time (688.6 s and 700.3 s → 702.7 s and 703.0 s, within 1.10 × the larger base), and `TestNamingNoMilestoneIdentifiers`, `TestNamingRefsExist` and `TestNamingFiles`. The first head run failed `TestAutopublishProtocols` and `TestTranscodeMatrix/t120/slow-consumer`, which passed alone and in the second head run; `TestAutopublishProtocols` is a flake of the base (2 of 8 runs failed at the base in the final review; in the backlog) |
+| M6t ([plan](superpowers/plans/2026-12-07-m6t-e2e-refactor.md), done) | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is). Proved by `e2etool audit` (`tools/e2etool` at commit 69381be, removed after the proof: at ba6b081 every unit token-identical to the base, the inventory of 180 Tests (`TestMain` and one benchmark included), 220 subtests and 17435 assertion calls identical; the final review's fixes then renamed one helper type, moved three helpers, merged two pairs of identical helpers and relabelled two failure messages (b5dc585, f1fdcd4, 04c42b7), which the same audit reports as those 21 differences only, with 17433 assertion calls: the two `require.NoError` of the merged `clockStepsData`), the coverage of the packages e2e exercises (no stable block lost; 73.5 % in both base runs → 73.5 % and 73.6 % in the two head runs), the e2e package's time (688.6 s and 700.3 s → 702.7 s and 703.0 s, within 1.10 × the larger base), and `TestNamingNoMilestoneIdentifiers`, `TestNamingRefsExist` and `TestNamingFiles`. The first head run failed `TestAutopublishProtocols` and `TestTranscodeMatrix/t120/slow-consumer`, which passed alone and in the second head run; `TestAutopublishProtocols` is a flake of the base (2 of 8 runs failed at the base in the final review; in the backlog) |
 | M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
 | M7 | Cutover | M1–M6c | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run v2 for 7 days with no S1 or S2 finding; then v2 is merged to `main` |
 
@@ -1049,11 +1049,12 @@ it on demand, over TCP, from port 19362 in CI's host-network RTSP MediaMTX),
 with `TestServerFFprobeTCP`/`TestServerFFprobeUDP` (`pkg/rtsp`) and
 `TestPlayFFmpegDecodes` (`internal/output/rtspplay`) for the exchanges with
 each peer. Over TCP a player that falls behind loses hub frames, not RTP
-packets (dropped frames consume no sequence numbers), so `TestRTSPPlaySlowConsumer`
-maps the frames read back to the hub's to prove each resume is a keyframe.
-libavformat outputs the first access unit of an RTSP stream without a pts
-(its packets carry no byte position), on our output and on MediaMTX's alike,
-so `TestRTSPPlayBFrames` aligns ffprobe's pts at the first packet that has one.
+packets (dropped frames consume no sequence numbers), so
+`TestRTSPPlaySlowConsumer` maps the frames read back to the hub's to prove each
+resume is a keyframe. libavformat outputs the first access unit of an RTSP
+stream without a pts (its packets carry no byte position), on our output and on
+MediaMTX's alike, so `TestRTSPPlayBFrames` aligns ffprobe's pts at the first
+packet that has one.
 
 Out of M3b2:
 
@@ -1462,8 +1463,8 @@ playlist and MPD is byte for byte what M5b1 wrote. `conform` reports the
 languages it read (`Capture.AudioLanguages`) and its rule `audio-language`
 checks them against an expected one (`osconform -audio-language`, for
 `.m3u8` and `.mpd` URLs only); it compares tags without regard to case, and
-judges an MPD as a whole across its periods. `TestAudioLanguagePlayers` plays the
-URI-less entry over a live sliding window with ffprobe 6.1 and 8, VLC
+judges an MPD as a whole across its periods. `TestAudioLanguagePlayers` plays
+the URI-less entry over a live sliding window with ffprobe 6.1 and 8, VLC
 3.0.20 and GStreamer 1.24. `transcode-e2e-arm64` runs
 `TestAudioLanguageLadder`, whose only peers are ffmpeg and ffprobe;
 `TestAudioLanguagePlayers` runs in the amd64 `test` job.
@@ -1714,10 +1715,10 @@ Facts the code settled while it ran, beyond the rulings:
   wrapper.
 - **VLC 3.0.20's SRT options** are `--passphrase` and `--streamid` (`vlc -p
   access_srt`); it refuses `--srt-passphrase` as an unknown option and
-  exits. `TestSRTOutputPassphrasePlayers` passes `--passphrase` and the stream ID in the
-  URL, as M3b3's VLC row does.
-- `TestSRTOutputPassphraseFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs
-  only ffmpeg); the other M5c2a scenarios run in the amd64 `test` job.
+  exits. `TestSRTOutputPassphrasePlayers` passes `--passphrase` and the stream
+  ID in the URL, as M3b3's VLC row does.
+- `TestSRTOutputPassphraseFFmpeg` runs in the `transcode-e2e-arm64` job too (it
+  needs only ffmpeg); the other M5c2a scenarios run in the amd64 `test` job.
 
 Peers: what the M5c2a plan checked (2026-11-27, the host's ffmpeg 8.0.1 and
 `osv2-ci-peers:m4a`: ffmpeg 6.1, GStreamer 1.24.2, VLC 3.0.20, with a
@@ -2088,8 +2089,8 @@ Facts the code settled while it ran, beyond the rulings:
 - **The hub sees one program.** `TestProgramThroughPipeline` found the hub
   writing from the program's first video frame: the one audio frame
   before it is not written.
-- `TestInputOptionsFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs only
-  ffmpeg, so apt's ffmpeg on arm64 is the two-program source); the other
+- `TestInputOptionsFFmpeg` runs in the `transcode-e2e-arm64` job too (it needs
+  only ffmpeg, so apt's ffmpeg on arm64 is the two-program source); the other
   M5d scenarios run in the amd64 `test` job.
 
 Peers: what the M5d plan measured on 2026-11-29 with the host's ffmpeg
@@ -2103,10 +2104,11 @@ Peers: what the M5d plan measured on 2026-11-29 with the host's ffmpeg
 | – | `gen.sh`'s tone command on 6.1.1 | Runs, but its AAC encoder writes other bytes than 8.0.1's; the committed `h264_640_tone.ts` is the host's |
 
 What follows from it: the PIDs of a live ffmpeg feed are the same on 6.1
-and 8; the ffmpeg row (`TestInputOptionsFFmpeg`) selects by `program` alone all the
-same, and the `pids` rows (`TestInputOptionsPIDs`) use the committed fixture. Each program of `mpts_2prog.ts` is its source clip's
-elementary streams byte for byte, and the two programs differ in both
-tracks. Not peers: VLC and GStreamer do not send an MPTS.
+and 8; the ffmpeg row (`TestInputOptionsFFmpeg`) selects by `program` alone all
+the same, and the `pids` rows (`TestInputOptionsPIDs`) use the committed
+fixture. Each program of `mpts_2prog.ts` is its source clip's elementary streams
+byte for byte, and the two programs differ in both tracks. Not peers: VLC and
+GStreamer do not send an MPTS.
 
 Out of M5d:
 
@@ -2518,12 +2520,13 @@ RTMP. Sessions are in memory only; `session.started` and `session.ended`
 are opt-in webhook events. Proved by the `TestSessions*` scenarios of
 `internal/e2e` (`TestSessions`, `TestSessionsKick`, `TestSessionsGate`,
 `TestSessionsExpiry`, `TestSessionsMassExpiry`, `TestSessionsLiveEdit`,
-`TestSessionsNoTokenLeak`, `TestSessionsSecretMasked`, `TestSessionsCountsAgree`,
-`TestSessionsUnprotected`, `TestSessionsTokenRole`, `TestSessionsEvents`,
-`TestSessionsEventFlood`, `TestSessionsProxy` and `TestSessionsPeers`, with the
-end-to-end sanity benchmark `BenchmarkSessionsSegmentRequest`), with the token,
-sessions, config, auth, rtsp, rtmpsrv, httpts, rtmpplay, rtspplay, srtout,
-stream, api and server suites.
+`TestSessionsNoTokenLeak`, `TestSessionsSecretMasked`,
+`TestSessionsCountsAgree`, `TestSessionsUnprotected`, `TestSessionsTokenRole`,
+`TestSessionsEvents`, `TestSessionsEventFlood`, `TestSessionsProxy` and
+`TestSessionsPeers`, with the end-to-end sanity benchmark
+`BenchmarkSessionsSegmentRequest`), with the token, sessions, config, auth,
+rtsp, rtmpsrv, httpts, rtmpplay, rtspplay, srtout, stream, api and server
+suites.
 
 M6.4's rulings are in its plan:
 
@@ -3244,8 +3247,8 @@ Items accepted for later, not yet placed in a milestone:
   HLS fMP4 it appears in about 20 % of runs whether or not segments are
   aligned (30-run R-F3 A/B: 7/30 before, 6/30 after). DASH was not part of
   that A/B; with R-F3 it appeared in 2 of 3 runs. `TestVLCClass` tolerates
-  it on the `hls-fmp4`, `hls-ts` and `dash` rows, and `TestTranscodeVLC` on HLS TS
-  (rulings R-T1c and R-T7a'). Next: investigate VLC's fMP4/DASH clock
+  it on the `hls-fmp4`, `hls-ts` and `dash` rows, and `TestTranscodeVLC` on HLS
+  TS (rulings R-T1c and R-T7a'). Next: investigate VLC's fMP4/DASH clock
   start, and measure DASH as HLS fMP4 was. Normal priority.
 - **VLC 3 HLS-TS: R-F3 adds one deterministic clock reset at live start** (in
   `TestVLCClass` it lands on the loop seam of the 4× concatenated source,
@@ -3456,11 +3459,12 @@ Items accepted for later, not yet placed in a milestone:
   of `TestHLSFFmpegAcrossGap` with the 320x240 parameter sets ("Reference N
   >= M", "corrupt decoded frame").
 - **Timing-sensitive tests to watch in CI**: `TestSRTOpenContextAbortsListener`,
-  `TestSRTLossyLink` (299 of 300 video frames) and `TestRTSPPlaySteadyState`'s UDP
-  player (273 of 275 video frames, 0 RTP lost) each failed once locally, only
-  under soak load, and passed alone and in CI. `TestShotsFromAudioOnlyChild`'s
-  respawn row (M4c, `internal/transcode`) compares two paced runs, so it is
-  a flake risk under load; it has not failed yet.
+  `TestSRTLossyLink` (299 of 300 video frames) and `TestRTSPPlaySteadyState`'s
+  UDP player (273 of 275 video frames, 0 RTP lost) each failed once locally,
+  only under soak load, and passed alone and in CI.
+  `TestShotsFromAudioOnlyChild`'s respawn row (M4c, `internal/transcode`)
+  compares two paced runs, so it is a flake risk under load; it has not failed
+  yet.
 - **`TestAutopublishProtocols` flake** (`internal/e2e`, from M6.5): one
   RTSP row (cams-rtmp, cams-rtmps or cams-rtsp-udp) fails `probeAV`: ffmpeg
   6.1's ffprobe reports "Invalid data found when processing input" 0.8 to
@@ -3470,8 +3474,8 @@ Items accepted for later, not yet placed in a milestone:
   whole suite. That run also failed `TestTranscodeMatrix/t120/slow-consumer`
   (a reader that did not start at a keyframe), which passed alone, in the
   second head run and in 8 runs of the final review. Neither comes from
-  M6t, whose code is token-identical; the cause of the first is not yet
-  known.
+  M6t, whose code was token-identical when it failed; the cause of the
+  first is not yet known.
 - ~~**`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
   M2a): about 1–2 % under parallel race load (7 of 320), before and after the
   arm fix; `stepTo` (failback_test.go) syncs with `Run` only by waiting for
