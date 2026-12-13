@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -301,6 +302,13 @@ func TestABRSwitchTS(t *testing.T) {
 // hls-fmp4 every playlist has exactly one discontinuity, at the same msn; the
 // MPD has 2 periods, each with the 4 video Representations.
 //
+// A rung whose keyframe at the kill's PTS the kill beat (its encoder lags
+// rung 0's on a loaded runner) has no frame in epoch 1's last segment, so
+// its variants list a gap there (respawnGapAudio): its hls-ts variant then
+// lacks that segment's audio, and the gap's EXTINF matches rung 0's entry,
+// not the copy rung's longer one (conform's gap-duration, in an uncut
+// segment).
+//
 // Timing budget: the source keys every second from 1.48 s. t240's 3rd
 // output keyframe is source key 3.48 s, reached about 2 s after the feed
 // starts plus the encoder's latency; the 2× feed lasts about 10 s, so 7
@@ -334,8 +342,11 @@ func TestABRRespawn(t *testing.T) {
 	}
 
 	p, base, caps := feedABR(t, run.presentation, 0)
-	assertCompleteABR(t, caps, pres)
-	assert.Len(t, p.Snapshot().Epochs, 2)
+	snap := p.Snapshot()
+	gapped := respawnGapAudio(t, snap, len(opt.Renditions))
+	t.Logf("rungs %+v; audio frames under a TS gap, per variant: %v", p.Rungs(), gapped)
+	assertCompleteABRGaps(t, caps, pres, gapped)
+	assert.Len(t, snap.Epochs, 2)
 	for _, f := range abrFormats {
 		assert.Equal(t, []uint32{1, 2}, epochs(caps[f.name].Frames), f.name)
 	}
@@ -347,6 +358,83 @@ func TestABRRespawn(t *testing.T) {
 	disc := assertDiscontinuitiesAligned(t, base)
 	assertABRManifests(t, base, len(opt.Renditions), 2)
 	t.Logf("discontinuity at msn %v", disc)
+}
+
+// respawnGapAudio checks that a TS variant lists a gap only where a
+// respawn can leave one, and returns, per variant of the n rungs that
+// lists one, the number of audio frames its gap left out. The kill comes
+// right after rung 0's keyframe at K reaches the hub, and the other
+// encoders run on their own threads, so a rung whose keyframe at K the
+// kill beat has no frame in the segment at K, which closes uncut at the
+// epoch change: R-B8 leaves it out of that segment, and its variant lists
+// a gap there. So a gap is only in epoch 1's last segment, never of rung
+// 0, the anchor, and the gap's TS, never served, would have held that
+// segment's audio, which rung 0's TS holds: epoch 1's last audio frames.
+func respawnGapAudio(t *testing.T, snap live.Snapshot, n int) map[int]int {
+	t.Helper()
+	out := map[int]int{}
+	for i, seg := range snap.Segments {
+		for r := range n {
+			tr := transcode.PresentationTrack(r)
+			if slices.ContainsFunc(seg.VariantTS, func(v live.VariantTS) bool { return v.Track == tr }) {
+				continue
+			}
+			require.NotZero(t, r, "segment %d: rung 0, the anchor, lists a gap", seg.Seq)
+			require.Less(t, i+1, len(snap.Segments), "segment %d: a gap in the last segment", seg.Seq)
+			require.True(t, seg.Epoch == 1 && snap.Segments[i+1].Epoch == 2,
+				"segment %d (epoch %d): rung %d lists a gap away from the respawn", seg.Seq, seg.Epoch, r)
+			out[r] = tsAudioFrames(t, seg, transcode.PresentationTrack(0))
+		}
+	}
+	return out
+}
+
+// assertCompleteABRGaps is assertCompleteABR for a presentation whose TS
+// variants may list a gap at the end of epoch 1 (respawnGapAudio):
+// hls-fmp4 and dash, and the hls-ts video, as assertCompleteABR; the hls-ts
+// audio of variant i (in variant order) is the written audio but for
+// epoch 1's last gapped[i] frames.
+func assertCompleteABRGaps(t *testing.T, caps map[string]conform.Capture, written []media.Frame, gapped map[int]int) {
+	t.Helper()
+	isAudio := func(f media.Frame) bool { return f.Kind() == media.KindAudio }
+	video := slices.DeleteFunc(slices.Clone(written), isAudio)
+	wv, _ := byTrack(video)
+	var audio []media.Frame
+	for _, f := range written {
+		if isAudio(f) {
+			audio = append(audio, f)
+		}
+	}
+	require.NotEmpty(t, audio)
+	slices.SortStableFunc(audio, func(a, b media.Frame) int {
+		return cmp.Or(cmp.Compare(a.Epoch, b.Epoch), cmp.Compare(a.DTS, b.DTS))
+	})
+	end1 := slices.IndexFunc(audio, func(f media.Frame) bool { return f.Epoch > 1 })
+	require.Positive(t, end1, "epoch 1 has audio, and epoch 2")
+	for _, f := range abrFormats {
+		c, ok := caps[f.name]
+		if !ok {
+			continue
+		}
+		if f.name != "hls-ts" {
+			assertCompleteABR(t, map[string]conform.Capture{f.name: c}, written)
+			continue
+		}
+		cv := c
+		cv.Frames = slices.DeleteFunc(slices.Clone(c.Frames), isAudio)
+		assertCompleteABR(t, map[string]conform.Capture{f.name: cv}, video)
+		_, ca := byTrack(c.Frames)
+		ctracks := sortedKeys(ca)
+		if !assert.Len(t, ctracks, len(wv), "hls-ts: one audio capture per variant") {
+			continue
+		}
+		for i, tr := range ctracks {
+			k := gapped[i]
+			require.LessOrEqual(t, k, end1, "variant %d", i)
+			want := slices.Delete(slices.Clone(audio), end1-k, end1)
+			assert.Equal(t, shapes(want), shapes(ca[tr]), "hls-ts: variant %d's audio (capture track %d), less %d under its gap", i, tr, k)
+		}
+	}
 }
 
 // tsAudioFrames counts the audio frames of segment seg's TS variant of
