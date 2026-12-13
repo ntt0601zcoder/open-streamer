@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,25 +160,54 @@ func wholeIn(script, msg string) bool {
 	}
 }
 
-// releaseQuoteRE is a quote in backquotes of a whole "release: " line.
-var releaseQuoteRE = regexp.MustCompile("`release: ([^`]*)`")
+var (
+	fenceRE      = regexp.MustCompile("(?s)```.*?```")
+	backquotedRE = regexp.MustCompile("`([^`]+)`")
+)
 
-// TestReleasingQuotesWhole: every `release: …` quote of README "Releasing" is a whole message of docMessages, so a
-// shortened or altered copy of a message fails too; "release: …" stands for any line.
-func TestReleasingQuotesWhole(t *testing.T) {
-	known := map[string]bool{"…": true}
+// commandPrefixes start the backquoted commands of README "Releasing", which are not messages.
+var commandPrefixes = []string{"gh ", "git ", "go ", "make ", "openstreamer ", "plan.sh ", "sha256sum "}
+
+// TestReleasingQuotesKnown: every backquoted span of README "Releasing" of three words or more that is not a
+// command is a known message (with or without "release: ") or a fragment of one, and a span with ": " is a whole
+// message, so a shortened or altered copy of a message fails too; "…" stands for any text, and `release: …` for
+// any line.
+func TestReleasingQuotesKnown(t *testing.T) {
+	known := make([]string, 0, len(docMessages))
 	for _, m := range docMessages {
-		known[asDoc(m.msg)] = true
+		known = append(known, asDoc(m.msg))
 	}
-	quotes := releaseQuoteRE.FindAllStringSubmatch(flat(releasing(t)), -1)
-	if len(quotes) == 0 {
-		t.Fatalf("README \"Releasing\" quotes no release: line")
-	}
-	for _, q := range quotes {
-		if !known[q[1]] {
-			t.Errorf("README \"Releasing\" quotes %q, which no script prints", q[0])
+	spans := backquotedRE.FindAllStringSubmatch(fenceRE.ReplaceAllString(flat(releasing(t)), ""), -1)
+	checked := 0
+	for _, sp := range spans {
+		q := strings.TrimPrefix(sp[1], "release: ")
+		if q == "…" || len(strings.Fields(q)) < 3 || slices.ContainsFunc(commandPrefixes, func(p string) bool {
+			return strings.HasPrefix(q, p)
+		}) {
+			continue
+		}
+		checked++
+		whole := strings.Contains(q, ": ") || strings.HasPrefix(sp[1], "release: ")
+		if !slices.ContainsFunc(known, func(m string) bool { return quotes(m, q, whole) }) {
+			t.Errorf("README \"Releasing\" quotes %q, which is not a whole message of a script or a fragment of one", sp[0])
 		}
 	}
+	if checked == 0 {
+		t.Fatalf("README \"Releasing\" quotes no message")
+	}
+}
+
+// quotes reports whether q, where "…" stands for any text, is msg (whole) or a part of it (not whole).
+func quotes(msg, q string, whole bool) bool {
+	parts := strings.Split(q, "…")
+	for i, p := range parts {
+		parts[i] = regexp.QuoteMeta(p)
+	}
+	re := strings.Join(parts, ".+")
+	if whole {
+		re = "^" + re + "$"
+	}
+	return regexp.MustCompile(re).MatchString(msg)
 }
 
 // TestReleasingSteps: the steps the user follows, in order.
@@ -191,6 +221,7 @@ func TestReleasingSteps(t *testing.T) {
 		"4. About 45 to 70 minutes later",
 		"as a pre-release with",
 		`5. Try it with the console it embeds.`,
+		"promote the console first if its release is still a pre-release, then the server",
 		`clear "Set as a pre-release", tick "Set as the latest release"`,
 		"6. A bad candidate: Delete the release",
 	}
@@ -219,6 +250,8 @@ func TestReleasingNever(t *testing.T) {
 		"Never pass `--cleanup-tag`",
 		"`[skip ci]`",
 		"Do not re-run an old release run while another is queued",
+		"By policy no job edits, promotes or deletes a published release",
+		"`publish` deletes only the drafts of its own tag",
 	} {
 		if !strings.Contains(text, s) {
 			t.Errorf("README \"Releasing\" lacks %q", s)
@@ -248,6 +281,14 @@ func TestReleasingNamesJobs(t *testing.T) {
 		}
 		if s := fmt.Sprintf(path, name); !strings.Contains(text, s) {
 			t.Errorf("README \"Releasing\" lacks %q", s)
+		}
+	}
+	for f, pair := range map[string][2]string{
+		"release-gate.yml": {"sh scripts/release/plan.sh --pr", "`release-gate` (`plan.sh --pr`)"},
+		"release.yml":      {"workflow_dispatch:", "(`gh workflow run release.yml --ref rebuild`)"},
+	} {
+		if !strings.Contains(readText(t, workflowsDir+"/"+f), pair[0]) || !strings.Contains(text, pair[1]) {
+			t.Errorf("%s lacks %q or README \"Releasing\" lacks %q", f, pair[0], pair[1])
 		}
 	}
 	if !strings.Contains(text, "a rehearsal: it publishes nothing") {
@@ -287,6 +328,18 @@ func TestReleasingTables(t *testing.T) {
 		if !strings.Contains(text, s) {
 			t.Errorf("README \"Releasing\" lacks %q", s)
 		}
+	}
+}
+
+// TestReleasingWhen: the flow starts once PR #53 merges v2 into main, after M6r and M6c and before M7 (the
+// user's decision Q2 of 2026-12-13).
+func TestReleasingWhen(t *testing.T) {
+	text := flat(releasing(t))
+	if !strings.Contains(text, "This is how the server is released once v2 is merged into `main` (PR #53, after M6r and M6c).") {
+		t.Errorf("README \"Releasing\" does not say the flow starts once PR #53 merges v2 into main")
+	}
+	if strings.Contains(text, "M7") {
+		t.Errorf("README \"Releasing\" still ties the flow to M7")
 	}
 }
 
@@ -349,28 +402,47 @@ func TestClaudeReleases(t *testing.T) {
 	for _, s := range []string{
 		"`VERSION`", "merge of `main` into `release`", "`scripts/release/plan.sh`", "`publish.sh`",
 		"`shared.test.sh`", "Never push a `v*` tag by hand", "no workflow job edits or promotes a release",
+		"`publish` creates, and deletes only the drafts of its own tag first",
 	} {
 		if !strings.Contains(para, s) {
 			t.Errorf("CLAUDE.md's Releases paragraph lacks %q", s)
 		}
 	}
+	for name := range loadWorkflow(t, "release.yml").jobs(t) {
+		if !strings.Contains(para, "`"+name+"`") {
+			t.Errorf("CLAUDE.md's Releases paragraph does not name release.yml's job %s", name)
+		}
+	}
 }
 
-// TestRebuildPlanM6r: the milestone table has M6r after M6b, and M7 waits for the server's first release.
+// TestRebuildPlanM6r: the milestone table has M6r after M6b; the server's first release follows PR #53's merge
+// into main, after M6r and M6c and before M7, and M7 soaks that pre-release before Task 18 promotes it (the
+// user's decision Q2 of 2026-12-13).
 func TestRebuildPlanM6r(t *testing.T) {
 	plan := readText(t, rebuildPlanPath)
 	m6b := strings.Index(plan, "\n| M6b (")
 	m6r := strings.Index(plan, "\n| M6r ([plan](superpowers/plans/2026-12-08-m6r-release-flow.md)")
 	if m6b < 0 || m6r < 0 || m6r < m6b {
-		t.Errorf("REBUILD_PLAN.md's milestone table has no M6r row after M6b")
+		t.Fatalf("REBUILD_PLAN.md's milestone table has no M6r row after M6b")
 	}
 	m7 := strings.Index(plan, "\n| M7 |")
 	if m7 < 0 {
 		t.Fatalf("REBUILD_PLAN.md has no M7 row")
 	}
-	row, _, _ := strings.Cut(plan[m7+1:], "\n")
-	if !strings.Contains(row, "then the server's `v2.0.0` is cut by the release flow and promoted (M6r plan, Tasks 16 to 18)") {
-		t.Errorf("the M7 row does not wait for the server's first release")
+	row := func(at int) string { r, _, _ := strings.Cut(plan[at+1:], "\n"); return r }
+	for _, c := range []struct{ where, text, want string }{
+		{"the M6r row", row(m6r), "The server's own first release follows PR #53's merge of v2 into `main`, after M6r and M6c and before M7: Tasks 16 and 17 cut its `v2.0.0` pre-release, which M7 soaks, and Task 18 promotes it"},
+		{"the M7 row", row(m7), "run the server's `v2.0.0` pre-release, cut by the release flow once PR #53 has merged v2 into `main` (M6r plan, Tasks 16 and 17), for 7 days with no S1 or S2 finding; then it is promoted (M6r plan, Task 18)"},
+		{"REBUILD_PLAN.md", flat(plan), "- R-RL1: scope and the exit criterion, five points; the server's own release is cut once PR #53 has merged v2 into `main`, before M7 (Tasks 16 and 17), and promoted after M7's soak (Task 18)."},
+	} {
+		if !strings.Contains(c.text, c.want) {
+			t.Errorf("%s lacks %q", c.where, c.want)
+		}
+	}
+	for _, old := range []string{"carried into M7", "so they run in M7", "then v2 is merged to `main`"} {
+		if strings.Contains(flat(plan), old) {
+			t.Errorf("REBUILD_PLAN.md still says %q, from before the user's decision Q2", old)
+		}
 	}
 	if !strings.Contains(plan, "\nM6r, the release flow\n") {
 		t.Errorf("REBUILD_PLAN.md has no section \"M6r, the release flow\"")

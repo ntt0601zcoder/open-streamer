@@ -2993,7 +2993,8 @@ token.
 
 ### Releasing
 
-This is how the server is released once v2 is merged into `main` (M7).
+This is how the server is released once v2 is merged into `main` (PR #53,
+after M6r and M6c).
 Until then `main` holds v1, and the repository has no `release` branch.
 The console repository releases the same way; its README says how.
 
@@ -3118,7 +3119,7 @@ Every refusal is a line `release: …` in the failed job's log.
 | A file is missing after publication | It cannot happen silently: `build` and `publish` both compare the files with the expected list first. If it happens, withdraw the candidate and release the next PATCH. With immutable releases on, GitHub refuses any upload after publication anyway. |
 | A candidate is bad | Delete the release (Delete in the Releases page, or `gh release delete vX.Y.Z --yes`) and **keep the tag**. Fix it on `main` and release the next PATCH. Never move or re-create a tag. Never pass `--cleanup-tag`: the ruleset "release tags" refuses the tag's deletion, so the call deletes the release and then fails. A later re-run of that release's run fails in `publish` with `tagged at this commit but has no release`. Once immutable releases are on, the number is burned on GitHub too: the tag of a deleted immutable release can never be used again. |
 | The server is promoted before the console | Nothing prevents it. Promote the console. |
-| "Latest" did not move on promotion | Edit the release and tick "Set as the latest release". `Promoted` fails with `Latest is …: edit the release, tick "Set as the latest release", then run this again` after retrying for about 25 seconds; then run it again: Actions → Promoted → Run workflow, with the tag. |
+| "Latest" did not move on promotion | Edit the release and tick "Set as the latest release". `Promoted` fails with `vX.Y.Z is promoted but Latest is …: edit the release, tick "Set as the latest release", then run this again` after retrying for about 25 seconds; then run it again: Actions → Promoted → Run workflow, with the tag. |
 | The promotion started no `Promoted` run | Actions → Promoted → Run workflow, with the tag. |
 | A hotfix | Fix it on `main`, bump the PATCH, and release. What is half done on `main` ships with it or is reverted first. |
 | An old release run is re-run while a newer run waits | The re-run takes the waiting place and the newer run is cancelled. Do not re-run an old release run while another is queued. If it happened: when no release run is going, use "Re-run all jobs" on the cancelled run. |
@@ -3157,8 +3158,9 @@ request's test merge commit. A pull request into `release` runs it alone,
 never `ci.yml`, which runs on pull requests into `main` and `rebuild`.
 `.github/workflows/promoted.yml` (Promoted) runs its job `check`
 (`scripts/release/promoted.sh`) when a release is promoted, or by hand with
-a tag. By policy no job edits, promotes or deletes a release: promotion is
-the user's act.
+a tag. By policy no job edits, promotes or deletes a published release:
+`publish` deletes only the drafts of its own tag, just before it creates,
+and promotion is the user's act.
 
 Actions → Release → Run workflow is a rehearsal: it publishes nothing.
 `plan` checks the version and the console lock, `ci` and `build` run as in
