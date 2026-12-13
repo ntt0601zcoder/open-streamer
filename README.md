@@ -3160,7 +3160,8 @@ request's test merge commit. A pull request into `release` runs it alone,
 never `ci.yml`, which runs on pull requests into `main` and `rebuild`.
 `.github/workflows/promoted.yml` (Promoted) runs its job `check`
 (`scripts/release/promoted.sh`) when a release is promoted, or by hand with
-a tag. By policy no job edits, promotes or deletes a published release:
+a tag, then its job `docs`, which publishes the docs of every promoted
+release (`.github/workflows/docs.yml`). By policy no job edits, promotes or deletes a published release:
 `publish` deletes only the drafts of its own tag, just before it creates,
 and promotion is the user's act.
 

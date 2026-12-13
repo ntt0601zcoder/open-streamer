@@ -40,3 +40,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: sh scripts/release/promoted.sh >> "$GITHUB_OUTPUT"
+
+  docs:
+    needs: check
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
