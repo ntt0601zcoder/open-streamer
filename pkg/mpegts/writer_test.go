@@ -537,3 +537,48 @@ func TestWriterDiscontinuityIndicator(t *testing.T) {
 		}
 	}
 }
+
+// TestWriterPCROnly: WritePCR writes one packet on the PCR PID with an
+// adaptation field only, the PCR and, when asked, discontinuity_indicator;
+// its continuity_counter repeats the PID's last one (15 before the PID's
+// first packet), so the stream reads back without a continuity error.
+func TestWriterPCROnly(t *testing.T) {
+	var buf bytes.Buffer
+	w := newTestWriter(t, &buf)
+	require.NoError(t, w.WriteTables())
+	require.NoError(t, w.WritePCR(tVideo, 1000, false))
+	require.NoError(t, w.WritePES(tVideo, []byte{1, 2, 3}, PESOptions{PTS: 90000, PCR: 2000}))
+	require.NoError(t, w.WritePES(tAudio, []byte{4, 5}, PESOptions{PTS: 90000, PCR: -1}))
+	require.NoError(t, w.WritePCR(tVideo, ts33Mask+1+3000, true))
+	require.NoError(t, w.WritePCR(tVideo, 4000, false))
+	require.NoError(t, w.WritePES(tVideo, []byte{6}, PESOptions{PTS: 99000, PCR: -1}))
+	raw := buf.Bytes()
+	require.Zero(t, len(raw)%PacketSize)
+
+	type pcrPacket struct {
+		cc   uint8
+		pcr  int64
+		disc bool
+	}
+	var only []pcrPacket
+	for i, p := range wPackets(t, raw) {
+		if p.PID != tVideo || p.HasPayload {
+			continue
+		}
+		b := raw[i*PacketSize : (i+1)*PacketSize]
+		assert.Equal(t, byte(0x20), b[3]&0x30, "adaptation field only")
+		assert.Equal(t, byte(183), b[4], "the adaptation field fills the packet")
+		assert.False(t, p.PUSI)
+		only = append(only, pcrPacket{p.CC, p.PCR, p.Discontinuity})
+	}
+	assert.Equal(t, []pcrPacket{{15, 1000, false}, {0, 3000, true}, {0, 4000, false}}, only)
+
+	pes, _, st := wDemux(t, raw)
+	require.Len(t, pes, 3)
+	assert.Zero(t, st.CCErrors+st.PESErrors+st.Reader.Resyncs+st.Reader.Errored)
+
+	assert.Error(t, w.WritePCR(tAudio, 0, false), "not the PCR PID")
+	assert.Error(t, NewWriter(&buf).WritePCR(tVideo, 0, false), "no program")
+	fw := newTestWriter(t, failWriter{})
+	assert.Error(t, fw.WritePCR(tVideo, 0, false))
+}
