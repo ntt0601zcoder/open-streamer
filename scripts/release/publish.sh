@@ -153,7 +153,7 @@ done
 
 # P3. The hashes, and each other file named once in SHA256SUMS.
 others=$(release_assets "$tag" | grep -vx SHA256SUMS)
-named=$(sed 's/^[0-9a-f]\{64\}  //' "$dist/SHA256SUMS" | sort)
+named=$(sed 's/^[0-9a-f]\{64\}  //' "$dist/SHA256SUMS" 2>/dev/null | sort)
 if ! (cd "$dist" && sha256sum -c SHA256SUMS) >/dev/null 2>&1 || [ "$named" != "$others" ]; then
 	fail 'an asset does not match SHA256SUMS'
 fi

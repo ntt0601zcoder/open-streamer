@@ -297,6 +297,19 @@ printf '%s\n' "$first" >>"$T/rel/dist/SHA256SUMS"
 pub
 wantc sums-twice 1 "$SUMS" ''
 
+# SHA256SUMS that cannot be read: only the release: line, never the
+# reader's own message (it names the file's path).
+ROW=sums-unreadable
+stage
+chmod 000 "$T/rel/dist/SHA256SUMS"
+if [ -r "$T/rel/dist/SHA256SUMS" ]; then
+	ok 'sums-unreadable (skipped: root reads a 000 file)'
+else
+	pub
+	wantc sums-unreadable 1 "$SUMS" ''
+fi
+chmod 0600 "$T/rel/dist/SHA256SUMS"
+
 # Only regular files are assets: a directory or a symbolic link with the
 # right name is refused before anything reads it.
 ROW=sums-dir
