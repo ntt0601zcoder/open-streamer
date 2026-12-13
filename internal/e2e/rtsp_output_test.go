@@ -56,15 +56,16 @@ func kindEpochs(frames []media.Frame, k media.Kind) []uint32 {
 }
 
 // resumesAtKeys checks the frames of a player that lost frames on the way,
-// perhaps the hub's last ones too: a subscriber still skipping when the hub
-// closes gets no keyframe to resume at, so its capture can end before the
-// hub's. The capture is aligned to the hub's frames at the session's start
-// keyframe, the one hub video keyframe whose DTS, taken as the session's
-// base, makes every video frame a hub video frame (by PTS) and every audio
-// frame a hub audio frame within one tick. Under that base each video
-// frame has its hub frame's key flag, the frames are in decode order, the
-// first is a keyframe and the first after every gap is a keyframe. It
-// returns the number of gaps.
+// perhaps the hub's last ones too. Every video frame is a hub video frame
+// (by PTS, one offset over the session: tsOffset, without DTS) with the hub
+// frame's key flag, in decode order; the first is a keyframe whose DTS is
+// the session's base (the offset), and the first after every gap is a
+// keyframe. Every audio frame is a hub audio frame within one tick. The
+// player's last video frame is in the hub's last two GOPs
+// (requireNearEnd): a subscriber still skipping at the hub's last keyframe
+// gets no keyframe to resume at, so the capture can end before the hub's,
+// but a player that stops receiving earlier fails. It returns the number
+// of gaps.
 func resumesAtKeys(t *testing.T, hubFrames, got []media.Frame) (jumps int) {
 	t.Helper()
 	hv, _ := byKind(hubFrames, media.KindVideo)
@@ -74,6 +75,22 @@ func resumesAtKeys(t *testing.T, hubFrames, got []media.Frame) (jumps int) {
 	for i, f := range hv {
 		at[f.PTS] = i
 	}
+	base := tsOffset(t, hv, gv, at, false)
+	prev := -1
+	for i, f := range gv {
+		j := at[f.PTS+base]
+		switch {
+		case i == 0:
+			require.Equal(t, hv[j].DTS, base, "the session's base is its first keyframe's DTS")
+		case j != prev+1:
+			require.Greater(t, j, prev, "video %d in decode order", i)
+			require.True(t, hv[j].Key, "the first frame after a gap is a keyframe (hub video %d after %d)", j, prev)
+			jumps++
+		}
+		prev = j
+	}
+	requireNearEnd(t, hv, prev, "player")
+	t.Logf("the player's last video frame is hub video %d of %d", prev, len(hv))
 	ha, _ := byKind(hubFrames, media.KindAudio)
 	pts := make([]int64, 0, len(ha))
 	for _, f := range ha {
@@ -81,44 +98,10 @@ func resumesAtKeys(t *testing.T, hubFrames, got []media.Frame) (jumps int) {
 	}
 	slices.Sort(pts)
 	ga, _ := byKind(got, media.KindAudio)
-	isAudio := func(p int64) bool {
+	for i, f := range ga {
+		p := f.PTS + base
 		n, _ := slices.BinarySearch(pts, p-1)
-		return n < len(pts) && pts[n] <= p+1
-	}
-	fits := func(base int64) bool {
-		for _, f := range gv {
-			if _, ok := at[f.PTS+base]; !ok {
-				return false
-			}
-		}
-		for _, f := range ga {
-			if !isAudio(f.PTS + base) {
-				return false
-			}
-		}
-		return true
-	}
-	var starts []int
-	for i, f := range hv {
-		if f.Key && fits(f.DTS) {
-			starts = append(starts, i)
-		}
-	}
-	require.Len(t, starts, 1, "hub keyframes the session can have started on")
-	base := hv[starts[0]].DTS
-	prev := -1
-	for i, f := range gv {
-		j := at[f.PTS+base]
-		require.Equal(t, hv[j].Key, f.Key, "video %d key", i)
-		switch {
-		case i == 0:
-			require.Equal(t, starts[0], j, "the first frame is the start keyframe")
-		case j != prev+1:
-			require.Greater(t, j, prev, "video %d in decode order", i)
-			require.True(t, hv[j].Key, "the first frame after a gap is a keyframe (hub video %d after %d)", j, prev)
-			jumps++
-		}
-		prev = j
+		require.True(t, n < len(pts) && pts[n] <= p+1, "audio %d (PTS %d) is a hub audio frame within one tick", i, p)
 	}
 	return jumps
 }
@@ -380,10 +363,10 @@ func codecChange(t *testing.T, r *pipelineRun, o *rtspOut, capCh <-chan capResul
 // GOP plus 64 frames and small socket buffers. The proxy's 4 KiB receive
 // buffer keeps the throttled player slower than the stream after the pause
 // too, so it can lose frames again at any point, the hub's last ones
-// included (it may still be skipping when the hub closes). The throttled
-// player loses frames: rtspplay counts the resyncs, and its frames, mapped
-// back to the hub's at its start keyframe, resume at a keyframe after every
-// gap; ReadRTSP reads it clean, in one capture epoch (the parameter sets
+// included (it may still be skipping at the hub's last keyframe). The
+// throttled player loses frames: rtspplay counts the resyncs, and its
+// frames, mapped back to the hub's at its start keyframe, resume at a
+// keyframe after every gap and reach the hub's last two GOPs; ReadRTSP reads it clean, in one capture epoch (the parameter sets
 // did not change) and with no RTP packet missing (dropped frames consume
 // no sequence numbers). The normal player receives exactly the hub's
 // frames.
