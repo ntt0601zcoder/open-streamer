@@ -126,8 +126,9 @@ Some tests set variables for child processes of their own, and you never set the
 `internal/e2e` holds the tests that run whole streams and whole servers, often against real peers.
 Its files and tests are named by the feature they test, such as `transcode_test.go` and `TestTranscodeMatrix`, never by a milestone.
 Shared helpers live in files whose names start with `helpers_`, such as `helpers_server_test.go`.
-Three tests enforce this.
-`TestNamingFiles` refuses a milestone in a file name, a GOOS or GOARCH suffix, and a build line other than `unix` or `!unix`.
+Three tests enforce the naming.
+`TestNamingFiles` refuses a milestone in a file name and a GOOS or GOARCH suffix.
+It allows one build line only: `//go:build unix` in a file named `*_unix_test.go`, `//go:build !unix` in one named `*_other_test.go`, and each of those names needs its line.
 `TestNamingNoMilestoneIdentifiers` refuses a milestone in an identifier.
 `TestNamingRefsExist` refuses a test name in a workflow, the `Makefile` or a script that is neither a test nor the prefix of one.
 
