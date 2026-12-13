@@ -3469,8 +3469,9 @@ Items accepted for later, not yet placed in a milestone:
   its head (M6t final review), and once in M6t's first head run of the
   whole suite. That run also failed `TestTranscodeMatrix/t120/slow-consumer`
   (a reader that did not start at a keyframe), which passed alone, in the
-  second head run and in 8 runs of the final review. Both predate M6t; the
-  cause of the first is not yet known.
+  second head run and in 8 runs of the final review. Neither comes from
+  M6t, whose code is token-identical; the cause of the first is not yet
+  known.
 - ~~**`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
   M2a): about 1–2 % under parallel race load (7 of 320), before and after the
   arm fix; `stepTo` (failback_test.go) syncs with `Run` only by waiting for
