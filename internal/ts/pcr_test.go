@@ -821,3 +821,109 @@ func TestMuxPCREpochJump(t *testing.T) {
 		})
 	}
 }
+
+// inputSwitch returns c's frames as a source writes them with its audio lag
+// behind its video (see audioAhead), cut by an input switch: the frames up
+// to the video frame of DTS v, the audio up to v included, which comes
+// after that video frame when lag is positive; then nothing for hole ticks;
+// then the frames from DTS v plus hole on.
+func inputSwitch(c muxClip, lag, v, hole int64) []media.Frame {
+	var before, after []media.Frame
+	for _, f := range audioAhead(c, -lag, true) {
+		switch {
+		case f.DTS <= v:
+			before = append(before, f)
+		case f.DTS >= v+hole:
+			after = append(after, f)
+		}
+	}
+	return append(before, after...)
+}
+
+// TestMuxPCRAcrossInputSwitch replays an input switch on a live stream (the
+// CI failure of TestLiveEditInputs): the old input's video stops, its audio,
+// written 200 ms behind the video, runs on for 200 ms below the video's last
+// PCR, so no PCR-only packet comes, and the new input's video comes after a
+// hole of 160 ms (or 1 s). The audio flowed, so the video's PCR steps 100 ms
+// past the last one and catches up with its own DTS plus pcrOffset, as
+// after an audio-only stretch. With the audio in DTS order nothing flows in
+// the hole and the step of 160 ms is taken whole; a hole longer than
+// 100 ms plus pcrMaxLag is taken whole too.
+func TestMuxPCRAcrossInputSwitch(t *testing.T) {
+	c := loadClip(t, "h264_aac.ts", 0)
+	v := byTrack(c.frames, 0)
+	last := v[50].DTS
+	for _, tc := range []struct {
+		name      string
+		lag, hole int64
+		whole     bool // the step to the new video is its own PCR
+	}{
+		{"audio 200 ms behind, 160 ms hole", 18000, 14400, false},
+		{"audio 300 ms behind, 400 ms hole", 27000, 36000, false},
+		{"audio in DTS order, 160 ms hole", 0, 14400, true},
+		{"audio 200 ms behind, 1 s hole", 18000, 90000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := inputSwitch(c, tc.lag, last, tc.hole)
+			data := muxAll(t, c.tracks, frames)
+			pkts := pcrPackets(t, data)
+			resume := slices.IndexFunc(pkts, func(p mpegts.Packet) bool { return p.PCR > last+pcrOffset })
+			require.Positive(t, resume)
+			assert.Equal(t, last+pcrOffset, pkts[resume-1].PCR, "the old video's last PCR is the last before the hole")
+			step := pkts[resume].PCR - pkts[resume-1].PCR
+			if tc.whole {
+				assert.Equal(t, tc.hole, step, "the step is the video's own")
+				return
+			}
+			assert.Equal(t, int64(pcrMaxGap), step, "the new video's PCR steps 100 ms")
+			vf := byTrack(frames, 0)
+			n := slices.IndexFunc(vf, func(f media.Frame) bool { return f.DTS >= last+tc.hole })
+			k := resume
+			for ; k < len(pkts) && pkts[k].PCR < vf[n].DTS+pcrOffset; k++ {
+				assert.True(t, pkts[k].HasPayload, "pcr %d: a video PES", k)
+			}
+			require.Less(t, k, len(pkts), "caught up")
+			checkPCRFlow(t, data, frames)
+		})
+	}
+}
+
+// TestMuxPCRLowFrameRateAudioBehind: video at 5 frames a second with its
+// audio written 300 ms behind it gets no PCR-only packet (the audio stays
+// below the last PCR). Once the audio runs on more than 100 ms between two
+// video frames, the later frame's PCR steps 100 ms, and every frame after
+// it keeps that lag of 100 ms instead of adding to it: each PCR is its
+// frame's DTS plus pcrOffset, then that less 100 ms.
+func TestMuxPCRLowFrameRateAudioBehind(t *testing.T) {
+	c := loadClip(t, "h264_aac.ts", 0)
+	var frames []media.Frame
+	n := 0
+	for _, f := range audioAhead(c, -27000, true) {
+		if f.Track == 0 {
+			if n++; (n-1)%5 != 0 {
+				continue
+			}
+		}
+		frames = append(frames, f)
+	}
+	last := len(frames) - 1
+	for frames[last].Track != 0 {
+		last--
+	}
+	frames = frames[:last+1]
+	pkts := pcrPackets(t, muxAll(t, c.tracks, frames))
+	v := byTrack(frames, 0)
+	require.Len(t, pkts, len(v), "a PCR on every video PES and nowhere else")
+	held := -1
+	for i, p := range pkts {
+		if p.PCR != v[i].DTS+pcrOffset {
+			held = i
+			break
+		}
+	}
+	require.Positive(t, held, "a PCR held back")
+	assert.Less(t, held, 5, "within the first second")
+	for i := held; i < len(pkts); i++ {
+		assert.Equal(t, v[i].DTS+pcrOffset-pcrMaxGap, pkts[i].PCR, "pcr %d: 100 ms behind its own", i)
+	}
+}

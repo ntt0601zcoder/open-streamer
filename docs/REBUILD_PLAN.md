@@ -3488,7 +3488,12 @@ Items accepted for later, not yet placed in a milestone:
   flow, and conform's `ts-pcr-interval` judges the HTTP-TS and SRT streams
   it reads, not HLS TS segments, between PCRs and from PCR to PES. Without a
   clock, audio written D behind the video holds the PCR for about D when
-  the video stops.)
+  the video stops. Landed, then reverted: CI's `TestLiveEditInputs/httpts`
+  and `/srt` saw a 160 ms PCR step at the input switch, where the old
+  input's audio ran on 200 ms below the video's last PCR before the hole.
+  The video's PCR now steps 100 ms there and catches up, as after an
+  audio-only stretch; a hole of more than 400 ms after such audio is
+  still one step.)
 - **PAT and PMT during a silent PCR PID track** (`internal/ts/mux.go`,
   found in the R-F2 review). Tables are written only before PCR PID frames
   (on video keyframes, or every 100 ms when the PCR PID is audio), so an A/V

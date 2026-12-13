@@ -2,9 +2,11 @@ package conform
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"testing/iotest"
 
@@ -386,4 +388,54 @@ func TestReadTSPCRInterval(t *testing.T) {
 			assert.Equal(t, []string{RuleTSPCRInterval}, rules(c.Violations), "%v", c.Violations)
 		})
 	}
+}
+
+// TestReadTSPCRAcrossInputSwitch: our muxer's output of an input switch on
+// a live stream (the CI failure of TestLiveEditInputs) passes
+// RuleTSPCRInterval. The old input's audio, written 200 ms behind its video,
+// runs on for 200 ms after the video's last frame, then nothing comes for
+// 160 ms until the new input's video: the PCR steps at most 100 ms.
+func TestReadTSPCRAcrossInputSwitch(t *testing.T) {
+	const lag, hole = 18000, 14400
+	clip := streamClip(t, "h264_aac.ts")
+	var tracks []*media.TrackConfig
+	var video []int64
+	for _, f := range clip {
+		for len(tracks) <= f.Track {
+			tracks = append(tracks, nil)
+		}
+		if f.Config != nil && tracks[f.Track] == nil {
+			tracks[f.Track] = f.Config
+		}
+		if f.Kind() == media.KindVideo {
+			video = append(video, f.DTS)
+		}
+	}
+	slices.Sort(video)
+	last := video[50]
+	at := func(f media.Frame) int64 {
+		if f.Kind() == media.KindVideo {
+			return f.DTS
+		}
+		return f.DTS + lag
+	}
+	ordered := slices.Clone(clip)
+	slices.SortStableFunc(ordered, func(a, b media.Frame) int {
+		return cmp.Or(cmp.Compare(at(a), at(b)), cmp.Compare(a.Track, b.Track))
+	})
+	first := slices.IndexFunc(ordered, func(f media.Frame) bool { return f.Kind() == media.KindVideo })
+	var before, after []media.Frame
+	for _, f := range ordered[first:] {
+		switch {
+		case f.DTS <= last:
+			before = append(before, f)
+		case f.DTS >= last+hole:
+			after = append(after, f)
+		}
+	}
+	frames := append(before, after...)
+	c, err := checkTS(context.Background(), bytes.NewReader(muxTSWith(t, tracks, frames, true)), ReadOptions{}, false, func(err error) error { return err })
+	require.NoError(t, err)
+	assert.Empty(t, c.Violations)
+	assert.Len(t, c.Frames, len(frames))
 }

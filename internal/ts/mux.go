@@ -62,7 +62,7 @@ type Muxer struct {
 	ownDTS int64
 	// pcrRefs maps each other track to its reference for PCR-only
 	// packets: its first frame's DTS since the last PCR PID frame, or since
-	// the time base began, and the PCR then.
+	// the time base began, and the PCR then; and its largest DTS since.
 	pcrRefs map[int]pcrRef
 	// prevDTS maps each other track to its last frame's DTS in the current
 	// time base: a DTS more than the 0.7 s lead below it starts a new one.
@@ -84,8 +84,9 @@ type Muxer struct {
 	buf     []byte
 }
 
-// pcrRef pairs a frame's DTS with the PCR in force when it was written.
-type pcrRef struct{ dts, pcr int64 }
+// pcrRef pairs a frame's DTS with the PCR in force when it was written; top
+// is the largest DTS of its track since.
+type pcrRef struct{ dts, pcr, top int64 }
 
 // NewMuxer returns a Muxer writing to w. tracks is indexed by Frame.Track; a
 // nil entry is a track that is not in the output.
@@ -251,10 +252,17 @@ func (m *Muxer) WriteTables() error {
 // writes none. A PCR PID frame whose own PCR is more than 100 ms past the
 // last one carries the last one plus 100 ms instead when the last one came
 // in a PCR-only packet, or with the PID's previous frame less than 100 ms
-// earlier by DTS, as long as that leaves it at most pcrMaxLag below its own:
-// the PCR catches up in steps of 100 ms rather than jumping when the video
-// comes back further ahead of the audio than it left. A longer jump, as
-// after a gap in which nothing flowed, is taken whole.
+// earlier by DTS, or with that frame's own PCR while another track's frames
+// ran on more than 100 ms by DTS since it, as long as that leaves it at most
+// pcrMaxLag below its own: the PCR catches up in steps of 100 ms rather than
+// jumping when the video comes back further ahead of the audio than it left,
+// or after a hole that audio written behind the video ran into, as at an
+// input switch (the old input's audio runs on below the video's last PCR,
+// then nothing comes until the new input's video). A longer jump, as after a
+// gap in which nothing flowed, is taken whole; so is one whose previous
+// frame's PCR is already held below its own, so that video further apart
+// than 100 ms with audio written behind it keeps one lag rather than adding
+// to it at every frame.
 func (m *Muxer) WriteFrame(f media.Frame) error {
 	if f.Track < 0 || f.Track >= len(m.tracks) || m.tracks[f.Track] == nil {
 		return fmt.Errorf("ts: mux: track %d is not configured", f.Track)
@@ -316,7 +324,7 @@ func (m *Muxer) framePCR(dts int64) (int64, bool) {
 			pcr = m.lastPCR
 		default:
 			step := int64(pcrMaxStep)
-			if m.ownPCR {
+			if m.ownPCR && (!m.othersRan() || m.lastPCR < m.ownDTS+pcrOffset) {
 				step = max(step, dts-m.ownDTS)
 			}
 			if limit := m.lastPCR + step; pcr > limit && pcr-limit <= pcrMaxLag {
@@ -331,6 +339,18 @@ func (m *Muxer) framePCR(dts int64) (int64, bool) {
 	m.ownPCR, m.ownDTS = true, dts
 	clear(m.pcrRefs)
 	return pcr, newBase
+}
+
+// othersRan reports whether another track's frames ran on more than 100 ms
+// by DTS since the last PCR PID frame (since the time base began when there
+// was none).
+func (m *Muxer) othersRan() bool {
+	for _, r := range m.pcrRefs {
+		if r.top-r.dts > pcrMaxStep {
+			return true
+		}
+	}
+	return false
 }
 
 // fillPCR writes a PCR-only packet on the PCR PID before a frame of track,
@@ -352,9 +372,11 @@ func (m *Muxer) fillPCR(track int, dts int64) error {
 	if m.havePCR && !newBase {
 		ref, ok := m.pcrRefs[track]
 		if !ok {
-			m.pcrRefs[track] = pcrRef{dts: dts, pcr: m.lastPCR}
+			m.pcrRefs[track] = pcrRef{dts: dts, pcr: m.lastPCR, top: dts}
 			return nil
 		}
+		ref.top = max(ref.top, dts)
+		m.pcrRefs[track] = ref
 		if pcr = min(ref.pcr+dts-ref.dts, pcr); pcr-m.lastPCR < pcrFill {
 			return nil
 		}
@@ -367,7 +389,7 @@ func (m *Muxer) fillPCR(track int, dts int64) error {
 	if !m.havePCR || newBase {
 		clear(m.pcrRefs)
 		clear(m.prevDTS)
-		m.pcrRefs[track] = pcrRef{dts: dts, pcr: pcr}
+		m.pcrRefs[track] = pcrRef{dts: dts, pcr: pcr, top: dts}
 		m.prevDTS[track] = dts
 	}
 	m.havePCR, m.lastPCR, m.ownPCR = true, pcr, false
