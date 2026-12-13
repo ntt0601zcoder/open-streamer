@@ -2220,7 +2220,7 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
   - **A failed Pages deploy is re-run with the dispatch, never with "Re-run failed jobs".** In the trial a deploy failed (`No artifacts named "github-pages" were found`), and its "Re-run failed jobs" failed again with `Multiple artifacts named "github-pages" were unexpectedly found`, the first attempt's artifact (that is `actions/deploy-pages@v5`'s behaviour, facts §Item 12). M6c's procedure says: Actions → Promoted → Run workflow with the tag (`gh workflow run promoted.yml -f tag=vX.Y.Z`), which starts a new run with fresh artifacts.
   - `docs/contribute/release.md` (M6c Task 21) takes over README "Releasing" (R-RL15), and `releases/unreleased.md` is renamed in the bump PR. M6c may add `docs/releases/<tag>.md` as a refusal to the server's `repo.sh` (`release_checks`).
 - **M6t (the e2e refactor).** Nothing: `internal/release` is not under `internal/e2e`. `ci.yml` gains four small edits (the `vet` step of Task 9; `workflow_call`, `coverage`'s `if` and the pins of the two transcoder jobs in Task 10) that M6t's renames do not touch.
-- **M7 (the cut-over).** Merging PR #53 opens Tasks 16 to 18. After it, `rebuild` can be deleted only once Task 16 Step 3's pull request is merged in the console.
+- **M7 (the cut-over).** Merging PR #53 (after M6r and M6c, before M7; Q2) opens Tasks 16 to 18; Task 18 follows M7's soak. After it, `rebuild` can be deleted only once Task 16 Step 3's pull request is merged in the console.
 
 ---
 
