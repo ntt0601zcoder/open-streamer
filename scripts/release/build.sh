@@ -168,6 +168,9 @@ mkdir -p -- "$out/dist" "$out/notes" 2>/dev/null ||
 	fail 'OUT/dist and OUT/notes cannot be made'
 dist=$(CDPATH='' cd -- "$out/dist" 2>/dev/null && pwd) ||
 	fail 'OUT/dist cannot be entered'
+# mkdir -p and cd succeed on a directory that exists but cannot be written;
+# the later writes' messages (archives.sh's, the notes' redirection) name it.
+[ -w "$out/dist" ] && [ -w "$out/notes" ] || fail 'OUT/dist and OUT/notes cannot be written'
 SOURCE_DATE_EPOCH=$epoch sh "$here/archives.sh" "$tag" "$stage" "$dist" || exit 1
 
 if [ "$amd64_host" = 1 ]; then
