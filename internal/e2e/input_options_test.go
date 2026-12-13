@@ -273,12 +273,12 @@ func TestInputOptionsProgram(t *testing.T) {
 	taps := map[int]*hubRecorder{}
 	for _, n := range []int{202, 101} {
 		name := fmt.Sprintf("p%d", n)
-		putCreated(t, m, spec.Stream{
+		m.createStream(t, spec.Stream{
 			Name: name, Inputs: []spec.Input{optUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HTTPTS: true},
 		})
 		taps[n] = m.tap(t, name)
 	}
-	putCreated(t, m, spec.Stream{
+	m.createStream(t, spec.Stream{
 		Name:    "p7",
 		Inputs:  []spec.Input{optUDP(ports[7], spec.Input{Program: 7}), {URL: fixtureSource(t)}},
 		Outputs: &spec.Outputs{HTTPTS: true},
@@ -363,7 +363,7 @@ func TestInputOptionsPIDs(t *testing.T) {
 		Inputs:  []spec.Input{optUDP(port, spec.Input{Program: 101, PIDs: []int{optVideo101}})},
 		Outputs: &spec.Outputs{HLS: true},
 	}
-	putCreated(t, m, sp)
+	m.createStream(t, sp)
 	tap := m.tap(t, "pids")
 	waitBound(t, port)
 	data := optMPTS(t)
@@ -440,7 +440,7 @@ func TestInputOptionsFFmpeg(t *testing.T) {
 	taps := map[int]*hubRecorder{}
 	for _, n := range []int{202, 101} {
 		name := fmt.Sprintf("p%d", n)
-		putCreated(t, m, spec.Stream{
+		m.createStream(t, spec.Stream{
 			Name: name, Inputs: []spec.Input{optUDP(ports[n], spec.Input{Program: n})}, Outputs: &spec.Outputs{HLS: true},
 		})
 		taps[n] = m.tap(t, name)
@@ -601,7 +601,7 @@ func headerServer(t *testing.T) *optHeaders {
 	t.Helper()
 	clip := fxClip(t, testpeer.Require(t, "ffmpeg"))
 	m := debugServer(t)
-	putCreated(t, m, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: clip}}, Outputs: &spec.Outputs{HLS: true, HTTPTS: true}})
+	m.createStream(t, spec.Stream{Name: "src", Inputs: []spec.Input{{URL: clip}}, Outputs: &spec.Outputs{HLS: true, HTTPTS: true}})
 	m.listed(t, "src", 2)
 	o := newOrigin(t, m.addrs.HTTP)
 	h := &optHeaders{
@@ -612,9 +612,9 @@ func headerServer(t *testing.T) *optHeaders {
 	require.Equal(t, m.url(stream.OutHLS, "src"), "http://"+m.addrs.HTTP+"/live/src"+hlsPath, "the HLS path")
 	require.Equal(t, m.url(stream.OutHTTPTS, "src"), "http://"+m.addrs.HTTP+"/live/src"+tsPath, "the HTTP-TS path")
 	auth := map[string]string{"Authorization": optSecret1}
-	putCreated(t, m, optPull("hls", h.hlsURL, auth))
-	putCreated(t, m, optPull("ts", h.tsURL, auth))
-	putCreated(t, m, optPull("nohdr", h.hlsURL+"?anon=1", nil))
+	m.createStream(t, optPull("hls", h.hlsURL, auth))
+	m.createStream(t, optPull("ts", h.tsURL, auth))
+	m.createStream(t, optPull("nohdr", h.hlsURL+"?anon=1", nil))
 	return h
 }
 
@@ -869,7 +869,7 @@ func TestInputOptionsNoHeaderLeak(t *testing.T) {
 	m := h.m
 	optWriteOnly(t, h)
 
-	putCreated(t, m, optPull("wrong", h.hlsURL, map[string]string{"Authorization": optWrong}))
+	m.createStream(t, optPull("wrong", h.hlsURL, map[string]string{"Authorization": optWrong}))
 	var st stream.Status
 	pollUntil(t, serverWait, func() bool {
 		st = m.status(t, "wrong")
@@ -1001,8 +1001,8 @@ func TestInputOptionsTimeout(t *testing.T) {
 		Outputs: &spec.Outputs{HTTPTS: true},
 	}
 	created := time.Now()
-	putCreated(t, m, slow)
-	putCreated(t, m, dflt)
+	m.createStream(t, slow)
+	m.createStream(t, dflt)
 	tap := m.tap(t, "slow")
 	for _, name := range []string{"slow", "dflt"} {
 		var st stream.Status
@@ -1059,7 +1059,7 @@ func TestInputOptionsFrozen(t *testing.T) {
 	t.Parallel()
 	m := serverWithStreams(t, "")
 	bare := spec.Stream{Name: "frozen", Inputs: []spec.Input{{URL: fixtureSource(t)}}, Outputs: &spec.Outputs{HTTPTS: true}}
-	putCreated(t, m, bare)
+	m.createStream(t, bare)
 	_, body, etag := optGet(t, m, "frozen")
 	require.NotEmpty(t, etag)
 	file := m.fileText(t)

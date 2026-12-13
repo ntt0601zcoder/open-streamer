@@ -489,7 +489,7 @@ func srtpSRTCP(t *testing.T, m *tlsHarness, reason string) float64 {
 // of 0 also says that no ffmpeg session was set up over UDP. Budget 120 s.
 func TestSRTPFFmpeg(t *testing.T) {
 	t.Parallel()
-	defer scenarioBudget(t, time.Now(), 120*time.Second)
+	defer testBudget(t, time.Now(), 120*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp", "tls", "tcp")
 	ffprobe := testpeer.Require(t, "ffprobe", "tls", "tcp", "udp")
 	m := srtpServer(t, false)
@@ -612,7 +612,7 @@ func srtpHLS(name, input string) spec.Stream {
 // plays, as at M5c1. Budget 90 s.
 func TestSRTPPull(t *testing.T) {
 	t.Parallel()
-	defer scenarioBudget(t, time.Now(), 90*time.Second)
+	defer testBudget(t, time.Now(), 90*time.Second)
 	src := fixtureSource(t)
 	cam := spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{RTSP: true}}
 
@@ -783,7 +783,7 @@ func plainRR(ssrc uint32) []byte {
 // (P1). Budget 90 s.
 func TestSRTPNoKeysLeak(t *testing.T) {
 	t.Parallel()
-	defer scenarioBudget(t, time.Now(), 90*time.Second)
+	defer testBudget(t, time.Now(), 90*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "tls", "tcp")
 	m := srtpServer(t, true)
 	m.createStream(t, spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: fixtureSource(t)}}, Outputs: &spec.Outputs{RTSP: true}})

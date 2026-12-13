@@ -70,7 +70,7 @@ func TestLiveEditInputs(t *testing.T) {
 	require.NotEqual(t, a, b, "two clips, two URLs")
 	m := serverWithStreams(t, "")
 	cam := allOutputsSpec("cam", a)
-	putCreated(t, m, cam)
+	m.createStream(t, cam)
 
 	// No segmented reader: assertSegmented needs a whole inner epoch of
 	// a looping source. The playlist poller and the two samplers hold HLS
@@ -155,7 +155,7 @@ func TestLiveEditInputsLadder(t *testing.T) {
 	a, b := fxClip(t, ffmpeg), fxClip(t, ffmpeg)
 	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
 	cam := srvLadder(a, 180)
-	putCreated(t, m, cam)
+	m.createStream(t, cam)
 	m.running(t, "cam")
 	tap := m.tap(t, "cam_180")
 	pollUntil(t, serverWait, func() bool { return editVideo(tap) > 0 }, "cam_180 has video")
@@ -357,7 +357,7 @@ func TestLiveEditAssets(t *testing.T) {
 	viewer := m.as(viewerUser, viewerPW)
 	cam := srvLadder(fxClip(t, ffmpeg), 180, 120)
 	cam.Transcode.Watermark = &spec.Watermark{Text: "M5B1"}
-	putCreated(t, m, cam)
+	m.createStream(t, cam)
 	first := m.running(t, "cam")
 	rungs := []*editRung{
 		{name: "cam_180", tap: m.tap(t, "cam_180"), ffmpeg: ffmpeg, seen: -1},
@@ -556,8 +556,8 @@ func TestLiveEditNoFallback(t *testing.T) {
 		Outputs: &spec.Outputs{HTTPTS: true},
 	}
 	other := spec.Stream{Name: "other", Inputs: []spec.Input{{URL: fxClip(t, ffmpeg)}}, Outputs: &spec.Outputs{HTTPTS: true}}
-	putCreated(t, m, cam)
-	putCreated(t, m, other)
+	m.createStream(t, cam)
+	m.createStream(t, other)
 	m.running(t, "cam")
 	source := m.tap(t, "cam")
 	served := []string{"cam_hi", "cam_lo"}
