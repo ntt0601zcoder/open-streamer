@@ -171,6 +171,14 @@ dist=$(CDPATH='' cd -- "$out/dist" 2>/dev/null && pwd) ||
 # mkdir -p and cd succeed on a directory that exists but cannot be written;
 # the later writes' messages (archives.sh's, the notes' redirection) name it.
 [ -w "$out/dist" ] && [ -w "$out/notes" ] || fail 'OUT/dist and OUT/notes cannot be written'
+# The shell's message for a NOTES.md that cannot be made names the path
+# (OUT/notes cannot be entered; NOTES.md is read-only or a directory), so
+# it is made here with that message dropped. true, not ":": dash exits
+# with status 2 on a failed redirection of a special built-in.
+true 2>/dev/null >"$out/notes/NOTES.md" || fail 'OUT/notes/NOTES.md cannot be written'
+# A dist that can be written but not read would be refused later as one
+# that holds something that is not a file.
+[ -r "$out/dist" ] || fail 'OUT/dist cannot be read'
 SOURCE_DATE_EPOCH=$epoch sh "$here/archives.sh" "$tag" "$stage" "$dist" || exit 1
 
 if [ "$amd64_host" = 1 ]; then
@@ -190,7 +198,8 @@ if [ "$amd64_host" = 1 ]; then
 fi
 
 # A SHA256SUMS of an earlier run would be hashed into the new one.
-rm -f -- "${dist:?}/SHA256SUMS"
+rm -f -- "${dist:?}/SHA256SUMS" 2>/dev/null ||
+	fail 'SHA256SUMS cannot be written: OUT/dist holds something that is not a file'
 (cd "$dist" && sha256sum -- * >SHA256SUMS) 2>/dev/null ||
 	fail 'SHA256SUMS cannot be written: OUT/dist holds something that is not a file'
 

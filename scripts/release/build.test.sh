@@ -802,6 +802,23 @@ else
 fi
 chmod 0700 "$T/out/dist"
 
+# refused NAME TEXT: the row NAME wants exit 1, every platform built, TEXT
+# alone after the host's note, no host path, nothing left in TMPDIR, and
+# OUT/dist still empty: OUT is judged before archives.sh runs.
+refused() {
+	want "$1" 1 "$OKS" "$(with_note "$2")"
+	case "$OUT$ERR" in
+	*"$T"*) bad "$1-no-path" "[$OUT] [$ERR]" ;;
+	*) ok "$1-no-path" ;;
+	esac
+	tmp_clean "$1-clean"
+	if [ -z "$(ls -A "$T/out/dist")" ]; then
+		ok "$1-dist-empty"
+	else
+		bad "$1-dist-empty" "[$(ls -A "$T/out/dist")]"
+	fi
+}
+
 # An OUT/dist or OUT/notes that exists but cannot be written: mkdir -p and
 # cd succeed on it, so the refusal comes before archives.sh's or the notes'
 # writes, whose messages name the path.
@@ -810,17 +827,82 @@ for d in dist notes; do
 	mkdir -p "$T/out/dist" "$T/out/notes"
 	chmod 0500 "$T/out/$d"
 	if [ -w "$T/out/$d" ]; then
+		chmod 0700 "$T/out/$d"
 		ok "build-$d-unwritable (skipped: root writes to a 0500 directory)"
 	else
 		build v2.0.1 "$T/out" "$T/b"
-		want "build-$d-unwritable" 1 "$OKS" "$(with_note 'release: OUT/dist and OUT/notes cannot be written')"
-		case "$OUT$ERR" in
-		*"$T"*) bad "build-$d-unwritable-no-path" "[$OUT] [$ERR]" ;;
-		*) ok "build-$d-unwritable-no-path" ;;
-		esac
-		tmp_clean "build-$d-unwritable-clean"
+		chmod 0700 "$T/out/$d"
+		refused "build-$d-unwritable" 'release: OUT/dist and OUT/notes cannot be written'
 	fi
-	chmod 0700 "$T/out/$d"
+done
+
+# A NOTES.md that cannot be made in an OUT/notes that can be written:
+# OUT/notes cannot be entered, or NOTES.md is read-only or a directory. The
+# shell's message for the notes' redirection names the path.
+build_dir
+mkdir -p "$T/out/dist" "$T/out/notes"
+chmod 0200 "$T/out/notes"
+if (cd "$T/out/notes") 2>/dev/null; then
+	chmod 0700 "$T/out/notes"
+	ok 'build-notes-unenterable (skipped: root enters a 0200 directory)'
+else
+	build v2.0.1 "$T/out" "$T/b"
+	chmod 0700 "$T/out/notes"
+	refused build-notes-unenterable 'release: OUT/notes/NOTES.md cannot be written'
+fi
+build_dir
+mkdir -p "$T/out/dist" "$T/out/notes"
+echo old >"$T/out/notes/NOTES.md"
+chmod 0444 "$T/out/notes/NOTES.md"
+if [ -w "$T/out/notes/NOTES.md" ]; then
+	ok 'build-notes-readonly (skipped: root writes to a 0444 file)'
+else
+	build v2.0.1 "$T/out" "$T/b"
+	refused build-notes-readonly 'release: OUT/notes/NOTES.md cannot be written'
+fi
+build_dir
+mkdir -p "$T/out/dist" "$T/out/notes/NOTES.md"
+build v2.0.1 "$T/out" "$T/b"
+refused build-notes-dir 'release: OUT/notes/NOTES.md cannot be written'
+
+# An OUT/dist that can be written and entered but not read: its list
+# cannot be taken.
+build_dir
+mkdir -p "$T/out/dist"
+chmod 0300 "$T/out/dist"
+if [ -r "$T/out/dist" ]; then
+	chmod 0700 "$T/out/dist"
+	ok 'build-dist-unreadable (skipped: root reads a 0300 directory)'
+else
+	build v2.0.1 "$T/out" "$T/b"
+	chmod 0700 "$T/out/dist"
+	refused build-dist-unreadable 'release: OUT/dist cannot be read'
+fi
+
+# A SHA256SUMS that is a directory: rm's own message names the path.
+build_dir
+mkdir -p "$T/out/dist/SHA256SUMS"
+build v2.0.1 "$T/out" "$T/b"
+want build-sums-dir 1 "$OKS" "$(with_note 'release: SHA256SUMS cannot be written: OUT/dist holds something that is not a file')"
+tmp_clean build-sums-dir-clean
+
+# An archive's name already in OUT/dist: a read-only file is replaced, a
+# directory is refused. Neither rm's message nor the shell's for gzip's
+# redirection is shown: they name the path.
+build_dir
+mkdir -p "$T/out/dist"
+echo old >"$T/out/dist/open-streamer-v2.0.1-linux-amd64.tar.gz"
+chmod 0444 "$T/out/dist/open-streamer-v2.0.1-linux-amd64.tar.gz"
+build v2.0.1 "$T/out" "$T/b"
+sums=$(cat "$T/out/dist/SHA256SUMS" 2>/dev/null) || sums=''
+want build-archive-readonly 0 "$OKS$nl$sums" "$host_note"
+tmp_clean build-archive-readonly-clean
+for row in 'linux-amd64|tar.gz' 'windows-amd64|zip'; do
+	build_dir
+	mkdir -p "$T/out/dist/open-streamer-v2.0.1-${row%|*}.${row#*|}"
+	build v2.0.1 "$T/out" "$T/b"
+	want "build-archive-dir-${row#*|}" 1 "$OKS" "$(with_note "release: the archive of ${row%|*} cannot be written")"
+	tmp_clean "build-archive-dir-${row#*|}-clean"
 done
 
 # A list with a platform the expected list does not hold: release_assets is

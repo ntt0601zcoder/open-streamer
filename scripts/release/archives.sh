@@ -89,21 +89,26 @@ for name in $names; do
 
 	if [ -f "$work/$top/openstreamer.exe" ]; then
 		file=$dist/$top.zip
-		# zip would update an older archive in place.
-		rm -f -- "${file:?}"
+		# zip would update an older archive in place. rm's own message names
+		# the path (a directory of that name).
+		rm -f -- "${file:?}" 2>/dev/null || fail "the archive of $name cannot be written"
 		(cd "$work" && find "$top" -type f -print) >"$work/zip.list" || fail "the archive of $name cannot be written"
 		sort -o "$work/zip.list" "$work/zip.list"
 		(cd "$work" && TZ=UTC zip -X -D -q -@ "$file" <"$work/zip.list") >/dev/null 2>&1 ||
 			fail "the archive of $name cannot be written"
 	else
 		file=$dist/$top.tar.gz
+		# A read-only file of that name is replaced; a directory is refused.
+		# Neither rm's message nor the shell's for the redirection, which
+		# is opened after stderr goes to /dev/null, names the path.
+		rm -f -- "${file:?}" 2>/dev/null || fail "the archive of $name cannot be written"
 		# A pipe hides tar's status: each side leaves a mark when it fails.
 		rm -f -- "$work/failed"
 		{
 			tar --format=ustar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
 				-C "$work" -cf - "$top" 2>/dev/null || : >"$work/failed"
 		} | {
-			gzip -n -9 >"$file" 2>/dev/null || : >"$work/failed"
+			gzip -n -9 2>/dev/null >"$file" || : >"$work/failed"
 		}
 		[ ! -e "$work/failed" ] || fail "the archive of $name cannot be written"
 	fi
