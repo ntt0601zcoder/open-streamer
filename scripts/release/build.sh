@@ -163,8 +163,11 @@ else
 	note "not a linux/amd64 host: openstreamer's version and the archive's ostranscoder are not checked"
 fi
 
-mkdir -p -- "$out/dist" "$out/notes"
-dist=$(CDPATH='' cd -- "$out/dist" && pwd)
+# Neither mkdir's nor cd's own message is shown: they name the path.
+mkdir -p -- "$out/dist" "$out/notes" 2>/dev/null ||
+	fail 'OUT/dist and OUT/notes cannot be made'
+dist=$(CDPATH='' cd -- "$out/dist" 2>/dev/null && pwd) ||
+	fail 'OUT/dist cannot be entered'
 SOURCE_DATE_EPOCH=$epoch sh "$here/archives.sh" "$tag" "$stage" "$dist" || exit 1
 
 if [ "$amd64_host" = 1 ]; then

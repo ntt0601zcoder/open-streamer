@@ -777,6 +777,31 @@ mkdir -p "$T/out/dist/stray"
 build v2.0.1 "$T/out" "$T/b"
 want build-extra-dir 1 - "$(with_note 'release: SHA256SUMS cannot be written: OUT/dist holds something that is not a file')"
 
+# An OUT that cannot be made, or an OUT/dist that cannot be entered: only
+# the release: line, never mkdir's or cd's own message (they name the path).
+build_dir
+mkdir -p "$T/ro"
+chmod 0500 "$T/ro"
+if [ -w "$T/ro" ]; then
+	ok 'build-out-unwritable (skipped: root writes to a 0500 directory)'
+else
+	build v2.0.1 "$T/ro/out" "$T/b"
+	want build-out-unwritable 1 "$OKS" "$(with_note 'release: OUT/dist and OUT/notes cannot be made')"
+	tmp_clean build-out-unwritable-clean
+fi
+chmod 0700 "$T/ro"
+build_dir
+mkdir -p "$T/out/dist"
+chmod 000 "$T/out/dist"
+if (cd "$T/out/dist") 2>/dev/null; then
+	ok 'build-dist-unsearchable (skipped: root enters a 000 directory)'
+else
+	build v2.0.1 "$T/out" "$T/b"
+	want build-dist-unsearchable 1 "$OKS" "$(with_note 'release: OUT/dist cannot be entered')"
+	tmp_clean build-dist-unsearchable-clean
+fi
+chmod 0700 "$T/out/dist"
+
 # A list with a platform the expected list does not hold: release_assets is
 # the judge. A missing archive (archives.sh never writes one) is shown the
 # same way; here a stray archive name.
@@ -813,7 +838,7 @@ ok windows-amd64' 'release: darwin-arm64 does not build: run CGO_ENABLED=0 GOOS=
 release: linux-armv6 does not build: run CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build ./cmd/openstreamer
 release: these platforms do not build: darwin-arm64 linux-armv6'
 check build-go-fails-all-tried "$([ "$(go_log | wc -l | tr -d ' ')" = 5 ] && echo 0 || echo 1)" "[$(go_log)]"
-check build-go-fails-nothing-built "$([ -z "$(ls -A "$T/out/dist" 2>/dev/null)" ] && echo 0 || echo 1)" "[$(ls -A "$T/out/dist")]"
+check build-go-fails-nothing-built "$([ -z "$(ls -A "$T/out/dist" 2>/dev/null)" ] && echo 0 || echo 1)" "[$(ls -A "$T/out/dist" 2>/dev/null)]"
 tmp_clean build-go-fails-clean
 
 if is_host_amd64; then
