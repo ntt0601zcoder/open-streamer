@@ -10,23 +10,41 @@ import (
 
 // RuleTSPCRInterval names the rule that a TS stream read by ReadTS (HTTP-TS
 // or SRT) carries a PCR at least every 100 ms while its media flows
-// (ISO/IEC 13818-1 2.7.2; ruling R-F2). With no clock but the stream's own
-// it is judged by the decoder delay bound of 2.4.2.6, no data more than 1 s
-// in the decoder's buffers: a PES packet whose DTS (its PTS when it has
-// none) is more than 1.1 s past the last PCR before it, on any PID, arrived
-// more than 100 ms after that PCR. Before the stream's first PCR, the first
-// PES packet stands for it: a PES more than 1.1 s past that one arrived more
-// than 100 ms after it with no PCR between. Each PCR, with or without
-// discontinuity_indicator, is the new reference, and timestamps compare
-// modulo 2^33; a PES before its reference is not judged. A stream that stops
-// and resumes keeps the rule as long as a PCR comes first; one whose PCR PID
-// track goes silent while another track flows (an A/V to audio-only
-// failover, before R-F2) breaks it about 0.4 s into the stretch at our
-// muxer's 0.7 s lead. At most two violations are reported, one for each
-// reference, with the count, the first PID and the largest excess.
+// (ISO/IEC 13818-1 2.7.2; ruling R-F2). It is judged two ways.
+//
+// Between PCRs: each PCR without discontinuity_indicator must be at or
+// after the PCR before it, whatever their PID (our outputs carry one
+// program): a PCR below the one before it, which no new time base explains,
+// breaks the rule. A PCR more than 100 ms (9000 ticks) past the one before
+// it breaks the rule when the media ran on meanwhile: the PES packets of one
+// PID between the two span more than 100 ms of that PID's timestamps. The
+// stream alone cannot tell a sender that held its PCR back from one that had
+// nothing to send, so a step across a gap in the media (an input switch
+// that leaves 100 ms or more with no frame, frames more than 100 ms apart)
+// is not judged; the ruling asks for the PCR while a track flows.
+//
+// Between a PCR and the PES packets after it, for PCRs that stop while PES
+// go on: with no clock but the stream's own, by the decoder delay bound of
+// 2.4.2.6, no data more than 1 s in the decoder's buffers, a PES packet
+// whose DTS (its PTS when it has none) is more than 1.1 s past the last PCR
+// before it, on any PID, arrived more than 100 ms after that PCR. Before the
+// stream's first PCR, the first PES packet stands for it: a PES more than
+// 1.1 s past that one arrived more than 100 ms after it with no PCR
+// between. Each PCR, with or without discontinuity_indicator, is the new
+// reference; a PES before its reference is not judged. A stream whose PCR
+// PID track goes silent while another track flows (an A/V to audio-only
+// failover, before R-F2) breaks this about 0.4 s into the stretch at our
+// muxer's 0.7 s lead.
+//
+// Timestamps compare modulo 2^33. Packets with transport_error_indicator
+// are not read. At most four violations are reported, one for each kind,
+// with the count, the first PID and the largest excess.
 const RuleTSPCRInterval = "ts-pcr-interval"
 
 const (
+	// pcrMaxInterval is 100 ms in 90 kHz ticks: the longest step from one
+	// PCR to the next.
+	pcrMaxInterval = 9000
 	// pcrMaxPastRef is 1.1 s in 90 kHz ticks: the 1 s delay bound plus
 	// the 100 ms PCR interval.
 	pcrMaxPastRef = 99000
@@ -34,12 +52,11 @@ const (
 	pcrTSMask = 1<<33 - 1
 )
 
-// pcrBreach counts the PES packets that broke RuleTSPCRInterval against one
-// kind of reference.
+// pcrBreach counts the packets that broke RuleTSPCRInterval one way.
 type pcrBreach struct {
 	n        int
 	firstPID uint16
-	most     int64 // the largest DTS − reference, in ticks
+	most     int64 // the largest excess, in ticks
 }
 
 func (b *pcrBreach) add(pid uint16, past int64) {
@@ -63,6 +80,13 @@ type pcrWatch struct {
 	pcrSeen bool
 
 	afterPCR, noPCR pcrBreach
+	// first maps each PID to its first PES timestamp since the last PCR;
+	// ran is the largest span of one PID's timestamps since then.
+	first map[uint16]int64
+	ran   int64
+	// step and back count the PCRs more than pcrMaxInterval past the PCR
+	// before them while the media ran on, and below it.
+	step, back pcrBreach
 }
 
 func (w *pcrWatch) Read(b []byte) (int, error) {
@@ -113,8 +137,7 @@ func (w *pcrWatch) packet(b []byte) {
 			return
 		}
 		if n >= 7 && pl[1]&0x10 != 0 {
-			w.ref = int64(pl[2])<<25 | int64(pl[3])<<17 | int64(pl[4])<<9 | int64(pl[5])<<1 | int64(pl[6])>>7
-			w.haveRef, w.pcrSeen = true, true
+			w.pcr(pid, int64(pl[2])<<25|int64(pl[3])<<17|int64(pl[4])<<9|int64(pl[5])<<1|int64(pl[6])>>7, pl[1]&0x80 != 0)
 		}
 		pl = pl[n+1:]
 	}
@@ -125,6 +148,7 @@ func (w *pcrWatch) packet(b []byte) {
 	if !ok {
 		return
 	}
+	w.run(pid, ts)
 	if !w.haveRef {
 		w.ref, w.haveRef = ts, true
 		return
@@ -137,6 +161,37 @@ func (w *pcrWatch) packet(b []byte) {
 		w.afterPCR.add(pid, past)
 	} else {
 		w.noPCR.add(pid, past)
+	}
+}
+
+// pcr judges a PCR of PID pid against the PCR before it, unless it has
+// discontinuity_indicator, and makes it the reference.
+func (w *pcrWatch) pcr(pid uint16, pcr int64, discontinuity bool) {
+	if w.pcrSeen && !discontinuity {
+		switch d := (pcr - w.ref) & pcrTSMask; {
+		case d >= 1<<32:
+			w.back.add(pid, 1<<33-d)
+		case d > pcrMaxInterval && w.ran > pcrMaxInterval:
+			w.step.add(pid, d)
+		}
+	}
+	w.ref, w.haveRef, w.pcrSeen = pcr, true, true
+	clear(w.first)
+	w.ran = 0
+}
+
+// run takes a PES timestamp of PID pid into the spans since the last PCR.
+func (w *pcrWatch) run(pid uint16, ts int64) {
+	f, ok := w.first[pid]
+	if !ok {
+		if w.first == nil {
+			w.first = map[uint16]int64{}
+		}
+		w.first[pid] = ts
+		return
+	}
+	if d := (ts - f) & pcrTSMask; d < 1<<32 {
+		w.ran = max(w.ran, d)
 	}
 }
 
@@ -167,6 +222,20 @@ func (w *pcrWatch) violations() []Violation {
 		out = append(out, Violation{
 			Rule: RuleTSPCRInterval, Index: -1,
 			Detail: fmt.Sprintf("%d PES packets more than 1.1 s past the stream's first PES with no PCR before them (the first on PID %d, the most %d ms past)",
+				b.n, b.firstPID, b.most/90),
+		})
+	}
+	if b := w.step; b.n > 0 {
+		out = append(out, Violation{
+			Rule: RuleTSPCRInterval, Index: -1,
+			Detail: fmt.Sprintf("%d PCRs more than 100 ms after the PCR before them while one PID's PES ran on more than 100 ms (the first on PID %d, the most %d ms)",
+				b.n, b.firstPID, b.most/90),
+		})
+	}
+	if b := w.back; b.n > 0 {
+		out = append(out, Violation{
+			Rule: RuleTSPCRInterval, Index: -1,
+			Detail: fmt.Sprintf("%d PCRs below the PCR before them (the first on PID %d, the most %d ms below)",
 				b.n, b.firstPID, b.most/90),
 		})
 	}

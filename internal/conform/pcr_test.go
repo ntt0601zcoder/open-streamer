@@ -47,6 +47,23 @@ func (s *pcrStream) pes(dts int64) {
 	require.NoError(s.t, s.w.WritePES(pcrTestPESPID, []byte{1, 2, 3}, mpegts.PESOptions{PTS: dts, PCR: -1}))
 }
 
+// pesOn writes a PES on the PCR PID, without a PCR.
+func (s *pcrStream) pesOn(dts int64) {
+	require.NoError(s.t, s.w.WritePES(pcrTestPCRPID, []byte{1, 2, 3}, mpegts.PESOptions{PTS: dts, PCR: -1}))
+}
+
+// pesDTS writes a PES with a DTS below its PTS.
+func (s *pcrStream) pesDTS(pts, dts int64) {
+	require.NoError(s.t, s.w.WritePES(pcrTestPESPID, []byte{1, 2, 3}, mpegts.PESOptions{PTS: pts, DTS: dts, HasDTS: true, PCR: -1}))
+}
+
+// teiPCR writes a PCR-only packet with transport_error_indicator set.
+func (s *pcrStream) teiPCR(v int64) {
+	n := s.buf.Len()
+	s.pcr(v, false)
+	s.buf.Bytes()[n+1] |= 0x80
+}
+
 // watch runs a pcrWatch over the stream, read one byte at a time.
 func (s *pcrStream) watch(prefix ...byte) []Violation {
 	s.t.Helper()
@@ -56,11 +73,16 @@ func (s *pcrStream) watch(prefix ...byte) []Violation {
 	return w.violations()
 }
 
-// TestPCRWatch: a PES whose DTS is more than 1.1 s past the last PCR breaks
-// RuleTSPCRInterval (by the 1 s decoder delay bound it came more than 100 ms
-// after that PCR); before the first PCR, one more than 1.1 s past the first
-// PES does. Timestamps wrap at 2^33; a PCR, with or without
-// discontinuity_indicator, is the new reference.
+// TestPCRWatch: a PCR below the PCR before it without
+// discontinuity_indicator breaks RuleTSPCRInterval, and so does one more
+// than 100 ms past it while the PES of one PID between them ran on more
+// than 100 ms (a step across a gap in the media is not judged); so does a PES
+// whose DTS is more than 1.1 s past the last PCR (by the 1 s decoder delay
+// bound it came more than 100 ms after that PCR), and before the first PCR
+// one more than 1.1 s past the first PES. Timestamps wrap at 2^33; a PCR,
+// with or without discontinuity_indicator, is the new reference. Packets
+// with transport_error_indicator are not read, nor a sync byte that the
+// next packet's does not confirm.
 func TestPCRWatch(t *testing.T) {
 	const lead = 63000 // our muxer's DTS − PCR, 0.7 s
 	for _, tc := range []struct {
@@ -102,6 +124,104 @@ func TestPCRWatch(t *testing.T) {
 				s.pes(1000 + i*1920)
 			}
 		}, "no PCR before them"},
+		{"PCR every 100 ms", func(s *pcrStream) {
+			for i := range int64(30) {
+				s.pcr(1000+i*9000, false)
+				s.pes(1000 + i*9000 + lead)
+			}
+		}, ""},
+		{"PCR every 400 ms, PES every 20 ms", func(s *pcrStream) {
+			for i := range int64(10) {
+				s.pcr(1000+i*36000, false)
+				for j := range int64(20) {
+					s.pes(1000 + i*36000 + lead + j*1800)
+				}
+			}
+		}, "9 PCRs more than 100 ms after the PCR before them while one PID's PES ran on more than 100 ms (the first on PID 256, the most 400 ms)"},
+		{"PCR and PES every 400 ms", func(s *pcrStream) {
+			// Frames 400 ms apart: nothing flows between them, so the
+			// steps are not judged.
+			for i := range int64(10) {
+				s.pcr(1000+i*36000, false)
+				s.pes(1000 + i*36000 + lead)
+			}
+		}, ""},
+		{"a PCR 100 ms and one tick after the last, PES running on as long", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pes(1000 + lead)
+			s.pes(1000 + lead + 9001)
+			s.pcr(1000+9001, false)
+		}, "1 PCRs more than 100 ms after"},
+		{"PES running on 100 ms exactly", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pes(1000 + lead)
+			s.pes(1000 + lead + 9000)
+			s.pcr(1000+20000, false)
+		}, ""},
+		{"a step across a gap in the media is not judged", func(s *pcrStream) {
+			// An input switch: the last frames before it, then 160 ms
+			// with nothing to send. A burst of 200 ms of audio between
+			// two PCRs 40 ms apart comes first: each PCR starts the run
+			// again.
+			s.pcr(1000-3600, false)
+			s.pes(1000 + lead - 3600)
+			s.pes(1000 + lead - 3600 + 18000)
+			s.pcr(1000, false)
+			s.pesOn(1000 + lead)
+			s.pes(1000 + lead + 3360)
+			s.pcr(1000+14400, false)
+			s.pesOn(1000 + lead + 14400)
+		}, ""},
+		{"the run is measured on each PID", func(s *pcrStream) {
+			// Audio written 300 ms behind the video: 60 ms of each
+			// between the PCRs, 360 ms between all their timestamps.
+			s.pcr(1000, false)
+			s.pesOn(1000 + lead)
+			s.pes(1000 + lead - 27000)
+			s.pesOn(1000 + lead + 5400)
+			s.pes(1000 + lead - 27000 + 5400)
+			s.pcr(1000+14400, false)
+		}, ""},
+		{"a PID going back does not run on", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pes(1000 + lead)
+			s.pes(1000 + lead - 3600)
+			s.pcr(1000+14400, false)
+		}, ""},
+		{"a PID running on more than 100 ms among others", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pesOn(1000 + lead)
+			s.pes(1000 + lead - 27000)
+			s.pes(1000 + lead - 27000 + 9001)
+			s.pcr(1000+14400, false)
+		}, "the most 160 ms"},
+		{"a PCR below the last", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pcr(1000+3600, false)
+			s.pcr(1000+3599, false)
+		}, "1 PCRs below the PCR before them"},
+		{"the same PCR again", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pcr(1000, false)
+		}, ""},
+		{"a step with discontinuity_indicator", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pcr(1000+900000, true)
+			s.pcr(1000, true)
+		}, ""},
+		{"a PES judged by its DTS", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pesDTS(1000+99000+9000, 1000+99000)
+		}, ""},
+		{"a PES past by its DTS", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pesDTS(1000+99000+9000, 1000+99001)
+		}, "PID 257"},
+		{"a packet with transport_error_indicator is not read", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.teiPCR(500000)
+			s.pcr(1000+3600, false)
+		}, ""},
 		{"a discontinuity starts a new time base", func(s *pcrStream) {
 			s.pcr(5000000, false)
 			s.pes(5000000 + lead)
@@ -119,6 +239,16 @@ func TestPCRWatch(t *testing.T) {
 			s.pcr(1<<33-10000, false)
 			s.pes(200000)
 		}, "PID 257"},
+		{"a step across the 2^33 wrap", func(s *pcrStream) {
+			s.pcr(1<<33-1000, false)
+			s.pes(1<<33 - 500)
+			s.pes(9600)
+			s.pcr(9000, false)
+		}, "the most 111 ms"},
+		{"back across the 2^33 wrap", func(s *pcrStream) {
+			s.pcr(1000, false)
+			s.pcr(1<<33-1000, false)
+		}, "the most 22 ms below"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newPCRStream(t)
@@ -134,6 +264,33 @@ func TestPCRWatch(t *testing.T) {
 			assert.Contains(t, v[0].Detail, tc.want)
 		})
 	}
+
+	t.Run("a PCR oscillating by 2 s", func(t *testing.T) {
+		s := newPCRStream(t)
+		for i := range int64(10) {
+			s.pcr(1000+i*3600, false)
+			s.pes(1000 + i*3600 + lead)
+			s.pes(1000 + i*3600 + lead + 18000)
+			s.pcr(1000+i*3600+180000, false)
+		}
+		v := s.watch()
+		require.Len(t, v, 2)
+		assert.Equal(t, []string{RuleTSPCRInterval}, rules(v))
+		assert.Contains(t, v[0].Detail, "10 PCRs more than 100 ms after the PCR before them while one PID's PES ran on more than 100 ms (the first on PID 256, the most 2000 ms)")
+		assert.Contains(t, v[1].Detail, "9 PCRs below the PCR before them (the first on PID 256, the most 1960 ms below)")
+	})
+
+	t.Run("an unconfirmed sync byte", func(t *testing.T) {
+		// A sync byte whose packet the next sync byte does not confirm
+		// starts a PCR-only packet of PCR 5 s that is not one: read, its
+		// PCR would be followed by smaller ones.
+		s := newPCRStream(t)
+		for i := range int64(10) {
+			s.pcr(1000+i*3600, false)
+		}
+		fake := []byte{0x47, 0x01, 0x00, 0x20, 183, 0x10, 450000 >> 25, 450000 >> 17 & 0xFF, 450000 >> 9 & 0xFF, 450000 >> 1 & 0xFF, 0x7E, 0}
+		assert.Empty(t, s.watch(fake...))
+	})
 
 	t.Run("resynchronises after garbage", func(t *testing.T) {
 		s := newPCRStream(t)
