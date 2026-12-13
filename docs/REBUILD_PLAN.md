@@ -3452,8 +3452,11 @@ Items accepted for later, not yet placed in a milestone:
   PID while its track is silent; add a conform PCR-interval rule.~~ (Done on
   `fix/pcr-audio-only`: PCR-only packets on the unchanged PCR PID carry the
   PCR forward by the flowing tracks' elapsed DTS, PCRs never decrease within
-  a time base and come at most 100 ms apart while frames do, and conform's
-  `ts-pcr-interval` judges every TS read, between PCRs and from PCR to PES.)
+  a time base and come at most 100 ms apart while frames up to 60 ms apart
+  flow, and conform's `ts-pcr-interval` judges the HTTP-TS and SRT streams
+  it reads, not HLS TS segments, between PCRs and from PCR to PES. Without a
+  clock, audio written D behind the video holds the PCR for about D when
+  the video stops.)
 - **PAT and PMT during a silent PCR PID track** (`internal/ts/mux.go`,
   found in the R-F2 review). Tables are written only before PCR PID frames
   (on video keyframes, or every 100 ms when the PCR PID is audio), so an A/V

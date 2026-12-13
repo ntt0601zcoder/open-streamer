@@ -130,6 +130,25 @@ func TestPCRWatch(t *testing.T) {
 				s.pes(1000 + i*9000 + lead)
 			}
 		}, ""},
+		// The PES since a PCR run on from the first one, so a PCR gap passes
+		// up to 100 ms plus one PES interval: 120 ms with PES every 20 ms
+		// (a run of 100 ms) passes, 140 ms (a run of 120 ms) does not.
+		{"PCR every 120 ms, PES every 20 ms", func(s *pcrStream) {
+			for i := range int64(10) {
+				s.pcr(1000+i*10800, false)
+				for j := range int64(6) {
+					s.pes(1000 + i*10800 + lead + j*1800)
+				}
+			}
+		}, ""},
+		{"PCR every 140 ms, PES every 20 ms", func(s *pcrStream) {
+			for i := range int64(10) {
+				s.pcr(1000+i*12600, false)
+				for j := range int64(7) {
+					s.pes(1000 + i*12600 + lead + j*1800)
+				}
+			}
+		}, "9 PCRs more than 100 ms after the PCR before them while one PID's PES ran on more than 100 ms (the first on PID 256, the most 140 ms)"},
 		{"PCR every 400 ms, PES every 20 ms", func(s *pcrStream) {
 			for i := range int64(10) {
 				s.pcr(1000+i*36000, false)
