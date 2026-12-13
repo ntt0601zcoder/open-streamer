@@ -3465,7 +3465,7 @@ Items accepted for later, not yet placed in a milestone:
   `TestShotsFromAudioOnlyChild`'s respawn row (M4c, `internal/transcode`)
   compares two paced runs, so it is a flake risk under load; it has not failed
   yet.
-- **`TestAutopublishProtocols` flake** (`internal/e2e`, from M6.5): one
+- ~~**`TestAutopublishProtocols` flake** (`internal/e2e`, from M6.5): one
   RTSP row (cams-rtmp, cams-rtmps or cams-rtsp-udp) fails `probeAV`: ffmpeg
   6.1's ffprobe reports "Invalid data found when processing input" 0.8 to
   0.9 s after the publishers start. In osv2-ci-peers:m4a, with
@@ -3475,7 +3475,24 @@ Items accepted for later, not yet placed in a milestone:
   (a reader that did not start at a keyframe), which passed alone, in the
   second head run and in 8 runs of the final review. Neither comes from
   M6t, whose code was token-identical when it failed; the cause of the
-  first is not yet known.
+  first is not yet known.~~ (Done on `fix/autopublish-protocols-flake`: a
+  test defect, not a product one. The test ran its seven RTSP ffprobes at
+  once, all from 127.0.0.1, and the RTSP listener refuses a connection of
+  an address that already holds 4 not yet playing (pkg/rtsp's
+  `MaxPendingPerIP`, a deliberate cap) by closing it. On a slow machine
+  four probes were still before PLAY when a fifth connected; its OPTIONS
+  was unread when the server closed, so the kernel sent a reset, and
+  ffprobe 6.1 reports the `ECONNRESET` (`ret=-104`) of the OPTIONS reply as
+  "Invalid data found when processing input". Reproduced in
+  osv2-ci-peers:m4a limited to 2 CPUs (4 of 16 failed) and 1.5 CPUs (2 of
+  24); with a refusal marker in `pkg/rtsp` (a scratch change, not
+  committed) each failure matched one refusal at pending 4 for 127.0.0.1,
+  and the 38 passing runs had none. The test now runs at most
+  `apRTSPPlayers` (3, one spare, as `srtpClients`) RTSP players at once:
+  32 of 32 at 1.5 CPUs with no refusal, 16 of 16 at 2 CPUs and 16 of 16 in
+  `make test-ci-peers`' container, all `-race -shuffle=off`, for about
+  0.7 s more per run. `TestTranscodeMatrix/t120/slow-consumer`'s
+  failure is another matter, not looked at here.)
 - ~~**`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
   M2a): about 1–2 % under parallel race load (7 of 320), before and after the
   arm fix; `stepTo` (failback_test.go) syncs with `Run` only by waiting for
