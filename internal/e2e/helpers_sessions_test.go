@@ -32,21 +32,6 @@ import (
 // Play and publish sessions: listing, kicking, signing and the session
 // client.
 
-// apList is GET /api/v1/streams.
-type apList struct {
-	Streams []json.RawMessage    `json:"streams"`
-	Runtime []stream.RuntimeInfo `json:"runtime"`
-}
-
-// runtimeNames are the names of the runtime list.
-func (l apList) runtimeNames() []string {
-	out := make([]string, 0, len(l.Runtime))
-	for _, r := range l.Runtime {
-		out = append(out, r.Name)
-	}
-	return out
-}
-
 const (
 	// sessSecret is the token secret of the scenarios' servers, sessSecret2
 	// the one TestSessionsLiveEdit replaces it with, and sessForeign one no

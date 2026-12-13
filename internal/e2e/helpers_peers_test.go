@@ -25,20 +25,10 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
 // The peer programs: ffmpeg runs and their arguments, MediaMTX, VLC and
 // GStreamer players and their pass rules, free ports and process groups.
-
-// apFLV is the tags of testdata/fixtures/h264_aac.flv.
-var apFLV = sync.OnceValues(func() ([]rtmp.FLVTag, error) {
-	b, err := os.ReadFile(fxFixture("h264_aac.flv"))
-	if err != nil {
-		return nil, err
-	}
-	return rtmp.ReadFLV(bytes.NewReader(b))
-})
 
 var (
 	portsMu sync.Mutex

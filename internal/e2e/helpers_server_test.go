@@ -2106,3 +2106,18 @@ func sendLoop(t *testing.T, port int, data []byte) (stop func()) {
 
 // srvStamp is t in UTC with milliseconds, for a log line.
 func srvStamp(t time.Time) string { return t.UTC().Format("15:04:05.000") }
+
+// apList is GET /api/v1/streams.
+type apList struct {
+	Streams []json.RawMessage    `json:"streams"`
+	Runtime []stream.RuntimeInfo `json:"runtime"`
+}
+
+// runtimeNames are the names of the runtime list.
+func (l apList) runtimeNames() []string {
+	out := make([]string, 0, len(l.Runtime))
+	for _, r := range l.Runtime {
+		out = append(out, r.Name)
+	}
+	return out
+}

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -17,9 +18,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
 // Fixtures, the looped and live clips, and the package's scratch directory.
+
+// apFLV is the tags of testdata/fixtures/h264_aac.flv.
+var apFLV = sync.OnceValues(func() ([]rtmp.FLVTag, error) {
+	b, err := os.ReadFile(fxFixture("h264_aac.flv"))
+	if err != nil {
+		return nil, err
+	}
+	return rtmp.ReadFLV(bytes.NewReader(b))
+})
 
 // liveClip writes h264_aac.ts looped clipPasses times into a temporary file
 // and returns its path. ffmpeg's concat demuxer keeps the timestamps

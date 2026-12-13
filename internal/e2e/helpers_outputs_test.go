@@ -45,8 +45,10 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
 
-// Readers of the RTMP, RTSP, HTTP-TS and SRT outputs, and their comparison
-// with the hub.
+// The RTMP, RTSP, HTTP-TS and SRT outputs served from hubs, their readers
+// and their comparison with the hub, the pusher and the slow proxy, and the
+// output cells that several features run: the HTTP-TS slow consumer, the
+// SRT steady state, and the failover source.
 
 const (
 	// rtmpOutApp is the play app of every scenario: players read live/<name>.
@@ -659,13 +661,13 @@ func waitListed(t *testing.T, p *live.Packager, n int) {
 		"%d segments listed", n)
 }
 
-// hookListener passes every accepted connection to hook.
-type hookListener struct {
+// acceptHookListener passes every accepted connection to hook.
+type acceptHookListener struct {
 	net.Listener
 	hook func(net.Conn)
 }
 
-func (l hookListener) Accept() (net.Conn, error) {
+func (l acceptHookListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err == nil {
 		l.hook(c)
@@ -685,7 +687,7 @@ func serveHTTP(t *testing.T, addr string, hubs map[string]*hub.Hub, packs map[st
 	l, err := new(net.ListenConfig).Listen(context.Background(), "tcp", addr)
 	require.NoError(t, err)
 	if hook != nil {
-		l = hookListener{Listener: l, hook: hook}
+		l = acceptHookListener{Listener: l, hook: hook}
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /live/{stream}/stream.ts", httpts.Handler(func(name string) (*hub.Hub, bool) {
