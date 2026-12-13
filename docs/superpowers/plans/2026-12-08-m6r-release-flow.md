@@ -372,7 +372,7 @@ The console worktree shares the clone's tags, so Task 14 Step 4's deletion of th
 | A maintenance branch | F8 and E§7 row 15: one line of releases. |
 | A personal access token or a GitHub App | The standing rules; the trial showed none is needed (T1a, and T1c refuted). |
 | A tag ruleset that restricts creation | Impossible for the release run on a personal repository (T17 refuted). |
-| Merging PR #53 | M7. |
+| Merging PR #53 | After M6r and M6c, before M7 (Q2). |
 
 ---
 
@@ -428,7 +428,7 @@ Five conditions the spec implies and no task above would otherwise test, most li
 | 6 | 11 [server] docs | 10 |
 | 7 | 12 [both] the cross-repo check, the gates, the two pull requests | 6, 11 |
 | 8 | 13, 14, 15 [console rollout], in order. **M6r's exit is the end of Task 15** (R-RL1) | 12 |
-| 9 | 16, 17, 18 [server rollout], in order. **Run in M7** (R-RL1) | 15, and PR #53 merged |
+| 9 | 16, 17, 18 [server rollout], in order. **Tasks 16 and 17 before M7, Task 18 after its soak** (R-RL1; Q2 option B) | 15, and PR #53 merged |
 
 **Stop points.** Each is a question to the user in Vietnamese, asked by the controller; nothing after it runs before the yes. The numbers are those of the first version of this plan; S4 is folded into S3 and its number is not used again.
 

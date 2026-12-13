@@ -343,6 +343,16 @@ func TestReleasingWhen(t *testing.T) {
 	}
 }
 
+// TestReleasingNoReleaseMayBeDraft: promoted.sh's "has no release" also answers a release that is still a draft,
+// since the workflow's read-only token sees no drafts (trial facts, T7); the README says so where it quotes it.
+func TestReleasingNoReleaseMayBeDraft(t *testing.T) {
+	text := flat(releasing(t))
+	const want = "Given a tag that has no release, or whose release is still a draft (the workflow's token is read-only and sees no drafts), it fails with `release: vX.Y.Z has no release`."
+	if !strings.Contains(text, want) {
+		t.Errorf("README \"Releasing\" lacks %q", want)
+	}
+}
+
 // TestReleasingDevBuildsAndSharedFiles: the development stamp as the Makefile writes it, and the shared files
 // as shared.sha256 lists them.
 func TestReleasingDevBuildsAndSharedFiles(t *testing.T) {
@@ -439,7 +449,13 @@ func TestRebuildPlanM6r(t *testing.T) {
 			t.Errorf("%s lacks %q", c.where, c.want)
 		}
 	}
-	for _, old := range []string{"carried into M7", "so they run in M7", "then v2 is merged to `main`"} {
+	if want := "v1 stays on `main` until PR #53 merges v2 into it, after M6r and M6c; M7 then soaks v2's first pre-release"; !strings.Contains(flat(plan), want) {
+		t.Errorf("REBUILD_PLAN.md's decision lacks %q", want)
+	}
+	for _, old := range []string{
+		"carried into M7", "so they run in M7", "then v2 is merged to `main`",
+		"keeps running until v2 passes the cutover soak (M7); then v2 replaces it",
+	} {
 		if strings.Contains(flat(plan), old) {
 			t.Errorf("REBUILD_PLAN.md still says %q, from before the user's decision Q2", old)
 		}

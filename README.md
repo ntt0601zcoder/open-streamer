@@ -3043,7 +3043,9 @@ pins; PATCH numbers are independent. There are no release candidates (no
    `release: vX.Y.Z is promoted but Latest is vA.B.C: edit the release, tick "Set as the latest release", then run this again`
    (in place of `vA.B.C`, the tag Latest names, `none` or `another tag`).
    To run it again: Actions → Promoted → Run workflow, with the tag. Given a
-   tag that has no release, it fails with `release: vX.Y.Z has no release`.
+   tag that has no release, or whose release is still a draft (the
+   workflow's token is read-only and sees no drafts), it fails with
+   `release: vX.Y.Z has no release`.
 6. A bad candidate: Delete the release (Delete in the Releases page, or
    `gh release delete vX.Y.Z --yes`) and **keep the tag**. Fix it on `main`
    and release the next PATCH. Immutable releases are turned on after the

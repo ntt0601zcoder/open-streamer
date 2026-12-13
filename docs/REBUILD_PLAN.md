@@ -5,8 +5,9 @@ task-level plan under `docs/superpowers/plans/` when it starts. M1 is written:
 [2026-11-10-m1-media-core.md](superpowers/plans/2026-11-10-m1-media-core.md).
 
 **Decision:** v2 is a new codebase. No compatibility with v1's API, config,
-storage layout or internals is kept. v1 stays on `main` and keeps running until
-v2 passes the cutover soak (M7); then v2 replaces it.
+storage layout or internals is kept. v1 stays on `main` until PR #53 merges v2
+into it, after M6r and M6c; M7 then soaks v2's first pre-release, cut by the
+release flow (M6r).
 
 **Why:** the playback defects in v1 (DASH not playing, A/V drift, corrupted
 pictures, failures after failover) come from five properties of its pipeline,
