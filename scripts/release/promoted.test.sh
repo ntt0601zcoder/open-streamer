@@ -260,6 +260,14 @@ fake latest 'nightly/../x'
 prom
 wantr latest-odd 1 '' "release: v2.0.1 is promoted but Latest is another tag: $TICK" 6 '0 0 0 0 0 '
 
+# Latest is compared whole: v2.0.10 begins with v2.0.1 and is not it.
+ROW=latest-prefix
+stage
+fake releases '2 false false v2.0.1'
+fake latest v2.0.10
+prom
+wantr latest-prefix 1 '' "release: v2.0.1 is promoted but Latest is v2.0.10: $TICK" 6 '0 0 0 0 0 '
+
 # Only promoted releases of the final form count as higher: a pre-release,
 # a draft, an rc or another name above TAG does not spare the check.
 ROW=above-not-promoted
