@@ -82,10 +82,11 @@ func wireEnvelope(src []byte) (map[string]int, []string, error) {
 // starting "Number | Message") whose rows are envelope as a set. A row
 // the envelope has not (a stale one), a message without a row, a number
 // or name given twice, and a row whose number or name is not as the code
-// has it are problems.
+// has it are problems. Lines inside a fenced code block are neither
+// version lines nor table rows.
 func wireDocProblems(doc string, version int, envelope map[string]int) []string {
 	var problems []string
-	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	lines := wireUnfenced(strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n"))
 	var versions []string
 	for _, l := range lines {
 		if m := wireVersionRE.FindStringSubmatch(l); m != nil {
@@ -147,6 +148,35 @@ func wireDocProblems(doc string, version int, envelope map[string]int) []string 
 		}
 	}
 	return problems
+}
+
+// wireUnfenced returns lines with every line of a fenced code block,
+// fences included, blanked, so that line numbers stay as on the page. A
+// fence is a line of three or more backticks or tildes, after any
+// indentation; the block ends at a fence of the same character at least
+// as long, or at the end of the page.
+func wireUnfenced(lines []string) []string {
+	out := slices.Clone(lines)
+	open := ""
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		run := ""
+		for _, c := range "`~" {
+			if n := len(t) - len(strings.TrimLeft(t, string(c))); n >= 3 {
+				run = t[:n]
+			}
+		}
+		switch {
+		case open == "" && run != "":
+			open = run
+		case open != "" && run != "" && run[0] == open[0] && len(run) >= len(open) && strings.TrimSpace(t[len(run):]) == "":
+			open = ""
+		case open == "":
+			continue
+		}
+		out[i] = ""
+	}
+	return out
 }
 
 // wireCells splits a table row into its trimmed cells, without the outer
@@ -216,6 +246,9 @@ func TestWireDocProblems(t *testing.T) {
 		{"two versions", version + version + head + hello + configure, []string{"2 lines state the version"}},
 		{"no table", version, []string{"0 message tables", "Hello (field 1) has no row", "Configure (field 2) has no row"}},
 		{"two tables", version + head + hello + "\n" + head + configure, []string{"2 message tables"}},
+		{"a table in a fence", version + head + hello + configure + "\n```text\n" + head + "| 3 | `Frame` | Both | Gone. |\n```\n", nil},
+		{"a version in a fence", version + "~~~~\n" + strings.Replace(version, "3", "2", 1) + "~~~\n~~~~\n" + head + hello + configure, nil},
+		{"a fence left open", version + head + hello + configure + "```\n" + head + hello, nil},
 	} {
 		got := wireDocProblems(tc.doc, 3, envelope)
 		if len(got) != len(tc.want) {

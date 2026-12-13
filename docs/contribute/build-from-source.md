@@ -12,7 +12,7 @@ To install a release build on a server instead, follow [Install](../getting-star
 
 - Go at the version that `go.mod` names, 1.26.11, or newer. CI builds with exactly that version.
 - `git` and `make`.
-- For the transcoder: a Linux machine on `amd64` or `arm64`; Docker, which your user can run without `sudo`; and `curl`, `sha256sum`, `tar` with `xz`, and `pkg-config`.
+- For the transcoder: a Linux machine on `amd64` or `arm64`; Docker, which your user can run without `sudo`; and `curl`, `sha256sum`, `tar` with `xz`, `flock` and `pkg-config`.
 
 Only the transcoder needs more than Go, `git` and `make`.
 The server and the other binaries are pure Go, and build on any system that Go supports.

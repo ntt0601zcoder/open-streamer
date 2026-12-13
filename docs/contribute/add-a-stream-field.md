@@ -49,7 +49,7 @@ Add rows to the tests of `diff_test.go` for each case.
 A field inside an existing unit, such as a key of `outputs`, goes with its unit and needs nothing here.
 A new top-level field is a unit of its own:
 
-1. Add it to `spec.Template` in `internal/spec/template.go`, and to `Template.units`.
+1. Add it to `spec.Template` in `internal/spec/template.go`, and to both `Template.units` and `Template.withUnits`. `Template.Redacted` is built on the two, so a unit left out of either comes back unmasked.
 2. Take it from the template in `Resolve`, in `internal/spec/resolve.go`, when the stream leaves it out.
 3. Add its row to `resolveUnits` in `internal/spec/resolve_test.go`, with a value unlike the one `tmplFull` writes.
 4. Add it to X13, the inheritance ruling in the [cross-milestone rulings](https://github.com/ntt0601zcoder/open-streamer/blob/rebuild/docs/superpowers/plans/2026-11-29-m6-cross-rulings.md), with its off value.
@@ -85,6 +85,7 @@ These tests fail when a place is missed:
 | Test | Package | What it catches |
 |---|---|---|
 | `TestResolveCoversEveryField` | `internal/spec` | A top-level field that is neither a unit of `Resolve` nor in the stream's own list. |
+| `TestTemplateUnitsCarried` | `internal/spec` | A unit field of `Template` that `Template.units` or `Template.withUnits` does not carry. |
 | `TestOpenAPIMatchesSpec` | `internal/api` | A field missing from, or left over in, the OpenAPI document. |
 | `TestAPIReferenceUpToDate` | `docs` | An OpenAPI document changed without `make docs-gen`. |
 | `TestConfigKeysDocumented` | `docs` | A key of the config file without an entry in the config reference, or an entry of a key that is gone. |

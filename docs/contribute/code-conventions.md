@@ -60,8 +60,9 @@ The pair declares the same names, so the rest of the package does not know which
 ## Tests
 
 - Tests use the standard library's `testing`, with `testify`'s `assert` and `require`.
-- A test binds `127.0.0.1:0`, so it never takes a port another process uses.
-- A test that needs an outside program, such as ffmpeg, VLC or MediaMTX, finds it through `internal/testpeer`. It skips when the program is missing, and fails instead when `OS_REQUIRE_PEERS=1`.
+- A test binds `127.0.0.1:0`, or a free high port. Only CI binds the RTMP default port, under `OS_TEST_BIND_1935`.
+- A test that needs an outside program, such as ffmpeg or VLC, finds it through `internal/testpeer`. It skips when the program is missing, and fails instead when `OS_REQUIRE_PEERS=1`.
+- MediaMTX is a running server, not a program, so `OS_REQUIRE_PEERS` does not apply to it. A test finds it through `OS_MEDIAMTX_RTMP` or `OS_MEDIAMTX_RTSP`, skips when the variable is unset, and fails instead when `OS_REQUIRE_MEDIAMTX=1`.
 - A container a test or a script starts is named `osv2-` and a suffix, runs with `--rm`, and is stopped when the test ends.
 - Coverage must stay at or above the thresholds of `.testcoverage.yml`: 80 % for each file, 85 % for each package and 90 % in total. Each path the file excludes carries a comment that says why.
 - An end-to-end test lives in `internal/e2e`. A new file there is named for the feature it tests, not for a milestone.

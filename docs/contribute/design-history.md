@@ -22,7 +22,7 @@ Read it before you add a package. Its sections are:
 2. **Scope.** What v2.0 holds, and what it leaves out.
 3. **Architecture.** One subsection for each part: the frame, the clock, the hub, the output kit, the transcoder, the control plane and the libraries.
 4. **Codebase layout.** The directories and the rule for each. The [package list](../reference/packages.md) shows the layout as it is now.
-5. **Milestones.** One row for each milestone, from M1 to the cutover, M7, with what it depends on and its exit criteria. The rows from M4a on link their plans, and most rows that are done name the tests that prove them. The section ends with the backlog and the minor findings each milestone deferred.
+5. **Milestones.** One row for each milestone, from M1 to the cutover, M7, with what it depends on and its exit criteria. Most rows from M4a to M6b link their plans, and most rows that are done name the tests that prove them. The section ends with the backlog and the minor findings each milestone deferred.
 6. **Risks.**
 
 The plan also records the decision behind the rebuild: v2 keeps no compatibility with v1's API, config, storage layout or internals.

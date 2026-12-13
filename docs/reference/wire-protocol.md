@@ -235,7 +235,7 @@ A writer refuses the same message before it writes a byte, with an error that wr
 | 2 | A rung's `encoder`, the watermark and the thumbnail of `Configure`, `SetWatermark`, `Shot`, and the `Stats` counters `encoder_fallbacks`, `thumbnails` and `thumbnails_failed`. |
 | 3 | A watermark's `font`, a rung's `no_fallback`, and an error's `code`. |
 
-Each version added only fields that are left out when empty, so a message that uses none of them has the bytes of the version before.
+Each version added only message types and fields that are left out when empty, so a message that uses none of the new fields has the bytes of the version before.
 The server still refuses a child of another version: build `openstreamer` and `ostranscoder` from the same source.
 
 To change the protocol, raise `Version` in `wire.go`, update this page, and add a row to the table above.

@@ -49,7 +49,7 @@ The tests that talk to ffmpeg, VLC or GStreamer depend on those programs' versio
 - It runs the tests in a throwaway container, `osv2-ci-peers-` and a process ID, on the host's network, as your user, with your Go toolchain and module cache mounted read-only.
 - Without `ARGS`, it runs every package whose tests name a peer program or `internal/testpeer`.
 - `ARGS` takes `go test` flags and packages, split on spaces and passed as written, such as `ARGS='-run ^TestSRTFFprobe$ ./internal/output/srtout/'`.
-- It sets `OS_REQUIRE_PEERS=1`, and passes on every other `OS_` variable of your environment but the peer-image ones.
+- It sets `OS_REQUIRE_PEERS=1`, and passes on every other `OS_` variable of your environment, except the peer-image ones and those it sets itself: `OS_FFMPEG8`, `OS_FFMPEG8_ON_HOST`, `OS_FFMPEG_CACHE` and `OS_TRANSCODER`. A program or directory those name is mounted read-only at the same path, and the variable is passed again as that absolute path.
 - MediaMTX is not started, so the tests that need it skip unless its variables are set.
 
 The rows that need ffmpeg 8 run in the container when `OS_FFMPEG8` names one.
