@@ -121,6 +121,34 @@ func TestOsdevArgsHoldNoHostPath(t *testing.T) {
 	}
 }
 
+// A VOD input, which ParseDev accepts, is refused: osdev has no VOD mount,
+// so the input could never open, and what follows its scheme is most often
+// a host path written without its leading slash (fiel://tmp/x.ts). The
+// directory holds no '%', which vod.CheckPath would refuse first.
+func TestOsdevVODInputHoldsNoHostPath(t *testing.T) {
+	root := t.TempDir()
+	mark := filepath.Base(filepath.Dir(root))
+	path := copyFixture(t, root)
+	rel := strings.TrimPrefix(path, "/")
+	for name, args := range map[string][]string{
+		"vod":      {"-stream", "a=fiel://" + rel},
+		"vod loop": {"-loop", "-stream", "a=fiel://" + rel},
+		"fallback": {"-stream", "a=" + fixture, "-stream", "a=movies://" + rel},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var out, errw strings.Builder
+			assert.Equal(t, 2, run(ctx, args, &out, &errw))
+			assert.Empty(t, out.String())
+			scheme, _, _ := strings.Cut(args[len(args)-1][len("a="):], ":")
+			assert.Equal(t, "osdev: stream a: the "+scheme+":// input is a VOD input: osdev has no VOD mount\n", errw.String())
+			assertNoHostPath(t, errw.String(), root, mark)
+			assertNoHostPath(t, errw.String(), rel, mark)
+		})
+	}
+}
+
 // -h prints the usage and exits 0.
 func TestOsdevHelp(t *testing.T) {
 	var out, errw strings.Builder
@@ -197,6 +225,28 @@ func TestOsdevPipelineReportFile(t *testing.T) {
 	var sb strings.Builder
 	src.reportPipeline(&sb, pipeline.Stats{Active: 0})
 	assert.Equal(t, "osdev: stream a: input 0 a file input, switches 0, unmapped 0, drift breaks 0\n", sb.String())
+}
+
+// A transcoder or thumbnailer child that cannot spawn is logged by the flag
+// that names its binary, -ostranscoder, never by the binary's path.
+func TestOsdevSpawnFailureHoldsNoHostPath(t *testing.T) {
+	dir, mark := hostDir(t)
+	bin := filepath.Join(dir, "ostranscoder")
+	for name, args := range map[string][]string{
+		"transcoder":  {"-rung", "a=x:copy"},
+		"thumbnailer": {"-thumbnail", "a=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var out, errw strings.Builder
+			args := append([]string{"-listen", "127.0.0.1:0", "-loop", "-stream", "a=" + fixture, "-ostranscoder", bin}, args...)
+			run(ctx, args, &out, &errw)
+			assert.Contains(t, errw.String(), `err="transcode: spawn: fork/exec -ostranscoder: no such file or directory"`)
+			assertNoHostPath(t, errw.String(), dir, mark)
+			assertNoHostPath(t, out.String(), dir, mark)
+		})
+	}
 }
 
 // The line of a stream that stops, and of a transcoder or thumbnailer that

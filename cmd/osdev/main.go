@@ -715,8 +715,9 @@ func withLoop(input string) (string, error) {
 // returns a nil config and the exit code; -h prints the usage, exit 0.
 //
 // No message quotes what the operator typed beyond a stream name or a
-// label that validName accepted (no slash) and a network input's redacted
-// URL: a flag's value, an argument or a file input may be a host path.
+// label that validName accepted (no slash), a VOD input's mount name and a
+// network input's redacted URL: a flag's value, an argument or a file input
+// may be a host path.
 func parseArgs(args []string, stderr io.Writer) (*config, int) {
 	fs := cliflag.NewFlagSet("osdev")
 	listen := fs.String("listen", ":8080", "address to listen on")
@@ -824,6 +825,14 @@ func parseArgs(args []string, stderr io.Writer) (*config, int) {
 		}
 		if _, err := ingest.ParseDev(input); err != nil {
 			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %s\n", name, refusedText(err, []string{input, s[len(name)+1:]}))
+			return nil, 2
+		}
+		// osdev has no VOD mount, so a VOD input could never open; what
+		// follows its scheme is most often a host path written without its
+		// leading slash (fiel://tmp/x.ts). It is named by its scheme, a
+		// mount name (no slash), never shown.
+		if mount, _, ok := ingest.VODRef(input); ok {
+			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: the %s:// input is a VOD input: osdev has no VOD mount\n", name, mount)
 			return nil, 2
 		}
 		src := byName[name]
@@ -1115,9 +1124,8 @@ func childStoppedLine(stream, what string, err error) string {
 // forms are inputs (as -loop rewrote it, as typed): errText's, with each
 // value of the input's host and query that err quotes reading "…", and an
 // input that is no file input named by its scheme ("the srt:// input") in
-// any form. A
-// refused input is never shown, as it may hold a path where a URL holds a
-// host or a path (srt:///tmp/x, fiel:///tmp/x).
+// any form. A refused input is never shown, as it may hold a path where a
+// URL holds a host or a path (srt:///tmp/x, fiel:///tmp/x).
 func refusedText(err error, inputs []string) string {
 	var quoted, forms []string
 	for _, in := range inputs {
