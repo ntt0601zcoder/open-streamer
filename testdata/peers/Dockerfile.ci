@@ -2,10 +2,10 @@
 # against the versions CI uses: Ubuntu 24.04's ffmpeg 6.1 (with libsrt),
 # VLC 3 and GStreamer 1.24, the packages ci.yml installs on ubuntu-24.04,
 # plus gcc for go test -race and pkg-config for the transcoder's cgo build
-# and the runner's own tools that internal/release's script tests need (git,
-# zip, unzip and jq: ubuntu-24.04 runners ship them preinstalled),
 # against the pinned FFmpeg 8.1 (scripts/ffmpeg-dev.sh, mounted by
-# scripts/test-ci-peers.sh). It carries no Go toolchain: scripts/
+# scripts/test-ci-peers.sh), and the runner's own tools that
+# internal/release's script tests need (git, zip, unzip and jq: ubuntu-24.04
+# runners ship them preinstalled). It carries no Go toolchain: scripts/
 # test-ci-peers.sh mounts the host's, with the host's module cache, and runs
 # the tests as the host's user (VLC refuses to run as root):
 #
