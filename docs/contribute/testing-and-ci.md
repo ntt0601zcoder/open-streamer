@@ -89,7 +89,7 @@ These variables give the tests what they need, or turn a skip into a failure.
 | Variable | What it does |
 |---|---|
 | `OS_TEST_BIND_1935` | `1` lets the tests of the RTMP default port bind `127.0.0.1:1935`. Only CI sets it: on a development machine, that port may belong to a running server. |
-| `OS_TRANSCODE_E2E_ARM` | `1` skips the SRT and RTSP rows of `TestM4aMatrix`, whose peers the `arm64` job lacks. That job sets it. |
+| `OS_TRANSCODE_E2E_ARM` | `1` skips the SRT and RTSP rows of `TestTranscodeMatrix`, whose peers the `arm64` job lacks. That job sets it. |
 
 ### NVENC
 
@@ -124,9 +124,9 @@ Some tests set variables for child processes of their own, and you never set the
 ## End-to-end tests
 
 `internal/e2e` holds the tests that run whole streams and whole servers, often against real peers.
-Its files from the first milestones are named by milestone, such as `m4a_test.go`, and so are their tests, such as `TestM4aMatrix`.
-Newer files are named by feature, such as `autopublish_test.go` and `console_test.go`.
-A new end-to-end file is named by the feature it tests, never by a milestone. Milestone M6t of the design record plans to rename the older files and tests the same way.
+Its files and tests are named by the feature they test, such as `transcode_test.go` and `TestTranscodeMatrix`, never by a milestone.
+Shared helpers live in files whose names start with `helpers_`, such as `helpers_server_test.go`.
+`TestNamingFiles`, `TestNamingNoMilestoneIdentifiers` and `TestNamingRefsExist` enforce this: they refuse a milestone name in a file or an identifier, and a test name cited in a script, a workflow or a page that no test has.
 
 Most of them run in `make test` and in CI's `test` job, and skip a peer they cannot find.
 The ones that need the real transcoder on `arm64` are listed by name in `ci.yml`, in the `E2E_TESTS` variable of the `transcode-e2e-arm64` job.
