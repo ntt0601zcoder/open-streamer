@@ -159,20 +159,34 @@ func pesPTS(b []byte) int64 {
 
 // checkResyncs checks every resume point of a TS byte stream and returns
 // how many there are. A resume point is a packet on resumePID carrying the
-// discontinuity indicator. At each one: the two packets before it are the
-// PAT and the PMT; it starts a PES, with the random access indicator and a
-// PCR when video is set (a keyframe); from there on, the first packet of
-// every PID in pids carries the indicator and no other packet does; and with
-// video set, the first audio PES is not presented before the keyframe.
+// discontinuity indicator, with the PCR-only packet that the muxer writes
+// on the PCR PID right before it when the PCR PID's track is not the one
+// resuming (ruling R-F2). At each one: the two packets before it are the
+// PAT and the PMT; the resume packet starts a PES, with the random access
+// indicator and a PCR when video is set (a keyframe); from there on, the
+// first packet of every PID in pids carries the indicator and no other
+// packet does; and with video set, the first audio PES is not presented
+// before the keyframe.
 func checkResyncs(t *testing.T, data []byte, resumePID uint16, video bool, pids []uint16) int {
 	t.Helper()
 	pkts := tsPackets(t, data)
+	starts := map[int]bool{} // where each resume group starts
+	for i, p := range pkts {
+		if p.PID != resumePID || !p.Discontinuity {
+			continue
+		}
+		if i > 0 && !pkts[i-1].HasPayload && pkts[i-1].PCR >= 0 && pkts[i-1].Discontinuity {
+			starts[i-1] = true
+		} else {
+			starts[i] = true
+		}
+	}
 	groups, start := 0, -1
 	seen := map[uint16]bool{}
 	var resumePTS int64
 	audioDone := true
 	for i, p := range pkts {
-		if p.PID == resumePID && p.Discontinuity {
+		if starts[i] {
 			groups++
 			start = i
 			clear(seen)
@@ -180,6 +194,8 @@ func checkResyncs(t *testing.T, data []byte, resumePID uint16, video bool, pids 
 			require.GreaterOrEqual(t, i, 2, "resume %d", groups)
 			assert.Equal(t, uint16(patPID), pkts[i-2].PID, "resume %d: PAT before", groups)
 			assert.Equal(t, uint16(pmtPID), pkts[i-1].PID, "resume %d: PMT before", groups)
+		}
+		if p.PID == resumePID && p.Discontinuity {
 			assert.True(t, p.PUSI, "resume %d: starts a PES", groups)
 			if video {
 				assert.True(t, p.RandomAccess, "resume %d: keyframe", groups)

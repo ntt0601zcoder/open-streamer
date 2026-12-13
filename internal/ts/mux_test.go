@@ -173,7 +173,9 @@ func pcrPESCount(pkts []mpegts.Packet, pid uint16) (pes int, pcrs []int64) {
 }
 
 // checkPCR asserts that every PES on the video track carries a PCR of
-// stream DTS + 63000 modulo 2^33.
+// stream DTS + 63000 modulo 2^33, or the PCR before it when a PCR-only
+// packet made for audio already went past that, by less than the 0.7 s lead
+// (R-F2).
 func checkPCR(t *testing.T, c muxClip, data []byte) {
 	t.Helper()
 	var dts []int64
@@ -182,10 +184,27 @@ func checkPCR(t *testing.T, c muxClip, data []byte) {
 			dts = append(dts, f.DTS)
 		}
 	}
-	n, pcrs := pcrPESCount(readPackets(t, data), firstPID)
+	pkts := readPackets(t, data)
+	n, pcrs := pcrPESCount(pkts, firstPID)
 	require.Equal(t, len(dts), n)
+	var before []int64 // by video PES, the PCR before it; -1 for none
+	last := int64(-1)
+	for _, p := range pkts {
+		if p.PID == firstPID && p.PUSI {
+			before = append(before, last)
+		}
+		if p.PCR >= 0 {
+			last = p.PCR
+		}
+	}
 	for i, p := range pcrs {
-		assert.Equal(t, (dts[i]+63000)&ts33Mask, p, "pes %d", i)
+		want := (dts[i] + 63000) & ts33Mask
+		if prev := before[i]; prev >= 0 && p != want {
+			assert.Equal(t, prev, p, "pes %d: the last PCR again", i)
+			assert.Less(t, (prev-want)&ts33Mask, int64(timeOffset-pcrOffset), "pes %d: within the lead", i)
+			continue
+		}
+		assert.Equal(t, want, p, "pes %d", i)
 	}
 }
 
@@ -297,7 +316,7 @@ func TestMuxSetTracks(t *testing.T) {
 		muxFrames(t, m, audio)
 
 		pkts := readPackets(t, second.Bytes())
-		var tables []int64 // PCR of the PES after each table pair
+		var tables []int64 // stream DTS of the PES after each table pair
 		var pcrCount, pesCount int
 		for i, p := range pkts {
 			if p.PID == firstPID+1 && p.PUSI {
@@ -308,12 +327,21 @@ func TestMuxSetTracks(t *testing.T) {
 			}
 			if p.PID == 0 {
 				require.Less(t, i+2, len(pkts))
-				tables = append(tables, pkts[i+2].PCR)
+				tables = append(tables, (tsPES(t, pkts[i+2].Payload)-timeOffset)&ts33Mask)
 			}
 		}
 		assert.Equal(t, pesCount, pcrCount, "every audio PES carries a PCR")
 		require.Greater(t, len(tables), 2)
-		assert.Equal(t, (audio[0].DTS+63000)&ts33Mask, tables[0], "tables before the first audio frame")
+		assert.Equal(t, audio[0].DTS&ts33Mask, tables[0], "tables before the first audio frame")
+		// The PCR goes on in the same time base across the PCR PID change:
+		// the audio's PCRs carry the last video PCR until they pass it.
+		last := int64(-1)
+		for i, p := range readPackets(t, append(first.Bytes(), second.Bytes()...)) {
+			if p.PCR >= 0 {
+				assert.GreaterOrEqual(t, p.PCR, last, "packet %d", i)
+				last = p.PCR
+			}
+		}
 		for i := 1; i < len(tables); i++ {
 			gap := tables[i] - tables[i-1]
 			assert.GreaterOrEqual(t, gap, int64(9000))
@@ -690,12 +718,19 @@ func TestMuxDiscontinuityNextPacket(t *testing.T) {
 	require.NoError(t, m.SetTracks(c.tracks))
 	muxFrames(t, m, []media.Frame{a[0], v[3], a[1]})
 	flags := map[uint16][]bool{}
+	var pcrOnly []bool
 	for _, p := range readPackets(t, buf.Bytes()) {
 		if p.PUSI && isTrackPID(p.PID) {
 			flags[p.PID] = append(flags[p.PID], p.Discontinuity)
 		}
+		if p.PID == firstPID && !p.HasPayload {
+			pcrOnly = append(pcrOnly, p.Discontinuity)
+		}
 	}
-	assert.Equal(t, []bool{false, false, false, true}, flags[firstPID])
+	// The audio frame comes first in the new time base, so the PCR-only
+	// packet before it starts that time base on the video PID (R-F2).
+	assert.Equal(t, []bool{true}, pcrOnly)
+	assert.Equal(t, []bool{false, false, false, false}, flags[firstPID])
 	assert.Equal(t, []bool{false, false}, flags[firstPID+1])
 }
 
