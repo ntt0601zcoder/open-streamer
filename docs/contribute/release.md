@@ -76,7 +76,7 @@ Open a pull request into `main` that does three things.
    Nothing to do yet.
    ```
 
-   `TestReleasePages` checks both pages. It refuses a dated page whose title is not its version, or that still holds the paragraph about the next release.
+   `TestReleasePages` checks both pages. It refuses a dated page whose title is not its version, whose description does not name its version, or that still holds the paragraph about the next release.
 3. To embed a newer console, pin it in the same pull request:
 
    ```sh

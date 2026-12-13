@@ -126,14 +126,18 @@ func cliScanFiles(files []goFile) cliScan {
 // package outside cmd/ could define flags on a set that the scan of cmd/
 // never sees. A file of cliHelperDir may import it, and is named instead
 // for each mention of a defining method or function, or of
-// flag.CommandLine, whether called or not.
+// flag.CommandLine, whether called or not. The rule matches the selector's
+// name on any receiver, so it also names a method of another type that
+// shares a defining name, such as a strings.Builder's String.
 func cliImportProblems(files []goFile) []string {
 	var out []string
 	for _, f := range files {
 		if f.dir() == cliHelperDir {
 			ast.Inspect(f.ast, func(n ast.Node) bool {
 				if sel, ok := n.(*ast.SelectorExpr); ok && (cliDefines(sel.Sel.Name) || sel.Sel.Name == "CommandLine") {
-					out = append(out, f.at(sel.Pos())+": "+cliHelperDir+" mentions "+sel.Sel.Name+": it may make and parse flag sets, never define a flag")
+					out = append(out, f.at(sel.Pos())+": "+cliHelperDir+" mentions "+sel.Sel.Name+
+						": it may make and parse flag sets, never define a flag (the rule matches the name "+sel.Sel.Name+
+						" on any receiver, a strings.Builder's String included: keep such calls out of "+cliHelperDir+")")
 				}
 				return true
 			})

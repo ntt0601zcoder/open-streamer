@@ -2,9 +2,10 @@ name: Promoted
 
 # Runs when the user turns a pre-release into a release (Releases → Edit →
 # clear "Set as a pre-release"), or by hand with the tag. check proves the
-# promotion. M6c adds its docs job here, after check. By policy no job here
-# edits a release: promotion is the user's act, and a promotion by
-# GITHUB_TOKEN would start no released event. This workflow only reads.
+# promotion; then docs (docs.yml) publishes the docs site to Pages. By policy
+# no job here edits a release: promotion is the user's act, and a promotion
+# by GITHUB_TOKEN would start no released event. This workflow reads the
+# repository and its releases, and writes only Pages.
 
 on:
   release:

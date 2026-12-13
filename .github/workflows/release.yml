@@ -1,6 +1,6 @@
 name: Release
 
-# Cut by merging main into release with a merge commit (README, "Releasing").
+# Cut by merging main into release with a merge commit (docs/contribute/release.md).
 # plan refuses a bad release in seconds; ci runs ci.yml on the merge commit,
 # without the coverage job; build makes one archive per platform of
 # scripts/release/platforms.txt with a read-only token, the two Linux
