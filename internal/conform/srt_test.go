@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -250,6 +251,17 @@ func TestReadSRTBadURL(t *testing.T) {
 	}
 }
 
+// A latency that is no number is refused without its text, which may be a
+// host path, and without the URL, which holds it.
+func TestReadSRTBadLatencyHoldsNoValue(t *testing.T) {
+	dir := t.TempDir()
+	_, err := ReadTS(context.Background(), "srt://127.0.0.1:9?streamid=live/s&latency="+url.QueryEscape(dir), ReadOptions{Timeout: time.Second})
+	require.Error(t, err)
+	assert.Equal(t, "conform: read: srt: the latency query is not a non-negative number of milliseconds", err.Error())
+	assert.NotContains(t, err.Error(), dir)
+	assert.NotContains(t, err.Error(), url.QueryEscape(dir))
+}
+
 // scriptedSRT serves data to the first caller, then closes.
 func scriptedSRT(t *testing.T, data []byte) string {
 	t.Helper()
@@ -311,9 +323,19 @@ func muxTS(t *testing.T, frames []media.Frame) []byte {
 			tracks[f.Track] = f.Config
 		}
 	}
+	return muxTSWith(t, tracks, frames)
+}
+
+// muxTSWith muxes frames on tracks; with tables, it writes the tables
+// first, as an output that starts does.
+func muxTSWith(t *testing.T, tracks []*media.TrackConfig, frames []media.Frame, tables ...bool) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	m, err := ts.NewMuxer(&buf, tracks)
 	require.NoError(t, err)
+	if len(tables) > 0 && tables[0] {
+		require.NoError(t, m.WriteTables())
+	}
 	for _, f := range frames {
 		require.NoError(t, m.WriteFrame(f))
 	}

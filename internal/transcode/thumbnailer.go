@@ -31,6 +31,9 @@ type ThumbnailerOptions struct {
 	Binary string   // the transcoder child, cmd/ostranscoder
 	Args   []string // arguments to Binary
 	Env    []string // added to the server's environment for the child
+	// BinaryName is what a log line calls Binary, as Options.BinaryName;
+	// "" means BinaryKey.
+	BinaryName string
 
 	Thumbnail picture.Thumbnail
 
@@ -300,7 +303,7 @@ func (s *thumbRun) spawn() {
 	c, err := t.startChild(&s.wg)
 	if err != nil {
 		t.update(func(st *ThumbnailerStats) { st.Exits++ })
-		t.log.Warn("transcode: thumbnailer: spawn failed", "err", logging.HidePaths(err, BinaryKey))
+		t.log.Warn("transcode: thumbnailer: spawn failed", "err", logging.HidePaths(err, binaryName(t.opt.BinaryName)))
 		t.emit(Event{Kind: EventExited, Err: err})
 		s.respawn = t.opt.After(s.backoff.next(0))
 		return

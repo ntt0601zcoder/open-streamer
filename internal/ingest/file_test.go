@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -192,9 +193,79 @@ func TestFileLoopEmptyPass(t *testing.T) {
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, ErrDiscontinuity)
 		assert.NotErrorIs(t, err, io.EOF)
+		assert.Equal(t, "ingest: file: loop: pass produced no frame", err.Error(), "no host path")
 	case <-time.After(2 * time.Second):
 		t.Fatal("Read spun on an empty looping file")
 	}
+}
+
+// A file input's errors never show its path (osdev prints them): a missing
+// file, a directory and a file without a program table, each under a temp
+// directory, as a bare path and as a file URL.
+func TestFileErrorsHoldNoHostPath(t *testing.T) {
+	dir := t.TempDir()
+	junk := filepath.Join(dir, "junk.ts")
+	require.NoError(t, os.WriteFile(junk, bytes.Repeat([]byte{0x47, 0x1f, 0xff, 0x10}, 47), 0o600))
+	for name, tc := range map[string]struct {
+		path    string
+		notExst bool
+	}{
+		"missing":   {filepath.Join(dir, "nope.ts"), true},
+		"directory": {dir, false},
+		"no tables": {junk, false},
+	} {
+		for form, url := range map[string]string{"bare": tc.path, "url": "file://" + tc.path} {
+			t.Run(name+" "+form, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				r, err := OpenDev(ctx, Input{URL: url}, Env{})
+				if err == nil {
+					// A file that opens fails on its first Read.
+					defer r.Close()
+					_, err = r.Read()
+				}
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), dir)
+				assert.Contains(t, err.Error(), "ingest: file:")
+				if tc.notExst {
+					assert.ErrorIs(t, err, os.ErrNotExist, "the cause is kept")
+				}
+			})
+		}
+	}
+}
+
+// errPass is a pass whose Read fails with err.
+type errPass struct{ err error }
+
+func (p errPass) Read() (Frame, error)   { return Frame{}, p.err }
+func (errPass) Kinds() []media.Kind      { return []media.Kind{media.KindVideo} }
+func (errPass) Stats() map[string]uint64 { return map[string]uint64{} }
+func (errPass) Close() error             { return nil }
+
+// An error a pass's Read returns after the open, such as a read error of
+// the file, shows no path either: the reader names it "the file".
+func TestFileReadErrorHoldsNoHostPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "in.ts")
+	b, err := os.ReadFile(fixturePath("h264_aac.ts"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, b, 0o600))
+	r, err := OpenDev(context.Background(), Input{URL: path}, Env{})
+	require.NoError(t, err)
+	defer r.Close()
+	lr, ok := r.(*loopReader)
+	require.True(t, ok)
+	readErr := &os.PathError{Op: "read", Path: path, Err: syscall.EIO}
+	lr.mu.Lock()
+	_ = lr.cur.Close()
+	lr.cur = errPass{err: readErr}
+	lr.mu.Unlock()
+	_, err = r.Read()
+	require.Error(t, err)
+	assert.Equal(t, "read the file: input/output error", err.Error())
+	assert.ErrorIs(t, err, syscall.EIO, "the cause is kept")
+	assert.NotContains(t, err.Error(), dir)
 }
 
 func TestFileReaderStatsConcurrent(t *testing.T) {

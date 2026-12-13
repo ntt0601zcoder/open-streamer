@@ -123,7 +123,7 @@ func tlsPublish(t *testing.T, m *tlsHarness, ffmpeg, name string, args ...string
 // stream still play. Budget 120 s. ffmpeg only: it runs in the arm64 job too.
 func TestTLSFFmpeg(t *testing.T) {
 	t.Parallel()
-	defer scenarioBudget(t, time.Now(), 120*time.Second)
+	defer testBudget(t, time.Now(), 120*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmps")
 	ffprobe := testpeer.Require(t, "ffprobe", "rtmps", "https", "rtmp", "http", "tcp")
 	m := startTLSServer(t, "")
@@ -329,7 +329,7 @@ func tlsPackets(t *testing.T, ffprobe, file string) map[string]int {
 // Budget 90 s.
 func TestTLSPullPush(t *testing.T) {
 	t.Parallel()
-	defer scenarioBudget(t, time.Now(), 90*time.Second)
+	defer testBudget(t, time.Now(), 90*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp")
 	ffprobe := testpeer.Require(t, "ffprobe")
 	m := startTLSServer(t, "")
@@ -533,7 +533,7 @@ func tlsSeries(samples []metricstest.Sample, name string) map[string]float64 {
 // player that comes and goes moves the counters the row compares.
 func TestTLSRotate(t *testing.T) {
 	t.Parallel()
-	defer scenarioBudget(t, time.Now(), 45*time.Second)
+	defer testBudget(t, time.Now(), 45*time.Second)
 	ffprobe := testpeer.Require(t, "ffprobe", "rtmps")
 	src := fixtureSource(t)
 	m := startTLSServer(t, "streams:\n"+

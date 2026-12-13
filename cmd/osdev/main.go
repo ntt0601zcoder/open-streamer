@@ -12,7 +12,10 @@
 // failed. Every 30 s, and at shutdown, osdev reports on stderr each stream's
 // active input, switches, drift breaks and reader counters when they changed,
 // the packager's mux errors and fallback anchors while they grow, and the
-// rungs an ABR presentation left out of segments (see live.RungStats).
+// rungs an ABR presentation left out of segments (see live.RungStats). A
+// file input is named "a file input" there and in every message, never by
+// its path; no message quotes a flag's value or an argument beyond a
+// stream name and a network input's redacted URL.
 //
 // To accept an RTMP publisher (OBS, ffmpeg), serve a listen input and point
 // the publisher at it, with a stream key of your choice:
@@ -108,6 +111,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -128,10 +132,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/httpts"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
@@ -262,12 +269,12 @@ type source struct {
 }
 
 // reportPipeline writes the stream's input state when it differs from the
-// last report: the active input (redacted), switches, unmapped frames, drift
-// breaks and the active reader's counters.
+// last report: the active input (inputText), switches, unmapped frames,
+// drift breaks and the active reader's counters.
 func (s *source) reportPipeline(w io.Writer, st pipeline.Stats) {
 	active := "none"
 	if st.Active >= 0 && st.Active < len(s.inputs) {
-		active = fmt.Sprintf("%d %s", st.Active, ingest.Redact(s.inputs[st.Active]))
+		active = fmt.Sprintf("%d %s", st.Active, inputText(s.inputs[st.Active]))
 	}
 	line := fmt.Sprintf("osdev: stream %s: input %s, switches %d, unmapped %d, drift breaks %d",
 		s.name, active, st.Switches, st.Unmapped, st.Clock.DriftBreaks)
@@ -447,47 +454,51 @@ func (x *transcoder) report(w io.Writer) {
 // parseRung parses a -rung value, name=label:height:kbps[:nvenc|x264] or
 // name=label:copy.
 func parseRung(v string) (stream, label string, video transcode.Video, err error) {
+	const malformed = "malformed -rung, want name=label:height:kbps[:nvenc|x264] or name=label:copy"
 	stream, spec, ok := strings.Cut(v, "=")
 	if !ok || !validName(stream) {
-		return "", "", video, fmt.Errorf("malformed -rung %q, want name=label:height:kbps[:nvenc|x264] or name=label:copy", v)
+		return "", "", video, errors.New(malformed)
 	}
+	// The stream name and the label are quoted once checked (validName: no
+	// slash); no other part of the value is, as it may be anything.
 	f := strings.Split(spec, ":")
 	label = f[0]
 	if !validName(label) {
-		return "", "", video, fmt.Errorf("-rung %q: invalid label %q", v, label)
+		return "", "", video, fmt.Errorf("-rung for stream %s: invalid label", stream)
 	}
 	if label == abrLabel {
-		return "", "", video, fmt.Errorf("-rung %q: the label %q is reserved for the ABR presentation", v, label)
+		return "", "", video, fmt.Errorf("-rung for stream %s: the label %q is reserved for the ABR presentation", stream, label)
 	}
 	switch {
 	case len(f) == 2 && f[1] == "copy":
 		return stream, label, transcode.Video{Copy: true}, nil
 	case len(f) > 1 && f[1] == "copy":
-		return "", "", video, fmt.Errorf("-rung %q: label:copy takes nothing more", v)
+		return "", "", video, fmt.Errorf("-rung %s_%s: label:copy takes nothing more", stream, label)
 	case len(f) == 3 || len(f) == 4:
 		height, herr := strconv.Atoi(f[1])
 		kbps, kerr := strconv.Atoi(f[2])
 		if herr != nil || kerr != nil || height <= 0 || kbps <= 0 {
-			return "", "", video, fmt.Errorf("-rung %q: height and kbps must be positive integers", v)
+			return "", "", video, fmt.Errorf("-rung %s_%s: height and kbps must be positive integers", stream, label)
 		}
 		video = transcode.Video{Height: height, BitrateKbps: kbps}
 		if len(f) == 4 {
 			if f[3] != transcode.EncoderX264 && f[3] != transcode.EncoderNVENC {
-				return "", "", video, fmt.Errorf("-rung %q: the encoder %q is not nvenc or x264", v, f[3])
+				return "", "", video, fmt.Errorf("-rung %s_%s: the encoder is not nvenc or x264", stream, label)
 			}
 			video.Encoder = f[3]
 		}
 		return stream, label, video, nil
 	default:
-		return "", "", video, fmt.Errorf("malformed -rung %q, want name=label:height:kbps[:nvenc|x264] or name=label:copy", v)
+		return "", "", video, fmt.Errorf("-rung %s_%s: %s", stream, label, malformed)
 	}
 }
 
 // parseAudio parses an -audio value, name=copy, name=aac or name=aac:kbps.
 func parseAudio(v string) (stream string, audio transcode.Audio, err error) {
+	const malformed = "malformed -audio, want name=copy or name=aac[:kbps]"
 	stream, spec, ok := strings.Cut(v, "=")
 	if !ok || !validName(stream) {
-		return "", audio, fmt.Errorf("malformed -audio %q, want name=copy or name=aac[:kbps]", v)
+		return "", audio, errors.New(malformed)
 	}
 	switch codec, kbps, hasRate := strings.Cut(spec, ":"); {
 	case spec == "copy":
@@ -497,11 +508,11 @@ func parseAudio(v string) (stream string, audio transcode.Audio, err error) {
 	case codec == "aac":
 		n, err := strconv.Atoi(kbps)
 		if err != nil || n <= 0 {
-			return "", audio, fmt.Errorf("-audio %q: kbps must be a positive integer", v)
+			return "", audio, fmt.Errorf("-audio for stream %s: kbps must be a positive integer", stream)
 		}
 		return stream, transcode.Audio{BitrateKbps: n}, nil
 	default:
-		return "", audio, fmt.Errorf("malformed -audio %q, want name=copy or name=aac[:kbps]", v)
+		return "", audio, fmt.Errorf("-audio for stream %s: %s", stream, malformed)
 	}
 }
 
@@ -568,7 +579,7 @@ func parseLadders(cfg *config, byName map[string]*source, binary string, rungs, 
 			return fmt.Errorf("stream %s: encoding needs -ostranscoder", stream)
 		}
 		opt := transcode.Options{
-			Binary: binary, Renditions: ladders[stream], Audio: audio[stream], Logger: log,
+			Binary: binary, BinaryName: binaryFlag, Renditions: ladders[stream], Audio: audio[stream], Logger: log,
 			Presentation: true,
 		}
 		if w, ok := pic.watermarks[stream]; ok {
@@ -653,7 +664,7 @@ func parseThumbnailers(cfg *config, byName map[string]*source, binary string, pi
 			return fmt.Errorf("stream %s: thumbnails need -ostranscoder", ts.stream)
 		}
 		n, err := transcode.NewThumbnailer(byName[ts.stream].hub, transcode.ThumbnailerOptions{
-			Binary: binary, Thumbnail: pic.thumbnails[ts.stream], Logger: log,
+			Binary: binary, BinaryName: binaryFlag, Thumbnail: pic.thumbnails[ts.stream], Logger: log,
 		})
 		if err != nil {
 			return fmt.Errorf("stream %s: %w", ts.stream, err)
@@ -673,7 +684,7 @@ func parseLayout(v string) ([]media.Kind, error) {
 		case "audio":
 			out = append(out, media.KindAudio)
 		default:
-			return nil, fmt.Errorf("unknown kind %q, want video or audio", f)
+			return nil, errors.New("want video and audio, comma-separated") // the value is not quoted
 		}
 	}
 	return out, nil
@@ -701,10 +712,14 @@ func withLoop(input string) (string, error) {
 }
 
 // parseArgs parses the command line. On failure it reports on stderr and
-// returns a nil config and the exit code.
+// returns a nil config and the exit code; -h prints the usage, exit 0.
+//
+// No message quotes what the operator typed beyond a stream name or a
+// label that validName accepted (no slash), a VOD input's mount name and a
+// network input's redacted URL: a flag's value, an argument or a file input
+// may be a host path.
 func parseArgs(args []string, stderr io.Writer) (*config, int) {
-	fs := flag.NewFlagSet("osdev", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := cliflag.NewFlagSet("osdev")
 	listen := fs.String("listen", ":8080", "address to listen on")
 	loop := fs.Bool("loop", false, "replay each file at its end")
 	layoutFlag := fs.String("layout", "video,audio", "track layout of every stream: video and audio, comma-separated")
@@ -727,12 +742,16 @@ func parseArgs(args []string, stderr io.Writer) (*config, int) {
 	var watermarks, thumbnails streamFlags
 	fs.Var(&watermarks, "watermark", "name=KEY=VALUE[,KEY=VALUE...]: draw a watermark on every encoded picture of stream name's ladder; keys pos, opacity, size, tz, image, text (last)")
 	fs.Var(&thumbnails, "thumbnail", "name=SECONDS[:HEIGHT[:QUALITY]]: a preview JPEG of stream name every SECONDS, at /live/<name>/thumbnail.jpg")
-	if err := fs.Parse(args); err != nil {
+	if err := cliflag.Parse(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.WriteString(stderr, usageText)
+			return nil, 0
+		}
 		_, _ = fmt.Fprintf(stderr, "osdev: %v\n", err)
 		return nil, 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "osdev: unexpected argument %q\n", ingest.Redact(fs.Arg(0)))
+		_, _ = fmt.Fprintln(stderr, "osdev: unexpected argument")
 		return nil, 2
 	}
 	layout, err := parseLayout(*layoutFlag)
@@ -748,7 +767,7 @@ func parseArgs(args []string, stderr io.Writer) (*config, int) {
 	app, _ := rtmp.NormalizePath(*rtmpPlayApp, "")
 	if *rtmpPlay != "" {
 		if _, err := rtmpsrv.AddrKey(*rtmpPlay); err != nil {
-			_, _ = fmt.Fprintf(stderr, "osdev: -rtmp-play: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "osdev: -rtmp-play: %v\n", errHostPort)
 			return nil, 2
 		}
 		if app == "" {
@@ -791,21 +810,29 @@ func parseArgs(args []string, stderr io.Writer) (*config, int) {
 		srtPlay: *srtPlay, srtPlayApp: srtApp, srtLatency: *srtLatency,
 	}
 	byName := map[string]*source{}
-	for _, s := range streams {
+	for i, s := range streams {
 		name, input, ok := strings.Cut(s, "=")
 		if !ok || input == "" || !validName(name) {
-			_, _ = fmt.Fprintf(stderr, "osdev: malformed -stream %q, want name=URL\n", ingest.Redact(s))
+			_, _ = fmt.Fprintf(stderr, "osdev: malformed -stream (number %d), want name=URL\n", i+1)
 			return nil, 2
 		}
 		if *loop {
 			var err error
 			if input, err = withLoop(input); err != nil {
-				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %v\n", name, err)
+				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %s\n", name, errText(err, []string{s[len(name)+1:]}))
 				return nil, 2
 			}
 		}
 		if _, err := ingest.ParseDev(input); err != nil {
-			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %v\n", name, err)
+			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %s\n", name, refusedText(err, []string{input, s[len(name)+1:]}))
+			return nil, 2
+		}
+		// osdev has no VOD mount, so a VOD input could never open; what
+		// follows its scheme is most often a host path written without its
+		// leading slash (fiel://tmp/x.ts). It is named by its scheme, a
+		// mount name (no slash), never shown.
+		if mount, _, ok := ingest.VODRef(input); ok {
+			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: the %s:// input is a VOD input: osdev has no VOD mount\n", name, mount)
 			return nil, 2
 		}
 		src := byName[name]
@@ -866,14 +893,17 @@ func parseArgs(args []string, stderr io.Writer) (*config, int) {
 	return cfg, 0
 }
 
+// errHostPort is the refusal of a play address, which it does not quote.
+var errHostPort = errors.New("want host:port with a port from 1 to 65535")
+
 // checkHostPort accepts host:port with a port from 1 to 65535.
 func checkHostPort(addr string) error {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return err
+		return errHostPort
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-		return fmt.Errorf("invalid port %q", port)
+		return errHostPort
 	}
 	return nil
 }
@@ -907,8 +937,8 @@ func srtAddrsCollide(hostA, portA, hostB, portB string) bool {
 }
 
 // checkSRTPlayAddr refuses an -srt-play address that overlaps the address
-// of an SRT listen input (srtAddrsCollide). The input URL is not echoed,
-// since it may hold a passphrase.
+// of an SRT listen input (srtAddrsCollide). Neither the address nor the
+// input URL, which may hold a passphrase, is echoed.
 func checkSRTPlayAddr(cfg *config) error {
 	if cfg.srtPlay == "" {
 		return nil
@@ -924,7 +954,7 @@ func checkSRTPlayAddr(cfg *config) error {
 				continue
 			}
 			if srtAddrsCollide(host, port, u.Hostname(), u.Port()) {
-				return fmt.Errorf("%s overlaps the address of an SRT listen input of stream %s", cfg.srtPlay, s.name)
+				return fmt.Errorf("the address overlaps the address of an SRT listen input of stream %s", s.name)
 			}
 		}
 	}
@@ -942,7 +972,7 @@ func startSRT(cfg *config, lookup func(string) (*hub.Hub, bool), stderr io.Write
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		if err := srv.Serve(); err != nil && !errors.Is(err, srtout.ErrServerClosed) {
-			_, _ = fmt.Fprintf(stderr, "osdev: -srt-play: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "osdev: -srt-play: %s\n", netText("serving failed", err))
 		}
 	})
 	return func() {
@@ -992,13 +1022,163 @@ func startRTSP(ctx context.Context, cfg *config, lookup func(string) (*hub.Hub, 
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		if err := <-served; err != nil && !errors.Is(err, rtsp.ErrServerClosed) {
-			_, _ = fmt.Fprintf(stderr, "osdev: -rtsp-play: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "osdev: -rtsp-play: %s\n", netText("serving failed", err))
 		}
 	})
 	return func() {
 		_ = srv.Close()
 		wg.Wait()
 	}, nil
+}
+
+// fileInputText is how osdev names a file input: never by its path.
+const fileInputText = "a file input"
+
+// isFileInput reports whether in reads a local file, or may be a path: a
+// bare path, a file: URL (ParseDev's forms), a text whose "://" url.Parse
+// finds no scheme before, and one url.Parse refuses whose text before "://"
+// is no scheme.
+func isFileInput(in string) bool {
+	i := strings.Index(in, "://")
+	if i < 0 {
+		return true
+	}
+	u, err := url.Parse(in)
+	if err != nil {
+		return !isScheme(in[:i])
+	}
+	return u.Scheme == "" || strings.EqualFold(u.Scheme, "file")
+}
+
+// isScheme reports whether s has a URL scheme's syntax (RFC 3986): a letter,
+// then letters, digits, '+', '-' and '.'.
+func isScheme(s string) bool {
+	for i, c := range s {
+		letter := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+		other := '0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'
+		if !letter && (i == 0 || !other) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// inputText names an input as osdev prints it: a file input generically,
+// any other input by its redacted URL.
+func inputText(in string) string {
+	if isFileInput(in) {
+		return fileInputText
+	}
+	return ingest.Redact(in)
+}
+
+// errText is err's text as osdev prints it: each path an os or exec error
+// of its tree carries reads "a file", and each form of a file input of
+// inputs (as given, as its file URL's path, absolute, redacted) reads "a
+// file input".
+func errText(err error, inputs []string) string {
+	return fileInputsText(logging.ReplacePaths(err.Error(), logging.PathsOf(err), "a file"), inputs)
+}
+
+// fileInputsText is text with each form of a file input of inputs (as
+// given, as its file URL's path, absolute, redacted) reading "a file
+// input".
+func fileInputsText(text string, inputs []string) string {
+	var forms []string
+	for _, in := range inputs {
+		if !isFileInput(in) {
+			continue
+		}
+		forms = append(forms, in, ingest.Redact(in))
+		path := in
+		if u, err := url.Parse(in); err == nil && u.Scheme != "" {
+			path = u.Path
+			forms = append(forms, u.EscapedPath())
+		}
+		forms = append(forms, path)
+		if abs, err := filepath.Abs(path); err == nil {
+			forms = append(forms, abs)
+		}
+	}
+	return logging.ReplacePaths(text, longestFirst(forms), fileInputText)
+}
+
+// stoppedLine is the line osdev prints when stream s stops on err: no
+// file input and no path an os error carries is shown.
+func stoppedLine(s *source, err error) string {
+	return fmt.Sprintf("osdev: stream %s stopped: %s\n", s.name, errText(err, s.inputs))
+}
+
+// binaryFlag is the flag that names the transcoder child's binary: osdev's
+// messages and logs call the binary by it, never by its path.
+const binaryFlag = "-ostranscoder"
+
+// childStoppedLine is the line osdev prints when a stream's transcoder or
+// thumbnailer (what) stops on err: the child's binary reads
+// "-ostranscoder", the flag that names it, never its path.
+func childStoppedLine(stream, what string, err error) string {
+	return fmt.Sprintf("osdev: stream %s: %s stopped: %s\n", stream, what, logging.HidePaths(err, binaryFlag))
+}
+
+// refusedText is the text of err, ParseDev's refusal of an input whose
+// forms are inputs (as -loop rewrote it, as typed): errText's, with each
+// value of the input's host and query that err quotes reading "…", and an
+// input that is no file input named by its scheme ("the srt:// input") in
+// any form. A refused input is never shown, as it may hold a path where a
+// URL holds a host or a path (srt:///tmp/x, fiel:///tmp/x).
+func refusedText(err error, inputs []string) string {
+	var quoted, forms []string
+	for _, in := range inputs {
+		forms = append(forms, in, ingest.Redact(in))
+		u, err := url.Parse(in)
+		if err != nil {
+			continue
+		}
+		values := []string{u.Host}
+		for _, vs := range u.Query() {
+			values = append(values, vs...)
+		}
+		for _, v := range values {
+			if v != "" {
+				quoted = append(quoted, strconv.Quote(v))
+			}
+		}
+	}
+	text := logging.ReplacePaths(err.Error(), logging.PathsOf(err), "a file")
+	text = fileInputsText(logging.ReplacePaths(text, longestFirst(quoted), `"…"`), inputs)
+	if isFileInput(inputs[0]) {
+		return text // errText named every form "a file input"
+	}
+	scheme, _, _ := strings.Cut(inputs[0], ":")
+	return logging.ReplacePaths(text, longestFirst(forms), "the "+strings.ToLower(scheme)+":// input")
+}
+
+// longestFirst returns forms longest first (one form may hold another),
+// without repeats and without a form of one byte, which names no directory
+// and whose replacement would rewrite the text.
+func longestFirst(forms []string) []string {
+	forms = slices.DeleteFunc(forms, func(f string) bool { return len(f) <= 1 })
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b)) })
+	return slices.Compact(forms)
+}
+
+// netText is what of a listener's failure osdev prints: the system's error
+// number when there is one, never the address, which the operator typed
+// and may be anything.
+func netText(what string, err error) string {
+	var errno syscall.Errno
+	var dns *net.DNSError
+	var addr *net.AddrError
+	switch {
+	case errors.As(err, &errno):
+		return what + " (" + errno.Error() + ")"
+	case errors.As(err, &dns):
+		return what + " (the host name did not resolve)"
+	case errors.As(err, &addr):
+		return what + " (the address is not valid)"
+	default:
+		return what
+	}
 }
 
 // validName reports whether name can name a stream.
@@ -1124,8 +1304,8 @@ func warnPublishPaths(w io.Writer, cfg *config) {
 	}
 	for _, s := range cfg.sources {
 		if path, _ := rtmp.NormalizePath(cfg.rtmpPlayApp, s.name); publish[path] {
-			_, _ = fmt.Fprintf(w, "osdev: warning: stream %s cannot be played over RTMP: its play path %s is a publish path on %s; publish under another key\n",
-				s.name, path, playAddr)
+			_, _ = fmt.Fprintf(w, "osdev: warning: stream %s cannot be played over RTMP: its play path %s is a publish path on the -rtmp-play listener; publish under another key\n",
+				s.name, path)
 		}
 	}
 }
@@ -1158,7 +1338,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.listen)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "osdev: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "osdev: -listen: %s\n", netText("cannot listen", err))
 		return 2
 	}
 	unregisterPlay := func() {}
@@ -1168,7 +1348,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		unregisterPlay, err = rtmpsrv.Default.RegisterPlay(cfg.rtmpPlay, cfg.rtmpPlayApp, players, rtmp.Config{}, rtmpsrv.Policy{})
 		if err != nil {
 			_ = ln.Close()
-			_, _ = fmt.Fprintf(stderr, "osdev: -rtmp-play: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "osdev: -rtmp-play: %s\n", netText("cannot listen", err))
 			return 2
 		}
 	}
@@ -1179,7 +1359,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			unregisterPlay()
 			_ = ln.Close()
-			_, _ = fmt.Fprintf(stderr, "osdev: -rtsp-play: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "osdev: -rtsp-play: %s\n", netText("cannot listen", err))
 			return 2
 		}
 	}
@@ -1192,7 +1372,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			stopRTSP()
 			unregisterPlay()
 			_ = ln.Close()
-			_, _ = fmt.Fprintf(stderr, "osdev: -srt-play: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "osdev: -srt-play: %s\n", netText("cannot listen", err))
 			return 2
 		}
 	}
@@ -1281,8 +1461,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 					}
 					return
 				}
-				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: input %d %s failed: %v\n",
-					s.name, ev.Input, ingest.Redact(s.inputs[ev.Input]), ev.Err)
+				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: input %d %s failed: %s\n",
+					s.name, ev.Input, inputText(s.inputs[ev.Input]), errText(ev.Err, s.inputs))
 			},
 		})
 		wg.Add(2)
@@ -1306,7 +1486,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: source ended\n", s.name)
 				return
 			}
-			_, _ = fmt.Fprintf(stderr, "osdev: stream %s stopped: %v\n", s.name, err)
+			_, _ = io.WriteString(stderr, stoppedLine(s, err))
 			if int(failed.Add(1)) == len(order) {
 				_, _ = fmt.Fprintln(stderr, "osdev: every stream failed")
 				cancel()
@@ -1337,7 +1517,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: renditions ended with the stream\n", x.stream)
 			default:
 				transcodeFailed.Store(true)
-				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: transcoder stopped: %v\n", x.stream, err)
+				_, _ = io.WriteString(stderr, childStoppedLine(x.stream, "transcoder", err))
 			}
 		})
 	}
@@ -1352,7 +1532,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			err := ts.nailer.Run(ctx)
 			if err != nil && ctx.Err() == nil {
 				transcodeFailed.Store(true)
-				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: thumbnailer stopped: %v\n", ts.stream, err)
+				_, _ = io.WriteString(stderr, childStoppedLine(ts.stream, "thumbnailer", err))
 			}
 		})
 	}
@@ -1412,7 +1592,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
-		_, _ = fmt.Fprintf(stderr, "osdev: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "osdev: -listen: %s\n", netText("serving failed", err))
 		code = 2
 	}
 	cancel()

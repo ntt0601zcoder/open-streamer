@@ -1,0 +1,42 @@
+name: Promoted
+
+# Runs when the user turns a pre-release into a release (Releases → Edit →
+# clear "Set as a pre-release"), or by hand with the tag. check proves the
+# promotion. M6c adds its docs job here, after check. By policy no job here
+# edits a release: promotion is the user's act, and a promotion by
+# GITHUB_TOKEN would start no released event. This workflow only reads.
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: the promoted release's tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promoted
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/release
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: sh scripts/release/promoted.sh >> "$GITHUB_OUTPUT"

@@ -17,12 +17,16 @@ import (
 // with the keys pos, opacity, size, tz, image and text. text must be the
 // last key and takes the rest of the value verbatim, commas included. An
 // image is an asset name, read from the assets directory.
+//
+// The errors quote the stream name, a known key and an asset name only once
+// checked: no other part of the value, which may be anything (a host path).
 func parseWatermark(v, assets string) (stream string, w picture.Watermark, err error) {
 	const want = "want name=KEY=VALUE[,KEY=VALUE...] with keys pos, opacity, size, tz, image, text"
 	stream, rest, ok := strings.Cut(v, "=")
 	if !ok || !validName(stream) || rest == "" {
-		return "", w, fmt.Errorf("malformed -watermark %q, %s", v, want)
+		return "", w, fmt.Errorf("malformed -watermark, %s", want)
 	}
+	pre := "-watermark for stream " + stream
 	seen := map[string]bool{}
 	var asset string
 	for rest != "" {
@@ -34,47 +38,57 @@ func parseWatermark(v, assets string) (stream string, w picture.Watermark, err e
 		}
 		key, val, ok := strings.Cut(kv, "=")
 		if !ok {
-			return "", w, fmt.Errorf("-watermark %q: %q is not KEY=VALUE", v, kv)
+			return "", w, fmt.Errorf("%s: a setting is not KEY=VALUE", pre)
 		}
 		if seen[key] {
-			return "", w, fmt.Errorf("-watermark %q: key %s given twice", v, key)
+			return "", w, fmt.Errorf("%s: key %s given twice", pre, key) // a known key: an unknown one fails first
 		}
 		seen[key] = true
 		switch key {
 		case "pos":
 			if w.Position, ok = positions[val]; !ok {
-				return "", w, fmt.Errorf("-watermark %q: pos %q is not tl, tr, bl, br or c", v, val)
+				return "", w, fmt.Errorf("%s: pos is not tl, tr, bl, br or c", pre)
 			}
 		case "opacity":
 			w.OpacityPct, err = strconv.Atoi(val)
 		case "size":
 			w.SizePct, err = strconv.Atoi(val)
 		case "tz":
+			// Checked here, as Validate's message would quote the zone.
+			if _, lerr := time.LoadLocation(val); lerr != nil {
+				return "", w, fmt.Errorf("%s: tz is not an IANA time zone", pre)
+			}
 			w.TimeZone = val
 		case "image":
+			if !picture.ImageName(val) {
+				return "", w, fmt.Errorf("%s: image is not an asset name (.png, .jpg or .jpeg, in the -assets directory)", pre)
+			}
 			asset = val
 		case "text":
 			w.Text = val
 		default:
-			return "", w, fmt.Errorf("-watermark %q: unknown key %q", v, key)
+			return "", w, fmt.Errorf("%s: unknown key (the keys are pos, opacity, size, tz, image, text)", pre)
 		}
 		if err != nil {
-			return "", w, fmt.Errorf("-watermark %q: %s must be an integer", v, key)
+			return "", w, fmt.Errorf("%s: %s must be an integer", pre, key)
 		}
 	}
 	if asset != "" {
 		if w.Text != "" {
-			return "", w, fmt.Errorf("-watermark %q: text and image are exclusive", v)
+			return "", w, fmt.Errorf("%s: text and image are exclusive", pre)
 		}
 		if assets == "" {
-			return "", w, fmt.Errorf("-watermark %q: image needs -assets", v)
+			return "", w, fmt.Errorf("%s: image needs -assets", pre)
 		}
+		// LoadAsset's errors name the asset, never the directory.
 		if w.Image, err = picture.LoadAsset(assets, asset); err != nil {
-			return "", w, fmt.Errorf("-watermark %q: %w", v, err)
+			return "", w, fmt.Errorf("%s: %w", pre, err)
 		}
 	}
+	// Validate's errors quote numbers and a directive's letter, and the
+	// zone, which was checked above.
 	if err := w.Validate(); err != nil {
-		return "", w, fmt.Errorf("-watermark %q: %w", v, err)
+		return "", w, fmt.Errorf("%s: %w", pre, err)
 	}
 	return stream, w, nil
 }
@@ -89,24 +103,25 @@ func parseThumbnail(v string) (stream string, th picture.Thumbnail, err error) {
 	const want = "want name=SECONDS[:HEIGHT[:QUALITY]]"
 	stream, spec, ok := strings.Cut(v, "=")
 	if !ok || !validName(stream) {
-		return "", th, fmt.Errorf("malformed -thumbnail %q, %s", v, want)
+		return "", th, fmt.Errorf("malformed -thumbnail, %s", want)
 	}
+	pre := "-thumbnail for stream " + stream
 	f := strings.Split(spec, ":")
 	if len(f) > 3 {
-		return "", th, fmt.Errorf("malformed -thumbnail %q, %s", v, want)
+		return "", th, fmt.Errorf("%s: malformed, %s", pre, want)
 	}
 	n := make([]int, 3)
 	for i, s := range f {
 		if n[i], err = strconv.Atoi(s); err != nil {
-			return "", th, fmt.Errorf("-thumbnail %q: %q is not an integer", v, s)
+			return "", th, fmt.Errorf("%s: SECONDS, HEIGHT and QUALITY must be integers", pre)
 		}
 	}
 	th = picture.Thumbnail{IntervalSec: n[0], Height: n[1], Quality: n[2]}
 	if th.IntervalSec < 1 {
-		return "", th, fmt.Errorf("-thumbnail %q: the interval must be at least 1 second", v)
+		return "", th, fmt.Errorf("%s: the interval must be at least 1 second", pre)
 	}
 	if err := th.Validate(); err != nil {
-		return "", th, fmt.Errorf("-thumbnail %q: %w", v, err)
+		return "", th, fmt.Errorf("%s: %w", pre, err)
 	}
 	return stream, th, nil
 }

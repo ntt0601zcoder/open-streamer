@@ -363,7 +363,7 @@ func TestAPIConfigPut(t *testing.T) {
 	assert.NotContains(t, text, sinkKey)
 	assert.Contains(t, text, "xxxxx")
 	for _, comment := range []string{
-		"# The config of an M5a scenario.", "# cam: every output, and a push to sink.",
+		"# The config of a server scenario.", "# cam: every output, and a push to sink.",
 		"# The players of rtsp://host/live/cam.", "# sink: takes cam's push.", "# other: no edit touches it.",
 	} {
 		require.Contains(t, text, comment)
