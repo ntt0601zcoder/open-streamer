@@ -55,8 +55,8 @@ Each ruling ends with what it costs if it is wrong.
   3. The console's `v2.0.0` is the one cut by the flow and promoted by the user; the server's `console.lock` pins its sha256; immutable releases are on in the console (D5).
   4. The server's flow is merged into `rebuild` with green CI: `VERSION`, the scripts and their tests, the three workflows, `vet`'s compile of every platform.
   5. Every guard has a test that runs without publishing (R-RL12), and each repo's README says how to release in plain steps.
-  - **Carried into M7, not part of M6r's exit.** These need PR open-streamer#53 merged (R-RL13), which `docs/REBUILD_PLAN.md` puts after the soak: the server's `release` branch and rulesets, its rehearsal, its `v2.0.0` pre-release cut by the flow, its promotion by the user, and immutable releases on in the server (Tasks 16 to 18, wave 9). M6r closes at the end of Task 15; M7 runs wave 9 from this plan.
-  - *If wrong:* a criterion is added, or wave 9 moves back into M6r when the user merges #53 early (Q2). Nothing built is undone.
+  - **Not part of M6r's exit.** These need PR open-streamer#53 merged (R-RL13), which merges after M6r and M6c and before M7 (Q2, option B): the server's `release` branch and rulesets, its rehearsal, its `v2.0.0` pre-release cut by the flow, its promotion by the user, and immutable releases on in the server (Tasks 16 to 18, wave 9). M6r closes at the end of Task 15; Tasks 16 and 17 run once #53 is merged, before M7, and Task 18 runs after M7's soak.
+  - *If wrong:* a criterion is added, or wave 9 moves with #53's merge if the user moves it (Q2). Nothing built is undone.
 
 - **R-RL2 (what is tagged).** The Merge button creates a merge commit **M** on `release`: its first parent is the old head of `release`, its second parent **R** is the head of `main` at merge time (GitHub documents that no merge method fast-forwards, E§2.2 F1; the parent order, the equal trees and `GITHUB_SHA` = M are shown, T5).
   - `plan` requires: M has exactly two parents; R is an ancestor of `origin/main`; the tree of M equals the tree of R.
@@ -256,7 +256,7 @@ Each ruling ends with what it costs if it is wrong.
   - **The guards against a hand-pushed tag** are: the rule "never push a `v*` tag by hand" in both READMEs and the server's `CLAUDE.md`; and Task 14's clean-up of local tags. Nothing on GitHub refuses one (T17 refuted): a personal repository refuses the GitHub Actions app as a bypass actor (`422 … must be part of the ruleset source or owner organization`); a creation rule without that bypass blocks the release run's own tag; and a "Repository admin" bypass would free the owner too. So the tag ruleset is variant A (Task 14 Step 8): it stops a `v*` tag being moved or deleted, by anyone (T4 shown), and the release run still creates its tag under it. `TestNoTagTrigger` proves only that the tree it runs in has no tag trigger. R-RL11 row 10 says what to do when it happened.
   - **Before #53 merges,** on `rebuild`: every script and its tests, the workflow shape tests, `vet`'s compile of every platform, the PR into `rebuild` with green CI, and the console's whole rollout (Tasks 13 to 15), including the server's re-pin.
   - **Only after #53 merges:** the server's `release` branch and rulesets, its rehearsal, its first pre-release and promotion, immutable releases, and the console's switch of its `e2e` server branch from `rebuild` to `main`. The flow releases what `main` holds, and `main` is v1 until #53.
-  - `docs/REBUILD_PLAN.md` puts that merge in M7, after the 7-day soak. **So the server's `v2.0.0` pre-release waits for M7**, unless the user merges #53 earlier (open question Q2).
+  - `docs/REBUILD_PLAN.md` puts that merge after M6r and M6c, before M7 (Q2, option B). **So Tasks 16 and 17 cut the server's `v2.0.0` pre-release before M7, M7 soaks it, and Task 18 promotes it after the soak.**
   - A rehearsal on `rebuild` before #53 is possible: `gh workflow run <file> --ref <branch>` runs that branch's file while the default branch holds another file at the same path (T12 (b) shown). It is optional and is not a task.
   - *If wrong:* nothing; this ruling only orders tasks.
 
@@ -2147,7 +2147,7 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
 - Console (a PR into `main`): `.github/workflows/ci.yml` (the `e2e` job's `ref: ${{ vars.OSV2_SERVER_REF || 'rebuild' }}` becomes `|| 'main'`), `README.md` ("CI": the branch name)
 
 **Interfaces:**
-- Consumes: PR open-streamer#53 merged into `main` (not this plan's act: M7, or the user's earlier decision, Q2); Task 15.
+- Consumes: PR open-streamer#53 merged into `main` (not this plan's act: the user merges it after M6r and M6c, before M7; Q2); Task 15.
 - Produces: the server's branch `release` at `3543c62be657cd0ca75b3fba6b324e8619936a7c` (the commit `v1.1.0` names, on `main`; at that commit `ci.yml` runs on pull requests only, `release.yml` on tags and by hand, and `builder-image.yml` on pushes to `main` and `native-transcoder`, so creating the branch starts no run); the two rulesets.
 
 - [ ] **Step 1: Precondition.** `gh pr view 53 -R ntt0601zcoder/open-streamer --json state --jq .state` prints `MERGED`; after `git fetch origin`, `git cat-file -e origin/main:VERSION` succeeds and `! git show origin/main:.github/workflows/release.yml | grep -q 'tags:'` succeeds (the file is this plan's, not v1's; written with `!` and `-q` so that the good case exits 0 under `set -e`). Otherwise stop: this wave waits.
