@@ -931,7 +931,7 @@ m4c_nvenc_test.go	sourcePTS	func	nvenc_test.go	sourcePTS
 m4c_nvenc_test.go	assertHubTiming	func	nvenc_test.go	assertHubTiming
 m4c_nvenc_test.go	assertNoReorder	func	nvenc_test.go	assertNoReorder
 m4c_nvenc_test.go	dashNoReorder	func	nvenc_test.go	dashNoReorder
-m4c_nvenc_test.go	assertM4aRows	func	nvenc_test.go	assertM4aRows
+m4c_nvenc_test.go	assertM4aRows	func	nvenc_test.go	assertTranscodeRows
 m4c_nvenc_test.go	TestM4cNVENCMatrix	func	nvenc_test.go	TestNVENCMatrix
 m4c_nvenc_test.go	videoStreamInfo	type	nvenc_test.go	videoStreamInfo
 m4c_nvenc_test.go	probeVideoStream	func	nvenc_test.go	probeVideoStream

@@ -279,13 +279,13 @@ func dashNoReorder(t *testing.T, base string, frames []media.Frame) {
 	t.Logf("dash (conform, %d periods): %d frames, none reordered", len(epochs(c.Frames)), len(got))
 }
 
-// assertM4aRows runs TestTranscodeMatrix's steady-state, epoch-change and
+// assertTranscodeRows runs TestTranscodeMatrix's steady-state, epoch-change and
 // no-bframes rows, with their assertions, on rendition i of runs (keyed by
 // fixture): h264_aac.ts, h264_aac_then_640.ts and h264_aac_nob.ts each
 // packaged and read back clean with every frame (feedScenario); one epoch,
 // no discontinuity and one period for the first, epochs [1 2] in hls-ts,
 // hls-fmp4 and dash for the second.
-func assertM4aRows(t *testing.T, runs map[string]abrRun, i int) {
+func assertTranscodeRows(t *testing.T, runs map[string]abrRun, i int) {
 	t.Helper()
 	t.Run("steady-state", func(t *testing.T) {
 		t.Parallel()
@@ -316,7 +316,7 @@ func assertM4aRows(t *testing.T, runs map[string]abrRun, i int) {
 // (assertNVENCLadder).
 //   - noB, nvencLadder(bin, -1), over h264_aac.ts, h264_aac_then_640.ts,
 //     h264_aac_nob.ts and h264_pyramid.ts: every rendition passes
-//     assertM4aRows; every NVENC rung, on every fixture, has nothing
+//     assertTranscodeRows; every NVENC rung, on every fixture, has nothing
 //     reordered in the hub or on the HTTP outputs (assertNoReorder); the
 //     copy rung of h264_pyramid.ts passes testBFrames(steps, true).
 //   - B, nvencLadder(bin, 0) (2 B-frames): on h264_pyramid.ts every NVENC
@@ -340,7 +340,7 @@ func TestNVENCMatrix(t *testing.T) {
 		for i, r := range opt.Renditions {
 			t.Run(r.Name, func(t *testing.T) {
 				t.Parallel()
-				assertM4aRows(t, runs, i)
+				assertTranscodeRows(t, runs, i)
 				if r.Video.Copy {
 					t.Run("b-frames", func(t *testing.T) {
 						t.Parallel()

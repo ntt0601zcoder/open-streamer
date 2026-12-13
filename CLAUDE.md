@@ -83,4 +83,4 @@ Packages of the control plane:
 
 - Wrap errors as `fmt.Errorf("<pkg>: <operation>: %w", err)`. Never log and return the same error.
 - Lint: gofumpt formatting; `godot` (top-level comments end with a period); `exhaustive` with `default-signifies-exhaustive: false`, so a `switch` on an enum lists every value even with a `default`.
-- `internal/e2e` files are named by feature or protocol (`rtmp_input_test.go`, `dvr_test.go`, …), never by milestone; helpers used by several features live in `helpers_<area>_test.go`; build-tagged twins end in `_unix_test.go` / `_other_test.go`. Test and helper names carry no milestone prefix; `naming_test.go` enforces the names, and checks that every test name in CI, the Makefile and the scripts exists.
+- `internal/e2e` files are named by feature or protocol (`rtmp_input_test.go`, `dvr_test.go`, …), never by milestone; helpers used by several features live in `helpers_<area>_test.go`; build-tagged twins end in `_unix_test.go` / `_other_test.go`. Test and helper names carry no milestone prefix; `naming_test.go` enforces the names and the file names, and checks that every test name in CI, the Makefile and the scripts exists.
