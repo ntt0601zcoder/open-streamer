@@ -45,8 +45,8 @@ const (
 	// same MEDIA-SEQUENCE (ReadOptions.AlignedSequences only).
 	RuleRenditionSequence = "rendition-sequence"
 	// RuleGapDuration: an HLS gap entry's EXTINF matches the same media
-	// sequence number's EXTINF in the other renditions
-	// (ReadOptions.AlignedSequences only).
+	// sequence number's EXTINF in the other renditions, or one of them
+	// where they disagree (ReadOptions.AlignedSequences only).
 	RuleGapDuration = "gap-duration"
 	// RuleVariantAlignment: the variants of an ABR presentation segment
 	// alike. HLS (ReadOptions.AlignedSequences only): the first video frame
