@@ -567,28 +567,39 @@ func TestMuxPCRPIDChange(t *testing.T) {
 // TestMuxPCRTrackReadded: a track that SetTracks removes and adds again
 // takes a new reference for its PCR-only packets, so audio that comes back
 // 5 s further on (another source on the same index) does not move the PCR
-// by those 5 s.
+// by those 5 s; nor does audio that comes back 5 s earlier start a new time
+// base: its DTS is compared with nothing from before the removal.
 func TestMuxPCRTrackReadded(t *testing.T) {
-	c := loadClip(t, "h264_aac.ts", 0)
+	c := loadClip(t, "h264_aac.ts", 900000)
 	v, a := byTrack(c.frames, 0), byTrack(c.frames, 1)
-	var buf bytes.Buffer
-	m, err := NewMuxer(&buf, c.tracks)
-	require.NoError(t, err)
-	muxFrames(t, m, []media.Frame{v[0], a[0]})
-	require.NoError(t, m.SetTracks([]*media.TrackConfig{c.tracks[0], nil}))
-	require.NoError(t, m.SetTracks(c.tracks))
-	later := slices.Clone(a[1:20])
-	for i := range later {
-		later[i].DTS += 450000
-		later[i].PTS += 450000
-	}
-	muxFrames(t, m, later)
-	pkts := pcrPackets(t, buf.Bytes())
-	require.Greater(t, len(pkts), 2)
-	for i := 1; i < len(pkts); i++ {
-		d := pkts[i].PCR - pkts[i-1].PCR
-		assert.GreaterOrEqual(t, d, int64(0), "pcr %d", i)
-		assert.LessOrEqual(t, d, int64(pcrMaxGap), "pcr %d", i)
+	for _, shift := range []int64{450000, -450000} {
+		t.Run(fmt.Sprintf("%+d s", shift/90000), func(t *testing.T) {
+			var buf bytes.Buffer
+			m, err := NewMuxer(&buf, c.tracks)
+			require.NoError(t, err)
+			muxFrames(t, m, []media.Frame{v[0], a[0], a[1]})
+			require.NoError(t, m.SetTracks([]*media.TrackConfig{c.tracks[0], nil}))
+			require.NoError(t, m.SetTracks(c.tracks))
+			later := slices.Clone(a[2:20])
+			for i := range later {
+				later[i].DTS += shift
+				later[i].PTS += shift
+			}
+			muxFrames(t, m, later)
+			pkts := pcrPackets(t, buf.Bytes())
+			require.NotEmpty(t, pkts)
+			for i, p := range pkts {
+				assert.False(t, p.Discontinuity, "pcr %d", i)
+				if i > 0 {
+					d := p.PCR - pkts[i-1].PCR
+					assert.GreaterOrEqual(t, d, int64(0), "pcr %d", i)
+					assert.LessOrEqual(t, d, int64(pcrMaxGap), "pcr %d", i)
+				}
+			}
+			if shift > 0 {
+				assert.Greater(t, len(pkts), 2)
+			}
+		})
 	}
 }
 
@@ -639,6 +650,39 @@ func TestMuxPCRAudioJumpsBack(t *testing.T) {
 	}
 }
 
+// TestMuxPCRAudioSmallJumpBack: in an audio-only stretch, an audio frame
+// whose DTS goes back by at most the 0.7 s lead (here 0.3 s) starts no new
+// time base: no PCR-only packet comes until the audio passes the last PCR
+// again, about 0.3 s of audio later, and the PCR never decreases.
+func TestMuxPCRAudioSmallJumpBack(t *testing.T) {
+	c := loadClip(t, "h264_aac.ts", 900000)
+	frames := slices.Clone(byTrack(c.frames, 1))
+	half := len(frames) / 2
+	for i := half; i < len(frames); i++ {
+		frames[i].DTS -= 27000
+		frames[i].PTS -= 27000
+	}
+	interval := frames[1].DTS - frames[0].DTS
+	last, have, run, most := int64(0), false, 0, 0
+	for i, p := range readPackets(t, muxAll(t, c.tracks, frames)) {
+		if p.PCR >= 0 {
+			assert.False(t, p.Discontinuity, "packet %d", i)
+			if have {
+				assert.GreaterOrEqual(t, p.PCR, last, "packet %d", i)
+				assert.LessOrEqual(t, p.PCR-last, int64(pcrMaxGap), "packet %d", i)
+			}
+			last, have, run = p.PCR, true, 0
+		}
+		if p.PUSI && p.PID == firstPID+1 {
+			run++
+			most = max(most, run)
+		}
+	}
+	held := int(27000 / interval)
+	assert.GreaterOrEqual(t, most, held, "audio PES between two PCRs")
+	assert.LessOrEqual(t, most, held+3, "audio PES between two PCRs")
+}
+
 // TestMuxPCRLowFrameRate: video at 5 frames a second with audio, in DTS
 // order, still gets a PCR at least every 100 ms, from PCR-only packets
 // between video frames.
@@ -676,4 +720,104 @@ func TestMuxPCRNoFillWhileVideoFlows(t *testing.T) {
 	st := checkPCRFlow(t, data, frames)
 	assert.Empty(t, st.pcrOnly)
 	checkPCR(t, muxClip{frames: frames, tracks: c.tracks}, data)
+}
+
+// TestMuxPCRAudioFarBehind: a source whose audio is written 0.5, 0.8 or
+// 1.5 s behind its video (audio that arrives late) gets the video's own PCRs
+// in a single time base, as before R-F2: an audio frame whose DTS plus
+// pcrOffset is below the last PCR, by however much, is not a new time base
+// (its DTS did not jump back) and needs no PCR-only packet.
+func TestMuxPCRAudioFarBehind(t *testing.T) {
+	for _, fixture := range []string{"h264_aac.ts", "h264_aac_15fps.ts"} {
+		c := loadClip(t, fixture, 0)
+		for _, lag := range []int64{45000, 72000, 135000} {
+			t.Run(fmt.Sprintf("%s, %d ms", fixture, lag/90), func(t *testing.T) {
+				frames := audioAhead(c, -lag, true)
+				// The audio written after the last video frame is an
+				// audio-only stretch of its own; keep the A/V part.
+				last := len(frames) - 1
+				for frames[last].Track != 0 {
+					last--
+				}
+				frames = frames[:last+1]
+				data := muxAll(t, c.tracks, frames)
+				pkts := pcrPackets(t, data)
+				v := byTrack(frames, 0)
+				require.Len(t, pkts, len(v), "a PCR on every video PES and nowhere else")
+				for i, p := range pkts {
+					assert.False(t, p.Discontinuity, "pcr %d: no new time base", i)
+					assert.True(t, p.HasPayload, "pcr %d: no PCR-only packet", i)
+					assert.Equal(t, v[i].DTS+pcrOffset, p.PCR, "pcr %d: the video's own", i)
+					if i > 0 {
+						d := p.PCR - pkts[i-1].PCR
+						assert.Positive(t, d, "pcr %d", i)
+						assert.LessOrEqual(t, d, int64(pcrMaxGap), "pcr %d", i)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestMuxPCREpochJump: when every track's DTS jumps back 5 s at once
+// without MarkDiscontinuity (a source's new epoch), the PCR starts one new
+// time base, whichever track jumps first, with one audio track or two;
+// after MarkDiscontinuity the first PCR starts it, and the other tracks'
+// jumps start no further one.
+func TestMuxPCREpochJump(t *testing.T) {
+	c := loadClip(t, "h264_aac.ts", 900000)
+	for _, tc := range []struct {
+		name  string
+		first int // the track that jumps first
+		mark  bool
+		two   bool // a second audio track, track 2, a copy of track 1
+	}{
+		{"video first", 0, false, false},
+		{"audio first", 1, false, false},
+		{"video first, marked", 0, true, false},
+		{"audio first, marked", 1, true, false},
+		{"video first, two audio tracks", 0, false, true},
+		{"audio first, two audio tracks", 1, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tracks, all := c.tracks, c.frames
+			if tc.two {
+				tracks = append(slices.Clone(c.tracks), c.tracks[1])
+				for _, f := range byTrack(c.frames, 1) {
+					f.Track = 2
+					all = append(all, f)
+				}
+			}
+			frames := inDTSOrder(all)
+			cut := slices.IndexFunc(frames, func(f media.Frame) bool { return f.Track == tc.first && f.DTS >= 270000+900000 })
+			require.Positive(t, cut)
+			later := slices.Clone(frames[cut:])
+			for i := range later {
+				later[i].DTS -= 450000
+				later[i].PTS -= 450000
+			}
+			var buf bytes.Buffer
+			m, err := NewMuxer(&buf, tracks)
+			require.NoError(t, err)
+			require.NoError(t, m.WriteTables())
+			muxFrames(t, m, frames[:cut])
+			if tc.mark {
+				m.MarkDiscontinuity()
+			}
+			muxFrames(t, m, later)
+			pkts := pcrPackets(t, buf.Bytes())
+			var disc []int64
+			for i, p := range pkts {
+				if p.Discontinuity {
+					disc = append(disc, p.PCR)
+					continue
+				}
+				if i > 0 {
+					assert.GreaterOrEqual(t, p.PCR, pkts[i-1].PCR, "pcr %d", i)
+					assert.LessOrEqual(t, p.PCR-pkts[i-1].PCR, int64(pcrMaxGap), "pcr %d", i)
+				}
+			}
+			assert.Equal(t, []int64{later[0].DTS + pcrOffset}, disc, "one new time base, from the first frame that jumped")
+		})
+	}
 }
