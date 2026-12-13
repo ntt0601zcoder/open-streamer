@@ -12,11 +12,17 @@ import (
 )
 
 // The maintainer's docs against the release scripts and workflows (the plan's R-RL15, Task 11): every message
-// README "Releasing" quotes is one a script prints, word for word, so a changed message fails here until the
-// README follows it. The texts are read whitespace-collapsed, as Markdown renders them.
+// the release procedure quotes is one a script prints, word for word, so a changed message fails here until the
+// page follows it. The texts are read whitespace-collapsed, as Markdown renders them.
+//
+// The procedure was README's section "Releasing"; M6c's documentation site moved it to the page
+// docs/contribute/release.md (M6c's R-DC7 and R-DC9), and README keeps one line linking it. The tests read the
+// page, with the page's wording where it differs from README's, and check README's line.
 
 const (
 	readmePath      = "../../README.md"
+	releasePagePath = "../../docs/contribute/release.md"
+	releasePage     = "docs/contribute/release.md" // in the tests' messages
 	claudePath      = "../../CLAUDE.md"
 	makefilePath    = "../../Makefile"
 	rebuildPlanPath = "../../docs/REBUILD_PLAN.md"
@@ -24,8 +30,8 @@ const (
 	scriptPath      = "../../scripts/release/"
 )
 
-// docMessages are the messages README "Releasing" quotes, as each script writes them (shell variables included);
-// the README writes the same text with vX.Y.Z for the version, vA.B.C for another version and nnn for the status.
+// docMessages are the messages the release page quotes, as each script writes them (shell variables included);
+// the page writes the same text with vX.Y.Z for the version, vA.B.C for another version and nnn for the status.
 var docMessages = []struct{ script, msg string }{
 	{"publish.sh", `GitHub refused the release (HTTP $status): nothing is published`},
 	{"publish.sh", `$tag is tagged at this commit but has no release: it was withdrawn or tagged by hand; release the next PATCH`},
@@ -43,6 +49,7 @@ var docMessages = []struct{ script, msg string }{
 	{"plan.sh", `$v is not above $top, the highest version tagged`},
 	{"repo.sh", `console.lock does not pin a release`},
 	{"repo.sh", `console.lock pins $_rc, which does not share MAJOR.MINOR with $1`},
+	{"repo.sh", `docs/releases/$1.md is missing: rename docs/releases/unreleased.md in the bump pull request`}, // F12, M6c's R-DC6
 	{"promoted.sh", `$tag has no release`},
 	{"promoted.sh", `$tag is not promoted: it is still a pre-release or a draft`},
 	{"promoted.sh", `$tag is promoted but Latest is $latest: edit the release, tick \"Set as the latest release\", then run this again`},
@@ -59,7 +66,14 @@ var (
 // flat is text with every run of white space made one space.
 func flat(text string) string { return spaceRE.ReplaceAllString(text, " ") }
 
-// asDoc is a script's message as the README writes it.
+// ghMessages are GitHub's own messages that the release page quotes: no script prints them, and each is quoted
+// whole.
+var ghMessages = []string{
+	`Multiple artifacts named "github-pages" were unexpectedly found`,
+	`Tag "vX.Y.Z" is not allowed to deploy to github-pages due to environment protection rules.`,
+}
+
+// asDoc is a script's message as the page writes it.
 func asDoc(msg string) string {
 	msg = strings.ReplaceAll(msg, `\"`, `"`)
 	msg = strings.ReplaceAll(msg, "$status", "nnn")
@@ -78,7 +92,7 @@ func readText(t *testing.T, path string) string {
 
 // mdBlock is text from the line heading to the next heading of its level or above (outside code fences), or
 // fails the test when text has no such line.
-func mdBlock(t *testing.T, text, heading string) (block, next string) {
+func mdBlock(t *testing.T, text, heading string) string {
 	t.Helper()
 	level := strings.IndexByte(heading, ' ')
 	var out []string
@@ -93,7 +107,7 @@ func mdBlock(t *testing.T, text, heading string) (block, next string) {
 		if !fenced && strings.HasPrefix(line, "#") {
 			n := len(line) - len(strings.TrimLeft(line, "#"))
 			if in && n <= level && strings.HasPrefix(line[n:], " ") {
-				return strings.Join(out, "\n"), line
+				return strings.Join(out, "\n")
 			}
 			if line == heading {
 				in = true
@@ -107,25 +121,31 @@ func mdBlock(t *testing.T, text, heading string) (block, next string) {
 	if !in {
 		t.Fatalf("no heading %q", heading)
 	}
-	return strings.Join(out, "\n"), ""
+	return strings.Join(out, "\n")
 }
 
+// releasing is the release procedure: the whole page.
 func releasing(t *testing.T) string {
 	t.Helper()
-	block, _ := mdBlock(t, readText(t, readmePath), "### Releasing")
-	return block
+	return readText(t, releasePagePath)
 }
 
-// TestReleasingPlace: README has "### Releasing" just before "### Metrics and logs" (R-RL15).
+// TestReleasingPlace: README's section "Releasing" (R-RL15) is one line, a link to the release page.
 func TestReleasingPlace(t *testing.T) {
-	_, next := mdBlock(t, readText(t, readmePath), "### Releasing")
-	if next != "### Metrics and logs" {
-		t.Errorf("the heading after Releasing is %q, want %q", next, "### Metrics and logs")
+	block := mdBlock(t, readText(t, readmePath), "## Releasing")
+	var lines []string
+	for line := range strings.Lines(block) {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "](docs/contribute/release.md)") {
+		t.Errorf("README \"Releasing\" is %q, want one line linking docs/contribute/release.md", lines)
 	}
 }
 
 // TestReleasingQuotesScripts: each message of docMessages is a whole string of its script (between quotes, or a
-// line of a here-document), and README "Releasing" quotes it whole, between backquotes, with or without
+// line of a here-document), and the release page quotes it whole, between backquotes, with or without
 // "release: ".
 func TestReleasingQuotesScripts(t *testing.T) {
 	text := flat(releasing(t))
@@ -136,7 +156,7 @@ func TestReleasingQuotesScripts(t *testing.T) {
 			}
 			doc := asDoc(m.msg)
 			if !strings.Contains(text, "`"+doc+"`") && !strings.Contains(text, "`release: "+doc+"`") {
-				t.Errorf("README \"Releasing\" does not quote %q", doc)
+				t.Errorf("%s does not quote %q", releasePage, doc)
 			}
 		})
 	}
@@ -165,13 +185,13 @@ var (
 	backquotedRE = regexp.MustCompile("`([^`]+)`")
 )
 
-// commandPrefixes start the backquoted commands of README "Releasing", which are not messages.
+// commandPrefixes start the backquoted commands of the release page, which are not messages.
 var commandPrefixes = []string{"gh ", "git ", "go ", "make ", "openstreamer ", "plan.sh ", "sha256sum "}
 
-// TestReleasingQuotesKnown: every backquoted span of README "Releasing" of three words or more that is not a
+// TestReleasingQuotesKnown: every backquoted span of the release page of three words or more that is not a
 // command is a known message (with or without "release: ") or a fragment of one, and a span with ": " is a whole
 // message, so a shortened or altered copy of a message fails too; "…" stands for any text, and `release: …` for
-// any line.
+// any line. GitHub's messages of ghMessages are known too, whole only.
 func TestReleasingQuotesKnown(t *testing.T) {
 	known := make([]string, 0, len(docMessages))
 	for _, m := range docMessages {
@@ -188,12 +208,12 @@ func TestReleasingQuotesKnown(t *testing.T) {
 		}
 		checked++
 		whole := strings.Contains(q, ": ") || strings.HasPrefix(sp[1], "release: ")
-		if !slices.ContainsFunc(known, func(m string) bool { return quotes(m, q, whole) }) {
-			t.Errorf("README \"Releasing\" quotes %q, which is not a whole message of a script or a fragment of one", sp[0])
+		if !slices.ContainsFunc(known, func(m string) bool { return quotes(m, q, whole) }) && !slices.Contains(ghMessages, q) {
+			t.Errorf("%s quotes %q, which is not a whole message of a script or a fragment of one", releasePage, sp[0])
 		}
 	}
 	if checked == 0 {
-		t.Fatalf("README \"Releasing\" quotes no message")
+		t.Fatalf("%s quotes no message", releasePage)
 	}
 }
 
@@ -214,22 +234,22 @@ func quotes(msg, q string, whole bool) bool {
 func TestReleasingSteps(t *testing.T) {
 	text := flat(releasing(t))
 	steps := []string{
-		"1. In a pull request into `main`, edit the file `VERSION`",
+		"Open a pull request into `main` that does three things. 1. Edit the file `VERSION`",
 		"make console-sync VERSION=vA.B.C SHA256=",
-		"2. Open a pull request from `main` into `release`, titled `Release vX.Y.Z`",
-		`3. Merge it with "Create a merge commit"`,
-		"4. About 45 to 70 minutes later",
-		"as a pre-release with",
-		`5. Try it with the console it embeds.`,
+		"Open a pull request from `main` into `release`, titled `Release vX.Y.Z`",
+		`Merge the pull request with "Create a merge commit"`,
+		"About 45 to 70 minutes later",
+		"as a pre-release, with",
+		`Try the pre-release with the console that it embeds.`,
 		"promote the console first if its release is still a pre-release, then the server",
-		`clear "Set as a pre-release", tick "Set as the latest release"`,
-		"6. A bad candidate: Delete the release",
+		`Clear "Set as a pre-release", and tick "Set as the latest release"`,
+		"### Withdraw a candidate 1. Delete the release",
 	}
 	last := -1
 	for _, s := range steps {
 		i := strings.Index(text, s)
 		if i < 0 {
-			t.Errorf("README \"Releasing\" lacks %q", s)
+			t.Errorf("%s lacks %q", releasePage, s)
 			continue
 		}
 		if i < last {
@@ -244,17 +264,17 @@ func TestReleasingNever(t *testing.T) {
 	text := flat(releasing(t))
 	for _, s := range []string{
 		"Never push a `v*` tag by hand.",
-		"`git tag -l 'v*'` against `git ls-remote --tags origin`",
+		"compare `git tag -l 'v*'` with `git ls-remote --tags origin`",
 		`Never click "Update branch"`,
 		"Do not draft a release by hand",
-		"Never pass `--cleanup-tag`",
+		"never pass `--cleanup-tag`",
 		"`[skip ci]`",
-		"Do not re-run an old release run while another is queued",
+		"Do not re-run an old release run while another one is queued",
 		"By policy no job edits, promotes or deletes a published release",
 		"`publish` deletes only the drafts of its own tag",
 	} {
 		if !strings.Contains(text, s) {
-			t.Errorf("README \"Releasing\" lacks %q", s)
+			t.Errorf("%s lacks %q", releasePage, s)
 		}
 	}
 }
@@ -267,7 +287,7 @@ func TestReleasingNamesJobs(t *testing.T) {
 		w := loadWorkflow(t, f)
 		for name := range w.jobs(t) {
 			if !strings.Contains(text, "`"+name+"`") {
-				t.Errorf("README \"Releasing\" does not name %s's job %s", f, name)
+				t.Errorf("%s does not name %s's job %s", releasePage, f, name)
 			}
 		}
 	}
@@ -280,53 +300,57 @@ func TestReleasingNamesJobs(t *testing.T) {
 			t.Fatalf("%s has no name", f)
 		}
 		if s := fmt.Sprintf(path, name); !strings.Contains(text, s) {
-			t.Errorf("README \"Releasing\" lacks %q", s)
+			t.Errorf("%s lacks %q", releasePage, s)
 		}
 	}
 	for f, pair := range map[string][2]string{
-		"release-gate.yml": {"sh scripts/release/plan.sh --pr", "`release-gate` (`plan.sh --pr`)"},
-		"release.yml":      {"workflow_dispatch:", "(`gh workflow run release.yml --ref rebuild`)"},
+		"release-gate.yml": {"sh scripts/release/plan.sh --pr", "`release-gate`, which is `plan.sh --pr`"},
+		// F12 refuses a rehearsal of a version whose notes page is missing, so the page dispatches it on main
+		// once the bump has merged, or on a branch off rebuild that holds the bump.
+		"release.yml": {"workflow_dispatch:", "gh workflow run release.yml --ref main"},
 	} {
 		if !strings.Contains(readText(t, workflowsDir+"/"+f), pair[0]) || !strings.Contains(text, pair[1]) {
-			t.Errorf("%s lacks %q or README \"Releasing\" lacks %q", f, pair[0], pair[1])
+			t.Errorf("%s lacks %q or %s lacks %q", f, pair[0], releasePage, pair[1])
 		}
 	}
-	if !strings.Contains(text, "a rehearsal: it publishes nothing") {
-		t.Errorf("README \"Releasing\" does not say the rehearsal publishes nothing")
+	if !strings.Contains(text, "a rehearsal, which publishes nothing") {
+		t.Errorf("%s does not say the rehearsal publishes nothing", releasePage)
 	}
 }
 
-// TestReleasingTables: "When something goes wrong" has R-RL11's eighteen rows, and the archive table counts
-// the platforms of platforms.txt.
+// TestReleasingTables: the page's table "Troubleshooting" (README's "When something goes wrong") has R-RL11's
+// nineteen rows, and two more: the page splits row 18 (a marker in the merge commit's message, and one in the
+// last commit message on main) and adds the row of the docs job; the archive table counts the platforms of
+// platforms.txt.
 func TestReleasingTables(t *testing.T) {
-	block, _ := mdBlock(t, readText(t, readmePath), "#### When something goes wrong")
+	block := mdBlock(t, releasing(t), "## Troubleshooting")
 	rows := 0
 	for line := range strings.Lines(block) {
 		if strings.HasPrefix(line, "|") {
 			rows++
 		}
 	}
-	if rows-2 != 18 { // the header and its rule
-		t.Errorf("When something goes wrong has %d rows, want 18", rows-2)
+	if rows-2 != 21 { // the header and its rule
+		t.Errorf("Troubleshooting has %d rows, want 21", rows-2)
 	}
 	text := flat(releasing(t))
 	n := len(readPlatforms(t))
 	counts := archivesRE.FindAllStringSubmatch(text, -1)
 	if len(counts) == 0 {
-		t.Errorf("README \"Releasing\" does not count the archives")
+		t.Errorf("%s does not count the archives", releasePage)
 	}
 	for _, c := range counts {
 		if c[1] != strconv.Itoa(n) {
-			t.Errorf("README \"Releasing\" says %q; platforms.txt has %d platforms", c[0], n)
+			t.Errorf("%s says %q; platforms.txt has %d platforms", releasePage, c[0], n)
 		}
 	}
 	for _, s := range []string{
 		fmt.Sprintf("%d archives and `SHA256SUMS`", n),
-		"`open-streamer-vX.Y.Z-<platform>.tar.gz`",
+		"`open-streamer-vX.Y.Z-linux-amd64.tar.gz`",
 		"glibc 2.39 or later",
 	} {
 		if !strings.Contains(text, s) {
-			t.Errorf("README \"Releasing\" lacks %q", s)
+			t.Errorf("%s lacks %q", releasePage, s)
 		}
 	}
 }
@@ -335,21 +359,21 @@ func TestReleasingTables(t *testing.T) {
 // user's decision Q2 of 2026-12-13).
 func TestReleasingWhen(t *testing.T) {
 	text := flat(releasing(t))
-	if !strings.Contains(text, "This is how the server is released once v2 is merged into `main` (PR #53, after M6r and M6c).") {
-		t.Errorf("README \"Releasing\" does not say the flow starts once PR #53 merges v2 into main")
+	if !strings.Contains(text, "This procedure applies once pull request #53 has merged v2 into `main`, after the release flow (M6r) and these docs (M6c) are in.") {
+		t.Errorf("%s does not say the flow starts once PR #53 merges v2 into main", releasePage)
 	}
 	if strings.Contains(text, "M7") {
-		t.Errorf("README \"Releasing\" still ties the flow to M7")
+		t.Errorf("%s still ties the flow to M7", releasePage)
 	}
 }
 
 // TestReleasingNoReleaseMayBeDraft: promoted.sh's "has no release" also answers a release that is still a draft,
-// since the workflow's read-only token sees no drafts (trial facts, T7); the README says so where it quotes it.
+// since the workflow's read-only token sees no drafts (trial facts, T7); the page says so where it quotes it.
 func TestReleasingNoReleaseMayBeDraft(t *testing.T) {
 	text := flat(releasing(t))
 	const want = "Given a tag that has no release, or whose release is still a draft (the workflow's token is read-only and sees no drafts), it fails with `release: vX.Y.Z has no release`."
 	if !strings.Contains(text, want) {
-		t.Errorf("README \"Releasing\" lacks %q", want)
+		t.Errorf("%s lacks %q", releasePage, want)
 	}
 }
 
@@ -359,11 +383,11 @@ func TestReleasingDevBuildsAndSharedFiles(t *testing.T) {
 	text := flat(releasing(t))
 	mk := readText(t, makefilePath)
 	for _, pair := range [][2]string{
-		{"`vX.Y.Z-dev+<commit>`", "-X main.version=$$v-dev+$$c"},
-		{"`vX.Y.Z-dev+unknown`", "\tc=unknown; \\\n"},
+		{"`v2.0.1-dev+0123456789ab`", "-X main.version=$$v-dev+$$c"},
+		{"`-dev+unknown`", "\tc=unknown; \\\n"},
 	} {
 		if !strings.Contains(text, pair[0]) || !strings.Contains(mk, pair[1]) {
-			t.Errorf("README %q or Makefile %q is missing", pair[0], pair[1])
+			t.Errorf("%s %q or Makefile %q is missing", releasePage, pair[0], pair[1])
 		}
 	}
 	sums := strings.Fields(readText(t, sharedSumsPath))
@@ -372,22 +396,26 @@ func TestReleasingDevBuildsAndSharedFiles(t *testing.T) {
 	}
 	for i := 1; i < len(sums); i += 2 {
 		if !strings.Contains(text, "`"+sums[i]+"`") {
-			t.Errorf("README \"Releasing\" does not name the shared file %s", sums[i])
+			t.Errorf("%s does not name the shared file %s", releasePage, sums[i])
 		}
 	}
 	if !strings.Contains(text, "byte for byte") {
-		t.Errorf("README \"Releasing\" does not say the shared files are the console's byte for byte")
+		t.Errorf("%s does not say the shared files are the console's byte for byte", releasePage)
 	}
 }
 
-// TestReadmeNoReleaseCandidates: -rc appears once in README, to say there is none (D2).
+// TestReadmeNoReleaseCandidates: -rc appears once in the release page, to say there is none (D2), and never in
+// README.
 func TestReadmeNoReleaseCandidates(t *testing.T) {
-	readme := flat(readText(t, readmePath))
-	if n := strings.Count(readme, "-rc"); n != 1 {
-		t.Errorf("README names -rc %d times, want 1", n)
+	if n := strings.Count(readText(t, readmePath), "-rc"); n != 0 {
+		t.Errorf("README names -rc %d times, want 0", n)
 	}
-	if !strings.Contains(flat(releasing(t)), "There are no release candidates (no `-rc.N`)") {
-		t.Errorf("README \"Releasing\" does not say there are no release candidates")
+	page := flat(releasing(t))
+	if n := strings.Count(page, "-rc"); n != 1 {
+		t.Errorf("%s names -rc %d times, want 1", releasePage, n)
+	}
+	if !strings.Contains(page, "There are no release candidates such as `-rc.1`") {
+		t.Errorf("%s does not say there are no release candidates", releasePage)
 	}
 }
 

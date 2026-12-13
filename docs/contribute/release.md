@@ -160,7 +160,7 @@ Every refusal of the release scripts is a line `release: …` in the failed job'
 | Situation | What happens, and what to do |
 |---|---|
 | `release-gate` is red on the pull request | Nothing is on `release`. Its line says why, such as `the version is not vMAJOR.MINOR.PATCH`, `the pull request's source is not this repository's main`, `vX.Y.Z is already tagged: bump the version on main`, `vX.Y.Z is not above vA.B.C, the highest version tagged`, `console.lock does not pin a release` or `console.lock pins vA.B.C, which does not share MAJOR.MINOR with vX.Y.Z`. Fix it on `main`, and the pull request updates itself. |
-| `plan` or `release-gate` refuses with `docs/releases/<version>.md is missing: rename docs/releases/unreleased.md in the bump pull request` | Nothing is tagged. Rename the notes in a pull request into `main`, as the first step says, then open the release pull request again. A merge that the run refused stays on `release` untagged, and the next merge releases. |
+| `plan` or `release-gate` refuses with `docs/releases/vX.Y.Z.md is missing: rename docs/releases/unreleased.md in the bump pull request` | Nothing is tagged. Rename the notes in a pull request into `main`, as the first step says, then open the release pull request again. A merge that the run refused stays on `release` untagged, and the next merge releases. |
 | `ci` fails on a flake | Use "Re-run failed jobs": it runs the same commit, and no tag exists yet. |
 | `ci` fails on a real defect | Fix it on `main`, open a new pull request from `main` into `release`, and merge it. The number is used again, since nothing was published. |
 | The upload fails half way | `publish` ends with `GitHub refused the release`, with a status other than 403 or 404, or none: it failed while creating the release. A draft is left, and no tag. Use "Re-run failed jobs": `publish` deletes the draft and creates the release again. If it ends with `a draft of vX.Y.Z could not be deleted: nothing is published`, re-run it again. |
@@ -316,7 +316,7 @@ Its runs go one at a time: a running release is never cancelled, a later run wai
 | Job | What it does |
 |---|---|
 | `plan` | Runs `scripts/release/plan.sh` on the merge commit, and refuses in seconds a release that must not be cut. When the commit already carries the version's tag, it answers `nothing to do`, and `ci` and `build` are skipped. |
-| `ci` | Runs every job of `ci.yml` but `coverage` on the merge commit. `test` runs the same suite. |
+| `ci` | Runs every job of `ci.yml` on the merge commit but `coverage`, which runs the same suite as `test`. |
 | `build` | Runs `scripts/release/build.sh`, which makes the archives, `SHA256SUMS` and the notes, with a read-only token. It builds `openstreamer` for every platform, stamped with the bare version, and packs the two `ostranscoder` bundles that `ci` built and tested in this run, as they are. |
 | `publish` | The one job that may write. It runs `scripts/release/publish.sh`, which checks again what can have changed since `plan`, then creates the tag and the pre-release with one `gh release create`. When `plan` answered `nothing to do`, it only checks that the tag has a public release, and fails when it has none. |
 
