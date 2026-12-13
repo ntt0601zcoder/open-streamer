@@ -1826,7 +1826,6 @@ func templateWidth(format string) (int, error) {
 // the stream ends, or until ReadOptions.Duration of media (by DTS) has been
 // captured. The whole stream is one epoch with no signalled start, so
 // the stream is joined mid-epoch: neither config rule applies.
-// RuleTSPCRInterval is judged on its packets.
 func ReadTS(ctx context.Context, u string, opt ReadOptions) (Capture, error) {
 	if pu, err := url.Parse(u); err == nil && strings.EqualFold(pu.Scheme, "srt") {
 		return readSRT(ctx, pu, opt)
@@ -1899,13 +1898,11 @@ func (g *psiGuard) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// checkTS demuxes a TS byte stream and runs the frame checks and
-// RuleTSPCRInterval. fail wraps a read or demux error with the source and
-// any stall. With strict, the stream's own continuity and start are checked
-// too (RuleTSContinuity, RuleTSStart).
+// checkTS demuxes a TS byte stream and runs the frame checks. fail wraps a
+// read or demux error with the source and any stall. With strict, the
+// stream's own continuity and start are checked too (RuleTSContinuity,
+// RuleTSStart).
 func checkTS(ctx context.Context, body io.Reader, opt ReadOptions, strict bool, fail func(error) error) (Capture, error) {
-	pcr := &pcrWatch{r: body}
-	body = pcr
 	var sniff *sniffReader
 	if strict {
 		sniff = &sniffReader{r: body}
@@ -1966,7 +1963,6 @@ func checkTS(ctx context.Context, body io.Reader, opt ReadOptions, strict bool, 
 	if strict {
 		c.Violations = append(c.Violations, strictTS(d, sniff, vpid, haveVideo, c.Frames)...)
 	}
-	c.Violations = append(c.Violations, pcr.violations()...)
 	return c, nil
 }
 

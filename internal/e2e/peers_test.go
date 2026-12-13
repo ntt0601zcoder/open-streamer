@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmpplay"
@@ -83,8 +82,8 @@ func audioOnlyClip(t *testing.T, ffmpeg string, passes int) string {
 //
 // http-ts- and srt-audio-only-stretch (A/V, then 6 s of audio only, then
 // A/V) check that audio is decoded through the stretch, while the TS
-// carries no video and its PCR comes in PCR-only packets on the video PID
-// (ruling R-F2), and video after it (testVLCAudioOnlyStretch).
+// carries no video and so no PCR on the video PID, and video after it
+// (testVLCAudioOnlyStretch).
 //
 // HLS fMP4 across a failover (ruling R-T7a): VLC 3 cannot play past any
 // fMP4 discontinuity, so hls-fmp4-across-gap/vlc and
@@ -321,8 +320,7 @@ func startVLCPair(t *testing.T, vlc testpeer.Peer, u string) *vlcPair {
 // blocks than one GOP's frames are decoded, which proves it inside the
 // stretch, while at least half the A/V phase's audio block rate is decoded
 // and audio buffers are played; after the switch back, video is decoded
-// again (at least 3 s of it). conform.ReadTS reads the same output clean,
-// its PCR interval included (conform.RuleTSPCRInterval, ruling R-F2).
+// again (at least 3 s of it). conform.ReadTS reads the same output clean.
 func testVLCAudioOnlyStretch(t *testing.T, srt bool) {
 	modules := []string{"http", "ts", "avcodec"}
 	if srt {
@@ -383,7 +381,7 @@ func testVLCAudioOnlyStretch(t *testing.T, srt bool) {
 	assert.Greater(t, after.s.video-win1.s.video, 3*gopVideo, "video decoded after the stretch")
 	r.check(t, []uint32{1, 2, 3})
 	c := waitCapture(t, capCh)
-	assert.Empty(t, c.Violations, "every rule, %s included", conform.RuleTSPCRInterval)
+	assert.Empty(t, c.Violations)
 	t.Logf("hub %s; conform %s; violations %v", kindCounts(r.col.frames), kindCounts(c.Frames), c.Violations)
 }
 

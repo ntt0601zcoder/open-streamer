@@ -323,19 +323,9 @@ func muxTS(t *testing.T, frames []media.Frame) []byte {
 			tracks[f.Track] = f.Config
 		}
 	}
-	return muxTSWith(t, tracks, frames)
-}
-
-// muxTSWith muxes frames on tracks; with tables, it writes the tables
-// first, as an output that starts does.
-func muxTSWith(t *testing.T, tracks []*media.TrackConfig, frames []media.Frame, tables ...bool) []byte {
-	t.Helper()
 	var buf bytes.Buffer
 	m, err := ts.NewMuxer(&buf, tracks)
 	require.NoError(t, err)
-	if len(tables) > 0 && tables[0] {
-		require.NoError(t, m.WriteTables())
-	}
 	for _, f := range frames {
 		require.NoError(t, m.WriteFrame(f))
 	}

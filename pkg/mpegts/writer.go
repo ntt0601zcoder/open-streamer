@@ -270,34 +270,6 @@ func (w *Writer) WritePES(pid uint16, data []byte, opt PESOptions) error {
 	return w.flush()
 }
 
-// WritePCR writes one packet on pid, which must be the program's PCR PID,
-// carrying only an adaptation field with pcr (the PCR base, modulo 2^33; the
-// extension is 0) and, with discontinuity, discontinuity_indicator. It keeps
-// a PCR flowing while the PID has no PES to carry one. The packet has no
-// payload, so its continuity_counter is not incremented (ISO/IEC 13818-1
-// 2.4.3.3): it repeats the PID's last counter, or is 15 before the PID's
-// first packet, so that the payload packet after it continues the count.
-func (w *Writer) WritePCR(pid uint16, pcr int64, discontinuity bool) error {
-	if !w.set {
-		return errors.New("mpegts: write PCR: no program set")
-	}
-	if pid != w.program.PCRPID {
-		return fmt.Errorf("mpegts: write PCR: PID %d is not the PCR PID", pid)
-	}
-	flags := byte(0x10)
-	if discontinuity {
-		flags |= 0x80
-	}
-	b := pcr & ts33Mask
-	w.buf = append(w.buf[:0], syncByte, byte(pid>>8), byte(pid), 0x20|(w.cc[pid]-1)&0x0F,
-		maxAFLenOnly, flags,
-		byte(b>>25), byte(b>>17), byte(b>>9), byte(b>>1), byte(b&1)<<7|0x7E, 0)
-	for len(w.buf) < PacketSize {
-		w.buf = append(w.buf, 0xFF)
-	}
-	return w.flush()
-}
-
 // appendTimestamp appends a 5-byte PES timestamp with the 4-bit prefix.
 func appendTimestamp(dst []byte, prefix byte, ts int64) []byte {
 	t := ts & ts33Mask
