@@ -22,12 +22,19 @@ const (
 	// tableInterval is the longest span without tables when the PCR PID is
 	// audio.
 	tableInterval = 9000
-	// pcrFill is how far, in stream time, a frame of another track may run
-	// past the last PCR before the PCR PID gets a PCR-only packet (40 ms,
-	// DVB's recommended PCR interval): the PCR keeps flowing while the PCR
-	// PID's own track is silent (ruling R-F2).
-	pcrFill  = 3600
-	ts33Mask = 1<<33 - 1
+	// pcrFill is how far a frame of another track may run past the last
+	// PCR before the PCR PID gets a PCR-only packet (40 ms, DVB's
+	// recommended PCR interval): the PCR keeps flowing while the PCR PID's
+	// own track is silent (ruling R-F2).
+	pcrFill = 3600
+	// pcrMaxStep is the longest step from one PCR to the next that the
+	// muxer makes by itself (100 ms, ISO/IEC 13818-1 2.7.2's PCR
+	// interval); pcrMaxLag is how far a PCR PID frame's PCR may then stay
+	// below its own value (0.3 s: with the 0.7 s lead, the 1 s decoder
+	// delay bound of 2.4.2.6).
+	pcrMaxStep = 9000
+	pcrMaxLag  = 27000
+	ts33Mask   = 1<<33 - 1
 )
 
 var (
@@ -49,6 +56,14 @@ type Muxer struct {
 	// lastPCR is that PCR, in stream time plus pcrOffset, not wrapped.
 	havePCR bool
 	lastPCR int64
+	// ownPCR is set when lastPCR came with a PCR PID frame, of DTS ownDTS,
+	// rather than in a PCR-only packet.
+	ownPCR bool
+	ownDTS int64
+	// pcrRefs maps each other track to its reference for PCR-only
+	// packets: its first frame's DTS since the last PCR PID frame, or since
+	// the time base began, and the PCR then.
+	pcrRefs map[int]pcrRef
 
 	// haveTables is set once tables were written for the current track set;
 	// lastTables is the DTS of the PCR PID frame they preceded.
@@ -65,6 +80,9 @@ type Muxer struct {
 	discDue map[int]bool
 	buf     []byte
 }
+
+// pcrRef pairs a frame's DTS with the PCR in force when it was written.
+type pcrRef struct{ dts, pcr int64 }
 
 // NewMuxer returns a Muxer writing to w. tracks is indexed by Frame.Track; a
 // nil entry is a track that is not in the output.
@@ -95,7 +113,15 @@ func (m *Muxer) SetTracks(tracks []*media.TrackConfig) error {
 		return fmt.Errorf("ts: mux: %w", err)
 	}
 	m.tracks = append([]*media.TrackConfig(nil), tracks...)
+	if pmt.PCRPID != m.pcrPID {
+		m.ownPCR = false // the last PCR PID frame was on another PID
+	}
 	m.pcrPID = pmt.PCRPID
+	for i := range m.pcrRefs {
+		if i >= len(tracks) || tracks[i] == nil {
+			delete(m.pcrRefs, i)
+		}
+	}
 	m.haveTables, m.explicit = false, false
 	clear(m.setsDue)
 	for i := range m.discDue {
@@ -187,15 +213,31 @@ func (m *Muxer) WriteTables() error {
 // rules call for them. f.PTS and f.DTS must be stream times; the muxer adds
 // the 1.4 s offset.
 //
-// The PCR (ruling R-F2) is the PCR PID frame's DTS plus pcrOffset, so it runs
-// 0.7 s behind the written DTS. A frame of another track whose DTS plus
-// pcrOffset is pcrFill or more past the last PCR, as when the PCR PID's track
-// is silent (an A/V to audio-only failover), is preceded by a PCR-only packet
-// on the PCR PID carrying that value: the PCR then follows the tracks that
-// flow, at least every 100 ms for frames in DTS order up to 60 ms apart, and
-// the PMT stays as it is. PCRs never decrease within a time base: a PCR PID frame whose own
-// PCR is below the last one, by less than the 0.7 s lead, carries the last
-// one again; one further below starts again from its own value.
+// The PCR (ruling R-F2) is the PCR PID frame's DTS plus pcrOffset, so it
+// runs 0.7 s behind the written DTS. Between PCR PID frames, as when their
+// track is silent (an A/V to audio-only failover), the PCR follows the other
+// tracks. Each one's first frame after a PCR PID frame is its reference,
+// with the PCR then. A later frame's PCR is its own DTS plus pcrOffset, held
+// to at most the reference's PCR plus its DTS since the reference; when that
+// is pcrFill or more past the last PCR, a PCR-only packet on the PCR PID
+// carrying it precedes the frame. The first term leaves A/V output whose
+// audio is written with or behind its video as it was; the second keeps the
+// PCR from running ahead of the video with audio written ahead of it, by
+// however much. The PCR comes at least every 100 ms for frames up to 60 ms
+// apart, and the PMT stays as it is.
+//
+// PCRs never decrease within a time base. A PCR PID frame whose own PCR is
+// below the last one by at most the 0.7 s lead carries the last one again;
+// one further below starts a new time base with its own PCR and the
+// discontinuity_indicator, as does another track's frame whose PCR from its
+// reference would be that far below. A PCR PID frame whose own PCR is more
+// than 100 ms past the last one carries the last one plus 100 ms instead
+// when the last one came in a PCR-only packet, or with the PID's previous
+// frame less than 100 ms earlier by DTS, as long as that leaves it at most
+// pcrMaxLag below its own: the PCR catches up in steps of 100 ms rather than
+// jumping when the video comes back further ahead of the audio than it
+// left. A longer jump, as after a gap in which nothing flowed, is taken
+// whole.
 func (m *Muxer) WriteFrame(f media.Frame) error {
 	if f.Track < 0 || f.Track >= len(m.tracks) || m.tracks[f.Track] == nil {
 		return fmt.Errorf("ts: mux: track %d is not configured", f.Track)
@@ -226,14 +268,16 @@ func (m *Muxer) WriteFrame(f media.Frame) error {
 		Discontinuity: m.discDue[f.Track],
 	}
 	if pid == m.pcrPID {
-		opt.PCR = m.framePCR(f.DTS) & ts33Mask
+		pcr, newBase := m.framePCR(f.DTS)
+		opt.PCR = pcr & ts33Mask
+		opt.Discontinuity = opt.Discontinuity || newBase
 		if m.needTables(f, video) {
 			if err := m.w.WriteTables(); err != nil {
 				return fmt.Errorf("ts: mux: %w", err)
 			}
 			m.haveTables, m.lastTables = true, f.DTS
 		}
-	} else if err := m.fillPCR(f.DTS); err != nil {
+	} else if err := m.fillPCR(f.Track, f.DTS); err != nil {
 		return err
 	}
 	if err := m.w.WritePES(pid, m.buf, opt); err != nil {
@@ -243,31 +287,66 @@ func (m *Muxer) WriteFrame(f media.Frame) error {
 	return nil
 }
 
-// framePCR returns the PCR of a PCR PID frame of DTS dts and records it.
-func (m *Muxer) framePCR(dts int64) int64 {
-	pcr := dts + pcrOffset
-	if m.havePCR && pcr < m.lastPCR && m.lastPCR-pcr < timeOffset-pcrOffset {
-		pcr = m.lastPCR
+// framePCR returns the PCR of a PCR PID frame of DTS dts, and whether it
+// starts a new time base, and records it.
+func (m *Muxer) framePCR(dts int64) (int64, bool) {
+	pcr, newBase := dts+pcrOffset, false
+	if m.havePCR {
+		switch {
+		case pcr < m.lastPCR-(timeOffset-pcrOffset):
+			newBase = true
+		case pcr <= m.lastPCR:
+			pcr = m.lastPCR
+		default:
+			step := int64(pcrMaxStep)
+			if m.ownPCR {
+				step = max(step, dts-m.ownDTS)
+			}
+			if limit := m.lastPCR + step; pcr > limit && pcr-limit <= pcrMaxLag {
+				pcr = limit
+			}
+		}
 	}
 	m.havePCR, m.lastPCR = true, pcr
-	return pcr
+	m.ownPCR, m.ownDTS = true, dts
+	clear(m.pcrRefs)
+	return pcr, newBase
 }
 
-// fillPCR writes a PCR-only packet on the PCR PID before a frame of another
-// track, of DTS dts, when its PCR would be pcrFill or more past the last one,
-// or when the time base has none yet. The packet carries the PCR PID track's
-// pending discontinuity_indicator: it starts the new time base.
-func (m *Muxer) fillPCR(dts int64) error {
-	pcr := dts + pcrOffset
-	if m.havePCR && pcr-m.lastPCR < pcrFill {
+// fillPCR writes a PCR-only packet on the PCR PID before a frame of track,
+// another track, of DTS dts, when its PCR (see WriteFrame) would be pcrFill
+// or more past the last PCR, or would start a new time base, or when the
+// time base has none yet. The packet carries the PCR PID track's
+// pending discontinuity_indicator, or its own for a new time base.
+func (m *Muxer) fillPCR(track int, dts int64) error {
+	if m.pcrRefs == nil {
+		m.pcrRefs = map[int]pcrRef{}
+	}
+	ref, ok := m.pcrRefs[track]
+	if m.havePCR && !ok {
+		m.pcrRefs[track] = pcrRef{dts: dts, pcr: m.lastPCR}
 		return nil
 	}
-	track := int(m.pcrPID) - firstPID
-	if err := m.w.WritePCR(m.pcrPID, pcr&ts33Mask, m.discDue[track]); err != nil {
+	pcr, newBase := dts+pcrOffset, false
+	if m.havePCR {
+		pcr = min(ref.pcr+dts-ref.dts, dts+pcrOffset)
+		switch {
+		case pcr < m.lastPCR-(timeOffset-pcrOffset):
+			pcr, newBase = dts+pcrOffset, true
+		case pcr-m.lastPCR < pcrFill:
+			return nil
+		}
+	}
+	pcrTrack := int(m.pcrPID) - firstPID
+	if err := m.w.WritePCR(m.pcrPID, pcr&ts33Mask, newBase || m.discDue[pcrTrack]); err != nil {
 		return fmt.Errorf("ts: mux: %w", err)
 	}
-	delete(m.discDue, track)
-	m.havePCR, m.lastPCR = true, pcr
+	delete(m.discDue, pcrTrack)
+	if !m.havePCR || newBase {
+		clear(m.pcrRefs)
+		m.pcrRefs[track] = pcrRef{dts: dts, pcr: pcr}
+	}
+	m.havePCR, m.lastPCR, m.ownPCR = true, pcr, false
 	return nil
 }
 
