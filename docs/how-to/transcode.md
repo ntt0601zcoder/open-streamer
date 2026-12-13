@@ -72,7 +72,7 @@ Each encoded rendition sets these keys:
 
 | Key | What it sets |
 |---|---|
-| `label` | The rendition's name: a lower-case letter or a digit, then up to 62 lower-case letters, digits and `-`. Each label of a stream is unique. |
+| `label` | The rendition's name: a lower-case letter or a digit, then up to 62 lower-case letters, digits and `-`, and not a Windows device name such as `con`, `nul`, `com1` or `lpt9`. Each label of a stream is unique. |
 | `height` | The height of the picture, in pixels: an even number from 2 to 4320. The width keeps the source's aspect ratio. |
 | `bitrate_kbps` | The target bitrate of the video, in kilobits per second. |
 | `max_bitrate_kbps` | Optional: the peak bitrate. Without it, the peak is the target. |

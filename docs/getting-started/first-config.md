@@ -125,7 +125,7 @@ The file holds the hash and the secret, so the server starts only when nobody bu
 chmod 600 openstreamer.yaml
 ```
 
-> **Caution:** Keep `openstreamer.yaml` out of version control. It is in your checkout of the source, and `git` does not ignore it.
+> **Caution:** Keep `openstreamer.yaml` out of version control. The repository's `.gitignore` ignores it at the root of the checkout only, so a copy anywhere else, or a forced `git add`, still reaches a commit.
 
 ## Start the server
 

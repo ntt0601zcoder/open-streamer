@@ -138,7 +138,7 @@ Any user with the `viewer` role can read the route. No route writes or deletes a
 A sweep runs every 10 seconds, and removes what is older than `retention_hours` or beyond `max_size_mb`.
 To free the disk sooner, lower `retention_hours` and reload the config: the next sweep ages the recording by the new number.
 
-Turning DVR off, with `retention_hours: 0` or no `dvr` block, stops recording and deletes nothing.
+Turning DVR off, with `retention_hours: 0` or no `dvr` block, stops recording and playback under `/dvr/` at once, and deletes nothing.
 The recording then ages out by the hours it was recorded under. So does the recording of a stream that was removed.
 
 > **Warning:** To remove a recording at once, stop the server, and delete the stream's directory under `dvr.dir`, which has the stream's name. A stream created again under an old name continues the old recording.

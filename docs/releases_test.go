@@ -47,8 +47,9 @@ func releaseHasNextIntro(p page) bool {
 // exists with the version "unreleased" and the paragraph about the next
 // release; every other page under releases/, _index.md aside, has a version
 // and a title equal to its file name, which is a release tag, a YYYY-MM-DD
-// date, and not that paragraph, so a bump that only set the version and the
-// date fails; every one of them, unreleased.md included, is written (no
+// date, a description that names the version (so not unreleased.md's,
+// which would become the page's meta description), and not that paragraph,
+// so a bump that only set the version and the date fails; every one of them, unreleased.md included, is written (no
 // stub) and has the three headings; and no version appears twice.
 func releaseProblems(pages []page) []string {
 	var out []string
@@ -90,6 +91,9 @@ func releaseProblems(pages []page) []string {
 			}
 			if !releaseDated(p.front["date"]) {
 				add(p, "a release page needs a date as YYYY-MM-DD")
+			}
+			if desc, _ := p.front["description"].(string); !strings.Contains(desc, name) {
+				add(p, "the description %q does not name the version %s: the bump replaces unreleased.md's", desc, name)
 			}
 			if releaseHasNextIntro(p) {
 				add(p, "a released page still holds the paragraph about the next release (%q): the bump deletes it", releaseNextIntro)
@@ -140,7 +144,7 @@ func releaseFixture(t *testing.T, rel, text string) page {
 // releaseFixturePage is a release page of version v dated date (none when
 // empty) with body.
 func releaseFixturePage(v, date, body string) string {
-	front := "---\ntitle: " + v + "\ndescription: A release.\ntype: release\nversion: " + v + "\n"
+	front := "---\ntitle: " + v + "\ndescription: The changes in " + v + ", and how to upgrade to it.\ntype: release\nversion: " + v + "\n"
 	if date != "" {
 		front += "date: " + date + "\n"
 	}
@@ -186,7 +190,7 @@ func TestReleasePages(t *testing.T) {
 				releaseUnreleased:    unreleased,
 				"releases/v2.0.0.md": strings.Replace(strings.Replace(unreleased, "version: unreleased", "version: v2.0.0\ndate: 2026-12-14", 1), "title: unreleased", "title: Unreleased", 1),
 			},
-			[]string{`releases/v2.0.0.md: the title is "Unreleased", want its file name, v2.0.0`, "releases/v2.0.0.md: a released page still holds the paragraph about the next release"},
+			[]string{`releases/v2.0.0.md: the title is "Unreleased", want its file name, v2.0.0`, "releases/v2.0.0.md: the description", "releases/v2.0.0.md: a released page still holds the paragraph about the next release"},
 		},
 		{
 			"a title that is not the version",
@@ -196,7 +200,7 @@ func TestReleasePages(t *testing.T) {
 		{
 			"a version that is not the file name",
 			map[string]string{releaseUnreleased: unreleased, "releases/v2.0.1.md": good},
-			[]string{`releases/v2.0.1.md: the version is "v2.0.0", want its file name, v2.0.1`, `releases/v2.0.1.md: the title is "v2.0.0", want its file name, v2.0.1`},
+			[]string{`releases/v2.0.1.md: the version is "v2.0.0", want its file name, v2.0.1`, `releases/v2.0.1.md: the title is "v2.0.0", want its file name, v2.0.1`, `releases/v2.0.1.md: the description "The changes in v2.0.0, and how to upgrade to it." does not name the version v2.0.1`},
 		},
 		{
 			"a file name that is no tag",
@@ -227,6 +231,11 @@ func TestReleasePages(t *testing.T) {
 			"unreleased as a stub",
 			map[string]string{releaseUnreleased: strings.Replace(releaseFixturePage("unreleased", "", releaseNextIntro+".\n"), "---\n\n", "stub: true\n---\n\n", 1)},
 			[]string{"releases/unreleased.md: a release page is never a stub", `releases/unreleased.md: a release page needs the heading "## Highlights"`, `"## Changes"`, `"## Upgrade guide"`},
+		},
+		{
+			"a dated page with unreleased.md's description",
+			map[string]string{releaseUnreleased: unreleased, "releases/v2.0.0.md": strings.Replace(good, "description: The changes in v2.0.0, and how to upgrade to it.", "description: The changes since the last release, and how to upgrade to them.", 1)},
+			[]string{`releases/v2.0.0.md: the description "The changes since the last release, and how to upgrade to them." does not name the version v2.0.0`},
 		},
 		{
 			"a version twice",

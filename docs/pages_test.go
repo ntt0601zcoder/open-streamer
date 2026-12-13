@@ -132,6 +132,19 @@ func pagesSteps(job map[string]any) []map[string]any {
 	return out
 }
 
+// pagesJobActions are the actions a job's steps use, in order, without
+// their pins.
+func pagesJobActions(job map[string]any) []string {
+	var out []string
+	for _, s := range pagesSteps(job) {
+		if u, _ := s["uses"].(string); u != "" {
+			action, _, _ := strings.Cut(u, "@")
+			out = append(out, action)
+		}
+	}
+	return out
+}
+
 // pagesWorkflowProblems lists what in the text of docs.yml breaks R-DC7's
 // shape (see TestDocsWorkflow).
 func pagesWorkflowProblems(text string) []string {
@@ -194,27 +207,60 @@ func pagesWorkflowProblems(text string) []string {
 	}
 	differs("deploy's environment", deploy["environment"], "github-pages")
 
+	// Which job holds which action, in order. No job and no step has a
+	// condition or tolerates a failure: a step skipped or allowed to fail
+	// would deploy a site that silently lacks releases.
+	differs("build's actions", pagesJobActions(pagesMap(jobs["build"])),
+		[]string{"actions/checkout", "actions/setup-go", "actions/upload-pages-artifact"})
+	differs("deploy's actions", pagesJobActions(deploy), []string{"actions/deploy-pages"})
+	for _, jn := range slices.Sorted(maps.Keys(jobs)) {
+		job := pagesMap(jobs[jn])
+		for _, k := range []string{"if", "continue-on-error"} {
+			if _, ok := job[k]; ok {
+				add("job %s has %s", jn, k)
+			}
+			for i, st := range pagesSteps(job) {
+				if _, ok := st[k]; ok {
+					add("job %s step %d has %s", jn, i, k)
+				}
+			}
+		}
+	}
+
 	// The steps: every checkout full and without the token, no expression
 	// inside a run, and the script with its environment.
 	var scripts []map[string]any
 	for _, jn := range slices.Sorted(maps.Keys(jobs)) {
+		// In build, the script runs after setup-go and before the upload.
+		setupGo, upload := -1, -1
 		for i, s := range pagesSteps(pagesMap(jobs[jn])) {
 			run, _ := s["run"].(string)
 			if strings.Contains(run, "${{") {
 				add("job %s step %d: an expression inside the run script", jn, i)
-			}
-			if strings.Contains(run, "docs-pages.sh") {
-				scripts = append(scripts, s)
 			}
 			u, _ := s["uses"].(string)
 			switch {
 			case strings.HasPrefix(u, "actions/checkout@"):
 				differs(fmt.Sprintf("job %s step %d: checkout's with", jn, i), s["with"],
 					map[string]any{"fetch-depth": 0, "persist-credentials": false})
+			case strings.HasPrefix(u, "actions/setup-go@"):
+				setupGo = i
+				differs(fmt.Sprintf("job %s step %d: setup-go's with", jn, i), s["with"],
+					map[string]any{"go-version-file": "go.mod"})
 			case strings.HasPrefix(u, "actions/upload-pages-artifact@"):
+				upload = i
 				differs(fmt.Sprintf("job %s step %d: upload-pages-artifact's with", jn, i), s["with"],
 					map[string]any{"path": "_site"})
 			}
+			if strings.Contains(run, "docs-pages.sh") {
+				scripts = append(scripts, s)
+				if jn != "build" || setupGo < 0 || setupGo > i || (upload >= 0 && upload < i) {
+					add("job %s step %d runs docs-pages.sh: want it in build, after setup-go and before the upload", jn, i)
+				}
+			}
+		}
+		if jn == "build" && len(scripts) > 0 && upload < 0 {
+			add("build runs docs-pages.sh with no upload after it")
 		}
 	}
 	if len(scripts) != 1 {
@@ -313,6 +359,9 @@ func pagesEdit(t *testing.T, text string, edits ...string) string {
 // github-pages; the checkout has fetch-depth 0 and persist-credentials false; no run string holds "${{"; the
 // docs-pages.sh step's env is GH_TOKEN, GH_REPO, DOCS_TAG "${{ inputs.tag }}" and DOCS_DEV_BRANCH, which equals B
 // when push is present; every uses matches ^[\w-]+/[\w-]+@[0-9a-f]{40}$, and the uses are exactly R-DC7's four pins.
+// Also: build's actions are exactly checkout, setup-go (with exactly go-version-file: go.mod) and
+// upload-pages-artifact, in that order, with the docs-pages.sh step after setup-go and before the upload; deploy's
+// are exactly deploy-pages; no job and no step has an if or a continue-on-error.
 func TestDocsWorkflow(t *testing.T) {
 	text, ok := pagesRead(t, "docs.yml")
 	if !ok {
@@ -326,7 +375,19 @@ func TestDocsWorkflow(t *testing.T) {
 	}
 
 	// Fixtures: the committed file, edited. Each bad row breaks one rule.
+	// The rows edit the committed text, and each edit must match it exactly
+	// once (pagesEdit): a row fails when docs.yml's wording changes under
+	// it, even where the rules still accept the new file (needs: [build]
+	// passes the rules but breaks deploy-needs-nothing's edit). Then update
+	// the row's text, not the rule.
 	const dev = "          DOCS_DEV_BRANCH: rebuild\n"
+	// The script's step and the two Pages steps, as committed, for the rows
+	// that move or swap them.
+	scriptStep := text[strings.Index(text, "      - name: Build the site\n"):]
+	scriptStep = scriptStep[:strings.Index(scriptStep, pagesScript+"\n")+len(pagesScript)+1]
+	upload := "      - uses: actions/upload-pages-artifact@" + pagesPins["actions/upload-pages-artifact"].commit + " # v5.0.0\n"
+	deployStep := "      - uses: actions/deploy-pages@" + pagesPins["actions/deploy-pages"].commit + " # v5.0.1\n"
+	uploadStep := upload + "        with:\n          path: _site\n"
 	pushTo := func(b string) []string {
 		return []string{"on:\n", "on:\n  push:\n    branches: [" + b + "]\n"}
 	}
@@ -366,6 +427,15 @@ func TestDocsWorkflow(t *testing.T) {
 		{"other-commit", []string{pagesPins["actions/checkout"].commit, "11d5960a326750d5838078e36cf38b85af677262"}, false},
 		{"wrong-comment", []string{"# " + pagesPins["actions/deploy-pages"].version, "# v5"}, false},
 		{"other-action", []string{"actions/setup-go@", "example/setup-go@"}, false},
+		{"pages-steps-swapped", []string{uploadStep, "SWAP\n", deployStep, uploadStep, "SWAP\n", deployStep}, false},
+		{"deploy-if", []string{"    needs: build\n", "    needs: build\n    if: false\n"}, false},
+		{"build-if", []string{"    timeout-minutes: 30\n", "    timeout-minutes: 30\n    if: false\n"}, false},
+		{"job-continue-on-error", []string{"    timeout-minutes: 10\n", "    timeout-minutes: 10\n    continue-on-error: true\n"}, false},
+		{"script-if", []string{"      - name: Build the site\n", "      - name: Build the site\n        if: false\n"}, false},
+		{"script-continue-on-error", []string{"      - name: Build the site\n", "      - name: Build the site\n        continue-on-error: true\n"}, false},
+		{"setup-go-version", []string{"          go-version-file: go.mod\n", "          go-version: '1.20'\n"}, false},
+		{"script-in-deploy", []string{scriptStep, "", deployStep, scriptStep + deployStep}, false},
+		{"script-after-upload", []string{scriptStep, "", uploadStep, uploadStep + scriptStep}, false},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {

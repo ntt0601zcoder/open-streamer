@@ -34,6 +34,7 @@ outputs:
 ```
 
 - The URL's path holds the app and then the stream key, which is its last segment. The app may have more than one segment.
+- `<name>` stands for the stream key that the target gave you. For another Open Streamer server, that key is the stream's name there.
 - The URL's query is sent to the target as it is written.
 - Without a port, RTMP uses 1935, and RTMPS uses 443.
 - A stream has at most 8 targets, none repeated, and each URL has at most 2048 bytes.

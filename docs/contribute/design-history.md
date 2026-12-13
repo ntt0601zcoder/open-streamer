@@ -26,7 +26,7 @@ Read it before you add a package. Its sections are:
 6. **Risks.**
 
 The plan also records the decision behind the rebuild: v2 keeps no compatibility with v1's API, config, storage layout or internals.
-v1's code stays on the branch `main`. v2 is merged into `main` at M7, after it runs for 7 days with no finding of severity S1 or S2.
+v1's code stays on the branch `main` until pull request #53 merges v2 into it, after the release flow (M6r) and these docs (M6c) are in. M7 then soaks v2's first pre-release, `v2.0.0`, for 7 days with no finding of severity S1 or S2, before it is promoted.
 
 ## The milestone plans
 

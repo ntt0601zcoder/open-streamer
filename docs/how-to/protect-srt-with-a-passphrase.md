@@ -44,7 +44,7 @@ outputs:
   srt_passphrase: "<srt-passphrase>"
 ```
 
-Quote the value. YAML reads a passphrase of digits, such as `0123456789` or `1234567890.5`, as a number otherwise.
+Quote the value. Unquoted, a passphrase with a leading zero or a dot, such as `0123456789` or `1234567890.5`, reads as a number, and the server refuses the config. Quoting is always safe.
 
 The passphrase covers every name the stream plays under, the names of its renditions included.
 It is write-only: the API shows it as `xxxxx`, and an edit that writes `xxxxx` back keeps the stored passphrase.
