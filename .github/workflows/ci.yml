@@ -22,12 +22,20 @@ jobs:
 
   vet:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - run: go vet ./...
+      # Every line of scripts/release/platforms.txt (R-RL7), cold on every
+      # run: 37 targets' objects stay out of the cache setup-go saves and
+      # shares with the other jobs.
+      - name: Build openstreamer for every release platform
+        env:
+          GOCACHE: ${{ runner.temp }}/platforms-gocache
+        run: sh scripts/release/build.sh --compile-only
 
   # The server builds with no Node or npm (R-CN17, M-13): the console is
   # committed under internal/console/site/ and pinned by console.lock, never
