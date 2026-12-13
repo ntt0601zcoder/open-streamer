@@ -126,7 +126,10 @@ Some tests set variables for child processes of their own, and you never set the
 `internal/e2e` holds the tests that run whole streams and whole servers, often against real peers.
 Its files and tests are named by the feature they test, such as `transcode_test.go` and `TestTranscodeMatrix`, never by a milestone.
 Shared helpers live in files whose names start with `helpers_`, such as `helpers_server_test.go`.
-`TestNamingFiles`, `TestNamingNoMilestoneIdentifiers` and `TestNamingRefsExist` enforce this: they refuse a milestone name in a file or an identifier, a GOOS or GOARCH suffix or a build line other than `unix`/`!unix`, and a test name in a workflow, the `Makefile` or a script that is neither a test nor the prefix of one.
+Three tests enforce this.
+`TestNamingFiles` refuses a milestone in a file name, a GOOS or GOARCH suffix, and a build line other than `unix` or `!unix`.
+`TestNamingNoMilestoneIdentifiers` refuses a milestone in an identifier.
+`TestNamingRefsExist` refuses a test name in a workflow, the `Makefile` or a script that is neither a test nor the prefix of one.
 
 Most of them run in `make test` and in CI's `test` job, and skip a peer they cannot find.
 The ones that need the real transcoder on `arm64` are listed by name in `ci.yml`, in the `E2E_TESTS` variable of the `transcode-e2e-arm64` job.
