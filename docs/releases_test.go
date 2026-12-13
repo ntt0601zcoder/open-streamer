@@ -30,12 +30,26 @@ var releaseHeadings = []string{"Highlights", "Changes", "Upgrade guide"}
 // yet, relative to docs/.
 const releaseUnreleased = "releases/unreleased.md"
 
+// releaseNextIntro opens the paragraph of releases/unreleased.md that
+// speaks of the next release and of the bump's rename. The bump deletes it
+// from the renamed page (contribute/release.md).
+const releaseNextIntro = "These are the notes of the next release"
+
+// releaseHasNextIntro reports whether a line of p's body opens with
+// releaseNextIntro.
+func releaseHasNextIntro(p page) bool {
+	return slices.ContainsFunc(p.lines, func(l string) bool {
+		return strings.HasPrefix(strings.TrimSpace(l), releaseNextIntro)
+	})
+}
+
 // releaseProblems checks the release pages among pages: releases/unreleased.md
-// exists with the version "unreleased"; every other page under releases/,
-// _index.md aside, has a version equal to its file name, which is a release
-// tag, and a YYYY-MM-DD date; every one of them, unreleased.md included, is
-// written (no stub) and has the three headings; and no version appears
-// twice.
+// exists with the version "unreleased" and the paragraph about the next
+// release; every other page under releases/, _index.md aside, has a version
+// and a title equal to its file name, which is a release tag, a YYYY-MM-DD
+// date, and not that paragraph, so a bump that only set the version and the
+// date fails; every one of them, unreleased.md included, is written (no
+// stub) and has the three headings; and no version appears twice.
 func releaseProblems(pages []page) []string {
 	var out []string
 	add := func(p page, format string, a ...any) {
@@ -60,6 +74,9 @@ func releaseProblems(pages []page) []string {
 			if version != "unreleased" {
 				add(p, "the version is %q, want \"unreleased\"", version)
 			}
+			if !releaseHasNextIntro(p) {
+				add(p, "the page needs its paragraph about the next release, which opens with %q", releaseNextIntro)
+			}
 		} else {
 			name := strings.TrimSuffix(path.Base(p.path), ".md")
 			switch {
@@ -68,8 +85,14 @@ func releaseProblems(pages []page) []string {
 			case version != name:
 				add(p, "the version is %q, want its file name, %s", version, name)
 			}
+			if title, _ := p.front["title"].(string); title != name {
+				add(p, "the title is %q, want its file name, %s", title, name)
+			}
 			if !releaseDated(p.front["date"]) {
 				add(p, "a release page needs a date as YYYY-MM-DD")
+			}
+			if releaseHasNextIntro(p) {
+				add(p, "a released page still holds the paragraph about the next release (%q): the bump deletes it", releaseNextIntro)
 			}
 		}
 		var have []string
@@ -131,7 +154,7 @@ func TestReleasePages(t *testing.T) {
 		t.Error(msg)
 	}
 
-	unreleased := releaseFixturePage("unreleased", "", releaseFixtureBody)
+	unreleased := releaseFixturePage("unreleased", "", releaseNextIntro+".\n\n"+releaseFixtureBody)
 	good := releaseFixturePage("v2.0.0", "2026-12-14", releaseFixtureBody)
 	index := "---\ntitle: Release notes\ndescription: x.\ntype: landing\n---\n\nX.\n"
 	for _, tc := range []struct {
@@ -149,13 +172,31 @@ func TestReleasePages(t *testing.T) {
 		{"no unreleased page", map[string]string{"releases/v2.0.0.md": good}, []string{"releases/unreleased.md is missing"}},
 		{
 			"unreleased with another version",
-			map[string]string{releaseUnreleased: releaseFixturePage("v2.0.0", "", releaseFixtureBody)},
+			map[string]string{releaseUnreleased: strings.Replace(unreleased, "version: unreleased", "version: v2.0.0", 1)},
 			[]string{`releases/unreleased.md: the version is "v2.0.0", want "unreleased"`},
+		},
+		{
+			"unreleased without its paragraph",
+			map[string]string{releaseUnreleased: releaseFixturePage("unreleased", "", releaseFixtureBody)},
+			[]string{"releases/unreleased.md: the page needs its paragraph about the next release"},
+		},
+		{
+			"a bump that set only the version and the date",
+			map[string]string{
+				releaseUnreleased:    unreleased,
+				"releases/v2.0.0.md": strings.Replace(strings.Replace(unreleased, "version: unreleased", "version: v2.0.0\ndate: 2026-12-14", 1), "title: unreleased", "title: Unreleased", 1),
+			},
+			[]string{`releases/v2.0.0.md: the title is "Unreleased", want its file name, v2.0.0`, "releases/v2.0.0.md: a released page still holds the paragraph about the next release"},
+		},
+		{
+			"a title that is not the version",
+			map[string]string{releaseUnreleased: unreleased, "releases/v2.0.0.md": strings.Replace(good, "title: v2.0.0", "title: v2.0.1", 1)},
+			[]string{`releases/v2.0.0.md: the title is "v2.0.1", want its file name, v2.0.0`},
 		},
 		{
 			"a version that is not the file name",
 			map[string]string{releaseUnreleased: unreleased, "releases/v2.0.1.md": good},
-			[]string{`releases/v2.0.1.md: the version is "v2.0.0", want its file name, v2.0.1`},
+			[]string{`releases/v2.0.1.md: the version is "v2.0.0", want its file name, v2.0.1`, `releases/v2.0.1.md: the title is "v2.0.0", want its file name, v2.0.1`},
 		},
 		{
 			"a file name that is no tag",
@@ -184,7 +225,7 @@ func TestReleasePages(t *testing.T) {
 		},
 		{
 			"unreleased as a stub",
-			map[string]string{releaseUnreleased: strings.Replace(releaseFixturePage("unreleased", "", "Not yet.\n"), "---\n\n", "stub: true\n---\n\n", 1)},
+			map[string]string{releaseUnreleased: strings.Replace(releaseFixturePage("unreleased", "", releaseNextIntro+".\n"), "---\n\n", "stub: true\n---\n\n", 1)},
 			[]string{"releases/unreleased.md: a release page is never a stub", `releases/unreleased.md: a release page needs the heading "## Highlights"`, `"## Changes"`, `"## Upgrade guide"`},
 		},
 		{
@@ -218,14 +259,12 @@ const releaseF12Message = " is missing: rename docs/releases/unreleased.md in th
 var releaseNoNotesRowRE = regexp.MustCompile(`(?m)^want no-notes 1 `)
 
 // releaseF12Problems checks the text of scripts/release/repo.sh and
-// scripts/release/plan.test.sh for F12: repo.sh refuses a version with no
-// page under docs/releases/, with F12's message, and plan.test.sh runs the
-// row no-notes, which proves the behaviour.
+// scripts/release/plan.test.sh for F12: repo.sh holds F12's message, which
+// names docs/releases/, and plan.test.sh runs the row no-notes. A text check
+// cannot prove that repo.sh reads the page; the row does, since M6r's
+// TestReleaseScripts runs it against a tree without the page.
 func releaseF12Problems(repo, planTest string) []string {
 	var out []string
-	if !strings.Contains(repo, "docs/releases/") {
-		out = append(out, "scripts/release/repo.sh does not read docs/releases/")
-	}
 	if !strings.Contains(repo, releaseF12Message) {
 		out = append(out, "scripts/release/repo.sh does not print F12's message, docs/releases/<v>.md"+releaseF12Message)
 	}
@@ -245,7 +284,7 @@ func TestReleaseChecksNeedNotes(t *testing.T) {
 		want             int
 	}{
 		{"F12 in place", repoF12, planF12, 0},
-		{"no check", "release_checks() {\n\t:\n}\n", planF12, 2},
+		{"no check", "release_checks() {\n\t:\n}\n", planF12, 1},
 		{"another message", strings.Replace(repoF12, "in the bump pull request", "first", 1), planF12, 1},
 		{"no row", repoF12, "want ok 0 \"$P\" ''\n", 1},
 		{"a row that passes", repoF12, "want no-notes 0 \"$P\" ''\n", 1},

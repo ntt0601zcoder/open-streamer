@@ -76,7 +76,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 #### Recording, files and events
 
-- DVR: a stream records its live HLS and DASH output and plays it back under `/dvr/`, as a rolling window or a fixed range.
+- DVR: a stream records its live HLS (fMP4) and DASH output and plays it back under `/dvr/`, as a rolling window or a fixed range.
 - A VOD library of named mounts, with an API to list, upload and delete their files.
 - Webhooks to HTTP targets and to files, with batches and retries.
 
@@ -148,11 +148,13 @@ v2 reads one YAML file, named by `-config`, and the API edits that file.
 | The API's users, with a bcrypt hash and the role `read` or `write` | `users`, with a PBKDF2 hash from `openstreamer hash-password` and the role `viewer`, `editor` or `token`. |
 | Auth off unless turned on | Always on. The file needs at least one editor. |
 | A stream's `code` | `name`, which also names the stream in every URL. Display names, descriptions and tags have no field. |
+| A stream's `disabled` | `disabled`, which keeps the stream in the file and does not run it. |
 | An input's `priority` | The order of `inputs`: the first is preferred. |
 | `insecure_tls` on an input | The schemes `rtmps+insecure://` and `rtsps+insecure://`. An `https://` input always checks the certificate. |
 | `protocols` | `outputs`, where `mpegts` is now `httpts`. |
 | `push` | `outputs.push`. |
 | `transcoder` and `watermark` | `transcode`, which holds the `renditions`, the `audio` and the `watermark`. |
+| `thumbnail`, turned on by `enabled`, with a width, a height and a JPEG quality from 1 to 31 | `thumbnail`, on only when `interval_sec` is above 0, with a `height` and a JPEG `quality` from 1 to 100. The width keeps the source's aspect ratio. |
 | `dvr` | `dvr.retention_hours` on the stream, and the directory in the top-level `dvr.dir`. |
 | A stream key | A `publish://` input and a publish token. |
 | A playback policy | `outputs.play_auth`, with `sessions.token_secret`. |
