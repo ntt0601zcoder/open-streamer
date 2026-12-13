@@ -1135,7 +1135,7 @@ want_compile="0 darwin arm64 - - [build] [-o] [/dev/null] [./cmd/openstreamer]
 check compile-ok-go "$([ "$(go_log)" = "$want_compile" ] && echo 0 || echo 1)" "
   got:  [$(go_log)]
   want: [$want_compile]"
-check compile-ok-writes-nothing "$([ "$(LC_ALL=C ls -A)" = "$(printf '.git\nLICENSE\nVERSION\ncmd\ninternal\nscripts')" ] && echo 0 || echo 1)" "[$(ls -A)]"
+check compile-ok-writes-nothing "$([ "$(LC_ALL=C ls -A)" = "$(printf '.git\nLICENSE\nVERSION\ncmd\ndocs\ninternal\nscripts')" ] && echo 0 || echo 1)" "[$(ls -A)]"
 
 build_dir
 run env PATH="$T/bin:$PATH" TMPDIR="$T/tmp" GOARM=7 GOAMD64=v3 sh "$SCRIPTS/build.sh" --compile-only

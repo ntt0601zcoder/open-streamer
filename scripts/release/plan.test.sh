@@ -19,6 +19,7 @@ F5='release: the merged branch is not main'
 F6='release: release holds content that main does not'
 F7='release: v2.0.1 is already tagged: bump the version on main'
 F9='release: console.lock does not pin a release'
+F12='release: docs/releases/v2.0.1.md is missing: rename docs/releases/unreleased.md in the bump pull request'
 USAGE='usage: sh scripts/release/plan.sh [--pr | --rehearse]'
 
 # pr_env REF REPO GHREPO: the three --pr variables, exported; pr_clear
@@ -106,6 +107,7 @@ plan
 want trailing-blank 1 '' "$F1"
 
 new_repo
+printf 'The notes of v2.0.1.\n' >docs/releases/v2.0.1.md # F12's page, which fixture writes for bump
 version_bytes 'v2.0.1'
 merge_main
 plan
@@ -353,6 +355,16 @@ git commit -q -m 'no lock'
 merge_main
 plan
 want lock-missing 1 '' "$F9"
+
+# F12: the version's release notes page (M6c's R-DC6). fixture V writes
+# docs/releases/V.md, so every other row has it.
+new_repo
+bump v2.0.1
+git rm -q docs/releases/v2.0.1.md
+git commit -qm notes
+merge_main
+plan
+want no-notes 1 '' "$F12"
 
 # --pr: the gate on the pull request's test merge commit.
 new_repo
