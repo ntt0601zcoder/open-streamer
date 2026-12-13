@@ -1,7 +1,11 @@
-.PHONY: test test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check console-smoke
+.PHONY: test test-release test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check console-smoke
 
 test:
 	go test -race -shuffle=on -count=1 -timeout=20m ./...
+
+# The release scripts' tests (scripts/release/*.test.sh), which make test also runs through internal/release.
+test-release:
+	@for t in scripts/release/*.test.sh; do sh "$$t" || exit 1; done
 
 # test-gosrt runs the tests of the vendored gosrt (third_party/gosrt, its own
 # module, which ./... does not reach). It runs without -race: upstream's
