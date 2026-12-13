@@ -60,6 +60,9 @@ type Muxer struct {
 	// rather than in a PCR-only packet.
 	ownPCR bool
 	ownDTS int64
+	// ownGap is the DTS step from the PCR PID frame before that one to it
+	// when no PCR-only packet came between them, else 0.
+	ownGap int64
 	// pcrRefs maps each other track to its reference for PCR-only
 	// packets: its first frame's DTS since the last PCR PID frame, or since
 	// the time base began, and the PCR then; and its largest DTS since.
@@ -260,9 +263,10 @@ func (m *Muxer) WriteTables() error {
 // input switch (the old input's audio runs on below the video's last PCR,
 // then nothing comes until the new input's video). A longer jump, as after a
 // gap in which nothing flowed, is taken whole; so is one whose previous
-// frame's PCR is already held below its own, so that video further apart
-// than 100 ms with audio written behind it keeps one lag rather than adding
-// to it at every frame.
+// frame's PCR is already held below its own when that frame came more than
+// 100 ms after the PCR PID frame before it, with no PCR-only packet between,
+// so that video further apart than 100 ms with audio written behind it
+// keeps one lag rather than adding to it at every frame.
 func (m *Muxer) WriteFrame(f media.Frame) error {
 	if f.Track < 0 || f.Track >= len(m.tracks) || m.tracks[f.Track] == nil {
 		return fmt.Errorf("ts: mux: track %d is not configured", f.Track)
@@ -324,7 +328,7 @@ func (m *Muxer) framePCR(dts int64) (int64, bool) {
 			pcr = m.lastPCR
 		default:
 			step := int64(pcrMaxStep)
-			if m.ownPCR && (!m.othersRan() || m.lastPCR < m.ownDTS+pcrOffset) {
+			if m.ownPCR && (!m.othersRan() || m.ownGap > pcrMaxStep && m.lastPCR < m.ownDTS+pcrOffset) {
 				step = max(step, dts-m.ownDTS)
 			}
 			if limit := m.lastPCR + step; pcr > limit && pcr-limit <= pcrMaxLag {
@@ -334,6 +338,10 @@ func (m *Muxer) framePCR(dts int64) (int64, bool) {
 	}
 	if !m.havePCR || newBase {
 		clear(m.prevDTS) // the other tracks' jumps start no further base
+	}
+	m.ownGap = 0
+	if m.ownPCR && !newBase {
+		m.ownGap = dts - m.ownDTS
 	}
 	m.havePCR, m.lastPCR = true, pcr
 	m.ownPCR, m.ownDTS = true, dts

@@ -861,6 +861,9 @@ func TestMuxPCRAcrossInputSwitch(t *testing.T) {
 		{"audio 200 ms behind, 160 ms hole", 18000, 14400, false},
 		{"audio 300 ms behind, 400 ms hole", 27000, 36000, false},
 		{"audio in DTS order, 160 ms hole", 0, 14400, true},
+		// 60 ms of audio after the last video frame: nothing ran on more
+		// than 100 ms, so the hole is one step.
+		{"audio 60 ms behind, 160 ms hole", 5400, 14400, true},
 		{"audio 200 ms behind, 1 s hole", 18000, 90000, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -926,4 +929,35 @@ func TestMuxPCRLowFrameRateAudioBehind(t *testing.T) {
 	for i := held; i < len(pkts); i++ {
 		assert.Equal(t, v[i].DTS+pcrOffset-pcrMaxGap, pkts[i].PCR, "pcr %d: 100 ms behind its own", i)
 	}
+}
+
+// TestMuxPCRSlowReturnAfterAudioOnly: video comes back after an audio-only
+// second with its audio written 300 ms behind it, and its second frame
+// comes 120 ms after its first. The first is held back 100 ms past the last
+// PCR-only packet; the audio, below the PCR, brings no PCR-only packet
+// before the second, which is still held to 100 ms past the first rather
+// than taking its own 120 ms step whole (its first frame came after an
+// audio-only stretch, not 120 ms after the frame before it): every PCR
+// comes at most 100 ms after the last.
+func TestMuxPCRSlowReturnAfterAudioOnly(t *testing.T) {
+	c := loadClip(t, "h264_aac.ts", 0)
+	const from, to = 180000, 270000
+	var frames []media.Frame
+	for _, f := range audioAhead(c, -27000, true) {
+		if f.Track == 0 && f.DTS >= from && f.DTS < to {
+			continue // the audio-only second
+		}
+		if f.Track == 0 && f.DTS > to && f.DTS < to+10800 {
+			continue // 120 ms to the second frame after it
+		}
+		frames = append(frames, f)
+	}
+	last := len(frames) - 1
+	for frames[last].Track != 0 {
+		last--
+	}
+	frames = frames[:last+1]
+	data := muxAll(t, c.tracks, frames)
+	st := checkPCRFlow(t, data, frames)
+	assert.NotEmpty(t, st.pcrOnly, "PCR-only packets through the audio-only second")
 }
