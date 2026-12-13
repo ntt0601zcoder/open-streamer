@@ -1618,6 +1618,48 @@ func TestGapDurationOwnKind(t *testing.T) {
 	assert.Positive(t, countRule(c.Violations, RuleGapDuration), "variant gaps that agree only with each other: %v", c.Violations)
 }
 
+// TestGapDurationUncutSegment: in a segment closed without a cut (the last
+// one of an epoch a transcoder respawn ended), each real variant entry
+// lists its own media's span, so the variants disagree: here a holds one
+// frame of the last segment and c all of it. No EXTINF is within a frame
+// of both, so a gap of b there matches the rule when it matches one of
+// them (each is a span its absent media could have had, RFC 8216bis
+// section 6.2.1); a gap off every one of them still breaks it.
+func TestGapDurationUncutSegment(t *testing.T) {
+	vsegs := videoSegs(t)
+	last := len(vsegs) - 1
+	short := slices.Clone(vsegs)
+	short[last] = vsegs[last][:1]
+	require.Greater(t, len(vsegs[last]), 3)
+	build := func(gap []media.Frame) Capture {
+		m := map[string][]byte{}
+		addHLS(t, m, "a", short, false, nil)
+		b := slices.Clone(vsegs)
+		b[last] = gap
+		addHLS(t, m, "b", b, false, map[int]bool{last: true})
+		addHLS(t, m, "c", vsegs, false, nil)
+		m["/master.m3u8"] = hls.MultivariantPlaylist{Version: 7, Variants: []hls.Variant{
+			{URI: "a.m3u8", Bandwidth: 1e9}, {URI: "b.m3u8", Bandwidth: 1e9}, {URI: "c.m3u8", Bandwidth: 1e9},
+		}}.Encode()
+		return readABR(t, m)
+	}
+	for _, row := range []struct {
+		name string
+		gap  []media.Frame
+		want int
+	}{
+		{"the short variant's span", short[last], 0},
+		{"the long variant's span", vsegs[last], 0},
+		{"neither", vsegs[last][:len(vsegs[last])/2], 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := build(row.gap)
+			assert.Equal(t, 1, c.HLSGaps)
+			assert.Equal(t, row.want, countRule(c.Violations, RuleGapDuration), "%v", c.Violations)
+		})
+	}
+}
+
 // A playlist whose first entry in an epoch is a gap declares its media
 // missing there: its tracks start late in the epoch without breaking
 // track-start-offset, which still compares the playlists that start on

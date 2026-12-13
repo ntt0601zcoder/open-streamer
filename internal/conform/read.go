@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -365,7 +366,8 @@ type hlsVariant struct {
 // from them). With AlignedSequences, a gap
 // entry's EXTINF must match the EXTINF of the same media sequence number
 // in every other playlist, within one frame of a real entry's track (1 ms
-// against another gap): RuleGapDuration.
+// against another gap), or at least one of the real entries when they
+// disagree among themselves (see checkGaps): RuleGapDuration.
 //
 // With AlignedSequences and two or more playlists that carry video, the PTS
 // of the first video frame in decode order of each media sequence number must
@@ -619,6 +621,14 @@ func (c *hlsCapture) entry(msn uint64, e hlsEntry) {
 // that had reached it), and a gap stands for a segment of its own kind.
 // Without a real entry of its kind at that number (none, or only gaps), a
 // gap is compared with every other entry.
+//
+// When the real entries it is compared with disagree, so that no EXTINF is
+// within tolerance of all of them, a gap must match at least one: in a
+// segment closed without a cut (the last one of an epoch a transcoder
+// respawn ended) each rendition's entry lists its own media's span, and
+// the absent media of the gap's rendition could have had any of them (RFC
+// 8216bis section 6.2.1 asks only that gap durations add up to the absent
+// media's). Other gaps are always compared, as they follow one rule.
 func (c *hlsCapture) checkGaps() {
 	if !c.opt.AlignedSequences || c.misaligned {
 		return
@@ -637,24 +647,55 @@ func (c *hlsCapture) checkGaps() {
 	for _, msn := range msns {
 		es := c.entries[msn]
 		for _, g := range es {
-			if !g.gap {
-				continue
-			}
-			kin := slices.ContainsFunc(es, func(o hlsEntry) bool { return !o.gap && variant[o.src] == variant[g.src] })
-			for _, o := range es {
-				if o.src == g.src || kin && variant[o.src] != variant[g.src] {
-					continue
-				}
-				tol := o.tol
-				if o.gap {
-					tol = gapTolerance
-				}
-				if d := g.extinf - o.extinf; d > tol || -d > tol {
-					c.b.once("gap:"+g.url, RuleGapDuration, -1, "%s: EXTINF %d ticks, %s EXTINF %d ticks (tolerance %d)",
-						g.url, g.extinf, o.url, o.extinf, tol)
-				}
+			if g.gap {
+				c.checkGap(g, es, variant)
 			}
 		}
+	}
+}
+
+// checkGap applies RuleGapDuration to the gap entry g of a media sequence
+// number whose entries are es; variant holds the playlists that are
+// variants (see checkGaps).
+func (c *hlsCapture) checkGap(g hlsEntry, es []hlsEntry, variant map[string]bool) {
+	kin := slices.ContainsFunc(es, func(o hlsEntry) bool { return !o.gap && variant[o.src] == variant[g.src] })
+	var peers []hlsEntry
+	lo, hi := int64(math.MinInt64), int64(math.MaxInt64) // EXTINFs within tolerance of every real peer
+	for _, o := range es {
+		if o.src == g.src || kin && variant[o.src] != variant[g.src] {
+			continue
+		}
+		peers = append(peers, o)
+		if !o.gap {
+			lo, hi = max(lo, o.extinf-o.tol), min(hi, o.extinf+o.tol)
+		}
+	}
+	report := func(o hlsEntry, tol int64) {
+		c.b.once("gap:"+g.url, RuleGapDuration, -1, "%s: EXTINF %d ticks, %s EXTINF %d ticks (tolerance %d)",
+			g.url, g.extinf, o.url, o.extinf, tol)
+	}
+	disagree := lo > hi
+	matched := false
+	var nearest hlsEntry
+	for _, o := range peers {
+		tol := o.tol
+		if o.gap {
+			tol = gapTolerance
+		}
+		d := abs64(g.extinf - o.extinf)
+		switch {
+		case o.gap || !disagree:
+			if d > tol {
+				report(o, tol)
+			}
+		case d <= tol:
+			matched = true
+		case nearest.url == "" || d < abs64(g.extinf-nearest.extinf):
+			nearest = o
+		}
+	}
+	if disagree && !matched {
+		report(nearest, nearest.tol)
 	}
 }
 

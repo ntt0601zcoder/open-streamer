@@ -3576,6 +3576,36 @@ Items accepted for later, not yet placed in a milestone:
   `make test-ci-peers`' container, all `-race -shuffle=off`, for about
   0.7 s more per run. `TestTranscodeMatrix/t120/slow-consumer`'s
   failure is another matter, not looked at here.)
+- ~~**`TestABRRespawn` flake** (`internal/e2e`, from M4b): failed once in
+  CI (PR #55, -race) with conform's `gap-duration` on hls-ts:
+  `gap-1-1.ts` EXTINF 3600 ticks against `2-1.ts`'s 14400 (1 missing
+  part).~~ (Done on `fix/flake-abr-respawn`: a test-side defect, in
+  conform's rule and the test's completeness check, not a packager one.
+  The kill lands right after rung 0's keyframe at K reaches the hub; the
+  other encoders run on their own threads, so on a loaded runner a rung
+  whose keyframe at K the kill beat has no frame in epoch 1's last
+  segment, which closes uncut at the epoch change. R-B8 lists a gap for
+  it, at the segment's Duration (rung 0's one frame), while each real
+  entry lists its own media's span (R-B4: rung 0 3600 ticks, the copy
+  rung up to 2 s; see "the respawn segment can raise TARGETDURATION").
+  `gap-duration` compared the gap with every real entry within a frame,
+  which no EXTINF can meet when they disagree; RFC 8216bis section 6.2.1
+  asks only that gap durations add up to the absent media's, and section
+  4.4.3.2 that clients not assume same-number segments match, so the gap
+  matching one of them is right. The rule now asks that only when the
+  real entries disagree (still every one when some EXTINF is within
+  tolerance of all, and other gaps always), proved by
+  `TestGapDurationUncutSegment` and `TestABRRespawnRungGap` (live), both
+  failing before with the CI message. The gap variant's TS also lacks
+  that segment's audio, which `assertCompleteABR` expected in every
+  hls-ts variant: `TestABRRespawn` now allows a gap only there (epoch 1's
+  last segment, never rung 0) and expects that audio missing from that
+  variant only. Reproduced with the bundled transcoder pinned to 2 CPUs
+  beside 3 busy loops: 5 of 20 failed, each with a rung at 50 epoch-1
+  frames (its keyframe at K missing), the 15 passes all at 51; 0 of 25
+  failed on 8 CPUs beside 8 busy loops. After the fix, under the 2-CPU
+  load: 82 of 82 passed (12, 40, then 30 on the final code), 21 of them
+  with the gaps that failed before.)
 - ~~**`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
   M2a): about 1–2 % under parallel race load (7 of 320), before and after the
   arm fix; `stepTo` (failback_test.go) syncs with `Run` only by waiting for
