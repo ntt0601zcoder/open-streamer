@@ -43,12 +43,12 @@ import (
 )
 
 // The session scenarios prove R-SE1's exit criterion against the whole server
-// (the M5a harness): every viewer of every output is a session record that the
-// API lists and kicks; a stream with play_auth refuses every bad token on every
-// output and plays a good one; a token's expiry ends its viewers; a live edit
-// ends exactly the viewers it should; no token or secret leaves the server; the
-// counts agree; the session events reach only the targets that ask for them;
-// and a trusted proxy's X-Forwarded-For names the viewer.
+// (the server harness): every viewer of every output is a session record that
+// the API lists and kicks; a stream with play_auth refuses every bad token on
+// every output and plays a good one; a token's expiry ends its viewers; a live
+// edit ends exactly the viewers it should; no token or secret leaves the
+// server; the counts agree; the session events reach only the targets that ask
+// for them; and a trusted proxy's X-Forwarded-For names the viewer.
 //
 // Each test starts its own server with cam (the looped fixture, every
 // output on) and makes its own plays: the suite is shuffled and no test
@@ -82,7 +82,7 @@ const (
 	sessExit = 5 * time.Second
 )
 
-// sessOpt is what a scenario's server has beside the M5a config.
+// sessOpt is what a scenario's server has beside serverConfig's.
 type sessOpt struct {
 	// sessions are the lines of the sessions section ("token_secret: …");
 	// nil leaves the section out.
@@ -93,7 +93,7 @@ type sessOpt struct {
 	hooks    string // a webhooks section (hookHooks)
 }
 
-// sessConfig is the M5a config with o applied.
+// sessConfig is serverConfig with o applied.
 func sessConfig(t *testing.T, o sessOpt) string {
 	t.Helper()
 	text := serverConfig("", "")

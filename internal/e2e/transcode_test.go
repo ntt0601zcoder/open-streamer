@@ -23,10 +23,10 @@ import (
 )
 
 // The transcode scenarios run the software ladder of the real transcoder child
-// (cmd/ostranscoder, found by testpeer.OSTranscoder) under the M3 scenarios.
-// Each rendition is its own stream (ruling R-M4a): a transcoder run over a
-// fixture is recorded per rendition hub as steps, which are then replayed into
-// the M3 machinery like any source.
+// (cmd/ostranscoder, found by testpeer.OSTranscoder) under the output
+// scenarios. Each rendition is its own stream (ruling R-M4a): a transcoder run
+// over a fixture is recorded per rendition hub as steps, which are then
+// replayed into the output machinery like any source.
 
 // envTranscodeArm is set to 1 by the arm64 CI job, whose only peers are
 // apt's ffmpeg and ffprobe: the srt and rtsp rows skip there. The job's one
@@ -82,22 +82,22 @@ func skipOnArm(t *testing.T) {
 }
 
 // TestTranscodeMatrix runs every rendition of the ladder (t240, t180, t120 and
-// src, a copy) through the M3 scenarios:
+// src, a copy) through the output scenarios:
 //
 //   - steady-state: h264_aac.ts packaged and read back from HLS-TS, HLS
 //     fMP4, DASH and HTTP-TS clean, each with every frame written.
 //   - epoch-change: h264_aac_then_640.ts, the same, in the source's two
 //     epochs.
-//   - slow-consumer: http-ts/slow-consumer of M3 on the rendition replayed
-//     at its pace three times (pacedFeed).
+//   - slow-consumer: testHTTPTSSlowConsumer on the rendition replayed at its
+//     pace three times (pacedFeed).
 //   - no-bframes: h264_aac_nob.ts, whose encoder delay D must cover: every
 //     reader free of violations.
 //   - b-frames: h264_pyramid.ts. On src, ffprobe reads the fixture's
 //     packets shifted by D; on an encoded rung its PTS set is the source's
 //     shifted by D, its DTS strictly increase and some packet has PTS > DTS.
 //
-// t180 also runs srt-steady (M3's srt/steady-state) and rtsp-steady
-// (ReadRTSP clean) on its replayed rendition.
+// t180 also runs srt-steady (testSRTSteady) and rtsp-steady (ReadRTSP clean) on
+// its replayed rendition.
 func TestTranscodeMatrix(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)
@@ -417,7 +417,7 @@ func TestTranscodeRespawn(t *testing.T) {
 // TestTranscodeVLC plays the t180 rendition's HLS TS in VLC with the pass rule
 // of TestVLCClass's hls-ts row, the start-up pair's tolerance of ruling R-T1c
 // included (ruling R-T7a'): the rendition of h264_aac.ts replayed four times at
-// its pace, packaged live as the M3 row does.
+// its pace, packaged live as that row does.
 func TestTranscodeVLC(t *testing.T) {
 	bin := testpeer.OSTranscoder(t)
 	vlc := testpeer.VLC(t, "adaptive", "ts", "avcodec")

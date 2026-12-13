@@ -25,11 +25,11 @@ import (
 // Write-only secrets over the real API, and no secret in any response, log
 // or metric.
 //
-// The secrets scenarios prove the rest of M5c2a's exit criterion over the
-// whole server (M5a's harness): no secret appears in any response to any
-// role, in a log or in a metric; an editor's read, change and write of a
-// stream and of the whole config keeps every stored secret without ever
-// being shown one. The scenarios are passthrough.
+// The secrets scenarios prove the rest of M5c2a's exit criterion over the whole
+// server (the server harness): no secret appears in any response to any role,
+// in a log or in a metric; an editor's read, change and write of a stream and
+// of the whole config keeps every stored secret without ever being shown one.
+// The scenarios are passthrough.
 
 const (
 	// secretPushKey is the stream key of the scenarios' pushes, and
@@ -38,9 +38,9 @@ const (
 	secretRTSPPW  = "hunter2-pw"
 )
 
-// secretSecrets are every literal the scans look for: the M5a stream
-// secrets, the SRT output's passphrase, and the credentials embedded in a
-// path, a query and a stream ID (R-T2).
+// secretSecrets are every literal the scans look for: apiSecrets' stream
+// secrets, the SRT output's passphrase, and the credentials embedded in a path,
+// a query and a stream ID (R-T2).
 var secretSecrets = []string{
 	"hunter2-pw", "pushkey-0123456789", "listenkey-0123456789", "srtpass-0123456789", "outpass-0123456789",
 	"tlJwpbo6", "hunter2-q", "abc123tok", "pw12345",
@@ -61,8 +61,8 @@ func secretDial(addr, streamID, pass string) error {
 }
 
 // TestSecretsWriteOnly is Review Focus 1 and 2 over the real API, as the
-// editor. cam has an RTSP input with a password (nothing listens), the M5a
-// source as its second input, an RTMP push with a key (to sink, on the
+// editor. cam has an RTSP input with a password (nothing listens),
+// fixtureSource as its second input, an RTMP push with a key (to sink, on the
 // server's own RTMP listener) and the SRT passphrase.
 //   - GET shows the masks to the editor and the viewer alike; GET
 //     ?secrets=1 and ?secrets=1&x=1 are 400 for both.
@@ -250,15 +250,14 @@ func TestSecretsWriteOnly(t *testing.T) {
 	assert.NotEqual(t, ids[0], ids[1], "the push ids of two streams pushing to the same URL")
 }
 
-// TestSecretsNoLeak is TestTLSNoSecretsLeak's scan, extended to
-// R-T2's embedded credentials and the SRT passphrase. Each stream's first
-// input fails, so that its URL reaches errors and logs, and the M5a source
-// is its second: an XMeye path (user=admin_password=…), a query
-// (?user=&password=), a path token (/token=…/), a MediaMTX stream ID
-// (publish:<path>:<user>:<pass>), and M5a's four forms (a URL password, a
-// push key, an SRT input passphrase, an RTMP listen key). One stream has
-// srt_passphrase srtPassphrase, and a caller with a wrong passphrase and one
-// without are refused.
+// TestSecretsNoLeak is TestTLSNoSecretsLeak's scan, extended to R-T2's embedded
+// credentials and the SRT passphrase. Each stream's first input fails, so that
+// its URL reaches errors and logs, and fixtureSource is its second: an XMeye
+// path (user=admin_password=…), a query (?user=&password=), a path token
+// (/token=…/), a MediaMTX stream ID (publish:<path>:<user>:<pass>), and
+// apiSecrets' four forms (a URL password, a push key, an SRT input passphrase,
+// an RTMP listen key). One stream has srt_passphrase srtPassphrase, and a
+// caller with a wrong passphrase and one without are refused.
 //
 // Scanned for every literal of secretSecrets: the log; /metrics; every GET
 // route as the viewer and as the editor, GET /api/v1/config included, for

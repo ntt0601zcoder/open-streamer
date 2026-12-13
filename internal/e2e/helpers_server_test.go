@@ -117,9 +117,9 @@ type harness struct {
 	logs           *srvLog
 	user, password string
 	stop           func() // cancels Run and waits for it; idempotent
-	// base is the API's origin and hc the client of the API requests; ""
-	// and nil mean the plain listener and apiClient (the M5c1 scenarios
-	// set them to the TLS listener and a client that trusts its CA).
+	// base is the API's origin and hc the client of the API requests; "" and
+	// nil mean the plain listener and apiClient (the TLS scenarios set them to
+	// the TLS listener and a client that trusts its CA).
 	base string
 	hc   *http.Client
 }

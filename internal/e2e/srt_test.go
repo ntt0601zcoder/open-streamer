@@ -32,13 +32,12 @@ import (
 // TestSRTOutputFFmpeg has libsrt's ffmpeg decode our SRT output, with the
 // plain stream ID, for 10 s with -xerror and to the end of the stream.
 //
-// The passphrase scenarios prove the SRT half of M5c2a's exit criterion
-// over the whole server (M5a's harness): ffmpeg 6.1 and 8 and our own
-// client play an SRT output that requires a passphrase, and a caller
-// without it or with a wrong one is refused; a new passphrase ends the
-// player admitted under the old one; no passphrase reaches the log;
-// GStreamer and VLC play it with the passphrase. The scenarios are
-// passthrough.
+// The passphrase scenarios prove the SRT half of M5c2a's exit criterion over
+// the whole server (the server harness): ffmpeg 6.1 and 8 and our own client
+// play an SRT output that requires a passphrase, and a caller without it or
+// with a wrong one is refused; a new passphrase ends the player admitted under
+// the old one; no passphrase reaches the log; GStreamer and VLC play it with
+// the passphrase. The scenarios are passthrough.
 
 // srtEOFLine is the line ffmpeg with libsrt writes, with -v error, when the
 // SRT sender ends the stream: libsrt reports the sender's shutdown as an I/O
@@ -347,12 +346,12 @@ func TestSRTOutputPassphraseFFmpeg(t *testing.T) {
 // one is dropped and recorded as a known limit.
 //   - GStreamer: srtsrc uri=<the URL without the passphrase>
 //     passphrase=srtPassphrase ! tsdemux, by gstPlays' rule.
-//   - VLC: the passphrase as an option and the stream ID in the URL, as the
-//     M3b3 VLC row passes it, by vlcPlays' rule. VLC 3.0.20's access_srt
-//     names its options --passphrase and --streamid ("vlc -p access_srt");
-//     it refuses --srt-passphrase as an unknown option and exits. Playing
-//     at all proves the passphrase was used: the output refuses an
-//     unencrypted request.
+//   - VLC: the passphrase as an option and the stream ID in the URL, as
+//     TestVLCClass's srt row passes it, by vlcPlays' rule. VLC 3.0.20's
+//     access_srt names its options --passphrase and --streamid
+//     ("vlc -p access_srt"); it refuses --srt-passphrase as an unknown
+//     option and exits. Playing at all proves the passphrase was used: the
+//     output refuses an unencrypted request.
 func TestSRTOutputPassphrasePlayers(t *testing.T) {
 	t.Parallel()
 	m := serverWithStreams(t, "")

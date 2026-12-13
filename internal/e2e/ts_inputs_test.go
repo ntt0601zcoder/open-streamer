@@ -200,14 +200,14 @@ type rowRun struct {
 	source func(t *testing.T) kindMap
 }
 
-// TestTSEveryInput runs every M2a input once. The live rows read the
-// 36 s live clip from ffmpeg in real time, or join our outputs fed by it
-// 3.5 s in, mid-GOP, and must read for liveSpan with drift evaluated and
-// no drift epoch. Each row delivers one epoch of clean frames, counted
-// against the source's (the whole clip for the rows fed by ffmpeg and the
-// file row, what the source hub received from the join on for the rows fed
-// by our outputs) within the row's bounds (rowBounds; the Clock drops one
-// audio frame presented before the first keyframe, which is accounted for):
+// TestTSEveryInput runs every TS-family input once. The live rows read the 36 s
+// live clip from ffmpeg in real time, or join our outputs fed by it 3.5 s in,
+// mid-GOP, and must read for liveSpan with drift evaluated and no drift epoch.
+// Each row delivers one epoch of clean frames, counted against the source's
+// (the whole clip for the rows fed by ffmpeg and the file row, what the source
+// hub received from the join on for the rows fed by our outputs) within the
+// row's bounds (rowBounds; the Clock drops one audio frame presented before the
+// first keyframe, which is accounted for):
 //   - file: exact.
 //   - UDP, HTTP and HLS: at most 3 frames short. A TS demuxer holds back
 //     the last video frames at a source that goes quiet (Task 12).

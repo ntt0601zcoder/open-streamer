@@ -36,8 +36,8 @@ import (
 
 // Transcoder runs: the ladders, the recorded renditions and their checks.
 
-// baseLadder is the ladder of every M4a scenario: three encoded rungs and a
-// copy of the source video, with the audio re-encoded to AAC at 96 kbps.
+// baseLadder is the ladder of every transcode scenario: three encoded rungs and
+// a copy of the source video, with the audio re-encoded to AAC at 96 kbps.
 func baseLadder(binary string) transcode.Options {
 	return transcode.Options{
 		Binary: binary,
@@ -1091,20 +1091,20 @@ func liveABR(t *testing.T, steps []step, passes int) (*live.Packager, string) {
 	return p, origin + "/live/s/"
 }
 
-// markPct is the image watermark's SizePct in every M4c scenario.
+// markPct is the image watermark's SizePct in every picture scenario.
 const markPct = 25
 
 // markTol is how far, per channel, a mark region's mean colour may be
 // from magenta to count as carrying the mark.
 const markTol = 40
 
-// shotStep is the thumbnail interval of the M4c scenarios, 2 s, in
-// 90 kHz ticks.
+// shotStep is the thumbnail interval of the picture scenarios, 2 s, in 90 kHz
+// ticks.
 const shotStep = 2 * media.ClockRate
 
-// pictureLadder is the ladder of the M4c watermark scenarios: baseLadder's
-// three encoded rungs, each with Encoder set, and no copy rung, since a
-// watermarked ladder may not copy its video (ruling R-C5).
+// pictureLadder is the ladder of the watermark scenarios: baseLadder's three
+// encoded rungs, each with Encoder set, and no copy rung, since a watermarked
+// ladder may not copy its video (ruling R-C5).
 func pictureLadder(binary, encoder string) transcode.Options {
 	return transcode.Options{
 		Binary: binary,
@@ -1133,7 +1133,7 @@ func magentaPNG() []byte {
 	return b.Bytes()
 }
 
-// imageMark is the image watermark of the M4c scenarios.
+// imageMark is the image watermark of the picture scenarios.
 func imageMark() *picture.Watermark {
 	return &picture.Watermark{Image: magentaPNG(), SizePct: markPct, Position: picture.TopLeft}
 }

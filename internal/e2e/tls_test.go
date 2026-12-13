@@ -38,8 +38,8 @@ import (
 // TLS listener beside its plain one, and prove M5c1's exit criterion (R-S1):
 // ffmpeg publishes over RTMPS and plays over RTMPS, RTSPS and HTTPS (HLS, DASH,
 // HTTP-TS) against our server; our server pulls from and pushes to a peer over
-// RTMPS and pulls RTSPS. They build on the M5a harness: the same config, users,
-// source and helpers.
+// RTMPS and pulls RTSPS. They build on the server harness: the same config,
+// users, source and helpers.
 
 const (
 	// tlsKey is the stream key of the scenarios' RTMPS publish paths.
@@ -111,17 +111,16 @@ func tlsPublish(t *testing.T, m *tlsHarness, ffmpeg, name string, args ...string
 }
 
 // TestTLSFFmpeg is the exit criterion's ffmpeg half. cam is a passthrough
-// stream whose input is an RTMPS listen input on the server's RTMPS
-// listener, with every output on. ffmpeg publishes the M5a source to it
-// over TLS, verifying the server against the CA; with another CA it fails
-// with "Peer certificate failed verification" and nothing is published.
-// Then, at the same time, ffprobe reads one H.264 and one AAC stream from
-// RTMPS, from HLS-TS, HLS fMP4, DASH and HTTP-TS over HTTPS, and from RTSPS
-// with and without -rtsp_transport tcp, verifying the server wherever it
-// can (its RTSP demuxer can from ffmpeg 8 on); conform reads HLS and DASH
-// over HTTPS without a violation; and the plain RTMP, RTSP and HTTP URLs of
-// the same stream still play. Budget 120 s. ffmpeg only: it runs in the
-// arm64 job too.
+// stream whose input is an RTMPS listen input on the server's RTMPS listener,
+// with every output on. ffmpeg publishes fixtureSource's fixture to it over
+// TLS, verifying the server against the CA; with another CA it fails with
+// "Peer certificate failed verification" and nothing is published. Then, at
+// the same time, ffprobe reads one H.264 and one AAC stream from RTMPS, from
+// HLS-TS, HLS fMP4, DASH and HTTP-TS over HTTPS, and from RTSPS with and
+// without -rtsp_transport tcp, verifying the server wherever it can (its RTSP
+// demuxer can from ffmpeg 8 on); conform reads HLS and DASH over HTTPS
+// without a violation; and the plain RTMP, RTSP and HTTP URLs of the same
+// stream still play. Budget 120 s. ffmpeg only: it runs in the arm64 job too.
 func TestTLSFFmpeg(t *testing.T) {
 	t.Parallel()
 	defer scenarioBudget(t, time.Now(), 120*time.Second)

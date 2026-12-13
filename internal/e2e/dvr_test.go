@@ -39,12 +39,12 @@ import (
 )
 
 // The DVR scenarios prove R-DV1's exit criterion against the whole server (the
-// M5a harness): a stream with dvr.retention_hours records its live CMAF output
-// under dvr.dir and plays it back at /dvr/<stream>/ over HLS and DASH, rolling,
-// delayed and as closed ranges, across a failover, a ladder, a rebuild, a
-// restart and a SIGKILL; every such playback passes conform, and the API route
-// reports the recorded ranges and the gaps between them exactly (the user's
-// scope change: a gap is {start, end}, with no reason).
+// server harness): a stream with dvr.retention_hours records its live CMAF
+// output under dvr.dir and plays it back at /dvr/<stream>/ over HLS and DASH,
+// rolling, delayed and as closed ranges, across a failover, a ladder, a
+// rebuild, a restart and a SIGKILL; every such playback passes conform, and the
+// API route reports the recorded ranges and the gaps between them exactly (the
+// user's scope change: a gap is {start, end}, with no reason).
 //
 // Each test starts its own server whose dvr.dir is a directory of its own
 // t.TempDir(), beside the harness's VOD mounts; its stream s reads the
@@ -76,7 +76,7 @@ const (
 	dvrHookSecret = "m62-hook-secret-0123456789"
 )
 
-// dvrOpt is what a scenario's server has beside the M5a config.
+// dvrOpt is what a scenario's server has beside serverConfig's.
 type dvrOpt struct {
 	transcoder string   // the transcoder binary; "" for none
 	sessions   []string // the sessions section's lines (sessSection)
@@ -95,8 +95,8 @@ type dvrHarness struct {
 	asEditor bool
 }
 
-// dvrStart starts a server from the M5a config with o applied and a dvr
-// section whose dir is new under t.TempDir().
+// dvrStart starts a server from serverConfig with o applied and a dvr section
+// whose dir is new under t.TempDir().
 func dvrStart(t *testing.T, o dvrOpt) *dvrHarness {
 	t.Helper()
 	root := t.TempDir()
@@ -1017,8 +1017,8 @@ func TestDVRDiskFull(t *testing.T) {
 }
 
 // TestDVRRecordingEvents (R-DV24): recording.started, recording.dropped{write}
-// and recording.stopped{stream_stopped} reach M6.3's receiver, signed, in that
-// order: a start, a run of failed writes, a disable.
+// and recording.stopped{stream_stopped} reach the webhook receiver, signed, in
+// that order: a start, a run of failed writes, a disable.
 func TestDVRRecordingEvents(t *testing.T) {
 	t.Parallel()
 	var fail dvrFail

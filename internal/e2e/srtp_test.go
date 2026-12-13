@@ -36,10 +36,10 @@ import (
 )
 
 // The SRTP scenarios prove M5c2b's exit criterion (R-P1) over the whole server
-// (M5c1's harness) with server.rtsp.srtp on: ffmpeg 6.1 and 8 play rtsps://
-// with SRTP, which is always interleaved (Task 0, P6); our own server pulls it
-// over rtsps:// interleaved and over UDP, the one proof of SRTP over UDP; with
-// srtp off an rtsps:// pull over UDP fails closed; and no key reaches a log, a
+// (tlsHarness) with server.rtsp.srtp on: ffmpeg 6.1 and 8 play rtsps:// with
+// SRTP, which is always interleaved (Task 0, P6); our own server pulls it over
+// rtsps:// interleaved and over UDP, the one proof of SRTP over UDP; with srtp
+// off an rtsps:// pull over UDP fails closed; and no key reaches a log, a
 // metric, a status or an API answer.
 
 const (

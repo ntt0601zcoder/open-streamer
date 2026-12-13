@@ -35,10 +35,10 @@ import (
 )
 
 // The input-option scenarios prove M5d's exit criterion (R-D1) over the whole
-// server (M5a's harness): a two-program TS over UDP, from the committed fixture
-// and from ffmpeg, yields the chosen program only; pids keeps only the listed
-// elementary streams; an HLS and an HTTP-TS pull whose origin requires an
-// Authorization header play, and the header's value is write-only and leaks
+// server (the server harness): a two-program TS over UDP, from the committed
+// fixture and from ffmpeg, yields the chosen program only; pids keeps only the
+// listed elementary streams; an HLS and an HTTP-TS pull whose origin requires
+// an Authorization header play, and the header's value is write-only and leaks
 // nowhere; timeout_sec shortens an input's start limit; and an input with none
 // of the four options set is the input it was before M5d.
 

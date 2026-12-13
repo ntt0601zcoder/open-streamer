@@ -308,12 +308,11 @@ func assertTranscodeRows(t *testing.T, runs map[string]abrRun, i int) {
 	})
 }
 
-// TestNVENCMatrix runs two NVENC ladders over the M4a fixtures, one
-// fixture after another (serialRuns: clean runs, EncoderFallbacks 0). For
+// TestNVENCMatrix runs two NVENC ladders over TestTranscodeMatrix's fixtures,
+// one fixture after another (serialRuns: clean runs, EncoderFallbacks 0). For
 // every fixture and ladder: the encoded rungs' keyframe PTS are the
-// source's + D, no NVENC rung frame carries x264's SEI, and the
-// presentation read back in ABR mode is clean and complete
-// (assertNVENCLadder).
+// source's + D, no NVENC rung frame carries x264's SEI, and the presentation
+// read back in ABR mode is clean and complete (assertNVENCLadder).
 //   - noB, nvencLadder(bin, -1), over h264_aac.ts, h264_aac_then_640.ts,
 //     h264_aac_nob.ts and h264_pyramid.ts: every rendition passes
 //     assertTranscodeRows; every NVENC rung, on every fixture, has nothing

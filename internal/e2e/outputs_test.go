@@ -26,13 +26,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
-// The output scenarios close the M3 matrix. TestOutputsMatrix fills the
+// The output scenarios close M3's output matrix. TestOutputsMatrix fills the
 // cells that no earlier scenario covers, each read back with conform and
-// with ffprobe or ffmpeg: B-frames on the HTTP outputs, the slow consumer
-// on HTTP-TS, and all four scenarios on SRT. TestOutputsMediaMTXPull has
-// MediaMTX pull our HLS and SRT outputs. The HLS scenarios across a
-// failover are in hls_dash_test.go, libsrt's ffmpeg in srt_test.go, and
-// the VLC-class clients in peers_test.go.
+// with ffprobe or ffmpeg: B-frames on the HTTP outputs, the slow consumer on
+// HTTP-TS, and all four scenarios on SRT. TestOutputsMediaMTXPull has MediaMTX
+// pull our HLS and SRT outputs. The HLS scenarios across a failover are in
+// hls_dash_test.go, libsrt's ffmpeg in srt_test.go, and the VLC-class clients
+// in peers_test.go.
 
 const (
 	// srtAddr and httpAddr are the fixed SRT and HTTP addresses
@@ -121,8 +121,8 @@ func burstFeed(ctx context.Context, h *hub.Hub, steps []step, at, burst time.Dur
 	return done
 }
 
-// TestOutputsMatrix fills the M3 matrix cells that no earlier scenario covers
-// (the audit is in the M3b3 report): each output read back with conform,
+// TestOutputsMatrix fills the output-matrix cells that no earlier scenario
+// covers (the audit is in the M3b3 report): each output read back with conform,
 // and with ffprobe or ffmpeg.
 //
 //   - <http output>/b-frames: h264_pyramid.ts (a B-pyramid, decode delay
@@ -146,11 +146,11 @@ func burstFeed(ctx context.Context, h *hub.Hub, steps []step, at, burst time.Dur
 //     SRT viewers) and B-frames, read by conform.ReadTS with the SRT-only
 //     strict rules, and by ffprobe or ffmpeg with libsrt.
 //
-//   - push-out/ffprobe: h264_pyramid.ts, looped twice, pushed to MediaMTX
-//     and read back from it by ffprobe over RTMP: H.264 and AAC, video
-//     packets with composition offsets. (The push-out's four scenarios
-//     are read back with our RTMP pull and conform's frame rules in the
-//     M3b1 scenarios.)
+//   - push-out/ffprobe: h264_pyramid.ts, looped twice, pushed to MediaMTX and
+//     read back from it by ffprobe over RTMP: H.264 and AAC, video packets with
+//     composition offsets. (The push-out's four scenarios are read back with
+//     our RTMP pull and conform's frame rules in the scenarios of
+//     rtmp_output_test.go.)
 //
 // The SRT viewers of the slow-consumer cell lose frames because the hub
 // outruns their paced writers (srtout's token bucket), not because of the

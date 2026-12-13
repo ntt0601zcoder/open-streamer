@@ -43,15 +43,15 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
 
-// The auto-publish scenarios prove M6.5's exit criterion (R-TP1) against
-// the whole server (the M5a harness): a stream that names a template runs
-// the template's modules except those it writes (X13); a publisher that
-// pushes to <prefix>/<name> over RTMP, RTMPS, SRT, RTSP or RTSPS gets a
-// runtime stream <prefix>-<name> that plays on its template's outputs,
-// lives in memory only and ends 30 s after its publisher went; a rebuild
-// keeps its publishers; publish tokens, kicks and expiry end publishers
-// as play tokens end players; and nothing a publisher sent as a path or a
-// token appears in what the server logs, counts or answers.
+// The auto-publish scenarios prove M6.5's exit criterion (R-TP1) against the
+// whole server (the server harness): a stream that names a template runs the
+// template's modules except those it writes (X13); a publisher that pushes to
+// <prefix>/<name> over RTMP, RTMPS, SRT, RTSP or RTSPS gets a runtime stream
+// <prefix>-<name> that plays on its template's outputs, lives in memory only
+// and ends 30 s after its publisher went; a rebuild keeps its publishers;
+// publish tokens, kicks and expiry end publishers as play tokens end players;
+// and nothing a publisher sent as a path or a token appears in what the server
+// logs, counts or answers.
 //
 // Each test starts its own server (apStart) and its own publishers: ffmpeg
 // (the host's, or 6.1.1 in make test-ci-peers) publishing the looped
@@ -81,7 +81,7 @@ const (
 	apEnd = 2 * time.Second
 )
 
-// apOpt is what a scenario's server has beside the M5a config.
+// apOpt is what a scenario's server has beside serverConfig's.
 type apOpt struct {
 	templates  string // the templates section's entries ("" leaves it out)
 	streams    string // the streams section ("" for an empty list)

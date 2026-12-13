@@ -29,7 +29,8 @@ import (
 // The live-edit scenarios prove R-E10 on the whole server, over its API: an
 // input replaced under a running stream (passthrough, and a ladder with the
 // real child), the asset lifecycle with a watermark refreshed while the stream
-// runs, and no_fallback. They are on M5a's harness and M4c's picture helpers.
+// runs, and no_fallback. They are on the server harness and the picture
+// helpers.
 //
 // They count epochs, discontinuities and encoder opens, so their sources make
 // none of their own: every stream reads an fxClip, a VOD file that loops but

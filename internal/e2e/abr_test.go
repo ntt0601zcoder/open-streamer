@@ -126,9 +126,9 @@ const (
 	slowABRBurst = 56
 )
 
-// TestABRMatrix runs the presentation of the M4a ladder (t240, t180, t120,
-// src) through the M3 scenarios, packaged in ABR mode and read back as
-// hls-ts, hls-fmp4 and dash with the ABR rules:
+// TestABRMatrix runs the presentation of abrLadder (t240, t180, t120, src)
+// through the output scenarios, packaged in ABR mode and read back as hls-ts,
+// hls-fmp4 and dash with the ABR rules:
 //
 //   - steady-state: h264_aac.ts; no violation, every frame once, 1 epoch;
 //     both masters list the 4 variants; the MPD has one H.264 video set
@@ -609,10 +609,9 @@ func gstBefore128(t *testing.T, gst testpeer.Peer) (before, ok bool) {
 	return major < 1 || major == 1 && minor < 28, true
 }
 
-// TestABRPlayers plays the ABR presentation of h264_aac.ts (the M4a
-// ladder: t240, t180, t120 and src, a copy of the 320x240 source), replayed
-// playerPasses times at its pace into a live ABR packager per row, with
-// real players:
+// TestABRPlayers plays the ABR presentation of h264_aac.ts (abrLadder: t240,
+// t180, t120 and src, a copy of the 320x240 source), replayed playerPasses
+// times at its pace into a live ABR packager per row, with real players:
 //
 //   - ffprobe on hls/index.m3u8, cmaf/master.m3u8 and cmaf/index.mpd lists
 //     4 video streams, of heights 240, 180, 120 and the source's (240), and
