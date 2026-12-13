@@ -550,7 +550,7 @@ func TestWriterPCROnly(t *testing.T) {
 	require.NoError(t, w.WritePES(tVideo, []byte{1, 2, 3}, PESOptions{PTS: 90000, PCR: 2000}))
 	require.NoError(t, w.WritePES(tAudio, []byte{4, 5}, PESOptions{PTS: 90000, PCR: -1}))
 	require.NoError(t, w.WritePCR(tVideo, ts33Mask+1+3000, true))
-	require.NoError(t, w.WritePCR(tVideo, 4000, false))
+	require.NoError(t, w.WritePCR(tVideo, 4001, false))
 	require.NoError(t, w.WritePES(tVideo, []byte{6}, PESOptions{PTS: 99000, PCR: -1}))
 	raw := buf.Bytes()
 	require.Zero(t, len(raw)%PacketSize)
@@ -561,6 +561,7 @@ func TestWriterPCROnly(t *testing.T) {
 		disc bool
 	}
 	var only []pcrPacket
+	var fields [][]byte // flags, the PCR base and the extension
 	for i, p := range wPackets(t, raw) {
 		if p.PID != tVideo || p.HasPayload {
 			continue
@@ -568,10 +569,20 @@ func TestWriterPCROnly(t *testing.T) {
 		b := raw[i*PacketSize : (i+1)*PacketSize]
 		assert.Equal(t, byte(0x20), b[3]&0x30, "adaptation field only")
 		assert.Equal(t, byte(183), b[4], "the adaptation field fills the packet")
+		assert.Equal(t, bytes.Repeat([]byte{0xFF}, PacketSize-12), b[12:], "stuffing")
 		assert.False(t, p.PUSI)
 		only = append(only, pcrPacket{p.CC, p.PCR, p.Discontinuity})
+		fields = append(fields, b[5:12])
 	}
-	assert.Equal(t, []pcrPacket{{15, 1000, false}, {0, 3000, true}, {0, 4000, false}}, only)
+	assert.Equal(t, []pcrPacket{{15, 1000, false}, {0, 3000, true}, {0, 4001, false}}, only)
+	// 1000, 3000 and 4001 are 0x3E8, 0xBB8 and 0xFA1: the base's top 32
+	// bits, then its low bit, six reserved bits and the extension's top
+	// bit, then the extension's low 8 bits.
+	assert.Equal(t, [][]byte{
+		{0x10, 0x00, 0x00, 0x01, 0xF4, 0x7E, 0x00},
+		{0x90, 0x00, 0x00, 0x05, 0xDC, 0x7E, 0x00},
+		{0x10, 0x00, 0x00, 0x07, 0xD0, 0xFE, 0x00},
+	}, fields)
 
 	pes, _, st := wDemux(t, raw)
 	require.Len(t, pes, 3)
