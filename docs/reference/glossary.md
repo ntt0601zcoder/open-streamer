@@ -135,7 +135,7 @@ A stream reads its publisher through the *input* `publish://`. [Publish paths](p
 
 ## Push
 
-An *output* that sends a *stream* to another RTMP server, under `outputs.push`.
+An *output* that sends a *stream* to another RTMP or RTMPS server, under `outputs.push`.
 
 ## Rebuild
 
@@ -160,12 +160,12 @@ What a user of the API may do: *viewer*, *editor* or *token*.
 ## Runtime stream
 
 A *stream* that a *publisher* creates through a *template*'s prefix.
-It lives in memory only, and ends after 30 seconds without a publisher. [Streams and failover](../concepts/streams-and-failover.md#runtime-streams) describes it.
+It lives in memory only, and ends after 30 seconds without media from a publisher. [Streams and failover](../concepts/streams-and-failover.md#runtime-streams) describes it.
 
 ## Secret
 
 A stored value that the server never shows again, such as a stream key, a passphrase or `sessions.token_secret`.
-Its key in the config is write-only: an answer shows the *mask* in its place.
+Every answer of the API shows the *mask* in its place, also when the secret sits inside a URL.
 
 ## Session
 

@@ -14,7 +14,7 @@ This page follows the media through the server, then shows the parts that run it
 
 ## One process, and one transcoder for each stream
 
-The server is written in Go alone, and runs every stream inside its own process.
+The server is written in Go alone, and runs every stream inside that one process.
 An input is a goroutine, not a process, and so is each output.
 
 The one other process is the transcoder, `ostranscoder`.

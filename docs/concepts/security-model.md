@@ -86,6 +86,13 @@ On Unix the server refuses a config file on which its group or others have any p
 So the user that runs the server and the root user read the secrets, and nobody else on the host.
 The server does not encrypt the file.
 
+### Where an input's headers go
+
+The `headers` of an input go only to the host and port of the input's URL.
+From an `http://` input on port 80, they also go to `https://` on port 443 of the same host.
+They never go on an `http` request for an `https` input, nor on a redirect or a playlist URI to another host or port.
+An `http://` input's headers cross the network in clear, through a proxy too: use `https` for a header that holds a secret.
+
 ### The mask
 
 No answer of the API holds a stored secret, for any role.
@@ -191,8 +198,19 @@ A publish token injects content, creates runtime streams and fills disks, so onl
 The `token` role cannot, whatever its `streams` list says.
 `openstreamer sign-token` mints any token.
 
+The API mints a publish token only for a stream of the config that reads `publish://`, or for a name that a prefix of a template with `publish_auth` makes.
+It answers 404 for any other name.
+
 A token's expiry ends its publisher within 2 seconds, and a new `token_secret` ends every publisher whose token it no longer verifies.
 A token travels in the publish URL, in clear on plain RTMP, RTSP and SRT: use RTMPS or RTSPS where the network is not trusted.
+
+A refused publish logs nothing, and the refusal does not say why.
+But an unknown path and a taken name are answered apart from a token refusal: RTSP answers `404` against `403`, and SRT `REJ_RESOURCE` against `REJX_UNAUTHORIZED`.
+So a caller learns whether a prefix or a configured publish stream exists, as a player learns whether a stream exists.
+
+A kick of a publisher refuses its stream, client address and token for 60 seconds, on every protocol.
+As for players, the hold is per token: on an open route, a kicked holder of a token can publish again at once without one.
+Only `publish_auth` keeps a stranger out for good.
 
 ### Streams of the config
 
@@ -212,6 +230,7 @@ Each runtime stream costs what its template asks for: a transcoder for a ladder,
 
 Turning `publish_auth` on ends every publisher of that template that has no token.
 On an open template, a stranger can also replace a publisher that has sent nothing for 2 seconds.
+A token on an open route binds its holder as on a protected one when it verifies, and is ignored when it does not.
 
 ### What a template passes on
 
@@ -226,6 +245,10 @@ The stream in force now decides who may play a recording, for the whole recordin
 Turning `play_auth` off opens what was recorded while it was on.
 A later stream of the same name with weaker protection serves what was recorded under the stronger one too.
 To keep an old recording protected, keep `play_auth` on, or remove its directory with the server stopped.
+
+A runtime stream of a template with a `dvr` block records like any stream, and its recording outlives it on disk, until the limits it was recorded under age it out.
+`/dvr/<name>/` serves that recording only while a stream of that name exists.
+The DVR library keeps a small entry for each name it recorded, until a restart.
 
 ## SRT
 
@@ -303,10 +326,17 @@ The console at `/console/` is a static site: the browser calls the API itself, w
 It keeps the password in the memory of the tab only, and sends every request without cookies.
 `server.api.console: false` turns it off. [Console](console.md) describes it.
 
+The console's own security notes are on that page and in [Run osconsole](../how-to/run-osconsole.md):
+
+- what the browser keeps, and the one `localStorage` key, `osc.prefs`, which holds conveniences only;
+- a minted token, shown once in the mint dialog, and where the browser can still show it: the devtools and Resource Timing;
+- `osconsole`'s check of the `Host` header, which stops DNS rebinding;
+- the warning that the console shows when a password would cross the network in clear.
+
 `server.api.cors.origins` names each origin whose pages may call the API from a browser.
 CORS is off by default, and then the API sends no CORS header at all.
 
-- `*` lets a script on any site that someone opens call the API from that person's browser, and read the answers. It reaches a server on a private network that the site itself cannot reach.
+- `*` lets a script on any site that someone opens call the API from that person's browser, and read the answers. It reaches a server on a private network that the site itself cannot reach. Without a password, it reads `/healthz`, learns that the server is there, and can try passwords, which the login limits slow down but do not stop.
 - `credentials: true` lets a listed page send the browser's cookies and remembered logins. The console never needs it, and the server refuses it together with `*`.
 
 [Allow another origin](../how-to/allow-another-origin.md) lists an origin.
@@ -323,6 +353,7 @@ Go's standard library reads some on its behalf:
 - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` send the pulls of HLS and HTTP-TS inputs, and the webhooks, through a proxy. An `http` request crosses that proxy in clear, its headers included.
 - `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the trusted roots of every TLS client of the server, on Linux and the BSDs.
 - `TMPDIR` is where the transcoder writes the font of a watermark, in a private directory.
+- Go's runtime and standard library read their own variables, such as `GOMAXPROCS` and `GODEBUG`. `GODEBUG` can turn back defaults of TLS and of certificate checks, so set it only on purpose.
 
 The server passes its whole environment on to each `ostranscoder` it starts, so a secret in the server's environment reaches the transcoder too.
 [The CLI reference](../reference/cli.md#environment) lists the variables.

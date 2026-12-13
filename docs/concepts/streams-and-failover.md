@@ -56,7 +56,7 @@ That text starts with the part that failed, such as `input 0: ` for the first in
 An edit of a running stream has one of three outcomes:
 
 - `outputs`: only the outputs changed. The supervisor edits them in place, and the outputs that did not change keep their players.
-- `live`: the inputs, the watermark or the language of the audio changed, and maybe the outputs. The supervisor applies the change while the stream runs.
+- `live`: the inputs, the watermark, the language of the audio or the recording (`dvr`) changed, and maybe the outputs. The supervisor applies the change while the stream runs.
 - `rebuild`: anything else changed, such as the ladder. The supervisor ends the generation and builds a new one at once, with no wait. Its players reconnect.
 
 The status counts the rebuilds for an edit in `rebuilds`.
@@ -155,7 +155,7 @@ A runtime stream runs as a stream of the config does, with the units of its temp
 It differs in four ways:
 
 - It lives in memory only. The server never writes it to the config file, and a restart forgets it.
-- It ends when it has had no publisher for 30 seconds. The server checks every 5 seconds.
+- It ends when it has received no media for 30 seconds, whether or not a publisher is still connected. The server checks every 5 seconds.
 - It ends when its template is removed, or no longer takes publishers.
 - A stream of the config with the same name replaces it.
 

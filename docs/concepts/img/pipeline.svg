@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif" font-size="13" fill="#1d2328">
   <title id="title">How a stream flows through Open Streamer</title>
-  <desc id="desc">Inputs feed the pipeline, which fails over between them. The Clock gives the frames stream time and epochs, and writes them to the source hub. Without a ladder the outputs read the source hub. With a ladder the transcoder process reads it and writes one hub per rendition and the presentation hub, which the outputs read. A supervisor owns all of this for one stream. Below it, the API and a reload change the config file, and the manager runs one supervisor per stream.</desc>
+  <desc id="desc">Inputs feed the pipeline, which fails over between them. The Clock gives the frames stream time and epochs, and writes them to the source hub. Without a ladder the outputs read the source hub. With a ladder the transcoder process reads it and writes one hub per rendition and the presentation hub, which the outputs read. A supervisor owns all of this for one stream. Below it, the API writes the config file and a reload reads it, and the manager runs one supervisor per stream.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#3d474f"/>
