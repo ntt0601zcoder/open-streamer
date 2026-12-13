@@ -56,7 +56,7 @@ Ask the binary for its version:
 bin/openstreamer -version
 ```
 
-It prints the version of the build, which `git describe` gives.
+It prints the version of the build. A build from a checkout prints the content of the file `VERSION`, `-dev+` and the first 12 hex digits of the commit, such as `v2.0.0-dev+0123456789ab`, with `.dirty` when the work tree differs from the commit. A release prints its bare version.
 
 ## Build the transcoder
 

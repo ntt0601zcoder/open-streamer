@@ -29,6 +29,7 @@ This page lists the Make targets that build and test Open Streamer, the environm
 | `make docs-offline` | Builds this site in a container with no network. |
 | `make console-smoke` | The console's browser tests against a server of this checkout, in Docker. `CONSOLE_DIR` names a checkout of the console, and defaults to `../open-streamer-console`. |
 | `make console-check` | Checks the embedded console against `console.lock`, and a release lock against its release. It downloads the release. |
+| `make test-release` | The tests of the release scripts, `scripts/release/*.test.sh`. `make test` runs them too, in `internal/release`. |
 
 The targets that build rather than test are `make build`, `make openstreamer` and `make ostranscoder`, which [Build from source](build-from-source.md) describes.
 `make docs`, `make docs-gen` and `make docs-serve` build, generate and preview this site, as [Write the docs](write-docs.md) describes.
@@ -139,16 +140,17 @@ That job checks that each name is still a test before it runs them, so a renamed
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request into `main` or `rebuild`, with read access to the repository only.
+The release run calls it too, on the merge commit it is about to tag, and skips `coverage` there, since `test` runs the same suite ([Make a release](release.md)).
 Each job uses Go at the version of `go.mod`.
 
 | Job | What it checks |
 |---|---|
 | `tidy` | `go mod tidy` changes neither `go.mod` nor `go.sum`. |
-| `vet` | `go vet ./...`. |
+| `vet` | `go vet ./...`, then builds `openstreamer` for every platform of `scripts/release/platforms.txt`. |
 | `lint` | `golangci-lint` v2.14.0. |
 | `build-no-node` | In an image with Go and nothing else, no Node and no npm: the server builds, and the tests of `internal/console`, `internal/docsite` and `docs` pass. |
 | `docs-offline` | `make docs-offline`: the site builds with no network. |
-| `console-embed` | The embedded console matches `console.lock`, and the lock pins a release (no prerelease) whose published archive matches both. |
+| `console-embed` | The embedded console matches `console.lock`, and the lock pins a version of the form `vMAJOR.MINOR.PATCH` whose published archive matches both. A console pre-release passes, since its tag has that form. |
 | `console-smoke` | `make console-smoke`, with the console checked out at the version that `console.lock` pins. |
 | `gosrt` | The tests of the vendored gosrt. |
 | `transcoder-amd64` | Builds `ostranscoder` with the pinned FFmpeg 8.1 on Ubuntu 24.04, vets, lints and tests the cgo packages, and checks that the bundle runs `-version` from another directory. It uploads the bundle for the next jobs. |

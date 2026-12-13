@@ -224,6 +224,7 @@ osconform -url http://127.0.0.1:8080/live/<stream>/hls/index.m3u8 -duration 20s
 | `-timeshift-depth` | None | Off | DASH: a dynamic MPD's `timeShiftBufferDepth` must cover the span of its timelines. |
 
 On stderr it prints the audio languages it read, the count of time resets with `-time-resets`, and the RTP packets lost.
+A message about the command line names a flag of `osconform`, and never quotes a value or an argument.
 A `SIGINT` stops it.
 
 | Code | Meaning |
@@ -254,6 +255,7 @@ usage: osconsolesync [-root dir] -version V -sha256 H
 | `-base-url` | An `http` or `https` URL | The console's GitHub releases | Where the releases are downloaded from. It is for the tool's tests, and its usage text leaves it out. |
 
 Give exactly one of `-version` with `-sha256`, `-check` and `-from-dir`.
+A message about the command line names a flag of `osconsolesync`, and never quotes a value or an argument.
 Only `-version`, and `-check` on a release lock, use the network.
 A failed install leaves the previous `site/` and lock in place.
 
@@ -383,6 +385,10 @@ osdev -stream demo=in.ts -loop -listen 127.0.0.1:8080
 Once it listens, `osdev` prints `listening on` and the address, then one URL per line on stdout for every output of every stream.
 It reports each stream's counters on stderr every 30 seconds and at the end.
 A `SIGINT` stops it.
+
+No message quotes what you typed, which may be a host path or a stream key.
+A message names a flag of `osdev`, a stream's name, or a network input's URL with its secrets masked, and calls a file "a file input".
+A VOD input, `<mount>://<path>`, is refused, since `osdev` has no VOD mount.
 
 | Code | Meaning |
 |---|---|

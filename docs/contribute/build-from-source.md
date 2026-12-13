@@ -36,7 +36,8 @@ make build
 ```
 
 `make build` is another name for `make openstreamer`.
-It writes the server to `bin/openstreamer`, and stamps it with the version that `git describe --tags --always --dirty` prints.
+It writes the server to `bin/openstreamer`, and stamps it with a development version: the content of the file `VERSION`, `-dev+` and the first 12 hex digits of the commit, with `.dirty` when the work tree differs, or `-dev+unknown` outside a git checkout of this repository.
+Only the release run stamps the bare version, as [Make a release](release.md) describes.
 It needs no network once Go has the modules, and no tool beyond Go: the console and this documentation are embedded in the binary.
 
 The server builds for other systems with Go's own cross build, as CI does for Windows and macOS:
