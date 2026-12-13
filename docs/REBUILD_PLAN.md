@@ -3492,8 +3492,15 @@ Items accepted for later, not yet placed in a milestone:
   and `/srt` saw a 160 ms PCR step at the input switch, where the old
   input's audio ran on 200 ms below the video's last PCR before the hole.
   The video's PCR now steps 100 ms there and catches up, as after an
-  audio-only stretch; a hole of more than 400 ms after such audio is
-  still one step.)
+  audio-only stretch. Limits that remain, all for want of a clock: a hole
+  of more than 400 ms (100 ms plus `pcrMaxLag`) after more than 100 ms of
+  other tracks' frames is one step; video frames more than 100 ms apart
+  with their audio written behind them (below the PCR, so no PCR-only
+  packet) step by their own interval after one 100 ms lag, kept rather
+  than grown; and frames more than 100 ms apart with nothing else flowing,
+  such as video alone at a low rate or 8 kHz AAC alone, bring no PCR
+  between them. A hole in which no track ran on more than 100 ms is one
+  step by design, as conform's rule expects.)
 - **PAT and PMT during a silent PCR PID track** (`internal/ts/mux.go`,
   found in the R-F2 review). Tables are written only before PCR PID frames
   (on video keyframes, or every 100 ms when the PCR PID is audio), so an A/V
