@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -11,13 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,7 +46,7 @@ import (
 // e2e/README.md) lists, with names of its own: four users with random
 // passwords, a random token secret, the templates prot (play_auth and an
 // SRT passphrase), cfg and the prefix template cams, every stream of the
-// contract on the looped fixture (m5aSource), and a runtime stream,
+// contract on the looped fixture (fixtureSource), and a runtime stream,
 // cams-cam1, pushed with pkg/rtmp for the whole run. Its specs change the
 // server's state, so every run starts a server of its own (the ruling).
 
@@ -167,12 +164,12 @@ func consoleConfig(s consoleSecrets, assets, dvr, src string) string {
 		if len(u.streams) > 0 {
 			w("    streams: [%s]", strings.Join(u.streams, ", "))
 		}
-		w("    password: %s", q(auth.NewHash(u.password, consoleRand(16), m5aIter).String()))
+		w("    password: %s", q(auth.NewHash(u.password, consoleRand(16), hashIter).String()))
 	}
 	w("sessions:")
 	w("  token_secret: %s", q(s.tokenSecret))
 	w("  idle_timeout_sec: 120")
-	b.WriteString(m5aVOD())
+	b.WriteString(srvVOD())
 	w("dvr:")
 	w("  dir: %s", q(dvr))
 	w("templates:")
@@ -307,18 +304,18 @@ func TestConsoleSmoke(t *testing.T) {
 	s := newConsoleSecrets()
 	assets, dvr, confDir := t.TempDir(), t.TempDir(), t.TempDir()
 	path := filepath.Join(confDir, "openstreamer.yaml")
-	require.NoError(t, e2ePathless(os.WriteFile(path, []byte(consoleConfig(s, assets, dvr, m5aSource(t))), 0o600)))
-	m := m5aStartWith(t, path, server.Options{ConsoleSite: site})
+	require.NoError(t, e2ePathless(os.WriteFile(path, []byte(consoleConfig(s, assets, dvr, fixtureSource(t))), 0o600)))
+	m := startServerWith(t, path, server.Options{ConsoleSite: site})
 	editor := s.users[0]
 	m = m.as(editor.name, editor.password)
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		return m.do(t, http.MethodGet, "/healthz", nil).code == http.StatusOK
 	}, "the server's /healthz")
 
 	// The runtime stream, pushed for the whole run.
 	stopPush := consolePush(t, "rtmp://"+m.addrs.RTMP+"/cams/cam1")
 	t.Cleanup(stopPush)
-	m5aUntil(t, m5aWait, func() bool {
+	pollUntil(t, serverWait, func() bool {
 		code, body := m.get(t, "/api/v1/streams")
 		var l apList
 		return code == http.StatusOK && json.Unmarshal(body, &l) == nil && slices.Contains(l.runtimeNames(), consoleRuntime)
@@ -356,7 +353,7 @@ func TestConsoleSmoke(t *testing.T) {
 	// What the specs leave in the config file.
 	text, err := os.ReadFile(path)
 	require.NoError(t, e2ePathless(err))
-	p, err := config.Parse(text, config.Options{RequiredIterations: m5aIter})
+	p, err := config.Parse(text, config.Options{RequiredIterations: hashIter})
 	require.NoError(t, err, "the config file after the run")
 	assert.Equal(t, s.tokenSecret, p.Doc.Sessions.TokenSecret, "sessions.token_secret changed: a save dropped a secret")
 	if prot, ok := p.Templates[consoleProtTmpl]; assert.True(t, ok, "template prot") && assert.NotNil(t, prot.Outputs) {
@@ -427,10 +424,10 @@ var consoleSkip = map[string]bool{
 	"test-results": true, "playwright-report": true, "coverage": true,
 }
 
-// consoleCopy copies the checkout src into dst, which it makes: the
-// directories and regular files, without consoleSkip's entries at its root
-// and without links. The container's npm ci and test run write into the copy, never
-// into the checkout.
+// consoleCopy copies the checkout src into dst, which it makes: the directories
+// and regular files, without consoleSkip's entries at its root and without
+// links. The container's npm ci and test run write into the copy, never into
+// the checkout.
 func consoleCopy(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -514,24 +511,6 @@ func consoleRunSuite(t *testing.T, docker, copyDir, envFile string, hidden map[s
 		return fmt.Errorf("the container exited %d", exit.ExitCode())
 	}
 	return err
-}
-
-// consoleToken finds a token= value as the suite's noleak check does.
-var consoleToken = regexp.MustCompile(`token=([^&\s"'<>#\\]*)`)
-
-// consoleScrub hides every key of hidden, the longest first (a path inside
-// another is hidden whole), and every token= value but the mask, in s.
-func consoleScrub(s string, hidden map[string]string) string {
-	keys := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-	for _, v := range keys {
-		s = strings.ReplaceAll(s, v, hidden[v])
-	}
-	return consoleToken.ReplaceAllStringFunc(s, func(m string) string {
-		if m == "token=xxxxx" {
-			return m
-		}
-		return "token=<hidden>"
-	})
 }
 
 // consoleLines is the container's output, logged a scrubbed line at a time.
