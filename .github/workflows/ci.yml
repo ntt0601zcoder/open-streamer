@@ -34,7 +34,7 @@ jobs:
   # built here. Modules come from the network; the point is the missing Node.
   build-no-node:
     runs-on: ubuntu-24.04
-    container: golang:1.26.11-bookworm
+    container: golang:1.26.12-bookworm
     steps:
       - uses: actions/checkout@v4
       # The job runs as root on a workspace the runner's user owns: without
