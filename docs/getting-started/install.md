@@ -21,9 +21,9 @@ This page builds both from the source code and installs them, so that the next p
 
 - A Linux machine on `amd64` or `arm64`, and a user that may run `sudo`.
 - Go 1.26.11 or newer, `git` and `make`.
-- For the transcoder: Docker, and access to the network the first time you build it.
+- For the transcoder: Docker, which your user can run without `sudo`; `curl`, `sha256sum`, `tar` with `xz`, and `pkg-config`, which fetch and check the FFmpeg libraries on the host; and access to the network the first time you build it.
 
-The server alone builds with Go and nothing else, on any system that Go supports.
+The server alone builds with Go, `git` and `make`, on any system that Go supports.
 The transcoder links the FFmpeg 8.1 libraries, so its build runs on Linux, in a container.
 A stream without a ladder or a thumbnail needs no transcoder.
 You can skip the transcoder now, and build it before the tutorial [Build a ladder](../tutorials/build-a-ladder.md).
@@ -48,7 +48,7 @@ make build
 ```
 
 The build writes the server to `bin/openstreamer`.
-It needs no network once Go has the modules, and no tool other than Go: the console and this documentation are part of the binary.
+It needs no network once Go has the modules, and no tool beyond Go, `git` and `make`: the console and this documentation are part of the binary.
 
 Ask the binary for its version:
 

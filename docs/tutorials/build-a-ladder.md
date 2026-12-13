@@ -93,7 +93,7 @@ Fetch the HLS playlist of `demo`:
 curl http://127.0.0.1:8080/live/demo/hls/index.m3u8
 ```
 
-It now lists the three renditions, the largest first, each with its bandwidth, its size and its codecs:
+It now lists the three renditions, in the order of the config, each with its bandwidth, its size and its codecs:
 
 ```text
 #EXTM3U

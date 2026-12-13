@@ -131,7 +131,7 @@ When the token expires, the server ends the session, and the player gets 403 at 
 
 **The player gets 403 with a token.** The token is for another stream, has expired, or was signed with another `sessions.token_secret`. A new secret makes every older token invalid. Mint a new token.
 
-**The mint answers 409 `no_token_secret`.** The config has no `sessions.token_secret`. Add one, as [Write a first config](../getting-started/first-config.md#make-a-token-secret) shows, and reload.
+**The reload answers 422 `invalid_config`, and the error ends in `needs sessions.token_secret`.** The config has no `sessions.token_secret`, which `play_auth` and the `publish://` input of `demo` both need. Add one, as [Write a first config](../getting-started/first-config.md#make-a-token-secret) shows, and reload.
 
 ## Clean up
 

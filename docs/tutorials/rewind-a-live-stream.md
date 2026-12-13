@@ -67,7 +67,7 @@ openstreamer -config openstreamer.yaml
 ```
 
 The stream starts again, and records from its first segment.
-The recording is the stream's fragmented MP4 segments, the ones that its HLS and DASH outputs serve.
+The recording is the stream's fragmented MP4 segments, the ones that `/live/demo/cmaf/master.m3u8` and `/live/demo/cmaf/index.mpd` list. The `.ts` segments of `/live/demo/hls/index.m3u8` are not recorded.
 
 ## Read the recording
 
