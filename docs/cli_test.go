@@ -18,6 +18,7 @@ import (
 	"go/ast"
 	"go/token"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,6 +32,15 @@ const cliPage = "reference/cli.md"
 // cliDir is the directory whose subdirectories are the binaries, relative
 // to the repository's root.
 const cliDir = "cmd"
+
+// cliHelperDir is the one package outside cmd/ that may import package
+// flag, and cliHelperImport its import path: internal/cliflag makes and
+// parses the tools' flag sets (NewFlagSet, Parse) and defines no flag, which
+// cliImportProblems checks.
+const (
+	cliHelperDir    = "internal/cliflag"
+	cliHelperImport = "github.com/ntt0601zcoder/open-streamer/" + cliHelperDir
+)
 
 // The methods of a flag.FlagSet (and the functions of package flag, which
 // define on its default set) that define a flag, by the place of the
@@ -63,28 +73,30 @@ type cliScan struct {
 //     ostranscoder, which has no flag set; any other is a subcommand. Each
 //     such literal counts once per binary, however many comparisons it has.
 //
-// A flag set is a call of flag.NewFlagSet or of a maker (a function
+// A flag set is a call of flag.NewFlagSet, of cliflag.NewFlagSet or of a
+// maker (a function
 // declaration of the binary, not a method, whose one result is a
 // *flag.FlagSet), flag.CommandLine, or a variable that holds one: one
 // assigned a flag set, declared as a *flag.FlagSet, or a parameter of that
 // type. The scan follows a flag set where it is the receiver of a call or
 // a selector, assigned to a variable, returned by a maker's own body
 // (outside any function literal), passed where a function declaration of
-// the binary of that name takes a *flag.FlagSet, or compared with == or
-// !=. Anything else is a problem, so that a flag the scan misses cannot
-// pass undocumented:
+// the binary of that name takes a *flag.FlagSet, passed first to
+// cliflag.Parse, or compared with == or !=. Anything else is a problem, so
+// that a flag the scan misses cannot pass undocumented:
 //
 //   - a flag set anywhere else, such as in a field, a composite literal or
 //     the result of a method, of a function literal or of a function with
 //     two results;
 //   - the type flag.FlagSet anywhere but in a variable's declared type, a
 //     parameter or a maker's result, with or without the "*";
-//   - a maker, flag.NewFlagSet or a defining method that is not called;
+//   - a maker, flag.NewFlagSet, cliflag.NewFlagSet or a defining method
+//     that is not called;
 //   - a flag name that is not a string literal;
 //   - a dot import of package flag.
 //
 // Every flag set lives in cmd/: cliImportProblems checks that no other
-// package imports flag.
+// package imports flag, but internal/cliflag, which defines no flag.
 func cliScanFiles(files []goFile) cliScan {
 	s := cliScan{flags: map[string][]string{}, subcommands: map[string][]string{}}
 	byBinary := map[string][]goFile{}
@@ -112,10 +124,21 @@ func cliScanFiles(files []goFile) cliScan {
 
 // cliImportProblems names each of files that imports package flag: a
 // package outside cmd/ could define flags on a set that the scan of cmd/
-// never sees.
+// never sees. A file of cliHelperDir may import it, and is named instead
+// for each mention of a defining method or function, or of
+// flag.CommandLine, whether called or not.
 func cliImportProblems(files []goFile) []string {
 	var out []string
 	for _, f := range files {
+		if f.dir() == cliHelperDir {
+			ast.Inspect(f.ast, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && (cliDefines(sel.Sel.Name) || sel.Sel.Name == "CommandLine") {
+					out = append(out, f.at(sel.Pos())+": "+cliHelperDir+" mentions "+sel.Sel.Name+": it may make and parse flag sets, never define a flag")
+				}
+				return true
+			})
+			continue
+		}
 		for _, imp := range f.ast.Imports {
 			if p, err := strconv.Unquote(imp.Path.Value); err == nil && p == "flag" {
 				out = append(out, f.at(imp.Pos())+": imports package flag outside "+cliDir+"/, where the scan of the flags does not look")
@@ -130,6 +153,7 @@ type cliBinaryScan struct {
 	makers    map[string]bool   // the binary's makers
 	setParams map[string][]bool // a function or method of the binary → whether each parameter is a *flag.FlagSet
 	top       map[string]bool   // the variables of the top level that hold a flag set, in any file
+	helper    string            // the name the file being read imports cliHelperImport under, or ""
 	flags     []string          // the flags of flag sets, once for each definition
 	args      map[string]bool   // the flags compared with os.Args[1] or args[0]
 	subs      map[string]bool   // the subcommands
@@ -171,6 +195,7 @@ func cliNewBinaryScan(files []goFile) *cliBinaryScan {
 		changed = false
 		for _, f := range files {
 			pkg := cliFlagImport(f.ast)
+			bs.helper = cliHelperImportName(f.ast)
 			for _, d := range f.ast.Decls {
 				gd, ok := d.(*ast.GenDecl)
 				if !ok || gd.Tok != token.VAR {
@@ -214,6 +239,26 @@ func cliFlagImport(f *ast.File) string {
 	return ""
 }
 
+// cliHelperImportName is the name a file imports cliHelperImport under,
+// or "" when it does not import it, or imports it with "." or "_" (a dot
+// import's NewFlagSet is then no flag set to the scan, and any set it makes
+// is reported where it escapes).
+func cliHelperImportName(f *ast.File) string {
+	for _, imp := range f.Imports {
+		if p, err := strconv.Unquote(imp.Path.Value); err != nil || p != cliHelperImport {
+			continue
+		}
+		if imp.Name != nil {
+			if imp.Name.Name == "." || imp.Name.Name == "_" {
+				return ""
+			}
+			return imp.Name.Name
+		}
+		return path.Base(cliHelperImport)
+	}
+	return ""
+}
+
 // cliIsPkgSel reports whether e is pkg.name, with pkg the name package flag
 // is imported under.
 func cliIsPkgSel(e ast.Expr, pkg, name string) bool {
@@ -252,8 +297,8 @@ func cliIsMaker(fd *ast.FuncDecl, pkg string) bool {
 	return len(r.Names) <= 1 && cliIsFlagSetType(r.Type, pkg)
 }
 
-// isSet reports whether e is a flag set: a call of flag.NewFlagSet or of
-// a maker, flag.CommandLine, or a variable of sets.
+// isSet reports whether e is a flag set: a call of flag.NewFlagSet, of
+// cliflag.NewFlagSet or of a maker, flag.CommandLine, or a variable of sets.
 func (bs *cliBinaryScan) isSet(e ast.Expr, pkg string, sets map[string]bool) bool {
 	switch e := e.(type) {
 	case *ast.Ident:
@@ -263,7 +308,7 @@ func (bs *cliBinaryScan) isSet(e ast.Expr, pkg string, sets map[string]bool) boo
 	case *ast.CallExpr:
 		switch fn := e.Fun.(type) {
 		case *ast.SelectorExpr:
-			return cliIsPkgSel(fn, pkg, "NewFlagSet")
+			return cliIsPkgSel(fn, pkg, "NewFlagSet") || cliIsPkgSel(fn, bs.helper, "NewFlagSet")
 		case *ast.Ident:
 			return bs.makers[fn.Name]
 		}
@@ -280,6 +325,7 @@ func (bs *cliBinaryScan) file(f goFile) {
 		}
 	}
 	pkg := cliFlagImport(f.ast)
+	bs.helper = cliHelperImportName(f.ast)
 	bs.types(f, pkg)
 	for _, d := range f.ast.Decls {
 		switch d := d.(type) {
@@ -427,6 +473,10 @@ func (bs *cliBinaryScan) walk(f goFile, root ast.Node, pkg string, sets map[stri
 					follow(a)
 				}
 			}
+			// cliflag.Parse(fs, args) parses fs and defines nothing.
+			if cliIsPkgSel(n.Fun, bs.helper, "Parse") && len(n.Args) > 0 {
+				follow(n.Args[0])
+			}
 		case *ast.BinaryExpr:
 			if n.Op != token.EQL && n.Op != token.NEQ {
 				break
@@ -476,14 +526,16 @@ func (bs *cliBinaryScan) walk(f goFile, root ast.Node, pkg string, sets map[stri
 }
 
 // unfollowed reports e, which its parent did not accept, when it is a flag
-// set, or a maker, flag.NewFlagSet or a defining method that is not
-// called.
+// set, or a maker, flag.NewFlagSet, cliflag.NewFlagSet or a defining method
+// that is not called.
 func (bs *cliBinaryScan) unfollowed(f goFile, e ast.Expr, pkg string, sets map[string]bool) {
 	switch {
 	case bs.isSet(e, pkg, sets):
 		bs.problems = append(bs.problems, f.at(e.Pos())+": a flag set the scan cannot follow: keep it in a variable, or return it from a maker")
 	case cliIsPkgSel(e, pkg, "NewFlagSet"):
 		bs.problems = append(bs.problems, f.at(e.Pos())+": flag.NewFlagSet is not called")
+	case cliIsPkgSel(e, bs.helper, "NewFlagSet"):
+		bs.problems = append(bs.problems, f.at(e.Pos())+": cliflag.NewFlagSet is not called")
 	default:
 		if id, ok := e.(*ast.Ident); ok && bs.makers[id.Name] {
 			bs.problems = append(bs.problems, f.at(e.Pos())+": the maker "+id.Name+" is not called")
@@ -1059,8 +1111,38 @@ func main() { String("dot", "", "") }
 
 func main() {}
 `,
+		// internal/cliflag's sets, under its own name and another.
+		"cmd/f/main.go": `package main
+
+import (
+	"os"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
+)
+
+func main() {
+	fs := cliflag.NewFlagSet("f")
+	fs.String("tool", "", "")
+	_ = cliflag.Parse(fs, os.Args[1:])
+	keep(cliflag.NewFlagSet("g"))
+	nf := cliflag.NewFlagSet
+	_ = nf
+}
+
+func keep(any) {}
+`,
+		"cmd/f/other.go": `package main
+
+import cl "github.com/ntt0601zcoder/open-streamer/internal/cliflag"
+
+func other() {
+	set := cl.NewFlagSet("o")
+	set.Bool("named", false, "")
+	_ = cl.Parse(set, nil)
+}
+`,
 	}))
-	if want := []string{"a", "b", "c", "d", "e"}; !slices.Equal(s.binaries, want) {
+	if want := []string{"a", "b", "c", "d", "e", "f"}; !slices.Equal(s.binaries, want) {
 		t.Errorf("binaries %q, want %q", s.binaries, want)
 	}
 	for b, want := range map[string][]string{
@@ -1069,12 +1151,13 @@ func main() {}
 		"c": nil,
 		"d": {"-again", "-alias", "-cross", "-direct", "-inlit", "-param"},
 		"e": nil,
+		"f": {"-named", "-tool"},
 	} {
 		if !slices.Equal(s.flags[b], want) {
 			t.Errorf("the flags of %s: %q, want %q", b, s.flags[b], want)
 		}
 	}
-	for b, want := range map[string][]string{"a": {"check", "help", "serve"}, "b": nil, "c": nil, "d": nil, "e": nil} {
+	for b, want := range map[string][]string{"a": {"check", "help", "serve"}, "b": nil, "c": nil, "d": nil, "e": nil, "f": nil} {
 		if !slices.Equal(s.subcommands[b], want) {
 			t.Errorf("the subcommands of %s: %q, want %q", b, s.subcommands[b], want)
 		}
@@ -1096,15 +1179,28 @@ func main() {}
 		"cmd/d/main.go:34: flag.NewFlagSet is not called",
 		"cmd/d/main.go:35: a flag set type the scan cannot follow", // a FlagSet value
 		"cmd/e/main.go:3: a dot import of package flag",
+		"cmd/f/main.go:13: a flag set the scan cannot follow",
+		"cmd/f/main.go:14: cliflag.NewFlagSet is not called",
 	})
 
-	// No package outside cmd/ may import flag.
+	// No package outside cmd/ may import flag, but internal/cliflag, which
+	// may define no flag.
 	imports := cliImportProblems(goSources(t, map[string]string{
 		"internal/x/x.go": "package x\n\nimport (\n\t\"flag\"\n)\n\nvar _ = flag.Parse\n",
 		"internal/y/y.go": "package y\n\nimport \"flags\"\n",
 		"pkg/z/z.go":      "package z\n\nimport f \"flag\"\n\nvar _ = f.Parse\n",
+		"internal/cliflag/ok.go": "package cliflag\n\nimport \"flag\"\n\n" +
+			"func NewFlagSet(n string) *flag.FlagSet { return flag.NewFlagSet(n, flag.ContinueOnError) }\n",
+		"internal/cliflag/bad.go": "package cliflag\n\nimport \"flag\"\n\n" +
+			"func common(fs *flag.FlagSet) { fs.Bool(\"x\", false, \"\"); _ = fs.Var }\n\n" +
+			"var _ = flag.CommandLine\n",
+		"internal/cliflag/sub/s.go": "package sub\n\nimport \"flag\"\n\nvar _ = flag.Parse\n",
 	}))
 	cliWant(t, "the imports of package flag", imports, []string{
+		"internal/cliflag/bad.go:5: internal/cliflag mentions Bool",
+		"internal/cliflag/bad.go:5: internal/cliflag mentions Var",
+		"internal/cliflag/bad.go:7: internal/cliflag mentions CommandLine",
+		"internal/cliflag/sub/s.go:3: imports package flag outside cmd/",
 		"internal/x/x.go:4: imports package flag outside cmd/",
 		"pkg/z/z.go:3: imports package flag outside cmd/",
 	})

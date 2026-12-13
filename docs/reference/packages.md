@@ -124,12 +124,14 @@ The [CLI reference](cli.md) lists the flags of every binary.
 ## Tests and tools
 
 The server imports none of these packages.
-Tests use them all, and `osconform` uses `internal/conform` too.
+Tests use them all but `internal/cliflag` and `internal/release`, `osconform` uses `internal/conform` too, and the tools parse their flags with `internal/cliflag`.
 
 | Package | What it does |
 |---|---|
 | `internal/e2e` | The end-to-end tests: whole streams and whole servers, often against real peers such as ffmpeg and VLC. It has no other code. |
 | `internal/conform` | The property checks of frames and outputs, and the readers of each output, which `osconform` and the tests share. |
+| `internal/release` | The tests of the release flow: the scripts under `scripts/release`, `VERSION` and the shape of the workflows. It has no other code. |
+| `internal/cliflag` | Parses the command lines of `osdev`, `osconform` and `osconsolesync`, with errors that name a flag of the command and never quote what was typed. It is the one package outside `cmd/` that imports `flag`, and it defines no flag. |
 | `internal/testpeer` | Finds the external programs that tests talk to, such as ffmpeg, VLC, GStreamer, MediaMTX and a built `ostranscoder`. |
 | `internal/transcode/transcodetest` | A fake transcoder child in pure Go, run by the tests that re-execute their own test binary as the child. |
 | `internal/metrics/metricstest` | A strict parser of the Prometheus text format. |
