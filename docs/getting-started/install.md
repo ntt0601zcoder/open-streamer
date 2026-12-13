@@ -20,7 +20,7 @@ This page builds both from the source code and installs them, so that the next p
 ## Before you begin
 
 - A Linux machine on `amd64` or `arm64`, and a user that may run `sudo`.
-- Go 1.26.11 or newer, `git` and `make`.
+- Go 1.26.12 or newer, `git` and `make`.
 - For the transcoder: Docker, which your user can run without `sudo`; `curl`, `sha256sum`, `tar` with `xz`, and `pkg-config`, which fetch and check the FFmpeg libraries on the host; and access to the network the first time you build it.
 
 The server alone builds with Go, `git` and `make`, on any system that Go supports.

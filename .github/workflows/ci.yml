@@ -41,7 +41,7 @@ jobs:
     # The tag is go.mod's Go version, written out because a job's container
     # is named before any step reads the repository: keep the two equal.
     # scripts/docs-offline.sh takes the same image's tag from go.mod itself.
-    container: golang:1.26.11-bookworm
+    container: golang:1.26.12-bookworm
     steps:
       - uses: actions/checkout@v4
       # The job runs as root on a workspace the runner's user owns: without
