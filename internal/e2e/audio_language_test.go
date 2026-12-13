@@ -114,7 +114,7 @@ func TestAudioLanguage(t *testing.T) {
 		Outputs:       &spec.Outputs{HLS: true, DASH: true, HTTPTS: true},
 		AudioLanguage: spec.Lang("vi"),
 	}
-	putCreated(t, m, cam)
+	m.createStream(t, cam)
 	m.running(t, "cam")
 	m.listed(t, "cam", 2)
 	master, mpd := m.live("cam")+"cmaf/master.m3u8", m.url(stream.OutDASH, "cam")
@@ -233,7 +233,7 @@ func TestAudioLanguageLadder(t *testing.T) {
 	cam := srvLadder(fxClip(t, ffmpeg), 180, 120)
 	cam.Outputs = &spec.Outputs{HLS: true, DASH: true}
 	cam.AudioLanguage = spec.Lang("vi")
-	putCreated(t, m, cam)
+	m.createStream(t, cam)
 	m.running(t, "cam")
 	m.listed(t, "cam", 2)
 	master := m.url(stream.OutHLS, "cam")
@@ -262,7 +262,7 @@ func TestAudioLanguageLadder(t *testing.T) {
 	langReads(t, m.url(stream.OutDASH, "cam"), "vi", []string{"vi"})
 
 	// Our own pull of that master (Review Focus 2).
-	putCreated(t, m, spec.Stream{Name: "pull", Inputs: []spec.Input{{URL: master}}, Outputs: &spec.Outputs{HTTPTS: true}})
+	m.createStream(t, spec.Stream{Name: "pull", Inputs: []spec.Input{{URL: master}}, Outputs: &spec.Outputs{HTTPTS: true}})
 	tap := m.tap(t, "pull")
 	var video, sound int
 	pollUntil(t, 15*time.Second, func() bool {

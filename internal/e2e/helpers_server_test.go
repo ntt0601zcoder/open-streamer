@@ -141,7 +141,7 @@ func serverConfig(streams, transcoder string) string {
 	if transcoder != "" {
 		tr = "  # The transcoder of the streams with a ladder.\n  transcoder: {binary: \"" + transcoder + "\"}\n"
 	}
-	return "# The config of an M5a scenario. Every listener is on an ephemeral\n" +
+	return "# The config of a server scenario. Every listener is on an ephemeral\n" +
 		"# loopback port; the server rewrites this file when the API edits it.\n" +
 		"version: 1\n\n" +
 		"# The listeners.\n" +
@@ -1505,19 +1505,12 @@ func epochsStay(t *testing.T, r *hubRecorder, n int, d time.Duration, what strin
 }
 
 // putApplied is a stream PUT that must answer 200 and the given applied.
+// Unlike putStream, it requires that answer: anything else stops the test.
 func putApplied(t *testing.T, m *harness, sp spec.Stream, applied string) {
 	t.Helper()
 	code, got := m.put(t, sp)
 	require.Equal(t, http.StatusOK, code, "PUT %s", sp.Name)
 	require.Equal(t, applied, got, "PUT %s: applied", sp.Name)
-}
-
-// putCreated is a stream PUT that must create the stream.
-func putCreated(t *testing.T, m *harness, sp spec.Stream) {
-	t.Helper()
-	code, got := m.put(t, sp)
-	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
-	require.Equal(t, "created", got, "PUT %s: applied", sp.Name)
 }
 
 // srvEnded are the openstreamer_output_sessions_ended_total series that
@@ -1798,16 +1791,6 @@ func (m *tlsHarness) hub(t *testing.T, name string, since time.Time) {
 	t.Logf("%s: video and audio %v after its source was there", name, time.Since(since).Round(time.Millisecond))
 }
 
-// scenarioBudget fails a scenario that took longer than d from start.
-func scenarioBudget(t *testing.T, start time.Time, d time.Duration) {
-	t.Helper()
-	took := time.Since(start)
-	t.Logf("took %v of a budget of %v", took.Round(time.Millisecond), d)
-	if took > d {
-		t.Errorf("the scenario took %v, over its budget of %v", took.Round(time.Millisecond), d)
-	}
-}
-
 // readPlayTLS is readPlay of an rtmps:// URL with the client config c.
 func readPlayTLS(u string, c *tls.Config) <-chan capResult {
 	ch := make(chan capResult, 1)
@@ -1932,6 +1915,7 @@ func debugServer(t *testing.T) *harness {
 }
 
 // putStream writes sp over the API and returns the whole answer.
+// Unlike putApplied, it asserts nothing: the caller judges the code and body.
 func (m *harness) putStream(t *testing.T, sp spec.Stream) apiResp {
 	t.Helper()
 	body, err := json.Marshal(sp)
@@ -1991,7 +1975,7 @@ func (m *harness) createStream(t *testing.T, sp spec.Stream) {
 	t.Helper()
 	code, applied := m.put(t, sp)
 	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
-	require.Equal(t, "created", applied, "PUT %s", sp.Name)
+	require.Equal(t, "created", applied, "PUT %s: applied", sp.Name)
 }
 
 // srtpLine is the rtsp line of the scenarios' servers with SRTP on:
