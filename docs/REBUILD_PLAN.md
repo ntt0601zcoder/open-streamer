@@ -928,6 +928,7 @@ internal/eventfeed/    the live event feed behind GET /api/v1/events (M6b)
 internal/server/       the openstreamer process: listeners, wiring, the apply path
 internal/metrics/      Prometheus text exposition
 internal/logging/      slog with a scrubbing handler
+internal/cliflag/      the tools' flag parsing: messages name our flags, never what was typed
 pkg/...                our own reusable libraries (§3.7); no imports from internal/
 scripts/               FFmpeg-Builds fetch, transcoder bundle, CI-peer test runner
 testdata/fixtures/     generated clips and the script that makes them

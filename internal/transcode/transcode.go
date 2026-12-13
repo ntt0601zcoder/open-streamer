@@ -113,8 +113,18 @@ import (
 )
 
 // BinaryKey is the config key of the child's binary (Options.Binary): a
-// log line names it in place of the binary's path.
+// log line names it in place of the binary's path, unless
+// Options.BinaryName names it otherwise.
 const BinaryKey = "server.transcoder.binary"
+
+// binaryName is what a log line calls the child's binary: name, or
+// BinaryKey when name is "".
+func binaryName(name string) string {
+	if name == "" {
+		return BinaryKey
+	}
+	return name
+}
 
 // Delay is the rendition delay D in 90 kHz ticks (ruling R-M4c): every
 // rendition frame and anchor is presented at source time + Delay.
@@ -178,6 +188,9 @@ type Options struct {
 	Binary string   // the transcoder child, cmd/ostranscoder
 	Args   []string // arguments to Binary
 	Env    []string // added to the server's environment for the child
+	// BinaryName is what a log line calls Binary, never shown by its path
+	// ("-ostranscoder" for osdev's flag); "" means BinaryKey.
+	BinaryName string
 
 	Renditions []Rendition
 	Audio      Audio
@@ -791,8 +804,9 @@ func (s *run) spawn() {
 	c, err := t.startChild(&s.wg)
 	if err != nil {
 		t.update(func(st *Stats) { st.Exits++ })
-		// The error names the binary's path: the log names its config key.
-		t.log.Warn("transcode: spawn failed", "err", logging.HidePaths(err, BinaryKey))
+		// The error names the binary's path: the log names its config key
+		// (or BinaryName).
+		t.log.Warn("transcode: spawn failed", "err", logging.HidePaths(err, binaryName(t.opt.BinaryName)))
 		t.emit(Event{Kind: EventExited, Err: err})
 		s.r.childExited()
 		s.scheduleRespawn(0)

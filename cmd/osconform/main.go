@@ -26,15 +26,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 )
@@ -46,9 +49,17 @@ func main() {
 	os.Exit(code)
 }
 
+const usageText = `usage: osconform -url URL [-duration 30s] [-once] [-timeout 30s] [-aligned] [-mtu N]
+                 [-audio-language TAG] [-time-resets] [-timeshift-depth]
+
+URL is an http(s) .m3u8, .mpd or .ts URL, or an rtmp://, rtsp:// or srt:// URL.
+Exit status: 0 clean, 1 violations found, 2 read error or bad arguments.
+`
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("osconform", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	// No message echoes what was typed, which may be a host path: a flag
+	// is named only when it is one of ours (cliflag), a value never.
+	fs := cliflag.NewFlagSet("osconform")
 	u := fs.String("url", "", "URL of a .m3u8, .mpd or .ts output, an rtmp:// stream, an rtsp:// stream, or an srt:// stream (streamid and latency in the query)")
 	dur := fs.Duration("duration", 30*time.Second, "media time to capture")
 	once := fs.Bool("once", false, "read the playlist or MPD once instead of polling")
@@ -58,21 +69,31 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	lang := fs.String("audio-language", "", "HLS and DASH only (.m3u8, .mpd): the BCP 47 language the master's audio renditions or the MPD's audio sets must carry")
 	resets := fs.Bool("time-resets", false, "HLS and DASH only: media time may start again at a discontinuity or a Period; the resets counted are printed on stderr")
 	depth := fs.Bool("timeshift-depth", false, "DASH only (.mpd): a dynamic MPD's timeShiftBufferDepth must cover the span its timelines list")
-	if err := fs.Parse(args); err != nil {
+	if err := cliflag.Parse(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.WriteString(stderr, usageText)
+			return 0
+		}
 		_, _ = fmt.Fprintf(stderr, "osconform: %v\n", err)
 		return 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "osconform: unexpected argument %q\n", fs.Arg(0))
+		_, _ = fmt.Fprintln(stderr, "osconform: unexpected argument")
 		return 2
 	}
 	if *lang != "" && !media.ValidLanguageSyntax(*lang) {
-		_, _ = fmt.Fprintf(stderr, "osconform: -audio-language %q is not a BCP 47 tag\n", *lang)
+		_, _ = fmt.Fprintln(stderr, "osconform: -audio-language is not a BCP 47 tag")
 		return 2
 	}
 	pu, err := url.Parse(*u)
 	if err != nil || *u == "" {
 		_, _ = fmt.Fprintln(stderr, "osconform: -url is required and must be a valid URL")
+		return 2
+	}
+	// A URL without a host, such as a bare path, would reach the readers'
+	// messages: only network URLs are read.
+	if !slices.Contains([]string{"http", "https", "rtmp", "rtsp", "srt"}, strings.ToLower(pu.Scheme)) || pu.Host == "" {
+		_, _ = fmt.Fprintln(stderr, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host")
 		return 2
 	}
 	opt := conform.ReadOptions{

@@ -38,6 +38,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
 	"github.com/ntt0601zcoder/open-streamer/internal/console"
 )
 
@@ -124,9 +125,9 @@ type tool struct {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fset := flag.NewFlagSet("osconsolesync", flag.ContinueOnError)
-	fset.SetOutput(stderr)
-	fset.Usage = func() { _, _ = io.WriteString(stderr, usageText) }
+	// The flag package's own messages quote the argument, which may be a
+	// path: cliflag names the flag only, and only when it is one of ours.
+	fset := cliflag.NewFlagSet("osconsolesync")
 	version := fset.String("version", "", "")
 	sha := fset.String("sha256", "", "")
 	check := fset.Bool("check", false, "")
@@ -134,15 +135,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fromDir := fset.String("from-dir", "", "")
 	root := fset.String("root", ".", "")
 	baseURL := fset.String("base-url", defaultBaseURL, "") // for tests; not in the usage text
-	if err := fset.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
 	usage := func(msg string) int {
 		_, _ = fmt.Fprintf(stderr, "osconsolesync: usage: %s\n", msg)
 		return 2
+	}
+	if err := cliflag.Parse(fset, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.WriteString(stderr, usageText)
+			return 0
+		}
+		code := usage(err.Error())
+		_, _ = io.WriteString(stderr, usageText)
+		return code
 	}
 	if fset.NArg() > 0 {
 		return usage("unexpected argument")

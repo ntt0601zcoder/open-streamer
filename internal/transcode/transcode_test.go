@@ -473,6 +473,51 @@ func (r *recordAfter) After(d time.Duration) <-chan time.Time {
 	return c
 }
 
+// BinaryName names the binary in the spawn failures the Transcoder and the
+// Thumbnailer log, in place of BinaryKey and never by its path.
+func TestBinaryNameInLog(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ostranscoder")
+	run := func(t *testing.T, start func(log *slog.Logger, after func(time.Duration) <-chan time.Time) func(context.Context) error) {
+		t.Helper()
+		ra := &recordAfter{n: 0, full: make(chan struct{})}
+		var logs syncBuffer
+		runFn := start(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})), ra.After)
+		ctx, cancel := context.WithCancel(t.Context())
+		errc := make(chan error, 1)
+		go func() { errc <- runFn(ctx) }()
+		select {
+		case <-ra.full:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no spawn")
+		}
+		cancel()
+		require.ErrorIs(t, <-errc, context.Canceled)
+		assert.Contains(t, logs.String(), "fork/exec -ostranscoder:")
+		assert.NotContains(t, logs.String(), BinaryKey)
+		assert.NotContains(t, logs.String(), dir, "a host path reached the log")
+	}
+	t.Run("transcoder", func(t *testing.T) {
+		run(t, func(log *slog.Logger, after func(time.Duration) <-chan time.Time) func(context.Context) error {
+			opt := fakeOptions(t)
+			opt.Binary, opt.BinaryName, opt.Logger, opt.After = bin, "-ostranscoder", log, after
+			opt.Renditions = []Rendition{encode240, copySrc}
+			tr, err := New(hub.New(hub.Options{}), opt)
+			require.NoError(t, err)
+			return tr.Run
+		})
+	})
+	t.Run("thumbnailer", func(t *testing.T) {
+		run(t, func(log *slog.Logger, after func(time.Duration) <-chan time.Time) func(context.Context) error {
+			opt := thumbOptions(t, 2)
+			opt.Binary, opt.BinaryName, opt.Logger, opt.After = bin, "-ostranscoder", log, after
+			th, err := NewThumbnailer(hub.New(hub.Options{}), opt)
+			require.NoError(t, err)
+			return th.Run
+		})
+	})
+}
+
 func TestSupervisorCrashLoopBacksOff(t *testing.T) {
 	ra := &recordAfter{n: 7, full: make(chan struct{})}
 	opt := fakeOptions(t, transcodetest.EnvCrashAfter+"=0")

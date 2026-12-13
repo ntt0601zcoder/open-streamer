@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -248,6 +249,17 @@ func TestReadSRTBadURL(t *testing.T) {
 		_, err := ReadTS(context.Background(), u, ReadOptions{Timeout: time.Second})
 		assert.Error(t, err, u)
 	}
+}
+
+// A latency that is no number is refused without its text, which may be a
+// host path, and without the URL, which holds it.
+func TestReadSRTBadLatencyHoldsNoValue(t *testing.T) {
+	dir := t.TempDir()
+	_, err := ReadTS(context.Background(), "srt://127.0.0.1:9?streamid=live/s&latency="+url.QueryEscape(dir), ReadOptions{Timeout: time.Second})
+	require.Error(t, err)
+	assert.Equal(t, "conform: read: srt: the latency query is not a non-negative number of milliseconds", err.Error())
+	assert.NotContains(t, err.Error(), dir)
+	assert.NotContains(t, err.Error(), url.QueryEscape(dir))
 }
 
 // scriptedSRT serves data to the first caller, then closes.
