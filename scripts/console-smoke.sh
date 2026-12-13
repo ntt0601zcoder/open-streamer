@@ -22,8 +22,8 @@ fail() {
 	exit 1
 }
 
-[ $# -eq 1 ] && [ -n "$1" ] || fail "usage: make console-smoke CONSOLE_DIR=<console checkout of v2>"
-[ -f "$1/package.json" ] && [ -d "$1/e2e" ] || fail "CONSOLE_DIR is not a console checkout of v2 (no package.json or e2e/)"
+[ $# -eq 1 ] && [ -n "$1" ] || fail "usage: make console-smoke CONSOLE_DIR=<console checkout at the lock's version>"
+[ -f "$1/package.json" ] && [ -d "$1/e2e" ] || fail "CONSOLE_DIR is not a console checkout (no package.json or e2e/)"
 CONSOLE_DIR=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 command -v docker > /dev/null || fail "docker is needed"
@@ -43,8 +43,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 VERSION=$(awk '$1 == "version" { print $2; exit }' internal/console/console.lock)
-case "$VERSION" in
-v[0-9]*)
+# A release is osconsolesync's finalRE, as in ci.yml: an rc lock is not one.
+KIND=build
+if printf '%s\n' "$VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+	KIND=release
+fi
+case "$KIND" in
+release)
 	echo "console-smoke: console.lock is release $VERSION: the embedded site is served"
 	unset OS_CONSOLE_SMOKE_SITE
 	;;

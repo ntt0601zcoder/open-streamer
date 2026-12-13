@@ -176,7 +176,7 @@ type rtmpSession struct {
 // While the current one is sending, a new one is rejected with the same
 // BadName as an unknown path.
 //
-// When a publisher ends or is taken over, Read returns its held video frames
+// When a publisher ends or is taken over, Read returns its held frames
 // (flvFrames.flush), then ErrDiscontinuity before the next publisher's first
 // frame. Each publisher gets a fresh flvFrames over the shared ConfigCache.
 // A clean FCUnpublish ends the publisher like a disconnect: Read then waits
@@ -383,8 +383,8 @@ func (l *rtmpListen) next() (*rtmpSession, error) {
 	}
 }
 
-// retire ends the session being read: it is closed, its held video frames
-// are queued (dropped while Open waits, with the session's queued frames)
+// retire ends the session being read: it is closed, its held frames are
+// queued (dropped while Open waits, with the session's queued frames)
 // and its counters and kinds are kept. The frames counter leaves out the
 // frames dropped, so it counts the frames Read can return.
 func (l *rtmpListen) retire() {
@@ -453,6 +453,18 @@ func (l *rtmpListen) Kinds() []media.Kind {
 
 // Spec implements Reader.
 func (l *rtmpListen) Spec() Spec { return l.spec }
+
+// HeldAt implements Holder: the hold of the session being read, none while
+// the reader waits for a publisher.
+func (l *rtmpListen) HeldAt() (time.Time, bool) {
+	l.mu.Lock()
+	s := l.active
+	l.mu.Unlock()
+	if s == nil {
+		return time.Time{}, false
+	}
+	return s.flv.lastHeld()
+}
 
 // Stats implements Reader: the flvFrames counters of every publisher, the
 // commands its publishers sent that were unknown (unknown_commands) or did

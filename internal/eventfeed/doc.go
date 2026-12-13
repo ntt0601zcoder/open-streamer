@@ -27,6 +27,11 @@
 // subscription's slot is freed when it is closed, cut or the feed closes. After Feed.Close,
 // Subscribe is ErrClosed, Handle does nothing and every Next is false.
 //
+// Shutdown. The server announces server.stopping and then closes the feed at once, before the
+// API stops. The bus delivers asynchronously and Close drops every frame not yet read, so
+// server.stopping usually never reaches a feed client: the client sees its stream end (a drop),
+// not the event. Clients treat a drop as a reason to reconnect, which covers a stop.
+//
 // Nothing here logs, and a frame carries only what the bus encoded: the event's ID, its type and
 // its events.Encode JSON, which holds no secret by construction (R-W6).
 package eventfeed

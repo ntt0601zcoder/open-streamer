@@ -13,7 +13,7 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	if e2eScratchMade != "" {
 		if err := os.RemoveAll(e2eScratchMade); err != nil {
-			fmt.Fprintf(os.Stderr, "e2e: removing the scratch directory: %v\n", err)
+			fmt.Fprintf(os.Stderr, "e2e: removing the scratch directory: %v\n", e2ePathless(err))
 		}
 	}
 	os.Exit(code)

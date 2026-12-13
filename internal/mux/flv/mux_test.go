@@ -2,9 +2,11 @@ package flv
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -863,4 +865,191 @@ func TestMuxEpochAudioFirst(t *testing.T) {
 	}
 	require.True(t, sawVideo)
 	require.Equal(t, map[uint8]int{rtmp.MsgAudio: 1, rtmp.MsgVideo: 1}, headers)
+}
+
+// videoOf is audioOf for video.
+func videoOf(frames []media.Frame) []media.Frame {
+	var out []media.Frame
+	for _, f := range frames {
+		if f.Kind() == media.KindVideo {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// A connection whose first second is video alone still carries the audio the
+// hub was live on. The frames come in hub order: when a source's audio
+// reaches the hub a second behind its video, the start hold ends on video
+// alone, and the audio frame that follows used to end the connection as a
+// kind that appeared. With the hub's tracks (Expect), the opening onMetaData
+// lists the audio and its frames are sent when they come. Without them, and
+// when the hub has no audio track, the connection is video only as before.
+func TestMuxExpectedAudioIsCarried(t *testing.T) {
+	src := fromKey(demux(t, "h264_aac.ts"))
+	video, audio := videoOf(src), audioOf(src)
+	from := video[0].DTS + 2*holdSpan
+	// The video alone for two seconds, then the stream from there.
+	var frames []media.Frame
+	for _, f := range video {
+		if f.DTS < from {
+			frames = append(frames, f)
+		}
+	}
+	alone := len(frames)
+	for _, f := range src {
+		if f.DTS >= from {
+			frames = append(frames, f)
+		}
+	}
+	require.Greater(t, len(frames), alone+20, "the fixture goes on past the video-only start")
+	firstAudio := alone
+	for frames[firstAudio].Kind() != media.KindAudio {
+		firstAudio++
+	}
+	hubAudio := []hub.TrackConfig{
+		{Track: video[0].Track, Kind: media.KindVideo, Config: video[0].Config},
+		{Track: audio[0].Track, Kind: media.KindAudio, Config: audio[0].Config},
+	}
+
+	m := NewMuxer()
+	m.Expect(hubAudio)
+	out := parse(t, feed(t, m, frames))
+	require.Equal(t, uint8(rtmp.MsgDataAMF0), out[0].typ)
+	require.InDelta(t, 10, out[0].meta["audiocodecid"], 0, "the opening onMetaData lists the hub's audio")
+	require.InDelta(t, audio[0].Config.SampleRate, out[0].meta["audiosamplerate"], 0)
+	var v, a, aHeaders int
+	for _, p := range out {
+		switch {
+		case p.typ == rtmp.MsgAudio && p.header():
+			aHeaders++
+			require.Positive(t, v, "the audio header comes with the audio, after the video-only start")
+		case p.typ == rtmp.MsgAudio:
+			require.Equal(t, 1, aHeaders, "the audio header precedes the audio frames")
+			a++
+		case p.typ == rtmp.MsgVideo && p.coded():
+			v++
+		}
+	}
+	require.Equal(t, len(videoOf(frames)), v, "every video frame")
+	require.Equal(t, len(audioOf(frames)), a, "every audio frame of the stream, once it comes")
+	require.Zero(t, m.Stats().SkippedTracks)
+
+	// Without the hub's tracks, and with a hub that has no audio track, the
+	// start hold's verdict stands.
+	for name, expect := range map[string][]hub.TrackConfig{"no Expect": nil, "a hub without audio": hubAudio[:1]} {
+		m := NewMuxer()
+		if expect != nil {
+			m.Expect(expect)
+		}
+		out := parse(t, feed(t, m, frames[:firstAudio]))
+		require.NotContains(t, out[0].meta, "audiocodecid", name)
+		_, err := m.Frame(frames[firstAudio])
+		require.ErrorIs(t, err, ErrCodecChanged, name)
+	}
+
+	// Audio inside the hold is carried as it always was: Expect changes
+	// nothing for a stream that starts interleaved.
+	m = NewMuxer()
+	m.Expect(hubAudio)
+	require.Equal(t, feed(t, NewMuxer(), src), feed(t, m, src))
+
+	// An expected track whose header cannot be built is skipped, as at its
+	// first frame, and its frames are not a kind that appeared.
+	bad := *audio[0].Config
+	bad.ASC = nil
+	m = NewMuxer()
+	m.Expect([]hub.TrackConfig{{Track: audio[0].Track, Kind: media.KindAudio, Config: &bad}})
+	out = parse(t, feed(t, m, frames))
+	require.NotContains(t, out[0].meta, "audiocodecid")
+	require.Equal(t, uint64(1), m.Stats().SkippedTracks)
+}
+
+// joinHub writes frames to a new hub in order, subscribes a connection when
+// the frame at join is next, then writes the rest; it returns what the
+// connection's muxer, told the hub's tracks at subscribe (Expect), sends.
+// Frames whose kind is a codec change end the feed with the error.
+func joinHub(t *testing.T, frames []media.Frame, join int) ([]msg, error) {
+	t.Helper()
+	h := hub.New(hub.Options{})
+	for _, f := range frames[:join] {
+		h.Write(f)
+	}
+	sub := h.SubscribeCached("joiner", 0)
+	defer sub.Close()
+	m := NewMuxer()
+	m.Expect(h.TrackConfigs())
+	for _, f := range frames[join:] {
+		h.Write(f)
+	}
+	var out []rtmp.Media
+	for {
+		select {
+		case d := <-sub.C():
+			msgs, err := m.Frame(d.Frame)
+			if err != nil {
+				return parse(t, out), err
+			}
+			out = append(out, msgs...)
+			continue
+		default:
+		}
+		return parse(t, out), nil
+	}
+}
+
+// Expect carries only an audio track that is still flowing. A stream that
+// was audio and video and has gone on with video alone for two seconds (a
+// failover to a video-only backup, a publisher that dropped its audio) keeps
+// its audio track in the hub's live window for ten; a connection that joins
+// then is video only, as it was before Expect, and does not announce an
+// audio track whose frames never come. A source whose audio reaches the hub
+// a second behind its video is still flowing: a joiner carries its audio
+// from the start, and the audio that follows the start hold is not a cut.
+func TestMuxExpectSkipsStoppedAudio(t *testing.T) {
+	src := fromKey(demux(t, "h264_aac.ts"))
+	t0 := src[0].DTS
+
+	// Three seconds of audio and video, then video alone; the joiner comes
+	// two seconds into the video alone.
+	var stopped []media.Frame
+	for _, f := range src {
+		if f.Kind() == media.KindVideo || f.DTS < t0+3*media.ClockRate {
+			stopped = append(stopped, f)
+		}
+	}
+	join := slices.IndexFunc(stopped, func(f media.Frame) bool { return f.DTS >= t0+5*media.ClockRate })
+	require.Positive(t, join, "the fixture goes on past five seconds")
+	out, err := joinHub(t, stopped, join)
+	require.NoError(t, err)
+	require.NotEmpty(t, out, "the start hold ended")
+	require.Equal(t, uint8(rtmp.MsgDataAMF0), out[0].typ)
+	require.NotContains(t, out[0].meta, "audiocodecid", "an audio track that stopped two seconds ago is not announced")
+	for _, p := range out {
+		require.NotEqual(t, uint8(rtmp.MsgAudio), p.typ, "no audio header or frame")
+	}
+
+	// The audio written a second behind its video, in hub order: a joiner
+	// three seconds in starts on a second of video alone and carries the
+	// audio that follows.
+	lag := slices.Clone(src)
+	at := func(f media.Frame) int64 {
+		if f.Kind() == media.KindAudio {
+			return f.DTS + holdSpan
+		}
+		return f.DTS
+	}
+	slices.SortStableFunc(lag, func(a, b media.Frame) int { return cmp.Compare(at(a), at(b)) })
+	join = slices.IndexFunc(lag, func(f media.Frame) bool { return at(f) >= t0+3*media.ClockRate })
+	require.Positive(t, join)
+	out, err = joinHub(t, lag, join)
+	require.NoError(t, err, "the audio after a second of video alone is not a codec change")
+	require.InDelta(t, 10, out[0].meta["audiocodecid"], 0, "the flowing audio is announced")
+	audio := 0
+	for _, p := range out {
+		if p.typ == rtmp.MsgAudio && !p.header() {
+			audio++
+		}
+	}
+	require.Positive(t, audio, "and its frames are sent")
 }

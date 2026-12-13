@@ -233,6 +233,9 @@ func (s *Server) serve(ctx context.Context, conn *rtmp.ServerConn, name string, 
 	s.live.players.Add(1)
 
 	p := &player{c: &s.live, conn: conn, mux: flv.NewMuxer(), sess: sess}
+	// The hub's tracks, so that a player whose first second from the hub is
+	// video alone is not ended when the stream's audio follows.
+	p.mux.Expect(h.TrackConfigs())
 	why := p.run(ctx, sub)
 	// A revoke the service made counts as this end. One that comes after
 	// this check (after the player's own end) is counted by the service's

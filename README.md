@@ -250,8 +250,14 @@ RTMP, an SRT caller's connect) when it is longer than they are, and never
 shortens them: a shorter limit is the start limit's alone, which ends the
 open. When the two are equal (an HTTP input without `timeout_sec`: both
 10 s), `last_error` says `start timeout (10s)` whichever ends the open
-first, since the start limit is what ran out. It changes neither the stall
-limit, nor the retry interval, nor the fail-back hold. While the active input has failed the other inputs are tried
+first, since the start limit is what ran out. An RTMP input (pull, listen or
+`publish://`) keeps a session's first second of frames before it hands them
+on; the frames it has received count as delivered, so `timeout_sec: 1` does
+not fail an RTMP input that is sending, and one that stops sending inside
+that second fails one stall limit (4 s by default) after the last frame it
+sent, with a stall error, whether that is before or after its start
+limit. It changes neither the stall limit, nor the retry interval, nor the
+fail-back hold. While the active input has failed the other inputs are tried
 one at a time, so during that failover search the next input waits for this
 one's whole `timeout_sec`: an input with `timeout_sec: 300` can hold the
 search for 5 minutes.
@@ -665,7 +671,7 @@ lock (`TestSiteMatchesLock`). The server embeds console
 | Target | What it does |
 |---|---|
 | `make console-sync VERSION=v2.0.0 SHA256=<hex>` | Downloads the release, checks it against the sha256 copied from the release's `SHA256SUMS`, and replaces `site/` and the lock. Commit both. |
-| `make console-check` | Checks `site/` against the lock and, for a release, the lock against the published tarball (it downloads it). CI's `console-embed` job runs it. |
+| `make console-check` | Checks `site/` against the lock and, for a release, the lock against the published tarball (it downloads it). CI's `console-embed` job runs it with `-require-release`, which also fails a lock that is not a release (`dev`, or a prerelease such as `v2.1.0-rc.1`). |
 | `make console-dev CONSOLE_DIR=<checkout>` | Installs the `site/` built in a console checkout as version `dev`, to try an unreleased console. Never commit a dev lock. |
 | `make console-smoke CONSOLE_DIR=<checkout>` | Runs the console's Playwright suite against a fresh in-process server, in embedded mode, in the pinned Playwright image (Docker needed). |
 

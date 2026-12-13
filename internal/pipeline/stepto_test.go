@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
@@ -52,6 +53,36 @@ func TestStepToWaitsForTheSend(t *testing.T) {
 	assert.Equal(t, []int{0}, ev.actives())
 }
 
+// TestStepToWaitsForAReadyRead holds every Read 2 ms after it has returned
+// and before it leaves inFlight, where a Read counts as blocked in the
+// test's code. The reader is not timed: its 50 frames are there whenever Run
+// asks, so nothing but the Reads themselves shows that they are still to
+// come. After one stepTo, with the time where it was, all of them are in the
+// hub.
+func TestStepToWaitsForAReadyRead(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft, beforeAck: func() { time.Sleep(slowGoroutine) }}
+	steps := source{marker: 0, gop: idxGOP}.frames(0, 2*time.Second)
+	m := byURL{"fake://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+		if n > 0 {
+			return nil, errors.New("reopened")
+		}
+		return newFakeReader(videoOnly, ingest.Spec{}, steps, false), nil
+	}}}
+	h := hub.New(hub.Options{})
+	sub := h.Subscribe("t", 1<<16)
+	opt := multiOptions(ft, m, ev, "fake://0")
+	opt.Layout = videoOnly
+	p := set.build(h, opt)
+	stop := startRun(t, p)
+
+	stepTo(t, set, 0)
+	require.Len(t, drain(sub), len(steps), "every frame the reader had ready is in the hub")
+	assert.Zero(t, ft.elapsed(), "the time did not move")
+	stop()
+	assert.Equal(t, []int{0}, ev.actives())
+}
+
 // TestStepToWaitsForOpen holds every Open 2 ms after the attempt's goroutine
 // has started and before it calls the test's opener: each of the input's
 // opens reads the time of the step that made its retry due.
@@ -89,4 +120,47 @@ func TestStepToWaitsForOpen(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, want, opens)
+}
+
+// A fake reader that was read before its wrapper had it is judged from
+// where it is. The set's wrapper counts a Read in flight as behind while the
+// reader has a step that it returns at once, from the steps the wrapper has
+// seen handed back: a second wrapper of a reader whose steps are all read
+// (a test that hands one reader to two opens) started that count at 0, took
+// step 0 for one still to come, and stepTo then waited 5 s for a Read that
+// blocks for good.
+func TestCountedReaderStartsWhereItsReaderIs(t *testing.T) {
+	set := &timedSet{ft: newFakeTime()}
+	steps := source{marker: 0, gop: idxGOP}.frames(0, 3*frameDur)
+	r := newFakeReader(videoOnly, ingest.Spec{}, steps, false)
+	first := set.counted(r)
+	for range steps {
+		_, err := first.Read()
+		require.NoError(t, err)
+	}
+	behind := func() bool {
+		set.mu.Lock()
+		defer set.mu.Unlock()
+		return set.behindLocked(set.ft.Now())
+	}
+	require.False(t, behind())
+
+	// The second wrapper's Read finds no step left and blocks until Close.
+	second := set.counted(r)
+	done := make(chan error, 1)
+	go func() {
+		_, err := second.Read()
+		done <- err
+	}()
+	select {
+	case <-r.blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Read did not block")
+	}
+	assert.False(t, behind(), "a Read that waits for the test is in flight, not behind")
+	set.mu.Lock()
+	assert.Equal(t, int64(1), set.inFlight)
+	set.mu.Unlock()
+	require.NoError(t, r.Close())
+	require.ErrorIs(t, <-done, errFakeClosed)
 }

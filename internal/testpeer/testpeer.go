@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -49,12 +51,14 @@ const EnvMediaMTXPull = "OS_MEDIAMTX_PULL"
 // Require returns the path of binary, which must support every listed
 // protocol (checked with "-hide_banner -protocols", so it applies to ffmpeg
 // and ffprobe). When the binary or a protocol is missing the test is skipped,
-// or failed when OS_REQUIRE_PEERS=1.
+// or failed when OS_REQUIRE_PEERS=1. The message names the program, never
+// its path.
 func Require(t testing.TB, binary string, protocols ...string) string {
 	t.Helper()
+	name := filepath.Base(binary)
 	path, err := exec.LookPath(binary)
 	if err != nil {
-		missing(t, "peer %s not found: %v", binary, err)
+		missing(t, "peer %s not found: %v", name, pathless(err))
 		return ""
 	}
 	if len(protocols) == 0 {
@@ -62,7 +66,7 @@ func Require(t testing.TB, binary string, protocols ...string) string {
 	}
 	out, err := exec.CommandContext(t.Context(), path, "-hide_banner", "-protocols").CombinedOutput()
 	if err != nil {
-		missing(t, "peer %s: listing protocols: %v", binary, err)
+		missing(t, "peer %s: listing protocols: %v", name, pathless(err))
 		return ""
 	}
 	have := map[string]bool{}
@@ -71,7 +75,7 @@ func Require(t testing.TB, binary string, protocols ...string) string {
 	}
 	for _, p := range protocols {
 		if !have[p] {
-			missing(t, "peer %s lacks protocol %s", binary, p)
+			missing(t, "peer %s lacks protocol %s", name, p)
 			return ""
 		}
 	}
@@ -128,19 +132,21 @@ func MediaMTXPull(t testing.TB) (rtspHostPort string) {
 	return ""
 }
 
-// RequireMuxer checks that binary (ffmpeg) lists the output format muxer
-// ("-hide_banner -muxers"). When it does not the test is skipped, or failed
-// when OS_REQUIRE_PEERS=1.
+// RequireMuxer checks that binary (ffmpeg, a name or the path Require
+// returned) lists the output format muxer ("-hide_banner -muxers"). When it
+// does not the test is skipped, or failed when OS_REQUIRE_PEERS=1. The
+// message names the program, never its path.
 func RequireMuxer(t testing.TB, binary, muxer string) {
 	t.Helper()
+	name := filepath.Base(binary)
 	path, err := exec.LookPath(binary)
 	if err != nil {
-		missing(t, "peer %s not found: %v", binary, err)
+		missing(t, "peer %s not found: %v", name, pathless(err))
 		return
 	}
 	out, err := exec.CommandContext(t.Context(), path, "-hide_banner", "-muxers").CombinedOutput()
 	if err != nil {
-		missing(t, "peer %s: listing muxers: %v", binary, err)
+		missing(t, "peer %s: listing muxers: %v", name, pathless(err))
 		return
 	}
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -149,7 +155,39 @@ func RequireMuxer(t testing.TB, binary, muxer string) {
 			return
 		}
 	}
-	missing(t, "peer %s lacks muxer %s", binary, muxer)
+	missing(t, "peer %s lacks muxer %s", name, muxer)
+}
+
+// pathless is err without the path it may name, nil for nil: an
+// *exec.Error (LookPath quotes the name it was given, which may be a path)
+// is its cause, and an *fs.PathError (a binary that cannot be started) its
+// operation and cause.
+func pathless(err error) error {
+	var ee *exec.Error
+	if errors.As(err, &ee) {
+		err = ee.Err
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	return err
+}
+
+// named is text a program printed with the path of its binary (as it was
+// started, and its directory) replaced by its name: a program that cannot
+// load, or that reports an error, starts its line with the path it was run
+// as.
+func named(text, binary string) string {
+	dir, name := filepath.Split(binary)
+	if dir == "" {
+		return text
+	}
+	text = strings.ReplaceAll(text, binary, name)
+	if dir = filepath.Clean(dir); dir != "/" && dir != "." {
+		text = strings.ReplaceAll(text, dir, "<dir>")
+	}
+	return text
 }
 
 func missing(t testing.TB, format string, args ...any) {
@@ -196,12 +234,14 @@ type Peer struct {
 // waits past -t for ever.
 func Host(path string) Peer { return Peer{name: filepath.Base(path), path: path} }
 
-// String names the program and where it runs.
+// String names the program and where it runs: its image, or the host. A
+// host peer's path is not shown, since logs print a peer and they never
+// hold a host path.
 func (p Peer) String() string {
 	if p.image != "" {
 		return p.name + " in " + p.image
 	}
-	return p.path
+	return p.name + " on the host"
 }
 
 // InImage reports whether the peer runs in the image.
@@ -277,13 +317,15 @@ func hostUser() string {
 	return containerUser
 }
 
-// Version returns the first line the peer prints for --version.
+// Version returns the first line the peer prints for --version, with a
+// host binary's path as its name.
 func (p Peer) Version(t testing.TB) string {
 	t.Helper()
 	out, err := p.Command(t.Context(), t, Run{}, "--version").CombinedOutput()
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	line = named(line, p.path)
 	if err != nil {
-		return fmt.Sprintf("%s (--version: %v)", line, err)
+		return fmt.Sprintf("%s (--version: %v)", line, pathless(err))
 	}
 	return line
 }
@@ -311,8 +353,8 @@ func VLC(t testing.TB, modules ...string) Peer {
 		missing(t, "peer %s lacks VLC module %s", p, lacks)
 		return Peer{}
 	}
-	missing(t, "peer %s with modules %v not found, and %s names no usable image (%s=%q)",
-		vlc, modules, EnvPeerImage, EnvPeerForceImage, os.Getenv(EnvPeerForceImage))
+	missing(t, "peer %s with modules %v not found, and %s names no usable image (the image is forced by %s: %v)",
+		vlc, modules, EnvPeerImage, EnvPeerForceImage, forceImage())
 	return Peer{}
 }
 
@@ -467,7 +509,7 @@ func FFmpeg8(t testing.TB) string {
 	t.Helper()
 	if path := os.Getenv(EnvFFmpeg8); path != "" {
 		if major, ok := FFmpegMajor(t, path); !ok || major < 8 {
-			t.Fatalf("%s=%s: not an ffmpeg 8 or later (major %d, parsed %v)", EnvFFmpeg8, path, major, ok)
+			t.Fatalf("%s: not an ffmpeg 8 or later (major %d, parsed %v)", EnvFFmpeg8, major, ok)
 			return ""
 		}
 		return path
@@ -478,11 +520,11 @@ func FFmpeg8(t testing.TB) string {
 	}
 	path, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		missing(t, "peer ffmpeg 8: %s unset and no ffmpeg on PATH: %v", EnvFFmpeg8, err)
+		missing(t, "peer ffmpeg 8: %s unset and no ffmpeg on PATH: %v", EnvFFmpeg8, pathless(err))
 		return ""
 	}
 	if major, ok := FFmpegMajor(t, path); !ok || major < 8 {
-		missing(t, "peer ffmpeg 8: %s unset and %s is not 8 or later (major %d, parsed %v)", EnvFFmpeg8, path, major, ok)
+		missing(t, "peer ffmpeg 8: %s unset and the ffmpeg on PATH is not 8 or later (major %d, parsed %v)", EnvFFmpeg8, major, ok)
 		return ""
 	}
 	return path
@@ -534,30 +576,34 @@ func OSTranscoder(t testing.TB) string {
 	t.Helper()
 	if path := os.Getenv(EnvTranscoder); path != "" {
 		if err := transcoderVersion(t, path); err != nil {
-			t.Fatalf("%s=%s: -version: %v", EnvTranscoder, path, err)
+			t.Fatalf("%s: -version: %v", EnvTranscoder, err)
 			return ""
 		}
 		return path
 	}
 	path, err := exec.LookPath("ostranscoder")
 	if err != nil {
-		missing(t, "peer ostranscoder: %s unset and none on PATH: %v", EnvTranscoder, err)
+		missing(t, "peer ostranscoder: %s unset and none on PATH: %v", EnvTranscoder, pathless(err))
 		return ""
 	}
 	if err := transcoderVersion(t, path); err != nil {
-		missing(t, "peer ostranscoder: %s unset and %s -version: %v", EnvTranscoder, path, err)
+		missing(t, "peer ostranscoder: %s unset and the ostranscoder on PATH: -version: %v", EnvTranscoder, err)
 		return ""
 	}
 	return path
 }
 
 // transcoderVersion runs binary -version, which must succeed and print a
-// first line that starts with "ostranscoder wire ".
+// first line that starts with "ostranscoder wire ". Its error names no
+// path: a start failure keeps only its operation and cause (pathless), and
+// the line it quotes names the binary, as a loader's error starts with the
+// path it was run as (named).
 func transcoderVersion(t testing.TB, binary string) error {
 	out, err := exec.CommandContext(t.Context(), binary, "-version").CombinedOutput() //nolint:gosec // test peers
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	line = named(line, binary)
 	if err != nil {
-		return fmt.Errorf("%w (%q)", err, line)
+		return fmt.Errorf("%w (%q)", pathless(err), line)
 	}
 	if !strings.HasPrefix(line, "ostranscoder wire ") {
 		return fmt.Errorf("not an ostranscoder: printed %q", line)
@@ -601,7 +647,9 @@ func NVENC(t testing.TB, transcoder string) {
 	if err == nil {
 		return
 	}
-	line := probeReason(string(out), err)
+	// The reason names the binary, never its path: a transcoder that
+	// cannot load prints the path it was run as.
+	line := probeReason(named(string(out), transcoder), pathless(err))
 	if os.Getenv(EnvRequireNVENC) == "1" {
 		t.Fatalf("no NVENC device: %s (%s=1)", line, EnvRequireNVENC)
 		return

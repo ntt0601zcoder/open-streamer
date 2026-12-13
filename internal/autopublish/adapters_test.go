@@ -494,6 +494,9 @@ func TestRTSPAnnounce(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, u.RTP)
 	assert.Equal(t, uint16(7), u.RTP.RTP.SequenceNumber)
+	// Publish opens the session once the slot took the publisher, in the
+	// server's Record goroutine: the reader above may be ahead of it.
+	e.waitPublishes(t, 1)
 	recs := e.publishes()
 	require.Len(t, recs, 1)
 	assert.Equal(t, "cams-r3", recs[0].Stream)

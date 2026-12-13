@@ -718,9 +718,9 @@ func TestHubDone(t *testing.T) {
 	assert.False(t, h.Live())
 }
 
-// TrackConfigs lists the last config written on each track, in track order,
-// while the track's last DTS is within LiveWindow of stream time. It does
-// not depend on the cache.
+// TrackConfigs lists the last config written on each track, with the
+// track's last DTS, in track order, while that DTS is within LiveWindow of
+// stream time. It does not depend on the cache.
 func TestHubTrackConfigs(t *testing.T) {
 	h264b := &media.TrackConfig{Codec: media.CodecH264, Width: 640}
 	h := New(Options{GOPCacheFrames: 4})
@@ -752,11 +752,14 @@ func TestHubTrackConfigs(t *testing.T) {
 	h.Write(vid(0, LiveWindow, false))
 	assert.Len(t, h.TrackConfigs(), 2, "boundary included")
 	h.Write(vid(0, LiveWindow+1, false))
-	assert.Equal(t, []TrackConfig{{Track: 0, Kind: media.KindVideo, Config: h264}}, h.TrackConfigs(),
+	assert.Equal(t, []TrackConfig{{Track: 0, Kind: media.KindVideo, Config: h264, LastDTS: LiveWindow + 1}}, h.TrackConfigs(),
 		"silent audio dropped; the last config written on track 0 is h264 again")
 	// It is listed again with its next frame.
 	h.Write(aud(1, LiveWindow+2))
-	assert.Len(t, h.TrackConfigs(), 2, "audio back")
+	assert.Equal(t, []TrackConfig{
+		{Track: 0, Kind: media.KindVideo, Config: h264, LastDTS: LiveWindow + 1},
+		{Track: 1, Kind: media.KindAudio, Config: aac, LastDTS: LiveWindow + 2},
+	}, h.TrackConfigs(), "audio back, each track with its last DTS")
 
 	// Frames without a config are not tracks.
 	h.Write(media.Frame{Track: 5, PTS: LiveWindow + 3, DTS: LiveWindow + 3})

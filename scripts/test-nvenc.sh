@@ -11,7 +11,7 @@
 #     disturbed. The check fails closed: nvidia-smi failing, or a session
 #     count that is not an integer ("[N/A]", say), is a refusal too.
 #     OS_NVENC_SHARED=1 turns a busy GPU into a warning;
-#     TestM4cNVENCSessions then asserts a rise by 3 over the count found.
+#     TestNVENCSessions then asserts a rise by 3 over the count found.
 #  2. Fetches the pinned FFmpeg 8.1 (scripts/ffmpeg-dev.sh), which must
 #     list h264_nvenc.
 #  3. make ostranscoder; the bundle's -probe nvenc must print "nvenc: ok".
@@ -19,11 +19,11 @@
 #     on the host, with OS_NVENC=1 (the NVENC device tests are opt-in, so
 #     that a plain go test on this host never opens a session),
 #     OS_REQUIRE_NVENC=1 and OS_REQUIRE_PEERS=1: the
-#     TestM4cNVENC* scenarios of internal/e2e (TestM4cNVENCKeep records the
-#     B-frame presentation into dist/nvenc-report/media; TestM4cNVENCLongGOP
+#     TestNVENC* scenarios of internal/e2e (TestNVENCKeep records the
+#     B-frame presentation into dist/nvenc-report/media; TestNVENCLongGOP
 #     makes its clip with the pinned FFmpeg, OS_NVENC_FFMPEG) and the native
 #     NVENC device tests (Task 4), with TestNoFallbackRefuses (M5b1).
-#  5. In osv2-ci-peers:m4a (VLC 3.0.20): TestM4cNVENCRecordedVLC plays that
+#  5. In osv2-ci-peers:m4a (VLC 3.0.20): TestNVENCRecordedVLC plays that
 #     recording.
 #  6. The session count must be back to step 4's.
 #  7. Writes dist/nvenc-report/report.md.
@@ -189,18 +189,18 @@ $skips"
 }
 
 # 4. The GPU again, then the NVENC scenarios and the native device tests,
-# on the host. The host has no VLC: TestM4cNVENCRecordedVLC runs in step 5.
+# on the host. The host has no VLC: TestNVENCRecordedVLC runs in step 5.
 gpu_free "before the GPU tests"
 step "e2e scenarios on the host" env OS_TRANSCODER="$ostx" OS_NVENC=1 OS_REQUIRE_NVENC=1 OS_REQUIRE_PEERS=1 \
 	OS_NVENC_MEDIA="$media" OS_NVENC_FFMPEG="$p/bin/ffmpeg" go test -race -count=1 -timeout=15m -v \
-	-run '^TestM4cNVENC' -skip '^TestM4cNVENCRecordedVLC$' ./internal/e2e/
+	-run '^TestNVENC' -skip '^TestNVENCRecordedVLC$' ./internal/e2e/
 step "native device tests on the host" env PKG_CONFIG_PATH="$p/lib/pkgconfig" LD_LIBRARY_PATH="$p/lib" \
 	OS_NVENC=1 OS_REQUIRE_NVENC=1 go test -race -count=1 -v -tags libav -run 'NVENC|NoFallback' ./internal/transcode/native/
 
 # 5. VLC 3.0.20 on the recorded presentation, in the peers image.
 step "recorded presentation in VLC (osv2-ci-peers:m4a)" env OS_NVENC_MEDIA="$media" \
 	sh scripts/test-ci-peers.sh --name "osv2-nvenc-vlc-$$" --exec \
-	go test -count=1 -v -run '^TestM4cNVENCRecordedVLC$' ./internal/e2e/
+	go test -count=1 -v -run '^TestNVENCRecordedVLC$' ./internal/e2e/
 
 # 6. Every session closed.
 after=$(sessions) || die "cannot read the NVENC session count after the run"
@@ -222,14 +222,14 @@ during=$(sed -n 's/.*nvenc-sessions \(.*\)/\1/p' "$log")
 	echo "- FFmpeg: $(basename "$p").tar.xz"
 	echo "- ostranscoder: $("$ostx" -version 2>&1 | head -1)"
 	echo "- Commit: $(git rev-parse HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)')"
-	echo "- NVENC sessions: before $before; during (TestM4cNVENCSessions) ${during:-not logged}; after $after"
+	echo "- NVENC sessions: before $before; during (TestNVENCSessions) ${during:-not logged}; after $after"
 	if [ "${OS_NVENC_SHARED:-}" = 1 ]; then
 		echo "- OS_NVENC_SHARED=1: the GPU was shared with other processes"
 	fi
-	echo "- The two-period DASH cell of h264_aac_then_640.ts (TestM4cNVENCMatrix/noB no-reorder) is read with" \
+	echo "- The two-period DASH cell of h264_aac_then_640.ts (TestNVENCMatrix/noB no-reorder) is read with" \
 		"conform instead of ffprobe: ffprobe 8 does not finish reading that MPD."
 	echo
-	echo "## NVENC rungs (TestM4cNVENCProbe, h264_aac.ts)"
+	echo "## NVENC rungs (TestNVENCProbe, h264_aac.ts)"
 	echo
 	echo '```'
 	sed -n 's/.*\(nvenc-rung .*\)/\1/p' "$log"

@@ -29,6 +29,11 @@ func (c *flvClock) now() time.Time { return c.at }
 
 var flvBase = time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 
+// arrivalStep is the wall time between two pushes in the hold tests: their
+// arrivals are told apart, and a hold of a few dozen pushes stays well
+// inside holdWallSpan.
+const arrivalStep = 10 * time.Millisecond
+
 // tsFrames demuxes a TS fixture.
 func tsFrames(t *testing.T, name string) []media.Frame {
 	t.Helper()
@@ -394,7 +399,7 @@ func TestFLVFramesHold(t *testing.T) {
 				if m.Type != rtmp.MsgVideo || bytes.Equal(m.Payload[:2], []byte{0x17, 0x00}) {
 					continue // headers and audio
 				}
-				clk.at = flvBase.Add(time.Duration(i) * time.Second)
+				clk.at = flvBase.Add(time.Duration(i) * arrivalStep)
 				got, err := f.push(m)
 				require.NoError(t, err)
 				switch {
@@ -404,7 +409,7 @@ func TestFLVFramesHold(t *testing.T) {
 					require.Len(t, got, c.release+1)
 					for k, fr := range got {
 						// R-PF3: held frames keep their receipt time.
-						require.Equal(t, flvBase.Add(time.Duration(k)*time.Second), fr.Arrival)
+						require.Equal(t, flvBase.Add(time.Duration(k)*arrivalStep), fr.Arrival)
 					}
 				default:
 					require.Len(t, got, 1)
@@ -426,7 +431,7 @@ func TestFLVFramesFlush(t *testing.T) {
 		avcFrame(33, false, 66, nalP),
 		avcFrame(66, false, -33, nalB),
 	} {
-		clk.at = flvBase.Add(time.Duration(i) * time.Second)
+		clk.at = flvBase.Add(time.Duration(i) * arrivalStep)
 		got, err := f.push(m)
 		require.NoError(t, err)
 		require.Empty(t, got)
@@ -434,7 +439,7 @@ func TestFLVFramesFlush(t *testing.T) {
 	got := f.flush()
 	require.Len(t, got, 3)
 	for i, fr := range got {
-		assert.Equal(t, flvBase.Add(time.Duration(i)*time.Second), fr.Arrival)
+		assert.Equal(t, flvBase.Add(time.Duration(i)*arrivalStep), fr.Arrival)
 		assert.Equal(t, int64(i*33-33)*90, fr.DTS, "the shift is learned from the flushed frames")
 	}
 	assert.Empty(t, f.flush())
@@ -452,7 +457,7 @@ func TestFLVFramesHoldBound(t *testing.T) {
 		nal  []byte
 		ms   func(i int) uint32
 	}{
-		{"frames", maxHeldVideo, nalP, func(int) uint32 { return 0 }},
+		{"frames", maxHeldFrames, nalP, func(int) uint32 { return 0 }},
 		{"bytes", 4, big, func(i int) uint32 { return uint32(i * 40) }},
 	}
 	for _, c := range cases {

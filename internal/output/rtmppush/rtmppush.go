@@ -476,6 +476,9 @@ func (p *Pusher) connection(ctx context.Context, rs *resume) (end, time.Duration
 	sub := p.h.SubscribeCached("rtmppush "+p.redacted, p.opt.Queue)
 	defer sub.Close()
 	c := &pushConn{p: p, conn: conn, mux: flv.NewMuxer(), rs: rs}
+	// As a player: the stream's audio is carried even when the connection's
+	// first second from the hub is video alone.
+	c.mux.Expect(p.h.TrackConfigs())
 	defer c.finish()
 
 	ended := func(why end, err error) (end, time.Duration, error) {

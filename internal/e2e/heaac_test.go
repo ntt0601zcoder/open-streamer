@@ -33,13 +33,13 @@ func probePackets(t *testing.T, ffprobe, path string) (pts, dur []int64) {
 	require.NoError(t, err)
 	for _, line := range strings.Fields(string(out)) {
 		f := strings.Split(strings.TrimSuffix(line, ","), ",")
-		require.Len(t, f, 2, line)
+		require.Len(t, f, 2, e2eShow(line))
 		p, err := strconv.ParseInt(f[0], 10, 64)
-		require.NoError(t, err, line)
+		require.NoError(t, err, e2eShow(line))
 		d := int64(-1)
 		if f[1] != "N/A" {
 			d, err = strconv.ParseInt(f[1], 10, 64)
-			require.NoError(t, err, line)
+			require.NoError(t, err, e2eShow(line))
 		}
 		pts, dur = append(pts, p), append(dur, d)
 	}

@@ -27,22 +27,19 @@ func TestSiteMatchesLock(t *testing.T) {
 	require.Equal(t, l.Tree, h, "site/ differs from console.lock's tree")
 }
 
-// TestEmbeddedLock checks the lock's shape for its version: the placeholder before the first
-// release, a pinned release (Task 24's sync) after it.
+// TestEmbeddedLock requires that the committed lock pins a console release,
+// vMAJOR.MINOR.PATCH with no prerelease (the server embeds no rc), with its
+// release tarball's URL and sha256. A placeholder or dev lock (make
+// console-dev) fails it, as CI's console-embed job does: neither may be
+// committed.
 func TestEmbeddedLock(t *testing.T) {
 	l, err := ReadLock()
 	require.NoError(t, err)
-	if l.Version != "none" {
-		require.NotEqual(t, "-", l.URL, "a release lock names its tarball")
-		require.Regexp(t, `^[0-9a-f]{64}$`, l.SHA256, "a release lock pins its tarball")
-		return
-	}
-	require.Equal(t, "-", l.URL)
-	require.Equal(t, "-", l.SHA256)
-	b, err := fs.ReadFile(Site(), "index.html")
-	require.NoError(t, err)
-	require.Contains(t, string(b), "This build of openstreamer has no console. See README, The console.")
-	require.NotContains(t, strings.ToLower(string(b)), "<script")
+	require.Regexp(t, `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`, l.Version,
+		"console.lock must pin a release (make console-sync), not a placeholder, dev or prerelease lock")
+	require.Equal(t, "https://github.com/ntt0601zcoder/open-streamer-console/releases/download/"+
+		l.Version+"/open-streamer-console-"+l.Version+"-site.tar.gz", l.URL, "a release lock names its tarball")
+	require.Regexp(t, `^[0-9a-f]{64}$`, l.SHA256, "a release lock pins its tarball")
 }
 
 func TestTreeHashMatchesSha256sum(t *testing.T) {

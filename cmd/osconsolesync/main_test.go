@@ -605,6 +605,38 @@ func TestCheckRequireRelease(t *testing.T) {
 	}
 }
 
+// TestCheckRequireReleaseRefusesPrerelease: -require-release refuses a
+// lock that pins a prerelease, before any download; a plain -check of the
+// same lock checks it against its tarball.
+func TestCheckRequireReleaseRefusesPrerelease(t *testing.T) {
+	root := newRoot(t)
+	f := newReleases(t)
+	tb := release(t)
+	f.put("v2.1.0-rc.1", tb)
+	code, _, errOut := runTool(t, syncArgs(f, root, "v2.1.0-rc.1", shaOf(tb))...)
+	require.Equal(t, 0, code, errOut)
+	assert.Equal(t, "v2.1.0-rc.1", readLock(t, root).Version)
+
+	hits := f.hits.Load()
+	code, _, errOut = runTool(t, "-root", root, "-base-url", f.srv.URL, "-check", "-require-release")
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "osconsolesync: check: the lock pins a prerelease, not a release\n", errOut)
+	assert.Equal(t, hits, f.hits.Load(), "no download")
+
+	code, _, errOut = runTool(t, "-root", root, "-base-url", f.srv.URL, "-check")
+	assert.Equal(t, 0, code, errOut)
+
+	for v, final := range map[string]bool{
+		"v2.0.0": true, "v10.20.30": true, "v2.1.0-rc.1": false, "v2.1.0-1": false,
+		"v2.1": false, "v02.0.0": false, "2.0.0": false, "v2.0.0-": false,
+	} {
+		assert.Equal(t, final, finalRE.MatchString(v), v)
+		if final {
+			assert.True(t, versionRE.MatchString(v), "a release is a version: %s", v)
+		}
+	}
+}
+
 // newConsoleDir is a console checkout with site/ built, Vite's dot paths
 // and the placeholder .gitkeep included.
 func newConsoleDir(t *testing.T) string {
