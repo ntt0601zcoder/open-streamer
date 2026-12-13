@@ -239,6 +239,7 @@ func TestOsconformArgsHoldNoHostPath(t *testing.T) {
 		"file url":     {[]string{"-url", "file://" + path + ".mpd", "-once"}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
 		"no host":      {[]string{"-url", "http://" + path + ".m3u8", "-once"}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
 		"rtmp no host": {[]string{"-url", "rtmp:" + path}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
+		"srt latency":  {[]string{"-url", "srt://127.0.0.1:9?latency=" + path}, "osconform: conform: read: srt: the latency query is not a non-negative number of milliseconds\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, out, errOut := runConform(t, tc.args...)

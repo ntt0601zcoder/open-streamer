@@ -579,7 +579,7 @@ func parseLadders(cfg *config, byName map[string]*source, binary string, rungs, 
 			return fmt.Errorf("stream %s: encoding needs -ostranscoder", stream)
 		}
 		opt := transcode.Options{
-			Binary: binary, Renditions: ladders[stream], Audio: audio[stream], Logger: log,
+			Binary: binary, BinaryName: binaryFlag, Renditions: ladders[stream], Audio: audio[stream], Logger: log,
 			Presentation: true,
 		}
 		if w, ok := pic.watermarks[stream]; ok {
@@ -664,7 +664,7 @@ func parseThumbnailers(cfg *config, byName map[string]*source, binary string, pi
 			return fmt.Errorf("stream %s: thumbnails need -ostranscoder", ts.stream)
 		}
 		n, err := transcode.NewThumbnailer(byName[ts.stream].hub, transcode.ThumbnailerOptions{
-			Binary: binary, Thumbnail: pic.thumbnails[ts.stream], Logger: log,
+			Binary: binary, BinaryName: binaryFlag, Thumbnail: pic.thumbnails[ts.stream], Logger: log,
 		})
 		if err != nil {
 			return fmt.Errorf("stream %s: %w", ts.stream, err)
@@ -823,7 +823,7 @@ func parseArgs(args []string, stderr io.Writer) (*config, int) {
 			}
 		}
 		if _, err := ingest.ParseDev(input); err != nil {
-			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %s\n", name, errText(err, []string{input, s[len(name)+1:]}))
+			_, _ = fmt.Fprintf(stderr, "osdev: stream %s: %s\n", name, refusedText(err, []string{input, s[len(name)+1:]}))
 			return nil, 2
 		}
 		src := byName[name]
@@ -1068,7 +1068,13 @@ func inputText(in string) string {
 // inputs (as given, as its file URL's path, absolute, redacted) reads "a
 // file input".
 func errText(err error, inputs []string) string {
-	text := logging.ReplacePaths(err.Error(), logging.PathsOf(err), "a file")
+	return fileInputsText(logging.ReplacePaths(err.Error(), logging.PathsOf(err), "a file"), inputs)
+}
+
+// fileInputsText is text with each form of a file input of inputs (as
+// given, as its file URL's path, absolute, redacted) reading "a file
+// input".
+func fileInputsText(text string, inputs []string) string {
 	var forms []string
 	for _, in := range inputs {
 		if !isFileInput(in) {
@@ -1085,11 +1091,67 @@ func errText(err error, inputs []string) string {
 			forms = append(forms, abs)
 		}
 	}
-	// Longest first, as one form may hold another; a one-byte form names
-	// no directory, and replacing it would rewrite the text.
+	return logging.ReplacePaths(text, longestFirst(forms), fileInputText)
+}
+
+// stoppedLine is the line osdev prints when stream s stops on err: no
+// file input and no path an os error carries is shown.
+func stoppedLine(s *source, err error) string {
+	return fmt.Sprintf("osdev: stream %s stopped: %s\n", s.name, errText(err, s.inputs))
+}
+
+// binaryFlag is the flag that names the transcoder child's binary: osdev's
+// messages and logs call the binary by it, never by its path.
+const binaryFlag = "-ostranscoder"
+
+// childStoppedLine is the line osdev prints when a stream's transcoder or
+// thumbnailer (what) stops on err: the child's binary reads
+// "-ostranscoder", the flag that names it, never its path.
+func childStoppedLine(stream, what string, err error) string {
+	return fmt.Sprintf("osdev: stream %s: %s stopped: %s\n", stream, what, logging.HidePaths(err, binaryFlag))
+}
+
+// refusedText is the text of err, ParseDev's refusal of an input whose
+// forms are inputs (as -loop rewrote it, as typed): errText's, with each
+// value of the input's host and query that err quotes reading "…", and an
+// input that is no file input named by its scheme ("the srt:// input") in
+// any form. A
+// refused input is never shown, as it may hold a path where a URL holds a
+// host or a path (srt:///tmp/x, fiel:///tmp/x).
+func refusedText(err error, inputs []string) string {
+	var quoted, forms []string
+	for _, in := range inputs {
+		forms = append(forms, in, ingest.Redact(in))
+		u, err := url.Parse(in)
+		if err != nil {
+			continue
+		}
+		values := []string{u.Host}
+		for _, vs := range u.Query() {
+			values = append(values, vs...)
+		}
+		for _, v := range values {
+			if v != "" {
+				quoted = append(quoted, strconv.Quote(v))
+			}
+		}
+	}
+	text := logging.ReplacePaths(err.Error(), logging.PathsOf(err), "a file")
+	text = fileInputsText(logging.ReplacePaths(text, longestFirst(quoted), `"…"`), inputs)
+	if isFileInput(inputs[0]) {
+		return text // errText named every form "a file input"
+	}
+	scheme, _, _ := strings.Cut(inputs[0], ":")
+	return logging.ReplacePaths(text, longestFirst(forms), "the "+strings.ToLower(scheme)+":// input")
+}
+
+// longestFirst returns forms longest first (one form may hold another),
+// without repeats and without a form of one byte, which names no directory
+// and whose replacement would rewrite the text.
+func longestFirst(forms []string) []string {
 	forms = slices.DeleteFunc(forms, func(f string) bool { return len(f) <= 1 })
 	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b)) })
-	return logging.ReplacePaths(text, slices.Compact(forms), fileInputText)
+	return slices.Compact(forms)
 }
 
 // netText is what of a listener's failure osdev prints: the system's error
@@ -1416,7 +1478,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: source ended\n", s.name)
 				return
 			}
-			_, _ = fmt.Fprintf(stderr, "osdev: stream %s stopped: %s\n", s.name, errText(err, s.inputs))
+			_, _ = io.WriteString(stderr, stoppedLine(s, err))
 			if int(failed.Add(1)) == len(order) {
 				_, _ = fmt.Fprintln(stderr, "osdev: every stream failed")
 				cancel()
@@ -1447,7 +1509,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: renditions ended with the stream\n", x.stream)
 			default:
 				transcodeFailed.Store(true)
-				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: transcoder stopped: %s\n", x.stream, logging.HidePaths(err, "-ostranscoder"))
+				_, _ = io.WriteString(stderr, childStoppedLine(x.stream, "transcoder", err))
 			}
 		})
 	}
@@ -1462,7 +1524,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			err := ts.nailer.Run(ctx)
 			if err != nil && ctx.Err() == nil {
 				transcodeFailed.Store(true)
-				_, _ = fmt.Fprintf(stderr, "osdev: stream %s: thumbnailer stopped: %s\n", ts.stream, logging.HidePaths(err, "-ostranscoder"))
+				_, _ = io.WriteString(stderr, childStoppedLine(ts.stream, "thumbnailer", err))
 			}
 		})
 	}

@@ -47,7 +47,7 @@ var (
 // is the URL's streamid query, latency (milliseconds) and passphrase
 // optional queries. A goroutine copies the connection into a bounded
 // buffer, so that demuxing never stalls SRT delivery. Errors quote the URL
-// redacted.
+// redacted, except a bad latency's, which quotes nothing.
 func readSRT(ctx context.Context, pu *url.URL, opt ReadOptions) (Capture, error) {
 	r := newReader(opt)
 	u := redact.URL(pu.String())
@@ -58,7 +58,9 @@ func readSRT(ctx context.Context, pu *url.URL, opt ReadOptions) (Capture, error)
 	if v := q.Get("latency"); v != "" {
 		ms, err := strconv.Atoi(v)
 		if err != nil || ms < 0 {
-			return Capture{}, fmt.Errorf("conform: read: %s: latency %q is not a non-negative number of milliseconds", u, v)
+			// Neither the value nor the URL that holds it is quoted: the
+			// value may be anything, a host path included.
+			return Capture{}, errors.New("conform: read: srt: the latency query is not a non-negative number of milliseconds")
 		}
 		cfg.Latency = time.Duration(ms) * time.Millisecond
 	}

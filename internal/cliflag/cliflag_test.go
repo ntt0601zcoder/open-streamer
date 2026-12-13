@@ -80,6 +80,20 @@ func TestParseCustomValue(t *testing.T) {
 	assert.Equal(t, "-stream: invalid value", err.Error())
 }
 
+// A Set that panics still leaves the flags' own values in place.
+func TestParseRestoresOnPanic(t *testing.T) {
+	fs := NewFlagSet("t")
+	fs.Var(panicking{}, "stream", "")
+	assert.Panics(t, func() { _ = Parse(fs, []string{"-stream", "x"}) })
+	_, wrapped := fs.Lookup("stream").Value.(*recorder)
+	assert.False(t, wrapped)
+}
+
+type panicking struct{}
+
+func (panicking) String() string   { return "" }
+func (panicking) Set(string) error { panic("set") }
+
 type failing struct{}
 
 func (failing) String() string   { return "" }

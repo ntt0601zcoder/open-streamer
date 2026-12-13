@@ -47,8 +47,10 @@ func Parse(fs *flag.FlagSet, args []string) error {
 		saved[f.Name] = f.Value
 		f.Value = &recorder{Value: f.Value, name: f.Name, failed: &failed}
 	})
+	// The values are given back however Parse ends, a Set that panics
+	// included.
+	defer fs.VisitAll(func(f *flag.Flag) { f.Value = saved[f.Name] })
 	err := fs.Parse(args)
-	fs.VisitAll(func(f *flag.Flag) { f.Value = saved[f.Name] })
 	switch {
 	case err == nil:
 		return nil
@@ -58,7 +60,9 @@ func Parse(fs *flag.FlagSet, args []string) error {
 		return fmt.Errorf("-%s: %w", failed, ErrValue)
 	}
 	msg := err.Error()
-	if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok && fs.Lookup(name) != nil {
+	// The flag package says this only of a flag fs defines, so name is
+	// one of ours.
+	if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
 		return fmt.Errorf("-%s: %w", name, ErrNoValue)
 	}
 	if strings.HasPrefix(msg, "flag provided but not defined") {

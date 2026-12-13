@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -232,6 +233,39 @@ func TestFileErrorsHoldNoHostPath(t *testing.T) {
 			})
 		}
 	}
+}
+
+// errPass is a pass whose Read fails with err.
+type errPass struct{ err error }
+
+func (p errPass) Read() (Frame, error)   { return Frame{}, p.err }
+func (errPass) Kinds() []media.Kind      { return []media.Kind{media.KindVideo} }
+func (errPass) Stats() map[string]uint64 { return map[string]uint64{} }
+func (errPass) Close() error             { return nil }
+
+// An error a pass's Read returns after the open, such as a read error of
+// the file, shows no path either: the reader names it "the file".
+func TestFileReadErrorHoldsNoHostPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "in.ts")
+	b, err := os.ReadFile(fixturePath("h264_aac.ts"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, b, 0o600))
+	r, err := OpenDev(context.Background(), Input{URL: path}, Env{})
+	require.NoError(t, err)
+	defer r.Close()
+	lr, ok := r.(*loopReader)
+	require.True(t, ok)
+	readErr := &os.PathError{Op: "read", Path: path, Err: syscall.EIO}
+	lr.mu.Lock()
+	_ = lr.cur.Close()
+	lr.cur = errPass{err: readErr}
+	lr.mu.Unlock()
+	_, err = r.Read()
+	require.Error(t, err)
+	assert.Equal(t, "read the file: input/output error", err.Error())
+	assert.ErrorIs(t, err, syscall.EIO, "the cause is kept")
+	assert.NotContains(t, err.Error(), dir)
 }
 
 func TestFileReaderStatsConcurrent(t *testing.T) {

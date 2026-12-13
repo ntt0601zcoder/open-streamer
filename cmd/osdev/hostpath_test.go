@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,11 +28,30 @@ func copyFixture(t *testing.T, dir string) string {
 	return path
 }
 
+// hostDir returns a temp directory whose name a URL escapes ("a b%20c"),
+// and mark, the unique part of its path: every form of the path, escaped
+// or not, holds mark.
+func hostDir(t *testing.T) (dir, mark string) {
+	t.Helper()
+	root := t.TempDir()
+	dir = filepath.Join(root, "a b%20c")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	return dir, filepath.Base(filepath.Dir(root))
+}
+
+// assertNoHostPath asserts that out holds no form of dir, whose mark is
+// mark (hostDir).
+func assertNoHostPath(t *testing.T, out, dir, mark string) {
+	t.Helper()
+	assert.NotContains(t, out, dir)
+	assert.NotContains(t, out, mark)
+}
+
 // No refusal of the command line quotes a path the operator typed: each
 // case puts a temp directory's path where a flag, a value or an argument
 // goes, and the directory appears nowhere in the output.
 func TestOsdevArgsHoldNoHostPath(t *testing.T) {
-	dir := t.TempDir()
+	dir, mark := hostDir(t)
 	path := copyFixture(t, dir)
 	good := "a=" + fixture
 	for name, tc := range map[string]struct {
@@ -45,8 +65,8 @@ func TestOsdevArgsHoldNoHostPath(t *testing.T) {
 		"argument":         {[]string{"-stream", good, path}, "osdev: unexpected argument\n"},
 		"stream no name":   {[]string{"-stream", path}, "osdev: malformed -stream (number 1), want name=URL\n"},
 		"stream path name": {[]string{"-stream", good, "-stream", path + "=x.ts"}, "osdev: malformed -stream (number 2), want name=URL\n"},
-		"file url query":   {[]string{"-stream", "a=file://" + path + "?pace=" + path}, ""},
-		"file url loop":    {[]string{"-loop", "-stream", "a=file://" + path + "?loop=" + path}, ""},
+		"file url query":   {[]string{"-stream", "a=file://" + path + "?pace=" + path}, "osdev: stream a: ingest: parse a file input: invalid pace=\"…\"\n"},
+		"file url loop":    {[]string{"-loop", "-stream", "a=file://" + path + "?loop=" + path}, "osdev: stream a: ingest: parse a file input: invalid loop=\"…\"\n"},
 		"file url host":    {[]string{"-stream", "a=file://h" + path}, ""},
 		"layout":           {[]string{"-layout", path, "-stream", good}, "osdev: -layout: want video and audio, comma-separated\n"},
 		"rtmp play":        {[]string{"-rtmp-play", path, "-stream", good}, "osdev: -rtmp-play: want host:port with a port from 1 to 65535\n"},
@@ -72,6 +92,18 @@ func TestOsdevArgsHoldNoHostPath(t *testing.T) {
 		"thumbnail name":   {[]string{"-stream", good, "-thumbnail", path + "=1"}, ""},
 		"push":             {[]string{"-stream", good, "-rtmp-push", "a=" + path}, ""},
 		"listen":           {[]string{"-listen", path + ":0", "-stream", good}, ""},
+		// An input ParseDev refuses is named by its scheme, never shown:
+		// what follows the scheme may be a path.
+		"vod typo":       {[]string{"-stream", "a=fiel://" + path}, "osdev: stream a: ingest: parse the fiel:// input: the path starts with /: write it from the mount's root\n"},
+		"udp no host":    {[]string{"-stream", "a=udp://" + path}, ""},
+		"udp loop":       {[]string{"-loop", "-stream", "a=udp://" + path}, ""},
+		"srt no host":    {[]string{"-stream", "a=srt://" + path}, "osdev: stream a: ingest: parse the srt:// input: invalid port \"\"\n"},
+		"srt mode":       {[]string{"-stream", "a=srt://h:9000?mode=" + path}, "osdev: stream a: ingest: parse the srt:// input: unsupported mode \"…\"\n"},
+		"rtmp no host":   {[]string{"-stream", "a=rtmp://" + path}, ""},
+		"rtsp no host":   {[]string{"-stream", "a=RTSP://" + path}, ""},
+		"http no host":   {[]string{"-stream", "a=http://" + path}, ""},
+		"copy no host":   {[]string{"-stream", "a=copy://" + path}, "osdev: stream a: ingest: parse the copy:// input: no stream name\n"},
+		"file host path": {[]string{"-stream", "a=file:/" + path}, "osdev: stream a: ingest: parse a file input: file url has host \"…\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -83,8 +115,8 @@ func TestOsdevArgsHoldNoHostPath(t *testing.T) {
 			if tc.want != "" {
 				assert.Equal(t, tc.want, errw.String())
 			}
-			assert.NotContains(t, errw.String(), dir)
-			assert.NotContains(t, out.String(), dir)
+			assertNoHostPath(t, errw.String(), dir, mark)
+			assertNoHostPath(t, out.String(), dir, mark)
 		})
 	}
 }
@@ -165,4 +197,26 @@ func TestOsdevPipelineReportFile(t *testing.T) {
 	var sb strings.Builder
 	src.reportPipeline(&sb, pipeline.Stats{Active: 0})
 	assert.Equal(t, "osdev: stream a: input 0 a file input, switches 0, unmapped 0, drift breaks 0\n", sb.String())
+}
+
+// The line of a stream that stops, and of a transcoder or thumbnailer that
+// stops, shows no file input and no path an os or exec error carries.
+func TestOsdevStoppedLinesHoldNoHostPath(t *testing.T) {
+	dir, mark := hostDir(t)
+	path := filepath.Join(dir, "in.ts")
+	_, openErr := os.Open(filepath.Join(dir, "other.ts"))
+	require.Error(t, openErr)
+	src := &source{name: "a", inputs: []string{"file://" + path + "?loop=1", path}}
+	line := stoppedLine(src, fmt.Errorf("x %s: %w", path, openErr))
+	assert.Equal(t, "osdev: stream a stopped: x a file input: open a file: no such file or directory\n", line)
+	assertNoHostPath(t, line, dir, mark)
+
+	bin := filepath.Join(dir, "ostranscoder")
+	_, execErr := exec.LookPath(bin)
+	require.Error(t, execErr)
+	for _, what := range []string{"transcoder", "thumbnailer"} {
+		line := childStoppedLine("a", what, fmt.Errorf("transcode: run: %w", execErr))
+		assert.Equal(t, "osdev: stream a: "+what+" stopped: transcode: run: exec: \"-ostranscoder\": stat -ostranscoder: no such file or directory\n", line)
+		assertNoHostPath(t, line, dir, mark)
+	}
 }
