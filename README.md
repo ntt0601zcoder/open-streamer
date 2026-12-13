@@ -671,7 +671,7 @@ lock (`TestSiteMatchesLock`). The server embeds console
 | Target | What it does |
 |---|---|
 | `make console-sync VERSION=v2.0.0 SHA256=<hex>` | Downloads the release, checks it against the sha256 copied from the release's `SHA256SUMS`, and replaces `site/` and the lock. Commit both. |
-| `make console-check` | Checks `site/` against the lock and, for a release, the lock against the published tarball (it downloads it). CI's `console-embed` job runs it with `-require-release`, which also fails a lock that is not a release (`dev`, or a prerelease such as `v2.1.0-rc.1`). |
+| `make console-check` | Checks `site/` against the lock and, for a release, the lock against the published tarball (it downloads it). CI's `console-embed` job runs it with `-require-release`, which also fails a lock that is not a release (`dev`, or a version with anything after `vMAJOR.MINOR.PATCH`). A console pre-release passes: its tag has that form. |
 | `make console-dev CONSOLE_DIR=<checkout>` | Installs the `site/` built in a console checkout as version `dev`, to try an unreleased console. Never commit a dev lock. |
 | `make console-smoke CONSOLE_DIR=<checkout>` | Runs the console's Playwright suite against a fresh in-process server, in embedded mode, in the pinned Playwright image (Docker needed). |
 
@@ -2990,6 +2990,200 @@ earlier self is parked, unless their tokens share an `id`
 
 No label holds a path, the name of a refused publish, an address or a
 token.
+
+### Releasing
+
+This is how the server is released once v2 is merged into `main` (PR #53,
+after M6r and M6c).
+Until then `main` holds v1, and the repository has no `release` branch.
+The console repository releases the same way; its README says how.
+
+Versions are `vMAJOR.MINOR.PATCH`, written in the file `VERSION`, and share
+`MAJOR.MINOR` with the console release that `internal/console/console.lock`
+pins; PATCH numbers are independent. There are no release candidates (no
+`-rc.N`): a bad candidate is withdrawn, and the fix is the next PATCH.
+
+1. In a pull request into `main`, edit the file `VERSION`: one line, such
+   as `v2.0.1`. To embed a newer console, pin it in the same pull request:
+
+   ```sh
+   make console-sync VERSION=vA.B.C SHA256=<sha256>
+   ```
+
+   Here `VERSION=` is the console's version, and `<sha256>` is its site
+   tarball's line in the console release's `SHA256SUMS`; the console's
+   release notes end with this command filled in. A console pre-release can
+   be pinned: its tag has the final form and its files are public. A new
+   MINOR is cut in both repositories, the console first: `release-gate`
+   refuses a `VERSION` whose `MAJOR.MINOR` is not the lock's. Merge the pull
+   request when CI passes.
+2. Open a pull request from `main` into `release`, titled `Release vX.Y.Z`.
+   Its check `release-gate` must be green; until it is, `release` refuses
+   the merge. Never click "Update branch" on it: that merges `release` into
+   `main`.
+3. Merge it with "Create a merge commit", the only method `release` allows,
+   and keep the Merge button's message. Work on `main` can go on meanwhile:
+   the release is cut from the merge commit, whatever is merged into `main`
+   during the run.
+4. About 45 to 70 minutes later (the whole CI without `coverage`, then the
+   build of every platform) the Releases page shows `vX.Y.Z` as a
+   pre-release with 37 archives and `SHA256SUMS`. Its notes name the
+   embedded console, what each archive holds, the FFmpeg build and what was
+   tested. It is public from that moment, but "Latest" has not moved. The
+   tag is on the merge commit on `release`, not on `main`.
+5. Try it with the console it embeds. To release it, promote the console
+   first if its release is still a pre-release, then the server: Edit, clear
+   "Set as a pre-release", tick "Set as the latest release", Update. Nothing
+   is rebuilt: the tag, the files and their sha256 stay the same. The
+   promotion starts the `Promoted` workflow, whose job `check` reads the
+   release and writes nothing. It fails with
+   `release: vX.Y.Z is not promoted: it is still a pre-release or a draft`,
+   or, when `vX.Y.Z` is the highest promoted version and Latest still does
+   not name it after about 25 seconds, with
+   `release: vX.Y.Z is promoted but Latest is vA.B.C: edit the release, tick "Set as the latest release", then run this again`
+   (in place of `vA.B.C`, the tag Latest names, `none` or `another tag`).
+   To run it again: Actions → Promoted → Run workflow, with the tag. Given a
+   tag that has no release, or whose release is still a draft (the
+   workflow's token is read-only and sees no drafts), it fails with
+   `release: vX.Y.Z has no release`.
+6. A bad candidate: Delete the release (Delete in the Releases page, or
+   `gh release delete vX.Y.Z --yes`) and **keep the tag**. Fix it on `main`
+   and release the next PATCH. Immutable releases are turned on after the
+   first promoted release; from then on a published pre-release's files are
+   final, and a deleted candidate's number can never be used again on
+   GitHub either.
+
+**Never push a `v*` tag by hand.** The release run makes the tag. A tag
+pushed by hand onto a v1 commit (all of `main` before v2 was merged into it,
+and `3543c62`, the commit `release` starts at) starts v1's release workflow,
+which that commit still carries, and publishes a v1 build as a full release
+and as Latest, with none of these checks. Nothing on GitHub refuses such a
+tag. Before any `git push --tags`, check `git tag -l 'v*'` against
+`git ls-remote --tags origin`.
+
+**`GitHub refused the release`.** When `publish` ends with
+`release: GitHub refused the release (HTTP nnn): nothing is published` and
+nnn is 403 or 404, GitHub refused the release run's own token. It does that
+only for a commit that no branch reaches, and every merge commit of
+`release` is on `release`, so it is not expected here. Nothing was
+published, no tag was made, and the number is free. Use "Re-run failed
+jobs" once; if it is refused again, stop and report it with the run's link.
+Another status, or none, is a failure while creating: see "The upload fails
+half way" below. Look at the Releases page before re-running: if `vX.Y.Z`
+is there as a pre-release, `gh` failed after GitHub published it and the
+message is wrong. "Re-run failed jobs" then ends green with
+`vX.Y.Z is already public: nothing to do`, unless a newer merge has moved
+`release` on: then the re-run stops at `release has moved on`, and the
+Releases page is what counts.
+
+**A run that fails with `tagged at this commit but has no release`.** The
+whole line is
+`release: vX.Y.Z is tagged at this commit but has no release: it was withdrawn or tagged by hand; release the next PATCH`.
+The commit carries the version's tag but no public release: a withdrawn
+candidate, or a tag pushed by hand onto the head of `release`. Nothing is
+published, and while the tag stays no re-run publishes it: a withdrawn
+candidate is never published again. Bump `VERSION` on `main` and release
+the next PATCH.
+
+#### What each archive holds and where it was tested
+
+A release has 37 archives and `SHA256SUMS`: one archive per line of
+`scripts/release/platforms.txt`, named `open-streamer-vX.Y.Z-<platform>.tar.gz`,
+or `.zip` on Windows. Each holds one directory,
+`open-streamer-vX.Y.Z-<platform>/`, with `openstreamer` (`openstreamer.exe`
+on Windows), `LICENSE` and `openstreamer.example.yaml`. Go's `linux/arm`
+is named `linux-armv6`: it is built for ARMv6 and runs on ARMv7 and 32-bit
+ARMv8 too. Check a download with `sha256sum -c --ignore-missing SHA256SUMS`
+in the directory that holds both.
+
+| Platform | Also in the archive | Tested in CI |
+|---|---|---|
+| `linux-amd64` | The transcoder as `transcoder-amd64` built it: `ostranscoder`, the FFmpeg libraries in `lib/`, their licences in `LICENSE-ffmpeg/`, and `LICENSE-dejavu`. It needs glibc 2.39 or later, and `openstreamer` finds it beside itself with no setting. | The whole suite with the race detector, the peers (ffmpeg 6.1 and 8, VLC 3, GStreamer 1.24, MediaMTX), the transcoder's own tests and the console smoke test. The release `openstreamer` is run once (`-version`), and the archive's `ostranscoder` runs from the unpacked archive. |
+| `linux-arm64` | The same, as `transcoder-arm64` built it. | The transcoder's tests natively, and the end-to-end tests of `transcode-e2e-arm64` with the real child. The rest of the suite is not run on arm64, and the release `openstreamer` is cross-compiled and not run. |
+| every other platform | Nothing more. Without the transcoder a stream with renditions or thumbnails cannot run there; passthrough streams can. | Compiled on every pull request (the `vet` job) and in the release run. Never run. |
+
+#### When something goes wrong
+
+Every refusal is a line `release: …` in the failed job's log.
+
+| Situation | What happens, and what to do |
+|---|---|
+| `release-gate` is red on the pull request | Nothing is on `release`. Its line says why, for example `the version is not vMAJOR.MINOR.PATCH`, `the pull request's source is not this repository's main`, `vX.Y.Z is already tagged: bump the version on main`, `vX.Y.Z is not above vA.B.C, the highest version tagged`, `console.lock does not pin a release` or `console.lock pins vA.B.C, which does not share MAJOR.MINOR with vX.Y.Z`. Fix it on `main`; the pull request updates itself. |
+| `ci` fails on a flake | "Re-run failed jobs": the same commit. No tag exists yet. |
+| `ci` fails on a real defect | Fix it on `main`, open a new pull request from `main` into `release`, and merge it. The number is used again: nothing was published. |
+| The upload fails half way | `publish` ends with `GitHub refused the release`, with a status other than 403 or 404, or none. A draft is left, and no tag. "Re-run failed jobs": `publish` deletes the draft and creates the release again. If it ends with `a draft of vX.Y.Z could not be deleted: nothing is published`, re-run it again. |
+| A re-run after the release is public | "Re-run all jobs": `plan` answers `vX.Y.Z is already tagged at this commit: nothing to do`, `ci` and `build` are skipped, and `publish` finds the public release, prints `vX.Y.Z is already public: nothing to do` and writes nothing. A re-run of `publish` alone does the same. |
+| `main` moves on during the run, whatever it changes | Nothing: the release is cut from the merge commit on `release`. |
+| `publish` ends with `GitHub refused the release (HTTP nnn): nothing is published` | See "`GitHub refused the release`" above. |
+| Two merges close together | The second run waits for the first. The first stops at `publish` with `release has moved on from this commit: nothing is published`; the second publishes. |
+| A wrong branch, a squash or a direct commit lands on `release` | `plan` refuses, with `the head of release is not a merge commit of main: merge the pull request with "Create a merge commit"`, `the merged branch is not main` or `release holds content that main does not`; nothing is tagged. Every later merge fails too (`release holds content that main does not`) until `release` is reset: disable the ruleset "release branch", force-push `release` back to the last tagged merge commit (before the first release through this flow, `3543c62`, the commit the branch starts at), and enable the ruleset again. A reset to a tagged commit starts a run that ends green with `nothing to do`; a reset to `3543c62` starts none. |
+| A `v*` tag was pushed by hand | **Onto a v1 commit** (all of `main` before v2 was merged into it, and `3543c62`): v1's release workflow, which that commit carries, publishes a v1 build as a full release and as Latest, with none of these checks. Cancel that run at once; if it published, delete the release and release the next PATCH. **Onto the head of `release`:** `plan` answers `nothing to do`, and `publish` fails with `tagged at this commit but has no release`. **Anywhere else:** `plan` refuses that number for ever (`vX.Y.Z is already tagged: bump the version on main`). In the last two cases, delete the stray tag on GitHub (disable the ruleset "release tags" for that one deletion, then enable it again) and use "Re-run all jobs", or bump past the number. A run that was going while the tag was deleted fails with `vX.Y.Z was tagged when the run began and is not now: re-run all jobs`: do that. |
+| A file is missing after publication | It cannot happen silently: `build` and `publish` both compare the files with the expected list first. If it happens, withdraw the candidate and release the next PATCH. With immutable releases on, GitHub refuses any upload after publication anyway. |
+| A candidate is bad | Delete the release (Delete in the Releases page, or `gh release delete vX.Y.Z --yes`) and **keep the tag**. Fix it on `main` and release the next PATCH. Never move or re-create a tag. Never pass `--cleanup-tag`: the ruleset "release tags" refuses the tag's deletion, so the call deletes the release and then fails. A later re-run of that release's run fails in `publish` with `tagged at this commit but has no release`. Once immutable releases are on, the number is burned on GitHub too: the tag of a deleted immutable release can never be used again. |
+| The server is promoted before the console | Nothing prevents it. Promote the console. |
+| "Latest" did not move on promotion | Edit the release and tick "Set as the latest release". `Promoted` fails with `vX.Y.Z is promoted but Latest is …: edit the release, tick "Set as the latest release", then run this again` after retrying for about 25 seconds; then run it again: Actions → Promoted → Run workflow, with the tag. |
+| The promotion started no `Promoted` run | Actions → Promoted → Run workflow, with the tag. |
+| A hotfix | Fix it on `main`, bump the PATCH, and release. What is half done on `main` ships with it or is reverted first. |
+| An old release run is re-run while a newer run waits | The re-run takes the waiting place and the newer run is cancelled. Do not re-run an old release run while another is queued. If it happened: when no release run is going, use "Re-run all jobs" on the cancelled run. |
+| The merge commit's message holds `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or `[actions skip]` | GitHub starts no Release run: nothing is published, and there is no run to re-run. Keep the Merge button's message. The cure is the next merge into `release`: a new commit on `main`, then a new release pull request. The same markers in the last commit message on `main` stop `release-gate` from running, and a required check that never reports blocks the merge: keep ordinary commit messages on `main` too; the cure is a new commit on `main`. |
+
+Do not draft a release by hand in the Releases page for a version you will
+release: the release run deletes every draft of its tag just before it
+publishes, and a draft published by hand in that second can be deleted with
+it. Edit the notes after publication instead.
+
+#### What the workflows do
+
+`.github/workflows/release.yml` (Release) runs on every push to `release`.
+Runs go one at a time: a running release is never cancelled, a later run
+waits, and a still newer one takes the waiting one's place.
+
+- `plan` runs `scripts/release/plan.sh` on the merge commit, and refuses in
+  seconds a release that must not be cut. When the commit already carries
+  the version's tag, it answers `nothing to do`, and `ci` and `build` are
+  skipped.
+- `ci` runs `ci.yml` on the merge commit, every job but `coverage` (`test`
+  runs the same suite).
+- `build` makes the archives, `SHA256SUMS` and the notes with a read-only
+  token (`scripts/release/build.sh`). It builds `openstreamer` for every
+  platform, stamped with the bare version, and packs the two `ostranscoder`
+  bundles that `ci` built and tested in this run, as they are.
+- `publish`, the one job that may write, checks again what can have changed
+  since `plan`, then creates the tag and the pre-release with one
+  `gh release create` (`scripts/release/publish.sh`). When `plan` answered
+  `nothing to do`, it only checks that the tag has a public release, and
+  fails when it has none.
+
+`.github/workflows/release-gate.yml` runs its job `release-gate`
+(`plan.sh --pr`) on every pull request into `release`, on the pull
+request's test merge commit. A pull request into `release` runs it alone,
+never `ci.yml`, which runs on pull requests into `main` and `rebuild`.
+`.github/workflows/promoted.yml` (Promoted) runs its job `check`
+(`scripts/release/promoted.sh`) when a release is promoted, or by hand with
+a tag. By policy no job edits, promotes or deletes a published release:
+`publish` deletes only the drafts of its own tag, just before it creates,
+and promotion is the user's act.
+
+Actions → Release → Run workflow is a rehearsal: it publishes nothing.
+`plan` checks the version and the console lock, `ci` and `build` run as in
+a release, and `rehearse` says, with a read-only token, what a real run
+would do. Until v2 is in `main`, pick the branch `rebuild` in Run
+workflow's list (`gh workflow run release.yml --ref rebuild`): `main`'s
+Release is v1's.
+
+A development build is never mistaken for a release: `make openstreamer`
+stamps `vX.Y.Z-dev+<commit>` (the first 12 hex digits of HEAD, with
+`.dirty` when the work tree differs), or `vX.Y.Z-dev+unknown` outside a git
+checkout of this repository, and a plain `go build` prints `dev`.
+`openstreamer -version` prints it.
+
+`make test-release` runs the release scripts' tests
+(`scripts/release/*.test.sh`); `make test` runs them too
+(`internal/release`), with the workflows' shape tests and the tests of this
+section. `lib.sh`, `plan.sh`, `publish.sh`, `fake-gh.sh` and `testlib.sh`
+under `scripts/release/` are the console repository's, byte for byte: a
+change is made there first, with `shared.sha256`, and copied here.
+`shared.test.sh` checks the copies on every pull request.
 
 ### Metrics and logs
 

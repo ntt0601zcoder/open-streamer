@@ -1,7 +1,11 @@
-.PHONY: test test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check console-smoke
+.PHONY: test test-release test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check console-smoke
 
 test:
 	go test -race -shuffle=on -count=1 -timeout=20m ./...
+
+# The release scripts' tests (scripts/release/*.test.sh), which make test also runs through internal/release.
+test-release:
+	@for t in scripts/release/*.test.sh; do sh "$$t" || exit 1; done
 
 # test-gosrt runs the tests of the vendored gosrt (third_party/gosrt, its own
 # module, which ./... does not reach). It runs without -race: upstream's
@@ -44,10 +48,18 @@ covercheck:
 fixtures:
 	sh testdata/fixtures/gen.sh
 
-# The server, pure Go, at bin/openstreamer. The version is the tag, or the
-# commit when there is none.
+# The server, pure Go, at bin/openstreamer. A development build prints
+# VERSION's content, "-dev+", the commit, and ".dirty" when the tree differs;
+# "unknown" instead of the commit outside a git checkout of this repository
+# (a tarball). Only the release workflow stamps the bare version.
 openstreamer:
-	go build -ldflags "-X main.version=$(shell git describe --tags --always --dirty)" -o bin/openstreamer ./cmd/openstreamer
+	@v=$$(cat VERSION) || exit 1; \
+	c=unknown; \
+	if [ "$$(git rev-parse --show-toplevel 2>/dev/null)" = "$(CURDIR)" ]; then \
+		c=$$(git rev-parse --short=12 HEAD 2>/dev/null) || c=unknown; \
+	fi; \
+	if [ "$$c" != unknown ] && ! git diff --quiet HEAD; then c=$$c.dirty; fi; \
+	go build -ldflags "-X main.version=$$v-dev+$$c" -o bin/openstreamer ./cmd/openstreamer
 
 # The embedded console (internal/console, R-CN2). The build itself never
 # fetches it: site/ and console.lock are committed, and these targets are
