@@ -1,6 +1,7 @@
 package release
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -780,9 +781,66 @@ func TestNoSecretInTheOpen(t *testing.T) {
 	}
 }
 
+// coverageIf is the condition of ci.yml's coverage job: skipped in a release run.
+const coverageIf = "${{ !inputs.release }}"
+
+// transcoderJobs are ci.yml's jobs whose artifacts a release publishes.
+var transcoderJobs = []string{"transcoder-amd64", "transcoder-arm64"}
+
+// ciCoverageErrors judges ci.yml's jobs, decoded: only coverage has a job-level if, exactly coverageIf; no job needs
+// coverage (as a name or in a list), since it would be skipped with it in a release run; and no step of a transcoder
+// job has an if naming github.event_name or inputs, since a release run would skip that step (the bundle the release
+// publishes) where a pull request runs it.
+func ciCoverageErrors(doc map[string]any) []string {
+	var errs []string
+	jobs := asMap(doc["jobs"])
+	if _, ok := jobs["coverage"]; !ok {
+		errs = append(errs, "ci.yml has no job coverage")
+	}
+	for _, name := range slices.Sorted(maps.Keys(jobs)) {
+		j := asMap(jobs[name])
+		cond, has := j["if"]
+		switch {
+		case name == "coverage" && cond != coverageIf:
+			errs = append(errs, fmt.Sprintf("ci.yml coverage's if is %#v, want %q", cond, coverageIf))
+		case name != "coverage" && has:
+			errs = append(errs, fmt.Sprintf("ci.yml job %s has an if: %#v", name, cond))
+		}
+		var needs []any
+		switch n := j["needs"].(type) {
+		case nil:
+		case string:
+			needs = []any{n}
+		case []any:
+			needs = n
+		default:
+			errs = append(errs, fmt.Sprintf("ci.yml job %s's needs is not a name or a list: %#v", name, n))
+		}
+		if slices.Contains(needs, any("coverage")) {
+			errs = append(errs, "ci.yml job "+name+" needs coverage")
+		}
+	}
+	for _, name := range transcoderJobs {
+		j := asMap(jobs[name])
+		if j == nil {
+			errs = append(errs, "ci.yml has no job "+name)
+			continue
+		}
+		list, _ := j["steps"].([]any)
+		for i, st := range list {
+			cond, has := asMap(st)["if"]
+			c := fmt.Sprint(cond)
+			if has && (strings.Contains(c, "event_name") || strings.Contains(c, "inputs")) {
+				errs = append(errs, fmt.Sprintf("ci.yml job %s step %d has an if naming the event or inputs: %q", name, i, c))
+			}
+		}
+	}
+	return errs
+}
+
 // TestReleaseRunsCIWithoutCoverage: release.yml's ci job uses ./.github/workflows/ci.yml with {release: true} and
 // if "needs.plan.outputs.todo == 'true'"; ci.yml's on.workflow_call.inputs.release is {type: boolean, default: false};
-// ci.yml's coverage job has if "${{ !inputs.release }}"; no other job's if mentions inputs.
+// ci.yml passes ciCoverageErrors, and so does each fixture below that keeps the rule, while each that breaks it fails.
 func TestReleaseRunsCIWithoutCoverage(t *testing.T) {
 	w := loadWorkflow(t, "release.yml")
 	equal(t, "release.yml ci", w.job(t, "ci"), map[string]any{
@@ -804,17 +862,71 @@ func TestReleaseRunsCIWithoutCoverage(t *testing.T) {
 	}
 	delete(rel, "description")
 	equal(t, "ci.yml input release", rel, map[string]any{"type": "boolean", "default": false})
-	for name, j := range ci.jobs(t) {
-		cond, _ := asMap(j)["if"].(string)
-		if name == "coverage" {
-			equal(t, "ci.yml coverage if", asMap(j)["if"], "${{ !inputs.release }}")
-			continue
-		}
-		if strings.Contains(cond, "inputs") {
-			t.Errorf("ci.yml job %s's if mentions inputs: %q", name, cond)
+	if errs := ciCoverageErrors(ci.doc); len(errs) != 0 {
+		t.Errorf("ci.yml:\n%s", strings.Join(errs, "\n"))
+	}
+
+	// Fixtures: a fresh copy of ci.yml with one job changed by edit. The steps they edit must exist.
+	for _, st := range [][2]string{
+		{"transcoder-amd64", "Tar the bundle"}, {"transcoder-arm64", "Tar the bundle"}, {"transcoder-arm64", "Bundle ostranscoder"},
+	} {
+		if stepNamed(ci.jobs(t), st[0], st[1]) == nil {
+			t.Fatalf("ci.yml job %s has no step %q", st[0], st[1])
 		}
 	}
-	ci.job(t, "coverage")
+	for _, c := range []struct {
+		name string
+		edit func(jobs map[string]any)
+		ok   bool
+	}{
+		{"as-is", func(map[string]any) {}, true},
+		{"needs-transcoder-list", func(j map[string]any) { asMap(j["test"])["needs"] = []any{"transcoder-amd64", "vet"} }, true},
+		{"step-if-always", func(j map[string]any) { stepNamed(j, "transcoder-amd64", "Tar the bundle")["if"] = "always()" }, true},
+		{"test-if-event", func(j map[string]any) { asMap(j["test"])["if"] = "github.event_name == 'pull_request'" }, false},
+		{"test-if-true", func(j map[string]any) { asMap(j["test"])["if"] = true }, false},
+		{"transcoder-if", func(j map[string]any) { asMap(j["transcoder-arm64"])["if"] = "${{ always() }}" }, false},
+		{"coverage-if-other", func(j map[string]any) { asMap(j["coverage"])["if"] = "${{ inputs.release != true }}" }, false},
+		{"coverage-no-if", func(j map[string]any) { delete(asMap(j["coverage"]), "if") }, false},
+		{"coverage-missing", func(j map[string]any) { delete(j, "coverage") }, false},
+		{"needs-coverage", func(j map[string]any) { asMap(j["test"])["needs"] = "coverage" }, false},
+		{"needs-coverage-list", func(j map[string]any) {
+			asMap(j["test"])["needs"] = []any{"transcoder-amd64", "coverage"}
+		}, false},
+		{"needs-map", func(j map[string]any) { asMap(j["test"])["needs"] = map[string]any{"coverage": nil} }, false},
+		{"step-if-event", func(j map[string]any) {
+			stepNamed(j, "transcoder-amd64", "Tar the bundle")["if"] = "github.event_name == 'pull_request'"
+		}, false},
+		{"step-if-event-arm64", func(j map[string]any) {
+			stepNamed(j, "transcoder-arm64", "Tar the bundle")["if"] = "${{ github.event_name != 'workflow_call' }}"
+		}, false},
+		{"step-if-inputs", func(j map[string]any) {
+			stepNamed(j, "transcoder-arm64", "Bundle ostranscoder")["if"] = "${{ !inputs.release }}"
+		}, false},
+		{"transcoder-missing", func(j map[string]any) { delete(j, "transcoder-arm64") }, false},
+	} {
+		t.Run("fixture/"+c.name, func(t *testing.T) {
+			doc := parseWorkflow(t, "ci.yml", ci.text).doc
+			c.edit(asMap(doc["jobs"]))
+			errs := ciCoverageErrors(doc)
+			if c.ok && len(errs) != 0 {
+				t.Errorf("refused:\n%s", strings.Join(errs, "\n"))
+			}
+			if !c.ok && len(errs) == 0 {
+				t.Error("accepted")
+			}
+		})
+	}
+}
+
+// stepNamed is the step of jobs[job] named name, or nil when there is none.
+func stepNamed(jobs map[string]any, job, name string) map[string]any {
+	list, _ := asMap(jobs[job])["steps"].([]any)
+	for _, st := range list {
+		if m := asMap(st); m != nil && m["name"] == name {
+			return m
+		}
+	}
+	return nil
 }
 
 // TestCIStillRunsOnPullRequests: ci.yml's on.pull_request.branches holds main.
