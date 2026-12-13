@@ -3482,6 +3482,29 @@ Items accepted for later, not yet placed in a milestone:
   `TestShotsFromAudioOnlyChild`'s respawn row (M4c, `internal/transcode`)
   compares two paced runs, so it is a flake risk under load; it has not failed
   yet.
+- ~~**`TestStreamResyncAfterLoss` flake** (`internal/output/tsstream`, from
+  M3b3): under load it now and then found one resync where it expects at
+  least two ("1 is not greater than or equal to 2", once 0, sometimes with
+  `DroppedEarlyAudio` 0); it passed alone.~~ (Done on
+  `fix/flake-resync-after-loss`: a test defect, not a product one, and not
+  from the PCR-only resume of `fix/pcr-audio-only`. The test paced its
+  writes by waiting until the sink had written nothing for 20 ms of
+  wallclock, which is not "the stream has caught up": before the first write
+  the sink counted as idle at once, and a stream goroutine descheduled for
+  more than 20 ms looked idle too. With a temporary marker (not committed),
+  every failing run showed the stream making no progress across the paced
+  stretch between the two bursts (no byte written from the first burst to
+  the second, or none at all before the end), so the hub stayed in skip mode
+  and reported both bursts as one `Lost`, or none before `Close`; passing
+  runs wrote between the bursts. The test now runs in lockstep: after every
+  frame outside a burst it waits until the sink has written all the stream
+  was delivered (the hub's `Delivered` counter and the resync rules give
+  the exact count), and a burst fills the queue only once the stream is
+  blocked in the stalled `Write`; it asserts exactly two resyncs and the
+  exact frame and early-audio counts. Under a whole-tree `-race` run plus
+  10 CPU burners on 8 cores, alternated runs failed 11 of 100 before and 0
+  of 100 after, with 60 of 60 more after under the `-race` load alone and
+  40 of 40 on go1.26.12.)
 - ~~**`TestAutopublishProtocols` flake** (`internal/e2e`, from M6.5): one
   RTSP row (cams-rtmp, cams-rtmps or cams-rtsp-udp) fails `probeAV`: ffmpeg
   6.1's ffprobe reports "Invalid data found when processing input" 0.8 to
