@@ -265,6 +265,21 @@ archives v2.0.1 "$T/nosuch" "$T/d5"
 want stage-missing 1 '' 'release: the stage is not a directory'
 check refused-writes-nothing-2 "$([ ! -e "$T/d5" ] && echo 0 || echo 1)" "DIST was made"
 
+# A DIST that cannot be written: rm -f of a missing archive succeeds there,
+# so gzip's redirection is the first to fail, and the shell's message for
+# it (it names the path) is not shown. build.sh refuses such an OUT/dist
+# first; archives.sh is its own entry point.
+stage3
+mkdir -p "$T/d6"
+chmod 0500 "$T/d6"
+if [ -w "$T/d6" ]; then
+	ok 'archives-dist-unwritable (skipped: root writes to a 0500 directory)'
+else
+	archives v2.0.1 "$T/stage" "$T/d6"
+	want archives-dist-unwritable 1 '' 'release: the archive of darwin-arm64 cannot be written'
+fi
+chmod 0700 "$T/d6"
+
 stage3
 archives v2.0 "$T/stage" "$T/d5"
 want archives-bad-tag 1 '' "$F1"
