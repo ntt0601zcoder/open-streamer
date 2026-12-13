@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif" font-size="13" fill="#1d2328">
+  <title id="title">How a stream flows through Open Streamer</title>
+  <desc id="desc">Inputs feed the pipeline, which fails over between them. The Clock gives the frames stream time and epochs, and writes them to the source hub. Without a ladder the outputs read the source hub. With a ladder the transcoder process reads it and writes one hub per rendition and the presentation hub, which the outputs read. A supervisor owns all of this for one stream. Below it, the API and a reload change the config file, and the manager runs one supervisor per stream.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#3d474f"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="538" rx="12" fill="#fbfaf7" stroke="#d9d4ca"/>
+
+  <rect x="190" y="40" width="758" height="350" rx="10" fill="none" stroke="#8a949c" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="206" y="62" font-weight="600">Stream supervisor</text>
+  <text x="206" y="80" fill="#5b6770">One goroutine per stream. It builds the parts below, edits them, and rebuilds them.</text>
+
+  <rect x="20" y="150" width="156" height="160" rx="8" fill="#ffffff" stroke="#5b6770"/>
+  <text x="98" y="174" text-anchor="middle" font-weight="600">Inputs</text>
+  <text x="98" y="192" text-anchor="middle" fill="#5b6770">by priority</text>
+  <text x="34" y="218">RTMP, RTSP, SRT</text>
+  <text x="34" y="236">UDP, HLS, HTTP-TS</text>
+  <text x="34" y="254">VOD files</text>
+  <text x="34" y="272">copy://</text>
+  <text x="34" y="290">publish://</text>
+
+  <rect x="200" y="196" width="124" height="68" rx="8" fill="#e6f4f2" stroke="#1f7a73"/>
+  <text x="262" y="224" text-anchor="middle" font-weight="600">Pipeline</text>
+  <text x="262" y="244" text-anchor="middle" fill="#5b6770">readers, failover</text>
+
+  <rect x="346" y="196" width="136" height="68" rx="8" fill="#e6f4f2" stroke="#1f7a73"/>
+  <text x="414" y="224" text-anchor="middle" font-weight="600">Clock</text>
+  <text x="414" y="244" text-anchor="middle" fill="#5b6770">stream time, epochs</text>
+
+  <rect x="504" y="196" width="112" height="68" rx="8" fill="#e6f4f2" stroke="#1f7a73"/>
+  <text x="560" y="224" text-anchor="middle" font-weight="600">Source hub</text>
+  <text x="560" y="244" text-anchor="middle" fill="#5b6770">never blocks</text>
+
+  <rect x="642" y="96" width="164" height="76" rx="8" fill="#fbefdc" stroke="#a86a12"/>
+  <text x="724" y="120" text-anchor="middle" font-weight="600">Transcoder</text>
+  <text x="724" y="140" text-anchor="middle" fill="#5b6770">ostranscoder process</text>
+  <text x="724" y="158" text-anchor="middle" fill="#5b6770">decode once, encode N</text>
+
+  <rect x="642" y="196" width="164" height="68" rx="8" fill="#e6f4f2" stroke="#1f7a73"/>
+  <text x="724" y="220" text-anchor="middle" font-weight="600">Rendition hubs</text>
+  <text x="724" y="240" text-anchor="middle" fill="#5b6770">one per rendition,</text>
+  <text x="724" y="256" text-anchor="middle" fill="#5b6770">and the presentation</text>
+
+  <rect x="826" y="96" width="112" height="250" rx="8" fill="#ffffff" stroke="#5b6770"/>
+  <text x="882" y="120" text-anchor="middle" font-weight="600">Outputs</text>
+  <text x="838" y="148">HLS, DASH</text>
+  <text x="838" y="166" fill="#5b6770">and the DVR</text>
+  <text x="838" y="194">HTTP-TS</text>
+  <text x="838" y="222">RTMP play</text>
+  <text x="838" y="250">RTSP play</text>
+  <text x="838" y="278">SRT</text>
+  <text x="838" y="306">RTMP push</text>
+
+  <path d="M176 230H198" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M324 230H344" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M482 230H502" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M616 212L640 150" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M724 172V194" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M806 230H824" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M560 264V320H824" stroke="#3d474f" stroke-width="1.5" fill="none" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <text x="818" y="340" text-anchor="end" fill="#5b6770">without a ladder, the outputs read the source hub</text>
+  <text x="630" y="114" text-anchor="end" fill="#5b6770">with a ladder</text>
+
+  <rect x="212" y="430" width="150" height="76" rx="8" fill="#ffffff" stroke="#5b6770"/>
+  <text x="287" y="458" text-anchor="middle" font-weight="600">API</text>
+  <text x="287" y="478" text-anchor="middle" fill="#5b6770">writes, reloads</text>
+
+  <rect x="410" y="430" width="150" height="76" rx="8" fill="#ffffff" stroke="#5b6770"/>
+  <text x="485" y="458" text-anchor="middle" font-weight="600">Config file</text>
+  <text x="485" y="478" text-anchor="middle" fill="#5b6770">one YAML file</text>
+
+  <rect x="608" y="430" width="176" height="76" rx="8" fill="#ffffff" stroke="#5b6770"/>
+  <text x="696" y="458" text-anchor="middle" font-weight="600">Manager</text>
+  <text x="696" y="478" text-anchor="middle" fill="#5b6770">judges each edit, runs</text>
+  <text x="696" y="494" text-anchor="middle" fill="#5b6770">one supervisor per stream</text>
+
+  <path d="M362 468H408" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M560 468H606" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M696 430V392" stroke="#3d474f" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <text x="704" y="416" fill="#5b6770">starts, edits, stops</text>
+</svg>
