@@ -108,7 +108,7 @@ The tests that open an NVENC encoder are opt-in, so that a plain `make test` nev
 | Variable | What it does |
 |---|---|
 | `OS_CONSOLE_SMOKE` | A checkout of the console, for `TestConsoleSmoke`. `make console-smoke` sets it. Unset, the test skips. |
-| `OS_CONSOLE_SMOKE_SITE` | A built `site/` of the console, served in place of the embedded one. `make console-smoke` sets it when `console.lock` pins no release. |
+| `OS_CONSOLE_SMOKE_SITE` | A built `site/` of the console, served in place of the embedded one. `make console-smoke` sets it when `console.lock` pins no release, or a prerelease. |
 
 ### Other variables
 
@@ -126,7 +126,7 @@ Some tests set variables for child processes of their own, and you never set the
 `internal/e2e` holds the tests that run whole streams and whole servers, often against real peers.
 Its files and tests are named by the feature they test, such as `transcode_test.go` and `TestTranscodeMatrix`, never by a milestone.
 Shared helpers live in files whose names start with `helpers_`, such as `helpers_server_test.go`.
-`TestNamingFiles`, `TestNamingNoMilestoneIdentifiers` and `TestNamingRefsExist` enforce this: they refuse a milestone name in a file or an identifier, and a test name cited in a script, a workflow or a page that no test has.
+`TestNamingFiles`, `TestNamingNoMilestoneIdentifiers` and `TestNamingRefsExist` enforce this: they refuse a milestone name in a file or an identifier, a GOOS or GOARCH suffix or a build line other than `unix`/`!unix`, and a test name in a workflow, the `Makefile` or a script that is neither a test nor the prefix of one.
 
 Most of them run in `make test` and in CI's `test` job, and skip a peer they cannot find.
 The ones that need the real transcoder on `arm64` are listed by name in `ci.yml`, in the `E2E_TESTS` variable of the `transcode-e2e-arm64` job.
@@ -144,7 +144,7 @@ Each job uses Go at the version of `go.mod`.
 | `lint` | `golangci-lint` v2.14.0. |
 | `build-no-node` | In an image with Go and nothing else, no Node and no npm: the server builds, and the tests of `internal/console`, `internal/docsite` and `docs` pass. |
 | `docs-offline` | `make docs-offline`: the site builds with no network. |
-| `console-embed` | The embedded console matches `console.lock`, and the lock pins a release whose published archive matches both. |
+| `console-embed` | The embedded console matches `console.lock`, and the lock pins a release (no prerelease) whose published archive matches both. |
 | `console-smoke` | `make console-smoke`, with the console checked out at the version that `console.lock` pins. |
 | `gosrt` | The tests of the vendored gosrt. |
 | `transcoder-amd64` | Builds `ostranscoder` with the pinned FFmpeg 8.1 on Ubuntu 24.04, vets, lints and tests the cgo packages, and checks that the bundle runs `-version` from another directory. It uploads the bundle for the next jobs. |

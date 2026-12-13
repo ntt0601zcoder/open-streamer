@@ -248,7 +248,7 @@ usage: osconsolesync [-root dir] -version V -sha256 H
 | `-version` | A release, `vMAJOR.MINOR.PATCH` with an optional prerelease | None | Downloads that release of the console. It needs `-sha256`. |
 | `-sha256` | 64 hexadecimal digits | None | The tarball's digest, copied from the release's `SHA256SUMS`. The tool checks the download against it before it writes anything. |
 | `-check` | None | Off | Checks that `site/` matches the lock, and for a release lock that the release's tarball matches both. |
-| `-require-release` | None | Off | With `-check`: fails unless the lock pins a release. |
+| `-require-release` | None | Off | With `-check`: fails unless the lock pins a release with no prerelease suffix, `vMAJOR.MINOR.PATCH`. A `dev` lock or an rc lock such as `v2.1.0-rc.1` fails. |
 | `-from-dir` | A directory | None | Installs the `site/` that a console checkout built there, as version `dev`. |
 | `-root` | A directory | `.` | The repository's root. |
 | `-base-url` | An `http` or `https` URL | The console's GitHub releases | Where the releases are downloaded from. It is for the tool's tests, and its usage text leaves it out. |

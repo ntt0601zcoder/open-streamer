@@ -727,6 +727,7 @@ Responses show the names, and `xxxxx` for each value. The mask written back keep
 
 How long one open of the input may take to deliver its first frame, in seconds, from 0 to 300. `0` is the default.
 A change reconnects nothing: it counts from the input's next open.
+An RTMP input (pull, listen or `publish://`) holds a session's first second of frames before it hands them on. They count as delivered, so a short `timeout_sec` does not fail an RTMP input that is sending; one that stops inside that second fails one stall limit after its last frame.
 
 - **Type:** integer
 - **Default:** `10`

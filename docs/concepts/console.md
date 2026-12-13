@@ -120,7 +120,7 @@ A newer console reaches the server only through a new pin, made with the Make ta
 | `make console-dev CONSOLE_DIR=../open-streamer-console` | Installs the `site/` built in a checkout of the console as version `dev`, to try a console that is not released. A `dev` lock is never committed. |
 | `make console-smoke` | Runs the console's browser tests against a fresh server that serves the embedded site, in Docker. |
 
-CI checks the pin on every change: its `console-embed` job refuses a lock that is not a release, and its `console-smoke` job runs the console's browser tests against the embedded site.
+CI checks the pin on every change: its `console-embed` job refuses a lock that is not a release, `dev` or a prerelease included, and its `console-smoke` job runs the console's browser tests against the embedded site.
 
 ## See also
 
