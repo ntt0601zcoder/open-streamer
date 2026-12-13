@@ -3474,14 +3474,30 @@ Items accepted for later, not yet placed in a milestone:
   input). Reproduced with an ffmpeg-made playlist carrying one
   `EXT-X-DISCONTINUITY` (VLC 3.0.20), so it is a VLC defect, not ours. The
   docs should recommend HLS TS for VLC 3 users.
-- **PCR during audio-only stretches (`internal/ts/mux.go`). High priority for
+- ~~**PCR during audio-only stretches (`internal/ts/mux.go`). High priority for
   SRT, before the M7 soak** (ruling R-F2). The PCR PID is the first video
   track and the muxer sends PCR only on that PID's frames, so while video is
   absent (an A/V to audio-only failover) the TS carries no PCR, where
   ISO/IEC 13818-1 wants one at least every 100 ms. VLC plays through it
   (M3b3 Task 7 audio-only-stretch rows); broadcast IRDs may lose lock. Fix: move the PCR
   PID to a live track, or send PCR-only adaptation-field packets on the PCR
-  PID while its track is silent; add a conform PCR-interval rule.
+  PID while its track is silent; add a conform PCR-interval rule.~~ (Done on
+  `fix/pcr-audio-only`: PCR-only packets on the unchanged PCR PID carry the
+  PCR forward by the flowing tracks' elapsed DTS, PCRs never decrease within
+  a time base and come at most 100 ms apart while frames up to 60 ms apart
+  flow, and conform's `ts-pcr-interval` judges the HTTP-TS and SRT streams
+  it reads, not HLS TS segments, between PCRs and from PCR to PES. Without a
+  clock, audio written D behind the video holds the PCR for about D when
+  the video stops.)
+- **PAT and PMT during a silent PCR PID track** (`internal/ts/mux.go`,
+  found in the R-F2 review). Tables are written only before PCR PID frames
+  (on video keyframes, or every 100 ms when the PCR PID is audio), so an A/V
+  output whose video is silent (an audio-only stretch) carries no PAT or PMT
+  until the video comes back. Nothing is affected today: HTTP-TS and SRT
+  start each viewer's output with tables, and HLS each segment. An output
+  that shares one TS among receivers who join at any time (UDP, multicast,
+  an SRT push) would need it. Fix: let a PCR-only packet bring tables when
+  the PCR PID's track has been silent for a while, then every 100 ms.
 
 - **In-band SPS/PPS in the fMP4 video track** (`avc3`/`hev1`, or the
   parameter sets repeated in keyframe samples), so that decoders which ignore
