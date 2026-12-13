@@ -1102,8 +1102,8 @@ const markTol = 40
 // 90 kHz ticks.
 const shotStep = 2 * media.ClockRate
 
-// pictureLadder is the ladder of the M4c watermark scenarios: baseLadder's three
-// encoded rungs, each with Encoder set, and no copy rung, since a
+// pictureLadder is the ladder of the M4c watermark scenarios: baseLadder's
+// three encoded rungs, each with Encoder set, and no copy rung, since a
 // watermarked ladder may not copy its video (ruling R-C5).
 func pictureLadder(binary, encoder string) transcode.Options {
 	return transcode.Options{

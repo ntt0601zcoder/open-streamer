@@ -727,9 +727,10 @@ func (m *harness) readSession(out stream.Output, served string, d time.Duration)
 }
 
 // avEpochs requires a capture without an error and without a violation that
-// holds video and audio frames, and returns the number of capture epochs it holds. (A segmented read ends when one
-// playlist has its span, and the audio playlist of an fMP4 master can be a
-// segment ahead of the video's, so the count is over every track.)
+// holds video and audio frames, and returns the number of capture epochs it
+// holds. (A segmented read ends when one playlist has its span, and the audio
+// playlist of an fMP4 master can be a segment ahead of the video's, so the
+// count is over every track.)
 func avEpochs(t *testing.T, what string, c conform.Capture, err error) int {
 	t.Helper()
 	require.NoError(t, err, what)
@@ -1458,8 +1459,8 @@ const (
 	srvHold = 3 * time.Second
 )
 
-// serverWithTranscoder starts a server with the transcoder bin, an assets directory
-// next to its config file when assets is set, and opt.
+// serverWithTranscoder starts a server with the transcoder bin, an assets
+// directory next to its config file when assets is set, and opt.
 func serverWithTranscoder(t *testing.T, bin string, assets bool, opt server.Options) (m *harness, assetsDir string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -1700,10 +1701,10 @@ type tlsHarness struct {
 	client, api *http.Client
 }
 
-// startTLSServer is serverWithStreams with server.tls (a tlstest leaf for 127.0.0.1 and
-// localhost), a tls_listen beside each of the four listeners that can have
-// one, an assets directory, the test CA as the roots of the streams' TLS
-// clients, and a certificate poll of srvPoll.
+// startTLSServer is serverWithStreams with server.tls (a tlstest leaf for
+// 127.0.0.1 and localhost), a tls_listen beside each of the four listeners that
+// can have one, an assets directory, the test CA as the roots of the streams'
+// TLS clients, and a certificate poll of srvPoll.
 func startTLSServer(t *testing.T, streams string) *tlsHarness {
 	t.Helper()
 	return tlsServerEdit(t, streams, nil)

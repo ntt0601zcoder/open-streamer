@@ -424,10 +424,10 @@ var consoleSkip = map[string]bool{
 	"test-results": true, "playwright-report": true, "coverage": true,
 }
 
-// consoleCopy copies the checkout src into dst, which it makes: the
-// directories and regular files, without consoleSkip's entries at its root
-// and without links. The container's npm ci and test run write into the copy, never
-// into the checkout.
+// consoleCopy copies the checkout src into dst, which it makes: the directories
+// and regular files, without consoleSkip's entries at its root and without
+// links. The container's npm ci and test run write into the copy, never into
+// the checkout.
 func consoleCopy(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

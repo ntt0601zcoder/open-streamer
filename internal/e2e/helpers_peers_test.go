@@ -761,10 +761,10 @@ func vlcLogLines(log string, words ...string) []string {
 	return out
 }
 
-// VLC's live-start clock reset and the decoder error pair that may follow
-// it on an adaptive output, HLS or DASH (ruling R-T1c), as VLC 3.0.20 logs
-// them after the "[<object>] " prefix. The reset is the PCR line, then the reset
-// line; the decoder may log its first picture before the pair.
+// VLC's live-start clock reset and the decoder error pair that may follow it on
+// an adaptive output, HLS or DASH (ruling R-T1c), as VLC 3.0.20 logs them after
+// the "[<object>] " prefix. The reset is the PCR line, then the reset line; the
+// decoder may log its first picture before the pair.
 const (
 	vlcPCRLate      = "main input error: ES_OUT_SET_(GROUP_)PCR  is called too late (pts_delay increased to "
 	vlcPCRReset     = "main input debug: ES_OUT_RESET_PCR called"

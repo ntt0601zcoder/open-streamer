@@ -1016,8 +1016,8 @@ ffmpeg's RTMP listener and by MediaMTX; for the RTMP play output and the
 push-out, `osconform`/`ReadRTMP` passes the steady-state, epoch-change,
 slow-consumer and B-frame scenarios and ffprobe reads it; publishers and
 players share one port without exposing publish keys. The scenarios of
-`rtmp_output_test.go` in `internal/e2e` prove them, with `TestServerPlayFFmpeg` and
-`TestPublishFFmpegListener`/`TestPublishMediaMTX` (`pkg/rtmp`) and
+`rtmp_output_test.go` in `internal/e2e` prove them, with `TestServerPlayFFmpeg`
+and `TestPublishFFmpegListener`/`TestPublishMediaMTX` (`pkg/rtmp`) and
 `TestPushFFmpegListener` (`internal/output/rtmppush`) for the exchanges with
 each peer. `ReadRTMP` reads only our own output; what passed through MediaMTX
 is read back with our RTMP and RTSP inputs and checked as frames (MediaMTX's
@@ -1043,10 +1043,10 @@ checked in M3b3 for every output): ffmpeg/ffprobe (over TCP and UDP) and
 MediaMTX (as a puller) play our RTSP output for H.264+AAC and H.265+AAC; for
 the RTSP play output, `osconform`/`ReadRTSP` passes the steady-state,
 epoch-change, slow-consumer and B-frame scenarios and ffprobe reads it. The
-scenarios of `rtsp_output_test.go` in `internal/e2e` prove them (our RTSP pull input reads
-the output with no A/V correction and no offset jump; MediaMTX pulls it on
-demand, over TCP, from port 19362 in CI's host-network RTSP MediaMTX), with
-`TestServerFFprobeTCP`/`TestServerFFprobeUDP` (`pkg/rtsp`) and
+scenarios of `rtsp_output_test.go` in `internal/e2e` prove them (our RTSP pull
+input reads the output with no A/V correction and no offset jump; MediaMTX pulls
+it on demand, over TCP, from port 19362 in CI's host-network RTSP MediaMTX),
+with `TestServerFFprobeTCP`/`TestServerFFprobeUDP` (`pkg/rtsp`) and
 `TestPlayFFmpegDecodes` (`internal/output/rtspplay`) for the exchanges with
 each peer. Over TCP a player that falls behind loses hub frames, not RTP
 packets (dropped frames consume no sequence numbers), so `TestRTSPPlaySlowConsumer`
@@ -1081,9 +1081,9 @@ and ffprobe under the steady-state, epoch-change, slow-consumer (defined per
 output: a slow packager subscriber for segment outputs, hub loss from a slow
 writer for streaming ones) and B-frame scenarios. CMAF HLS renditions keep
 equal media sequence numbers and discontinuity counts at every refresh, across
-a video-only stretch and across window eviction. The scenarios of `outputs_test.go`
-(`TestOutputsMatrix` among them), `hls_dash_test.go` and `srt_test.go` in
-`internal/e2e` prove them (`TestOutputsMediaMTXPull` pulls from
+a video-only stretch and across window eviction. The scenarios of
+`outputs_test.go` (`TestOutputsMatrix` among them), `hls_dash_test.go` and
+`srt_test.go` in `internal/e2e` prove them (`TestOutputsMediaMTXPull` pulls from
 ports 19363 for SRT and 19364 for HTTP in CI's host-network MediaMTX), with
 `TestStreamResyncAfterLoss` (`internal/output/tsstream`),
 `TestHLSPerSegmentEntries` and `TestHLSGapEviction` (`internal/output/live`),
@@ -1209,8 +1209,9 @@ violation, every frame in order with its key flag, DTS equal to PTS); every
 other cell uses ffprobe. The recorded evidence is the body of
 `dist/nvenc-report/report.md` from the clean-tree run at 9f13022 (Task 11's
 last commit; the same tree was cherry-picked as 219414a), below, with its
-level-two headings set in bold and its test names as renamed in M6t. The same target passed again, 16 of 16 with
-sessions 0, 3 and 0, at a629ae8 when M4c closed.
+level-two headings set in bold and its test names as renamed in M6t. The same
+target passed again, 16 of 16 with sessions 0, 3 and 0, at a629ae8 when M4c
+closed.
 
 - Date: 2026-11-25T14:55:56Z
 - GPU: NVIDIA GeForce GTX 1650, 595.99.02, 4096 MiB
@@ -3125,7 +3126,8 @@ M2 is split in three parts:
 M2a's exit criteria are the M2 row's, for its inputs: each, fed by ffmpeg,
 produces violation-free frames; failover is exactly one epoch change; a PMT
 change is one epoch change; an H.264 open-GOP feed starts video at its first
-recovery point. The scenarios of `ts_inputs_test.go` and `failover_test.go` in `internal/e2e` prove them.
+recovery point. The scenarios of `ts_inputs_test.go` and `failover_test.go` in
+`internal/e2e` prove them.
 
 HE-AAC in the TS muxer's ADTS writer was deferred from M3a to M2b, then
 done in M2a, whose fMP4 HLS pull is the first HE-AAC input.
@@ -3152,10 +3154,10 @@ we pull from ffmpeg and from MediaMTX); each RTMP input fed by them produces
 violation-free frames; failover between an RTMP input and an M2a input is
 exactly one epoch change; H.265 over enhanced RTMP works end to end with an
 independent writer (an ffmpeg-made enhanced-FLV fixture, and MediaMTX). The
-scenarios of `rtmp_input_test.go` and `failover_test.go` in `internal/e2e` prove them, with
-`TestRTMPFFmpegServerPull` (`internal/ingest`) and `TestClientFFmpegServer`
-(`pkg/rtmp`) for the pull from ffmpeg; CI runs MediaMTX as a service
-container.
+scenarios of `rtmp_input_test.go` and `failover_test.go` in `internal/e2e` prove
+them, with `TestRTMPFFmpegServerPull` (`internal/ingest`) and
+`TestClientFFmpegServer` (`pkg/rtmp`) for the pull from ffmpeg; CI runs MediaMTX
+as a service container.
 
 Out of M2b:
 

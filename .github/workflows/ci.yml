@@ -284,9 +284,9 @@ jobs:
 
   # The real transcoder child on linux/arm64: the arm64 bundle of
   # transcoder-arm64 behind the supervisor (TestSupervisorRealChild), the
-  # M4a scenarios (TestTranscodeMatrix, TestTranscodeKeyframesAligned, TestTranscodeRespawn)
-  # the M4b ABR scenarios (TestABRMatrix, TestABRRespawn, TestABRSwitchTS,
-  # TestABRRungGap) and the M4c software-encoder scenarios
+  # M4a scenarios (TestTranscodeMatrix, TestTranscodeKeyframesAligned,
+  # TestTranscodeRespawn) the M4b ABR scenarios (TestABRMatrix, TestABRRespawn,
+  # TestABRSwitchTS, TestABRRungGap) and the M4c software-encoder scenarios
   # (TestWatermarkEveryRung, TestWatermarkABR,
   # TestThumbnailsTranscoded, TestThumbnailsPassthrough,
   # TestThumbnailsCopyVideo, TestPictureFrozen; the live-update and respawn
@@ -294,36 +294,36 @@ jobs:
   # M5a ladder served by the openstreamer server (TestAPILadder; the other
   # M5a scenarios need no transcoder and run in the test job), and the M5b1
   # scenarios that need the child (TestLiveEditInputsLadder,
-  # TestLiveEditAssets, TestLiveEditNoFallback, each about 10 s; TestLiveEditInputs
-  # is passthrough and runs in the test job), and M5c1's ffmpeg scenario
-  # over TLS (TestTLSFFmpeg, about 13 s: it needs no transcoder, and runs
-  # here so that apt's ffmpeg on arm64 publishes and plays over RTMPS, RTSPS
-  # and HTTPS too; the other M5c1 scenarios run in the test job), and
+  # TestLiveEditAssets, TestLiveEditNoFallback, each about 10 s;
+  # TestLiveEditInputs is passthrough and runs in the test job), and M5c1's
+  # ffmpeg scenario over TLS (TestTLSFFmpeg, about 13 s: it needs no transcoder,
+  # and runs here so that apt's ffmpeg on arm64 publishes and plays over RTMPS,
+  # RTSPS and HTTPS too; the other M5c1 scenarios run in the test job), and
   # M5c2a's SRT scenario (TestSRTOutputPassphraseFFmpeg, about 15 s: it needs no
   # transcoder, and runs here so that apt's ffmpeg on arm64, Ubuntu
   # 24.04's 6.1 with libsrt, the build the peers image carries, plays an
   # SRT output that requires a passphrase and is refused without it; the
   # other M5c2a scenarios run in the test job). After M5c1 the whole set
   # took about 90 s with -race on an amd64 workstation, and
-  # TestSRTOutputPassphraseFFmpeg adds about 15 s and TestSRTPFFmpeg 10 to 15 s more:
-  # well inside the 10 min timeout of this job's step. Their only peers are
-  # the bundle and apt's ffmpeg and ffprobe, so OS_REQUIRE_PEERS=1 turns a
+  # TestSRTOutputPassphraseFFmpeg adds about 15 s and TestSRTPFFmpeg 10 to 15 s
+  # more: well inside the 10 min timeout of this job's step. Their only peers
+  # are the bundle and apt's ffmpeg and ffprobe, so OS_REQUIRE_PEERS=1 turns a
   # missing one into a failure. The VLC and GStreamer rows stay amd64-only,
-  # and so do the SRT and RTSP rows that need more than ffmpeg: TestTranscodeVLC,
-  # TestABRPlayers and TestSRTOutputPassphrasePlayers are not in the pattern (they run in
-  # the test job), and OS_TRANSCODE_E2E_ARM=1 still skips TestTranscodeMatrix's
-  # t180/srt-steady and t180/rtsp-steady. TestSRTOutputPassphraseFFmpeg is the one SRT
-  # row here, and it needs only ffmpeg. M5c2b's ffmpeg scenario
-  # (TestSRTPFFmpeg, about 15 s, ffmpeg only) runs here so that apt's
-  # ffmpeg 6.1 on arm64 plays interleaved SRTP; the other M5c2b scenarios
-  # run in the test job. M5d's ffmpeg scenario (TestInputOptionsFFmpeg, about 15 s,
-  # ffmpeg only) runs here so that apt's ffmpeg on arm64 is the two-program
-  # source; the other M5d scenarios run in the test job. M6.1's ffmpeg
-  # scenario (TestVODFFmpeg, about 12 s, ffmpeg only) runs here so that
-  # apt's ffmpeg on arm64 writes the MP4, MOV and M4V files it plays; the
-  # other M6.1 scenarios run in the test job. M6.5's two scenarios that need
-  # the child run here too: TestAutopublishInheritance (about 18 s, the
-  # child only: four ladders resolved from one template) and
+  # and so do the SRT and RTSP rows that need more than ffmpeg:
+  # TestTranscodeVLC, TestABRPlayers and TestSRTOutputPassphrasePlayers are not
+  # in the pattern (they run in the test job), and OS_TRANSCODE_E2E_ARM=1 still
+  # skips TestTranscodeMatrix's t180/srt-steady and t180/rtsp-steady.
+  # TestSRTOutputPassphraseFFmpeg is the one SRT row here, and it needs only
+  # ffmpeg. M5c2b's ffmpeg scenario (TestSRTPFFmpeg, about 15 s, ffmpeg only)
+  # runs here so that apt's ffmpeg 6.1 on arm64 plays interleaved SRTP; the
+  # other M5c2b scenarios run in the test job. M5d's ffmpeg scenario
+  # (TestInputOptionsFFmpeg, about 15 s, ffmpeg only) runs here so that apt's
+  # ffmpeg on arm64 is the two-program source; the other M5d scenarios run in
+  # the test job. M6.1's ffmpeg scenario (TestVODFFmpeg, about 12 s, ffmpeg
+  # only) runs here so that apt's ffmpeg on arm64 writes the MP4, MOV and M4V
+  # files it plays; the other M6.1 scenarios run in the test job. M6.5's two
+  # scenarios that need the child run here too: TestAutopublishInheritance
+  # (about 18 s, the child only: four ladders resolved from one template) and
   # TestAutopublishSurvivesRebuild (about 15 s: apt's ffmpeg publishes over
   # RTMP, SRT and RTSP to a transcoding template whose rendition edit
   # rebuilds the three runtime streams with their publishers kept); the
@@ -353,9 +353,9 @@ jobs:
           "$ostx" -version
           echo "OS_TRANSCODER=$ostx" >> "$GITHUB_ENV"
       # ffprobe for the b-frames rows, ffmpeg for the slow-consumer rows,
-      # and for the SRT row (TestSRTOutputPassphraseFFmpeg) apt's ffmpeg in particular:
-      # Ubuntu 24.04's build is linked with libsrt, which a static ffmpeg
-      # download usually is not. The EC2 regional mirror is dropped as in
+      # and for the SRT row (TestSRTOutputPassphraseFFmpeg) apt's ffmpeg in
+      # particular: Ubuntu 24.04's build is linked with libsrt, which a static
+      # ffmpeg download usually is not. The EC2 regional mirror is dropped as in
       # the test job.
       - name: Install ffmpeg
         run: |
@@ -463,8 +463,8 @@ jobs:
       # included, are off.
       # TestRTMPPlayMediaMTXPull (OS_MEDIAMTX_PULL) has it pull our RTMP play
       # output, on demand, from the fixed port 19361 into the paths m3b1pull
-      # (H.264+AAC) and m3b1pullhevc (H.265+AAC); TestRTSPPlayMediaMTXPull has it
-      # pull our RTSP play output, on demand and over TCP, from the fixed
+      # (H.264+AAC) and m3b1pullhevc (H.265+AAC); TestRTSPPlayMediaMTXPull has
+      # it pull our RTSP play output, on demand and over TCP, from the fixed
       # port 19362 into the paths m3b2pull and m3b2pullhevc;
       # TestOutputsMediaMTXPull has it pull our HLS fMP4 and HLS TS outputs
       # from the fixed HTTP port 19364 (paths m3b3hls and m3b3hlsts) and
@@ -595,8 +595,8 @@ jobs:
       # included, are off.
       # TestRTMPPlayMediaMTXPull (OS_MEDIAMTX_PULL) has it pull our RTMP play
       # output, on demand, from the fixed port 19361 into the paths m3b1pull
-      # (H.264+AAC) and m3b1pullhevc (H.265+AAC); TestRTSPPlayMediaMTXPull has it
-      # pull our RTSP play output, on demand and over TCP, from the fixed
+      # (H.264+AAC) and m3b1pullhevc (H.265+AAC); TestRTSPPlayMediaMTXPull has
+      # it pull our RTSP play output, on demand and over TCP, from the fixed
       # port 19362 into the paths m3b2pull and m3b2pullhevc;
       # TestOutputsMediaMTXPull has it pull our HLS fMP4 and HLS TS outputs
       # from the fixed HTTP port 19364 (paths m3b3hls and m3b3hlsts) and
