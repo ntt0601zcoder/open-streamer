@@ -365,6 +365,19 @@ git commit -qm notes
 merge_main
 plan
 want no-notes 1 '' "$F12"
+# The check release-gate (--pr) and a rehearsal refuse it too
+# (contribute/release.md).
+pr_env main o/r o/r
+plan --pr
+want pr-no-notes 1 '' "$F12"
+pr_clear
+
+new_repo
+git rm -q docs/releases/v2.0.0.md
+git commit -qm notes
+git tag v2.0.0
+plan --rehearse
+want rehearse-no-notes 1 '' 'release: docs/releases/v2.0.0.md is missing: rename docs/releases/unreleased.md in the bump pull request'
 
 # --pr: the gate on the pull request's test merge commit.
 new_repo
