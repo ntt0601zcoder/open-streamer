@@ -3510,6 +3510,36 @@ Items accepted for later, not yet placed in a milestone:
   `make test-ci-peers`' container, all `-race -shuffle=off`, for about
   0.7 s more per run. `TestTranscodeMatrix/t120/slow-consumer`'s
   failure is another matter, not looked at here.)
+- ~~**`TestRTSPPlaySlowConsumer` flake** (`internal/e2e`): failed in CI (PR
+  #55's coverage job, `-race -cover`) and once locally under load with
+  "video 0 key" (expected false, actual true) in `resumesAtKeys`.~~ (Done
+  on `fix/flake-rtsp-slow-consumer`: a test defect, not a product one.
+  `resumesAtKeys` aligned the throttled player's capture to the hub's
+  frames by their last video frames, assuming the player read to the
+  hub's end. It need not: the slow proxy's 4 KiB receive buffer keeps the
+  player slower than the stream after its 4 s pause too (about 18 to
+  37 KB/s relayed against the stream's 48), so it skips again and again,
+  and when a skip starts after the hub's last keyframe the subscriber is
+  still skipping when the hub closes and never gets the rest (the hub's
+  documented skip mode; no delivery carries that loss). The capture then
+  ended early (22 and 13 hub video frames in the two failures), the
+  alignment was off by as many frames, and the player's first keyframe
+  was compared with a hub P-frame. Reproduced without load (2 of 9
+  `-race` runs); with skip and close markers in `internal/hub` (a scratch
+  change, not committed) for six of them, the one failure had the
+  player's subscriber closed while skipping (41 frames lost) and the five
+  passes did not, and, aligned at the start, every resume in both failing
+  captures was a keyframe. `resumesAtKeys` now aligns at the
+  session's start keyframe, the one hub keyframe under whose DTS every
+  captured video and audio frame is a hub frame (exactly one is required);
+  replayed on the nine captures, the old helper failed the two failing
+  ones and the new one passed all nine with the same gap counts, and it
+  still fails a capture edited to resume on a P-frame. Under load (other
+  jobs plus a looping `go test -race` of `pkg/...`, `internal/pipeline/...`
+  and `internal/timeline/...`, load average 7 to 22), all `-race`: 32 of
+  32 with the markers, 6 of them with the subscriber still skipping at the
+  close, then 32 of 32 on the committed code (1 to 5 gaps a run); 10 of 10
+  in osv2-ci-peers:m4a.)
 - ~~**`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
   M2a): about 1–2 % under parallel race load (7 of 320), before and after the
   arm fix; `stepTo` (failback_test.go) syncs with `Run` only by waiting for

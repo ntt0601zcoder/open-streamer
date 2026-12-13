@@ -55,37 +55,24 @@ func kindEpochs(frames []media.Frame, k media.Kind) []uint32 {
 	return epochs(of)
 }
 
-// resumesAtKeys checks the frames of a player that read to the hub's end
-// but lost frames on the way: every video frame is a hub video frame (by
-// PTS, the hub's last frame aligned with the player's last), the first is a
-// keyframe whose DTS is the session's base, and the first after every gap
-// is a keyframe; every audio frame is a hub audio frame within one tick. It
+// resumesAtKeys checks the frames of a player that lost frames on the way,
+// perhaps the hub's last ones too: a subscriber still skipping when the hub
+// closes gets no keyframe to resume at, so its capture can end before the
+// hub's. The capture is aligned to the hub's frames at the session's start
+// keyframe, the one hub video keyframe whose DTS, taken as the session's
+// base, makes every video frame a hub video frame (by PTS) and every audio
+// frame a hub audio frame within one tick. Under that base each video
+// frame has its hub frame's key flag, the frames are in decode order, the
+// first is a keyframe and the first after every gap is a keyframe. It
 // returns the number of gaps.
 func resumesAtKeys(t *testing.T, hubFrames, got []media.Frame) (jumps int) {
 	t.Helper()
 	hv, _ := byKind(hubFrames, media.KindVideo)
 	gv, _ := byKind(got, media.KindVideo)
 	require.NotEmpty(t, gv, "video received")
-	base := hv[len(hv)-1].PTS - gv[len(gv)-1].PTS
 	at := map[int64]int{}
 	for i, f := range hv {
 		at[f.PTS] = i
-	}
-	prev := -1
-	for i, f := range gv {
-		j, ok := at[f.PTS+base]
-		require.True(t, ok, "video %d (PTS %d) is a hub frame", i, f.PTS+base)
-		require.Equal(t, hv[j].Key, f.Key, "video %d key", i)
-		switch {
-		case i == 0:
-			require.True(t, hv[j].Key, "the first frame is a keyframe")
-			require.Equal(t, base, hv[j].DTS, "the session's base is the first frame's DTS")
-		case j != prev+1:
-			require.Greater(t, j, prev, "video %d in decode order", i)
-			require.True(t, hv[j].Key, "the first frame after a gap is a keyframe (hub video %d after %d)", j, prev)
-			jumps++
-		}
-		prev = j
 	}
 	ha, _ := byKind(hubFrames, media.KindAudio)
 	pts := make([]int64, 0, len(ha))
@@ -94,10 +81,44 @@ func resumesAtKeys(t *testing.T, hubFrames, got []media.Frame) (jumps int) {
 	}
 	slices.Sort(pts)
 	ga, _ := byKind(got, media.KindAudio)
-	for i, f := range ga {
-		p := f.PTS + base
+	isAudio := func(p int64) bool {
 		n, _ := slices.BinarySearch(pts, p-1)
-		require.True(t, n < len(pts) && pts[n] <= p+1, "audio %d (PTS %d) is a hub frame", i, p)
+		return n < len(pts) && pts[n] <= p+1
+	}
+	fits := func(base int64) bool {
+		for _, f := range gv {
+			if _, ok := at[f.PTS+base]; !ok {
+				return false
+			}
+		}
+		for _, f := range ga {
+			if !isAudio(f.PTS + base) {
+				return false
+			}
+		}
+		return true
+	}
+	var starts []int
+	for i, f := range hv {
+		if f.Key && fits(f.DTS) {
+			starts = append(starts, i)
+		}
+	}
+	require.Len(t, starts, 1, "hub keyframes the session can have started on")
+	base := hv[starts[0]].DTS
+	prev := -1
+	for i, f := range gv {
+		j := at[f.PTS+base]
+		require.Equal(t, hv[j].Key, f.Key, "video %d key", i)
+		switch {
+		case i == 0:
+			require.Equal(t, starts[0], j, "the first frame is the start keyframe")
+		case j != prev+1:
+			require.Greater(t, j, prev, "video %d in decode order", i)
+			require.True(t, hv[j].Key, "the first frame after a gap is a keyframe (hub video %d after %d)", j, prev)
+			jumps++
+		}
+		prev = j
 	}
 	return jumps
 }
@@ -356,12 +377,16 @@ func codecChange(t *testing.T, r *pipelineRun, o *rtspOut, capCh <-chan capResul
 // TCP player and, through slowProxy, to a throttled one that stops reading
 // for 4 s once 150 KiB have been relayed, about 3 s in (so after its first
 // GOP, audio included, has been read), with session queues of the cached
-// GOP plus 64 frames and small socket buffers. The throttled player loses
-// frames: rtspplay counts the resyncs, and its frames, mapped back to the
-// hub's, resume at a keyframe after every gap; ReadRTSP reads it clean, in
-// one capture epoch (the parameter sets did not change) and with no RTP
-// packet missing (dropped frames consume no sequence numbers). The normal
-// player receives exactly the hub's frames.
+// GOP plus 64 frames and small socket buffers. The proxy's 4 KiB receive
+// buffer keeps the throttled player slower than the stream after the pause
+// too, so it can lose frames again at any point, the hub's last ones
+// included (it may still be skipping when the hub closes). The throttled
+// player loses frames: rtspplay counts the resyncs, and its frames, mapped
+// back to the hub's at its start keyframe, resume at a keyframe after every
+// gap; ReadRTSP reads it clean, in one capture epoch (the parameter sets
+// did not change) and with no RTP packet missing (dropped frames consume
+// no sequence numbers). The normal player receives exactly the hub's
+// frames.
 func TestRTSPPlaySlowConsumer(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
