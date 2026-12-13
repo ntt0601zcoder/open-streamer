@@ -8,7 +8,7 @@ DVR, play tokens and webhooks.
 One YAML file configures it, and a REST API and a web console manage it
 while it runs.
 
-This branch is the v2 rebuild, started from a clean tree.
+Version 2 is a rebuild, started from a clean tree.
 Its design and milestones are in [docs/REBUILD_PLAN.md](docs/REBUILD_PLAN.md).
 
 ## Quick start
@@ -18,7 +18,7 @@ With Go and `make`:
 ```sh
 make build                                    # bin/openstreamer, pure Go
 bin/openstreamer hash-password                # the hash of the API user's password
-cp cmd/openstreamer/openstreamer.example.yaml openstreamer.yaml
+install -m 600 cmd/openstreamer/openstreamer.example.yaml openstreamer.yaml
 $EDITOR openstreamer.yaml                     # the user, its hash and a stream
 bin/openstreamer -config openstreamer.yaml
 ```
