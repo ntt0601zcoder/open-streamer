@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 )
 
@@ -35,7 +36,7 @@ type pass interface {
 // pointers.
 type loopReader struct {
 	what string // the messages' prefix: "file" or "vod"
-	id   string // the input as the messages show it: the path, or the redacted URL
+	id   string // the input as the messages show it: the redacted URL, "" for a file (no host path)
 	loop bool
 	spec Spec
 	// open opens the file for a new pass; the opener shares cache.
@@ -65,17 +66,22 @@ type loopReader struct {
 	cancelPass context.CancelFunc
 }
 
+// openFile opens a local file input (ParseDev's forms). No error it or its
+// reader returns shows the file's path (hidePaths): osdev prints them.
 func openFile(ctx context.Context, p parsed, env Env) (Reader, error) {
-	r := &loopReader{what: "file", id: p.path, loop: p.loop, spec: p.spec, done: map[string]uint64{}}
+	r := &loopReader{
+		what: "file", loop: p.loop, spec: p.spec, done: map[string]uint64{},
+		wrap: hidePaths,
+	}
 	path, now, sel := p.path, env.now(), p.selection()
 	r.open = func(ctx context.Context) (pass, error) {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, fmt.Errorf("ingest: file: open: %w", err)
+			return nil, fmt.Errorf("ingest: file: open: %w", hidePaths(err))
 		}
 		cur, err := openTS(ctx, f, now, r.spec, &r.cache, sel)
 		if err != nil {
-			return nil, fmt.Errorf("ingest: file: open %s: %w", path, err)
+			return nil, fmt.Errorf("ingest: file: open: %w", hidePaths(err))
 		}
 		return cur, nil
 	}
@@ -83,6 +89,26 @@ func openFile(ctx context.Context, p parsed, env Env) (Reader, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// pathlessError is an error whose text names "the file" in place of each
+// host path its tree carries; errors.Is and errors.As still see the cause.
+type pathlessError struct {
+	err  error
+	text string
+}
+
+func (e *pathlessError) Error() string { return e.text }
+func (e *pathlessError) Unwrap() error { return e.err }
+
+// hidePaths returns err with the paths of its *fs.PathError (and
+// *os.LinkError, *exec.Error) values replaced by "the file" in its text.
+func hidePaths(err error) error {
+	paths := logging.PathsOf(err)
+	if len(paths) == 0 {
+		return err
+	}
+	return &pathlessError{err: err, text: logging.ReplacePaths(err.Error(), paths, "the file")}
 }
 
 // closedErr is errClosed behind the reader's prefix.
@@ -206,6 +232,9 @@ func (r *loopReader) endPass(cur pass) error {
 	r.mu.Unlock()
 	_ = cur.Close()
 	if r.frames == 0 {
+		if r.id == "" {
+			return fmt.Errorf("ingest: %s: loop: pass produced no frame", r.what)
+		}
 		return fmt.Errorf("ingest: %s: loop %s: pass produced no frame", r.what, r.id)
 	}
 	if r.floor != nil && !r.floor.end(r.frames+r.idle, r.bytes()) {
