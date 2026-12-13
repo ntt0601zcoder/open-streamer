@@ -47,7 +47,7 @@ type apPeerRow struct {
 func TestAutopublishPeers(t *testing.T) {
 	t.Parallel()
 	a := apStart(t, apOpt{tls: true, udp: true, tokens: true, templates: apAuthed("cams")})
-	ts, mp4 := m61Fixture("h264_aac.ts"), m61Fixture("h264_aac.mp4")
+	ts, mp4 := fxFixture("h264_aac.ts"), fxFixture("h264_aac.mp4")
 	loopTS := []string{"-re", "-stream_loop", "-1", "-i", ts, "-c", "copy"}
 	loopMP4 := []string{"-re", "-stream_loop", "-1", "-i", mp4, "-c", "copy", "-f", "rtsp"}
 
@@ -106,7 +106,7 @@ func TestAutopublishPeers(t *testing.T) {
 		dir := t.TempDir()
 		clip := filepath.Join(dir, "clip.ts")
 		ffmpeg := testpeer.Require(t, "ffmpeg")
-		m61Copy(t, loopClip(t, ffmpeg, "h264_aac.ts", 5, 0), clip)
+		fxCopy(t, loopClip(t, ffmpeg, "h264_aac.ts", 5, 0), clip)
 		rows := []struct {
 			seg      string
 			elements []string
@@ -150,10 +150,10 @@ func TestAutopublishPeers(t *testing.T) {
 // apPeerRun starts a peer (gst-launch-1.0 with -e) with args in the
 // background, bounded by apPeer and killed with its process group (or its
 // container) at the end.
-func apPeerRun(t *testing.T, peer testpeer.Peer, what string, run testpeer.Run, args ...string) *m64Proc {
+func apPeerRun(t *testing.T, peer testpeer.Peer, what string, run testpeer.Run, args ...string) *peerProc {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), apPeer)
-	p := &m64Proc{what: what, cancel: cancel, done: make(chan struct{}), log: &m64Log{}}
+	p := &peerProc{what: what, cancel: cancel, done: make(chan struct{}), log: &peerLog{}}
 	p.cmd = peer.Command(ctx, t, run, append([]string{"-e"}, args...)...)
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
 	if err := p.cmd.Start(); err != nil {
@@ -173,16 +173,16 @@ func apPeerRun(t *testing.T, peer testpeer.Peer, what string, run testpeer.Run, 
 // apPlayed requires that the publisher p makes the runtime stream name,
 // which ffprobe plays over HLS within apPeer of start, and that its
 // publish session is authorized; it then ends p.
-func (a *ap) apPlayed(t *testing.T, ffprobe, name string, p *m64Proc, start time.Time) {
+func (a *ap) apPlayed(t *testing.T, ffprobe, name string, p *peerProc, start time.Time) {
 	t.Helper()
 	defer p.kill()
 	took := a.up(t, name, p, start, apPeer)
-	m64Listed(t, a.m5a, name)
+	sessListed(t, a.harness, name)
 	apPlays(t, ffprobe, name+" over HLS", a.url(stream.OutHLS, name))
 	played := time.Since(start)
 	t.Logf("%s: running %v and played %v after the publisher started", name, took.Round(time.Millisecond), played.Round(time.Millisecond))
 	assert.LessOrEqual(t, played, apPeer, "played within %v", apPeer)
-	recs := m64List(t, a.m5a, "?direction=publish&stream="+name)
+	recs := sessList(t, a.harness, "?direction=publish&stream="+name)
 	if assert.Len(t, recs, 1, "%s's publish session", name) {
 		assert.True(t, recs[0].Authorized, "%s's publish session holds the token", name)
 	}

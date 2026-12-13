@@ -56,7 +56,7 @@ func noKeySteps(t *testing.T) []step {
 		}
 		out = append(out, step{f: v})
 	}
-	out[0].anchors = []media.Anchor{{Epoch: 1, Start: 0, Wall: m3aT0}}
+	out[0].anchors = []media.Anchor{{Epoch: 1, Start: 0, Wall: packT0}}
 	return out
 }
 
@@ -64,9 +64,9 @@ func noKeySteps(t *testing.T) []step {
 // non-key frames. The only violations any output shows are the expected
 // segment-starts-on-key, once per forced segment, and no HLS playlist
 // claims EXT-X-INDEPENDENT-SEGMENTS.
-func TestM3aKeyframesStop(t *testing.T) {
+func TestKeyframesStop(t *testing.T) {
 	steps := noKeySteps(t)
-	clk := newFakeClock(m3aT0)
+	clk := newFakeClock(packT0)
 	fd := stepsFeed(steps)
 	p, written := packFeed(t, fd, clk.Now)
 	advance(t, p, clk)
