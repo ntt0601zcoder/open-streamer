@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -216,6 +217,40 @@ func TestOsconformBadArgs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// No message echoes an argument, a flag's value or a -url that is a path:
+// each holds a temp directory's path, which appears nowhere in the output.
+func TestOsconformArgsHoldNoHostPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x")
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"unknown flag": {[]string{"-" + path + ".m3u8"}, "osconform: flag provided but not defined\n"},
+		"bad duration": {[]string{"-url", "http://x/a.ts", "-duration", path}, "osconform: -duration: invalid value\n"},
+		"bad bool":     {[]string{"-url", "http://x/a.ts", "-once=" + path}, "osconform: -once: invalid value\n"},
+		"no value":     {[]string{"-url"}, "osconform: -url: needs a value\n"},
+		"extra arg":    {[]string{"-url", "http://x/a.ts", path}, "osconform: unexpected argument\n"},
+		"bad language": {[]string{"-url", "http://x/a.m3u8", "-audio-language", path}, "osconform: -audio-language is not a BCP 47 tag\n"},
+		"bare path":    {[]string{"-url", path + ".m3u8", "-once"}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
+		"bare ts":      {[]string{"-url", path + ".ts"}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
+		"file url":     {[]string{"-url", "file://" + path + ".mpd", "-once"}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
+		"no host":      {[]string{"-url", "http://" + path + ".m3u8", "-once"}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
+		"rtmp no host": {[]string{"-url", "rtmp:" + path}, "osconform: -url must be an http, https, rtmp, rtsp or srt URL with a host\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, errOut := runConform(t, tc.args...)
+			assert.Equal(t, 2, code)
+			assert.Empty(t, out)
+			assert.Equal(t, tc.want, errOut)
+			assert.NotContains(t, errOut, dir)
+		})
+	}
+	code, _, errOut := runConform(t, "-h")
+	assert.Equal(t, 0, code)
+	assert.Contains(t, errOut, "usage: osconform")
 }
 
 // rtmpTags returns the h264_aac fixture as our RTMP muxer sends it. When

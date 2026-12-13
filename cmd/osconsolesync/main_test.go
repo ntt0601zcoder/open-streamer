@@ -371,6 +371,34 @@ func assertNoHostPath(t *testing.T, msg string, roots ...string) {
 	}
 }
 
+// A flag the tool does not define, or a value it cannot parse, is reported
+// without its text: an argument may be a host path. Only the name of one of
+// the tool's flags is quoted.
+func TestFlagErrorsHoldNoHostPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "site.tar.gz")
+	for _, tc := range []struct {
+		args []string
+		msg  string
+	}{
+		{[]string{"-" + path}, "flag provided but not defined"},
+		{[]string{"-check", "-" + path + "=1"}, "flag provided but not defined"},
+		{[]string{"-check=" + path}, "-check: invalid value"},
+		{[]string{"-require-release=" + path, "-check"}, "-require-release: invalid value"},
+		{[]string{"-=" + path}, "bad flag syntax"},
+		{[]string{"-check", "-root"}, "-root: needs a value"},
+	} {
+		t.Run(tc.msg, func(t *testing.T) {
+			code, out, errOut := runTool(t, tc.args...)
+			assert.Equal(t, 2, code)
+			assert.Empty(t, out)
+			assert.Contains(t, errOut, "osconsolesync: usage: "+tc.msg+"\n")
+			assert.Contains(t, errOut, "usage: osconsolesync")
+			assertNoHostPath(t, errOut, dir)
+		})
+	}
+}
+
 func TestSyncErrorsHoldNoHostPath(t *testing.T) {
 	t.Run("read-only root", func(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
