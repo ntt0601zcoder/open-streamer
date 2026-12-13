@@ -1017,7 +1017,7 @@ func tsResumes(t *testing.T, hubFrames, got []media.Frame) (gaps int) {
 	for i, f := range hv {
 		at[f.PTS] = i
 	}
-	off := tsOffset(t, hv, gv, at)
+	off := tsOffset(t, hv, gv, at, true)
 	prev := -1
 	for i, f := range gv {
 		j, ok := at[f.PTS+off]
@@ -1034,16 +1034,7 @@ func tsResumes(t *testing.T, hubFrames, got []media.Frame) (gaps int) {
 		}
 		prev = j
 	}
-	var keys []int
-	for i, f := range hv {
-		if f.Key {
-			keys = append(keys, i)
-		}
-	}
-	tail := keys[max(0, len(keys)-2)]
-	require.GreaterOrEqual(t, prev, tail,
-		"the reader's last video frame (hub video %d of %d) is in the hub's last two GOPs (from hub video %d)",
-		prev, len(hv), tail)
+	requireNearEnd(t, hv, prev, "reader")
 	ha, _ := byKind(hubFrames, media.KindAudio)
 	pts := map[int64]bool{}
 	for _, f := range ha {
@@ -1056,20 +1047,42 @@ func tsResumes(t *testing.T, hubFrames, got []media.Frame) (gaps int) {
 	return gaps
 }
 
-// tsOffset returns the offset from a lossy TS reader's video timestamps to
-// the hub's: the one under which every frame the reader got, from its first
-// (a keyframe), is a hub frame with the same DTS and key flag. The reader's
-// last frame is not aligned with the hub's, because a loss in the hub's
-// last GOP leaves no keyframe to resume at and the reader's tail is
-// missing; tsResumes bounds it. at maps each hub video PTS to its index in
-// hv.
+// requireNearEnd requires a lossy reader's last video frame, hub video
+// last of hv, to lie in the hub's last GOP or the one before it: a reader
+// still skipping at the hub's last keyframe (the subscriber's send of it
+// failed, or its skip began after it) gets no keyframe to resume at, so its
+// tail can be missing, but a reader cut off earlier fails. who names the
+// reader in the message.
+func requireNearEnd(t *testing.T, hv []media.Frame, last int, who string) {
+	t.Helper()
+	var keys []int
+	for i, f := range hv {
+		if f.Key {
+			keys = append(keys, i)
+		}
+	}
+	require.NotEmpty(t, keys, "hub keyframes")
+	tail := keys[max(0, len(keys)-2)]
+	require.GreaterOrEqual(t, last, tail,
+		"the %s's last video frame (hub video %d of %d) is in the hub's last two GOPs (from hub video %d)",
+		who, last, len(hv), tail)
+}
+
+// tsOffset returns the offset from a lossy reader's video timestamps to the
+// hub's: the one under which every video frame the reader got, from its
+// first (a keyframe), is a hub frame (by PTS) with the same key flag and,
+// with dts, the same DTS (RTSP carries no DTS: ReadRTSP derives it from the
+// PTS). The reader's last frame is not aligned with the hub's, because a
+// loss in the hub's last GOP leaves no keyframe to resume at and the
+// reader's tail is missing; requireNearEnd bounds it. at maps each hub
+// video PTS to its index in hv.
 //
 // It assumes that no run of the hub's GOPs repeats the reader's frames
 // under another offset. A stream that loops a clip comes close: two
 // offsets fit only when the reader got nothing from the last loop's span,
 // and then the test fails. The assumption can cause a false failure, never
 // a false pass.
-func tsOffset(t *testing.T, hv, gv []media.Frame, at map[int64]int) int64 {
+func tsOffset(t *testing.T, hv, gv []media.Frame, at map[int64]int, dts bool) int64 {
 	t.Helper()
 	var offs []int64
 	for _, k := range hv {
@@ -1080,7 +1093,7 @@ func tsOffset(t *testing.T, hv, gv []media.Frame, at map[int64]int) int64 {
 		ok := true
 		for _, f := range gv {
 			j, found := at[f.PTS+off]
-			if !found || hv[j].DTS-off != f.DTS || hv[j].Key != f.Key {
+			if !found || hv[j].Key != f.Key || dts && hv[j].DTS-off != f.DTS {
 				ok = false
 				break
 			}
