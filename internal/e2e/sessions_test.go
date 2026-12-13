@@ -408,7 +408,7 @@ func TestSessions(t *testing.T) {
 		return replaceOnce(t, text, "  rtsp: {listen: \"127.0.0.1:0\", tls_listen: \"127.0.0.1:0\"}\n", srtpLine) +
 			sessSection([]string{"idle_timeout_sec: " + idleSec})
 	})
-	m.create(t, sessCam(t, "cam", false))
+	m.createStream(t, sessCam(t, "cam", false))
 	m.running(t, "cam")
 	sessListed(t, m.harness, "cam")
 	seen := sessWatch(t, m.harness, "?stream=cam")

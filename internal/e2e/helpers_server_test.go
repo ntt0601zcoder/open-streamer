@@ -1786,14 +1786,6 @@ func (m *tlsHarness) tlsURL(out stream.Output, served string) string {
 	}
 }
 
-// create is a per-stream PUT that must create the stream.
-func (m *tlsHarness) create(t *testing.T, sp spec.Stream) {
-	t.Helper()
-	code, applied := m.put(t, sp)
-	require.Equal(t, http.StatusCreated, code, "PUT %s", sp.Name)
-	require.Equal(t, "created", applied, "PUT %s", sp.Name)
-}
-
 // hub waits until a stream that is fed over TLS runs with a video and an
 // audio track, within srvHub of since.
 func (m *tlsHarness) hub(t *testing.T, name string, since time.Time) {

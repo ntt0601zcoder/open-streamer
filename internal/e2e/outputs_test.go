@@ -1,11 +1,8 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -15,7 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/clock"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
@@ -23,7 +19,6 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
 // The output scenarios close M3's output matrix. TestOutputsMatrix fills the
@@ -42,40 +37,6 @@ const (
 	srtAddr  = "127.0.0.1:19363"
 	httpAddr = "127.0.0.1:19364"
 )
-
-// clockStepsData is clockSteps over the TS bytes data.
-func clockStepsData(t *testing.T, data []byte, now func() time.Time) []step {
-	t.Helper()
-	d, err := ts.NewDemuxer(bytes.NewReader(data))
-	require.NoError(t, err)
-	c := clock.New(clock.Options{Kinds: d.TrackKinds(), Now: now})
-	var out []step
-	var anchored uint32
-	add := func(frames []media.Frame) {
-		for _, f := range frames {
-			s := step{f: f}
-			if f.Epoch > anchored {
-				for _, e := range c.Epochs() {
-					if e.ID > anchored {
-						s.anchors = append(s.anchors, media.Anchor{Epoch: e.ID, Start: e.Start, Wall: e.Wall})
-						anchored = e.ID
-					}
-				}
-			}
-			out = append(out, s)
-		}
-	}
-	for {
-		f, err := d.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		require.NoError(t, err)
-		add(c.Push(f))
-	}
-	add(c.Flush())
-	return out
-}
 
 // burstFeed writes steps into h at their pace from now, except that once
 // the stream time at has been written it waits for ready, writes the next
@@ -288,7 +249,7 @@ func testSRTSlowConsumer(t *testing.T) {
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	data, err := os.ReadFile(loopClip(t, ffmpeg, "h264_aac.ts", 3, 0))
 	require.NoError(t, err)
-	steps := clockStepsData(t, data, time.Now)
+	steps := dataSteps(t, data, time.Now)
 	h := hub.New(hub.Options{})
 	tap := collect(h, "tap")
 	o := serveSRT(t, "", srtout.Options{Queue: 32}, map[string]*hub.Hub{"s": h})

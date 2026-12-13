@@ -128,7 +128,7 @@ func TestTLSFFmpeg(t *testing.T) {
 	ffprobe := testpeer.Require(t, "ffprobe", "rtmps", "https", "rtmp", "http", "tcp")
 	m := startTLSServer(t, "")
 	pub := "rtmps://" + m.addrs.RTMPS + "/pub/" + tlsKey
-	m.create(t, allOutputsSpec("cam", pub+"?mode=listen"))
+	m.createStream(t, allOutputsSpec("cam", pub+"?mode=listen"))
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 20, 0)
 	other := tlstest.NewCA(t).PEMFile(t, t.TempDir())
 	failures := func() float64 {
@@ -357,16 +357,16 @@ func TestTLSPullPush(t *testing.T) {
 	// viars and ffpull once cam is live.
 	sinkPush := "rtmps://" + m.addrs.RTMPS + "/in/" + tlsKey
 	recPush := "rtmps://" + recFront + "/live/" + recKey
-	m.create(t, hls("sink", sinkPush+"?mode=listen"))
+	m.createStream(t, hls("sink", sinkPush+"?mode=listen"))
 	cam := allOutputsSpec("cam", src)
 	cam.Outputs.Push = []spec.Push{{URL: sinkPush}, {URL: recPush}}
-	m.create(t, cam)
+	m.createStream(t, cam)
 	m.running(t, "cam")
 	camTap := m.tap(t, "cam")
 	live := time.Now()
-	m.create(t, hls("relay", m.tlsURL(stream.OutRTMP, "cam")))
-	m.create(t, hls("viars", m.tlsURL(stream.OutRTSP, "cam")))
-	m.create(t, hls("ffpull", "rtmps://"+serveFront+"/live/s"))
+	m.createStream(t, hls("relay", m.tlsURL(stream.OutRTMP, "cam")))
+	m.createStream(t, hls("viars", m.tlsURL(stream.OutRTSP, "cam")))
+	m.createStream(t, hls("ffpull", "rtmps://"+serveFront+"/live/s"))
 	fed := []string{"relay", "viars", "sink"}
 	taps := map[string]*hubRecorder{}
 	for _, name := range slices.Concat(fed, []string{"ffpull"}) {
@@ -389,7 +389,7 @@ func TestTLSPullPush(t *testing.T) {
 		settleRTSP(t, "rtsp://"+mtx+"/"+path+"?transport=tcp")
 		front := testpeer.TLSFront(t, mtx, m.ca.Server(t))
 		at := time.Now()
-		m.create(t, hls("mtx", "rtsps://"+front+"/"+path))
+		m.createStream(t, hls("mtx", "rtsps://"+front+"/"+path))
 		m.hub(t, "mtx", at)
 		close(mtxDone)
 	} else {
@@ -401,11 +401,11 @@ func TestTLSPullPush(t *testing.T) {
 	// redaction of the pull's URL can be seen.
 	const feed, password = "feedkey-0123456789", "hunter2-pw"
 	feedSpec := spec.Stream{Name: feed, Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{RTMP: true}}
-	m.create(t, feedSpec)
+	m.createStream(t, feedSpec)
 	m.running(t, feed)
 	badFront := testpeer.TLSFront(t, m.addrs.RTMP, tlstest.NewCA(t).Server(t))
 	badURL := "rtmps://viewer:" + password + "@" + badFront + "/live/" + feed
-	m.create(t, hls("bad", badURL))
+	m.createStream(t, hls("bad", badURL))
 	var bad stream.Status
 	pollUntil(t, serverWait, func() bool {
 		bad = m.status(t, "bad")
@@ -868,14 +868,14 @@ func TestTLSNoSecretsLeak(t *testing.T) {
 	rtspPull := "rtsps://user:" + rtspPW + "@" + badRTSPS + "/live/cam3"
 	push := "rtmps://" + badFront + "/live/" + pushKey + "?token=" + pushToken
 
-	m.create(t, allOutputsSpec("lis", listenInput))
+	m.createStream(t, allOutputsSpec("lis", listenInput))
 	cam2 := allOutputsSpec("cam2", pull)
 	cam2.Inputs = append(cam2.Inputs, spec.Input{URL: src})
 	cam2.Outputs.Push = []spec.Push{{URL: push}}
-	m.create(t, cam2)
+	m.createStream(t, cam2)
 	cam3 := allOutputsSpec("cam3", rtspPull)
 	cam3.Inputs = append(cam3.Inputs, spec.Input{URL: src})
-	m.create(t, cam3)
+	m.createStream(t, cam3)
 	var st2, st3 stream.Status
 	pollUntil(t, serverWait, func() bool {
 		st2, st3 = m.status(t, "cam2"), m.status(t, "cam3")

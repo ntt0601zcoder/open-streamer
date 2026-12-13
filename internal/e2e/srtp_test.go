@@ -494,7 +494,7 @@ func TestSRTPFFmpeg(t *testing.T) {
 	ffprobe := testpeer.Require(t, "ffprobe", "tls", "tcp", "udp")
 	m := srtpServer(t, false)
 	pub := "rtmp://" + m.addrs.RTMP + "/pub/" + srtpKey
-	m.create(t, allOutputsSpec("cam", pub+"?mode=listen"))
+	m.createStream(t, allOutputsSpec("cam", pub+"?mode=listen"))
 	clip := srtpClip(t, ffmpeg, 20)
 	published := srtpPublish(t, m, ffmpeg, "cam", 2*time.Minute, "-re", "-i", clip, "-c", "copy", "-f", "flv", pub)
 
@@ -617,13 +617,13 @@ func TestSRTPPull(t *testing.T) {
 	cam := spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: src}}, Outputs: &spec.Outputs{RTSP: true}}
 
 	m := srtpServer(t, false)
-	m.create(t, cam)
+	m.createStream(t, cam)
 	m.running(t, "cam")
 	tap := srtpRelay(t, m)
 	live := time.Now()
-	m.create(t, srtpHLS("viatcp", m.tlsURL(stream.OutRTSP, "cam")+"?transport=tcp"))
-	m.create(t, srtpHLS("viaudp", "rtsps://"+tap.addr+"/live/cam?transport=udp"))
-	m.create(t, srtpHLS("direct", m.tlsURL(stream.OutRTSP, "cam")+"?transport=udp"))
+	m.createStream(t, srtpHLS("viatcp", m.tlsURL(stream.OutRTSP, "cam")+"?transport=tcp"))
+	m.createStream(t, srtpHLS("viaudp", "rtsps://"+tap.addr+"/live/cam?transport=udp"))
+	m.createStream(t, srtpHLS("direct", m.tlsURL(stream.OutRTSP, "cam")+"?transport=udp"))
 	m.hub(t, "viatcp", live)
 	m.hub(t, "viaudp", live)
 	m.hub(t, "direct", live)
@@ -666,11 +666,11 @@ func TestSRTPPull(t *testing.T) {
 
 	// srtp off: an rtsps:// pull over UDP fails closed before any SETUP.
 	off := startTLSServer(t, "")
-	off.create(t, cam)
+	off.createStream(t, cam)
 	off.running(t, "cam")
 	since := time.Now()
-	off.create(t, srtpHLS("offudp", off.tlsURL(stream.OutRTSP, "cam")+"?transport=udp"))
-	off.create(t, srtpHLS("offtcp", off.tlsURL(stream.OutRTSP, "cam")+"?transport=tcp"))
+	off.createStream(t, srtpHLS("offudp", off.tlsURL(stream.OutRTSP, "cam")+"?transport=udp"))
+	off.createStream(t, srtpHLS("offtcp", off.tlsURL(stream.OutRTSP, "cam")+"?transport=tcp"))
 	off.hub(t, "offtcp", since)
 	const needs = "rtsps over udp needs SRTP in the SDP"
 	var st stream.Status
@@ -786,7 +786,7 @@ func TestSRTPNoKeysLeak(t *testing.T) {
 	defer scenarioBudget(t, time.Now(), 90*time.Second)
 	ffmpeg := testpeer.Require(t, "ffmpeg", "tls", "tcp")
 	m := srtpServer(t, true)
-	m.create(t, spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: fixtureSource(t)}}, Outputs: &spec.Outputs{RTSP: true}})
+	m.createStream(t, spec.Stream{Name: "cam", Inputs: []spec.Input{{URL: fixtureSource(t)}}, Outputs: &spec.Outputs{RTSP: true}})
 	m.running(t, "cam")
 	camURL := m.tlsURL(stream.OutRTSP, "cam")
 
@@ -846,8 +846,8 @@ func TestSRTPNoKeysLeak(t *testing.T) {
 	other := tlstest.NewCA(t)
 	badFront := testpeer.TLSFront(t, m.addrs.RTSP, other.Server(t))
 	since := time.Now()
-	m.create(t, srtpHLS("pulludp", tapURL+"?transport=udp"))
-	m.create(t, srtpHLS("badca", "rtsps://"+badFront+"/live/cam?transport=udp"))
+	m.createStream(t, srtpHLS("pulludp", tapURL+"?transport=udp"))
+	m.createStream(t, srtpHLS("badca", "rtsps://"+badFront+"/live/cam?transport=udp"))
 	m.hub(t, "pulludp", since)
 	var bad stream.Status
 	pollUntil(t, serverWait, func() bool {
