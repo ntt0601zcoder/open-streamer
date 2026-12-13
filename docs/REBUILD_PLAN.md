@@ -3450,9 +3450,19 @@ Items accepted for later, not yet placed in a milestone:
   (M3b3 Task 7 audio-only-stretch rows); broadcast IRDs may lose lock. Fix: move the PCR
   PID to a live track, or send PCR-only adaptation-field packets on the PCR
   PID while its track is silent; add a conform PCR-interval rule.~~ (Done on
-  `fix/pcr-audio-only`: a frame whose PCR would run 40 ms past the last gets
-  a PCR-only packet on the unchanged PCR PID first, PCRs never decrease, and
-  conform's `ts-pcr-interval` judges every TS read.)
+  `fix/pcr-audio-only`: PCR-only packets on the unchanged PCR PID carry the
+  PCR forward by the flowing tracks' elapsed DTS, PCRs never decrease within
+  a time base and come at most 100 ms apart while frames do, and conform's
+  `ts-pcr-interval` judges every TS read, between PCRs and from PCR to PES.)
+- **PAT and PMT during a silent PCR PID track** (`internal/ts/mux.go`,
+  found in the R-F2 review). Tables are written only before PCR PID frames
+  (on video keyframes, or every 100 ms when the PCR PID is audio), so an A/V
+  output whose video is silent (an audio-only stretch) carries no PAT or PMT
+  until the video comes back. Nothing is affected today: HTTP-TS and SRT
+  start each viewer's output with tables, and HLS each segment. An output
+  that shares one TS among receivers who join at any time (UDP, multicast,
+  an SRT push) would need it. Fix: let a PCR-only packet bring tables when
+  the PCR PID's track has been silent for a while, then every 100 ms.
 
 - **In-band SPS/PPS in the fMP4 video track** (`avc3`/`hev1`, or the
   parameter sets repeated in keyframe samples), so that decoders which ignore
