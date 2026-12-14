@@ -6,8 +6,9 @@ name: Docs
 # into one artifact; deploy publishes it.
 #
 # Promoted (promoted.yml) calls this workflow with the tag the user has
-# promoted; a dispatch publishes the same site again. There is no tag
-# trigger, so a candidate release is never published as docs. Every run
+# promoted; a push to the development branch (DOCS_DEV_BRANCH) refreshes
+# dev; a dispatch publishes the same site again. There is no tag trigger,
+# so a candidate release is never published as docs. Every run
 # rebuilds every version, so the last run to finish publishes the whole
 # site. This workflow reads releases and writes Pages: it never creates,
 # edits or deletes a release.
@@ -17,6 +18,8 @@ name: Docs
 # then finds the first attempt's artifact too and fails.
 
 on:
+  push:
+    branches: [rebuild]
   workflow_dispatch:
   workflow_call:
     inputs:

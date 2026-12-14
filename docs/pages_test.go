@@ -388,21 +388,22 @@ func TestDocsWorkflow(t *testing.T) {
 	upload := "      - uses: actions/upload-pages-artifact@" + pagesPins["actions/upload-pages-artifact"].commit + " # v5.0.0\n"
 	deployStep := "      - uses: actions/deploy-pages@" + pagesPins["actions/deploy-pages"].commit + " # v5.0.1\n"
 	uploadStep := upload + "        with:\n          path: _site\n"
+	const push = "on:\n  push:\n    branches: [rebuild]\n"
 	pushTo := func(b string) []string {
-		return []string{"on:\n", "on:\n  push:\n    branches: [" + b + "]\n"}
+		return []string{push, "on:\n  push:\n    branches: [" + b + "]\n"}
 	}
 	rows := []struct {
 		name  string
 		edits []string
 		ok    bool
 	}{
-		{"push-dev-branch", pushTo("rebuild"), true},
+		{"no-push", []string{push, "on:\n"}, true},
 		{"push-to-main", append(pushTo("main"), dev, "          DOCS_DEV_BRANCH: main\n"), true},
 		{"push-other-branch", pushTo("main"), false},
-		{"push-tags", []string{"on:\n", "on:\n  push:\n    branches: [rebuild]\n    tags: ['v*']\n"}, false},
-		{"push-paths", []string{"on:\n", "on:\n  push:\n    branches: [rebuild]\n    paths: [docs/**]\n"}, false},
+		{"push-tags", []string{push, push + "    tags: ['v*']\n"}, false},
+		{"push-paths", []string{push, push + "    paths: [docs/**]\n"}, false},
 		{"push-two-branches", pushTo("rebuild, main"), false},
-		{"release-trigger", []string{"on:\n", "on:\n  release:\n    types: [released]\n"}, false},
+		{"release-trigger", []string{push, push + "  release:\n    types: [released]\n"}, false},
 		{"no-dispatch", []string{"  workflow_dispatch:\n", ""}, false},
 		{"dispatch-input", []string{"  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      tag:\n        type: string\n"}, false},
 		{"tag-optional", []string{"required: true", "required: false"}, false},
