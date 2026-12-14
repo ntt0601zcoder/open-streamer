@@ -390,7 +390,7 @@ func TestDocsWorkflow(t *testing.T) {
 	// it, even where the rules still accept the new file (needs: [build]
 	// passes the rules but breaks deploy-needs-nothing's edit). Then update
 	// the row's text, not the rule.
-	const dev = "          DOCS_DEV_BRANCH: rebuild\n"
+	const dev = "          DOCS_DEV_BRANCH: main\n"
 	// The script's step and the two Pages steps, as committed, for the rows
 	// that move or swap them.
 	scriptStep := text[strings.Index(text, "      - name: Build the site\n"):]
@@ -398,7 +398,7 @@ func TestDocsWorkflow(t *testing.T) {
 	upload := "      - uses: actions/upload-pages-artifact@" + pagesPins["actions/upload-pages-artifact"].commit + " # v5.0.0\n"
 	deployStep := "      - uses: actions/deploy-pages@" + pagesPins["actions/deploy-pages"].commit + " # v5.0.1\n"
 	uploadStep := upload + "        with:\n          path: _site\n"
-	const push = "on:\n  push:\n    branches: [rebuild]\n"
+	const push = "on:\n  push:\n    branches: [main]\n"
 	pushTo := func(b string) []string {
 		return []string{push, "on:\n  push:\n    branches: [" + b + "]\n"}
 	}
@@ -408,11 +408,11 @@ func TestDocsWorkflow(t *testing.T) {
 		ok    bool
 	}{
 		{"no-push", []string{push, "on:\n"}, true},
-		{"push-to-main", append(pushTo("main"), dev, "          DOCS_DEV_BRANCH: main\n"), true},
-		{"push-other-branch", pushTo("main"), false},
+		{"push-to-develop", append(pushTo("develop"), dev, "          DOCS_DEV_BRANCH: develop\n"), true},
+		{"push-other-branch", pushTo("develop"), false},
 		{"push-tags", []string{push, push + "    tags: ['v*']\n"}, false},
 		{"push-paths", []string{push, push + "    paths: [docs/**]\n"}, false},
-		{"push-two-branches", pushTo("rebuild, main"), false},
+		{"push-two-branches", pushTo("main, develop"), false},
 		{"release-trigger", []string{push, push + "  release:\n    types: [released]\n"}, false},
 		{"no-dispatch", []string{"  workflow_dispatch:\n", ""}, false},
 		{"dispatch-input", []string{"  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      tag:\n        type: string\n"}, false},

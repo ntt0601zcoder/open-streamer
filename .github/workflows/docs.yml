@@ -9,7 +9,7 @@ name: Docs
 # promoted; a push to the development branch (DOCS_DEV_BRANCH) refreshes
 # dev; a dispatch publishes the same site again. There is no tag trigger,
 # so a candidate release is never published as docs. Every run
-# rebuilds every version, so the last run to finish publishes the whole
+# builds every version again, so the last run to finish publishes the whole
 # site. This workflow reads releases and writes Pages: it never creates,
 # edits or deletes a release.
 #
@@ -19,7 +19,7 @@ name: Docs
 
 on:
   push:
-    branches: [rebuild]
+    branches: [main]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -55,7 +55,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DOCS_TAG: ${{ inputs.tag }}
-          DOCS_DEV_BRANCH: rebuild
+          DOCS_DEV_BRANCH: main
         run: sh scripts/docs-pages.sh _site
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

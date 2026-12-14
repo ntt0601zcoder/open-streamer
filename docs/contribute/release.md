@@ -257,11 +257,13 @@ Actions → Promoted → Run workflow, with the tag, does the same.
 Never use "Re-run failed jobs" on a docs deploy.
 The deploy then finds the first attempt's artifact too, and fails with `Multiple artifacts named "github-pages" were unexpectedly found`.
 
-To publish the `dev` docs alone, dispatch the docs workflow on the branch that `DOCS_DEV_BRANCH` in `.github/workflows/docs.yml` names, `rebuild` today:
+To publish the `dev` docs alone, dispatch the docs workflow on the branch that `DOCS_DEV_BRANCH` in `.github/workflows/docs.yml` names, `main`:
 
 ```sh
-gh workflow run docs.yml --ref rebuild
+gh workflow run docs.yml --ref main
 ```
+
+Actions → Docs → Run workflow, on `main`, does the same.
 
 A `docs` job that ends `cancelled` was replaced by a later docs run, from a push to the development branch.
 That run builds every promoted release too, so it publishes the same site.
@@ -282,16 +284,13 @@ So rehearse a version after its bump has merged into `main`:
 gh workflow run release.yml --ref main
 ```
 
-Until v2 is in `main`, the Release workflow of `main` is v1's, and the development branch `rebuild` holds no notes renamed for v2.0.0.
-To rehearse v2.0.0 then, make the bump of the first step on a branch off `rebuild`, and run the rehearsal from that branch:
+To rehearse a bump before it merges, run the rehearsal from the branch of its pull request, which holds the renamed notes, here `bump-<version>`:
 
 ```sh
-git switch -c rehearse-v2.0.0 origin/rebuild
-git push origin rehearse-v2.0.0
-gh workflow run release.yml --ref rehearse-v2.0.0
+gh workflow run release.yml --ref bump-<version>
 ```
 
-Commit the bump between the first two commands. Never merge that branch, and delete it after the rehearsal.
+A dispatch runs the workflow and the scripts of the branch it names.
 
 ## What each archive holds
 

@@ -19,8 +19,8 @@ import (
 )
 
 // EditURL is the page's edit link: the file it is generated from, on
-// GitHub. M7 moves it from the rebuild branch to main.
-const EditURL = "https://github.com/ntt0601zcoder/open-streamer/blob/rebuild/internal/api/openapi.json"
+// the branch main on GitHub.
+const EditURL = "https://github.com/ntt0601zcoder/open-streamer/blob/main/internal/api/openapi.json"
 
 // apiPrefix is the path every route of the API proper starts with: such a
 // route's group is its first segment after it.

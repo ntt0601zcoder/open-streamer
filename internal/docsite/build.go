@@ -30,7 +30,7 @@ const (
 // The defaults of Options.PagesURL and Options.EditURL.
 const (
 	DefaultPagesURL = "https://ntt0601zcoder.github.io/open-streamer/"
-	DefaultEditURL  = "https://github.com/ntt0601zcoder/open-streamer/edit/rebuild/docs/"
+	DefaultEditURL  = "https://github.com/ntt0601zcoder/open-streamer/edit/main/docs/"
 )
 
 // EmbeddedRoot is the URL path the server serves the site under; the embedded 404.html links from it.

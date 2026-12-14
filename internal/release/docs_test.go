@@ -306,7 +306,7 @@ func TestReleasingNamesJobs(t *testing.T) {
 	for f, pair := range map[string][2]string{
 		"release-gate.yml": {"sh scripts/release/plan.sh --pr", "`release-gate`, which is `plan.sh --pr`"},
 		// F12 refuses a rehearsal of a version whose notes page is missing, so the page dispatches it on main
-		// once the bump has merged, or on a branch off rebuild that holds the bump.
+		// once the bump has merged, or on the bump's own branch before it merges.
 		"release.yml": {"workflow_dispatch:", "gh workflow run release.yml --ref main"},
 	} {
 		if !strings.Contains(readText(t, workflowsDir+"/"+f), pair[0]) || !strings.Contains(text, pair[1]) {

@@ -83,7 +83,7 @@ What limits the second:
 - The token lasts 900 seconds and plays one stream. It cannot publish, and it cannot reach the API.
 
 Treat a browser extension that can read the console's pages as able to read that token.
-The console repository's [security notes](https://github.com/ntt0601zcoder/open-streamer-console/blob/v2/SECURITY.md) give the details.
+The console repository's [security notes](https://github.com/ntt0601zcoder/open-streamer-console/blob/main/SECURITY.md) give the details.
 
 ## Live updates
 
@@ -127,4 +127,4 @@ A console pre-release on GitHub passes, since its tag has that form.
 
 - [`server.api.console`](../reference/config.md#server.api.console) and [`server.api.cors.origins`](../reference/config.md#server.api.cors.origins) in the config reference.
 - [Use the console](../how-to/use-the-console.md), [Run osconsole](../how-to/run-osconsole.md) and [Allow another origin](../how-to/allow-another-origin.md).
-- The [console repository's README](https://github.com/ntt0601zcoder/open-streamer-console/blob/v2/README.md).
+- The [console repository's README](https://github.com/ntt0601zcoder/open-streamer-console/blob/main/README.md).

@@ -257,4 +257,4 @@ The user's password was changed, or the user was removed from the config file. S
 - [Run osconsole](run-osconsole.md) serves the console on its own, with a named list of servers.
 - [Allow another origin](allow-another-origin.md) lets a console on another origin call the API.
 - [`server.api.console`](../reference/config.md#server.api.console) in the config reference.
-- The [console repository's README](https://github.com/ntt0601zcoder/open-streamer-console/blob/v2/README.md) covers the console's development.
+- The [console repository's README](https://github.com/ntt0601zcoder/open-streamer-console/blob/main/README.md) covers the console's development.

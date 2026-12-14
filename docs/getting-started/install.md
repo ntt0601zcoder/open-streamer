@@ -37,7 +37,7 @@ git clone --branch <version> https://github.com/ntt0601zcoder/open-streamer.git
 cd open-streamer
 ```
 
-> **Note:** Until the first v2 release, the v2 server is on the branch `rebuild`. Clone it with `--branch rebuild`.
+> **Note:** To build the development version instead, the head of the branch `main`, leave out `--branch <version>`.
 
 Run the commands of the next sections from the `open-streamer` directory.
 

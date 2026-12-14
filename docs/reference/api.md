@@ -3,7 +3,7 @@ title: API
 description: Every route of the REST API.
 type: reference
 audience: [operators, developers]
-edit: https://github.com/ntt0601zcoder/open-streamer/blob/rebuild/internal/api/openapi.json
+edit: https://github.com/ntt0601zcoder/open-streamer/blob/main/internal/api/openapi.json
 ---
 
 This page lists every route of the API listeners, `server.api.listen` and `server.api.tls_listen`. It is generated from the server's OpenAPI document, which `GET /api/v1/openapi.json` serves. The schemas that the tables name are in that document.

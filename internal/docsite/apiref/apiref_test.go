@@ -123,7 +123,7 @@ func TestMarkdownOneEntryPerOperation(t *testing.T) {
 		"audience: [operators, developers]",
 		"edit: " + EditURL,
 	}, strings.Split(front, "\n"))
-	assert.Equal(t, "https://github.com/ntt0601zcoder/open-streamer/blob/rebuild/internal/api/openapi.json", EditURL)
+	assert.Equal(t, "https://github.com/ntt0601zcoder/open-streamer/blob/main/internal/api/openapi.json", EditURL)
 	assert.NotContains(t, md, "Not on the page.", "the document's own description is not copied")
 
 	var ops []string
