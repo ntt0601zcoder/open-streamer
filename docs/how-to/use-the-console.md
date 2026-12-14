@@ -1,0 +1,260 @@
+---
+title: Use the console
+description: Manage the server from its web console.
+type: how-to
+audience: [operators]
+---
+
+Every `openstreamer` binary carries a web console and serves it at `/console/` on the API listener.
+The console shows what every stream is doing, edits streams and the config file, plays streams in the page, mints tokens and follows the server's events live.
+This guide opens the console, signs in, walks through its pages, and turns the console off.
+[The console](../concepts/console.md) explains how it works and what the browser keeps.
+
+## Before you begin
+
+- A running server. The examples use the API listener's default address, `127.0.0.1:8081`.
+- A user of the config's `users`, with its password. [Manage users](manage-users.md) adds one.
+- A browser on the machine that runs the server, or a way to reach the API listener from yours.
+- `curl`, to check the result.
+
+The console is served on `server.api.listen` and `server.api.tls_listen` only, never on the media listener.
+To reach it from another machine, use `server.api.tls_listen`: on the plain listener the password crosses the network in clear.
+[Enable TLS](enable-tls.md) turns that listener on.
+
+## Steps
+
+### Open the console
+
+Open the API listener's address in a browser, here `http://127.0.0.1:8081/`.
+
+The server answers these paths on the API listener, besides the API:
+
+| Path | Answer |
+|---|---|
+| `/` | A 302 redirect to `/console/`. |
+| `/console` | A 301 redirect to `/console/`. |
+| `/console/` | The console's page. |
+| `/console/config.json` | `{"mode":"embedded","version":"v2.0.0"}`: the mode and the console's version. The embedded console has no list of servers. |
+
+These paths need no login, and the API's log and request metrics do not count them.
+The page asks for a login itself.
+They answer `GET` and `HEAD` only, and any other method gets a 405.
+
+### Sign in
+
+1. Under **Server**, pick **This server**. It is the page's own origin, so it needs no CORS.
+2. Type your **User name** and **Password**, and press **Sign in**.
+
+The console calls `GET /api/v1/me` with your user name and password as HTTP Basic auth, with no cookie and a timeout of 10 seconds.
+The answer gives your role, the streams you may mint tokens for, the server's version and the ports of its media listeners.
+[`GET /api/v1/me`](../reference/api.md#get-api-v1-me) describes it.
+
+When a sign-in fails, the login page says why:
+
+| Case | Message |
+|---|---|
+| A wrong user name or password | "That user name and password don't match." |
+| Too many failed logins (429) | "Too many attempts. Try again in 3 s.", with the wait the server asked for. |
+| No answer, a refusal by CORS, or a timeout | "Can't reach", then the server's name or address. For a server on another origin, the message adds the origin to list in its `server.api.cors.origins`. |
+| A server without `/api/v1/me` | "This server doesn't support this console. Use the console it serves at /console/." |
+
+When the password would cross the network in clear, the login form and the slate say "Not encrypted: your password crosses the network in clear."
+That is the case for an `http://` server whose host is neither a loopback address nor `localhost`.
+
+Your password stays in the tab's memory only:
+
+- Reloading or closing the tab signs out.
+- Each tab signs in on its own.
+- When the server stops accepting your password, because it was changed or the user was removed, the console signs out.
+  After you sign in again, it returns to the page you were on.
+
+The slate at the top of every page shows the server and the user, with the role.
+Its menu holds **Settings**, **Switch server** and **Sign out**, and shows the console's version and the server's.
+
+### Know what your role shows
+
+The console reads your role from `/api/v1/me`, and shows only what that role can do.
+The server still decides every request. When it refuses one, the console says "Your role (viewer) can't do this.", with your role.
+
+| Role | What the console shows |
+|---|---|
+| `viewer` | Every page that reads. Write controls are not shown, and the role chip says "viewer: read-only". |
+| `editor` | Everything: edit and create streams, edit the config file, kick sessions, upload assets and VOD files, and mint tokens. |
+| `token` | The Tokens page only, which is its landing page. It mints play tokens and does nothing else. |
+
+A user's `streams` list limits the streams it may mint tokens for. It limits minting only: an editor with a list still edits every stream.
+
+### Find your way around the pages
+
+Each page has its own address: the console's address, then `#` and the page's route.
+So you can bookmark a page, or send its address to another user.
+A page that your role cannot open sends you to your landing page.
+
+| Page | Roles | What it does |
+|---|---|---|
+| Sign in | anyone | Pick a server and sign in. |
+| Rundown | viewer, editor | What needs attention first, such as a stream with no input, a failing push, a stale config file or a certificate near its expiry. Then one line of counts. |
+| Streams | viewer, editor | Every configured and runtime stream, with its state. |
+| Stream | viewer, editor | The tabs Overview (state, thumbnail, player and play URLs) and Document (as written and as resolved), and for an editor Edit and JSON. |
+| New stream | editor | Create a stream. |
+| Sessions | viewer, editor | Play and publish sessions, filtered by stream, output and direction. An editor can kick one. |
+| DVR | viewer, editor | A stream's recordings: a timeline, a table of ranges, and playback from any point. |
+| Tokens | editor, token | Mint a play or publish token for a stream. |
+| Assets | viewer, editor | The server's assets. An editor uploads, replaces and deletes them. |
+| VOD | viewer, editor | Browse the VOD mounts. An editor uploads and deletes files, and uses a file as a stream's input. |
+| Config | editor | Edit the whole config file as YAML, with a diff before saving, the users panel, and a reload from disk. |
+| Events | viewer, editor | The server's events, live. |
+| Webhooks | viewer, editor | The state of each webhook target. An editor can send a test. |
+| Metrics | viewer, editor | The server's `/metrics`, the scrape URL and a snippet of Prometheus config. |
+
+On a stream's page, an editor can also delete the stream, kick its publisher and make a runtime stream permanent.
+The page links to the stream's DVR when the stream records.
+
+### Save an edit
+
+- A stream is saved with its `ETag` in `If-Match`. When someone changed the stream after you opened it, you see both versions and choose "Overwrite with mine" or "Discard mine".
+- A secret shows as the mask `xxxxx`. **Replace** empties the field so that you can type a new value. **Keep** puts the mask back, and the server keeps the stored value.
+- A unit that a stream inherits from its template is marked "inherited from", with the template's name. Editing it makes the stream stop inheriting that unit, and the console asks first.
+- The users panel hashes a new password in the browser, with PBKDF2-SHA-256 and 600000 iterations. Only the hash goes into the config file.
+
+The console follows the server's event feed, [`GET /api/v1/events`](../reference/api.md#get-api-v1-events), and reads again what each event changes, so its pages stay current.
+The browser opens one feed for each server and user, and its tabs share it.
+
+### Play a stream
+
+A stream's Overview tab plays the stream in the page when its HLS or DASH output is on.
+
+- HLS plays with hls.js, and DASH with dash.js, in a browser that has `MediaSource` or `ManagedMediaSource` (iOS Safari 17.1 and later).
+- Without either, as on iOS Safari 16 to 17.0, the browser's own player plays HLS only, and only a stream that needs no token.
+- For a stream with `outputs.play_auth`, an editor's player mints its own play token: 900 seconds, for that stream, with the ID `console`. When the token expires, the player stops with "Preview ended: its token expired. Play again."
+- A viewer cannot mint, so the page says "This stream needs a play token. An editor or a token user can mint one."
+
+The Tokens page shows a minted token once, with its play or publish URLs. Copy it then: closing the dialog forgets it.
+
+The console builds play URLs from the host you signed in to and the ports of the media listeners.
+Behind a reverse proxy those URLs can be wrong, and [Run behind a reverse proxy](run-behind-a-reverse-proxy.md) explains how to correct them.
+
+### Sign out after a time without activity
+
+Sign-out after inactivity is off by default.
+
+1. Open the slate's menu, and choose **Settings**.
+2. Under **Sign out after inactivity**, choose 15 min, 30 min, 60 min or 120 min. **Off** turns it off again.
+
+The setting applies at once, and this browser keeps it.
+That many minutes without pointer, key or wheel input then sign out the tab.
+Other tabs keep their own sessions and timers.
+The login page then says how long the tab was idle, as in "You were signed out after 30 minutes without activity."
+
+The same dialog sets the theme: System, Light or Dark.
+
+### Switch to another server
+
+1. Open the slate's menu, and choose **Switch server**. The console signs out first, and drops every answer it cached.
+2. On the login page, pick **Other address…**, and type the other server's API address.
+3. Sign in to it.
+
+The address is `host:port`, with an optional `http://` or `https://` in front, and `http://` is the default:
+
+- the host is an IPv4 address, an IPv6 address in brackets, or a DNS name;
+- the port is required, from 1 to 65535;
+- no path, query, user name or trailing `/` is allowed.
+
+The browser then calls that server directly, so that server must list this page's origin in its `server.api.cors.origins`.
+For a console opened at `http://192.0.2.10:8081/console/`, the origin is `http://192.0.2.10:8081`.
+[Allow another origin](allow-another-origin.md) shows how to list it.
+
+The login page offers up to 5 addresses that you typed recently, and you can remove each one from the list.
+To pick a server from a named list instead, run the standalone console, as [Run osconsole](run-osconsole.md) shows.
+
+### Turn the embedded console off
+
+`server.api.console` turns the console on or off on both API listeners. It is `true` by default.
+
+```yaml fragment
+server:
+  api:
+    listen: "127.0.0.1:8081"
+    console: false
+```
+
+Like every `server` key, the change takes effect at the next start.
+A reload stores it and lists `server.api.console` under `restart_required`.
+Restart the server, as [Run as a service](run-as-a-service.md) does:
+
+```sh
+sudo systemctl restart openstreamer
+```
+
+With `false`, neither API listener serves the console:
+
+- `/console/`, `/console` and every path under them answer as any unknown path of the API does, with a 404;
+- `/` no longer redirects;
+- none of the console's headers is sent.
+
+The API, `/healthz`, `/metrics` and this documentation are unchanged.
+
+## Check it worked
+
+Ask the API listener for its root, without following the redirect:
+
+```sh
+curl -sI http://127.0.0.1:8081/
+```
+
+With the console on, the answer is a 302 to `/console/`:
+
+```text
+HTTP/1.1 302 Found
+Content-Security-Policy: default-src 'none'; script-src 'self'; …
+Cross-Origin-Opener-Policy: same-origin
+Location: /console/
+Referrer-Policy: no-referrer
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+```
+
+Ask for the console's version:
+
+```sh
+curl -s http://127.0.0.1:8081/console/config.json
+```
+
+```json
+{"mode":"embedded","version":"v2.0.0"}
+```
+
+With `server.api.console: false`, both requests answer 404.
+
+In the browser, the slate shows the server, your user name and your role after you sign in.
+
+## Troubleshooting
+
+**"Can't reach" a server on another origin.**
+That server does not list the page's origin in `server.api.cors.origins`, or it is down or slow.
+List the origin, as [Allow another origin](allow-another-origin.md) shows, and restart that server.
+
+**"This server doesn't support this console."**
+The address does not answer `GET /api/v1/me`, so it is no Open Streamer v2 server, or no API listener.
+Use the console that the server serves at `/console/`, or check the port.
+
+**"Live updates paused: too many open feeds".**
+A server holds at most 16 event feeds, 4 for each user.
+The console retries.
+Close other consoles that are signed in as the same user, or sign in as another user.
+
+**"each tab opens its own live feed".**
+On a page that is served neither over HTTPS nor from `localhost`, the browser cannot share one feed between tabs.
+Each tab then opens its own feed, and more than 4 tabs of one user pause the live updates.
+Serve the API over `server.api.tls_listen`, or open fewer tabs.
+
+**"You were signed out: the server no longer accepts your password."**
+The user's password was changed, or the user was removed from the config file. Sign in with the new password.
+
+## See also
+
+- [The console](../concepts/console.md) explains the embedded and the standalone console, and what the browser keeps.
+- [Run osconsole](run-osconsole.md) serves the console on its own, with a named list of servers.
+- [Allow another origin](allow-another-origin.md) lets a console on another origin call the API.
+- [`server.api.console`](../reference/config.md#server.api.console) in the config reference.
+- The [console repository's README](https://github.com/ntt0601zcoder/open-streamer-console/blob/main/README.md) covers the console's development.

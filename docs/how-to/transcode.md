@@ -1,0 +1,244 @@
+---
+title: Transcode
+description: Encode a stream into renditions with the transcoder.
+type: how-to
+audience: [operators]
+---
+
+A stream plays its source as it arrives, unless it has a ladder.
+A ladder is a list of renditions: the transcoder decodes the source once, and encodes each rendition at its own height and bitrate.
+This guide checks the transcoder, writes a ladder, chooses the audio, and encodes on an NVIDIA card.
+
+## Before you begin
+
+- A running server, and its config file. The examples use `/etc/openstreamer/openstreamer.yaml`.
+- The transcoder, `ostranscoder`, installed as [Run as a service](run-as-a-service.md) installs it.
+- A stream that plays. The examples use `cam1`, which reads a camera over RTSP.
+- `curl` and `jq`, and a user with the `editor` role.
+- The address of the API listener. The examples use its default, `127.0.0.1:8081`.
+- To encode on an NVIDIA card: the card and its driver on the server's host.
+
+## Steps
+
+### Check that the server has a transcoder
+
+The transcoder is a separate program, `ostranscoder`: the server runs one transcoder process for each stream that encodes.
+The server looks for it once, at start:
+
+- at the path of [`server.transcoder.binary`](../reference/config.md#server.transcoder.binary), when the config sets it;
+- otherwise next to its own executable.
+
+Check that the transcoder runs:
+
+```sh
+ostranscoder -version
+```
+
+It prints one line that starts with `ostranscoder wire`.
+To name the transcoder in the config, set the key, and restart the server:
+
+```yaml fragment
+server:
+  transcoder:
+    binary: /usr/local/lib/openstreamer/ostranscoder
+```
+
+The file must exist when the server starts, be a regular file and be executable.
+The key is restart-required: a reload stores it, and lists it in `restart_required`, until the restart.
+
+### Write the ladder
+
+Add a `transcode` block with the renditions to the stream:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 720p
+      height: 720
+      bitrate_kbps: 2500
+    - label: 480p
+      height: 480
+      bitrate_kbps: 1200
+      max_bitrate_kbps: 1500
+outputs:
+  hls: true
+  dash: true
+```
+
+Each encoded rendition sets these keys:
+
+| Key | What it sets |
+|---|---|
+| `label` | The rendition's name: a lower-case letter or a digit, then up to 62 lower-case letters, digits and `-`, and not a Windows device name such as `con`, `nul`, `com1` or `lpt9`. Each label of a stream is unique. |
+| `height` | The height of the picture, in pixels: an even number from 2 to 4320. The width keeps the source's aspect ratio. |
+| `bitrate_kbps` | The target bitrate of the video, in kilobits per second. |
+| `max_bitrate_kbps` | Optional: the peak bitrate. Without it, the peak is the target. |
+| `b_frames` | Optional: the B-frames in a row, at most 3. Without it the encoder uses 2, and `-1` turns them off. |
+| `preset` | Optional: the encoder's preset. The software encoder uses `veryfast` without it. |
+
+A stream has at most 8 renditions.
+Order the renditions with care: the stream's own name plays the first one on the outputs that carry one picture.
+
+### Keep the source's picture as a rendition
+
+A rendition with `copy: true` passes the source's video through, with no encode.
+It sets nothing but its label:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: source
+      copy: true
+    - label: 480p
+      height: 480
+      bitrate_kbps: 1200
+outputs:
+  hls: true
+```
+
+A stream with a watermark cannot hold a copy rendition, since the watermark is drawn on every picture.
+
+### Choose the audio
+
+Every rendition carries the same audio.
+Without an `audio` block, the transcoder encodes the source's audio to AAC at 128 kilobits per second, 48000 hertz and 2 channels.
+Set the keys that differ:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 720p
+      height: 720
+      bitrate_kbps: 2500
+  audio:
+    bitrate_kbps: 96
+    channels: 1
+outputs:
+  hls: true
+```
+
+`channels` is 1, 2, 6 or 8.
+To keep the source's audio as it is, write `copy: true` in the `audio` block instead.
+
+### Encode on an NVIDIA card
+
+A rendition with `encoder: nvenc` is encoded by the card's NVENC encoder, with the presets `p1` to `p7`. The default is `p4`.
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 1080p
+      height: 1080
+      bitrate_kbps: 5000
+      encoder: nvenc
+      preset: p5
+    - label: 720p
+      height: 720
+      bitrate_kbps: 2500
+outputs:
+  hls: true
+```
+
+When NVENC cannot be opened, the rendition falls back to the software encoder, libx264, with the preset `veryfast`.
+The fallback counts in `encoder_fallbacks` of the stream's status, and in `openstreamer_transcoder_encoder_fallbacks_total`.
+
+To refuse the fallback, add `no_fallback: true` to the rendition.
+
+> **Warning:** A ladder opens all of its renditions or none. When an NVENC rendition with `no_fallback` cannot open its encoder, every rendition of the stream stops, the software ones included. The outputs of the ladder carry nothing until NVENC opens.
+
+The server then starts the transcoder again, after 250 milliseconds, then after waits that double up to 5 seconds.
+Each refusal counts in `encoder_refusals` of the stream's status and in `openstreamer_transcoder_encoder_refusals_total`, and `last_error` gives the reason.
+
+### Apply the change
+
+Reload the config:
+
+```sh
+curl -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/reload
+```
+
+A change of the ladder or of the audio rebuilds the stream: the server stops it, and starts it again at once with the new ladder.
+[Reload the config](reload-the-config.md) explains the answer.
+
+## Check it worked
+
+Read the stream's status:
+
+```sh
+curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status | jq '{state, served, transcoder}'
+```
+
+For the first ladder of this guide, the answer is:
+
+```json
+{
+  "state": "running",
+  "served": [
+    "cam1",
+    "cam1_720p",
+    "cam1_480p"
+  ],
+  "transcoder": {
+    "pid": 3311861,
+    "spawns": 1,
+    "exits": 0,
+    "encoder_fallbacks": 0,
+    "encoder_refusals": 0,
+    "thumbnails": 0
+  }
+}
+```
+
+`served` lists the names the stream plays under:
+
+- `cam1` plays every rendition over HLS and DASH, for the player to choose from, and the first rendition on the other outputs.
+- `cam1_720p` and `cam1_480p` each play one rendition, on every output that is on.
+
+The HLS playlist of `cam1` lists one entry for each rendition. With a source of 1280 by 720 pixels, it reads:
+
+```sh
+curl -s http://media.example.net:8080/live/cam1/hls/index.m3u8
+```
+
+```text
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-STREAM-INF:BANDWIDTH=3258416,RESOLUTION=1280x720,CODECS="avc1.64001F,mp4a.40.2"
+v0.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1560400,RESOLUTION=854x480,CODECS="avc1.64001E,mp4a.40.2"
+v1.m3u8
+```
+
+## Troubleshooting
+
+**The stream is `stopped`, and says that encoding needs the transcoder.**
+The server found no transcoder at start. Install it, or set `server.transcoder.binary`, and restart the server.
+
+**The server refuses the stream, and names a key of a rendition.**
+The message names the stream, the key and the rule that the value breaks, such as `transcode.renditions[1].height: 481, want an even height from 2 to 4320`.
+
+**`exits` of the status rises, and `last_error` starts with `transcoder:`.**
+The transcoder stopped, and the server started it again. `last_error` gives the reason, and the server's log has the transcoder's own messages.
+
+**`encoder_fallbacks` is above 0.**
+NVENC could not be opened, and the software encoder took the rendition. Check the card and its driver, or the number of encode sessions the card allows.
+
+## See also
+
+- [Config file](../reference/config.md#streams.transcode.renditions.label) has every key of `transcode`.
+- [Outputs](../reference/outputs.md#the-names-a-stream-plays-under) lists the names a stream plays under.
+- [Add a watermark](add-a-watermark.md) draws a picture or a text on every rendition.
+- [Metrics](../reference/metrics.md) lists the transcoder's metrics.

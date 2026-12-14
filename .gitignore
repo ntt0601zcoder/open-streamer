@@ -31,7 +31,6 @@ go.work.sum
 # .idea/
 # .vscode/
 .cursor
-CLAUDE.md
 .claude
 
 # Data
@@ -43,6 +42,10 @@ bin/
 dist/
 
 open_streamer.yaml
+# The server's config file, written at the repository's root by Getting
+# started (docs/getting-started/first-config.md): it holds password hashes
+# and sessions.token_secret.
+/openstreamer.yaml
 
 # Private investigation notes (per-session, not for repo)
 docs/DASH_INVESTIGATION_*.md
