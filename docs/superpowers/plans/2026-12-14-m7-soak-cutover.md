@@ -4,35 +4,45 @@
 
 **Goal:** Write a v2 soak plan and its tooling, soak the published `v2.0.0` pre-release on this laptop for 7 days with no S1 or S2 finding (a PATCH that fixes a finding restarts the 7 days), then promote the build that passed and retire what v1 and the `rebuild` branch left behind.
 
-**Architecture:** The soak plan is a page of the docs site (`docs/contribute/soak-plan.md`, a reference page), and the code holds the same rows and bounds as data (`internal/soak`): a docs test compares the two as sets. One Go tool, `cmd/ossoak`, built from `main`, drives the load against a server installed from the release archive under systemd, exactly as the operator docs say. The load is ffmpeg sources and MediaMTX in `osv2-soak-*` containers, and long-lived and churn players written in Go on the repo's own clients and conform readers. It samples `/metrics`, the API and `/proc` every 10 s into JSONL outside the repo, and judges each day and the whole run against measured bounds. Root steps are POSIX `sh` scripts that the user runs with `sudo`, at stop points.
+**Architecture:** The soak plan is a page of the docs site (`docs/contribute/soak-plan.md`, a reference page), and the code holds the same rows and bounds as data (`internal/soak`): a docs test compares the two as sets. One Go tool, `cmd/ossoak`, built from `main`, drives the load against a server installed from the release archive under systemd, exactly as the operator docs say. The load is ffmpeg sources and MediaMTX in `osv2-soak-*` containers, and long-lived and churn players written in Go on the repo's own clients and conform readers. A heartbeat sample every 10 s, whatever fails, goes into one JSONL ledger per day outside the repo; one streaming, incremental judge reads it, live and for every report, with memory that does not grow with the run. Root steps are POSIX `sh` scripts that the user runs with `sudo`, at stop points, after a rehearsal of the whole load without root.
 
-**Tech Stack:** Go 1.26.12 (`go.mod`; host Go 1.27.2, so `make test-pinned` before each push), the standard library, this module's packages (`internal/conform`, `internal/metrics/metricstest`, `internal/config`, `internal/spec`, `internal/auth`, `internal/redact`, `internal/cliflag`, `pkg/hls`, `pkg/dash`, `pkg/mpegts`, `pkg/rtmp`, `pkg/rtsp`) and its approved dependencies only (gosrt, `go.yaml.in/yaml/v3`); POSIX `sh`; Docker with images already present, pinned by digest: `linuxserver/ffmpeg:8.0.1`, `bluenviron/mediamtx:1.21.3`, `mcr.microsoft.com/playwright:v1.65.1-noble`, `node:24.22.3-bookworm`; the console repo for its two follow-ups.
+**Tech Stack:** Go 1.26.12 (`go.mod`; host Go 1.27.2, so `make test-pinned` before each push, and the soak tool is built with `GOTOOLCHAIN=go1.26.12`), the standard library, this module's packages (`internal/conform`, `internal/metrics/metricstest`, `internal/config`, `internal/spec`, `internal/auth`, `internal/redact`, `internal/cliflag`, `pkg/hls`, `pkg/dash`, `pkg/mpegts`, `pkg/unwrap`, `pkg/rtmp`, `pkg/rtsp`) and its approved dependencies only (gosrt, mp4ff, `go.yaml.in/yaml/v3`); POSIX `sh`; Docker with images already present, pinned by digest (`soak.PinnedImages`):
 
-**Spec:** `docs/REBUILD_PLAN.md`: the M7 row (section 5), "Hand-over to M7", the backlog. The M6c plan's "Hand-over: M7" (`docs/superpowers/plans/2026-12-07-m6c-docs.md`). The M6r plan's Task 18 and "Hand-over: M6c, M6t, M7" (`docs/superpowers/plans/2026-12-08-m6r-release-flow.md`). The M6.5 and M6b hand-overs' soak rows (runtime-stream churn, template rebuild, a console tab for 24 h). The controller's rulings of 2026-12-14, recorded below as Decisions D1 to D8. v1's soak plan (`git show 13e955d:docs/SOAK_TEST_PLAN.md`) and tooling (`d33cc2e`) are reference for **what** to measure only.
+| Image | Digest |
+|---|---|
+| `linuxserver/ffmpeg:8.0.1` | `sha256:c72eaf699cb104e84c5292ee9b2a65bf3110738dec113d7cfcef02d7bc21b056` |
+| `bluenviron/mediamtx:1.21.3` | `sha256:59e43552f3be43695b70c19424dc2a42fcec18075f88d91561a24ac5d70a586c` |
+| `mcr.microsoft.com/playwright:v1.65.1-noble` | `sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579` |
+| `node:24.22.3-bookworm` (console tasks only) | `sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623` |
+
+The console repo for its two follow-ups.
+
+**Spec:** `docs/REBUILD_PLAN.md`: the M7 row (section 5), "Hand-over to M7", the backlog. The M6c plan's "Hand-over: M7" (`docs/superpowers/plans/2026-12-07-m6c-docs.md`). The M6r plan's Task 18 and "Hand-over: M6c, M6t, M7" (`docs/superpowers/plans/2026-12-08-m6r-release-flow.md`). The M6.5 and M6b hand-overs' soak rows (runtime-stream churn, template rebuild, a console tab for 24 h). The controller's rulings of 2026-12-14, recorded below as Decisions D1 to D8. v1's soak plan (`git show 13e955d:docs/SOAK_TEST_PLAN.md`) and tooling (`d33cc2e`) are reference for **what** to measure only. Review round 1 of this plan, resolved in "Resolutions" at the end.
 
 ## Global Constraints
 
-- Never bind ports 554, 1935 or 8554. Tests use `127.0.0.1:0` or a free high port. Every listener of the soaked server and of the soak's containers is on `127.0.0.1`, on the ports of the Ports table below. None is in the kernel's ephemeral range (32768 to 60999). None is a fixed port of the test suite (18000, 18001, 18554, 19350, 19361 to 19364).
-- Containers: named `osv2-soak-<name>`, run with `--rm`, `--network host` and `--pull never`, from images given by digest. `ossoak` removes them at its exit, and `ossoak stop` removes any it left. Never touch caddy, grafana, prometheus, alloy, vector, pyroscope, victorialogs, cadvisor, node-exporter, nvidia-gpu-exporter, or another session's `osv2-*` container, such as `osv2-mtx-m2c`. Any change to the homelab stack is a stop point.
-- NVENC: before any NVENC use, `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv,noheader` prints `0`. Otherwise stop (stop point SP-B). The GTX 1650 has a per-host session limit. The soak holds exactly 2 sessions. `make test-nvenc` is not run while the soak runs.
-- No secret, token, header value, password hash or host path in any log, metric, report, record, error, doc or committed file. Only a 422 may echo an operator-written config value. `ossoak` never records a URL. It records row IDs and fixed category words only. Its writer refuses any line that holds a value it knows to be secret.
-- The user's email and host paths never appear in committed files. The plan and the docs write the soak data directory as `$SOAK`, which is `$HOME/osv2-soak`.
+- Never bind ports 554, 1935 or 8554. Tests use `127.0.0.1:0` or a free high port. Every listener of the soaked server, of the soak's containers and of every listening input URL is on `127.0.0.1`, on the ports of the Ports table below. None is in the kernel's ephemeral range (32768 to 60999). None is a fixed port of the test suite (11935, 15000, 15001, 18000, 18001, 18554, 19000, 19350 to 19355, 19361 to 19364, 19999).
+- Containers: named `osv2-soak-<name>` from a fixed, reused set of names, run with `--rm`, `--network host`, `--pull never` and `--log-driver none`, from images given by digest. ffmpeg runs with `-nostats -loglevel error`. `ossoak` removes them at its exit, and `ossoak stop` removes any it left. Never touch caddy, grafana, prometheus, alloy, vector, pyroscope, victorialogs, cadvisor, node-exporter, nvidia-gpu-exporter, or another session's `osv2-*` container, such as `osv2-mtx-m2c`. Any change to the homelab stack is a stop point.
+- NVENC: at the moment of each NVENC use (the rehearsal, `install.sh`, `upgrade.sh`), `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv,noheader` prints `0`; the scripts refuse otherwise (stop point SP-B). The GTX 1650 has a per-host session limit. The soak holds exactly 2 sessions. `make test-nvenc` is not run while the soak runs.
+- No secret, token, header value, password hash or host path in any log, metric, report, record, error, doc or committed file. Only a 422 may echo an operator-written config value. `ossoak` never records a URL. It records row IDs and fixed category words only. Its writer refuses any line that holds a value it knows to be secret, or a path of the install layout.
+- The user's email and host paths never appear in committed files. The plan and the docs write the soak data directory as `$SOAK`, which is `$HOME/osv2-soak`, and the rehearsal's as `$SOAKR`, which is `$HOME/osv2-soak-rehearsal`.
 - Never copy v1 code or text. v1's soak plan and `bench/soak` are reference for what to measure only. Never use bluenviron or lal libraries (the MediaMTX image as a peer is allowed).
 - No new Go or npm dependency.
 - Claude cannot run `sudo`. Anything that needs root is a script under `scripts/soak/` that the user runs at a stop point. Each such script prints what it changed and never prints a path or a secret.
 - Process: subagent-driven, implement → review → fix, at most 10 rounds per task. Waves of at most three tasks with disjoint files. Every task has a test-first step and an exact gate. Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Work merges into `main` by pull request with a merge commit. CI runs on pull requests into `main`.
 - Docs: every page holds to `docs/contribute/style-guide.md` (`go test ./docs/`). A new binary, package, flag or subcommand gets its entries in `docs/reference/cli.md` and `docs/reference/packages.md`. No digest, being 64 hex digits, may appear on a page: pages name the file that pins it.
 - Questions to the user are asked in Vietnamese. Never push a `v*` tag by hand. A release goes through the release flow only (`docs/contribute/release.md`).
-- While the soak clock runs, every test run on this host runs as `nice -n 19 env GOMAXPROCS=3 …`. Full suites run in CI whenever they can.
+- While the soak clock counts, every test run on this host runs as `nice -n 19 env GOMAXPROCS=3 …`, and the Docker test targets are not run at all: `make test-ci-peers`, `make test-transcode`, `make ostranscoder`, `make console-smoke`, `make docs-offline` and `make test-nvenc` (`nice` does not reach a container). Full suites run in CI. While the clock is stopped they may run, and the judge's host-starvation rule (D11) grades what they cause.
+- Freeze (D19): from Task 16 to the verdict, product code reaches `main` only as a soak fix.
 - Bug workflow: a bug that the user reports gets an issue, then a fix. A finding of the soak, found by Claude, is fixed directly, with no issue.
 
 ## Review Focus
 
-1. **The laptop sleeps or reboots, or `ossoak` stops.** Closing the lid suspends the host: wall time jumps, the monotonic clock does not, and every socket breaks. The expected result is a pause of the clock and a recovery check, not a storm of S1 stalls. A reboot is the same, plus a new boot ID. *Pinned by:* Task 4's `TestClockSuspendPauses` and `TestClockRebootPauses`, and Task 11's `TestJudgeSuspendIsPauseNotStall`.
-2. **A secret reaches the soak's own records through a library's error text.** The conform readers, `pkg/rtmp`, `pkg/rtsp` and gosrt quote URLs, some redacted and some not, and a URL carries a play token or an SRT passphrase. The expected result: records hold category words only, and the writer refuses a line with a known secret. *Pinned by:* Task 4's `TestGuardRefusesKnownSecrets` and Task 8's `TestCategoryNeverQuotes`.
-3. **Counters that reset.** The per-generation counters start at 0 at each rebuild (REBUILD_PLAN backlog), and every counter starts at 0 after a restart. Read naively, a reset is a huge negative or positive jump. The expected result: increases are counted the Prometheus way, where a drop is a reset. *Pinned by:* Task 11's `TestIncreaseAcrossReset`.
-4. **Developer work on the same host during the soak.** Tests at full CPU starve the server, e2e tests bind fixed ports, and test containers are also `osv2-*`. The expected result: no port of the soak is a test port, a stall during host starvation waits for the controller's grade instead of stopping the clock, and `ossoak stop` removes only `osv2-soak-*`. *Pinned by:* Task 4's `TestPortsAvoidReserved`, Task 11's `TestJudgeHostStarvedNeedsGrade` and Task 9's `TestStopRemovesOnlySoakContainers`.
-5. **The soak itself grows.** Seven days of JSONL, players that keep frames, and the conform readers' captures, which hold every frame. The expected result: records are rotated by day and stay under 2 GB, players keep no frames, and conform windows are bounded in time. *Pinned by:* Task 4's `TestLedgerDailyFiles`, Task 8's `TestTSPlayerKeepsNoFrames` and `TestChurnBounded`.
+1. **The server hangs, the laptop sleeps or reboots, or `ossoak` stops.** A deadlocked server stays alive, so systemd does not restart it, and every read times out. Closing the lid suspends the host: wall time jumps, the monotonic clock does not, and every socket breaks. The expected result: a hang is an `api-down` finding while the heartbeat goes on, never a pause; a suspend or reboot is a pause plus a recovery check, not a storm of stalls. *Pinned by:* Task 4b's `TestClockAPIDownIsNotPause`, `TestClockSuspendPauses` and `TestClockRebootPauses`, Task 7's `TestTakeAlwaysReturnsHeartbeat`, and Task 11's `TestJudgeAPIDownS1` and `TestJudgeSuspendIsPauseNotStall`.
+2. **A secret reaches the soak's own records through a library's error text.** The conform readers, `pkg/rtmp`, `pkg/rtsp` and gosrt quote URLs, some redacted and some not, and a URL carries a play token, an SRT passphrase or a canary. The expected result: records hold category words only, and the writer refuses a line with a known secret or a layout path. *Pinned by:* Task 4b's `TestGuardRefusesKnownSecrets` and Task 8's `TestCategoryNeverQuotes`.
+3. **Timestamps that wrap and counters that reset.** MPEG-TS time wraps every 26.5 h and RTP time every 13.25 h; the per-generation counters start at 0 at each rebuild, and every counter at a restart. Read naively, each is a huge jump. The expected result: wraps are unwrapped and counted, a jump in output time is a finding, and counter increases are counted the Prometheus way. *Pinned by:* Task 8's `TestTSPlayerCountsWrapNotJump` and `TestTSPlayerCountsJump`, and Task 11's `TestIncreaseAcrossReset`.
+4. **Developer work on the same host during the soak.** Tests at full CPU starve the server, e2e tests bind fixed ports, and test containers are also `osv2-*`. The expected result: no port of the soak is a test port, a starved minute does not count toward the clock, a finding during starvation waits for the controller's grade, and `ossoak stop` removes only `osv2-soak-*`. *Pinned by:* Task 4's `TestPortsAvoidReserved`, Task 4b's `TestClockStarvedMinutesNotCounted`, Task 11's `TestJudgeHostStarvedNeedsGrade` and Task 9's `TestStopRemovesOnlySoakContainers`.
+5. **The soak itself grows.** Seven days of JSONL (about 1.5 GB), players that could keep frames, conform captures that hold every frame, and a judge that could load the ledger whole. The expected result: the judge and the reports stream the ledger, their heap does not scale with the sample count, `ossoak`'s own RSS is a bound, players keep no frames, and conform windows are bounded in time. *Pinned by:* Task 4b's `TestScanLedgerStreams`, Task 11's `TestJudgeMemoryFlat`, Task 8's `TestTSPlayerKeepsNoFrames` and `TestChurnBounded`.
 
 ---
 
@@ -41,155 +51,208 @@
 Each is the controller's ruling (D1 to D8) or this plan's (D9 onward). Each has its cost if wrong, so the user can overturn it.
 
 - **D1. Where.** The soak runs on this laptop, against the published `v2.0.0` linux-amd64 archive, downloaded and checked against `SHA256SUMS`. It is installed the way `docs/how-to/run-as-a-service.md` and `docs/getting-started/install.md` say: the systemd unit, the user `openstreamer` and the install layout. `scripts/soak/install.sh` and `uninstall.sh` hold the root parts, and the user runs them with `sudo` (SP-A, SP-H). Today's docs install only a build from source, so Task 2 adds the archive path first. Any other awkward step found during the install is an S3 finding, fixed in the docs. *Cost if wrong:* a laptop is not a server. Sleep, Wi-Fi and the homelab share the host. A dedicated host would give cleaner numbers but needs hardware this plan does not have.
-- **D2. Load.** A mix sized for 8 CPUs and 14 GiB, with headroom: every input kind, every output, one x264 ladder and one NVENC ladder, DVR, failover, templates, an autopublished runtime stream, play tokens, webhooks, the console and `/docs/`, scheduled edits and reloads, and long-lived plus churn players (the Soak design section below). Budgets: the soak as a whole, server, transcoders, sources, MediaMTX and `ossoak`, averages at most 4.5 cores and at most 5 GiB. Host `MemAvailable` stays at or above 3 GiB. The soak's data and DVR stay under 4 GB, and the host keeps at least 40 GB free. *Cost if wrong:* a lighter load hides contention bugs, and a heavier one makes host starvation the main finding.
+- **D2. Load.** A mix sized for 8 CPUs and 14 GiB, with headroom: every input kind, every output, one x264 ladder and one NVENC ladder that are never rebuilt, one small x264 ladder that is (`abr-churn`), DVR, failover and its flapping, templates, an autopublished runtime stream, play tokens, webhooks, the console and `/docs/`, scheduled edits and reloads, reconnect storms, and long-lived plus churn players (the Soak design section below). Budgets: the soak as a whole, server, transcoders, sources, MediaMTX and `ossoak`, averages at most 4.5 cores and at most 5 GiB. Host `MemAvailable` stays at or above 3 GiB. The soak's data and DVR stay under 4 GB, and the host keeps at least 40 GB free. *Cost if wrong:* a lighter load hides contention bugs, and a heavier one makes host starvation the main finding.
 - **D3. Tooling.** Go, in this repository: `cmd/ossoak` and `internal/soak` with its subpackages `sample`, `player`, `load` and `control`. Not `bench/soak`: `TestEveryPackageListed` and the layout rule allow only `cmd/`, `internal/` and `pkg/`, and the tool reuses `internal/conform` and `internal/config`, which `pkg/` may not import. It is unit-tested and covered like any package (file 80, package 85), and Task 15 runs a short soak end to end in `internal/e2e`. *Cost if wrong:* a script would be quicker to write, but it could not share the conform rules, and its correctness would be unproved.
-- **D4. Severity.** S1: a crash or unplanned restart, data loss or corruption, a stream that does not recover within its bound, unbounded growth of memory, FDs, goroutines, threads, series or disk, or a security rule broken. S2: a degradation with a workaround, such as a recoverable stall beyond its bound, a conform violation, a leak trend below the S1 bound, a wrong metric, or a missed webhook. S3: cosmetic, docs, log noise. Every class has a measured bound (the Bounds table). The 7 days pass only with no S1 or S2 left after grading. *Cost if wrong:* bounds too tight stop the clock on noise, and the controller's grade (D11) is the relief valve. Bounds too loose pass a leak that a 30-day run would show.
-- **D5. Restart rule, and the build promoted.** An S1 or S2 finding stops the clock. The fix lands on `main` by pull request, ships as the next PATCH (`v2.0.1`, …) through the release flow as a pre-release, and is installed over the soaked one with `docs/how-to/upgrade.md`'s procedure (`scripts/soak/upgrade.sh`, SP-F2). The soak then restarts its 7 days from zero on that PATCH, with a new baseline. The build that completes 7 clean days is the one promoted (M6r Task 18), with every `v2.0.0` in Task 18's commands replaced by its version. A failed candidate is withdrawn as `contribute/release`'s "Withdraw a candidate" says (SP-F3), so no later build's version menu lists a version whose docs Pages never built. An S3 finding goes to the backlog or to a docs fix on `main`, and does not touch the clock. No other server release is cut while the soak runs. *Cost if wrong:* keeping a failed `v2.0.0` as a pre-release instead leaves a 404 link in every later docs version menu. Restarting only the remaining days would promote a build that never ran 7 days.
+- **D4. Severity.** S1: a crash or unplanned restart, a server that does not answer for 60 s, data loss or corruption, a stream that does not recover within its bound, unbounded growth of memory, CPU, FDs, goroutines, threads, series or disk, or a security rule broken. S2: a degradation with a workaround, such as a recoverable stall beyond its bound, a conform violation, a jump in output time, a leak trend below the S1 bound, a wrong metric, or a missed or dropped event. S3: cosmetic, docs, log noise. Every class has a measured bound (the Bounds table). The 7 days pass only with no S1 or S2 left after grading, and no finding left ungraded under review. *Cost if wrong:* bounds too tight stop the clock on noise, and the controller's grade (D11) is the relief valve. Bounds too loose pass a leak that a 30-day run would show.
+- **D5. Restart rule, and the build promoted.** An S1 or S2 finding stops the clock. The load keeps running while the fix is prepared, so the soak goes on harvesting findings, which the same PATCH fixes (D19). The fix lands on `main` by pull request, ships as the next PATCH (`v2.0.1`, …) through the release flow as a pre-release, and is installed over the soaked one with `docs/how-to/upgrade.md`'s procedure (`scripts/soak/upgrade.sh`, SP-F2). The soak then restarts its 7 days from zero on that PATCH, with a new baseline. The build that completes 7 clean days is the one promoted (M6r Task 18), with every `v2.0.0` in Task 18's commands replaced by its version. A failed candidate is withdrawn as `contribute/release`'s "Withdraw a candidate" says (SP-F3), so no later build's version menu lists a version whose docs Pages never built. An S3 finding goes to the backlog or to a docs fix on `main`, and does not touch the clock. No other server release is cut while the soak runs. *Cost if wrong:* each confirmed S1 or S2 costs about 8 more days (a day for the fix and the PATCH, then 7 days from zero), so two rare S2s turn one week into four. Keeping a failed `v2.0.0` as a pre-release instead leaves a 404 link in every later docs version menu. Restarting only the remaining days would promote a build that never ran 7 days.
 - **D6. Monitoring.** The soak's own samples are the record. Scraping the soaked server from the homelab Prometheus is optional and a homelab change (SP-C). Its exact scrape config is shown under SP-C and is not applied. *Cost if wrong:* no Grafana panels during the soak. Every number is still in the daily report.
 - **D7. Cutover order.** After a passing soak: M6r Task 18 (S9 promotion, S10 immutable releases, its closing pull request), then retiring `rebuild`: `ci.yml`'s trigger and the docs that state it, then the stop points for the `github-pages` policy and the remote branch. Removing v1's files, the console follow-ups and the flake triage come early, in waves 1 and 2, since none of them changes the soaked binary. **Finding while planning:** v1's `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json` are already absent from `main`. Commit `e235fb8` ("chore: start v2 on a clean tree") removed them, and PR #53 carried that commit. Task 1 only checks and records it. *Cost if wrong:* none. The check is the whole task.
-- **D8. Daily operation.** Once a day the controller runs `ossoak report`. On an S1 or S2 that it confirms, it stops the clock and fixes the finding directly (bug workflow: no issue for a finding Claude made). A finding the user reports gets an issue first. **A host reboot pauses the clock and does not reset it**, but only when the server comes back by itself (the unit is enabled) and every stream and player recovers within the `reboot-recovery` bound after `ossoak` resumes. Suspend and an `ossoak` outage are pauses too, under the same recovery rule. Justification: the reboot exercises the restart path the docs promise, and a pause loses no evidence. But leak judgment needs one long uninterrupted process, so the verdict also needs one server uptime of at least 96 h (D10). *Cost if wrong:* resetting on reboot would make a 7-day run on a laptop fragile, while counting a reboot as clean without the uptime rule would hide slow leaks.
-- **D9. Players are Go, decoders are sampled.** Long-lived players are written in Go on the repo's clients. They read bytes, segments and packets, count, and keep no frames. Churn players are the conform readers on short windows, so the repo's conform rules judge every output many times a day. A real decoder, ffmpeg 8 in a container, decodes 20 s of each output without a secret every 3 h. Tokens and the SRT passphrase never reach a command line, so the token-gated and passphrase outputs are played by Go only. *Cost if wrong:* a Go player is not a real decoder. The decode probes and conform windows cover that, but a decoder-only defect that takes hours to appear could be missed between probes.
-- **D10. Clock and verdict.** The clock starts at an explicit `clock-start` mark after a clean calibration hour. It counts sampled time, excluding pauses. It passes at 168 counted hours, with one server uptime of at least 96 h, no S1 or S2 after grading, every row with evidence, and the epilogue done: a planned restart that recovers, the console tab, and the final scans of the uninstall. *Cost if wrong:* without the uptime rule, a reboot every day would pass a slow leak.
-- **D11. The controller grades.** The judge stops the clock by itself on every S1 or S2. A finding that coincides with host starvation (host CPU busy at or above 95 %, or `MemAvailable` under 512 MiB, in the same minute) waits for a grade instead. The controller grades with a fixed reason: `host-starved`, `gpu-busy`, `source-fault`, `tool-fault`, `by-design` or `confirmed`. A grade below S2 un-stops the clock, as if it had never stopped. Every grade is listed in the reports the user sees. *Cost if wrong:* a wrong `by-design` hides a real defect. The reason codes and the reports make every grade visible.
-- **D12. Listeners on loopback, API on `127.0.0.1:28081`.** The laptop is on Wi-Fi: nothing of the soak is reachable from the LAN. SP-C's scrape would move the API to the docker bridge address (`ossoak init -api 172.17.0.1:28081`), decided before the install, since the key is restart-required. *Cost if wrong:* the homelab scrape needs a re-install with the new address.
+- **D8. Daily operation.** Twice a day, at T0 + 12k h, the controller runs `ossoak report`, and restarts the tool and its sources if a reboot left them down. On an S1 or S2 that it confirms, it stops the clock and fixes the finding directly (bug workflow: no issue for a finding Claude made). A finding the user reports gets an issue first. **A host reboot pauses the clock and does not reset it**, but only when the server comes back by itself (the unit is enabled) and every stream and player recovers within the `reboot-recovery` bound after `ossoak` resumes. Suspend and an `ossoak` outage are pauses too, under the same recovery rule. A pause is only a missing heartbeat, a wall-to-monotonic skew or a new boot ID: a server that does not answer while the heartbeat goes on is `api-down`, never a pause. Pauses have a budget (`paused-hours`, `pauses`, `tool-restarts`): past it, a finding under review asks the controller, and the user sees it. Justification: the reboot exercises the restart path the docs promise, and a pause loses no evidence. But leak judgment needs one long uninterrupted process, so the verdict also needs one server uptime of at least 96 h (D10). *Cost if wrong:* resetting on reboot would make a 7-day run on a laptop fragile, while counting a reboot as clean without the uptime rule would hide slow leaks. A check once a day would leave the load down for up to 24 h after a reboot.
+- **D9. Players are Go, decoders are sampled.** Long-lived players are written in Go on the repo's clients. They read bytes, segments and packets, count, unwrap and check output time, and keep no frames. Churn players are the conform readers on short windows, so the repo's conform rules judge every output many times a day, and once across each predicted wrap. A real decoder, ffmpeg 8 in a container, decodes 20 s of each output without a secret every 3 h. Play tokens and the output passphrase never reach a command line, so the token-gated and passphrase outputs are played by Go only. *Cost if wrong:* a Go player is not a real decoder. The decode probes and conform windows cover that, but a decoder-only defect that takes hours to appear could be missed between probes.
+- **D10. Clock and verdict.** The clock starts at an explicit `clock-start` mark after a clean calibration hour. It counts heartbeat time, excluding pauses and starved minutes (D11). It passes at 168 counted hours with: one server uptime of at least 96 h; the wrap evidence (Soak design, "Pass conditions"); no S1 or S2 after grading; no finding left ungraded under review; every row with evidence; the epilogue done (a planned restart that recovers, the console tab, and the uninstall's checks of disk, webhook files and secrets). *Cost if wrong:* without the uptime rule, a reboot every day would pass a slow leak; without the wrap evidence, a rebuild schedule could keep every generation short of a wrap.
+- **D11. The controller grades.** The judge stops the clock by itself on every S1 or S2. A finding in a starved minute (host CPU busy at or above 95 %, or `MemAvailable` under 512 MiB) and a finding of a review-only bound wait for a grade instead. Starved minutes never count toward the clock. The controller grades with a fixed reason: `host-starved`, `gpu-busy`, `source-fault`, `tool-fault`, `by-design` or `confirmed`. A grade below S2 un-stops the clock, as if it had never stopped. Every grade is listed in the reports the user sees. A finding still under review at the end fails the verdict. *Cost if wrong:* a wrong `by-design` hides a real defect. The reason codes and the reports make every grade visible.
+- **D12. Listeners on loopback, API on `127.0.0.1:28081`.** The laptop is on Wi-Fi: nothing of the soak is reachable from the LAN, MediaMTX included. SP-C's scrape would move the API to the docker bridge address (`ossoak init -api 172.17.0.1:28081`), decided before the install, since the key is restart-required; `install.sh` then adds a drop-in that orders the unit after `docker.service`, so the bridge address exists at boot. *Cost if wrong:* the homelab scrape needs a re-install with the new address.
 - **D13. UDP is unicast.** MPEG-TS over UDP and RTP-wrapped TS are sent to `127.0.0.1`. Multicast over loopback from a host-network container is fragile and would test the host, not the server. *Cost if wrong:* the multicast join path (`iface`) is not soaked. The e2e tests still cover it.
 - **D14. The planned restart comes after the 168 h.** The epilogue restarts the server at hour 168 or later, with the console tab open across it. It proves that every stream comes back from the config file, and the M6b row's "one reset after a server restart". It does not cut the 7-day uptime. *Cost if wrong:* a restart mid-run would split the uptime.
 - **D15. Flakes are triaged before day 0.** If triage finds a product defect in `v2.0.0`, its PATCH is cut before the soak starts, so the soak runs on that PATCH. *Cost if wrong:* triaging during the soak would load the host, and a defect found then would restart the clock.
 - **D16. `ossoak` runs as a transient user unit** (`systemd-run --user`), without linger. A logout stops it, which is a pause under D8. *Cost if wrong:* enabling linger (SP-D, optional) avoids that pause but is a persistent account setting.
-- **D17. The soak install is removed after the verdict** (SP-H), freeing the ports and the GPU. *Cost if wrong:* if the user wants it running longer, SP-H is skipped. Nothing else depends on the uninstall except the final scans of D10.
+- **D17. The soak install is removed after the verdict** (SP-H), freeing the ports and the GPU, and the soak's secret files are deleted. *Cost if wrong:* if the user wants it running longer, SP-H is skipped. Nothing else depends on the uninstall except the final checks of D10.
+- **D18. A rehearsal without root comes before the install** (Task 15b). The archive's own binaries run as the user from a temporary layout on the soak's ports, with the real containers, MediaMTX, the NVENC ladder and every row once, for at least 20 minutes. It also calibrates the two noisy bounds (`docs-read`, `decode-errors`). Bounds may change only before `clock-start`: the mark records a hash of the Bounds table, and `ossoak run` refuses to resume with another. *Cost if wrong:* skipping it puts the first meeting of the docker runner, the ffmpeg 8 command lines, MediaMTX's settings and NVENC on day 0, after a `sudo` install.
+- **D19. Freeze, and harvest.** From Task 16 to the verdict, nothing but soak fixes changes the product code on `main`. Before each PATCH, `git diff --name-only <soaked tag> origin/main -- cmd/openstreamer cmd/ostranscoder internal pkg ':!internal/soak' ':!*_test.go'` lists only the fixes' files. While a fix is prepared, the load keeps running, so later findings join the same PATCH. *Cost if wrong:* other product work waits for the soak, one to four weeks. Without the freeze, a PATCH would ship unsoaked changes along with the fix.
+- **D20. One ledger file per day, one streaming judge.** Every record is one JSON line in `$SOAK/ledger/YYYYMMDD.jsonl`, in write order, with its kind. The judge is incremental: `ossoak run` feeds it live and checkpoints it hourly; `report` and `verdict` always run a fresh judge over the ledger, so stored findings are only a cache and a rule change applies to the whole run. Growth reads hourly rollups that the judge builds as it streams. *Cost if wrong:* a re-judge of 7 days takes minutes, not seconds; loading the ledger whole would need several GB and could starve the soaked server.
 
 ## Soak design
 
-This section holds the values that Task 4 writes into `internal/soak` and `docs/contribute/soak-plan.md`, and that Task 6 writes into the config.
+This section holds the values that Task 4 writes into `internal/soak` and `docs/contribute/soak-plan.md`, and that Task 6 writes into the configs.
 
 ### Ports (all on `127.0.0.1`; `DefaultPorts`)
 
-| Field | Port | Use |
-|---|---|---|
-| `HTTP`, `HTTPS` | 28080, 28443 | `server.http.listen`, `tls_listen` |
-| `API`, `APITLS` | 28081, 28444 | `server.api.listen`, `tls_listen` |
-| `RTMP`, `RTMPS` | 21935, 21936 | shared RTMP listeners. `RTMPS` is also `s-rtmps`'s listen input, app `ingest` |
-| `RTSP`, `RTSPS` | 25554, 25555 | shared RTSP listeners, `udp: true` (its pair is ephemeral) |
-| `SRT` | 29999 | shared SRT listener |
-| `RTMPListen`, `LadderListen` | 21937, 21938 | RTMP listen inputs of `s-rtmp` and `abr-sw` |
-| `UDP`, `RTP` | 25000, 25002 | UDP inputs of `s-udp` and `s-rtp` |
-| `SRTListener`, `SRTCallerTarget` | 29000, 29100 | `s-srtl` listens, and ffmpeg listens for `s-srtc` |
-| `MTXRTSP`, `MTXRTP`, `MTXRTCP`, `MTXRTMP`, `MTXHLS` | 28554, 28000, 28001, 21945, 28888 | `osv2-soak-mtx` |
-| `Hooks` | 28090 | `ossoak`'s webhook receiver |
+| Field | Port | Proto | Use |
+|---|---|---|---|
+| `HTTP`, `HTTPS` | 28080, 28443 | tcp | `server.http.listen`, `tls_listen` |
+| `API`, `APITLS` | 28081, 28444 | tcp | `server.api.listen`, `tls_listen` |
+| `RTMP`, `RTMPS` | 21935, 21936 | tcp | shared RTMP listeners. `RTMPS` is also `s-rtmps`'s listen input, app `ingest` |
+| `RTSP`, `RTSPS` | 25554, 25555 | tcp | shared RTSP listeners, `udp: true` (its RTP pair is ephemeral) |
+| `SRT` | 29999 | udp | shared SRT listener |
+| `RTMPListen` | 21937 | tcp | `s-rtmp`'s RTMP listen input |
+| `LadderSRT` | 29001 | udp | `abr-sw`'s SRT listener input |
+| `UDP`, `RTP`, `RTPRTCP` | 25000, 25002, 25003 | udp | `s-udp` and `s-rtp`. `RTPRTCP` is reserved: `rtp_mpegts` sends RTCP there, and nothing listens |
+| `SRTListener`, `SRTCallerTarget` | 29000, 29100 | udp | `s-srtl` listens, and ffmpeg listens for `s-srtc` |
+| `MTXRTSP`, `MTXRTMP`, `MTXHLS` | 28554, 21945, 28888 | tcp | `osv2-soak-mtx`, RTSP over TCP only |
+| `Hooks` | 28090 | tcp | `ossoak`'s webhook receiver |
+
+### Secrets and canaries (`soak.Secrets`, Task 6)
+
+Real secrets: the two users' passwords, `sessions.token_secret`, the webhook `secret`, and `s-srtc`'s output `srt_passphrase`. Canaries are values the soak plants where a leak would come from, so that the guard finds them if the server shows them: `HookHeader` (a webhook `headers` value), `MTXReadPass` (the userinfo of `s-rtsp`'s RTSP pull, and inside `s-hls`'s `Authorization` input header), `MTXPubPass` (the `pass` query of `s-rtsp`'s push URL), `SRTInPassphrase` (`s-srtl`'s input `passphrase`) and `SRTStreamS` (the `s` of `s-srtc`'s input `streamid`). `Secrets.List()` returns every value and the Basic form of `soak-mtx:<MTXReadPass>`. Only `SRTInPassphrase` reaches a command line, `src-srtc`'s, since ffmpeg has no other way to take it (`Secrets.SourceArgs()`).
 
 ### Streams (Task 6 builds them as `spec.Stream`s; outputs listed are on)
 
 | Stream | Inputs | Outputs and features |
 |---|---|---|
-| `s-rtmp` | `rtmp://127.0.0.1:21937/ingest/s-rtmp?mode=listen` | hls, dash, httpts, rtmp, rtsp, srt: one player on every kind |
+| `s-rtmp` | `rtmp://127.0.0.1:21937/ingest/s-rtmp?mode=listen` | hls, dash, httpts, rtmp, rtsp, srt: one player on every kind. Never edited |
 | `s-rtmps` | `rtmps://127.0.0.1:21936/ingest/s-rtmps?mode=listen` | hls (played over HTTPS), rtmp (played over RTMPS), rtsp (played over RTSPS) |
-| `s-rtsp` | `rtsp://127.0.0.1:28554/soak-rtsp` | rtsp, dash, `push: [{url: rtmp://127.0.0.1:21945/live/soak-push}]` |
-| `s-hls` | `http://127.0.0.1:28888/soak-rtsp/index.m3u8` | dash |
-| `s-srtl` | `srt://127.0.0.1:29000?mode=listener` | hls. httpts is toggled by `edit-outputs` |
-| `s-srtc` | `srt://127.0.0.1:29100` | srt with `srt_passphrase`, httpts |
+| `s-rtsp` | `rtsp://soak-mtx:<MTXReadPass>@127.0.0.1:28554/soak-rtsp` | rtsp, dash, `push: [{url: rtmp://127.0.0.1:21945/live/soak-push?user=soak-pub&pass=<MTXPubPass>}]` |
+| `s-hls` | `http://127.0.0.1:28888/soak-rtsp/index.m3u8`, `headers: {Authorization: Basic <soak-mtx:MTXReadPass>}` | dash |
+| `s-srtl` | `srt://127.0.0.1:29000?mode=listener&passphrase=<SRTInPassphrase>` | hls. httpts is toggled by `edit-outputs` |
+| `s-srtc` | `srt://127.0.0.1:29100?streamid=%23!::r=soak-srtc,s=<SRTStreamS>` | srt with `srt_passphrase`, httpts |
 | `s-udp` | `udp://127.0.0.1:25000` | httpts, hls. `timeout_sec` is toggled by `edit-timeout` |
 | `s-rtp` | `udp://127.0.0.1:25002` | rtsp (played over UDP) |
 | `s-httpts` | `http://127.0.0.1:28080/live/s-udp/stream.ts` | rtmp. `layout` is toggled by `edit-rebuild` |
-| `s-vod` | `soak://loop.mp4` (VOD mount `soak` at `MediaDir`) | hls, srt. `audio_language` is toggled by `edit-live` |
+| `s-vod` | `soak://loop.mp4` (VOD mount `soak` at `MediaDir`; a 10-minute file) | hls, srt. `audio_language` is toggled `en` ↔ `vi` by `edit-live` |
 | `s-fo` | `rtsp://127.0.0.1:28554/soak-fo` with `timeout_sec: 5`, then `copy://s-vod` | hls, httpts, rtmp; `dvr: {retention_hours: 1}` |
-| `abr-sw` | `rtmp://127.0.0.1:21938/ingest/abr-sw?mode=listen` (720p source) | hls, dash, `play_auth: true`. Renditions `720p` copy, `480p` x264 900 kb/s, `360p` x264 600 kb/s; audio copy; text watermark; `thumbnail: {interval_sec: 10}` |
-| `abr-nv` | `copy://abr-sw` | hls, rtmp. Renditions `720p` nvenc 2500 kb/s and `360p` nvenc 700 kb/s, both `no_fallback: true`; image watermark from asset `mark.png`. Only with `Plan.NVENC` |
+| `abr-sw` | `srt://127.0.0.1:29001?mode=listener` (a 720p MPEG-TS source, so its input crosses 2^33) | hls, dash, `play_auth: true`. Renditions `720p` copy, `480p` x264 900 kb/s, `360p` x264 600 kb/s; audio copy; text watermark; `thumbnail: {interval_sec: 10}`. Only live edits: never rebuilt |
+| `abr-nv` | `copy://abr-sw` | hls, rtmp. Renditions `720p` nvenc 2500 kb/s and `360p` nvenc 700 kb/s, both `no_fallback: true`; image watermark from asset `mark.png`. Only with `Plan.NVENC`. Never rebuilt |
+| `abr-churn` | `copy://s-rtmp` | hls. Rendition `240p` x264 300 kb/s, audio copy, `thumbnail: {interval_sec: 10}`. Its bitrate is toggled 300 ↔ 320 by `edit-rebuild` every 6 h: the transcoder rebuild path, about 0.15 core |
 | `s-tpl` | from template `soak-edit` (`copy://s-vod`) | from the template: hls, `thumbnail.interval_sec` toggled 10 ↔ 20 by `template-rebuild` |
 | `s-churn` | `copy://s-vod` | hls. Deleted and created again by `stream-churn` |
 | `soakrt-c<N>` | runtime, template `soak-rt` (`prefixes: [soakrt]`, `max_streams: 4`) | hls, rtmp |
 
-Users: `soak-editor` (editor) and `soak-viewer` (viewer). `sessions.token_secret` is set. Webhooks: HTTP target `hooks` to `http://127.0.0.1:28090/hooks` with a `secret`, and file target `hookfile` with `max_bytes: 1048576`, `keep: 3`, under `webhooks.file_root` = `<StateDir>/webhooks`. `dvr.dir` = `<StateDir>/dvr`, `server.assets_dir` = `<StateDir>/assets`. The TLS pair is in `/etc/openstreamer/tls`. Logs: `level: info`, `format: json`.
+Users: `soak-editor` (editor) and `soak-viewer` (viewer). `sessions.token_secret` is set. Webhooks: HTTP target `hooks` to `http://127.0.0.1:28090/hooks` with a `secret` and `headers: {X-Soak-Key: <HookHeader>}`, and file target `hookfile` with `max_bytes: 1048576`, `keep: 3`, under `webhooks.file_root` = `<StateDir>/webhooks`. `dvr.dir` = `<StateDir>/dvr`, `server.assets_dir` = `<StateDir>/assets`. The TLS pair is in `<TLSDir>`. Logs: `level: info`, `format: json`.
 
-### Sources (`load.Sources`; ffmpeg 8.0.1, `-re`, lavfi `testsrc2` and `sine`, libx264 `superfast` with `-bf 2 -g 50`, 25 fps, AAC 64 kb/s)
+### MediaMTX (`soak.MediaMTXConfig`, mounted read-only as `/mediamtx.yml`)
+
+`logLevel: warn`; `rtspAddress: 127.0.0.1:28554`, `rtspTransports: [tcp]`, `rtspEncryption: "no"`; `rtmpAddress: 127.0.0.1:21945`, `rtmpEncryption: "no"`; `hlsAddress: 127.0.0.1:28888`, `hlsVariant: mpegts`, `hlsAlwaysRemux: yes`; `webrtc`, `srt`, `api`, `metrics`, `pprof`, `playback` and `moq` off. `authMethod: internal` with three users: `any` from `127.0.0.1/32` may publish `~^soak-(rtsp|fo)$` and read `soak-fo` and `live/soak-push`; `soak-mtx` (`MTXReadPass`) may read every path; `soak-pub` (`MTXPubPass`) may publish `live/soak-push`. Paths: `all_others`. The file holds two canaries, so it is `$SOAK/mediamtx.yml`, mode 0600, never on a command line.
+
+### Sources (`load.Sources`; ffmpeg 8.0.1, `-nostats -loglevel error -re`, lavfi `testsrc2` and `sine`, libx264 `superfast` with `-bf 2 -g 50`, 25 fps, AAC 64 kb/s)
 
 | Name | Height | Sends to |
 |---|---|---|
 | `src-rtmp`, `src-rtmps` | 360 | `s-rtmp`, `s-rtmps` |
-| `src-mtx` | 360 | MediaMTX path `soak-rtsp` over RTSP, which `s-rtsp` and `s-hls` read |
-| `src-fo` | 360 | MediaMTX path `soak-fo`. Paused by `failover` |
-| `src-srtc` | 360 | calls `s-srtl` on 29000 |
-| `src-srtl` | 360 | listens on 29100 for `s-srtc`. It exits when its caller leaves, and the supervisor restarts it after 5 s |
-| `src-udp`, `src-rtp` | 360 | `udp://127.0.0.1:25000?pkt_size=1316`, and `-f rtp_mpegts` to 25002 |
-| `src-ladder` | 720 | `abr-sw` |
-| `pub-c<N>` | 360 | `rtmp://127.0.0.1:21935/soakrt/c<N>`, 5 min every 15 min (`runtime-churn`) |
-| `osv2-soak-mtx` | – | MediaMTX: RTSP, RTMP and HLS on the ports above. WebRTC, SRT, API, metrics, pprof, playback and MoQ off |
+| `src-mtx` | 360 | MediaMTX path `soak-rtsp` over RTSP/TCP, which `s-rtsp` and `s-hls` read |
+| `src-fo` | 360 | MediaMTX path `soak-fo` over RTSP/TCP. Paused by `failover`, toggled by `flap` |
+| `src-srtc` | 360 | calls `s-srtl` on 29000 with `SRTInPassphrase` |
+| `src-srtl` | 360 | listens on `127.0.0.1:29100` for `s-srtc`. It exits when its caller leaves, and the supervisor restarts it after 5 s |
+| `src-udp`, `src-rtp` | 360 | `udp://127.0.0.1:25000?pkt_size=1316`, and `-f rtp_mpegts` to 25002 (RTCP to 25003) |
+| `src-ladder` | 720 | `-f mpegts srt://127.0.0.1:29001?mode=caller`, to `abr-sw` |
+| `pub-c0` … `pub-c3` | 360 | `rtmp://127.0.0.1:21935/soakrt/c<N>`, 5 min every 15 min (`runtime-churn`); the name is reused |
+| `osv2-soak-mtx` | – | MediaMTX, as above |
+| `probe-0`, `probe-1` | – | the decode probes; at most two at once |
+| `vodfile` | – | makes `loop.mp4` once, when `$SOAK/vod/loop.mp4` is absent |
+
+### Players (`soak.Players`; one long-lived player per row, `Target.Row` = the row ID)
+
+| Row | Stream | Output |
+|---|---|---|
+| `out-hls-ts` `out-hls-cmaf` `out-dash` `out-httpts` `out-rtmp` `out-rtsp` `out-srt` | `s-rtmp` | each kind once, RTSP over TCP |
+| `out-rtsp-udp` | `s-rtp` | RTSP with `?transport=udp` |
+| `out-srt-pass` | `s-srtc` | SRT with the passphrase |
+| `out-https` `out-rtmps` `out-rtsps` | `s-rtmps` | over TLS, trusting the soak's CA |
+| `out-push` | `soak-push` on MediaMTX | RTSP/TCP |
+| `out-abr-sw` | `abr-sw` | every variant of the HLS-TS multivariant playlist, with a token |
+| `out-abr-nv` | `abr-nv` | every variant of the HLS-TS multivariant playlist |
+| `play-s-hls` `play-s-rtsp` | `s-hls`, `s-rtsp` | DASH |
+| `play-s-srtl` `play-s-vod` `play-s-fo` `play-s-tpl` `play-abr-churn` | as named | HLS-TS |
+| `play-s-udp` | `s-udp` | HTTP-TS |
+| `play-s-httpts` | `s-httpts` | RTMP |
+
+`WrapRows` are the TS rows of the four streams that are never rebuilt: `out-hls-ts`, `out-httpts`, `out-srt`, `out-abr-sw`, `out-abr-nv` and `play-s-fo`.
 
 ### Rows (`soak.Rows()`; the page's Rows table holds exactly these IDs)
 
 | ID | Kind | Every | What |
 |---|---|---|---|
 | `in-rtmp` `in-rtmps` `in-rtsp` `in-hls` `in-srt-listener` `in-srt-caller` `in-udp` `in-rtp` `in-httpts` `in-vod` `in-copy` | input | – | one per input kind, judged by the stream's state and its players |
-| `out-hls-ts` `out-hls-cmaf` `out-dash` `out-httpts` `out-rtmp` `out-rtsp` `out-srt` | output | – | long-lived players on `s-rtmp` |
-| `out-rtsp-udp` | output | – | `s-rtp` over RTSP with UDP transport |
-| `out-srt-pass` | output | – | `s-srtc` with the passphrase |
-| `out-https` `out-rtmps` `out-rtsps` | output | – | `s-rtmps` over TLS, trusting the soak's CA |
-| `out-push` | output | – | `soak-push` read back from MediaMTX over RTSP |
-| `out-abr-sw` `out-abr-nv` | output | – | every variant of the multivariant HLS. `abr-sw` with a token |
-| `play-s-hls` `play-s-srtl` `play-s-udp` `play-s-httpts` `play-s-vod` `play-s-fo` `play-s-tpl` | output | – | one player for each remaining stream |
-| `abr-x264` `abr-nvenc` | feature | – | the ladders, their children, the NVENC sessions |
+| the 24 player rows of the Players table | output | – | long-lived players: progress, reconnects, wraps and jumps of output time |
+| `abr-x264` `abr-nvenc` `abr-churn` | feature | – | the ladders, their children, the NVENC sessions |
 | `thumbnail` `watermark` | feature | 1 h | thumbnail age. The watermark edits answer `live` |
 | `dvr` | feature | 1 h | size against retention, gaps, a 10-minute playback window |
-| `play-token` | feature | – | `abr-sw`'s tokens (TTL 2 h), and a token-less play refused |
-| `webhook-http` `webhook-file` | feature | – | every event of the feed reaches the receiver. The file target is bounded |
+| `play-token` | feature | – | `abr-sw`'s tokens (TTL 2 h, minted again at 75 %), and a token-less play refused |
+| `webhook-http` `webhook-file` | feature | – | every event of the feed reaches the receiver, signed and with its header. The file target is bounded |
 | `event-feed` | feature | – | one SSE subscription for the whole run |
 | `sessions` `auth` | feature | 1 h | API, metric and players agree. No credentials gives 401 |
-| `failover` | schedule | 2 h | `src-fo` paused for 3 min: switch, then fail-back |
+| `failover` | schedule | 2 h | `src-fo` paused for 3 min: switch, then fail-back, polled every second |
+| `flap` | schedule | 24 h | `src-fo` stopped and started every 10 s for 2 min; then `s-fo` settles on its primary |
+| `storm` | schedule | 6 h | every long-lived player drops and reconnects at once, plus 30 short sessions (connect, read 2 s, leave) per protocol within 60 s |
 | `edit-outputs` | schedule | 30 min | `s-srtl` httpts toggled: `outputs` |
 | `edit-live` | schedule | 1 h | `s-vod` audio language, `abr-sw` watermark text: `live` |
 | `edit-timeout` | schedule | 2 h | `s-udp` `timeout_sec` 10 ↔ 12: `live`, reopens nothing |
-| `edit-rebuild` | schedule | 3 h | `s-httpts` layout both ↔ `[video]`, and every 6 h `abr-sw`'s `360p` bitrate 600 ↔ 650: `rebuild` |
+| `edit-rebuild` | schedule | 3 h | `s-httpts` layout both ↔ `[video]`, and every 6 h `abr-churn`'s bitrate 300 ↔ 320: `rebuild` |
 | `template-rebuild` | schedule | 1 h | `PUT /api/v1/config` toggling `soak-edit`'s thumbnail: `s-tpl` rebuilds |
 | `config-put` `reload` | schedule | 6 h | `PUT` of the same config, and `POST /api/v1/reload`: nothing changes |
 | `asset-refresh` | schedule | 24 h | `PUT /api/v1/assets/mark.png`, alternating two images |
 | `stream-churn` | schedule | 24 h | `DELETE` and `PUT` of `s-churn` |
 | `runtime-churn` | schedule | 15 min | a runtime stream made, then reaped within 60 s of its publisher's end |
 | `session-kick` | schedule | 1 h | one churn session kicked, then refused for its 60 s hold |
-| `churn-players` | schedule | 1 min | one output at random, conform-read for 10 to 30 s |
-| `conform-long` | schedule | 6 h | a 120 s conform window on every output |
+| `churn-players` | schedule | 1 min | one output row at random, conform-read for 10 to 30 s |
+| `conform-long` | schedule | 6 h | a 120 s conform window on every output row |
+| `conform-wrap` | schedule | per wrap | a 120 s conform window on a `WrapRows` row, starting 60 s before its predicted wrap |
 | `decode-probe` | schedule | 3 h | ffmpeg 8 decodes 20 s of each output without a secret |
 | `docs` | schedule | 1 h | `/docs/`, five pages and `search-index.json` (the M6c hand-over's row) |
 | `console-read` | schedule | 1 h | `/console/` and its assets |
-| `console-tab` | schedule | once, 25 h | the console's rundown open in Chromium from hour 144 to after the planned restart (the M6b row) |
+| `console-tab` | schedule | once | the console's rundown open in Chromium from hour 144, at least 24 h and until its stop file, across the planned restart (the M6b row) |
 | `planned-restart` | schedule | once | the epilogue's restart |
-| `process` `children` `series` `disk` `host` `gpu` `clock` | measure | 10 s (gpu 60 s) | the samples |
+| `heartbeat` `process` `children` `series` `disk` `host` `gpu` `clock` `tool` | measure | 10 s (gpu 60 s) | the samples. `clock`: NTP synchronised (`timedatectl show -p NTPSynchronized`), and wall time minus monotonic time against the run's start |
+| `snapshot` | measure | 5 min | the whole `/metrics` body, parsed |
 | `secret-scan` | measure | 1 h | journal, `/metrics`, API bodies, events, webhook bodies, own records |
+
+### Churn options (`soak.ChurnOptionsFor(row)`)
+
+| Rows | `Aligned` | `TimeResets` | `TimeshiftDepth` | `AudioLanguage` |
+|---|---|---|---|---|
+| every HLS row | yes | – | – | – |
+| every DASH row | – | – | yes | – |
+| HLS and DASH rows of `s-vod`, `s-fo`, `s-tpl`, `abr-churn` (VOD passes, failover, rebuilds) | as above | yes | as above | – |
+| `play-s-vod` | yes | yes | – | the value in force, from the scheduler's state |
+| TS, RTMP, RTSP and SRT rows | – | – | – | – (those readers ignore the options) |
 
 ### Bounds (`soak.Bounds()`; the page's Bounds table holds exactly these)
 
-A value at or above `S1` is S1, else at or above `S2` is S2. `0` means that the class has no such level. `below` bounds are judged downward.
+A value at or above `S1` is S1, else at or above `S2` is S2. `0` means that the class has no such level. `below` bounds are judged downward. A `review` bound's finding is S2 with `Review` set: it never stops the clock by itself, and it fails the verdict while ungraded.
 
 | ID | Unit | S2 | S1 | Measures |
 |---|---|---|---|---|
 | `server-restart` | count | 1 | 1 | an unplanned restart: a new start time on the same boot, or `NRestarts` up |
+| `api-down` | s | 20 | 60 | `/healthz`, `/metrics` or `/api/v1/status` failing while the heartbeat goes on |
 | `stream-down` | s | 30 | 120 | a configured stream not `running`, outside planned windows |
 | `stall` | s | 20 | 120 | a long-lived player with no progress, outside planned windows |
 | `recovery` | s | 30 | 120 | a planned window's end to progress again |
-| `switch` | s | 20 | 60 | the primary's loss to the backup active |
-| `failback` | s | 45 | 180 | the primary's return to the primary active |
+| `switch` | s | 20 | 60 | the primary's loss to the backup active, from the 1 s poll |
+| `failback` | s | 45 | 180 | the primary's return (or the flap's end) to the primary active |
 | `conform` | violations | 1 | 0 | per window |
 | `conform-persist` | windows | 0 | 3 | one rule failing on one row, windows in a row |
-| `decode-errors` | lines | 1 | 0 | per probe |
-| `rss-growth` | MiB | 128 | 512 | the growth algorithm (Task 11) |
+| `pts-jump` | count | 1 | 0 | a step of output time over 10 s, or a wrap that is not one, outside a session start or a signalled discontinuity; a discontinuity within 10 s of a wrap counts |
+| `decode-errors` | lines | 1 | 0 | per probe (calibrated in Task 15b) |
+| `rss-growth` | MiB | 128 | 512 | the growth algorithm (Task 11), per server process |
 | `heap-growth` | MiB | 64 | 256 | as above, `go_memstats_heap_inuse_bytes` |
 | `goroutine-growth` | count | 200 | 1000 | `go_goroutines` |
 | `fd-growth` | count | 50 | 250 | `process_open_fds` |
 | `thread-growth` | count | 20 | 100 | `Threads` of `/proc/<pid>/status` |
-| `child-rss-growth` | MiB | 64 | 256 | each `ostranscoder` |
+| `cpu-growth` | % of a core | 25 | 100 | the server's `utime + stime` per hour |
+| `child-rss-growth` | MiB | 64 | 256 | each `ostranscoder`, per PID |
+| `child-cpu-growth` | % of a core | 25 | 100 | each `ostranscoder`, per PID |
+| `hub-subscriber-growth` | count | 20 | 100 | the sum of `openstreamer_hub_subscribers` |
 | `series-growth` | % | 10 | 100 | the number of `/metrics` series |
-| `trend-days` | days | 4 | 0 | a growth that rose every day this many days running |
+| `trend-days` | days | 4 | 4 | a growth series that rose every day this many days running: S2 when its last day is at or above a quarter of its own S2, S1 when at or above its own S2 |
 | `rss` | MiB | 2048 | 3072 | absolute |
 | `fds` | count | 2048 | 4096 | absolute |
+| `events-dropped` | count | 1 | 0 | `openstreamer_events_dropped_total` up |
+| `dvr-dropped` | count | 1 | 0 | `openstreamer_dvr_dropped_segments_total` up |
+| `packager-errors` | per 24 h | 1 | 0 | `openstreamer_packager_errors_total` up, outside planned windows |
+| `metrics-parse` | count | 1 | 0 | a `/metrics` body that `metricstest.Parse` refuses |
 | `dvr-size` | ratio | 1.25 | 2 | `openstreamer_dvr_bytes` over retention × measured bitrate |
+| `dvr-disk` | ratio | 1.25 | 2 | the uninstall's `dvr-bytes` over the last `openstreamer_dvr_bytes`, and over retention × measured bitrate |
 | `dvr-gap` | s | 1 | 60 | a gap in `/api/v1/streams/s-fo/dvr` outside planned windows |
-| `disk-free` | GB, below | 40 | 20 | the filesystem of `/var/lib` |
+| `disk-free` | GB, below | 40 | 20 | the filesystem of the state directory (`/var/lib`) |
 | `log-volume` | MB/day | 100 | 1000 | the unit's journal |
-| `secret` | count | 1 | 1 | a known secret, token, hash, key block or home path found |
+| `secret` | count | 1 | 1 | a known secret, canary, token, hash, key block, home path or layout path found |
+| `scan-blind` | count | 1 | 0 | an hourly scan with a place it could not read (the journal above all) |
 | `auth-open` | count | 1 | 1 | an API request with no credentials answered 2xx |
 | `token-bypass` | count | 1 | 1 | a token-less play of `abr-sw` served |
-| `webhook-missing` | count | 1 | 0 | an event of the feed not received within 120 s |
-| `webhook-dropped` | count | 1 | 0 | `openstreamer_webhook_dropped_total` up |
+| `webhook-missing` | count | 1 | 0 | an event of the feed not received within 120 s, outside a pause plus 120 s |
+| `webhook-dropped` | count | 1 | 0 | `openstreamer_webhook_dropped_total` up, outside a pause plus 120 s |
+| `webhook-signature` | count | 1 | 0 | a delivery with a bad signature or without the `X-Soak-Key` header value |
 | `webhook-file-size` | ratio | 1.01 | 2 | the file target's directory over (keep + 1) × `max_bytes`, from the uninstall |
-| `edit-outcome` | count | 1 | 0 | an answer other than the expected `applied`, or an unexpected error |
+| `edit-outcome` | count | 1 | 0 | an answer other than the expected one, or an unexpected error |
 | `runtime-reap` | s | 60 | 300 | a runtime stream still listed after its publisher ended |
 | `feed-overflow` | count | 1 | 0 | `openstreamer_event_feed_overflows_total` up |
 | `session-mismatch` | min | 10 | 0 | the sessions route, the metric and the players disagree |
@@ -199,24 +262,42 @@ A value at or above `S1` is S1, else at or above `S2` is S2. `0` means that the 
 | `nvenc-sessions` | over expected | 1 | 3 | sessions above the 2 the soak holds |
 | `drift-breaks` | per stream per 24 h | 1 | 0 | `openstreamer_stream_drift_breaks_total` |
 | `thumbnail-age` | s | 60 | 600 | `Last-Modified` of `abr-sw`'s thumbnail |
-| `docs-read` | ms | 1000 | 0 | a `/docs/` read after the first one: the site was built again |
+| `docs-read` | ms | 1000 | 0 | a `/docs/` read after the first one: the site was built again (calibrated in Task 15b) |
 | `console-heap` | ratio | 1.5 | 3 | the tab's JS heap, last hour over the first |
 | `row-silent` | cadences | 2 | 0 | a row with no record for this many of its cadences |
 | `restart-recovery` | s | 120 | 300 | the planned restart to every stream running and every player progressing |
 | `reboot-recovery` | s | 300 | 900 | a pause's end to the same |
+| `tool-rss` | MiB, review | 512 | 0 | `ossoak`'s own RSS |
+| `tool-restarts` | per 24 h, review | 3 | 0 | `ossoak` run starts |
+| `paused-hours` | h, review | 24 | 0 | the run's total paused time |
+| `pauses` | count, review | 10 | 0 | the run's number of pauses |
+| `starved-hours` | h, review | 12 | 0 | the run's total starved time |
 
-The pass conditions also need **PTS-wrap evidence**: every input row's source ran uninterrupted for at least 27 h once, past one 33-bit wrap (26.5 h). v1's soak lost every transcoded stream at a wrap.
+### Pass conditions (`soak.FinalVerdict`, besides the bounds)
+
+- 168 counted hours, one server uptime of at least 96 h, the epilogue done (D10).
+- **Wrap evidence.** Every input row whose timestamps wrap (`in-rtsp`, `in-hls`, `in-srt-listener`, `in-srt-caller`, `in-udp`, `in-rtp`, `in-httpts`) had its source run uninterrupted for at least 27 h once, past one 33-bit wrap (26.5 h; an RTP source wraps every 13.25 h). `s-rtmp`, `s-fo`, `abr-sw` and `abr-nv` each had one generation of at least 27 h (status `generation` unchanged, `since` 27 h back). On `abr-sw` and `abr-nv`, one transcoder PID lived at least 27 h, and one child lived at least 96 h, the span the child growth needs. Each `WrapRows` row saw one wrap with no `pts-jump`, and one `conform-wrap` window across it passed. v1's soak lost every transcoded stream at a wrap.
+- No finding of S1 or S2 after grading, and none under review.
+- The uninstall's lines give `dvr-disk`, `webhook-file-size` and `secret` within bounds (`secret` counts the files under the state and media directories, and the lines of the unit's journal, that hold a line of `scan.list`), and every `run-start` mark records the journal as readable by the soak's user.
+
+### Pauses, starvation and what is not soaked
+
+- A pause is a heartbeat gap over 60 s, a wall-to-monotonic skew over 30 s (suspend), or a new boot ID (reboot). It is not counted. After it, `reboot-recovery` applies.
+- A starved minute (host CPU busy ≥ 95 %, or `MemAvailable` < 512 MiB) is not counted, and its findings wait for a grade.
+- Not soaked: a DST change (the host's zone has none), a step of the wall clock, a certificate rotation (the soak's leaf lasts 60 days), multicast (D13), and a network other than loopback.
 
 ### Day by day
 
 | When | What |
 |---|---|
-| Day 0 | Preflight, download, install (SP-A), `ossoak run`, one calibration hour (budgets, every row has evidence, no finding), then `ossoak mark -kind clock-start`: T0 |
-| T0 to T0+6 h | Warm-up: counted, but outside the growth baseline |
-| T0+6 h to T0+12 h | The growth baseline |
-| Each T0+24k h | `ossoak report -day k`, read by the controller (Task 17) |
-| T0+144 h | The console tab starts (25 h) |
-| T0+168 h and the clock done | `ossoak mark -kind planned-restart`, SP-G, recovery, then stop and SP-H, then `ossoak verdict` |
+| Day −1 | The rehearsal (Task 15b): 20 minutes or more of the whole load from a temporary layout, without root; calibration of `docs-read` and `decode-errors` |
+| Day 0 | Preflight, install (SP-A), the journal check, `ossoak run`, one calibration hour (budgets, every row has evidence, no finding), then `ossoak mark -kind clock-start`: T0 |
+| T0 to T0+6 h | Warm-up of the first server process: counted, but outside its growth baseline |
+| T0+6 h to T0+12 h | Its growth baseline. Each later process, and each transcoder PID, has its own warm-up and baseline from its start |
+| Each T0+12k h | `ossoak report`, read by the controller (Task 17); a day report at each T0+24k h |
+| About T0+27 h | The first output wraps of the generations that started at T0 or before |
+| T0+144 h | The console tab starts |
+| T0+168 h and the clock done | `ossoak mark -kind planned-restart`, SP-G, recovery, then the tab's stop file, stop, SP-H, then `ossoak verdict` |
 
 ---
 
@@ -227,21 +308,24 @@ The pass conditions also need **PTS-wrap evidence**: every input row's source ra
 | `docs/REBUILD_PLAN.md` | 1, 5, 19, 20 | records: hand-over done, flakes, M7 row |
 | `docs/getting-started/install.md`, `docs/how-to/run-as-a-service.md`, `docs/how-to/upgrade.md`, `docs/install_test.go` | 2 | installing from a release archive |
 | `docs/releases/unreleased.md` | 2, 12 | notes |
-| `internal/soak/{doc,severity,rows,bounds,plan,records,ledger,guard,clock}.go` | 4 | the soak as data: rows, bounds, ports, layout, images, record types, the ledger, the guard, the clock |
+| `internal/soak/{doc,severity,rows,bounds,ports,plan,players,records}.go` | 4 | the soak as data: rows, bounds, ports, layout, images, players, churn options, record types |
 | `internal/soak/{sample,player,load,control}/doc.go` | 4 | scaffolds, so packages.md lists every package once |
 | `docs/contribute/soak-plan.md`, `docs/soak_test.go`, `docs/contribute/_index.md`, `docs/reference/packages.md` | 4 | the soak plan page, and its tie to the code |
-| `internal/soak/{init,streams,tls,images}.go` | 6 | `ossoak init`: secrets, config, TLS, watermark images, plan.json |
-| `internal/soak/sample/*.go` | 7 | `/metrics`, status, `/proc`, statfs, host, GPU, systemd, the journal and the scans |
-| `internal/soak/player/*.go` | 8 | long-lived players, churn windows, error categories |
+| `internal/soak/{ledger,guard,clock,rollup}.go` | 4b | the ledger and its streaming reader, the guard, the clock, hourly rollups |
+| `internal/soak/{init,secrets,streams,mediamtx,tls,images}.go` | 6 | `ossoak init`: secrets and canaries, the server and MediaMTX configs, TLS, watermark images, `plan.json`, `plan.env` |
+| `internal/soak/sample/*.go`, `.testcoverage.yml` (the `metricstest` comment) | 7 | the heartbeat sample: `/healthz`, `/metrics`, status, `/proc`, statfs, host, GPU, systemd, the journal, the tool itself; snapshots; scans |
+| `internal/soak/player/*.go` | 8 | long-lived players with wrap and jump checks, churn windows, bursts, error categories |
 | `internal/soak/load/*.go` | 9 | containers: runner, sources, MediaMTX, supervisor, VOD file maker, decode probe |
-| `internal/soak/control/*.go` | 10 | API client, setup, scheduler, webhook receiver, SSE consumer |
-| `internal/soak/{judge,growth,report,verdict}.go` | 11 | findings, the growth algorithm, reports, the verdict |
+| `internal/soak/control/*.go` | 10 | API client, setup, scheduler, storm and flap, the failover poll, webhook receiver, SSE consumer, console-tab reader |
+| `internal/soak/{judge,growth,report,verdict,uninstall}.go` | 11 | the incremental judge, the growth algorithm, reports, the verdict |
 | `internal/soak/control/orchestrate.go`, `cmd/ossoak/*.go`, `docs/reference/cli.md`, `docs/contribute/run-a-soak.md` | 12 | the wiring of a run, the binary and its docs |
 | `scripts/soak/{install,uninstall,upgrade,lib}.sh`, `scripts/soak/*.test.sh`, `internal/soak/scripts_test.go` | 13 | the root scripts and their tests |
 | `internal/e2e/soak_test.go` | 15 | a short soak against an in-process server |
 | `.github/workflows/ci.yml`, `internal/release/workflow_test.go`, `docs/contribute/testing-and-ci.md`, `docs/contribute/release.md` | 20 | retiring `rebuild` |
 | Console: `api/openapi.json`, `api/SOURCE`, `src/api/schema.ts`, `e2e/README.md` | 3 | the console's API copy |
-| Console: `e2e/soak-tab.spec.ts` | 14 | the 24 h tab |
+| Console: `e2e/soak-tab.spec.ts` | 14 | the long-lived tab |
+
+Task numbers 1 to 20 are those of review round 1; 4b and 15b are new, so the review's references stay valid.
 
 ## Execution waves
 
@@ -249,15 +333,17 @@ The pass conditions also need **PTS-wrap evidence**: every input row's source ra
 |---|---|---|
 | 1 | 1, 2 (server, branch `m7/handover`), 3 (console, branch `m7/api-sync`) | two pull requests: `m7/handover` into the server's `main`, `m7/api-sync` into the console's `main` |
 | 2 | 4 (branch `m7/soak`, from `main` after wave 1), 5 (flake triage, branches `fix/flake-<name>` from `main`) | 4 into `m7/soak`. Each fix of 5 is its own pull request into `main` |
-| 3 | 6, 7, 8 | task branches into `m7/soak` |
-| 4 | 9, 10, 11 | into `m7/soak` |
-| 5 | 12, 13, 14 (console, branch `m7/soak-tab`) | 12 and 13 into `m7/soak`. 14 is a console pull request |
-| 6 | 15, then the whole-branch gate | `m7/soak` into `main` |
-| 7 | 16 (day 0) | – |
-| 8 | 17 (days 1 to 7, and the PATCH loop) | fixes into `main` |
-| 9 | 18 (epilogue, verdict, uninstall) | – |
-| 10 | 19 (promotion: M6r Task 18) | its closing pull request |
-| 11 | 20 (retire `rebuild`) | one pull request, then SP-K and SP-L |
+| 3 | 4b, 6, 8 | task branches into `m7/soak` |
+| 4 | 7, 9, 10 | into `m7/soak` |
+| 5 | 11, 13, 14 (console, branch `m7/soak-tab`) | 11 and 13 into `m7/soak`. 14 is a console pull request |
+| 6 | 12 | into `m7/soak` |
+| 7 | 15, then the whole-branch gate | `m7/soak` into `main` |
+| 8 | 15b (the rehearsal, day −1) | calibration changes, if any, by one pull request into `main` |
+| 9 | 16 (day 0) | – |
+| 10 | 17 (days 1 to 7, and the PATCH loop) | fixes into `main` |
+| 11 | 18 (epilogue, verdict, uninstall) | – |
+| 12 | 19 (promotion: M6r Task 18) | its closing pull request |
+| 13 | 20 (retire `rebuild`) | one pull request, then SP-K and SP-L |
 
 Each task branch merges `m7/soak` in before review, never rebases, and is merged with `git merge --no-ff`. A wave starts once the wave before it has merged.
 
@@ -267,16 +353,17 @@ Each is asked of the user in Vietnamese, with exactly what is asked. Nothing aft
 
 | ID | Where | What is asked |
 |---|---|---|
-| SP-A | Task 16 | Run `sudo sh scripts/soak/install.sh "$SOAK"` from the checkout. It creates the user `openstreamer` (comment `osv2 soak`), `/etc/openstreamer`, `/var/lib/openstreamer` with `assets` and `webhooks`, `/srv/media`, `/usr/local/bin/openstreamer`, `/usr/local/lib/openstreamer`, the link `/usr/local/bin/ostranscoder` and the unit, then enables and starts it. Also: keep the laptop on AC power and turned off suspend for 8 days, which the user changes in their own settings, or accepts the pauses |
-| SP-B | Tasks 16 and 17 | Only when NVENC's `sessionCount` is not 0 at preflight, or other sessions appear during the soak: wait, or soak without `abr-nv` (the verdict then states that the NVENC row was not soaked) |
+| SP-A | Task 16 | Run `sudo sh scripts/soak/install.sh "$SOAK"` from the checkout. It checks NVENC's `sessionCount` is 0 and the archive's SHA-256, unpacks the archive itself, creates the user `openstreamer` (comment `osv2 soak`), `/etc/openstreamer`, `/var/lib/openstreamer` with `assets` and `webhooks`, `/srv/media`, `/usr/local/bin/openstreamer`, `/usr/local/lib/openstreamer`, the link `/usr/local/bin/ostranscoder` and the unit (plus a drop-in after `docker.service` only with SP-C), then enables and starts it. Also: keep the laptop on AC power and turn off suspend for about 9 days, which the user changes in their own settings, or accept the pauses. And a notice: the unit's journal is visible to the homelab's log collectors; it should hold no secret, which the soak checks |
+| SP-B | Tasks 15b, 16, 17, 18 | Only when NVENC's `sessionCount` is not 0 where the soak needs it, or other sessions appear during the soak: wait, or soak without `abr-nv` (the verdict then states that the NVENC row was not soaked) |
 | SP-C | Task 16, before `ossoak init` | Optional: scrape the soaked server from the homelab Prometheus. If yes, `init -api 172.17.0.1:28081`, then the user adds the scrape job below and the password file, and reloads Prometheus |
 | SP-D | Task 16 | Optional: `loginctl enable-linger` for the user, so that a logout does not pause `ossoak` |
 | SP-E | Task 17 | The user tells the controller before a planned reboot |
 | SP-F1 | Task 17 | A PATCH's release pull request: the user clicks Merge (M6r's Q5) |
-| SP-F2 | Task 17 | Run `sudo sh scripts/soak/upgrade.sh "$SOAK" v2.0.N` |
+| SP-F2 | Task 17 | Run `sudo sh scripts/soak/upgrade.sh "$SOAK" v2.0.N`. It stops the unit, checks `sessionCount` is 0, replaces the binaries and starts the unit |
 | SP-F3 | Task 17 | Withdraw the failed candidate: delete its GitHub release and keep its tag (`gh release delete vX.Y.Z --yes`) |
-| SP-G | Task 18 | Run `sudo systemctl restart openstreamer` at the controller's signal |
-| SP-H | Task 18 | Run `sudo sh scripts/soak/uninstall.sh "$SOAK" --yes \| tee "$SOAK/uninstall.txt"`. It permanently deletes the soak install, its recordings, VOD files and webhook files, and the user `openstreamer` |
+| SP-G | Task 18 | Run `sudo systemctl restart openstreamer` at the controller's signal (the controller first sees exactly 2 NVENC sessions) |
+| SP-H | Task 18 | Run `sudo sh scripts/soak/uninstall.sh "$SOAK" --yes \| tee "$SOAK/uninstall.txt"`. It permanently deletes the soak install, its recordings, VOD files and webhook files, and the user `openstreamer`. After the verdict Claude also deletes, from `$SOAK`, the soak's secret files: `secrets.json`, `scan.list`, `openstreamer.yaml`, `mediamtx.yml`, `tls/key.pem` and `console-tab.json` |
+| SP-N | Task 16, and at the end | One line in the user's Claude memory index, read by every session on this host: "osv2 soak in progress until <date>: no Docker test targets, no NVENC, tests under nice -n 19 GOMAXPROCS=3, ports 21935–29999 of the soak reserved". The controller removes it after SP-H. The user may decline, and then tells other sessions themselves |
 | S9 | Task 19 | The user promotes the build that passed (pre-approved for `v2.0.0`; a PATCH is a deviation, so it is asked) |
 | S10 | Task 19 | Immutable releases (pre-approved). For a PATCH, the same note: an earlier candidate stays mutable |
 | SP-J | Task 19 | Only when the `github-pages` environment lacks the tag policy `v*`: add it (a repo setting) |
@@ -344,7 +431,7 @@ The soak installs the archive. Today's docs build from source only.
   - the archive name `open-streamer-<version>-linux-<arch>.tar.gz`;
   - `sha256sum -c --ignore-missing SHA256SUMS`;
   - each of `openstreamer`, `ostranscoder`, `lib` and `openstreamer.example.yaml` as a code span in that section;
-  - every file that `scripts/release/build.sh` copies into a Linux stage, read from the script's `cp -- … "$stage/$name/…"` and `cp -R -- "$d/…"` lines (so a new file in the archive fails the test until the page names it).
+  - every file and directory that `scripts/release/build.sh` copies into a Linux stage, read from the script's `cp -- … "$stage/$name/…"` and `cp -R -- "$d/…"` lines (so a new entry in the archive fails the test until the page names it). `LICENSE-ffmpeg` is a directory, and the page installs it with `cp -R`.
 - [ ] **Step 2: Run it.** `go test -count=1 -run '^TestInstallArchiveMatchesRelease$' ./docs/` → FAIL, the heading is missing.
 - [ ] **Step 3: Write the section and its links.**
   - `install.md`: a section before "Install the binaries". It downloads the archive and `SHA256SUMS` from `https://github.com/ntt0601zcoder/open-streamer/releases/download/<version>/` with `curl -fsSLO`, checks them, unpacks with `tar -xzf`, then installs the same layout from the unpacked directory: the binary, and the bundle as `ostranscoder` plus `lib` plus the licences. "Objectives" names both paths.
@@ -368,7 +455,7 @@ The soak installs the archive. Today's docs build from source only.
 
 - [ ] **Step 1: Copy the document and see the check fail (the test).** Copy the server's `internal/api/openapi.json` at C over `api/openapi.json`, and set `api/SOURCE`'s `ref` and `commit`. Run `npm run api:check` in `node:24.22.3-bookworm` (`docker run --rm --name osv2-console-m7-api -u "$(id -u):$(id -g)" -v "$PWD":/work -w /work node:24.22.3-bookworm sh -c 'npm ci --ignore-scripts && npm run api:check'`).
   Expected: FAIL, `git diff --exit-code -- src/api/schema.ts` reports the drift. If it passes, the copy changed nothing in the types: go on.
-- [ ] **Step 2: Regenerate and fix.** `npm run api:types`, then `npm run typecheck`. Fix only what it names.
+- [ ] **Step 2: Keep the regenerated types and fix.** `api:check` has already run `api:types` and rewritten `src/api/schema.ts`: keep that file, then `npm run typecheck` in the same image. Fix only what it names.
 - [ ] **Step 3:** In `e2e/README.md`, the sentence "(during M6b, the `m6b/impl` worktree)" goes. The server checkout is used "at whatever branch is checked out there".
 - [ ] **Step 4: Run the gate** in the same image: `npm run ci` → exit 0.
 - [ ] **Step 5: Commit** `chore(api): copy the server's openapi.json from main (M7)`, open the pull request, and merge it when `verify`, `go` and `e2e` are green.
@@ -378,7 +465,7 @@ The soak installs the archive. Today's docs build from source only.
 ### Task 4: The soak as data, and its page
 
 **Files:**
-- Create: `internal/soak/{doc,severity,rows,bounds,plan,records,ledger,guard,clock}.go` and their `_test.go`; `internal/soak/{sample,player,load,control}/doc.go`; `docs/contribute/soak-plan.md`; `docs/soak_test.go`
+- Create: `internal/soak/{doc,severity,rows,bounds,ports,plan,players,records}.go` and their `_test.go`; `internal/soak/{sample,player,load,control}/doc.go`; `docs/contribute/soak-plan.md`; `docs/soak_test.go`
 - Modify: `docs/contribute/_index.md` (link), `docs/reference/packages.md` (five rows: `internal/soak` and its four subpackages, in a new "Soak" group)
 
 **Interfaces:**
@@ -393,104 +480,131 @@ func ParseSeverity(s string) (Severity, error)
 
 type RowKind uint8 // RowInput, RowOutput, RowFeature, RowSchedule, RowMeasure; String "input", …
 type Row struct{ ID string; Kind RowKind; Every time.Duration; What string; Streams []string /* the streams it needs */ }
-func Rows() []Row                      // the Rows table, sorted by ID
-func (p Plan) Active(r Row) bool       // every stream of r is in p.Streams
+func Rows() []Row                      // the Rows table, player rows included, sorted by ID
 func RowByID(id string) (Row, bool)
+func (p Plan) Active(r Row) bool       // every stream of r is in p.Streams
 
-type Bound struct{ ID, Unit string; S2, S1 float64; Below bool }
+type Bound struct{ ID, Unit string; S2, S1 float64; Below, Review bool }
 func Bounds() []Bound                  // the Bounds table, sorted by ID
 func BoundByID(id string) (Bound, bool)
 func (b Bound) Grade(v float64) Severity
+func BoundsHash() string               // hex SHA-256 of the table's canonical JSON; clock-start records it
 
 const (
 	ClockLength = 168 * time.Hour
 	MinUptime   = 96 * time.Hour
 	WarmUp      = 6 * time.Hour
-	Baseline    = 6 * time.Hour  // from WarmUp to WarmUp+Baseline
+	Baseline    = 6 * time.Hour  // from WarmUp to WarmUp+Baseline after a process's start
 	SampleEvery = 10 * time.Second
-	GapPause    = 60 * time.Second // a gap between samples above this is a pause
+	GapPause    = 60 * time.Second // a heartbeat gap above this is a pause
 	SuspendSkew = 30 * time.Second // wall minus monotonic above this is a suspend
 	WrapRun     = 27 * time.Hour
+	ChildRun    = 96 * time.Hour
+	JumpTicks   = 10 * 90000       // a step of output time above 10 s is a jump
 )
 
-type Ports struct{ HTTP, HTTPS, API, APITLS, RTMP, RTMPS, RTSP, RTSPS, SRT, RTMPListen, LadderListen, UDP, RTP, SRTListener, SRTCallerTarget, MTXRTSP, MTXRTP, MTXRTCP, MTXRTMP, MTXHLS, Hooks int }
+type Ports struct{ HTTP, HTTPS, API, APITLS, RTMP, RTMPS, RTSP, RTSPS, SRT, RTMPListen, LadderSRT, UDP, RTP, RTPRTCP, SRTListener, SRTCallerTarget, MTXRTSP, MTXRTMP, MTXHLS, Hooks int }
 func DefaultPorts() Ports
 type PortUse struct{ Port int; Proto string /* "tcp", "udp" */; Use string }
 func (p Ports) List() []PortUse
+func ReservedPorts() []int            // 554, 1935, 8554 and the test suite's fixed ports (Global Constraints)
+
 type Layout struct{ ConfigFile, TLSDir, StateDir, MediaDir string }
 func InstallLayout() Layout           // /etc/openstreamer/openstreamer.yaml, /etc/openstreamer/tls, /var/lib/openstreamer, /srv/media
+func (l Layout) Under(root string) Layout // the same layout below root: the rehearsal's
+func (l Layout) Paths() []string      // the four directories, the config's directory and /usr/local/lib/openstreamer: the guard's layout paths
 type Images struct{ FFmpeg, MediaMTX, Playwright string }
-func PinnedImages() Images            // repo:tag@sha256:<digest>, the three digests of Tech Stack
+func PinnedImages() Images            // repo:tag@sha256:<digest>, the digests of Tech Stack
 type User struct{ Name, Password string }
 type Plan struct {
-	Version string; APIHost string; Ports Ports; Layout Layout; Images Images
+	Version, APIHost string; Ports Ports; Layout Layout; Images Images
 	NVENC bool; SourceHeight int; Streams []string
+	Archive, ArchiveSHA256 string // set by ossoak release (Task 12)
 }
 func LoadPlan(dir string) (Plan, error)  // dir/plan.json
-func (p Plan) Save(dir string) error
+func (p Plan) Save(dir string) error     // dir/plan.json and dir/plan.env (key=value lines: version, nvenc, archive, archive_sha256, api; no secret), both 0600
 
-// Records: each is one JSON line of its kind; At is wall time, Mono the
-// monotonic nanoseconds since the run's start.
-type Proc struct{ Name string; PID int; RSS uint64; Threads int; FDs int /* -1 unreadable */; Start float64 }
-type StreamState struct{ Name, State string; Runtime bool; Generation, Restarts, Rebuilds, Switches uint64; Active int }
-type Host struct{ CPUBusy float64; MemAvail uint64; Load1 float64; OnAC bool }
-type Sample struct {
+type PlayerSpec struct{ Row, Stream, Output string /* "hls-ts", "hls-cmaf", "dash", "httpts", "rtmp", "rtsp", "rtsp-udp", "srt", "https", "rtmps", "rtsps", "push" */; Token, Passphrase bool }
+func Players(p Plan) []PlayerSpec       // the Players table, active streams only
+func WrapRows() []string
+type ChurnPolicy struct{ Aligned, TimeResets, TimeshiftDepth, LiveAudioLanguage bool }
+func ChurnPolicyFor(row string) ChurnPolicy // the Churn options table
+
+// Records: At is wall time, Mono the monotonic nanoseconds since the run's start.
+type Proc struct{ Name string; PID int; RSS uint64; Threads int; FDs int /* -1 unreadable */; CPU float64 /* utime+stime, s */; Start float64 /* s since boot */ }
+type ToolStats struct{ RSS, Heap uint64; CPU float64; Goroutines int }
+type StreamState struct{ Name, State string; Runtime bool; Generation uint64; Since time.Time; Restarts, Rebuilds, Switches uint64; Active, TranscoderPID int }
+type Host struct{ CPUBusy float64; MemAvail uint64; Load1 float64; OnAC, NTP bool }
+type Sample struct { // the heartbeat: written every SampleEvery whatever fails
 	At time.Time; Mono int64; Boot string /* 8 hex of boot_id */
+	Healthz bool; APIErr, MetricsErr, ProcErr, JournalErr string // "" or a category word
 	Server Proc; NRestarts int; Children []Proc /* Name = stream */
-	Metrics map[string]float64 /* "name" or "name{k=v,…}" sorted labels; the series Task 7 lists */
+	Metrics map[string]float64 /* "name" or "name{k=v,…}" sorted labels; the series Task 7 keeps */
 	Series int; Streams []StreamState; Host Host; NVENC int /* -1 not sampled */
-	DiskFree uint64; LogBytes int64 /* the unit's journal since the last sample */
+	DiskFree uint64; LogBytes int64; Skew float64 /* wall minus monotonic since the run's start, s */; Tool ToolStats
 }
-type Progress struct{ At time.Time; Mono int64; Row string; Connected bool; Units, Bytes, Errors, Lost, Reconnects uint64; Err string /* a category */ }
-type EventKind string // "planned", "edit", "source-exit", "source-start", "probe"
+type Snapshot struct{ At time.Time; Mono int64; Metrics map[string]float64 } // every series, every 5 min
+type Progress struct{ At time.Time; Mono int64; Row string; Connected bool; Units, Bytes, Errors, Lost, Reconnects, Wraps, Jumps uint64; WrapIn float64 /* s to the next predicted wrap; -1 unknown */; Err string /* a category */ }
+type EventKind string // "planned", "edit", "source-exit", "source-start", "probe", "active-input", "storm", "wrap"
 type Event struct{ At time.Time; Mono int64; Row string; Kind EventKind; Streams []string; Window time.Duration; Expect, Got string; Value float64 }
-type Window struct{ At time.Time; Mono int64; Row string; Long bool; Frames int; Rules map[string]int; Resets int; Err string }
-type Scan struct{ At time.Time; Where string; Kinds map[string]int; Bytes int64 }
+type Window struct{ At time.Time; Mono int64; Row string; Long, Wrap bool; Frames int; Rules map[string]int; Resets int; Err string }
+type Scan struct{ At time.Time; Where string; Kinds map[string]int; Bytes int64; Blind bool }
+type ConsoleTab struct{ At time.Time; Heap, Nodes uint64; Rundown, Reconnects int }
 type MarkKind string // "run-start", "clock-start", "stop-clock", "planned-restart", "grade"
-type Mark struct{ At time.Time; Kind MarkKind; Version, Tool, Finding, Reason string; Severity Severity }
-type Finding struct{ ID string; At time.Time; Row, Bound string; Severity Severity; Review bool; Value float64; Text string }
-type Records struct{ Samples []Sample; Progress []Progress; Events []Event; Windows []Window; Scans []Scan; Marks []Mark; Findings []Finding }
-
-type Ledger struct{ /* … */ }
-func OpenLedger(dir string, g *Guard) (*Ledger, error) // dir/ledger/<kind>-YYYYMMDD.jsonl, mode 0600, appended
-func (l *Ledger) Write(rec any) error                  // one of the record types; ErrGuard when g refuses the line
-func (l *Ledger) Close() error
-func ReadLedger(dir string) (Records, error)           // the records after the last run-start mark
-var ErrGuard = errors.New("soak: a record holds a secret or a host path")
-
-type Guard struct{ /* … */ }
-func NewGuard(secrets ...string) *Guard
-func (g *Guard) Add(secret string)          // a token minted at run time
-func (g *Guard) Find(text []byte) []string  // kinds: "secret", "pbkdf2-hash", "pem-key", "authorization", "home-path"
-func (g *Guard) Check(line []byte) error    // ErrGuard when Find finds anything
-
-type Span struct{ From, To time.Time; Why string /* "gap", "suspend", "reboot" */ }
-type Clock struct {
-	Version string; Start time.Time; Counted, LongestUptime time.Duration
-	Pauses []Span; Stopped bool; Done bool
+type Mark struct{ At time.Time; Kind MarkKind; Version, Tool, Archive, BoundsHash, Finding, Reason string; Journal bool; Severity Severity }
+type Finding struct{ ID string; At, End time.Time; Row, Bound string; Severity Severity; Review bool; Value float64; Count int; Text string }
+func FindingID(bound, row string, start time.Time) string // "<bound>.<row>.<UTC hour of start, 20060102T15>"; one finding per bound, row and hour
+type Rollup struct{ Hour time.Time; Key string /* "server/<boot>/<start>/<series>", "child/<stream>/<pid>/<series>", "tool/<series>" */; Min, Median, Max float64; N int }
+type Record struct { // one ledger line: {"k":"sample",…}
+	Kind string `json:"k"`
+	Sample *Sample; Snapshot *Snapshot; Progress *Progress; Event *Event; Window *Window
+	Scan *Scan; Console *ConsoleTab; Mark *Mark; Finding *Finding; Rollup *Rollup
 }
-func ComputeClock(r Records, now time.Time) Clock
+func (r Record) Time() time.Time
 ```
 
 - [ ] **Step 1: Write the failing tests.**
-  - `TestRowsTable`: the IDs are unique, sorted and match `^[a-z0-9]+(-[a-z0-9]+)*$`. Every Rows table row of the Soak design section is there with its kind and cadence, for example `RowByID("failover")` has `Every == 2*time.Hour` and `Streams == []string{"s-fo", "s-vod"}`. Every stream a row names is in the Streams table, and `Plan{Streams: all but s-rtsp}.Active` is false for `out-push` and `in-rtsp`.
-  - `TestBoundsGrade`: for `stall`, `Grade(19.9) == SeverityNone`, `Grade(20) == S2` and `Grade(120) == S1`. For `conform`, `Grade(5) == S2`, since S1 is 0. For `disk-free` (`Below`), `Grade(41) == SeverityNone`, `Grade(40) == S2` and `Grade(20) == S1`. For `secret`, `Grade(1) == S1`.
-  - `TestPortsAvoidReserved`: no port in `DefaultPorts().List()` is below 1024, in 32768 to 60999, or one of 554, 1935, 8554, 18000, 18001, 18554, 19350 or 19361 to 19364; no two are equal for one protocol.
-  - `TestPinnedImages`: each image ends in `@sha256:` and 64 hex digits, with the tags `8.0.1`, `1.21.3` and `v1.65.1-noble`.
-  - `TestGuardRefusesKnownSecrets`: `NewGuard("k3y-secret-value-0001")` finds `secret` in a line holding it, also inside a URL query (`?token=…`) or percent-encoded. It finds `pbkdf2-hash` in `pbkdf2-sha256$600000$…`, `pem-key` in a PEM BEGIN line, `home-path` in a home directory path, and `authorization` in `Authorization: Basic …`. A line of row IDs and numbers passes. A token added with `Add` is found afterwards.
-  - `TestLedgerDailyFiles`: records written on two wall dates land in two files per kind. Mode 0600. `ReadLedger` returns them in order, and only those after the last `run-start`. A refused line is not written, and `Write` returns `ErrGuard`.
-  - `TestClockCounts`: samples every 10 s for 2 h after a `clock-start` count 2 h. A 5 min gap counts 0 for the gap and adds a `gap` pause.
-  - `TestClockSuspendPauses`: two samples 10 min apart in wall time and 10 s apart in `Mono` add a `suspend` pause and count 10 s.
-  - `TestClockRebootPauses`: a new `Boot` adds a `reboot` pause, and the uptime starts again.
-  - `TestClockDone`: 168 counted hours with one 100 h uptime give `Done`. With every uptime under 96 h, it is not done. An S1 finding at or after Start, not graded below S2, gives `Stopped` and not `Done`. A `grade` mark that sets it to S3 un-stops it.
+
+```go
+func TestRowsTable(t *testing.T) {
+	ids := map[string]bool{}
+	for _, r := range soak.Rows() { require.Regexp(t, `^[a-z0-9]+(-[a-z0-9]+)*$`, r.ID); require.False(t, ids[r.ID]); ids[r.ID] = true }
+	fo, _ := soak.RowByID("failover")
+	require.Equal(t, 2*time.Hour, fo.Every)
+	require.Equal(t, []string{"s-fo", "s-vod"}, fo.Streams)
+	for _, p := range soak.Players(allStreamsPlan()) { require.True(t, ids[p.Row]) } // 24 player rows
+	noRTSP := without(allStreamsPlan(), "s-rtsp") // test helpers: allStreamsPlan, without, mustRow, idsOf
+	require.False(t, noRTSP.Active(mustRow("out-push")))
+	require.False(t, noRTSP.Active(mustRow("in-rtsp")))
+	require.Subset(t, idsOf(soak.Players(allStreamsPlan())), soak.WrapRows())
+}
+func TestBoundsGrade(t *testing.T) {
+	stall, _ := soak.BoundByID("stall")
+	require.Equal(t, soak.SeverityNone, stall.Grade(19.9)); require.Equal(t, soak.S2, stall.Grade(20)); require.Equal(t, soak.S1, stall.Grade(120))
+	conform, _ := soak.BoundByID("conform"); require.Equal(t, soak.S2, conform.Grade(5))
+	disk, _ := soak.BoundByID("disk-free")
+	require.Equal(t, soak.SeverityNone, disk.Grade(41)); require.Equal(t, soak.S2, disk.Grade(40)); require.Equal(t, soak.S1, disk.Grade(20))
+	secret, _ := soak.BoundByID("secret"); require.Equal(t, soak.S1, secret.Grade(1))
+	tool, _ := soak.BoundByID("tool-rss"); require.True(t, tool.Review); require.Equal(t, soak.S2, tool.Grade(600))
+	trend, _ := soak.BoundByID("trend-days"); require.Equal(t, 4.0, trend.S1)
+}
+```
+
+  - `TestPortsAvoidReserved`: no port of `DefaultPorts().List()` is below 1024, in 32768 to 60999, or in `ReservedPorts()`, which holds exactly 554, 1935, 8554, 11935, 15000, 15001, 18000, 18001, 18554, 19000, 19350 to 19355, 19361 to 19364 and 19999; no two are equal for one protocol.
+  - `TestPinnedImages`: each image equals `repo:tag@sha256:<digest>` with the Tech Stack's three digests and tags `8.0.1`, `1.21.3`, `v1.65.1-noble`.
+  - `TestChurnPolicyTable`: `ChurnPolicyFor("out-hls-ts").Aligned`, `ChurnPolicyFor("out-dash").TimeshiftDepth`, `ChurnPolicyFor("play-s-fo").TimeResets`, `ChurnPolicyFor("play-s-vod").LiveAudioLanguage` are true; `ChurnPolicyFor("out-rtmp")` is the zero value.
+  - `TestFindingIDStable`: `FindingID("stall", "out-rtsp", t0)` equals `"stall.out-rtsp.20261215T03"` for `t0` = 03:41 UTC on 2026-12-15, and is the same for 03:02.
+  - `TestBoundsHashChanges`: the hash is 64 hex digits, and changes when one S2 value of a copy of the table changes (through an unexported helper over a table).
+  - `TestRecordRoundTrip`: each record kind marshals to one line starting `{"k":"<kind>"` and back to an equal value; `Plan.Save` writes `plan.env` with `nvenc=1` and no other key than the five.
 - [ ] **Step 2: Run them.** `go test -count=1 ./internal/soak/` → FAIL (undefined).
-- [ ] **Step 3: Implement** the files above. Rows and Bounds are literal tables, copied from this plan's Soak design. `Guard.Find` also matches each secret's `url.QueryEscape` and `url.PathEscape` forms, uses `redact.SecretName`'s vocabulary for `authorization`, and matches `home-path` on `/home/`, `/Users/`, `/root/` and `~/`. The scaffolds are one package comment each, naming the package's job as in the File structure table. `Row.Streams`: an input row names the stream of that input kind (`in-copy`: `s-fo` and `s-vod`); an output row names the stream it plays and the stream that one copies (`out-abr-nv`: `abr-nv`, `abr-sw`); a feature or schedule row names the streams it touches; a measure row names none.
+- [ ] **Step 3: Implement** the files above. Rows, Bounds, Ports, Players and the churn table are literal tables, copied from this plan's Soak design. The scaffolds are one package comment each, naming the package's job as in the File structure table. `Row.Streams`: an input row names the stream of that input kind (`in-copy`: `s-fo` and `s-vod`; `in-srt-listener`: `s-srtl` and `abr-sw`); an output row names the stream it plays and the stream that one copies (`out-abr-nv`: `abr-nv`, `abr-sw`); a feature or schedule row names the streams it touches; a measure row names none.
 - [ ] **Step 4: Write `docs/contribute/soak-plan.md`** (`type: reference`, `audience: [developers]`). Sections:
-  - "What runs": the streams, sources, players and ports tables;
+  - "What runs": the streams, sources, players, MediaMTX and ports tables, and the canaries in words (where each is planted; never its value);
   - "Rows": a table whose first column is the row ID as a code span;
   - "Bounds": `| ID | Unit | S2 | S1 | What it measures |`, with the ID as a code span and the numbers as plain text;
-  - "Severity": S1, S2 and S3 in words, from D4;
-  - "The clock": D8, D10 and D11, the reason codes, PATCH restarts from D5;
+  - "Churn options";
+  - "Severity": S1, S2 and S3 in words, from D4, and review bounds;
+  - "The clock": D8, D10, D11 and D20 in words, pauses and starvation, the reason codes, PATCH restarts from D5, the freeze of D19, "Pass conditions", and what is not soaked;
   - "Day by day";
   - "Budgets": D2's numbers.
 
@@ -498,6 +612,89 @@ func ComputeClock(r Records, now time.Time) Clock
 - [ ] **Step 5: Write `TestSoakPlanMatchesCode`** in `docs/soak_test.go`. It parses the page's Rows and Bounds tables. The row IDs must equal the set of `soak.Rows()` IDs, and each bound row must equal `soak.BoundByID`'s unit, S2 and S1. It reports the missing and the stale entries both ways, as R-DC3's checks do. Add the five packages.md rows.
 - [ ] **Step 6: Run the gate.** `go test -race -count=1 ./internal/soak/... ./docs/ && go vet ./internal/soak/... && golangci-lint run ./internal/soak/... ./docs/ && go test -count=1 -cover ./internal/soak/` → PASS, `internal/soak` coverage ≥ 85 %.
 - [ ] **Step 7: Commit.** `feat(soak): the soak as data, and its plan page (M7)`
+
+---
+
+### Task 4b: The ledger, the guard and the clock
+
+**Files:**
+- Create: `internal/soak/{ledger,guard,clock,rollup}.go` and their `_test.go`
+
+**Interfaces:**
+- Consumes: Task 4's records, `Bounds`, constants and `Layout.Paths`; `redact.SecretName`.
+- Produces:
+
+```go
+type Position struct{ File string; Offset int64 }
+type Ledger struct{ /* … */ }
+func OpenLedger(dir string, g *Guard) (*Ledger, error)      // dir/ledger/YYYYMMDD.jsonl (UTC date of the record's time), mode 0600, appended; marks also to dir/ledger/marks.jsonl
+func (l *Ledger) Write(r Record) error                       // ErrGuard when g refuses the line, which is then not written
+func (l *Ledger) OnWrite(fn func(Position, Record))          // the live judge's feed (Task 12)
+func (l *Ledger) Close() error
+func ScanLedger(dir string, from Position, fn func(Position, Record) error) error // streams every file from `from`, one line at a time
+func LastRunStart(dir string) (Mark, Position, error)       // from marks.jsonl; the position of the mark in its day file
+var ErrGuard = errors.New("soak: a record holds a secret or a host path")
+
+type Guard struct{ /* … */ }
+func NewGuard(layout []string, secrets ...string) *Guard
+func (g *Guard) Add(secret string, until time.Time)          // a token minted at run time; forgotten at until + 2 h
+func (g *Guard) Find(text []byte) []string                   // kinds: "secret", "pbkdf2-hash", "pem-key", "authorization", "home-path", "layout-path"
+func (g *Guard) FindExcept(text []byte, allow ...string) []string
+func (g *Guard) Check(line []byte) error                     // ErrGuard when Find finds anything
+
+type Span struct{ From, To time.Time; Why string /* "gap", "suspend", "reboot" */ }
+type Clock struct {
+	Version string; Start time.Time
+	Counted, LongestUptime, Paused, Starved time.Duration
+	Pauses []Span; Stopped bool; StoppedBy []string; Done bool
+}
+type ClockState struct{ /* … JSON-marshalable, for the checkpoint */ }
+func NewClockState() *ClockState
+func (c *ClockState) Feed(r Record)          // heartbeat samples and marks
+func (c *ClockState) Stop(findingID string)  // an S1 or S2 that stops the clock
+func (c *ClockState) Unstop(findingID string)
+func (c *ClockState) Result() Clock
+
+type Roller struct{ /* … */ }
+func NewRoller() *Roller
+func (r *Roller) Add(key string, at time.Time, v float64) []Rollup // the hours that closed
+func (r *Roller) Flush() []Rollup
+```
+
+- [ ] **Step 1: Write the failing tests.**
+
+```go
+func TestClockAPIDownIsNotPause(t *testing.T) {
+	c := soak.NewClockState()
+	c.Feed(mark("clock-start", t0))
+	for i := 0; i < 360; i++ { // 1 h of heartbeats; minutes 10 to 20 with every read failing
+		s := heartbeat(t0.Add(time.Duration(i)*10*time.Second))
+		if i >= 60 && i < 120 { s.Healthz, s.APIErr, s.MetricsErr = false, "timeout", "timeout" }
+		c.Feed(rec(s))
+	}
+	r := c.Result()
+	require.Empty(t, r.Pauses)
+	require.InDelta(t, time.Hour.Seconds(), r.Counted.Seconds(), 10)
+}
+func TestClockStarvedMinutesNotCounted(t *testing.T) {
+	// 2 h of heartbeats; 30 min of them with Host.CPUBusy 0.97: Counted is 1 h 30 min, Starved 30 min, no pause.
+}
+```
+
+  - `TestGuardRefusesKnownSecrets`: `NewGuard(soak.InstallLayout().Paths(), "k3y-secret-value-0001")` finds `secret` in a line holding it, also inside a URL query (`?token=…`), and percent-encoded; with the Basic form `base64("u:k3y-secret-value-0001")` also given, in `Authorization: Basic <that form>` it finds `secret`; `pbkdf2-hash` in `pbkdf2-sha256$600000$…`; `pem-key` in a PEM BEGIN line; `home-path` in a home directory path; `layout-path` in `/var/lib/openstreamer/dvr`; `authorization` in `Authorization: Basic …`. `FindExcept(text, "layout-path")` drops that kind only. A line of row IDs and numbers passes. A token added with `Add(tok, now+2h)` is found until `now+4h`, and not after.
+  - `TestLedgerDailyFiles`: records of two UTC dates land in two files, mode 0600, and the marks also in `marks.jsonl`. A refused line is not written, and `Write` returns `ErrGuard`. `OnWrite` sees each written record with its position.
+  - `TestScanLedgerStreams`: 200 000 sample lines of 18 KB each are scanned with `runtime.MemStats.HeapInuse`, read after `runtime.GC()` inside the callback at line 1 000 and at line 199 000, growing by less than 8 MiB. A scan from a mid-file `Position` starts at that line.
+  - `TestLastRunStart`: of two `run-start` marks, the second, with its position.
+  - `TestClockCounts`: heartbeats every 10 s for 2 h after a `clock-start` count 2 h. A 5 min gap counts 0 for the gap and adds a `gap` pause.
+  - `TestClockSuspendPauses`: two heartbeats 10 min apart in wall time and 10 s apart in `Mono` add a `suspend` pause and count 10 s.
+  - `TestClockRebootPauses`: a new `Boot` adds a `reboot` pause, and the uptime starts again.
+  - `TestClockDone`: 168 counted hours with one 100 h uptime give `Done`. With every uptime under 96 h it is not done. `Stop("x")` gives `Stopped` and not `Done`; `Unstop("x")` gives `Done` again.
+  - `TestClockCheckpoint`: a `ClockState` marshalled to JSON after hour 50 and loaded, then fed the rest, gives the same `Result` as one fed throughout.
+  - `TestRollupHourly`: 360 values in one hour give one `Rollup` with the right min, median, max and N when the next hour's first value arrives; memory holds one open hour per key.
+- [ ] **Step 2: Run them.** `go test -count=1 -run 'TestGuard|TestLedger|TestScanLedger|TestLastRunStart|TestClock|TestRollup' ./internal/soak/` → FAIL (undefined).
+- [ ] **Step 3: Implement.** `Guard.Find` also matches each secret's `url.QueryEscape` and `url.PathEscape` forms (a Basic form is given to it as a secret of its own, by `Secrets.List`), uses `redact.SecretName`'s vocabulary for `authorization`, matches `home-path` on `/home/`, `/Users/`, `/root/` and `~/`, and `layout-path` on each layout path as a whole segment prefix. `ScanLedger` uses a `bufio.Reader` with lines up to 4 MiB and decodes one `Record` at a time. A sample counts toward the clock from the previous heartbeat when the gap is at most `GapPause`, the skew step at most `SuspendSkew`, the boot unchanged and the host not starved; the uptime is the longest run of one `(Boot, Server.Start)`. The median of a rollup is exact over the hour's values (at most 360 per key).
+- [ ] **Step 4: Run the gate.** `go test -race -count=1 ./internal/soak/ && golangci-lint run ./internal/soak/ && go test -count=1 -cover ./internal/soak/` → PASS, ≥ 85 %.
+- [ ] **Step 5: Commit.** `feat(soak): the ledger, the guard and the clock (M7)`
 
 ---
 
@@ -520,129 +717,201 @@ func ComputeClock(r Records, now time.Time) Clock
 
 ---
 
-### Task 6: `ossoak init`: secrets, config, TLS, plan
+### Task 6: `ossoak init`: secrets, canaries, configs, TLS, plan
 
 **Files:**
-- Create: `internal/soak/{init,streams,tls,images}.go`, `internal/soak/init_test.go`, `internal/soak/streams_test.go`
+- Create: `internal/soak/{init,secrets,streams,mediamtx,tls,images}.go`, `internal/soak/init_test.go`, `internal/soak/streams_test.go`, `internal/soak/mediamtx_test.go`
 
 **Interfaces:**
-- Consumes: Task 4's `Plan`, `User`, `Ports`, `Layout`, `PinnedImages`; `auth.HashPassword`; `config.Document`, `config.Parse`, `config.CheckPaths`, `config.Options`; `ingest.Listens`, `ingest.ListenApp`; `spec.Stream`, `spec.Template`.
+- Consumes: Task 4's `Plan`, `User`, `Ports`, `Layout`, `PinnedImages`; `auth.HashPassword`; `config.Document`, `config.Parse`, `config.CheckPaths`, `config.Options`; `ingest.Listens`, `ingest.ListenApp`; `spec.Stream`, `spec.Template`; `go.yaml.in/yaml/v3`.
 - Produces:
 
 ```go
-type Secrets struct{ Editor, Viewer User; TokenSecret, HookSecret, SRTPassphrase string }
-type InitOptions struct{ Dir, Version, APIHost string; NVENC bool; Layout Layout; Ports Ports; SourceHeight int; Without []string /* streams left out: Task 15 only */ }
+type Secrets struct {
+	Editor, Viewer                                                User
+	TokenSecret, HookSecret, SRTPassphrase                        string // real
+	HookHeader, MTXReadPass, MTXPubPass, SRTInPassphrase, SRTStreamS string // canaries
+}
+func (s Secrets) List() []string       // every value above, plus base64("soak-mtx:" + MTXReadPass)
+func (s Secrets) SourceArgs() []string // the values a source's argv may hold: SRTInPassphrase
+type InitOptions struct {
+	Dir, Version, APIHost string; NVENC bool
+	Layout Layout; LayoutRoot string // "" for the install; the rehearsal's root otherwise: Layout.Under(root), directories made
+	Ports Ports; SourceHeight int
+	Without []string // streams left out: Task 15 only
+}
 func Init(o InitOptions) (Plan, error)
-func LoadSecrets(dir string) (Secrets, error)       // dir/secrets.json, refused unless mode 0600
-func (s Secrets) List() []string                    // every secret value, for NewGuard and scan.list
-func StreamDocs(p Plan, s Secrets) []spec.Stream    // the Streams table, in its order
-func Templates(p Plan) []spec.Template              // soak-edit, soak-rt
-func ConfigText(p Plan, s Secrets) ([]byte, error)  // the whole config file
+func LoadSecrets(dir string) (Secrets, error)              // dir/secrets.json, refused unless mode 0600
+func StreamDocs(p Plan, s Secrets) []spec.Stream            // the Streams table, in its order
+func Templates(p Plan) []spec.Template                      // soak-edit, soak-rt
+func ConfigText(p Plan, s Secrets) ([]byte, error)          // the whole server config file
+func MediaMTXConfig(p Plan, s Secrets) ([]byte, error)      // the MediaMTX section of the Soak design
 ```
 
-`Init` writes into `o.Dir`, which must be empty or absent:
-- `secrets.json` (0600; passwords 24 random bytes base64url, token secret 48, hook secret 48, passphrase 32);
-- `scan.list` (0600, one secret per line, for `uninstall.sh`);
-- `openstreamer.yaml` (0600);
-- `tls/cert.pem`, `tls/key.pem` (0600), `tls/ca.pem`: an ECDSA P-256 CA and a leaf for `127.0.0.1`, `localhost` and `APIHost`, valid 60 days, made with `crypto/x509`;
+`Init` writes into `o.Dir`, which may hold `bin/` and `release/` but none of the files it writes:
+- `secrets.json` (0600; passwords 24 random bytes base64url, token secret 48, hook secret 48, output passphrase 32; each canary `soakcanary-<16 hex>`, so the SRT ones are within 10 to 80 bytes);
+- `scan.list` (0600, one value of `List()` per line, for `uninstall.sh`);
+- `openstreamer.yaml` (0600), and with `LayoutRoot` also at `Layout.ConfigFile`;
+- `mediamtx.yml` (0600);
+- `tls/cert.pem`, `tls/key.pem` (0600), `tls/ca.pem`: an ECDSA P-256 CA and a leaf for `127.0.0.1`, `localhost` and `APIHost`, valid 60 days, made with `crypto/x509`; with `LayoutRoot` also into `Layout.TLSDir`;
 - `assets/mark-a.png`, `assets/mark-b.png` (64×32, `image/png`, two colours);
-- `console-tab.json` (0600; `OSC_SOAK_URL`, `OSC_SOAK_USER`, `OSC_SOAK_PASSWORD`, `OSC_SOAK_HOURS` `"25"`, `OSC_SOAK_OUT` `"/out"`; the env contract of Task 14);
-- `plan.json`.
+- `console-tab.json` (0600; `OSC_SOAK_URL`, `OSC_SOAK_USER`, `OSC_SOAK_PASSWORD`, `OSC_SOAK_MIN_HOURS` `"24"`, `OSC_SOAK_OUT` `"/out"`; the env contract of Task 14);
+- `plan.json` and `plan.env` (`Plan.Save`).
 
 - [ ] **Step 1: Write the failing tests.**
-  - `TestInitWritesFiles`: modes as above. `ConfigText` parses with `config.Parse` at 600000 iterations, and `config.CheckPaths(doc, layout.ConfigFile)` returns nothing. A second `Init` on the same directory fails and changes nothing.
-  - `TestStreamDocsMatchTable`: the names, inputs, outputs, `play_auth`, `dvr`, renditions and encoders of the Streams table. Without `NVENC`, there is no `abr-nv`.
-  - `TestConfigListensOnLoopback`: every listen key of the config has host `127.0.0.1`, or `APIHost` for `server.api.listen`.
-  - `TestInitNoSecretInPlan`: `plan.json` and the config's comments hold none of `Secrets.List()`. Checked with `NewGuard(s.List()...).Find`.
-- [ ] **Step 2: Run.** `go test -count=1 -run 'TestInit|TestStreamDocs|TestConfigListens' ./internal/soak/` → FAIL.
-- [ ] **Step 3: Implement.** `ConfigText` fills a `config.Document` and marshals it with `go.yaml.in/yaml/v3`. The VOD mount `soak` is `Layout.MediaDir`.
-- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/ && golangci-lint run ./internal/soak/ && go test -cover ./internal/soak/` → PASS, ≥ 85 %.
-- [ ] **Step 5: Commit.** `feat(soak): init writes the soak's secrets, config, TLS pair and plan (M7)`
+  - `TestInitWritesFiles`: modes as above. `ConfigText` parses with `config.Parse` at 600000 iterations, and `config.CheckPaths(doc, layout.ConfigFile)` returns nothing. A second `Init` on the same directory fails and changes nothing. With `LayoutRoot`, the config is also at `Layout.Under(root).ConfigFile` and every path in it is below the root.
+  - `TestStreamDocsMatchTable`: the names, inputs, outputs, `play_auth`, `dvr`, renditions and encoders of the Streams table. `abr-sw`'s input is `srt://127.0.0.1:29001?mode=listener`; `abr-churn` has one `240p` x264 rendition. Without `NVENC`, there is no `abr-nv`. Each canary sits where the Secrets section puts it: `s-rtsp`'s userinfo, `s-hls`'s `Authorization` header, the push URL's `pass`, `s-srtl`'s `passphrase`, `s-srtc`'s `streamid` `s`, and the `hooks` target's `X-Soak-Key` header.
+  - `TestConfigListensOnLoopback`: every listen key of `server` has host `127.0.0.1` (or `APIHost` for `server.api.listen`), and so does every listening input URL: RTMP `?mode=listen`, SRT `mode=listener` and `udp://`.
+  - `TestMediaMTXConfig`: every key ending in `Address` is `127.0.0.1:<port>` from `Plan.Ports`; `rtspTransports` is `[tcp]`; `hlsVariant` is `mpegts` and `hlsAlwaysRemux` true; `webrtc`, `srt`, `api`, `metrics`, `pprof`, `playback` and `moq` are off; three users with the permissions of the Soak design.
+  - `TestInitNoSecretInPlan`: `plan.json`, `plan.env` and the config's comments hold none of `Secrets.List()` (`bytes.Contains`).
+- [ ] **Step 2: Run.** `go test -count=1 -run 'TestInit|TestStreamDocs|TestConfigListens|TestMediaMTX' ./internal/soak/` → FAIL.
+- [ ] **Step 3: Implement.** `ConfigText` fills a `config.Document` and marshals it with `go.yaml.in/yaml/v3`; `MediaMTXConfig` marshals a map in MediaMTX's key names. The VOD mount `soak` is `Layout.MediaDir`.
+- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/ && golangci-lint run ./internal/soak/ && go test -count=1 -cover ./internal/soak/` → PASS, ≥ 85 %.
+- [ ] **Step 5: Commit.** `feat(soak): init writes the soak's secrets, canaries, configs, TLS pair and plan (M7)`
 
 ---
 
-### Task 7: Samplers and scans
+### Task 7: The heartbeat sampler and the scans
 
 **Files:**
-- Create: `internal/soak/sample/{sampler,metrics,status,procfs,procfs_linux,procfs_other,host,system,journal,scan}.go` and tests, with fixtures under `internal/soak/sample/testdata/proc/`
+- Create: `internal/soak/sample/{sampler,metrics,status,procfs,procfs_linux,procfs_other,host,system,journal,scan,tool,category}.go` and tests, with fixtures under `internal/soak/sample/testdata/proc/`
+- Modify: `.testcoverage.yml`: the `^internal/metrics/metricstest` comment says it is a parser shared by the tests and `ossoak`'s sampler, exercised by the `internal/metrics`, `internal/soak/sample` and other tests, which go test does not count towards it without `-coverpkg`
 
 **Interfaces:**
-- Consumes: Task 4's records, `User` and `Guard`; `metricstest.Parse`.
+- Consumes: Task 4's records and `User`; Task 4b's `Guard`; `metricstest.Parse`.
 - Produces:
 
 ```go
 type Options struct {
-	API      string        // "http://127.0.0.1:28081"
-	User     soak.User     // the viewer
-	HTTP     *http.Client
-	Proc     string        // "/proc"
-	DiskPath string        // "/var/lib"
-	Unit     string        // "openstreamer"; "" means PID and NRestarts come from PID
-	PID      func(ctx context.Context) (int, error)
-	Exec     func(ctx context.Context, name string, args ...string) ([]byte, error) // systemctl, nvidia-smi, journalctl
-	NVENC    bool
+	API        string        // "http://127.0.0.1:28081"
+	User       soak.User     // the viewer
+	HTTP       *http.Client
+	Timeout    time.Duration // each read; 5 s
+	Proc       string        // "/proc"
+	DiskPath   string        // Plan.Layout.StateDir (its filesystem)
+	Unit       string        // "openstreamer"; "" means PID and NRestarts come from PID
+	UserUnit   bool          // systemctl --user (the rehearsal's server)
+	PID        func(ctx context.Context) (int, error)
+	Exec       func(ctx context.Context, name string, args ...string) ([]byte, error) // systemctl, nvidia-smi, journalctl, timedatectl
+	NVENC      bool
+	StateDir   string        // $SOAK/state: the journal cursor files
+	Guard      *soak.Guard
 }
 type Sampler struct{ /* … */ }
 func New(o Options) *Sampler
-func (s *Sampler) Take(ctx context.Context, start time.Time) (soak.Sample, error) // start = the run's start, for Mono
-func (s *Sampler) Scan(ctx context.Context, g *soak.Guard, since time.Time) ([]soak.Scan, error)
+func (s *Sampler) Take(ctx context.Context, start time.Time) soak.Sample // never fails: a failed read leaves its fields zero and sets its category
+func (s *Sampler) Snapshot(ctx context.Context) (soak.Snapshot, error)
+func (s *Sampler) Scan(ctx context.Context) []soak.Scan
 func ReadProc(root string, pid int) (soak.Proc, error)
-func KeptSeries() []string // the families kept in Sample.Metrics
+func ReadTool(root string) soak.ToolStats                // /proc/self, runtime.NumGoroutine, MemStats.HeapInuse
+func KeptSeries() []string                               // the families kept in Sample.Metrics
+func Category(err error) string                          // "timeout", "refused", "http-4xx", "http-5xx", "parse", "unreadable", "other"
 ```
 
-- `Take` reads `/metrics` and `/api/v1/status` as the viewer. It reads `/proc/<pid>/status` (`VmRSS`, `Threads`) of the server and of every `transcoder.pid` that the status lists, and `/proc/<pid>/fd` when readable, else -1 (another user's process: `process_open_fds` gives the server's). It reads `/proc/stat` and `/proc/meminfo` (host), `/proc/sys/kernel/random/boot_id`, `/sys/class/power_supply/*/online`, and `syscall.Statfs(DiskPath)`. With a unit, it runs `systemctl show <unit> -p MainPID -p NRestarts`. With NVENC, at most once a minute, `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv,noheader`. It also reads `journalctl -u <unit> -o cat --since @<unix>`, byte count only.
-- `KeptSeries`: `process_*`, `go_goroutines`, `go_memstats_heap_inuse_bytes`, `openstreamer_stream_up`, `openstreamer_stream_active_input`, `openstreamer_stream_drift_breaks_total`, `openstreamer_stream_restarts_total`, `openstreamer_output_sessions`, `openstreamer_runtime_streams`, `openstreamer_dvr_bytes`, `openstreamer_webhook_*`, `openstreamer_event_feed_*`, `openstreamer_transcoder_*`, `openstreamer_push_up`, `openstreamer_play_refused_total`, `openstreamer_sessions_revoked_total`, `openstreamer_output_rejected_total`. `Series` is the count of every series.
-- `Scan` runs the guard over the journal since `since`, over one `/metrics` body, and over the bodies of `/api/v1/status`, `/api/v1/sessions`, `/api/v1/streams` and `/api/v1/config`. On `/api/v1/config` only `pbkdf2-hash` is ignored, as REBUILD_PLAN's R-T8 backlog item allows. It returns one `Scan` per place: counts and byte totals, never text.
+- `Take` reads, each under its own `Timeout`, so a heartbeat is written within 8 s whatever hangs: `/healthz`; `/metrics` (parsed with `metricstest.Parse`; a refused body sets `MetricsErr` `parse`); `/api/v1/status`, both as the viewer; `/proc/<pid>/status` (`VmRSS`, `Threads`) and `/proc/<pid>/stat` (`utime` + `stime` over `CLK_TCK` 100, which preflight checks) of the server and of every `transcoder.pid` that the status lists; `/proc/<pid>/fd` when readable, else -1 (another user's process: `process_open_fds` gives the server's); `/proc/stat` and `/proc/meminfo` (host), `/proc/sys/kernel/random/boot_id`, `/sys/class/power_supply/*/online`, and `syscall.Statfs(DiskPath)`. With a unit, `systemctl [--user] show <unit> -p MainPID -p NRestarts`. With NVENC, at most once a minute, `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv,noheader`. Once a minute, `timedatectl show -p NTPSynchronized --value`. The journal: `journalctl [--user] -u <unit> -o json --cursor-file <StateDir>/journal.cursor` (`--user` with `UserUnit`), counting the bytes of `MESSAGE` of entries whose `_COMM` is `openstreamer` or `ostranscoder` (never `--since`); a failure sets `JournalErr`. `Skew` is (At − start) − Mono. `Tool` is `ReadTool("/proc")`.
+- `KeptSeries`: `process_*`, `go_goroutines`, `go_memstats_heap_inuse_bytes`, `openstreamer_stream_up`, `openstreamer_stream_generation`, `openstreamer_stream_active_input`, `openstreamer_stream_drift_breaks_total`, `openstreamer_stream_restarts_total`, `openstreamer_stream_input_eof_total`, `openstreamer_hub_subscribers`, `openstreamer_output_sessions`, `openstreamer_output_resyncs_total`, `openstreamer_runtime_streams`, `openstreamer_dvr_bytes`, `openstreamer_dvr_dropped_segments_total`, `openstreamer_dvr_recoveries_total`, `openstreamer_packager_errors_total`, `openstreamer_packager_rung_gaps_total`, `openstreamer_events_dropped_total`, `openstreamer_webhook_*`, `openstreamer_event_feed_*`, `openstreamer_transcoder_*`, `openstreamer_push_up`, `openstreamer_push_failures_total`, `openstreamer_play_refused_total`, `openstreamer_sessions_revoked_total`, `openstreamer_output_rejected_total`. `Series` is the count of every series. `Snapshot` keeps every series.
+- `Scan` runs the guard over the journal since its own cursor (`scan.cursor`, the same entry filter), over one `/metrics` body, and over the bodies of `/api/v1/status`, `/api/v1/sessions`, `/api/v1/streams` and `/api/v1/config`. On `/api/v1/config` only `pbkdf2-hash` and `layout-path` are allowed (`FindExcept`), as REBUILD_PLAN's R-T8 backlog item allows the first and the config names the second. A place it cannot read gives `Blind: true`. It returns one `Scan` per place: counts and byte totals, never text.
 
 - [ ] **Step 1: Write the failing tests** against `httptest` servers, a fixture `/proc` tree and a fake `Exec`:
-  - `TestTakeReadsEverything`: the fields of `Sample` from the fixtures.
+
+```go
+func TestTakeAlwaysReturnsHeartbeat(t *testing.T) {
+	hang := make(chan struct{}); defer close(hang)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-hang }))
+	defer api.Close()
+	s := sample.New(fixtureOptions(api.URL, 500*time.Millisecond))
+	begin := time.Now()
+	got := s.Take(context.Background(), begin.Add(-time.Minute))
+	require.Less(t, time.Since(begin), 3*time.Second)
+	require.False(t, got.Healthz)
+	require.Equal(t, "timeout", got.APIErr); require.Equal(t, "timeout", got.MetricsErr)
+	require.NotZero(t, got.Host.MemAvail); require.NotZero(t, got.Tool.RSS); require.Len(t, got.Boot, 8)
+}
+```
+
+  - `TestTakeReadsEverything`: the fields of `Sample` from the fixtures, `Server.CPU` 20.0 from a `stat` with `utime` 1234 and `stime` 766.
+  - `TestTakeMetricsParseRefused`: a body with a malformed line gives `MetricsErr == "parse"`, and the other fields are still read.
   - `TestReadProcUnreadableFDs`: FDs is -1 for a `fd` directory with mode 0.
-  - `TestTakeMonoAndBoot`: `Mono` is from `time.Since(start)`, and `Boot` is 8 hex digits.
-  - `TestScanCountsNotText`: a journal line holding the secret yields `Kinds["secret"]==1`, and the `Scan`'s JSON holds no part of that line.
-  - `TestScanConfigAllowsHash`.
-  - `TestKeptSeriesFiltered`.
+  - `TestTakeMonoBootSkew`: `Mono` is from `time.Since(start)`, `Boot` is 8 hex digits, and `Skew` is near 0.
+  - `TestJournalCursor`: the fake `Exec` receives `--cursor-file` with a path under `StateDir`, and never `--since`; entries of other `_COMM`s are not counted; an `Exec` error sets `JournalErr`.
+  - `TestScanCountsNotText`: a journal entry holding the secret yields `Kinds["secret"]==1`, and the `Scan`'s JSON holds no part of that entry.
+  - `TestScanConfigAllowsHashAndLayout`, `TestScanBlindJournal`, `TestKeptSeriesFiltered`.
 - [ ] **Step 2: Run.** `go test -count=1 ./internal/soak/sample/` → FAIL.
-- [ ] **Step 3: Implement.** Linux reads live in `procfs_linux.go`. `procfs_other.go` returns an error naming no path, so `go build ./...` works elsewhere.
-- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/sample/ && GOOS=darwin go vet ./internal/soak/sample/ && golangci-lint run ./internal/soak/sample/ && go test -cover ./internal/soak/sample/` → PASS, ≥ 85 %.
-- [ ] **Step 5: Commit.** `feat(soak): samplers of the server, its children and the host (M7)`
+- [ ] **Step 3: Implement.** Linux reads live in `procfs_linux.go`. `procfs_other.go` returns an error naming no path, so `go build ./...` works elsewhere. Each read runs under `context.WithTimeout(ctx, Timeout)`; the reads of one `Take` run concurrently and are joined before it returns.
+- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/sample/ && GOOS=darwin go vet ./internal/soak/sample/ && golangci-lint run ./internal/soak/sample/ && go test -count=1 -cover ./internal/soak/sample/` → PASS, ≥ 85 %.
+- [ ] **Step 5: Commit.** `feat(soak): a heartbeat sampler of the server, its children, the host and the tool (M7)`
 
 ---
 
 ### Task 8: Players
 
 **Files:**
-- Create: `internal/soak/player/{player,hls,dash,httpts,rtmp,rtsp,srt,churn,category}.go` and tests
+- Create: `internal/soak/player/{player,hls,dash,httpts,rtmp,rtsp,srt,timecheck,fmp4time,churn,burst,category}.go` and tests
 
 **Interfaces:**
-- Consumes: Task 4's `Progress` and `Window`; `pkg/hls`, `pkg/dash`, `pkg/mpegts.NewReader`, `rtmp.PlayWith`, `rtsp.Dial`, gosrt; `conform.ReadHLS`, `ReadDASH`, `ReadTS`, `ReadRTMP` and `ReadRTSP` for churn.
+- Consumes: Task 4's `Progress`, `Window`, `ChurnPolicy` and `JumpTicks`; `pkg/hls`, `pkg/dash`, `pkg/mpegts.NewReader` and `mpegts.TimeDecoder`, `pkg/unwrap`, mp4ff (the `moof` boxes only), `rtmp.PlayWith`, `rtsp.Dial`, gosrt; `conform.ReadHLS`, `ReadDASH`, `ReadTS`, `ReadRTMP` and `ReadRTSP` for churn.
 - Produces:
 
 ```go
 type Target struct {
 	Row   string
-	URL   string                                     // never recorded
-	TLS   *tls.Config                                // the soak's CA for https, rtmps, rtsps
-	Token func(ctx context.Context) (string, error)  // nil: none; called at each connect
-	Every time.Duration                              // Progress period; 10 s
+	URL   string                                                      // never recorded
+	TLS   *tls.Config                                                 // the soak's CA for https, rtmps, rtsps
+	HTTP  *http.Client
+	Token func(ctx context.Context) (tok string, expiry time.Time, err error) // nil: none; called at each connect
+	Every time.Duration                                               // Progress period; 10 s
 }
-type Player interface{ Run(ctx context.Context, report func(soak.Progress)) error } // reconnects until ctx ends
-func New(t Target) (Player, error)  // .m3u8 → HLS (every variant of a master), .mpd → DASH, .ts → HTTP-TS, rtmp(s), rtsp(s) (?transport=udp), srt
-type ChurnOptions struct{ Duration time.Duration; Aligned, TimeResets, TimeshiftDepth bool; AudioLanguage string }
+type Player interface {
+	Run(ctx context.Context, report func(soak.Progress)) error // reconnects until ctx ends
+	Drop()                                                    // closes the connection now; the reconnect is planned, not counted
+}
+func New(t Target) (Player, error) // .m3u8 → HLS (every variant of a master), .mpd → DASH, .ts → HTTP-TS, rtmp(s), rtsp(s) (?transport=udp), srt
+type ChurnOptions struct{ Duration time.Duration; Policy soak.ChurnPolicy; AudioLanguage string }
 func Churn(ctx context.Context, t Target, o ChurnOptions) soak.Window
-func Category(err error) string // "timeout", "refused", "eof", "http-4xx", "http-5xx", "tls", "protocol", "canceled", "other"
+func Burst(ctx context.Context, t Target, n int, hold time.Duration) (ok, failed int) // n short sessions within 60 s
+func Category(err error) string // "timeout", "refused", "eof", "http-4xx", "http-5xx", "tls", "protocol", "token-expired", "rate-limited", "canceled", "other"
+type TimeCheck struct{ /* … */ }
+func NewTimeCheck(bits uint) *TimeCheck // 33: TS PTS and PCR (mpegts.TimeDecoder with AnchorRaw); 32: RTP (unwrap.New(32))
+func (c *TimeCheck) Observe(track int, raw int64, discontinuity bool)
+func (c *TimeCheck) Start()            // a session start: the next value of each track is a new origin
+func (c *TimeCheck) Wraps() uint64
+func (c *TimeCheck) Jumps() uint64
+func (c *TimeCheck) WrapIn() float64   // seconds until track 0's raw time reaches 2^bits; -1 unknown
 ```
 
-- [ ] **Step 1: Write the failing tests** with in-process peers: `httptest` for HLS, DASH and HTTP-TS, `rtmptest` and `rtsptest`, and a gosrt listener.
+The time rules: a wrap is a raw value below the previous one by more than half the range. A jump is an unwrapped step on one track above `JumpTicks` either way, except at a session start or a signalled discontinuity (HLS `EXT-X-DISCONTINUITY`, a DASH Period start, a TS `discontinuity_indicator`); a signalled discontinuity within 10 s of a wrap counts as a jump. The TS players (HTTP-TS, HLS-TS, SRT) check PTS per PID and PCR, the RTSP players RTP time per track, the RTMP players the 32-bit millisecond time (jumps only), and the CMAF and DASH players `tfdt` per track (the next `baseMediaDecodeTime` equals the previous one plus the previous segment's sample durations) and the timeline's `S@t` (each equals the previous `t` plus `d` × (`r` + 1)). Each `Progress` carries `Wraps`, `Jumps` and `WrapIn`.
+
+- [ ] **Step 1: Write the failing tests** with in-process peers: `httptest` for HLS, DASH and HTTP-TS, `rtmptest` and `rtsptest`, and a gosrt listener. TS bodies are written with `mpegts.NewWriter`.
+
+```go
+func TestTSPlayerCountsWrapNotJump(t *testing.T) {
+	// 10 s of 25 fps video whose PTS starts at 2^33 - 5*90000: one wrap, no jump.
+	body := tsBody(t, 1<<33-5*90000, 250, 3600, noDiscontinuity)
+	p := runHTTPTS(t, body)
+	require.EqualValues(t, 1, p.Wraps); require.EqualValues(t, 0, p.Jumps)
+	require.InDelta(t, 5.0, firstProgress(t).WrapIn, 0.5)
+}
+func TestTSPlayerCountsJump(t *testing.T) {
+	require.EqualValues(t, 1, runHTTPTS(t, tsWithStep(t, 20*90000, false)).Jumps)        // +20 s, unsignalled
+	require.EqualValues(t, 0, runHTTPTS(t, tsWithStep(t, 20*90000, true)).Jumps)         // discontinuity_indicator set
+	require.EqualValues(t, 1, runHTTPTS(t, tsWrapThenSignalled(t, 3*time.Second)).Jumps) // a signalled break 3 s after a wrap
+}
+```
+
   - `TestHLSPlayerCountsSegments`: a playlist that adds one segment a second reports `Units` rising. A playlist that stops reports no new units. A 404 counts `Errors`, with `Err` `http-4xx`.
   - `TestDASHPlayerCountsSegments`, `TestRTMPPlayerReconnects`, `TestRTSPPlayerUDP` and `TestSRTPlayerPassphrase` do the same per protocol.
-  - `TestTSPlayerKeepsNoFrames`: `testing.AllocsPerRun` of the HTTP-TS player's per-packet path is 0.
-  - `TestTokenAtEachConnect`: the token func is called again after a server-side close.
-  - `TestCategoryNeverQuotes`: `Category` of errors whose text holds `?token=abc…`, `passphrase=…` and a userinfo URL returns one of the fixed words, and `Churn`'s `Window` JSON holds none of the URL.
+  - `TestRTSPPlayerUnwraps32`: RTP times across 2^32 give `Wraps` 1, `Jumps` 0.
+  - `TestCMAFTfdtContinuity`: continuous `tfdt` gives 0 jumps; a 20 s gap gives 1; the same gap after `EXT-X-DISCONTINUITY` gives 0. `TestDASHTimelineContinuity` the same with `S@t`.
+  - `TestTSPlayerKeepsNoFrames`: `testing.AllocsPerRun` of the HTTP-TS player's per-packet path, wrap check included, is 0.
+  - `TestTokenRemintAt75Percent`: with a 40 s TTL the token func is called again at 30 s and the player reconnects with it; that reconnect is not in `Reconnects`. A refusal after the token's expiry is categorised `token-expired`.
+  - `TestDropReconnects`: `Drop` closes the connection, the player plays again within 2 s, and `Reconnects` is unchanged.
+  - `TestBurst`: 30 sessions of 2 s against an `httptest` HLS server give `ok == 30` within 60 s.
+  - `TestCategoryNeverQuotes`: `Category` of errors whose text holds `?token=abc…`, `passphrase=…` and a userinfo URL returns one of the fixed words, a 429 gives `rate-limited`, and `Churn`'s `Window` JSON holds none of the URL.
   - `TestChurnBounded`: `Churn` returns within `Duration` + 5 s on a stream that never ends, and its `Window.Rules` counts each violated rule's name.
 - [ ] **Step 2: Run.** `go test -count=1 ./internal/soak/player/` → FAIL.
-- [ ] **Step 3: Implement.** HLS and DASH poll at half the target duration. RTSP over UDP sets `rtsp.Config.Transport = "udp"`. The players read into reused buffers and count TS continuity errors as `Lost`. `Churn` calls the conform reader with `ReadOptions{Duration, Timeout: 15 s, AlignedSequences, TimeResets, TimeshiftDepth, AudioLanguage, Client and TLS from the target}`. It keeps only `len(Frames)`, the rule counts and `Resets`, and drops the capture at once.
-- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/player/ && golangci-lint run ./internal/soak/player/ && go test -cover ./internal/soak/player/` → PASS, ≥ 85 %.
-- [ ] **Step 5: Commit.** `feat(soak): long-lived and churn players (M7)`
+- [ ] **Step 3: Implement.** HLS and DASH poll at half the target duration and fetch every segment, counting its bytes; a TS segment goes through the same packet loop as HTTP-TS, a CMAF segment through `fmp4time.go`, which decodes its `moof` only. RTSP over UDP sets `rtsp.Config.Transport = "udp"`. The players read into reused buffers, count TS continuity errors as `Lost`, and parse a PES header's PTS in place. A token is minted again at 75 % of its life, and the player reconnects on its own schedule (for HLS and DASH, the next playlist request carries the new token). `Churn` calls the conform reader with `ReadOptions{Duration, Timeout: 15 s, AlignedSequences, TimeResets, TimeshiftDepth, AudioLanguage, Client and TLS from the target}` from the policy. It keeps only `len(Frames)`, the rule counts and `Resets`, and drops the capture at once.
+- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/player/ && golangci-lint run ./internal/soak/player/ && go test -count=1 -cover ./internal/soak/player/` → PASS, ≥ 85 %.
+- [ ] **Step 5: Commit.** `feat(soak): long-lived players that check output time, churn windows and bursts (M7)`
 
 ---
 
@@ -652,38 +921,44 @@ func Category(err error) string // "timeout", "refused", "eof", "http-4xx", "htt
 - Create: `internal/soak/load/{runner,docker,host,sources,mediamtx,supervisor,vodfile,probe}.go` and tests, with `internal/soak/load/testdata/fake-docker.sh`
 
 **Interfaces:**
-- Consumes: Task 4's `Plan`, `Event`, `PinnedImages`, `Ports`.
+- Consumes: Task 4's `Plan`, `Event`, `PinnedImages`, `Ports`; Task 4b's `Guard`; Task 6's `Secrets` (`List`, `SourceArgs`) and `MediaMTXConfig`.
 - Produces:
 
 ```go
 const Prefix = "osv2-soak-"
 type Mount struct{ Host, Container string; ReadOnly bool }
-type Spec struct{ Name string; Image, Entrypoint string; Args, Env []string /* Env: KEY=VALUE, passed as -e */; Mounts []Mount }
-type Proc interface{ Wait() error; Stop(ctx context.Context) error }
+type Spec struct{ Name, Image, Entrypoint string; Args []string; Mounts []Mount; CountStderr bool }
+type Proc interface{ Wait() error; Stop(ctx context.Context) error; StderrLines() int }
 type Runner interface{ Start(ctx context.Context, s Spec) (Proc, error) }
-func Docker(bin string) Runner // docker run --rm --name osv2-soak-<Name> --network host --pull never -u <uid>:<gid> [--entrypoint E] [-v …] IMAGE ARGS
-func Host(bin string) Runner   // runs bin ARGS (the e2e test), ignoring Image and Mounts
-func Sources(p soak.Plan) []Spec // the Sources table, without pub-c<N>
-func Publisher(p soak.Plan, n int) Spec
-func MediaMTX(p soak.Plan) Spec
-func VODFile(p soak.Plan, outDir string) Spec // a 20 s 640x360 MP4, +faststart, as outDir/loop.mp4
-func Probe(p soak.Plan, url string) Spec      // ffmpeg -v error -t 20 -i URL -f null -
-func StopAll(ctx context.Context, docker string) (int, error) // removes osv2-soak-* only
+func Docker(bin string) Runner // docker run --rm --name osv2-soak-<Name> --network host --pull never --log-driver none -u <uid>:<gid> [--entrypoint E] [-v …] IMAGE ARGS; stdout dropped, stderr dropped or counted by lines
+func Host(bin string) Runner   // runs bin ARGS (the e2e test), ignoring Image, Entrypoint and Mounts
+func Sources(p soak.Plan, s soak.Secrets) []Spec   // the Sources table, without pub-c<N>, probes and vodfile
+func Publisher(p soak.Plan, n int) Spec            // n in 0..3, name pub-c<n>
+func MediaMTX(p soak.Plan, dir string) Spec        // name mtx; mounts dir/mediamtx.yml read-only at /mediamtx.yml; no Args
+func VODFile(p soak.Plan, outDir string) Spec      // name vodfile; a 600 s 640x360 MP4, +faststart, as outDir/loop.mp4
+func Probe(p soak.Plan, slot int, url string, g *soak.Guard) (Spec, error) // name probe-<slot>, slot 0 or 1; refused when g finds anything in url
+func StopAll(ctx context.Context, docker string) (int, error)              // removes osv2-soak-* only
 type Supervisor struct{ /* … */ }
-func Supervise(ctx context.Context, r Runner, specs []Spec, rec func(any)) *Supervisor // restarts an exited spec after 5 s; records source-exit, source-start
-func (s *Supervisor) Pause(name string, d time.Duration) error // planned: stops, waits d, starts
+func Supervise(ctx context.Context, r Runner, specs []Spec, rec func(soak.Record)) *Supervisor // restarts an exited spec after 5 s; records source-exit, source-start
+func (s *Supervisor) Pause(name string, d time.Duration) error              // planned: stops, waits d, starts
+func (s *Supervisor) Toggle(name string, every, total time.Duration) error  // planned: stop and start every `every` for `total`, ending started
+func (s *Supervisor) RunFor(spec Spec, d time.Duration) error               // a publisher for d, then stopped
 ```
 
+Every ffmpeg spec has `Entrypoint: "ffmpeg"` (the image's own entrypoint is a wrapper) and starts with `-nostats -loglevel error`.
+
 - [ ] **Step 1: Write the failing tests** with `fake-docker.sh` on `PATH`, which appends its argv to a file and runs `sleep`:
-  - `TestDockerArgs`: the exact argv of `src-rtmp`, `MediaMTX` and `Probe`. It holds `--rm`, `--pull never`, `--network host`, the name with the prefix, and the image by digest.
-  - `TestSourcesTable`: each source of the Sources table, with its destination port from `Plan.Ports` and its `-vf scale=-2:<SourceHeight>`, and `src-ladder` at 720.
+  - `TestDockerArgs`: the exact argv of `src-rtmp`, `MediaMTX` and `Probe`. It holds `--rm`, `--pull never`, `--network host`, `--log-driver none`, `--entrypoint ffmpeg` for the ffmpeg images and none for MediaMTX, the name with the prefix, the image by digest, and `-nostats -loglevel error` first in ffmpeg's arguments.
+  - `TestSourcesTable`: each source of the Sources table, with its destination port from `Plan.Ports` and its `-vf scale=-2:<SourceHeight>`; `src-ladder` at 720 sending `-f mpegts` to `srt://127.0.0.1:29001?mode=caller`; `src-mtx` and `src-fo` with `-rtsp_transport tcp`.
+  - `TestContainersListenOnLoopback`: every listening URL among the sources' arguments (`src-srtl`) names `127.0.0.1`, and so does every `*Address` of `soak.MediaMTXConfig`.
+  - `TestFixedNames`: every name that `Sources`, `Publisher(0..3)`, `MediaMTX`, `VODFile` and `Probe(0..1)` give is in the fixed set of the Sources table.
   - `TestSupervisorRestarts`: an exiting spec is started again after 5 s, and both events are recorded.
-  - `TestSupervisorPause`.
-  - `TestStopRemovesOnlySoakContainers`: `StopAll` names only containers whose name starts with `osv2-soak-` in the fake's `ps` output, leaving `osv2-mtx-m2c` and `grafana`.
-  - `TestNoSecretInArgs`: no source argv holds a value of a `Secrets` from `Init`.
+  - `TestSupervisorPause` and `TestSupervisorToggle`: the stop and start times, and the spec ends started.
+  - `TestStopRemovesOnlySoakContainers`: `StopAll` names only containers whose name starts with `osv2-soak-` in the fake's `ps` output, leaving `osv2-mtx-m2c`, `osv2-console-soak-tab` and `grafana`.
+  - `TestNoSecretInArgs`: no argv of any spec holds a value of `Secrets.List()` other than those of `Secrets.SourceArgs()`, and only `src-srtc`'s holds that one. `Probe` refuses a URL holding a token the guard knows.
 - [ ] **Step 2: Run.** `go test -count=1 ./internal/soak/load/` → FAIL.
-- [ ] **Step 3: Implement.** MediaMTX takes its settings as `Spec.Env` (`MTX_RTSPADDRESS=:28554`, …, the servers it does not need set to `no`) and no `Args`. The probe's stderr is counted by lines, never stored.
-- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/load/ && golangci-lint run ./internal/soak/load/ && go test -cover ./internal/soak/load/` → PASS, ≥ 85 %.
+- [ ] **Step 3: Implement.** The probe's stderr is counted by lines, never stored. The Docker runner resolves `-u` from `os.Getuid` and `os.Getgid`.
+- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/load/ && golangci-lint run ./internal/soak/load/ && go test -count=1 -cover ./internal/soak/load/` → PASS, ≥ 85 %.
 - [ ] **Step 5: Commit.** `feat(soak): sources, MediaMTX and their supervisor in osv2-soak containers (M7)`
 
 ---
@@ -691,154 +966,235 @@ func (s *Supervisor) Pause(name string, d time.Duration) error // planned: stops
 ### Task 10: Control: API client, setup, scheduler, webhooks, events
 
 **Files:**
-- Create: `internal/soak/control/{client,setup,schedule,edits,receiver,events}.go` and tests
+- Create: `internal/soak/control/{client,setup,schedule,edits,storm,failover,receiver,events,console}.go` and tests
 
 **Interfaces:**
-- Consumes: Task 4's records and `Plan`; Task 6's `Secrets`, `StreamDocs` and `Templates`. Task 9's `Supervisor` through a local interface `type Sources interface{ Pause(name string, d time.Duration) error }`, so Tasks 9 and 10 do not import each other.
+- Consumes: Task 4's records, `Plan`, `Rows`; Task 4b's `Guard`; Task 6's `Secrets`, `StreamDocs` and `Templates`. Tasks 8 and 9 through local interfaces, so the packages do not import each other.
 - Produces:
 
 ```go
 type Client struct{ Base string; User soak.User; HTTP *http.Client }
+// Every request retries a 429 up to 3 times after its Retry-After (recorded as rate-limited, never as an error).
+func (c *Client) Warm(ctx context.Context) error // one request, so the login is remembered before any concurrency (internal/auth allows 4 unresolved attempts per address)
 func (c *Client) Get(ctx context.Context, path string) (int, []byte, error)
 func (c *Client) PutStream(ctx context.Context, s spec.Stream) (applied string, err error)
 func (c *Client) DeleteStream(ctx context.Context, name string) error
 func (c *Client) Config(ctx context.Context) (body []byte, etag string, err error)
 func (c *Client) PutConfig(ctx context.Context, body []byte, etag string) (map[string]string, error) // stream → applied
 func (c *Client) Reload(ctx context.Context) error
-func (c *Client) Mint(ctx context.Context, stream string, ttl time.Duration) (string, error) // POST /api/v1/streams/{name}/token, action play
+func (c *Client) StreamStatus(ctx context.Context, name string) (soak.StreamState, error)
+func (c *Client) Mint(ctx context.Context, stream string, ttl time.Duration) (tok string, expiry time.Time, err error) // POST /api/v1/streams/{name}/token, action play
 func (c *Client) PutVOD(ctx context.Context, mount, path string, body io.Reader) error
 func (c *Client) PutAsset(ctx context.Context, name string, body []byte) error
 func (c *Client) Sessions(ctx context.Context) ([]Session, error)
 func (c *Client) Kick(ctx context.Context, id string) error
 type Session struct{ ID, Stream, Output, Direction string }
-func Setup(ctx context.Context, c *Client, dir string) error // uploads loop.mp4 and mark.png; idempotent
-type Options struct{ Plan soak.Plan; Editor, Viewer *Client; Sources Sources; Record func(any); Guard *soak.Guard; Speed float64 /* 1 in production */; Now func() time.Time }
-func Run(ctx context.Context, o Options) error // every schedule row of the Rows table, except churn-players, conform-long, decode-probe and console-tab, which cmd/ossoak runs
-func Receiver(addr, secret string, g *soak.Guard, rec func(any)) (*http.Server, error)
-func Events(ctx context.Context, c *Client, rec func(any)) error // SSE, reconnecting with Last-Event-ID
+func Setup(ctx context.Context, c *Client, dir string) error // uploads $dir/vod/loop.mp4 and mark.png, then POST /api/v1/reload; idempotent
+type Sources interface{ Pause(name string, d time.Duration) error; Toggle(name string, every, total time.Duration) error; RunFor(n int, d time.Duration) error } // Orchestrate adapts Task 9's Supervisor: RunFor(n, d) is Supervisor.RunFor(load.Publisher(p, n), d)
+type Players interface{ DropAll(); Burst(ctx context.Context, perProtocol int, hold time.Duration) (ok, failed int) }
+type Options struct {
+	Plan soak.Plan; Editor, Viewer *Client; Sources Sources; Players Players
+	Record func(soak.Record); Guard *soak.Guard
+	Speed    float64 // 1 in production; see below
+	Rehearse bool    // every schedule row once in the first 15 min, then the normal schedule
+	Now      func() time.Time
+}
+type Scheduler struct{ /* … */ }
+func NewScheduler(o Options) *Scheduler
+func (s *Scheduler) Run(ctx context.Context) error           // every schedule row of the Rows table, except churn-players, conform-long, conform-wrap, decode-probe, docs, console-read and console-tab, which Orchestrate runs, and planned-restart, a manual mark
+func (s *Scheduler) AudioLanguage(stream string) string      // the value in force, for the churn options
+func Receiver(addr, secret, header string, g *soak.Guard, rec func(soak.Record)) (*http.Server, error)
+func Events(ctx context.Context, c *Client, rec func(soak.Record)) error // SSE, reconnecting with Last-Event-ID
+func TailConsole(ctx context.Context, path string, rec func(soak.Record)) error // console-tab.jsonl lines into ConsoleTab records
 ```
 
-The scheduler runs each row at its cadence divided by `Speed`, with fixed offsets: `failover` at :10, the edits at :20, `template-rebuild` at :40, `config-put` and `reload` at :50, `runtime-churn` at :05, :20, :35 and :50. It serializes rows that touch one stream. Before each perturbation it records an `Event{Kind: "planned", Streams, Window}` whose window is the row's recovery bound plus its length. `edit-rebuild` of `abr-sw` lists `abr-nv` too. After each edit it records an `Event{Kind: "edit", Expect, Got}`. Every mutation goes as the editor, every read as the viewer.
+**Speed** divides every schedule cadence and offset and every perturbation length (the failover pause, the flap's period and length, the storm's hold, a publisher's run). It never scales a bound, a planned window's recovery allowance, the sample period, a player's progress period or the clock.
+
+The scheduler runs each row at its cadence divided by `Speed`, with fixed offsets: `failover` at :10, the edits at :20, `template-rebuild` at :40, `config-put` and `reload` at :50, `runtime-churn` at :05, :20, :35 and :50, `storm` at :30 of hours 3, 9, 15 and 21, `flap` at 04:10 UTC. With `Rehearse`, each schedule row runs once first, at offsets i × 30 s in the Rows table's order. It serializes rows that touch one stream. Before each perturbation it records an `Event{Kind: "planned", Streams, Window}` whose window is the row's recovery bound plus its length (`storm`: every stream, 60 s plus the hold). `edit-rebuild` of `abr-churn` names only `abr-churn`. After each edit it records an `Event{Kind: "edit", Expect, Got}`. During each `failover` and `flap` window it polls `StreamStatus("s-fo")` every second and records an `Event{Kind: "active-input", Value}` on each change. Every mutation goes as the editor, every read as the viewer.
 
 - [ ] **Step 1: Write the failing tests** against a fake API built on `httptest` that records requests and answers like `openapi.json`:
-  - `TestScheduleOrder`: at `Speed` 3600, one simulated day issues each row's count of operations (48 `edit-outputs`, 12 `failover`, …), never two on one stream at once.
+
+```go
+func TestScheduleOrder(t *testing.T) {
+	api, clock := newFakeAPI(t), newFakeClock(t0)
+	s := control.NewScheduler(opts(api, clock, 3600)) // one simulated day in 24 s
+	runFor(t, s, clock, 24*time.Hour)
+	require.Equal(t, 48, api.count("edit-outputs")); require.Equal(t, 12, api.count("failover"))
+	require.Equal(t, 4, api.count("storm")); require.Equal(t, 1, api.count("flap"))
+	require.Equal(t, 96, api.count("runtime-churn")); require.Zero(t, api.overlapsOnOneStream())
+}
+```
+
+  - `TestSpeedScalesCadenceNotBounds`: at `Speed` 60, `failover`'s pause lasts 3 s and its recorded window is 3 s plus the `failback` bound's 45 s.
+  - `TestRehearseRunsEveryRowOnce`: with `Rehearse`, each schedule row of `Run`'s set has one operation within 15 simulated minutes.
   - `TestEditOutcomeRecorded`: an answer `live` where `outputs` was expected is recorded with `Expect` and `Got`.
-  - `TestReceiverVerifiesSignature`: a body signed per `send-webhooks.md` (`X-OpenStreamer-Timestamp`, `X-OpenStreamer-Signature: sha256=…`) is counted, and a bad signature is refused and counted as such.
+  - `TestFailoverPolledEverySecond`: a fake status that switches at 7.4 s yields an `active-input` event within 1 s of it.
+  - `TestStormDropsAndBursts`: `DropAll` once and `Burst(ctx, 30, 2s)` once per storm, inside one planned window naming every stream.
+  - `TestReceiverVerifiesSignature`: a body signed per `send-webhooks.md` (`X-OpenStreamer-Timestamp`, `X-OpenStreamer-Signature: sha256=…`) with the right `X-Soak-Key` is counted; a bad signature, or a wrong or missing header value, is refused and counted as such, and no record holds the header's value.
   - `TestEventsResume`: after a cut, it reconnects with `Last-Event-ID` and counts a `reset` frame.
-  - `TestMintAddsToGuard`: each minted token is passed to `Guard.Add`.
-  - `TestSetupIdempotent`.
+  - `TestMintAddsToGuard`: each minted token is passed to `Guard.Add` with its expiry.
+  - `TestSetupIdempotentAndReloads`: two calls upload each file once and reload twice.
+  - `TestRetryOn429`: a 429 with `Retry-After: 1` is retried and counted as `rate-limited`; `Warm` makes exactly one request.
   - `TestNoWrongPasswords`: no request ever carries a wrong password. The failed-login limiter is keyed by client IP and would lock out the soak itself.
+  - `TestTailConsole`: lines appended to the file after the start become `ConsoleTab` records; a partial line waits for its end.
 - [ ] **Step 2: Run.** `go test -count=1 ./internal/soak/control/` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/control/ && golangci-lint run ./internal/soak/control/ && go test -cover ./internal/soak/control/` → PASS, ≥ 85 %.
-- [ ] **Step 5: Commit.** `feat(soak): the API client, the schedule, the webhook receiver and the event feed (M7)`
+- [ ] **Step 3: Implement.** One goroutine per schedule row, each a `time.Timer` loop on `Now` and `Speed`; a per-stream mutex is held across a row's operation and its planned window, taken in the order of the row's `Streams`, sorted, so two rows never deadlock. The receiver verifies with `crypto/hmac` and compares the header with `subtle.ConstantTimeCompare`. `Events` parses SSE with a `bufio.Scanner` and records counts per event type, never the data.
+- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/control/ && golangci-lint run ./internal/soak/control/ && go test -count=1 -cover ./internal/soak/control/` → PASS, ≥ 85 %.
+- [ ] **Step 5: Commit.** `feat(soak): the API client, the schedule, storms and flaps, the webhook receiver and the event feed (M7)`
 
 ---
 
-### Task 11: Judge, reports, verdict
+### Task 11: The judge, reports, verdict
 
 **Files:**
-- Create: `internal/soak/{judge,growth,report,verdict}.go` and tests
+- Create: `internal/soak/{judge,growth,report,verdict,uninstall}.go` and tests
 
 **Interfaces:**
-- Consumes: Task 4's records, `Bounds`, `ComputeClock`.
+- Consumes: Task 4's records, `Bounds`, `Rows`, `WrapRows`, `FindingID`, `BoundsHash`; Task 4b's `ScanLedger`, `LastRunStart`, `ClockState`, `Roller`.
 - Produces:
 
 ```go
-func Judge(r Records, p Plan, now time.Time) []Finding        // pure; IDs "F" + 4 digits, stable across calls
-func Increase(v []float64) float64                            // counter increase, a drop is a reset
+type Judge struct{ /* … JSON-marshalable: the checkpoint */ }
+func NewJudge(p Plan) *Judge
+func (j *Judge) Feed(pos Position, r Record) []Finding // the findings that this record opened or changed
+func (j *Judge) Findings() []Finding                    // sorted by ID, grades applied
+func (j *Judge) Clock() Clock
+func (j *Judge) Position() Position                     // after the last record fed
+func LoadJudge(p Plan, b []byte) (*Judge, error)        // a checkpoint written with json.Marshal(j)
+func Rejudge(dir string, p Plan) (*Judge, error)        // a fresh judge over the ledger from the last run-start
+func Increase(v []float64) float64                      // counter increase, a drop is a reset
 type Growth struct{ Base float64; Days []float64; Rising int }
-func GrowthOf(at []time.Time, v []float64, start time.Time) Growth
-func DailyReport(r Records, p Plan, day int, now time.Time) ([]byte, Severity) // Markdown; the worst severity open
+func GrowthOf(hourly []Rollup, start time.Time) Growth  // one key's rollups; start = its process's start
+type Uninstall struct{ DVRBytes, WebhookFileBytes, WebhookFileLimit int64; SecretFiles, SecretJournalLines int }
+func ParseUninstall(b []byte) (Uninstall, error)        // the key value lines of Task 13
+func DailyReport(j *Judge, day int) ([]byte, Severity)  // Markdown; the worst severity open
 type Verdict struct{ Pass bool; Reasons []string; Clock Clock; Findings []Finding }
-func FinalVerdict(r Records, p Plan, uninstall []byte, now time.Time) (Verdict, []byte)
+func FinalVerdict(j *Judge, u *Uninstall) (Verdict, []byte) // u nil: the uninstall's conditions fail
 ```
 
 Rules:
-- **Growth.** Take the hourly minimum of each series. `Base` is the median over [WarmUp, WarmUp+Baseline) after T0. `Days[d]` is the median of day d minus `Base`. Grade the largest day with its growth bound. `Rising` is the run of days, up to the last, each above the one before. `Rising ≥ 4` with the last day at or above a quarter of its S2 bound is S2, and S1 when that day is also at or above S2.
-- **Planned windows.** A stall, a stream down, a conform window or a child exit inside a planned window of its stream is expected. After the window, `recovery` applies.
-- **Failover.** `switch` and `failback` are read from `openstreamer_stream_active_input` of `s-fo` around each `failover` event.
-- **Pauses.** After each pause span, `reboot-recovery` applies.
+- **Memory.** The judge holds per-row and per-bound state, the open hour of each rollup key (the `Roller`), and the hourly rollups of the growth keys (a float per key per hour). It never holds samples. A finding is one per `FindingID`; a later record of the same bound, row and hour updates its `End`, `Value` and `Count`.
+- **Growth.** Per server process (`Boot`, `Server.Start`) and per transcoder PID, from the rollups of its own life: `Base` is the median of the hourly minima over [WarmUp, WarmUp+Baseline) after its start, `Days[d]` the median of day d's hourly minima minus `Base`. Only a process that lived `WarmUp + Baseline + 24 h` is judged. Grade the largest day with its growth bound. CPU growth uses the hourly rate, ΔCPU over the hour as a percentage of a core. `Rising` is the run of days, up to the last, each above the one before. `Rising ≥ 4` files a `trend-days` finding: S2 when the last day is at or above a quarter of the series' S2 bound, S1 when it is at or above that S2.
+- **The heartbeat.** `api-down` is the time of consecutive heartbeats with `Healthz` false or `APIErr` or `MetricsErr` set. A refused `/metrics` body is also `metrics-parse`. A scan with `Blind` is `scan-blind`.
+- **Planned windows.** A stall, a stream down, a conform window, a packager error or a child exit inside a planned window of its stream is expected. After the window, `recovery` applies.
+- **Failover.** `switch` and `failback` are read from the `active-input` events around each `failover` and `flap` window.
+- **Pauses.** The clock's spans. After each, `reboot-recovery` applies. `webhook-missing` and `webhook-dropped` are excused inside a pause and for 120 s after it (the receiver's backoff cap is 60 s).
 - **Restarts.** A new server `Start` on the same `Boot` without a `planned-restart` mark is `server-restart`.
-- **Host starvation.** A finding in a minute with host `CPUBusy ≥ 0.95` or `MemAvail < 512 MiB` gets `Review: true` and does not stop the clock until a `grade` mark.
+- **Output time.** A rise of a row's `Jumps` is `pts-jump`. A rise of `Wraps` on a `WrapRows` row is wrap evidence when the row had no jump in the 10 minutes around it.
+- **Host starvation.** A finding in a starved minute gets `Review: true`, as does every finding of a review bound (`tool-rss`, `tool-restarts`, `paused-hours`, `pauses`, `starved-hours`). Such a finding does not stop the clock until a `grade` mark.
 - **Sources.** An exit of `src-srtl` inside a planned window of `s-srtc` is expected. Any other finding of a stream whose source had a `source-exit` within 30 s before it gets `Review: true`, so the controller decides between `source-fault` and `confirmed`: a server defect can also end a source's connection.
+- **Grades.** A `grade` mark applies to its finding ID whenever that finding appears, so a re-judge with a changed rule keeps the grades of the findings it still finds.
 
-The report has: clock (counted hours, pauses, uptime), rows (evidence, findings), growth tables, recovery times (max, p99), conform and decode counts, webhooks, sessions, scans, budgets (CPU, memory, disk, NVENC), grades, findings. It holds row IDs and numbers only.
+The report has: clock (counted hours, pauses, starved time, uptime), rows (evidence, findings), growth tables per process and per child, recovery times (max, p99), conform and decode counts, wraps and jumps per row, generations, webhooks, sessions, scans, budgets (CPU, memory, disk, NVENC, `ossoak`'s own), grades, findings. It holds row IDs and numbers only.
 
-`FinalVerdict` passes on D10's conditions, PTS-wrap evidence, and `uninstall`'s `webhook-file-size` and `secret` lines, which are the `key value` lines of Task 13.
+`FinalVerdict` passes on D10's conditions and the Pass conditions of the Soak design: the clock, the wrap evidence, the generation and PID spans, no S1 or S2 after grading, no finding under review, every active row with evidence, `BoundsHash()` equal to the `clock-start` mark's, the console tab's `console-heap`, every `run-start` mark's `Journal`, and the uninstall's `dvr-disk`, `webhook-file-size` and `secret`.
 
-- [ ] **Step 1: Write the failing tests** on synthetic records:
-  - `TestIncreaseAcrossReset`: `Increase([]float64{5, 9, 2, 4})` is 4 + 2 + 2 = 8.
+- [ ] **Step 1: Write the failing tests** on synthetic records fed through `Feed`:
+
+```go
+func TestIncreaseAcrossReset(t *testing.T) { require.Equal(t, 8.0, soak.Increase([]float64{5, 9, 2, 4})) }
+func TestGrowthLeak(t *testing.T) {
+	g := soak.GrowthOf(hourly(t, 168, 2.0 /* MiB/h */), start)
+	require.InDelta(t, 300, g.Days[6], 10) // rss-growth S1
+	g = soak.GrowthOf(hourly(t, 168, 0.25), start)
+	require.GreaterOrEqual(t, g.Rising, 6); require.GreaterOrEqual(t, g.Days[6], 32.0) // trend-days S2: a quarter of 128
+}
+func TestJudgeAPIDownS1(t *testing.T) {
+	j := soak.NewJudge(plan)
+	feedHeartbeats(j, t0, 30*time.Minute, func(i int, s *soak.Sample) { if i >= 60 && i < 67 { s.Healthz, s.APIErr = false, "timeout" } }) // 70 s
+	f := findingOf(t, j, "api-down"); require.Equal(t, soak.S1, f.Severity); require.False(t, f.Review)
+	require.True(t, j.Clock().Stopped); require.Empty(t, j.Clock().Pauses)
+}
+func TestJudgeMemoryFlat(t *testing.T) {
+	j := soak.NewJudge(plan)
+	h2 := feedSyntheticDay(t, j, 2*time.Hour)   // 300 series per sample; returns HeapInuse after runtime.GC
+	h24 := feedSyntheticDay(t, j, 22*time.Hour)
+	require.Less(t, h24-h2, uint64(16<<20))
+}
+```
+
   - `TestGrowthFlat`: a flat RSS with a GC sawtooth gives growth near 0.
-  - `TestGrowthLeak`: 2 MiB/h over 7 days gives S1 for `rss-growth`, about 300 MiB. 0.2 MiB/h with `Rising` 6 gives S2.
+  - `TestGrowthPerProcess`: a restart at hour 60 starts a new baseline; each process is judged on its own life, and one that lived less than 36 h is not judged.
+  - `TestChildGrowthPerPID`: a child leaking 30 MiB/h that is replaced every 6 h by a new PID is never judged (each life is under 36 h); the same leak in one PID living 96 h gives S1 `child-rss-growth`.
   - `TestJudgeStallOutsideWindow` and `TestJudgeStallInsideWindow`.
-  - `TestJudgeSwitchAndFailback`: 25 s gives S2 `switch`.
+  - `TestJudgeSwitchAndFailback`: `active-input` events 25 s after the pause give S2 `switch`.
   - `TestJudgeSuspendIsPauseNotStall`: a suspend span yields no `stall` and one `reboot-recovery` check.
   - `TestJudgeUnplannedRestartS1`.
-  - `TestJudgeHostStarvedNeedsGrade`: `Review` is set. The clock is not stopped by it, and after a `grade` mark with `confirmed`, it is stopped.
+  - `TestJudgeHostStarvedNeedsGrade`: `Review` is set; the clock is not stopped by it, and after a `grade` mark with `confirmed` it is stopped.
+  - `TestJudgeReviewBounds`: 11 pauses give one `pauses` finding with `Review`; `FinalVerdict` fails while it is ungraded and passes after a grade of `none` with `tool-fault`.
+  - `TestJudgeWebhookExcusedInPause`: a missing event during a pause, and up to 120 s after it, is no finding; at 121 s it is.
+  - `TestJudgePTSJumpAndWrapEvidence`: a `Jumps` rise gives S2 `pts-jump`; a `Wraps` rise with no jump counts as the row's wrap evidence.
   - `TestJudgeSecretS1`, `TestJudgeRowSilent`.
+  - `TestGradeSurvivesRejudge`: a `grade` mark for `stall.out-rtsp.20261215T03` applies after a re-judge in which that stall's value changed.
+  - `TestJudgeCheckpointEqualsRejudge`: a judge checkpointed at hour 30, loaded, and fed the rest, gives the same `Findings()` and `Clock()` as `Rejudge` over the same ledger.
   - `TestReportNoSecret`: a report built from records whose findings came from a guarded scan holds no secret, checked with the guard.
-  - `TestVerdictNeedsUptimeAndEpilogue`.
-- [ ] **Step 2: Run.** `go test -count=1 -run 'TestIncrease|TestGrowth|TestJudge|TestReport|TestVerdict' ./internal/soak/` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/ && golangci-lint run ./internal/soak/ && go test -cover ./internal/soak/` → PASS, ≥ 85 %.
-- [ ] **Step 5: Commit.** `feat(soak): the judge, the daily report and the verdict (M7)`
+  - `TestVerdictNeedsUptimeWrapAndEpilogue`: each missing condition, one at a time, fails the verdict with its own reason.
+  - `TestVerdictDVRDisk`: an uninstall `dvr-bytes` of 1.5 × the last `openstreamer_dvr_bytes` gives S2 `dvr-disk`.
+- [ ] **Step 2: Run.** `go test -count=1 -run 'TestIncrease|TestGrowth|TestChildGrowth|TestJudge|TestGrade|TestReport|TestVerdict' ./internal/soak/` → FAIL.
+- [ ] **Step 3: Implement.** `Feed` dispatches on `Record.Kind` to small per-rule state machines, each in `judge.go` beside the rule it owns; every time is taken from the record, never from the wall clock, so a re-judge is deterministic. The ledger's findings are never read back: they are a cache for people.
+- [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/ && golangci-lint run ./internal/soak/ && go test -count=1 -cover ./internal/soak/` → PASS, ≥ 85 %.
+- [ ] **Step 5: Commit.** `feat(soak): the incremental judge, the daily report and the verdict (M7)`
 
 ---
 
 ### Task 12: `cmd/ossoak` and its docs
 
 **Files:**
-- Create: `internal/soak/control/orchestrate.go`, `internal/soak/control/orchestrate_test.go`, `cmd/ossoak/{main,init,preflight,run,report,mark,stop}.go`, `cmd/ossoak/main_test.go`, `docs/contribute/run-a-soak.md`
+- Create: `internal/soak/control/orchestrate.go`, `internal/soak/control/orchestrate_test.go`, `cmd/ossoak/{main,init,release,preflight,run,report,mark,stop}.go`, `cmd/ossoak/main_test.go`, `docs/contribute/run-a-soak.md`
 - Modify: `docs/reference/cli.md` (a `## ossoak` section with a `### ossoak <sub>` entry per subcommand), `docs/reference/packages.md` (row `cmd/ossoak`; the `internal/cliflag` row names `ossoak` too), `docs/contribute/_index.md` (link), `docs/releases/unreleased.md` (one line)
 
 **Interfaces:**
-- Consumes: Tasks 4, 6, 7, 8, 9, 10, 11; `cliflag.NewFlagSet`, `cliflag.Parse`.
-- Produces the wiring of a run, which `ossoak run` and Task 15 share:
+- Consumes: Tasks 4 to 11; `cliflag.NewFlagSet`, `cliflag.Parse`.
+- Produces the wiring of a run, which `ossoak run`, Task 15 and Task 15b share:
 
 ```go
 package control
 
 type Deps struct {
-	Runner   load.Runner                 // load.Docker("docker"), or load.Host(ffmpeg) in Task 15
-	Docker   string                      // "" skips StopAll and MediaMTX
+	Runner   load.Runner // load.Docker("docker"), or load.Host(ffmpeg) in Task 15
+	Docker   string      // "" skips StopAll, MediaMTX and the probes
 	Exec     func(ctx context.Context, name string, args ...string) ([]byte, error)
-	HTTP     *http.Client                // trusts $DATA/tls/ca.pem
-	Unit     string                      // "openstreamer", or "" with PID
+	HTTP     *http.Client // trusts $DATA/tls/ca.pem
+	Unit     string       // "openstreamer"; the rehearsal's user unit; or "" with PID
+	UserUnit bool
 	PID      func(ctx context.Context) (int, error)
-	Proc     string                      // "/proc"
-	DiskPath string                      // "/var/lib"
-	Speed    float64                     // 1 in production
+	Proc     string       // "/proc"
+	DiskPath string       // Plan.Layout.StateDir: statfs needs no permission on the directory itself
+	Speed    float64      // 1 in production (Task 10's definition)
+	Rehearse bool
+	SampleEvery time.Duration // 0 means soak.SampleEvery; tests shorten it (Speed never does)
 }
 func Orchestrate(ctx context.Context, dir string, newRun bool, d Deps) error
 ```
+
+`Orchestrate`, in order: refuses unless the API's `/api/v1/version` equals the version of the current run (the last `run-start`, or `Plan.Version` for the first), or `newRun` and a different version; refuses when a `clock-start` mark of the current run holds another `BoundsHash()`; reads the unit's journal once for the `api <address>` line; writes `run-start` (`Version`, `Tool` from `debug.ReadBuildInfo`'s `vcs.revision`, 12 hex, `Archive` = `Plan.ArchiveSHA256`, `Journal`); opens the ledger with the guard (`Secrets.List()`, `Layout.Paths()`); loads `$DATA/state/judge.json` and feeds it the ledger from its position (or starts a fresh judge), then feeds it every written record through `OnWrite`, writes its findings to the ledger as a cache, and checkpoints it hourly; runs `StopAll`, `VODFile` when `$DATA/vod/loop.mp4` is absent, MediaMTX, `Sources`; `Warm`s both clients; `Setup`; the receiver, `Events` and `TailConsole($DATA/console/console-tab.jsonl)`; a long-lived player per `Players` row; the `Scheduler`; the churn players (1 min, `ChurnOptions` from `ChurnPolicyFor` and `Scheduler.AudioLanguage`), `conform-long` (6 h), `conform-wrap` (a window on a `WrapRows` row once its player's `WrapIn` drops under 90 s), `decode-probe` (3 h, outputs without a token or passphrase, two at a time), `docs` and `console-read` (1 h), the heartbeat (`SampleEvery`), the snapshot (5 min) and `Scan` (1 h). With `Rehearse`, its own cadence rows (`churn-players`, `conform-long`, `decode-probe`, `docs`, `console-read`, `secret-scan`) also run once in the first 15 min. It stops everything on SIGTERM, flushing the rollups and the checkpoint.
 
 - Produces the command line:
 
 | Subcommand | Flags | Does |
 |---|---|---|
-| `ossoak init` | `-data DIR -version V [-api HOST] [-nvenc] [-source-height N]` | `soak.Init` |
-| `ossoak preflight` | `-data DIR` | checks: every port of `Plan.Ports.List()` free (bound and released at once on `127.0.0.1`); the three images present (`docker image inspect`); no `osv2-soak-*` container; no install (`/usr/local/bin/openstreamer`, `/etc/openstreamer`, `/var/lib/openstreamer`, `/srv/media` absent, and no user `openstreamer`); NVENC `sessionCount` 0 when `Plan.NVENC`; on AC power; ≥ 40 GB free; `MemAvailable` ≥ 6 GiB; 8 CPUs. One line per check, `ok` or `FAIL`; exit 1 on a FAIL |
-| `ossoak run` | `-data DIR [-new-run]` | `control.Orchestrate` with the production `Deps`. It refuses unless the API's `/api/v1/version` equals the version of the current run (the last `run-start`, or `Plan.Version` for the first), or `-new-run` and a different version. Runs `StopAll`, MediaMTX, `Sources`, `Setup`, the players of every output row, `control.Run`, the churn players (1 min), `conform-long` (6 h), `decode-probe` (3 h, outputs without a token or passphrase), `docs` and `console-read` (1 h), the sampler (10 s), `Scan` (1 h) and `Judge` (1 min, new findings written), all into the ledger. Stops everything on SIGTERM |
-| `ossoak report` | `-data DIR [-day N]` | prints `DailyReport` and writes `$DATA/reports/day-N.md`; exit 0 when no S1 or S2 is open, else 1 |
-| `ossoak verdict` | `-data DIR` | prints `FinalVerdict`, reading `$DATA/uninstall.txt` when present; exit 0 PASS, 1 FAIL |
-| `ossoak mark` | `-data DIR -kind clock-start\|stop-clock\|planned-restart` | writes a `Mark` |
+| `ossoak init` | `-data DIR -version V [-api HOST] [-nvenc] [-source-height N] [-layout-root DIR]` | `soak.Init` |
+| `ossoak release` | `-data DIR -archive FILE -sums FILE` | checks the archive's line of `SHA256SUMS`, unpacks it into `$DATA/release/<archive name without .tar.gz>/` (refusing an existing one), runs its `openstreamer -version` as the user, and records `Version`, `Archive` and `ArchiveSHA256` in `plan.json` and `plan.env`. Prints the version and the SHA-256 |
+| `ossoak preflight` | `-data DIR` | checks: every port of `Plan.Ports.List()` free (bound and released at once on `127.0.0.1`); the images present (`docker image inspect`); no `osv2-soak-*` container; no install (`/usr/local/bin/openstreamer`, `/etc/openstreamer`, `/var/lib/openstreamer`, `/srv/media` absent, and no user `openstreamer`); `Plan.ArchiveSHA256` set; NVENC `sessionCount` 0 when `Plan.NVENC`; `getconf CLK_TCK` is 100; on AC power; ≥ 40 GB free; `MemAvailable` ≥ 6 GiB; 8 CPUs. One line per check, `ok` or `FAIL`; exit 1 on a FAIL |
+| `ossoak run` | `-data DIR [-new-run] [-rehearse] [-unit NAME] [-user-unit]` | `control.Orchestrate` with the production `Deps` (unit `openstreamer` by default) |
+| `ossoak report` | `-data DIR [-day N]` | `Rejudge`, then prints `DailyReport` and writes `$DATA/reports/day-N.md` (or `now.md` without `-day`); exit 0 when no S1 or S2 is open, else 1 |
+| `ossoak verdict` | `-data DIR` | `Rejudge`, then prints `FinalVerdict`, reading `$DATA/uninstall.txt` when present; exit 0 PASS, 1 FAIL |
+| `ossoak mark` | `-data DIR -kind clock-start\|stop-clock\|planned-restart` | writes a `Mark`; `clock-start` records `BoundsHash()` |
 | `ossoak grade` | `-data DIR -finding ID -severity none\|S3\|S2\|S1 -reason host-starved\|gpu-busy\|source-fault\|tool-fault\|by-design\|confirmed` | writes a `grade` mark |
 | `ossoak stop` | none | `StopAll` |
 
-The run records its own version from `debug.ReadBuildInfo` (`vcs.revision`, 12 hex) in `run-start`. Messages name a flag or a step, never a value or a path. Exit 2 is a usage error.
+Messages name a flag or a step, never a value or a path. Exit 2 is a usage error.
 
 - [ ] **Step 1: Write the failing tests** in `cmd/ossoak/main_test.go`, through `run(ctx, args, stdout, stderr) int` with fakes:
   - `TestUsage`: exit 2, and the message names the flag, never its value (a host-path value is not echoed).
   - `TestInitThenPreflight` (fake exec and a temp layout).
-  - `TestRunRefusesWrongVersion`.
-  - `TestGradeNeedsReason`.
-  - `TestReportExitCodes`.
-  - `TestMarkKinds`.
-  - `TestOrchestrateWithFakes` in `internal/soak/control/orchestrate_test.go`: a fake API (`httptest`, answering `/api/v1/version`, `/status`, `/metrics`, the edits), a fake runner, a fake exec and `Speed` 3600, for 5 s. The ledger then holds a `run-start` mark with the tool's revision, samples, progress of every output row, events of the schedule, and no secret. A second call with the API's version changed and `newRun` false is refused.
+  - `TestReleaseChecksAndRecords`: a fake archive whose `openstreamer` is a script printing `v2.0.0`, with a matching and then a wrong `SHA256SUMS` line: the first records the SHA-256 in `plan.json` and `plan.env`, the second exits 1 and changes nothing.
+  - `TestRunRefusesWrongVersion` and `TestRunRefusesChangedBounds`.
+  - `TestGradeNeedsReason`, `TestReportExitCodes`, `TestMarkKinds`.
+  - `TestOrchestrateWithFakes` in `internal/soak/control/orchestrate_test.go`: a fake API (`httptest`, answering `/healthz`, `/api/v1/version`, `/status`, `/metrics`, the edits), a fake runner, a fake exec, `Speed` 3600 and `SampleEvery` 200 ms, for 5 s, then for 3 s with the API hanging. The ledger then holds a `run-start` mark with the tool's revision, a heartbeat at least every 400 ms through the hang with `APIErr` set, progress of every output row, events of the schedule, a checkpoint in `state/judge.json`, and no secret. A second call with the API's version changed and `newRun` false is refused.
 - [ ] **Step 2: Run.** `go test -count=1 ./cmd/ossoak/ ./internal/soak/control/` → FAIL.
-- [ ] **Step 3: Implement**, then write the docs. `cli.md` gets the flags and subcommands (`TestFlagsDocumented`, `TestSubcommandsDocumented`). `run-a-soak.md` (`type: how-to`) has "Before you begin", "Steps" and "Check it worked": Task 16's commands with `$SOAK`, the daily check, a pause, a PATCH (D5), the epilogue and the uninstall. It links `soak-plan.md`.
-- [ ] **Step 4: Gate.** `go test -race -count=1 ./cmd/ossoak/ ./internal/soak/... ./docs/ && go vet ./... && golangci-lint run ./cmd/ossoak/ ./internal/soak/... ./docs/ && go test -cover ./cmd/ossoak/ ./internal/soak/control/` → PASS, ≥ 85 % each.
+- [ ] **Step 3: Implement**, then write the docs. `cli.md` gets the flags and subcommands (`TestFlagsDocumented`, `TestSubcommandsDocumented`). `run-a-soak.md` (`type: how-to`) has "Before you begin", "Steps" and "Check it worked": Tasks 15b and 16's commands with `$SOAKR` and `$SOAK`, the twice-daily check, a pause, a PATCH (D5, D19), the epilogue and the uninstall. It links `soak-plan.md`.
+- [ ] **Step 4: Gate.** `go test -race -count=1 ./cmd/ossoak/ ./internal/soak/... ./docs/ && go vet ./... && golangci-lint run ./cmd/ossoak/ ./internal/soak/... ./docs/ && go test -count=1 -cover ./cmd/ossoak/ ./internal/soak/control/` → PASS, ≥ 85 % each.
 - [ ] **Step 5: Commit.** `feat(ossoak): the soak's command line, and how to run a soak (M7)`
 
 ---
@@ -849,42 +1205,43 @@ The run records its own version from `debug.ReadBuildInfo` (`vcs.revision`, 12 h
 - Create: `scripts/soak/{lib,install,uninstall,upgrade}.sh`, `scripts/soak/{install,uninstall,upgrade}.test.sh`, `internal/soak/scripts_test.go`
 
 **Interfaces:**
-- Consumes: Task 2's documented steps (`install.md`, `run-as-a-service.md`, `upgrade.md`); Task 6's `$SOAK` files (`openstreamer.yaml`, `tls/`, `scan.list`); the unpacked archive at `$SOAK/release/open-streamer-<version>-linux-amd64/`.
+- Consumes: Task 2's documented steps (`install.md`, `run-as-a-service.md`, `upgrade.md`); Task 6's `$SOAK` files (`openstreamer.yaml`, `tls/`, `scan.list`) and `plan.env` (`version`, `nvenc`, `archive`, `archive_sha256`, `api`), read with `sed`, never sourced; the archive at `$SOAK/release/<archive>`.
 - Produces:
-  - `install.sh SOAK`: as root only. It refuses when any target of the layout exists or the user `openstreamer` exists, and when the archive's `openstreamer -version` differs from `plan.json`'s version. Then, in the docs' order: `useradd --system --user-group --home-dir /var/lib/openstreamer --no-create-home --comment 'osv2 soak' openstreamer`; the directories, plus `/var/lib/openstreamer/assets` and `/var/lib/openstreamer/webhooks`; the binary; the bundle; the config, 0600; the TLS pair; the unit, exactly the page's, without `AmbientCapabilities`, since every port is high; `systemctl daemon-reload`; `systemctl enable --now openstreamer`; the `healthz` check.
-  - `upgrade.sh SOAK VERSION`: `upgrade.md`'s steps from `$SOAK/release/open-streamer-VERSION-linux-amd64/`.
-  - `uninstall.sh SOAK --yes`: refuses unless the user's comment is `osv2 soak`. Then stops and disables the unit, and prints `key value` lines: `dvr-bytes`, `webhook-file-bytes`, `webhook-file-limit` (4 × 1048576), and `secret` (the count of files holding a line of `scan.list`, from `grep -rlF -f`). Then it removes exactly what `install.sh` created.
+  - `install.sh SOAK`: as root only. It refuses when: `nvenc=1` and `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv,noheader` does not print `0`; the archive's `sha256sum` differs from `archive_sha256`; any target of the layout exists; the user `openstreamer` exists. Then it unpacks the archive into a fresh `mktemp -d` of its own and installs from there, never running a binary it installed. In the docs' order: `useradd --system --user-group --home-dir /var/lib/openstreamer --no-create-home --comment 'osv2 soak' openstreamer`; the directories, plus `/var/lib/openstreamer/assets` and `/var/lib/openstreamer/webhooks`; the binary; the bundle; the config, 0600; the TLS pair; the unit, exactly the page's, without `AmbientCapabilities`, since every port is high; when `api` is not `127.0.0.1:28081`, the drop-in `/etc/systemd/system/openstreamer.service.d/soak-docker.conf` with `After=docker.service` and `Wants=docker.service`; `systemctl daemon-reload`; `systemctl enable --now openstreamer`; the `healthz` check. It removes its temporary directory.
+  - `upgrade.sh SOAK`: `upgrade.md`'s steps for the version and archive that `plan.env` names now: the SHA-256 check and its own unpack first; then `systemctl stop openstreamer`; with `nvenc=1`, `sessionCount` must reach 0 within 10 s, otherwise it starts the old build again and exits 1; then the binaries are replaced and the unit started, and `healthz` checked.
+  - `uninstall.sh SOAK --yes`: refuses unless the user's comment is `osv2 soak`. Then stops and disables the unit, and prints `key value` lines: `dvr-bytes` (of `/var/lib/openstreamer/dvr`), `webhook-file-bytes`, `webhook-file-limit` (4 × 1048576), `secret-files` (the count of files under `/var/lib/openstreamer` and `/srv/media` holding a line of `scan.list`, from `grep -rlF -f`; never `/etc/openstreamer`, which holds the config by design) and `secret-journal-lines` (`journalctl -u openstreamer -o cat | grep -cF -f`). Then it removes exactly what `install.sh` created, the drop-in included.
 
   Each script prints one line per step done, never a path or a value. The paths are prefixed by `$OSSOAK_ROOT`, which is empty in production, for the tests. Commands are found on `PATH`.
 
-- [ ] **Step 1: Write the failing tests.** Each `.test.sh` builds a fake root and shims (`useradd`, `userdel`, `getent`, `id`, `systemctl`, `chown`, `curl`), then asserts:
+- [ ] **Step 1: Write the failing tests.** Each `.test.sh` builds a fake root, a fake archive whose `openstreamer` writes a marker file when run, and shims (`useradd`, `userdel`, `getent`, `id`, `systemctl`, `chown`, `curl`, `nvidia-smi`, `journalctl`), then asserts:
   - the order of steps, which mirrors the docs' code blocks, read from the pages: a docs change fails the test until the script follows;
-  - the refusals: not root, the layout exists, another user's comment, a version mismatch;
-  - that nothing is changed after a refusal;
-  - that uninstall removes nothing outside the list;
+  - the refusals: not root, the layout exists, another user's comment, a SHA-256 mismatch, NVENC busy (install), NVENC still busy after the stop (upgrade, which then starts the old build again);
+  - that nothing is changed after a refusal, and the marker file never appears;
+  - the drop-in exactly when `api` is not the loopback address;
+  - that uninstall removes nothing outside the list, and that a canary planted under the fake `/etc/openstreamer` is not counted while one under the fake `/var/lib/openstreamer` is;
   - that the `key value` output is as specified.
 
   `TestSoakScripts` in `internal/soak/scripts_test.go` runs every `scripts/soak/*.test.sh` with `sh`.
 - [ ] **Step 2: Run.** `go test -count=1 -run '^TestSoakScripts$' ./internal/soak/` → FAIL.
-- [ ] **Step 3: Implement** in POSIX `sh` (`set -eu`, `LC_ALL=C`), with the shared helpers in `lib.sh`.
+- [ ] **Step 3: Implement** in POSIX `sh` (`set -eu`, `LC_ALL=C`), with the shared helpers in `lib.sh` (reading `plan.env`, the NVENC check, the SHA-256 check, the unpack).
 - [ ] **Step 4: Gate.** `go test -race -count=1 ./internal/soak/ && sh -n scripts/soak/*.sh` → PASS.
 - [ ] **Step 5: Commit.** `feat(soak): install, upgrade and uninstall scripts that follow the docs (M7)`
 
 ---
 
-### Task 14: [console] The 24-hour tab
+### Task 14: [console] The long-lived tab
 
 **Files (console repo, branch `m7/soak-tab` from its `origin/main`):**
 - Create: `e2e/soak-tab.spec.ts`
 
 **Interfaces:**
-- Consumes: Task 6's `console-tab.json` keys (`OSC_SOAK_URL`, `OSC_SOAK_USER`, `OSC_SOAK_PASSWORD`, `OSC_SOAK_HOURS`, `OSC_SOAK_OUT`), loaded through `OSC_E2E_ENV_FILE` and `e2e/envfile.ts`.
-- Produces: `$OSC_SOAK_OUT/console-tab.jsonl`, one line each 10 min: `{"at":…,"heap":<usedJSHeapSize>,"nodes":<DOM nodes>,"rundown":<rows shown>,"reconnects":<count>}`. Task 11's `console-heap` bound reads it.
+- Consumes: Task 6's `console-tab.json` keys (`OSC_SOAK_URL`, `OSC_SOAK_USER`, `OSC_SOAK_PASSWORD`, `OSC_SOAK_MIN_HOURS`, `OSC_SOAK_OUT`), loaded through `OSC_E2E_ENV_FILE` and `e2e/envfile.ts`.
+- Produces: `$OSC_SOAK_OUT/console-tab.jsonl`, one line each 10 min: `{"at":…,"heap":<JSHeapUsedSize>,"nodes":<Nodes>,"rundown":<rows shown>,"reconnects":<count>}`, with `heap` and `nodes` from the Chrome DevTools Protocol's `Performance.getMetrics` (`page.context().newCDPSession(page)`). Task 10's `TailConsole` reads it, and Task 11's `console-heap` judges it.
 
-- [ ] **Step 1: Write the spec** (it is its own test). It is skipped unless `OSC_SOAK_URL` is set. It signs in as the viewer, sets idle sign-out to Off, opens the rundown, and samples every 10 min for `OSC_SOAK_HOURS`. Its timeout is set from the hours. It asserts that the rundown is visible at every sample, and after a server restart again within 60 s.
-- [ ] **Step 2: Run it short** against `npm run e2e:local`'s harness server with `OSC_SOAK_HOURS=0.05` → PASS, with 1 line written. Without the env, it is reported as skipped in `npm run e2e`.
+- [ ] **Step 1: Write the spec** (it is its own test). It is skipped unless `OSC_SOAK_URL` is set. It signs in as the viewer, sets idle sign-out to Off, opens the rundown, and samples every 10 min until both `OSC_SOAK_MIN_HOURS` have passed and the file `$OSC_SOAK_OUT/stop` exists. Its timeout is 10 days. It asserts that the rundown is visible at every sample, and again within 60 s after a server restart.
+- [ ] **Step 2: Run it short** against `npm run e2e:local`'s harness server with `OSC_SOAK_MIN_HOURS=0.01` and the stop file present → PASS, with at least 1 line written. Without the env, it is reported as skipped in `npm run e2e`.
 - [ ] **Step 3: Gate.** `npm run ci` in `node:24.22.3-bookworm` → exit 0.
-- [ ] **Step 4: Commit** `test(e2e): a soak tab that samples the console for hours (M7)`, open the pull request, and merge it when green.
+- [ ] **Step 4: Commit** `test(e2e): a soak tab that samples the console for days (M7)`, open the pull request, and merge it when green.
 
 ---
 
@@ -898,12 +1255,31 @@ The run records its own version from `debug.ReadBuildInfo` (`vcs.revision`, 12 h
 
 - [ ] **Step 1: Write `TestSoakShort`.**
   - `soak.Init` with free high ports, the temp layout, no NVENC and `SourceHeight` 240. Start the server in-process from its config.
-  - `control.Orchestrate` with `Deps{Runner: load.Host(ffmpeg), Docker: "", Unit: "", PID: the test process, Speed: 240}` for 45 s. There is no MediaMTX, so `soak.Init`'s `Without` leaves out `s-rtsp`, `s-hls` and `s-fo`, and `Plan.Active` turns off the rows that need them, `out-push` among them.
-  - With `OS_TRANSCODER` set, `abr-sw` runs, otherwise `Without` leaves it out too.
-  - Then `soak.Judge`: no finding. A source stopped outside any planned window gives a `stall` finding. The ledger holds no secret: `Guard.Find` over every file is empty.
-- [ ] **Step 2: Run.** `go test -race -count=1 -run '^TestSoakShort$' ./internal/e2e/` → PASS, about 60 s. Also run it on the CI peers: `make test-ci-peers ARGS='-run ^TestSoakShort$ ./internal/e2e/'` → PASS.
+  - `control.Orchestrate` with `Deps{Runner: load.Host(ffmpeg), Docker: "", Unit: "", PID: the test process, Speed: 240, Rehearse: true, SampleEvery: 2 * time.Second}` for 90 s. There is no MediaMTX, so `soak.Init`'s `Without` leaves out `s-rtsp`, `s-hls` and `s-fo`, and `Plan.Active` turns off the rows that need them, `out-push` among them. With `OS_TRANSCODER` set, `abr-sw` and `abr-churn` run, otherwise `Without` leaves them out too.
+  - At 45 s one source is stopped outside any planned window for 30 s (the planted stall).
+  - Then `soak.Rejudge` over the ledger, and it asserts exactly this list: no S1 finding; every active row that `Rehearse` runs without Docker (all but `conform-wrap`, `console-tab`, `planned-restart` and `decode-probe`) has at least one record; one `stall` finding on the planted source's player row; and `Guard.Find` over every ledger file is empty. It asserts nothing about S2 findings other than the planted one, which noise on a CI runner may add.
+- [ ] **Step 2: Run.** `go test -race -count=1 -run '^TestSoakShort$' ./internal/e2e/` → PASS, about 100 s. Also run it on the CI peers: `make test-ci-peers ARGS='-run ^TestSoakShort$ ./internal/e2e/'` → PASS. Then 10 runs in a row (`-count=10`) → 10/10 PASS, so it does not join the flake list.
 - [ ] **Step 3: The whole-branch gate** on `m7/soak`: `make check && make test-pinned && make cover && make covercheck` → PASS. Then a final review of the branch (superpowers:requesting-code-review), with fix rounds up to 10.
 - [ ] **Step 4: Commit and merge.** `test(e2e): a short soak against the server (M7)`. Open the pull request `m7/soak` into `main`, and merge it when CI is green.
+
+---
+
+### Task 15b: The rehearsal (day −1)
+
+**Files:** none in the repo, unless a calibration changes a bound (then `internal/soak/bounds.go` and `docs/contribute/soak-plan.md`, by one pull request into `main`). Everything else goes to `$SOAKR`, which is deleted at the end.
+
+**Interfaces:**
+- Consumes: Task 15 merged; the release `v2.0.0`; the images; NVENC.
+- Produces: evidence that every row runs with the real containers and the archive's binaries; the calibrated `docs-read` and `decode-errors` bounds.
+
+- [ ] **Step 1: Build the tool** from a clean checkout of `origin/main`: `GOTOOLCHAIN=go1.26.12 go build -o "$SOAKR/bin/ossoak" ./cmd/ossoak`.
+- [ ] **Step 2: Download** (an in-plan download): `gh release download v2.0.0 -R ntt0601zcoder/open-streamer -p 'open-streamer-v2.0.0-linux-amd64.tar.gz' -p SHA256SUMS -D "$SOAKR/release"`.
+- [ ] **Step 3: Init, release, preflight.** `"$SOAKR/bin/ossoak" init -data "$SOAKR" -version v2.0.0 -nvenc -layout-root "$SOAKR/root"`, then `ossoak release -data "$SOAKR" -archive "$SOAKR/release/open-streamer-v2.0.0-linux-amd64.tar.gz" -sums "$SOAKR/release/SHA256SUMS"` → prints `v2.0.0`, then `ossoak preflight -data "$SOAKR"` → every line `ok`. If NVENC is busy: SP-B.
+- [ ] **Step 4: Start the server as the user** from the unpacked archive, its `ostranscoder` and `lib` beside it: `systemd-run --user --unit=osv2-soak-rehearsal-server --collect "$SOAKR/release/open-streamer-v2.0.0-linux-amd64/openstreamer" -config "$SOAKR/root/etc/openstreamer/openstreamer.yaml"`. Check `healthz`, and `journalctl --user -u osv2-soak-rehearsal-server -o cat` shows `api 127.0.0.1:28081`.
+- [ ] **Step 5: Run the load** with every row once: `systemd-run --user --unit=osv2-soak-rehearsal --collect "$SOAKR/bin/ossoak" run -data "$SOAKR" -rehearse -unit osv2-soak-rehearsal-server -user-unit`.
+- [ ] **Step 6: Exit criterion,** after at least 20 minutes and at most 60: `ossoak report -data "$SOAKR"` shows every active row with evidence, except `conform-wrap`, `console-tab` and `planned-restart`, which no rehearsal reaches; `nvidia-smi` shows exactly 2 sessions; the budgets of D2 hold; and every finding is explained. A tool defect is fixed on `main` and the rehearsal run again. A product S1 or S2 gets its PATCH before day 0, as D15 says. An S3 goes to the backlog.
+- [ ] **Step 7: Calibrate.** `docs-read`'s S2 becomes the larger of 1000 ms and 5 × the p99 of the reads after the first; `decode-errors`' S2 becomes one more than the most lines a probe printed on an output with no other finding. When either changes, one pull request changes `bounds.go` and the page (`TestSoakPlanMatchesCode`), merged before Task 16. Bounds never change after `clock-start` (D18).
+- [ ] **Step 8: Clean up.** `systemctl --user stop osv2-soak-rehearsal osv2-soak-rehearsal-server`, `"$SOAKR/bin/ossoak" stop` → `0`, then `rm -rf -- "${SOAKR:?}"`, which holds only what this task made, its secrets included.
 
 ---
 
@@ -912,25 +1288,25 @@ The run records its own version from `debug.ReadBuildInfo` (`vcs.revision`, 12 h
 **Files:** none in the repo. Everything goes to `$SOAK`.
 
 **Interfaces:**
-- Consumes: Task 15 merged; the release `v2.0.0` (or the PATCH of D15); stop points SP-A to SP-D.
+- Consumes: Tasks 15 and 15b done (calibration merged); the release `v2.0.0` (or the PATCH of D15 or 15b); stop points SP-A to SP-D and SP-N.
 - Produces: an installed server, a running `ossoak`, the `clock-start` mark.
 
-- [ ] **Step 1: Build the tool** from a clean checkout of `origin/main`: `go build -o bin/ossoak ./cmd/ossoak`.
-- [ ] **Step 2: Ask SP-C and SP-D** (both optional; default no to each).
-- [ ] **Step 3: Download and check** (an in-plan download):
+- [ ] **Step 1: Ask SP-C, SP-D and SP-N** (SP-C and SP-D optional, default no; SP-N default yes).
+- [ ] **Step 2: Build the tool** from a clean checkout of `origin/main`: `GOTOOLCHAIN=go1.26.12 go build -o "$SOAK/bin/ossoak" ./cmd/ossoak`. The unit below runs this copy, so later checkouts do not change the running tool.
+- [ ] **Step 3: Download, init, release, preflight** (an in-plan download):
   ```sh
   SOAK=$HOME/osv2-soak
   gh release download v2.0.0 -R ntt0601zcoder/open-streamer -p 'open-streamer-v2.0.0-linux-amd64.tar.gz' -p SHA256SUMS -D "$SOAK/release"
-  (cd "$SOAK/release" && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf open-streamer-v2.0.0-linux-amd64.tar.gz)
-  "$SOAK/release/open-streamer-v2.0.0-linux-amd64/openstreamer" -version
+  "$SOAK/bin/ossoak" init -data "$SOAK" -version v2.0.0 -nvenc
+  "$SOAK/bin/ossoak" release -data "$SOAK" -archive "$SOAK/release/open-streamer-v2.0.0-linux-amd64.tar.gz" -sums "$SOAK/release/SHA256SUMS"
+  "$SOAK/bin/ossoak" preflight -data "$SOAK"
   ```
-  Expected: `OK`, then `v2.0.0`.
-- [ ] **Step 4: Init and preflight.** `bin/ossoak init -data "$SOAK" -version v2.0.0 -nvenc`, then `bin/ossoak preflight -data "$SOAK"` → every line `ok`. If the NVENC line fails, go to SP-B. Re-run `init` without `-nvenc` only on the user's answer, after removing `$SOAK`'s init files, which hold no evidence yet.
-- [ ] **Step 5: SP-A.** The user runs the install. Then `systemctl is-active openstreamer` → `active`, and `curl -s http://127.0.0.1:28081/healthz` → `{"status":"ok"}`.
-- [ ] **Step 6: Start the tool:**
-  `systemd-run --user --unit=osv2-soak --collect -p Restart=on-failure -p RestartSec=10 "$PWD/bin/ossoak" run -data "$SOAK"`
-- [ ] **Step 7: Calibrate.** After 60 min, `bin/ossoak report -data "$SOAK" -day 0` → exit 0, every row with evidence, budgets within D2. If over budget: `systemctl --user stop osv2-soak`, set `SourceHeight` to 270 in `plan.json` (the one edit allowed by hand, recorded in the next `run-start`), and start again. If still over, ask the user, in Vietnamese, which rows to drop.
-- [ ] **Step 8: Start the clock.** `bin/ossoak mark -data "$SOAK" -kind clock-start`. Report T0 to the user, in Vietnamese.
+  Expected: `v2.0.0` and its SHA-256, then every line `ok`. If the NVENC line fails, go to SP-B. Re-run `init` without `-nvenc` only on the user's answer, after removing `$SOAK`'s init files, which hold no evidence yet.
+- [ ] **Step 4: SP-A.** The user runs the install. Then `systemctl is-active openstreamer` → `active`; `curl -s http://127.0.0.1:28081/healthz` → `{"status":"ok"}`; and, as the user, `journalctl -u openstreamer -o cat | grep -cx 'api 127.0.0.1:28081'` → at least `1`, which proves the soak can read the journal it scans. If it prints `0`, stop: the scans would be blind.
+- [ ] **Step 5: Start the tool:**
+  `systemd-run --user --unit=osv2-soak --collect -p Restart=on-failure -p RestartSec=10 -p StartLimitIntervalSec=1h -p StartLimitBurst=6 "$SOAK/bin/ossoak" run -data "$SOAK"`
+- [ ] **Step 6: Calibrate.** After 60 min, `"$SOAK/bin/ossoak" report -data "$SOAK" -day 0` → exit 0, every active row with a cadence of at most 1 h with evidence (the rehearsal saw the others), budgets within D2. If over budget: `systemctl --user stop osv2-soak`, set `SourceHeight` to 270 in `plan.json` (the one edit allowed by hand, recorded in the next `run-start`), and start again. If still over, ask the user, in Vietnamese, which rows to drop.
+- [ ] **Step 7: Start the clock.** `"$SOAK/bin/ossoak" mark -data "$SOAK" -kind clock-start`. Report T0 to the user, in Vietnamese.
 
 ---
 
@@ -938,40 +1314,47 @@ The run records its own version from `debug.ReadBuildInfo` (`vcs.revision`, 12 h
 
 **Files:** fixes on `main`, by pull request, as each finding needs.
 
-- [ ] **Each day k, at T0 + 24k h:**
-  1. `bin/ossoak report -data "$SOAK" -day k`, and `systemctl --user is-active osv2-soak`.
-  2. For each finding with `Review`, grade it with `ossoak grade`, with the reason and the evidence the report shows. For each S1 or S2, confirm it or grade it down, with the reason.
-  3. Each S3 becomes a backlog bullet or a docs fix pull request.
-  4. Tell the user, in Vietnamese: the day, counted hours, findings, grades and budgets.
+- [ ] **Twice a day, at T0 + 12k h:**
+  1. `systemctl --user is-active osv2-soak`. If a reboot or a logout left it down, start it again with Task 16 Step 5's line (the pause is counted by the judge, D8).
+  2. `"$SOAK/bin/ossoak" report -data "$SOAK"` (at T0 + 24k h with `-day k`).
+  3. For each finding with `Review`, grade it with `ossoak grade`, with the reason and the evidence the report shows. For each S1 or S2, confirm it or grade it down, with the reason.
+  4. Each S3 becomes a backlog bullet or a docs fix pull request.
+  5. At T0 + 24k h, tell the user, in Vietnamese: the day, counted hours, pauses, findings, grades and budgets.
+- [ ] **While the clock counts:** no Docker test target runs on this host, and every other test runs under `nice -n 19 env GOMAXPROCS=3` (Global Constraints). Product code merges into `main` only as a soak fix (D19).
 - [ ] **On a confirmed S1 or S2 (the clock stops):**
-  1. `ossoak mark -kind stop-clock`. Keep the server running. Take `/debug/pprof/heap` and `/debug/pprof/goroutine?debug=2` as the editor into `$SOAK/profiles/`, which is never committed.
-  2. Fix on a branch from `main` with superpowers:systematic-debugging and superpowers:test-driven-development: a failing test first. Open the pull request into `main` and merge it when green.
-  3. Withdraw the failed candidate (SP-F3), and in the same or the next pull request move its notes back (`contribute/release`, "Withdraw a candidate").
-  4. Bump: `VERSION` to `v2.0.N`, and rename `docs/releases/unreleased.md` (`contribute/release`, "Bump the version"). Then the release pull request into `release`: SP-F1, where the user merges it. Watch the run (45 to 70 min). Download and check the PATCH as in Task 16 Step 3.
-  5. SP-F2, the upgrade. Then `systemctl --user stop osv2-soak`, and Task 16 Step 6's `systemd-run` line again with `-new-run` added. After the calibration hour, `clock-start` again: the 7 days start from zero on the PATCH (D5).
-- [ ] **On a pause** (a reboot, suspend, logout or tool crash): restart `osv2-soak` if it is not running. The next report shows the `reboot-recovery` result. A planned reboot is announced by the user (SP-E).
-- [ ] **On a tool defect:** fix it on `main`. When the fix changes a judge rule, `ossoak report` judges the stored records again with the new rule. Restarting `ossoak` is a pause, and the clock goes on.
+  1. `ossoak mark -kind stop-clock`. Keep the server and the load running: later findings join the same PATCH (D5). Take `/debug/pprof/heap` and `/debug/pprof/goroutine?debug=2` as the editor into `$SOAK/profiles/`, which is never committed. Stop the load early only when the host or the evidence is at risk (the disk filling, a crash loop).
+  2. Fix on a branch from `main` with superpowers:systematic-debugging and superpowers:test-driven-development: a failing test first. Open the pull request into `main` and merge it when green. Docker test targets may run now, the clock being stopped.
+  3. The freeze check (D19): `git diff --name-only <soaked tag> origin/main -- cmd/openstreamer cmd/ostranscoder internal pkg ':!internal/soak' ':!*_test.go'` lists only the fixes' files. Otherwise stop and ask the user.
+  4. Withdraw the failed candidate (SP-F3), and in the same or the next pull request move its notes back (`contribute/release`, "Withdraw a candidate").
+  5. Bump: `VERSION` to `v2.0.N`, and rename `docs/releases/unreleased.md` (`contribute/release`, "Bump the version"). Then the release pull request into `release`: SP-F1, where the user merges it. Watch the run (45 to 70 min). Download the PATCH and `SHA256SUMS` into `$SOAK/release`, and `ossoak release` it as in Task 16 Step 3.
+  6. SP-F2, the upgrade. Then `systemctl --user stop osv2-soak`, and Task 16 Step 5's line again with `-new-run` added. After the calibration hour, `clock-start` again: the 7 days start from zero on the PATCH (D5).
+- [ ] **On a pause** (a reboot, suspend, logout or tool crash): restart `osv2-soak` if it is not running. The next report shows the `reboot-recovery` result and the pause budgets. A planned reboot is announced by the user (SP-E).
+- [ ] **On a tool defect:** fix it on `main` (`internal/soak` is outside the freeze), build the tool into `$SOAK/bin` as in Task 16 Step 2, and restart `osv2-soak`: a pause, and the clock goes on. A changed rule applies to the whole run, since every report re-judges (D20). A changed bound is refused by `ossoak run` (D18): only a new run may change one.
 
 ---
 
 ### Task 18: Epilogue, verdict, uninstall
 
 - [ ] **Step 1: The console tab, at T0 + 144 h or later:**
-  `docker run --rm --name osv2-soak-console --network host -u "$(id -u):$(id -g)" -v <console checkout>:/work -v "$SOAK/console-tab.json":/env.json:ro -v "$SOAK/console":/out -w /work -e OSC_E2E_ENV_FILE=/env.json <PinnedImages().Playwright> npx playwright test e2e/soak-tab.spec.ts --project main`
-  The console checkout is at its `origin/main` with `npm ci` done, and the console repo's `scripts/e2e-local.sh` has the exact form.
-- [ ] **Step 2: Planned restart, once the clock is Done** (at hour 168 or later): `ossoak mark -kind planned-restart`, then SP-G. Expected in the next report: `restart-recovery` under 120 s, the tab back within 60 s, and `openstreamer_event_feed_subscribers` back to its value before.
-- [ ] **Step 3: Stop the load** once the tab has ended: `systemctl --user stop osv2-soak`, then `bin/ossoak stop` → prints `0` containers left.
-- [ ] **Step 4: SP-H**, the uninstall, its output saved to `$SOAK/uninstall.txt`.
-- [ ] **Step 5: Verdict.** `bin/ossoak verdict -data "$SOAK"` → `PASS`, exit 0. If FAIL, the reason decides: a server finding goes back to Task 17's PATCH loop, and a missing condition such as the uptime extends the run. Give the user the verdict and the day reports, in Vietnamese. `$SOAK` stays on the host as the evidence. Nothing of it is committed.
+  `docker run -d --rm --name osv2-console-soak-tab --ipc=host --network host --log-driver none -u "$(id -u):$(id -g)" -v <console checkout>:/work -v "$SOAK/console-tab.json":/env.json:ro -v "$SOAK/console":/out -w /work -e OSC_E2E_ENV_FILE=/env.json <PinnedImages().Playwright> npx playwright test e2e/soak-tab.spec.ts --project main`
+  The console checkout is at its `origin/main` with `npm ci` done, and the console repo's `scripts/e2e-local.sh` has the exact form. Its name is outside `osv2-soak-`, so a restart of `ossoak` never stops it.
+- [ ] **Step 2: Planned restart, once the clock is Done** (at hour 168 or later) and the tab has run 24 h: `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv,noheader` → `2` (otherwise SP-B), `ossoak mark -kind planned-restart`, then SP-G. Expected in the next report: `restart-recovery` under 120 s, the tab back within 60 s, and `openstreamer_event_feed_subscribers` back to its value before.
+- [ ] **Step 3: End the tab** one hour after the restart: `touch "$SOAK/console/stop"`, then `docker wait osv2-console-soak-tab` → `0`.
+- [ ] **Step 4: Stop the load:** `systemctl --user stop osv2-soak`, then `"$SOAK/bin/ossoak" stop` → prints `0` containers left.
+- [ ] **Step 5: SP-H**, the uninstall, its output saved to `$SOAK/uninstall.txt`.
+- [ ] **Step 6: Verdict.** `"$SOAK/bin/ossoak" verdict -data "$SOAK"` → `PASS`, exit 0. If FAIL, the reason decides: a server finding goes back to Task 17's PATCH loop, and a missing condition such as the uptime or a wrap extends the run. Give the user the verdict and the day reports, in Vietnamese.
+- [ ] **Step 7: Clean up** after a PASS, as SP-H's answer allowed: `rm -f -- "${SOAK:?}/secrets.json" "${SOAK:?}/scan.list" "${SOAK:?}/openstreamer.yaml" "${SOAK:?}/mediamtx.yml" "${SOAK:?}/tls/key.pem" "${SOAK:?}/console-tab.json"`, and remove the SP-N line. The rest of `$SOAK` stays on the host as the evidence. Nothing of it is committed.
 
 ---
 
 ### Task 19: Promotion (M6r Task 18)
 
 **Interfaces:**
-- Consumes: Task 18's PASS for version V (`v2.0.0` or the PATCH).
+- Consumes: Task 18's PASS for version V (`v2.0.0` or the PATCH), and the `run-start` mark's archive SHA-256.
 
-- [ ] **Step 1: Precheck.** `gh api repos/ntt0601zcoder/open-streamer/environments/github-pages/deployment-branch-policies --jq '.branch_policies[] | "\(.type) \(.name)"'` lists `tag v*`. If not, SP-J first.
+- [ ] **Step 1: Precheck.**
+  - `gh api repos/ntt0601zcoder/open-streamer/environments/github-pages/deployment-branch-policies --jq '.branch_policies[] | "\(.type) \(.name)"'` lists `tag v*`. If not, SP-J first.
+  - Download V's `SHA256SUMS` again into a new scratch directory; its line for the linux-amd64 archive equals the SHA-256 that the soak's `run-start` mark recorded. V stays mutable until S10, so a changed asset stops the promotion and goes to the user.
 - [ ] **Step 2: Run M6r Task 18 as that plan says,** with V in place of `v2.0.0`: S9 (the user promotes), `Promoted` green with `tag=V`, S10 (immutable releases), and its closing pull request marking the release done in the M7 row. When V is a PATCH, S9 and S10 are asked, not taken as pre-approved, and S10's text says that the earlier candidates stay mutable.
 - [ ] **Step 3: Check.** `gh release view V -R ntt0601zcoder/open-streamer --json isPrerelease,isLatest` gives `false` and `true`. `https://ntt0601zcoder.github.io/open-streamer/latest/` serves V's docs.
 
@@ -1000,21 +1383,52 @@ The run records its own version from `debug.ReadBuildInfo` (`vcs.revision`, 12 h
 
 Each has the default the plan is written on, and its cost if wrong.
 
-1. **Q1. Soak `v2.0.0` exactly, or a PATCH first?** *Default:* `v2.0.0`, unless Task 5 finds an S1 or S2 product defect (D15). *Cost if wrong:* a known defect soaked for 7 days restarts the clock anyway.
+1. **Q1. Soak `v2.0.0` exactly, or a PATCH first?** *Default:* `v2.0.0`, unless Task 5 or the rehearsal (15b) finds an S1 or S2 product defect (D15). *Cost if wrong:* a known defect soaked for 7 days restarts the clock anyway.
 2. **Q2. Withdraw a candidate that fails the soak?** *Default:* yes, with "Withdraw a candidate" (SP-F3). *Cost if wrong:* keeping it leaves a 404 in every later version menu.
 3. **Q3. Homelab scrape (SP-C)?** *Default:* no. *Cost if wrong:* no Grafana panels. The reports hold every number, and saying yes later needs a re-install.
 4. **Q4. Linger (SP-D)?** *Default:* no. *Cost if wrong:* a logout pauses the soak and lengthens it.
-5. **Q5. Suspend and power.** *Default:* the user keeps the laptop on AC power with suspend off for about 8 days. Otherwise each sleep is a pause. *Cost if wrong:* many pauses lengthen the soak, and a sleep at the wrong moment can split the 96 h uptime.
+5. **Q5. Suspend and power.** *Default:* the user keeps the laptop on AC power with suspend off for about 9 days (the rehearsal, day 0 and 8 days of soak and epilogue). Otherwise each sleep is a pause. *Cost if wrong:* many pauses lengthen the soak, and past the pause budget each needs a grade; a sleep at the wrong moment can split the 96 h uptime or the 27 h generations.
 6. **Q6. NVENC during the soak.** *Default:* `abr-nv` holds 2 sessions for 7 days, and `make test-nvenc` waits. *Cost if wrong:* if the user needs the GPU, `abr-nv` falls (no fallback) and a finding follows. SP-B's answer can drop the row.
-7. **Q7. Keep the soak install after the verdict?** *Default:* no, it is uninstalled (D17). *Cost if wrong:* a re-install for any later look.
+7. **Q7. Keep the soak install after the verdict?** *Default:* no, it is uninstalled and the secret files deleted (D17). *Cost if wrong:* a re-install for any later look.
 8. **Q8. GitGuardian (SP-M).** *Default:* leave it, as today. *Cost if wrong:* every pull request keeps a red, non-required GitGuardian check.
 9. **Q9. Laptop or another host (D1).** *Default:* the laptop. *Cost if wrong:* as D1.
+10. **Q10. The freeze (D19).** *Default:* from day 0 to the verdict, only soak fixes change product code on `main`. *Cost if wrong:* other product work waits one to four weeks; without the freeze a PATCH would ship unsoaked changes.
+11. **Q11. The note to other sessions (SP-N).** *Default:* yes, one line in the user's Claude memory index, removed at the end. *Cost if wrong:* another session may run a Docker test target or NVENC during the soak, starving it or taking a session, and the clock loses those minutes or stops.
+12. **Q12. Harvest while fixing (D5).** *Default:* the load keeps running while a fix is prepared. *Cost if wrong:* stopping it at once frees the host for the fix's tests but loses the findings a second defect would show, which could cost another 8-day cycle.
 
 ## Self-review
 
 - **Spec coverage.**
-  - Every M7 item has a task: the soak plan and tooling (4, 6 to 15), the 7 days (16 to 18), promotion (19), v1's files (1: already gone), `rebuild` (20), the console follow-ups (3, 14), the backlog and the flakes (1, 5, 20).
+  - Every M7 item has a task: the soak plan and tooling (4, 4b, 6 to 15, 15b), the 7 days (16 to 18), promotion (19), v1's files (1: already gone), `rebuild` (20), the console follow-ups (3, 14), the backlog and the flakes (1, 5, 20).
   - The rows the hand-overs require are named rows: `docs` (M6c), `runtime-churn` and `template-rebuild` (M6.5), `console-tab` (M6b).
   - GitGuardian is SP-M. The REBUILD_PLAN gates "before M7 if the soak uses VLC" and "if it uses GStreamer" do not fire, since the soak uses neither (D9).
-- **Types.** The names in the Interfaces blocks are used as written by later tasks: `soak.Records`, `Plan`, `Guard.Add`, `load.Spec`, `control.Sources`, `player.Target`, `ComputeClock`, `FinalVerdict`. `control.Orchestrate` (Task 12) is the one place that wires them, for `ossoak run` and for Task 15 alike.
-- **Proportion.** The code blocks are signatures. The only bodies are the root scripts' steps, which the docs fix, and the growth rule.
+- **Types.** The names in the Interfaces blocks are used as written by later tasks: `soak.Record`, `Position`, `ScanLedger`, `ClockState`, `Roller`, `Plan`, `Guard.Add(secret, until)`, `Secrets.SourceArgs`, `MediaMTXConfig`, `load.Spec`, `control.Sources`, `control.Players`, `player.Target` (with the token's expiry), `player.ChurnOptions` over `soak.ChurnPolicy`, `Judge`, `Rejudge`, `FinalVerdict(j, u)`. `control.Orchestrate` (Task 12) is the one place that wires them, for `ossoak run`, Task 15 and Task 15b alike.
+- **Review Focus.** Each of the five lines names tests in the task that owns the code.
+- **Proportion.** The code blocks are signatures and the key tests' assertions. The only bodies are the root scripts' steps, which the docs fix, and the rules of the judge and the time check, which no signature determines.
+
+## Resolutions
+
+Review round 1 (`623cfc6`): every finding was adopted as proposed, with these notes. Task numbers 1 to 20 are kept, so the review's references still point at the right task.
+
+- **C1** adopted: heartbeat `Sample` (Task 4, Task 7 `Take` never fails), pause only on a missing heartbeat, skew or boot (Task 4b), `api-down` (Bounds), `TestClockAPIDownIsNotPause`, `TestJudgeAPIDownS1`.
+- **C2** adopted: `abr-churn` takes the rebuild; `abr-sw` fed over SRT as MPEG-TS; child growth per PID; the generation, PID and child spans in the pass conditions.
+- **C3** adopted: `ScanLedger`, the incremental `Judge` with its checkpoint, rollups, `ossoak`'s own stats and `tool-rss`, `TestJudgeMemoryFlat` and `TestScanLedgerStreams`. The ledger became one file per day, so a streaming reader keeps write order (D20).
+- **I1** adopted, with one change: MediaMTX takes a mounted `mediamtx.yml`, not `MTX_*` variables, since two canaries live in it and must not be on a command line, and its user list does not override well through the environment. `TestContainersListenOnLoopback` checks that file; `TestConfigListensOnLoopback` covers listening input URLs.
+- **I2** adopted: `TimeCheck` in the players (TS, RTP, RTMP, `tfdt`, `S@t`), `pts-jump`, `conform-wrap`, and "each `WrapRows` row saw one wrap with no jump".
+- **I3** adopted: `Proc.CPU`, `cpu-growth`, `child-cpu-growth`, the kept families, `hub-subscriber-growth`, `events-dropped`, `dvr-dropped`, `packager-errors`, the 5-minute snapshot.
+- **I4** adopted: `dvr-disk` from the uninstall; `TailConsole` puts the tab into the ledger; the 1 s failover poll.
+- **I5** adopted: starved minutes not counted, review bounds for pauses, starvation and the tool, an ungraded review fails the verdict, SP-N. Of "forbidden, or `--cpus 3`" the plan takes "forbidden": the Make targets have no CPU limit to pass.
+- **I6** adopted: `layout-path`, the canaries, the uninstall's named scope, the journal check after the install and `Journal` in `run-start`, `scan-blind`. The input-header canary is `s-hls`'s `Authorization` header to MediaMTX.
+- **I7** adopted: `install.sh` and `upgrade.sh` refuse unless `sessionCount` is 0 (`upgrade.sh` after stopping the unit, restoring the old build on refusal); the controller sees 2 before SP-G. The scripts read `plan.env`, written beside `plan.json` with the same values, since POSIX `sh` cannot parse JSON.
+- **I8** adopted as Task 15b, with one change: it runs the downloaded archive's `openstreamer` and `ostranscoder`, the exact bytes the install copies, rather than a local `bin/openstreamer` and `make ostranscoder` bundle. `--entrypoint ffmpeg` is pinned in `TestDockerArgs`.
+- **I9** adopted: `--log-driver none`, `-nostats -loglevel error`, the fixed names, the SP-A notice.
+- **I10** adopted: findings are a cache and every report re-judges; `FindingID` from bound, row and hour; growth per process; `TestGrowthLeak` at 0.25 MiB/h; `trend-days` has S1 4 and its rule.
+- **I11** adopted: `storm`, `flap`, the Churn options table, the 10-minute VOD file.
+- **I12** adopted: `TestSoakShort` asserts a fixed list, `Speed` is defined in Task 10, D5's cost names the 8 days, D19 is the freeze with its diff check, and the load keeps harvesting while a fix is prepared.
+- **M1** adopted (Tech Stack). **M2** adopted (`Orchestrate` runs `VODFile`; `Setup` ends with a reload). **M3** adopted. **M4** adopted (75 %, `token-expired`, `Guard.Add` with an expiry). **M5** adopted (`Warm`, the 429 retry).
+- **M6** adopted: `--ipc=host`, the name `osv2-console-soak-tab`, CDP metrics, a stop file with at least 24 h.
+- **M7** adopted (`$SOAK/bin`, `GOTOOLCHAIN`, `StartLimitIntervalSec` and `StartLimitBurst`). **M8** adopted as checks twice a day; a user timer is not used, since it needs linger or a persistent user unit (SP-D).
+- **M9** adopted: `ossoak release` runs `-version` as the user; `install.sh` checks the SHA-256 and never runs a binary. **M10** adopted (Task 19 Step 1).
+- **M11** adopted (`.testcoverage.yml` comment in Task 7, `metrics-parse`). **M12** adopted as the drop-in of D12, only with SP-C. **M13** adopted (`--cursor-file`). **M14** adopted (the `clock` row; "what is not soaked"). **M15** adopted. **M16** adopted (in `mediamtx.yml`; `RTPRTCP` 25003 reserved). **M17** adopted (Tasks 2 and 3).
+- **M18** adopted, as part of SP-H's question and Task 18 Step 7. **M19** adopted (Task 15b Step 7, `BoundsHash`).
+- **M20** adopted: the key tests are code, Tasks 10 and 11 say how to implement, and Task 4 is split into 4 (data) and 4b (ledger, guard, clock).
