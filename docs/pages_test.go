@@ -380,6 +380,19 @@ func TestDocsWorkflow(t *testing.T) {
 	if _, ok := pagesMap(doc["on"])["push"]; !ok {
 		t.Error("docs.yml: on has no push: dev is published on a push to the development branch (R-DC7)")
 	}
+	// The development branch is one name: the script's default is the
+	// branch docs.yml sets, which the rule ties to on.push.
+	script, err := os.ReadFile("../scripts/docs-pages.sh")
+	if err != nil {
+		t.Fatalf("scripts/docs-pages.sh: %v", err)
+	}
+	m := regexp.MustCompile(`(?m)^DOCS_DEV_BRANCH=\$\{DOCS_DEV_BRANCH:-([^}]+)\}$`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("scripts/docs-pages.sh: no DOCS_DEV_BRANCH=${DOCS_DEV_BRANCH:-<branch>} line")
+	}
+	if want := "          DOCS_DEV_BRANCH: " + string(m[1]) + "\n"; !strings.Contains(text, want) {
+		t.Errorf("docs.yml: DOCS_DEV_BRANCH is not %s, scripts/docs-pages.sh's default", m[1])
+	}
 	if t.Failed() {
 		return
 	}
