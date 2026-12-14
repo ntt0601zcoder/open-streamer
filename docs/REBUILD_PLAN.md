@@ -967,7 +967,7 @@ thousands of execs a second.
 | M6b ([plan](superpowers/plans/2026-12-07-m6b-console.md), done) | Console: a web UI for v2, written from scratch against the v2 API in `open-streamer-console` (branch `v2`; not a port of v1's console), whose pinned release is committed under `internal/console/site/` and embedded in `openstreamer` with `go:embed`, served at `/console/` on the API listener (no nginx, no separate container); `osconsole`, its standalone server; `server.api.cors`; `GET /api/v1/me`, `/api/v1/status` and the `/api/v1/events` feed (`internal/eventfeed`) | M5a, M6 | R-CN1's ten points: an editor does every job from the console alone, a viewer only reads and a `token` user only mints; `osconsole` works against a server whose CORS lists it; the slate shows the server and the user; no secret in the browser's storage, the page URL, our console messages, the DOM after a mint, a `<video src>`, or a server log, metric, error, status or event; `xxxxx` written back keeps every secret; `go build ./cmd/openstreamer` with no Node; axe and the keyboard on every page; both smoke suites green; with `server.api.cors` absent every API response is as before. Proved by the console's e2e suite and `TestConsoleSmoke` with the console, eventfeed, api, config, server and osconsolesync suites; see "M6b, the console" below |
 | M6r ([plan](superpowers/plans/2026-12-08-m6r-release-flow.md), done) | The release flow of both repos: a pull request from `main` into a protected `release` branch, merged with the Merge button, makes CI cut a GitHub pre-release of the version in the tree (the server's new `VERSION` file, the console's `package.json`), tagged on that merge commit, with every platform's archive and `SHA256SUMS`; the user promotes it in the Releases page. Every guard is a POSIX `sh` script under `scripts/release/` (`plan.sh`, `publish.sh` and their helpers byte-identical in the two repos), with tests that publish nothing; the server's tests run in `internal/release` | M6b | R-RL1's five points: the console's `release` branch protected by its ruleset; a merge into it publishes a pre-release with its assets and `SHA256SUMS`, and nothing when a guard refuses; the console's `v2.0.0` cut by the flow and promoted, its sha256 pinned in `console.lock`, immutable releases on in the console; the server's flow merged into `rebuild` with green CI (`VERSION`, the scripts and their tests, the three workflows, `vet`'s compile of every platform); every guard tested without publishing, and each README says how to release. The server's own first release follows PR #53's merge of v2 into `main`, after M6r and M6c and before M7: Tasks 16 and 17 cut its `v2.0.0` pre-release, which M7 soaks, and Task 18 promotes it (the user's decision of 2026-12-13) |
 | M6t ([plan](superpowers/plans/2026-12-07-m6t-e2e-refactor.md), done) | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is). Proved by `e2etool audit` (`tools/e2etool` at commit 69381be, removed after the proof: at ba6b081 every unit token-identical to the base, the inventory of 180 Tests (`TestMain` and one benchmark included), 220 subtests and 17435 assertion calls identical; the final review's fixes then renamed one helper type, moved three helpers, merged two pairs of identical helpers and relabelled two failure messages (b5dc585, f1fdcd4, 04c42b7), which the same audit reports as those 21 differences only, with 17433 assertion calls: the two `require.NoError` of the merged `clockStepsData`), the coverage of the packages e2e exercises (no stable block lost; 73.5 % in both base runs → 73.5 % and 73.6 % in the two head runs), the e2e package's time (688.6 s and 700.3 s → 702.7 s and 703.0 s, within 1.10 × the larger base), and `TestNamingNoMilestoneIdentifiers`, `TestNamingRefsExist` and `TestNamingFiles`. The first head run failed `TestAutopublishProtocols` and `TestTranscodeMatrix/t120/slow-consumer`, which passed alone and in the second head run; `TestAutopublishProtocols` is a flake of the base (2 of 8 runs failed at the base in the final review; in the backlog) |
-| M6c | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Not yet planned. Proposed: every config key, API route, metric and input/output form the server supports is documented and checked against the code by a test (a key or route without a page fails CI); the site builds without network access; `/docs` is served by the binary and the same pages are on GitHub Pages; `make build` still works without the site's toolchain |
+| M6c ([plan](superpowers/plans/2026-12-07-m6c-docs.md), done) | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Every config key, API route, metric, event, input scheme and query option, output, CLI flag and subcommand, and package is documented and checked against the code by a test that compares two sets, so a missing or a stale entry fails CI; the site builds with no network; `openstreamer` serves it at `/docs/` on its API listeners (no login, no version string, `server.api.docs: false` turns it off), and `docs.yml` publishes the same pages to GitHub Pages for `dev` and for every promoted release, from `promoted.yml`'s job `docs`, while F12 refuses a release without its notes page; `make build` needs Go alone. Proved by the tests of package `docs` (`TestConfigKeysDocumented`, `TestEveryRouteDocumented`, `TestAPIReferenceUpToDate`, `TestMetricsDocumented`, `TestEventsDocumented`, `TestInputSchemesDocumented`, `TestInputQueryOptionsDocumented`, `TestOutputsDocumented`, `TestFlagsDocumented`, `TestSubcommandsDocumented`, `TestEveryPackageListed`, `TestConfigExamplesValid`, the lint of `lint_test.go`, `TestDocsWorkflow`, `TestPromotedRunsDocs`, `TestReleasePages`, `TestReleaseChecksNeedNotes` and `TestNoStubs`), of `internal/docsite` (`TestBuildTheDocs`, `TestBuildNoRemoteResources`, `TestBuildModesSameContent`, `TestBuildVersionMenu`, `TestHandlerServed`, `TestSiteJSSafe`), of `pkg/markdown` (`TestRawHTMLEscaped`, `TestUnsupported`, `TestRenderLinear`), `internal/server`'s `TestServerDocs*` and `TestAPIHandlerNoBypass`, `internal/transcode/wire`'s `TestWireDocMatches`, M6r's retargeted `internal/release` tests and `plan.test.sh`'s rows `no-notes`, `pr-no-notes` and `rehearse-no-notes`, CI's `docs-offline` and `build-no-node` jobs, and a check of both modes in a headless browser (Task 22 Step 4); see "M6c, the documentation site" below |
 | M7 | Cutover | M1–M6c, M6r | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run the server's `v2.0.0` pre-release, cut by the release flow once PR #53 has merged v2 into `main` (M6r plan, Tasks 16 and 17), for 7 days with no S1 or S2 finding; then it is promoted (M6r plan, Task 18) |
 
 ### Console (M6b)
@@ -3127,7 +3127,8 @@ repositories release the same way, decided with the user on 2026-12-08
 and tried first in a scratch repository (the plan's trial, T1a to T17).
 A release is a merge of `main` into `release` with the Merge button; CI
 cuts a pre-release of the version in the tree, tagged on that merge
-commit, and the user promotes it. README "Releasing" is the procedure.
+commit, and the user promotes it. `docs/contribute/release.md` is the procedure
+(README "Releasing" until M6c moved it there).
 The server's flow is on `rebuild`; its `release` branch, its first
 pre-release and its promotion need v2 in `main`. PR #53 merges it after
 M6r and M6c, before M7 (the user's decision of 2026-12-13): Tasks 16 and
@@ -3138,17 +3139,69 @@ promotes it. Its rulings, one line each:
 - R-RL2: the tag is on the merge commit M at the head of `release`, whose second parent is on `main` and whose tree is that parent's; CI, the build and the tag all use M.
 - R-RL3: `release` is guarded by a ruleset (a pull request, merge commits only, the required check `release-gate`, no force-push or deletion, no bypass), by `release-gate` on its pull requests, and by `plan` in the run.
 - R-RL4: `release.yml` runs `plan`, `ci` (the whole CI, without `coverage`), `build` (read-only) and `publish` (the one writer), one run at a time; `publish` checks again before it creates, and on a re-run it only checks that the tag has a public release; a run by hand is a rehearsal that publishes nothing.
-- R-RL5: `plan.sh`'s refusals F0 to F11, each one line `release: …`, and its `nothing to do` exit.
+- R-RL5: `plan.sh`'s refusals F0 to F11, each one line `release: …`, and its `nothing to do` exit; M6c added F12, the server's refusal of a version without its release notes page (M6c's R-DC6).
 - R-RL6: versions are `vMAJOR.MINOR.PATCH`, no `-rc`; the server's is the file `VERSION`; a release binary prints it, `make openstreamer` stamps `-dev+<commit>`.
 - R-RL7: 37 platforms, every Go target that builds the server without cgo, in `scripts/release/platforms.txt`; one deterministic archive each, `ostranscoder` on Linux amd64 and arm64 only; `SHA256SUMS`.
 - R-RL8: the console's assets, notes and changelog; the server's notes are generated.
 - R-RL9: created as a pre-release that is not Latest; promotion is the user's, in the Releases page; the server's `promoted.yml` checks it and is where M6c's docs publish attaches; no workflow edits or promotes a release.
 - R-RL10: the repos share `MAJOR.MINOR` only; the server may pin a console pre-release, and a new MINOR is cut in the console first.
-- R-RL11: what to do when something goes wrong, eighteen rows (README "When something goes wrong").
+- R-RL11: what to do when something goes wrong, nineteen rows with M6c's F12 row (`docs/contribute/release.md`, Troubleshooting).
 - R-RL12: how each guard is proven without publishing.
 - R-RL13: v1's tag-triggered `release.yml` stays live on v1's commits, so nobody pushes a `v*` tag by hand; the server's `release` branch waits for v2 in `main`.
 - R-RL14: immutable releases, turned on in each repo after its first promoted release; a deleted candidate's number is then burned.
-- R-RL15: the procedure is in each README's "Releasing" (and `CLAUDE.md` here), not under `docs/`, until M6c takes it over.
+- R-RL15: the procedure is in each README's "Releasing" (and `CLAUDE.md` here), not under `docs/`, until M6c takes it over. M6c took the server's over: `docs/contribute/release.md`, which `internal/release`'s tests now read, and README's "Releasing" is one line linking it.
+
+M6c, the documentation site
+([plan](superpowers/plans/2026-12-07-m6c-docs.md), done): one site for
+users, operators and developers, written in English as Markdown under
+`docs/` (Getting started, Tutorials, How-to guides, Concepts, Reference,
+Contribute and Release notes), built by our own stdlib-only code, served
+by `openstreamer` at `/docs/` on its API listeners, and published to
+GitHub Pages at <https://ntt0601zcoder.github.io/open-streamer/>, one
+directory per promoted release plus `dev`. The reference pages are checked
+against the code as sets, so a new key, route, metric, event, input,
+output, flag or package fails `go test ./docs/` until its entry is written.
+README became a landing page, and `CLAUDE.md` points at the site for
+operator facts. M6r merged into `rebuild` first, so M6c's last task merged
+`rebuild` in and added the `docs` job and F12 itself (R-DC7's M6r check),
+and moved README's "Releasing" to `docs/contribute/release.md`. Its
+rulings, one line each:
+
+- R-DC1: the toolchain is our own and stdlib-only, `pkg/markdown`, `internal/docsite` and `cmd/osdocs`; the server builds the site in memory, and only `reference/api.md` is generated and committed (the user's decision (a) of 2026-12-07).
+- R-DC2: the tree is type-first, as in Kubernetes, with the audiences as entry paths of the home page; `<section>/<page>.md` is served at `<section>/<page>/`; links are relative `.md` paths.
+- R-DC3: each reference page is generated or checked against the code, and every check compares two sets.
+- R-DC4: the style guide, `contribute/style-guide.md`, with the lint that enforces it: page types and their headings, fences with a language, example values, placeholders and banned words.
+- R-DC5: example values are documentation addresses and hosts, the style guide's placeholders, and paths of the install layout only.
+- R-DC6: one page per release, `releases/<version>.md`, renamed from `releases/unreleased.md` by the bump; the version menu, with "This server" and no version on `/docs/`; F12 refuses a release without its page.
+- R-DC7: `docs.yml` builds every promoted release and `dev` into one Pages artifact, by hand, from `promoted.yml`'s job `docs`, and on a push to the development branch once Pages is on; never on a tag; the M6r check settles which branch adds the job and F12.
+- R-DC8: `/docs/` on both API listeners, outside the API's wrapper, GET and HEAD only, with the console's headers and a stricter CSP; built once on the first request, and no login.
+- R-DC9: README is a landing page, `SECURITY.md` is policy only, `docs/REBUILD_PLAN.md` stays the design record outside the site, and `CLAUDE.md` stays the agents' file.
+- R-DC10: search from a built `search-index.json` and one script, with a sitemap for readers without JavaScript.
+- R-DC11: M6c and M6t ran independently, and the second to merge took the other's changes.
+- R-DC12: `server.api.docs`, default on and restart-required, mirrors `server.api.console`.
+
+Out of M6c:
+
+| Item | Where |
+|---|---|
+| A "Docs" link in the console's header | The console repo's backlog: the console is pinned by release |
+| Translations | Backlog: the site is English |
+| Docs for v1 | Not planned: v1 is retired at M7 |
+| A server release workflow | M6r's; M6c added only the `docs` job and F12 |
+| Diagrams beyond static SVG files | Backlog (R-DC1's cost) |
+| Removing v1's `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md` and `api/` from `main` | M7 |
+| Edit links on `main` instead of `rebuild` (`docsite.DefaultEditURL`, `apiref`) | M7 |
+| A server-side refusal of a secret that is exactly a documented placeholder | Backlog (`TestSecretPlaceholdersRefused` names the gap) |
+| Citing the console repo's `main` instead of `v2` | Once the console's PR #2 is merged |
+
+Hand-over to M7 (the M6c plan's "Hand-over: M7" has the details):
+
+- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`.
+- **The Pages settings.** If Task 10 Step 4's settings (Pages from GitHub Actions, the policies for `rebuild` and the tags `v*`) and Step 5's push trigger are still open, they are preconditions of the first promotion that should publish docs.
+- **v1's files.** M7's merge removes `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json`.
+- **The first release.** `VERSION` is already `v2.0.0`, so its bump pull request only renames `docs/releases/unreleased.md` to `docs/releases/v2.0.0.md`. It merges into `main` after PR #53 and before M6r's first rehearsal (its Task 16 Step 5): F12 refuses that rehearsal, `release-gate` and the release without the page. Its promotion runs `promoted.yml`'s job `docs`, which publishes the first versioned docs and `latest/`.
+- **The console repo's branch.** Once its PR #2 is merged, the docs' console links and the console page's source citation move from branch `v2` to `main`.
+- **The soak.** The soak plan reads `/docs/` once an hour for 7 days; the built site's memory stays constant after the first build.
 
 M2 is split in three parts:
 
@@ -4653,6 +4706,31 @@ wordings). Accepted by the reviews and left as they are:
   an authority whose host ends in `:`; an `@` on the next line (by
   design); and two views that differ on a URL value that does not parse,
   with no secret shown.
+
+#### M6c deferred minors
+
+- **The CLI scan's holes** (`docs/cli_test.go`; each needs a contrived
+  source, and `TestSubcommandsDocumented`'s pinned lists catch any change
+  to today's dispatch): a flag set used as a composite literal's key is
+  followed unreported (`follow(n.Key)` takes every key for a field name);
+  parameters are keyed by bare function or method name, so a method
+  `parse(fs *flag.FlagSet)` makes a call to an unrelated function `parse`
+  count as followed; the subcommand and argument scan misses a literal
+  compared through a variable or another index form of `os.Args`
+  (`cmd := os.Args[1]; switch cmd`); and `cliDocFlags` compares flags per
+  binary, not per subcommand.
+- **`scripts/docs-pages.sh` has no automated test.** Its six-row trial
+  (M6c Task 10 Step 2) was manual; a `scripts/docs-pages.test.sh` with a
+  fake `gh`, like M6r's `scripts/release/*.test.sh`, would catch a later
+  change to the `DOCS_TAG` check or the copy of `latest/`.
+- **`docs.yml`'s Go comes from the checked-out ref's `go.mod`,** which is
+  the tag in a `Promoted` run, and the same toolchain then builds `dev`. If
+  `dev`'s `go.mod` later needs a newer Go, the build depends on Go's
+  toolchain switch. No risk while every ref is on the same Go.
+- **ffplay on a delayed DVR playlist.** ffplay 8.0.1 prints
+  `Invalid NAL unit size` and `missing picture in access unit` on
+  `/dvr/<name>/index.m3u8?delay=60`, while ffprobe reads it clean. Not a
+  docs change: a question for the DVR packager.
 
 ### Carried from M1
 

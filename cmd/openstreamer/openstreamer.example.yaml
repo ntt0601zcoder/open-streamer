@@ -40,6 +40,12 @@ server:
     # The embedded console at /console/, on both API listeners; / redirects
     # to it. Default true; false turns it off.
     # console: true
+    # server.api.docs turns /docs on or off on both API listeners. It is
+    # true by default. With false, /docs and every path under it answer as
+    # any unknown path of the API does, none of the docs' headers is sent,
+    # and the site is never built. A change takes effect at a restart
+    # (restart_required).
+    # docs: true
     # CORS, for a console on another origin, such as osconsole's. Without
     # origins (the default) the API sends no CORS header at all. Each
     # origin is * or an http or https scheme, a host and an optional port,
@@ -135,8 +141,9 @@ users:
 #     # Absolute, no system directory, and no other path of this file in or around it.
 #     path: /srv/media/movies
 
-# Webhooks: every event (stream.started, input.switched, ...; the README
-# lists them) sent as JSON to HTTP receivers and appended to local files.
+# Webhooks: every event (stream.started, input.switched, ...; the docs'
+# reference/events page lists them) sent as JSON to HTTP receivers and
+# appended to local files.
 # The targets are applied without a restart; file_root only at a restart.
 # webhooks:
 #   # The directory file targets write in; no other path of this file in or around it.

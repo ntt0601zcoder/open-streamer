@@ -1,4 +1,4 @@
-.PHONY: test test-release test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer console-sync console-dev console-check console-smoke
+.PHONY: test test-release test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer build docs docs-gen docs-serve docs-offline console-sync console-dev console-check console-smoke
 
 test:
 	go test -race -shuffle=on -count=1 -timeout=20m ./...
@@ -27,9 +27,10 @@ lint:
 tools:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
-# fmt leaves third_party alone: it holds upstream code as published.
+# fmt leaves third_party alone: it holds upstream code as published. docs is
+# a Go package too (docs.go and the tests that check the pages).
 fmt:
-	@if command -v gofumpt >/dev/null 2>&1; then gofumpt -l -w cmd internal pkg; else gofmt -l -w cmd internal pkg; fi
+	@if command -v gofumpt >/dev/null 2>&1; then gofumpt -l -w cmd internal pkg docs; else gofmt -l -w cmd internal pkg docs; fi
 
 tidy:
 	go mod tidy
@@ -60,6 +61,40 @@ openstreamer:
 	fi; \
 	if [ "$$c" != unknown ] && ! git diff --quiet HEAD; then c=$$c.dirty; fi; \
 	go build -ldflags "-X main.version=$$v-dev+$$c" -o bin/openstreamer ./cmd/openstreamer
+
+# build is the server and nothing else: it needs Go and the module cache, no
+# other toolchain. The documentation is Markdown embedded by package docs
+# and built by the server itself on the first request to /docs, so no site
+# is built here; neither is the transcoder (make ostranscoder).
+build: openstreamer
+
+# The documentation site (M6c; cmd/osdocs, internal/docsite). The sources
+# are the Markdown pages under docs/, and every target here is Go alone.
+#
+# docs writes the site to dist/docs as GitHub Pages publishes one version
+# (pages mode, the version dev). It replaces the directory.
+docs:
+	rm -rf dist/docs
+	go run ./cmd/osdocs build -out dist/docs
+
+# docs-gen writes the one generated page, docs/reference/api.md, from
+# internal/api/openapi.json. Run it after an edit of that document and
+# commit the page: TestAPIReferenceUpToDate (package docs) fails otherwise.
+docs-gen:
+	go run ./cmd/osdocs gen
+
+# docs-serve previews the pages under docs/ at http://127.0.0.1:8099/docs/,
+# with the server's headers. Every request builds the sources again, so an
+# edit shows on a reload, and a page that breaks the build is named on
+# stderr. For another address: go run ./cmd/osdocs serve -listen ADDR -src docs.
+docs-serve:
+	go run ./cmd/osdocs serve -src docs
+
+# docs-offline proves the site builds with no network: after go mod
+# download, osdocs build runs in golang:<go.mod's Go>-bookworm with
+# --network none (osv2-docs-offline-<pid>). See scripts/docs-offline.sh.
+docs-offline:
+	@sh scripts/docs-offline.sh
 
 # The embedded console (internal/console, R-CN2). The build itself never
 # fetches it: site/ and console.lock are committed, and these targets are

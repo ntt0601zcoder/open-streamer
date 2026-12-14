@@ -6,7 +6,10 @@
 #   release_checks V    the server's refusals: F9, console.lock does not pin
 #                       a release (its version line is not vMAJOR.MINOR.PATCH,
 #                       or there is no lock); F10, the lock's MAJOR.MINOR is
-#                       not V's (PATCH numbers are independent, R-RL10)
+#                       not V's (PATCH numbers are independent, R-RL10);
+#                       F12, docs/releases/V.md is not a file: V's release
+#                       notes page, which the bump pull request renames
+#                       from docs/releases/unreleased.md (M6c's R-DC6)
 #   release_assets V    prints "SHA256SUMS" and, for each line of
 #                       scripts/release/platforms.txt, open-streamer-V-<name>
 #                       and .tar.gz, or .zip when GOOS is windows; sorted with
@@ -25,6 +28,8 @@ release_checks() {
 	is_final "$_rc" || fail 'console.lock does not pin a release'
 	[ "$(minor_of "$_rc")" = "$(minor_of "$1")" ] ||
 		fail "console.lock pins $_rc, which does not share MAJOR.MINOR with $1"
+	[ -f "docs/releases/$1.md" ] ||
+		fail "docs/releases/$1.md is missing: rename docs/releases/unreleased.md in the bump pull request"
 }
 
 release_assets() {

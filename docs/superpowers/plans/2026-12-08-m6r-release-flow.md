@@ -117,6 +117,7 @@ Each ruling ends with what it costs if it is wrong.
   | F9 | server only: `console.lock` is not a release | `console.lock does not pin a release` |
   | F10 | server only: the lock's `MAJOR.MINOR` differs | `console.lock pins <cv>, which does not share MAJOR.MINOR with <v>` |
   | F11 | console only: no changelog section | `CHANGELOG.md has no section "## <v> (YYYY-MM-DD)"` |
+  | F12 | server only: docs/releases/<v>.md is not a file | docs/releases/<v>.md is missing: rename docs/releases/unreleased.md in the bump pull request |
 
   - F8 compares numbers, not strings (`v2.0.10` is above `v2.0.9`). Tags of any other form (`v3.0.0-rc.1`, `vfoo`) are ignored. A burned number keeps its tag (R-RL11), so it stays counted.
   - F8 also means there is no maintenance line: once `v2.1.0` is tagged, `v2.0.4` cannot be released. This matches E§7 row 15.
@@ -227,12 +228,13 @@ Each ruling ends with what it costs if it is wrong.
   | 16 | A hotfix | Fix on `main`, bump PATCH, release. What is half done on `main` ships or is reverted first. |
   | 17 | An old run is re-run while a newer run waits | The re-run takes the waiting place and the newer run is cancelled (T14). Do not re-run an old release run while another is queued. If it happened: when the group is free, use "Re-run all jobs" on the cancelled run. |
   | 18 | The merge commit's message holds `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or `[actions skip]` | GitHub starts no `Release` run: nothing is published and there is no run to re-run. Keep the Merge button's default message. Recovery: the next merge into `release` (a new commit on `main`, then a release pull request). The same markers in the release pull request's head commit message (the last commit on `main`) stop `release-gate` from running, and a required check that never reports blocks the merge: keep ordinary commit messages on `main` too; the cure is a new commit on `main`. |
+  | 19 | `plan` or `release-gate` refuses with `docs/releases/<v>.md is missing` (F12, M6c's R-DC6) | Nothing is tagged. Rename the notes in a pull request into `main` (the bump, `docs/contribute/release.md`'s first step), then open the release pull request again. A merge the run refused stays on `release` untagged, and the next merge releases (as after F7 and F8). |
 
 - **R-RL12 (how each guard is proven without publishing).**
 
   | Guard | Proof |
   |---|---|
-  | F0 to F11 of `plan.sh`, the `nothing to do` exit, `--pr`, `--rehearse` | `scripts/release/plan.test.sh`: each row builds a throw-away git repository and asserts the exit code, stdout and stderr exactly (Tasks 2 and 8). |
+  | F0 to F12 of `plan.sh`, the `nothing to do` exit, `--pr`, `--rehearse` | `scripts/release/plan.test.sh`: each row builds a throw-away git repository and asserts the exit code, stdout and stderr exactly (Tasks 2 and 8). |
   | The same checks before the merge | `release-gate` runs `plan.sh --pr` on every PR into `release`. |
   | The asset list, `SHA256SUMS`, the notes | `scripts/release/build.test.sh` on fixture files (Tasks 3 and 9). |
   | The real build | Console: the `go` job runs `build.sh` on every PR and push (Task 3). Server: `vet` compiles every line of `platforms.txt` on every PR (Task 9). |
@@ -1330,7 +1332,8 @@ git commit -m "build: VERSION is the server's version; the release platforms are
 ```sh
 # scripts/release/repo.sh (server)
 release_version     # prints VERSION's content as it is (cat VERSION)
-release_checks V    # F9: console.lock's version line is_final; F10: its minor_of equals minor_of V
+release_checks V    # F9: console.lock's version line is_final; F10: its minor_of equals minor_of V;
+                    # F12 (M6c's R-DC6): docs/releases/V.md is a file
 release_assets V    # "SHA256SUMS" and, for each line of scripts/release/platforms.txt,
                     # open-streamer-V-<name>.tar.gz, or .zip when GOOS is windows; sorted with LC_ALL=C
 ```
@@ -1855,7 +1858,7 @@ git commit -m "ci(release): the release, gate and promoted workflows; a release 
   - A paragraph **"`GitHub refused the release`"**: what it means (GitHub answered 404 or 403 to the release run's own token; it does that only for a commit that no branch reaches, so it is not expected here), that nothing was published and the number is free, and what to do ("Re-run failed jobs" once; if it is refused again, report it).
   - A paragraph **"A run that fails with `tagged at this commit but has no release`"**: the commit carries the version's tag but no public release (a withdrawn candidate, or a tag pushed by hand); nothing is published again; bump and release the next PATCH.
   - A table "What each archive holds and where it was tested" (R-RL7's two tables, shortened).
-  - The table "When something goes wrong": R-RL11, all eighteen rows.
+  - The table "When something goes wrong": R-RL11, all nineteen rows.
   - One sentence: **do not draft a release for a version by hand** in the Releases page: the release run deletes every draft of its tag before it publishes (P8); edit the notes after publication instead.
   - "A rehearsal": Actions → Release → Run workflow publishes nothing.
   - One sentence on development builds: `make openstreamer` prints `vX.Y.Z-dev+<commit>`.
@@ -2150,7 +2153,7 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
 - Consumes: PR open-streamer#53 merged into `main` (not this plan's act: the user merges it after M6r and M6c, before M7; Q2); Task 15.
 - Produces: the server's branch `release` at `3543c62be657cd0ca75b3fba6b324e8619936a7c` (the commit `v1.1.0` names, on `main`; at that commit `ci.yml` runs on pull requests only, `release.yml` on tags and by hand, and `builder-image.yml` on pushes to `main` and `native-transcoder`, so creating the branch starts no run); the two rulesets.
 
-- [ ] **Step 1: Precondition.** `gh pr view 53 -R ntt0601zcoder/open-streamer --json state --jq .state` prints `MERGED`; after `git fetch origin`, `git cat-file -e origin/main:VERSION` succeeds and `! git show origin/main:.github/workflows/release.yml | grep -q 'tags:'` succeeds (the file is this plan's, not v1's; written with `!` and `-q` so that the good case exits 0 under `set -e`). Otherwise stop: this wave waits.
+- [ ] **Step 1: Precondition.** `gh pr view 53 -R ntt0601zcoder/open-streamer --json state --jq .state` prints `MERGED`; after `git fetch origin`, `git cat-file -e origin/main:VERSION` succeeds, `git cat-file -e origin/main:docs/releases/v2.0.0.md` succeeds and `! git show origin/main:.github/workflows/release.yml | grep -q 'tags:'` succeeds (the file is this plan's, not v1's; written with `!` and `-q` so that the good case exits 0 under `set -e`). Otherwise stop: this wave waits.
 
 - [ ] **Step 2 (stop point S7):** ask the user. The question names the console's pull request of Step 3 (a push, a pull request and a merge on the console's `main`), the server's branch and the two rulesets with their JSON, and the rehearsal, and shows the commands. Nothing of Steps 3 to 5 runs before the yes.
 
@@ -2171,7 +2174,7 @@ gh release view v2.0.0 -R ntt0601zcoder/open-streamer-console --json isImmutable
 **Files:** none.
 
 **Interfaces:**
-- Consumes: Task 16; `main` holds `VERSION` `v2.0.0` and a `console.lock` pinning the console's `v2.0.0` of Task 14.
+- Consumes: Task 16; `main` holds `VERSION` `v2.0.0` and a `console.lock` pinning the console's `v2.0.0` of Task 14, and `docs/releases/v2.0.0.md`.
 - Produces: the server's pre-release `v2.0.0`.
 
 - [ ] **Step 1 (stop point S8):** ask the user. The question names the pull request and its Merge, and says that the run takes about 45 to 70 minutes and that merges into the server's `main` meanwhile do not affect it (T1b, T1c).

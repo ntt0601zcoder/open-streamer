@@ -2,11 +2,18 @@ package api
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"os"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,8 +100,14 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 			for _, code := range []string{"401", "429"} {
 				assert.Contains(t, op.Responses, code, key)
 			}
-			if op.Role == string(auth.Editor) || op.TokenRole {
+			// An editor's route refuses a viewer. A viewer's route that
+			// the token role may call too takes every role there is, so
+			// no user gets a 403 from it.
+			if op.Role == string(auth.Editor) {
 				assert.Contains(t, op.Responses, "403", key)
+			}
+			if _, has := op.Responses["403"]; op.Role == string(auth.Viewer) && op.TokenRole {
+				assert.False(t, has, "%s lists a 403 that no role can get", key)
 			}
 			// A write documents X-Requested-By.
 			var params []string
@@ -142,6 +155,127 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.Equal(t, openAPIDoc, rec.Body.Bytes(), "the same bytes")
 	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodGet, "/api/v1/openapi.json").Code)
+}
+
+// TestOpenAPIDocumentIsACopy: OpenAPIDocument returns the bytes the route
+// serves, and a caller that changes them changes nothing here.
+func TestOpenAPIDocumentIsACopy(t *testing.T) {
+	want := string(openAPIDoc)
+	got := OpenAPIDocument()
+	require.Equal(t, want, string(got))
+	require.NotEmpty(t, got)
+	for i := range got {
+		got[i] = 'x'
+	}
+	assert.Equal(t, want, string(openAPIDoc), "the embedded document is untouched")
+	assert.Equal(t, want, string(OpenAPIDocument()), "the next copy is whole")
+}
+
+// errorCodeName reports whether name is that of an error code's constant:
+// code and an upper-case letter, as in codeNotFound.
+func errorCodeName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "code")
+	return ok && rest != "" && unicode.IsUpper(rune(rest[0]))
+}
+
+// TestOpenAPIErrorCodes: the enum of ErrorDetail.code is the codes the API
+// answers, no more and no fewer. Those are the package's code constants:
+// writeError is the one writer of the error document, and every call of it
+// names its code by such a constant, so no code reaches a client without
+// being in the enum.
+func TestOpenAPIErrorCodes(t *testing.T) {
+	var doc struct {
+		Components struct {
+			Schemas struct {
+				ErrorDetail struct {
+					Properties struct {
+						Code struct {
+							Enum []string `json:"enum"`
+						} `json:"code"`
+					} `json:"properties"`
+				} `json:"ErrorDetail"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(openAPIDoc, &doc))
+	enum := doc.Components.Schemas.ErrorDetail.Properties.Code.Enum
+	require.NotEmpty(t, enum)
+
+	files, err := os.ReadDir(".")
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	consts := map[string]string{} // a constant's name → its code
+	used := map[string]string{}   // a constant's name → one call that names it
+	calls := 0
+	for _, e := range files {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		for _, d := range f.Decls {
+			gen, ok := d.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, s := range gen.Specs {
+				vs := s.(*ast.ValueSpec) // a const declaration holds nothing else
+				for i, id := range vs.Names {
+					if !errorCodeName(id.Name) {
+						continue
+					}
+					at := fset.Position(id.Pos()).String()
+					require.Less(t, i, len(vs.Values), "%s: %s has no value of its own", at, id.Name)
+					lit, ok := vs.Values[i].(*ast.BasicLit)
+					require.True(t, ok && lit.Kind == token.STRING, "%s: %s is not a string literal", at, id.Name)
+					code, err := strconv.Unquote(lit.Value)
+					require.NoError(t, err, at)
+					consts[id.Name] = code
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if fn, ok := call.Fun.(*ast.Ident); !ok || fn.Name != "writeError" {
+				return true
+			}
+			calls++
+			at := fset.Position(call.Pos()).String()
+			require.Len(t, call.Args, 5, at)
+			id, ok := call.Args[2].(*ast.Ident)
+			if assert.True(t, ok && errorCodeName(id.Name), "%s: writeError's code is not a code constant", at) {
+				used[id.Name] = at
+			}
+			return true
+		})
+	}
+	require.NotZero(t, calls, "no call of writeError was found")
+	for name, at := range used {
+		_, ok := consts[name]
+		assert.True(t, ok, "%s: %s is no constant of the package", at, name)
+	}
+	for name := range consts {
+		_, ok := used[name]
+		assert.True(t, ok, "%s is a code that nothing answers", name)
+	}
+	// The one error document that writeError does not write is writeJSON's
+	// fallback, which holds the code of codeInternal.
+	assert.Equal(t, "internal", consts["codeInternal"])
+
+	codes := make([]string, 0, len(consts))
+	for _, code := range consts {
+		codes = append(codes, code)
+	}
+	slices.Sort(codes)
+	assert.Equal(t, slices.Compact(slices.Clone(codes)), codes, "two constants hold one code")
+	got := slices.Clone(enum)
+	slices.Sort(got)
+	assert.Equal(t, slices.Compact(slices.Clone(got)), got, "the enum holds a code twice")
+	assert.Equal(t, codes, got, "the enum of ErrorDetail.code is not the codes of the package")
 }
 
 // jsonFields returns the JSON names of a struct type's fields, embedded

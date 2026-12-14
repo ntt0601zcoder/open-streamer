@@ -38,13 +38,15 @@ type Server struct {
 	} `yaml:"http"`
 	// API is the API listener; listen defaults to "127.0.0.1:8081". CORS
 	// is the API's cross-origin block, off by default (R-CN5). Console
-	// turns the embedded console on or off on both API listeners: absent
-	// is true, which Resolved fills in, so it is never nil there.
+	// turns the embedded console on or off on both API listeners, and
+	// Docs the documentation under /docs (R-DC12): for each, absent is
+	// true, which Resolved fills in, so neither is nil there.
 	API struct {
 		Listen    string `yaml:"listen"`
 		TLSListen string `yaml:"tls_listen"`
 		CORS      CORS   `yaml:"cors"`
 		Console   *bool  `yaml:"console"`
+		Docs      *bool  `yaml:"docs"`
 	} `yaml:"api"`
 	// RTMP is the shared RTMP server: an empty listen turns the plain
 	// listener off; app defaults to "live" and is shared by both.
@@ -128,8 +130,8 @@ var (
 
 // Resolved returns s with the defaults filled in, from constants only: it
 // never looks at the file system, and leaves transcoder.binary, the
-// tls files and every tls_listen as given. api.console is a pointer of its
-// own, never shared with s.
+// tls files and every tls_listen as given. api.console and api.docs are
+// each a pointer of its own, never shared with s or with one another.
 func (s Server) Resolved() Server {
 	def := func(p *string, v string) {
 		if *p == "" {
@@ -147,14 +149,18 @@ func (s Server) Resolved() Server {
 	def(&s.Log.Level, defaultLogLevel)
 	def(&s.Log.Format, defaultLogFormat)
 	s.API.CORS = s.API.CORS.resolved()
-	on := s.ConsoleOn()
-	s.API.Console = &on
+	console, docs := s.ConsoleOn(), s.DocsOn()
+	s.API.Console, s.API.Docs = &console, &docs
 	return s
 }
 
 // ConsoleOn reports whether server.api.console turns the embedded console
 // on: absent, as true, is on.
 func (s Server) ConsoleOn() bool { return s.API.Console == nil || *s.API.Console }
+
+// DocsOn reports whether server.api.docs turns /docs on: absent, as true,
+// is on.
+func (s Server) DocsOn() bool { return s.API.Docs == nil || *s.API.Docs }
 
 // Resolved returns c with its defaults filled in, as Server.Resolved fills
 // server.api.cors: MaxAgeSec is never nil, and every list is a copy.

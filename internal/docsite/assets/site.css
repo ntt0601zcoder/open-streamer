@@ -1,0 +1,616 @@
+/* The Open Streamer documentation's style sheet.
+   The system's own fonts, nothing loaded from anywhere, and a dark palette when the reader's
+   system asks for one. The pages carry no style attribute: every rule is here. */
+
+:root {
+  color-scheme: light dark;
+  --paper: #fbfaf7;
+  --panel: #f3f0e9;
+  --ink: #1d1f23;
+  --muted: #595f66;
+  --line: #dedad0;
+  --accent: #0a6a6a;
+  --accent-soft: #e2f0ee;
+  --warn: #9a4a06;
+  --warn-soft: #fbefdc;
+  --danger: #a8231a;
+  --danger-soft: #fbe6e3;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --bar: 3.5rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #131619;
+    --panel: #1b2024;
+    --ink: #e7e4dd;
+    --muted: #a0a7af;
+    --line: #2c3238;
+    --accent: #62cdc4;
+    --accent-soft: #15302f;
+    --warn: #f0b660;
+    --warn-soft: #33270f;
+    --danger: #f39088;
+    --danger-soft: #3a1b18;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-padding-top: calc(var(--bar) + 1rem);
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.6 var(--sans);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The header: the name, the version menu, the search box and, on development docs, the banner. */
+
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  min-height: var(--bar);
+  padding: 0.5rem 1.25rem;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+}
+
+.brand::before {
+  content: "";
+  display: inline-block;
+  width: 0.6em;
+  height: 0.6em;
+  margin-right: 0.5em;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.versions {
+  position: relative;
+  font-size: 0.875rem;
+}
+
+.versions summary {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.versions ul {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  min-width: 11rem;
+  max-height: 60vh;
+  margin: 0;
+  padding: 0.35rem;
+  overflow: auto;
+  list-style: none;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 18%);
+}
+
+.versions a {
+  display: block;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.3rem;
+  text-decoration: none;
+}
+
+.versions a:hover,
+.versions a[aria-current] {
+  background: var(--accent-soft);
+}
+
+.search {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.top .search {
+  margin-left: auto;
+}
+
+.search input {
+  width: 14rem;
+  max-width: 100%;
+  padding: 0.35rem 0.6rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  color: var(--ink);
+  font: inherit;
+}
+
+.search button {
+  padding: 0.35rem 0.8rem;
+  background: var(--accent);
+  border: 0;
+  border-radius: 0.4rem;
+  color: var(--paper);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.banner {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  background: var(--warn-soft);
+  border-left: 0.25rem solid var(--warn);
+  border-radius: 0.3rem;
+  font-size: 0.9rem;
+}
+
+/* The page: the navigation on the left, the content, and the page's headings on the right. In the
+   document the content comes first. */
+
+.page {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr) 14rem;
+  grid-template-areas: "nav main toc";
+  gap: 0 2.5rem;
+  max-width: 90rem;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+main {
+  grid-area: main;
+  min-width: 0;
+  max-width: 48rem;
+  padding: 2rem 0 3rem;
+}
+
+.sitenav,
+.toc {
+  position: sticky;
+  top: var(--bar);
+  align-self: start;
+  max-height: calc(100vh - var(--bar));
+  padding: 2rem 0;
+  overflow: auto;
+  font-size: 0.9rem;
+}
+
+.sitenav {
+  grid-area: nav;
+}
+
+.toc {
+  grid-area: toc;
+}
+
+.sitenav ul,
+.toc ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sitenav a,
+.toc a {
+  display: block;
+  padding: 0.2rem 0.6rem;
+  border-left: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.sitenav a:hover,
+.toc a:hover {
+  color: var(--ink);
+}
+
+.sitenav a[aria-current] {
+  border-left-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.sitenav summary {
+  margin-top: 0.75rem;
+  padding: 0.2rem 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.toc .label {
+  margin: 0 0 0.4rem;
+  padding-left: 0.6rem;
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.toc .sub a {
+  padding-left: 1.4rem;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0 0.4em;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.7em;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  vertical-align: 0.1em;
+}
+
+/* The content. */
+
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 2.1rem;
+  letter-spacing: -0.015em;
+}
+
+h2 {
+  margin: 2.5rem 0 0.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+  font-size: 1.45rem;
+}
+
+h3 {
+  margin: 2rem 0 0.5rem;
+  font-size: 1.15rem;
+}
+
+h4 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+.lead {
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+  font-size: 1.15rem;
+}
+
+.stub {
+  padding: 0.6rem 0.9rem;
+  background: var(--warn-soft);
+  border-left: 0.25rem solid var(--warn);
+  border-radius: 0.3rem;
+}
+
+p,
+ul,
+ol,
+pre,
+table,
+blockquote {
+  margin: 0 0 1rem;
+}
+
+li > ul,
+li > ol {
+  margin-bottom: 0;
+}
+
+code {
+  padding: 0.1em 0.3em;
+  background: var(--panel);
+  border-radius: 0.25rem;
+  font: 0.875em var(--mono);
+  overflow-wrap: break-word;
+}
+
+h2 code,
+h3 code,
+h4 code {
+  font-size: 0.95em;
+}
+
+pre {
+  padding: 0.9rem 1rem;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  line-height: 1.5;
+}
+
+pre code {
+  padding: 0;
+  background: none;
+  overflow-wrap: normal;
+}
+
+table {
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: 0.925rem;
+}
+
+th,
+td {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  background: var(--panel);
+}
+
+.center {
+  text-align: center;
+}
+
+.right {
+  text-align: right;
+}
+
+blockquote {
+  padding: 0.6rem 1rem;
+  border-left: 0.25rem solid var(--line);
+  color: var(--muted);
+}
+
+blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+blockquote.note,
+blockquote.warning,
+blockquote.caution {
+  border-radius: 0.3rem;
+  color: var(--ink);
+}
+
+blockquote.note {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+blockquote.warning {
+  background: var(--warn-soft);
+  border-left-color: var(--warn);
+}
+
+blockquote.caution {
+  background: var(--danger-soft);
+  border-left-color: var(--danger);
+}
+
+hr {
+  margin: 2rem 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* A section's pages, the sitemap and the search results. */
+
+.pages,
+.results {
+  padding: 0;
+  list-style: none;
+}
+
+.pages li,
+.results li {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pages a,
+.results a {
+  font-weight: 600;
+}
+
+.desc {
+  display: block;
+  color: var(--muted);
+}
+
+.results .section {
+  margin-left: 0.6rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.results p {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+  font-size: 0.925rem;
+}
+
+main > .search {
+  margin: 1rem 0;
+}
+
+main > .search label {
+  flex: 1;
+}
+
+main > .search input {
+  width: 100%;
+  padding: 0.55rem 0.75rem;
+  font-size: 1.05rem;
+}
+
+.status {
+  min-height: 1.6rem;
+  color: var(--muted);
+}
+
+/* The end of a page: its source, then the pages before and after it. */
+
+.source {
+  margin-top: 2.5rem;
+  font-size: 0.9rem;
+}
+
+.pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.pager a {
+  max-width: 48%;
+  text-decoration: none;
+}
+
+.pager .prev::before {
+  content: "← ";
+}
+
+.pager .next {
+  margin-left: auto;
+  text-align: right;
+}
+
+.pager .next::after {
+  content: " →";
+}
+
+footer {
+  padding: 1.5rem 1.25rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+footer p {
+  margin: 0;
+}
+
+/* Narrower screens: first the headings' list goes, then the navigation moves below the content. */
+
+@media (max-width: 72rem) {
+  .page {
+    grid-template-columns: 15rem minmax(0, 1fr);
+    grid-template-areas: "nav main";
+  }
+
+  .toc {
+    display: none;
+  }
+}
+
+@media (max-width: 48rem) {
+  .top {
+    position: static;
+  }
+
+  .page {
+    display: block;
+  }
+
+  .sitenav {
+    position: static;
+    max-height: none;
+    padding: 1rem 0 2rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .top .search {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+
+  .top .search label {
+    flex: 1;
+  }
+
+  .top .search input {
+    width: 100%;
+  }
+
+  h1 {
+    font-size: 1.7rem;
+  }
+}
+
+@media print {
+  .top,
+  .sitenav,
+  .toc,
+  .pager,
+  .source {
+    display: none;
+  }
+
+  .page {
+    display: block;
+  }
+}

@@ -740,32 +740,58 @@ func TestCORSRestartRequired(t *testing.T) {
 	assert.Empty(t, a.Diff(a.Resolved()))
 }
 
-// TestConsoleKey: server.api.console, absent, is on; true is on; false is
-// off. A value that is no YAML bool is refused as every bool key's is, a
-// *SyntaxError naming its line, with the value withheld.
-func TestConsoleKey(t *testing.T) {
-	text := func(v string) string { return head() + "server:\n  api:\n    console: " + v + "\n" }
+// apiSwitch is one of the two bool keys of server.api that are on when
+// absent: server.api.console and server.api.docs. Each is tested by the
+// same bodies, switchKey and switchRestartRequired.
+type apiSwitch struct {
+	key        string               // the key's name under server.api
+	field      func(*Server) **bool // its field
+	on         func(Server) bool    // ConsoleOn or DocsOn
+	otherField func(*Server) **bool // the other switch's field
+	otherOn    func(Server) bool    // the other switch's reading
+}
+
+// consoleField and docsField are the two switches' fields.
+func consoleField(s *Server) **bool { return &s.API.Console }
+func docsField(s *Server) **bool    { return &s.API.Docs }
+
+var (
+	consoleSwitch = apiSwitch{key: "console", field: consoleField, on: Server.ConsoleOn, otherField: docsField, otherOn: Server.DocsOn}
+	docsSwitch    = apiSwitch{key: "docs", field: docsField, on: Server.DocsOn, otherField: consoleField, otherOn: Server.ConsoleOn}
+)
+
+// switchKey: the key, absent, is on; true is on; false is off. A value
+// that is no YAML bool is refused as every bool key's is, a *SyntaxError
+// naming its line, with the value withheld. The other switch is on
+// whatever this one holds.
+func switchKey(t *testing.T, sw apiSwitch) {
+	t.Helper()
+	text := func(v string) string { return head() + "server:\n  api:\n    " + sw.key + ": " + v + "\n" }
 	for v, want := range map[string]bool{"true": true, "false": false, "null": true} {
 		sec := parseOK(t, text(v)).Doc.Server
-		assert.Equal(t, want, sec.ConsoleOn(), v)
+		assert.Equal(t, want, sw.on(sec), v)
 		r := sec.Resolved()
-		require.NotNil(t, r.API.Console, v)
-		assert.Equal(t, want, *r.API.Console, v)
-		assert.Equal(t, want, r.ConsoleOn(), v)
+		require.NotNil(t, *sw.field(&r), v)
+		assert.Equal(t, want, **sw.field(&r), v)
+		assert.Equal(t, want, sw.on(r), v)
+		// The two switches are independent.
+		assert.Nil(t, *sw.otherField(&sec), v)
+		assert.True(t, sw.otherOn(sec), v)
+		assert.True(t, sw.otherOn(r), v)
 	}
 	for _, sec := range []Server{parseOK(t, head()+"server: {}\n").Doc.Server, parseOK(t, head()).Doc.Server, {}} {
-		assert.Nil(t, sec.API.Console)
-		assert.True(t, sec.ConsoleOn())
+		assert.Nil(t, *sw.field(&sec))
+		assert.True(t, sw.on(sec))
 		r := sec.Resolved()
-		require.NotNil(t, r.API.Console)
-		assert.True(t, *r.API.Console)
+		require.NotNil(t, *sw.field(&r))
+		assert.True(t, **sw.field(&r))
 	}
 	// Resolved's pointer is its own.
 	off := parseOK(t, text("false")).Doc.Server
 	r := off.Resolved()
-	require.NotSame(t, off.API.Console, r.API.Console)
-	*r.API.Console = true
-	assert.False(t, *off.API.Console)
+	require.NotSame(t, *sw.field(&off), *sw.field(&r))
+	**sw.field(&r) = true
+	assert.False(t, **sw.field(&off))
 
 	for v, tag := range map[string]string{"1": "!!int `…`", "0": "!!int `…`", `"true"`: "!!str `…`", "maybe-secret": "!!str `…`", "[]": "!!seq", "{}": "!!map"} {
 		_, err := Parse([]byte(text(v)), testOpt)
@@ -776,22 +802,64 @@ func TestConsoleKey(t *testing.T) {
 	}
 }
 
-// TestConsoleRestartRequired: server.api.console is a server key, so a
-// change is restart_required, named by Server.Diff; absent and true are
-// one value.
-func TestConsoleRestartRequired(t *testing.T) {
+// switchRestartRequired: the key is a server key, so a change is
+// restart_required, named by Server.Diff, and it alone; absent and true
+// are one value.
+func switchRestartRequired(t *testing.T, sw apiSwitch) {
+	t.Helper()
 	b := func(v bool) *bool { return &v }
 	var absent, on, off Server
-	on.API.Console, off.API.Console = b(true), b(false)
+	*sw.field(&on), *sw.field(&off) = b(true), b(false)
 	assert.Empty(t, absent.Diff(on))
 	assert.Empty(t, on.Diff(absent))
 	assert.Empty(t, off.Diff(off.Resolved()))
 	for _, c := range [][2]Server{{absent, off}, {off, absent}, {on, off}, {off, on}} {
-		assert.Equal(t, []string{"server.api.console"}, c[0].Diff(c[1]))
+		assert.Equal(t, []string{"server.api." + sw.key}, c[0].Diff(c[1]))
 	}
 	m := map[string]string{}
 	flatten("server", reflect.ValueOf(absent.Resolved()), m)
-	assert.Equal(t, "true", m["server.api.console"])
+	assert.Equal(t, "true", m["server.api."+sw.key])
+}
+
+// TestConsoleKey: server.api.console, absent, is on; true is on; false is
+// off. A value that is no YAML bool is refused as every bool key's is, a
+// *SyntaxError naming its line, with the value withheld.
+func TestConsoleKey(t *testing.T) { switchKey(t, consoleSwitch) }
+
+// TestConsoleRestartRequired: server.api.console is a server key, so a
+// change is restart_required, named by Server.Diff; absent and true are
+// one value.
+func TestConsoleRestartRequired(t *testing.T) { switchRestartRequired(t, consoleSwitch) }
+
+// TestDocsKey: server.api.docs is read as server.api.console is (R-DC12).
+func TestDocsKey(t *testing.T) { switchKey(t, docsSwitch) }
+
+// TestDocsRestartRequired: a change of server.api.docs is restart_required
+// as one of server.api.console is (R-DC12).
+func TestDocsRestartRequired(t *testing.T) { switchRestartRequired(t, docsSwitch) }
+
+// TestSwitchesIndependent: with both keys written, each switch reads its
+// own, and a change of both is named as both.
+func TestSwitchesIndependent(t *testing.T) {
+	text := func(console, docs string) string {
+		return head() + "server:\n  api:\n    console: " + console + "\n    docs: " + docs + "\n"
+	}
+	cases := [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}}
+	secs := make([]Server, 0, len(cases))
+	for _, c := range cases {
+		sec := parseOK(t, text(strconv.FormatBool(c[0]), strconv.FormatBool(c[1]))).Doc.Server
+		assert.Equal(t, c[0], sec.ConsoleOn(), c)
+		assert.Equal(t, c[1], sec.DocsOn(), c)
+		r := sec.Resolved()
+		assert.Equal(t, c[0], r.ConsoleOn(), c)
+		assert.Equal(t, c[1], r.DocsOn(), c)
+		require.NotSame(t, r.API.Console, r.API.Docs)
+		secs = append(secs, sec)
+	}
+	assert.Equal(t, []string{"server.api.docs"}, secs[0].Diff(secs[1]))
+	assert.Equal(t, []string{"server.api.console"}, secs[0].Diff(secs[2]))
+	assert.Equal(t, []string{"server.api.console", "server.api.docs"}, secs[0].Diff(secs[3]))
+	assert.Equal(t, []string{"server.api.console", "server.api.docs"}, secs[1].Diff(secs[2]))
 }
 
 func TestFlattenDereferences(t *testing.T) {
