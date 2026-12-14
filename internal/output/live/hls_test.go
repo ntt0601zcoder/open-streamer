@@ -1267,6 +1267,58 @@ func TestABRTSVariantOwnDuration(t *testing.T) {
 	assert.Empty(t, c.Violations)
 }
 
+// A respawn that beats a rung's keyframe (TestABRRespawn's flake): rung 0,
+// the anchor, stops right after its keyframe at 4 s, rung 1 just before
+// its own, and rung 2 goes on to 6 s, where epoch 2 starts. The segment at
+// 4 s closes without a cut: v0 lists rung 0's one frame, v2 its 2 s, and
+// v1, with no frame there, a gap at the segment's Duration, as the CMAF
+// v1 does. The real entries disagree, so the gap matches one of them and
+// conform finds no violation in either master.
+func TestABRRespawnRungGap(t *testing.T) {
+	var ds []hub.Delivery
+	for _, d := range synthLadder(t, 1, 0, 150) {
+		f := d.Frame
+		if f.Track == 0 && f.PTS > 100*3600 || f.Track == 1 && f.PTS >= 100*3600 {
+			continue
+		}
+		ds = append(ds, d)
+	}
+	ds = append(ds, synthLadder(t, 2, 150*3600, 100)...)
+	h := hub.New(hub.Options{})
+	h.SetAnchor(media.Anchor{Epoch: 1, Start: 0, Wall: t0})
+	h.SetAnchor(media.Anchor{Epoch: 2, Start: 150 * 3600, Wall: t0.Add(6 * time.Second)})
+	p := NewPackager(h, Options{Window: 100, Now: farFuture, ABR: true})
+	handleAll(p, ds)
+	p.End()
+	require.Zero(t, p.Errors())
+	snap := p.Snapshot()
+	require.Len(t, snap.Segments, 5)
+	seg := snap.Segments[2]
+	require.EqualValues(t, 100*3600, seg.Start)
+	require.EqualValues(t, 3600, seg.Duration, "rung 0's one frame")
+	srv := serve(p)
+	for _, dir := range []string{"hls", "cmaf"} {
+		want := map[int]time.Duration{0: 40 * time.Millisecond, 1: 40 * time.Millisecond, 2: 2 * time.Second}
+		for track, d := range want {
+			pl := media3(t, srv, "/live/s/"+dir+"/v"+strconv.Itoa(track)+".m3u8")
+			require.Len(t, pl.Segments, 5)
+			assert.Equal(t, track == 1, pl.Segments[2].Gap, "%s v%d gap", dir, track)
+			assert.Equal(t, d, pl.Segments[2].Duration, "%s v%d EXTINF", dir, track)
+		}
+	}
+
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, master := range []string{"hls/index.m3u8", "cmaf/master.m3u8"} {
+		c, err := conform.ReadHLS(ctx, hs.URL+"/live/s/"+master, conform.ReadOptions{AlignedSequences: true, Once: true})
+		require.NoError(t, err)
+		assert.Equal(t, 1, c.HLSGaps, master)
+		assert.Empty(t, c.Violations, master)
+	}
+}
+
 // Every TS variant shows one TARGETDURATION (RFC 8216 section 6.2.4),
 // whichever is fetched first: rungs 0 and 1 stop right after their
 // keyframe at 4 s while rung 2 goes on for 6 s, past the 2 s target, until

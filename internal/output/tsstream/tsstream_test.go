@@ -250,30 +250,43 @@ func repeat(frames []media.Frame, n int) []media.Frame {
 	return out
 }
 
-// slowSink records the bytes; while paused, Write waits for resume.
+// slowSink records the bytes and counts the writes; while paused, Write
+// waits for resume. Every change is announced on changed, for await.
 type slowSink struct {
-	mu     sync.Mutex
-	buf    bytes.Buffer
-	paused chan struct{}
-	last   time.Time
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	writes  int
+	paused  chan struct{} // closed by resume
+	blocked bool          // a Write is waiting for resume
+	changed chan struct{} // closed and replaced at every change
 }
 
 func (s *slowSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	ch := s.paused
-	s.mu.Unlock()
-	if ch != nil {
+	if ch := s.paused; ch != nil {
+		s.blocked = true
+		s.notify()
+		s.mu.Unlock()
 		<-ch
+		s.mu.Lock()
 	}
-	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.buf.Write(p)
-	s.last = time.Now()
+	s.writes++
+	s.notify()
 	return len(p), nil
 }
 
 func (s *slowSink) SetWriteDeadline(time.Time) error { return nil }
 func (s *slowSink) Flush() error                     { return nil }
+
+// notify wakes every await. Called with s.mu held.
+func (s *slowSink) notify() {
+	if s.changed != nil {
+		close(s.changed)
+	}
+	s.changed = make(chan struct{})
+}
 
 func (s *slowSink) pause() {
 	s.mu.Lock()
@@ -285,14 +298,30 @@ func (s *slowSink) resume() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	close(s.paused)
-	s.paused = nil
+	s.paused, s.blocked = nil, false
 }
 
-// idle reports whether nothing was written for d.
-func (s *slowSink) idle(d time.Duration) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return time.Since(s.last) >= d
+// await waits until cond, called with s.mu held, is true.
+func (s *slowSink) await(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		s.mu.Lock()
+		if cond() {
+			s.mu.Unlock()
+			return
+		}
+		if s.changed == nil {
+			s.changed = make(chan struct{})
+		}
+		ch := s.changed
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-timeout:
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
 }
 
 func (s *slowSink) bytes() []byte {
@@ -306,6 +335,13 @@ func (s *slowSink) bytes() []byte {
 // PAT and PMT before it, the discontinuity indicator on the first packet of
 // every PID, and no audio presented before the keyframe. The bytes read back
 // clean.
+//
+// The test runs in lockstep with the stream, never on wallclock: outside
+// the bursts it waits after every frame until the stream has written all
+// it was delivered, so the hub skips only in the two bursts, and in a burst
+// it fills the queue only once the stream is blocked in the stalled Write.
+// Which frames the stream writes follows from the hub's Delivered counter
+// and the resync rules, so every count is exact.
 func TestStreamResyncAfterLoss(t *testing.T) {
 	frames := repeat(fixtureFrames(t, "h264_aac.ts"), 3)
 	h := hub.New(hub.Options{})
@@ -320,32 +356,84 @@ func TestStreamResyncAfterLoss(t *testing.T) {
 		done <- res{st, err}
 	}()
 	require.Eventually(t, func() bool { return len(h.Stats()) > 0 }, 5*time.Second, time.Millisecond)
+	delivered := func() uint64 { return h.Stats()[0].Delivered }
 
-	next := 0
-	waitIdle := func() {
-		require.Eventually(t, func() bool { return sink.idle(20 * time.Millisecond) }, 5*time.Second, time.Millisecond)
+	var (
+		next      int    // frames written to the hub
+		want      int    // frames the stream writes
+		resumeDue bool   // the next delivery reports lost frames
+		early     bool   // audio before resumePTS is dropped
+		resumePTS int64  // PTS of the keyframe the stream resumed at
+		earlyWant uint64 // audio frames dropped as presented before it
+		resyncs   uint64
+	)
+	// push writes the next frame to the hub and reports whether the stream
+	// writes it: the hub delivered it, and it is not audio presented before
+	// the keyframe the stream resumed at.
+	push := func() bool {
+		f := frames[next]
+		next++
+		before := delivered()
+		h.Write(f)
+		if delivered() == before {
+			return false
+		}
+		switch {
+		case resumeDue:
+			require.True(t, f.Track == 0 && f.Key, "frame %d: the delivery after a loss is a keyframe", next-1)
+			resumeDue, early, resumePTS = false, true, f.PTS
+		case early && f.Track == 1 && f.PTS < resumePTS:
+			earlyWant++
+			return false
+		case f.Track == 1:
+			early = false
+		}
+		want++
+		return true
 	}
-	// paced writes n frames, letting the stream catch up every 16 frames.
+	caughtUp := func() {
+		var n int
+		sink.await(t, "the stream to write its deliveries", func() bool {
+			n = sink.writes
+			return n >= want
+		})
+		require.Equal(t, want, n, "frames written after hub frame %d", next-1)
+	}
+	// The stream writes once one second is buffered; the queue holds it.
+	for next == 0 || frames[next-1].DTS < frames[0].DTS+media.ClockRate {
+		require.True(t, push(), "frame %d delivered while the stream buffers", next-1)
+	}
+	caughtUp()
 	paced := func(n int) {
 		for k := 0; k < n && next < len(frames); k++ {
-			h.Write(frames[next])
-			next++
-			if k%16 == 15 {
-				waitIdle()
-			}
+			push()
+			caughtUp()
 		}
-		waitIdle()
 	}
-	// burst writes n frames while the sink is stalled: far more than the
-	// queue holds.
+	// burst writes n frames, far more than the queue holds, while the
+	// sink is stalled: once the stream is blocked in Write, the queue
+	// fills, and the hub drops the rest.
 	burst := func(n int) {
 		sink.pause()
+		stalled, lost := false, false
 		for k := 0; k < n && next < len(frames); k++ {
-			h.Write(frames[next])
-			next++
+			before := delivered()
+			if push() && !stalled {
+				sink.await(t, "the stream to block in Write", func() bool { return sink.blocked })
+				stalled = true
+			}
+			switch {
+			case delivered() == before:
+				lost = true
+			case lost:
+				require.Fail(t, "a delivery after the loss while the sink is stalled", "frame %d", next-1)
+			}
 		}
+		require.True(t, lost, "the burst overflowed the queue")
 		sink.resume()
-		waitIdle()
+		caughtUp()
+		resumeDue = true
+		resyncs++
 	}
 	paced(150)
 	burst(150)
@@ -365,13 +453,14 @@ func TestStreamResyncAfterLoss(t *testing.T) {
 	assert.Equal(t, EndedClosed, st.Ended)
 	data := sink.bytes()
 
-	groups := checkResyncs(t, data, videoPID, true, []uint16{videoPID, audioPID})
-	assert.GreaterOrEqual(t, groups, 2)
-	assert.Equal(t, uint64(groups), st.Resyncs)
-	assert.Positive(t, st.DroppedEarlyAudio)
+	assert.Equal(t, 2, checkResyncs(t, data, videoPID, true, []uint16{videoPID, audioPID}))
+	assert.Equal(t, resyncs, st.Resyncs)
+	assert.Positive(t, earlyWant, "the fixture has audio presented before the resume keyframes")
+	assert.Equal(t, earlyWant, st.DroppedEarlyAudio)
 	// The hub resumes a skipping subscriber at a keyframe, so the stream's
 	// own wait drops nothing here.
 	assert.Zero(t, st.DroppedBeforeKey)
+	assert.Equal(t, uint64(want), st.Frames)
 
 	c := conformTS(t, data)
 	assert.Empty(t, c.Violations)

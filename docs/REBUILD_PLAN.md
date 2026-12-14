@@ -965,7 +965,7 @@ thousands of execs a second.
 | M5d ([plan](superpowers/plans/2026-11-29-m5d-input-options.md), done) | Input options, as in v1: `program` (one program of a multi-program TS, selected in `pkg/mpegts.Demux` for every TS input: UDP, SRT, HTTP-TS, HLS with TS segments and file, where v1 had UDP only; nothing rewrites a PAT, since every output writes its own: R-D4), `pids` (an allowlist of the selected program's elementary streams), `headers` (HTTP request headers of HLS and HTTP-TS inputs, sent to the input URL's host and port only; their values are write-only secrets, masked as in M5c2a and resolved only against the stored input with the same URL), `timeout_sec` (per input: the start limit, 1 to 300 s in place of 10 s, and a floor under the readers' own budgets). v1's `params` is not brought back: a query secret goes in the URL, which M5c2a already masks | M5a, M5c2a | A two-program TS from ffmpeg 6.1 and 8 and the committed fixture yields the chosen program only, every frame once, over UDP, SRT, HTTP-TS, HLS with TS segments and file, and `pids` keeps only the listed streams of it; an HLS and an HTTP-TS pull whose origin requires an `Authorization` header play, and the header's value appears in no response to any role, config text, log line, metric, status or error, the mask written back keeps it, the mask with another URL is refused, and it never reaches another host; `timeout_sec: 1` fails a silent origin within 2 s (`TestInputOptionsTimeout`: within 3 s of creation, start-up included); an edit of any of the four fields is `live`; with none set every earlier test passes unchanged (R-D1). Proved by `TestInputOptionsProgram`, `TestInputOptionsPIDs`, `TestInputOptionsFFmpeg`, `TestInputOptionsHeaders`, `TestInputOptionsWriteOnly`, `TestInputOptionsNoHeaderLeak`, `TestInputOptionsTimeout` and `TestInputOptionsFrozen`, with the mpegts, ts, spec, ingest, pipeline, config, stream and api suites |
 | M6 (done) | DVR and timeshift ([plan](superpowers/plans/2026-11-29-m6-2-dvr.md), done in M6.2: a stream with `dvr.retention_hours` records its live CMAF output under `dvr.dir`, keeps it for that many hours (and under an optional size cap) by the limits it was recorded under, and plays it back on the media listener under `/dvr/<stream>/` over HLS fMP4 and DASH, delayed, as a rolling window up to 2 h and as closed ranges up to 6 h, across failover, ladders, rebuilds and restarts; the API reports the recorded ranges and the gaps between them), a VOD library ([plan](superpowers/plans/2026-11-29-m6-1-vod.md), done in M6.1) as in v1 (named mounts of host directories in the config file; the API lists, uploads, deletes and serves their files raw; an input written `<vod_name>://<path in the VOD>` (e.g. `movies://clips/a.mp4`, where `net/url` reads `clips` as the host: the path in the VOD is host and path joined) that cannot escape its mount, which becomes the only file input: the bare path and `file://` forms accepted today are refused, with an error that names the VOD mounts; a VOD name may not be an input scheme (`rtmp`, `rtmps`, `rtsp`, `rtsps`, `srt`, `udp`, `http`, `https`, `copy`, `file`, …), so the two never read alike; a VOD input always loops and has no option for it (no `loop` query, no field), as decided with the user on 2026-11-27; MP4, MOV and M4V read with mp4ff as well as TS, always looped), auto-publish by template over RTMP/RTMPS, SRT (a shared SRT ingest listener routed by stream ID, e.g. `publish:<path>`) and RTSP (ANNOUNCE/RECORD on the RTSP server, which today only plays), templates ([plan](superpowers/plans/2026-12-01-m6-5-templates-autopublish.md), done in M6.5: a stream names a template and inherits every unit it does not write (X13); a publisher to `<prefix>/<name>` over RTMP, RTMPS, SRT, RTSP or RTSPS makes a runtime stream named by the whole path, which lives in memory and ends 30 s after its publisher left; a stream's `publish://` input reads the publisher of its name; publish tokens and publish sessions on M6.4's service), play sessions and tokens ([plan](superpowers/plans/2026-11-29-m6-4-sessions.md), done in M6.4: every viewer of every output a session record the API lists and kicks, counts per stream and output, a signed, expiring play token per stream on every output, and a `token` role that only mints), webhooks ([plan](superpowers/plans/2026-11-29-m6-3-webhooks.md), done: HTTP, and local file as in v1: each event appended as one JSON line to an absolute path inside a configured root directory) | M5a | Feature tests; DVR playback passes `osconform` (M6.2: rolling, delayed and range playback, across a failover, a ladder, a rebuild and a restart, `TestDVR*`); webhooks: every declared event reaches an HTTP and a file target as version-1 JSON, while a receiver that holds every request keeps no API call or playlist waiting at all and adds at most 2 s to the stop, nothing secret appears outside the config text, and a file target never writes outside the root the server started with; sessions: a player of each output is listed within 2 s, a kick ends it on every output, and a stream with `play_auth` refuses every bad token and plays a good one on every output, with no token text in any log, metric or response but the mint's (M6.4's R-SE1); templates and auto-publish: R-TP1's ten points, every off value of X13 round-trips, every protocol publishes to a prefix and plays back within 10 s, refusals leave no trace, a rebuild keeps the publishers connected (M6.5) |
 | M6b ([plan](superpowers/plans/2026-12-07-m6b-console.md), done) | Console: a web UI for v2, written from scratch against the v2 API in `open-streamer-console` (branch `v2`; not a port of v1's console), whose pinned release is committed under `internal/console/site/` and embedded in `openstreamer` with `go:embed`, served at `/console/` on the API listener (no nginx, no separate container); `osconsole`, its standalone server; `server.api.cors`; `GET /api/v1/me`, `/api/v1/status` and the `/api/v1/events` feed (`internal/eventfeed`) | M5a, M6 | R-CN1's ten points: an editor does every job from the console alone, a viewer only reads and a `token` user only mints; `osconsole` works against a server whose CORS lists it; the slate shows the server and the user; no secret in the browser's storage, the page URL, our console messages, the DOM after a mint, a `<video src>`, or a server log, metric, error, status or event; `xxxxx` written back keeps every secret; `go build ./cmd/openstreamer` with no Node; axe and the keyboard on every page; both smoke suites green; with `server.api.cors` absent every API response is as before. Proved by the console's e2e suite and `TestConsoleSmoke` with the console, eventfeed, api, config, server and osconsolesync suites; see "M6b, the console" below |
-| M6r ([plan](superpowers/plans/2026-12-08-m6r-release-flow.md)) | The release flow of both repos: a pull request from `main` into a protected `release` branch, merged with the Merge button, makes CI cut a GitHub pre-release of the version in the tree (the server's new `VERSION` file, the console's `package.json`), tagged on that merge commit, with every platform's archive and `SHA256SUMS`; the user promotes it in the Releases page. Every guard is a POSIX `sh` script under `scripts/release/` (`plan.sh`, `publish.sh` and their helpers byte-identical in the two repos), with tests that publish nothing; the server's tests run in `internal/release` | M6b | R-RL1's five points: the console's `release` branch protected by its ruleset; a merge into it publishes a pre-release with its assets and `SHA256SUMS`, and nothing when a guard refuses; the console's `v2.0.0` cut by the flow and promoted, its sha256 pinned in `console.lock`, immutable releases on in the console; the server's flow merged into `rebuild` with green CI (`VERSION`, the scripts and their tests, the three workflows, `vet`'s compile of every platform); every guard tested without publishing, and each README says how to release. The server's own first release follows PR #53's merge of v2 into `main`, after M6r and M6c and before M7: Tasks 16 and 17 cut its `v2.0.0` pre-release, which M7 soaks, and Task 18 promotes it (the user's decision of 2026-12-13) |
+| M6r ([plan](superpowers/plans/2026-12-08-m6r-release-flow.md), done) | The release flow of both repos: a pull request from `main` into a protected `release` branch, merged with the Merge button, makes CI cut a GitHub pre-release of the version in the tree (the server's new `VERSION` file, the console's `package.json`), tagged on that merge commit, with every platform's archive and `SHA256SUMS`; the user promotes it in the Releases page. Every guard is a POSIX `sh` script under `scripts/release/` (`plan.sh`, `publish.sh` and their helpers byte-identical in the two repos), with tests that publish nothing; the server's tests run in `internal/release` | M6b | R-RL1's five points: the console's `release` branch protected by its ruleset; a merge into it publishes a pre-release with its assets and `SHA256SUMS`, and nothing when a guard refuses; the console's `v2.0.0` cut by the flow and promoted, its sha256 pinned in `console.lock`, immutable releases on in the console; the server's flow merged into `rebuild` with green CI (`VERSION`, the scripts and their tests, the three workflows, `vet`'s compile of every platform); every guard tested without publishing, and each README says how to release. The server's own first release follows PR #53's merge of v2 into `main`, after M6r and M6c and before M7: Tasks 16 and 17 cut its `v2.0.0` pre-release, which M7 soaks, and Task 18 promotes it (the user's decision of 2026-12-13) |
 | M6t ([plan](superpowers/plans/2026-12-07-m6t-e2e-refactor.md), done) | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is). Proved by `e2etool audit` (`tools/e2etool` at commit 69381be, removed after the proof: at ba6b081 every unit token-identical to the base, the inventory of 180 Tests (`TestMain` and one benchmark included), 220 subtests and 17435 assertion calls identical; the final review's fixes then renamed one helper type, moved three helpers, merged two pairs of identical helpers and relabelled two failure messages (b5dc585, f1fdcd4, 04c42b7), which the same audit reports as those 21 differences only, with 17433 assertion calls: the two `require.NoError` of the merged `clockStepsData`), the coverage of the packages e2e exercises (no stable block lost; 73.5 % in both base runs → 73.5 % and 73.6 % in the two head runs), the e2e package's time (688.6 s and 700.3 s → 702.7 s and 703.0 s, within 1.10 × the larger base), and `TestNamingNoMilestoneIdentifiers`, `TestNamingRefsExist` and `TestNamingFiles`. The first head run failed `TestAutopublishProtocols` and `TestTranscodeMatrix/t120/slow-consumer`, which passed alone and in the second head run; `TestAutopublishProtocols` is a flake of the base (2 of 8 runs failed at the base in the final review; in the backlog) |
 | M6c ([plan](superpowers/plans/2026-12-07-m6c-docs.md), done) | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Every config key, API route, metric, event, input scheme and query option, output, CLI flag and subcommand, and package is documented and checked against the code by a test that compares two sets, so a missing or a stale entry fails CI; the site builds with no network; `openstreamer` serves it at `/docs/` on its API listeners (no login, no version string, `server.api.docs: false` turns it off), and `docs.yml` publishes the same pages to GitHub Pages for `dev` and for every promoted release, from `promoted.yml`'s job `docs`, while F12 refuses a release without its notes page; `make build` needs Go alone. Proved by the tests of package `docs` (`TestConfigKeysDocumented`, `TestEveryRouteDocumented`, `TestAPIReferenceUpToDate`, `TestMetricsDocumented`, `TestEventsDocumented`, `TestInputSchemesDocumented`, `TestInputQueryOptionsDocumented`, `TestOutputsDocumented`, `TestFlagsDocumented`, `TestSubcommandsDocumented`, `TestEveryPackageListed`, `TestConfigExamplesValid`, the lint of `lint_test.go`, `TestDocsWorkflow`, `TestPromotedRunsDocs`, `TestReleasePages`, `TestReleaseChecksNeedNotes` and `TestNoStubs`), of `internal/docsite` (`TestBuildTheDocs`, `TestBuildNoRemoteResources`, `TestBuildModesSameContent`, `TestBuildVersionMenu`, `TestHandlerServed`, `TestSiteJSSafe`), of `pkg/markdown` (`TestRawHTMLEscaped`, `TestUnsupported`, `TestRenderLinear`), `internal/server`'s `TestServerDocs*` and `TestAPIHandlerNoBypass`, `internal/transcode/wire`'s `TestWireDocMatches`, M6r's retargeted `internal/release` tests and `plan.test.sh`'s rows `no-notes`, `pr-no-notes` and `rehearse-no-notes`, CI's `docs-offline` and `build-no-node` jobs, and a check of both modes in a headless browser (Task 22 Step 4); see "M6c, the documentation site" below |
 | M7 | Cutover | M1–M6c, M6r | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run the server's `v2.0.0` pre-release, cut by the release flow once PR #53 has merged v2 into `main` (M6r plan, Tasks 16 and 17), for 7 days with no S1 or S2 finding; then it is promoted (M6r plan, Task 18) |
@@ -3578,6 +3578,29 @@ Items accepted for later, not yet placed in a milestone:
   `TestShotsFromAudioOnlyChild`'s respawn row (M4c, `internal/transcode`)
   compares two paced runs, so it is a flake risk under load; it has not failed
   yet.
+- ~~**`TestStreamResyncAfterLoss` flake** (`internal/output/tsstream`, from
+  M3b3): under load it now and then found one resync where it expects at
+  least two ("1 is not greater than or equal to 2", once 0, sometimes with
+  `DroppedEarlyAudio` 0); it passed alone.~~ (Done on
+  `fix/flake-resync-after-loss`: a test defect, not a product one, and not
+  from the PCR-only resume of `fix/pcr-audio-only`. The test paced its
+  writes by waiting until the sink had written nothing for 20 ms of
+  wallclock, which is not "the stream has caught up": before the first write
+  the sink counted as idle at once, and a stream goroutine descheduled for
+  more than 20 ms looked idle too. With a temporary marker (not committed),
+  every failing run showed the stream making no progress across the paced
+  stretch between the two bursts (no byte written from the first burst to
+  the second, or none at all before the end), so the hub stayed in skip mode
+  and reported both bursts as one `Lost`, or none before `Close`; passing
+  runs wrote between the bursts. The test now runs in lockstep: after every
+  frame outside a burst it waits until the sink has written all the stream
+  was delivered (the hub's `Delivered` counter and the resync rules give
+  the exact count), and a burst fills the queue only once the stream is
+  blocked in the stalled `Write`; it asserts exactly two resyncs and the
+  exact frame and early-audio counts. Under a whole-tree `-race` run plus
+  10 CPU burners on 8 cores, alternated runs failed 11 of 100 before and 0
+  of 100 after, with 60 of 60 more after under the `-race` load alone and
+  40 of 40 on go1.26.12.)
 - ~~**`TestAutopublishProtocols` flake** (`internal/e2e`, from M6.5): one
   RTSP row (cams-rtmp, cams-rtmps or cams-rtsp-udp) fails `probeAV`: ffmpeg
   6.1's ffprobe reports "Invalid data found when processing input" 0.8 to
@@ -3606,6 +3629,81 @@ Items accepted for later, not yet placed in a milestone:
   `make test-ci-peers`' container, all `-race -shuffle=off`, for about
   0.7 s more per run. `TestTranscodeMatrix/t120/slow-consumer`'s
   failure is another matter, not looked at here.)
+- ~~**`TestABRRespawn` flake** (`internal/e2e`, from M4b): failed once in
+  CI (PR #55, -race) with conform's `gap-duration` on hls-ts:
+  `gap-1-1.ts` EXTINF 3600 ticks against `2-1.ts`'s 14400 (1 missing
+  part).~~ (Done on `fix/flake-abr-respawn`: a test-side defect, in
+  conform's rule and the test's completeness check, not a packager one.
+  The kill lands right after rung 0's keyframe at K reaches the hub; the
+  other encoders run on their own threads, so on a loaded runner a rung
+  whose keyframe at K the kill beat has no frame in epoch 1's last
+  segment, which closes uncut at the epoch change. R-B8 lists a gap for
+  it, at the segment's Duration (rung 0's one frame), while each real
+  entry lists its own media's span (R-B4: rung 0 3600 ticks, the copy
+  rung up to 2 s; see "the respawn segment can raise TARGETDURATION").
+  `gap-duration` compared the gap with every real entry within a frame,
+  which no EXTINF can meet when they disagree; RFC 8216bis section 6.2.1
+  asks only that gap durations add up to the absent media's, and section
+  4.4.3.2 that clients not assume same-number segments match, so the gap
+  matching one of them is right. The rule now asks that only when the
+  real entries disagree (still every one when some EXTINF is within
+  tolerance of all, and other gaps always), proved by
+  `TestGapDurationUncutSegment` and `TestABRRespawnRungGap` (live), both
+  failing before with the CI message. The gap variant's TS also lacks
+  that segment's audio, which `assertCompleteABR` expected in every
+  hls-ts variant: `TestABRRespawn` now allows a gap only there (epoch 1's
+  last segment, never rung 0) and expects that audio missing from that
+  variant only. Reproduced with the bundled transcoder pinned to 2 CPUs
+  beside 3 busy loops: 5 of 20 failed, each with a rung at 50 epoch-1
+  frames (its keyframe at K missing), the 15 passes all at 51; 0 of 25
+  failed on 8 CPUs beside 8 busy loops. After the fix, under the 2-CPU
+  load: 82 of 82 passed (12, 40, then 30 on the final code), 21 of them
+  with the gaps that failed before.)
+- ~~**`TestRTSPPlaySlowConsumer` flake** (`internal/e2e`): failed in CI (PR
+  #55's coverage job, `-race -cover`) and once locally under load with
+  "video 0 key" (expected false, actual true) in `resumesAtKeys`.~~ (Done
+  on `fix/flake-rtsp-slow-consumer`: a test defect, not a product one.
+  `resumesAtKeys` aligned the throttled player's capture to the hub's
+  frames by their last video frames, assuming the player read to the
+  hub's end. It need not: the slow proxy's 4 KiB receive buffer keeps the
+  player slower than the stream after its 4 s pause too (about 18 to
+  37 KB/s relayed against the stream's 48), so it skips again and again,
+  and when the subscriber is still skipping at the hub's last keyframe
+  (its skip began after it, or the send of that keyframe failed too) it
+  is still skipping when the hub closes and never gets the rest (the
+  hub's documented skip mode; no delivery carries that loss). The capture then
+  ended early (22 and 13 hub video frames in the two failures), the
+  alignment was off by as many frames, and the player's first keyframe
+  was compared with a hub P-frame. Reproduced without load (2 of 9
+  `-race` runs); with skip and close markers in `internal/hub` (a scratch
+  change, not committed) for six of them, the one failure had the
+  player's subscriber closed while skipping (41 frames lost) and the five
+  passes did not, and, aligned at the start, every resume in both failing
+  captures was a keyframe. `resumesAtKeys` now aligns at the
+  session's start keyframe, the one hub keyframe under whose DTS every
+  captured video and audio frame is a hub frame (exactly one is required);
+  replayed on the nine captures, the old helper failed the two failing
+  ones and the new one passed all nine with the same gap counts, and it
+  still fails a capture edited to resume on a P-frame. Under load (other
+  jobs plus a looping `go test -race` of `pkg/...`, `internal/pipeline/...`
+  and `internal/timeline/...`, load average 7 to 22), all `-race`: 32 of
+  32 with the markers, 6 of them with the subscriber still skipping at the
+  close, then 32 of 32 on the committed code (1 to 5 gaps a run); 10 of 10
+  in osv2-ci-peers:m4a. Review round 1: aligning at the start dropped the
+  old helper's implicit check that the player keeps receiving to near the
+  end (a scratch hub mutant that drops a subscriber's deliveries 50 after
+  its first resume passed, 151 of 450 video frames read). `resumesAtKeys`
+  now shares `tsOffset` with the TS readers (DTS compared only for TS, key
+  flags always, so a GOP-multiple offset no longer fits) and, like
+  `tsResumes`, requires the player's last video frame in the hub's last
+  two GOPs (`requireNearEnd`); the mutant then fails 2 of 2, and the
+  mutants that resume on a P-frame or start a session on one still fail.
+  Its margin: a scratch 2 s relay stall 15.5 s in (not committed) left
+  the last frame at hub video 436 to 438 of 450 (bound 400) in 4 of 4.
+  All `-race`: 32 of 32 under the loop above (load average 2 to 6, no
+  end loss), then 32 of 32 with ten CPU burners added (load average up to
+  20, mean 14), 6 of them with the tail lost (last frame 420 to 444) and
+  1 to 5 gaps a run; 10 of 10 in osv2-ci-peers:m4a.)
 - ~~**`TestFailoverSearchSkipsRunningProbe` flake** (internal/pipeline, from
   M2a): about 1–2 % under parallel race load (7 of 320), before and after the
   arm fix; `stepTo` (failback_test.go) syncs with `Run` only by waiting for
