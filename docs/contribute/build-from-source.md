@@ -26,8 +26,8 @@ git clone https://github.com/ntt0601zcoder/open-streamer.git
 cd open-streamer
 ```
 
-The v2 server is on the branch `rebuild` until its first release.
-Run `git checkout rebuild` to work on it.
+v2 is developed on the branch `main`, which the clone checks out.
+To build a release instead, run `git checkout <version>` with its tag, such as `v2.0.0`.
 
 ### Build the server
 

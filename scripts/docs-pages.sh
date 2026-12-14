@@ -2,14 +2,14 @@
 # docs-pages (M6c, R-DC7): builds the documentation site that GitHub Pages
 # publishes, into OUT, which must be absent or empty.
 #
-#   GH_REPO=owner/name [DOCS_DEV_BRANCH=rebuild] [DOCS_TAG=vX.Y.Z] sh scripts/docs-pages.sh OUT
+#   GH_REPO=owner/name [DOCS_DEV_BRANCH=main] [DOCS_TAG=vX.Y.Z] sh scripts/docs-pages.sh OUT
 #
 # OUT gets:
 #   - <tag>/ for each promoted release (gh's release list: no draft, no
 #     pre-release) whose tag is vMAJOR.MINOR.PATCH with an optional
 #     pre-release and whose tree holds cmd/osdocs/main.go (v1's releases
 #     have none), built from a worktree detached at refs/tags/<tag>;
-#   - dev/, the head of origin/$DOCS_DEV_BRANCH (default rebuild), built
+#   - dev/, the head of origin/$DOCS_DEV_BRANCH (default main), built
 #     from a worktree too: in a run that Promoted calls, the checked-out
 #     commit is the tag, not the branch;
 #   - latest/, a copy of the release that GitHub calls Latest, when it was
@@ -44,7 +44,7 @@ is_tag() {
 
 [ $# -eq 1 ] && [ -n "$1" ] || fail "usage: sh scripts/docs-pages.sh OUT"
 [ -n "${GH_REPO:-}" ] || fail "GH_REPO is required (owner/name)"
-DOCS_DEV_BRANCH=${DOCS_DEV_BRANCH:-rebuild}
+DOCS_DEV_BRANCH=${DOCS_DEV_BRANCH:-main}
 DOCS_TAG=${DOCS_TAG:-}
 if [ -n "$DOCS_TAG" ] && ! is_tag "$DOCS_TAG"; then
 	fail "DOCS_TAG is not a release tag, vMAJOR.MINOR.PATCH"

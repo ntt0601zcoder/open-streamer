@@ -234,7 +234,7 @@ func quotes(msg, q string, whole bool) bool {
 func TestReleasingSteps(t *testing.T) {
 	text := flat(releasing(t))
 	steps := []string{
-		"Open a pull request into `main` that does three things. 1. Edit the file `VERSION`",
+		"From a branch such as `bump-<version>`, open a pull request into `main` that does three things. 1. Edit the file `VERSION`",
 		"make console-sync VERSION=vA.B.C SHA256=",
 		"Open a pull request from `main` into `release`, titled `Release vX.Y.Z`",
 		`Merge the pull request with "Create a merge commit"`,
@@ -306,7 +306,7 @@ func TestReleasingNamesJobs(t *testing.T) {
 	for f, pair := range map[string][2]string{
 		"release-gate.yml": {"sh scripts/release/plan.sh --pr", "`release-gate`, which is `plan.sh --pr`"},
 		// F12 refuses a rehearsal of a version whose notes page is missing, so the page dispatches it on main
-		// once the bump has merged, or on a branch off rebuild that holds the bump.
+		// once the bump has merged, or on the bump's own branch before it merges.
 		"release.yml": {"workflow_dispatch:", "gh workflow run release.yml --ref main"},
 	} {
 		if !strings.Contains(readText(t, workflowsDir+"/"+f), pair[0]) || !strings.Contains(text, pair[1]) {

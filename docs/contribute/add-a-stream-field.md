@@ -52,7 +52,7 @@ A new top-level field is a unit of its own:
 1. Add it to `spec.Template` in `internal/spec/template.go`, and to both `Template.units` and `Template.withUnits`. `Template.Redacted` is built on the two, so a unit left out of either comes back unmasked.
 2. Take it from the template in `Resolve`, in `internal/spec/resolve.go`, when the stream leaves it out.
 3. Add its row to `resolveUnits` in `internal/spec/resolve_test.go`, with a value unlike the one `tmplFull` writes.
-4. Add it to X13, the inheritance ruling in the [cross-milestone rulings](https://github.com/ntt0601zcoder/open-streamer/blob/rebuild/docs/superpowers/plans/2026-11-29-m6-cross-rulings.md), with its off value.
+4. Add it to X13, the inheritance ruling in the [cross-milestone rulings](https://github.com/ntt0601zcoder/open-streamer/blob/main/docs/superpowers/plans/2026-11-29-m6-cross-rulings.md), with its off value.
 
 A field that must not be inherited, as `name`, `disabled` and `template` are not, goes in the `own` list of `TestResolveCoversEveryField` instead, with a comment that says why.
 

@@ -1137,7 +1137,7 @@ func TestBuildEditLinks(t *testing.T) {
 	for _, opt := range []Options{embedded(), pages("dev")} {
 		site := build(t, src, opt)
 		require.Equal(t, []string{DefaultEditURL + "how-to/x.md"}, edit(site, "how-to/x/index.html"))
-		require.Equal(t, "https://github.com/ntt0601zcoder/open-streamer/edit/rebuild/docs/how-to/_index.md", edit(site, "how-to/index.html")[0])
+		require.Equal(t, "https://github.com/ntt0601zcoder/open-streamer/edit/main/docs/how-to/_index.md", edit(site, "how-to/index.html")[0])
 		require.Equal(t, []string{DefaultEditURL + "index.md"}, edit(site, "index.html"))
 		require.Equal(t, []string{DefaultEditURL + "releases/v2.0.0.md"}, edit(site, "releases/v2.0.0/index.html"))
 		// The front matter's address wins.
@@ -1200,7 +1200,7 @@ func TestPolicies(t *testing.T) {
 	require.Equal(t, CSP, MetaCSP+"; frame-ancestors 'none'")
 	require.Equal(t, "/docs/", EmbeddedRoot)
 	require.Equal(t, "https://ntt0601zcoder.github.io/open-streamer/", DefaultPagesURL)
-	require.Equal(t, "https://github.com/ntt0601zcoder/open-streamer/edit/rebuild/docs/", DefaultEditURL)
+	require.Equal(t, "https://github.com/ntt0601zcoder/open-streamer/edit/main/docs/", DefaultEditURL)
 	require.Equal(t, Mode("embedded"), ModeEmbedded)
 	require.Equal(t, Mode("pages"), ModePages)
 	require.Equal(t, 16<<20, MaxSize)

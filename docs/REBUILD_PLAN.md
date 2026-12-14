@@ -3190,17 +3190,17 @@ Out of M6c:
 | A server release workflow | M6r's; M6c added only the `docs` job and F12 |
 | Diagrams beyond static SVG files | Backlog (R-DC1's cost) |
 | Removing v1's `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md` and `api/` from `main` | M7 |
-| Edit links on `main` instead of `rebuild` (`docsite.DefaultEditURL`, `apiref`) | M7 |
+| Edit links on `main` instead of `rebuild` (`docsite.DefaultEditURL`, `apiref`) | Done before v2.0.0, with the default-branch switch (Hand-over to M7) |
 | A server-side refusal of a secret that is exactly a documented placeholder | Backlog (`TestSecretPlaceholdersRefused` names the gap) |
-| Citing the console repo's `main` instead of `v2` | Once the console's PR #2 is merged |
+| Citing the console repo's `main` instead of `v2` | Done: the console's PR #2 merged on 2026-12-07, and the docs link its `main` |
 
 Hand-over to M7 (the M6c plan's "Hand-over: M7" has the details):
 
-- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`.
+- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`. *Done in the tree before v2.0.0 (with `scripts/docs-pages.sh`'s default, the pages and `CLAUDE.md`; README needed no change); `ci.yml` still names `rebuild` until the branch is deleted, and the environment's policy is still the user's stop point.*
 - **The Pages settings.** If Task 10 Step 4's settings (Pages from GitHub Actions, the policies for `rebuild` and the tags `v*`) and Step 5's push trigger are still open, they are preconditions of the first promotion that should publish docs.
 - **v1's files.** M7's merge removes `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json`.
-- **The first release.** `VERSION` is already `v2.0.0`, so its bump pull request only renames `docs/releases/unreleased.md` to `docs/releases/v2.0.0.md`. It merges into `main` after PR #53 and before M6r's first rehearsal (its Task 16 Step 5): F12 refuses that rehearsal, `release-gate` and the release without the page. Its promotion runs `promoted.yml`'s job `docs`, which publishes the first versioned docs and `latest/`.
-- **The console repo's branch.** Once its PR #2 is merged, the docs' console links and the console page's source citation move from branch `v2` to `main`.
+- **The first release.** `VERSION` is already `v2.0.0`, so its bump pull request only renames `docs/releases/unreleased.md` to `docs/releases/v2.0.0.md`. It merges into `main` after PR #53 and before M6r's first rehearsal (its Task 16 Step 5): F12 refuses that rehearsal, `release-gate` and the release without the page. Its promotion runs `promoted.yml`'s job `docs`, which publishes the first versioned docs and `latest/`. *The rename is made, dated 2026-12-14, in the pull request that also switches the default branch.*
+- **The console repo's branch.** Once its PR #2 is merged, the docs' console links and the console page's source citation move from branch `v2` to `main`. *Done: every link to the console repo's files names `main`.*
 - **The soak.** The soak plan reads `/docs/` once an hour for 7 days; the built site's memory stays constant after the first build.
 
 M2 is split in three parts:

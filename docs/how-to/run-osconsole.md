@@ -202,4 +202,4 @@ Give both flags, or neither. The two files must hold a PEM certificate and its p
 - [Use the console](use-the-console.md) walks through signing in and the console's pages.
 - [The console](../concepts/console.md) explains the embedded and the standalone console.
 - [Allow another origin](allow-another-origin.md) covers `server.api.cors`.
-- The [console repository's README](https://github.com/ntt0601zcoder/open-streamer-console/blob/v2/README.md) and its [security notes](https://github.com/ntt0601zcoder/open-streamer-console/blob/v2/SECURITY.md).
+- The [console repository's README](https://github.com/ntt0601zcoder/open-streamer-console/blob/main/README.md) and its [security notes](https://github.com/ntt0601zcoder/open-streamer-console/blob/main/SECURITY.md).
