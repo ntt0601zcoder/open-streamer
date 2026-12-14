@@ -1,0 +1,25 @@
+name: Release gate
+
+# Required on pull requests into release. It judges the pull request's test
+# merge commit with the checks the release run repeats after the merge.
+
+on:
+  pull_request:
+    branches: [release]
+
+permissions:
+  contents: read
+
+jobs:
+  release-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          RELEASE_PR_HEAD_REF: ${{ github.head_ref }}
+          RELEASE_PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: sh scripts/release/plan.sh --pr

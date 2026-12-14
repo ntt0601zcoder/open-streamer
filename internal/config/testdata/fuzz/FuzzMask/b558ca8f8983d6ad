@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("version: 1\nusers:\n  - name: ops\n    role: editor\n    password: \"pbkdf2-sha256$1000$MDEyMzQ1Njc4OWFiY2RlZg$BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"\n\nstreams:\n  - name: cam\n    inputs:\n      - url: \"srt:?mode=caller&passphrase=S3CRwcHBwcHB3Tzz\"\n")
+uint16(216)
+byte('%')
+byte('\x1c')

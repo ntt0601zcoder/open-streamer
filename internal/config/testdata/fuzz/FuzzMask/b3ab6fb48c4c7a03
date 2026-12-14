@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("000000: [{url: rtsp:000000000/0}]")
+uint16(224)
+byte('\x03')
+byte('\x0e')

@@ -1,0 +1,36 @@
+This is github.com/datarhei/gosrt at upstream tag v0.13.0, vendored with one
+patch. The root go.mod uses it through
+replace github.com/datarhei/gosrt => ./third_party/gosrt.
+
+Patch
+-----
+The patch changes one function, srtConn.pop in connection.go; the lines are
+marked "open-streamer". v0.13.0 encrypts a data packet's buffered payload in
+place on its first send. On a retransmission it resends that ciphertext but
+stamps the header with the current key's even/odd flag. After a key refresh,
+a packet lost before the refresh and retransmitted after it is therefore
+decrypted by the receiver under the wrong key, or under a key that has since
+been regenerated, and arrives as 1316 bytes of noise. This happens with any
+receiver, gosrt or libsrt.
+
+The patched pop encrypts every send of a data packet, retransmissions
+included, under the current key, which is also the key its header names.
+After the send it copies the buffered payload back to clear text from a
+stack array. open-streamer's regression test is
+TestSRTRetransmitAcrossKeyRefresh in internal/output/srtout.
+
+Left out of the copy
+--------------------
+.github, Dockerfile and .dockerignore. Everything else is as published,
+including the tests. make fmt does not touch this directory.
+
+The module's own tests run in CI and from make test-gosrt. They run without
+-race, because upstream's TestEncryptionRetransmit has a data race in the
+test itself: it swaps the connection's onSend hook while the connection's
+ticker goroutine reads it.
+
+Rule
+----
+Return to upstream once a gosrt release fixes retransmission across a key
+refresh. To do that, drop the replace directive, require that release, run
+go mod tidy, and delete this directory.

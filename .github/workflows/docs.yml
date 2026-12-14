@@ -1,0 +1,70 @@
+name: Docs
+
+# Publishes the documentation site to GitHub Pages (M6c, R-DC7). The build
+# job runs scripts/docs-pages.sh, which builds every promoted release whose
+# tag holds cmd/osdocs, the development branch's head as dev, and latest,
+# into one artifact; deploy publishes it.
+#
+# Promoted (promoted.yml) calls this workflow with the tag the user has
+# promoted; a push to the development branch (DOCS_DEV_BRANCH) refreshes
+# dev; a dispatch publishes the same site again. There is no tag trigger,
+# so a candidate release is never published as docs. Every run
+# rebuilds every version, so the last run to finish publishes the whole
+# site. This workflow reads releases and writes Pages: it never creates,
+# edits or deletes a release.
+#
+# A failed deploy is re-run with a new dispatch (Promoted's with the tag, or
+# this workflow's for dev), never with "Re-run failed jobs": deploy-pages
+# then finds the first attempt's artifact too and fails.
+
+on:
+  push:
+    branches: [rebuild]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # The whole history and every tag: each release is built from a
+      # worktree of its tag, and dev from origin's development branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DOCS_TAG: ${{ inputs.tag }}
+          DOCS_DEV_BRANCH: rebuild
+        run: sh scripts/docs-pages.sh _site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: github-pages
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

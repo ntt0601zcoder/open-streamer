@@ -1,0 +1,15 @@
+---
+title: Contribute
+description: Build, test and change the code, and write these pages.
+type: landing
+weight: 60
+audience: [developers]
+---
+
+These pages are for people who change Open Streamer or its documentation.
+
+- [Build from source](build-from-source.md)
+- [Testing and CI](testing-and-ci.md)
+- [Code conventions](code-conventions.md)
+- [Write the docs](write-docs.md)
+- [Style guide](style-guide.md)
