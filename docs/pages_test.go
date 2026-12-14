@@ -353,7 +353,7 @@ func pagesEdit(t *testing.T, text string, edits ...string) string {
 
 // TestDocsWorkflow: ../.github/workflows/docs.yml. on's keys are a subset of {push, workflow_dispatch, workflow_call}
 // and hold workflow_dispatch and workflow_call; workflow_call.inputs is exactly {tag: {required: true, type: string}};
-// push, when present, is exactly {branches: [B]} (no tags, no paths); top permissions exactly
+// push, when present, is exactly {branches: [B]} (no tags, no paths), and the committed file has it; top permissions exactly
 // {contents: read, pages: write, id-token: write}; no job has a permissions key; concurrency exactly
 // {group: pages, cancel-in-progress: false}; jobs exactly build and deploy; deploy needs build and has environment
 // github-pages; the checkout has fetch-depth 0 and persist-credentials false; no run string holds "${{"; the
@@ -369,6 +369,16 @@ func TestDocsWorkflow(t *testing.T) {
 	}
 	for _, p := range pagesWorkflowProblems(text) {
 		t.Errorf("docs.yml: %s", p)
+	}
+	// The rule lets a fixture drop push; the committed file must keep it
+	// (Task 10 Step 5): the rule above already ties its one branch to
+	// DOCS_DEV_BRANCH.
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("docs.yml: decode: %v", err)
+	}
+	if _, ok := pagesMap(doc["on"])["push"]; !ok {
+		t.Error("docs.yml: on has no push: dev is published on a push to the development branch (R-DC7)")
 	}
 	if t.Failed() {
 		return
