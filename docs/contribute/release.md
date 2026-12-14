@@ -29,7 +29,7 @@ There are no release candidates such as `-rc.1`: a bad candidate is withdrawn, a
 
 ### Bump the version
 
-Open a pull request into `main`, from a branch such as `bump-<version>`, that does three things.
+From a branch such as `bump-<version>`, open a pull request into `main` that does three things.
 
 1. Edit the file `VERSION`. It holds one line, such as `v2.0.1`.
 2. Rename the notes after the version, and start a new page for the next changes:

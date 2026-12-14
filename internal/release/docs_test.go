@@ -234,7 +234,7 @@ func quotes(msg, q string, whole bool) bool {
 func TestReleasingSteps(t *testing.T) {
 	text := flat(releasing(t))
 	steps := []string{
-		"Open a pull request into `main` that does three things. 1. Edit the file `VERSION`",
+		"From a branch such as `bump-<version>`, open a pull request into `main` that does three things. 1. Edit the file `VERSION`",
 		"make console-sync VERSION=vA.B.C SHA256=",
 		"Open a pull request from `main` into `release`, titled `Release vX.Y.Z`",
 		`Merge the pull request with "Create a merge commit"`,
