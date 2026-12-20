@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -10,16 +11,18 @@ import (
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/hevc"
 
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
 
 // TrackConfig describes a track's codec parameters. It is immutable once built.
 type TrackConfig struct {
 	Codec                Codec
-	Width, Height        int      // from the SPS with the lowest ID
+	Width, Height        int      // from the SPS with the lowest ID, or the AV1 sequence header
 	VPS, SPS, PPS        [][]byte // video: every set in use, sorted by ID, one per ID
 	SampleRate, Channels int      // audio
 	ASC                  []byte   // AAC AudioSpecificConfig
+	SeqHeader            []byte   // AV1: the sequence header OBU, whole
 }
 
 type paramSet struct {
@@ -126,6 +129,37 @@ func newH265Config(vps, sps, pps [][]byte) (*TrackConfig, error) {
 	}, nil
 }
 
+// NewAV1Config builds a config from one whole AV1 sequence header OBU (with
+// its header and size field). Width and Height are the header's maximum
+// frame size.
+func NewAV1Config(seqHdr []byte) (*TrackConfig, error) {
+	cfg, err := newAV1Config(seqHdr)
+	if err != nil {
+		return nil, fmt.Errorf("media: av1 config: %w", err)
+	}
+	return cfg, nil
+}
+
+func newAV1Config(seqHdr []byte) (*TrackConfig, error) {
+	obus, err := av1.Split(seqHdr)
+	if err != nil {
+		return nil, err
+	}
+	if len(obus) != 1 || obus[0].Type != av1.OBUSequenceHeader {
+		return nil, errors.New("not one sequence header obu")
+	}
+	h, err := av1.ParseSequenceHeader(seqHdr)
+	if err != nil {
+		return nil, err
+	}
+	return &TrackConfig{
+		Codec:     CodecAV1,
+		Width:     h.Width,
+		Height:    h.Height,
+		SeqHeader: bytes.Clone(seqHdr),
+	}, nil
+}
+
 // NewAACConfig builds a config from an AudioSpecificConfig.
 func NewAACConfig(asc []byte) (*TrackConfig, error) {
 	cfg, err := newAACConfig(asc)
@@ -169,7 +203,7 @@ func (c *TrackConfig) Equal(o *TrackConfig) bool {
 	return c.Codec == o.Codec &&
 		c.Width == o.Width && c.Height == o.Height &&
 		c.SampleRate == o.SampleRate && c.Channels == o.Channels &&
-		bytes.Equal(c.ASC, o.ASC) &&
+		bytes.Equal(c.ASC, o.ASC) && bytes.Equal(c.SeqHeader, o.SeqHeader) &&
 		equalSets(c.VPS, o.VPS) && equalSets(c.SPS, o.SPS) && equalSets(c.PPS, o.PPS)
 }
 
@@ -237,6 +271,8 @@ func paramSetID(codec Codec, nalu []byte) (uint32, error) {
 		}
 	case CodecAAC:
 		return 0, fmt.Errorf("aac has no parameter sets")
+	case CodecAV1:
+		return 0, fmt.Errorf("av1 has no parameter sets")
 	default:
 		return 0, fmt.Errorf("unknown codec %d", codec)
 	}

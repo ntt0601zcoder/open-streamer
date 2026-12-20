@@ -484,6 +484,8 @@ func header(cfg *media.TrackConfig) ([]byte, error) {
 			return nil, errors.New("flv: aac header: no AudioSpecificConfig")
 		}
 		return rtmp.AppendAudioTag(nil, rtmp.AudioTag{SequenceHeader: true, Data: cfg.ASC}), nil
+	case media.CodecAV1:
+		return nil, fmt.Errorf("flv: header: codec %v: %w", cfg.Codec, rtmp.ErrUnsupportedCodec)
 	default:
 		return nil, fmt.Errorf("flv: header: codec %v: %w", cfg.Codec, rtmp.ErrUnsupportedCodec)
 	}
@@ -548,6 +550,7 @@ func body(f media.Frame, dtsMS, ptsMS int64) ([]byte, error) {
 			data = append(data, d...)
 		}
 		return rtmp.AppendAudioTag(nil, rtmp.AudioTag{Data: data}), nil
+	case media.CodecAV1:
 	}
 	return nil, fmt.Errorf("flv: frame: codec %v: %w", cfg.Codec, rtmp.ErrUnsupportedCodec)
 }

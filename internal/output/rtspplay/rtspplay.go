@@ -510,6 +510,7 @@ func (s *Server) finish(why end, ms rtpmux.MuxStats) {
 	defer s.mu.Unlock()
 	st := &s.ended
 	st.Mux.IgnoredFrames += ms.IgnoredFrames
+	st.Mux.LeftOut += ms.LeftOut
 	st.Mux.DroppedBeforeKey += ms.DroppedBeforeKey
 	st.Mux.DroppedEarlyAudio += ms.DroppedEarlyAudio
 	st.Mux.DroppedBeforeBase += ms.DroppedBeforeBase

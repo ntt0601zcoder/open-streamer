@@ -3,7 +3,7 @@
 Generated MPEG-TS, MP4 (progressive and fragmented), MOV, M4V and FLV clips used by the media, demuxer, Clock and end-to-end tests.
 Output is bitexact, so regenerating changes no file.
 
-Regenerate (needs ffmpeg with libx264 and libx265):
+Regenerate (needs ffmpeg with libx264, libx265 and libsvtav1):
 
 ```
 make fixtures
@@ -15,6 +15,7 @@ make fixtures
 | `h264_aac_nob.ts` | 6 s, same as `h264_aac.ts` but `-bf 0` (ffmpeg 8.0.1): no B-frames, so video DTS = PTS | A source without B-frames: the transcoder's encoders add their own reorder delay, which the rendition delay D must cover (M4a `TestPipelineNoBFrames`, `TestTranscodeMatrix/*/no-bframes`) |
 | `h264_aac_15fps.ts`, `h264_aac_10fps.ts` | 8 s, as `h264_aac.ts` but 15 and 10 fps with 2 s GOPs (`-g 30`, `-g 20`; ffmpeg 8.0.1) | Low frame rates: an x264 encoder's delay of about 30 frames is 2 s and 3 s of stream time, at and past the merger's 2 s hold, so the ABR presentation's merger must follow the encoder's lag to keep the rungs aligned (M4b finding C1, `TestABRMatrix/15-fps`, `/10-fps`) |
 | `h265_aac51.ts` | 6 s, HEVC 320x240 25 fps, AAC 5.1 44.1 kHz | Open GOP (CRA plus RASL pictures); HEVC parameter sets; 6-channel AAC |
+| `av1_320.obu` | 2 s, AV1 Main 320x240 25 fps, 8-bit 4:2:0, no audio: libsvtav1 `-preset 10 -g 25 -svtav1-params lp=1:scd=0`, written by the `obu` muxer as raw low-overhead OBUs (ffmpeg 8.0.1, SVT-AV1 2.3.0). 50 temporal units, each starting with a temporal delimiter; a sequence header in the first; 1 s GOPs. `ffprobe -show_entries stream=level` prints 0 (`seq_level_idx` 0, level 2.0) and `color_primaries` prints `unknown` (no colour description). Two runs gave the same bytes | OBU splitting, the sequence header, the AV1 codecs string (`pkg/av1`); `media.NewAV1Config` |
 | `h264_aacmono_wrap.ts` | 6 s, H.264 320x240, AAC mono 44.1 kHz, timestamps offset by 95440 s | PTS wrap about 2.4 s into the clip (33-bit 90 kHz rollover) |
 | `h264_640.ts` | 2 s, H.264 640x360, no audio | Video-only stream; second resolution |
 | `h264_aac_640.ts` | 6 s, H.264 Main 640x360 25 fps (same encoder settings as `h264_aac.ts`), AAC-LC stereo 48 kHz (ffmpeg 8.0.1) | A failover to a second resolution that keeps the audio track: the RTMP outputs resend onMetaData and both sequence headers |

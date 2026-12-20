@@ -114,6 +114,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 |---|---|
 | `pkg/mpegts` | The MPEG-TS layer: a packet reader that resynchronises after loss, PAT and PMT, PES assembly, a writer, timestamp unwrapping and ADTS parsing. |
 | `pkg/h26x` | H.264 and H.265 parameter sets and slice headers, picture order counts, and decode timestamps derived from presentation order. |
+| `pkg/av1` | AV1 in the low-overhead format: splits a temporal unit into its OBUs, parses the sequence header, prints the RFC 6381 codecs string and writes the `av1C` configuration record. |
 | `pkg/unwrap` | Turns a wrapping counter of any bit width, such as RTMP's 32-bit milliseconds, into a continuous `int64` timeline. |
 | `pkg/rtmp` | RTMP and RTMPS: AMF0, chunk streams, the handshake, FLV tags, and client and server sessions for publishing and playing. |
 | `pkg/rtsp` | RTSP 1.0: a playing client, a server for players, RTP packetisers and depacketisers, RTCP, SDP, and SRTP with SDES keys. |

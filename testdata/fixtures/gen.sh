@@ -19,6 +19,8 @@ $F $(v 320x240) $(a 48000) -t 6 $X264 -bf 0 -c:a aac -ac 2 -b:a 64k $BX h264_aac
 dts h264_aac_nob.ts h264_aac_nob_dts.txt
 $F $(v 320x240) $(a 44100) -t 6 $X265 -c:a aac -ac 6 -b:a 128k $BX h265_aac51.ts
 dts h265_aac51.ts h265_aac51_dts.txt
+# AV1, raw low-overhead OBUs (the obu muxer): 2 s, 320x240 25 fps, 1 s GOPs.
+$F $(v 320x240) -t 2 -c:v libsvtav1 -preset 10 -g 25 -svtav1-params lp=1:scd=0 -f obu av1_320.obu
 $F $(v 320x240) $(a 44100) -t 6 $X264 -c:a aac -ac 1 -b:a 64k -output_ts_offset 95440 $BX h264_aacmono_wrap.ts
 $F $(v 640x360) -t 2 $X264 -an $BX h264_640.ts
 $F $(v 640x360) $(a 48000) -t 6 $X264 -c:a aac -ac 2 -b:a 64k $BX h264_aac_640.ts

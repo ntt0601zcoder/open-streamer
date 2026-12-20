@@ -52,6 +52,7 @@ A new dependency needs the maintainer's approval first.
 - `hub.Write` never blocks, whatever a subscriber does. A subscriber that falls behind skips to the next whole group of pictures, and is told how many frames it lost. `TestHubWriteNeverBlocks` guards it.
 - An audio frame always has `Key` true and `RASL` false.
 - A video frame's `Data` never holds a VPS, SPS, PPS or AUD NAL unit. They live only in the frame's `TrackConfig`.
+- An AV1 video frame's `Data` never holds a temporal delimiter or a sequence header OBU; the sequence header lives only in its `TrackConfig`.
 - One MPEG-TS demuxer and one muxer serve the whole server, in `internal/ts`. Other packages use `pkg/mpegts` for its smaller parts only, such as the packet size and the timestamp decoder.
 
 ## The transcoder

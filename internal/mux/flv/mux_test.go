@@ -189,6 +189,8 @@ func record(t *testing.T, cfg *media.TrackConfig) []byte {
 		rec, err = HEVCRecord(cfg)
 	case media.CodecAAC:
 		rec = cfg.ASC
+	case media.CodecAV1:
+		t.Fatalf("codec %v", cfg.Codec)
 	default:
 		t.Fatalf("codec %v", cfg.Codec)
 	}
@@ -1052,4 +1054,14 @@ func TestMuxExpectSkipsStoppedAudio(t *testing.T) {
 		}
 	}
 	require.Positive(t, audio, "and its frames are sent")
+}
+
+// AV1 has no FLV mapping yet: its sequence header and its frames are
+// refused as an unsupported codec, as an unknown codec is.
+func TestAV1Unsupported(t *testing.T) {
+	cfg := &media.TrackConfig{Codec: media.CodecAV1, Width: 320, Height: 240}
+	_, err := header(cfg)
+	require.ErrorIs(t, err, rtmp.ErrUnsupportedCodec)
+	_, err = body(media.Frame{Config: cfg, Key: true, Data: [][]byte{{0x32, 0x00}}}, 0, 0)
+	require.ErrorIs(t, err, rtmp.ErrUnsupportedCodec)
 }

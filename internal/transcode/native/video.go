@@ -176,6 +176,8 @@ func videoDecoderName(c media.Codec) (string, error) {
 		return "h264", nil
 	case media.CodecH265:
 		return "hevc", nil
+	case media.CodecAV1:
+		return "", errors.New("codec av1: no decoder")
 	case media.CodecAAC:
 		return "", fmt.Errorf("codec %s is not video", c)
 	default:

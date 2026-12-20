@@ -61,6 +61,8 @@ func Init(c *media.TrackConfig) ([]byte, error) {
 		init.AddEmptyTrack(uint32(c.SampleRate), "audio", "und")
 		entry := mp4.CreateAudioSampleEntryBox("mp4a", uint16(c.Channels), 16, uint16(c.SampleRate), mp4.CreateEsdsBox(c.ASC))
 		init.Moov.Trak.Mdia.Minf.Stbl.Stsd.AddChild(entry)
+	case media.CodecAV1:
+		return nil, fmt.Errorf("fmp4: init: unsupported codec %v", c.Codec)
 	default:
 		return nil, fmt.Errorf("fmp4: init: unsupported codec %v", c.Codec)
 	}
@@ -77,12 +79,14 @@ func Segment(frames []media.Frame, c *media.TrackConfig, seq uint32) ([]byte, Ti
 		return nil, Timing{}, errors.New("fmp4: segment: no frames")
 	}
 	audio := c.Codec.Kind() == media.KindAudio
-	switch {
-	case audio:
+	switch c.Codec {
+	case media.CodecAAC:
 		if c.SampleRate <= 0 || c.SampleRate > 65535 {
 			return nil, Timing{}, fmt.Errorf("fmp4: segment: sample rate %d out of range", c.SampleRate)
 		}
-	case c.Codec.Kind() == media.KindVideo:
+	case media.CodecH264, media.CodecH265:
+	case media.CodecAV1:
+		return nil, Timing{}, fmt.Errorf("fmp4: segment: unsupported codec %v", c.Codec)
 	default:
 		return nil, Timing{}, fmt.Errorf("fmp4: segment: unsupported codec %v", c.Codec)
 	}
