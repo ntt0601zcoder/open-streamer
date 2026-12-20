@@ -177,8 +177,11 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 		}
 	}
 	if p.pin >= 0 {
-		if p.pin = to[p.pin]; p.pin < 0 {
+		switch p.pin = to[p.pin]; {
+		case p.pin < 0:
 			p.manual, p.pinBy = false, time.Time{}
+		case p.pin == 0 && p.pinHolds():
+			p.pin = -1 // the pinned active input is input 0 now: nothing ranks above it
 		}
 	}
 	p.mu.Lock()

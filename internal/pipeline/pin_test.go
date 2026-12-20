@@ -123,6 +123,13 @@ func TestActivateLowerInput(t *testing.T) {
 // from 5 s (its key at 6 s, index 150), and input 1 active from 0 s.
 func probeAbove(t *testing.T) (*timedSet, *events, *Pipeline, *hub.Sub, func()) {
 	t.Helper()
+	set, ev, p, sub, _, stop := probeAboveM(t)
+	return set, ev, p, sub, stop
+}
+
+// probeAboveM is probeAbove, with its inputs.
+func probeAboveM(t *testing.T) (*timedSet, *events, *Pipeline, *hub.Sub, byURL, func()) {
+	t.Helper()
 	ft, ev := newFakeTime(), newEvents()
 	set := &timedSet{ft: ft}
 	m := byURL{
@@ -136,7 +143,7 @@ func probeAbove(t *testing.T) (*timedSet, *events, *Pipeline, *hub.Sub, func()) 
 	}
 	p, sub, stop := pinRig(t, set, ev, m, "fake://0", "fake://1")
 	waitActive(t, ev, 1)
-	return set, ev, p, sub, stop
+	return set, ev, p, sub, m, stop
 }
 
 func TestActivateHigherProbeSkipsHold(t *testing.T) {
@@ -411,6 +418,13 @@ func TestActivatePendingPinUndisturbed(t *testing.T) {
 				}},
 				"fake://3": downInput(down),
 			}
+			// The passive variant checks that the activation of input 1 leaves
+			// the pinned listener open and never restarts it. It holds no
+			// frame then: the frames a probe holds from before its next key
+			// are dropped at that key, where the pinned input switches with
+			// that key alone (failback), so whether the activation kept them
+			// cannot change what the hub gets; activate exempts the pending
+			// pin's listener from resetProbe all the same.
 			if passive {
 				url2 = "passive://2"
 				m[url2] = &opener{next: func(n int, _ context.Context) (ingest.Reader, error) {
@@ -699,4 +713,129 @@ func TestManualActivationWithoutSwitch(t *testing.T) {
 	evs := ev.activeEvents()
 	require.Len(t, evs, 2)
 	assert.Equal(t, Event{Kind: EventActive, Input: 1}, evs[1], "the input active last: input.active, no reason")
+}
+
+// A listener above the pinned active input is no probe: its frames are
+// dropped, so it never fails back, however long it delivers; it keeps
+// listening, and activating it switches at its next key.
+func TestActivatePassiveAboveStaysPinned(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	// The publisher of input 0 delivers from 2 s: a probe would fail back at
+	// its first key after FailbackHold, index 300 at 12 s.
+	m := byURL{
+		"passive://0": onceOpener(set.reader(source{marker: 0, gop: idxGOP}.frames(2*time.Second, time.Minute))),
+		"fake://1":    liveInput(set, 1),
+	}
+	p, sub, stop := pinRig(t, set, ev, m, "passive://0", "fake://1")
+
+	waitActive(t, ev, 1)
+	stepTo(t, set, time.Second)
+	assert.True(t, activate(t, p, 1))
+	assert.Equal(t, 1, p.Pinned())
+
+	stepTo(t, set, 2*time.Second+defaultFailbackHold+2*time.Second)
+	assert.Equal(t, 1, p.Stats().Active, "no fail-back while pinned")
+	assert.Equal(t, 1, p.Pinned())
+	assert.Equal(t, InputStandby, p.InputStats()[0].State, "delivering, not probed")
+	assert.Empty(t, ev.failuresOf(0))
+	assert.Equal(t, 1, m["passive://0"].count(), "the listener is never restarted")
+	assert.False(t, m["passive://0"].firstTimed().isClosed())
+
+	// Pinned in turn, it switches at its next key, index 360 at 14.4 s.
+	assert.False(t, activate(t, p, 0))
+	stepTo(t, set, 14400*time.Millisecond-frameDur)
+	assert.Equal(t, 1, p.Stats().Active)
+	stepTo(t, set, 14400*time.Millisecond)
+	assert.Equal(t, 0, p.Stats().Active)
+	assert.Equal(t, -1, p.Pinned())
+	evs := ev.activeEvents()
+	require.Len(t, evs, 2)
+	assert.Equal(t, Event{Kind: EventActive, Input: 0, Switched: true, Previous: 1, Reason: ReasonManual}, evs[1])
+	stop()
+	checkSwitch(t, drain(sub), 1, 0, 360)
+}
+
+// Pinning the active input stops a pull probe above it at once: it is
+// neither read nor reopened while the pin holds.
+func TestActivateActiveStopsProbeAbove(t *testing.T) {
+	set, _, p, _, m, stop := probeAboveM(t)
+	stepTo(t, set, 5500*time.Millisecond)
+	opens := m["fake://0"].count()
+	require.False(t, m["fake://0"].allClosed(), "input 0 probes, reading since 5 s")
+	require.Equal(t, InputStandby, p.InputStats()[0].State)
+	assert.True(t, activate(t, p, 1))
+	assert.True(t, m["fake://0"].allClosed(), "the probe above the pinned input is stopped")
+	assert.Equal(t, InputIdle, p.InputStats()[0].State)
+	stepTo(t, set, 20*time.Second)
+	assert.Equal(t, 1, p.Stats().Active)
+	assert.Equal(t, opens, m["fake://0"].count(), "not reopened while the pin holds")
+	stop()
+}
+
+// A failover search does not wait for a pending pin: it tries the other
+// pull inputs beside it, and the pin stays pending.
+func TestActivateSearchBesidePendingPin(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	dropped := errors.New("dropped")
+	m := byURL{
+		// Active until it fails at 3 s; then down.
+		"fake://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if n == 0 {
+				return set.reader(append(source{marker: 0, gop: idxGOP}.frames(0, 3*time.Second), failAt(3*time.Second, dropped))), nil
+			}
+			return nil, errors.New("down")
+		}},
+		"fake://1": standbyLive(set, 1),
+		"fake://2": hangInput(),
+	}
+	p, _, stop := pinRig(t, set, ev, m, "fake://0", "fake://1", "fake://2")
+
+	waitActive(t, ev, 0)
+	stepTo(t, set, time.Second)
+	assert.False(t, activate(t, p, 2))
+	stepTo(t, set, time.Second)
+	require.Equal(t, 2, m["fake://2"].count(), "the pinned input opens at once")
+
+	// Input 0 fails at 3 s: the search opens input 1 at once, beside the
+	// pinned attempt, and it takes over.
+	stepTo(t, set, 3200*time.Millisecond)
+	require.Equal(t, 1, p.Stats().Active)
+	evs := ev.activeEvents()
+	require.Len(t, evs, 2)
+	assert.Equal(t, Event{Kind: EventActive, Input: 1, Switched: true, Previous: 0, Reason: ReasonFailover}, evs[1])
+	assert.Equal(t, 2, p.Pinned(), "the pin is still pending")
+	assert.False(t, m["fake://2"].allClosed(), "the pinned attempt runs on")
+
+	// The pinned input's start limit, from its open at 1 s.
+	stepTo(t, set, 11*time.Second)
+	f := ev.failuresOf(2)
+	require.NotEmpty(t, f)
+	require.EqualError(t, f[len(f)-1].Err, "pipeline: start: no frame within the start timeout (10s)")
+	assert.Equal(t, -1, p.Pinned())
+	assert.Equal(t, 1, p.Stats().Active)
+	stop()
+}
+
+// An edit that moves the pinned active input to the top clears the pin,
+// as an activation of input 0 does: nothing ranks above it.
+func TestPinClearsWhenEditTopsIt(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	m := byURL{"fake://0": liveInput(set, 0), "fake://1": standbyLive(set, 1)}
+	p, _, stop := pinRig(t, set, ev, m, "fake://0", "fake://1")
+
+	waitActive(t, ev, 0)
+	stepTo(t, set, time.Second)
+	assert.False(t, activate(t, p, 1))
+	stepTo(t, set, 2*time.Second)
+	require.Equal(t, 1, p.Stats().Active)
+	require.Equal(t, 1, p.Pinned())
+	setInputs(t, p, "fake://1", "fake://0")
+	assert.Equal(t, 0, p.Stats().Active)
+	assert.Equal(t, -1, p.Pinned(), "input 0 is active: no pin")
+	assert.True(t, activate(t, p, 0))
+	assert.Equal(t, -1, p.Pinned())
+	stop()
 }

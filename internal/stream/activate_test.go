@@ -144,6 +144,22 @@ func TestPinnedInputWhenNotRunning(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(b), `"pinned_input":-1`)
 	})
+	t.Run("backoff", func(t *testing.T) {
+		after := newFakeAfter()
+		r, _ := twoInputs(t, func(env *Env) { env.After = after.After })
+		_, err := r.m.ActivateInput(context.Background(), "cam", 1)
+		require.NoError(t, err)
+		require.Equal(t, 1, r.status("cam").PinnedInput)
+		// The generation fails: in backoff, no generation holds a pin.
+		failGen(t, r.sup("cam"), "pipeline")
+		after.next(t)
+		st := r.status("cam")
+		require.Equal(t, "backoff", st.State)
+		assert.Equal(t, -1, st.PinnedInput)
+		b, err := json.Marshal(st)
+		require.NoError(t, err)
+		assert.Contains(t, string(b), `"pinned_input":-1`)
+	})
 	t.Run("no generation", func(t *testing.T) {
 		r := newRig(t)
 		s := NewSupervisor(withInputs(camSpec(), urlA, urlB), r.env, nil)
