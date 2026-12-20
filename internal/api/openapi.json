@@ -3102,6 +3102,13 @@
             "type": "integer",
             "description": "How often the active input changed."
           },
+          "input_stats": {
+            "type": "array",
+            "description": "One entry per input, in the order of inputs; empty, never absent, for a stream without inputs.",
+            "items": {
+              "$ref": "#/components/schemas/StatusInput"
+            }
+          },
           "tracks": {
             "type": "array",
             "description": "The live tracks of the source.",
@@ -3123,6 +3130,13 @@
             "items": {
               "$ref": "#/components/schemas/StatusPush"
             }
+          },
+          "renditions": {
+            "type": "array",
+            "description": "One entry per rung of the running generation's ladder, in its order; absent without a ladder. While an edit's rebuild is pending they still describe the running generation, not the edited stream.",
+            "items": {
+              "$ref": "#/components/schemas/StatusRendition"
+            }
           }
         },
         "required": [
@@ -3138,6 +3152,7 @@
           "inputs",
           "active_input",
           "input_switches",
+          "input_stats",
           "tracks"
         ]
       },
@@ -3159,7 +3174,7 @@
       },
       "StatusTrack": {
         "type": "object",
-        "description": "One live track of the source.",
+        "description": "One live track of a hub: the source's, or a rendition's.",
         "properties": {
           "track": {
             "type": "integer",
@@ -3172,12 +3187,38 @@
           "codec": {
             "type": "string",
             "description": "The codec's name."
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The media payload rate written to the track, 8 × bytes per second ÷ 1000, rounded; an EWMA with τ = 5 s, sampled once a second. 0 before two samples."
+          },
+          "width": {
+            "type": "integer",
+            "description": "Video: the picture's width, from the track's configuration."
+          },
+          "height": {
+            "type": "integer",
+            "description": "Video: the picture's height, from the track's configuration."
+          },
+          "fps": {
+            "type": "number",
+            "description": "Video: frames per second, an EWMA with τ = 5 s, rounded to 2 decimals. Absent until measured."
+          },
+          "channels": {
+            "type": "integer",
+            "description": "Audio: the channels, from the track's configuration."
+          },
+          "sample_rate": {
+            "type": "integer",
+            "description": "Audio: the sampling rate in Hz, from the track's configuration."
           }
         },
         "required": [
           "track",
           "kind",
-          "codec"
+          "codec",
+          "bitrate_kbps"
         ]
       },
       "StatusTranscoder": {
@@ -3253,6 +3294,148 @@
           "state",
           "connects",
           "failures"
+        ]
+      },
+      "StatusInput": {
+        "type": "object",
+        "description": "The statistics of one input of a stream.",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The input's index in inputs."
+          },
+          "state": {
+            "type": "string",
+            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open.",
+            "enum": [
+              "active",
+              "standby",
+              "opening",
+              "backoff",
+              "idle"
+            ]
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The media payload rate read from the input, 8 × bytes per second ÷ 1000, rounded; an EWMA with τ = 5 s, sampled once a second. 0 when nothing flows or before two samples."
+          },
+          "errors": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "The input's latest failures since the generation began, oldest first, at most 5; empty when none.",
+            "items": {
+              "$ref": "#/components/schemas/StatusInputError"
+            }
+          },
+          "packet_loss": {
+            "description": "The packet counts of the input's current connection, since it opened. Present only while a connection that measures loss is open: an srt:// caller, an srt:// listener with a publisher connected, a publish:// input whose current publisher came over SRT, or an rtsp:// pull.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StatusPacketLoss"
+              }
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "state",
+          "bitrate_kbps",
+          "errors"
+        ]
+      },
+      "StatusInputError": {
+        "type": "object",
+        "description": "One failure of an input.",
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the input failed."
+          },
+          "message": {
+            "type": "string",
+            "description": "The error, scrubbed: it holds no URL secret, header value or host path. It is then cut to at most 512 bytes at a UTF-8 boundary, and a cut message ends with \"… (cut)\"."
+          }
+        },
+        "required": [
+          "at",
+          "message"
+        ]
+      },
+      "StatusPacketLoss": {
+        "type": "object",
+        "description": "The packets an input's current connection lost and received, since it opened.",
+        "properties": {
+          "lost": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "SRT: the packets the receiver dropped because they never arrived in time, which retransmission could not recover (a packet retransmitted in time is not lost). RTSP pull: the gaps in the RTP sequence numbers."
+          },
+          "received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "SRT: the unique packets delivered. RTSP pull: the RTP packets received."
+          }
+        },
+        "required": [
+          "lost",
+          "received"
+        ]
+      },
+      "StatusRendition": {
+        "type": "object",
+        "description": "One rung of the running generation's ladder.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the rung is served under, <stream>_<label>."
+          },
+          "label": {
+            "type": "string",
+            "description": "The rung's label."
+          },
+          "target_bitrate_kbps": {
+            "type": "integer",
+            "description": "The rung's configured bitrate_kbps; absent for a copy rung."
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The measured media payload rate of every track of the rung, 8 × bytes per second ÷ 1000, rounded; an EWMA with τ = 5 s."
+          },
+          "fps": {
+            "type": "number",
+            "description": "Frames per second of the rung's video track, rounded to 2 decimals; absent until measured, and without video."
+          },
+          "speed": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Media seconds written to the rung per wall second, an EWMA with τ = 5 s; null until known."
+          },
+          "restarts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Respawns of the stream's one transcoder child (spawns − 1); the same for every rung, since one child encodes all of them."
+          },
+          "tracks": {
+            "type": "array",
+            "description": "The rung's output tracks.",
+            "items": {
+              "$ref": "#/components/schemas/StatusTrack"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "bitrate_kbps",
+          "speed",
+          "restarts",
+          "tracks"
         ]
       },
       "Outcome": {

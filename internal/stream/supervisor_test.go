@@ -71,8 +71,9 @@ func TestSupervisorServes(t *testing.T) {
 	assert.Equal(t, 0, st.ActiveInput)
 	assert.False(t, st.Since.IsZero())
 	require.Len(t, st.Tracks, 2)
-	assert.Equal(t, Track{Track: 0, Kind: "video", Codec: "h264"}, st.Tracks[0])
-	assert.Equal(t, Track{Track: 1, Kind: "audio", Codec: "aac"}, st.Tracks[1])
+	// No Sample has run: the rates are not known yet.
+	assert.Equal(t, Track{Track: 0, Kind: "video", Codec: "h264", Width: 320, Height: 240}, st.Tracks[0])
+	assert.Equal(t, Track{Track: 1, Kind: "audio", Codec: "aac", Channels: 2, SampleRate: 48000}, st.Tracks[1])
 	assert.Nil(t, st.Transcoder)
 	_, _, ok := s.Shot()
 	assert.False(t, ok, "no thumbnail without a thumbnail spec")

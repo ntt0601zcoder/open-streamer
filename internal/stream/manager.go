@@ -163,6 +163,11 @@ type Manager struct {
 	tails map[string]<-chan struct{}
 	wg    sync.WaitGroup // the supervisors' Run goroutines; Add under edit, while not closed
 
+	// tick, when set, returns the sampler's ticks and the func that stops
+	// them, in place of a time.Ticker of sampleEvery. It is a seam for the
+	// tests of the sampler; nothing sets it outside them.
+	tick func() (<-chan time.Time, func())
+
 	// submitted, when set, is called under edit right after apply has
 	// submitted a stream's edit to its supervisor. It is a seam for the
 	// tests of what apply stores before the supervisor rebuilds; nothing
@@ -196,9 +201,10 @@ func NewManager(env Env) *Manager {
 
 // Run returns when ctx ends and every supervisor has stopped. Load and
 // Replace may be called before or while it runs. It must be called once:
-// the supervisors started before it are stopped by it too.
+// the supervisors started before it are stopped by it too. Until ctx ends
+// it samples every running stream's rates, once every sampleEvery.
 func (m *Manager) Run(ctx context.Context) {
-	<-ctx.Done()
+	m.sample(ctx)
 	// Closed under edit before the wait: no supervisor is started after it
 	// began.
 	m.edit.Lock()
@@ -206,6 +212,32 @@ func (m *Manager) Run(ctx context.Context) {
 	m.edit.Unlock()
 	m.stop()
 	m.wg.Wait()
+}
+
+// sample feeds the rates of every stream with a supervisor at each tick,
+// until ctx ends. It runs on Run's goroutine.
+func (m *Manager) sample(ctx context.Context) {
+	tick := m.tick
+	if tick == nil {
+		tick = func() (<-chan time.Time, func()) {
+			t := time.NewTicker(sampleEvery)
+			return t.C, t.Stop
+		}
+	}
+	c, stop := tick()
+	defer stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-c:
+			for _, e := range *m.streams.Load() {
+				if e.sup != nil {
+					e.sup.Sample(now)
+				}
+			}
+		}
+	}
 }
 
 // start runs a supervisor for e, chained on its name's tail. A runtime
@@ -778,6 +810,7 @@ func (m *Manager) Status(name string) (Status, bool) {
 		Outputs:     red.Out(),
 		Inputs:      inputsOf(red),
 		ActiveInput: -1,
+		InputStats:  idleInputs(len(e.sp.Inputs)),
 		Tracks:      []Track{},
 	}
 	if e.err != "" {

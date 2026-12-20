@@ -56,19 +56,31 @@ type Status struct {
 	Inputs      []string       `json:"inputs"`       // redacted
 	ActiveInput int            `json:"active_input"` // -1 when none
 	Switches    uint64         `json:"input_switches"`
-	Tracks      []Track        `json:"tracks"` // the source hub's live tracks
-	Transcoder  *Transcoder    `json:"transcoder,omitempty"`
-	Pushes      []Push         `json:"pushes,omitempty"`
+	// InputStats has one entry per input, in Inputs' order; never nil.
+	InputStats []InputStat `json:"input_stats"`
+	Tracks     []Track     `json:"tracks"` // the source hub's live tracks
+	Transcoder *Transcoder `json:"transcoder,omitempty"`
+	Pushes     []Push      `json:"pushes,omitempty"`
+	// Renditions are the running generation's rungs, in its ladder's order;
+	// nil without a ladder.
+	Renditions []Rendition `json:"renditions,omitempty"`
 }
 
 // Stopped reports whether no supervisor runs the stream (state "stopped").
 func (st Status) Stopped() bool { return st.State == stateStopped }
 
-// Track is one live track of the source hub.
+// Track is one live track of a hub, with its rates; FPS, Width and Height
+// are of video, Channels and SampleRate of audio.
 type Track struct {
-	Track int    `json:"track"`
-	Kind  string `json:"kind"`
-	Codec string `json:"codec"`
+	Track       int     `json:"track"`
+	Kind        string  `json:"kind"`
+	Codec       string  `json:"codec"`
+	BitrateKbps int     `json:"bitrate_kbps"`          // EWMA; 0 before two samples
+	Width       int     `json:"width,omitempty"`       // from the config
+	Height      int     `json:"height,omitempty"`      // from the config
+	FPS         float64 `json:"fps,omitempty"`         // EWMA, 2 decimals; absent until measured
+	Channels    int     `json:"channels,omitempty"`    // from the config
+	SampleRate  int     `json:"sample_rate,omitempty"` // from the config
 }
 
 // Transcoder is the state of a stream's transcoder or thumbnailer.
@@ -171,22 +183,25 @@ func (s *Supervisor) Status() Status {
 	}
 	g := n.g
 	if g == nil {
+		st.InputStats = idleInputs(len(n.sp.Inputs))
 		return st
 	}
 	st.Generation, st.Since = g.n, g.since
-	for _, tc := range g.source.TrackConfigs() {
-		t := Track{Track: tc.Track, Kind: kindName(tc.Kind), Codec: "unknown"}
-		if tc.Config != nil {
-			t.Codec = tc.Config.Codec.String()
-		}
-		st.Tracks = append(st.Tracks, t)
+	ins := g.pipe.InputStats()
+	st.InputStats = make([]InputStat, len(ins))
+	for i, in := range ins {
+		st.InputStats[i] = inputStatsOf(in, i)
 	}
-	if tr, ok := g.child(); ok {
+	st.Tracks = tracksOf(g.source)
+	tr, ok := g.child()
+	if ok {
 		st.Transcoder = &Transcoder{
 			PID: tr.PID, Spawns: tr.spawns, Exits: tr.exits,
 			EncoderFallbacks: tr.Child.EncoderFallbacks, EncoderRefusals: tr.EncoderRefusals, Thumbnails: tr.thumbnails,
 		}
 	}
+	// The transcoder's own spawns: a thumbnailer's are not the rungs'.
+	st.Renditions = renditionsOf(g, tr.Spawns)
 	for _, r := range n.pushes {
 		p := r.p.Stats()
 		st.Pushes = append(st.Pushes, Push{
@@ -270,9 +285,9 @@ func b2f(b bool) float64 {
 // of the stream itself are always written, but for the input's SRTP
 // counters, which are written while the active reader has them and count
 // from zero for every reader: the series starts again at each failover and
-// reopen. Those of its hubs, packagers, transcoder and pushes are written
-// only while a generation runs, and they count from zero in every
-// generation.
+// reopen. Those of its inputs, tracks, hubs, packagers, transcoder and
+// pushes are written only while a generation runs, and they count from
+// zero in every generation.
 func (s *Supervisor) Collect(w *metrics.Writer) {
 	n := s.snapshot()
 	ps := n.pipeStats()
@@ -338,6 +353,7 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 				float64(rungs[track].Gaps), l("name", name, "track", strconv.Itoa(track))...)
 		}
 	}
+	collectStats(w, l, g)
 	if c, ok := g.child(); ok {
 		collectChild(w, l, g, c)
 	}

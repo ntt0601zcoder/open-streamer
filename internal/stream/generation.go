@@ -16,6 +16,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
@@ -93,6 +94,7 @@ type generation struct {
 	nailer *transcode.Thumbnailer // nil unless the spec has a thumbnail and no child encodes
 	shot   func() (picture.Shot, time.Time, bool)
 	labels []string // the ladder's labels, in order
+	rungs  []rung   // the ladder's rungs, in order; empty without a ladder
 
 	single    map[string]*hub.Hub // served name → hub; never changed
 	hubs      []*hub.Hub          // the distinct hubs of single
@@ -219,6 +221,11 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		for i, r := range sp.Ladder() {
 			name := sp.Name + "_" + r.Label
 			g.labels = append(g.labels, r.Label)
+			target := r.BitrateKbps
+			if r.Copy {
+				target = 0
+			}
+			g.rungs = append(g.rungs, rung{label: r.Label, served: name, target: target, hub: hubs[i]})
 			g.single[name] = hubs[i]
 			g.packSpecs = append(g.packSpecs, packSpec{name: name, hub: hubs[i], queue: packQueue})
 		}
@@ -257,6 +264,8 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		Open:     s.env.Open,
 		Layout:   layout,
 		EndOnEOF: false,
+		// What InputStats records of each failure, as the log shows it.
+		Scrub: logging.Scrub,
 		OnEvent: func(ev pipeline.Event) {
 			switch ev.Kind {
 			case pipeline.EventActive:
