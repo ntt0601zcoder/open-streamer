@@ -166,7 +166,12 @@ func newEditRig(t *testing.T, build func(set *timedSet) byURL, urls ...string) *
 
 func TestSetInputsReplaceActive(t *testing.T) {
 	r := newEditRig(t, func(set *timedSet) byURL {
-		return byURL{"fake://a": liveInput(set, 0), "fake://b": liveInput(set, 1)}
+		// B delivers from one frame after its open, so no frame of it is due
+		// before the clock moves: SetInputs' answer races no activation.
+		b := &opener{next: func(int, context.Context) (ingest.Reader, error) {
+			return set.reader(source{marker: 1, gop: idxGOP}.frames(set.ft.elapsed()+frameDur, 3*time.Minute)), nil
+		}}
+		return byURL{"fake://a": liveInput(set, 0), "fake://b": b}
 	}, "fake://a")
 	waitActive(t, r.ev, 0)
 	stepTo(t, r.set, 2*time.Second)
@@ -175,8 +180,8 @@ func TestSetInputsReplaceActive(t *testing.T) {
 	assert.True(t, r.m["fake://a"].firstTimed().isClosed(), "the removed input is closed when SetInputs returns")
 	assert.Equal(t, -1, r.p.Stats().Active)
 	waitOpens(t, r.m["fake://b"], 1)
-	waitActive(t, r.ev, 0)
 	stepTo(t, r.set, 4*time.Second)
+	waitActive(t, r.ev, 0)
 	st := r.p.Stats()
 	r.stop()
 
