@@ -29,6 +29,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/eventfeed"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/internal/geoip"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
@@ -220,6 +221,14 @@ type Server struct {
 	lastReloadAt  *time.Time
 	lastReloadErr string
 	restart       []string
+	// geoPath is the sessions.geoip_db that geo was read from; "" with no
+	// DB in force.
+	geoPath string
+
+	// geo is the GeoIP DB in force (sessions.geoip_db), nil without one.
+	// It is swapped whole by an apply and read without a lock; a DB it
+	// replaced is never closed (internal/geoip).
+	geo atomic.Pointer[geoip.DB]
 
 	reloadsOK, reloadsFailed atomic.Uint64
 	staleLogged              atomic.Int64 // when a Stale error was last logged, Unix nanoseconds
@@ -486,6 +495,14 @@ func New(path string, opt Options) (*Server, error) {
 		s.loadErrs = append(s.loadErrs, logging.Scrub(e.Error()))
 	}
 	s.skipped = len(skipped) > 0
+	// A GeoIP DB that cannot be read is one load error, which names the
+	// key and never the path: the server runs without one, and every
+	// policy with a country rule refuses until an apply reads it (F).
+	if db, err := s.geoFor(parsed.Doc.Sessions.GeoIPDB); err != nil {
+		s.loadErrs = append(s.loadErrs, err.Error())
+	} else {
+		s.setGeo(parsed.Doc.Sessions.GeoIPDB, db)
+	}
 	// The workers start here, and server.started is queued before any
 	// stream's supervisor can publish stream.started.
 	s.hooks.Apply(webhookConfig(parsed.Doc.Webhooks, s.fileRoot))

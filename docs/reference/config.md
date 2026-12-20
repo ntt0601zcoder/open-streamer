@@ -436,6 +436,26 @@ The longest lifetime of a token that the API mints, in seconds, from 1 to 86400.
 - **Default:** `86400`
 - **Applies:** `live`: it limits the next token that the API mints
 
+### `sessions.geoip_db`
+
+The MaxMind DB of country data, a `.mmdb` file such as GeoLite2 Country or GeoIP2 Country, that the country rules of playback policies look a client's address up in.
+It is an absolute, clean path to a regular file of at most 268435456 bytes (256 MiB), and no other path of the config may contain it.
+The server reads the whole file into memory, and checks that it is a MaxMind DB with country codes.
+
+An apply reads the file again when its path, size or modification time changed, so a reload after you replace the file takes the new one.
+An apply that cannot read it is refused with one of these errors, none of which shows the path, and the DB in force stays:
+
+- `sessions.geoip_db: must be an absolute path`, and the same key's `must be a clean absolute path` or `holds a control byte`
+- `sessions.geoip_db: the file cannot be read`
+- `sessions.geoip_db: the file is larger than 268435456 bytes`
+- `sessions.geoip_db: not a MaxMind DB with country data`
+
+At start, a file that cannot be read is one entry of `load_errors`, and the server runs without a DB until a reload reads it.
+
+- **Type:** string
+- **Default:** none: no country lookups
+- **Applies:** `live`: the next apply reads a changed file
+
 ## `vod`
 
 The VOD mounts: a list of at most 64 named directories of video files.
@@ -1238,6 +1258,7 @@ sessions:
   idle_timeout_sec: 30
   trusted_proxies: ["192.0.2.0/24", "2001:db8::/32"]
   max_token_ttl_sec: 86400
+  geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 vod:
   - name: movies

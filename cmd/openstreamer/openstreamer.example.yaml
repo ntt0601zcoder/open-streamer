@@ -196,6 +196,10 @@ users:
 #   trusted_proxies: ["10.0.0.0/8"]
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
+#   # A MaxMind country DB (.mmdb, at most 256 MiB) for the country rules of
+#   # playback policies: an absolute path, read whole at start and again by
+#   # an apply or reload after the file changed.
+#   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 # Templates: what the streams that name one (template: cams) inherit. A
 # stream takes each unit it does not write from its template, whole:

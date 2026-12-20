@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"strings"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
@@ -16,6 +17,11 @@ type Sessions struct {
 	IdleTimeoutSec int      `yaml:"idle_timeout_sec"`  // 0 means 30
 	TrustedProxies []string `yaml:"trusted_proxies"`   // CIDRs (R-SE19)
 	MaxTokenTTLSec int      `yaml:"max_token_ttl_sec"` // 0 means 86400 (R-SE13)
+	// GeoIPDB is the MaxMind country DB of the policies' country rules:
+	// an absolute, clean file path; "" none. Parse does no I/O: the
+	// server reads the file (internal/geoip) at its start and at every
+	// apply after the file changed. No error quotes it.
+	GeoIPDB string `yaml:"geoip_db"`
 }
 
 // MaxTrustedProxies is the most entries trusted_proxies holds.
@@ -74,7 +80,30 @@ func (s Sessions) check() []error {
 	if v := s.MaxTokenTTLSec; v != 0 && (v < 1 || v > maxMaxTokenTTLSec) {
 		errs = append(errs, fmt.Errorf("sessions.max_token_ttl_sec: %d, want 1 to %d", v, maxMaxTokenTTLSec))
 	}
+	if s.GeoIPDB != "" {
+		if err := checkGeoIPDB(s.GeoIPDB); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", GeoIPDBKey, err))
+		}
+	}
 	return append(errs, checkProxies(s.TrustedProxies)...)
+}
+
+// GeoIPDBKey is the key of sessions.geoip_db, as its errors name it.
+const GeoIPDBKey = "sessions.geoip_db"
+
+// checkGeoIPDB checks a geoip_db that is not empty. Its errors never
+// quote it: no error may hold a host path, and a 422 shows this key's
+// value nowhere (the API contract's F).
+func checkGeoIPDB(p string) error {
+	switch {
+	case hasControl(p):
+		return errors.New("holds a control byte")
+	case !filepath.IsAbs(p):
+		return errors.New("must be an absolute path")
+	case filepath.Clean(p) != p:
+		return errors.New("must be a clean absolute path (no ., .., empty segment or trailing separator)")
+	}
+	return nil
 }
 
 // placeholderPrefix starts the placeholder secrets of the example config

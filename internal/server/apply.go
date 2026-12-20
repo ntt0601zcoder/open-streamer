@@ -118,6 +118,13 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	if errs := config.CheckPaths(p.Doc, s.path); errs != nil {
 		return api.ApplyResult{}, config.Errors(errs)
 	}
+	// The GeoIP DB is read before anything changes, when its path, size
+	// or mtime did (F): one that cannot be read refuses the whole text
+	// (config.Errors, 422 invalid_config), and the DB in force stays.
+	geo, err := s.geoFor(p.Doc.Sessions.GeoIPDB)
+	if err != nil {
+		return api.ApplyResult{}, err
+	}
 	// commit runs inside Replace, after every stream was judged.
 	commit := func() error {
 		if !write || bytes.Equal(text, s.applied) {
@@ -137,6 +144,7 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		return api.ApplyResult{}, err // nothing applied, nothing written
 	}
 	s.warnMounts(before, p.Mounts)
+	s.setGeo(p.Doc.Sessions.GeoIPDB, geo)
 	// The recordings take the resolved streams' limits at once; a
 	// recording no stream names any more keeps its own (R-DV6). No I/O.
 	s.configureDVR()
