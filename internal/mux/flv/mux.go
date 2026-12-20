@@ -15,10 +15,12 @@ import (
 // connection cannot continue: players reconnect, a pusher republishes.
 var ErrCodecChanged = errors.New("flv: codec changed")
 
-// onMetaData codec ids: legacy AVC, the 'hvc1' FourCC of enhanced RTMP, AAC.
+// onMetaData codec ids: legacy AVC, the 'hvc1' and 'av01' FourCCs of
+// enhanced RTMP, AAC.
 const (
 	metaAVC  = 7
 	metaHEVC = 0x68766331 // 'hvc1' = 1752589105
+	metaAV1  = 0x61763031 // 'av01' = 1635135537
 	metaAAC  = 10
 )
 
@@ -425,8 +427,12 @@ func (m *Muxer) metadata() ([]byte, error) {
 	var arr rtmp.ECMAArray
 	if v := m.video; v.active() {
 		id := metaAVC
-		if v.codec == media.CodecH265 {
+		switch v.codec {
+		case media.CodecH265:
 			id = metaHEVC
+		case media.CodecAV1:
+			id = metaAV1
+		case media.CodecH264, media.CodecAAC:
 		}
 		arr = append(arr,
 			rtmp.Property{Key: "width", Value: v.cfg.Width},
@@ -466,6 +472,7 @@ func floorDiv(a, b int64) int64 {
 // header returns the sequence header tag body for cfg, with frame type key:
 // an AVCDecoderConfigurationRecord with the legacy codec id 7, an
 // HEVCDecoderConfigurationRecord as enhanced SequenceStart with FourCC hvc1,
+// an AV1CodecConfigurationRecord as enhanced SequenceStart with FourCC av01,
 // or an AAC AudioSpecificConfig with AACPacketType 0.
 func header(cfg *media.TrackConfig) ([]byte, error) {
 	var (
@@ -485,14 +492,15 @@ func header(cfg *media.TrackConfig) ([]byte, error) {
 		}
 		return rtmp.AppendAudioTag(nil, rtmp.AudioTag{SequenceHeader: true, Data: cfg.ASC}), nil
 	case media.CodecAV1:
-		return nil, fmt.Errorf("flv: header: codec %v: %w", cfg.Codec, rtmp.ErrUnsupportedCodec)
+		tag = rtmp.VideoTag{Codec: rtmp.VideoAV1, Kind: rtmp.VideoSequenceStart, Key: true}
+		tag.Data, err = AV1Record(cfg)
 	default:
 		return nil, fmt.Errorf("flv: header: codec %v: %w", cfg.Codec, rtmp.ErrUnsupportedCodec)
 	}
 	if err != nil {
 		return nil, err
 	}
-	b, err := rtmp.AppendVideoTag(nil, tag, cfg.Codec == media.CodecH265)
+	b, err := rtmp.AppendVideoTag(nil, tag, cfg.Codec != media.CodecH264)
 	if err != nil {
 		return nil, fmt.Errorf("flv: header: %w", err)
 	}
@@ -502,7 +510,10 @@ func header(cfg *media.TrackConfig) ([]byte, error) {
 // body returns the tag body of a coded frame whose DTS and PTS are dtsMS and
 // ptsMS after the base. Video NAL units are 4-byte length-prefixed, with every
 // parameter set of the Config first on a keyframe; H.265 uses enhanced
-// CodedFrames, or CodedFramesX when the composition time is 0.
+// CodedFrames, or CodedFramesX when the composition time is 0. An AV1 frame
+// is enhanced av01 CodedFrames holding its OBUs, the Config's sequence
+// header OBU first on a keyframe, with no composition time: a frame whose
+// PTS is not its DTS is an error.
 func body(f media.Frame, dtsMS, ptsMS int64) ([]byte, error) {
 	cfg := f.Config
 	switch cfg.Codec {
@@ -551,6 +562,36 @@ func body(f media.Frame, dtsMS, ptsMS int64) ([]byte, error) {
 		}
 		return rtmp.AppendAudioTag(nil, rtmp.AudioTag{Data: data}), nil
 	case media.CodecAV1:
+		if ptsMS != dtsMS {
+			return nil, fmt.Errorf("flv: frame: av1 composition time %d ms: av01 carries none", ptsMS-dtsMS)
+		}
+		tag, err := rtmp.AppendVideoTag(nil, rtmp.VideoTag{
+			Codec: rtmp.VideoAV1, Kind: rtmp.VideoCodedFrames, Key: f.Key, Data: av1Data(f),
+		}, true)
+		if err != nil {
+			return nil, fmt.Errorf("flv: frame: %w", err)
+		}
+		return tag, nil
 	}
 	return nil, fmt.Errorf("flv: frame: codec %v: %w", cfg.Codec, rtmp.ErrUnsupportedCodec)
+}
+
+// av1Data returns an AV1 frame's OBUs, the Config's sequence header OBU
+// first on a keyframe, so that every key frame decodes on its own.
+func av1Data(f media.Frame) []byte {
+	n := 0
+	if f.Key {
+		n = len(f.Config.SeqHeader)
+	}
+	for _, u := range f.Data {
+		n += len(u)
+	}
+	data := make([]byte, 0, n)
+	if f.Key {
+		data = append(data, f.Config.SeqHeader...)
+	}
+	for _, u := range f.Data {
+		data = append(data, u...)
+	}
+	return data
 }

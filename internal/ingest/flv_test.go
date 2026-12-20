@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -17,8 +18,12 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/clock"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
+	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
 )
 
 // flvClock is a fake arrival clock: each push is stamped with the time set
@@ -804,4 +809,105 @@ func TestFLVFramesCounters(t *testing.T) {
 		"audio_dropped_ahead": 0,
 		"sequence_ends":       1,
 	}, f.stats())
+}
+
+// av1Tags turns h264_aac.flv into a publisher's AV1 stream: onMetaData names
+// av01 (and AAC), every video tag becomes its Enhanced RTMP av01 form (the
+// sequence header holds the AV1 fixture's av1C record, each coded frame one
+// temporal unit of the fixture, its sequence header first on a key frame),
+// and the AAC tags stay. n is the number of av01 tags.
+func av1Tags(t *testing.T) (tags []rtmp.FLVTag, n int) {
+	t.Helper()
+	frames := fmp4test.AV1Frames(t, fixturePath("av1_320.obu"), 0, 0)
+	cfg := frames[0].Config
+	rec, err := av1.ConfigRecord(cfg.SeqHeader)
+	require.NoError(t, err)
+	meta, err := rtmp.EncodeAMF0("onMetaData", rtmp.ECMAArray{
+		{Key: "videocodecid", Value: float64(0x61763031)}, {Key: "audiocodecid", Value: 10.0},
+	})
+	require.NoError(t, err)
+	coded := 0
+	for _, tg := range fixtureTags(t, "h264_aac.flv") {
+		switch tg.Type {
+		case rtmp.FLVScript:
+			tg.Data = meta
+		case rtmp.FLVVideo:
+			v, err := rtmp.ParseVideoTag(tg.Data)
+			require.NoError(t, err)
+			tag := rtmp.VideoTag{Codec: rtmp.VideoAV1, Kind: v.Kind, Key: true}
+			switch v.Kind {
+			case rtmp.VideoSequenceStart:
+				tag.Data = rec
+			case rtmp.VideoCodedFrames:
+				f := frames[coded%len(frames)]
+				coded++
+				tag.Key = f.Key
+				if f.Key {
+					tag.Data = bytes.Clone(cfg.SeqHeader)
+				}
+				tag.Data = append(tag.Data, bytes.Join(f.Data, nil)...)
+			case rtmp.VideoSequenceEnd:
+			case rtmp.VideoMetadata, rtmp.VideoCommand:
+				t.Fatalf("h264_aac.flv has a video tag of kind %d", v.Kind)
+			}
+			tg.Data, err = rtmp.AppendVideoTag(nil, tag, true)
+			require.NoError(t, err)
+			n++
+		}
+		tags = append(tags, tg)
+	}
+	require.Positive(t, coded)
+	return tags, n
+}
+
+// An RTMP source's AV1 video is not an input codec: every av01 tag is
+// skipped and counted in unsupported_tags, no video track is created, the
+// AAC track flows, and the session goes on. The same for a publisher
+// (publish://) and for a pull from a server that sends av01.
+func TestFLVRefusesAV1Input(t *testing.T) {
+	tags, n := av1Tags(t)
+	var audioOnly []rtmp.FLVTag
+	for _, tg := range tags {
+		if tg.Type != rtmp.FLVVideo {
+			audioOnly = append(audioOnly, tg)
+		}
+	}
+	want := sourceFrames(t, audioOnly)
+	require.NotEmpty(t, want)
+	require.Equal(t, want, sourceFrames(t, tags), "the av01 tags make no frame")
+	for _, f := range want {
+		require.Equal(t, media.KindAudio, f.Kind())
+	}
+
+	check := func(t *testing.T, r Reader) {
+		t.Helper()
+		assert.Equal(t, []media.Kind{0, media.KindAudio}, r.Kinds(), "no video track")
+		log := readAll(r)
+		log.waitCount(t, len(want))
+		require.Eventually(t, func() bool { return r.Stats()["unsupported_tags"] == uint64(n) },
+			10*time.Second, 5*time.Millisecond, "unsupported_tags %d, want %d", r.Stats()["unsupported_tags"], n)
+		log.mu.Lock()
+		assert.NoError(t, log.err, "the session goes on")
+		assert.Equal(t, want, mediaFrames(log.frames))
+		log.mu.Unlock()
+		assert.Zero(t, r.Stats()["bad_tags"])
+		log.stop(t, r)
+	}
+
+	t.Run("publisher", func(t *testing.T) {
+		reg := publish.NewRegistry(nil)
+		t.Cleanup(reg.Close)
+		ch := openPublishAsync(t, pubEnv(reg, time.Now), 0)
+		pc, p := rtmpPublisher(t)
+		require.NoError(t, reg.Offer(pubName, p, publish.OfferInfo{Authorized: true}))
+		writeTags(t, pc, tags, false)
+		r := awaitOpen(t, ch)
+		check(t, r)
+		assert.EqualValues(t, 1, r.Stats()["publishers"])
+	})
+	t.Run("pull", func(t *testing.T) {
+		srv := rtmptest.NewPlayServer(t, tags, rtmptest.PlayOptions{Hold: true})
+		r := openPull(t, context.Background(), srv.URL("live/s"), Env{})
+		check(t, r)
+	})
 }

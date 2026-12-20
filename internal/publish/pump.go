@@ -544,6 +544,8 @@ func copyMedia(m *rtmp.Media) *rtmp.Media {
 }
 
 // videoSequenceStart reports a video sequence header, legacy or enhanced.
+// An av01 one is not: AV1 is not an input codec, so it is no configuration
+// a new reader needs.
 func videoSequenceStart(b []byte) bool {
 	if len(b) < 2 {
 		return false
@@ -556,7 +558,7 @@ func videoSequenceStart(b []byte) bool {
 		return false
 	}
 	t, err := rtmp.ParseVideoTag(b)
-	return err == nil && t.Kind == rtmp.VideoSequenceStart
+	return err == nil && t.Kind == rtmp.VideoSequenceStart && t.Codec != rtmp.VideoAV1
 }
 
 // audioSequenceStart reports an AAC sequence header.
