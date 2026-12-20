@@ -15,15 +15,6 @@ type trackCount struct {
 	seeded        bool // Sample has seen it: a newer track is seeded at the previous sample
 }
 
-// frameBytes is the payload size of f.
-func frameBytes(f media.Frame) int {
-	n := 0
-	for _, b := range f.Data {
-		n += len(b)
-	}
-	return n
-}
-
 // count adds f to its track's totals. Called with h.mu held, from write.
 func (h *Hub) count(f media.Frame) {
 	c := h.counts[f.Track]
@@ -31,7 +22,7 @@ func (h *Hub) count(f media.Frame) {
 		c = &trackCount{}
 		h.counts[f.Track] = c
 	}
-	c.bytes += uint64(frameBytes(f))
+	c.bytes += uint64(f.Size())
 	c.frames++
 }
 

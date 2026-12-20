@@ -54,8 +54,11 @@ func TestTrackCountsBytesAndFrames(t *testing.T) {
 func TestSampleRates(t *testing.T) {
 	h := New(Options{})
 	h.Sample(statsT0)
+	// The stream starts at a DTS of 10 s, so the span counts from the first
+	// DTS written, not from zero.
+	const base = 10 * 90000
 	for i := range 25 {
-		f := vid(0, int64(i)*3600, i == 0)
+		f := vid(0, base+int64(i)*3600, i == 0)
 		f.Data = [][]byte{make([]byte, 1000)}
 		h.Write(f)
 	}
@@ -71,7 +74,7 @@ func TestSampleRates(t *testing.T) {
 
 	// A second at the same pace: the rates hold, the span grows by 25 steps.
 	for i := 25; i < 50; i++ {
-		f := vid(0, int64(i)*3600, false)
+		f := vid(0, base+int64(i)*3600, false)
 		f.Data = [][]byte{make([]byte, 1000)}
 		h.Write(f)
 	}

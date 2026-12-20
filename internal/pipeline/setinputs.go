@@ -173,6 +173,7 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	if p.act != nil {
 		p.st.Active = p.act.in
 	}
+	p.waitStatesLocked(p.now())
 	p.mu.Unlock()
 	if p.act == nil {
 		// No search goes on over an edited list: every added input opens at

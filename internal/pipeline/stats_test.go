@@ -463,3 +463,160 @@ func TestInputSampleSeedsAddedInput(t *testing.T) {
 	assert.Equal(t, InputStandby, got[1].State)
 	assert.Zero(t, got[0].BitrateKbps, "nothing flowed on a in that second")
 }
+
+// A listener that delivered below the active input and whose publisher left
+// is reported opening once it has been quiet for over its stall limit, as the
+// samples saw it, and standby again at its next frame, before any sample.
+func TestInputStandbyQuietListener(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	m := byURL{
+		"fake://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if n > 0 {
+				return nil, errors.New("reopened")
+			}
+			return set.reader(source{marker: 0, gop: idxGOP}.frames(0, time.Minute)), nil
+		}},
+		// The publisher sends from 2 s to 4 s, leaves, and the next one
+		// sends from 12 s; the reader waits in between, as a listener does.
+		"passive://1": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if n > 0 {
+				return nil, errors.New("reopened")
+			}
+			src := source{marker: 1, gop: idxGOP}
+			return set.reader(append(src.frames(2*time.Second, 4*time.Second), src.frames(12*time.Second, time.Minute)...)), nil
+		}},
+	}
+	opt := multiOptions(ft, m, ev, "fake://0", "passive://1")
+	opt.Layout = videoOnly
+	opt.Parse = passiveParse
+	p := set.build(hub.New(hub.Options{}), opt)
+	pollStats(t, p)
+	stop := startRun(t, p)
+	sampleAt := func(at time.Duration) []InputState {
+		t.Helper()
+		stepTo(t, set, at)
+		p.Sample(ft.Now())
+		return statesOf(p.InputStats())
+	}
+
+	assert.Equal(t, []InputState{InputActive, InputOpening}, sampleAt(time.Second))
+	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(3*time.Second))
+	// Frames moved between 3 s and 4 s: the 5 s sample saw them, so the
+	// quiet runs from 5 s; the stall limit is 4 s.
+	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(5*time.Second))
+	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(9*time.Second), "quiet for the stall limit, not over it")
+	assert.Equal(t, []InputState{InputActive, InputOpening}, sampleAt(9500*time.Millisecond), "the publisher left")
+	stepTo(t, set, 12500*time.Millisecond)
+	got := p.InputStats()
+	stop()
+	assert.Equal(t, []InputState{InputActive, InputStandby}, statesOf(got), "the next publisher delivers")
+	assert.Equal(t, 1, m["passive://1"].count(), "the listener is never reopened")
+}
+
+// At a fail-back, a passive input that was active keeps listening below the
+// new active input: standby.
+func TestInputStateFailbackKeepsListener(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	m := byURL{
+		// Input 0 delivers from 1 s, as a probe above the listener.
+		"fake://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if n > 0 {
+				return nil, errors.New("reopened")
+			}
+			return set.reader(source{marker: 0, gop: idxGOP}.frames(time.Second, time.Minute)), nil
+		}},
+		// The listener's publisher sends until 3.5 s, before the fail-back
+		// at input 0's key at 3.6 s, so no later frame of it sets the
+		// state: the fail-back does.
+		"passive://1": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if n > 0 {
+				return nil, errors.New("reopened")
+			}
+			return set.reader(source{marker: 1, gop: idxGOP}.frames(0, 3500*time.Millisecond)), nil
+		}},
+	}
+	opt := multiOptions(ft, m, ev, "fake://0", "passive://1")
+	opt.Layout = videoOnly
+	opt.Parse = passiveParse
+	opt.FailbackHold = 2 * time.Second
+	p := set.build(hub.New(hub.Options{}), opt)
+	pollStats(t, p)
+	stop := startRun(t, p)
+
+	stepTo(t, set, 1500*time.Millisecond)
+	assert.Equal(t, []InputState{InputStandby, InputActive}, statesOf(p.InputStats()), "input 0 probes")
+	stepTo(t, set, 5*time.Second)
+	got := p.InputStats()
+	stop()
+	assert.Equal(t, []int{1, 0}, ev.actives())
+	assert.Equal(t, []InputState{InputActive, InputStandby}, statesOf(got), "the old active listener keeps listening")
+}
+
+// An active passive input that stalls keeps listening: opening, with the
+// stall recorded.
+func TestInputStatePassiveStallListens(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	m := byURL{"passive://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+		if n > 0 {
+			return nil, errors.New("reopened")
+		}
+		return set.reader(source{marker: 0, gop: idxGOP}.frames(0, 2*time.Second)), nil
+	}}}
+	opt := multiOptions(ft, m, ev, "passive://0")
+	opt.Layout = videoOnly
+	opt.Parse = passiveParse
+	p := set.build(hub.New(hub.Options{}), opt)
+	pollStats(t, p)
+	stop := startRun(t, p)
+
+	stepTo(t, set, time.Second)
+	assert.Equal(t, []InputState{InputActive}, statesOf(p.InputStats()))
+	stepTo(t, set, 7*time.Second) // the last frame at 1.96 s, the stall limit 4 s
+	got := p.InputStats()
+	stop()
+	assert.Equal(t, []InputState{InputOpening}, statesOf(got), "listening again")
+	require.Len(t, got[0].Errors, 1)
+	assert.Contains(t, got[0].Errors[0].Message, errStalled.Error())
+	assert.Equal(t, 1, m["passive://0"].count(), "the listener is never reopened")
+}
+
+// A pull input below the active one is not retried while that input plays:
+// idle, not backoff. When the active input fails, an input still waiting out
+// its backoff is reported backoff again.
+func TestInputStateBelowActiveIdle(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	down := errors.New("down")
+	m := byURL{
+		// Input 0 delivers from 1 s and fails at 1.2 s.
+		"fake://0": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			if n > 0 {
+				return nil, errors.New("reopened")
+			}
+			src := source{marker: 0, gop: idxGOP}
+			return set.reader(append(src.frames(time.Second, 1200*time.Millisecond), failAt(1200*time.Millisecond, down))), nil
+		}},
+		// Input 1 fails every open: at 0 and 0.5 s, then waits until 1.5 s.
+		"fake://1": {next: func(n int, _ context.Context) (ingest.Reader, error) {
+			return nil, fmt.Errorf("b%d", n)
+		}},
+	}
+	opt := multiOptions(ft, m, ev, "fake://0", "fake://1")
+	opt.Layout = videoOnly
+	p := set.build(hub.New(hub.Options{}), opt)
+	pollStats(t, p)
+	stop := startRun(t, p)
+
+	stepTo(t, set, 800*time.Millisecond)
+	assert.Equal(t, []InputState{InputOpening, InputBackoff}, statesOf(p.InputStats()))
+	stepTo(t, set, 1100*time.Millisecond)
+	assert.Equal(t, []InputState{InputActive, InputIdle}, statesOf(p.InputStats()), "not retried while input 0 plays")
+	stepTo(t, set, 1300*time.Millisecond)
+	got := p.InputStats()
+	stop()
+	assert.Equal(t, []InputState{InputBackoff, InputBackoff}, statesOf(got), "input 1 waits until 1.5 s")
+	assert.Equal(t, 2, m["fake://1"].count())
+}

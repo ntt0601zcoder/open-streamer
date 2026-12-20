@@ -182,15 +182,19 @@ type input struct {
 	retryAt time.Time     // the input is not reopened before this
 	eof     bool          // its last failure was io.EOF (Event.AfterEOF)
 
-	// Statistics (stats.go). state, errs, rd and seeded are written under
-	// p.mu by the Run goroutine (Sample writes seeded), count is atomic, and
-	// bits has its own lock.
-	state  InputState
-	errs   []InputError  // the latest failures, oldest first, at most MaxInputErrors
-	rd     ingest.Reader // the attempt's open reader, nil when none
-	seeded bool          // Sample has seen it
-	count  meter.Counter // frames Read returned and their bytes
-	bits   meter.EWMA    // the rate of count's bytes, in bits
+	// Statistics (stats.go). state, errs, rd and stall are written under
+	// p.mu by the Run goroutine; seeded, moved, movedAt and quiet under p.mu
+	// by Sample; count is atomic, and bits has its own lock.
+	state   InputState
+	errs    []InputError  // the latest failures, oldest first, at most MaxInputErrors
+	rd      ingest.Reader // the attempt's open reader, nil when none
+	stall   time.Duration // the open reader's stall limit
+	seeded  bool          // Sample has seen it
+	moved   uint64        // the frames Sample last saw
+	movedAt time.Time     // the Sample that saw them change
+	quiet   bool          // no frame for over stall up to the last Sample
+	count   meter.Counter // frames Read returned and their bytes
+	bits    meter.EWMA    // the rate of count's bytes, in bits
 }
 
 // New returns a pipeline that writes to h.
@@ -807,7 +811,7 @@ func (p *Pipeline) stopAttempt(a *attempt) { p.stopAs(a, InputIdle) }
 // closed reader.
 func (p *Pipeline) stopAs(a *attempt, st InputState) {
 	in := p.inputs[a.in]
-	p.setReader(in, nil)
+	p.setReader(in, nil, 0)
 	a.stop()
 	in.a = nil
 	p.setState(in, st)
@@ -845,12 +849,12 @@ func (p *Pipeline) handle(ctx context.Context, it item) error {
 		return p.fail(ctx, a, it.err)
 	case it.kind == itemOpened:
 		a.r = it.r
-		p.setReader(p.inputs[a.in], it.r)
+		p.setReader(p.inputs[a.in], it.r, max(p.opt.StallTimeout, it.r.Spec().StallTimeout))
 		p.lookSooner(a, p.now())
 		p.opened(a)
 		return nil
 	case it.err == nil:
-		p.inputs[a.in].count.Add(frameSize(it.f.Frame))
+		p.inputs[a.in].count.Add(it.f.Size())
 		return p.frame(ctx, a, it.f)
 	case errors.Is(it.err, ingest.ErrDiscontinuity):
 		a.tracks = nil // a remapped slot may change kind
@@ -1012,6 +1016,7 @@ func (p *Pipeline) activate(a *attempt) {
 	p.st.Active = a.in
 	p.cur = a.r
 	p.inputs[a.in].state = InputActive
+	p.waitStatesLocked(p.now())
 	p.mu.Unlock()
 	p.last = a.in
 	p.emit(ev)
@@ -1041,7 +1046,7 @@ func (p *Pipeline) probe(ctx context.Context, a *attempt, f ingest.Frame, t int)
 	if key {
 		a.held, a.heldSize = a.held[:0], 0
 	}
-	if size := frameSize(f.Frame); len(a.held) > 0 || key {
+	if size := f.Size(); len(a.held) > 0 || key {
 		if a.heldSize+size > maxProbeBytes {
 			a.held, a.heldSize = nil, 0 // too much to hold: wait for the next key
 		} else {
@@ -1095,14 +1100,6 @@ func (p *Pipeline) failback(ctx context.Context, a *attempt) error {
 	p.restartStall(a)
 	a.next()
 	return nil
-}
-
-func frameSize(f media.Frame) int {
-	n := 0
-	for _, b := range f.Data {
-		n += len(b)
-	}
-	return n
 }
 
 // fail handles a's failure by cause. The active input's held frames are
@@ -1160,9 +1157,11 @@ func (p *Pipeline) end(ctx context.Context, a *attempt) {
 func (p *Pipeline) deactivate(ctx context.Context, a *attempt, ended bool) time.Duration {
 	p.act = nil
 	a.deadline = time.Time{}
+	now := p.now()
 	p.mu.Lock()
 	p.st.Active = -1
 	p.cur = nil
+	p.waitStatesLocked(now)
 	p.mu.Unlock()
 	if !ended {
 		p.w.pace = false // the next activation sets it again
