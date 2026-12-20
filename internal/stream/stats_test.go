@@ -296,6 +296,7 @@ func TestStatusStoppedInputStats(t *testing.T) {
 		assert.Equal(t, InputStat{Index: i, State: "idle", Errors: []InputError{}}, in)
 	}
 	assert.Nil(t, st.Renditions)
+	assert.Equal(t, -1, st.PinnedInput, "a zero would claim input 0 is pinned")
 }
 
 func TestStatusBetweenGenerationsInputStats(t *testing.T) {
@@ -309,6 +310,7 @@ func TestStatusBetweenGenerationsInputStats(t *testing.T) {
 	for i, in := range st.InputStats {
 		assert.Equal(t, InputStat{Index: i, State: "idle", Errors: []InputError{}}, in)
 	}
+	assert.Equal(t, -1, st.PinnedInput)
 	require.NotPanics(t, func() { s.Sample(time.Now()) })
 }
 

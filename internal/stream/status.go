@@ -55,7 +55,11 @@ type Status struct {
 	Sessions    map[string]int `json:"sessions"`
 	Inputs      []string       `json:"inputs"`       // redacted
 	ActiveInput int            `json:"active_input"` // -1 when none
-	Switches    uint64         `json:"input_switches"`
+	// PinnedInput is the input a manual switch pinned (ActivateInput): -1
+	// when none, for a stream that is not running, and once input 0 is
+	// active.
+	PinnedInput int    `json:"pinned_input"`
+	Switches    uint64 `json:"input_switches"`
 	// InputStats has one entry per input, in Inputs' order; never nil.
 	InputStats []InputStat `json:"input_stats"`
 	Tracks     []Track     `json:"tracks"` // the source hub's live tracks
@@ -174,6 +178,7 @@ func (s *Supervisor) Status() Status {
 		Outputs:     red.Out(),
 		Inputs:      inputsOf(red),
 		ActiveInput: ps.Active,
+		PinnedInput: -1,
 		Switches:    ps.Switches,
 		Tracks:      []Track{},
 	}
@@ -187,6 +192,7 @@ func (s *Supervisor) Status() Status {
 		return st
 	}
 	st.Generation, st.Since = g.n, g.since
+	st.PinnedInput = g.pipe.Pinned()
 	ins := g.pipe.InputStats()
 	st.InputStats = make([]InputStat, len(ins))
 	for i, in := range ins {

@@ -340,6 +340,7 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"StatusPacketLoss":    reflect.TypeFor[stream.PacketLoss](),
 		"StatusRendition":     reflect.TypeFor[stream.Rendition](),
 		"Outcome":             reflect.TypeFor[stream.Outcome](),
+		"Activation":          reflect.TypeFor[stream.Activation](),
 		"PutStreamResult":     reflect.TypeFor[putResult](),
 		"ApplyResult":         reflect.TypeFor[ApplyResult](),
 		"ConfigStatus":        reflect.TypeFor[ConfigStatus](),

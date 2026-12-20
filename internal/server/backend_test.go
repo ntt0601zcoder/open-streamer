@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,4 +95,31 @@ func TestServerBackendStatuses(t *testing.T) {
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	assert.Contains(t, res.body, `"name":"cams-cam1"`)
 	assert.Less(t, strings.Index(res.body, `"name":"cams-cam1"`), strings.Index(res.body, `"name":"studio"`))
+}
+
+// The manual input switch over the API: the server answers with the
+// manager's ActivateInput.
+func TestServerBackendActivateInput(t *testing.T) {
+	s, _ := apServer(t, baseText("  - name: studio\n    inputs:\n      - url: \"publish://\"\n    outputs: {hls: true}\n")+
+		sessionsYAML(secretOne))
+	const path = "/api/v1/streams/studio/inputs/0/activate"
+	var res response
+	require.Eventually(t, func() bool {
+		res = s.do(http.MethodPost, path, "ops", "")
+		return res.code != http.StatusConflict // until the first generation is built
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, http.StatusAccepted, res.code, res.body)
+	assert.JSONEq(t, `{"stream":"studio","input":0,"state":"switching","pinned_input":0}`, res.body)
+	st, ok := s.Status("studio")
+	require.True(t, ok)
+	assert.Equal(t, 0, st.PinnedInput)
+
+	res = s.do(http.MethodPost, "/api/v1/streams/studio/inputs/1/activate", "ops", "")
+	require.Equal(t, http.StatusNotFound, res.code, res.body)
+	assert.Contains(t, res.body, `"no such input"`)
+	res = s.do(http.MethodPost, "/api/v1/streams/nope/inputs/0/activate", "ops", "")
+	require.Equal(t, http.StatusNotFound, res.code, res.body)
+	assert.Contains(t, res.body, `"no such stream"`)
+	res = s.do(http.MethodPost, path, "eye", "")
+	require.Equal(t, http.StatusForbidden, res.code, res.body)
 }

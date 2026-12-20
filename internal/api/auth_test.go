@@ -201,6 +201,7 @@ func TestRoles(t *testing.T) {
 		"GET /debug/pprof/symbol":                    auth.Editor,
 		"GET /debug/pprof/trace":                     auth.Editor,
 	}
+	want["POST /api/v1/streams/{name}/inputs/{index}/activate"] = auth.Editor
 	got := map[string]auth.Role{}
 	routes := Routes()
 	for i, rt := range routes {
@@ -973,8 +974,8 @@ func TestWritesNeedRequestedBy(t *testing.T) {
 		}
 		assert.Len(t, e.be.callList(), calls, target)
 	}
-	assert.Equal(t, 11, writes, "PUT and DELETE of a stream, of an asset and of a VOD file, PUT of the config, POST reload, POST of a webhook test, "+
-		"DELETE of a session, POST of a stream's token")
+	assert.Equal(t, 12, writes, "PUT and DELETE of a stream, of an asset and of a VOD file, PUT of the config, POST reload, POST of a webhook test, "+
+		"DELETE of a session, POST of a stream's token, POST of an input's activation")
 
 	// What a cross-site form could send: a bodyless POST with only an
 	// Authorization header.

@@ -580,6 +580,37 @@ The recording of a stream in force, configured (whether it runs or not) or runti
 | 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
 | 503 | unavailable: the recording is still opening (with Retry-After: 1; the route waits for it 5 s), the server is stopping, or too many logins are waiting. | `Retry-After` | `application/json`: `Error` |
 
+### `POST /api/v1/streams/{name}/inputs/{index}/activate`
+
+**Role:** editor
+
+Switch a running stream to one of its inputs, by hand.
+
+Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout\_sec or 10 s, with the error pipeline: start: no frame within the start timeout (\<d\>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall\_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within \<d\>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned\_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.
+
+**Parameters**
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | yes | string, pattern `^[a-z0-9][a-z0-9-]{0,62}$` | The stream's name. A name no stream can have is a 404. |
+| `index` | path | yes | string, pattern `^(0\|[1-7])$` | The input's index in the stream's inputs, from 0. Anything but a plain decimal from 0 to 7 is a 404, and the server is not asked. |
+| `X-Requested-By` | header | yes | string, length at least 1 | Any non-empty value. Every PUT, DELETE and POST needs it: a cross-site form cannot set it. Checked before the credentials. |
+
+**Responses**
+
+| Status | Meaning | Headers | Body |
+|---|---|---|---|
+| 200 | The input was already active; the pin is now set (pinned\_input -1 for input 0). |  | `application/json`: `Activation` |
+| 202 | The switch is under way. When it happens, the event is the one any activation publishes: input.switched with reason manual when another input was active last; input.active when the stream had no active input and this input was the one active last, or none ever was. input.failed follows if the input cannot deliver. |  | `application/json`: `Activation` |
+| 400 | bad\_request: a write without X-Requested-By. |  | `application/json`: `Error` |
+| 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 403 | forbidden: a viewer, or a user of the token role. |  | `application/json`: `Error` |
+| 404 | not\_found: no such stream (a name no stream can have, or no configured or runtime stream of that name), or no such input (an index that is not a plain decimal from 0 to 7, or not below the stream's number of inputs). |  | `application/json`: `Error` |
+| 409 | not\_running: the stream is not running: stopped, disabled, left stopped, or between generations (a backoff after a failure, a build starting). |  | `application/json`: `Error` |
+| 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
+| 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
+| 503 | unavailable: the server is stopping, or too many logins are waiting. | `Retry-After` | `application/json`: `Error` |
+
 ### `GET /api/v1/streams/{name}/resolved`
 
 **Role:** viewer

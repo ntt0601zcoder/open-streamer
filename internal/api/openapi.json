@@ -607,6 +607,81 @@
         }
       }
     },
+    "/api/v1/streams/{name}/inputs/{index}/activate": {
+      "post": {
+        "operationId": "activateInput",
+        "summary": "Switch a running stream to one of its inputs, by hand.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/inputIndex"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The input was already active; the pin is now set (pinned_input -1 for input 0).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activation"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The switch is under way. When it happens, the event is the one any activation publishes: input.switched with reason manual when another input was active last; input.active when the stream had no active input and this input was the one active last, or none ever was. input.failed follows if the input cannot deliver.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a write without X-Requested-By."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a viewer, or a user of the token role."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such stream (a name no stream can have, or no configured or runtime stream of that name), or no such input (an index that is not a plain decimal from 0 to 7, or not below the stream's number of inputs)."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "not_running: the stream is not running: stopped, disabled, left stopped, or between generations (a backoff after a failure, a build starting)."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
     "/api/v1/streams/{name}/status": {
       "get": {
         "operationId": "streamStatus",
@@ -2099,6 +2174,16 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
         }
       },
+      "inputIndex": {
+        "name": "index",
+        "in": "path",
+        "required": true,
+        "description": "The input's index in the stream's inputs, from 0. Anything but a plain decimal from 0 to 7 is a 404, and the server is not asked.",
+        "schema": {
+          "type": "string",
+          "pattern": "^(0|[1-7])$"
+        }
+      },
       "ifMatchOptional": {
         "name": "If-Match",
         "in": "header",
@@ -3098,6 +3183,11 @@
             "description": "The index of the input in use; -1 when none.",
             "minimum": -1
           },
+          "pinned_input": {
+            "type": "integer",
+            "minimum": -1,
+            "description": "The input a manual switch pinned (POST /api/v1/streams/{name}/inputs/{index}/activate); -1 when none, always for a stream that is not running, and once input 0 is active."
+          },
           "input_switches": {
             "type": "integer",
             "description": "How often the active input changed."
@@ -3151,6 +3241,7 @@
           "sessions",
           "inputs",
           "active_input",
+          "pinned_input",
           "input_switches",
           "input_stats",
           "tracks"
@@ -3436,6 +3527,40 @@
           "speed",
           "restarts",
           "tracks"
+        ]
+      },
+      "Activation": {
+        "type": "object",
+        "description": "The answer of a manual input switch.",
+        "properties": {
+          "stream": {
+            "type": "string",
+            "description": "The stream's name."
+          },
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The input asked for."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "switching"
+            ],
+            "description": "active: the input was active already (200). switching: the switch waits for the input's next key frame (202)."
+          },
+          "pinned_input": {
+            "type": "integer",
+            "minimum": -1,
+            "description": "The pin once the request was taken: the input, or -1 for input 0 when it was already active."
+          }
+        },
+        "required": [
+          "stream",
+          "input",
+          "state",
+          "pinned_input"
         ]
       },
       "Outcome": {
@@ -3781,6 +3906,7 @@
               "unauthorized",
               "forbidden",
               "not_found",
+              "not_running",
               "conflict",
               "config_changed",
               "config_unreadable",

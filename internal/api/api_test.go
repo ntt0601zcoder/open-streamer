@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -130,6 +131,9 @@ type fakeBackend struct {
 	putErr, delErr, configErr, reloadErr error
 	validate                             bool // PutStream runs Validate, as the real apply path does
 	panics                               bool
+
+	activateErr error              // what ActivateInput returns when set
+	activated   *stream.Activation // ActivateInput's answer when set; else switching to the input
 
 	calls      []string // "Get cam", "PutStream cam", ...
 	ifMatch    []string
@@ -432,6 +436,21 @@ func (f *fakeBackend) Statuses() []stream.Status {
 	return out
 }
 
+// ActivateInput records the call and answers what the test set: by
+// default the input is switching and pinned.
+func (f *fakeBackend) ActivateInput(_ context.Context, name string, index int) (stream.Activation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call(fmt.Sprintf("ActivateInput %s %d", name, index))
+	switch {
+	case f.activateErr != nil:
+		return stream.Activation{}, f.activateErr
+	case f.activated != nil:
+		return *f.activated, nil
+	}
+	return stream.Activation{Stream: name, Input: index, State: "switching", PinnedInput: index}, nil
+}
+
 // endedFeed is the env's event feed: every subscription ends at once, so
 // GET /api/v1/events answers 200 and returns. The TestEvents* tests set
 // their own.
@@ -592,6 +611,7 @@ func errOf(t *testing.T, rec *httptest.ResponseRecorder) errorDoc {
 // (the default is 30 s).
 func routeRequest(rt Route) (target string, opts []reqOpt) {
 	target = strings.ReplaceAll(strings.ReplaceAll(rt.Path, "{name}", "cam"), "{id}", sessID)
+	target = strings.ReplaceAll(target, "{index}", "0")
 	if rt.Path == pathWebhookTest {
 		target = strings.ReplaceAll(rt.Path, "{name}", "ops")
 	}

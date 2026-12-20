@@ -833,7 +833,7 @@ func TestEventFactsRemovedActive(t *testing.T) {
 		evs, _ := r.ev.facts()
 		assert.Equal(t, []Event{
 			{Kind: EventActive, Input: 0},
-			{Kind: EventActive, Input: 0, Switched: true, Previous: -1},
+			{Kind: EventActive, Input: 0, Switched: true, Previous: -1, Reason: ReasonEdit},
 		}, evs)
 		assert.Equal(t, uint64(1), st.Switches)
 	})

@@ -366,8 +366,9 @@ func inputURL(g *generation, i int) events.URL {
 }
 
 // inputActive publishes an activation: input.switched when it counted a
-// switch (Previous is read only then), else input.active, unless it is the
-// reopening of an input that ended with io.EOF, which said so already.
+// switch (Previous and Reason are read only then), else input.active,
+// unless it is the reopening of an input that ended with io.EOF, which said
+// so already.
 func (s *Supervisor) inputActive(g *generation, ev pipeline.Event) {
 	bus := s.env.Events
 	if bus == nil {
@@ -375,7 +376,9 @@ func (s *Supervisor) inputActive(g *generation, ev pipeline.Event) {
 	}
 	switch {
 	case ev.Switched:
-		events.InputSwitched.Publish(bus, s.name, events.Switch{From: ev.Previous, To: ev.Input, URL: inputURL(g, ev.Input)})
+		events.InputSwitched.Publish(bus, s.name, events.Switch{
+			From: ev.Previous, To: ev.Input, URL: inputURL(g, ev.Input), Reason: string(ev.Reason),
+		})
 	case !ev.AfterEOF:
 		events.InputActive.Publish(bus, s.name, events.Input{Input: ev.Input, URL: inputURL(g, ev.Input)})
 	}

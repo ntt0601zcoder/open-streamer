@@ -810,6 +810,7 @@ func (m *Manager) Status(name string) (Status, bool) {
 		Outputs:     red.Out(),
 		Inputs:      inputsOf(red),
 		ActiveInput: -1,
+		PinnedInput: -1,
 		InputStats:  idleInputs(len(e.sp.Inputs)),
 		Tracks:      []Track{},
 	}

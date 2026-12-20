@@ -78,6 +78,11 @@ type Backend interface {
 	// Statuses is Status of every configured and runtime stream, sorted
 	// by name (R-CN11).
 	Statuses() []stream.Status
+	// ActivateInput switches a running stream, configured or runtime, to
+	// its input index and pins it (stream.Manager.ActivateInput); its
+	// errors are stream.ErrNoStream, stream.ErrNoInput,
+	// stream.ErrNotRunning and stream.ErrClosed.
+	ActivateInput(ctx context.Context, name string, index int) (stream.Activation, error)
 }
 
 // ApplyResult is what a whole-config write or a reload did.
@@ -183,6 +188,7 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, pathStream + "/status", auth.Viewer, false}, http.HandlerFunc(a.streamStatus)},
 		{Route{http.MethodGet, pathStream + "/resolved", auth.Viewer, false}, http.HandlerFunc(a.resolvedStream)},
 		{Route{http.MethodGet, pathStream + "/thumbnail.jpg", auth.Viewer, false}, http.HandlerFunc(a.thumbnail)},
+		{Route{http.MethodPost, pathActivate, auth.Editor, false}, http.HandlerFunc(a.activateInput)},
 		{Route{http.MethodGet, pathDVR, auth.Viewer, false}, http.HandlerFunc(a.getDVR)},
 		{Route{http.MethodGet, pathAssets, auth.Viewer, false}, http.HandlerFunc(a.listAssets)},
 		{Route{http.MethodGet, pathAsset, auth.Viewer, false}, http.HandlerFunc(a.getAsset)},
