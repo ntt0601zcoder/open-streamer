@@ -78,6 +78,18 @@ type Backend interface {
 	// Statuses is Status of every configured and runtime stream, sorted
 	// by name (R-CN11).
 	Statuses() []stream.Status
+	// Policies is every playback policy in force, by code, raw: the
+	// handlers redact. Policy is one of them.
+	Policies() []spec.Policy
+	Policy(code string) (spec.Policy, bool)
+	// PutPolicy creates or replaces one policy. p is the document as sent:
+	// a masked token secret stands for the stored one. applied is
+	// "created", "updated" or "unchanged"; stored is the policy as it is
+	// now stored.
+	PutPolicy(ctx context.Context, p spec.Policy, ifMatch string) (applied string, stored spec.Policy, err error)
+	// DeletePolicy removes one policy; *PolicyInUseError while a
+	// configured stream or a template names it.
+	DeletePolicy(ctx context.Context, code, ifMatch string) error
 }
 
 // ApplyResult is what a whole-config write or a reload did.
@@ -202,6 +214,10 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, pathSessions, auth.Viewer, false}, http.HandlerFunc(a.listSessions)},
 		{Route{http.MethodGet, pathSession, auth.Viewer, false}, http.HandlerFunc(a.getSession)},
 		{Route{http.MethodDelete, pathSession, auth.Editor, false}, http.HandlerFunc(a.kickSession)},
+		{Route{http.MethodGet, pathPolicies, auth.Viewer, false}, http.HandlerFunc(a.listPolicies)},
+		{Route{http.MethodGet, pathPolicy, auth.Viewer, false}, http.HandlerFunc(a.getPolicy)},
+		{Route{http.MethodPut, pathPolicy, auth.Editor, false}, http.HandlerFunc(a.putPolicy)},
+		{Route{http.MethodDelete, pathPolicy, auth.Editor, false}, http.HandlerFunc(a.deletePolicy)},
 		{Route{http.MethodPost, pathToken, auth.Editor, true}, http.HandlerFunc(a.mintToken)},
 		{Route{http.MethodGet, "/metrics", auth.Viewer, false}, http.HandlerFunc(a.metrics)},
 		{Route{http.MethodGet, pathPprof, auth.Editor, false}, http.HandlerFunc(pprof.Index)},

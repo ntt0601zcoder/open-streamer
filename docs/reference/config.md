@@ -1241,6 +1241,7 @@ At start, the server leaves such a policy out, and every stream and template tha
 A policy's JSON encoding, its secret included, is at most 65536 bytes: `policies[0] (geo-vn): the policy is larger than 65536 bytes encoded`.
 
 The section is applied by every apply, without a restart, and an edit of a policy restarts no stream.
+The API also edits one policy at a time: [`GET /api/v1/policies`](api.md#get-api-v1-policies) lists them, and `GET`, `PUT` and `DELETE` of [`/api/v1/policies/{code}`](api.md#put-api-v1-policies-code) read, write and remove one; a policy that a stream or a template names cannot be removed.
 
 ### `policies.code`
 

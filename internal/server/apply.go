@@ -145,6 +145,7 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	}
 	s.warnMounts(before, p.Mounts)
 	s.setGeo(p.Doc.Sessions.GeoIPDB, geo)
+	s.setPolicies(p.Doc.Policies)
 	// The recordings take the resolved streams' limits at once; a
 	// recording no stream names any more keeps its own (R-DV6). No I/O.
 	s.configureDVR()
@@ -338,13 +339,13 @@ func (s *Server) PutStream(ctx context.Context, sp spec.Stream, ifMatch string) 
 	return stream.Outcome{Name: sp.Name, Applied: "unchanged"}, stored, nil
 }
 
-// unmaskErrors turns the fields spec.Stream.Unmask could not resolve into
-// config.Errors, each in the words of spec.Stream.Validate, which the API
-// answers 422 invalid_config.
+// unmaskErrors turns the fields spec.Stream.Unmask or spec.Policy.Unmask
+// could not resolve into config.Errors, each in the words of the
+// document's Validate, which the API answers 422 invalid_config.
 func unmaskErrors(err error) error {
 	var refused spec.UnmaskError
 	if !errors.As(err, &refused) {
-		return fmt.Errorf("server: put stream: %w", err)
+		return fmt.Errorf("server: unmask: %w", err)
 	}
 	out := make(config.Errors, len(refused))
 	for i, text := range refused {

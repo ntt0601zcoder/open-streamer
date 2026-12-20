@@ -143,6 +143,12 @@ type fakeBackend struct {
 	putHook   func(ctx context.Context, name string)    // runs in PutAsset before the body is read, outside mu
 	openHook  func(io.ReadSeekCloser) io.ReadSeekCloser // wraps the file Asset returns
 	putErrors []error                                   // the errors PutAsset's store returned
+
+	// The policies: by code; policyErr is what PutPolicy and DeletePolicy
+	// return when set.
+	policies    map[string]spec.Policy
+	policyErr   error
+	gotPolicies []spec.Policy // the documents PutPolicy got, as sent
 }
 
 func newFakeBackend() *fakeBackend {
@@ -521,6 +527,7 @@ func (e *env) seedCam() {
 	require.NoError(e.t, err)
 	sp.Name = "cam"
 	e.be.streams["cam"] = sp
+	e.be.seedPolicy()
 	e.be.statuses["cam"] = stream.Status{Name: "cam", State: "running", Generation: 2, ActiveInput: 0}
 	e.be.shots["cam"] = shotAt{
 		shot: picture.Shot{Epoch: 3, PTS: 90000, Width: 2, Height: 2, JPEG: []byte("\xff\xd8 a jpeg \xff\xd9")},
@@ -587,9 +594,9 @@ func errOf(t *testing.T, rec *httptest.ResponseRecorder) errorDoc {
 }
 
 // routeRequest returns a request for rt that its handler accepts: the
-// stream cam, the asset logo.png, the VOD file m://a.mp4 or the fake's
-// session, a body where one is needed, and one second for the profiles
-// (the default is 30 s).
+// stream cam, the asset logo.png, the VOD file m://a.mp4, the policy geo
+// or the fake's session, a body where one is needed, and one second for
+// the profiles (the default is 30 s).
 func routeRequest(rt Route) (target string, opts []reqOpt) {
 	target = strings.ReplaceAll(strings.ReplaceAll(rt.Path, "{name}", "cam"), "{id}", sessID)
 	if rt.Path == pathWebhookTest {
@@ -599,6 +606,7 @@ func routeRequest(rt Route) (target string, opts []reqOpt) {
 		target = strings.ReplaceAll(rt.Path, "{name}", "logo.png")
 	}
 	target = strings.ReplaceAll(strings.ReplaceAll(target, "{mount}", "m"), "{path...}", "a.mp4")
+	target = strings.ReplaceAll(target, "{code}", "geo")
 	switch {
 	case rt.Method == http.MethodPut && rt.Path == pathAsset:
 		opts = append(opts, body("application/octet-stream", logoPNG))
@@ -606,6 +614,8 @@ func routeRequest(rt Route) (target string, opts []reqOpt) {
 		opts = append(opts, body("application/octet-stream", vodMP4))
 	case rt.Method == http.MethodPut && rt.Path == pathStream:
 		opts = append(opts, body("application/json", []byte(camSpec)))
+	case rt.Method == http.MethodPut && rt.Path == pathPolicy:
+		opts = append(opts, body("application/json", []byte(geoJSON)))
 	case rt.Method == http.MethodPut && rt.Path == pathConfig:
 		opts = append(opts, body("application/yaml", []byte("version: 1\n")), hdr("If-Match", `"x"`))
 	case rt.Path == pathPprof+"profile", rt.Path == pathPprof+"trace":

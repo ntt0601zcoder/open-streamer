@@ -2040,6 +2040,268 @@
         }
       }
     },
+    "/api/v1/policies": {
+      "get": {
+        "operationId": "listPolicies",
+        "summary": "Every playback policy.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The policies in force, the config's policies section without the entries the start left out, by code. A token_secret that is set reads xxxxx, for every role.",
+        "responses": {
+          "200": {
+            "description": "The policies.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/policies/{code}": {
+      "get": {
+        "operationId": "getPolicy",
+        "summary": "One playback policy.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The policy, its token_secret read as xxxxx when set, with its ETag. The tag is of the stored policy, the secret included, and keyed per process: a change of the secret alone changes it, and it tells nothing of the secret.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/code"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The policy.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Policy"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such policy, or a code no policy can have."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putPolicy",
+        "summary": "Create or replace one playback policy.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The edit is written to the config file's policies section and applied; the whole resulting config is judged. A policy edit restarts no stream. The policy's own rules, its compact JSON encoding of at most 65536 bytes included, and the rules across sections (a country rule needs sessions.geoip_db, require_token needs token_secret or sessions.token_secret, at most 100 policies) are answered 422 invalid_config.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/code"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/policyIfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The policy's document, at most 131072 bytes; unknown fields are refused. Its code may be left out, and otherwise must be the path's. A token_secret of xxxxx keeps the stored policy's secret, and is refused (422) when there is none.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Policy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The policy was replaced, or nothing differed.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutPolicyResult"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The policy was created.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutPolicyResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: the body is not one policy document, or its code is not the path's."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such policy, or a code no policy can have."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "config_changed: the config file was edited by hand; reload first."
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed",
+            "description": "precondition_failed: If-Match is neither * nor the policy's ETag, or names a policy that is not in force."
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge",
+            "description": "too_large: the body is over 131072 bytes. A policy over 65536 bytes encoded is a 422."
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePolicy",
+        "summary": "Delete one playback policy.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Refused while a configured stream or a template names the policy in its own document (policy_in_use).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/code"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          },
+          {
+            "$ref": "#/components/parameters/policyIfMatch"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The policy is gone."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such policy, or a code no policy can have."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted. config_changed: the config file was edited by hand; reload first."
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed",
+            "description": "precondition_failed: If-Match is neither * nor the policy's ETag, or names a policy that is not in force."
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "operationId": "metrics",
@@ -2277,6 +2539,25 @@
           "minimum": 1,
           "maximum": 10000,
           "default": 1000
+        }
+      },
+      "code": {
+        "name": "code",
+        "in": "path",
+        "required": true,
+        "description": "The policy's code. A code no policy can have is a 404.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        }
+      },
+      "policyIfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "description": "One tag, exactly as an ETag header gave it, or *: the write is refused with 412 when the policy has another tag, and also when no policy of the code is in force. A list of tags and a weak tag (W/) never match.",
+        "schema": {
+          "type": "string"
         }
       },
       "dvrFrom": {
@@ -3625,6 +3906,7 @@
               "assets_full",
               "assets_off",
               "asset_in_use",
+              "policy_in_use",
               "asset_write_failed",
               "probe_failed",
               "config_invalid_entries",
@@ -4013,6 +4295,144 @@
         "required": [
           "token",
           "expires_at"
+        ]
+      },
+      "Policy": {
+        "type": "object",
+        "description": "A playback policy (the config's policies section): the rules that admit a viewer to a stream that names it in playback_policy. A list left out or empty is no rule.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "The key: unique. On a PUT it may be left out, and is then the path's."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "A label: at most 128 bytes of UTF-8 without a control character."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "At most 1024 bytes of UTF-8 without a control character."
+          },
+          "require_token": {
+            "type": "boolean",
+            "description": "A viewer needs a token: a server play token, or a token of this policy's token_secret. It needs token_secret or sessions.token_secret."
+          },
+          "token_secret": {
+            "type": "string",
+            "description": "Write-only: the secret of the policy's own tokens; \"\" or 16 to 256 bytes of 0x21 to 0x7E, as sessions.token_secret. A response shows xxxxx when it is set, and a PUT of xxxxx keeps the stored secret."
+          },
+          "allow_ips": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            },
+            "description": "Only these addresses or CIDRs are admitted. Each an address or a CIDR with no bits past its length, not IPv4-mapped."
+          },
+          "deny_ips": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            },
+            "description": "These addresses or CIDRs are refused, before every other rule."
+          },
+          "allow_countries": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z]{2}$"
+            },
+            "description": "Only these countries are admitted (ISO 3166-1 alpha-2, compared upper-case); an unknown country never matches. Needs sessions.geoip_db."
+          },
+          "deny_countries": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z]{2}$"
+            },
+            "description": "These countries are refused. Needs sessions.geoip_db."
+          },
+          "allow_user_agents": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "description": "Only a User-Agent that holds one of these is admitted (a case-insensitive substring); a request without one is refused. Each 1 to 256 bytes of 0x20 to 0x7E."
+          },
+          "deny_user_agents": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "description": "A User-Agent that holds one of these is refused (a case-insensitive substring)."
+          },
+          "allowed_domains": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "maxLength": 253
+            },
+            "description": "Only a Referer whose host is one of these, or under one, is admitted (example.com covers play.example.com); a request without a Referer is refused. Each a host name of at most 253 bytes, without a scheme, port, path or wildcard; compared lower-case."
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "PolicyList": {
+        "type": "object",
+        "description": "The playback policies in force.",
+        "properties": {
+          "policies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Policy"
+            },
+            "description": "By code, each token_secret read as xxxxx when set; [] when none."
+          }
+        },
+        "required": [
+          "policies"
+        ]
+      },
+      "PutPolicyResult": {
+        "type": "object",
+        "description": "The answer to a policy PUT.",
+        "properties": {
+          "policy": {
+            "description": "The policy as stored, redacted like every response.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Policy"
+              }
+            ]
+          },
+          "applied": {
+            "type": "string",
+            "description": "What the edit did: created, updated, or unchanged (nothing differed and nothing was written).",
+            "enum": [
+              "created",
+              "updated",
+              "unchanged"
+            ]
+          }
+        },
+        "required": [
+          "policy",
+          "applied"
         ]
       },
       "DVRInfo": {

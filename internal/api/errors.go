@@ -42,6 +42,7 @@ const (
 	codeAssetsFull    = "assets_full"
 	codeAssetsOff     = "assets_off"
 	codeAssetInUse    = "asset_in_use"
+	codePolicyInUse   = "policy_in_use"
 	codeAssetWrite    = "asset_write_failed"
 	codeProbeFailed   = "probe_failed"
 	codeSkipped       = "config_invalid_entries"
@@ -101,6 +102,7 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		syntax *config.SyntaxError
 		list   config.Errors
 		inUse  *AssetInUseError
+		polUse *PolicyInUseError
 		tooBig *http.MaxBytesError
 	)
 	switch {
@@ -108,6 +110,10 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusConflict, codeRuntimeStream, msgRuntimeStream, nil)
 	case errors.Is(err, ErrNotFound), errors.Is(err, config.ErrNoStream), errors.Is(err, webhook.ErrNoTarget):
 		writeError(w, http.StatusNotFound, codeNotFound, "not found", nil)
+	case errors.Is(err, config.ErrNoPolicy):
+		writeError(w, http.StatusNotFound, codeNotFound, msgNoPolicy, nil)
+	case errors.As(err, &polUse):
+		writeError(w, http.StatusConflict, codePolicyInUse, "the policy is in use", capped(polUse.names()))
 	case errors.Is(err, ErrWebhookBusy):
 		// Transient: the target's queue frees as its deliveries end.
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the target's queue is full; try again", nil)

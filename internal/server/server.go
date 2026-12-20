@@ -40,6 +40,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
@@ -229,6 +230,10 @@ type Server struct {
 	// It is swapped whole by an apply and read without a lock; a DB it
 	// replaced is never closed (internal/geoip).
 	geo atomic.Pointer[geoip.DB]
+	// policies are the playback policies in force, sorted by code: set
+	// by New from the lenient start's kept ones, then by every apply;
+	// never nil after New. Read without a lock.
+	policies atomic.Pointer[[]spec.Policy]
 
 	reloadsOK, reloadsFailed atomic.Uint64
 	staleLogged              atomic.Int64 // when a Stale error was last logged, Unix nanoseconds
@@ -355,6 +360,9 @@ func New(path string, opt Options) (*Server, error) {
 		Lookup: s.playInfo, TimeshiftLookup: s.timeshiftInfo, Events: s.bus, Now: opt.sessionsNow,
 	})
 	s.sessions.Configure(sessionSettings(parsed.Doc.Sessions))
+	// The policies the lenient start kept (a skipped one is left out), in
+	// force before any apply.
+	s.setPolicies(parsed.Doc.Policies)
 	s.runSessions = s.sessions.Run
 	// The publish slots and the auto-publish service, before s.listen
 	// builds the protocol servers that hand them their publishers. The
