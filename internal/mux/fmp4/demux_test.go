@@ -92,15 +92,15 @@ func muxInit(t *testing.T, inits ...[]byte) []byte {
 	return encodeInit(t, base)
 }
 
-// retrack rewrites the track ID of every fragment of a segment and returns
-// the fragments without the styp.
-func retrack(t *testing.T, seg []byte, id uint32) []byte {
+// retrack rewrites the track ID of every fragment of a segment to 2, the
+// second track of muxInit, and returns the fragments without the styp.
+func retrack(t *testing.T, seg []byte) []byte {
 	t.Helper()
 	var out []byte
 	for _, s := range decode(t, seg).Segments {
 		for _, frag := range s.Fragments {
 			for _, traf := range frag.Moof.Trafs {
-				traf.Tfhd.TrackID = id
+				traf.Tfhd.TrackID = 2
 			}
 			out = append(out, encodeFrag(t, frag)...)
 		}
@@ -242,7 +242,7 @@ func TestDemuxOurCMAF(t *testing.T) {
 		if aj > ai {
 			aseg, _, err := fmp4.Segment(audio[ai:aj], acfg, uint32(k+1))
 			require.NoError(t, err)
-			seg = append(seg, retrack(t, aseg, 2)...)
+			seg = append(seg, retrack(t, aseg)...)
 		}
 		ai = aj
 		out, err := d.Segment(seg)
@@ -630,7 +630,7 @@ func TestDemuxSkipsUnsupportedTracks(t *testing.T) {
 	text.AddFullSample(mp4.FullSample{Sample: mp4.Sample{Dur: 1000, Size: 4}, Data: []byte("vtte")})
 	vseg, _, err := fmp4.Segment(video, cfg, 1)
 	require.NoError(t, err)
-	out, err := d.Segment(append(encodeFrag(t, text), retrack(t, vseg, 2)...))
+	out, err := d.Segment(append(encodeFrag(t, text), retrack(t, vseg)...))
 	require.NoError(t, err)
 	for _, f := range out {
 		require.Equal(t, 0, f.Track)
@@ -818,7 +818,7 @@ func TestDemuxUnsupportedTrackBadOffset(t *testing.T) {
 	binary.BigEndian.PutUint32(tb[i+12:], 0x7fffffff) // far past the segment
 	vseg, _, err := fmp4.Segment(video, cfg, 1)
 	require.NoError(t, err)
-	out, err := d.Segment(append(tb, retrack(t, vseg, 2)...))
+	out, err := d.Segment(append(tb, retrack(t, vseg)...))
 	require.NoError(t, err)
 	sameFrames(t, video, out)
 }

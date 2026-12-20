@@ -668,7 +668,7 @@ func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
 	}
 	sess := dvr.Session{Target: packTarget, ABR: g.packSpecs[0].abr} // packSpecs[0] is the stream's name's
 	if r := g.packs[s.name]; r != nil {
-		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR()}
+		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR(), EncodedKeys: r.p.EncodedKeys()}
 	}
 	g.feed = rec.Begin(sess, limitsOf(sp))
 	g.sink = g.feed

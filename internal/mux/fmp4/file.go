@@ -26,6 +26,10 @@ type FileOptions struct {
 	// Next returns ErrIdle, and the call after it goes on where it
 	// stopped. A caller that bounds its rate then sees that work too.
 	IdleSteps int
+	// AV1 reads av01 tracks, as DemuxOptions.AV1. Off, an av01 track is
+	// skipped with the reason "av1 is not an input codec"; the MP4 file
+	// input leaves it off, and only tests turn it on.
+	AV1 bool
 }
 
 // ErrIdle is returned by Next, with FileOptions.IdleSteps set, when that
@@ -51,9 +55,9 @@ const maxHeldFragments = 2
 // File reads the frames of a progressive or fragmented MP4, MOV or M4V file
 // (R-V9). Not safe for concurrent use.
 //
-// The tracks are those a Demuxer keeps (H.264, H.265, AAC), by the same
-// code; Frame.Track is the track's position among them. Timestamps are
-// 90 kHz: a sample's decode time from stts, rescaled as one value, PTS adding
+// The tracks are those a Demuxer keeps (H.264, H.265, AAC, and AV1 with
+// FileOptions.AV1), by the same code; Frame.Track is the track's position
+// among them. Timestamps are 90 kHz: a sample's decode time from stts, rescaled as one value, PTS adding
 // ctts (signed in version 1), the first non-empty edit's media time
 // subtracted from both and the leading empty edits' duration added, so the
 // tracks keep their offsets; DTS moves down by the most negative composition
@@ -116,7 +120,7 @@ func openFile(r io.ReaderAt, size int64, opt FileOptions) (*File, error) {
 	if size < 0 {
 		return nil, fmt.Errorf("negative size %d", size)
 	}
-	f := &File{r: r, idle: opt.IdleSteps, size: size, win: boxWindow{r: r, size: size}, d: emptyDemuxer(opt.Cache)}
+	f := &File{r: r, idle: opt.IdleSteps, size: size, win: boxWindow{r: r, size: size}, d: emptyDemuxer(opt.Cache, DemuxOptions{AV1: opt.AV1})}
 	mb, err := f.win.findMoov()
 	if err != nil {
 		return nil, err

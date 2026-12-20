@@ -1,7 +1,8 @@
 // Package av1 is the module's own reader of AV1 (AOMedia Video 1) bitstreams
 // in the low-overhead format: it splits a temporal unit into its OBUs
 // (AV1 5.3), parses a sequence header OBU (AV1 5.5) into the facts a
-// container and a player need, prints the RFC 6381 codecs string of
+// container and a player need, tells a temporal unit that starts a shown key
+// frame from the first bits of its frame header (KeyFrame), prints the RFC 6381 codecs string of
 // AV1-ISOBMFF ("Codecs Parameter String"), and writes the
 // AV1CodecConfigurationRecord of an `av1C` box.
 //

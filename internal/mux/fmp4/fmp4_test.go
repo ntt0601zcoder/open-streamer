@@ -148,15 +148,6 @@ func TestInitUnknownCodec(t *testing.T) {
 	require.Error(t, err)
 }
 
-// AV1 is not carried in fMP4 yet: Init and Segment refuse it by name.
-func TestInitAV1Unsupported(t *testing.T) {
-	cfg := &media.TrackConfig{Codec: media.CodecAV1, Width: 320, Height: 240}
-	_, err := fmp4.Init(cfg)
-	require.EqualError(t, err, "fmp4: init: unsupported codec av1")
-	_, _, err = fmp4.Segment([]media.Frame{{Config: cfg, Key: true, Data: [][]byte{{0x32, 0x00}}}}, cfg, 1)
-	require.EqualError(t, err, "fmp4: segment: unsupported codec av1")
-}
-
 func TestSegmentVideo(t *testing.T) {
 	frames := byCodec(demux(t, "h264_aac.ts"), media.CodecH264)
 	require.Greater(t, len(frames), 10)
