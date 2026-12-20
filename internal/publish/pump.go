@@ -171,6 +171,15 @@ func (h *handle) MarshalJSON() ([]byte, error) { return json.Marshal(h.String())
 
 func (h *handle) underlying() Publisher { return h.pub }
 
+// Loss is the offered publisher's packet loss when it measures loss (an SRT
+// one: see tsPub.Loss); ok is false for the others.
+func (h *handle) Loss() (lost, received uint64, ok bool) {
+	if lc, isLC := h.pub.(interface{ Loss() (uint64, uint64, bool) }); isLC {
+		return lc.Loss()
+	}
+	return 0, 0, false
+}
+
 func label(proto string) string { return "publish." + proto }
 
 // String, Format, LogValue and MarshalJSON show "publish.<Protocol>" only:
@@ -705,6 +714,17 @@ func (p *tsPub) Remote() net.Addr { return p.remote }
 
 // Next reads the publisher directly, as no Slot handed it out.
 func (p *tsPub) Next(ctx context.Context) (Unit, error) { return p.next(ctx, nil) }
+
+// Loss is its conn's loss counts since the conn opened: lost is the
+// packets gosrt dropped because they never arrived in time, retransmission
+// having failed to recover them (PktRecvDrop), received the unique packets
+// delivered (PktRecvUnique). ok is always true. It is safe from any
+// goroutine, also after Close: the conn keeps its last counts.
+func (p *tsPub) Loss() (lost, received uint64, ok bool) {
+	var s srt.Statistics
+	p.conn.Stats(&s)
+	return s.Accumulated.PktRecvDrop, s.Accumulated.PktRecvUnique, true
+}
 
 // Counters has seq_gaps: the sequence gaps passed on (gosrt dropped there).
 func (p *tsPub) Counters() map[string]uint64 {

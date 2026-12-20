@@ -576,3 +576,137 @@ func TestSRTListenerSecondCloseWaits(t *testing.T) {
 		<-first
 	}
 }
+
+// lossOf asks r for its loss counts; r must be a LossCounter.
+func lossOf(t *testing.T, r Reader) (lost, received uint64, ok bool) {
+	t.Helper()
+	lc, isLC := r.(LossCounter)
+	require.True(t, isLC, "the reader measures loss")
+	return lc.Loss()
+}
+
+func TestSRTCallerLoss(t *testing.T) {
+	port := freeUDPPort(t)
+	ln, err := srt.Listen("srt", "127.0.0.1:"+strconv.Itoa(port), srt.DefaultConfig())
+	require.NoError(t, err)
+	defer ln.Close()
+	data, err := os.ReadFile(fixturePath("h264_aac.ts"))
+	require.NoError(t, err)
+	hangUp := make(chan struct{})
+	served := make(chan error, 1)
+	go func() {
+		served <- func() error {
+			req, err := ln.Accept2()
+			if err != nil {
+				return err
+			}
+			conn, err := req.Accept()
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			for off := 0; off < len(data); off += 1316 {
+				if _, err := conn.Write(data[off:min(off+1316, len(data))]); err != nil {
+					return err
+				}
+				time.Sleep(time.Millisecond)
+			}
+			<-hangUp
+			return nil
+		}()
+	}()
+	r, err := Open(context.Background(), fmt.Sprintf("srt://127.0.0.1:%d?mode=caller", port), Env{})
+	require.NoError(t, err)
+	res, wg, mu := drain(r)
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(res.frames) > 20
+	}, 5*time.Second, 5*time.Millisecond, "data flows")
+	lost, received, ok := lossOf(t, r)
+	assert.True(t, ok)
+	assert.Positive(t, received)
+	assert.Zero(t, lost, "a clean loopback link")
+
+	require.NoError(t, r.Close())
+	wg.Wait()
+	_, _, _ = lossOf(t, r) // after Close: no panic
+	close(hangUp)
+	<-served // its writes may fail once the reader closed
+}
+
+// connLoss polls r's loss counts every millisecond until a connection that
+// measured has gone (ok, then not ok), and returns its largest counts.
+func connLoss(t *testing.T, r Reader) (lost, received uint64) {
+	t.Helper()
+	seen := false
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		l, rc, ok := lossOf(t, r)
+		switch {
+		case ok:
+			seen = true
+			lost, received = max(lost, l), max(received, rc)
+		case seen:
+			return lost, received
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("the connection did not come and go")
+	return 0, 0
+}
+
+func TestSRTListenerLoss(t *testing.T) {
+	// A listener with no publisher has no connection that measures.
+	_, _, ok := (&srtListener{}).Loss()
+	assert.False(t, ok, "no publisher")
+
+	port := freeUDPPort(t)
+	opened := openAsync(t, context.Background(), listenerURL(port, ""), Env{})
+	time.Sleep(200 * time.Millisecond)
+	first := make(chan error, 1)
+	go func() { first <- srtPublish(port, "", time.Second) }()
+	o := <-opened
+	require.NoError(t, o.err)
+	r := o.r
+	res, wg, mu := drain(r)
+	defer func() {
+		require.NoError(t, r.Close())
+		wg.Wait()
+	}()
+	want := map[int]int{}
+	for _, f := range demuxFrames(t, "h264_aac.ts") {
+		want[f.Track]++
+	}
+
+	lost1, received1 := connLoss(t, r)
+	require.NoError(t, <-first)
+	assert.Zero(t, lost1, "a clean loopback link")
+	require.Positive(t, received1)
+	// Between publishers, nothing measures.
+	_, _, ok = lossOf(t, r)
+	assert.False(t, ok, "no publisher: no loss counts")
+	mu.Lock()
+	assert.Equal(t, want[0], res.counts[0], "the first publisher's frames")
+	mu.Unlock()
+
+	second := make(chan error, 1)
+	go func() { second <- srtPublish(port, "", time.Second) }()
+	lost2, received2 := connLoss(t, r)
+	require.NoError(t, <-second)
+	assert.Zero(t, lost2)
+	// Its counts start from its own connection, not from the first's: the
+	// first delivered all its packets, so a sum would exceed one
+	// publisher's. Each Write of srtPublish is one packet.
+	data, err := os.ReadFile(fixturePath("h264_aac.ts"))
+	require.NoError(t, err)
+	perPublisher := uint64((len(data) + 7*188 - 1) / (7 * 188))
+	assert.LessOrEqual(t, received1, perPublisher)
+	assert.Positive(t, received2)
+	assert.LessOrEqual(t, received2, perPublisher, "not the sum of both publishers")
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return res.counts[0] == 2*want[0]
+	}, 5*time.Second, 5*time.Millisecond, "the second publisher's frames")
+}

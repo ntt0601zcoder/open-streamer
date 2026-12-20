@@ -159,15 +159,15 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 			}
 			continue
 		}
-		inputs[i] = &input{passive: passive[i]}
+		inputs[i] = &input{passive: passive[i], state: InputIdle}
 	}
-	p.inputs = inputs
 	if p.last >= 0 {
 		if p.last = to[p.last]; p.last < 0 {
 			p.last = lastGone
 		}
 	}
 	p.mu.Lock()
+	p.inputs = inputs // with srcs, so InputStats and Sources agree
 	p.srcs = srcs
 	p.opt.Inputs = urlsOf(srcs)
 	if p.act != nil {
