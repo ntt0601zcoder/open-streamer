@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
-	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
@@ -29,8 +27,8 @@ const MaxTrustedProxies = 64
 
 // The ranges and defaults of the section's fields (R-SE3).
 const (
-	minTokenSecretBytes   = 16
-	maxTokenSecretBytes   = 256
+	minTokenSecretBytes   = spec.MinTokenSecretBytes
+	maxTokenSecretBytes   = spec.MaxTokenSecretBytes
 	defaultIdleTimeoutSec = 30
 	minIdleTimeoutSec     = 5
 	maxIdleTimeoutSec     = 3600
@@ -70,7 +68,7 @@ func (s Sessions) Proxies() []netip.Prefix {
 func (s Sessions) check() []error {
 	var errs []error
 	if s.TokenSecret != "" {
-		if err := checkTokenSecret(s.TokenSecret); err != nil {
+		if err := spec.CheckTokenSecret(s.TokenSecret); err != nil {
 			errs = append(errs, fmt.Errorf("sessions.token_secret: %w", err))
 		}
 	}
@@ -106,32 +104,6 @@ func checkGeoIPDB(p string) error {
 	return nil
 }
 
-// placeholderPrefix starts the placeholder secrets of the example config
-// and the README, in any case: such a secret is published, and anyone could
-// mint play tokens with it.
-const placeholderPrefix = "replace-with"
-
-// checkTokenSecret checks the token secret (R-SE3): not the mask nor
-// holding it, not a placeholder (placeholderPrefix), 16 to 256 bytes of
-// 0x21 to 0x7E. Its errors never quote it.
-func checkTokenSecret(s string) error {
-	if strings.Contains(s, redact.Mask) {
-		return errors.New(msgMask)
-	}
-	if len(s) >= len(placeholderPrefix) && strings.EqualFold(s[:len(placeholderPrefix)], placeholderPrefix) {
-		return errors.New("is a placeholder from the documentation; make a secret with openssl rand -hex 32")
-	}
-	for i := range len(s) {
-		if c := s[i]; c < 0x21 || c > 0x7e {
-			return errors.New("holds a byte other than printable ASCII without the space (0x21 to 0x7E)")
-		}
-	}
-	if len(s) < minTokenSecretBytes || len(s) > maxTokenSecretBytes {
-		return fmt.Errorf("%d bytes, want %d to %d", len(s), minTokenSecretBytes, maxTokenSecretBytes)
-	}
-	return nil
-}
-
 // checkProxies checks trusted_proxies (R-SE19): at most MaxTrustedProxies
 // entries, each a CIDR whose address has no bit set past its length, not
 // IPv4-mapped (a client address is unmapped before it is tested, so such
@@ -145,16 +117,9 @@ func checkProxies(list []string) []error {
 	first := make(map[netip.Prefix]int, len(list))
 	for i, e := range list {
 		key := fmt.Sprintf("sessions.trusted_proxies[%d]", i)
-		p, err := netip.ParsePrefix(e)
-		switch {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("%s: %s is no CIDR, want an address and a length, as 10.0.0.0/8", key, spec.Quote(e)))
-			continue
-		case p.Addr().Is4In6():
-			errs = append(errs, fmt.Errorf("%s: %s is IPv4-mapped and never matches, write it as IPv4", key, spec.Quote(e)))
-			continue
-		case p != p.Masked():
-			errs = append(errs, fmt.Errorf("%s: %s has bits set past its length, want %s", key, spec.Quote(e), spec.Quote(p.Masked().String())))
+		p, err := spec.CheckPrefix(e, false)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key, err))
 			continue
 		}
 		if j, dup := first[p]; dup {

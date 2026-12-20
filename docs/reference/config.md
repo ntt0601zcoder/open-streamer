@@ -1085,6 +1085,31 @@ The mask written back keeps the stored part while the rest of the URL is the sam
 - **Default:** none; the key is required in each entry of `push`
 - **Applies:** `outputs`: the changed push reconnects, and the others stay
 
+### `streams.playback_policy`
+
+The code of the playback policy that admits the stream's viewers, on every output and its recordings: an entry of [`policies`](#policies.code).
+It must name a policy that the config keeps: `streams[0] (cam1): line 9: playback_policy: no policy named "geo-vn"`, or `… playback_policy: geo-vn was left out` when the start left that policy out.
+
+Left out, the stream takes its template's policy. `playback_policy: ""` turns the template's policy off.
+
+```yaml fragment
+policies:
+  - code: geo-vn
+    deny_ips: ["203.0.113.0/24"]
+
+streams:
+  - name: cam1
+    inputs:
+      - url: rtsp://camera.example.net/stream1
+    outputs:
+      hls: true
+    playback_policy: geo-vn
+```
+
+- **Type:** string
+- **Default:** none: no policy
+- **Applies:** `outputs`: the next request is judged by the new policy, and nothing restarts
+
 ## `templates`
 
 The templates: a list of at most 100 entries. A template holds units that the streams naming it inherit.
@@ -1194,6 +1219,131 @@ A stream that writes its own `outputs` takes none of the template's, its `play_a
 - **Default:** see [`streams.outputs`](#streams.outputs.hls)
 - **Applies:** see [`streams.outputs`](#streams.outputs.hls)
 
+### `templates.playback_policy`
+
+The playback policy that a stream without the key takes, the template's runtime streams included.
+It must name a policy that the config keeps, or the template is refused: `templates[0] (cams).playback_policy: no policy named "geo-vn"`.
+
+- **Type:** see [`streams.playback_policy`](#streams.playback_policy)
+- **Default:** see [`streams.playback_policy`](#streams.playback_policy)
+- **Applies:** see [`streams.playback_policy`](#streams.playback_policy)
+
+## `policies`
+
+The playback policies: a list of at most 100 entries, each a set of rules that admits a viewer to the streams that name it in `playback_policy`.
+A list that is left out or empty is no rule.
+
+The server judges every play request of such a stream, on every output and its recordings: a denied address, then a denied country and user agent, then each allow list that is set, then the token.
+An allow list refuses a request that does not carry its value, such as an SRT request for `allow_user_agents`, or a request without a `Referer` for `allowed_domains`.
+
+A policy that breaks a rule is refused with the entry's name, such as `policies[0] (geo-vn).allow_ips[1]: "198.51.100.1/24" has bits set past its length, want "198.51.100.0/24"`.
+At start, the server leaves such a policy out, and every stream and template that names it.
+A policy's JSON encoding, its secret included, is at most 65536 bytes: `policies[0] (geo-vn): the policy is larger than 65536 bytes encoded`.
+
+The section is applied by every apply, without a restart, and an edit of a policy restarts no stream.
+
+### `policies.code`
+
+The code that `playback_policy` names: 1 to 64 letters, digits, `_` and `-`, unique among the policies.
+
+- **Type:** string
+- **Default:** none; the key is required
+- **Applies:** `live`: the streams that name the code are judged by the policy from their next request
+
+### `policies.name`
+
+A name for people: at most 128 bytes of UTF-8 without a control character.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.description`
+
+A description for people: at most 1024 bytes of UTF-8 without a control character.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.require_token`
+
+`true` makes every viewer give a play token: one signed with `sessions.token_secret`, or one signed with the policy's `token_secret`.
+It needs one of the two secrets: `policies[0] (geo-vn).require_token: needs token_secret or sessions.token_secret`.
+
+- **Type:** boolean
+- **Default:** `false`: a token that verifies is kept, and none is asked for
+- **Applies:** `live`: a viewer without a token is refused from the next request
+
+### `policies.token_secret`
+
+The key that the policy's own play tokens are signed with, by the rules of `sessions.token_secret`: 16 to 256 bytes of printable ASCII without the space, and not a value that starts with `replace-with`.
+The mask written back keeps the stored key while the policy keeps its `code`.
+
+- **Type:** string
+- **Default:** none: only the server's tokens
+- **Applies:** `live`: a token signed with the old key is refused from the next request
+- **Secret:** write-only
+
+### `policies.allow_ips`
+
+The only client addresses the policy admits: at most 256 addresses or networks in CIDR form, such as `192.0.2.7` or `198.51.100.0/24`.
+A network with bits set past its length, and an IPv4-mapped one, are refused.
+
+- **Type:** list of strings
+- **Default:** none: every address
+- **Applies:** `live`
+
+### `policies.deny_ips`
+
+The client addresses the policy refuses, before any other rule: at most 256 entries, by the rules of `allow_ips`.
+
+- **Type:** list of strings
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.allow_countries`
+
+The only countries the policy admits, by the client address's country in `sessions.geoip_db`: at most 256 two-letter codes of ISO 3166-1, such as `VN`, in either case.
+An address of no known country is refused. A country rule needs `sessions.geoip_db`: `policies[0] (geo-vn).allow_countries: needs sessions.geoip_db`.
+
+- **Type:** list of strings
+- **Default:** none: every country
+- **Applies:** `live`
+
+### `policies.deny_countries`
+
+The countries the policy refuses: at most 256 entries, by the rules of `allow_countries`. An address of no known country is not refused by this list.
+
+- **Type:** list of strings
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.allow_user_agents`
+
+The only user agents the policy admits: at most 256 entries of 1 to 256 bytes of printable ASCII, each matched as a part of the user agent, in any case.
+
+- **Type:** list of strings
+- **Default:** none: every user agent
+- **Applies:** `live`
+
+### `policies.deny_user_agents`
+
+The user agents the policy refuses: at most 256 entries, by the rules of `allow_user_agents`.
+
+- **Type:** list of strings
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.allowed_domains`
+
+The only sites whose pages the policy admits, by the host of the request's `Referer`: at most 256 host names of at most 253 bytes, without a scheme, a port, a path or a wildcard.
+A name covers its subdomains too, so `example.com` admits `play.example.com`. The names are compared in lower case.
+
+- **Type:** list of strings
+- **Default:** none: every site
+- **Applies:** `live`
+
 ## Complete example
 
 This file sets every section. It is checked as the server checks a config file, once each placeholder is filled in.
@@ -1288,6 +1438,20 @@ webhooks:
 dvr:
   dir: /var/lib/openstreamer/dvr
 
+policies:
+  - code: geo-vn
+    name: Vietnam
+    description: Viewers in Vietnam on our sites, with a token.
+    require_token: true
+    token_secret: <token-secret>
+    allow_ips: ["192.0.2.0/24", "2001:db8::/32"]
+    deny_ips: ["192.0.2.7"]
+    allow_countries: [VN]
+    deny_countries: [CN]
+    allow_user_agents: [Mozilla]
+    deny_user_agents: [curl]
+    allowed_domains: [example.net]
+
 templates:
   - name: cams
     prefixes: [cams]
@@ -1310,6 +1474,7 @@ templates:
     outputs:
       hls: true
       dash: true
+    playback_policy: geo-vn
 
 streams:
   - name: cam1
@@ -1366,6 +1531,7 @@ streams:
       srt: true
       srt_passphrase: <srt-passphrase>
       play_auth: true
+    playback_policy: geo-vn
   - name: studio
     inputs:
       - url: publish://

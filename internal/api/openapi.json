@@ -2536,7 +2536,7 @@
           },
           "template": {
             "type": "string",
-            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
+            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs, playback_policy) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
           },
           "inputs": {
@@ -2596,6 +2596,11 @@
                 "$ref": "#/components/schemas/Outputs"
               }
             ]
+          },
+          "playback_policy": {
+            "type": "string",
+            "description": "The code of the playback policy, from the config's policies section, that admits the stream's viewers on every output; absent, the template's; \"\": none, which turns the template's off. It must name a policy the config keeps. An edit of it alone is applied as outputs, in place.",
+            "pattern": "^([A-Za-z0-9_-]{1,64})?$"
           }
         }
       },
@@ -2705,6 +2710,11 @@
                 "$ref": "#/components/schemas/Outputs"
               }
             ]
+          },
+          "playback_policy": {
+            "type": "string",
+            "description": "As a stream's: the policy of every stream that leaves the key out, the template's runtime streams included.",
+            "pattern": "^([A-Za-z0-9_-]{1,64})?$"
           }
         },
         "required": [

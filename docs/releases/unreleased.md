@@ -14,7 +14,9 @@ None yet.
 
 ## Changes
 
-None yet.
+### Added
+
+- Playback policies: the config's new `policies` section holds named rules on addresses, countries, user agents, referring sites and tokens. A stream or a template names one in its new `playback_policy` key, which a stream inherits from its template as the other units. See [`policies`](../reference/config.md#policies) and [`streams.playback_policy`](../reference/config.md#streams.playback_policy).
 
 ## Upgrade guide
 
