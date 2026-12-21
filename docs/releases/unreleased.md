@@ -39,10 +39,15 @@ The pull request that bumps the version renames this page after the release's ta
 - [`GET /api/v1/policies/{code}/status`](../reference/api.md#get-api-v1-policies-code-status) lists the streams (configured and runtime) and the templates that use a policy, and its refusals by reason. The play gate takes the user agent from HTTP's `User-Agent` header, RTSP's `User-Agent` request header and RTMP's connect `flashVer`, and the Referer from HTTP only; neither is logged or kept.
 - The opt-in event [`session.refused`](../reference/events.md#session-events) reports each refused play request, rate-limited apart from the other session events. The new `openstreamer_sessions_refused_events_suppressed_total` counts the ones its limit left out.
 
+#### Renditions
+
+- The keys of a rendition `codec`, `width`, `resize_mode`, `framerate`, `profile` and `level`, the encoders `x265` and `svtav1`, and the block `transcode.video` with `deinterlace` and `keyframe_interval_sec`, which a stream inherits from its template as the other units. A ladder that sends AV1 to an output that cannot carry it is refused with a 422 that names the output. See [`streams.transcode.renditions.codec`](../reference/config.md#streams.transcode.renditions.codec) and the entries after it.
+
 ## Upgrade guide
 
-There is nothing to do. A stream without `playback_policy` behaves as in v2.0.0, and so does every config file of v2.0.0.
+Most installations have nothing to do: a config file of v2.0.0 behaves as before, unless an `x264` rendition in it names a preset that libx264 does not know.
 
+- The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know. Such a rendition was accepted before, and its transcoder failed at every start. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
 - To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign with the policy's secret keep working.

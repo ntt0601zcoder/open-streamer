@@ -35,8 +35,15 @@ const (
 // Rung is one rendition of the video ladder.
 //
 // Codec is the video codec, H.264 when zero, H.265 or AV1 (the table is
-// internal/codecs). Height is the output height; the width keeps the
-// source's aspect ratio, rounded to an even number. BitrateKbps is the
+// internal/codecs). Height and Width are the output's size, at least one of
+// them. With one, the other keeps the stored aspect ratio of the source,
+// rounded to an even number, and the output keeps the source's sample
+// aspect ratio. With both, Resize says how the source's picture meets them
+// (picture.Shape; pad when it is picture.ResizeAspect), and the output has
+// square pixels. A side that is computed and below the codec's minimum
+// (codecs.MinSide) is raised to it and logged once per rung; it never
+// fails the build. The minimum is the codec's: a GPU's own may be higher,
+// and its NVENC then falls back as below. BitrateKbps is the
 // target bitrate and MaxBitrateKbps the peak (0 means BitrateKbps); the VBV
 // buffer is twice the peak. libsvtav1 encodes at the target in CBR mode
 // and takes no peak (SVT-AV1 caps the rate only in CRF mode): its buffer
@@ -80,9 +87,8 @@ const (
 // with a *RefusedError, and no rung is opened. NoFallback does nothing on a
 // software rung.
 //
-// Width, Resize, FPSNum and FPSDen are the rendition's shape and
-// framerate, which this pipeline does not implement yet: a rung that sets
-// one is refused.
+// FPSNum and FPSDen are the rendition's framerate, which this pipeline does
+// not implement yet: a rung that sets one is refused.
 type Rung struct {
 	Height, BitrateKbps, MaxBitrateKbps, BFrames int
 	Preset, Encoder                              string
@@ -245,7 +251,8 @@ func NewWith(c Config) (*Pipeline, error) {
 }
 
 // resolveRung checks r against internal/codecs and fills its defaults: the
-// codec, the encoder, the preset, the peak and the B-frames (see Rung).
+// codec, the resize mode, the encoder, the preset, the peak and the
+// B-frames (see Rung).
 func resolveRung(r Rung) (Rung, error) {
 	if r.Codec == 0 {
 		r.Codec = media.CodecH264
@@ -254,10 +261,8 @@ func resolveRung(r Rung) (Rung, error) {
 	switch {
 	case name == "":
 		return r, fmt.Errorf("codec %s is not h264, h265 or av1", r.Codec)
-	case r.Width != 0 || r.Resize != picture.ResizeAspect || r.FPSNum != 0 || r.FPSDen != 0:
-		return r, errors.New("a width, resize mode or framerate is not implemented yet")
-	case r.Height <= 0 || r.Height%2 != 0:
-		return r, fmt.Errorf("height %d is not a positive even number", r.Height)
+	case r.FPSNum != 0 || r.FPSDen != 0:
+		return r, errors.New("a framerate is not implemented yet")
 	case r.BitrateKbps <= 0:
 		return r, fmt.Errorf("bitrate %d kbps is not positive", r.BitrateKbps)
 	case r.MaxBitrateKbps < 0:
@@ -266,6 +271,9 @@ func resolveRung(r Rung) (Rung, error) {
 		return r, fmt.Errorf("bitrate %d kbps is above %d, the %s maximum", r.BitrateKbps, codecs.MaxBitrateKbps(r.Codec), name)
 	case r.BFrames < -1 || r.BFrames > maxBFrames:
 		return r, fmt.Errorf("b-frames %d is outside [-1, %d]", r.BFrames, maxBFrames)
+	}
+	if err := resolveShape(&r); err != nil {
+		return r, err
 	}
 	if r.MaxBitrateKbps == 0 {
 		r.MaxBitrateKbps = r.BitrateKbps
@@ -298,6 +306,33 @@ func resolveRung(r Rung) (Rung, error) {
 		r.BFrames = 0
 	}
 	return r, nil
+}
+
+// resolveShape checks r's size, at least one side, each even, and its
+// resize mode, which needs both; both without a mode are padded.
+func resolveShape(r *Rung) error {
+	switch {
+	case r.Width == 0 && r.Height == 0:
+		return errors.New("no height and no width")
+	case r.Width < 0 || r.Width%2 != 0:
+		return fmt.Errorf("width %d is not a positive even number", r.Width)
+	case r.Height < 0 || r.Height%2 != 0:
+		return fmt.Errorf("height %d is not a positive even number", r.Height)
+	}
+	both := r.Width != 0 && r.Height != 0
+	switch r.Resize {
+	case picture.ResizeAspect:
+		if both {
+			r.Resize = picture.ResizePad
+		}
+	case picture.ResizePad, picture.ResizeCrop, picture.ResizeStretch, picture.ResizeFit:
+		if !both {
+			return errors.New("a resize mode needs a width and a height")
+		}
+	default:
+		return fmt.Errorf("unknown resize mode %d", r.Resize)
+	}
+	return nil
 }
 
 // resolveEncoder checks r's encoder for its codec (named name) and its

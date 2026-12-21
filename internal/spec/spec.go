@@ -80,24 +80,27 @@ type Input struct {
 // an empty non-nil Renditions is a written renditions: [], which is no
 // ladder; the two are encoded apart (MarshalJSON, MarshalYAML). Audio nil
 // is no audio key: a ladder then encodes its audio with the defaults
-// (Stream.AudioOf). A Watermark that sets nothing is off.
+// (Stream.AudioOf). A Watermark that sets nothing is off, and so is a Video
+// that sets nothing. Its four fields are four units (X13).
 type Transcode struct {
-	Renditions []Rendition `json:"renditions" yaml:"renditions"`
-	Audio      *Audio      `json:"audio,omitempty" yaml:"audio,omitempty"`
-	Watermark  *Watermark  `json:"watermark,omitempty" yaml:"watermark,omitempty"`
+	Renditions []Rendition   `json:"renditions" yaml:"renditions"`
+	Audio      *Audio        `json:"audio,omitempty" yaml:"audio,omitempty"`
+	Watermark  *Watermark    `json:"watermark,omitempty" yaml:"watermark,omitempty"`
+	Video      *VideoOptions `json:"video,omitempty" yaml:"video,omitempty"`
 }
 
 // transcodeShape is how a Transcode is encoded: renditions are left out
 // when nil and written, as [] when empty, when not. Both encoders leave an
 // empty slice out under omitempty, but never a non-nil pointer.
 type transcodeShape struct {
-	Renditions *[]Rendition `json:"renditions,omitempty" yaml:"renditions,omitempty"`
-	Audio      *Audio       `json:"audio,omitempty" yaml:"audio,omitempty"`
-	Watermark  *Watermark   `json:"watermark,omitempty" yaml:"watermark,omitempty"`
+	Renditions *[]Rendition  `json:"renditions,omitempty" yaml:"renditions,omitempty"`
+	Audio      *Audio        `json:"audio,omitempty" yaml:"audio,omitempty"`
+	Watermark  *Watermark    `json:"watermark,omitempty" yaml:"watermark,omitempty"`
+	Video      *VideoOptions `json:"video,omitempty" yaml:"video,omitempty"`
 }
 
 func (t Transcode) shape() transcodeShape {
-	sh := transcodeShape{Audio: t.Audio, Watermark: t.Watermark}
+	sh := transcodeShape{Audio: t.Audio, Watermark: t.Watermark, Video: t.Video}
 	if t.Renditions != nil {
 		sh.Renditions = &t.Renditions
 	}
@@ -120,19 +123,45 @@ func (t Transcode) MarshalYAML() (any, error) {
 }
 
 // Rendition is one rung of a ladder: a copy of the source, or an encode.
+// An encode sets Height, Width or both. The values its codec takes are
+// internal/codecs' table.
 type Rendition struct {
 	Label          string `json:"label" yaml:"label"`
 	Copy           bool   `json:"copy,omitempty" yaml:"copy,omitempty"`
+	Codec          string `json:"codec,omitempty" yaml:"codec,omitempty"` // "" (h264), "h264", "h265", "av1"
+	Width          int    `json:"width,omitempty" yaml:"width,omitempty"` // 0: the height's, by the source's aspect
 	Height         int    `json:"height,omitempty" yaml:"height,omitempty"`
+	ResizeMode     string `json:"resize_mode,omitempty" yaml:"resize_mode,omitempty"` // with both sides: "" (pad), "pad", "crop", "stretch", "fit"
+	Framerate      string `json:"framerate,omitempty" yaml:"framerate,omitempty"`     // "" (the source's), "25", "30000/1001", "29.97" (ParseFramerate)
 	BitrateKbps    int    `json:"bitrate_kbps,omitempty" yaml:"bitrate_kbps,omitempty"`
 	MaxBitrateKbps int    `json:"max_bitrate_kbps,omitempty" yaml:"max_bitrate_kbps,omitempty"`
 	BFrames        int    `json:"b_frames,omitempty" yaml:"b_frames,omitempty"`
 	Preset         string `json:"preset,omitempty" yaml:"preset,omitempty"`
-	Encoder        string `json:"encoder,omitempty" yaml:"encoder,omitempty"` // "", "x264", "nvenc"
+	Encoder        string `json:"encoder,omitempty" yaml:"encoder,omitempty"` // "" (the codec's software encoder), "x264", "x265", "svtav1", "nvenc"
+	Profile        string `json:"profile,omitempty" yaml:"profile,omitempty"` // "": the codec's default
+	Level          string `json:"level,omitempty" yaml:"level,omitempty"`     // "": the encoder's choice
 	// NoFallback makes an nvenc rung fail when NVENC cannot be opened,
-	// instead of encoding with libx264 (R-E9).
+	// instead of encoding with the codec's software encoder (R-E9).
 	NoFallback bool `json:"no_fallback,omitempty" yaml:"no_fallback,omitempty"`
 }
+
+// VideoOptions are the settings of the video of every rung of a ladder.
+// One that sets nothing, or only the deinterlace mode "progressive", is
+// off.
+type VideoOptions struct {
+	Deinterlace string `json:"deinterlace,omitempty" yaml:"deinterlace,omitempty"` // "" (off), "auto", "tff", "bff", "progressive" (off)
+	// KeyframeIntervalSec is the seconds between the keyframes of every
+	// encoded rung; 0: at the source's keyframes.
+	KeyframeIntervalSec int `json:"keyframe_interval_sec,omitempty" yaml:"keyframe_interval_sec,omitempty"`
+}
+
+// off reports whether v changes nothing of the ladder.
+func (v VideoOptions) off() bool {
+	return v.KeyframeIntervalSec == 0 && (v.Deinterlace == "" || v.Deinterlace == progressive)
+}
+
+// progressive is the deinterlace mode that is off, as "" is.
+const progressive = "progressive"
 
 // Audio is the audio of every rung of a ladder.
 type Audio struct {
@@ -388,6 +417,7 @@ func (s Stream) clone() Stream {
 		t.Renditions = slices.Clone(t.Renditions)
 		t.Audio = clonePtr(t.Audio)
 		t.Watermark = clonePtr(t.Watermark)
+		t.Video = clonePtr(t.Video)
 		s.Transcode = &t
 	}
 	s.Thumbnail = clonePtr(s.Thumbnail)
