@@ -341,7 +341,7 @@ func TestSRTOutputPassphraseFFmpeg(t *testing.T) {
 }
 
 // TestSRTOutputPassphrasePlayers plays cam's SRT output, which requires
-// srtPassphrase, with the VLC-class clients (the amd64 test job only: VLC
+// srtPassphrase, with the VLC-class clients (the amd64 test-shard jobs only: VLC
 // and GStreamer). Both rows are † (R-T11): a peer that provably cannot do
 // one is dropped and recorded as a known limit.
 //   - GStreamer: srtsrc uri=<the URL without the passphrase>

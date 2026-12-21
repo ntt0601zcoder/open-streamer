@@ -840,7 +840,7 @@ func TestFlagsDocumented(t *testing.T) {
 	// The scan is alive: every binary, a flag that two flag sets define,
 	// the flags a maker's set defines, a Var, and ostranscoder's flags,
 	// which no flag set defines.
-	for _, b := range []string{"openstreamer", "osconform", "osconsolesync", "osdev", "osdocs", "ostranscoder"} {
+	for _, b := range []string{"openstreamer", "osci", "osconform", "osconsolesync", "osdev", "osdocs", "ostranscoder"} {
 		if _, ok := flags[b]; !ok {
 			t.Errorf("the scan of %s/ did not find the binary %s", cliDir, b)
 		}
@@ -925,6 +925,7 @@ func TestSubcommandsDocumented(t *testing.T) {
 	for b, want := range map[string][]string{
 		"openstreamer":  {"hash-password", "sign-token"},
 		"osdocs":        {"build", "gen", "serve", "versions"},
+		"osci":          {"merge", "test"},
 		"osconform":     nil,
 		"osconsolesync": nil,
 		"osdev":         nil,

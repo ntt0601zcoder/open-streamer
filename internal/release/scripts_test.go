@@ -17,17 +17,19 @@ import (
 // scriptsDir is the directory of the release scripts, from the repository's root.
 const scriptsDir = "scripts/release"
 
-// noticesTest is the test of the check that the bundle carries the licence notice of every library linked into its
-// FFmpeg (scripts/ffmpeg-notices.sh), from the repository's root.
+// noticesTest is the test of the checks that the bundle carries the licence notice of every library linked into its
+// FFmpeg (scripts/ffmpeg-notices.sh) and has the encoders that the list of those libraries names
+// (scripts/ostranscoder-probes.sh), from the repository's root.
 const noticesTest = "scripts/ffmpeg-notices.test.sh"
 
 // scriptTools are the programs the release scripts' tests run, besides sh and GNU tar.
 var scriptTools = []string{"bash", "git", "sha256sum", "zip", "unzip", "jq"}
 
-// TestReleaseScripts runs each scripts/release/*.test.sh, and scripts/ffmpeg-notices.test.sh, with sh, with the repository root (../..) as the working
-// directory, as a subtest named after the file, and fails with the script's output when it exits non-zero.
-// shared.test.sh is one of them. It is skipped on Windows. It needs bash, git, sha256sum, GNU tar, zip,
-// unzip and jq on PATH: a missing one skips the test with its name, or fails it when OS_REQUIRE_PEERS=1 (CI sets it).
+// TestReleaseScripts runs each scripts/release/*.test.sh, and scripts/ffmpeg-notices.test.sh, with sh, with the
+// repository root (../..) as the working directory, as a subtest named after the file, and fails with the script's
+// output when it exits non-zero. shared.test.sh is one of them. It is skipped on Windows. It needs bash, git,
+// sha256sum, GNU tar, zip, unzip and jq on PATH: a missing one skips the test with its name, or fails it when
+// OS_REQUIRE_PEERS=1 (CI sets it).
 func TestReleaseScripts(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the release scripts are POSIX sh, run by the release workflow on Linux")

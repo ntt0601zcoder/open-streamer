@@ -93,36 +93,8 @@ func toRGBA(t *testing.T, fr *astiav.Frame) *image.NRGBA {
 // pictures in presentation order.
 func decodeRung(t *testing.T, outs []Output, rung int) []image.Image {
 	t.Helper()
-	codec := astiav.FindDecoderByName("h264")
-	require.NotNil(t, codec)
-	cc := astiav.AllocCodecContext(codec)
-	require.NotNil(t, cc)
-	defer cc.Free()
-	cc.SetTimeBase(timeBase)
-	require.NoError(t, cc.Open(codec, nil))
-	pkt := newInPacket()
-	defer pkt.free()
-	fr := astiav.AllocFrame()
-	defer fr.Free()
 	var imgs []image.Image
-	receive := func() {
-		for {
-			err := cc.ReceiveFrame(fr)
-			if errors.Is(err, astiav.ErrEagain) || errors.Is(err, astiav.ErrEof) {
-				return
-			}
-			require.NoError(t, err)
-			imgs = append(imgs, toRGBA(t, fr))
-			fr.Unref()
-		}
-	}
-	for _, f := range rungFrames(outs, rung) {
-		require.NoError(t, pkt.fill(annexB(f), f.PTS, f.DTS))
-		require.NoError(t, pkt.send(cc))
-		receive()
-	}
-	require.NoError(t, cc.SendPacket(nil))
-	receive()
+	decodeEach(t, rungFrames(outs, rung), func(fr *astiav.Frame) { imgs = append(imgs, toRGBA(t, fr)) })
 	return imgs
 }
 

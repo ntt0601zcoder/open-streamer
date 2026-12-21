@@ -246,7 +246,22 @@ To keep the source's audio as it is, write `copy: true` in the `audio` block ins
 
 ### Encode on an NVIDIA card
 
-A rendition with `encoder: nvenc` is encoded by the card's NVENC encoder, with the presets `p1` to `p7`. The default is `p4`.
+A rendition with `encoder: nvenc` is encoded by the card's NVENC encoder of its [`codec`](../reference/config.md#streams.transcode.renditions.codec), with the presets `p1` to `p7`. The default is `p4`.
+
+Not every card encodes every codec. Ask yours, with a free encode session on the card:
+
+```sh
+ostranscoder -probe nvenc h264
+ostranscoder -probe nvenc h265
+ostranscoder -probe nvenc av1
+```
+
+Each command prints one line. `ok` means that the card encodes the codec, and `max b-frames` is the most B-frames in a row it opened with, where 3 means at least 3.
+A command that exits 4 found that the card has no encoder for the codec. One that exits 3 could not open NVENC, whatever the codec, or could not open the codec's encoder for another reason.
+A GTX 1650 of the Turing chip TU117, for example, prints `nvenc h264: ok, max b-frames 3` and `nvenc h265: ok, max b-frames 0`, and exits 4 for `av1`.
+[Command line](../reference/cli.md#ostranscoder) lists every probe.
+
+A ladder with an `nvenc` rendition:
 
 ```yaml stream
 name: cam1
@@ -266,12 +281,21 @@ outputs:
   hls: true
 ```
 
-When NVENC cannot be opened, the rendition falls back to the software encoder, libx264, with the preset `veryfast`.
+When NVENC cannot be opened for its codec, the rendition keeps the codec and falls back to the software encoder of it:
+
+| `codec` | NVENC encoder | Falls back to | With the preset |
+|---|---|---|---|
+| `h264` | `h264_nvenc` | libx264 | `veryfast` |
+| `h265` | `hevc_nvenc` | libx265 | `veryfast` |
+| `av1` | `av1_nvenc` | SVT-AV1 | `10` |
+
+Each rendition falls back on its own: on a card with no AV1 encoder, an `av1` rendition goes to SVT-AV1 while the `h264` and `h265` ones stay on the card.
 The fallback counts in `encoder_fallbacks` of the stream's status, and in `openstreamer_transcoder_encoder_fallbacks_total`.
 A card can refuse a picture size that the codec allows, and that is such a failure. Each card has its own minimum size for each codec: a GTX 1650 refuses an H.265 picture of 64 by 64 pixels or one 32 pixels high, and takes one of 66 by 64.
 
 A card that encodes fewer B-frames than `b_frames` asks for is not a failure: the rendition stays on NVENC, with the most B-frames the card encodes.
 It counts in `bframes_capped` of the stream's status, and in `openstreamer_transcoder_bframes_capped_total`.
+The GTX 1650 above encodes H.265 without B-frames. An `h265` rendition asks for 2 unless it sets `b_frames`, so there it counts as capped, and has none. Set `b_frames: -1` to ask for none.
 
 To refuse the fallback, add `no_fallback: true` to the rendition.
 
@@ -355,7 +379,10 @@ The transcoder stopped, and the server started it again. `last_error` gives the 
 
 **`encoder_fallbacks` is above 0.**
 NVENC could not be opened, and the software encoder took the rendition. Check the card and its driver, the number of encode sessions the card allows, or the smallest picture it takes.
-`ostranscoder -probe nvenc` says whether NVENC opens at all, as [Command line](../reference/cli.md#ostranscoder) describes.
+`ostranscoder -probe nvenc` says whether NVENC opens at all, and `ostranscoder -probe nvenc h265` whether it does for one codec, as [Encode on an NVIDIA card](#encode-on-an-nvidia-card) describes.
+
+**`bframes_capped` is above 0.**
+The card encodes fewer B-frames than a rendition asks for, which is no failure. Lower the rendition's `b_frames` to the `max b-frames` that the probe of its codec prints, or set `-1` when that is 0.
 
 ## See also
 

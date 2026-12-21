@@ -565,8 +565,8 @@ func parseFFmpegMajor(line string) (int, bool) {
 
 // EnvTranscoder names the environment variable that holds the path of a
 // bundled ostranscoder (dist/ostranscoder-<arch>/ostranscoder, built by make
-// ostranscoder or by CI's transcoder jobs). CI sets it in the test and
-// coverage jobs; scripts/test-ci-peers.sh mounts it at the same path.
+// ostranscoder or by CI's transcoder jobs). CI sets it in the
+// test-shard jobs; scripts/test-ci-peers.sh mounts it at the same path.
 const EnvTranscoder = "OS_TRANSCODER"
 
 // OSTranscoder returns the path of an ostranscoder built with -tags libav:
