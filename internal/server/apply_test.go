@@ -1129,14 +1129,18 @@ func TestReloadUnreadable(t *testing.T) {
 	assert.Contains(t, res.body, `"code":"config_changed"`)
 }
 
-// The last reload error is bounded, whatever the file holds.
+// The last reload error is bounded, whatever the file holds. The file is
+// just large enough to break the limits below if the error listed every
+// entry (300 of over 130 bytes) or quoted whole names (100 of 400 bytes): a
+// parse decodes the text three times, which under the race detector takes
+// many seconds for a file near config.MaxBytes.
 func TestReloadErrorIsBounded(t *testing.T) {
 	text := baseText(streamYAML("cam", "{hls: true}"))
 	s := testConfig(t, func(su *setup) { su.Text = text })
 	var b strings.Builder
 	b.WriteString(text)
-	for i := range 1200 {
-		fmt.Fprintf(&b, "  - name: %s%d\n    colour: blue\n", strings.Repeat("x", 2000), i)
+	for i := range 300 {
+		fmt.Fprintf(&b, "  - name: %s%d\n    colour: blue\n", strings.Repeat("x", 400), i)
 	}
 	s.handEdit(b.String())
 	res := s.do(http.MethodPost, "/api/v1/reload", "ops", "")
@@ -1146,7 +1150,7 @@ func TestReloadErrorIsBounded(t *testing.T) {
 	last := s.status().LastReloadError
 	assert.NotEmpty(t, last)
 	assert.LessOrEqual(t, len(last), maxReloadError+16)
-	assert.Less(t, len(s.logs.String()), 256<<10)
+	assert.Less(t, len(s.logs.String()), 32<<10)
 
 	assert.Equal(t, "short", bounded("short"))
 	cut := bounded(strings.Repeat("é", maxReloadError))
