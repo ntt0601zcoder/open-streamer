@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net"
 	"slices"
 	"strconv"
@@ -74,4 +75,10 @@ func (s *Server) Statuses() []stream.Status {
 		}
 	}
 	return out
+}
+
+// ActivateInput switches the running stream name, configured or runtime,
+// to its input index and pins it (stream.Manager.ActivateInput).
+func (s *Server) ActivateInput(ctx context.Context, name string, index int) (stream.Activation, error) {
+	return s.Manager().ActivateInput(ctx, name, index) //nolint:wrapcheck // the API maps the manager's sentinels
 }

@@ -236,11 +236,12 @@ func (s *Server) authorize(req rtsp.AuthRequest) (grant any, ok bool) {
 		return nil, true
 	}
 	g, err := s.opt.Sessions.Authorize(sessions.Request{
-		Output: sessions.RTSP,
-		Served: name,
-		Query:  sessions.QueryOf(req.Query),
-		Remote: sessions.RemoteOf(req.Remote),
-		Secure: req.TLS,
+		Output:    sessions.RTSP,
+		Served:    name,
+		Query:     sessions.QueryOf(req.Query),
+		Remote:    sessions.RemoteOf(req.Remote),
+		Secure:    req.TLS,
+		UserAgent: req.UserAgent,
 	})
 	if err != nil {
 		return nil, false

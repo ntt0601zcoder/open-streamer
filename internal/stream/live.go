@@ -145,9 +145,14 @@ func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 		on.Outputs = old.Outputs
 		s.syncDVR(g, on)
 	}
-	// 5. The outputs, as for an output edit.
+	// 5. The outputs, as for an output edit. reattach publishes the View,
+	// which carries the playback policy of s.spec, new since step 1; with
+	// the outputs unchanged, a changed policy is published here, so it is
+	// in force when the edit is answered.
 	if spec.Diff(spec.Stream{Outputs: old.Outputs}, spec.Stream{Outputs: new.Outputs}) != spec.ChangeNone {
 		s.reattach(g, old.Out(), new.Out())
+	} else if old.Policy() != new.Policy() {
+		s.publish(g, new.Out())
 	}
 	// 6. The audio language, handed to every running packager; one that
 	// step 4 or 5 started already has it. SetAudioLanguage is an atomic

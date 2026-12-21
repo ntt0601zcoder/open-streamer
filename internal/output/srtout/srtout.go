@@ -609,7 +609,9 @@ func (s *Server) stream(req srt.ConnRequest) (admission, bool) {
 	if h == nil || !h.Live() {
 		return refuse(refuseUnknown, srt.REJ_RESOURCE)
 	}
-	// The query is handed to the gate only; nothing else reads it.
+	// The query is handed to the gate only; nothing else reads it. SRT
+	// carries no user agent and no Referer: a playback policy's allow list
+	// of either refuses every SRT caller.
 	g, err := s.opt.Sessions.Authorize(sessions.Request{
 		Output: sessions.SRT,
 		Served: name,

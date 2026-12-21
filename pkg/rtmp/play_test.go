@@ -75,7 +75,7 @@ func TestServerPlayFlow(t *testing.T) {
 		t.Fatalf("Accept: %v", r.err)
 	}
 	sc := r.sc
-	want := rtmp.Request{Play: true, App: "live", Stream: "s", Query: "k=v", TCURL: base + "/live"}
+	want := rtmp.Request{Play: true, App: "live", Stream: "s", Query: "k=v", TCURL: base + "/live", FlashVer: "LNX 9,0,124,2"}
 	if got := <-reqs; got != want {
 		t.Fatalf("decide saw %+v, want %+v", got, want)
 	}
@@ -285,7 +285,7 @@ func TestServerPlayFFmpegSequence(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("Accept: %v", r.err)
 	}
-	if got, want := <-reqs, (rtmp.Request{Play: true, App: "live", Stream: "x", TCURL: "rtmp://127.0.0.1:1935/live"}); got != want {
+	if got, want := <-reqs, (rtmp.Request{Play: true, App: "live", Stream: "x", TCURL: "rtmp://127.0.0.1:1935/live", FlashVer: "LNX 9,0,124,2"}); got != want {
 		t.Fatalf("decide saw %+v, want %+v", got, want)
 	}
 	status := func(code, desc string) []any {

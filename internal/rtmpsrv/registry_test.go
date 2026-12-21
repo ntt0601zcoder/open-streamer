@@ -108,6 +108,23 @@ func freeTCPPort(t *testing.T) string {
 	return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 }
 
+// openAnyPort opens r's plain listener on a port the kernel picks and returns
+// its address, for a registration to share: a port from freeTCPPort can be
+// taken by another process before the registry binds it. The caller must
+// register on the address: the last unregister closes the listener.
+func openAnyPort(t *testing.T, r *Registry) string {
+	t.Helper()
+	const anyPort = "127.0.0.1:0"
+	l, err := r.attach(anyPort, rtmp.Config{}, Policy{}, nil, true, func(*listener) error { return nil })
+	require.NoError(t, err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.listeners, anyPort)
+	l.key = l.ln.Addr().String()
+	r.listeners[l.key] = l
+	return l.key
+}
+
 // mustRegister registers sink and unregisters it when the test ends.
 func mustRegister(t *testing.T, r *Registry, addr, path string, sink PublishSink, pol Policy) func() {
 	t.Helper()
@@ -169,6 +186,23 @@ func waitPrePublish(t *testing.T, r *Registry, addr string, n int) {
 		st := r.Stats(addr)
 		return st.ID != 0 && st.PrePublish == n
 	}, 5*time.Second, 5*time.Millisecond, "want %d pre-publish sessions", n)
+}
+
+// waitReleased waits until no publisher holds the route of path. A session
+// reserves the route from its publish decision until its offer has returned
+// (or its Accept failed), so what a test sees earlier, the client's
+// Publish.Start, the conn in the sink or the end of the pre-publish phase,
+// comes before the release, and a publish then is rightly rejected as busy.
+func waitReleased(t *testing.T, r *Registry, addr, path string) {
+	t.Helper()
+	l := r.lookup(addr)
+	require.NotNil(t, l, "nothing listens on %s", addr)
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		rt := l.routes[path]
+		return rt != nil && !rt.reserved
+	}, 5*time.Second, time.Millisecond, "the route of %s is still reserved", path)
 }
 
 func registryTags() []rtmp.FLVTag {
@@ -511,7 +545,7 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 		}
 		return sc, err
 	}}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := openAnyPort(t, r)
 	sink := newFakeSink()
 	t.Cleanup(sink.close)
 	mustRegister(t, r, addr, "live/s", sink, Policy{})
@@ -519,8 +553,10 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 	mustPublish(t, "rtmp://"+addr+"/live/s") // the client saw Publish.Start, the server failed
 	require.Eventually(t, failed.Load, 5*time.Second, 5*time.Millisecond)
 	waitPrePublish(t, r, addr, 0)
+	waitReleased(t, r, addr, "live/s")
 	mustPublish(t, "rtmp://"+addr+"/live/s") // not rejected as busy
 	sink.next(t)
+	waitReleased(t, r, addr, "live/s")
 	assert.Zero(t, r.Stats(addr).RejectedBusy)
 
 	// A sink closed between decide and offer refuses the conn, which the
@@ -548,6 +584,7 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 		t.Fatal("the refused conn was not closed")
 	}
 	// The route is free again.
+	waitReleased(t, r, addr, "live/s")
 	mustPublish(t, "rtmp://"+addr+"/live/s")
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
@@ -93,6 +94,7 @@ type generation struct {
 	nailer *transcode.Thumbnailer // nil unless the spec has a thumbnail and no child encodes
 	shot   func() (picture.Shot, time.Time, bool)
 	labels []string // the ladder's labels, in order
+	rungs  []rung   // the ladder's rungs, in order; empty without a ladder
 
 	single    map[string]*hub.Hub // served name → hub; never changed
 	hubs      []*hub.Hub          // the distinct hubs of single
@@ -219,6 +221,11 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		for i, r := range sp.Ladder() {
 			name := sp.Name + "_" + r.Label
 			g.labels = append(g.labels, r.Label)
+			target := r.BitrateKbps
+			if r.Copy {
+				target = 0
+			}
+			g.rungs = append(g.rungs, rung{label: r.Label, served: name, target: target, hub: hubs[i]})
 			g.single[name] = hubs[i]
 			g.packSpecs = append(g.packSpecs, packSpec{name: name, hub: hubs[i], queue: packQueue})
 		}
@@ -257,6 +264,8 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		Open:     s.env.Open,
 		Layout:   layout,
 		EndOnEOF: false,
+		// What InputStats records of each failure, as the log shows it.
+		Scrub: logging.Scrub,
 		OnEvent: func(ev pipeline.Event) {
 			switch ev.Kind {
 			case pipeline.EventActive:
@@ -357,8 +366,9 @@ func inputURL(g *generation, i int) events.URL {
 }
 
 // inputActive publishes an activation: input.switched when it counted a
-// switch (Previous is read only then), else input.active, unless it is the
-// reopening of an input that ended with io.EOF, which said so already.
+// switch (Previous and Reason are read only then), else input.active,
+// unless it is the reopening of an input that ended with io.EOF, which said
+// so already.
 func (s *Supervisor) inputActive(g *generation, ev pipeline.Event) {
 	bus := s.env.Events
 	if bus == nil {
@@ -366,7 +376,9 @@ func (s *Supervisor) inputActive(g *generation, ev pipeline.Event) {
 	}
 	switch {
 	case ev.Switched:
-		events.InputSwitched.Publish(bus, s.name, events.Switch{From: ev.Previous, To: ev.Input, URL: inputURL(g, ev.Input)})
+		events.InputSwitched.Publish(bus, s.name, events.Switch{
+			From: ev.Previous, To: ev.Input, URL: inputURL(g, ev.Input), Reason: string(ev.Reason),
+		})
 	case !ev.AfterEOF:
 		events.InputActive.Publish(bus, s.name, events.Input{Input: ev.Input, URL: inputURL(g, ev.Input)})
 	}
@@ -462,7 +474,8 @@ func hasPush(o spec.Outputs, url string) bool {
 // answers with the new value as soon as the edit is applied, and no hub
 // refuses a session over it. Turning it on ends no session here: the
 // sessions sweep (R-SE11) ends the tokenless ones, as revoked with the
-// reason auth.
+// reason auth. The same holds for playback_policy, which the View takes
+// from s.spec, already the new spec when reattach runs.
 //
 // A field added to spec.Outputs must be handled here (and in off, when it is
 // a session output): TestReattachCoversEveryOutput fails until it is.
@@ -528,7 +541,7 @@ func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
 // publish swaps in the View of g with outputs o, and the pushers Status
 // reads, in o's order.
 func (s *Supervisor) publish(g *generation, o spec.Outputs) {
-	v := &View{Gen: g.n, Outputs: o, Single: g.single, Packs: make(map[string]*live.Packager, len(g.packs)), Source: g.source}
+	v := &View{Gen: g.n, Outputs: o, Single: g.single, Packs: make(map[string]*live.Packager, len(g.packs)), Source: g.source, Policy: s.spec.Policy()}
 	v.Outputs.Push = slices.Clone(o.Push)
 	for name, r := range g.packs {
 		v.Packs[name] = r.p

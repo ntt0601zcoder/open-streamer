@@ -102,11 +102,13 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	var grant sessions.Grant
 	if h.svc != nil {
 		g, err := h.svc.Authorize(sessions.Request{
-			Output: sessions.HTTPTS,
-			Served: served,
-			Query:  sessions.QueryOf(r.URL.RawQuery),
-			Remote: h.svc.ClientIP(r),
-			Secure: r.TLS != nil,
+			Output:    sessions.HTTPTS,
+			Served:    served,
+			Query:     sessions.QueryOf(r.URL.RawQuery),
+			Remote:    h.svc.ClientIP(r),
+			Secure:    r.TLS != nil,
+			UserAgent: r.UserAgent(),
+			Referer:   r.Referer(),
 		})
 		if err != nil {
 			// A stream that stopped since the lookup is unknown, as the

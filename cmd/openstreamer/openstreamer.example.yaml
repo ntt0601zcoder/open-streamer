@@ -196,11 +196,15 @@ users:
 #   trusted_proxies: ["10.0.0.0/8"]
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
+#   # A MaxMind country DB (.mmdb, at most 256 MiB) for the country rules of
+#   # playback policies: an absolute path, read whole at start and again by
+#   # an apply or reload after the file changed.
+#   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 # Templates: what the streams that name one (template: cams) inherit. A
 # stream takes each unit it does not write from its template, whole:
 # inputs, layout, audio_language, transcode's renditions, audio and
-# watermark, thumbnail, dvr, outputs (play_auth and srt_passphrase
+# watermark, thumbnail, dvr, playback_policy, outputs (play_auth and srt_passphrase
 # included: a stream that writes its own outputs loses the template's
 # protection). Off values turn an inherited unit off: dvr: {},
 # thumbnail: {}, transcode: {renditions: []}, outputs: {}, and so on. GET
