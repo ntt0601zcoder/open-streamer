@@ -80,11 +80,13 @@ type Input struct {
 }
 
 // Switch is input.switched's data. From is -1 when the input that was
-// active was removed by an edit; URL is To's.
+// active was removed by an edit; URL is To's. Reason is why the switch
+// happened: failover, failback, manual or edit.
 type Switch struct {
-	From int `json:"from"`
-	To   int `json:"to"`
-	URL  URL `json:"url"`
+	From   int    `json:"from"`
+	To     int    `json:"to"`
+	URL    URL    `json:"url"`
+	Reason string `json:"reason" events:"plain"` // a fixed list: failover, failback, manual, edit
 }
 
 // InputFailure is input.failed's data.

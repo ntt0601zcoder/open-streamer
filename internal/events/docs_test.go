@@ -308,7 +308,7 @@ func TestMDTables(t *testing.T) {
 }
 
 func TestDataFields(t *testing.T) {
-	assert.Equal(t, []string{"from", "to", "url"}, dataFields(reflect.TypeFor[Switch]()))
+	assert.Equal(t, []string{"from", "to", "url", "reason"}, dataFields(reflect.TypeFor[Switch]()))
 	assert.Equal(t, []string{}, dataFields(reflect.TypeFor[None]()))
 	ended := dataFields(reflect.TypeFor[SessionEnd]())
 	assert.Equal(t, append(dataFields(reflect.TypeFor[Session]()), "reason", "bytes", "duration_ms"), ended,

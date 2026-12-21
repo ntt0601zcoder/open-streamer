@@ -153,7 +153,7 @@ func TestEventJSON(t *testing.T) {
 	assert.JSONEq(t, `{"version":1,"id":"`+b.boot+`-t1","seq":0,"server":"edge-1","type":"webhook.test",`+
 		`"time":"2026-11-29T10:00:00.123456789Z","data":{"target":"hook-a"}}`, string(body))
 
-	InputSwitched.Publish(b, "cam1", Switch{From: 0, To: 1, URL: RedactURL("rtsp://u:SECRETPW@cam/main")})
+	InputSwitched.Publish(b, "cam1", Switch{From: 0, To: 1, URL: RedactURL("rtsp://u:SECRETPW@cam/main"), Reason: "manual"})
 	ServerStopping.Publish(b, "", None{})
 	stop := runBus(t, b)
 	require.Eventually(t, func() bool { evs, _ := rec.snapshot(); return len(evs) == 2 }, 5*time.Second, time.Millisecond)
@@ -161,7 +161,7 @@ func TestEventJSON(t *testing.T) {
 
 	_, bodies := rec.snapshot()
 	assert.Equal(t, `{"version":1,"id":"`+b.boot+`-1","seq":1,"server":"edge-1","type":"input.switched",`+
-		`"time":"2026-11-29T10:00:00.123456789Z","stream":"cam1","data":{"from":0,"to":1,"url":"rtsp://u:xxxxx@cam/main"}}`,
+		`"time":"2026-11-29T10:00:00.123456789Z","stream":"cam1","data":{"from":0,"to":1,"url":"rtsp://u:xxxxx@cam/main","reason":"manual"}}`,
 		bodies[0])
 	assert.Equal(t, `{"version":1,"id":"`+b.boot+`-2","seq":2,"server":"edge-1","type":"server.stopping",`+
 		`"time":"2026-11-29T10:00:00.123456789Z","data":{}}`, bodies[1])
@@ -353,6 +353,7 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"config.applied.ETag",
 		"config.applied.RestartRequired",
 		"tls.reloaded.Names",
+		"input.switched.Reason",   // a fixed list: failover, failback, manual, edit
 		"stream.created.Template", // a config template's name (R-TP10)
 		"stream.deleted.Reason",   // a fixed list: idle, replaced, template_removed, limit
 		"stream.updated.Applied",
