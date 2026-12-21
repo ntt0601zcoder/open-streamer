@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -642,6 +643,60 @@ func TestStreamLateTrack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), st.LateTracks)
 	assert.Equal(t, uint64(len(frames)), st.Frames)
+}
+
+// TestStreamWarnsOfLeftOutTrack: a track that MPEG-TS cannot carry is one
+// warning for the whole stream, whether it starts with the others, joins late
+// or is the only one; a stream that carries every track logs nothing.
+func TestStreamWarnsOfLeftOutTrack(t *testing.T) {
+	av1 := &media.TrackConfig{Codec: media.CodecAV1}
+	av1Frame := func(track int, dts int64) media.Frame {
+		return media.Frame{Track: track, Config: av1, PTS: dts, DTS: dts, Key: true, Data: [][]byte{{1}}}
+	}
+	var audio, both, late []media.Frame
+	for _, f := range fixtureFrames(t, "h264_aac.ts") {
+		if f.Track == 1 {
+			audio = append(audio, f)
+		}
+	}
+	for i, f := range audio {
+		both = append(both, av1Frame(0, f.DTS), av1Frame(2, f.DTS), f)
+		late = append(late, f)
+		if i > len(audio)/2 {
+			late = append(late, av1Frame(2, f.DTS))
+		}
+	}
+	const one = "level=WARN msg=\"tsstream: a track is left out: MPEG-TS cannot carry its codec\" output=o codec=av1\n"
+	for _, tc := range []struct {
+		name   string
+		frames []media.Frame
+		fails  bool
+		want   string
+	}{
+		{"from the start", both, false, one},
+		{"late", late, false, one},
+		{"alone", []media.Frame{av1Frame(0, 0), av1Frame(0, media.ClockRate)}, true, one},
+		{"none", audio, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+				if a.Key == slog.TimeKey {
+					return slog.Attr{}
+				}
+				return a
+			}}))
+			ch := make(chan hub.Delivery, len(tc.frames))
+			for _, d := range deliveries(tc.frames) {
+				ch <- d
+			}
+			close(ch)
+			s := &session{s: &bufSink{}, timeout: time.Second, log: log.With("output", "o")}
+			err := s.run(context.Background(), ch, media.ClockRate)
+			assert.Equal(t, tc.fails, err != nil, "%v", err)
+			assert.Equal(t, tc.want, logs.String())
+		})
+	}
 }
 
 // recMeter records Meter calls.

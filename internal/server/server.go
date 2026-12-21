@@ -893,7 +893,7 @@ func (s *Server) startRTSP(ln net.Listener, sec config.Server) error {
 func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error {
 	// The auto-publish service decides every ANNOUNCE and records every
 	// admitted publisher (R-TP13).
-	opt := rtspplay.Options{App: sec.RTSP.App, Sessions: s.sessions, Announce: s.auto.Announce, Record: s.auto.Recorder()}
+	opt := rtspplay.Options{App: sec.RTSP.App, Sessions: s.sessions, Announce: s.auto.Announce, Record: s.auto.Recorder(), Logger: s.log}
 	if tlsLn != nil {
 		// The hook runs in the connection's goroutine: it only logs.
 		opt.Server.TLSError = func(remote net.Addr, err error) { s.tlsFailed("rtsps", remote.String(), err.Error()) }
@@ -1031,6 +1031,7 @@ func (s *Server) startSRT(sec config.Server) error {
 		Latency:  time.Duration(sec.SRT.LatencyMS) * time.Millisecond,
 		Secure:   s.secureSRT,
 		Sessions: s.sessions,
+		Logger:   s.log,
 		Publish:  s.auto.SRT(), // m=publish and publish: stream IDs (R-TP12)
 	})
 	if err := srv.Listen(sec.SRT.Listen); err != nil {

@@ -70,7 +70,7 @@ One rule covers every output:
 
 - A codec that an output carries in none of its forms is refused when the stream is written. A ladder with an AV1 rendition and `httpts`, `srt` or `rtsp` on gets 422, which names the output and the codec.
 - A form of an output that cannot carry a rendition leaves that rendition out. The `hls` output has one switch for two forms, and its MPEG-TS form cannot carry AV1. So `/live/<name>/hls/index.m3u8` lists only the renditions it carries, and under the name of an AV1 rendition, `/live/<name>_<label>/hls/` answers 404. `/live/<name>/cmaf/master.m3u8` lists every rendition. A presentation in which no rendition can go out over MPEG-TS answers 404 under `hls/`.
-- A codec that shows only while the stream runs, as with an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. Each output then leaves out a track it cannot carry, and each of its sessions logs one warning that names the output and the codec.
+- A codec that shows only while the stream runs, as with an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. Each output then leaves out a track it cannot carry, and each session of `httpts`, `srt` or `rtsp` logs one warning that names the output, the stream and the codec.
 
 The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded carry it only for H.264.
 
