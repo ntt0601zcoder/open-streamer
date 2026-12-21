@@ -26,10 +26,7 @@ func policyRef(i int, e *yaml.Node) string {
 	case spec.ValidPolicyCode(code):
 		return ref + " (" + code + ")"
 	default:
-		if len(code) > 64 {
-			code = code[:64] + "…"
-		}
-		return ref + " (" + strconv.Quote(code) + ")"
+		return ref + " (" + spec.Quote(code) + ")"
 	}
 }
 

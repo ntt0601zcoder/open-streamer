@@ -101,6 +101,14 @@ func TestMaskUsersComments(t *testing.T) {
 		"# the password of ops is in the vault":         "# the password of ops is in the vault",
 		"# old_password: kept":                          "# old_password: kept",
 		"# http://h/x?password=PW-0123&a=1":             "# http://h/x?password=xxxxx&a=1",
+		"# http://h/x?a=1;password=PW-0123&b=2":         "# http://h/x?a=1;password=xxxxx&b=2",
+		"# http://h/a\u00a0;password=PW-0123":           "# http://h/a%C2%A0;password=xxxxx",
+		"# ;password = hunter2-pw":                      "# ;password = xxxxx",
+		"# ;password=hunter2-pw":                        "# ;password= xxxxx",
+		"#;password=hunter2-pw":                         "#;password= xxxxx",
+		"# ?password=hunter2-pw":                        "# ?password= xxxxx",
+		"# cam?password=PW-0123":                        "# cam?password= xxxxx",
+		"# see http://h/a ;password = hunter2-pw":       "# see http://h/a%20;password%20=xxxxx",
 		"# the form is pbkdf2-sha256$600000$<salt>$<k>": "# the form is pbkdf2-sha256$600000$<salt>$<k>",
 	} {
 		t.Run(line, func(t *testing.T) {
@@ -124,6 +132,26 @@ func TestMaskUsersComments(t *testing.T) {
 			checkMask(t, text, h, userHash(1), "hunter2-pw")
 		})
 	}
+}
+
+// A '#' inside a single-quoted scalar starts no comment, so what follows it
+// is judged as the scalar's value, and the text keeps its form: its blank
+// lines, its quotes. After the scalar a comment is one again.
+func TestMaskHashInSingleQuotes(t *testing.T) {
+	text := usersStored() + "\npolicies:\n  - code: geo\n    description: 'the # password: rule, it''s # headers: too'\n\n" +
+		"  - code: other\n    description: 'over # password: two\n      lines # secret: x'\n"
+	want := string(mustMask(t, usersStored())) + strings.TrimPrefix(text, usersStored())
+	out := string(checkMask(t, text, userHash(1)))
+	assert.Equal(t, want, out)
+	back, err := UnmaskWith([]byte(out), []byte(text), nil)
+	require.NoError(t, err)
+	assert.Equal(t, text, string(back))
+
+	// The comment beside one, and a URL's secret inside one, stay hidden.
+	text = head() + "policies:\n  - code: geo\n    description: 'a # password: rule' # password: hunter2-pw\n" +
+		"  - code: b\n    description: 'rtsp://u:PW-0123@h/s # password: rule'# rtsp://u:PW-0123@h/s\n"
+	out = string(checkMask(t, text, "hunter2-pw", "PW-0123"))
+	assert.Contains(t, out, "description: 'a # password: rule' # password: xxxxx\n")
 }
 
 func TestUnmaskUsers(t *testing.T) {
