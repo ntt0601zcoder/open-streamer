@@ -428,7 +428,7 @@ func TestStatusInputStatsFollowInputs(t *testing.T) {
 		s.setSpec(sp) // what applyLive and rebuildFor do before the pipeline follows
 		st := s.Status()
 		require.Len(t, st.InputStats, len(st.Inputs))
-		var out []string
+		out := make([]string, 0, len(st.InputStats))
 		for i, in := range st.InputStats {
 			assert.Equal(t, i, in.Index)
 			assert.NotNil(t, in.Errors)

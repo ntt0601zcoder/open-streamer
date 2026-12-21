@@ -50,6 +50,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 ### Fixed
 
+- `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 
 ## Upgrade guide

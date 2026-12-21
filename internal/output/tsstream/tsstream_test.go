@@ -653,12 +653,13 @@ func TestStreamWarnsOfLeftOutTrack(t *testing.T) {
 	av1Frame := func(track int, dts int64) media.Frame {
 		return media.Frame{Track: track, Config: av1, PTS: dts, DTS: dts, Key: true, Data: [][]byte{{1}}}
 	}
-	var audio, both, late []media.Frame
+	var audio []media.Frame
 	for _, f := range fixtureFrames(t, "h264_aac.ts") {
 		if f.Track == 1 {
 			audio = append(audio, f)
 		}
 	}
+	both, late := make([]media.Frame, 0, 3*len(audio)), make([]media.Frame, 0, 2*len(audio))
 	for i, f := range audio {
 		both = append(both, av1Frame(0, f.DTS), av1Frame(2, f.DTS), f)
 		late = append(late, f)
