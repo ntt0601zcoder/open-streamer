@@ -566,6 +566,8 @@ call required_encoders arm64 "$C/notices/linuxarm64.list"
 want encoders-no-line 1 '' 'bundle-ostranscoder: linuxarm64.list has no encoders: line'
 call required_encoders amd64 "$C/nosuch/linux64.list"
 want encoders-no-list 1 '' 'bundle-ostranscoder: linux64.list is missing'
+call required_encoders riscv64 "$C/notices/linux64.list"
+want encoders-no-arch 1 '' "bundle-ostranscoder: no FFmpeg archive list for the arch 'riscv64'"
 
 call missing_encoders 'libx264 libx265' 'encoders: libx264 libx265 libsvtav1 h264_nvenc'
 want missing-none 0 '' ''

@@ -34,10 +34,11 @@
 #     recording.
 #  6. The session count must be back to step 4's.
 #  7. Writes dist/nvenc-report/report.md.
-# Any failure, and any skipped test in steps 4 and 5, fails the script. One
-# skip is tolerated: a test of a codec that this GPU has no NVENC encoder
-# for ("this GPU has no av1 NVENC", say; scripts/nvenc-skips.awk), which
-# report.md lists.
+# Any failure, and any skipped test in steps 4 and 5, fails the script. Two
+# skips are tolerated: a test of a codec that this GPU has no NVENC encoder
+# for ("this GPU has no av1 NVENC", say), and a test of what a GPU lacks on
+# one that has it ("this GPU encodes h265 B-frames on NVENC", say;
+# scripts/nvenc-skips.awk), which report.md lists.
 # On every exit the session count is read again, printed and, once the run
 # has started (after step 1), recorded in the log; a run that fails after
 # step 1 still writes a short report.md saying so, with that count. The log
@@ -190,8 +191,8 @@ for codec in h264 h265 av1; do
 done
 
 # step LABEL CMD...: runs CMD with its output shown and kept in the log,
-# and fails the script when CMD fails or any test skipped, but for a codec
-# this GPU has no encoder of: those skips are added to $lacking. (POSIX sh
+# and fails the script when CMD fails or any test skipped, but for what
+# this GPU has or lacks (nvenc-skips.awk): those skips are added to $lacking. (POSIX sh
 # has no pipefail: CMD's status goes through a file.)
 step() {
 	label=$1
@@ -270,7 +271,7 @@ during=$(sed -n 's/.*nvenc-sessions \(.*\)/\1/p' "$log")
 	sed -n 's/.*\(nvenc-rung .*\)/\1/p' "$log"
 	echo '```'
 	echo
-	echo "## Tests skipped: codecs this GPU has no NVENC encoder for"
+	echo "## Tests skipped: what this GPU's NVENC has or lacks"
 	echo
 	printf '%s' "${lacking:-None.
 }"

@@ -73,6 +73,7 @@ One rule covers every output:
 - A codec that shows only while the stream runs, as with an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. Each output then leaves out a track it cannot carry, and each session of `httpts`, `srt` or `rtsp` logs one warning that names the output, the stream and the codec.
 
 The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded carry it only for H.264.
+[Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs) explains the rule, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) gives the address for each player.
 
 ## Outputs over HTTP
 
@@ -98,7 +99,7 @@ HLS, in two forms. One switch turns both on.
 
 DASH, at `/live/<stream>/cmaf/index.mpd`. Its segments are the fragmented MP4 segments that the `hls` output also lists.
 The manifest answers 404 until it has a first segment to list.
-It asks a player to stay three segments behind the live edge, and says that six stay available. Both count segments of the longest one it lists, and of 2 seconds at least.
+It asks a player to stay three segments behind the live edge, and says that six stay available. Both count segments of the longest one it lists, and of 2 seconds at least. The delay is never longer than its last six listed segments together, nor shorter than 6 seconds.
 
 ### `httpts`
 
