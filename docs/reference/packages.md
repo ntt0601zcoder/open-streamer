@@ -40,6 +40,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/clock` | Turns source timestamps into stream time and starts a new epoch at each break in the source. It is the only place that rewrites time. |
 | `internal/pipeline` | Runs a stream's inputs into its hub: each input's frames go through the stream's clock, onto a fixed track layout, and into the hub. It also swaps inputs while the stream runs. |
 | `internal/hub` | Fans frames out to subscribers without ever blocking the writer. A subscriber that falls behind skips to the next whole group of pictures. |
+| `internal/meter` | Counts bytes and frames on the media path with atomics, and turns the totals into smoothed rates (EWMA, τ 5 s) for the stream statistics. |
 | `internal/segment` | Cuts the hub's stream into segments on the key frames of one anchor track, so every packager shares one set of segment times. |
 
 ## Containers

@@ -607,6 +607,81 @@
         }
       }
     },
+    "/api/v1/streams/{name}/inputs/{index}/activate": {
+      "post": {
+        "operationId": "activateInput",
+        "summary": "Switch a running stream to one of its inputs, by hand.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/inputIndex"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The input was already active; the pin is now set (pinned_input -1 for input 0).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activation"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The switch is under way. When it happens, the event is the one any activation publishes: input.switched with reason manual when another input was active last; input.active when the stream had no active input and this input was the one active last, or none ever was. input.failed follows if the input cannot deliver.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a write without X-Requested-By."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a viewer, or a user of the token role."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such stream (a name no stream can have, or no configured or runtime stream of that name), or no such input (an index that is not a plain decimal from 0 to 7, or not below the stream's number of inputs)."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "not_running: the stream is not running: stopped, disabled, left stopped, or between generations (a backoff after a failure, a build starting)."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
     "/api/v1/streams/{name}/status": {
       "get": {
         "operationId": "streamStatus",
@@ -2099,6 +2174,16 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
         }
       },
+      "inputIndex": {
+        "name": "index",
+        "in": "path",
+        "required": true,
+        "description": "The input's index in the stream's inputs, from 0. Anything but a plain decimal from 0 to 7 is a 404, and the server is not asked.",
+        "schema": {
+          "type": "string",
+          "pattern": "^(0|[1-7])$"
+        }
+      },
       "ifMatchOptional": {
         "name": "If-Match",
         "in": "header",
@@ -3098,9 +3183,21 @@
             "description": "The index of the input in use; -1 when none.",
             "minimum": -1
           },
+          "pinned_input": {
+            "type": "integer",
+            "minimum": -1,
+            "description": "The input a manual switch pinned (POST /api/v1/streams/{name}/inputs/{index}/activate); -1 when none, always for a stream that is not running, and once input 0 is active."
+          },
           "input_switches": {
             "type": "integer",
             "description": "How often the active input changed."
+          },
+          "input_stats": {
+            "type": "array",
+            "description": "One entry per input, in the order of inputs; empty, never absent, for a stream without inputs.",
+            "items": {
+              "$ref": "#/components/schemas/StatusInput"
+            }
           },
           "tracks": {
             "type": "array",
@@ -3123,6 +3220,13 @@
             "items": {
               "$ref": "#/components/schemas/StatusPush"
             }
+          },
+          "renditions": {
+            "type": "array",
+            "description": "One entry per rung of the running generation's ladder, in its order; absent without a ladder. While an edit's rebuild is pending they still describe the running generation, not the edited stream.",
+            "items": {
+              "$ref": "#/components/schemas/StatusRendition"
+            }
           }
         },
         "required": [
@@ -3137,7 +3241,9 @@
           "sessions",
           "inputs",
           "active_input",
+          "pinned_input",
           "input_switches",
+          "input_stats",
           "tracks"
         ]
       },
@@ -3159,7 +3265,7 @@
       },
       "StatusTrack": {
         "type": "object",
-        "description": "One live track of the source.",
+        "description": "One live track of a hub: the source's, or a rendition's.",
         "properties": {
           "track": {
             "type": "integer",
@@ -3172,12 +3278,38 @@
           "codec": {
             "type": "string",
             "description": "The codec's name."
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The media payload rate written to the track, 8 × bytes per second ÷ 1000, rounded; an EWMA with τ = 5 s, sampled once a second. 0 before two samples."
+          },
+          "width": {
+            "type": "integer",
+            "description": "Video: the picture's width, from the track's configuration."
+          },
+          "height": {
+            "type": "integer",
+            "description": "Video: the picture's height, from the track's configuration."
+          },
+          "fps": {
+            "type": "number",
+            "description": "Video: frames per second, an EWMA with τ = 5 s, rounded to 2 decimals. Absent until measured."
+          },
+          "channels": {
+            "type": "integer",
+            "description": "Audio: the channels, from the track's configuration."
+          },
+          "sample_rate": {
+            "type": "integer",
+            "description": "Audio: the sampling rate in Hz, from the track's configuration."
           }
         },
         "required": [
           "track",
           "kind",
-          "codec"
+          "codec",
+          "bitrate_kbps"
         ]
       },
       "StatusTranscoder": {
@@ -3253,6 +3385,182 @@
           "state",
           "connects",
           "failures"
+        ]
+      },
+      "StatusInput": {
+        "type": "object",
+        "description": "The statistics of one input of a stream.",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The input's index in inputs."
+          },
+          "state": {
+            "type": "string",
+            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open.",
+            "enum": [
+              "active",
+              "standby",
+              "opening",
+              "backoff",
+              "idle"
+            ]
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The media payload rate read from the input, 8 × bytes per second ÷ 1000, rounded; an EWMA with τ = 5 s, sampled once a second. 0 when nothing flows or before two samples."
+          },
+          "errors": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "The input's latest failures since the generation began, oldest first, at most 5; empty when none.",
+            "items": {
+              "$ref": "#/components/schemas/StatusInputError"
+            }
+          },
+          "packet_loss": {
+            "description": "The packet counts of the input's current connection, since it opened. Present only while a connection that measures loss is open: an srt:// caller, an srt:// listener with a publisher connected, a publish:// input whose current publisher came over SRT, or an rtsp:// pull.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StatusPacketLoss"
+              }
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "state",
+          "bitrate_kbps",
+          "errors"
+        ]
+      },
+      "StatusInputError": {
+        "type": "object",
+        "description": "One failure of an input.",
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the input failed."
+          },
+          "message": {
+            "type": "string",
+            "description": "The error, scrubbed: it holds no URL secret, header value or host path. It is then cut to at most 512 bytes at a UTF-8 boundary, and a cut message ends with \"… (cut)\"."
+          }
+        },
+        "required": [
+          "at",
+          "message"
+        ]
+      },
+      "StatusPacketLoss": {
+        "type": "object",
+        "description": "The packets an input's current connection lost and received, since it opened.",
+        "properties": {
+          "lost": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "SRT: the packets the receiver dropped because they never arrived in time, which retransmission could not recover (a packet retransmitted in time is not lost). RTSP pull: the gaps in the RTP sequence numbers."
+          },
+          "received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "SRT: the unique packets delivered. RTSP pull: the RTP packets received."
+          }
+        },
+        "required": [
+          "lost",
+          "received"
+        ]
+      },
+      "StatusRendition": {
+        "type": "object",
+        "description": "One rung of the running generation's ladder.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the rung is served under, <stream>_<label>."
+          },
+          "label": {
+            "type": "string",
+            "description": "The rung's label."
+          },
+          "target_bitrate_kbps": {
+            "type": "integer",
+            "description": "The rung's configured bitrate_kbps; absent for a copy rung."
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The measured media payload rate of every track of the rung, 8 × bytes per second ÷ 1000, rounded; an EWMA with τ = 5 s."
+          },
+          "fps": {
+            "type": "number",
+            "description": "Frames per second of the rung's video track, rounded to 2 decimals; absent until measured, and without video."
+          },
+          "speed": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Media seconds written to the rung per wall second, an EWMA with τ = 5 s; null until known."
+          },
+          "restarts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Respawns of the stream's one transcoder child (spawns − 1); the same for every rung, since one child encodes all of them."
+          },
+          "tracks": {
+            "type": "array",
+            "description": "The rung's output tracks.",
+            "items": {
+              "$ref": "#/components/schemas/StatusTrack"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "bitrate_kbps",
+          "speed",
+          "restarts",
+          "tracks"
+        ]
+      },
+      "Activation": {
+        "type": "object",
+        "description": "The answer of a manual input switch.",
+        "properties": {
+          "stream": {
+            "type": "string",
+            "description": "The stream's name."
+          },
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The input asked for."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "switching"
+            ],
+            "description": "active: the input was active already (200). switching: the switch waits for the input's next key frame (202)."
+          },
+          "pinned_input": {
+            "type": "integer",
+            "minimum": -1,
+            "description": "The pin once the request was taken: the input, or -1 for input 0 when it was already active."
+          }
+        },
+        "required": [
+          "stream",
+          "input",
+          "state",
+          "pinned_input"
         ]
       },
       "Outcome": {
@@ -3598,6 +3906,7 @@
               "unauthorized",
               "forbidden",
               "not_found",
+              "not_running",
               "conflict",
               "config_changed",
               "config_unreadable",

@@ -92,6 +92,27 @@ type Holder interface {
 	HeldAt() (time.Time, bool)
 }
 
+// LossCounter is a Reader whose current connection measures packet loss.
+// ok is false while it has no such connection: a listener without a
+// publisher, a publish:// input whose publisher came on RTMP or RTSP, or
+// none. The counts start at zero with each connection:
+//
+//   - SRT (a caller, a listener's current publisher, a publish:// input's
+//     SRT publisher): lost is the packets the receiver dropped because they
+//     never arrived in time, retransmission having failed to recover them
+//     (gosrt's PktRecvDrop); received is the unique packets delivered
+//     (PktRecvUnique). A packet that went missing and was retransmitted in
+//     time is not lost.
+//   - RTSP pull: lost is the RTP sequence-number gaps, received the RTP
+//     packets received, duplicates left out.
+//
+// Loss is safe from any goroutine, also concurrently with Close and after
+// it. It takes the reader's own locks (and gosrt's), so a caller holding a
+// lock of its own calls it only when that lock may wait on them.
+type LossCounter interface {
+	Loss() (lost, received uint64, ok bool)
+}
+
 // Env carries what readers need from the process.
 type Env struct {
 	// Lookup finds another stream's hub for copy://; nil disables it.

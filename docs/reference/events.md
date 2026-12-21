@@ -26,7 +26,7 @@ One event, laid out here over several lines:
   "type": "input.switched",
   "time": "2026-12-08T10:00:00.123456789Z",
   "stream": "cam1",
-  "data": {"from": 0, "to": 1, "url": "rtsp://camera.example.net/main"}
+  "data": {"from": 0, "to": 1, "url": "rtsp://camera.example.net/main", "reason": "failover"}
 }
 ```
 
@@ -70,7 +70,7 @@ The `session.*` events are opt-in: a target receives them only when its `events`
 | `stream.stopped` | Yes | | The stream stopped running: it was deleted or disabled, or the server is stopping. It comes only after a `stream.started`. |
 | `stream.failed` | Yes | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built. The server builds it again after `retry_in_ms`. |
 | `input.active` | Yes | `input`, `url` | An input became the active one, other than by a switch. |
-| `input.switched` | Yes | `from`, `to`, `url` | The stream switched to another input: exactly when the status counts a switch. |
+| `input.switched` | Yes | `from`, `to`, `url`, `reason` | The stream switched to another input: exactly when the status counts a switch. |
 | `input.failed` | Yes | `input`, `url`, `error`, `active` | An input failed, for any reason but reaching its end. |
 | `transcoder.started` | Yes | `child`, `pid`, `spawns` | A transcoder or thumbnailer process started. |
 | `transcoder.exited` | Yes | `child`, `pid`, `error` | A transcoder or thumbnailer process exited with an error. |
@@ -137,6 +137,7 @@ The order of the stream events:
 | `input.switched` | `from` | integer | The index of the input that was active. It is `-1` when an edit removed that input. |
 | `input.switched` | `to` | integer | The index of the input that is active now. |
 | `input.switched` | `url` | string | The URL of the input that is active now. |
+| `input.switched` | `reason` | string | Why the stream switched: `failover` (the active input failed and another took over), `failback` (an input above the active one read long enough and took over), `manual` (an editor activated the input: [`POST /api/v1/streams/{name}/inputs/{index}/activate`](api.md#post-api-v1-streams-name-inputs-index-activate)), or `edit` (an edit removed the active input). |
 | `input.failed` | `input` | integer | The index of the input that failed. |
 | `input.failed` | `url` | string | The URL of that input. |
 | `input.failed` | `error` | string | Why the input failed. |

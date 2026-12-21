@@ -334,3 +334,64 @@ func TestTSGapNoResync(t *testing.T) {
 	_, err := p.Next(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+// TestTSPubLoss: an SRT publisher reports its conn's loss counts, gosrt's
+// PktRecvDrop and PktRecvUnique; a Slot's handle reports them too, and an
+// RTMP publisher none.
+func TestTSPubLoss(t *testing.T) {
+	caller, server := srtPair(t)
+	p := newTS(server, nil, tsOptions{})
+	t.Cleanup(func() { _ = p.Close() })
+	w := &srtWriter{c: caller}
+	require.NoError(t, w.write(20))
+	for range 20 {
+		dataUnit(t, p)
+	}
+	require.Eventually(t, func() bool {
+		var before, after srt.Statistics
+		server.Stats(&before)
+		lost, received, ok := p.Loss()
+		server.Stats(&after)
+		return ok && received > 0 && received == before.Accumulated.PktRecvUnique &&
+			received == after.Accumulated.PktRecvUnique && lost == after.Accumulated.PktRecvDrop
+	}, wait, 5*time.Millisecond, "the conn's counts")
+	lost, received, ok := p.Loss()
+	require.True(t, ok)
+	require.GreaterOrEqual(t, received, uint64(20))
+	require.Zero(t, lost, "a clean loopback link")
+
+	// Through a Slot's handle.
+	r := NewRegistry(nil)
+	t.Cleanup(r.Close)
+	s, err := r.Attach("cam", false)
+	require.NoError(t, err)
+	require.NoError(t, r.Offer("cam", p, OfferInfo{}))
+	h := takeNext(t, s)
+	lc, isLC := h.(interface{ Loss() (uint64, uint64, bool) })
+	require.True(t, isLC, "a handle forwards Loss")
+	_, hr, hok := lc.Loss()
+	require.True(t, hok)
+	require.GreaterOrEqual(t, hr, received)
+
+	// Closed: no panic, the last counts.
+	require.NoError(t, p.Close())
+	_, _, ok = p.Loss()
+	require.True(t, ok)
+}
+
+// TestHandleLossNotMeasured: a handle of a publisher that does not measure
+// loss reports none.
+func TestHandleLossNotMeasured(t *testing.T) {
+	r := NewRegistry(nil)
+	t.Cleanup(r.Close)
+	s, err := r.Attach("cam", false)
+	require.NoError(t, err)
+	f := NewRTP(newFakeRecord())
+	t.Cleanup(func() { _ = f.Close() })
+	require.NoError(t, r.Offer("cam", f, OfferInfo{}))
+	h := takeNext(t, s)
+	lost, received, ok := h.(interface{ Loss() (uint64, uint64, bool) }).Loss()
+	require.False(t, ok)
+	require.Zero(t, lost)
+	require.Zero(t, received)
+}

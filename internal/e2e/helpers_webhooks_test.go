@@ -238,6 +238,7 @@ type hookFields struct {
 	To      int    `json:"to"`
 	Push    string `json:"push"`
 	Target  string `json:"target"`
+	Reason  string `json:"reason"`
 }
 
 // hookOf decodes an event's data.

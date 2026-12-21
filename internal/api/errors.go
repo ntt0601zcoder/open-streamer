@@ -50,6 +50,7 @@ const (
 	codeVODFull       = "vod_full"
 	codeVODWrite      = "vod_write_failed"
 	codeRuntimeStream = "runtime_stream"
+	codeNotRunning    = "not_running"
 
 	msgInternal = "internal error"
 

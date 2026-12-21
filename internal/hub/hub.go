@@ -62,8 +62,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/meter"
 )
 
 // LiveWindow is how long, in stream time, a track stays live after its last
@@ -125,12 +127,18 @@ type videoTrack struct {
 
 // TrackConfig is the last config written on one live track, and the DTS of
 // the track's last frame, so that a caller can tell a track that still flows
-// from one that stopped inside LiveWindow.
+// from one that stopped inside LiveWindow. Bytes and Frames count what the
+// track carried since the hub opened, frames written before its first config
+// included; BitrateKbps (kilobits per second) and FPS are their rates as of
+// the last Sample, 0 before two samples.
 type TrackConfig struct {
-	Track   int
-	Kind    media.Kind
-	Config  *media.TrackConfig
-	LastDTS int64
+	Track         int
+	Kind          media.Kind
+	Config        *media.TrackConfig
+	LastDTS       int64
+	Bytes, Frames uint64
+	BitrateKbps   float64
+	FPS           float64
 }
 
 // trackInfo is the hub's record of one track with a config, for
@@ -153,13 +161,20 @@ type Hub struct {
 	video   map[int]*videoTrack
 	tracks  map[int]*trackInfo // every track written with a config
 	latest  int64              // stream time: the largest DTS written
-	started bool               // latest is set
+	first   int64              // the first DTS written, for Speed
+	started bool               // latest and first are set
 	keyed   bool               // a video keyframe was written
 	audio   bool               // an audio frame was written
 	anchor  int                // track the cache is anchored on, or -1 for the audio cache
 	cache   []media.Frame
 	anchors []media.Anchor // oldest first, at most maxAnchors
 	refused []string       // subscriber-name prefixes set by Refuse
+
+	// The statistics (stats.go).
+	counts    map[int]*trackCount // every track written, with or without a config
+	speed     meter.EWMA
+	sampled   bool // Sample ran
+	sampledAt time.Time
 }
 
 // Sub is one subscriber. Its methods are safe for concurrent use.
@@ -184,6 +199,7 @@ func New(opt Options) *Hub {
 		audioCacheTicks: opt.AudioCacheTicks,
 		video:           map[int]*videoTrack{},
 		tracks:          map[int]*trackInfo{},
+		counts:          map[int]*trackCount{},
 		anchor:          -1,
 		done:            make(chan struct{}),
 	}
@@ -223,6 +239,10 @@ func (h *Hub) WriteAll(frames []media.Frame) {
 func (h *Hub) write(f media.Frame) {
 	if h.closed {
 		return
+	}
+	h.count(f)
+	if !h.started {
+		h.first = f.DTS
 	}
 	if !h.started || f.DTS > h.latest {
 		h.latest = f.DTS
@@ -293,7 +313,17 @@ func (h *Hub) TrackConfigs() []TrackConfig {
 	var out []TrackConfig
 	for id, ti := range h.tracks {
 		if h.latest-ti.lastDTS <= LiveWindow {
-			out = append(out, TrackConfig{Track: id, Kind: ti.cfg.Codec.Kind(), Config: ti.cfg, LastDTS: ti.lastDTS})
+			tc := TrackConfig{Track: id, Kind: ti.cfg.Codec.Kind(), Config: ti.cfg, LastDTS: ti.lastDTS}
+			if c := h.counts[id]; c != nil {
+				tc.Bytes, tc.Frames = c.bytes, c.frames
+				if r, ok := c.bits.Rate(); ok {
+					tc.BitrateKbps = r / 1000
+				}
+				if r, ok := c.fps.Rate(); ok {
+					tc.FPS = r
+				}
+			}
+			out = append(out, tc)
 		}
 	}
 	slices.SortFunc(out, func(a, b TrackConfig) int { return a.Track - b.Track })
