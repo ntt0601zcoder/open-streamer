@@ -140,7 +140,7 @@ func TestResolveRungEncoder(t *testing.T) {
 		{name: "empty is x264", in: Rung{}, enc: EncoderX264, preset: "veryfast", bframes: 2},
 		{name: "x264 named", in: Rung{Encoder: "x264", Preset: "slow", BFrames: 3}, enc: EncoderX264, preset: "slow", bframes: 3},
 		{name: "x264 no b-frames", in: Rung{BFrames: -1}, enc: EncoderX264, preset: "veryfast", bframes: 0},
-		{name: "x264 any preset name", in: Rung{Preset: "no-such-preset"}, enc: EncoderX264, preset: "no-such-preset", bframes: 2},
+		{name: "x264 unknown preset", in: Rung{Preset: "no-such-preset"}, err: `x264 preset "no-such-preset" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow`},
 		{name: "x264 b-frames 4", in: Rung{BFrames: 4}, err: "b-frames 4 is outside [-1, 3]"},
 		{name: "nvenc default preset", in: Rung{Encoder: "nvenc"}, enc: EncoderNVENC, preset: "p4", bframes: 2},
 		{name: "nvenc p1", in: Rung{Encoder: "nvenc", Preset: "p1"}, enc: EncoderNVENC, preset: "p1", bframes: 2},
@@ -151,8 +151,8 @@ func TestResolveRungEncoder(t *testing.T) {
 		{name: "nvenc no b-frames", in: Rung{Encoder: "nvenc", BFrames: -1}, enc: EncoderNVENC, preset: "p4", bframes: 0},
 		{name: "nvenc b-frames 3", in: Rung{Encoder: "nvenc", BFrames: 3}, enc: EncoderNVENC, preset: "p4", bframes: 3},
 		{name: "nvenc b-frames 4", in: Rung{Encoder: "nvenc", BFrames: 4}, err: "b-frames 4 is outside [-1, 3]"},
-		{name: "qsv", in: Rung{Encoder: "qsv"}, err: `encoder "qsv" is not x264 or nvenc`},
-		{name: "upper case", in: Rung{Encoder: "NVENC"}, err: `encoder "NVENC" is not x264 or nvenc`},
+		{name: "qsv", in: Rung{Encoder: "qsv"}, err: `encoder "qsv" is not one of x264, nvenc for h264`},
+		{name: "upper case", in: Rung{Encoder: "NVENC"}, err: `encoder "NVENC" is not one of x264, nvenc for h264`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,14 +166,14 @@ func TestResolveRungEncoder(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, Rung{
 				Height: 240, BitrateKbps: 600, MaxBitrateKbps: 600,
-				BFrames: tc.bframes, Preset: tc.preset, Encoder: tc.enc,
+				BFrames: tc.bframes, Preset: tc.preset, Encoder: tc.enc, Codec: media.CodecH264,
 			}, r)
 		})
 	}
 
 	// The prefix New puts before the message.
 	_, err := New([]Rung{{Height: 240, BitrateKbps: 600}, {Height: 240, BitrateKbps: 600, Encoder: "qsv"}}, nil)
-	require.EqualError(t, err, `transcode: new pipeline: rung 1: encoder "qsv" is not x264 or nvenc`)
+	require.EqualError(t, err, `transcode: new pipeline: rung 1: encoder "qsv" is not one of x264, nvenc for h264`)
 	_, err = NewWith(Config{Rungs: []Rung{{Height: 240, BitrateKbps: 600, Encoder: "nvenc", Preset: "slow"}}})
 	require.EqualError(t, err, `transcode: new pipeline: rung 0: nvenc preset "slow" is not p1 to p7`)
 }
@@ -196,6 +196,12 @@ func TestNVENCOptions(t *testing.T) {
 	got := nvencOptions(Rung{Preset: "p7", BFrames: 3})
 	assert.Equal(t, [2]string{"preset", "p7"}, got[0])
 	assert.Equal(t, want[1:], got[1:])
+
+	// A profile replaces high; a level follows the options of before.
+	got = nvencOptions(Rung{Preset: "p4", Profile: "baseline", Level: "3.1"})
+	assert.Equal(t, [2]string{"profile", "baseline"}, got[3])
+	assert.Equal(t, append(slices.Clone(want[4:]), [2]string{"level", "3.1"}), got[4:])
+	assert.Equal(t, want[:3], got[:3])
 }
 
 // TestNVENCFallback: an NVENC rung that cannot open (GPU 63 does not exist)
@@ -357,6 +363,29 @@ func TestNVENCBFrames(t *testing.T) {
 			assert.False(t, assumed, "reorder assumed")
 			t.Logf("b-frames %d: %d frames, %d with PTS > DTS, SPS reorder %d", bf, len(v), reordered, r)
 		})
+	}
+}
+
+// TestNVENCProfileLevel: an NVENC rung's profile and level reach its SPS:
+// main at 4.0 and baseline at 3.1, which has no B-frames.
+func TestNVENCProfileLevel(t *testing.T) {
+	nvencOrSkip(t)
+	src := firstSeconds(source(t, "h264_aac.ts"), 2)
+	p := newPipeline(t, []Rung{
+		{Height: 240, BitrateKbps: 600, Encoder: EncoderNVENC, Profile: "main", Level: "4.0"},
+		{Height: 120, BitrateKbps: 150, Encoder: EncoderNVENC, Profile: "baseline", Level: "3.1"},
+	}, nil)
+	outs := run(t, p, src)
+	assert.Equal(t, uint64(0), p.Stats().EncoderFallbacks)
+	for i, want := range [][2]uint8{{77, 40}, {66, 31}} {
+		v := rungFrames(outs, i)
+		require.NotEmpty(t, v, "rung %d", i)
+		require.False(t, hasX264SEI(v[0]), "rung %d fell back", i)
+		sps := spsOf(t, v[0])
+		assert.Equal(t, want, [2]uint8{sps.ProfileIDC, sps.LevelIDC}, "rung %d profile and level", i)
+	}
+	for j, f := range rungFrames(outs, 1) {
+		require.Equal(t, f.PTS, f.DTS, "baseline frame %d", j)
 	}
 }
 

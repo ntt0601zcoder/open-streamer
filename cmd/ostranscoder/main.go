@@ -41,23 +41,40 @@ const errorRung = -1
 // exitProbeFailed is the exit status of a probe that failed.
 const exitProbeFailed = 3
 
+// svtLogEnv is SVT-AV1's log level variable, and svtLogWarning its warning
+// level (0 fatal, 1 error, 2 warning, 3 info, 4 debug).
+const (
+	svtLogEnv     = "SVT_LOG"
+	svtLogWarning = "2"
+)
+
 // main prints the version with -version, probes NVENC with -probe nvenc or
 // a font file with -probe font FILE (exit 0, 3, or 1 when the probe itself
-// fails), and otherwise serves the wire protocol on fd 3: exit 0 after Stop
+// fails), lists the rendition encoders it has with -probe encoders (exit
+// 0), and otherwise serves the wire protocol on fd 3: exit 0 after Stop
 // or EOF from the host, 1 on an error, 2 on bad usage.
 func main() {
 	// libav's default log callback writes to stderr.
 	astiav.SetLogLevel(astiav.LogLevelWarning)
+	// SVT-AV1 writes its own log to stderr, from info level (a banner of
+	// some twenty lines at every AV1 encoder open) unless SVT_LOG says
+	// otherwise: warning level, as libav's.
+	if _, ok := os.LookupEnv(svtLogEnv); !ok {
+		_ = os.Setenv(svtLogEnv, svtLogWarning)
+	}
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "-version":
 		fmt.Printf("ostranscoder wire %d libavcodec %s\n", wire.Version, libavcodecVersion())
 		return
 	case len(os.Args) == 3 && os.Args[1] == "-probe" && os.Args[2] == "nvenc":
 		os.Exit(probeNVENC(os.Stdout))
+	case len(os.Args) == 3 && os.Args[1] == "-probe" && os.Args[2] == "encoders":
+		probeEncoders(os.Stdout)
+		return
 	case len(os.Args) == 4 && os.Args[1] == "-probe" && os.Args[2] == "font":
 		os.Exit(probeFont(os.Stdout, os.Stderr, os.Args[3]))
 	case len(os.Args) != 1:
-		fmt.Fprintln(os.Stderr, "usage: ostranscoder [-version | -probe nvenc | -probe font FILE]")
+		fmt.Fprintln(os.Stderr, "usage: ostranscoder [-version | -probe nvenc | -probe encoders | -probe font FILE]")
 		os.Exit(2)
 	}
 	conn, err := hostConn()
@@ -80,6 +97,13 @@ func probeNVENC(w io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(w, "nvenc: ok")
 	return 0
+}
+
+// probeEncoders prints "encoders:" and the libavcodec names of the
+// rendition encoders this build has (native.Encoders), each after a space,
+// on one line to w. It opens no encoder.
+func probeEncoders(w io.Writer) {
+	_, _ = fmt.Fprintln(w, strings.TrimSpace("encoders: "+strings.Join(native.Encoders(), " ")))
 }
 
 // probeFont reads at most picture.MaxFontBytes+1 bytes of the file at path
@@ -277,6 +301,7 @@ func configure(r *wire.Reader, w *wire.Writer) (*child, error) {
 		rungs[i] = native.Rung{
 			Height: r.Height, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
 			BFrames: r.BFrames, Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
+			Codec: r.Codec, Profile: r.Profile, Level: r.Level,
 		}
 	}
 	var audio *native.Audio
@@ -312,20 +337,16 @@ func (e *configError) Error() string { return e.msg }
 const notYet = "is not implemented by this transcoder yet"
 
 // unimplemented returns a *configError for the first field of cfg this
-// child does not implement yet, or nil. Codec, profile and level go with
-// Task 15a, width and resize with 16a, the framerate and keyframe_ticks
+// child does not implement yet, or nil. NVENC for H.265 and AV1 goes with
+// Task 15b, width and resize with 16a, the framerate and keyframe_ticks
 // with 16b, and deinterlace with 17. No message quotes a string the
 // operator wrote.
 func unimplemented(cfg wire.Configure) error {
 	for i, r := range cfg.Rungs {
 		var what string
 		switch {
-		case r.Codec != 0 && r.Codec != media.CodecH264:
-			what = "codec " + r.Codec.String()
-		case r.Profile != "":
-			what = "a profile"
-		case r.Level != "":
-			what = "a level"
+		case r.Encoder == native.EncoderNVENC && r.Codec != 0 && r.Codec != media.CodecH264:
+			what = "nvenc for " + r.Codec.String()
 		case r.Width != 0:
 			what = "a width"
 		case r.Resize != picture.ResizeAspect:

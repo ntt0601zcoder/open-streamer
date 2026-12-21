@@ -15,8 +15,10 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
@@ -25,7 +27,6 @@ import (
 const (
 	defaultBFrames      = 2
 	maxBFrames          = 3
-	defaultPreset       = "veryfast"
 	defaultAudioBitrate = 128
 	defaultSampleRate   = 48000
 	defaultChannels     = 2
@@ -33,23 +34,52 @@ const (
 
 // Rung is one rendition of the video ladder.
 //
-// Height is the output height; the width keeps the source's aspect ratio,
-// rounded to an even number. BitrateKbps is the target bitrate and
-// MaxBitrateKbps the peak (0 means BitrateKbps); the VBV buffer is twice the
-// peak. BFrames is the number of consecutive B-frames: 0 means 2 and −1
-// means none. At most 3 are allowed: the rendition delay D (0.5 s) covers
-// the encoder's reorder delay only down to about 8 fps with 3 B-frames, or
-// about 6 fps with 2; slower sources should use −1. Encoder is EncoderX264
-// (libx264, the default when empty) or EncoderNVENC (h264_nvenc). Preset is
-// the libx264 preset, "veryfast" when empty, or for NVENC p1 to p7, "p4"
-// when empty. An NVENC rung whose encoder fails to open is encoded by
-// libx264 with preset veryfast, and counted in Stats.EncoderFallbacks,
-// unless NoFallback is set: the build then fails with a *RefusedError, and
-// no rung is opened. NoFallback does nothing on a libx264 rung.
+// Codec is the video codec, H.264 when zero, H.265 or AV1 (the table is
+// internal/codecs). Height is the output height; the width keeps the
+// source's aspect ratio, rounded to an even number. BitrateKbps is the
+// target bitrate and MaxBitrateKbps the peak (0 means BitrateKbps); the VBV
+// buffer is twice the peak. libsvtav1 takes no peak in its VBR mode
+// (SVT-AV1 caps the rate only in CRF mode), so an AV1 rung encodes at the
+// target without one. BFrames is the number of consecutive B-frames: 0
+// means 2 and −1 means none, where the codec and profile take B-frames
+// (codecs.BFrames); AV1 and H.264's baseline profile take none, so 0 and
+// −1 mean none and any other value is an error. At most 3 are allowed: the
+// rendition delay D (0.5 s) covers the encoder's reorder delay only down
+// to about 8 fps with 3 B-frames, or about 6 fps with 2; slower sources
+// should use −1.
+//
+// Encoder is the codec's software encoder (EncoderX264 for libx264,
+// EncoderX265 for libx265, EncoderSVTAV1 for libsvtav1; the default when
+// empty) or EncoderNVENC (h264_nvenc; NVENC for H.265 and AV1 is not
+// implemented yet). Preset is one of the encoder's presets
+// (codecs.Presets), its default (codecs.DefaultPreset) when empty: libx264
+// and libx265 "veryfast", libsvtav1 "10", NVENC p1 to p7 and "p4". Profile
+// is one of the codec's profiles (codecs.Profiles); empty is the codec's
+// default, and leaves libx264 and NVENC with the profile of before (high).
+// Level is one of the codec's levels (codecs.Levels), empty for the
+// encoder's choice; AV1 takes none. A level is a signal written in the
+// stream: the encoders do not lower a bitrate or a size to meet it. H.265
+// main10 encodes 10-bit pictures (yuv420p10le); everything else 8-bit
+// 4:2:0.
+//
+// An NVENC rung whose encoder fails to open is encoded by the codec's
+// software encoder with its default preset, and counted in
+// Stats.EncoderFallbacks, unless NoFallback is set: the build then fails
+// with a *RefusedError, and no rung is opened. NoFallback does nothing on a
+// software rung.
+//
+// Width, Resize, FPSNum and FPSDen are the rendition's shape and
+// framerate, which this pipeline does not implement yet: a rung that sets
+// one is refused.
 type Rung struct {
 	Height, BitrateKbps, MaxBitrateKbps, BFrames int
 	Preset, Encoder                              string
 	NoFallback                                   bool
+	Codec                                        media.Codec
+	Profile, Level                               string
+	Width                                        int
+	Resize                                       picture.Resize
+	FPSNum, FPSDen                               int
 }
 
 // Config is what a pipeline encodes: the video ladder and the audio. A nil
@@ -102,7 +132,7 @@ type Output struct {
 // rejected and that were skipped: any decoder error but ENOMEM. Damage a video decoder conceals is not counted. A
 // decoder that rejects 50 frames in a row fails the pipeline.
 // EncoderFallbacks counts the rung encoder opens that fell back from NVENC
-// to libx264: one per rung per build. Thumbnails counts the shots made and
+// to the codec's software encoder: one per rung per build. Thumbnails counts the shots made and
 // ThumbnailsFailed the attempts that gave none; a failed shot never fails
 // the pipeline and never counts in VideoCorrupt. A key-only attempt fails
 // only when the key gives no picture at all: the decoder outputs damaged
@@ -117,7 +147,7 @@ type Stats struct {
 
 // Pipeline decodes the source video once, takes thumbnails from it when
 // asked, draws the watermark on it when one is set, encodes it per rung
-// with libx264 or NVENC, and re-encodes every audio track to AAC. Its
+// with the rung's codec and encoder (libx264, libx265, libsvtav1 or NVENC), and re-encodes every audio track to AAC. Its
 // input is already in rendition time: epoch-mapped and shifted by D.
 // Output PTS are the input's; video output DTS are the encoder's. It is not
 // safe for concurrent use.
@@ -199,8 +229,18 @@ func NewWith(c Config) (*Pipeline, error) {
 	return p, nil
 }
 
+// resolveRung checks r against internal/codecs and fills its defaults: the
+// codec, the encoder, the preset, the peak and the B-frames (see Rung).
 func resolveRung(r Rung) (Rung, error) {
+	if r.Codec == 0 {
+		r.Codec = media.CodecH264
+	}
+	name := codecs.Name(r.Codec)
 	switch {
+	case name == "":
+		return r, fmt.Errorf("codec %s is not h264, h265 or av1", r.Codec)
+	case r.Width != 0 || r.Resize != picture.ResizeAspect || r.FPSNum != 0 || r.FPSDen != 0:
+		return r, errors.New("a width, resize mode or framerate is not implemented yet")
 	case r.Height <= 0 || r.Height%2 != 0:
 		return r, fmt.Errorf("height %d is not a positive even number", r.Height)
 	case r.BitrateKbps <= 0:
@@ -213,29 +253,60 @@ func resolveRung(r Rung) (Rung, error) {
 	if r.MaxBitrateKbps == 0 {
 		r.MaxBitrateKbps = r.BitrateKbps
 	}
-	switch r.BFrames {
-	case 0:
+	if err := resolveEncoder(&r, name); err != nil {
+		return r, err
+	}
+	profile := r.Profile
+	if profile == "" {
+		profile = codecs.DefaultProfile(r.Codec)
+	}
+	levels := codecs.Levels(r.Codec)
+	switch {
+	case !slices.Contains(codecs.Profiles(r.Codec), profile):
+		return r, fmt.Errorf("profile %q is not one of %s for %s", r.Profile, strings.Join(codecs.Profiles(r.Codec), ", "), name)
+	case r.Level != "" && levels == nil:
+		return r, fmt.Errorf("%s takes no level", name)
+	case r.Level != "" && !slices.Contains(levels, r.Level):
+		return r, fmt.Errorf("level %q is not one of %s for %s", r.Level, strings.Join(levels, ", "), name)
+	}
+	switch {
+	case !codecs.BFrames(r.Codec, r.Profile):
+		if r.BFrames > 0 {
+			return r, fmt.Errorf("b-frames %d: %s %s takes no B-frames", r.BFrames, name, profile)
+		}
+		r.BFrames = 0
+	case r.BFrames == 0:
 		r.BFrames = defaultBFrames
-	case -1:
+	case r.BFrames == -1:
 		r.BFrames = 0
 	}
+	return r, nil
+}
+
+// resolveEncoder checks r's encoder for its codec (named name) and its
+// preset for that encoder, and fills both defaults.
+func resolveEncoder(r *Rung, name string) error {
 	switch r.Encoder {
-	case "", EncoderX264:
-		r.Encoder = EncoderX264
-		if r.Preset == "" {
-			r.Preset = defaultPreset
-		}
+	case "", codecs.Software(r.Codec):
+		r.Encoder = codecs.Software(r.Codec)
 	case EncoderNVENC:
-		if r.Preset == "" {
-			r.Preset = defaultNVENCPreset
-		}
-		if !validNVENCPreset(r.Preset) {
-			return r, fmt.Errorf("nvenc preset %q is not p1 to p7", r.Preset)
+		if r.Codec != media.CodecH264 {
+			return fmt.Errorf("nvenc for %s is not implemented yet", name)
 		}
 	default:
-		return r, fmt.Errorf("encoder %q is not x264 or nvenc", r.Encoder)
+		return fmt.Errorf("encoder %q is not one of %s for %s", r.Encoder, strings.Join(codecs.Encoders(r.Codec), ", "), name)
 	}
-	return r, nil
+	if r.Preset == "" {
+		r.Preset = codecs.DefaultPreset(r.Codec, r.Encoder)
+	}
+	switch presets := codecs.Presets(r.Codec, r.Encoder); {
+	case slices.Contains(presets, r.Preset):
+		return nil
+	case r.Encoder == EncoderNVENC:
+		return fmt.Errorf("nvenc preset %q is not p1 to p7", r.Preset)
+	default:
+		return fmt.Errorf("%s preset %q is not one of %s", r.Encoder, r.Preset, strings.Join(presets, ", "))
+	}
 }
 
 func resolveAudio(a Audio) (Audio, error) {

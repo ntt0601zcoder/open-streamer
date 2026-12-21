@@ -10,13 +10,14 @@ import (
 
 	"github.com/asticode/go-astiav"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 )
 
-// The encoders a Rung can name.
+// The encoders a Rung can name beside EncoderX265 and EncoderSVTAV1.
 const (
-	EncoderX264  = "x264"
-	EncoderNVENC = "nvenc"
+	EncoderX264  = codecs.EncX264
+	EncoderNVENC = codecs.EncNVENC
 )
 
 const (
@@ -36,8 +37,8 @@ const (
 // tests can name one that is missing.
 var nvencCodec = "h264_nvenc"
 
-// x264Codec is the libavcodec encoder of libx264 rungs and of the NVENC
-// fallback. A variable so that tests can name one that is missing.
+// x264Codec is the libavcodec encoder of libx264 rungs and of the H.264
+// NVENC fallback. A variable so that tests can name one that is missing.
 var x264Codec = "libx264"
 
 // nvencGPU is the NVENC gpu option; −1 leaves libavcodec's default (any
@@ -68,12 +69,19 @@ func (e *RefusedError) Unwrap() error { return e.Err }
 // no lookahead and a strict GOP. delay 0 returns each packet as soon as it
 // is encoded, aud 0 writes no access unit delimiters, and B-frames are
 // never references, which keeps the reorder depth the SPS announces at 1.
+// The profile is the rung's, high when it names none; the level comes
+// last, only when the rung names one, so a rung that names neither opens
+// with the options of before.
 func nvencOptions(r Rung) [][2]string {
-	return [][2]string{
+	profile := r.Profile
+	if profile == "" {
+		profile = "high"
+	}
+	opts := [][2]string{
 		{"preset", r.Preset},
 		{"tune", "hq"},
 		{"rc", "vbr"},
-		{"profile", "high"},
+		{"profile", profile},
 		{"forced-idr", "1"},
 		{"no-scenecut", "1"},
 		{"rc-lookahead", "0"},
@@ -82,18 +90,18 @@ func nvencOptions(r Rung) [][2]string {
 		{"aud", "0"},
 		{"b_ref_mode", "disabled"},
 	}
-}
-
-// validNVENCPreset reports whether p is one of p1 to p7.
-func validNVENCPreset(p string) bool {
-	return len(p) == 2 && p[0] == 'p' && p[1] >= '1' && p[1] <= '7'
+	if r.Level != "" {
+		opts = append(opts, [2]string{"level", r.Level})
+	}
+	return opts
 }
 
 // openEncoders opens every rung or none: on a failure it closes the rungs
 // it opened. When the build succeeds, each NVENC rung that fell back to
-// libx264 counts in EncoderFallbacks, and one warning is logged for the
-// build. A failed build, a fallback that failed too or a NoFallback rung's
-// *RefusedError included, is the build's error and counts nothing.
+// its software encoder counts in EncoderFallbacks, and one warning is
+// logged for the build. A failed build, a fallback that failed too or a
+// NoFallback rung's *RefusedError included, is the build's error and
+// counts nothing.
 func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 	encs := make([]*rungEncoder, 0, len(v.rungs))
 	var (
@@ -125,10 +133,11 @@ func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 }
 
 // openRung opens the rung's encoder. An NVENC rung that fails to open is
-// encoded by libx264 with the rung's height, rates and B-frames and preset
-// veryfast; nvErr is then the NVENC failure, and err the libx264 one, if
-// that failed too. With NoFallback, err is instead a *RefusedError and
-// libx264 is not tried.
+// encoded by its codec's software encoder with the rung's height, rates,
+// B-frames and profile and that encoder's default preset; nvErr is then
+// the NVENC failure, and err the software one, if that failed too. With
+// NoFallback, err is instead a *RefusedError and no software encoder is
+// tried.
 func openRung(idx int, r Rung, fr *astiav.Frame, fps astiav.Rational, cache *media.ConfigCache) (e *rungEncoder, nvErr, err error) {
 	w := evenWidth(fr.Width(), fr.Height(), r.Height)
 	sar := fr.SampleAspectRatio()
@@ -138,28 +147,33 @@ func openRung(idx int, r Rung, fr *astiav.Frame, fps astiav.Rational, cache *med
 			if r.NoFallback {
 				return nil, nvErr, &RefusedError{Rung: idx, Err: nvErr}
 			}
-			r.Preset = defaultPreset
+			r.Encoder = codecs.Software(r.Codec)
+			r.Preset = codecs.DefaultPreset(r.Codec, r.Encoder)
 		}
 	}
 	if cc == nil {
-		if cc, err = openX264(idx, r, w, sar, fps); err != nil {
+		if cc, err = openSoftware(idx, r, w, sar, fps); err != nil {
 			return nil, nvErr, err
 		}
 	}
+	e = &rungEncoder{
+		idx: idx, codec: r.Codec, cache: cache, cc: cc, pkt: astiav.AllocPacket(),
+		w: w, h: r.Height, pixFmt: cc.PixelFormat(),
+	}
 	openRungs.Add(1)
-	return &rungEncoder{idx: idx, cache: cache, cc: cc, pkt: astiav.AllocPacket(), w: w, h: r.Height}, nvErr, nil
+	return e, nvErr, nil
 }
 
-// newVideoContext allocates an encoder context for the rung at w × height,
-// with the settings libx264 and NVENC share.
-func newVideoContext(codec *astiav.Codec, name string, r Rung, w int, sar, fps astiav.Rational) (*astiav.CodecContext, error) {
+// newVideoContext allocates an encoder context for the rung at w × height
+// in the pixel format pf, with the settings every encoder shares.
+func newVideoContext(codec *astiav.Codec, name string, r Rung, w int, sar, fps astiav.Rational, pf astiav.PixelFormat) (*astiav.CodecContext, error) {
 	cc := astiav.AllocCodecContext(codec)
 	if cc == nil {
 		return nil, fmt.Errorf("video encoder: alloc %s context", name)
 	}
 	cc.SetWidth(w)
 	cc.SetHeight(r.Height)
-	cc.SetPixelFormat(astiav.PixelFormatYuv420P)
+	cc.SetPixelFormat(pf)
 	cc.SetTimeBase(timeBase)
 	cc.SetFramerate(fps)
 	if sar.Num() > 0 && sar.Den() > 0 {
@@ -172,8 +186,10 @@ func newVideoContext(codec *astiav.Codec, name string, r Rung, w int, sar, fps a
 	return cc, nil
 }
 
-// openCodec sets opts on cc and opens it; on a failure it frees cc. idx is
-// the rung named in the error, none when negative.
+// openCodec sets opts on cc and opens it; on a failure it frees cc. An
+// option the encoder leaves unused, which libavcodec would otherwise
+// ignore, fails the open. idx is the rung named in the error, none when
+// negative.
 func openCodec(cc *astiav.CodecContext, codec *astiav.Codec, opts [][2]string, idx int, name string, w, h int) error {
 	d := astiav.NewDictionary()
 	defer d.Free()
@@ -183,32 +199,19 @@ func openCodec(cc *astiav.CodecContext, codec *astiav.Codec, opts [][2]string, i
 			return fmt.Errorf("video encoder: option %s: %w", kv[0], err)
 		}
 	}
+	rung := ""
+	if idx >= 0 {
+		rung = fmt.Sprintf("rung %d: ", idx)
+	}
 	if err := cc.Open(codec, d); err != nil {
 		cc.Free()
-		if idx < 0 {
-			return fmt.Errorf("video encoder: open %s %dx%d: %w", name, w, h, err)
-		}
-		return fmt.Errorf("video encoder: rung %d: open %s %dx%d: %w", idx, name, w, h, err)
+		return fmt.Errorf("video encoder: %sopen %s %dx%d: %w", rung, name, w, h, err)
+	}
+	if e := d.Get("", nil, astiav.NewDictionaryFlags(astiav.DictionaryFlagIgnoreSuffix)); e != nil {
+		cc.Free()
+		return fmt.Errorf("video encoder: %s%s: option %s not used", rung, name, e.Key())
 	}
 	return nil
-}
-
-// openX264 opens libx264 for the rung.
-func openX264(idx int, r Rung, w int, sar, fps astiav.Rational) (*astiav.CodecContext, error) {
-	codec := astiav.FindEncoderByName(x264Codec)
-	if codec == nil {
-		return nil, fmt.Errorf("video encoder: %s not in libavcodec", x264Codec)
-	}
-	cc, err := newVideoContext(codec, "libx264", r, w, sar, fps)
-	if err != nil {
-		return nil, err
-	}
-	cc.SetThreadCount(0)
-	opts := [][2]string{{"preset", r.Preset}, {"x264-params", x264Params}, {"forced-idr", "1"}}
-	if err := openCodec(cc, codec, opts, idx, "libx264", w, r.Height); err != nil {
-		return nil, err
-	}
-	return cc, nil
 }
 
 // openNVENC opens h264_nvenc for rung idx (none when negative). Its
@@ -219,7 +222,7 @@ func openNVENC(idx int, r Rung, w int, sar, fps astiav.Rational) (*astiav.CodecC
 	if codec == nil {
 		return nil, fmt.Errorf("video encoder: %s not in libavcodec", nvencCodec)
 	}
-	cc, err := newVideoContext(codec, nvencCodec, r, w, sar, fps)
+	cc, err := newVideoContext(codec, nvencCodec, r, w, sar, fps, astiav.PixelFormatYuv420P)
 	if err != nil {
 		return nil, err
 	}

@@ -163,22 +163,24 @@ The server finds it through [`server.transcoder.binary`](config.md#server.transc
 You run it by hand only to check it.
 
 ```text
-usage: ostranscoder [-version | -probe nvenc | -probe font FILE]
+usage: ostranscoder [-version | -probe nvenc | -probe encoders | -probe font FILE]
 ```
 
 | Flag | Value | Default | Meaning |
 |---|---|---|---|
 | `-version` | None | Off | Prints one line, `ostranscoder wire`, the version of the wire protocol, `libavcodec` and the library's version, then exits 0. |
-| `-probe` | `nvenc`, or `font` and a file | None | Runs one check and exits. |
+| `-probe` | `nvenc`, `encoders`, or `font` and a file | None | Runs one check and exits. |
 
 `ostranscoder` reads these flags alone, each as the whole command line: it takes no other argument, in no other order.
 It does not use Go's `flag` package and compares its arguments as written, so a flag takes exactly one dash and its value is the next argument: `--version` and `-probe=nvenc` print the usage line and exit 2.
 Without arguments, it serves the wire protocol on file descriptor 3, which only the server opens for it.
 It writes the log of FFmpeg's libraries to stderr, at warning level.
+It keeps the log SVT-AV1, the AV1 encoder, writes to stderr itself at warning level too, unless the environment sets `SVT_LOG`.
 
 | Command | What it checks | Output on stdout |
 |---|---|---|
 | `ostranscoder -probe nvenc` | Opens and closes an NVENC encoder. | `nvenc: ok`, or `nvenc:` and the error. |
+| `ostranscoder -probe encoders` | Looks up the rendition encoders in FFmpeg's libavcodec, opening none: a name says that the encoder is built in, not that a device opens it. | `encoders:` and the names it has among `libx264`, `libx265`, `libsvtav1`, `h264_nvenc`, `hevc_nvenc` and `av1_nvenc`, in that order, on one line. |
 | `ostranscoder -probe font FILE` | Reads at most 24 MiB and one byte of the file, checks it as the server does, then draws text with it as a watermark would. | `font: ok`, or `font:` and the reason, without the file's path. |
 
 When the server has a transcoder, it runs the font probe on every font uploaded to the asset routes.
@@ -193,7 +195,7 @@ ostranscoder -probe nvenc
 
 | Code | Meaning |
 |---|---|
-| `0` | The version or a probe printed `ok`, or the server ended the wire protocol with a stop or by closing the socket. |
+| `0` | The version or the encoder list was printed, a probe printed `ok`, or the server ended the wire protocol with a stop or by closing the socket. |
 | `1` | A fatal error while serving, which it reports to the server when it can, or a font probe that could not read its file. |
 | `2` | The command line is wrong. |
 | `3` | A probe failed: no NVENC encoder opens, or the font is refused. |

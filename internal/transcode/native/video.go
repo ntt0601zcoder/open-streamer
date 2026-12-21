@@ -11,6 +11,7 @@ import (
 	"github.com/asticode/go-astiav"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 const (
@@ -390,13 +391,15 @@ func (v *videoPath) release() {
 }
 
 // rungEncoder scales decoded pictures to one rung and encodes them with
-// libx264 or NVENC.
+// the rung's encoder, in its codec.
 type rungEncoder struct {
-	idx   int
-	cache *media.ConfigCache
-	cc    *astiav.CodecContext
-	pkt   *astiav.Packet
-	w, h  int
+	idx    int
+	codec  media.Codec
+	cache  *media.ConfigCache
+	cc     *astiav.CodecContext
+	pkt    *astiav.Packet
+	w, h   int
+	pixFmt astiav.PixelFormat // the encoder's picture format
 
 	sws    *astiav.SoftwareScaleContext
 	srcW   int
@@ -424,7 +427,7 @@ func (e *rungEncoder) encode(fr *astiav.Frame, pts int64, force bool, epoch uint
 	defer dst.Free()
 	dst.SetWidth(e.w)
 	dst.SetHeight(e.h)
-	dst.SetPixelFormat(astiav.PixelFormatYuv420P)
+	dst.SetPixelFormat(e.pixFmt)
 	if err := dst.AllocBuffer(0); err != nil {
 		return nil, fmt.Errorf("video scaler: alloc %dx%d: %w", e.w, e.h, err)
 	}
@@ -445,7 +448,8 @@ func (e *rungEncoder) encode(fr *astiav.Frame, pts int64, force bool, epoch uint
 	return e.receive(epoch, track)
 }
 
-// ensureScaler (re)creates the scaler for the picture's format.
+// ensureScaler (re)creates the scaler for the picture's format, to the
+// rung's size in the encoder's format.
 func (e *rungEncoder) ensureScaler(fr *astiav.Frame) error {
 	w, h, pf := fr.Width(), fr.Height(), fr.PixelFormat()
 	if e.sws != nil && w == e.srcW && h == e.srcH && pf == e.srcFmt {
@@ -455,7 +459,7 @@ func (e *rungEncoder) ensureScaler(fr *astiav.Frame) error {
 		e.sws.Free()
 		e.sws = nil
 	}
-	sws, err := astiav.CreateSoftwareScaleContext(w, h, pf, e.w, e.h, astiav.PixelFormatYuv420P,
+	sws, err := astiav.CreateSoftwareScaleContext(w, h, pf, e.w, e.h, e.pixFmt,
 		astiav.NewSoftwareScaleContextFlags(astiav.SoftwareScaleContextFlagBicubic))
 	if err != nil {
 		return fmt.Errorf("video scaler: %dx%d %s to %dx%d: %w", w, h, pf, e.w, e.h, err)
@@ -492,47 +496,137 @@ func (e *rungEncoder) receive(epoch uint32, track int) ([]Output, error) {
 	}
 }
 
-// frame turns the current packet into a Frame: its NAL units without AUD,
-// SPS and PPS, and the Config of the build's first keyframe.
+// frame turns the current packet into a Frame of the rung's codec, with
+// the Config of the build's first keyframe: its NAL units without
+// parameter sets and AUD (H.264: SPS, PPS; H.265: VPS, SPS, PPS), or its
+// OBUs without temporal delimiter and sequence header, with DTS set to PTS
+// (AV1: every temporal unit shows one frame, in order).
 func (e *rungEncoder) frame(epoch uint32, track int) (media.Frame, error) {
-	nals := splitAnnexB(e.pkt.Data())
-	key := e.pkt.Flags().Has(astiav.PacketFlagKey)
-	if e.cfg == nil {
-		if !key {
-			return media.Frame{}, fmt.Errorf("video encoder: rung %d: first packet is not a keyframe", e.idx)
-		}
-		var sps, pps [][]byte
-		for _, n := range nals {
-			switch h264Type(n) {
-			case nalSPS:
-				sps = append(sps, n)
-			case nalPPS:
-				pps = append(pps, n)
-			}
-		}
-		cfg, err := media.NewH264Config(sps, pps)
-		if err != nil {
-			return media.Frame{}, fmt.Errorf("video encoder: rung %d: %w", e.idx, err)
-		}
-		e.cfg = e.cache.Stable(0, cfg)
+	var (
+		data [][]byte
+		key  bool
+		err  error
+	)
+	dts := e.pkt.Dts()
+	switch e.codec {
+	case media.CodecAV1:
+		data, key, err = e.av1Units()
+		dts = e.pkt.Pts()
+	case media.CodecH264, media.CodecH265, media.CodecAAC:
+		data, key, err = e.nalUnits()
 	}
-	data := make([][]byte, 0, len(nals))
-	for _, n := range nals {
-		switch h264Type(n) {
-		case nalSPS, nalPPS, nalAUD:
-		default:
-			data = append(data, n)
-		}
+	if err != nil {
+		return media.Frame{}, err
 	}
 	return media.Frame{
 		Track:  track,
 		Config: e.cfg,
 		PTS:    e.pkt.Pts(),
-		DTS:    e.pkt.Dts(),
+		DTS:    dts,
 		Key:    key,
 		Data:   data,
 		Epoch:  epoch,
 	}, nil
+}
+
+// nalUnits returns the current packet's H.264 or H.265 NAL units without
+// parameter sets and AUD, and whether it is a key; the build's first key
+// makes the Config from its parameter sets.
+func (e *rungEncoder) nalUnits() (data [][]byte, key bool, err error) {
+	nals := splitAnnexB(e.pkt.Data())
+	key = e.pkt.Flags().Has(astiav.PacketFlagKey)
+	if e.cfg == nil {
+		if !key {
+			return nil, false, fmt.Errorf("video encoder: rung %d: first packet is not a keyframe", e.idx)
+		}
+		cfg, err := e.paramConfig(nals)
+		if err != nil {
+			return nil, false, fmt.Errorf("video encoder: rung %d: %w", e.idx, err)
+		}
+		e.cfg = e.cache.Stable(0, cfg)
+	}
+	data = make([][]byte, 0, len(nals))
+	for _, n := range nals {
+		if !e.isParamSet(n) {
+			data = append(data, n)
+		}
+	}
+	return data, key, nil
+}
+
+// isParamSet reports whether n is a parameter set or an AUD of the rung's
+// codec, which live only in the Config.
+func (e *rungEncoder) isParamSet(n []byte) bool {
+	if e.codec == media.CodecH265 {
+		switch h265Type(n) {
+		case nalHEVCVPS, nalHEVCSPS, nalHEVCPPS, nalHEVCAUD:
+			return true
+		}
+		return false
+	}
+	switch h264Type(n) {
+	case nalSPS, nalPPS, nalAUD:
+		return true
+	}
+	return false
+}
+
+// paramConfig makes the Config of a key's parameter sets.
+func (e *rungEncoder) paramConfig(nals [][]byte) (*media.TrackConfig, error) {
+	var vps, sps, pps [][]byte
+	for _, n := range nals {
+		if e.codec == media.CodecH265 {
+			switch h265Type(n) {
+			case nalHEVCVPS:
+				vps = append(vps, n)
+			case nalHEVCSPS:
+				sps = append(sps, n)
+			case nalHEVCPPS:
+				pps = append(pps, n)
+			}
+			continue
+		}
+		switch h264Type(n) {
+		case nalSPS:
+			sps = append(sps, n)
+		case nalPPS:
+			pps = append(pps, n)
+		}
+	}
+	if e.codec == media.CodecH265 {
+		return media.NewH265Config(vps, sps, pps)
+	}
+	return media.NewH264Config(sps, pps)
+}
+
+// av1Units returns the current packet's OBUs without temporal delimiter and
+// sequence header, one per element, and whether it starts a shown key
+// frame; the build's first key makes the Config from its sequence header.
+func (e *rungEncoder) av1Units() (data [][]byte, key bool, err error) {
+	obus, err := av1.Split(e.pkt.Data())
+	if err != nil {
+		return nil, false, fmt.Errorf("video encoder: rung %d: %w", e.idx, err)
+	}
+	if e.cfg == nil {
+		cfg, err := av1Config(obus)
+		if err != nil {
+			return nil, false, fmt.Errorf("video encoder: rung %d: first packet: %w", e.idx, err)
+		}
+		if !av1.KeyFrame(cfg.SeqHeader, obus) {
+			return nil, false, fmt.Errorf("video encoder: rung %d: first packet is not a keyframe", e.idx)
+		}
+		e.cfg = e.cache.Stable(0, cfg)
+	}
+	key = av1.KeyFrame(e.cfg.SeqHeader, obus)
+	data = make([][]byte, 0, len(obus))
+	for _, o := range obus {
+		switch o.Type {
+		case av1.OBUTemporalDelimiter, av1.OBUSequenceHeader:
+		default:
+			data = append(data, o.Data)
+		}
+	}
+	return data, key, nil
 }
 
 func (e *rungEncoder) release() {

@@ -1,13 +1,14 @@
 // Command ostranscoder is the per-stream transcoder child that
-// internal/transcode spawns: it decodes the source once and encodes an
-// H.264 ladder through libavcodec (internal/transcode/native), each rung
-// with libx264 or NVENC; an NVENC rung that fails to open falls back to
-// libx264, unless the rung sets NoFallback: the build then fails, and the
-// fatal Error carries Code ErrorEncoderRefused and the rung. A Configure
-// that sets a wire version 4 field this child does not implement yet (a
-// codec other than H.264, a profile, level, width, resize mode, framerate,
-// deinterlace mode or keyframe interval) is refused with a fatal Error of
-// Code ErrorConfig, before any encoder opens.
+// internal/transcode spawns: it decodes the source once and encodes a
+// ladder through libavcodec (internal/transcode/native), each rung in its
+// codec, profile and level: H.264 with libx264 or NVENC, H.265 with
+// libx265 (Main, or 10-bit Main 10), AV1 with libsvtav1. An NVENC rung that
+// fails to open falls back to libx264, unless the rung sets NoFallback: the
+// build then fails, and the fatal Error carries Code ErrorEncoderRefused
+// and the rung. A Configure that sets a wire version 4 field this child
+// does not implement yet (NVENC for H.265 or AV1, a width, resize mode,
+// framerate, deinterlace mode or keyframe interval) is refused with a fatal
+// Error of Code ErrorConfig, before any encoder opens.
 //
 // It needs cgo and FFmpeg 8.1 and builds only with the build tag libav
 // (make ostranscoder bundles it with its libraries); without the tag it is a
@@ -22,6 +23,12 @@
 //	ostranscoder -probe nvenc  opens and closes an NVENC encoder: prints
 //	                           "nvenc: ok" and exits 0, or "nvenc: <error>"
 //	                           and exits 3
+//	ostranscoder -probe encoders
+//	                           prints "encoders:" and the libavcodec names
+//	                           of the rendition encoders it has, among
+//	                           libx264 libx265 libsvtav1 h264_nvenc
+//	                           hevc_nvenc av1_nvenc, in that order, on one
+//	                           line, opening none, and exits 0
 //	ostranscoder -probe font FILE
 //	                           reads at most 24 MiB + 1 byte of FILE, checks
 //	                           it as the server does, then draws text with
@@ -41,5 +48,6 @@
 // a key that gives no picture, while a damaged key the decoder conceals
 // still gives a shot. It exits 0 after flushing on Stop or EOF from the
 // host, 1 after writing a fatal Error, and 2 on bad usage. libav logs go to
-// stderr at warning level.
+// stderr at warning level, and so does SVT-AV1's own log (SVT_LOG=2) unless
+// the environment sets SVT_LOG.
 package main

@@ -28,6 +28,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
 
 // envChild makes the test binary run main, for TestMainOverFD3 and
@@ -513,12 +514,13 @@ func TestChildDiscontinuityEOF(t *testing.T) {
 }
 
 // TestChildPipelineError: an encoder that fails to open is a fatal Error,
-// and run returns it.
+// and run returns it. SVT-AV1 refuses a target above 100000 kbps when it
+// opens, at the first picture.
 func TestChildPipelineError(t *testing.T) {
 	src := source(t)
 	h, errc := startChild(t, run)
 
-	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 180, BitrateKbps: 300, Preset: "no-such-preset"}}}))
+	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 180, BitrateKbps: 200000, Codec: media.CodecAV1}}}))
 	// The child stops reading at the error, so later writes may fail.
 	_ = h.sendFrames(src)
 	_ = h.send(wire.Stop{})
@@ -530,7 +532,7 @@ func TestChildPipelineError(t *testing.T) {
 	c := collect(msgs)
 	require.Len(t, c.errs, 1)
 	assert.True(t, c.errs[0].Fatal)
-	assert.Contains(t, c.errs[0].Message, "rung 0")
+	assert.Contains(t, c.errs[0].Message, "rung 0: open libsvtav1")
 	assert.Equal(t, runErr.Error(), c.errs[0].Message)
 	assert.Empty(t, c.frames[0])
 }
@@ -912,7 +914,7 @@ func TestProbeFontFlag(t *testing.T) {
 		code, stdout, stderr := runMain(t, args)
 		assert.Equal(t, 2, code, "%q", args)
 		assert.Empty(t, stdout, "%q", args)
-		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc | -probe font FILE]", "%q", args)
+		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc | -probe encoders | -probe font FILE]", "%q", args)
 	}
 }
 
@@ -994,9 +996,10 @@ func TestChildRefusal(t *testing.T) {
 // field this child does not implement yet is answered with a fatal Error of
 // code ErrorConfig, before any encoder opens, and the child exits, so no
 // field is ever silently ignored. One row per field; each later task
-// deletes the rows it implements (15a: codec, profile, level; 16a: width,
-// resize; 16b: framerate, keyframe_ticks; 17: deinterlace), and after Task
-// 17 the test is removed.
+// deletes the rows it implements (15b: nvenc for h265 and av1, the rows
+// that replaced 15a's codec, profile and level; 16a: width, resize; 16b:
+// framerate, keyframe_ticks; 17: deinterlace), and after Task 17 the test
+// is removed.
 func TestConfigureRefusesUnimplemented(t *testing.T) {
 	rung := func(set func(*wire.Rung)) wire.Configure {
 		r := wire.Rung{Height: 120, BitrateKbps: 150}
@@ -1009,10 +1012,8 @@ func TestConfigureRefusesUnimplemented(t *testing.T) {
 		rung int
 		want string
 	}{
-		{"codec h265", rung(func(r *wire.Rung) { r.Codec = media.CodecH265 }), 1, "rung 1: codec h265 is not implemented by this transcoder yet"},
-		{"codec av1", rung(func(r *wire.Rung) { r.Codec = media.CodecAV1 }), 1, "rung 1: codec av1 is not implemented by this transcoder yet"},
-		{"profile", rung(func(r *wire.Rung) { r.Profile = "high" }), 1, "rung 1: a profile is not implemented by this transcoder yet"},
-		{"level", rung(func(r *wire.Rung) { r.Level = "4.1" }), 1, "rung 1: a level is not implemented by this transcoder yet"},
+		{"nvenc h265", rung(func(r *wire.Rung) { r.Codec, r.Encoder = media.CodecH265, "nvenc" }), 1, "rung 1: nvenc for h265 is not implemented by this transcoder yet"},
+		{"nvenc av1", rung(func(r *wire.Rung) { r.Codec, r.Encoder = media.CodecAV1, "nvenc" }), 1, "rung 1: nvenc for av1 is not implemented by this transcoder yet"},
 		{"width", rung(func(r *wire.Rung) { r.Width = 160 }), 1, "rung 1: a width is not implemented by this transcoder yet"},
 		{"resize", rung(func(r *wire.Rung) { r.Resize = picture.ResizePad }), 1, "rung 1: a resize mode is not implemented by this transcoder yet"},
 		{"fps_num", rung(func(r *wire.Rung) { r.FPSNum = 25 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},
@@ -1082,4 +1083,110 @@ func TestServeWatermarkFont(t *testing.T) {
 	c := collect(e.msgs)
 	require.Empty(t, c.errs)
 	require.Len(t, c.frames[0], len(video))
+}
+
+// TestProbeEncoders: -probe encoders prints one line listing the libav
+// encoders the build has among the six rendition encoders, and exits 0;
+// the bundled build has the three software encoders.
+func TestProbeEncoders(t *testing.T) {
+	code, stdout, stderr := runMain(t, "-probe encoders")
+	require.Equal(t, 0, code, "stderr %q", stderr)
+	require.True(t, strings.HasPrefix(stdout, "encoders: "), "stdout %q", stdout)
+	require.True(t, strings.HasSuffix(stdout, "\n"), "stdout %q", stdout)
+	assert.Equal(t, 1, strings.Count(stdout, "\n"), "stdout %q", stdout)
+	names := strings.Fields(strings.TrimPrefix(stdout, "encoders: "))
+	for _, want := range []string{"libx264", "libx265", "libsvtav1"} {
+		assert.Contains(t, names, want)
+	}
+	assert.Equal(t, native.Encoders(), names)
+
+	for _, args := range []string{"-probe encoders x", "-probe encoder"} {
+		code, stdout, stderr := runMain(t, args)
+		assert.Equal(t, 2, code, "%q", args)
+		assert.Empty(t, stdout, "%q", args)
+		assert.Contains(t, stderr, "usage: ostranscoder", "%q", args)
+	}
+}
+
+// TestConfigureMapsV4Rung: a rung's codec, profile and level reach the
+// pipeline: an H.265 main10 rung at level 4.1 encodes H.265 Main 10, 10-bit,
+// general_level_idc 123, beside an H.264 main rung at level 3.0 and an AV1
+// rung.
+func TestConfigureMapsV4Rung(t *testing.T) {
+	src := ofKind(source(t), media.KindVideo)
+	h, errc := startChild(t, run)
+	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{
+		{Height: 120, BitrateKbps: 300, Codec: media.CodecH265, Profile: "main10", Level: "4.1"},
+		{Height: 120, BitrateKbps: 150, Profile: "main", Level: "3.0"},
+		{Height: 120, BitrateKbps: 150, Codec: media.CodecAV1, Preset: "12"},
+	}}))
+	require.NoError(t, h.sendFrames(src))
+	require.NoError(t, h.send(wire.Stop{}))
+	e := h.wait(t, errc)
+	require.NoError(t, e.runErr)
+	c := collect(e.msgs)
+	require.Empty(t, c.errs)
+
+	hevc := c.frames[0]
+	require.NotEmpty(t, hevc)
+	require.Equal(t, media.CodecH265, hevc[0].Config.Codec)
+	sps, err := h26x.ParseSPS(h26x.H265, hevc[0].Config.SPS[0])
+	require.NoError(t, err)
+	assert.Equal(t, uint8(2), sps.ProfileIDC, "Main 10")
+	assert.Equal(t, uint8(10), sps.BitDepthLuma)
+	assert.Equal(t, uint8(123), sps.LevelIDC)
+	requireConforms(t, hevc)
+
+	avc := c.frames[1]
+	require.NotEmpty(t, avc)
+	require.Equal(t, media.CodecH264, avc[0].Config.Codec)
+	sps, err = h26x.ParseSPS(h26x.H264, avc[0].Config.SPS[0])
+	require.NoError(t, err)
+	assert.Equal(t, uint8(77), sps.ProfileIDC, "Main")
+	assert.Equal(t, uint8(30), sps.LevelIDC)
+
+	av := c.frames[2]
+	require.NotEmpty(t, av)
+	require.Equal(t, media.CodecAV1, av[0].Config.Codec)
+	requireConforms(t, av)
+	assert.Equal(t, keys(src), keys(av))
+}
+
+// TestMainSVTLogLevel: main keeps SVT-AV1's own stderr log at warning
+// level, as libav's, unless the environment sets SVT_LOG: an AV1 rung's
+// open prints no Svt[info] banner, and SVT_LOG=3 brings it back.
+func TestMainSVTLogLevel(t *testing.T) {
+	gop := firstGOP(t)
+	for _, tc := range []struct {
+		env  string
+		info bool
+	}{{"", false}, {"SVT_LOG=3", true}} {
+		t.Run(tc.env, func(t *testing.T) {
+			a, b := socketpair(t)
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$") //nolint:gosec // the test binary itself
+			for _, kv := range os.Environ() {
+				if !strings.HasPrefix(kv, "SVT_LOG=") {
+					cmd.Env = append(cmd.Env, kv)
+				}
+			}
+			cmd.Env = append(cmd.Env, envChild+"=1")
+			if tc.env != "" {
+				cmd.Env = append(cmd.Env, tc.env)
+			}
+			cmd.ExtraFiles = []*os.File{a}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			require.NoError(t, cmd.Start())
+			a.Close()
+			h := newHost(t, fileConn(t, b))
+			cfg := wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150, Codec: media.CodecAV1}}}
+			require.NoError(t, h.send(append(append([]wire.Message{cfg}, frameMsgs(gop)...), wire.Stop{})...))
+			require.NoError(t, cmd.Wait(), "stderr: %s", stderr.String())
+			<-h.done
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			assert.NotEmpty(t, collect(h.msgs).frames[0])
+			assert.Equal(t, tc.info, strings.Contains(stderr.String(), "Svt[info]"), "stderr: %s", stderr.String())
+		})
+	}
 }
