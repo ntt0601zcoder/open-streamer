@@ -108,6 +108,23 @@ func freeTCPPort(t *testing.T) string {
 	return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 }
 
+// openAnyPort opens r's plain listener on a port the kernel picks and returns
+// its address, for a registration to share: a port from freeTCPPort can be
+// taken by another process before the registry binds it. The caller must
+// register on the address: the last unregister closes the listener.
+func openAnyPort(t *testing.T, r *Registry) string {
+	t.Helper()
+	const anyPort = "127.0.0.1:0"
+	l, err := r.attach(anyPort, rtmp.Config{}, Policy{}, nil, true, func(*listener) error { return nil })
+	require.NoError(t, err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.listeners, anyPort)
+	l.key = l.ln.Addr().String()
+	r.listeners[l.key] = l
+	return l.key
+}
+
 // mustRegister registers sink and unregisters it when the test ends.
 func mustRegister(t *testing.T, r *Registry, addr, path string, sink PublishSink, pol Policy) func() {
 	t.Helper()
@@ -528,7 +545,7 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 		}
 		return sc, err
 	}}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := openAnyPort(t, r)
 	sink := newFakeSink()
 	t.Cleanup(sink.close)
 	mustRegister(t, r, addr, "live/s", sink, Policy{})
