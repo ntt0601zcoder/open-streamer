@@ -5,6 +5,7 @@
 // muxer for its life. Output starts after one second of stream time has been
 // buffered, so the muxer is built with every track that starts together; a
 // track that joins later is added to the program with fresh tables. A
+// track whose codec MPEG-TS cannot carry is left out, with one warning. A
 // configured track whose codec changes ends the stream, and so do a closed
 // subscription, a done context and a write that fails. Media timing comes
 // only from frame timestamps; wallclock sets write deadlines.
@@ -27,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
@@ -77,6 +79,10 @@ type Options struct {
 	// Meter, when set, is told the stream's progress, for a sink that
 	// paces by bitrate. It never changes the bytes written.
 	Meter Meter
+	// Logger receives one warning when the stream leaves out a track, with
+	// the track's codec; the caller gives it the output's and the stream's
+	// name. nil logs nothing.
+	Logger *slog.Logger
 }
 
 // Meter follows a stream's bitrate. Prebuffered is called once, before
@@ -125,7 +131,7 @@ func Stream(ctx context.Context, h *hub.Hub, name string, s Sink, opt Options) (
 	}
 	sub := h.SubscribeCached(name, opt.Queue)
 	defer sub.Close()
-	ss := &session{s: s, timeout: opt.WriteTimeout, meter: opt.Meter}
+	ss := &session{s: s, timeout: opt.WriteTimeout, meter: opt.Meter, log: opt.Logger}
 	err := ss.run(ctx, sub.C(), opt.Prebuffer)
 	if err != nil {
 		ss.stats.Ended = EndedError
@@ -149,6 +155,7 @@ type session struct {
 	tracks  []*media.TrackConfig
 	buf     bytes.Buffer
 	stats   Stats
+	log     *slog.Logger // told once of a track left out, then nil
 
 	waitKey   bool  // after a loss: dropping frames until the resume point
 	waiting   bool  // a frame was dropped since waitKey was set
@@ -206,6 +213,9 @@ func (s *session) start(ctx context.Context, ch <-chan hub.Delivery, prebuffer i
 		s.meter.Prebuffered(payloadSpan(pending))
 	}
 	s.tracks = firstConfigs(pending)
+	for _, tc := range s.tracks {
+		s.warnLeftOut(tc)
+	}
 	mux, err := ts.NewMuxer(&s.buf, s.tracks)
 	if err != nil {
 		return fmt.Errorf("tsstream: new muxer: %w", err)
@@ -319,6 +329,7 @@ func (s *session) frame(f media.Frame) error {
 	}
 	tables := s.resumeDue
 	if tc == nil {
+		s.warnLeftOut(f.Config)
 		tracks := make([]*media.TrackConfig, max(len(s.tracks), f.Track+1))
 		copy(tracks, s.tracks)
 		tracks[f.Track] = f.Config
@@ -346,6 +357,16 @@ func (s *session) frame(f media.Frame) error {
 		s.meter.Frame(f.DTS, s.buf.Len())
 	}
 	return s.flush()
+}
+
+// warnLeftOut logs, once per stream, that the track of tc is left out when
+// MPEG-TS cannot carry its codec. tc may be nil.
+func (s *session) warnLeftOut(tc *media.TrackConfig) {
+	if s.log == nil || tc == nil || ts.Carries(tc.Codec) {
+		return
+	}
+	s.log.Warn("tsstream: a track is left out: MPEG-TS cannot carry its codec", "codec", tc.Codec.String())
+	s.log = nil
 }
 
 // admit applies the resync rules to f, a frame of a video track when video

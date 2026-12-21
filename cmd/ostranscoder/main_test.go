@@ -1060,58 +1060,23 @@ func TestChildRefusal(t *testing.T) {
 	}
 }
 
-// TestConfigureRefusesUnimplemented: a Configure that sets a version 4
-// field this child does not implement yet is answered with a fatal Error of
-// code ErrorConfig, before any encoder opens, and the child exits, so no
-// field is ever silently ignored. One row per field; each later task
-// deletes the rows it implements (17: deinterlace), and after Task 17 the
-// test is removed.
-func TestConfigureRefusesUnimplemented(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		cfg  wire.Configure
-		rung int
-		want string
-	}{
-		{"deinterlace", wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, Deinterlace: picture.DeinterlaceAuto}, errorRung, "deinterlacing is not implemented by this transcoder yet"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, errc := startChild(t, run)
-			require.NoError(t, h.send(tc.cfg))
-
-			end := h.wait(t, errc)
-			require.ErrorContains(t, end.runErr, tc.want)
-			require.ErrorIs(t, end.readErr, io.EOF)
-			requireHello(t, end.msgs, os.Getpid())
-			require.Len(t, end.msgs, 2, "Hello and the Error, nothing else")
-			e, ok := end.msgs[1].(wire.Error)
-			require.True(t, ok, "got %T", end.msgs[1])
-			assert.Equal(t, wire.Error{
-				Rung: tc.rung, Message: "ostranscoder: configure: " + tc.want, Fatal: true, Code: wire.ErrorConfig,
-			}, e)
-		})
-	}
-
-	// An H.264 rung written as such, rather than left out, is today's rung.
-	h, errc := startChild(t, run)
-	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150, Codec: media.CodecH264}}}))
-	require.NoError(t, h.send(wire.Stop{}))
-	end := h.wait(t, errc)
-	require.NoError(t, end.runErr)
-	assert.Empty(t, collect(end.msgs).errs)
-}
-
 // TestChildOtherFatalCode: a fatal error that is not a refusal keeps
-// ErrorOther.
+// ErrorOther. A deinterlace mode the pipeline does not know is one, so the
+// field is never silently ignored.
 func TestChildOtherFatalCode(t *testing.T) {
-	h, errc := startChild(t, run)
-	require.NoError(t, h.send(wire.Configure{}))
-	e := h.wait(t, errc)
-	require.Error(t, e.runErr)
-	c := collect(e.msgs)
-	require.Len(t, c.errs, 1)
-	assert.Equal(t, wire.ErrorOther, c.errs[0].Code)
-	assert.Equal(t, errorRung, c.errs[0].Rung)
+	for want, cfg := range map[string]wire.Configure{
+		"no rungs, no audio and no thumbnail": {},
+		"unknown deinterlace mode 200":        {Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, Deinterlace: 200},
+	} {
+		h, errc := startChild(t, run)
+		require.NoError(t, h.send(cfg))
+		e := h.wait(t, errc)
+		require.ErrorContains(t, e.runErr, want)
+		c := collect(e.msgs)
+		require.Len(t, c.errs, 1)
+		assert.Equal(t, wire.ErrorOther, c.errs[0].Code)
+		assert.Equal(t, errorRung, c.errs[0].Rung)
+	}
 }
 
 // TestServeWatermarkFont: an operator's font in Configure and in
@@ -1168,14 +1133,15 @@ func TestProbeEncoders(t *testing.T) {
 // level 3.0, an AV1 rung, and H.264 rungs of a width alone and of both
 // sides, fitted and padded (no mode). So do a rung's framerate, half the
 // source's here, the keyframe interval and each frame's ForceKey: every rung
-// keys where the host asks, not at the source's keyframes.
+// keys where the host asks, not at the source's keyframes. A deinterlacer
+// before them loses no picture.
 func TestConfigureMapsV4Rung(t *testing.T) {
 	src := ofKind(source(t), media.KindVideo)
 	pts := presented(src)
 	forced := []int64{pts[0], pts[31]}
 	require.NotEqual(t, keys(src), forced)
 	h, errc := startChild(t, run)
-	require.NoError(t, h.send(wire.Configure{KeyframeTicks: 4 * media.ClockRate, Rungs: []wire.Rung{
+	require.NoError(t, h.send(wire.Configure{KeyframeTicks: 4 * media.ClockRate, Deinterlace: picture.DeinterlaceTFF, Rungs: []wire.Rung{
 		{Height: 120, BitrateKbps: 300, Codec: media.CodecH265, Profile: "main10", Level: "4.1"},
 		{Height: 120, BitrateKbps: 150, Profile: "main", Level: "3.0"},
 		{Height: 120, BitrateKbps: 150, Codec: media.CodecAV1, Preset: "12"},
@@ -1203,6 +1169,7 @@ func TestConfigureMapsV4Rung(t *testing.T) {
 
 	avc := c.frames[1]
 	require.NotEmpty(t, avc)
+	assert.Equal(t, pts, presented(avc), "every picture")
 	require.Equal(t, media.CodecH264, avc[0].Config.Codec)
 	sps, err = h26x.ParseSPS(h26x.H264, avc[0].Config.SPS[0])
 	require.NoError(t, err)

@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       release:
-        description: true in a release run, which skips the coverage job (the test job runs the same suite)
+        description: true in a release run, which skips the coverage job (the pull request into main passed it)
         type: boolean
         default: false
 
@@ -173,7 +173,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      # The EC2 regional mirror is dropped as in the test job.
+      # The EC2 regional mirror is dropped as in the test-shard job.
       - name: Install pkg-config
         run: |
           if [ -f /etc/apt/apt-mirrors.txt ] && grep -qv '\.ec2\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt; then
@@ -260,7 +260,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      # The EC2 regional mirror is dropped as in the test job.
+      # The EC2 regional mirror is dropped as in the test-shard job.
       - name: Install pkg-config
         run: |
           if [ -f /etc/apt/apt-mirrors.txt ] && grep -qv '\.ec2\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt; then
@@ -329,20 +329,20 @@ jobs:
   # (TestWatermarkEveryRung, TestWatermarkABR,
   # TestThumbnailsTranscoded, TestThumbnailsPassthrough,
   # TestThumbnailsCopyVideo, TestPictureFrozen; the live-update and respawn
-  # ones run in the test job, the NVENC ones skip without a device) and the
+  # ones run in test-shard, the NVENC ones skip without a device) and the
   # M5a ladder served by the openstreamer server (TestAPILadder; the other
-  # M5a scenarios need no transcoder and run in the test job), and the M5b1
+  # M5a scenarios need no transcoder and run in test-shard), and the M5b1
   # scenarios that need the child (TestLiveEditInputsLadder,
   # TestLiveEditAssets, TestLiveEditNoFallback, each about 10 s;
-  # TestLiveEditInputs is passthrough and runs in the test job), and M5c1's
+  # TestLiveEditInputs is passthrough and runs in test-shard), and M5c1's
   # ffmpeg scenario over TLS (TestTLSFFmpeg, about 13 s: it needs no transcoder,
   # and runs here so that apt's ffmpeg on arm64 publishes and plays over RTMPS,
-  # RTSPS and HTTPS too; the other M5c1 scenarios run in the test job), and
+  # RTSPS and HTTPS too; the other M5c1 scenarios run in test-shard), and
   # M5c2a's SRT scenario (TestSRTOutputPassphraseFFmpeg, about 15 s: it needs no
   # transcoder, and runs here so that apt's ffmpeg on arm64, Ubuntu
   # 24.04's 6.1 with libsrt, the build the peers image carries, plays an
   # SRT output that requires a passphrase and is refused without it; the
-  # other M5c2a scenarios run in the test job). After M5c1 the whole set
+  # other M5c2a scenarios run in test-shard). After M5c1 the whole set
   # took about 90 s with -race on an amd64 workstation, and
   # TestSRTOutputPassphraseFFmpeg adds about 15 s and TestSRTPFFmpeg 10 to 15 s
   # more: well inside the 10 min timeout of this job's step. Their only peers
@@ -350,26 +350,26 @@ jobs:
   # missing one into a failure. The VLC and GStreamer rows stay amd64-only,
   # and so do the SRT and RTSP rows that need more than ffmpeg:
   # TestTranscodeVLC, TestABRPlayers and TestSRTOutputPassphrasePlayers are not
-  # in the pattern (they run in the test job), and OS_TRANSCODE_E2E_ARM=1 still
+  # in the pattern (they run in test-shard), and OS_TRANSCODE_E2E_ARM=1 still
   # skips TestTranscodeMatrix's t180/srt-steady and t180/rtsp-steady.
   # TestSRTOutputPassphraseFFmpeg is the one SRT row here, and it needs only
   # ffmpeg. M5c2b's ffmpeg scenario (TestSRTPFFmpeg, about 15 s, ffmpeg only)
   # runs here so that apt's ffmpeg 6.1 on arm64 plays interleaved SRTP; the
-  # other M5c2b scenarios run in the test job. M5d's ffmpeg scenario
+  # other M5c2b scenarios run in test-shard. M5d's ffmpeg scenario
   # (TestInputOptionsFFmpeg, about 15 s, ffmpeg only) runs here so that apt's
   # ffmpeg on arm64 is the two-program source; the other M5d scenarios run in
-  # the test job. M6.1's ffmpeg scenario (TestVODFFmpeg, about 12 s, ffmpeg
+  # test-shard. M6.1's ffmpeg scenario (TestVODFFmpeg, about 12 s, ffmpeg
   # only) runs here so that apt's ffmpeg on arm64 writes the MP4, MOV and M4V
-  # files it plays; the other M6.1 scenarios run in the test job. M6.5's two
+  # files it plays; the other M6.1 scenarios run in test-shard. M6.5's two
   # scenarios that need the child run here too: TestAutopublishInheritance
   # (about 18 s, the child only: four ladders resolved from one template) and
   # TestAutopublishSurvivesRebuild (about 15 s: apt's ffmpeg publishes over
   # RTMP, SRT and RTSP to a transcoding template whose rendition edit
   # rebuilds the three runtime streams with their publishers kept); the
-  # other auto-publish scenarios need no child and run in the test job. The
+  # other auto-publish scenarios need no child and run in test-shard. The
   # manual input switch on a ladder (TestInputSwitchKeepsTranscoder, about
-  # 19 s, the child only) runs here; its passthrough scenarios run in the
-  # test job.
+  # 19 s, the child only) runs here; its passthrough scenarios run in
+  # test-shard.
   transcode-e2e-arm64:
     needs: transcoder-arm64
     runs-on: ubuntu-24.04-arm
@@ -398,7 +398,7 @@ jobs:
       # and for the SRT row (TestSRTOutputPassphraseFFmpeg) apt's ffmpeg in
       # particular: Ubuntu 24.04's build is linked with libsrt, which a static
       # ffmpeg download usually is not. The EC2 regional mirror is dropped as in
-      # the test job.
+      # the test-shard job.
       - name: Install ffmpeg
         run: |
           if [ -f /etc/apt/apt-mirrors.txt ] && grep -qv '\.ec2\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt; then
@@ -420,9 +420,29 @@ jobs:
       - name: go test -race (real child, arm64)
         run: go test -race -count=1 -timeout=10m -run "^($(echo $E2E_TESTS | tr ' ' '|'))\$" $E2E_PKGS
 
-  test:
+  # The test suite, once per run, in parallel shards that also write its
+  # coverage profile (make test-shard, cmd/osci): packages-I-of-N is part I of
+  # every package but internal/e2e, and e2e-I-of-N is part I of internal/e2e's
+  # tests. They are dealt out from go list and go test -list, so a new test
+  # lands in one of them by itself. To add a shard, write every name of its
+  # set again with the new N: TestShardMatrix fails when a part is missing.
+  # Six shards keep the slowest one near 6 min of tests (December 2026), and
+  # three pull requests at once near the 20 jobs that may run. The jobs test
+  # and coverage judge the shards. A shard sets up only what its tests need:
+  # a peer that is missing fails its tests (OS_REQUIRE_PEERS,
+  # OS_REQUIRE_MEDIAMTX), it never skips them. One shard's failure leaves the
+  # others running, so a run shows every failure.
+  test-shard:
     needs: transcoder-amd64
     runs-on: ubuntu-24.04
+    # Above go test's own -timeout, which prints the goroutines.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [packages-1-of-2, packages-2-of-2, e2e-1-of-4, e2e-2-of-4, e2e-3-of-4, e2e-4-of-4]
+    env:
+      SHARD: ${{ matrix.shard }}
     services:
       # The RTMP peer of TestRTMPMediaMTX and TestRTMPMediaMTXHEVC. Pinned to
       # 1.21.3, which reads and writes H.265 over enhanced RTMP (FourCC hvc1,
@@ -440,6 +460,7 @@ jobs:
           go-version-file: go.mod
       # The server is pure Go and builds for any system (§2 Platforms).
       - name: Build openstreamer for Linux, Windows and macOS
+        if: matrix.shard == 'packages-1-of-2'
         run: |
           for goos in linux windows darwin; do
             GOOS=$goos go build -o /dev/null ./cmd/openstreamer
@@ -457,19 +478,25 @@ jobs:
           ostx="$GITHUB_WORKSPACE/dist/ostranscoder-amd64/ostranscoder"
           "$ostx" -version
           echo "OS_TRANSCODER=$ostx" >> "$GITHUB_ENV"
-      # ffmpeg (with libsrt), and the VLC-class peers of TestVLCClass:
-      # VLC 3 (its SRT access is in vlc-plugin-access-extra) and GStreamer
-      # 1.24 with the libav decoders. The runner's user is not root, which
-      # VLC requires. Runners whose mirror list puts an EC2 regional mirror
+      # ffmpeg (with libsrt), and for internal/e2e the VLC-class peers of
+      # TestVLCClass: VLC 3 (its SRT access is in vlc-plugin-access-extra)
+      # and GStreamer 1.24 with the libav decoders. The runner's user is not
+      # root, which VLC requires. Runners whose mirror list puts an EC2 regional mirror
       # first spent 23 min here: that mirror timed out on most packages
       # (Ign, then a fallback to archive.ubuntu.com after each timeout).
       # Dropping it leaves archive.ubuntu.com and security.ubuntu.com.
-      - name: Install ffmpeg, VLC and GStreamer
+      - name: Install ffmpeg, and VLC and GStreamer for internal/e2e
         run: |
           if [ -f /etc/apt/apt-mirrors.txt ] && grep -qv '\.ec2\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt; then
             sudo sed -i '/\.ec2\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
           fi
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          case $SHARD in
+          e2e-*) ;;
+          *) exit 0 ;;
+          esac
+          sudo apt-get install -y --no-install-recommends \
             vlc-bin vlc-plugin-base vlc-plugin-access-extra \
             gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
           cvlc --version | head -1
@@ -484,6 +511,7 @@ jobs:
       # for the asset, unpacked off PATH and named by OS_FFMPEG8. Apt's
       # ffmpeg stays the one on PATH.
       - name: Install a pinned ffmpeg 8 (OS_FFMPEG8)
+        if: startsWith(matrix.shard, 'e2e-')
         env:
           FF8_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-02-28-12-59/ffmpeg-n8.0.1-66-g27b8d1a017-linux64-gpl-8.0.tar.xz
           FF8_SHA256: 26d2ecd0cefba99f9d1ea92252a3a4f743a58df4c1c3cf9f8bbaaa40b1fca5b0
@@ -514,6 +542,7 @@ jobs:
       # TestVLCClass/push-out has it pull, on demand, the push-out's
       # target live/m3b3push from the RTMP MediaMTX above (path m3b3push).
       - name: Start MediaMTX for RTSP
+        if: startsWith(matrix.shard, 'e2e-')
         run: |
           docker run -d --rm --name osv2-mtx-m2c --network host \
             -e MTX_RTSPADDRESS=:18554 -e MTX_RTPADDRESS=:18000 -e MTX_RTCPADDRESS=:18001 \
@@ -544,7 +573,8 @@ jobs:
           done
           docker logs osv2-mtx-m2c
           exit 1
-      - run: make test
+      - name: Run the shard
+        run: make test-shard SHARD="$SHARD" PROFILE="$RUNNER_TEMP/coverage-$SHARD.out"
         env:
           # Only CI may bind 127.0.0.1:1935 (internal/ingest's default-port
           # check); the tests skip it elsewhere.
@@ -555,141 +585,59 @@ jobs:
           OS_MEDIAMTX_PULL: "1"
           OS_REQUIRE_MEDIAMTX: "1"
       - name: Stop MediaMTX for RTSP
-        if: always()
+        if: ${{ always() && startsWith(matrix.shard, 'e2e-') }}
         run: docker stop osv2-mtx-m2c || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: ${{ runner.temp }}/coverage-${{ matrix.shard }}.out
+          if-no-files-found: error
+          retention-days: 7
 
-  coverage:
-    if: ${{ !inputs.release }}
-    needs: transcoder-amd64
+  # Required on main: the whole suite passed. A skipped required check counts
+  # as passed, so this job runs whatever became of the shards (always()) and
+  # fails unless every one of them succeeded: the result of a matrix job is
+  # success only then, and failure, cancelled or skipped otherwise.
+  test:
+    if: ${{ always() }}
+    needs: test-shard
     runs-on: ubuntu-24.04
-    services:
-      # The RTMP peer of TestRTMPMediaMTX and TestRTMPMediaMTXHEVC. Pinned to
-      # 1.21.3, which reads and writes H.265 over enhanced RTMP (FourCC hvc1,
-      # sent to clients that announce it in connect's fourCcList), so that a
-      # new release cannot change the peer under the tests. Host port 19350
-      # keeps 1935 free for internal/ingest's default-port check.
-      mediamtx:
-        image: bluenviron/mediamtx:1.21.3
-        ports:
-          - 19350:1935
+    timeout-minutes: 5
     steps:
+      - name: Every shard passed
+        env:
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "test-shard: $SHARDS"
+          [ "$SHARDS" = success ]
+
+  # Required on main, as test is: the coverage of the whole suite, summed over
+  # the shards' profiles, holds the thresholds of .testcoverage.yml. A release
+  # run skips it.
+  coverage:
+    if: ${{ always() && !inputs.release }}
+    needs: test-shard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Every shard passed
+        env:
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "test-shard: $SHARDS"
+          [ "$SHARDS" = success ]
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # The transcoder bundle of transcoder-amd64, for the tests that spawn
-      # the real child (testpeer.OSTranscoder).
       - uses: actions/download-artifact@v4
         with:
-          name: ostranscoder-amd64
-          path: ${{ runner.temp }}/ostranscoder
-      - name: Unpack the transcoder bundle (OS_TRANSCODER)
-        run: |
-          mkdir -p dist
-          tar -C dist -xf "$RUNNER_TEMP/ostranscoder/ostranscoder-amd64.tar"
-          ostx="$GITHUB_WORKSPACE/dist/ostranscoder-amd64/ostranscoder"
-          "$ostx" -version
-          echo "OS_TRANSCODER=$ostx" >> "$GITHUB_ENV"
-      # ffmpeg (with libsrt), and the VLC-class peers of TestVLCClass:
-      # VLC 3 (its SRT access is in vlc-plugin-access-extra) and GStreamer
-      # 1.24 with the libav decoders. The runner's user is not root, which
-      # VLC requires. Runners whose mirror list puts an EC2 regional mirror
-      # first spent 23 min here: that mirror timed out on most packages
-      # (Ign, then a fallback to archive.ubuntu.com after each timeout).
-      # Dropping it leaves archive.ubuntu.com and security.ubuntu.com.
-      - name: Install ffmpeg, VLC and GStreamer
-        run: |
-          if [ -f /etc/apt/apt-mirrors.txt ] && grep -qv '\.ec2\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt; then
-            sudo sed -i '/\.ec2\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg \
-            vlc-bin vlc-plugin-base vlc-plugin-access-extra \
-            gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-          cvlc --version | head -1
-          gst-launch-1.0 --version | head -1
-      - name: Check ffmpeg has SRT
-        run: ffmpeg -hide_banner -protocols | grep -qx '  srt'
-      # An ffmpeg 8 for the rows apt's 6.1 cannot prove (testpeer.FFmpeg8,
-      # TestHLSFFmpegAcrossGap): the static linux64 gpl 8.0.1 build of
-      # BtbN's FFmpeg-Builds (now github.com/FFmpeg-Builds) from the
-      # month-end auto-build autobuild-2026-02-28-12-59 (month-end builds are
-      # kept, daily ones pruned), checked against the sha256 GitHub records
-      # for the asset, unpacked off PATH and named by OS_FFMPEG8. Apt's
-      # ffmpeg stays the one on PATH.
-      - name: Install a pinned ffmpeg 8 (OS_FFMPEG8)
-        env:
-          FF8_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-02-28-12-59/ffmpeg-n8.0.1-66-g27b8d1a017-linux64-gpl-8.0.tar.xz
-          FF8_SHA256: 26d2ecd0cefba99f9d1ea92252a3a4f743a58df4c1c3cf9f8bbaaa40b1fca5b0
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ffmpeg8.tar.xz" "$FF8_URL"
-          echo "$FF8_SHA256  $RUNNER_TEMP/ffmpeg8.tar.xz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/ffmpeg8"
-          tar -xJf "$RUNNER_TEMP/ffmpeg8.tar.xz" -C "$RUNNER_TEMP/ffmpeg8" --strip-components=1
-          ff8="$RUNNER_TEMP/ffmpeg8/bin/ffmpeg"
-          "$ff8" -hide_banner -version | head -1
-          "$ff8" -hide_banner -version | head -1 | grep -q '^ffmpeg version n\?8\.'
-          "$ff8" -hide_banner -protocols | grep -qx '  srt'
-          "$ff8" -hide_banner -demuxers | awk '$1 ~ /D/ && $2 == "hls" { found = 1 } END { exit !found }'
-          echo "OS_FFMPEG8=$ff8" >> "$GITHUB_ENV"
-      # The RTSP peer of TestRTSPMediaMTXH264, TestRTSPMediaMTXH265UDP,
-      # TestFailoverRTSPtoRTMP and TestTLSPullPush's MediaMTX row: MediaMTX
-      # 1.21.3 on the host network, so that RTSP over UDP works, on private
-      # ports (RTSP 18554, RTP 18000, RTCP 18001); the other servers, MoQ
-      # included, are off.
-      # TestRTMPPlayMediaMTXPull (OS_MEDIAMTX_PULL) has it pull our RTMP play
-      # output, on demand, from the fixed port 19361 into the paths m3b1pull
-      # (H.264+AAC) and m3b1pullhevc (H.265+AAC); TestRTSPPlayMediaMTXPull has
-      # it pull our RTSP play output, on demand and over TCP, from the fixed
-      # port 19362 into the paths m3b2pull and m3b2pullhevc;
-      # TestOutputsMediaMTXPull has it pull our HLS fMP4 and HLS TS outputs
-      # from the fixed HTTP port 19364 (paths m3b3hls and m3b3hlsts) and
-      # our SRT output from the fixed port 19363 (m3b3srt), on demand; and
-      # TestVLCClass/push-out has it pull, on demand, the push-out's
-      # target live/m3b3push from the RTMP MediaMTX above (path m3b3push).
-      - name: Start MediaMTX for RTSP
-        run: |
-          docker run -d --rm --name osv2-mtx-m2c --network host \
-            -e MTX_RTSPADDRESS=:18554 -e MTX_RTPADDRESS=:18000 -e MTX_RTCPADDRESS=:18001 \
-            -e MTX_RTMP=no -e MTX_HLS=no -e MTX_WEBRTC=no -e MTX_SRT=no -e MTX_API=no \
-            -e MTX_METRICS=no -e MTX_PPROF=no -e MTX_PLAYBACK=no -e MTX_MOQ=no \
-            -e MTX_PATHS_M3B1PULL_SOURCE=rtmp://127.0.0.1:19361/live/m3b1pull \
-            -e MTX_PATHS_M3B1PULL_SOURCEONDEMAND=yes \
-            -e MTX_PATHS_M3B1PULLHEVC_SOURCE=rtmp://127.0.0.1:19361/live/m3b1pullhevc \
-            -e MTX_PATHS_M3B1PULLHEVC_SOURCEONDEMAND=yes \
-            -e MTX_PATHS_M3B2PULL_SOURCE=rtsp://127.0.0.1:19362/live/m3b2pull \
-            -e MTX_PATHS_M3B2PULL_SOURCEONDEMAND=yes \
-            -e MTX_PATHS_M3B2PULL_RTSPTRANSPORT=tcp \
-            -e MTX_PATHS_M3B2PULLHEVC_SOURCE=rtsp://127.0.0.1:19362/live/m3b2pullhevc \
-            -e MTX_PATHS_M3B2PULLHEVC_SOURCEONDEMAND=yes \
-            -e MTX_PATHS_M3B2PULLHEVC_RTSPTRANSPORT=tcp \
-            -e MTX_PATHS_M3B3HLS_SOURCE=http://127.0.0.1:19364/live/m3b3/cmaf/master.m3u8 \
-            -e MTX_PATHS_M3B3HLS_SOURCEONDEMAND=yes \
-            -e MTX_PATHS_M3B3HLSTS_SOURCE=http://127.0.0.1:19364/live/m3b3/hls/index.m3u8 \
-            -e MTX_PATHS_M3B3HLSTS_SOURCEONDEMAND=yes \
-            -e 'MTX_PATHS_M3B3SRT_SOURCE=srt://127.0.0.1:19363?streamid=live/m3b3srt' \
-            -e MTX_PATHS_M3B3SRT_SOURCEONDEMAND=yes \
-            -e MTX_PATHS_M3B3PUSH_SOURCE=rtmp://127.0.0.1:19350/live/m3b3push \
-            -e MTX_PATHS_M3B3PUSH_SOURCEONDEMAND=yes \
-            bluenviron/mediamtx:1.21.3
-          for _ in $(seq 50); do
-            nc -z 127.0.0.1 18554 && exit 0
-            sleep 0.2
-          done
-          docker logs osv2-mtx-m2c
-          exit 1
-      - run: make cover covercheck
-        env:
-          # Only CI may bind 127.0.0.1:1935 (internal/ingest's default-port
-          # check); the tests skip it elsewhere.
-          OS_TEST_BIND_1935: "1"
-          OS_REQUIRE_PEERS: "1"
-          OS_MEDIAMTX_RTMP: 127.0.0.1:19350
-          OS_MEDIAMTX_RTSP: 127.0.0.1:18554
-          OS_MEDIAMTX_PULL: "1"
-          OS_REQUIRE_MEDIAMTX: "1"
-      - name: Stop MediaMTX for RTSP
-        if: always()
-        run: docker stop osv2-mtx-m2c || true
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+          merge-multiple: true
+      - name: Merge the shards' profiles
+        run: go run ./cmd/osci merge coverage.out "$RUNNER_TEMP"/coverage/coverage-*.out
+      - run: make covercheck
 
   govulncheck:
     runs-on: ubuntu-latest
@@ -711,7 +659,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # The EC2 regional mirror is dropped as in the test job.
+      # The EC2 regional mirror is dropped as in the test-shard job.
       - name: Install pkg-config
         run: |
           if [ -f /etc/apt/apt-mirrors.txt ] && grep -qv '\.ec2\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt; then

@@ -20,6 +20,7 @@ package httpts
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -59,19 +60,20 @@ var (
 // hub.SubscribeCached(name, queue) (0 means 1024): a queue of at least the
 // given length that always holds the cached GOP.
 func Handler(lookup func(stream string) (*hub.Hub, bool), queue int) http.Handler {
-	return HandlerWith(lookup, queue, nil)
+	return HandlerWith(lookup, queue, nil, nil)
 }
 
-// HandlerWith is Handler with the play gate and session tracking of svc, which may be nil. A request
-// is secure when r.TLS is not nil.
+// HandlerWith is Handler with the play gate and session tracking of svc and
+// the logger of the warnings (a track that MPEG-TS cannot carry); either may
+// be nil. A request is secure when r.TLS is not nil.
 //
 // A stream lookup does not find is 404 before the gate is asked. A GET or
 // HEAD the gate refuses is 403 "forbidden\n" with no-store, and subscribes
 // to nothing. Each admitted GET opens a session, which counts the bytes
 // written and ends with the response: "left" when the client went first,
 // else tsstream's Ended word; a kick ends the response.
-func HandlerWith(lookup func(stream string) (*hub.Hub, bool), queue int, svc *sessions.Service) http.Handler {
-	return newHandler(lookup, queue, defaultWriteTimeout, svc)
+func HandlerWith(lookup func(stream string) (*hub.Hub, bool), queue int, svc *sessions.Service, log *slog.Logger) http.Handler {
+	return newHandler(lookup, queue, defaultWriteTimeout, svc, log)
 }
 
 // handler serves the streams; timeout is the deadline of every write.
@@ -80,13 +82,17 @@ type handler struct {
 	queue   int
 	timeout time.Duration
 	svc     *sessions.Service // nil: no gate, no sessions
+	log     *slog.Logger
 }
 
-func newHandler(lookup func(stream string) (*hub.Hub, bool), queue int, timeout time.Duration, svc *sessions.Service) http.Handler {
+func newHandler(lookup func(stream string) (*hub.Hub, bool), queue int, timeout time.Duration, svc *sessions.Service, log *slog.Logger) http.Handler {
 	if queue <= 0 {
 		queue = defaultQueue
 	}
-	h := &handler{lookup: lookup, queue: queue, timeout: timeout, svc: svc}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	h := &handler{lookup: lookup, queue: queue, timeout: timeout, svc: svc, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /live/{stream}/stream.ts", h.serve)
 	return mux
@@ -136,7 +142,10 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	// the stream finished, and the response simply stops. The session says
 	// why; after a kick CloseWith is a no-op and session.ended says kicked.
 	st, err := tsstream.Stream(ctx, hb, "httpts "+r.RemoteAddr, sink,
-		tsstream.Options{Queue: h.queue, Prebuffer: prebuffer, WriteTimeout: h.timeout})
+		tsstream.Options{
+			Queue: h.queue, Prebuffer: prebuffer, WriteTimeout: h.timeout,
+			Logger: h.log.With("output", string(sessions.HTTPTS), "stream", served),
+		})
 	sess.CloseWith(endReason(r.Context(), st.Ended, err))
 }
 

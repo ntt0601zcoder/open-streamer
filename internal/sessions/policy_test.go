@@ -271,6 +271,18 @@ func TestPolicyTokenGate(t *testing.T) {
 		assert.True(t, rec.TokenExpiresAt.Equal(exp), "the token's own exp")
 		assert.Zero(t, refusedTotal(s))
 	})
+	t.Run("require_token, policy token, event", func(t *testing.T) {
+		r := &recorder{}
+		s, _, _ := newPolicyGate(t, runBus(t, r), Info{Policy: "p"}, required)
+		openRecord(t, s, preq(RTMP, ptok, "192.0.2.1:5", "", ""))
+		r.wait(t, 1)
+		evs := r.of(events.SessionStarted.Type())
+		require.Len(t, evs, 1)
+		data, ok := evs[0].Data.(events.Session)
+		require.True(t, ok, "%T", evs[0].Data)
+		assert.True(t, data.Authorized, "as the record's")
+		assert.Empty(t, data.TokenID)
+	})
 	t.Run("require_token, server token", func(t *testing.T) {
 		s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"}, required)
 		g, _, rec := openRecord(t, s, preq(RTMP, server, "192.0.2.1:5", "", ""))

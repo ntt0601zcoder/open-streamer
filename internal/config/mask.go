@@ -36,9 +36,10 @@ const passwordKey = "password"
 // must not follow a token character (but a quote, a '#' or a '.'), so a
 // comment's client_secret: is not taken by the secret entry, while a key
 // path such as targets[0].secret: is; and password as a pair of a URL's
-// query or path (?password=) is left to the URL's own rules. A key may
-// extend another: every key is tried at each place (restAt). A later section adds
-// its write-only key here and a resolver to resolvers, nothing else (X6a).
+// query or path (http://h/x?password=) is left to the URL's own rules. A
+// key may extend another: every key is tried at each place (restAt). A
+// later section adds its write-only key here and a resolver to resolvers,
+// nothing else (X6a).
 var secretKeys = []string{passphraseKey, secretKey, tokenSecretKey, passwordKey}
 
 // headersKey is the key under which Mask hides every value.
@@ -64,14 +65,15 @@ func ETag(text []byte) string {
 // parse becomes redact.Mask whole; every non-empty scalar under a key of
 // secretKeys (srt_passphrase, a webhook's secret, sessions.token_secret, a
 // user's password hash), in any case and anywhere, becomes redact.Mask, and
-// so does every !!binary scalar; under a headers key, in any case, every value becomes redact.Mask
-// and the names of its mapping are shown (R-D10), but for
-// server.api.cors.headers, a list of names (corsHeaderNames); in every
-// comment each URL-shaped token goes through redact.URL, a password hash
-// becomes the mask (redact.Hashes), whatever follows a key of secretKeys on a line (passRests) becomes the mask, and
-// so does what headerRest finds on a line (R-D11): what follows the word
-// headers, and the value of a lone pair whose name reads as a credential's
-// or a header's. Everything else is copied byte for byte, and a text that
+// so does every !!binary scalar; under a headers key, in any case, every
+// value becomes redact.Mask and the names of its mapping are shown (R-D10),
+// but for server.api.cors.headers, a list of names (corsHeaderNames); in
+// every comment each URL-shaped token goes through redact.URL, a password
+// hash becomes the mask (redact.Hashes), whatever follows a key of
+// secretKeys on a line (passRests) becomes the mask, and so does what
+// headerRest finds on a line (R-D11): what follows the word headers, and
+// the value of a lone pair whose name reads as a credential's or a
+// header's. Everything else is copied byte for byte, and a text that
 // needs nothing hidden is returned as it is, the same slice. When a scalar
 // cannot be replaced in place, or the output's bytes still hold a
 // URL-shaped token with something to hide (a comment the parser dropped),
@@ -100,7 +102,7 @@ func Mask(text []byte) ([]byte, error) {
 		if seen.rawClean(text, root) {
 			return text, nil
 		}
-	} else if out, ok := m.patch(text); ok && seen.shown(out, root) {
+	} else if out, ok := m.patch(text, root); ok && seen.shown(out, root) {
 		return out, nil
 	}
 	// The node tree now holds what must be shown: encode it. The second
@@ -148,8 +150,15 @@ type change struct {
 // ends at any of YAML's line breaks.
 func passRests(s string) []span {
 	var out []span
+	inURL := false // s[i] is in a token, between white space, after its "://"
 	for i := 0; i < len(s); i++ {
-		j, ok := restAt(s, i)
+		switch s[i] {
+		case ' ', '\t', '\n', '\r':
+			inURL = false
+		case ':':
+			inURL = inURL || strings.HasPrefix(s[i:], "://")
+		}
+		j, ok := restAt(s, i, inURL)
 		if !ok {
 			continue
 		}
@@ -158,7 +167,7 @@ func passRests(s string) []span {
 			end++
 		}
 		out = append(out, span{j, end})
-		i = end - 1
+		i, inURL = end-1, false
 	}
 	return out
 }
@@ -170,11 +179,12 @@ func passRests(s string) []span {
 // anything; every other key follows the text's start or a byte that is no
 // token character, a quote, a '#' (headerRest's rule a) or a '.', which
 // ends a key path such as targets[0].secret, the server's own notation in
-// its error texts. The one exception is password with a '=' after a '?',
-// a '/' or a ';': a pair of a URL, of which redact.URL hides the value and
-// keeps the rest. Every key is tried, so a key that extends another one
-// of the list ("secret", "secret_key") is found too.
-func restAt(s string, i int) (rest int, ok bool) {
+// its error texts. The one exception is password= right after a '?', a '/'
+// or a ';' inside a URL (inURL): a pair of its query or path, of which
+// redact.URL hides the value and keeps the rest. Outside one, "; password"
+// is an INI comment's. Every key is tried, so a key that extends another
+// one of the list ("secret", "secret_key") is found too.
+func restAt(s string, i int, inURL bool) (rest int, ok bool) {
 	for _, k := range secretKeys {
 		// The first byte alone rules out most places, cheaply: this runs at
 		// every byte of a comment.
@@ -194,7 +204,7 @@ func restAt(s string, i int) (rest int, ok bool) {
 		if j == len(s) || s[j] != ':' && s[j] != '=' {
 			continue
 		}
-		if k == passwordKey && s[j] == '=' && i > 0 && strings.IndexByte("?/;", s[i-1]) >= 0 {
+		if k == passwordKey && inURL && j == i+len(k) && s[j] == '=' && strings.IndexByte("?/;", s[i-1]) >= 0 {
 			continue
 		}
 		return j + 1, true
@@ -601,14 +611,14 @@ func (m *masker) comment(c string) string {
 // commentLine is one line of a comment as a response shows it. First each
 // password hash is hidden (redact.Hashes): a user's old one is often left
 // in a comment, wherever it stands. Then what runs from a token to the end
-// of the line is judged as one URL where that hides more than the tokens do (wholeRest). Each URL-shaped token
-// is redacted (commentToken); then, as a scalar's value
-// is judged whole, what runs from a token to the end of the line is
-// (restOfLine): a commented-out URL whose secret holds a space; then
-// whatever follows a key of secretKeys is hidden (maskPassText); then what
-// headerRest finds is (maskHeaderText). That is
-// repeated until nothing changes, and a line that does not settle is
-// hidden whole: what a comment shows is what the scan accepts of a line.
+// of the line is judged as one URL where that hides more than the tokens do
+// (wholeRest). Each URL-shaped token is redacted (commentToken); then, as a
+// scalar's value is judged whole, what runs from a token to the end of the
+// line is (restOfLine): a commented-out URL whose secret holds a space;
+// then whatever follows a key of secretKeys is hidden (maskPassText); then
+// what headerRest finds is (maskHeaderText). That is repeated until nothing
+// changes, and a line that does not settle is hidden whole: what a comment
+// shows is what the scan accepts of a line.
 func (s *scan) commentLine(line string) string {
 	return s.regionLine(line, true)
 }
@@ -929,9 +939,10 @@ func passTextShown(rest string) bool {
 // of a lone pair whose name credentialName reports (rule b'). ok is false
 // when the line has neither, or when the rest is blank or already the
 // mask. comment is false when the line's '#' starts no comment for the
-// parser (commentStart): rule b' then does not apply. The rest runs to the line's end, and is the earlier of the two
-// when both rules find one: then nothing before it is hidden by either,
-// and one replacement settles the line.
+// parser (commentStart): rule b' then does not apply. The rest runs to the
+// line's end, and is the earlier of the two when both rules find one: then
+// nothing before it is hidden by either, and one replacement settles the
+// line.
 //
 // Rule a: the word, in any ASCII case, is not preceded by a token
 // character other than "'" and '#', so response_headers: and x-headers:
@@ -939,9 +950,10 @@ func passTextShown(rest string) bool {
 // ':' or '='.
 //
 // Rule b': after the '#'s, then any further runs of blanks, of '#' (a
-// line commented out twice) and of "- ", and an optional opening quote, the name runs over token characters to an optional
-// closing quote and blanks; a ':' must be followed by a blank or the
-// line's end ("X-Time:12" is no pair), a '=' need not be.
+// line commented out twice) and of "- ", and an optional opening quote, the
+// name runs over token characters to an optional closing quote and blanks;
+// a ':' must be followed by a blank or the line's end ("X-Time:12" is no
+// pair), a '=' need not be.
 //
 // The line is read by its bytes and folded over ASCII only, never with
 // strings.ToLower: that changes the length of a text that is not UTF-8,
@@ -1314,10 +1326,13 @@ var wideBreaks = [][]byte{{0xC2, 0x85}, {0xE2, 0x80, 0xA8}, {0xE2, 0x80, 0xA9}}
 // rawClean is the postcondition on the bytes (R-T8): no URL-shaped token
 // of text has something to hide (cleanRaw), and no '#' is followed on its
 // line by a key of secretKeys with anything but the mask after it. root is
-// text decoded. The bytes of a double-quoted scalar are not judged: that
-// scalar's value was, in the tree; what follows its closing quote is
-// judged as a token of its own. A text in UTF-16 is never clean: its
-// bytes cannot be searched, and encoding it again writes UTF-8.
+// text decoded. The bytes of a quoted scalar are not judged: that scalar's
+// value was, in the tree; what follows its closing quote is judged as a
+// token of its own. Those of a plain or a block scalar are, so one that
+// holds a '#' and such a key ("a#password: b" in a block of text) makes
+// Mask encode the document again, which shows the value and loses the
+// text's blank lines. A text in UTF-16 is never clean: its bytes cannot be
+// searched, and encoding it again writes UTF-8.
 func rawClean(text []byte, root *yaml.Node) bool {
 	return (*scan)(nil).rawClean(text, root)
 }
@@ -1330,18 +1345,7 @@ func (s *scan) rawClean(text []byte, root *yaml.Node) bool {
 	if !urls && !hash {
 		return true
 	}
-	if quoted := quotedSpans(text, root); len(quoted) > 0 {
-		// The spans are blanked in a copy, line ends kept.
-		text = bytes.Clone(text)
-		for _, q := range quoted {
-			for i := q.at; i < q.end; i++ {
-				if text[i] != '\n' && text[i] != '\r' {
-					text[i] = ' '
-				}
-			}
-		}
-	}
-	str := string(text)
+	str := string(blankQuoted(text, root))
 	if urls {
 		for _, t := range tokens(str) {
 			if t.end-t.at > maxToken || !s.cleanRaw(str[t.at:t.end]) {
@@ -1382,8 +1386,25 @@ func commentRegions(s string, f func(span)) {
 // span is the bytes [at, end) of a text.
 type span struct{ at, end int }
 
-// quotedSpans returns where the double-quoted scalars under root that
-// hold "://" or a '#' are written in text, from the opening quote to the
+// blankQuoted returns text with the quoted scalars that hold a URL or a
+// '#' (quotedSpans) blanked, line ends kept; text itself when there is none.
+func blankQuoted(text []byte, root *yaml.Node) []byte {
+	quoted := quotedSpans(text, root)
+	if len(quoted) == 0 {
+		return text
+	}
+	text = bytes.Clone(text)
+	for _, q := range quoted {
+		for i := q.at; i < q.end; i++ {
+			if text[i] != '\n' && text[i] != '\r' {
+				text[i] = ' '
+			}
+		}
+	}
+	return text
+}
+
+// quotedSpans returns where the quoted scalars under root that hold "://" or a '#' are written in text, from the opening quote to the
 // closing one, in order. A span is only returned when its bytes, decoded by
 // themselves, are the node's value: then they hold nothing the value does
 // not, wherever the node's position was taken from.
@@ -1392,7 +1413,7 @@ func quotedSpans(text []byte, root *yaml.Node) []span {
 	var out []span
 	var visit func(n *yaml.Node)
 	visit = func(n *yaml.Node) {
-		if n.Kind == yaml.ScalarNode && n.Style&yaml.DoubleQuotedStyle != 0 && hidable(n.Value) {
+		if n.Kind == yaml.ScalarNode && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 && hidable(n.Value) {
 			if s, ok := quotedSpan(text, at.offset(n.Line, n.Column)); ok {
 				var v string
 				if yaml.Unmarshal(text[s.at:s.end], &v) == nil && v == n.Value {
@@ -1409,9 +1430,10 @@ func quotedSpans(text []byte, root *yaml.Node) []span {
 	return out
 }
 
-// quotedSpan finds the double-quoted scalar written at i, after its
-// anchor and tag if it has them on the same line: from its opening quote
-// to the first quote that no backslash escapes.
+// quotedSpan finds the quoted scalar written at i, after its anchor and
+// tag if it has them on the same line: from its opening quote to the first
+// one that is not escaped, by a backslash in double quotes, by doubling it
+// in single ones.
 func quotedSpan(text []byte, i int) (span, bool) {
 	if i < 0 {
 		return span{}, false
@@ -1424,14 +1446,17 @@ func quotedSpan(text []byte, i int) (span, bool) {
 			i++
 		}
 	}
-	if i >= len(text) || text[i] != '"' {
+	if i >= len(text) || text[i] != '"' && text[i] != '\'' {
 		return span{}, false
 	}
+	quote := text[i]
 	for j := i + 1; j < len(text); j++ {
-		switch text[j] {
-		case '\\':
+		switch {
+		case quote == '"' && text[j] == '\\':
 			j++
-		case '"':
+		case quote == '\'' && text[j] == quote && j+1 < len(text) && text[j+1] == quote:
+			j++
+		case text[j] == quote:
 			return span{i, j + 1}, true
 		}
 	}
@@ -1543,11 +1568,12 @@ type patch struct {
 // patch returns text with every change written in place: each changed
 // scalar at its position, each line comment that was hidden whole on its
 // node's line, and, when a comment's text changed, what follows the first
-// '#' of each line as a comment's line is shown (commentLine). ok is false
+// '#' of each line as a comment's line is shown (commentLine), a '#' inside
+// a quoted scalar of root apart. ok is false
 // when one of the first two cannot be written in place. Where two overlap
 // the earlier kind stands. The caller decodes the result and compares it
 // with the tree: that, not the replacement, is what the result rests on.
-func (m *masker) patch(text []byte) (out []byte, ok bool) {
+func (m *masker) patch(text []byte, root *yaml.Node) (out []byte, ok bool) {
 	if m.recoded {
 		return nil, false
 	}
@@ -1579,7 +1605,9 @@ func (m *masker) patch(text []byte) (out []byte, ok bool) {
 		}
 	}
 	if m.comments {
-		str := string(text)
+		// A quoted scalar that changed is not blanked, its value being
+		// another one now: the scalar's own patch stands there.
+		str := string(blankQuoted(text, root))
 		commentRegions(str, func(r span) {
 			if shown := m.scan.region(str, r); shown != str[r.at:r.end] {
 				add(2, patch{r, shown})

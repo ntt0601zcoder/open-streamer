@@ -271,6 +271,31 @@ func TestRenditionsOf(t *testing.T) {
 	assert.Nil(t, renditionsOf(&generation{}, 1))
 }
 
+// Each rendition's codecs are of its own hub's tracks, not of another
+// rung's.
+func TestRenditionsOfCodecs(t *testing.T) {
+	aac := func(asc ...byte) *hub.Hub {
+		h := hub.New(hub.Options{})
+		t.Cleanup(h.Close)
+		h.Write(media.Frame{
+			Key: true, Data: [][]byte{{1}},
+			Config: &media.TrackConfig{Codec: media.CodecAAC, SampleRate: 48000, Channels: 2, ASC: asc},
+		})
+		return h
+	}
+	g := &generation{rungs: []rung{
+		{label: "lc", hub: aac(0x11, 0x90)},
+		{label: "he", hub: aac(0x2B, 0x11, 0x88, 0x00)},
+	}}
+	got := renditionsOf(g, 1)
+	require.Len(t, got, 2)
+	for i, want := range []string{"mp4a.40.2", "mp4a.40.5"} {
+		assert.Equal(t, want, got[i].Codecs, got[i].Label)
+		require.Len(t, got[i].Tracks, 1)
+		assert.Equal(t, want, got[i].Tracks[0].Codecs, got[i].Label)
+	}
+}
+
 func TestTrackOf(t *testing.T) {
 	video := trackOf(hub.TrackConfig{
 		Track: 0, Kind: media.KindVideo,
@@ -390,6 +415,33 @@ func TestStatusCodecsMatchMaster(t *testing.T) {
 		assert.NotEmpty(t, rd.Codecs, rd.Name)
 		assert.Equal(t, m.Variants[i].Codecs, rd.Codecs, rd.Name)
 	}
+}
+
+// While an edit is applied, the running pipeline still has the old inputs:
+// each entry of input_stats is of the input that inputs lists there.
+func TestStatusInputStatsFollowInputs(t *testing.T) {
+	r := newRig(t)
+	s := r.start(withInputs(camSpec(), urlA))
+	waitRunning(t, s)
+	states := func(sp spec.Stream) []string {
+		t.Helper()
+		s.setSpec(sp) // what applyLive and rebuildFor do before the pipeline follows
+		st := s.Status()
+		require.Len(t, st.InputStats, len(st.Inputs))
+		out := make([]string, 0, len(st.InputStats))
+		for i, in := range st.InputStats {
+			assert.Equal(t, i, in.Index)
+			assert.NotNil(t, in.Errors)
+			out = append(out, in.State)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"idle", "active"}, states(withInputs(camSpec(), urlB, urlA)))
+	assert.Equal(t, []string{"active", "idle"}, states(withInputs(camSpec(), urlA, urlA)), "the first entry of a source takes its input")
+	assert.Equal(t, []string{"idle"}, states(withInputs(camSpec(), urlB)))
+	timeout := withInputs(camSpec(), urlA)
+	timeout.Inputs[0].TimeoutSec = 7
+	assert.Equal(t, []string{"active"}, states(timeout), "a timeout alone is the same source")
 }
 
 func TestStatusStoppedInputStats(t *testing.T) {
@@ -618,18 +670,27 @@ func TestCollectTrackAndInputSeries(t *testing.T) {
 		waitRunning(t, s)
 		g := currentGen(s)
 		tap(t, g.rungs[0].hub, "stats test").more(t, 20)
-		samples, text := scrape(t, s)
-		for _, h := range []string{"source", "720"} {
-			for _, f := range []string{"openstreamer_track_bytes_total", "openstreamer_track_frames_total"} {
-				found := false
-				for _, m := range samples {
-					if m.Name == f && m.Labels["hub"] == h && m.Labels["stream"] == "cam" && m.Value > 0 {
-						found = true
+		r.sc.pause()
+		t.Cleanup(r.sc.resume)
+		// The totals settle once the last frames are through the child.
+		require.Eventually(t, func() bool {
+			hubs := map[string][]hub.TrackConfig{"source": g.source.TrackConfigs(), "720": g.rungs[0].hub.TrackConfigs()}
+			samples, _ := scrape(t, s)
+			for name, tcs := range hubs {
+				if len(tcs) == 0 {
+					return false
+				}
+				for _, tc := range tcs {
+					labels := []string{"stream", "cam", "hub", name, "track", strconv.Itoa(tc.Track), "kind", kindName(tc.Kind)}
+					if tc.Frames == 0 ||
+						!metricFound(samples, "openstreamer_track_bytes_total", float64(tc.Bytes), labels...) ||
+						!metricFound(samples, "openstreamer_track_frames_total", float64(tc.Frames), labels...) {
+						return false
 					}
 				}
-				assert.True(t, found, "no %s{hub=%q} in:\n%s", f, h, text)
 			}
-		}
+			return true
+		}, waitFor, 5*time.Millisecond)
 	})
 	t.Run("a rung named source", func(t *testing.T) {
 		r := newRig(t)

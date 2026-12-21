@@ -1,5 +1,5 @@
 // Package cliflag parses the command lines of the tools (osdev, osconform,
-// osconsolesync) without echoing what the operator typed. The flag
+// osconsolesync, osci) without echoing what the operator typed. The flag
 // package's own messages quote the argument they could not parse, which may
 // be a host path, a URL with a password or a stream key: its errors are
 // replaced by ones that name a flag only when it is one the command defines.

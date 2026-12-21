@@ -251,6 +251,9 @@ func (r Rendition) validate() error {
 	if most := codecs.MaxBitrateKbps(c); most > 0 && r.BitrateKbps > most {
 		return fmt.Errorf(".bitrate_kbps: %d, want at most %d for %s", r.BitrateKbps, most, codecs.Name(c))
 	}
+	if r.MaxBitrateKbps < 0 {
+		return fmt.Errorf(".max_bitrate_kbps: %d, want 0 or more", r.MaxBitrateKbps)
+	}
 	return r.checkEncoder(c)
 }
 
@@ -315,6 +318,9 @@ func (r Rendition) checkEncoder(c media.Codec) error {
 		return fmt.Errorf(".b_frames: %s takes no b_frames", name)
 	case r.BFrames > 0:
 		return fmt.Errorf(".b_frames: %s has no B-frames; leave b_frames 0 or write -1", r.Profile)
+	}
+	if r.BFrames < -1 || r.BFrames > codecs.MaxBFrames {
+		return fmt.Errorf(".b_frames: %d, want -1 to %d", r.BFrames, codecs.MaxBFrames)
 	}
 	return nil
 }

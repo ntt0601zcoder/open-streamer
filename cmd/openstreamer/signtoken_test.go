@@ -277,6 +277,10 @@ func TestSignTokenPolicy(t *testing.T) {
 func TestSignTokenPolicyRefuses(t *testing.T) {
 	path := policyConfig(t)
 	const stream = "zebra-cam-77"
+	// A policy whose country rule needs a GeoIP DB the config does not
+	// name: the config leaves it out.
+	leftOut := writeConfig(t, signConfig(t, "policies:\n  - code: zebra-geo\n    token_secret: \""+policySecret+"\"\n    deny_countries: [VN]\n"), 0o600)
+	const badStream = "openstreamer: sign-token: -stream is over 255 bytes or holds a control byte"
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -288,6 +292,9 @@ func TestSignTokenPolicyRefuses(t *testing.T) {
 		{"with -action publish", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "geo", "-action", "publish"}, "openstreamer: sign-token: -policy signs play tokens only: leave out -action or give play"},
 		{"with -id", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "geo", "-id", "viewer-7"}, "openstreamer: sign-token: -policy takes no -id: a policy token has no ID"},
 		{"with an empty -id", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "geo", "-id", ""}, "openstreamer: sign-token: -policy takes no -id: a policy token has no ID"},
+		{"left out by the config", []string{"-config", leftOut, "-stream", stream, "-ttl", "1h", "-policy", "zebra-geo"}, "openstreamer: sign-token: -policy names no policy of the config"},
+		{"a control byte in -stream", []string{"-config", path, "-stream", stream + "\x01 1", "-ttl", "1h", "-policy", "geo"}, badStream},
+		{"a long -stream", []string{"-config", path, "-stream", strings.Repeat("zebra", 52), "-ttl", "1h", "-policy", "geo"}, badStream},
 		{"no -stream", []string{"-config", path, "-ttl", "1h", "-policy", "geo"}, "openstreamer: sign-token: -stream is required"},
 		{"no -ttl", []string{"-config", path, "-stream", stream, "-policy", "geo"}, "openstreamer: sign-token: -ttl is required, a duration of at least 1s"},
 	} {

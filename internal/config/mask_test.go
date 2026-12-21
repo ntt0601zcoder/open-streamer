@@ -1157,6 +1157,9 @@ func TestMaskChecks(t *testing.T) {
 	// An anchor or a tag before the quote is stepped over.
 	text = []byte("a: &k !!str \"udp://h:1\\t\"\n")
 	assert.Equal(t, []span{{12, 25}}, quotedSpans(text, node(string(text))))
+	// A single-quoted one, where '' is a quote.
+	text = []byte("a: 'it''s # b' # c\n")
+	assert.Equal(t, []span{{3, 14}}, quotedSpans(text, node(string(text))))
 	// Positions that point nowhere give no span.
 	assert.Equal(t, -1, newLines(text).offset(3, 1))
 	assert.Equal(t, -1, newLines(text).offset(1, 200))
@@ -1187,8 +1190,10 @@ func TestMaskChecks(t *testing.T) {
 	}
 	_, ok := quotedSpan(text, -1)
 	assert.False(t, ok)
-	_, ok = quotedSpan([]byte(`a: "open`), 3)
-	assert.False(t, ok)
+	for _, open := range []string{`a: "open`, `a: 'open`, `a: 'open''`} {
+		_, ok = quotedSpan([]byte(open), 3)
+		assert.False(t, ok, open)
+	}
 	assert.Equal(t, []int{0, 2, 5, 7, 10, 14, 18}, lineStarts([]byte("a\nb\r\nc\rd\u0085e\u2028f\u2029g")))
 }
 

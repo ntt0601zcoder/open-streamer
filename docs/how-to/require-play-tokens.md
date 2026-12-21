@@ -192,7 +192,7 @@ The server counts each one in `openstreamer_play_refused_total`, by output and r
 | `held` | The viewer was kicked in the last 60 seconds. | Wait for the hold to end. |
 | `policy` | A rule of the stream's playback policy refused the viewer. | Read which rule in [the policy's status](restrict-playback-with-policies.md#troubleshooting). |
 
-To see each refusal with its address and reason, ask the event feed or a webhook for the opt-in event [`session.refused`](../reference/events.md#session-events).
+To see refusals with their address and reason, ask the event feed or a webhook for the opt-in event [`session.refused`](../reference/events.md#session-events). Its rate is limited, so count refusals with the metric.
 
 **The reload answers 422, and the error ends in `outputs.play_auth: needs sessions.token_secret`.**
 Set a token secret first, as above.

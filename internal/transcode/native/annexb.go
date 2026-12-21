@@ -4,10 +4,39 @@ package native
 
 import "github.com/ntt0601zcoder/open-streamer/internal/media"
 
+// decoderInput builds the decoder input for one video frame, in the form its
+// codec's decoder reads: annexB for H.264 and H.265, av1Unit for AV1.
+func decoderInput(f media.Frame) []byte {
+	if f.Config != nil && f.Config.Codec == media.CodecAV1 {
+		return av1Unit(f)
+	}
+	return annexB(f)
+}
+
+// av1Unit builds the decoder input for one AV1 frame: a temporal unit of its
+// OBUs, with the sequence header of its Config in front on a key frame, so a
+// decoder can start on any key. It has no temporal delimiter, which a
+// decoder fed one unit at a time does not need.
+func av1Unit(f media.Frame) []byte {
+	var sh []byte
+	if f.Key {
+		sh = f.Config.SeqHeader
+	}
+	n := len(sh)
+	for _, d := range f.Data {
+		n += len(d)
+	}
+	out := append(make([]byte, 0, n), sh...)
+	for _, d := range f.Data {
+		out = append(out, d...)
+	}
+	return out
+}
+
 // startCode prefixes every NAL unit handed to a decoder.
 var startCode = []byte{0, 0, 0, 1}
 
-// annexB builds the decoder input for one video frame: its NAL units in
+// annexB builds the decoder input for one H.264 or H.265 frame: its NAL units in
 // Annex B form, with every VPS, SPS and PPS of its Config in front on a key
 // frame, so a decoder can start on any key.
 func annexB(f media.Frame) []byte {

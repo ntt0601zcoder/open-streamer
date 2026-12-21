@@ -494,6 +494,10 @@ func describe(c hub.TrackConfig) (rtsp.TrackDesc, bool) {
 	return d, true
 }
 
+// Carries reports whether an RTP payload here can carry c: H.264, H.265 and
+// AAC.
+func Carries(c media.Codec) bool { return codecOf(c) != rtsp.CodecOther }
+
 func codecOf(c media.Codec) rtsp.Codec {
 	switch c {
 	case media.CodecH264:

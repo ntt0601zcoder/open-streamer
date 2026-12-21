@@ -96,6 +96,9 @@ type videoPath struct {
 	encs     []*rungEncoder // opened at the build's first decoded picture
 	corrupt  corruptRun     // the decoder's consecutive corrupt frames
 
+	// deint deinterlaces every picture before the thumbnail, the watermark
+	// and the rungs; nil for none. It outlives builds; its graph does not.
+	deint *deinterlacer
 	// wm draws the watermark, when one is set, on every picture before the
 	// rungs. It outlives builds; its graph does not.
 	wm *watermarker
@@ -114,10 +117,10 @@ type keyedFrame struct {
 	force bool
 }
 
-func newVideoPath(rungs []Rung, keyTicks int64, st *Stats, wm *watermarker, thumb *thumbnailer) *videoPath {
+func newVideoPath(rungs []Rung, keyTicks int64, st *Stats, deint *deinterlacer, wm *watermarker, thumb *thumbnailer) *videoPath {
 	return &videoPath{
 		stats: st, rungs: rungs, keyTicks: keyTicks, caches: make([]media.ConfigCache, len(rungs)),
-		clamped: make([]bool, len(rungs)), wm: wm, thumb: thumb,
+		clamped: make([]bool, len(rungs)), deint: deint, wm: wm, thumb: thumb,
 	}
 }
 
@@ -199,7 +202,7 @@ func videoDecoderName(c media.Codec) (string, error) {
 	case media.CodecH265:
 		return "hevc", nil
 	case media.CodecAV1:
-		return "", errors.New("codec av1: no decoder")
+		return "libdav1d", nil
 	case media.CodecAAC:
 		return "", fmt.Errorf("codec %s is not video", c)
 	default:
@@ -269,7 +272,7 @@ func gcd(a, b int) int {
 // feed sends one frame, forced or not, to the decoder and encodes every
 // picture it returns.
 func (v *videoPath) feed(f media.Frame, force bool, epoch uint32) ([]Output, error) {
-	if err := v.pkt.fill(annexB(f), f.PTS, f.DTS); err != nil {
+	if err := v.pkt.fill(decoderInput(f), f.PTS, f.DTS); err != nil {
 		return nil, fmt.Errorf("video decoder: %w", err)
 	}
 	if force {
@@ -306,7 +309,7 @@ func (v *videoPath) receive(epoch uint32) ([]Output, error) {
 			return out, fmt.Errorf("video decoder: receive: %w", err)
 		}
 		v.corrupt.ok()
-		o, err := v.encode(v.frm, epoch)
+		o, err := v.decoded(v.frm, epoch)
 		v.frm.Unref()
 		out = append(out, o...)
 		if err != nil {
@@ -315,15 +318,41 @@ func (v *videoPath) receive(epoch uint32) ([]Output, error) {
 	}
 }
 
-// encode sends one decoded picture to every rung, through the watermark
-// when one is set. A picture at the PTS of a forced frame is forced to an
-// IDR in every rung. A thumbnail due is shot from the picture before the
-// watermark, and comes out before the rungs' frames.
-func (v *videoPath) encode(fr *astiav.Frame, epoch uint32) ([]Output, error) {
-	pts := fr.Pts()
-	if pts == astiav.NoPtsValue || pts < v.startPTS {
+// decoded encodes one decoded picture, through the deinterlacer when there
+// is one, which gives it back with the next. A picture before the build's
+// start key is dropped.
+func (v *videoPath) decoded(fr *astiav.Frame, epoch uint32) ([]Output, error) {
+	if pts := fr.Pts(); pts == astiav.NoPtsValue || pts < v.startPTS {
 		return nil, nil
 	}
+	if v.deint == nil {
+		return v.encode(fr, epoch)
+	}
+	pics, err := v.deint.push(fr)
+	return v.encodeAll(pics, err, epoch)
+}
+
+// encodeAll encodes the pictures the deinterlacer returned with err, and
+// frees them.
+func (v *videoPath) encodeAll(pics []*astiav.Frame, err error, epoch uint32) ([]Output, error) {
+	var out []Output
+	for _, fr := range pics {
+		if err == nil {
+			var o []Output
+			o, err = v.encode(fr, epoch)
+			out = append(out, o...)
+		}
+		fr.Free()
+	}
+	return out, err
+}
+
+// encode sends one picture to every rung, through the watermark when one is
+// set. A picture at the PTS of a forced frame is forced to an IDR in every
+// rung. A thumbnail due is shot from the picture before the watermark, and
+// comes out before the rungs' frames.
+func (v *videoPath) encode(fr *astiav.Frame, epoch uint32) ([]Output, error) {
+	pts := fr.Pts()
 	if v.encs == nil {
 		if err := v.openEncoders(fr); err != nil {
 			return nil, err
@@ -358,8 +387,8 @@ func (v *videoPath) encode(fr *astiav.Frame, epoch uint32) ([]Output, error) {
 	return out, nil
 }
 
-// drain flushes the build's held input, decoder and encoders, then
-// releases it.
+// drain flushes the build's held input, decoder, deinterlacer and encoders,
+// then releases it.
 func (v *videoPath) drain(epoch uint32) ([]Output, error) {
 	if v.dec == nil {
 		return nil, nil
@@ -380,6 +409,14 @@ func (v *videoPath) drain(epoch uint32) ([]Output, error) {
 	out = append(out, o...)
 	if err != nil {
 		return out, err
+	}
+	if v.deint != nil {
+		pics, err := v.deint.drain()
+		o, err := v.encodeAll(pics, err, epoch)
+		out = append(out, o...)
+		if err != nil {
+			return out, err
+		}
 	}
 	for _, e := range v.encs {
 		o, err := e.flush(epoch, v.track)
@@ -407,8 +444,11 @@ func (v *videoPath) release() {
 	}
 	v.cfg, v.dec, v.pkt, v.frm = nil, nil, nil, nil
 	v.keys, v.pending, v.seenDTS, v.encs = nil, nil, nil, nil
-	// The next build's timestamps may start over: the graph starts over
+	// The next build's timestamps may start over: the graphs start over
 	// with them.
+	if v.deint != nil {
+		v.deint.free()
+	}
 	v.wm.freeGraph()
 }
 

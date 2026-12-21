@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -824,6 +826,32 @@ func TestPlaySkippedTracksOncePerSession(t *testing.T) {
 	}
 	waitStats(t, e, func(st Stats) bool { return st.PlayersStarted == 2 })
 	assert.Equal(t, uint64(2), e.srv.Stats().SkippedTracks, "one per session, not per DESCRIBE and SETUP")
+}
+
+// A session of a stream whose video RTP cannot carry plays the audio, and
+// says so once in the log.
+func TestPlayWarnsOfLeftOutTrack(t *testing.T) {
+	var logs bytes.Buffer // read once the server has closed
+	e := start(t, Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))}, false)
+	frames := looped(t, "h264_aac.ts", 1)
+	for i := range frames {
+		if frames[i].Kind() == media.KindVideo {
+			frames[i].Config = &media.TrackConfig{Codec: media.CodecAV1}
+		}
+	}
+	half := len(frames) / 2
+	for _, f := range frames[:half] {
+		e.h.Write(f)
+	}
+	c := play(t, e.url, "tcp", nil)
+	require.Len(t, sessionOf(c).desc.Media, 1)
+	pkts := collect(c, nil)
+	<-feed(context.Background(), e.h, frames[half:], 8, nil)
+	e.h.Close()
+	assert.NotEmpty(t, wait(t, pkts).pkts)
+	require.NoError(t, e.srv.Close())
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+	assert.Contains(t, logs.String(), "output=rtsp stream=s codec=av1")
 }
 
 // An audio-only hub plays: the SDP lists audio only, the first packet is at

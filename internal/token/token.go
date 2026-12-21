@@ -85,7 +85,7 @@ func Sign(secret []byte, c Claims) (string, error) {
 	if !validSecret(secret) {
 		return "", errSignSecret
 	}
-	if !validStream(c.Stream) {
+	if !ValidStream(c.Stream) {
 		return "", errSignStream
 	}
 	if c.ID != "" && !validID(c.ID) {
@@ -149,7 +149,7 @@ func Verify(secret []byte, action Action, stream, text string, now time.Time) (C
 		return Claims{}, ErrMalformed
 	}
 
-	if !validSecret(secret) || !validAction(action) || !validStream(stream) {
+	if !validSecret(secret) || !validAction(action) || !ValidStream(stream) {
 		return Claims{}, ErrSignature
 	}
 	sum := mac(secret, action, stream, []byte(expText), id)
@@ -215,7 +215,9 @@ func validSecret(s []byte) bool {
 	return len(s) >= MinSecretBytes && len(s) <= MaxSecretBytes
 }
 
-func validStream(s string) bool {
+// ValidStream reports whether a token can be for the stream named s: 1 to MaxStreamBytes bytes, none
+// below 0x20 or 0x7f.
+func ValidStream(s string) bool {
 	if s == "" || len(s) > MaxStreamBytes {
 		return false
 	}

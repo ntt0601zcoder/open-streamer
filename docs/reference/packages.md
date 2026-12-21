@@ -27,6 +27,7 @@ The layout follows three rules:
 | `cmd/osdev` | A development harness that serves input URLs as live streams, with no config file and no API. |
 | `cmd/osconsolesync` | Pins a release of the web console into `internal/console`, and checks the pinned copy against its lock. |
 | `cmd/osdocs` | Builds, generates and serves this documentation site. |
+| `cmd/osci` | Runs one shard of the test suite, as CI does, and merges the coverage profiles of the shards. |
 
 The [CLI reference](cli.md) lists the flags of every binary.
 
@@ -71,7 +72,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 |---|---|
 | `internal/transcode` | The host side of the transcoder: it supervises one `ostranscoder` child per stream, maps epochs, merges the renditions back into hubs, and runs the thumbnailer of a stream with no ladder. |
 | `internal/transcode/wire` | The protocol between the host and the child: length-prefixed protobuf messages, coded by hand with `protowire`. The [wire protocol](wire-protocol.md) page describes it. |
-| `internal/transcode/native` | The child's media pipeline on libavcodec: it decodes once, draws the watermark, scales and encodes the ladder, and re-encodes the audio. It needs cgo and the build tag `libav`. |
+| `internal/transcode/native` | The child's media pipeline on libavcodec: it decodes once, deinterlaces, draws the watermark, scales and encodes the ladder, and re-encodes the audio. It needs cgo and the build tag `libav`. |
 | `internal/transcode/picture` | The watermark and thumbnail settings, and the resize and deinterlace modes, that the host and the child share, in pure Go. |
 | `internal/codecs` | The one table of the video codecs a rendition encodes: H.264, H.265 and AV1, with their encoders, presets, profiles, levels and minimum sizes. The stream spec, the transcoder host and the child read it. |
 
@@ -129,14 +130,14 @@ The [CLI reference](cli.md) lists the flags of every binary.
 ## Tests and tools
 
 The server imports none of these packages.
-Tests use them all but `internal/cliflag` and `internal/release`, `osconform` uses `internal/conform` too, and the tools parse their flags with `internal/cliflag`.
+Tests use them all but `internal/cliflag` and `internal/release`, `osconform` uses `internal/conform` too, and the tools but `osdocs` parse their command lines with `internal/cliflag`.
 
 | Package | What it does |
 |---|---|
 | `internal/e2e` | The end-to-end tests: whole streams and whole servers, often against real peers such as ffmpeg and VLC. It has no other code. |
 | `internal/conform` | The property checks of frames and outputs, and the readers of each output, which `osconform` and the tests share. |
 | `internal/release` | The tests of the release flow: the scripts under `scripts/release`, `VERSION` and the shape of the workflows. It has no other code. |
-| `internal/cliflag` | Parses the command lines of `osdev`, `osconform` and `osconsolesync`, with errors that name a flag of the command and never quote what was typed. It is the one package outside `cmd/` that imports `flag`, and it defines no flag. |
+| `internal/cliflag` | Parses the command lines of `osdev`, `osconform`, `osconsolesync` and `osci`, with errors that name a flag of the command and never quote what was typed. It is the one package outside `cmd/` that imports `flag`, and it defines no flag. |
 | `internal/testpeer` | Finds the external programs that tests talk to, such as ffmpeg, VLC, GStreamer, MediaMTX and a built `ostranscoder`. |
 | `internal/transcode/transcodetest` | A fake transcoder child in pure Go, run by the tests that re-execute their own test binary as the child. |
 | `internal/metrics/metricstest` | A strict parser of the Prometheus text format. |
