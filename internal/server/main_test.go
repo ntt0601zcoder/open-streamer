@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,10 +18,18 @@ import (
 // a test scripts one server's probe row by row.
 const envFakeProbe = "OS_SERVER_FAKE_PROBE"
 
-// TestMain runs the test binary as the font-probe stand-in when its switch
-// is set and it is called as a probe, as the fake transcoder child under
-// OS_TRANSCODE_FAKE=1, and as the tests otherwise.
+// envFakeEncoders makes the test binary, run as `-probe encoders`, act as
+// the transcoder's encoder probe: its value is a mode of fakeEncoders.
+const envFakeEncoders = "OS_SERVER_FAKE_ENCODERS"
+
+// TestMain runs the test binary as the font-probe or the encoder-probe
+// stand-in when its switch is set and it is called as that probe, as the
+// fake transcoder child under OS_TRANSCODE_FAKE=1, and as the tests
+// otherwise.
 func TestMain(m *testing.M) {
+	if mode, ok := os.LookupEnv(envFakeEncoders); ok && slices.Equal(os.Args[1:], []string{"-probe", "encoders"}) {
+		fakeEncoders(mode)
+	}
 	if mode, ok := os.LookupEnv(envFakeProbe); ok && len(os.Args) == 4 && os.Args[1] == "-probe" && os.Args[2] == "font" {
 		fakeProbe(mode)
 	}
@@ -28,6 +37,20 @@ func TestMain(m *testing.M) {
 		transcodetest.Main()
 	}
 	os.Exit(m.Run())
+}
+
+// fakeEncoders acts out one encoder probe and exits. The modes:
+//
+//	print:<text> text on stdout, exit 0
+//	usage        "encoders: libx264" on stdout, a usage line on stderr, exit 2
+//	sleep:<file> "encoders: libx264" on stdout, then as fakeProbe's sleep
+func fakeEncoders(mode string) {
+	if text, ok := strings.CutPrefix(mode, "print:"); ok {
+		fmt.Print(text)
+		os.Exit(0)
+	}
+	fmt.Println("encoders: libx264")
+	fakeProbe(mode)
 }
 
 // fakeProbe acts out one probe and exits. The modes:

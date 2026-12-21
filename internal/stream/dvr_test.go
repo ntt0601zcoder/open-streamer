@@ -395,7 +395,7 @@ func TestDVRLadder(t *testing.T) {
 
 	require.Equal(t, 1, d.nSessions(), "one feed for the stream")
 	sess, segs := d.session(0)
-	assert.Equal(t, dvr.Session{Target: 180000, ABR: true}, sess)
+	assert.Equal(t, dvr.Session{Target: 180000, ABR: true, EncodedKeys: true}, sess)
 	videos := 0
 	for _, p := range segs[len(segs)-1].seg.Parts {
 		tr, ok := segs[len(segs)-1].ep.Track(p.Track)

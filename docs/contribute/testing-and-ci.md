@@ -120,7 +120,7 @@ The tests that open an NVENC encoder are opt-in, so that a plain `make test` nev
 
 Some tests set variables for child processes of their own, and you never set them by hand.
 `OS_TRANSCODE_FAKE` and the variables whose names start with `OS_TRANSCODE_FAKE_` make a test binary run as the fake transcoder of `internal/transcode/transcodetest`.
-`OS_SERVER_FAKE_PROBE` makes the test binary of `internal/server` answer as a font probe.
+`OS_SERVER_FAKE_PROBE` makes the test binary of `internal/server` answer as a font probe, and `OS_SERVER_FAKE_ENCODERS` as an encoder probe.
 
 ## End-to-end tests
 

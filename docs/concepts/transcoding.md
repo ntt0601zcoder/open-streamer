@@ -38,6 +38,11 @@ It links the FFmpeg libraries, so a fault in a codec ends that one process, and 
 The server finds the binary once, at start: at `server.transcoder.binary`, or else next to its own executable.
 On a server without one, the server refuses a stream that encodes, and its answer says that encoding needs the transcoder.
 
+At the same time the server asks the binary once which encoders it has, with `ostranscoder -probe encoders`.
+It then refuses a stream with a rendition whose software encoder is missing, and names the encoder.
+A rendition for NVENC needs its codec's software encoder too, to fall back to, unless it sets `no_fallback`.
+A binary that gives no list within 10 seconds, such as one built without FFmpeg, leaves the encoders unknown. The server then logs a warning and checks no rendition against them.
+
 The server and the process talk over a pair of connected Unix sockets, which the process receives as its file descriptor 3.
 No socket file exists on disk, and no other process can connect to it.
 Frames travel as length-prefixed messages of a protocol of the repository.
