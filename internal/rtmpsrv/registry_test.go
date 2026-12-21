@@ -171,6 +171,23 @@ func waitPrePublish(t *testing.T, r *Registry, addr string, n int) {
 	}, 5*time.Second, 5*time.Millisecond, "want %d pre-publish sessions", n)
 }
 
+// waitReleased waits until no publisher holds the route of path. A session
+// reserves the route from its publish decision until its offer has returned
+// (or its Accept failed), so what a test sees earlier, the client's
+// Publish.Start, the conn in the sink or the end of the pre-publish phase,
+// comes before the release, and a publish then is rightly rejected as busy.
+func waitReleased(t *testing.T, r *Registry, addr, path string) {
+	t.Helper()
+	l := r.lookup(addr)
+	require.NotNil(t, l, "nothing listens on %s", addr)
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		rt := l.routes[path]
+		return rt != nil && !rt.reserved
+	}, 5*time.Second, time.Millisecond, "the route of %s is still reserved", path)
+}
+
 func registryTags() []rtmp.FLVTag {
 	return []rtmp.FLVTag{
 		{Type: rtmp.FLVScript, Data: []byte{0x02, 0x00, 0x0A, 'o', 'n', 'M', 'e', 't', 'a', 'D', 'a', 't', 'a', 0x05}},
@@ -519,8 +536,10 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 	mustPublish(t, "rtmp://"+addr+"/live/s") // the client saw Publish.Start, the server failed
 	require.Eventually(t, failed.Load, 5*time.Second, 5*time.Millisecond)
 	waitPrePublish(t, r, addr, 0)
+	waitReleased(t, r, addr, "live/s")
 	mustPublish(t, "rtmp://"+addr+"/live/s") // not rejected as busy
 	sink.next(t)
+	waitReleased(t, r, addr, "live/s")
 	assert.Zero(t, r.Stats(addr).RejectedBusy)
 
 	// A sink closed between decide and offer refuses the conn, which the
@@ -548,6 +567,7 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 		t.Fatal("the refused conn was not closed")
 	}
 	// The route is free again.
+	waitReleased(t, r, addr, "live/s")
 	mustPublish(t, "rtmp://"+addr+"/live/s")
 }
 
