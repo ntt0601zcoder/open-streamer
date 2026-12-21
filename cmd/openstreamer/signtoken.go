@@ -28,6 +28,7 @@ var (
 	errSignArgs     = errors.New("unexpected arguments")
 
 	errSignPolicy         = errors.New("-policy names no policy of the config")
+	errSignPolicyStream   = errors.New("-stream is over 255 bytes or holds a control byte")
 	errSignPolicyNoSecret = errors.New("the policy has no token_secret")
 	errSignPolicyAction   = errors.New("-policy signs play tokens only: leave out -action or give play")
 	errSignPolicyID       = errors.New("-policy takes no -id: a policy token has no ID")
@@ -143,6 +144,9 @@ func signPolicyToken(parsed config.Parsed, code, stream string, exp time.Time) (
 	}
 	if p.TokenSecret == "" {
 		return "", errSignPolicyNoSecret
+	}
+	if !token.ValidStream(stream) { // as token.Sign refuses it: no stream has such a name
+		return "", errSignPolicyStream
 	}
 	return policy.Sign([]byte(p.TokenSecret), stream, exp), nil
 }
