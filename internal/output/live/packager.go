@@ -70,6 +70,11 @@ type Options struct {
 	Target int64            // segment target in 90 kHz ticks; 0 means 180000 (2 s)
 	Window int              // segments kept; 0 means 6
 	Now    func() time.Time // nil means time.Now
+	// MaxDuration is the longest a segment may last without a keyframe to
+	// close it, in ticks, before it is cut there as Forced
+	// (segment.Options.MaxDuration); 0 means 5 × Target. It must exceed the
+	// time between the hub's keyframes.
+	MaxDuration int64
 	// ABR marks the stream as an ABR presentation (ruling R-B1): every video
 	// track is a rendition of the same content, keyed at the same PTS. The
 	// segmenter then aligns the video tracks (segment.Options.AlignVideo),
@@ -226,7 +231,7 @@ func NewPackager(h *hub.Hub, opt Options) *Packager {
 	if p.now == nil {
 		p.now = time.Now
 	}
-	p.seg = segment.New(segment.Options{Target: p.target, AlignVideo: p.abr, Join: opt.Join})
+	p.seg = segment.New(segment.Options{Target: p.target, MaxDuration: opt.MaxDuration, AlignVideo: p.abr, Join: opt.Join})
 	p.SetAudioLanguage(opt.AudioLanguage)
 	p.SetSink(opt.Sink)
 	return p

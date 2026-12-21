@@ -43,6 +43,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
@@ -80,7 +81,8 @@ type Options struct {
 	// cmd/openstreamer never sets it.
 	Open func(ctx context.Context, url string) (ingest.Reader, error)
 	// TranscoderEnv is added to the environment of every transcoder child
-	// and of the font probe. Tests only; cmd/openstreamer never sets it.
+	// and of the font and encoder probes. Tests only; cmd/openstreamer never
+	// sets it.
 	TranscoderEnv []string
 	// RootCAs is passed to stream.Env.RootCAs: the roots of the streams'
 	// TLS clients. Tests only; cmd/openstreamer never sets it.
@@ -411,6 +413,14 @@ func New(path string, opt Options) (*Server, error) {
 	if s.dvr, err = s.openDVR(parsed.Doc.DVR.Dir, opt); err != nil {
 		return nil, err
 	}
+	// The transcoder is asked for its encoders before the ports open, so
+	// that no client waits on a server that is still asking.
+	var encoders []string
+	if transcoder != "" {
+		if encoders = probeEncoders(context.Background(), transcoder, opt.TranscoderEnv); encoders == nil {
+			log.Warn("server: the transcoder did not list its encoders: no rendition is checked against them", "setting", transcode.BinaryKey)
+		}
+	}
 	reserved, err := s.listen(sec)
 	if err != nil {
 		s.closeListeners()
@@ -419,6 +429,7 @@ func New(path string, opt Options) (*Server, error) {
 
 	env := stream.Env{
 		Transcoder:    transcoder,
+		Encoders:      encoders,
 		AssetsDir:     sec.AssetsDir,
 		Reserved:      reserved,
 		Logger:        log,
