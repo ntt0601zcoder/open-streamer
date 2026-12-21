@@ -741,7 +741,7 @@
             "basicAuth": []
           }
         ],
-        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
+        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -3297,7 +3297,7 @@
           "framerate": {
             "type": "string",
             "description": "The framerate, 1 to 120: a whole number, a fraction, or 23.976, 29.97 or 59.94 for the NTSC rates over 1001; empty means the source's. A rate above the source's encodes at the source's.",
-            "pattern": "^([1-9][0-9]{0,5}(/[1-9][0-9]{0,5})?|23\\.976|29\\.97|59\\.94)$"
+            "pattern": "^(|[1-9][0-9]{0,5}(/[1-9][0-9]{0,5})?|23\\.976|29\\.97|59\\.94)$"
           },
           "bitrate_kbps": {
             "type": "integer",
@@ -3306,11 +3306,14 @@
           },
           "max_bitrate_kbps": {
             "type": "integer",
-            "description": "The peak video bitrate in kbit/s; 0 means the encoder's default."
+            "description": "The peak video bitrate in kbit/s; 0 means bitrate_kbps.",
+            "minimum": 0
           },
           "b_frames": {
             "type": "integer",
-            "description": "The number of consecutive B-frames, at most 3; 0 means the encoder's default (2; none for baseline and AV1), -1 means none. av1 takes only 0, baseline 0 or -1."
+            "description": "The number of consecutive B-frames, at most 3; 0 means the encoder's default (2; none for baseline and AV1), -1 means none. av1 takes only 0, baseline 0 or -1.",
+            "minimum": -1,
+            "maximum": 3
           },
           "preset": {
             "type": "string",

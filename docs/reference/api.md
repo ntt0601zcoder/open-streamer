@@ -765,7 +765,7 @@ Makes input index the active input as soon as it delivers a key frame, through t
 
 The document a stream runs.
 
-The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio\_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.
+The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio\_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback\_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.
 
 **Parameters**
 

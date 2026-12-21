@@ -821,4 +821,10 @@ func TestFramerateYAML(t *testing.T) {
 	out, err := SetStream([]byte(text("framerate: 25")), want)
 	require.NoError(t, err)
 	assert.Equal(t, want, parseOK(t, string(out)).Doc.Streams[0])
+
+	// So does the video block, which an edit of the stream must not lose.
+	want.Transcode.Video = &spec.VideoOptions{Deinterlace: "auto", KeyframeIntervalSec: 2}
+	out, err = SetStream([]byte(text("framerate: 25")), want)
+	require.NoError(t, err)
+	assert.Equal(t, want, parseOK(t, string(out)).Doc.Streams[0])
 }

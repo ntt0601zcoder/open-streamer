@@ -41,7 +41,7 @@ templates:
       retention_hours: 24
 ```
 
-A template holds any of these units: `inputs`, `layout`, `audio_language`, `transcode`, `thumbnail`, `dvr` and `outputs`.
+A template holds any of these units: `inputs`, `layout`, `audio_language`, `transcode`, `thumbnail`, `dvr`, `outputs` and `playback_policy`.
 The config holds at most 100 templates. A template's name follows the rule of a stream's name, and may equal one.
 
 The server checks each unit of a template by that unit's own rules only.
