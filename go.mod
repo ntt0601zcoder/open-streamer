@@ -6,6 +6,7 @@ require (
 	github.com/Eyevinn/mp4ff v0.52.0
 	github.com/asticode/go-astiav v0.41.0
 	github.com/datarhei/gosrt v0.13.0
+	github.com/oschwald/maxminddb-golang/v2 v2.10.0
 	github.com/pion/rtp v1.10.6
 	github.com/pion/sdp/v3 v3.0.20
 	github.com/stretchr/testify v1.12.1
@@ -18,7 +19,7 @@ require (
 	github.com/benburkert/openpgp v0.0.0-20160410205803-c2471f86866c // indirect
 	github.com/pion/randutil v0.1.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
 
 // gosrt v0.13.0 with one fix, in third_party/gosrt/connection.go

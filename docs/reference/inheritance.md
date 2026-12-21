@@ -36,9 +36,11 @@ To turn off a unit that the template gives, the stream writes the unit's off val
 | `thumbnail` | the key is there | `thumbnail: {}` | No thumbnail: one is made only with `interval_sec` above 0. |
 | `dvr` | the key is there | `dvr: {}` or `dvr: {retention_hours: 0}` | No recording. |
 | `outputs` | the key is there | `outputs: {}` | Every output off, no push and no protection. |
+| `playback_policy` | the key is there, `""` included | `playback_policy: ""` | No playback policy: the viewers are judged by `outputs` alone. |
 
 An empty `inputs` or `layout` list is the same as no list: the stream takes the template's.
 `inputs` has no off value, because a stream runs with at least one input.
+`playback_policy` must name a policy that the config keeps, both in a template and in a stream that writes it.
 
 ### The `transcode` block
 

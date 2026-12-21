@@ -139,6 +139,9 @@ type AuthRequest struct {
 	Query  string
 	Remote net.Addr
 	TLS    bool
+	// UserAgent is the request's User-Agent header, "" without one. A
+	// playback policy judges it; like Query, it must not be logged.
+	UserAgent string
 }
 
 // GrantedDescriber is an optional interface of a Handler. With
@@ -1007,7 +1010,7 @@ func (c *serverConn) describe(req *Request, resp *Response) {
 		setStatus(resp, 400)
 		return
 	}
-	grant, ok := c.authorize("DESCRIBE", tg.path, tg.query)
+	grant, ok := c.authorize(req, "DESCRIBE", tg.path, tg.query)
 	if !ok {
 		setStatus(resp, 403)
 		return
@@ -1049,14 +1052,17 @@ func (c *serverConn) describe(req *Request, resp *Response) {
 	resp.Body = sdp
 }
 
-// authorize asks the Authorize hook about a request; without a hook every
+// authorize asks the Authorize hook about req; without a hook every
 // request is admitted with no grant.
-func (c *serverConn) authorize(method, path, query string) (grant any, ok bool) {
+func (c *serverConn) authorize(req *Request, method, path, query string) (grant any, ok bool) {
 	hook := c.srv.cfg.Authorize
 	if hook == nil {
 		return nil, true
 	}
-	return hook(AuthRequest{Method: method, Path: path, Query: query, Remote: c.nc.RemoteAddr(), TLS: c.tls != nil})
+	return hook(AuthRequest{
+		Method: method, Path: path, Query: query, Remote: c.nc.RemoteAddr(), TLS: c.tls != nil,
+		UserAgent: req.Header.Get("User-Agent"),
+	})
 }
 
 // lookup describes path: through DescribeGranted with grant when the server
@@ -1143,7 +1149,7 @@ func (c *serverConn) setup(req *Request, resp *Response) {
 		// Asked before anything is set up or described: a refusal tells
 		// nothing of the stream.
 		var ok bool
-		if grant, ok = c.authorize("SETUP", tg.path, c.setupQuery(tg)); !ok {
+		if grant, ok = c.authorize(req, "SETUP", tg.path, c.setupQuery(tg)); !ok {
 			// The query was refused: it is not offered again.
 			c.setAuth("", "")
 			setStatus(resp, 403)

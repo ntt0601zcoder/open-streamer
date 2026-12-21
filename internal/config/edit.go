@@ -13,6 +13,9 @@ import (
 // ErrNoStream is DeleteStream's error for a name no entry has.
 var ErrNoStream = errors.New("config: no such stream")
 
+// ErrNoPolicy is DeletePolicy's error for a code no entry has.
+var ErrNoPolicy = errors.New("config: no such policy")
+
 // SetStream returns text with the stream of sp's name replaced, or sp
 // appended to streams (the key is added when it is missing). It edits the
 // YAML node tree, so the comments above keys and entries and the order of
@@ -35,18 +38,28 @@ func SetStream(text []byte, sp spec.Stream) ([]byte, error) {
 	if m == nil {
 		return nil, errors.New("config: set stream: the document is not a mapping")
 	}
-	seq, err := findStreams(m, true)
+	seq, err := findSection(m, "streams", true)
 	if err != nil {
 		return nil, fmt.Errorf("config: set stream: %w", err)
 	}
-	var n yaml.Node
-	if err := n.Encode(sp); err != nil {
+	if err := setEntry(seq, "name", sp.Name, sp); err != nil {
 		return nil, fmt.Errorf("config: set stream: %w", err)
+	}
+	return encode(root, "set stream")
+}
+
+// setEntry replaces the first entry of seq whose key is value by v,
+// encoded, keeping the entry's comments, removes the other entries of that
+// value, or appends v when none has it.
+func setEntry(seq *yaml.Node, key, value string, v any) error {
+	var n yaml.Node
+	if err := n.Encode(v); err != nil {
+		return err //nolint:wrapcheck // the callers wrap it
 	}
 	kept := make([]*yaml.Node, 0, len(seq.Content)+1)
 	replaced := false
 	for _, e := range seq.Content {
-		if name, ok := entryName(e); ok && name == sp.Name {
+		if k, ok := entryKey(e, key); ok && k == value {
 			if replaced {
 				continue
 			}
@@ -61,7 +74,74 @@ func SetStream(text []byte, sp spec.Stream) ([]byte, error) {
 	}
 	seq.Content = kept
 	seq.Style &^= yaml.FlowStyle
-	return encode(root, "set stream")
+	return nil
+}
+
+// SetPolicy returns text with the policy of p's code replaced, or p
+// appended to policies (the key is added when it is missing), as SetStream
+// does for a stream: the entry is found by its code scalar alone, the
+// first of several is replaced and the others removed, comments are kept,
+// and a text that holds an anchor, an alias or a merge key is refused with
+// Errors. It does not validate p or the result; Parse does.
+func SetPolicy(text []byte, p spec.Policy) ([]byte, error) {
+	root, err := editable(text)
+	if err != nil {
+		return nil, err
+	}
+	m := topMapping(root)
+	if m == nil {
+		return nil, errors.New("config: set policy: the document is not a mapping")
+	}
+	seq, err := findSection(m, "policies", true)
+	if err != nil {
+		return nil, fmt.Errorf("config: set policy: %w", err)
+	}
+	if err := setEntry(seq, "code", p.Code, p); err != nil {
+		return nil, fmt.Errorf("config: set policy: %w", err)
+	}
+	return encode(root, "set policy")
+}
+
+// DeletePolicy returns text without the entries of the policy code, and
+// their comments; ErrNoPolicy when there is none. It edits the node tree
+// as SetPolicy does. Removing the last policy leaves "policies: []". It
+// does not look at what names the policy; the caller does.
+func DeletePolicy(text []byte, code string) ([]byte, error) {
+	root, err := editable(text)
+	if err != nil {
+		return nil, err
+	}
+	m := topMapping(root)
+	if m == nil {
+		return nil, ErrNoPolicy
+	}
+	seq, err := findSection(m, "policies", false)
+	if err != nil {
+		return nil, fmt.Errorf("config: delete policy: %w", err)
+	}
+	if seq == nil || !deleteEntries(seq, "code", code) {
+		return nil, ErrNoPolicy
+	}
+	return encode(root, "delete policy")
+}
+
+// deleteEntries removes the entries of seq whose key is value, and reports
+// whether there was one. A list left empty is written [].
+func deleteEntries(seq *yaml.Node, key, value string) bool {
+	kept := make([]*yaml.Node, 0, len(seq.Content))
+	for _, e := range seq.Content {
+		if k, ok := entryKey(e, key); !ok || k != value {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) == len(seq.Content) {
+		return false
+	}
+	seq.Content = kept
+	if len(kept) == 0 {
+		seq.Style = yaml.FlowStyle
+	}
+	return true
 }
 
 // DeleteStream returns text without the entries of the stream name, and
@@ -77,25 +157,12 @@ func DeleteStream(text []byte, name string) ([]byte, error) {
 	if m == nil {
 		return nil, ErrNoStream
 	}
-	seq, err := findStreams(m, false)
+	seq, err := findSection(m, "streams", false)
 	if err != nil {
 		return nil, fmt.Errorf("config: delete stream: %w", err)
 	}
-	if seq == nil {
+	if seq == nil || !deleteEntries(seq, "name", name) {
 		return nil, ErrNoStream
-	}
-	kept := make([]*yaml.Node, 0, len(seq.Content))
-	for _, e := range seq.Content {
-		if n, ok := entryName(e); !ok || n != name {
-			kept = append(kept, e)
-		}
-	}
-	if len(kept) == len(seq.Content) {
-		return nil, ErrNoStream
-	}
-	seq.Content = kept
-	if len(kept) == 0 {
-		seq.Style = yaml.FlowStyle
 	}
 	return encode(root, "delete stream")
 }
@@ -120,13 +187,14 @@ func editable(text []byte) (*yaml.Node, error) {
 	return root, nil
 }
 
-// findStreams returns the top-level streams sequence of the mapping m.
-// With create, a missing key is added and a null value made a sequence;
-// without, either is nil. Any other value is an error.
-func findStreams(m *yaml.Node, create bool) (*yaml.Node, error) {
+// findSection returns the top-level sequence of the mapping m under key
+// (streams, policies). With create, a missing key is added and a null
+// value made a sequence; without, either is nil. Any other value is an
+// error.
+func findSection(m *yaml.Node, key string, create bool) (*yaml.Node, error) {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k, v := m.Content[i], m.Content[i+1]
-		if k.Kind != yaml.ScalarNode || k.Value != "streams" {
+		if k.Kind != yaml.ScalarNode || k.Value != key {
 			continue
 		}
 		switch {
@@ -139,14 +207,14 @@ func findStreams(m *yaml.Node, create bool) (*yaml.Node, error) {
 			*v = yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", HeadComment: v.HeadComment, LineComment: v.LineComment, FootComment: v.FootComment}
 			return v, nil
 		default:
-			return nil, errors.New("streams is not a list")
+			return nil, errors.New(key + " is not a list")
 		}
 	}
 	if !create {
 		return nil, nil
 	}
 	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-	m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "streams"}, seq)
+	m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, seq)
 	return seq, nil
 }
 

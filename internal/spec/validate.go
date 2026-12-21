@@ -86,6 +86,9 @@ func (s Stream) validateUnits(whole bool) error {
 			return fmt.Errorf("dvr.%w", err)
 		}
 	}
+	if p := s.Policy(); p != "" && !ValidPolicyCode(p) {
+		return fmt.Errorf("playback_policy: %s is not a policy code", Quote(p))
+	}
 	return s.Out().validate()
 }
 

@@ -37,6 +37,9 @@ func pathsOf(doc Document, configFile string) []namedPath {
 	if doc.DVR.Dir != "" {
 		paths = append(paths, namedPath{Key: dvrDirKey, Path: doc.DVR.Dir, Dir: true})
 	}
+	if doc.Sessions.GeoIPDB != "" {
+		paths = append(paths, namedPath{Key: GeoIPDBKey, Path: doc.Sessions.GeoIPDB})
+	}
 	return paths
 }
 

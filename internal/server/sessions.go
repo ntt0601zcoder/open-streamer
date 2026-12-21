@@ -38,15 +38,15 @@ func sessionSettings(c config.Sessions) sessions.Settings {
 }
 
 // playInfo is the sessions service's stream lookup: the stream that serves
-// a name and whether it requires a play token, from the manager in force.
-// It answers ok == false while there is no manager.
+// a name, whether it requires a play token and its playback policy, from
+// the manager in force. It answers ok == false while there is no manager.
 func (s *Server) playInfo(served string) (sessions.Info, bool) {
 	m := s.manager.Load()
 	if m == nil {
 		return sessions.Info{}, false
 	}
-	name, playAuth, ok := m.PlayInfo(served)
-	return sessions.Info{Stream: name, PlayAuth: playAuth}, ok
+	pi, ok := m.PlayInfo(served)
+	return sessions.Info{Stream: pi.Stream, PlayAuth: pi.PlayAuth, Policy: pi.Policy}, ok
 }
 
 // gated returns next behind the play gate and the session tracker: target maps a request of the route

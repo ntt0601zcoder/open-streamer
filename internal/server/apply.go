@@ -118,12 +118,29 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	if errs := config.CheckPaths(p.Doc, s.path); errs != nil {
 		return api.ApplyResult{}, config.Errors(errs)
 	}
-	// commit runs inside Replace, after every stream was judged.
+	// The GeoIP DB is read before anything changes, when its path, size
+	// or mtime did (F): one that cannot be read refuses the whole text
+	// (config.Errors, 422 invalid_config), and the DB in force stays.
+	geo, err := s.geoFor(p.Doc.Sessions.GeoIPDB)
+	if err != nil {
+		return api.ApplyResult{}, err
+	}
+	// The policies of the text, compiled with that DB: the set and the DB
+	// are swapped together, so no admission sees one without the other.
+	set := s.compilePolicies(p.Doc.Policies, geo)
+	// commit runs inside Replace, after every stream was judged and before
+	// any takes its new spec. After the file is written, or with nothing
+	// to write, it puts the policies and the DB in force: a stream that
+	// starts serving in this edit finds its policy, and one that still
+	// names a removed policy is judged by its retired rules.
 	commit := func() error {
-		if !write || bytes.Equal(text, s.applied) {
-			return nil
+		if write && !bytes.Equal(text, s.applied) {
+			if err := s.configErr(s.file.Write(text)); err != nil {
+				return err // ErrStale if the file changed since the stale check
+			}
 		}
-		return s.configErr(s.file.Write(text)) // ErrStale if the file changed since the stale check
+		s.swapPolicies(p.Doc.Policies, p.Doc.Sessions.GeoIPDB, geo, set)
+		return nil
 	}
 	// The mounts change with the streams, in one edit (R-V16): a mount
 	// that a stream with a supervisor names cannot go unless the same text
@@ -330,13 +347,13 @@ func (s *Server) PutStream(ctx context.Context, sp spec.Stream, ifMatch string) 
 	return stream.Outcome{Name: sp.Name, Applied: "unchanged"}, stored, nil
 }
 
-// unmaskErrors turns the fields spec.Stream.Unmask could not resolve into
-// config.Errors, each in the words of spec.Stream.Validate, which the API
-// answers 422 invalid_config.
+// unmaskErrors turns the fields spec.Stream.Unmask or spec.Policy.Unmask
+// could not resolve into config.Errors, each in the words of the
+// document's Validate, which the API answers 422 invalid_config.
 func unmaskErrors(err error) error {
 	var refused spec.UnmaskError
 	if !errors.As(err, &refused) {
-		return fmt.Errorf("server: put stream: %w", err)
+		return fmt.Errorf("server: unmask: %w", err)
 	}
 	out := make(config.Errors, len(refused))
 	for i, text := range refused {

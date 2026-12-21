@@ -30,6 +30,7 @@ The approved set is:
 | `github.com/asticode/go-astiav` | FFmpeg's libraries, in the transcoder only. |
 | `google.golang.org/protobuf` | Its `encoding/protowire` package only, for the [wire protocol](../reference/wire-protocol.md). |
 | `go.yaml.in/yaml/v3` | The config file. |
+| `github.com/oschwald/maxminddb-golang/v2` | The GeoIP country lookup of playback policies (`sessions.geoip_db`), read whole into memory. |
 | `github.com/stretchr/testify` | Tests. |
 
 The standard library covers the rest:

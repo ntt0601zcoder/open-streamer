@@ -507,3 +507,21 @@ func TestServerNoHook(t *testing.T) {
 	assert.Zero(t, st.ProtocolErrors)
 	assert.Equal(t, 1, st.Sessions)
 }
+
+// The request's User-Agent is AuthRequest.UserAgent, at DESCRIBE and at a
+// SETUP that is asked on its own; none is "".
+func TestAuthRequestUserAgent(t *testing.T) {
+	h := newHandler()
+	hook := &authHook{}
+	_, addr := startAuthServer(t, h, hook)
+	r := dialRaw(t, addr)
+	resp := r.do("DESCRIBE", r.base+"?token=abc", "Accept", "application/sdp", "User-Agent", "VLC/3.0")
+	require.Equal(t, 200, resp.StatusCode)
+	assert.Equal(t, "VLC/3.0", hook.last(t).UserAgent)
+	require.Equal(t, 200, r.do("SETUP", r.base+"/trackID=0", "Transport", tcpOffer(0, 1), "User-Agent", "VLC/3.0 (setup)").StatusCode)
+	assert.Equal(t, "VLC/3.0 (setup)", hook.last(t).UserAgent)
+
+	r = dialRaw(t, addr)
+	require.Equal(t, 200, describe(r, r.base).StatusCode)
+	assert.Empty(t, hook.last(t).UserAgent)
+}

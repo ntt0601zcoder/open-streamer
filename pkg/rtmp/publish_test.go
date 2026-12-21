@@ -123,7 +123,7 @@ func TestPublishFlow(t *testing.T) {
 		}
 	}
 	reqs := srv.Requests()
-	want := rtmp.Request{App: "live", Stream: "s", Query: "key=1&x=2", TCURL: "rtmp://" + srv.Addr + "/live"}
+	want := rtmp.Request{App: "live", Stream: "s", Query: "key=1&x=2", TCURL: "rtmp://" + srv.Addr + "/live", FlashVer: "FMLE/3.0 (compatible; rtmp)"}
 	if len(reqs) != 1 || reqs[0] != want {
 		t.Fatalf("requests %+v, want [%+v]", reqs, want)
 	}
@@ -1086,7 +1086,7 @@ func TestPublishTLS(t *testing.T) {
 		}
 	}
 	reqs := srv.Requests()
-	want := rtmp.Request{App: "live", Stream: "s", Query: "key=1", TCURL: "rtmps://" + srv.Addr + "/live"}
+	want := rtmp.Request{App: "live", Stream: "s", Query: "key=1", TCURL: "rtmps://" + srv.Addr + "/live", FlashVer: "FMLE/3.0 (compatible; rtmp)"}
 	if len(reqs) != 1 || reqs[0] != want {
 		t.Fatalf("requests %+v, want [%+v]", reqs, want)
 	}

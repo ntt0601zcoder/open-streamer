@@ -112,7 +112,13 @@
 // and DASH files through gated, which the media mux registers every route
 // of but HTTP-TS's, which gates itself (R-SE20); the API's
 // Options.Sessions serves the session routes and the mint. Its stream
-// lookup is Manager.PlayInfo, and timeshiftInfo for /dvr/ (below); it
+// lookup is Manager.PlayInfo, and timeshiftInfo for /dvr/ (below), each
+// with the resolved stream's playback policy. The policies are compiled
+// with the GeoIP DB (lookupOf) at New, and by every apply, whose commit
+// swaps the set, the DB and the list the routes show together, after the
+// file is written and before the streams take their new specs; a policy
+// the text removes stays in the set, retired, until the next apply, so
+// the streams that still name it are judged by its rules meanwhile. It
 // publishes session.started and session.ended on the bus (an opt-in
 // family). The sessions section is configured at New and at every apply
 // that succeeds, live, and is never restart_required. A stream's status

@@ -76,7 +76,7 @@ func (c *serverConn) announce(req *Request, resp *Response) {
 		setStatus(resp, 400)
 		return
 	}
-	grant, ok := c.authorize("ANNOUNCE", tg.path, tg.query)
+	grant, ok := c.authorize(req, "ANNOUNCE", tg.path, tg.query)
 	if !ok {
 		setStatus(resp, 403)
 		if r, is := grant.(RecordRefusal); is && r.Status() == 404 {

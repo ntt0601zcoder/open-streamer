@@ -17,9 +17,9 @@ import (
 
 // admitCall is one call of gatePlayer.Admit.
 type admitCall struct {
-	name, query string
-	remote      net.Addr
-	secure      bool
+	name, query, ua string
+	remote          net.Addr
+	secure          bool
 }
 
 // gatePlayer is a fakePlayer that is also a PlayGate. Admit admits when
@@ -41,10 +41,10 @@ func newGatePlayer(live ...string) *gatePlayer {
 	return &gatePlayer{fakePlayer: newFakePlayer(live...), kick: make(chan struct{})}
 }
 
-func (g *gatePlayer) Admit(name, query string, remote net.Addr, secure bool) (any, bool) {
+func (g *gatePlayer) Admit(name, query, ua string, remote net.Addr, secure bool) (any, bool) {
 	g.gmu.Lock()
 	defer g.gmu.Unlock()
-	g.admits = append(g.admits, admitCall{name: name, query: query, remote: remote, secure: secure})
+	g.admits = append(g.admits, admitCall{name: name, query: query, ua: ua, remote: remote, secure: secure})
 	if g.refuse {
 		return nil, false
 	}
@@ -128,6 +128,7 @@ func TestPlayGateAdmit(t *testing.T) {
 		require.Len(t, admits, 1)
 		assert.Equal(t, "s", admits[0].name)
 		assert.Equal(t, "token=abc", admits[0].query)
+		assert.Equal(t, "LNX 9,0,124,2", admits[0].ua, "the connect's flashVer")
 		assert.False(t, admits[0].secure)
 		require.NotNil(t, admits[0].remote)
 		assert.Equal(t, local.String(), admits[0].remote.String(), "the remote is the client's")

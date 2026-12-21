@@ -229,7 +229,7 @@ An output has a series for every reason that lists it in this table, zero includ
 | `gone` | `srt` | The receiver shut down, or its idle timeout ended it. |
 | `error` | `srt` | The stream has a codec that MPEG-TS cannot carry. |
 | `shutdown` | `rtmp`, `rtsp`, `srt` | The output stopped. |
-| `revoked` | `rtmp`, `rtsp`, `srt` | The server ended the session: a kick, an expired token, or a change of `play_auth`. |
+| `revoked` | `rtmp`, `rtsp`, `srt` | The server ended the session: a kick, an expired token, a change of `play_auth`, or a playback policy that no longer admits it. |
 
 | Reason SRT refused a request | Meaning |
 |---|---|
@@ -250,15 +250,17 @@ A caller that SRT refuses for its play token is counted in `openstreamer_play_re
 
 ## Play sessions and tokens
 
-These series always exist, except `openstreamer_tokens_minted_total`. The first two have a series for every output and every reason, zero included.
+These series always exist, except `openstreamer_tokens_minted_total` and `openstreamer_policy_refused_total`. The first two have a series for every output and every reason, zero included.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check refused. |
+| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check, the kick hold or a playback policy refused. |
 | `openstreamer_sessions_revoked_total` | counter | `output`, `reason` | Play sessions that the server ended. |
 | `openstreamer_sessions_unattributed_requests_total` | counter | None | HLS and DASH segment requests that the server served without a session of their viewer. |
 | `openstreamer_sessions_untracked_total` | counter | None | HLS and DASH sessions that the server served without a record, because it already held 100000 records. |
 | `openstreamer_sessions_events_suppressed_total` | counter | None | HLS, DASH and HTTP-TS sessions whose `session.started` and `session.ended` events the rate limit left out. |
+| `openstreamer_sessions_refused_events_suppressed_total` | counter | None | `session.refused` events that their own rate limit left out. |
+| `openstreamer_policy_refused_total` | counter | `policy`, `reason` | Play requests that a playback policy refused, by the policy's code. |
 | `openstreamer_tokens_minted_total` | counter | `user` | Play and publish tokens minted through the API, by the user that minted them. |
 
 | Reason a play request was refused | Meaning |
@@ -267,12 +269,32 @@ These series always exist, except `openstreamer_tokens_minted_total`. The first 
 | `invalid` | The token is malformed, is a publish token, belongs to another stream or is signed with another secret. A request to a server without `sessions.token_secret` counts here too. |
 | `expired` | The token has expired. |
 | `held` | The viewer was kicked in the last 60 s. |
+| `policy` | The stream's playback policy refused the request by one of its rules, or the stream names a policy that does not exist. `openstreamer_policy_refused_total` says which rule. A policy's `require_token` refuses with `missing`, `invalid` or `expired` instead. |
 
 | Reason a session was revoked | Meaning |
 |---|---|
 | `kicked` | `DELETE /api/v1/sessions/{id}` ended it. |
 | `token_expired` | Its token expired. |
-| `auth` | The stream has `play_auth`, and the session holds no token that verifies. |
+| `auth` | The stream has `play_auth`, and the session holds no token that verifies; or the session holds a token of the stream's playback policy, and the policy's `token_secret` changed. |
+| `policy` | The stream's playback policy, or the policy's rules, changed, and they no longer admit the session: its IP or its country, or `require_token` turned on while the session holds no token. Only HTTP-TS, RTMP, RTSP and SRT sessions end this way. An HLS or DASH viewer's next request is refused instead. |
+
+`openstreamer_policy_refused_total` has a series for every policy in the config and every one of its reasons, zero included:
+
+| Reason a policy refused a play request | Meaning |
+|---|---|
+| `ip_denied` | The client's IP is in `deny_ips`. |
+| `ip_not_allowed` | The policy has `allow_ips`, and the client's IP is in none of them. |
+| `country_denied` | The client's country is in `deny_countries`. |
+| `country_not_allowed` | The policy has `allow_countries`, and the client's country is not one of them, or is unknown. |
+| `user_agent_denied` | The client's user agent holds an entry of `deny_user_agents`. |
+| `user_agent_not_allowed` | The policy has `allow_user_agents`, and the client's user agent holds none of them, or the client sent none. |
+| `domain_not_allowed` | The policy has `allowed_domains`, and the request's Referer is on none of them, or the request has no Referer. |
+| `geoip_unavailable` | The policy has a country rule, and no GeoIP database is in force, because the server could not read `sessions.geoip_db` at its start. |
+| `missing` | The policy has `require_token`, and the request has no token. |
+| `invalid` | The policy has `require_token`, and the token is neither a server play token nor a token of the policy that verifies. |
+| `expired` | The policy has `require_token`, and the token has expired. |
+
+A policy's counts run from the server's start, or from when its code was created. They survive every edit of the policy, and go when the policy is removed. A policy created again under the same code counts from zero.
 
 A user has a series in `openstreamer_tokens_minted_total` from its first mint.
 At most 256 user names have one. The mints of every further user count under the `user` value `other`.
