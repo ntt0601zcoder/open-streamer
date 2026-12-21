@@ -14,6 +14,10 @@ None yet.
 
 ## Changes
 
+### Changed
+
+- [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password). A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
+
 ### Added
 
 - Playback policies: the config's new `policies` section holds named rules on addresses, countries, user agents, referring sites and tokens. A stream or a template names one in its new `playback_policy` key, which a stream inherits from its template as the other units. See [`policies`](../reference/config.md#policies) and [`streams.playback_policy`](../reference/config.md#streams.playback_policy).

@@ -54,7 +54,7 @@ No role is ever shown a stored secret, the editor included.
 
 A user's password is stored as a hash: PBKDF2 with SHA-256, a random salt and 600000 iterations.
 `openstreamer hash-password` makes one, from a password of at least 12 bytes.
-The hashes are not masked: an editor who reads the config reads them, which is one reason why only an editor may read it.
+No answer of the API, log line or event holds a hash: the config text shows the mask `xxxxx` in its place, so an editor cannot take the hashes away and guess passwords offline.
 
 The server slows down a guess of a password:
 
@@ -104,6 +104,7 @@ The mask stands only for the secret it was shown for:
 - A masked URL keeps its secret only while it is the same URL, of the same stream, apart from the secret.
 - A masked header value keeps its secret only while its input or webhook has the same URL.
 - A webhook's masked signing key keeps its secret only while the webhook's URL keeps its scheme, host and port.
+- A user's masked password hash stays with the user's name, whatever else of the user changes. A new or a renamed user needs a hash.
 
 So an editor cannot point a secret at a host of their own without typing the secret again.
 A template's secrets work the same way, and `GET /api/v1/streams/<name>/resolved` masks the secrets that a stream takes from its template.
@@ -114,7 +115,8 @@ Their key is new at each start, so nobody can test a guess of a secret against t
 ### Comments in the config
 
 `GET /api/v1/config` returns the whole file with its comments, masked.
-A comment beside a `headers` key is masked, and so is a comment line that looks like a header with a secret name, such as `Authorization` or `X-Api-Key`.
+A comment beside a `headers` key or a user's `password` is masked, and so is a comment line that looks like a header with a secret name, such as `Authorization` or `X-Api-Key`.
+A password hash is masked wherever a comment holds it.
 Other free text in a comment is not guaranteed to be masked: delete a secret from a comment rather than keep it there.
 
 [Manage secrets](../how-to/manage-secrets.md) protects the file, and makes, writes and replaces secrets.
@@ -126,9 +128,13 @@ Where it needs to name one, it names the config key instead, such as `server.tls
 
 - The logs pass through a filter that masks credentials, keys and tokens in every line.
 - A URL in a log, a status or an event has its secrets masked. A webhook URL appears as its scheme, host and port alone outside the config text.
-- An error never quotes a secret. An answer of 422 to a config may quote a value you wrote, but never a secret.
+- An error never quotes a secret.
 
-The config text that `GET /api/v1/config` returns is the one place that shows the host's paths, to editors only.
+Two exceptions are deliberate, and neither covers a secret:
+
+- An answer of 422 to a config may quote a value you wrote.
+- The config text that `GET /api/v1/config` returns shows the paths of the host as the operator wrote them, such as `server.assets_dir`, `dvr.dir`, `server.tls.key_file` and `vod.path`. Whoever edits the config needs them, and only an editor may read the text.
+
 The answer of the route that mints a token is the one place that shows a token.
 
 ## Play tokens and sessions

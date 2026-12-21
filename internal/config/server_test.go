@@ -888,7 +888,7 @@ func TestMaskCORSHeaderNames(t *testing.T) {
 	text := []byte(head() + block)
 	out, err := Mask(text)
 	require.NoError(t, err)
-	assert.Equal(t, string(text), string(out), "nothing to hide")
+	assert.Equal(t, shownUsers(string(text)), string(out), "nothing to hide but the hash")
 
 	// A write of the view, changed elsewhere, keeps the list.
 	sent := bytes.Replace(out, []byte(`"http://h"`), []byte(`"http://g"`), 1)

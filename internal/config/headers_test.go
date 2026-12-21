@@ -67,7 +67,7 @@ func TestMaskHeaders(t *testing.T) {
 	t.Run("block and flow", func(t *testing.T) {
 		parseOK(t, headersText())
 		out := checkMask(t, headersText(), headerSecret, "urlpw-1", "12345678")
-		assert.Equal(t, headersShown(), string(out))
+		assert.Equal(t, shownUsers(headersShown()), string(out))
 	})
 
 	t.Run("every shape of value", func(t *testing.T) {
@@ -142,7 +142,7 @@ z:
 				entry + "        headers: xxxxx # xxxxx\n",
 			},
 		} {
-			assert.Equal(t, c.want, string(checkMask(t, c.text, headerSecret)))
+			assert.Equal(t, shownUsers(c.want), string(checkMask(t, c.text, headerSecret)))
 		}
 		// A comment inside braces written over several lines: wherever
 		// the parser puts it, or drops it on the key's line, its text is
@@ -217,7 +217,7 @@ z:
 			"http://h/x#a-b=c", "http://h/x#start-offset=10", "http://h/x#cookie=10", "'http://h/x#a-b=c'", "'http://h/x#x-k: v'",
 			`"http://h/x#a-b=c"`, "http://h/x#a-b=1 # a note",
 		} {
-			in := []byte(head() + "streams:\n  - name: cam\n    inputs:\n      - url: " + u + "\n")
+			in := []byte(shownUsers(head()) + "streams:\n  - name: cam\n    inputs:\n      - url: " + u + "\n")
 			out, err := Mask(in)
 			require.NoError(t, err)
 			assert.True(t, sameSlice(in, out), "%s: %s", u, out)
@@ -242,7 +242,7 @@ z:
 			// Already as shown.
 			headersShown(),
 		} {
-			in := []byte(text)
+			in := []byte(shownUsers(text))
 			out, err := Mask(in)
 			require.NoError(t, err)
 			assert.True(t, sameSlice(in, out), "Mask copied a text with nothing to hide:\n%s", text)
@@ -407,7 +407,7 @@ func TestMaskHeaderComments(t *testing.T) {
 		} {
 			out := checkMask(t, text, headerSecret)
 			// Written in place: only the values changed.
-			assert.Equal(t, strings.NewReplacer("SECRETVALUE", "xxxxx", "{a: SECRETVALUE}", "xxxxx").Replace(text), string(out))
+			assert.Equal(t, strings.NewReplacer("SECRETVALUE", "xxxxx", "{a: SECRETVALUE}", "xxxxx").Replace(shownUsers(text)), string(out))
 		}
 	})
 
@@ -433,7 +433,7 @@ func TestMaskHeaderComments(t *testing.T) {
 	t.Run("in a headers block", func(t *testing.T) {
 		text := head() + "streams:\n" + plainStream + "        headers:\n          # Authorization: Bearer SECRETVALUE\n          X-A: SECRETVALUE # Token: SECRETVALUE\n"
 		want := head() + "streams:\n" + plainStream + "        headers:\n          # Authorization: xxxxx\n          X-A: xxxxx # xxxxx\n"
-		assert.Equal(t, want, string(checkMask(t, text, headerSecret)))
+		assert.Equal(t, shownUsers(want), string(checkMask(t, text, headerSecret)))
 	})
 
 	// A scalar's line that reads as such a comment is no comment: its text
@@ -443,7 +443,7 @@ func TestMaskHeaderComments(t *testing.T) {
 		out := checkMask(t, text)
 		root, err := decodeNode(out)
 		require.NoError(t, err)
-		was, err := decodeNode([]byte(text))
+		was, err := decodeNode([]byte(shownUsers(text)))
 		require.NoError(t, err)
 		assert.True(t, sameTree(root, was), "%s", out)
 	})
@@ -454,7 +454,7 @@ func TestMaskHeaderComments(t *testing.T) {
 		text := head() + "streams:\n" + plainStream + "      #   headers:\n      #     Authorization:\n      #       Bearer SECRETVALUE\n"
 		out, err := Mask([]byte(text))
 		require.NoError(t, err)
-		assert.Equal(t, text, string(out))
+		assert.Equal(t, shownUsers(text), string(out))
 	})
 
 	// A commented-out input, as an operator leaves one (S4: a literal
@@ -481,7 +481,7 @@ func TestMaskHeaderComments(t *testing.T) {
       #   timeout_sec: 5
 `
 		out := checkMask(t, text, headerSecret, "blockpw-1")
-		assert.Equal(t, want, string(out))
+		assert.Equal(t, shownUsers(want), string(out))
 	})
 
 	// Frozen exception 4: these are no headers, and read the mask now.
@@ -489,12 +489,12 @@ func TestMaskHeaderComments(t *testing.T) {
 		text := head() + "# password: oldpw-0123456789\n# token = oldtok-0123456789\n# X-Anything: oldany-0123456789\nstreams:\n" + plainStream
 		want := head() + "# password: xxxxx\n# token = xxxxx\n# X-Anything: xxxxx\nstreams:\n" + plainStream
 		out := checkMask(t, text, "oldpw-0123456789", "oldtok-0123456789", "oldany-0123456789")
-		assert.Equal(t, want, string(out))
+		assert.Equal(t, shownUsers(want), string(out))
 	})
 }
 
 func TestUnmaskConfigHeaders(t *testing.T) {
-	stored, shown := headersText(), headersShown()
+	stored, shown := headersText(), shownUsers(headersShown())
 	const (
 		camRef = "streams[0] (cam)"
 		dvrRef = "streams[1] (dvr)"
@@ -531,6 +531,7 @@ func TestUnmaskConfigHeaders(t *testing.T) {
 			"Authorization: xxxxx   # xxxxx", "Authorization: Bearer SECRETVALUE-cam   # xxxxx",
 			"X-Number: xxxxx", `X-Number: "12345678"`,
 			"{Authorization: xxxxx,", "{Authorization: Bearer SECRETVALUE-dvr,",
+			`password: "xxxxx"`, `password: "`+hashAt(1000)+`"`,
 		).Replace(sent)
 		assert.Equal(t, want, string(got))
 	})
