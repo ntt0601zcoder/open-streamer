@@ -130,7 +130,8 @@ type videoTrack struct {
 // from one that stopped inside LiveWindow. Bytes and Frames count what the
 // track carried since the hub opened, frames written before its first config
 // included; BitrateKbps (kilobits per second) and FPS are their rates as of
-// the last Sample, 0 before two samples.
+// the last Sample, 0 before two samples. Codecs is the RFC 6381 codecs string
+// of Config (media.CodecString), "" when it cannot be made.
 type TrackConfig struct {
 	Track         int
 	Kind          media.Kind
@@ -139,13 +140,17 @@ type TrackConfig struct {
 	Bytes, Frames uint64
 	BitrateKbps   float64
 	FPS           float64
+	Codecs        string
 }
 
 // trackInfo is the hub's record of one track with a config, for
-// TrackConfigs.
+// TrackConfigs, which keeps in codecs the codecs string it made and in
+// codecsOf the config it made it from (nil before the first).
 type trackInfo struct {
-	cfg     *media.TrackConfig
-	lastDTS int64
+	cfg      *media.TrackConfig
+	lastDTS  int64
+	codecs   string
+	codecsOf *media.TrackConfig
 }
 
 // Hub fans frames out to subscribers. It is safe for concurrent use.
@@ -154,6 +159,9 @@ type Hub struct {
 	audioCacheTicks int64
 
 	done chan struct{} // closed by Close
+
+	// codecString is media.CodecString; a test counts its calls.
+	codecString func(*media.TrackConfig) (string, error)
 
 	mu      sync.Mutex
 	closed  bool
@@ -202,6 +210,7 @@ func New(opt Options) *Hub {
 		counts:          map[int]*trackCount{},
 		anchor:          -1,
 		done:            make(chan struct{}),
+		codecString:     media.CodecString,
 	}
 	if h.gopCacheFrames <= 0 {
 		h.gopCacheFrames = defaultGOPCacheFrames
@@ -303,7 +312,8 @@ func (h *Hub) SubscribeLive(name string, queue int) *Sub {
 
 // TrackConfigs returns, in track order, the last config written on each
 // track whose last DTS is at most LiveWindow behind stream time. It does not
-// depend on the cache. A closed hub has none.
+// depend on the cache. A closed hub has none. It makes a track's codecs
+// string the first time it sees the track's config; Write never does.
 func (h *Hub) TrackConfigs() []TrackConfig {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -313,7 +323,7 @@ func (h *Hub) TrackConfigs() []TrackConfig {
 	var out []TrackConfig
 	for id, ti := range h.tracks {
 		if h.latest-ti.lastDTS <= LiveWindow {
-			tc := TrackConfig{Track: id, Kind: ti.cfg.Codec.Kind(), Config: ti.cfg, LastDTS: ti.lastDTS}
+			tc := TrackConfig{Track: id, Kind: ti.cfg.Codec.Kind(), Config: ti.cfg, LastDTS: ti.lastDTS, Codecs: h.codecsOf(ti)}
 			if c := h.counts[id]; c != nil {
 				tc.Bytes, tc.Frames = c.bytes, c.frames
 				if r, ok := c.bits.Rate(); ok {
@@ -328,6 +338,20 @@ func (h *Hub) TrackConfigs() []TrackConfig {
 	}
 	slices.SortFunc(out, func(a, b TrackConfig) int { return a.Track - b.Track })
 	return out
+}
+
+// codecsOf returns the codecs string of ti's config, "" when it cannot be
+// made, parsing a config once, a failure included. Called with h.mu held,
+// from TrackConfigs only.
+func (h *Hub) codecsOf(ti *trackInfo) string {
+	if ti.codecsOf != ti.cfg {
+		s, err := h.codecString(ti.cfg)
+		if err != nil {
+			s = ""
+		}
+		ti.codecs, ti.codecsOf = s, ti.cfg
+	}
+	return ti.codecs
 }
 
 // SubscribeCached is Subscribe with a queue of max(minQueue, cached frames +

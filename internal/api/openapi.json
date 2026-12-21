@@ -3694,6 +3694,10 @@
             "type": "string",
             "description": "The codec's name."
           },
+          "codecs": {
+            "type": "string",
+            "description": "The RFC 6381 codecs string of the track's configuration, for MediaSource.isTypeSupported, such as avc1.64001F or mp4a.40.2; omitted until known."
+          },
           "bitrate_kbps": {
             "type": "integer",
             "minimum": 0,
@@ -3931,6 +3935,10 @@
             "type": "integer",
             "minimum": 0,
             "description": "Respawns of the stream's one transcoder child (spawns − 1); the same for every rung, since one child encodes all of them."
+          },
+          "codecs": {
+            "type": "string",
+            "description": "The RFC 6381 codecs string of the rung, for MediaSource.isTypeSupported: its video track's, then its audio track's, joined by a comma, as in the CODECS of its variant in the HLS master playlist, such as avc1.64001F,mp4a.40.2; omitted until known."
           },
           "tracks": {
             "type": "array",
