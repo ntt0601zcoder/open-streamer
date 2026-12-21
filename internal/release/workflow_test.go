@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -781,29 +782,57 @@ func TestNoSecretInTheOpen(t *testing.T) {
 	}
 }
 
-// coverageIf is the condition of ci.yml's coverage job: skipped in a release run.
-const coverageIf = "${{ !inputs.release }}"
+// The conditions of ci.yml's required jobs test and coverage. Both judge the shards of the suite, and GitHub counts a
+// skipped required check as passed, so always() keeps them from being skipped when a shard was not a success. A
+// release run skips coverage.
+const (
+	testIf     = "${{ always() }}"
+	coverageIf = "${{ always() && !inputs.release }}"
+)
+
+// shardJob is ci.yml's matrix job, one job per shard of the suite.
+const shardJob = "test-shard"
 
 // transcoderJobs are ci.yml's jobs whose artifacts a release publishes.
 var transcoderJobs = []string{"transcoder-amd64", "transcoder-arm64"}
 
-// ciCoverageErrors judges ci.yml's jobs, decoded: only coverage has a job-level if, exactly coverageIf; no job needs
-// coverage (as a name or in a list), since it would be skipped with it in a release run; and no step of a transcoder
-// job has an if naming github.event_name or inputs, since a release run would skip that step (the bundle the release
-// publishes) where a pull request runs it.
+// ciCoverageErrors judges ci.yml's jobs, decoded: only test and coverage have a job-level if, exactly testIf and
+// coverageIf; both need exactly shardJob, and first check its result (shardCheckErrors); no job or step of the three
+// goes on after an error; no job needs coverage (as a name or in a list), since it would be skipped with it in a
+// release run; and no step of a transcoder job has an if naming github.event_name or inputs, since a release run would
+// skip that step (the bundle the release publishes) where a pull request runs it.
 func ciCoverageErrors(doc map[string]any) []string {
 	var errs []string
 	jobs := asMap(doc["jobs"])
-	if _, ok := jobs["coverage"]; !ok {
-		errs = append(errs, "ci.yml has no job coverage")
+	conditions := map[string]string{"test": testIf, "coverage": coverageIf}
+	for _, name := range []string{shardJob, "test", "coverage"} {
+		j := asMap(jobs[name])
+		if j == nil {
+			errs = append(errs, "ci.yml has no job "+name)
+			continue
+		}
+		list, _ := j["steps"].([]any)
+		for i, st := range append([]any{j}, list...) {
+			if _, ok := asMap(st)["continue-on-error"]; ok {
+				errs = append(errs, fmt.Sprintf("ci.yml job %s has continue-on-error (step %d, 0 for the job)", name, i))
+			}
+		}
+		if name == shardJob {
+			continue
+		}
+		if j["needs"] != shardJob {
+			errs = append(errs, fmt.Sprintf("ci.yml job %s's needs is %#v, want %q", name, j["needs"], shardJob))
+		}
+		errs = append(errs, shardCheckErrors(name, list)...)
 	}
 	for _, name := range slices.Sorted(maps.Keys(jobs)) {
 		j := asMap(jobs[name])
 		cond, has := j["if"]
+		want, judge := conditions[name]
 		switch {
-		case name == "coverage" && cond != coverageIf:
-			errs = append(errs, fmt.Sprintf("ci.yml coverage's if is %#v, want %q", cond, coverageIf))
-		case name != "coverage" && has:
+		case judge && cond != want:
+			errs = append(errs, fmt.Sprintf("ci.yml %s's if is %#v, want %q", name, cond, want))
+		case !judge && has:
 			errs = append(errs, fmt.Sprintf("ci.yml job %s has an if: %#v", name, cond))
 		}
 		var needs []any
@@ -836,6 +865,120 @@ func ciCoverageErrors(doc map[string]any) []string {
 		}
 	}
 	return errs
+}
+
+// shardCheckRun is the script of the first step of test and coverage, where SHARDS is the shard job's result.
+const shardCheckRun = "echo \"test-shard: $SHARDS\"\n[ \"$SHARDS\" = success ]\n"
+
+// shardCheckErrors judges the steps of job, test or coverage: the first, which has no condition, fails unless the
+// shard job's result is success, and no other step runs after a failed one.
+func shardCheckErrors(job string, steps []any) []string {
+	var errs []string
+	if len(steps) == 0 || !reflect.DeepEqual(asMap(steps[0]), map[string]any{
+		"name": "Every shard passed",
+		"env":  map[string]any{"SHARDS": "${{ needs." + shardJob + ".result }}"},
+		"run":  shardCheckRun,
+	}) {
+		errs = append(errs, "ci.yml job "+job+"'s first step is not the check of the shards' result")
+	}
+	for i, st := range steps {
+		if cond, ok := asMap(st)["if"]; ok {
+			errs = append(errs, fmt.Sprintf("ci.yml job %s step %d has an if: %#v", job, i, cond))
+		}
+	}
+	return errs
+}
+
+// TestShardResultGatesRequiredChecks runs the check that test and coverage start with (ciCoverageErrors holds both to
+// it) as the runner does, for each result a needed job can have: only success passes.
+func TestShardResultGatesRequiredChecks(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash, the runner's shell, is not on PATH")
+	}
+	for result, pass := range map[string]bool{
+		"success": true, "failure": false, "cancelled": false, "skipped": false, "": false, "success failure": false,
+	} {
+		cmd := exec.CommandContext(t.Context(), bash, "-e", "-c", shardCheckRun)
+		cmd.Env = append(os.Environ(), "SHARDS="+result)
+		if out, err := cmd.CombinedOutput(); (err == nil) != pass {
+			t.Errorf("the shards' result %q: passes %v, want %v\n%s", result, err == nil, pass, out)
+		}
+	}
+}
+
+// shardMatrixErrors judges the names of the shards: "packages" once, and e2e-1-of-N to e2e-N-of-N, each once, for one
+// N, which together are the whole suite (cmd/osci).
+func shardMatrixErrors(names []any) []string {
+	want := []any{"packages"}
+	for i := 1; i < len(names); i++ {
+		want = append(want, fmt.Sprintf("e2e-%d-of-%d", i, len(names)-1))
+	}
+	if len(names) < 2 || !reflect.DeepEqual(names, want) {
+		return []string{fmt.Sprintf("the shards are %v, want %v", names, want)}
+	}
+	return nil
+}
+
+// TestShardMatrix: the matrix of ci.yml's shard job is the whole suite, each part once; every shard runs whatever
+// becomes of the others, through make test-shard, and uploads its coverage profile under its own name; and coverage
+// reads the profiles of every shard.
+func TestShardMatrix(t *testing.T) {
+	ci := loadWorkflow(t, "ci.yml")
+	j := ci.job(t, shardJob)
+	strategy := asMap(j["strategy"])
+	equal(t, "strategy keys", slices.Sorted(maps.Keys(strategy)), []string{"fail-fast", "matrix"})
+	equal(t, "fail-fast", strategy["fail-fast"], false)
+	matrix := asMap(strategy["matrix"])
+	equal(t, "matrix keys", slices.Sorted(maps.Keys(matrix)), []string{"shard"})
+	names, _ := matrix["shard"].([]any)
+	for _, e := range shardMatrixErrors(names) {
+		t.Error(e)
+	}
+	equal(t, "shard env", j["env"], map[string]any{"SHARD": "${{ matrix.shard }}"})
+
+	run := stepNamed(ci.jobs(t), shardJob, "Run the shard")
+	equal(t, "the shard's run", run["run"], `make test-shard SHARD="$SHARD" PROFILE="$RUNNER_TEMP/coverage-$SHARD.out"`)
+	if cond, ok := run["if"]; ok {
+		t.Errorf("the shard's run has an if: %#v", cond)
+	}
+	up := stepUsing(t, shardJob, j, "actions/upload-artifact")
+	equal(t, "the shard's upload", up["with"], map[string]any{
+		"name":              "coverage-${{ matrix.shard }}",
+		"path":              "${{ runner.temp }}/coverage-${{ matrix.shard }}.out",
+		"if-no-files-found": "error",
+		"retention-days":    7,
+	})
+
+	cov := ci.job(t, "coverage")
+	equal(t, "coverage's download", stepUsing(t, "coverage", cov, "actions/download-artifact")["with"], map[string]any{
+		"pattern": "coverage-*", "path": "${{ runner.temp }}/coverage", "merge-multiple": true,
+	})
+	scripts := runSteps(t, "coverage", cov)
+	runs := make([]any, 0, len(scripts))
+	for _, s := range scripts {
+		runs = append(runs, s["run"])
+	}
+	equal(t, "coverage's scripts", runs, []any{
+		shardCheckRun,
+		`go run ./cmd/osci merge coverage.out "$RUNNER_TEMP"/coverage/coverage-*.out`,
+		"make covercheck",
+	})
+
+	for _, names := range [][]any{
+		nil,
+		{"packages"},
+		{"e2e-1-of-1"},
+		{"packages", "e2e-1-of-2"},
+		{"packages", "e2e-1-of-3", "e2e-2-of-3"},
+		{"packages", "e2e-1-of-2", "e2e-1-of-2"},
+		{"packages", "e2e-1-of-2", "e2e-2-of-3"},
+		{"packages", "packages", "e2e-1-of-1"},
+	} {
+		if shardMatrixErrors(names) == nil {
+			t.Errorf("the shards %v are accepted", names)
+		}
+	}
 }
 
 // TestReleaseRunsCIWithoutCoverage: release.yml's ci job uses ./.github/workflows/ci.yml with {release: true} and
@@ -880,7 +1023,22 @@ func TestReleaseRunsCIWithoutCoverage(t *testing.T) {
 		ok   bool
 	}{
 		{"as-is", func(map[string]any) {}, true},
-		{"needs-transcoder-list", func(j map[string]any) { asMap(j["test"])["needs"] = []any{"transcoder-amd64", "vet"} }, true},
+		{"needs-transcoder-list", func(j map[string]any) { asMap(j[shardJob])["needs"] = []any{"transcoder-amd64", "vet"} }, true},
+		{"test-needs-more", func(j map[string]any) { asMap(j["test"])["needs"] = []any{shardJob, "vet"} }, false},
+		{"test-needs-nothing", func(j map[string]any) { delete(asMap(j["test"]), "needs") }, false},
+		{"test-no-if", func(j map[string]any) { delete(asMap(j["test"]), "if") }, false},
+		{"test-not-cancelled", func(j map[string]any) { asMap(j["test"])["if"] = "${{ !cancelled() }}" }, false},
+		{"test-no-check", func(j map[string]any) { asMap(j["test"])["steps"] = []any{map[string]any{"run": "true"}} }, false},
+		{"test-check-if", func(j map[string]any) { stepNamed(j, "test", "Every shard passed")["if"] = "success()" }, false},
+		{"coverage-step-if", func(j map[string]any) {
+			stepNamed(j, "coverage", "Merge the shards' profiles")["if"] = "always()"
+		}, false},
+		{"coverage-needs-test", func(j map[string]any) { asMap(j["coverage"])["needs"] = "test" }, false},
+		{"coverage-if-release-only", func(j map[string]any) { asMap(j["coverage"])["if"] = "${{ !inputs.release }}" }, false},
+		{"shards-if", func(j map[string]any) { asMap(j[shardJob])["if"] = "github.event_name == 'pull_request'" }, false},
+		{"shards-continue", func(j map[string]any) { asMap(j[shardJob])["continue-on-error"] = true }, false},
+		{"shards-step-continue", func(j map[string]any) { stepNamed(j, shardJob, "Run the shard")["continue-on-error"] = true }, false},
+		{"shards-missing", func(j map[string]any) { delete(j, shardJob) }, false},
 		{"step-if-always", func(j map[string]any) { stepNamed(j, "transcoder-amd64", "Tar the bundle")["if"] = "always()" }, true},
 		{"test-if-event", func(j map[string]any) { asMap(j["test"])["if"] = "github.event_name == 'pull_request'" }, false},
 		{"test-if-true", func(j map[string]any) { asMap(j["test"])["if"] = true }, false},

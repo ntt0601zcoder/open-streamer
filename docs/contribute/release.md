@@ -345,7 +345,7 @@ Its runs go one at a time: a running release is never cancelled, a later run wai
 | Job | What it does |
 |---|---|
 | `plan` | Runs `scripts/release/plan.sh` on the merge commit, and refuses in seconds a release that must not be cut. When the commit already carries the version's tag, it answers `nothing to do`, and `ci` and `build` are skipped. |
-| `ci` | Runs every job of `ci.yml` on the merge commit but `coverage`, which runs the same suite as `test`. |
+| `ci` | Runs every job of `ci.yml` on the merge commit but `coverage`, which passed in the pull request into `main`. |
 | `build` | Runs `scripts/release/build.sh`, which makes the archives, `SHA256SUMS` and the notes, with a read-only token. It builds `openstreamer` for every platform, stamped with the bare version, and packs the two `ostranscoder` bundles that `ci` built and tested in this run, as they are. |
 | `publish` | The one job that may write. It runs `scripts/release/publish.sh`, which checks again what can have changed since `plan`, then creates the tag and the pre-release with one `gh release create`. When `plan` answered `nothing to do`, it only checks that the tag has a public release, and fails when it has none. |
 

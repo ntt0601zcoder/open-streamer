@@ -7,7 +7,7 @@ audience: [operators, developers]
 
 This page lists every binary that the repository builds from `cmd/`, with its flags and subcommands, what it prints and its exit codes.
 An operator installs two of them: `openstreamer`, the server, and `ostranscoder`, the transcoder that the server starts.
-The other four are tools for developers.
+The other five are tools for developers.
 
 | Binary | For | What it does |
 |---|---|---|
@@ -17,6 +17,7 @@ The other four are tools for developers.
 | [`osconsolesync`](#osconsolesync) | Developers | Pins a release of the console into the repository. |
 | [`osdocs`](#osdocs) | Developers | Builds, generates and serves this documentation site. |
 | [`osdev`](#osdev) | Developers | Serves input URLs as live streams, without a config file. |
+| [`osci`](#osci) | Developers | Runs one shard of the test suite, and merges coverage profiles. |
 
 `osconsole`, the console's own server, lives in the console's repository: [Run osconsole](../how-to/run-osconsole.md) describes it.
 
@@ -404,6 +405,53 @@ A VOD input, `<mount>://<path>`, is refused, since `osdev` has no VOD mount.
 | `0` | It stopped after a `SIGINT`, and no stream failed. |
 | `1` | A stream or a transcoder failed while it ran. `osdev` stops at once when every stream has failed. |
 | `2` | The command line is wrong, or a listener cannot start. |
+
+## `osci`
+
+A developer's tool that runs the test suite in parts, called shards, as CI does, and merges their coverage profiles.
+It takes a subcommand and that subcommand's arguments, and no flag but `-h`.
+Run it in the repository's root.
+
+```text
+usage: osci test SHARD PROFILE
+       osci merge OUT PROFILE...
+```
+
+`osci -h` prints the usage text on stderr and exits 0.
+An error never repeats what you typed.
+
+### `osci test`
+
+Runs one shard with `go test -race`, in random order, and writes its coverage profile to the file `PROFILE`.
+[`make test-shard`](../contribute/testing-and-ci.md#make-test-shard) runs it.
+
+| Shard | What it runs |
+|---|---|
+| `packages` | Every package of the module but `internal/e2e`. |
+| `e2e-I-of-N` | Part `I`, from 1, of the `N` parts of `internal/e2e`, such as `e2e-2-of-4`. |
+
+`osci` reads the tests of `internal/e2e` from `go test -list` and deals them out, so each test, Example and fuzz target is in exactly one part.
+A part that would hold no test is an error.
+
+It prints the shard and its number of packages or tests, then what `go test` prints.
+
+### `osci merge`
+
+Adds the counts of the coverage profiles, block by block, and writes the sum to the file `OUT`.
+
+```sh
+osci merge coverage.out coverage-packages.out coverage-e2e-1-of-1.out
+```
+
+It prints `osci: merged`, the number of profiles and the number of blocks.
+
+### Exit codes of `osci`
+
+| Code | Meaning |
+|---|---|
+| `0` | Done, or `-h` printed the usage text. |
+| `1` | A test failed, the shard is empty, or a profile cannot be read or added. |
+| `2` | The command line is wrong. |
 
 ## Environment
 
