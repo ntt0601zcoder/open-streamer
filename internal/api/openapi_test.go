@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -313,6 +315,83 @@ func jsonFields(t reflect.Type) (names, always []string) {
 	return names, always
 }
 
+// TestOpenAPIRendition: the limits the document gives a rendition's fields
+// and the video options are the ones internal/spec checks, so that a client
+// that follows the document writes what the server takes.
+func TestOpenAPIRendition(t *testing.T) {
+	type schema struct {
+		Properties map[string]struct {
+			Enum       []string `json:"enum"`
+			Pattern    string   `json:"pattern"`
+			Minimum    int      `json:"minimum"`
+			Maximum    int      `json:"maximum"`
+			MultipleOf int      `json:"multipleOf"`
+		} `json:"properties"`
+	}
+	var doc struct {
+		Components struct {
+			Schemas struct {
+				Rendition      schema `json:"Rendition"`
+				TranscodeVideo schema `json:"TranscodeVideo"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(openAPIDoc, &doc))
+	rung, video := doc.Components.Schemas.Rendition.Properties, doc.Components.Schemas.TranscodeVideo.Properties
+
+	assert.Equal(t, []string{"", codecs.H264, codecs.H265, codecs.AV1}, rung["codec"].Enum)
+	assert.Equal(t, []string{"", codecs.EncX264, codecs.EncX265, codecs.EncSVTAV1, codecs.EncNVENC}, rung["encoder"].Enum)
+
+	// valid validates a stream with one 720p rendition, edited.
+	valid := func(edit func(*spec.Rendition, *spec.VideoOptions)) error {
+		r, v := spec.Rendition{Label: "a", Height: 720, BitrateKbps: 2000}, spec.VideoOptions{}
+		edit(&r, &v)
+		return spec.Stream{
+			Name: "cam", Inputs: []spec.Input{{URL: "udp://:5000"}},
+			Transcode: &spec.Transcode{Renditions: []spec.Rendition{r}, Video: &v},
+		}.Validate()
+	}
+	require.Len(t, rung["resize_mode"].Enum, 5)
+	for _, m := range rung["resize_mode"].Enum {
+		assert.NoError(t, valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.Width, r.ResizeMode = 1280, m }), m)
+	}
+	require.Len(t, video["deinterlace"].Enum, 5)
+	for _, m := range video["deinterlace"].Enum {
+		assert.NoError(t, valid(func(_ *spec.Rendition, v *spec.VideoOptions) { v.Deinterlace = m }), m)
+	}
+
+	for name, set := range map[string]func(*spec.Rendition, int){
+		"width":  func(r *spec.Rendition, n int) { r.Width = n },
+		"height": func(r *spec.Rendition, n int) { r.Width, r.Height = 1280, n },
+	} {
+		p := rung[name]
+		assert.Equal(t, 2, p.MultipleOf, name)
+		for n, ok := range map[int]bool{p.Minimum: true, p.Minimum - 2: false, p.Maximum: true, p.Maximum + 2: false} {
+			err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { set(r, n) })
+			assert.Equal(t, ok, err == nil, "%s %d: %v", name, n, err)
+		}
+	}
+	sec := video["keyframe_interval_sec"]
+	for n, ok := range map[int]bool{sec.Minimum: true, sec.Minimum - 1: false, sec.Maximum: true, sec.Maximum + 1: false} {
+		err := valid(func(_ *spec.Rendition, v *spec.VideoOptions) { v.KeyframeIntervalSec = n })
+		assert.Equal(t, ok, err == nil, "%d s: %v", n, err)
+	}
+
+	// The pattern is the shape of a rate; its range is the description's.
+	rate, err := regexp.Compile(rung["framerate"].Pattern)
+	require.NoError(t, err)
+	for _, s := range []string{"1", "25", "120", "50/2", "30000/1001", "23.976", "29.97", "59.94"} {
+		_, _, ok := spec.ParseFramerate(s)
+		assert.True(t, ok, s)
+		assert.True(t, rate.MatchString(s), s)
+	}
+	for _, s := range []string{"0", "025", "+25", " 25", "25.5", "1/0", "25/", "1000000/10000"} {
+		_, _, ok := spec.ParseFramerate(s)
+		assert.False(t, ok, s)
+		assert.False(t, rate.MatchString(s), s)
+	}
+}
+
 func TestOpenAPIMatchesSpec(t *testing.T) {
 	doc := parseOpenAPI(t)
 	types := map[string]reflect.Type{
@@ -321,6 +400,7 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Template":            reflect.TypeFor[spec.Template](),
 		"Input":               reflect.TypeFor[spec.Input](),
 		"Transcode":           reflect.TypeFor[spec.Transcode](),
+		"TranscodeVideo":      reflect.TypeFor[spec.VideoOptions](),
 		"Rendition":           reflect.TypeFor[spec.Rendition](),
 		"Audio":               reflect.TypeFor[spec.Audio](),
 		"Watermark":           reflect.TypeFor[spec.Watermark](),

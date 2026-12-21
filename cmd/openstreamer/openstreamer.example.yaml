@@ -203,8 +203,8 @@ users:
 
 # Templates: what the streams that name one (template: cams) inherit. A
 # stream takes each unit it does not write from its template, whole:
-# inputs, layout, audio_language, transcode's renditions, audio and
-# watermark, thumbnail, dvr, playback_policy, outputs (play_auth and srt_passphrase
+# inputs, layout, audio_language, transcode's renditions, audio, watermark
+# and video, thumbnail, dvr, playback_policy, outputs (play_auth and srt_passphrase
 # included: a stream that writes its own outputs loses the template's
 # protection). Off values turn an inherited unit off: dvr: {},
 # thumbnail: {}, transcode: {renditions: []}, outputs: {}, and so on. GET

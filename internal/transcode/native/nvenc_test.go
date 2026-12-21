@@ -510,6 +510,52 @@ func TestNVENCDeviceHEVC(t *testing.T) {
 	}
 }
 
+// TestNVENCDeviceHEVCSmall (opt-in): a side raised to H.265's minimum may
+// still be below the GPU's own, which only its open tells. An H.265 rung
+// clamped to 64×64 then falls back to libx265 (a GTX 1650's hevc_nvenc
+// opens 66×64 and not 64×64) and is encoded all the same; on a GPU that
+// opens it, it stays on NVENC.
+func TestNVENCDeviceHEVCSmall(t *testing.T) {
+	deviceMaxB(t, codecs.H265)
+	logTo(t)
+	freshCaps(t)
+	src := source(t, "h264_aac.ts")
+	rung := Rung{Width: 64, BitrateKbps: 100, Encoder: EncoderNVENC, Codec: media.CodecH265}
+
+	// Whether the GPU opens the size, from the open's own error.
+	r, err := resolveRung(rung)
+	require.NoError(t, err)
+	var cache media.ConfigCache
+	e, refusal, err := openRung(0, r, pictureOf(t, 320, 240), astiav.NewRational(25, 1), &cache)
+	require.NoError(t, err)
+	e.release()
+	var fallbacks uint64
+	if refusal != nil {
+		fallbacks = 1
+		require.ErrorContains(t, refusal, "open hevc_nvenc 64x64: ")
+		// It is the size that is refused: a larger picture opens.
+		r.Width = 320
+		e, nvErr, err := openRung(0, r, pictureOf(t, 320, 240), astiav.NewRational(25, 1), &cache)
+		require.NoError(t, err)
+		e.release()
+		require.NoError(t, nvErr)
+	}
+	t.Logf("hevc_nvenc at 64x64: %v", refusal)
+
+	w := recordWarnings(t)
+	p := newPipeline(t, []Rung{rung}, nil)
+	v := rungFrames(run(t, p, src), 0)
+	assert.Equal(t, fallbacks, p.Stats().EncoderFallbacks)
+	assert.Len(t, w.matching("nvenc open failed, using libx265"), int(fallbacks))
+	assert.Equal(t, []string{"transcode: rung 0: height 48 raised to 64, the h265 minimum"}, w.matching("raised to"))
+	assert.Equal(t, ptsSet(ofKind(src, media.KindVideo)), ptsSet(v))
+	assert.Equal(t, pictureInfo{64, 64, [2]int{1, 1}, astiav.PixelFormatYuv420P}, infoOf(t, v))
+	for _, f := range v {
+		require.Equal(t, media.CodecH265, f.Config.Codec)
+	}
+	requireConforms(t, v)
+}
+
 // TestNVENCDeviceAV1 (opt-in): an AV1 rung encodes on a GPU with AV1 NVENC,
 // without a fallback; the test skips on one without.
 func TestNVENCDeviceAV1(t *testing.T) {
