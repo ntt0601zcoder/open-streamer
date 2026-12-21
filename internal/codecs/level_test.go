@@ -12,7 +12,8 @@ import (
 // not is raised to the lowest level of the table that holds its picture
 // size, its widest side, its sample rate, its peak and its VBV buffer; none
 // that does leaves the choice to the encoder. H.264's peak and buffer are
-// checked without the high profile's factor.
+// checked without the high profile's factor. An H.265 picture is checked
+// padded to a multiple of 8, as libx265 checks it.
 func TestFitLevel(t *testing.T) {
 	load := func(w, h, num, den, peak int) Load {
 		return Load{Width: w, Height: h, FPSNum: num, FPSDen: den, PeakKbps: peak, BufferKbits: 2 * peak}
@@ -46,6 +47,12 @@ func TestFitLevel(t *testing.T) {
 		{"h265 720p", media.CodecH265, "3.0", load(1280, 720, 25, 1, 1000), "3.1"},
 		{"h265 1080p60 sample rate", media.CodecH265, "4.0", load(1920, 1080, 60, 1, 4000), "4.1"},
 		{"h265 widest side", media.CodecH265, "3.0", load(4096, 64, 25, 1, 1000), "4.0"},
+		{"h265 1024x540 padded to 544", media.CodecH265, "3.0", load(1024, 540, 25, 1, 1000), "3.1"},
+		{"h265 960x540@32 rate padded", media.CodecH265, "3.0", load(960, 540, 32, 1, 1000), "3.1"},
+		{"h265 widest side at the limit", media.CodecH265, "3.0", load(2096, 64, 25, 1, 1000), "3.0"},
+		{"h265 widest side padded", media.CodecH265, "3.0", load(2098, 64, 25, 1, 1000), "3.1"},
+		{"h265 height padded", media.CodecH265, "3.0", load(64, 2098, 25, 1, 1000), "3.1"},
+		{"h264 720x576 at the limit", media.CodecH264, "3.0", load(720, 576, 25, 1, 1000), "3.0"},
 		{"h265 peak", media.CodecH265, "3.0", load(640, 360, 25, 1, 9000), "4.1"},
 		{"h265 2160p60", media.CodecH265, "3.0", load(3840, 2160, 60, 1, 15000), "5.1"},
 		{"h265 peak fits none", media.CodecH265, "3.0", load(640, 360, 25, 1, 240001), ""},

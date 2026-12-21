@@ -92,7 +92,9 @@ func limitsOf(c media.Codec) []limits {
 //
 // A level holds l when the picture's size and its widest side, its sample
 // (H.265) or macroblock (H.264) rate, the peak and the VBV buffer are all
-// within the level's limits, Main tier for H.265. H.264's peak and buffer
+// within the level's limits, Main tier for H.265. An H.265 picture is
+// taken padded to a multiple of 8 on each side, as libx265 checks it (a
+// 1024×540 picture is 1024×544); an H.264 one counts whole macroblocks. H.264's peak and buffer
 // limits are taken without the high profile's factor of 1.25: libx264
 // takes its profile as the highest it may use, and writes main at the
 // ultrafast preset even when asked for high.
@@ -119,9 +121,16 @@ func FitLevel(c media.Codec, level string, l Load) string {
 // holds reports whether the level of c with limits x holds l.
 func holds(c media.Codec, x limits, l Load) bool {
 	w, h := int64(l.Width), int64(l.Height)
-	if c == media.CodecH264 {
+	switch c {
+	case media.CodecH264:
 		// Frame limits count 16×16 macroblocks.
 		w, h = (w+15)/16, (h+15)/16
+	case media.CodecH265:
+		// libx265 checks the picture padded to its minimum coding unit,
+		// 8 luma samples.
+		w, h = (w+7)/8*8, (h+7)/8*8
+	case media.CodecAV1, media.CodecAAC:
+	default:
 	}
 	size := w * h
 	switch {

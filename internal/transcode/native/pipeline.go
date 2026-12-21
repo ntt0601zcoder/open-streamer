@@ -39,7 +39,8 @@ const (
 // source's aspect ratio, rounded to an even number. BitrateKbps is the
 // target bitrate and MaxBitrateKbps the peak (0 means BitrateKbps); the VBV
 // buffer is twice the peak. libsvtav1 encodes at the target in CBR mode
-// and takes no peak (SVT-AV1 caps the rate only in CRF mode), and it
+// and takes no peak (SVT-AV1 caps the rate only in CRF mode): its buffer
+// is twice the target, two seconds, whatever the peak, and it
 // refuses a target above codecs.MaxBitrateKbps (100000 kbps), which is an
 // error here. BFrames is the number of consecutive B-frames: 0
 // means 2 and −1 means none, where the codec and profile take B-frames

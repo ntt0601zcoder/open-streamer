@@ -789,7 +789,7 @@ The target bitrate of the rendition's video, in kilobits per second, above 0. An
 ### `streams.transcode.renditions.max_bitrate_kbps`
 
 The peak bitrate of the rendition's video, in kilobits per second. `0` is the target bitrate.
-An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with low delay, at a constant bitrate, the target.
+An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with low delay, at a constant bitrate, the target, with a buffer of two seconds at the target.
 
 - **Type:** integer
 - **Default:** `0`: the value of `bitrate_kbps`

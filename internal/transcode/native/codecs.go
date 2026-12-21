@@ -109,8 +109,12 @@ func openSoftware(idx int, r Rung, w int, sar, fps astiav.Rational) (*astiav.Cod
 	if r.Codec == media.CodecAV1 {
 		cc.SetGopSize(svtav1GOP)
 		// CBR at the target (svtav1Params): SVT-AV1 takes a peak only
-		// in CRF mode.
+		// in CRF mode. The buffer is twice the target, 2000 ms:
+		// libsvtav1 turns it into a duration at the target, which
+		// SVT-AV1 refuses outside [20, 10000] ms, so one taken from the
+		// peak would fail the open for a peak far from the target.
 		cc.SetRateControlMaxRate(0)
+		cc.SetRateControlBufferSize(2 * r.BitrateKbps * 1000)
 	}
 	if err := openCodec(cc, codec, softwareOptions(r), idx, name, w, r.Height); err != nil {
 		return nil, err

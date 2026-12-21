@@ -362,6 +362,18 @@ func TestLevelRaisedToFit(t *testing.T) {
 			"transcode: rung 0: h265 level 3.0 dropped, the encoder picks it: no level holds 320x240 at 25/1 fps, a 300000 kbps peak and a 600000 kbit buffer",
 		},
 		{
+			"x265 1024x540 at 3.0, padded to 544",
+			Rung{Codec: media.CodecH265, Level: "3.0", BitrateKbps: 600},
+			1024, 540, 25, 93,
+			"transcode: rung 0: h265 level 3.0 raised to 3.1 for 1024x540 at 25/1 fps, a 600 kbps peak and a 1200 kbit buffer",
+		},
+		{
+			"x265 960x540 at 32 fps at 3.0, padded to 544",
+			Rung{Codec: media.CodecH265, Level: "3.0", BitrateKbps: 600},
+			960, 540, 32, 93,
+			"transcode: rung 0: h265 level 3.0 raised to 3.1 for 960x540 at 32/1 fps, a 600 kbps peak and a 1200 kbit buffer",
+		},
+		{
 			"x264 1080p50 at 3.0",
 			Rung{Level: "3.0", BitrateKbps: 4000},
 			1920, 1080, 50, 42,
@@ -553,6 +565,23 @@ func TestBaselineHasNoBFrames(t *testing.T) {
 	require.NoError(t, err)
 	defer e.release()
 	assert.Zero(t, e.cc.MaxBFrames())
+}
+
+// TestAV1BufferFromTarget: an AV1 rung's VBV buffer is twice its target,
+// whatever its peak: libsvtav1 turns the buffer into a duration at the
+// target, which SVT-AV1 refuses outside [20, 10000] ms, and SVT-AV1 takes
+// no peak in CBR mode.
+func TestAV1BufferFromTarget(t *testing.T) {
+	for _, peak := range []int{0, 9, 1000, 5000, 6000, 100000} {
+		r, err := resolveRung(Rung{Codec: media.CodecAV1, Height: 240, BitrateKbps: 1000, MaxBitrateKbps: peak})
+		require.NoError(t, err)
+		var cache media.ConfigCache
+		e, _, err := openRung(0, r, pictureOf(t, 320, 240), astiav.NewRational(25, 1), &cache)
+		require.NoError(t, err, "peak %d", peak)
+		assert.Equal(t, 2*1000*1000, e.cc.RateControlBufferSize(), "peak %d", peak)
+		assert.Zero(t, e.cc.RateControlMaxRate(), "peak %d", peak)
+		e.release()
+	}
 }
 
 // TestOpenRungPixelFormats: the encoder's pixel format is yuv420p, or
