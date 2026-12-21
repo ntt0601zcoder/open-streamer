@@ -75,10 +75,11 @@ func infoOf(t *testing.T, frames []media.Frame) pictureInfo {
 	return info
 }
 
-// barsPicture is a w × h yuv420p picture, its luma 235 where bright(x, y)
+// barsPicture is a 320 × h yuv420p picture, its luma 235 where bright(x, y)
 // and 16 elsewhere, without colour, its SAR and pixel format as asked.
-func barsPicture(t *testing.T, w, h int, sar astiav.Rational, pf astiav.PixelFormat, bright func(x, y int) byte) *astiav.Frame {
+func barsPicture(t *testing.T, h int, sar astiav.Rational, pf astiav.PixelFormat, bright func(x, y int) byte) *astiav.Frame {
 	t.Helper()
+	const w = 320
 	fr := astiav.AllocFrame()
 	t.Cleanup(fr.Free)
 	fr.SetWidth(w)
@@ -237,7 +238,7 @@ func TestRungShapesMain10(t *testing.T) {
 func TestShapePictures(t *testing.T) {
 	sq := astiav.NewRational(1, 1)
 	yuv := astiav.PixelFormatYuv420P
-	fr := barsPicture(t, 320, 160, sq, yuv, func(x, _ int) byte {
+	fr := barsPicture(t, 160, sq, yuv, func(x, _ int) byte {
 		if x >= 80 && x < 240 {
 			return 235
 		}
@@ -299,7 +300,7 @@ func TestShapeRanges(t *testing.T) {
 		{"both, untagged", pad, astiav.PixelFormatYuv420P, astiav.ColorRangeUnspecified, 235},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fr := barsPicture(t, 320, 240, sq, tc.pf, white(tc.luma))
+			fr := barsPicture(t, 240, sq, tc.pf, white(tc.luma))
 			fr.SetColorRange(tc.cr)
 			dst := shapeOnce(t, tc.rung, astiav.PixelFormatYuv420P, fr)
 			rows := lumaOf(t, dst)
@@ -317,8 +318,8 @@ func TestShapeRanges(t *testing.T) {
 func TestShapeRebuilds(t *testing.T) {
 	sq := astiav.NewRational(1, 1)
 	dark := func(int, int) byte { return 100 }
-	a := barsPicture(t, 320, 240, sq, astiav.PixelFormatYuv420P, dark)
-	wide := barsPicture(t, 320, 240, astiav.NewRational(4, 3), astiav.PixelFormatYuv420P, dark)
+	a := barsPicture(t, 240, sq, astiav.PixelFormatYuv420P, dark)
+	wide := barsPicture(t, 240, astiav.NewRational(4, 3), astiav.PixelFormatYuv420P, dark)
 	for _, r := range []Rung{{Height: 120}, {Width: 160, Height: 120, Resize: picture.ResizePad}} {
 		s := shaperFor(t, r, astiav.PixelFormatYuv420P, a)
 		for i, fr := range []*astiav.Frame{a, a, wide, a} {
