@@ -172,7 +172,7 @@ type ErrorCode uint32
 const (
 	ErrorOther          ErrorCode = iota
 	ErrorEncoderRefused           // a no_fallback rung could not open its encoder (R-E9)
-	ErrorConfig                   // the child refused the Configure
+	ErrorConfig                   // a Configure field the child does not implement; this version's implements all
 )
 
 // Error reports a child failure.
