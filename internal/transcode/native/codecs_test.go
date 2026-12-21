@@ -260,7 +260,8 @@ func TestEveryProfileLevelPresetOpens(t *testing.T) {
 }
 
 // TestUnusedOptionFailsOpen: an option the encoder does not take fails its
-// open, naming the rung, the encoder and the option, and frees the context.
+// open, naming the rung, the encoder and the option. (openCodec frees the
+// context on that path; nothing here can observe it.)
 func TestUnusedOptionFailsOpen(t *testing.T) {
 	codec := astiav.FindEncoderByName("libx264")
 	require.NotNil(t, codec)
@@ -289,6 +290,145 @@ func TestLevelInBitstream(t *testing.T) {
 	h265 := rungFrames(outs, 1)
 	require.NotEmpty(t, h265)
 	assert.Equal(t, uint8(123), h265SPS(t, h265[0]).LevelIDC)
+}
+
+// encodeFew opens r for pictures of fr at fps, encodes n of them, flushes
+// and returns the rung's frames.
+func encodeFew(t *testing.T, r Rung, fr *astiav.Frame, fps astiav.Rational, n int) []media.Frame {
+	t.Helper()
+	var cache media.ConfigCache
+	e, nvErr, err := openRung(0, r, fr, fps, &cache)
+	require.NoError(t, err)
+	require.NoError(t, nvErr)
+	defer e.release()
+	var out []media.Frame
+	step := int64(media.ClockRate) * int64(fps.Den()) / int64(fps.Num())
+	for i := range n {
+		pic := fillFrame(t, fr, int64(i)*step)
+		if i == 0 {
+			pic.SetPictureType(astiav.PictureTypeI)
+		}
+		o, err := e.encode(pic, int64(i)*step, i == 0, 0, 0)
+		require.NoError(t, err)
+		for _, x := range o {
+			out = append(out, x.F)
+		}
+	}
+	o, err := e.flush(0, 0)
+	require.NoError(t, err)
+	for _, x := range o {
+		out = append(out, x.F)
+	}
+	require.NotEmpty(t, out)
+	return out
+}
+
+// TestLevelRaisedToFit: a level too low for the rung's picture size, rate,
+// peak or buffer is raised to the lowest level that holds them, so libx265
+// opens (it refuses a picture too large or too fast for its level) and
+// keeps the rung's bitrate (it lowers one above its level's), and the
+// stream signals the level it meets. With no level that holds them the
+// encoder picks it. Each change is logged.
+func TestLevelRaisedToFit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		r         Rung
+		w, h, fps int
+		want      uint8 // level_idc, 0 for the encoder's choice
+		log       string
+	}{
+		{
+			"x265 720p at 3.0",
+			Rung{Codec: media.CodecH265, Level: "3.0", BitrateKbps: 600},
+			1280, 720, 25, 93,
+			"transcode: rung 0: h265 level 3.0 raised to 3.1 for 1280x720 at 25/1 fps, a 600 kbps peak and a 1200 kbit buffer",
+		},
+		{
+			"x265 1080p60 at 4.0",
+			Rung{Codec: media.CodecH265, Level: "4.0", BitrateKbps: 4000},
+			1920, 1080, 60, 123,
+			"transcode: rung 0: h265 level 4.0 raised to 4.1 for 1920x1080 at 60/1 fps, a 4000 kbps peak and a 8000 kbit buffer",
+		},
+		{
+			"x265 9000 kbps at 3.0",
+			Rung{Codec: media.CodecH265, Profile: "main10", Level: "3.0", BitrateKbps: 9000},
+			640, 360, 25, 123,
+			"transcode: rung 0: h265 level 3.0 raised to 4.1 for 640x360 at 25/1 fps, a 9000 kbps peak and a 18000 kbit buffer",
+		},
+		{
+			"x265 above 6.2",
+			Rung{Codec: media.CodecH265, Level: "3.0", BitrateKbps: 300000},
+			320, 240, 25, 0,
+			"transcode: rung 0: h265 level 3.0 dropped, the encoder picks it: no level holds 320x240 at 25/1 fps, a 300000 kbps peak and a 600000 kbit buffer",
+		},
+		{
+			"x264 1080p50 at 3.0",
+			Rung{Level: "3.0", BitrateKbps: 4000},
+			1920, 1080, 50, 42,
+			"transcode: rung 0: h264 level 3.0 raised to 4.2 for 1920x1080 at 50/1 fps, a 4000 kbps peak and a 8000 kbit buffer",
+		},
+		{"x264 fits", Rung{Level: "3.0", BitrateKbps: 600}, 640, 360, 25, 30, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			warns := recordWarnings(t)
+			in := tc.r
+			in.Height = tc.h
+			r, err := resolveRung(in)
+			require.NoError(t, err)
+			v := encodeFew(t, r, pictureOf(t, tc.w, tc.h), astiav.NewRational(tc.fps, 1), 3)
+			var level uint8
+			if r.Codec == media.CodecH265 {
+				level = h265SPS(t, v[0]).LevelIDC
+			} else {
+				level = spsOf(t, v[0]).LevelIDC
+			}
+			if tc.want != 0 {
+				assert.Equal(t, tc.want, level)
+			}
+			t.Logf("level_idc %d", level)
+			got := warns.matching("level")
+			if tc.log == "" {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, []string{tc.log}, got)
+			}
+		})
+	}
+}
+
+// TestAV1DTSIsPTS: an AV1 rung's frames have DTS equal to PTS whatever DTS
+// the encoder's packet carries: every temporal unit shows one frame, in
+// order.
+func TestAV1DTSIsPTS(t *testing.T) {
+	fr := pictureOf(t, 320, 240)
+	r, err := resolveRung(Rung{Codec: media.CodecAV1, Height: 240, BitrateKbps: 600})
+	require.NoError(t, err)
+	var cache media.ConfigCache
+	e, _, err := openRung(0, r, fr, astiav.NewRational(25, 1), &cache)
+	require.NoError(t, err)
+	defer e.release()
+	var n int
+	read := func() {
+		for e.cc.ReceivePacket(e.pkt) == nil {
+			e.pkt.SetDts(e.pkt.Pts() - 7200)
+			f, err := e.frame(0, 0)
+			require.NoError(t, err)
+			require.Equal(t, f.PTS, f.DTS, "frame %d", n)
+			n++
+			e.pkt.Unref()
+		}
+	}
+	for i := range 30 {
+		pic := fillFrame(t, fr, int64(i)*3600)
+		if i == 0 {
+			pic.SetPictureType(astiav.PictureTypeI)
+		}
+		require.NoError(t, e.cc.SendFrame(pic))
+		read()
+	}
+	require.NoError(t, e.cc.SendFrame(nil))
+	read()
+	assert.Equal(t, 30, n)
 }
 
 // firstSeconds returns the frames of the source's first n seconds of PTS.

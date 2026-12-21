@@ -514,13 +514,14 @@ func TestChildDiscontinuityEOF(t *testing.T) {
 }
 
 // TestChildPipelineError: an encoder that fails to open is a fatal Error,
-// and run returns it. SVT-AV1 refuses a target above 100000 kbps when it
-// opens, at the first picture.
+// and run returns it. SVT-AV1 refuses a picture higher than 8704 when it
+// opens, at the first picture; the child bounds no height (the API stops
+// at 4320).
 func TestChildPipelineError(t *testing.T) {
 	src := source(t)
 	h, errc := startChild(t, run)
 
-	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 180, BitrateKbps: 200000, Codec: media.CodecAV1}}}))
+	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 8706, BitrateKbps: 300, Codec: media.CodecAV1}}}))
 	// The child stops reading at the error, so later writes may fail.
 	_ = h.sendFrames(src)
 	_ = h.send(wire.Stop{})

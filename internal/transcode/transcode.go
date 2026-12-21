@@ -187,7 +187,9 @@ const (
 // Encoder is "" (the codec's software encoder), that encoder's name, or
 // EncoderNVENC; with EncoderNVENC, Preset is "" or "p1" to "p7". Profile
 // and Level are "" (the codec's default profile and the encoder's level)
-// or one of the codec's (codecs.Profiles, codecs.Levels).
+// or one of the codec's (codecs.Profiles, codecs.Levels); the child raises
+// a level too low for the picture (codecs.FitLevel). BitrateKbps is at
+// most the codec's maximum (codecs.MaxBitrateKbps: 100000 for AV1).
 type Video struct {
 	Copy                                         bool
 	Height, BitrateKbps, MaxBitrateKbps, BFrames int
@@ -587,6 +589,8 @@ func wireRung(v Video) (wire.Rung, error) {
 	switch {
 	case v.BitrateKbps <= 0 || v.MaxBitrateKbps < 0:
 		return wire.Rung{}, fmt.Errorf("bitrate %d, max %d", v.BitrateKbps, v.MaxBitrateKbps)
+	case codecs.MaxBitrateKbps(c) > 0 && v.BitrateKbps > codecs.MaxBitrateKbps(c):
+		return wire.Rung{}, fmt.Errorf("bitrate %d kbps is above %d, the %s maximum", v.BitrateKbps, codecs.MaxBitrateKbps(c), name)
 	case v.BFrames < -1 || v.BFrames > maxBFrames:
 		return wire.Rung{}, fmt.Errorf("bframes %d outside [-1, %d]", v.BFrames, maxBFrames)
 	}

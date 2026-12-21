@@ -141,6 +141,7 @@ func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 func openRung(idx int, r Rung, fr *astiav.Frame, fps astiav.Rational, cache *media.ConfigCache) (e *rungEncoder, nvErr, err error) {
 	w := evenWidth(fr.Width(), fr.Height(), r.Height)
 	sar := fr.SampleAspectRatio()
+	r.Level = fitLevel(idx, r, w, fps)
 	var cc *astiav.CodecContext
 	if r.Encoder == EncoderNVENC {
 		if cc, nvErr = openNVENC(idx, r, w, sar, fps); nvErr != nil {
@@ -162,6 +163,33 @@ func openRung(idx int, r Rung, fr *astiav.Frame, fps astiav.Rational, cache *med
 	}
 	openRungs.Add(1)
 	return e, nvErr, nil
+}
+
+// fitLevel returns the level rung idx is encoded at, at w × r.Height and
+// fps: r.Level, raised to the lowest level that holds the picture, its
+// rate, its peak and its VBV buffer (codecs.FitLevel), or "" for the
+// encoder's choice when none does. A change is logged, once per open: the
+// size and rate are known only here, so a level is never refused, and
+// libx265 and h264_nvenc, which refuse to open at a level too low for the
+// picture, always open.
+func fitLevel(idx int, r Rung, w int, fps astiav.Rational) string {
+	l := codecs.Load{
+		Width: w, Height: r.Height, FPSNum: fps.Num(), FPSDen: fps.Den(),
+		PeakKbps: max(r.BitrateKbps, r.MaxBitrateKbps), BufferKbits: 2 * r.MaxBitrateKbps,
+	}
+	level := codecs.FitLevel(r.Codec, r.Level, l)
+	if level == r.Level {
+		return level
+	}
+	load := fmt.Sprintf("%dx%d at %d/%d fps, a %d kbps peak and a %d kbit buffer",
+		l.Width, l.Height, l.FPSNum, l.FPSDen, l.PeakKbps, l.BufferKbits)
+	name := codecs.Name(r.Codec)
+	if level == "" {
+		slog.Warn(fmt.Sprintf("transcode: rung %d: %s level %s dropped, the encoder picks it: no level holds %s", idx, name, r.Level, load))
+	} else {
+		slog.Warn(fmt.Sprintf("transcode: rung %d: %s level %s raised to %s for %s", idx, name, r.Level, level, load))
+	}
+	return level
 }
 
 // newVideoContext allocates an encoder context for the rung at w × height

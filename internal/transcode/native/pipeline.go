@@ -38,9 +38,10 @@ const (
 // internal/codecs). Height is the output height; the width keeps the
 // source's aspect ratio, rounded to an even number. BitrateKbps is the
 // target bitrate and MaxBitrateKbps the peak (0 means BitrateKbps); the VBV
-// buffer is twice the peak. libsvtav1 takes no peak in its VBR mode
-// (SVT-AV1 caps the rate only in CRF mode), so an AV1 rung encodes at the
-// target without one. BFrames is the number of consecutive B-frames: 0
+// buffer is twice the peak. libsvtav1 encodes at the target in CBR mode
+// and takes no peak (SVT-AV1 caps the rate only in CRF mode), and it
+// refuses a target above codecs.MaxBitrateKbps (100000 kbps), which is an
+// error here. BFrames is the number of consecutive B-frames: 0
 // means 2 and −1 means none, where the codec and profile take B-frames
 // (codecs.BFrames); AV1 and H.264's baseline profile take none, so 0 and
 // −1 mean none and any other value is an error. At most 3 are allowed: the
@@ -55,12 +56,17 @@ const (
 // (codecs.Presets), its default (codecs.DefaultPreset) when empty: libx264
 // and libx265 "veryfast", libsvtav1 "10", NVENC p1 to p7 and "p4". Profile
 // is one of the codec's profiles (codecs.Profiles); empty is the codec's
-// default, and leaves libx264 and NVENC with the profile of before (high).
-// Level is one of the codec's levels (codecs.Levels), empty for the
-// encoder's choice; AV1 takes none. A level is a signal written in the
-// stream: the encoders do not lower a bitrate or a size to meet it. H.265
-// main10 encodes 10-bit pictures (yuv420p10le); everything else 8-bit
-// 4:2:0.
+// default, and leaves each encoder with its profile of before: NVENC's is
+// high, and libx264 picks the lowest its tools need (high, except main at
+// the ultrafast preset, which turns off the 8×8 transform). Level is one of
+// the codec's levels (codecs.Levels), empty for the encoder's choice; AV1
+// takes none. A level is the least the stream signals: when the picture's
+// size or rate, the peak or the buffer exceed it, the rung is opened at
+// the lowest level that holds them, or at the encoder's choice when none
+// does, and the change is logged (codecs.FitLevel). So a level never fails
+// an open, never makes NVENC fall back, and never makes libx265 lower the
+// bitrate. H.265 main10 encodes 10-bit pictures (yuv420p10le); everything
+// else 8-bit 4:2:0.
 //
 // An NVENC rung whose encoder fails to open is encoded by the codec's
 // software encoder with its default preset, and counted in
@@ -247,6 +253,8 @@ func resolveRung(r Rung) (Rung, error) {
 		return r, fmt.Errorf("bitrate %d kbps is not positive", r.BitrateKbps)
 	case r.MaxBitrateKbps < 0:
 		return r, fmt.Errorf("max bitrate %d kbps is negative", r.MaxBitrateKbps)
+	case codecs.MaxBitrateKbps(r.Codec) > 0 && r.BitrateKbps > codecs.MaxBitrateKbps(r.Codec):
+		return r, fmt.Errorf("bitrate %d kbps is above %d, the %s maximum", r.BitrateKbps, codecs.MaxBitrateKbps(r.Codec), name)
 	case r.BFrames < -1 || r.BFrames > maxBFrames:
 		return r, fmt.Errorf("b-frames %d is outside [-1, %d]", r.BFrames, maxBFrames)
 	}

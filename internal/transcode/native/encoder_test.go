@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/asticode/go-astiav"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -387,6 +388,18 @@ func TestNVENCProfileLevel(t *testing.T) {
 	for j, f := range rungFrames(outs, 1) {
 		require.Equal(t, f.PTS, f.DTS, "baseline frame %d", j)
 	}
+}
+
+// TestNVENCLevelRaised: h264_nvenc refuses a level too low for the
+// picture ("Invalid Level"), so the child raises it: a 1080p50 NVENC rung
+// at level 3.0 opens on NVENC, without a fallback, at level 4.2.
+func TestNVENCLevelRaised(t *testing.T) {
+	nvencOrSkip(t)
+	r, err := resolveRung(Rung{Height: 1080, BitrateKbps: 4000, Encoder: EncoderNVENC, Level: "3.0"})
+	require.NoError(t, err)
+	v := encodeFew(t, r, pictureOf(t, 1920, 1080), astiav.NewRational(50, 1), 3)
+	require.False(t, hasX264SEI(v[0]), "fell back")
+	assert.Equal(t, uint8(42), spsOf(t, v[0]).LevelIDC)
 }
 
 func TestNVENCMixedLadder(t *testing.T) {

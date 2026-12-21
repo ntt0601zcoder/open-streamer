@@ -2892,6 +2892,7 @@ func TestNewValidatesV4(t *testing.T) {
 		"interval < 0":  {Options{Renditions: []Rendition{encode240}, KeyframeInterval: -1}, `keyframe interval -1 ticks is not 1 to 10 s`},
 		"deinterlace":   {Options{Renditions: []Rendition{encode240}, Deinterlace: "yadif"}, `deinterlace is not auto, tff, bff or progressive`},
 		"nvenc preset":  {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Encoder, x.Preset = media.CodecH265, EncoderNVENC, "veryfast" })}}}, `rendition "a": nvenc preset "veryfast" is not p1 to p7`},
+		"av1 bitrate":   {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.BitrateKbps = media.CodecAV1, 100001 })}}}, `rendition "a": bitrate 100001 kbps is above 100000, the av1 maximum`},
 		"av1 nvenc b 1": {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Encoder, x.BFrames = media.CodecAV1, EncoderNVENC, 1 })}}}, `rendition "a": bframes 1: av1 main takes no B-frames`},
 	} {
 		c.opt.Binary = "x"
@@ -2905,6 +2906,7 @@ func TestNewValidatesV4(t *testing.T) {
 		"both, each mode": {Renditions: []Rendition{{Name: "a", Video: Video{Width: 320, Height: 240, Resize: "fit", BitrateKbps: 600}}}},
 		"h265 main10":     {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecH265, Encoder: EncoderX265, Profile: "main10", Level: "4.1", Height: 64, BitrateKbps: 600}}}},
 		"av1 nvenc":       {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecAV1, Encoder: EncoderNVENC, Preset: "p5", BFrames: -1, Height: 240, BitrateKbps: 600}}}},
+		"av1 at its max":  {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100000}}}},
 		"svtav1":          {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecAV1, Encoder: EncoderSVTAV1, Height: 240, BitrateKbps: 600}}}},
 		"named h264":      {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecH264, Profile: "baseline", BFrames: -1, Height: 240, BitrateKbps: 600}}}},
 		"framerate":       {Renditions: []Rendition{{Name: "a", Video: Video{FPSNum: 30000, FPSDen: 1001, Height: 240, BitrateKbps: 600}}}},

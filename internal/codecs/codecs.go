@@ -1,7 +1,8 @@
 // Package codecs is the one table of the video codecs a rendition encodes
 // (D4 of the v2.0.1 rendition amendment): for each codec its name, its
-// encoders and their libav names, presets, profiles, levels, whether it
-// takes B-frames, its minimum side and its bit depth. The stream spec, the
+// encoders and their libav names, presets, profiles, levels and their
+// limits (FitLevel), whether it takes B-frames, its minimum side, its
+// maximum bitrate and its bit depth. The stream spec, the
 // transcoder host and the child read it, so that what the config accepts is
 // what the child opens. It is pure Go, imports only internal/media, and
 // starts no goroutines. Every list it returns is a copy.

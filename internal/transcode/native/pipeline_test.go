@@ -607,13 +607,17 @@ func TestPipelineFrameRateAtCRA(t *testing.T) {
 	assert.Equal(t, [2]int{25, 1}, [2]int{fps.Num(), fps.Den()})
 }
 
+// tallAV1 is a rung height SVT-AV1 refuses when it opens: its pictures are
+// at most 8704 high. resolveRung bounds no height.
+const tallAV1 = 8706
+
 // TestPipelineRungOpenFailure: a rung that fails to open fails the whole
 // pipeline, permanently, with no rung left open.
 func TestPipelineRungOpenFailure(t *testing.T) {
 	src := source(t, "h264_aac.ts")
-	// SVT-AV1 refuses a target above 100000 kbps when it opens, after
-	// rung 0 opened.
-	p := newPipeline(t, []Rung{{Height: 120, BitrateKbps: 150}, {Height: 120, BitrateKbps: 200000, Codec: media.CodecAV1}}, &Audio{})
+	// SVT-AV1 refuses a picture higher than 8704 when it opens, after rung
+	// 0 opened. (The API's heights stop at 4320.)
+	p := newPipeline(t, []Rung{{Height: 120, BitrateKbps: 150}, {Height: tallAV1, BitrateKbps: 150, Codec: media.CodecAV1}}, &Audio{})
 	var (
 		first error
 		n     int
@@ -848,5 +852,21 @@ func TestResolveRungV4(t *testing.T) {
 				Preset: w.preset, Encoder: w.enc, Codec: w.codec, Profile: w.profile, Level: w.level,
 			}, r)
 		})
+	}
+}
+
+// TestResolveRungMaxBitrate: an AV1 rung above codecs.MaxBitrateKbps is
+// refused, as SVT-AV1 would refuse it at every open; at the maximum, and
+// for the other codecs above it, it is accepted.
+func TestResolveRungMaxBitrate(t *testing.T) {
+	_, err := resolveRung(Rung{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100001})
+	require.EqualError(t, err, "bitrate 100001 kbps is above 100000, the av1 maximum")
+	for _, r := range []Rung{
+		{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100000},
+		{Codec: media.CodecH264, Height: 240, BitrateKbps: 200000},
+		{Codec: media.CodecH265, Height: 240, BitrateKbps: 200000},
+	} {
+		_, err := resolveRung(r)
+		require.NoError(t, err, "%s", r.Codec)
 	}
 }
