@@ -14,6 +14,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
 // The encoders a Rung can name beside EncoderX265 and EncoderSVTAV1.
@@ -25,9 +26,14 @@ const (
 const (
 	// defaultNVENCPreset is the NVENC preset of a rung that names none.
 	defaultNVENCPreset = "p4"
-	// nvencGOP is the NVENC keyframe interval, long enough that the
-	// source's keys force every IDR, like x264Params' keyint.
-	nvencGOP = 600
+	// defaultGOP is every encoder's own keyframe interval, in pictures,
+	// without one from the host: long enough that the source's keys force
+	// every IDR.
+	defaultGOP = 600
+	// minGOP is the least of them. NVENC refuses to open with one shorter
+	// than a B-frame run and its reference: a rung of 1 fps keyed every
+	// second would fall back to software.
+	minGOP = maxBFrames + 1
 	// probeWidth, probeHeight and probeFPS are the encoders the NVENC
 	// probes open; probeWidth × probeHeight is also the picture ProbeFont draws.
 	probeWidth, probeHeight, probeFPS = 256, 144, 25
@@ -124,7 +130,9 @@ func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 		capped   uint64
 	)
 	for i, r := range v.rungs {
-		e, nvErr, err := openRung(i, r, fr, v.fps, &v.caches[i])
+		fps := rungRate(r, v.fps)
+		r.gop = ownGOP(v.keyTicks, fps)
+		e, nvErr, err := openRung(i, r, fr, fps, &v.caches[i])
 		if err != nil {
 			for _, o := range encs {
 				o.release()
@@ -140,6 +148,7 @@ func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 				firstErr = nvErr
 			}
 		}
+		e.gate = picture.NewRateGate(r.FPSNum, r.FPSDen, frameTicks(v.fps))
 		if e.capped {
 			capped++
 		}
@@ -156,6 +165,40 @@ func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 		slog.Warn("transcode: nvenc open failed, using "+strings.Join(libs, ", "), "rungs", fellBack, "err", firstErr)
 	}
 	return nil
+}
+
+// rungRate is the framerate rung r is encoded at: its own, or the source's,
+// src, when it names none or a higher one, since no picture is repeated.
+func rungRate(r Rung, src astiav.Rational) astiav.Rational {
+	if r.FPSNum == 0 || int64(r.FPSNum)*int64(src.Den()) >= int64(src.Num())*int64(r.FPSDen) {
+		return src
+	}
+	return astiav.NewRational(r.FPSNum, r.FPSDen)
+}
+
+// frameTicks is the duration of a frame at fps, in 90 kHz ticks.
+func frameTicks(fps astiav.Rational) int64 {
+	return media.ClockRate * int64(fps.Den()) / int64(fps.Num())
+}
+
+// ownGOP is the keyframe interval, in pictures, an encoder at fps keeps of
+// its own when the host keys every keyTicks: twice as long, so that it
+// never adds a key between two forced ones, and at least minGOP. Without a
+// host interval it is defaultGOP.
+func ownGOP(keyTicks int64, fps astiav.Rational) int {
+	if keyTicks <= 0 {
+		return defaultGOP
+	}
+	second := media.ClockRate * int64(fps.Den())
+	return max(int(2*((keyTicks*int64(fps.Num())+second-1)/second)), minGOP)
+}
+
+// keyint is the encoder's own keyframe interval, in pictures.
+func (r Rung) keyint() int {
+	if r.gop > 0 {
+		return r.gop
+	}
+	return defaultGOP
 }
 
 // openRung opens the rung's encoder at the size its shape gives the
@@ -359,7 +402,7 @@ func openNVENCAt(idx int, r Rung, w int, sar, fps astiav.Rational) (*astiav.Code
 	if err != nil {
 		return nil, nil, err
 	}
-	cc.SetGopSize(nvencGOP)
+	cc.SetGopSize(r.keyint())
 	opts := nvencOptions(r)
 	if nvencGPU != -1 {
 		opts = append(opts, [2]string{"gpu", strconv.Itoa(nvencGPU)})

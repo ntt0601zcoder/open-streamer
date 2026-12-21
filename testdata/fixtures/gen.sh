@@ -26,6 +26,8 @@ $F $(v 640x360) -t 2 $X264 -an $BX h264_640.ts
 $F $(v 640x360) $(a 48000) -t 6 $X264 -c:a aac -ac 2 -b:a 64k $BX h264_aac_640.ts
 # Anamorphic PAL 16:9: 720x576 storage, SAR 64:45 (DAR 16:9), 25 fps.
 $F $(v 720x576) $(a 48000) -t 4 $X264 -vf setsar=64/45 -c:a aac -ac 2 -b:a 64k $BX h264_aac_sar.ts
+# 50 fps, 1 s GOPs: a rendition at 25 fps keeps every other picture.
+$F -f lavfi -i testsrc2=size=320x240:rate=50 $(a 48000) -t 4 -c:v libx264 -profile:v main -bf 2 -g 50 -keyint_min 50 -sc_threshold 0 -c:a aac -ac 2 -b:a 64k $BX h264_aac_50fps.ts
 $F $(v 320x240) $(a 48000) -t 2 $X264 -c:a mp2 $BX h264_mp2.ts
 cat h264_aac.ts h264_aac.ts > h264_aac_loop.ts
 cat h264_aac.ts h264_640.ts > h264_aac_then_640.ts

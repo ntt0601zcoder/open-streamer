@@ -510,6 +510,28 @@ func TestNVENCDeviceHEVC(t *testing.T) {
 	}
 }
 
+// TestNVENCDeviceKeyint (opt-in): with a keyframe interval, NVENC rungs key
+// where the host forces them, at any rate, and otherwise only at twice the
+// interval, as the software encoders do. The rungs have the most B-frames
+// the GPU encodes, so that the shortest interval holds a run of them.
+func TestNVENCDeviceKeyint(t *testing.T) {
+	maxB264, maxB := deviceMaxB(t, codecs.H264), deviceMaxB(t, codecs.H265)
+	logTo(t)
+	rungs := []Rung{
+		{Height: 240, BitrateKbps: 400, Encoder: EncoderNVENC, NoFallback: true, Codec: media.CodecH264, BFrames: maxB264},
+		{Height: 240, BitrateKbps: 400, Encoder: EncoderNVENC, NoFallback: true, Codec: media.CodecH265, BFrames: -1},
+	}
+	if maxB > 0 {
+		rungs[1].BFrames = maxB
+	}
+	for _, r := range rungs {
+		t.Run(codecs.Name(r.Codec), func(t *testing.T) {
+			requireOwnKeys(t, []Rung{r})
+			requireOnlyForced(t, []Rung{r})
+		})
+	}
+}
+
 // TestNVENCDeviceHEVCSmall (opt-in): a side raised to H.265's minimum may
 // still be below the GPU's own, which only its open tells. An H.265 rung
 // clamped to 64×64 then falls back to libx265 (a GTX 1650's hevc_nvenc

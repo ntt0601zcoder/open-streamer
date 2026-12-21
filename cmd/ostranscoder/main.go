@@ -345,7 +345,7 @@ func configure(r *wire.Reader, w *wire.Writer) (*child, error) {
 			Height: r.Height, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
 			BFrames: r.BFrames, Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
 			Codec: r.Codec, Profile: r.Profile, Level: r.Level,
-			Width: r.Width, Resize: r.Resize,
+			Width: r.Width, Resize: r.Resize, FPSNum: r.FPSNum, FPSDen: r.FPSDen,
 		}
 	}
 	var audio *native.Audio
@@ -353,7 +353,8 @@ func configure(r *wire.Reader, w *wire.Writer) (*child, error) {
 		audio = &native.Audio{BitrateKbps: a.BitrateKbps, SampleRate: a.SampleRate, Channels: a.Channels}
 	}
 	p, err := native.NewWith(native.Config{
-		Rungs: rungs, Audio: audio, Watermark: cfg.Watermark, Thumbnail: cfg.Thumbnail,
+		Rungs: rungs, Audio: audio, KeyframeTicks: cfg.KeyframeTicks,
+		Watermark: cfg.Watermark, Thumbnail: cfg.Thumbnail,
 	})
 	dropFont(cfg.Watermark)
 	if err != nil {
@@ -381,20 +382,11 @@ func (e *configError) Error() string { return e.msg }
 const notYet = "is not implemented by this transcoder yet"
 
 // unimplemented returns a *configError for the first field of cfg this
-// child does not implement yet, or nil. The framerate and keyframe_ticks go
-// with Task 16b, and deinterlace with 17. No message quotes a string the
-// operator wrote.
+// child does not implement yet, or nil. Only deinterlace is left, and goes
+// with Task 17. No message quotes a string the operator wrote.
 func unimplemented(cfg wire.Configure) error {
-	for i, r := range cfg.Rungs {
-		if r.FPSNum != 0 || r.FPSDen != 0 {
-			return &configError{rung: i, msg: fmt.Sprintf("rung %d: a framerate %s", i, notYet)}
-		}
-	}
-	switch {
-	case cfg.Deinterlace != picture.DeinterlaceOff:
+	if cfg.Deinterlace != picture.DeinterlaceOff {
 		return &configError{rung: errorRung, msg: "deinterlacing " + notYet}
-	case cfg.KeyframeTicks != 0:
-		return &configError{rung: errorRung, msg: "a keyframe interval " + notYet}
 	}
 	return nil
 }
@@ -445,7 +437,7 @@ func (c *child) handle(res readResult) (stop bool, err error) {
 	switch m := res.m.(type) {
 	case wire.Frame:
 		c.in++
-		return false, c.call(func() ([]native.Output, error) { return c.p.Push(m.F) })
+		return false, c.call(func() ([]native.Output, error) { return c.p.PushKeyed(m.F, m.ForceKey) })
 	case wire.Discontinuity:
 		return false, c.call(c.p.Discontinuity)
 	case wire.SetWatermark:

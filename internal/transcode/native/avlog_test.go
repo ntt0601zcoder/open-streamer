@@ -4,6 +4,7 @@ package native
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -112,12 +113,13 @@ func TestLogCallbackFormat(t *testing.T) {
 // its own line, not a decoder's warning logged during it.
 func TestCaptureByContext(t *testing.T) {
 	logTo(t)
+	params := fmt.Sprintf(x265Params, defaultGOP)
 	dec := astiav.AllocCodecContext(astiav.FindDecoder(astiav.CodecIDH264))
 	require.NotNil(t, dec)
 	defer dec.Free()
 
 	good, codec := x265Context(t)
-	lines, err := captureOpen(good, func() error { return x265Open(good, codec, x265Params) })
+	lines, err := captureOpen(good, func() error { return x265Open(good, codec, params) })
 	require.NoError(t, err)
 	for _, l := range lines {
 		assert.False(t, optionRefused(l), l)
@@ -126,7 +128,7 @@ func TestCaptureByContext(t *testing.T) {
 	bad, codec := x265Context(t)
 	lines, err = captureOpen(bad, func() error {
 		astiav.Log(dec, astiav.LogLevelWarning, "%s", "a decoder warning\n")
-		return x265Open(bad, codec, x265Params+":bogus=1")
+		return x265Open(bad, codec, params+":bogus=1")
 	})
 	require.NoError(t, err, "libx265 only warns")
 	assert.Contains(t, lines, "Unknown option: bogus.")
