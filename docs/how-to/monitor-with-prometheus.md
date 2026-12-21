@@ -117,6 +117,38 @@ The rules read these metrics:
 A stream that is disabled has no `openstreamer_stream_up` series, so `StreamHasNoInput` stays silent for it.
 Read every counter through `rate()` or `increase()`: some of a stream's counters start again when the stream is rebuilt.
 
+### Watch the inputs of a stream
+
+These queries follow the media of each input, track and rendition. They are the numbers that [the stream's status](read-stream-statistics.md) shows, kept over time:
+
+| Query | What it shows |
+|---|---|
+| `rate(openstreamer_stream_input_bytes_total[1m]) * 8 / 1000` | The bitrate of each input, in kilobits a second. |
+| `rate(openstreamer_track_bytes_total[1m]) * 8 / 1000` | The bitrate of each track. `hub` is `source`, or the label of a rendition. |
+| `rate(openstreamer_track_frames_total{kind="video"}[1m])` | The frame rate of each video track. |
+| `rate(openstreamer_stream_input_packets_lost_total[5m])` | The packets each SRT or RTSP input loses in a second. |
+
+Add these rules to the group above to hear of an input that loses packets, and of viewers that a playback policy refuses:
+
+```yaml other
+      - alert: InputLosesPackets
+        expr: rate(openstreamer_stream_input_packets_lost_total[5m]) > 1
+        for: 5m
+        annotations:
+          summary: "Input {{ $labels.input }} of stream {{ $labels.stream }} loses packets"
+      - alert: PolicyRefusesManyViewers
+        expr: sum by (policy, reason) (rate(openstreamer_policy_refused_total[5m])) > 1
+        for: 10m
+        annotations:
+          summary: "The playback policy {{ $labels.policy }} refuses viewers: {{ $labels.reason }}"
+      - alert: PolicyHasNoCountryDatabase
+        expr: sum(increase(openstreamer_policy_refused_total{reason="geoip_unavailable"}[5m])) > 0
+        annotations:
+          summary: "Country rules refuse every viewer: the server has no GeoIP database"
+```
+
+A player that retries after a refusal counts each time, so a single one can raise the second alert.
+
 ## Check it worked
 
 Ask the server for its metrics as Prometheus does:
@@ -164,6 +196,7 @@ A stream that is disabled has no series of its own. A stream that is not disable
 ## See also
 
 - [Metrics](../reference/metrics.md) lists every metric, its labels and when its series exist.
+- [Read stream statistics](read-stream-statistics.md) reads the same numbers from the API.
 - [Read the logs](read-the-logs.md) covers the other half of watching a server.
 - [Manage users](manage-users.md) covers the roles and the password hashes.
 - [Enable TLS](enable-tls.md) sets up `server.api.tls_listen`.

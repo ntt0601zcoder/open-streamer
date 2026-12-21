@@ -97,6 +97,7 @@ type apOpt struct {
 	debug      bool   // log at the debug level
 	dvr        bool   // a dvr section
 	hooks      string // a webhooks section (hookHooks)
+	policies   string // the policies section's entries ("" leaves it out)
 }
 
 // ap is a running server of a scenario.
@@ -149,6 +150,9 @@ func apStart(t *testing.T, o apOpt) *ap {
 	if o.dvr {
 		a.dvrDir = filepath.Join(dir, "dvr")
 		text += "\n# The recordings.\ndvr:\n  dir: " + strconv.Quote(a.dvrDir) + "\n"
+	}
+	if o.policies != "" {
+		text += "\n# The playback policies.\npolicies:\n" + o.policies
 	}
 	if o.templates != "" {
 		text += "\n# The templates.\ntemplates:\n" + o.templates
