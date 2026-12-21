@@ -502,6 +502,52 @@ func TestExampleCommentedSessions(t *testing.T) {
 	assert.Equal(t, "/var/lib/openstreamer/geoip/country.mmdb", ses.GeoIPDB)
 }
 
+// examplePolicySecret is the placeholder secret of the example's commented
+// playback policy, refused as such by the policies' check.
+const examplePolicySecret = "replace-with-a-policy-secret-from-openssl-rand-hex-32"
+
+// TestExampleCommentedPolicies uncomments the example's policies block and
+// parses it, so that it keeps up with the section's rules: the placeholder
+// secret is refused and masked, the block parses with a real one, and cam1's
+// commented playback_policy names one of its policies.
+func TestExampleCommentedPolicies(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	masked, err := config.Mask(b)
+	require.NoError(t, err)
+	assert.NotContains(t, string(masked), examplePolicySecret, "the masked example shows the policy's placeholder")
+
+	const start = "# policies:\n"
+	i := strings.Index(text, start)
+	require.GreaterOrEqual(t, i, 0, "the example has no commented policies block")
+	end := strings.Index(text[i:], "\n\n")
+	require.Positive(t, end, "the policies block ends with a blank line")
+	block := strings.Split(text[i:i+end], "\n")
+	for n, line := range block {
+		rest, ok := strings.CutPrefix(line, "# ")
+		require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+		block[n] = rest
+	}
+	const line = "    # playback_policy: members\n"
+	require.Equal(t, 1, strings.Count(text, line), "cam1's commented playback_policy")
+	text = text[:i] + strings.Join(block, "\n") + text[i+end:]
+	text = strings.Replace(text, line, "    playback_policy: members\n", 1)
+	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
+	text = strings.ReplaceAll(text, "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password", hash)
+	_, err = config.Parse([]byte(text), config.Options{RequiredIterations: 1000})
+	require.Error(t, err, "the placeholder secret is refused")
+	assert.Contains(t, err.Error(), "token_secret")
+
+	p, err := config.Parse([]byte(strings.ReplaceAll(text, examplePolicySecret, strings.Repeat("k", 32))), config.Options{RequiredIterations: 1000})
+	require.NoError(t, err)
+	require.Len(t, p.Doc.Policies, 2)
+	assert.Equal(t, "members", p.Doc.Policies[0].Code)
+	assert.True(t, p.Doc.Policies[0].RequireToken)
+	require.NotNil(t, p.Doc.Streams[0].PlaybackPolicy)
+	assert.Equal(t, "members", *p.Doc.Streams[0].PlaybackPolicy)
+}
+
 // TestExampleCommentedInputs uncomments the three commented inputs under
 // cam1's inputs and parses them, so that they keep up with the spec.
 func TestExampleCommentedInputs(t *testing.T) {

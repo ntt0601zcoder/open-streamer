@@ -151,6 +151,7 @@ The token goes in the query of the address the player opens, as the key `token`:
 
 `play_auth` needs `sessions.token_secret`. It does not cover a push, or a `copy://` input of another stream.
 [Require play tokens](../how-to/require-play-tokens.md) turns it on and mints tokens.
+A stream's [playback policy](../how-to/restrict-playback-with-policies.md) can ask for a token too, in the same place, and restrict its viewers by address, country, user agent and website.
 
 ## Recordings
 

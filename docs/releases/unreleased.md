@@ -10,12 +10,28 @@ The pull request that bumps the version renames this page after the release's ta
 
 ## Highlights
 
-None yet.
+- **Switch inputs by hand.** An editor makes any input of a running stream the active one, and it stays pinned until it fails. The switch keeps the transcoder and the players. [Switch inputs by hand](../how-to/switch-inputs-by-hand.md) shows how.
+- **Live statistics for every stream.** The status shows what each input delivers and loses, the bitrate, picture and frame rate of each track, and how each rendition keeps up. [Read stream statistics](../how-to/read-stream-statistics.md) explains the numbers.
+- **Playback policies.** A named policy admits viewers by address, country, user agent, website or token, on every output. An edit of it reaches the viewers within about a second and restarts nothing. [Restrict playback with policies](../how-to/restrict-playback-with-policies.md) writes one.
 
 ## Changes
 
 ### Added
 
+#### Inputs and statistics
+
+- [`POST /api/v1/streams/{name}/inputs/{index}/activate`](../reference/api.md#post-api-v1-streams-name-inputs-index-activate), for editors: it switches a running stream to an input and pins it. The pin clears when the input fails, once input 0 is active, and at a rebuild or a restart.
+- The stream status, `GET /api/v1/status` and [`GET /api/v1/streams/{name}/status`](../reference/api.md#get-api-v1-streams-name-status), gains these fields:
+  - `pinned_input`: the input that a manual switch pinned, or `-1`.
+  - `input_stats`: the `state`, `bitrate_kbps`, last `errors` and `packet_loss` of each input.
+  - `bitrate_kbps` for each entry of `tracks`, with `width`, `height` and `fps` for video, and `channels` and `sample_rate` for audio.
+  - `renditions`: the measured bitrate, `fps`, `speed`, `restarts` and tracks of each rendition.
+- The event [`input.switched`](../reference/events.md#input-events) gains `reason`: `failover`, `failback`, `manual` or `edit`.
+- The [metrics](../reference/metrics.md#streams) `openstreamer_stream_input_bytes_total`, `openstreamer_stream_input_frames_total`, `openstreamer_stream_input_packets_lost_total` and `openstreamer_stream_input_packets_received_total` for each input, and `openstreamer_track_bytes_total` and `openstreamer_track_frames_total` for each track of the source and of each rendition.
+
+#### Playback policies
+
+- [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db) names a MaxMind country database for the country rules of policies. A reload reads a file that changed.
 - Playback policies: the config's new `policies` section holds named rules on addresses, countries, user agents, referring sites and tokens. A stream or a template names one in its new `playback_policy` key, which a stream inherits from its template as the other units. See [`policies`](../reference/config.md#policies) and [`streams.playback_policy`](../reference/config.md#streams.playback_policy).
 - The policy routes: [`GET /api/v1/policies`](../reference/api.md#get-api-v1-policies), and `GET`, `PUT` and `DELETE` of [`/api/v1/policies/{code}`](../reference/api.md#put-api-v1-policies-code). A response shows a policy's `token_secret` as `xxxxx`, and a `PUT` that sends `xxxxx` back keeps the stored secret. A policy that a stream or a template names is refused removal with `409 policy_in_use`.
 - [`openstreamer sign-token -policy CODE`](../reference/cli.md#openstreamer-sign-token) signs a policy's play token with the policy's own `token_secret`, in the token format of Open Streamer v1, so v1's external minters keep working.
@@ -25,4 +41,9 @@ None yet.
 
 ## Upgrade guide
 
-Nothing to do yet.
+There is nothing to do. A stream without `playback_policy` behaves as in v2.0.0, and so does every config file of v2.0.0.
+
+- A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
+- A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
+- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign with the policy's secret keep working.
+- The server has one new dependency, `github.com/oschwald/maxminddb-golang/v2`, under the ISC licence. It ships no country database.

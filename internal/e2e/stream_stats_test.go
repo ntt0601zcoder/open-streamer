@@ -3,10 +3,12 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -81,7 +83,16 @@ func TestStreamStatsLive(t *testing.T) {
 	viewer.started(t)
 	time.Sleep(6 * time.Second)
 
-	st := m.status(t, "cam")
+	// The frame rate is an average over seconds: a stall of a loaded host
+	// shows in it for a while.
+	var st stream.Status
+	pollUntil(t, serverWait, func() bool {
+		st = m.status(t, "cam")
+		return slices.ContainsFunc(st.Tracks, func(tr stream.Track) bool {
+			return tr.Kind == "video" && math.Abs(tr.FPS-videoRate) <= 1
+		})
+	}, "the video track's fps is 25; the last status has %+v", &st.Tracks)
+	t.Logf("the feed is %.0f kb/s: input_stats %+v, tracks %+v", want, st.InputStats, st.Tracks)
 	require.Len(t, st.InputStats, 1)
 	in := st.InputStats[0]
 	assert.Equal(t, "active", in.State)
@@ -93,7 +104,6 @@ func TestStreamStatsLive(t *testing.T) {
 		assert.Positive(t, tr.BitrateKbps, tr.Kind)
 		if tr.Kind == "video" {
 			assert.Equal(t, []int{640, 360}, []int{tr.Width, tr.Height}, "the picture")
-			assert.InDelta(t, videoRate, tr.FPS, 1, "fps")
 			continue
 		}
 		assert.Equal(t, []int{2, 48000}, []int{tr.Channels, tr.SampleRate}, "the audio")

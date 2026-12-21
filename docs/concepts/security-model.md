@@ -80,6 +80,7 @@ Every secret the server uses is stored in clear in the one config file, because 
 - the values of the headers of an input or a webhook;
 - the passphrase of a stream's SRT output;
 - the key that signs play and publish tokens, `sessions.token_secret`;
+- the key that signs a playback policy's own tokens, its `token_secret`;
 - the key that signs webhooks.
 
 On Unix the server refuses a config file on which its group or others have any permission, and writes the file with mode 0600.
@@ -103,6 +104,7 @@ The mask stands only for the secret it was shown for:
 
 - A masked URL keeps its secret only while it is the same URL, of the same stream, apart from the secret.
 - A masked header value keeps its secret only while its input or webhook has the same URL.
+- A playback policy's masked signing key keeps its secret only for the policy of the same `code`.
 - A webhook's masked signing key keeps its secret only while the webhook's URL keeps its scheme, host and port.
 
 So an editor cannot point a secret at a host of their own without typing the secret again.
@@ -152,6 +154,30 @@ The one way to revoke tokens is a new `token_secret`, which ends every token at 
 
 A wrong guess of a token costs one HMAC, and the signature is 256 bits, so no limit applies to failed tokens.
 
+### Playback policies
+
+A playback policy decides who may play the streams that name it, on every output and for the recordings.
+It judges the client's address and country, its user agent and `Referer`, and a token. [Restrict playback with policies](../how-to/restrict-playback-with-policies.md) writes one.
+
+How much a rule protects depends on who controls what it reads:
+
+- **The address** comes from the connection, or from `X-Forwarded-For` for a peer in `sessions.trusted_proxies`. Many viewers can share one address, and a viewer can change its own through a VPN.
+- **The country** is a guess from the address, as good as the database.
+- **The user agent and the `Referer`** are text that the client writes. Any client can send any value, so these rules stop only the honest ones.
+- **A token** is the only rule that proves something: whoever signed it holds the secret.
+
+A policy fails closed.
+A stream whose policy is not in force refuses every viewer, and so does a country rule, a deny list included, while the server has no country database.
+
+A policy with a `token_secret` has tokens of its own, in the format of Open Streamer v1.
+They hold only an expiry and a signature: HMAC-SHA-256 over the stream's name and the expiry.
+They are bearer credentials as a server token is, with two differences: each stays valid for 60 seconds past its expiry, and it counts only on the streams of that policy.
+A policy token never satisfies `play_auth`.
+Whoever holds the secret signs tokens for any stream under the policy, so a backend needs that secret alone and never `sessions.token_secret`.
+
+An edit of a policy reaches the open sessions within about a second, except the rules on the user agent and the `Referer`.
+The server judges those two when a session opens, and never stores or logs them.
+
 ### Who mints them
 
 An editor and a user of the `token` role mint play tokens through the API.
@@ -167,7 +193,7 @@ So it reaches whatever sees that URL: the player's history, the access log of a 
 The server itself never writes a token down:
 
 - It masks the token of every URL it logs or shows.
-- It does not log a refusal.
+- It does not log a refusal. The opt-in event `session.refused` reports one, with the client's address and the reason, and never the token, the user agent or the `Referer`.
 - The answer of the mint route, which holds the token, is sent with `Cache-Control: no-store`.
 - An HLS playlist or a DASH manifest that carries a viewer's token goes to that request only, with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
@@ -180,7 +206,7 @@ RTMP answers both alike.
 The server keeps a record of each play session in memory: the stream, the output, and the player's remote address.
 That address is personal data, and every API user who can read, the viewer role included, can list the sessions.
 The server forgets the records at a restart.
-The events `session.started` and `session.ended` reach only a webhook that asks for them.
+The events `session.started`, `session.ended` and `session.refused` reach only a webhook or an event feed that asks for them.
 
 `sessions.trusted_proxies` makes the server believe the `X-Forwarded-For` header of the peers it lists.
 A client that connects from an address inside an entry chooses the address it is recorded, counted, kicked and refused under.
