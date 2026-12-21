@@ -192,6 +192,17 @@ case_dir component-no-text
 edit notices/gamma/THIRD-PARTY '/licence of delta/d'
 check
 want component-no-text 1 '' 'ffmpeg-notices: THIRD-PARTY of gamma lacks third_party/delta'
+# The text under a header that SOURCE does not list (a component dropped
+# from it) is not the text of the component before.
+case_dir component-stale-next
+edit notices/gamma/THIRD-PARTY 's/.*licence of delta.*/=== crate:old@1.0.0 crates.io MIT\nThe text of old./'
+check
+want component-stale-next 1 '' 'ffmpeg-notices: THIRD-PARTY of gamma lacks third_party/delta'
+# A line of a licence that only starts as a header does is its text.
+case_dir component-odd-text
+edit notices/gamma/THIRD-PARTY 's/.*licence of delta.*/=== LICENCE ===/'
+check
+want component-odd-text 0 '' ''
 case_dir no-third-party
 rm "$C/notices/gamma/THIRD-PARTY"
 check
@@ -234,6 +245,28 @@ sed 's/epsilon@1.2.3 /epsilon@1.2.30 /' "$C/notices/gamma/SOURCE" | grep epsilon
 sed 's/epsilon@1.2.3 /epsilon@1.2.30 /' "$C/notices/gamma/THIRD-PARTY" >"$C/notices/beta/THIRD-PARTY"
 run check arm64 "$C/prefix/linuxarm64" "$C/notices"
 want rust-other 1 '' 'ffmpeg-notices: the crate epsilon 1.2.30 of the linuxarm64 archive is a component of no entry in linuxarm64.list'
+# A grep that cannot search (one without -P, a limit of PCRE) is no "none
+# found". The stub fails the search with one option, and is grep otherwise.
+for o in P E; do
+	case_dir "rust-unread-$o"
+	rust
+	mkdir "$C/bin"
+	cat >"$C/bin/grep" <<STUB
+#!/bin/sh
+for a in "\$@"; do
+	case \$a in
+	-*$o) echo 'grep: $C: cannot search' >&2; exit 2 ;;
+	esac
+done
+exec $(command -v grep) "\$@"
+STUB
+	chmod +x "$C/bin/grep"
+	got=$PATH
+	PATH=$C/bin:$PATH
+	check
+	PATH=$got
+	want "rust-unread-$o" 1 '' 'ffmpeg-notices: the Rust paths of the linux64 archive cannot be read'
+done
 
 case_dir stray-folder
 cp -R "$C/notices/alpha" "$C/notices/bar"
@@ -478,6 +511,12 @@ recipe
 echo 'ffbuild_enabled() { no_such_helper; }' >"$C/recipe/scripts.d/60-x.sh"
 run derive --recipe "$C/recipe" amd64
 want derive-broken-enabled 1 '' "$NOSRC
+ffmpeg-notices: the recipe script of x cannot be evaluated"
+# The same behind a "return -1", which is what a disabled one does: only
+# stderr tells them apart.
+echo 'ffbuild_enabled() { no_such_helper || return -1; return 0; }' >"$C/recipe/scripts.d/60-x.sh"
+run derive --recipe "$C/recipe" amd64
+want derive-broken-condition 1 '' "$NOSRC
 ffmpeg-notices: the recipe script of x cannot be evaluated"
 echo 'if then' >"$C/recipe/scripts.d/60-x.sh"
 run derive --recipe "$C/recipe" amd64
