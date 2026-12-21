@@ -210,6 +210,9 @@ type Registry struct {
 	ConnHook func(net.Conn)
 
 	accept acceptFunc // nil means rtmp.Accept
+	// listen binds a listener's socket; nil means net.ListenConfig's. Tests
+	// replace it to hand over a socket that they bound.
+	listen func(ctx context.Context, network, address string) (net.Listener, error)
 
 	// mu guards listeners, seq and every listener's routes and plays. It is
 	// never held while calling a sink or a handler, nor while taking a
@@ -532,7 +535,11 @@ func (r *Registry) attach(key string, cfg rtmp.Config, pol Policy, opt *TLSOptio
 // bind opens the TCP listener for key, an RTMPS one when opt is set; attach
 // starts its accept loop. r.mu is held.
 func (r *Registry) bind(key string, cfg rtmp.Config, pol Policy, opt *TLSOptions) (*listener, error) {
-	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", key)
+	listen := r.listen
+	if listen == nil {
+		listen = new(net.ListenConfig).Listen
+	}
+	ln, err := listen(context.Background(), "tcp", key)
 	if err != nil {
 		return nil, fmt.Errorf("rtmpsrv: listen %s: %w", key, err)
 	}
