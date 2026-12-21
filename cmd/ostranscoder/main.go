@@ -345,6 +345,7 @@ func configure(r *wire.Reader, w *wire.Writer) (*child, error) {
 			Height: r.Height, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
 			BFrames: r.BFrames, Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
 			Codec: r.Codec, Profile: r.Profile, Level: r.Level,
+			Width: r.Width, Resize: r.Resize,
 		}
 	}
 	var audio *native.Audio
@@ -380,23 +381,14 @@ func (e *configError) Error() string { return e.msg }
 const notYet = "is not implemented by this transcoder yet"
 
 // unimplemented returns a *configError for the first field of cfg this
-// child does not implement yet, or nil. Width and resize go with Task 16a,
-// the framerate and keyframe_ticks with 16b, and deinterlace with 17. No
-// message quotes a string the operator wrote.
+// child does not implement yet, or nil. The framerate and keyframe_ticks go
+// with Task 16b, and deinterlace with 17. No message quotes a string the
+// operator wrote.
 func unimplemented(cfg wire.Configure) error {
 	for i, r := range cfg.Rungs {
-		var what string
-		switch {
-		case r.Width != 0:
-			what = "a width"
-		case r.Resize != picture.ResizeAspect:
-			what = "a resize mode"
-		case r.FPSNum != 0 || r.FPSDen != 0:
-			what = "a framerate"
-		default:
-			continue
+		if r.FPSNum != 0 || r.FPSDen != 0 {
+			return &configError{rung: i, msg: fmt.Sprintf("rung %d: a framerate %s", i, notYet)}
 		}
-		return &configError{rung: i, msg: fmt.Sprintf("rung %d: %s %s", i, what, notYet)}
 	}
 	switch {
 	case cfg.Deinterlace != picture.DeinterlaceOff:

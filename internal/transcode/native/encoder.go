@@ -143,6 +143,10 @@ func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 		if e.capped {
 			capped++
 		}
+		if e.shape.geo.Clamped && !v.clamped[i] {
+			v.clamped[i] = true
+			slog.Warn("transcode: " + clampText(i, r, fr, e.shape.geo))
+		}
 		encs = append(encs, e)
 	}
 	v.encs = encs
@@ -154,17 +158,28 @@ func (v *videoPath) openEncoders(fr *astiav.Frame) error {
 	return nil
 }
 
-// openRung opens the rung's encoder. An NVENC rung whose B-frames the GPU
-// does not encode is opened with the most it does, marked capped and logged
-// once for the codec, and does not fall back. One that fails to open is
-// encoded by its codec's software encoder with the rung's height, rates,
-// B-frames and profile and that encoder's default preset; nvErr is then
-// the NVENC failure, and err the software one, if that failed too. With
-// NoFallback, err is instead a *RefusedError and no software encoder is
-// tried.
+// openRung opens the rung's encoder at the size its shape gives the
+// picture fr (shapeOf), with square pixels when the rung has both sides and
+// the source's SAR when it has one. The shape is built at the rung's first
+// picture, in the pixel format the encoder opened with. An NVENC rung whose
+// B-frames the GPU does not encode is opened with the most it does, marked
+// capped and logged once for the codec, and does not fall back. One that
+// fails to open is encoded by its codec's software encoder with the rung's
+// size, rates, B-frames and profile and that encoder's default preset;
+// nvErr is then the NVENC failure, and err the software one, if that failed
+// too. With NoFallback, err is instead a *RefusedError and no software
+// encoder is tried.
 func openRung(idx int, r Rung, fr *astiav.Frame, fps astiav.Rational, cache *media.ConfigCache) (e *rungEncoder, nvErr, err error) {
-	w := evenWidth(fr.Width(), fr.Height(), r.Height)
-	sar := fr.SampleAspectRatio()
+	shape, err := newShaper(r, fr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rung %d: %w", idx, err)
+	}
+	// From here on r is the output's size.
+	r.Width, r.Height = shape.geo.OutW, shape.geo.OutH
+	w, sar := r.Width, fr.SampleAspectRatio()
+	if shape.geo.Square {
+		sar = astiav.NewRational(1, 1)
+	}
 	r.Level = fitLevel(idx, r, w, fps)
 	var (
 		cc     *astiav.CodecContext
@@ -190,9 +205,10 @@ func openRung(idx int, r Rung, fr *astiav.Frame, fps astiav.Rational, cache *med
 			return nil, nvErr, err
 		}
 	}
+	shape.pix = cc.PixelFormat()
 	e = &rungEncoder{
 		idx: idx, codec: r.Codec, cache: cache, cc: cc, pkt: astiav.AllocPacket(),
-		w: w, h: r.Height, pixFmt: cc.PixelFormat(), capped: capped,
+		shape: shape, capped: capped,
 	}
 	openRungs.Add(1)
 	return e, nvErr, nil
