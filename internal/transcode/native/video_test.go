@@ -154,8 +154,9 @@ func TestForcedKeysFromHost(t *testing.T) {
 		// 33 pictures: every other key falls on a picture the rungs at
 		// 25 fps would drop.
 		want, force := everyNth(ofKind(src, media.KindVideo), 33)
-		var rungs []Rung
-		for _, r := range softwareRungs() {
+		software := softwareRungs()
+		rungs := make([]Rung, 0, 2*len(software))
+		for _, r := range software {
 			for _, fps := range []int{50, 25} {
 				r.FPSNum, r.FPSDen = fps, 1
 				rungs = append(rungs, r)
@@ -176,7 +177,7 @@ func TestForcedKeysFromHost(t *testing.T) {
 func long(t *testing.T, n int) []media.Frame {
 	t.Helper()
 	src := ofKind(source(t, "h264_aac.ts"), media.KindVideo)
-	var out []media.Frame
+	out := make([]media.Frame, 0, n*len(src))
 	for i := range n {
 		for _, f := range src {
 			f.PTS += int64(i) * 6 * media.ClockRate
@@ -210,8 +211,9 @@ func requireOwnKeys(t *testing.T, rungs []Rung) {
 // TestKeyintWithInterval: with a keyframe interval, no encoder adds a key of
 // its own before twice the interval of its own pictures.
 func TestKeyintWithInterval(t *testing.T) {
-	var rungs []Rung
-	for _, r := range softwareRungs() {
+	software := softwareRungs()
+	rungs := make([]Rung, 0, 2*len(software))
+	for _, r := range software {
 		rungs = append(rungs, r)
 		r.FPSNum, r.FPSDen = 25, 2
 		rungs = append(rungs, r)
@@ -226,9 +228,10 @@ func requireOnlyForced(t *testing.T, rungs []Rung) {
 	t.Helper()
 	src := long(t, 1)
 	want, force := everyNth(src, 25)
-	var ladder []Rung
+	rates := [][2]int{{0, 0}, {24000, 1001}, {7, 1}, {1, 1}}
+	ladder := make([]Rung, 0, len(rungs)*len(rates))
 	for _, r := range rungs {
-		for _, fps := range [][2]int{{0, 0}, {24000, 1001}, {7, 1}, {1, 1}} {
+		for _, fps := range rates {
 			r.FPSNum, r.FPSDen = fps[0], fps[1]
 			ladder = append(ladder, r)
 		}
