@@ -29,13 +29,17 @@ func init() {
 // without a codec string was counted once in Packager.CodecErrors). With
 // Snapshot.ABR, video tracks of one codec share an AdaptationSet instead
 // (see buildPeriod). With a declared audio language, the sets of the lowest
-// known audio track carry it as lang (R-L3, R-L4). It returns nil when
-// nothing is listed.
+// known audio track carry it as lang (R-L3, R-L4). timeShiftBufferDepth is
+// Window segments of the longest listed duration (longestListed), and
+// suggestedPresentationDelay three of them: at a keyframe interval of 10 s, a
+// delay of three 2 s targets would point a player past the last listed
+// segment, where it stalls. It returns nil when nothing is listed.
 func buildMPD(s Snapshot) []byte {
 	if s.Listed == 0 || s.AST.IsZero() {
 		return nil
 	}
 	target := media.ToDuration(s.Target)
+	longest := media.ToDuration(longestListed(s))
 	now := s.Now
 	m := dash.MPD{
 		Type:                       "dynamic",
@@ -43,8 +47,8 @@ func buildMPD(s Snapshot) []byte {
 		AvailabilityStartTime:      &s.AST,
 		PublishTime:                &now,
 		MinimumUpdatePeriod:        dash.Duration(target),
-		TimeShiftBufferDepth:       dash.Duration(target * time.Duration(s.Window)),
-		SuggestedPresentationDelay: dash.Duration(3 * target),
+		TimeShiftBufferDepth:       dash.Duration(longest * time.Duration(s.Window)),
+		SuggestedPresentationDelay: dash.Duration(3 * longest),
 		MinBufferTime:              dash.Duration(target),
 		UTCTiming: &dash.UTCTiming{
 			SchemeIDURI: dash.UTCTimingDirect,
@@ -64,6 +68,16 @@ func buildMPD(s Snapshot) []byte {
 		return nil
 	}
 	return m.Encode()
+}
+
+// longestListed returns the duration of the longest listed segment, at least
+// the target, in 90 kHz ticks.
+func longestListed(s Snapshot) int64 {
+	d := s.Target
+	for _, seg := range s.Segments[:s.Listed] {
+		d = max(d, seg.Duration)
+	}
+	return d
 }
 
 // audioLabel is the declared audio language and the track that carries it,
