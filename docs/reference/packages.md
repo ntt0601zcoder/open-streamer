@@ -72,7 +72,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 |---|---|
 | `internal/transcode` | The host side of the transcoder: it supervises one `ostranscoder` child per stream, maps epochs, merges the renditions back into hubs, and runs the thumbnailer of a stream with no ladder. |
 | `internal/transcode/wire` | The protocol between the host and the child: length-prefixed protobuf messages, coded by hand with `protowire`. The [wire protocol](wire-protocol.md) page describes it. |
-| `internal/transcode/native` | The child's media pipeline on libavcodec: it decodes once, draws the watermark, scales and encodes the ladder, and re-encodes the audio. It needs cgo and the build tag `libav`. |
+| `internal/transcode/native` | The child's media pipeline on libavcodec: it decodes once, deinterlaces, draws the watermark, scales and encodes the ladder, and re-encodes the audio. It needs cgo and the build tag `libav`. |
 | `internal/transcode/picture` | The watermark and thumbnail settings, and the resize and deinterlace modes, that the host and the child share, in pure Go. |
 | `internal/codecs` | The one table of the video codecs a rendition encodes: H.264, H.265 and AV1, with their encoders, presets, profiles, levels and minimum sizes. The stream spec, the transcoder host and the child read it. |
 

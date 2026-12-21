@@ -25,9 +25,9 @@ type pictureInfo struct {
 	pix  astiav.PixelFormat
 }
 
-// infoOf decodes a rung's frames (H.264 or H.265) and returns what the
-// decoder says of every picture, checking that it is the same for all.
-func infoOf(t *testing.T, frames []media.Frame) pictureInfo {
+// decodeEach decodes frames, of one codec, with libavcodec and gives fn every
+// picture in presentation order, valid until fn returns.
+func decodeEach(t *testing.T, frames []media.Frame, fn func(fr *astiav.Frame)) {
 	t.Helper()
 	require.NotEmpty(t, frames)
 	name, err := videoDecoderName(frames[0].Config.Codec)
@@ -43,10 +43,6 @@ func infoOf(t *testing.T, frames []media.Frame) pictureInfo {
 	defer pkt.free()
 	fr := astiav.AllocFrame()
 	defer fr.Free()
-	var (
-		info pictureInfo
-		n    int
-	)
 	receive := func() {
 		for {
 			err := cc.ReceiveFrame(fr)
@@ -54,23 +50,36 @@ func infoOf(t *testing.T, frames []media.Frame) pictureInfo {
 				return
 			}
 			require.NoError(t, err)
-			sar := fr.SampleAspectRatio()
-			got := pictureInfo{fr.Width(), fr.Height(), [2]int{sar.Num(), sar.Den()}, fr.PixelFormat()}
-			if n > 0 {
-				require.Equal(t, info, got, "picture %d", n)
-			}
-			info = got
-			n++
+			fn(fr)
 			fr.Unref()
 		}
 	}
 	for _, f := range frames {
-		require.NoError(t, pkt.fill(annexB(f), f.PTS, f.DTS))
+		require.NoError(t, pkt.fill(decoderInput(f), f.PTS, f.DTS))
 		require.NoError(t, pkt.send(cc))
 		receive()
 	}
 	require.NoError(t, cc.SendPacket(nil))
 	receive()
+}
+
+// infoOf decodes a rung's frames and returns what the decoder says of every
+// picture, checking that it is the same for all.
+func infoOf(t *testing.T, frames []media.Frame) pictureInfo {
+	t.Helper()
+	var (
+		info pictureInfo
+		n    int
+	)
+	decodeEach(t, frames, func(fr *astiav.Frame) {
+		sar := fr.SampleAspectRatio()
+		got := pictureInfo{fr.Width(), fr.Height(), [2]int{sar.Num(), sar.Den()}, fr.PixelFormat()}
+		if n > 0 {
+			require.Equal(t, info, got, "picture %d", n)
+		}
+		info = got
+		n++
+	})
 	require.Equal(t, len(frames), n, "decoded pictures")
 	return info
 }

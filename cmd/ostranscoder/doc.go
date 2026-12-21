@@ -9,10 +9,10 @@
 // NoFallback: the build then fails, and the fatal Error carries Code
 // ErrorEncoderRefused and the rung. A rung slower than the source leaves
 // pictures out evenly; one faster encodes at the source's rate. The rungs
-// key at the pictures whose Frame sets ForceKey, whatever their rate. A
-// Configure that sets a wire version 4 field this child does not implement
-// yet (a deinterlace mode) is refused with a fatal Error of Code
-// ErrorConfig, before any encoder opens.
+// key at the pictures whose Frame sets ForceKey, whatever their rate. With a
+// deinterlace mode, bwdif deinterlaces each decoded picture once, before the
+// thumbnail, the watermark and the rungs. An AV1 source is decoded with
+// libdav1d.
 //
 // It needs cgo and FFmpeg 8.1 and builds only with the build tag libav
 // (make ostranscoder bundles it with its libraries); without the tag it is a
