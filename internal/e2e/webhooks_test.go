@@ -864,6 +864,7 @@ var hookElsewhere = map[events.Type]string{
 	events.ConfigReloadFailed.Type(): "internal/server TestServerWebhookEvents",
 	events.SessionStarted.Type():     "internal/e2e TestSessionsEvents", // opt-in: no TestWebhooks receiver gets either
 	events.SessionEnded.Type():       "internal/e2e TestSessionsEvents",
+	events.SessionRefused.Type():     "internal/sessions TestSessionRefusedEvent", // opt-in
 	events.RecordingStarted.Type():   "internal/server TestServerDVREvents, internal/stream TestDVREvents",
 	events.RecordingStopped.Type():   "internal/server TestServerDVREvents, internal/stream TestDVREvents",
 	events.RecordingDropped.Type():   "internal/server TestServerDVREvents",

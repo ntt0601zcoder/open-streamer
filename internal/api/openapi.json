@@ -4215,16 +4215,24 @@
           },
           "authorized": {
             "type": "boolean",
-            "description": "The session holds a verified token, whether or not the stream requires one."
+            "description": "The session holds a verified token, a server play token or a token of the stream's playback policy, whether or not the stream requires one."
+          },
+          "token_kind": {
+            "type": "string",
+            "enum": [
+              "server",
+              "policy"
+            ],
+            "description": "Which token verified: server, a play token of sessions.token_secret; policy, a token of the stream's playback policy. Absent without a verified token."
           },
           "token_id": {
             "type": "string",
-            "description": "The id the token carries; absent without one."
+            "description": "The id a server token carries; absent without one, and for a policy token."
           },
           "token_expires_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When the session's token expires; absent without a verified token."
+            "description": "When the session's token expires, a policy token's exp included; absent without a verified token. A session on a policy token ends 60 s after it."
           },
           "started_at": {
             "type": "string",

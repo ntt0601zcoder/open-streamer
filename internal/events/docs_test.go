@@ -275,7 +275,7 @@ func TestDocsListDataFields(t *testing.T) {
 		}
 
 		got := []string{}
-		if slices.Contains(sessionTypes, e.typ) {
+		if slices.Contains(sessionRecordTypes, e.typ) {
 			assert.Empty(t, pairs[e.typ], "%s has its fields in the table below Session events, not in a row with an Event cell", e.typ)
 			for _, sf := range session {
 				if sf.only == "" || sf.only == e.typ {

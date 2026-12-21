@@ -76,13 +76,13 @@ func (s *Service) HTTPWith(w http.ResponseWriter, r *http.Request, t Target, nex
 	if t.Shared {
 		out = HLS // a token refusal of a shared file counts under hls (R-SE7)
 	}
-	a, ok := s.admit(t.Served, out, t.Timeshift, r.URL.RawQuery, remote, r.TLS != nil, !t.Shared)
+	a, ok := s.admit(t.Served, out, t.Timeshift, r.URL.RawQuery, remote, r.TLS != nil, !t.Shared, r.UserAgent(), r.Referer())
 	if !ok {
 		answer(w, http.StatusNotFound, bodyNotFound)
 		return
 	}
 	if a.reason != "" {
-		s.refused(out, a.reason)
+		s.refuse(a, out)
 		answer(w, http.StatusForbidden, bodyForbidden)
 		return
 	}
@@ -107,7 +107,7 @@ func (s *Service) HTTPWith(w http.ResponseWriter, r *http.Request, t Target, nex
 				if !heldHLS {
 					counted = DASH
 				}
-				s.refused(counted, refuseHeld)
+				s.refuse(admission{g: a.g, reason: refuseHeld}, counted)
 				answer(w, http.StatusForbidden, bodyForbidden)
 				return
 			}
