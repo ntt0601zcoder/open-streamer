@@ -71,6 +71,9 @@ type videoPath struct {
 	rungs  []Rung
 	caches []media.ConfigCache // one per rung, kept across builds
 	track  int
+	// clamped holds the rungs whose clamp was logged (clampText): once
+	// each for the pipeline's life.
+	clamped []bool
 
 	// The current build; dec is nil between builds.
 	cfg      *media.TrackConfig
@@ -98,7 +101,10 @@ type videoPath struct {
 }
 
 func newVideoPath(rungs []Rung, st *Stats, wm *watermarker, thumb *thumbnailer) *videoPath {
-	return &videoPath{stats: st, rungs: rungs, caches: make([]media.ConfigCache, len(rungs)), wm: wm, thumb: thumb}
+	return &videoPath{
+		stats: st, rungs: rungs, caches: make([]media.ConfigCache, len(rungs)),
+		clamped: make([]bool, len(rungs)), wm: wm, thumb: thumb,
+	}
 }
 
 // push feeds one frame of the encoded video track.
@@ -390,7 +396,7 @@ func (v *videoPath) release() {
 	v.wm.freeGraph()
 }
 
-// rungEncoder scales decoded pictures to one rung and encodes them with
+// rungEncoder shapes decoded pictures for one rung and encodes them with
 // the rung's encoder, in its codec.
 type rungEncoder struct {
 	idx    int
@@ -398,43 +404,21 @@ type rungEncoder struct {
 	cache  *media.ConfigCache
 	cc     *astiav.CodecContext
 	pkt    *astiav.Packet
-	w, h   int
-	pixFmt astiav.PixelFormat // the encoder's picture format
-	capped bool               // an NVENC rung opened with fewer B-frames than it asked for
-
-	sws    *astiav.SoftwareScaleContext
-	srcW   int
-	srcH   int
-	srcFmt astiav.PixelFormat
+	shape  shaper // to the encoder's size and picture format
+	capped bool   // an NVENC rung opened with fewer B-frames than it asked for
 
 	// cfg comes from the build's first keyframe.
 	cfg *media.TrackConfig
 }
 
-// evenWidth returns the width that keeps the aspect ratio of srcW × srcH at
-// height h, rounded to the nearest even number, at least 2.
-func evenWidth(srcW, srcH, h int) int {
-	w := (srcW*h + srcH) / (2 * srcH) * 2
-	return max(w, 2)
-}
-
-// encode scales one picture and sends it to the encoder, as an IDR when
+// encode shapes one picture and sends it to the encoder, as an IDR when
 // force is set and with no picture type otherwise.
 func (e *rungEncoder) encode(fr *astiav.Frame, pts int64, force bool, epoch uint32, track int) ([]Output, error) {
-	if err := e.ensureScaler(fr); err != nil {
-		return nil, err
+	dst, err := e.shape.apply(fr)
+	if err != nil {
+		return nil, fmt.Errorf("rung %d: %w", e.idx, err)
 	}
-	dst := astiav.AllocFrame()
 	defer dst.Free()
-	dst.SetWidth(e.w)
-	dst.SetHeight(e.h)
-	dst.SetPixelFormat(e.pixFmt)
-	if err := dst.AllocBuffer(0); err != nil {
-		return nil, fmt.Errorf("video scaler: alloc %dx%d: %w", e.w, e.h, err)
-	}
-	if err := e.sws.ScaleFrame(fr, dst); err != nil {
-		return nil, fmt.Errorf("video scaler: scale to %dx%d: %w", e.w, e.h, err)
-	}
 	dst.SetPts(pts)
 	if force {
 		dst.SetPictureType(astiav.PictureTypeI)
@@ -447,26 +431,6 @@ func (e *rungEncoder) encode(fr *astiav.Frame, pts int64, force bool, epoch uint
 		return nil, fmt.Errorf("video encoder: rung %d: send: %w", e.idx, err)
 	}
 	return e.receive(epoch, track)
-}
-
-// ensureScaler (re)creates the scaler for the picture's format, to the
-// rung's size in the encoder's format.
-func (e *rungEncoder) ensureScaler(fr *astiav.Frame) error {
-	w, h, pf := fr.Width(), fr.Height(), fr.PixelFormat()
-	if e.sws != nil && w == e.srcW && h == e.srcH && pf == e.srcFmt {
-		return nil
-	}
-	if e.sws != nil {
-		e.sws.Free()
-		e.sws = nil
-	}
-	sws, err := astiav.CreateSoftwareScaleContext(w, h, pf, e.w, e.h, e.pixFmt,
-		astiav.NewSoftwareScaleContextFlags(astiav.SoftwareScaleContextFlagBicubic))
-	if err != nil {
-		return fmt.Errorf("video scaler: %dx%d %s to %dx%d: %w", w, h, pf, e.w, e.h, err)
-	}
-	e.sws, e.srcW, e.srcH, e.srcFmt = sws, w, h, pf
-	return nil
 }
 
 // flush drains the encoder.
@@ -631,9 +595,7 @@ func (e *rungEncoder) av1Units() (data [][]byte, key bool, err error) {
 }
 
 func (e *rungEncoder) release() {
-	if e.sws != nil {
-		e.sws.Free()
-	}
+	e.shape.free()
 	if e.pkt != nil {
 		e.pkt.Free()
 	}
@@ -641,5 +603,5 @@ func (e *rungEncoder) release() {
 		e.cc.Free()
 		openRungs.Add(-1)
 	}
-	e.sws, e.pkt, e.cc = nil, nil, nil
+	e.pkt, e.cc = nil, nil
 }

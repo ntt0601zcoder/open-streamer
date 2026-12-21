@@ -24,6 +24,8 @@ $F $(v 320x240) -t 2 -c:v libsvtav1 -preset 10 -g 25 -svtav1-params lp=1:scd=0 -
 $F $(v 320x240) $(a 44100) -t 6 $X264 -c:a aac -ac 1 -b:a 64k -output_ts_offset 95440 $BX h264_aacmono_wrap.ts
 $F $(v 640x360) -t 2 $X264 -an $BX h264_640.ts
 $F $(v 640x360) $(a 48000) -t 6 $X264 -c:a aac -ac 2 -b:a 64k $BX h264_aac_640.ts
+# Anamorphic PAL 16:9: 720x576 storage, SAR 64:45 (DAR 16:9), 25 fps.
+$F $(v 720x576) $(a 48000) -t 4 $X264 -vf setsar=64/45 -c:a aac -ac 2 -b:a 64k $BX h264_aac_sar.ts
 $F $(v 320x240) $(a 48000) -t 2 $X264 -c:a mp2 $BX h264_mp2.ts
 cat h264_aac.ts h264_aac.ts > h264_aac_loop.ts
 cat h264_aac.ts h264_640.ts > h264_aac_then_640.ts

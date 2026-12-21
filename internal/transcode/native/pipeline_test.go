@@ -19,6 +19,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/clock"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
@@ -785,8 +786,8 @@ func TestPipelineVideoCorrupt(t *testing.T) {
 }
 
 // TestResolveRungV4: resolveRung checks a rung against internal/codecs and
-// fills its defaults per codec. Height stays required (a width alone comes
-// with the rendition's shape); BFrames 0 is 2 where the codec and profile
+// fills its defaults per codec. A height or a width is required
+// (TestResolveRungWidthOnly); BFrames 0 is 2 where the codec and profile
 // take B-frames and none where they do not, which refuse any; the encoder,
 // preset, profile and level must be the codec's.
 func TestResolveRungV4(t *testing.T) {
@@ -802,7 +803,7 @@ func TestResolveRungV4(t *testing.T) {
 		want want
 		err  string
 	}{
-		{"height 0", Rung{Height: 0}, want{}, "height 0 is not a positive even number"},
+		{"no size", Rung{}, want{}, "no height and no width"},
 		{"h264 defaults", Rung{}, want{media.CodecH264, EncoderX264, "veryfast", "", "", 2, 600}, ""},
 		{"h264 written", Rung{Codec: media.CodecH264}, want{media.CodecH264, EncoderX264, "veryfast", "", "", 2, 600}, ""},
 		{"h264 high", Rung{Profile: "high"}, want{media.CodecH264, EncoderX264, "veryfast", "high", "", 2, 600}, ""},
@@ -834,12 +835,11 @@ func TestResolveRungV4(t *testing.T) {
 		{"av1 nvenc", Rung{Codec: media.CodecAV1, Encoder: "nvenc"}, want{media.CodecAV1, EncoderNVENC, "p4", "", "", 0, 600}, ""},
 		{"av1 nvenc b-frames", Rung{Codec: media.CodecAV1, Encoder: "nvenc", BFrames: 1}, want{}, "b-frames 1: av1 main takes no B-frames"},
 		{"aac", Rung{Codec: media.CodecAAC}, want{}, "codec aac is not h264, h265 or av1"},
-		{"width", Rung{Width: 320}, want{}, "a width, resize mode or framerate is not implemented yet"},
-		{"framerate", Rung{FPSNum: 25, FPSDen: 1}, want{}, "a width, resize mode or framerate is not implemented yet"},
+		{"framerate", Rung{FPSNum: 25, FPSDen: 1}, want{}, "a framerate is not implemented yet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := tc.in
-			if tc.name != "height 0" {
+			if tc.name != "no size" {
 				in.Height = 240
 			}
 			in.BitrateKbps = 600
@@ -871,5 +871,42 @@ func TestResolveRungMaxBitrate(t *testing.T) {
 	} {
 		_, err := resolveRung(r)
 		require.NoError(t, err, "%s", r.Codec)
+	}
+}
+
+// TestResolveRungWidthOnly: a rung needs a height or a width, each even; a
+// resize mode needs both, and both without a mode are padded.
+func TestResolveRungWidthOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		w, h   int
+		resize picture.Resize
+		want   picture.Resize
+		err    string
+	}{
+		{"width only", 640, 0, picture.ResizeAspect, picture.ResizeAspect, ""},
+		{"height only", 0, 360, picture.ResizeAspect, picture.ResizeAspect, ""},
+		{"both", 640, 360, picture.ResizeAspect, picture.ResizePad, ""},
+		{"both, crop", 640, 360, picture.ResizeCrop, picture.ResizeCrop, ""},
+		{"none", 0, 0, picture.ResizeAspect, 0, "no height and no width"},
+		{"odd width", 641, 0, picture.ResizeAspect, 0, "width 641 is not a positive even number"},
+		{"odd width with a height", 641, 360, picture.ResizePad, 0, "width 641 is not a positive even number"},
+		{"negative width", -2, 360, picture.ResizeAspect, 0, "width -2 is not a positive even number"},
+		{"odd height", 640, 361, picture.ResizePad, 0, "height 361 is not a positive even number"},
+		{"negative height", 640, -2, picture.ResizeAspect, 0, "height -2 is not a positive even number"},
+		{"pad without a width", 0, 360, picture.ResizePad, 0, "a resize mode needs a width and a height"},
+		{"fit without a height", 640, 0, picture.ResizeFit, 0, "a resize mode needs a width and a height"},
+		{"unknown mode", 640, 360, picture.ResizeFit + 1, 0, "unknown resize mode 5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := resolveRung(Rung{Width: tc.w, Height: tc.h, Resize: tc.resize, BitrateKbps: 600})
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, [2]int{tc.w, tc.h}, [2]int{r.Width, r.Height})
+			assert.Equal(t, tc.want, r.Resize)
+		})
 	}
 }

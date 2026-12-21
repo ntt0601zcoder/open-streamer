@@ -338,7 +338,7 @@ A plain `go build` prints `dev`.
 
 ## The release scripts
 
-`make test-release` runs the tests of the release scripts, `scripts/release/*.test.sh`.
+`make test-release` runs the tests of the release scripts, `scripts/release/*.test.sh`, and of the licence notices' check, `scripts/ffmpeg-notices.test.sh`.
 `make test` runs them too, in `internal/release`, with the workflows' shape tests.
 
 `lib.sh`, `plan.sh`, `publish.sh`, `fake-gh.sh` and `testlib.sh` under `scripts/release/` are the console repository's, byte for byte.
