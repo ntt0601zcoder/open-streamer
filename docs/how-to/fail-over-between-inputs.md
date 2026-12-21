@@ -61,6 +61,7 @@ The server tries a failed input again by itself: first after half a second, then
 
 **While a backup is active,** the server keeps trying every input above it. Once such an input has delivered for 10 seconds without a stall, it takes over at its next video keyframe.
 So the stream goes back to the main input by itself, 10 seconds or more after the source came back.
+An editor can hold a stream on a backup instead: [Switch inputs by hand](switch-inputs-by-hand.md) pins an input until it fails.
 
 An input that listens, such as a `udp://` input, keeps listening the whole time, whichever input is active.
 
@@ -87,12 +88,14 @@ curl -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status
 | Field | Meaning |
 |---|---|
 | `active_input` | The index of the input in use, counted from 0. It is -1 while no input delivers. |
+| `pinned_input` | The index of the input that an editor pinned, and -1 when none is. |
+| `input_stats` | What each input does and delivers: its state, bitrate, packet loss and last errors. [Read stream statistics](read-stream-statistics.md#read-the-inputs) explains them. |
 | `input_switches` | How many times the active input changed since the stream was last built. |
 | `last_error` | The last failure of the stream. The failure of an input starts with its index, as in `input 0`. |
 
 The server also reports each switch in three other places:
 
-- The events `input.switched` and `input.failed`, which a webhook delivers. [Events](../reference/events.md) lists their fields.
+- The events `input.switched` and `input.failed`, which a webhook delivers. The `reason` of a switch is `failover`, `failback`, `manual` or `edit`. [Events](../reference/events.md) lists their fields.
 - The metrics `openstreamer_stream_active_input` and `openstreamer_stream_input_switches_total`, with the stream as a label. [Metrics](../reference/metrics.md) lists them.
 - The log line `stream: input failed`, at the `warn` level, with the stream, the index of the input and the error.
 
@@ -111,11 +114,13 @@ The server also reports each switch in three other places:
 
 **A switch takes longer than expected.** Look for a long `timeout_sec` on an input above the one that took over: the server waited for it first.
 
-**The stream never goes back to the main input.** The main input must deliver for 10 seconds without a gap of 4 seconds. Read `last_error` in the status for the failure of input 0.
+**The stream never goes back to the main input.** The main input must deliver for 10 seconds without a gap of 4 seconds. Read `input_stats` in the status for the state and the errors of input 0.
+When `pinned_input` names a backup, an editor pinned it: activate input 0 to make the stream automatic again.
 
 ## See also
 
 - [Inputs](../reference/inputs.md): every URL scheme and its options.
 - [Streams and failover](../concepts/streams-and-failover.md): how a stream runs its inputs.
+- [Switch inputs by hand](switch-inputs-by-hand.md): choose the active input yourself.
 - [Send webhooks](send-webhooks.md): deliver `input.switched` to a receiver.
 - [Monitor with Prometheus](monitor-with-prometheus.md): alert on the switches.

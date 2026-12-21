@@ -366,7 +366,10 @@ jobs:
   # TestAutopublishSurvivesRebuild (about 15 s: apt's ffmpeg publishes over
   # RTMP, SRT and RTSP to a transcoding template whose rendition edit
   # rebuilds the three runtime streams with their publishers kept); the
-  # other auto-publish scenarios need no child and run in the test job.
+  # other auto-publish scenarios need no child and run in the test job. The
+  # manual input switch on a ladder (TestInputSwitchKeepsTranscoder, about
+  # 19 s, the child only) runs here; its passthrough scenarios run in the
+  # test job.
   transcode-e2e-arm64:
     needs: transcoder-arm64
     runs-on: ubuntu-24.04-arm
@@ -374,7 +377,7 @@ jobs:
       OS_REQUIRE_PEERS: "1"
       OS_TRANSCODE_E2E_ARM: "1"
       E2E_PKGS: ./internal/e2e/ ./internal/transcode/
-      E2E_TESTS: TestTranscodeMatrix TestTranscodeKeyframesAligned TestTranscodeRespawn TestABRMatrix TestABRRespawn TestABRSwitchTS TestABRRungGap TestSupervisorRealChild TestWatermarkEveryRung TestWatermarkABR TestThumbnailsTranscoded TestThumbnailsPassthrough TestThumbnailsCopyVideo TestPictureFrozen TestAPILadder TestLiveEditInputsLadder TestLiveEditAssets TestLiveEditNoFallback TestAudioLanguageLadder TestTLSFFmpeg TestSRTOutputPassphraseFFmpeg TestSRTPFFmpeg TestInputOptionsFFmpeg TestVODFFmpeg TestAutopublishInheritance TestAutopublishSurvivesRebuild
+      E2E_TESTS: TestTranscodeMatrix TestTranscodeKeyframesAligned TestTranscodeRespawn TestABRMatrix TestABRRespawn TestABRSwitchTS TestABRRungGap TestSupervisorRealChild TestWatermarkEveryRung TestWatermarkABR TestThumbnailsTranscoded TestThumbnailsPassthrough TestThumbnailsCopyVideo TestPictureFrozen TestAPILadder TestLiveEditInputsLadder TestLiveEditAssets TestLiveEditNoFallback TestInputSwitchKeepsTranscoder TestAudioLanguageLadder TestTLSFFmpeg TestSRTOutputPassphraseFFmpeg TestSRTPFFmpeg TestInputOptionsFFmpeg TestVODFFmpeg TestAutopublishInheritance TestAutopublishSurvivesRebuild
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
