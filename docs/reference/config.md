@@ -769,18 +769,61 @@ A stream with a watermark cannot hold one.
 - **Default:** `false`
 - **Applies:** `rebuild`
 
-### `streams.transcode.renditions.height`
+### `streams.transcode.renditions.codec`
 
-The height of the encoded picture, in pixels: an even number from 2 to 4320. The width keeps the source's aspect ratio.
-An encoded rendition needs it.
+The codec of the rendition's video: `h264`, `h265` or `av1`.
+Not every output carries AV1: a stream with an `av1` rendition cannot turn on `httpts`, `srt` or `rtsp`, and the MPEG-TS form of HLS leaves the rendition out. [Outputs](outputs.md) lists what each output carries.
+
+- **Type:** string
+- **Default:** none: `h264`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.width`
+
+The width of the encoded picture, in pixels: an even number up to 7680, and at least 2 for `h264` or 64 for `h265` and `av1`. `0` means that the width follows from the height and keeps the source's aspect ratio.
+An encoded rendition sets `width`, `height` or both. With both, `resize_mode` says how the picture meets them.
+A side that the server computes is rounded to an even number, and raised to the codec's minimum when it falls below it.
 
 - **Type:** integer
-- **Default:** none
+- **Default:** `0`: the width follows from `height`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.height`
+
+The height of the encoded picture, in pixels: an even number up to 4320, and at least 2 for `h264` or 64 for `h265` and `av1`. `0` means that the height follows from the width and keeps the source's aspect ratio.
+
+- **Type:** integer
+- **Default:** `0`: the height follows from `width`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.resize_mode`
+
+How the source's picture meets the size of a rendition that sets both `width` and `height`. The server refuses it on a rendition that sets only one of them.
+
+| Mode | The picture |
+|---|---|
+| `pad` | Keeps its aspect ratio inside the size, in the centre, with black around it. |
+| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. |
+| `stretch` | Is scaled to the size, whatever its aspect ratio. |
+| `fit` | Keeps its aspect ratio inside the size with nothing around it, so that one side may be smaller than asked. |
+
+- **Type:** string
+- **Default:** none: `pad`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.framerate`
+
+The framerate of the rendition, from 1 to 120 frames per second: a whole number such as `25`, a fraction such as `30000/1001`, or one of `"23.976"`, `"29.97"` and `"59.94"`, which mean 24000/1001, 30000/1001 and 60000/1001.
+In the config file, put quotes around a value with a decimal point.
+A rate below the source's drops pictures evenly. A rate above the source's encodes at the source's rate, since no picture is ever repeated.
+
+- **Type:** string
+- **Default:** none: the source's framerate
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.bitrate_kbps`
 
-The target bitrate of the rendition's video, in kilobits per second, above 0. An encoded rendition needs it.
+The target bitrate of the rendition's video, in kilobits per second, above 0, and at most 100000 for `av1`. An encoded rendition needs it.
 
 - **Type:** integer
 - **Default:** none
@@ -798,28 +841,61 @@ An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with
 ### `streams.transcode.renditions.b_frames`
 
 The number of consecutive B-frames, at most 3. `0` is the default, and `-1` means none.
+An H.264 rendition with the `baseline` profile has no B-frames, so it takes only `0` and `-1`. An `av1` rendition takes only `0`.
 An NVIDIA card may encode fewer than an `nvenc` rendition asks for, or none. The rendition then gets the most the card encodes, and counts in `bframes_capped` of the stream's status.
 
 - **Type:** integer
-- **Default:** `0`: 2 B-frames
+- **Default:** `0`: 2 B-frames, or none with `av1` and with the `baseline` profile
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.preset`
 
-The encoder's preset. With `x264` it is a preset of libx264. With `nvenc` it is `p1` to `p7`.
+The encoder's preset, which trades speed for quality:
+
+| Encoder | Presets | Default |
+|---|---|---|
+| `x264`, `x265` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower` or `veryslow` | `veryfast` |
+| `svtav1` | `0`, the slowest, to `13`, the fastest | `10` |
+| `nvenc` | `p1`, the fastest, to `p7`, the slowest | `p4` |
 
 - **Type:** string
-- **Default:** none: `veryfast` with `x264`, `p4` with `nvenc`
+- **Default:** none: the encoder's default, from the table
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.encoder`
 
-The encoder of the rendition: `x264`, in software, or `nvenc`, on an NVIDIA card.
-An `nvenc` rendition whose encoder cannot be opened is encoded by `x264`, unless it sets `no_fallback`.
+The encoder of the rendition: the software encoder of its codec, `x264` for `h264`, `x265` for `h265` or `svtav1` for `av1`, or `nvenc`, on an NVIDIA card, for any codec.
+An `nvenc` rendition whose encoder cannot be opened is encoded by the codec's software encoder with its default preset, unless it sets `no_fallback`.
 A card can also refuse a picture size that the codec allows, and the rendition then falls back in the same way. Each card has its own minimum size for each codec: a GTX 1650 refuses an H.265 picture of 64 by 64 pixels, and takes one of 66 by 64.
 
 - **Type:** string
-- **Default:** none: `x264`
+- **Default:** none: the codec's software encoder
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.profile`
+
+The profile of the rendition's codec: `high`, `main` or `baseline` for `h264`, `main` or `main10` for `h265`, and `main` for `av1`.
+A `main10` rendition is encoded with 10 bits for each sample, and every other one with 8.
+
+- **Type:** string
+- **Default:** none: `high` for `h264`, `main` for `h265` and `av1`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.level`
+
+The level that the rendition's video declares, which tells a player what it must be able to decode:
+
+| Codec | Levels |
+|---|---|
+| `h264` | `3.0`, `3.1`, `3.2`, `4.0`, `4.1`, `4.2`, `5.0`, `5.1` or `5.2` |
+| `h265` | `3.0`, `3.1`, `4.0`, `4.1`, `5.0`, `5.1`, `5.2`, `6.0`, `6.1` or `6.2` |
+| `av1` | None: the encoder chooses. |
+
+A level never lowers a size, a framerate or a bitrate. When the rendition goes over its level, the transcoder declares the lowest level that holds it, or leaves the choice to the encoder when none does.
+In the config file, put quotes around a level, as around every value with a decimal point.
+
+- **Type:** string
+- **Default:** none: the encoder's choice
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.no_fallback`
@@ -925,6 +1001,32 @@ The font a text is drawn with: the name of a TTF or OTF asset in `server.assets_
 - **Type:** string
 - **Default:** none: the built-in DejaVu Sans
 - **Applies:** `live`
+
+### `streams.transcode.video.deinterlace`
+
+Whether the transcoder deinterlaces the source before it encodes: once for all renditions, before the watermark and the thumbnail. The framerate stays the source's.
+It needs renditions.
+
+| Value | What is deinterlaced |
+|---|---|
+| `auto` | Each picture that the source marks as interlaced, in its own field order. |
+| `tff` | Every picture, top field first. |
+| `bff` | Every picture, bottom field first. |
+| `progressive` | Nothing. |
+
+- **Type:** string
+- **Default:** none: nothing is deinterlaced
+- **Applies:** `rebuild`
+
+### `streams.transcode.video.keyframe_interval_sec`
+
+The time between two keyframes of every rendition, in seconds, from 1 to 10. `0` means that the renditions have a keyframe wherever the source has one.
+Every rendition has its keyframes at the same times, so a player can switch at each. HLS and DASH segments start at a keyframe and last at least 2 seconds, so an interval above 2 seconds makes them longer.
+It needs renditions, and none of them a copy, which keeps the source's keyframes.
+
+- **Type:** integer
+- **Default:** `0`: a keyframe at each of the source's
+- **Applies:** `rebuild`
 
 ### `streams.thumbnail.interval_sec`
 
@@ -1145,8 +1247,8 @@ The audio language that a stream without the key takes.
 
 ### `templates.transcode`
 
-The ladder, the audio and the watermark that a stream takes, each on its own: a block with the keys of `streams.transcode`.
-A stream that writes one of the three keeps the template's other two.
+The ladder, the audio, the watermark and the video settings that a stream takes, each on its own: four blocks with the keys of `streams.transcode`.
+A stream that writes one of the four keeps the template's other three.
 
 - **Type:** see [`streams.transcode`](#streams.transcode.renditions.label)
 - **Default:** see [`streams.transcode`](#streams.transcode.renditions.label)
@@ -1311,12 +1413,18 @@ streams:
     transcode:
       renditions:
         - label: "1080"
+          codec: h265
+          width: 1920
           height: 1080
+          resize_mode: pad
+          framerate: 30000/1001
           bitrate_kbps: 5000
           max_bitrate_kbps: 6000
           b_frames: 2
           preset: p4
           encoder: nvenc
+          profile: main10
+          level: "5.1"
           no_fallback: false
         - label: "720"
           height: 720
@@ -1332,6 +1440,9 @@ streams:
         size_pct: 5
         time_zone: Europe/Berlin
         font: brand.ttf
+      video:
+        deinterlace: auto
+        keyframe_interval_sec: 2
     thumbnail:
       interval_sec: 10
       height: 180

@@ -18,4 +18,4 @@ None yet.
 
 ## Upgrade guide
 
-Nothing to do yet.
+- The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know. Such a rendition was accepted before, and its transcoder failed at every start. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.

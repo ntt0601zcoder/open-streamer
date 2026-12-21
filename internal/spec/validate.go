@@ -10,8 +10,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
 // imageRE is the shape of a watermark image's asset name (R-C8).
@@ -45,9 +47,10 @@ func (s Stream) validate() error {
 
 // validateUnits checks s's units, inputs after their count. Each unit is
 // checked by its own rules; with whole, the rules across units too (the
-// audio language needs an audio layout, a watermark or an encoded audio
-// needs renditions), which hold of a stream but not of a template, whose
-// units a stream may replace one by one.
+// audio language needs an audio layout; a watermark, an encoded audio or
+// video options need renditions; a copy rendition has no keyframe interval;
+// no enabled output refuses a rendition's codec), which hold of a stream
+// but not of a template, whose units a stream may replace one by one.
 func (s Stream) validateUnits(whole bool) error {
 	for i, in := range s.Inputs {
 		if err := checkURL(in.URL); err != nil {
@@ -80,6 +83,11 @@ func (s Stream) validateUnits(whole bool) error {
 		if err := s.Transcode.validate(whole); err != nil {
 			return fmt.Errorf("transcode.%w", err)
 		}
+		if whole {
+			if err := checkCarriage(s.Transcode.Renditions, s.Out()); err != nil {
+				return fmt.Errorf("transcode.%w", err)
+			}
+		}
 	}
 	if s.DVR != nil {
 		if err := s.DVR.validate(); err != nil {
@@ -105,8 +113,9 @@ func (d *DVR) validate() error {
 
 // validate returns an error whose text starts with the field after
 // "transcode.". With whole, a transcode without renditions, absent or [],
-// is no ladder: its audio may only be copied, and its watermark only off.
-// Without, each of its three units is checked alone.
+// is no ladder: its audio may only be copied, and its watermark and video
+// options only off; and a keyframe interval takes no copy rendition.
+// Without, each of its four units is checked alone.
 func (t *Transcode) validate(whole bool) error {
 	if n := len(t.Renditions); n > MaxRenditions {
 		return fmt.Errorf("renditions: %d renditions, want 1 to %d", n, MaxRenditions)
@@ -131,8 +140,85 @@ func (t *Transcode) validate(whole bool) error {
 			return errors.New("watermark: needs transcode.renditions")
 		}
 	}
+	if t.Video != nil {
+		if err := t.Video.validate(); err != nil {
+			return fmt.Errorf("video%w", err)
+		}
+		if !ladder && !t.Video.off() {
+			return errors.New("video: needs transcode.renditions")
+		}
+		if whole && t.Video.KeyframeIntervalSec > 0 && slices.ContainsFunc(t.Renditions, func(r Rendition) bool { return r.Copy }) {
+			return errors.New("video.keyframe_interval_sec: a copy rendition keeps the source's keyframes; remove the copy rendition or the interval")
+		}
+	}
 	return nil
 }
+
+// validate returns an error whose text starts with the field after
+// "video".
+func (v *VideoOptions) validate() error {
+	if _, ok := picture.ParseDeinterlace(v.Deinterlace); !ok {
+		return fmt.Errorf(".deinterlace: %s, want auto, tff, bff or progressive", Quote(v.Deinterlace))
+	}
+	if n := v.KeyframeIntervalSec; n < 0 || n > codecs.MaxKeyframeSec {
+		return fmt.Errorf(".keyframe_interval_sec: %d, want 0 to %d", n, codecs.MaxKeyframeSec)
+	}
+	return nil
+}
+
+// checkCarriage checks that every enabled output of o carries the codec of
+// each of rs (D7): the first that does not, in the order of
+// RefusingOutputs, is named. Its error's text starts with the field after
+// "transcode.".
+func checkCarriage(rs []Rendition, o Outputs) error {
+	for i, r := range rs {
+		refusing := RefusingOutputs(r.Codec, o)
+		if len(refusing) == 0 {
+			continue
+		}
+		out, why := refusing[0], "is MPEG-TS"
+		if out == outRTSP {
+			why = "has no AV1 payload here"
+		}
+		return fmt.Errorf("renditions[%d].codec: %s cannot go out on outputs.%s, which %s; turn outputs.%s off, or encode h264 or h265",
+			i, r.Codec, out, why, out)
+	}
+	return nil
+}
+
+// The outputs that refuse a codec, by their keys.
+const (
+	outHTTPTS = "httpts"
+	outSRT    = "srt"
+	outRTSP   = "rtsp"
+)
+
+// RefusingOutputs returns the outputs that o enables and that cannot carry
+// codec, a rendition's codec, in any of their forms (D7), by their keys, in
+// the order Validate names them: "httpts", "srt", "rtsp" for "av1", none
+// for any other codec. The HLS output is not one of them: its TS form
+// leaves an AV1 rendition out, and its CMAF form carries it.
+func RefusingOutputs(codec string, o Outputs) []string {
+	if c, ok := codecs.Of(codec); !ok || c != media.CodecAV1 {
+		return nil
+	}
+	var names []string
+	for _, out := range []struct {
+		name string
+		on   bool
+	}{{outHTTPTS, o.HTTPTS}, {outSRT, o.SRT}, {outRTSP, o.RTSP}} {
+		if out.on {
+			names = append(names, out.name)
+		}
+	}
+	return names
+}
+
+// maxWidth and maxHeight are the largest sides of a rendition, in pixels.
+const (
+	maxWidth  = 7680
+	maxHeight = 4320
+)
 
 // validate returns an error whose text starts with the field after the
 // rendition's own path: ".label: ...", or ": ..." for the whole rendition.
@@ -146,21 +232,140 @@ func (r Rendition) validate() error {
 		}
 		return nil
 	}
-	if r.Height < 2 || r.Height > 4320 || r.Height%2 != 0 {
-		return fmt.Errorf(".height: %d, want an even height from 2 to 4320", r.Height)
+	c, ok := codecs.Of(r.Codec)
+	if !ok {
+		return fmt.Errorf(".codec: %s, want h264, h265 or av1", Quote(r.Codec))
+	}
+	if err := r.checkShape(c); err != nil {
+		return err
+	}
+	if _, _, ok := ParseFramerate(r.Framerate); !ok {
+		return fmt.Errorf(".framerate: %s, want a rate such as 25, 30000/1001 or 29.97, from 1 to %d", Quote(r.Framerate), codecs.MaxFPS)
 	}
 	if r.BitrateKbps <= 0 {
 		return fmt.Errorf(".bitrate_kbps: %d, want more than 0", r.BitrateKbps)
 	}
-	switch r.Encoder {
-	case "", "x264", "nvenc":
-	default:
-		return fmt.Errorf(".encoder: %s, want x264 or nvenc", Quote(r.Encoder))
+	if most := codecs.MaxBitrateKbps(c); most > 0 && r.BitrateKbps > most {
+		return fmt.Errorf(".bitrate_kbps: %d, want at most %d for %s", r.BitrateKbps, most, codecs.Name(c))
 	}
-	if r.NoFallback && r.Encoder != "nvenc" {
-		return fmt.Errorf(".no_fallback: needs encoder nvenc")
+	return r.checkEncoder(c)
+}
+
+// checkShape checks the sides and the resize mode of an encode to c. Its
+// error's text starts as validate's.
+func (r Rendition) checkShape(c media.Codec) error {
+	if r.Width == 0 && r.Height == 0 {
+		return errors.New(": set height, width or both")
+	}
+	for _, side := range []struct {
+		name    string
+		n, most int
+	}{{"width", r.Width, maxWidth}, {"height", r.Height, maxHeight}} {
+		if side.n != 0 && (side.n < codecs.MinSide(c) || side.n > side.most || side.n%2 != 0) {
+			return fmt.Errorf(".%s: %d, want 0 or an even %s from %d to %d", side.name, side.n, side.name, codecs.MinSide(c), side.most)
+		}
+	}
+	if _, ok := picture.ParseResize(r.ResizeMode); !ok {
+		return fmt.Errorf(".resize_mode: %s, want pad, crop, stretch or fit", Quote(r.ResizeMode))
+	}
+	if r.ResizeMode != "" && (r.Width == 0 || r.Height == 0) {
+		return errors.New(".resize_mode: needs width and height")
 	}
 	return nil
+}
+
+// checkEncoder checks the encoder of an encode to c, and the preset, the
+// profile, the level and the B-frames against it. Its error's text starts
+// as validate's.
+func (r Rendition) checkEncoder(c media.Codec) error {
+	name, enc := codecs.Name(c), r.Encoder
+	if enc == "" {
+		enc = codecs.Software(c)
+	}
+	if all := codecs.Encoders(c); !slices.Contains(all, enc) {
+		return fmt.Errorf(".encoder: %s, want %s for %s", Quote(enc), orList(all), name)
+	}
+	if r.NoFallback && enc != codecs.EncNVENC {
+		return errors.New(".no_fallback: needs encoder nvenc")
+	}
+	if all := codecs.Presets(c, enc); r.Preset != "" && !slices.Contains(all, r.Preset) {
+		want := all[0] + " to " + all[len(all)-1] // numbered presets
+		if enc == codecs.EncX264 || enc == codecs.EncX265 {
+			want = "one of " + strings.Join(all, ", ")
+		}
+		return fmt.Errorf(".preset: %s, want %s for %s", Quote(r.Preset), want, enc)
+	}
+	if all := codecs.Profiles(c); r.Profile != "" && !slices.Contains(all, r.Profile) {
+		return fmt.Errorf(".profile: %s, want %s for %s", Quote(r.Profile), orList(all), name)
+	}
+	if r.Level != "" {
+		switch all := codecs.Levels(c); {
+		case len(all) == 0:
+			return fmt.Errorf(".level: %s takes no level", name)
+		case !slices.Contains(all, r.Level):
+			return fmt.Errorf(".level: %s, want one of %s for %s", Quote(r.Level), strings.Join(all, ", "), name)
+		}
+	}
+	switch {
+	case r.BFrames == 0 || codecs.BFrames(c, r.Profile):
+	case !codecs.BFrames(c, ""): // the codec has none in any profile
+		return fmt.Errorf(".b_frames: %s takes no b_frames", name)
+	case r.BFrames > 0:
+		return fmt.Errorf(".b_frames: %s has no B-frames; leave b_frames 0 or write -1", r.Profile)
+	}
+	return nil
+}
+
+// orList joins names as "a", "a or b" or "a, b or c".
+func orList(names []string) string {
+	n := len(names) - 1
+	if n == 0 {
+		return names[0]
+	}
+	return strings.Join(names[:n], ", ") + " or " + names[n]
+}
+
+// ParseFramerate parses a rendition's framerate: a whole number of frames
+// per second ("25"), a fraction ("30000/1001"), each number of 1 to 6
+// digits with no sign and no leading zero, or one of the decimals "23.976",
+// "29.97" and "59.94", which are the NTSC rates 24000/1001, 30000/1001 and
+// 60000/1001. The rate is from 1 to codecs.MaxFPS. "" is 0/0, the source's
+// rate. Any other text is not ok, and gives 0/0.
+func ParseFramerate(s string) (num, den int, ok bool) {
+	switch s {
+	case "":
+		return 0, 0, true
+	case "23.976":
+		return 24000, 1001, true
+	case "29.97":
+		return 30000, 1001, true
+	case "59.94":
+		return 60000, 1001, true
+	}
+	n, d, fraction := strings.Cut(s, "/")
+	num, den = framerateInt(n), 1
+	if fraction {
+		den = framerateInt(d)
+	}
+	if num == 0 || den == 0 || num < den || num > codecs.MaxFPS*den {
+		return 0, 0, false
+	}
+	return num, den, true
+}
+
+// framerateRE is the shape of one number of a framerate.
+var framerateRE = regexp.MustCompile(`^[1-9][0-9]{0,5}$`)
+
+// framerateInt returns the number s of a framerate, or 0 when it is none.
+func framerateInt(s string) int {
+	if !framerateRE.MatchString(s) {
+		return 0
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // validate returns an error whose text starts with the field after

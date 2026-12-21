@@ -741,7 +741,7 @@
             "basicAuth": []
           }
         ],
-        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
+        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -2621,7 +2621,7 @@
           },
           "template": {
             "type": "string",
-            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
+            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
           },
           "inputs": {
@@ -2760,7 +2760,7 @@
             "description": "As a stream's."
           },
           "transcode": {
-            "description": "As a stream's: renditions, audio and watermark are three units.",
+            "description": "As a stream's: renditions, audio, watermark and video are four units.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/Transcode"
@@ -2850,7 +2850,7 @@
         "properties": {
           "renditions": {
             "type": "array",
-            "description": "The rungs, each served as <name>_<label>; labels are distinct. [] is no ladder: no transcoder runs, the audio may only be copied and the watermark only be off.",
+            "description": "The rungs, each served as <name>_<label>; labels are distinct. [] is no ladder: no transcoder runs, the audio may only be copied, and the watermark and the video options only be off.",
             "items": {
               "$ref": "#/components/schemas/Rendition"
             },
@@ -2871,6 +2871,37 @@
                 "$ref": "#/components/schemas/Watermark"
               }
             ]
+          },
+          "video": {
+            "description": "Settings of the video of every encoded rung; {} is off. Options that are on need renditions.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TranscodeVideo"
+              }
+            ]
+          }
+        }
+      },
+      "TranscodeVideo": {
+        "type": "object",
+        "description": "Settings of the video of every encoded rung of a ladder. Options that set nothing, or only deinterlace progressive, are off.",
+        "properties": {
+          "deinterlace": {
+            "type": "string",
+            "description": "auto deinterlaces the pictures the source marks as interlaced, tff and bff every picture, top or bottom field first; empty or progressive none.",
+            "enum": [
+              "",
+              "auto",
+              "tff",
+              "bff",
+              "progressive"
+            ]
+          },
+          "keyframe_interval_sec": {
+            "type": "integer",
+            "description": "The seconds between the keyframes of every rung; 0 means a keyframe at each of the source's. Not with a copy rung.",
+            "minimum": 0,
+            "maximum": 10
           }
         }
       },
@@ -2887,16 +2918,49 @@
             "type": "boolean",
             "description": "The rung is the source, not encoded; a copy rung sets nothing but its label."
           },
+          "codec": {
+            "type": "string",
+            "description": "The video codec; empty means h264. An av1 rung is refused with outputs.httpts, outputs.srt or outputs.rtsp on, and is left out of the MPEG-TS form of HLS.",
+            "enum": [
+              "",
+              "h264",
+              "h265",
+              "av1"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "description": "The encoded width in pixels, even, at least 2 (h264) or 64 (h265, av1); 0 means it follows the height by the source's aspect. An encode sets width, height or both.",
+            "minimum": 0,
+            "maximum": 7680,
+            "multipleOf": 2
+          },
           "height": {
             "type": "integer",
-            "description": "The encoded height in pixels, even.",
-            "minimum": 2,
+            "description": "The encoded height in pixels, even, at least 2 (h264) or 64 (h265, av1); 0 means it follows the width by the source's aspect.",
+            "minimum": 0,
             "maximum": 4320,
             "multipleOf": 2
           },
+          "resize_mode": {
+            "type": "string",
+            "description": "How the picture meets both width and height, and only with both: pad (the default when empty) fits it and fills the rest with black, crop fills the size and cuts the excess, stretch ignores the aspect, fit fits it with no padding, so the picture may be smaller.",
+            "enum": [
+              "",
+              "pad",
+              "crop",
+              "stretch",
+              "fit"
+            ]
+          },
+          "framerate": {
+            "type": "string",
+            "description": "The framerate, 1 to 120: a whole number, a fraction, or 23.976, 29.97 or 59.94 for the NTSC rates over 1001; empty means the source's. A rate above the source's encodes at the source's.",
+            "pattern": "^([1-9][0-9]{0,5}(/[1-9][0-9]{0,5})?|23\\.976|29\\.97|59\\.94)$"
+          },
           "bitrate_kbps": {
             "type": "integer",
-            "description": "The video bitrate in kbit/s.",
+            "description": "The video bitrate in kbit/s; at most 100000 for av1.",
             "exclusiveMinimum": 0
           },
           "max_bitrate_kbps": {
@@ -2905,24 +2969,34 @@
           },
           "b_frames": {
             "type": "integer",
-            "description": "The number of B-frames; 0 means none."
+            "description": "The number of consecutive B-frames, at most 3; 0 means the encoder's default (2; none for baseline and AV1), -1 means none. av1 takes only 0, baseline 0 or -1."
           },
           "preset": {
             "type": "string",
-            "description": "The encoder's preset; empty means its default."
+            "description": "The encoder's preset; empty means its default. x264 and x265: ultrafast, superfast, veryfast (the default), faster, fast, medium, slow, slower or veryslow; svtav1: 0 to 13 (default 10); nvenc: p1 to p7 (default p4)."
           },
           "encoder": {
             "type": "string",
-            "description": "The encoder; empty means the server's choice.",
+            "description": "The encoder; empty means the codec's software encoder: x264 for h264, x265 for h265, svtav1 for av1. nvenc encodes every codec.",
             "enum": [
               "",
               "x264",
+              "x265",
+              "svtav1",
               "nvenc"
             ]
           },
+          "profile": {
+            "type": "string",
+            "description": "The codec's profile; empty means its default. h264: high (the default), main or baseline; h265: main (the default) or main10; av1: main."
+          },
+          "level": {
+            "type": "string",
+            "description": "The least level the video declares; empty means the encoder's choice. h264: 3.0, 3.1, 3.2, 4.0, 4.1, 4.2, 5.0, 5.1 or 5.2; h265: 3.0, 3.1, 4.0, 4.1, 5.0, 5.1, 5.2, 6.0, 6.1 or 6.2; av1 takes none."
+          },
           "no_fallback": {
             "type": "boolean",
-            "description": "Fail the ladder when NVENC cannot be opened for this rendition, instead of encoding it with libx264; needs encoder nvenc."
+            "description": "Fail the ladder when NVENC cannot be opened for this rendition, instead of encoding it with the codec's software encoder; needs encoder nvenc."
           }
         },
         "required": [

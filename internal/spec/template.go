@@ -33,7 +33,7 @@ type Template struct {
 	Inputs        []Input    `json:"inputs,omitempty" yaml:"inputs,omitempty"`
 	Layout        []string   `json:"layout,omitempty" yaml:"layout,omitempty"`
 	AudioLanguage *string    `json:"audio_language,omitempty" yaml:"audio_language,omitempty"`
-	Transcode     *Transcode `json:"transcode,omitempty" yaml:"transcode,omitempty"` // renditions, audio and watermark: three units
+	Transcode     *Transcode `json:"transcode,omitempty" yaml:"transcode,omitempty"` // renditions, audio, watermark and video: four units
 	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"`
 	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
 	Outputs       *Outputs   `json:"outputs,omitempty" yaml:"outputs,omitempty"`
@@ -87,12 +87,13 @@ func (t Template) Validate() error { return t.ValidateWith(nil) }
 // naming its field as Stream.Validate does ("spec: validate: inputs[1].url:
 // ..."). Each unit is checked by its own rules only, the thumbnail's
 // ranges (picture.Thumbnail.Validate) included: what holds across
-// units (inputs 1 to 8, a watermark or an encoded audio needing
-// renditions, the audio language needing an audio layout) is checked on
-// each resolved stream. A template with prefixes also holds exactly one
-// publish:// input, no listen input and no push (R-TP5). listen reports
-// whether an input URL is a listen input (ingest.Listens; spec cannot
-// import ingest); nil knows none.
+// units (inputs 1 to 8; a watermark, an encoded audio or video options
+// needing renditions; a copy rendition beside a keyframe interval; a codec
+// an output cannot carry; the audio language needing an audio layout) is
+// checked on each resolved stream. A template with prefixes also holds
+// exactly one publish:// input, no listen input and no push (R-TP5).
+// listen reports whether an input URL is a listen input (ingest.Listens;
+// spec cannot import ingest); nil knows none.
 func (t Template) ValidateWith(listen func(url string) bool) error {
 	if err := t.validate(listen); err != nil {
 		return fmt.Errorf("spec: validate: %w", err)
