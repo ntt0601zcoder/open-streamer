@@ -104,7 +104,7 @@ streams:
         bitrate_kbps: 192
 ```
 
-`transcode` is three units, `renditions`, `audio` and `watermark`. A stream that writes one of them keeps the template's other two.
+`transcode` is four units, `renditions`, `audio`, `watermark` and `video`. A stream that writes one of them keeps the template's other three.
 
 `outputs` is one unit, with `play_auth`, `srt_passphrase` and `push` inside it.
 

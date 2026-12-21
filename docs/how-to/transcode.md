@@ -233,7 +233,7 @@ v1.m3u8
 The server found no transcoder at start. Install it, or set `server.transcoder.binary`, and restart the server.
 
 **The server refuses the stream, and names a key of a rendition.**
-The message names the stream, the key and the rule that the value breaks, such as `transcode.renditions[1].height: 481, want an even height from 2 to 4320`.
+The message names the stream, the key and the rule that the value breaks, such as `transcode.renditions[1].height: 481, want 0 or an even height from 2 to 4320`.
 
 **`exits` of the status rises, and `last_error` starts with `transcoder:`.**
 The transcoder stopped, and the server started it again. `last_error` gives the reason, and the server's log has the transcoder's own messages.
