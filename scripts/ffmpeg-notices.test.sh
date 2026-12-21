@@ -1,7 +1,9 @@
 #!/bin/sh
 # Tests scripts/ffmpeg-notices.sh on the sample lists and notices of
 # scripts/testdata/ffmpeg-notices/, on fake libraries and on a fake recipe
-# folder. No row uses the network, the real archive or the real lists.
+# folder; and, on the same lists, the check that the bundle has the encoders
+# they name (scripts/ostranscoder-probes.sh, scripts/bundle-ostranscoder.sh).
+# No row uses the network, the real archive or the real lists.
 #
 # usage: sh scripts/ffmpeg-notices.test.sh
 set -eu
@@ -533,6 +535,102 @@ want derive-two-sources 1 '' "$NOSRC
 ffmpeg-notices: two recipe scripts build d from different sources"
 run derive --recipe "$C/nosuch" amd64
 want derive-no-recipe 1 '' 'ffmpeg-notices: the recipe folder holds no util/vars.sh or no scripts.d'
+
+# ---------------------------------------------------------------- encoders
+
+# call FUNCTION ARGS...: as run, for a function of ostranscoder-probes.sh.
+call() {
+	# shellcheck disable=SC2016 # expanded by the sh it starts
+	if sh -euc '. "$0"; "$@"' "$here/ostranscoder-probes.sh" "$@" >"$T/run.out" 2>"$T/run.err"; then
+		CODE=0
+	else
+		CODE=$?
+	fi
+	OUT=$(cat "$T/run.out")
+	ERR=$(cat "$T/run.err")
+}
+
+case_dir encoders
+call required_encoders amd64 "$C/notices/linux64.list"
+want encoders-amd64 0 'libx264 libx265 libsvtav1' ''
+call required_encoders arm64 "$C/notices/linuxarm64.list"
+want encoders-arm64 0 'libx264 libx265' ''
+edit notices/linux64.list 's/^encoders:.*/encoders:\tlibx264   libx265 /'
+call required_encoders amd64 "$C/notices/linux64.list"
+want encoders-spaces 0 'libx264 libx265' ''
+edit notices/linux64.list 's/^encoders:.*/encoders: /'
+call required_encoders amd64 "$C/notices/linux64.list"
+want encoders-empty 1 '' "bundle-ostranscoder: linux64.list's encoders: line is empty"
+edit notices/linuxarm64.list 's/^encoders:/# encoders:/'
+call required_encoders arm64 "$C/notices/linuxarm64.list"
+want encoders-no-line 1 '' 'bundle-ostranscoder: linuxarm64.list has no encoders: line'
+call required_encoders amd64 "$C/nosuch/linux64.list"
+want encoders-no-list 1 '' 'bundle-ostranscoder: linux64.list is missing'
+
+call missing_encoders 'libx264 libx265' 'encoders: libx264 libx265 libsvtav1 h264_nvenc'
+want missing-none 0 '' ''
+call missing_encoders 'libx264 libx265 libsvtav1' 'encoders: libx265 h264_nvenc'
+want missing-two 0 'libx264 libsvtav1' ''
+# A name is a whole word.
+call missing_encoders 'libx264' 'encoders: libx264rgb'
+want missing-prefix 0 'libx264' ''
+call missing_encoders 'libx264 libx265' 'encoders:'
+want missing-all 0 'libx264 libx265' ''
+for l in '' 'libx264' 'usage: libx264'; do
+	call missing_encoders libx264 "$l"
+	want "missing-no-answer[$l]" 1 '' ''
+done
+
+# bundle ANSWER [STATUS]: bundle-ostranscoder.sh amd64 out, in a repository
+# whose go "builds" a transcoder that answers -probe encoders with ANSWER,
+# and exits STATUS; one that fails when LD_LIBRARY_PATH is set.
+bundle() {
+	mkdir -p "$C/bin" "$C/cmd/ostranscoder" "$C/internal/transcode/native/font" "$C/third_party"
+	cp "$here/bundle-ostranscoder.sh" "$here/ostranscoder-probes.sh" "$C/scripts/"
+	echo "echo '$C/prefix/linux64'" >>"$C/scripts/ffmpeg-dev.sh"
+	cp -R "$C/notices" "$C/third_party/ffmpeg-notices"
+	echo font >"$C/internal/transcode/native/font/LICENSE"
+	echo GPL >"$C/prefix/linux64/LICENSE.txt"
+	cat >"$C/built" <<BUILT
+#!/bin/sh
+[ -z "\${LD_LIBRARY_PATH+x}" ] && [ "\$*" = '-probe encoders' ] || exit 9
+echo '$1'
+exit ${2:-0}
+BUILT
+	cat >"$C/bin/go" <<'GO'
+#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cp "$BUILT" "$2" && chmod +x "$2"
+GO
+	cat >"$C/bin/ldd" <<'LDD'
+#!/bin/sh
+dir=${LD_LIBRARY_PATH:-$(dirname "$1")/lib}
+echo "	libavutil.so.60 => $dir/libavutil.so.60 (0x0)"
+LDD
+	printf '#!/bin/sh\necho x86_64\n' >"$C/bin/uname"
+	chmod +x "$C/bin/go" "$C/bin/ldd" "$C/bin/uname"
+	if (cd "$C" && BUILT="$C/built" PATH="$C/bin:$PATH" LD_LIBRARY_PATH="$C/nosuch" \
+		sh scripts/bundle-ostranscoder.sh amd64 out) >"$T/run.out" 2>"$T/run.err"; then
+		CODE=0
+	else
+		CODE=$?
+	fi
+	OUT=$(cat "$T/run.out")
+	ERR=$(cat "$T/run.err")
+}
+
+case_dir bundle
+bundle 'encoders: libx264 libx265 libsvtav1 h264_nvenc'
+want bundle 0 'out/ostranscoder' ''
+case_dir bundle-lacks
+bundle 'encoders: libx264 h264_nvenc'
+want bundle-lacks 1 '' "bundle-ostranscoder: the bundle's transcoder lacks libx265 libsvtav1"
+case_dir bundle-odd-answer
+bundle 'libx264 libx265 libsvtav1'
+want bundle-odd-answer 1 '' "bundle-ostranscoder: the bundle's transcoder does not answer -probe encoders"
+case_dir bundle-no-answer
+bundle 'encoders: libx264 libx265 libsvtav1' 2
+want bundle-no-answer 1 '' "bundle-ostranscoder: the bundle's transcoder does not answer -probe encoders"
 
 # ---------------------------------------------------------------- usage
 

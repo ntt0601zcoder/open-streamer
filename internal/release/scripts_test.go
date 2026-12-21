@@ -17,8 +17,9 @@ import (
 // scriptsDir is the directory of the release scripts, from the repository's root.
 const scriptsDir = "scripts/release"
 
-// noticesTest is the test of the check that the bundle carries the licence notice of every library linked into its
-// FFmpeg (scripts/ffmpeg-notices.sh), from the repository's root.
+// noticesTest is the test of the checks that the bundle carries the licence notice of every library linked into its
+// FFmpeg (scripts/ffmpeg-notices.sh) and has the encoders that the list of those libraries names
+// (scripts/ostranscoder-probes.sh), from the repository's root.
 const noticesTest = "scripts/ffmpeg-notices.test.sh"
 
 // scriptTools are the programs the release scripts' tests run, besides sh and GNU tar.
