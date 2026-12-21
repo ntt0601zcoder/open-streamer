@@ -15,6 +15,11 @@
 #  2. Fetches the pinned FFmpeg 8.1 (scripts/ffmpeg-dev.sh), which must
 #     list h264_nvenc.
 #  3. make ostranscoder; the bundle's -probe nvenc must print "nvenc: ok".
+#     Then its -probe nvenc CODEC for h264, h265 and av1, checking the GPU
+#     as in step 1 before each: a GPU without an encoder of the codec
+#     (exit 4) is a verdict, any other failure fails the script
+#     (nvenc_verdict of scripts/ostranscoder-probes.sh). report.md has a
+#     line for each codec.
 #  4. Checks the GPU again as in step 1 (steps 2 and 3 take minutes), then
 #     on the host, with OS_NVENC=1 (the NVENC device tests are opt-in, so
 #     that a plain go test on this host never opens a session),
@@ -45,6 +50,8 @@ set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
+# shellcheck source=scripts/ostranscoder-probes.sh
+. scripts/ostranscoder-probes.sh
 
 out=dist/nvenc-report
 log=$out/test.log
@@ -52,6 +59,7 @@ media=$out/media
 started=0  # 1 once step 1 has passed and $out is ours
 failure="" # what failed, for the failure report
 lacking="" # the tolerated skips, a "- TEST: REASON" line each
+verdicts="" # what the probe of each codec found, a line each
 before=unknown
 
 die() {
@@ -170,6 +178,16 @@ make ostranscoder
 ostx=$repo/dist/ostranscoder-amd64/ostranscoder
 probe=$("$ostx" -probe nvenc 2>&1) || true
 [ "$probe" = "nvenc: ok" ] || die "$ostx -probe nvenc: $probe"
+for codec in h264 h265 av1; do
+	gpu_free "before the $codec probe"
+	rc=0
+	probe=$("$ostx" -probe nvenc "$codec" 2>>"$log") || rc=$?
+	verdict=$(nvenc_verdict "$codec" "$rc" "$probe") ||
+		die "-probe nvenc $codec: exit $rc: ${probe:-no answer; see $log}"
+	echo "test-nvenc: $verdict" | tee -a "$log" >&2
+	verdicts="$verdicts$verdict
+"
+done
 
 # step LABEL CMD...: runs CMD with its output shown and kept in the log,
 # and fails the script when CMD fails or any test skipped, but for a codec
@@ -239,6 +257,12 @@ during=$(sed -n 's/.*nvenc-sessions \(.*\)/\1/p' "$log")
 	fi
 	echo "- The two-period DASH cell of h264_aac_then_640.ts (TestNVENCMatrix/noB no-reorder) is read with" \
 		"conform instead of ffprobe: ffprobe 8 does not finish reading that MPD."
+	echo
+	echo "## NVENC per codec (ostranscoder -probe nvenc CODEC)"
+	echo
+	echo '```'
+	printf '%s' "$verdicts"
+	echo '```'
 	echo
 	echo "## NVENC rungs (TestNVENCProbe, h264_aac.ts)"
 	echo
