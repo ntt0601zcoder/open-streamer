@@ -149,9 +149,9 @@ func TestMask(t *testing.T) {
 	in := []byte(secretText())
 	parseOK(t, secretText())
 	out := checkMask(t, secretText(), camPassword, camPushKey, camSRTPass, dvrPassword)
-	assert.Equal(t, maskedText(), string(out))
+	assert.Equal(t, shownUsers(maskedText()), string(out))
 
-	// It differs only inside the four scalars.
+	// It differs only inside the five scalars.
 	a, b := strings.Split(secretText(), "\n"), strings.Split(string(out), "\n")
 	require.Len(t, b, len(a))
 	changed := 0
@@ -160,7 +160,7 @@ func TestMask(t *testing.T) {
 			changed++
 		}
 	}
-	assert.Equal(t, 4, changed)
+	assert.Equal(t, 5, changed)
 
 	// It decodes to the same document but for those values.
 	var want, got Document
@@ -170,6 +170,7 @@ func TestMask(t *testing.T) {
 	for i := range want.Streams {
 		want.Streams[i] = want.Streams[i].Redacted()
 	}
+	want.Users[0].Password = redact.Mask
 	assert.Equal(t, want, got)
 	assert.Equal(t, "rtsp://admin:xxxxx@192.0.2.1/s", got.Streams[0].Inputs[0].URL)
 	assert.Equal(t, "rtmp://h/live/puxxxxx", got.Streams[0].Outputs.Push[0].URL)
@@ -177,8 +178,8 @@ func TestMask(t *testing.T) {
 	assert.Equal(t, "rtsp://192.0.2.2/user=admin_password=xxxxx_channel=1", got.Streams[1].Inputs[0].URL)
 	assert.Equal(t, "udp://239.0.0.1:1234", got.Streams[2].Inputs[0].URL)
 
-	// The users section, the hash included, is untouched.
-	assert.True(t, bytes.HasPrefix(out, []byte(head())))
+	// The users section, but for the hash, is untouched.
+	assert.True(t, bytes.HasPrefix(out, []byte(shownUsers(head()))))
 
 	t.Run("nothing to hide", func(t *testing.T) {
 		for name, text := range map[string]string{
@@ -187,7 +188,7 @@ func TestMask(t *testing.T) {
 			"a scheme upper": head() + "streams:\n  - name: plain\n    inputs:\n      - url: UDP://239.0.0.1:1234\n",
 			"a comment":      head() + "# see https://example.com/docs#streams\n",
 		} {
-			in := []byte(text)
+			in := []byte(shownUsers(text))
 			out, err := Mask(in)
 			require.NoError(t, err, name)
 			assert.True(t, sameSlice(in, out), name)
@@ -212,7 +213,7 @@ func TestMask(t *testing.T) {
 		for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
 			text = strings.Replace(text, "/live/"+name+"\n", "/live/xxxxx\n", 1)
 		}
-		text = strings.NewReplacer(": 1234567890\n", ": xxxxx\n", "quoted-0123456789", "xxxxx", "single-0123456789", "xxxxx", "# the key", "# xxxxx").Replace(text)
+		text = strings.NewReplacer(": 1234567890\n", ": xxxxx\n", "quoted-0123456789", "xxxxx", "single-0123456789", "xxxxx", "# the key", "# xxxxx").Replace(shownUsers(text))
 		assert.Equal(t, text, out)
 	})
 
@@ -515,7 +516,7 @@ func TestMaskOddYAML(t *testing.T) {
 
 	t.Run("a byte order mark before the first line", func(t *testing.T) {
 		out := checkMask(t, "\xEF\xBB\xBFnote: rtsp://u:pw@h/s\n"+head(), ":pw@")
-		assert.Equal(t, "\xEF\xBB\xBFnote: rtsp://u:xxxxx@h/s\n"+head(), string(out))
+		assert.Equal(t, "\xEF\xBB\xBFnote: rtsp://u:xxxxx@h/s\n"+shownUsers(head()), string(out))
 	})
 
 	t.Run("line breaks the URL pattern reads through", func(t *testing.T) {
@@ -559,7 +560,7 @@ func TestMaskComments(t *testing.T) {
 	// A token is redacted as a log line's is: the quote and the comma
 	// after the third are part of it, and redact.URL escapes the quote.
 	out := checkMask(t, text, "oldkey-0123456789", "linepw-1", "footpw-1", "endpass-0123456789")
-	assert.Equal(t, want, string(out))
+	assert.Equal(t, shownUsers(want), string(out))
 
 	// An edited round trip stores the comments as sent.
 	edit := func(s string) string { return strings.Replace(s, "239.0.0.1", "239.0.0.2", 1) }
@@ -602,19 +603,19 @@ func TestMaskComments(t *testing.T) {
 		assert.Contains(t, string(out), "#rtsp://u:xxxxx@h/s\n")
 		// A URL in a comment whose fragment is a URL.
 		out = checkMask(t, head()+"# see https://docs.example/x#rtsp://u:s1@h/s and https://docs.example/x#top\n", ":s1@")
-		assert.Equal(t, head()+"# see https://docs.example/x#rtsp://u:xxxxx@h/s and https://docs.example/x#top\n", string(out))
+		assert.Equal(t, shownUsers(head())+"# see https://docs.example/x#rtsp://u:xxxxx@h/s and https://docs.example/x#top\n", string(out))
 		// The URL after the '#' is redacted before the one it is in: here
 		// redacting the outer one takes the inner one's "://" away, and
 		// what is left of it would no longer be read as a URL.
 		out = checkMask(t, head()+"# A://#psw=0000#srt://h:9000?streamid=publish:cam:u:inner-secret\n", "inner-secret", "0000")
-		assert.Equal(t, head()+"# a://#psw=xxxxx?streamid=publish:caxxxxx:u:xxxxx\n", string(out))
+		assert.Equal(t, shownUsers(head())+"# a://#psw=xxxxx?streamid=publish:caxxxxx:u:xxxxx\n", string(out))
 		out = checkMask(t, head()+"# see https://docs.example/x#rtsp://admin:p%ss@cam/s\n", "p%ss")
-		assert.Equal(t, head()+"# see <invalid url>\n", string(out))
+		assert.Equal(t, shownUsers(head())+"# see <invalid url>\n", string(out))
 	})
 
 	t.Run("a token that does not parse", func(t *testing.T) {
 		out := checkMask(t, head()+"# rtsp://admin:p%ss@cam/s\nstreams: [] # \"rtsp://u:pw@h:port/s\"\n", "p%ss", "cam/s", ":pw@", "port")
-		assert.Equal(t, head()+"# <invalid url>\nstreams: [] # \"<invalid url>\n", string(out))
+		assert.Equal(t, shownUsers(head())+"# <invalid url>\nstreams: [] # \"<invalid url>\n", string(out))
 	})
 }
 
@@ -661,13 +662,10 @@ func TestMaskPunctuation(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			in := []byte(c.text)
 			checkMask(t, c.text, c.secrets...)
-			out, err := Mask(in)
+			shown := []byte(shownUsers(c.text))
+			out, err := Mask(shown)
 			require.NoError(t, err)
-			if len(c.secrets) == 0 {
-				assert.True(t, sameSlice(in, out), "a text with nothing to hide is returned as it is")
-			} else {
-				assert.Contains(t, string(out), redact.Mask)
-			}
+			assert.Equal(t, len(c.secrets) == 0, sameSlice(shown, out), "a text with nothing left to hide, and only that, is returned as it is")
 			_, _, err = ParseLenient(in, testOpt)
 			require.NoError(t, err)
 		})
@@ -675,7 +673,7 @@ func TestMaskPunctuation(t *testing.T) {
 
 	// The comment after the escape is masked where it is.
 	out := checkMask(t, oneStream("    inputs:", `      - url: "udp://h:1234\t" # was rtsp://u:s1@h/s`), ":s1@")
-	assert.Equal(t, oneStream("    inputs:", `      - url: "udp://h:1234\t" # was rtsp://u:xxxxx@h/s`), string(out))
+	assert.Equal(t, shownUsers(oneStream("    inputs:", `      - url: "udp://h:1234\t" # was rtsp://u:xxxxx@h/s`)), string(out))
 
 	// The scan's rule by itself.
 	for tok, want := range map[string]bool{
@@ -1102,7 +1100,7 @@ func TestUnmaskErrors(t *testing.T) {
 		stored := two(one, other)
 		shown, err := Mask([]byte(stored))
 		require.NoError(t, err)
-		require.Equal(t, two(form, form), string(shown))
+		require.Equal(t, shownUsers(two(form, form)), string(shown))
 
 		// Both entries sent back: each takes one of the two values, in
 		// order, though each alone sees two candidates and one mask.
@@ -1212,7 +1210,7 @@ func TestUnmaskOrder(t *testing.T) {
 	stored := doc(keyOne, keyTwo)
 	shown, err := Mask([]byte(stored))
 	require.NoError(t, err)
-	require.Equal(t, doc(form, form), string(shown))
+	require.Equal(t, shownUsers(doc(form, form)), string(shown))
 
 	t.Run("a third push added", func(t *testing.T) {
 		got, err := Unmask([]byte(doc(form, form, "rtmp://third/live/newkey")), []byte(stored))
@@ -1263,7 +1261,7 @@ func TestUnmaskWrites(t *testing.T) {
 			shown, err := Mask([]byte(stored))
 			require.NoError(t, err)
 			wantShown := strings.ReplaceAll(c.shown, "rtmp://src.example/live/cam", "udp://239.0.0.1:1234")
-			require.Equal(t, wantShown, string(shown))
+			require.Equal(t, shownUsers(wantShown), string(shown))
 			got, err := Unmask([]byte(edit(string(shown))), []byte(stored))
 			require.NoError(t, err)
 			assert.Equal(t, edit(strings.ReplaceAll(c.want, "rtmp://src.example/live/cam", "udp://239.0.0.1:1234")), string(got))
@@ -1530,6 +1528,22 @@ func FuzzMask(f *testing.F) {
 			f.Add([]byte(block), uint16(len(block)), uint8(which), sep)
 		}
 	}
+	// A user's password, plain and quoted, in block and flow form, and one
+	// commented out, the URL planted at the value and at the end.
+	for _, text := range []string{
+		head(),
+		"version: 1\nusers: [{name: ops, role: editor, password: " + hashAt(1000) + "}] # was\n",
+		head() + "#   - name: old\n#     password: " + hashAt(1000) + "\n",
+	} {
+		at := []int{strings.Index(text, "password: ") + len("password: "), strings.LastIndex(text, "pbkdf2"), len(text)}
+		for which := range len(fuzzURLs) + 1 {
+			for _, sep := range []uint8{0, 1, 2, 8} {
+				for _, i := range at {
+					f.Add([]byte(text), uint16(i), uint8(which), sep)
+				}
+			}
+		}
+	}
 	// R-CN5: server.api.cors.headers, a list of names Mask shows, in flow
 	// and block form, bare and with a comment beside the key, a name and
 	// the list, the URL planted at the first name and at the end.
@@ -1666,23 +1680,23 @@ func slicesConcat(parts ...[]byte) []byte {
 // whose first segment is no host read as the bare mask.
 func TestMaskVODInput(t *testing.T) {
 	const url = "movies://Phim Hay/tập 1.mp4"
-	text := vodDoc("      - url: " + url)
+	text := shownUsers(vodDoc("      - url: " + url))
 	out := checkMask(t, text)
 	assert.Equal(t, text, string(out))
-	assert.NotContains(t, string(out), redact.Mask)
+	assert.Equal(t, 1, strings.Count(string(out), redact.Mask), "the user's hash")
 
 	// The same in quotes and in a flow mapping.
 	for _, line := range []string{`      - url: "` + url + `"`, `      - {url: '` + url + `'}`} {
-		text := vodDoc(line)
+		text := shownUsers(vodDoc(line))
 		assert.Equal(t, text, string(checkMask(t, text)), line)
 	}
 
 	// A colon in the first segment is written double-quoted, so that it
 	// is no mapping key on the way back.
-	text = vodDoc("      - url: movies://a:b/c.ts")
+	text = shownUsers(vodDoc("      - url: movies://a:b/c.ts"))
 	out = checkMask(t, text)
 	assert.Contains(t, string(out), `      - url: "movies://a:b/c.ts"`+"\n")
-	assert.NotContains(t, string(out), redact.Mask)
+	assert.Equal(t, 1, strings.Count(string(out), redact.Mask), "the user's hash")
 
 	// A verbatim tag that is such a URL goes, as one with a secret does:
 	// the scan of the text would not accept it, and nothing reads it. One
@@ -1691,7 +1705,7 @@ func TestMaskVODInput(t *testing.T) {
 	out = checkMask(t, text)
 	assert.Contains(t, string(out), "      - url: movies://a.ts\n")
 	assert.NotContains(t, string(out), "a:b")
-	text = vodDoc("      - url: !<movies://a/c.ts> movies://a.ts")
+	text = shownUsers(vodDoc("      - url: !<movies://a/c.ts> movies://a.ts"))
 	assert.Equal(t, text, string(checkMask(t, text)))
 }
 
@@ -1781,13 +1795,13 @@ func TestMaskTokenSecret(t *testing.T) {
 	text := head() + "sessions:\n  token_secret: " + tokenSecret + "\n  idle_timeout_sec: 30\n"
 	parseOK(t, text)
 	out := checkMask(t, text, tokenSecret)
-	assert.Equal(t, head()+"sessions:\n  token_secret: xxxxx\n  idle_timeout_sec: 30\n", string(out))
+	assert.Equal(t, shownUsers(head())+"sessions:\n  token_secret: xxxxx\n  idle_timeout_sec: 30\n", string(out))
 
 	// An empty value stays, and a text without a secret is returned as it
 	// is.
 	for _, v := range []string{`""`, "''", "", "~"} {
 		text := head() + "sessions:\n  token_secret: " + v + "\n  idle_timeout_sec: 30\n"
-		assert.Equal(t, text, string(checkMask(t, text)), v)
+		assert.Equal(t, shownUsers(text), string(checkMask(t, text)), v)
 	}
 
 	// Any case, quoted, folded, literal, base64: masked.
@@ -1828,11 +1842,11 @@ func TestMaskTokenSecret(t *testing.T) {
 	} {
 		got, err := Mask([]byte(head() + line + "\n"))
 		require.NoError(t, err, line)
-		assert.Equal(t, head()+want+"\n", string(got), line)
+		assert.Equal(t, shownUsers(head())+want+"\n", string(got), line)
 	}
 	text = head() + "sessions:\n  token_secret: " + tokenSecret + " # was old-value-here\n"
 	out = checkMask(t, text, tokenSecret, "old-value-here")
-	assert.Equal(t, head()+"sessions:\n  token_secret: xxxxx # xxxxx\n", string(out))
+	assert.Equal(t, shownUsers(head())+"sessions:\n  token_secret: xxxxx # xxxxx\n", string(out))
 
 	// A token_secret key anywhere is masked, inside a stream entry too,
 	// whatever Parse says of it.

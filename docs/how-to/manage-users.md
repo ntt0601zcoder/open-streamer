@@ -95,6 +95,7 @@ The server replaces the whole set of users at once, without a restart:
 
 [Reload the config](reload-the-config.md) shows how to read what a reload did.
 An editor can make the same edit through the API, as [Use the API](use-the-api.md) shows for the whole config.
+There each `password` reads as the mask `xxxxx`. Leave the mask, and the user of that name keeps its hash, also when you move the entry or change its role. A new or a renamed user needs a hash.
 
 ### Change a password, or remove a user
 
@@ -164,6 +165,7 @@ The list has no user with the editor role. Add one, or keep the one you were rem
 **The server refuses the config and names a `password`, such as `users[1].password`.**
 The value is not a hash that `openstreamer hash-password` printed.
 The message says what is wrong with it: a hash has four fields separated by dollar signs, and exactly 600000 iterations.
+When it says that the field holds the redaction mask, the value is `xxxxx`. Through the API, that is a user whose name has no stored hash. In the file, it is text copied from an answer of the API. Write a hash in its place.
 
 **`hash-password` says that the password is shorter than 12 bytes.**
 Choose a longer password.

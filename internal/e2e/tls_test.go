@@ -970,7 +970,7 @@ func TestTLSNoSecretsLeak(t *testing.T) {
 	// and no stream secret: the file holds them.
 	text, _ := ops.configText(t)
 	assert.Contains(t, text, m.key)
-	clean("GET /api/v1/config", text, secrets)
+	clean("GET /api/v1/config", text, all)
 	file := ops.fileText(t)
 	for _, s := range secrets[:7] {
 		assert.Contains(t, file, s, "the file holds the stream secrets")

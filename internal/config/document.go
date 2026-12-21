@@ -13,6 +13,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
@@ -60,7 +61,7 @@ type Document struct {
 type User struct {
 	Name     string `yaml:"name"`
 	Role     string `yaml:"role"`     // "viewer", "editor" or "token"
-	Password string `yaml:"password"` // a hash made by openstreamer hash-password
+	Password string `yaml:"password"` // a hash made by openstreamer hash-password; write-only
 	// Streams, optional, are the only streams the user may mint a token for
 	// (R-SE21); absent or null (`streams:` with no value), every stream; an
 	// empty list is refused. A document without it is written
@@ -134,8 +135,9 @@ var fieldRE = regexp.MustCompile(`field (.*) not found in type `)
 
 // public makes a message of the YAML library fit for a client: the values
 // it quotes are hidden (cutValue), an unknown key is cut to 64 bytes, the
-// names of this package's private types are replaced, and the whole is cut
-// to maxMessage bytes.
+// names of this package's private types are replaced, the whole is cut to
+// maxMessage bytes, and a password hash in it is hidden: "password:" with
+// no blank after it, in a flow mapping, makes the hash a part of the key.
 func public(msg string) string {
 	msg = cutValue(msg)
 	msg = fieldRE.ReplaceAllStringFunc(msg, func(m string) string {
@@ -150,7 +152,7 @@ func public(msg string) string {
 	if len(msg) > maxMessage {
 		msg = strings.ToValidUTF8(msg[:maxMessage], "") + "…"
 	}
-	return msg
+	return redact.Hashes(msg)
 }
 
 // Errors is every validation error of a document.
@@ -617,9 +619,8 @@ func checkUsers(list []User, opt Options) ([]auth.User, *auth.Users, []error) {
 	seen := make(map[string]bool, len(list))
 	editor := false
 	for i, u := range list {
-		who := ""
-		if userNameRE.MatchString(u.Name) {
-			who = fmt.Sprintf("user %q: ", u.Name)
+		who := userRef(u.Name)
+		if who != "" {
 			if seen[u.Name] {
 				errs = append(errs, fmt.Errorf("users[%d].name: user %q appears twice", i, u.Name))
 			}
@@ -638,6 +639,10 @@ func checkUsers(list []User, opt Options) ([]auth.User, *auth.Users, []error) {
 		errs = append(errs, checkUserStreams(i, who, u.Streams)...)
 		h, err := auth.ParseHash(u.Password, 1)
 		switch {
+		case u.Password == redact.Mask:
+			// PutConfig resolved every mask it could (resolveUsers): this
+			// one was written into the file by hand.
+			errs = append(errs, fmt.Errorf("users[%d].password: %s%s", i, who, msgMask))
 		case err != nil:
 			errs = append(errs, fmt.Errorf("users[%d].password: %s%w", i, who, err))
 		case h.Iterations != required:
@@ -658,9 +663,18 @@ func checkUsers(list []User, opt Options) ([]auth.User, *auth.Users, []error) {
 	return out, users, nil
 }
 
+// userRef is how an error names a user after its key: `user "ops": `, or
+// "" when name is no valid user name, which is then not quoted.
+func userRef(name string) string {
+	if !userNameRE.MatchString(name) {
+		return ""
+	}
+	return fmt.Sprintf("user %q: ", name)
+}
+
 // checkUserStreams checks users[i].streams: absent, or 1 to spec.MaxStreams
 // stream names (spec.ValidName), each once. A name need not be a stream of
-// the config. who is checkUsers' "user %q: " or "".
+// the config. who is userRef of its name.
 func checkUserStreams(i int, who string, list []string) []error {
 	switch {
 	case list == nil:

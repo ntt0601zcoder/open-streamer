@@ -374,11 +374,12 @@ The config needs at least one `editor`, and a `token` user is not one.
 
 The hash of the user's password, as `openstreamer hash-password` prints it. The file never holds the password itself.
 The hash must have exactly 600000 iterations.
-The API does not mask it: an editor who reads the config reads the hashes.
+A write through the API that sends the mask keeps the stored hash of the user with the same `name`, wherever the user stands in the list. For a new or a renamed user, send a hash: the mask is refused.
 
 - **Type:** string
 - **Default:** none; the key is required
 - **Applies:** `live`: the apply replaces the set of users
+- **Secret:** write-only
 
 ### `users.streams`
 
