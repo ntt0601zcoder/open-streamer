@@ -196,11 +196,7 @@ func (s *Supervisor) Status() Status {
 	}
 	st.Generation, st.Since = g.n, g.since
 	st.PinnedInput = g.pipe.Pinned()
-	ins := g.pipe.InputStats()
-	st.InputStats = make([]InputStat, len(ins))
-	for i, in := range ins {
-		st.InputStats[i] = inputStatsOf(in, i)
-	}
+	st.InputStats = inputStatsFor(sourcesOf(n.sp), g.pipe.InputStats())
 	st.Tracks = tracksOf(g.source)
 	tr, ok := g.child()
 	if ok {

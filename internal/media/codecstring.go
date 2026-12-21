@@ -55,7 +55,7 @@ func codecString(c *TrackConfig) (string, error) {
 	case CodecAV1:
 		h, err := av1.ParseSequenceHeader(c.SeqHeader)
 		if err != nil {
-			return "", fmt.Errorf("av1: %w", err)
+			return "", err //nolint:wrapcheck // it starts with "av1: sequence header:", and the caller wraps it
 		}
 		return h.CodecString(), nil
 	default:

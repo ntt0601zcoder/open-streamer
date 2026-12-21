@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"errors"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -39,6 +41,7 @@ type InputError struct {
 
 // InputStat is one input's statistics since Run started.
 type InputStat struct {
+	Source        ingest.Input // the input it is of, as Sources lists it; read only
 	State         InputState
 	Bytes, Frames uint64  // what its readers delivered, every frame Read returned
 	BitrateKbps   float64 // the rate of Bytes, kilobits per second; 0 before two samples
@@ -91,7 +94,12 @@ func (p *Pipeline) waitStatesLocked(now time.Time) {
 }
 
 // record keeps cause as in's latest failure, at now, scrubbed then bounded.
+// Without EndOnEOF an input that ends is restarted, a looping one at every
+// loop: its io.EOF is no failure, and would push the real ones out.
 func (p *Pipeline) record(in *input, cause error) {
+	if !p.opt.EndOnEOF && errors.Is(cause, io.EOF) {
+		return
+	}
 	msg := cause.Error()
 	if p.opt.Scrub != nil {
 		msg = p.opt.Scrub(msg)
@@ -124,7 +132,7 @@ func (p *Pipeline) InputStats() []InputStat {
 	if p.inputs == nil {
 		out := make([]InputStat, len(p.srcs))
 		for i := range out {
-			out[i] = InputStat{State: InputIdle, Errors: []InputError{}}
+			out[i] = InputStat{Source: p.srcs[i], State: InputIdle, Errors: []InputError{}}
 		}
 		p.mu.Unlock()
 		return out
@@ -132,7 +140,7 @@ func (p *Pipeline) InputStats() []InputStat {
 	out := make([]InputStat, len(p.inputs))
 	rds := make([]ingest.Reader, len(p.inputs))
 	for i, in := range p.inputs {
-		s := InputStat{State: in.state, Errors: slices.Clone(in.errs)}
+		s := InputStat{Source: p.srcs[i], State: in.state, Errors: slices.Clone(in.errs)}
 		if s.Errors == nil {
 			s.Errors = []InputError{}
 		}

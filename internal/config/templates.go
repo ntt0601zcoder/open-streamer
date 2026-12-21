@@ -254,9 +254,6 @@ func sectionRef(section string, i int, e *yaml.Node) string {
 	case spec.ValidName(name):
 		return ref + " (" + name + ")"
 	default:
-		if len(name) > 64 {
-			name = name[:64] + "…"
-		}
-		return ref + " (" + strconv.Quote(name) + ")"
+		return ref + " (" + spec.Quote(name) + ")"
 	}
 }

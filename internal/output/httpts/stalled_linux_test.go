@@ -81,7 +81,7 @@ func stall(t *testing.T, srv *httptest.Server, h *hub.Hub) context.CancelFunc {
 // buffers and the given write timeout.
 func stalledServer(t *testing.T, h *hub.Hub, timeout time.Duration, svc *sessions.Service) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewUnstartedServer(newHandler(lookupOne(h), 0, timeout, svc))
+	srv := httptest.NewUnstartedServer(newHandler(lookupOne(h), 0, timeout, svc, nil))
 	srv.Listener = smallBufListener{srv.Listener}
 	srv.Start()
 	t.Cleanup(srv.Close)

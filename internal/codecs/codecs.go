@@ -33,6 +33,10 @@ const (
 // MaxFPS is the highest framerate a rendition may ask for.
 const MaxFPS = 120
 
+// MaxBFrames is the most consecutive B-frames a rendition may ask for: the
+// most the transcoder's fixed delay covers.
+const MaxBFrames = 3
+
 // MaxKeyframeSec is the longest keyframe interval, in seconds.
 const MaxKeyframeSec = 10
 

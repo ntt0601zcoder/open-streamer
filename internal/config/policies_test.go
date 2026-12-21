@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -315,6 +316,21 @@ func TestUnmaskPolicySecret(t *testing.T) {
 		`policies[0] ("a b").token_secret: holds the redaction mask and no secret is stored; send the real value`,
 		"policies[1].token_secret: holds the redaction mask and no secret is stored; send the real value",
 	}, unmaskErrors(t, sent, stored))
+}
+
+// A long code or name is cut between two characters, as spec.Quote cuts
+// every value an error quotes.
+func TestRefsCutLongNames(t *testing.T) {
+	long := strings.Repeat("a", 63) + strings.Repeat("é", 9)
+	want := `("` + strings.Repeat("a", 63) + `"…)`
+	for key, ref := range map[string]func(*yaml.Node) string{
+		"code": func(e *yaml.Node) string { return policyRef(2, e) },
+		"name": func(e *yaml.Node) string { return sectionRef("templates", 2, e) },
+	} {
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte("{"+key+": "+long+"}"), &doc))
+		assert.Contains(t, ref(doc.Content[0]), "[2] "+want)
+	}
 }
 
 // TestResolversOrder: the resolvers run in the order their refusals are

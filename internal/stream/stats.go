@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
@@ -51,7 +52,7 @@ type Rendition struct {
 	FPS               float64  `json:"fps,omitempty"`                 // of its video track, once measured
 	Speed             *float64 `json:"speed"`                         // media seconds per wall second; nil until known
 	Restarts          uint64   `json:"restarts"`                      // respawns of the stream's one transcoder child
-	Codecs            string   `json:"codecs,omitempty"`              // RFC 6381, video then audio, as the HLS master's CODECS (codecsOf)
+	Codecs            string   `json:"codecs,omitempty"`              // RFC 6381, video then audio, as the HLS master's CODECS; absent while either is unknown (codecsOf)
 	Tracks            []Track  `json:"tracks"`
 }
 
@@ -93,6 +94,25 @@ func idleInputs(n int) []InputStat {
 	out := make([]InputStat, n)
 	for i := range out {
 		out[i] = InputStat{Index: i, State: string(pipeline.InputIdle), Errors: []InputError{}}
+	}
+	return out
+}
+
+// inputStatsFor returns one entry per input of srcs, the spec's. While an
+// edit is applied the generation's pipeline still has the old inputs, whose
+// statistics ins are: each entry takes those of the first input of its
+// source that no earlier one took, as the pipeline will match them, and an
+// input the pipeline does not have yet is idle.
+func inputStatsFor(srcs []ingest.Input, ins []pipeline.InputStat) []InputStat {
+	out := idleInputs(len(srcs))
+	taken := make([]bool, len(ins))
+	for i, src := range srcs {
+		for j, in := range ins {
+			if !taken[j] && in.Source.SameSource(src) {
+				out[i], taken[j] = inputStatsOf(in, i), true
+				break
+			}
+		}
 	}
 	return out
 }

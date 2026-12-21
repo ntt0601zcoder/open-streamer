@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -454,6 +456,36 @@ func TestHTTPTSUnsupportedFirstTrack(t *testing.T) {
 	r := wait(t, ch)
 	require.NoError(t, r.err)
 	assert.Empty(t, r.body)
+}
+
+// The response of a stream whose video MPEG-TS cannot carry holds the audio
+// alone, and says so once in the log.
+func TestHTTPTSWarnsOfLeftOutTrack(t *testing.T) {
+	h := hub.New(hub.Options{})
+	defer h.Close()
+	var logs bytes.Buffer // read once the request has ended
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	srv := httptest.NewServer(HandlerWith(lookupOne(h), 0, nil, log))
+	ch := startGet(context.Background(), srv.Client(), srv.URL+"/live/s/stream.ts")
+	waitSubscribed(t, h)
+	n := 0
+	for _, f := range timed(t, "h264_aac.ts") {
+		if f.Kind() == media.KindVideo {
+			f.Config = &media.TrackConfig{Codec: media.CodecAV1}
+		} else {
+			n++
+		}
+		h.Write(f)
+	}
+	h.Close()
+	r := wait(t, ch)
+	srv.Close()
+	require.NoError(t, r.err)
+	got := readBack(t, r.body)
+	assert.Zero(t, countKind(got, media.KindVideo))
+	assert.Equal(t, n, countKind(got, media.KindAudio))
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+	assert.Contains(t, logs.String(), "output=httpts stream=s codec=av1")
 }
 
 // updateGolden rewrites the golden files: UPDATE_GOLDEN=1 go test -run Golden.
