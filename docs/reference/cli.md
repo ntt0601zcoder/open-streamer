@@ -175,6 +175,8 @@ usage: ostranscoder [-version | -probe nvenc | -probe encoders | -probe font FIL
 It does not use Go's `flag` package and compares its arguments as written, so a flag takes exactly one dash and its value is the next argument: `--version` and `-probe=nvenc` print the usage line and exit 2.
 Without arguments, it serves the wire protocol on file descriptor 3, which only the server opens for it.
 It writes the log of FFmpeg's libraries to stderr, at warning level.
+Each line starts with the name and address of what logged it, as in `[libx265 @ 0x55d0c3a1e2c0] Unknown option: bogus.`, and a repeated line is written each time.
+While it opens a rendition's encoder, it also reads that encoder's lines: one that says an option is unknown or invalid fails the open, so an option the encoder would only warn about is never ignored.
 It keeps the log SVT-AV1, the AV1 encoder, writes to stderr itself at warning level too, unless the environment sets `SVT_LOG`.
 
 | Command | What it checks | Output on stdout |

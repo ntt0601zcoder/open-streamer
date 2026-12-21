@@ -553,3 +553,77 @@ func TestRefusedError(t *testing.T) {
 	assert.Equal(t, "rung 2: nvenc could not be opened and no_fallback is set: no device", e.Error())
 	assert.ErrorIs(t, fmt.Errorf("wrapped: %w", e), inner)
 }
+
+// withOptions makes every encoder open in the test take edit's options
+// instead of the ones built for it. The test must not be parallel.
+func withOptions(t *testing.T, edit func(name string, opts [][2]string) [][2]string) {
+	t.Helper()
+	old := editOptions
+	editOptions = edit
+	t.Cleanup(func() { editOptions = old })
+}
+
+// appendParam returns opts with entry appended to the value of key.
+func appendParam(opts [][2]string, key, entry string) [][2]string {
+	out := slices.Clone(opts)
+	for i, kv := range out {
+		if kv[0] == key {
+			out[i][1] = kv[1] + ":" + entry
+		}
+	}
+	return out
+}
+
+// TestBadEncoderParamsFailOpen: an option an encoder would ignore fails
+// the open, whichever way the encoder reports it: libx265 only warns about
+// an x265-params entry (the log check), libsvtav1 fails on one with
+// err_detect explode, libx265 refuses a level that does not exist
+// (level-idc 9.9) itself, libx264 only warns about an x264-params entry
+// (the log check) and leaves an unknown key in the dictionary (the
+// leftover check). Each error names the rung and the encoder, holds
+// no path, and leaves no encoder open.
+func TestBadEncoderParamsFailOpen(t *testing.T) {
+	logTo(t, astiav.LogLevelWarning)
+	fr := pictureOf(t, 320, 240)
+	fps := astiav.NewRational(25, 1)
+	before := openRungs.Load()
+	for _, tc := range []struct {
+		name  string
+		codec media.Codec
+		edit  func(opts [][2]string) [][2]string
+		want  string
+	}{
+		{
+			"x265 unknown", media.CodecH265, func(o [][2]string) [][2]string { return appendParam(o, "x265-params", "bogus=1") },
+			"video encoder: rung 3: libx265: option refused: Unknown option: bogus.",
+		},
+		{
+			"x265 level", media.CodecH265, func(o [][2]string) [][2]string { return appendParam(o, "x265-params", "level-idc=9.9") },
+			"video encoder: rung 3: open libx265 320x240: ",
+		},
+		{
+			"svtav1 unknown", media.CodecAV1, func(o [][2]string) [][2]string { return appendParam(o, "svtav1-params", "bogus=1") },
+			"video encoder: rung 3: libsvtav1: option refused: Error parsing option bogus: 1.",
+		},
+		{
+			"x264 params", media.CodecH264, func(o [][2]string) [][2]string { return appendParam(o, "x264-params", "bogus=1") },
+			"video encoder: rung 3: libx264: option refused: Error parsing option 'bogus = 1'.",
+		},
+		{
+			"x264 key", media.CodecH264, func(o [][2]string) [][2]string { return append(slices.Clone(o), [2]string{"bogus", "1"}) },
+			"video encoder: rung 3: libx264: option bogus not used",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withOptions(t, func(_ string, opts [][2]string) [][2]string { return tc.edit(opts) })
+			r, err := resolveRung(Rung{Codec: tc.codec, Height: 240, BitrateKbps: 600})
+			require.NoError(t, err)
+			var cache media.ConfigCache
+			_, _, err = openRung(3, r, fr, fps, &cache)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.NotContains(t, err.Error(), "/")
+		})
+	}
+	assert.Equal(t, before, openRungs.Load(), "no encoder is left open")
+}

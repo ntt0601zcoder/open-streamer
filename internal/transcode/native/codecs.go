@@ -62,7 +62,9 @@ func softwareOptions(r Rung) [][2]string {
 		}
 		return [][2]string{{"preset", r.Preset}, {"forced-idr", "1"}, {"profile", profile}, {"x265-params", params}}
 	case media.CodecAV1:
-		return [][2]string{{"preset", r.Preset}, {"svtav1-params", svtav1Params}}
+		// err_detect explode makes a bad svtav1-params entry fail the
+		// open, where libsvtav1 would otherwise only warn.
+		return [][2]string{{"preset", r.Preset}, {"svtav1-params", svtav1Params}, {"err_detect", "explode"}}
 	case media.CodecH264, media.CodecAAC:
 	}
 	opts := [][2]string{{"preset", r.Preset}, {"x264-params", x264Params}, {"forced-idr", "1"}}

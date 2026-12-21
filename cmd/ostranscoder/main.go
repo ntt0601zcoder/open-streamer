@@ -54,7 +54,9 @@ const (
 // 0), and otherwise serves the wire protocol on fd 3: exit 0 after Stop
 // or EOF from the host, 1 on an error, 2 on bad usage.
 func main() {
-	// libav's default log callback writes to stderr.
+	// libav's log goes to stderr through native's callback, in libav's
+	// format, from warning level; encoder opens also capture it.
+	native.InstallLogCallback()
 	astiav.SetLogLevel(astiav.LogLevelWarning)
 	// SVT-AV1 writes its own log to stderr, from info level (a banner of
 	// some twenty lines at every AV1 encoder open) unless SVT_LOG says

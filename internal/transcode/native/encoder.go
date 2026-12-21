@@ -5,7 +5,9 @@ package native
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"github.com/asticode/go-astiav"
@@ -214,11 +216,25 @@ func newVideoContext(codec *astiav.Codec, name string, r Rung, w int, sar, fps a
 	return cc, nil
 }
 
-// openCodec sets opts on cc and opens it; on a failure it frees cc. An
-// option the encoder leaves unused, which libavcodec would otherwise
-// ignore, fails the open. idx is the rung named in the error, none when
-// negative.
+// editOptions, when set, replaces the options of every encoder open: the
+// encoder's libavcodec name and the options built for it in, the options
+// to open with out. A test seam that adds a bad entry; nil otherwise.
+var editOptions func(name string, opts [][2]string) [][2]string
+
+// openCodec sets opts on cc and opens it; on a failure it frees cc. Three
+// checks catch an option the encoder would otherwise ignore, because each
+// encoder reports one differently: an entry left unused in the dictionary
+// (libx264's and NVENC's options); the encoder's own error (libsvtav1,
+// opened with err_detect explode, fails on a bad svtav1-params entry); and
+// a libav log line of cc's at warning level or above, captured during the
+// open, that names an unknown or invalid option (libx265 only warns about
+// a bad x265-params entry). Every captured line is also in the child's
+// log; the error holds the refusing line, which names an option of ours
+// and no path. idx is the rung named in the error, none when negative.
 func openCodec(cc *astiav.CodecContext, codec *astiav.Codec, opts [][2]string, idx int, name string, w, h int) error {
+	if editOptions != nil {
+		opts = editOptions(name, opts)
+	}
 	d := astiav.NewDictionary()
 	defer d.Free()
 	for _, kv := range opts {
@@ -231,13 +247,25 @@ func openCodec(cc *astiav.CodecContext, codec *astiav.Codec, opts [][2]string, i
 	if idx >= 0 {
 		rung = fmt.Sprintf("rung %d: ", idx)
 	}
-	if err := cc.Open(codec, d); err != nil {
+	lines, err := captureOpen(cc, func() error { return cc.Open(codec, d) })
+	refused := ""
+	if i := slices.IndexFunc(lines, optionRefused); i >= 0 {
+		refused = strings.TrimSpace(lines[i])
+	}
+	if err != nil {
 		cc.Free()
+		if refused != "" {
+			return fmt.Errorf("video encoder: %s%s: option refused: %s: %w", rung, name, refused, err)
+		}
 		return fmt.Errorf("video encoder: %sopen %s %dx%d: %w", rung, name, w, h, err)
 	}
 	if e := d.Get("", nil, astiav.NewDictionaryFlags(astiav.DictionaryFlagIgnoreSuffix)); e != nil {
 		cc.Free()
 		return fmt.Errorf("video encoder: %s%s: option %s not used", rung, name, e.Key())
+	}
+	if refused != "" {
+		cc.Free()
+		return fmt.Errorf("video encoder: %s%s: option refused: %s", rung, name, refused)
 	}
 	return nil
 }

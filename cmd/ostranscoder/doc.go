@@ -48,6 +48,9 @@
 // a key that gives no picture, while a damaged key the decoder conceals
 // still gives a shot. It exits 0 after flushing on Stop or EOF from the
 // host, 1 after writing a fatal Error, and 2 on bad usage. libav logs go to
-// stderr at warning level, and so does SVT-AV1's own log (SVT_LOG=2) unless
-// the environment sets SVT_LOG.
+// stderr at warning level, each line prefixed "[<context> @ <address>]" and
+// a repeated one written again, and so does SVT-AV1's own log (SVT_LOG=2)
+// unless the environment sets SVT_LOG. An encoder open whose libav log
+// says that an option is unknown or invalid fails, so an option an encoder
+// would only warn about is never ignored.
 package main

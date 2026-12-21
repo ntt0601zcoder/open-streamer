@@ -636,7 +636,7 @@ func TestSoftwareOptions(t *testing.T) {
 		{
 			"svtav1",
 			Rung{Codec: media.CodecAV1, Encoder: EncoderSVTAV1, Preset: "10"},
-			[][2]string{{"preset", "10"}, {"svtav1-params", "scd=0:irefresh-type=2:pred-struct=1:hierarchical-levels=2:rc=2"}},
+			[][2]string{{"preset", "10"}, {"svtav1-params", "scd=0:irefresh-type=2:pred-struct=1:hierarchical-levels=2:rc=2"}, {"err_detect", "explode"}},
 		},
 	} {
 		assert.Equal(t, tc.want, softwareOptions(tc.r), tc.name)
