@@ -87,6 +87,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/certs` | The server's one certificate pair, read again while the server runs. |
 | `internal/sessions` | The play and publish sessions, and the gate that checks their tokens. |
 | `internal/token` | Signs and verifies play and publish tokens. |
+| `internal/policy` | Judges a play request by the rules of a playback policy, and signs and verifies the policy tokens in v1's format. It does no I/O. |
 | `internal/geoip` | Looks up the country of a client's address in the MaxMind DB of `sessions.geoip_db`, read whole into memory. |
 | `internal/publish` | The publishers that push to the server over RTMP, SRT and RTSP, and the named slots that a `publish://` input takes them from. |
 | `internal/autopublish` | Routes each publisher of the shared listeners to its stream, and makes the runtime streams of the templates' prefixes. |
