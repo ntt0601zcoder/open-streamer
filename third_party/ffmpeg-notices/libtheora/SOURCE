@@ -1,0 +1,6 @@
+source https://github.com/xiph/theora.git
+commit 28fd5ec77f0ad0e07a371cef1047828116f6bd8a
+licence BSD-3-Clause
+file COPYING COPYING
+file LICENSE LICENSE
+components: none

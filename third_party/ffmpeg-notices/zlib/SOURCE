@@ -1,0 +1,6 @@
+source https://github.com/madler/zlib.git
+commit 9d314c341b2ce16e01ae44e27ec3dd2f32aa58fd
+licence Zlib
+file LICENSE LICENSE
+component contrib/dotzlib https://github.com/madler/zlib.git BSL-1.0
+component contrib/minizip https://github.com/madler/zlib.git Zlib AND Info-ZIP

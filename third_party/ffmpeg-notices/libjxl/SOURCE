@@ -1,0 +1,19 @@
+source https://github.com/libjxl/libjxl.git
+commit e47d2a2b5bb418f2947ce07f36cb048861db3820
+licence BSD-3-Clause
+file LICENSE LICENSE
+file PATENTS PATENTS
+component lib/extras/dec/apng.cc http://apngdis.sourceforge.net Zlib
+component testdata https://github.com/libjxl/testdata@73695d303670c90e4d506ea89d9901b081385089 CC-BY-4.0
+component third_party/HEVCSoftware https://vcgit.hhi.fraunhofer.de/jvet/HM BSD-3-Clause
+component third_party/brotli https://github.com/google/brotli@db24a98aed38a16de78cc05ca15cdd8dc2a0d92d MIT
+component third_party/dirent.cc https://github.com/libjxl/libjxl.git Apache-2.0
+component third_party/dirent.h https://github.com/libjxl/libjxl.git Apache-2.0
+component third_party/googletest https://github.com/google/googletest@6910c9d9165801d8827d628cb72eb7ea9dd538c5 BSD-3-Clause
+component third_party/highway https://github.com/google/highway@457c891775a7397bdb0376bb1031e6e027af1c48 Apache-2.0 OR BSD-3-Clause
+component third_party/lcms https://github.com/mm2/Little-CMS@5176347635785e53ee5cee92328f76fda766ecc6 MIT AND GPL-3.0-or-later
+component third_party/libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo.git@8ecba3647edb6dd940463fedf38ca33a8e2a73d1 IJG AND BSD-3-Clause AND Zlib
+component third_party/libpng https://github.com/pnggroup/libpng.git@872555f4ba910252783af1507f9e7fe1653be252 libpng-2.0
+component third_party/sjpeg https://github.com/webmproject/sjpeg.git@94e0df6d0f8b44228de5be0ff35efb9f946a13c9 Apache-2.0
+component third_party/skcms https://github.com/google/skcms@96d9171c94b937a1b5f0293de7309ac16311b722 BSD-3-Clause
+component third_party/zlib https://github.com/madler/zlib.git@51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf Zlib

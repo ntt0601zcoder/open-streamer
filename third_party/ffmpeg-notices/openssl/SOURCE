@@ -1,0 +1,21 @@
+source https://github.com/openssl/openssl.git
+commit openssl-3.6.5
+licence Apache-2.0
+file LICENSE.txt LICENSE.txt
+component cloudflare-quiche https://github.com/cloudflare/quiche@7ab6a55cfe471267d61e4d28ba43d41defcd87e0 BSD-2-Clause
+component cloudflare-quiche/quiche/deps/boringssl https://github.com/google/boringssl.git@f1c75347daa2ea81a941e953f2263e0a4d970c8d OpenSSL AND ISC AND MIT
+component external/perl/Text-Template-1.56 https://metacpan.org/dist/Text-Template Artistic-1.0-Perl OR GPL-1.0-or-later
+component fuzz/corpora https://github.com/openssl/fuzz-corpora@ce771805c094d098c25a218bc8e9f7344eccbc5a Apache-2.0
+component gost-engine https://github.com/gost-engine/engine@74b1f4fddbc2d6de969815b1992ddc1ae7c643fe Apache-2.0
+component gost-engine/libprov https://github.com/provider-corner/libprov.git@0b445c73ae1e87577430c6884cdeeca1afa36dbd CC0-1.0
+component krb5 https://github.com/krb5/krb5@784c38f50e70a739400cdd3f2620bac2e2788e6c MIT AND BSD-2-Clause AND BSD-3-Clause AND HPND-export-US
+component oqs-provider https://github.com/open-quantum-safe/oqs-provider.git@7bc597c04b534ddea9b6654481deb31ded8e1bbc MIT
+component pkcs11-provider https://github.com/latchset/pkcs11-provider.git@64fc325ac0f91d03d76b3546df2998d3a38c525b Apache-2.0
+component pkcs11-provider/python-ecdsa https://github.com/tlsfuzzer/python-ecdsa.git@ea9666903c109a8e88a37eb1c60d4e98f01f0299 MIT
+component pkcs11-provider/tlsfuzzer https://github.com/tlsfuzzer/tlsfuzzer.git@32fcb0d8e78fd9ffc4568d11ba5916936a46af8c GPL-2.0-only
+component pkcs11-provider/tlslite-ng https://github.com/tlsfuzzer/tlslite-ng.git@4e16574d7c52f17c81c3f5e0aa547776a67fdf8e LicenseRef-public-domain AND BSD-3-Clause AND LGPL-2.1-only
+component pyca-cryptography https://github.com/pyca/cryptography.git@0e855f952693c8b730abb2fc5a84dfc69562f210 Apache-2.0 OR BSD-3-Clause
+component python-ecdsa https://github.com/tlsfuzzer/python-ecdsa@4096fa01715929e08b97e73f3173aee9d57f2a3f MIT
+component tlsfuzzer https://github.com/tlsfuzzer/tlsfuzzer@61f45d9701294fd87ef92d2a7e3dfb076653a562 GPL-2.0-only
+component tlslite-ng https://github.com/tlsfuzzer/tlslite-ng@77ef321dde1a9e6bcf94d73c80f8789a770d8031 LicenseRef-public-domain AND BSD-3-Clause AND LGPL-2.1-only
+component wycheproof https://github.com/google/wycheproof@aca47066256c167f0ce04d611d718cc85654341e Apache-2.0

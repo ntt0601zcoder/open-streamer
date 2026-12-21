@@ -29,6 +29,10 @@ None yet.
 - The keys of a rendition `codec`, `width`, `resize_mode`, `framerate`, `profile` and `level`, the encoders `x265` and `svtav1`, and the block `transcode.video` with `deinterlace` and `keyframe_interval_sec`, which a stream inherits from its template as the other units. A ladder that sends AV1 to an output that cannot carry it is refused with a 422 that names the output. See [`streams.transcode.renditions.codec`](../reference/config.md#streams.transcode.renditions.codec) and the entries after it.
 - The server asks its transcoder at start which encoders it has, and refuses a rendition whose software encoder is missing, in place of a transcoder that fails at every start. See [the transcoder's process](../concepts/transcoding.md#the-process).
 
+### Fixed
+
+- The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
+
 ## Upgrade guide
 
 - The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know. Such a rendition was accepted before, and its transcoder failed at every start. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.

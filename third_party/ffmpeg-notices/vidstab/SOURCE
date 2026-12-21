@@ -1,0 +1,7 @@
+source https://github.com/georgmartius/vid.stab.git
+commit e2445c4081658318223762a696eb1c645c2d7168
+licence LGPL-2.1-or-later
+file COPYING.LESSER COPYING.LESSER
+file LICENSE LICENSE
+file LICENSE.RELICENSE.md RELICENSE.md
+components: none

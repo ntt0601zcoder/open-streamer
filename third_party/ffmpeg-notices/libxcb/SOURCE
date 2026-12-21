@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxcb.git
+commit d4e07bab5729c7d7cc3d2b95568cd9a661a53c4f
+licence X11
+file COPYING COPYING
+components: none

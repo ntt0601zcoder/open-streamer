@@ -1,0 +1,5 @@
+source https://github.com/KhronosGroup/OpenCL-Headers.git
+commit 82f60316cc142e7b21dc1d8983b26de18858fbd9
+licence Apache-2.0
+file LICENSE LICENSE
+components: none

@@ -1,0 +1,5 @@
+source https://github.com/Cyan4973/xxHash.git
+commit 61fd0fece2ebafc5bd9b573050e0c046c4e48d28
+licence BSD-2-Clause
+file LICENSE LICENSE
+components: none

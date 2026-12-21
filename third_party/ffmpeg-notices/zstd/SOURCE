@@ -1,0 +1,6 @@
+source https://github.com/facebook/zstd.git
+commit 49cf51799ea051457f57243527aa2058f999f005
+licence BSD-3-Clause OR GPL-2.0-only
+file COPYING COPYING
+file LICENSE LICENSE
+component lib/dictBuilder/divsufsort.c https://github.com/y-256/libdivsufsort MIT

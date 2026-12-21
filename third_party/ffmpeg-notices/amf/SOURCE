@@ -1,0 +1,8 @@
+source https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git
+commit 57ee0cfb0e1a08d9041f77435653794c1b012be0
+licence MIT
+file LICENSE.txt LICENSE.txt
+# the recipe deletes Thirdparty/ before the build, so the archive holds none of it;
+# its other folders are not listed: BlackmagicDeckLinkSDK, encryption, ffmpeg,
+# file_to_header and microsoft
+component Thirdparty/amd/AmdDxExt https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git MIT

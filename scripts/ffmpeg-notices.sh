@@ -14,11 +14,12 @@
 #       name: the recipe script's, without its number; <name>-2 is its
 #         second source. spdx: an SPDX expression, spaces included.
 #         flag: FFmpeg's configure flags that name it, comma-joined.
+#   TOOLS          how the notices were made, crates included
 #   <name>/
 #     SOURCE       lines "source URL", "commit COMMIT", "licence SPDX",
 #                  "file <file here> <path in the source>", and one
 #                  "component <path> <origin> <spdx>" per vendored component
-#                  or crate, or "components: none"
+#                  or crate, or "components: none"; a "#" line is a remark
 #     LICENSE*, COPYING*, ...  the library's own files, unmodified
 #     THIRD-PARTY  per component, the line "=== <path> <origin> <spdx>",
 #                  exactly as SOURCE has it, then its licence text
@@ -33,8 +34,11 @@
 # commits differ from LIST. The licences and the encoders are not compared.
 # check is offline. It fails, after reporting every problem, unless the
 # list is of the pinned archive, each --enable- flag of the configure line
-# inside the archive's libavutil names an entry, and each entry has its
-# notice. It runs no binary of the archive, so it judges any architecture.
+# inside the archive's libavutil names an entry, each entry has its notice,
+# and the Rust code that left its path in the libraries is a component: the
+# standard library as "component rust-std <repository>@<rustc's commit>
+# <spdx>", a crate as "component [<folder>/]crate:<name>@<version> ...". It
+# runs no binary of the archive, so it judges any architecture.
 # copy puts the list and its libraries' folders into OUTDIR.
 #
 # stderr: "ffmpeg-notices: ..."; no message holds a host path
@@ -193,6 +197,39 @@ check_flags() {
 	done
 }
 
+# check_rust PREFIX DIR: Rust code leaves the paths of its sources in the
+# libraries, one straight after the other: /rustc/<commit>/library/... for
+# the standard library, and .../<name>-<version>/... in one of cargo's
+# folders for a crate. Each commit and each crate found is a component of an
+# entry.
+check_rust() {
+	local f name version
+	local -a libs=()
+	local -A have=()
+	for f in "$1"/lib/*.so.[0-9]*; do
+		[ -L "$f" ] || [ ! -f "$f" ] || libs+=("$f")
+	done
+	[ "${#libs[@]}" -gt 0 ] || return 0
+	while read -r f; do
+		have[$f]=1
+	done < <(for name in "${names[@]}"; do
+		awk '
+			$1 != "component" { next }
+			$2 == "rust-std" { sub(/.*@/, "", $3); print $3 }
+			sub(/^([^ ]*\/)?crate:/, "", $2) { print $2 }
+		' "$2/$name/SOURCE" 2>/dev/null || true
+	done)
+	while read -r f; do
+		[ -n "${have[$f]+x}" ] ||
+			problem "Rust's standard library $f of the $target archive is a component of no entry in $list"
+	done < <(grep -hoaE '/rustc/[0-9a-f]{40}/library/' "${libs[@]}" 2>/dev/null | cut -d/ -f3 | sort -u)
+	while IFS=@ read -r name version; do
+		[ -n "${have[$name@$version]+x}" ] ||
+			problem "the crate $name $version of the $target archive is a component of no entry in $list"
+	done < <(grep -hoaP '(registry(/src)?/[\w.-]+|vendor|rust/deps)/\K[\w-]+?-\d+\.\d+\.\d+[\w.+-]*(?=/[\w./-]*?\.rs)' \
+		"${libs[@]}" 2>/dev/null | sed -E 's/-([0-9]+\.[0-9]+\.[0-9]+)/@\1/' | sort -u)
+}
+
 # check_notice DIR NAME: the folder of one entry.
 check_notice() {
 	local d=$1/$2 name=$2 f base got licences=0 odd=0 out
@@ -275,6 +312,7 @@ check() {
 		[ "${spdx[$name]}" != NOASSERTION ] || problem "$list gives no licence for $name"
 	done
 	check_flags "$prefix"
+	check_rust "$prefix" "$dir"
 	for name in "${names[@]}"; do
 		check_notice "$dir" "$name"
 	done

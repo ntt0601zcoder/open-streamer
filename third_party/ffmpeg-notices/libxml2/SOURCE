@@ -1,0 +1,5 @@
+source https://github.com/GNOME/libxml2.git
+commit c79c9612fcc77b06b0d16f35fd363d938bdbbf5e
+licence MIT
+file Copyright Copyright
+component timsort.h https://github.com/swenson/sort MIT

@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxcursor.git
+commit 15efad7ccd035f5d1ddc8d437e047569d1775fa7
+licence HPND-sell-variant
+file COPYING COPYING
+components: none

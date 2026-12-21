@@ -1,0 +1,5 @@
+source https://github.com/adah1972/libunibreak.git
+commit f8172fe771ef620112247cadfb876aecaa4f769e
+licence Zlib
+file LICENCE LICENCE
+components: none

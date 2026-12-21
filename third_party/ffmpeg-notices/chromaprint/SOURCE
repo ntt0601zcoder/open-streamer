@@ -1,0 +1,6 @@
+source https://github.com/acoustid/chromaprint.git
+commit 3b38c100022bdfb49be7797c4828a476f1621d55
+licence MIT AND LGPL-2.1-or-later
+file LICENSE.md LICENSE.md
+component src/3rdparty/googletest https://github.com/google/googletest BSD-3-Clause
+component src/3rdparty/kissfft https://github.com/mborgerding/kissfft BSD-3-Clause

@@ -1,0 +1,42 @@
+source https://gitlab.freedesktop.org/xorg/proto/xorgproto.git
+commit 6d3907b6d5dc4aa7d7ee6ee5d7d8714e7466630b
+licence MIT AND X11 AND MIT-open-group AND HPND AND HPND-sell-variant AND BSD-2-Clause
+file COPYING-applewmproto COPYING-applewmproto
+file COPYING-bigreqsproto COPYING-bigreqsproto
+file COPYING-compositeproto COPYING-compositeproto
+file COPYING-damageproto COPYING-damageproto
+file COPYING-dmxproto COPYING-dmxproto
+file COPYING-dri2proto COPYING-dri2proto
+file COPYING-dri3proto COPYING-dri3proto
+file COPYING-evieproto COPYING-evieproto
+file COPYING-fixesproto COPYING-fixesproto
+file COPYING-fontcacheproto COPYING-fontcacheproto
+file COPYING-fontsproto COPYING-fontsproto
+file COPYING-glproto COPYING-glproto
+file COPYING-inputproto COPYING-inputproto
+file COPYING-kbproto COPYING-kbproto
+file COPYING-lg3dproto COPYING-lg3dproto
+file COPYING-pmproto COPYING-pmproto
+file COPYING-presentproto COPYING-presentproto
+file COPYING-printproto COPYING-printproto
+file COPYING-randrproto COPYING-randrproto
+file COPYING-recordproto COPYING-recordproto
+file COPYING-renderproto COPYING-renderproto
+file COPYING-resourceproto COPYING-resourceproto
+file COPYING-scrnsaverproto COPYING-scrnsaverproto
+file COPYING-trapproto COPYING-trapproto
+file COPYING-videoproto COPYING-videoproto
+file COPYING-windowswmproto COPYING-windowswmproto
+file COPYING-x11proto COPYING-x11proto
+file COPYING-xcmiscproto COPYING-xcmiscproto
+file COPYING-xextproto COPYING-xextproto
+file COPYING-xf86bigfontproto COPYING-xf86bigfontproto
+file COPYING-xf86dgaproto COPYING-xf86dgaproto
+file COPYING-xf86driproto COPYING-xf86driproto
+file COPYING-xf86miscproto COPYING-xf86miscproto
+file COPYING-xf86rushproto COPYING-xf86rushproto
+file COPYING-xf86vidmodeproto COPYING-xf86vidmodeproto
+file COPYING-xineramaproto COPYING-xineramaproto
+file COPYING-xwaylandproto COPYING-xwaylandproto
+file AUTHORS AUTHORS
+components: none

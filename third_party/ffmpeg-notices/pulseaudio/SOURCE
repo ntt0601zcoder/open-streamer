@@ -1,0 +1,8 @@
+source https://gitlab.freedesktop.org/pulseaudio/pulseaudio.git
+commit 77d25a1e613095bdf87a1d13b65e7c330565077a
+licence LGPL-2.1-or-later
+file LICENSE LICENSE
+file COPYING.LGPL LGPL
+file COPYING.GPL GPL
+component src/modules/echo-cancel/adrian-aec.c http://andreadrian.de/echo_cancel/ LicenseRef-adrian-aec
+component src/pulsecore/filter https://chromium.googlesource.com/chromium/blink BSD-3-Clause

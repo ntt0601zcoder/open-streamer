@@ -1,0 +1,8 @@
+source https://github.com/ngtcp2/nghttp3.git
+commit ac11a456eb9d76e55fd6c1626727111cd29d5459
+licence MIT
+file COPYING COPYING
+file AUTHORS AUTHORS
+component lib/sfparse https://github.com/ngtcp2/sfparse@4b313cfd2e1b389ae632b36dcd50402307289af2 MIT
+component lib/sfparse/munit https://github.com/ngtcp2/munit@11e8e3466b2d6a8bdfd4b05a3d1ee7805c5d3442 MIT
+component tests/munit https://github.com/ngtcp2/munit@11e8e3466b2d6a8bdfd4b05a3d1ee7805c5d3442 MIT
