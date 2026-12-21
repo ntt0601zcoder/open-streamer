@@ -7,7 +7,7 @@ audience: [operators]
 
 A stream plays its source as it arrives, unless it has a ladder.
 A ladder is a list of renditions: the transcoder decodes the source once, and encodes each rendition at its own size and bitrate.
-This guide checks the transcoder, writes a ladder, sets the shape and the rate of its renditions, chooses the audio, and encodes on an NVIDIA card.
+This guide checks the transcoder, writes a ladder, sets the shape and the rate of its renditions, deinterlaces the source, chooses the audio, and encodes on an NVIDIA card.
 
 ## Before you begin
 
@@ -189,6 +189,28 @@ The interval is a whole number of seconds, from 1 to 10.
 A segment lasts at least 2 seconds, so an interval above 2 makes longer segments, and players start further behind the live edge.
 A ladder with a copy rendition takes no interval, since a copy keeps the source's keyframes.
 
+### Deinterlace the source
+
+A source whose pictures are interlaced, such as a broadcast feed, shows combs on everything that moves.
+Have the transcoder deinterlace it before it encodes. The key is in the `video` block too, and holds for every rendition:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 576p
+      height: 576
+      bitrate_kbps: 1500
+  video:
+    deinterlace: auto
+outputs:
+  hls: true
+```
+
+`auto` deinterlaces the pictures that the source marks as interlaced. For a source that does not mark them, write `tff` or `bff`, for top or bottom field first. [Deinterlacing](../concepts/transcoding.md#deinterlacing) explains the values.
+
 ### Set the same keys over the API
 
 The body of a `PUT` holds the same keys in JSON.
@@ -203,7 +225,7 @@ In JSON a `framerate` is always a string. Save this stream as `cam1.json`:
       {"label": "720p", "width": 1280, "height": 720, "resize_mode": "pad", "bitrate_kbps": 2500},
       {"label": "480p", "height": 480, "framerate": "25", "bitrate_kbps": 1200}
     ],
-    "video": {"keyframe_interval_sec": 2}
+    "video": {"keyframe_interval_sec": 2, "deinterlace": "auto"}
   },
   "outputs": {"hls": true, "dash": true}
 }

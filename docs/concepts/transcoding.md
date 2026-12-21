@@ -64,6 +64,26 @@ The pictures that stay keep their times, and the audio is not touched, so the tw
 A rate above the source's encodes at the source's rate. The transcoder never duplicates a picture: a duplicate costs bits, shows nothing new, and no player needs renditions of equal rates.
 The server cannot refuse such a rate in the config, since it learns the source's rate only from its pictures.
 
+## Deinterlacing
+
+Some sources, such as broadcast and older cameras, are interlaced: each picture weaves two half pictures, its fields, taken a moment apart.
+A screen that shows such a picture whole shows combs on everything that moves.
+[`transcode.video.deinterlace`](../reference/config.md#streams.transcode.video.deinterlace) turns the fields back into whole pictures.
+
+The transcoder deinterlaces once, on the decoded picture, before the thumbnail, the watermark and every rendition, so every encoded rendition gets the same pictures.
+It uses FFmpeg's bwdif filter, on the processor: the source is decoded there, so a filter on the card would only add two copies of each picture.
+Each picture gives one picture, so the framerate stays the source's: a source of 25 interlaced pictures a second gives 25 whole ones.
+
+| Value | What the transcoder does |
+|---|---|
+| `auto` | It deinterlaces each picture that the source marks as interlaced, in the order of fields the picture gives, and leaves the other pictures as they are. |
+| `tff` | It deinterlaces every picture, top field first. |
+| `bff` | It deinterlaces every picture, bottom field first. |
+| `progressive`, or no value | It deinterlaces nothing. |
+
+`auto` suits most sources. `tff` and `bff` are for a source that does not mark its interlaced pictures, or marks them wrongly.
+A rendition that copies is not deinterlaced, since its pictures are never decoded.
+
 ## The process
 
 The transcoder runs as its own process, `ostranscoder`, one for each stream that encodes.

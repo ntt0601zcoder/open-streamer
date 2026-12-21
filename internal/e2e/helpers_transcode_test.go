@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1411,4 +1412,29 @@ func probeKeyTimes(t *testing.T, ffprobe, u string, d time.Duration) []float64 {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// idetLine is the summary of ffmpeg's idet filter over the frames it saw.
+var idetLine = regexp.MustCompile(`Multi frame detection: TFF: *(\d+) BFF: *(\d+) Progressive: *(\d+)`)
+
+// idetCounts are the pictures that ffmpeg's idet filter, over d of u, finds
+// top field first, bottom field first and progressive: its "Multi frame
+// detection" line.
+func idetCounts(t *testing.T, ffmpeg, u string, d time.Duration) (tff, bff, progressive int) {
+	t.Helper()
+	args := append([]string{"-hide_banner", "-nostats", "-v", "info"}, probeArgs(u)...)
+	args = append(args, "-i", u, "-t", strconv.FormatFloat(d.Seconds(), 'f', -1, 64),
+		"-map", "0:v:0", "-vf", "idet", "-an", "-f", "null", "-")
+	r := execFor(t, d+time.Minute, ffmpeg, args...)
+	require.NoError(t, r.err, "ffmpeg idet %s: %s", e2eScrub(u), srvLast(r.stderr, 5))
+	m := idetLine.FindAllStringSubmatch(r.stderr, -1)
+	require.NotEmpty(t, m, "ffmpeg idet %s: no summary: %s", e2eScrub(u), srvLast(r.stderr, 5))
+	last := m[len(m)-1]
+	n := make([]int, 3)
+	for i := range n {
+		v, err := strconv.Atoi(last[i+1])
+		require.NoError(t, err, "idet %q", last[0])
+		n[i] = v
+	}
+	return n[0], n[1], n[2]
 }
