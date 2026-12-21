@@ -3,7 +3,11 @@
 // H.264 ladder through libavcodec (internal/transcode/native), each rung
 // with libx264 or NVENC; an NVENC rung that fails to open falls back to
 // libx264, unless the rung sets NoFallback: the build then fails, and the
-// fatal Error carries Code ErrorEncoderRefused and the rung.
+// fatal Error carries Code ErrorEncoderRefused and the rung. A Configure
+// that sets a wire version 4 field this child does not implement yet (a
+// codec other than H.264, a profile, level, width, resize mode, framerate,
+// deinterlace mode or keyframe interval) is refused with a fatal Error of
+// Code ErrorConfig, before any encoder opens.
 //
 // It needs cgo and FFmpeg 8.1 and builds only with the build tag libav
 // (make ostranscoder bundles it with its libraries); without the tag it is a

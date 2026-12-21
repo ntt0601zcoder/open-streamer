@@ -603,21 +603,28 @@ func TestSupervisorMissingBinary(t *testing.T) {
 	}
 }
 
+// A child of another wire version is the fatal error Run returns, never
+// a respawn loop: a newer one (99) and the version before this one (a
+// version 3 child against a version 4 host, Review Focus 12).
 func TestSupervisorVersionMismatch(t *testing.T) {
-	opt := fakeOptions(t, transcodetest.EnvVersion+"=99")
-	opt.Renditions = []Rendition{encode240}
-	tr, err := New(hub.New(hub.Options{}), opt)
-	require.NoError(t, err)
-	errc := make(chan error, 1)
-	go func() { errc <- tr.Run(t.Context()) }()
-	select {
-	case err := <-errc:
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "version")
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not fail")
+	for name, v := range map[string]int{"newer": 99, "previous": wire.Version - 1} {
+		t.Run(name, func(t *testing.T) {
+			opt := fakeOptions(t, transcodetest.EnvVersion+"="+strconv.Itoa(v))
+			opt.Renditions = []Rendition{encode240}
+			tr, err := New(hub.New(hub.Options{}), opt)
+			require.NoError(t, err)
+			errc := make(chan error, 1)
+			go func() { errc <- tr.Run(t.Context()) }()
+			select {
+			case err := <-errc:
+				require.ErrorIs(t, err, errVersion)
+				assert.ErrorContains(t, err, fmt.Sprintf("%d, want %d", v, wire.Version))
+			case <-time.After(10 * time.Second):
+				t.Fatal("Run did not fail")
+			}
+			assert.EqualValues(t, 1, tr.Stats().Spawns)
+		})
 	}
-	assert.EqualValues(t, 1, tr.Stats().Spawns)
 }
 
 func TestSupervisorAudioOnly(t *testing.T) {
@@ -2064,7 +2071,7 @@ func TestVersionMismatchThenExit(t *testing.T) {
 	select {
 	case err := <-errc:
 		require.ErrorIs(t, err, errVersion)
-		assert.ErrorContains(t, err, "1, want 3")
+		assert.ErrorContains(t, err, fmt.Sprintf("1, want %d", wire.Version))
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not fail")
 	}

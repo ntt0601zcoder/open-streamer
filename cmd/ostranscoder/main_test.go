@@ -990,6 +990,62 @@ func TestChildRefusal(t *testing.T) {
 	}
 }
 
+// TestConfigureRefusesUnimplemented: a Configure that sets a version 4
+// field this child does not implement yet is answered with a fatal Error of
+// code ErrorConfig, before any encoder opens, and the child exits, so no
+// field is ever silently ignored. One row per field; each later task
+// deletes the rows it implements (15a: codec, profile, level; 16a: width,
+// resize; 16b: framerate, keyframe_ticks; 17: deinterlace), and after Task
+// 17 the test is removed.
+func TestConfigureRefusesUnimplemented(t *testing.T) {
+	rung := func(set func(*wire.Rung)) wire.Configure {
+		r := wire.Rung{Height: 120, BitrateKbps: 150}
+		set(&r)
+		return wire.Configure{Rungs: []wire.Rung{{Height: 90, BitrateKbps: 100}, r}}
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  wire.Configure
+		rung int
+		want string
+	}{
+		{"codec h265", rung(func(r *wire.Rung) { r.Codec = media.CodecH265 }), 1, "rung 1: codec h265 is not implemented by this transcoder yet"},
+		{"codec av1", rung(func(r *wire.Rung) { r.Codec = media.CodecAV1 }), 1, "rung 1: codec av1 is not implemented by this transcoder yet"},
+		{"profile", rung(func(r *wire.Rung) { r.Profile = "high" }), 1, "rung 1: a profile is not implemented by this transcoder yet"},
+		{"level", rung(func(r *wire.Rung) { r.Level = "4.1" }), 1, "rung 1: a level is not implemented by this transcoder yet"},
+		{"width", rung(func(r *wire.Rung) { r.Width = 160 }), 1, "rung 1: a width is not implemented by this transcoder yet"},
+		{"resize", rung(func(r *wire.Rung) { r.Resize = picture.ResizePad }), 1, "rung 1: a resize mode is not implemented by this transcoder yet"},
+		{"fps_num", rung(func(r *wire.Rung) { r.FPSNum = 25 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},
+		{"fps_den", rung(func(r *wire.Rung) { r.FPSDen = 1001 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},
+		{"deinterlace", wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, Deinterlace: picture.DeinterlaceAuto}, errorRung, "deinterlacing is not implemented by this transcoder yet"},
+		{"keyframe_ticks", wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, KeyframeTicks: 2 * 90000}, errorRung, "a keyframe interval is not implemented by this transcoder yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, errc := startChild(t, run)
+			require.NoError(t, h.send(tc.cfg))
+
+			end := h.wait(t, errc)
+			require.ErrorContains(t, end.runErr, tc.want)
+			require.ErrorIs(t, end.readErr, io.EOF)
+			requireHello(t, end.msgs, os.Getpid())
+			require.Len(t, end.msgs, 2, "Hello and the Error, nothing else")
+			e, ok := end.msgs[1].(wire.Error)
+			require.True(t, ok, "got %T", end.msgs[1])
+			assert.Equal(t, wire.Error{
+				Rung: tc.rung, Message: "ostranscoder: configure: " + tc.want, Fatal: true, Code: wire.ErrorConfig,
+			}, e)
+		})
+	}
+
+	// An H.264 rung written as such, rather than left out, is today's rung.
+	h, errc := startChild(t, run)
+	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150, Codec: media.CodecH264}}}))
+	require.NoError(t, h.send(wire.Stop{}))
+	end := h.wait(t, errc)
+	require.NoError(t, end.runErr)
+	assert.Empty(t, collect(end.msgs).errs)
+}
+
 // TestChildOtherFatalCode: a fatal error that is not a refusal keeps
 // ErrorOther.
 func TestChildOtherFatalCode(t *testing.T) {

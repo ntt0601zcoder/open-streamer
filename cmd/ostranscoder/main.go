@@ -23,6 +23,7 @@ import (
 
 	"github.com/asticode/go-astiav"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/native"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
@@ -268,6 +269,9 @@ func configure(r *wire.Reader, w *wire.Writer) (*child, error) {
 	default:
 		return nil, fatal(w, fmt.Errorf("ostranscoder: configure: got %T first", m))
 	}
+	if err := unimplemented(cfg); err != nil {
+		return nil, fatal(w, fmt.Errorf("ostranscoder: configure: %w", err))
+	}
 	rungs := make([]native.Rung, len(cfg.Rungs))
 	for i, r := range cfg.Rungs {
 		rungs[i] = native.Rung{
@@ -293,6 +297,55 @@ func configure(r *wire.Reader, w *wire.Writer) (*child, error) {
 	}, nil
 }
 
+// configError is a Configure the child refuses, written to the host with
+// Code ErrorConfig and the rung it names (errorRung for none).
+type configError struct {
+	rung int
+	msg  string
+}
+
+func (e *configError) Error() string { return e.msg }
+
+// notYet is the refusal of a wire version 4 field this child does not
+// implement yet, so that no field is ever silently ignored. Each task of the
+// rendition amendment that implements a field removes its check.
+const notYet = "is not implemented by this transcoder yet"
+
+// unimplemented returns a *configError for the first field of cfg this
+// child does not implement yet, or nil. Codec, profile and level go with
+// Task 15a, width and resize with 16a, the framerate and keyframe_ticks
+// with 16b, and deinterlace with 17. No message quotes a string the
+// operator wrote.
+func unimplemented(cfg wire.Configure) error {
+	for i, r := range cfg.Rungs {
+		var what string
+		switch {
+		case r.Codec != 0 && r.Codec != media.CodecH264:
+			what = "codec " + r.Codec.String()
+		case r.Profile != "":
+			what = "a profile"
+		case r.Level != "":
+			what = "a level"
+		case r.Width != 0:
+			what = "a width"
+		case r.Resize != picture.ResizeAspect:
+			what = "a resize mode"
+		case r.FPSNum != 0 || r.FPSDen != 0:
+			what = "a framerate"
+		default:
+			continue
+		}
+		return &configError{rung: i, msg: fmt.Sprintf("rung %d: %s %s", i, what, notYet)}
+	}
+	switch {
+	case cfg.Deinterlace != picture.DeinterlaceOff:
+		return &configError{rung: errorRung, msg: "deinterlacing " + notYet}
+	case cfg.KeyframeTicks != 0:
+		return &configError{rung: errorRung, msg: "a keyframe interval " + notYet}
+	}
+	return nil
+}
+
 // dropFont drops a decoded watermark's reference to its font once the
 // pipeline has it: the watermarker's is the only one the child keeps.
 func dropFont(w *picture.Watermark) {
@@ -303,12 +356,15 @@ func dropFont(w *picture.Watermark) {
 
 // fatal writes err to the host as a fatal Error, best effort, and returns
 // it. A NoFallback rung's refusal (*native.RefusedError) is written with
-// Code ErrorEncoderRefused and its rung; anything else with ErrorOther and
-// no rung.
+// Code ErrorEncoderRefused and its rung, a refused Configure (*configError)
+// with Code ErrorConfig and its rung; anything else with ErrorOther and no
+// rung.
 func fatal(w *wire.Writer, err error) error {
 	e := wire.Error{Rung: errorRung, Code: wire.ErrorOther, Message: err.Error(), Fatal: true}
 	if refused, ok := errors.AsType[*native.RefusedError](err); ok {
 		e.Rung, e.Code = refused.Rung, wire.ErrorEncoderRefused
+	} else if bad, ok := errors.AsType[*configError](err); ok {
+		e.Rung, e.Code = bad.rung, wire.ErrorConfig
 	}
 	_ = w.Write(e)
 	return err
