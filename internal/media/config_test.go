@@ -2,10 +2,14 @@ package media
 
 import (
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 func unhex(t *testing.T, s string) []byte {
@@ -349,4 +353,75 @@ func TestParamSetIDRange(t *testing.T) {
 	hostile := (&bitWriter{}).ue(1 << 20).ue(0).nal(0x68)
 	_, err := NewH264Config([][]byte{sps}, [][]byte{hostile})
 	require.Error(t, err)
+}
+
+// av1FixtureSH returns the first sequence header OBU of av1_320.obu.
+func av1FixtureSH(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "fixtures", "av1_320.obu"))
+	require.NoError(t, err)
+	obus, err := av1.Split(data)
+	require.NoError(t, err)
+	for _, o := range obus {
+		if o.Type == av1.OBUSequenceHeader {
+			return o.Data
+		}
+	}
+	t.Fatal("no sequence header in av1_320.obu")
+	return nil
+}
+
+func TestAV1Config(t *testing.T) {
+	sh := av1FixtureSH(t)
+	cfg, err := NewAV1Config(sh)
+	require.NoError(t, err)
+	assert.Equal(t, CodecAV1, cfg.Codec)
+	assert.Equal(t, KindVideo, cfg.Codec.Kind())
+	assert.Equal(t, "av1", cfg.Codec.String())
+	assert.Equal(t, 320, cfg.Width)
+	assert.Equal(t, 240, cfg.Height)
+	assert.Equal(t, sh, cfg.SeqHeader)
+	assert.NotSame(t, &sh[0], &cfg.SeqHeader[0], "SeqHeader is a copy")
+	assert.Empty(t, cfg.SPS)
+	assert.Empty(t, cfg.PPS)
+	assert.Empty(t, cfg.VPS)
+
+	for name, in := range map[string][]byte{
+		"empty":              nil,
+		"temporal delimiter": {0x12, 0x00},
+		"frame obu":          {0x32, 0x01, 0x00},
+		"two obus":           append(append([]byte{}, sh...), 0x12, 0x00),
+		"not an obu":         {0x0a},
+		"truncated header":   append([]byte{sh[0], 3}, sh[2:5]...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewAV1Config(in)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "media: av1 config")
+		})
+	}
+}
+
+func TestAV1ConfigEqual(t *testing.T) {
+	sh := av1FixtureSH(t)
+	a, err := NewAV1Config(sh)
+	require.NoError(t, err)
+	b, err := NewAV1Config(append([]byte(nil), sh...))
+	require.NoError(t, err)
+	assert.True(t, a.Equal(b))
+
+	// A changed byte that still parses (the last, with the trailing bits)
+	// is another config.
+	changed := append([]byte(nil), sh...)
+	changed[len(changed)-1] ^= 0x01
+	c, err := NewAV1Config(changed)
+	require.NoError(t, err)
+	assert.False(t, a.Equal(c))
+	assert.False(t, a.Equal(&TrackConfig{Codec: CodecAV1, Width: 320, Height: 240}))
+}
+
+func TestParamSetIDAV1(t *testing.T) {
+	_, err := ParamSetID(CodecAV1, av1FixtureSH(t))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "av1 has no parameter sets")
 }

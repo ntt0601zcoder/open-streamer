@@ -398,11 +398,14 @@ func TestHTTPTSEndsResponse(t *testing.T) {
 		name  string
 		after media.Frame // written after 1.2 s of H.264 on track 0
 		want  int         // frames read back
+		goOn  bool        // the response goes on: one more H.264 frame, then the hub closes
 	}{
-		{"codec change", media.Frame{Track: 0, Config: h265, Key: true, Data: [][]byte{{0x26, 1}}}, 30},
-		{"unsupported new track", media.Frame{Track: 1, Config: bogus, Key: true, Data: [][]byte{{1}}}, 30},
-		{"bad frame", media.Frame{Track: 0, Config: h264, Key: true}, 30},
-		{"skipped frames", media.Frame{Track: -1, Config: aac, Key: true, Data: [][]byte{{1}}}, 31},
+		{"codec change", media.Frame{Track: 0, Config: h265, Key: true, Data: [][]byte{{0x26, 1}}}, 30, false},
+		{"bad frame", media.Frame{Track: 0, Config: h264, Key: true}, 30, false},
+		{"skipped frames", media.Frame{Track: -1, Config: aac, Key: true, Data: [][]byte{{1}}}, 31, true},
+		// A new track of a codec MPEG-TS cannot carry is left out of the
+		// PMT (ts.Carries); the response goes on with the others.
+		{"unsupported new track left out", media.Frame{Track: 1, Config: bogus, Key: true, Data: [][]byte{{1}}}, 31, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := hub.New(hub.Options{})
@@ -417,7 +420,7 @@ func TestHTTPTSEndsResponse(t *testing.T) {
 			f := tc.after
 			f.DTS, f.PTS, f.Epoch = 30*3600, 30*3600, 1
 			h.Write(f)
-			if tc.name == "skipped frames" {
+			if tc.goOn {
 				// Neither a track index out of range nor a frame without
 				// config on an unconfigured track ends the response.
 				h.Write(media.Frame{Track: maxTracks, Config: aac, DTS: 30 * 3600, PTS: 30 * 3600, Key: true, Data: [][]byte{{1}}})
@@ -430,7 +433,9 @@ func TestHTTPTSEndsResponse(t *testing.T) {
 			}
 			r := wait(t, ch)
 			require.NoError(t, r.err)
-			assert.Len(t, readBack(t, r.body), tc.want)
+			got := readBack(t, r.body)
+			assert.Len(t, got, tc.want)
+			assert.Equal(t, tc.want, countKind(got, media.KindVideo), "only the H.264 track is carried")
 		})
 	}
 }

@@ -19,4 +19,13 @@
 // lengths of a Configure or SetWatermark first and copies a watermark's
 // image and font once, into the envelope; the Reader's watermark aliases
 // its read buffer.
+//
+// Version 4 added a rung's width, resize mode, framerate, codec, profile
+// and level, the Configure's deinterlace mode and keyframe interval, a
+// Frame's force_key, an AV1 track config's sequence header, the Stats
+// counter bframes_capped and the Error code ErrorConfig, each absent when
+// empty, so a message without them has version 3's bytes. The version still
+// changed: a version 3 child would ignore the new fields and encode H.264
+// at the source's rate where another codec or rate was asked for, so the
+// host refuses it at its Hello.
 package wire

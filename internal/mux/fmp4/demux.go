@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 // maxMediaTime bounds decode times and edit-list media times, in track
@@ -54,10 +55,11 @@ type DemuxStats struct {
 }
 
 // Demuxer reads frames from the media segments of a fragmented MP4 stream.
-// It keeps every H.264, H.265 and AAC track of one init segment; Frame.Track
-// is the track's position among the kept tracks. It is not safe for
-// concurrent use.
+// It keeps every H.264, H.265 and AAC track of one init segment, and every
+// AV1 track with DemuxOptions.AV1; Frame.Track is the track's position among
+// the kept tracks. It is not safe for concurrent use.
 type Demuxer struct {
+	av1     bool // DemuxOptions.AV1
 	tracks  []*track
 	byID    map[uint32]*track
 	trex    map[uint32]*mp4.TrexBox // every track's defaults, kept or not
@@ -89,11 +91,26 @@ type track struct {
 	cls           *media.NALClassifier
 }
 
+// DemuxOptions selects what a Demuxer reads beyond H.264, H.265 and AAC.
+type DemuxOptions struct {
+	// AV1 reads "av01" tracks: the config from the sequence header OBU of
+	// av1C's configOBUs (or, without one, of the first sample that holds
+	// one), each sample split into its OBUs with the temporal delimiters
+	// and sequence headers left out of Data (a new sequence header changes
+	// the config), Key by av1.KeyFrame. Off, an av01 track is skipped with
+	// the reason "av1 is not an input codec": AV1 is not an input codec of
+	// the server, and only tests turn it on.
+	AV1 bool
+}
+
+// notInputReason is the skip reason of an av01 track without DemuxOptions.AV1.
+const notInputReason = "av1 is not an input codec"
+
 // NewDemuxer reads an init segment. Every H.264, H.265 and AAC track becomes
 // a track of the demuxer; any other track is skipped with a reason (see
-// Skipped). An init without a usable track is an error.
+// Skipped), AV1 among them. An init without a usable track is an error.
 func NewDemuxer(init []byte) (*Demuxer, error) {
-	return NewDemuxerWithCache(init, nil)
+	return NewDemuxerWithOptions(init, nil, DemuxOptions{})
 }
 
 // NewDemuxerWithCache is NewDemuxer with the ConfigCache its tracks' configs
@@ -102,7 +119,12 @@ func NewDemuxer(init []byte) (*Demuxer, error) {
 // cache is not safe for concurrent use: the demuxers sharing it must not run
 // at the same time.
 func NewDemuxerWithCache(init []byte, cache *media.ConfigCache) (*Demuxer, error) {
-	d, err := newDemuxer(init, cache)
+	return NewDemuxerWithOptions(init, cache, DemuxOptions{})
+}
+
+// NewDemuxerWithOptions is NewDemuxerWithCache reading what opt selects.
+func NewDemuxerWithOptions(init []byte, cache *media.ConfigCache, opt DemuxOptions) (*Demuxer, error) {
+	d, err := newDemuxer(init, cache, opt)
 	if err != nil {
 		return nil, fmt.Errorf("fmp4: demux init: %w", err)
 	}
@@ -111,14 +133,14 @@ func NewDemuxerWithCache(init []byte, cache *media.ConfigCache) (*Demuxer, error
 
 // emptyDemuxer returns a demuxer without tracks whose configs go through
 // cache, or its own cache when cache is nil.
-func emptyDemuxer(cache *media.ConfigCache) *Demuxer {
+func emptyDemuxer(cache *media.ConfigCache, opt DemuxOptions) *Demuxer {
 	if cache == nil {
 		cache = &media.ConfigCache{}
 	}
-	return &Demuxer{byID: map[uint32]*track{}, trex: map[uint32]*mp4.TrexBox{}, cache: cache}
+	return &Demuxer{av1: opt.AV1, byID: map[uint32]*track{}, trex: map[uint32]*mp4.TrexBox{}, cache: cache}
 }
 
-func newDemuxer(init []byte, cache *media.ConfigCache) (*Demuxer, error) {
+func newDemuxer(init []byte, cache *media.ConfigCache, opt DemuxOptions) (*Demuxer, error) {
 	refs, err := walkBoxes(init)
 	if err != nil {
 		return nil, err
@@ -141,7 +163,7 @@ func newDemuxer(init []byte, cache *media.ConfigCache) (*Demuxer, error) {
 	if moov == nil {
 		return nil, errors.New("no moov box")
 	}
-	d := emptyDemuxer(cache)
+	d := emptyDemuxer(cache, opt)
 	if moov.Mvex != nil {
 		for _, trex := range moov.Mvex.Trexs {
 			d.trex[trex.TrackID] = trex
@@ -211,6 +233,17 @@ func (d *Demuxer) addTrack(trak *mp4.TrakBox) string {
 		for _, typ := range []hevc.NaluType{hevc.NALU_VPS, hevc.NALU_SPS, hevc.NALU_PPS} {
 			sets = append(sets, rec.GetNalusForType(typ)...)
 		}
+	case stsd.Av01 != nil:
+		if !d.av1 {
+			return name + ": " + notInputReason
+		}
+		if stsd.Av01.Av1C == nil {
+			return name + ": av01 without av1C"
+		}
+		t.codec = media.CodecAV1
+		if reason := d.takeAV1Header(t, stsd.Av01.Av1C.ConfigOBUs); reason != "" {
+			return name + ": av1C: " + reason
+		}
 	case stsd.Mp4a != nil:
 		cfg, reason := aacConfig(stsd.Mp4a)
 		if reason != "" {
@@ -224,7 +257,7 @@ func (d *Demuxer) addTrack(trak *mp4.TrakBox) string {
 		}
 		return fmt.Sprintf("%s: unsupported sample entry %q", name, entry)
 	}
-	if t.codec.Kind() == media.KindVideo {
+	if t.codec == media.CodecH264 || t.codec == media.CodecH265 {
 		t.vps, t.sps, t.pps = map[uint32][]byte{}, map[uint32][]byte{}, map[uint32][]byte{}
 		t.cls = media.NewNALClassifier(t.codec)
 		if len(sets) > 0 {
@@ -303,8 +336,9 @@ func (d *Demuxer) Stats() DemuxStats { return d.stats }
 //
 // Video samples are split into NAL units; parameter sets move into the
 // frame's Config and access unit delimiters are dropped. Key and RASL come
-// from a media.NALClassifier, and configs go through a media.ConfigCache so
-// that an unchanged config keeps its pointer. Samples without frame data
+// from a media.NALClassifier (AV1 samples: see DemuxOptions.AV1), and
+// configs go through a media.ConfigCache so that an unchanged config keeps
+// its pointer. Samples without frame data
 // (size 0, or video holding only parameter sets) are counted in
 // DemuxStats.DroppedEmpty. A traf starting before the end of the previous
 // traf of its track in the segment by at most its first sample's duration
@@ -684,13 +718,25 @@ func (d *Demuxer) frames(t *track, ss []timed) []media.Frame {
 			}
 			continue
 		}
-		nalus, err := splitNALUs(s.data, t.nalLen)
-		if err != nil {
-			d.stats.DecodeErrors++
-			continue
+		var (
+			data [][]byte
+			key  bool // AV1: from the frame header
+		)
+		isAV1 := t.codec == media.CodecAV1
+		if isAV1 {
+			var ok bool
+			if data, key, ok = d.av1Sample(t, s.data); !ok {
+				continue
+			}
+		} else {
+			nalus, err := splitNALUs(s.data, t.nalLen)
+			if err != nil {
+				d.stats.DecodeErrors++
+				continue
+			}
+			// Parameter sets apply even when the frame itself is dropped.
+			data = d.takeSets(t, nalus)
 		}
-		// Parameter sets apply even when the frame itself is dropped.
-		data := d.takeSets(t, nalus)
 		switch {
 		case len(data) == 0:
 			d.stats.DroppedEmpty++
@@ -698,6 +744,8 @@ func (d *Demuxer) frames(t *track, ss []timed) []media.Frame {
 			d.stats.DroppedPTSBeforeDTS++
 		case t.config == nil:
 			d.stats.DroppedNoConfig++
+		case isAV1:
+			out = append(out, media.Frame{Track: t.idx, Config: t.config, PTS: s.pts, DTS: s.dts, Key: key, Data: data})
 		default:
 			key, rasl := t.cls.Classify(data, s.pts)
 			out = append(out, media.Frame{
@@ -706,6 +754,60 @@ func (d *Demuxer) frames(t *track, ss []timed) []media.Frame {
 		}
 	}
 	return out
+}
+
+// av1Sample splits an AV1 sample into its OBUs and returns the frame's
+// data, every OBU but the temporal delimiters and sequence headers, and
+// whether it is a key frame. A sequence header in the sample applies (it
+// may change the track's config) even when the frame is dropped. ok is
+// false, and a decode error counted, when the sample is not whole OBUs.
+func (d *Demuxer) av1Sample(t *track, sample []byte) (data [][]byte, key, ok bool) {
+	obus, err := av1.Split(sample)
+	if err != nil {
+		d.stats.DecodeErrors++
+		return nil, false, false
+	}
+	for _, o := range obus {
+		switch o.Type {
+		case av1.OBUTemporalDelimiter:
+		case av1.OBUSequenceHeader:
+			if t.config == nil || !bytes.Equal(t.config.SeqHeader, o.Data) {
+				if reason := d.takeAV1Header(t, o.Data); reason != "" {
+					d.stats.DecodeErrors++
+				}
+			}
+		default:
+			data = append(data, o.Data)
+		}
+	}
+	if t.config != nil {
+		key = av1.KeyFrame(t.config.SeqHeader, obus)
+	}
+	return data, key, true
+}
+
+// takeAV1Header builds an AV1 track's config from the first sequence header
+// OBU among obus, and returns why it cannot: the OBUs do not split, or the
+// header does not parse, which leaves the track without a config. Without a
+// header the config stays as it is.
+func (d *Demuxer) takeAV1Header(t *track, obus []byte) string {
+	list, err := av1.Split(obus)
+	if err != nil {
+		return err.Error()
+	}
+	for _, o := range list {
+		if o.Type != av1.OBUSequenceHeader {
+			continue
+		}
+		cfg, err := media.NewAV1Config(o.Data)
+		if err != nil {
+			t.config = nil
+			return err.Error()
+		}
+		t.config = d.cache.Stable(t.idx, cfg)
+		return ""
+	}
+	return ""
 }
 
 // splitNALUs splits length-prefixed sample data into NAL units, skipping

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -214,9 +215,28 @@ func (p *playPeer) publishing(t *testing.T, res <-chan publishResult) *rtmp.Publ
 	return r.p
 }
 
-// The command exchange, as a server sees it: connect announces hvc1 and
-// avc1, Set Chunk Size 4096 precedes publish "live", pings are answered once
-// publishing, and Close sends FCUnpublish and deleteStream.
+// The publisher's connect announces the Enhanced RTMP FourCCs it may send:
+// hvc1, avc1 and av01.
+func TestPublishAnnouncesAV1(t *testing.T) {
+	base, peers := acceptPeers(t)
+	res := startPublish(context.Background(), base+"/live/app2/s3cretkey?t=1", rtmp.Config{})
+	p := awaitPeer(t, peers)
+	connect, _, _ := p.toPublish(t)
+	obj, _ := connect[2].(rtmp.Object)
+	v, _ := obj.Get("fourCcList")
+	if !reflect.DeepEqual(v, []any{"hvc1", "avc1", "av01"}) {
+		t.Fatalf("connect fourCcList %#v, want [hvc1 avc1 av01]", v)
+	}
+	p.status(t, 1, "status", "NetStream.Publish.Start", "Start publishing")
+	if r := awaitPublish(t, res, 2*time.Second); r.err != nil {
+		t.Fatalf("Publish: %v", r.err)
+	}
+}
+
+// The command exchange, as a server sees it: connect names the app and
+// tcUrl (its fourCcList: TestPublishAnnouncesAV1), Set Chunk Size 4096
+// precedes publish "live", pings are answered once publishing, and Close
+// sends FCUnpublish and deleteStream.
 func TestPublishExchange(t *testing.T) {
 	base, peers := acceptPeers(t)
 	res := startPublish(context.Background(), base+"/live/app2/s3cretkey?t=1", rtmp.Config{})
@@ -227,9 +247,6 @@ func TestPublishExchange(t *testing.T) {
 		if v, _ := obj.Get(key); v != want {
 			t.Fatalf("connect %s = %v, want %v", key, v, want)
 		}
-	}
-	if v, _ := obj.Get("fourCcList"); fmt.Sprint(v) != "[hvc1 avc1]" {
-		t.Fatalf("connect fourCcList %v, want [hvc1 avc1]", v)
 	}
 	if !sawChunkSize {
 		t.Fatal("no Set Chunk Size 4096 before publish")
@@ -803,6 +820,7 @@ func classifyNAL(codec rtmp.VideoCodec, nal []byte) (skip, key bool) {
 	case rtmp.VideoAVC:
 		typ := nal[0] & 0x1F
 		return typ >= 7 && typ <= 9, typ == 5
+	case rtmp.VideoAV1: // OBUs, not NAL units: these tests send none
 	}
 	return false, false
 }

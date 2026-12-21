@@ -193,3 +193,37 @@ func TestCheckFramesConfigChange(t *testing.T) {
 		assert.Nil(t, CheckFrames(frames, FrameOptions{Skip: []string{RuleConfigChange}}))
 	})
 }
+
+// An AV1 frame's Data holds frame OBUs only: a temporal delimiter or a
+// sequence header lives in no hub frame (the header is the Config's).
+func TestConformAV1FrameHasNoTDOrSH(t *testing.T) {
+	cfg := &media.TrackConfig{Codec: media.CodecAV1}
+	frameOBU := []byte{0x32, 0x02, 0xaa, 0xbb}           // OBU_FRAME, 2 bytes
+	headerOBU := []byte{0x1a, 0x01, 0x10}                // OBU_FRAME_HEADER
+	tileOBU := []byte{0x22, 0x01, 0x00}                  // OBU_TILE_GROUP
+	td := []byte{0x12, 0x00}                             // OBU_TEMPORAL_DELIMITER
+	sh := []byte{0x0a, 0x03, 0x00, 0x00, 0x00}           // OBU_SEQUENCE_HEADER
+	both := append(append([]byte{}, frameOBU...), td...) // two OBUs in one element
+
+	clean := vf(1, 0, 0, true)
+	clean.Config, clean.Data = cfg, [][]byte{headerOBU, tileOBU}
+	clean2 := vf(1, 3600, 3600, false)
+	clean2.Config, clean2.Data = cfg, [][]byte{frameOBU}
+	assert.Nil(t, CheckFrames([]media.Frame{clean, clean2}, FrameOptions{}))
+
+	for name, data := range map[string][][]byte{
+		"temporal delimiter":            {td, frameOBU},
+		"sequence header":               {sh, frameOBU},
+		"delimiter inside an element":   {both},
+		"an element that is no OBU":     {{0x30}},
+		"a size past the element's end": {{0x32, 0x05, 0x00}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dirty := vf(1, 3600, 3600, false)
+			dirty.Config, dirty.Data = cfg, data
+			vs := CheckFrames([]media.Frame{clean, dirty}, FrameOptions{})
+			requireOne(t, vs, RuleParamSets, 0, 1)
+			assert.Contains(t, vs[0].Detail, "av1 data")
+		})
+	}
+}

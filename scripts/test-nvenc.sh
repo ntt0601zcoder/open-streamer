@@ -22,12 +22,17 @@
 #     TestNVENC* scenarios of internal/e2e (TestNVENCKeep records the
 #     B-frame presentation into dist/nvenc-report/media; TestNVENCLongGOP
 #     makes its clip with the pinned FFmpeg, OS_NVENC_FFMPEG) and the native
-#     NVENC device tests (Task 4), with TestNoFallbackRefuses (M5b1).
+#     NVENC device tests (Task 4), with TestNoFallbackRefuses (M5b1). Both
+#     have the bundle in OS_TRANSCODER: the per-codec tests ask its -probe
+#     nvenc CODEC what the GPU encodes.
 #  5. In osv2-ci-peers:m4a (VLC 3.0.20): TestNVENCRecordedVLC plays that
 #     recording.
 #  6. The session count must be back to step 4's.
 #  7. Writes dist/nvenc-report/report.md.
-# Any failure, and any skipped test in steps 4 and 5, fails the script.
+# Any failure, and any skipped test in steps 4 and 5, fails the script. One
+# skip is tolerated: a test of a codec that this GPU has no NVENC encoder
+# for ("this GPU has no av1 NVENC", say; scripts/nvenc-skips.awk), which
+# report.md lists.
 # On every exit the session count is read again, printed and, once the run
 # has started (after step 1), recorded in the log; a run that fails after
 # step 1 still writes a short report.md saying so, with that count. The log
@@ -46,6 +51,7 @@ log=$out/test.log
 media=$out/media
 started=0  # 1 once step 1 has passed and $out is ours
 failure="" # what failed, for the failure report
+lacking="" # the tolerated skips, a "- TEST: REASON" line each
 before=unknown
 
 die() {
@@ -166,8 +172,9 @@ probe=$("$ostx" -probe nvenc 2>&1) || true
 [ "$probe" = "nvenc: ok" ] || die "$ostx -probe nvenc: $probe"
 
 # step LABEL CMD...: runs CMD with its output shown and kept in the log,
-# and fails the script when CMD fails or any test skipped. (POSIX sh has no
-# pipefail: CMD's status goes through a file.)
+# and fails the script when CMD fails or any test skipped, but for a codec
+# this GPU has no encoder of: those skips are added to $lacking. (POSIX sh
+# has no pipefail: CMD's status goes through a file.)
 step() {
 	label=$1
 	shift
@@ -181,11 +188,15 @@ step() {
 	} 2>&1 | tee "$part"
 	cat "$part" >>"$log"
 	rc=$(cat "$status")
-	skips=$(grep -- '--- SKIP' "$part" || true)
+	skips=$(awk -f scripts/nvenc-skips.awk "$part")
 	rm -f "$part" "$status"
 	[ "$rc" = 0 ] || die "$label failed (exit $rc); see $log"
-	[ -z "$skips" ] || die "$label skipped tests; see $log:
-$skips"
+	refused=$(printf '%s\n' "$skips" | sed -n 's/^refused //p')
+	[ -z "$refused" ] || die "$label skipped tests; see $log:
+$refused"
+	tolerated=$(printf '%s\n' "$skips" | sed -n 's/^tolerated /- /p')
+	[ -z "$tolerated" ] || lacking="$lacking$tolerated
+"
 }
 
 # 4. The GPU again, then the NVENC scenarios and the native device tests,
@@ -195,7 +206,7 @@ step "e2e scenarios on the host" env OS_TRANSCODER="$ostx" OS_NVENC=1 OS_REQUIRE
 	OS_NVENC_MEDIA="$media" OS_NVENC_FFMPEG="$p/bin/ffmpeg" go test -race -count=1 -timeout=15m -v \
 	-run '^TestNVENC' -skip '^TestNVENCRecordedVLC$' ./internal/e2e/
 step "native device tests on the host" env PKG_CONFIG_PATH="$p/lib/pkgconfig" LD_LIBRARY_PATH="$p/lib" \
-	OS_NVENC=1 OS_REQUIRE_NVENC=1 go test -race -count=1 -v -tags libav -run 'NVENC|NoFallback' ./internal/transcode/native/
+	OS_TRANSCODER="$ostx" OS_NVENC=1 OS_REQUIRE_NVENC=1 go test -race -count=1 -v -tags libav -run 'NVENC|NoFallback' ./internal/transcode/native/
 
 # 5. VLC 3.0.20 on the recorded presentation, in the peers image.
 step "recorded presentation in VLC (osv2-ci-peers:m4a)" env OS_NVENC_MEDIA="$media" \
@@ -234,6 +245,11 @@ during=$(sed -n 's/.*nvenc-sessions \(.*\)/\1/p' "$log")
 	echo '```'
 	sed -n 's/.*\(nvenc-rung .*\)/\1/p' "$log"
 	echo '```'
+	echo
+	echo "## Tests skipped: codecs this GPU has no NVENC encoder for"
+	echo
+	printf '%s' "${lacking:-None.
+}"
 	echo
 	echo "## Results"
 	echo

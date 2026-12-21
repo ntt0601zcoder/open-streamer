@@ -2,6 +2,7 @@ package rtmpplay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/clock"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
@@ -600,6 +602,89 @@ func TestPlayFFprobe(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[string]string{"video": "h264 320x240", "audio": "aac 48000"}, got)
+	cancel()
+	<-done
+}
+
+// av1Looped returns n back-to-back copies of h264_aac.ts's audio with the
+// AV1 fixture as video on track 0, in stream time: the AV1 fixture (2 s, a
+// key frame every second) loops from the first audio frame's DTS to the
+// last, and everything goes through one Clock, so the result is one epoch.
+func av1Looped(t *testing.T, n int) []media.Frame {
+	t.Helper()
+	src, kinds := source(t, "h264_aac.ts")
+	require.Equal(t, []media.Kind{media.KindVideo, media.KindAudio}, kinds)
+	var audio []media.Frame
+	for _, f := range src {
+		if f.Kind() == media.KindAudio {
+			audio = append(audio, f)
+		}
+	}
+	lo, hi := audio[0].DTS, lastDTS(audio)
+	span := hi - lo + 1920 // one AAC frame at 48 kHz
+	all := make([]media.Frame, 0, len(audio)*n)
+	for i := range n {
+		for _, f := range audio {
+			f.PTS += int64(i) * span
+			f.DTS += int64(i) * span
+			all = append(all, f)
+		}
+	}
+	end := lastDTS(all)
+	var video []media.Frame
+	for at := lo; at <= end; {
+		for _, f := range fmp4test.AV1Frames(t, "../../../testdata/fixtures/av1_320.obu", 0, at) {
+			if f.DTS > end {
+				break
+			}
+			video = append(video, f)
+		}
+		at = lastDTS(video) + fmp4test.AV1FrameTicks
+	}
+	all = append(all, video...)
+	slices.SortStableFunc(all, func(a, b media.Frame) int { return cmp.Compare(a.DTS, b.DTS) })
+	c := clock.New(clock.Options{Kinds: kinds})
+	var out []media.Frame
+	for _, f := range all {
+		out = append(out, c.Push(f)...)
+	}
+	return append(out, c.Flush()...)
+}
+
+// ffprobe plays an AV1 stream over Enhanced RTMP (av01) and sees AV1 with
+// the fixture's dimensions, and the AAC. ffprobe 6.1, the CI peer, reads
+// av01 too (its flv demuxer has read Enhanced RTMP since 6.0), so this runs
+// on both peers.
+func TestPlayAV1FFprobe(t *testing.T) {
+	ffprobe := requireFFprobe(t)
+	e := start(t, Options{}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := feed(ctx, e.h, av1Looped(t, 4), 2)
+	require.Eventually(t, func() bool { return e.srv.Live("s") }, waitFor, time.Millisecond)
+
+	pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
+	defer pcancel()
+	out, err := exec.CommandContext(pctx, ffprobe, "-v", "error", "-show_entries",
+		"stream=codec_name,codec_type,width,height", "-of", "json", e.url).Output()
+	require.NoError(t, err, "%s", out)
+	var probe struct {
+		Streams []struct {
+			CodecName string `json:"codec_name"`
+			CodecType string `json:"codec_type"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+		} `json:"streams"`
+	}
+	require.NoError(t, json.Unmarshal(out, &probe))
+	got := map[string]string{}
+	for _, s := range probe.Streams {
+		got[s.CodecType] = s.CodecName
+		if s.CodecType == "video" {
+			got["video"] = fmt.Sprintf("%s %dx%d", s.CodecName, s.Width, s.Height)
+		}
+	}
+	assert.Equal(t, map[string]string{"video": "av1 320x240", "audio": "aac"}, got)
 	cancel()
 	<-done
 }

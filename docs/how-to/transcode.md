@@ -153,6 +153,10 @@ outputs:
 
 When NVENC cannot be opened, the rendition falls back to the software encoder, libx264, with the preset `veryfast`.
 The fallback counts in `encoder_fallbacks` of the stream's status, and in `openstreamer_transcoder_encoder_fallbacks_total`.
+A card can refuse a picture size that the codec allows, and that is such a failure. Each card has its own minimum size for each codec: a GTX 1650 refuses an H.265 picture of 64 by 64 pixels or one 32 pixels high, and takes one of 66 by 64.
+
+A card that encodes fewer B-frames than `b_frames` asks for is not a failure: the rendition stays on NVENC, with the most B-frames the card encodes.
+It counts in `bframes_capped` of the stream's status, and in `openstreamer_transcoder_bframes_capped_total`.
 
 To refuse the fallback, add `no_fallback: true` to the rendition.
 
@@ -195,6 +199,7 @@ For the first ladder of this guide, the answer is:
     "spawns": 1,
     "exits": 0,
     "encoder_fallbacks": 0,
+    "bframes_capped": 0,
     "encoder_refusals": 0,
     "thumbnails": 0
   }
@@ -234,7 +239,8 @@ The message names the stream, the key and the rule that the value breaks, such a
 The transcoder stopped, and the server started it again. `last_error` gives the reason, and the server's log has the transcoder's own messages.
 
 **`encoder_fallbacks` is above 0.**
-NVENC could not be opened, and the software encoder took the rendition. Check the card and its driver, or the number of encode sessions the card allows.
+NVENC could not be opened, and the software encoder took the rendition. Check the card and its driver, the number of encode sessions the card allows, or the smallest picture it takes.
+`ostranscoder -probe nvenc` says whether NVENC opens at all, as [Command line](../reference/cli.md#ostranscoder) describes.
 
 ## See also
 

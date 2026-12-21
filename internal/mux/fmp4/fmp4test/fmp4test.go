@@ -1,5 +1,5 @@
 // Package fmp4test compares an MP4-family file with the TS file it was
-// remuxed from, for tests.
+// remuxed from, and builds AV1 frames and fragmented files, for tests.
 package fmp4test
 
 import (

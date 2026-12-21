@@ -27,6 +27,16 @@ func FuzzRead(f *testing.F) {
 		Shot{S: picture.Shot{PTS: -1, Epoch: 7, Width: 240, Height: 180, JPEG: []byte{0xff, 0xd8, 0xff}}},
 		Configure{Rungs: []Rung{{Height: 720, Encoder: "nvenc", NoFallback: true}}, Watermark: &picture.Watermark{Text: "x", Font: []byte("OTTO")}},
 		Error{Rung: 0, Message: "refused", Fatal: true, Code: ErrorEncoderRefused},
+		Configure{
+			Rungs: []Rung{{
+				Width: 1280, Height: 720, Resize: picture.ResizePad, FPSNum: 30000, FPSDen: 1001,
+				Codec: media.CodecH265, Profile: "main10", Level: "4.1",
+			}},
+			Deinterlace: picture.DeinterlaceAuto, KeyframeTicks: 180000,
+		},
+		Frame{Rung: -1, ForceKey: true, F: media.Frame{PTS: 9, DTS: 9, Data: [][]byte{{1}}}},
+		Stats{In: 1, BFramesCapped: 2},
+		Error{Rung: 0, Message: "codec", Fatal: true, Code: ErrorConfig},
 	} {
 		if err := w.Write(m); err != nil {
 			f.Fatal(err)

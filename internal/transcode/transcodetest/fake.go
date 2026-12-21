@@ -99,11 +99,12 @@ const (
 )
 
 // Counters are the media counters a child run with EnvCounters reports.
-var Counters = wire.Stats{DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5}
+var Counters = wire.Stats{DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5, BFramesCapped: 2}
 
 // Main runs the fake child on fd 3 and exits. It sends Hello, reads
-// Configure, then echoes every input video frame unchanged to every rung
-// and every input audio frame as rung -1. A Configure with no rungs and no
+// Configure, then echoes every input video frame to every rung, keyed
+// where the host's ForceKey asks and unchanged otherwise, and every input
+// audio frame as rung -1. A Configure with no rungs and no
 // audio, as a thumbnail-only one is, is accepted: video then goes nowhere.
 // It exits 0 on Stop or at the end of its input.
 func Main() {
@@ -192,6 +193,7 @@ func Main() {
 		if counters {
 			s.DroppedTracks, s.Reanchors, s.AudioDropped = Counters.DroppedTracks, Counters.Reanchors, Counters.AudioDropped
 			s.AudioCorrupt, s.VideoCorrupt = Counters.AudioCorrupt, Counters.VideoCorrupt
+			s.BFramesCapped = Counters.BFramesCapped
 		}
 		return s
 	}
@@ -300,7 +302,12 @@ func Main() {
 				shoot(v.F)
 			}
 			if isVideo {
-				lagged = append(lagged, v.F)
+				// The rungs key where the host forces a key (ForceKey),
+				// as the real child's encoders do; the shot above keys
+				// on the source's keyframe.
+				out := v.F
+				out.Key = v.ForceKey
+				lagged = append(lagged, out)
 				for len(lagged) > lag {
 					sendVideo(lagged[0], len(cfg.Rungs))
 					lagged = lagged[1:]
