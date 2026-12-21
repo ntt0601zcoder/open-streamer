@@ -197,13 +197,22 @@ check_flags() {
 	done
 }
 
+# rust_paths -E|-P PATTERN FILE...: each match in the binary files, on its
+# own line. Finding none is no failure; grep's own is (status 2: no PCRE, a
+# limit of PCRE).
+rust_paths() {
+	local rc=0
+	grep -hoa "$@" 2>/dev/null || rc=$?
+	[ "$rc" -le 1 ]
+}
+
 # check_rust PREFIX DIR: Rust code leaves the paths of its sources in the
 # libraries, one straight after the other: /rustc/<commit>/library/... for
 # the standard library, and .../<name>-<version>/... in one of cargo's
 # folders for a crate. Each commit and each crate found is a component of an
 # entry.
 check_rust() {
-	local f name version
+	local f name version std crates
 	local -a libs=()
 	local -A have=()
 	for f in "$1"/lib/*.so.[0-9]*; do
@@ -219,15 +228,21 @@ check_rust() {
 			sub(/^([^ ]*\/)?crate:/, "", $2) { print $2 }
 		' "$2/$name/SOURCE" 2>/dev/null || true
 	done)
+	# Read before they are judged, so that a grep that fails is not taken
+	# for one that finds nothing.
+	if ! std=$(rust_paths -E '/rustc/[0-9a-f]{40}/library/' "${libs[@]}") ||
+		! crates=$(rust_paths -P '(registry(/src)?/[\w.-]+|vendor|rust/deps)/\K[\w-]+?-\d+\.\d+\.\d+[\w.+-]*(?=/[\w./-]*?\.rs)' "${libs[@]}"); then
+		problem "the Rust paths of the $target archive cannot be read"
+		return
+	fi
 	while read -r f; do
-		[ -n "${have[$f]+x}" ] ||
+		[ -z "$f" ] || [ -n "${have[$f]+x}" ] ||
 			problem "Rust's standard library $f of the $target archive is a component of no entry in $list"
-	done < <(grep -hoaE '/rustc/[0-9a-f]{40}/library/' "${libs[@]}" 2>/dev/null | cut -d/ -f3 | sort -u)
+	done < <(cut -d/ -f3 <<<"$std" | sort -u)
 	while IFS=@ read -r name version; do
-		[ -n "${have[$name@$version]+x}" ] ||
+		[ -z "$name" ] || [ -n "${have[$name@$version]+x}" ] ||
 			problem "the crate $name $version of the $target archive is a component of no entry in $list"
-	done < <(grep -hoaP '(registry(/src)?/[\w.-]+|vendor|rust/deps)/\K[\w-]+?-\d+\.\d+\.\d+[\w.+-]*(?=/[\w./-]*?\.rs)' \
-		"${libs[@]}" 2>/dev/null | sed -E 's/-([0-9]+\.[0-9]+\.[0-9]+)/@\1/' | sort -u)
+	done < <(sed -E 's/-([0-9]+\.[0-9]+\.[0-9]+)/@\1/' <<<"$crates" | sort -u)
 }
 
 # check_notice DIR NAME: the folder of one entry.
@@ -262,7 +277,8 @@ check_notice() {
 		problem "the notice of $name is of $got, and $list has ${commit[$name]}"
 	fi
 	# A component's section starts at its exact header line, whatever a
-	# licence text holds, and must hold some text.
+	# licence text holds, and must hold some text before the next header. A
+	# header that SOURCE does not list is of a component dropped from it.
 	f=$d/THIRD-PARTY
 	[ -f "$f" ] && [ -r "$f" ] || f=/dev/null
 	out=$(awk '
@@ -285,6 +301,7 @@ check_notice() {
 			next
 		}
 		($0 in path) { cur = $0; next }
+		/^=== / && NF >= 4 { cur = ""; next }
 		cur != "" && /[^ \t\r]/ { text[cur] = 1 }
 		END {
 			if (!said) print "unsaid"

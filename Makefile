@@ -16,8 +16,8 @@ test-shard:
 	@test -n "$$OSCI_SHARD" || { echo 'usage: make test-shard SHARD=packages-I-of-N|e2e-I-of-N [PROFILE=FILE]' >&2; exit 2; }
 	go run ./cmd/osci test "$$OSCI_SHARD" "$$OSCI_PROFILE"
 
-# The release scripts' tests (scripts/release/*.test.sh) and those of the bundled libraries' notices
-# (scripts/ffmpeg-notices.test.sh), which make test also runs through internal/release.
+# The release scripts' tests (scripts/release/*.test.sh) and those of the bundled libraries' notices and
+# encoders (scripts/ffmpeg-notices.test.sh), which make test also runs through internal/release.
 test-release:
 	@for t in scripts/release/*.test.sh scripts/ffmpeg-notices.test.sh; do sh "$$t" || exit 1; done
 

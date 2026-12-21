@@ -132,7 +132,7 @@ A stream that does not encode runs a process of its own for them, which decodes 
 
 ## Encoders
 
-Each rendition names its encoder: the software encoder, libx264, by default, or an NVIDIA card's NVENC.
-A rendition that cannot open NVENC falls back to libx264, unless it sets `no_fallback`.
+Each rendition names its encoder: the software encoder of its codec by default, or an NVIDIA card's NVENC.
+A rendition that cannot open NVENC for its codec falls back to that software encoder, unless it sets `no_fallback`.
 One that asks the card for more B-frames than it encodes stays on NVENC, with the most the card does.
 [Transcode](../how-to/transcode.md#encode-on-an-nvidia-card) explains the fallback, and [Metrics](../reference/metrics.md#the-transcoder) lists the counters of the transcoder.
