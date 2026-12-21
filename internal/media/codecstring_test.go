@@ -96,5 +96,5 @@ func TestCodecStringAV1(t *testing.T) {
 	assert.Equal(t, "av01.0.00M.08", got)
 
 	_, err = media.CodecString(&media.TrackConfig{Codec: media.CodecAV1})
-	assert.ErrorContains(t, err, "media: codec string: av1:")
+	assert.ErrorContains(t, err, "media: codec string: av1: sequence header: ")
 }

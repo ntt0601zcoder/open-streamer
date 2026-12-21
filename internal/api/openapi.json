@@ -3839,7 +3839,7 @@
           "errors": {
             "type": "array",
             "maxItems": 5,
-            "description": "The input's latest failures since the generation began, oldest first, at most 5; empty when none.",
+            "description": "The input's latest failures since the generation began, oldest first, at most 5; empty when none. An input that reaches its end and is opened again, as a looping file is, has not failed.",
             "items": {
               "$ref": "#/components/schemas/StatusInputError"
             }
@@ -3938,7 +3938,7 @@
           },
           "codecs": {
             "type": "string",
-            "description": "The RFC 6381 codecs string of the rung, for MediaSource.isTypeSupported: its video track's, then its audio track's, joined by a comma, as in the CODECS of its variant in the HLS master playlist, such as avc1.64001F,mp4a.40.2; omitted until known."
+            "description": "The RFC 6381 codecs string of the rung, for MediaSource.isTypeSupported: its video track's, then its audio track's, joined by a comma, as in the CODECS of its variant in the HLS master playlist, such as avc1.64001F,mp4a.40.2; omitted while the string of either track is unknown."
           },
           "tracks": {
             "type": "array",

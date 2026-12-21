@@ -57,7 +57,13 @@ func (h *Hub) Sample(now time.Time) {
 
 // Speed returns the media seconds written per wall second, smoothed: the
 // rate of the span from the first DTS written to stream time. ok is false
-// before two samples.
+// before two samples, and once the hub is closed, as TrackConfigs lists no
+// track then.
 func (h *Hub) Speed() (float64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return 0, false
+	}
 	return h.speed.Rate()
 }
