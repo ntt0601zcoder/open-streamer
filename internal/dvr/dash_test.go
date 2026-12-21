@@ -155,6 +155,28 @@ func TestMPDDynamicMatchesLive(t *testing.T) {
 	}
 }
 
+// TestMPDLongSegments records segments of 4 s, twice the target: the suggested delay is three of them, live's.
+func TestMPDLongSegments(t *testing.T) {
+	env, _ := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	h := hub.New(hub.Options{})
+	h.SetAnchor(media.Anchor{Epoch: 1, Start: 0, Wall: t0})
+	p := live.NewPackager(h, live.Options{Now: func() time.Time { return t0.Add(time.Hour) }, Sink: rec.begin(twoSec, day)})
+	for _, d := range synthAV(t, 1, 0, 16) {
+		if d.Frame.Track == 0 && d.Frame.PTS%(4*sec) != 0 {
+			d.Frame.Key = false
+		}
+		p.Handle(d)
+	}
+	p.Flush()
+	drain(t, rec)
+	want := parseMPD(t, get(t, live.Handler(func(string) (*live.Packager, bool) { return p, true }), "/live/s/cmaf/index.mpd"))
+	got := parseMPD(t, buildMPD(all(t, rec), rolling, t0.Add(time.Hour), ""))
+	assert.Equal(t, 12*time.Second, time.Duration(got.SuggestedPresentationDelay))
+	assert.Equal(t, want.SuggestedPresentationDelay, got.SuggestedPresentationDelay, "live's")
+	assert.Equal(t, want.MinimumUpdatePeriod, got.MinimumUpdatePeriod, "live's")
+}
+
 // sessionInsideEpoch records TestSessionInsideEpoch's recording: 30 segments, then a session of one segment 3 h
 // later in the same epoch.
 func sessionInsideEpoch(t *testing.T) *recording {

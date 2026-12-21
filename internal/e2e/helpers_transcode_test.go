@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -1300,4 +1301,114 @@ func checkShots(t *testing.T, shots []picture.Shot, w, h int, maxStep int64) {
 		}
 	}
 	t.Logf("%d shots at PTS %v", len(shots), pts)
+}
+
+// clipInput is the fixture name repeated srvPasses times into one continuous
+// clip (loopClip), as a VOD input. A scenario ends before the clip does, so
+// its source is one epoch.
+func clipInput(t *testing.T, ffmpeg, name string) string {
+	t.Helper()
+	return scratchURL(t, loopClip(t, ffmpeg, name, srvPasses, 0))
+}
+
+// renditionProbe is a video stream as ffprobe reads it from an output.
+type renditionProbe struct {
+	Codec, Tag, Profile, PixFmt, SAR, DAR, FieldOrder string
+
+	Level, Width, Height int
+	FPS                  float64 // avg_frame_rate
+}
+
+// probeArgs are the options ffprobe needs before u: RTSP over TCP, since a
+// lost UDP packet would cost the probe its parameter sets.
+func probeArgs(u string) []string {
+	if strings.HasPrefix(u, "rtsp://") {
+		return []string{"-rtsp_transport", "tcp"}
+	}
+	return nil
+}
+
+// probeRendition is the first video stream ffprobe finds at u.
+func probeRendition(t *testing.T, ffprobe, u string) renditionProbe {
+	t.Helper()
+	args := append([]string{
+		"-v", "error", "-select_streams", "v:0", "-of", "json", "-show_entries",
+		"stream=codec_name,codec_tag_string,profile,level,width,height,sample_aspect_ratio," +
+			"display_aspect_ratio,avg_frame_rate,pix_fmt,field_order",
+	}, probeArgs(u)...)
+	r := execFor(t, time.Minute, ffprobe, append(args, u)...)
+	require.NoError(t, r.err, "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stderr))
+	var v struct {
+		Streams []struct {
+			Codec   string `json:"codec_name"`
+			Tag     string `json:"codec_tag_string"`
+			Profile string `json:"profile"`
+			Level   int    `json:"level"`
+			Width   int    `json:"width"`
+			Height  int    `json:"height"`
+			SAR     string `json:"sample_aspect_ratio"`
+			DAR     string `json:"display_aspect_ratio"`
+			Rate    string `json:"avg_frame_rate"`
+			PixFmt  string `json:"pix_fmt"`
+			Field   string `json:"field_order"`
+		} `json:"streams"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(r.stdout), &v), "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stdout))
+	require.NotEmpty(t, v.Streams, "ffprobe %s: no video stream: %s", e2eScrub(u), e2eShow(r.stderr))
+	s := v.Streams[0]
+	p := renditionProbe{
+		Codec: s.Codec, Tag: s.Tag, Profile: s.Profile, PixFmt: s.PixFmt, SAR: s.SAR, DAR: s.DAR, FieldOrder: s.Field,
+		Level: s.Level, Width: s.Width, Height: s.Height,
+	}
+	if num, den, ok := strings.Cut(s.Rate, "/"); ok {
+		n, err := strconv.ParseFloat(num, 64)
+		require.NoError(t, err, "avg_frame_rate %q", s.Rate)
+		d, err := strconv.ParseFloat(den, 64)
+		require.NoError(t, err, "avg_frame_rate %q", s.Rate)
+		if d > 0 {
+			p.FPS = n / d
+		}
+	}
+	return p
+}
+
+// readPackets are the packets of the streams sel ("v:0", "a:0") that
+// ffprobe reads from u over d.
+func readPackets(t *testing.T, ffprobe, u, sel string, d time.Duration) []probeTime {
+	t.Helper()
+	args := append([]string{
+		"-v", "error", "-select_streams", sel, "-read_intervals", fmt.Sprintf("%%+%g", d.Seconds()),
+		"-show_entries", "packet=pts_time,flags", "-of", "json",
+	}, probeArgs(u)...)
+	r := execFor(t, d+time.Minute, ffprobe, append(args, u)...)
+	require.NoError(t, r.err, "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stderr))
+	var v struct {
+		Packets []struct {
+			PTS   string `json:"pts_time"`
+			Flags string `json:"flags"`
+		} `json:"packets"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(r.stdout), &v), "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stdout))
+	out := make([]probeTime, 0, len(v.Packets))
+	for _, p := range v.Packets {
+		pts, err := strconv.ParseFloat(p.PTS, 64)
+		require.NoError(t, err, "ffprobe %s: pts_time", e2eScrub(u))
+		out = append(out, probeTime{pts: pts, key: strings.HasPrefix(p.Flags, "K")})
+	}
+	require.NotEmpty(t, out, "ffprobe %s: no packets of %s", e2eScrub(u), sel)
+	return out
+}
+
+// probeKeyTimes are the PTS, in seconds, of the video keyframes ffprobe
+// reads from u over d.
+func probeKeyTimes(t *testing.T, ffprobe, u string, d time.Duration) []float64 {
+	t.Helper()
+	var out []float64
+	for _, p := range readPackets(t, ffprobe, u, "v:0", d) {
+		if p.key {
+			out = append(out, p.pts)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

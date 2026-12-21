@@ -4216,10 +4216,11 @@ Items accepted for later, not yet placed in a milestone:
     paths, used by `vod`, `redact` and `config` (three copies today), and
     `webhooks.file_root` refusing the same set as `dvr.dir` (Task 4's
     review).
-  - Live DASH's `timeShiftBufferDepth` (target × window) falls short of
-    the span its timeline lists when segments run long or are forced
-    (`TestKeyframesStop`); `osconform`'s `timeshift-depth` is opt-in
-    until it is fixed (preflight I-4).
+  - Live DASH's `timeShiftBufferDepth` (window × the longest listed
+    segment, at least the target, since v2.0.1) can still fall short of
+    the span its timeline lists by an audio track's overhang, or by the
+    wall time between two epochs; `osconform`'s `timeshift-depth` stays
+    opt-in until it covers those too (preflight I-4).
   - The index cache's eviction race: a load and an eviction of one chunk
     at once can load it twice (Task 8's review; harmless).
   - A live HLS-TS ABR variant's gap entry (`buildTSVariant`) still lists

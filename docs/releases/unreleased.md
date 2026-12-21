@@ -41,6 +41,9 @@ The pull request that bumps the version renames this page after the release's ta
 
 #### Renditions
 
+- A rendition takes a `width`, alone or with a `height`. With both, `resize_mode` pads, crops, stretches or fits the source's picture, by the aspect ratio a screen shows. See [Shape and rate](../concepts/transcoding.md#shape-and-rate).
+- A rendition takes a `framerate`: a rate below the source's drops pictures evenly, and no picture is ever duplicated. See [Lower the framerate](../how-to/transcode.md#lower-the-framerate).
+- `transcode.video.keyframe_interval_sec` gives every rendition of a ladder a keyframe at the same times, every 1 to 10 seconds, whatever the source's keyframes and the renditions' framerates. See [Keyframes and alignment](../concepts/transcoding.md#keyframes-and-alignment).
 - The keys of a rendition `codec`, `width`, `resize_mode`, `framerate`, `profile` and `level`, the encoders `x265` and `svtav1`, and the block `transcode.video` with `deinterlace` and `keyframe_interval_sec`, which a stream inherits from its template as the other units. A ladder that sends AV1 to an output that cannot carry it is refused with a 422 that names the output. See [`streams.transcode.renditions.codec`](../reference/config.md#streams.transcode.renditions.codec) and the entries after it.
 - The server asks its transcoder at start which encoders it has, and refuses a rendition whose software encoder is missing, in place of a transcoder that fails at every start. See [the transcoder's process](../concepts/transcoding.md#the-process).
 
@@ -50,6 +53,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 ### Fixed
 
+- The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. DVR's rolling DASH suggests the same delay. Streams with 2 second segments keep their manifest.
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 - An RTSP input whose server ended the session could lose the last media the server had sent. A receiver report or a keepalive sent in that instant failed and ended the session at once, with the error `broken pipe`. The input now reads to the end of what the server sent, and ends as it does at any other end of the session.
