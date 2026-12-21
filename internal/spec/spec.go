@@ -520,6 +520,15 @@ func (s Stream) AudioOf() Audio {
 	return *s.Transcode.Audio
 }
 
+// VideoOf returns the settings of the video of the stream's ladder; the
+// zero VideoOptions, which is off, when the document has none.
+func (s Stream) VideoOf() VideoOptions {
+	if s.Transcode == nil || s.Transcode.Video == nil {
+		return VideoOptions{}
+	}
+	return *s.Transcode.Video
+}
+
 // Language returns the stream's audio language; "" when none is declared.
 func (s Stream) Language() string {
 	if s.AudioLanguage == nil {

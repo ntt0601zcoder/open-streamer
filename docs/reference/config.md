@@ -312,6 +312,8 @@ The latency of the SRT listener, in milliseconds, from 1 to 65535.
 The `ostranscoder` executable, which encodes the renditions and takes the thumbnails.
 When the key is absent, the server looks once, at start, for `ostranscoder` next to its own executable.
 A file named here must exist at start, be a regular file and, on Unix, be executable.
+At start the server also asks the executable which encoders it has, and refuses a rendition whose software encoder is missing. [Transcoding](../concepts/transcoding.md#the-process) says when.
+Restart the server after you replace the executable.
 
 - **Type:** string, a file path
 - **Default:** none: `ostranscoder` next to the server's executable
