@@ -163,6 +163,44 @@ func synthAV(t *testing.T, epoch uint32, start int64) []hub.Delivery {
 	return out
 }
 
+// TestMPDLongSegments lists segments longer than the target, as a 10 s
+// keyframe interval makes them: the window and the suggested delay are of the
+// longest listed segment, so the delay is behind media that is listed. A
+// segment past the listed prefix does not count, and segments of the target or
+// shorter leave both at the target's.
+func TestMPDLongSegments(t *testing.T) {
+	const tick = 3600
+	at := func(d time.Duration) func() time.Time { return func() time.Time { return t0.Add(d) } }
+	for _, c := range []struct {
+		name         string
+		gops         []int // frames
+		now          func() time.Time
+		listed       int
+		depth, delay time.Duration
+	}{
+		{"10 s", []int{250, 250, 250, 250}, farFuture, 4, time.Minute, 30 * time.Second},
+		{"one long of three", []int{50, 100, 50}, farFuture, 3, 24 * time.Second, 12 * time.Second},
+		{"the long one not listed yet", []int{50, 50, 250}, at(5 * time.Second), 2, 12 * time.Second, 6 * time.Second},
+		{"a short last one", []int{50, 50, 10}, farFuture, 3, 12 * time.Second, 6 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var ds []hub.Delivery
+			var start int64
+			for _, n := range c.gops {
+				ds = append(ds, synthRate(h264Config(t), 1, start, n, tick, n)...)
+				start += int64(n) * tick
+			}
+			p := packFeed(t, Options{Window: 6, MaxDuration: 11 * media.ClockRate, Now: c.now}, ds,
+				media.Anchor{Epoch: 1, Start: 0, Wall: t0})
+			require.Equal(t, c.listed, p.Snapshot().Listed)
+			m := mpdOf(t, serve(p))
+			assert.Equal(t, c.depth, time.Duration(m.TimeShiftBufferDepth), "timeShiftBufferDepth")
+			assert.Equal(t, c.delay, time.Duration(m.SuggestedPresentationDelay), "suggestedPresentationDelay")
+			assert.Equal(t, 2*time.Second, time.Duration(m.MinimumUpdatePeriod), "minimumUpdatePeriod")
+		})
+	}
+}
+
 // mediaEnd returns the end of a timeline entry as an offset from the start of
 // its period, rounded up.
 func mediaEnd(tpl *dash.SegmentTemplate, sg dash.Seg) time.Duration {

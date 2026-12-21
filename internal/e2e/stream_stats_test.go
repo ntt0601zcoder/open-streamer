@@ -1,8 +1,11 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -21,13 +24,17 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
 // The live statistics of the stream status: the rates, the pictures and the
 // packet loss of the inputs, and the status of every stream at once.
 
 // statsClip is a 6 s TS of 640x360 H.264 at 25 fps, about 2 Mb/s of it, and
-// 48 kHz stereo AAC.
+// 48 kHz stereo AAC. It is made to be looped: the first packet of each PID
+// carries discontinuity_indicator. Without it, a clip whose last video packet
+// happens to have the continuity counter of its first one loses a keyframe at
+// each loop, since the server rightly takes the first for a duplicate.
 func statsClip(t *testing.T) []byte {
 	t.Helper()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
@@ -37,10 +44,22 @@ func statsClip(t *testing.T) []byte {
 		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-t", "6",
 		"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-pix_fmt", "yuv420p", "-g", "25",
 		"-b:v", "2M", "-maxrate", "2M", "-bufsize", "1M",
-		"-c:a", "aac", "-ac", "2", "-b:a", "96k", "-f", "mpegts", out).CombinedOutput()
+		"-c:a", "aac", "-ac", "2", "-b:a", "96k", "-mpegts_flags", "+initial_discontinuity", "-f", "mpegts", out).CombinedOutput()
 	require.NoError(t, err, "%s", e2eShow(b))
 	clip, err := os.ReadFile(out)
 	require.NoError(t, err)
+	seen := map[uint16]bool{}
+	for r := mpegts.NewReader(bytes.NewReader(clip)); ; {
+		p, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if !seen[p.PID] {
+			seen[p.PID] = true
+			require.True(t, p.Discontinuity, "PID %#x starts with a discontinuity_indicator", p.PID)
+		}
+	}
 	return clip
 }
 

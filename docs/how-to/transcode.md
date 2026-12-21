@@ -6,8 +6,8 @@ audience: [operators]
 ---
 
 A stream plays its source as it arrives, unless it has a ladder.
-A ladder is a list of renditions: the transcoder decodes the source once, and encodes each rendition at its own height and bitrate.
-This guide checks the transcoder, writes a ladder, chooses the audio, and encodes on an NVIDIA card.
+A ladder is a list of renditions: the transcoder decodes the source once, and encodes each rendition at its own size and bitrate.
+This guide checks the transcoder, writes a ladder, sets the shape and the rate of its renditions, chooses the audio, and encodes on an NVIDIA card.
 
 ## Before you begin
 
@@ -73,7 +73,9 @@ Each encoded rendition sets these keys:
 | Key | What it sets |
 |---|---|
 | `label` | The rendition's name: a lower-case letter or a digit, then up to 62 lower-case letters, digits and `-`, and not a Windows device name such as `con`, `nul`, `com1` or `lpt9`. Each label of a stream is unique. |
-| `height` | The height of the picture, in pixels: an even number from 2 to 4320. The width keeps the source's aspect ratio. |
+| `height` | The height of the picture, in pixels: an even number from 2 to 4320. Without a `width`, the width keeps the source's aspect ratio. |
+| `width` | Optional: the width of the picture. [Set the size and the resize mode](#set-the-size-and-the-resize-mode) uses it. |
+| `framerate` | Optional: the frames per second. [Lower the framerate](#lower-the-framerate) uses it. |
 | `bitrate_kbps` | The target bitrate of the video, in kilobits per second. |
 | `max_bitrate_kbps` | Optional: the peak bitrate. Without it, the peak is the target. |
 | `b_frames` | Optional: the B-frames in a row, at most 3. Without it the encoder uses 2, and `-1` turns them off. |
@@ -103,6 +105,119 @@ outputs:
 ```
 
 A stream with a watermark cannot hold a copy rendition, since the watermark is drawn on every picture.
+
+### Set the size and the resize mode
+
+A rendition with a `width` alone keeps the source's aspect ratio, as one with a `height` alone does.
+With both, the picture is exactly that size, and `resize_mode` says how the source meets it.
+This ladder has one rendition padded with black to 16:9, and a square one cut from the centre of the picture:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 720p
+      width: 1280
+      height: 720
+      resize_mode: pad
+      bitrate_kbps: 2500
+    - label: square
+      width: 480
+      height: 480
+      resize_mode: crop
+      bitrate_kbps: 1000
+outputs:
+  hls: true
+```
+
+The modes are `pad`, which is the default, `crop`, `stretch` and `fit`. [Transcoding](../concepts/transcoding.md#the-size) shows what each one does to a picture.
+The server refuses a `resize_mode` on a rendition that sets only one side.
+
+### Lower the framerate
+
+A rendition with a `framerate` below the source's drops pictures evenly.
+Give the small renditions of a source of 50 frames per second half its rate:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 720p50
+      height: 720
+      bitrate_kbps: 4000
+    - label: 480p25
+      height: 480
+      framerate: 25
+      bitrate_kbps: 1200
+outputs:
+  hls: true
+```
+
+Write a rate with a decimal point in quotes, such as `framerate: "29.97"`, or as a fraction, such as `framerate: 30000/1001`.
+A rate above the source's has no effect: the rendition has the source's rate, since no picture is ever repeated.
+
+### Set the keyframe interval
+
+Without an interval, the renditions have a keyframe wherever the source has one.
+Set one for a source whose keyframes are rare or irregular, or to choose how long the HLS and DASH segments are.
+The key is in the `video` block, and holds for the whole ladder:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 720p
+      height: 720
+      bitrate_kbps: 2500
+    - label: 480p
+      height: 480
+      bitrate_kbps: 1200
+  video:
+    keyframe_interval_sec: 2
+outputs:
+  hls: true
+  dash: true
+```
+
+The interval is a whole number of seconds, from 1 to 10.
+A segment lasts at least 2 seconds, so an interval above 2 makes longer segments, and players start further behind the live edge.
+A ladder with a copy rendition takes no interval, since a copy keeps the source's keyframes.
+
+### Set the same keys over the API
+
+The body of a `PUT` holds the same keys in JSON.
+In JSON a `framerate` is always a string. Save this stream as `cam1.json`:
+
+```json stream
+{
+  "name": "cam1",
+  "inputs": [{"url": "rtsp://camera.example.net/stream1"}],
+  "transcode": {
+    "renditions": [
+      {"label": "720p", "width": 1280, "height": 720, "resize_mode": "pad", "bitrate_kbps": 2500},
+      {"label": "480p", "height": 480, "framerate": "25", "bitrate_kbps": 1200}
+    ],
+    "video": {"keyframe_interval_sec": 2}
+  },
+  "outputs": {"hls": true, "dash": true}
+}
+```
+
+Send it:
+
+```sh
+curl -u <user>:<password> -X PUT http://127.0.0.1:8081/api/v1/streams/cam1 \
+  -H 'X-Requested-By: curl' -H 'Content-Type: application/json' \
+  --data-binary @cam1.json
+```
+
+A `PUT` replaces the whole stream, and applies at once: the reload below is for a change of the config file.
 
 ### Choose the audio
 
