@@ -1,0 +1,7 @@
+source https://gitlab.freedesktop.org/glvnd/libglvnd.git
+commit c046a760d845416e98ac4128757b2b356c47fdaa
+licence MIT
+file LICENSE.README.md README.md
+# the source has no licence file; its licence is in its README.md
+component src/util/cJSON https://github.com/DaveGamble/cJSON MIT
+component src/util/uthash https://github.com/troydhanson/uthash BSD-1-Clause

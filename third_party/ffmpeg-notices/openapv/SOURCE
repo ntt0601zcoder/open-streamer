@@ -1,0 +1,5 @@
+source https://github.com/AcademySoftwareFoundation/openapv.git
+commit b4ff69856b4c3e8849df431ee3db54fd535f9bf3
+licence BSD-3-Clause
+file LICENSE LICENSE
+components: none

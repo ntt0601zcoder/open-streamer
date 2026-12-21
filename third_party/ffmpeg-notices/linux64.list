@@ -1,0 +1,131 @@
+# asset ffmpeg-n8.1.3-27-g8dca1586f4-linux64-gpl-shared-8.1.tar.xz
+# sha256 202fe67679a0860b155817a0907ffcc5c1ea82e186acaa21cb87d307f54fd59a
+# recipe https://github.com/FFmpeg-Builds/FFmpeg-Builds 5031c6f1082414e53688d39e521849905071070d
+encoders: libsvtav1 libx264 libx265
+amf MIT --enable-amf https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git 57ee0cfb0e1a08d9041f77435653794c1b012be0
+aom BSD-2-Clause --enable-libaom https://aomedia.googlesource.com/aom 9ace39e02a34992b83fc7f7f2bfbbd2e79348c74
+avisynth GPL-2.0-or-later --enable-avisynth https://github.com/AviSynth/AviSynthPlus.git 523370a39933e2f9c208a5d74c1d35d43d177a76
+brotli MIT - https://github.com/google/brotli.git 2e2bcf17ae7115d84ef6588d9a3651cc987d73e7
+cairo LGPL-2.1-only OR MPL-1.1 - https://gitlab.freedesktop.org/cairo/cairo.git 74755964edef651691d5cd36ff140108298e4e6e
+chromaprint MIT AND LGPL-2.1-or-later --enable-chromaprint https://github.com/acoustid/chromaprint.git 3b38c100022bdfb49be7797c4828a476f1621d55
+dav1d BSD-2-Clause --enable-libdav1d https://code.videolan.org/videolan/dav1d.git b8b2d726b4b78a2fb174cb45baff441b5969672c
+davs2 GPL-2.0-or-later --enable-libdavs2 https://github.com/pkuvcl/davs2.git b41cf117452e2d73d827f02d3e30aa20f1c721ac
+ffnvcodec MIT --enable-ffnvcodec https://github.com/FFmpeg/nv-codec-headers.git f2053071ea93137255b6dcf42e9b4c9e0965a44e
+ffnvcodec-2 MIT - https://github.com/FFmpeg/nv-codec-headers.git ced4f8eba3ba5dd431932cba17928f0dffdaeb2b
+ffnvcodec-3 MIT - https://github.com/FFmpeg/nv-codec-headers.git 833faee5f7b8d3f56444347c587f4aed11ee213f
+fftw3 GPL-2.0-or-later - https://github.com/FFTW/fftw3.git a7b679c528330cf6258253d6dcf5ec90552e6c93
+fontconfig HPND-sell-variant AND MIT AND MIT-Modern-Variant --enable-fontconfig https://gitlab.freedesktop.org/fontconfig/fontconfig.git b25ffeabd15b76f86c0c6736f6df2f1b89858010
+freetype FTL OR GPL-2.0-or-later --enable-libfreetype https://gitlab.freedesktop.org/freetype/freetype.git 4ba7c3d82ab8b3cc80b869337d2c2b1913c5e415
+frei0r GPL-2.0-or-later --enable-frei0r https://github.com/dyne/frei0r.git 618dde79716fab4e428a05e6476325b9e6f5b063
+fribidi LGPL-2.1-or-later --enable-libfribidi https://github.com/fribidi/fribidi.git d2f3e1f4946e7cef9789e1c3ebdb4a60d4314c7f
+glib LGPL-2.1-or-later - https://github.com/GNOME/glib.git 50b938a3e8f5154a25b5af3dd8b9dd8b2ccba7c3
+gme LGPL-2.1-or-later --enable-libgme https://github.com/libgme/game-music-emu.git f68963b1de0633149b05732113d3c3113c6f63a1
+gmp LGPL-3.0-or-later OR GPL-2.0-or-later --enable-gmp https://github.com/BtbN/gmplib.git 5c3e9a9d52b697cab7b7d26a53972a3bf922d59a
+harfbuzz MIT-Modern-Variant --enable-libharfbuzz https://github.com/harfbuzz/harfbuzz.git 75d8ac5d2313842550174eaab0cbaf653c8f2f77
+kvazaar BSD-3-Clause --enable-libkvazaar https://github.com/ultravideo/kvazaar.git 1f11f9ae33ef0cbe48a7d335b7144af1ecfe8092
+lcevcdec BSD-3-Clause-Clear --enable-liblcevc-dec https://github.com/v-novaltd/LCEVCdec.git 741fb7c869cf61012f7dcebfcd9e56981198c78b
+lcms2 MIT AND GPL-3.0-or-later --enable-lcms2 https://github.com/mm2/Little-CMS.git 1112313b3784ced9297d8c0ee076aba17499827a
+libaribb24 LGPL-2.1-or-later AND LGPL-3.0-or-later --enable-libaribb24 https://github.com/nkoriyama/aribb24.git 5e9be272f96e00f15a2f3c5f8ba7e124862aec38
+libaribcaption MIT --enable-libaribcaption https://github.com/xqq/libaribcaption.git 37dde0f32652c32aa98bf92278944d1cfb2e7354
+libass ISC --enable-libass https://github.com/libass/libass.git f61db567e6593df3470e91594bcd4ad2d0473aff
+libbluray LGPL-2.1-or-later --enable-libbluray https://code.videolan.org/videolan/libbluray.git f33a738fd7bb8b5e1148b0a5424778db7342450b
+libdrm MIT --enable-libdrm https://gitlab.freedesktop.org/mesa/drm.git b97cbde15c5c3abfe44d78e8f57139e50f612fec
+libdvdcss GPL-2.0-or-later - https://code.videolan.org/videolan/libdvdcss.git 811ce97a1d4d1c9d936f4b2707f533a9ef768251
+libdvdnav GPL-2.0-or-later --enable-libdvdnav https://code.videolan.org/videolan/libdvdnav.git 8147ccd35e5aae4afdd21171cf7b6b4d8f179d28
+libdvdread GPL-2.0-or-later --enable-libdvdread https://code.videolan.org/videolan/libdvdread.git 0f30df53125b564ef45903714403ce0a1e6c5e9e
+libffi MIT - https://github.com/libffi/libffi.git bc553867367246d140cd156f060bd0409f57f157
+libglvnd MIT - https://gitlab.freedesktop.org/glvnd/libglvnd.git c046a760d845416e98ac4128757b2b356c47fdaa
+libiconv LGPL-2.1-or-later --enable-iconv https://git.savannah.gnu.org/git/libiconv.git b5a1735e02bf43ee6e490fcf9395e8abc8d32432
+libiconv-2 GPL-3.0-or-later AND LGPL-3.0-or-later AND LGPL-2.1-or-later - https://git.savannah.gnu.org/git/gnulib.git 5df606bbd0ef54a8f150c3303c870b9381a661f0
+libjxl BSD-3-Clause --enable-libjxl https://github.com/libjxl/libjxl.git e47d2a2b5bb418f2947ce07f36cb048861db3820
+libmp3lame LGPL-2.0-or-later --enable-libmp3lame https://svn.code.sf.net/p/lame/svn/trunk/lame 7113
+libogg BSD-3-Clause - https://github.com/xiph/ogg.git 06a5e0262cdc28aa4ae6797627a783b5010440f0
+libopus BSD-3-Clause --enable-libopus https://github.com/xiph/opus.git a8b2545eec71e0f53ecead2d583e7b6baa42684d
+libpciaccess MIT AND ISC AND X11 - https://gitlab.freedesktop.org/xorg/lib/libpciaccess.git 38e6f15f839fba2c49982e7ad61cde681fd5d4d6
+libplacebo LGPL-2.1-or-later --enable-libplacebo https://code.videolan.org/videolan/libplacebo.git 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+libpng libpng-2.0 - https://github.com/glennrp/libpng.git 0b0876829d77db0827a8cc2c4326f63be22b2aa1
+libpsl MIT - https://github.com/rockdaboot/libpsl.git 620d51d13351e8f3cb724471032246592c9bbd69
+libpsl-2 MPL-2.0 - https://github.com/publicsuffix/list.git 8437e5262f13305f94087abe699b4fe2be1d1de8
+librist BSD-2-Clause --enable-librist https://code.videolan.org/rist/librist.git 47ad5513d1aa0adb692d78f635512e7fa123f06e
+librsvg LGPL-2.1-or-later --enable-librsvg https://github.com/GNOME/librsvg.git 0c074d0a25adefd65843067306f9bc1fb609f68f
+libsamplerate BSD-2-Clause - https://github.com/libsndfile/libsamplerate.git 0844c208f683527c08ea8a80acc13b398aa9c8bf
+libssh LGPL-2.1-or-later --enable-libssh https://gitlab.com/libssh/libssh-mirror.git 9de02f3d01ba16d06f46c0c4d27aa08d8deeecee
+libtheora BSD-3-Clause --enable-libtheora https://github.com/xiph/theora.git 28fd5ec77f0ad0e07a371cef1047828116f6bd8a
+libudfread LGPL-2.1-or-later - https://code.videolan.org/videolan/libudfread.git b0bc6957e7e07d5f35391f210596d9eb71cffdd9
+libunibreak Zlib - https://github.com/adah1972/libunibreak.git f8172fe771ef620112247cadfb876aecaa4f769e
+libva MIT --enable-vaapi https://github.com/intel/libva.git f052e984e0c8bf10784198cc311b23c567b1367f
+libvorbis BSD-3-Clause --enable-libvorbis https://github.com/xiph/vorbis.git 1b75110b5a2754ba1931d82dd83cb822b266a21d
+libvpx BSD-3-Clause --enable-libvpx https://chromium.googlesource.com/webm/libvpx 900b2a52b69e9d4ab72eb855c365da1100c50eb1
+libwebp BSD-3-Clause --enable-libwebp https://chromium.googlesource.com/webm/libwebp 1844042d1ca751e62e61df7617dba19c98588339
+libx11 MIT AND MIT-open-group AND X11 AND HPND AND HPND-sell-variant AND BSD-2-Clause AND ISC - https://gitlab.freedesktop.org/xorg/lib/libx11.git b8d5a7046a98a244ee8ca3c9c07fd617c800dde2
+libxau MIT-open-group - https://gitlab.freedesktop.org/xorg/lib/libxau.git be1daeb909f1d678e7859ac1555e90b4e768d5c4
+libxcb X11 --enable-libxcb https://gitlab.freedesktop.org/xorg/lib/libxcb.git d4e07bab5729c7d7cc3d2b95568cd9a661a53c4f
+libxcursor HPND-sell-variant - https://gitlab.freedesktop.org/xorg/lib/libxcursor.git 15efad7ccd035f5d1ddc8d437e047569d1775fa7
+libxext MIT-open-group AND X11 AND HPND AND HPND-sell-variant AND MIT AND ISC AND SMLNJ - https://gitlab.freedesktop.org/xorg/lib/libxext.git 508f8adca2540ff8926ac8456cb1c553a8caae76
+libxfixes HPND-sell-variant AND MIT - https://gitlab.freedesktop.org/xorg/lib/libxfixes.git 55bb2d1d57d43e0595ce45393f26eb433d75a7cc
+libxi MIT-open-group AND HPND AND MIT - https://gitlab.freedesktop.org/xorg/lib/libxi.git 9ea632ab9dce9ad6630ef7db9d1850ea3d0a2419
+libxinerama MIT AND MIT-open-group AND X11 - https://gitlab.freedesktop.org/xorg/lib/libxinerama.git d7162b962710bc724b41cabab4e7cea303c4b541
+libxml2 MIT --enable-libxml2 https://github.com/GNOME/libxml2.git c79c9612fcc77b06b0d16f35fd363d938bdbbf5e
+libxrandr HPND-sell-variant - https://gitlab.freedesktop.org/xorg/lib/libxrandr.git 8a4ba1974bcf07057cf891128d86ae1ab5303574
+libxrender HPND-sell-variant - https://gitlab.freedesktop.org/xorg/lib/libxrender.git f30d654658ebf17d41141ed3ec2abf607d8a512e
+libxscrnsaver X11 - https://gitlab.freedesktop.org/xorg/lib/libxscrnsaver.git 3f753e7a4050db083474444ae91cc17a849eaa4d
+libxv HPND AND HPND-sell-variant --enable-xlib https://gitlab.freedesktop.org/xorg/lib/libxv.git f315ec50fcad9bdbaed46c3e78dc5e7fe209f933
+libxxf86vm X11 - https://gitlab.freedesktop.org/xorg/lib/libxxf86vm.git c76fde6bffcc87e5dd98d8196bb01a299bdc3236
+libzmq MPL-2.0 --enable-libzmq https://github.com/zeromq/libzmq.git 46493370217ac135246617fa2f6ac819d8b61bfc
+lilv ISC --enable-lv2 https://github.com/lv2/lilv.git 4b8f30055fa5cb4134a2eb45fc1555bc04289314
+lv2 ISC - https://github.com/lv2/lv2.git 3c57dae600a5ad8d05acd53ee3490f7d91cb7be6
+mbedtls Apache-2.0 OR GPL-2.0-or-later - https://github.com/ARMmbed/mbedtls.git v4.2.0
+nghttp2 MIT - https://github.com/nghttp2/nghttp2.git 3baf9561e09f7ac8b0dce6e84132ce3909309ef0
+nghttp3 MIT - https://github.com/ngtcp2/nghttp3.git ac11a456eb9d76e55fd6c1626727111cd29d5459
+ngtcp2 MIT - https://github.com/ngtcp2/ngtcp2.git 20da63db12a3e7fd2a3ae1a9f15be3cadd3f2695
+onevpl MIT --enable-libvpl https://github.com/intel/libvpl.git 674d015bcb294bc39fa276e99a652ea045423e82
+openal LGPL-2.0-or-later --enable-openal https://github.com/kcat/openal-soft.git 4a52288b772d1722713675f71bb30f321e78fd80
+openapv BSD-3-Clause --enable-liboapv https://github.com/AcademySoftwareFoundation/openapv.git b4ff69856b4c3e8849df431ee3db54fd535f9bf3
+opencl Apache-2.0 --enable-opencl https://github.com/KhronosGroup/OpenCL-Headers.git 82f60316cc142e7b21dc1d8983b26de18858fbd9
+opencl-2 Apache-2.0 - https://github.com/KhronosGroup/OpenCL-ICD-Loader.git 5192c84f8059e5f703e5452929b613f9487f6e4c
+opencore-amr Apache-2.0 --enable-libopencore-amrnb,--enable-libopencore-amrwb https://git.code.sf.net/p/opencore-amr/code 7dba8c32238418ce0b316a852b2224df586ca896
+openh264 BSD-2-Clause --enable-libopenh264 https://github.com/cisco/openh264.git 1bca62311e447fd9c39fc93de2c4b96cd5ce971c
+openjpeg BSD-2-Clause --enable-libopenjpeg https://github.com/uclouvain/openjpeg.git 8314119b067c0fc77834731168daaebd379fdb12
+openmpt BSD-3-Clause --enable-libopenmpt https://github.com/OpenMPT/openmpt.git 3ee3c8000b45886703816fd027369ab6ad6fc6cb
+openssl Apache-2.0 --enable-openssl https://github.com/openssl/openssl.git openssl-3.6.5
+pango LGPL-2.0-or-later - https://github.com/GNOME/pango.git 68e981d243d50e03f3df12fb400f31647ef570d2
+pcre2 BSD-3-Clause WITH PCRE2-exception - https://github.com/PCRE2Project/pcre2.git be940c4eaec0bc4117e06e8f14e56bf82089be6b
+pixman MIT - https://gitlab.freedesktop.org/pixman/pixman.git e7fd44140fe6edef507d54bdbc25c09543ffc936
+pulseaudio LGPL-2.1-or-later --enable-libpulse https://gitlab.freedesktop.org/pulseaudio/pulseaudio.git 77d25a1e613095bdf87a1d13b65e7c330565077a
+rav1e BSD-2-Clause --enable-librav1e https://github.com/xiph/rav1e.git 31435de9d76fddd38f6dcc31d4014574cebb2092
+rubberband GPL-2.0-or-later --enable-librubberband https://github.com/breakfastquay/rubberband.git e4296ac80b1170018a110bc326fd0d45a0eb27d6
+sdl Zlib --enable-sdl2 https://github.com/libsdl-org/SDL.git 8acf7cfc0f88717e5c036f60f0314bfcafe39189
+serd ISC - https://github.com/drobilla/serd.git b621b0bc790d1e8102d3138ead16b974ddda8432
+shaderc Apache-2.0 --enable-libshaderc https://github.com/google/shaderc.git 2737994b552137a85545f956e303d620e6ff232c
+snappy BSD-3-Clause --enable-libsnappy https://github.com/google/snappy.git 946606459314e55d029c85f9a8c46f8809467f0f
+sord ISC - https://github.com/drobilla/sord.git 4b5232bb91e7f2f1b84df384494d073fabbcd312
+soxr LGPL-2.1-or-later --enable-libsoxr https://git.code.sf.net/p/soxr/code 945b592b70470e29f917f4de89b4281fbbd540c0
+spirv-cross Apache-2.0 OR MIT - https://github.com/KhronosGroup/SPIRV-Cross.git 300681bbcb8365a8d1eacdacdbdd0249bbf1d6b1
+spirv-headers MIT - https://github.com/KhronosGroup/SPIRV-Headers.git fbf86836a9b1966586faf7be7bb8a6440e156d62
+sratom ISC - https://github.com/lv2/sratom.git 9e8ee84eed502e6030ce8bb49694fd28542b08fc
+srt MPL-2.0 AND BSD-3-Clause --enable-libsrt https://github.com/Haivision/srt.git 9f2390232a8256ed4c72a5418c2b2777c49ad737
+svtav1 BSD-3-Clause-Clear --enable-libsvtav1 https://gitlab.com/AOMediaCodec/SVT-AV1.git f2c3fb78611d542b12b11c6d10d3744b31b754a0
+twolame LGPL-2.1-or-later --enable-libtwolame https://github.com/njh/twolame.git 6fced852d4d5cfad58cf9dbe3ea619b08e87d398
+uavs3d BSD-3-Clause --enable-libuavs3d https://github.com/uavs3/uavs3d.git 0e20d2c291853f196c68922a264bcd8471d75b68
+vapoursynth LGPL-2.1-or-later --enable-vapoursynth https://github.com/vapoursynth/vapoursynth.git R81
+vidstab LGPL-2.1-or-later --enable-libvidstab https://github.com/georgmartius/vid.stab.git e2445c4081658318223762a696eb1c645c2d7168
+vmaf BSD-2-Clause-Patent --enable-libvmaf https://github.com/Netflix/vmaf.git f712fa7564fe49b12991d83920b83573af2ae063
+vulkan-headers Apache-2.0 OR MIT - https://github.com/KhronosGroup/Vulkan-Headers.git v1.4.366
+vulkan-loader MIT --enable-vulkan https://github.com/BtbN/Vulkan-Shim-Loader.git 65b3936528cd92eb4ea3de485d03f858a3850484
+vulkan-loader-2 Apache-2.0 OR MIT - https://github.com/KhronosGroup/Vulkan-Headers.git v1.4.366
+vvenc BSD-3-Clause-Clear --enable-libvvenc https://github.com/fraunhoferhhi/vvenc.git 0e7508b811bbea3cd510956ddb3193f3a4c93684
+x264 GPL-2.0-or-later --enable-libx264 https://code.videolan.org/videolan/x264.git 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
+x265 GPL-2.0-or-later --enable-libx265 https://github.com/Multicorewareinc/x265.git 5143a2a00ad0cc600831654a248b96ec7307eb4a
+xavs2 GPL-2.0-or-later --enable-libxavs2 https://github.com/pkuvcl/xavs2.git eae1e8b9d12468059bdd7dee893508e470fa83d8
+xcbproto X11 - https://gitlab.freedesktop.org/xorg/proto/xcbproto.git cf7e2581b613802f2f8ec2a4b50a6a20aad4bf52
+xorg-macros HPND-sell-variant AND MIT - https://gitlab.freedesktop.org/xorg/util/macros.git ea1e15a4909ac8b03b2c5a08ac3810b385985157
+xproto MIT AND X11 AND MIT-open-group AND HPND AND HPND-sell-variant AND BSD-2-Clause - https://gitlab.freedesktop.org/xorg/proto/xorgproto.git 6d3907b6d5dc4aa7d7ee6ee5d7d8714e7466630b
+xtrans MIT-open-group AND HPND AND MIT AND X11 AND HPND-sell-variant - https://gitlab.freedesktop.org/xorg/lib/libxtrans.git 79f6b0bfe2170496e8c37626043d009f4cd3f1e1
+xvid GPL-2.0-or-later --enable-libxvid https://svn.xvid.org/trunk/xvidcore 2204
+xxhash BSD-2-Clause - https://github.com/Cyan4973/xxHash.git 61fd0fece2ebafc5bd9b573050e0c046c4e48d28
+xz 0BSD --enable-lzma https://github.com/tukaani-project/xz.git 299eb5c3f597f107fd6019bf156885ac8bfaa5ea
+zimg WTFPL --enable-libzimg https://github.com/sekrit-twc/zimg.git 67e0603271c080e22c8429856dd4a8a56587e61e
+zix ISC - https://github.com/drobilla/zix.git 17d632393f5addb6fa24dda2927b96515407cca7
+zlib Zlib --enable-zlib https://github.com/madler/zlib.git 9d314c341b2ce16e01ae44e27ec3dd2f32aa58fd
+zstd BSD-3-Clause OR GPL-2.0-only - https://github.com/facebook/zstd.git 49cf51799ea051457f57243527aa2058f999f005
+zvbi GPL-2.0-or-later AND GPL-2.0-only AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-2-Clause --enable-libzvbi https://github.com/zapping-vbi/zvbi 34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5

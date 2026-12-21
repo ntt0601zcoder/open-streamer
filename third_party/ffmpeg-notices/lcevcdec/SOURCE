@@ -1,0 +1,13 @@
+source https://github.com/v-novaltd/LCEVCdec.git
+commit 741fb7c869cf61012f7dcebfcd9e56981198c78b
+licence BSD-3-Clause-Clear
+file COPYING COPYING
+file LICENSE.md LICENSE.md
+component licenses/FFmpeg https://ffmpeg.org LGPL-2.1-or-later
+component licenses/conan-center-index https://github.com/conan-io/conan-center-index MIT
+component licenses/emscripten https://github.com/emscripten-core/emscripten MIT OR NCSA
+component licenses/fmt https://github.com/fmtlib/fmt MIT
+component licenses/gradle https://github.com/gradle/gradle Apache-2.0
+component licenses/ios-cmake https://github.com/leetal/ios-cmake BSD-3-Clause
+component licenses/nlohmann_json https://github.com/nlohmann/json MIT
+component licenses/vma https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator MIT

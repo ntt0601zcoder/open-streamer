@@ -1,0 +1,7 @@
+source https://github.com/KhronosGroup/SPIRV-Headers.git
+commit fbf86836a9b1966586faf7be7bb8a6440e156d62
+licence MIT
+file LICENSE LICENSE
+file LICENSE.MIT.txt LICENSES/MIT.txt
+file LICENSE.CC-BY-4.0.txt LICENSES/CC-BY-4.0.txt
+components: none

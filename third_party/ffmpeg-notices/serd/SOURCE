@@ -1,0 +1,5 @@
+source https://github.com/drobilla/serd.git
+commit b621b0bc790d1e8102d3138ead16b974ddda8432
+licence ISC
+file COPYING COPYING
+components: none

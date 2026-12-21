@@ -1,0 +1,5 @@
+source https://github.com/harfbuzz/harfbuzz.git
+commit 75d8ac5d2313842550174eaab0cbaf653c8f2f77
+licence MIT-Modern-Variant
+file COPYING COPYING
+component src/ms-use https://github.com/microsoft/font-tools MIT

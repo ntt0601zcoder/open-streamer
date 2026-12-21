@@ -1,0 +1,6 @@
+source https://gitlab.freedesktop.org/xorg/lib/libpciaccess.git
+commit 38e6f15f839fba2c49982e7ad61cde681fd5d4d6
+licence MIT AND ISC AND X11
+file COPYING COPYING
+file AUTHORS AUTHORS
+components: none

@@ -155,3 +155,5 @@ The patch encrypts a retransmitted packet again under the current key, so that a
 The directory is a module of its own, so `./...` does not reach it and this page has no row for it.
 Its own tests run with `make test-gosrt`, and in CI's `gosrt` job.
 Its `README.open-streamer` file names the patch, and says when to return to the upstream release.
+
+`third_party/ffmpeg-notices` holds no code. It holds the licence notices of the libraries built into the FFmpeg that the transcoder's bundle ships, as [Changing the FFmpeg archive](../contribute/release.md#changing-the-ffmpeg-archive) describes.

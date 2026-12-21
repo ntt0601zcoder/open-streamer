@@ -1,0 +1,5 @@
+source https://github.com/nkoriyama/aribb24.git
+commit 5e9be272f96e00f15a2f3c5f8ba7e124862aec38
+licence LGPL-2.1-or-later AND LGPL-3.0-or-later
+file COPYING COPYING
+components: none

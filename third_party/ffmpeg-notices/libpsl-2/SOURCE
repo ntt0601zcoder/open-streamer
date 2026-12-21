@@ -1,0 +1,5 @@
+source https://github.com/publicsuffix/list.git
+commit 8437e5262f13305f94087abe699b4fe2be1d1de8
+licence MPL-2.0
+file LICENSE LICENSE
+components: none

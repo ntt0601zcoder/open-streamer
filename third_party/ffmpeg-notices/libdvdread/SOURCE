@@ -1,0 +1,6 @@
+source https://code.videolan.org/videolan/libdvdread.git
+commit 0f30df53125b564ef45903714403ce0a1e6c5e9e
+licence GPL-2.0-or-later
+file COPYING COPYING
+component msvc/contrib/win32_cs.h https://code.videolan.org/videolan/libdvdread.git GPL-2.0-or-later
+component src/md5.c https://www.gnu.org/software/gnulib LGPL-2.1-or-later

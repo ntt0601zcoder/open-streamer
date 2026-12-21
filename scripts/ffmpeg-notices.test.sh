@@ -207,6 +207,34 @@ edit notices/gamma/SOURCE 's/ BSD-3-Clause$//'
 check
 want component-short 1 '' 'ffmpeg-notices: SOURCE of gamma has a component line that is not "component <path> <origin> <spdx>"'
 
+# Rust leaves the commit of its standard library and the name of each crate
+# in the libraries, with nothing between two paths. Each must be a component
+# of an entry on the list. A path that is no Rust source is not read.
+RUST=$(printf '%040d' 0 | tr 0 c)
+rust() {
+	printf '\001/rustc/%s/library/std/src/rt.rssrc/vendor/epsilon-1.2.3/src/a.rs/rust/deps/zeta_x-0.4.0+z.1/src/lib.rs\0vendor/eta-1.0.0/src/a.c\0' \
+		"$RUST" >>"$C/prefix/linux64/lib/libavcodec.so.62.1.100"
+}
+case_dir rust-unnoticed
+rust
+check
+want rust-unnoticed 1 '' "ffmpeg-notices: Rust's standard library $RUST of the linux64 archive is a component of no entry in linux64.list
+ffmpeg-notices: the crate zeta_x 0.4.0+z.1 of the linux64 archive is a component of no entry in linux64.list"
+case_dir rust-noticed
+rust
+printf '%s\n' "rust-std https://example.invalid/rust.git@$RUST MIT" 'rust-std/crate:zeta_x@0.4.0+z.1 crates.io MIT' >"$C/rust"
+sed 's/^/component /' "$C/rust" >>"$C/notices/gamma/SOURCE"
+sed 's/^/=== /; s/$/\nsome text/' "$C/rust" >>"$C/notices/gamma/THIRD-PARTY"
+check
+want rust-noticed 0 '' ''
+# Another version, or an entry of the other list alone, is no notice.
+case_dir rust-other
+printf '/cargo/registry/src/index.crates.io-0/epsilon-1.2.30/src/lib.rs' >>"$C/prefix/linuxarm64/lib/libavcodec.so.62.1.100"
+sed 's/epsilon@1.2.3 /epsilon@1.2.30 /' "$C/notices/gamma/SOURCE" | grep epsilon >>"$C/notices/beta/SOURCE"
+sed 's/epsilon@1.2.3 /epsilon@1.2.30 /' "$C/notices/gamma/THIRD-PARTY" >"$C/notices/beta/THIRD-PARTY"
+run check arm64 "$C/prefix/linuxarm64" "$C/notices"
+want rust-other 1 '' 'ffmpeg-notices: the crate epsilon 1.2.30 of the linuxarm64 archive is a component of no entry in linuxarm64.list'
+
 case_dir stray-folder
 cp -R "$C/notices/alpha" "$C/notices/bar"
 check

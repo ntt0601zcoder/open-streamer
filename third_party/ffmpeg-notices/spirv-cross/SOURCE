@@ -1,0 +1,7 @@
+source https://github.com/KhronosGroup/SPIRV-Cross.git
+commit 300681bbcb8365a8d1eacdacdbdd0249bbf1d6b1
+licence Apache-2.0 OR MIT
+file LICENSE LICENSE
+file LICENSE.Apache-2.0.txt LICENSES/Apache-2.0.txt
+file LICENSE.MIT.txt LICENSES/MIT.txt
+components: none

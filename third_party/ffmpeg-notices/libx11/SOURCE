@@ -1,0 +1,6 @@
+source https://gitlab.freedesktop.org/xorg/lib/libx11.git
+commit b8d5a7046a98a244ee8ca3c9c07fd617c800dde2
+licence MIT AND MIT-open-group AND X11 AND HPND AND HPND-sell-variant AND BSD-2-Clause AND ISC
+file COPYING COPYING
+file AUTHORS AUTHORS
+component src/xlibi18n/lcUniConv https://www.gnu.org/software/libiconv X11
