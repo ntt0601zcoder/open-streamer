@@ -36,6 +36,13 @@ func head() string {
 	return "version: 1\nusers:\n  - name: ops\n    role: editor\n    password: \"" + hashAt(1000) + "\"\n"
 }
 
+// shownUsers is text as Mask shows the hash of head's user, which is in
+// double quotes: the mask in its place. Mask changes nothing in a text of
+// shownUsers(head()) that holds no other secret.
+func shownUsers(text string) string {
+	return strings.ReplaceAll(text, hashAt(1000), "xxxxx")
+}
+
 // streamYAML is a valid stream entry named name, indented for the streams
 // sequence, with extra lines (already indented by 4) added to it.
 func streamYAML(name string, extra ...string) string {

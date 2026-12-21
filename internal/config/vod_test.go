@@ -154,7 +154,7 @@ vod:
 	parseOK(t, plain)
 	out, err := Mask([]byte(plain))
 	require.NoError(t, err)
-	assert.Equal(t, plain, string(out), "a text with nothing to hide comes back as it is")
+	assert.Equal(t, shownUsers(plain), string(out), "nothing to hide but the hash")
 
 	// Beside a secret, the section is still copied byte for byte.
 	text := secretText() + section

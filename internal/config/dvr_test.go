@@ -122,6 +122,6 @@ func TestDVRMaskShowsDir(t *testing.T) {
 		dvrYAML(`dir: "/srv/token_secret/dvr"`),
 	} {
 		text := head() + section
-		assert.Equal(t, text, string(checkMask(t, text)), section)
+		assert.Equal(t, shownUsers(text), string(checkMask(t, text)), section)
 	}
 }
