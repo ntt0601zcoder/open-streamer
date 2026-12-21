@@ -358,3 +358,21 @@ component crate:zlib-rs@0.6.8 crates.io Zlib
 component crate:zmij@1.0.23 crates.io MIT
 component crate:zune-core@0.5.3 crates.io MIT OR Apache-2.0 OR Zlib
 component crate:zune-jpeg@0.5.15 crates.io MIT OR Apache-2.0 OR Zlib
+# Rust's standard library, of 1.101.0 nightly (92ffebec) in linux64's archive and
+# of 1.99.1 (58cf8f9c) in linuxarm64's, with the crates linked into it
+component rust-std https://github.com/rust-lang/rust.git@92ffebeceaa0a071066f233873c2438e73d70fe7 (MIT OR Apache-2.0) AND MIT AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0
+component rust-std https://github.com/rust-lang/rust.git@58cf8f9c35b355199727627d07ae34a4e2846d67 (MIT OR Apache-2.0) AND MIT AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0
+component rust-std/library/backtrace https://github.com/rust-lang/backtrace-rs.git@d902726a1dcdc1e1c66f73d1162181b5423c645b MIT OR Apache-2.0
+component rust-std/compiler-rt https://github.com/rust-lang/llvm-project.git@f738f3b0ed65c01edcb44a504a77edc12a82c319 Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)
+component rust-std/compiler-rt https://github.com/rust-lang/llvm-project.git@1b9c0d5ff9bbe7634aead059efe6b11a7eeba145 Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)
+component rust-std/crate:addr2line@0.27.1 crates.io Apache-2.0 OR MIT
+component rust-std/crate:adler2@2.0.1 crates.io 0BSD OR MIT OR Apache-2.0
+component rust-std/crate:cfg-if@1.0.4 crates.io MIT OR Apache-2.0
+component rust-std/crate:gimli@0.34.0 crates.io MIT OR Apache-2.0
+component rust-std/crate:hashbrown@0.17.1 crates.io MIT OR Apache-2.0
+component rust-std/crate:libc@0.2.189 crates.io MIT OR Apache-2.0
+component rust-std/crate:libc@0.2.191 crates.io MIT OR Apache-2.0
+component rust-std/crate:memchr@2.8.3 crates.io Unlicense OR MIT
+component rust-std/crate:miniz_oxide@0.9.1 crates.io MIT OR Zlib OR Apache-2.0
+component rust-std/crate:object@0.39.1 crates.io Apache-2.0 OR MIT
+component rust-std/crate:rustc-demangle@0.1.28 crates.io MIT OR Apache-2.0

@@ -26,7 +26,7 @@ None yet.
 
 ### Fixed
 
-- The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg. Since v2.0.0 they carried only FFmpeg's own licence.
+- The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 
 ## Upgrade guide
 

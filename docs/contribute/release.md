@@ -319,9 +319,15 @@ A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts
    bash scripts/ffmpeg-notices.sh derive arm64
    ```
 
-2. Fill in the `encoders:` line, and the licence of each library as its source states it at the commit of the list.
+2. Fill in the licence of each library as its source states it at the commit of the list, and the `encoders:` line with what this prints for each architecture:
+
+   ```sh
+   p=$(sh scripts/ffmpeg-dev.sh amd64)
+   LC_ALL=C tr '\0' '\n' < "$p/lib/libavcodec.so.62" | grep -x -E 'libx264|libx265|libsvtav1' | sort -u
+   ```
+
 3. Add a folder of notices for every new library. For every library whose commit changed, read its licence files again and update its folder.
-4. Collect again the notices of the code vendored in those libraries, and of the Rust crates of rav1e and librsvg. `third_party/ffmpeg-notices/TOOLS` says how, and with which tool.
+4. Collect again the notices of the code vendored in those libraries, and of the Rust crates of rav1e and librsvg. Do the same for Rust's standard library, which both hold: its version is that of the toolchain that built the archive, and it can change when neither library does. `third_party/ffmpeg-notices/TOOLS` says how, with which tool, and how to find the toolchain's commit in the libraries.
 5. Check both lists against the recipe:
 
    ```sh
@@ -329,7 +335,7 @@ A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts
    bash scripts/ffmpeg-notices.sh derive --verify arm64 third_party/ffmpeg-notices/linuxarm64.list
    ```
 
-6. Run `make ostranscoder`, which checks that no library of the archive lacks its notice. CI does the same for the other architecture.
+6. Run `make ostranscoder`, which checks that no library of the archive lacks its notice, nor any Rust crate or standard library whose path is in it. CI does the same for the other architecture.
 
 ## What the workflows do
 

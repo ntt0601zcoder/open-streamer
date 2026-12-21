@@ -74,7 +74,7 @@ The build writes the bundle to `dist/ostranscoder-<arch>`, where `<arch>` is `am
 | `ostranscoder` | The transcoder. |
 | `lib` | The FFmpeg libraries that `ostranscoder` loads. They stay beside it. |
 | `LICENSE-ffmpeg` and `LICENSE-dejavu` | The licences of FFmpeg and of the font of text watermarks. |
-| `LICENSE-libraries` | The licence notice of every library built into the bundled FFmpeg, one folder each, with the list (`linux64.list` or `linuxarm64.list`) naming each library, its licence and the exact source it was built from. `THIRD-PARTY` files hold the code vendored in a library and, for rav1e and librsvg, every Rust crate. |
+| `LICENSE-libraries` | The licence notice of every library built into the bundled FFmpeg, one folder each, with the list (`linux64.list` or `linuxarm64.list`) naming each library, its licence and the exact source it was built from. `THIRD-PARTY` files hold the code vendored in a library and, for rav1e and librsvg, every Rust crate and Rust's standard library. |
 
 The transcoder's software codecs are among those libraries: x264 and x265 (GPL-2.0-or-later), SVT-AV1 (BSD-3-Clause-Clear, with the Alliance for Open Media Patent License 1.0) and dav1d (BSD-2-Clause).
 
