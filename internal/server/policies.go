@@ -7,8 +7,81 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/internal/geoip"
+	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
+
+// lookupOf is db as the evaluator's country lookup: nil (untyped) for a
+// nil db. A nil *geoip.DB passed as a geoip.Lookup would be a non-nil
+// interface that knows no country, and a deny list would fail open.
+func lookupOf(db *geoip.DB) geoip.Lookup {
+	if db == nil {
+		return nil
+	}
+	return db
+}
+
+// compilePolicies compiles list, the policies of a text being applied,
+// with geo, as the generation after the one in force. The policies in
+// force whose codes list lacks are passed as retired: a stream whose View
+// still names one is judged by its rules until it takes its new spec, so
+// a write that removes a policy and every reference to it refuses and
+// revokes nobody on the way (the API contract's C). The next apply drops
+// them: by then every stream has its new spec. The caller holds s.cfg.
+func (s *Server) compilePolicies(list []spec.Policy, geo *geoip.DB) *policy.Set {
+	var retired []spec.Policy
+	for _, old := range *s.policies.Load() {
+		if !slices.ContainsFunc(list, func(p spec.Policy) bool { return p.Code == old.Code }) {
+			retired = append(retired, old)
+		}
+	}
+	return policy.Compile(list, lookupOf(geo), s.policyGen+1, retired...)
+}
+
+// swapPolicies puts set, the policies list and the GeoIP DB geo read from
+// geoPath in force, in that order: the sessions service judges by set
+// from its next admission and sweep, and the routes list the policies of
+// list. The caller holds s.cfg; it is an apply's commit.
+func (s *Server) swapPolicies(list []spec.Policy, geoPath string, geo *geoip.DB, set *policy.Set) {
+	s.sessions.SetPolicies(set)
+	s.setGeo(geoPath, geo)
+	s.setPolicies(list)
+	s.policySet, s.policyGen = set, set.Gen()
+	if s.afterPolicySwap != nil {
+		s.afterPolicySwap()
+	}
+}
+
+// PolicyStatus returns who uses a policy in force and what it refused:
+// the configured and runtime streams whose resolved spec names it, the
+// templates that name it, each sorted, and its refusals by reason. It is
+// false for a code no policy in force has. It never waits for an apply.
+func (s *Server) PolicyStatus(code string) (api.PolicyStatus, bool) {
+	if _, ok := s.Policy(code); !ok {
+		return api.PolicyStatus{}, false
+	}
+	// Nil while an apply that removes the code is between the swap of the
+	// set and that of the list: the code is going.
+	refused := s.sessions.PolicyRefused(code)
+	if refused == nil {
+		return api.PolicyStatus{}, false
+	}
+	st := api.PolicyStatus{Code: code, Streams: []string{}, Templates: []string{}, Refused: refused}
+	m := s.Manager()
+	for _, sp := range m.Effective() { // sorted by name
+		if sp.Policy() == code {
+			st.Streams = append(st.Streams, sp.Name)
+		}
+	}
+	for name, t := range m.Templates() {
+		if t.PlaybackPolicy != nil && *t.PlaybackPolicy == code {
+			st.Templates = append(st.Templates, name)
+		}
+	}
+	slices.Sort(st.Templates)
+	return st, true
+}
 
 // setPolicies makes list the policies in force: New stores the ones the
 // lenient start kept, and every apply those of its text. The list is

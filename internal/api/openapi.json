@@ -2302,6 +2302,56 @@
         }
       }
     },
+    "/api/v1/policies/{code}/status": {
+      "get": {
+        "operationId": "policyStatus",
+        "summary": "Who uses a playback policy, and what it refused.",
+        "x-role": "viewer",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "The configured and runtime streams whose resolved spec names the policy, the templates that name it, and its refusals by reason since the server started or the code was created.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/code"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The policy's users and refusals.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such policy, or a code no policy can have."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "operationId": "metrics",
@@ -4441,6 +4491,100 @@
         "required": [
           "policy",
           "applied"
+        ]
+      },
+      "PolicyStatus": {
+        "type": "object",
+        "description": "Who uses a playback policy in force, and what it refused (GET /api/v1/policies/{code}/status).",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The policy's code."
+          },
+          "streams": {
+            "type": "array",
+            "description": "The configured and the runtime streams whose resolved spec names the policy, its template's included, sorted; [] when none.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "templates": {
+            "type": "array",
+            "description": "The templates that name the policy, sorted; [] when none.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refused": {
+            "type": "object",
+            "description": "The play requests and sessions the policy refused, by reason, every reason present, zero included. The counts run from the server's start or from when the code was created, and survive every edit of the policy; openstreamer_policy_refused_total holds the same counts.",
+            "properties": {
+              "ip_denied": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "ip_not_allowed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "country_denied": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "country_not_allowed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "user_agent_denied": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "user_agent_not_allowed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "domain_not_allowed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "geoip_unavailable": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "missing": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "invalid": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "expired": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "ip_denied",
+              "ip_not_allowed",
+              "country_denied",
+              "country_not_allowed",
+              "user_agent_denied",
+              "user_agent_not_allowed",
+              "domain_not_allowed",
+              "geoip_unavailable",
+              "missing",
+              "invalid",
+              "expired"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "code",
+          "streams",
+          "templates",
+          "refused"
         ]
       },
       "DVRInfo": {

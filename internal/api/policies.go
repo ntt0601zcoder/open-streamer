@@ -12,8 +12,9 @@ import (
 
 // The policy routes (the API contract's C).
 const (
-	pathPolicies = "/api/v1/policies"
-	pathPolicy   = "/api/v1/policies/{code}"
+	pathPolicies     = "/api/v1/policies"
+	pathPolicy       = "/api/v1/policies/{code}"
+	pathPolicyStatus = "/api/v1/policies/{code}/status"
 )
 
 // msgNoPolicy is the answer for a code no policy in force has, or none
@@ -51,6 +52,20 @@ func (e *PolicyInUseError) names() []string {
 // policyList is the document of GET /api/v1/policies.
 type policyList struct {
 	Policies []spec.Policy `json:"policies"` // by code, redacted; [] when none
+}
+
+// PolicyStatus is the document of GET /api/v1/policies/{code}/status: who
+// uses a policy in force, and what it refused.
+type PolicyStatus struct {
+	Code string `json:"code"`
+	// Streams are the configured and the runtime streams whose resolved
+	// spec names the policy, sorted; [] when none.
+	Streams []string `json:"streams"`
+	// Templates are the templates that name it, sorted; [] when none.
+	Templates []string `json:"templates"`
+	// Refused is the policy's refusals by reason, every reason present,
+	// counted since the server started or the code was created.
+	Refused map[string]uint64 `json:"refused"`
 }
 
 // putPolicyResult is the answer to a policy PUT.
@@ -170,4 +185,18 @@ func (a *API) deletePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// policyStatus serves who uses a policy in force and what it refused.
+func (a *API) policyStatus(w http.ResponseWriter, r *http.Request) {
+	code, ok := policyCode(w, r)
+	if !ok {
+		return
+	}
+	st, ok := a.opt.Backend.PolicyStatus(code)
+	if !ok {
+		writeError(w, http.StatusNotFound, codeNotFound, msgNoPolicy, nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }

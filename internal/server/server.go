@@ -37,6 +37,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmpplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
+	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
@@ -234,6 +235,14 @@ type Server struct {
 	// by New from the lenient start's kept ones, then by every apply;
 	// never nil after New. Read without a lock.
 	policies atomic.Pointer[[]spec.Policy]
+	// policySet is the compiled set the sessions service judges by, and
+	// policyGen its generation; both guarded by cfg (or New).
+	policySet *policy.Set
+	policyGen uint64
+	// afterPolicySwap, when set, runs at the end of an apply's commit,
+	// after the policies were swapped and before the streams take their
+	// new specs. Only tests set it; nil in production.
+	afterPolicySwap func()
 
 	reloadsOK, reloadsFailed atomic.Uint64
 	staleLogged              atomic.Int64 // when a Stale error was last logged, Unix nanoseconds
@@ -511,6 +520,12 @@ func New(path string, opt Options) (*Server, error) {
 	} else {
 		s.setGeo(parsed.Doc.Sessions.GeoIPDB, db)
 	}
+	// The policies are in force before any stream starts, judged with the
+	// DB just read: without one, every policy with a country rule refuses
+	// with geoip_unavailable (fail closed) until an apply reads it.
+	s.policySet = policy.Compile(parsed.Doc.Policies, lookupOf(s.geo.Load()), 1)
+	s.policyGen = 1
+	s.sessions.SetPolicies(s.policySet)
 	// The workers start here, and server.started is queued before any
 	// stream's supervisor can publish stream.started.
 	s.hooks.Apply(webhookConfig(parsed.Doc.Webhooks, s.fileRoot))

@@ -125,12 +125,22 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	if err != nil {
 		return api.ApplyResult{}, err
 	}
-	// commit runs inside Replace, after every stream was judged.
+	// The policies of the text, compiled with that DB: the set and the DB
+	// are swapped together, so no admission sees one without the other.
+	set := s.compilePolicies(p.Doc.Policies, geo)
+	// commit runs inside Replace, after every stream was judged and before
+	// any takes its new spec. After the file is written, or with nothing
+	// to write, it puts the policies and the DB in force: a stream that
+	// starts serving in this edit finds its policy, and one that still
+	// names a removed policy is judged by its retired rules.
 	commit := func() error {
-		if !write || bytes.Equal(text, s.applied) {
-			return nil
+		if write && !bytes.Equal(text, s.applied) {
+			if err := s.configErr(s.file.Write(text)); err != nil {
+				return err // ErrStale if the file changed since the stale check
+			}
 		}
-		return s.configErr(s.file.Write(text)) // ErrStale if the file changed since the stale check
+		s.swapPolicies(p.Doc.Policies, p.Doc.Sessions.GeoIPDB, geo, set)
+		return nil
 	}
 	// The mounts change with the streams, in one edit (R-V16): a mount
 	// that a stream with a supervisor names cannot go unless the same text
@@ -144,8 +154,6 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		return api.ApplyResult{}, err // nothing applied, nothing written
 	}
 	s.warnMounts(before, p.Mounts)
-	s.setGeo(p.Doc.Sessions.GeoIPDB, geo)
-	s.setPolicies(p.Doc.Policies)
 	// The recordings take the resolved streams' limits at once; a
 	// recording no stream names any more keeps its own (R-DV6). No I/O.
 	s.configureDVR()

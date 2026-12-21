@@ -299,7 +299,7 @@ func TestServerPublishFlow(t *testing.T) {
 		t.Fatalf("Accept: %v", r.err)
 	}
 	req := <-reqs
-	want := rtmp.PublishRequest{App: "live", Stream: "s", Query: "key=1&x=2", TCURL: base + "/live"}
+	want := rtmp.PublishRequest{App: "live", Stream: "s", Query: "key=1&x=2", TCURL: base + "/live", FlashVer: "FMLE/3.0 (compatible; rtmptest)"}
 	if req != want {
 		t.Fatalf("decide saw %+v, want %+v", req, want)
 	}
@@ -756,5 +756,34 @@ func TestServerAMF3CommandsCounted(t *testing.T) {
 	}
 	if n := r.sc.UnknownCommands(); n != 3 {
 		t.Fatalf("UnknownCommands %d, want 3", n)
+	}
+}
+
+// The connect's flashVer, the client's own description of itself, is the
+// Request's FlashVer; a connect without one leaves it empty.
+func TestConnectFlashVer(t *testing.T) {
+	for _, flash := range []any{"LNX 9,0,124,2", nil, 3.0} {
+		reqs := make(chan rtmp.Request, 1)
+		c := startRaw(t, context.Background(), rtmp.Config{}, func(r rtmp.Request) error {
+			reqs <- r
+			return nil
+		}, true)
+		obj := rtmp.Object{{Key: "app", Value: "live"}, {Key: "tcUrl", Value: "rtmp://h/live"}}
+		if flash != nil {
+			obj = append(obj, rtmp.Property{Key: "flashVer", Value: flash})
+		}
+		c.command(t, 0, "connect", 1, obj)
+		c.command(t, 0, "createStream", 2, nil)
+		c.command(t, 1, "play", 3, nil, "s?token=x")
+		if r := await(t, c.res, 2*time.Second); r.err != nil {
+			t.Fatalf("Accept: %v", r.err)
+		}
+		want := rtmp.Request{Play: true, App: "live", Stream: "s", Query: "token=x", TCURL: "rtmp://h/live"}
+		if s, ok := flash.(string); ok {
+			want.FlashVer = s
+		}
+		if got := <-reqs; got != want {
+			t.Fatalf("flashVer %v: decide saw %+v, want %+v", flash, got, want)
+		}
 	}
 }

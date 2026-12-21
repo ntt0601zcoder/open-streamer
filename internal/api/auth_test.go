@@ -195,6 +195,7 @@ func TestRoles(t *testing.T) {
 		"DELETE /api/v1/sessions/{id}":               auth.Editor,
 		"GET /api/v1/policies":                       auth.Viewer,
 		"GET /api/v1/policies/{code}":                auth.Viewer,
+		"GET /api/v1/policies/{code}/status":         auth.Viewer,
 		"PUT /api/v1/policies/{code}":                auth.Editor,
 		"DELETE /api/v1/policies/{code}":             auth.Editor,
 		"POST /api/v1/streams/{name}/token":          auth.Editor,

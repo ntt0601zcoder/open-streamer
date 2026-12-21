@@ -358,6 +358,7 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Policy":              reflect.TypeFor[spec.Policy](),
 		"PolicyList":          reflect.TypeFor[policyList](),
 		"PutPolicyResult":     reflect.TypeFor[putPolicyResult](),
+		"PolicyStatus":        reflect.TypeFor[PolicyStatus](),
 		"Error":               reflect.TypeFor[errorBody](),
 		"ErrorDetail":         reflect.TypeFor[errorDoc](),
 	}

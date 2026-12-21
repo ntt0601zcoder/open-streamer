@@ -920,21 +920,28 @@ func (m *Manager) SRT(served string) (h *hub.Hub, passphrase string, ok bool) {
 	return h, v.Outputs.SRTPassphrase, true
 }
 
-// PlayInfo returns the stream that serves a name on any output and whether
-// it requires a play token, from one View; ok is false while no running
-// stream serves the name, between two generations included (View.Gen 0),
-// which the sessions sweep takes as "ask again" (R-SE11). It never waits for
-// an edit.
-func (m *Manager) PlayInfo(served string) (stream string, playAuth, ok bool) {
+// PlayInfo is what the play gate needs of the stream that serves a name.
+type PlayInfo struct {
+	Stream   string // the stream's name
+	PlayAuth bool   // it requires a play token
+	Policy   string // its resolved playback_policy; "" none
+}
+
+// PlayInfo returns the stream that serves a name on any output, whether it
+// requires a play token and its playback policy, from one View; ok is false
+// while no running stream serves the name, between two generations included
+// (View.Gen 0), which the sessions sweep takes as "ask again" (R-SE11). It
+// never waits for an edit.
+func (m *Manager) PlayInfo(served string) (PlayInfo, bool) {
 	v, found := m.view(served)
 	if !found || v.Gen == 0 {
-		return "", false, false
+		return PlayInfo{}, false
 	}
 	if v.Single[served] == nil && v.Packs[served] == nil {
-		return "", false, false
+		return PlayInfo{}, false
 	}
 	name, _, _ := strings.Cut(served, "_")
-	return name, v.Outputs.PlayAuth, true
+	return PlayInfo{Stream: name, PlayAuth: v.Outputs.PlayAuth, Policy: v.Policy}, true
 }
 
 // Packager returns the packager of a served name for the output out, which

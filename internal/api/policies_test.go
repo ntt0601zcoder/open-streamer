@@ -121,6 +121,38 @@ func (f *fakeBackend) DeletePolicy(_ context.Context, code, ifMatch string) erro
 	return nil
 }
 
+// PolicyStatus answers a stored policy with fixed users and counts.
+func (f *fakeBackend) PolicyStatus(code string) (PolicyStatus, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("PolicyStatus " + code)
+	if _, ok := f.policies[code]; !ok {
+		return PolicyStatus{}, false
+	}
+	return PolicyStatus{
+		Code: code, Streams: []string{"cam", "cams-1"}, Templates: []string{"cams"},
+		Refused: map[string]uint64{"ip_denied": 2, "missing": 0},
+	}, true
+}
+
+func TestPolicyStatus(t *testing.T) {
+	e := newEnv(t)
+	e.be.seedPolicy()
+	rec := e.do(http.MethodGet, "/api/v1/policies/geo/status", viewer...)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"code":"geo","streams":["cam","cams-1"],"templates":["cams"],"refused":{"ip_denied":2,"missing":0}}`,
+		rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), policySecret)
+
+	rec = e.do(http.MethodGet, "/api/v1/policies/nope/status", viewer...)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "no such policy", errOf(t, rec).Message)
+	e.be.reset()
+	rec = e.do(http.MethodGet, "/api/v1/policies/a.b/status", viewer...)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Empty(t, e.be.callList(), "a code no policy can have is not asked")
+}
+
 func TestListPolicies(t *testing.T) {
 	e := newEnv(t)
 	rec := e.do(http.MethodGet, pathPolicies, viewer...)

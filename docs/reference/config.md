@@ -451,6 +451,7 @@ An apply that cannot read it is refused with one of these errors, none of which 
 - `sessions.geoip_db: not a MaxMind DB with country data`
 
 At start, a file that cannot be read is one entry of `load_errors`, and the server runs without a DB until a reload reads it.
+Meanwhile every playback policy with a country rule, allow or deny, refuses every play request with the reason `geoip_unavailable`: a deny list never fails open.
 
 - **Type:** string
 - **Default:** none: no country lookups
@@ -1241,7 +1242,7 @@ At start, the server leaves such a policy out, and every stream and template tha
 A policy's JSON encoding, its secret included, is at most 65536 bytes: `policies[0] (geo-vn): the policy is larger than 65536 bytes encoded`.
 
 The section is applied by every apply, without a restart, and an edit of a policy restarts no stream.
-The API also edits one policy at a time: [`GET /api/v1/policies`](api.md#get-api-v1-policies) lists them, and `GET`, `PUT` and `DELETE` of [`/api/v1/policies/{code}`](api.md#put-api-v1-policies-code) read, write and remove one; a policy that a stream or a template names cannot be removed.
+The API also edits one policy at a time: [`GET /api/v1/policies`](api.md#get-api-v1-policies) lists them, and `GET`, `PUT` and `DELETE` of [`/api/v1/policies/{code}`](api.md#put-api-v1-policies-code) read, write and remove one; a policy that a stream or a template names cannot be removed. [`GET /api/v1/policies/{code}/status`](api.md#get-api-v1-policies-code-status) shows the streams and templates that use one, and what it refused.
 
 ### `policies.code`
 
@@ -1323,6 +1324,7 @@ The countries the policy refuses: at most 256 entries, by the rules of `allow_co
 ### `policies.allow_user_agents`
 
 The only user agents the policy admits: at most 256 entries of 1 to 256 bytes of printable ASCII, each matched as a part of the user agent, in any case.
+The user agent is the `User-Agent` header of an HTTP request (HLS, DASH, HTTP-TS and recordings) and of an RTSP request, and the `flashVer` of an RTMP connect. SRT carries none, so an allow list refuses every SRT play.
 
 - **Type:** list of strings
 - **Default:** none: every user agent
@@ -1340,6 +1342,7 @@ The user agents the policy refuses: at most 256 entries, by the rules of `allow_
 
 The only sites whose pages the policy admits, by the host of the request's `Referer`: at most 256 host names of at most 253 bytes, without a scheme, a port, a path or a wildcard.
 A name covers its subdomains too, so `example.com` admits `play.example.com`. The names are compared in lower case.
+Only HTTP requests carry a `Referer`, so the list refuses every RTMP, RTSP and SRT play, and every HTTP request without one.
 
 - **Type:** list of strings
 - **Default:** none: every site

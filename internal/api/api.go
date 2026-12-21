@@ -87,6 +87,9 @@ type Backend interface {
 	// "created", "updated" or "unchanged"; stored is the policy as it is
 	// now stored.
 	PutPolicy(ctx context.Context, p spec.Policy, ifMatch string) (applied string, stored spec.Policy, err error)
+	// PolicyStatus is who uses a policy in force and what it refused;
+	// false for a code no policy in force has.
+	PolicyStatus(code string) (PolicyStatus, bool)
 	// DeletePolicy removes one policy; *PolicyInUseError while a
 	// configured stream or a template names it.
 	DeletePolicy(ctx context.Context, code, ifMatch string) error
@@ -218,6 +221,7 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, pathPolicy, auth.Viewer, false}, http.HandlerFunc(a.getPolicy)},
 		{Route{http.MethodPut, pathPolicy, auth.Editor, false}, http.HandlerFunc(a.putPolicy)},
 		{Route{http.MethodDelete, pathPolicy, auth.Editor, false}, http.HandlerFunc(a.deletePolicy)},
+		{Route{http.MethodGet, pathPolicyStatus, auth.Viewer, false}, http.HandlerFunc(a.policyStatus)},
 		{Route{http.MethodPost, pathToken, auth.Editor, true}, http.HandlerFunc(a.mintToken)},
 		{Route{http.MethodGet, "/metrics", auth.Viewer, false}, http.HandlerFunc(a.metrics)},
 		{Route{http.MethodGet, pathPprof, auth.Editor, false}, http.HandlerFunc(pprof.Index)},

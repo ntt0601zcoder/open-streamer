@@ -462,7 +462,8 @@ func hasPush(o spec.Outputs, url string) bool {
 // answers with the new value as soon as the edit is applied, and no hub
 // refuses a session over it. Turning it on ends no session here: the
 // sessions sweep (R-SE11) ends the tokenless ones, as revoked with the
-// reason auth.
+// reason auth. The same holds for playback_policy, which the View takes
+// from s.spec, already the new spec when reattach runs.
 //
 // A field added to spec.Outputs must be handled here (and in off, when it is
 // a session output): TestReattachCoversEveryOutput fails until it is.
@@ -528,7 +529,7 @@ func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
 // publish swaps in the View of g with outputs o, and the pushers Status
 // reads, in o's order.
 func (s *Supervisor) publish(g *generation, o spec.Outputs) {
-	v := &View{Gen: g.n, Outputs: o, Single: g.single, Packs: make(map[string]*live.Packager, len(g.packs)), Source: g.source}
+	v := &View{Gen: g.n, Outputs: o, Single: g.single, Packs: make(map[string]*live.Packager, len(g.packs)), Source: g.source, Policy: s.spec.Policy()}
 	v.Outputs.Push = slices.Clone(o.Push)
 	for name, r := range g.packs {
 		v.Packs[name] = r.p
