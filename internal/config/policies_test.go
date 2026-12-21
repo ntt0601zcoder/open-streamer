@@ -318,7 +318,7 @@ func TestUnmaskPolicySecret(t *testing.T) {
 }
 
 // TestResolversOrder: the resolvers run in the order their refusals are
-// reported: streams, webhooks, sessions, policies, templates.
+// reported: streams, webhooks, sessions, policies, users, templates.
 func TestResolversOrder(t *testing.T) {
 	name := func(r resolver) string {
 		full := runtime.FuncForPC(reflect.ValueOf(r).Pointer()).Name()
@@ -328,5 +328,5 @@ func TestResolversOrder(t *testing.T) {
 	for i, r := range resolvers {
 		got[i] = name(r)
 	}
-	assert.Equal(t, []string{"resolveStreams", "resolveWebhooks", "resolveSessions", "resolvePolicies", "resolveTemplates"}, got)
+	assert.Equal(t, []string{"resolveStreams", "resolveWebhooks", "resolveSessions", "resolvePolicies", "resolveUsers", "resolveTemplates"}, got)
 }

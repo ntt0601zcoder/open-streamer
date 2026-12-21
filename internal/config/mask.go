@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,15 +26,20 @@ const passphraseKey = "srt_passphrase"
 // (R-SE3): one of secretKeys.
 const tokenSecretKey = "token_secret"
 
+// passwordKey is the key of a user's password hash, write-only: one of
+// secretKeys, resolved by resolveUsers.
+const passwordKey = "password"
+
 // secretKeys are the keys under which Mask hides every scalar, in any case,
 // anywhere, and after which it hides the rest of a comment's line
 // (passRests). srt_passphrase's comment rule is today's; every other key
 // must not follow a token character (but a quote, a '#' or a '.'), so a
 // comment's client_secret: is not taken by the secret entry, while a key
-// path such as targets[0].secret: is. A key may extend
-// another: every key is tried at each place (restAt). A later section adds
+// path such as targets[0].secret: is; and password as a pair of a URL's
+// query or path (?password=) is left to the URL's own rules. A key may
+// extend another: every key is tried at each place (restAt). A later section adds
 // its write-only key here and a resolver to resolvers, nothing else (X6a).
-var secretKeys = []string{passphraseKey, secretKey, tokenSecretKey}
+var secretKeys = []string{passphraseKey, secretKey, tokenSecretKey, passwordKey}
 
 // headersKey is the key under which Mask hides every value.
 const headersKey = "headers"
@@ -56,13 +62,13 @@ func ETag(text []byte) string {
 // mask is replaced by that form, a value that starts with a URL is also
 // judged whole (maskValue), and a scalar holding a token redact.URL cannot
 // parse becomes redact.Mask whole; every non-empty scalar under a key of
-// secretKeys (srt_passphrase, a webhook's secret, sessions.token_secret),
-// in any case and anywhere, becomes redact.Mask, and so does every !!binary
-// scalar; under a headers key, in any case, every value becomes redact.Mask
+// secretKeys (srt_passphrase, a webhook's secret, sessions.token_secret, a
+// user's password hash), in any case and anywhere, becomes redact.Mask, and
+// so does every !!binary scalar; under a headers key, in any case, every value becomes redact.Mask
 // and the names of its mapping are shown (R-D10), but for
 // server.api.cors.headers, a list of names (corsHeaderNames); in every
-// comment each URL-shaped token goes through redact.URL, whatever
-// follows a key of secretKeys on a line (passRests) becomes the mask, and
+// comment each URL-shaped token goes through redact.URL, a password hash
+// becomes the mask (redact.Hashes), whatever follows a key of secretKeys on a line (passRests) becomes the mask, and
 // so does what headerRest finds on a line (R-D11): what follows the word
 // headers, and the value of a lone pair whose name reads as a credential's
 // or a header's. Everything else is copied byte for byte, and a text that
@@ -164,11 +170,15 @@ func passRests(s string) []span {
 // anything; every other key follows the text's start or a byte that is no
 // token character, a quote, a '#' (headerRest's rule a) or a '.', which
 // ends a key path such as targets[0].secret, the server's own notation in
-// its error texts. Every key is tried, so a key that extends another one
+// its error texts. The one exception is password with a '=' after a '?',
+// a '/' or a ';': a pair of a URL, of which redact.URL hides the value and
+// keeps the rest. Every key is tried, so a key that extends another one
 // of the list ("secret", "secret_key") is found too.
 func restAt(s string, i int) (rest int, ok bool) {
 	for _, k := range secretKeys {
-		if len(s)-i < len(k) || !strings.EqualFold(s[i:i+len(k)], k) {
+		// The first byte alone rules out most places, cheaply: this runs at
+		// every byte of a comment.
+		if len(s)-i < len(k) || s[i]|0x20 != k[0] || !strings.EqualFold(s[i:i+len(k)], k) {
 			continue
 		}
 		if k != passphraseKey && i > 0 && tokenChar(s[i-1]) && s[i-1] != '\'' && s[i-1] != '#' && s[i-1] != '.' {
@@ -181,9 +191,13 @@ func restAt(s string, i int) (rest int, ok bool) {
 		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
 			j++
 		}
-		if j < len(s) && (s[j] == ':' || s[j] == '=') {
-			return j + 1, true
+		if j == len(s) || s[j] != ':' && s[j] != '=' {
+			continue
 		}
+		if k == passwordKey && s[j] == '=' && i > 0 && strings.IndexByte("?/;", s[i-1]) >= 0 {
+			continue
+		}
+		return j + 1, true
 	}
 	return 0, false
 }
@@ -569,9 +583,9 @@ func scalarText(n *yaml.Node) string {
 // comment returns the comment c as a response shows it, line by line
 // (commentLine).
 func (m *masker) comment(c string) string {
-	if !strings.Contains(c, "://") && !strings.Contains(c, "_") && !strings.ContainsAny(c, ":=") {
-		// No URL, no ':' or '=' that a key of secretKeys or headerRest
-		// needs after it.
+	if !strings.Contains(c, "://") && !strings.Contains(c, "_") && !strings.ContainsAny(c, ":=") && redact.Hashes(c) == c {
+		// No URL, no password hash, no ':' or '=' that a key of
+		// secretKeys or headerRest needs after it.
 		return c
 	}
 	lines := strings.Split(c, "\n")
@@ -584,9 +598,10 @@ func (m *masker) comment(c string) string {
 	return c
 }
 
-// commentLine is one line of a comment as a response shows it. First what
-// runs from a token to the end of the line is judged as one URL where
-// that hides more than the tokens do (wholeRest). Each URL-shaped token
+// commentLine is one line of a comment as a response shows it. First each
+// password hash is hidden (redact.Hashes): a user's old one is often left
+// in a comment, wherever it stands. Then what runs from a token to the end
+// of the line is judged as one URL where that hides more than the tokens do (wholeRest). Each URL-shaped token
 // is redacted (commentToken); then, as a scalar's value
 // is judged whole, what runs from a token to the end of the line is
 // (restOfLine): a commented-out URL whose secret holds a space; then
@@ -604,6 +619,7 @@ func (s *scan) commentLine(line string) string {
 // "http://h/x#start-offset=10", and rule b' of headerRest, which reads the
 // line from its '#', is not applied there. Every other rule is, as before.
 func (s *scan) regionLine(line string, comment bool) string {
+	line = redact.Hashes(line)
 	if !strings.Contains(line, "://") && !mayHoldKey(line) {
 		// Only the header rule can apply: it reads the line once.
 		return maskHeaderText(line, comment)
@@ -1782,7 +1798,8 @@ func quoteHidable(root *yaml.Node) {
 // refusals are reported together, in the order of resolvers. A
 // sessions.token_secret that is the mask takes the stored one (resolveSessions),
 // and a policy's token_secret the one stored under its code
-// (resolvePolicies).
+// (resolvePolicies). A user's password that is the mask takes the hash
+// stored under its name (resolveUsers).
 // The entries of the templates section are resolved as stream entries
 // are, each against the stored templates of its name, and refused as
 // "templates[0] (cams).outputs.srt_passphrase: …" (resolveTemplates).
@@ -1861,7 +1878,7 @@ type resolver func(sent, stored *yaml.Node) (changes []change, refused []error)
 // resolvers are run in order by UnmaskWith and by unresolved. A later
 // section appends its resolver function here and its key to secretKeys,
 // nothing else (X6a).
-var resolvers = []resolver{resolveStreams, resolveWebhooks, resolveSessions, resolvePolicies, resolveTemplates}
+var resolvers = []resolver{resolveStreams, resolveWebhooks, resolveSessions, resolvePolicies, resolveUsers, resolveTemplates}
 
 // resolveAll runs every resolver on sent against stored and joins what
 // they return, in the order of resolvers.
@@ -1936,24 +1953,7 @@ func resolvePolicies(sent, stored *yaml.Node) (changes []change, refused []error
 	if seq == nil {
 		return nil, nil
 	}
-	// The stored secrets by code, read once; two distinct ones are as good
-	// as any number: the mask then stands for no one of them.
-	kept := make(map[string][]string)
-	if stored != nil {
-		if old := policiesNode(stored); old != nil {
-			for _, e := range old.Content {
-				code, ok := entryKey(e, "code")
-				if !ok {
-					continue
-				}
-				if v := scalarChild(e, tokenSecretKey); v != nil {
-					if t := scalarText(v); t != "" && len(kept[code]) < 2 && !slices.Contains(kept[code], t) {
-						kept[code] = append(kept[code], t)
-					}
-				}
-			}
-		}
-	}
+	kept := storedSecrets(stored, "policies", "code", tokenSecretKey)
 	for i, e := range seq.Content {
 		v := scalarChild(e, tokenSecretKey)
 		if v == nil {
@@ -1973,6 +1973,72 @@ func resolvePolicies(sent, stored *yaml.Node) (changes []change, refused []error
 		}
 	}
 	return changes, refused
+}
+
+// resolveUsers resolves the masks of the users section: a user's password
+// that is the mask takes the one distinct hash the stored users of exactly
+// its name hold, wherever either stands in its list and whatever else of
+// the user changed. It is refused as `users[1].password: user "eve": holds
+// the redaction mask and no password hash is stored for that name; send
+// the real value` when they hold none (a new or a renamed user), or more
+// than one. Two users of one name in sent each take that name's hash, and
+// Parse then refuses the second. A user has no other secret.
+func resolveUsers(sent, stored *yaml.Node) (changes []change, refused []error) {
+	seq := sectionNode(sent, "users")
+	if seq == nil {
+		return nil, nil
+	}
+	kept := storedSecrets(stored, "users", "name", passwordKey)
+	for i, e := range seq.Content {
+		v := scalarChild(e, passwordKey)
+		if v == nil {
+			continue
+		}
+		name, ok := entryName(e)
+		old := ""
+		if ok && len(kept[name]) == 1 {
+			old = kept[name][0]
+		}
+		out, ok := spec.KeepPassphrase(scalarText(v), old)
+		switch {
+		case !ok:
+			refused = append(refused, fmt.Errorf("users[%d].%s: %sholds the redaction mask and no password hash is stored for that name; send the real value", i, passwordKey, userRef(name)))
+		case out != scalarText(v):
+			changes = append(changes, change{v, v.Value})
+			setText(v, out)
+		}
+	}
+	return changes, refused
+}
+
+// storedSecrets returns, by the value of its key id, the distinct
+// non-empty scalars that the entries of the top-level list section of
+// stored (nil for none) hold under field, read once. At most two are kept
+// of an id: two are as good as any number, since a mask then stands for no
+// one of them.
+func storedSecrets(stored *yaml.Node, section, id, field string) map[string][]string {
+	kept := make(map[string][]string)
+	if stored == nil {
+		return kept
+	}
+	seq := sectionNode(stored, section)
+	if seq == nil {
+		return kept
+	}
+	for _, e := range seq.Content {
+		key, ok := entryKey(e, id)
+		if !ok {
+			continue
+		}
+		v := scalarChild(e, field)
+		if v == nil {
+			continue
+		}
+		if t := scalarText(v); t != "" && len(kept[key]) < 2 && !slices.Contains(kept[key], t) {
+			kept[key] = append(kept[key], t)
+		}
+	}
+	return kept
 }
 
 // tree is text decoded, or nil when it is not one YAML document.
