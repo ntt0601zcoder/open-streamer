@@ -518,3 +518,20 @@ func TestListenAppOverlapsPrefix(t *testing.T) {
 		require.NoError(t, err, app)
 	}
 }
+
+// TestTemplateRuntimeAV1Refused (Review Focus 10): a template whose runtime
+// streams would send AV1 to an output that cannot carry it is refused; one
+// without prefixes is judged on the streams that name it.
+func TestTemplateRuntimeAV1Refused(t *testing.T) {
+	const (
+		ladder  = "    transcode: {renditions: [{label: a, codec: av1, height: 720, bitrate_kbps: 2000}]}"
+		refused = "transcode.renditions[0].codec: av1 cannot go out on outputs.srt, which is MPEG-TS; turn outputs.srt off, or encode h264 or h265"
+	)
+	text := head() + "templates:\n" + tmplYAML("t", "    prefixes: [cams]", capped5, publishInput, ladder, "    outputs: {hls: true, srt: true}")
+	assert.Equal(t, []string{"templates[0] (t): a runtime stream of it would be invalid: " + refused}, errTexts(t, text, testOpt))
+	parseOK(t, strings.Replace(text, "srt: true", "dash: true", 1))
+
+	text = head() + "templates:\n" + tmplYAML("t", udpInput, ladder, "    outputs: {srt: true}") +
+		"streams:\n" + bareStream("a", "    template: t", "    outputs: {hls: true}") + bareStream("b", "    template: t")
+	assert.Equal(t, []string{fmt.Sprintf("streams[1] (b): line %d: %s", lineOf(t, text, "  - name: b"), refused)}, errTexts(t, text, testOpt))
+}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
@@ -50,6 +51,10 @@ type Env struct {
 	Lookup     func(name string) (*hub.Hub, bool) // copy:// inputs; the Manager sets it
 	Transcoder string                             // path of ostranscoder; "" means none
 	AssetsDir  string                             // "" means no assets
+	// Encoders are the libavcodec names of the rendition encoders the
+	// transcoder has (its -probe encoders); nil means unknown: Check then
+	// judges no rendition by them.
+	Encoders []string
 	// RTMPPlay is the server's RTMP play address, as bound; "" means off.
 	// RTMPApp is the play app of both RTMP listeners, set whenever either is
 	// on, for Check's publish-path rule.
@@ -254,6 +259,9 @@ func Check(sp spec.Stream, env Env) error {
 		if err != nil {
 			return checkErr("transcode", err)
 		}
+		if i, err := missingEncoder(sp, env.Encoders); err != nil {
+			return checkErr(fmt.Sprintf("transcode.renditions[%d].encoder", i), err)
+		}
 		tr, err := transcode.New(scratch, opt)
 		if err != nil {
 			return checkErr("transcode", err)
@@ -281,6 +289,27 @@ func Check(sp spec.Stream, env Env) error {
 		}
 	}
 	return nil
+}
+
+// missingEncoder returns the first rendition of sp that the transcoder has
+// no software encoder for, have being the encoders it has (Env.Encoders),
+// and an error that names the encoder. An nvenc rendition needs its codec's
+// too, which it falls back to, unless it sets no_fallback. With have nil,
+// unknown, none is missing.
+func missingEncoder(sp spec.Stream, have []string) (int, error) {
+	if have == nil {
+		return 0, nil
+	}
+	for i, r := range sp.Ladder() {
+		c, ok := codecs.Of(r.Codec)
+		if r.Copy || r.NoFallback || !ok {
+			continue
+		}
+		if name := codecs.LibName(c, codecs.Software(c)); !slices.Contains(have, name) {
+			return i, fmt.Errorf("the transcoder has no %s", name)
+		}
+	}
+	return 0, nil
 }
 
 // checkMountsOf is Check's rule for input i of a stream: a VOD input names
@@ -454,23 +483,39 @@ var positions = map[string]picture.Position{
 // ladderOf returns the transcoder options of a spec with a ladder: rendition
 // i is named <name>_<label>, the presentation hub is on, and a watermark's
 // image and font are read from env.AssetsDir, so the assets must exist now.
+// The codec, shape, framerate, profile and level of each rendition and the
+// settings of transcode.video go as the document has them; transcode.New
+// knows their defaults.
 func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
-	a := sp.AudioOf()
+	a, v := sp.AudioOf(), sp.VideoOf()
 	opt := transcode.Options{
 		Binary: env.Transcoder, Args: env.TranscoderArgs, Env: env.TranscoderEnv,
 		Audio: transcode.Audio{
 			Copy: a.Copy, BitrateKbps: a.BitrateKbps,
 			SampleRate: a.SampleRate, Channels: a.Channels,
 		},
-		Presentation: true,
-		Logger:       env.Logger,
+		Presentation:     true,
+		Deinterlace:      v.Deinterlace,
+		KeyframeInterval: int64(v.KeyframeIntervalSec) * media.ClockRate,
+		Logger:           env.Logger,
 	}
-	for _, r := range sp.Ladder() {
+	for i, r := range sp.Ladder() {
+		// Validate has refused both; neither may pass as its default.
+		codec, ok := codecs.Of(r.Codec)
+		if !ok {
+			return opt, fmt.Errorf("renditions[%d]: unknown codec %q", i, r.Codec)
+		}
+		num, den, ok := spec.ParseFramerate(r.Framerate)
+		if !ok {
+			return opt, fmt.Errorf("renditions[%d]: unknown framerate %q", i, r.Framerate)
+		}
 		opt.Renditions = append(opt.Renditions, transcode.Rendition{
 			Name: sp.Name + "_" + r.Label,
 			Video: transcode.Video{
-				Copy: r.Copy, Height: r.Height, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
+				Copy: r.Copy, Codec: codec, Width: r.Width, Height: r.Height, Resize: r.ResizeMode,
+				FPSNum: num, FPSDen: den, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
 				BFrames: r.BFrames, Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
+				Profile: r.Profile, Level: r.Level,
 			},
 		})
 	}

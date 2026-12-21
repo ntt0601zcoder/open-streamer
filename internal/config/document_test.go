@@ -786,3 +786,39 @@ func TestParseNoOutputs(t *testing.T) {
 	require.NotNil(t, p.Doc.Streams[0].Outputs, "outputs {} is kept as written")
 	assert.False(t, p.Doc.Streams[0].Out().PlayAuth)
 }
+
+// TestFramerateYAML: a rendition's framerate, level and preset are text
+// that may look like a number. An integer needs no quotes; a decimal is
+// refused without them, as every decimal of the file is.
+func TestFramerateYAML(t *testing.T) {
+	text := func(fields string) string {
+		return head() + "streams:\n" + streamYAML("cam", "    transcode:", "      renditions:",
+			"        - {label: a, height: 720, bitrate_kbps: 2000, "+fields+"}")
+	}
+	rung := func(fields string) spec.Rendition {
+		p := parseOK(t, text(fields))
+		require.Len(t, p.Doc.Streams, 1)
+		require.Len(t, p.Doc.Streams[0].Ladder(), 1)
+		return p.Doc.Streams[0].Ladder()[0]
+	}
+	assert.Equal(t, "25", rung("framerate: 25").Framerate)
+	assert.Equal(t, "29.97", rung(`framerate: "29.97"`).Framerate)
+	assert.Equal(t, "30000/1001", rung("framerate: 30000/1001").Framerate)
+	assert.Equal(t, "10", rung("codec: av1, preset: 10").Preset)
+	assert.Equal(t, "4.0", rung(`level: "4.0"`).Level)
+
+	for _, fields := range []string{"framerate: 29.97", "level: 4.0"} {
+		tx := text(fields)
+		assert.Equal(t, []string{fmt.Sprintf("streams[0] (cam): line %d: %s", lineOf(t, tx, "- {label: a"), msgNumber)}, errTexts(t, tx, testOpt), fields)
+	}
+	tx := text("framerate: 200")
+	got := errTexts(t, tx, testOpt)
+	require.Len(t, got, 1)
+	assert.Contains(t, got[0], `transcode.renditions[0].framerate: "200", want a rate such as 25, 30000/1001 or 29.97, from 1 to 120`)
+
+	// The text the server writes back quotes them, and reads back the same.
+	want := parseOK(t, text(`framerate: "29.97", level: "4.0"`)).Doc.Streams[0]
+	out, err := SetStream([]byte(text("framerate: 25")), want)
+	require.NoError(t, err)
+	assert.Equal(t, want, parseOK(t, string(out)).Doc.Streams[0])
+}

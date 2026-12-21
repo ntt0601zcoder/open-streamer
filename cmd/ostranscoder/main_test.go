@@ -1056,8 +1056,8 @@ func TestChildRefusal(t *testing.T) {
 // field this child does not implement yet is answered with a fatal Error of
 // code ErrorConfig, before any encoder opens, and the child exits, so no
 // field is ever silently ignored. One row per field; each later task
-// deletes the rows it implements (16a: width, resize; 16b: framerate,
-// keyframe_ticks; 17: deinterlace), and after Task 17 the test is removed.
+// deletes the rows it implements (16b: framerate, keyframe_ticks; 17:
+// deinterlace), and after Task 17 the test is removed.
 func TestConfigureRefusesUnimplemented(t *testing.T) {
 	rung := func(set func(*wire.Rung)) wire.Configure {
 		r := wire.Rung{Height: 120, BitrateKbps: 150}
@@ -1070,8 +1070,6 @@ func TestConfigureRefusesUnimplemented(t *testing.T) {
 		rung int
 		want string
 	}{
-		{"width", rung(func(r *wire.Rung) { r.Width = 160 }), 1, "rung 1: a width is not implemented by this transcoder yet"},
-		{"resize", rung(func(r *wire.Rung) { r.Resize = picture.ResizePad }), 1, "rung 1: a resize mode is not implemented by this transcoder yet"},
 		{"fps_num", rung(func(r *wire.Rung) { r.FPSNum = 25 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},
 		{"fps_den", rung(func(r *wire.Rung) { r.FPSDen = 1001 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},
 		{"deinterlace", wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, Deinterlace: picture.DeinterlaceAuto}, errorRung, "deinterlacing is not implemented by this transcoder yet"},
@@ -1164,10 +1162,11 @@ func TestProbeEncoders(t *testing.T) {
 	}
 }
 
-// TestConfigureMapsV4Rung: a rung's codec, profile and level reach the
-// pipeline: an H.265 main10 rung at level 4.1 encodes H.265 Main 10, 10-bit,
-// general_level_idc 123, beside an H.264 main rung at level 3.0 and an AV1
-// rung.
+// TestConfigureMapsV4Rung: a rung's codec, profile, level, width and resize
+// mode reach the pipeline: an H.265 main10 rung at level 4.1 encodes H.265
+// Main 10, 10-bit, general_level_idc 123, beside an H.264 main rung at
+// level 3.0, an AV1 rung, and H.264 rungs of a width alone and of both
+// sides, fitted and padded (no mode).
 func TestConfigureMapsV4Rung(t *testing.T) {
 	src := ofKind(source(t), media.KindVideo)
 	h, errc := startChild(t, run)
@@ -1175,6 +1174,9 @@ func TestConfigureMapsV4Rung(t *testing.T) {
 		{Height: 120, BitrateKbps: 300, Codec: media.CodecH265, Profile: "main10", Level: "4.1"},
 		{Height: 120, BitrateKbps: 150, Profile: "main", Level: "3.0"},
 		{Height: 120, BitrateKbps: 150, Codec: media.CodecAV1, Preset: "12"},
+		{Width: 160, BitrateKbps: 150},
+		{Width: 160, Height: 160, Resize: picture.ResizeFit, BitrateKbps: 150},
+		{Width: 160, Height: 160, BitrateKbps: 150},
 	}}))
 	require.NoError(t, h.sendFrames(src))
 	require.NoError(t, h.send(wire.Stop{}))
@@ -1206,6 +1208,14 @@ func TestConfigureMapsV4Rung(t *testing.T) {
 	require.Equal(t, media.CodecAV1, av[0].Config.Codec)
 	requireConforms(t, av)
 	assert.Equal(t, keys(src), keys(av))
+
+	for i, want := range map[int][2]int{3: {160, 120}, 4: {160, 120}, 5: {160, 160}} {
+		v := c.frames[i]
+		require.NotEmpty(t, v, "rung %d", i)
+		assert.Equal(t, want, [2]int{v[0].Config.Width, v[0].Config.Height}, "rung %d", i)
+		assert.Equal(t, keys(src), keys(v), "rung %d", i)
+		requireConforms(t, v)
+	}
 }
 
 // TestMainSVTLogLevel: main keeps SVT-AV1's own stderr log at warning

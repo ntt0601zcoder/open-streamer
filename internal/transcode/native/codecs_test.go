@@ -250,8 +250,8 @@ func TestEveryProfileLevelPresetOpens(t *testing.T) {
 				e, nvErr, err := openRung(0, r, fr, fps, &cache)
 				require.NoError(t, err)
 				require.NoError(t, nvErr)
-				assert.Equal(t, [2]int{640, 360}, [2]int{e.w, e.h})
-				assert.Equal(t, pixelFormat(r.Codec, r.Encoder, r.Profile), e.pixFmt)
+				assert.Equal(t, [2]int{640, 360}, [2]int{e.shape.geo.OutW, e.shape.geo.OutH})
+				assert.Equal(t, pixelFormat(r.Codec, r.Encoder, r.Profile), e.shape.pix)
 				e.release()
 			})
 		}
