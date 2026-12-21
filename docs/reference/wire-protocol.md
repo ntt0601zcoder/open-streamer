@@ -93,7 +93,7 @@ A field written "only when set" is left out when it is empty or zero, so a messa
 | 3 | `watermark` | bytes | Absent: no watermark. |
 | 4 | `thumbnail` | bytes | Absent: no thumbnails. |
 | 5 | `deinterlace` | varint | Only when set. 0 off, 1 auto, 2 top field first, 3 bottom field first; at most 255 on the wire. |
-| 6 | `keyframe_ticks` | varint | Only when set. The host's keyframe interval in 90 kHz ticks, at most 2,147,483,647. Absent: the rungs key where the host's frames set `force_key`, and at least every 600 frames. |
+| 6 | `keyframe_ticks` | varint | Only when set. The host's keyframe interval in 90 kHz ticks, at most 2,147,483,647: each encoder adds a key of its own only after twice that. Absent: the rungs key where the host's frames set `force_key`, and at least every 600 frames. |
 
 A Configure with no rung and no audio, but with a thumbnail, asks for thumbnails only.
 

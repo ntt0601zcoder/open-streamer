@@ -21,12 +21,12 @@ const (
 
 const (
 	// x265Params are libx265's settings, as x264Params are libx264's:
-	// keyframes only where the pipeline forces them (no scene cuts, a long
-	// interval, IDRs at any distance), closed GOPs, a reorder depth of 1
+	// keyframes only where the pipeline forces them (no scene cuts, IDRs at
+	// any distance, and the rung's keyint), closed GOPs, a reorder depth of 1
 	// (no B-pyramid), the VPS, SPS and PPS repeated on every key so that
 	// the first key carries them, no access unit delimiters, no SEI naming
 	// the encoder's settings, and only errors on stderr.
-	x265Params = "scenecut=0:keyint=600:min-keyint=1:open-gop=0:rc-lookahead=10:b-pyramid=0:" +
+	x265Params = "scenecut=0:keyint=%d:min-keyint=1:open-gop=0:rc-lookahead=10:b-pyramid=0:" +
 		"repeat-headers=1:aud=0:info=0:log-level=error"
 	// svtav1Params are libsvtav1's settings: no scene-change keys, every key
 	// a closed one (irefresh-type 2, a key frame rather than an open
@@ -39,9 +39,6 @@ const (
 	// and 1.9 s fed at once, too close to the presentation merger's 2 s
 	// hold (TestAV1LagWithinHold).
 	svtav1Params = "scd=0:irefresh-type=2:pred-struct=1:hierarchical-levels=2:rc=2"
-	// svtav1GOP is libsvtav1's keyframe interval, long enough that the
-	// source's keys force every key, like x264Params' keyint.
-	svtav1GOP = 600
 )
 
 // softwareOptions are the options of the software encoder of r's codec, in
@@ -52,7 +49,7 @@ const (
 func softwareOptions(r Rung) [][2]string {
 	switch r.Codec {
 	case media.CodecH265:
-		params := x265Params
+		params := fmt.Sprintf(x265Params, r.keyint())
 		if r.Level != "" {
 			params += ":level-idc=" + r.Level
 		}
@@ -67,7 +64,7 @@ func softwareOptions(r Rung) [][2]string {
 		return [][2]string{{"preset", r.Preset}, {"svtav1-params", svtav1Params}, {"err_detect", "explode"}}
 	case media.CodecH264, media.CodecAAC:
 	}
-	opts := [][2]string{{"preset", r.Preset}, {"x264-params", x264Params}, {"forced-idr", "1"}}
+	opts := [][2]string{{"preset", r.Preset}, {"x264-params", fmt.Sprintf(x264Params, r.keyint())}, {"forced-idr", "1"}}
 	if r.Profile != "" {
 		opts = append(opts, [2]string{"profile", r.Profile})
 	}
@@ -114,7 +111,7 @@ func openSoftware(idx int, r Rung, w int, sar, fps astiav.Rational) (*astiav.Cod
 	// 0: the encoder picks its threads (libsvtav1's level of parallelism).
 	cc.SetThreadCount(0)
 	if r.Codec == media.CodecAV1 {
-		cc.SetGopSize(svtav1GOP)
+		cc.SetGopSize(r.keyint())
 		// CBR at the target (svtav1Params): SVT-AV1 takes a peak only
 		// in CRF mode. The buffer is twice the target, 2000 ms:
 		// libsvtav1 turns it into a duration at the target, which

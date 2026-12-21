@@ -11,13 +11,14 @@ import (
 	"github.com/asticode/go-astiav"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 const (
 	// x264Params keeps keyframes where the pipeline puts them: no scene
-	// cuts, a keyframe interval long enough that the source's keys force
-	// every IDR, and IDRs allowed at any distance.
+	// cuts and IDRs allowed at any distance. softwareOptions adds keyint,
+	// the encoder's own keyframe interval (Rung.keyint).
 	//
 	// b-pyramid=none (rulings R-T7b' and R-C11) keeps the reorder depth the
 	// SPS announces at 1 (the B-pyramid's is 2, with a DPB of 4 against 2),
@@ -38,7 +39,7 @@ const (
 	// lead brings the line back, and so does a lower frame rate: 16 of 16
 	// plays at 15 fps with this setting. The measurements are in
 	// docs/superpowers/notes/2026-11-25-r-t7b-root-cause.md.
-	x264Params = "scenecut=0:keyint=600:min-keyint=1:rc-lookahead=10:b-pyramid=none"
+	x264Params = "scenecut=0:keyint=%d:min-keyint=1:rc-lookahead=10:b-pyramid=none"
 	// fpsDeltas is how many DTS deltas of the source estimate its framerate.
 	fpsDeltas = 8
 	// defaultFPS is the framerate when the source gives no delta.
@@ -66,11 +67,18 @@ var commonFPS = []astiav.Rational{
 // A build starts at a key of the track: the decoder is opened for its
 // Config, and the rung encoders at the first decoded frame. drain flushes
 // and releases a build.
+//
+// The rungs key where the host forces them, not at the source's keys: a
+// build's first picture, which every encoder makes a key, is the only
+// other. Every rung keeps a forced picture whatever its rate (its gate), so
+// rungs of any rates key at the same PTS.
 type videoPath struct {
 	stats  *Stats
 	rungs  []Rung
 	caches []media.ConfigCache // one per rung, kept across builds
 	track  int
+	// keyTicks is the host's keyframe interval, 0 for none (ownGOP).
+	keyTicks int64
 	// clamped holds the rungs whose clamp was logged (clampText): once
 	// each for the pipeline's life.
 	clamped []bool
@@ -82,8 +90,8 @@ type videoPath struct {
 	frm      *astiav.Frame
 	startPTS int64          // PTS of the build's first key; earlier pictures are not encoded
 	skipRASL bool           // until the first trailing picture after the start key
-	keys     []int64        // source key PTS not yet matched to a decoded picture, ascending
-	pending  []media.Frame  // input held until the framerate is known
+	keys     []int64        // forced PTS not yet matched to a decoded picture, ascending
+	pending  []keyedFrame   // input held until the framerate is known
 	seenDTS  []int64        // DTS of every frame received while the framerate is unknown, skipped ones too
 	encs     []*rungEncoder // opened at the build's first decoded picture
 	corrupt  corruptRun     // the decoder's consecutive corrupt frames
@@ -100,15 +108,22 @@ type videoPath struct {
 	fps    astiav.Rational
 }
 
-func newVideoPath(rungs []Rung, st *Stats, wm *watermarker, thumb *thumbnailer) *videoPath {
+// keyedFrame is a frame and the host's keyframe decision on it.
+type keyedFrame struct {
+	media.Frame
+	force bool
+}
+
+func newVideoPath(rungs []Rung, keyTicks int64, st *Stats, wm *watermarker, thumb *thumbnailer) *videoPath {
 	return &videoPath{
-		stats: st, rungs: rungs, caches: make([]media.ConfigCache, len(rungs)),
+		stats: st, rungs: rungs, keyTicks: keyTicks, caches: make([]media.ConfigCache, len(rungs)),
 		clamped: make([]bool, len(rungs)), wm: wm, thumb: thumb,
 	}
 }
 
-// push feeds one frame of the encoded video track.
-func (v *videoPath) push(f media.Frame, epoch uint32) ([]Output, error) {
+// push feeds one frame of the encoded video track. With force, every rung
+// keys at its picture.
+func (v *videoPath) push(f media.Frame, force bool, epoch uint32) ([]Output, error) {
 	var out []Output
 	if v.dec != nil && f.Config != v.cfg {
 		o, err := v.drain(epoch)
@@ -137,14 +152,14 @@ func (v *videoPath) push(f media.Frame, epoch uint32) ([]Output, error) {
 	}
 	v.track = f.Track
 	if estimating {
-		v.pending = append(v.pending, f)
+		v.pending = append(v.pending, keyedFrame{f, force})
 		if len(v.seenDTS) <= fpsDeltas {
 			return out, nil
 		}
 		o, err := v.feedPending(epoch)
 		return append(out, o...), err
 	}
-	o, err := v.feed(f, epoch)
+	o, err := v.feed(f, force, epoch)
 	return append(out, o...), err
 }
 
@@ -200,7 +215,7 @@ func (v *videoPath) feedPending(epoch uint32) ([]Output, error) {
 	v.pending, v.seenDTS = nil, nil
 	var out []Output
 	for _, f := range held {
-		o, err := v.feed(f, epoch)
+		o, err := v.feed(f.Frame, f.force, epoch)
 		out = append(out, o...)
 		if err != nil {
 			return out, err
@@ -251,12 +266,13 @@ func gcd(a, b int) int {
 	return a
 }
 
-// feed sends one frame to the decoder and encodes every picture it returns.
-func (v *videoPath) feed(f media.Frame, epoch uint32) ([]Output, error) {
+// feed sends one frame, forced or not, to the decoder and encodes every
+// picture it returns.
+func (v *videoPath) feed(f media.Frame, force bool, epoch uint32) ([]Output, error) {
 	if err := v.pkt.fill(annexB(f), f.PTS, f.DTS); err != nil {
 		return nil, fmt.Errorf("video decoder: %w", err)
 	}
-	if f.Key {
+	if force {
 		v.keys = append(v.keys, f.PTS)
 	}
 	// A corrupt access unit is skipped and counted. Damage the decoder can
@@ -300,9 +316,9 @@ func (v *videoPath) receive(epoch uint32) ([]Output, error) {
 }
 
 // encode sends one decoded picture to every rung, through the watermark
-// when one is set. A picture at the PTS of a source key is forced to an
-// IDR. A thumbnail due is shot from the picture before the watermark, and
-// comes out before the rungs' frames.
+// when one is set. A picture at the PTS of a forced frame is forced to an
+// IDR in every rung. A thumbnail due is shot from the picture before the
+// watermark, and comes out before the rungs' frames.
 func (v *videoPath) encode(fr *astiav.Frame, epoch uint32) ([]Output, error) {
 	pts := fr.Pts()
 	if pts == astiav.NoPtsValue || pts < v.startPTS {
@@ -405,15 +421,21 @@ type rungEncoder struct {
 	cc     *astiav.CodecContext
 	pkt    *astiav.Packet
 	shape  shaper // to the encoder's size and picture format
-	capped bool   // an NVENC rung opened with fewer B-frames than it asked for
+	gate   picture.RateGate
+	capped bool // an NVENC rung opened with fewer B-frames than it asked for
 
 	// cfg comes from the build's first keyframe.
 	cfg *media.TrackConfig
 }
 
 // encode shapes one picture and sends it to the encoder, as an IDR when
-// force is set and with no picture type otherwise.
+// force is set and with no picture type otherwise. A picture the rung's
+// framerate leaves out is not shaped; the packets the encoder finished
+// since the last one still come out.
 func (e *rungEncoder) encode(fr *astiav.Frame, pts int64, force bool, epoch uint32, track int) ([]Output, error) {
+	if !e.gate.Keep(pts, force) {
+		return e.receive(epoch, track)
+	}
 	dst, err := e.shape.apply(fr)
 	if err != nil {
 		return nil, fmt.Errorf("rung %d: %w", e.idx, err)

@@ -835,7 +835,6 @@ func TestResolveRungV4(t *testing.T) {
 		{"av1 nvenc", Rung{Codec: media.CodecAV1, Encoder: "nvenc"}, want{media.CodecAV1, EncoderNVENC, "p4", "", "", 0, 600}, ""},
 		{"av1 nvenc b-frames", Rung{Codec: media.CodecAV1, Encoder: "nvenc", BFrames: 1}, want{}, "b-frames 1: av1 main takes no B-frames"},
 		{"aac", Rung{Codec: media.CodecAAC}, want{}, "codec aac is not h264, h265 or av1"},
-		{"framerate", Rung{FPSNum: 25, FPSDen: 1}, want{}, "a framerate is not implemented yet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := tc.in
@@ -908,5 +907,34 @@ func TestResolveRungWidthOnly(t *testing.T) {
 			assert.Equal(t, [2]int{tc.w, tc.h}, [2]int{r.Width, r.Height})
 			assert.Equal(t, tc.want, r.Resize)
 		})
+	}
+}
+
+// TestResolveRungFramerate: a framerate has both parts and is 1 to 120 fps,
+// or neither.
+func TestResolveRungFramerate(t *testing.T) {
+	for _, tc := range []struct {
+		num, den int
+		err      string
+	}{
+		{0, 0, ""},
+		{25, 1, ""},
+		{30000, 1001, ""},
+		{1, 1, ""},
+		{120, 1, ""},
+		{25, 0, "framerate 25/0 needs both a numerator and a denominator"},
+		{0, 1001, "framerate 0/1001 needs both a numerator and a denominator"},
+		{-25, 1, "framerate -25/1 is not 1 to 120 fps"},
+		{-25, -1, "framerate -25/-1 is not 1 to 120 fps"},
+		{1, 2, "framerate 1/2 is not 1 to 120 fps"},
+		{121, 1, "framerate 121/1 is not 1 to 120 fps"},
+	} {
+		r, err := resolveRung(Rung{Height: 240, BitrateKbps: 600, FPSNum: tc.num, FPSDen: tc.den})
+		if tc.err != "" {
+			require.EqualError(t, err, tc.err)
+			continue
+		}
+		require.NoError(t, err, "%d/%d", tc.num, tc.den)
+		assert.Equal(t, [2]int{tc.num, tc.den}, [2]int{r.FPSNum, r.FPSDen})
 	}
 }
