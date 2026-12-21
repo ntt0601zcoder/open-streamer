@@ -72,6 +72,7 @@ An error of an encoder ends the process at once.
 ### A keyframe where the source has one
 
 Every rendition encodes a keyframe at exactly the time of each keyframe of the source.
+The server decides where the renditions key, not the transcoder process: it marks each such picture as it sends it to the process, and sets the presentation's barrier at that picture.
 The encoders add no keyframe of their own, apart from one every 600 frames when the source has none for that long.
 So every rendition starts its groups of pictures where the source does, and the packager cuts every rendition at the same points.
 
