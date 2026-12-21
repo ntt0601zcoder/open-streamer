@@ -126,6 +126,15 @@ const pendingAudioTicks = media.ClockRate
 //     it arrives, and the copy path drops RASL frames until the first
 //     trailing picture.
 //
+// # Rendition keyframes
+//
+// The router's grid decides, once per main-video frame that reaches send,
+// whether the renditions key on it: the frame then goes to the child with
+// ForceKey and announces the presentation's barrier. Without a keyframe
+// interval that is the source's keyframe, as before. The grid is reset at
+// every new rendition epoch, an upstream one or a bump's K (a respawn's
+// included), so its first key in an epoch is a source keyframe.
+//
 // # Thumbnail keys
 //
 // A child that encodes no video is sent none, so it has nothing to make
@@ -147,7 +156,8 @@ const pendingAudioTicks = media.ClockRate
 type router struct {
 	childVideo, copyVideo, childAudio, copyAudio bool
 
-	em epochMap
+	em   epochMap
+	grid grid // the rendition keyframes
 
 	mainVideo int // lowest-numbered video track, or -1
 	warned    bool
@@ -226,7 +236,7 @@ func (r *router) offerShot(f media.Frame) {
 	if !r.shots.Due(f.Epoch, f.PTS) {
 		return
 	}
-	if !r.childReady() || !r.tryChild(wire.Frame{Rung: -1, F: f}) {
+	if !r.childReady() || !r.tryChild(wire.Frame{Rung: -1, F: f, ForceKey: true}) {
 		r.shotSkipped()
 		return
 	}
@@ -361,6 +371,7 @@ func (r *router) openUpstream(f media.Frame, ep uint32) {
 	up := r.upstreamAnchor(f)
 	r.setAnchor(media.Anchor{Epoch: ep, Start: up.Start + Delay, Wall: up.Wall.Add(media.ToDuration(Delay))})
 	r.sentAny, r.haveK, r.rasl = false, false, false
+	r.grid.reset()
 	r.onEpoch(ep, false)
 }
 
@@ -393,6 +404,7 @@ func (r *router) takeK(f media.Frame) {
 		})
 	}
 	r.onEpoch(ep, true)
+	r.grid.reset()
 	r.sentAny = false
 	r.kPTS, r.haveK = f.PTS, true
 	r.rasl = f.Kind() == media.KindVideo
@@ -432,7 +444,9 @@ func (r *router) beforeK(f media.Frame) {
 					r.openUpstream(f, ep)
 				}
 				f.Epoch = ep
-				r.announceBarrier(f)
+				// No grid here: a ladder with a copy rendition has no
+				// keyframe interval, so its keys are the source's.
+				r.announceBarrier(f, f.Key)
 				_ = r.sendCopyVideo(f)
 			}
 		}
@@ -477,14 +491,16 @@ func (r *router) sendEvicted(a media.Frame) {
 // to expect that video track in the epoch (expectVideo): the copy video
 // never reaches an encoded rendition's merger, but it does reach the
 // presentation's, which must not take a new epoch's copy IDR for the
-// epoch's first video frame. A keyframe announces its barrier first. With
-// thumbnail keys, a due keyframe is also offered to the child (offerShot),
-// which does not count as sent.
+// epoch's first video frame. A rendition keyframe (the grid's) announces
+// its barrier first and goes to the child with ForceKey. With thumbnail
+// keys, a due keyframe is also offered to the child (offerShot), which does
+// not count as sent.
 func (r *router) send(f media.Frame) {
 	sent := false
 	switch f.Kind() {
 	case media.KindVideo:
-		r.announceBarrier(f)
+		k := r.grid.key(f)
+		r.announceBarrier(f, k)
 		if r.childVideo {
 			r.expectChildVideo(f)
 		}
@@ -492,7 +508,7 @@ func (r *router) send(f media.Frame) {
 			sent = r.sendCopyVideo(f)
 		}
 		if r.childVideo {
-			sent = r.sendChild(f) || sent
+			sent = r.sendChild(f, k) || sent
 		}
 		r.offerShot(f)
 	case media.KindAudio:
@@ -500,7 +516,7 @@ func (r *router) send(f media.Frame) {
 			r.toCopy(f)
 			sent = true
 		} else {
-			sent = r.sendChild(f)
+			sent = r.sendChild(f, false)
 		}
 	}
 	if sent {
@@ -508,10 +524,10 @@ func (r *router) send(f media.Frame) {
 	}
 }
 
-// announceBarrier announces a barrier at video keyframe f, when there is a
-// presentation.
-func (r *router) announceBarrier(f media.Frame) {
-	if f.Key && r.barrier != nil {
+// announceBarrier announces a barrier at video frame f when the renditions
+// key on it (key) and there is a presentation.
+func (r *router) announceBarrier(f media.Frame, key bool) {
+	if key && r.barrier != nil {
 		r.barrier(f.Epoch, f.PTS)
 	}
 }
@@ -528,15 +544,15 @@ func (r *router) expectChildVideo(f media.Frame) {
 	r.expectVideo(f.Epoch, f.Track)
 }
 
-// sendChild hands f to the child when it is fed, and reports whether it was
-// queued. A frame the child does not take is counted in DroppedBeforeKey
-// (an overflow counts itself).
-func (r *router) sendChild(f media.Frame) bool {
+// sendChild hands f to the child when it is fed, with forceKey as its
+// ForceKey, and reports whether it was queued. A frame the child does not
+// take is counted in DroppedBeforeKey (an overflow counts itself).
+func (r *router) sendChild(f media.Frame, forceKey bool) bool {
 	if !r.childFed {
 		r.dropped(1)
 		return false
 	}
-	return r.toChild(wire.Frame{Rung: -1, F: f})
+	return r.toChild(wire.Frame{Rung: -1, F: f, ForceKey: forceKey})
 }
 
 // sendCopyVideo hands a video frame to the copy renditions, dropping the

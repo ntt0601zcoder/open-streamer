@@ -84,6 +84,9 @@ type Muxer struct {
 	// discDue marks, by track, tracks whose next packet carries the
 	// discontinuity_indicator: set by MarkDiscontinuity.
 	discDue map[int]bool
+	// leftOut counts the frames of tracks the stream cannot carry (see
+	// Carries), dropped by WriteFrame.
+	leftOut uint64
 	buf     []byte
 }
 
@@ -92,7 +95,10 @@ type Muxer struct {
 type pcrRef struct{ dts, pcr, top int64 }
 
 // NewMuxer returns a Muxer writing to w. tracks is indexed by Frame.Track; a
-// nil entry is a track that is not in the output.
+// nil entry is a track that is not in the output. A track whose codec the
+// stream cannot carry (see Carries) is left out of the PMT, and its frames
+// are dropped and counted (LeftOut); NewMuxer fails only when no track is
+// left.
 func NewMuxer(w io.Writer, tracks []*media.TrackConfig) (*Muxer, error) {
 	if w == nil {
 		return nil, errors.New("ts: mux: nil writer")
@@ -109,8 +115,9 @@ func (m *Muxer) SetOutput(w io.Writer) { m.w.SetOutput(w) }
 
 // SetTracks replaces the track list. Indexes present before and after keep
 // their PID and continuity counter; a kept index whose codec changed gets the
-// new stream type. The PCR PID is chosen again; the PCR goes on in the same
-// time base. Nothing changes on error.
+// new stream type. A track the stream cannot carry is left out, as in
+// NewMuxer. The PCR PID is chosen again; the PCR goes on in the same time
+// base. Nothing changes on error.
 func (m *Muxer) SetTracks(tracks []*media.TrackConfig) error {
 	pmt, err := buildProgram(tracks)
 	if err != nil {
@@ -157,10 +164,21 @@ func (m *Muxer) MarkDiscontinuity() {
 		m.discDue = map[int]bool{}
 	}
 	for i, tc := range m.tracks {
-		if tc != nil {
+		if tc != nil && Carries(tc.Codec) {
 			m.discDue[i] = true
 		}
 	}
+}
+
+// LeftOut returns how many frames WriteFrame dropped because their track's
+// codec is one the stream cannot carry.
+func (m *Muxer) LeftOut() uint64 { return m.leftOut }
+
+// Carries reports whether an MPEG-TS stream of this muxer can carry c:
+// H.264, H.265 and AAC.
+func Carries(c media.Codec) bool {
+	_, ok := streamType(c)
+	return ok
 }
 
 func streamType(c media.Codec) (uint8, bool) {
@@ -171,6 +189,8 @@ func streamType(c media.Codec) (uint8, bool) {
 		return typeH265, true
 	case media.CodecAAC:
 		return typeAAC, true
+	case media.CodecAV1:
+		return 0, false // no player or peer demuxes AOM's draft carriage
 	default:
 		return 0, false
 	}
@@ -184,7 +204,7 @@ func buildProgram(tracks []*media.TrackConfig) (mpegts.PMT, error) {
 		}
 		typ, ok := streamType(c.Codec)
 		if !ok {
-			return pmt, fmt.Errorf("ts: mux: track %d: unsupported codec %d", i, c.Codec)
+			continue // left out: WriteFrame drops its frames
 		}
 		pid := uint16(firstPID + i)
 		pmt.Streams = append(pmt.Streams, mpegts.Stream{PID: pid, Type: typ})
@@ -214,7 +234,7 @@ func (m *Muxer) WriteTables() error {
 		m.setsDue = map[int]bool{}
 	}
 	for i, tc := range m.tracks {
-		if tc != nil && tc.Codec.Kind() == media.KindVideo {
+		if tc != nil && tc.Codec.Kind() == media.KindVideo && Carries(tc.Codec) {
 			m.setsDue[i] = true
 		}
 	}
@@ -223,7 +243,8 @@ func (m *Muxer) WriteTables() error {
 
 // WriteFrame writes f as one PES packet, preceded by tables where the PCR PID
 // rules call for them. f.PTS and f.DTS must be stream times; the muxer adds
-// the 1.4 s offset.
+// the 1.4 s offset. A frame of a track left out (see Carries) writes nothing
+// and is counted in LeftOut.
 //
 // The PCR (ruling R-F2) is the PCR PID frame's DTS plus pcrOffset, so it
 // runs 0.7 s behind the written DTS. Between PCR PID frames, as when their
@@ -274,6 +295,10 @@ func (m *Muxer) WriteFrame(f media.Frame) error {
 	tc := m.tracks[f.Track]
 	if f.Config != nil && f.Config.Codec != tc.Codec {
 		return fmt.Errorf("ts: mux: track %d is %s, frame is %s", f.Track, tc.Codec, f.Config.Codec)
+	}
+	if !Carries(tc.Codec) {
+		m.leftOut++
+		return nil
 	}
 	var err error
 	if tc.Codec.Kind() == media.KindVideo {

@@ -89,6 +89,7 @@ Packages of the control plane:
 - `hub.Write` never blocks, under any subscriber behaviour.
 - Audio frames always have `Key == true` and `RASL == false`.
 - Video `Frame.Data` never contains VPS, SPS, PPS or AUD NAL units; they live only in `TrackConfig`.
+- An AV1 video frame's `Data` never holds a temporal delimiter or a sequence header OBU; the sequence header lives only in its `TrackConfig`.
 - `internal/transcode/picture` is pure Go; operator text never enters a libavfilter graph string; an operator's font reaches the child as bytes, never as a path.
 - Fixtures are opened from tests as `../../testdata/fixtures/<name>` (or `../../../` from deeper packages).
 

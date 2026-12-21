@@ -13,6 +13,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 // fixtureConfigs demuxes a fixture and returns the first config of each codec.
@@ -75,4 +76,25 @@ func TestCodecString(t *testing.T) {
 		_, err = media.CodecString(&media.TrackConfig{Codec: 99})
 		assert.ErrorContains(t, err, "media: codec string")
 	})
+}
+
+func TestCodecStringAV1(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "fixtures", "av1_320.obu"))
+	require.NoError(t, err)
+	obus, err := av1.Split(data)
+	require.NoError(t, err)
+	require.Equal(t, av1.OBUSequenceHeader, obus[1].Type)
+	sh := obus[1].Data
+	cfg, err := media.NewAV1Config(sh)
+	require.NoError(t, err)
+	h, err := av1.ParseSequenceHeader(sh)
+	require.NoError(t, err)
+
+	got, err := media.CodecString(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, h.CodecString(), got)
+	assert.Equal(t, "av01.0.00M.08", got)
+
+	_, err = media.CodecString(&media.TrackConfig{Codec: media.CodecAV1})
+	assert.ErrorContains(t, err, "media: codec string: av1:")
 }

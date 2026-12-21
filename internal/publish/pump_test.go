@@ -818,6 +818,9 @@ func TestSequenceHeaders(t *testing.T) {
 	// Enhanced RTMP: SequenceStart and CodedFrames of hvc1.
 	require.True(t, videoSequenceStart([]byte{0x90, 'h', 'v', 'c', '1', 1, 2}))
 	require.False(t, videoSequenceStart([]byte{0x91, 'h', 'v', 'c', '1', 0, 0, 0, 1}))
+	// AV1 is not an input codec: an av01 SequenceStart is no configuration
+	// to replay, as before av01 was parsed.
+	require.False(t, videoSequenceStart([]byte{0x90, 'a', 'v', '0', '1', 0x81, 0, 0x0C, 0}))
 	require.True(t, audioSequenceStart(audioSeqMsg().Payload))
 	require.False(t, audioSequenceStart([]byte{0xAF, 0x01, 0}))
 	require.False(t, audioSequenceStart([]byte{0x2F, 0x00}))

@@ -166,6 +166,7 @@ Only a stream with a ladder has the next series.
 | `openstreamer_transcoder_losses_total` | counter | `stream` | Losses on the transcoder's subscription to the stream's source. |
 | `openstreamer_transcoder_dropped_frames_total` | counter | `stream`, `reason` | Frames that the transcoder dropped. |
 | `openstreamer_transcoder_encoder_fallbacks_total` | counter | `stream` | Renditions that fell back to the software encoder. |
+| `openstreamer_transcoder_bframes_capped_total` | counter | `stream` | Renditions whose B-frames were lowered to the most that the NVIDIA card encodes. |
 | `openstreamer_transcoder_encoder_refusals_total` | counter | `stream` | Transcoder children that ended because a rendition with `no_fallback` could not open its encoder. |
 | `openstreamer_transcoder_media_errors_total` | counter | `stream`, `kind` | Media errors that the transcoder children reported. |
 

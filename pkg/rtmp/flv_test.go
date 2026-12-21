@@ -136,7 +136,7 @@ func TestFLVHostile(t *testing.T) {
 		"multitrack":     {0x80 | 1<<4 | exMultitrack, 'h', 'v', 'c', '1'},
 		"modex overrun":  {0x80 | exModEx, 0xFF, 0x00, 0x05, 1, 2},
 		"mpeg2ts start":  {0x80 | 1<<4 | 5, 'h', 'v', 'c', '1'},
-		"unknown fourcc": {0x80 | 1<<4 | exCoded, 'a', 'v', '0', '1', 0, 0, 0},
+		"unknown fourcc": {0x80 | 1<<4 | exCoded, 'v', 'p', '0', '9', 0, 0, 0},
 		"codec id 2":     {0x12, 0, 0, 0, 0, 0},
 	}
 	for name, b := range cases {
@@ -284,5 +284,69 @@ func TestAppendVideoTagCompTimeRange(t *testing.T) {
 	// Kinds that carry no composition time ignore the field.
 	if _, err := AppendVideoTag(nil, VideoTag{Codec: VideoAVC, Kind: VideoSequenceStart, CompTime: 1 << 30}, false); err != nil {
 		t.Fatalf("sequence start: %v", err)
+	}
+}
+
+// TestAV1TagRoundTrip: av01 SequenceStart, CodedFrames and SequenceEnd
+// round-trip; CodedFrames has no composition time; av01 has no legacy form.
+func TestAV1TagRoundTrip(t *testing.T) {
+	obus := []byte{0x32, 0x03, 0xAA, 0xBB, 0xCC} // one frame OBU, as a hub frame's
+	for _, tag := range []VideoTag{
+		{Codec: VideoAV1, Kind: VideoSequenceStart, Key: true, Data: []byte{0x81, 0x00, 0x0C, 0x00, 0x0A, 0x0B}},
+		{Codec: VideoAV1, Kind: VideoCodedFrames, Key: true, Data: obus},
+		{Codec: VideoAV1, Kind: VideoCodedFrames, Data: obus},
+		{Codec: VideoAV1, Kind: VideoSequenceEnd},
+	} {
+		b, err := AppendVideoTag(nil, tag, true)
+		if err != nil {
+			t.Fatalf("%+v: %v", tag, err)
+		}
+		if b[0]&0x80 == 0 || string(b[1:5]) != "av01" {
+			t.Fatalf("%+v: % x is not an enhanced av01 tag", tag, b)
+		}
+		got, err := ParseVideoTag(b)
+		if err != nil {
+			t.Fatalf("%+v: %v", tag, err)
+		}
+		if got.Codec != VideoAV1 || got.Kind != tag.Kind || got.Key != tag.Key || got.CompTime != 0 ||
+			!bytes.Equal(got.Data, tag.Data) {
+			t.Fatalf("got %+v want %+v", got, tag)
+		}
+		if tag.Kind == VideoCodedFrames {
+			// CodedFrames, and the OBUs right after the FourCC: no SI24.
+			if b[0]&0x0F != exCoded || !bytes.Equal(b[5:], obus) {
+				t.Fatalf("coded frames % x", b)
+			}
+		}
+	}
+	// Bytes as Enhanced RTMP lays them out (ffmpeg writes the same).
+	b, err := AppendVideoTag(nil, VideoTag{Codec: VideoAV1, Kind: VideoCodedFrames, Key: true, Data: []byte{0x32, 0x00}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []byte{0x80 | 1<<4 | exCoded, 'a', 'v', '0', '1', 0x32, 0x00}; !bytes.Equal(b, want) {
+		t.Fatalf("% x", b)
+	}
+	// CodedFramesX reads as CodedFrames; neither has a composition time.
+	for _, pkt := range []byte{exCoded, exCodedX} {
+		got, err := ParseVideoTag([]byte{0x80 | 2<<4 | pkt, 'a', 'v', '0', '1', 0x32, 0x00})
+		if err != nil || got.Codec != VideoAV1 || got.Kind != VideoCodedFrames || got.Key ||
+			got.CompTime != 0 || !bytes.Equal(got.Data, []byte{0x32, 0x00}) {
+			t.Fatalf("packet type %d: %+v %v", pkt, got, err)
+		}
+	}
+	// The legacy header has no AV1 codec id: refused, dst unchanged.
+	for _, kind := range []VideoPacketKind{VideoSequenceStart, VideoCodedFrames, VideoSequenceEnd} {
+		dst := []byte{7}
+		b, err := AppendVideoTag(dst, VideoTag{Codec: VideoAV1, Kind: kind, Data: obus}, false)
+		if !errors.Is(err, ErrUnsupportedCodec) || !bytes.Equal(b, dst) {
+			t.Fatalf("legacy av01 kind %d: % x %v", kind, b, err)
+		}
+	}
+	// An AV1 frame has DTS = PTS: a composition time cannot be carried.
+	dst := []byte{7}
+	b, err = AppendVideoTag(dst, VideoTag{Codec: VideoAV1, Kind: VideoCodedFrames, CompTime: 40, Data: obus}, true)
+	if err == nil || !bytes.Equal(b, dst) {
+		t.Fatalf("av01 with a composition time: % x %v", b, err)
 	}
 }

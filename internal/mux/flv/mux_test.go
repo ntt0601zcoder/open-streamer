@@ -13,6 +13,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
@@ -189,6 +190,8 @@ func record(t *testing.T, cfg *media.TrackConfig) []byte {
 		rec, err = HEVCRecord(cfg)
 	case media.CodecAAC:
 		rec = cfg.ASC
+	case media.CodecAV1:
+		rec, err = AV1Record(cfg)
 	default:
 		t.Fatalf("codec %v", cfg.Codec)
 	}
@@ -1052,4 +1055,91 @@ func TestMuxExpectSkipsStoppedAudio(t *testing.T) {
 		}
 	}
 	require.Positive(t, audio, "and its frames are sent")
+}
+
+// av1AAC returns the AV1 fixture's frames with h264_aac.ts's audio, in
+// DTS order from the first video key frame: the video starts at the first
+// audio frame's DTS.
+func av1AAC(t *testing.T) []media.Frame {
+	t.Helper()
+	audio := audioOf(demux(t, "h264_aac.ts"))
+	video := fmp4test.AV1Frames(t, av1Path, 0, audio[0].DTS)
+	for i := range audio {
+		audio[i].Track = 1
+	}
+	return fromKey(mergeByDTS(video, audio))
+}
+
+// An AV1 track goes out as Enhanced RTMP av01: onMetaData with videocodecid
+// 'av01', a key SequenceStart holding AV1Record, then CodedFrames without a
+// composition time, the sequence header OBU first on a key frame only.
+func TestMuxAV1(t *testing.T) {
+	frames := av1AAC(t)
+	cfg := frames[0].Config
+	require.Equal(t, media.CodecAV1, cfg.Codec)
+	m := NewMuxer()
+	ps := parse(t, feed(t, m, frames))
+	require.Zero(t, m.Stats().SkippedTracks)
+
+	require.Equal(t, uint8(rtmp.MsgDataAMF0), ps[0].typ)
+	md := ps[0].meta
+	require.InDelta(t, 1635135537, md["videocodecid"], 0)
+	require.InDelta(t, 320, md["width"], 0)
+	require.InDelta(t, 240, md["height"], 0)
+	require.InDelta(t, 10, md["audiocodecid"], 0)
+
+	v, ok := firstHeader(ps, rtmp.MsgVideo)
+	require.True(t, ok)
+	require.Equal(t, rtmp.VideoAV1, v.video.Codec)
+	require.True(t, v.video.Key)
+	require.Equal(t, byte(0x80|1<<4), v.raw[0], "enhanced key SequenceStart")
+	require.Equal(t, []byte("av01"), v.raw[1:5])
+	rec, err := AV1Record(cfg)
+	require.NoError(t, err)
+	require.Equal(t, rec, v.video.Data)
+
+	base := frames[0].DTS
+	var video []media.Frame
+	for _, f := range frames {
+		if f.Kind() == media.KindVideo {
+			video = append(video, f)
+		}
+	}
+	var keys, deltas int
+	i := 0
+	for _, p := range ps {
+		if p.typ != rtmp.MsgVideo || !p.coded() {
+			continue
+		}
+		require.Less(t, i, len(video))
+		f := video[i]
+		i++
+		require.Equal(t, []byte("av01"), p.raw[1:5])
+		require.Equal(t, byte(1), p.raw[0]&0x0f, "CodedFrames")
+		require.Zero(t, p.video.CompTime)
+		require.Equal(t, f.Key, p.video.Key)
+		require.Equal(t, uint32((f.DTS-base)/90), p.ts)
+		obus := bytes.Join(f.Data, nil)
+		if f.Key {
+			keys++
+			require.Equal(t, append(bytes.Clone(cfg.SeqHeader), obus...), p.video.Data, "frame %d: the SH first", i)
+		} else {
+			deltas++
+			require.Equal(t, obus, p.video.Data, "frame %d: no SH", i)
+		}
+		require.Equal(t, p.raw[5:], p.video.Data, "no composition time field")
+	}
+	require.Equal(t, len(video), i, "every video frame sent")
+	require.Equal(t, 2, keys)
+	require.Positive(t, deltas)
+	a, ok := firstHeader(ps, rtmp.MsgAudio)
+	require.True(t, ok)
+	require.Equal(t, audioOf(frames)[0].Config.ASC, a.audio.Data)
+}
+
+// An AV1 frame has DTS = PTS; one that does not cannot be carried.
+func TestMuxAV1CompositionTime(t *testing.T) {
+	f := fmp4test.AV1Frames(t, av1Path, 0, 0)[0]
+	_, err := body(f, 0, 40)
+	require.ErrorContains(t, err, "flv: frame: ")
 }

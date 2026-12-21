@@ -365,6 +365,26 @@ func TestClientURLSplit(t *testing.T) {
 	}
 }
 
+// The pull client ingests, and AV1 is not an input codec: its connect
+// announces hvc1 alone, never av01, so a server does not send it AV1.
+// (TestClientCommands checks the whole connect.)
+func TestClientDoesNotAnnounceAV1(t *testing.T) {
+	base, peers := acceptPeers(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	res := startPlay(ctx, base+"/live/s", rtmp.Config{})
+	defer func() { cancel(); awaitPlay(t, res, 5*time.Second) }()
+	p := awaitPeer(t, peers)
+	m := p.next(t)
+	got, err := rtmp.DecodeAMF0(m.Payload)
+	if err != nil || len(got) < 3 || got[0] != "connect" {
+		t.Fatalf("first message %#v %v, want connect", got, err)
+	}
+	obj, _ := got[2].(rtmp.Object)
+	if v, _ := obj.Get("fourCcList"); !reflect.DeepEqual(v, []any{"hvc1"}) {
+		t.Fatalf("connect fourCcList %#v, want exactly [hvc1]", v)
+	}
+}
+
 // TestClientCommands checks every message the client sends exactly.
 func TestClientCommands(t *testing.T) {
 	base, peers := acceptPeers(t)

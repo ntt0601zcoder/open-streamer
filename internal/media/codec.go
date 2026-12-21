@@ -18,12 +18,13 @@ const (
 	CodecH264 Codec = 1
 	CodecH265 Codec = 2
 	CodecAAC  Codec = 3
+	CodecAV1  Codec = 4
 )
 
 // Kind returns the media kind of the codec, or 0 for an unknown codec.
 func (c Codec) Kind() Kind {
 	switch c {
-	case CodecH264, CodecH265:
+	case CodecH264, CodecH265, CodecAV1:
 		return KindVideo
 	case CodecAAC:
 		return KindAudio
@@ -41,6 +42,8 @@ func (c Codec) String() string {
 		return "h265"
 	case CodecAAC:
 		return "aac"
+	case CodecAV1:
+		return "av1"
 	default:
 		return "unknown"
 	}

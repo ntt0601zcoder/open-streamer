@@ -10,6 +10,7 @@ This page has one entry for each scheme.
 [Pull a stream](../how-to/pull-a-stream.md) writes a stream around one input, and [Fail over between inputs](../how-to/fail-over-between-inputs.md) adds backups.
 
 The server carries H.264 and H.265 video and AAC audio.
+It encodes AV1 renditions but never reads AV1 from an input: an RTMP source's AV1 video is skipped, and its audio goes on.
 
 ## How an input is written
 

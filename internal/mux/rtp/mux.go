@@ -74,6 +74,9 @@ type MuxStats struct {
 	// IgnoredFrames counts frames of a listed kind from a hub track the SDP
 	// does not carry, or from a track the client did not SETUP.
 	IgnoredFrames uint64
+	// LeftOut counts frames of a codec no RTP payload here carries (AV1)
+	// whose kind the SDP does not list: the track was left out of the SDP.
+	LeftOut uint64
 	// DroppedBeforeKey counts frames dropped while waiting for a video
 	// keyframe (session start, Resync, video at an epoch start).
 	DroppedBeforeKey uint64
@@ -214,15 +217,21 @@ func (m *Muxer) Resync() {
 // Frame returns the RTP packets for one hub frame and any sender reports now
 // due; the caller writes the packets first. A frame whose kind the SDP does
 // not list, or a carried track's codec or AAC config change, is
-// ErrCodecChanged. A frame of a listed kind from another hub track, or of a
-// track not SETUP, is ignored and counted. Any error, ErrCodecChanged or
-// the one for a frame without a Config, ends the session.
+// ErrCodecChanged, except a frame of a codec RTP cannot carry here (AV1),
+// whose track Tracks left out: it is dropped and counted (LeftOut). A frame
+// of a listed kind from another hub track, or of a track not SETUP, is
+// ignored and counted. Any error, ErrCodecChanged or the one for a frame
+// without a Config, ends the session.
 func (m *Muxer) Frame(f media.Frame) (*Packets, []Report, error) {
 	if f.Config == nil {
 		return nil, nil, errors.New("rtpmux: frame: no track config")
 	}
 	kind := f.Kind()
 	slot := m.slot(kind)
+	if (slot == nil || *slot == nil) && codecOf(f.Config.Codec) == rtsp.CodecOther && kind != 0 {
+		m.stats.LeftOut++
+		return nil, m.Reports(m.now()), nil
+	}
 	if slot == nil || *slot == nil {
 		return nil, nil, fmt.Errorf("rtpmux: frame: %v track not in the SDP: %w", f.Config.Codec, ErrCodecChanged)
 	}
@@ -493,6 +502,8 @@ func codecOf(c media.Codec) rtsp.Codec {
 		return rtsp.CodecH265
 	case media.CodecAAC:
 		return rtsp.CodecAAC
+	case media.CodecAV1:
+		return rtsp.CodecOther // no AV1 RTP payload format here
 	default:
 		return rtsp.CodecOther
 	}
