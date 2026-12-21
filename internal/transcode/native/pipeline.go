@@ -52,29 +52,30 @@ const (
 //
 // Encoder is the codec's software encoder (EncoderX264 for libx264,
 // EncoderX265 for libx265, EncoderSVTAV1 for libsvtav1; the default when
-// empty) or EncoderNVENC (h264_nvenc, hevc_nvenc or av1_nvenc). Preset is one of the encoder's presets
-// (codecs.Presets), its default (codecs.DefaultPreset) when empty: libx264
-// and libx265 "veryfast", libsvtav1 "10", NVENC p1 to p7 and "p4". Profile
-// is one of the codec's profiles (codecs.Profiles); empty is the codec's
-// default, and leaves each encoder with its profile of before: H.264
-// NVENC's is high, and libx264 picks the lowest its tools need (high, except main at
-// the ultrafast preset, which turns off the 8×8 transform). Level is one of
-// the codec's levels (codecs.Levels), empty for the encoder's choice; AV1
-// takes none. A level is the least the stream signals: when the picture's
-// size or rate, the peak or the buffer exceed it, the rung is opened at
-// the lowest level that holds them, or at the encoder's choice when none
-// does, and the change is logged (codecs.FitLevel). So a level never fails
-// an open, never makes NVENC fall back, and never makes libx265 lower the
-// bitrate. H.265 main10 encodes 10-bit pictures (yuv420p10le, p010le for
-// NVENC); everything else 8-bit 4:2:0.
+// empty) or EncoderNVENC (h264_nvenc, hevc_nvenc or av1_nvenc). Preset is
+// one of the encoder's presets (codecs.Presets), its default
+// (codecs.DefaultPreset) when empty: libx264 and libx265 "veryfast",
+// libsvtav1 "10", NVENC p1 to p7 and "p4". Profile is one of the codec's
+// profiles (codecs.Profiles); empty is the codec's default, and leaves each
+// encoder with its profile of before: H.264 NVENC's is high, and libx264
+// picks the lowest its tools need (high, except main at the ultrafast
+// preset, which turns off the 8×8 transform). Level is one of the codec's
+// levels (codecs.Levels), empty for the encoder's choice; AV1 takes none. A
+// level is the least the stream signals: when the picture's size or rate,
+// the peak or the buffer exceed it, the rung is opened at the lowest level
+// that holds them, or at the encoder's choice when none does, and the
+// change is logged (codecs.FitLevel). So a level never fails an open, never
+// makes NVENC fall back, and never makes libx265 lower the bitrate. H.265
+// main10 encodes 10-bit pictures (yuv420p10le, p010le for NVENC);
+// everything else 8-bit 4:2:0.
 //
 // A GPU may encode a codec with fewer B-frames than BFrames asks, or none.
 // The NVENC rung then opens with the most the GPU encodes, stays on NVENC,
 // and counts in Stats.BFramesCapped. The maximum is learned from the first
 // open refused for it, and kept for the life of the process.
 //
-// An NVENC rung whose encoder fails to open for any other reason is encoded by the codec's
-// software encoder with its default preset, and counted in
+// An NVENC rung whose encoder fails to open for any other reason is encoded
+// by the codec's software encoder with its default preset, and counted in
 // Stats.EncoderFallbacks, unless NoFallback is set: the build then fails
 // with a *RefusedError, and no rung is opened. NoFallback does nothing on a
 // software rung.
@@ -140,16 +141,18 @@ type Output struct {
 // Reanchors counts audio re-anchors after a forward gap, and AudioDropped
 // the audio samples (at the output rate) dropped because the input ran
 // early. AudioCorrupt and VideoCorrupt count the input frames a decoder
-// rejected and that were skipped: any decoder error but ENOMEM. Damage a video decoder conceals is not counted. A
-// decoder that rejects 50 frames in a row fails the pipeline.
+// rejected and that were skipped: any decoder error but ENOMEM. Damage a
+// video decoder conceals is not counted. A decoder that rejects 50 frames in
+// a row fails the pipeline.
 // EncoderFallbacks counts the rung encoder opens that fell back from NVENC
 // to the codec's software encoder, and BFramesCapped those of NVENC with
 // fewer B-frames than the rung asked for, the most the GPU encodes: one per
-// rung per build. Thumbnails counts the shots made and ThumbnailsFailed the attempts that gave none; a failed shot never fails
-// the pipeline and never counts in VideoCorrupt. A key-only attempt fails
-// only when the key gives no picture at all: the decoder outputs damaged
-// pictures (SHOW_ALL, OUTPUT_CORRUPT), so a key it conceals still gives a
-// shot, of the concealed picture.
+// rung per build. Thumbnails counts the shots made and ThumbnailsFailed the
+// attempts that gave none; a failed shot never fails the pipeline and never
+// counts in VideoCorrupt. A key-only attempt fails only when the key gives
+// no picture at all: the decoder outputs damaged pictures (SHOW_ALL,
+// OUTPUT_CORRUPT), so a key it conceals still gives a shot, of the
+// concealed picture.
 type Stats struct {
 	DroppedTracks, Reanchors, AudioDropped uint64
 	AudioCorrupt, VideoCorrupt             uint64

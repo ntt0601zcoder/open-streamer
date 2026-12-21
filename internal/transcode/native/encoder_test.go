@@ -19,13 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
-
-// nvencOptIn is the reason a device test skips when neither OS_NVENC nor
-// OS_REQUIRE_NVENC is "1": the same text as the e2e NVENC scenarios'
-// (NVENCOptIn).
-const nvencOptIn = "NVENC tests are opt-in: set OS_NVENC=1 (make test-nvenc does)"
 
 // nvencOrSkip skips the test unless OS_NVENC=1 or OS_REQUIRE_NVENC=1 (the
 // probe opens an NVENC session, which an ordinary run on the GPU host must
@@ -33,12 +29,11 @@ const nvencOptIn = "NVENC tests are opt-in: set OS_NVENC=1 (make test-nvenc does
 // when OS_REQUIRE_NVENC=1.
 func nvencOrSkip(t *testing.T) {
 	t.Helper()
-	requireNVENC := os.Getenv("OS_REQUIRE_NVENC") == "1"
-	if !requireNVENC && os.Getenv("OS_NVENC") != "1" {
-		t.Skip(nvencOptIn)
+	if !testpeer.NVENCOptedIn() {
+		t.Skip(testpeer.NVENCOptIn)
 	}
 	if err := ProbeNVENC(); err != nil {
-		if requireNVENC {
+		if os.Getenv(testpeer.EnvRequireNVENC) == "1" {
 			t.Fatalf("OS_REQUIRE_NVENC=1 but no NVENC device: %v", err)
 		}
 		t.Skipf("no NVENC device: %v", err)
@@ -455,15 +450,12 @@ func TestProbeNVENC(t *testing.T) {
 
 // deviceOptInOrSkip skips a test where an NVENC device exists
 // (/dev/nvidiactl) unless OS_NVENC or OS_REQUIRE_NVENC is "1"; without a
-// device it runs. The same gate as cmd/ostranscoder's nvencProbeOrSkip and
-// the NVENCOptedIn of the peer helpers: carry a change to one to all of
-// them.
+// device it runs. The same gate as cmd/ostranscoder's nvencProbeOrSkip.
 func deviceOptInOrSkip(t *testing.T) {
 	t.Helper()
 	_, err := os.Stat("/dev/nvidiactl")
-	optedIn := os.Getenv("OS_NVENC") == "1" || os.Getenv("OS_REQUIRE_NVENC") == "1"
-	if err == nil && !optedIn {
-		t.Skip(nvencOptIn)
+	if err == nil && !testpeer.NVENCOptedIn() {
+		t.Skip(testpeer.NVENCOptIn)
 	}
 }
 

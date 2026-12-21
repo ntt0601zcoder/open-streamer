@@ -24,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/clock"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/native"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
@@ -625,26 +626,19 @@ func runMainEnv(t *testing.T, args, env string) (code int, stdout, stderr string
 	return code, out.String(), errb.String()
 }
 
-// nvencOptIn is the reason an NVENC test skips where a device exists and
-// neither OS_NVENC nor OS_REQUIRE_NVENC is "1".
-const nvencOptIn = "NVENC tests are opt-in: set OS_NVENC=1 (make test-nvenc does)"
-
 // nvencGate reports whether a test that opens an NVENC session may run:
 // always without a device, and with one only when opted in.
 func nvencGate(device, optedIn bool) bool { return !device || optedIn }
 
 // nvencProbeOrSkip skips a test that opens an NVENC session where a device
 // exists (/dev/nvidiactl) unless OS_NVENC or OS_REQUIRE_NVENC is "1".
-// Without a device the test runs and finds no NVENC. This is the third
-// copy of the opt-in gate, beside testpeer.NVENCOptedIn and native's
-// nvencOrSkip: carry a change to one to all three. Importing testpeer
-// would pull this package into the untagged peer run.
+// Without a device the test runs and finds no NVENC. The same gate as
+// native's deviceOptInOrSkip.
 func nvencProbeOrSkip(t *testing.T) {
 	t.Helper()
 	_, err := os.Stat("/dev/nvidiactl")
-	optedIn := os.Getenv("OS_NVENC") == "1" || os.Getenv("OS_REQUIRE_NVENC") == "1"
-	if !nvencGate(err == nil, optedIn) {
-		t.Skip(nvencOptIn)
+	if !nvencGate(err == nil, testpeer.NVENCOptedIn()) {
+		t.Skip(testpeer.NVENCOptIn)
 	}
 }
 

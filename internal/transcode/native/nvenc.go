@@ -5,7 +5,6 @@ package native
 import (
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 
@@ -15,9 +14,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 )
 
-// codecNotSupported is what libavcodec's NVENC wrapper logs when a device
-// has no encoder of the codec.
-const codecNotSupported = "Codec not supported"
+// What libavcodec's NVENC wrapper logs in a refused open: codecNotSupported
+// for each device without an encoder of the codec, and noCapableDevice, at
+// the end, when it took none of the devices.
+const (
+	codecNotSupported = "Codec not supported"
+	noCapableDevice   = "No capable devices found"
+)
 
 // deviceCaps is what the process has learned of the GPU: per codec, the
 // most B-frames NVENC encodes, known once an open was refused for asking
@@ -116,6 +119,22 @@ func maxBFramesIn(lines []string, asked int) (m int, ok bool) {
 	return m, ok
 }
 
+// lacksCodec reports whether the lines of a refused open say that the
+// devices have no encoder of the codec, and nothing else: with several GPUs,
+// one that has none must not hide why another, which may have one, failed.
+func lacksCodec(lines []string) bool {
+	lacks := false
+	for _, l := range lines {
+		switch {
+		case strings.Contains(l, codecNotSupported):
+			lacks = true
+		case !strings.Contains(l, noCapableDevice):
+			return false
+		}
+	}
+	return lacks
+}
+
 // probeRung is the rung the NVENC probes open for codec c, probeHeight
 // high, without B-frames.
 func probeRung(c media.Codec) Rung {
@@ -141,8 +160,9 @@ func ProbeNVENC() error {
 // c's NVENC encoder at the same size, with 3 B-frames, the most a rung asks
 // for (AV1, which has none: 0), lowered as a rung's are. maxB is how many it
 // opened with, so 3 means at least 3. unsupported is true when the GPU has
-// no encoder of c: h264_nvenc opened, and c's open logged so. Any other
-// failure says nothing about the codec.
+// no encoder of c: h264_nvenc opened, and c's open logged so, for every
+// device it tried (lacksCodec). Any other failure says nothing about the
+// codec.
 func ProbeNVENCCodec(c media.Codec) (maxB int, unsupported bool, err error) {
 	if err := ProbeNVENC(); err != nil {
 		return 0, false, err
@@ -156,7 +176,7 @@ func ProbeNVENCCodec(c media.Codec) (maxB int, unsupported bool, err error) {
 		cc.Free()
 		return opened, false, nil
 	}
-	if slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, codecNotSupported) }) {
+	if lacksCodec(lines) {
 		return 0, true, fmt.Errorf("transcode: probe nvenc %s: %s: %w", codecs.Name(c), codecNotSupported, err)
 	}
 	return 0, false, fmt.Errorf("transcode: probe nvenc %s: %w", codecs.Name(c), err)

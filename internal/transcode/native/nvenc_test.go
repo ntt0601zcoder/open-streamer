@@ -275,8 +275,8 @@ func TestNVENCBFramesCapped(t *testing.T) {
 // TestProbeNVENCExitCodes: what decides the exit status of -probe nvenc
 // CODEC. The codec's encoder is tried once h264_nvenc opened, both at
 // 256×144: unsupported (exit 4) only when its failed open logged "Codec not
-// supported"; any other failure, h264_nvenc's own included, is not (exit
-// 3). A success gives the B-frames, asked at 3 (AV1: 0).
+// supported" and, of several GPUs, no other failure; any other failure,
+// h264_nvenc's own included, is not (exit 3). A success gives the B-frames, asked at 3 (AV1: 0).
 func TestProbeNVENCExitCodes(t *testing.T) {
 	failFor := func(c media.Codec, b int, lines ...string) func(opening) ([]string, error) {
 		return func(o opening) ([]string, error) {
@@ -296,6 +296,9 @@ func TestProbeNVENCExitCodes(t *testing.T) {
 		err         string // what the error starts with, "" for none
 	}{
 		{"av1 not supported", media.CodecAV1, failFor(media.CodecAV1, 0, lineNotSupported, lineNoDevice), 0, true, "transcode: probe nvenc av1: Codec not supported: "},
+		{"av1 not supported by any of two", media.CodecAV1, failFor(media.CodecAV1, 0, lineNotSupported, lineNotSupported, lineNoDevice), 0, true, "transcode: probe nvenc av1: Codec not supported: "},
+		{"av1 not supported by one, another fails", media.CodecAV1, failFor(media.CodecAV1, 0, lineNotSupported, lineNoMemory, lineNoDevice), 0, false, "transcode: probe nvenc av1: cannot open"},
+		{"av1 one fails, not supported by another", media.CodecAV1, failFor(media.CodecAV1, 0, lineNoMemory, lineNotSupported, lineNoDevice), 0, false, "transcode: probe nvenc av1: cannot open"},
 		{"av1 no device", media.CodecAV1, failFor(media.CodecAV1, 0, lineNoDevice), 0, false, "transcode: probe nvenc av1: cannot open"},
 		{"h265 size", media.CodecH265, failFor(media.CodecH265, 0, "Provided device doesn't support required NVENC features"), 0, false, "transcode: probe nvenc h265: cannot open"},
 		{"h264 fails for av1", media.CodecAV1, failFor(media.CodecH264, 0, lineNotSupported), 0, false, "transcode: probe nvenc: cannot open"},
