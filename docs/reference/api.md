@@ -384,7 +384,7 @@ The policy's document, at most 131072 bytes; unknown fields are refused. Its cod
 
 Delete one playback policy.
 
-Refused while a configured stream or a template names the policy in its own document (policy\_in\_use).
+Refused while a configured stream or a template names the policy in its own document (policy\_in\_use). An entry that the start left out of the config is not looked at for that. While the config still holds such an entry after the delete, the answer is 422 invalid\_config with its errors, and nothing is deleted.
 
 **Parameters**
 

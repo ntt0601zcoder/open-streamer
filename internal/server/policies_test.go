@@ -233,6 +233,26 @@ func TestPoliciesServedAfterStart(t *testing.T) {
 	assert.JSONEq(t, `{"policies":[]}`, res.body)
 }
 
+// A code written twice: the start keeps the first entry and skips the
+// second. A PUT of the first, unchanged, still removes the second, which
+// every other edit would be refused for.
+func TestPutPolicyRepairsSkippedRepeat(t *testing.T) {
+	s := testConfig(t, func(su *setup) {
+		su.Text = baseText() + policiesYAML("  - code: a\n    deny_ips: [10.0.0.0/8]\n", "  - code: a\n    name: second\n")
+	})
+	require.NotEmpty(t, s.ConfigStatus().LoadErrors)
+	cur, ok := s.Policy("a")
+	require.True(t, ok)
+
+	applied, stored, err := s.PutPolicy(context.Background(), cur, "")
+	require.NoError(t, err)
+	assert.Equal(t, "updated", applied)
+	assert.Equal(t, cur, stored)
+	assert.Equal(t, 1, strings.Count(s.fileText(), "code: a"))
+	assert.Contains(t, s.fileText(), "10.0.0.0/8")
+	assert.Empty(t, s.ConfigStatus().LoadErrors)
+}
+
 // Policies and Policy hand out copies: a caller that changes one changes
 // nothing in force.
 func TestPoliciesAreCopies(t *testing.T) {

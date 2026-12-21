@@ -2325,7 +2325,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Refused while a configured stream or a template names the policy in its own document (policy_in_use).",
+        "description": "Refused while a configured stream or a template names the policy in its own document (policy_in_use). An entry that the start left out of the config is not looked at for that. While the config still holds such an entry after the delete, the answer is 422 invalid_config with its errors, and nothing is deleted.",
         "parameters": [
           {
             "$ref": "#/components/parameters/code"

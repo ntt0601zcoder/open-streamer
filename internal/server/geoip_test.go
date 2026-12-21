@@ -136,6 +136,43 @@ func TestApplyGeoIPLoadsAndSwaps(t *testing.T) {
 	assert.NotContains(t, s.logs.String(), "secret-dir-123")
 }
 
+// A DB is in force only once the whole edit is: one that the streams
+// refuse keeps the old DB.
+func TestApplyGeoIPRefusedKeepsTheOldDB(t *testing.T) {
+	dir := geoDir(t)
+	a, b := filepath.Join(dir, "a.mmdb"), filepath.Join(dir, "b.mmdb")
+	writeGeo(t, a, map[string]string{"10.0.0.0/8": "VN"}, time.Now())
+	writeGeo(t, b, map[string]string{"10.0.0.0/8": "DE"}, time.Now())
+	s := testConfig(t, func(su *setup) { su.Text = geoText(a) })
+	old := s.geo.Load()
+	require.NotNil(t, old)
+
+	// A stream whose input names a mount that the config has not.
+	bad := strings.Replace(geoText(b), "streams: []\n", "streams:\n  - {name: cam, inputs: [{url: 'movies://a.mp4'}], outputs: {hls: true}}\n", 1)
+	res := s.putConfig(bad)
+	require.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+	assert.Contains(t, res.body, "no VOD mount")
+	assert.Same(t, old, s.geo.Load())
+	assert.Equal(t, a, s.geoPath)
+}
+
+// Two files of one size and one mtime are two DBs: the path is part of what
+// an apply compares.
+func TestApplyGeoIPAnotherPath(t *testing.T) {
+	dir := geoDir(t)
+	a, b := filepath.Join(dir, "a.mmdb"), filepath.Join(dir, "b.mmdb")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	writeGeo(t, a, map[string]string{"10.0.0.0/8": "VN"}, at)
+	writeGeo(t, b, map[string]string{"10.0.0.0/8": "DE"}, at)
+	s := testConfig(t, func(su *setup) { su.Text = geoText(a) })
+	require.True(t, s.geo.Load().Unchanged(b), "the files differ in size or mtime: the test proves nothing")
+
+	res := s.putConfig(geoText(b))
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	got, _ := s.countryOf("10.1.2.3")
+	assert.Equal(t, "DE", got)
+}
+
 func TestStartGeoIPUnreadable(t *testing.T) {
 	path := filepath.Join(geoDir(t), "missing.mmdb")
 	s := testConfig(t, func(su *setup) { su.Text = geoText(path) })
