@@ -29,7 +29,7 @@ This page lists the Make targets that build and test Open Streamer, the environm
 | `make docs-offline` | Builds this site in a container with no network. |
 | `make console-smoke` | The console's browser tests against a server of this checkout, in Docker. `CONSOLE_DIR` names a checkout of the console, and defaults to `../open-streamer-console`. |
 | `make console-check` | Checks the embedded console against `console.lock`, and a release lock against its release. It downloads the release. |
-| `make test-release` | The tests of the release scripts, `scripts/release/*.test.sh`. `make test` runs them too, in `internal/release`. |
+| `make test-release` | The tests of the release scripts, `scripts/release/*.test.sh`, and of the check that every library inside the bundled FFmpeg has its licence notice, `scripts/ffmpeg-notices.test.sh`. `make test` runs them too, in `internal/release`. |
 
 The targets that build rather than test are `make build`, `make openstreamer` and `make ostranscoder`, which [Build from source](build-from-source.md) describes.
 `make docs`, `make docs-gen` and `make docs-serve` build, generate and preview this site, as [Write the docs](write-docs.md) describes.

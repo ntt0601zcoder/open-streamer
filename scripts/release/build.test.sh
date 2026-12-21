@@ -76,7 +76,7 @@ stage3() {
 	cd "$T" || exit 1
 	rm -rf "${T:?}/stage"
 	s=$T/stage/linux-amd64
-	mkdir -p "$s/lib" "$s/LICENSE-ffmpeg" "$T/stage/darwin-arm64" "$T/stage/windows-amd64"
+	mkdir -p "$s/lib" "$s/LICENSE-ffmpeg" "$s/LICENSE-libraries/x264" "$T/stage/darwin-arm64" "$T/stage/windows-amd64"
 	printf '#!/bin/sh\necho openstreamer\n' >"$s/openstreamer"
 	chmod 0700 "$s/openstreamer"
 	echo licence >"$s/LICENSE"
@@ -86,6 +86,7 @@ stage3() {
 	chmod 0755 "$s/ostranscoder"
 	echo lib >"$s/lib/libx.so.1"
 	echo copying >"$s/LICENSE-ffmpeg/COPYING"
+	echo x264 >"$s/LICENSE-libraries/x264/COPYING"
 	echo dejavu >"$s/LICENSE-dejavu"
 	s=$T/stage/darwin-arm64
 	printf '#!/bin/sh\necho darwin\n' >"$s/openstreamer"
@@ -146,6 +147,9 @@ want_linux="drwxr-xr-x 0/0 2025-12-08 00:00 $L/
 -rw-r--r-- 0/0 2025-12-08 00:00 $L/LICENSE-dejavu
 drwxr-xr-x 0/0 2025-12-08 00:00 $L/LICENSE-ffmpeg/
 -rw-r--r-- 0/0 2025-12-08 00:00 $L/LICENSE-ffmpeg/COPYING
+drwxr-xr-x 0/0 2025-12-08 00:00 $L/LICENSE-libraries/
+drwxr-xr-x 0/0 2025-12-08 00:00 $L/LICENSE-libraries/x264/
+-rw-r--r-- 0/0 2025-12-08 00:00 $L/LICENSE-libraries/x264/COPYING
 drwxr-xr-x 0/0 2025-12-08 00:00 $L/lib/
 -rw-r--r-- 0/0 2025-12-08 00:00 $L/lib/libx.so.1
 -rwxr-xr-x 0/0 2025-12-08 00:00 $L/openstreamer
@@ -340,7 +344,7 @@ It embeds the console v2.0.0, whose site tarball has the sha256 \`$B64\`.
 
 One archive per platform: \`open-streamer-v2.0.1-<platform>.tar.gz\`, or \`.zip\` on Windows. Each holds one directory, \`open-streamer-v2.0.1-<platform>/\`, with \`openstreamer\` (\`openstreamer.exe\` on Windows), \`LICENSE\` and \`openstreamer.example.yaml\`.
 
-Only \`linux-amd64\` and \`linux-arm64\` carry the transcoder: \`ostranscoder\` beside \`openstreamer\`, the FFmpeg libraries it needs in \`lib/\`, their licences in \`LICENSE-ffmpeg/\`, and \`LICENSE-dejavu\`. It runs with glibc 2.39 or later and needs no setting. On every other platform a stream with renditions or thumbnails cannot run; passthrough streams can.
+Only \`linux-amd64\` and \`linux-arm64\` carry the transcoder: \`ostranscoder\` beside \`openstreamer\`, the FFmpeg libraries it needs in \`lib/\`, their licences in \`LICENSE-ffmpeg/\` and \`LICENSE-libraries/\`, and \`LICENSE-dejavu\`. It runs with glibc 2.39 or later and needs no setting. On every other platform a stream with renditions or thumbnails cannot run; passthrough streams can.
 
 The platforms: \`linux-amd64\`, \`windows-amd64\`.
 
@@ -567,11 +571,12 @@ OSTX_LINE='ostranscoder wire 3 libavcodec 62.28.103'
 bundle() {
 	rm -rf "${T:?}/bsrc"
 	b=$T/bsrc/ostranscoder-$1
-	mkdir -p "$b/lib" "$b/LICENSE-ffmpeg" "$T/bundles.keep"
+	mkdir -p "$b/lib" "$b/LICENSE-ffmpeg" "$b/LICENSE-libraries/x264" "$T/bundles.keep"
 	fake_ostx "$1" "${2-$OSTX_LINE}" >"$b/ostranscoder"
 	chmod 0755 "$b/ostranscoder"
 	echo "lib $1" >"$b/lib/libx.so.1"
 	echo "copying $1" >"$b/LICENSE-ffmpeg/COPYING"
+	echo "x264 $1" >"$b/LICENSE-libraries/x264/COPYING"
 	echo "dejavu $1" >"$b/LICENSE-dejavu"
 	tar -C "$T/bsrc" -cf "$T/bundles.keep/ostranscoder-$1.tar" "ostranscoder-$1"
 }
@@ -703,6 +708,7 @@ open-streamer-v2.0.1-darwin-arm64/openstreamer.example.yaml
 open-streamer-v2.0.1-linux-amd64/LICENSE
 open-streamer-v2.0.1-linux-amd64/LICENSE-dejavu
 open-streamer-v2.0.1-linux-amd64/LICENSE-ffmpeg/COPYING
+open-streamer-v2.0.1-linux-amd64/LICENSE-libraries/x264/COPYING
 open-streamer-v2.0.1-linux-amd64/lib/libx.so.1
 open-streamer-v2.0.1-linux-amd64/openstreamer
 open-streamer-v2.0.1-linux-amd64/openstreamer.example.yaml
@@ -710,6 +716,7 @@ open-streamer-v2.0.1-linux-amd64/ostranscoder
 open-streamer-v2.0.1-linux-arm64/LICENSE
 open-streamer-v2.0.1-linux-arm64/LICENSE-dejavu
 open-streamer-v2.0.1-linux-arm64/LICENSE-ffmpeg/COPYING
+open-streamer-v2.0.1-linux-arm64/LICENSE-libraries/x264/COPYING
 open-streamer-v2.0.1-linux-arm64/lib/libx.so.1
 open-streamer-v2.0.1-linux-arm64/openstreamer
 open-streamer-v2.0.1-linux-arm64/openstreamer.example.yaml
@@ -730,6 +737,7 @@ for a in amd64 arm64; do
 	grep -qx "# ostranscoder for $a" "$d/ostranscoder" || content=1
 	[ "$(cat "$d/lib/libx.so.1")" = "lib $a" ] || content=1
 	[ "$(cat "$d/LICENSE-ffmpeg/COPYING")" = "copying $a" ] || content=1
+	[ "$(cat "$d/LICENSE-libraries/x264/COPYING")" = "x264 $a" ] || content=1
 	[ "$(cat "$d/LICENSE-dejavu")" = "dejavu $a" ] || content=1
 done
 for d in "$x"/*/; do
@@ -1012,28 +1020,37 @@ build_dir
 run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/nosuch"
 want build-no-bundle-dir 1 '' 'release: a transcoder bundle is missing'
 
-# A bundle that is not ostranscoder-ARCH/ with its four entries.
-for row in 'no-ostx|ostranscoder' 'no-lib|lib' 'no-licence|LICENSE-ffmpeg' 'no-dejavu|LICENSE-dejavu'; do
+# A bundle that is not ostranscoder-ARCH/ with its five entries.
+for row in 'no-ostx|ostranscoder' 'no-lib|lib' 'no-licence|LICENSE-ffmpeg' 'no-libraries|LICENSE-libraries' 'no-dejavu|LICENSE-dejavu'; do
 	build_dir
 	rm -rf "${T:?}/bsrc"
-	mkdir -p "$T/bsrc/ostranscoder-arm64/lib" "$T/bsrc/ostranscoder-arm64/LICENSE-ffmpeg"
+	mkdir -p "$T/bsrc/ostranscoder-arm64/lib" "$T/bsrc/ostranscoder-arm64/LICENSE-ffmpeg" "$T/bsrc/ostranscoder-arm64/LICENSE-libraries"
 	fake_ostx arm64 "$OSTX_LINE" >"$T/bsrc/ostranscoder-arm64/ostranscoder"
 	echo x >"$T/bsrc/ostranscoder-arm64/LICENSE-dejavu"
 	rm -rf "${T:?}/bsrc/ostranscoder-arm64/${row#*|}"
 	tar -C "$T/bsrc" -cf "$T/b/ostranscoder-arm64.tar" ostranscoder-arm64
 	run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
-	want "build-bad-bundle-${row%%|*}" 1 '' 'release: ostranscoder-arm64.tar is not ostranscoder-arm64/ with ostranscoder, lib/, LICENSE-ffmpeg/ and LICENSE-dejavu'
+	want "build-bad-bundle-${row%%|*}" 1 '' 'release: ostranscoder-arm64.tar is not ostranscoder-arm64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 	check "build-bad-bundle-${row%%|*}-no-go" "$([ ! -e "$T/fakego/ran99" ] && [ ! -e "$T/out" ] && echo 0 || echo 1)" "go ran or OUT was made"
 done
+# The amd64 one too, which the release checks first.
+build_dir
+rm -rf "${T:?}/bsrc"
+mkdir -p "$T/bsrc"
+tar -C "$T/bsrc" -xf "$T/bundles.keep/ostranscoder-amd64.tar"
+rm -rf "${T:?}/bsrc/ostranscoder-amd64/LICENSE-libraries"
+tar -C "$T/bsrc" -cf "$T/b/ostranscoder-amd64.tar" ostranscoder-amd64
+run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
+want build-bad-bundle-no-libraries-amd64 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 # The amd64 tarball holding the arm64 bundle.
 build_dir
 cp "$T/bundles.keep/ostranscoder-arm64.tar" "$T/b/ostranscoder-amd64.tar"
 run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
-want build-bad-bundle-swapped 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/ and LICENSE-dejavu'
+want build-bad-bundle-swapped 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 build_dir
 echo 'not a tar' >"$T/b/ostranscoder-amd64.tar"
 run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
-want build-bad-bundle-not-tar 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/ and LICENSE-dejavu'
+want build-bad-bundle-not-tar 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 check build-bad-bundle-no-go "$([ ! -e "$T/fakego/ran99" ] && echo 0 || echo 1)" "go ran"
 tmp_clean build-bad-bundle-clean
 

@@ -14,7 +14,7 @@ make ostranscoder  # bundle cmd/ostranscoder (cgo, -tags libav) with the pinned 
 make test-transcode # go test -race -tags libav $(ARGS) in osv2-ci-peers:m4a; ARGS defaults to the cgo packages (scripts/ffmpeg-dev.sh fetches FFmpeg)
 make test-nvenc     # GPU host only: the NVENC proof (scripts/test-nvenc.sh); refuses while NVENC is in use (OS_NVENC_SHARED=1 warns); writes dist/nvenc-report/report.md. NVENC device tests are opt-in (OS_NVENC=1, which it sets): make test never opens a session
 make openstreamer # the server, pure Go, at bin/openstreamer (-config FILE; cmd/openstreamer/openstreamer.example.yaml), stamped <VERSION>-dev+<12 hex of HEAD>[.dirty] (-dev+unknown outside this checkout); only the release build stamps the bare version
-make test-release  # the release scripts' tests (scripts/release/*.test.sh); make test runs them too (internal/release)
+make test-release  # the release scripts' tests (scripts/release/*.test.sh, scripts/ffmpeg-notices.test.sh); make test runs them too (internal/release)
 make lint         # golangci-lint run ./...
 make fmt          # gofumpt if installed, else gofmt
 make tidy         # go mod tidy
