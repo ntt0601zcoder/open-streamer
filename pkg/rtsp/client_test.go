@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -692,6 +693,52 @@ func rawServer(t *testing.T, reply func(c net.Conn, r *rtsp.Request) bool) strin
 		wg.Wait()
 	})
 	return "rtsp://" + ln.Addr().String() + "/x"
+}
+
+// TestClientReportAfterServerEnd has a server send more packets than the
+// packet queue holds and close the connection, while nobody reads: the
+// receiver reports that the client then sends into the closed connection
+// fail, and must not end the session before the reader has returned every
+// packet the server sent, and its end.
+func TestClientReportAfterServerEnd(t *testing.T) {
+	const sent = 3000 // the packet queue holds 1024
+	u := rawServer(t, func(c net.Conn, r *rtsp.Request) bool {
+		head := "RTSP/1.0 200 OK\r\nCSeq: " + r.Header.Get("CSeq") + "\r\nSession: 1\r\n"
+		switch r.Method {
+		case "DESCRIBE":
+			sdp := "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\n" +
+				"a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\na=control:t0\r\n"
+			head += "Content-Type: application/sdp\r\nContent-Length: " + strconv.Itoa(len(sdp)) + "\r\n\r\n" + sdp
+		case "SETUP":
+			head += "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+		default:
+			head += "\r\n"
+		}
+		b := []byte(head)
+		if r.Method == "PLAY" {
+			for i := range sent {
+				b = append(b, '$', 0, 0, 15, 0x80, 96, byte(i>>8), byte(i), 0, 0, 0, 0, 0, 0, 0, 7, 0x41, 0x9a, 0x01)
+			}
+		}
+		_, err := c.Write(b)
+		return err == nil && r.Method != "PLAY"
+	})
+	cfg := testConfig()
+	cfg.ReportInterval = 40 * time.Millisecond
+	c := dial(t, u, cfg)
+	time.Sleep(10 * cfg.ReportInterval)
+	n := 0
+	for {
+		p, err := c.ReadPacket()
+		if err != nil {
+			require.ErrorIs(t, err, io.EOF, "after %d packets", n)
+			break
+		}
+		require.NotNil(t, p.RTP)
+		require.Equal(t, uint16(n), p.RTP.SequenceNumber)
+		n++
+	}
+	assert.Equal(t, sent, n, "every packet sent before the end")
 }
 
 func TestClientHostile(t *testing.T) {
