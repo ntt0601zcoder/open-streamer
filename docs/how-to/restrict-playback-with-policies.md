@@ -249,7 +249,7 @@ Nothing is logged about it. The reason is in three places:
 |---|---|
 | `GET /api/v1/policies/{code}/status` | `refused`: the policy's refusals by reason. |
 | [Metrics](../reference/metrics.md#play-sessions-and-tokens) | `openstreamer_policy_refused_total`, by policy and reason, and `openstreamer_play_refused_total`, by output, where the reasons of a rule are all `policy`. |
-| The event `session.refused` | Each refusal, with the stream, the output, the client's address, the policy and the reason. |
+| The event `session.refused` | A refusal, with the stream, the output, the client's address, the policy and the reason. Its rate is limited, so use the metrics to count refusals. [Events](../reference/events.md#session-events) gives the limit. |
 
 `session.refused` is opt-in, so name it. Follow it while a viewer tries again:
 

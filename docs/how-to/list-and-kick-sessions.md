@@ -147,7 +147,7 @@ A webhook target that asks for `session.ended` receives the event with the reaso
 | The output's own | The player left, a write missed its deadline, or the stream stopped, such as `hub_closed`. HTTP-TS says `closed`. |
 | `idle` | An HLS or DASH viewer asked for nothing for `sessions.idle_timeout_sec`. |
 | `kicked` | `DELETE /api/v1/sessions/<id>` ended it. |
-| `token_expired` | Its token expired. The server ends the session within 2 seconds of the expiry, and closes its connection. |
+| `token_expired` | Its token expired. The server ends the session within 2 seconds of the expiry, and closes its connection. A [playback policy's token](restrict-playback-with-policies.md) stays valid for 60 seconds past the expiry that the session shows, and the session ends after that. |
 | `auth` | The stream has `play_auth` and the session holds no token that verifies under the secret in force: `play_auth` was turned on, or `token_secret` was replaced. The session holds a token of the stream's playback policy, and the policy's `token_secret` was replaced. For a publisher: `publish_auth` was turned on for a publisher without a token, or `token_secret` was replaced. |
 | `policy` | The stream's [playback policy](restrict-playback-with-policies.md) no longer admits a viewer on HTTP-TS, RTMP, RTSP or SRT, after an edit. |
 | `closed` | A publisher ended by itself: it left, its connection broke, or a newer publisher took its place. |
