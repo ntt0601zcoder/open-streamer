@@ -108,14 +108,15 @@ func wallSpan(w window) time.Duration {
 	return hi.Sub(lo)
 }
 
-// longestSegment returns the duration of the longest listed segment, at least the target, in 90 kHz ticks: what
-// live's suggestedPresentationDelay is three of.
-func longestSegment(w window) int64 {
-	d := w.Target
+// segmentDurations are the durations of the listed segments, in 90 kHz ticks, in order: live.SuggestedDelay judges
+// the last live.DelaySegments of them, as live does its window, so that one long segment hours before the edge of a
+// rolling window does not keep the delay long.
+func segmentDurations(w window) []int64 {
+	out := make([]int64, 0, len(w.Segs))
 	for _, s := range w.Segs {
-		d = max(d, s.Dur)
+		out = append(out, s.Dur)
 	}
-	return d
+	return out
 }
 
 // rescaleDown converts 90 kHz ticks to a timescale, rounded down, so that a presentationTimeOffset taken from the
@@ -163,7 +164,7 @@ func buildMPD(w window, r Request, now time.Time, lang string) []byte {
 		m.AvailabilityStartTime, m.PublishTime = &ast, &pub
 		m.MinimumUpdatePeriod = dash.Duration(target)
 		m.TimeShiftBufferDepth = dash.Duration(ceilMS(wallSpan(w)))
-		m.SuggestedPresentationDelay = dash.Duration(3 * media.ToDuration(longestSegment(w)))
+		m.SuggestedPresentationDelay = dash.Duration(live.SuggestedDelay(w.Target, segmentDurations(w)))
 		m.UTCTiming = &dash.UTCTiming{SchemeIDURI: dash.UTCTimingDirect, Value: now.UTC().Format(time.RFC3339Nano)}
 		for _, pr := range periodRuns(w, false) {
 			p := w.Periods[pr.period]

@@ -31,7 +31,10 @@ encoders_list() {
 }
 
 required_encoders() (
-	list=$(encoders_list "$1") || exit 1
+	if ! list=$(encoders_list "$1"); then
+		echo "bundle-ostranscoder: no FFmpeg archive list for the arch '$1'" >&2
+		exit 1
+	fi
 	if [ ! -f "$2" ] || [ ! -r "$2" ]; then
 		echo "bundle-ostranscoder: $list is missing" >&2
 		exit 1
@@ -71,7 +74,10 @@ nvenc_verdict() (
 	[ "$said" != "$3" ] || exit 1
 	n=${said#ok, max b-frames }
 	case $2:$n in
-	4:?*) echo "$1: not supported by this GPU (exit 4; tests skipped)" ;;
+	4:"$said") # not "ok, …": exit 4 with an ok answer is no verdict
+		[ -n "$said" ] || exit 1
+		echo "$1: not supported by this GPU (exit 4; tests skipped)"
+		;;
 	0:"$said" | 0: | 0:*[!0-9]*) exit 1 ;;
 	0:*) echo "$1: $said" ;;
 	*) exit 1 ;;

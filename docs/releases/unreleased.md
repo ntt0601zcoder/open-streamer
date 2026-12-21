@@ -13,6 +13,8 @@ The pull request that bumps the version renames this page after the release's ta
 - **Switch inputs by hand.** An editor makes any input of a running stream the active one, and it stays pinned until it fails. The switch keeps the transcoder and the players. [Switch inputs by hand](../how-to/switch-inputs-by-hand.md) shows how.
 - **Live statistics for every stream.** The status shows what each input delivers and loses, the bitrate, picture and frame rate of each track, and how each rendition keeps up. [Read stream statistics](../how-to/read-stream-statistics.md) explains the numbers.
 - **Playback policies.** A named policy admits viewers by address, country, user agent, website or token, on every output. An edit of it reaches the viewers within about a second and restarts nothing. [Restrict playback with policies](../how-to/restrict-playback-with-policies.md) writes one.
+- **H.265 and AV1 renditions.** A rendition encodes H.264, H.265 or AV1, in software or on an NVIDIA card, and goes out on every output that carries its codec. [Encode H.265 and AV1](../how-to/transcode.md#encode-h.265-and-av1) writes a ladder.
+- **Renditions made to measure.** Each rendition takes its own width, resize mode, framerate, profile and level, and a ladder takes a keyframe interval and a deinterlacer. [Transcode](../how-to/transcode.md) sets them.
 
 ## Changes
 
@@ -39,31 +41,48 @@ The pull request that bumps the version renames this page after the release's ta
 - [`GET /api/v1/policies/{code}/status`](../reference/api.md#get-api-v1-policies-code-status) lists the streams (configured and runtime) and the templates that use a policy, and its refusals by reason. The play gate takes the user agent from HTTP's `User-Agent` header, RTSP's `User-Agent` request header and RTMP's connect `flashVer`, and the Referer from HTTP only; neither is logged or kept.
 - The opt-in event [`session.refused`](../reference/events.md#session-events) reports each refused play request, rate-limited apart from the other session events. The new `openstreamer_sessions_refused_events_suppressed_total` counts the ones its limit left out.
 
-#### Renditions
+#### Transcoding
 
+- A rendition's [`codec`](../reference/config.md#streams.transcode.renditions.codec) is `h264`, the default, `h265` or `av1`. Its software encoder is libx264, libx265 or SVT-AV1, which the new values `x265` and `svtav1` of `encoder` name, and `nvenc` encodes each codec on an NVIDIA card that has its encoder. See [Encoders](../concepts/transcoding.md#encoders).
+- A rendition takes a [`profile`](../reference/config.md#streams.transcode.renditions.profile) and a [`level`](../reference/config.md#streams.transcode.renditions.level) of its codec. `main10` encodes H.265 with 10 bits for each sample, and `baseline` H.264 without B-frames.
 - A rendition takes a `width`, alone or with a `height`. With both, `resize_mode` pads, crops, stretches or fits the source's picture, by the aspect ratio a screen shows. See [Shape and rate](../concepts/transcoding.md#shape-and-rate).
 - A rendition takes a `framerate`: a rate below the source's drops pictures evenly, and no picture is ever duplicated. See [Lower the framerate](../how-to/transcode.md#lower-the-framerate).
-- `transcode.video.keyframe_interval_sec` gives every rendition of a ladder a keyframe at the same times, every 1 to 10 seconds, whatever the source's keyframes and the renditions' framerates. See [Keyframes and alignment](../concepts/transcoding.md#keyframes-and-alignment).
-- The keys of a rendition `codec`, `width`, `resize_mode`, `framerate`, `profile` and `level`, the encoders `x265` and `svtav1`, and the block `transcode.video` with `deinterlace` and `keyframe_interval_sec`, which a stream inherits from its template as the other units. A ladder that sends AV1 to an output that cannot carry it is refused with a 422 that names the output. See [`streams.transcode.renditions.codec`](../reference/config.md#streams.transcode.renditions.codec) and the entries after it.
+- The new block `transcode.video` holds the settings of every rendition's video. A stream inherits it from its template as the other units.
+  - `keyframe_interval_sec` gives every rendition of a ladder a keyframe at the same times, every 1 to 10 seconds, whatever the source's keyframes and the renditions' framerates. See [Keyframes and alignment](../concepts/transcoding.md#keyframes-and-alignment).
+  - `deinterlace` deinterlaces an interlaced source once, before every rendition, with FFmpeg's bwdif filter: `auto` the pictures that the source marks as interlaced, `tff` or `bff` every picture. The framerate stays the source's. See [Deinterlacing](../concepts/transcoding.md#deinterlacing).
+- An `nvenc` rendition of any codec falls back to that codec's software encoder when the card cannot open it. A card that encodes fewer B-frames than a rendition asks for keeps the rendition, with the most it encodes, and counts it in the stream status's `transcoder.bframes_capped` and in the metric [`openstreamer_transcoder_bframes_capped_total`](../reference/metrics.md#the-transcoder). See [NVENC and its fallback](../concepts/transcoding.md#nvenc-and-its-fallback).
+- [`ostranscoder -probe nvenc CODEC`](../reference/cli.md#ostranscoder) says whether the card encodes `h264`, `h265` or `av1`, and with how many B-frames, and `ostranscoder -probe encoders` lists the encoders that the transcoder has.
 - The server asks its transcoder at start which encoders it has, and refuses a rendition whose software encoder is missing, in place of a transcoder that fails at every start. See [the transcoder's process](../concepts/transcoding.md#the-process).
+- The stream status gives the RFC 6381 codecs of each track, in `tracks[].codecs`, and of each rendition, in `renditions[].codecs`, as the `CODECS` of the HLS master does: a page can ask `MediaSource.isTypeSupported` whether its browser plays a rendition.
+
+#### Outputs
+
+- H.265 and AV1 renditions go out on every output that can carry them: HLS's fragmented MP4 form and DASH as `hvc1` and `av01`, the recordings, and RTMP over Enhanced RTMP, which now carries AV1 too. HLS's MPEG-TS form leaves the AV1 renditions out, and a ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused with a 422 that names the output. See [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs).
+- The playlists of every encoded rendition carry `EXT-X-INDEPENDENT-SEGMENTS`, those of H.265 and AV1 included, since the encoders start every segment with a picture that needs no other. Before, only H.264 had it.
+- A stream that copies an AV1 rendition of another stream makes its thumbnails from the AV1 pictures, with libdav1d.
 
 ### Changed
 
 - [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password).
+- The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
+- An MPEG-TS output, HLS's MPEG-TS form, HTTP-TS or SRT, leaves out a track whose codec MPEG-TS cannot carry, and goes on with the others. It failed before. An RTSP session leaves such a track out of its SDP in the same way. Only an AV1 track that a stream copies from another one reaches them, and each session of HTTP-TS, SRT or RTSP logs it once.
 
 ### Fixed
 
-- The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. DVR's rolling DASH suggests the same delay. Streams with 2 second segments keep their manifest.
+- The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. The delay is now at most what the manifest lists. DVR's rolling DASH suggests the same delay, judged on its last six segments. Streams with 2 second segments keep their manifest.
 - A stream goes back by itself to an input above the active one that is a looping file of a VOD mount, even one shorter than 10 seconds. Since v2.0.0 each loop of the file started the 10 seconds of the fail-back again, so such a stream stayed on its backup. While it waits, the file is now read at its own pace: it was read as fast as the disk served it, and its `input_stats` showed many times its bitrate. See [the fail-back](../concepts/streams-and-failover.md#the-fail-back).
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 
 ## Upgrade guide
 
-Most installations have nothing to do: a config file of v2.0.0 behaves as before, unless a rendition in it has one of the values that the first two points name.
+Install the server and `ostranscoder` of the same release. Most installations have nothing more to do: a config file of v2.0.0 behaves as before, apart from the renditions that the second to the fourth points name.
 
+- The wire protocol of the transcoder is at version 4. A server of this release does not run the `ostranscoder` of v2.0.0, nor the other way round: each stream that encodes or makes thumbnails fails with a version error until both come from the same release.
 - The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know. Such a rendition was accepted before, and its transcoder failed at every start. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.
 - The server also refuses a rendition whose `b_frames` is not from -1 to 3, or whose `max_bitrate_kbps` is below 0, and names the key. The start accepted such a stream from the config file before, and left it stopped.
+- An `nvenc` rendition on a card that encodes fewer B-frames than the rendition asks for is now encoded with fewer, stays on the card, and counts in `transcoder.bframes_capped`. It fell back to libx264 before. Set `b_frames: -1` to ask for none.
+- A ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused, since none of them can carry it.
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.

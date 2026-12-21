@@ -30,7 +30,11 @@ func shapeSpec(input string, rungs ...spec.Rendition) spec.Stream {
 
 // TestRenditionShapeModes puts a 4:3 source of 320x240 into 640x360 in each
 // resize mode, and reads every rendition from every output: the size is the
-// mode's and the pixels are square, the same on each of them.
+// mode's and the pixels are square, the same on each of them. pad, crop and
+// stretch give the same size; what each does to the picture (the bars, the
+// cut, the stretch) is checked on decoded pictures by the transcoder's tests
+// (TestShapePictures in internal/transcode/native) and on the mapping by
+// internal/stream's TestLadderOfV4.
 func TestRenditionShapeModes(t *testing.T) {
 	t.Parallel()
 	bin := testpeer.OSTranscoder(t)

@@ -64,6 +64,26 @@ The pictures that stay keep their times, and the audio is not touched, so the tw
 A rate above the source's encodes at the source's rate. The transcoder never duplicates a picture: a duplicate costs bits, shows nothing new, and no player needs renditions of equal rates.
 The server cannot refuse such a rate in the config, since it learns the source's rate only from its pictures.
 
+## Deinterlacing
+
+Some sources, such as broadcast and older cameras, are interlaced: each picture weaves two half pictures, its fields, taken a moment apart.
+A screen that shows such a picture whole shows combs on everything that moves.
+[`transcode.video.deinterlace`](../reference/config.md#streams.transcode.video.deinterlace) turns the fields back into whole pictures.
+
+The transcoder deinterlaces once, on the decoded picture, before the thumbnail, the watermark and every rendition, so every encoded rendition gets the same pictures.
+It uses FFmpeg's bwdif filter, on the processor: the source is decoded there, so a filter on the card would only add two copies of each picture.
+Each picture gives one picture, so the framerate stays the source's: a source of 25 interlaced pictures a second gives 25 whole ones.
+
+| Value | What the transcoder does |
+|---|---|
+| `auto` | It deinterlaces each picture that the source marks as interlaced, in the order of fields the picture gives, and leaves the other pictures as they are. |
+| `tff` | It deinterlaces every picture, top field first. |
+| `bff` | It deinterlaces every picture, bottom field first. |
+| `progressive`, or no value | It deinterlaces nothing. |
+
+`auto` suits most sources. `tff` and `bff` are for a source that does not mark its interlaced pictures, or marks them wrongly.
+A rendition that copies is not deinterlaced, since its pictures are never decoded.
+
 ## The process
 
 The transcoder runs as its own process, `ostranscoder`, one for each stream that encodes.
@@ -193,7 +213,60 @@ A stream that does not encode runs a process of its own for them, which decodes 
 
 ## Encoders
 
-Each rendition names its encoder: the software encoder of its codec by default, or an NVIDIA card's NVENC.
-A rendition that cannot open NVENC for its codec falls back to that software encoder, unless it sets `no_fallback`.
-One that asks the card for more B-frames than it encodes stays on NVENC, with the most the card does.
-[Transcode](../how-to/transcode.md#encode-on-an-nvidia-card) explains the fallback, and [Metrics](../reference/metrics.md#the-transcoder) lists the counters of the transcoder.
+Each rendition has a codec, and an encoder of that codec: the software encoder by default, or an NVIDIA card's NVENC.
+
+| `codec` | Software encoder | NVENC encoder | Profiles, the default first | Levels |
+|---|---|---|---|---|
+| `h264`, the default | `x264`, libx264 | `h264_nvenc` | `high`, `main`, `baseline` | `3.0` to `5.2` |
+| `h265` | `x265`, libx265 | `hevc_nvenc` | `main`, `main10` | `3.0` to `6.2` |
+| `av1` | `svtav1`, SVT-AV1 | `av1_nvenc` | `main` | None: the encoder chooses. |
+
+A `main10` rendition carries 10 bits for each sample, every other one 8.
+A level is a promise to the player, written in the stream: the encoder never lowers a size, a framerate or a bitrate to keep it.
+`baseline` and AV1 have no B-frames.
+[The config reference](../reference/config.md#streams.transcode.renditions.profile) lists every value, and the presets of each encoder.
+
+### Options that the encoders check
+
+The transcoder hands each encoder the options of its rendition, and checks that the encoder took them all.
+An option that an encoder does not take fails the encoder's opening, as a refused NVENC does, in place of a rendition encoded without it.
+The libraries report such an option in different ways: libx264 and NVENC leave it unused, SVT-AV1 fails, and libx265 only prints a warning, which the transcoder reads.
+Since the server checks every value when the config is written, such a failure points at a fault of the server or of the encoder library. Its details go to the server's log, never to an answer of the API.
+
+### NVENC and its fallback
+
+What a card encodes depends on the card.
+The transcoder learns it when it opens the encoder, and the server asks it once of a binary, at start, with `ostranscoder -probe encoders`: that list says which encoders are built in, not which a card opens.
+`ostranscoder -probe nvenc h265`, for one codec, opens the card's encoder, and says whether it opened and with how many B-frames. [Transcode](../how-to/transcode.md#encode-on-an-nvidia-card) runs it.
+
+- A rendition that cannot open NVENC for its codec falls back to that codec's software encoder, with its default preset. It counts in `encoder_fallbacks` of the stream's status. Each rendition falls back on its own, so on a card without AV1, an AV1 rendition goes to SVT-AV1 while the H.264 ones stay on the card.
+- With `no_fallback`, the whole ladder stops instead, and the server starts it again after a wait. It counts in `encoder_refusals`.
+- A card may encode a codec with fewer B-frames than a rendition asks for. The rendition then stays on the card, with the most B-frames the card encodes, and counts in `bframes_capped`. The transcoder learns that most once for each codec, and logs it once. Falling back for that would move every such rendition to the processor for no gain in what a player sees.
+
+[Metrics](../reference/metrics.md#the-transcoder) lists the counters of the transcoder.
+
+## Codecs and outputs
+
+An output carries a codec only when its format and its players do. For the three codecs of a rendition:
+
+| Output | H.264 | H.265 | AV1 |
+|---|---|---|---|
+| HLS, fragmented MP4 (`cmaf/`) | Yes | Yes, as `hvc1` | Yes, as `av01` |
+| HLS, MPEG-TS (`hls/`) | Yes | Yes, but Safari and hls.js do not play it | No: the rendition is left out |
+| DASH | Yes | Yes, as `hvc1` | Yes, as `av01` |
+| Recordings | Yes | Yes | Yes |
+| HTTP-TS, SRT | Yes | Yes | No |
+| RTMP, and its push | Yes | Yes, over Enhanced RTMP | Yes, over Enhanced RTMP |
+| RTSP | Yes | Yes | No |
+
+AV1 has no place in MPEG-TS: a way to carry it is drafted, but no common player, ffmpeg 6.1 or VLC 3 among them, reads it. Nor does the server send AV1 over RTP, which RTSP needs, and ffmpeg before 7.1 and VLC 3 could not read it.
+
+One rule covers every output:
+
+- When the server knows the codec as the stream is written, which it does for every encoded rendition, it refuses an output that cannot carry the codec in any of its forms. The answer is a 422 that names the output and the codec, so no player meets a broken stream.
+- One switch, `hls`, turns on two forms, and only its MPEG-TS form cannot carry AV1. Refusing the switch would keep AV1 out of HLS altogether, so the MPEG-TS form leaves the AV1 renditions out instead, and `cmaf/` lists them.
+- A codec that shows only while the stream runs, such as that of an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. An output then leaves out the track it cannot carry, and each session of HTTP-TS, SRT or RTSP logs one warning that names the output and the codec.
+
+For H.265, a player of Apple's needs the `hvc1` form of fragmented MP4, so Safari plays an H.265 rendition from `cmaf/` only.
+The playlists of every encoded rendition say that each segment starts on a picture that needs no other, `EXT-X-INDEPENDENT-SEGMENTS`, since the encoders start each group of pictures with one.
+[Outputs](../reference/outputs.md#the-codecs-each-output-carries) gives the addresses, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) the players.

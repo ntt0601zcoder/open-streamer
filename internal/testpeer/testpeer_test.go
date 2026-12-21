@@ -472,6 +472,52 @@ func TestNVENCCodecExit4Skips(t *testing.T) {
 	assert.NoFileExists(t, marker, "the probe ran")
 }
 
+// TestNVENCWithout: opted in, NVENCWithout returns when -probe nvenc CODEC
+// exits 4, also with OS_REQUIRE_NVENC=1, and skips with SkipGPUEncodes's
+// reason when it exits 0; any other failure skips or fails as for
+// NVENCCodec, and without the opt-in the probe never runs.
+func TestNVENCWithout(t *testing.T) {
+	fake := func(body string) string {
+		return fakeTranscoder(t, `[ "$*" = "-probe nvenc av1" ] || exit 2; `+body)
+	}
+	for _, tt := range []struct {
+		name, bin, require string
+		skip, fail         string // what the message starts with; both "" to go on
+	}{
+		{"exit 4", fake(`echo 'nvenc av1: Codec not supported'; exit 4`), "", "", ""},
+		{"exit 4 required", fake(`echo 'nvenc av1: Codec not supported'; exit 4`), "1", "", ""},
+		{"exit 4 without a word", fake(`exit 4`), "1", "", ""},
+		{"the GPU has it", fake(`echo 'nvenc av1: ok, max b-frames 0'`), "1", "this GPU encodes av1 on NVENC: the test is of a GPU that does not", ""},
+		{"exit 3", fake(`echo 'nvenc av1: no device'; exit 3`), "", "no NVENC device for av1: nvenc av1: no device", ""},
+		{"exit 3 required", fake(`echo 'nvenc av1: no device'; exit 3`), "1", "", "no NVENC device for av1: nvenc av1: no device (OS_REQUIRE_NVENC=1)"},
+		{"no verdict", fake(`echo 'nvenc: ok'`), "", "", "ostranscoder -probe nvenc av1 printed no max b-frames"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvNVENC, "1")
+			t.Setenv(EnvRequireNVENC, tt.require)
+			t.Setenv(EnvRequire, "1") // OS_REQUIRE_PEERS has no say
+			rec := &recorder{TB: t}
+			NVENCWithout(rec, tt.bin, "av1")
+			assert.Equal(t, tt.skip != "", rec.skipped, "skipped: %s", rec.skipMsg)
+			assert.Equal(t, tt.fail != "", rec.failed, "failed: %s", rec.failMsg)
+			assert.True(t, strings.HasPrefix(rec.skipMsg, tt.skip), "skip %q", rec.skipMsg)
+			assert.True(t, strings.HasPrefix(rec.failMsg, tt.fail), "fail %q", rec.failMsg)
+		})
+	}
+
+	marker := filepath.Join(t.TempDir(), "probed")
+	t.Setenv(EnvNVENC, "")
+	t.Setenv(EnvRequireNVENC, "")
+	rec := &recorder{TB: t}
+	NVENCWithout(rec, fakeTranscoder(t, `touch '`+marker+`'; exit 4`), "av1")
+	assert.Equal(t, NVENCOptIn, rec.skipMsg)
+	assert.NoFileExists(t, marker, "the probe ran")
+
+	rec = &recorder{TB: t}
+	SkipGPUEncodes(rec, "h265", "B-frames")
+	assert.Equal(t, "this GPU encodes h265 B-frames on NVENC: the test is of a GPU that does not", rec.skipMsg)
+}
+
 func TestProbeReason(t *testing.T) {
 	err := errors.New("exit status 3")
 	for _, tt := range []struct{ out, want string }{
