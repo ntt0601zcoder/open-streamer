@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"runtime"
 	"strconv"
@@ -18,7 +20,9 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
 // sampleOver samples s at t0, waits until the source hub has been written
@@ -282,6 +286,110 @@ func TestTrackOf(t *testing.T) {
 	assert.Equal(t, Track{Track: 1, Kind: "audio", Codec: "aac", BitrateKbps: 127, Channels: 2, SampleRate: 48000}, audio)
 	none := trackOf(hub.TrackConfig{Track: 2, Kind: media.KindVideo})
 	assert.Equal(t, Track{Track: 2, Kind: "video", Codec: "unknown"}, none)
+}
+
+// The fixture's codecs strings: H.264 Main 1.3 and AAC-LC.
+const (
+	videoCodecs = "avc1.4D400D"
+	audioCodecs = "mp4a.40.2"
+)
+
+func TestStatusCodecs(t *testing.T) {
+	r := newRig(t)
+	fakeChild(t, &r.env)
+	s := r.start(copyLadder())
+	waitRunning(t, s)
+	require.Eventually(t, func() bool {
+		st := s.Status()
+		return len(st.Tracks) == 2 && len(st.Renditions) == 2 &&
+			len(st.Renditions[0].Tracks) == 2 && len(st.Renditions[1].Tracks) == 2
+	}, waitFor, time.Millisecond)
+
+	want := map[string]string{"video": videoCodecs, "audio": audioCodecs}
+	st := s.Status()
+	for _, tr := range st.Tracks {
+		assert.Equal(t, want[tr.Kind], tr.Codecs, "source %s", tr.Kind)
+	}
+	for _, rd := range st.Renditions {
+		assert.Equal(t, videoCodecs+","+audioCodecs, rd.Codecs, rd.Name)
+		for _, tr := range rd.Tracks {
+			assert.Equal(t, want[tr.Kind], tr.Codecs, "%s %s", rd.Name, tr.Kind)
+		}
+	}
+	body, err := json.Marshal(st)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"codecs":"`+videoCodecs+`"`)
+	assert.Contains(t, string(body), `"codecs":"`+videoCodecs+","+audioCodecs+`"`)
+
+	// Without a config there is no string, and no key.
+	body, err = json.Marshal(trackOf(hub.TrackConfig{Track: 0, Kind: media.KindVideo}))
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "codecs")
+	h := hub.New(hub.Options{})
+	t.Cleanup(h.Close)
+	body, err = json.Marshal(renditionsOf(&generation{rungs: []rung{{label: "hd", served: "cam_hd", hub: h}}}, 1))
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "codecs")
+}
+
+func TestCodecsOf(t *testing.T) {
+	v := func(track int, c string) hub.TrackConfig {
+		return hub.TrackConfig{Track: track, Kind: media.KindVideo, Codecs: c}
+	}
+	a := func(track int, c string) hub.TrackConfig {
+		return hub.TrackConfig{Track: track, Kind: media.KindAudio, Codecs: c}
+	}
+	for _, tc := range []struct {
+		name string
+		in   []hub.TrackConfig
+		want string
+	}{
+		{"no track", nil, ""},
+		{"video and audio", []hub.TrackConfig{v(0, "av01.0.08M.08"), a(1, "mp4a.40.2")}, "av01.0.08M.08,mp4a.40.2"},
+		{"the audio track first", []hub.TrackConfig{a(0, "mp4a.40.2"), v(1, "hvc1.1.6.L93.B0")}, "hvc1.1.6.L93.B0,mp4a.40.2"},
+		{"the lowest of each kind", []hub.TrackConfig{v(0, "avc1.64001F"), v(1, "avc1.4D400D"), a(2, "mp4a.40.2"), a(3, "mp4a.40.5")}, "avc1.64001F,mp4a.40.2"},
+		{"video only", []hub.TrackConfig{v(0, "avc1.64001F")}, "avc1.64001F"},
+		{"audio only", []hub.TrackConfig{a(1, "mp4a.40.2")}, "mp4a.40.2"},
+		{"a video without a string", []hub.TrackConfig{v(0, ""), a(1, "mp4a.40.2")}, ""},
+		{"an audio without a string", []hub.TrackConfig{v(0, "avc1.64001F"), a(1, "")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, codecsOf(tc.in)) })
+	}
+}
+
+// Review Focus 15: a rendition's codecs are its variant's CODECS in the
+// CMAF master of the same running stream.
+func TestStatusCodecsMatchMaster(t *testing.T) {
+	r := newRig(t)
+	fakeChild(t, &r.env)
+	// At most 200 frames a second, under 3 times real time: a segment is
+	// listed once its media time has passed, and at the script's 2 ms a
+	// frame, near 7 times, a fast host evicts each one before that.
+	r.sc.set(func(s *script) { s.delay = 5 * time.Millisecond })
+	s := r.start(copyLadder())
+	waitRunning(t, s)
+	srv := live.Handler(func(name string) (*live.Packager, bool) {
+		p, ok := s.View().Packs[name]
+		return p, ok
+	})
+	var m hls.MultivariantPlaylist
+	require.Eventually(t, func() bool {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/live/cam/cmaf/master.m3u8", nil))
+		if rec.Code != http.StatusOK {
+			return false
+		}
+		var err error
+		m, err = hls.ParseMultivariant(rec.Body.Bytes())
+		return err == nil && len(m.Variants) == 2
+	}, waitFor, 5*time.Millisecond, "no master with both renditions")
+
+	st := s.Status()
+	require.Len(t, st.Renditions, 2)
+	for i, rd := range st.Renditions { // the master's variants are in rendition order
+		assert.NotEmpty(t, rd.Codecs, rd.Name)
+		assert.Equal(t, m.Variants[i].Codecs, rd.Codecs, rd.Name)
+	}
 }
 
 func TestStatusStoppedInputStats(t *testing.T) {

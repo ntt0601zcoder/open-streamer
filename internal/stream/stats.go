@@ -2,7 +2,9 @@ package stream
 
 import (
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
@@ -49,6 +51,7 @@ type Rendition struct {
 	FPS               float64  `json:"fps,omitempty"`                 // of its video track, once measured
 	Speed             *float64 `json:"speed"`                         // media seconds per wall second; nil until known
 	Restarts          uint64   `json:"restarts"`                      // respawns of the stream's one transcoder child
+	Codecs            string   `json:"codecs,omitempty"`              // RFC 6381, video then audio, as the HLS master's CODECS (codecsOf)
 	Tracks            []Track  `json:"tracks"`
 }
 
@@ -112,7 +115,7 @@ func inputStatsOf(in pipeline.InputStat, i int) InputStat {
 // trackOf converts one live track of a hub: its rate always, the picture
 // and frame rate of video, the sampling of audio.
 func trackOf(tc hub.TrackConfig) Track {
-	t := Track{Track: tc.Track, Kind: kindName(tc.Kind), Codec: "unknown", BitrateKbps: kbps(tc.BitrateKbps)}
+	t := Track{Track: tc.Track, Kind: kindName(tc.Kind), Codec: "unknown", Codecs: tc.Codecs, BitrateKbps: kbps(tc.BitrateKbps)}
 	if tc.Config != nil {
 		t.Codec = tc.Config.Codec.String()
 	}
@@ -140,6 +143,25 @@ func tracksOf(h *hub.Hub) []Track {
 	return out
 }
 
+// codecsOf joins the codecs strings of a rung's tracks, given in track
+// order, as the CMAF master playlist does for its variant: the lowest video
+// track's, then the lowest audio track's. It is "" while either is unknown:
+// a string that left one out would claim a player needs less than it does.
+func codecsOf(tcs []hub.TrackConfig) string {
+	var out []string
+	for _, kind := range []media.Kind{media.KindVideo, media.KindAudio} {
+		i := slices.IndexFunc(tcs, func(tc hub.TrackConfig) bool { return tc.Kind == kind })
+		if i < 0 {
+			continue
+		}
+		if tcs[i].Codecs == "" {
+			return ""
+		}
+		out = append(out, tcs[i].Codecs)
+	}
+	return strings.Join(out, ",")
+}
+
 // renditionsOf returns the rungs of g, in its ladder's order, nil without
 // a ladder. spawns is the transcoder's: one child encodes every rung, so
 // each rung shows its respawns.
@@ -152,6 +174,7 @@ func renditionsOf(g *generation, spawns uint64) []Rendition {
 	for i, r := range g.rungs {
 		rd := Rendition{Name: r.served, Label: r.label, TargetBitrateKbps: r.target, Restarts: restarts}
 		tcs := r.hub.TrackConfigs()
+		rd.Codecs = codecsOf(tcs)
 		rd.Tracks = make([]Track, 0, len(tcs))
 		bits, fpsSeen := 0.0, false
 		for _, tc := range tcs {
