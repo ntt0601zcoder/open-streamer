@@ -56,13 +56,15 @@ func replaceWith(t *testing.T, name, path string) {
 	require.NoError(t, os.Rename(tmp, path))
 }
 
-// readPass reads r's frames up to the ErrDiscontinuity that ends the pass; any other error fails the test.
+// readPass reads r's frames up to the ErrLoop that ends the pass; any other error, another ErrDiscontinuity
+// included, fails the test.
 func readPass(t *testing.T, r Reader) []Frame {
 	t.Helper()
 	var out []Frame
 	for {
 		f, err := r.Read()
 		if errors.Is(err, ErrDiscontinuity) {
+			require.ErrorIs(t, err, ErrLoop, "a pass ends with a loop")
 			return out
 		}
 		require.NoError(t, err)

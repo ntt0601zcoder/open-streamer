@@ -93,6 +93,9 @@ While a backup is active, the pipeline keeps trying each input above it.
 An input above the active one takes over once it has read for 10 seconds with no stall, at its next video keyframe.
 So the stream goes back to its first input by itself.
 
+An input that waits to take over is read at its own pace, as it would be if it were active.
+A file of a VOD mount plays no faster than real time, and each of its loops counts toward the 10 seconds: a loop is not a stall, so a file shorter than 10 seconds takes over too.
+
 ### The manual switch
 
 An editor can make any input the active one, over the API.

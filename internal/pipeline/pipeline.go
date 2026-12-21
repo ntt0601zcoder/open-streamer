@@ -34,6 +34,9 @@ const (
 	liveMaxDrift         = 2 * time.Second        // Clock MaxDrift for live inputs
 	writeRun             = 64                     // the most frames the writer hands a live hub as one step
 	maxProbeBytes        = 32 << 20               // a probe drops its held frames over this, until its next key
+	// paceSlack bounds how far from now a paced probe's frame may be due,
+	// ahead or behind, before its pace is anchored again (paceProbe).
+	paceSlack = 2 * time.Second
 )
 
 var (
@@ -118,7 +121,7 @@ type Event struct {
 	// flag follows the input when SetInputs moves it to another index. It
 	// marks the reopening of an input that ends with io.EOF; a looping VOD
 	// input never does, as its reader reports each loop as a
-	// discontinuity.
+	// discontinuity (ingest.ErrLoop).
 	AfterEOF bool
 	Err      error
 }
@@ -344,13 +347,15 @@ func (p *Pipeline) Stats() Stats {
 //
 // While an input is active, every input above it is probed for fail-back: a
 // pull input reopens after its backoff, a passive one keeps listening, and
-// Run takes each probe's frames as they come. Probes read freely and are not
-// paced: a paced input, such as a file, is read as fast as it reads during
-// its hold. A probe's hold runs from its first frame and restarts after a
-// gap over its stall limit or a timeline break; a pull probe also fails by
-// its start and stall limits, and its next attempt starts a new hold. The
-// hold and a probe's stall limit run on Run's clock, at the frames Run takes,
-// so a long paced flush on the active input can only delay a fail-back. Once a probe has read for FailbackHold, it
+// Run takes each probe's frames as they come. A probe whose reader is paced
+// (Spec.Pace), such as a file, is read at the pace of its timestamps, as it
+// would be active, and never faster (paceProbe); the others read freely. A
+// probe's hold runs from its first frame and restarts after a gap over its
+// stall limit or a timeline break, but not at a loop of a file
+// (ingest.ErrLoop), which is no failure; a pull probe also fails by its start
+// and stall limits, and its next attempt starts a new hold. The hold and a
+// probe's stall limit run on Run's clock, at the frames Run takes, so a long
+// paced flush on the active input can only delay a fail-back. Once a probe has read for FailbackHold, it
 // becomes active at its next video key (any frame when it maps no video),
 // unless a higher-priority probe is eligible too: the active input's held
 // frames are flushed, it is closed (a passive one keeps listening), and the
@@ -519,6 +524,7 @@ func (p *Pipeline) arm() {
 		switch {
 		case in.a != nil:
 			consider(in.a.deadline)
+			consider(in.a.readAt)
 		case (in.passive || p.reopens(i)) && !in.retryAt.IsZero():
 			consider(in.retryAt)
 		}
@@ -542,7 +548,8 @@ func (p *Pipeline) arm() {
 }
 
 // expire handles the deadlines that are due: the end of the layout wait,
-// the pin's switch deadline, then the start and stall limits.
+// the pin's switch deadline, the next Read of each paced probe, then the
+// start and stall limits.
 func (p *Pipeline) expire(ctx context.Context) error {
 	now := p.now()
 	if len(p.waiting) > 0 && !now.Before(p.layoutAt) {
@@ -553,6 +560,12 @@ func (p *Pipeline) expire(ctx context.Context) error {
 	}
 	if err := p.expirePin(ctx, now); err != nil {
 		return err
+	}
+	for _, in := range p.inputs {
+		if a := in.a; a != nil && !a.readAt.IsZero() && !now.Before(a.readAt) {
+			a.readAt = time.Time{}
+			a.next()
+		}
 	}
 	for _, in := range p.inputs {
 		a := in.a
@@ -674,7 +687,8 @@ type item struct {
 // attempt is one open of one input and its goroutine, which opens the input,
 // then reads one item per request so that reads stay in step with Run. Run
 // requests the next read of an input that is not active as soon as it takes
-// a frame, so probes and background listeners read freely.
+// a frame, so probes and background listeners read freely, except a paced
+// probe, whose next read waits until its frame is due (paceProbe).
 type attempt struct {
 	in     int
 	req    chan struct{} // capacity 1: Run asks for the next Read
@@ -698,6 +712,14 @@ type attempt struct {
 	last     time.Time     // the last mapped frame; zero before the first
 	held     []heldFrame   // the frames from the latest key
 	heldSize int           // bytes of held
+
+	// The pace of a probe whose reader is paced (paceProbe).
+	readAt   time.Time     // when Run asks for its next Read; zero when none waits
+	paceWall time.Time     // the wall time of paceDTS; zero before the first frame and after a break
+	paceDTS  int64         // the DTS the pace is anchored at
+	paceHi   int64         // the largest DTS since the anchor
+	paceDue  time.Time     // when the latest frame is due; zero before the first
+	paceStep time.Duration // the latest rise of paceHi, at most paceSlack: about a frame's duration
 }
 
 // heldFrame is a frame a probe holds, with its layout track.
@@ -875,7 +897,14 @@ func (p *Pipeline) handle(ctx context.Context, it item) error {
 		return p.frame(ctx, a, it.f)
 	case errors.Is(it.err, ingest.ErrDiscontinuity):
 		a.tracks = nil // a remapped slot may change kind
-		a.resetProbe() // a probe's hold and held frames do not span a break
+		if errors.Is(it.err, ingest.ErrLoop) {
+			// A loop of a file is no failure: a probe's hold goes on, and
+			// only its held frames, which do not span a break, go.
+			a.held, a.heldSize = nil, 0
+		} else {
+			a.resetProbe() // a probe's hold and held frames do not span a break
+		}
+		a.paceWall = time.Time{} // the timestamps start again
 		if a == p.act {
 			wrote, err := p.breakClock(ctx, false)
 			if err != nil {
@@ -1005,6 +1034,7 @@ func (p *Pipeline) activate(a *attempt, reason SwitchReason) {
 	p.act = a
 	p.search = false
 	a.resetProbe()
+	a.readAt, a.paceWall, a.paceDue = time.Time{}, time.Time{}, time.Time{} // the writer paces the active input
 	for i, in := range p.inputs {
 		o := in.a
 		exempt := p.manual && i == p.pin && i != a.in // the pending pin
@@ -1107,8 +1137,58 @@ func (p *Pipeline) probe(ctx context.Context, a *attempt, f ingest.Frame, t int)
 		!slices.ContainsFunc(p.inputs[:a.in], func(in *input) bool { return in.a != nil && p.eligible(in.a, now) })) {
 		return p.failback(ctx, a)
 	}
-	a.next()
+	p.paceProbe(a, f.DTS, now)
 	return nil
+}
+
+// paceProbe asks for the next Read of probe a, whose frame of DTS dts Run
+// took at now: at once, or, when a's reader is paced (Spec.Pace), once that
+// frame is due at real time, so that a standby file is read at the pace it
+// would be read at as the active input, and its rate is the file's. Run
+// asks at readAt (expire); a pull probe's stall limit runs from then.
+func (p *Pipeline) paceProbe(a *attempt, dts int64, now time.Time) {
+	if !a.r.Spec().Pace {
+		a.next()
+		return
+	}
+	due := a.pace(dts, now)
+	if !due.After(now) {
+		a.next()
+		return
+	}
+	a.readAt = due
+	if !p.inputs[a.in].passive {
+		a.deadline = due.Add(a.stall)
+	}
+	p.rearm = true
+}
+
+// pace returns when the frame of DTS dts, which Run took at now, is due: the
+// pace's anchor plus the rise of the largest DTS since it, so the frames of
+// two tracks keep one pace. The pace is anchored at the first frame, at the
+// first after a break, and at a frame that would be due more than paceSlack
+// from now: a jump of the timestamps, either way, or a reader that fell
+// behind. An anchored frame is due one step after the previous frame, or
+// now when that has passed, so a probe neither waits long nor reads ahead to
+// catch up, and a loop of a file takes as long as the file.
+func (a *attempt) pace(dts int64, now time.Time) time.Time {
+	if !a.paceWall.IsZero() && dts >= a.paceHi-media.FromDuration(paceSlack) {
+		hi := max(a.paceHi, dts)
+		due := a.paceWall.Add(media.ToDuration(hi - a.paceDTS))
+		if due.Sub(now) <= paceSlack && now.Sub(due) <= paceSlack {
+			if rise := media.ToDuration(hi - a.paceHi); rise > 0 {
+				a.paceStep = min(rise, paceSlack)
+			}
+			a.paceHi, a.paceDue = hi, due
+			return due
+		}
+	}
+	due := now
+	if !a.paceDue.IsZero() {
+		due = latest(now, a.paceDue.Add(a.paceStep))
+	}
+	a.paceWall, a.paceDTS, a.paceHi, a.paceDue = due, dts, dts, due
+	return due
 }
 
 // eligible reports whether probe a has read without a stall for
