@@ -103,8 +103,8 @@ func TestCheck(t *testing.T) {
 		{"a copy-only ladder with copy audio and no binary", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
 			sp.Transcode = &spec.Transcode{Renditions: []spec.Rendition{{Label: "src", Copy: true}}, Audio: &spec.Audio{Copy: true}}
 		}}, ""},
-		{"a height the transcoder refuses", []func(*spec.Stream, *Env){encoded, binary, func(sp *spec.Stream, _ *Env) {
-			sp.Transcode.Renditions[0].BFrames = 9
+		{"an audio bitrate the transcoder refuses", []func(*spec.Stream, *Env){encoded, binary, func(sp *spec.Stream, _ *Env) {
+			sp.Transcode.Audio = &spec.Audio{BitrateKbps: -1}
 		}}, "transcode"},
 		{"an image watermark without the assets directory", []func(*spec.Stream, *Env){
 			encoded, binary, watermark(spec.Watermark{Image: "logo.png"}),
