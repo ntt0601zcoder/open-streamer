@@ -33,14 +33,14 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// logTo makes the log callback write to a buffer, at libav level l, until
+// logTo makes the log callback write to a buffer, at libav level warning, until
 // the test ends. The test must not be parallel.
-func logTo(t *testing.T, l astiav.LogLevel) *lockedBuffer {
+func logTo(t *testing.T) *lockedBuffer {
 	t.Helper()
 	var b lockedBuffer
 	t.Cleanup(setLogOut(&b))
 	old := astiav.GetLogLevel()
-	astiav.SetLogLevel(l)
+	astiav.SetLogLevel(astiav.LogLevelWarning)
 	t.Cleanup(func() { astiav.SetLogLevel(old) })
 	return &b
 }
@@ -81,7 +81,7 @@ func TestLogCallbackFormat(t *testing.T) {
 	cc, _ := x265Context(t)
 	_, err := captureOpen(cc, func() error { return nil })
 	require.NoError(t, err)
-	out := logTo(t, astiav.LogLevelWarning)
+	out := logTo(t)
 
 	astiav.Log(cc, astiav.LogLevelWarning, "%s", "a line\n")
 	astiav.Log(cc, astiav.LogLevelWarning, "%s", "a line\n")
@@ -111,7 +111,7 @@ func TestLogCallbackFormat(t *testing.T) {
 // bad x265-params entry: the first captures no refusal, the second only
 // its own line, not a decoder's warning logged during it.
 func TestCaptureByContext(t *testing.T) {
-	logTo(t, astiav.LogLevelWarning)
+	logTo(t)
 	dec := astiav.AllocCodecContext(astiav.FindDecoder(astiav.CodecIDH264))
 	require.NotNil(t, dec)
 	defer dec.Free()
