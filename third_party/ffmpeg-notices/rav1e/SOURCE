@@ -1,0 +1,280 @@
+source https://github.com/xiph/rav1e.git
+commit 31435de9d76fddd38f6dcc31d4014574cebb2092
+licence BSD-2-Clause
+file LICENSE LICENSE
+file PATENTS PATENTS
+component src/ext/x86 https://code.videolan.org/videolan/x86inc.asm.git ISC
+# workspace and path members: under the entry's licence
+component crate:addr2line@0.24.2 crates.io Apache-2.0 OR MIT
+component crate:adler2@2.0.1 crates.io 0BSD OR MIT OR Apache-2.0
+component crate:aho-corasick@1.1.3 crates.io Unlicense OR MIT
+component crate:aligned@0.4.2 crates.io MIT OR Apache-2.0
+component crate:aligned-vec@0.6.4 crates.io MIT
+component crate:anes@0.1.6 crates.io MIT OR Apache-2.0
+component crate:anstream@0.6.19 crates.io MIT OR Apache-2.0
+component crate:anstyle@1.0.11 crates.io MIT OR Apache-2.0
+component crate:anstyle-parse@0.2.7 crates.io MIT OR Apache-2.0
+component crate:anstyle-query@1.1.3 crates.io MIT OR Apache-2.0
+component crate:anstyle-wincon@3.0.9 crates.io MIT OR Apache-2.0
+component crate:anyhow@1.0.98 crates.io MIT OR Apache-2.0
+component crate:aom-sys@0.3.3 crates.io MIT
+component crate:arbitrary@1.4.1 crates.io MIT OR Apache-2.0
+component crate:arg_enum_proc_macro@0.3.4 crates.io MIT
+component crate:arrayvec@0.7.6 crates.io MIT OR Apache-2.0
+component crate:as-slice@0.2.1 crates.io MIT OR Apache-2.0
+component crate:assert_cmd@2.0.17 crates.io MIT OR Apache-2.0
+component crate:autocfg@1.4.0 crates.io Apache-2.0 OR MIT
+component crate:av-metrics@0.9.1 crates.io MIT
+component crate:av-scenechange@0.14.1 crates.io MIT
+component crate:av1-grain@0.2.4 crates.io BSD-2-Clause
+component crate:backtrace@0.3.75 crates.io MIT OR Apache-2.0
+component crate:bindgen@0.69.5 crates.io BSD-3-Clause
+component crate:bitflags@1.3.2 crates.io MIT OR Apache-2.0
+component crate:bitflags@2.9.1 crates.io MIT OR Apache-2.0
+component crate:bitstream-io@4.2.0 crates.io MIT OR Apache-2.0
+component crate:block-buffer@0.12.1 crates.io MIT OR Apache-2.0
+component crate:bstr@1.12.0 crates.io MIT OR Apache-2.0
+component crate:built@0.8.0 crates.io MIT
+component crate:bumpalo@3.18.1 crates.io MIT OR Apache-2.0
+component crate:bytemuck@1.23.1 crates.io Zlib OR Apache-2.0 OR MIT
+component crate:byteorder@1.5.0 crates.io Unlicense OR MIT
+component crate:byteorder-lite@0.1.0 crates.io Unlicense OR MIT
+component crate:cast@0.3.0 crates.io MIT OR Apache-2.0
+component crate:cc@1.2.26 crates.io MIT OR Apache-2.0
+component crate:cexpr@0.6.0 crates.io Apache-2.0 OR MIT
+component crate:cfg-expr@0.15.8 crates.io MIT OR Apache-2.0
+component crate:cfg-if@1.0.1 crates.io MIT OR Apache-2.0
+component crate:chacha20@0.10.2 crates.io MIT OR Apache-2.0
+component crate:ciborium@0.2.2 crates.io Apache-2.0
+component crate:ciborium-io@0.2.2 crates.io Apache-2.0
+component crate:ciborium-ll@0.2.2 crates.io Apache-2.0
+component crate:cipher@0.5.2 crates.io MIT OR Apache-2.0
+component crate:clang-sys@1.8.1 crates.io Apache-2.0
+component crate:clap@4.5.40 crates.io MIT OR Apache-2.0
+component crate:clap_builder@4.5.40 crates.io MIT OR Apache-2.0
+component crate:clap_complete@4.5.54 crates.io MIT OR Apache-2.0
+component crate:clap_derive@4.5.40 crates.io MIT OR Apache-2.0
+component crate:clap_lex@0.7.5 crates.io MIT OR Apache-2.0
+component crate:colorchoice@1.0.4 crates.io MIT OR Apache-2.0
+component crate:console@0.15.11 crates.io MIT
+component crate:core2@0.4.0 crates.io Apache-2.0 OR MIT
+component crate:cpufeatures@0.3.1 crates.io MIT OR Apache-2.0
+component crate:crc32fast@1.4.2 crates.io MIT OR Apache-2.0
+component crate:criterion@0.6.0 crates.io Apache-2.0 OR MIT
+component crate:criterion-plot@0.5.0 crates.io MIT OR Apache-2.0
+component crate:crossbeam@0.8.4 crates.io MIT OR Apache-2.0
+component crate:crossbeam-channel@0.5.15 crates.io MIT OR Apache-2.0
+component crate:crossbeam-deque@0.8.6 crates.io MIT OR Apache-2.0
+component crate:crossbeam-epoch@0.9.18 crates.io MIT OR Apache-2.0
+component crate:crossbeam-queue@0.3.12 crates.io MIT OR Apache-2.0
+component crate:crossbeam-utils@0.8.21 crates.io MIT OR Apache-2.0
+component crate:crunchy@0.2.3 crates.io MIT
+component crate:crypto-common@0.2.2 crates.io MIT OR Apache-2.0
+component crate:diff@0.1.13 crates.io MIT OR Apache-2.0
+component crate:difflib@0.4.0 crates.io MIT
+component crate:displaydoc@0.2.5 crates.io MIT OR Apache-2.0
+component crate:doc-comment@0.3.3 crates.io MIT
+component crate:either@1.15.0 crates.io MIT OR Apache-2.0
+component crate:encode_unicode@1.0.0 crates.io Apache-2.0 OR MIT
+component crate:env_filter@2.0.0 crates.io MIT OR Apache-2.0
+component crate:env_logger@0.11.11 crates.io MIT OR Apache-2.0
+component crate:equator@0.4.2 crates.io MIT
+component crate:equator-macro@0.4.2 crates.io MIT
+component crate:equivalent@1.0.2 crates.io Apache-2.0 OR MIT
+component crate:errno@0.3.12 crates.io MIT OR Apache-2.0
+component crate:fdeflate@0.3.7 crates.io MIT OR Apache-2.0
+component crate:fern@0.7.1 crates.io MIT
+component crate:flate2@1.1.2 crates.io MIT OR Apache-2.0
+component crate:form_urlencoded@1.2.1 crates.io MIT OR Apache-2.0
+component crate:getrandom@0.3.3 crates.io MIT OR Apache-2.0
+component crate:getrandom@0.4.3 crates.io MIT OR Apache-2.0
+component crate:gimli@0.31.1 crates.io MIT OR Apache-2.0
+component crate:git2@0.20.2 crates.io MIT OR Apache-2.0
+component crate:glob@0.3.2 crates.io MIT OR Apache-2.0
+component crate:half@2.6.0 crates.io MIT OR Apache-2.0
+component crate:hashbrown@0.15.4 crates.io MIT OR Apache-2.0
+component crate:heck@0.5.0 crates.io MIT OR Apache-2.0
+component crate:home@0.5.11 crates.io MIT OR Apache-2.0
+component crate:hybrid-array@0.4.14 crates.io MIT OR Apache-2.0
+component crate:icu_collections@2.0.0 crates.io Unicode-3.0
+component crate:icu_locale_core@2.0.0 crates.io Unicode-3.0
+component crate:icu_normalizer@2.0.0 crates.io Unicode-3.0
+component crate:icu_normalizer_data@2.0.0 crates.io Unicode-3.0
+component crate:icu_properties@2.0.1 crates.io Unicode-3.0
+component crate:icu_properties_data@2.0.1 crates.io Unicode-3.0
+component crate:icu_provider@2.0.0 crates.io Unicode-3.0
+component crate:idna@1.0.3 crates.io MIT OR Apache-2.0
+component crate:idna_adapter@1.2.1 crates.io Apache-2.0 OR MIT
+component crate:image@0.25.6 crates.io MIT OR Apache-2.0
+component crate:indexmap@2.9.0 crates.io Apache-2.0 OR MIT
+component crate:inout@0.2.2 crates.io MIT OR Apache-2.0
+component crate:interpolate_name@0.2.4 crates.io MIT
+component crate:is_terminal_polyfill@1.70.1 crates.io MIT OR Apache-2.0
+component crate:itertools@0.10.5 crates.io MIT OR Apache-2.0
+component crate:itertools@0.12.1 crates.io MIT OR Apache-2.0
+component crate:itertools@0.13.0 crates.io MIT OR Apache-2.0
+component crate:itertools@0.14.0 crates.io MIT OR Apache-2.0
+component crate:itoa@1.0.15 crates.io MIT OR Apache-2.0
+component crate:jobserver@0.1.33 crates.io MIT OR Apache-2.0
+component crate:js-sys@0.3.77 crates.io MIT OR Apache-2.0
+component crate:lab@0.11.0 crates.io MIT
+component crate:lazy_static@1.5.0 crates.io MIT OR Apache-2.0
+component crate:lazycell@1.3.0 crates.io MIT OR Apache-2.0
+component crate:libc@0.2.172 crates.io MIT OR Apache-2.0
+component crate:libdav1d-sys@0.7.1+libdav1d.1.4.3 crates.io BSD-2-Clause
+component crate:libfuzzer-sys@0.4.9 crates.io (MIT OR Apache-2.0) AND NCSA
+component crate:libgit2-sys@0.18.1+1.9.0 crates.io MIT OR Apache-2.0
+component crate:libloading@0.8.8 crates.io ISC
+component crate:libz-sys@1.1.22 crates.io MIT OR Apache-2.0
+component crate:linux-raw-sys@0.4.15 crates.io Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+component crate:linux-raw-sys@0.9.4 crates.io Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+component crate:litemap@0.8.0 crates.io Unicode-3.0
+component crate:log@0.4.34 crates.io MIT OR Apache-2.0
+component crate:maybe-rayon@0.1.1 crates.io MIT
+component crate:memchr@2.7.5 crates.io Unlicense OR MIT
+component crate:minimal-lexical@0.2.1 crates.io MIT OR Apache-2.0
+component crate:miniz_oxide@0.8.9 crates.io MIT OR Zlib OR Apache-2.0
+component crate:nasm-rs@0.3.0 crates.io MIT OR Apache-2.0
+component crate:new_debug_unreachable@1.0.6 crates.io MIT
+component crate:nom@7.1.3 crates.io MIT
+component crate:nom@8.0.0 crates.io MIT
+component crate:noop_proc_macro@0.3.0 crates.io MIT
+component crate:nu-ansi-term@0.46.0 crates.io MIT
+component crate:num-bigint@0.4.6 crates.io MIT OR Apache-2.0
+component crate:num-derive@0.4.2 crates.io MIT OR Apache-2.0
+component crate:num-integer@0.1.46 crates.io MIT OR Apache-2.0
+component crate:num-rational@0.4.2 crates.io MIT OR Apache-2.0
+component crate:num-traits@0.2.19 crates.io MIT OR Apache-2.0
+component crate:object@0.36.7 crates.io Apache-2.0 OR MIT
+component crate:once_cell@1.21.3 crates.io MIT OR Apache-2.0
+component crate:once_cell_polyfill@1.70.1 crates.io MIT OR Apache-2.0
+component crate:oorandom@11.1.5 crates.io MIT
+component crate:overload@0.1.1 crates.io MIT
+component crate:pastey@0.1.0 crates.io MIT OR Apache-2.0
+component crate:percent-encoding@2.3.1 crates.io MIT OR Apache-2.0
+component crate:pin-project-lite@0.2.16 crates.io Apache-2.0 OR MIT
+component crate:pkg-config@0.3.32 crates.io MIT OR Apache-2.0
+component crate:plotters@0.3.7 crates.io MIT
+component crate:plotters-backend@0.3.7 crates.io MIT
+component crate:plotters-svg@0.3.7 crates.io MIT
+component crate:png@0.17.16 crates.io MIT OR Apache-2.0
+component crate:potential_utf@0.1.2 crates.io Unicode-3.0
+component crate:predicates@3.1.3 crates.io MIT OR Apache-2.0
+component crate:predicates-core@1.0.9 crates.io MIT OR Apache-2.0
+component crate:predicates-tree@1.0.12 crates.io MIT OR Apache-2.0
+component crate:pretty_assertions@1.4.1 crates.io MIT OR Apache-2.0
+component crate:prettyplease@0.2.33 crates.io MIT OR Apache-2.0
+component crate:proc-macro2@1.0.95 crates.io MIT OR Apache-2.0
+component crate:profiling@1.0.16 crates.io MIT OR Apache-2.0
+component crate:profiling-procmacros@1.0.16 crates.io MIT OR Apache-2.0
+component crate:quickcheck@1.1.0 crates.io Unlicense OR MIT
+component crate:quote@1.0.40 crates.io MIT OR Apache-2.0
+component crate:r-efi@5.2.0 crates.io MIT OR Apache-2.0 OR LGPL-2.1-or-later
+component crate:r-efi@6.0.0 crates.io MIT OR Apache-2.0 OR LGPL-2.1-or-later
+component crate:rand@0.10.2 crates.io MIT OR Apache-2.0
+component crate:rand_core@0.10.1 crates.io MIT OR Apache-2.0
+component crate:rayon@1.10.0 crates.io MIT OR Apache-2.0
+component crate:rayon-core@1.12.1 crates.io MIT OR Apache-2.0
+component crate:regex@1.13.1 crates.io MIT OR Apache-2.0
+component crate:regex-automata@0.4.18 crates.io MIT OR Apache-2.0
+component crate:regex-syntax@0.8.11 crates.io MIT OR Apache-2.0
+component crate:rustc-demangle@0.1.25 crates.io MIT OR Apache-2.0
+component crate:rustc-hash@1.1.0 crates.io Apache-2.0 OR MIT
+component crate:rustix@0.38.44 crates.io Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+component crate:rustix@1.0.7 crates.io Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+component crate:rustversion@1.0.21 crates.io MIT OR Apache-2.0
+component crate:ryu@1.0.20 crates.io Apache-2.0 OR BSL-1.0
+component crate:same-file@1.0.6 crates.io Unlicense OR MIT
+component crate:scan_fmt@0.2.6 crates.io MIT
+component crate:semver@1.0.26 crates.io MIT OR Apache-2.0
+component crate:serde@1.0.219 crates.io MIT OR Apache-2.0
+component crate:serde-big-array@0.5.1 crates.io MIT OR Apache-2.0
+component crate:serde_derive@1.0.219 crates.io MIT OR Apache-2.0
+component crate:serde_json@1.0.140 crates.io MIT OR Apache-2.0
+component crate:serde_spanned@0.6.9 crates.io MIT OR Apache-2.0
+component crate:sharded-slab@0.1.7 crates.io MIT
+component crate:shlex@1.3.0 crates.io MIT OR Apache-2.0
+component crate:signal-hook@0.3.18 crates.io Apache-2.0 OR MIT
+component crate:signal-hook-registry@1.4.5 crates.io Apache-2.0 OR MIT
+component crate:simd-adler32@0.3.7 crates.io MIT
+component crate:simd_helpers@0.1.0 crates.io MIT
+component crate:smallvec@1.15.1 crates.io MIT OR Apache-2.0
+component crate:stable_deref_trait@1.2.0 crates.io MIT OR Apache-2.0
+component crate:syn@2.0.102 crates.io MIT OR Apache-2.0
+component crate:synstructure@0.13.2 crates.io MIT
+component crate:system-deps@6.2.2 crates.io MIT OR Apache-2.0
+component crate:target-lexicon@0.12.16 crates.io Apache-2.0 WITH LLVM-exception
+component crate:terminal_size@0.4.2 crates.io MIT OR Apache-2.0
+component crate:termtree@0.5.1 crates.io MIT
+component crate:thiserror@1.0.69 crates.io MIT OR Apache-2.0
+component crate:thiserror@2.0.12 crates.io MIT OR Apache-2.0
+component crate:thiserror-impl@1.0.69 crates.io MIT OR Apache-2.0
+component crate:thiserror-impl@2.0.12 crates.io MIT OR Apache-2.0
+component crate:thread_local@1.1.8 crates.io MIT OR Apache-2.0
+component crate:tinystr@0.8.1 crates.io Unicode-3.0
+component crate:tinytemplate@1.2.1 crates.io Apache-2.0 OR MIT
+component crate:toml@0.8.23 crates.io MIT OR Apache-2.0
+component crate:toml_datetime@0.6.11 crates.io MIT OR Apache-2.0
+component crate:toml_edit@0.22.27 crates.io MIT OR Apache-2.0
+component crate:toml_write@0.1.2 crates.io MIT OR Apache-2.0
+component crate:tracing@0.1.41 crates.io MIT
+component crate:tracing-attributes@0.1.29 crates.io MIT
+component crate:tracing-chrome@0.7.2 crates.io MIT
+component crate:tracing-core@0.1.34 crates.io MIT
+component crate:tracing-log@0.2.0 crates.io MIT
+component crate:tracing-subscriber@0.3.19 crates.io MIT
+component crate:typenum@1.20.1 crates.io MIT OR Apache-2.0
+component crate:unicode-ident@1.0.18 crates.io (MIT OR Apache-2.0) AND Unicode-3.0
+component crate:unicode-width@0.2.1 crates.io MIT OR Apache-2.0
+component crate:url@2.5.4 crates.io MIT OR Apache-2.0
+component crate:utf8_iter@1.0.4 crates.io Apache-2.0 OR MIT
+component crate:utf8parse@0.2.2 crates.io Apache-2.0 OR MIT
+component crate:v_frame@0.3.9 crates.io BSD-2-Clause
+component crate:valuable@0.1.1 crates.io MIT
+component crate:vcpkg@0.2.15 crates.io MIT OR Apache-2.0
+component crate:version-compare@0.2.0 crates.io MIT
+component crate:wait-timeout@0.2.1 crates.io MIT OR Apache-2.0
+component crate:walkdir@2.5.0 crates.io Unlicense OR MIT
+component crate:wasi@0.14.2+wasi-0.2.4 crates.io Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+component crate:wasm-bindgen@0.2.100 crates.io MIT OR Apache-2.0
+component crate:wasm-bindgen-backend@0.2.100 crates.io MIT OR Apache-2.0
+component crate:wasm-bindgen-macro@0.2.100 crates.io MIT OR Apache-2.0
+component crate:wasm-bindgen-macro-support@0.2.100 crates.io MIT OR Apache-2.0
+component crate:wasm-bindgen-shared@0.2.100 crates.io MIT OR Apache-2.0
+component crate:web-sys@0.3.77 crates.io MIT OR Apache-2.0
+component crate:which@4.4.2 crates.io MIT
+component crate:winapi@0.3.9 crates.io MIT OR Apache-2.0
+component crate:winapi-i686-pc-windows-gnu@0.4.0 crates.io MIT OR Apache-2.0
+component crate:winapi-util@0.1.9 crates.io Unlicense OR MIT
+component crate:winapi-x86_64-pc-windows-gnu@0.4.0 crates.io MIT OR Apache-2.0
+component crate:windows-sys@0.59.0 crates.io MIT OR Apache-2.0
+component crate:windows-targets@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows-targets@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_aarch64_gnullvm@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_aarch64_gnullvm@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_aarch64_msvc@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_aarch64_msvc@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_i686_gnu@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_i686_gnu@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_i686_gnullvm@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_i686_gnullvm@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_i686_msvc@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_i686_msvc@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_x86_64_gnu@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_x86_64_gnu@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_x86_64_gnullvm@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_x86_64_gnullvm@0.53.0 crates.io MIT OR Apache-2.0
+component crate:windows_x86_64_msvc@0.52.6 crates.io MIT OR Apache-2.0
+component crate:windows_x86_64_msvc@0.53.0 crates.io MIT OR Apache-2.0
+component crate:winnow@0.7.11 crates.io MIT
+component crate:wit-bindgen-rt@0.39.0 crates.io Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+component crate:writeable@0.6.1 crates.io Unicode-3.0
+component crate:y4m@0.8.0 crates.io MIT
+component crate:yansi@1.0.1 crates.io MIT OR Apache-2.0
+component crate:yoke@0.8.0 crates.io Unicode-3.0
+component crate:yoke-derive@0.8.0 crates.io Unicode-3.0
+component crate:zerofrom@0.1.6 crates.io Unicode-3.0
+component crate:zerofrom-derive@0.1.6 crates.io Unicode-3.0
+component crate:zerotrie@0.2.2 crates.io Unicode-3.0
+component crate:zerovec@0.11.2 crates.io Unicode-3.0
+component crate:zerovec-derive@0.11.1 crates.io Unicode-3.0

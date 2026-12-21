@@ -1,0 +1,6 @@
+source https://code.videolan.org/videolan/dav1d.git
+commit b8b2d726b4b78a2fb174cb45baff441b5969672c
+licence BSD-2-Clause
+file COPYING COPYING
+file PATENTS doc/PATENTS
+component src/ext/x86 https://code.videolan.org/videolan/x86inc.asm.git ISC

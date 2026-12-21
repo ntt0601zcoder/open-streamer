@@ -24,6 +24,10 @@ None yet.
 - The opt-in event [`session.refused`](../reference/events.md#session-events) reports each refused play request, rate-limited apart from the other session events. The new `openstreamer_sessions_refused_events_suppressed_total` counts the ones its limit left out.
 - The keys of a rendition `codec`, `width`, `resize_mode`, `framerate`, `profile` and `level`, the encoders `x265` and `svtav1`, and the block `transcode.video` with `deinterlace` and `keyframe_interval_sec`, which a stream inherits from its template as the other units. A ladder that sends AV1 to an output that cannot carry it is refused with a 422 that names the output. See [`streams.transcode.renditions.codec`](../reference/config.md#streams.transcode.renditions.codec) and the entries after it.
 
+### Fixed
+
+- The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg. Since v2.0.0 they carried only FFmpeg's own licence.
+
 ## Upgrade guide
 
 - The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know. Such a rendition was accepted before, and its transcoder failed at every start. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.

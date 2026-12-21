@@ -1,0 +1,7 @@
+source https://github.com/zeromq/libzmq.git
+commit 46493370217ac135246617fa2f6ac819d8b61bfc
+licence MPL-2.0
+file LICENSE LICENSE
+component external/sha1 http://www.kame.net BSD-3-Clause
+component external/unity https://github.com/ThrowTheSwitch/Unity MIT
+component external/wepoll https://github.com/piscisaureus/wepoll BSD-2-Clause

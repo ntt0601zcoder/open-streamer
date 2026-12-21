@@ -128,7 +128,8 @@ func pkgVendoredText(p page) (string, bool) {
 // go.mod's replace directive points at), outside ./..., so it is no
 // package of this module. The page describes each in prose under "Vendored
 // code" instead of a row, which this test checks too, as it checks that
-// each is still a module of its own.
+// each is still a module of its own, or holds no Go file at all
+// (third_party/ffmpeg-notices is licence texts).
 func TestEveryPackageListed(t *testing.T) {
 	dirs := pkgDirs(goFiles(t, pkgRoots...))
 	// The scan is alive: a binary, a package below another, a package built
@@ -168,12 +169,55 @@ func TestEveryPackageListed(t *testing.T) {
 			t.Errorf("%s is no directory: third_party holds vendored modules only", name)
 			continue
 		}
-		if _, err := fs.Stat(os.DirFS(third), e.Name()+"/go.mod"); err != nil {
-			t.Errorf("%s has no go.mod: it is no separate module, so the exemption does not cover it", name)
+		if _, err := fs.Stat(os.DirFS(third), e.Name()+"/go.mod"); err != nil && holdsGo(t, filepath.Join(third, e.Name())) {
+			t.Errorf("%s holds Go files and has no go.mod: it is no separate module, so the exemption does not cover it", name)
 		}
 		if !strings.Contains(vendored, "`"+name+"`") {
 			t.Errorf("%s: the %q section does not name `%s`", pkgPage, pkgVendored, name)
 		}
+	}
+}
+
+// holdsGo reports whether a .go file is anywhere under dir.
+func holdsGo(t *testing.T, dir string) bool {
+	t.Helper()
+	found := false
+	err := filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// TestHoldsGo: what TestEveryPackageListed's exemption of a directory
+// without go.mod rests on.
+func TestHoldsGo(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a/LICENSE")
+	if holdsGo(t, dir) {
+		t.Error("a directory of licence texts holds Go")
+	}
+	write("a/b/x.go")
+	if !holdsGo(t, dir) {
+		t.Error("a .go file two levels down was not found")
 	}
 }
 

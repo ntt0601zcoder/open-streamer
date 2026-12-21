@@ -1,0 +1,7 @@
+source https://github.com/rockdaboot/libpsl.git
+commit 620d51d13351e8f3cb724471032246592c9bbd69
+licence MIT
+file LICENSE LICENSE
+file AUTHORS AUTHORS
+component list https://github.com/publicsuffix/list@e1b8015c3b2f0f4f8c18659c2480fc1a22c07b20 MPL-2.0
+component src/lookup_string_in_fixed_set.c https://chromium.googlesource.com/chromium/src BSD-3-Clause

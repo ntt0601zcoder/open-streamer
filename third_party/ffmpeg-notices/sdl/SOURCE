@@ -1,0 +1,7 @@
+source https://github.com/libsdl-org/SDL.git
+commit 8acf7cfc0f88717e5c036f60f0314bfcafe39189
+licence Zlib
+file LICENSE.txt LICENSE.txt
+component src/hidapi https://github.com/libusb/hidapi GPL-3.0-only OR BSD-3-Clause OR HIDAPI
+component src/libm https://www.netlib.org/fdlibm SunPro
+component src/video/yuv2rgb https://github.com/descampsa/yuv2rgb BSD-3-Clause

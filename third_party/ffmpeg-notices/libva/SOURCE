@@ -1,0 +1,5 @@
+source https://github.com/intel/libva.git
+commit f052e984e0c8bf10784198cc311b23c567b1367f
+licence MIT
+file COPYING COPYING
+components: none

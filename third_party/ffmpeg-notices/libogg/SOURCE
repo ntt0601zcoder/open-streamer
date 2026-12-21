@@ -1,0 +1,5 @@
+source https://github.com/xiph/ogg.git
+commit 06a5e0262cdc28aa4ae6797627a783b5010440f0
+licence BSD-3-Clause
+file COPYING COPYING
+components: none

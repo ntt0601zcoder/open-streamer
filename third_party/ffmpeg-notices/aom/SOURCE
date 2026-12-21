@@ -1,0 +1,11 @@
+source https://aomedia.googlesource.com/aom
+commit 9ace39e02a34992b83fc7f7f2bfbbd2e79348c74
+licence BSD-2-Clause
+file LICENSE LICENSE
+file PATENTS PATENTS
+component third_party/fastfeat https://github.com/edrosten/fast-C-src BSD-3-Clause
+component third_party/googletest https://github.com/google/googletest BSD-3-Clause
+component third_party/highway https://github.com/google/highway BSD-3-Clause
+component third_party/libwebm https://chromium.googlesource.com/webm/libwebm BSD-3-Clause
+component third_party/libyuv https://chromium.googlesource.com/libyuv/libyuv BSD-3-Clause
+component third_party/x86inc https://code.videolan.org/videolan/x264.git ISC

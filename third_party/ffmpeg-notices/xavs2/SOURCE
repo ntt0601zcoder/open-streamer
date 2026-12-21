@@ -1,0 +1,5 @@
+source https://github.com/pkuvcl/xavs2.git
+commit eae1e8b9d12468059bdd7dee893508e470fa83d8
+licence GPL-2.0-or-later
+file COPYING COPYING
+component source/common/x86/x86inc.asm https://code.videolan.org/videolan/x264.git ISC

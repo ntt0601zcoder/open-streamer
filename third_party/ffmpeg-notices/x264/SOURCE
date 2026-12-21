@@ -1,0 +1,5 @@
+source https://code.videolan.org/videolan/x264.git
+commit 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
+licence GPL-2.0-or-later
+file COPYING COPYING
+component common/x86/x86inc.asm https://code.videolan.org/videolan/x264.git ISC

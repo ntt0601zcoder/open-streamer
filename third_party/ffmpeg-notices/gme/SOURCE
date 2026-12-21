@@ -1,0 +1,6 @@
+source https://github.com/libgme/game-music-emu.git
+commit f68963b1de0633149b05732113d3c3113c6f63a1
+licence LGPL-2.1-or-later
+file license.gpl2.txt license.gpl2.txt
+file license.txt license.txt
+component gme/ext https://github.com/digital-sound-antiques/emu2413 MIT

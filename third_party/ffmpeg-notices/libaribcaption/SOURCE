@@ -1,0 +1,6 @@
+source https://github.com/xqq/libaribcaption.git
+commit 37dde0f32652c32aa98bf92278944d1cfb2e7354
+licence MIT
+file LICENSE LICENSE
+component src/base/md5.c https://openwall.info/wiki/people/solar/software/public-domain-source-code/md5 LicenseRef-public-domain
+component src/base/tinyxml2.cpp https://github.com/leethomason/tinyxml2 Zlib

@@ -1,0 +1,5 @@
+source https://github.com/lv2/lilv.git
+commit 4b8f30055fa5cb4134a2eb45fc1555bc04289314
+licence ISC
+file COPYING COPYING
+components: none

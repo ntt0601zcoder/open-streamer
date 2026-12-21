@@ -1,0 +1,6 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxfixes.git
+commit 55bb2d1d57d43e0595ce45393f26eb433d75a7cc
+licence HPND-sell-variant AND MIT
+file COPYING COPYING
+file AUTHORS AUTHORS
+components: none

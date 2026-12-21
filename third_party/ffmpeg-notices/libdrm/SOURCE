@@ -1,0 +1,8 @@
+source https://gitlab.freedesktop.org/mesa/drm.git
+commit b97cbde15c5c3abfe44d78e8f57139e50f612fec
+licence MIT
+file LICENSE.MIT.txt LICENSES/MIT.txt
+file LICENSE.xf86drm.c xf86drm.c
+# the source has no licence file but the reference text LICENSES/MIT.txt; each source file names its copyright holders, and LICENSE.xf86drm.c is the opening comment of the main one
+# COPYRIGHT is generated: every copyright line of the .c and .h files outside tests/
+component intel/uthash.h https://github.com/troydhanson/uthash BSD-1-Clause

@@ -1,0 +1,5 @@
+source https://github.com/drobilla/zix.git
+commit 17d632393f5addb6fa24dda2927b96515407cca7
+licence ISC
+file COPYING COPYING
+components: none

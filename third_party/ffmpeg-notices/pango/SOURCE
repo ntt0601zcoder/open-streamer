@@ -1,0 +1,5 @@
+source https://github.com/GNOME/pango.git
+commit 68e981d243d50e03f3df12fb400f31647ef570d2
+licence LGPL-2.0-or-later
+file COPYING COPYING
+components: none

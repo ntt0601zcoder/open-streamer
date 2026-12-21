@@ -1,0 +1,9 @@
+source https://github.com/Netflix/vmaf.git
+commit f712fa7564fe49b12991d83920b83573af2ae063
+licence BSD-2-Clause-Patent
+file LICENSE LICENSE
+component libvmaf/src/ext/x86 https://code.videolan.org/videolan/x86inc.asm.git ISC
+component libvmaf/src/feature/third_party/xiph https://gitlab.xiph.org/xiph/daala BSD-2-Clause
+component libvmaf/src/svm.cpp https://github.com/cjlin1/libsvm BSD-3-Clause
+component libvmaf/subprojects/pthread-win32 https://github.com/GerHobbelt/pthread-win32@06e7608bfe926d2bd7176c0b02be0c98f40cced4 Apache-2.0 AND LGPL-2.1-only
+component python/vmaf/third_party/xiph https://github.com/Netflix/vmaf.git BSD-2-Clause-Patent

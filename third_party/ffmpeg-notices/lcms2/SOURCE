@@ -1,0 +1,8 @@
+source https://github.com/mm2/Little-CMS.git
+commit 1112313b3784ced9297d8c0ee076aba17499827a
+licence MIT AND GPL-3.0-or-later
+file LICENSE LICENSE
+file COPYING.GPL3 plugins/fast_float/COPYING.GPL3
+file AUTHORS AUTHORS
+# MIT is the library; the fast_float and threaded plugins, which the recipe builds in, are GPL-3.0-or-later
+component utils/jpgicc https://www.color.org LicenseRef-iccjpeg

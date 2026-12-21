@@ -1,0 +1,5 @@
+source https://github.com/fribidi/fribidi.git
+commit d2f3e1f4946e7cef9789e1c3ebdb4a60d4314c7f
+licence LGPL-2.1-or-later
+file COPYING COPYING
+components: none

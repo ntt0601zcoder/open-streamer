@@ -1,0 +1,6 @@
+source https://svn.xvid.org/trunk/xvidcore
+commit 2204
+licence GPL-2.0-or-later
+file LICENSE LICENSE
+file AUTHORS AUTHORS
+components: none

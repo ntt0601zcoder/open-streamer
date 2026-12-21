@@ -14,11 +14,12 @@
 #       name: the recipe script's, without its number; <name>-2 is its
 #         second source. spdx: an SPDX expression, spaces included.
 #         flag: FFmpeg's configure flags that name it, comma-joined.
+#   TOOLS          how the notices were made, crates included
 #   <name>/
 #     SOURCE       lines "source URL", "commit COMMIT", "licence SPDX",
 #                  "file <file here> <path in the source>", and one
 #                  "component <path> <origin> <spdx>" per vendored component
-#                  or crate, or "components: none"
+#                  or crate, or "components: none"; a "#" line is a remark
 #     LICENSE*, COPYING*, ...  the library's own files, unmodified
 #     THIRD-PARTY  per component, the line "=== <path> <origin> <spdx>",
 #                  exactly as SOURCE has it, then its licence text

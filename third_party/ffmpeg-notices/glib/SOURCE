@@ -1,0 +1,10 @@
+source https://github.com/GNOME/glib.git
+commit 50b938a3e8f5154a25b5af3dd8b9dd8b2ccba7c3
+licence LGPL-2.1-or-later
+file COPYING LICENSES/LGPL-2.1-or-later.txt
+file COPYING.LGPL-2.1-only.txt LICENSES/LGPL-2.1-only.txt
+file COPYING.GPL-2.0-or-later.txt LICENSES/GPL-2.0-or-later.txt
+file COPYING.LicenseRef-old-glib-tests.txt LICENSES/LicenseRef-old-glib-tests.txt
+component glib/valgrind.h https://valgrind.org bzip2-1.0.6
+component subprojects/gvdb https://github.com/GNOME/gvdb.git@2b42fc75f09dbe1cd1057580b5782b08f2dcb400 LGPL-2.1-or-later
+component subprojects/proxy-libintl https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz LGPL-2.0-or-later

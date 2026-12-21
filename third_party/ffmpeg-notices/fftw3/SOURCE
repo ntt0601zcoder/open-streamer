@@ -1,0 +1,6 @@
+source https://github.com/FFTW/fftw3.git
+commit a7b679c528330cf6258253d6dcf5ec90552e6c93
+licence GPL-2.0-or-later
+file COPYING COPYING
+file COPYRIGHT COPYRIGHT
+components: none

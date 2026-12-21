@@ -1,0 +1,5 @@
+source https://github.com/pkuvcl/davs2.git
+commit b41cf117452e2d73d827f02d3e30aa20f1c721ac
+licence GPL-2.0-or-later
+file COPYING COPYING
+component source/common/x86/x86inc.asm https://code.videolan.org/videolan/x264.git ISC

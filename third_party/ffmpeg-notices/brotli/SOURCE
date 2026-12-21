@@ -1,0 +1,5 @@
+source https://github.com/google/brotli.git
+commit 2e2bcf17ae7115d84ef6588d9a3651cc987d73e7
+licence MIT
+file LICENSE LICENSE
+components: none

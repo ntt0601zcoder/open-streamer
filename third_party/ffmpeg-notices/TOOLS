@@ -1,0 +1,65 @@
+How the notices in this folder were made, for the archives that linux64.list
+and linuxarm64.list name. docs/contribute/release.md, "Changing the FFmpeg
+archive", says when to do it again.
+
+The lists
+  scripts/ffmpeg-notices.sh derive amd64 and arm64, then a person's reading of
+  each source at its commit for the SPDX expressions. "encoders:" was checked
+  against the libavcodec of both archives. "derive --verify" passes for both.
+
+The notices
+  Each file but SOURCE and THIRD-PARTY is the library's own, byte for byte, at
+  the commit of SOURCE. Where the source keeps its licence only in a comment,
+  the file is that comment, named after its source file, and SOURCE says so;
+  libdrm's COPYRIGHT is a list of the copyright lines of its files.
+  THIRD-PARTY is generated: the texts are the sources' own, with CRLF turned
+  into LF, Latin-1 into UTF-8, and form feeds and byte order marks dropped.
+  Its components are the first-level folders of third_party/, 3rdparty/,
+  subprojects/ and their like that hold code, the git submodules (nested ones
+  too) at their recorded commits, what the recipe or a build script downloads,
+  and single files under another licence that a reading of the source found.
+  A component that is not built into the library is listed as well. A .wrap
+  file is only a link to a source, so it is not a component. NOASSERTION: the
+  component has no licence file and its files state no licence.
+  A "crates.io" component is a crate. Every other origin is the repository or
+  the site the code comes from, with @commit for a submodule.
+
+The crates of rav1e and librsvg
+  tool       cargo-about 0.9.3 (MIT OR Apache-2.0), crates.io
+             cargo install --locked --features cli cargo-about@0.9.3
+  toolchain  rust:1.100.1-bookworm, sha256
+             ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
+  run        in the source at its commit, after "cargo fetch --locked", with
+             no network; Cargo.lock did not change:
+             cargo about generate --frozen --workspace --all-features --fail
+               -c about.toml --format json -o out.json
+  about.toml accepted = ["MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib",
+             "0BSD", "BSL-1.0", "Unicode-3.0", "MIT-0", "CC0-1.0",
+             "Unlicense", "NCSA", "Apache-2.0",
+             "Apache-2.0 WITH LLVM-exception", "MPL-2.0",
+             "LGPL-2.1-or-later", "BSD-2-Clause-Patent"]
+             The first accepted licence of an OR is the one taken.
+  scope      every crate of Cargo.lock, for every platform, with the build and
+             test crates: 273 for rav1e, 352 for librsvg. The workspace's own
+             crates are under the entry's licence.
+  by hand    cargo-about leaves out the crates of the lock that no feature
+             reaches, and gives a standard text where it finds no file. Those
+             crates have the file of their own archive or, where the archive
+             has none, of their repository, which the section names. No file
+             exists anywhere for block, objc-foundation and objc_id (macOS
+             only), selectors, simd_helpers and the NCSA part of
+             libfuzzer-sys: they have the standard text of the licence that
+             their Cargo.toml declares, and the section says so.
+             The C code inside libgit2-sys and libz-sys, and the data files of
+             regex-syntax and av-metrics, have their notices in the section of
+             their crate. libdav1d-sys has the COPYING of its dav1d, without
+             the same licence repeated in the headers.
+
+Were the recipe's builds locked?
+  librsvg    yes: the recipe vendors the crates of Cargo.lock and builds
+             offline.
+  rav1e      but for one crate: the recipe runs "cargo update cc" and then
+             "cargo cinstall" without --locked. cc (1.2.26 in the lock) only
+             runs at build time, so a newer one adds nothing to the library.
+  check      every crate that leaves its path in the libraries of the two
+             archives (87 on amd64, 88 on arm64) has that version in Cargo.lock.

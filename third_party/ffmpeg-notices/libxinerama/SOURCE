@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxinerama.git
+commit d7162b962710bc724b41cabab4e7cea303c4b541
+licence MIT AND MIT-open-group AND X11
+file COPYING COPYING
+components: none

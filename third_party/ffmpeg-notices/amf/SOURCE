@@ -1,0 +1,5 @@
+source https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git
+commit 57ee0cfb0e1a08d9041f77435653794c1b012be0
+licence MIT
+file LICENSE.txt LICENSE.txt
+component Thirdparty/amd/AmdDxExt https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git MIT
