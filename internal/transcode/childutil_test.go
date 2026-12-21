@@ -77,12 +77,15 @@ func TestReadHello(t *testing.T) {
 
 	_, err = readHello(helloBytes(t, wire.Hello{Version: 1, PID: 42}))
 	require.ErrorIs(t, err, errVersion)
-	assert.Contains(t, err.Error(), "1, want 3")
+	assert.Contains(t, err.Error(), "1, want 4")
 
-	// A version 2 child (before fonts and no_fallback) is refused the same way.
-	_, err = readHello(helloBytes(t, wire.Hello{Version: 2, PID: 42}))
-	require.ErrorIs(t, err, errVersion)
-	assert.Contains(t, err.Error(), "2, want 3")
+	// A version 2 child (before fonts and no_fallback) and a version 3 one
+	// (before the codecs, shapes and rates) are refused the same way.
+	for _, v := range []uint32{2, 3} {
+		_, err = readHello(helloBytes(t, wire.Hello{Version: v, PID: 42}))
+		require.ErrorIs(t, err, errVersion)
+		assert.Contains(t, err.Error(), fmt.Sprintf("%d, want 4", v))
+	}
 
 	_, err = readHello(helloBytes(t, wire.Stats{In: 1}))
 	require.Error(t, err)

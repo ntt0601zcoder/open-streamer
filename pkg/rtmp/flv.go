@@ -14,10 +14,12 @@ var ErrUnsupportedCodec = errors.New("rtmp: unsupported codec")
 // VideoCodec is the video codec of a tag.
 type VideoCodec uint8
 
-// Video codecs carried by RTMP.
+// Video codecs carried by RTMP. VideoAV1 is the Enhanced RTMP FourCC av01,
+// which has no legacy form.
 const (
 	VideoAVC VideoCodec = iota + 1
 	VideoHEVC
+	VideoAV1
 )
 
 // VideoPacketKind is the packet type of a video tag.
@@ -37,9 +39,11 @@ type VideoTag struct {
 	Codec    VideoCodec
 	Kind     VideoPacketKind
 	Key      bool  // frame type 1
-	CompTime int32 // ms, signed 24-bit; 0 for CodedFramesX
+	CompTime int32 // ms, signed 24-bit; 0 for CodedFramesX and for av01
 	// Data is the decoder configuration record for SequenceStart, and the
-	// length-prefixed NAL units for CodedFrames (the length size comes from the record).
+	// length-prefixed NAL units for CodedFrames (the length size comes from
+	// the record); for av01, the av1C record and the frame's OBUs in the
+	// low-overhead format.
 	Data []byte
 }
 
@@ -76,11 +80,14 @@ const (
 var (
 	fourccAVC  = [4]byte{'a', 'v', 'c', '1'}
 	fourccHEVC = [4]byte{'h', 'v', 'c', '1'}
+	fourccAV1  = [4]byte{'a', 'v', '0', '1'}
 )
 
 func errShort(what string) error { return fmt.Errorf("rtmp: flv: truncated %s", what) }
 
-// ParseVideoTag parses a VIDEODATA body, legacy (codec ids 7 and 12) or enhanced RTMP.
+// ParseVideoTag parses a VIDEODATA body, legacy (codec ids 7 and 12) or
+// enhanced RTMP (FourCC avc1, hvc1 or av01). An av01 CodedFrames or
+// CodedFramesX body has no composition time.
 func ParseVideoTag(b []byte) (VideoTag, error) {
 	if len(b) < 1 {
 		return VideoTag{}, errShort("video tag")
@@ -164,6 +171,8 @@ func parseEnhancedVideo(b []byte) (VideoTag, error) {
 		t.Codec = VideoAVC
 	case fourccHEVC:
 		t.Codec = VideoHEVC
+	case fourccAV1:
+		t.Codec = VideoAV1
 	default:
 		return VideoTag{}, fmt.Errorf("rtmp: flv: FourCC %q: %w", b[pos:pos+4], ErrUnsupportedCodec)
 	}
@@ -172,6 +181,10 @@ func parseEnhancedVideo(b []byte) (VideoTag, error) {
 	case exSeqStart:
 		t.Kind = VideoSequenceStart
 	case exCoded:
+		if t.Codec == VideoAV1 {
+			t.Kind = VideoCodedFrames
+			break
+		}
 		if len(b) < pos+3 {
 			return VideoTag{}, errShort("composition time")
 		}
@@ -220,9 +233,22 @@ func ParseAudioTag(b []byte) (AudioTag, error) {
 // legacy layout is used, where VideoMetadata has no representation and is omitted.
 // A coded frame whose CompTime does not fit a signed 24-bit field is an error
 // and dst is returned unchanged.
+//
+// av01 is always enhanced: its legacy form is refused (ErrUnsupportedCodec).
+// Its coded frames are CodedFrames without a composition time, as AV1 has
+// DTS = PTS; a non-zero CompTime is an error. On an error dst is returned
+// unchanged.
 func AppendVideoTag(dst []byte, t VideoTag, enhanced bool) ([]byte, error) {
 	if t.Kind == VideoCodedFrames && (t.CompTime < -1<<23 || t.CompTime >= 1<<23) {
 		return dst, fmt.Errorf("rtmp: flv: composition time %d outside the signed 24-bit range", t.CompTime)
+	}
+	if t.Codec == VideoAV1 && t.Kind != VideoCommand {
+		if !enhanced {
+			return dst, fmt.Errorf("rtmp: flv: av01 has no legacy form: %w", ErrUnsupportedCodec)
+		}
+		if t.Kind == VideoCodedFrames && t.CompTime != 0 {
+			return dst, fmt.Errorf("rtmp: flv: av01 composition time %d: av01 carries none", t.CompTime)
+		}
 	}
 	frame := byte(2)
 	if t.Key {
@@ -241,7 +267,7 @@ func AppendVideoTag(dst []byte, t VideoTag, enhanced bool) ([]byte, error) {
 			pkt = exSeqStart
 		case VideoCodedFrames:
 			pkt = exCoded
-			if t.CompTime == 0 {
+			if t.CompTime == 0 && t.Codec != VideoAV1 {
 				pkt = exCodedX
 			}
 		case VideoSequenceEnd:
@@ -251,12 +277,16 @@ func AppendVideoTag(dst []byte, t VideoTag, enhanced bool) ([]byte, error) {
 		case VideoCommand: // handled above
 		}
 		fcc := fourccAVC
-		if t.Codec == VideoHEVC {
+		switch t.Codec {
+		case VideoHEVC:
 			fcc = fourccHEVC
+		case VideoAV1:
+			fcc = fourccAV1
+		case VideoAVC:
 		}
 		dst = append(dst, 0x80|frame<<4|pkt)
 		dst = append(dst, fcc[:]...)
-		if pkt == exCoded {
+		if pkt == exCoded && t.Codec != VideoAV1 {
 			dst = appendSI24(dst, t.CompTime)
 		}
 		return append(dst, t.Data...), nil

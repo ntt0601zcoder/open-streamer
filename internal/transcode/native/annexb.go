@@ -76,3 +76,14 @@ const (
 
 // h264Type returns the type of an H.264 NAL unit.
 func h264Type(n []byte) byte { return n[0] & 0x1f }
+
+// H.265 NAL unit types the pipeline looks at.
+const (
+	nalHEVCVPS = 32
+	nalHEVCSPS = 33
+	nalHEVCPPS = 34
+	nalHEVCAUD = 35
+)
+
+// h265Type returns the type of an H.265 NAL unit.
+func h265Type(n []byte) byte { return (n[0] >> 1) & 0x3f }

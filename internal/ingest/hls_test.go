@@ -27,6 +27,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
@@ -975,5 +976,53 @@ func TestHLSPullAudioInVariant(t *testing.T) {
 			defer mu.Unlock()
 			assert.Equal(t, []string{"/master.m3u8", tc.want}, playlists, "the chosen variant's playlist only")
 		})
+	}
+}
+
+// av1AACFile is a fragmented MP4 of two tracks written with our own writer: 2 s of the AV1 fixture (track 1) and
+// 94 AAC frames over the same time (track 2). It returns the file and its AAC frame count.
+func av1AACFile(t *testing.T) ([]byte, int) {
+	t.Helper()
+	video := fmp4test.AV1Frames(t, filepath.Join("..", "..", "testdata", "fixtures", "av1_320.obu"), 0, 900000)
+	aac, err := media.NewAACConfig([]byte{0x11, 0x90})
+	require.NoError(t, err)
+	audio := make([]media.Frame, 94)
+	for i := range audio {
+		ts := 900000 + int64(i)*1920
+		audio[i] = media.Frame{Track: 1, Config: aac, PTS: ts, DTS: ts, Key: true, Data: [][]byte{{0x21, 0x00, byte(i)}}}
+	}
+	return fmp4test.FragmentedFile(t, video, audio), len(audio)
+}
+
+// TestHLSInputSkipsAV1: AV1 is not an input codec. An fMP4 HLS input whose init holds av01 and mp4a ingests the
+// audio only: the HLS ingest keeps the demuxer's AV1 option off.
+func TestHLSInputSkipsAV1(t *testing.T) {
+	file, nAudio := av1AACFile(t)
+	init, frags := splitFMP4(t, file)
+	require.Len(t, frags, 2, "one fragment per track")
+	pl := hls.MediaPlaylist{Version: 7, TargetDuration: 2, Ended: true}
+	for k := range frags {
+		pl.Segments = append(pl.Segments, hls.Segment{URI: fmt.Sprintf("f%d.m4s", k), Duration: time.Second, Map: "init.mp4"})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/index.m3u8", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(pl.Encode()) })
+	mux.HandleFunc("/init.mp4", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(init) })
+	mux.HandleFunc("/{n}", func(w http.ResponseWriter, r *http.Request) {
+		var k int
+		_, _ = fmt.Sscanf(r.PathValue("n"), "f%d.m4s", &k)
+		_, _ = w.Write(frags[k])
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	r, err := ingest.Open(context.Background(), srv.URL+"/index.m3u8", ingest.Env{})
+	require.NoError(t, err)
+	assert.Equal(t, []media.Kind{media.KindAudio}, r.Kinds())
+	res := pullAll(r)
+	require.ErrorIs(t, res.err, io.EOF)
+	require.NoError(t, r.Close())
+	assert.Equal(t, map[int]int{0: nAudio}, trackCounts(res.frames))
+	for _, f := range res.frames {
+		assert.Equal(t, media.CodecAAC, f.Config.Codec)
 	}
 }

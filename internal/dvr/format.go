@@ -29,6 +29,7 @@ type trackRec struct {
 	Kind   string `json:"kind"`            // "video" or "audio"
 	Codec  string `json:"codec,omitempty"` // RFC 6381; "" when it could not be built
 	H264   bool   `json:"h264,omitempty"`  // the codec is H.264 (EXT-X-INDEPENDENT-SEGMENTS)
+	IDR    bool   `json:"idr,omitempty"`   // every key starts a closed GOP, whatever the codec: an encoded rung (Session.EncodedKeys)
 	Scale  uint32 `json:"scale"`
 	Width  int    `json:"w,omitempty"`
 	Height int    `json:"h,omitempty"`

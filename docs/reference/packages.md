@@ -72,7 +72,8 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/transcode` | The host side of the transcoder: it supervises one `ostranscoder` child per stream, maps epochs, merges the renditions back into hubs, and runs the thumbnailer of a stream with no ladder. |
 | `internal/transcode/wire` | The protocol between the host and the child: length-prefixed protobuf messages, coded by hand with `protowire`. The [wire protocol](wire-protocol.md) page describes it. |
 | `internal/transcode/native` | The child's media pipeline on libavcodec: it decodes once, draws the watermark, scales and encodes the ladder, and re-encodes the audio. It needs cgo and the build tag `libav`. |
-| `internal/transcode/picture` | The watermark and thumbnail settings that the host and the child share, in pure Go. |
+| `internal/transcode/picture` | The watermark and thumbnail settings, and the resize and deinterlace modes, that the host and the child share, in pure Go. |
+| `internal/codecs` | The one table of the video codecs a rendition encodes: H.264, H.265 and AV1, with their encoders, presets, profiles, levels and minimum sizes. The stream spec, the transcoder host and the child read it. |
 
 ## The control plane
 
@@ -114,6 +115,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 |---|---|
 | `pkg/mpegts` | The MPEG-TS layer: a packet reader that resynchronises after loss, PAT and PMT, PES assembly, a writer, timestamp unwrapping and ADTS parsing. |
 | `pkg/h26x` | H.264 and H.265 parameter sets and slice headers, picture order counts, and decode timestamps derived from presentation order. |
+| `pkg/av1` | AV1 in the low-overhead format: splits a temporal unit into its OBUs, parses the sequence header, tells a key frame from its frame header, prints the RFC 6381 codecs string and writes the `av1C` configuration record. |
 | `pkg/unwrap` | Turns a wrapping counter of any bit width, such as RTMP's 32-bit milliseconds, into a continuous `int64` timeline. |
 | `pkg/rtmp` | RTMP and RTMPS: AMF0, chunk streams, the handshake, FLV tags, and client and server sessions for publishing and playing. |
 | `pkg/rtsp` | RTSP 1.0: a playing client, a server for players, RTP packetisers and depacketisers, RTCP, SDP, and SRTP with SDES keys. |

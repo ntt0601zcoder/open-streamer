@@ -72,6 +72,7 @@ An error of an encoder ends the process at once.
 ### A keyframe where the source has one
 
 Every rendition encodes a keyframe at exactly the time of each keyframe of the source.
+The server decides where the renditions key, not the transcoder process: it marks each such picture as it sends it to the process, and sets the presentation's barrier at that picture.
 The encoders add no keyframe of their own, apart from one every 600 frames when the source has none for that long.
 So every rendition starts its groups of pictures where the source does, and the packager cuts every rendition at the same points.
 
@@ -128,4 +129,5 @@ A stream that does not encode runs a process of its own for them, which decodes 
 
 Each rendition names its encoder: the software encoder, libx264, by default, or an NVIDIA card's NVENC.
 A rendition that cannot open NVENC falls back to libx264, unless it sets `no_fallback`.
+One that asks the card for more B-frames than it encodes stays on NVENC, with the most the card does.
 [Transcode](../how-to/transcode.md#encode-on-an-nvidia-card) explains the fallback, and [Metrics](../reference/metrics.md#the-transcoder) lists the counters of the transcoder.

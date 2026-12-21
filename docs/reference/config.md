@@ -789,6 +789,7 @@ The target bitrate of the rendition's video, in kilobits per second, above 0. An
 ### `streams.transcode.renditions.max_bitrate_kbps`
 
 The peak bitrate of the rendition's video, in kilobits per second. `0` is the target bitrate.
+An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with low delay, at a constant bitrate, the target, with a buffer of two seconds at the target.
 
 - **Type:** integer
 - **Default:** `0`: the value of `bitrate_kbps`
@@ -797,6 +798,7 @@ The peak bitrate of the rendition's video, in kilobits per second. `0` is the ta
 ### `streams.transcode.renditions.b_frames`
 
 The number of consecutive B-frames, at most 3. `0` is the default, and `-1` means none.
+An NVIDIA card may encode fewer than an `nvenc` rendition asks for, or none. The rendition then gets the most the card encodes, and counts in `bframes_capped` of the stream's status.
 
 - **Type:** integer
 - **Default:** `0`: 2 B-frames
@@ -814,6 +816,7 @@ The encoder's preset. With `x264` it is a preset of libx264. With `nvenc` it is 
 
 The encoder of the rendition: `x264`, in software, or `nvenc`, on an NVIDIA card.
 An `nvenc` rendition whose encoder cannot be opened is encoded by `x264`, unless it sets `no_fallback`.
+A card can also refuse a picture size that the codec allows, and the rendition then falls back in the same way. Each card has its own minimum size for each codec: a GTX 1650 refuses an H.265 picture of 64 by 64 pixels, and takes one of 66 by 64.
 
 - **Type:** string
 - **Default:** none: `x264`

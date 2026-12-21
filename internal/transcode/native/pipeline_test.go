@@ -607,11 +607,17 @@ func TestPipelineFrameRateAtCRA(t *testing.T) {
 	assert.Equal(t, [2]int{25, 1}, [2]int{fps.Num(), fps.Den()})
 }
 
+// tallAV1 is a rung height SVT-AV1 refuses when it opens: its pictures are
+// at most 8704 high. resolveRung bounds no height.
+const tallAV1 = 8706
+
 // TestPipelineRungOpenFailure: a rung that fails to open fails the whole
 // pipeline, permanently, with no rung left open.
 func TestPipelineRungOpenFailure(t *testing.T) {
 	src := source(t, "h264_aac.ts")
-	p := newPipeline(t, []Rung{{Height: 120, BitrateKbps: 150}, {Height: 120, BitrateKbps: 150, Preset: "no-such-preset"}}, &Audio{})
+	// SVT-AV1 refuses a picture higher than 8704 when it opens, after rung
+	// 0 opened. (The API's heights stop at 4320.)
+	p := newPipeline(t, []Rung{{Height: 120, BitrateKbps: 150}, {Height: tallAV1, BitrateKbps: 150, Codec: media.CodecAV1}}, &Audio{})
 	var (
 		first error
 		n     int
@@ -776,4 +782,94 @@ func TestPipelineVideoCorrupt(t *testing.T) {
 	assert.Equal(t, srcVideo[len(srcVideo)-1].PTS, slices.MaxFunc(v, func(a, b media.Frame) int { return int(a.PTS - b.PTS) }).PTS)
 	requireConforms(t, rendition(outs, 0))
 	t.Logf("%d broken, stats %+v, %d of %d frames out", broken, p.Stats(), len(v), len(srcVideo))
+}
+
+// TestResolveRungV4: resolveRung checks a rung against internal/codecs and
+// fills its defaults per codec. Height stays required (a width alone comes
+// with the rendition's shape); BFrames 0 is 2 where the codec and profile
+// take B-frames and none where they do not, which refuse any; the encoder,
+// preset, profile and level must be the codec's.
+func TestResolveRungV4(t *testing.T) {
+	type want struct {
+		codec           media.Codec
+		enc, preset     string
+		profile, level  string
+		bframes, maxKbp int
+	}
+	for _, tc := range []struct {
+		name string
+		in   Rung
+		want want
+		err  string
+	}{
+		{"height 0", Rung{Height: 0}, want{}, "height 0 is not a positive even number"},
+		{"h264 defaults", Rung{}, want{media.CodecH264, EncoderX264, "veryfast", "", "", 2, 600}, ""},
+		{"h264 written", Rung{Codec: media.CodecH264}, want{media.CodecH264, EncoderX264, "veryfast", "", "", 2, 600}, ""},
+		{"h264 high", Rung{Profile: "high"}, want{media.CodecH264, EncoderX264, "veryfast", "high", "", 2, 600}, ""},
+		{"h264 main level", Rung{Profile: "main", Level: "4.1"}, want{media.CodecH264, EncoderX264, "veryfast", "main", "4.1", 2, 600}, ""},
+		{"h264 baseline", Rung{Profile: "baseline"}, want{media.CodecH264, EncoderX264, "veryfast", "baseline", "", 0, 600}, ""},
+		{"h264 baseline -1", Rung{Profile: "baseline", BFrames: -1}, want{media.CodecH264, EncoderX264, "veryfast", "baseline", "", 0, 600}, ""},
+		{"h264 baseline b-frames", Rung{Profile: "baseline", BFrames: 1}, want{}, "b-frames 1: h264 baseline takes no B-frames"},
+		{"h264 profile", Rung{Profile: "main10"}, want{}, `profile "main10" is not one of high, main, baseline for h264`},
+		{"h264 level", Rung{Level: "6.1"}, want{}, `level "6.1" is not one of 3.0, 3.1, 3.2, 4.0, 4.1, 4.2, 5.0, 5.1, 5.2 for h264`},
+		{"h264 x265", Rung{Encoder: "x265"}, want{}, `encoder "x265" is not one of x264, nvenc for h264`},
+		{"x264 turbo", Rung{Preset: "turbo"}, want{}, `x264 preset "turbo" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow`},
+		{"h264 nvenc profile", Rung{Encoder: "nvenc", Profile: "main", Level: "3.1"}, want{media.CodecH264, EncoderNVENC, "p4", "main", "3.1", 2, 600}, ""},
+		{"nvenc p8", Rung{Encoder: "nvenc", Preset: "p8"}, want{}, `nvenc preset "p8" is not p1 to p7`},
+		{"h265 defaults", Rung{Codec: media.CodecH265}, want{media.CodecH265, EncoderX265, "veryfast", "", "", 2, 600}, ""},
+		{"h265 named", Rung{Codec: media.CodecH265, Encoder: "x265", Preset: "slow", Profile: "main10", Level: "5.1", BFrames: 3}, want{media.CodecH265, EncoderX265, "slow", "main10", "5.1", 3, 600}, ""},
+		{"h265 -1", Rung{Codec: media.CodecH265, BFrames: -1}, want{media.CodecH265, EncoderX265, "veryfast", "", "", 0, 600}, ""},
+		{"h265 high", Rung{Codec: media.CodecH265, Profile: "high"}, want{}, `profile "high" is not one of main, main10 for h265`},
+		{"h265 level 3.2", Rung{Codec: media.CodecH265, Level: "3.2"}, want{}, `level "3.2" is not one of 3.0, 3.1, 4.0, 4.1, 5.0, 5.1, 5.2, 6.0, 6.1, 6.2 for h265`},
+		{"h265 x264", Rung{Codec: media.CodecH265, Encoder: "x264"}, want{}, `encoder "x264" is not one of x265, nvenc for h265`},
+		{"h265 nvenc", Rung{Codec: media.CodecH265, Encoder: "nvenc"}, want{media.CodecH265, EncoderNVENC, "p4", "", "", 2, 600}, ""},
+		{"h265 nvenc named", Rung{Codec: media.CodecH265, Encoder: "nvenc", Preset: "p7", Profile: "main10", Level: "5.1", BFrames: 3}, want{media.CodecH265, EncoderNVENC, "p7", "main10", "5.1", 3, 600}, ""},
+		{"h265 nvenc x265 preset", Rung{Codec: media.CodecH265, Encoder: "nvenc", Preset: "slow"}, want{}, `nvenc preset "slow" is not p1 to p7`},
+		{"av1 defaults", Rung{Codec: media.CodecAV1}, want{media.CodecAV1, EncoderSVTAV1, "10", "", "", 0, 600}, ""},
+		{"av1 -1", Rung{Codec: media.CodecAV1, BFrames: -1}, want{media.CodecAV1, EncoderSVTAV1, "10", "", "", 0, 600}, ""},
+		{"av1 preset 5", Rung{Codec: media.CodecAV1, Encoder: "svtav1", Preset: "5", Profile: "main"}, want{media.CodecAV1, EncoderSVTAV1, "5", "main", "", 0, 600}, ""},
+		{"av1 preset 14", Rung{Codec: media.CodecAV1, Preset: "14"}, want{}, `svtav1 preset "14" is not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13`},
+		{"av1 b-frames", Rung{Codec: media.CodecAV1, BFrames: 1}, want{}, "b-frames 1: av1 main takes no B-frames"},
+		{"av1 level", Rung{Codec: media.CodecAV1, Level: "4.0"}, want{}, "av1 takes no level"},
+		{"av1 nvenc", Rung{Codec: media.CodecAV1, Encoder: "nvenc"}, want{media.CodecAV1, EncoderNVENC, "p4", "", "", 0, 600}, ""},
+		{"av1 nvenc b-frames", Rung{Codec: media.CodecAV1, Encoder: "nvenc", BFrames: 1}, want{}, "b-frames 1: av1 main takes no B-frames"},
+		{"aac", Rung{Codec: media.CodecAAC}, want{}, "codec aac is not h264, h265 or av1"},
+		{"width", Rung{Width: 320}, want{}, "a width, resize mode or framerate is not implemented yet"},
+		{"framerate", Rung{FPSNum: 25, FPSDen: 1}, want{}, "a width, resize mode or framerate is not implemented yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.in
+			if tc.name != "height 0" {
+				in.Height = 240
+			}
+			in.BitrateKbps = 600
+			r, err := resolveRung(in)
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			w := tc.want
+			assert.Equal(t, Rung{
+				Height: 240, BitrateKbps: 600, MaxBitrateKbps: w.maxKbp, BFrames: w.bframes,
+				Preset: w.preset, Encoder: w.enc, Codec: w.codec, Profile: w.profile, Level: w.level,
+			}, r)
+		})
+	}
+}
+
+// TestResolveRungMaxBitrate: an AV1 rung above codecs.MaxBitrateKbps is
+// refused, as SVT-AV1 would refuse it at every open; at the maximum, and
+// for the other codecs above it, it is accepted.
+func TestResolveRungMaxBitrate(t *testing.T) {
+	_, err := resolveRung(Rung{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100001})
+	require.EqualError(t, err, "bitrate 100001 kbps is above 100000, the av1 maximum")
+	for _, r := range []Rung{
+		{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100000},
+		{Codec: media.CodecH264, Height: 240, BitrateKbps: 200000},
+		{Codec: media.CodecH265, Height: 240, BitrateKbps: 200000},
+	} {
+		_, err := resolveRung(r)
+		require.NoError(t, err, "%s", r.Codec)
+	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
 
@@ -927,4 +928,75 @@ func TestMuxVideoEndsAfterResync(t *testing.T) {
 	r = feed(t, m, back)
 	require.Len(t, r.frames[0], len(back)-k)
 	assert.Equal(t, paramSets(back[k].Config), depack(t, tracks[0], r.packets(0))[0].NALUs[:2])
+}
+
+// A hub whose video is AV1, which no RTP payload here carries: the SDP
+// lists the audio alone, and the session carries it, leaving the AV1
+// frames out without ending.
+func TestAV1TrackLeftOut(t *testing.T) {
+	obus, err := av1.Split(fixture(t, "av1_320.obu"))
+	require.NoError(t, err)
+	require.Equal(t, av1.OBUSequenceHeader, obus[1].Type)
+	av1Cfg, err := media.NewAV1Config(obus[1].Data)
+	require.NoError(t, err)
+
+	audio := ofKind(demux(t, "h264_aac.ts"), media.KindAudio)
+	var frames []media.Frame
+	nAV1 := 0
+	for i, f := range audio {
+		f.Track = 1
+		frames = append(frames, f)
+		if i%2 == 0 {
+			frames = append(frames, media.Frame{
+				Track: 0, Config: av1Cfg, PTS: f.DTS, DTS: f.DTS, Key: i%50 == 0,
+				Data: [][]byte{{0x32, 0x01, 0x00}},
+			})
+			nAV1++
+		}
+	}
+	cfgs := configs(frames)
+	require.Len(t, cfgs, 2)
+
+	descs, err := Tracks(cfgs)
+	require.NoError(t, err)
+	require.Len(t, descs, 1)
+	assert.Equal(t, rtsp.CodecAAC, descs[0].Codec)
+	assert.Equal(t, 1, descs[0].ID)
+	sdp, err := rtsp.BuildSDP("127.0.0.1", descs)
+	require.NoError(t, err)
+	assert.Contains(t, string(sdp), "m=audio ")
+	assert.NotContains(t, string(sdp), "m=video ")
+
+	tracks := tracksFor(t, frames)
+	m := NewMuxer(tracks, 0, (&fakeClock{t: t0}).now)
+	r := feed(t, m, frames)
+	assert.Len(t, depack(t, tracks[0], r.packets(0)), len(audio))
+	st := m.Stats()
+	assert.Equal(t, uint64(nAV1), st.LeftOut)
+	assert.Zero(t, st.IgnoredFrames)
+
+	// AV1 alone: no usable track.
+	_, err = Tracks([]hub.TrackConfig{{Track: 0, Kind: media.KindVideo, Config: av1Cfg}})
+	require.Error(t, err)
+}
+
+// AV1 arriving on the hub track the SDP carries as video is a codec change:
+// the session ends, as for any other codec.
+func TestAV1OnCarriedTrackEndsSession(t *testing.T) {
+	obus, err := av1.Split(fixture(t, "av1_320.obu"))
+	require.NoError(t, err)
+	av1Cfg, err := media.NewAV1Config(obus[1].Data)
+	require.NoError(t, err)
+
+	frames := fromKey(demux(t, "h264_aac.ts"))
+	tracks := tracksFor(t, frames)
+	m := NewMuxer(tracks, 0, (&fakeClock{t: t0}).now)
+	feed(t, m, frames[:30])
+	next := maxDTS(frames[:30]) + 3600
+	_, _, err = m.Frame(media.Frame{
+		Track: tracks[0].HubTrack, Config: av1Cfg, PTS: next, DTS: next, Key: true, Epoch: 1,
+		Data: [][]byte{{0x32, 0x01, 0x00}},
+	})
+	require.ErrorIs(t, err, ErrCodecChanged)
+	assert.Zero(t, m.Stats().LeftOut)
 }

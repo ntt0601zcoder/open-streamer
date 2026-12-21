@@ -13,7 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
@@ -88,6 +90,23 @@ func TestHEVCRecordFixtures(t *testing.T) {
 	for _, a := range dec.NaluArrays {
 		require.Equal(t, byte(1), a.Complete())
 	}
+}
+
+// av1Path is the AV1 fixture: 2 s of 320x240 at 25 fps, a key frame every
+// 25 frames.
+var av1Path = filepath.Join("..", "..", "..", "testdata", "fixtures", "av1_320.obu")
+
+// The av1C record of an AV1 track is av1.ConfigRecord of its sequence
+// header, configOBUs holding that OBU.
+func TestAV1RecordFixture(t *testing.T) {
+	cfg := fmp4test.AV1Frames(t, av1Path, 0, 0)[0].Config
+	rec, err := AV1Record(cfg)
+	require.NoError(t, err)
+	want, err := av1.ConfigRecord(cfg.SeqHeader)
+	require.NoError(t, err)
+	require.Equal(t, want, rec)
+	require.Equal(t, byte(0x81), rec[0], "marker and version 1")
+	require.Equal(t, cfg.SeqHeader, rec[4:], "configOBUs is the sequence header")
 }
 
 // bits is a minimal RBSP bit writer for hand-built SPS units.
@@ -209,4 +228,12 @@ func TestRecordErrors(t *testing.T) {
 	require.Error(t, err)
 	_, err = HEVCRecord(&media.TrackConfig{Codec: media.CodecH265, SPS: [][]byte{{0x42, 0x01}}})
 	require.Error(t, err)
+	_, err = AV1Record(nil)
+	require.ErrorContains(t, err, "flv: av1 record: ")
+	_, err = AV1Record(&media.TrackConfig{Codec: media.CodecAV1})
+	require.ErrorContains(t, err, "flv: av1 record: ")
+	_, err = AV1Record(&media.TrackConfig{Codec: media.CodecAV1, SeqHeader: []byte{0x0A, 0x01, 0x00}})
+	require.ErrorContains(t, err, "flv: av1 record: ")
+	_, err = AV1Record(&media.TrackConfig{Codec: media.CodecH264})
+	require.ErrorContains(t, err, "flv: av1 record: ")
 }

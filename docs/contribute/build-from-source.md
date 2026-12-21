@@ -102,7 +102,7 @@ dist/ostranscoder-amd64/ostranscoder -version
 ```
 
 The first command prints the version of your build.
-The second prints one line that starts with `ostranscoder wire 3`: the version of the [wire protocol](../reference/wire-protocol.md), then the version of `libavcodec`.
+The second prints one line that starts with `ostranscoder wire 4`: the version of the [wire protocol](../reference/wire-protocol.md), then the version of `libavcodec`.
 
 ## Troubleshooting
 
