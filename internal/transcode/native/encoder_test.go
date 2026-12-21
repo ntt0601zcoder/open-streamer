@@ -571,7 +571,7 @@ func appendParam(opts [][2]string, key, entry string) [][2]string {
 // leftover check). Each error names the rung and the encoder, holds
 // no path, and leaves no encoder open.
 func TestBadEncoderParamsFailOpen(t *testing.T) {
-	logTo(t, astiav.LogLevelWarning)
+	logTo(t)
 	fr := pictureOf(t, 320, 240)
 	fps := astiav.NewRational(25, 1)
 	before := openRungs.Load()

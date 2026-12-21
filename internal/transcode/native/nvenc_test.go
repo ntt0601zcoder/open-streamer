@@ -459,7 +459,7 @@ func TestNVENCDeviceHEVC(t *testing.T) {
 	maxB := deviceMaxB(t, codecs.H265)
 	// The maximum comes from a warning, which this package's TestMain
 	// silences and the child's main does not.
-	logTo(t, astiav.LogLevelWarning)
+	logTo(t)
 	src := source(t, "h264_aac_640.ts")
 	srcVideo := ofKind(src, media.KindVideo)
 	for _, tc := range []struct {
