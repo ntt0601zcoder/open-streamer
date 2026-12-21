@@ -170,23 +170,31 @@ func (h *host) send(ms ...wire.Message) error {
 	return nil
 }
 
-// frameMsgs wraps frames as host-to-child Frame messages.
+// frameMsgs wraps frames as host-to-child Frame messages, with ForceKey as
+// a host without a keyframe interval sets it: on the source's keyframes.
 func frameMsgs(frames []media.Frame) []wire.Message {
 	out := make([]wire.Message, len(frames))
 	for i, f := range frames {
-		out[i] = wire.Frame{Rung: -1, F: f}
+		out[i] = wire.Frame{Rung: -1, F: f, ForceKey: isKey(f)}
 	}
 	return out
 }
 
 func (h *host) sendFrames(frames []media.Frame) error {
+	return h.send(frameMsgs(frames)...)
+}
+
+// sendKeyed sends frames with ForceKey on those at the PTS of force.
+func (h *host) sendKeyed(frames []media.Frame, force ...int64) error {
 	for _, f := range frames {
-		if err := h.w.Write(wire.Frame{Rung: -1, F: f}); err != nil {
+		if err := h.w.Write(wire.Frame{Rung: -1, F: f, ForceKey: slices.Contains(force, f.PTS)}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+func isKey(f media.Frame) bool { return f.Key && f.Kind() == media.KindVideo }
 
 // ended is how a child's run ended: its result, every message it wrote, and
 // the error that ended the host's read.
@@ -465,7 +473,7 @@ func TestChildDiscontinuityEOF(t *testing.T) {
 	require.NoError(t, h.sendFrames(src[:cut]))
 	require.NoError(t, h.send(wire.Discontinuity{}))
 	for _, f := range src[resume:] {
-		require.NoError(t, h.w.Write(wire.Frame{Rung: -1, F: f}))
+		require.NoError(t, h.w.Write(wire.Frame{Rung: -1, F: f, ForceKey: isKey(f)}))
 		time.Sleep(100 * time.Microsecond) // let a few Stats ticks happen
 	}
 	require.NoError(t, h.conn.CloseWrite())
@@ -1056,24 +1064,16 @@ func TestChildRefusal(t *testing.T) {
 // field this child does not implement yet is answered with a fatal Error of
 // code ErrorConfig, before any encoder opens, and the child exits, so no
 // field is ever silently ignored. One row per field; each later task
-// deletes the rows it implements (16b: framerate, keyframe_ticks; 17:
-// deinterlace), and after Task 17 the test is removed.
+// deletes the rows it implements (17: deinterlace), and after Task 17 the
+// test is removed.
 func TestConfigureRefusesUnimplemented(t *testing.T) {
-	rung := func(set func(*wire.Rung)) wire.Configure {
-		r := wire.Rung{Height: 120, BitrateKbps: 150}
-		set(&r)
-		return wire.Configure{Rungs: []wire.Rung{{Height: 90, BitrateKbps: 100}, r}}
-	}
 	for _, tc := range []struct {
 		name string
 		cfg  wire.Configure
 		rung int
 		want string
 	}{
-		{"fps_num", rung(func(r *wire.Rung) { r.FPSNum = 25 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},
-		{"fps_den", rung(func(r *wire.Rung) { r.FPSDen = 1001 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},
 		{"deinterlace", wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, Deinterlace: picture.DeinterlaceAuto}, errorRung, "deinterlacing is not implemented by this transcoder yet"},
-		{"keyframe_ticks", wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, KeyframeTicks: 2 * 90000}, errorRung, "a keyframe interval is not implemented by this transcoder yet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, errc := startChild(t, run)
@@ -1166,19 +1166,25 @@ func TestProbeEncoders(t *testing.T) {
 // mode reach the pipeline: an H.265 main10 rung at level 4.1 encodes H.265
 // Main 10, 10-bit, general_level_idc 123, beside an H.264 main rung at
 // level 3.0, an AV1 rung, and H.264 rungs of a width alone and of both
-// sides, fitted and padded (no mode).
+// sides, fitted and padded (no mode). So do a rung's framerate, half the
+// source's here, the keyframe interval and each frame's ForceKey: every rung
+// keys where the host asks, not at the source's keyframes.
 func TestConfigureMapsV4Rung(t *testing.T) {
 	src := ofKind(source(t), media.KindVideo)
+	pts := presented(src)
+	forced := []int64{pts[0], pts[31]}
+	require.NotEqual(t, keys(src), forced)
 	h, errc := startChild(t, run)
-	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{
+	require.NoError(t, h.send(wire.Configure{KeyframeTicks: 4 * media.ClockRate, Rungs: []wire.Rung{
 		{Height: 120, BitrateKbps: 300, Codec: media.CodecH265, Profile: "main10", Level: "4.1"},
 		{Height: 120, BitrateKbps: 150, Profile: "main", Level: "3.0"},
 		{Height: 120, BitrateKbps: 150, Codec: media.CodecAV1, Preset: "12"},
 		{Width: 160, BitrateKbps: 150},
 		{Width: 160, Height: 160, Resize: picture.ResizeFit, BitrateKbps: 150},
 		{Width: 160, Height: 160, BitrateKbps: 150},
+		{Height: 120, BitrateKbps: 150, FPSNum: 25, FPSDen: 2},
 	}}))
-	require.NoError(t, h.sendFrames(src))
+	require.NoError(t, h.sendKeyed(src, forced...))
 	require.NoError(t, h.send(wire.Stop{}))
 	e := h.wait(t, errc)
 	require.NoError(t, e.runErr)
@@ -1207,15 +1213,55 @@ func TestConfigureMapsV4Rung(t *testing.T) {
 	require.NotEmpty(t, av)
 	require.Equal(t, media.CodecAV1, av[0].Config.Codec)
 	requireConforms(t, av)
-	assert.Equal(t, keys(src), keys(av))
+	assert.Equal(t, forced, keys(av))
 
 	for i, want := range map[int][2]int{3: {160, 120}, 4: {160, 120}, 5: {160, 160}} {
 		v := c.frames[i]
 		require.NotEmpty(t, v, "rung %d", i)
 		assert.Equal(t, want, [2]int{v[0].Config.Width, v[0].Config.Height}, "rung %d", i)
-		assert.Equal(t, keys(src), keys(v), "rung %d", i)
+		assert.Equal(t, forced, keys(v), "rung %d", i)
 		requireConforms(t, v)
 	}
+
+	half := c.frames[6]
+	var want []int64
+	for i, p := range pts {
+		if i < 31 && i%2 == 0 || i >= 31 && i%2 == 1 {
+			want = append(want, p)
+		}
+	}
+	assert.Equal(t, want, presented(half), "every other picture, from each forced key")
+	assert.Equal(t, forced, keys(half))
+	requireConforms(t, half)
+}
+
+// TestConfigureKeyframeTicks: Configure's keyframe_ticks reach the encoders:
+// a rung without a forced key after the first adds its own at twice the
+// interval.
+func TestConfigureKeyframeTicks(t *testing.T) {
+	src := ofKind(source(t), media.KindVideo)
+	pts := presented(src)
+	h, errc := startChild(t, run)
+	require.NoError(t, h.send(wire.Configure{
+		Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, KeyframeTicks: 2 * media.ClockRate,
+	}))
+	require.NoError(t, h.sendKeyed(src, pts[0]))
+	require.NoError(t, h.send(wire.Stop{}))
+	e := h.wait(t, errc)
+	require.NoError(t, e.runErr)
+	c := collect(e.msgs)
+	require.Empty(t, c.errs)
+	assert.Equal(t, []int64{pts[0], pts[100]}, keys(c.frames[0]))
+}
+
+// presented returns the frames' PTS in presentation order.
+func presented(frames []media.Frame) []int64 {
+	out := make([]int64, 0, len(frames))
+	for _, f := range frames {
+		out = append(out, f.PTS)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // TestMainSVTLogLevel: main keeps SVT-AV1's own stderr log at warning

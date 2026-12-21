@@ -5,6 +5,7 @@ package native
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/asticode/go-astiav"
@@ -612,6 +613,7 @@ func TestOpenRungPixelFormats(t *testing.T) {
 func TestSoftwareOptions(t *testing.T) {
 	const x265Base = "scenecut=0:keyint=600:min-keyint=1:open-gop=0:rc-lookahead=10:b-pyramid=0:" +
 		"repeat-headers=1:aud=0:info=0:log-level=error"
+	const x264Base = "scenecut=0:keyint=600:min-keyint=1:rc-lookahead=10:b-pyramid=none"
 	for _, tc := range []struct {
 		name string
 		r    Rung
@@ -620,12 +622,17 @@ func TestSoftwareOptions(t *testing.T) {
 		{
 			"x264 as before",
 			Rung{Codec: media.CodecH264, Encoder: EncoderX264, Preset: "veryfast"},
-			[][2]string{{"preset", "veryfast"}, {"x264-params", x264Params}, {"forced-idr", "1"}},
+			[][2]string{{"preset", "veryfast"}, {"x264-params", x264Base}, {"forced-idr", "1"}},
 		},
 		{
 			"x264 profile and level",
 			Rung{Codec: media.CodecH264, Encoder: EncoderX264, Preset: "fast", Profile: "main", Level: "3.1"},
-			[][2]string{{"preset", "fast"}, {"x264-params", x264Params}, {"forced-idr", "1"}, {"profile", "main"}, {"level", "3.1"}},
+			[][2]string{{"preset", "fast"}, {"x264-params", x264Base}, {"forced-idr", "1"}, {"profile", "main"}, {"level", "3.1"}},
+		},
+		{
+			"x264 keyframe interval",
+			Rung{Codec: media.CodecH264, Encoder: EncoderX264, Preset: "veryfast", gop: 100},
+			[][2]string{{"preset", "veryfast"}, {"x264-params", strings.Replace(x264Base, "600", "100", 1)}, {"forced-idr", "1"}},
 		},
 		{
 			"x265 defaults",

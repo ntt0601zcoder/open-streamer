@@ -7,10 +7,12 @@
 // most it does, counted in Stats.BFramesCapped. One that fails to open
 // falls back to the codec's software encoder, unless the rung sets
 // NoFallback: the build then fails, and the fatal Error carries Code
-// ErrorEncoderRefused and the rung. A Configure that sets a wire version 4
-// field this child does not implement yet (a width, resize mode, framerate,
-// deinterlace mode or keyframe interval) is refused with a fatal Error of
-// Code ErrorConfig, before any encoder opens.
+// ErrorEncoderRefused and the rung. A rung slower than the source leaves
+// pictures out evenly; one faster encodes at the source's rate. The rungs
+// key at the pictures whose Frame sets ForceKey, whatever their rate. A
+// Configure that sets a wire version 4 field this child does not implement
+// yet (a deinterlace mode) is refused with a fatal Error of Code
+// ErrorConfig, before any encoder opens.
 //
 // It needs cgo and FFmpeg 8.1 and builds only with the build tag libav
 // (make ostranscoder bundles it with its libraries); without the tag it is a
