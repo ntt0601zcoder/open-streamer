@@ -99,7 +99,7 @@ The tests that open an NVENC encoder are opt-in, so that a plain `make test` nev
 | Variable | What it does |
 |---|---|
 | `OS_NVENC` | `1` turns on the tests that open an NVENC device. `make test-nvenc` sets it after it checks that the GPU is free. |
-| `OS_REQUIRE_NVENC` | `1` turns them on too, and turns a missing NVENC device from a skip into a failure. Only `make test-nvenc` sets it: CI has no GPU. |
+| `OS_REQUIRE_NVENC` | `1` turns them on too, and turns a missing NVENC device from a skip into a failure. A test of a codec that the GPU has no NVENC encoder for still skips. Only `make test-nvenc` sets it: CI has no GPU. |
 | `OS_NVENC_SHARED` | `1` lets `make test-nvenc` run while other processes use the GPU, as a warning rather than a refusal. The session check then expects a rise of 3. |
 | `OS_NVENC_MEDIA` | The directory where the NVENC scenarios record their output, and from which the VLC row plays it. |
 | `OS_NVENC_FFMPEG` | The ffmpeg that makes the long-GOP clip of the NVENC scenarios. `make test-nvenc` sets it to the pinned build. Unset, the tests use the one on `PATH`. |

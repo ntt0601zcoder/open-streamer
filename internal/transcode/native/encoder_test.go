@@ -24,9 +24,7 @@ import (
 
 // nvencOptIn is the reason a device test skips when neither OS_NVENC nor
 // OS_REQUIRE_NVENC is "1": the same text as the e2e NVENC scenarios'
-// (NVENCOptIn). This file does not import that package:
-// scripts/test-ci-peers.sh picks its packages by the name in test files,
-// and this one builds only with -tags libav.
+// (NVENCOptIn).
 const nvencOptIn = "NVENC tests are opt-in: set OS_NVENC=1 (make test-nvenc does)"
 
 // nvencOrSkip skips the test unless OS_NVENC=1 or OS_REQUIRE_NVENC=1 (the
@@ -193,13 +191,13 @@ func TestNVENCOptions(t *testing.T) {
 		{"aud", "0"},
 		{"b_ref_mode", "disabled"},
 	}
-	assert.Equal(t, want, nvencOptions(Rung{Preset: "p4"}))
-	got := nvencOptions(Rung{Preset: "p7", BFrames: 3})
+	assert.Equal(t, want, nvencOptions(Rung{Codec: media.CodecH264, Preset: "p4"}))
+	got := nvencOptions(Rung{Codec: media.CodecH264, Preset: "p7", BFrames: 3})
 	assert.Equal(t, [2]string{"preset", "p7"}, got[0])
 	assert.Equal(t, want[1:], got[1:])
 
 	// A profile replaces high; a level follows the options of before.
-	got = nvencOptions(Rung{Preset: "p4", Profile: "baseline", Level: "3.1"})
+	got = nvencOptions(Rung{Codec: media.CodecH264, Preset: "p4", Profile: "baseline", Level: "3.1"})
 	assert.Equal(t, [2]string{"profile", "baseline"}, got[3])
 	assert.Equal(t, append(slices.Clone(want[4:]), [2]string{"level", "3.1"}), got[4:])
 	assert.Equal(t, want[:3], got[:3])
@@ -459,9 +457,7 @@ func TestProbeNVENC(t *testing.T) {
 // (/dev/nvidiactl) unless OS_NVENC or OS_REQUIRE_NVENC is "1"; without a
 // device it runs. The same gate as cmd/ostranscoder's nvencProbeOrSkip and
 // the NVENCOptedIn of the peer helpers: carry a change to one to all of
-// them. (That package is not named in this file: scripts/test-ci-peers.sh
-// picks the packages whose test files name it, and this one does not build
-// in its untagged run.)
+// them.
 func deviceOptInOrSkip(t *testing.T) {
 	t.Helper()
 	_, err := os.Stat("/dev/nvidiactl")

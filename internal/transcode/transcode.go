@@ -66,8 +66,10 @@
 // and its encoder, the codec's software encoder or NVENC (Video.Encoder),
 // checked against the table of internal/codecs; a child without the
 // hardware falls back to the codec's software encoder and counts it in
-// ChildStats.EncoderFallbacks. An NVENC rendition with Video.NoFallback does
-// not fall back (ruling R-E9): its child ends with a fatal wire.Error coded
+// ChildStats.EncoderFallbacks, and one whose GPU encodes fewer B-frames than
+// Video.BFrames lowers them and counts it in ChildStats.BFramesCapped. An
+// NVENC rendition with Video.NoFallback does not fall back (ruling R-E9):
+// its child ends with a fatal wire.Error coded
 // wire.ErrorEncoderRefused, which Stats.EncoderRefusals counts, and is
 // respawned as any child that exits, so the next child tries NVENC again.
 // The last fatal message of a child ends its exit error (Event.Err).
@@ -327,12 +329,13 @@ type Stats struct {
 // audio samples dropped for backward drift, and AudioCorrupt and
 // VideoCorrupt the frames the child's decoders rejected and skipped.
 // EncoderFallbacks counts the rungs that fell back from the encoder they
-// asked for to the codec's software encoder, Thumbnails the shots the
-// children made and ThumbnailsFailed those they could not make. A child's counts after its
-// last Stats are not included.
+// asked for to the codec's software encoder, BFramesCapped those whose
+// B-frames were lowered to what the GPU's NVENC encodes, Thumbnails the
+// shots the children made and ThumbnailsFailed those they could not make. A
+// child's counts after its last Stats are not included.
 type ChildStats struct {
 	DroppedTracks, Reanchors, AudioDropped, AudioCorrupt, VideoCorrupt uint64
-	EncoderFallbacks, Thumbnails, ThumbnailsFailed                     uint64
+	EncoderFallbacks, BFramesCapped, Thumbnails, ThumbnailsFailed      uint64
 }
 
 // childStats returns the media counters of a child's Stats message.
@@ -340,7 +343,8 @@ func childStats(v wire.Stats) ChildStats {
 	return ChildStats{
 		DroppedTracks: v.DroppedTracks, Reanchors: v.Reanchors, AudioDropped: v.AudioDropped,
 		AudioCorrupt: v.AudioCorrupt, VideoCorrupt: v.VideoCorrupt,
-		EncoderFallbacks: v.EncoderFallbacks, Thumbnails: v.Thumbnails, ThumbnailsFailed: v.ThumbnailsFailed,
+		EncoderFallbacks: v.EncoderFallbacks, BFramesCapped: v.BFramesCapped,
+		Thumbnails: v.Thumbnails, ThumbnailsFailed: v.ThumbnailsFailed,
 	}
 }
 
@@ -354,6 +358,7 @@ func (s ChildStats) max(o ChildStats) ChildStats {
 		VideoCorrupt:  max(s.VideoCorrupt, o.VideoCorrupt),
 
 		EncoderFallbacks: max(s.EncoderFallbacks, o.EncoderFallbacks),
+		BFramesCapped:    max(s.BFramesCapped, o.BFramesCapped),
 		Thumbnails:       max(s.Thumbnails, o.Thumbnails),
 		ThumbnailsFailed: max(s.ThumbnailsFailed, o.ThumbnailsFailed),
 	}
@@ -376,6 +381,7 @@ func (s *ChildStats) add(prev, cur ChildStats) {
 	s.AudioCorrupt += rise(prev.AudioCorrupt, cur.AudioCorrupt)
 	s.VideoCorrupt += rise(prev.VideoCorrupt, cur.VideoCorrupt)
 	s.EncoderFallbacks += rise(prev.EncoderFallbacks, cur.EncoderFallbacks)
+	s.BFramesCapped += rise(prev.BFramesCapped, cur.BFramesCapped)
 	s.Thumbnails += rise(prev.Thumbnails, cur.Thumbnails)
 	s.ThumbnailsFailed += rise(prev.ThumbnailsFailed, cur.ThumbnailsFailed)
 }

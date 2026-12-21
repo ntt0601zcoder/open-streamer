@@ -391,6 +391,7 @@ func TestSupervisorChildCounters(t *testing.T) {
 	assert.Equal(t, ChildStats{
 		DroppedTracks: 2 * c.DroppedTracks, Reanchors: 2 * c.Reanchors, AudioDropped: 2 * c.AudioDropped,
 		AudioCorrupt: 2 * c.AudioCorrupt, VideoCorrupt: 2 * c.VideoCorrupt,
+		BFramesCapped: 2 * c.BFramesCapped,
 	}, st.Child)
 }
 
@@ -405,6 +406,10 @@ func TestChildStatsAdd(t *testing.T) {
 	assert.Equal(t, ChildStats{Reanchors: 3, AudioDropped: 10, VideoCorrupt: 1}, prev)
 	s.add(prev, ChildStats{Reanchors: 3, AudioDropped: 12, VideoCorrupt: 1})
 	assert.Equal(t, ChildStats{Reanchors: 3, AudioDropped: 12, VideoCorrupt: 1}, s)
+
+	s.add(ChildStats{BFramesCapped: 1}, ChildStats{BFramesCapped: 3})
+	assert.Equal(t, uint64(2), s.BFramesCapped)
+	assert.Equal(t, uint64(3), ChildStats{BFramesCapped: 3}.max(ChildStats{BFramesCapped: 1}).BFramesCapped)
 }
 
 func TestSupervisorMixedRespawn(t *testing.T) {

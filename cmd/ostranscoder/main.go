@@ -23,6 +23,7 @@ import (
 
 	"github.com/asticode/go-astiav"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/native"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
@@ -38,8 +39,12 @@ const statsInterval = time.Second
 // errorRung is Error.Rung for an error not tied to one rung.
 const errorRung = -1
 
-// exitProbeFailed is the exit status of a probe that failed.
-const exitProbeFailed = 3
+// The exit statuses of a probe that failed: exitUnsupported when the GPU
+// has no NVENC encoder of the codec asked for, exitProbeFailed otherwise.
+const (
+	exitProbeFailed = 3
+	exitUnsupported = 4
+)
 
 // svtLogEnv is SVT-AV1's log level variable, and svtLogWarning its warning
 // level (0 fatal, 1 error, 2 warning, 3 info, 4 debug).
@@ -48,11 +53,12 @@ const (
 	svtLogWarning = "2"
 )
 
-// main prints the version with -version, probes NVENC with -probe nvenc or
-// a font file with -probe font FILE (exit 0, 3, or 1 when the probe itself
-// fails), lists the rendition encoders it has with -probe encoders (exit
-// 0), and otherwise serves the wire protocol on fd 3: exit 0 after Stop
-// or EOF from the host, 1 on an error, 2 on bad usage.
+// main prints the version with -version, probes NVENC with -probe nvenc
+// (exit 0 or 3), NVENC for one codec with -probe nvenc CODEC (exit 0, 3 or
+// 4) or a font file with -probe font FILE (exit 0, 3, or 1 when the probe
+// itself fails), lists the rendition encoders it has with -probe encoders
+// (exit 0), and otherwise serves the wire protocol on fd 3: exit 0 after
+// Stop or EOF from the host, 1 on an error, 2 on bad usage.
 func main() {
 	// libav's log goes to stderr through native's callback, in libav's
 	// format, from warning level; encoder opens also capture it.
@@ -63,6 +69,9 @@ func main() {
 	// otherwise: warning level, as libav's.
 	if _, ok := os.LookupEnv(svtLogEnv); !ok {
 		_ = os.Setenv(svtLogEnv, svtLogWarning)
+	}
+	if c, ok := nvencCodecArg(os.Args); ok {
+		os.Exit(probeNVENCCodec(os.Stdout, c))
 	}
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "-version":
@@ -76,7 +85,7 @@ func main() {
 	case len(os.Args) == 4 && os.Args[1] == "-probe" && os.Args[2] == "font":
 		os.Exit(probeFont(os.Stdout, os.Stderr, os.Args[3]))
 	case len(os.Args) != 1:
-		fmt.Fprintln(os.Stderr, "usage: ostranscoder [-version | -probe nvenc | -probe encoders | -probe font FILE]")
+		fmt.Fprintln(os.Stderr, "usage: ostranscoder [-version | -probe nvenc [h264|h265|av1] | -probe encoders | -probe font FILE]")
 		os.Exit(2)
 	}
 	conn, err := hostConn()
@@ -99,6 +108,38 @@ func probeNVENC(w io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(w, "nvenc: ok")
 	return 0
+}
+
+// nvencCodecArg returns the codec of a "-probe nvenc CODEC" command line,
+// args[0] being the program; ok is false for any other.
+func nvencCodecArg(args []string) (c media.Codec, ok bool) {
+	if len(args) != 4 || args[1] != "-probe" || args[2] != "nvenc" || args[3] == "" {
+		return 0, false
+	}
+	return codecs.Of(args[3])
+}
+
+// probeCodec is native.ProbeNVENCCodec. A variable so that a test can
+// answer without a device.
+var probeCodec = native.ProbeNVENCCodec
+
+// probeNVENCCodec probes NVENC for c, and prints "nvenc <codec>: ok, max
+// b-frames <n>" to w, where 3 means at least 3, and returns 0; or prints
+// "nvenc <codec>: <error>" and returns exitUnsupported when the GPU has no
+// encoder of c, exitProbeFailed otherwise.
+func probeNVENCCodec(w io.Writer, c media.Codec) int {
+	maxB, unsupported, err := probeCodec(c)
+	switch {
+	case err == nil:
+		_, _ = fmt.Fprintf(w, "nvenc %s: ok, max b-frames %d\n", codecs.Name(c), maxB)
+		return 0
+	case unsupported:
+		_, _ = fmt.Fprintf(w, "nvenc %s: %v\n", codecs.Name(c), err)
+		return exitUnsupported
+	default:
+		_, _ = fmt.Fprintf(w, "nvenc %s: %v\n", codecs.Name(c), err)
+		return exitProbeFailed
+	}
 }
 
 // probeEncoders prints "encoders:" and the libavcodec names of the
@@ -339,16 +380,13 @@ func (e *configError) Error() string { return e.msg }
 const notYet = "is not implemented by this transcoder yet"
 
 // unimplemented returns a *configError for the first field of cfg this
-// child does not implement yet, or nil. NVENC for H.265 and AV1 goes with
-// Task 15b, width and resize with 16a, the framerate and keyframe_ticks
-// with 16b, and deinterlace with 17. No message quotes a string the
-// operator wrote.
+// child does not implement yet, or nil. Width and resize go with Task 16a,
+// the framerate and keyframe_ticks with 16b, and deinterlace with 17. No
+// message quotes a string the operator wrote.
 func unimplemented(cfg wire.Configure) error {
 	for i, r := range cfg.Rungs {
 		var what string
 		switch {
-		case r.Encoder == native.EncoderNVENC && r.Codec != 0 && r.Codec != media.CodecH264:
-			what = "nvenc for " + r.Codec.String()
 		case r.Width != 0:
 			what = "a width"
 		case r.Resize != picture.ResizeAspect:
@@ -486,12 +524,17 @@ func (c *child) writeStats() error {
 // stats builds the Stats message from the child's and the pipeline's
 // counters.
 func (c *child) stats() wire.Stats {
-	st := c.p.Stats()
+	st := wireStats(c.p.Stats())
+	st.In, st.Out, st.EncodeNanos = c.in, c.out, c.nanos
+	return st
+}
+
+// wireStats is the Stats message of the pipeline's counters alone.
+func wireStats(st native.Stats) wire.Stats {
 	return wire.Stats{
-		In: c.in, Out: c.out, EncodeNanos: c.nanos,
 		DroppedTracks: st.DroppedTracks, Reanchors: st.Reanchors, AudioDropped: st.AudioDropped,
 		AudioCorrupt: st.AudioCorrupt, VideoCorrupt: st.VideoCorrupt,
-		EncoderFallbacks: st.EncoderFallbacks,
-		Thumbnails:       st.Thumbnails, ThumbnailsFailed: st.ThumbnailsFailed,
+		EncoderFallbacks: st.EncoderFallbacks, BFramesCapped: st.BFramesCapped,
+		Thumbnails: st.Thumbnails, ThumbnailsFailed: st.ThumbnailsFailed,
 	}
 }

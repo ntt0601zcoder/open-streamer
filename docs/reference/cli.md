@@ -163,13 +163,13 @@ The server finds it through [`server.transcoder.binary`](config.md#server.transc
 You run it by hand only to check it.
 
 ```text
-usage: ostranscoder [-version | -probe nvenc | -probe encoders | -probe font FILE]
+usage: ostranscoder [-version | -probe nvenc [h264|h265|av1] | -probe encoders | -probe font FILE]
 ```
 
 | Flag | Value | Default | Meaning |
 |---|---|---|---|
 | `-version` | None | Off | Prints one line, `ostranscoder wire`, the version of the wire protocol, `libavcodec` and the library's version, then exits 0. |
-| `-probe` | `nvenc`, `encoders`, or `font` and a file | None | Runs one check and exits. |
+| `-probe` | `nvenc`, `nvenc` and a codec, `encoders`, or `font` and a file | None | Runs one check and exits. |
 
 `ostranscoder` reads these flags alone, each as the whole command line: it takes no other argument, in no other order.
 It does not use Go's `flag` package and compares its arguments as written, so a flag takes exactly one dash and its value is the next argument: `--version` and `-probe=nvenc` print the usage line and exit 2.
@@ -182,6 +182,7 @@ It keeps the log SVT-AV1, the AV1 encoder, writes to stderr itself at warning le
 | Command | What it checks | Output on stdout |
 |---|---|---|
 | `ostranscoder -probe nvenc` | Opens and closes an NVENC encoder. | `nvenc: ok`, or `nvenc:` and the error. |
+| `ostranscoder -probe nvenc CODEC` | Opens and closes an NVENC encoder, then the NVENC encoder of the codec, `h264`, `h265` or `av1`, with 3 B-frames, or none for `av1`. A card that encodes fewer B-frames opens with the most it does. | `nvenc CODEC: ok, max b-frames N`, or `nvenc CODEC:` and the error. `N` is the B-frames it opened with, so 3 means at least 3. |
 | `ostranscoder -probe encoders` | Looks up the rendition encoders in FFmpeg's libavcodec, opening none: a name says that the encoder is built in, not that a device opens it. | `encoders:` and the names it has among `libx264`, `libx265`, `libsvtav1`, `h264_nvenc`, `hevc_nvenc` and `av1_nvenc`, in that order, on one line. |
 | `ostranscoder -probe font FILE` | Reads at most 24 MiB and one byte of the file, checks it as the server does, then draws text with it as a watermark would. | `font: ok`, or `font:` and the reason, without the file's path. |
 
@@ -191,6 +192,7 @@ A file that cannot be opened or read prints its reason on stderr, not stdout, an
 ```sh
 ostranscoder -version
 ostranscoder -probe nvenc
+ostranscoder -probe nvenc h265
 ```
 
 ### Exit codes of `ostranscoder`
@@ -201,6 +203,7 @@ ostranscoder -probe nvenc
 | `1` | A fatal error while serving, which it reports to the server when it can, or a font probe that could not read its file. |
 | `2` | The command line is wrong. |
 | `3` | A probe failed: no NVENC encoder opens, or the font is refused. |
+| `4` | The probe of an NVENC codec found that the card has no encoder for it. |
 
 A binary built without the build tag `libav` exits 2 whatever its arguments, after one line on stderr, `ostranscoder: built without -tags libav`.
 The server reads that as no answer, not as a refusal.

@@ -1,14 +1,16 @@
 // Command ostranscoder is the per-stream transcoder child that
 // internal/transcode spawns: it decodes the source once and encodes a
 // ladder through libavcodec (internal/transcode/native), each rung in its
-// codec, profile and level: H.264 with libx264 or NVENC, H.265 with
-// libx265 (Main, or 10-bit Main 10), AV1 with libsvtav1. An NVENC rung that
-// fails to open falls back to libx264, unless the rung sets NoFallback: the
-// build then fails, and the fatal Error carries Code ErrorEncoderRefused
-// and the rung. A Configure that sets a wire version 4 field this child
-// does not implement yet (NVENC for H.265 or AV1, a width, resize mode,
-// framerate, deinterlace mode or keyframe interval) is refused with a fatal
-// Error of Code ErrorConfig, before any encoder opens.
+// codec, profile and level: H.264 with libx264, H.265 with libx265 (Main,
+// or 10-bit Main 10), AV1 with libsvtav1, or each with NVENC. An NVENC rung
+// that asks for more B-frames than the GPU encodes for the codec gets the
+// most it does, counted in Stats.BFramesCapped. One that fails to open
+// falls back to the codec's software encoder, unless the rung sets
+// NoFallback: the build then fails, and the fatal Error carries Code
+// ErrorEncoderRefused and the rung. A Configure that sets a wire version 4
+// field this child does not implement yet (a width, resize mode, framerate,
+// deinterlace mode or keyframe interval) is refused with a fatal Error of
+// Code ErrorConfig, before any encoder opens.
 //
 // It needs cgo and FFmpeg 8.1 and builds only with the build tag libav
 // (make ostranscoder bundles it with its libraries); without the tag it is a
@@ -23,6 +25,14 @@
 //	ostranscoder -probe nvenc  opens and closes an NVENC encoder: prints
 //	                           "nvenc: ok" and exits 0, or "nvenc: <error>"
 //	                           and exits 3
+//	ostranscoder -probe nvenc h264|h265|av1
+//	                           does the same, then opens and closes the
+//	                           codec's own NVENC encoder: prints "nvenc <codec>:
+//	                           ok, max b-frames <n>", the B-frames it opens
+//	                           with (3 means at least 3), and exits 0, or
+//	                           "nvenc <codec>: <error>" and exits 4 when
+//	                           the GPU has no encoder of the codec, 3
+//	                           otherwise
 //	ostranscoder -probe encoders
 //	                           prints "encoders:" and the libavcodec names
 //	                           of the rendition encoders it has, among

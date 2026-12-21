@@ -271,7 +271,7 @@ func TestUnusedOptionFailsOpen(t *testing.T) {
 	cc.SetHeight(240)
 	cc.SetPixelFormat(astiav.PixelFormatYuv420P)
 	cc.SetTimeBase(timeBase)
-	err := openCodec(cc, codec, [][2]string{{"preset", "veryfast"}, {"no-such-option", "1"}}, 2, "libx264", 320, 240)
+	_, err := openCodec(cc, codec, [][2]string{{"preset", "veryfast"}, {"no-such-option", "1"}}, 2, "libx264", 320, 240)
 	require.EqualError(t, err, "video encoder: rung 2: libx264: option no-such-option not used")
 }
 
@@ -584,8 +584,9 @@ func TestAV1BufferFromTarget(t *testing.T) {
 	}
 }
 
-// TestOpenRungPixelFormats: the encoder's pixel format is yuv420p, or
-// yuv420p10le for libx265 main10, and the scaler converts to it.
+// TestOpenRungPixelFormats: the encoder's pixel format is yuv420p, or for
+// H.265 main10 yuv420p10le with libx265 and p010le with NVENC, and the
+// scaler converts to it.
 func TestOpenRungPixelFormats(t *testing.T) {
 	for _, tc := range []struct {
 		codec   media.Codec
@@ -598,7 +599,10 @@ func TestOpenRungPixelFormats(t *testing.T) {
 		{media.CodecH265, EncoderX265, "", astiav.PixelFormatYuv420P},
 		{media.CodecH265, EncoderX265, "main", astiav.PixelFormatYuv420P},
 		{media.CodecH265, EncoderX265, "main10", astiav.PixelFormatYuv420P10Le},
+		{media.CodecH265, EncoderNVENC, "", astiav.PixelFormatYuv420P},
+		{media.CodecH265, EncoderNVENC, "main10", astiav.PixelFormatP010Le},
 		{media.CodecAV1, EncoderSVTAV1, "", astiav.PixelFormatYuv420P},
+		{media.CodecAV1, EncoderNVENC, "", astiav.PixelFormatYuv420P},
 	} {
 		assert.Equal(t, tc.want, pixelFormat(tc.codec, tc.enc, tc.profile), "%s %s %s", tc.codec, tc.enc, tc.profile)
 	}

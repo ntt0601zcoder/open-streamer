@@ -3200,6 +3200,10 @@
             "type": "integer",
             "description": "How often an encoder fell back to another."
           },
+          "bframes_capped": {
+            "type": "integer",
+            "description": "Rungs whose B-frames were lowered to what the GPU's NVENC encodes."
+          },
           "encoder_refusals": {
             "type": "integer",
             "description": "Transcoder children that ended because a no_fallback rendition could not open its encoder."
@@ -3214,6 +3218,7 @@
           "spawns",
           "exits",
           "encoder_fallbacks",
+          "bframes_capped",
           "encoder_refusals",
           "thumbnails"
         ]

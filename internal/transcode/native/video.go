@@ -400,6 +400,7 @@ type rungEncoder struct {
 	pkt    *astiav.Packet
 	w, h   int
 	pixFmt astiav.PixelFormat // the encoder's picture format
+	capped bool               // an NVENC rung opened with fewer B-frames than it asked for
 
 	sws    *astiav.SoftwareScaleContext
 	srcW   int

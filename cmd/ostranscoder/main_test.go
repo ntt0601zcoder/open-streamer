@@ -660,8 +660,9 @@ func TestNVENCGate(t *testing.T) {
 }
 
 // TestProbeFlag: -probe nvenc exits 0 with "nvenc: ok" when a device opens,
-// or 3 with the error (the device subtest, which opens an NVENC session);
-// any other probe is bad usage.
+// or 3 with the error, and -probe nvenc CODEC exits 0, 3 or 4 with
+// "nvenc <codec>:" and its verdict (the device subtests, which open NVENC
+// sessions); any other probe, codec or argument is bad usage.
 func TestProbeFlag(t *testing.T) {
 	t.Run("device", func(t *testing.T) {
 		nvencProbeOrSkip(t)
@@ -679,13 +680,77 @@ func TestProbeFlag(t *testing.T) {
 			t.Fatalf("-probe nvenc: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 	})
+	for _, codec := range []string{"h264", "h265", "av1"} {
+		t.Run("device "+codec, func(t *testing.T) {
+			nvencProbeOrSkip(t)
+			code, stdout, stderr := runMain(t, "-probe nvenc "+codec)
+			t.Logf("-probe nvenc %s: exit %d, stdout %q", codec, code, stdout)
+			assert.Equal(t, 1, strings.Count(stdout, "\n"), "stdout %q", stdout)
+			switch code {
+			case 0:
+				assert.Regexp(t, "^nvenc "+codec+": ok, max b-frames [0-3]\n$", stdout)
+			case 3, 4:
+				assert.True(t, strings.HasPrefix(stdout, "nvenc "+codec+": "), "stdout %q", stdout)
+				assert.NotContains(t, stdout, ": ok")
+			default:
+				t.Fatalf("-probe nvenc %s: exit %d, stdout %q, stderr %q", codec, code, stdout, stderr)
+			}
+		})
+	}
 
-	for _, args := range []string{"-probe x", "-probe", "-probe nvenc extra"} {
+	for _, args := range []string{
+		"-probe x", "-probe", "-probe nvenc extra", "-probe nvenc hevc", "-probe nvenc H264",
+		"-probe nvenc h265 extra", "-probe h265 nvenc", "-probe nvenc h264 h265",
+	} {
 		code, stdout, stderr := runMain(t, args)
 		assert.Equal(t, 2, code, "%q", args)
 		assert.Empty(t, stdout, "%q", args)
-		assert.Contains(t, stderr, "usage: ostranscoder", "%q", args)
+		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc [h264|h265|av1] | ", "%q", args)
 	}
+}
+
+// TestProbeNVENCExitCodes: what -probe nvenc CODEC prints and exits with,
+// for each answer of the native probe.
+func TestProbeNVENCExitCodes(t *testing.T) {
+	old := probeCodec
+	t.Cleanup(func() { probeCodec = old })
+	for _, tc := range []struct {
+		name        string
+		codec       media.Codec
+		maxB        int
+		unsupported bool
+		err         error
+		code        int
+		stdout      string
+	}{
+		{"h264", media.CodecH264, 3, false, nil, 0, "nvenc h264: ok, max b-frames 3\n"},
+		{"h265 capped", media.CodecH265, 0, false, nil, 0, "nvenc h265: ok, max b-frames 0\n"},
+		{"av1", media.CodecAV1, 0, false, nil, 0, "nvenc av1: ok, max b-frames 0\n"},
+		{"av1 not supported", media.CodecAV1, 0, true, errors.New("Codec not supported: x"), 4, "nvenc av1: Codec not supported: x\n"},
+		{"h265 fails", media.CodecH265, 0, false, errors.New("no device"), 3, "nvenc h265: no device\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probeCodec = func(c media.Codec) (int, bool, error) {
+				assert.Equal(t, tc.codec, c)
+				return tc.maxB, tc.unsupported, tc.err
+			}
+			var out bytes.Buffer
+			assert.Equal(t, tc.code, probeNVENCCodec(&out, tc.codec))
+			assert.Equal(t, tc.stdout, out.String())
+		})
+	}
+}
+
+// TestStatsBFramesCappedSent: the child's Stats message carries every
+// counter of the pipeline, the B-frame caps included.
+func TestStatsBFramesCappedSent(t *testing.T) {
+	assert.Equal(t, wire.Stats{
+		DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5,
+		EncoderFallbacks: 6, Thumbnails: 7, ThumbnailsFailed: 8, BFramesCapped: 9,
+	}, wireStats(native.Stats{
+		DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5,
+		EncoderFallbacks: 6, Thumbnails: 7, ThumbnailsFailed: 8, BFramesCapped: 9,
+	}))
 }
 
 // TestChildEncoderFallbacks: the rung's Encoder reaches the pipeline, and
@@ -915,7 +980,7 @@ func TestProbeFontFlag(t *testing.T) {
 		code, stdout, stderr := runMain(t, args)
 		assert.Equal(t, 2, code, "%q", args)
 		assert.Empty(t, stdout, "%q", args)
-		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc | -probe encoders | -probe font FILE]", "%q", args)
+		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc [h264|h265|av1] | -probe encoders | -probe font FILE]", "%q", args)
 	}
 }
 
@@ -997,10 +1062,8 @@ func TestChildRefusal(t *testing.T) {
 // field this child does not implement yet is answered with a fatal Error of
 // code ErrorConfig, before any encoder opens, and the child exits, so no
 // field is ever silently ignored. One row per field; each later task
-// deletes the rows it implements (15b: nvenc for h265 and av1, the rows
-// that replaced 15a's codec, profile and level; 16a: width, resize; 16b:
-// framerate, keyframe_ticks; 17: deinterlace), and after Task 17 the test
-// is removed.
+// deletes the rows it implements (16a: width, resize; 16b: framerate,
+// keyframe_ticks; 17: deinterlace), and after Task 17 the test is removed.
 func TestConfigureRefusesUnimplemented(t *testing.T) {
 	rung := func(set func(*wire.Rung)) wire.Configure {
 		r := wire.Rung{Height: 120, BitrateKbps: 150}
@@ -1013,8 +1076,6 @@ func TestConfigureRefusesUnimplemented(t *testing.T) {
 		rung int
 		want string
 	}{
-		{"nvenc h265", rung(func(r *wire.Rung) { r.Codec, r.Encoder = media.CodecH265, "nvenc" }), 1, "rung 1: nvenc for h265 is not implemented by this transcoder yet"},
-		{"nvenc av1", rung(func(r *wire.Rung) { r.Codec, r.Encoder = media.CodecAV1, "nvenc" }), 1, "rung 1: nvenc for av1 is not implemented by this transcoder yet"},
 		{"width", rung(func(r *wire.Rung) { r.Width = 160 }), 1, "rung 1: a width is not implemented by this transcoder yet"},
 		{"resize", rung(func(r *wire.Rung) { r.Resize = picture.ResizePad }), 1, "rung 1: a resize mode is not implemented by this transcoder yet"},
 		{"fps_num", rung(func(r *wire.Rung) { r.FPSNum = 25 }), 1, "rung 1: a framerate is not implemented by this transcoder yet"},

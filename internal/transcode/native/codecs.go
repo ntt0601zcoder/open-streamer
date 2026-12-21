@@ -78,12 +78,17 @@ func softwareOptions(r Rung) [][2]string {
 }
 
 // pixelFormat is the picture format the encoder enc of codec c opens with
-// for profile: 10-bit 4:2:0 for libx265 main10, 8-bit 4:2:0 otherwise.
+// for profile: 10-bit 4:2:0 for H.265 main10 (planar for libx265, p010le
+// for NVENC), 8-bit 4:2:0 otherwise.
 func pixelFormat(c media.Codec, enc, profile string) astiav.PixelFormat {
-	if codecs.TenBit(c, profile) && enc == EncoderX265 {
+	switch {
+	case !codecs.TenBit(c, profile):
+		return astiav.PixelFormatYuv420P
+	case enc == EncoderNVENC:
+		return astiav.PixelFormatP010Le
+	default:
 		return astiav.PixelFormatYuv420P10Le
 	}
-	return astiav.PixelFormatYuv420P
 }
 
 // softwareLib is the libavcodec name of r's software encoder. libx264's is
@@ -118,7 +123,7 @@ func openSoftware(idx int, r Rung, w int, sar, fps astiav.Rational) (*astiav.Cod
 		cc.SetRateControlMaxRate(0)
 		cc.SetRateControlBufferSize(2 * r.BitrateKbps * 1000)
 	}
-	if err := openCodec(cc, codec, softwareOptions(r), idx, name, w, r.Height); err != nil {
+	if _, err := openCodec(cc, codec, softwareOptions(r), idx, name, w, r.Height); err != nil {
 		return nil, err
 	}
 	return cc, nil

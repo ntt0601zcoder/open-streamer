@@ -99,7 +99,7 @@ const (
 )
 
 // Counters are the media counters a child run with EnvCounters reports.
-var Counters = wire.Stats{DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5}
+var Counters = wire.Stats{DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5, BFramesCapped: 2}
 
 // Main runs the fake child on fd 3 and exits. It sends Hello, reads
 // Configure, then echoes every input video frame to every rung, keyed
@@ -193,6 +193,7 @@ func Main() {
 		if counters {
 			s.DroppedTracks, s.Reanchors, s.AudioDropped = Counters.DroppedTracks, Counters.Reanchors, Counters.AudioDropped
 			s.AudioCorrupt, s.VideoCorrupt = Counters.AudioCorrupt, Counters.VideoCorrupt
+			s.BFramesCapped = Counters.BFramesCapped
 		}
 		return s
 	}
