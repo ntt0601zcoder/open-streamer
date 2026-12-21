@@ -1,0 +1,8 @@
+source https://github.com/AviSynth/AviSynthPlus.git
+commit 523370a39933e2f9c208a5d74c1d35d43d177a76
+licence GPL-2.0-or-later
+file COPYING.gpl.txt distrib/gpl.txt
+file LICENSE.avisynth.h avs_core/include/avisynth.h
+file LICENSE.avisynth_c.h avs_core/include/avisynth_c.h
+# only the headers are installed; the last two files are their opening comments, which hold the licence statement and its linking exception
+component filesystem https://github.com/gulrak/filesystem@3f1c185ab414e764c694b8171d1c4d8c5c437517 MIT

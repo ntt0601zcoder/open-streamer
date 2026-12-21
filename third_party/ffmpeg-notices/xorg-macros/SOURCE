@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/util/macros.git
+commit ea1e15a4909ac8b03b2c5a08ac3810b385985157
+licence HPND-sell-variant AND MIT
+file COPYING COPYING
+components: none

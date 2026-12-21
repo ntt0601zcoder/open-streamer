@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxrender.git
+commit f30d654658ebf17d41141ed3ec2abf607d8a512e
+licence HPND-sell-variant
+file COPYING COPYING
+components: none

@@ -1,0 +1,5 @@
+source https://code.videolan.org/videolan/libdvdnav.git
+commit 8147ccd35e5aae4afdd21171cf7b6b4d8f179d28
+licence GPL-2.0-or-later
+file COPYING COPYING
+components: none

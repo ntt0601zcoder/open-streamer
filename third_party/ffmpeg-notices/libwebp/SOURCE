@@ -1,0 +1,6 @@
+source https://chromium.googlesource.com/webm/libwebp
+commit 1844042d1ca751e62e61df7617dba19c98588339
+licence BSD-3-Clause
+file COPYING COPYING
+file PATENTS PATENTS
+components: none

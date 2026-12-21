@@ -1,0 +1,7 @@
+source https://gitlab.freedesktop.org/cairo/cairo.git
+commit 74755964edef651691d5cd36ff140108298e4e6e
+licence LGPL-2.1-only OR MPL-1.1
+file COPYING COPYING
+file COPYING-LGPL-2.1 COPYING-LGPL-2.1
+file COPYING-MPL-1.1 COPYING-MPL-1.1
+components: none

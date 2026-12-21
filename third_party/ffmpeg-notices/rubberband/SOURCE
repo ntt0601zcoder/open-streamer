@@ -1,0 +1,9 @@
+source https://github.com/breakfastquay/rubberband.git
+commit e4296ac80b1170018a110bc326fd0d45a0eb27d6
+licence GPL-2.0-or-later
+file COPYING COPYING
+component src/ext/float_cast http://www.mega-nerd.com/FPcast HPND-sell-variant
+component src/ext/getopt https://www.netbsd.org BSD-4-Clause-UC AND BSD-4-Clause
+component src/ext/kissfft https://github.com/mborgerding/kissfft BSD-3-Clause
+component src/ext/pommier http://gruntthepeon.free.fr/ssemath Zlib
+component src/ext/speex https://github.com/xiph/speexdsp BSD-3-Clause

@@ -1,0 +1,9 @@
+source https://github.com/tukaani-project/xz.git
+commit 299eb5c3f597f107fd6019bf156885ac8bfaa5ea
+licence 0BSD
+file COPYING COPYING
+file COPYING.0BSD COPYING.0BSD
+file COPYING.GPLv2 COPYING.GPLv2
+file COPYING.GPLv3 COPYING.GPLv3
+file COPYING.LGPLv2.1 COPYING.LGPLv2.1
+components: none

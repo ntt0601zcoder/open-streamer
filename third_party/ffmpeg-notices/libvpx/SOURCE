@@ -1,0 +1,10 @@
+source https://chromium.googlesource.com/webm/libvpx
+commit 900b2a52b69e9d4ab72eb855c365da1100c50eb1
+licence BSD-3-Clause
+file LICENSE LICENSE
+file PATENTS PATENTS
+component third_party/googletest https://github.com/google/googletest BSD-3-Clause
+component third_party/libwebm https://chromium.googlesource.com/webm/libwebm BSD-3-Clause
+component third_party/libyuv https://chromium.googlesource.com/libyuv/libyuv BSD-3-Clause
+component third_party/nalloc https://github.com/catenacyber/nallocfuzz MIT
+component third_party/x86inc https://code.videolan.org/videolan/x264.git ISC

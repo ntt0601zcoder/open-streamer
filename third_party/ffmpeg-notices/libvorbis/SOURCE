@@ -1,0 +1,5 @@
+source https://github.com/xiph/vorbis.git
+commit 1b75110b5a2754ba1931d82dd83cb822b266a21d
+licence BSD-3-Clause
+file COPYING COPYING
+components: none

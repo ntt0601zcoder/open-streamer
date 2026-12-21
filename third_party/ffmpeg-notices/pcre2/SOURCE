@@ -1,0 +1,6 @@
+source https://github.com/PCRE2Project/pcre2.git
+commit be940c4eaec0bc4117e06e8f14e56bf82089be6b
+licence BSD-3-Clause WITH PCRE2-exception
+file LICENCE.md LICENCE.md
+component deps/sljit https://github.com/zherczeg/sljit.git@39c508d1b8fbae332d60c7450db20236913089da BSD-2-Clause
+component cmake https://github.com/PCRE2Project/pcre2.git BSD-3-Clause

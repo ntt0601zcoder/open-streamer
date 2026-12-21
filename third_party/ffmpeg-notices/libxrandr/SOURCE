@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxrandr.git
+commit 8a4ba1974bcf07057cf891128d86ae1ab5303574
+licence HPND-sell-variant
+file COPYING COPYING
+components: none

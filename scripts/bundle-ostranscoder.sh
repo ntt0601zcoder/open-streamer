@@ -75,20 +75,11 @@ for f in "$prefix"/LICENSE* "$prefix"/COPYING*; do
 done
 [ -n "$(ls "$out/LICENSE-ffmpeg")" ] || die "no LICENSE* or COPYING* file in $prefix"
 
-# So do those of the libraries linked into them. Until the lists are
-# committed (v2.0.1's Task 21a-2, which removes this condition) the bundle
-# has no LICENSE-libraries/, and scripts/release/build.sh refuses it.
-case $arch in
-amd64) target=linux64 ;;
-arm64) target=linuxarm64 ;;
-*) die "no FFmpeg target for $arch" ;;
-esac
+# So do those of the libraries linked into them.
 notices=third_party/ffmpeg-notices
-if [ -f "$notices/$target.list" ]; then
-	bash scripts/ffmpeg-notices.sh check "$arch" "$prefix" "$notices" ||
-		die "the notices of the libraries linked into FFmpeg are not complete"
-	bash scripts/ffmpeg-notices.sh copy "$arch" "$notices" "$out/LICENSE-libraries"
-fi
+bash scripts/ffmpeg-notices.sh check "$arch" "$prefix" "$notices" ||
+	die "the notices of the libraries linked into FFmpeg are not complete"
+bash scripts/ffmpeg-notices.sh copy "$arch" "$notices" "$out/LICENSE-libraries"
 
 # The binary embeds DejaVu Sans (internal/transcode/native/font): its
 # licence goes with it.

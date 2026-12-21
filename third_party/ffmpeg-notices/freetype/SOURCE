@@ -1,0 +1,10 @@
+source https://gitlab.freedesktop.org/freetype/freetype.git
+commit 4ba7c3d82ab8b3cc80b869337d2c2b1913c5e415
+licence FTL OR GPL-2.0-or-later
+file LICENSE.TXT LICENSE.TXT
+file COPYING.FTL.TXT docs/FTL.TXT
+file COPYING.GPLv2.TXT docs/GPLv2.TXT
+component subprojects/dlg https://github.com/nyorain/dlg.git@395ccad2c1e0daae535c4d20bb0a3f2424648e17 BSL-1.0
+component src/bdf https://gitlab.freedesktop.org/freetype/freetype.git MIT
+component src/gzip https://github.com/madler/zlib Zlib
+component src/pcf https://gitlab.freedesktop.org/freetype/freetype.git MIT

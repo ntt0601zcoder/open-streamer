@@ -1,0 +1,8 @@
+source https://github.com/ARMmbed/mbedtls.git
+commit v4.2.0
+licence Apache-2.0 OR GPL-2.0-or-later
+file LICENSE LICENSE
+component framework https://github.com/Mbed-TLS/mbedtls-framework@dde0c4a0e448a0552f18817dcea633bb851fd288 Apache-2.0 OR GPL-2.0-or-later
+component tf-psa-crypto https://github.com/Mbed-TLS/TF-PSA-Crypto.git@73c5da561c8e5253db7b1fb440eda86fde8d8024 Apache-2.0 OR GPL-2.0-or-later
+component tf-psa-crypto/drivers/pqcp/mldsa-native https://github.com/Mbed-TLS/mldsa-native@5772b4f4a0105694b1203abb582273f78fa951b7 Apache-2.0 OR ISC OR MIT
+component tf-psa-crypto/framework https://github.com/Mbed-TLS/mbedtls-framework@dde0c4a0e448a0552f18817dcea633bb851fd288 Apache-2.0 OR GPL-2.0-or-later

@@ -1,0 +1,7 @@
+source https://github.com/google/snappy.git
+commit 946606459314e55d029c85f9a8c46f8809467f0f
+licence BSD-3-Clause
+file COPYING COPYING
+file COPYING.notestdata COPYING.notestdata
+component third_party/benchmark https://github.com/google/benchmark.git@b20cea674170b2ba45da0dfaf03953cdea473d0d Apache-2.0
+component third_party/googletest https://github.com/google/googletest.git@b796f7d44681514f58a683a3a71ff17c94edb0c1 BSD-3-Clause
