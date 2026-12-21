@@ -1,11 +1,14 @@
 package spec
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
@@ -82,7 +85,14 @@ func TestValidateRenditionV4(t *testing.T) {
 		{"b_frames of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", 1 }, ".b_frames: baseline has no B-frames; leave b_frames 0 or write -1"},
 		{"b_frames of av1", func(r *Rendition) { r.Codec, r.BFrames = "av1", 2 }, ".b_frames: av1 takes no b_frames"},
 		{"b_frames -1 of av1", func(r *Rendition) { r.Codec, r.BFrames = "av1", -1 }, ".b_frames: av1 takes no b_frames"},
+		{"b_frames -1", func(r *Rendition) { r.BFrames = -1 }, ""},
+		{"b_frames 4", func(r *Rendition) { r.BFrames = 4 }, ".b_frames: 4, want -1 to 3"},
+		{"b_frames -2", func(r *Rendition) { r.BFrames = -2 }, ".b_frames: -2, want -1 to 3"},
+		{"b_frames -2 of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", -2 }, ".b_frames: -2, want -1 to 3"},
+		{"b_frames 99 of nvenc", func(r *Rendition) { r.Encoder, r.BFrames = "nvenc", 99 }, ".b_frames: 99, want -1 to 3"},
 
+		{"max_bitrate_kbps", func(r *Rendition) { r.MaxBitrateKbps = 3000 }, ""},
+		{"max_bitrate_kbps -1", func(r *Rendition) { r.MaxBitrateKbps = -1 }, ".max_bitrate_kbps: -1, want 0 or more"},
 		{"bitrate at av1's maximum", func(r *Rendition) { r.Codec, r.BitrateKbps = "av1", 100000 }, ""},
 		{"bitrate above av1's maximum", func(r *Rendition) { r.Codec, r.BitrateKbps = "av1", 100001 }, ".bitrate_kbps: 100001, want at most 100000 for av1"},
 		{"the same bitrate of h265", func(r *Rendition) { r.Codec, r.BitrateKbps = "h265", 100001 }, ""},
@@ -405,6 +415,11 @@ func TestDiffV4(t *testing.T) {
 	mark.Transcode.Watermark = &Watermark{Text: "x"}
 	check("a watermark alone", ChangeLive, base(nil), mark)
 
+	// The ETag is of the document written, video included: a write that
+	// changes only video is seen by every client that holds the old one.
+	assert.NotEqual(t, video(&VideoOptions{Deinterlace: "auto"}).ETag(), video(&VideoOptions{Deinterlace: "tff"}).ETag())
+	assert.NotEqual(t, base(nil).ETag(), video(&VideoOptions{KeyframeIntervalSec: 2}).ETag())
+
 	// Diff changes neither argument.
 	written := base(func(r *Rendition) { r.Codec, r.Encoder, r.Profile, r.Preset = "h264", "x264", "high", "veryfast" })
 	written.Transcode.Video = &VideoOptions{Deinterlace: "progressive"}
@@ -414,6 +429,37 @@ func TestDiffV4(t *testing.T) {
 	// The document written is another document, whose ETag differs.
 	assert.False(t, written.Same(base(nil)))
 	assert.NotEqual(t, written.ETag(), base(nil).ETag())
+}
+
+// TestEncodeV4: every field of a rendition and of transcode.video survives
+// both encodings, which write the shape a Transcode is copied into.
+func TestEncodeV4(t *testing.T) {
+	s := laddered(Rendition{
+		Label: "a", Codec: "h265", Width: 1280, Height: 720, ResizeMode: "crop", Framerate: "30000/1001",
+		BitrateKbps: 2000, MaxBitrateKbps: 2500, BFrames: 1, Preset: "p5", Encoder: "nvenc", Profile: "main10", Level: "4.0",
+		NoFallback: true,
+	})
+	s.Transcode.Audio = &Audio{BitrateKbps: 96}
+	s.Transcode.Watermark = &Watermark{Text: "x"}
+	s.Transcode.Video = &VideoOptions{Deinterlace: "auto", KeyframeIntervalSec: 2}
+	// A field added later must be set here too.
+	for _, v := range []any{s.Transcode.Renditions[0], *s.Transcode.Video, *s.Transcode} {
+		for i, val := 0, reflect.ValueOf(v); i < val.NumField(); i++ {
+			if name := val.Type().Field(i).Name; name != "Copy" {
+				assert.False(t, val.Field(i).IsZero(), "%T.%s", v, name)
+			}
+		}
+	}
+	require.NoError(t, s.Validate())
+
+	var back Stream
+	require.NoError(t, json.Unmarshal(mustJSON(t, s), &back))
+	assert.Equal(t, s, back, "JSON")
+	text, err := yaml.Marshal(s)
+	require.NoError(t, err)
+	back = Stream{}
+	require.NoError(t, yaml.Unmarshal(text, &back))
+	assert.Equal(t, s, back, "YAML")
 }
 
 // TestResolveVideoUnit: transcode.video is a unit of its own beside the

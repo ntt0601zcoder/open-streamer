@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -102,9 +103,11 @@ func TestPublishFlow(t *testing.T) {
 	default:
 		t.Fatal("Done is open after Close")
 	}
-	// The server may close first, on FCUnpublish.
-	if err := p.Err(); !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
-		t.Fatalf("Err after Close: %v, want net.ErrClosed", err)
+	// The server may close first, on FCUnpublish. The deleteStream that
+	// follows it then finds a closed socket, and the kernel answers it with a
+	// reset, which the publisher may read before the end of the stream.
+	if err := p.Err(); !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("Err after Close: %v, want net.ErrClosed, io.EOF or a reset", err)
 	}
 	// FCUnpublish or deleteStream ends the server's stream with io.EOF, not
 	// a broken connection.

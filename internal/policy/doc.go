@@ -15,7 +15,7 @@
 //
 // A policy token (API contract D):
 //
-//	token = exp "." base64url_nopad(HMAC-SHA256(token_secret, stream "|" exp))
+//	token = exp + "." + base64url_nopad(HMAC-SHA256(token_secret, stream + "|" + exp))
 //	exp   = the expiry in Unix seconds, a plain decimal: 1 to 12 digits,
 //	        no sign, no leading zero
 //

@@ -371,6 +371,16 @@ func TestOpenAPIRendition(t *testing.T) {
 			assert.Equal(t, ok, err == nil, "%s %d: %v", name, n, err)
 		}
 	}
+	// b_frames of a codec that takes them, and the peak's least.
+	bf, peak := rung["b_frames"], rung["max_bitrate_kbps"]
+	for n, ok := range map[int]bool{bf.Minimum: true, bf.Minimum - 1: false, bf.Maximum: true, bf.Maximum + 1: false} {
+		err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.BFrames = n })
+		assert.Equal(t, ok, err == nil, "b_frames %d: %v", n, err)
+	}
+	for n, ok := range map[int]bool{peak.Minimum: true, peak.Minimum - 1: false} {
+		err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.MaxBitrateKbps = n })
+		assert.Equal(t, ok, err == nil, "max_bitrate_kbps %d: %v", n, err)
+	}
 	sec := video["keyframe_interval_sec"]
 	for n, ok := range map[int]bool{sec.Minimum: true, sec.Minimum - 1: false, sec.Maximum: true, sec.Maximum + 1: false} {
 		err := valid(func(_ *spec.Rendition, v *spec.VideoOptions) { v.KeyframeIntervalSec = n })
@@ -380,7 +390,7 @@ func TestOpenAPIRendition(t *testing.T) {
 	// The pattern is the shape of a rate; its range is the description's.
 	rate, err := regexp.Compile(rung["framerate"].Pattern)
 	require.NoError(t, err)
-	for _, s := range []string{"1", "25", "120", "50/2", "30000/1001", "23.976", "29.97", "59.94"} {
+	for _, s := range []string{"", "1", "25", "120", "50/2", "30000/1001", "23.976", "29.97", "59.94"} {
 		_, _, ok := spec.ParseFramerate(s)
 		assert.True(t, ok, s)
 		assert.True(t, rate.MatchString(s), s)

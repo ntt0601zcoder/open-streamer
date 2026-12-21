@@ -90,7 +90,7 @@ func TestServerEncoders(t *testing.T) {
 		s.generation("old") // an H.264 ladder runs
 
 		r := s.do(http.MethodPut, "/api/v1/streams/two", "ops", hevc("two"))
-		assert.GreaterOrEqual(t, r.code, 400, r.body)
+		assert.Equal(t, http.StatusUnprocessableEntity, r.code, r.body)
 		assert.Contains(t, r.body, missing)
 		assert.NotContains(t, r.body, exe)
 		_, ok = s.Status("two")

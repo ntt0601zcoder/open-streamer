@@ -840,6 +840,7 @@ How the source's picture meets the size of a rendition that sets both `width` an
 The framerate of the rendition, from 1 to 120 frames per second: a whole number such as `25`, a fraction such as `30000/1001`, or one of `"23.976"`, `"29.97"` and `"59.94"`, which mean 24000/1001, 30000/1001 and 60000/1001.
 In the config file, put quotes around a value with a decimal point.
 A rate below the source's drops pictures evenly. A rate above the source's encodes at the source's rate, since no picture is ever repeated.
+An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `-1` as well: with B-frames the rendition can lose its first pictures.
 
 - **Type:** string
 - **Default:** none: the source's framerate
@@ -864,7 +865,7 @@ An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with
 
 ### `streams.transcode.renditions.b_frames`
 
-The number of consecutive B-frames, at most 3. `0` is the default, and `-1` means none.
+The number of consecutive B-frames, from -1 to 3. `0` is the default, and `-1` means none.
 An H.264 rendition with the `baseline` profile has no B-frames, so it takes only `0` and `-1`. An `av1` rendition takes only `0`.
 An NVIDIA card may encode fewer than an `nvenc` rendition asks for, or none. The rendition then gets the most the card encodes, and counts in `bframes_capped` of the stream's status.
 

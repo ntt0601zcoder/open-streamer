@@ -473,6 +473,8 @@ func TestSupervisorEOFIsNotAnError(t *testing.T) {
 	assert.Zero(t, st.Restarts)
 	assert.Equal(t, uint64(1), st.Generation)
 	assert.GreaterOrEqual(t, r.sc.Opens(), 3)
+	require.Len(t, st.InputStats, 1)
+	assert.Empty(t, st.InputStats[0].Errors, "the input's errors do not list its ends either")
 }
 
 // A child that cannot be started is retried by its own supervisor, on real

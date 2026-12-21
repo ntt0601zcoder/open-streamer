@@ -165,7 +165,7 @@ func publishEnds(addr string) <-chan bool {
 func TestResolverAsked(t *testing.T) {
 	t.Run("plain", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
@@ -200,7 +200,7 @@ func TestResolverAsked(t *testing.T) {
 	t.Run("tls", func(t *testing.T) {
 		ca := tlstest.NewCA(t)
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlayTLS(t, r, addr, "live", newFakePlayer(), rtmp.Config{}, Policy{}, TLSOptions{Config: ca.Server(t)})
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
@@ -224,7 +224,7 @@ func TestResolverAsked(t *testing.T) {
 		// As a decide that splits nothing would see them, and as rtmp.Accept
 		// hands them over; a multi-segment app is passed whole.
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 		sink := newFakeSink()
 		res := &fakeResolver{sink: sink}
@@ -271,7 +271,7 @@ func TestResolverAsked(t *testing.T) {
 // with no resolver, and counts as one; nothing is offered.
 func TestResolverRefuses(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 	res := &fakeResolver{} // no sink: refuses
 	unres := mustRegisterResolver(t, r, addr, res)
@@ -310,7 +310,7 @@ func (f resolverFunc) Resolve(path, query string, remote net.Addr, secure bool) 
 // without an offer.
 func TestResolverBusy(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 	sink := newFakeSink()
 	t.Cleanup(sink.close)
@@ -335,7 +335,7 @@ func TestResolverBusy(t *testing.T) {
 // on the same app still goes to the resolver.
 func TestExactRouteWins(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	exact := newFakeSink()
 	t.Cleanup(exact.close)
 	mustRegister(t, r, addr, "cams/"+vKey, exact, Policy{})
@@ -366,7 +366,7 @@ func TestExactRouteWins(t *testing.T) {
 // another can take its place. The unregister is idempotent.
 func TestResolverNoListener(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	unregister, err := r.RegisterResolver(addr, &fakeResolver{})
 	require.ErrorIs(t, err, ErrNoListener)
 	assert.Nil(t, unregister)
@@ -402,7 +402,7 @@ func TestResolverNoListener(t *testing.T) {
 // listener.
 func TestResolverKeepsListener(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	unplay := mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 	id := r.Stats(addr).ID
 	sink := newFakeSink()
@@ -486,7 +486,7 @@ func TestResolverUnregisterWaits(t *testing.T) {
 
 	t.Run("resolve", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
@@ -520,7 +520,7 @@ func TestResolverUnregisterWaits(t *testing.T) {
 	})
 	t.Run("offer", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 		sink := &blockSink{entered: make(chan struct{}, 1), release: make(chan struct{})}
 		t.Cleanup(sink.close)
@@ -563,7 +563,7 @@ func TestResolverUnregisterWaits(t *testing.T) {
 				return err
 			})
 		}}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
@@ -600,7 +600,7 @@ func TestResolverUnregisterWaits(t *testing.T) {
 				return err
 			})
 		}}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		unplay := mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{})
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
@@ -629,7 +629,7 @@ func TestResolverUnregisterWaits(t *testing.T) {
 // rejected as before.
 func TestPlayUnchanged(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	h := newFakePlayer()
 	mustRegisterPlay(t, r, addr, "live", h, Policy{})
 	sink := newFakeSink()

@@ -18,6 +18,14 @@
 // they were bound, and the keys that differ from the ones the process
 // started with are reported as restart_required until it restarts.
 //
+// # The transcoder's encoders
+//
+// With a transcoder, New runs `ostranscoder -probe encoders` once, before
+// any port opens, so a binary that does not answer delays the start by at
+// most 10 s. The list goes to stream.Env.Encoders, and stream.Check refuses
+// a rendition whose software encoder is not in it. A probe that fails is
+// one warning, and no rendition is checked.
+//
 // # Assets
 //
 // New opens the one asset.Store of server.assets_dir; a reload never opens

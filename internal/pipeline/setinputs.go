@@ -108,8 +108,8 @@ func (p *Pipeline) Sources() []ingest.Input {
 // then opens what is due. Removing the active input flushes the Clock as a
 // failure does, without an event or a backoff: the next activation's Break
 // is the one epoch change. The pin follows its input, and clears when it
-// goes; a pending pin's attempt left below the active input is neither
-// closed nor reset.
+// goes or when the edit makes it input 0 while it is active; a pending pin's
+// attempt left below the active input is neither closed nor reset.
 func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	if slices.EqualFunc(p.srcs, srcs, ingest.Input.Equal) {
 		return nil // nothing to change: a search goes on as it was

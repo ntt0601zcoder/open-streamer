@@ -106,6 +106,20 @@ func TestSampleAfterCloseNoop(t *testing.T) {
 	assert.False(t, ok, "a closed hub's speed was never sampled twice")
 }
 
+// A closed hub lists no track, and shows no speed beside them.
+func TestSpeedAfterClose(t *testing.T) {
+	h := New(Options{})
+	h.Sample(statsT0)
+	h.Write(vid(0, 0, true))
+	h.Write(vid(0, vDur, false))
+	h.Sample(statsT0.Add(time.Second))
+	_, ok := h.Speed()
+	require.True(t, ok)
+	h.Close()
+	_, ok = h.Speed()
+	assert.False(t, ok)
+}
+
 func TestCountsFrameWithoutConfig(t *testing.T) {
 	h := New(Options{})
 	h.Write(media.Frame{Track: 0, DTS: 0, PTS: 0, Data: [][]byte{make([]byte, 300)}})
