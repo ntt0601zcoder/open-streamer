@@ -325,7 +325,9 @@
 // a whole is the bare mask, as the stream API shows it. A comment's line is
 // judged the same way from each URL to its end, which takes the words after
 // an RTMP URL or a query secret with it, and a line ends at a token that
-// cannot be read. The users' password hashes are not hidden.
+// cannot be read. A user's password, which holds a hash, is masked as every
+// key of secretKeys is, and a hash in a comment (redact.Hashes) wherever it
+// stands.
 // Unmask is the way back for a write: in each stream entry, an
 // inputs[i].url, an outputs.push[j].url or an outputs.srt_passphrase that
 // holds the mask takes the value the stored entry of the same name holds
@@ -339,8 +341,12 @@
 // the URL. A sessions.token_secret that is the mask takes the stored
 // one, and is refused as "sessions.token_secret: holds the redaction mask
 // and no secret is stored; send the real value" when none is stored. A
-// mask anywhere else is not resolved: a comment, or a URL under another
-// key, is stored as it was sent.
+// user's password that is the mask takes the hash stored under the user's
+// name, wherever either stands in its list; a name that holds none, or two
+// different ones, is refused as `users[1].password: user "eve": holds the
+// redaction mask and no password hash is stored for that name; send the
+// real value`. A mask anywhere else is not resolved: a comment, or a URL
+// under another key, is stored as it was sent.
 //
 // Both work on the bytes. A scalar is replaced where it is written and
 // everything else is copied, so a text with nothing to hide is returned

@@ -262,9 +262,8 @@ func TestSecretsWriteOnly(t *testing.T) {
 // Scanned for every literal of secretSecrets: the log; /metrics; every GET
 // route as the viewer and as the editor, GET /api/v1/config included, for
 // every stream; and the answers to a PUT of a taken listen input, of a URL
-// that cannot be an input and of an unresolvable mask. The editor's GET
-// /api/v1/config holds no user password either, and does hold the users'
-// hashes (R-T8: recorded, not hidden).
+// that cannot be an input and of an unresolvable mask; and for the users'
+// passwords and their hashes, which only the config file holds.
 func TestSecretsNoLeak(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -359,15 +358,7 @@ func TestSecretsNoLeak(t *testing.T) {
 				if !strings.HasPrefix(path, "/debug/pprof/") {
 					assert.Less(t, r.code, 500, "GET %s as %s: %s", path, who.user, e2eShow(r.body))
 				}
-				what := "GET " + path + " as " + who.user
-				if path == "/api/v1/config" && who == m {
-					clean(what, string(r.body), slices.Concat(secretSecrets, users))
-					for _, h := range hashes {
-						assert.Contains(t, string(r.body), h, "the editor reads the users' hashes (R-T8)")
-					}
-					continue
-				}
-				clean(what, string(r.body), all)
+				clean("GET "+path+" as "+who.user, string(r.body), all)
 			}
 		}
 		for _, c := range []struct {
@@ -404,4 +395,7 @@ func TestSecretsNoLeak(t *testing.T) {
 		assert.Contains(t, file, f.url)
 	}
 	assert.Contains(t, file, srtPassphrase)
+	for _, h := range hashes {
+		assert.Contains(t, file, h)
+	}
 }

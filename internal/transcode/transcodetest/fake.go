@@ -106,8 +106,12 @@ var Counters = wire.Stats{DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, Audio
 // where the host's ForceKey asks and unchanged otherwise, and every input
 // audio frame as rung -1. A Configure with no rungs and no
 // audio, as a thumbnail-only one is, is accepted: video then goes nowhere.
-// It exits 0 on Stop or at the end of its input.
+// It exits 0 on Stop or at the end of its input. Run as a probe, `-probe …`,
+// it exits 2 at once, as a child that does not know the probe does.
 func Main() {
+	if len(os.Args) > 1 && os.Args[1] == "-probe" {
+		os.Exit(2)
+	}
 	conn := os.NewFile(3, "transcode")
 	if conn == nil {
 		os.Exit(3)

@@ -60,6 +60,24 @@ func TestNewLevelsAndFormats(t *testing.T) {
 	}
 }
 
+// A password hash an error quotes, whole or cut short, is hidden.
+func TestScrubHashes(t *testing.T) {
+	const h = "pbkdf2-sha256$600000$c2FsdHNhbHRzYWx0c2FsdA$a2V5+a2V5/a2V5"
+	for in, want := range map[string]string{
+		"field password:" + h + " not found":            "field password:xxxxx not found",
+		"field password:" + h[:45] + "… not found":      "field password:xxxxx… not found",
+		`rtsp://u:pw@h/s and "` + h + `", twice ` + h:   `rtsp://u:xxxxx@h/s and "xxxxx", twice xxxxx`,
+		"the hash has 599999 iterations: pbkdf2-sha256": "the hash has 599999 iterations: pbkdf2-sha256",
+	} {
+		if got := Scrub(in); got != want {
+			t.Errorf("Scrub(%q) = %q, want %q", in, got, want)
+		}
+		if got := Scrub(want); got != want {
+			t.Errorf("Scrub(%q) = %q, want it kept", want, got)
+		}
+	}
+}
+
 func TestScrub(t *testing.T) {
 	in := `open rtsp://u:hunter2@cam/1 failed, then srt://h:9?passphrase=topsecret&x=1`
 	out := Scrub(in)

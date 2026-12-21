@@ -132,17 +132,18 @@ A reload that fails keeps the running config. The reason stays in `last_reload_e
 The file holds the secrets, and no response does.
 Wherever a response shows a secret, it shows the mask `xxxxx`:
 
-- the value of a write-only key, such as `sessions.token_secret` or `streams.outputs.srt_passphrase`;
+- the value of a write-only key, such as `sessions.token_secret`, `streams.outputs.srt_passphrase` or `users.password`, which holds a hash;
 - every value under a `headers` key, while the names are shown;
 - the secret parts of a URL: a password, an RTMP stream key, and the value of a query pair such as `token=`.
 
 `GET /api/v1/config` returns the whole file with those masks, comments included.
-The users' password hashes are not masked, which is why only an editor may read the file.
+It shows the paths of the host as they are written, because an editor needs them. That is one reason why only an editor may read it.
 
 The mask also works on the way back.
 A write that still holds `xxxxx` where a secret is stored keeps the stored secret, so you can edit a stream or the whole file without holding any secret.
 A mask stands only for the secret it was shown for.
 Change the host or the path of a masked URL, or move a masked value to another stream, and the server refuses the write: type the secret again.
+A user's masked `password` belongs to the user's name: rename the user, and the write needs a hash.
 
 The `ETag` of the config is a keyed tag, not a hash of the text.
 It changes when the server restarts, so read the config again after a restart before you write it.

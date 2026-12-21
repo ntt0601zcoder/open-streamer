@@ -437,6 +437,12 @@ func TestValidateTranscodeUnits(t *testing.T) {
 	require.NoError(t, s.Validate())
 	assert.Equal(t, Audio{}, s.AudioOf())
 
+	// Without a video block, or without a transcode, its settings are off.
+	assert.Equal(t, VideoOptions{}, s.VideoOf())
+	assert.Equal(t, VideoOptions{}, Stream{}.VideoOf())
+	s.Transcode.Video = &VideoOptions{Deinterlace: "tff", KeyframeIntervalSec: 2}
+	assert.Equal(t, VideoOptions{Deinterlace: "tff", KeyframeIntervalSec: 2}, s.VideoOf())
+
 	s = full()
 	for i := range MaxRenditions + 1 - len(s.Transcode.Renditions) {
 		s.Transcode.Renditions = append(s.Transcode.Renditions, Rendition{Label: "c" + strconv.Itoa(i), Copy: true})

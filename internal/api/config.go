@@ -35,9 +35,10 @@ func tooLarge(w http.ResponseWriter, limit int64) {
 }
 
 // getConfig serves the config text masked (R-T8): every stream secret is
-// xxxxx, and a PUT that sends it back keeps the stored one. It still holds
-// the users' password hashes, which is why the route is an editor's. A
-// text that could not be masked is never served: the Backend logged why.
+// xxxxx and so is every user's password hash, and a PUT that sends it back
+// keeps the stored one. It still holds the host's paths, which the editor
+// needs: the route is an editor's. A text that could not be masked is
+// never served: the Backend logged why.
 func (a *API) getConfig(w http.ResponseWriter, r *http.Request) {
 	text, etag := a.opt.Backend.ConfigText()
 	if text == nil {

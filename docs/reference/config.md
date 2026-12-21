@@ -312,6 +312,8 @@ The latency of the SRT listener, in milliseconds, from 1 to 65535.
 The `ostranscoder` executable, which encodes the renditions and takes the thumbnails.
 When the key is absent, the server looks once, at start, for `ostranscoder` next to its own executable.
 A file named here must exist at start, be a regular file and, on Unix, be executable.
+At start the server also asks the executable which encoders it has, and refuses a rendition whose software encoder is missing. [Transcoding](../concepts/transcoding.md#the-process) says when.
+Restart the server after you replace the executable.
 
 - **Type:** string, a file path
 - **Default:** none: `ostranscoder` next to the server's executable
@@ -374,11 +376,12 @@ The config needs at least one `editor`, and a `token` user is not one.
 
 The hash of the user's password, as `openstreamer hash-password` prints it. The file never holds the password itself.
 The hash must have exactly 600000 iterations.
-The API does not mask it: an editor who reads the config reads the hashes.
+A write through the API that sends the mask keeps the stored hash of the user with the same `name`, wherever the user stands in the list. For a new or a renamed user, send a hash: the mask is refused.
 
 - **Type:** string
 - **Default:** none; the key is required
 - **Applies:** `live`: the apply replaces the set of users
+- **Secret:** write-only
 
 ### `users.streams`
 

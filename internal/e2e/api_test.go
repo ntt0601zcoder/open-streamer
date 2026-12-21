@@ -335,11 +335,13 @@ func editorSetup(t *testing.T) (*harness, string) {
 	m := serverWithStreams(t, "")
 	text, etag := m.configText(t)
 	require.Contains(t, text, "streams: []\n")
-	text = strings.Replace(text, "streams: []\n", m.editorStreams(t), 1)
+	streams := m.editorStreams(t)
+	text = strings.Replace(text, "streams: []\n", streams, 1)
+	file := replaceOnce(t, m.fileText(t), "streams: []\n", streams)
 	code, res := m.putConfig(t, text, etag)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, []stream.Outcome{{Name: "cam", Applied: "created"}, {Name: "other", Applied: "created"}, {Name: "sink", Applied: "created"}}, res.Streams)
-	return m, text
+	return m, file
 }
 
 // TestAPIConfigPut is the done criterion through the config editor: one
@@ -350,14 +352,14 @@ func editorSetup(t *testing.T) (*harness, string) {
 // resolves them, so the file is the text that was first written with the
 // one line changed, every comment and every real key included.
 func TestAPIConfigPut(t *testing.T) {
-	m, sent := editorSetup(t)
+	m, stored := editorSetup(t)
 	other := openOther(t, m)
 	r := openRow(t, m, "cam", outputRowOpt{otherRTMP: 1, watch: stream.OutHLS})
 
 	text, etag := m.configText(t)
-	require.Equal(t, sent, m.fileText(t), "the file holds the text that was sent, keys and all")
-	require.Contains(t, sent, sinkKey)
-	shown, err := config.Mask([]byte(sent))
+	require.Equal(t, stored, m.fileText(t), "the file holds the text that was sent, keys and all, and the users' hashes")
+	require.Contains(t, stored, sinkKey)
+	shown, err := config.Mask([]byte(stored))
 	require.NoError(t, err)
 	assert.Equal(t, string(shown), text, "GET /api/v1/config returns the file masked")
 	assert.NotContains(t, text, sinkKey)
@@ -369,7 +371,7 @@ func TestAPIConfigPut(t *testing.T) {
 		require.Contains(t, text, comment)
 	}
 	edited := replaceOnce(t, text, "      rtsp: true\n", "      rtsp: false\n")
-	editedFile := replaceOnce(t, sent, "      rtsp: true\n", "      rtsp: false\n")
+	editedFile := replaceOnce(t, stored, "      rtsp: true\n", "      rtsp: false\n")
 	sleepUntil(r.start.Add(apiEdit))
 	resp := m.putConfigRaw(t, edited, etag)
 	r.edited()
@@ -546,8 +548,10 @@ func TestAPIHandEditThenWrite(t *testing.T) {
 	assert.Equal(t, []stream.Outcome{{Name: "cam", Applied: "unchanged"}}, res.Streams)
 	// The same three requests, now on the text the reload took.
 	text, etag = m.configText(t)
-	assert.Equal(t, byHand, text)
-	body, err := json.Marshal(b)
+	shown, err := config.Mask([]byte(byHand))
+	require.NoError(t, err)
+	assert.Equal(t, string(shown), text)
+	body, err = json.Marshal(b)
 	require.NoError(t, err)
 	resp := m.do(t, http.MethodPut, "/api/v1/streams/b", body, "Content-Type", "application/json")
 	assert.Equal(t, http.StatusCreated, resp.code, "%s", e2eShow(resp.body))
@@ -856,10 +860,7 @@ func TestAPINoSecretsLeak(t *testing.T) {
 	shown, err := config.Mask([]byte(m.fileText(t)))
 	require.NoError(t, err)
 	assert.Equal(t, string(shown), text, "GET /api/v1/config is the file masked")
-	clean("GET /api/v1/config", text, slices.Concat(streamSecrets, []string{editorPW, viewerPW}))
-	for _, s := range []string{passwordHash(editorPW), passwordHash(viewerPW)} {
-		assert.Contains(t, text, s, "the users' hashes are not masked")
-	}
+	clean("GET /api/v1/config", text, all)
 	assert.Equal(t, http.StatusForbidden, eye.do(t, http.MethodGet, "/api/v1/config", nil).code)
 
 	// On disk the file holds the stream secrets verbatim, which is what
@@ -961,8 +962,10 @@ func TestAPIRoles(t *testing.T) {
 	// is refused and the new one served on the next request.
 	const newPW = "ops-second-password"
 	text, etag = m.configText(t)
-	code, _ = m.putConfig(t, replaceOnce(t, text, passwordHash(editorPW), passwordHash(newPW)), etag)
+	masked := "  - name: " + editorUser + "\n    role: editor\n    password: \"xxxxx\"\n"
+	code, _ = m.putConfig(t, replaceOnce(t, text, masked, strings.Replace(masked, "xxxxx", passwordHash(newPW), 1)), etag)
 	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, http.StatusOK, eye.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the viewer, whose mask was sent back, logs in as before")
 	assert.Equal(t, http.StatusUnauthorized, m.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the old password")
 	ops := m.as(editorUser, newPW)
 	assert.Equal(t, http.StatusOK, ops.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the new password")

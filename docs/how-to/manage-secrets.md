@@ -29,13 +29,13 @@ This guide protects the file, writes and replaces secrets, and edits a config ar
 | The stream key and the credentials inside a push URL | [`streams.outputs.push.url`](../reference/config.md#streams.outputs.push.url) |
 | The passphrase of a stream's SRT output | [`streams.outputs.srt_passphrase`](../reference/config.md#streams.outputs.srt_passphrase) |
 | The key that signs play and publish tokens | [`sessions.token_secret`](../reference/config.md#sessions.token_secret) |
+| The hashes of the users' passwords | [`users.password`](../reference/config.md#users.password) |
 | A webhook target's signing key, its header values and the credentials inside its URL | [`webhooks.targets.secret`](../reference/config.md#webhooks.targets.secret), [`webhooks.targets.headers`](../reference/config.md#webhooks.targets.headers), [`webhooks.targets.url`](../reference/config.md#webhooks.targets.url) |
 
 A template holds the same keys as a stream, and its secrets are kept the same way.
 
-Three values are close to these, and are handled another way:
+Two values are close to these, and are handled another way:
 
-- **Password hashes.** `users.password` holds a hash, not a password, and it is not masked. An editor who reads the config reads the hashes, which is why only an editor may read it.
 - **Tokens.** A play or publish token is not stored. The route that mints it shows it once, in its answer.
 - **The TLS private key.** It is a file of its own, named by `server.tls.key_file`. No route serves it.
 
@@ -114,6 +114,7 @@ The server writes the URL's own user name where this example has `<user>`.
 | The stream key of an RTMP URL | Its first two characters, then `xxxxx`. |
 | A header value | `xxxxx`. The header's name is shown. |
 | A value under `secret`, `token_secret` or `srt_passphrase` | `xxxxx` |
+| A user's `password`, in the config text | `xxxxx`. No answer shows the hash. |
 
 The same masks apply in the status of a stream and in the log.
 `GET /api/v1/config` returns the whole file with those masks, comments included.
@@ -121,7 +122,7 @@ The same masks apply in the status of a stream and in the log.
 Two limits of the masking matter when you write a config:
 
 - **A URL is masked by the names of its parts.** A credential that a URL carries under a name the server does not know, such as a query pair named `p`, is shown as written. Carry a credential in the URL's user information, or in a header of an `http` or `https` input.
-- **A comment is free text.** The server masks a URL in a comment, and a comment that looks like one of the secret keys. It does not promise to find a secret in any other comment. Do not keep a secret in a comment.
+- **A comment is free text.** The server masks a URL or a password hash in a comment, and a comment that looks like one of the secret keys. It does not promise to find a secret in any other comment. Do not keep a secret in a comment.
 
 Outside the config text, a webhook's URL is shown as its scheme, host and port alone, because many receivers take a secret in the URL's path.
 
@@ -139,6 +140,7 @@ A mask stands only for the secret it was shown for:
 | A webhook target's `secret` | The target keeps its name, and its URL keeps its scheme, host and port. |
 | A header value of a webhook target | The target's URL is the same text. |
 | `sessions.token_secret` | A token secret is stored. |
+| A user's `password` | The user keeps its name. Its place in the list, its role and its streams may change. |
 
 When a mask has nothing to stand for, the write is refused with 422, and the message names the field. Send the real value instead.
 That keeps an editor, who is never shown a secret, from pointing a stored secret at a host of their own.
@@ -188,8 +190,8 @@ The message says that the config file must be mode 0600: the file's group or oth
 
 **A write answers 422, and says that a field holds the redaction mask.**
 The document holds `xxxxx` where the server cannot tell which secret it means.
-The URL around the mask changed, or the value moved to another stream or target.
-Type the real value. For a URL, type the whole URL with its secret.
+The URL around the mask changed, the value moved to another stream or target, or a user is new or has a new name.
+Type the real value. For a URL, type the whole URL with its secret. For a user, send the hash that `openstreamer hash-password` prints.
 
 **A reload refuses the file because of a mask.**
 The file was saved from an API response, and still holds `xxxxx`. A file on disk holds real values: write them in.

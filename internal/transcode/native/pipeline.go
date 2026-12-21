@@ -55,7 +55,7 @@ const (
 // −1 mean none and any other value is an error. At most 3 are allowed: the
 // rendition delay D (0.5 s) covers the encoder's reorder delay only down
 // to about 8 fps with 3 B-frames, or about 6 fps with 2; slower sources
-// should use −1.
+// and framerates should use −1.
 //
 // Encoder is the codec's software encoder (EncoderX264 for libx264,
 // EncoderX265 for libx265, EncoderSVTAV1 for libsvtav1; the default when
@@ -87,8 +87,12 @@ const (
 // with a *RefusedError, and no rung is opened. NoFallback does nothing on a
 // software rung.
 //
-// FPSNum and FPSDen are the rendition's framerate, which this pipeline does
-// not implement yet: a rung that sets one is refused.
+// FPSNum/FPSDen is the rendition's framerate, 1 to codecs.MaxFPS, both 0 for
+// the source's. A rate below the source's drops pictures evenly
+// (picture.RateGate), but never one the host keys (PushKeyed); the pictures
+// kept stay at their source PTS. A rate above the source's encodes at the
+// source's: no picture is ever repeated. The encoder is opened at the lower
+// of the two.
 type Rung struct {
 	Height, BitrateKbps, MaxBitrateKbps, BFrames int
 	Preset, Encoder                              string
@@ -98,11 +102,21 @@ type Rung struct {
 	Width                                        int
 	Resize                                       picture.Resize
 	FPSNum, FPSDen                               int
+
+	// gop is the encoder's own keyframe interval, in pictures, set when the
+	// rung is opened (ownGOP); 0 means defaultGOP (keyint).
+	gop int
 }
 
 // Config is what a pipeline encodes: the video ladder and the audio. A nil
 // Audio ignores audio frames; at least one rung, Audio or Thumbnail is
 // required.
+//
+// KeyframeTicks is the interval, in 90 kHz ticks, at which the host keys the
+// rungs (PushKeyed), 0 for none: each encoder's own keyframe interval is
+// then twice that, in its pictures, rather than 600 pictures, so that no
+// encoder keys between two forced keys, and one whose host stops keying
+// still does.
 //
 // Watermark is drawn on every decoded picture before the ladder, so every
 // rung carries it; it needs at least one rung. Its Font, when set, is kept
@@ -119,11 +133,12 @@ type Rung struct {
 // Stats.ThumbnailsFailed; a damaged key the decoder conceals still gives a
 // shot.
 type Config struct {
-	Rungs     []Rung
-	Audio     *Audio
-	Watermark *picture.Watermark
-	Thumbnail *picture.Thumbnail
-	Now       func() time.Time
+	Rungs         []Rung
+	Audio         *Audio
+	KeyframeTicks int64
+	Watermark     *picture.Watermark
+	Thumbnail     *picture.Thumbnail
+	Now           func() time.Time
 }
 
 // Audio is the AAC encoding of every audio track. Zero values mean 128 kbps,
@@ -214,6 +229,9 @@ func NewWith(c Config) (*Pipeline, error) {
 	if len(rungs) == 0 && audio == nil && c.Thumbnail == nil {
 		return nil, errors.New("transcode: new pipeline: no rungs, no audio and no thumbnail")
 	}
+	if c.KeyframeTicks < 0 {
+		return nil, fmt.Errorf("transcode: new pipeline: keyframe interval %d ticks is negative", c.KeyframeTicks)
+	}
 	specs := make([]Rung, len(rungs))
 	for i, r := range rungs {
 		s, err := resolveRung(r)
@@ -245,7 +263,7 @@ func NewWith(c Config) (*Pipeline, error) {
 			wm.close() // set may have made the private directory
 			return nil, fmt.Errorf("transcode: new pipeline: %w", err)
 		}
-		p.video = newVideoPath(specs, &p.stats, wm, p.thumb)
+		p.video = newVideoPath(specs, c.KeyframeTicks, &p.stats, wm, p.thumb)
 	}
 	return p, nil
 }
@@ -261,8 +279,6 @@ func resolveRung(r Rung) (Rung, error) {
 	switch {
 	case name == "":
 		return r, fmt.Errorf("codec %s is not h264, h265 or av1", r.Codec)
-	case r.FPSNum != 0 || r.FPSDen != 0:
-		return r, errors.New("a framerate is not implemented yet")
 	case r.BitrateKbps <= 0:
 		return r, fmt.Errorf("bitrate %d kbps is not positive", r.BitrateKbps)
 	case r.MaxBitrateKbps < 0:
@@ -273,6 +289,9 @@ func resolveRung(r Rung) (Rung, error) {
 		return r, fmt.Errorf("b-frames %d is outside [-1, %d]", r.BFrames, maxBFrames)
 	}
 	if err := resolveShape(&r); err != nil {
+		return r, err
+	}
+	if err := checkFramerate(r.FPSNum, r.FPSDen); err != nil {
 		return r, err
 	}
 	if r.MaxBitrateKbps == 0 {
@@ -335,6 +354,20 @@ func resolveShape(r *Rung) error {
 	return nil
 }
 
+// checkFramerate checks a rung's framerate num/den: both 0, or 1 to
+// codecs.MaxFPS.
+func checkFramerate(num, den int) error {
+	switch {
+	case num == 0 && den == 0:
+		return nil
+	case num == 0 || den == 0:
+		return fmt.Errorf("framerate %d/%d needs both a numerator and a denominator", num, den)
+	case num < 0 || den < 0 || num < den || int64(num) > codecs.MaxFPS*int64(den):
+		return fmt.Errorf("framerate %d/%d is not 1 to %d fps", num, den, codecs.MaxFPS)
+	}
+	return nil
+}
+
 // resolveEncoder checks r's encoder for its codec (named name) and its
 // preset for that encoder, and fills both defaults.
 func resolveEncoder(r *Rung, name string) error {
@@ -380,17 +413,27 @@ func resolveAudio(a Audio) (Audio, error) {
 	return a, nil
 }
 
-// Push feeds one frame and returns the outputs it completed. The frame is
-// already in rendition time, epoch and shift. A new epoch first drains the
-// decoder and every encoder, whose outputs keep the old epoch.
+// Push is PushKeyed for a host that keys the rungs at the source's keys.
+func (p *Pipeline) Push(f media.Frame) ([]Output, error) { return p.PushKeyed(f, f.Key) }
+
+// PushKeyed feeds one frame and returns the outputs it completed. forceKey
+// is the host's keyframe decision: every rung encodes an IDR at the PTS of a
+// video frame that sets it, and nowhere else but at the first picture after
+// the start, a drain or a new Config, and where the encoder's own interval
+// ends (Config.KeyframeTicks). f.Key says only that the frame decodes on its
+// own: decoding starts at one, and a pipeline without rungs shoots them. For
+// audio, forceKey is ignored.
 //
-// An error from Push, Discontinuity or Flush is permanent: the pipeline
+// The frame is already in rendition time, epoch and shift. A new epoch first
+// drains the decoder and every encoder, whose outputs keep the old epoch.
+//
+// An error from PushKeyed, Discontinuity or Flush is permanent: the pipeline
 // releases its codecs and every later call returns the same error.
-func (p *Pipeline) Push(f media.Frame) ([]Output, error) {
+func (p *Pipeline) PushKeyed(f media.Frame, forceKey bool) ([]Output, error) {
 	if err := p.usable("push"); err != nil {
 		return nil, err
 	}
-	out, err := p.push(f)
+	out, err := p.push(f, forceKey)
 	if err != nil {
 		return out, p.fail(fmt.Errorf("transcode: push: %w", err))
 	}
@@ -415,7 +458,7 @@ func (p *Pipeline) fail(err error) error {
 	return err
 }
 
-func (p *Pipeline) push(f media.Frame) ([]Output, error) {
+func (p *Pipeline) push(f media.Frame, forceKey bool) ([]Output, error) {
 	var out []Output
 	switch {
 	case !p.started:
@@ -435,14 +478,14 @@ func (p *Pipeline) push(f media.Frame) ([]Output, error) {
 	)
 	switch f.Kind() {
 	case media.KindVideo:
-		o, err = p.pushVideo(f)
+		o, err = p.pushVideo(f, forceKey)
 	case media.KindAudio:
 		o, err = p.pushAudio(f)
 	}
 	return append(out, o...), err
 }
 
-func (p *Pipeline) pushVideo(f media.Frame) ([]Output, error) {
+func (p *Pipeline) pushVideo(f media.Frame, forceKey bool) ([]Output, error) {
 	if p.video == nil {
 		if p.thumb != nil {
 			return p.shootKey(f), nil
@@ -473,7 +516,7 @@ func (p *Pipeline) pushVideo(f media.Frame) ([]Output, error) {
 		}
 		p.awaitKey, p.gated, p.gatePTS = false, true, f.PTS
 	}
-	o, err := p.video.push(f, p.epoch)
+	o, err := p.video.push(f, forceKey, p.epoch)
 	return append(out, o...), err
 }
 
