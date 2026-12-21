@@ -17,7 +17,7 @@ This page lists the Make targets that build and test Open Streamer, the environm
 | `make test-gosrt` | The tests of the vendored gosrt in `third_party/gosrt`, a module of its own that `./...` does not reach. They run without `-race`, because one upstream test races on its own hook. |
 | `make test-ci-peers` | The tests that use ffmpeg, ffprobe, VLC or GStreamer, in a container that holds the versions CI has. |
 | `make test-transcode` | `go test -race -tags libav` of the two cgo packages, in the same container, with the pinned FFmpeg 8.1. `ARGS` replaces the list of packages, and may hold `go test` flags too. |
-| `make test-nvenc` | The NVENC proof, on a host with an NVIDIA GPU only. It writes `dist/nvenc-report/report.md`. |
+| `make test-nvenc` | The NVENC proof, on a host with an NVIDIA GPU only. It probes NVENC for each codec, runs the tests that open a device, and writes `dist/nvenc-report/report.md`. |
 | `make vet` | `go vet ./...`. |
 | `make lint` | `golangci-lint run ./...`. `make tools` installs the pinned `golangci-lint` v2.14.0. |
 | `make fmt` | Formats `cmd`, `internal`, `pkg` and `docs` with `gofumpt`, or `gofmt` when `gofumpt` is missing. |
@@ -29,7 +29,7 @@ This page lists the Make targets that build and test Open Streamer, the environm
 | `make docs-offline` | Builds this site in a container with no network. |
 | `make console-smoke` | The console's browser tests against a server of this checkout, in Docker. `CONSOLE_DIR` names a checkout of the console, and defaults to `../open-streamer-console`. |
 | `make console-check` | Checks the embedded console against `console.lock`, and a release lock against its release. It downloads the release. |
-| `make test-release` | The tests of the release scripts, `scripts/release/*.test.sh`, and of the check that every library inside the bundled FFmpeg has its licence notice, `scripts/ffmpeg-notices.test.sh`. `make test` runs them too, in `internal/release`. |
+| `make test-release` | The tests of the release scripts, `scripts/release/*.test.sh`, and of the check that every library inside the bundled FFmpeg has its licence notice and that the bundle has its encoders, `scripts/ffmpeg-notices.test.sh`. `make test` runs them too, in `internal/release`. |
 
 The targets that build rather than test are `make build`, `make openstreamer` and `make ostranscoder`, which [Build from source](build-from-source.md) describes.
 `make docs`, `make docs-gen` and `make docs-serve` build, generate and preview this site, as [Write the docs](write-docs.md) describes.

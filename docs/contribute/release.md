@@ -335,7 +335,7 @@ A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts
    bash scripts/ffmpeg-notices.sh derive --verify arm64 third_party/ffmpeg-notices/linuxarm64.list
    ```
 
-6. Run `make ostranscoder`, which checks that no library of the archive lacks its notice, nor any Rust crate or standard library whose path is in it. CI does the same for the other architecture.
+6. Run `make ostranscoder`, which checks that no library of the archive lacks its notice, nor any Rust crate or standard library whose path is in it, and that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
 
 ## What the workflows do
 
@@ -368,7 +368,7 @@ A plain `go build` prints `dev`.
 
 ## The release scripts
 
-`make test-release` runs the tests of the release scripts, `scripts/release/*.test.sh`, and of the licence notices' check, `scripts/ffmpeg-notices.test.sh`.
+`make test-release` runs the tests of the release scripts, `scripts/release/*.test.sh`, and of the bundle's checks, of the licence notices and of the encoders, `scripts/ffmpeg-notices.test.sh`.
 `make test` runs them too, in `internal/release`, with the workflows' shape tests.
 
 `lib.sh`, `plan.sh`, `publish.sh`, `fake-gh.sh` and `testlib.sh` under `scripts/release/` are the console repository's, byte for byte.
