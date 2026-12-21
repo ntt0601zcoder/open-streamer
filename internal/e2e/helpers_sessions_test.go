@@ -200,6 +200,7 @@ type sessClient struct {
 var sessLong = &http.Client{}
 
 // openURL is sessOpen of the URL u of the row (one through a proxy, say).
+// The HTTP players send ua, when not "", as their User-Agent.
 func openURL(t *testing.T, m *harness, r sessRow, u, ua string) *sessClient {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), runLimit)
@@ -234,6 +235,9 @@ func (c *sessClient) run(ctx context.Context, m *harness, r sessRow, u, ua strin
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return err
+		}
+		if ua != "" {
+			req.Header.Set("User-Agent", ua)
 		}
 		res, err := sessLong.Do(req)
 		if err != nil {

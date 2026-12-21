@@ -93,6 +93,19 @@ While a backup is active, the pipeline keeps trying each input above it.
 An input above the active one takes over once it has read for 10 seconds with no stall, at its next video keyframe.
 So the stream goes back to its first input by itself.
 
+### The manual switch
+
+An editor can make any input the active one, over the API.
+The switch takes the path of a fail-back: the input opens beside the active one, and takes over at its first video keyframe.
+
+The input is then pinned.
+While a pinned input is active, the pipeline neither opens nor retries the pull inputs above it, so no fail-back happens.
+The pin ends when the pinned input fails, when input 0 is active, and with the generation. The config never holds it.
+
+A pinned input that does not deliver leaves the active one alone.
+It fails at its own start limit. A backstop covers the inputs that have none, such as a listening one without a publisher: the start limit and 4 more seconds, counted from the request.
+[Switch inputs by hand](../how-to/switch-inputs-by-hand.md) does it, and [Events](../reference/events.md#input-events) tells a manual switch from the others by its `reason`.
+
 ### What a switch changes
 
 A switch of input starts a new epoch, and changes nothing else.
