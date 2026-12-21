@@ -1,7 +1,9 @@
 #!/bin/sh
 # Tests scripts/ffmpeg-notices.sh on the sample lists and notices of
 # scripts/testdata/ffmpeg-notices/, on fake libraries and on a fake recipe
-# folder. No row uses the network, the real archive or the real lists.
+# folder; and, on the same lists, the check that the bundle has the encoders
+# they name (scripts/ostranscoder-probes.sh, scripts/bundle-ostranscoder.sh).
+# No row uses the network, the real archive or the real lists.
 #
 # usage: sh scripts/ffmpeg-notices.test.sh
 set -eu
@@ -192,6 +194,17 @@ case_dir component-no-text
 edit notices/gamma/THIRD-PARTY '/licence of delta/d'
 check
 want component-no-text 1 '' 'ffmpeg-notices: THIRD-PARTY of gamma lacks third_party/delta'
+# The text under a header that SOURCE does not list (a component dropped
+# from it) is not the text of the component before.
+case_dir component-stale-next
+edit notices/gamma/THIRD-PARTY 's/.*licence of delta.*/=== crate:old@1.0.0 crates.io MIT\nThe text of old./'
+check
+want component-stale-next 1 '' 'ffmpeg-notices: THIRD-PARTY of gamma lacks third_party/delta'
+# A line of a licence that only starts as a header does is its text.
+case_dir component-odd-text
+edit notices/gamma/THIRD-PARTY 's/.*licence of delta.*/=== LICENCE ===/'
+check
+want component-odd-text 0 '' ''
 case_dir no-third-party
 rm "$C/notices/gamma/THIRD-PARTY"
 check
@@ -234,6 +247,28 @@ sed 's/epsilon@1.2.3 /epsilon@1.2.30 /' "$C/notices/gamma/SOURCE" | grep epsilon
 sed 's/epsilon@1.2.3 /epsilon@1.2.30 /' "$C/notices/gamma/THIRD-PARTY" >"$C/notices/beta/THIRD-PARTY"
 run check arm64 "$C/prefix/linuxarm64" "$C/notices"
 want rust-other 1 '' 'ffmpeg-notices: the crate epsilon 1.2.30 of the linuxarm64 archive is a component of no entry in linuxarm64.list'
+# A grep that cannot search (one without -P, a limit of PCRE) is no "none
+# found". The stub fails the search with one option, and is grep otherwise.
+for o in P E; do
+	case_dir "rust-unread-$o"
+	rust
+	mkdir "$C/bin"
+	cat >"$C/bin/grep" <<STUB
+#!/bin/sh
+for a in "\$@"; do
+	case \$a in
+	-*$o) echo 'grep: $C: cannot search' >&2; exit 2 ;;
+	esac
+done
+exec $(command -v grep) "\$@"
+STUB
+	chmod +x "$C/bin/grep"
+	got=$PATH
+	PATH=$C/bin:$PATH
+	check
+	PATH=$got
+	want "rust-unread-$o" 1 '' 'ffmpeg-notices: the Rust paths of the linux64 archive cannot be read'
+done
 
 case_dir stray-folder
 cp -R "$C/notices/alpha" "$C/notices/bar"
@@ -479,6 +514,12 @@ echo 'ffbuild_enabled() { no_such_helper; }' >"$C/recipe/scripts.d/60-x.sh"
 run derive --recipe "$C/recipe" amd64
 want derive-broken-enabled 1 '' "$NOSRC
 ffmpeg-notices: the recipe script of x cannot be evaluated"
+# The same behind a "return -1", which is what a disabled one does: only
+# stderr tells them apart.
+echo 'ffbuild_enabled() { no_such_helper || return -1; return 0; }' >"$C/recipe/scripts.d/60-x.sh"
+run derive --recipe "$C/recipe" amd64
+want derive-broken-condition 1 '' "$NOSRC
+ffmpeg-notices: the recipe script of x cannot be evaluated"
 echo 'if then' >"$C/recipe/scripts.d/60-x.sh"
 run derive --recipe "$C/recipe" amd64
 want derive-broken-syntax 1 '' "$NOSRC
@@ -494,6 +535,102 @@ want derive-two-sources 1 '' "$NOSRC
 ffmpeg-notices: two recipe scripts build d from different sources"
 run derive --recipe "$C/nosuch" amd64
 want derive-no-recipe 1 '' 'ffmpeg-notices: the recipe folder holds no util/vars.sh or no scripts.d'
+
+# ---------------------------------------------------------------- encoders
+
+# call FUNCTION ARGS...: as run, for a function of ostranscoder-probes.sh.
+call() {
+	# shellcheck disable=SC2016 # expanded by the sh it starts
+	if sh -euc '. "$0"; "$@"' "$here/ostranscoder-probes.sh" "$@" >"$T/run.out" 2>"$T/run.err"; then
+		CODE=0
+	else
+		CODE=$?
+	fi
+	OUT=$(cat "$T/run.out")
+	ERR=$(cat "$T/run.err")
+}
+
+case_dir encoders
+call required_encoders amd64 "$C/notices/linux64.list"
+want encoders-amd64 0 'libx264 libx265 libsvtav1' ''
+call required_encoders arm64 "$C/notices/linuxarm64.list"
+want encoders-arm64 0 'libx264 libx265' ''
+edit notices/linux64.list 's/^encoders:.*/encoders:\tlibx264   libx265 /'
+call required_encoders amd64 "$C/notices/linux64.list"
+want encoders-spaces 0 'libx264 libx265' ''
+edit notices/linux64.list 's/^encoders:.*/encoders: /'
+call required_encoders amd64 "$C/notices/linux64.list"
+want encoders-empty 1 '' "bundle-ostranscoder: linux64.list's encoders: line is empty"
+edit notices/linuxarm64.list 's/^encoders:/# encoders:/'
+call required_encoders arm64 "$C/notices/linuxarm64.list"
+want encoders-no-line 1 '' 'bundle-ostranscoder: linuxarm64.list has no encoders: line'
+call required_encoders amd64 "$C/nosuch/linux64.list"
+want encoders-no-list 1 '' 'bundle-ostranscoder: linux64.list is missing'
+
+call missing_encoders 'libx264 libx265' 'encoders: libx264 libx265 libsvtav1 h264_nvenc'
+want missing-none 0 '' ''
+call missing_encoders 'libx264 libx265 libsvtav1' 'encoders: libx265 h264_nvenc'
+want missing-two 0 'libx264 libsvtav1' ''
+# A name is a whole word.
+call missing_encoders 'libx264' 'encoders: libx264rgb'
+want missing-prefix 0 'libx264' ''
+call missing_encoders 'libx264 libx265' 'encoders:'
+want missing-all 0 'libx264 libx265' ''
+for l in '' 'libx264' 'usage: libx264'; do
+	call missing_encoders libx264 "$l"
+	want "missing-no-answer[$l]" 1 '' ''
+done
+
+# bundle ANSWER [STATUS]: bundle-ostranscoder.sh amd64 out, in a repository
+# whose go "builds" a transcoder that answers -probe encoders with ANSWER,
+# and exits STATUS; one that fails when LD_LIBRARY_PATH is set.
+bundle() {
+	mkdir -p "$C/bin" "$C/cmd/ostranscoder" "$C/internal/transcode/native/font" "$C/third_party"
+	cp "$here/bundle-ostranscoder.sh" "$here/ostranscoder-probes.sh" "$C/scripts/"
+	echo "echo '$C/prefix/linux64'" >>"$C/scripts/ffmpeg-dev.sh"
+	cp -R "$C/notices" "$C/third_party/ffmpeg-notices"
+	echo font >"$C/internal/transcode/native/font/LICENSE"
+	echo GPL >"$C/prefix/linux64/LICENSE.txt"
+	cat >"$C/built" <<BUILT
+#!/bin/sh
+[ -z "\${LD_LIBRARY_PATH+x}" ] && [ "\$*" = '-probe encoders' ] || exit 9
+echo '$1'
+exit ${2:-0}
+BUILT
+	cat >"$C/bin/go" <<'GO'
+#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cp "$BUILT" "$2" && chmod +x "$2"
+GO
+	cat >"$C/bin/ldd" <<'LDD'
+#!/bin/sh
+dir=${LD_LIBRARY_PATH:-$(dirname "$1")/lib}
+echo "	libavutil.so.60 => $dir/libavutil.so.60 (0x0)"
+LDD
+	printf '#!/bin/sh\necho x86_64\n' >"$C/bin/uname"
+	chmod +x "$C/bin/go" "$C/bin/ldd" "$C/bin/uname"
+	if (cd "$C" && BUILT="$C/built" PATH="$C/bin:$PATH" LD_LIBRARY_PATH="$C/nosuch" \
+		sh scripts/bundle-ostranscoder.sh amd64 out) >"$T/run.out" 2>"$T/run.err"; then
+		CODE=0
+	else
+		CODE=$?
+	fi
+	OUT=$(cat "$T/run.out")
+	ERR=$(cat "$T/run.err")
+}
+
+case_dir bundle
+bundle 'encoders: libx264 libx265 libsvtav1 h264_nvenc'
+want bundle 0 'out/ostranscoder' ''
+case_dir bundle-lacks
+bundle 'encoders: libx264 h264_nvenc'
+want bundle-lacks 1 '' "bundle-ostranscoder: the bundle's transcoder lacks libx265 libsvtav1"
+case_dir bundle-odd-answer
+bundle 'libx264 libx265 libsvtav1'
+want bundle-odd-answer 1 '' "bundle-ostranscoder: the bundle's transcoder does not answer -probe encoders"
+case_dir bundle-no-answer
+bundle 'encoders: libx264 libx265 libsvtav1' 2
+want bundle-no-answer 1 '' "bundle-ostranscoder: the bundle's transcoder does not answer -probe encoders"
 
 # ---------------------------------------------------------------- usage
 

@@ -118,6 +118,14 @@ type Rung struct {
 // encoder keys between two forced keys, and one whose host stops keying
 // still does.
 //
+// Deinterlace runs every decoded picture once through a deinterlacer, before
+// the thumbnail, the watermark and every rung (deinterlacer): with
+// picture.DeinterlaceAuto only the pictures the source flags interlaced, in
+// their own field order, and with DeinterlaceTFF and DeinterlaceBFF all, in
+// that order. It keeps the source's rate and timestamps, and holds one
+// picture until the next or a drain. Without rungs it deinterlaces the key a
+// thumbnail is shot from, which is alone; without either it does nothing.
+//
 // Watermark is drawn on every decoded picture before the ladder, so every
 // rung carries it; it needs at least one rung. Its Font, when set, is kept
 // by the pipeline and must not change; the caller may drop its reference
@@ -136,6 +144,7 @@ type Config struct {
 	Rungs         []Rung
 	Audio         *Audio
 	KeyframeTicks int64
+	Deinterlace   picture.Deinterlace
 	Watermark     *picture.Watermark
 	Thumbnail     *picture.Thumbnail
 	Now           func() time.Time
@@ -181,10 +190,11 @@ type Stats struct {
 	Thumbnails, ThumbnailsFailed           uint64
 }
 
-// Pipeline decodes the source video once, takes thumbnails from it when
-// asked, draws the watermark on it when one is set, encodes it per rung
-// with the rung's codec and encoder (libx264, libx265, libsvtav1 or NVENC), and re-encodes every audio track to AAC. Its
-// input is already in rendition time: epoch-mapped and shifted by D.
+// Pipeline decodes the source video once, deinterlaces it and takes
+// thumbnails from it when asked, draws the watermark on it when one is set,
+// encodes it per rung with the rung's codec and encoder (libx264, libx265,
+// libsvtav1 or NVENC), and re-encodes every audio track to AAC. Its input is
+// already in rendition time: epoch-mapped and shifted by D.
 // Output PTS are the input's; video output DTS are the encoder's. It is not
 // safe for concurrent use.
 type Pipeline struct {
@@ -232,6 +242,9 @@ func NewWith(c Config) (*Pipeline, error) {
 	if c.KeyframeTicks < 0 {
 		return nil, fmt.Errorf("transcode: new pipeline: keyframe interval %d ticks is negative", c.KeyframeTicks)
 	}
+	if c.Deinterlace > picture.DeinterlaceBFF {
+		return nil, fmt.Errorf("transcode: new pipeline: unknown deinterlace mode %d", c.Deinterlace)
+	}
 	specs := make([]Rung, len(rungs))
 	for i, r := range rungs {
 		s, err := resolveRung(r)
@@ -243,12 +256,16 @@ func NewWith(c Config) (*Pipeline, error) {
 	if c.Watermark != nil && len(specs) == 0 {
 		return nil, errors.New("transcode: new pipeline: a watermark needs video rungs")
 	}
+	deint := newDeinterlacer(c.Deinterlace)
 	p := &Pipeline{audios: map[int]*audioTrack{}, vtrack: -1, dropped: map[int]bool{}}
 	if t := c.Thumbnail; t != nil {
 		if err := t.Validate(); err != nil {
 			return nil, fmt.Errorf("transcode: new pipeline: %w", err)
 		}
 		p.thumb = newThumbnailer(t.Resolved(), &p.stats, len(specs) > 0)
+		if len(specs) == 0 {
+			p.thumb.deint = deint
+		}
 	}
 	if audio != nil {
 		a, err := resolveAudio(*audio)
@@ -263,7 +280,7 @@ func NewWith(c Config) (*Pipeline, error) {
 			wm.close() // set may have made the private directory
 			return nil, fmt.Errorf("transcode: new pipeline: %w", err)
 		}
-		p.video = newVideoPath(specs, c.KeyframeTicks, &p.stats, wm, p.thumb)
+		p.video = newVideoPath(specs, c.KeyframeTicks, &p.stats, deint, wm, p.thumb)
 	}
 	return p, nil
 }

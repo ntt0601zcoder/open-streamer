@@ -209,7 +209,7 @@ Fields 4 to 12 are written only when set, and `out` and `encode_nanos` have at m
 | 1 | `rung` | sint64 | |
 | 2 | `message` | string | |
 | 3 | `fatal` | bool | |
-| 4 | `code` | varint | Only when set. 0 is any other failure, 1 an NVENC rung with `no_fallback` whose encoder did not open, and 2 a `Configure` the child refused. A reader takes a code it does not know as 0. |
+| 4 | `code` | varint | Only when set. 0 is any other failure, 1 an NVENC rung with `no_fallback` whose encoder did not open, and 2 a `Configure` that sets a field the child does not implement. The child of this version implements every field and never sends 2. A reader takes a code it does not know as 0. |
 
 ### `SetWatermark`
 
