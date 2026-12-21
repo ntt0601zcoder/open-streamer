@@ -332,3 +332,29 @@ func ladderOn() *Transcode {
 		Watermark:  &Watermark{Text: "on air"},
 	}
 }
+
+// TestDiffPolicyIsOutputs: a playback_policy edit is applied as outputs
+// are, in place; nil and "" are the same policy, none.
+func TestDiffPolicyIsOutputs(t *testing.T) {
+	with := func(p *string) Stream {
+		s := full()
+		s.PlaybackPolicy = p
+		return s
+	}
+	assert.Equal(t, ChangeOutputs, Diff(with(nil), with(Lang("geo"))), "set")
+	assert.Equal(t, ChangeOutputs, Diff(with(Lang("geo")), with(Lang(""))), "turned off")
+	assert.Equal(t, ChangeOutputs, Diff(with(Lang("a")), with(Lang("b"))), "changed")
+	assert.Equal(t, ChangeNone, Diff(with(nil), with(Lang(""))), `nil vs ""`)
+	assert.Equal(t, ChangeNone, Diff(with(Lang("geo")), with(Lang("geo"))))
+
+	s := with(Lang("geo"))
+	s.Inputs[0].URL = "udp://:7000"
+	assert.Equal(t, ChangeLive, Diff(with(nil), s), "the policy and the inputs")
+	s = with(Lang("geo"))
+	s.Transcode.Renditions = s.Transcode.Renditions[:1]
+	assert.Equal(t, ChangeRebuild, Diff(with(nil), s), "the policy and the ladder")
+
+	a, b := with(nil), with(Lang(""))
+	assert.False(t, a.Same(b), "the off value is kept apart from the unit left out")
+	assert.NotEqual(t, a.ETag(), b.ETag())
+}

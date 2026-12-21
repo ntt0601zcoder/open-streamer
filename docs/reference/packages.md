@@ -88,6 +88,8 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/certs` | The server's one certificate pair, read again while the server runs. |
 | `internal/sessions` | The play and publish sessions, and the gate that checks their tokens. |
 | `internal/token` | Signs and verifies play and publish tokens. |
+| `internal/policy` | Judges a play request by the rules of a playback policy, and signs and verifies the policy tokens in v1's format. It does no I/O. |
+| `internal/geoip` | Looks up the country of a client's address in the MaxMind DB of `sessions.geoip_db`, read whole into memory. |
 | `internal/publish` | The publishers that push to the server over RTMP, SRT and RTSP, and the named slots that a `publish://` input takes them from. |
 | `internal/autopublish` | Routes each publisher of the shared listeners to its stream, and makes the runtime streams of the templates' prefixes. |
 | `internal/vod` | The VOD library: the named mounts and every file operation inside them. |
@@ -138,6 +140,7 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 | `internal/testpeer` | Finds the external programs that tests talk to, such as ffmpeg, VLC, GStreamer, MediaMTX and a built `ostranscoder`. |
 | `internal/transcode/transcodetest` | A fake transcoder child in pure Go, run by the tests that re-execute their own test binary as the child. |
 | `internal/metrics/metricstest` | A strict parser of the Prometheus text format. |
+| `internal/geoip/geoiptest` | Writes small MaxMind DB files of country data for tests, with no writer library and no downloaded database. |
 | `internal/mux/fmp4/fmp4test` | Compares an MP4 file with the TS file it was made from. |
 | `pkg/rtmp/rtmptest` | RTMP peers: a publisher, a scripted server for players, and a server that records what it is sent. |
 | `pkg/rtsp/rtsptest` | A scripted RTSP server, with the quirks of real cameras. |

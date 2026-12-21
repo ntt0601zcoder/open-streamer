@@ -5,13 +5,13 @@ package spec
 // s writes, off values included, is kept whole: a list is never merged
 // with t's by index. The units are inputs, layout, audio_language,
 // transcode.renditions, transcode.audio, transcode.watermark,
-// transcode.video, thumbnail, dvr and outputs; inputs and layout are left
-// out when empty, renditions when nil, every other unit when nil. The
-// transcode block is four units: when either side has one, the result's is
-// a new Transcode merged field by field. Name, Disabled and Template are
-// s's. With t nil it is a copy of s. Outputs is never nil in the result.
-// Neither s nor t is changed, and the result shares no slice, map or
-// pointer with them.
+// transcode.video, thumbnail, dvr, outputs and playback_policy; inputs and
+// layout are left out when empty, renditions when nil, every other unit
+// when nil. The transcode block is four units: when either side has one,
+// the result's is a new Transcode merged field by field. Name, Disabled and
+// Template are s's. With t nil it is a copy of s. Outputs is never nil in
+// the result. Neither s nor t is changed, and the result shares no slice,
+// map or pointer with them.
 func Resolve(s Stream, t *Template) Stream {
 	r := s.clone()
 	if t != nil {
@@ -34,6 +34,9 @@ func Resolve(s Stream, t *Template) Stream {
 		}
 		if r.Outputs == nil {
 			r.Outputs = u.Outputs
+		}
+		if r.PlaybackPolicy == nil {
+			r.PlaybackPolicy = u.PlaybackPolicy
 		}
 	}
 	if r.Outputs == nil {

@@ -41,7 +41,7 @@ const configPage = "reference/config.md"
 // so that a type both share (spec.Input) is documented under streams
 // (R-DC3's canonical place). TestConfigKeysWalk holds it equal to the
 // document's own keys.
-var configSections = []string{"version", "server", "users", "sessions", "vod", "webhooks", "dvr", "streams", "templates"}
+var configSections = []string{"version", "server", "users", "sessions", "vod", "webhooks", "dvr", "streams", "templates", "policies"}
 
 // configApplies are the values an entry's "Applies" may hold (R-DC3, C22).
 // restart is a key read at start only, reported in restart_required. live

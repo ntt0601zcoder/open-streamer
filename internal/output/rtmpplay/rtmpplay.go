@@ -174,17 +174,20 @@ func (s *Server) Serve(ctx context.Context, conn *rtmp.ServerConn, name string) 
 // Admit decides a play of name (rtmpsrv.PlayGate): with Options.Sessions,
 // by its Authorize, which counts a refusal; the grant is the
 // sessions.Grant, a plain value. Without Sessions every play is admitted
-// with a nil grant. query may hold a token and is never logged.
-func (s *Server) Admit(name, query string, remote net.Addr, secure bool) (grant any, ok bool) {
+// with a nil grant. query may hold a token and is never logged; ua is the
+// connect's flashVer, which a playback policy judges as the user agent, and
+// is never logged or kept either.
+func (s *Server) Admit(name, query, ua string, remote net.Addr, secure bool) (grant any, ok bool) {
 	if s.opt.Sessions == nil {
 		return nil, true
 	}
 	g, err := s.opt.Sessions.Authorize(sessions.Request{
-		Output: sessions.RTMP,
-		Served: name,
-		Query:  sessions.QueryOf(query),
-		Remote: sessions.RemoteOf(remote),
-		Secure: secure,
+		Output:    sessions.RTMP,
+		Served:    name,
+		Query:     sessions.QueryOf(query),
+		Remote:    sessions.RemoteOf(remote),
+		Secure:    secure,
+		UserAgent: ua,
 	})
 	if err != nil {
 		return nil, false

@@ -37,20 +37,23 @@ type Template struct {
 	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"`
 	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
 	Outputs       *Outputs   `json:"outputs,omitempty" yaml:"outputs,omitempty"`
+	// PlaybackPolicy is as a stream's.
+	PlaybackPolicy *string `json:"playback_policy,omitempty" yaml:"playback_policy,omitempty"`
 }
 
 // units returns t's units as a Stream named t.Name, sharing t's slices
 // and pointers.
 func (t Template) units() Stream {
 	return Stream{
-		Name:          t.Name,
-		Inputs:        t.Inputs,
-		Layout:        t.Layout,
-		AudioLanguage: t.AudioLanguage,
-		Transcode:     t.Transcode,
-		Thumbnail:     t.Thumbnail,
-		DVR:           t.DVR,
-		Outputs:       t.Outputs,
+		Name:           t.Name,
+		Inputs:         t.Inputs,
+		Layout:         t.Layout,
+		AudioLanguage:  t.AudioLanguage,
+		Transcode:      t.Transcode,
+		Thumbnail:      t.Thumbnail,
+		DVR:            t.DVR,
+		Outputs:        t.Outputs,
+		PlaybackPolicy: t.PlaybackPolicy,
 	}
 }
 
@@ -63,6 +66,7 @@ func (t Template) withUnits(s Stream) Template {
 	t.Thumbnail = s.Thumbnail
 	t.DVR = s.DVR
 	t.Outputs = s.Outputs
+	t.PlaybackPolicy = s.PlaybackPolicy
 	return t
 }
 

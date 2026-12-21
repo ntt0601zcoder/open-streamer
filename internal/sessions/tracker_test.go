@@ -475,25 +475,25 @@ func TestEventsRateLimited(t *testing.T) {
 
 	// RTMP, RTSP and SRT sessions are not limited (their listeners' caps
 	// bound them) and take nothing from the bucket.
-	s.bucketMu.Lock()
-	before := s.tokens
-	s.bucketMu.Unlock()
+	s.events.mu.Lock()
+	before := s.events.tokens
+	s.events.mu.Unlock()
 	for i := range 1000 {
 		s.Open(ipGrant(RTMP, i), Detail{}, nil)
 	}
 	r.wait(t, 2*EventBurst+EventRate+1000)
 	assert.Len(t, r.of(events.SessionStarted.Type()), EventBurst+EventRate+1000)
-	s.bucketMu.Lock()
-	assert.InDelta(t, before, s.tokens, 1e-9)
-	s.bucketMu.Unlock()
+	s.events.mu.Lock()
+	assert.InDelta(t, before, s.events.tokens, 1e-9)
+	s.events.mu.Unlock()
 	assert.Equal(t, uint64(810), s.suppressed.Load())
 
 	// The bucket refills to its burst, never past it.
 	clk.Set(t0.Add(time.Hour))
 	assert.True(t, s.takeEvent())
-	s.bucketMu.Lock()
-	assert.InDelta(t, float64(EventBurst-1), s.tokens, 1e-9)
-	s.bucketMu.Unlock()
+	s.events.mu.Lock()
+	assert.InDelta(t, float64(EventBurst-1), s.events.tokens, 1e-9)
+	s.events.mu.Unlock()
 }
 
 // An HTTP-TS session is opened per GET and no listener cap bounds it: a
@@ -695,9 +695,9 @@ func TestEventsOrder(t *testing.T) {
 		r.wait(t, 1)
 		assert.Len(t, r.of(events.SessionStarted.Type()), 1)
 		assert.Equal(t, uint64(1), bus.Stats().Published)
-		s.bucketMu.Lock()
-		assert.InDelta(t, float64(EventBurst-1), s.tokens, 1e-9)
-		s.bucketMu.Unlock()
+		s.events.mu.Lock()
+		assert.InDelta(t, float64(EventBurst-1), s.events.tokens, 1e-9)
+		s.events.mu.Unlock()
 		assert.Zero(t, s.suppressed.Load())
 	})
 
@@ -746,9 +746,9 @@ func TestRunEndsInferredAtShutdown(t *testing.T) {
 	r := &recorder{}
 	bus := runBus(t, r)
 	s, _, _ := newTest(t, bus)
-	s.bucketMu.Lock()
-	s.tokens = 2
-	s.bucketMu.Unlock()
+	s.events.mu.Lock()
+	s.events.tokens = 2
+	s.events.mu.Unlock()
 	a := inferred(t, s, grant(HLS), "a")
 	b := inferred(t, s, grant(HLS), "b")
 	c := inferred(t, s, grant(DASH), "c")
@@ -1297,9 +1297,9 @@ func TestCollect(t *testing.T) {
 	l.setPlayAuth("cam", true)
 	s.Open(grant(RTMP), Detail{}, nil)
 	s.Sweep(t0.Add(time.Second))
-	s.bucketMu.Lock()
-	s.tokens = 0
-	s.bucketMu.Unlock()
+	s.events.mu.Lock()
+	s.events.tokens = 0
+	s.events.mu.Unlock()
 	l.setPlayAuth("cam", false)
 	inferred(t, s, grant(HLS), "ff")
 	s.untracked.Add(3)
@@ -1320,7 +1320,7 @@ func TestCollect(t *testing.T) {
 		assert.NotContains(t, x.Labels, "id")
 		assert.NotContains(t, x.Labels, "remote")
 	}
-	assert.Len(t, samples, numOutputs*len(refuseReasons)+numOutputs*len(revokeReasons)+3+
+	assert.Len(t, samples, numOutputs*len(refuseReasons)+numOutputs*len(revokeReasons)+4+
 		numPublish*len(publishRefuseReasons)+2*numPublish)
 	find := func(name string, labels ...string) float64 {
 		v, ok := metricstest.Find(samples, name, labels...)
@@ -1365,8 +1365,8 @@ func TestRecordHoldsNoSecret(t *testing.T) {
 	var keys map[string]any
 	require.NoError(t, json.Unmarshal(b, &keys))
 	want := []string{
-		"id", "direction", "stream", "served", "output", "remote", "secure", "transport", "authorized", "token_id",
-		"token_expires_at", "started_at", "last_seen_at", "bytes",
+		"id", "direction", "stream", "served", "output", "remote", "secure", "transport", "authorized", "token_kind",
+		"token_id", "token_expires_at", "started_at", "last_seen_at", "bytes",
 	}
 	got := make([]string, 0, len(keys))
 	for k := range keys {

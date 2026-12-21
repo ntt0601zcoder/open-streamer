@@ -29,7 +29,7 @@ var version = "dev"
 const usageText = `usage: openstreamer -config FILE     run the server
        openstreamer -version         print the version
        openstreamer hash-password    read a password from stdin, print its hash
-       openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish]
+       openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish] [-policy CODE]
 `
 
 func main() {
