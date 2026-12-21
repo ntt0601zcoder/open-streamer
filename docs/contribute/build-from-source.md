@@ -54,7 +54,7 @@ The transcoder runs on Linux only. On a system that is not Unix, a stream that n
 The other binaries under `cmd/` build with `go build`, or run with `go run`:
 
 ```sh
-go build -o bin/ ./cmd/osdev ./cmd/osconform ./cmd/osdocs ./cmd/osconsolesync
+go build -o bin/ ./cmd/osdev ./cmd/osconform ./cmd/osdocs ./cmd/osconsolesync ./cmd/osci
 ```
 
 The [CLI reference](../reference/cli.md) describes each of them.

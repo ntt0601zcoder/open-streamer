@@ -12,7 +12,8 @@ This page lists the Make targets that build and test Open Streamer, the environm
 
 | Target | What it does |
 |---|---|
-| `make test` | `go test -race -shuffle=on -count=1 -timeout=20m ./...`: every package of the module, in random order. |
+| `make test` | `go test -race -shuffle=on -count=1 -timeout=40m ./...`: every package of the module, in random order. |
+| `make test-shard` | One shard of `make test`, as CI runs it, with a coverage profile. `SHARD` names it. |
 | `make test-pinned` | `make test` under the Go version of `go.mod`, through `GOTOOLCHAIN`. |
 | `make test-gosrt` | The tests of the vendored gosrt in `third_party/gosrt`, a module of its own that `./...` does not reach. They run without `-race`, because one upstream test races on its own hook. |
 | `make test-ci-peers` | The tests that use ffmpeg, ffprobe, VLC or GStreamer, in a container that holds the versions CI has. |
@@ -34,6 +35,22 @@ This page lists the Make targets that build and test Open Streamer, the environm
 The targets that build rather than test are `make build`, `make openstreamer` and `make ostranscoder`, which [Build from source](build-from-source.md) describes.
 `make docs`, `make docs-gen` and `make docs-serve` build, generate and preview this site, as [Write the docs](write-docs.md) describes.
 `make console-sync` and `make console-dev` install a build of the console into `internal/console`.
+
+### `make test-shard`
+
+CI runs the suite once, in six shards that run at the same time.
+To repeat a failure of the job `test-shard (e2e-2-of-4)`, run that shard:
+
+```sh
+make test-shard SHARD=e2e-2-of-4
+```
+
+- `SHARD=packages-I-of-N` runs part `I` of the `N` parts of every package but `internal/e2e`.
+- `SHARD=e2e-I-of-N` runs part `I` of the `N` parts of the tests of `internal/e2e`.
+- The coverage profile goes to the file that `PROFILE` names, `coverage-` and the shard's name and `.out` by default.
+
+The parts are dealt out from the lists of packages and tests that Go prints, so a new test lands in one of them by itself, and may move others to another part.
+[`osci`](../reference/cli.md#osci), in `cmd/osci`, does the work.
 
 ### `make test-pinned`
 
@@ -82,7 +99,7 @@ These variables give the tests what they need, or turn a skip into a failure.
 |---|---|
 | `OS_MEDIAMTX_RTMP` | The host and port of a MediaMTX RTMP listener, as the RTMP peer. CI sets `127.0.0.1:19350`, which keeps port 1935 free. |
 | `OS_MEDIAMTX_RTSP` | The host and port of a MediaMTX RTSP listener, as the RTSP peer. CI sets `127.0.0.1:18554`. |
-| `OS_MEDIAMTX_PULL` | `1` says that the RTSP MediaMTX was started with the paths that pull the server's own outputs, as CI starts it in its `test` job. |
+| `OS_MEDIAMTX_PULL` | `1` says that the RTSP MediaMTX was started with the paths that pull the server's own outputs, as CI starts it in its `test-shard` jobs. |
 | `OS_REQUIRE_MEDIAMTX` | `1` turns a missing MediaMTX from a skip into a failure. CI sets it. |
 
 ### Ports and platforms
@@ -133,14 +150,14 @@ It allows one build line only: `//go:build unix` in a file named `*_unix_test.go
 `TestNamingNoMilestoneIdentifiers` refuses a milestone in an identifier.
 `TestNamingRefsExist` refuses a test name in a workflow, the `Makefile` or a script that is neither a test nor the prefix of one.
 
-Most of them run in `make test` and in CI's `test` job, and skip a peer they cannot find.
+Most of them run in `make test` and in CI's `test-shard` jobs, and skip a peer they cannot find.
 The ones that need the real transcoder on `arm64` are listed by name in `ci.yml`, in the `E2E_TESTS` variable of the `transcode-e2e-arm64` job.
 That job checks that each name is still a test before it runs them, so a renamed test cannot drop out of the list unseen.
 
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request into `main` or `rebuild`, with read access to the repository only.
-The release run calls it too, on the merge commit it is about to tag, and skips `coverage` there, since `test` runs the same suite ([Make a release](release.md)).
+The release run calls it too, on the merge commit it is about to tag, and skips `coverage` there, since the pull request into `main` passed it ([Make a release](release.md)).
 Each job uses Go at the version of `go.mod`.
 
 | Job | What it checks |
@@ -156,17 +173,21 @@ Each job uses Go at the version of `go.mod`.
 | `transcoder-amd64` | Builds `ostranscoder` with the pinned FFmpeg 8.1 on Ubuntu 24.04, vets, lints and tests the cgo packages, and checks that the bundle runs `-version` from another directory. It uploads the bundle for the next jobs. |
 | `transcoder-arm64` | The same on `arm64`, without the lint. |
 | `transcode-e2e-arm64` | The end-to-end tests of `E2E_TESTS` against the `arm64` bundle and ffmpeg, with `OS_REQUIRE_PEERS=1`. |
-| `test` | Builds the server for Linux, Windows and macOS, then runs `make test` with the `amd64` bundle, ffmpeg, a pinned ffmpeg 8, VLC, GStreamer and two MediaMTX servers, and every peer required. |
-| `coverage` | The same peers, then `make cover covercheck`. |
+| `test-shard` | One job for each shard of the suite: `packages-1-of-2`, `packages-2-of-2`, and `e2e-1-of-4` to `e2e-4-of-4`. Each runs `make test-shard` with the `amd64` bundle, ffmpeg and a MediaMTX server for RTMP, every peer required, and uploads its coverage profile. The `e2e` shards add a pinned ffmpeg 8, VLC, GStreamer and a MediaMTX server for RTSP. `packages-1-of-2` first builds the server for Linux, Windows and macOS. |
+| `test` | Every `test-shard` job passed. It fails when one failed, was cancelled or was skipped. |
+| `coverage` | The same, then it merges the shards' profiles with `osci merge` and runs `make covercheck`. |
 | `govulncheck` | `govulncheck ./...`, for known vulnerabilities. |
 | `govulncheck-libav` | `govulncheck -tags libav ./...`. No other job waits for it, so a newly published vulnerability does not hold the bundle or the tests back. |
 
-The `test` and `coverage` jobs set `OS_TEST_BIND_1935`, `OS_REQUIRE_PEERS`, `OS_MEDIAMTX_RTMP`, `OS_MEDIAMTX_RTSP`, `OS_MEDIAMTX_PULL` and `OS_REQUIRE_MEDIAMTX`.
-They set `OS_TRANSCODER` and `OS_FFMPEG8` to the bundle and the ffmpeg 8 they install.
+The branch `main` requires `test` and `coverage`. GitHub takes a skipped check for a passed one, so both run whatever became of the shards.
+To add a shard, change the names in the matrix of `test-shard`: `TestShardMatrix` fails until every part of the new number is there.
+
+The `test-shard` jobs set `OS_TEST_BIND_1935`, `OS_REQUIRE_PEERS`, `OS_MEDIAMTX_RTMP`, `OS_MEDIAMTX_RTSP`, `OS_MEDIAMTX_PULL` and `OS_REQUIRE_MEDIAMTX`.
+They set `OS_TRANSCODER` to the bundle, and the `e2e` shards set `OS_FFMPEG8` to the ffmpeg 8 they install.
 
 ## The docs checks
 
-This site is checked by Go tests, so `make test` runs them, and CI runs them in its `test`, `coverage` and `build-no-node` jobs.
+This site is checked by Go tests, so `make test` runs them, and CI runs them in its `test-shard` and `build-no-node` jobs.
 
 - The tests of package `docs` read the Markdown sources. Some hold the pages to the [style guide](style-guide.md): front matter, page structure, fences, example values and words. Others check the reference pages against the code, as `TestEveryPackageListed` does for the [package list](../reference/packages.md).
 - The tests of `internal/docsite` build the site, and fail on a broken link or anchor.
