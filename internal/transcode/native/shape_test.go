@@ -75,9 +75,9 @@ func infoOf(t *testing.T, frames []media.Frame) pictureInfo {
 	return info
 }
 
-// barsPicture is a 320 × h yuv420p picture, its luma 235 where bright(x, y)
-// and 16 elsewhere, without colour, its SAR and pixel format as asked.
-func barsPicture(t *testing.T, h int, sar astiav.Rational, pf astiav.PixelFormat, bright func(x, y int) byte) *astiav.Frame {
+// barsPicture is a 320 × h picture without colour, its luma as luma(x, y)
+// gives it, with the SAR and the 8-bit 4:2:0 format asked for.
+func barsPicture(t *testing.T, h int, sar astiav.Rational, pf astiav.PixelFormat, luma func(x, y int) byte) *astiav.Frame {
 	t.Helper()
 	const w = 320
 	fr := astiav.AllocFrame()
@@ -93,7 +93,7 @@ func barsPicture(t *testing.T, h int, sar astiav.Rational, pf astiav.PixelFormat
 	}
 	for y := range h {
 		for x := range w {
-			b[y*w+x] = bright(x, y)
+			b[y*w+x] = luma(x, y)
 		}
 	}
 	require.NoError(t, fr.Data().SetBytes(b, 1))
