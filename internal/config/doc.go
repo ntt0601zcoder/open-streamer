@@ -192,7 +192,8 @@
 // The templates section (M6.5's R-TP5) is at most spec.MaxTemplates
 // entries, each a spec.Template: a name (spec.ValidName, unique among the
 // templates; it may equal a stream's), the units a stream has (inputs,
-// layout, audio_language, transcode, thumbnail, dvr, outputs), and, for
+// layout, audio_language, transcode, thumbnail, dvr, outputs,
+// playback_policy), and, for
 // auto-publish, prefixes, publish_auth and max_streams. A stream names one
 // with its template key, and runs resolved: spec.Resolve fills each unit
 // the stream leaves out from the template's (X13). Parsed.Resolved does
@@ -227,6 +228,30 @@
 // template of the same name. The section holds no path, is applied without
 // a restart, and has no route of its own: it is edited with the whole
 // config.
+//
+// # The policies section
+//
+// The policies section (v2.0.1) is at most spec.MaxPolicies entries, each
+// a spec.Policy: a code (spec.ValidPolicyCode, unique among the policies),
+// a name and a description for people, require_token and the write-only
+// token_secret, and the allow and deny lists of addresses, countries and
+// user agents, and allowed_domains. checkPolicies checks the entries
+// before the templates: the entry's strict decode and
+// spec.Policy.Validate (each field by its own rules, and the compact JSON
+// encoding at most spec.MaxPolicyBytes); a repeated code; a country rule
+// needs sessions.geoip_db, and require_token the policy's token_secret or
+// sessions.token_secret. Each error names its entry ("policies[0]
+// (geo).allow_countries: needs sessions.geoip_db"), and an entry with any
+// is left out, as are the entries past spec.MaxPolicies (one error). A
+// template's and a stream's own playback_policy must name a kept policy
+// ("streams[3] (cam): line 41: playback_policy: no policy named "geo"",
+// or "… geo was left out"); a stream that inherits its template's needs
+// no check of its own. Parse does no I/O for the GeoIP DB: the server
+// reads it. A policy's token_secret is masked by Mask and resolved by
+// Unmask against the stored policy of the same code (resolvePolicies).
+// SetPolicy and DeletePolicy edit the section's node tree as SetStream and
+// DeleteStream do the streams'. The section holds no path and is applied
+// without a restart.
 //
 // # No path inside another
 //

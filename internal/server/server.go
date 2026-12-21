@@ -29,6 +29,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/eventfeed"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/internal/geoip"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
@@ -36,9 +37,11 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmpplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
+	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
@@ -220,6 +223,26 @@ type Server struct {
 	lastReloadAt  *time.Time
 	lastReloadErr string
 	restart       []string
+	// geoPath is the sessions.geoip_db that geo was read from; "" with no
+	// DB in force.
+	geoPath string
+
+	// geo is the GeoIP DB in force (sessions.geoip_db), nil without one.
+	// It is swapped whole by an apply and read without a lock; a DB it
+	// replaced is never closed (internal/geoip).
+	geo atomic.Pointer[geoip.DB]
+	// policies are the playback policies in force, sorted by code: set
+	// by New from the lenient start's kept ones, then by every apply;
+	// never nil after New. Read without a lock.
+	policies atomic.Pointer[[]spec.Policy]
+	// policySet is the compiled set the sessions service judges by, and
+	// policyGen its generation; both guarded by cfg (or New).
+	policySet *policy.Set
+	policyGen uint64
+	// afterPolicySwap, when set, runs at the end of an apply's commit,
+	// after the policies were swapped and before the streams take their
+	// new specs. Only tests set it; nil in production.
+	afterPolicySwap func()
 
 	reloadsOK, reloadsFailed atomic.Uint64
 	staleLogged              atomic.Int64 // when a Stale error was last logged, Unix nanoseconds
@@ -346,6 +369,9 @@ func New(path string, opt Options) (*Server, error) {
 		Lookup: s.playInfo, TimeshiftLookup: s.timeshiftInfo, Events: s.bus, Now: opt.sessionsNow,
 	})
 	s.sessions.Configure(sessionSettings(parsed.Doc.Sessions))
+	// The policies the lenient start kept (a skipped one is left out), in
+	// force before any apply.
+	s.setPolicies(parsed.Doc.Policies)
 	s.runSessions = s.sessions.Run
 	// The publish slots and the auto-publish service, before s.listen
 	// builds the protocol servers that hand them their publishers. The
@@ -486,6 +512,20 @@ func New(path string, opt Options) (*Server, error) {
 		s.loadErrs = append(s.loadErrs, logging.Scrub(e.Error()))
 	}
 	s.skipped = len(skipped) > 0
+	// A GeoIP DB that cannot be read is one load error, which names the
+	// key and never the path: the server runs without one, and every
+	// policy with a country rule refuses until an apply reads it (F).
+	if db, err := s.geoFor(parsed.Doc.Sessions.GeoIPDB); err != nil {
+		s.loadErrs = append(s.loadErrs, err.Error())
+	} else {
+		s.setGeo(parsed.Doc.Sessions.GeoIPDB, db)
+	}
+	// The policies are in force before any stream starts, judged with the
+	// DB just read: without one, every policy with a country rule refuses
+	// with geoip_unavailable (fail closed) until an apply reads it.
+	s.policySet = policy.Compile(parsed.Doc.Policies, lookupOf(s.geo.Load()), 1)
+	s.policyGen = 1
+	s.sessions.SetPolicies(s.policySet)
 	// The workers start here, and server.started is queued before any
 	// stream's supervisor can publish stream.started.
 	s.hooks.Apply(webhookConfig(parsed.Doc.Webhooks, s.fileRoot))

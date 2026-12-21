@@ -1780,7 +1780,9 @@ func quoteHidable(root *yaml.Node) {
 // it whole, as "webhooks.targets[0] (ops)". Within one target the
 // refusals come in the order url, secret, headers; every section's
 // refusals are reported together, in the order of resolvers. A
-// sessions.token_secret that is the mask takes the stored one (resolveSessions).
+// sessions.token_secret that is the mask takes the stored one (resolveSessions),
+// and a policy's token_secret the one stored under its code
+// (resolvePolicies).
 // The entries of the templates section are resolved as stream entries
 // are, each against the stored templates of its name, and refused as
 // "templates[0] (cams).outputs.srt_passphrase: …" (resolveTemplates).
@@ -1859,7 +1861,7 @@ type resolver func(sent, stored *yaml.Node) (changes []change, refused []error)
 // resolvers are run in order by UnmaskWith and by unresolved. A later
 // section appends its resolver function here and its key to secretKeys,
 // nothing else (X6a).
-var resolvers = []resolver{resolveStreams, resolveWebhooks, resolveSessions, resolveTemplates}
+var resolvers = []resolver{resolveStreams, resolveWebhooks, resolveSessions, resolvePolicies, resolveTemplates}
 
 // resolveAll runs every resolver on sent against stored and joins what
 // they return, in the order of resolvers.
@@ -1919,6 +1921,56 @@ func resolveSessions(sent, stored *yaml.Node) (changes []change, refused []error
 	case out != scalarText(s):
 		changes = append(changes, change{s, s.Value})
 		setText(s, out)
+	}
+	return changes, refused
+}
+
+// resolvePolicies resolves the masks of the policies section as
+// resolveTemplates does the templates': a policy entry's token_secret that
+// is the mask takes the one distinct secret the stored entries of its
+// code hold, and is refused as "policies[0] (geo).token_secret: holds the
+// redaction mask and no secret is stored; send the real value" when they
+// hold none, or more than one. A policy has no other secret.
+func resolvePolicies(sent, stored *yaml.Node) (changes []change, refused []error) {
+	seq := policiesNode(sent)
+	if seq == nil {
+		return nil, nil
+	}
+	// The stored secrets by code, read once; two distinct ones are as good
+	// as any number: the mask then stands for no one of them.
+	kept := make(map[string][]string)
+	if stored != nil {
+		if old := policiesNode(stored); old != nil {
+			for _, e := range old.Content {
+				code, ok := entryKey(e, "code")
+				if !ok {
+					continue
+				}
+				if v := scalarChild(e, tokenSecretKey); v != nil {
+					if t := scalarText(v); t != "" && len(kept[code]) < 2 && !slices.Contains(kept[code], t) {
+						kept[code] = append(kept[code], t)
+					}
+				}
+			}
+		}
+	}
+	for i, e := range seq.Content {
+		v := scalarChild(e, tokenSecretKey)
+		if v == nil {
+			continue
+		}
+		old := ""
+		if code, ok := entryKey(e, "code"); ok && len(kept[code]) == 1 {
+			old = kept[code][0]
+		}
+		out, ok := spec.KeepPassphrase(scalarText(v), old)
+		switch {
+		case !ok:
+			refused = append(refused, errors.New(policyRef(i, e)+"."+tokenSecretKey+": holds the redaction mask and no secret is stored; send the real value"))
+		case out != scalarText(v):
+			changes = append(changes, change{v, v.Value})
+			setText(v, out)
+		}
 	}
 	return changes, refused
 }

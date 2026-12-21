@@ -25,6 +25,7 @@ type View struct {
 	Single  map[string]*hub.Hub       // served name → the hub of HTTP-TS, RTMP, RTSP, SRT and push
 	Packs   map[string]*live.Packager // served name → its packager; empty while neither HLS nor DASH is on and nothing is recorded
 	Source  *hub.Hub                  // the source hub: copy://<name>
+	Policy  string                    // the resolved spec's playback_policy; "" none
 }
 
 // The states of a stream.

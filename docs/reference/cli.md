@@ -39,7 +39,7 @@ It reads one config file, serves the streams, the API, the console and these doc
 usage: openstreamer -config FILE     run the server
        openstreamer -version         print the version
        openstreamer hash-password    read a password from stdin, print its hash
-       openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish]
+       openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish] [-policy CODE]
 ```
 
 | Flag | Value | Default | Meaning |
@@ -145,11 +145,13 @@ openstreamer sign-token -config /etc/openstreamer/openstreamer.yaml -stream <str
 | `-ttl` | A duration | None | How long the token stays valid, at least `1s`. It is required. The expiry is rounded up to the next second. |
 | `-id` | 1 to 64 of `A-Z`, `a-z`, `0-9`, `_` and `-` | None | The token's ID, which the session records show. Left out, the token has no ID. An empty `-id` exits 2. |
 | `-action` | `play` or `publish` | `play` | What the token allows. |
+| `-policy` | A policy's code | None | Signs a play token of that [playback policy](config.md#policies.code) with its own [`token_secret`](config.md#policies.token_secret) instead, in the policy token format below. It takes no `-id`, and `-action` may only be `play`. The config's `sessions.token_secret` is then not needed. |
 
 - It reads the config file, and writes nothing to disk. A running server is not involved.
 - On Unix, the config file's group and others may have no permission on it, as for the server: mode 0600 or 0400 is accepted, 0640 exits 2. Other systems do not check the mode.
 - The token holds the expiry in Unix seconds, the ID when there is one, and the signature, separated by dots.
 - [`sessions.max_token_ttl_sec`](config.md#sessions.max_token_ttl_sec) limits the tokens of the API only: `sign-token` does not apply it.
+- A policy token is the expiry in Unix seconds, a dot, and the unpadded base64url of HMAC-SHA256 of the policy's `token_secret` over the stream's name, `|` and the expiry: the format of Open Streamer v1, which external minters can sign too. It stays valid 60 seconds past its expiry. A policy the config leaves out, an unknown code and a policy without a `token_secret` exit 2.
 - `-h` prints its usage line on stderr and exits 0.
 - Any failure prints one line on stderr and exits 2. The line names the flag, the setting or the config file at fault, and never quotes the secret or a flag's value. An unknown or malformed flag, and an argument after the flags, are reported without a name: `unknown or malformed flag` and `unexpected arguments`.
 

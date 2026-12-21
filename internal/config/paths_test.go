@@ -304,3 +304,44 @@ func TestCheckPathsExisting(t *testing.T) {
 	require.Equal(t, []string{"movies"}, p.Mounts.Names())
 	assert.Empty(t, CheckPaths(p.Doc, "/etc/openstreamer/openstreamer.yaml"))
 }
+
+// TestCheckPathsGeoIPDB checks sessions.geoip_db (v2.0.1), one more file
+// path, appended after dvr.dir.
+func TestCheckPathsGeoIPDB(t *testing.T) {
+	root := t.TempDir()
+	at := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	cfg := at("etc", "openstreamer.yaml")
+	geo := func(d Document, path string) Document {
+		d.Sessions.GeoIPDB = path
+		return d
+	}
+	const files = " (move the file out of the directory)"
+	for _, c := range []struct {
+		name string
+		doc  Document
+		want string
+	}{
+		{"inside a mount", geo(pathsDoc("", "", "", "movies", at("vod")), at("vod", "geo.mmdb")), "sessions.geoip_db and vod[0].path: one contains the other" + files},
+		{"inside assets_dir", geo(pathsDoc(at("assets"), "", ""), at("assets", "geo.mmdb")), "sessions.geoip_db and server.assets_dir: one contains the other" + files},
+		{"inside dvr.dir", geo(Document{DVR: DVR{Dir: at("dvr")}}, at("dvr", "geo.mmdb")), "sessions.geoip_db and dvr.dir: one contains the other" + files},
+		{"inside file_root", geo(Document{Webhooks: Webhooks{FileRoot: at("hooks")}}, at("hooks", "geo.mmdb")), "sessions.geoip_db and webhooks.file_root: one contains the other" + files},
+	} {
+		got := texts(CheckPaths(c.doc, cfg))
+		assert.Equal(t, []string{c.want}, got, c.name)
+		for _, text := range got {
+			assert.NotContains(t, text, root, "%s: an error names a path", c.name)
+		}
+	}
+	// Two files never fail, the config file included.
+	assert.Empty(t, CheckPaths(geo(Document{}, cfg), cfg))
+	// Beside everything, and with no geoip_db no entry.
+	d := pathsDoc(at("assets"), "", "", "movies", at("vod"))
+	d.DVR.Dir = at("dvr")
+	assert.Empty(t, CheckPaths(geo(d, at("geo", "GeoLite2-Country.mmdb")), cfg))
+	for _, p := range pathsOf(d, cfg) {
+		assert.NotEqual(t, "sessions.geoip_db", p.Key, "no geoip_db: no entry")
+	}
+	last := pathsOf(geo(d, at("geo.mmdb")), cfg)
+	assert.Equal(t, namedPath{Key: "sessions.geoip_db", Path: at("geo.mmdb")}, last[len(last)-1], "appended last")
+	assert.Equal(t, "dvr.dir", last[len(last)-2].Key, "after dvr.dir")
+}

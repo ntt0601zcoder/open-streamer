@@ -26,8 +26,13 @@ var rw5Types = []Type{
 	"transcoder.exited", "push.connected", "push.failed", "webhook.test",
 }
 
-// sessionTypes is M6.4's opt-in family (R-SE18).
-var sessionTypes = []Type{"session.started", "session.ended"}
+// sessionTypes is M6.4's opt-in family (R-SE18), with v2.0.1's
+// session.refused.
+var sessionTypes = []Type{"session.started", "session.ended", "session.refused"}
+
+// sessionRecordTypes are the kinds of the family whose data is a session
+// record, documented in one shared table.
+var sessionRecordTypes = []Type{"session.started", "session.ended"}
 
 // recordingTypes is M6.2's (R-DV24).
 var recordingTypes = []Type{"recording.started", "recording.stopped", "recording.dropped"}
@@ -372,6 +377,11 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"session.ended.Session.Transport",
 		"session.ended.Session.TokenID",
 		"session.ended.Reason",
+		"session.refused.Served",
+		"session.refused.Output",
+		"session.refused.Remote",   // an IP alone: not a secret (R-SE18)
+		"session.refused.Reason",   // a fixed list: the gate's and the policies' reasons
+		"session.refused.Policy",   // a policy's code
 		"recording.stopped.Reason", // a fixed list: dvr_off, stream_restarted, stream_stopped, server_stopped
 		"recording.dropped.Reason", // a fixed list: queue, write
 	}
@@ -407,6 +417,7 @@ func TestSessionKindsAreOptIn(t *testing.T) {
 	assert.False(t, OptIn("nope.nope"))
 	assert.Equal(t, Type("session.started"), SessionStarted.Type())
 	assert.Equal(t, Type("session.ended"), SessionEnded.Type())
+	assert.Equal(t, Type("session.refused"), SessionRefused.Type())
 
 	// ValidPattern is unchanged: the family is a family like any other.
 	for _, p := range []string{"session.*", "session.started", "session.ended", "*"} {

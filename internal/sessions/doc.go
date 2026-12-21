@@ -9,15 +9,28 @@
 // request, since a recording plays whether its stream runs or not, and its
 // sessions are judged by that lookup too; a name no stream serves is
 // ErrForbidden and counts nothing, since every output answers it as
-// unknown before it asks); when the stream has play_auth, the query's
+// unknown before it asks); when the stream names a playback policy
+// (Info.Policy), the policy's rules must admit the request (its IP, the
+// IP's country, the User-Agent and the Referer: policy.Set.Rules; an
+// unknown policy refuses); when the stream has play_auth, the query's
 // first token= must verify for token.Play on the stream under the secret
-// in force; and the viewer must not be held after a kick. A refusal is
-// ErrForbidden, which says nothing of why, and one count of
-// openstreamer_play_refused_total by output and reason (missing, invalid,
-// expired, held); nothing is logged. A token on a stream without play_auth
+// in force; when its policy has require_token, either that server token
+// or a token of the policy's token_secret must verify (play_auth still
+// looks at the server token alone); and the viewer must not be held after
+// a kick. A refusal is ErrForbidden, which says nothing of why, one count
+// of openstreamer_play_refused_total by output and reason (missing,
+// invalid, expired, held, policy), one of
+// openstreamer_policy_refused_total by policy and reason when the policy
+// refused, and a session.refused event with its own token bucket; nothing
+// is logged. SetPolicies swaps the compiled policies in force; a stream
+// without a policy takes no new path. A token on a stream without play_auth
 // is not required; one that verifies is kept by the Grant (its ID, its
 // expiry, the secret generation), so its holder keeps the session when
 // play_auth is turned on, and one that does not verify is ignored. A
+// policy token is kept the same way (its exp, the policy secret's tag),
+// though Grant.Authorized stays the server token's; a record shows either
+// as authorized, with its token_kind. A session on a policy token ends at
+// its exp plus policy.Skew. A
 // Request's Query and a Grant hold no token text and format as their names
 // only. VerifyToken and Mint (of a play or a publish token) are the same
 // secret's other uses.
@@ -79,12 +92,15 @@
 // own.
 //
 // What ends a session (R-SE11). The output, with its own reason; or the
-// service, which revokes it with kicked, token_expired or auth and then
+// service, which revokes it with kicked, token_expired, auth or policy and then
 // calls the kick func the output gave at Open, in a goroutine of its own
 // and with no lock held, so a player that does not read never holds the
 // sweep, a kick or the clock. The sweep runs every second, asks the stream
 // lookup once per served name, and ends nothing for a stream whose lookup
-// fails (a rebuild), but its idle inferred sessions. A kick also holds the
+// fails (a rebuild), but its idle inferred sessions. A connection session
+// whose stream's policy code or policy set changed since it was last
+// judged is judged again by the IP and country rules, require_token and
+// the policy secret; an inferred one is judged at its next request. A kick also holds the
 // session's (stream, output, client IP, token tag) for KickHold, a
 // publisher's (stream, direction, client IP, token tag), in an immutable
 // map behind an atomic pointer, so the check takes no lock.
@@ -108,5 +124,6 @@
 // session.ended published with the reason shutdown.
 //
 // Nothing here holds a token, a query, a URL, a header value, an SDP or a
-// key: a Grant and a Record have no field for one.
+// key: a Grant and a Record have no field for one. A Request's User-Agent
+// and Referer are read per request and never kept, logged or formatted.
 package sessions
