@@ -88,6 +88,7 @@ func cloneTemplate(t spec.Template) spec.Template {
 	u := spec.Resolve(spec.Stream{}, &t)
 	c.Inputs, c.Layout, c.AudioLanguage = u.Inputs, u.Layout, u.AudioLanguage
 	c.Transcode, c.Thumbnail, c.DVR = u.Transcode, u.Thumbnail, u.DVR
+	c.PlaybackPolicy = u.PlaybackPolicy
 	if t.Outputs != nil {
 		c.Outputs = u.Outputs
 	}

@@ -37,9 +37,9 @@ var errNotPlay = errors.New("rtmp: server: not a play conn")
 // StreamBegin, onStatus NetStream.Play.Reset and NetStream.Play.Start, and
 // |RtmpSampleAccess. A rejection is NetStream.Play.StreamNotFound with the
 // fixed description.
-func (sc *ServerConn) onPlay(streamID uint32, txn float64, args []any, app, tcURL string, decide func(Request) error) error {
+func (sc *ServerConn) onPlay(streamID uint32, txn float64, args []any, cn connectInfo, decide func(Request) error) error {
 	s := sc.s
-	sc.req = request(true, args, app, tcURL)
+	sc.req = request(true, args, cn)
 	if decide != nil {
 		if err := decide(sc.req); err != nil {
 			return sc.reject(streamID, txn, "play", codeNotFound, err)

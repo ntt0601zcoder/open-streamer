@@ -59,6 +59,10 @@ type Stream struct {
 	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"` // on only with interval_sec above 0 (Thumbnails)
 	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
 	Outputs       *Outputs   `json:"outputs,omitempty" yaml:"outputs,omitempty"` // nil: none written, which is every output off
+	// PlaybackPolicy is the code of the policy (config's policies) that
+	// admits the stream's viewers; nil or "": none, and "" turns the
+	// template's off.
+	PlaybackPolicy *string `json:"playback_policy,omitempty" yaml:"playback_policy,omitempty"`
 }
 
 // Input is one source of a stream; the ingest URL forms apply. The options
@@ -393,6 +397,7 @@ func (s Stream) clone() Stream {
 		o.Push = slices.Clone(o.Push)
 		s.Outputs = &o
 	}
+	s.PlaybackPolicy = clonePtr(s.PlaybackPolicy)
 	return s
 }
 
@@ -491,6 +496,15 @@ func (s Stream) Language() string {
 		return ""
 	}
 	return *s.AudioLanguage
+}
+
+// Policy returns the code of the stream's playback policy; "" when none
+// is named (nil or "").
+func (s Stream) Policy() string {
+	if s.PlaybackPolicy == nil {
+		return ""
+	}
+	return *s.PlaybackPolicy
 }
 
 // Out returns the stream's outputs; the zero Outputs, every output off,

@@ -40,9 +40,9 @@ const (
 // Document is the whole config file. VOD is the vod section's mounts, in
 // the order written; Webhooks and Sessions are their sections as written,
 // their defaults not filled in (Webhooks.Resolved, Sessions.Resolved); DVR
-// is the dvr section, the zero DVR (DVR off) without one. Templates and
-// Streams are the entries kept, as written: a stream is not resolved
-// against its template here (Parsed.Resolved does it).
+// is the dvr section, the zero DVR (DVR off) without one. Policies,
+// Templates and Streams are the entries kept, as written: a stream is not
+// resolved against its template here (Parsed.Resolved does it).
 type Document struct {
 	Version   int             `yaml:"version"`
 	Server    Server          `yaml:"server"`
@@ -51,6 +51,7 @@ type Document struct {
 	VOD       []vod.Mount     `yaml:"vod,omitempty"`
 	Webhooks  Webhooks        `yaml:"webhooks,omitempty"`
 	DVR       DVR             `yaml:"dvr,omitempty"`
+	Policies  []spec.Policy   `yaml:"policies,omitempty"`
 	Templates []spec.Template `yaml:"templates,omitempty"`
 	Streams   []spec.Stream   `yaml:"streams"`
 }
@@ -83,13 +84,15 @@ type Options struct {
 
 // Parsed is a parsed document. UserList holds the parsed users, for
 // auth.Users.Equal; Mounts holds Doc.VOD checked, and is the zero Mounts
-// without a vod section. Templates holds Doc.Templates by name.
+// without a vod section. Templates holds Doc.Templates by name, and
+// Policies Doc.Policies by code.
 type Parsed struct {
 	Doc       Document
 	Users     *auth.Users
 	UserList  []auth.User
 	Mounts    vod.Mounts
 	Templates map[string]spec.Template
+	Policies  map[string]spec.Policy
 }
 
 // SyntaxError is a text that is not one YAML document of the expected
@@ -178,9 +181,9 @@ var userNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 // lineRE finds the line numbers in the YAML library's messages.
 var lineRE = regexp.MustCompile(`line ([0-9]+)`)
 
-// rawDocument is Document with each template and stream entry left as a
-// node, so that the top level decodes strictly and each entry can be
-// decoded, and skipped, on its own.
+// rawDocument is Document with each policy, template and stream entry
+// left as a node, so that the top level decodes strictly and each entry
+// can be decoded, and skipped, on its own.
 type rawDocument struct {
 	Version   int         `yaml:"version"`
 	Server    Server      `yaml:"server"`
@@ -189,6 +192,7 @@ type rawDocument struct {
 	VOD       []vod.Mount `yaml:"vod"`
 	Webhooks  Webhooks    `yaml:"webhooks"`
 	DVR       DVR         `yaml:"dvr"`
+	Policies  []yaml.Node `yaml:"policies"`
 	Templates []yaml.Node `yaml:"templates"`
 	Streams   []yaml.Node `yaml:"streams"`
 }
@@ -218,8 +222,11 @@ func Parse(text []byte, opt Options) (Parsed, error) {
 // out of Doc.Streams and reported in skipped ("streams[3] (cam): …"); so
 // is a template entry that fails a check of its own ("templates[1] (cams):
 // …"), and with it every stream that names it ("streams[3] (cam): line 9:
-// template: cams was left out"). Every other error is err, as from Parse,
-// and then nothing else is returned.
+// template: cams was left out"); and so is a policy entry that fails a
+// check of its own ("policies[0] (geo): …"), past the first
+// spec.MaxPolicies included, and with it every template and stream that
+// names it ("… playback_policy: geo was left out"). Every other error is
+// err, as from Parse, and then nothing else is returned.
 func ParseLenient(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	p, skipped, err = parse(text, opt)
 	if err != nil {
@@ -233,14 +240,16 @@ func ParseLenient(text []byte, opt Options) (p Parsed, skipped []error, err erro
 }
 
 // parse does the work of Parse and ParseLenient. err is a *SyntaxError or
-// the Errors outside templates and streams; skipped are the template and
-// stream entries' errors, the templates' first. When err is not nil, p is
-// empty.
+// the Errors outside policies, templates and streams; skipped are the
+// policy, template and stream entries' errors, in that order. When err is
+// not nil, p is empty.
 //
-// The templates are checked first (checkTemplates); then each stream: its
-// raw shape, the template it names, Validate of it resolved against that
-// template, play_auth and publish:// against the token secret, also
-// resolved, and its name once.
+// The policies are checked first (checkPolicies), then the templates
+// (checkTemplates, which checks each one's playback_policy); then each
+// stream: its raw shape, the template it names, the policy it names
+// itself (one it inherits was checked on its template), Validate of it
+// resolved against that template, play_auth and publish:// against the
+// token secret, also resolved, and its name once.
 func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	if len(text) > MaxBytes {
 		return Parsed{}, nil, &SyntaxError{Err: fmt.Errorf("the text is larger than %d bytes", MaxBytes)}
@@ -249,15 +258,17 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	if err != nil {
 		return Parsed{}, nil, &SyntaxError{Err: err}
 	}
-	seq, tseq := streamsNode(root), templatesNode(root)
-	top := walk(root, true, seq, tseq)
-	// The entries past the limits are counted, which fails the parse, and
-	// not looked at.
+	seq, tseq, pseq := streamsNode(root), templatesNode(root), policiesNode(root)
+	top := walk(root, true, seq, tseq, pseq)
+	// The entries past the limits are counted, which fails the parse (for
+	// policies, the entry error of the first of them), and not looked at.
+	pentries, _ := limited(pseq, spec.MaxPolicies)
 	tentries, ttotal := limited(tseq, spec.MaxTemplates)
 	entries, total := limited(seq, spec.MaxStreams)
+	pbad, pskipped := entryViolations(pentries, policyRef)
 	tbad, tskipped := entryViolations(tentries, templateRef)
 	bad, sskipped := entryViolations(entries, entryRef)
-	skipped = append(tskipped, sskipped...)
+	skipped = slices.Concat(pskipped, tskipped, sskipped)
 	if len(top) > 0 {
 		errs := make(Errors, len(top))
 		for i, v := range top {
@@ -292,9 +303,12 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 		errs = append(errs, fmt.Errorf("streams: %d streams, want at most %d", total, spec.MaxStreams))
 	}
 
-	ts, terrs := checkTemplates(tentries, tbad, raw.Server, raw.Sessions, opt)
+	ps, perrs := checkPolicies(pseq, pentries, pbad, raw.Sessions)
+	// After the policies' node-tree errors, before the templates'.
+	skipped = slices.Insert(skipped, len(pskipped), perrs...)
+	ts, terrs := checkTemplates(tentries, tbad, raw.Server, raw.Sessions, ps, opt)
 	// After the templates' node-tree errors, before the streams'.
-	skipped = slices.Insert(skipped, len(tskipped), terrs...)
+	skipped = slices.Insert(skipped, len(pskipped)+len(perrs)+len(tskipped), terrs...)
 
 	streams := make([]spec.Stream, 0, len(entries))
 	first := make(map[string]int, len(entries))
@@ -309,6 +323,10 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 			continue
 		}
 		if msg := ts.ref(s.Template); msg != "" {
+			skipped = append(skipped, fmt.Errorf("%s: line %d: %s", ref, e.Line, msg))
+			continue
+		}
+		if msg := ps.ref(s.Policy()); msg != "" {
 			skipped = append(skipped, fmt.Errorf("%s: line %d: %s", ref, e.Line, msg))
 			continue
 		}
@@ -348,12 +366,13 @@ func parse(text []byte, opt Options) (p Parsed, skipped []error, err error) {
 	return Parsed{
 		Doc: Document{
 			Version: raw.Version, Server: raw.Server, Users: raw.Users, Sessions: raw.Sessions,
-			VOD: raw.VOD, Webhooks: raw.Webhooks, DVR: raw.DVR, Templates: ts.list, Streams: streams,
+			VOD: raw.VOD, Webhooks: raw.Webhooks, DVR: raw.DVR, Policies: ps.list, Templates: ts.list, Streams: streams,
 		},
 		Users:     users,
 		UserList:  list,
 		Mounts:    mounts,
 		Templates: ts.byName,
+		Policies:  ps.byCode,
 	}, skipped, nil
 }
 
@@ -488,16 +507,21 @@ func walk(n *yaml.Node, numbers bool, skip ...*yaml.Node) []violation {
 }
 
 // entryName returns the value of a stream entry's name key, when the entry
-// is a mapping with a scalar name. A name or a name key tagged !!binary is
-// no name: its text is base64 of what the decoder reads, and a mask must
-// not be resolved against another stream by it.
-func entryName(e *yaml.Node) (string, bool) {
+// is a mapping with a scalar name (entryKey).
+func entryName(e *yaml.Node) (string, bool) { return entryKey(e, "name") }
+
+// entryKey returns the value of an entry's key (a stream's or a
+// template's name, a policy's code), when the entry is a mapping with a
+// scalar under it. A value or a key tagged !!binary is none: its text is
+// base64 of what the decoder reads, and a mask must not be resolved
+// against another entry by it.
+func entryKey(e *yaml.Node, key string) (string, bool) {
 	if e.Kind != yaml.MappingNode {
 		return "", false
 	}
 	for i := 0; i+1 < len(e.Content); i += 2 {
 		k, v := e.Content[i], e.Content[i+1]
-		if k.Kind == yaml.ScalarNode && k.Value == "name" && v.Kind == yaml.ScalarNode && k.ShortTag() != binaryTag && v.ShortTag() != binaryTag {
+		if k.Kind == yaml.ScalarNode && k.Value == key && v.Kind == yaml.ScalarNode && k.ShortTag() != binaryTag && v.ShortTag() != binaryTag {
 			return v.Value, true
 		}
 	}

@@ -127,8 +127,9 @@ type PlayGate interface {
 	// Admit decides a play of name. query is the request's raw query
 	// (rtmp.Request.Query: the queries of the app and of the play name,
 	// joined with "&", app's first); it may hold a credential and must not
-	// be logged. remote is the client's TCP address, and secure is true on
-	// an RTMPS listener. ok false rejects the player exactly as a stream
+	// be logged. ua is the connect's flashVer (rtmp.Request.FlashVer), the
+	// client's user agent, which is never logged either. remote is the
+	// client's TCP address, and secure is true on an RTMPS listener. ok false rejects the player exactly as a stream
 	// that is not Live, and moves none of the listener's counters. It is
 	// called with no registry lock held and must not block for long: the
 	// session waits for it, and so does unregistering.
@@ -136,7 +137,7 @@ type PlayGate interface {
 	// An admitted player can still be rejected by a player cap, or fail
 	// before it plays; its grant is then dropped. A grant must therefore
 	// hold no resource that needs releasing.
-	Admit(name, query string, remote net.Addr, secure bool) (grant any, ok bool)
+	Admit(name, query, ua string, remote net.Addr, secure bool) (grant any, ok bool)
 	// ServeGranted is Serve with the grant Admit returned for this player.
 	// To end a player early (a kick, an expiry), the handler returns from
 	// it; the registry then closes conn.
@@ -874,7 +875,7 @@ func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, er
 		// rtmp.Accept has already moved the queries into req.Query; a
 		// request built otherwise may still carry them in App and Stream.
 		var admitted bool
-		grant, admitted = g.Admit(name, joinQuery(req.Query, query), c.RemoteAddr(), l.tls != nil)
+		grant, admitted = g.Admit(name, joinQuery(req.Query, query), req.FlashVer, c.RemoteAddr(), l.tls != nil)
 		if !admitted {
 			stop()
 			rt.wg.Done()

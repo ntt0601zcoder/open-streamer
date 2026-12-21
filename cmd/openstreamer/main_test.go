@@ -499,6 +499,7 @@ func TestExampleCommentedSessions(t *testing.T) {
 	assert.Equal(t, 30, ses.IdleTimeoutSec)
 	assert.Equal(t, []string{"10.0.0.0/8"}, ses.TrustedProxies)
 	assert.Equal(t, 86400, ses.MaxTokenTTLSec)
+	assert.Equal(t, "/var/lib/openstreamer/geoip/country.mmdb", ses.GeoIPDB)
 }
 
 // TestExampleCommentedInputs uncomments the three commented inputs under

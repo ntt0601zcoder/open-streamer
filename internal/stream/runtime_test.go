@@ -533,6 +533,8 @@ func fullTemplate() spec.Template {
 		Thumbnail: &spec.Thumbnail{IntervalSec: 10},
 		DVR:       &spec.DVR{RetentionHours: 1},
 		Outputs:   &spec.Outputs{HLS: true, Push: []spec.Push{{URL: "rtmp://h/app/key"}}},
+
+		PlaybackPolicy: spec.Lang("geo"),
 	}
 }
 

@@ -276,7 +276,8 @@ func TestNVENCBFramesCapped(t *testing.T) {
 // CODEC. The codec's encoder is tried once h264_nvenc opened, both at
 // 256×144: unsupported (exit 4) only when its failed open logged "Codec not
 // supported" and, of several GPUs, no other failure; any other failure,
-// h264_nvenc's own included, is not (exit 3). A success gives the B-frames, asked at 3 (AV1: 0).
+// h264_nvenc's own included, is not (exit 3). A success gives the B-frames,
+// asked at 3 (AV1: 0).
 func TestProbeNVENCExitCodes(t *testing.T) {
 	failFor := func(c media.Codec, b int, lines ...string) func(opening) ([]string, error) {
 		return func(o opening) ([]string, error) {
