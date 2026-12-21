@@ -69,7 +69,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 ### Fixed
 
-- The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. DVR's rolling DASH suggests the same delay. Streams with 2 second segments keep their manifest.
+- The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. The delay is at most what it lists. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. DVR's rolling DASH suggests the same delay, judged on its last six segments. Streams with 2 second segments keep their manifest.
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 

@@ -32,6 +32,9 @@ func TestNVENCVerdictScript(t *testing.T) {
 		{"exit 0 for another codec", "h265", "0", "nvenc h264: ok, max b-frames 3", ""},
 		{"exit 4 without a reason", "av1", "4", "", ""},
 		{"exit 4 for another codec", "av1", "4", "nvenc h265: Codec not supported", ""},
+		{"exit 4 with an ok answer", "av1", "4", "nvenc av1: ok, max b-frames 0", ""},
+		{"exit 4 with an empty reason", "av1", "4", "nvenc av1: ", ""},
+		{"exit 0 with a bare number", "h265", "0", "nvenc h265: 3", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lib := filepath.Join("..", "..", "scripts", "ostranscoder-probes.sh")

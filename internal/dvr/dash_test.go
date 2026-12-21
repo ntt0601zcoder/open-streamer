@@ -177,6 +177,32 @@ func TestMPDLongSegments(t *testing.T) {
 	assert.Equal(t, want.MinimumUpdatePeriod, got.MinimumUpdatePeriod, "live's")
 }
 
+// TestMPDLongSegmentLongAgo records one segment of 10 s, then seven of 2 s: the rolling manifest's suggested delay
+// judges the last segments, as live's does, so the old long one no longer counts.
+func TestMPDLongSegmentLongAgo(t *testing.T) {
+	env, _ := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	h := hub.New(hub.Options{})
+	const start = 2 * sec // the clock of the source need not start at 0
+	h.SetAnchor(media.Anchor{Epoch: 2, Start: start, Wall: t0})
+	p := live.NewPackager(h, live.Options{Now: func() time.Time { return t0.Add(time.Hour) }, Sink: rec.begin(twoSec, day)})
+	for _, d := range synthAV(t, 2, start, 26) {
+		if pts := d.Frame.PTS - start; d.Frame.Track == 0 && (pts > 0 && pts < 10*sec || pts%(2*sec) != 0) {
+			d.Frame.Key = false
+		}
+		p.Handle(d)
+	}
+	p.Flush()
+	drain(t, rec)
+	w := all(t, rec)
+	require.Greater(t, len(w.Segs), live.DelaySegments, "more segments than the delay judges")
+	assert.Equal(t, int64(10*sec), w.Segs[0].Dur, "the first segment")
+	want := parseMPD(t, get(t, live.Handler(func(string) (*live.Packager, bool) { return p, true }), "/live/s/cmaf/index.mpd"))
+	got := parseMPD(t, buildMPD(w, rolling, t0.Add(time.Hour), ""))
+	assert.Equal(t, 6*time.Second, time.Duration(got.SuggestedPresentationDelay))
+	assert.Equal(t, want.SuggestedPresentationDelay, got.SuggestedPresentationDelay, "live's")
+}
+
 // sessionInsideEpoch records TestSessionInsideEpoch's recording: 30 segments, then a session of one segment 3 h
 // later in the same epoch.
 func sessionInsideEpoch(t *testing.T) *recording {
