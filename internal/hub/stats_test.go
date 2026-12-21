@@ -1,7 +1,11 @@
 package hub
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"math"
+	"os"
 	"testing"
 	"time"
 
@@ -10,6 +14,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/meter"
+	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
 var statsT0 = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -126,4 +131,73 @@ func TestSampleSeedsNewTrack(t *testing.T) {
 	a := trackOf(t, h.TrackConfigs(), 1)
 	assert.InDelta(t, 8, a.BitrateKbps, 1e-9, "a track born between samples is measured from the last one")
 	assert.InDelta(t, 10, a.FPS, 1e-9)
+}
+
+// clipConfigs returns the video and the audio config of h264_aac.ts.
+func clipConfigs(t *testing.T) (video, audio *media.TrackConfig) {
+	t.Helper()
+	data, err := os.ReadFile("../../testdata/fixtures/h264_aac.ts")
+	require.NoError(t, err)
+	d, err := ts.NewDemuxer(bytes.NewReader(data))
+	require.NoError(t, err)
+	for video == nil || audio == nil {
+		f, err := d.Read()
+		require.False(t, errors.Is(err, io.EOF), "a track of the clip has no config")
+		require.NoError(t, err)
+		switch f.Kind() {
+		case media.KindVideo:
+			video = f.Config
+		case media.KindAudio:
+			audio = f.Config
+		}
+	}
+	return video, audio
+}
+
+func TestTrackCodecsCached(t *testing.T) {
+	video, audio := clipConfigs(t)
+	h := New(Options{})
+	var parsed []*media.TrackConfig
+	h.codecString = func(c *media.TrackConfig) (string, error) {
+		parsed = append(parsed, c)
+		return media.CodecString(c)
+	}
+	dts := int64(0)
+	write := func(v, a *media.TrackConfig) {
+		h.Write(media.Frame{Track: 0, Config: v, PTS: dts, DTS: dts, Key: true})
+		h.Write(media.Frame{Track: 1, Config: a, PTS: dts, DTS: dts, Key: true})
+		dts += vDur
+	}
+	check := func(v, a string) {
+		t.Helper()
+		cs := h.TrackConfigs()
+		require.Len(t, cs, 2)
+		assert.Equal(t, v, cs[0].Codecs)
+		assert.Equal(t, a, cs[1].Codecs)
+	}
+
+	write(video, audio)
+	assert.Empty(t, parsed, "a write parses nothing")
+	check("avc1.4D400D", "mp4a.40.2")
+	assert.ElementsMatch(t, []*media.TrackConfig{video, audio}, parsed)
+
+	parsed = nil
+	write(video, audio)
+	check("avc1.4D400D", "mp4a.40.2")
+	assert.Empty(t, parsed, "the same configs are parsed once")
+
+	// A new config of one track is parsed; the other track's is not.
+	he := &media.TrackConfig{Codec: media.CodecAAC, ASC: []byte{0x2b, 0x11, 0x88, 0x00}} // HE-AAC, object type 5
+	write(video, he)
+	assert.Empty(t, parsed, "a write parses nothing")
+	check("avc1.4D400D", "mp4a.40.5")
+	assert.Equal(t, []*media.TrackConfig{he}, parsed)
+
+	// A config without a string has none, and is tried once.
+	parsed = nil
+	bad := &media.TrackConfig{Codec: media.CodecH264}
+	write(bad, he)
+	check("", "mp4a.40.5")
+	check("", "mp4a.40.5")
+	assert.Equal(t, []*media.TrackConfig{bad}, parsed)
 }

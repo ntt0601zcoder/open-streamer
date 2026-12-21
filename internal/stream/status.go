@@ -79,6 +79,7 @@ type Track struct {
 	Track       int     `json:"track"`
 	Kind        string  `json:"kind"`
 	Codec       string  `json:"codec"`
+	Codecs      string  `json:"codecs,omitempty"`      // RFC 6381, of the config; absent until known
 	BitrateKbps int     `json:"bitrate_kbps"`          // EWMA; 0 before two samples
 	Width       int     `json:"width,omitempty"`       // from the config
 	Height      int     `json:"height,omitempty"`      // from the config
