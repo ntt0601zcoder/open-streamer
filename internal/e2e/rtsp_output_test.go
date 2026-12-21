@@ -356,20 +356,27 @@ func codecChange(t *testing.T, r *pipelineRun, o *rtspOut, capCh <-chan capResul
 		kindCounts(c.Frames), len(desc.Media), kindCounts(h.Frames), st)
 }
 
+// rtspEnded is the number of st's sessions that have ended, whatever the
+// reason.
+func rtspEnded(st rtspplay.Stats) uint64 {
+	return st.EndedDeadline + st.EndedWriteError + st.EndedCodecChange + st.EndedFrameError +
+		st.EndedHubClosed + st.EndedTracksGone + st.EndedTeardown + st.EndedTimeout +
+		st.EndedLeft + st.EndedShutdown + st.EndedRevoked
+}
+
 // TestRTSPPlaySlowConsumer plays h264_aac.ts, looped three times, to a normal
 // TCP player and, through slowProxy, to a throttled one that stops reading
 // for 4 s once 150 KiB have been relayed, about 3 s in (so after its first
 // GOP, audio included, has been read), with session queues of the cached
-// GOP plus 64 frames and small socket buffers. The proxy's 4 KiB receive
-// buffer keeps the throttled player slower than the stream after the pause
-// too, so it can lose frames again at any point, the hub's last ones
-// included (it may still be skipping at the hub's last keyframe). The
-// throttled player loses frames: rtspplay counts the resyncs, and its
-// frames, mapped back to the hub's at its start keyframe, resume at a
-// keyframe after every gap and reach the hub's last two GOPs; ReadRTSP reads it clean, in one capture epoch (the parameter sets
-// did not change) and with no RTP packet missing (dropped frames consume
-// no sequence numbers). The normal player receives exactly the hub's
-// frames.
+// GOP plus 64 frames and small socket buffers. The server's blocked write
+// goes on when the pause ends, well within the 10 s write timeout, so both
+// players' sessions end with the hub. The throttled player loses frames:
+// rtspplay counts the resyncs, and its frames, mapped back to the hub's at
+// its start keyframe, resume at a keyframe after every gap and reach the
+// hub's last two GOPs; ReadRTSP reads it clean, in one capture epoch (the
+// parameter sets did not change) and with no RTP packet missing (dropped
+// frames consume no sequence numbers). The normal player receives exactly
+// the hub's frames.
 func TestRTSPPlaySlowConsumer(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
@@ -385,9 +392,12 @@ func TestRTSPPlaySlowConsumer(t *testing.T) {
 	r.check(t, []uint32{1})
 	normal := waitCapture(t, normalCh)
 	slow := waitCapture(t, slowCh)
-	require.Eventually(t, func() bool { return o.srv.Stats().EndedHubClosed == 2 }, rtspOutRead, time.Millisecond,
-		"both players read to the end")
+	// A player's end is counted just after the session closes. The sum, not
+	// Players: that one falls to 0 before the end is counted.
+	require.Eventually(t, func() bool { return rtspEnded(o.srv.Stats()) == 2 }, rtspOutRead, time.Millisecond,
+		"both players' sessions ended")
 	st := o.srv.Stats()
+	require.Equal(t, uint64(2), st.EndedHubClosed, "both players read to the end: %+v", st)
 	assert.Empty(t, normal.Violations)
 	assert.Equal(t, []uint32{1}, epochs(normal.Frames))
 	assert.Zero(t, normal.RTPLost)
@@ -489,7 +499,8 @@ func TestRTSPPlayBFrames(t *testing.T) {
 // TestRTSPPlayMediaMTXPull has MediaMTX pull our RTSP play output on demand,
 // over TCP, for H.264+AAC (path m3b2pull) and H.265+AAC (m3b2pullhevc), and
 // our RTSP pull read it from MediaMTX over TCP: one epoch of
-// violation-free frames with no offset jump. Each path is warmed with a
+// violation-free frames (the tracks' start offset as mtxRules bounds it)
+// with no offset jump. Each path is warmed with a
 // throwaway reader and joined 1 s later, once the relay's sender-report
 // mapping has settled (as TestRTSPMediaMTXH264 does).
 func TestRTSPPlayMediaMTXPull(t *testing.T) {
@@ -517,7 +528,7 @@ func TestRTSPPlayMediaMTXPull(t *testing.T) {
 			r.waitActive(t, 0, rtspReady)
 			time.Sleep(12 * time.Second)
 			r.cancel()
-			r.check(t, []uint32{1})
+			r.checkWith(t, []uint32{1}, mtxRules(t, row.fixture))
 			assertCodecs(t, r.col.frames, row.video, media.CodecAAC)
 			st := rl.stats()
 			assert.Zero(t, st["sync_jumps"], "offset jumps")

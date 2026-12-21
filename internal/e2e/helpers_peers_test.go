@@ -23,8 +23,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
 // The peer programs: ffmpeg runs and their arguments, MediaMTX, VLC and
@@ -308,6 +311,49 @@ func rtspPublish(t *testing.T, ffmpeg, clip, url string) *ffmpegProc {
 func checkRTSP(t *testing.T, r *pipelineRun, wantEpochs ...uint32) {
 	t.Helper()
 	r.check(t, wantEpochs)
+}
+
+// mtxRules are the frame rules of a stream made from the fixture name and
+// read from MediaMTX over RTSP: the default ones, but for the start offset
+// of the tracks, which may be larger by the fixture's largest video
+// PTS − DTS.
+//
+// MediaMTX times video by its decode time while its RTP timestamps carry
+// the PTS, so it places audio about that much late against video, whatever
+// fed it (our RTSP and RTMP play, HLS and SRT outputs, or an ffmpeg
+// publisher). The PLAY response's RTP-Info and the sender reports both
+// carry it, so a receiver that follows them, as RFC 3550 asks, keeps it.
+// With the source's frames matched by payload to what our reader got,
+// audio reads later relative to video than in the source by 145 to 160 ms
+// for h264_aac.ts and h265_aac51.ts (whose largest PTS − DTS is 160 ms)
+// relayed from our outputs, by 168 to 184 ms when ffmpeg publishes them,
+// and by 208 to 224 ms for a published h264_pyramid.ts (200 ms). Most joins
+// do not show it: the Clock drops the audio presented before the first
+// keyframe, which leaves audio from just after it. A reader that joins
+// less than that before a keyframe has got no such audio, and its audio
+// starts up to the shift, plus the source's own 40 ms, after the
+// keyframe's DTS, which its PTS leads by 80 ms in these clips. In 280 joins
+// timed to land 5 to 77 ms before a keyframe, 73 started more than 40 ms
+// apart and none more than 131 ms. Our outputs' A/V alignment is not judged
+// through the relay: the scenarios that read them directly compare every
+// timestamp with the hub's.
+func mtxRules(t *testing.T, name string) conform.FrameOptions {
+	t.Helper()
+	d, err := ts.NewDemuxerWithOptions(bytes.NewReader(fixtureBytes(t, name)), ts.DemuxOptions{Remap: true})
+	require.NoError(t, err)
+	var reorder int64
+	for {
+		f, err := d.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if f.Kind() == media.KindVideo {
+			reorder = max(reorder, f.PTS-f.DTS)
+		}
+	}
+	require.Positive(t, reorder, "%s has reordered video", name)
+	return conform.FrameOptions{MaxStartOffset: 3600 + reorder}
 }
 
 // settleRTSP waits until the path at u answers DESCRIBE (a probe session that

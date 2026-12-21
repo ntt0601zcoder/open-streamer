@@ -401,10 +401,11 @@ func TestRTMPPlayBFrames(t *testing.T) {
 
 // TestRTMPPlayMediaMTXPull has MediaMTX pull our play output on demand, for
 // H.264+AAC (path m3b1pull) and H.265+AAC (m3b1pullhevc), and our RTSP pull
-// read it from MediaMTX over TCP: one epoch of violation-free frames. Each
-// path is warmed with a throwaway reader and joined 1 s later, once the
-// relay's sender-report mapping has settled (as TestRTSPMediaMTXH264
-// does): MediaMTX's RTMP client receives the cached GOP as a burst.
+// read it from MediaMTX over TCP: one epoch of violation-free frames (the
+// tracks' start offset as mtxRules bounds it). Each path is warmed with a
+// throwaway reader and joined 1 s later, once the relay's sender-report
+// mapping has settled (as TestRTSPMediaMTXH264 does): MediaMTX's RTMP
+// client receives the cached GOP as a burst.
 func TestRTMPPlayMediaMTXPull(t *testing.T) {
 	t.Parallel()
 	mtx := testpeer.MediaMTXPull(t)
@@ -431,7 +432,7 @@ func TestRTMPPlayMediaMTXPull(t *testing.T) {
 			r.waitActive(t, 0, rtspReady)
 			time.Sleep(12 * time.Second)
 			r.cancel()
-			r.check(t, []uint32{1})
+			r.checkWith(t, []uint32{1}, mtxRules(t, row.fixture))
 			assertCodecs(t, r.col.frames, row.video, media.CodecAAC)
 			st := rl.stats()
 			assert.Zero(t, st["sync_jumps"], "offset jumps")
