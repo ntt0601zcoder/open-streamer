@@ -479,14 +479,20 @@ func h264Config(t *testing.T) *media.TrackConfig {
 // synth returns n 25 fps video frames on track 0 from start, a keyframe every
 // 50 frames (2 s).
 func synth(cfg *media.TrackConfig, epoch uint32, start int64, n int) []hub.Delivery {
+	return synthRate(cfg, epoch, start, n, 3600, 50)
+}
+
+// synthRate is synth at one frame every tick ticks, with a keyframe every
+// gop frames.
+func synthRate(cfg *media.TrackConfig, epoch uint32, start int64, n int, tick int64, gop int) []hub.Delivery {
 	out := make([]hub.Delivery, 0, n)
 	for i := 0; i < n; i++ {
-		key := i%50 == 0
+		key := i%gop == 0
 		data := []byte{0x41, 0x9a, byte(i)}
 		if key {
 			data = []byte{0x65, 0x88, byte(i)}
 		}
-		ts := start + int64(i)*3600
+		ts := start + int64(i)*tick
 		out = append(out, hub.Delivery{Frame: media.Frame{
 			Track: 0, Config: cfg, PTS: ts, DTS: ts, Key: key, Data: [][]byte{data}, Epoch: epoch,
 		}})
@@ -1134,6 +1140,13 @@ const ladderPad = 200
 // IDRs at K in track order, then the rest by DTS.
 func synthLadder(t *testing.T, epoch uint32, start int64, n int) []hub.Delivery {
 	t.Helper()
+	return synthLadderRate(t, epoch, start, n, 3600, 50)
+}
+
+// synthLadderRate is synthLadder with one frame every tick ticks on each
+// video track, and its keyframes every gopFrames frames.
+func synthLadderRate(t *testing.T, epoch uint32, start int64, n int, tick int64, gopFrames int) []hub.Delivery {
+	t.Helper()
 	base := h264Config(t)
 	aac, err := media.NewAACConfig([]byte{0x11, 0x90})
 	require.NoError(t, err)
@@ -1141,7 +1154,7 @@ func synthLadder(t *testing.T, epoch uint32, start int64, n int) []hub.Delivery 
 	for track, size := range ladderSizes {
 		cfg := *base
 		cfg.Width, cfg.Height = size[0], size[1]
-		for _, d := range synth(&cfg, epoch, start, n) {
+		for _, d := range synthRate(&cfg, epoch, start, n, tick, gopFrames) {
 			d.Frame.Track = track
 			data := append(d.Frame.Data[0], byte(track))
 			data = append(data, bytes.Repeat([]byte{0xab}, ladderPad*(len(ladderSizes)-track))...)
@@ -1149,12 +1162,12 @@ func synthLadder(t *testing.T, epoch uint32, start int64, n int) []hub.Delivery 
 			out = append(out, d)
 		}
 	}
-	for ts := start; ts < start+int64(n)*3600; ts += 1920 {
+	for ts := start; ts < start+int64(n)*tick; ts += 1920 {
 		out = append(out, hub.Delivery{Frame: media.Frame{
 			Track: len(ladderSizes), Config: aac, PTS: ts, DTS: ts, Key: true, Data: [][]byte{{0x21, 0x00}}, Epoch: epoch,
 		}})
 	}
-	const gop = 50 * 3600
+	gop := int64(gopFrames) * tick
 	idr := func(f media.Frame) int {
 		if f.Kind() == media.KindVideo && f.Key {
 			return 0
@@ -1193,6 +1206,48 @@ func packLadder(t *testing.T, opt Options, edit func([]hub.Delivery)) *Packager 
 	handleAll(p, ds)
 	p.Flush()
 	return p
+}
+
+// TestPackagerMaxDurationWithInterval (Review Focus 9): a 10 s keyframe
+// interval at 29.97 fps keys every 300 frames, 10.01 s, one frame past the
+// default cut of 5 × the 2 s target. With Options.MaxDuration of 11 s every
+// segment closes on a key and lasts 10.01 s, and the playlists' target
+// duration is that rounded, 10. Without it the default cuts one frame
+// before each key: the segment it opens is Forced.
+func TestPackagerMaxDurationWithInterval(t *testing.T) {
+	const (
+		tick = 3003 // 29.97 fps
+		gop  = 300
+	)
+	ds := synthLadderRate(t, 1, 0, 4*gop, tick, gop)
+	anchor := media.Anchor{Epoch: 1, Wall: t0}
+
+	p := packFeed(t, Options{ABR: true, Target: 180000, MaxDuration: 11 * media.ClockRate}, ds, anchor)
+	segs := p.Snapshot().Segments
+	require.Len(t, segs, 4)
+	for i, seg := range segs {
+		assert.False(t, seg.Forced, "segment %d", i)
+		assert.Equal(t, int64(i*gop*tick), seg.Start, "segment %d starts on its key", i)
+		assert.Equal(t, int64(gop*tick), seg.Duration, "segment %d lasts 10.01 s", i)
+	}
+	for track := range ladderSizes {
+		assert.Zero(t, p.Rungs()[track].Gaps, "track %d", track)
+	}
+	srv := serve(p)
+	for _, path := range []string{"cmaf/v0.m3u8", "cmaf/v2.m3u8", "hls/v0.m3u8"} {
+		pl := media3(t, srv, "/live/s/"+path)
+		assert.Equal(t, 10, pl.TargetDuration, path)
+		assert.InDelta(t, 10.01, pl.Segments[0].Duration.Seconds(), 0.001, path)
+	}
+
+	p = packFeed(t, Options{ABR: true, Target: 180000}, ds, anchor)
+	forced := 0
+	for _, seg := range p.Snapshot().Segments {
+		if seg.Forced {
+			forced++
+		}
+	}
+	assert.NotZero(t, forced, "the default no longer cuts before the key: this test proves nothing")
 }
 
 // In ABR mode no combined TS is muxed: each segment carries one TS per
