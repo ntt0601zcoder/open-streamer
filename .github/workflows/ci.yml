@@ -421,11 +421,13 @@ jobs:
         run: go test -race -count=1 -timeout=10m -run "^($(echo $E2E_TESTS | tr ' ' '|'))\$" $E2E_PKGS
 
   # The test suite, once per run, in parallel shards that also write its
-  # coverage profile (make test-shard, cmd/osci): packages is every package
-  # but internal/e2e, and e2e-I-of-N is part I of internal/e2e, dealt out from
-  # go test -list, so a new test lands in one of them by itself. To add a
-  # shard, write every e2e-I-of-N again with the new N: TestShardMatrix fails
-  # when a part is missing. The jobs test and coverage judge the shards. A
+  # coverage profile (make test-shard, cmd/osci): packages-I-of-N is part I of
+  # every package but internal/e2e, and e2e-I-of-N is part I of internal/e2e's
+  # tests. They are dealt out from go list and go test -list, so a new test
+  # lands in one of them by itself. To add a shard, write every name of its
+  # set again with the new N: TestShardMatrix fails when a part is missing.
+  # Six shards keep the slowest one near 6 min of tests (December 2026), and
+  # three pull requests at once near the 20 jobs that may run. The jobs test and coverage judge the shards. A
   # shard sets up only what its tests need: a peer that is missing fails its
   # tests (OS_REQUIRE_PEERS, OS_REQUIRE_MEDIAMTX), it never skips them. One
   # shard's failure leaves the others running, so a run shows every failure.
@@ -437,7 +439,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [packages, e2e-1-of-4, e2e-2-of-4, e2e-3-of-4, e2e-4-of-4]
+        shard: [packages-1-of-2, packages-2-of-2, e2e-1-of-4, e2e-2-of-4, e2e-3-of-4, e2e-4-of-4]
     env:
       SHARD: ${{ matrix.shard }}
     services:
@@ -457,7 +459,7 @@ jobs:
           go-version-file: go.mod
       # The server is pure Go and builds for any system (§2 Platforms).
       - name: Build openstreamer for Linux, Windows and macOS
-        if: matrix.shard == 'packages'
+        if: matrix.shard == 'packages-1-of-2'
         run: |
           for goos in linux windows darwin; do
             GOOS=$goos go build -o /dev/null ./cmd/openstreamer
@@ -488,11 +490,12 @@ jobs:
             sudo sed -i '/\.ec2\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
           fi
           sudo apt-get update
-          if [ "$SHARD" = packages ]; then
-            sudo apt-get install -y --no-install-recommends ffmpeg
-            exit 0
-          fi
-          sudo apt-get install -y --no-install-recommends ffmpeg \
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          case $SHARD in
+          e2e-*) ;;
+          *) exit 0 ;;
+          esac
+          sudo apt-get install -y --no-install-recommends \
             vlc-bin vlc-plugin-base vlc-plugin-access-extra \
             gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
           cvlc --version | head -1
@@ -507,7 +510,7 @@ jobs:
       # for the asset, unpacked off PATH and named by OS_FFMPEG8. Apt's
       # ffmpeg stays the one on PATH.
       - name: Install a pinned ffmpeg 8 (OS_FFMPEG8)
-        if: matrix.shard != 'packages'
+        if: startsWith(matrix.shard, 'e2e-')
         env:
           FF8_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-02-28-12-59/ffmpeg-n8.0.1-66-g27b8d1a017-linux64-gpl-8.0.tar.xz
           FF8_SHA256: 26d2ecd0cefba99f9d1ea92252a3a4f743a58df4c1c3cf9f8bbaaa40b1fca5b0
@@ -538,7 +541,7 @@ jobs:
       # TestVLCClass/push-out has it pull, on demand, the push-out's
       # target live/m3b3push from the RTMP MediaMTX above (path m3b3push).
       - name: Start MediaMTX for RTSP
-        if: matrix.shard != 'packages'
+        if: startsWith(matrix.shard, 'e2e-')
         run: |
           docker run -d --rm --name osv2-mtx-m2c --network host \
             -e MTX_RTSPADDRESS=:18554 -e MTX_RTPADDRESS=:18000 -e MTX_RTCPADDRESS=:18001 \
@@ -581,7 +584,7 @@ jobs:
           OS_MEDIAMTX_PULL: "1"
           OS_REQUIRE_MEDIAMTX: "1"
       - name: Stop MediaMTX for RTSP
-        if: ${{ always() && matrix.shard != 'packages' }}
+        if: ${{ always() && startsWith(matrix.shard, 'e2e-') }}
         run: docker stop osv2-mtx-m2c || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

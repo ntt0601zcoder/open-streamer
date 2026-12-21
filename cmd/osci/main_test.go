@@ -52,14 +52,14 @@ func osci(t *testing.T, f *fakeGo, args ...string) (code int, stdout, stderr str
 }
 
 func TestTestShard(t *testing.T) {
-	const pkgs = "example.com/m/cmd/a\nexample.com/m/internal/e2e\nexample.com/m/pkg/b\n"
+	const pkgs = "example.com/m/cmd/a\nexample.com/m/internal/e2e\nexample.com/m/pkg/b\nexample.com/m/pkg/c\n"
 	flags := []string{"test", "-race", "-shuffle=on", "-count=1", "-timeout=20m", "-coverprofile=p.out"}
 
 	f := &fakeGo{list: pkgs}
-	code, stdout, stderr := osci(t, f, "test", "packages", "p.out")
+	code, stdout, stderr := osci(t, f, "test", "packages-1-of-2", "p.out")
 	require.Equal(t, 0, code, stderr)
-	assert.Contains(t, stdout, "osci: packages: 2 packages\n")
-	assert.Equal(t, [][]string{{"list", "./..."}, append(slices.Clone(flags), "example.com/m/cmd/a", "example.com/m/pkg/b")}, f.calls)
+	assert.Contains(t, stdout, "osci: packages-1-of-2: 2 of 3 packages\n")
+	assert.Equal(t, [][]string{{"list", "./..."}, append(slices.Clone(flags), "example.com/m/cmd/a", "example.com/m/pkg/c")}, f.calls)
 
 	f = &fakeGo{tests: listing("TestA", "TestB", "BenchmarkA", "TestC")}
 	code, stdout, stderr = osci(t, f, "test", "e2e-1-of-2", "p.out")
@@ -78,9 +78,10 @@ func TestTestShard(t *testing.T) {
 		calls int
 		want  string
 	}{
-		{"go list fails", &fakeGo{list: pkgs, fail: "list"}, "packages", 1, "go list"},
-		{"no e2e", &fakeGo{list: "example.com/m/a\n"}, "packages", 1, "internal/e2e"},
-		{"the packages fail", &fakeGo{list: pkgs, fail: "run"}, "packages", 2, "go test"},
+		{"go list fails", &fakeGo{list: pkgs, fail: "list"}, "packages-1-of-1", 1, "go list"},
+		{"no e2e", &fakeGo{list: "example.com/m/a\n"}, "packages-1-of-1", 1, "internal/e2e"},
+		{"the packages fail", &fakeGo{list: pkgs, fail: "run"}, "packages-1-of-1", 2, "go test"},
+		{"an empty shard of packages", &fakeGo{list: pkgs}, "packages-4-of-4", 1, "is empty"},
 		{"go test -list fails", &fakeGo{tests: listing("TestA"), fail: "tests"}, "e2e-1-of-1", 1, "go test -list"},
 		{"a listing cut short", &fakeGo{tests: "TestA\n"}, "e2e-1-of-1", 1, "go test -list"},
 		{"an empty shard", &fakeGo{tests: listing("TestA")}, "e2e-2-of-2", 1, "is empty"},
@@ -99,11 +100,12 @@ func TestUsage(t *testing.T) {
 		{"/a/path"},
 		{"-/a/path"},
 		{"test"},
-		{"test", "packages"},
+		{"test", "packages-1-of-1"},
 		{"test", "/a/path", "p.out"},
 		{"test", "e2e-5-of-4", "p.out"},
-		{"test", "packages", ""},
-		{"test", "packages", "p.out", "/a/path"},
+		{"test", "packages", "p.out"},
+		{"test", "packages-1-of-1", ""},
+		{"test", "packages-1-of-1", "p.out", "/a/path"},
 		{"merge"},
 		{"merge", "/a/path"},
 	} {
@@ -173,6 +175,7 @@ func TestShardsEqualOneRun(t *testing.T) {
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"b/b.go": "// Package b has no test.\npackage b\n\n// F is not covered.\nfunc F() int { return 1 }\n",
 		"a/a.go": "package a\n\n// F is covered by half.\nfunc F(b bool) int {\n\tif b {\n\t\treturn 1\n\t}\n\treturn 2\n}\n",
 		"a/a_test.go": "package a\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\n" +
 			"func TestF(t *testing.T) {\n\tfmt.Println(\"ran a.TestF\")\n\tF(true)\n}\n",
@@ -221,7 +224,7 @@ func TestShardsEqualOneRun(t *testing.T) {
 	slices.Sort(want)
 	require.Len(t, want, 7, whole.String())
 
-	shards := []string{"packages", "e2e-1-of-3", "e2e-2-of-3", "e2e-3-of-3"}
+	shards := []string{"packages-1-of-2", "packages-2-of-2", "e2e-1-of-3", "e2e-2-of-3", "e2e-3-of-3"}
 	got := make([]string, 0, len(want))
 	profiles := make([]string, 0, len(shards))
 	for _, name := range shards {

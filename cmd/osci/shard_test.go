@@ -18,17 +18,18 @@ func listing(names ...string) string {
 
 func TestParseShard(t *testing.T) {
 	for name, want := range map[string]shard{
-		"packages":      {},
-		"e2e-1-of-1":    {index: 1, total: 1},
-		"e2e-3-of-4":    {index: 3, total: 4},
-		"e2e-12-of-100": {index: 12, total: 100},
+		"packages-1-of-1": {set: "packages", index: 1, total: 1},
+		"packages-2-of-2": {set: "packages", index: 2, total: 2},
+		"e2e-3-of-4":      {set: "e2e", index: 3, total: 4},
+		"e2e-12-of-100":   {set: "e2e", index: 12, total: 100},
 	} {
 		got, ok := parseShard(name)
 		require.True(t, ok, name)
 		assert.Equal(t, want, got, name)
+		assert.Equal(t, name, got.String())
 	}
 	for _, name := range []string{
-		"", "e2e", "package", "packages ", "e2e-0-of-4", "e2e-5-of-4", "e2e-1-of-0", "e2e-01-of-4", "e2e-1-of-04",
+		"", "e2e", "packages", "package-1-of-1", "packages-3-of-2", "e2e-0-of-4", "e2e-5-of-4", "e2e-1-of-0", "e2e-01-of-4", "e2e-1-of-04",
 		"e2e-1/4", "e2e--1-of-4", "e2e-+1-of-4", "e2e-1-of-4x", "xe2e-1-of-4", "e2e-1-of-4\n", "e2e-1-of-1000",
 	} {
 		_, ok := parseShard(name)

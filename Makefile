@@ -6,13 +6,14 @@ test:
 	go test -race -shuffle=on -count=1 -timeout=40m ./...
 
 # One shard of the suite, as CI's job test-shard runs it (cmd/osci), for a
-# failure of that job: SHARD=packages is every package but internal/e2e, and
-# SHARD=e2e-2-of-4 is part 2 of the 4 parts of internal/e2e. The coverage
-# profile goes to PROFILE, coverage-$(SHARD).out by default.
+# failure of that job: SHARD=packages-1-of-2 is part 1 of the 2 parts of every
+# package but internal/e2e, and SHARD=e2e-2-of-4 is part 2 of the 4 parts of
+# internal/e2e's tests. The coverage profile goes to PROFILE,
+# coverage-$(SHARD).out by default.
 test-shard: export OSCI_SHARD := $(value SHARD)
 test-shard: export OSCI_PROFILE := $(if $(value PROFILE),$(value PROFILE),coverage-$(value SHARD).out)
 test-shard:
-	@test -n "$$OSCI_SHARD" || { echo 'usage: make test-shard SHARD=packages|e2e-I-of-N [PROFILE=FILE]' >&2; exit 2; }
+	@test -n "$$OSCI_SHARD" || { echo 'usage: make test-shard SHARD=packages-I-of-N|e2e-I-of-N [PROFILE=FILE]' >&2; exit 2; }
 	go run ./cmd/osci test "$$OSCI_SHARD" "$$OSCI_PROFILE"
 
 # The release scripts' tests (scripts/release/*.test.sh) and those of the bundled libraries' notices

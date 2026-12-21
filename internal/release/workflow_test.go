@@ -907,14 +907,25 @@ func TestShardResultGatesRequiredChecks(t *testing.T) {
 	}
 }
 
-// shardMatrixErrors judges the names of the shards: "packages" once, and e2e-1-of-N to e2e-N-of-N, each once, for one
-// N, which together are the whole suite (cmd/osci).
+// shardMatrixErrors judges the names of the shards: packages-1-of-M to packages-M-of-M, then e2e-1-of-N to e2e-N-of-N,
+// each once and in order, which together are the whole suite (cmd/osci).
 func shardMatrixErrors(names []any) []string {
-	want := []any{"packages"}
-	for i := 1; i < len(names); i++ {
-		want = append(want, fmt.Sprintf("e2e-%d-of-%d", i, len(names)-1))
+	count := map[string]int{}
+	for _, n := range names {
+		s, _ := n.(string)
+		set, _, _ := strings.Cut(s, "-")
+		count[set]++
 	}
-	if len(names) < 2 || !reflect.DeepEqual(names, want) {
+	want := make([]any, 0, len(names))
+	for _, set := range []string{"packages", "e2e"} {
+		if count[set] == 0 {
+			return []string{fmt.Sprintf("the shards %v have no part of %s", names, set)}
+		}
+		for i := 1; i <= count[set]; i++ {
+			want = append(want, fmt.Sprintf("%s-%d-of-%d", set, i, count[set]))
+		}
+	}
+	if !reflect.DeepEqual(names, want) {
 		return []string{fmt.Sprintf("the shards are %v, want %v", names, want)}
 	}
 	return nil
@@ -932,16 +943,28 @@ func TestShardMatrix(t *testing.T) {
 	matrix := asMap(strategy["matrix"])
 	equal(t, "matrix keys", slices.Sorted(maps.Keys(matrix)), []string{"shard"})
 	names, _ := matrix["shard"].([]any)
-	for _, e := range shardMatrixErrors(names) {
-		t.Error(e)
+	if errs := shardMatrixErrors(names); errs != nil {
+		t.Fatal(strings.Join(errs, "\n"))
 	}
 	equal(t, "shard env", j["env"], map[string]any{"SHARD": "${{ matrix.shard }}"})
 
+	// The conditions of the steps: what one shard does for all, and the peers that only internal/e2e needs. A condition
+	// that names a shard the matrix no longer has would skip its step for good.
+	got := map[string]any{}
+	for _, s := range steps(t, shardJob, j) {
+		if cond, ok := s["if"]; ok {
+			got[fmt.Sprint(s["name"])] = cond
+		}
+	}
+	equal(t, "the shards' conditions", got, map[string]any{
+		"Build openstreamer for Linux, Windows and macOS": fmt.Sprintf("matrix.shard == '%v'", names[0]),
+		"Install a pinned ffmpeg 8 (OS_FFMPEG8)":          "startsWith(matrix.shard, 'e2e-')",
+		"Start MediaMTX for RTSP":                         "startsWith(matrix.shard, 'e2e-')",
+		"Stop MediaMTX for RTSP":                          "${{ always() && startsWith(matrix.shard, 'e2e-') }}",
+	})
+
 	run := stepNamed(ci.jobs(t), shardJob, "Run the shard")
 	equal(t, "the shard's run", run["run"], `make test-shard SHARD="$SHARD" PROFILE="$RUNNER_TEMP/coverage-$SHARD.out"`)
-	if cond, ok := run["if"]; ok {
-		t.Errorf("the shard's run has an if: %#v", cond)
-	}
 	up := stepUsing(t, shardJob, j, "actions/upload-artifact")
 	equal(t, "the shard's upload", up["with"], map[string]any{
 		"name":              "coverage-${{ matrix.shard }}",
@@ -967,13 +990,16 @@ func TestShardMatrix(t *testing.T) {
 
 	for _, names := range [][]any{
 		nil,
-		{"packages"},
+		{"packages-1-of-1"},
 		{"e2e-1-of-1"},
-		{"packages", "e2e-1-of-2"},
-		{"packages", "e2e-1-of-3", "e2e-2-of-3"},
-		{"packages", "e2e-1-of-2", "e2e-1-of-2"},
-		{"packages", "e2e-1-of-2", "e2e-2-of-3"},
-		{"packages", "packages", "e2e-1-of-1"},
+		{"packages", "e2e-1-of-1"},
+		{"packages-1-of-1", "e2e-1-of-2"},
+		{"packages-1-of-2", "e2e-1-of-1"},
+		{"packages-1-of-1", "e2e-1-of-3", "e2e-2-of-3"},
+		{"packages-1-of-1", "e2e-1-of-2", "e2e-1-of-2"},
+		{"packages-1-of-1", "e2e-1-of-2", "e2e-2-of-3"},
+		{"packages-1-of-1", "packages-1-of-1", "e2e-1-of-1"},
+		{"packages-1-of-1", "e2e-1-of-1", "other-1-of-1"},
 	} {
 		if shardMatrixErrors(names) == nil {
 			t.Errorf("the shards %v are accepted", names)

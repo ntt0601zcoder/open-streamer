@@ -4,12 +4,13 @@
 //	osci test SHARD PROFILE     run one shard and write its coverage profile
 //	osci merge OUT PROFILE...   add the profiles up into OUT
 //
-// The shard packages is every package of the module but internal/e2e, and
-// e2e-I-of-N is part I of the N parts of internal/e2e. The parts are dealt out
-// from go test -list, so a new test is in exactly one of them, and nobody
-// keeps a list. A shard that would hold no test is an error: go test runs
-// every test for an empty -run pattern, and passes when a pattern matches
-// none. test runs in the repository's root.
+// The shard packages-I-of-N is part I of the N parts of every package of the
+// module but internal/e2e, and e2e-I-of-N is part I of the N parts of
+// internal/e2e's tests. The parts are dealt out from go list and go test -list,
+// so a new package or test is in exactly one of them, and nobody keeps a list.
+// An empty shard is an error: go test runs every test for an empty -run
+// pattern, and passes when a pattern matches none. test runs in the
+// repository's root.
 //
 // make test-shard runs test; the shards are the matrix of the job test-shard
 // of .github/workflows/ci.yml.
@@ -40,8 +41,9 @@ const usageText = `usage: osci test SHARD PROFILE
 
 test runs one shard of the test suite in the repository's root, with the race
 detector, in random order, and writes its coverage profile to PROFILE.
-  SHARD  packages: every package but internal/e2e
-         e2e-I-of-N: part I, from 1, of the N parts of internal/e2e
+  SHARD  packages-I-of-N: part I, from 1, of the N parts of every package but
+                          internal/e2e
+         e2e-I-of-N:      part I, from 1, of the N parts of internal/e2e's tests
 
 merge adds the coverage profiles up, block by block, and writes the sum to OUT.
 `
@@ -100,11 +102,10 @@ func run(ctx context.Context, goCmd goCommand, args []string, stdout, stderr io.
 		}
 		s, ok := parseShard(args[1])
 		if !ok {
-			return usage("test: the shard is packages or e2e-I-of-N, with I from 1 to N")
+			return usage("test: the shard is packages-I-of-N or e2e-I-of-N, with I from 1 to N")
 		}
 		if err = runShard(ctx, goCmd, s, args[2], stdout); err != nil {
-			// The shard's name is one of ours, not a path.
-			err = fmt.Errorf("osci: test %s: %w", args[1], err)
+			err = fmt.Errorf("osci: test %s: %w", s, err)
 		}
 	case "merge":
 		if len(args) < 3 {
@@ -124,12 +125,16 @@ func run(ctx context.Context, goCmd goCommand, args []string, stdout, stderr io.
 // runShard runs the tests of s and writes their coverage profile to out.
 func runShard(ctx context.Context, goCmd goCommand, s shard, out string, stdout io.Writer) error {
 	args := []string{"test", "-race", "-shuffle=on", "-count=1", "-timeout=" + shardTimeout, "-coverprofile=" + out}
-	if s.total == 0 {
-		pkgs, err := listPackages(ctx, goCmd)
+	if s.set == setPackages {
+		all, err := listPackages(ctx, goCmd)
 		if err != nil {
 			return fmt.Errorf("go list: %w", err)
 		}
-		_, _ = fmt.Fprintf(stdout, "osci: %s: %d packages\n", packagesShard, len(pkgs))
+		pkgs, err := s.pick(all)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "osci: %s: %d of %d packages\n", s, len(pkgs), len(all))
 		args = append(args, pkgs...)
 	} else {
 		all, err := listTests(ctx, goCmd)
@@ -144,7 +149,7 @@ func runShard(ctx context.Context, goCmd goCommand, s shard, out string, stdout 
 		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(stdout, "osci: e2e-%d-of-%d: %d of %d tests\n", s.index, s.total, len(tests), len(all))
+		_, _ = fmt.Fprintf(stdout, "osci: %s: %d of %d tests\n", s, len(tests), len(all))
 		args = append(args, "-run", pattern, "./"+e2ePackage)
 	}
 	if err := goCmd(ctx, stdout, args...); err != nil {
@@ -153,7 +158,7 @@ func runShard(ctx context.Context, goCmd goCommand, s shard, out string, stdout 
 	return nil
 }
 
-// listPackages lists the packages of the shard packages.
+// listPackages lists every package but e2ePackage.
 func listPackages(ctx context.Context, goCmd goCommand) ([]string, error) {
 	var out bytes.Buffer
 	if err := goCmd(ctx, &out, "list", "./..."); err != nil {

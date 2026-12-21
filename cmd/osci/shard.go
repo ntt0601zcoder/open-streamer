@@ -12,42 +12,48 @@ import (
 // e2ePackage is the package split by test name, from the module's root.
 const e2ePackage = "internal/e2e"
 
-// packagesShard is the shard of every package but e2ePackage.
-const packagesShard = "packages"
+// The two sets the suite is made of, each split into shards of its own.
+const (
+	setPackages = "packages" // every package but e2ePackage
+	setE2E      = "e2e"      // the tests of e2ePackage
+)
 
-// shard is one part of the suite: the zero value is packagesShard, and any
-// other is part index, from 1, of the total parts of e2ePackage.
-type shard struct{ index, total int }
+// shard is part index, from 1, of the total parts of a set.
+type shard struct {
+	set          string
+	index, total int
+}
 
-var shardRE = regexp.MustCompile(`^e2e-([1-9][0-9]{0,2})-of-([1-9][0-9]{0,2})$`)
+var shardRE = regexp.MustCompile(`^(packages|e2e)-([1-9][0-9]{0,2})-of-([1-9][0-9]{0,2})$`)
 
-// parseShard reads a shard's name: "packages", or "e2e-I-of-N" with I from 1
-// to N.
+// String is the shard's name, which parseShard reads.
+func (s shard) String() string { return fmt.Sprintf("%s-%d-of-%d", s.set, s.index, s.total) }
+
+// parseShard reads a shard's name: "packages-I-of-N" or "e2e-I-of-N", with I
+// from 1 to N.
 func parseShard(name string) (shard, bool) {
-	if name == packagesShard {
-		return shard{}, true
-	}
 	m := shardRE.FindStringSubmatch(name)
 	if m == nil {
 		return shard{}, false
 	}
 	// The pattern leaves at most three digits.
-	index, _ := strconv.Atoi(m[1])
-	total, _ := strconv.Atoi(m[2])
-	return shard{index: index, total: total}, index <= total
+	index, _ := strconv.Atoi(m[2])
+	total, _ := strconv.Atoi(m[3])
+	return shard{set: m[1], index: index, total: total}, index <= total
 }
 
-// pick returns the shard's tests: every total-th one of the list, starting at
-// the index-th. go test -list prints the tests in the order of their files,
-// so the tests of a slow feature, which stand together, are dealt out evenly.
-// An empty shard is an error: there are more shards than tests.
-func (s shard) pick(tests []string) ([]string, error) {
-	mine := make([]string, 0, len(tests)/s.total+1)
-	for i := s.index - 1; i < len(tests); i += s.total {
-		mine = append(mine, tests[i])
+// pick returns the shard's part of its set, tests or packages: every total-th
+// one of the list, starting at the index-th. go test -list prints the tests in
+// the order of their files, so the tests of a slow feature, which stand
+// together, are dealt out evenly. An empty shard is an error: the set has
+// fewer members than shards.
+func (s shard) pick(all []string) ([]string, error) {
+	mine := make([]string, 0, len(all)/s.total+1)
+	for i := s.index - 1; i < len(all); i += s.total {
+		mine = append(mine, all[i])
 	}
 	if len(mine) == 0 {
-		return nil, fmt.Errorf("the shard is empty: %d shards for %d tests", s.total, len(tests))
+		return nil, fmt.Errorf("the shard is empty: %d shards for %d", s.total, len(all))
 	}
 	return mine, nil
 }

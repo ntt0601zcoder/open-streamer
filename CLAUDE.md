@@ -8,7 +8,7 @@ Operator and developer facts (every config key, route, metric, event, input, out
 
 ```bash
 make test         # go test -race -shuffle=on -count=1 -timeout=40m ./...
-make test-shard SHARD=e2e-2-of-4  # one shard of the suite, as CI's job test-shard runs it (cmd/osci): packages (all but internal/e2e) or e2e-I-of-N; the profile goes to PROFILE (coverage-<shard>.out)
+make test-shard SHARD=e2e-2-of-4  # one shard of the suite, as CI's job test-shard runs it (cmd/osci): packages-I-of-N (all but internal/e2e) or e2e-I-of-N; the profile goes to PROFILE (coverage-<shard>.out)
 make test-pinned  # make test under go.mod's Go (GOTOOLCHAIN): run it before pushing when the host Go is newer than go.mod
 make test-ci-peers # peer packages in osv2-ci-peers:m4a (CI's Ubuntu 24.04: ffmpeg 6.1, VLC 3, GStreamer 1.24); ffmpeg-8 rows via OS_FFMPEG8 or on the host
 make ostranscoder  # bundle cmd/ostranscoder (cgo, -tags libav) with the pinned FFmpeg 8.1 libs into dist/ostranscoder-<arch>/, built in osv2-ci-peers:m4a
@@ -99,4 +99,4 @@ Packages of the control plane:
 - Wrap errors as `fmt.Errorf("<pkg>: <operation>: %w", err)`. Never log and return the same error.
 - Lint: gofumpt formatting; `godot` (top-level comments end with a period); `exhaustive` with `default-signifies-exhaustive: false`, so a `switch` on an enum lists every value even with a `default`.
 - `internal/e2e` files are named by feature or protocol (`rtmp_input_test.go`, `dvr_test.go`, …), never by milestone; helpers used by several features live in `helpers_<area>_test.go`; build-tagged twins end in `_unix_test.go` / `_other_test.go`. Test and helper names carry no milestone prefix; `naming_test.go` enforces the names and the file names, and checks that every test name in CI, the Makefile and the scripts exists.
-- CI runs the suite once, in the matrix job `test-shard`; the required checks `test` and `coverage` run always and fail unless every shard succeeded (`internal/release`'s workflow tests hold them to it), and `coverage` sums the shards' profiles with `osci merge`. `internal/e2e` is split from `go test -list`, never by a list of names.
+- CI runs the suite once, in the matrix job `test-shard`; the required checks `test` and `coverage` run always and fail unless every shard succeeded (`internal/release`'s workflow tests hold them to it), and `coverage` sums the shards' profiles with `osci merge`. The split is dealt out from `go list` and `go test -list`, never kept as a list of names.
