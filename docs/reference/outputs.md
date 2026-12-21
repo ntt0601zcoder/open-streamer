@@ -73,6 +73,7 @@ One rule covers every output:
 - A codec that shows only while the stream runs, as with an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. Each output then leaves out a track it cannot carry, and each session of `httpts`, `srt` or `rtsp` logs one warning that names the output, the stream and the codec.
 
 The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded carry it only for H.264.
+[Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs) explains the rule, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) gives the address for each player.
 
 ## Outputs over HTTP
 

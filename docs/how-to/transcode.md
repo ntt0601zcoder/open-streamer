@@ -7,7 +7,7 @@ audience: [operators]
 
 A stream plays its source as it arrives, unless it has a ladder.
 A ladder is a list of renditions: the transcoder decodes the source once, and encodes each rendition at its own size and bitrate.
-This guide checks the transcoder, writes a ladder, sets the shape and the rate of its renditions, deinterlaces the source, chooses the audio, and encodes on an NVIDIA card.
+This guide checks the transcoder, writes a ladder, sets the shape and the rate of its renditions, deinterlaces the source, encodes H.265 and AV1, chooses the audio, and encodes on an NVIDIA card.
 
 ## Before you begin
 
@@ -79,7 +79,9 @@ Each encoded rendition sets these keys:
 | `bitrate_kbps` | The target bitrate of the video, in kilobits per second. |
 | `max_bitrate_kbps` | Optional: the peak bitrate. Without it, the peak is the target. |
 | `b_frames` | Optional: the B-frames in a row, at most 3. Without it the encoder uses 2, and `-1` turns them off. |
-| `preset` | Optional: the encoder's preset. The software encoder uses `veryfast` without it. |
+| `preset` | Optional: the encoder's preset. Without it, libx264 and libx265 use `veryfast`, and SVT-AV1 `10`. |
+| `codec` | Optional: `h264`, the default, `h265` or `av1`. [Encode H.265 and AV1](#encode-h.265-and-av1) uses it. |
+| `profile`, `level` | Optional: the profile and the level of the codec, such as `main` and `"4.1"`. |
 
 A stream has at most 8 renditions.
 Order the renditions with care: the stream's own name plays the first one on the outputs that carry one picture.
@@ -210,6 +212,62 @@ outputs:
 ```
 
 `auto` deinterlaces the pictures that the source marks as interlaced. For a source that does not mark them, write `tff` or `bff`, for top or bottom field first. [Deinterlacing](../concepts/transcoding.md#deinterlacing) explains the values.
+
+### Encode H.265 and AV1
+
+A rendition with `codec: h265` is encoded by libx265, and one with `codec: av1` by SVT-AV1, unless it sets `encoder: nvenc`.
+Both need a lower bitrate than H.264 for the same picture, but not every player decodes them.
+This ladder has two H.265 renditions, the first with 10 bits for each sample:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 1080p
+      codec: h265
+      profile: main10
+      level: "4.1"
+      height: 1080
+      bitrate_kbps: 3000
+    - label: 720p
+      codec: h265
+      height: 720
+      bitrate_kbps: 1500
+outputs:
+  hls: true
+  dash: true
+  rtsp: true
+```
+
+Every output carries H.265. Safari and hls.js play it from `cmaf/master.m3u8` only, not from `hls/index.m3u8`.
+
+AV1 goes out over HLS's fragmented MP4 form, DASH, RTMP and the recordings, and not over MPEG-TS or RTSP.
+Give AV1 to the players that decode it, beside an H.264 rendition for the others:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 720p
+      height: 720
+      bitrate_kbps: 2500
+    - label: 720p-av1
+      codec: av1
+      height: 720
+      bitrate_kbps: 1200
+outputs:
+  hls: true
+  dash: true
+  rtmp: true
+```
+
+The server refuses this stream with `httpts`, `srt` or `rtsp` on: its answer, 422, names the output and the codec.
+`hls/index.m3u8` of `cam1` lists the H.264 rendition alone, and `cmaf/master.m3u8` lists both.
+[Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs) gives the reasons, and [Play a stream](play-a-stream.md#play-h.265-and-av1) the address for each player.
 
 ### Set the same keys over the API
 

@@ -369,7 +369,10 @@ jobs:
   # other auto-publish scenarios need no child and run in test-shard. The
   # manual input switch on a ladder (TestInputSwitchKeepsTranscoder, about
   # 19 s, the child only) runs here; its passthrough scenarios run in
-  # test-shard.
+  # test-shard. TestRenditionCodecsHEVC (about 20 s) runs here so that the
+  # arm64 bundle's libx265, which its encoders: list requires, encodes 8 and
+  # 10-bit H.265 that apt's ffprobe reads from every output; the other codec
+  # scenarios run in test-shard.
   transcode-e2e-arm64:
     needs: transcoder-arm64
     runs-on: ubuntu-24.04-arm
@@ -377,7 +380,7 @@ jobs:
       OS_REQUIRE_PEERS: "1"
       OS_TRANSCODE_E2E_ARM: "1"
       E2E_PKGS: ./internal/e2e/ ./internal/transcode/
-      E2E_TESTS: TestTranscodeMatrix TestTranscodeKeyframesAligned TestTranscodeRespawn TestABRMatrix TestABRRespawn TestABRSwitchTS TestABRRungGap TestSupervisorRealChild TestWatermarkEveryRung TestWatermarkABR TestThumbnailsTranscoded TestThumbnailsPassthrough TestThumbnailsCopyVideo TestPictureFrozen TestAPILadder TestLiveEditInputsLadder TestLiveEditAssets TestLiveEditNoFallback TestInputSwitchKeepsTranscoder TestAudioLanguageLadder TestTLSFFmpeg TestSRTOutputPassphraseFFmpeg TestSRTPFFmpeg TestInputOptionsFFmpeg TestVODFFmpeg TestAutopublishInheritance TestAutopublishSurvivesRebuild
+      E2E_TESTS: TestTranscodeMatrix TestTranscodeKeyframesAligned TestTranscodeRespawn TestABRMatrix TestABRRespawn TestABRSwitchTS TestABRRungGap TestSupervisorRealChild TestWatermarkEveryRung TestWatermarkABR TestThumbnailsTranscoded TestThumbnailsPassthrough TestThumbnailsCopyVideo TestPictureFrozen TestAPILadder TestLiveEditInputsLadder TestLiveEditAssets TestLiveEditNoFallback TestInputSwitchKeepsTranscoder TestAudioLanguageLadder TestTLSFFmpeg TestSRTOutputPassphraseFFmpeg TestSRTPFFmpeg TestInputOptionsFFmpeg TestVODFFmpeg TestAutopublishInheritance TestAutopublishSurvivesRebuild TestRenditionCodecsHEVC
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

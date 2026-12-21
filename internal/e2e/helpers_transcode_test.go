@@ -1317,6 +1317,7 @@ type renditionProbe struct {
 	Codec, Tag, Profile, PixFmt, SAR, DAR, FieldOrder string
 
 	Level, Width, Height int
+	BFrames              int     // has_b_frames: the reorder depth, 0 without B-frames
 	FPS                  float64 // avg_frame_rate
 }
 
@@ -1335,7 +1336,7 @@ func probeRendition(t *testing.T, ffprobe, u string) renditionProbe {
 	args := append([]string{
 		"-v", "error", "-select_streams", "v:0", "-of", "json", "-show_entries",
 		"stream=codec_name,codec_tag_string,profile,level,width,height,sample_aspect_ratio," +
-			"display_aspect_ratio,avg_frame_rate,pix_fmt,field_order",
+			"display_aspect_ratio,avg_frame_rate,pix_fmt,field_order,has_b_frames",
 	}, probeArgs(u)...)
 	r := execFor(t, time.Minute, ffprobe, append(args, u)...)
 	require.NoError(t, r.err, "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stderr))
@@ -1352,6 +1353,7 @@ func probeRendition(t *testing.T, ffprobe, u string) renditionProbe {
 			Rate    string `json:"avg_frame_rate"`
 			PixFmt  string `json:"pix_fmt"`
 			Field   string `json:"field_order"`
+			BFrames int    `json:"has_b_frames"`
 		} `json:"streams"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(r.stdout), &v), "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stdout))
@@ -1359,7 +1361,7 @@ func probeRendition(t *testing.T, ffprobe, u string) renditionProbe {
 	s := v.Streams[0]
 	p := renditionProbe{
 		Codec: s.Codec, Tag: s.Tag, Profile: s.Profile, PixFmt: s.PixFmt, SAR: s.SAR, DAR: s.DAR, FieldOrder: s.Field,
-		Level: s.Level, Width: s.Width, Height: s.Height,
+		Level: s.Level, Width: s.Width, Height: s.Height, BFrames: s.BFrames,
 	}
 	if num, den, ok := strings.Cut(s.Rate, "/"); ok {
 		n, err := strconv.ParseFloat(num, 64)
