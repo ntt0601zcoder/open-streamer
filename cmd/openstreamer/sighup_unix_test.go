@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/config"
 )
 
 // sendHUP sends the test process a SIGHUP. Every caller has called
@@ -49,7 +51,9 @@ func TestSIGHUP(t *testing.T) {
 		assert.Equal(t, http.StatusOK, status)
 		status, body = r.get("/api/v1/config")
 		require.Equal(t, http.StatusOK, status)
-		assert.Equal(t, edited, body)
+		shown, err := config.Mask([]byte(edited))
+		require.NoError(t, err)
+		assert.Equal(t, string(shown), body, "the reloaded text, the user's hash masked")
 		status, body = r.get("/api/v1/config/status")
 		require.Equal(t, http.StatusOK, status)
 		assert.Contains(t, body, `"stale":false`)
