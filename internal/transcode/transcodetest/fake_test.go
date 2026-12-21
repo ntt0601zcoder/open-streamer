@@ -355,9 +355,9 @@ func TestFakeRefusesProbes(t *testing.T) {
 	require.NoError(t, err)
 	cmd := exec.CommandContext(t.Context(), exe, "-probe", "encoders")
 	cmd.Env = []string{"OS_TRANSCODE_FAKE=1", "GORACE=atexit_sleep_ms=0", transcodetest.EnvNoHello + "=1"}
-	out, err := cmd.CombinedOutput()
+	out, err := cmd.Output() // stderr holds the runtime's own warnings under -cover
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
 	assert.Equal(t, 2, exit.ExitCode())
-	assert.Empty(t, out)
+	assert.Empty(t, out, "it said Hello, or answered the probe")
 }
