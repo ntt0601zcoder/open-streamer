@@ -362,6 +362,10 @@ func TestCodecsOf(t *testing.T) {
 func TestStatusCodecsMatchMaster(t *testing.T) {
 	r := newRig(t)
 	fakeChild(t, &r.env)
+	// At most 200 frames a second, under 3 times real time: a segment is
+	// listed once its media time has passed, and at the script's 2 ms a
+	// frame, near 7 times, a fast host evicts each one before that.
+	r.sc.set(func(s *script) { s.delay = 5 * time.Millisecond })
 	s := r.start(copyLadder())
 	waitRunning(t, s)
 	srv := live.Handler(func(name string) (*live.Packager, bool) {
