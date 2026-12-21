@@ -427,10 +427,11 @@ jobs:
   # lands in one of them by itself. To add a shard, write every name of its
   # set again with the new N: TestShardMatrix fails when a part is missing.
   # Six shards keep the slowest one near 6 min of tests (December 2026), and
-  # three pull requests at once near the 20 jobs that may run. The jobs test and coverage judge the shards. A
-  # shard sets up only what its tests need: a peer that is missing fails its
-  # tests (OS_REQUIRE_PEERS, OS_REQUIRE_MEDIAMTX), it never skips them. One
-  # shard's failure leaves the others running, so a run shows every failure.
+  # three pull requests at once near the 20 jobs that may run. The jobs test
+  # and coverage judge the shards. A shard sets up only what its tests need:
+  # a peer that is missing fails its tests (OS_REQUIRE_PEERS,
+  # OS_REQUIRE_MEDIAMTX), it never skips them. One shard's failure leaves the
+  # others running, so a run shows every failure.
   test-shard:
     needs: transcoder-amd64
     runs-on: ubuntu-24.04
