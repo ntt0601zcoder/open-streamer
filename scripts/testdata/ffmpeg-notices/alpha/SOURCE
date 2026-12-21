@@ -1,0 +1,5 @@
+source https://example.invalid/alpha.git
+commit 1111111111111111111111111111111111111111
+licence MIT
+file LICENSE LICENSE
+components: none

@@ -1,0 +1,6 @@
+source https://example.invalid/gamma.git
+commit 3333333333333333333333333333333333333333
+licence Apache-2.0
+file LICENSE.md LICENSE.md
+component third_party/delta https://example.invalid/delta.git BSD-3-Clause
+component crate:epsilon@1.2.3 crates.io MIT OR Apache-2.0
