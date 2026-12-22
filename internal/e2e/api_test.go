@@ -422,8 +422,8 @@ func TestAPIConfigPut(t *testing.T) {
 // TestAPIReload applies a hand edit of the file by POST /api/v1/reload:
 // cam's SRT off, a new stream, a comment. Nothing changes before the
 // reload; after it only cam's SRT has ended. A file that does not parse
-// changes nothing and is reported, and a change of the server section is
-// reported as restart_required and not applied.
+// changes nothing and is reported, and a change of a server key that is
+// read at the start only is reported as restart_required and not applied.
 func TestAPIReload(t *testing.T) {
 	m, _ := editorSetup(t)
 	other := openOther(t, m)
@@ -497,13 +497,14 @@ func TestAPIReload(t *testing.T) {
 	}
 	assert.Empty(t, m.configStatus(t).LastReloadError, "restoring the file and reloading clears it")
 
-	// A change of the server section is reported, not applied.
+	// A change of a server key that is read at the start only is reported,
+	// not applied (TestLiveListeners has the keys that are applied).
 	m.handEdit(t, func(text string) string {
-		return replaceOnce(t, text, "  rtsp: {listen: \"127.0.0.1:0\"}\n", "  rtsp: {listen: \"127.0.0.1:1\"}\n")
+		return replaceOnce(t, text, "  log: {level: info, format: json}\n", "  log: {level: info, format: text}\n")
 	})
 	res = m.reload(t)
-	assert.Equal(t, []string{"server.rtsp.listen"}, res.RestartRequired)
-	assert.Equal(t, []string{"server.rtsp.listen"}, m.configStatus(t).RestartRequired)
+	assert.Equal(t, []string{"server.log.format"}, res.RestartRequired)
+	assert.Equal(t, []string{"server.log.format"}, m.configStatus(t).RestartRequired)
 	assert.EqualValues(t, 1, m.metric(t, "openstreamer_config_restart_required"))
 	assert.Equal(t, before, gens(), "every stream keeps its generation")
 
