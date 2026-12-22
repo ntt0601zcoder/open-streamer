@@ -1,24 +1,103 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 )
 
-// udpReadBuffer is the requested socket receive buffer.
-const udpReadBuffer = 4 << 20
+// udpReadBuffer is the socket receive buffer an input asks for, in bytes.
+// The kernel may give less: on Linux at most net.core.rmem_max.
+const udpReadBuffer = 16 << 20
 
 const (
 	tsSyncByte     = 0x47
 	rtpHeaderLen   = 12
 	maxUDPDatagram = 64 << 10
 )
+
+// ifaceKey is the one query key of a UDP URL.
+const ifaceKey = "iface"
+
+// maxKeyShown is the longest query key an error quotes.
+const maxKeyShown = 64
+
+// parseUDP checks the query and the user part of a udp:// URL and returns
+// its network interface, "" when it names none. The interface is the value
+// of iface, the user part (udp://eth1@239.1.1.1:5000) or the zone of an IPv6
+// address; naming it twice is fine, naming two is not. An error quotes no
+// user part, which Redact hides.
+func parseUDP(u *url.URL) (string, error) {
+	if err := checkUDPQuery(u.RawQuery); err != nil {
+		return "", err
+	}
+	if _, ok := u.User.Password(); ok {
+		return "", errors.New("a UDP URL takes no password")
+	}
+	user := u.User.Username()
+	if net.ParseIP(user) != nil {
+		return "", errors.New("the part before '@' is the name of a network interface: " +
+			"a sender's address is not supported (source-specific multicast)")
+	}
+	_, zone, _ := strings.Cut(u.Hostname(), "%")
+	iface := ""
+	for _, name := range append([]string{user, zone}, u.Query()[ifaceKey]...) {
+		if iface != "" && name != "" && name != iface {
+			return "", errors.New("the URL names two interfaces that differ")
+		}
+		iface = cmp.Or(iface, name)
+	}
+	return iface, nil
+}
+
+// checkUDPQuery refuses every key of the raw query of a udp:// URL but
+// iface, and a piece url.ParseQuery would drop: a UDP input sends its query
+// nowhere, so what it does not know, it would ignore without a word. A key
+// is quoted only when it is a plain name: any other may be a value, or hold
+// a pair that Redact hides.
+func checkUDPQuery(raw string) error {
+	const known = ": a udp:// input takes only " + ifaceKey
+	for piece := range strings.SplitSeq(raw, "&") {
+		if piece == "" {
+			continue
+		}
+		name, value, _ := strings.Cut(piece, "=")
+		key, err := url.QueryUnescape(name)
+		if err == nil {
+			_, err = url.QueryUnescape(value)
+		}
+		switch {
+		case err != nil || strings.Contains(piece, ";"):
+			return errors.New("the query cannot be read" + known)
+		case key == ifaceKey:
+		case key == "source":
+			return errors.New("source is not supported: the input takes its group from every sender (source-specific multicast)")
+		case plainKey(key):
+			return fmt.Errorf("unknown query key %q%s", key, known)
+		default:
+			return errors.New("unknown query key" + known)
+		}
+	}
+	return nil
+}
+
+// plainKey reports whether key is 1 to maxKeyShown ASCII letters, digits,
+// '_', '-' and '.'.
+func plainKey(key string) bool {
+	return key != "" && len(key) <= maxKeyShown && !strings.ContainsFunc(key, func(r rune) bool {
+		letter := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
+		return !letter && (r < '0' || r > '9') && r != '_' && r != '-' && r != '.'
+	})
+}
 
 // udpErr wraps err with the redacted URL.
 func udpErr(rawURL, op string, err error) error {
@@ -129,7 +208,7 @@ type udpReader struct {
 }
 
 func openUDP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, error) {
-	pc, err := listenUDP(p)
+	pc, err := listenUDP(ctx, p)
 	if err != nil {
 		return nil, udpErr(rawURL, "listen", err)
 	}
@@ -149,29 +228,28 @@ func openUDP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, err
 	return &udpReader{ts: r, conn: conn, rawURL: rawURL, rcvBuf: eff, lowBuf: low}, nil
 }
 
-// listenUDP binds the socket: a multicast group is joined on the named
-// interface (or the system default), anything else is a plain listen.
-func listenUDP(p parsed) (*net.UDPConn, error) {
-	host, port := p.u.Hostname(), p.u.Port()
+// listenUDP binds the socket: a multicast group is joined on the URL's
+// interface (or the system's choice), anything else is a plain listen.
+func listenUDP(ctx context.Context, p parsed) (*net.UDPConn, error) {
+	host, _, _ := strings.Cut(p.u.Hostname(), "%")
 	if ip := net.ParseIP(host); ip != nil && ip.IsMulticast() {
+		port, err := strconv.Atoi(p.u.Port())
+		if err != nil {
+			return nil, fmt.Errorf("port: %w", err)
+		}
 		var ifi *net.Interface
-		if name := p.u.Query().Get("iface"); name != "" {
-			var err error
-			if ifi, err = net.InterfaceByName(name); err != nil {
-				return nil, fmt.Errorf("interface %q: %w", name, err)
+		if p.iface != "" {
+			if ifi, err = net.InterfaceByName(p.iface); err != nil {
+				return nil, fmt.Errorf("interface: %w", err)
 			}
 		}
-		addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, port))
-		if err != nil {
-			return nil, fmt.Errorf("resolve: %w", err)
-		}
-		pc, err := net.ListenMulticastUDP("udp", ifi, addr)
+		pc, err := listenGroup(ctx, ifi, &net.UDPAddr{IP: ip, Port: port})
 		if err != nil {
 			return nil, fmt.Errorf("join: %w", err)
 		}
 		return pc, nil
 	}
-	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, port))
+	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(p.u.Hostname(), p.u.Port()))
 	if err != nil {
 		return nil, fmt.Errorf("resolve: %w", err)
 	}

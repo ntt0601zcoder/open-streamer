@@ -269,3 +269,18 @@ func TestGeoErrorTexts(t *testing.T) {
 		assert.Equal(t, want, geoErr(err).Error())
 	}
 }
+
+// The sessions service's country lookup reads the DB in force: none knows
+// no country, and a swap is seen by the next session.
+func TestSessionCountryLookup(t *testing.T) {
+	path := filepath.Join(geoDir(t), "country.mmdb")
+	addr := netip.MustParseAddr("192.0.2.7")
+	s := testConfig(t, nil)
+	assert.Empty(t, s.country(addr))
+	writeGeo(t, path, map[string]string{"192.0.2.0/24": "VN"}, time.Now())
+	res := s.putConfig(geoText(path))
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	assert.Equal(t, "VN", s.country(addr))
+	assert.Empty(t, s.country(netip.MustParseAddr("203.0.113.1")))
+	assert.Empty(t, s.country(netip.Addr{}))
+}

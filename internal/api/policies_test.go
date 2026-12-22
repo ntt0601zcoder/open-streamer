@@ -367,6 +367,19 @@ func TestDeletePolicy(t *testing.T) {
 	assert.Equal(t, "the policy is in use", doc.Message)
 	assert.Equal(t, []string{"stream cam1", "template cams"}, doc.Errors)
 
+	// The list stops at config.MaxErrors names, the streams first.
+	many := make([]string, config.MaxErrors)
+	for i := range many {
+		many[i] = fmt.Sprintf("cam%03d", i)
+	}
+	e.be.policyErr = &PolicyInUseError{Streams: many, Templates: []string{"cams", "more"}}
+	rec = e.do(http.MethodDelete, "/api/v1/policies/geo", editor...)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	doc = errOf(t, rec)
+	require.Len(t, doc.Errors, config.MaxErrors+1)
+	assert.Equal(t, "stream cam099", doc.Errors[config.MaxErrors-1])
+	assert.Equal(t, "and 2 more", doc.Errors[config.MaxErrors])
+
 	e.be.policyErr = ErrPrecondition
 	assert.Equal(t, http.StatusPreconditionFailed, e.do(http.MethodDelete, "/api/v1/policies/geo", editor...).Code)
 	e.be.policyErr = config.ErrStale

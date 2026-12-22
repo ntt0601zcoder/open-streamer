@@ -105,11 +105,13 @@ It asks a player to stay three segments behind the live edge, and says that six 
 
 One endless MPEG-TS response, at `/live/<stream>/stream.ts`. It answers `GET` and `HEAD`.
 The response starts once the server has buffered one second of the stream.
+The [player limits](config.md#sessions.max_players_per_stream) cover it only when a key sets them: a `GET` over one gets 503 with a `Retry-After`.
 
 ## Outputs on the shared listeners
 
 Each of these three outputs plays on a listener that every stream shares.
 The server refuses a stream that turns one of them on while the output's listeners are off.
+The [player limits](config.md#sessions.max_players_per_stream) bound the players of all three.
 
 ### `rtmp`
 

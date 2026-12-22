@@ -76,9 +76,9 @@ The `session.*` events are opt-in: a target receives them only when its `events`
 | `transcoder.exited` | Yes | `child`, `pid`, `error` | A transcoder or thumbnailer process exited with an error. |
 | `push.connected` | Yes | `push`, `target` | The target of an RTMP push accepted the publish. |
 | `push.failed` | Yes | `push`, `target`, `error` | An RTMP push failed. The server tries it again after a backoff. |
-| `session.started` | Yes | `id`, `direction`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play or publish session began. Opt-in. |
-| `session.ended` | Yes | `id`, `direction`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at`, `reason`, `bytes`, `duration_ms` | A play or publish session ended. Opt-in. |
-| `session.refused` | Yes | `served`, `output`, `remote`, `timeshift`, `reason`, `policy` | A play request was refused. Opt-in. |
+| `session.started` | Yes | `id`, `direction`, `served`, `output`, `remote`, `country`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play or publish session began. Opt-in. |
+| `session.ended` | Yes | `id`, `direction`, `served`, `output`, `remote`, `country`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at`, `reason`, `bytes`, `duration_ms` | A play or publish session ended. Opt-in. |
+| `session.refused` | Yes | `served`, `output`, `remote`, `country`, `timeshift`, `reason`, `policy` | A play request was refused. Opt-in. |
 | `recording.started` | Yes | | The recording of the stream began a session: the stream started recording, or a new build of it did. |
 | `recording.stopped` | Yes | `reason` | The recording of the stream ended a session. |
 | `recording.dropped` | Yes | `reason` | The recording dropped a segment. It is published once for each run of drops, at the first one. |
@@ -183,6 +183,7 @@ The filter `*`, and a target without an `events` filter, leave them out, because
 | `served` | string | The name that is played or published. Each rendition is served under its own name, and the envelope's `stream` is the stream's. |
 | `output` | string | The output that is played: `hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`. For a publish session, the protocol the publisher came on: `rtmp`, `rtsp` or `srt`. |
 | `remote` | string | The address and port of the client. It is the address alone for an HLS or DASH session, and for an address taken from `X-Forwarded-For`. |
+| `country` | string | The country of that address when the session started, as an ISO 3166-1 alpha-2 code. Left out without [`sessions.geoip_db`](config.md#sessions.geoip_db), and for an address that it does not know. |
 | `secure` | boolean | Whether the connection is encrypted: by TLS, or for SRT by a passphrase. |
 | `transport` | string | `tcp` or `udp`, for a session that plays over RTSP. Left out otherwise. |
 | `srtp` | boolean | `true` for a session that plays over RTSP with its media under SRTP. Left out otherwise. |
@@ -244,8 +245,9 @@ Nothing about a refusal is logged.
 | `session.refused` | `served` | string | The name that was asked for. The envelope's `stream` is the stream's. |
 | `session.refused` | `output` | string | `hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`. A refused segment that HLS and DASH both serve counts as `hls`, or as the output that the viewer is held on. |
 | `session.refused` | `remote` | string | The IP address of the client, without a port. |
+| `session.refused` | `country` | string | The country of that address, as in `session.started`. |
 | `session.refused` | `timeshift` | boolean | `true` for a request of a recording, on a `/dvr/` path. Left out otherwise. |
-| `session.refused` | `reason` | string | Why: `missing`, `invalid`, `expired` or `held` (the token check and the kick hold), or the playback policy's `ip_denied`, `ip_not_allowed`, `country_denied`, `country_not_allowed`, `user_agent_denied`, `user_agent_not_allowed`, `domain_not_allowed`, `geoip_unavailable` or `unknown_policy`. |
+| `session.refused` | `reason` | string | Why: `missing`, `invalid`, `expired` or `held` (the token check and the kick hold), or the playback policy's `ip_denied`, `ip_not_allowed`, `country_denied`, `country_not_allowed`, `user_agent_denied`, `user_agent_not_allowed`, `domain_not_allowed`, `geoip_unavailable` or `unknown_policy`, or a player limit's `address_limit`, `stream_limit` or `server_limit`. |
 | `session.refused` | `policy` | string | The stream's playback policy, or `""` when it has none. |
 
 The event holds nothing of the token, the User-Agent or the Referer.

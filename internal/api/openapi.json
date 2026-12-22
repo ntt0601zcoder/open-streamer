@@ -2356,7 +2356,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict",
-            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted. config_changed: the config file was edited by hand; reload first."
+            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted, the streams first; the list stops at 100 names, and a longer one then ends with \"and N more\". config_changed: the config file was edited by hand; reload first."
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed",
@@ -3838,7 +3838,7 @@
           },
           "state": {
             "type": "string",
-            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open.",
+            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open, and not retried while the active input plays: a pull input below it, or above it while it is pinned.",
             "enum": [
               "active",
               "standby",
@@ -3887,7 +3887,7 @@
           },
           "message": {
             "type": "string",
-            "description": "The error, scrubbed: it holds no URL secret, header value or host path. It is then cut to at most 512 bytes at a UTF-8 boundary, and a cut message ends with \"… (cut)\"."
+            "description": "The error, scrubbed: it holds no URL secret, header value or host path. A text over 512 bytes is then cut at a UTF-8 boundary, to at most 512 bytes with the \"… (cut)\" that ends it."
           }
         },
         "required": [
@@ -4386,7 +4386,7 @@
           },
           "errors": {
             "type": "array",
-            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>.",
+            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>; for policy_in_use, each as stream <name> or template <name>. A list stops at 100 entries, and a longer one then ends with \"and N more\".",
             "items": {
               "type": "string"
             }
@@ -4650,6 +4650,10 @@
           "remote": {
             "type": "string",
             "description": "The viewer's address, ip:port; the IP alone when the session is inferred or the address came from X-Forwarded-For."
+          },
+          "country": {
+            "type": "string",
+            "description": "The country of the address when the session started, an ISO 3166-1 alpha-2 code. Absent without sessions.geoip_db, and for an address it does not know."
           },
           "secure": {
             "type": "boolean",

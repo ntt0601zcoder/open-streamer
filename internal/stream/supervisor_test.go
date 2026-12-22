@@ -403,8 +403,13 @@ func TestSupervisorDeadInput(t *testing.T) {
 	sp := camSpec()
 	sp.Inputs = []spec.Input{{URL: url}}
 	s := r.start(sp)
-	require.Eventually(t, func() bool { return s.Status().LastError != "" }, waitFor, time.Millisecond)
-	st := s.Status()
+	// The pipeline runs before its generation is published: an open that
+	// fails at once is the last error before Status has a generation.
+	var st Status
+	require.Eventually(t, func() bool {
+		st = s.Status()
+		return st.LastError != "" && st.Generation != 0
+	}, waitFor, time.Millisecond)
 	assert.Equal(t, "starting", st.State)
 	assert.Equal(t, uint64(1), st.Generation)
 	assert.Equal(t, -1, st.ActiveInput)

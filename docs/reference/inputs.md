@@ -45,7 +45,7 @@ An input has four more keys beside its `url`. The server refuses a key on an inp
 
 Some schemes read options from the query of the URL, the part after its `?`.
 Each such scheme has a table under the heading "Query options".
-The server reads only the keys of those tables, and ignores every other key.
+The server reads only the keys of those tables, and ignores every other key. The one exception is `udp://`, which refuses a key it does not know.
 A pull over HTTP, RTMP or RTSP also sends the query to its source, as its entry says.
 
 ### Inputs that listen
@@ -74,11 +74,34 @@ Listens on a UDP address and reads the MPEG-TS that a sender sends to it. The da
 The URL needs a port, from 1 to 65535.
 Any number of inputs may join one multicast group. An address that is not a multicast group belongs to one input.
 
+An input takes only the group it joined. Inputs on different groups may share one port, and so may other programs on the host.
+For IPv6 groups that needs Linux 4.20 or later. An older kernel mixes the groups that share a port.
+A datagram sent to the port on an address of the server itself is still read.
+
+The server refuses a URL with another query key than those of the table below, such as `fifo_size`, or with a password.
+It also refuses `source`: it does not support source-specific multicast.
+
+#### The receive buffer
+
+The server asks for a receive buffer of 16 MiB for each `udp://` input. It holds what arrives while the server is busy, and what does not fit is lost.
+Linux gives at most `net.core.rmem_max`, which is far lower by default on many systems, such as 212992 bytes. The server runs on with what it got.
+When the picture of a UDP input breaks up under load, raise the limit to 16 MiB:
+
+```sh
+sudo sysctl -w net.core.rmem_max=16777216
+```
+
+Set `net.core.rmem_max = 16777216` in the sysctl configuration of the host too, so that a restart of the host keeps it.
+An input takes the new limit when it opens again.
+
 #### Query options
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `iface` | The name of a network interface, such as `eth0`. | The interface the system chooses. | The interface on which the server joins a multicast group. The server reads it only for a multicast address. |
+
+The name of the interface may also stand before an `@` in front of the address, as some players write it. An `@` with nothing before it names none.
+The server refuses a URL that names two interfaces that differ. Responses show a name before the `@` as `xxxxx`, so prefer `iface`.
 
 ### `srt://`
 

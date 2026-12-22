@@ -95,8 +95,8 @@ A stream that nothing runs, such as a disabled one, has none of them.
 | `openstreamer_stream_unmapped_frames_total` | counter | `stream` | Frames of input tracks that are outside the stream's layout. It starts again in every generation. |
 | `openstreamer_stream_drift_breaks_total` | counter | `stream` | Breaks that the server made in the stream's timeline for clock drift. It starts again in every generation. |
 | `openstreamer_stream_input_srtp_dropped_total` | counter | `stream`, `reason` | RTP and RTCP packets of the active input's SRTP media that the server dropped. `reason` is `auth` or `replay`. |
-| `openstreamer_stream_input_bytes_total` | counter | `stream`, `input` | Media payload bytes each input of the generation delivered. `input` is the input's index, counted from 0. It starts again in every generation. |
-| `openstreamer_stream_input_frames_total` | counter | `stream`, `input` | Frames each input of the generation delivered. It starts again in every generation. |
+| `openstreamer_stream_input_bytes_total` | counter | `stream`, `input` | Media payload bytes that the inputs at each index delivered. `input` is the input's index, counted from 0. It starts again in every generation. |
+| `openstreamer_stream_input_frames_total` | counter | `stream`, `input` | Frames that the inputs at each index delivered. It starts again in every generation. |
 | `openstreamer_stream_input_packets_lost_total` | counter | `stream`, `input` | Packets the input's open reader lost: SRT packets dropped as never delivered in time, or RTP sequence-number gaps. It counts from zero for every reader. |
 | `openstreamer_stream_input_packets_received_total` | counter | `stream`, `input` | Packets the input's open reader received: unique SRT packets delivered, or RTP packets. It counts from zero for every reader. |
 | `openstreamer_stream_sessions` | gauge | `stream`, `output` | The live play sessions of the stream on one output. |
@@ -109,10 +109,12 @@ It counts from zero for every reader of an input, so it starts again at each fai
 
 `openstreamer_stream_input_bytes_total` and `openstreamer_stream_input_frames_total` have a series for each input while a generation of the stream runs.
 The rates that the stream's status shows as `bitrate_kbps` are rates of these counters, so `rate()` over them agrees within the smoothing.
+A live edit that moves an input in the list moves its status, but not these counters: the series of an index goes on from its last value, and counts what the input that is now there delivers.
 
 `openstreamer_stream_input_packets_lost_total` and `openstreamer_stream_input_packets_received_total` exist only while the input has an open connection that measures loss.
 That is an `srt://` caller, an `srt://` listener with a publisher connected, a `publish://` input whose current publisher came over SRT, or an `rtsp://` pull.
 They count from zero for every reader, so they start again at each failover, each reopen and each new publisher.
+A live edit that moves an input in the list moves its reader's counts to the new index, so leave the moment of such an edit out of a `rate()` over them.
 
 - For SRT, a lost packet is one that the receiver dropped because it never arrived in time. A packet that went missing and was retransmitted in time is not lost.
 - For an RTSP pull, a lost packet is a gap in the RTP sequence numbers.
@@ -237,7 +239,7 @@ An output has a series for every reason that lists it in this table, zero includ
 |---|---|
 | `unknown` | The stream ID names no live stream of the app. |
 | `mode` | The stream ID is empty, or it asks for a mode or a type that the server does not serve. An encrypted request for a stream without a passphrase counts here too. |
-| `caps` | The listener, the stream or the caller's address is at its limit on connections. |
+| `caps` | A [player limit](config.md#sessions.max_players_per_stream) is reached. The refusal also counts in `openstreamer_play_refused_total`, with the reason `limit`. |
 | `mss` | The caller's packet size leaves room for fewer than 4 MPEG-TS packets in one SRT packet. |
 | `secret` | The passphrase is missing or wrong. |
 | `limited` | The caller gave 5 wrong passphrases in the last 10 s, so the server refused it unchecked. |
@@ -256,7 +258,7 @@ These series always exist, except `openstreamer_tokens_minted_total` and `openst
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check, the kick hold or a playback policy refused. |
+| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check, the kick hold, a playback policy or a player limit refused. |
 | `openstreamer_sessions_revoked_total` | counter | `output`, `reason` | Play sessions that the server ended. |
 | `openstreamer_sessions_unattributed_requests_total` | counter | None | HLS and DASH segment requests that the server served without a session of their viewer. |
 | `openstreamer_sessions_untracked_total` | counter | None | HLS and DASH sessions that the server served without a record, because it already held 100000 records. |
@@ -272,6 +274,7 @@ These series always exist, except `openstreamer_tokens_minted_total` and `openst
 | `expired` | The token has expired. |
 | `held` | The viewer was kicked in the last 60 s. |
 | `policy` | The stream's playback policy refused the request by one of its rules, or the stream names a policy that does not exist. `openstreamer_policy_refused_total` says which rule. A policy's `require_token` refuses with `missing`, `invalid` or `expired` instead. |
+| `limit` | A [player limit](config.md#sessions.max_players_per_stream) is reached: `sessions.max_players_per_stream`, `sessions.max_players_per_address` or `sessions.max_players`. It is always 0 for `hls` and `dash`, which have none. The event `session.refused` says which limit. |
 
 | Reason a session was revoked | Meaning |
 |---|---|

@@ -14,7 +14,8 @@
 //
 // With a sessions.Service (HandlerWith) every request of a served stream
 // goes through its play gate, and each GET is one session, whose bytes are
-// the response's and which a kick ends.
+// the response's and which a kick ends. The service's player limits hold
+// too: a GET over one is 503 with a Retry-After.
 package httpts
 
 import (
@@ -52,7 +53,9 @@ var (
 	hdrNoStore    = []string{"no-store"}
 	hdrText       = []string{"text/plain; charset=utf-8"}
 	hdrNoSniff    = []string{"nosniff"}
+	hdrRetryAfter = []string{"10"} // seconds
 	bodyForbidden = []byte("forbidden\n")
+	bodyTooMany   = []byte("too many players\n")
 )
 
 // Handler serves /live/{stream}/stream.ts for every stream that lookup
@@ -69,7 +72,9 @@ func Handler(lookup func(stream string) (*hub.Hub, bool), queue int) http.Handle
 //
 // A stream lookup does not find is 404 before the gate is asked. A GET or
 // HEAD the gate refuses is 403 "forbidden\n" with no-store, and subscribes
-// to nothing. Each admitted GET opens a session, which counts the bytes
+// to nothing. An admitted GET over a player limit of svc is 503 "too many
+// players\n" with a Retry-After; a HEAD holds no connection and is not
+// counted. Each other admitted GET opens a session, which counts the bytes
 // written and ends with the response: "left" when the client went first,
 // else tsstream's Ended word; a kick ends the response.
 func HandlerWith(lookup func(stream string) (*hub.Hub, bool), queue int, svc *sessions.Service, log *slog.Logger) http.Handler {
@@ -123,7 +128,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			forbidden(w)
+			refuse(w, http.StatusForbidden, bodyForbidden)
 			return
 		}
 		grant = g
@@ -134,6 +139,13 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
+	seat, err := h.svc.Take(grant) // nil without a service
+	if err != nil {
+		w.Header()["Retry-After"] = hdrRetryAfter
+		refuse(w, http.StatusServiceUnavailable, bodyTooMany)
+		return
+	}
+	defer seat.Free()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	sess := h.svc.Open(grant, sessions.Detail{}, cancel) // nil without a service
@@ -169,17 +181,17 @@ func endReason(req context.Context, ended string, err error) string {
 	return ended
 }
 
-// forbidden writes the gate's refusal: 403 with the CORS headers of the
-// HLS and DASH gate's refusal, and no caching.
-func forbidden(w http.ResponseWriter) {
+// refuse writes a refusal, the gate's 403 or a player limit's 503, with the
+// CORS headers of the HLS and DASH gate's refusal, and no caching.
+func refuse(w http.ResponseWriter, status int, body []byte) {
 	h := w.Header()
 	h["Access-Control-Allow-Origin"] = hdrAnyOrigin
 	h["Access-Control-Expose-Headers"] = hdrExpose
 	h["Cache-Control"] = hdrNoStore
 	h["Content-Type"] = hdrText
 	h["X-Content-Type-Options"] = hdrNoSniff
-	w.WriteHeader(http.StatusForbidden)
-	_, _ = w.Write(bodyForbidden)
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
 }
 
 // sink adapts a response writer to tsstream.Sink; deadlines and flushes the
