@@ -26,7 +26,8 @@ const (
 const MaxInputErrors = 5
 
 // MaxInputErrorBytes is the most bytes of a recorded failure's text, after
-// Options.Scrub; a longer one is cut there, at a UTF-8 boundary, and marked.
+// Options.Scrub; a longer one is cut at a UTF-8 boundary and marked, and fits
+// with its mark.
 const MaxInputErrorBytes = 512
 
 // cutMark ends a recorded failure's text that was cut.
@@ -52,12 +53,13 @@ type InputStat struct {
 	Loss           bool
 }
 
-// bound cuts s to MaxInputErrorBytes at a UTF-8 boundary and marks the cut.
+// bound cuts s at a UTF-8 boundary so that, with the mark of the cut, it is
+// at most MaxInputErrorBytes long.
 func bound(s string) string {
 	if len(s) <= MaxInputErrorBytes {
 		return s
 	}
-	return strings.ToValidUTF8(s[:MaxInputErrorBytes], "") + cutMark
+	return strings.ToValidUTF8(s[:MaxInputErrorBytes-len(cutMark)], "") + cutMark
 }
 
 // setState sets in's state. The Run goroutine is the only writer, so it

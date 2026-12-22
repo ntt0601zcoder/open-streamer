@@ -3874,7 +3874,7 @@
           },
           "message": {
             "type": "string",
-            "description": "The error, scrubbed: it holds no URL secret, header value or host path. It is then cut to at most 512 bytes at a UTF-8 boundary, and a cut message ends with \"… (cut)\"."
+            "description": "The error, scrubbed: it holds no URL secret, header value or host path. A text over 512 bytes is then cut at a UTF-8 boundary, to at most 512 bytes with the \"… (cut)\" that ends it."
           }
         },
         "required": [

@@ -195,9 +195,9 @@ func TestInputErrorsRing(t *testing.T) {
 
 func TestInputErrorBounded(t *testing.T) {
 	const prefix = "pipeline: open: "
-	// The text is 2000 bytes; the 3-byte rune "€" takes bytes 510 to 512,
-	// so byte 511 is inside it.
-	body := strings.Repeat("a", 510-len(prefix)) + "€"
+	// The text is 2000 bytes, and the mark leaves room for 503 of them; the
+	// 3-byte rune "€" takes bytes 501 to 503, so the cut is inside it.
+	body := strings.Repeat("a", 501-len(prefix)) + "€"
 	body += strings.Repeat("b", 2000-len(prefix)-len(body))
 	require.Len(t, prefix+body, 2000)
 
@@ -223,16 +223,18 @@ func TestInputErrorBounded(t *testing.T) {
 	require.Len(t, got[0].Errors, 1)
 	msg := got[0].Errors[0].Message
 	assert.True(t, utf8.ValidString(msg), "valid UTF-8")
-	assert.LessOrEqual(t, len(msg), MaxInputErrorBytes+len("… (cut)"))
+	assert.LessOrEqual(t, len(msg), MaxInputErrorBytes, "the mark included")
 	assert.True(t, strings.HasSuffix(msg, "… (cut)"))
-	assert.Equal(t, prefix+strings.Repeat("a", 510-len(prefix))+"… (cut)", msg, "the cut rune is dropped")
+	assert.Equal(t, prefix+strings.Repeat("a", 501-len(prefix))+"… (cut)", msg, "the cut rune is dropped")
 	mu.Lock()
 	assert.Equal(t, []int{2000}, given, "Scrub sees the whole text, before the cut")
 	mu.Unlock()
 
 	exact := strings.Repeat("x", MaxInputErrorBytes)
 	assert.Equal(t, exact, bound(exact), "512 bytes are kept whole")
-	assert.Equal(t, strings.Repeat("x", MaxInputErrorBytes)+"… (cut)", bound(exact+"y"))
+	cut := bound(exact + "y")
+	assert.Equal(t, strings.Repeat("x", MaxInputErrorBytes-len("… (cut)"))+"… (cut)", cut)
+	assert.Len(t, cut, MaxInputErrorBytes)
 }
 
 // sized returns n video frames of size bytes each, a key every idxGOP.
