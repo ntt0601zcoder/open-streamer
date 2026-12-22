@@ -21,19 +21,35 @@ import (
 )
 
 // DefaultStallTimeout is Options.StallTimeout when it is zero; exported for
-// tests that bound a failover.
-const DefaultStallTimeout = 4 * time.Second
+// tests that bound a failover. It is just above the silence of a TCP source
+// whose network was down for 3 s (3.3 s at a round trip of 2 ms, 4.3 s at
+// 60 ms: its sender waits for the next retransmission), so that such a
+// source is not left for a backup. Each second more is one more second of
+// freeze at every real failure: an HLS player's three segments of 2 s hide
+// about 3 s of silence before the switch.
+const DefaultStallTimeout = 5 * time.Second
+
+// DefaultSoleStallTimeout is Options.SoleStallTimeout when both limits are
+// zero. With no input to switch to, a stall only reopens the same source: it
+// helps when the connection died without a sign, and costs a source that
+// merely paused its late frames and a new epoch. It is above the silence
+// after 6 s without a network (6.9 s and 8.6 s), and above that of a stream
+// that fails over and is read by copy:// or by a pull.
+const DefaultSoleStallTimeout = 10 * time.Second
 
 const (
 	defaultStartTimeout  = 10 * time.Second
 	defaultStallTimeout  = DefaultStallTimeout
 	defaultRetryInterval = 10 * time.Second
 	defaultFailbackHold  = 10 * time.Second
-	firstRetry           = 500 * time.Millisecond // the first retry wait, doubled up to RetryInterval
-	healthyReset         = 10 * time.Second       // reading this long without failure resets the backoff
-	liveMaxDrift         = 2 * time.Second        // Clock MaxDrift for live inputs
-	writeRun             = 64                     // the most frames the writer hands a live hub as one step
-	maxProbeBytes        = 32 << 20               // a probe drops its held frames over this, until its next key
+
+	defaultSoleStallTimeout = DefaultSoleStallTimeout
+
+	firstRetry    = 500 * time.Millisecond // the first retry wait, doubled up to RetryInterval
+	healthyReset  = 10 * time.Second       // reading this long without failure resets the backoff
+	liveMaxDrift  = 2 * time.Second        // Clock MaxDrift for live inputs
+	writeRun      = 64                     // the most frames the writer hands a live hub as one step
+	maxProbeBytes = 32 << 20               // a probe drops its held frames over this, until its next key
 	// paceSlack bounds how far from now a paced probe's frame may be due,
 	// ahead or behind, before its pace is anchored again (paceProbe).
 	paceSlack = 2 * time.Second
@@ -64,7 +80,9 @@ type Options struct {
 	// input's own Timeout replaces it for that input. Input 0's claim on the
 	// layout (Layout nil) always lasts StartTimeout.
 	// StallTimeout bounds Run's wait for the next frame, excluding its pacing
-	// sleeps (4 s); a reader's Spec().StallTimeout raises it. A frame that a
+	// sleeps (5 s), and SoleStallTimeout replaces it while the pipeline has
+	// one input (10 s, or StallTimeout when only that is set); a reader's
+	// Spec().StallTimeout raises either. A frame that a
 	// reader has received and holds (ingest.Holder) counts for both limits
 	// as one it returned: see held. Such an input that goes quiet before its
 	// first frame comes out fails one stall limit after its last held frame
@@ -73,7 +91,7 @@ type Options struct {
 	// 10 s of reading without failure. FailbackHold is how long an input above
 	// the active one must read without a stall before Run fails back to it
 	// (10 s).
-	StartTimeout, StallTimeout, RetryInterval, FailbackHold time.Duration
+	StartTimeout, StallTimeout, SoleStallTimeout, RetryInterval, FailbackHold time.Duration
 
 	Now     func() time.Time                                 // nil means time.Now; also the Clock's and, when Env.Now is nil, the readers'
 	Sleep   func(ctx context.Context, d time.Duration) error // pacing waits; nil means a timer that honours ctx
@@ -249,6 +267,9 @@ func New(h *hub.Hub, opt Options) *Pipeline {
 	opt.Sources = nil
 	opt.Inputs = urlsOf(srcs)
 	opt.StartTimeout = orDefault(opt.StartTimeout, defaultStartTimeout)
+	if opt.SoleStallTimeout <= 0 {
+		opt.SoleStallTimeout = orDefault(opt.StallTimeout, defaultSoleStallTimeout)
+	}
 	opt.StallTimeout = orDefault(opt.StallTimeout, defaultStallTimeout)
 	opt.RetryInterval = orDefault(opt.RetryInterval, defaultRetryInterval)
 	opt.FailbackHold = orDefault(opt.FailbackHold, defaultFailbackHold)
@@ -308,6 +329,20 @@ func (p *Pipeline) limit(in int) time.Duration {
 		return d
 	}
 	return p.opt.StartTimeout
+}
+
+// stallLimit is the stall limit before a reader raises it: SoleStallTimeout
+// while the pipeline has one input, else StallTimeout.
+func (p *Pipeline) stallLimit() time.Duration {
+	if len(p.srcs) == 1 {
+		return p.opt.SoleStallTimeout
+	}
+	return p.opt.StallTimeout
+}
+
+// readerStall is the stall limit of an input read by r.
+func (p *Pipeline) readerStall(r ingest.Reader) time.Duration {
+	return max(p.stallLimit(), r.Spec().StallTimeout)
 }
 
 func orDefault(d, def time.Duration) time.Duration {
@@ -660,7 +695,7 @@ func (p *Pipeline) stallOf(a *attempt) time.Duration {
 	case a.stall > 0:
 		return a.stall
 	}
-	return max(p.opt.StallTimeout, a.r.Spec().StallTimeout)
+	return p.readerStall(a.r)
 }
 
 // startErr is the error of an attempt that delivered no frame within its
@@ -890,7 +925,7 @@ func (p *Pipeline) handle(ctx context.Context, it item) error {
 		return p.fail(ctx, a, it.err)
 	case it.kind == itemOpened:
 		a.r = it.r
-		p.setReader(p.inputs[a.in], it.r, max(p.opt.StallTimeout, it.r.Spec().StallTimeout))
+		p.setReader(p.inputs[a.in], it.r, p.readerStall(it.r))
 		p.lookSooner(a, p.now())
 		p.opened(a)
 		return nil
@@ -1061,7 +1096,7 @@ func (p *Pipeline) activate(a *attempt, reason SwitchReason) {
 		p.publishPin()
 	}
 	spec := a.r.Spec()
-	p.stall = max(p.opt.StallTimeout, spec.StallTimeout)
+	p.stall = p.readerStall(a.r)
 	if p.w.c == nil {
 		p.w.c = clock.New(clock.Options{Kinds: p.layout, Now: p.opt.Now})
 	} else {
@@ -1108,7 +1143,7 @@ func (p *Pipeline) probe(ctx context.Context, a *attempt, f ingest.Frame, t int)
 	now := p.now()
 	p.setState(p.inputs[a.in], InputStandby)
 	if a.stall == 0 {
-		a.stall = max(p.opt.StallTimeout, a.r.Spec().StallTimeout)
+		a.stall = p.readerStall(a.r)
 	}
 	if a.since.IsZero() || now.Sub(a.last) > a.stall {
 		a.resetProbe()

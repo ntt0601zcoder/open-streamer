@@ -36,9 +36,9 @@ An input has four more keys beside its `url`. The server refuses a key on an inp
 
 | Key | Inputs that take it | Entry |
 |---|---|---|
-| `program` | `udp://`, `srt://`, `http://`, `https://` and a `.ts` file of a VOD mount | [`streams.inputs.program`](config.md#streams.inputs.program) |
+| `program` | `udp://`, `srt://`, `http://`, `https://`, `https+insecure://` and a `.ts` file of a VOD mount | [`streams.inputs.program`](config.md#streams.inputs.program) |
 | `pids` | The same inputs as `program` | [`streams.inputs.pids`](config.md#streams.inputs.pids) |
-| `headers` | `http://` and `https://` | [`streams.inputs.headers`](config.md#streams.inputs.headers) |
+| `headers` | `http://`, `https://` and `https+insecure://` | [`streams.inputs.headers`](config.md#streams.inputs.headers) |
 | `timeout_sec` | Every input | [`streams.inputs.timeout_sec`](config.md#streams.inputs.timeout_sec) |
 
 ### Options in the query of the URL
@@ -151,13 +151,29 @@ The server sends the query of the URL to the origin as it is written. The one ex
 ### `https://`
 
 Reads what `http://` reads, over TLS, as in `https://origin.example.net/live/cam1/index.m3u8`.
-The server checks the certificate of the origin against the system's roots, and this scheme has no form that turns the check off.
+The server checks the certificate of the origin against the system's roots.
 
 #### Query options
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `variant` | A whole number, counted from 0 in the order of the playlist. | The variant with the highest `BANDWIDTH`. | The variant to read from a multivariant playlist. A number the playlist does not have fails the input. |
+
+### `https+insecure://`
+
+Reads what `https://` reads, without checking the certificate of the origin, as in `https+insecure://camera.example.net/live/cam1/index.m3u8`.
+
+The check is off for the host and port of the URL alone. The variant playlists, audio playlists and segments of an HLS input at that host and port are read without it too.
+A redirect or a playlist that leads to another host or port is read as `https://` is, with the check.
+An input that needs an `https://` proxy fails, because the proxy's own certificate would go unchecked.
+
+> **Caution:** Without the check, the connection is still encrypted, but anyone who can get between the server and the origin can read the stream and the `headers` of the input, and replace the stream.
+
+#### Query options
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `variant` | A whole number, counted from 0 in the order of the playlist. | The variant with the highest `BANDWIDTH`. | As for `https://`. |
 
 ## RTMP
 

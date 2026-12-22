@@ -91,7 +91,18 @@ func TestPushSwitch(t *testing.T) {
 	sleepUntil(r.start.Add(2 * apiEdit))
 	edit(func(p []spec.Push) { p[1].Name, p[1].Disabled = "spare", true })
 	off("spare")
-	pollUntil(t, 5*time.Second, func() bool { return m.status(t, "backup").ActiveInput < 0 }, "backup's input goes quiet within 5 s")
+	// backup has one input, so the pipeline waits longer than this row before
+	// it calls the input failed: the frames say it is quiet.
+	backupFrames := func() float64 {
+		return m.metric(t, "openstreamer_stream_input_frames_total", "stream", "backup", "input", "0")
+	}
+	var quiet float64 // backup's frames once cam pushes no more
+	pollUntil(t, apiEdit, func() bool {
+		quiet = backupFrames()
+		time.Sleep(500 * time.Millisecond)
+		return backupFrames() == quiet
+	}, "backup's input goes quiet within 5 s")
+	require.Positive(t, quiet, "backup had cam's frames")
 	edit(func(p []spec.Push) { p[0], p[1] = p[1], p[0] })
 	require.Equal(t, "spare", m.status(t, "cam").Pushes[0].Name)
 	edit(func(p []spec.Push) { p[0], p[1] = p[1], p[0] })
@@ -100,5 +111,5 @@ func TestPushSwitch(t *testing.T) {
 	r.end(t)
 	assertUninterrupted(t, r)
 	assert.EqualValues(t, 1, r.last["pushes[0].connects"], "the other push kept its connection")
-	assert.Negative(t, m.status(t, "backup").ActiveInput, "the target that is off stayed quiet")
+	assert.InDelta(t, quiet, backupFrames(), 0, "the target that is off stayed quiet")
 }

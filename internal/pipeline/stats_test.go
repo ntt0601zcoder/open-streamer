@@ -554,10 +554,10 @@ func TestInputStandbyQuietListener(t *testing.T) {
 	assert.Equal(t, []InputState{InputActive, InputOpening}, sampleAt(time.Second))
 	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(3*time.Second))
 	// Frames moved between 3 s and 4 s: the 5 s sample saw them, so the
-	// quiet runs from 5 s; the stall limit is 4 s.
+	// quiet runs from 5 s; the stall limit is 5 s.
 	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(5*time.Second))
-	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(9*time.Second), "quiet for the stall limit, not over it")
-	assert.Equal(t, []InputState{InputActive, InputOpening}, sampleAt(9500*time.Millisecond), "the publisher left")
+	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(10*time.Second), "quiet for the stall limit, not over it")
+	assert.Equal(t, []InputState{InputActive, InputOpening}, sampleAt(10500*time.Millisecond), "the publisher left")
 	stepTo(t, set, 12500*time.Millisecond)
 	got := p.InputStats()
 	stop()
@@ -625,7 +625,7 @@ func TestInputStatePassiveStallListens(t *testing.T) {
 
 	stepTo(t, set, time.Second)
 	assert.Equal(t, []InputState{InputActive}, statesOf(p.InputStats()))
-	stepTo(t, set, 7*time.Second) // the last frame at 1.96 s, the stall limit 4 s
+	stepTo(t, set, 13*time.Second) // the last frame at 1.96 s, the stall limit 10 s
 	got := p.InputStats()
 	stop()
 	assert.Equal(t, []InputState{InputOpening}, statesOf(got), "listening again")

@@ -173,7 +173,7 @@ func TestInputSchemesDocumented(t *testing.T) {
 	want := inputSchemeEntries()
 	// The list is alive: a pull, a listener, a TLS form with its +insecure
 	// twin, the publisher, and the scheme Parse refuses.
-	for _, w := range []string{"udp://", "https://", "rtmps://", "rtmps+insecure://", "rtsps+insecure://", "publish://", inputFileEntry} {
+	for _, w := range []string{"udp://", "https://", "https+insecure://", "rtmps://", "rtmps+insecure://", "rtsps+insecure://", "publish://", inputFileEntry} {
 		if !slices.Contains(want, w) {
 			t.Errorf("ingest.Schemes() has no %s", strings.TrimSuffix(w, "://"))
 		}

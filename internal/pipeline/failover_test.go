@@ -448,7 +448,7 @@ func TestSinglePassiveStartsLate(t *testing.T) {
 
 func TestSinglePassiveAfterStall(t *testing.T) {
 	ft, ev := newFakeTime(), newEvents()
-	const pause = 6 * time.Second
+	const pause = 12 * time.Second
 	steps := append(vFrames(50, 25, 0), vFrames(50, 25, 50*vDur)...)
 	for i := 50; i < len(steps); i++ {
 		steps[i].f.Arrival = steps[i].f.Arrival.Add(pause)
@@ -471,14 +471,14 @@ func TestSinglePassiveAfterStall(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, EventActive, e.Kind)
 	<-r.blocked
-	ft.Advance(defaultStallTimeout)
+	ft.Advance(defaultSoleStallTimeout)
 	e, ok = ev.next()
 	require.True(t, ok)
 	require.Equal(t, EventFailed, e.Kind)
 	assert.ErrorIs(t, e.Err, errStalled)
 	assert.False(t, r.isClosed(), "the passive input keeps listening")
 	assert.Equal(t, -1, p.Stats().Active)
-	ft.Advance(pause - defaultStallTimeout)
+	ft.Advance(pause - defaultSoleStallTimeout)
 	close(resume)
 	require.NoError(t, <-res)
 
