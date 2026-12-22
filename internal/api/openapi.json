@@ -4638,6 +4638,10 @@
             "type": "string",
             "description": "The viewer's address, ip:port; the IP alone when the session is inferred or the address came from X-Forwarded-For."
           },
+          "country": {
+            "type": "string",
+            "description": "The country of the address when the session started, an ISO 3166-1 alpha-2 code. Absent without sessions.geoip_db, and for an address it does not know."
+          },
           "secure": {
             "type": "boolean",
             "description": "HTTPS, RTMPS, RTSPS, or SRT with a passphrase."
