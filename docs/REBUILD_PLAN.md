@@ -2657,7 +2657,7 @@ Out of M6.4:
 
 | Item | Where |
 |---|---|
-| GeoIP (a country per session), which v1 did with MaxMind | Backlog; not built (the plan's open question 1) |
+| GeoIP (a country per session), which v1 did with MaxMind | Done in v2.0.1 (`sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`) |
 | `Forwarded` (RFC 7239) and the PROXY protocol | Backlog (R-SE19) |
 | Minting a `publish` token, or a token of a name the config lacks, over the API | `openstreamer sign-token`; done in M6.5 (R-TP16: editors mint publish tokens; a play token for a runtime stream or a name a prefix can make) |
 | v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Backlog (the plan's open question 2) |
@@ -4181,9 +4181,8 @@ Items accepted for later, not yet placed in a milestone:
 
 - **M6.4's backlog** (the plan's "Out of M6.4", and the costs its rulings
   and reviews accept):
-  - GeoIP, a country per session (v1 read a MaxMind file): a reader of our
-    own for the MMDB format, a few hundred lines under `pkg/`, rather
-    than a new module.
+  - GeoIP, a country per session (v1 read a MaxMind file). Done in v2.0.1:
+    `sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`.
   - v1's playback policies: allow and deny lists by IP, country,
     User-Agent and Referer domain, named and shared by streams; they fit
     the same `Authorize` as a `sessions.policies` section.
@@ -4200,11 +4199,12 @@ Items accepted for later, not yet placed in a milestone:
     and one count of `openstreamer_play_refused_total`.
   - A counter for a playlist the rewrite refuses with 500: today the log
     line, at most once every 10 s, and the 500s show it (Task 14).
-  - **HTTP-TS has no connection cap.** The media listener and `httpts`
+  - **HTTP-TS has no connection cap.** Done in v2.0.1: the limits of
+    `sessions` (`max_players` and the two beside it) hold for it when their
+    key is set, and only then. Without one, the media listener and `httpts`
     accept as many `stream.ts` requests as the host does, so neither the
     HTTP-TS sessions nor their events (which the inferred sessions' rate
-    limit does not cover) are bounded by a listener cap, as the RTMP, RTSP
-    and SRT ones are.
+    limit does not cover) are bounded, as the RTMP, RTSP and SRT ones are.
   - A cache of verified tokens, or a pooled keyed HMAC, per secret
     generation, if a slower host misses R-SE16's 5 µs budget for a
     protected request (Tasks 1 and 6 measured 3.2 to 4.6 µs on a loaded

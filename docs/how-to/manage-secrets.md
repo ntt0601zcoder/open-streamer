@@ -138,6 +138,7 @@ A mask stands only for the secret it was shown for:
 |---|---|
 | A URL of a stream | The rest of the URL is the same, in the same stream. |
 | The URL of a push target | The rest of the URL is the same, in the same stream. A target that is `disabled` keeps its key too. |
+| A URL in a `title`, a `description` or a tag | The rest of the text is the same, in the same stream. |
 | A header value of an input | The input's URL is the same. |
 | A webhook target's `secret` | The target keeps its name, and its URL keeps its scheme, host and port. |
 | A header value of a webhook target | The target's URL is the same text. |
@@ -157,7 +158,7 @@ Two push targets with the same host and app are shown alike when their keys star
 
 So give such targets a `name`, and make each of these edits in a write of its own:
 
-- Rename a target, or move it in the list. When one write does both, the new names go to the keys in their stored order, which may be the wrong keys.
+- Rename a target, or move or remove one. When one write renames and moves, the new names go to the keys in their stored order, which may be the wrong keys. An entry given the name of a target that the same write removes takes the key of that target.
 - Move targets, or switch one on and another off.
 - Swap two names in three writes: a name that is not used yet for the first, then the first's old name for the second, then the second's old name for the first. In one write, the server takes it for a new order of the list, so each name stays with its key, or refuses it when one of the two is off.
 

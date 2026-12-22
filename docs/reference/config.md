@@ -1240,6 +1240,7 @@ Which renditions of the stream's ladder are recorded. It needs `retention_hours`
 
 The audio is always recorded. On a stream without a ladder the key does nothing.
 A change starts at the next segment, and shows in the recording as a discontinuity. What is recorded stays as it is.
+A viewer of a rendition that the change drops sees gaps from there on, then a 404, and must open the address again.
 [Choose the renditions to record](../how-to/record-and-play-back.md#choose-the-renditions-to-record) gives the disk that each choice uses.
 
 - **Type:** string, or list of strings
