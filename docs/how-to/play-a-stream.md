@@ -155,7 +155,7 @@ curl -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status
 
 - The name in the address is not the name of a stream that runs. Read the `state` in the status of the stream.
 - The output of the address is off. Turn it on in the stream's `outputs`.
-- The stream started a moment ago. A playlist answers 404 until its first segment is ready, a few seconds after the stream starts.
+- The stream started a moment ago. A playlist answers 404 until its first segment is ready, a few seconds after the stream starts, or longer with a long `live.segment_sec`.
 
 **The player gets 403 over HTTP or RTSP, or is rejected over SRT.** The stream has `play_auth`, and the address holds no valid token. An RTMP player is told that the stream does not exist in that case.
 

@@ -59,6 +59,10 @@
 // with no keyframe at K keeps its frames past K in the closing segment
 // (and is left out of the next). Audio is not affected.
 //
+// SetTarget changes Target and MaxDuration between two deliveries. The open
+// segment ends at the first anchor keyframe at least the new Target past its
+// start, and never waits less for one than it would have.
+//
 // The Segmenter starts no goroutines and is not safe for concurrent use.
 package segment
 
@@ -151,8 +155,9 @@ func (a *trackAcc) end() int64 {
 type open struct {
 	seg    Segment
 	anchor int
-	lost   bool // opened after Lost > 0: early non-anchor frames are dropped
-	disc   bool // s.disc when it opened, restored if the segment is carried
+	maxDur int64 // MaxDuration as the segment has it: SetTarget never lowers it
+	lost   bool  // opened after Lost > 0: early non-anchor frames are dropped
+	disc   bool  // s.disc when it opened, restored if the segment is carried
 	// leading marks an audio-anchored segment that opened before any segment
 	// of its epoch closed: a video anchor supersedes it instead of cutting it.
 	leading bool
@@ -211,14 +216,33 @@ func New(opt Options) *Segmenter {
 	if t <= 0 {
 		t = defaultTarget
 	}
-	m := opt.MaxDuration
+	return &Segmenter{
+		target: t, maxDur: maxDuration(t, opt.MaxDuration), anchor: -1, align: opt.AlignVideo, lost: opt.Join,
+		reached: map[int]int64{}, audio: map[int]bool{}, timedOut: map[int]bool{},
+	}
+}
+
+// maxDuration returns Options.MaxDuration m under target t, its default
+// filled in.
+func maxDuration(t, m int64) int64 {
 	if m <= 0 {
 		m = 5 * t
 	}
-	return &Segmenter{
-		target: t, maxDur: max(m, t), anchor: -1, align: opt.AlignVideo, lost: opt.Join,
-		reached: map[int]int64{}, audio: map[int]bool{}, timedOut: map[int]bool{},
+	return max(m, t)
+}
+
+// SetTarget replaces Options.Target and Options.MaxDuration, 0 meaning what
+// it means there; see the package doc for the open segment. It returns the
+// Seq of the first segment that opens after it.
+func (s *Segmenter) SetTarget(target, maxDur int64) (next uint64) {
+	if target <= 0 {
+		target = defaultTarget
 	}
+	s.target, s.maxDur = target, maxDuration(target, maxDur)
+	if s.cur != nil {
+		s.cur.maxDur = max(s.cur.maxDur, s.maxDur)
+	}
+	return s.seq
 }
 
 // Dropped returns the number of frames discarded: those that arrived before
@@ -307,7 +331,7 @@ func (s *Segmenter) Push(d hub.Delivery) []Segment {
 	case s.cur == nil && !opens && s.carry != nil && !isAnchor:
 		s.carry = append(s.carry, f)
 		s.trimCarry()
-	case s.cur != nil && !opens && f.PTS >= s.cur.seg.Start+s.maxDur:
+	case s.cur != nil && !opens && f.PTS >= s.cur.seg.Start+s.cur.maxDur:
 		s.cut(f.PTS, f.PTS-s.cur.seg.Start)
 		s.openAt(f)
 		s.cur.seg.Forced = true
@@ -541,6 +565,7 @@ func (s *Segmenter) openAt(f media.Frame) {
 			Start:         f.PTS,
 		},
 		anchor:  f.Track,
+		maxDur:  s.maxDur,
 		lost:    s.lost,
 		disc:    s.disc,
 		leading: !s.anchorVideo && !s.closed,

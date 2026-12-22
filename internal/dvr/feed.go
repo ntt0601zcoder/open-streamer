@@ -20,7 +20,7 @@ import (
 
 // Session describes the packager a feed is attached to.
 type Session struct {
-	Target int64 // segment target, 90 kHz ticks
+	Target int64 // segment target, 90 kHz ticks; Feed.SetTarget changes it
 	ABR    bool
 	// EncodedKeys is the packager's live.Options.EncodedKeys: every video
 	// key starts a closed GOP. Each video track records it (trackRec.IDR).
@@ -33,6 +33,7 @@ type Feed struct {
 	sess Session
 
 	// Guarded by rec.mu.
+	target   int64 // the segment target in force (SetTarget)
 	closed   bool
 	reason   string
 	recorded bool   // the writer wrote a segment of this session
@@ -51,13 +52,24 @@ var _ live.Sink = (*Feed)(nil)
 // begin starts a session under l, which becomes the recording's limits (setLimits). It never waits and does no I/O.
 // The Feed is a live.Sink.
 func (rec *recording) begin(s Session, l Limits) *Feed {
-	f := &Feed{rec: rec, sess: s}
+	f := &Feed{rec: rec, sess: s, target: s.Target}
 	rec.mu.Lock()
 	rec.attached++
 	rec.target = s.Target
 	rec.mu.Unlock()
 	rec.setLimits(l)
 	return f
+}
+
+// SetTarget changes the session's segment target, as the packager's changed:
+// each segment records the one it came under. It never waits. A closed Feed
+// ignores it.
+func (f *Feed) SetTarget(target int64) {
+	f.rec.mu.Lock()
+	defer f.rec.mu.Unlock()
+	if !f.closed {
+		f.target, f.rec.target = target, target
+	}
 }
 
 // qItem is what the queue holds: a segment of a feed. It holds the parts and the epoch's inits a segment records,
@@ -71,6 +83,7 @@ type qItem struct {
 type qSeg struct {
 	disc      bool
 	forced    bool
+	target    int64 // the feed's when it was queued
 	start     int64
 	dur       int64
 	end       int64
@@ -114,7 +127,7 @@ func (f *Feed) Segment(seg live.SegmentInfo, ep live.EpochInfo) {
 		rec.dropped.Queue++
 		f.drops++
 	default:
-		q.gen, q.queueDrop = f.drops, rec.dropped.Queue
+		q.gen, q.queueDrop, q.target = f.drops, rec.dropped.Queue, f.target
 		rec.queue = append(rec.queue, qItem{feed: f, seg: q})
 		rec.qSegs++
 		rec.qBytes += q.bytes
@@ -463,6 +476,9 @@ func (w *writer) segment(f *Feed, q *qSeg) {
 		Seq: w.cnt.Seq, Period: p.ID, Forced: q.forced, Start: q.start, Dur: q.dur, End: q.end, DSeq: w.cnt.DSeq,
 		Disc: q.disc || dropped || (newPeriod && w.cnt.Seq > 0), // a session's first segment is a new period
 	}
+	if q.target != p.Target {
+		s.Target = q.target
+	}
 	from, to := wallUS(p, q.start), wallUS(p, q.end)
 	if err := w.ensureChunk(from); err != nil {
 		w.dropWrite(f, q, err)
@@ -523,7 +539,7 @@ func (w *writer) period(f *Feed, q *qSeg, newSession bool) *sessPeriod {
 		return sp
 	}
 	if !ok {
-		sp = &sessPeriod{p: periodRec{ID: w.cnt.Period, Session: f.id, Target: f.sess.Target, ABR: f.sess.ABR}}
+		sp = &sessPeriod{p: periodRec{ID: w.cnt.Period, Session: f.id, Target: q.target, ABR: f.sess.ABR}}
 		w.cnt.Period++
 		w.dirty = true
 		f.epochs[q.epoch] = sp
