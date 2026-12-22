@@ -134,8 +134,11 @@ func ipOf(a netip.AddrPort) string {
 // policyVerdict re-judges the connection session x by code, its stream's
 // playback policy now, when code or the set's generation changed since x
 // was last judged, and on every sweep once gen, the generation of the
-// server's secret in force, is not the one x's server token verified under
-// (the server's secret changes without the policies). It returns
+// server's secret that the sweep read, is past the one x's server token
+// verified under (the server's secret changes without the policies). A
+// generation only grows, so a set older than the one x was judged by is
+// one the sweep read before x was admitted: x is left to the next sweep.
+// It returns
 //   - RevokePolicy when the IP and country rules refuse x's IP, or when the
 //     policy requires a token and x holds none;
 //   - Auth when the policy requires a token and x's, a server's or a
@@ -148,8 +151,11 @@ func ipOf(a netip.AddrPort) string {
 // caller holds sweepMu, which guards x.pol and x.polGen.
 func policyVerdict(x *Session, code string, set *policy.Set, gen uint64) string {
 	polGen := set.Gen()
+	if polGen < x.polGen {
+		return ""
+	}
 	changed := code != x.pol || polGen != x.polGen
-	if !changed && (!x.authed || x.gen == gen) {
+	if !changed && (!x.authed || x.gen >= gen) {
 		return ""
 	}
 	x.pol, x.polGen = code, polGen
@@ -160,7 +166,7 @@ func policyVerdict(x *Session, code string, set *policy.Set, gen uint64) string 
 		return RevokePolicy
 	}
 	tag := set.SecretTag(code)
-	valid := (x.authed && x.gen == gen) || (x.polTok && tag == x.polSecret)
+	valid := (x.authed && x.gen >= gen) || (x.polTok && tag == x.polSecret)
 	switch {
 	case valid:
 		return ""
