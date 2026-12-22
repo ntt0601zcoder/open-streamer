@@ -3317,7 +3317,7 @@
           },
           "preset": {
             "type": "string",
-            "description": "The encoder's preset; empty means its default. x264 and x265: ultrafast, superfast, veryfast (the default), faster, fast, medium, slow, slower or veryslow; svtav1: 0 to 13 (default 10); nvenc: p1 to p7 (default p4)."
+            "description": "The encoder's preset; empty means its default. x264 and x265: ultrafast, superfast, veryfast (the default), faster, fast, medium, slow, slower, veryslow or placebo; svtav1: 0 to 13 (default 10); nvenc: p1 to p7 (default p4)."
           },
           "encoder": {
             "type": "string",
