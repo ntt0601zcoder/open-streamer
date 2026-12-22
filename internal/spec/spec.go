@@ -328,11 +328,11 @@ func inHeaders(err error) bool {
 // of it (R-T8), and one that says a value is stored. Every input header's
 // value is the mask too; the names are shown (R-D10). The title, the
 // description and the tags are as they are, but for the secret of a URL
-// written in one.
+// written in one, and a URL that cannot be read (redact.Text).
 func (s Stream) Redacted() Stream {
 	c := s.clone()
 	c.Title, c.Tags = s.Labels()
-	c.Description = redact.Value(s.Description, false)
+	c.Description = redact.Text(s.Description)
 	for i := range c.Inputs {
 		c.Inputs[i].URL = redactedURL(c.Inputs[i].URL)
 		for name := range c.Inputs[i].Headers {

@@ -3014,7 +3014,7 @@
           },
           "title": {
             "type": "string",
-            "description": "The stream's title, for people: at most 128 characters of any script, none a control character. Kept as written; the name stays the identifier. The stream's own: no template gives one. The secret of a URL written in it shows xxxxx, and the text sent back as shown keeps the stored one.",
+            "description": "The stream's title, for people: at most 128 characters of any script, none a control character. Kept as written; the name stays the identifier. The stream's own: no template gives one. The secret of a URL written in it shows xxxxx, and so does the whole of a URL the server cannot read, and the text sent back as shown keeps the stored one.",
             "maxLength": 128
           },
           "description": {

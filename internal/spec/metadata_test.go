@@ -225,9 +225,31 @@ func TestMetadataShown(t *testing.T) {
 	_, err = r.Unmask(&s)
 	assert.Equal(t, UnmaskError{MaskRefusal("title"), MaskRefusal("description"), MaskRefusal("tags[3]")}, err)
 
+	// A URL that cannot be read hides itself and leaves the text.
+	s.Title = "Giảm 50%: https://shop.example/sale-50%off"
+	s.Description = "phòng 1\nPromo page: http://10.0.0.5:80:80/\nhết"
+	s.Tags = []string{"http://x/%", "a"}
+	r = s.Redacted()
+	assert.Equal(t, "Giảm 50%: xxxxx", r.Title)
+	assert.Equal(t, "phòng 1\nPromo page: xxxxx\nhết", r.Description)
+	assert.Equal(t, []string{"xxxxx", "a"}, r.Tags)
+	title, tags = s.Labels()
+	assert.Equal(t, r.Title, title)
+	assert.Equal(t, r.Tags, tags)
+	r.Tags[1] = "b"
+	back, err = r.Unmask(&s)
+	require.NoError(t, err)
+	assert.Equal(t, s.Title, back.Title)
+	assert.Equal(t, s.Description, back.Description)
+	assert.Equal(t, []string{"http://x/%", "b"}, back.Tags)
+	r.Title, r.Description = "Giảm 40%: xxxxx", "hết (xxxxx)"
+	_, err = r.Unmask(&s)
+	assert.Equal(t, UnmaskError{MaskRefusal("title"), MaskRefusal("description")}, err)
+
 	// Where nothing stored is hidden, a mask is only text.
 	r.Name = "other"
 	r.Inputs, r.Outputs = nil, nil
+	r.Title = "Cam rtsp://ops:xxxxx@cam.example/1"
 	for _, stored := range []*Stream{nil, {Name: "other", Title: "x"}} {
 		back, err = r.Unmask(stored)
 		require.NoError(t, err)

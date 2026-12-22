@@ -745,6 +745,7 @@ It has at most 128 characters, none of them a control character, and is kept as 
 Quote a title that looks like a number, or that holds a character of YAML's own such as `#` or `: `.
 
 A response hides the secret of a URL written in the title, as it does in `streams.inputs.url`. The text sent back as it was shown keeps the stored one.
+A URL that the server cannot read, such as one with a `%` that starts no escape or a port that is no number, is shown as `xxxxx` whole, and so is what follows it on its line where that may belong to a secret of the URL. The rest of the text is shown.
 
 A title is the stream's own: no template gives one, and a runtime stream has none.
 

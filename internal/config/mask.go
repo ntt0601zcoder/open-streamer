@@ -62,9 +62,10 @@ func ETag(text []byte) string {
 // keys and values, each URL-shaped token whose redact.URL form carries a
 // mask is replaced by that form, a value that starts with a URL is also
 // judged whole (maskValue), and a scalar holding a token redact.URL cannot
-// parse becomes redact.Mask whole; every non-empty scalar under a key of
-// secretKeys (srt_passphrase, a webhook's secret, sessions.token_secret, a
-// user's password hash), in any case and anywhere, becomes redact.Mask, and
+// parse becomes redact.Mask whole, but for a stream's title, description and
+// tags, which keep the text around such a token (redact.Text); every
+// non-empty scalar under a key of secretKeys (srt_passphrase, a webhook's
+// secret, sessions.token_secret, a user's password hash), in any case and anywhere, becomes redact.Mask, and
 // so does every !!binary scalar; under a headers key, in any case, every
 // value becomes redact.Mask and the names of its mapping are shown (R-D10),
 // but for server.api.cors.headers, a list of names (corsHeaderNames); in
@@ -96,7 +97,7 @@ func Mask(text []byte) ([]byte, error) {
 		return nil, &SyntaxError{Err: err}
 	}
 	seen := newScan()
-	m := masker{scan: seen, names: corsHeaderNames(root)}
+	m := masker{scan: seen, names: corsHeaderNames(root), texts: textNodes(root)}
 	m.node(root)
 	if !m.changed() {
 		if seen.rawClean(text, root) {
@@ -131,7 +132,7 @@ func (s *scan) shown(out []byte, want *yaml.Node) bool {
 	if err != nil || (want != nil && !sameTree(root, want)) {
 		return false
 	}
-	m := masker{scan: s, names: corsHeaderNames(root)}
+	m := masker{scan: s, names: corsHeaderNames(root), texts: textNodes(root)}
 	m.node(root)
 	return !m.changed() && s.rawClean(out, root)
 }
@@ -336,6 +337,8 @@ type masker struct {
 	// names is the value of server.api.cors.headers (corsHeaderNames), or
 	// nil: a list of header names, not of values, walked as every list is.
 	names *yaml.Node
+	// texts are the streams' texts for people (textNodes).
+	texts map[*yaml.Node]bool
 }
 
 func (m *masker) changed() bool {
@@ -362,6 +365,10 @@ func (m *masker) node(n *yaml.Node) {
 			if n.Value != "" {
 				m.hide(n)
 			}
+			return
+		}
+		if m.texts[n] {
+			m.set(n, redact.Text(n.Value))
 			return
 		}
 		m.set(n, maskScalar(n.Value, n == m.url))
@@ -422,6 +429,26 @@ func corsHeaderNames(root *yaml.Node) *yaml.Node {
 		}
 	}
 	return h
+}
+
+// textNodes are the title, description and tags scalars of the document's
+// streams and templates, the ones resolve gives spec.KeepTexts: they are
+// shown by redact.Text, as the stream API shows them.
+func textNodes(root *yaml.Node) map[*yaml.Node]bool {
+	out := make(map[*yaml.Node]bool)
+	for _, seq := range []*yaml.Node{streamsNode(root), templatesNode(root)} {
+		if seq == nil {
+			continue
+		}
+		for _, e := range seq.Content {
+			var s secrets
+			s.addTexts(e)
+			for _, n := range slices.Concat(s.title, s.description, s.tags) {
+				out[n] = true
+			}
+		}
+	}
+	return out
 }
 
 // binaryTag is the tag of a scalar written in base64.
@@ -2296,11 +2323,7 @@ type secrets struct {
 
 // add adds the stream entry e's places.
 func (s *secrets) add(e *yaml.Node) {
-	s.title = appendText(s.title, child(e, "title"))
-	s.description = appendText(s.description, child(e, "description"))
-	if tags := child(e, "tags"); tags != nil && tags.Kind == yaml.SequenceNode {
-		s.tags = appendText(s.tags, tags.Content...)
-	}
+	s.addTexts(e)
 	s.inputs = append(s.inputs, items(child(e, "inputs"), true)...)
 	outputs := child(e, "outputs")
 	s.pushes = append(s.pushes, items(child(outputs, "push"), false)...)
@@ -2313,6 +2336,15 @@ func (s *secrets) add(e *yaml.Node) {
 		if v := scalarText(p); v != "" && len(s.passphrases) < 2 && !slices.Contains(s.passphrases, v) {
 			s.passphrases = append(s.passphrases, v)
 		}
+	}
+}
+
+// addTexts adds the title, the description and the tags of e.
+func (s *secrets) addTexts(e *yaml.Node) {
+	s.title = appendText(s.title, child(e, "title"))
+	s.description = appendText(s.description, child(e, "description"))
+	if tags := child(e, "tags"); tags != nil && tags.Kind == yaml.SequenceNode {
+		s.tags = appendText(s.tags, tags.Content...)
 	}
 }
 
