@@ -48,6 +48,8 @@ var parseRows = []struct {
 }{
 	{"udp://@:5000", Spec{Live: true, Passive: true}},
 	{"udp://239.1.1.1:5000?iface=eth0", Spec{Live: true, Passive: true}},
+	{"udp://eth0@239.1.1.1:5000", Spec{Live: true, Passive: true}},
+	{"udp://eth0@239.1.1.1:5000?iface=eth0", Spec{Live: true, Passive: true}},
 	{"srt://host:9000?mode=caller&streamid=a&" + kPass + "=" + vSecret + "&latency=120", Spec{Live: true}},
 	{"srt://host:9000", Spec{Live: true}},
 	{"srt://:9000?mode=listener&streamid=a", Spec{Live: true, Passive: true}},
@@ -61,7 +63,7 @@ var parseRows = []struct {
 // parseBad are URLs Parse refuses; TestParseInput runs them too.
 var parseBad = []string{
 	"", "ftp://x", "file://", "file://host/a.ts", "file:///a.ts?loop=maybe", "file:///a.ts?pace=x",
-	"udp://@", "udp://@:x", "srt://:9000", "srt://host", "srt://host:9000?mode=rendezvous",
+	"udp://@", "udp://@:x", "udp://239.1.1.1:5000?fifo_size=1", "udp://eth0@239.1.1.1:5000?iface=eth1", "srt://:9000", "srt://host", "srt://host:9000?mode=rendezvous",
 	"srt://:9000?mode=caller", "http://", "copy://", "copy://?x=1", "://x", "http://[::1",
 }
 

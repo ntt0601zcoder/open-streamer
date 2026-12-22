@@ -198,8 +198,9 @@ type parsed struct {
 	vod      string        // a VOD input's mount name; "" for any other input
 	box      vod.Container // a VOD input's container
 	spec     Spec
-	loop     bool  // file inputs
-	in       Input // set by OpenInput; the zero Input but for URL when Open was called
+	loop     bool   // file inputs
+	iface    string // a UDP input's network interface; "" for the system's choice
+	in       Input  // set by OpenInput; the zero Input but for URL when Open was called
 }
 
 // tlsDial translates a pull URL for its library, pkg/rtmp or pkg/rtsp, which
@@ -313,6 +314,9 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 		p.spec = Spec{Pace: pace}
 	case schemeUDP:
 		if err := checkPort(u.Port()); err != nil {
+			return fail("%v", err)
+		}
+		if p.iface, err = parseUDP(u); err != nil {
 			return fail("%v", err)
 		}
 		p.spec = Spec{Live: true, Passive: true}
@@ -475,15 +479,17 @@ func queryBool(q url.Values, key string, def bool) (bool, error) {
 }
 
 // Listens reports whether rawURL is an input that listens: rtmp(s) mode=listen, srt mode=listener, udp. For config
-// (R-TP5). publish:// is passive but listens on no address of its own: it is false, as is any URL that does not parse.
+// (R-TP5). publish:// is passive but listens on no address of its own: it is false, as is any URL that does not parse,
+// but for a udp:// one, which listens whatever else is wrong with it.
 func Listens(rawURL string) bool {
+	if scheme, _, ok := strings.Cut(rawURL, "://"); ok && strings.EqualFold(scheme, schemeUDP) {
+		return true
+	}
 	p, err := parse(rawURL)
 	if err != nil || p.vod != "" {
 		return false
 	}
 	switch p.scheme {
-	case schemeUDP:
-		return true
 	case schemeSRT, schemeRTMP, schemeRTMPS:
 		return p.spec.Passive
 	}
