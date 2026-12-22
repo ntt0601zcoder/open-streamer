@@ -95,8 +95,8 @@ A stream that nothing runs, such as a disabled one, has none of them.
 | `openstreamer_stream_unmapped_frames_total` | counter | `stream` | Frames of input tracks that are outside the stream's layout. It starts again in every generation. |
 | `openstreamer_stream_drift_breaks_total` | counter | `stream` | Breaks that the server made in the stream's timeline for clock drift. It starts again in every generation. |
 | `openstreamer_stream_input_srtp_dropped_total` | counter | `stream`, `reason` | RTP and RTCP packets of the active input's SRTP media that the server dropped. `reason` is `auth` or `replay`. |
-| `openstreamer_stream_input_bytes_total` | counter | `stream`, `input` | Media payload bytes each input of the generation delivered. `input` is the input's index, counted from 0. It starts again in every generation. |
-| `openstreamer_stream_input_frames_total` | counter | `stream`, `input` | Frames each input of the generation delivered. It starts again in every generation. |
+| `openstreamer_stream_input_bytes_total` | counter | `stream`, `input` | Media payload bytes that the inputs at each index delivered. `input` is the input's index, counted from 0. It starts again in every generation. |
+| `openstreamer_stream_input_frames_total` | counter | `stream`, `input` | Frames that the inputs at each index delivered. It starts again in every generation. |
 | `openstreamer_stream_input_packets_lost_total` | counter | `stream`, `input` | Packets the input's open reader lost: SRT packets dropped as never delivered in time, or RTP sequence-number gaps. It counts from zero for every reader. |
 | `openstreamer_stream_input_packets_received_total` | counter | `stream`, `input` | Packets the input's open reader received: unique SRT packets delivered, or RTP packets. It counts from zero for every reader. |
 | `openstreamer_stream_sessions` | gauge | `stream`, `output` | The live play sessions of the stream on one output. |
@@ -109,10 +109,12 @@ It counts from zero for every reader of an input, so it starts again at each fai
 
 `openstreamer_stream_input_bytes_total` and `openstreamer_stream_input_frames_total` have a series for each input while a generation of the stream runs.
 The rates that the stream's status shows as `bitrate_kbps` are rates of these counters, so `rate()` over them agrees within the smoothing.
+A live edit that moves an input in the list moves its status, but not these counters: the series of an index goes on from its last value, and counts what the input that is now there delivers.
 
 `openstreamer_stream_input_packets_lost_total` and `openstreamer_stream_input_packets_received_total` exist only while the input has an open connection that measures loss.
 That is an `srt://` caller, an `srt://` listener with a publisher connected, a `publish://` input whose current publisher came over SRT, or an `rtsp://` pull.
 They count from zero for every reader, so they start again at each failover, each reopen and each new publisher.
+A live edit that moves an input in the list moves its reader's counts to the new index, so leave the moment of such an edit out of a `rate()` over them.
 
 - For SRT, a lost packet is one that the receiver dropped because it never arrived in time. A packet that went missing and was retransmitted in time is not lost.
 - For an RTSP pull, a lost packet is a gap in the RTP sequence numbers.

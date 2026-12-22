@@ -319,6 +319,55 @@ func TestInputStatsFollowSetSources(t *testing.T) {
 	assert.Empty(t, got[1].Errors)
 }
 
+// indexed returns each index's IndexBytes and IndexFrames.
+func indexed(ss []InputStat) [][2]uint64 {
+	out := make([][2]uint64, len(ss))
+	for i, s := range ss {
+		out[i] = [2]uint64{s.IndexBytes, s.IndexFrames}
+	}
+	return out
+}
+
+// The totals of an index are those of whichever input is there: an edit that
+// moves an input neither lowers nor raises them, and only what an input
+// delivers at the index adds to them.
+func TestInputIndexTotalsAcrossEdits(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	a := newFakeReader(videoOnly, ingest.Spec{}, sized(30, 100), false)
+	c := newFakeReader(videoOnly, ingest.Spec{}, sized(8, 10), false)
+	// a delivers 20 frames, then the other 10 once gateA is closed; c its 8
+	// once gateC is.
+	gateA, gateC := make(chan struct{}), make(chan struct{})
+	a.gates = map[int]chan struct{}{20: gateA}
+	c.gates = map[int]chan struct{}{0: gateC}
+	m := byURL{"fake://a": one(a), "passive://b": hangInput(), "passive://c": one(c)}
+	opt := multiOptions(ft, m, ev, "fake://a", "passive://b")
+	opt.Layout = videoOnly
+	opt.Parse = passiveParse
+	p := New(hub.New(hub.Options{}), opt)
+	startRun(t, p)
+	statsWhen(t, p, func(ss []InputStat) bool { return ss[0].Frames == 20 })
+	assert.Equal(t, [][2]uint64{{2000, 20}, {0, 0}}, indexed(p.InputStats()))
+
+	// c in front: a moves to index 1, with its own totals.
+	require.NoError(t, p.SetInputs(timeout(t), []string{"passive://c", "fake://a", "passive://b"}))
+	got := p.InputStats()
+	assert.Equal(t, [][2]uint64{{2000, 20}, {0, 0}, {0, 0}}, indexed(got), "no index jumps")
+	assert.Equal(t, uint64(2000), got[1].Bytes, "the input keeps its own totals")
+	close(gateA)
+	statsWhen(t, p, func(ss []InputStat) bool { return ss[1].Frames == 30 })
+	assert.Equal(t, [][2]uint64{{2000, 20}, {1000, 10}, {0, 0}}, indexed(p.InputStats()), "a adds to index 1")
+	close(gateC)
+	statsWhen(t, p, func(ss []InputStat) bool { return ss[0].Frames == 8 })
+	assert.Equal(t, [][2]uint64{{2080, 28}, {1000, 10}, {0, 0}}, indexed(p.InputStats()), "c adds to index 0")
+
+	// One input left, then a second again: index 1 goes on where it was.
+	require.NoError(t, p.SetInputs(timeout(t), []string{"fake://a"}))
+	assert.Equal(t, [][2]uint64{{2080, 28}}, indexed(p.InputStats()))
+	require.NoError(t, p.SetInputs(timeout(t), []string{"fake://a", "passive://b"}))
+	assert.Equal(t, [][2]uint64{{2080, 28}, {1000, 10}}, indexed(p.InputStats()))
+}
+
 // lossReader is a fake reader that measures loss, behind mu; each Loss
 // call signals entered (when set) before it takes mu.
 type lossReader struct {

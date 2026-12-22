@@ -173,10 +173,10 @@ type Pipeline struct {
 	owed  atomic.Int64   // the items attempts owe Run
 	moved bool           // Run goroutine only: Run took a step since it last answered on idle
 
-	// mu guards st, cur, probePeak, sampled, sampledAt, pinned, the writes of
-	// inputs and each input's state, errs, rd and seeded (stats.go) and, for
-	// Inputs and Sources, opt.Inputs and srcs. It is a leaf: nothing that
-	// takes another lock is called under it.
+	// mu guards st, cur, probePeak, sampled, sampledAt, pinned, bases, the
+	// writes of inputs and each input's state, errs, rd and seeded (stats.go)
+	// and, for Inputs and Sources, opt.Inputs and srcs. It is a leaf: nothing
+	// that takes another lock is called under it.
 	mu        sync.Mutex
 	srcs      []ingest.Input // the inputs in force; opt.Inputs holds their URLs; written by the Run goroutine only
 	st        Stats          // Input unset
@@ -185,6 +185,7 @@ type Pipeline struct {
 	sampled   bool      // Sample ran
 	sampledAt time.Time // the last Sample's time
 	pinned    int       // pin, for Pinned
+	bases     []totals  // by index: indexTotalsLocked less the totals of the input there
 }
 
 // input is the retry state of one input of Sources(), and its statistics.
