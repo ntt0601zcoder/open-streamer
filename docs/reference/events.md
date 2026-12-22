@@ -283,7 +283,7 @@ It goes to the named target alone, whatever the filters of that target, and not 
 
 - Per-frame facts, such as losses, drops and timestamp breaks. The [metrics](metrics.md) count them.
 - The end of an input, and its reopening.
-- A play request or a publish that the server refuses.
+- A publish that the server refuses. A refused play request is one, `session.refused`, for a target that asks for it.
 - A segment that a recording writes, and a chunk that it deletes.
 
 ## Event filters
@@ -487,4 +487,4 @@ The server uses its own names only. It keeps no v1 name as an alias.
 | `hook.created`, `hook.updated`, `hook.deleted` | Dropped: targets are config, and `config.applied` covers their edits. |
 | `stream.runtime_created`, `stream.runtime_expired` | Renamed `stream.created` and `stream.deleted`, with `runtime` set to `true`. The expiry has the reason `idle`. |
 | `template.created`, `template.updated`, `template.deleted` | Dropped: templates are config, and `config.applied` covers their edits. |
-| `policy.created`, `policy.updated`, `policy.deleted` | Dropped: the server has no policy objects. |
+| `policy.created`, `policy.updated`, `policy.deleted` | Dropped: policies are config, and `config.applied` covers their edits. |

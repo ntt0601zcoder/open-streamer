@@ -149,7 +149,7 @@ It plays under the name `<name>_<label>`.
 
 ## Restart-required
 
-Said of a key that takes effect only at the next start of the server, such as every key of `server`.
+Said of a key that takes effect only at the next start of the server, such as every key of `server.api`, or `server.log.format`.
 The server lists a changed one in `restart_required`.
 
 ## Role

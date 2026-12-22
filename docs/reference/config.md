@@ -802,6 +802,7 @@ A stream has 1 to 8 inputs once its template is filled in. The first one that wo
 The URL is at most 2048 bytes. Responses show it with its secret parts as `xxxxx`:
 
 - the password of its user information;
+- a user name that stands alone before the `@`, such as the interface of a `udp://` URL;
 - the stream key of an RTMP URL, cut to its first two characters;
 - the value of a query pair with a secret name, such as `passphrase=`, `token=` or `key=`.
 
