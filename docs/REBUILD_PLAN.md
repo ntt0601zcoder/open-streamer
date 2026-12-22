@@ -1564,7 +1564,8 @@ Out of M5c1:
 | Secrets as write-only spec fields | Done in M5c2a, as write-only over the API (R-T3 of the M5c2a plan) |
 | A certificate per listener or per SNI name; client certificates; an encrypted key file; built-in ACME | Backlog (R-S2) |
 | HTTP/2 on the TLS listeners | Backlog (R-S4) |
-| `https+insecure://` inputs; a config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
+| `https+insecure://` inputs | Done in v2.0.1, for HLS and HTTP-TS |
+| A config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
 | An RTMPS listen input on an address other than the server's | Backlog (R-S6) |
 | Redirecting HTTP to HTTPS; HSTS | Backlog (R-S4) |
 | A trusted-proxy setting for the login limiter | Backlog (R-S10) |
@@ -3506,7 +3507,8 @@ Items accepted for later, not yet placed in a milestone:
 - **HTTP/2 on the TLS listeners** (R-S4). Off (`TLSNextProto` is empty), so
   a browser uses up to six HTTP/1.1 connections. Its proof is the HTTP-TS
   per-write deadline under HTTP/2's flow control.
-- **`https+insecure://` inputs, and a config key for extra roots** (R-S7).
+- **A config key for extra roots** (R-S7; `https+insecure://` inputs came
+  with v2.0.1).
   Until then the system's store, or `SSL_CERT_FILE` on Linux and the BSDs.
 - **An RTMPS listen input on an address other than the server's** (R-S6):
   needs a certificate per listener.

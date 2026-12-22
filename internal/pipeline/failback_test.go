@@ -878,7 +878,7 @@ func TestFailoverSearchSkipsRunningProbe(t *testing.T) {
 		settle(c.reopen, "input 0 reopens", opened(o0, i+2))
 	}
 	// The active input re-armed the timer at every frame, for its stall
-	// limit (4 s) at most; from its failure on, each timer is armed once.
+	// limit (5 s) at most; from its failure on, each timer is armed once.
 	drainCalls(ft)
 	settle(90*time.Second, "input 1 fails", failed(7))
 	armed(4 * time.Second) // the running probe's start limit
