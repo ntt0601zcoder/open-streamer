@@ -17,7 +17,7 @@ The other five are tools for developers.
 | [`osconsolesync`](#osconsolesync) | Developers | Pins a release of the console into the repository. |
 | [`osdocs`](#osdocs) | Developers | Builds, generates and serves this documentation site. |
 | [`osdev`](#osdev) | Developers | Serves input URLs as live streams, without a config file. |
-| [`osci`](#osci) | Developers | Runs one shard of the test suite, and merges coverage profiles. |
+| [`osci`](#osci) | Developers | Runs one shard of the test suite, merges coverage profiles, and collects the licences of the Go modules in a program. |
 
 `osconsole`, the console's own server, lives in the console's repository: [Run osconsole](../how-to/run-osconsole.md) describes it.
 
@@ -409,12 +409,14 @@ A VOD input, `<mount>://<path>`, is refused, since `osdev` has no VOD mount.
 ## `osci`
 
 A developer's tool that runs the test suite in parts, called shards, as CI does, and merges their coverage profiles.
+It also collects the licence notices of a release's Go code.
 It takes a subcommand and that subcommand's arguments, and no flag but `-h`.
 Run it in the repository's root.
 
 ```text
 usage: osci test SHARD PROFILE
        osci merge OUT PROFILE...
+       osci notices OUT PROGRAM...
 ```
 
 `osci -h` prints the usage text on stderr and exits 0.
@@ -446,12 +448,33 @@ osci merge coverage.out coverage-packages-1-of-1.out coverage-e2e-1-of-1.out
 
 It prints `osci: merged`, the number of profiles and the number of blocks.
 
+### `osci notices`
+
+Writes the licences of the Go code in one or more programs into the new directory `OUT`.
+A program may be built for any platform. `scripts/release/build.sh` runs it for each release archive.
+
+```sh
+osci notices LICENSE-go bin/openstreamer
+```
+
+The modules come from the build information inside each program, and their packages from `go list` for its target.
+The licences come from the module cache, and Go's own from the toolchain, so run it in the checkout and with the Go version that built the program.
+
+| In `OUT` | What it is |
+|---|---|
+| `MODULES` | The version of Go, and each module with its version. `(a modified copy)` marks one that `go.mod` replaces. |
+| `go/` | The licences of Go's standard library, and of the packages copied into it. |
+| `github.com/pion/rtp/` | The licence and notice files of a module, here `pion/rtp`, and of each of its folders that is linked. `LICENSE-from-source.txt` holds a licence that only a comment of the source states. |
+
+It prints `osci: the notices of Go and of` and the number of modules.
+A package without a licence is an error, and then `OUT` is not made.
+
 ### Exit codes of `osci`
 
 | Code | Meaning |
 |---|---|
 | `0` | Done, or `-h` printed the usage text. |
-| `1` | A test failed, the shard is empty, or a profile cannot be read or added. |
+| `1` | A test failed, the shard is empty, a profile cannot be read or added, or a package has no licence. |
 | `2` | The command line is wrong. |
 
 ## Environment

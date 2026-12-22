@@ -89,7 +89,9 @@ func TestEncodersPerCodec(t *testing.T) {
 		bitDepth uint8
 	}{
 		{"h264 x264", Rung{}, media.CodecH264, 8},
+		{"h264 x264 placebo", Rung{Preset: "placebo"}, media.CodecH264, 8},
 		{"h265 x265 main", Rung{Codec: media.CodecH265}, media.CodecH265, 8},
+		{"h265 x265 placebo", Rung{Codec: media.CodecH265, Preset: "placebo"}, media.CodecH265, 8},
 		{"h265 x265 main10", Rung{Codec: media.CodecH265, Profile: "main10"}, media.CodecH265, 10},
 		{"av1 svtav1", Rung{Codec: media.CodecAV1}, media.CodecAV1, 8},
 	} {

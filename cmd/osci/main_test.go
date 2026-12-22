@@ -27,7 +27,7 @@ type fakeGo struct {
 	fail  string // the call that fails: "list", "tests" or "run"
 }
 
-func (f *fakeGo) run(_ context.Context, stdout io.Writer, args ...string) error {
+func (f *fakeGo) run(_ context.Context, stdout io.Writer, _ []string, args ...string) error {
 	f.calls = append(f.calls, args)
 	kind, out := "run", ""
 	switch {
@@ -108,6 +108,9 @@ func TestUsage(t *testing.T) {
 		{"test", "packages-1-of-1", "p.out", "/a/path"},
 		{"merge"},
 		{"merge", "/a/path"},
+		{"notices"},
+		{"notices", "/a/path"},
+		{"notices", "", "/a/path"},
 	} {
 		f := &fakeGo{}
 		code, stdout, stderr := osci(t, f, args...)
@@ -195,7 +198,7 @@ func TestShardsEqualOneRun(t *testing.T) {
 	}
 
 	// goRun runs go in the module, with -v so that the run names each Example.
-	goRun := func(ctx context.Context, stdout io.Writer, args ...string) error {
+	goRun := func(ctx context.Context, stdout io.Writer, _ []string, args ...string) error {
 		if args[0] == "test" {
 			args = slices.Insert(slices.Clone(args), 1, "-v")
 		}
@@ -219,7 +222,7 @@ func TestShardsEqualOneRun(t *testing.T) {
 
 	var whole bytes.Buffer
 	one := filepath.Join(dir, "one.out")
-	require.NoError(t, goRun(t.Context(), &whole, "test", "-race", "-count=1", "-coverprofile="+one, "./..."), whole.String())
+	require.NoError(t, goRun(t.Context(), &whole, nil, "test", "-race", "-count=1", "-coverprofile="+one, "./..."), whole.String())
 	want := ranRE.FindAllString(whole.String(), -1)
 	slices.Sort(want)
 	require.Len(t, want, 7, whole.String())
