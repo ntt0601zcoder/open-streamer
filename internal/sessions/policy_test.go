@@ -555,7 +555,7 @@ func TestSweepServerSecretRotatedUnderPolicy(t *testing.T) {
 	for _, own := range []string{"", polSecretA} {
 		p := spec.Policy{Code: "p", RequireToken: true, TokenSecret: own}
 		s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"}, p)
-		var srv, pol []*Session
+		srv, pol := make([]*Session, 0, len(connOutputs)), make([]*Session, 0, len(connOutputs))
 		for _, out := range connOutputs {
 			_, x, _ := openRecord(t, s, preq(out, server, "192.0.2.1:5", "", ""))
 			srv = append(srv, x)
