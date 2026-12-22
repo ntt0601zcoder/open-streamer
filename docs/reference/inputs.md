@@ -45,8 +45,10 @@ An input has four more keys beside its `url`. The server refuses a key on an inp
 
 Some schemes read options from the query of the URL, the part after its `?`.
 Each such scheme has a table under the heading "Query options".
-The server reads only the keys of those tables, and ignores every other key. The one exception is `udp://`, which refuses a key it does not know.
-A pull over HTTP, RTMP or RTSP also sends the query to its source, as its entry says.
+The server reads only the keys of those tables.
+
+- A pull over HTTP, RTMP or RTSP also sends the query to its source, as its entry says. The source may read any key, so the server ignores one it does not know.
+- `udp://`, `srt://`, `copy://` and an `rtmp://` or `rtmps://` input with `mode=listen` send their query nowhere, so the server refuses a key it does not know. The API answers the write with 422, which names the keys that the input takes.
 
 ### Inputs that listen
 
@@ -74,9 +76,15 @@ Listens on a UDP address and reads the MPEG-TS that a sender sends to it. The da
 The URL needs a port, from 1 to 65535.
 Any number of inputs may join one multicast group. An address that is not a multicast group belongs to one input.
 
-An input takes only the group it joined. Inputs on different groups may share one port, and so may the programs on the host that also share it, as most readers of multicast do.
+On Linux, an input takes only the group it joined. Inputs on different groups may share one port, and so may other programs on the host, when they share it as most readers of multicast do.
+
+- An IPv4 group is taken only from the interface on which the input joined it.
+- For IPv6 groups this needs Linux 4.20 or later. An older kernel mixes the groups that share a port.
+- Two inputs that join one IPv6 group on two interfaces each read both of them, because Linux compares only the address of the group. Give each network a group address of its own.
+
+macOS, FreeBSD and Windows also give an input only the group it joined. No other system was checked.
+
 The port is not shared with a socket that wants it alone: `server.srt.listen`, an SRT listen input, or a `udp://` input on an address that is no group. The server refuses such a stream with 409, and the error names the other side.
-For IPv6 groups that needs Linux 4.20 or later. An older kernel mixes the groups that share a port.
 A datagram sent to the port on an address of the server itself is still read.
 
 The server refuses a URL with another query key than those of the table below, such as `fifo_size`, or with a password.
@@ -115,6 +123,8 @@ The URL needs a port, from 1 to 65535. A URL without a host needs `mode=listener
 A listening input reads one caller at a time, and rejects another caller while it reads one.
 
 The server refuses a URL that holds a `#`. Write `%23` in its place, as in a `streamid` of the access-control form.
+It also refuses a query key that is not in the table below, such as `pbkeylen`, `maxbw`, `conntimeo` or another option of libsrt.
+To bound the start of the input, set its [`timeout_sec`](config.md#streams.inputs.timeout_sec).
 
 #### Query options
 
@@ -189,7 +199,7 @@ Plays a stream from an RTMP server, or with `mode=listen` waits for a publisher.
 - `rtmp://0.0.0.0:1935/ingest/cam1?mode=listen` waits for a publisher that publishes to `ingest/cam1` on port 1935.
 
 The port is 1935 when the URL has none. A URL without a host needs `mode=listen`.
-A pull sends the query of the URL to the server, without `mode`.
+A pull sends the query of the URL to the server, without `mode`. A listening input sends it nowhere, so the server refuses any other key there.
 
 A listening input shares the server's RTMP listener when its address is that of [`server.rtmp.listen`](config.md#server.rtmp.listen). On another address it opens a listener of its own.
 On the server's RTMP listener it may not publish under the app of [`server.rtmp.app`](config.md#server.rtmp.app), which is for players.
@@ -280,6 +290,7 @@ Reads another stream of the same server, inside the process.
 - `copy://<name>` reads the stream as its inputs deliver it, before any transcoding.
 - `copy://<name>_<label>` reads one rendition of its ladder.
 
+The server refuses a URL with a query.
 The stream it names need not have an output on.
 The server refuses a set of streams that copy each other in a circle.
 A copy asks for no play token, also when the stream it reads has `play_auth`.

@@ -72,7 +72,7 @@ A screen that shows such a picture whole shows combs on everything that moves.
 [`transcode.video.deinterlace`](../reference/config.md#streams.transcode.video.deinterlace) turns the fields back into whole pictures.
 
 The transcoder deinterlaces once, on the decoded picture, before the thumbnail, the watermark and every rendition, so every encoded rendition gets the same pictures.
-A rendition that is a copy stays interlaced. A ladder of copies alone still has its thumbnails deinterlaced.
+A rendition that is a copy stays interlaced, since its pictures are never decoded. A ladder of copies alone still has its thumbnails deinterlaced.
 It uses FFmpeg's bwdif filter, on the processor: the source is decoded there, so a filter on the card would only add two copies of each picture.
 Each picture gives one picture, so the framerate stays the source's: a source of 25 interlaced pictures a second gives 25 whole ones.
 
@@ -84,7 +84,6 @@ Each picture gives one picture, so the framerate stays the source's: a source of
 | `progressive`, or no value | It deinterlaces nothing. |
 
 `auto` suits most sources. `tff` and `bff` are for a source that does not mark its interlaced pictures, or marks them wrongly.
-A rendition that copies is not deinterlaced, since its pictures are never decoded.
 
 ## The process
 

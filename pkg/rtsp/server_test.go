@@ -665,8 +665,8 @@ func TestServerBounds(t *testing.T) {
 		assert.Equal(t, 200, a.do("OPTIONS", "*").StatusCode)
 		assert.Equal(t, 200, b.do("OPTIONS", "*").StatusCode)
 		c := dialRaw(t, addr)
-		assert.True(t, c.eof(time.Second), "third pending connection from one IP refused")
-		assert.Positive(t, srv.Stats().Rejected)
+		wantRefused(t, c)
+		assert.Equal(t, uint64(1), srv.Stats().Rejected, "counted once")
 		_ = a.c.Close()
 		require.Eventually(t, func() bool { return srv.Stats().Connections == 1 }, 2*time.Second, 5*time.Millisecond)
 		d := dialRaw(t, addr)
@@ -682,7 +682,7 @@ func TestServerBounds(t *testing.T) {
 		a, b := dialRaw(t, addr), dialRaw(t, addr)
 		assert.Equal(t, 200, a.do("OPTIONS", "*").StatusCode)
 		assert.Equal(t, 200, b.do("OPTIONS", "*").StatusCode)
-		assert.True(t, dialRaw(t, addr).eof(time.Second))
+		wantRefused(t, dialRaw(t, addr))
 	})
 	t.Run("pending lifetime", func(t *testing.T) {
 		srv, addr := startServer(t, newHandler(), rtsp.ServerConfig{PendingLifetime: 300 * time.Millisecond})
@@ -753,6 +753,68 @@ func TestServerBounds(t *testing.T) {
 		r.base = "rtsp://" + addr + "/live/many"
 		assert.Equal(t, 404, r.setup(8, tcpOffer(0, 1)).StatusCode)
 		assert.Equal(t, 200, r.setup(7, tcpOffer(0, 1)).StatusCode)
+	})
+}
+
+// wantRefused requires the answer of a connection over a pending cap: 503
+// with a Retry-After to its first request, whatever that is, and the end.
+func wantRefused(t *testing.T, r *raw) {
+	t.Helper()
+	resp := r.do("DESCRIBE", r.base)
+	assert.Equal(t, 503, resp.StatusCode)
+	assert.Equal(t, "Service Unavailable", resp.Reason)
+	assert.Equal(t, "10", resp.Header.Get("Retry-After"))
+	assert.Empty(t, resp.Body)
+	assert.True(t, r.eof(time.Second), "the connection ends after the answer")
+}
+
+// TestServerRefusedPending: a connection over a pending cap is told so, and
+// costs the server little while it is: few of them, for a short time.
+func TestServerRefusedPending(t *testing.T) {
+	t.Parallel()
+	t.Run("the players of one address connect at once", func(t *testing.T) {
+		t.Parallel()
+		srv, addr := startServer(t, newHandler(), rtsp.ServerConfig{})
+		// As a wall of 32 cameras on one screen opens.
+		const wall = 32
+		for range wall {
+			assert.Equal(t, 200, dialRaw(t, addr).do("OPTIONS", "*").StatusCode)
+		}
+		assert.Zero(t, srv.Stats().Rejected)
+		wantRefused(t, dialRaw(t, addr))
+	})
+	t.Run("a silent one is closed", func(t *testing.T) {
+		t.Parallel()
+		srv, addr := startServer(t, newHandler(), rtsp.ServerConfig{MaxPendingPerIP: 1})
+		assert.Equal(t, 200, dialRaw(t, addr).do("OPTIONS", "*").StatusCode)
+		start := time.Now()
+		require.True(t, dialRaw(t, addr).eof(6*time.Second))
+		assert.GreaterOrEqual(t, time.Since(start), 2*time.Second, "it has time to ask")
+		assert.Equal(t, uint64(1), srv.Stats().Rejected)
+		assert.Zero(t, srv.Stats().Timeouts, "it was refused, and did not time out")
+	})
+	t.Run("past the last place it is closed at once", func(t *testing.T) {
+		t.Parallel()
+		srv, addr := startServer(t, newHandler(), rtsp.ServerConfig{MaxPendingPerIP: 1})
+		assert.Equal(t, 200, dialRaw(t, addr).do("OPTIONS", "*").StatusCode)
+		for range 64 {
+			dialRaw(t, addr) // silent: each holds a place for 3 s
+		}
+		assert.True(t, dialRaw(t, addr).eof(time.Second))
+		assert.Equal(t, uint64(65), srv.Stats().Rejected)
+		require.Eventually(t, func() bool { return srv.Stats().Connections == 1 }, 10*time.Second, 20*time.Millisecond)
+		wantRefused(t, dialRaw(t, addr))
+	})
+	t.Run("ffmpeg names the refusal", func(t *testing.T) {
+		t.Parallel()
+		ffprobe := requirePeer(t, "ffprobe", "tcp")
+		_, addr := startServer(t, newHandler(), rtsp.ServerConfig{MaxPendingPerIP: 1})
+		assert.Equal(t, 200, dialRaw(t, addr).do("OPTIONS", "*").StatusCode)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-rtsp_transport", "tcp", "rtsp://"+addr+"/live/cam").CombinedOutput()
+		require.Error(t, err)
+		assert.Contains(t, string(out), "5XX Server Error")
 	})
 }
 
@@ -1533,7 +1595,7 @@ func TestServeTLSWrongProtocol(t *testing.T) {
 		assert.EqualValues(t, 1, st.Rejected)
 		assert.Zero(t, st.TLSHandshakeFailures, "a refused connection never starts a handshake")
 		// The plain listener counts the same address.
-		assert.True(t, closedWithin(dialTCP(t, ts.plain), time.Second))
+		wantRefused(t, dialRaw(t, ts.plain))
 		_ = a.Close()
 		_ = b.Close()
 		waitFor(t, "both gone", func() bool { return ts.srv.Stats().Connections == 0 })
