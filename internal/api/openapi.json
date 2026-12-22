@@ -3497,13 +3497,22 @@
       },
       "Push": {
         "type": "object",
-        "description": "One target the stream is pushed to.",
+        "description": "One target the stream is pushed to. Switching one off or on, or renaming it, is applied in place: no other target and no viewer is touched.",
         "properties": {
           "url": {
             "type": "string",
-            "description": "The target URL; write-only like an input URL.",
+            "description": "The target URL; write-only like an input URL. The mask of a target that is off is resolved as any other's. Among targets whose URLs are shown alike, a mask stands for the stored target of the entry's name, and without one for the target in its place; when the disabled keys of such targets changed places, their masks are refused.",
             "minLength": 1,
             "maxLength": 2048
+          },
+          "name": {
+            "type": "string",
+            "description": "A name for people, shown in the status: not a URL, no control character. Absent without one. It need not be unique.",
+            "maxLength": 64
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "The target stays in the document, its URL and key included, and the server does not connect to it. Absent: false."
           }
         },
         "required": [
@@ -3634,7 +3643,7 @@
           },
           "pushes": {
             "type": "array",
-            "description": "The state of each push.",
+            "description": "The state of each push target, in the order of outputs.push, the ones that are off included. Absent between generations.",
             "items": {
               "$ref": "#/components/schemas/StatusPush"
             }
@@ -3785,13 +3794,17 @@
             "type": "string",
             "description": "The first 8 hex digits of a keyed tag of the stream's name and the URL, which changes when the server restarts: the target label of the metrics. It shows nothing of the URL, which is write-only, and two streams that push to one URL have different ids."
           },
+          "name": {
+            "type": "string",
+            "description": "The target's name in outputs.push; absent without one."
+          },
           "target": {
             "type": "string",
             "description": "The target URL, redacted."
           },
           "state": {
             "type": "string",
-            "description": "The state of the push."
+            "description": "The state of the push: idle for the instant before it starts, waiting for the stream's media, connecting, publishing, backoff between two tries, or disabled for a target that is switched off, which has no connection, no counts, no error and no metrics."
           },
           "connects": {
             "type": "integer",

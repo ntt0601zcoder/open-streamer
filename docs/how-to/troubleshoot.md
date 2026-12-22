@@ -159,7 +159,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/metrics | grep -E '^openstrea
 | `openstreamer_config_restart_required` | 1: a key waits for a restart. |
 | `openstreamer_transcoder_exits_total` | It grows: transcoders exit, or fail to start. |
 | `openstreamer_transcoder_encoder_fallbacks_total` | It grows: a rendition fell back to the software encoder. |
-| `openstreamer_push_up` | 0: the push does not publish. `openstreamer_push_failures_total` counts its failed attempts. |
+| `openstreamer_push_up` | 0: the push does not publish, though it is switched on. `openstreamer_push_failures_total` counts its failed attempts. |
 | `openstreamer_play_refused_total` | It grows: the token check refuses play requests. Its `reason` says why. |
 | `openstreamer_publish_refused_total` | It grows: the server refuses publishers. Its `reason` says why. |
 | `openstreamer_api_auth_blocked_total` | It grows: logins wait after failures, and get 429. |

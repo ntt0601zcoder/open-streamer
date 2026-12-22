@@ -28,8 +28,8 @@ func isMask(u string) bool {
 }
 
 // KeepSecrets resolves one list of URLs by R-T4: sent is a stream's input
-// URLs or its push URLs as written, stored the same list of the stored
-// stream (nil when there is none). out is sent with every element that is
+// URLs as written, stored the same list of the stored stream (nil when
+// there is none); a push list has KeepPushes. out is sent with every element that is
 // a mask (isMask: one redact.Masked reports, one that holds such a token,
 // or the bare mask) replaced by the stored URL that Redacted shows as it;
 // bad holds the indexes of the elements that could not be replaced,
@@ -46,39 +46,106 @@ func isMask(u string) bool {
 // An element that is not masked is taken as sent, also when its shown
 // form is a sent mask's (R-T4).
 func KeepSecrets(sent, stored []string) (out []string, bad []int) {
-	out = slices.Clone(sent)
+	if sent == nil {
+		return nil, nil
+	}
+	return KeepPushes(pushesOf(sent), pushesOf(stored))
+}
+
+// KeepPushes is KeepSecrets for the push lists: it resolves the URLs of
+// sent, and knows apart the targets whose URLs redact alike by what the
+// entries show beside them, so that a key never moves to another target of
+// its form. Among the masks of a form with several stored values:
+//   - a mask whose name one mask and one stored value of the form have takes
+//     that value, wherever either stands and whatever else changed;
+//   - when as many masks as values are left, the i-th takes the i-th, as in
+//     KeepSecrets. The one exception is refused: the switches of those left
+//     are the stored ones in another order. Entries were then moved, or two
+//     of them were switched, and only a name tells which;
+//   - otherwise every mask left is bad.
+//
+// Names need not be unique; one that is not decides nothing.
+func KeepPushes(sent, stored []Push) (out []string, bad []int) {
+	out = pushURLs(sent)
 	// masks holds, for each redacted form, the indexes of sent's masks of
 	// it, ascending.
 	masks := make(map[string][]int)
-	for i, u := range sent {
-		if isMask(u) {
-			masks[u] = append(masks[u], i)
+	for i, p := range sent {
+		if isMask(p.URL) {
+			masks[p.URL] = append(masks[p.URL], i)
 		}
 	}
 	for form, at := range masks {
-		var values []string // the distinct stored values of the form, in order
+		var values []Push // the distinct stored values of the form, in order
 		if form != redact.Mask {
 			for _, v := range stored {
-				if redactedURL(v) == form && !slices.Contains(values, v) {
+				if redactedURL(v.URL) == form && !slices.ContainsFunc(values, func(p Push) bool { return p.URL == v.URL }) {
 					values = append(values, v)
 				}
 			}
 		}
-		switch {
-		case len(values) == 1:
+		if len(values) == 1 {
 			for _, i := range at {
-				out[i] = values[0]
+				out[i] = values[0].URL
 			}
-		case len(values) > 1 && len(values) == len(at):
-			for n, i := range at {
-				out[i] = values[n]
-			}
-		default:
+			continue
+		}
+		at, values = keepNamed(out, sent, at, values)
+		if len(at) != len(values) || crossed(sent, at, values) {
 			bad = append(bad, at...)
+			continue
+		}
+		for n, i := range at {
+			out[i] = values[n].URL
 		}
 	}
 	slices.Sort(bad)
 	return out, bad
+}
+
+// keepNamed writes to out the URL of each mask of sent, at holding their
+// indexes, whose name exactly one of them and exactly one of values have,
+// and returns the masks and the values left, in order.
+func keepNamed(out []string, sent []Push, at []int, values []Push) (atLeft []int, valuesLeft []Push) {
+	masks, kept := map[string]int{}, map[string]int{}
+	for _, i := range at {
+		masks[sent[i].Name]++
+	}
+	for _, v := range values {
+		kept[v.Name]++
+	}
+	named := func(name string) bool { return name != "" && masks[name] == 1 && kept[name] == 1 }
+	for _, i := range at {
+		if !named(sent[i].Name) {
+			atLeft = append(atLeft, i)
+			continue
+		}
+		out[i] = values[slices.IndexFunc(values, func(v Push) bool { return v.Name == sent[i].Name })].URL
+	}
+	for _, v := range values {
+		if !named(v.Name) {
+			valuesLeft = append(valuesLeft, v)
+		}
+	}
+	return atLeft, valuesLeft
+}
+
+// crossed reports whether the masks of sent at the indexes at, as many as
+// values, are switched as values are but in another order.
+func crossed(sent []Push, at []int, values []Push) bool {
+	moved, off := false, 0
+	for n, i := range at {
+		if sent[i].Disabled != values[n].Disabled {
+			moved = true
+		}
+		if sent[i].Disabled {
+			off++
+		}
+		if values[n].Disabled {
+			off--
+		}
+	}
+	return moved && off == 0
 }
 
 // KeepPassphrase resolves an srt_passphrase by R-T4: sent is returned as
@@ -199,8 +266,8 @@ func (e UnmaskError) Error() string {
 	return strings.Join(e, "; ")
 }
 
-// Unmask returns s with its input URLs and its push URLs resolved by
-// KeepSecrets, its input headers then resolved by KeepHeaders against the
+// Unmask returns s with its input URLs resolved by KeepSecrets and its push
+// URLs by KeepPushes, its input headers then resolved by KeepHeaders against the
 // resolved URLs (R-D10), and an SRTPassphrase equal to the mask replaced by
 // stored's (R-T4); stored is nil when no stream of s's name is stored.
 // Fields that hold no mask are taken as sent. The error is an UnmaskError
@@ -236,7 +303,7 @@ func (s Stream) Unmask(stored *Stream) (Stream, error) {
 		refused = append(refused, MaskRefusal(HeaderField(h.Input, h.Name)))
 	}
 	sent, kept := s.Out(), old.Out()
-	pushes, bad := KeepSecrets(pushURLs(sent.Push), pushURLs(kept.Push))
+	pushes, bad := KeepPushes(sent.Push, kept.Push)
 	for _, i := range bad {
 		refused = append(refused, MaskRefusal("outputs.push["+strconv.Itoa(i)+"].url"))
 	}
@@ -273,4 +340,13 @@ func pushURLs(p []Push) []string {
 		urls[i] = v.URL
 	}
 	return urls
+}
+
+// pushesOf returns a push target of each URL, with neither name nor switch.
+func pushesOf(urls []string) []Push {
+	p := make([]Push, len(urls))
+	for i, u := range urls {
+		p[i].URL = u
+	}
+	return p
 }

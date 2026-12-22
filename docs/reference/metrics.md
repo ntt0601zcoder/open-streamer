@@ -187,7 +187,8 @@ Only a stream with a ladder has the next series.
 
 ## Pushes
 
-Each push of a running stream has one series per metric, and the counters start again in every generation.
+Each push of a running stream has one series per metric, and the counters start again in every generation, and when a target is switched on again.
+A target with `disabled: true` has no series, so an alert on `openstreamer_push_up` at 0 does not fire for it.
 `target` is the push's ID: eight hexadecimal digits, the `id` of the push in the stream's status. It is never the push URL, and it changes when the server restarts.
 
 | Metric | Type | Labels | Meaning |

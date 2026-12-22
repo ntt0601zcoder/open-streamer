@@ -111,6 +111,14 @@ type pushRun struct {
 	done   chan struct{}
 }
 
+// pushEntry is one target of the spec's push list, as Status and Collect
+// read it. run is nil for a target that is switched off: it has an ID and a
+// state, and no pusher, no connection and no series.
+type pushEntry struct {
+	id, name, target string // target is the redacted URL
+	run              *pushRun
+}
+
 // pushID is the label of a push target: the first 8 hex digits of
 // redact.Tag of the stream's name, a zero byte and the URL. Two streams that
 // push to the same URL have different labels, so a probe stream cannot test
@@ -288,6 +296,9 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		g.shot = g.nailer.Shot
 	}
 	for _, p := range sp.Outputs.Push {
+		if p.Disabled {
+			continue
+		}
 		pusher, err := rtmppush.New(g.single[sp.Name], p.URL, s.pushOptions(g, p.URL))
 		if err != nil {
 			return abandon(fmt.Errorf("push %s: %w", pushID(sp.Name, p.URL), err))
@@ -501,8 +512,10 @@ func both(a, b []string) []string {
 	return out
 }
 
+// hasPush reports whether o pushes to url: a target that is switched off is
+// none.
 func hasPush(o spec.Outputs, url string) bool {
-	return slices.ContainsFunc(o.Push, func(p spec.Push) bool { return p.URL == url })
+	return slices.ContainsFunc(o.Push, func(p spec.Push) bool { return p.URL == url && !p.Disabled })
 }
 
 // reattach takes g's outputs from old to new with the smallest set of calls
@@ -536,14 +549,16 @@ func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
 	case !want && have:
 		s.stopPackagers(g, dvr.StopDVROff) // no feed is on: nothing is closed
 	}
-	// 2. The pushes, keyed by URL.
+	// 2. The pushes, keyed by URL. Switching a target off stops its push and
+	// switching it on starts one, as removing and adding it do; a new name
+	// or place in the list is step 4's alone.
 	for _, p := range old.Push {
 		if !hasPush(new, p.URL) {
 			g.stopPush(p.URL)
 		}
 	}
 	for _, p := range new.Push {
-		if hasPush(old, p.URL) {
+		if p.Disabled || hasPush(old, p.URL) {
 			continue
 		}
 		if err := g.startPush(s.name, p.URL, g.single[s.name], s.pushOptions(g, p.URL)); err != nil {
@@ -584,19 +599,23 @@ func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
 	}
 }
 
-// publish swaps in the View of g with outputs o, and the pushers Status
-// reads, in o's order.
+// publish swaps in the View of g with outputs o, and the push targets
+// Status reads, in o's order.
 func (s *Supervisor) publish(g *generation, o spec.Outputs) {
 	v := &View{Gen: g.n, Outputs: o, Single: g.single, Packs: make(map[string]*live.Packager, len(g.packs)), Source: g.source, Policy: s.spec.Policy()}
 	v.Outputs.Push = slices.Clone(o.Push)
 	for name, r := range g.packs {
 		v.Packs[name] = r.p
 	}
-	pushes := make([]*pushRun, 0, len(o.Push))
+	pushes := make([]pushEntry, 0, len(o.Push))
 	for _, p := range o.Push {
-		if r := g.pushes[p.URL]; r != nil {
-			pushes = append(pushes, r)
+		e := pushEntry{id: pushID(s.name, p.URL), name: p.Name, target: spec.RedactURL(p.URL)}
+		if !p.Disabled {
+			if e.run = g.pushes[p.URL]; e.run == nil {
+				continue // it could not be started, which reattach reported
+			}
 		}
+		pushes = append(pushes, e)
 	}
 	s.mu.Lock()
 	s.pushes = pushes

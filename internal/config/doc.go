@@ -331,7 +331,8 @@
 // Unmask is the way back for a write: in each stream entry, an
 // inputs[i].url, an outputs.push[j].url or an outputs.srt_passphrase that
 // holds the mask takes the value the stored entry of the same name holds
-// for it (spec.KeepSecrets), and a mask that stands for no one stored
+// for it (spec.KeepSecrets, and spec.KeepPushes, which goes by a target's
+// name first), and a mask that stands for no one stored
 // secret is refused, naming the field and never a value. A template entry
 // is resolved the same way against the stored template of its name, and
 // refused as "templates[0] (cams).outputs.srt_passphrase: …". A value of an

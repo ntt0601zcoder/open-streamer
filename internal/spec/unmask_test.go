@@ -2,6 +2,7 @@ package spec
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -560,4 +561,100 @@ func TestMaskRefusalOf(t *testing.T) {
 		"outputs.srt_passphrase: holds the redaction mask and the stored template has no one secret it stands for; send the real value",
 		MaskRefusalOf("template", "outputs.srt_passphrase"))
 	assert.Equal(t, MaskRefusal("inputs[0].url"), MaskRefusalOf("stream", "inputs[0].url"))
+}
+
+// The masks of pushes that redact alike: the name an entry keeps says which
+// key it holds, then the order does, unless the switches moved so that the
+// order proves nothing.
+func TestKeepPushes(t *testing.T) {
+	const (
+		third   = "rtmp://h/live/sextant"
+		other   = "rtmp://other/live/thirdkey"
+		on, off = false, true
+	)
+	require.Equal(t, keyMask, redact.URL(third))
+	p := func(name string, disabled bool, url string) Push {
+		return Push{URL: url, Name: name, Disabled: disabled}
+	}
+	a, b := p("a", on, keyOne), p("b", on, keyTwo)
+	bare := []Push{{URL: keyOne}, {URL: keyTwo}}
+	oneOff := []Push{{URL: keyOne}, {URL: keyTwo, Disabled: true}}
+
+	for _, c := range []struct {
+		name         string
+		stored, sent []Push
+		want         []string
+		bad          []int
+	}{
+		{"one, switched off", []Push{{URL: keyOne}}, []Push{p("", off, keyMask)}, []string{keyOne}, nil},
+		{"one, switched off and named", []Push{{URL: keyOne}}, []Push{p("a", off, keyMask)}, []string{keyOne}, nil},
+		{"one, off, unchanged", []Push{p("a", off, keyOne)}, []Push{p("a", off, keyMask)}, []string{keyOne}, nil},
+
+		{"alike, one switched off", bare, []Push{p("", on, keyMask), p("", off, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"alike, one switched on", oneOff, []Push{p("", on, keyMask), p("", on, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"alike, both switched off", bare, []Push{p("", off, keyMask), p("", off, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"alike, both named", bare, []Push{p("a", on, keyMask), p("b", on, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"alike, one off, unchanged", oneOff, []Push{p("", on, keyMask), p("", off, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"alike, the switches crossed", oneOff, []Push{p("", off, keyMask), p("", on, keyMask)}, []string{keyMask, keyMask}, []int{0, 1}},
+
+		{"named, reordered", []Push{a, b}, []Push{p("b", on, keyMask), p("a", on, keyMask)}, []string{keyTwo, keyOne}, nil},
+		{
+			"named, one off, reordered around another",
+			[]Push{a, p("b", off, keyTwo), p("", on, other)},
+			[]Push{p("b", off, keyMask), p("", on, "rtmp://other/live/thxxxxx"), p("a", on, keyMask)},
+			[]string{keyTwo, other, keyOne},
+			nil,
+		},
+		{"named, the switches crossed", []Push{a, p("b", off, keyTwo)}, []Push{p("a", off, keyMask), p("b", on, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"named, one renamed", []Push{a, b}, []Push{p("a", on, keyMask), p("c", on, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"named, one renamed and reordered", []Push{a, b}, []Push{p("c", on, keyMask), p("a", on, keyMask)}, []string{keyTwo, keyOne}, nil},
+		{"named, both renamed", []Push{a, b}, []Push{p("c", on, keyMask), p("d", on, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{"named, the first removed", []Push{a, b}, []Push{p("b", on, keyMask)}, []string{keyTwo}, nil},
+		{"named, one's key replaced", []Push{a, b}, []Push{p("a", on, third), p("b", on, keyMask)}, []string{third, keyTwo}, nil},
+		{"named, one removed and one renamed", []Push{a, b}, []Push{p("c", on, keyMask)}, []string{keyMask}, []int{0}},
+		{"named, a third mask", []Push{a, b}, []Push{p("a", on, keyMask), p("b", on, keyMask), p("c", on, keyMask)}, []string{keyOne, keyTwo, keyMask}, []int{2}},
+		{"one name twice: by order", []Push{a, p("a", on, keyTwo)}, []Push{p("a", on, keyMask), p("a", off, keyMask)}, []string{keyOne, keyTwo}, nil},
+		{
+			"the named ones first, then the order",
+			[]Push{{URL: keyOne}, {URL: keyTwo}, p("c", on, third)},
+			[]Push{p("c", on, keyMask), p("", on, keyMask), p("", on, keyMask)},
+			[]string{third, keyOne, keyTwo},
+			nil,
+		},
+		{"a name of another form", []Push{p("a", on, other), {URL: keyOne}}, []Push{p("a", on, keyMask)}, []string{keyOne}, nil},
+		{"the bare mask under a stored name", []Push{a}, []Push{p("a", on, "xxxxx")}, []string{"xxxxx"}, []int{0}},
+	} {
+		before := slices.Clone(c.sent)
+		out, bad := KeepPushes(c.sent, c.stored)
+		assert.Equal(t, c.want, out, c.name)
+		assert.Equal(t, c.bad, bad, c.name)
+		assert.Equal(t, before, c.sent, c.name)
+	}
+}
+
+// A push keeps its key through a masked document that switches it, names it
+// or moves it, in a stream and in a template.
+func TestUnmaskPushSwitch(t *testing.T) {
+	stored := unmaskStored()
+	stored.Outputs.Push = []Push{{URL: keyOne, Name: "main"}, {URL: keyTwo, Name: "backup", Disabled: true}}
+	sent := stored.Redacted()
+	require.Equal(t, []Push{{URL: keyMask, Name: "main"}, {URL: keyMask, Name: "backup", Disabled: true}}, sent.Outputs.Push,
+		"only the URL is hidden")
+	slices.Reverse(sent.Outputs.Push)
+	sent.Outputs.Push[0].Disabled = false
+	want := []Push{{URL: keyTwo, Name: "backup"}, {URL: keyOne, Name: "main"}}
+
+	got, err := sent.Unmask(&stored)
+	require.NoError(t, err)
+	assert.Equal(t, want, got.Outputs.Push)
+	assert.Equal(t, ChangeOutputs, Diff(stored, got))
+	require.NoError(t, got.Validate())
+
+	crossed := stored.Redacted()
+	for i := range crossed.Outputs.Push {
+		crossed.Outputs.Push[i].Name = ""
+		crossed.Outputs.Push[i].Disabled = !crossed.Outputs.Push[i].Disabled
+	}
+	_, err = crossed.Unmask(&stored)
+	assert.Equal(t, UnmaskError{MaskRefusal("outputs.push[0].url"), MaskRefusal("outputs.push[1].url")}, err)
 }

@@ -61,6 +61,7 @@ The pull request that bumps the version renames this page after the release's ta
 - H.265 and AV1 renditions go out on every output that can carry them: HLS's fragmented MP4 form and DASH as `hvc1` and `av01`, the recordings, and RTMP over Enhanced RTMP, which now carries AV1 too. HLS's MPEG-TS form leaves the AV1 renditions out, and a ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused with a 422 that names the output. See [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs).
 - The playlists of every encoded rendition carry `EXT-X-INDEPENDENT-SEGMENTS`, those of H.265 and AV1 included, since the encoders start every segment with a picture that needs no other. Before, only H.264 had it.
 - A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
+- A push target can be switched off and named. [`outputs.push[].disabled`](../reference/config.md#streams.outputs.push.disabled) keeps a target in the config with its key and does not connect to it, and [`outputs.push[].name`](../reference/config.md#streams.outputs.push.name) names it for people. Both show in the stream status, where a target that is off has the state `disabled`. An edit of either touches no other target and no viewer. See [Name a target, and switch it off](../how-to/push-to-another-server.md#name-a-target-and-switch-it-off).
 
 ### Changed
 
@@ -91,6 +92,7 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
+- To move the push targets of Open Streamer v1, write `disabled: true` for one whose `enabled` was `false` or left out, and put its `comment` in `name`, which takes 64 characters. Here a target pushes unless it is `disabled`.
 - To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names each one:
   - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
   - A `code` longer than 64 characters.

@@ -1791,7 +1791,8 @@ func quoteHidable(root *yaml.Node) {
 // Unmask returns sent with every inputs[i].url, outputs.push[j].url and
 // outputs.srt_passphrase of a stream entry that holds the mask replaced by
 // the value the entries of the same name in stored hold for it (R-T4:
-// spec.KeepSecrets per list, its order rule included), and then every
+// spec.KeepSecrets for the inputs and spec.KeepPushes for the pushes, their
+// order rules included), and then every
 // value of an inputs[i].headers mapping that is the mask replaced by the
 // stored header it stands for, which only a stored input of the same name
 // and the same URL holds (R-D10: spec.KeepHeaders, against the URLs just
@@ -2138,15 +2139,9 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 				}
 				return
 			}
-			urls := make([]string, len(sent))
-			for j, it := range sent {
-				urls[j] = it.url
-			}
-			olds := make([]string, len(stored))
-			for j, it := range stored {
-				olds[j] = it.url
-			}
-			out, bad := spec.KeepSecrets(urls, olds)
+			// An input has neither name nor switch, and KeepPushes is then
+			// KeepSecrets.
+			out, bad := spec.KeepPushes(targets(sent), targets(stored))
 			for j, it := range sent {
 				field := list + "[" + strconv.Itoa(j) + "]"
 				switch {
@@ -2164,6 +2159,10 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 			inputs, masked := headerInputs(sent, out)
 			if !masked {
 				return
+			}
+			olds := make([]string, len(stored))
+			for j, it := range stored {
+				olds[j] = it.url
 			}
 			was, _ := headerInputs(stored, olds)
 			// What KeepHeaders could not resolve it leaves as the mask.
@@ -2208,6 +2207,15 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 	return changes, refused
 }
 
+// targets is the list as spec.KeepPushes takes it.
+func targets(list []item) []spec.Push {
+	out := make([]spec.Push, len(list))
+	for j, it := range list {
+		out[j] = spec.Push{URL: it.url, Name: it.name, Disabled: it.disabled}
+	}
+	return out
+}
+
 // headerInputs is the list as spec.KeepHeaders takes it: entry j with the
 // URL urls[j] and its headers by name. masked reports whether a value of
 // the list is the mask. An entry without a url scalar holds no header
@@ -2235,11 +2243,15 @@ func headerInputs(list []item, urls []string) (inputs []spec.Input, masked bool)
 // spec allows far fewer in a stream.
 const maxList = 64
 
-// item is one entry of an inputs or outputs.push list, as KeepSecrets
-// takes it.
+// item is one entry of an inputs or outputs.push list, as KeepSecrets and
+// KeepPushes take it.
 type item struct {
 	n   *yaml.Node // the url scalar, or nil
 	url string     // its value
+	// name and disabled are a push entry's keys, which tell apart the
+	// targets whose URLs are shown alike.
+	name     string
+	disabled bool
 	// stray is set when the entry holds a mask neither KeepSecrets nor
 	// KeepHeaders sees: a masked token outside its url, but the bare mask
 	// as a value of headers, or an entry that is a scalar.
@@ -2305,6 +2317,14 @@ func items(seq *yaml.Node, headers bool) []item {
 			it.n, it.url = u, u.Value
 		}
 		var h *yaml.Node
+		if !headers {
+			if n := scalarChild(e, "name"); n != nil {
+				it.name = scalarText(n)
+			}
+			if d := scalarChild(e, "disabled"); d != nil {
+				_ = d.Decode(&it.disabled) // Parse reports a value that is no boolean
+			}
+		}
 		if headers {
 			if h = child(e, headersKey); h != nil && h.Kind == yaml.MappingNode {
 				for j := 0; j+1 < len(h.Content); j += 2 {

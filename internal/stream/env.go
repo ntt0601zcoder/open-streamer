@@ -283,6 +283,8 @@ func Check(sp spec.Stream, env Env) error {
 			}
 		}
 	}
+	// A target that is switched off is checked too, so that switching it on
+	// cannot fail.
 	for i, p := range out.Push {
 		if _, err := rtmppush.New(scratch, p.URL, env.pushOptions()); err != nil {
 			return checkErr(fmt.Sprintf("outputs.push[%d]", i), err)

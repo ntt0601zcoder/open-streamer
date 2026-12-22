@@ -1546,6 +1546,48 @@ func TestPutStreamMaskMoved(t *testing.T) {
 		assert.Contains(t, res.body, "outputs.push[0].url: holds the redaction mask")
 		assert.Equal(t, before, s.fileText())
 	})
+	t.Run("two keys alike, named and switched", func(t *testing.T) {
+		s, _ := begin(t)
+		two := woStream()
+		two.Outputs.Push = []spec.Push{{URL: woPush, Name: "main"}, {URL: woPushTwo, Name: "backup", Disabled: true}}
+		res := s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, two))
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		stored := func() []spec.Push {
+			p, err := config.Parse([]byte(s.fileText()), config.Options{RequiredIterations: testIter})
+			require.NoError(t, err)
+			require.Len(t, p.Doc.Streams, 1)
+			return p.Doc.Streams[0].Outputs.Push
+		}
+		// Reordered, the disabled one renamed, over the stream's route.
+		b, _ := s.getCam()
+		sp := decodeStream(t, b)
+		sp.Outputs.Push[0], sp.Outputs.Push[1] = sp.Outputs.Push[1], sp.Outputs.Push[0]
+		sp.Outputs.Push[0].Name = "spare"
+		res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, sp))
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		applied, _ := putAnswer(t, res)
+		assert.Equal(t, "outputs", applied)
+		assert.Equal(t, []spec.Push{{URL: woPushTwo, Name: "spare", Disabled: true}, {URL: woPush, Name: "main"}}, stored())
+
+		// Switched on, in the config text.
+		cfg := s.do(http.MethodGet, "/api/v1/config", "ops", "")
+		require.Equal(t, http.StatusOK, cfg.code, cfg.body)
+		text := cfg.body
+		require.Equal(t, 1, strings.Count(text, "disabled: true"), text)
+		res = s.do(http.MethodPut, "/api/v1/config", "ops", strings.Replace(text, "disabled: true", "disabled: false", 1),
+			"Content-Type", "application/yaml", "If-Match", cfg.header.Get("ETag"))
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		assert.Equal(t, []spec.Push{{URL: woPushTwo, Name: "spare"}, {URL: woPush, Name: "main"}}, stored())
+
+		// A name over the limit names its key and quotes nothing.
+		b, _ = s.getCam()
+		sp = decodeStream(t, b)
+		sp.Outputs.Push[1].Name = strings.Repeat("n", spec.MaxPushName+1)
+		res = s.do(http.MethodPut, "/api/v1/streams/cam", "ops", jsonOf(t, sp))
+		require.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+		assert.Contains(t, res.body, "outputs.push[1].name: 65 characters, want at most 64")
+		assert.NotContains(t, res.body, "nnnn")
+	})
 	t.Run("a real key beside the mask", func(t *testing.T) {
 		s, b := begin(t)
 		// The stored key itself beside its mask is "repeated" (conceded,
