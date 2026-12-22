@@ -132,6 +132,9 @@ With `server.rtsp.tls_listen`, the same path plays over RTSPS, as in `rtsps://me
 RTP is interleaved on the RTSP connection. With `server.rtsp.udp`, a player may also ask for RTP over UDP.
 An unknown name, another app and a stream that has no media yet all get 404.
 
+One address may have 32 connections that do not play yet, and all addresses together 512. A wall of players that opens at once needs one for each picture.
+One connection more is answered with 503 and a `Retry-After` of 10 seconds. Over RTSPS it is closed without an answer.
+
 ### `srt`
 
 MPEG-TS over SRT. A player calls the listener and names the stream in its stream ID, in one of two forms:

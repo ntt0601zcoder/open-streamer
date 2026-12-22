@@ -64,11 +64,6 @@ const (
 	// srtpHostile is how many datagrams of random bytes, and how many plain
 	// receiver reports, TestSRTPNoKeysLeak sends to the RTCP port.
 	srtpHostile = 20
-	// srtpClients is how many RTSP players TestSRTPFFmpeg runs at once:
-	// the server lets one address hold 4 connections that are not yet
-	// playing (pkg/rtsp's MaxPendingPerIP), and every player is on
-	// 127.0.0.1. One is spare.
-	srtpClients = 3
 )
 
 // srtpServer is startTLSServer with srtp and udp on the RTSP listeners, and
@@ -550,20 +545,11 @@ func TestSRTPFFmpeg(t *testing.T) {
 		probes = append(probes, &probeRow{what: "ffprobe rtsp, " + tr, u: plainURL, args: transport(tr)})
 	}
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, srtpClients)
-	run := func(f func()) {
-		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			f()
-		})
-	}
-	// The decodes first: they take longest.
 	for _, r := range decodes {
-		run(func() { r.run = srtpDecode(t, ffmpeg, r.args, secureURL) })
+		wg.Go(func() { r.run = srtpDecode(t, ffmpeg, r.args, secureURL) })
 	}
 	for _, r := range probes {
-		run(func() { r.streams, r.err = srtpProbe(t, ffprobe, r.args, r.u) })
+		wg.Go(func() { r.streams, r.err = srtpProbe(t, ffprobe, r.args, r.u) })
 	}
 	wg.Wait()
 	for _, r := range probes {

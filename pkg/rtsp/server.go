@@ -27,8 +27,8 @@ const (
 	defaultServerWriteTimeout   = 10 * time.Second
 	defaultServerSessionTimeout = 60 * time.Second
 	defaultServerBodyBytes      = 64 << 10
-	defaultMaxPending           = 64
-	defaultMaxPendingPerIP      = 4
+	defaultMaxPending           = 512
+	defaultMaxPendingPerIP      = 32
 	defaultMaxSessions          = 1024
 	defaultMaxSessionsPerIP     = 64
 	defaultMaxSessionsPerPath   = 256
@@ -48,6 +48,10 @@ const (
 	serverName       = "open-streamer"
 	publicMethods    = "OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN"
 	reasonNotFound   = "Stream Not Found"
+	// maxRefusing is how many refused connections a server answers at once,
+	// and refuseWait how long one may take to send its request.
+	maxRefusing = 64
+	refuseWait  = 3 * time.Second
 	// retryAfter is the Retry-After of a 503, in seconds.
 	retryAfter = "10"
 )
@@ -82,7 +86,13 @@ type ServerConfig struct {
 	// Limits bounds requests (default 64 KiB header, 64 KiB body).
 	Limits Limits
 	// MaxPending and MaxPendingPerIP cap the connections without a playing
-	// session per listener and per IP (IPv6 by /64) (default 64 and 4).
+	// session per listener and per IP (IPv6 by /64) (default 512 and 32: a
+	// wall of players on one host connects them all at once, and a DESCRIBE
+	// may take a handler a second). One more is refused: its first request
+	// is answered 503 with a Retry-After, whatever it is, and the connection
+	// ends. A connection of ServeTLS is closed at once instead, before its
+	// handshake, and so is every other while 64 refused ones still wait for
+	// that answer, each for 3 s at most.
 	MaxPending, MaxPendingPerIP int
 	// MaxSessions, MaxSessionsPerIP and MaxSessionsPerPath cap the playing
 	// sessions per listener, per IP and per stream path, checked at PLAY
@@ -228,7 +238,7 @@ type ServerStats struct {
 	RecordDropped uint64
 	// Rejected counts connections refused by a pending cap and requests
 	// answered 404 (unknown stream or track, or a session cap) or 503
-	// (TakeSeat).
+	// (TakeSeat). A refused connection is counted once, answered or not.
 	Rejected uint64
 	// ProtocolErrors counts malformed or oversized requests, bad CSeq
 	// headers, garbage skipped on the interleaved stream and RTCP from a
@@ -285,6 +295,7 @@ type Server struct {
 	listeners map[net.Listener]struct{}
 	conns     map[*serverConn]struct{}
 	pendingIP map[string]int
+	refusing  int // the open connections with serverConn.refused
 	sessIP    map[string]int
 	sessPath  map[string]int
 	udp       *udpPair
@@ -383,7 +394,9 @@ func (s *Server) serve(l net.Listener, tc *tls.Config) error {
 	}
 }
 
-// accept admits a connection as pending, or refuses it at a pending cap.
+// accept admits a connection as pending, or refuses it at a pending cap: a
+// player told nothing takes the closed connection for a broken stream (ffmpeg
+// says "Invalid data found"), so its goroutine answers one request first.
 // With tc the connection is served over TLS; its handshake is left to the
 // connection's goroutine.
 func (s *Server) accept(nc net.Conn, ls *listenerState, tc *tls.Config) {
@@ -392,22 +405,29 @@ func (s *Server) accept(nc net.Conn, ls *listenerState, tc *tls.Config) {
 	}
 	peer, key := peerKey(nc.RemoteAddr())
 	s.mu.Lock()
-	if s.closed || ls.pending >= s.cfg.MaxPending || s.pendingIP[key] >= s.cfg.MaxPendingPerIP {
-		if !s.closed {
-			s.nRejected.Add(1)
-		}
+	refused := ls.pending >= s.cfg.MaxPending || s.pendingIP[key] >= s.cfg.MaxPendingPerIP
+	if refused && !s.closed {
+		s.nRejected.Add(1)
+	}
+	if s.closed || (refused && (tc != nil || s.refusing >= maxRefusing)) {
 		s.mu.Unlock()
 		_ = nc.Close()
 		return
 	}
-	ls.pending++
-	s.pendingIP[key]++
-	c := &serverConn{srv: s, ls: ls, nc: nc, peer: peer, ipKey: key, since: time.Now()}
+	c := &serverConn{srv: s, ls: ls, nc: nc, peer: peer, ipKey: key, since: time.Now(), refused: refused}
+	buf := 64 << 10
+	if refused {
+		s.refusing++
+		buf = playingReaderBytes
+	} else {
+		ls.pending++
+		s.pendingIP[key]++
+	}
 	if tc != nil {
 		c.tls = tls.Server(nc, tc)
 		c.nc = c.tls
 	}
-	c.br = bufio.NewReaderSize(c.nc, 64<<10)
+	c.br = bufio.NewReaderSize(c.nc, buf)
 	s.conns[c] = struct{}{}
 	s.wg.Add(1)
 	s.mu.Unlock()
@@ -524,17 +544,17 @@ func (s *Server) startPlaying(c *serverConn) bool {
 	return true
 }
 
-// playingReaderBytes is the request buffer of a connection that plays, and
-// the limit of its request header bytes. A request header over it after
-// PLAY ending the connection is deliberate: a playing client sends only
-// short keep-alive and teardown requests.
+// playingReaderBytes is the request buffer of a connection that plays, or is
+// refused, and the limit of its request header bytes. A request header over
+// it after PLAY ending the connection is deliberate: a playing client sends
+// only short keep-alive and teardown requests.
 const playingReaderBytes = 4 << 10
 
 // requestLimits returns the limits of the next request: once the connection
-// plays, request headers are held to the playing buffer.
+// plays, and when it is refused, request headers are held to the small buffer.
 func (c *serverConn) requestLimits() Limits {
 	lim := c.srv.cfg.Limits
-	if c.playing && (lim.HeaderBytes <= 0 || lim.HeaderBytes > playingReaderBytes) {
+	if (c.playing || c.refused) && (lim.HeaderBytes <= 0 || lim.HeaderBytes > playingReaderBytes) {
 		lim.HeaderBytes = playingReaderBytes
 	}
 	return lim
@@ -561,6 +581,10 @@ func (s *Server) release(c *serverConn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.conns, c)
+	if c.refused {
+		s.refusing--
+		return
+	}
 	s.unclaimUDPLocked(c.sess)
 	if c.playing {
 		if c.freeSeat != nil {
@@ -597,6 +621,9 @@ type serverConn struct {
 	peer  net.IP
 	ipKey string
 	since time.Time
+	// refused marks a connection over a pending cap: it holds no place, and
+	// its first request is answered 503.
+	refused bool
 
 	wmu sync.Mutex // serialises writes to nc
 
@@ -715,8 +742,9 @@ func (c *serverConn) loop() error {
 		if err == nil {
 			continue
 		}
-		// A write cut by ServerSession.Close is not a timeout.
-		if isTimeout(err) && (c.sess == nil || !c.sess.closing.Load()) {
+		// A write cut by ServerSession.Close is not a timeout, and a refused
+		// connection is counted already.
+		if isTimeout(err) && !c.refused && (c.sess == nil || !c.sess.closing.Load()) {
 			if c.liveUDP() {
 				continue
 			}
@@ -726,12 +754,16 @@ func (c *serverConn) loop() error {
 	}
 }
 
-// readDeadline is the read timeout and the pending lifetime until PLAY,
+// readDeadline is refuseWait from the start for a refused connection; for
+// any other it is the read timeout and the pending lifetime until PLAY,
 // none for a playing TCP session (the write deadline catches dead peers),
 // and the session timeout from the last sign of life for a UDP session.
 func (c *serverConn) readDeadline() time.Time {
 	cfg := c.srv.cfg
 	now := time.Now()
+	if c.refused {
+		return c.since.Add(refuseWait)
+	}
 	if !c.playing {
 		d := now.Add(cfg.ReadTimeout)
 		if end := c.since.Add(cfg.PendingLifetime); end.Before(d) {
@@ -966,13 +998,15 @@ func setStatus(r *Response, code int) {
 func (c *serverConn) handle(req *Request) error {
 	resp := &Response{Header: Header{}}
 	var after func()
-	stop := false
+	stop := c.refused
 	cseq := strings.TrimSpace(req.Header.Get("CSeq"))
 	if _, err := strconv.ParseUint(cseq, 10, 31); err != nil || len(req.Header["CSeq"]) != 1 {
 		c.srv.nProtocol.Add(1)
 		setStatus(resp, 400)
+	} else if resp.Header.Set("CSeq", cseq); c.refused {
+		setStatus(resp, 503)
+		resp.Header.Set("Retry-After", retryAfter)
 	} else {
-		resp.Header.Set("CSeq", cseq)
 		switch req.Method {
 		case "OPTIONS":
 			setStatus(resp, 200)
@@ -1007,7 +1041,7 @@ func (c *serverConn) handle(req *Request) error {
 		}
 	}
 	resp.Header.Set("Server", serverName)
-	if resp.StatusCode == 404 || resp.StatusCode == 503 {
+	if !c.refused && (resp.StatusCode == 404 || resp.StatusCode == 503) {
 		c.srv.nRejected.Add(1)
 	}
 	if err := c.writeResponse(resp); err != nil {
