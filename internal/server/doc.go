@@ -63,19 +63,20 @@
 //     route on the listener it already has.) An address that cannot be
 //     bound refuses the apply with the key's name (config.Errors, a 422),
 //     and what this step started is closed: nothing changed.
-//  2. A unit that cannot be bound because a unit this same apply closes or
-//     replaces holds its port (an option of the same address, as
-//     srt.latency_ms or rtsp.srtp, or an address that overlaps the old
-//     one) is put off. With one put off, the manager first says whether it
-//     would accept the streams (Manager.Judge, which changes nothing), so
-//     that an apply the streams refuse closes no listener. Then the unit
-//     in the way is closed, its sessions ended as in step 4, and the new
-//     one is started. When that fails the old unit is started again on the
-//     address it had (it is the listener in force again, though its
-//     sessions were ended) and the apply is refused; when even that
-//     fails, the failure is the server's (fail, as for a listener that
-//     fails after the start): it never runs on without a listener it
-//     reports.
+//  2. A unit whose port a unit this same apply closes or replaces holds
+//     (an option of the same address, as srt.latency_ms or rtsp.srtp, or
+//     an address that overlaps the old one) is not tried in step 1: it is
+//     put off. The addresses decide that, never a bind: a UDP socket binds
+//     beside another of its port and would take its datagrams. With one
+//     put off, the manager first says whether it would accept the streams
+//     (Manager.Judge, which changes nothing), so that an apply the streams
+//     refuse closes no listener. Then the unit in the way is closed, its
+//     sessions ended as in step 4, and the new one is started. When that
+//     fails the old unit is started again on the address it had (it is
+//     the listener in force again, though its sessions were ended) and
+//     the apply is refused; when even that fails, the failure is the
+//     server's (fail, as for a listener that fails after the start): it
+//     never runs on without a listener it reports.
 //  3. The manager takes the streams and the new listeners in one edit
 //     (stream.Set.Listeners): every stream is judged against the listeners
 //     after the edit, the ones it leaves untouched included, so an edit

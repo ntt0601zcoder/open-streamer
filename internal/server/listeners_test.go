@@ -96,6 +96,7 @@ func TestLogLevelLive(t *testing.T) {
 	assert.Empty(t, s.status().RestartRequired)
 	s.log.Debug("probe two")
 	assert.Contains(t, s.logs.String(), `"msg":"probe two"`)
+	assert.Contains(t, s.logs.String(), `"msg":"server: log: the level changed","level":"debug"`)
 
 	// Over the API: the level again, and the format, which waits.
 	_, etag := s.ConfigText()
@@ -107,6 +108,10 @@ func TestLogLevelLive(t *testing.T) {
 	logs := s.logs.String()
 	assert.NotContains(t, logs, "probe three")
 	assert.Contains(t, logs, `"msg":"probe four"`, "the format is the one the process started with")
+	assert.Contains(t, logs, `"msg":"server: log: the level changed","level":"warn"`, "said before the level hides it")
+	s.setLevel("nonsense")
+	s.log.Warn("probe four and a half")
+	assert.Contains(t, s.logs.String(), "probe four and a half", "a level that is none changes nothing")
 
 	// An absent key is the default again.
 	res, err = s.reload(text)
@@ -327,6 +332,43 @@ func TestListenerSwapOnTheSamePort(t *testing.T) {
 		return srtRead(nc)
 	}, waitFor, 50*time.Millisecond)
 	assert.GreaterOrEqual(t, s.metric(rejected, "output", "srt", "reason", "unknown"), unknown+2, "the counter did not start again")
+	assert.Equal(t, gen, s.generation("cam"))
+}
+
+// An edit that the streams refuse closes no listener, not even the one a
+// swap on the same port would have closed first: its sessions go on.
+func TestListenerSwapRefusedByTheStreams(t *testing.T) {
+	addr := "127.0.0.1:" + freeUDP(t)
+	s := testConfig(t, func(su *setup) {
+		su.Text = relisten(t, baseText(streamYAML("cam", allOutputs)), "srt", addr)
+	})
+	gen := s.generation("cam")
+	text := s.fileText()
+	before := s.Addrs()
+	var c srt.Conn
+	require.Eventually(t, func() bool {
+		var err error
+		c, err = srtCaller(addr, "cam", "")
+		return err == nil
+	}, waitFor, 50*time.Millisecond, "no SRT receiver of cam")
+	defer c.Close()
+	require.True(t, srtRead(c))
+	old := s.srtSrv()
+
+	// The SRT listener gets another latency on its port, and the RTMP
+	// listener that cam plays on is dropped.
+	edited := strings.Replace(text, `srt: {listen: "`+addr+`"}`, `srt: {listen: "`+addr+`", latency_ms: 300}`, 1)
+	edited = strings.Replace(edited, `  rtmp: {listen: "127.0.0.1:0"}`+"\n", "", 1)
+	require.NotContains(t, edited, "rtmp: {listen")
+	_, err := s.reload(edited)
+	require.ErrorIs(t, err, stream.ErrInvalid)
+	assert.ErrorContains(t, err, "server.rtmp.listen")
+
+	assert.Same(t, old, s.srtSrv(), "the SRT listener was replaced")
+	assert.Equal(t, before, s.Addrs())
+	assert.True(t, srtRead(c), "the receiver of the listener was ended")
+	assert.InDelta(t, 0, s.revokedByListener("srt"), 0)
+	require.NoError(t, dialTCP(t, before.RTMP).Close())
 	assert.Equal(t, gen, s.generation("cam"))
 }
 

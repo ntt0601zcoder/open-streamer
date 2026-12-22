@@ -179,10 +179,7 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	// them (step 4); this cannot fail.
 	ch.commit()
 	if want.Log.Level != prev.Log.Level {
-		// Parse checked the level.
-		if lv, err := logging.ParseLevel(want.Log.Level); err == nil {
-			s.level.Set(lv)
-		}
+		s.setLevel(want.Log.Level)
 	}
 	s.warnMounts(before, p.Mounts)
 	// The recordings take the resolved streams' limits at once; a
@@ -249,6 +246,24 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		events.ConfigApplied.Publish(s.bus, "", events.Applied{Source: source, ETag: config.ETag(text), RestartRequired: slices.Clone(restart)})
 	}
 	return api.ApplyResult{Streams: out, RestartRequired: slices.Clone(restart), ETag: config.ETag(text)}, nil
+}
+
+// setLevel makes level, a server.log.level that Parse has checked, the
+// level of every logger of the process, and says so at info under
+// whichever of the two levels shows it.
+func (s *Server) setLevel(level string) {
+	lv, err := logging.ParseLevel(level)
+	if err != nil {
+		return
+	}
+	const msg = "server: log: the level changed"
+	if lv > s.level.Level() {
+		s.log.Info(msg, "level", level)
+		s.level.Set(lv)
+		return
+	}
+	s.level.Set(lv)
+	s.log.Info(msg, "level", level)
 }
 
 // bindListeners gives set the listeners the change ch leaves, for the

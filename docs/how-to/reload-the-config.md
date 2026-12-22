@@ -78,7 +78,9 @@ server:
     listen: ":1936"
 ```
 
-After the reload the server listens on 1936, and port 1935 is closed. The reload changes one listener at a time:
+After the reload the server listens on 1936, and port 1935 is closed.
+The log has one `info` line for each listener that changed: `server: listeners: opened`, `closed` or `replaced`, with the listener and its port.
+The reload changes one listener at a time:
 
 | The edit | What the server does |
 |---|---|

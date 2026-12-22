@@ -35,7 +35,8 @@ server:
     format: json
 ```
 
-The level changes while the server runs. [Reload the config](reload-the-config.md), or send the edit through the API, and the next line is judged by the new level:
+The level changes while the server runs. [Reload the config](reload-the-config.md), or send the edit through the API, and the next line is judged by the new level.
+The server says so with the line `server: log: the level changed`, at `info`:
 
 ```sh
 kill -HUP "$(pidof openstreamer)"
