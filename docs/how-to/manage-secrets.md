@@ -152,9 +152,16 @@ Two push targets with the same host and app are shown alike when their keys star
 
 - An entry whose `name` is the one of a stored target keeps that target's key. The order, `disabled` and the other entries may change. A name that two such targets share tells the server nothing.
 - The entries without such a name keep the keys in the order of the stored list, when none was added or removed.
-- When the `disabled` keys of those entries changed places, the write is refused with 422: the server cannot tell two targets that moved from two that were switched. Type their URLs again, or switch one at a time.
+- A write that switches one of those entries on and another off is refused with 422: the server cannot tell targets that moved from targets that were switched.
+- The same holds for entries with a name, when one of the two has also left its place: the names may have moved instead, and the push would go to the target that was off. With every entry in its place, the write is accepted.
 
-Give such targets a `name`, and none of the last two cases arises.
+So give such targets a `name`, and make each of these edits in a write of its own:
+
+- Rename a target, or move it in the list. When one write does both, the new names go to the keys in their stored order, which may be the wrong keys.
+- Move targets, or switch one on and another off.
+- Swap two names in three writes: a name that is not used yet for the first, then the first's old name for the second, then the second's old name for the first. In one write, the server takes it for a new order of the list, so each name stays with its key, or refuses it when one of the two is off.
+
+To make such an edit at once, type the URLs again.
 
 Two more rules follow:
 

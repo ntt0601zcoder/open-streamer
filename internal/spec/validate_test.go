@@ -523,6 +523,7 @@ func TestValidatePushNameAndSwitch(t *testing.T) {
 		{"not UTF-8", "name: is not UTF-8", func(p []Push) { p[1].Name = "a\xff" }},
 		{"not UTF-8 and long", "name: 300 bytes, want at most 256", func(p []Push) { p[1].Name = strings.Repeat("\xff", 300) }},
 		{"a URL", "name: holds a URL; the target's address goes in url", func(p []Push) { p[1].Name = "to rtmp://h/live/secretkey" }},
+		{"only spaces", "name: is blank; leave it out for none", func(p []Push) { p[1].Name = " \u00a0 " }},
 		{"the mask", "name: holds the redaction mask, not a name", func(p []Push) { p[1].Name = redact.Mask }},
 	} {
 		s := full()

@@ -25,10 +25,12 @@ func TestKeepSecrets(t *testing.T) {
 		camMask = "rtsp://u:xxxxx@cam/s"
 		fresh   = "rtmp://new/live/realkey"
 		third   = "rtmp://h/live/sextant"
+		fourth  = "rtmp://h/live/setting"
 	)
 	require.Equal(t, keyMask, redact.URL(keyOne))
 	require.Equal(t, keyMask, redact.URL(keyTwo))
 	require.Equal(t, keyMask, redact.URL(third))
+	require.Equal(t, keyMask, redact.URL(fourth))
 	require.Equal(t, camMask, redact.URL(cam))
 
 	for _, c := range []struct {
@@ -569,6 +571,7 @@ func TestMaskRefusalOf(t *testing.T) {
 func TestKeepPushes(t *testing.T) {
 	const (
 		third   = "rtmp://h/live/sextant"
+		fourth  = "rtmp://h/live/setting"
 		other   = "rtmp://other/live/thirdkey"
 		on, off = false, true
 	)
@@ -621,6 +624,43 @@ func TestKeepPushes(t *testing.T) {
 			[]string{third, keyOne, keyTwo},
 			nil,
 		},
+		{"alike, one moved to the front and another switched off", []Push{{URL: keyOne}, {URL: keyTwo}, p("", off, third)}, []Push{p("", off, keyMask), p("", off, keyMask), p("", on, keyMask)}, []string{keyMask, keyMask, keyMask}, []int{0, 1, 2}},
+
+		// The names moved, or the entries did and were switched: one
+		// reading ends the live push, the other does not.
+		{"the names swapped, one off", []Push{a, p("b", off, keyTwo)}, []Push{p("b", on, keyMask), p("a", off, keyMask)}, []string{keyMask, keyMask}, []int{0, 1}},
+		{"a name given on, one off", []Push{a, p("b", off, keyTwo)}, []Push{p("c", on, keyMask), p("a", off, keyMask)}, []string{keyMask, keyMask}, []int{0, 1}},
+		{"the only name moved, one off", []Push{a, {URL: keyTwo, Disabled: true}}, []Push{p("", on, keyMask), p("a", off, keyMask)}, []string{keyMask, keyMask}, []int{0, 1}},
+		{
+			"the names swapped and a third switched off",
+			[]Push{a, p("b", off, keyTwo), p("c", on, third)},
+			[]Push{p("b", on, keyMask), p("a", off, keyMask), p("c", off, keyMask)},
+			[]string{keyMask, keyMask, keyMask},
+			[]int{0, 1, 2},
+		},
+		{
+			"the names swapped and a third removed",
+			[]Push{a, p("b", off, keyTwo), p("c", on, third)},
+			[]Push{p("b", on, keyMask), p("a", off, keyMask)},
+			[]string{keyMask, keyMask},
+			[]int{0, 1},
+		},
+		{
+			"named, one removed and the switches crossed",
+			[]Push{a, p("b", off, keyTwo), p("c", on, third)},
+			[]Push{p("b", on, keyMask), p("c", off, keyMask)},
+			[]string{keyTwo, third},
+			nil,
+		},
+		{
+			"named, the switches crossed in place and two others moved",
+			[]Push{a, p("b", off, keyTwo), p("c", on, third), p("d", off, fourth)},
+			[]Push{p("a", off, keyMask), p("b", on, keyMask), p("d", off, keyMask), p("c", on, keyMask)},
+			[]string{keyOne, keyTwo, fourth, third},
+			nil,
+		},
+		{"the names swapped, the switches equal", []Push{a, b}, []Push{p("b", on, keyMask), p("a", on, keyMask)}, []string{keyTwo, keyOne}, nil},
+		{"named, reordered and one switched", []Push{a, p("b", off, keyTwo)}, []Push{p("b", on, keyMask), p("a", on, keyMask)}, []string{keyTwo, keyOne}, nil},
 		{"a name of another form", []Push{p("a", on, other), {URL: keyOne}}, []Push{p("a", on, keyMask)}, []string{keyOne}, nil},
 		{"the bare mask under a stored name", []Push{a}, []Push{p("a", on, "xxxxx")}, []string{"xxxxx"}, []int{0}},
 	} {
@@ -629,6 +669,71 @@ func TestKeepPushes(t *testing.T) {
 		assert.Equal(t, c.want, out, c.name)
 		assert.Equal(t, c.bad, bad, c.name)
 		assert.Equal(t, before, c.sent, c.name)
+	}
+}
+
+// Whatever the names of three targets that redact alike are and become, an
+// edit of names alone never switches a target: each key keeps its switch, or
+// the write is refused.
+func TestKeepPushesNamesOnly(t *testing.T) {
+	keys := []string{keyOne, keyTwo, "rtmp://h/live/sextant"}
+	names := []string{"", "a", "b", "c"}
+	list := func(n, switches int, url func(int) string) []Push {
+		out := make([]Push, len(keys))
+		for i := range out {
+			out[i] = Push{URL: url(i), Name: names[n%len(names)], Disabled: switches>>i&1 == 1}
+			n /= len(names)
+		}
+		return out
+	}
+	kept := 0
+	for switches := range 8 {
+		for was := range 64 {
+			stored := list(was, switches, func(i int) string { return keys[i] })
+			for becomes := range 64 {
+				sent := list(becomes, switches, func(int) string { return keyMask })
+				out, bad := KeepPushes(sent, stored)
+				if len(bad) != 0 {
+					require.NotEqual(t, was, becomes, "%v, unchanged", stored)
+					continue
+				}
+				kept++
+				for i, u := range out {
+					at := slices.Index(keys, u)
+					require.GreaterOrEqual(t, at, 0)
+					require.Equal(t, stored[at].Disabled, sent[i].Disabled, "%v, sent %v: %v", stored, sent, out)
+				}
+			}
+		}
+	}
+	assert.Greater(t, kept, 8*64)
+}
+
+// Three targets of names of their own keep their keys in any order, whichever
+// of them are switched the same way too.
+func TestKeepPushesReordered(t *testing.T) {
+	keys := []string{keyOne, keyTwo, "rtmp://h/live/sextant"}
+	for _, order := range [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		for was := range 8 {
+			for becomes := range 8 {
+				stored, sent, want := make([]Push, 3), make([]Push, 3), make([]string, 3)
+				for i, u := range keys {
+					stored[i] = Push{URL: u, Name: string(rune('a' + i)), Disabled: was>>i&1 == 1}
+				}
+				for i, at := range order {
+					sent[i] = Push{URL: keyMask, Name: stored[at].Name, Disabled: becomes>>at&1 == 1}
+					want[i] = keys[at]
+				}
+				out, bad := KeepPushes(sent, stored)
+				if len(bad) != 0 {
+					require.NotEqual(t, []int{0, 1, 2}, order)
+					require.NotZero(t, was&^becomes, "%v, sent %v: none switched on", stored, sent)
+					require.NotZero(t, becomes&^was, "%v, sent %v: none switched off", stored, sent)
+					continue
+				}
+				require.Equal(t, want, out, "%v, sent %v", stored, sent)
+			}
+		}
 	}
 }
 
@@ -655,6 +760,24 @@ func TestUnmaskPushSwitch(t *testing.T) {
 		crossed.Outputs.Push[i].Name = ""
 		crossed.Outputs.Push[i].Disabled = !crossed.Outputs.Push[i].Disabled
 	}
+	refused := UnmaskError{MaskRefusal("outputs.push[0].url"), MaskRefusal("outputs.push[1].url")}
 	_, err = crossed.Unmask(&stored)
-	assert.Equal(t, UnmaskError{MaskRefusal("outputs.push[0].url"), MaskRefusal("outputs.push[1].url")}, err)
+	assert.Equal(t, refused, err)
+
+	// The names swapped at once would switch the targets, and one by one, as
+	// the how-to says, move no key.
+	rename := func(first, second string) error {
+		sent := stored.Redacted()
+		sent.Outputs.Push[0].Name, sent.Outputs.Push[1].Name = first, second
+		got, err := sent.Unmask(&stored)
+		if err == nil {
+			assert.Equal(t, []Push{{URL: keyOne, Name: first}, {URL: keyTwo, Name: second, Disabled: true}}, got.Outputs.Push)
+			stored = got
+		}
+		return err
+	}
+	assert.Equal(t, refused, rename("backup", "main"))
+	require.NoError(t, rename("new", "backup"))
+	require.NoError(t, rename("new", "main"))
+	require.NoError(t, rename("backup", "main"))
 }

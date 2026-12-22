@@ -57,12 +57,17 @@ func KeepSecrets(sent, stored []string) (out []string, bad []int) {
 // entries show beside them, so that a key never moves to another target of
 // its form. Among the masks of a form with several stored values:
 //   - a mask whose name one mask and one stored value of the form have takes
-//     that value, wherever either stands and whatever else changed;
+//     that value, wherever either stands;
 //   - when as many masks as values are left, the i-th takes the i-th, as in
-//     KeepSecrets. The one exception is refused: the switches of those left
-//     are the stored ones in another order. Entries were then moved, or two
-//     of them were switched, and only a name tells which;
-//   - otherwise every mask left is bad.
+//     KeepSecrets. The one exception is refused: one of them is switched on
+//     and another off. Entries may as well have been moved, and only a name
+//     tells which;
+//   - otherwise every mask left is bad;
+//   - when the masks so read switch one target on and another off, and one
+//     of the two has left its place, every mask of the form is bad: the
+//     names may have moved and not the entries, and the live push would then
+//     go to a target that was switched off. An edit of names alone is thus
+//     never read as one that switches a target.
 //
 // Names need not be unique; one that is not decides nothing.
 func KeepPushes(sent, stored []Push) (out []string, bad []int) {
@@ -90,23 +95,21 @@ func KeepPushes(sent, stored []Push) (out []string, bad []int) {
 			}
 			continue
 		}
-		at, values = keepNamed(out, sent, at, values)
-		if len(at) != len(values) || crossed(sent, at, values) {
-			bad = append(bad, at...)
-			continue
-		}
-		for n, i := range at {
-			out[i] = values[n].URL
+		of, refused := matchPushes(sent, at, values)
+		bad = append(bad, refused...)
+		for i, v := range of {
+			out[i] = values[v].URL
 		}
 	}
 	slices.Sort(bad)
 	return out, bad
 }
 
-// keepNamed writes to out the URL of each mask of sent, at holding their
-// indexes, whose name exactly one of them and exactly one of values have,
-// and returns the masks and the values left, in order.
-func keepNamed(out []string, sent []Push, at []int, values []Push) (atLeft []int, valuesLeft []Push) {
+// matchPushes matches the masks of sent at the indexes at, all of one form,
+// with values, the stored pushes of the form, by KeepPushes' rules: of holds
+// the index in values of each mask it matched, by the mask's index in sent,
+// and bad the masks it did not.
+func matchPushes(sent []Push, at []int, values []Push) (of map[int]int, bad []int) {
 	masks, kept := map[string]int{}, map[string]int{}
 	for _, i := range at {
 		masks[sent[i].Name]++
@@ -115,37 +118,57 @@ func keepNamed(out []string, sent []Push, at []int, values []Push) (atLeft []int
 		kept[v.Name]++
 	}
 	named := func(name string) bool { return name != "" && masks[name] == 1 && kept[name] == 1 }
+
+	of = make(map[int]int, len(at))
+	var left, valuesLeft []int
 	for _, i := range at {
 		if !named(sent[i].Name) {
-			atLeft = append(atLeft, i)
+			left = append(left, i)
 			continue
 		}
-		out[i] = values[slices.IndexFunc(values, func(v Push) bool { return v.Name == sent[i].Name })].URL
+		of[i] = slices.IndexFunc(values, func(v Push) bool { return v.Name == sent[i].Name })
 	}
-	for _, v := range values {
+	for n, v := range values {
 		if !named(v.Name) {
-			valuesLeft = append(valuesLeft, v)
+			valuesLeft = append(valuesLeft, n)
 		}
 	}
-	return atLeft, valuesLeft
+	if len(left) > 0 && len(left) != len(valuesLeft) {
+		return of, left
+	}
+	for n, i := range left {
+		of[i] = valuesLeft[n]
+	}
+	if on, off := switched(sent, left, values, of); len(on) > 0 && len(off) > 0 {
+		for _, i := range left {
+			delete(of, i)
+		}
+		return of, left
+	}
+
+	// An entry has left its place when the matched values, in their stored
+	// order, put another one there.
+	places := slices.Sorted(maps.Values(of))
+	moved := func(i int) bool { return places[slices.Index(at, i)] != of[i] }
+	on, off := switched(sent, at, values, of)
+	if len(on) > 0 && len(off) > 0 && (slices.ContainsFunc(on, moved) || slices.ContainsFunc(off, moved)) {
+		return nil, at
+	}
+	return of, nil
 }
 
-// crossed reports whether the masks of sent at the indexes at, as many as
-// values, are switched as values are but in another order.
-func crossed(sent []Push, at []int, values []Push) bool {
-	moved, off := false, 0
-	for n, i := range at {
-		if sent[i].Disabled != values[n].Disabled {
-			moved = true
-		}
-		if sent[i].Disabled {
-			off++
-		}
-		if values[n].Disabled {
-			off--
+// switched returns which of the masks of sent at the indexes at are switched
+// on, and which off, against the values that of matches them with.
+func switched(sent []Push, at []int, values []Push, of map[int]int) (on, off []int) {
+	for _, i := range at {
+		switch was := values[of[i]].Disabled; {
+		case was && !sent[i].Disabled:
+			on = append(on, i)
+		case !was && sent[i].Disabled:
+			off = append(off, i)
 		}
 	}
-	return moved && off == 0
+	return on, off
 }
 
 // KeepPassphrase resolves an srt_passphrase by R-T4: sent is returned as

@@ -3501,13 +3501,13 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The target URL; write-only like an input URL. The mask of a target that is off is resolved as any other's. Among targets whose URLs are shown alike, a mask stands for the stored target of the entry's name, and without one for the target in its place; when the disabled keys of such targets changed places, their masks are refused.",
+            "description": "The target URL; write-only like an input URL. The mask of a target that is off is resolved as any other's. Among targets whose URLs are shown alike, a mask stands for the stored target of the entry's name, and without one for the target in its place; a write that switches one of such targets on and another off is refused, unless each has its stored name and place.",
             "minLength": 1,
             "maxLength": 2048
           },
           "name": {
             "type": "string",
-            "description": "A name for people, shown in the status: not a URL, no control character. Absent without one. It need not be unique.",
+            "description": "A name for people, shown in the status: not blank, not a URL, no control character. Absent without one. It need not be unique.",
             "maxLength": 64
           },
           "disabled": {

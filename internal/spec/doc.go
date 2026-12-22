@@ -29,8 +29,9 @@
 // again. Masks of one form that stand for several stored values are
 // resolved by order of occurrence when their counts are equal, and refused
 // otherwise (KeepSecrets); among pushes, a target's name comes before the
-// order (KeepPushes). A header's mask stands only for a header of the
-// same name of a stored input with the same URL, so changing the URL needs
-// the headers typed again (KeepHeaders). Validate refuses a mask wherever it
-// is left, so one is never stored.
+// order, and an edit that would switch one of them on and another off is
+// refused when its names or entries may have moved (KeepPushes). A header's
+// mask stands only for a header of the same name of a stored input with the
+// same URL, so changing the URL needs the headers typed again (KeepHeaders).
+// Validate refuses a mask wherever it is left, so one is never stored.
 package spec

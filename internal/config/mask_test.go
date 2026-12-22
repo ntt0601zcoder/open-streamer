@@ -1309,6 +1309,8 @@ func TestUnmaskPushNames(t *testing.T) {
 		}
 		assert.Equal(t, []string{refused("outputs.push[0].url"), refused("outputs.push[1].url")},
 			unmaskErrors(t, doc(section, push(form, "disabled: true"), push(form, "")), stored), "%s: moved or switched, without a name", section)
+		assert.Equal(t, []string{refused("outputs.push[0].url"), refused("outputs.push[1].url")},
+			unmaskErrors(t, doc(section, push(form, "name: '2'"), push(form, "name: main; disabled: true")), stored), "%s: the names swapped", section)
 		assert.Equal(t, []string{refused("outputs.push[0]")},
 			unmaskErrors(t, doc(section, push(keyOne, "name: "+form)), stored), "%s: a mask as the name", section)
 	}

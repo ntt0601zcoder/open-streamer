@@ -1220,10 +1220,10 @@ outputs:
 ### `streams.outputs.push.name`
 
 A name for people, of at most 64 characters, which the status of the stream shows beside the target. Two targets may have the same one.
-It holds no control character and no URL.
+It holds no control character and no URL, and is not blank.
 
 Give each target a name when two of them have the same host and app: a response shows their keys alike when they start with the same two characters.
-A write then keeps each key with its name, whatever else of the list it changes. [Edit a config around its secrets](../how-to/manage-secrets.md#edit-a-config-around-its-secrets) has the rules.
+A write then keeps each key with its name when the list is reordered or a target is switched. One that moves names or entries and also switches one target on and another off is refused with 422. [Edit a config around its secrets](../how-to/manage-secrets.md#edit-a-config-around-its-secrets) has the rules.
 
 - **Type:** string
 - **Default:** none

@@ -428,7 +428,8 @@ func (o Outputs) validate() error {
 }
 
 // checkPushName checks the name of a push target: at most MaxPushName
-// characters of UTF-8 without a control character. A URL is refused, and so
+// characters of UTF-8 without a control character, and not blank, which
+// would show as a target without a name. A URL is refused, and so
 // is the mask: the name is shown to everyone who sees the status, and
 // config.Mask hides a URL's key wherever it stands, which Unmask would then
 // refuse in every later edit of the shown text. No error quotes the name.
@@ -439,6 +440,8 @@ func checkPushName(s string) error {
 		}
 	}
 	switch {
+	case s != "" && strings.TrimSpace(s) == "":
+		return errors.New("is blank; leave it out for none")
 	case s == redact.Mask:
 		return errors.New("holds the redaction mask, not a name")
 	case strings.Contains(s, "://"):
