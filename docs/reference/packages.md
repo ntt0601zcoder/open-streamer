@@ -141,6 +141,7 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 | `internal/testpeer` | Finds the external programs that tests talk to, such as ffmpeg, VLC, GStreamer, MediaMTX and a built `ostranscoder`. |
 | `internal/transcode/transcodetest` | A fake transcoder child in pure Go, run by the tests that re-execute their own test binary as the child. |
 | `internal/metrics/metricstest` | A strict parser of the Prometheus text format. |
+| `internal/soak/soaktest` | What the soak tool's tests share: a fake of the API that refuses what `internal/api` refuses, a recorder, and response bodies as a clean server gives them. |
 | `internal/geoip/geoiptest` | Writes small MaxMind DB files of country data for tests, with no writer library and no downloaded database. |
 | `internal/mux/fmp4/fmp4test` | Compares an MP4 file with the TS file it was made from. |
 | `pkg/rtmp/rtmptest` | RTMP peers: a publisher, a scripted server for players, and a server that records what it is sent. |
