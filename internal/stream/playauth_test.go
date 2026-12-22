@@ -39,6 +39,8 @@ func TestPlayInfo(t *testing.T) {
 				continue
 			}
 			assert.True(t, ok, name)
+			assert.GreaterOrEqual(t, pi.Segment, 2*time.Second, "the segments of %s", name)
+			pi.Segment = 0
 			assert.Equal(t, PlayInfo{Stream: "cam"}, pi, name)
 		}
 	}
@@ -136,12 +138,14 @@ func TestStatusSessionsNil(t *testing.T) {
 	}
 }
 
-// playInfoIs asserts what PlayInfo answers for each served name.
+// playInfoIs asserts what PlayInfo answers for each served name, but for
+// the length of its segments, which is the source's.
 func (r *mrig) playInfoIs(want PlayInfo, served ...string) {
 	r.t.Helper()
 	for _, name := range served {
 		pi, ok := r.m.PlayInfo(name)
 		require.True(r.t, ok, name)
+		pi.Segment = 0
 		assert.Equal(r.t, want, pi, name)
 	}
 }

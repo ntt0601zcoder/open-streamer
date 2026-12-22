@@ -199,21 +199,36 @@ func TestPackSpecsEncodedKeys(t *testing.T) {
 	source := currentGen(s).packSpecs[0]
 	assert.False(t, source.encodedKeys)
 	assert.False(t, source.noTS)
-	assert.Zero(t, source.maxDur)
 }
 
-// TestPackSpecsMaxDuration (D3): with a keyframe interval every packager
-// waits for a key for the longer of 5 targets and the interval and 1 s;
-// without one it keeps the packager's default.
-func TestPackSpecsMaxDuration(t *testing.T) {
-	for sec, want := range map[int]int64{0: 0, 1: 900000, 2: 900000, 9: 900000, 10: 990000} {
+// TestSegmentsOf (D3): the live block's segments, and how long a segment
+// waits for a keyframe: 10 s, or two targets, or the keyframe interval and
+// 1 s, whichever is the longest.
+func TestSegmentsOf(t *testing.T) {
+	const sec = media.ClockRate
+	for _, c := range []struct {
+		live     *spec.Live
+		interval int
+		target   int64
+		window   int
+		wait     int64
+	}{
+		{nil, 0, 2 * sec, 6, 10 * sec},
+		{nil, 1, 2 * sec, 6, 10 * sec},
+		{nil, 9, 2 * sec, 6, 10 * sec},
+		{nil, 10, 2 * sec, 6, 11 * sec},
+		{&spec.Live{SegmentSec: 1, WindowSegments: 3}, 0, sec, 3, 10 * sec},
+		{&spec.Live{SegmentSec: 4}, 10, 4 * sec, 6, 11 * sec},
+		{&spec.Live{SegmentSec: 10, WindowSegments: 12}, 0, 10 * sec, 12, 20 * sec},
+		{&spec.Live{SegmentSec: 10}, 7, 10 * sec, 6, 20 * sec},
+	} {
 		sp := rungSpec(codecRung("a", ""), codecRung("b", "h265"))
-		if sec > 0 {
-			sp.Transcode.Video = &spec.VideoOptions{KeyframeIntervalSec: sec}
+		sp.Live = c.live
+		if c.interval > 0 {
+			sp.Transcode.Video = &spec.VideoOptions{KeyframeIntervalSec: c.interval}
 		}
-		for _, ps := range ladderPacksOf(t, sp) {
-			assert.Equal(t, want, ps.maxDur, "%d s, %s", sec, ps.name)
-		}
+		target, window, wait := segmentsOf(sp)
+		assert.Equal(t, []int64{c.target, int64(c.window), c.wait}, []int64{target, int64(window), wait}, "%+v, %d s", c.live, c.interval)
 	}
 }
 
@@ -222,6 +237,7 @@ func TestPackOptions(t *testing.T) {
 	r := newRig(t)
 	sp := camSpec()
 	sp.AudioLanguage = spec.Lang("vi")
+	sp.Live = &spec.Live{SegmentSec: 4, WindowSegments: 12}
 	s := r.start(sp)
 	waitRunning(t, s)
 	h := hub.New(hub.Options{})
@@ -230,10 +246,10 @@ func TestPackOptions(t *testing.T) {
 	g := &generation{sink: sink}
 
 	assert.Equal(t, live.Options{
-		Target: packTarget, AudioLanguage: "vi", NoTS: true, EncodedKeys: true, MaxDuration: 990000,
-	}, s.packOptions(g, packSpec{name: "cam_a", hub: h, noTS: true, encodedKeys: true, maxDur: 990000}))
+		Target: 360000, Window: 12, MaxDuration: 900000, AudioLanguage: "vi", NoTS: true, EncodedKeys: true,
+	}, s.packOptions(g, packSpec{name: "cam_a", hub: h, noTS: true, encodedKeys: true}))
 	assert.Equal(t, live.Options{
-		Target: packTarget, AudioLanguage: "vi", ABR: true, Logger: s.log, Sink: sink,
+		Target: 360000, Window: 12, MaxDuration: 900000, AudioLanguage: "vi", ABR: true, Logger: s.log, Sink: sink,
 	}, s.packOptions(g, packSpec{name: "cam", hub: h, abr: true}))
 }
 
@@ -259,7 +275,7 @@ func TestRecordingEncodedKeys(t *testing.T) {
 			waitRunning(t, s)
 			require.Equal(t, 1, d.nSessions())
 			sess, _ := d.session(0)
-			assert.Equal(t, dvr.Session{Target: packTarget, ABR: true, EncodedKeys: row.want}, sess)
+			assert.Equal(t, dvr.Session{Target: 180000, ABR: true, EncodedKeys: row.want}, sess)
 			assert.Equal(t, row.want, s.View().Packs["cam"].EncodedKeys())
 		})
 	}

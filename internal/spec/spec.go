@@ -44,9 +44,21 @@ const (
 	MaxDVRSizeMB      = 104857600 // 100 TiB
 )
 
+// A stream's live segments: the defaults and the limits of its live block.
+// The segments of the window are kept in memory, so MaxLiveSec bounds
+// segment_sec × window_segments.
+const (
+	DefaultSegmentSec     = 2
+	MaxSegmentSec         = 10
+	DefaultWindowSegments = 6
+	MinWindowSegments     = 3
+	MaxWindowSegments     = 60
+	MaxLiveSec            = 300
+)
+
 // Stream is one stream's document. A pointer or a nil slice is a unit the
 // document leaves out; a written off value (renditions [], audio_language
-// "", watermark {}, outputs {}, dvr {}, layout [video, audio]) is kept
+// "", watermark {}, outputs {}, dvr {}, live {}, layout [video, audio]) is kept
 // apart from it, so that what is written is what is encoded back, and so
 // that it turns its template's unit off (Resolve). Name, Disabled and
 // Template are the stream's own; every other field is a unit (X13).
@@ -60,6 +72,7 @@ type Stream struct {
 	Transcode     *Transcode `json:"transcode,omitempty" yaml:"transcode,omitempty"`
 	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"` // on only with interval_sec above 0 (Thumbnails)
 	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
+	Live          *Live      `json:"live,omitempty" yaml:"live,omitempty"`       // the segments of HLS and DASH; nil or {}: the defaults (LiveOf)
 	Outputs       *Outputs   `json:"outputs,omitempty" yaml:"outputs,omitempty"` // nil: none written, which is every output off
 	// PlaybackPolicy is the code of the policy (config's policies) that
 	// admits the stream's viewers; nil or "": none, and "" turns the
@@ -209,6 +222,16 @@ type Thumbnail struct {
 type DVR struct {
 	RetentionHours int `json:"retention_hours,omitempty" yaml:"retention_hours,omitempty"`
 	MaxSizeMB      int `json:"max_size_mb,omitempty" yaml:"max_size_mb,omitempty"` // 0: no cap
+}
+
+// Live is how a stream's HLS and DASH outputs are cut and listed. A field of
+// 0 is its default (Stream.LiveOf).
+type Live struct {
+	// SegmentSec is the least length of a segment in seconds: a segment
+	// ends at the first keyframe at or past it.
+	SegmentSec int `json:"segment_sec,omitempty" yaml:"segment_sec,omitempty"`
+	// WindowSegments is how many segments a playlist or a manifest lists.
+	WindowSegments int `json:"window_segments,omitempty" yaml:"window_segments,omitempty"`
 }
 
 // Outputs are the outputs a stream is served on, and where it is pushed.
@@ -444,6 +467,7 @@ func (s Stream) clone() Stream {
 	}
 	s.Thumbnail = clonePtr(s.Thumbnail)
 	s.DVR = clonePtr(s.DVR)
+	s.Live = clonePtr(s.Live)
 	if s.Outputs != nil {
 		o := *s.Outputs
 		o.Push = slices.Clone(o.Push)
@@ -549,6 +573,21 @@ func (s Stream) VideoOf() VideoOptions {
 		return VideoOptions{}
 	}
 	return *s.Transcode.Video
+}
+
+// LiveOf returns the stream's live segments, the defaults filled in.
+func (s Stream) LiveOf() Live {
+	l := Live{}
+	if s.Live != nil {
+		l = *s.Live
+	}
+	if l.SegmentSec == 0 {
+		l.SegmentSec = DefaultSegmentSec
+	}
+	if l.WindowSegments == 0 {
+		l.WindowSegments = DefaultWindowSegments
+	}
+	return l
 }
 
 // Language returns the stream's audio language; "" when none is declared.
