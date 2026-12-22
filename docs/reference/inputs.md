@@ -83,9 +83,10 @@ On Linux, an input takes only the group it joined. Inputs on different groups ma
 - Two inputs that join one IPv6 group on two interfaces each read both of them, because Linux compares only the address of the group. Give each network a group address of its own.
 
 macOS, FreeBSD and Windows also give an input only the group it joined. No other system was checked.
-
-The port is not shared with a socket that wants it alone: `server.srt.listen`, an SRT listen input, or a `udp://` input on an address that is no group. The server refuses such a stream with 409, and the error names the other side.
 A datagram sent to the port on an address of the server itself is still read.
+
+The port is not shared with a socket that wants it alone: `server.srt.listen`, an SRT listen input, or a `udp://` input on an address that is no group, one of the same stream included. The server refuses such a stream with 409, and the error names the other side.
+An IPv6 group and an SRT listener on `0.0.0.0`, which is for IPv4 alone, do share a port.
 
 The server refuses a URL with another query key than those of the table below, such as `fifo_size`, or with a password.
 It also refuses `source`: it does not support source-specific multicast.

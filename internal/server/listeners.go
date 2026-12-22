@@ -327,6 +327,10 @@ func forManager(a Addrs, sec config.Server) (*stream.Listeners, error) {
 			return nil, fmt.Errorf("server: listen: %w", err)
 		}
 		c.claim.Host, c.claim.Port, c.claim.Owner = host, port, "server"
+		if c.claim.UDP { // the SRT listener
+			h, _, _ := net.SplitHostPort(c.addr) // hostPort has read it
+			c.claim.IPv4 = stream.AnyIPv4(h)
+		}
 		lis.Reserved = append(lis.Reserved, c.claim)
 	}
 	return lis, nil

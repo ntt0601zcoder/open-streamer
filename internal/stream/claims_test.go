@@ -18,6 +18,7 @@ func TestConflict(t *testing.T) {
 	pub := func(host, path string) Claim { return Claim{RTMP: true, Host: host, Port: p, Path: path} }
 	play := func(host string) Claim { return Claim{RTMP: true, Host: host, Port: p} }
 	group := func(ip string) Claim { return Claim{UDP: true, Group: true, Host: ip, Port: p} }
+	srt4 := Claim{UDP: true, IPv4: true, Port: p} // an SRT listener on 0.0.0.0
 	rows := []struct {
 		name string
 		a, b Claim
@@ -35,7 +36,10 @@ func TestConflict(t *testing.T) {
 		{"a group and a host name", group("239.1.1.1"), udp("localhost", p), true},
 		{"an IPv6 group and the wildcard", group("ff02::1"), udp("", p), true},
 		{"an IPv6 group and an IPv6 host", group("ff02::1"), udp("::1", p), true},
+		{"a group and SRT on 0.0.0.0", group("239.1.1.1"), srt4, true},
+		{"SRT on 0.0.0.0 and the wildcard", srt4, udp("", p), true},
 
+		{"an IPv6 group and SRT on 0.0.0.0", group("ff02::1"), srt4, false},
 		{"one group twice", group("239.1.1.1"), group("239.1.1.1"), false},
 		{"two groups of one port", group("239.1.1.1"), group("239.1.1.2"), false},
 		{"a group and another port", group("239.1.1.1"), udp("", p+1), false},
@@ -70,7 +74,10 @@ func TestClaimsOf(t *testing.T) {
 		{"udp://@:5000", []Claim{{UDP: true, Port: 5000, Owner: "cam"}}},
 		{"udp://[::]:5000", []Claim{{UDP: true, Port: 5000, Owner: "cam"}}},
 		{"udp://127.0.0.1:5000", []Claim{{UDP: true, Host: "127.0.0.1", Port: 5000, Owner: "cam"}}},
-		{"srt://0.0.0.0:5000?mode=listener", []Claim{{UDP: true, Port: 5000, Owner: "cam"}}},
+		{"udp://0.0.0.0:5000", []Claim{{UDP: true, Port: 5000, Owner: "cam"}}}, // package net binds both versions
+		{"srt://0.0.0.0:5000?mode=listener", []Claim{{UDP: true, Port: 5000, IPv4: true, Owner: "cam"}}},
+		{"srt://:5000?mode=listener", []Claim{{UDP: true, Port: 5000, Owner: "cam"}}},
+		{"srt://[::]:5000?mode=listener", []Claim{{UDP: true, Port: 5000, Owner: "cam"}}},
 		{"srt://h:5000", nil},
 		{"udp://239.1.1.1:5000", []Claim{{UDP: true, Group: true, Host: "239.1.1.1", Port: 5000, Owner: "cam"}}},
 		{"udp://eth0@239.1.1.1:5000", []Claim{{UDP: true, Group: true, Host: "239.1.1.1", Port: 5000, Owner: "cam"}}},
