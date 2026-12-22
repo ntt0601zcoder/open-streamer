@@ -93,6 +93,13 @@
 // coarse clock it marks the session with is published by a ticker of its
 // own.
 //
+// Player limits. Take gives a player of a connection output a seat under
+// Settings.Limits, after the gate and before the output serves it, and
+// refuses it with ErrLimit: per served name and per client address on each
+// listener, and over the whole server. A refusal is counted and published
+// as the gate's are, and never logged. A limit ends no player. HLS and DASH
+// viewers hold no connection and take no seat.
+//
 // What ends a session (R-SE11). The output, with its own reason; or the
 // service, which revokes it with kicked, token_expired, auth or policy and then
 // calls the kick func the output gave at Open, in a goroutine of its own
@@ -125,8 +132,10 @@
 // session. Inferred
 // and HTTP-TS sessions ask a token bucket (EventRate a second, EventBurst)
 // once, at their open: without a token neither of their events is
-// published. Those are the sessions a client opens per request; the other
-// outputs' listener caps bound theirs.
+// published. Those are the sessions a client opens per request; the player
+// limits bound the other outputs'. A record and its events carry the
+// country of the address (Options.Country), looked up once, at the open,
+// with no lock held.
 // When Run's context ends, every record still there is removed and its
 // session.ended published with the reason shutdown.
 //

@@ -84,7 +84,7 @@ type Hello struct {
 // Configure is sent once, host to child. A nil Audio means the child has no
 // audio to encode, a nil Watermark no overlay and a nil Thumbnail no shots.
 // A Configure with no rungs and no audio but a Thumbnail asks for shots
-// only. Deinterlace is the deinterlacer run before every rung, and
+// only. Deinterlace is the deinterlacer run before every rung and shot, and
 // KeyframeTicks the host's keyframe interval in 90 kHz ticks, from which
 // the child sets its encoders' own interval; 0 means none: the rungs key
 // where Frame.ForceKey asks, and at least every 600 frames. The wire checks

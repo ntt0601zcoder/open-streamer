@@ -56,6 +56,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status | 
 | `served` | The name that is played. Each rendition of a ladder plays under its own name, such as `cam1_720`. |
 | `output` | The output that is played. For a publisher, the protocol it came on: `rtmp`, `rtsp` or `srt`. |
 | `remote` | The client's address and port. It is the address alone for an HLS or DASH session, and for an address taken from `X-Forwarded-For`. |
+| `country` | The country of that address when the session started, as an ISO 3166-1 alpha-2 code such as `VN`. It is left out without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db), and for an address that the database does not know. |
 | `secure` | `true` over HTTPS, RTMPS and RTSPS, and for SRT when the stream has a passphrase. It describes the hop the server sees. |
 | `transport`, `srtp` | Over RTSP only: `tcp` or `udp`, and whether the media is under SRTP. |
 | `inferred` | `true` for an HLS or DASH session. |
@@ -176,3 +177,4 @@ The session ended meanwhile.
 - [Metrics](../reference/metrics.md#play-sessions-and-tokens) lists the session metrics and their reasons.
 - [Events](../reference/events.md#session-events) has `session.started` and `session.ended`.
 - [Require play tokens](require-play-tokens.md) asks each viewer for a token.
+- [Limit the players](limit-players.md) bounds how many players connect at once.

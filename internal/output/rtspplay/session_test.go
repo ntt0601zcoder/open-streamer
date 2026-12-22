@@ -540,3 +540,35 @@ func TestRTSPWithoutSessions(t *testing.T) {
 	waitStats(t, e, func(st Stats) bool { return st.EndedTeardown == 1 })
 	assert.Zero(t, e.srv.Stats().EndedRevoked)
 }
+
+// The service's player limits answer PLAY 503 with a Retry-After, counted
+// as limit; the same connection may ask again once a player has left.
+func TestRTSPPlayerLimit(t *testing.T) {
+	g := newGate(t, false)
+	g.svc.Configure(sessions.Settings{Limits: sessions.Limits{PerStream: 1}})
+	e := startLive(t, Options{Sessions: g.svc, Server: rtsp.ServerConfig{MaxSessionsPerPath: 1}}, false)
+	a := dialRaw(t, e.addr, nil)
+	a.setupPlay(t, e.url+"/trackID=0", e.url)
+	go func() { _, _ = io.Copy(io.Discard, a.br) }()
+	g.record(t, 1)
+
+	b := dialRaw(t, e.addr, nil)
+	r := b.request(t, "SETUP", e.url+"/trackID=0", rtsp.Header{"Transport": {"RTP/AVP/TCP;unicast;interleaved=0-1"}})
+	sess, err := rtsp.ParseSession(r.Header.Get("Session"))
+	require.NoError(t, err)
+	r = b.do(t, "PLAY", e.url, rtsp.Header{"Session": {sess.ID}})
+	assert.Equal(t, 503, r.StatusCode)
+	assert.NotEmpty(t, r.Header.Get("Retry-After"))
+	assert.Len(t, g.records(), 1)
+	seat, err := g.svc.Take(sessions.Grant{Served: "s", Output: sessions.RTSP})
+	require.ErrorIs(t, err, sessions.ErrLimit)
+	assert.Nil(t, seat)
+
+	_ = a.Close()
+	require.Eventually(t, func() bool { return len(g.records()) == 0 }, waitFor, time.Millisecond)
+	deadline := time.Now().Add(waitFor)
+	for b.do(t, "PLAY", e.url, rtsp.Header{"Session": {sess.ID}}).StatusCode != 200 {
+		require.True(t, time.Now().Before(deadline), "the seat was not given back")
+		time.Sleep(5 * time.Millisecond)
+	}
+}

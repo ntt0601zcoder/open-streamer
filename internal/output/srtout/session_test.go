@@ -511,3 +511,42 @@ func TestSRTWithoutSessions(t *testing.T) {
 	assert.Empty(t, records(svc))
 	assert.Empty(t, log.ends())
 }
+
+// The service's player limits hold in place of the caps of Options, after
+// the passphrase: a caller over one is refused as overloaded, counted by
+// the service and as caps, and a caller that left gives its seat back.
+func TestSRTPlayerLimit(t *testing.T) {
+	svc, _ := newSessions(t)
+	svc.Configure(sessions.Settings{Limits: sessions.Limits{PerStream: 2}})
+	h, rest := liveHub(t, 8)
+	v := newViews()
+	v.set("s", h, lockedPass)
+	rej := newRejections()
+	srv, addr := serveSecure(t, Options{Secure: v.Secure, Sessions: svc, MaxPerStream: 1, MaxPerListener: 1, MaxPerIP: 1},
+		func(s *Server) { s.request = rej.wrap })
+	feeding(t, h, rest)
+	a, err := dial(addr, "live/s", withPass(lockedPass))
+	require.NoError(t, err)
+	defer a.Close()
+	b, err := dial(addr, "live/s", withPass(lockedPass))
+	require.NoError(t, err, "the caps of 1 do not hold")
+	defer b.Close()
+
+	_, err = dial(addr, "#!::r=live/s,x=1", withPass(wrongPass))
+	require.Error(t, err)
+	assert.Equal(t, []srt.RejectionReason{srt.REJ_BADSECRET}, rej.of("#!::r=live/s,x=1"), "the passphrase comes first")
+	assert.Zero(t, refusedOf(t, svc, "limit"))
+	_, err = dial(addr, "#!::r=live/s,x=2", withPass(lockedPass))
+	require.Error(t, err)
+	n := len(rej.of("#!::r=live/s,x=2"))
+	assert.Contains(t, rej.of("#!::r=live/s,x=2"), srt.REJX_OVERLOAD)
+	assert.InDelta(t, float64(n), refusedOf(t, svc, "limit"), 0)
+	assert.Equal(t, uint64(n), srv.Stats().RejectedCaps)
+	assert.Equal(t, uint64(2), srv.Stats().Conns)
+
+	_ = a.Close()
+	waitStats(t, srv, func(s Stats) bool { return s.Conns == 1 }, "slot freed")
+	c, err := dial(addr, "#!::r=live/s,x=3", withPass(lockedPass))
+	require.NoError(t, err)
+	_ = c.Close()
+}

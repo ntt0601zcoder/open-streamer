@@ -16,7 +16,8 @@
 //
 // With Options.Sessions the Server is also the app's rtmpsrv.PlayGate: a
 // play is admitted by the service's token gate (Authorize), and each player
-// keeps a session record that counts the bytes written. A kick only cancels
+// keeps a session record that counts the bytes written; the service's player
+// limits (Take) hold in place of the listener's caps. A kick only cancels
 // the player's context (R-SE11): its loop ends and the registry closes the
 // conn; a player stalled in a write ends by the write timeout at the latest.
 package rtmpplay
@@ -193,6 +194,22 @@ func (s *Server) Admit(name, query, ua string, remote net.Addr, secure bool) (gr
 		return nil, false
 	}
 	return g, true
+}
+
+// TakeSeat takes a player's seat under the player limits of
+// Options.Sessions (rtmpsrv.PlayLimiter), whose Take counts a refusal.
+// Without Sessions, or for a grant Admit never returns, it takes none, and
+// the listener's own caps apply.
+func (s *Server) TakeSeat(grant any) (free func(), ok bool) {
+	g, ok := grant.(sessions.Grant)
+	if s.opt.Sessions == nil || !ok {
+		return nil, true
+	}
+	seat, err := s.opt.Sessions.Take(g)
+	if err != nil {
+		return nil, false
+	}
+	return seat.Free, true
 }
 
 // ServeGranted is Serve with the grant Admit returned (rtmpsrv.PlayGate):

@@ -555,10 +555,11 @@ func thumbnailOf(sp spec.Stream) picture.Thumbnail {
 }
 
 // thumbnailerOf returns the options of the Thumbnailer of a spec with a
-// thumbnail and no child that encodes.
+// thumbnail and no child that encodes. A ladder of copies has its
+// deinterlacer too: the shots are the only pictures it decodes.
 func thumbnailerOf(sp spec.Stream, env Env) transcode.ThumbnailerOptions {
 	return transcode.ThumbnailerOptions{
 		Binary: env.Transcoder, Args: env.TranscoderArgs, Env: env.TranscoderEnv,
-		Thumbnail: thumbnailOf(sp), Logger: env.Logger,
+		Thumbnail: thumbnailOf(sp), Deinterlace: sp.VideoOf().Deinterlace, Logger: env.Logger,
 	}
 }

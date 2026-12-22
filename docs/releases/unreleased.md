@@ -42,6 +42,11 @@ The pull request that bumps the version renames this page after the release's ta
 - [`GET /api/v1/policies/{code}/status`](../reference/api.md#get-api-v1-policies-code-status) lists the streams (configured and runtime) and the templates that use a policy, and its refusals by reason. The play gate takes the user agent from HTTP's `User-Agent` header, RTSP's `User-Agent` request header and RTMP's connect `flashVer`, and the Referer from HTTP only; neither is logged or kept.
 - The opt-in event [`session.refused`](../reference/events.md#session-events) reports each refused play request, rate-limited apart from the other session events. The new `openstreamer_sessions_refused_events_suppressed_total` counts the ones its limit left out.
 
+#### Sessions and player limits
+
+- [`sessions.max_players_per_stream`](../reference/config.md#sessions.max_players_per_stream), `sessions.max_players_per_address` and `sessions.max_players` set the limits on the players of HTTP-TS, RTMP, RTSP and SRT, which were fixed before. HTTP-TS had none, and still has none by default. An edit applies to the next player, and ends nobody. A refusal counts in [`openstreamer_play_refused_total`](../reference/metrics.md#play-sessions-and-tokens) with the new reason `limit`, and `session.refused` names the limit. See [Limit the players](../how-to/limit-players.md).
+- Each session record, and the events `session.started`, `session.ended` and `session.refused`, name the `country` of the client's address when [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db) knows it.
+
 #### Transcoding
 
 - A rendition's [`codec`](../reference/config.md#streams.transcode.renditions.codec) is `h264`, the default, `h265` or `av1`. Its software encoder is libx264, libx265 or SVT-AV1, which the new values `x265` and `svtav1` of `encoder` name, and `nvenc` encodes each codec on an NVIDIA card that has its encoder. See [Encoders](../concepts/transcoding.md#encoders).
@@ -70,6 +75,8 @@ The pull request that bumps the version renames this page after the release's ta
 - The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
 - The docs install a release archive, not only a build from source: [Install a release archive](../getting-started/install.md#install-a-release-archive) downloads, checks and installs one, and [Run as a service](../how-to/run-as-a-service.md) and [Upgrade](../how-to/upgrade.md) take either.
 - An MPEG-TS output, HLS's MPEG-TS form, HTTP-TS or SRT, leaves out a track whose codec MPEG-TS cannot carry, and goes on with the others. It failed before. An RTSP session leaves such a track out of its SDP in the same way. Only an AV1 track that a stream copies from another one reaches them, and each session of HTTP-TS, SRT or RTSP logs it once.
+- A player over a player limit gets an answer of its own: RTMP says `NetStream.Play.Failed`, RTSP answers `PLAY` with 503 and a `Retry-After`, and SRT rejects with the code 1402. Before, RTMP and RTSP answered as for an unknown stream, and SRT with the code 1003.
+- The limits on the players of one stream and of one address now count RTSP and RTSPS apart, and no longer count RTSP publishers.
 - The redirect that answers a range of a recording asked for with a token no longer carries `Referrer-Policy: no-referrer`. A browser applied it to the request that follows, so a page of a website in a policy's `allowed_domains` was refused. The playlist itself still carries it, and no `Referer` holds the token.
 
 - A rendition's [`b_frames`](../reference/config.md#streams.transcode.renditions.b_frames) of `0` now means no B-frames, as it does for the encoders and as it did in v1. It meant the default before. Leave the key out for the default of 2. `-1` still means none.
@@ -83,25 +90,37 @@ The pull request that bumps the version renames this page after the release's ta
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 - Every release archive now carries the licences of Go and of the Go modules in its programs (`LICENSE-go/`), and those that the console ships (`LICENSE-console/`). The archives of v2.0.0 left them out.
 - An RTSP input whose server ended the session could lose the last media the server had sent. A receiver report or a keepalive sent in that instant failed and ended the session at once, with the error `broken pipe`. The input now reads to the end of what the server sent, and ends as it does at any other end of the session.
+- Two `udp://` inputs on different multicast groups with the same port no longer mix. On Linux, each also took the other's datagrams, and those of a group that another program on the host had joined on that port. For IPv6 groups the fix needs Linux 4.20 or later.
+- A `udp://` URL no longer ignores what it does not know. The name of the interface may stand before an `@` in front of the address, as in Open Streamer v1. An unknown query key is refused with a 422 that names the key the server reads, `iface`. See [`udp://`](../reference/inputs.md#udp).
+- A `udp://` input asks for a receive buffer of 16 MiB in place of 4, so it loses less in a burst. Linux gives at most `net.core.rmem_max`: see [The receive buffer](../reference/inputs.md#the-receive-buffer).
+- A new `sessions.token_secret` could end, with the reason `auth`, a session that opened on a new token in the same instant. Only the sessions on an old token end now.
 
 ## Upgrade guide
 
-Install the server and `ostranscoder` of the same release. Most installations have nothing more to do: a config file of v2.0.0 behaves as before, apart from the renditions that the second to the fifth points name.
+Install the server and `ostranscoder` of the same release. Most installations have nothing more to do: a config file of v2.0.0 behaves as before, apart from the renditions that the second to the fifth points name, and the `udp://` inputs that the sixth to the eighth name.
 
 - The wire protocol of the transcoder is at version 4. A server of this release does not run the `ostranscoder` of v2.0.0, nor the other way round: each stream that encodes or makes thumbnails fails with a version error until both come from the same release.
 - The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know, such as `p4`, which is one of `nvenc`. Such a rendition was accepted before, and its transcoder failed at every start. The preset is now a name in lower case: write `veryfast` for `VeryFast` or for the number `2`, which libx264 also takes. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.
 - The server also refuses a rendition whose `b_frames` is not from -1 to 3, or whose `max_bitrate_kbps` is below 0, and names the key. The start accepted such a stream from the config file before, and left it stopped.
 - An `nvenc` rendition on a card that encodes fewer B-frames than the rendition asks for is now encoded with fewer, stays on the card, and counts in `transcoder.bframes_capped`. It fell back to libx264 before. Set `b_frames: 0` to ask for none.
 - A rendition that writes `b_frames: 0` now has no B-frames. v2.0.0 read it as the default, 2. Take the key out of such a rendition to keep its B-frames: without them the picture needs a little more bitrate for the same quality. A rendition that writes no `b_frames`, or `-1`, is as before.
+- The server now refuses a `udp://` URL that holds a query key other than `iface`, such as `fifo_size`, `buffer_size`, `pkt_size` or `source`, or a password. Version 2.0.0 ignored them. A stream with such an input, its own or its template's, as the first or as a fallback, is left `stopped` at the start, and `load_errors` of [`GET /api/v1/config/status`](../reference/api.md#get-api-v1-config-status) names it. Remove the key from the URL before the upgrade.
+- A name before the `@` of a `udp://` URL is now the interface on which the server joins the group. Version 2.0.0 ignored it, and joined on the interface the system chose. Check that the name is an interface of the server. An address there is refused.
+- A multicast input now takes its group only from the interface it joined it on. One without `iface` that worked only because another program had joined the same group on another interface now needs `iface`.
 - An MPEG-TS or RTSP output leaves out a track that it cannot carry, and serves the others. The session failed before. Only an AV1 track that a stream copies from another one is left out.
 - A ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused, since none of them can carry it.
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
+- A monitor that recognised a full listener by RTMP's `NetStream.Play.StreamNotFound`, RTSP's 404 or SRT's code 1003 must look for the new answers, `NetStream.Play.Failed`, 503 and 1402. The limits themselves are those of v2.0.0 until you set a key.
+- To move the player limits of Open Streamer v1, write `publisher.max_playback_conn_per_stream` as `sessions.max_players_per_stream`, and `publisher.max_playback_conn_total` as `sessions.max_players`. A negative number becomes `-1`. v1 counted the players of a stream on every protocol together, and this server counts them on each listener apart.
+- v1 had no limit on the players of one address. This server admits 64 from one address on each listener, HTTP-TS left out. When many players share an address, such as behind one NAT or one relay, raise `sessions.max_players_per_address`, or write `-1`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
-- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names each one:
+- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names the key of each one. The likely ones are:
   - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
   - A `code` longer than 64 characters.
   - An address range with bits set past its length, such as `192.0.2.7/24`. Write `192.0.2.0/24`.
+  - An `allowed_domains` entry that is not a bare host name: one with a scheme, a port, a wildcard or an underscore. Write `example.com`, which also admits its subdomains, not `*.example.com` or `https://example.com`.
+  - An address, a country or a domain with spaces around it, which v1 trimmed. Remove the spaces. Remove them from a user agent too: this server takes one with spaces, and matches the spaces as part of the text.
   - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
 - To move the transcoder settings of Open Streamer v1:
   - An audio `volume` in decibels, such as `+9dB`, is `gain_db: 9`. A `volume` that is a factor is 20 times its decimal logarithm: `2` is `gain_db: 6`, and `0.5` is `gain_db: -6`. A factor of `0`, silence, has no counterpart: the least is -30 decibels.

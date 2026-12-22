@@ -52,7 +52,7 @@ type fakeSessions struct {
 func fullRecord(id string, started time.Time) sessions.Record {
 	exp := started.Add(time.Hour)
 	return sessions.Record{
-		ID: id, Direction: sessions.DirPlay, Stream: "cam", Served: "cam", Output: sessions.RTSP, Remote: "10.0.0.7:5004",
+		ID: id, Direction: sessions.DirPlay, Stream: "cam", Served: "cam", Output: sessions.RTSP, Remote: "10.0.0.7:5004", Country: "VN",
 		Secure: true, Transport: "udp", SRTP: true, Inferred: true, Timeshift: true, Authorized: true,
 		TokenID: "viewer-7", TokenExpiresAt: &exp, StartedAt: started, LastSeenAt: started.Add(time.Minute), Bytes: 12345,
 	}
@@ -305,7 +305,7 @@ func TestSessionJSONShape(t *testing.T) {
 	require.NoError(t, err)
 	m := jsonOf(t, b)
 	want := []string{
-		"id", "direction", "stream", "served", "output", "remote", "secure", "transport", "srtp", "inferred", "timeshift",
+		"id", "direction", "stream", "served", "output", "remote", "country", "secure", "transport", "srtp", "inferred", "timeshift",
 		"authorized", "token_id", "token_expires_at", "started_at", "last_seen_at", "bytes",
 	}
 	slices.Sort(want)

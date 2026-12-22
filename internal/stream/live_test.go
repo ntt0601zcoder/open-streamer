@@ -466,7 +466,9 @@ func TestSupervisorLiveEditInputFails(t *testing.T) {
 
 	stop := make(chan struct{})
 	polled := make(chan time.Duration)
-	var failed atomic.Int64 // statuses that showed an input's failure
+	// When the last input failure a polled status showed happened, in Unix
+	// nanoseconds.
+	var failedAt atomic.Int64
 	go func() {
 		var worst time.Duration
 		for {
@@ -480,16 +482,21 @@ func TestSupervisorLiveEditInputFails(t *testing.T) {
 			st := s.Status()
 			worst = max(worst, time.Since(start))
 			if strings.HasPrefix(st.LastError, "input ") {
-				failed.Add(1)
+				failedAt.Store(st.LastErrorAt.UnixNano())
 			}
 		}
 	}()
 	const rounds = 300
 	for i := range rounds {
 		next := withInputs(sp, fmt.Sprintf("http://h%d.test/a.ts", i), fmt.Sprintf("http://h%d.test/b.ts", i))
+		start := time.Now().UnixNano()
 		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)), "edit %d", i)
 		if i%10 == 0 {
-			time.Sleep(5 * time.Millisecond) // let the new readers fail
+			// Until the poller sees one input fail; the next edit then runs
+			// into the other one's failure. A sleep instead may pass, on one
+			// CPU, before any reader has run.
+			require.Eventually(t, func() bool { return failedAt.Load() >= start }, waitFor, time.Millisecond,
+				"no input failed after edit %d", i)
 		}
 	}
 	close(stop)
@@ -499,7 +506,6 @@ func TestSupervisorLiveEditInputFails(t *testing.T) {
 	case <-time.After(waitFor):
 		require.FailNow(t, "Status did not return")
 	}
-	assert.NotZero(t, failed.Load(), "no input failed during the edits: the test tested nothing")
 	st := s.Status()
 	assert.Equal(t, uint64(1), st.Generation)
 	assert.Zero(t, st.Restarts)
