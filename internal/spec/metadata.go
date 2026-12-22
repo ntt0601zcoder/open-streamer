@@ -49,8 +49,10 @@ func shownTexts(texts []string) []string {
 // secret hidden: sent is a stream's title, its description or its tags as
 // written, stored the same of the stored stream. out is sent with every
 // text that a stored one with something to hide is shown as replaced by
-// that stored one, each used once; bad holds the indexes of the texts that
-// hold a mask no such stored text is shown as, whose secret would be lost.
+// that stored one, masks shown alike counted by KeepSecrets' rule: one
+// distinct stored text stands for each of them, and several for as many
+// masks, in order. bad holds the indexes, ascending, of the masks left,
+// such as the one of two tags shown alike when the other was taken out.
 // Unlike in a URL, a mask is only text where the stored texts hide nothing:
 // it is taken as sent. So is everything when either list is longer than
 // MaxTags, which Validate refuses.
@@ -63,22 +65,33 @@ func KeepTexts(sent, stored []string) (out []string, bad []int) {
 	if slices.Equal(shown, stored) {
 		return out, nil
 	}
-	taken := make([]bool, len(stored))
+	masks := make(map[string][]int) // the indexes of sent's masks, by text
 	for i, v := range sent {
-		if !isMask(v) || slices.Contains(stored, v) {
-			continue
-		}
-		found := false
-		for j := range stored {
-			if !taken[j] && shown[j] == v {
-				out[i], taken[j], found = stored[j], true, true
-				break
-			}
-		}
-		if !found {
-			bad = append(bad, i)
+		if isMask(v) && !slices.Contains(stored, v) {
+			masks[v] = append(masks[v], i)
 		}
 	}
+	for form, at := range masks {
+		var values []string // the distinct stored texts shown as form, in order
+		for j, v := range stored {
+			if shown[j] == form && !slices.Contains(values, v) {
+				values = append(values, v)
+			}
+		}
+		switch len(values) {
+		case 1:
+			for _, i := range at {
+				out[i] = values[0]
+			}
+		case len(at):
+			for n, i := range at {
+				out[i] = values[n]
+			}
+		default:
+			bad = append(bad, at...)
+		}
+	}
+	slices.Sort(bad)
 	return out, bad
 }
 

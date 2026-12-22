@@ -29,12 +29,12 @@ func isMask(u string) bool {
 
 // KeepSecrets resolves one list of URLs by R-T4: sent is a stream's input
 // URLs as written, stored the same list of the stored stream (nil when
-// there is none); a push list has KeepPushes. out is sent with every element that is
-// a mask (isMask: one redact.Masked reports, one that holds such a token,
-// or the bare mask) replaced by the stored URL that Redacted shows as it;
-// bad holds the indexes of the elements that could not be replaced,
-// ascending, and out[i] is sent[i] for them. For each redacted form among
-// sent's masks:
+// there is none); a push list has KeepPushes. out is sent with every
+// element that is a mask (isMask: one redact.Masked reports, one that holds
+// such a token, or the bare mask) replaced by the stored URL that Redacted
+// shows as it; bad holds the indexes of the elements that could not be
+// replaced, ascending, and out[i] is sent[i] for them. For each redacted
+// form among sent's masks:
 //   - one distinct stored value of the form: every mask of the form takes
 //     it;
 //   - n > 1 distinct stored values and exactly n masks of the form: the
@@ -290,13 +290,13 @@ func (e UnmaskError) Error() string {
 }
 
 // Unmask returns s with its input URLs resolved by KeepSecrets and its push
-// URLs by KeepPushes, its input headers then resolved by KeepHeaders against the
-// resolved URLs (R-D10), and an SRTPassphrase equal to the mask replaced by
-// stored's (R-T4); a title, a description and tags are resolved by
-// KeepTexts; stored is nil when no stream of s's name is stored.
-// Fields that hold no mask are taken as sent. The error is an UnmaskError
-// naming every field that could not be replaced; s is returned unchanged
-// with it. An input with more than MaxHeaders headers and a mask that
+// URLs by KeepPushes, its input headers then resolved by KeepHeaders
+// against the resolved URLs (R-D10), and an SRTPassphrase equal to the mask
+// replaced by stored's (R-T4); a title, a description and tags are resolved
+// by KeepTexts; stored is nil when no stream of s's name is stored. Fields
+// that hold no mask are taken as sent. The error is an UnmaskError naming
+// every field that could not be replaced; s is returned unchanged with it.
+// An input with more than MaxHeaders headers and a mask that
 // stands for nothing is named once, by Validate's text for it, so the error
 // does not grow with the headers sent.
 func (s Stream) Unmask(stored *Stream) (Stream, error) {
