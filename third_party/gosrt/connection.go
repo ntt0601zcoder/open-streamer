@@ -167,7 +167,8 @@ type srtConn struct {
 	kmPreAnnounceCountdown uint64
 	kmRefreshCountdown     uint64
 	kmConfirmed            bool
-	kmOverdue              uint64 // open-streamer: packets sent since the switch was due
+	kmOverdue              uint64                          // open-streamer: packets sent since the switch was due
+	kmAnnouncement         *packet.CIFKeyMaterialExtension // open-streamer: the next key's, once made
 	cryptoLock             sync.Mutex
 
 	peerIdleTimeout *time.Timer
@@ -610,7 +611,14 @@ func (c *srtConn) pop(p packet.Packet) {
 			}
 
 			if c.kmPreAnnounceCountdown == 0 && !c.kmConfirmed {
-				c.sendKMRequest(c.keyBaseEncryption.Opposite())
+				// open-streamer: the copies of an announcement are made once.
+				// The key that wraps it is derived with PBKDF2, which takes
+				// about a millisecond with the connection's keys locked.
+				if c.kmAnnouncement == nil {
+					c.kmAnnouncement = &packet.CIFKeyMaterialExtension{}
+					c.crypto.MarshalKM(c.kmAnnouncement, c.config.Passphrase, c.keyBaseEncryption.Opposite())
+				}
+				c.sendKMAnnouncement(c.kmAnnouncement)
 
 				// Resend the request until we get a response
 				c.kmPreAnnounceCountdown = c.config.KMPreAnnounce/10 + 1
@@ -631,6 +639,7 @@ func (c *srtConn) pop(p packet.Packet) {
 				// Decommission the previous key, resp. create a new SEK that will
 				// be used in the next switch.
 				c.crypto.GenerateSEK(c.keyBaseEncryption.Opposite())
+				c.kmAnnouncement = nil // open-streamer
 			}
 		}
 		c.cryptoLock.Unlock()
@@ -1594,6 +1603,12 @@ func (c *srtConn) sendKMRequest(key packet.PacketEncryption) {
 
 	c.crypto.MarshalKM(cif, c.config.Passphrase, key)
 
+	c.sendKMAnnouncement(cif)
+}
+
+// sendKMAnnouncement sends the key material cif as a KM request to the peer
+// (open-streamer: split from sendKMRequest).
+func (c *srtConn) sendKMAnnouncement(cif *packet.CIFKeyMaterialExtension) {
 	p := packet.NewPacket(c.remoteAddr)
 
 	p.Header().IsControlPacket = true
