@@ -167,6 +167,7 @@ type srtConn struct {
 	kmPreAnnounceCountdown uint64
 	kmRefreshCountdown     uint64
 	kmConfirmed            bool
+	kmOverdue              uint64 // open-streamer: packets sent since the switch was due
 	cryptoLock             sync.Mutex
 
 	peerIdleTimeout *time.Timer
@@ -596,7 +597,17 @@ func (c *srtConn) pop(p packet.Packet) {
 			c.crypto.EncryptOrDecryptPayload(p.Data(), p.Header().KeyBaseEncryptionFlag, p.Header().PacketSequenceNumber.Val())
 
 			c.kmPreAnnounceCountdown--
-			c.kmRefreshCountdown--
+			// open-streamer: the switch waits for the peer's confirmation of
+			// the next key, which is announced until then, for at most one
+			// more refresh period. v0.13.0 switched and stopped announcing
+			// whatever the peer had answered: when every copy of the
+			// announcement was lost, the peer decrypted the whole next period
+			// with the wrong key.
+			if c.kmRefreshCountdown > 0 {
+				c.kmRefreshCountdown--
+			} else {
+				c.kmOverdue++
+			}
 
 			if c.kmPreAnnounceCountdown == 0 && !c.kmConfirmed {
 				c.sendKMRequest(c.keyBaseEncryption.Opposite())
@@ -605,7 +616,8 @@ func (c *srtConn) pop(p packet.Packet) {
 				c.kmPreAnnounceCountdown = c.config.KMPreAnnounce/10 + 1
 			}
 
-			if c.kmRefreshCountdown == 0 {
+			if c.kmRefreshCountdown == 0 && (c.kmConfirmed || c.kmOverdue >= c.config.KMRefreshRate) {
+				c.kmOverdue = 0
 				c.kmPreAnnounceCountdown = c.config.KMRefreshRate - c.config.KMPreAnnounce
 				c.kmRefreshCountdown = c.config.KMRefreshRate
 

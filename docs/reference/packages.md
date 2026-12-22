@@ -152,7 +152,7 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 `third_party/gosrt` is the SRT library `github.com/datarhei/gosrt` at its release v0.13.0, with three patches:
 
 - A retransmitted packet is encrypted again under the current key, so that a packet lost before a key refresh still decrypts after it.
-- Only the receiver's answer to the announcement of the next key confirms that key, so that a late answer to an earlier one does not keep it from being announced.
+- A new key is used once the receiver has confirmed that key, and is announced until then, so that a lost announcement or a late answer to an earlier one does not leave the receiver with the wrong key.
 - A listener binds its UDP port for itself alone, so that a second listener on a port in use fails instead of taking part of its callers.
 
 `go.mod` points the library at that directory with a `replace` directive.

@@ -20,18 +20,26 @@ After the send it copies the buffered payload back to clear text from a
 stack array. open-streamer's regression test is
 TestSRTRetransmitAcrossKeyRefresh in internal/output/srtout.
 
-Patch 2: a late key response
-----------------------------
-In srtConn.handleKMResponse, connection.go. libsrt answers every copy of a key
-announcement, and v0.13.0 takes any answer that comes in the last
-KMPreAnnounce packets before an announcement, or after it, as the confirmation
-of the key to come. An answer to the previous announcement that comes that
-late therefore keeps the next key from being announced at all, and after the
-switch the receiver decrypts every packet with the wrong key. An answer that
-carries an error counted as a confirmation too.
+Patch 2: a key is used once the receiver has it
+-----------------------------------------------
+In srtConn.pop and srtConn.handleKMResponse, connection.go. v0.13.0 announces
+the next key over the last KMPreAnnounce packets of a period, then switches to
+it and stops announcing it, whatever the receiver answered. Two cases leave
+the receiver without the key, so that it decrypts the whole next period with
+the wrong one:
 
-The patched function accepts an answer only when it carries no error and names
-the key that is to come next. open-streamer's regression test is
+- Every copy of the announcement is lost, in an outage or in a burst that
+  overflows the receiver's socket.
+- An answer to the previous announcement comes in the last KMPreAnnounce
+  packets before the next one. It is taken for the confirmation of the next
+  key, which is then not announced at all. An answer that carries an error
+  counted as a confirmation too.
+
+The patched code takes an answer as a confirmation only when it carries no
+error and names the key that is to come. It switches once that key is
+confirmed, and announces it until then. A receiver that never confirms is
+switched after one more period, as a gosrt receiver whose one answer was lost
+has the key. open-streamer's regression tests are TestSRTLostKeyRequests and
 TestSRTStaleKeyResponse in internal/output/srtout.
 
 Patch 3: a listener's address is its own
