@@ -237,6 +237,36 @@ func TestListenerNeededByAStream(t *testing.T) {
 	assert.Equal(t, gen, s.generation("cam"))
 }
 
+// The SRT listener shares its port with no socket, so a multicast input on
+// the port is refused, and so is an edit that moves the listener onto the
+// port of one: each names the other side.
+func TestListenerSRTOnAMulticastPort(t *testing.T) {
+	srtAddr := "127.0.0.1:" + freeUDP(t)
+	s := testConfig(t, func(su *setup) {
+		su.Text = relisten(t, baseText(streamYAML("cam", "{hls: true}")), "srt", srtAddr)
+	})
+	group := func(port string) spec.Stream {
+		sp := specOf("mcast", spec.Outputs{HLS: true})
+		sp.Inputs = []spec.Input{{URL: "udp://233.252.0.1:" + port + "?iface=lo"}}
+		return sp
+	}
+	_, p, err := net.SplitHostPort(srtAddr)
+	require.NoError(t, err)
+	_, _, err = s.PutStream(bg, group(p), "")
+	require.ErrorIs(t, err, stream.ErrConflict)
+	assert.ErrorContains(t, err, `stream "mcast": listen address udp 233.252.0.1:`+p+" conflicts with udp "+srtAddr+" of the server")
+
+	other := freeUDP(t)
+	_, _, err = s.PutStream(bg, group(other), "")
+	require.NoError(t, err)
+	before := s.Addrs()
+	text := s.fileText()
+	_, err = s.reload(strings.Replace(text, srtAddr, "127.0.0.1:"+other, 1))
+	require.ErrorIs(t, err, stream.ErrConflict)
+	assert.ErrorContains(t, err, `stream "mcast"`)
+	assert.Equal(t, before, s.Addrs())
+}
+
 // An address that cannot be bound refuses the edit with a 422 that names
 // the key: nothing else of it is applied, the file is not written, and the
 // old listener still serves.

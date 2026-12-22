@@ -17,6 +17,7 @@ func TestConflict(t *testing.T) {
 	tcp := func(host string, port int) Claim { return Claim{Host: host, Port: port} }
 	pub := func(host, path string) Claim { return Claim{RTMP: true, Host: host, Port: p, Path: path} }
 	play := func(host string) Claim { return Claim{RTMP: true, Host: host, Port: p} }
+	group := func(ip string) Claim { return Claim{UDP: true, Group: true, Host: ip, Port: p} }
 	rows := []struct {
 		name string
 		a, b Claim
@@ -29,7 +30,18 @@ func TestConflict(t *testing.T) {
 		{"rtmp wildcard and a host, other paths", pub("", "a"), pub("127.0.0.1", "b"), true},
 		{"rtmp and the http listener", pub("", "a"), tcp("", p), true},
 		{"rtmp on a host and the play listener on the wildcard", pub("127.0.0.1", "a"), play(""), true},
+		{"a group and the wildcard", group("239.1.1.1"), udp("", p), true},
+		{"a group and a host", group("239.1.1.1"), udp("127.0.0.1", p), true},
+		{"a group and a host name", group("239.1.1.1"), udp("localhost", p), true},
+		{"an IPv6 group and the wildcard", group("ff02::1"), udp("", p), true},
+		{"an IPv6 group and an IPv6 host", group("ff02::1"), udp("::1", p), true},
 
+		{"one group twice", group("239.1.1.1"), group("239.1.1.1"), false},
+		{"two groups of one port", group("239.1.1.1"), group("239.1.1.2"), false},
+		{"a group and another port", group("239.1.1.1"), udp("", p+1), false},
+		{"a group and a TCP listener", group("239.1.1.1"), tcp("", p), false},
+		{"an IPv6 group and an IPv4 host", group("ff02::1"), udp("127.0.0.1", p), false},
+		{"a group and an IPv6 host", group("239.1.1.1"), udp("::1", p), false},
 		{"different ports", udp("", p), udp("", p+1), false},
 		{"tcp and udp", tcp("", p), udp("", p), false},
 		{"udp two hosts", udp("10.0.0.1", p), udp("10.0.0.2", p), false},
@@ -43,7 +55,8 @@ func TestConflict(t *testing.T) {
 	}
 }
 
-// One claim per listen input, and none for a pull or a multicast group.
+// One claim per listen input, a multicast group's its own kind, and none for
+// a pull.
 func TestClaimsOf(t *testing.T) {
 	rows := []struct {
 		url  string
@@ -59,8 +72,9 @@ func TestClaimsOf(t *testing.T) {
 		{"udp://127.0.0.1:5000", []Claim{{UDP: true, Host: "127.0.0.1", Port: 5000, Owner: "cam"}}},
 		{"srt://0.0.0.0:5000?mode=listener", []Claim{{UDP: true, Port: 5000, Owner: "cam"}}},
 		{"srt://h:5000", nil},
-		{"udp://239.1.1.1:5000", nil},
-		{"udp://[ff02::1]:5000", nil},
+		{"udp://239.1.1.1:5000", []Claim{{UDP: true, Group: true, Host: "239.1.1.1", Port: 5000, Owner: "cam"}}},
+		{"udp://eth0@239.1.1.1:5000", []Claim{{UDP: true, Group: true, Host: "239.1.1.1", Port: 5000, Owner: "cam"}}},
+		{"udp://[ff02::1]:5000", []Claim{{UDP: true, Group: true, Host: "ff02::1", Port: 5000, Owner: "cam"}}},
 		{"rtsp://h/cam", nil},
 		{"http://h/cam.ts", nil},
 		{"copy://other", nil},
@@ -193,4 +207,49 @@ func TestClaimsTLS(t *testing.T) {
 	assert.Contains(t, err.Error(), `stream "c": listen address tcp :1936 conflicts with the RTMPS listener tcp :1936 of the server`)
 	assert.False(t, errors.Is(err, ErrInvalid), "Check passes it: the conflict is the claims'")
 	assert.NotContains(t, err.Error(), key)
+}
+
+// A multicast input shares its port with other groups only: the edit that
+// puts it on the port of the server's SRT listener, of an SRT listen input or
+// of a unicast udp:// input is refused, and names the other side.
+func TestMulticastClaims(t *testing.T) {
+	stream := func(name string, urls ...string) spec.Stream {
+		s := spec.Stream{Name: name}
+		for _, u := range urls {
+			s.Inputs = append(s.Inputs, spec.Input{URL: u})
+		}
+		return s
+	}
+	group := claimsOf(stream("a", "udp://239.1.1.1:5000"))
+	srt := []Claim{{UDP: true, Port: 5000, Owner: serverOwner}}
+	for _, r := range []struct {
+		name         string
+		claims, held []Claim
+		want         string
+	}{
+		{"the server's SRT listener", group, srt, `stream "a": listen address udp 239.1.1.1:5000 conflicts with udp :5000 of the server`},
+		{
+			"an SRT listen input", group, claimsOf(stream("b", "srt://127.0.0.1:5000?mode=listener")),
+			`stream "a": listen address udp 239.1.1.1:5000 conflicts with udp 127.0.0.1:5000 of stream "b"`,
+		},
+		{
+			"an SRT listen input that comes second", claimsOf(stream("b", "srt://:5000?mode=listener")), group,
+			`stream "b": listen address udp :5000 conflicts with udp 239.1.1.1:5000 of stream "a"`,
+		},
+		{
+			"two inputs of one stream", claimsOf(stream("b", "udp://239.1.1.1:5000", "udp://0.0.0.0:5000")), nil,
+			`stream "b": listen address udp :5000 conflicts with udp 239.1.1.1:5000 of stream "b"`,
+		},
+		{"another group", group, claimsOf(stream("b", "udp://239.1.1.2:5000", "udp://239.1.1.1:5000")), ""},
+	} {
+		errs := claimErrors(r.claims[0].Owner, r.claims, r.held)
+		if r.want == "" {
+			assert.Empty(t, errs, r.name)
+			continue
+		}
+		if assert.Len(t, errs, 1, r.name) {
+			assert.EqualError(t, errs[0], r.want, r.name)
+			assert.ErrorIs(t, errs[0], ErrConflict, r.name)
+		}
+	}
 }

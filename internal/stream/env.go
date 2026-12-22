@@ -243,6 +243,7 @@ type Claim struct {
 	Port  int
 	RTMP  bool   // an RTMP listener: RTMP claims on the same Host and Port share it
 	TLS   bool   // an RTMPS listener: shares only with RTMP claims that are TLS too
+	Group bool   // a multicast group, Host: UDP claims that are groups too share the port
 	Path  string // an RTMP publish path; "" for a play listener and for every other claim
 	Owner string // a stream name, or "server"
 }

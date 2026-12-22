@@ -74,7 +74,8 @@ Listens on a UDP address and reads the MPEG-TS that a sender sends to it. The da
 The URL needs a port, from 1 to 65535.
 Any number of inputs may join one multicast group. An address that is not a multicast group belongs to one input.
 
-An input takes only the group it joined. Inputs on different groups may share one port, and so may other programs on the host.
+An input takes only the group it joined. Inputs on different groups may share one port, and so may the programs on the host that also share it, as most readers of multicast do.
+The port is not shared with a socket that wants it alone: `server.srt.listen`, an SRT listen input, or a `udp://` input on an address that is no group. The server refuses such a stream with 409, and the error names the other side.
 For IPv6 groups that needs Linux 4.20 or later. An older kernel mixes the groups that share a port.
 A datagram sent to the port on an address of the server itself is still read.
 
