@@ -223,7 +223,7 @@ func testSRTEpochChange(t *testing.T) {
 			})
 			o := serveSRT(t, "", srtout.Options{}, map[string]*hub.Hub{"s": r.h})
 			waitAV(t, r.h)
-			capCh := readTS(o.url())
+			capCh := readTS(o.readURL())
 			f := startFFmpeg(t, ffmpeg, append([]string{"-xerror", "-i", o.url()}, tc.out...)...)
 
 			r.check(t, []uint32{1, 2})
@@ -296,7 +296,7 @@ func testSRTBFrames(t *testing.T) {
 	r := startRun(t, runOptions{inputs: []string{fixtureFile(t, "h264_pyramid.ts")}})
 	o := serveSRT(t, "", srtout.Options{}, map[string]*hub.Hub{"s": r.h})
 	waitAV(t, r.h)
-	capCh := readTS(o.url())
+	capCh := readTS(o.readURL())
 	probeCh := inBackground(func(ctx context.Context) ([]probeTime, error) {
 		return probeVideoTimes(ctx, ffprobe, o.url())
 	})

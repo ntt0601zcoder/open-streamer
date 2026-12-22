@@ -1327,7 +1327,7 @@ func testSRTSteady(t *testing.T, start func(t *testing.T) *pipelineRun, video me
 	r := start(t)
 	o := serveSRT(t, "", srtout.Options{}, map[string]*hub.Hub{"s": r.h})
 	waitAV(t, r.h)
-	capCh := readTS(o.url())
+	capCh := readTS(o.readURL())
 	probeCh := inBackground(func(ctx context.Context) ([]string, error) {
 		return probeStreams(ctx, ffprobe, o.url())
 	})
