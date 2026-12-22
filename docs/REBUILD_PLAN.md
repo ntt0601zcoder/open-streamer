@@ -2660,7 +2660,7 @@ Out of M6.4:
 | GeoIP (a country per session), which v1 did with MaxMind | Done in v2.0.1 (`sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`) |
 | `Forwarded` (RFC 7239) and the PROXY protocol | Backlog (R-SE19) |
 | Minting a `publish` token, or a token of a name the config lacks, over the API | `openstreamer sign-token`; done in M6.5 (R-TP16: editors mint publish tokens; a play token for a runtime stream or a name a prefix can make) |
-| v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Backlog (the plan's open question 2) |
+| v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Done in v2.0.1 (`policies`, which a stream or template names in `playback_policy`) |
 | A session event per refused request | Not planned (R-SE18) |
 | Publish tokens | Done in M6.5, on R-SE17 |
 | Two secrets at once for rotation; a token bound to an IP; a wildcard stream | Backlog |
@@ -4188,8 +4188,9 @@ Items accepted for later, not yet placed in a milestone:
   - GeoIP, a country per session (v1 read a MaxMind file). Done in v2.0.1:
     `sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`.
   - v1's playback policies: allow and deny lists by IP, country,
-    User-Agent and Referer domain, named and shared by streams; they fit
-    the same `Authorize` as a `sessions.policies` section.
+    User-Agent and Referer domain, named and shared by streams. Done in
+    v2.0.1: the top-level `policies` section, which a stream or template
+    names in `playback_policy`.
   - `Forwarded` (RFC 7239) and the PROXY protocol as sources of the client
     address (R-SE19): one more reader in `ClientIP`.
   - Two token secrets at once, for a rotation with an overlap (`Verify`

@@ -23,16 +23,17 @@
 // A document's secrets are the credentials inside its input and push URLs,
 // the values of its inputs' headers and outputs.srt_passphrase. They are
 // write-only: Redacted is the view every response shows, with each secret
-// replaced by the mask xxxxx, and Unmask resolves a document that was written back with masks in it against
-// the stored one. A mask stands only for a stored URL of the same stream
-// and the same list whose redacted form equals the sent text, so changing
-// anything around a mask (host, port, user, path) needs the secret typed
-// again. Masks of one form that stand for several stored values are
-// resolved by order of occurrence when their counts are equal, and refused
-// otherwise (KeepSecrets); among pushes, a target's name comes before the
-// order, and an edit that would switch one of them on and another off is
-// refused when its names or entries may have moved (KeepPushes). A header's
-// mask stands only for a header of the same name of a stored input with the
-// same URL, so changing the URL needs the headers typed again (KeepHeaders).
-// Validate refuses a mask wherever it is left, so one is never stored.
+// replaced by the mask xxxxx, and Unmask resolves a document that was
+// written back with masks in it against the stored one. A mask stands only
+// for a stored URL of the same stream and the same list whose redacted form
+// equals the sent text, so changing anything around a mask (host, port,
+// user, path) needs the secret typed again. Masks of one form that stand for
+// several stored values are resolved by order of occurrence when their
+// counts are equal, and refused otherwise (KeepSecrets); among pushes, a
+// target's name comes before the order, and an edit that would switch one of
+// them on and another off is refused when its names or entries may have
+// moved (KeepPushes). A header's mask stands only for a header of the same
+// name of a stored input with the same URL, so changing the URL needs the
+// headers typed again (KeepHeaders). Validate refuses a mask wherever it is
+// left, so one is never stored.
 package spec

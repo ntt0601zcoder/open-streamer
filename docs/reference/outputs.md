@@ -124,6 +124,9 @@ RTMP, at `rtmp://media.example.net:1935/<app>/<stream>`. `<app>` is `server.rtmp
 With `server.rtmp.tls_listen`, the same path plays over RTMPS, as in `rtmps://media.example.net:1936/<app>/<stream>`.
 A player that asks for a name before its stream has media is told that there is no such stream.
 
+One address, or one IPv6 `/64`, may have 32 connections that neither play nor publish yet, and one listener 512. A wall of players that opens at once needs one for each picture, and an encoder one for each stream it pushes.
+One connection more is answered with `NetConnection.Connect.Rejected` and the text `too many connections, try again later`. Over RTMPS it is closed without an answer.
+
 ### `rtsp`
 
 RTSP, at `rtsp://media.example.net:554/<app>/<stream>`. `<app>` is `server.rtsp.app`.
@@ -132,7 +135,7 @@ With `server.rtsp.tls_listen`, the same path plays over RTSPS, as in `rtsps://me
 RTP is interleaved on the RTSP connection. With `server.rtsp.udp`, a player may also ask for RTP over UDP.
 An unknown name, another app and a stream that has no media yet all get 404.
 
-One address may have 32 connections that do not play yet, and all addresses together 512. A wall of players that opens at once needs one for each picture.
+One address, or one IPv6 `/64`, may have 32 connections that do not play yet, and one listener 512. A wall of players that opens at once needs one for each picture.
 One connection more is answered with 503 and a `Retry-After` of 10 seconds. Over RTSPS it is closed without an answer.
 
 ### `srt`

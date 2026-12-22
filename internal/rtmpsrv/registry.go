@@ -3,7 +3,8 @@
 // it. A publisher is routed by its path, which is its stream key and stays
 // secret, or, for a path no route has, by the listener's PublishResolver; a
 // player by the app its handler registered, with the rest of its path as the
-// stream name. Every rejection reads the same to the client.
+// stream name. Every rejection of a path reads the same to the client; one
+// over a cap of connections says so, before the client names a path.
 //
 // A listener is plain (RTMP) or TLS (RTMPS) for as long as it is open, by the
 // registration that opened it. An RTMPS listener runs the TLS handshake of
@@ -32,14 +33,22 @@ import (
 
 // Default listener policy.
 const (
-	defaultMaxPrePublish       = 64
-	defaultMaxPrePublishPerIP  = 4
+	defaultMaxPrePublish       = 512
+	defaultMaxPrePublishPerIP  = 32
 	defaultMaxPlayersPerStream = 256
 	defaultMaxPlayers          = 1024
 	defaultMaxPlayersPerIP     = 64
 	// maxAcceptBackoff caps the pause after a failing TCP accept (for
 	// example out of file descriptors).
 	maxAcceptBackoff = time.Second
+	// maxRefusing is how many refused connections a listener answers at
+	// once, refuseWait how long one may take to send its connect, and
+	// refuseMessage the longest message it may send.
+	maxRefusing   = 64
+	refuseWait    = 3 * time.Second
+	refuseMessage = 4 << 10
+	// refusedText is what a refused connection is told.
+	refusedText = "too many connections, try again later"
 )
 
 // errStreamNotAvailable rejects every request the registry turns away: an
@@ -187,11 +196,17 @@ type PublishResolver interface {
 
 // Policy bounds the sessions of one TCP listener. MaxPrePublish and
 // MaxPrePublishPerIP bound the sessions that have neither published nor
-// started to play (default 64 and 4); MaxPlayersPerStream, MaxPlayers and
-// MaxPlayersPerIP bound the players of one stream, of the listener and of
-// one peer (default 256, 1024 and 64), but for a PlayLimiter's with a seat.
-// A zero field takes its default. A per-IP bound counts an IPv6 peer by its
-// /64.
+// started to play (default 512 and 32: a wall of players, or an encoder with
+// a push for each of its channels, connects them all at once). One more is
+// refused: its connect is answered with _error NetConnection.Connect.Rejected,
+// and the connection ends. A connection to an RTMPS listener is closed at
+// once instead, before its TLS handshake, and so is every other while 64
+// refused ones still wait for that answer, each for 3 s at most.
+//
+// MaxPlayersPerStream, MaxPlayers and MaxPlayersPerIP bound the players of
+// one stream, of the listener and of one peer (default 256, 1024 and 64),
+// but for a PlayLimiter's with a seat. A zero field takes its default. A
+// per-IP bound counts an IPv6 peer by its /64.
 type Policy struct {
 	MaxPrePublish, MaxPrePublishPerIP                int
 	MaxPlayersPerStream, MaxPlayers, MaxPlayersPerIP int
@@ -316,9 +331,12 @@ type listener struct {
 	mu      sync.Mutex     // guards the counts below
 	pending int            // sessions that have neither published nor started to play
 	perIP   map[string]int // pending by peerKey: an IPv4 address or an IPv6 /64
-	players int
-	streams map[string]int // players by play path
-	ipPlay  map[string]int // players by peerKey
+	// refusing is the number of connections over a pre-publish cap that still
+	// wait for their answer; they are not in pending.
+	refusing int
+	players  int
+	streams  map[string]int // players by play path
+	ipPlay   map[string]int // players by peerKey
 
 	rejectedUnknown, rejectedBusy, rejectedFlood                   atomic.Uint64
 	rejectedPlayUnknown, rejectedPlayPublishPath, rejectedPlayCaps atomic.Uint64
@@ -630,7 +648,7 @@ type Stats struct {
 	PrePublish int
 	// RejectedUnknown counts publishes to an unknown path, RejectedBusy
 	// publishes to a path whose publisher is live, and RejectedFlood
-	// connections closed at accept over the pre-publish caps.
+	// connections over the pre-publish caps, answered or not.
 	RejectedUnknown, RejectedBusy, RejectedFlood uint64
 	// RejectedPlayUnknown counts plays of an app no handler serves or of a
 	// stream that is not live, RejectedPlayPublishPath plays of a publish
@@ -709,8 +727,9 @@ func AddrKey(addr string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(n)), nil
 }
 
-// acceptLoop accepts TCP connections until the listener closes, closing at
-// once those over the pre-publish caps.
+// acceptLoop accepts TCP connections until the listener closes. One over a
+// pre-publish cap is refused: a client told nothing takes the closed
+// connection for a broken server, so its goroutine answers its connect first.
 func (l *listener) acceptLoop() {
 	defer l.wg.Done()
 	var backoff time.Duration
@@ -734,9 +753,17 @@ func (l *listener) acceptLoop() {
 		ip := peerKey(c.RemoteAddr())
 		l.mu.Lock()
 		if l.pending >= l.pol.MaxPrePublish || l.perIP[ip] >= l.pol.MaxPrePublishPerIP {
+			answer := l.tls == nil && l.refusing < maxRefusing
+			if answer {
+				l.refusing++
+			}
 			l.mu.Unlock()
 			l.rejectedFlood.Add(1)
-			_ = c.Close()
+			if answer {
+				l.wg.Go(func() { l.refuse(c) })
+			} else {
+				_ = c.Close()
+			}
 			continue
 		}
 		l.pending++
@@ -745,6 +772,20 @@ func (l *listener) acceptLoop() {
 		l.wg.Add(1) // the loop's own count keeps wg above zero here
 		go l.serve(c, ip)
 	}
+}
+
+// refuse tells the client on c, a connection over a pre-publish cap, that
+// there are too many, and closes c. A client that sends no connect in time,
+// or something that cannot be read, is closed without the answer.
+func (l *listener) refuse(c net.Conn) {
+	ctx, cancel := context.WithTimeout(l.ctx, refuseWait)
+	defer cancel()
+	cfg := l.cfg
+	cfg.MaxPrePublishMessage, cfg.MaxPrePublishPending = refuseMessage, refuseMessage
+	_ = rtmp.Refuse(ctx, c, cfg, refusedText)
+	l.mu.Lock()
+	l.refusing--
+	l.mu.Unlock()
 }
 
 // peerKey is the key the per-IP pre-publish count uses for a remote address:

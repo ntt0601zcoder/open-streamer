@@ -150,6 +150,57 @@ func Accept(ctx context.Context, c net.Conn, cfg Config, decide func(Request) er
 	return sc, nil
 }
 
+// Refuse turns the client on c away before it names a stream, as a server
+// does that has no place for it: it runs the handshake within
+// HandshakeTimeout, waits for connect within CommandTimeout, answers it with
+// _error NetConnection.Connect.Rejected and the description desc, and closes
+// c. Whatever else the client sends before its connect is read and dropped.
+// c is closed on every return, and ctx bounds the whole. The error tells why
+// the client got no answer. For RTMP over TLS, c is as for Accept.
+func Refuse(ctx context.Context, c net.Conn, cfg Config, desc string) error {
+	s := newSession(c, cfg, roleServer)
+	stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+	err := s.refuse(desc)
+	if !stop() {
+		err = fmt.Errorf("rtmp: server: refuse: %w", ctx.Err())
+	}
+	_ = s.Close()
+	return err
+}
+
+func (s *session) refuse(desc string) error {
+	if err := s.handshake(); err != nil {
+		return fmt.Errorf("rtmp: server: handshake: %w", err)
+	}
+	s.setPhase(s.cfg.CommandTimeout, "command exchange")
+	defer s.endPhase()
+	for {
+		m, err := s.next()
+		if err != nil {
+			return fmt.Errorf("rtmp: server: %w", err)
+		}
+		var (
+			name string
+			txn  float64
+		)
+		switch m.Type {
+		case MsgCommandAMF0:
+			if name, txn, _, err = parseCommand(m.Payload); err != nil {
+				return fmt.Errorf("rtmp: server: %w", err)
+			}
+		case MsgCommandAMF3:
+			name, txn, _ = amf3CommandHead(m.Payload)
+		}
+		if name != "connect" {
+			continue
+		}
+		if err := s.rejectConnect(txn, desc); err != nil {
+			return fmt.Errorf("rtmp: server: %w", err)
+		}
+		return nil
+	}
+}
+
 func (sc *ServerConn) accept(decide func(Request) error) error {
 	s := sc.s
 	if err := s.handshake(); err != nil {
@@ -273,10 +324,16 @@ var errAMF3 = errors.New("rtmp: server: connect: AMF3 object encoding is not sup
 // rejectAMF3 answers connect transaction txn with _error. The session is
 // closed next, so a write error does not matter.
 func (sc *ServerConn) rejectAMF3(txn float64) {
-	_ = sc.s.writeCommand(0, "_error", txn, nil, Object{
+	_ = sc.s.rejectConnect(txn, "AMF3 object encoding is not supported")
+}
+
+// rejectConnect answers connect transaction txn with _error and the
+// description desc.
+func (s *session) rejectConnect(txn float64, desc string) error {
+	return s.writeCommand(0, "_error", txn, nil, Object{
 		{Key: "level", Value: "error"},
 		{Key: "code", Value: "NetConnection.Connect.Rejected"},
-		{Key: "description", Value: "AMF3 object encoding is not supported"},
+		{Key: "description", Value: desc},
 	})
 }
 

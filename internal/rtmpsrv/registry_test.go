@@ -9,9 +9,11 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
@@ -485,8 +488,31 @@ func TestRegistryCloseDuringAccept(t *testing.T) {
 		2*time.Second, 20*time.Millisecond, "goroutines before=%d now=%d", before, runtime.NumGoroutine())
 }
 
-// Connections over the per-listener or per-IP pre-publish cap are closed
-// right after accept and counted; a freed slot takes a publisher again.
+// wantRefused plays and publishes rtmp://<addr>/live/s and expects both to be
+// told that there are too many connections.
+func wantRefused(t *testing.T, addr string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, playErr := rtmp.Play(ctx, "rtmp://"+addr+"/live/s")
+	if c != nil {
+		_ = c.Close()
+	}
+	p, pubErr := rtmp.Publish(ctx, "rtmp://"+addr+"/live/s", rtmp.Config{})
+	if p != nil {
+		_ = p.Close()
+	}
+	want := rtmp.StatusError{Code: "NetConnection.Connect.Rejected", Description: "too many connections, try again later"}
+	for what, err := range map[string]error{"play": playErr, "publish": pubErr} {
+		var st *rtmp.StatusError
+		if assert.ErrorAs(t, err, &st, what) {
+			assert.Equal(t, want, *st, what)
+		}
+	}
+}
+
+// Connections over the per-listener or per-IP pre-publish cap are refused
+// and counted; a freed slot takes a publisher again.
 func TestRegistryFloodCaps(t *testing.T) {
 	t.Run("per listener", func(t *testing.T) {
 		r := &Registry{}
@@ -499,9 +525,9 @@ func TestRegistryFloodCaps(t *testing.T) {
 			conns[i] = idleTCP(t, addr)
 		}
 		waitPrePublish(t, r, addr, 8)
-		ninth := idleTCP(t, addr)
-		assert.True(t, closedByPeer(ninth, 2*time.Second), "the 9th conn was not closed")
-		assert.EqualValues(t, 1, r.Stats(addr).RejectedFlood)
+		wantRefused(t, addr)
+		assert.EqualValues(t, 2, r.Stats(addr).RejectedFlood)
+		assert.Equal(t, 8, r.Stats(addr).PrePublish, "a refused conn holds no slot")
 		for _, c := range conns {
 			assert.False(t, closedByPeer(c, 10*time.Millisecond), "a conn under the cap was closed")
 		}
@@ -522,9 +548,8 @@ func TestRegistryFloodCaps(t *testing.T) {
 			conns[i] = idleTCP(t, addr)
 		}
 		waitPrePublish(t, r, addr, 4)
-		fifth := idleTCP(t, addr)
-		assert.True(t, closedByPeer(fifth, 2*time.Second), "the 5th conn was not closed")
-		assert.EqualValues(t, 1, r.Stats(addr).RejectedFlood)
+		wantRefused(t, addr)
+		assert.EqualValues(t, 2, r.Stats(addr).RejectedFlood)
 		for _, c := range conns {
 			assert.False(t, closedByPeer(c, 10*time.Millisecond), "a conn under the cap was closed")
 		}
@@ -533,6 +558,103 @@ func TestRegistryFloodCaps(t *testing.T) {
 		p := Policy{MaxPrePublish: 8, MaxPrePublishPerIP: 2}.withDefaults()
 		assert.Equal(t, 8, p.MaxPrePublish, "set fields are kept")
 		assert.Equal(t, 2, p.MaxPrePublishPerIP, "set fields are kept")
+	})
+}
+
+// TestRegistryRefused: a connection over a pre-publish cap costs the server
+// little while it is told so: few of them, for a short time.
+func TestRegistryRefused(t *testing.T) {
+	t.Parallel()
+	// full is a registry whose listener on addr, with the publish path
+	// live/s, holds one connection of an address, and has it for a minute.
+	full := func(t *testing.T) (r *Registry, addr string, unregister func()) {
+		t.Helper()
+		r = &Registry{}
+		addr = heldAddr(t, r)
+		unregister, err := r.RegisterPublish(addr, "live/s", newFakeSink(), rtmp.Config{HandshakeTimeout: time.Minute}, Policy{MaxPrePublishPerIP: 1})
+		require.NoError(t, err)
+		t.Cleanup(unregister)
+		idleTCP(t, addr)
+		waitPrePublish(t, r, addr, 1)
+		return r, addr, unregister
+	}
+	t.Run("the clients of one address connect at once", func(t *testing.T) {
+		t.Parallel()
+		r := &Registry{}
+		addr := heldAddr(t, r)
+		mustRegister(t, r, addr, "live/s", newFakeSink(), Policy{})
+		// As a wall of 32 cameras on one screen opens, or an encoder that
+		// starts its pushes.
+		const wall = 32
+		for range wall {
+			idleTCP(t, addr)
+		}
+		waitPrePublish(t, r, addr, wall)
+		assert.Zero(t, r.Stats(addr).RejectedFlood)
+		wantRefused(t, addr)
+	})
+	t.Run("a silent one is closed", func(t *testing.T) {
+		t.Parallel()
+		r, addr, _ := full(t)
+		start := time.Now()
+		require.True(t, closedByPeer(idleTCP(t, addr), 6*time.Second))
+		assert.GreaterOrEqual(t, time.Since(start), 2*time.Second, "it has time to ask")
+		assert.EqualValues(t, 1, r.Stats(addr).RejectedFlood)
+	})
+	t.Run("past the last place it is closed at once", func(t *testing.T) {
+		t.Parallel()
+		r, addr, _ := full(t)
+		for range 64 {
+			idleTCP(t, addr) // silent: each holds a place for 3 s
+		}
+		assert.True(t, closedByPeer(idleTCP(t, addr), time.Second))
+		assert.EqualValues(t, 65, r.Stats(addr).RejectedFlood)
+		l := r.lookup(addr)
+		require.NotNil(t, l)
+		require.Eventually(t, func() bool {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return l.refusing == 0
+		}, 10*time.Second, 20*time.Millisecond, "their places are not given back")
+		wantRefused(t, addr)
+	})
+	t.Run("one that sends too much is closed", func(t *testing.T) {
+		t.Parallel()
+		_, addr, _ := full(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := rtmp.Play(ctx, "rtmp://"+addr+"/"+strings.Repeat("a", 16<<10)+"/s")
+		require.Error(t, err)
+		var st *rtmp.StatusError
+		assert.NotErrorAs(t, err, &st)
+		assert.Less(t, time.Since(start), 2*time.Second)
+	})
+	t.Run("the last unregister ends it", func(t *testing.T) {
+		t.Parallel()
+		r, addr, unregister := full(t)
+		refused := idleTCP(t, addr)
+		require.Eventually(t, func() bool { return r.Stats(addr).RejectedFlood == 1 }, 5*time.Second, time.Millisecond)
+		start := time.Now()
+		unregister()
+		assert.True(t, closedByPeer(refused, time.Second))
+		assert.Less(t, time.Since(start), 2*time.Second, "the unregister waited for the refused client")
+	})
+	t.Run("ffmpeg names the refusal", func(t *testing.T) {
+		t.Parallel()
+		ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp")
+		_, addr, _ := full(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		u := "rtmp://" + addr + "/live/s"
+		for what, args := range map[string][]string{
+			"play":    {"-i", u, "-f", "null", "-"},
+			"publish": {"-f", "lavfi", "-i", "anullsrc", "-t", "1", "-c:a", "aac", "-f", "flv", u},
+		} {
+			out, err := exec.CommandContext(ctx, ffmpeg, append([]string{"-nostdin", "-hide_banner", "-v", "error"}, args...)...).CombinedOutput() //nolint:gosec // the test's own arguments
+			require.Error(t, err, what)
+			assert.Contains(t, string(out), "Server error: too many connections, try again later", what)
+		}
 	})
 }
 
@@ -1020,7 +1142,7 @@ func TestPlayRoutingMultiSegmentApp(t *testing.T) {
 
 // Players are capped per stream, per listener and per IP; a player that
 // leaves frees its slots. Players connect one at a time, so the pre-publish
-// cap of 4 per IP is never reached.
+// cap per IP is never reached.
 func TestPlayFloodCaps(t *testing.T) {
 	t.Run("per stream and listener", func(t *testing.T) {
 		r := &Registry{}
@@ -1061,7 +1183,7 @@ func TestPlayFloodCaps(t *testing.T) {
 	})
 	t.Run("defaults", func(t *testing.T) {
 		assert.Equal(t, Policy{
-			MaxPrePublish: 64, MaxPrePublishPerIP: 4,
+			MaxPrePublish: 512, MaxPrePublishPerIP: 32,
 			MaxPlayersPerStream: 256, MaxPlayers: 1024, MaxPlayersPerIP: 64,
 		}, Policy{}.withDefaults())
 	})

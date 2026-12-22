@@ -111,6 +111,12 @@ func (q queue) Write(p []byte) (int, error) {
 // other. When handshake is set the client completes the handshake first.
 func startRaw(t *testing.T, ctx context.Context, cfg rtmp.Config, decide func(rtmp.PublishRequest) error, handshake bool) *rawClient {
 	t.Helper()
+	return startRawOn(t, func(c net.Conn) (*rtmp.ServerConn, error) { return rtmp.Accept(ctx, c, cfg, decide) }, handshake)
+}
+
+// startRawOn is startRaw with serve in place of Accept.
+func startRawOn(t *testing.T, serve func(net.Conn) (*rtmp.ServerConn, error), handshake bool) *rawClient {
+	t.Helper()
 	a, b := net.Pipe()
 	out := make(chan []byte, 64)
 	c := &rawClient{
@@ -132,7 +138,7 @@ func startRaw(t *testing.T, ctx context.Context, cfg rtmp.Config, decide func(rt
 		}
 	}()
 	go func() {
-		sc, err := rtmp.Accept(ctx, a, cfg, decide)
+		sc, err := serve(a)
 		c.res <- acceptResult{sc, err}
 	}()
 	if !handshake {
@@ -728,6 +734,118 @@ func TestServerAMF3CommandConnect(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("AMF3 connect rejected after %v", elapsed)
 	}
+}
+
+// startRefused is startRaw with Refuse, with the description "come back
+// later", in place of Accept.
+func startRefused(t *testing.T, ctx context.Context, cfg rtmp.Config, handshake bool) *rawClient {
+	t.Helper()
+	return startRawOn(t, func(c net.Conn) (*rtmp.ServerConn, error) {
+		return nil, rtmp.Refuse(ctx, c, cfg, "come back later")
+	}, handshake)
+}
+
+// TestServerRefuse: Refuse answers connect, in either command type, with
+// _error and its description, whatever came before it, and closes.
+func TestServerRefuse(t *testing.T) {
+	t.Parallel()
+	app := rtmp.Object{{Key: "app", Value: "live"}}
+	connect, err := rtmp.EncodeAMF0("connect", 1, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, m := range map[string]rtmp.Message{
+		"AMF0": {Type: rtmp.MsgCommandAMF0, Payload: connect},
+		"AMF3": amf3Command(t, 0, "connect", 1, app),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := startRefused(t, t.Context(), rtmp.Config{}, true)
+			c.command(t, 0, "releaseStream", 7, nil, "s") // no answer to it
+			c.write(t, 4, rtmp.Message{Type: rtmp.MsgDataAMF0, Payload: []byte{5}})
+			c.write(t, 3, m)
+			cmds := c.closed(t)
+			want := []any{"_error", 1.0, rtmp.Null{}, rtmp.Object{
+				{Key: "level", Value: "error"},
+				{Key: "code", Value: "NetConnection.Connect.Rejected"},
+				{Key: "description", Value: "come back later"},
+			}}
+			if len(cmds) != 1 || !reflect.DeepEqual(cmds[0], want) {
+				t.Fatalf("server wrote %v, want only %v", cmds, want)
+			}
+			if r := await(t, c.res, time.Second); r.err != nil {
+				t.Fatalf("Refuse: %v", r.err)
+			}
+		})
+	}
+	t.Run("the client's error has the description", func(t *testing.T) {
+		t.Parallel()
+		var lc net.ListenConfig
+		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() { _ = rtmp.Refuse(context.Background(), c, rtmp.Config{}, "come back later") }()
+			}
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		u := "rtmp://" + ln.Addr().String() + "/live/s"
+		_, playErr := rtmp.Play(ctx, u)
+		_, pubErr := rtmp.Publish(ctx, u, rtmp.Config{})
+		for what, err := range map[string]error{"play": playErr, "publish": pubErr} {
+			var st *rtmp.StatusError
+			if !errors.As(err, &st) || st.Code != "NetConnection.Connect.Rejected" || st.Description != "come back later" {
+				t.Errorf("%s: %v, want the refusal", what, err)
+			}
+		}
+	})
+}
+
+// TestServerRefuseEnds: a client that does not get as far as a connect is
+// closed, by a timeout, by the end of ctx or for what it sent.
+func TestServerRefuseEnds(t *testing.T) {
+	t.Parallel()
+	t.Run("no handshake", func(t *testing.T) {
+		t.Parallel()
+		c := startRefused(t, t.Context(), rtmp.Config{HandshakeTimeout: 100 * time.Millisecond}, false)
+		if r := await(t, c.res, 2*time.Second); !errors.Is(r.err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Refuse: %v, want a handshake timeout", r.err)
+		}
+	})
+	t.Run("no connect", func(t *testing.T) {
+		t.Parallel()
+		c := startRefused(t, t.Context(), rtmp.Config{CommandTimeout: 100 * time.Millisecond}, true)
+		if r := await(t, c.res, 2*time.Second); !errors.Is(r.err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Refuse: %v, want a command timeout", r.err)
+		}
+		c.closed(t)
+	})
+	t.Run("ctx ends", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		c := startRefused(t, ctx, rtmp.Config{}, false)
+		if r := await(t, c.res, time.Second); !errors.Is(r.err, context.DeadlineExceeded) {
+			t.Fatalf("Refuse: %v, want the end of ctx", r.err)
+		}
+	})
+	t.Run("a command that does not decode", func(t *testing.T) {
+		t.Parallel()
+		c := startRefused(t, t.Context(), rtmp.Config{}, true)
+		c.write(t, 3, rtmp.Message{Type: rtmp.MsgCommandAMF0, Payload: []byte{0xFF}})
+		if r := await(t, c.res, 2*time.Second); r.err == nil {
+			t.Fatal("Refuse took a command that does not decode")
+		}
+		c.closed(t)
+	})
 }
 
 func TestServerAMF3CommandsCounted(t *testing.T) {
