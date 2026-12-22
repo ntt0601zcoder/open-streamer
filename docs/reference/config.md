@@ -1121,7 +1121,7 @@ After an edit of `segment_sec`, a playlist lists more for a while: the segments 
 
 - **Type:** integer
 - **Default:** `6`
-- **Applies:** `live`: a shorter window drops the oldest segments from the playlists at once, but for those that an edit of `segment_sec` keeps
+- **Applies:** `live`: a shorter window drops the oldest segments from the playlists at once, but for those that an edit of the length keeps
 
 ### `streams.outputs.hls`
 
