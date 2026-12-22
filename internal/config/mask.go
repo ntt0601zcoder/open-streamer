@@ -65,10 +65,11 @@ func ETag(text []byte) string {
 // parse becomes redact.Mask whole, but for a stream's title, description and
 // tags, which keep the text around such a token (redact.Text); every
 // non-empty scalar under a key of secretKeys (srt_passphrase, a webhook's
-// secret, sessions.token_secret, a user's password hash), in any case and anywhere, becomes redact.Mask, and
-// so does every !!binary scalar; under a headers key, in any case, every
-// value becomes redact.Mask and the names of its mapping are shown (R-D10),
-// but for server.api.cors.headers, a list of names (corsHeaderNames); in
+// secret, sessions.token_secret, a user's password hash), in any case and
+// anywhere, becomes redact.Mask, and so does every !!binary scalar; under a
+// headers key, in any case, every value becomes redact.Mask and the names
+// of its mapping are shown (R-D10), but for server.api.cors.headers, a list
+// of names (corsHeaderNames); in
 // every comment each URL-shaped token goes through redact.URL, a password
 // hash becomes the mask (redact.Hashes), whatever follows a key of
 // secretKeys on a line (passRests) becomes the mask, and so does what
