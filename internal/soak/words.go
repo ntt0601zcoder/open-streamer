@@ -22,11 +22,11 @@ var wordLists = [][]string{
 	// The guard's kinds, and Scan.Where.
 	{kindSecret, "pbkdf2-hash", "pem-key", "authorization", "home-path", "layout-path"},
 	{"journal", "tool-journal", "metrics", "status", "sessions", "streams", "policies", "config", "events", "webhooks"},
-	// The categories of an error: of the sampler, and of the players. The
-	// tab's last line has "stopped".
+	// The categories of an error: of the sampler, of the players, and of
+	// the console's tab, whose last line has "stopped".
 	{"timeout", "refused", "http-4xx", "http-5xx", "parse", "unreadable", "other"},
 	{"eof", "tls", "protocol", "token-expired", "rate-limited", "canceled"},
-	{"stopped"},
+	{"signed-out", "no-dashboard", "page-error", "stopped"},
 	// StreamState.LastErr, StreamState.State, and a child with no stream.
 	{"input", "inputs", "watermark", "transcoder", "thumbnailer", "pipeline", "dvr", "build", "other"},
 	{"stopped", "starting", "running", "no_input", "backoff"},

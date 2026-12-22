@@ -21,5 +21,7 @@ func TestWords(t *testing.T) {
 		"review-bound", "S2", "secret", "layout-path", "tool-journal", "http-5xx", "token-expired", "rate-limited",
 		"thumbnailer", "no_input", "updated", "skipped", "adopted", "exit", "played", "failed", "unrecorded",
 		"no-session", "uncounted", "bad-signature", "reset", "listed", "pinned", "paced", "off/b", "both/320",
+		// ConsoleTab.Err, which the tab's spec writes and TailConsole copies.
+		"timeout", "signed-out", "no-dashboard", "page-error", "other", "stopped",
 	})
 }

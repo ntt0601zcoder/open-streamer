@@ -69,6 +69,41 @@ func TestRowsTable(t *testing.T) {
 	require.False(t, ok)
 }
 
+// TestRowStreams writes out the streams of every row that names any. The
+// scheduler's locks and Touched rest on them: a row of a stream that copies
+// another needs both.
+func TestRowStreams(t *testing.T) {
+	want := map[string][]string{
+		"in-rtmp": {"s-rtmp"}, "in-rtmps": {"s-rtmps"}, "in-rtsp": {"s-rtsp"}, "in-hls": {"s-hls"},
+		"in-srt-listener": {"abr-sw", "s-srtl"}, "in-srt-caller": {"s-srtc"}, "in-udp": {"s-udp"},
+		"in-rtp": {"s-rtp"}, "in-httpts": {"s-httpts"}, "in-vod": {"s-vod"}, "in-copy": {"s-fo", "s-vod"},
+
+		"out-hls-ts": {"s-rtmp"}, "out-hls-cmaf": {"s-rtmp"}, "out-dash": {"s-rtmp"}, "out-httpts": {"s-rtmp"},
+		"out-rtmp": {"s-rtmp"}, "out-rtsp": {"s-rtmp"}, "out-srt": {"s-rtmp"}, "out-rtsp-udp": {"s-rtp"},
+		"out-srt-pass": {"s-srtc"}, "out-https": {"s-rtmps"}, "out-rtmps": {"s-rtmps"}, "out-rtsps": {"s-rtmps"},
+		"out-push": {"s-rtsp"}, "out-abr-sw": {"abr-sw"}, "out-abr-nv": {"abr-nv", "abr-sw"},
+		"out-abr-cmaf": {"abr-nv", "abr-sw"}, "play-s-hls": {"s-hls"}, "play-s-rtsp": {"s-rtsp"},
+		"play-s-srtl": {"s-srtl"}, "play-s-vod": {"s-vod"}, "play-s-fo": {"s-fo", "s-vod"},
+		"play-s-tpl": {"s-tpl", "s-vod"}, "play-abr-churn": {"abr-churn", "s-rtmp"}, "play-s-udp": {"s-udp"},
+		"play-s-httpts": {"s-httpts"},
+
+		"abr-x264": {"abr-sw"}, "abr-nvenc": {"abr-nv"}, "abr-churn": {"abr-churn"}, "thumbnail": {"abr-sw"},
+		"watermark": {"abr-sw"}, "dvr": {"s-fo"}, "play-token": {"abr-sw"}, "policy": {"s-rtmp", "s-srtc"},
+
+		"failover": {"s-fo", "s-vod"}, "flap": {"s-fo", "s-vod"}, "edit-outputs": {"s-srtl"},
+		"edit-live": {"abr-sw", "s-vod"}, "edit-timeout": {"s-udp"}, "edit-rebuild": {"abr-churn", "s-httpts"},
+		"template-rebuild": {"s-tpl"}, "asset-refresh": {"abr-nv"}, "stream-churn": {"s-churn"},
+		"session-kick": {"abr-sw"},
+	}
+	got := map[string][]string{}
+	for _, r := range soak.Rows() {
+		if len(r.Streams) > 0 {
+			got[r.ID] = r.Streams
+		}
+	}
+	require.Equal(t, want, got)
+}
+
 // TestRowsAreCopies: a caller that changes what it got changes no table.
 func TestRowsAreCopies(t *testing.T) {
 	rows := soak.Rows()

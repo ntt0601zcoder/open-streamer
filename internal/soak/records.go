@@ -83,10 +83,14 @@ type Sample struct {
 	NVENC                                   int // encoder sessions; -1: not read at this heartbeat (it is read once a minute)
 	// Sessions counts the play sessions of the sessions route by
 	// "stream/output"; nil when it was not read.
-	Sessions      map[string]int
-	DiskFree      uint64  // bytes
-	LogBytes      int64   // of the unit's journal since the heartbeat before
-	LogSuppressed int64   // messages that journald says it suppressed since then
+	Sessions map[string]int
+	DiskFree uint64 // bytes
+	LogBytes int64  // of the unit's journal since the heartbeat before
+	// LogSuppressed is the messages that journald suppressed since the
+	// heartbeat before: the sum of the N of its "Suppressed N messages"
+	// entries. It is an amount, as LogBytes is, and no running total: the
+	// judge files each value above 0 as it is, and never a difference of two.
+	LogSuppressed int64
 	Skew          float64 // wall minus monotonic time since this process's start, seconds
 	Tool          ToolStats
 }
@@ -182,7 +186,7 @@ type Scan struct {
 type ConsoleTab struct {
 	At          time.Time
 	OK          bool
-	Err         string // a category word; "stopped" on the tab's last line
+	Err         string // "timeout", "signed-out", "no-dashboard", "page-error" or "other"; "stopped" on the tab's last line
 	Heap, Nodes uint64
 	Cards       int // stat cards with a value: 4 on a good page
 	Reconnects  int
@@ -211,7 +215,7 @@ type Finding struct {
 	Row, Bound  string
 	Severity    Severity
 	Review      bool   // it waits for a grade
-	Calibration bool   // it started before the run's clock-start
+	Calibration bool   // it started before the run's clock-start, or the run has none yet
 	Why         string // why Review is set: "source-exit", "starved" or "review-bound"
 	Value       float64
 	Count       int

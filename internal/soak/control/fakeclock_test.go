@@ -10,10 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeClock is a Clock that moves only when a test moves it. A timer fires
-// at its own time: while Advance passes it, Now is that time. A test steps a
-// whole schedule by asking BlockUntil that everybody waits, and Next where
-// to go. It is in this package, so that tests of both packages reach it: a
+// fakeClock is a Clock that moves only when a test moves it. A timer sends
+// its own time, but Now is only ever where Advance ends: a goroutine that a
+// timer woke on the way reads the end. So a test steps a whole schedule by
+// asking BlockUntil that everybody waits, and Next where to go. It is in this package, so that tests of both packages reach it: a
 // test in control_test takes it by the names below.
 type fakeClock struct {
 	mu      sync.Mutex
@@ -81,8 +81,8 @@ func (t *fakeTimer) Stop() bool {
 
 // Advance moves the clock by d, and fires on the way the timers that come
 // due, in the order of their times. A timer that a woken goroutine makes
-// counts from where the clock stands by then, so a test whose goroutines
-// make new ones goes to Next, not past it.
+// counts from the end of the step, so a test whose goroutines read Now or
+// make new timers goes to Next, not past it.
 func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -94,7 +94,6 @@ func (c *fakeClock) Advance(d time.Duration) {
 		}
 		t := c.waiting[i]
 		c.waiting = slices.Delete(c.waiting, i, i+1)
-		c.now = t.at
 		t.c <- t.at
 	}
 	c.now = end
@@ -191,6 +190,17 @@ func TestFakeClock(t *testing.T) {
 		c.Advance(next.Sub(c.Now()))
 		require.Equal(t, t0.Add(3*time.Second+time.Duration(i+1)*time.Minute), <-woke)
 	}
+
+	// A step past a timer: the timer has its own time, and the goroutine that
+	// it woke reads the end of the step.
+	from := c.Now()
+	go func() {
+		_ = c.Sleep(context.Background(), 30*time.Second)
+		woke <- c.Now()
+	}()
+	c.BlockUntil(t, 1)
+	c.Advance(10 * time.Minute)
+	require.Equal(t, from.Add(10*time.Minute), <-woke)
 
 	// A context that ends wakes a sleeper, and leaves no timer.
 	ctx, cancel := context.WithCancel(context.Background())

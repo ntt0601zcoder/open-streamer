@@ -166,18 +166,20 @@ func TestTimetableLengths(t *testing.T) {
 		"conform-long":  {120 * time.Second, 151 * time.Second},
 		"churn-players": {20 * time.Second, 51 * time.Second},
 		"decode-probe":  {30 * time.Second, 61 * time.Second},
+		"storm":         {62 * time.Second, 120 * time.Second},
 	}
-	planned := []string{"edit-rebuild", "edit-outputs", "template-rebuild"} // a window of 30 s
-	nothing := []string{"config-put", "reload", "edit-timeout", "asset-refresh", "edit-live", "snapshot"}
+	for _, id := range []string{"thumbnail", "watermark", "dvr", "auth", "policy", "docs", "console-read", "secret-scan"} {
+		want[id] = [2]time.Duration{50 * time.Second, 50 * time.Second} // the hourly checks, as one
+	}
+	for _, id := range []string{"edit-rebuild", "edit-outputs", "template-rebuild"} { // a planned window of 30 s
+		want[id] = [2]time.Duration{5 * time.Second, 30 * time.Second}
+	}
+	for _, id := range []string{"config-put", "reload", "edit-timeout", "asset-refresh", "edit-live", "snapshot"} { // nothing
+		want[id] = [2]time.Duration{5 * time.Second, 0}
+	}
 	for _, c := range soak.Timetable() {
-		if w, ok := want[c.Row]; ok {
-			require.Equal(t, w, [2]time.Duration{c.Length, c.Busy}, c.Row)
-		}
-		if slices.Contains(planned, c.Row) {
-			require.Equal(t, 30*time.Second, c.Busy, c.Row)
-		}
-		if slices.Contains(nothing, c.Row) {
-			require.Zero(t, c.Busy, c.Row)
-		}
+		w, ok := want[c.Row]
+		require.True(t, ok, c.Row)
+		require.Equal(t, w, [2]time.Duration{c.Length, c.Busy}, c.Row)
 	}
 }

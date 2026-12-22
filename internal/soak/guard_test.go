@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,7 +55,7 @@ func TestGuardConcurrent(t *testing.T) {
 		wg.Go(func() {
 			tok := "token-" + strings.Repeat("x", i)
 			g.Add(tok, time.Now().Add(time.Hour))
-			require.NotEmpty(t, g.Find([]byte(tok)))
+			assert.NotEmpty(t, g.Find([]byte(tok))) // not require: FailNow is for the test's own goroutine
 		})
 	}
 	wg.Wait()

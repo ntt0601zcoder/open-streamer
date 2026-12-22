@@ -15,7 +15,7 @@ type fakeEnv struct {
 	p Plan
 	// c is the clock. newFakeEnv starts it at t0, and feed counts each
 	// heartbeat after the first into Counted. A finding that starts before
-	// c.Start is a calibration finding.
+	// c.Start, or while c.Start is zero, is a calibration finding.
 	c       Clock
 	windows []fakeWindow
 	// growth is what grown answers for every process.
@@ -151,7 +151,7 @@ func (e *fakeEnv) fileAs(bound, row string, start time.Time, value float64, sev 
 	if sev == SeverityNone {
 		return nil
 	}
-	id, calibration := FindingID(bound, row, start), start.Before(e.c.Start)
+	id, calibration := FindingID(bound, row, start), e.c.Start.IsZero() || start.Before(e.c.Start)
 	if calibration {
 		id += ".cal"
 	}
@@ -229,6 +229,10 @@ func TestFakeEnv(t *testing.T) {
 	require.False(t, f.Calibration)
 	require.True(t, f.Review)
 	require.Equal(t, "review-bound", f.Why)
+	e.c = Clock{Version: plan.Version} // before the clock-start
+	f = e.file("stall", "out-srt", t0, 25)
+	require.True(t, f.Calibration)
+	require.Equal(t, FindingID("stall", "out-srt", t0)+".cal", f.ID)
 	require.Panics(t, func() { e.file("stalls", "out-rtsp", t0, 25) })
 }
 

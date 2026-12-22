@@ -3,6 +3,7 @@ package soak_test
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -54,6 +55,29 @@ func TestBoundsGrade(t *testing.T) {
 	require.True(t, mustBound("heartbeat-sparse").Below)
 	_, ok := soak.BoundByID("no-such-bound")
 	require.False(t, ok)
+}
+
+// TestRunConstants writes out the constants of a run, which BoundsHash does
+// not cover: a change of one is a change of this test too.
+func TestRunConstants(t *testing.T) {
+	for name, c := range map[string][2]time.Duration{
+		"ClockLength": {soak.ClockLength, 168 * time.Hour},
+		"MinUptime":   {soak.MinUptime, 96 * time.Hour},
+		"WarmUp":      {soak.WarmUp, 6 * time.Hour},
+		"Baseline":    {soak.Baseline, 6 * time.Hour},
+		"SampleEvery": {soak.SampleEvery, 10 * time.Second},
+		"GapPause":    {soak.GapPause, time.Minute},
+		"SuspendSkew": {soak.SuspendSkew, 30 * time.Second},
+		"WrapRun":     {soak.WrapRun, 27 * time.Hour},
+		"ChildRun":    {soak.ChildRun, 96 * time.Hour},
+		"GapEdge":     {soak.GapEdge, 30 * time.Second},
+	} {
+		require.Equal(t, c[1], c[0], name)
+	}
+	require.Equal(t, 900_000, soak.JumpTicks)
+	require.Equal(t, 6, soak.ShortVODSeconds)
+	require.Equal(t, 5_368_709_120, soak.MemBudget)
+	require.Equal(t, 324, soak.SparseBeats)
 }
 
 func TestBoundsTable(t *testing.T) {
