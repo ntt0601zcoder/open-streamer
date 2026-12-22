@@ -2001,11 +2001,11 @@ func TestPassphraseChangedMidLookup(t *testing.T) {
 }
 
 // fillerFrames returns 12 s of h264_aac.ts in stream time whose video
-// frames carry a filler NAL unit of 20 kB, which decoders skip: at 25 fps
-// that is more than 4096 SRT packets.
+// frames carry a filler NAL unit of 5 kB, which decoders skip: at 25 fps
+// that is more than 1536 SRT packets.
 func fillerFrames(t *testing.T) []media.Frame {
 	t.Helper()
-	filler := make([]byte, 20_000)
+	filler := make([]byte, 5_000)
 	filler[0] = 0x0C // nal_unit_type 12, filler data
 	for i := 1; i < len(filler)-1; i++ {
 		filler[i] = 0xFF
@@ -2034,11 +2034,13 @@ func lastProgress(out string) (int, bool) {
 }
 
 // A session that crosses key refreshes loses no frame: ffmpeg decodes
-// every video frame through four refreshes of a 1024-packet key, and a
+// every video frame through four refreshes of a 256-packet key, and a
 // gosrt caller, which logs each key announcement it receives, reads a
-// conformant stream with unbroken continuity counters. Two seconds of
-// latency leave the repair time on a loaded host, as in the scenarios
-// below: the subject is what is decrypted, not how fast.
+// conformant stream with unbroken continuity counters. The subject is what
+// is decrypted, not how fast: two seconds of latency leave the repair time
+// on a loaded host, as in the scenarios below, and the stream is slow enough,
+// about 300 packets a second, that a stall of that long does not overflow
+// gosrt's queues of 1024 packets.
 func TestKeyRefreshFFmpeg(t *testing.T) {
 	ffmpeg := testpeer.Require(t, "ffmpeg", "srt")
 	frames := fillerFrames(t)
@@ -2051,7 +2053,7 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 	v := newViews()
 	v.set("locked", h, lockedPass)
 	var written atomic.Int64
-	srv, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: 1024}, func(s *Server) {
+	srv, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: 256}, func(s *Server) {
 		s.wrap = func(w io.Writer) io.Writer {
 			return writerFunc(func(b []byte) (int, error) { written.Add(int64(len(b))); return w.Write(b) })
 		}
@@ -2109,7 +2111,7 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 	log := strings.ToLower(stderr.String())
 	assert.NotContains(t, log, "corrupt")
 	assert.NotContains(t, log, "decrypt")
-	assert.Greater(t, written.Load(), int64(2*4*1024*payloadSize), "more than 4096 packets sent to each")
+	assert.Greater(t, written.Load(), int64(2*4*256*payloadSize), "more than 1024 packets sent to each")
 	waitStats(t, srv, func(s Stats) bool { return s.Conns == 0 }, "both connections ended")
 	st := srv.Stats()
 	assert.Equal(t, uint64(2), st.EndedHubClosed, "both ended by the hub: %+v", st)
