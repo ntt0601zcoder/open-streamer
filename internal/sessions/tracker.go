@@ -595,10 +595,9 @@ type ending struct {
 // coarse clock to now, revokes the sessions whose token expired
 // (TokenExpired) or that the stream's play_auth no longer admits (Auth),
 // re-judges the connection sessions of a stream whose playback policy or
-// policy set changed since they were last judged (RevokePolicy, or Auth
-// for a policy token whose secret changed), ends those whose policy
-// requires a token and whose server token the secret in force no longer
-// verifies (Auth),
+// policy set changed since they were last judged, and those whose server
+// token the secret in force no longer verifies (policyVerdict:
+// RevokePolicy or Auth),
 // revokes the publishers holding a token the secret in force no longer
 // verifies (Auth), ends the idle inferred sessions (Idle), drops
 // the lapsed holds and the state of the forgotten names none holds. It

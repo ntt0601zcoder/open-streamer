@@ -542,6 +542,76 @@ func TestSweepServerSecretRotatedUnderPolicy(t *testing.T) {
 	assert.Equal(t, Auth, x.Revoked(), "require_token turned on over a stale token")
 }
 
+// TestSweepLoosenedPolicyKeepsTokenHolder: a session on a policy token is
+// ended only when its stream still asks for a token that it no longer
+// holds, or when the policy that verified it got a new secret. A policy
+// that asks for no token keeps it, as the gate would admit the viewer.
+func TestSweepLoosenedPolicyKeepsTokenHolder(t *testing.T) {
+	exp := t0.Add(time.Hour)
+	a := spec.Policy{Code: "a", RequireToken: true, TokenSecret: polSecretA}
+	server := "token=" + sign(t, secretA, token.Play, "cam", "v", exp)
+	member := "token=" + polToken(polSecretA, "cam", exp)
+	for _, c := range []struct {
+		name   string
+		code   string      // the stream's policy after the edit
+		edited spec.Policy // replaces a, or stands beside it
+		want   string
+	}{
+		{"moved to a policy without token rules", "b", spec.Policy{Code: "b"}, ""},
+		{"moved to an open policy with its own secret", "b", spec.Policy{Code: "b", TokenSecret: polSecretB}, ""},
+		{"the secret removed with require_token off", "a", spec.Policy{Code: "a"}, ""},
+		{"require_token off, the same secret", "a", spec.Policy{Code: "a", TokenSecret: polSecretA}, ""},
+		{"moved to a policy that shares the secret", "b", spec.Policy{Code: "b", RequireToken: true, TokenSecret: polSecretA}, ""},
+		{"a new secret, require_token on", "a", spec.Policy{Code: "a", RequireToken: true, TokenSecret: polSecretB}, Auth},
+		{"a new secret, require_token off", "a", spec.Policy{Code: "a", TokenSecret: polSecretB}, Auth},
+		{"the secret removed with require_token on", "a", spec.Policy{Code: "a", RequireToken: true}, Auth},
+		{"moved to a policy with another secret", "b", spec.Policy{Code: "b", RequireToken: true, TokenSecret: polSecretB}, Auth},
+		{"moved to a policy for server tokens", "b", spec.Policy{Code: "b", RequireToken: true}, Auth},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, tbl := newPolicyGate(t, nil, Info{Policy: "a"}, a)
+			_, polX, _ := openRecord(t, s, preq(RTMP, member, "192.0.2.1:5", "", ""))
+			_, srvX, _ := openRecord(t, s, preq(RTMP, server, "192.0.2.2:5", "", ""))
+			set := []spec.Policy{c.edited}
+			if c.code != "a" {
+				set = append(set, a)
+			}
+			s.SetPolicies(policy.Compile(set, testGeo, 2))
+			tbl.set(Info{Policy: c.code})
+			s.Sweep(t0.Add(time.Second))
+			assert.Equal(t, c.want, polX.Revoked())
+			assert.Empty(t, srvX.Revoked(), "the server token still verifies")
+			if c.want == "" {
+				_, err := s.Authorize(preq(RTMP, member, "192.0.2.1:6", "", ""))
+				require.NoError(t, err, "the gate admits what the sweep keeps")
+			}
+		})
+	}
+
+	// Kept under an open policy, the session is judged again when the
+	// policy asks for a token.
+	s, _, tbl := newPolicyGate(t, nil, Info{Policy: "a"}, a, spec.Policy{Code: "b"})
+	_, x, _ := openRecord(t, s, preq(RTMP, member, "192.0.2.1:5", "", ""))
+	tbl.set(Info{Policy: "b"})
+	s.Sweep(t0.Add(time.Second))
+	require.Empty(t, x.Revoked())
+	s.SetPolicies(policy.Compile([]spec.Policy{a, {Code: "b", RequireToken: true, TokenSecret: polSecretB}}, testGeo, 2))
+	s.Sweep(t0.Add(2 * time.Second))
+	assert.Equal(t, Auth, x.Revoked(), "require_token turned on over another secret")
+
+	// A secret replaced while the stream was elsewhere still revokes, once
+	// the stream is back under that policy.
+	s, _, tbl = newPolicyGate(t, nil, Info{Policy: "a"}, a, spec.Policy{Code: "b"})
+	_, x, _ = openRecord(t, s, preq(RTMP, member, "192.0.2.1:5", "", ""))
+	tbl.set(Info{Policy: "b"})
+	s.SetPolicies(policy.Compile([]spec.Policy{{Code: "a", TokenSecret: polSecretB}, {Code: "b"}}, testGeo, 2))
+	s.Sweep(t0.Add(time.Second))
+	require.Empty(t, x.Revoked())
+	tbl.set(Info{Policy: "a"})
+	s.Sweep(t0.Add(2 * time.Second))
+	assert.Equal(t, Auth, x.Revoked(), "back under the policy whose secret was replaced")
+}
+
 func TestSweepPolicyTokenExpiry(t *testing.T) {
 	exp := t0.Add(10 * time.Second)
 	s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true, TokenSecret: polSecretA})

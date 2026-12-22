@@ -102,9 +102,11 @@
 // judged is judged again by the IP and country rules, require_token and
 // the policy secret; one on a server token ends with auth once the server's
 // secret changed, when play_auth or the policy's require_token asks for a
-// token; an inferred one is judged at its next request. A kick also holds the
-// session's (stream, output, client IP, token tag) for KickHold, a
-// publisher's (stream, direction, client IP, token tag), in an immutable
+// token. Looser rules end nobody: a session on a policy token stays when
+// its stream's policy asks for no token now, unless the policy that
+// verified the token has a new secret. An inferred one is judged at its
+// next request. A kick also holds the session's (stream, output, client
+// IP, token tag) for KickHold, a publisher's (stream, direction, client IP, token tag), in an immutable
 // map behind an atomic pointer, so the check takes no lock.
 //
 // Per-name state. A stream's counts and its served names' sweep state are
