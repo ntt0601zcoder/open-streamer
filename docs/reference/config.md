@@ -879,7 +879,7 @@ The encoder's preset, which trades speed for quality:
 
 | Encoder | Presets | Default |
 |---|---|---|
-| `x264`, `x265` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower` or `veryslow` | `veryfast` |
+| `x264`, `x265` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower`, `veryslow` or `placebo` | `veryfast` |
 | `svtav1` | `0`, the slowest, to `13`, the fastest | `10` |
 | `nvenc` | `p1`, the fastest, to `p7`, the slowest | `p4` |
 

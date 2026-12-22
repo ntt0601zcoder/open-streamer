@@ -114,7 +114,7 @@ The server judges a request in this order, and the first refusal is the reason:
 Every allow list that is set must match. What a request does not carry never matches a list, so an allow list refuses it and a deny list lets it pass:
 
 - An SRT request has no user agent. The user agent of an RTMP player is its `flashVer`.
-- Only an HTTP request has a `Referer`, so `allowed_domains` refuses every RTMP, RTSP and SRT player. It also refuses an HTTP player that sends none, such as VLC.
+- Only an HTTP request has a `Referer`, so `allowed_domains` refuses every RTMP, RTSP and SRT player. It also refuses an HTTP player that sends none, such as VLC. A redirect to a recorded range keeps the `Referer` of the page, so a page of an allowed website can open a recording.
 - An address that the database does not know has no country.
 
 ### Set up country rules
@@ -210,6 +210,8 @@ An edit restarts no stream:
 - HTTP-TS, RTMP, RTSP and SRT: the server judges the open sessions again within about a second, by address, country, and `require_token` for a session without a token. It ends a refused session with the reason `policy`.
 - The user agent and the website are judged only when a session opens, because the server never stores them.
 - A new `token_secret` ends the sessions that hold a token of the old one, with the reason `auth`. Sessions on server tokens go on.
+- Looser rules end no session. A viewer on a token of the policy plays on when you turn `require_token` off, with the `token_secret` kept or removed, or when the stream moves to a policy that asks for no token.
+- A new `sessions.token_secret` ends, with the reason `auth`, the sessions that hold a server token of the old one, on every stream whose policy has `require_token`. Sessions on a token of the policy go on.
 
 A new country database counts as an edit.
 
@@ -230,7 +232,7 @@ Take the policy off them first, or remove both in one edit of the config.
    curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/policies/office/status | jq
    ```
 
-   `streams` holds the streams that run under the policy, runtime streams included, and `templates` the templates that name it. `refused` has a count for each reason.
+   `streams` holds the streams that run under the policy, runtime streams included, and `templates` the templates that name it. `refused` counts the refused play requests for each reason. A session that an edit ended is not in it: `openstreamer_sessions_revoked_total` counts it, with the reason `policy` or `auth`.
 2. Ask for the stream as a viewer that the policy refuses. The example policy denies the user agent `curl`:
 
    ```sh
@@ -247,7 +249,7 @@ Nothing is logged about it. The reason is in three places:
 
 | Where | What it shows |
 |---|---|
-| `GET /api/v1/policies/{code}/status` | `refused`: the policy's refusals by reason. |
+| `GET /api/v1/policies/{code}/status` | `refused`: the play requests that the policy refused, by reason. |
 | [Metrics](../reference/metrics.md#play-sessions-and-tokens) | `openstreamer_policy_refused_total`, by policy and reason, and `openstreamer_play_refused_total`, by output, where the reasons of a rule are all `policy`. |
 | The event `session.refused` | A refusal, with the stream, the output, the client's address, the policy and the reason. Its rate is limited, so use the metrics to count refusals. [Events](../reference/events.md#session-events) gives the limit. |
 

@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, rebuild]
+    branches: [main]
   # release.yml calls this file on the merge commit it is about to tag.
   workflow_call:
     inputs:

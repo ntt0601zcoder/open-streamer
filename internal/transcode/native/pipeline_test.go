@@ -814,7 +814,7 @@ func TestResolveRungV4(t *testing.T) {
 		{"h264 profile", Rung{Profile: "main10"}, want{}, `profile "main10" is not one of high, main, baseline for h264`},
 		{"h264 level", Rung{Level: "6.1"}, want{}, `level "6.1" is not one of 3.0, 3.1, 3.2, 4.0, 4.1, 4.2, 5.0, 5.1, 5.2 for h264`},
 		{"h264 x265", Rung{Encoder: "x265"}, want{}, `encoder "x265" is not one of x264, nvenc for h264`},
-		{"x264 turbo", Rung{Preset: "turbo"}, want{}, `x264 preset "turbo" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow`},
+		{"x264 turbo", Rung{Preset: "turbo"}, want{}, `x264 preset "turbo" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow, placebo`},
 		{"h264 nvenc profile", Rung{Encoder: "nvenc", Profile: "main", Level: "3.1"}, want{media.CodecH264, EncoderNVENC, "p4", "main", "3.1", 2, 600}, ""},
 		{"nvenc p8", Rung{Encoder: "nvenc", Preset: "p8"}, want{}, `nvenc preset "p8" is not p1 to p7`},
 		{"h265 defaults", Rung{Codec: media.CodecH265}, want{media.CodecH265, EncoderX265, "veryfast", "", "", 2, 600}, ""},

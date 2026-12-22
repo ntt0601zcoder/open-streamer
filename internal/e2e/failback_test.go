@@ -62,7 +62,7 @@ func TestFailbackToLoopingFile(t *testing.T) {
 	standby := time.Now()
 
 	// The file's rate, its TS overhead included: the media alone is less.
-	fileKbps := float64(len(clip)) * 8 / 6 / 1000
+	fileKbps := float64(len(clip)) * 8 / fixtureSpan(t, "h264_aac.ts").Seconds() / 1000
 	peak := 0
 	pollUntil(t, failbackHold+failbackGOP+failbackSlack, func() bool {
 		st := m.status(t, "loopback")

@@ -27,7 +27,7 @@ The layout follows three rules:
 | `cmd/osdev` | A development harness that serves input URLs as live streams, with no config file and no API. |
 | `cmd/osconsolesync` | Pins a release of the web console into `internal/console`, and checks the pinned copy against its lock. |
 | `cmd/osdocs` | Builds, generates and serves this documentation site. |
-| `cmd/osci` | Runs one shard of the test suite, as CI does, and merges the coverage profiles of the shards. |
+| `cmd/osci` | Runs one shard of the test suite, as CI does, merges the coverage profiles of the shards, and collects the licences of the Go modules in a release. |
 
 The [CLI reference](cli.md) lists the flags of every binary.
 

@@ -153,7 +153,7 @@ The whole config file, masked.
 
 | Status | Meaning | Headers | Body |
 |---|---|---|---|
-| 200 | The YAML text as last loaded, reloaded or written, with every stream secret masked as xxxxx (a URL's credentials, an SRT passphrase, and the URLs in comments), and sessions.token\_secret and every user's password hash masked too; a PUT that sends it back keeps the stored secrets. The paths of the host are shown as written. The ETag is a keyed tag of the stored text, which changes when the server restarts. | `ETag` | `application/yaml`: string, length at most 4194304 |
+| 200 | The YAML text as last loaded, reloaded or written, with every stream secret masked as xxxxx (a URL's credentials, an SRT passphrase, and the URLs in comments), and sessions.token\_secret, every policy's token\_secret and every user's password hash masked too; a PUT that sends it back keeps the stored secrets. The paths of the host are shown as written. The ETag is a keyed tag of the stored text, which changes when the server restarts. | `ETag` | `application/yaml`: string, length at most 4194304 |
 | 304 | If-None-Match holds the config's ETag. |  |  |
 | 400 | bad\_request: a query that holds the key secrets. |  | `application/json`: `Error` |
 | 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
@@ -177,7 +177,7 @@ Replace the whole config file.
 
 **Request body** (required)
 
-The YAML text, at most 4194304 bytes. A stream's input URL, push URL or srt\_passphrase that holds xxxxx keeps the secret the stored entry of the same name holds for it, a sessions.token\_secret that is xxxxx keeps the stored one, and a user's password that is xxxxx keeps the stored hash of the user of that name; each is refused (422) when there is none; a text without a mask is written byte for byte as sent.
+The YAML text, at most 4194304 bytes. A stream's input URL, push URL or srt\_passphrase that holds xxxxx keeps the secret the stored entry of the same name holds for it, a sessions.token\_secret that is xxxxx keeps the stored one, a policy's token\_secret that is xxxxx keeps the stored one of the policy of that code, and a user's password that is xxxxx keeps the stored hash of the user of that name; each is refused (422) when there is none; a text without a mask is written byte for byte as sent.
 
 | Content type | Schema |
 |---|---|

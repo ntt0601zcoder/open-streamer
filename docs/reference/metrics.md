@@ -230,7 +230,7 @@ An output has a series for every reason that lists it in this table, zero includ
 | `left` | `rtmp`, `rtsp` | The player closed its connection, or the connection failed outside a write. |
 | `stalled` | `srt` | The receiver stopped taking data. |
 | `gone` | `srt` | The receiver shut down, or its idle timeout ended it. |
-| `error` | `srt` | The stream has a codec that MPEG-TS cannot carry. |
+| `error` | `srt` | The session failed in another way, such as an error in writing the MPEG-TS. A track whose codec MPEG-TS cannot carry does not end it: the session leaves that track out. |
 | `shutdown` | `rtmp`, `rtsp`, `srt` | The output stopped. |
 | `revoked` | `rtmp`, `rtsp`, `srt` | The server ended the session: a kick, an expired token, a change of `play_auth`, or a playback policy that no longer admits it. |
 
@@ -278,7 +278,7 @@ These series always exist, except `openstreamer_tokens_minted_total` and `openst
 |---|---|
 | `kicked` | `DELETE /api/v1/sessions/{id}` ended it. |
 | `token_expired` | Its token expired. |
-| `auth` | The stream has `play_auth`, and the session holds no token that verifies; or the session holds a token of the stream's playback policy, and the policy's `token_secret` changed. |
+| `auth` | The stream has `play_auth`, and the session holds no token that verifies. Or `sessions.token_secret` changed, and the session holds a server token of the old one on a stream whose playback policy has `require_token`. Or the session holds a token of the policy, and the policy's `token_secret` changed. |
 | `policy` | The stream's playback policy, or the policy's rules, changed, and they no longer admit the session: its IP or its country, or `require_token` turned on while the session holds no token. Only HTTP-TS, RTMP, RTSP and SRT sessions end this way. An HLS or DASH viewer's next request is refused instead. |
 
 `openstreamer_policy_refused_total` has a series for every policy in the config and every one of its reasons, zero included:
