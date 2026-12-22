@@ -16,7 +16,7 @@ type Change uint8
 const (
 	ChangeNone    Change = iota // the documents are equal
 	ChangeOutputs               // they differ only in outputs and playback_policy: applied in place
-	ChangeLive                  // they differ in inputs, transcode.watermark, audio_language, dvr or live, maybe in outputs, and nowhere else: applied to the running pipeline
+	ChangeLive                  // they differ in inputs, transcode.watermark, transcode.audio.gain_db, audio_language, dvr or live, maybe in outputs, and nowhere else: applied to the running pipeline
 	ChangeRebuild               // they differ elsewhere: the stream is rebuilt
 )
 
@@ -26,9 +26,9 @@ const (
 // play gate reads at each request; ChangeLive when they differ in the
 // inputs (their order included), in the audio language (set and cleared
 // included), in the DVR (turned on and off included), in the live segments
-// or, when both have a
-// ladder, in its watermark (added and removed included), and maybe in
-// outputs, but nowhere else; and ChangeRebuild otherwise. Nil and empty
+// or, when both have a ladder, in its watermark (added and removed
+// included) or its audio's gain, and maybe in outputs, but nowhere else;
+// and ChangeRebuild otherwise. Nil and empty
 // slices are equal, an empty layout and video then audio are equal, and so
 // are no DVR and a DVR that sets nothing, and a live block and one that
 // writes its defaults. A unit written off equals the
@@ -58,11 +58,25 @@ func Diff(old, new Stream) Change {
 	o.Live, n.Live = nil, nil
 	if o.Transcode != nil && n.Transcode != nil {
 		o.Transcode.Watermark, n.Transcode.Watermark = nil, nil
+		o.Transcode.Audio, n.Transcode.Audio = withoutGain(o.Transcode.Audio), withoutGain(n.Transcode.Audio)
 	}
 	if reflect.DeepEqual(o, n) {
 		return ChangeLive
 	}
 	return ChangeRebuild
+}
+
+// withoutGain returns a without its gain; nil when it then sets nothing, as
+// effective has it.
+func withoutGain(a *Audio) *Audio {
+	if a == nil {
+		return nil
+	}
+	b := *a
+	if b.GainDB = 0; b == (Audio{}) {
+		return nil
+	}
+	return &b
 }
 
 // effective returns s, a copy of its own (normal's), as Diff compares it:
@@ -125,9 +139,11 @@ func (s Stream) effective() Stream {
 
 // effective returns r with every field that writes what leaving it out
 // means made empty, in this order: the codec h264, the codec's software
-// encoder, the codec's default profile, the encoder's default preset, and
-// the resize mode pad beside both sides. The defaults are internal/codecs',
-// which the transcoder reads too.
+// encoder, the codec's default profile, the encoder's default preset, the
+// default number of B-frames, and the resize mode pad beside both sides.
+// b_frames -1 is 0, and either is empty where the codec and profile have no
+// B-frames. The defaults are internal/codecs', which the transcoder reads
+// too.
 func (r Rendition) effective() Rendition {
 	c, ok := codecs.Of(r.Codec)
 	if !ok || r.Copy {
@@ -144,6 +160,13 @@ func (r Rendition) effective() Rendition {
 	}
 	if r.Preset == codecs.DefaultPreset(c, r.Encoder) {
 		r.Preset = ""
+	}
+	if r.BFrames != nil {
+		n := max(*r.BFrames, 0)
+		r.BFrames = &n
+		if def := codecs.BFrames(c, r.Profile); (def && n == codecs.DefaultBFrames) || (!def && n == 0) {
+			r.BFrames = nil
+		}
 	}
 	if m, ok := picture.ParseResize(r.ResizeMode); ok && m == picture.ResizePad && r.Width != 0 && r.Height != 0 {
 		r.ResizeMode = ""

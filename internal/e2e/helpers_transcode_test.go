@@ -1230,8 +1230,14 @@ func markRegion(img image.Image, pos picture.Position, sizePct int) (r, g, b flo
 	case picture.Center:
 		x, y = (bw-side)/2, (bh-side)/2
 	}
+	return regionAt(img, x, y, side)
+}
+
+// regionAt is the mean RGB of the middle half, in each dimension, of the
+// square of side pixels whose corner is x, y.
+func regionAt(img image.Image, x, y, side int) (r, g, b float64) {
 	q := side / 4
-	rect := image.Rect(x+q, y+q, x+side-q, y+side-q).Add(bd.Min)
+	rect := image.Rect(x+q, y+q, x+side-q, y+side-q).Add(img.Bounds().Min)
 	n := 0
 	for py := rect.Min.Y; py < rect.Max.Y; py++ {
 		for px := rect.Min.X; px < rect.Max.X; px++ {
@@ -1248,9 +1254,12 @@ func markRegion(img image.Image, pos picture.Position, sizePct int) (r, g, b flo
 // marked reports whether img's mark region at pos is within markTol of
 // magenta on every channel, and returns the region's colour for messages.
 func marked(img image.Image, pos picture.Position) (bool, [3]float64) {
-	r, g, b := markRegion(img, pos, markPct)
-	c := [3]float64{r, g, b}
-	return math.Abs(r-255) <= markTol && g <= markTol && math.Abs(b-255) <= markTol, c
+	return isMark(markRegion(img, pos, markPct))
+}
+
+// isMark is marked for a region's colour.
+func isMark(r, g, b float64) (bool, [3]float64) {
+	return math.Abs(r-255) <= markTol && g <= markTol && math.Abs(b-255) <= markTol, [3]float64{r, g, b}
 }
 
 // shotLog collects the shots of an OnShot callback.

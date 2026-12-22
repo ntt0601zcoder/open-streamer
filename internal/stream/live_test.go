@@ -43,8 +43,15 @@ const (
 // reader of the log's lines.
 func wmLog(t testing.TB, r *rig) func() []string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "watermark.log")
-	fakeChild(t, &r.env, transcodetest.EnvWatermarkLog+"="+path)
+	return childLog(t, r, transcodetest.EnvWatermarkLog)
+}
+
+// childLog makes the rig's fake child write the log that the variable env
+// names, and returns the reader of its lines.
+func childLog(t testing.TB, r *rig, env string) func() []string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "child.log")
+	fakeChild(t, &r.env, env+"="+path)
 	return func() []string {
 		b, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -59,7 +66,7 @@ func wmLog(t testing.TB, r *rig) func() []string {
 func waitLines(t testing.TB, lines func() []string, want ...string) {
 	t.Helper()
 	if !assert.Eventually(t, func() bool { return slices.Equal(lines(), want) }, waitFor, time.Millisecond) {
-		require.FailNow(t, "the child's watermark log", "%q, want %q", lines(), want)
+		require.FailNow(t, "the child's log", "%q, want %q", lines(), want)
 	}
 }
 
@@ -216,6 +223,46 @@ func TestSupervisorLiveWatermark(t *testing.T) {
 	assert.Empty(t, st.LastError)
 	assert.Same(t, v, s.View())
 	assert.Equal(t, 1, r.sc.Opens(), "a watermark edit touched the inputs")
+}
+
+// An edit of the audio gain reaches the running child, with no rebuild, no
+// respawn and no epoch change. Beside copy there is no audio to tell it of.
+func TestSupervisorLiveGain(t *testing.T) {
+	r := newRig(t)
+	lines := childLog(t, r, transcodetest.EnvGainLog)
+	withAudio := func(a *spec.Audio) spec.Stream {
+		sp := withInputs(ladderSpec("720"), urlA)
+		sp.Transcode.Audio = a
+		return sp
+	}
+	s := r.start(withAudio(&spec.Audio{GainDB: -3}))
+	waitRunning(t, s)
+	tp := tap(t, s.View().Single["cam_720"], "tap")
+	epoch := epochOf(t, tp)
+	before := s.Status()
+	want := append(make([]string, 0, 4), "configure -30")
+	for _, step := range []struct {
+		a    *spec.Audio
+		line string
+	}{{&spec.Audio{GainDB: 2.5}, "set 25"}, {nil, "set 0"}, {&spec.Audio{GainDB: 30}, "set 300"}} {
+		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(withAudio(step.a))), step.line)
+		want = append(want, step.line)
+		waitLines(t, lines, want...)
+		require.Equal(t, spec.ChangeNone, answer(t, s.Submit(withAudio(step.a))), step.line)
+	}
+	assert.Equal(t, epoch, epochOf(t, tp), "a new epoch")
+	assert.False(t, tp.closed())
+	st := s.Status()
+	assert.Equal(t, before.Generation, st.Generation)
+	assert.Zero(t, st.Rebuilds)
+	assert.Equal(t, before.Transcoder.PID, st.Transcoder.PID)
+	assert.Empty(t, st.LastError)
+
+	require.Equal(t, spec.ChangeRebuild, answer(t, s.Submit(withAudio(&spec.Audio{Copy: true, GainDB: 30}))))
+	want = append(want, "configure none")
+	waitLines(t, lines, want...)
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(withAudio(&spec.Audio{Copy: true}))))
+	waitLines(t, lines, want...)
 }
 
 // One edit of the inputs, the watermark and an output is one live edit, and

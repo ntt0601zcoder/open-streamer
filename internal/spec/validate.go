@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -158,6 +159,11 @@ func (t *Transcode) validate(whole bool) error {
 	if !ladder && t.Audio != nil && !t.Audio.Copy {
 		return errors.New("audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video")
 	}
+	if t.Audio != nil {
+		if g := t.Audio.GainDB; !validGain(g) {
+			return fmt.Errorf("audio.gain_db: %v, want -%d to %d in steps of 0.1", g, maxGainDB, maxGainDB)
+		}
+	}
 	if t.Watermark != nil {
 		if err := t.Watermark.validate(); err != nil {
 			return fmt.Errorf("watermark%w", err)
@@ -178,6 +184,15 @@ func (t *Transcode) validate(whole bool) error {
 		}
 	}
 	return nil
+}
+
+// maxGainDB bounds an audio gain, up and down.
+const maxGainDB = codecs.MaxGainTenths / 10
+
+// validGain reports whether g is a gain a document may write: -30 to 30 dB
+// in whole tenths, as near as a float64 holds one.
+func validGain(g float64) bool {
+	return g >= -maxGainDB && g <= maxGainDB && math.Abs(g*10-math.Round(g*10)) < 1e-9
 }
 
 // validate returns an error whose text starts with the field after
@@ -335,17 +350,18 @@ func (r Rendition) checkEncoder(c media.Codec) error {
 			return fmt.Errorf(".level: %s, want one of %s for %s", Quote(r.Level), strings.Join(all, ", "), name)
 		}
 	}
-	switch {
-	case r.BFrames == 0 || codecs.BFrames(c, r.Profile):
-	case !codecs.BFrames(c, ""): // the codec has none in any profile
-		return fmt.Errorf(".b_frames: %s takes no b_frames", name)
-	case r.BFrames > 0:
-		return fmt.Errorf(".b_frames: %s has no B-frames; leave b_frames 0 or write -1", r.Profile)
+	if r.BFrames == nil {
+		return nil
 	}
-	if r.BFrames < -1 || r.BFrames > codecs.MaxBFrames {
-		return fmt.Errorf(".b_frames: %d, want -1 to %d", r.BFrames, codecs.MaxBFrames)
+	switch n := *r.BFrames; {
+	case n < -1 || n > codecs.MaxBFrames:
+		return fmt.Errorf(".b_frames: %d, want -1 to %d", n, codecs.MaxBFrames)
+	case n <= 0 || codecs.BFrames(c, r.Profile): // none, or as many as asked
+		return nil
+	case codecs.BFrames(c, ""): // the codec has them, in another profile
+		name = r.Profile
 	}
-	return nil
+	return fmt.Errorf(".b_frames: %s has no B-frames; leave b_frames out or write 0", name)
 }
 
 // orList joins names as "a", "a or b" or "a, b or c".
@@ -425,6 +441,18 @@ func (w *Watermark) validate() error {
 	case "", "tl", "tr", "bl", "br", "c":
 	default:
 		return fmt.Errorf(".position: %s, want tl, tr, bl, br or c", Quote(w.Position))
+	}
+	for _, m := range []struct {
+		name string
+		pct  *float64
+	}{{"margin_x_pct", w.MarginXPct}, {"margin_y_pct", w.MarginYPct}} {
+		switch {
+		case m.pct == nil:
+		case w.Position == "c":
+			return fmt.Errorf(".%s: the centre takes no margin", m.name)
+		case !(*m.pct >= 0 && *m.pct <= 100): // NaN too
+			return fmt.Errorf(".%s: %v, want 0 to 100", m.name, *m.pct)
+		}
 	}
 	return nil
 }

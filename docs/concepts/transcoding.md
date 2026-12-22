@@ -225,6 +225,8 @@ The process swaps the picture at the next decoded frame, with no new keyframe an
 A watermark that the process cannot draw ends the process, so a stream with a watermark never goes out without it.
 [Add a watermark](../how-to/add-a-watermark.md) sets one.
 
+A change of the audio's gain, `gain_db`, reaches it in the same way, and the audio moves to the new level over one frame of sound.
+
 Any other change of the ladder or of its audio rebuilds the stream.
 
 ## Thumbnails

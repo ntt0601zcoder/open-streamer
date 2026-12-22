@@ -1001,7 +1001,7 @@ func TestNVENCHEVC(t *testing.T) {
 	ffprobe := testpeer.Require(t, "ffprobe")
 	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
 	m.createStream(t, nvencCam(t, spec.Rendition{
-		Label: "hevc", Codec: "h265", Encoder: "nvenc", Profile: "main10", BFrames: -1, Height: 240, BitrateKbps: 600,
+		Label: "hevc", Codec: "h265", Encoder: "nvenc", Profile: "main10", BFrames: new(0), Height: 240, BitrateKbps: 600,
 	}))
 	m.listed(t, "cam_hevc", 2)
 	p := probeRendition(t, ffprobe, m.live("cam_hevc")+"cmaf/master.m3u8")
