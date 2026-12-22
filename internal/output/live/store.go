@@ -12,7 +12,8 @@ import (
 // Packager.Snapshot. It is the contract between the packager and the HLS and
 // DASH builders:
 //
-//   - Segments is the window, oldest first, at most Window entries. Seq
+//   - Segments is the window, oldest first, at most Window entries, or more
+//     for a while after SetSegments has changed the target (store.hold). Seq
 //     increases by one between neighbours.
 //   - A segment that left the window is never in Segments again, but its
 //     files stay served by URL for its duration plus the longest total
@@ -58,8 +59,8 @@ import (
 // EpochInfo.Tracks share immutable backing arrays clipped to their length,
 // so appending to them never touches the packager's data.
 type Snapshot struct {
-	Target                   int64     // segment target, 90 kHz ticks
-	Window                   int       // window length in segments
+	Target                   int64     // segment target in force, 90 kHz ticks
+	Window                   int       // window length in force, in segments
 	ABR                      bool      // the packager's Options.ABR
 	EncodedKeys              bool      // the packager's Options.EncodedKeys
 	Now                      time.Time // the packager's clock when the snapshot was taken
@@ -74,6 +75,9 @@ type Snapshot struct {
 	// AudioLanguage is the packager's declared audio language when the
 	// snapshot was taken (Packager.SetAudioLanguage); "" when none.
 	AudioLanguage string
+
+	// lowered and loweredSeq are the packager's (Packager.targetDuration).
+	lowered, loweredSeq uint64
 }
 
 // audioLanguage returns the snapshot's declared audio language, or "" when
@@ -99,6 +103,13 @@ type SegmentInfo struct {
 	// video frame need not be a keyframe, so no HLS playlist listing it
 	// claims EXT-X-INDEPENDENT-SEGMENTS. It is not a discontinuity.
 	Forced bool
+	// OpenGOP marks a segment an H.264 track of which starts on a picture
+	// that is no IDR, as every segment of an open-GOP source does: its
+	// keyframes are recovery points, and the pictures presented just before
+	// one need the GOP before it. No HLS playlist listing the segment claims
+	// EXT-X-INDEPENDENT-SEGMENTS. Never set with Options.EncodedKeys, nor for
+	// another codec, whose keys no playlist trusts without EncodedKeys.
+	OpenGOP bool
 	// TS is the muxed TS segment, served as hls/{Seq}.ts; nil when muxing
 	// failed, and then the segment has no HLS-TS entry. Always nil in ABR
 	// mode, which muxes VariantTS instead.
@@ -148,6 +159,7 @@ type CMAFPart struct {
 	// that part, any segment (inclusive of this one) was discontinuous or a
 	// part of the track failed to mux. A track's first part never has it.
 	Discontinuity bool
+	OpenGOP       bool        // SegmentInfo.OpenGOP, of this track
 	Timing        fmp4.Timing // in the track's timescale (fmp4.Timescale)
 	Data          []byte
 }
@@ -225,6 +237,9 @@ func (s Snapshot) IsListed(seg SegmentInfo) bool {
 // reaches. Its init stays servable as long.
 type store struct {
 	ast        time.Time
+	keep       int64  // ticks of media that follow a held segment before it may leave the window; 0 when none is held
+	holdAll    bool   // every segment is held, until the window starts at holdSeq
+	holdSeq    uint64 // without holdAll, the segments before it are held
 	segs       []SegmentInfo
 	longest    []int64        // per segment of segs: the longest total duration, ticks, of a window that held it
 	past       []pastSegment  // segments that left the window and are still served by URL, oldest first
@@ -258,11 +273,7 @@ type retainedInit struct {
 
 // add sets the segment's GapMap from the known tracks, appends it and the
 // current state of its epoch, records the epoch tracks of its parts as
-// known, then moves segments beyond window to past, drops past segments
-// whose grace has run out at now (the packager's clock) or that boundPast
-// drops, and drops epochs
-// nothing in the window needs and retained inits nothing in the window or
-// past needs.
+// known, then trims the window at now (trim).
 func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	seg.GapMap = nil
 	for _, kt := range s.known {
@@ -299,8 +310,55 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	}
 
 	s.longest = append(s.longest, 0)
+	s.trim(window, now)
+}
 
-	if n := len(s.segs) - window; n > 0 {
+// hold keeps segments beyond the window's length after a change of the target,
+// next being the first segment opened after it and target the largest target
+// duration, in ticks, the playlists have or will have. A playlist must not
+// lose a segment while what stays lasts less than three target durations (RFC
+// 8216 §6.2.2), and a player waits about one of them between two reads: a
+// window of short segments could move past some it would never learn of. So a
+// segment stays until three target durations of media follow it (trim). That
+// holds first until the segments of before the change have left, while the
+// playlists still have the target duration of before; and then for the
+// segments listed by that time, so that every player has read the new target
+// duration before the window comes down to its length. A change made during
+// that starts it over, with the largest of the target durations. Without a
+// segment there is no playlist to keep.
+func (s *store) hold(next uint64, target int64) {
+	if len(s.segs) == 0 {
+		return
+	}
+	s.keep = max(s.keep, 3*target)
+	s.holdAll, s.holdSeq = true, next
+}
+
+// holds reports whether seg may not leave the window while less than keep
+// follows it.
+func (s *store) holds(seg SegmentInfo) bool {
+	return s.keep > 0 && (s.holdAll || seg.Seq < s.holdSeq)
+}
+
+// trim moves segments beyond window to past, but for those that hold keeps,
+// and takes hold's steps as the window moves. It then drops past segments
+// whose grace has run out at now (the packager's clock) or that boundPast
+// drops, and drops epochs nothing in the window needs and retained inits
+// nothing in the window or past needs.
+func (s *store) trim(window int, now time.Time) {
+	var left int64
+	for _, seg := range s.segs {
+		left += seg.Duration
+		if s.keep > 0 { // a segment longer than the target raises the target duration
+			s.keep = max(s.keep, 3*media.ClockRate*int64(roundSec(media.ToDuration(seg.Duration))))
+		}
+	}
+	n := 0
+	for len(s.segs)-n > window && (!s.holds(s.segs[n]) || left-s.segs[n].Duration >= s.keep) {
+		left -= s.segs[n].Duration
+		n++
+	}
+	if n > 0 {
 		for i, old := range s.segs[:n] {
 			if old.Discontinuity {
 				s.evicted++
@@ -316,12 +374,15 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 		s.segs = s.segs[:m]
 		s.longest = s.longest[:copy(s.longest, s.longest[n:])]
 	}
-	var total int64
-	for _, seg := range s.segs {
-		total += seg.Duration
-	}
 	for i := range s.longest {
-		s.longest[i] = max(s.longest[i], total)
+		s.longest[i] = max(s.longest[i], left)
+	}
+	if s.keep > 0 && s.segs[0].Seq >= s.holdSeq {
+		if s.holdAll {
+			s.holdAll, s.holdSeq = false, s.segs[len(s.segs)-1].Seq+1
+		} else {
+			s.keep = 0
+		}
 	}
 	s.past = slices.DeleteFunc(s.past, func(p pastSegment) bool { return !now.Before(p.until) })
 	s.boundPast()
@@ -369,6 +430,19 @@ func (s *store) boundPast() {
 		clear(s.past[m:])
 		s.past = s.past[:m]
 	}
+}
+
+// longestSegment returns the duration in ticks of the longest segment in the
+// window or past, 0 without one.
+func (s *store) longestSegment() int64 {
+	var d int64
+	for _, seg := range s.segs {
+		d = max(d, seg.Duration)
+	}
+	for _, p := range s.past {
+		d = max(d, p.seg.Duration)
+	}
+	return d
 }
 
 // gapNeeds reports whether seg's GapMap references the retained init r.

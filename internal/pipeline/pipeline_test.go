@@ -565,9 +565,9 @@ func TestPipelineStallTimeout(t *testing.T) {
 	for name, tc := range map[string]struct {
 		readerStall, want time.Duration
 	}{
-		"default":      {0, defaultStallTimeout},
-		"reader raise": {6 * time.Second, 6 * time.Second},
-		"reader lower": {time.Second, defaultStallTimeout},
+		"default":      {0, defaultSoleStallTimeout},
+		"reader raise": {12 * time.Second, 12 * time.Second},
+		"reader lower": {time.Second, defaultSoleStallTimeout},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ft, ev := newFakeTime(), newEvents()
@@ -942,7 +942,7 @@ func TestPipelineUnmappedOnly(t *testing.T) {
 		ft, ev := newFakeTime(), newEvents()
 		video := vFrames(25, 25, 0)
 		steps := append([]step{}, video...)
-		for _, s := range aFrames(300, media.ClockRate) { // 11.5 s of audio outside the layout
+		for _, s := range aFrames(600, media.ClockRate) { // 12.8 s of audio outside the layout
 			s.f.Track = 1
 			steps = append(steps, s)
 		}

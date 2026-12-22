@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 )
 
@@ -329,6 +331,59 @@ func TestFailoverRTSPtoRTMP(t *testing.T) {
 	t.Logf("failover %v after the kill; delivered %s; HLS read back %s; failures %v; took %v",
 		failover.Round(time.Millisecond), kindCounts(r.col.frames), kindCounts(c.Frames), r.failures(),
 		time.Since(start).Round(time.Millisecond))
+}
+
+// TestFailoverUnderCopy: the first input of a stream goes silent, and its
+// second one takes over after the stall limit of a stream with a backup. A
+// second stream copies the first and has no other input: its limit is
+// longer than the silence, so it goes on through the failover, on the
+// connection it has, with no failure and no switch of its own.
+func TestFailoverUnderCopy(t *testing.T) {
+	t.Parallel()
+	require.Greater(t, pipeline.DefaultSoleStallTimeout, pipeline.DefaultStallTimeout+gopSpan+failoverSlack)
+	m := serverWithStreams(t, "")
+	port := freeUDPPort(t)
+	hookCreate(t, m, spec.Stream{
+		Name:    "main",
+		Inputs:  []spec.Input{{URL: "udp://127.0.0.1:" + strconv.Itoa(port)}},
+		Outputs: &spec.Outputs{HLS: true},
+	})
+	waitBound(t, port)
+	stop := sendLoop(t, port, fixtureBytes(t, "h264_aac.ts"))
+	m.running(t, "main")
+	hookCreate(t, m, spec.Stream{
+		Name: "copy", Inputs: []spec.Input{{URL: "copy://main"}}, Outputs: &spec.Outputs{HLS: true},
+	})
+	m.running(t, "copy")
+	code, applied := m.put(t, spec.Stream{
+		Name:    "main",
+		Inputs:  []spec.Input{{URL: "udp://127.0.0.1:" + strconv.Itoa(port)}, {URL: fixtureSource(t)}},
+		Outputs: &spec.Outputs{HLS: true},
+	})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "live", applied)
+	require.Equal(t, 0, m.status(t, "main").ActiveInput)
+	failed, tap := openFeed(t, m, "input.failed"), m.tap(t, "copy")
+
+	silent := time.Now()
+	stop()
+	pollUntil(t, serverWait, func() bool { return m.status(t, "main").ActiveInput == 1 }, "the backup is active")
+	took := time.Since(silent)
+	assert.Equal(t, "main", failed.wait(t, 1)[0].Stream)
+	assert.GreaterOrEqual(t, took, pipeline.DefaultStallTimeout-time.Second)
+
+	// The copy goes on with the backup's frames, a new epoch of its own.
+	pollUntil(t, serverWait, func() bool {
+		ids := epochs(srvFrames(tap))
+		return len(ids) > 0 && ids[len(ids)-1] > ids[0]
+	}, "the copy goes on")
+	st := m.status(t, "copy")
+	assert.Equal(t, 0, st.ActiveInput)
+	assert.Zero(t, st.Switches)
+	assert.Empty(t, st.InputStats[0].Errors)
+	assert.Empty(t, st.LastError)
+	assert.Len(t, failed.all(t), 1, "the copy's input did not fail")
+	t.Logf("the backup took over %v after the last frame", took.Round(time.Millisecond))
 }
 
 // openWhenReady is ingest.OpenDev, retrying the first open of first until

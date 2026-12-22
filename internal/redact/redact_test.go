@@ -166,6 +166,8 @@ func TestURLTLSSchemes(t *testing.T) {
 		{"RTMPS+Insecure://h/live/secretkey", "rtmps+insecure://h/live/sexxxxx"},
 		{"rtsps://u:pw@cam/s", "rtsps://u:xxxxx@cam/s"},
 		{"rtsps+insecure://u:pw@cam/s", "rtsps+insecure://u:xxxxx@cam/s"},
+		{"https+insecure://u:pw@h/x.m3u8?token=t0k", "https+insecure://u:xxxxx@h/x.m3u8?token=xxxxx"},
+		{"HTTP+Insecure://u:pw@h/x.ts", "http+insecure://u:xxxxx@h/x.ts"},
 		{"rtmp://h/live/secretkey", "rtmp://h/live/sexxxxx"},
 		{"rtmp://u:pw@h:1935/live/secretkey?token=t0k", "rtmp://u:xxxxx@h:1935/live/sexxxxx?token=xxxxx"},
 		{"RTMP://h/live/secretkey", "rtmp://h/live/sexxxxx"},
@@ -793,13 +795,13 @@ func FuzzLiteralHidesNothing(f *testing.F) {
 func TestNetworkScheme(t *testing.T) {
 	for _, s := range []string{
 		"rtmp", "rtmps", "rtsp", "rtsps", "srt", "udp", "http", "https", "copy", "file",
-		"rtmp+insecure", "rtmps+insecure", "rtsp+insecure", "rtsps+insecure",
+		"rtmp+insecure", "rtmps+insecure", "rtsp+insecure", "rtsps+insecure", "http+insecure", "https+insecure",
 	} {
 		assert.True(t, NetworkScheme(s), s)
 		assert.True(t, NetworkScheme(strings.ToUpper(s)), s)
 	}
 	assert.True(t, NetworkScheme("Https"))
-	for _, s := range []string{"movies", "gopher", "rtmpx", "", "srt+insecure", "http+insecure", "rtmp+insecure+insecure"} {
+	for _, s := range []string{"movies", "gopher", "rtmpx", "", "srt+insecure", "rtmp+insecure+insecure"} {
 		assert.False(t, NetworkScheme(s), s)
 	}
 }
@@ -814,6 +816,7 @@ var noAuthorityRows = []struct{ in, want string }{
 	{"srt:h?" + kPass + "=" + vSecret, "srt:xxxxx"},
 	{"rtmps+insecure:/h/app/" + vStreamKey, "rtmps+insecure:xxxxx"},
 	{"http:/u:" + vPW + "@h/x?a=http://b", "http:xxxxx"},
+	{"https+insecure:/u:" + vPW + "@h/x", "https+insecure:xxxxx"},
 	{"file:/srv/" + vSecret + ".ts", "file:xxxxx"},
 	// An empty authority with the userinfo in the path (residual round,
 	// N1).

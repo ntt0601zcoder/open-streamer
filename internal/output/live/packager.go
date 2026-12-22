@@ -5,6 +5,8 @@
 // per video track, see Options.ABR) and once per track as CMAF, and keeps
 // the last Window segments. Handler serves the segment and init files; the
 // playlists and the MPD are built from a Snapshot of the window on request.
+// SetSegments changes the target and the window while the packager runs: no
+// segment is lost and no epoch starts.
 //
 // # Epoch walls
 //
@@ -104,8 +106,9 @@ type Options struct {
 	// EncodedKeys declares that every video key of the hub starts a closed
 	// GOP, as an encoded rung's keys do: the playlists then carry
 	// EXT-X-INDEPENDENT-SEGMENTS for any video codec. Without it only H.264
-	// counts, whose keys are IDRs even in a source; an H.265 source may key
-	// on CRA pictures. A Forced segment still removes it.
+	// counts, and only while every listed segment starts on an IDR
+	// (SegmentInfo.OpenGOP); an H.265 source may key on CRA pictures. A
+	// Forced segment still removes it.
 	EncodedKeys bool
 }
 
@@ -156,8 +159,6 @@ func (e *epochState) publish() EpochInfo {
 // other; Snapshot and the HTTP handler may run concurrently with them.
 type Packager struct {
 	h        *hub.Hub
-	target   int64
-	window   int
 	abr      bool
 	noTS     bool
 	encoded  bool // Options.EncodedKeys
@@ -171,6 +172,8 @@ type Packager struct {
 	lang atomic.Pointer[string]
 	// sink is the current sink (SetSink); nil means none.
 	sink atomic.Pointer[sinkBox]
+	// span is LongestSegment's answer, in ticks.
+	span atomic.Int64
 
 	// Writer state, guarded by work.
 	work    sync.Mutex
@@ -192,22 +195,35 @@ type Packager struct {
 	warned   map[int]RungStats // rungs at the last warning
 	warnedAt time.Time
 
-	// TARGETDURATION per playlist; it never shrinks. Guarded by tdMu.
+	// TARGETDURATION per playlist; it shrinks only after SetSegments has
+	// lowered the target (targetDuration). Guarded by tdMu.
 	tdMu sync.Mutex
-	td   map[string]int
+	td   map[string]stickyTarget
 
 	// Shared state. The writer changes it only while holding both work and
 	// mu, so it may read it holding work alone.
 	mu sync.Mutex
 	st store
+	// target and window are the settings in force. lowered counts the
+	// times SetSegments lowered the target, and loweredSeq is the first
+	// segment opened after the last one.
+	target     int64
+	window     int
+	lowered    uint64
+	loweredSeq uint64
+}
+
+// stickyTarget is the TARGETDURATION a playlist was last given, and the
+// Packager.lowered it was given under.
+type stickyTarget struct {
+	td      int
+	lowered uint64
 }
 
 // NewPackager returns a packager reading epoch anchors from h.
 func NewPackager(h *hub.Hub, opt Options) *Packager {
 	p := &Packager{
 		h:       h,
-		target:  opt.Target,
-		window:  opt.Window,
 		abr:     opt.ABR,
 		noTS:    opt.NoTS,
 		encoded: opt.EncodedKeys,
@@ -222,12 +238,8 @@ func NewPackager(h *hub.Hub, opt Options) *Packager {
 	if p.log == nil {
 		p.log = slog.New(slog.DiscardHandler)
 	}
-	if p.target <= 0 {
-		p.target = defaultTarget
-	}
-	if p.window <= 0 {
-		p.window = defaultWindow
-	}
+	p.target, p.window = segments(opt.Target, opt.Window)
+	p.span.Store(p.target)
 	if p.now == nil {
 		p.now = time.Now
 	}
@@ -236,6 +248,65 @@ func NewPackager(h *hub.Hub, opt Options) *Packager {
 	p.SetSink(opt.Sink)
 	return p
 }
+
+// segments returns Options.Target and Options.Window with their defaults
+// filled in.
+func segments(target int64, window int) (int64, int) {
+	if target <= 0 {
+		target = defaultTarget
+	}
+	if window <= 0 {
+		window = defaultWindow
+	}
+	return target, window
+}
+
+// SetSegments replaces Options.Target, Options.Window and
+// Options.MaxDuration, 0 meaning what it means there. The open segment ends
+// by the new target (segment.Segmenter.SetTarget), and a shorter window
+// drops the oldest segments at once, which stay served by URL as any segment
+// that leaves the window does. After a change of the target the window comes
+// down in steps instead, so that no player that reads the playlists by the
+// target duration of before misses a segment (store.hold). The numbering goes
+// on and no discontinuity is made. After a lower target the HLS playlists
+// keep their EXT-X-TARGETDURATION until they list no segment opened before
+// the call. It is safe to call concurrently with every other method.
+func (p *Packager) SetSegments(target int64, window int, maxDuration int64) {
+	target, window = segments(target, window)
+	p.work.Lock()
+	defer p.work.Unlock()
+	next := p.seg.SetTarget(target, maxDuration)
+	now, advertised := p.now(), p.advertised()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if target < p.target {
+		p.lowered++
+		p.loweredSeq = next
+	}
+	if target != p.target {
+		p.st.hold(next, max(advertised, p.target, target))
+	}
+	p.target, p.window = target, window
+	p.st.trim(window, now)
+	p.span.Store(max(p.target, p.st.longestSegment()))
+}
+
+// advertised returns the largest EXT-X-TARGETDURATION in force of a playlist,
+// in ticks, 0 when none was read yet.
+func (p *Packager) advertised() int64 {
+	p.tdMu.Lock()
+	defer p.tdMu.Unlock()
+	td := 0
+	for _, last := range p.td {
+		td = max(td, last.td)
+	}
+	return int64(td) * media.ClockRate
+}
+
+// LongestSegment returns the length of the longest segment that is served,
+// at least the target: what a player that keeps up may take to read one, and
+// about the longest it waits before it asks for a playlist again.
+func (p *Packager) LongestSegment() time.Duration { return media.ToDuration(p.span.Load()) }
 
 // SetSink replaces the packager's sink; nil removes it. The next segment
 // packaged after the call returns goes to the new sink; it does not wait for
@@ -251,7 +322,11 @@ func (p *Packager) SetSink(s Sink) {
 }
 
 // Target returns the segment target in 90 kHz ticks.
-func (p *Packager) Target() int64 { return p.target }
+func (p *Packager) Target() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.target
+}
 
 // ABR reports whether the packager is an ABR presentation (Options.ABR).
 func (p *Packager) ABR() bool { return p.abr }
@@ -414,8 +489,10 @@ func (p *Packager) Snapshot() Snapshot {
 	now := p.now()
 	p.mu.Lock()
 	s := p.st.snapshot()
+	s.Target, s.Window = p.target, p.window
+	s.lowered, s.loweredSeq = p.lowered, p.loweredSeq
 	p.mu.Unlock()
-	s.Target, s.Window, s.Now, s.ABR, s.EncodedKeys = p.target, p.window, now, p.abr, p.encoded
+	s.Now, s.ABR, s.EncodedKeys = now, p.abr, p.encoded
 	if lang := p.lang.Load(); lang != nil {
 		s.AudioLanguage = *lang
 	}
@@ -455,6 +532,7 @@ func (p *Packager) pack(s segment.Segment) {
 		}
 	}
 	for _, track := range splitTracks(s.Frames) {
+		info.OpenGOP = info.OpenGOP || p.startsOpen(track)
 		if part, ok := p.muxCMAF(ep, track, s.Discontinuity); ok {
 			info.Parts = append(info.Parts, part)
 		}
@@ -469,6 +547,7 @@ func (p *Packager) pack(s segment.Segment) {
 	p.mu.Lock()
 	p.st.ast = p.ast
 	p.st.add(info, published, p.window, now)
+	p.span.Store(max(p.target, p.st.longestSegment()))
 	p.mu.Unlock()
 	// info is the segment as stored but for GapMap, which add sets on its
 	// own copy and the sink has no use for.
@@ -706,6 +785,31 @@ type trackFrames struct {
 	frames []media.Frame
 }
 
+// config returns the track's first config in the segment; nil without one.
+func (tf trackFrames) config() *media.TrackConfig {
+	for _, f := range tf.frames {
+		if f.Config != nil {
+			return f.Config
+		}
+	}
+	return nil
+}
+
+// startsOpen reports whether a track's part of a segment is H.264 of a
+// source and starts on a picture that is no IDR (SegmentInfo.OpenGOP).
+func (p *Packager) startsOpen(tf trackFrames) bool {
+	if cfg := tf.config(); p.encoded || cfg == nil || cfg.Codec != media.CodecH264 {
+		return false
+	}
+	return !slices.ContainsFunc(tf.frames[0].Data, func(nal []byte) bool {
+		return len(nal) > 0 && nal[0]&0x1f == nalIDR
+	})
+}
+
+// nalIDR is the type of an H.264 NAL unit that holds a slice of an IDR
+// picture.
+const nalIDR = 5
+
 // splitTracks groups a segment's frames by track, ascending track.
 func splitTracks(frames []media.Frame) []trackFrames {
 	var out []trackFrames
@@ -729,13 +833,7 @@ func splitTracks(frames []media.Frame) []trackFrames {
 // numbering alone and marks the track discontinuous, since its timeline now
 // has a gap. A track's first part is never discontinuous. Called with work held.
 func (p *Packager) muxCMAF(ep *epochState, tf trackFrames, disc bool) (CMAFPart, bool) {
-	var cfg *media.TrackConfig
-	for _, f := range tf.frames {
-		if f.Config != nil {
-			cfg = f.Config
-			break
-		}
-	}
+	cfg := tf.config()
 	n, had := p.nextN[tf.track]
 	fail := func() (CMAFPart, bool) {
 		p.errors.Add(1)
@@ -770,6 +868,7 @@ func (p *Packager) muxCMAF(ep *epochState, tf trackFrames, disc bool) (CMAFPart,
 		Track:         tf.track,
 		N:             n,
 		Discontinuity: had && (disc || p.pending[tf.track]),
+		OpenGOP:       p.startsOpen(tf),
 		Timing:        tm,
 		Data:          data,
 	}

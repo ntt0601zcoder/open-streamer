@@ -18,7 +18,8 @@ const (
 	typeM4S  = "video/iso.segment"
 
 	// defaultWriteTimeout bounds writing one response, so a client that
-	// stops reading cannot hold a handler and its body forever.
+	// stops reading cannot hold a handler and its body forever. WriteTimeout
+	// raises it for long segments.
 	defaultWriteTimeout = 10 * time.Second
 )
 
@@ -64,7 +65,7 @@ func newHandler(lookup func(stream string) (*Packager, bool), routes []playlistR
 				return
 			}
 			if body, ctype, ok := p.file(dir, name); ok {
-				writeBody(w, r, ctype, body, timeout)
+				writeBody(w, r, ctype, body, WriteTimeout(timeout, p.LongestSegment()))
 				return
 			}
 			for _, rt := range routes {
@@ -95,6 +96,19 @@ func newHandler(lookup func(stream string) (*Packager, bool), routes []playlistR
 		h.Set("Access-Control-Expose-Headers", "Content-Length, Content-Range")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// WriteTimeout returns the write deadline of a file of a stream whose longest
+// segment lasts segment, where base is the deadline of segments of up to 5 s:
+// a viewer whose link is just fast enough takes a segment's length to read
+// it, so a longer segment gets as many times more. The DVR's handler uses it
+// too.
+func WriteTimeout(base, segment time.Duration) time.Duration {
+	const covered = 5 * time.Second
+	if segment <= covered {
+		return base
+	}
+	return time.Duration(float64(base) * segment.Seconds() / covered.Seconds())
 }
 
 // writeBody answers with body, honouring HEAD and Range requests, under a

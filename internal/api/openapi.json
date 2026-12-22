@@ -617,7 +617,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
+        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus the stall limit of an input with a backup (5 s) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -741,7 +741,7 @@
             "basicAuth": []
           }
         ],
-        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
+        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, live, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -2952,7 +2952,7 @@
           },
           "template": {
             "type": "string",
-            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback_policy) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
+            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, live, outputs, playback_policy) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
           },
           "inputs": {
@@ -3002,6 +3002,14 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
+          "live": {
+            "description": "The length of the segments of HLS and DASH, and how many the playlists list; absent, or {}, segments of 2 s and 6 of them. An edit of it alone is applied live.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Live"
               }
             ]
           },
@@ -3119,6 +3127,14 @@
               }
             ]
           },
+          "live": {
+            "description": "As a stream's.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Live"
+              }
+            ]
+          },
           "outputs": {
             "description": "As a stream's, protection included; a template with prefixes cannot push.",
             "allOf": [
@@ -3143,13 +3159,13 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The ingest URL. A file is read through a VOD mount, as <vod_name>://<path in the VOD> (a mount of the config's vod section, the path in it taken literally); a bare path and a file:// URL are refused. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
+            "description": "The ingest URL. A file is read through a VOD mount, as <vod_name>://<path in the VOD> (a mount of the config's vod section, the path in it taken literally); a bare path and a file:// URL are refused. rtmps+insecure, rtsps+insecure and https+insecure read as rtmps, rtsps and https do, without checking the peer's certificate. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
             "minLength": 1,
             "maxLength": 2048
           },
           "program": {
             "type": "integer",
-            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https and a .ts VOD file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
+            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https, https+insecure and a .ts VOD file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
             "minimum": 0,
             "maximum": 65535
           },
@@ -3166,7 +3182,7 @@
           },
           "headers": {
             "type": "object",
-            "description": "HTTP request headers, by name, for http and https inputs only. They are sent on every request of the input whose host and port are the URL's (an http URL on port 80 also sends them to https on port 443), and never to another host or port, by redirect or by playlist. A name is an RFC 9110 token of at most 64 bytes; framing and hop-by-hop headers, Range, Accept-Encoding and every If- header are refused, and names equal but for case are a repeat. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, without a space or tab at either end. Every value is write-only: a response shows xxxxx in its place, the names in the clear, and the mask written back keeps the stored value of the stored input with the same URL under the same name (case ignored); a mask that stands for no stored value is refused.",
+            "description": "HTTP request headers, by name, for http, https and https+insecure inputs only. They are sent on every request of the input whose host and port are the URL's (an http URL on port 80 also sends them to https on port 443), and never to another host or port, by redirect or by playlist. A name is an RFC 9110 token of at most 64 bytes; framing and hop-by-hop headers, Range, Accept-Encoding and every If- header are refused, and names equal but for case are a repeat. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, without a space or tab at either end. Every value is write-only: a response shows xxxxx in its place, the names in the clear, and the mask written back keeps the stored value of the stored input with the same URL under the same name (case ignored); a mask that stands for no stored value is refused.",
             "maxProperties": 16,
             "additionalProperties": {
               "type": "string",
@@ -3311,7 +3327,7 @@
           },
           "b_frames": {
             "type": "integer",
-            "description": "The number of consecutive B-frames, at most 3; 0 means the encoder's default (2; none for baseline and AV1), -1 means none. av1 takes only 0, baseline 0 or -1.",
+            "description": "The number of consecutive B-frames, at most 3; absent means the default (2; none for baseline and AV1), and 0 means none, as -1 does. av1 and baseline take only 0 and -1.",
             "minimum": -1,
             "maximum": 3
           },
@@ -3366,6 +3382,12 @@
           "channels": {
             "type": "integer",
             "description": "The channel count; 0 means the source's."
+          },
+          "gain_db": {
+            "type": "number",
+            "description": "The gain on the audio before it is encoded, in dB, in steps of 0.1; 0, the default, changes nothing. A sample it takes past full scale stays at full scale. It does nothing beside copy. A change is applied live.",
+            "minimum": -30,
+            "maximum": 30
           }
         }
       },
@@ -3405,6 +3427,18 @@
           "time_zone": {
             "type": "string",
             "description": "An IANA time zone for a clock in the text; empty means none."
+          },
+          "margin_x_pct": {
+            "type": "number",
+            "description": "The distance from the left or right side of the corner, in percent of the picture's width; absent means 2 % of the picture's height. A mark that this leaves no room for stops at the opposite side. Refused with position c.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "margin_y_pct": {
+            "type": "number",
+            "description": "The distance from the top or bottom of the corner, in percent of the picture's height; absent means 2 % of the picture's height. A mark that this leaves no room for stops at the opposite side. Refused with position c.",
+            "minimum": 0,
+            "maximum": 100
           },
           "font": {
             "type": "string",
@@ -3446,6 +3480,44 @@
             "description": "The cap on the recording's size in MB: 0 for no cap, or 100 to 104857600 (100 TiB). Needs a retention_hours above 0.",
             "minimum": 0,
             "maximum": 104857600
+          },
+          "renditions": {
+            "description": "Which renditions of the stream's ladder are recorded: all (the default), first (the first of transcode.renditions) or a list of labels, each one a label of the resolved transcode.renditions. The audio is always recorded. Without a ladder it does nothing. Needs a retention_hours above 0.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "first"
+                ]
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "Live": {
+        "type": "object",
+        "description": "The segments of a stream's HLS (MPEG-TS and fMP4) and DASH outputs, its renditions included. segment_sec times window_segments, the defaults counted, is at most 300 seconds: the segments are kept in memory.",
+        "properties": {
+          "segment_sec": {
+            "type": "integer",
+            "description": "The least length of a segment in seconds, 1 to 10: it ends at the next keyframe. 0 means the default, 2.",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "window_segments": {
+            "type": "integer",
+            "description": "How many segments a playlist or a manifest lists, 3 to 60. 0 means the default, 6.",
+            "minimum": 0,
+            "maximum": 60
           }
         }
       },
@@ -4017,7 +4089,7 @@
           },
           "applied": {
             "type": "string",
-            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio language or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
+            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio gain, the audio language, the live segments or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
             "enum": [
               "created",
               "started",

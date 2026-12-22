@@ -34,10 +34,6 @@ import (
 // one per rendition and its own.
 const packQueue = 1024
 
-// packTarget is every packager's segment target, 2 s in 90 kHz ticks: a
-// recording's session is known before its packager starts.
-const packTarget = 180000
-
 // errEnded is the failure of a part that returned without an error while
 // its generation was live.
 var errEnded = errors.New("ended")
@@ -54,8 +50,6 @@ type packSpec struct {
 	// encodedKeys: every video key of the hub is an encoder's, so it starts
 	// a closed GOP (live.Options.EncodedKeys).
 	encodedKeys bool
-	// maxDur is live.Options.MaxDuration, in ticks; 0 is its default.
-	maxDur int64
 }
 
 // ladderPacks returns the packagers of a ladder: the ABR one of the
@@ -64,16 +58,15 @@ type packSpec struct {
 // rung is AV1 (D7); a copy rung, whose codec only the source knows, counts
 // as carried.
 func ladderPacks(sp spec.Stream, pres *hub.Hub, hubs []*hub.Hub) []packSpec {
-	maxDur := maxDurationOf(sp)
 	// The presentation is without TS until a rung is carried, and has only
 	// encoders' keys until a rung copies.
-	abr := packSpec{name: sp.Name, hub: pres, abr: true, queue: packQueue * (len(hubs) + 1), noTS: true, encodedKeys: true, maxDur: maxDur}
+	abr := packSpec{name: sp.Name, hub: pres, abr: true, queue: packQueue * (len(hubs) + 1), noTS: true, encodedKeys: true}
 	packs := append(make([]packSpec, 0, len(hubs)+1), abr)
 	for i, r := range sp.Ladder() {
 		c, _ := codecs.Of(r.Codec) // ladderOf has refused an unknown one
 		ps := packSpec{
 			name: sp.Name + "_" + r.Label, hub: hubs[i], queue: packQueue,
-			noTS: !r.Copy && !ts.Carries(c), encodedKeys: !r.Copy, maxDur: maxDur,
+			noTS: !r.Copy && !ts.Carries(c), encodedKeys: !r.Copy,
 		}
 		packs[0].noTS = packs[0].noTS && ps.noTS
 		packs[0].encodedKeys = packs[0].encodedKeys && ps.encodedKeys
@@ -82,17 +75,24 @@ func ladderPacks(sp spec.Stream, pres *hub.Hub, hubs []*hub.Hub) []packSpec {
 	return packs
 }
 
-// maxDurationOf is how long a packager of sp's ladder waits for a keyframe
-// before it cuts a segment without one. A keyframe interval of n seconds
-// puts a key on the first frame at or past n s, so at 29.97 fps one of 10 s
-// comes after the default of 5 × packTarget: the wait is then the interval
-// and 1 s (D3). 0, the packager's default, without an interval.
-func maxDurationOf(sp spec.Stream) int64 {
-	sec := sp.VideoOf().KeyframeIntervalSec
-	if sec == 0 {
-		return 0
+// segmentsOf returns what sp's live block asks of every packager
+// (live.Options): the target and the wait for a keyframe in ticks, and the
+// window. A recording's session is known by them before its packager starts.
+//
+// The wait is how long a segment may last before it is cut without a
+// keyframe: 10 s, so that any source with a keyframe every 10 s is cut at
+// one, and twice the target, since such a source's segment then ends less
+// than one keyframe interval past the target. A keyframe interval of n
+// seconds puts a key on the first frame at or past n s, so at 29.97 fps one
+// of 10 s comes after 10 s: the wait is then at least the interval and 1 s
+// (D3).
+func segmentsOf(sp spec.Stream) (target int64, window int, wait int64) {
+	l := sp.LiveOf()
+	sec := max(10, 2*l.SegmentSec)
+	if n := sp.VideoOf().KeyframeIntervalSec; n > 0 {
+		sec = max(sec, n+1)
 	}
-	return max(5*packTarget, int64(sec+1)*media.ClockRate)
+	return int64(l.SegmentSec) * media.ClockRate, l.WindowSegments, int64(sec) * media.ClockRate
 }
 
 // packRun is a running packager.
@@ -629,8 +629,8 @@ func (s *Supervisor) publish(g *generation, o spec.Outputs) {
 // startPackagers starts every packager of g, each subscribed under
 // "packager <served name>". One that starts on a hub that is already live,
 // which is HLS and DASH turned on in the middle of a stream, joins it. Each
-// starts with the audio language of the spec in force (R-L5): s.spec is
-// read unlocked, as build does, since the Run goroutine is its only writer.
+// starts with the live block and the audio language of the spec in force
+// (R-L5): s.spec is read unlocked, as build does, since the Run goroutine is its only writer.
 // The packager of the stream's name starts with g's sink, if any, so that
 // its first segment is recorded (R-DV3); the others never have one.
 func (s *Supervisor) startPackagers(g *generation) {
@@ -653,8 +653,9 @@ func (s *Supervisor) startPackagers(g *generation) {
 // packOptions returns the options of g's packager of ps, as startPackagers
 // starts it now.
 func (s *Supervisor) packOptions(g *generation, ps packSpec) live.Options {
+	target, window, wait := segmentsOf(s.spec)
 	opt := live.Options{
-		Target: packTarget, MaxDuration: ps.maxDur, Join: ps.hub.Live(), AudioLanguage: s.spec.Language(),
+		Target: target, Window: window, MaxDuration: wait, Join: ps.hub.Live(), AudioLanguage: s.spec.Language(),
 		NoTS: ps.noTS, EncodedKeys: ps.encodedKeys,
 	}
 	if ps.abr {
@@ -738,7 +739,8 @@ func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
 
 // beginFeed begins a session of sp's recording for g: on the packager of
 // the stream's name, whose target, ABR and EncodedKeys it takes (from
-// packSpecs when it does not run yet). It hands the feed to no packager. A recording that
+// packSpecs when it does not run yet), with the ladder's labels and the
+// renditions sp records. It hands the feed to no packager. A recording that
 // cannot begin is the last error, prefixed prefixDVR, and beginFeed is
 // false; it is tried again at the next generation.
 func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
@@ -754,10 +756,13 @@ func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
 		return false
 	}
 	ps := g.packSpecs[0] // the stream's name's
-	sess := dvr.Session{Target: packTarget, ABR: ps.abr, EncodedKeys: ps.encodedKeys}
+	target, _, _ := segmentsOf(sp)
+	sess := dvr.Session{Target: target, ABR: ps.abr, EncodedKeys: ps.encodedKeys}
 	if r := g.packs[s.name]; r != nil {
 		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR(), EncodedKeys: r.p.EncodedKeys()}
 	}
+	// The presentation's video track i is rendition i (transcode.PresentationTrack).
+	sess.Labels, sess.Renditions = g.labels, sp.RecordedRenditions()
 	g.feed = rec.Begin(sess, limitsOf(sp))
 	g.sink = g.feed
 	if s.sinkOf != nil {

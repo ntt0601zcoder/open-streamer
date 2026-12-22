@@ -72,7 +72,7 @@ One rule covers every output:
 - A form of an output that cannot carry a rendition leaves that rendition out. The `hls` output has one switch for two forms, and its MPEG-TS form cannot carry AV1. So `/live/<name>/hls/index.m3u8` lists only the renditions it carries, and under the name of an AV1 rendition, `/live/<name>_<label>/hls/` answers 404. `/live/<name>/cmaf/master.m3u8` lists every rendition. A presentation in which no rendition can go out over MPEG-TS answers 404 under `hls/`.
 - A codec that shows only while the stream runs, as with an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. Each output then leaves out a track it cannot carry, and each session of `httpts`, `srt` or `rtsp` logs one warning that names the output, the stream and the codec.
 
-The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded carry it only for H.264.
+The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded, or that has a `copy` rendition, carry it only for H.264, and only while every segment they list starts with an IDR picture. A source with open groups of pictures starts most segments on a recovery point instead. The first pictures of such a segment need the segment before it, so the playlists do not carry the tag.
 [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs) explains the rule, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) gives the address for each player.
 
 ## Outputs over HTTP
@@ -90,7 +90,9 @@ HLS, in two forms. One switch turns both on.
 | `/live/<stream>/hls/index.m3u8` | HLS with MPEG-TS segments. |
 | `/live/<stream>/cmaf/master.m3u8` | HLS with fragmented MP4 segments, which the `dash` output shares. |
 
-- A segment aims at 2 seconds, and a playlist lists the last 6 segments.
+- A segment ends at the first keyframe at least [`live.segment_sec`](config.md#streams.live.segment_sec) after its start, 2 seconds by default. A playlist lists the last [`live.window_segments`](config.md#streams.live.window_segments), 6 by default, and more for a while after an edit of `segment_sec`, so that no player misses a segment.
+- `EXT-X-TARGETDURATION` is `segment_sec`, or the longest segment listed when that is longer. It falls again only after an edit to shorter segments, once the playlist lists none from before it.
+- A segment that left the playlist stays served for its own length and that of the longest playlist that listed it, so a slow player can finish it.
 - A playlist answers 404 until it has a first segment to list.
 - Under the name of a stream with a ladder, `/live/<stream>/hls/index.m3u8` is a multivariant playlist over the renditions. Under any other name it is a media playlist.
 - A playlist names its segments by addresses relative to its own. A player needs only the address of the playlist.
@@ -99,7 +101,10 @@ HLS, in two forms. One switch turns both on.
 
 DASH, at `/live/<stream>/cmaf/index.mpd`. Its segments are the fragmented MP4 segments that the `hls` output also lists.
 The manifest answers 404 until it has a first segment to list.
-It asks a player to stay three segments behind the live edge, and says that six stay available. Both count segments of the longest one it lists, and of 2 seconds at least. The delay is at most what its last six listed segments last together, but never under 6 seconds, even when the manifest lists less.
+It asks a player to stay three segments behind the live edge, and says that `live.window_segments` stay available. Both count segments of the longest one it lists, and of `live.segment_sec` at least. The delay is at most what its last six listed segments last together, but never under three times `live.segment_sec`, even when the manifest lists less.
+It asks a player to read it again every `live.segment_sec`.
+
+[Set the segment length and the window](../how-to/set-the-segment-length.md) shows what the two keys do to the delay, the stability and the memory.
 
 ### `httpts`
 
@@ -188,6 +193,8 @@ A stream with `dvr.retention_hours`, on a server with `dvr.dir`, also plays its 
 |---|---|
 | `/dvr/<stream>/index.m3u8` | The recording over HLS. It needs the `hls` output. |
 | `/dvr/<stream>/index.mpd` | The recording over DASH. It needs the `dash` output. |
+
+Both offer the renditions that the stream recorded, which [`dvr.renditions`](config.md#streams.dvr.renditions) chooses, and the audio.
 
 Without a query, each plays the last 30 minutes up to now. The query moves that window, in whole seconds:
 

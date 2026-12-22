@@ -171,6 +171,10 @@ func editOutputs(t *testing.T, row editRow) {
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "outputs", applied)
 	second := r.start.Add(2 * apiEdit)
+	sinkFrames := func() float64 {
+		return m.metric(t, "openstreamer_stream_input_frames_total", "stream", "sink", "input", "0")
+	}
+	var quiet float64 // sink's frames once cam pushes no more
 	switch {
 	case session:
 		// The row's own reader ends, and a new session is refused until
@@ -181,7 +185,13 @@ func editOutputs(t *testing.T, row editRow) {
 		m.refused(t, row.outs[0], "cam")
 	case row.name == "push":
 		assert.Empty(t, m.status(t, "cam").Pushes, "no push")
-		pollUntil(t, 5*time.Second, func() bool { return m.status(t, "sink").ActiveInput < 0 }, "sink's input goes quiet within 5 s")
+		// sink has one input, so the pipeline waits longer than this row
+		// before it calls the input failed: the frames say it is quiet.
+		pollUntil(t, apiEdit, func() bool {
+			quiet = sinkFrames()
+			time.Sleep(500 * time.Millisecond)
+			return sinkFrames() == quiet
+		}, "sink's input goes quiet within 5 s")
 	default:
 		// HLS is hls/* and cmaf/*.m3u8, DASH is cmaf/*.mpd: an output that
 		// is off answers 404 at once, the other one still plays.
@@ -215,7 +225,7 @@ func editOutputs(t *testing.T, row editRow) {
 	case row.name == "push":
 		pollUntil(t, serverWait, func() bool {
 			p := m.status(t, "cam").Pushes
-			return len(p) == 1 && p[0].State == "publishing" && m.status(t, "sink").ActiveInput == 0
+			return len(p) == 1 && p[0].State == "publishing" && m.status(t, "sink").ActiveInput == 0 && sinkFrames() > quiet
 		}, "the new pusher publishes and sink's input is back")
 	default:
 		m.listed(t, "cam", 2)

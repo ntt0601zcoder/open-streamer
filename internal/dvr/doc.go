@@ -27,6 +27,18 @@
 // every span lies in .dat. A record that breaks any of these is torn too,
 // so an index that loads is one the later tasks can trust.
 //
+// An optional field needs no version: a reader ignores what it does not
+// know, and reads what is absent as its zero value. Those added since
+// v2.0.0 are "idr" and "name" of a k record, the label of the ladder's
+// rendition, "target" of an s record, and "open" of a part.
+//
+// # Periods and renditions
+//
+// A period is one hub epoch of one session, recorded with one choice of
+// the ladder's renditions (Session.Renditions). Feed.SetRenditions changes
+// the choice at the next segment, which starts a new period: seq, the wall
+// and the numbers of the parts run on.
+//
 // # Crash safety (R-DV8)
 //
 // Writes are appends: the part bytes to .dat, then the record to .idx. A

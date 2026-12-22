@@ -494,7 +494,7 @@ func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
 		Binary: env.Transcoder, Args: env.TranscoderArgs, Env: env.TranscoderEnv,
 		Audio: transcode.Audio{
 			Copy: a.Copy, BitrateKbps: a.BitrateKbps,
-			SampleRate: a.SampleRate, Channels: a.Channels,
+			SampleRate: a.SampleRate, Channels: a.Channels, GainTenths: a.GainTenths(),
 		},
 		Presentation:     true,
 		Deinterlace:      v.Deinterlace,
@@ -516,7 +516,7 @@ func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
 			Video: transcode.Video{
 				Copy: r.Copy, Codec: codec, Width: r.Width, Height: r.Height, Resize: r.ResizeMode,
 				FPSNum: num, FPSDen: den, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
-				BFrames: r.BFrames, Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
+				BFrames: bframesOf(r), Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
 				Profile: r.Profile, Level: r.Level,
 			},
 		})
@@ -534,6 +534,19 @@ func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
 		opt.Thumbnail = &th
 	}
 	return opt, nil
+}
+
+// bframesOf returns the B-frames of a rendition as the transcoder takes
+// them: 0 for the default, which the document leaves out, and -1 for none,
+// which it writes as 0 or -1.
+func bframesOf(r spec.Rendition) int {
+	switch {
+	case r.BFrames == nil:
+		return 0
+	case *r.BFrames <= 0:
+		return -1
+	}
+	return *r.BFrames
 }
 
 // thumbnailOf returns the thumbnail setting of a spec that has one.
