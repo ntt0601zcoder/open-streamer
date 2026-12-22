@@ -546,3 +546,36 @@ func lastProgressTime(out string) time.Duration {
 	}
 	return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(sec*float64(time.Second))
 }
+
+// A play refused with ErrTooManyPlayers, alone or wrapped, is told so; a
+// publish refused with it reads as any refused publish.
+func TestServerPlayTooMany(t *testing.T) {
+	for _, reason := range []error{rtmp.ErrTooManyPlayers, fmt.Errorf("registry: %w", rtmp.ErrTooManyPlayers)} {
+		base, res := listen(t, rtmp.Config{}, func(rtmp.Request) error { return reason })
+		r := awaitPlay(t, startPlay(context.Background(), base+"/live/secretname", rtmp.Config{}), 5*time.Second)
+		var st *rtmp.StatusError
+		if !errors.As(r.err, &st) {
+			t.Fatalf("%v: Play: %v, want a StatusError", reason, r.err)
+		}
+		if st.Code != "NetStream.Play.Failed" || st.Description != "too many players" {
+			t.Fatalf("%v: rejection %q %q", reason, st.Code, st.Description)
+		}
+		if a := await(t, res, 2*time.Second); a.sc != nil || !errors.Is(a.err, rtmp.ErrTooManyPlayers) {
+			t.Fatalf("Accept: %v, want ErrTooManyPlayers", a.err)
+		}
+	}
+
+	c := startRaw(t, context.Background(), rtmp.Config{}, func(rtmp.Request) error { return rtmp.ErrTooManyPlayers }, true)
+	c.command(t, 0, "connect", 1, rtmp.Object{{Key: "app", Value: "live"}})
+	c.command(t, 0, "createStream", 2, nil)
+	c.command(t, 1, "publish", 7, nil, "secretname", "live")
+	cmds := c.closed(t)
+	want := []any{"onStatus", 7.0, rtmp.Null{}, rtmp.Object{
+		{Key: "level", Value: "error"},
+		{Key: "code", Value: "NetStream.Publish.BadName"},
+		{Key: "description", Value: "stream not available"},
+	}}
+	if got := cmds[len(cmds)-1]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("last command %#v, want %#v", got, want)
+	}
+}

@@ -25,11 +25,16 @@ const (
 )
 
 // ErrStreamNotAvailable is what decide returns, alone or wrapped, to reject
-// a request. Every rejection reads the same to the client, whatever the
-// error: NetStream.Play.StreamNotFound for a play and
+// a request. Every rejection but ErrTooManyPlayers reads the same to the
+// client, whatever the error: NetStream.Play.StreamNotFound for a play and
 // NetStream.Publish.BadName for a publish, both with the description
 // "stream not available".
 var ErrStreamNotAvailable = errors.New("rtmp: stream not available")
+
+// ErrTooManyPlayers is what decide returns, alone or wrapped, to reject a
+// play that could be served later: the client gets NetStream.Play.Failed
+// with the description "too many players".
+var ErrTooManyPlayers = errors.New("rtmp: too many players")
 
 // setDataFrame is the AMF0 string "@setDataFrame" that encoders put in front
 // of onMetaData; ReadMedia removes it.
@@ -110,10 +115,10 @@ type ServerConn struct {
 // publish; a player sends connect, createStream, getStreamLength (optional)
 // and play. Its play start (−2, −1, 0 or any other) is ignored: every play is
 // live. decide sees the request and rejects it by returning an error, which
-// should be ErrStreamNotAvailable or wrap it. Whatever the error, the client
-// gets the same answer, NetStream.Publish.BadName or
-// NetStream.Play.StreamNotFound with the description "stream not
-// available", and the error is returned wrapped. A nil decide accepts every
+// should be, or wrap, ErrStreamNotAvailable or, for a play, ErrTooManyPlayers.
+// Whatever the error, but for the latter, the client gets the same answer,
+// NetStream.Publish.BadName or NetStream.Play.StreamNotFound with the
+// description "stream not available"; the error is returned wrapped. A nil decide accepts every
 // request. ctx bounds only Accept. On any error c is closed. For RTMP over
 // TLS, c must be the *tls.Conn itself after its handshake, never a wrapper of
 // it: the bounded close (see ServerConn.Close) recognises no other type.
@@ -286,14 +291,14 @@ func request(play bool, args []any, cn connectInfo) Request {
 }
 
 // reject answers a rejected publish or play, transaction txn, with code and
-// the fixed description, and returns decide's error wrapped. The reply never
+// its fixed description, and returns decide's error wrapped. The reply never
 // echoes the requested name, and the session is closed next, so a write
 // error does not matter.
-func (sc *ServerConn) reject(streamID uint32, txn float64, what, code string, err error) error {
+func (sc *ServerConn) reject(streamID uint32, txn float64, what, code, desc string, err error) error {
 	_ = sc.s.writeCommand(streamID, "onStatus", txn, nil, Object{
 		{Key: "level", Value: "error"},
 		{Key: "code", Value: code},
-		{Key: "description", Value: rejectedText},
+		{Key: "description", Value: desc},
 	})
 	return fmt.Errorf("rtmp: server: %s rejected: %w", what, err)
 }
@@ -305,7 +310,7 @@ func (sc *ServerConn) onPublish(streamID uint32, txn float64, args []any, cn con
 	sc.req = request(false, args, cn)
 	if decide != nil {
 		if err := decide(sc.req); err != nil {
-			return sc.reject(streamID, txn, "publish", "NetStream.Publish.BadName", err)
+			return sc.reject(streamID, txn, "publish", "NetStream.Publish.BadName", rejectedText, err)
 		}
 	}
 	if err := s.sendUserControl(ucStreamBegin, mediaStreamID); err != nil {

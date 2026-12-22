@@ -105,11 +105,13 @@ It asks a player to stay three segments behind the live edge, and says that six 
 
 One endless MPEG-TS response, at `/live/<stream>/stream.ts`. It answers `GET` and `HEAD`.
 The response starts once the server has buffered one second of the stream.
+The [player limits](config.md#sessions.max_players_per_stream) cover it only when a key sets them: a `GET` over one gets 503 with a `Retry-After`.
 
 ## Outputs on the shared listeners
 
 Each of these three outputs plays on a listener that every stream shares.
 The server refuses a stream that turns one of them on while the output's listeners are off.
+The [player limits](config.md#sessions.max_players_per_stream) bound the players of all three.
 
 ### `rtmp`
 
@@ -152,6 +154,7 @@ outputs:
 - A push sends what plays under `<name>` over RTMP: the stream, or the first rendition of its ladder.
 - A push connects once the stream has media. After a failure it connects again, first after 1 second, then after waits that double up to 30 seconds.
 - A push needs no listener of the server, and asks for no play token.
+- A target with `disabled: true` stays in the list and is not connected to. `name` is a name for people, which the status shows.
 
 [`streams.outputs.push.url`](config.md#streams.outputs.push.url) lists the rules of a target, and [Push to another server](../how-to/push-to-another-server.md) sets one up.
 
