@@ -576,7 +576,7 @@ func (c *change) rollback() {
 
 // commit puts the change in force; it cannot fail. The new snapshot is
 // stored, each unit that left has its sessions ended with the reason
-// listener_closed and is stopped and waited for, and then the new units
+// listener_closed and is stopped (endUnit), and then the new units
 // accept. The caller holds cfg, and not the manager's edit lock.
 func (c *change) commit() {
 	s := c.s
@@ -636,8 +636,10 @@ func (s *Server) logUnit(k kind, old, next *listeners) {
 }
 
 // endUnit ends the sessions of the unit u of kind k with the reason
-// listener_closed, then stops the unit and waits for it. Not under the
-// manager's edit lock.
+// listener_closed, then stops the unit and waits for it, but for the
+// clients of an HTTP one: its listener is closed, and what still runs on it
+// has shutdownWait to finish beside the caller, who holds cfg (draining).
+// Not under the manager's edit lock.
 func (s *Server) endUnit(k kind, u unit) {
 	s.sessions.CloseListener(k.sessionsOf())
 	if r, ok := u.(*rtmpUnit); ok && r.unresolve != nil {
@@ -645,6 +647,11 @@ func (s *Server) endUnit(k kind, u unit) {
 		s.tally.mu.Lock()
 		s.countRTMPS(r)
 		s.tally.mu.Unlock()
+	}
+	if h, ok := u.(*httpUnit); ok {
+		h.leave()
+		s.draining.Go(h.stop)
+		return
 	}
 	u.stop()
 }

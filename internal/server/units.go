@@ -28,6 +28,7 @@ type httpUnit struct {
 	once  sync.Once
 	wg    sync.WaitGroup
 	st    stopper
+	drain sync.Once // what stop does once leave has closed the listener
 }
 
 // startHTTP binds addr for the sock sk and makes its server, which serves
@@ -79,14 +80,21 @@ func (u *httpUnit) release() {
 	})
 }
 
-// stop lets the server finish its requests for shutdownWait, then closes
-// it; a listener that was never served is closed here.
-func (u *httpUnit) stop() {
+// leave closes the listener, whose port is free when it returns, and waits
+// for no client: stop does.
+func (u *httpUnit) leave() {
 	u.st.do(func() {
-		shutdown(context.Background(), u.srv, u.track)
 		_ = u.ln.Close()
+		// Every connection the loop accepted is the server's to wait for.
 		u.wg.Wait()
 	})
+}
+
+// stop closes the listener, lets the server finish its requests for
+// shutdownWait, then closes it.
+func (u *httpUnit) stop() {
+	u.leave()
+	u.drain.Do(func() { shutdown(context.Background(), u.srv, u.track) })
 }
 
 // rtmpUnit is the server's registrations on one listener of the process's

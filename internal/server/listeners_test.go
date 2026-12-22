@@ -590,6 +590,83 @@ func TestListenerSessionsEnd(t *testing.T) {
 	assert.Equal(t, gen, s.generation("cam"))
 }
 
+// A client of an HTTP listener that leaves, with a connection that asked
+// nothing yet or a request that still runs, delays neither the listener
+// that takes its place nor the edit: the old one closes at once and lets
+// its clients finish on the side, which the server's stop waits for.
+func TestListenerSlowClientDelaysNobody(t *testing.T) {
+	const soon = shutdownWait / 2
+	addr := freeTCP(t)
+	s := testConfig(t, func(su *setup) {
+		su.Text = relisten(t, baseText(streamYAML("cam", "{hls: true}")), "http", addr)
+	})
+	answers := func(addr string) {
+		t.Helper()
+		resp, err := (&http.Client{Timeout: soon, Transport: &http.Transport{DisableKeepAlives: true}}).Get("http://" + addr + "/live/none/index.m3u8")
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	}
+	edit := func(from, to string) {
+		t.Helper()
+		began := time.Now()
+		_, err := s.reload(strings.Replace(s.fileText(), `http: {listen: "`+from+`"}`, `http: {listen: "`+to+`"}`, 1))
+		require.NoError(t, err)
+		assert.Less(t, time.Since(began), soon, "the edit waited for the old listener's client")
+	}
+
+	// To another address, and to the same one respelled, whose port the new
+	// listener needs.
+	_, p, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	moved := freeTCP(t)
+	for _, to := range []string{"localhost:" + p, moved} {
+		dialTCP(t, s.Addrs().HTTP)
+		answers(s.Addrs().HTTP) // the connection before it was accepted
+		edit(addr, to)
+		answers(s.Addrs().HTTP)
+		addr = to
+	}
+	assert.True(t, refused("127.0.0.1:"+p), "the old listener is closed")
+
+	// A request that runs is answered after the edit.
+	running, finish := make(chan struct{}), make(chan struct{})
+	s.cfg.Lock()
+	media := s.mediaH
+	s.mediaH = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(running)
+		<-finish
+		w.WriteHeader(http.StatusTeapot)
+	})
+	s.cfg.Unlock()
+	edit(addr, "127.0.0.1:"+p)
+	s.cfg.Lock()
+	s.mediaH = media
+	s.cfg.Unlock()
+	slow := dialTCP(t, "127.0.0.1:"+p)
+	_, err = io.WriteString(slow, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	require.NoError(t, err)
+	<-running
+	edit("127.0.0.1:"+p, moved)
+	answers(moved)
+	close(finish)
+	require.NoError(t, slow.SetReadDeadline(time.Now().Add(waitFor)))
+	head := make([]byte, len("HTTP/1.1 418"))
+	_, err = io.ReadFull(slow, head)
+	require.NoError(t, err)
+	assert.Equal(t, "HTTP/1.1 418", string(head))
+
+	// The stop leaves no old listener's client behind.
+	last := dialTCP(t, moved)
+	answers(moved)
+	edit(moved, freeTCP(t))
+	s.stop()
+	require.NoError(t, last.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+	_, err = last.Read(make([]byte, 1))
+	var ne net.Error
+	assert.False(t, err == nil || errors.As(err, &ne) && ne.Timeout(), "the connection is open after the stop: %v", err)
+}
+
 // A publish:// input waits on the shared listeners, and follows them: its
 // publisher ends with the listener, and the one that comes back on the new
 // address, or under the new app, reaches the same stream, which was never
