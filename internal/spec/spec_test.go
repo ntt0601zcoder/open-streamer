@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 )
@@ -266,6 +267,9 @@ func TestYAMLTagsEqualJSONTags(t *testing.T) {
 			return
 		}
 		seen[typ] = true
+		if reflect.PointerTo(typ).Implements(reflect.TypeFor[yaml.Unmarshaler]()) {
+			return // written as one value, not as a mapping: it has no keys
+		}
 		for i := range typ.NumField() {
 			f := typ.Field(i)
 			j, okJ := f.Tag.Lookup("json")

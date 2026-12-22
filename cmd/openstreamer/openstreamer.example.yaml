@@ -313,6 +313,8 @@ streams:
     # dvr:
     #   retention_hours: 24
     #   max_size_mb: 20480
+    #   # Of a ladder: all (the default), first, or labels such as [720p].
+    #   renditions: first
     outputs:
       hls: true
       dash: true
