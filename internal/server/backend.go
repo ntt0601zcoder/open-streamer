@@ -92,8 +92,10 @@ func (s *Server) ActivateInput(ctx context.Context, name string, index int) (str
 // A stream left stopped because it cannot run is tried again, as every
 // apply does: the text in force is applied once more, which writes nothing
 // and also tries the other streams left stopped. It is stream.ErrNotRunning
-// when the stream still cannot run, and while the text in force holds
-// entries that the start skipped, whose strict parse would fail.
+// when the stream still cannot run, api.ErrSkippedEntries while the text in
+// force holds entries that the start skipped, whose strict parse would fail,
+// and the apply's error when the text is refused as a whole (config.Errors:
+// a GeoIP DB that cannot be read).
 func (s *Server) RestartStream(ctx context.Context, name string) (stream.Status, error) {
 	err := s.Manager().Restart(name)
 	if errors.Is(err, stream.ErrNotRunning) {
@@ -110,18 +112,21 @@ func (s *Server) RestartStream(ctx context.Context, name string) (stream.Status,
 }
 
 // startStopped applies the text in force again for the stream name, left
-// stopped, and is stream.ErrNotRunning when it stays so.
+// stopped. When nothing runs the stream after it, the error is the
+// manager's: ErrNotRunning, or ErrDisabled or ErrNoStream after an edit that
+// came between RestartStream's two steps.
 func (s *Server) startStopped(ctx context.Context, name string) error {
 	s.cfg.Lock()
 	defer s.cfg.Unlock()
 	if s.skipped {
-		return stream.ErrNotRunning
+		return api.ErrSkippedEntries
 	}
 	if _, err := s.apply(ctx, s.applied, true); err != nil {
 		return err
 	}
-	if st, ok := s.Manager().Status(name); ok && st.Stopped() {
-		return stream.ErrNotRunning
+	// Only then: a stream that this apply started needs no second restart.
+	if st, ok := s.Manager().Status(name); !ok || st.Stopped() {
+		return s.Manager().Restart(name) //nolint:wrapcheck // the API maps the manager's sentinels
 	}
 	return nil
 }

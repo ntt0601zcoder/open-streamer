@@ -130,7 +130,7 @@ The order of the stream events:
 - A runtime stream gives `stream.created` when a publisher makes it, and then `stream.started`. When it ends, its `stream.deleted` comes before its `stream.stopped`.
 - When a stream of the config takes the name of a runtime stream, the runtime stream's `stream.deleted`, with the reason `replaced`, comes before the new stream's `stream.created`.
 - A shutdown gives every stream, a runtime stream too, `stream.stopped` and no `stream.deleted`.
-- A restart by an editor gives `stream.restarted`, and neither `stream.stopped` nor `stream.started`. A disabled stream has none.
+- A restart by an editor gives `stream.restarted`, and neither `stream.stopped` nor `stream.started`. A disabled stream has none. A stream that the server left stopped, and that the call starts, gives `stream.started` and no `stream.restarted`.
 
 ### Input events
 

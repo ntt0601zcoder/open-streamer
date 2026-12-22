@@ -72,7 +72,7 @@ The server writes one `api: request` line for each request to the API:
 - `user` is the name of the user. A request that did not log in has no `user`.
 
 The line never holds a header, a query or a body.
-A restart of one stream over the API also writes the line `stream: restarting`, whose `stream` names it.
+A restart of one stream over the API also writes the line `stream: restarting`, whose `stream` names it. A stream that was left stopped is started, not restarted, and has no such line.
 
 The `text` format writes the same fields as `name=value` pairs. It writes the time to the millisecond, and a duration with its unit:
 

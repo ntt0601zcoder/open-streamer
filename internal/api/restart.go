@@ -29,6 +29,6 @@ func (a *API) restartStream(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		a.fail(w, r, err)
 	default:
-		writeJSON(w, http.StatusAccepted, st)
+		writeJSON(w, http.StatusAccepted, newStatusDoc(st))
 	}
 }

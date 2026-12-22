@@ -154,6 +154,7 @@ The players of the stream reconnect. A publisher that sends to the stream stays 
 
 The answer is 202 with the status of that moment, before the new generation is up. Read the status again: `generation` is higher than before, and `state` becomes `running`.
 A `backoff` ends at once. A stream that is disabled, or that still cannot run, answers 409 `not_running`.
+For a stream that the server left stopped, the call applies the config again. A fault elsewhere in the config then refuses the call: 409 `config_invalid_entries` while the config holds entries that the start skipped, and 422 `invalid_config` when the config is refused.
 
 A restart is no cure for a fault in the source or in the config. When the problem comes back, look for its cause with the steps above.
 

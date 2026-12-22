@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,5 +103,29 @@ func TestServerRestartStopped(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "logo.png"), pngOf(t, 4), 0o600))
 		res := s.do(http.MethodPost, target, "ops", "")
 		assert.Equal(t, http.StatusConflict, res.code, res.body)
+		assert.Contains(t, res.body, `"config_invalid_entries"`, "the asset is there: last_error is not the reason")
+	})
+	t.Run("not while the config in force is refused", func(t *testing.T) {
+		dir := t.TempDir()
+		db := filepath.Join(geoDir(t), "missing.mmdb")
+		s := testConfig(t, func(su *setup) {
+			su.Text = strings.Replace(withAssets(testExe(t), dir, ladderYAML("cam", camInput)),
+				"users:\n", "sessions:\n  geoip_db: "+db+"\nusers:\n", 1)
+			su.Opt.TranscoderEnv = fakeEnv("ok")
+		})
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "logo.png"), pngOf(t, 4), 0o600))
+		res := s.do(http.MethodPost, target, "ops", "")
+		assert.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+		assert.Contains(t, res.body, `"invalid_config"`)
+		assert.Contains(t, res.body, "sessions.geoip_db: the file cannot be read")
+		assert.NotContains(t, res.body, db)
+	})
+	t.Run("disabled or deleted before the retry", func(t *testing.T) {
+		s := testConfig(t, func(su *setup) {
+			su.Text = baseText("  - name: dark\n    disabled: true\n    inputs:\n      - url: rtmp://src.example/live/dark\n    outputs: {hls: true}\n")
+		})
+		require.Empty(t, s.status().LoadErrors)
+		require.ErrorIs(t, s.startStopped(bg, "dark"), stream.ErrDisabled)
+		require.ErrorIs(t, s.startStopped(bg, "gone"), stream.ErrNoStream)
 	})
 }

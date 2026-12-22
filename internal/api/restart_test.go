@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 )
 
@@ -25,6 +27,16 @@ func TestRestartRoute(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &st))
 		assert.Equal(t, "cam", st.Name, "the stream's status")
 		assert.Equal(t, []string{"RestartStream cam"}, e.be.callList())
+	})
+	t.Run("between generations", func(t *testing.T) {
+		// As the status routes answer: since null, not the year 1.
+		was := e.be.statuses["cam"]
+		defer func() { e.be.statuses["cam"] = was }()
+		e.be.statuses["cam"] = stream.Status{Name: "cam", State: "starting"}
+		rec := e.do(http.MethodPost, target, editor...)
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"since":null`)
+		assert.JSONEq(t, e.do(http.MethodGet, "/api/v1/streams/cam/status", editor...).Body.String(), rec.Body.String())
 	})
 	t.Run("roles", func(t *testing.T) {
 		e.be.reset()
@@ -56,6 +68,11 @@ func TestRestartRoute(t *testing.T) {
 		{stream.ErrNoStream, http.StatusNotFound, codeNotFound, "no such stream"},
 		{stream.ErrDisabled, http.StatusConflict, codeNotRunning, "the stream is disabled"},
 		{stream.ErrNotRunning, http.StatusConflict, codeNotRunning, "the stream cannot run: the last_error of its status says why"},
+		{
+			ErrSkippedEntries, http.StatusConflict, codeSkipped,
+			"the config holds entries that were skipped at start; fix or remove them first",
+		},
+		{config.Errors{errors.New("sessions.geoip_db: the file cannot be read")}, http.StatusUnprocessableEntity, codeInvalidConf, "the config is invalid"},
 		{stream.ErrClosed, http.StatusServiceUnavailable, codeUnavailable, "the server is stopping"},
 	} {
 		t.Run(tc.err.Error(), func(t *testing.T) {
