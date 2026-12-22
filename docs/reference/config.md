@@ -1120,7 +1120,7 @@ The server keeps them in memory.
 
 - **Type:** integer
 - **Default:** `6`
-- **Applies:** `live`: a shorter window drops the oldest segments from the playlists at once
+- **Applies:** `live`: a shorter window drops the oldest segments from the playlists at once, but for those that keep the playlists as long as three segments of a length raised in the same edit
 
 ### `streams.outputs.hls`
 

@@ -273,11 +273,15 @@ func TestLiveSegmentsEdit(t *testing.T) {
 				run  srvRun
 			}
 			players := make(chan played, 2)
-			for _, f := range []string{"cmaf/master.m3u8", "cmaf/index.mpd"} {
+			// ffmpeg's HLS reader ends a track whose playlist gained nothing
+			// in max_reload reads: 100 in ffmpeg 8, and 3 in 6.1, which lie
+			// within the first of the longer segments.
+			for f, opts := range map[string][]string{"cmaf/master.m3u8": {"-max_reload", "100"}, "cmaf/index.mpd": nil} {
 				go func() {
-					r := execFor(t, play+time.Minute, ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-i", m.live("cam")+f,
+					args := append([]string{"-nostdin", "-hide_banner", "-v", "error"}, opts...)
+					args = append(args, "-i", m.live("cam")+f,
 						"-t", strconv.Itoa(int(play.Seconds())), "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "framecrc", "-")
-					players <- played{f, r}
+					players <- played{f, execFor(t, play+time.Minute, ffmpeg, args...)}
 				}()
 			}
 			read := m.readSegmented(pathHLSFMP4, "cam", play)
@@ -293,7 +297,9 @@ func TestLiveSegmentsEdit(t *testing.T) {
 			}
 			sp.Live = &long
 			putApplied(t, m.harness, sp, "live")
-			assert.Equal(t, 4, mediaPlaylist(t, m.live("cam")+"cmaf/v0.m3u8").TargetDuration)
+			pl := mediaPlaylist(t, m.live("cam")+"cmaf/v0.m3u8")
+			assert.Equal(t, 4, pl.TargetDuration)
+			assert.GreaterOrEqual(t, len(pl.Segments), 9, "the playlist keeps three target durations, not three segments of 1 s")
 			segFull(t, m.harness, "cam", long)
 
 			for range 2 {

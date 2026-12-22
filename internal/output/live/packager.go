@@ -264,8 +264,9 @@ func segments(target int64, window int) (int64, int) {
 // Options.MaxDuration, 0 meaning what it means there. The open segment ends
 // by the new target (segment.Segmenter.SetTarget), and a shorter window
 // drops the oldest segments at once, which stay served by URL as any segment
-// that leaves the window does. The numbering goes on and no discontinuity is
-// made. After a lower target the HLS playlists keep their
+// that leaves the window does; under a higher target it keeps three targets
+// of the media listed before the call (store.trim). The numbering goes on and
+// no discontinuity is made. After a lower target the HLS playlists keep their
 // EXT-X-TARGETDURATION until they list no segment opened before the call. It
 // is safe to call concurrently with every other method.
 func (p *Packager) SetSegments(target int64, window int, maxDuration int64) {
@@ -276,10 +277,14 @@ func (p *Packager) SetSegments(target int64, window int, maxDuration int64) {
 	now := p.now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if target < p.target {
+	switch {
+	case target < p.target:
 		p.lowered++
 		p.loweredSeq = next
+	case target > p.target:
+		p.st.keepBefore = next
 	}
+	p.st.keep = 3 * target
 	p.target, p.window = target, window
 	p.st.trim(window, now)
 	p.span.Store(max(p.target, p.st.longestSegment()))

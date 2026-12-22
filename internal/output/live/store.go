@@ -12,8 +12,9 @@ import (
 // Packager.Snapshot. It is the contract between the packager and the HLS and
 // DASH builders:
 //
-//   - Segments is the window, oldest first, at most Window entries. Seq
-//     increases by one between neighbours.
+//   - Segments is the window, oldest first, at most Window entries, or more
+//     for a while after SetSegments has raised the target and lowered the
+//     window (store.trim). Seq increases by one between neighbours.
 //   - A segment that left the window is never in Segments again, but its
 //     files stay served by URL for its duration plus the longest total
 //     duration of a window that held it, counted from its eviction on the
@@ -228,6 +229,8 @@ func (s Snapshot) IsListed(seg SegmentInfo) bool {
 // reaches. Its init stays servable as long.
 type store struct {
 	ast        time.Time
+	keep       int64  // ticks of media the window keeps of the segments before keepBefore (trim)
+	keepBefore uint64 // the first segment opened after SetSegments last raised the target
 	segs       []SegmentInfo
 	longest    []int64        // per segment of segs: the longest total duration, ticks, of a window that held it
 	past       []pastSegment  // segments that left the window and are still served by URL, oldest first
@@ -301,12 +304,24 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	s.trim(window, now)
 }
 
-// trim moves segments beyond window to past, drops past segments whose grace
-// has run out at now (the packager's clock) or that boundPast drops, and
-// drops epochs nothing in the window needs and retained inits nothing in the
-// window or past needs.
+// trim moves segments beyond window to past, but for those from before
+// keepBefore without which the window would last less than keep: they were
+// cut by a shorter target, and a playlist must not lose a segment while what
+// stays lasts less than three target durations (RFC 8216 §6.2.2). It then
+// drops past segments whose grace has run out at now (the packager's clock)
+// or that boundPast drops, and drops epochs nothing in the window needs and
+// retained inits nothing in the window or past needs.
 func (s *store) trim(window int, now time.Time) {
-	if n := len(s.segs) - window; n > 0 {
+	var left int64
+	for _, seg := range s.segs {
+		left += seg.Duration
+	}
+	n := 0
+	for len(s.segs)-n > window && (s.segs[n].Seq >= s.keepBefore || left-s.segs[n].Duration >= s.keep) {
+		left -= s.segs[n].Duration
+		n++
+	}
+	if n > 0 {
 		for i, old := range s.segs[:n] {
 			if old.Discontinuity {
 				s.evicted++
@@ -322,12 +337,8 @@ func (s *store) trim(window int, now time.Time) {
 		s.segs = s.segs[:m]
 		s.longest = s.longest[:copy(s.longest, s.longest[n:])]
 	}
-	var total int64
-	for _, seg := range s.segs {
-		total += seg.Duration
-	}
 	for i := range s.longest {
-		s.longest[i] = max(s.longest[i], total)
+		s.longest[i] = max(s.longest[i], left)
 	}
 	s.past = slices.DeleteFunc(s.past, func(p pastSegment) bool { return !now.Before(p.until) })
 	s.boundPast()

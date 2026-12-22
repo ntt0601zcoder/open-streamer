@@ -127,7 +127,10 @@ No player is disconnected, and a recording goes on:
 
 - The segment that is open ends by the new length, and so does every later one.
 - A shorter window drops the oldest segments from the playlists at once. They stay served to the players that are reading them.
+- After a change to longer segments, the playlists keep enough of the shorter ones to last three times the new `segment_sec`, even when that is more than `window_segments`.
 - After a change to shorter segments, the HLS playlists keep their `EXT-X-TARGETDURATION` until the longer segments have left them. A player that starts before then keeps the longer delay.
+
+> **Note:** Players built on an older FFmpeg, such as 6.1, can lose a track when the segments become longer: their HLS reader gives up on a playlist that gains nothing in three reads. Start such a player again after the change, or give `ffmpeg` and `ffplay` the option `-max_reload 100` before the address.
 
 A change of `keyframe_interval_sec` rebuilds the stream, and its viewers reconnect.
 

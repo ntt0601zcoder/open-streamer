@@ -2,6 +2,7 @@ package live
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -169,6 +170,39 @@ func TestSetSegmentsWindow(t *testing.T) {
 	snap := l.p.Snapshot()
 	assert.EqualValues(t, defaultTarget, snap.Target)
 	assert.Equal(t, defaultWindow, snap.Window)
+}
+
+// TestSetSegmentsLongerShorterWindow: from 12 segments of 1 s to 3 of 4 s,
+// the playlists keep three target durations of what they listed (RFC 8216
+// §6.2.2), and the window comes down to 3 as the longer segments come.
+func TestSetSegmentsLongerShorterWindow(t *testing.T) {
+	l := newLivePackager(t, Options{Target: media.ClockRate, Window: 12})
+	srv := serve(l.p)
+	l.feed(16) // 0..14 closed, the sixteenth open and ending at its next keyframe
+	l.p.SetSegments(4*media.ClockRate, 3, 0)
+	ones := func(n int, more ...int) []int { return append(slices.Repeat([]int{1}, n), more...) }
+	for _, c := range []struct {
+		feed  int
+		first uint64
+		secs  []int
+	}{
+		{0, 3, ones(12)},
+		{4, 7, ones(8, 4)},
+		{4, 11, ones(4, 4, 4)},
+		{4, 15, []int{4, 4, 4}},
+		{4, 16, []int{4, 4, 4}},
+	} {
+		l.feed(c.feed)
+		for _, path := range []string{"/live/s/hls/index.m3u8", "/live/s/cmaf/v0.m3u8"} {
+			td, first, secs := durations(t, srv, path)
+			assert.Equal(t, 4, td, path)
+			assert.Equal(t, c.first, first, path)
+			assert.Equal(t, c.secs, secs, path)
+		}
+		m := mpdOf(t, srv)
+		assert.Equal(t, 12*time.Second, time.Duration(m.TimeShiftBufferDepth))
+		assert.Equal(t, 12*time.Second, time.Duration(m.SuggestedPresentationDelay))
+	}
 }
 
 func TestWriteTimeout(t *testing.T) {
