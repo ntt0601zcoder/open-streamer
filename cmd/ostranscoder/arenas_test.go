@@ -94,6 +94,8 @@ func TestArenaBound(t *testing.T) {
 		{"tunable set to 4, then to zero", []string{tunable + "4:glibc.malloc.arena_max=0"}, arenaMax, arenaMax},
 		{"tunables with an empty item", []string{tunable + "4:"}, arenaMax, arenaMax},
 		{"tunables with an item without a value", []string{tunable + "4:bogus"}, arenaMax, arenaMax},
+		{"tunables with an item of two values", []string{tunable + "4:glibc.malloc.tcache_count=7=7"}, arenaMax, arenaMax},
+		{"tunable with two values", []string{tunable + "4=4"}, arenaMax, arenaMax},
 		{"tunable of another name", []string{envTunables + "=glibc.malloc.arena_test=4:x.glibc.malloc.arena_max=4"}, arenaMax, arenaMax},
 		{"MALLOC_ARENA_MAX", []string{envArenaMax + "=4"}, 0, 4},
 		{"GLIBC_TUNABLES, last of two", []string{envTunables + "=glibc.malloc.tcache_count=7:glibc.malloc.arena_max=4"}, 0, 4},

@@ -36,12 +36,13 @@ static int osv2_number(const char *s, char stop) {
 // osv2_tunables_set_arenas reports whether v, the value of GLIBC_TUNABLES,
 // sets the arenas to a number above zero. v is a list of name=value separated
 // by colons, of which glibc takes the last with a name, and from 2.39 on it
-// ignores the whole list when one item is empty or has no '='.
+// ignores the whole list when one item is empty or has not exactly one '='.
 static int osv2_tunables_set_arenas(const char *v) {
 	int set = 0;
 	for (;;) {
 		size_t len = strcspn(v, ":");
-		if (memchr(v, '=', len) == NULL)
+		const char *eq = memchr(v, '=', len);
+		if (eq == NULL || memchr(eq + 1, '=', (size_t)(v + len - (eq + 1))) != NULL)
 			return 0;
 		if (strncmp(v, osv2_tunable, sizeof osv2_tunable - 1) == 0)
 			set = osv2_number(v + sizeof osv2_tunable - 1, ':');
