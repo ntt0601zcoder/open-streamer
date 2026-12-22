@@ -100,13 +100,13 @@ func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), '
 
 // Args are the arguments of an ffmpeg run that decodes the first video and
 // the first audio track of input for d, or to its end when d is 0, and prints
-// what Parse reads to stdout; stderr has its errors alone. opts go before the input, such as
-// "-rtsp_transport", "tcp". The times printed are the stream's own (-copyts).
+// what Parse reads to stdout; stderr has its errors alone. opts go before the
+// input, such as "-rtsp_transport", "tcp". The times printed are the stream's
+// own (-copyts).
 //
-// ffmpeg's reader of a live DASH manifest asks for some segments twice and
-// leaves others out when they do not start on whole seconds, as they may not:
-// Parse and Marks.Pair then report a time that goes back. Give it the joined
-// segments instead (SplitArgs).
+// Do not give it a live DASH manifest: ffmpeg's reader of one, seen with 8.0,
+// can ask again for a segment it has read, and leave others out, so Marks.Pair
+// reports a time that goes back. Give it the joined segments (SplitArgs).
 func Args(input string, d time.Duration, opts ...string) []string {
 	args := slices.Clone(opts)
 	if d > 0 {
