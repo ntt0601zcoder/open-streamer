@@ -116,12 +116,14 @@ type ServerConn struct {
 // and play. Its play start (−2, −1, 0 or any other) is ignored: every play is
 // live. decide sees the request and rejects it by returning an error, which
 // should be, or wrap, ErrStreamNotAvailable or, for a play, ErrTooManyPlayers.
-// Whatever the error, but for the latter, the client gets the same answer,
-// NetStream.Publish.BadName or NetStream.Play.StreamNotFound with the
-// description "stream not available"; the error is returned wrapped. A nil decide accepts every
-// request. ctx bounds only Accept. On any error c is closed. For RTMP over
-// TLS, c must be the *tls.Conn itself after its handshake, never a wrapper of
-// it: the bounded close (see ServerConn.Close) recognises no other type.
+// ErrTooManyPlayers answers a play with NetStream.Play.Failed. Every other
+// error reads the same to the client: NetStream.Publish.BadName or
+// NetStream.Play.StreamNotFound, with the description "stream not available".
+// The error is returned wrapped. A nil decide accepts every request.
+//
+// ctx bounds only Accept. On any error c is closed. For RTMP over TLS, c must
+// be the *tls.Conn itself after its handshake, never a wrapper of it: the
+// bounded close (see ServerConn.Close) recognises no other type.
 //
 // An accepted play conn keeps the pre-publish chunk limits and starts its
 // reader goroutine before Accept returns; the caller writes media with

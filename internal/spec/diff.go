@@ -82,13 +82,13 @@ func withoutGain(a *Audio) *Audio {
 
 // effective returns s, a copy of its own (normal's), as Diff compares it:
 // Title, Description, Tags and Template cleared, and every unit that is
-// written off, or written as its default, made the unit left out: outputs {} nil, a thumbnail that is off
-// nil, a transcode without renditions nil, and in a ladder audio {},
-// watermark {} and video options that are off nil, the deinterlace mode
-// progressive empty and each rendition its effective one; audio_language
-// "" nil; playback_policy "" nil; a dvr's renditions all nil, and dvr {}
-// nil; live of the defaults nil and any other with them filled in; layout
-// [video, audio] nil.
+// written off, or written as its default, made the unit left out: outputs
+// {} nil, a thumbnail that is off nil, a transcode without renditions nil,
+// and in a ladder audio {}, watermark {} and video options that are off
+// nil, the deinterlace mode progressive empty and each rendition its
+// effective one; audio_language "" nil; playback_policy "" nil; a dvr's
+// renditions all nil, and dvr {} nil; live of the defaults nil and any
+// other with them filled in; layout [video, audio] nil.
 func (s Stream) effective() Stream {
 	s.Title, s.Description, s.Tags = "", "", nil
 	s.Template = ""

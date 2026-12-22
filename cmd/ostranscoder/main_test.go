@@ -1275,13 +1275,14 @@ func TestMainSVTLogLevel(t *testing.T) {
 	}
 }
 
-// TestServeSetAudioGain: SetAudioGain between two frames changes no frame's
-// place in time and drops none; one the pipeline refuses is fatal.
+// TestServeSetAudioGain: the child applies the gain it is configured with
+// from its first frame, and SetAudioGain between two frames changes no
+// frame's place in time and drops none; one the pipeline refuses is fatal.
 func TestServeSetAudioGain(t *testing.T) {
 	src := source(t)
-	audio := func(gain bool) []media.Frame {
+	audio := func(configured int, gain bool) []media.Frame {
 		h, errc := startChild(t, run)
-		require.NoError(t, h.send(wire.Configure{Audio: &wire.AudioEncode{GainTenths: -60}}))
+		require.NoError(t, h.send(wire.Configure{Audio: &wire.AudioEncode{GainTenths: configured}}))
 		half := len(src) / 2
 		require.NoError(t, h.sendFrames(src[:half]))
 		if gain {
@@ -1295,16 +1296,21 @@ func TestServeSetAudioGain(t *testing.T) {
 		require.Empty(t, c.errs)
 		return c.frames[-1]
 	}
-	plain, gained := audio(false), audio(true)
+	plain := audio(-60, false)
 	require.NotEmpty(t, plain)
-	require.Len(t, gained, len(plain))
-	louder := 0
-	for i := range plain {
-		require.Equal(t, plain[i].PTS, gained[i].PTS, "frame %d", i)
-		if !bytes.Equal(bytes.Join(plain[i].Data, nil), bytes.Join(gained[i].Data, nil)) {
-			louder++
+	differ := func(other []media.Frame) (n int) { // from plain
+		t.Helper()
+		require.Len(t, other, len(plain))
+		for i := range plain {
+			require.Equal(t, plain[i].PTS, other[i].PTS, "frame %d", i)
+			if !bytes.Equal(bytes.Join(plain[i].Data, nil), bytes.Join(other[i].Data, nil)) {
+				n++
+			}
 		}
+		return n
 	}
+	assert.Greater(t, differ(audio(0, false)), len(plain)*3/4, "the configured gain changed nothing")
+	louder := differ(audio(-60, true))
 	assert.Greater(t, louder, len(plain)/4, "the gain changed nothing")
 	assert.Less(t, louder, len(plain)*3/4, "the gain reached back")
 

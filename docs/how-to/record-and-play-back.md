@@ -101,6 +101,7 @@ The audio is always recorded. This is what the ladder above writes, with its aud
 For another ladder, add up the `bitrate_kbps` of the renditions recorded and of the audio: each 1000 kbps is 10.8 GB a day.
 
 You can change `renditions` while the stream records. The next segment is recorded with the new choice, no segment is lost, and what is recorded already keeps its renditions.
+A viewer of a rendition that the edit drops sees gaps from that segment on, then a 404, and must open the address again.
 
 ### Apply the change
 

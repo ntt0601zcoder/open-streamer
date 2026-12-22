@@ -45,7 +45,8 @@ const statePushDisabled = "disabled"
 type Status struct {
 	Name string `json:"name"`
 	// Title and Tags are the document's as a response shows them
-	// (spec.Stream.Labels), for lists of streams; Manager fills them. The description is in the document only.
+	// (spec.Stream.Labels), for lists of streams; Manager fills them. The
+	// description is in the document only.
 	Title       string       `json:"title,omitempty"`
 	Tags        []string     `json:"tags,omitempty"`
 	State       string       `json:"state"`              // "stopped", "starting", "running", "no_input", "backoff"

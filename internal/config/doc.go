@@ -38,7 +38,9 @@
 //     1_000 is 1000), so 0720, 0x2d0, 1_080 and 720.0 are refused. The
 //     rule is on the scalar, not on the field, so unquoted text that looks
 //     like a number (a stream named 007, a watermark text 24.7) is refused
-//     as well and must be quoted.
+//     as well and must be quoted. Only the value of one of fractionKeys
+//     (gain_db and the watermark's margins) may have a fraction, such as
+//     -2.5.
 //
 // Parse never touches the file system. Server.CheckFiles asks whether the
 // transcoder binary, the assets directory and the TLS certificate and key

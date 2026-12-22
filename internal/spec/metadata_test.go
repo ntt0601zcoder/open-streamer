@@ -210,12 +210,17 @@ func TestMetadataShown(t *testing.T) {
 	assert.Equal(t, "Cam rtsp://ops:xxxxx@cam.example/1", r.Title, "Unmask leaves the document it resolves as it was")
 
 	// The other fields are free to change beside a mask.
-	r.Title, r.Tags = "New", []string{"b", "http://u:xxxxx@h/"}
+	r.Title, r.Tags = "New", []string{"b", "http://u:xxxxx@h/", "http://u:xxxxx@h/", "c"}
 	back, err = r.Unmask(&s)
 	require.NoError(t, err)
 	assert.Equal(t, "New", back.Title)
 	assert.Equal(t, s.Description, back.Description)
-	assert.Equal(t, []string{"b", "http://u:zq-3@h/"}, back.Tags)
+	assert.Equal(t, []string{"b", "http://u:zq-3@h/", "http://u:zq-4@h/", "c"}, back.Tags)
+
+	// One of two tags that are shown alike is taken out: nothing tells which.
+	r.Tags = []string{"b", "http://u:xxxxx@h/"}
+	_, err = r.Unmask(&s)
+	assert.Equal(t, UnmaskError{MaskRefusal("tags[1]")}, err)
 
 	// A mask whose secret would be lost is refused, and quotes nothing.
 	r = s.Redacted()
@@ -257,8 +262,8 @@ func TestMetadataShown(t *testing.T) {
 	}
 }
 
-// TestKeepTexts: each stored text is used once, a mask that is stored as
-// such stays, and a list too long to be valid is left alone.
+// TestKeepTexts: masks are counted as KeepSecrets counts them, a mask that
+// is stored as such stays, and a list too long to be valid is left alone.
 func TestKeepTexts(t *testing.T) {
 	const a, b, shown = "http://u:1@h/", "http://u:2@h/", "http://u:xxxxx@h/"
 	for _, c := range []struct {
@@ -268,7 +273,11 @@ func TestKeepTexts(t *testing.T) {
 	}{
 		{"none", nil, nil, nil, nil},
 		{"in order", []string{shown, "x", shown}, []string{a, b}, []string{a, "x", b}, nil},
-		{"one too many", []string{shown, shown}, []string{a}, []string{a, shown}, []int{1}},
+		{"one stored, two masks", []string{shown, shown}, []string{a}, []string{a, a}, nil},
+		{"one of two taken out", []string{"x", shown}, []string{a, b}, []string{"x", shown}, []int{1}},
+		{"two stored, three masks", []string{shown, shown, shown}, []string{a, b}, []string{shown, shown, shown}, []int{0, 1, 2}},
+		{"one of two typed again", []string{b, shown}, []string{a, b}, []string{b, shown}, []int{1}},
+		{"two forms", []string{shown, "http://v:xxxxx@h/", "http://w:xxxxx@h/"}, []string{"http://v:3@h/", a}, []string{a, "http://v:3@h/", "http://w:xxxxx@h/"}, []int{2}},
 		{"a stored mask", []string{shown, "xxxxx"}, []string{a, "xxxxx"}, []string{a, "xxxxx"}, nil},
 		{"a new text", []string{"plain", b}, []string{a}, []string{"plain", b}, nil},
 		{"too long", []string{shown}, slices.Repeat([]string{a}, MaxTags+1), []string{shown}, nil},
