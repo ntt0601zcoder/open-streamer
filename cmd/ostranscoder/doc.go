@@ -52,7 +52,8 @@
 // encoded frames and, when Configure asks for a thumbnail, Shot messages
 // (from keys alone when there are no rungs), drains on Discontinuity,
 // swaps the watermark at the next picture on SetWatermark (one it cannot
-// take is fatal), and writes Stats every second. A watermark's font is
+// take is fatal), moves to another audio gain over the next audio frame on
+// SetAudioGain, and writes Stats every second. A watermark's font is
 // written to the child's private temp directory, where drawtext reads it;
 // fontconfig is given no font, so a font FreeType refuses fails the
 // watermark instead of being drawn in a system font. A shot that cannot be made

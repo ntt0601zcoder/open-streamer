@@ -90,7 +90,7 @@ func TestValidate(t *testing.T) {
 		{"copy with height", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Height = 720 }},
 		{"copy with bitrate", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].BitrateKbps = 1 }},
 		{"copy with max bitrate", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].MaxBitrateKbps = 1 }},
-		{"copy with b-frames", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].BFrames = 1 }},
+		{"copy with b-frames", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].BFrames = new(0) }},
 		{"copy with preset", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Preset = "fast" }},
 		{"copy with encoder", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Encoder = "x264" }},
 		{"odd height", "transcode.renditions[1].height", func(s *Stream) { s.Transcode.Renditions[1].Height = 719 }},

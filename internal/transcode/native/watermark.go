@@ -386,21 +386,23 @@ func (e *drawtextError) Unwrap() error { return e.libav }
 // opacity is OpacityPct as a libavfilter alpha with two decimals.
 func opacity(pct int) string { return fmt.Sprintf("%.2f", float64(pct)/100) }
 
-// textGraph is the drawtext graph string for a picture of height h: only
-// numbers and the child's own paths.
-func (m *watermarker) textGraph(h int) string {
+// textGraph is the drawtext graph string for a picture of width pw and
+// height h: only numbers and the child's own paths.
+func (m *watermarker) textGraph(pw, h int) string {
 	w := m.wm
 	px := max(minFontPx, int(math.Round(float64(h)*float64(w.SizePct)/100)))
+	border := max(1, px/borderDivisor)
 	a := opacity(w.OpacityPct)
-	x, y := picture.PositionExpr(w.Position, "w", "h", "tw", "th", picture.Margin(h))
+	mx, my := w.Margins(pw, h)
+	x, y := picture.PositionExpr(w.Position, "w", "h", "tw", "th", mx, my, border)
 	reload := ""
 	if picture.HasTime(w.Text) {
 		reload = ":reload=1"
 	}
 	return fmt.Sprintf("drawtext=fontfile=%s:textfile=%s:expansion=none%s:fontsize=%d"+
-		":fontcolor=white@%s:borderw=%d:bordercolor=black@%s:x=%s:y=%s,format=yuv420p",
+		":fontcolor=white@%s:borderw=%d:bordercolor=black@%s:x='%s':y='%s',format=yuv420p",
 		filepath.Join(m.dir, "font.ttf"), filepath.Join(m.dir, "text"), reload, px,
-		a, max(1, px/borderDivisor), a, x, y)
+		a, border, a, x, y)
 }
 
 // imageGraph is the overlay graph string for a picture of width w and
@@ -408,9 +410,10 @@ func (m *watermarker) textGraph(h int) string {
 func (m *watermarker) imageGraph(w, h int) string {
 	wm := m.wm
 	mw := max(minMarkW, int(math.Round(float64(w)*float64(wm.SizePct)/100)))
-	x, y := picture.PositionExpr(wm.Position, "W", "H", "w", "h", picture.Margin(h))
+	mx, my := wm.Margins(w, h)
+	x, y := picture.PositionExpr(wm.Position, "W", "H", "w", "h", mx, my, 0)
 	return fmt.Sprintf("[wm]scale=%d:-1,format=yuva420p,colorchannelmixer=aa=%s[o];"+
-		"[in][o]overlay=%s:%s:format=auto,format=yuv420p", mw, opacity(wm.OpacityPct), x, y)
+		"[in][o]overlay='%s':'%s':format=auto,format=yuv420p", mw, opacity(wm.OpacityPct), x, y)
 }
 
 // build makes the graph for pictures of k, the first of which is at pts.
@@ -467,7 +470,7 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 		outputs.SetNext(wmOut) // freed with outputs
 		m.desc = m.imageGraph(k.w, k.h)
 	} else {
-		m.desc = m.textGraph(k.h)
+		m.desc = m.textGraph(k.w, k.h)
 	}
 	if err := g.Parse(m.desc, inputs, outputs); err != nil {
 		if m.img == nil {

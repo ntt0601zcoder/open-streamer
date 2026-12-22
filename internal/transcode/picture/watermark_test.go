@@ -7,6 +7,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,16 +148,66 @@ func TestHasTime(t *testing.T) {
 
 func TestPositionExpr(t *testing.T) {
 	want := map[Position][2]string{
-		TopLeft:     {"9", "9"},
-		TopRight:    {"W-w-9", "9"},
-		BottomLeft:  {"9", "H-h-9"},
-		BottomRight: {"W-w-9", "H-h-9"},
+		TopLeft:     {"max(2,min(9,W-w-2))", "max(2,min(4,H-h-2))"},
+		TopRight:    {"max(2,W-w-9)", "max(2,min(4,H-h-2))"},
+		BottomLeft:  {"max(2,min(9,W-w-2))", "max(2,H-h-4)"},
+		BottomRight: {"max(2,W-w-9)", "max(2,H-h-4)"},
 		Center:      {"(W-w)/2", "(H-h)/2"},
 	}
 	for p, w := range want {
-		x, y := PositionExpr(p, "W", "H", "w", "h", 9)
+		x, y := PositionExpr(p, "W", "H", "w", "h", 9, 4, 2)
 		if x != w[0] || y != w[1] {
 			t.Errorf("position %d = %q,%q want %q,%q", p, x, y, w[0], w[1])
+		}
+	}
+}
+
+// A margin smaller than the overlay's edge leaves room for the edge.
+func TestPositionExprEdge(t *testing.T) {
+	if x, y := PositionExpr(BottomRight, "W", "H", "w", "h", 0, 3, 3); x != "max(3,W-w-3)" || y != "max(3,H-h-3)" {
+		t.Errorf("%q, %q", x, y)
+	}
+	if x, y := PositionExpr(TopLeft, "W", "H", "w", "h", 0, 3, 0); x != "max(0,min(0,W-w-0))" || y != "max(0,min(3,H-h-0))" {
+		t.Errorf("%q, %q", x, y)
+	}
+}
+
+func TestMargins(t *testing.T) {
+	for _, c := range []struct {
+		x, y   *float64
+		wx, wy int
+	}{
+		{nil, nil, 22, 22},
+		{new(0.0), nil, 0, 22},
+		{nil, new(2.5), 22, 27},
+		{new(2.5), new(10.0), 48, 108},
+		{new(100.0), new(0.05), 1920, 1},
+	} {
+		if x, y := (Watermark{MarginXPct: c.x, MarginYPct: c.y}).Margins(1920, 1080); x != c.wx || y != c.wy {
+			t.Errorf("%v, %v: %d, %d, want %d, %d", c.x, c.y, x, y, c.wx, c.wy)
+		}
+	}
+}
+
+func TestValidateMargins(t *testing.T) {
+	for _, c := range []struct {
+		pos  Position
+		x, y *float64
+		want string
+	}{
+		{TopLeft, new(0.0), new(100.0), ""},
+		{Center, nil, nil, ""},
+		{Center, nil, new(0.0), "watermark: the centre takes no margin"},
+		{BottomRight, new(-1.0), nil, "watermark: margin -1 out of range 0..100"},
+		{BottomRight, nil, new(100.5), "watermark: margin 100.5 out of range 0..100"},
+		{BottomRight, nil, new(math.NaN()), "watermark: margin NaN out of range 0..100"},
+	} {
+		got := ""
+		if err := (Watermark{Text: "x", Position: c.pos, MarginXPct: c.x, MarginYPct: c.y}).Validate(); err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("position %d: %q, want %q", c.pos, got, c.want)
 		}
 	}
 }

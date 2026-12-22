@@ -69,8 +69,8 @@ func (e edit) drop() {
 }
 
 // Supervisor runs one stream: it builds a generation from the spec, serves
-// it, applies output, input and watermark edits in place, and rebuilds it
-// for any other edit or after a failure.
+// it, applies output, input, watermark and audio gain edits in place, and
+// rebuilds it for any other edit or after a failure.
 type Supervisor struct {
 	name  string
 	env   Env

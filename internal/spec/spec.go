@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -135,7 +136,7 @@ type Rendition struct {
 	Framerate      string `json:"framerate,omitempty" yaml:"framerate,omitempty"`     // "" (the source's), "25", "30000/1001", "29.97" (ParseFramerate)
 	BitrateKbps    int    `json:"bitrate_kbps,omitempty" yaml:"bitrate_kbps,omitempty"`
 	MaxBitrateKbps int    `json:"max_bitrate_kbps,omitempty" yaml:"max_bitrate_kbps,omitempty"`
-	BFrames        int    `json:"b_frames,omitempty" yaml:"b_frames,omitempty"`
+	BFrames        *int   `json:"b_frames,omitempty" yaml:"b_frames,omitempty"` // nil: the default; 0 or -1: none
 	Preset         string `json:"preset,omitempty" yaml:"preset,omitempty"`
 	Encoder        string `json:"encoder,omitempty" yaml:"encoder,omitempty"` // "" (the codec's software encoder), "x264", "x265", "svtav1", "nvenc"
 	Profile        string `json:"profile,omitempty" yaml:"profile,omitempty"` // "": the codec's default
@@ -169,7 +170,13 @@ type Audio struct {
 	BitrateKbps int  `json:"bitrate_kbps,omitempty" yaml:"bitrate_kbps,omitempty"`
 	SampleRate  int  `json:"sample_rate,omitempty" yaml:"sample_rate,omitempty"`
 	Channels    int  `json:"channels,omitempty" yaml:"channels,omitempty"`
+	// GainDB is the gain on the decoded audio before it is encoded, -30 to
+	// 30 dB in steps of 0.1; 0: none.
+	GainDB float64 `json:"gain_db,omitempty" yaml:"gain_db,omitempty"`
 }
+
+// GainTenths returns a's gain in tenths of a dB, as the transcoder takes it.
+func (a Audio) GainTenths() int { return int(math.Round(a.GainDB * 10)) }
 
 // Watermark is a text or an image drawn on every encoded rung.
 type Watermark struct {
@@ -179,6 +186,11 @@ type Watermark struct {
 	OpacityPct int    `json:"opacity_pct,omitempty" yaml:"opacity_pct,omitempty"`
 	SizePct    int    `json:"size_pct,omitempty" yaml:"size_pct,omitempty"`
 	TimeZone   string `json:"time_zone,omitempty" yaml:"time_zone,omitempty"`
+	// MarginXPct and MarginYPct are the distances from the corner, 0 to 100
+	// percent of the picture's width and height; nil: the default margin, 2 %
+	// of the height. The centre takes none.
+	MarginXPct *float64 `json:"margin_x_pct,omitempty" yaml:"margin_x_pct,omitempty"`
+	MarginYPct *float64 `json:"margin_y_pct,omitempty" yaml:"margin_y_pct,omitempty"`
 	// Font is a font asset's name (R-E8); text only; "" means the embedded
 	// font.
 	Font string `json:"font,omitempty" yaml:"font,omitempty"`
@@ -415,8 +427,14 @@ func (s Stream) clone() Stream {
 	if s.Transcode != nil {
 		t := *s.Transcode
 		t.Renditions = slices.Clone(t.Renditions)
+		for i := range t.Renditions {
+			t.Renditions[i].BFrames = clonePtr(t.Renditions[i].BFrames)
+		}
 		t.Audio = clonePtr(t.Audio)
-		t.Watermark = clonePtr(t.Watermark)
+		if t.Watermark = clonePtr(t.Watermark); t.Watermark != nil {
+			t.Watermark.MarginXPct = clonePtr(t.Watermark.MarginXPct)
+			t.Watermark.MarginYPct = clonePtr(t.Watermark.MarginYPct)
+		}
 		t.Video = clonePtr(t.Video)
 		s.Transcode = &t
 	}

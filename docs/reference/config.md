@@ -41,7 +41,7 @@ The server decodes it strictly:
 
 - An unknown key is an error, and so is a key written twice.
 - Anchors, aliases and merge keys are refused.
-- A number is a plain decimal integer: `720`, never `0720`, `720.0` or `0x2d0`.
+- A number is a plain decimal integer: `720`, never `0720`, `720.0` or `0x2d0`. Only a key whose type is `number` takes a fraction, such as `2.5`.
 - Text that looks like a number is quoted: a stream named `007` is written `"007"`.
 
 ### `version`
@@ -840,7 +840,7 @@ How the source's picture meets the size of a rendition that sets both `width` an
 The framerate of the rendition, from 1 to 120 frames per second: a whole number such as `25`, a fraction such as `30000/1001`, or one of `"23.976"`, `"29.97"` and `"59.94"`, which mean 24000/1001, 30000/1001 and 60000/1001.
 In the config file, put quotes around a value with a decimal point.
 A rate below the source's drops pictures evenly. A rate above the source's encodes at the source's rate, since no picture is ever repeated.
-An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `-1` as well: with B-frames the rendition can lose its first pictures.
+An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `0` as well: with B-frames the rendition can lose its first pictures.
 
 - **Type:** string
 - **Default:** none: the source's framerate
@@ -865,12 +865,12 @@ An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with
 
 ### `streams.transcode.renditions.b_frames`
 
-The number of consecutive B-frames, from -1 to 3. `0` is the default, and `-1` means none.
-An H.264 rendition with the `baseline` profile has no B-frames, so it takes only `0` and `-1`. An `av1` rendition takes only `0`.
+The number of consecutive B-frames, from 0 to 3. `0` means none, and so does `-1`. Leave the key out for the default.
+An `av1` rendition and an H.264 rendition with the `baseline` profile have no B-frames, so they take no number above 0.
 An NVIDIA card may encode fewer than an `nvenc` rendition asks for, or none. The rendition then gets the most the card encodes, and counts in `bframes_capped` of the stream's status.
 
 - **Type:** integer
-- **Default:** `0`: 2 B-frames, or none with `av1` and with the `baseline` profile
+- **Default:** `2`, or `0` with `av1` and with the `baseline` profile
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.preset`
@@ -966,6 +966,18 @@ The channels of the encoded audio: 1, 2, 6 or 8. `0` is the default.
 - **Default:** `2`
 - **Applies:** `rebuild`
 
+### `streams.transcode.audio.gain_db`
+
+The gain on the audio before it is encoded, in decibels, from -30 to 30 in steps of 0.1. A positive gain makes the audio louder, and a negative one quieter.
+A peak that the gain takes past full scale stays at full scale, which distorts it.
+Beside `copy: true` it does nothing, as the other keys of the audio, since a copy is never decoded.
+
+A change moves the running audio to the new level with no break.
+
+- **Type:** number
+- **Default:** `0`
+- **Applies:** `live`
+
 ### `streams.transcode.watermark.text`
 
 A text drawn on every encoded picture, of at most 256 bytes. A watermark sets exactly one of `text` and `image`, and one that sets neither is off.
@@ -992,6 +1004,28 @@ The corner the watermark sits in: `tl`, `tr`, `bl` or `br`, or `c` for the centr
 
 - **Type:** string
 - **Default:** none: `tl`, the top left
+- **Applies:** `live`
+
+### `streams.transcode.watermark.margin_x_pct`
+
+The distance between the watermark and the left or the right side of the picture, whichever its corner has, in percent of the picture's width, from 0 to 100.
+Without the key, the distance is 2 percent of the picture's height, as it is above or below the watermark.
+A watermark at the centre takes no margin: the server refuses the key beside `position: c`.
+
+A watermark stays inside the picture. When the margin leaves no room for it, it stops at the opposite side, so with `100` it sits there.
+One that is itself larger than the picture starts at the left or the top side, and is cut at the other.
+
+- **Type:** number
+- **Default:** none: 2 percent of the picture's height
+- **Applies:** `live`
+
+### `streams.transcode.watermark.margin_y_pct`
+
+The distance between the watermark and the top or the bottom side of the picture, in percent of the picture's height, from 0 to 100.
+Everything else is as for `margin_x_pct`.
+
+- **Type:** number
+- **Default:** none: 2 percent of the picture's height
 - **Applies:** `live`
 
 ### `streams.transcode.watermark.opacity_pct`
@@ -1627,9 +1661,12 @@ streams:
         bitrate_kbps: 128
         sample_rate: 48000
         channels: 2
+        gain_db: -2.5
       watermark:
         text: "LIVE %H:%M"
         position: br
+        margin_x_pct: 2.5
+        margin_y_pct: 4
         opacity_pct: 80
         size_pct: 5
         time_zone: Europe/Berlin

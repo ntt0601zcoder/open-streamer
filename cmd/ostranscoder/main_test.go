@@ -1269,3 +1269,46 @@ func TestMainSVTLogLevel(t *testing.T) {
 		})
 	}
 }
+
+// TestServeSetAudioGain: SetAudioGain between two frames changes no frame's
+// place in time and drops none; one the pipeline refuses is fatal.
+func TestServeSetAudioGain(t *testing.T) {
+	src := source(t)
+	audio := func(gain bool) []media.Frame {
+		h, errc := startChild(t, run)
+		require.NoError(t, h.send(wire.Configure{Audio: &wire.AudioEncode{GainTenths: -60}}))
+		half := len(src) / 2
+		require.NoError(t, h.sendFrames(src[:half]))
+		if gain {
+			require.NoError(t, h.send(wire.SetAudioGain{Tenths: 60}))
+		}
+		require.NoError(t, h.sendFrames(src[half:]))
+		require.NoError(t, h.send(wire.Stop{}))
+		e := h.wait(t, errc)
+		require.NoError(t, e.runErr)
+		c := collect(e.msgs)
+		require.Empty(t, c.errs)
+		return c.frames[-1]
+	}
+	plain, gained := audio(false), audio(true)
+	require.NotEmpty(t, plain)
+	require.Len(t, gained, len(plain))
+	louder := 0
+	for i := range plain {
+		require.Equal(t, plain[i].PTS, gained[i].PTS, "frame %d", i)
+		if !bytes.Equal(bytes.Join(plain[i].Data, nil), bytes.Join(gained[i].Data, nil)) {
+			louder++
+		}
+	}
+	assert.Greater(t, louder, len(plain)/4, "the gain changed nothing")
+	assert.Less(t, louder, len(plain)*3/4, "the gain reached back")
+
+	h, errc := startChild(t, run)
+	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}}))
+	require.NoError(t, h.send(wire.SetAudioGain{Tenths: 60}))
+	e := h.wait(t, errc)
+	require.EqualError(t, e.runErr, "ostranscoder: transcode: set audio gain: no audio is encoded")
+	c := collect(e.msgs)
+	require.Len(t, c.errs, 1)
+	assert.True(t, c.errs[0].Fatal)
+}

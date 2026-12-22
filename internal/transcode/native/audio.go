@@ -2,10 +2,27 @@
 
 package native
 
+// #include <libavutil/frame.h>
+//
+// // osv2_gain multiplies the samples of a planar float frame by a gain that
+// // goes evenly from g0 to g1 over the frame, and holds each at full scale.
+// static void osv2_gain(AVFrame *f, float g0, float g1) {
+//     const float step = (g1 - g0) / f->nb_samples;
+//     for (int c = 0; c < f->ch_layout.nb_channels; c++) {
+//         float *s = (float *)f->extended_data[c];
+//         for (int i = 0; i < f->nb_samples; i++) {
+//             const float v = s[i] * (g0 + step * (i + 1));
+//             s[i] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+//         }
+//     }
+// }
+import "C"
+
 import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/asticode/go-astiav"
 
@@ -68,6 +85,7 @@ type audioTrack struct {
 	catchUp   bool  // the input is early: drop until it meets the prediction
 	primed    bool  // the build's first packet has been seen
 	resampled bool  // the resampler has had input
+	gain      int   // the gain of the last encoded frame, in tenths of a dB; out.GainTenths is the one to move to
 	corrupt   corruptRun
 }
 
@@ -166,6 +184,7 @@ func (a *audioTrack) build(cfg *media.TrackConfig) error {
 	a.decPkt, a.decFrm = newInPacket(), astiav.AllocFrame()
 	a.res, a.encPkt = astiav.AllocFrame(), astiav.AllocPacket()
 	a.anchored, a.primed, a.catchUp, a.resampled = false, false, false, false
+	a.gain = a.out.GainTenths
 	a.corrupt = corruptRun{}
 	return nil
 }
@@ -323,6 +342,21 @@ func (a *audioTrack) write(f *astiav.Frame, drop int) error {
 	return nil
 }
 
+// applyGain applies the gain to a frame that goes to the encoder: over the
+// frame, from the last frame's gain to the one asked for. Without any gain
+// the samples are left as they are, those past full scale included.
+func (a *audioTrack) applyGain(f *astiav.Frame) {
+	from, to := a.gain, a.out.GainTenths
+	a.gain = to
+	if from == 0 && to == 0 {
+		return
+	}
+	C.osv2_gain((*C.AVFrame)(f.UnsafePointer()), C.float(factor(from)), C.float(factor(to)))
+}
+
+// factor is a gain in tenths of a dB as a factor of the amplitude.
+func factor(tenths int) float64 { return math.Pow(10, float64(tenths)/200) }
+
 // encode sends every full frame of the FIFO to the encoder, and with final
 // the short rest too.
 func (a *audioTrack) encode(epoch uint32, final bool) ([]Output, error) {
@@ -336,6 +370,7 @@ func (a *audioTrack) encode(epoch uint32, final bool) ([]Output, error) {
 			f.Free()
 			return out, fmt.Errorf("audio fifo: read: %w", err)
 		}
+		a.applyGain(f)
 		f.SetPts(a.anchor + media.SampleTime(a.sent*int64(a.frameSize), a.out.SampleRate))
 		a.sent++
 		err = a.enc.SendFrame(f)
