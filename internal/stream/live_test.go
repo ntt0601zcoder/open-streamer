@@ -208,7 +208,7 @@ func TestSupervisorLiveWatermark(t *testing.T) {
 	assert.Equal(t, before.Since, st.Since)
 	assert.Zero(t, st.Rebuilds)
 	assert.Zero(t, st.Restarts)
-	assert.Equal(t, before.Transcoder.PID, st.Transcoder.PID)
+	assert.EqualValues(t, 1, st.Transcoder.Spawns, "the transcoder was restarted")
 	assert.Equal(t, before.Transcoder.Spawns, st.Transcoder.Spawns)
 	assert.Empty(t, st.LastError)
 	assert.Same(t, v, s.View())
@@ -253,7 +253,7 @@ func TestSupervisorLiveEditAllParts(t *testing.T) {
 	assert.Equal(t, before.Generation, st.Generation)
 	assert.Equal(t, before.Since, st.Since)
 	assert.Zero(t, st.Rebuilds)
-	assert.Equal(t, before.Transcoder.PID, st.Transcoder.PID)
+	assert.EqualValues(t, 1, st.Transcoder.Spawns, "the transcoder was restarted")
 	assert.Equal(t, []string{urlB}, st.Inputs)
 	assert.False(t, st.Outputs.RTSP)
 }
@@ -925,7 +925,7 @@ func TestSupervisorLiveSegments(t *testing.T) {
 	}
 	st := s.Status()
 	assert.Equal(t, before.Generation, st.Generation)
-	assert.Equal(t, before.Transcoder.PID, st.Transcoder.PID)
+	assert.EqualValues(t, 1, st.Transcoder.Spawns, "the transcoder was restarted")
 
 	// The defaults written out change nothing; the block taken away does.
 	next = cloneSpec(next)
