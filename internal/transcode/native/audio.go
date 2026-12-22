@@ -2,20 +2,22 @@
 
 package native
 
-// #include <libavutil/frame.h>
-//
-// // osv2_gain multiplies the samples of a planar float frame by a gain that
-// // goes evenly from g0 to g1 over the frame, and holds each at full scale.
-// static void osv2_gain(AVFrame *f, float g0, float g1) {
-//     const float step = (g1 - g0) / f->nb_samples;
-//     for (int c = 0; c < f->ch_layout.nb_channels; c++) {
-//         float *s = (float *)f->extended_data[c];
-//         for (int i = 0; i < f->nb_samples; i++) {
-//             const float v = s[i] * (g0 + step * (i + 1));
-//             s[i] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
-//         }
-//     }
-// }
+/*
+#include <libavutil/frame.h>
+
+// osv2_gain multiplies the samples of a planar float frame by a gain that
+// goes evenly from g0 to g1 over the frame, and holds each at full scale.
+static void osv2_gain(AVFrame *f, float g0, float g1) {
+	const float step = (g1 - g0) / f->nb_samples;
+	for (int c = 0; c < f->ch_layout.nb_channels; c++) {
+		float *s = (float *)f->extended_data[c];
+		for (int i = 0; i < f->nb_samples; i++) {
+			const float v = s[i] * (g0 + step * (i + 1));
+			s[i] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+		}
+	}
+}
+*/
 import "C"
 
 import (
