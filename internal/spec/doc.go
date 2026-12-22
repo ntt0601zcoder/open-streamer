@@ -15,15 +15,15 @@
 //
 // Diff sorts an edit into one of four classes, by how much of the stream it
 // touches: none, outputs only, live (the inputs, the watermark, the audio
-// language or the DVR, applied to the running pipeline) and rebuild.
+// gain, the audio language, the live segments or the DVR, applied to the
+// running pipeline) and rebuild.
 // Recorded tells whether a document asks for a recording. Assets names the
 // asset files a document refers to: the watermark's image or font.
 //
 // A document's secrets are the credentials inside its input and push URLs,
 // the values of its inputs' headers and outputs.srt_passphrase. They are
-// write-only: Redacted is the view
-// every response shows, with each secret replaced by the mask xxxxx, and
-// Unmask resolves a document that was written back with masks in it against
+// write-only: Redacted is the view every response shows, with each secret
+// replaced by the mask xxxxx, and Unmask resolves a document that was written back with masks in it against
 // the stored one. A mask stands only for a stored URL of the same stream
 // and the same list whose redacted form equals the sent text, so changing
 // anything around a mask (host, port, user, path) needs the secret typed
