@@ -41,6 +41,8 @@ sessions:
 The `sessions` section applies without a restart.
 
 > **Caution:** Anyone who holds the secret can mint a token of any stream. A new secret makes every token signed with the old one invalid at once, so replace it to revoke every token.
+>
+> Within 2 seconds, a new secret also ends the HTTP-TS, RTMP, RTSP and SRT sessions that play with an old token, with the reason `auth`, on every stream that asks for a token: by `play_auth`, or by the `require_token` of its playback policy. An HLS or DASH viewer gets 403 at its next request. A stream that asks for no token keeps its viewers.
 
 ### Mint a token
 

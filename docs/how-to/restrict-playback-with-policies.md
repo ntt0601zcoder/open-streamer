@@ -210,6 +210,7 @@ An edit restarts no stream:
 - HTTP-TS, RTMP, RTSP and SRT: the server judges the open sessions again within about a second, by address, country, and `require_token` for a session without a token. It ends a refused session with the reason `policy`.
 - The user agent and the website are judged only when a session opens, because the server never stores them.
 - A new `token_secret` ends the sessions that hold a token of the old one, with the reason `auth`. Sessions on server tokens go on.
+- A new `sessions.token_secret` ends, with the reason `auth`, the sessions that hold a server token of the old one, on every stream whose policy has `require_token`. Sessions on a token of the policy go on.
 
 A new country database counts as an edit.
 

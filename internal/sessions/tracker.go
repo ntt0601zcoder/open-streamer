@@ -596,7 +596,9 @@ type ending struct {
 // (TokenExpired) or that the stream's play_auth no longer admits (Auth),
 // re-judges the connection sessions of a stream whose playback policy or
 // policy set changed since they were last judged (RevokePolicy, or Auth
-// for a policy token whose secret changed),
+// for a policy token whose secret changed), ends those whose policy
+// requires a token and whose server token the secret in force no longer
+// verifies (Auth),
 // revokes the publishers holding a token the secret in force no longer
 // verifies (Auth), ends the idle inferred sessions (Idle), drops
 // the lapsed holds and the state of the forgotten names none holds. It
@@ -709,7 +711,7 @@ func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.
 			return Auth
 		}
 		if !x.inferred {
-			if r := policyVerdict(x, p.info.Policy, pols); r != "" {
+			if r := policyVerdict(x, p.info.Policy, pols, gen); r != "" {
 				return r
 			}
 		}

@@ -133,25 +133,33 @@ func ipOf(a netip.AddrPort) string {
 
 // policyVerdict re-judges the connection session x by code, its stream's
 // playback policy now, when code or the set's generation changed since x
-// was last judged: RevokePolicy when the IP and country rules refuse its
-// IP, or when the policy requires a token and x holds none; Auth when x
-// holds a policy token and the policy's secret is another now. A session
-// whose stream no longer names a policy is kept. The user agent and the
-// Referer are never kept, so their rules are judged at admission only. The
-// caller holds sweepMu, which guards x.pol and x.polGen.
-func policyVerdict(x *Session, code string, set *policy.Set) string {
-	gen := set.Gen()
-	if code == x.pol && gen == x.polGen {
+// was last judged, and on every sweep once gen, the generation of the
+// server's secret in force, is not the one x's server token verified under
+// (the server's secret changes without the policies): RevokePolicy when
+// the IP and country rules refuse its IP, or when the policy requires a
+// token and x holds none; Auth when the policy requires a token and x's
+// server token no longer verifies, or when x holds a policy token and the
+// policy's secret is another now. A session whose stream no longer names a
+// policy is kept. The user agent and the Referer are never kept, so their
+// rules are judged at admission only. The caller holds sweepMu, which
+// guards x.pol and x.polGen.
+func policyVerdict(x *Session, code string, set *policy.Set, gen uint64) string {
+	polGen := set.Gen()
+	changed := code != x.pol || polGen != x.polGen
+	stale := x.authed && x.gen != gen
+	if !changed && !stale {
 		return ""
 	}
-	x.pol, x.polGen = code, gen
+	x.pol, x.polGen = code, polGen
 	switch {
 	case code == "":
 		return ""
-	case set.Reapply(code, x.g.Remote.Addr()) != "":
+	case changed && set.Reapply(code, x.g.Remote.Addr()) != "":
 		return RevokePolicy
 	case set.RequiresToken(code) && !x.authed && !x.polTok:
 		return RevokePolicy
+	case set.RequiresToken(code) && stale:
+		return Auth
 	case x.polTok && set.SecretTag(code) != x.polSecret:
 		return Auth
 	}

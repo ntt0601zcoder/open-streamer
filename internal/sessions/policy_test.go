@@ -485,6 +485,63 @@ func TestSweepPolicySecretChange(t *testing.T) {
 	assert.Equal(t, 2, total)
 }
 
+// connOutputs are the outputs that open one session per connection.
+var connOutputs = []Output{HTTPTS, RTMP, RTSP, SRT}
+
+// TestSweepServerSecretRotatedUnderPolicy: under a policy's require_token
+// alone, without play_auth, a new sessions.token_secret ends the connection
+// sessions on a server token at the next sweep, though neither the policies
+// nor the stream's policy changed; the sessions on a token of the policy
+// stay, and so do the server tokens' while the policy requires none.
+func TestSweepServerSecretRotatedUnderPolicy(t *testing.T) {
+	exp := t0.Add(30 * 24 * time.Hour)
+	server := "token=" + sign(t, secretA, token.Play, "cam", "v", exp)
+	for _, own := range []string{"", polSecretA} {
+		p := spec.Policy{Code: "p", RequireToken: true, TokenSecret: own}
+		s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"}, p)
+		var srv, pol []*Session
+		for _, out := range connOutputs {
+			_, x, _ := openRecord(t, s, preq(out, server, "192.0.2.1:5", "", ""))
+			srv = append(srv, x)
+			if own != "" {
+				_, x, _ = openRecord(t, s, preq(out, "token="+polToken(own, "cam", exp), "192.0.2.2:5", "", ""))
+				pol = append(pol, x)
+			}
+		}
+		// Settings with the same secret start no new generation.
+		s.Configure(Settings{Secret: secretA, IdleTimeout: time.Minute})
+		s.Sweep(t0.Add(time.Second))
+		for _, x := range srv {
+			require.Empty(t, x.Revoked(), "%s: the same secret", x.g.Output)
+		}
+
+		s.Configure(Settings{Secret: secretB})
+		_, err := s.Authorize(preq(RTMP, server, "192.0.2.3:5", "", ""))
+		require.ErrorIs(t, err, ErrForbidden, "the gate refuses the old token")
+		s.Sweep(t0.Add(2 * time.Second))
+		for i, x := range srv {
+			assert.Equal(t, Auth, x.Revoked(), "%s: the old secret's token", connOutputs[i])
+			assert.Equal(t, uint64(1), s.revokedN[connOutputs[i].index()][revokeIndex(Auth)].Load(), connOutputs[i])
+		}
+		for i, x := range pol {
+			assert.Empty(t, x.Revoked(), "%s: the policy's token", connOutputs[i])
+		}
+	}
+
+	// No rule of the stream asks for a token: kept, as the gate admits the
+	// viewer; once require_token is on, the stale token does not pass it.
+	open := spec.Policy{Code: "p"}
+	s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"}, open)
+	_, x, _ := openRecord(t, s, preq(RTMP, server, "192.0.2.1:5", "", ""))
+	s.Configure(Settings{Secret: secretB})
+	s.Sweep(t0.Add(time.Second))
+	assert.Empty(t, x.Revoked(), "a policy without require_token")
+	open.RequireToken = true
+	s.SetPolicies(policy.Compile([]spec.Policy{open}, testGeo, 2))
+	s.Sweep(t0.Add(2 * time.Second))
+	assert.Equal(t, Auth, x.Revoked(), "require_token turned on over a stale token")
+}
+
 func TestSweepPolicyTokenExpiry(t *testing.T) {
 	exp := t0.Add(10 * time.Second)
 	s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true, TokenSecret: polSecretA})

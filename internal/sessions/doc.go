@@ -100,7 +100,9 @@
 // fails (a rebuild), but its idle inferred sessions. A connection session
 // whose stream's policy code or policy set changed since it was last
 // judged is judged again by the IP and country rules, require_token and
-// the policy secret; an inferred one is judged at its next request. A kick also holds the
+// the policy secret; one on a server token ends with auth once the server's
+// secret changed, when play_auth or the policy's require_token asks for a
+// token; an inferred one is judged at its next request. A kick also holds the
 // session's (stream, output, client IP, token tag) for KickHold, a
 // publisher's (stream, direction, client IP, token tag), in an immutable
 // map behind an atomic pointer, so the check takes no lock.

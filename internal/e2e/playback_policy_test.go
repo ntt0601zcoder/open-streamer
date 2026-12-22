@@ -145,6 +145,43 @@ func TestPlaybackPolicyTokens(t *testing.T) {
 	assert.Equal(t, http.StatusOK, playlistCode(t, m, minted), "the server's token under play_auth")
 }
 
+// TestPlaybackPolicyServerSecretReplaced: a stream whose policy has
+// require_token, without play_auth, plays on every connection output with a
+// server token. A new sessions.token_secret ends each of those viewers with
+// the reason auth and refuses the token on HLS; the viewer on a token of
+// the policy plays on.
+func TestPlaybackPolicyServerSecretReplaced(t *testing.T) {
+	t.Parallel()
+	m := sessServer(t, sessOpt{sessions: sessSecrets()})
+	putPolicy(t, m, spec.Policy{Code: polCode, RequireToken: true, TokenSecret: polSecret}, "created")
+	sessReady(t, m, policed(sessCam(t, "cam", false)))
+	minted, _ := sessMinted(t, m, `{"ttl_sec":600}`)
+	leaked := map[string]*sessClient{}
+	for _, r := range sessConns {
+		leaked[r.name] = sessOpen(t, m, r, minted, "")
+		leaked[r.name].started(t)
+	}
+	member := sessOpen(t, m, sessRTMP, polToken("cam"), "")
+	member.started(t)
+	sessWait(t, m, "?stream=cam", len(sessConns)+1, serverWait)
+	require.Equal(t, http.StatusOK, playlistCode(t, m, minted))
+
+	text, etag := m.configText(t)
+	code, _ := m.putConfig(t, hookOnce(t, text, sessionsSecretLine, `  token_secret: "`+sessSecret2+`"`), etag)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, http.StatusForbidden, playlistCode(t, m, minted), "the old token on HLS")
+	for name, c := range leaked {
+		assert.True(t, c.endedBy(sessExit), "%s: the viewer on the old token ends", name)
+	}
+	for _, r := range sessConns {
+		assert.InDelta(t, 1, sessRevoked(t, m, r.out, sessions.Auth), 0, "%s: revoked with auth", r.name)
+	}
+	n := member.n.Load()
+	pollUntil(t, 5*time.Second, func() bool { return member.n.Load() > n }, "the viewer on the policy's token plays on")
+	require.Nil(t, member.result(), "the viewer on the policy's token plays on")
+	assert.Equal(t, "policy", sessWait(t, m, "?stream=cam&output=rtmp", 1, serverWait)[0].TokenKind)
+}
+
 // TestPlaybackPolicyCountry: with a GeoIP database that places 127.0.0.0/8
 // in ZZ, denying ZZ and allowing only VN refuse the viewer, and allowing ZZ
 // plays.
