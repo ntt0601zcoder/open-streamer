@@ -24,6 +24,8 @@ The pull request that bumps the version renames this page after the release's ta
 #### Inputs and statistics
 
 - [`POST /api/v1/streams/{name}/inputs/{index}/activate`](../reference/api.md#post-api-v1-streams-name-inputs-index-activate), for editors: it switches a running stream to an input and pins it. The pin clears when the input fails, once input 0 is active, and at a rebuild or a restart.
+- [`POST /api/v1/streams/{name}/restart`](../reference/api.md#post-api-v1-streams-name-restart), for editors: it ends the running generation of one stream and builds it again from the same config, so the inputs reconnect and the transcoder is a new process. The new event [`stream.restarted`](../reference/events.md#stream-events) reports it, and [`openstreamer_stream_restarts_total`](../reference/metrics.md#streams) counts it under `reason="operator"`. [Restart one stream](../how-to/troubleshoot.md#restart-one-stream) shows how.
+- An HLS or HTTP-TS input takes [`https+insecure://`](../reference/inputs.md#https-insecure), which reads an HTTPS origin without checking its certificate, as `rtmps+insecure://` and `rtsps+insecure://` do for theirs. The check is off for the host and port of the URL alone.
 - The stream status, `GET /api/v1/status` and [`GET /api/v1/streams/{name}/status`](../reference/api.md#get-api-v1-streams-name-status), gains these fields:
   - `pinned_input`: the input that a manual switch pinned, or `-1`.
   - `input_stats`: the `state`, `bitrate_kbps`, last `errors` and `packet_loss` of each input.
@@ -82,11 +84,16 @@ The pull request that bumps the version renames this page after the release's ta
 - A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
 - A push target can be switched off and named. [`outputs.push[].disabled`](../reference/config.md#streams.outputs.push.disabled) keeps a target in the config with its key and does not connect to it, and [`outputs.push[].name`](../reference/config.md#streams.outputs.push.name) names it for people. Both show in the stream status, where a target that is off has the state `disabled`. An edit of either touches no other target and no viewer. See [Name a target, and switch it off](../how-to/push-to-another-server.md#name-a-target-and-switch-it-off).
 
+#### Webhooks
+
+- [`webhooks.targets.except_streams`](../reference/config.md#webhooks.targets.except_streams) names up to 256 streams whose events a target does not get, in place of `streams`. An edit of it is live, and the target keeps the events it holds.
+
 ### Changed
 
 - An HLS or DASH session of a stream with long segments stays open for twice the longest segment, when that is more than [`sessions.idle_timeout_sec`](../reference/config.md#sessions.idle_timeout_sec). A viewer asks for a playlist about once in a segment, so a short timeout ended sessions that were still playing.
 - A viewer has more than 10 seconds to read a segment longer than 5 seconds, live or recorded: twice the segment's length. One whose link was barely fast enough was cut off before.
 - [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password).
+- The server waits longer for a source that goes silent. With a backup, the active input fails after 5 seconds without a frame, and with no other input after 10. Both were 4 seconds before, which a source could reach when its network was down for 3 seconds. The deadline of a switch by hand moves with it, from 14 to 15 seconds by default. See [the active input](../concepts/streams-and-failover.md#the-active-input).
 - The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
 - The docs install a release archive, not only a build from source: [Install a release archive](../getting-started/install.md#install-a-release-archive) downloads, checks and installs one, and [Run as a service](../how-to/run-as-a-service.md) and [Upgrade](../how-to/upgrade.md) take either.
 - An MPEG-TS output, HLS's MPEG-TS form, HTTP-TS or SRT, leaves out a track whose codec MPEG-TS cannot carry, and goes on with the others. It failed before. An RTSP session leaves such a track out of its SDP in the same way. Only an AV1 track that a stream copies from another one reaches them, and each session of HTTP-TS, SRT or RTSP logs it once.
@@ -134,6 +141,8 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - To move the player limits of Open Streamer v1, write `publisher.max_playback_conn_per_stream` as `sessions.max_players_per_stream`, and `publisher.max_playback_conn_total` as `sessions.max_players`. A negative number becomes `-1`. v1 counted the players of a stream on every protocol together, and this server counts them on each listener apart.
 - v1 had no limit on the players of one address. This server admits 64 from one address on each listener, HTTP-TS left out. When many players share an address, such as behind one NAT or one relay, raise `sessions.max_players_per_address`, or write `-1`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
+- An input that goes silent fails after 5 seconds when the stream has another input, and after 10 seconds when it has none. No key sets these limits. Open Streamer v1 waited 30 seconds, or its `input_packet_timeout_sec`. In v2.0.0 both limits were 4 seconds, so `input.failed` now comes 1 or 6 seconds later.
+- An input of Open Streamer v1 with `insecure_tls` on an `https://` URL is written with the scheme `https+insecure://`.
 - To move the push targets of Open Streamer v1, write `disabled: true` for one whose `enabled` was `false` or left out, and put its `comment` in `name`, which takes 64 characters. Here a target pushes unless it is `disabled`.
 - To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names the key of each one. The likely ones are:
   - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
@@ -142,6 +151,8 @@ Install the server and `ostranscoder` of the same release. Most installations ha
   - An `allowed_domains` entry that is not a bare host name: one with a scheme, a port, a wildcard or an underscore. Write `example.com`, which also admits its subdomains, not `*.example.com` or `https://example.com`.
   - An address, a country or a domain with spaces around it, which v1 trimmed. Remove the spaces. Remove them from a user agent too: this server takes one with spaces, and matches the spaces as part of the text.
   - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
+- The restart of a stream in Open Streamer v1 is `POST /api/v1/streams/{name}/restart`. It answers 202 at once, not 200 once the pipeline has started. For a disabled stream it answers 409, not 400. A runtime stream is built again and keeps its publisher; v1 removed it, and its encoder had to connect again.
+- Write `stream_codes.except` of a v1 hook as `except_streams` of its target, and `stream_codes.only` as `streams`. A target takes one of the two: v1 ignored `except` when `only` was set, and this server refuses both together.
 - To move the transcoder settings of Open Streamer v1:
   - An audio `volume` in decibels, such as `+9dB`, is `gain_db: 9`. A `volume` that is a factor is 20 times its decimal logarithm: `2` is `gain_db: 6`, and `0.5` is `gain_db: -6`. A factor of `0`, silence, has no counterpart: the least is -30 decibels.
   - `bframes` is `b_frames`, with the same values.

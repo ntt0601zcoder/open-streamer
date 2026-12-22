@@ -141,9 +141,10 @@
 // clean and strictly inside file_root; max_bytes, keep), never both: a
 // field of the other kind is refused. Both kinds take events (declared
 // types, <family>.* or *; absent, or *, is every event but the opt-in
-// families, session.*), streams (stream names), queue and max_attempts
-// (1 to 1000, default 20: a batch that failed that many attempts is
-// dropped). Zero means the default for every number, which
+// families, session.*), streams or except_streams (stream names, not both:
+// the only streams whose events it gets, or the ones it does not), queue and
+// max_attempts (1 to 1000, default 20: a batch that failed that many attempts
+// is dropped). Zero means the default for every number, which
 // Webhooks.Resolved fills in; there is no unlimited max_attempts. Headers are
 // checked by spec.CheckHeaderMap, which also refuses Content-Type,
 // User-Agent, X-Requested-By and every X-OpenStreamer- name. A mask left in

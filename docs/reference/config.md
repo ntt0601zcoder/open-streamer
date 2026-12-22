@@ -619,9 +619,20 @@ Without the key, or with `*`, the target gets every event but the `session.*` fa
 
 The streams whose events the target gets: at most 256 stream names, none repeated. A name need not be a stream of the config.
 Events that belong to no stream always pass.
+[`except_streams`](#webhooks.targets.except_streams) names the ones to leave out instead.
 
 - **Type:** list of strings
 - **Default:** none: every stream
+- **Applies:** `live`: the target keeps the events it holds
+
+### `webhooks.targets.except_streams`
+
+The streams whose events the target does not get: at most 256 stream names, none repeated. A name need not be a stream of the config.
+Events that belong to no stream always pass.
+The key is refused together with `streams`.
+
+- **Type:** list of strings
+- **Default:** none: no stream is left out
 - **Applies:** `live`: the target keeps the events it holds
 
 ### `webhooks.targets.timeout_sec`
@@ -784,7 +795,7 @@ It applies to the same inputs as `streams.inputs.program`.
 
 ### `streams.inputs.headers`
 
-Headers sent with every request of an `http` or `https` input, for an origin that wants a token: at most 16 names, each with its value.
+Headers sent with every request of an `http`, `https` or `https+insecure` input, for an origin that wants a token: at most 16 names, each with its value.
 A name is 1 to 64 bytes of an HTTP token. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, with no space or tab at either end.
 The server refuses the names that frame a request or that the reader sets itself, such as `Host`, `Range` and every name that starts with `If-`.
 
@@ -1694,6 +1705,7 @@ webhooks:
       max_attempts: 20
     - name: audit
       file: /var/lib/openstreamer/hooks/events.jsonl
+      except_streams: [test1]
       max_bytes: 104857600
       keep: 5
       disabled: false

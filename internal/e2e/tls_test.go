@@ -473,6 +473,57 @@ func TestTLSPullPush(t *testing.T) {
 	}
 }
 
+// TestTLSInsecureHTTPSInputs: an HTTPS origin whose certificate is of a CA
+// that the server does not trust (a TLS front of the server's own media
+// listener). HLS and HTTP-TS pulls of it play with https+insecure://, and
+// the HLS pull with https:// stays down with the x509 reason, then plays
+// once an edit writes the other scheme. Status, stream and log show the
+// scheme and hide the password.
+func TestTLSInsecureHTTPSInputs(t *testing.T) {
+	t.Parallel()
+	defer testBudget(t, time.Now(), 60*time.Second)
+	m := debugServer(t)
+	m.createStream(t, spec.Stream{
+		Name: "src", Inputs: []spec.Input{{URL: fixtureSource(t)}}, Outputs: &spec.Outputs{HLS: true, HTTPTS: true},
+	})
+	m.listed(t, "src", 2)
+	front := testpeer.TLSFront(t, m.addrs.HTTP, tlstest.NewCA(t).Server(t))
+	const password = "hunter2-https-pw"
+	origin := func(scheme, path string) string {
+		return scheme + "://viewer:" + password + "@" + front + "/live/src" + path
+	}
+	hls := func(name, input string) spec.Stream {
+		return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: &spec.Outputs{HLS: true}}
+	}
+	m.createStream(t, hls("viahls", origin("https+insecure", hlsPath)))
+	m.createStream(t, hls("viats", origin("https+insecure", tsPath)))
+	m.createStream(t, hls("bad", origin("https", hlsPath)))
+	m.running(t, "viahls")
+	m.running(t, "viats")
+	srvConform(t, &tlsHarness{harness: m}, "viahls", "viats")
+
+	var bad stream.Status
+	pollUntil(t, serverWait, func() bool {
+		bad = m.status(t, "bad")
+		return strings.Contains(bad.LastError, "x509")
+	}, "bad's status carries the x509 reason: %+v", &bad)
+	assert.NotEqual(t, "running", bad.State)
+	code, applied := m.put(t, hls("bad", origin("https+insecure", hlsPath)))
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "live", applied)
+	m.running(t, "bad")
+
+	shown := "https+insecure://viewer:xxxxx@" + front + "/live/src"
+	assert.Equal(t, []string{shown + hlsPath}, m.status(t, "viahls").Inputs)
+	assert.Equal(t, []string{shown + tsPath}, m.status(t, "viats").Inputs)
+	for _, path := range []string{"/api/v1/streams/viahls", "/api/v1/streams/bad/status", "/api/v1/config"} {
+		code, body := m.get(t, path)
+		require.Equal(t, http.StatusOK, code, path)
+		assert.NotContains(t, string(body), password, path)
+	}
+	assert.NotContains(t, m.logs.String(), password, "the log")
+}
+
 // tlsSerial is the serial of the first certificate of a PEM file.
 func tlsSerial(t *testing.T, certFile string) *big.Int {
 	t.Helper()

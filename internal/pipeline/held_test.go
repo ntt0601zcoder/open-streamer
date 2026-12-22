@@ -84,28 +84,28 @@ func TestHeldFramesStall(t *testing.T) {
 	p := set.build(hub.New(hub.Options{}), opt)
 	stop := startRun(t, p)
 
-	stepTo(t, set, last+defaultStallTimeout-frameDur)
+	stepTo(t, set, last+defaultSoleStallTimeout-frameDur)
 	require.Empty(t, ev.failures(), "within the stall limit of the last frame held")
-	stepTo(t, set, last+defaultStallTimeout)
+	stepTo(t, set, last+defaultSoleStallTimeout)
 	stop()
 	fails := ev.failures()
 	require.NotEmpty(t, fails)
 	assert.ErrorIs(t, fails[0].Err, errStalled)
-	assert.EqualError(t, fails[0].Err, "pipeline: read: no frame within the stall timeout (4s)")
+	assert.EqualError(t, fails[0].Err, "pipeline: read: no frame within the stall timeout (10s)")
 	assert.False(t, fails[0].Active)
 	assert.Empty(t, ev.actives(), "no frame came out")
 }
 
 // The active input's stall limit counts held frames too. An RTMP listen
-// input whose publisher comes back 3.3 s after the last frame holds the new
-// session's first second: its first frame comes out 4.3 s after the last
-// one, past the 4 s stall limit, of an input that has been delivering for a
+// input whose publisher comes back 4.3 s after the last frame holds the new
+// session's first second: its first frame comes out 5.3 s after the last
+// one, past the 5 s stall limit, of an input that has been delivering for a
 // second. It is not failed, and no backup takes over for a reconnect.
 func TestStallLimitCountsHeldFrames(t *testing.T) {
 	ft, ev := newFakeTime(), newEvents()
 	set := &timedSet{ft: ft}
 	end := time.Second                             // the first session's last frame is the one before
-	back := end - frameDur + 3300*time.Millisecond // the next session's first frame arrives
+	back := end - frameDur + 4300*time.Millisecond // the next session's first frame arrives
 	out := back + time.Second                      // and its hold ends
 	src := source{marker: 0, gop: idxGOP, phase: int(out / frameDur)}
 	steps := src.frames(0, end)
@@ -138,7 +138,7 @@ func TestProbeLimitsCountHeldFrames(t *testing.T) {
 	up := 3 * time.Second                           // input 0 opens at its first retry after this
 	first := 5 * time.Second                        // its first frame comes out; held since it opened
 	gone := 6 * time.Second                         // its source leaves
-	back := gone - frameDur + 3300*time.Millisecond // and is back, held for a second
+	back := gone - frameDur + 4300*time.Millisecond // and is back, held for a second
 	again := back + time.Second
 	src := source{marker: 0, gop: idxGOP}
 	steps := src.frames(first, gone)

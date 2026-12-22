@@ -682,7 +682,6 @@ func (s *Service) Sweep(now time.Time) {
 	s.pass++
 	pass := s.pass
 	set, gen := s.settings()
-	pols := s.policies.Load()
 	idle := set.IdleTimeout
 	if idle <= 0 {
 		idle = defaultIdle
@@ -709,7 +708,7 @@ func (s *Service) Sweep(now time.Time) {
 				s.later = append(s.later, x)
 				continue
 			}
-			if r := verdict(x, at, idle, gen, pols); r != "" && x.ended.CompareAndSwap(false, true) {
+			if r := verdict(x, at, idle, gen); r != "" && x.ended.CompareAndSwap(false, true) {
 				markEnd(x, r)
 				s.removeLocked(x)
 				s.ends = append(s.ends, ending{x: x, reason: r})
@@ -721,12 +720,16 @@ func (s *Service) Sweep(now time.Time) {
 			for _, x := range s.later {
 				if p := x.served; p.pass != pass {
 					p.info, p.ok = s.lookupOf(p.timeshift)(p.name)
+					// After the lookup: an apply puts its policies in force
+					// before a stream names one, so a policy that this answer
+					// names is in the set.
+					p.pols = s.policies.Load()
 					p.pass = pass
 					if p.ok {
 						p.segment = p.info.Segment // kept while the lookup fails
 					}
 				}
-				if r := verdict(x, at, idle, gen, pols); r != "" {
+				if r := verdict(x, at, idle, gen); r != "" {
 					s.ends = append(s.ends, ending{x: x, reason: r})
 					n++
 				}
@@ -775,10 +778,10 @@ func publishVerdict(x *Session, at int64, gen uint64) string {
 
 // verdict is why the sweep ends x at at, or "". While the stream's lookup
 // fails, only the idle reap applies (R-SE11). A connection session is
-// re-judged by its stream's playback policy in pols (policyVerdict). A
-// token of a later secret generation than gen is good (publishVerdict).
-// The caller holds sweepMu.
-func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.Set) string {
+// re-judged by its stream's playback policy in the set that was in force
+// right after the lookup (policyVerdict). A token of a later secret
+// generation than gen is good (publishVerdict). The caller holds sweepMu.
+func verdict(x *Session, at int64, idle time.Duration, gen uint64) string {
 	if p := x.served; p.ok {
 		if x.expires != 0 && at >= x.expires {
 			return TokenExpired
@@ -787,7 +790,7 @@ func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.
 			return Auth
 		}
 		if !x.inferred {
-			if r := policyVerdict(x, p.info.Policy, pols, gen); r != "" {
+			if r := policyVerdict(x, p.info.Policy, p.pols, gen); r != "" {
 				return r
 			}
 		}
@@ -1037,6 +1040,7 @@ type servedState struct {
 	pass      uint64 // the sweep that asked; the answer is that sweep's
 	info      Info
 	ok        bool
+	pols      *policy.Set   // the policies in force right after that lookup
 	segment   time.Duration // Info.Segment of the last answer that was ok
 }
 

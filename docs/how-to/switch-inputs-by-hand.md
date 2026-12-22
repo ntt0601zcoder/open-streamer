@@ -56,7 +56,7 @@ The input that you activate is pinned, and `pinned_input` in the status names it
 - While it is pinned and active, the server does not go back to an input above it. It neither opens nor retries a pull input above it. An input that listens keeps listening, and its frames are dropped.
 - When it fails, the pin clears. The usual failover and fail-back start again.
 - Activating another input moves the pin.
-- A rebuild of the stream and a restart of the server clear the pin. The config never holds it.
+- A rebuild or a restart of the stream and a restart of the server clear the pin. The config never holds it.
 
 > **Warning:** A pinned input that delivers a bad picture stays active, because the server judges an input by the frames that arrive. Watch the stream after a switch.
 
@@ -65,10 +65,10 @@ The input that you activate is pinned, and `pinned_input` in the status names it
 A pinned input that cannot deliver never interrupts the stream: the active input goes on playing. The first of two limits ends the attempt:
 
 - **The input's own limits.** An input that the server pulls fails when it does not open, or when it delivers no frame within its start limit. That limit is the input's `timeout_sec`, or 10 seconds.
-- **The switch deadline.** It is the start limit plus 4 seconds, counted from your request, so 14 seconds by default. It catches an input that listens and has no publisher, and an input that sends frames but never a video keyframe.
+- **The switch deadline.** It is the start limit plus 5 seconds, counted from your request, so 15 seconds by default. It catches an input that listens and has no publisher, and an input that sends frames but never a video keyframe.
 
 The pin then clears, `pinned_input` is `-1` again, and the server publishes `input.failed`.
-The input's entry in `input_stats` holds the reason in `errors`. Its state is `idle` when it is a pull input below the active one, which the server does not try again. At the switch deadline it is `pipeline: switch: no key frame within 14s`.
+The input's entry in `input_stats` holds the reason in `errors`. Its state is `idle` when it is a pull input below the active one, which the server does not try again. At the switch deadline it is `pipeline: switch: no key frame within 15s`.
 
 ### Watch the switch
 

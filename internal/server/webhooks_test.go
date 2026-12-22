@@ -681,7 +681,7 @@ func TestWebhookConfig(t *testing.T) {
 			Name: "ops", URL: "https://h.example/x", Secret: "0123456789abcdef", Headers: map[string]string{"A": "b"},
 			Events: []string{"stream.*"}, Streams: []string{"cam"}, TimeoutSec: 3, BatchMax: 7, BatchWaitMS: 40, Queue: 9, MaxAttempts: 4, Disabled: true,
 		},
-		{Name: "audit", File: "/srv/hooks/a.jsonl"},
+		{Name: "audit", File: "/srv/hooks/a.jsonl", ExceptStreams: []string{"test"}},
 	}}
 	got := webhookConfig(w, "/srv/started")
 	assert.Equal(t, webhook.Config{FileRoot: "/srv/started", Targets: []webhook.Target{
@@ -690,7 +690,7 @@ func TestWebhookConfig(t *testing.T) {
 			Events: []string{"stream.*"}, Streams: []string{"cam"}, Timeout: 3 * time.Second, BatchMax: 7,
 			BatchWait: 40 * time.Millisecond, Queue: 9, MaxAttempts: 4, Disabled: true,
 		},
-		{Name: "audit", File: "/srv/hooks/a.jsonl", Queue: 10000, MaxAttempts: 20, MaxBytes: 100 << 20, Keep: 5},
+		{Name: "audit", File: "/srv/hooks/a.jsonl", ExceptStreams: []string{"test"}, Queue: 10000, MaxAttempts: 20, MaxBytes: 100 << 20, Keep: 5},
 	}}, got)
 	assert.Empty(t, webhookConfig(config.Webhooks{}, "").Targets)
 }

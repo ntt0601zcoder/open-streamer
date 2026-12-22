@@ -251,13 +251,13 @@ func bareName(s string) bool {
 
 // NetworkScheme reports whether scheme (ASCII case ignored) is one of the
 // input schemes that name a network peer or a host file: rtmp, rtmps,
-// rtsp, rtsps, srt, udp, http, https, copy and file, and rtmp, rtmps, rtsp
-// and rtsps with "+insecure". A URL with such a scheme is never shown as
+// rtsp, rtsps, srt, udp, http, https, copy and file, and rtmp, rtmps, rtsp,
+// rtsps, http and https with "+insecure". A URL with such a scheme is never shown as
 // written: URL's rules always read it.
 func NetworkScheme(scheme string) bool {
 	switch strings.ToLower(scheme) {
 	case "rtmp", "rtmps", "rtsp", "rtsps", "srt", "udp", "http", "https", "copy", "file",
-		"rtmp+insecure", "rtmps+insecure", "rtsp+insecure", "rtsps+insecure":
+		"rtmp+insecure", "rtmps+insecure", "rtsp+insecure", "rtsps+insecure", "http+insecure", "https+insecure":
 		return true
 	}
 	return false

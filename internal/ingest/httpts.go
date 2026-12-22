@@ -136,7 +136,7 @@ func openHTTP(ctx context.Context, rawURL string, p parsed, env Env) (Reader, er
 	if base == nil {
 		base = defaultClient
 	}
-	client, closeIdle := inputClient(base, p.in, p.u)
+	client, closeIdle := inputClient(base, p.in, p.u, p.insecure)
 	// The request outlives ctx; only Close (or ctx, before the open ends)
 	// cancels it.
 	rctx, cancel := context.WithCancel(context.Background())

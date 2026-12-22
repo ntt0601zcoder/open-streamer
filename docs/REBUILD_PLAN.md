@@ -41,8 +41,8 @@ of the five can exist.
 | Platforms | The server is pure Go and builds for any OS. The transcoder runs on Linux amd64 and arm64 with glibc 2.39 or later (Ubuntu 24.04+, Debian 13+); `internal/transcode` returns `errors.ErrUnsupported` on non-Unix systems. Encoding is software (libx264) and NVIDIA NVENC (`h264_nvenc`, per rung). macOS, Windows, VAAPI, QSV and VideoToolbox are out of v2.0 (ruling R-M4d) |
 | Later in v2.0 (M6) | DVR and timeshift, a VOD library (named mounts, file API, MP4 and TS inputs written `<vod_name>://<path>`), auto-publish by template (RTMP/RTMPS, SRT, RTSP RECORD), templates, playback sessions and tokens, webhooks (HTTP and local file) |
 
-**Dropped:** `mixer://` (audio from another stream; revisit as a transcoder
-feature), S3 input, TS data PIDs (SCTE-35, teletext, KLV), v1's swagger docs.
+**Dropped:** `mixer://` (audio from another stream; it will come back after
+v2.0.1, see the Backlog), S3 input, TS data PIDs (SCTE-35, teletext, KLV), v1's swagger docs.
 
 ## 3. Architecture
 
@@ -1564,7 +1564,8 @@ Out of M5c1:
 | Secrets as write-only spec fields | Done in M5c2a, as write-only over the API (R-T3 of the M5c2a plan) |
 | A certificate per listener or per SNI name; client certificates; an encrypted key file; built-in ACME | Backlog (R-S2) |
 | HTTP/2 on the TLS listeners | Backlog (R-S4) |
-| `https+insecure://` inputs; a config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
+| `https+insecure://` inputs | Done in v2.0.1, for HLS and HTTP-TS |
+| A config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
 | An RTMPS listen input on an address other than the server's | Backlog (R-S6) |
 | Redirecting HTTP to HTTPS; HSTS | Backlog (R-S4) |
 | A trusted-proxy setting for the login limiter | Backlog (R-S10) |
@@ -3411,10 +3412,32 @@ Items accepted for later, not yet placed in a milestone:
   NVENC's efficiency on cards that have it, and needs the VLC rows
   (`TestTranscodeVLC`, `TestABRPlayers`, `TestNVENCRecordedVLC`) and a ruling
   on R-C11's depth limit.
-- **Full-GPU transcode path** (R-C2). cuvid decode → `scale_cuda` →
-  `h264_nvenc`, with `overlay_cuda`, so the decode, the scalers and the
-  per-rung upload leave the CPU and the bus. It needs a watermark that
-  renders on the GPU, and thumbnails taken from GPU frames.
+- **Full-GPU transcode path: decode, scale and watermark on the GPU**
+  (R-C2). Will be done (the user, 2026-12-22), as a milestone of its own
+  after v2.0.1. cuvid decode → `scale_cuda` → `h264_nvenc`, with
+  `overlay_cuda`, so the decode, the scalers and the per-rung upload leave
+  the CPU and the bus. It needs a watermark that renders on the GPU, and
+  thumbnails taken from GPU frames. The comparison with v1 calls it the
+  biggest real loss of the transcoder: with `hw: nvenc` v1 decoded and
+  scaled on the GPU, and only a watermark brought each rendition's frames
+  back to the CPU; v2 decodes, scales and overlays on the CPU, and NVENC
+  only encodes. So a host sized for many NVENC streams of v1 should need
+  more CPU here, most for 1080p50, 4K and H.265 sources. That is read from
+  the code, not measured: measure the CPU per stream against v1 first.
+- **`mixer://`: the video of one stream with the audio of another.** Will be
+  done (the user, 2026-12-22), after v2.0.1, as a feature with its own
+  design. v1's input was `mixer://<video>,<audio>`, with
+  `?audio_failure=continue` or `down` (the default) for when the audio stops;
+  v2.0 dropped it on purpose. The comparison with v1: nothing in v2 replaces
+  it, and a radio channel with a picture or a camera without sound misses it;
+  the effort is large.
+- **Encoders of Intel and AMD GPUs (VAAPI, QSV)** (R-M4d). Will be done (the
+  user, 2026-12-22), after v2.0.1. The comparison with v1: only hosts with
+  an Intel or AMD GPU and no NVIDIA card gain, and nothing that worked is
+  lost, since v1 accepted and advertised `vaapi` and `qsv` but created no
+  device for them, so by its code the encoder failed to open and the
+  transcoder respawned for ever ([flow-config-29](bug-review/flow-config-29-vaapi-qsv-advertised.md)).
+  The effort is large, and it needs such hardware to test on.
 - **Operator fonts for the watermark (closed in M5b1**, R-E8). The
   watermark's `font` names a font asset, uploaded through the asset API and
   probed by the child's FreeType; shaping and glyph coverage are the font's
@@ -3484,7 +3507,8 @@ Items accepted for later, not yet placed in a milestone:
 - **HTTP/2 on the TLS listeners** (R-S4). Off (`TLSNextProto` is empty), so
   a browser uses up to six HTTP/1.1 connections. Its proof is the HTTP-TS
   per-write deadline under HTTP/2's flow control.
-- **`https+insecure://` inputs, and a config key for extra roots** (R-S7).
+- **A config key for extra roots** (R-S7; `https+insecure://` inputs came
+  with v2.0.1).
   Until then the system's store, or `SSL_CERT_FILE` on Linux and the BSDs.
 - **An RTMPS listen input on an address other than the server's** (R-S6):
   needs a certificate per listener.
