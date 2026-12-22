@@ -363,6 +363,8 @@ func TestListens(t *testing.T) {
 		"rtmp://0.0.0.0:1935/live/x?mode=listen", "rtmp://:1935/live/x?mode=listener",
 		"rtmps://0.0.0.0:443/live/x?mode=listen", "srt://:9000?mode=listener", "udp://:5000",
 		"udp://239.0.0.1:5000",
+		// A UDP input listens in every form, so a template with prefixes is told so of one Parse refuses too.
+		"udp://239.0.0.1:5000?fifo_size=1", "UDP://eth0@239.0.0.1:5000?iface=eth1",
 	} {
 		assert.True(t, Listens(u), u)
 	}
