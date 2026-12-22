@@ -95,10 +95,33 @@ func (s Stream) validateUnits(whole bool) error {
 			return fmt.Errorf("dvr.%w", err)
 		}
 	}
+	if err := s.checkLive(); err != nil {
+		return fmt.Errorf("live%w", err)
+	}
 	if p := s.Policy(); p != "" && !ValidPolicyCode(p) {
 		return fmt.Errorf("playback_policy: %s is not a policy code", Quote(p))
 	}
 	return s.Out().validate()
+}
+
+// checkLive checks the live block, the defaults filled in for the rule that
+// spans both keys. Its error's text starts with the field after "live":
+// ".segment_sec: ...", or ": ..." for the whole block.
+func (s Stream) checkLive() error {
+	if s.Live == nil {
+		return nil
+	}
+	if n := s.Live.SegmentSec; n < 0 || n > MaxSegmentSec {
+		return fmt.Errorf(".segment_sec: %d, want 0 to %d", n, MaxSegmentSec)
+	}
+	if n := s.Live.WindowSegments; n != 0 && (n < MinWindowSegments || n > MaxWindowSegments) {
+		return fmt.Errorf(".window_segments: %d, want 0 or %d to %d", n, MinWindowSegments, MaxWindowSegments)
+	}
+	if l := s.LiveOf(); l.SegmentSec*l.WindowSegments > MaxLiveSec {
+		return fmt.Errorf(": segment_sec %d times window_segments %d is %d s, want at most %d: segments are kept in memory; use dvr to look back further",
+			l.SegmentSec, l.WindowSegments, l.SegmentSec*l.WindowSegments, MaxLiveSec)
+	}
+	return nil
 }
 
 // validate returns an error whose text starts with the field after "dvr.".

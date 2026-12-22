@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 )
 
 // Limits are what a recording is kept under (R-DV6). RetentionHours is 1 to 8760; MaxBytes 0 means no cap.
@@ -121,7 +122,7 @@ type recording struct {
 	closing bool // close was called: nothing more is queued
 	// The feeds.
 	attached int
-	target   int64 // the session target of the feed begun last
+	target   int64 // the segment target of the feed begun last (Feed.SetTarget)
 	// The open.
 	openErr error
 	// Limits.
@@ -474,6 +475,14 @@ func (rec *recording) lateLocked(now time.Time) bool {
 	return listed && now.Sub(time.UnixMicro(rec.newestUS)) > rec.openGapAfterLocked()
 }
 
+// longestSegment is the length of the longest segment a playlist of the recording may list, as its
+// EXT-X-TARGETDURATION and the segments indexed since the open say.
+func (rec *recording) longestSegment() time.Duration {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return max(time.Duration(rec.td)*time.Second, time.Duration(rec.extinfMS)*time.Millisecond, media.ToDuration(rec.target))
+}
+
 // timeline returns what the recording holds within [from, to] (zero times: unbounded): its ranges, ascending,
 // merged across chunks, clipped to the segment-precise floor (R-DV23: what retention trimmed is before Oldest, not a
 // gap) and to the window, the gaps between them, and the oldest and newest recorded times. With more than limit
@@ -574,12 +583,13 @@ func buildTimeline(all []rangeRec, from, to time.Time, limit int) Timeline {
 
 // window is a run of segments and what a builder needs to list them (Tasks 9 and 11).
 type window struct {
-	AST       time.Time
-	Target    int64
-	TargetDur int // EXT-X-TARGETDURATION, R-DV12
-	Segs      []segRec
-	Periods   map[uint32]periodRec
-	Tracks    map[mapRef]trackRec
+	AST        time.Time
+	Target     int64 // the largest target the segments were cut by
+	EdgeTarget int64 // the largest of the last live.DelaySegments ones: what a rolling MPD goes by
+	TargetDur  int   // EXT-X-TARGETDURATION, R-DV12
+	Segs       []segRec
+	Periods    map[uint32]periodRec
+	Tracks     map[mapRef]trackRec
 }
 
 // wallOf returns the wall of stream time pts in a period: WallUS + (pts − Anchor), floored to the microsecond as
@@ -659,8 +669,15 @@ func (rec *recording) run(first, last uint64) (window, bool) {
 	if uint64(len(w.Segs)) != last-first+1 || w.Segs[0].Seq != first {
 		return window{}, false // a chunk lost segments the index listed (a recovery cut them)
 	}
-	for _, p := range w.Periods {
-		w.Target = max(w.Target, p.Target)
+	for i, s := range w.Segs {
+		t := s.Target
+		if t == 0 {
+			t = w.Periods[s.Period].Target
+		}
+		w.Target = max(w.Target, t)
+		if len(w.Segs)-i <= live.DelaySegments {
+			w.EdgeTarget = max(w.EdgeTarget, t)
+		}
 	}
 	td := max(int(math.Ceil(float64(w.Target)/media.ClockRate)), int(math.Round(float64(extinf)/1000)))
 	rec.mu.Lock()

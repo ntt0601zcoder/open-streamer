@@ -438,6 +438,21 @@ func wait(ctx context.Context, rec *recording) bool {
 	}
 }
 
+// LongestSegment returns the length of the longest segment that name's playlists may list, 0 for a recording the
+// library has not opened yet, or none. It never waits and opens nothing.
+func (l *Library) LongestSegment(name string) time.Duration {
+	l.mu.Lock()
+	var rec *recording
+	if e := l.entries[name]; e != nil {
+		rec = e.rec
+	}
+	l.mu.Unlock()
+	if rec == nil {
+		return 0
+	}
+	return rec.longestSegment()
+}
+
 // Info returns a recording's state; ok is false when the stream has none on disk. Info and Timeline wait for the
 // recording's open, at most until ctx is done: then what is known so far is returned, with LastError saying that
 // the open is in progress.
