@@ -102,6 +102,25 @@ run_script uninstall "$DATA" --measure
 want 'the canaries' 0
 holds 'the canaries' 3 2
 
+# The user's scan.list may go away under the measure, which counts from a copy
+# of its own. A list that is gone is an error, where a file of the state that
+# is gone is none.
+shim du <<'SHIM'
+[ "$TMPDIR" = "${2%/*}" ] || "$rm_real" -f "$DATA/scan.list"
+exec "$real" "$@"
+SHIM
+cp "$DATA/scan.list" "$T/case/scan.list"
+run_script uninstall "$DATA" --measure
+[ ! -e "$DATA/scan.list" ] || bad 'the shim left scan.list'
+want 'scan.list goes away' 0
+holds 'scan.list goes away' 3 2
+cp "$T/case/scan.list" "$DATA/scan.list"
+rm "${T:?}/bin/du"
+if (. "$HERE/lib.sh" && work=$T/case && echo "$CANARY" | count_matches lines "$T/case/none") >"$T/out"; then
+	bad 'the lines are counted without a list'
+fi
+same 'no count without a list' "$(cat "$T/out")" ''
+
 # failing NAME EXIT TEXT: NAME runs, then says TEXT and exits EXIT, when it
 # reads the state directory.
 failing() {
@@ -174,8 +193,14 @@ if [ "$(value dvr-bytes)" -lt 3000 ]; then
 fi
 same 'the system is as before' "$(snapshot)" "$fresh"
 same 'and the users' "$(cat "$S/users")" 'root:x:0:0:root:/root:/bin/sh'
-same 'the service was stopped first' "$(trace | sed -n 1p)" 'systemctl disable --now openstreamer'
-same 'the user went last' "$(trace | sed -n '$p')" 'userdel openstreamer'
+same 'what it ran' "$(trace)" 'systemctl disable --now openstreamer
+rm -f /etc/systemd/system/openstreamer.service /etc/systemd/system/openstreamer.service.d/soak-docker.conf
+rmdir /etc/systemd/system/openstreamer.service.d
+systemctl daemon-reload
+rm -f /usr/local/bin/openstreamer /usr/local/bin/ostranscoder
+rm -rf /usr/local/lib/openstreamer
+rm -rf /etc/openstreamer /var/lib/openstreamer /srv/media
+userdel openstreamer'
 if [ -e "$S/active" ]; then
 	bad 'the service runs'
 fi

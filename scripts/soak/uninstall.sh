@@ -51,9 +51,14 @@ case $2 in
 esac
 need_root
 soak_user || fail "the user openstreamer is not the soak's"
-scan=$1/scan.list
-scan_ok=1
-scan_list_ok "$scan" || scan_ok=''
+make_work
+# The copy is what is checked and counted with: the data directory is a
+# user's, whose file could change or go away between the two.
+scan=$work/scan.list
+scan_ok=''
+if [ -f "$1/scan.list" ] && cat 2>/dev/null <"$1/scan.list" >"$scan" && scan_list_ok "$scan"; then
+	scan_ok=1
+fi
 if [ -z "$scan_ok" ] && [ "$mode" = --measure ]; then
 	fail 'scan.list is missing, is empty or holds an empty line'
 fi
@@ -63,7 +68,6 @@ if [ "$mode" = --measure ]; then
 		fail "the soak's install is not whole"
 	fi
 fi
-make_work
 need_du
 
 if [ "$mode" = --yes ]; then

@@ -32,6 +32,9 @@
 #                    (and of its "### SECTION", when that is not empty), the
 #                    ones for a build from source left out; an ini block to
 #                    be saved as a file is one install command
+#   docs_archive     the commands of install.md that get an archive ready:
+#                    its section's, but for the sudo ones, which install the
+#                    programs and which install.test.sh compares
 #   docs_unit        the ini block of run-as-a-service.md
 #   docs_run V       stdin: commands of the docs; stdout: the lines that the
 #                    trace of a script running them holds, for the archive of
@@ -39,13 +42,19 @@
 #   deviate DOCKER   stdin: docs_run's lines; stdout: the same with
 #                    SOAK_DEVIATIONS applied, its docker rows when DOCKER is
 #                    1; stderr: the rows that found no line
+#   seen NAME PAGE EXPR LIST V
+#                    ok when the change that the sed EXPR makes to PAGE shows
+#                    in what LIST, a function that prints the docs' commands,
+#                    gives for V: it is no longer T/wanted. Called before the
+#                    script runs, which changes what a docs' * stands for
 #   trace            what the script ran and what changes a system, one
 #                    command a line, in docs_run's form
 #
 # The shims, in S: users (passwd lines), uid (what id -u prints), nvenc (the
 # session counts nvidia-smi prints, one a call, the last one again), journal
 # and journal-fails, active (the service runs), unhealthy (its health check
-# does not answer), starts (the build of each start), trace, naps.
+# does not answer), foreign (another server answers it, and the service does
+# not run), starts (the build of each start), trace, naps.
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 DOCS=$HERE/../../docs
@@ -179,7 +188,7 @@ SHIM
 shim systemctl <<'SHIM'
 case $* in
 'is-active --quiet openstreamer')
-	[ -e "$S/active" ]
+	[ -e "$S/active" ] && [ ! -e "$S/foreign" ]
 	exit
 	;;
 esac
@@ -376,6 +385,10 @@ docs_steps() {
 	' "$DOCS/$1"
 }
 
+docs_archive() {
+	docs_steps getting-started/install.md 'Install a release archive' '' | grep -v '^sudo '
+}
+
 docs_unit() {
 	awk '/^```ini/ { on = 1; next } /^```/ { on = 0 } on' "$DOCS/how-to/run-as-a-service.md"
 }
@@ -384,7 +397,6 @@ docs_run() {
 	cd "$T/release/open-streamer-$1-linux-amd64"
 	while IFS= read -r command; do
 		case $command in
-		'cd '*) continue ;;
 		*\**) ;;
 		*)
 			printf '%s\n' "$command"
@@ -431,8 +443,7 @@ deviate() {
 				hit = 0
 				n = 0
 				for (i = 1; i <= lines; i++) {
-					start = f[2] == "drop-start" && index(line[i], f[3]) == 1
-					if (!start && line[i] != f[3]) { out[++n] = line[i]; continue }
+					if (line[i] != f[3]) { out[++n] = line[i]; continue }
 					hit = 1
 					if (f[2] == "swap") out[++n] = f[4]
 					if (f[2] == "after" || f[2] == "docker") { out[++n] = line[i]; out[++n] = f[4] }
@@ -443,6 +454,26 @@ deviate() {
 			}
 			for (i = 1; i <= lines; i++) print line[i]
 		}' "$T/deviations" -
+}
+
+seen() {
+	rm -rf "${T:?}/pages"
+	mkdir "$T/pages"
+	cp -R "$DOCS/getting-started" "$DOCS/how-to" "$T/pages/"
+	sed "$3" "$DOCS/$2" >"$T/pages/$2"
+	if cmp -s "$DOCS/$2" "$T/pages/$2"; then
+		bad "$1: the page has no such line"
+		return
+	fi
+	(
+		DOCS=$T/pages
+		"$4" | docs_run "$5" | deviate 0 2>/dev/null
+	) >"$T/changed"
+	if cmp -s "$T/wanted" "$T/changed"; then
+		bad "$1 on a page is not seen"
+	else
+		ok "$1 on a page shows"
+	fi
 }
 
 trace() {

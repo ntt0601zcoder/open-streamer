@@ -8,16 +8,15 @@ set -eu
 
 . "$(dirname -- "$0")/testlib.sh"
 
-# The docs' commands: the archive is unpacked as the tutorial does, the TLS
-# pair goes in place after the config file, under the soak's names.
+# The docs' commands: the archive is made ready as the tutorial does, and the
+# TLS pair goes in place after the config file.
 docs_install() {
-	docs_steps getting-started/install.md 'Install a release archive' '' | grep '^tar '
+	docs_archive
 	docs_steps how-to/run-as-a-service.md Steps '' | while IFS= read -r command; do
 		printf '%s\n' "$command"
 		case $command in
 		*' /etc/openstreamer/openstreamer.yaml')
-			docs_steps how-to/enable-tls.md Steps 'Put the pair in place' |
-				sed 's/fullchain\.pem/cert.pem/g; s/privkey\.pem/key.pem/g'
+			docs_steps how-to/enable-tls.md Steps 'Put the pair in place'
 			;;
 		esac
 	done
@@ -37,36 +36,36 @@ check that the server answers'
 lines() { printf '%s\n' "$1" | sed 's/.*/soak: &: done/'; }
 
 new_case
-docs_install | docs_run v9.9.9 >"$T/docs"
-deviate 0 <"$T/docs" >"$T/wanted" 2>"$T/unused"
+docs_install | docs_run v9.9.9 | deviate 0 >"$T/wanted" 2>"$T/unused"
+
+# The comparison sees a change of a page: a new option, a new command, in
+# every page and in the part before the install too.
+insert() { printf '/^%s/{p;s/.*/other-tool/;}\n' "$1"; }
+guide=how-to/run-as-a-service.md
+tutorial=getting-started/install.md
+seen 'a new option' $guide 's/ --no-create-home/ --no-log-init&/' docs_install v9.9.9
+seen 'a new command' $guide "$(insert 'systemctl enable')" docs_install v9.9.9
+seen 'a new command after the unpack' $tutorial "$(insert 'tar ')" docs_install v9.9.9
+seen 'another check of the archive' $tutorial 's/^sha256sum -c/& --strict/' docs_install v9.9.9
+seen 'another download' $tutorial 's/^curl -fsSLO/curl -fsSkLO/' docs_install v9.9.9
+seen 'another directory' $tutorial 's/^cd open-streamer-/&x-/' docs_install v9.9.9
+seen 'another mode of the TLS key' how-to/enable-tls.md 's/-m 0600 privkey/-m 0640 privkey/' docs_install v9.9.9
+seen 'another name of the TLS pair' how-to/enable-tls.md '/^install/s/fullchain/chain/g' docs_install v9.9.9
+
 before=$(snapshot)
 run_script install "$DATA"
 want 'a fresh system' 0
 same 'one line a step' "$OUT" "$(lines "$steps")"
 same "the steps are the docs'" "$(trace)" "$(cat "$T/wanted")"
-same 'every deviation is one' "$(cat "$T/unused")" '7~drop-start~curl -s -u <user>:<password> '
+same 'every deviation but the upgrade'"'"'s is one' "$(cut -d'~' -f1 "$T/unused")" 7
 
 # The tutorial installs the programs with the same commands as the guide.
-docs_steps getting-started/install.md 'Install a release archive' '' | sed -n 's/^sudo //p' |
-	docs_run v9.9.9 >"$T/tutorial"
+docs_steps $tutorial 'Install a release archive' '' | sed -n 's/^sudo //p' | docs_run v9.9.9 >"$T/tutorial"
 [ -s "$T/tutorial" ] || bad 'the tutorial has no command'
-same 'the tutorial installs the same programs' "$(trace | grep -Fx -f "$T/tutorial")" "$(cat "$T/tutorial")"
-
-# The comparison sees a change of a page: a new option, a new command.
-seen() {
-	if [ "$(cat "$T/changed")" != "$(trace)" ]; then
-		ok "$1 on a page shows"
-	else
-		bad "$1 on a page is not seen"
-	fi
-}
-sed 's/ --no-create-home/ --no-log-init&/' "$T/docs" | deviate 0 >"$T/changed" 2>/dev/null
-seen 'a new option'
-{
-	cat "$T/docs"
-	echo 'systemctl mask other'
-} | deviate 0 >"$T/changed" 2>/dev/null
-seen 'a new command'
+same 'the tutorial installs the same programs' "$(cat "$T/tutorial")" "$({
+	docs_steps $guide Steps 'Install the server'
+	docs_steps $guide Steps 'Install the transcoder'
+} | docs_run v9.9.9 | deviate 0 2>/dev/null)"
 
 unit=$ROOT/etc/systemd/system/openstreamer.service
 drop=$(. "$HERE/lib.sh" && printf '%s\n' "$SOAK_DEVIATIONS" | sed -n 's/^[0-9]*~unit~//p')
@@ -221,7 +220,12 @@ new_case
 : >"$S/unhealthy"
 run_script install "$DATA"
 want 'the server does not answer' 1 'uninstall.sh with --yes removes'
-same 'it waits 30 s' "$(wc -l <"$S/naps" | tr -d ' ')" 29
+same 'it asks 30 times, a second apart' "$(wc -l <"$S/naps" | tr -d ' ')" 29
+
+new_case
+: >"$S/foreign"
+run_script install "$DATA"
+want 'another server answers' 1 'does not answer its health check'
 
 for args in '' '-x' 'a b'; do
 	# shellcheck disable=SC2086 # the row's arguments

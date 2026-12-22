@@ -9,7 +9,7 @@ set -eu
 . "$(dirname -- "$0")/testlib.sh"
 
 docs_upgrade() {
-	docs_steps getting-started/install.md 'Install a release archive' '' | grep '^tar '
+	docs_archive
 	docs_steps how-to/upgrade.md Steps ''
 }
 
@@ -31,7 +31,11 @@ active() {
 }
 
 upgradable
-docs_upgrade | docs_run v9.9.10 | deviate 0 >"$T/wanted" 2>/dev/null
+docs_upgrade | docs_run v9.9.10 | deviate 0 >"$T/wanted" 2>"$T/unused"
+same "the upgrade's own deviation is one" "$(grep '^7~' "$T/unused")" ''
+seen 'a new command' how-to/upgrade.md '/^systemctl stop/{p;s/.*/other-tool/;}' docs_upgrade v9.9.10
+seen 'another way to note the state' how-to/upgrade.md 's/^curl -s -u .* > before.txt/& 2>errors/' docs_upgrade v9.9.10
+seen 'a new command after the unpack' getting-started/install.md '/^tar /{p;s/.*/other-tool/;}' docs_upgrade v9.9.10
 run_script upgrade "$DATA"
 want 'a new build' 0
 same 'one line a step' "$OUT" 'soak: check and unpack the archive: done
@@ -100,6 +104,11 @@ upgradable
 : >"$S/unhealthy"
 run_script upgrade "$DATA"
 want 'the new build does not answer' 1 'does not answer its health check'
+
+upgradable
+: >"$S/foreign"
+run_script upgrade "$DATA"
+want 'another server answers' 1 'does not answer its health check'
 
 run_script upgrade
 same 'usage' "$CODE" 2

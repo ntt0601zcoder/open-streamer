@@ -27,7 +27,8 @@
 #   unpack DIR           unpacks the archive of DIR/release into work, once
 #                        its SHA-256 is plan_sha256's, and goes into the
 #                        directory it makes
-#   check_health         waits up to 30 s for the server's health check
+#   check_health         asks for the server's health check up to 30 times, a
+#                        second apart, and waits at most 2 s for each answer
 #   need_du              refuses a du without -b
 #   gone_only FILE       status 0 when FILE, the errors of a read of a live
 #                        tree, says only that things are gone
@@ -60,7 +61,6 @@ soak_comment='osv2 soak'
 # as NUMBER~VERB~TEXT[~TEXT]; install.test.sh and upgrade.test.sh apply them
 # to the pages' commands and allow no other. The verbs:
 #   drop~A         the docs' command A is not run
-#   drop-start~A   nor is one that starts with A
 #   swap~A~B       B is run in the place of A
 #   after~A~B      B is run after A
 #   docker~A~B     as after, only when the API is not on 127.0.0.1:28081
@@ -72,7 +72,9 @@ soak_comment='osv2 soak'
 # script's own. 6: the directories that the soak's config names, and its
 # country database, without which a policy by country refuses every viewer.
 # 7: the state before an upgrade is read with a user's password, which no
-# root script has: the soak's own ledger holds that state.
+# root script has: the soak's own ledger holds that state. 8: ossoak release
+# downloaded the archive as the user, and the script checks it against
+# plan.env's SHA-256. 9: the TLS pair has the names that ossoak init gives it.
 # shellcheck disable=SC2034 # the tests read it
 SOAK_DEVIATIONS='1~drop~openstreamer -version
 1~drop~ostranscoder -version
@@ -81,9 +83,15 @@ SOAK_DEVIATIONS='1~drop~openstreamer -version
 4~docker~install -m 0644 openstreamer.service /etc/systemd/system/openstreamer.service~install -d -m 0755 /etc/systemd/system/openstreamer.service.d
 4~docker~install -d -m 0755 /etc/systemd/system/openstreamer.service.d~install -m 0644 soak-docker.conf /etc/systemd/system/openstreamer.service.d/soak-docker.conf
 5~swap~tar -xzf open-streamer-<version>-linux-<arch>.tar.gz~(in its own directory) tar -xzf open-streamer-<version>-linux-<arch>.tar.gz
+5~drop~cd open-streamer-<version>-linux-<arch>
 6~after~install -d -o openstreamer -g openstreamer -m 0750 /var/lib/openstreamer /srv/media~install -d -o openstreamer -g openstreamer -m 0750 /var/lib/openstreamer/assets /var/lib/openstreamer/webhooks /var/lib/openstreamer/geoip
 6~after~install -d -o openstreamer -g openstreamer -m 0750 /var/lib/openstreamer/assets /var/lib/openstreamer/webhooks /var/lib/openstreamer/geoip~install -o openstreamer -g openstreamer -m 0640 geoip/country.mmdb /var/lib/openstreamer/geoip/country.mmdb
-7~drop-start~curl -s -u <user>:<password> '
+7~drop~curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/status | jq -r '\''.streams[] | "\(.name) \(.state)"'\'' > before.txt
+8~drop~curl -fsSLO https://github.com/ntt0601zcoder/open-streamer/releases/download/<version>/open-streamer-<version>-linux-<arch>.tar.gz
+8~drop~curl -fsSLO https://github.com/ntt0601zcoder/open-streamer/releases/download/<version>/SHA256SUMS
+8~drop~sha256sum -c --ignore-missing SHA256SUMS
+9~swap~install -o openstreamer -g openstreamer -m 0644 fullchain.pem /etc/openstreamer/tls/fullchain.pem~install -o openstreamer -g openstreamer -m 0644 cert.pem /etc/openstreamer/tls/cert.pem
+9~swap~install -o openstreamer -g openstreamer -m 0600 privkey.pem /etc/openstreamer/tls/privkey.pem~install -o openstreamer -g openstreamer -m 0600 key.pem /etc/openstreamer/tls/key.pem'
 
 hint=''
 step=''
@@ -226,7 +234,8 @@ bytes() {
 }
 
 # grep exits 1 when nothing matches, which is a count of 0, and 2 or more on
-# an error.
+# an error. Only below a directory may a file be gone: LIST must not change
+# under the read, so uninstall.sh gives a copy of its own.
 count_matches() {
 	what=$1
 	list=$2
@@ -237,9 +246,8 @@ count_matches() {
 	esac
 	if grep "$@" >"$work/out" 2>"$work/err"; then
 		:
-	else
-		status=$?
-		[ "$status" -eq 1 ] || gone_only "$work/err" || return 1
+	elif [ "$?" -ne 1 ]; then
+		[ "$what" = files ] && gone_only "$work/err" || return 1
 	fi
 	case $what in
 	files) awk 'END { print NR }' "$work/out" ;;
