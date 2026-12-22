@@ -139,7 +139,7 @@ A mask stands only for the secret it was shown for:
 |---|---|
 | A URL of a stream | The rest of the URL is the same, in the same stream. |
 | The URL of a push target | The rest of the URL is the same, in the same stream. A target that is `disabled` keeps its key too. |
-| A URL in a `title`, a `description` or a tag | The rest of the text is the same, in the same stream. |
+| A URL in a `title`, a `description` or a tag | The rest of the text is the same, in the same stream. When two tags are shown alike and you remove one, type the other again. |
 | A header value of an input | The input's URL is the same. |
 | A webhook target's `secret` | The target keeps its name, and its URL keeps its scheme, host and port. |
 | A header value of a webhook target | The target's URL is the same text. |

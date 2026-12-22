@@ -296,9 +296,9 @@ func (e UnmaskError) Error() string {
 // by KeepTexts; stored is nil when no stream of s's name is stored. Fields
 // that hold no mask are taken as sent. The error is an UnmaskError naming
 // every field that could not be replaced; s is returned unchanged with it.
-// An input with more than MaxHeaders headers and a mask that
-// stands for nothing is named once, by Validate's text for it, so the error
-// does not grow with the headers sent.
+// An input with more than MaxHeaders headers and a mask that stands for
+// nothing is named once, by Validate's text for it, so the error does not
+// grow with the headers sent.
 func (s Stream) Unmask(stored *Stream) (Stream, error) {
 	var old Stream
 	if stored != nil {

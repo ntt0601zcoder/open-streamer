@@ -88,11 +88,11 @@ type ServerConfig struct {
 	// MaxPending and MaxPendingPerIP cap the connections without a playing
 	// session per listener and per IP (IPv6 by /64) (default 512 and 32: a
 	// wall of players on one host connects them all at once, and a DESCRIBE
-	// may take a handler a second). One more is refused: its first request
-	// is answered 503 with a Retry-After, whatever it is, and the connection
-	// ends. A connection of ServeTLS is closed at once instead, before its
-	// handshake, and so is every other while 64 refused ones still wait for
-	// that answer, each for 3 s at most.
+	// may take a handler a second). One more is refused: its first
+	// well-formed request is answered 503 with a Retry-After, whatever it
+	// asks, and the connection ends. A connection of ServeTLS is closed at
+	// once instead, before its handshake, and so is every other while 64
+	// refused ones still wait for that answer, each for 3 s at most.
 	MaxPending, MaxPendingPerIP int
 	// MaxSessions, MaxSessionsPerIP and MaxSessionsPerPath cap the playing
 	// sessions per listener, per IP and per stream path, checked at PLAY
