@@ -313,18 +313,19 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, least int64, now 
 	s.trim(window, least, now)
 }
 
-// hold keeps segments beyond the window's length after a change of the target,
-// next being the first segment opened after it and least three of the largest
-// target duration, in ticks, the playlists have or will have (Packager.least). A player waits about
-// one target duration, the one it read last, between two reads: a window of
-// short segments could move past some it would never learn of. So a segment
-// stays until three of the larger target durations of media follow it (trim),
-// and not only of the one in force. That holds first until the segments of before the change have left, while the
-// playlists still have the target duration of before; and then for the
-// segments listed by that time, so that every player has read the new target
-// duration before the window comes down to its length. A change made during
-// that starts it over, with the largest of the target durations. Without a
-// segment there is no playlist to keep.
+// hold keeps segments beyond the window's length after a change of the
+// target, next being the first segment opened after it and least three of
+// the largest target duration, in ticks, the playlists have or will have
+// (Packager.least). A player waits about one target duration, the one it
+// read last, between two reads: a window of short segments could move past
+// some it would never learn of. So a segment stays until three of the larger
+// target durations of media follow it (trim), and not only of the one in
+// force. That holds first until the segments of before the change have left,
+// while the playlists still have the target duration of before; and then for
+// the segments listed by that time, so that every player has read the new
+// target duration before the window comes down to its length. A change made
+// during that starts it over, with the largest of the target durations.
+// Without a segment there is no playlist to keep.
 func (s *store) hold(next uint64, least int64) {
 	if len(s.segs) == 0 {
 		return
