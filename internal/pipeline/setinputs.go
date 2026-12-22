@@ -240,7 +240,12 @@ func (p *Pipeline) restall() {
 			cur = &p.stall
 		}
 		if *cur == 0 || *cur == stall {
-			continue // not started: judged by its start limit
+			// The same limit, or none yet: a is judged by its start limit.
+			// One whose reader has held frames and returned none (held)
+			// keeps the deadline of the old limit, so a lower limit is late
+			// by the difference, once: no input is active then, and the
+			// others are tried meanwhile.
+			continue
 		}
 		if !a.deadline.IsZero() {
 			a.deadline = a.deadline.Add(stall - *cur)
