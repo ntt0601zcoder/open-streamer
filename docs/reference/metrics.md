@@ -228,7 +228,7 @@ An output has a series for every reason that lists it in this table, zero includ
 | `left` | `rtmp`, `rtsp` | The player closed its connection, or the connection failed outside a write. |
 | `stalled` | `srt` | The receiver stopped taking data. |
 | `gone` | `srt` | The receiver shut down, or its idle timeout ended it. |
-| `error` | `srt` | The stream has a codec that MPEG-TS cannot carry. |
+| `error` | `srt` | The session failed in another way, such as an error in writing the MPEG-TS. A track whose codec MPEG-TS cannot carry does not end it: the session leaves that track out. |
 | `shutdown` | `rtmp`, `rtsp`, `srt` | The output stopped. |
 | `revoked` | `rtmp`, `rtsp`, `srt` | The server ended the session: a kick, an expired token, a change of `play_auth`, or a playback policy that no longer admits it. |
 
