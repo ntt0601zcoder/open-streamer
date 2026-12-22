@@ -355,12 +355,13 @@ func TestReleasingTables(t *testing.T) {
 	}
 }
 
-// TestReleasingWhen: the flow starts once PR #53 merges v2 into main, after M6r and M6c and before M7 (the
-// user's decision Q2 of 2026-12-13).
+// TestReleasingWhen: v2 is in main since PR #53, so the page puts no condition on when the flow applies.
 func TestReleasingWhen(t *testing.T) {
 	text := flat(releasing(t))
-	if !strings.Contains(text, "This procedure applies once pull request #53 has merged v2 into `main`, after the release flow (M6r) and these docs (M6c) are in.") {
-		t.Errorf("%s does not say the flow starts once PR #53 merges v2 into main", releasePage)
+	for _, old := range []string{"This procedure applies once", "Until then `main` holds v1"} {
+		if strings.Contains(text, old) {
+			t.Errorf("%s still says %q, from before PR #53 merged v2 into main", releasePage, old)
+		}
 	}
 	if strings.Contains(text, "M7") {
 		t.Errorf("%s still ties the flow to M7", releasePage)
@@ -463,7 +464,7 @@ func TestRebuildPlanM6r(t *testing.T) {
 	if m6b < 0 || m6r < 0 || m6r < m6b {
 		t.Fatalf("REBUILD_PLAN.md's milestone table has no M6r row after M6b")
 	}
-	m7 := strings.Index(plan, "\n| M7 |")
+	m7 := strings.Index(plan, "\n| M7 (")
 	if m7 < 0 {
 		t.Fatalf("REBUILD_PLAN.md has no M7 row")
 	}
