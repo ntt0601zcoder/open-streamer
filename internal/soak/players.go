@@ -1,0 +1,167 @@
+package soak
+
+import "slices"
+
+// PlayerSpec is one long-lived player.
+type PlayerSpec struct {
+	Row, Stream string
+	// Output is what the player plays and how: "hls-ts", "hls-cmaf",
+	// "dash", "httpts", "rtmp", "rtsp", "rtsp-udp", "srt", "https", "rtmps",
+	// "rtsps", or "push" for the server's push, read from MediaMTX.
+	Output string
+	// Token: it plays with a token that the server mints. PolicyToken: with
+	// a token of the policy soak-token, which the tool signs itself
+	// (policy.Sign, two hours). Passphrase: with the SRT output passphrase.
+	Token, PolicyToken, Passphrase bool
+}
+
+// playerTable is the Players table. The stream soak-push is MediaMTX's, not
+// the server's.
+var playerTable = []PlayerSpec{
+	{Row: "out-hls-ts", Stream: "s-rtmp", Output: "hls-ts"},
+	{Row: "out-hls-cmaf", Stream: "s-rtmp", Output: "hls-cmaf"},
+	{Row: "out-dash", Stream: "s-rtmp", Output: "dash"},
+	{Row: "out-httpts", Stream: "s-rtmp", Output: "httpts"},
+	{Row: "out-rtmp", Stream: "s-rtmp", Output: "rtmp"},
+	{Row: "out-rtsp", Stream: "s-rtmp", Output: "rtsp"},
+	{Row: "out-srt", Stream: "s-rtmp", Output: "srt"},
+	{Row: "out-rtsp-udp", Stream: "s-rtp", Output: "rtsp-udp"},
+	{Row: "out-srt-pass", Stream: "s-srtc", Output: "srt", PolicyToken: true, Passphrase: true},
+	{Row: "out-https", Stream: "s-rtmps", Output: "https"},
+	{Row: "out-rtmps", Stream: "s-rtmps", Output: "rtmps"},
+	{Row: "out-rtsps", Stream: "s-rtmps", Output: "rtsps"},
+	{Row: "out-push", Stream: pushStream, Output: "push"},
+	{Row: "out-abr-sw", Stream: "abr-sw", Output: "hls-ts", Token: true},
+	{Row: "out-abr-nv", Stream: "abr-nv", Output: "hls-ts"},
+	{Row: "out-abr-cmaf", Stream: "abr-nv", Output: "hls-cmaf"},
+	{Row: "play-s-hls", Stream: "s-hls", Output: "dash"},
+	{Row: "play-s-rtsp", Stream: "s-rtsp", Output: "dash"},
+	{Row: "play-s-srtl", Stream: "s-srtl", Output: "hls-ts"},
+	{Row: "play-s-vod", Stream: "s-vod", Output: "hls-ts"},
+	{Row: "play-s-fo", Stream: "s-fo", Output: "hls-ts"},
+	{Row: "play-s-tpl", Stream: "s-tpl", Output: "hls-ts"},
+	{Row: "play-abr-churn", Stream: "abr-churn", Output: "hls-ts"},
+	{Row: "play-s-udp", Stream: "s-udp", Output: "httpts"},
+	{Row: "play-s-httpts", Stream: "s-httpts", Output: "rtmp"},
+}
+
+// pushStream is where s-rtsp's push arrives, on MediaMTX, and pushRow the
+// player of it.
+const (
+	pushStream = "soak-push"
+	pushRow    = "out-push"
+)
+
+// copies are the streams that read another stream of the server with a
+// copy:// input, and which one. A row that plays the first needs both.
+var copies = map[string]string{
+	"abr-churn": "s-rtmp",
+	"abr-nv":    "abr-sw",
+	"s-fo":      "s-vod",
+	"s-tpl":     "s-vod",
+}
+
+// streams are the streams that p needs, sorted.
+func (p PlayerSpec) streams() []string {
+	if p.Stream == pushStream {
+		return []string{"s-rtsp"} // the stream that pushes
+	}
+	out := []string{p.Stream}
+	if from, ok := copies[p.Stream]; ok {
+		out = append(out, from)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// SessionOutput is the output's name in the sessions route, and "" for
+// "push", which has no session on this server.
+func (p PlayerSpec) SessionOutput() string {
+	switch p.Output {
+	case "hls-ts", "hls-cmaf", "https":
+		return "hls"
+	case "rtmps":
+		return "rtmp"
+	case "rtsps", "rtsp-udp":
+		return "rtsp"
+	case "push":
+		return ""
+	}
+	return p.Output // dash, httpts, rtmp, rtsp, srt
+}
+
+// Players are the long-lived players of p, those of an active row only, in
+// the table's order.
+func Players(p Plan) []PlayerSpec {
+	var out []PlayerSpec
+	for _, pl := range playerTable {
+		if r, ok := RowByID(pl.Row); ok && p.Active(r) {
+			out = append(out, pl)
+		}
+	}
+	return out
+}
+
+// ConformRows are the player rows that churn-players and conform-long draw
+// from, in the table's order: those of Players but out-push, whose packets
+// are MediaMTX's and would be judged as the server's.
+func ConformRows(p Plan) []string {
+	var out []string
+	for _, pl := range Players(p) {
+		if pl.Row != pushRow {
+			out = append(out, pl.Row)
+		}
+	}
+	return out
+}
+
+// WrapRows are the rows of 33-bit time whose stream is never rebuilt, so
+// that each sees its output time wrap.
+func WrapRows() []string {
+	return []string{"out-hls-ts", "out-httpts", "out-srt", "out-abr-sw", "out-abr-nv", "play-s-fo"}
+}
+
+// RungFPS is the frame rate that a rendition should show in its stream's
+// status: 12.5 for the two renditions made at half the rate, else 25.
+func RungFPS(stream, rung string) float64 {
+	if stream == "abr-sw" && rung == "360p" || stream == "abr-nv" && rung == "240p" {
+		return 12.5
+	}
+	return 25
+}
+
+// ChurnPolicy is what a conform window of one row is told to expect.
+type ChurnPolicy struct {
+	Aligned           bool  // the variants of a master have aligned sequences
+	TimeResets        bool  // media time may start again at a discontinuity
+	LiveAudioLanguage bool  // the audio language is the value in force, from the scheduler
+	MaxStartOffset    int64 // how far apart an epoch's tracks may start, in 90 kHz ticks; 0: conform's default, 3600
+}
+
+// relayStartOffset is the MaxStartOffset of a row whose stream reads
+// MediaMTX over RTSP, 400 ms: the relay places a publisher's audio late
+// against its video.
+const relayStartOffset = 36000
+
+// ChurnPolicyFor is the Churn options table: the policy of a player row, or
+// of the row dvr, the hourly playback of the recording. A row that is not
+// in the table has the zero policy.
+func ChurnPolicyFor(row string) ChurnPolicy {
+	var c ChurnPolicy
+	for _, p := range playerTable {
+		if p.Row == row {
+			c.Aligned = p.SessionOutput() == "hls"
+		}
+	}
+	switch row {
+	case "play-s-tpl", "play-abr-churn":
+		c.TimeResets = true
+	case "play-s-vod":
+		c.TimeResets, c.LiveAudioLanguage = true, true
+	case "play-s-fo", "dvr":
+		c.TimeResets, c.MaxStartOffset = true, relayStartOffset
+	case "play-s-rtsp":
+		c.MaxStartOffset = relayStartOffset
+	}
+	return c
+}
