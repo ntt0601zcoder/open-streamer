@@ -915,12 +915,12 @@ func TestSessionsGate(t *testing.T) {
 
 // TestSessionsExpiry is R-SE1.5: cam has play_auth; ffmpeg plays every output
 // (RTSP over TCP) with one token whose exp is 6 to 7 s away, or more on a
-// machine too slow for that (sessBeforeExp). Every record
-// is still listed 0.5 s before exp and is gone by exp + 2 s;
-// openstreamer_sessions_revoked_total{reason=token_expired} moved by one
-// per output; each connection player exits within 5 s of exp (the
-// inferred ones are killed once their record is gone: ffmpeg's DASH
-// demuxer retries a 403 without a pause, Task 0's P5).
+// machine too slow for that (sessBeforeExp). Every record is still listed
+// 0.5 s before exp and is gone by exp + 2 s;
+// openstreamer_sessions_revoked_total{reason=token_expired} moved by one per
+// output; each connection player exits within 5 s of exp (the inferred ones
+// are killed once their record is gone: ffmpeg's DASH demuxer retries a 403
+// without a pause, Task 0's P5).
 func TestSessionsExpiry(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")
