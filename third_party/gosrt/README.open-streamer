@@ -43,8 +43,9 @@ receiver that never confirms is switched after one more period, as a gosrt
 receiver whose one answer was lost has the key. The copies of an announcement
 are made once: deriving the key that wraps it takes about a millisecond with
 the connection's keys locked.
-open-streamer's regression tests are TestSRTLostKeyRequests and
-TestSRTStaleKeyResponse in internal/output/srtout.
+open-streamer's regression tests are TestSRTLostKeyRequests,
+TestSRTLostKeyResponses and TestSRTStaleKeyResponse in
+internal/output/srtout.
 
 Patch 3: a listener's address is its own
 ----------------------------------------

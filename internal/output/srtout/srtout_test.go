@@ -2124,6 +2124,7 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 // receiver asks for them, and gets them, only under the next key; it still
 // reads the stream byte-exact.
 func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
+	t.Parallel()
 	const refresh = 256
 	p, st := refreshThroughProxy(t, refresh, func(p *proxy) { p.DropToKeySwitch(refresh - 24) })
 	drops, switched := p.KeySwitchDrops()
@@ -2138,7 +2139,8 @@ func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
 // setup arms, and the receiver reads it byte-exact. It returns the proxy and
 // the receiver's statistics. Two seconds of latency leave the repair time
 // under the race detector and load: the subject is what is decrypted, not
-// how fast.
+// how fast. A scenario takes about ten seconds, nearly all of them waiting,
+// so its tests run in parallel.
 func refreshThroughProxy(t *testing.T, refresh int, setup func(*proxy)) (*proxy, srt.Statistics) {
 	t.Helper()
 	frames := looped(t, "h264_aac.ts", 2)
@@ -2200,9 +2202,11 @@ func refreshThroughProxy(t *testing.T, refresh int, setup func(*proxy)) (*proxy,
 // odd, but not that key: a key used without an answer (TestSRTLostKeyResponses)
 // can leave such answers on the way.
 func TestSRTStaleKeyResponse(t *testing.T) {
+	t.Parallel()
 	const refresh = 128
 	for name, old := range map[string]bool{"key in use": false, "key before it": true} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			p, _ := refreshThroughProxy(t, refresh, func(p *proxy) { p.ReplayKeyResponse(refresh/4, old) })
 			assert.Positive(t, p.KeyResponseReplays(), "late key responses reached the server")
 		})
@@ -2214,6 +2218,7 @@ func TestSRTStaleKeyResponse(t *testing.T) {
 // every 4 packets over the last 32): the old key stays in use, and the new
 // one is announced, until an answer comes.
 func TestSRTLostKeyRequests(t *testing.T) {
+	t.Parallel()
 	p, _ := refreshThroughProxy(t, 128, func(p *proxy) { p.DropKeyRequests(12) })
 	assert.GreaterOrEqual(t, p.KeyRequestsPassed(), int64(2), "keys announced after the loss")
 }
@@ -2222,19 +2227,20 @@ func TestSRTLostKeyRequests(t *testing.T) {
 // period: gosrt, as a receiver, answers only the first copy of an
 // announcement, so when that answer is lost it has the key all the same.
 func TestSRTLostKeyResponses(t *testing.T) {
+	t.Parallel()
 	p, _ := refreshThroughProxy(t, 64, func(p *proxy) { p.DropKeyResponses() })
 	assert.GreaterOrEqual(t, p.KeySwitches(), int64(2), "the key changes without an answer")
 }
 
-// KMRefresh is 0 or at least 4: below, the announcement would come 0
-// packets before the refresh, which gosrt refuses.
+// KMRefresh is 0 or at least 8: gosrt would accept no answer to an
+// announcement that comes 1 packet before the refresh, and refuses 0.
 func TestKMRefreshMinimum(t *testing.T) {
-	for _, n := range []uint64{1, 3} {
+	for _, n := range []uint64{1, 3, 4, 7} {
 		srv := New(nil, Options{KMRefresh: n})
 		require.Error(t, srv.Listen("127.0.0.1:0"), n)
 		require.NoError(t, srv.Close())
 	}
-	srv := New(nil, Options{KMRefresh: 4})
+	srv := New(nil, Options{KMRefresh: 8})
 	require.NoError(t, srv.Listen("127.0.0.1:0"))
 	require.NoError(t, srv.Close())
 }
