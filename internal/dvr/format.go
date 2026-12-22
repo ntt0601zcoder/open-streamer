@@ -22,11 +22,14 @@ type periodRec struct {
 	ABR     bool   `json:"abr,omitempty"`
 }
 
-// trackRec is a track of a period: its codec, its timescale and where its init is in .dat.
+// trackRec is a track of a period: its codec, its timescale and where its init is in .dat. Name is not checked when
+// it is read: whoever shows it must, and a label this build finds odd never makes a good record torn, which would cut
+// the recording there.
 type trackRec struct {
 	Period uint32 `json:"period"`
 	Track  int    `json:"track"`
 	Kind   string `json:"kind"`            // "video" or "audio"
+	Name   string `json:"name,omitempty"`  // the label of the ladder's rendition (Session.Labels); "" for audio, without a ladder, and before it existed
 	Codec  string `json:"codec,omitempty"` // RFC 6381; "" when it could not be built
 	H264   bool   `json:"h264,omitempty"`  // the codec is H.264 (EXT-X-INDEPENDENT-SEGMENTS)
 	IDR    bool   `json:"idr,omitempty"`   // every key starts a closed GOP, whatever the codec: an encoded rung (Session.EncodedKeys)
@@ -53,6 +56,7 @@ type partRec struct {
 	Data     span   `json:"data"`
 	Earliest uint64 `json:"earliest"`
 	Dur      uint64 `json:"dur"`
+	Open     bool   `json:"open,omitempty"` // it starts on an H.264 picture that is no IDR (live.CMAFPart.OpenGOP)
 }
 
 // mapRef names the init of a rendition's latest part: a gap entry's map.
