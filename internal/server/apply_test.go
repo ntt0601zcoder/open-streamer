@@ -215,6 +215,15 @@ func TestStartIsLenient(t *testing.T) {
 		res = s.do(http.MethodPut, "/api/v1/streams/new", "ops", streamJSON("new", "udp://233.252.0.1:5000?fifo_size=1000000", `{"hls":true}`))
 		require.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
 		assert.Contains(t, res.body, reason)
+		for input, reason := range map[string]string{
+			"srt://src.example:9000?pbkeylen=16":                  `unknown query key \"pbkeylen\": an srt:// input takes only mode, latency, streamid and passphrase`,
+			"rtmp://127.0.0.1:19350/in/new?mode=listen&timeout=5": `unknown query key \"timeout\": an rtmp:// input with mode=listen takes only mode`,
+			"copy://live?mode=raw":                                "a copy:// input takes no query",
+		} {
+			res = s.do(http.MethodPut, "/api/v1/streams/new", "ops", streamJSON("new", input, `{"hls":true}`))
+			require.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+			assert.Contains(t, res.body, reason)
+		}
 		res = s.do(http.MethodPut, "/api/v1/streams/old", "ops", streamJSON("old", url, `{"hls":true}`))
 		require.Equal(t, http.StatusOK, res.code, res.body)
 		assert.Contains(t, res.body, `"applied":"started"`)

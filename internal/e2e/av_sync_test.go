@@ -63,7 +63,7 @@ func syncClip(t *testing.T, ffmpeg string, d time.Duration, video string) string
 		coded = []string{"-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=25:min-keyint=25:scenecut=0:open-gop=0:bframes=2:log-level=error"}
 	}
 	out := filepath.Join(scratchDir(t), "marks.ts")
-	r := execFor(t, time.Minute, ffmpeg, slices.Concat([]string{
+	r := execFor(t, 3*time.Minute, ffmpeg, slices.Concat([]string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=" + rate,
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
@@ -343,6 +343,8 @@ func (m *dvrHarness) syncLive(t *testing.T, ffmpeg, served, out string, d time.D
 		return syncRead(t, ffmpeg, m.live(served)+"cmaf/master.m3u8", d)
 	case string(stream.OutDASH):
 		return syncDASH(t, ffmpeg, m.url(stream.OutDASH, served), d)
+	case string(stream.OutSRT):
+		return syncRead(t, ffmpeg, srtPatient(m.url(stream.OutSRT, served)), d)
 	default:
 		return syncRead(t, ffmpeg, m.url(stream.Output(out), served), d)
 	}
@@ -413,19 +415,10 @@ func TestAVSyncOutputs(t *testing.T) {
 
 	const read = 14 * time.Second // two whole marks at least, wherever it starts
 	var cases []syncCase
-	rtsp := 0 // the RTSP readers so far
+	// All at once, so five RTSP readers of one address connect together: the
+	// listener has places for them (rtsp.ServerConfig's MaxPendingPerIP).
 	live := func(served, out string, d time.Duration, marks int, source time.Duration) {
 		cases = append(cases, syncCase{served + " " + out, marks, source, m.syncLive(t, ffmpeg, served, out, d)})
-		if out != string(stream.OutRTSP) {
-			return
-		}
-		// One after the other: the server closes a connection, unanswered,
-		// while its address has 4 that do not play yet (rtsp.ServerConfig's
-		// MaxPendingPerIP), and here are 5.
-		rtsp++
-		pollUntil(t, serverWait, func() bool {
-			return m.metric(t, "openstreamer_output_sessions_started_total", "output", out) >= float64(rtsp)
-		}, "%s rtsp plays", served)
 	}
 	for _, out := range []string{"hls", "cmaf", "dash", "httpts", "rtmp", "rtsp", "srt"} {
 		live("pass", out, read, 2, source)

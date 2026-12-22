@@ -79,11 +79,6 @@ const (
 	// waits for ffmpeg's own exit give it 3 s more, to see the closed
 	// connection and exit.
 	apEnd = 2 * time.Second
-	// apRTSPPlayers is how many RTSP players a scenario runs at once: the
-	// server lets one address hold 4 connections that are not yet playing
-	// (pkg/rtsp's MaxPendingPerIP), and every player is on 127.0.0.1. One
-	// is spare.
-	apRTSPPlayers = 3
 )
 
 // apOpt is what a scenario's server has beside serverConfig's.
@@ -423,17 +418,11 @@ func TestAutopublishProtocols(t *testing.T) {
 		assert.False(t, rec.Authorized, "%s: an open template's publisher has no token", r)
 	}
 	var wg sync.WaitGroup
-	// Seven RTSP players at once could meet the server's cap of pending
-	// connections per address on a slow machine: the fifth would be
-	// closed, and ffprobe would read a reset (apRTSPPlayers).
-	rtspSlots := make(chan struct{}, apRTSPPlayers)
 	for _, r := range rows {
 		name := "cams-" + r
 		sessListed(t, a.harness, name)
 		wg.Go(func() { apPlays(t, ffprobe, name+" over HLS", a.url(stream.OutHLS, name)) })
 		wg.Go(func() {
-			rtspSlots <- struct{}{}
-			defer func() { <-rtspSlots }()
 			apPlays(t, ffprobe, name+" over RTSP", a.url(stream.OutRTSP, name), "-rtsp_transport", "tcp")
 		})
 	}
