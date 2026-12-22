@@ -1015,7 +1015,7 @@ func TestWatermarkWholeOnCrops(t *testing.T) {
 	flat := Rung{Width: 640, Height: 240, Resize: picture.ResizeCrop}   // keeps y 60 to 300
 	plain := Rung{Height: 360}
 	pad := Rung{Width: 240, Height: 240, Resize: picture.ResizePad}
-	white := solidPNG(t, 64, 64, color.NRGBA{255, 255, 255, 255}, color.NRGBA{255, 255, 255, 255})
+	white := solidPNG(t, 32, 32, color.NRGBA{255, 255, 255, 255}, color.NRGBA{255, 255, 255, 255})
 	free, m := newTestWatermarker(t), newTestWatermarker(t)
 	free.rungs = []Rung{plain, pad}
 
