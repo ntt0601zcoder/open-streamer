@@ -211,7 +211,7 @@ RTMP answers both alike.
 
 ### Sessions
 
-The server keeps a record of each play session in memory: the stream, the output, and the player's remote address.
+The server keeps a record of each play session in memory: the stream, the output, the player's remote address and, with `sessions.geoip_db`, its country.
 That address is personal data, and every API user who can read, the viewer role included, can list the sessions.
 The server forgets the records at a restart.
 The events `session.started`, `session.ended` and `session.refused` reach only a webhook or an event feed that asks for them.

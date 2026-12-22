@@ -43,6 +43,11 @@ The pull request that bumps the version renames this page after the release's ta
 - [`GET /api/v1/policies/{code}/status`](../reference/api.md#get-api-v1-policies-code-status) lists the streams (configured and runtime) and the templates that use a policy, and its refusals by reason. The play gate takes the user agent from HTTP's `User-Agent` header, RTSP's `User-Agent` request header and RTMP's connect `flashVer`, and the Referer from HTTP only; neither is logged or kept.
 - The opt-in event [`session.refused`](../reference/events.md#session-events) reports each refused play request, rate-limited apart from the other session events. The new `openstreamer_sessions_refused_events_suppressed_total` counts the ones its limit left out.
 
+#### Sessions and player limits
+
+- [`sessions.max_players_per_stream`](../reference/config.md#sessions.max_players_per_stream), `sessions.max_players_per_address` and `sessions.max_players` set the limits on the players of HTTP-TS, RTMP, RTSP and SRT, which were fixed before. HTTP-TS had none, and still has none by default. An edit applies to the next player, and ends nobody. A refusal counts in [`openstreamer_play_refused_total`](../reference/metrics.md#play-sessions-and-tokens) with the new reason `limit`, and `session.refused` names the limit. See [Limit the players](../how-to/limit-players.md).
+- Each session record, and the events `session.started`, `session.ended` and `session.refused`, name the `country` of the client's address when [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db) knows it.
+
 #### Transcoding
 
 - A rendition's [`codec`](../reference/config.md#streams.transcode.renditions.codec) is `h264`, the default, `h265` or `av1`. Its software encoder is libx264, libx265 or SVT-AV1, which the new values `x265` and `svtav1` of `encoder` name, and `nvenc` encodes each codec on an NVIDIA card that has its encoder. See [Encoders](../concepts/transcoding.md#encoders).
@@ -70,6 +75,8 @@ The pull request that bumps the version renames this page after the release's ta
 - The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
 - The docs install a release archive, not only a build from source: [Install a release archive](../getting-started/install.md#install-a-release-archive) downloads, checks and installs one, and [Run as a service](../how-to/run-as-a-service.md) and [Upgrade](../how-to/upgrade.md) take either.
 - An MPEG-TS output, HLS's MPEG-TS form, HTTP-TS or SRT, leaves out a track whose codec MPEG-TS cannot carry, and goes on with the others. It failed before. An RTSP session leaves such a track out of its SDP in the same way. Only an AV1 track that a stream copies from another one reaches them, and each session of HTTP-TS, SRT or RTSP logs it once.
+- A player over a player limit gets an answer of its own: RTMP says `NetStream.Play.Failed`, RTSP answers `PLAY` with 503 and a `Retry-After`, and SRT rejects with the code 1402. Before, RTMP and RTSP answered as for an unknown stream, and SRT with the code 1003.
+- The limits on the players of one stream and of one address now count RTSP and RTSPS apart, and no longer count RTSP publishers.
 - The redirect that answers a range of a recording asked for with a token no longer carries `Referrer-Policy: no-referrer`. A browser applied it to the request that follows, so a page of a website in a policy's `allowed_domains` was refused. The playlist itself still carries it, and no `Referer` holds the token.
 
 ### Fixed
@@ -100,6 +107,9 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - A ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused, since none of them can carry it.
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
+- A monitor that recognised a full listener by RTMP's `NetStream.Play.StreamNotFound`, RTSP's 404 or SRT's code 1003 must look for the new answers, `NetStream.Play.Failed`, 503 and 1402. The limits themselves are those of v2.0.0 until you set a key.
+- To move the player limits of Open Streamer v1, write `publisher.max_playback_conn_per_stream` as `sessions.max_players_per_stream`, and `publisher.max_playback_conn_total` as `sessions.max_players`. A negative number becomes `-1`. v1 counted the players of a stream on every protocol together, and this server counts them on each listener apart.
+- v1 had no limit on the players of one address. This server admits 64 from one address on each listener, HTTP-TS left out. When many players share an address, such as behind one NAT or one relay, raise `sessions.max_players_per_address`, or write `-1`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
 - An input that goes silent fails after 5 seconds when the stream has another input, and after 10 seconds when it has none. No key sets these limits. Open Streamer v1 waited 30 seconds, or its `input_packet_timeout_sec`. In v2.0.0 both limits were 4 seconds, so `input.failed` now comes 1 or 6 seconds later.
 - An input of Open Streamer v1 with `insecure_tls` on an `https://` URL is written with the scheme `https+insecure://`.
