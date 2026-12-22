@@ -1030,7 +1030,7 @@ The font a text is drawn with: the name of a TTF or OTF asset in `server.assets_
 ### `streams.transcode.video.deinterlace`
 
 Whether the transcoder deinterlaces the source before it encodes: once for all renditions, before the watermark and the thumbnail. The framerate stays the source's.
-It needs renditions.
+It needs renditions. A rendition that is a copy keeps the source's pictures as they are, so with copies alone only the thumbnail is deinterlaced.
 
 | Value | What is deinterlaced |
 |---|---|
