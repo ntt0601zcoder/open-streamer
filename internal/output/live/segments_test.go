@@ -130,6 +130,13 @@ func TestSetSegmentsShorter(t *testing.T) {
 			assert.Equal(t, c.first, first, path)
 			assert.Equal(t, c.secs, secs, path)
 		}
+		// While more is listed than the new window, the manifest says that all of it is available.
+		sum := 0
+		for _, s := range c.secs {
+			sum += s
+		}
+		m := mpdOf(t, srv)
+		assert.GreaterOrEqual(t, time.Duration(m.TimeShiftBufferDepth), time.Duration(sum)*time.Second, "%v listed", c.secs)
 	}
 	l.feed(40)
 	assert.Equal(t, time.Second, l.p.LongestSegment())
@@ -222,6 +229,46 @@ func TestSetSegmentsPollers(t *testing.T) {
 			assert.Equal(t, slices.Repeat([]int{want}, last.window), secs)
 		})
 	}
+}
+
+// TestSetSegmentsUnderLongerTarget lowers the segments while the playlist
+// says a target duration above both targets, that of keyframes which came
+// every 9 s, and lists no segment of that length any more: a player reads it
+// by those 9 s all the same, so no segment leaves until the rest lasts three
+// times that.
+func TestSetSegmentsUnderLongerTarget(t *testing.T) {
+	l := newLivePackager(t, Options{Target: 2 * media.ClockRate, Window: 3})
+	srv := serve(l.p)
+	const path = "/live/s/cmaf/v0.m3u8"
+	l.key = 9
+	l.feed(45)
+	td, _, _ := durations(t, srv, path)
+	require.Equal(t, 9, td)
+	l.key = 1
+	l.feed(20)
+	td, start, secs := durations(t, srv, path)
+	require.Equal(t, 9, td)
+	require.Equal(t, []int{2, 2, 2}, secs)
+
+	l.p.SetSegments(media.ClockRate, 3, 0)
+	left := 0
+	for range 60 {
+		l.feed(1)
+		var first uint64
+		td, first, secs = durations(t, srv, path)
+		if first > start {
+			sum := 0
+			for _, s := range secs {
+				sum += s
+			}
+			require.GreaterOrEqual(t, sum, 3*td, "at %d s: target duration %d, segments %v", l.at, td, secs)
+			left++
+		}
+		start = first
+	}
+	assert.Positive(t, left)
+	assert.Equal(t, 1, td)
+	assert.Equal(t, []int{1, 1, 1}, secs)
 }
 
 // TestSetSegmentsBeforeFirst: a change before the first segment leaves no

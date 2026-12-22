@@ -388,6 +388,8 @@ func TestUDPUnknownQuery(t *testing.T) {
 
 // Two groups on one port, the usual layout of an IPTV network: each input takes only its own, although the host has
 // joined both. (Linux gives a socket every group that any socket of the host joined on its port, unless told not to.)
+// That the option is set before the bind, so that nothing of another group is queued first (listenGroup), is not
+// covered: set after the join, it passes here too.
 func TestUDPGroupsOnOnePort(t *testing.T) {
 	for _, c := range []struct {
 		name, a, b string

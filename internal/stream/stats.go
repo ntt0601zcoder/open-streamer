@@ -215,9 +215,10 @@ func renditionsOf(g *generation, spawns uint64) []Rendition {
 }
 
 // collectStats writes the input and track series of g: the totals of every
-// input index, which a live edit of the inputs does not move, the loss counts of each whose open reader measures them, and the
-// tracks of the source hub and of each rung's hub. A rung labelled like the
-// source hub has no track series: its series would be the source's.
+// input index, which a live edit of the inputs does not move, the loss counts
+// of each whose open reader measures them, and the tracks of the source hub
+// and of each rung's hub. A rung labelled like the source hub has no track
+// series: its series would be the source's.
 func collectStats(w *metrics.Writer, l func(...string) []metrics.Label, g *generation) {
 	ins := g.pipe.InputStats()
 	const (

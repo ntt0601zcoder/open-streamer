@@ -28,16 +28,17 @@ const (
 // ifaceKey is the one query key of a UDP URL.
 const ifaceKey = "iface"
 
-// maxKeyShown is the longest query key an error quotes.
-const maxKeyShown = 64
-
 // parseUDP checks the query and the user part of a udp:// URL and returns
 // its network interface, "" when it names none. The interface is the value
 // of iface, the user part (udp://eth1@239.1.1.1:5000) or the zone of an IPv6
 // address; naming it twice is fine, naming two is not. An error quotes no
 // user part, which Redact hides.
 func parseUDP(u *url.URL) (string, error) {
-	if err := checkUDPQuery(u.RawQuery); err != nil {
+	if err := refuseUnknownKeys(u.RawQuery, "a udp:// input", udpKeys); err != nil {
+		var unknown *unknownKeyError
+		if errors.As(err, &unknown) && unknown.key == "source" {
+			return "", errors.New("source is not supported: the input takes its group from every sender (source-specific multicast)")
+		}
 		return "", err
 	}
 	if _, ok := u.User.Password(); ok {
@@ -57,46 +58,6 @@ func parseUDP(u *url.URL) (string, error) {
 		iface = cmp.Or(iface, name)
 	}
 	return iface, nil
-}
-
-// checkUDPQuery refuses every key of the raw query of a udp:// URL but
-// iface, and a piece url.ParseQuery would drop: a UDP input sends its query
-// nowhere, so what it does not know, it would ignore without a word. A key
-// is quoted only when it is a plain name: any other may be a value, or hold
-// a pair that Redact hides.
-func checkUDPQuery(raw string) error {
-	const known = ": a udp:// input takes only " + ifaceKey
-	for piece := range strings.SplitSeq(raw, "&") {
-		if piece == "" {
-			continue
-		}
-		name, value, _ := strings.Cut(piece, "=")
-		key, err := url.QueryUnescape(name)
-		if err == nil {
-			_, err = url.QueryUnescape(value)
-		}
-		switch {
-		case err != nil || strings.Contains(piece, ";"):
-			return errors.New("the query cannot be read" + known)
-		case key == ifaceKey:
-		case key == "source":
-			return errors.New("source is not supported: the input takes its group from every sender (source-specific multicast)")
-		case plainKey(key):
-			return fmt.Errorf("unknown query key %q%s", key, known)
-		default:
-			return errors.New("unknown query key" + known)
-		}
-	}
-	return nil
-}
-
-// plainKey reports whether key is 1 to maxKeyShown ASCII letters, digits,
-// '_', '-' and '.'.
-func plainKey(key string) bool {
-	return key != "" && len(key) <= maxKeyShown && !strings.ContainsFunc(key, func(r rune) bool {
-		letter := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
-		return !letter && (r < '0' || r > '9') && r != '_' && r != '-' && r != '.'
-	})
 }
 
 // udpErr wraps err with the redacted URL.

@@ -363,8 +363,10 @@ func TestListens(t *testing.T) {
 		"rtmp://0.0.0.0:1935/live/x?mode=listen", "rtmp://:1935/live/x?mode=listener",
 		"rtmps://0.0.0.0:443/live/x?mode=listen", "srt://:9000?mode=listener", "udp://:5000",
 		"udp://239.0.0.1:5000",
-		// A UDP input listens in every form, so a template with prefixes is told so of one Parse refuses too.
+		// An input that listens does so whatever other key its query has, so a template with prefixes is told so of one
+		// Parse refuses too.
 		"udp://239.0.0.1:5000?fifo_size=1", "UDP://eth0@239.0.0.1:5000?iface=eth1",
+		"srt://:9000?mode=listener&pbkeylen=16", "rtmp://0.0.0.0:1935/live/x?mode=listen&token=x",
 	} {
 		assert.True(t, Listens(u), u)
 	}
@@ -1260,6 +1262,7 @@ func TestListenApp(t *testing.T) {
 		{"rtmp://:1935//cams/hd/key/?mode=listener", "cams/hd"},
 		{"rtmps://0.0.0.0:443/cams/key?mode=listen", "cams"},
 		{"RTMP://0.0.0.0:1935/Cams/key?mode=listen", "Cams"},
+		{"rtmp://0.0.0.0:1935/cams/key?mode=listen&token=x", "cams"}, // refused by Parse
 	} {
 		app, ok := ListenApp(row.url)
 		assert.True(t, ok, row.url)

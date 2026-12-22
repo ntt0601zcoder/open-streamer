@@ -89,10 +89,15 @@ func TestArenaBound(t *testing.T) {
 		{"zero", []string{envArenaMax + "=0"}, arenaMax, arenaMax},
 		{"no number", []string{envArenaMax + "=many"}, arenaMax, arenaMax},
 		{"number then text", []string{envArenaMax + "=4x"}, arenaMax, arenaMax},
+		{"number too large", []string{envArenaMax + "=99999999999999999999999"}, arenaMax, arenaMax},
 		{"tunable of zero", []string{tunable + "0"}, arenaMax, arenaMax},
+		{"tunable set to 4, then to zero", []string{tunable + "4:glibc.malloc.arena_max=0"}, arenaMax, arenaMax},
+		{"tunables with an empty item", []string{tunable + "4:"}, arenaMax, arenaMax},
+		{"tunables with an item without a value", []string{tunable + "4:bogus"}, arenaMax, arenaMax},
 		{"tunable of another name", []string{envTunables + "=glibc.malloc.arena_test=4:x.glibc.malloc.arena_max=4"}, arenaMax, arenaMax},
 		{"MALLOC_ARENA_MAX", []string{envArenaMax + "=4"}, 0, 4},
 		{"GLIBC_TUNABLES, last of two", []string{envTunables + "=glibc.malloc.tcache_count=7:glibc.malloc.arena_max=4"}, 0, 4},
+		{"tunable set to zero, then to 4", []string{tunable + "0:glibc.malloc.arena_max=4"}, 0, 4},
 		{"GLIBC_TUNABLES, first of two", []string{tunable + "4:glibc.malloc.tcache_count=7"}, 0, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

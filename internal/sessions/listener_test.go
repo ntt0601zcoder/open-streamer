@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,11 +42,13 @@ func TestCloseListener(t *testing.T) {
 
 	// The output's own end, after the kick, changes nothing.
 	a.CloseWith("shutdown")
-	r.wait(t, 2)
-	for _, ev := range r.of(events.SessionEnded.Type()) {
+	// Only the ends count: the recorder holds the session.started events too.
+	require.Eventually(t, func() bool { return len(r.of(events.SessionEnded.Type())) >= 2 }, waitFor, time.Millisecond, "want 2 session.ended")
+	ended := r.of(events.SessionEnded.Type())
+	require.Len(t, ended, 2)
+	for _, ev := range ended {
 		assert.Equal(t, ListenerClosed, ev.Data.(events.SessionEnd).Reason)
 	}
-	require.Len(t, r.of(events.SessionEnded.Type()), 2)
 
 	// Both selects plain and TLS together: an RTSP server's two listeners.
 	d := s.Open(secure(ipGrant(RTSP, 4)), Detail{}, nil)

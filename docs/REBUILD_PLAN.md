@@ -3668,7 +3668,11 @@ Items accepted for later, not yet placed in a milestone:
   32 of 32 at 1.5 CPUs with no refusal, 16 of 16 at 2 CPUs and 16 of 16 in
   `make test-ci-peers`' container, all `-race -shuffle=off`, for about
   0.7 s more per run. `TestTranscodeMatrix/t120/slow-consumer`'s
-  failure is another matter, not looked at here.)
+  failure is another matter, not looked at here. V13 (v2.0.1): it was
+  the server after all. `TestAVSyncOutputs` met the same cap, and so does a
+  wall of 9 silent cameras, whose DESCRIBE waits 1 s for audio. The cap is
+  now 32 per address and 512 in all, a refused connection is answered 503,
+  and the test runs its seven RTSP players at once again.)
 - ~~**`TestABRRespawn` flake** (`internal/e2e`, from M4b): failed once in
   CI (PR #55, -race) with conform's `gap-duration` on hls-ts:
   `gap-1-1.ts` EXTINF 3600 ticks against `2-1.ts`'s 14400 (1 missing
