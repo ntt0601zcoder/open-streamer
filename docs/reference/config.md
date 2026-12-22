@@ -1235,6 +1235,38 @@ The mask written back keeps the stored part while the rest of the URL is the sam
 - **Default:** none; the key is required in each entry of `push`
 - **Applies:** `outputs`: the changed push reconnects, and the others stay
 
+### `streams.outputs.push.disabled`
+
+`true` switches the target off: the entry stays in the config with its URL and its key, and the server does not connect to it.
+The status of the stream shows it with the `state` `disabled`. It counts as one of the 8 targets, and its URL is checked as any other's.
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+outputs:
+  push:
+    - name: relay
+      url: rtmp://relay.example.net/live/<name>
+      disabled: true
+```
+
+- **Type:** boolean
+- **Default:** `false`
+- **Applies:** `outputs`: that push ends or connects, and the others stay
+
+### `streams.outputs.push.name`
+
+A name for people, of at most 64 characters, which the status of the stream shows beside the target. Two targets may have the same one.
+It holds no control character and no URL, and is not blank.
+
+Give each target a name when two of them have the same host and app: a response shows their keys alike when they start with the same two characters.
+A write then keeps each key with its name when the list is reordered or a target is switched. One that moves names or entries and also switches one target on and another off is refused with 422. [Edit a config around its secrets](../how-to/manage-secrets.md#edit-a-config-around-its-secrets) has the rules.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `outputs`: no push reconnects
+
 ### `streams.playback_policy`
 
 The code of the playback policy that admits the stream's viewers, on every output and its recordings: an entry of [`policies`](#policies.code).
@@ -1716,5 +1748,5 @@ streams:
 
 The example sets every key of this page but these:
 
-- `streams.outputs.push`, which the entry of `streams.outputs.push.url` shows.
+- `streams.outputs.push`, which the entry of `streams.outputs.push.disabled` shows with all its keys.
 - `streams.transcode.watermark.image`: a watermark sets a text or an image, never both.
