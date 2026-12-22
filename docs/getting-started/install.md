@@ -72,6 +72,7 @@ The directory holds these entries:
 | `LICENSE` | The licence of Open Streamer. |
 | `LICENSE-ffmpeg` and `LICENSE-dejavu` | The licences of FFmpeg, a directory, and of the font of text watermarks. |
 | `LICENSE-libraries` | The licence notices of the libraries built into the bundled FFmpeg, a directory. |
+| `LICENSE-go` and `LICENSE-console` | The licences of Go and of the Go modules in both programs, and those that the console ships. Each is a directory. |
 
 Install the server:
 

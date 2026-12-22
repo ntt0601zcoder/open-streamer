@@ -54,9 +54,11 @@ func installStageEntries(script string) (entries, problems []string) {
 		}
 		for _, m := range found {
 			if below := strings.TrimPrefix(m[1], "/"); below != "" {
-				// $exe is empty on Linux.
+				// $exe is empty on Linux, and a .exe is a Windows program.
 				first, _, _ := strings.Cut(strings.TrimSuffix(below, "$exe"), "/")
-				add(first, line)
+				if !strings.HasSuffix(first, ".exe") {
+					add(first, line)
+				}
 				continue
 			}
 			f := strings.Fields(line)
@@ -97,27 +99,35 @@ func installSection(t *testing.T, p page, name string) page {
 	return page{path: p.path, lines: p.lines[start:end], first: p.lineNo(start)}
 }
 
-// installOperands lists the operands of the install and cp commands of p's
-// sh blocks, the last one, the destination, left out.
-func installOperands(p page) []string {
-	var out []string
+// installPrograms are the entries that an install command may put in place.
+// Any other entry may be a directory, which only a recursive cp installs.
+var installPrograms = []string{"openstreamer", "ostranscoder"}
+
+// installOperands lists the operands of p's sh blocks, the last one, the
+// destination, left out: those of the install commands, and those of the
+// recursive cp commands.
+func installOperands(p page) (files, trees []string) {
 	for _, f := range fences(p) {
 		if f.info != "sh" {
 			continue
 		}
 		for line := range strings.SplitSeq(f.body, "\n") {
 			w := strings.Fields(strings.TrimPrefix(line, "sudo "))
-			if len(w) > 2 && (w[0] == "install" || w[0] == "cp") {
-				out = append(out, w[1:len(w)-1]...)
+			switch {
+			case len(w) < 3:
+			case w[0] == "install":
+				files = append(files, w[1:len(w)-1]...)
+			case w[0] == "cp" && w[1] == "-R":
+				trees = append(trees, w[2:len(w)-1]...)
 			}
 		}
 	}
-	return out
+	return files, trees
 }
 
 // TestInstallArchiveMatchesRelease holds the section to the release: the
-// archive's name, the check of its digest, and every entry that
-// scripts/release/build.sh puts in a Linux archive.
+// addresses of the archive and of SHA256SUMS, the check of the digest, and
+// every entry that scripts/release/build.sh puts in a Linux archive.
 func TestInstallArchiveMatchesRelease(t *testing.T) {
 	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "release", "build.sh"))
 	if err != nil {
@@ -135,8 +145,10 @@ func TestInstallArchiveMatchesRelease(t *testing.T) {
 
 	s := installSection(t, pageAt(t, "getting-started/install.md"), installHeading)
 	text := strings.Join(s.lines, "\n")
+	const from = "curl -fsSLO https://github.com/ntt0601zcoder/open-streamer/releases/download/<version>/"
 	for _, want := range []string{
-		"open-streamer-<version>-linux-<arch>.tar.gz",
+		from + "open-streamer-<version>-linux-<arch>.tar.gz\n",
+		from + "SHA256SUMS\n",
 		"sha256sum -c --ignore-missing SHA256SUMS",
 	} {
 		if !strings.Contains(text, want) {
@@ -151,16 +163,19 @@ func TestInstallArchiveMatchesRelease(t *testing.T) {
 			named = append(named, spans(l)...)
 		}
 	}
-	operands := installOperands(s)
+	files, trees := installOperands(s)
 	for _, e := range entries {
 		if !slices.Contains(named, e) {
 			t.Errorf("%s: the section %q does not name the archive's entry `%s`", s.path, installHeading, e)
 		}
-		if e != installExample && !slices.ContainsFunc(operands, func(o string) bool {
+		if e == installExample || slices.Contains(installPrograms, e) && slices.Contains(files, e) {
+			continue
+		}
+		if !slices.ContainsFunc(trees, func(o string) bool {
 			ok, err := path.Match(o, e)
 			return err == nil && ok
 		}) {
-			t.Errorf("%s: no install or cp command of the section %q installs %s", s.path, installHeading, e)
+			t.Errorf("%s: no command of the section %q installs %s (a program needs install or cp -R, any other entry cp -R)", s.path, installHeading, e)
 		}
 	}
 }
@@ -180,6 +195,12 @@ func TestInstallStageEntries(t *testing.T) {
 		{"below a directory", `cp -- a "$stage/$name/LICENSE-x/a"`, []string{"LICENSE-x"}, 0},
 		{"many", "cp -R -- \"$d/lib\" \"$d/a\" \\\n\t\"$stage/$name/\"", []string{"a", "lib"}, 0},
 		{"redirection", `sh notices.sh >"$stage/$name/NOTICE"`, []string{"NOTICE"}, 0},
+		{"a windows program", `set -- "$stage/$name/openstreamer.exe"`, nil, 0},
+		{"another argument", `set -- "$@" "$stage/$name/ostranscoder"`, []string{"ostranscoder"}, 0},
+		{"notices", `if ! go run ./cmd/osci notices "$stage/$name/LICENSE-go" "$@" </dev/null >/dev/null 2>&1 ||` + "\n" +
+			`[ ! -s "$stage/$name/LICENSE-go/go/LICENSE" ]; then`, []string{"LICENSE-go"}, 0},
+		{"a directory of a variable", `mkdir -p -- "$stage/$name/LICENSE-console/$(dirname -- "$f")"`, []string{"LICENSE-console"}, 0},
+		{"a file of a variable", `cp -- "$site/$f" "$stage/$name/LICENSE-console/$f"`, []string{"LICENSE-console"}, 0},
 		{"another command", `tar -C "$stage/$name" -xf x.tar`, nil, 1},
 		{"a variable", `cp -- "$f" "$stage/$name/"`, nil, 1},
 		{"a variable below", `cp -- x "$stage/$name/$f"`, nil, 1},
