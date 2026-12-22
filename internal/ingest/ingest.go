@@ -237,10 +237,24 @@ func parse(rawURL string) (parsed, error) {
 	return parseURL(rawURL, false)
 }
 
-// parseURL checks and classifies rawURL. files admits HEAD's local file
-// forms, a bare path and file://…?loop=&pace= (ParseDev, R-V7); without it
-// either one, in any case, with any host and any query, is ErrFileInput.
+// parseURL is classify and the check of the query (checkQuery).
 func parseURL(rawURL string, files bool) (parsed, error) {
+	p, err := classify(rawURL, files)
+	if err != nil {
+		return parsed{}, err
+	}
+	if err := p.checkQuery(); err != nil {
+		return parsed{}, fmt.Errorf("ingest: parse %s: %w", Redact(rawURL), err)
+	}
+	return p, nil
+}
+
+// classify checks and classifies rawURL, but for a query key the server does
+// not know: an input that listens does so with one too (Listens, ListenApp).
+// files admits HEAD's local file forms, a bare path and
+// file://…?loop=&pace= (ParseDev, R-V7); without it either one, in any case,
+// with any host and any query, is ErrFileInput.
+func classify(rawURL string, files bool) (parsed, error) {
 	if rawURL == "" {
 		return parsed{}, errors.New("ingest: parse: empty url")
 	}
@@ -468,12 +482,13 @@ func queryBool(q url.Values, key string, def bool) (bool, error) {
 
 // Listens reports whether rawURL is an input that listens: rtmp(s) mode=listen, srt mode=listener, udp. For config
 // (R-TP5). publish:// is passive but listens on no address of its own: it is false, as is any URL that does not parse,
-// but for a udp:// one, which listens whatever else is wrong with it.
+// but for one whose only fault is a query key the server does not know, and for a udp:// one, which listens whatever is
+// wrong with it.
 func Listens(rawURL string) bool {
 	if scheme, _, ok := strings.Cut(rawURL, "://"); ok && strings.EqualFold(scheme, schemeUDP) {
 		return true
 	}
-	p, err := parse(rawURL)
+	p, err := classify(rawURL, false)
 	if err != nil || p.vod != "" {
 		return false
 	}
@@ -486,10 +501,10 @@ func Listens(rawURL string) bool {
 
 // ListenApp returns the app of an RTMP listen input, rtmp:// or rtmps:// with mode=listen or listener: its publish path
 // as the shared listener routes it (rtmp.NormalizePath), without its last segment, the stream key. ok is false for any
-// other input, and for one that does not parse. For config: such an input's app may overlap no template prefix
-// (R-TP5, R-TP19).
+// other input, and for one that does not parse, as Listens reads it. For config: such an input's app may overlap no
+// template prefix (R-TP5, R-TP19).
 func ListenApp(rawURL string) (app string, ok bool) {
-	p, err := parse(rawURL)
+	p, err := classify(rawURL, false)
 	if err != nil || p.vod != "" || p.scheme != schemeRTMP && p.scheme != schemeRTMPS || !p.spec.Passive {
 		return "", false
 	}

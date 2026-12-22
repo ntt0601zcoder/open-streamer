@@ -951,7 +951,7 @@ func TestOpenRTMPListen(t *testing.T) {
 		{"rtmp://:1935/live/s?mode=listen", listen},
 		{"rtmp:///live/s?mode=listen", listen},
 		{"rtmp://0.0.0.0/live/s?mode=listener", listen},
-		{"rtmp://[::]:1936/live/inst/s?mode=listen&token=x", listen},
+		{"rtmp://[::]:1936/live/inst/s?mode=listen", listen},
 		{"rtmp://127.0.0.1:1936/live/s?mode=listen", listen},
 		{"RTMP://:1935/live/s?mode=listen", listen},
 		{"rtmp://host/live/s", Spec{Live: true}},
@@ -1201,7 +1201,7 @@ func TestTLSListen(t *testing.T) {
 	for _, c := range []struct{ url, addr, path string }{
 		{"rtmps://0.0.0.0:1936/pub/k?mode=listen", ":1936", "pub/k"},
 		{"rtmps://:1936/pub/k?mode=listener", ":1936", "pub/k"},
-		{"rtmps://[::]:1936/pub/inst/k/?mode=listen&token=x", ":1936", "pub/inst/k"},
+		{"rtmps://[::]:1936/pub/inst/k/?mode=listen", ":1936", "pub/inst/k"},
 		{"RTMPS://127.0.0.1:1936/pub/k?mode=listen", "127.0.0.1:1936", "pub/k"},
 		{"rtmps:///pub/k?mode=listen", ":443", "pub/k"},
 		{"rtmps://0.0.0.0/pub/k?mode=listen", ":443", "pub/k"},

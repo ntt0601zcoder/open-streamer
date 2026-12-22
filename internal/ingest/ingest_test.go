@@ -65,6 +65,7 @@ var parseBad = []string{
 	"", "ftp://x", "file://", "file://host/a.ts", "file:///a.ts?loop=maybe", "file:///a.ts?pace=x",
 	"udp://@", "udp://@:x", "udp://239.1.1.1:5000?fifo_size=1", "udp://eth0@239.1.1.1:5000?iface=eth1", "srt://:9000", "srt://host", "srt://host:9000?mode=rendezvous",
 	"srt://:9000?mode=caller", "http://", "copy://", "copy://?x=1", "://x", "http://[::1",
+	"srt://host:9000?pbkeylen=16", "srt://:9000?mode=listener&maxbw=0", "rtmp://:1935/live/s?mode=listen&token=x", "copy://cam1?x=1",
 }
 
 func TestParse(t *testing.T) {
@@ -79,6 +80,46 @@ func TestParse(t *testing.T) {
 	for _, bad := range parseBad {
 		_, err := Parse(bad)
 		assert.Error(t, err, bad)
+	}
+}
+
+// A query key of an input that sends its query nowhere is refused with the keys the server does read (v2.0.0 ignored
+// it); TestUDPUnknownQuery has udp://'s. A pull sends its query to the source, so it keeps every key.
+func TestUnknownQuery(t *testing.T) {
+	const (
+		srtKnown  = ": an srt:// input takes only mode, latency, streamid and passphrase"
+		rtmpKnown = ": an rtmp:// input with mode=listen takes only mode"
+		copyNone  = "a copy:// input takes no query"
+	)
+	for _, c := range []struct{ url, want string }{
+		{"srt://h:9000?pbkeylen=16", `unknown query key "pbkeylen"` + srtKnown},
+		{"srt://h:9000?mode=caller&latency=200&maxbw=0", `unknown query key "maxbw"` + srtKnown},
+		{"srt://h:9000?conntimeo=5000", `unknown query key "conntimeo"` + srtKnown},
+		{"srt://:9000?mode=listener&rcvlatency=200", `unknown query key "rcvlatency"` + srtKnown},
+		{"srt://:9000?mode=listener&Streamid=cam", `unknown query key "Streamid"` + srtKnown},
+		{"srt://h:9000?streamid=a&/srv/media=1", "unknown query key" + srtKnown},
+		{"srt://h:9000?" + kPass + "%3D" + vSekrit, "unknown query key" + srtKnown},
+		// url.Values drops such a piece without a word: a passphrase in it would leave the connection in clear.
+		{"srt://h:9000?" + kPass + "=" + vSekrit + "%zz", "the query cannot be read" + srtKnown},
+		{"srt://h:9000?" + kPass + "=" + vSekrit + ";a", "the query cannot be read" + srtKnown},
+		{"rtmp://0.0.0.0:1935/live/s?mode=listen&token=" + vSekrit, `unknown query key "token"` + rtmpKnown},
+		{"rtmp://0.0.0.0:1935/live/s?timeout=5&mode=listener", `unknown query key "timeout"` + rtmpKnown},
+		{"rtmps://0.0.0.0:443/live/s?mode=listen&listen=1", `unknown query key "listen": an rtmps:// input with mode=listen takes only mode`},
+		{"copy://cam1?mode=raw", copyNone},
+		{"copy://cam1?%zz", copyNone},
+	} {
+		_, err := Parse(c.url)
+		require.Error(t, err, c.url)
+		assert.Equal(t, "ingest: parse "+Redact(c.url)+": "+c.want, err.Error())
+		assert.NotContains(t, err.Error(), vSekrit)
+	}
+	for _, u := range []string{
+		"srt://h:9000?mode=caller&latency=200&streamid=a&" + kPass + "=" + vSekrit + "&", "srt://:9000?mode=listener&latency=&streamid=a",
+		"rtmp://0.0.0.0:1935/live/s?mode=listen&", "copy://cam1?",
+		"rtmp://h/live/s?mode=pull&token=x", "rtmps://h/live/s?token=x", "rtsp://h/s?profile=1", "http://h/s.ts?token=x", "https://h/s.m3u8?token=x;y",
+	} {
+		_, err := Parse(u)
+		assert.NoError(t, err, u)
 	}
 }
 
