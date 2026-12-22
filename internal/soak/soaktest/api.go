@@ -6,6 +6,7 @@
 package soaktest
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"mime"
@@ -56,10 +57,11 @@ const putConfig = "PUT /api/v1/config"
 // API is a fake of the server's API on 127.0.0.1. Before any handler it
 // refuses what internal/api refuses, in its order and with its error
 // document: a write without X-Requested-By (400), missing or wrong
-// credentials (401), a role below the route's (403), a body of another
-// media type than the route's (415), and for PUT /api/v1/config no
-// If-Match (428) or one that is not SetETag's (412). It never limits
-// logins, so it answers no 429 of its own.
+// credentials (401), a query with the key secrets (400), a role below the
+// route's (403), a body of another media type than the route's (415), and
+// for PUT /api/v1/config no If-Match (428) or one that is not SetETag's
+// (412). What a request asks for beyond that is its handler's to judge. It
+// never limits logins, so it answers no 429 of its own.
 type API struct {
 	*httptest.Server
 	mux *http.ServeMux
@@ -90,8 +92,9 @@ type Request struct {
 // path values as the server's do. A key that is no route fails the test at
 // once, and a route with no handler answers 501.
 //
-// The end of the test cuts the requests still in flight: a handler that
-// hangs must wait on its request's context.
+// The end of the test cuts the requests still in flight and cancels their
+// contexts, whether their bodies were read or not, then waits for their
+// handlers: one that hangs must wait on its request's context.
 func NewAPI(t testing.TB, handlers map[string]http.HandlerFunc) *API {
 	t.Helper()
 	a := &API{mux: http.NewServeMux()}
@@ -111,10 +114,17 @@ func NewAPI(t testing.TB, handlers map[string]http.HandlerFunc) *API {
 	}
 	a.Server = httptest.NewUnstartedServer(http.HandlerFunc(a.serve))
 	a.Config.ConnState = a.connState
+	// net/http cancels the context of a request whose connection is cut only
+	// once its body was read; the base context ends the others.
+	ctx, cancel := context.WithCancel(context.Background())
+	a.Config.BaseContext = func(net.Listener) context.Context { return ctx }
 	a.Start()
 	t.Cleanup(func() {
-		a.CloseClientConnections() // Close alone waits for the requests in flight
-		a.Close()
+		// The cut comes first, so that no client takes what a cancelled
+		// handler leaves for a whole answer.
+		a.CloseClientConnections()
+		cancel()
+		a.Close() // waits for the handlers
 	})
 	return a
 }
@@ -260,6 +270,10 @@ func (a *API) rules(rt api.Route, media string, h http.HandlerFunc) http.Handler
 			refuse(w, http.StatusUnauthorized, "unauthorized", "credentials are required")
 			return
 		}
+		if asksSecrets(r) {
+			refuse(w, http.StatusBadRequest, "bad_request", "secrets are write-only: no query shows them")
+			return
+		}
 		if !role.Allows(rt.Role) && (!rt.Token || role != auth.Token) {
 			refuse(w, http.StatusForbidden, "forbidden", "the user's role does not allow this")
 			return
@@ -282,6 +296,18 @@ func (a *API) rules(rt api.Route, media string, h http.HandlerFunc) http.Handler
 		}
 		h(w, r)
 	}
+}
+
+// asksSecrets reports whether the query has the key secrets, whatever its
+// value. A pair may end in ; too, which url.ParseQuery would drop.
+func asksSecrets(r *http.Request) bool {
+	for pair := range strings.SplitSeq(strings.ReplaceAll(r.URL.RawQuery, ";", "&"), "&") {
+		key, _, _ := strings.Cut(pair, "=")
+		if key, err := url.QueryUnescape(key); err == nil && key == "secrets" {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *API) current(etag string) bool {

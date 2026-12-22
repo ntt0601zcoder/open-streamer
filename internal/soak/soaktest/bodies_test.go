@@ -125,6 +125,25 @@ func TestBodies(t *testing.T) {
 		assert.Positive(t, pinned)
 		assert.Positive(t, renditions)
 	})
+	// A status counts the play sessions of each output that is on.
+	t.Run("session counts", func(t *testing.T) {
+		live := map[string]int{}
+		for _, s := range decode[sessionList](t, "sessions.json").Sessions {
+			if s.Direction == sessions.DirPlay {
+				live[s.Stream+" "+string(s.Output)]++
+			}
+		}
+		shown := map[string]int{}
+		for _, s := range decode[statusList](t, "status.json").Streams {
+			for output, n := range s.Sessions {
+				if n > 0 {
+					shown[s.Name+" "+output] = n
+				}
+			}
+		}
+		assert.NotEmpty(t, live)
+		assert.Equal(t, live, shown, "the two fixtures show one server")
+	})
 	t.Run("policies", func(t *testing.T) {
 		for _, p := range decode[policyList](t, "policies.json").Policies {
 			assert.Equal(t, p, p.Redacted(), p.Code)

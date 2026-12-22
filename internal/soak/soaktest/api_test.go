@@ -1,14 +1,19 @@
 package soaktest_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -94,15 +99,32 @@ func (r request) build(ctx context.Context, t *testing.T, base string) *http.Req
 	return req
 }
 
-// ask sends r to a and returns the status and the error document's code.
-func ask(t *testing.T, a *soaktest.API, r request) (status int, code string) {
+// answer is what a refusal is compared by.
+type answer struct {
+	status                       int
+	code, contentType, challenge string // the error document's code, Content-Type and WWW-Authenticate
+}
+
+func answerOf(status int, h http.Header, body []byte) answer {
+	return answer{status, codeOf(body), h.Get("Content-Type"), h.Get("WWW-Authenticate")}
+}
+
+// send sends r to a.
+func send(t *testing.T, a *soaktest.API, r request) answer {
 	t.Helper()
 	res, err := a.Client().Do(r.build(t.Context(), t, a.URL))
 	require.NoError(t, err)
 	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
-	return res.StatusCode, codeOf(body)
+	return answerOf(res.StatusCode, res.Header, body)
+}
+
+// ask sends r to a and returns the status and the error document's code.
+func ask(t *testing.T, a *soaktest.API, r request) (status int, code string) {
+	t.Helper()
+	got := send(t, a, r)
+	return got.status, got.code
 }
 
 func codeOf(body []byte) string {
@@ -167,6 +189,8 @@ func (r request) with(key, value string) request {
 
 func (r request) as(u soaktest.Login) request { r.user = u; return r }
 
+func (r request) query(q string) request { r.path += "?" + q; return r }
+
 func newAPI(t *testing.T) *soaktest.API {
 	t.Helper()
 	a := soaktest.NewAPI(t, everyRoute())
@@ -221,6 +245,26 @@ func TestCredentials(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, status, "%s %s as %q", rt.Method, rt.Path, u.Name)
 			assert.Equal(t, "unauthorized", code)
 		}
+	}
+}
+
+// TestSecretsQuery: a query with the key secrets is refused for every role,
+// whatever its value.
+func TestSecretsQuery(t *testing.T) {
+	a := newAPI(t)
+	config := request{method: http.MethodGet, path: "/api/v1/config", user: soaktest.Editor}
+	for _, q := range []string{"secrets=1", "secrets", "secrets=0", "x=1&secrets=1", "x=1;secrets=1", "%73ecrets=1"} {
+		for _, u := range logins {
+			status, code := ask(t, a, config.as(u).query(q))
+			assert.Equal(t, http.StatusBadRequest, status, "?%s as %q", q, u.Name)
+			assert.Equal(t, "bad_request", code)
+		}
+		status, _ := ask(t, a, config.as(soaktest.Login{}).query(q))
+		assert.Equal(t, http.StatusUnauthorized, status, "?%s without credentials", q)
+	}
+	for _, q := range []string{"secret=1", "x=secrets", "Secrets=1", "%zz=1"} {
+		status, _ := ask(t, a, config.query(q))
+		assert.Equal(t, http.StatusOK, status, "?%s", q)
 	}
 }
 
@@ -304,7 +348,7 @@ func (realBackend) PutConfig(_ context.Context, _ []byte, ifMatch string) (api.A
 
 // TestRefusalsEqualTheServers sends the same requests to the fake and to
 // internal/api itself: each refuses exactly what the other does, with the
-// same status and the same error code. An unknown name is left to
+// same status, error code and headers. An unknown name is left to
 // TestCredentials: the server hashes for it as for a real one, which takes
 // seconds under the race detector.
 func TestRefusalsEqualTheServers(t *testing.T) {
@@ -314,7 +358,7 @@ func TestRefusalsEqualTheServers(t *testing.T) {
 	}
 	users, err := auth.NewUsers(list)
 	require.NoError(t, err)
-	server := func(r request) (int, string) {
+	server := func(r request) answer {
 		t.Helper()
 		// A new API for each request, so that no wrong password blocks the
 		// next one.
@@ -325,7 +369,7 @@ func TestRefusalsEqualTheServers(t *testing.T) {
 		require.NoError(t, err)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r.build(t.Context(), t, ""))
-		return w.Code, codeOf(w.Body.Bytes())
+		return answerOf(w.Code, w.Header(), w.Body.Bytes())
 	}
 	refusal := func(status int) bool {
 		switch status {
@@ -341,22 +385,22 @@ func TestRefusalsEqualTheServers(t *testing.T) {
 	seen := map[int]int{}
 	check := func(r request, wantRefusal bool) {
 		t.Helper()
-		status, code := ask(t, a, r)
+		fake := send(t, a, r)
 		what := fmt.Sprintf("%s %s as %q with %v", r.method, r.path, r.user.Name, r.header)
-		assert.Equal(t, wantRefusal, refusal(status), "the fake: %s: %d", what, status)
-		if !refusal(status) && (strings.HasSuffix(r.path, "/profile") || strings.HasSuffix(r.path, "/trace")) {
+		assert.Equal(t, wantRefusal, refusal(fake.status), "the fake: %s: %d", what, fake.status)
+		if !refusal(fake.status) && (strings.HasSuffix(r.path, "/profile") || strings.HasSuffix(r.path, "/trace")) {
 			return // the real one would now profile for seconds
 		}
-		realStatus, realCode := server(r)
-		if refusal(status) || refusal(realStatus) {
-			assert.Equal(t, realStatus, status, what)
-			assert.Equal(t, realCode, code, what)
+		real := server(r)
+		if refusal(fake.status) || refusal(real.status) {
+			assert.Equal(t, real, fake, what)
 		}
-		seen[realStatus]++
+		seen[real.status]++
 	}
 	for _, rt := range api.Routes() {
 		if rt.Role == "" {
 			check(good(rt), false)
+			check(good(rt).query("secrets=1"), false)
 			continue
 		}
 		g, key := good(rt), rt.Method+" "+rt.Path
@@ -364,6 +408,7 @@ func TestRefusalsEqualTheServers(t *testing.T) {
 		for _, u := range []soaktest.Login{{}, {Name: soaktest.Editor.Name, Password: "x"}} {
 			check(g.as(u), true)
 			check(g.as(u).without("X-Requested-By"), true)
+			check(g.as(u).query("secrets=1"), true)
 		}
 		for role, u := range logins {
 			allowed := role.Allows(rt.Role) || rt.Token && role == auth.Token
@@ -372,6 +417,7 @@ func TestRefusalsEqualTheServers(t *testing.T) {
 			// Two faults at once: the order of the rules.
 			check(g.as(u).with("Content-Type", "text/plain").without("If-Match"), !allowed || media[key] != "")
 			check(g.as(u).without("If-Match"), !allowed || key == putConfig)
+			check(g.as(u).query("x=1;secrets=0").with("Content-Type", "text/plain"), true)
 			check(g.as(u).with("If-Match", `"stale"`).with("Content-Type", "text/plain"), !allowed || media[key] != "")
 		}
 	}
@@ -522,43 +568,123 @@ func TestRequestEndsBeforeItsReader(t *testing.T) {
 	assert.Equal(t, first.End, a.Requests()[0].End, "the end does not move")
 }
 
-// TestInFlight: a request that hangs has no end; it ends with the test,
-// whose cleanup must not wait for it. A handler that aborts leaves status 0,
-// and one can flush what it has.
+// TestInFlight: a request that hangs has no end, and its handler can flush
+// what it has. A handler that aborts leaves status 0.
 func TestInFlight(t *testing.T) {
-	gone := make(chan struct{})
-	t.Run("hang", func(t *testing.T) {
-		a := soaktest.NewAPI(t, map[string]http.HandlerFunc{
-			"GET /api/v1/status": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
-			"GET /api/v1/events": func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.WriteString(w, "data: 1\n\n")
-				w.(http.Flusher).Flush()
-				<-r.Context().Done()
-				close(gone)
-			},
-		})
-		_, err := a.Client().Do(request{method: http.MethodGet, path: "/api/v1/status", user: soaktest.Viewer}.build(t.Context(), t, a.URL)) //nolint:bodyclose // there is no answer
-		require.Error(t, err)
-		// The transport may send a GET again on a kept connection that broke.
-		aborted := a.Requests()
-		assert.Zero(t, aborted[0].Status)
-
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		res, err := a.Client().Do(request{method: http.MethodGet, path: "/api/v1/events", user: soaktest.Viewer}.build(ctx, t, a.URL))
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = res.Body.Close() })
-		_, err = io.ReadFull(res.Body, make([]byte, 9))
-		require.NoError(t, err)
-		got := a.Requests()
-		require.Greater(t, len(got), len(aborted))
-		assert.True(t, got[len(got)-1].End.IsZero())
-		assert.Equal(t, http.StatusOK, got[len(got)-1].Status)
+	a := soaktest.NewAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/status": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		"GET /api/v1/events": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "data: 1\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		},
 	})
-	select {
-	case <-gone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the handler outlived its test")
+	_, err := a.Client().Do(request{method: http.MethodGet, path: "/api/v1/status", user: soaktest.Viewer}.build(t.Context(), t, a.URL)) //nolint:bodyclose // there is no answer
+	require.Error(t, err)
+	// The transport may send a GET again on a kept connection that broke.
+	aborted := a.Requests()
+	assert.Zero(t, aborted[0].Status)
+
+	res, err := a.Client().Do(request{method: http.MethodGet, path: "/api/v1/events", user: soaktest.Viewer}.build(t.Context(), t, a.URL))
+	require.NoError(t, err)
+	defer func() { _ = res.Body.Close() }()
+	_, err = io.ReadFull(res.Body, make([]byte, 9))
+	require.NoError(t, err)
+	got := a.Requests()
+	require.Greater(t, len(got), len(aborted))
+	assert.True(t, got[len(got)-1].End.IsZero())
+	assert.Equal(t, http.StatusOK, got[len(got)-1].Status)
+}
+
+// TestEndCutsRequests: the end of a test ends the requests in flight, and
+// not their client, which still waits here and gets no whole answer. The
+// server notices a cut connection only once the request's body is read, so
+// a handler that has not read it is ended by its context alone, and one
+// that reads a body that never comes is ended by the cut alone.
+func TestEndCutsRequests(t *testing.T) {
+	const (
+		patience = 10 * time.Second // of the handler and the client, so that a failure ends too
+		stream   = "/api/v1/streams/s-vod"
+		body     = `{"name":"s-vod"}`
+	)
+	wait := func(_ http.ResponseWriter, r *http.Request) error {
+		select {
+		case <-r.Context().Done():
+			return nil
+		case <-time.After(patience):
+			return errors.New("the request's context outlived the test")
+		}
+	}
+	for name, tc := range map[string]struct {
+		method, path string
+		length       int
+		sent         string // of the body
+		handler      func(http.ResponseWriter, *http.Request) error
+	}{
+		"no body":       {http.MethodGet, stream, 0, "", wait},
+		"an unread PUT": {http.MethodPut, stream, len(body), body, wait},
+		"half a PUT": {http.MethodPut, stream, len(body), body[:8], func(_ http.ResponseWriter, r *http.Request) error {
+			if _, err := io.Copy(io.Discard, r.Body); err == nil {
+				return errors.New("the whole body came")
+			}
+			return nil
+		}},
+		"a stream": {http.MethodGet, "/api/v1/events", 0, "", func(w http.ResponseWriter, r *http.Request) error {
+			_, _ = io.WriteString(w, "data: 1\n\n")
+			w.(http.Flusher).Flush()
+			return wait(w, r)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handled := make(chan error, 1)
+			var (
+				conn   net.Conn
+				hangUp *time.Timer
+			)
+			t.Run("in flight", func(t *testing.T) {
+				entered := make(chan struct{})
+				h := func(w http.ResponseWriter, r *http.Request) {
+					close(entered)
+					handled <- tc.handler(w, r)
+				}
+				a := soaktest.NewAPI(t, map[string]http.HandlerFunc{
+					"GET /api/v1/streams/{name}": h, "PUT /api/v1/streams/{name}": h, "GET /api/v1/events": h,
+				})
+				// A bare connection: http.Client would wait for the rest of
+				// its own half body.
+				var err error
+				conn, err = (&net.Dialer{}).DialContext(t.Context(), "tcp", a.Listener.Addr().String())
+				require.NoError(t, err)
+				hangUp = time.AfterFunc(patience, func() { _ = conn.Close() })
+				login := base64.StdEncoding.EncodeToString([]byte(soaktest.Editor.Name + ":" + soaktest.Editor.Password))
+				_, err = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: fake\r\nAuthorization: Basic %s\r\nX-Requested-By: test\r\n"+
+					"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", tc.method, tc.path, login, tc.length, tc.sent)
+				require.NoError(t, err)
+				select {
+				case <-entered:
+				case <-time.After(patience):
+					t.Fatal("the request did not come")
+				}
+			})
+			require.False(t, t.Failed())
+			defer func() { _ = conn.Close() }()
+			// The cleanup is over, and it waited for the handler.
+			select {
+			case err := <-handled:
+				require.NoError(t, err)
+			default:
+				t.Fatal("the handler outlived its test")
+			}
+			require.True(t, hangUp.Stop(), "the client hung up first")
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(patience)))
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err == nil {
+				_, err = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
+			}
+			require.Error(t, err, "the client got a whole answer")
+			require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the connection is still open")
+		})
 	}
 }
 

@@ -8,7 +8,7 @@ server:
   rtmp:
     listen: 127.0.0.1:21935
   rtsp:
-    listen: 127.0.0.1:28555
+    listen: 127.0.0.1:25554
     udp: true
   srt:
     listen: 127.0.0.1:29999
