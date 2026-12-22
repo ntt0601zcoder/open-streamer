@@ -29,6 +29,7 @@ This guide protects the file, writes and replaces secrets, and edits a config ar
 | The stream key and the credentials inside a push URL | [`streams.outputs.push.url`](../reference/config.md#streams.outputs.push.url) |
 | The passphrase of a stream's SRT output | [`streams.outputs.srt_passphrase`](../reference/config.md#streams.outputs.srt_passphrase) |
 | The key that signs play and publish tokens | [`sessions.token_secret`](../reference/config.md#sessions.token_secret) |
+| The key that signs a playback policy's tokens | [`policies.token_secret`](../reference/config.md#policies.token_secret) |
 | The hashes of the users' passwords | [`users.password`](../reference/config.md#users.password) |
 | A webhook target's signing key, its header values and the credentials inside its URL | [`webhooks.targets.secret`](../reference/config.md#webhooks.targets.secret), [`webhooks.targets.headers`](../reference/config.md#webhooks.targets.headers), [`webhooks.targets.url`](../reference/config.md#webhooks.targets.url) |
 

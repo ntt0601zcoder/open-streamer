@@ -968,7 +968,7 @@ thousands of execs a second.
 | M6r ([plan](superpowers/plans/2026-12-08-m6r-release-flow.md), done) | The release flow of both repos: a pull request from `main` into a protected `release` branch, merged with the Merge button, makes CI cut a GitHub pre-release of the version in the tree (the server's new `VERSION` file, the console's `package.json`), tagged on that merge commit, with every platform's archive and `SHA256SUMS`; the user promotes it in the Releases page. Every guard is a POSIX `sh` script under `scripts/release/` (`plan.sh`, `publish.sh` and their helpers byte-identical in the two repos), with tests that publish nothing; the server's tests run in `internal/release` | M6b | R-RL1's five points: the console's `release` branch protected by its ruleset; a merge into it publishes a pre-release with its assets and `SHA256SUMS`, and nothing when a guard refuses; the console's `v2.0.0` cut by the flow and promoted, its sha256 pinned in `console.lock`, immutable releases on in the console; the server's flow merged into `rebuild` with green CI (`VERSION`, the scripts and their tests, the three workflows, `vet`'s compile of every platform); every guard tested without publishing, and each README says how to release. The server's own first release follows PR #53's merge of v2 into `main`, after M6r and M6c and before M7: Tasks 16 and 17 cut its `v2.0.0` pre-release, which M7 soaks, and Task 18 promotes it (the user's decision of 2026-12-13) |
 | M6t ([plan](superpowers/plans/2026-12-07-m6t-e2e-refactor.md), done) | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is). Proved by `e2etool audit` (`tools/e2etool` at commit 69381be, removed after the proof: at ba6b081 every unit token-identical to the base, the inventory of 180 Tests (`TestMain` and one benchmark included), 220 subtests and 17435 assertion calls identical; the final review's fixes then renamed one helper type, moved three helpers, merged two pairs of identical helpers and relabelled two failure messages (b5dc585, f1fdcd4, 04c42b7), which the same audit reports as those 21 differences only, with 17433 assertion calls: the two `require.NoError` of the merged `clockStepsData`), the coverage of the packages e2e exercises (no stable block lost; 73.5 % in both base runs → 73.5 % and 73.6 % in the two head runs), the e2e package's time (688.6 s and 700.3 s → 702.7 s and 703.0 s, within 1.10 × the larger base), and `TestNamingNoMilestoneIdentifiers`, `TestNamingRefsExist` and `TestNamingFiles`. The first head run failed `TestAutopublishProtocols` and `TestTranscodeMatrix/t120/slow-consumer`, which passed alone and in the second head run; `TestAutopublishProtocols` is a flake of the base (2 of 8 runs failed at the base in the final review; in the backlog) |
 | M6c ([plan](superpowers/plans/2026-12-07-m6c-docs.md), done) | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Every config key, API route, metric, event, input scheme and query option, output, CLI flag and subcommand, and package is documented and checked against the code by a test that compares two sets, so a missing or a stale entry fails CI; the site builds with no network; `openstreamer` serves it at `/docs/` on its API listeners (no login, no version string, `server.api.docs: false` turns it off), and `docs.yml` publishes the same pages to GitHub Pages for `dev` and for every promoted release, from `promoted.yml`'s job `docs`, while F12 refuses a release without its notes page; `make build` needs Go alone. Proved by the tests of package `docs` (`TestConfigKeysDocumented`, `TestEveryRouteDocumented`, `TestAPIReferenceUpToDate`, `TestMetricsDocumented`, `TestEventsDocumented`, `TestInputSchemesDocumented`, `TestInputQueryOptionsDocumented`, `TestOutputsDocumented`, `TestFlagsDocumented`, `TestSubcommandsDocumented`, `TestEveryPackageListed`, `TestConfigExamplesValid`, the lint of `lint_test.go`, `TestDocsWorkflow`, `TestPromotedRunsDocs`, `TestReleasePages`, `TestReleaseChecksNeedNotes` and `TestNoStubs`), of `internal/docsite` (`TestBuildTheDocs`, `TestBuildNoRemoteResources`, `TestBuildModesSameContent`, `TestBuildVersionMenu`, `TestHandlerServed`, `TestSiteJSSafe`), of `pkg/markdown` (`TestRawHTMLEscaped`, `TestUnsupported`, `TestRenderLinear`), `internal/server`'s `TestServerDocs*` and `TestAPIHandlerNoBypass`, `internal/transcode/wire`'s `TestWireDocMatches`, M6r's retargeted `internal/release` tests and `plan.test.sh`'s rows `no-notes`, `pr-no-notes` and `rehearse-no-notes`, CI's `docs-offline` and `build-no-node` jobs, and a check of both modes in a headless browser (Task 22 Step 4); see "M6c, the documentation site" below |
-| M7 | Cutover | M1–M6c, M6r | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run the server's `v2.0.0` pre-release, cut by the release flow once PR #53 has merged v2 into `main` (M6r plan, Tasks 16 and 17), for 7 days with no S1 or S2 finding; then it is promoted (M6r plan, Task 18) |
+| M7 ([plan](superpowers/plans/2026-12-14-m7-soak-cutover.md), in progress) | Cutover | M1–M6c, M6r | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run the server's `v2.0.0` pre-release, cut by the release flow once PR #53 has merged v2 into `main` (M6r plan, Tasks 16 and 17), for 7 days with no S1 or S2 finding; then it is promoted (M6r plan, Task 18). Since M7 resumed on 2026-12-22, the build it soaks is `v2.0.1` |
 
 ### Console (M6b)
 
@@ -3189,16 +3189,16 @@ Out of M6c:
 | Docs for v1 | Not planned: v1 is retired at M7 |
 | A server release workflow | M6r's; M6c added only the `docs` job and F12 |
 | Diagrams beyond static SVG files | Backlog (R-DC1's cost) |
-| Removing v1's `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md` and `api/` from `main` | M7 |
+| Removing v1's `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md` and `api/` from `main` | Done: absent from `main` since `e235fb8` ("chore: start v2 on a clean tree"), which PR #53 carried |
 | Edit links on `main` instead of `rebuild` (`docsite.DefaultEditURL`, `apiref`) | Done before v2.0.0, with the default-branch switch (Hand-over to M7) |
 | A server-side refusal of a secret that is exactly a documented placeholder | Backlog (`TestSecretPlaceholdersRefused` names the gap) |
 | Citing the console repo's `main` instead of `v2` | Done: the console's PR #2 merged on 2026-12-07, and the docs link its `main` |
 
 Hand-over to M7 (the M6c plan's "Hand-over: M7" has the details):
 
-- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`. *Done in the tree before v2.0.0 (with `scripts/docs-pages.sh`'s default, the pages and `CLAUDE.md`; README needed no change); `ci.yml` still names `rebuild` until the branch is deleted, and the environment's policy is still the user's stop point.*
+- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`. *Done in the tree before v2.0.0 (with `scripts/docs-pages.sh`'s default, the pages and `CLAUDE.md`; README needed no change); the branch `rebuild` and its environment policy are gone, and `ci.yml` names `main` alone since M7.*
 - **The Pages settings.** If Task 10 Step 4's settings (Pages from GitHub Actions, the policies for `rebuild` and the tags `v*`) and Step 5's push trigger are still open, they are preconditions of the first promotion that should publish docs.
-- **v1's files.** M7's merge removes `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json`.
+- **v1's files.** *Done: `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json` are absent from `main` since `e235fb8` ("chore: start v2 on a clean tree"), which PR #53 carried.*
 - **The first release.** `VERSION` is already `v2.0.0`, so its bump pull request only renames `docs/releases/unreleased.md` to `docs/releases/v2.0.0.md`. It merges into `main` after PR #53 and before M6r's first rehearsal (its Task 16 Step 5): F12 refuses that rehearsal, `release-gate` and the release without the page. Its promotion runs `promoted.yml`'s job `docs`, which publishes the first versioned docs and `latest/`. *The rename is made, dated 2026-12-14, in the pull request that also switches the default branch.*
 - **The console repo's branch.** Once its PR #2 is merged, the docs' console links and the console page's source citation move from branch `v2` to `main`. *Done: every link to the console repo's files names `main`.*
 - **The soak.** The soak plan reads `/docs/` once an hour for 7 days; the built site's memory stays constant after the first build.
@@ -3304,8 +3304,10 @@ Out of M2c:
 Items accepted for later, not yet placed in a milestone:
 
 - **Split `internal/e2e` by milestone, or run the transcode scenarios in their
-  own job.** The package alone took over 10 min on the 2-core runners (CI run
-  45755846031), so `make test` and `make cover` now allow 20 min; a split
+  own job.** Done in v2.0.1: CI deals the package's tests out to shards
+  (`cmd/osci`), and `make test` and `make cover` allow 40 min for a whole run.
+  Before that, the package alone took over 10 min on the 2-core runners (CI run
+  45755846031), so `make test` and `make cover` allowed 20 min; a split
   would bring the per-package time back down. With M5b1's four scenarios
   the package took 672 s in the `test` job of CI run 45822908337, and the
   `transcode-e2e-arm64` job's e2e step took 123 s, under its 10 min
@@ -3502,7 +3504,11 @@ Items accepted for later, not yet placed in a milestone:
   start again at 0 with each generation, which Prometheus reads as a reset;
   cumulative counters per stream would show a crash loop. **Revisit before
   M7's dashboards**: a panel built on the per-generation series would have
-  to be rebuilt.
+  to be rebuilt. M7 builds no dashboard, and the soak judge reads these
+  counters reset-aware (M7 Task 11a: the bounds `stream-restart`, over
+  `openstreamer_stream_restarts_total{reason="failure"}`, and
+  `transcoder-exit`), so a crash loop stops the soak's clock, and the item
+  stays open for the first dashboard.
 - **RTMP: ffprobe sees an extra `subtitle:text` stream** when an
   `onMetaData` arrives mid-stream at an epoch change (M3 behaviour, seen by
   `TestAPIPeers`).
@@ -3578,6 +3584,16 @@ Items accepted for later, not yet placed in a milestone:
   `TestShotsFromAudioOnlyChild`'s respawn row (M4c, `internal/transcode`)
   compares two paced runs, so it is a flake risk under load; it has not failed
   yet.
+- **Flakes seen around v2.0.0**:
+  - `TestKeyRefreshFFmpeg` (`internal/output/srtout`): being triaged (M7 Task 5).
+  - `TestConcurrentWriters` (`internal/server`): being triaged (M7 Task 5).
+  - `TestFailoverRTSPtoRTMP` (`internal/e2e`): being triaged (M7 Task 5).
+  - `TestSupervisorRealChild` (`internal/transcode`): being triaged (M7 Task 5).
+  - `TestServerDVROpenGap` (`internal/server`): being triaged (M7 Task 5).
+  - `TestPeerCommandImageCancel` (`internal/testpeer`): being triaged (M7 Task 5).
+  - `TestAPIEditOutputs` (`internal/e2e`): being triaged (M7 Task 5).
+  - `TestOutputsMatrix/srt/slow-consumer` (`internal/e2e`), only under one
+    starved CPU: being triaged (M7 Task 5).
 - ~~**`TestStreamResyncAfterLoss` flake** (`internal/output/tsstream`, from
   M3b3): under load it now and then found one resync where it expects at
   least two ("1 is not greater than or equal to 2", once 0, sometimes with
@@ -4414,8 +4430,7 @@ Items accepted for later, not yet placed in a milestone:
   counts as a 503 and inflates that series.
 
 **Note for the user:** make the `transcoder-amd64`, `transcoder-arm64` and
-`transcode-e2e-arm64` CI jobs required checks on the `rebuild` and `main`
-branches. That is a repository setting, which no commit can change.
+`transcode-e2e-arm64` CI jobs required checks on the `main` branch. That is a repository setting, which no commit can change.
 
 #### M5b1 deferred minors
 

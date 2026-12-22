@@ -202,6 +202,7 @@ The server itself never writes a token down:
 - It does not log a refusal. The opt-in event `session.refused` reports one, with the client's address and the reason, and never the token, the user agent or the `Referer`.
 - The answer of the mint route, which holds the token, is sent with `Cache-Control: no-store`.
 - An HLS playlist or a DASH manifest that carries a viewer's token goes to that request only, with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+- The redirect of a recording's range keeps the token in its address, which is on the same server, and has `Cache-Control: no-store`. The browser's next request names the page in its `Referer`, never the redirected address.
 
 A refusal does not say why.
 Over HTTP, RTSP and SRT it does tell that the stream exists: a known stream refuses the player, and an unknown one answers as unknown.

@@ -74,11 +74,6 @@ func TestKeyframeIntervalSegments(t *testing.T) {
 	}
 }
 
-// alignPasses is how many times TestKeyframeIntervalAlignedRates's clip
-// repeats h264_aac_50fps.ts, a pass of 4.021 s: 120 s, longer than the
-// scenario, so the source is one epoch while its keys are read.
-const alignPasses = 30
-
 // probeRungKeys reads the presentation at u, a multivariant playlist, for d
 // with one ffprobe, and returns the PTS, in seconds, of each video
 // rendition's keyframes by its height. One read takes every rendition from
@@ -134,7 +129,7 @@ func TestKeyframeIntervalAlignedRates(t *testing.T) {
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	ffprobe := testpeer.Require(t, "ffprobe")
 	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
-	cam := srvLadder(scratchURL(t, loopClip(t, ffmpeg, "h264_aac_50fps.ts", alignPasses, 0)), 240, 120)
+	cam := srvLadder(clipInput(t, ffmpeg, "h264_aac_50fps.ts"), 240, 120)
 	cam.Transcode.Renditions[1].Framerate = "25"
 	cam.Transcode.Video = &spec.VideoOptions{KeyframeIntervalSec: 2}
 	cam.Outputs = &spec.Outputs{HLS: true}

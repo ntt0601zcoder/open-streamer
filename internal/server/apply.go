@@ -171,8 +171,8 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	s.hooks.Apply(webhookConfig(p.Doc.Webhooks, s.fileRoot)) //nolint:contextcheck // a worker outlives the edit that started it: it runs under its own drain context (R-W16)
 	// The sessions section applies live and is never restart_required
 	// (R-SE3): a new secret refuses the old tokens from the next request,
-	// and the next sweep revokes the sessions of a stream with play_auth
-	// that it no longer admits.
+	// and the next sweep revokes the sessions of a stream with play_auth,
+	// or a policy with require_token, that it no longer admits.
 	s.sessions.Configure(sessionSettings(p.Doc.Sessions))
 	// After a successful commit Replace never fails, so from here on the
 	// bookkeeping always runs, also when ctx has ended: the client hanging

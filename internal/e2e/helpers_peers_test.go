@@ -326,12 +326,13 @@ func rtspPublish(t *testing.T, ffmpeg, clip, url string) *ffmpegProc {
 // starts up to the shift, plus the source's own 40 ms, after the
 // keyframe's DTS, which its PTS leads by 80 ms in these clips. In 280 joins
 // timed to land 5 to 77 ms before a keyframe, 73 started more than 40 ms
-// apart and none more than 131 ms. The bound leaves room for the excess of
-// ffmpeg's publishes over the largest PTS − DTS (up to 24 ms) only because
-// the keyframe's PTS leads its DTS by more than that: a fixture whose
-// keyframes lead by less needs a larger one. Our outputs' A/V alignment is
-// not judged through the relay: the scenarios that read them directly
-// compare every timestamp with the hub's.
+// apart and none more than 131 ms. Our outputs' A/V alignment is not judged
+// through the relay: the scenarios that read them directly compare every
+// timestamp with the hub's.
+//
+// The bound holds because the keyframe's PTS leads its DTS by at least what
+// the shift exceeds the largest PTS − DTS by, 24 ms at most as measured. A
+// fixture with a smaller lead needs a larger bound.
 func mtxRules(t *testing.T, name string) conform.FrameOptions {
 	t.Helper()
 	d, err := ts.NewDemuxerWithOptions(bytes.NewReader(fixtureBytes(t, name)), ts.DemuxOptions{Remap: true})

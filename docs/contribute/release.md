@@ -5,9 +5,6 @@ type: how-to
 audience: [developers]
 ---
 
-This procedure applies once pull request #53 has merged v2 into `main`, after the release flow (M6r) and these docs (M6c) are in.
-Until then `main` holds v1, and the repository has no `release` branch.
-
 A release of the server is a merge of `main` into the protected branch `release`.
 That merge's run checks the version, runs the whole CI, builds every platform, then makes the tag and a pre-release.
 You try the pre-release and promote it, and the promotion publishes its docs on GitHub Pages.
@@ -296,14 +293,23 @@ A dispatch runs the workflow and the scripts of the branch it names.
 
 A release has 37 archives and `SHA256SUMS`, one archive for each line of `scripts/release/platforms.txt`.
 Each is named after the version and the platform, such as `open-streamer-vX.Y.Z-linux-amd64.tar.gz`, or `.zip` on Windows.
-Each holds one directory of the same name, with `openstreamer` (`openstreamer.exe` on Windows), `LICENSE` and `openstreamer.example.yaml`.
+Each holds one directory of the same name, with these entries:
+
+| Entry | What it is |
+|---|---|
+| `openstreamer` | The server, `openstreamer.exe` on Windows. |
+| `openstreamer.example.yaml` | The documented example config. |
+| `LICENSE` | Open Streamer's own licence. |
+| `LICENSE-go/` | The licences of Go and of every Go module in the archive's programs, the vendored `gosrt` included. [`osci notices`](../reference/cli.md#osci-notices) collects them, and the build fails when a module has none. |
+| `LICENSE-console/` | The licences that the embedded console ships in its site. |
+
 Go's `linux/arm` is named `linux-armv6`: it is built for ARMv6, and runs on ARMv7 and 32-bit ARMv8 too.
 
 | Platform | Also in the archive | Tested in CI |
 |---|---|---|
 | `linux-amd64` | The transcoder that the job `transcoder-amd64` built: `ostranscoder`, the FFmpeg libraries in `lib/`, FFmpeg's licence in `LICENSE-ffmpeg/`, the notices of the libraries built into it in `LICENSE-libraries/`, and `LICENSE-dejavu`. It needs glibc 2.39 or later, and `openstreamer` finds it beside itself with no setting. | The whole suite with the race detector, the peers, the transcoder's own tests and the console's smoke test. The release's `openstreamer` runs once with `-version`, and the archive's `ostranscoder` runs from the unpacked archive. |
 | `linux-arm64` | The same, as `transcoder-arm64` built it. | The transcoder's tests natively, and the end-to-end tests of `transcode-e2e-arm64` with the real transcoder. The rest of the suite is not run on arm64, and the release's `openstreamer` is cross-compiled and not run. |
-| Every other platform | Nothing more. Without the transcoder, a stream with renditions or thumbnails cannot run there, and a passthrough stream can. | Compiled on every pull request, by the job `vet`, and in the release run. Never run. |
+| Every other platform | Nothing. Without the transcoder, a stream with renditions or thumbnails cannot run there, and a passthrough stream can. | Compiled on every pull request, by the job `vet`, and in the release run. Never run. |
 
 The peers of the `linux-amd64` tests are ffmpeg 6.1 and 8, VLC 3, GStreamer 1.24 and MediaMTX.
 
@@ -312,7 +318,7 @@ The peers of the `linux-amd64` tests are ffmpeg 6.1 and 8, VLC 3, GStreamer 1.24
 `LICENSE-libraries/` comes from `third_party/ffmpeg-notices/`, which describes one archive for each architecture.
 A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts/bundle-ostranscoder.sh` fails, in CI too, until the notices are done again:
 
-1. Draft both lists. `derive` prints a list with no licences and an empty `encoders:` line. It runs the recipe of the FFmpeg build and needs the network:
+1. Draft both lists. `derive` prints a list with no licences and an empty `encoders:` line. Keep its `# derived` line, a digest of the archive and of every entry but its licence: most libraries leave no trace in the archive that a check could find, and the digest fails the build when an entry is lost. `derive` runs the recipe of the FFmpeg build and needs the network:
 
    ```sh
    bash scripts/ffmpeg-notices.sh derive amd64
@@ -328,14 +334,14 @@ A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts
 
 3. Add a folder of notices for every new library. For every library whose commit changed, read its licence files again and update its folder.
 4. Collect again the notices of the code vendored in those libraries, and of the Rust crates of rav1e and librsvg. Do the same for Rust's standard library, which both hold: its version is that of the toolchain that built the archive, and it can change when neither library does. `third_party/ffmpeg-notices/TOOLS` says how, with which tool, and how to find the toolchain's commit in the libraries.
-5. Check both lists against the recipe:
+5. Check both lists against the recipe. It names each entry that differs, and gives the `# derived` line of a list whose entries are right:
 
    ```sh
    bash scripts/ffmpeg-notices.sh derive --verify amd64 third_party/ffmpeg-notices/linux64.list
    bash scripts/ffmpeg-notices.sh derive --verify arm64 third_party/ffmpeg-notices/linuxarm64.list
    ```
 
-6. Run `make ostranscoder`, which checks that no library of the archive lacks its notice, nor any Rust crate or standard library whose path is in it, and that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
+6. Run `make ostranscoder`. It checks that each list is as `derive` printed it, and that no library of the list lacks its notice, nor any Rust crate or standard library whose path is in the archive. It also checks that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
 
 ## What the workflows do
 
@@ -350,7 +356,7 @@ Its runs go one at a time: a running release is never cancelled, a later run wai
 | `publish` | The one job that may write. It runs `scripts/release/publish.sh`, which checks again what can have changed since `plan`, then creates the tag and the pre-release with one `gh release create`. When `plan` answered `nothing to do`, it only checks that the tag has a public release, and fails when it has none. |
 
 `.github/workflows/release-gate.yml` runs its job `release-gate`, which is `plan.sh --pr`, on every pull request into `release`, on the pull request's test merge commit.
-A pull request into `release` runs it alone, and never `ci.yml`, which runs on pull requests into `main` and `rebuild`.
+A pull request into `release` runs it alone, and never `ci.yml`, which runs on pull requests into `main`.
 
 `.github/workflows/promoted.yml`, the workflow Promoted, runs its jobs `check` and `docs` when a release is promoted, or by hand with a tag.
 `.github/workflows/docs.yml` builds the docs: `docs` calls it with the tag, and a push to the development branch runs it for `dev`.
