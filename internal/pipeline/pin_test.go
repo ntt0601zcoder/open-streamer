@@ -289,11 +289,12 @@ func TestActivateDeadInputKeepsActive(t *testing.T) {
 			require.EqualError(t, f[before].Err, tc.want)
 			assert.False(t, f[before].Active)
 			assert.Equal(t, -1, p.Pinned())
-			assert.Equal(t, InputBackoff, p.InputStats()[1].State)
+			assert.Equal(t, InputIdle, p.InputStats()[1].State, "below the active input it is not retried")
 			assert.Equal(t, opens+1, m["fake://1"].count())
 
 			stepTo(t, set, 20*time.Second)
 			assert.Equal(t, opens+1, m["fake://1"].count(), "not reopened below the active input")
+			assert.Equal(t, InputIdle, p.InputStats()[1].State)
 			assert.Equal(t, 0, p.Stats().Active)
 			stop()
 			assert.Equal(t, []int{0}, ev.actives(), "no activation")
@@ -375,7 +376,7 @@ func TestActivatePinNoKeyClears(t *testing.T) {
 				assert.Equal(t, InputStandby, p.InputStats()[1].State, "listening, its frames flow")
 				assert.Equal(t, opens, m[url].count())
 			} else {
-				assert.Equal(t, InputBackoff, p.InputStats()[1].State)
+				assert.Equal(t, InputIdle, p.InputStats()[1].State, "below the active input it is not retried")
 				stepTo(t, set, 20*time.Second)
 				assert.Equal(t, opens+1, m[url].count(), "not reopened below the active input")
 			}
@@ -552,7 +553,9 @@ func TestPinnedActiveNoRetrySpin(t *testing.T) {
 	waitActive(t, ev, 0)
 	stepTo(t, set, time.Second)
 	require.Equal(t, 1, p.Stats().Active)
+	require.Equal(t, InputBackoff, p.InputStats()[0].State)
 	assert.True(t, activate(t, p, 1))
+	assert.Equal(t, InputIdle, p.InputStats()[0].State, "not retried while the pin holds")
 	stepTo(t, set, time.Second)
 	drainCalls := func() int {
 		n := 0
@@ -573,7 +576,37 @@ func TestPinnedActiveNoRetrySpin(t *testing.T) {
 		assert.LessOrEqual(t, drainCalls(), 1, "After calls at step %d", step)
 	}
 	assert.Equal(t, 1, m["fake://0"].count(), "input 0 is never reopened")
+	assert.Equal(t, InputIdle, p.InputStats()[0].State)
 	assert.Equal(t, 1, p.Stats().Active)
+	stop()
+}
+
+// An input above the pinned active one that still waits out its backoff is
+// retried again once the pin moves to another input: idle while the pin
+// holds, then backoff, until it reopens.
+func TestPinMovedRetriesInputAbove(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	m := byURL{
+		// Down at 0, 0.5 and 1.5 s: it then waits until 3.5 s.
+		"fake://0": downInput(errors.New("down")),
+		"fake://1": liveInput(set, 1),
+		"fake://2": hangInput(),
+	}
+	p, _, stop := pinRig(t, set, ev, m, "fake://0", "fake://1", "fake://2")
+
+	waitActive(t, ev, 1)
+	stepTo(t, set, 2*time.Second)
+	require.Equal(t, 3, m["fake://0"].count())
+	require.Equal(t, []InputState{InputBackoff, InputActive, InputIdle}, statesOf(p.InputStats()))
+	assert.True(t, activate(t, p, 1))
+	assert.Equal(t, []InputState{InputIdle, InputActive, InputIdle}, statesOf(p.InputStats()))
+	assert.False(t, activate(t, p, 2))
+	stepTo(t, set, 3*time.Second)
+	assert.Equal(t, []InputState{InputBackoff, InputActive, InputOpening}, statesOf(p.InputStats()), "a probe again")
+	assert.Equal(t, 3, m["fake://0"].count())
+	stepTo(t, set, 3600*time.Millisecond)
+	assert.Equal(t, 4, m["fake://0"].count(), "retried at 3.5 s")
 	stop()
 }
 

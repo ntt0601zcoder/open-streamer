@@ -68,6 +68,7 @@ The pull request that bumps the version renames this page after the release's ta
 - [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password).
 - The server waits longer for a source that goes silent. With a backup, the active input fails after 5 seconds without a frame, and with no other input after 10. Both were 4 seconds before, which a source could reach when its network was down for 3 seconds. The deadline of a switch by hand moves with it, from 14 to 15 seconds by default. See [the active input](../concepts/streams-and-failover.md#the-active-input).
 - The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
+- The docs install a release archive, not only a build from source: [Install a release archive](../getting-started/install.md#install-a-release-archive) downloads, checks and installs one, and [Run as a service](../how-to/run-as-a-service.md) and [Upgrade](../how-to/upgrade.md) take either.
 - An MPEG-TS output, HLS's MPEG-TS form, HTTP-TS or SRT, leaves out a track whose codec MPEG-TS cannot carry, and goes on with the others. It failed before. An RTSP session leaves such a track out of its SDP in the same way. Only an AV1 track that a stream copies from another one reaches them, and each session of HTTP-TS, SRT or RTSP logs it once.
 - The redirect that answers a range of a recording asked for with a token no longer carries `Referrer-Policy: no-referrer`. A browser applied it to the request that follows, so a page of a website in a policy's `allowed_domains` was refused. The playlist itself still carries it, and no `Referer` holds the token.
 
@@ -79,6 +80,7 @@ The pull request that bumps the version renames this page after the release's ta
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 - Every release archive now carries the licences of Go and of the Go modules in its programs (`LICENSE-go/`), and those that the console ships (`LICENSE-console/`). The archives of v2.0.0 left them out.
 - An RTSP input whose server ended the session could lose the last media the server had sent. A receiver report or a keepalive sent in that instant failed and ended the session at once, with the error `broken pipe`. The input now reads to the end of what the server sent, and ends as it does at any other end of the session.
+- A new `sessions.token_secret` could end, with the reason `auth`, a session that opened on a new token in the same instant. Only the sessions on an old token end now.
 
 ## Upgrade guide
 
@@ -95,9 +97,11 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
 - An input that goes silent fails after 5 seconds when the stream has another input, and after 10 seconds when it has none. No key sets these limits. Open Streamer v1 waited 30 seconds, or its `input_packet_timeout_sec`. In v2.0.0 both limits were 4 seconds, so `input.failed` now comes 1 or 6 seconds later.
 - An input of Open Streamer v1 with `insecure_tls` on an `https://` URL is written with the scheme `https+insecure://`.
-- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names each one:
+- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names the key of each one. The likely ones are:
   - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
   - A `code` longer than 64 characters.
   - An address range with bits set past its length, such as `192.0.2.7/24`. Write `192.0.2.0/24`.
+  - An `allowed_domains` entry that is not a bare host name: one with a scheme, a port, a wildcard or an underscore. Write `example.com`, which also admits its subdomains, not `*.example.com` or `https://example.com`.
+  - An address, a country or a domain with spaces around it, which v1 trimmed. Remove the spaces. Remove them from a user agent too: this server takes one with spaces, and matches the spaces as part of the text.
   - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
 - The server has one new dependency, `github.com/oschwald/maxminddb-golang/v2`, under the ISC licence. It ships no country database.

@@ -28,7 +28,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status | 
 ```
 
 `input_stats` has one entry for each input, in the order of `inputs`. [Read stream statistics](read-stream-statistics.md#read-the-inputs) explains its fields.
-An input in the state `backoff` failed a moment ago, and a switch to it is likely to fail too.
+An input in the state `backoff`, or with a recent entry in its `errors`, failed a moment ago, and a switch to it is likely to fail too.
 
 ### Switch to an input
 
@@ -68,7 +68,7 @@ A pinned input that cannot deliver never interrupts the stream: the active input
 - **The switch deadline.** It is the start limit plus 5 seconds, counted from your request, so 15 seconds by default. It catches an input that listens and has no publisher, and an input that sends frames but never a video keyframe.
 
 The pin then clears, `pinned_input` is `-1` again, and the server publishes `input.failed`.
-The input's entry in `input_stats` holds the reason in `errors`. At the switch deadline it is `pipeline: switch: no key frame within 15s`.
+The input's entry in `input_stats` holds the reason in `errors`. Its state is `idle` when it is a pull input below the active one, which the server does not try again. At the switch deadline it is `pipeline: switch: no key frame within 15s`.
 
 ### Watch the switch
 

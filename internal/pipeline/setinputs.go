@@ -186,6 +186,7 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	}
 	p.mu.Lock()
 	p.pinned = p.pin
+	p.rebaseLocked(inputs)
 	p.inputs = inputs // with srcs, so InputStats and Sources agree
 	p.srcs = srcs
 	p.opt.Inputs = urlsOf(srcs)
