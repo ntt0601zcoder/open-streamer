@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/geoip"
@@ -34,6 +35,13 @@ func (s *Server) geoFor(path string) (*geoip.DB, error) {
 func (s *Server) setGeo(path string, db *geoip.DB) {
 	s.geoPath = path
 	s.geo.Store(db)
+}
+
+// country is the sessions service's country lookup: the country of addr by
+// the GeoIP DB in force, or "" when it is not known or there is no DB.
+func (s *Server) country(addr netip.Addr) string {
+	c, _ := s.geo.Load().Country(addr) // a nil DB knows nothing
+	return c
 }
 
 // geoErr is the config text of an error of geoip.Open: the key and the

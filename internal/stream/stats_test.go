@@ -21,6 +21,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
@@ -635,6 +636,40 @@ func TestCollectTrackAndInputSeries(t *testing.T) {
 		assert.NotContains(t, text, "openstreamer_stream_input_packets_lost_total")
 		assert.NotContains(t, text, "openstreamer_stream_input_packets_received_total")
 		assert.NotContains(t, text, `hub="720"`)
+	})
+	// A live edit that puts an input in front moves the old one: the series
+	// of each index goes on from where it was, and no total jumps.
+	t.Run("live edit", func(t *testing.T) {
+		r := newRig(t)
+		sp := withInputs(camSpec(), urlA)
+		s := r.start(sp)
+		waitRunning(t, s)
+		const bytesName, framesName = "openstreamer_stream_input_bytes_total", "openstreamer_stream_input_frames_total"
+		require.Eventually(t, func() bool {
+			return metric(t, s, framesName, "stream", "cam", "input", "0") >= 50
+		}, waitFor, time.Millisecond)
+		r.sc.pause()
+		t.Cleanup(r.sc.resume)
+		// The totals settle once the paused reader's last frame is in.
+		var a pipeline.InputStat
+		require.Eventually(t, func() bool {
+			last := a.Frames
+			a = currentGen(s).pipe.InputStats()[0]
+			return a.Frames == last
+		}, waitFor, 10*time.Millisecond)
+		require.Equal(t, spec.ChangeLive, answer(t, s.Submit(withInputs(sp, urlC, urlA))))
+		assert.Equal(t, a.Bytes, currentGen(s).pipe.InputStats()[1].Bytes, "the input keeps its totals")
+		for _, want := range []struct {
+			name, input string
+			v           float64
+		}{
+			{bytesName, "0", float64(a.Bytes)},
+			{framesName, "0", float64(a.Frames)},
+			{bytesName, "1", 0},
+			{framesName, "1", 0},
+		} {
+			assert.InDelta(t, want.v, metric(t, s, want.name, "stream", "cam", "input", want.input), 0, "%s of input %s", want.name, want.input)
+		}
 	})
 	t.Run("loss", func(t *testing.T) {
 		r := newRig(t)

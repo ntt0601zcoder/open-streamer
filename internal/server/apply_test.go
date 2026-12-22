@@ -192,6 +192,34 @@ func TestStartIsLenient(t *testing.T) {
 		repaired(t, s)
 		assert.Len(t, s.List(), 3)
 	})
+	t.Run("a UDP URL with a key v2.0.0 ignored", func(t *testing.T) {
+		const reason = `unknown query key \"fifo_size\": a udp:// input takes only iface`
+		url := "udp://127.0.0.1:" + udp
+		old := strings.Replace(pair("old"), url, url+"?fifo_size=1000000", 1)
+		live := "udp://127.0.0.1:" + freeUDP(t)
+		s := testConfig(t, func(su *setup) {
+			su.Opt.Open = nil // the URLs are parsed
+			su.Text = baseText(old, strings.Replace(pair("live"), url, live, 1))
+		})
+		st, ok := s.Manager().Status("live")
+		require.True(t, ok)
+		assert.NotEqual(t, "stopped", st.State)
+		st, ok = s.Manager().Status("old")
+		require.True(t, ok)
+		assert.Equal(t, "stopped", st.State)
+		require.Len(t, s.status().LoadErrors, 1)
+		assert.Contains(t, s.status().LoadErrors[0], strings.ReplaceAll(reason, `\"`, `"`))
+		// It blocks no edit of another stream, but no new one is taken.
+		res := s.do(http.MethodPut, "/api/v1/streams/live", "ops", streamJSON("live", live, `{"hls":true,"dash":true}`))
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		res = s.do(http.MethodPut, "/api/v1/streams/new", "ops", streamJSON("new", "udp://233.252.0.1:5000?fifo_size=1000000", `{"hls":true}`))
+		require.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+		assert.Contains(t, res.body, reason)
+		res = s.do(http.MethodPut, "/api/v1/streams/old", "ops", streamJSON("old", url, `{"hls":true}`))
+		require.Equal(t, http.StatusOK, res.code, res.body)
+		assert.Contains(t, res.body, `"applied":"started"`)
+		assert.Empty(t, s.status().LoadErrors)
+	})
 	t.Run("a stream left stopped is repaired by its own edit", func(t *testing.T) {
 		s := testConfig(t, func(su *setup) { su.Text = baseText(pair("u1"), pair("u2")) })
 		require.Len(t, s.status().LoadErrors, 1)
@@ -1224,14 +1252,23 @@ func TestConcurrentWriters(t *testing.T) {
 		entries = append(entries, streamYAML(fmt.Sprintf("s%d", i), "{hls: true}"))
 	}
 	s := testConfig(t, func(su *setup) { su.Text = baseText(entries...) })
-	deadline := time.Now().Add(2 * time.Second)
-	running := func() bool { return time.Now().Before(deadline) }
 	var (
 		wg                     sync.WaitGroup
 		puts, configs, reloads atomic.Int64
 		turn                   sync.RWMutex // see the config writers
 		parseOpt               = config.Options{RequiredIterations: testIter}
 	)
+	// The writers race for two seconds, and on until each kind has written
+	// once: an apply takes tens of milliseconds and a whole-config write
+	// waits for the eight queued before it, so on a loaded host two seconds
+	// can end before a config writer's first turn alone.
+	began := time.Now()
+	deadline, limit := began.Add(2*time.Second), began.Add(waitFor)
+	running := func() bool {
+		now := time.Now()
+		return now.Before(deadline) ||
+			now.Before(limit) && (puts.Load() == 0 || configs.Load() == 0 || reloads.Load() == 0)
+	}
 	for i := range 8 {
 		wg.Go(func() {
 			name := fmt.Sprintf("s%d", i)
@@ -1311,7 +1348,7 @@ func TestConcurrentWriters(t *testing.T) {
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(waitFor + 2*time.Second):
+	case <-time.After(time.Until(limit) + waitFor):
 		require.Fail(t, "deadlock")
 	}
 	assert.Positive(t, puts.Load())

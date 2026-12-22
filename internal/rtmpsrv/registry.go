@@ -44,9 +44,13 @@ const (
 
 // errStreamNotAvailable rejects every request the registry turns away: an
 // unknown or busy publish path, an unknown play, a publish path played, a
-// stream that is not live and every cap, so a client cannot probe which
-// stream keys exist.
+// stream that is not live and every cap of its own, so a client cannot
+// probe which stream keys exist.
 var errStreamNotAvailable = fmt.Errorf("rtmpsrv: %w", rtmp.ErrStreamNotAvailable)
+
+// errTooManyPlayers rejects a play that a PlayLimiter refuses. Its gate has
+// admitted the client, so it may know that the stream is there.
+var errTooManyPlayers = fmt.Errorf("rtmpsrv: %w", rtmp.ErrTooManyPlayers)
 
 // ErrPlainListener and ErrTLSListener refuse a registration whose kind is not
 // the kind of the listener already open on the address. ErrNoTLSListener
@@ -118,8 +122,9 @@ type PlayHandler interface {
 }
 
 // PlayGate is an optional interface of a PlayHandler. When a handler has it,
-// Admit is asked after Live and before the player caps, and ServeGranted is
-// called in place of Serve.
+// Admit is asked after Live and before the player caps (or the handler's
+// own, when it is a PlayLimiter), and ServeGranted is called in place of
+// Serve.
 //
 // The gate is play only. Its publish-side twin is the listener's
 // PublishResolver (RegisterResolver).
@@ -136,12 +141,25 @@ type PlayGate interface {
 	//
 	// An admitted player can still be rejected by a player cap, or fail
 	// before it plays; its grant is then dropped. A grant must therefore
-	// hold no resource that needs releasing.
+	// hold no resource that needs releasing (a PlayLimiter's seat is freed).
 	Admit(name, query, ua string, remote net.Addr, secure bool) (grant any, ok bool)
 	// ServeGranted is Serve with the grant Admit returned for this player.
 	// To end a player early (a kick, an expiry), the handler returns from
 	// it; the registry then closes conn.
 	ServeGranted(ctx context.Context, conn *rtmp.ServerConn, name string, grant any)
+}
+
+// PlayLimiter is a PlayGate that limits its players itself.
+type PlayLimiter interface {
+	PlayGate
+	// TakeSeat is asked after Admit, with the grant it returned. ok false
+	// rejects the player with NetStream.Play.Failed, counted as a play over
+	// a cap. With ok, free is called once, when the player has ended or has
+	// failed before it played, and before the handler's unregister returns;
+	// a nil free takes no seat, and leaves the player to the player caps of
+	// the listener's Policy.
+	// Neither is called with a registry lock held, and neither may block.
+	TakeSeat(grant any) (free func(), ok bool)
 }
 
 // PublishResolver is asked, from the publish decision (reserve), for a path no
@@ -171,8 +189,9 @@ type PublishResolver interface {
 // MaxPrePublishPerIP bound the sessions that have neither published nor
 // started to play (default 64 and 4); MaxPlayersPerStream, MaxPlayers and
 // MaxPlayersPerIP bound the players of one stream, of the listener and of
-// one peer (default 256, 1024 and 64). A zero field takes its default. A
-// per-IP bound counts an IPv6 peer by its /64.
+// one peer (default 256, 1024 and 64), but for a PlayLimiter's with a seat.
+// A zero field takes its default. A per-IP bound counts an IPv6 peer by its
+// /64.
 type Policy struct {
 	MaxPrePublish, MaxPrePublishPerIP                int
 	MaxPlayersPerStream, MaxPlayers, MaxPlayersPerIP int
@@ -269,6 +288,7 @@ type playSlot struct {
 	path, name, ip string
 	grant          any
 	stop           func() bool // stops closing the raw conn when rt ends
+	free           func()      // gives a PlayLimiter's seat back; nil without one
 }
 
 // listener is one TCP listener and its sessions.
@@ -849,10 +869,11 @@ func playTarget(path string) (app, name string, ok bool) {
 // registered app owns with a one-segment remainder (no handler, an empty
 // name, or a name containing "/"), of a stream that is not Live, one the
 // handler's PlayGate refuses (counted nowhere here), and one over a player
-// cap. An admitted player holds its route (the route's wg)
-// and its player slots until endPlay, and its raw conn is closed if the
-// route is unregistered meanwhile: c is the TCP connection, on an RTMPS
-// listener too, so that this close never waits on the peer.
+// cap; one a PlayLimiter refuses is rejected as errTooManyPlayers. An
+// admitted player holds its route (the route's wg), its player slots and
+// its seat until endPlay, and its raw conn is closed if the route is
+// unregistered meanwhile: c is the TCP connection, on an RTMPS listener
+// too, so that this close never waits on the peer.
 func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, error) {
 	path, query := rtmp.NormalizePath(req.App, req.Stream)
 	app, name, target := playTarget(path)
@@ -889,9 +910,19 @@ func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, er
 			return nil, errStreamNotAvailable // R-SE9: no counter of ours
 		}
 	}
+	var free func()
+	if pl, ok := rt.h.(PlayLimiter); ok { // outside the lock, as Live
+		var taken bool
+		if free, taken = pl.TakeSeat(grant); !taken {
+			stop()
+			rt.wg.Done()
+			l.rejectedPlayCaps.Add(1)
+			return nil, errTooManyPlayers
+		}
+	}
 	l.mu.Lock()
-	if l.players >= l.pol.MaxPlayers || l.streams[path] >= l.pol.MaxPlayersPerStream ||
-		l.ipPlay[ip] >= l.pol.MaxPlayersPerIP {
+	if free == nil && (l.players >= l.pol.MaxPlayers || l.streams[path] >= l.pol.MaxPlayersPerStream ||
+		l.ipPlay[ip] >= l.pol.MaxPlayersPerIP) {
 		l.mu.Unlock()
 		stop()
 		rt.wg.Done()
@@ -902,7 +933,7 @@ func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, er
 	l.streams[path]++
 	l.ipPlay[ip]++
 	l.mu.Unlock()
-	return &playSlot{rt: rt, path: path, name: name, ip: ip, grant: grant, stop: stop}, nil
+	return &playSlot{rt: rt, path: path, name: name, ip: ip, grant: grant, stop: stop, free: free}, nil
 }
 
 // joinQuery joins the non-empty raw queries a and b with "&".
@@ -954,6 +985,9 @@ func (l *listener) endPlay(s *playSlot) {
 		delete(l.ipPlay, s.ip)
 	}
 	l.mu.Unlock()
+	if s.free != nil {
+		s.free()
+	}
 	s.rt.wg.Done()
 }
 
