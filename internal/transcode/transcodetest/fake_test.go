@@ -361,3 +361,18 @@ func TestFakeRefusesProbes(t *testing.T) {
 	assert.Equal(t, 2, exit.ExitCode())
 	assert.Empty(t, out, "it said Hello, or answered the probe")
 }
+
+// EnvGainLog gets one line per Configure and per SetAudioGain.
+func TestFakeGainLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gain.log")
+	env := transcodetest.EnvGainLog + "=" + path
+	f := startFake(t, env)
+	f.send(t, wire.Configure{Audio: &wire.AudioEncode{GainTenths: 5}}, wire.SetAudioGain{Tenths: -300}, wire.SetAudioGain{})
+	f.stop(t)
+	f = startFake(t, env)
+	f.send(t, wire.Configure{Rungs: []wire.Rung{{Height: 240}}})
+	f.stop(t)
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "configure 5\nset -300\nset 0\nconfigure none\n", string(b))
+}

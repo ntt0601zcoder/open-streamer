@@ -166,21 +166,24 @@ A rendition that copies keeps the source's keyframes, so the server refuses an i
 
 ### Keyframes and segments
 
-HLS and DASH segments start at a keyframe and aim at 2 seconds: the packager closes a segment at the first keyframe at least 2 seconds after its start.
-So the interval sets how long a segment is:
+HLS and DASH segments start at a keyframe. The packager closes a segment at the first keyframe at least [`live.segment_sec`](../reference/config.md#streams.live.segment_sec) after its start, which is 2 seconds by default.
+So a segment lasts the least whole number of intervals that reaches `segment_sec`:
 
-| Interval | A segment lasts |
-|---|---|
-| 1 second | 2 seconds, two groups of pictures. |
-| 2 seconds | 2 seconds. |
-| 3 to 10 seconds | The interval. |
+| Interval | A segment of `segment_sec: 2` lasts | Of `segment_sec: 4` | Of `segment_sec: 10` |
+|---|---|---|---|
+| 1 second | 2 seconds, two groups of pictures | 4 seconds | 10 seconds |
+| 2 seconds | 2 seconds | 4 seconds | 10 seconds |
+| 3 seconds | 3 seconds | 6 seconds | 12 seconds |
+| 10 seconds | 10 seconds | 10 seconds | 10 seconds |
+
+Segments of 1 second need an interval of 1 second.
 
 A keyframe falls on a picture, so an interval that is no whole number of pictures makes a segment up to one picture longer: 10.01 seconds, for 10 seconds at 29.97 frames per second.
-When no keyframe comes, the packager cuts a segment after 10 seconds, or 1 second after the interval when that is later.
+When no keyframe comes, the packager cuts a segment after the longest of 10 seconds, twice `segment_sec`, and the interval and 1 second.
 
 A player starts some segments behind the live edge, so longer segments mean a longer delay.
 A shorter interval costs bitrate, since a keyframe is the largest picture.
-Two seconds suits most live streams.
+Two seconds suits most live streams. [Set the segment length and the window](../how-to/set-the-segment-length.md) helps to choose.
 
 ### The rendition delay
 
@@ -221,6 +224,8 @@ A change of the watermark reaches a running process as one message.
 The process swaps the picture at the next decoded frame, with no new keyframe and no new epoch, and a new process starts with the latest watermark.
 A watermark that the process cannot draw ends the process, so a stream with a watermark never goes out without it.
 [Add a watermark](../how-to/add-a-watermark.md) sets one.
+
+A change of the audio's gain, `gain_db`, reaches it in the same way, and the audio moves to the new level over one frame of sound.
 
 Any other change of the ladder or of its audio rebuilds the stream.
 

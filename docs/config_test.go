@@ -1066,6 +1066,8 @@ func configFill(v reflect.Value, n int) {
 		v.SetBool(n%2 == 1)
 	case v.CanInt():
 		v.SetInt(int64(n))
+	case v.CanFloat():
+		v.SetFloat(float64(n))
 	default:
 		panic(fmt.Sprintf("configFill: a %s is not known", v.Type()))
 	}

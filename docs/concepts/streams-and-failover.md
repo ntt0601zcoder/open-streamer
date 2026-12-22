@@ -56,7 +56,7 @@ That text starts with the part that failed, such as `input 0: ` for the first in
 An edit of a running stream has one of three outcomes:
 
 - `outputs`: only the outputs changed. The supervisor edits them in place, and the outputs that did not change keep their players.
-- `live`: the inputs, the watermark, the language of the audio or the recording (`dvr`) changed, and maybe the outputs. The supervisor applies the change while the stream runs.
+- `live`: the inputs, the watermark, the gain or the language of the audio, the segments (`live`) or the recording (`dvr`) changed, and maybe the outputs. The supervisor applies the change while the stream runs.
 - `rebuild`: anything else changed, such as the ladder. The supervisor ends the generation and builds a new one at once, with no wait. Its players reconnect.
 
 The status counts the rebuilds for an edit in `rebuilds`.

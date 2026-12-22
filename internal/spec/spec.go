@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -43,9 +44,21 @@ const (
 	MaxDVRSizeMB      = 104857600 // 100 TiB
 )
 
+// A stream's live segments: the defaults and the limits of its live block.
+// The segments of the window are kept in memory, so MaxLiveSec bounds
+// segment_sec × window_segments.
+const (
+	DefaultSegmentSec     = 2
+	MaxSegmentSec         = 10
+	DefaultWindowSegments = 6
+	MinWindowSegments     = 3
+	MaxWindowSegments     = 60
+	MaxLiveSec            = 300
+)
+
 // Stream is one stream's document. A pointer or a nil slice is a unit the
 // document leaves out; a written off value (renditions [], audio_language
-// "", watermark {}, outputs {}, dvr {}, layout [video, audio]) is kept
+// "", watermark {}, outputs {}, dvr {}, live {}, layout [video, audio]) is kept
 // apart from it, so that what is written is what is encoded back, and so
 // that it turns its template's unit off (Resolve). Name, Title,
 // Description, Tags, Disabled and Template are the stream's own; every
@@ -66,6 +79,7 @@ type Stream struct {
 	Transcode     *Transcode `json:"transcode,omitempty" yaml:"transcode,omitempty"`
 	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"` // on only with interval_sec above 0 (Thumbnails)
 	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
+	Live          *Live      `json:"live,omitempty" yaml:"live,omitempty"`       // the segments of HLS and DASH; nil or {}: the defaults (LiveOf)
 	Outputs       *Outputs   `json:"outputs,omitempty" yaml:"outputs,omitempty"` // nil: none written, which is every output off
 	// PlaybackPolicy is the code of the policy (config's policies) that
 	// admits the stream's viewers; nil or "": none, and "" turns the
@@ -143,7 +157,7 @@ type Rendition struct {
 	Framerate      string `json:"framerate,omitempty" yaml:"framerate,omitempty"`     // "" (the source's), "25", "30000/1001", "29.97" (ParseFramerate)
 	BitrateKbps    int    `json:"bitrate_kbps,omitempty" yaml:"bitrate_kbps,omitempty"`
 	MaxBitrateKbps int    `json:"max_bitrate_kbps,omitempty" yaml:"max_bitrate_kbps,omitempty"`
-	BFrames        int    `json:"b_frames,omitempty" yaml:"b_frames,omitempty"`
+	BFrames        *int   `json:"b_frames,omitempty" yaml:"b_frames,omitempty"` // nil: the default; 0 or -1: none
 	Preset         string `json:"preset,omitempty" yaml:"preset,omitempty"`
 	Encoder        string `json:"encoder,omitempty" yaml:"encoder,omitempty"` // "" (the codec's software encoder), "x264", "x265", "svtav1", "nvenc"
 	Profile        string `json:"profile,omitempty" yaml:"profile,omitempty"` // "": the codec's default
@@ -177,7 +191,13 @@ type Audio struct {
 	BitrateKbps int  `json:"bitrate_kbps,omitempty" yaml:"bitrate_kbps,omitempty"`
 	SampleRate  int  `json:"sample_rate,omitempty" yaml:"sample_rate,omitempty"`
 	Channels    int  `json:"channels,omitempty" yaml:"channels,omitempty"`
+	// GainDB is the gain on the decoded audio before it is encoded, -30 to
+	// 30 dB in steps of 0.1; 0: none.
+	GainDB float64 `json:"gain_db,omitempty" yaml:"gain_db,omitempty"`
 }
+
+// GainTenths returns a's gain in tenths of a dB, as the transcoder takes it.
+func (a Audio) GainTenths() int { return int(math.Round(a.GainDB * 10)) }
 
 // Watermark is a text or an image drawn on every encoded rung.
 type Watermark struct {
@@ -187,6 +207,11 @@ type Watermark struct {
 	OpacityPct int    `json:"opacity_pct,omitempty" yaml:"opacity_pct,omitempty"`
 	SizePct    int    `json:"size_pct,omitempty" yaml:"size_pct,omitempty"`
 	TimeZone   string `json:"time_zone,omitempty" yaml:"time_zone,omitempty"`
+	// MarginXPct and MarginYPct are the distances from the corner, 0 to 100
+	// percent of the picture's width and height; nil: the default margin, 2 %
+	// of the height. The centre takes none.
+	MarginXPct *float64 `json:"margin_x_pct,omitempty" yaml:"margin_x_pct,omitempty"`
+	MarginYPct *float64 `json:"margin_y_pct,omitempty" yaml:"margin_y_pct,omitempty"`
 	// Font is a font asset's name (R-E8); text only; "" means the embedded
 	// font.
 	Font string `json:"font,omitempty" yaml:"font,omitempty"`
@@ -204,6 +229,16 @@ type Thumbnail struct {
 type DVR struct {
 	RetentionHours int `json:"retention_hours,omitempty" yaml:"retention_hours,omitempty"`
 	MaxSizeMB      int `json:"max_size_mb,omitempty" yaml:"max_size_mb,omitempty"` // 0: no cap
+}
+
+// Live is how a stream's HLS and DASH outputs are cut and listed. A field of
+// 0 is its default (Stream.LiveOf).
+type Live struct {
+	// SegmentSec is the least length of a segment in seconds: a segment
+	// ends at the first keyframe at or past it.
+	SegmentSec int `json:"segment_sec,omitempty" yaml:"segment_sec,omitempty"`
+	// WindowSegments is how many segments a playlist or a manifest lists.
+	WindowSegments int `json:"window_segments,omitempty" yaml:"window_segments,omitempty"`
 }
 
 // Outputs are the outputs a stream is served on, and where it is pushed.
@@ -431,13 +466,20 @@ func (s Stream) clone() Stream {
 	if s.Transcode != nil {
 		t := *s.Transcode
 		t.Renditions = slices.Clone(t.Renditions)
+		for i := range t.Renditions {
+			t.Renditions[i].BFrames = clonePtr(t.Renditions[i].BFrames)
+		}
 		t.Audio = clonePtr(t.Audio)
-		t.Watermark = clonePtr(t.Watermark)
+		if t.Watermark = clonePtr(t.Watermark); t.Watermark != nil {
+			t.Watermark.MarginXPct = clonePtr(t.Watermark.MarginXPct)
+			t.Watermark.MarginYPct = clonePtr(t.Watermark.MarginYPct)
+		}
 		t.Video = clonePtr(t.Video)
 		s.Transcode = &t
 	}
 	s.Thumbnail = clonePtr(s.Thumbnail)
 	s.DVR = clonePtr(s.DVR)
+	s.Live = clonePtr(s.Live)
 	if s.Outputs != nil {
 		o := *s.Outputs
 		o.Push = slices.Clone(o.Push)
@@ -544,6 +586,21 @@ func (s Stream) VideoOf() VideoOptions {
 		return VideoOptions{}
 	}
 	return *s.Transcode.Video
+}
+
+// LiveOf returns the stream's live segments, the defaults filled in.
+func (s Stream) LiveOf() Live {
+	l := Live{}
+	if s.Live != nil {
+		l = *s.Live
+	}
+	if l.SegmentSec == 0 {
+		l.SegmentSec = DefaultSegmentSec
+	}
+	if l.WindowSegments == 0 {
+		l.WindowSegments = DefaultWindowSegments
+	}
+	return l
 }
 
 // Language returns the stream's audio language; "" when none is declared.

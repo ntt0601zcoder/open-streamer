@@ -36,6 +36,7 @@ To turn off a unit that the template gives, the stream writes the unit's off val
 | `transcode.video` | the key is there | `transcode: {video: {}}` | No deinterlacing, and keyframes where the source has them. |
 | `thumbnail` | the key is there | `thumbnail: {}` | No thumbnail: one is made only with `interval_sec` above 0. |
 | `dvr` | the key is there | `dvr: {}` or `dvr: {retention_hours: 0}` | No recording. |
+| `live` | the key is there | `live: {}` | The default segments: 2 seconds, and 6 of them listed. |
 | `outputs` | the key is there | `outputs: {}` | Every output off, no push and no protection. |
 | `playback_policy` | the key is there, `""` included | `playback_policy: ""` | No playback policy: the viewers are judged by `outputs` alone. |
 

@@ -14,6 +14,7 @@ The pull request that bumps the version renames this page after the release's ta
 - **Live statistics for every stream.** The status shows what each input delivers and loses, the bitrate, picture and frame rate of each track, and how each rendition keeps up. [Read stream statistics](../how-to/read-stream-statistics.md) explains the numbers.
 - **Playback policies.** A named policy admits viewers by address, country, user agent, website or token, on every output. An edit of it reaches the viewers within about a second and restarts nothing. [Restrict playback with policies](../how-to/restrict-playback-with-policies.md) writes one.
 - **H.265 and AV1 renditions.** A rendition encodes H.264, H.265 or AV1, in software or on an NVIDIA card, and goes out on every output that carries its codec. [Encode H.265 and AV1](../how-to/transcode.md#encode-h.265-and-av1) writes a ladder.
+- **Segments made to measure.** A stream sets the length of its HLS and DASH segments and how many the playlists list, for a shorter delay or a steadier picture. [Set the segment length and the window](../how-to/set-the-segment-length.md) chooses the two.
 - **Renditions made to measure.** Each rendition takes its own width, resize mode, framerate, profile and level, and a ladder takes a keyframe interval and a deinterlacer. [Transcode](../how-to/transcode.md) sets them.
 
 ## Changes
@@ -60,6 +61,8 @@ The pull request that bumps the version renames this page after the release's ta
 - The new block `transcode.video` holds the settings of every rendition's video. A stream inherits it from its template as the other units.
   - `keyframe_interval_sec` gives every rendition of a ladder a keyframe at the same times, every 1 to 10 seconds, whatever the source's keyframes and the renditions' framerates. See [Keyframes and alignment](../concepts/transcoding.md#keyframes-and-alignment).
   - `deinterlace` deinterlaces an interlaced source once, before every rendition, with FFmpeg's bwdif filter: `auto` the pictures that the source marks as interlaced, `tff` or `bff` every picture. The framerate stays the source's. See [Deinterlacing](../concepts/transcoding.md#deinterlacing).
+- [`transcode.audio.gain_db`](../reference/config.md#streams.transcode.audio.gain_db) makes the audio of a ladder louder or quieter, by -30 to 30 decibels. A change reaches the running stream with no break in the audio.
+- The watermark takes [`margin_x_pct`](../reference/config.md#streams.transcode.watermark.margin_x_pct) and [`margin_y_pct`](../reference/config.md#streams.transcode.watermark.margin_y_pct), its distances from its corner in percent of the picture's width and height. A change is applied live, as the watermark's others are.
 - An `nvenc` rendition of any codec falls back to that codec's software encoder when the card cannot open it. A card that encodes fewer B-frames than a rendition asks for keeps the rendition, with the most it encodes, and counts it in the stream status's `transcoder.bframes_capped` and in the metric [`openstreamer_transcoder_bframes_capped_total`](../reference/metrics.md#the-transcoder). See [NVENC and its fallback](../concepts/transcoding.md#nvenc-and-its-fallback).
 - [`ostranscoder -probe nvenc CODEC`](../reference/cli.md#ostranscoder) says whether the card encodes `h264`, `h265` or `av1`, and with how many B-frames, and `ostranscoder -probe encoders` lists the encoders that the transcoder has.
 - The server asks its transcoder at start which encoders it has, and refuses a rendition whose software encoder is missing, in place of a transcoder that fails at every start. See [the transcoder's process](../concepts/transcoding.md#the-process).
@@ -67,6 +70,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 #### Outputs
 
+- The new block `live` of a stream sets the segments of HLS, in both its forms, and DASH. [`segment_sec`](../reference/config.md#streams.live.segment_sec), 1 to 10 and 2 by default, is the least length of a segment, which ends at the next keyframe. [`window_segments`](../reference/config.md#streams.live.window_segments), 3 to 60 and 6 by default, is how many the playlists list. The two are at most 300 seconds together. An edit is applied while the stream plays: no player is disconnected, and a recording goes on. A stream inherits the block from its template as the other units. Open Streamer v1 set `live_segment_sec` and `live_window` for the whole server.
 - H.265 and AV1 renditions go out on every output that can carry them: HLS's fragmented MP4 form and DASH as `hvc1` and `av01`, the recordings, and RTMP over Enhanced RTMP, which now carries AV1 too. HLS's MPEG-TS form leaves the AV1 renditions out, and a ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused with a 422 that names the output. See [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs).
 - The playlists of every encoded rendition carry `EXT-X-INDEPENDENT-SEGMENTS`, those of H.265 and AV1 included, since the encoders start every segment with a picture that needs no other. Before, only H.264 had it.
 - A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
@@ -74,6 +78,8 @@ The pull request that bumps the version renames this page after the release's ta
 
 ### Changed
 
+- An HLS or DASH session of a stream with long segments stays open for twice the longest segment, when that is more than [`sessions.idle_timeout_sec`](../reference/config.md#sessions.idle_timeout_sec). A viewer asks for a playlist about once in a segment, so a short timeout ended sessions that were still playing.
+- A viewer has more than 10 seconds to read a segment longer than 5 seconds, live or recorded: twice the segment's length. One whose link was barely fast enough was cut off before.
 - [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password).
 - The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
 - The docs install a release archive, not only a build from source: [Install a release archive](../getting-started/install.md#install-a-release-archive) downloads, checks and installs one, and [Run as a service](../how-to/run-as-a-service.md) and [Upgrade](../how-to/upgrade.md) take either.
@@ -81,6 +87,9 @@ The pull request that bumps the version renames this page after the release's ta
 - A player over a player limit gets an answer of its own: RTMP says `NetStream.Play.Failed`, RTSP answers `PLAY` with 503 and a `Retry-After`, and SRT rejects with the code 1402. Before, RTMP and RTSP answered as for an unknown stream, and SRT with the code 1003.
 - The limits on the players of one stream and of one address now count RTSP and RTSPS apart, and no longer count RTSP publishers.
 - The redirect that answers a range of a recording asked for with a token no longer carries `Referrer-Policy: no-referrer`. A browser applied it to the request that follows, so a page of a website in a policy's `allowed_domains` was refused. The playlist itself still carries it, and no `Referer` holds the token.
+
+- A rendition's [`b_frames`](../reference/config.md#streams.transcode.renditions.b_frames) of `0` now means no B-frames, as it does for the encoders and as it did in v1. It meant the default before. Leave the key out for the default of 2. `-1` still means none.
+- A watermark whose margin leaves no room for it, such as an image of `size_pct: 100`, now stops at the opposite side of the picture. The margin pushed a part of it out of the picture before.
 
 ### Fixed
 
@@ -98,12 +107,13 @@ The pull request that bumps the version renames this page after the release's ta
 
 ## Upgrade guide
 
-Install the server and `ostranscoder` of the same release. Most installations have nothing more to do: a config file of v2.0.0 behaves as before, apart from the renditions that the second to the fourth points name, and the `udp://` inputs that the fifth to the seventh name.
+Install the server and `ostranscoder` of the same release. Most installations have nothing more to do: a config file of v2.0.0 behaves as before, apart from the renditions that the second to the fifth points name, and the `udp://` inputs that the sixth to the eighth name.
 
 - The wire protocol of the transcoder is at version 4. A server of this release does not run the `ostranscoder` of v2.0.0, nor the other way round: each stream that encodes or makes thumbnails fails with a version error until both come from the same release.
 - The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know, such as `p4`, which is one of `nvenc`. Such a rendition was accepted before, and its transcoder failed at every start. The preset is now a name in lower case: write `veryfast` for `VeryFast` or for the number `2`, which libx264 also takes. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.
 - The server also refuses a rendition whose `b_frames` is not from -1 to 3, or whose `max_bitrate_kbps` is below 0, and names the key. The start accepted such a stream from the config file before, and left it stopped.
-- An `nvenc` rendition on a card that encodes fewer B-frames than the rendition asks for is now encoded with fewer, stays on the card, and counts in `transcoder.bframes_capped`. It fell back to libx264 before. Set `b_frames: -1` to ask for none.
+- An `nvenc` rendition on a card that encodes fewer B-frames than the rendition asks for is now encoded with fewer, stays on the card, and counts in `transcoder.bframes_capped`. It fell back to libx264 before. Set `b_frames: 0` to ask for none.
+- A rendition that writes `b_frames: 0` now has no B-frames. v2.0.0 read it as the default, 2. Take the key out of such a rendition to keep its B-frames: without them the picture needs a little more bitrate for the same quality. A rendition that writes no `b_frames`, or `-1`, is as before.
 - The server now refuses a `udp://` URL that holds a query key other than `iface`, such as `fifo_size`, `buffer_size`, `pkt_size` or `source`, or a password. Version 2.0.0 ignored them. A stream with such an input, its own or its template's, as the first or as a fallback, is left `stopped` at the start, and `load_errors` of [`GET /api/v1/config/status`](../reference/api.md#get-api-v1-config-status) names it. Remove the key from the URL before the upgrade.
 - A name before the `@` of a `udp://` URL is now the interface on which the server joins the group. Version 2.0.0 ignored it, and joined on the interface the system chose. Check that the name is an interface of the server. An address there is refused.
 - A multicast input now takes its group only from the interface it joined it on. One without `iface` that worked only because another program had joined the same group on another interface now needs `iface`.
@@ -124,4 +134,8 @@ Install the server and `ostranscoder` of the same release. Most installations ha
   - An `allowed_domains` entry that is not a bare host name: one with a scheme, a port, a wildcard or an underscore. Write `example.com`, which also admits its subdomains, not `*.example.com` or `https://example.com`.
   - An address, a country or a domain with spaces around it, which v1 trimmed. Remove the spaces. Remove them from a user agent too: this server takes one with spaces, and matches the spaces as part of the text.
   - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
+- To move the transcoder settings of Open Streamer v1:
+  - An audio `volume` in decibels, such as `+9dB`, is `gain_db: 9`. A `volume` that is a factor is 20 times its decimal logarithm: `2` is `gain_db: 6`, and `0.5` is `gain_db: -6`. A factor of `0`, silence, has no counterpart: the least is -30 decibels.
+  - `bframes` is `b_frames`, with the same values.
+  - The `offset_x` and `offset_y` of a watermark, in pixels, are `margin_x_pct` and `margin_y_pct`, in percent of the picture's width and height.
 - The server has one new dependency, `github.com/oschwald/maxminddb-golang/v2`, under the ISC licence. It ships no country database.
