@@ -205,6 +205,7 @@ A listening input shares the server's RTMP listener when its address is that of 
 On the server's RTMP listener it may not publish under the app of [`server.rtmp.app`](config.md#server.rtmp.app), which is for players.
 It reads one publisher at a time. Another publisher of the same path takes over once the first one has sent nothing for 2 seconds, and is refused before that.
 A listening input asks for no token: whoever knows its path can publish to it. A [`publish://`](#publish) input asks for one.
+Its listener refuses too many connections at once that do not publish yet, as the [`rtmp` output](outputs.md#rtmp) describes.
 
 #### Query options
 

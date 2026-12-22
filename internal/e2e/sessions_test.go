@@ -1107,9 +1107,9 @@ func TestSessionsMassExpiry(t *testing.T) {
 	kicked.started(t)
 	httpts := sessWait(t, m, "?stream=cam&output=httpts", 2, serverWait)
 
-	// The raw players, at most 3 setting up at once: the RTMP listener holds
-	// at most 4 connections of one address that are not playing yet
-	// (rtmpsrv's MaxPrePublishPerIP).
+	// The raw players, at most 16 setting up at once: a listener holds at
+	// most 32 connections of one address that are not playing yet (pkg/rtsp's
+	// MaxPendingPerIP and rtmpsrv's MaxPrePublishPerIP).
 	var stalls []*sessStall
 	leave := func() {
 		for _, s := range stalls {
@@ -1127,7 +1127,7 @@ func TestSessionsMassExpiry(t *testing.T) {
 			late int     // the players refused after it
 			wg   sync.WaitGroup
 		)
-		sem := make(chan struct{}, 3)
+		sem := make(chan struct{}, 16)
 		for i := range 2 * n {
 			wg.Add(1)
 			go func() {
