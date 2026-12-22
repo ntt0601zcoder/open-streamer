@@ -198,7 +198,7 @@ func editOutputs(t *testing.T, row editRow) {
 		for _, out := range row.outs {
 			_, ok := m.srv.Manager().Packager(out, "cam")
 			assert.False(t, ok, "no packager for %s", out)
-			r.ownSegmentedEnd(t, out, second)
+			r.ownSegmentedEnd(t, out, apiEdit)
 		}
 	}
 

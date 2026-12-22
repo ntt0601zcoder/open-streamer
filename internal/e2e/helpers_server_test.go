@@ -1117,9 +1117,13 @@ func (r *outputRow) ownEnds(t *testing.T, out stream.Output) {
 }
 
 // ownSegmentedEnd requires that the row's readers of a segmented output
-// that an edit turned off have returned by at, and takes them.
-func (r *outputRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Time) {
+// that an edit turned off return within wait of the last edit, and takes
+// them. The time counts from the edit, not from the row's schedule: on a
+// loaded host the readers can take longer to connect than the schedule
+// allows, and the edit then comes late.
+func (r *outputRow) ownSegmentedEnd(t *testing.T, out stream.Output, wait time.Duration) {
 	t.Helper()
+	at := r.edits[len(r.edits)-1].Add(wait)
 	for _, f := range srvFormats {
 		ch := r.seg[f.name]
 		if f.out != out || ch == nil {
@@ -1131,7 +1135,7 @@ func (r *outputRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Tim
 			t.Logf("%s: the %s reader ended %v after the edit: %v", r.name, f.name,
 				s.at.Sub(r.edits[len(r.edits)-1]).Round(time.Millisecond), e2eShow(s.err))
 		case <-time.After(max(time.Until(at), 0)):
-			require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends once %s is off", r.name, f.name, out)
+			require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends within %v of the edit that turned %s off", r.name, f.name, wait, out)
 		}
 	}
 }
