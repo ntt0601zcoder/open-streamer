@@ -549,12 +549,13 @@ func TestHTTPRewritten(t *testing.T) {
 	assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
 	assert.Equal(t, rec.Body.Len(), atoi(t, rec.Header().Get("Content-Length")))
 
-	// A DVR range's 302 keeps the token in its Location: no-store and no-referrer, as a rewritten 200.
+	// A DVR range's 302 keeps the token in its Location: no-store, as a rewritten 200, but no Referrer-Policy,
+	// which a browser would apply to the request it follows it with (TestRedirectKeepsReferer).
 	rec = get(t, s, f, "/dvr/cam/cmaf/v0.m3u8?from=1764400000&token="+tok, "ua", viewerIP)
 	require.Equal(t, http.StatusFound, rec.Code)
 	assert.Contains(t, rec.Header().Get("Location"), "token="+tok)
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
-	assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
+	assert.Empty(t, rec.Header().Values("Referrer-Policy"))
 
 	// A 404 of a playlist is passed on as it is.
 	rec = get(t, s, f, "/live/cam/cmaf/v9.m3u8?token="+tok, "ua", viewerIP)

@@ -65,7 +65,9 @@
 // token that verified is rewritten for that request so that every URI in
 // it carries the same token= (rewrite: every URI line and URI attribute of
 // an M3U8, every media and initialization attribute of an MPD), served
-// whole with no-store and no-referrer under a write deadline of its own; a
+// whole with no-store and no-referrer under a write deadline of its own (a
+// redirect gets no-store alone, so that the request a browser follows it
+// with keeps the page's Referer, which allowed_domains reads); a
 // document with a URI the rewrite does not reach, or over 4 MiB, is
 // answered 500 rather than served without the token. Without a verified
 // token nothing is rewritten, so an open stream's bytes are the
@@ -100,10 +102,15 @@
 // fails (a rebuild), but its idle inferred sessions. A connection session
 // whose stream's policy code or policy set changed since it was last
 // judged is judged again by the IP and country rules, require_token and
-// the policy secret; an inferred one is judged at its next request. A kick also holds the
-// session's (stream, output, client IP, token tag) for KickHold, a
-// publisher's (stream, direction, client IP, token tag), in an immutable
-// map behind an atomic pointer, so the check takes no lock.
+// the policy secret; one on a server token ends with auth once the server's
+// secret changed, when play_auth or the policy's require_token asks for a
+// token. Looser rules end nobody: a session on a policy token stays when
+// its stream's policy asks for no token now, unless the policy that
+// verified the token has a new secret. An inferred one is judged at its
+// next request. A kick also holds the session's (stream, output, client
+// IP, token tag) for KickHold, a publisher's (stream, direction, client
+// IP, token tag), in an immutable map behind an atomic pointer, so the
+// check takes no lock.
 //
 // Per-name state. A stream's counts and its served names' sweep state are
 // made on first use and held by the records of the name. Forget marks a

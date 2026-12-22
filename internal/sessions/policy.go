@@ -133,27 +133,43 @@ func ipOf(a netip.AddrPort) string {
 
 // policyVerdict re-judges the connection session x by code, its stream's
 // playback policy now, when code or the set's generation changed since x
-// was last judged: RevokePolicy when the IP and country rules refuse its
-// IP, or when the policy requires a token and x holds none; Auth when x
-// holds a policy token and the policy's secret is another now. A session
-// whose stream no longer names a policy is kept. The user agent and the
+// was last judged, and on every sweep once gen, the generation of the
+// server's secret in force, is not the one x's server token verified under
+// (the server's secret changes without the policies). It returns
+//   - RevokePolicy when the IP and country rules refuse x's IP, or when the
+//     policy requires a token and x holds none;
+//   - Auth when the policy requires a token and x's, a server's or a
+//     policy's, no longer verifies, and when the policy that verified x's
+//     token has a new secret, which revokes every token of the old one.
+//
+// Looser rules keep x, as the gate would admit it: a policy that requires
+// no token, one without a secret, or none at all. The user agent and the
 // Referer are never kept, so their rules are judged at admission only. The
 // caller holds sweepMu, which guards x.pol and x.polGen.
-func policyVerdict(x *Session, code string, set *policy.Set) string {
-	gen := set.Gen()
-	if code == x.pol && gen == x.polGen {
+func policyVerdict(x *Session, code string, set *policy.Set, gen uint64) string {
+	polGen := set.Gen()
+	changed := code != x.pol || polGen != x.polGen
+	if !changed && (!x.authed || x.gen == gen) {
 		return ""
 	}
-	x.pol, x.polGen = code, gen
-	switch {
-	case code == "":
+	x.pol, x.polGen = code, polGen
+	if code == "" {
 		return ""
-	case set.Reapply(code, x.g.Remote.Addr()) != "":
+	}
+	if changed && set.Reapply(code, x.g.Remote.Addr()) != "" {
 		return RevokePolicy
-	case set.RequiresToken(code) && !x.authed && !x.polTok:
+	}
+	tag := set.SecretTag(code)
+	valid := (x.authed && x.gen == gen) || (x.polTok && tag == x.polSecret)
+	switch {
+	case valid:
+		return ""
+	case set.RequiresToken(code) && !x.authorized():
 		return RevokePolicy
-	case x.polTok && set.SecretTag(code) != x.polSecret:
+	case set.RequiresToken(code):
 		return Auth
+	case x.polTok && code == x.g.pol && tag != 0:
+		return Auth // the secret was replaced, not taken away
 	}
 	return ""
 }

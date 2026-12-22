@@ -63,8 +63,9 @@ type PolicyStatus struct {
 	Streams []string `json:"streams"`
 	// Templates are the templates that name it, sorted; [] when none.
 	Templates []string `json:"templates"`
-	// Refused is the policy's refusals by reason, every reason present,
-	// counted since the server started or the code was created.
+	// Refused is the play requests the policy refused by reason, every
+	// reason present, counted since the server started or the code was
+	// created. A session the sweep ends is not among them.
 	Refused map[string]uint64 `json:"refused"`
 }
 
