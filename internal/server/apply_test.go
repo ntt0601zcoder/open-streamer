@@ -1252,14 +1252,23 @@ func TestConcurrentWriters(t *testing.T) {
 		entries = append(entries, streamYAML(fmt.Sprintf("s%d", i), "{hls: true}"))
 	}
 	s := testConfig(t, func(su *setup) { su.Text = baseText(entries...) })
-	deadline := time.Now().Add(2 * time.Second)
-	running := func() bool { return time.Now().Before(deadline) }
 	var (
 		wg                     sync.WaitGroup
 		puts, configs, reloads atomic.Int64
 		turn                   sync.RWMutex // see the config writers
 		parseOpt               = config.Options{RequiredIterations: testIter}
 	)
+	// The writers race for two seconds, and on until each kind has written
+	// once: an apply takes tens of milliseconds and a whole-config write
+	// waits for the eight queued before it, so on a loaded host two seconds
+	// can end before a config writer's first turn alone.
+	began := time.Now()
+	deadline, limit := began.Add(2*time.Second), began.Add(waitFor)
+	running := func() bool {
+		now := time.Now()
+		return now.Before(deadline) ||
+			now.Before(limit) && (puts.Load() == 0 || configs.Load() == 0 || reloads.Load() == 0)
+	}
 	for i := range 8 {
 		wg.Go(func() {
 			name := fmt.Sprintf("s%d", i)
@@ -1339,7 +1348,7 @@ func TestConcurrentWriters(t *testing.T) {
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(waitFor + 2*time.Second):
+	case <-time.After(time.Until(limit) + waitFor):
 		require.Fail(t, "deadlock")
 	}
 	assert.Positive(t, puts.Load())

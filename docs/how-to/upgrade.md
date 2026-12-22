@@ -12,10 +12,14 @@ This guide reads the release's notes, notes the state before, replaces the binar
 ## Before you begin
 
 - A server installed as [Run as a service](run-as-a-service.md) installs it, and a root shell on its host.
-- The builds of the new release: `bin/openstreamer` and, when streams have a ladder or a thumbnail, `dist/ostranscoder-<arch>`. [Install](../getting-started/install.md) builds them. Run the commands from the directory that holds `bin` and `dist`.
-- The builds of the release that runs now, kept somewhere else, as the way back.
+- The binaries of the new release, in one of two forms. [Install](../getting-started/install.md) gets either:
+  - a release archive, downloaded, checked and unpacked: the directory `open-streamer-<version>-linux-<arch>`;
+  - a build from source: `bin/openstreamer` and, when streams have a ladder or a thumbnail, `dist/ostranscoder-<arch>`.
+- The binaries of the release that runs now, its archive or its builds, kept somewhere else, as the way back.
 - A user of the API, `curl` and `jq`. A viewer is enough for the checks.
 - A moment when a restart is acceptable. The restart ends every viewer's and every publisher's session.
+
+Run the commands from the new release's archive directory, or from the one that holds its `bin` and `dist`.
 
 ## Steps
 
@@ -58,23 +62,40 @@ A running server starts a transcoder for a stream whenever it builds the stream.
 
 ### Replace the binaries
 
-Install the server's binary over the old one:
+Install the server's binary over the old one. From a release archive:
+
+```sh
+install -m 0755 openstreamer /usr/local/bin/openstreamer
+```
+
+From a build:
 
 ```sh
 install -m 0755 bin/openstreamer /usr/local/bin/openstreamer
 ```
 
-Replace the transcoder's bundle too, both its binary and its libraries, whenever you replace the server:
+Replace the transcoder's bundle too, both its binary and its libraries, whenever you replace the server.
+In an archive's directory `ostranscoder` is beside the server. In a build, enter the bundle's directory first:
 
 ```sh
 cd dist/ostranscoder-<arch>
+```
+
+Replace the bundle:
+
+```sh
 install -m 0755 ostranscoder /usr/local/lib/openstreamer/ostranscoder
-rm -r /usr/local/lib/openstreamer/lib
-cp -r lib /usr/local/lib/openstreamer/
+rm -rf /usr/local/lib/openstreamer/lib /usr/local/lib/openstreamer/LICENSE*
+cp -R lib LICENSE* /usr/local/lib/openstreamer/
+```
+
+In a build, go back to the first directory:
+
+```sh
 cd ../..
 ```
 
-The `rm` removes the old libraries, so that none is left beside the new ones.
+The `rm` removes the old libraries and licences, so that none is left beside the new ones.
 The link at `/usr/local/bin/ostranscoder` stays as it is.
 
 The console and this documentation are part of the server's binary, so they change with it.
@@ -158,7 +179,7 @@ Correct the stream in the file and reload it. Every reload tries a stopped strea
 The transcoder is from another release than the server. Replace the bundle as above, then restart the server.
 
 **You need to go back.**
-Stop the server, and install the old builds with the commands of this guide.
+Stop the server, and install the old binaries with the commands of this guide.
 Put the copy of the config back, then start the server:
 
 ```sh
