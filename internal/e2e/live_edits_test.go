@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -524,6 +526,98 @@ func editNames(t *testing.T, dir string) []string {
 		names = append(names, e.Name())
 	}
 	return names
+}
+
+// volumeRE is the mean level that ffmpeg's volumedetect prints.
+var volumeRE = regexp.MustCompile(`mean_volume: (-?[0-9.]+) dB`)
+
+// TestLiveEditGainAndMargins edits the audio's gain and the watermark's
+// margins of a running stream. One that plays an output hears the audio 12
+// dB quieter and sees the mark at its new place, while the child, the
+// generation and the epoch stay the same, and one that connected before the
+// edits is still served. The rendition that writes b_frames 0 has no
+// B-frames, the one that writes none has them, and the API shows both as
+// they were written.
+func TestLiveEditGainAndMargins(t *testing.T) {
+	t.Parallel()
+	bin := testpeer.OSTranscoder(t)
+	ffmpeg, ffprobe := testpeer.Require(t, "ffmpeg"), testpeer.Require(t, "ffprobe")
+	m, _ := serverWithTranscoder(t, bin, true, server.Options{})
+	res := srvAsset(t, m, http.MethodPut, "logo.png", magentaPNG())
+	require.Equal(t, http.StatusCreated, res.code, "the upload: %s", e2eShow(res.body))
+	cam := srvLadder(fxClip(t, ffmpeg), 240, 180)
+	cam.Transcode.Audio = nil
+	cam.Transcode.Renditions[0].BFrames = new(0)
+	cam.Transcode.Watermark = &spec.Watermark{Image: "logo.png", SizePct: markPct, Position: "br"}
+	m.createStream(t, cam)
+	first := m.running(t, "cam")
+
+	code, body := m.get(t, "/api/v1/streams/cam")
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, 1, strings.Count(string(body), `"b_frames":0`), "%s", e2eShow(body))
+	assert.Equal(t, 1, strings.Count(string(body), `"b_frames"`), "%s", e2eShow(body))
+
+	rung := &editRung{name: "cam_240", tap: m.tap(t, "cam_240"), ffmpeg: ffmpeg, seen: -1}
+	rung.until(t, serverWait, func(img image.Image) bool {
+		ok, _ := marked(img, picture.BottomRight)
+		return ok
+	}, "the mark is in its corner")
+	pid, spawns := editChild(t, m.status(t, "cam"))
+	url := m.live("cam_240") + "stream.ts"
+	assert.Zero(t, probeRendition(t, ffprobe, url).BFrames, "has_b_frames of b_frames 0")
+	assert.NotZero(t, probeRendition(t, ffprobe, m.live("cam_180")+"stream.ts").BFrames, "has_b_frames of no b_frames")
+
+	// volume is the mean level of 2 s of the output.
+	volume := func() float64 {
+		r := execFor(t, time.Minute, ffmpeg, "-hide_banner", "-nostdin", "-i", url, "-vn", "-t", "2", "-af", "volumedetect", "-f", "null", "-")
+		require.NoError(t, r.err, "%s", e2eShow(r.stderr))
+		sub := volumeRE.FindStringSubmatch(r.stderr)
+		require.NotNil(t, sub, "%s", e2eShow(r.stderr))
+		db, err := strconv.ParseFloat(sub[1], 64)
+		require.NoError(t, err)
+		return db
+	}
+	before := volume()
+	cam.Transcode.Audio = &spec.Audio{GainDB: -12}
+	putApplied(t, m, cam, "live")
+	var after float64
+	pollUntil(t, serverWait, func() bool {
+		after = volume()
+		return math.Abs(before-12-after) <= 0.5
+	}, "the output is 12 dB quieter than %.1f dB", before)
+	t.Logf("mean level: %.1f dB, then %.1f dB", before, after)
+
+	// 25 % of 320 and 50 % of 240 pixels from the bottom right corner.
+	cam.Transcode.Watermark.MarginXPct, cam.Transcode.Watermark.MarginYPct = new(25.0), new(50.0)
+	putApplied(t, m, cam, "live")
+	rung.until(t, serverWait, func(img image.Image) bool {
+		size := img.Bounds().Size()
+		side := size.X * markPct / 100
+		ok, _ := isMark(regionAt(img, size.X*3/4-side, size.Y/2-side, side))
+		old, _ := marked(img, picture.BottomRight)
+		return ok && !old
+	}, "the mark is at its margins")
+
+	st := m.status(t, "cam")
+	nowPID, nowSpawns := editChild(t, st)
+	assert.Equal(t, pid, nowPID, "the child is the same process")
+	assert.Equal(t, spawns, nowSpawns, "spawns")
+	assert.Equal(t, first.Generation, st.Generation, "the generation")
+	assert.Empty(t, st.LastError)
+	assert.Len(t, srvEpochs(rung.tap), 1, "epochs")
+	select {
+	case <-rung.tap.done:
+		assert.Fail(t, "a player of before the edits was cut off")
+	default:
+	}
+
+	// What does not fit is refused, and names its key.
+	cam.Transcode.Watermark.Position = "c"
+	body, err := json.Marshal(cam)
+	require.NoError(t, err)
+	res = m.do(t, http.MethodPut, "/api/v1/streams/cam", body, "Content-Type", "application/json")
+	assert.Equal(t, http.StatusUnprocessableEntity, res.code)
+	assert.Contains(t, string(res.body), "transcode.watermark.margin_x_pct: the centre takes no margin")
 }
 
 // TestLiveEditNoFallback is clause 3 of R-E10: cam has an NVENC rung with

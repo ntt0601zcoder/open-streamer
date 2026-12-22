@@ -83,6 +83,10 @@ const (
 	// "configure image:<len>" or "configure none", and "set …" in the same
 	// forms. A text line with a font ends in " font=<its length>".
 	EnvWatermarkLog = "OS_TRANSCODE_FAKE_WATERMARK_LOG"
+	// EnvGainLog names a file the child appends one line to per Configure and
+	// per SetAudioGain: "configure <tenths of a dB>", "configure none" without
+	// audio, and "set <tenths of a dB>".
+	EnvGainLog = "OS_TRANSCODE_FAKE_GAIN_LOG"
 	// EnvFrameLog names a file the child appends one line to per received
 	// frame, "<video|audio> <track> <pts> <epoch> <key|->", written as the
 	// frame arrives. A frame that is not video is logged as audio.
@@ -237,6 +241,7 @@ func Main() {
 		}
 	}
 	wmLog := openLog(os.Getenv(EnvWatermarkLog))
+	gainLog := openLog(os.Getenv(EnvGainLog))
 	frameLog := openLog(os.Getenv(EnvFrameLog))
 
 	lag, _ := strconv.Atoi(os.Getenv(EnvVideoLag))
@@ -273,6 +278,11 @@ func Main() {
 		case wire.Configure:
 			cfg = v
 			wmLog.line("configure " + describeWatermark(v.Watermark))
+			if v.Audio != nil {
+				gainLog.line("configure " + strconv.Itoa(v.Audio.GainTenths))
+			} else {
+				gainLog.line("configure none")
+			}
 			if misbehave && os.Getenv(EnvCloseThenExit) != "" {
 				markOnce()
 				_ = conn.Close()
@@ -288,6 +298,8 @@ func Main() {
 			}
 		case wire.SetWatermark:
 			wmLog.line("set " + describeWatermark(v.W))
+		case wire.SetAudioGain:
+			gainLog.line("set " + strconv.Itoa(v.Tenths))
 		case wire.Frame:
 			in.Add(1)
 			isVideo := v.F.Kind() == media.KindVideo
