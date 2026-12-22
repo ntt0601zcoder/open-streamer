@@ -329,9 +329,9 @@ func TestLiveSegmentsEdit(t *testing.T) {
 }
 
 // TestLiveSegmentsEditShorter edits 3 segments of 10 s to 3 of 1 s, while
-// ffmpeg plays the stream over HLS, in both its forms,
-// and over DASH: the playlists come down to 3 s of media from 30 s, and only
-// once every player has read of the shorter segments, so none loses media.
+// ffmpeg plays the stream over HLS, in both its forms, and over DASH: the
+// playlists come down to 3 s of media from 30 s, and only once every player
+// has read of the shorter segments, so none loses media.
 func TestLiveSegmentsEditShorter(t *testing.T) {
 	t.Parallel()
 	ffmpeg := testpeer.Require(t, "ffmpeg")

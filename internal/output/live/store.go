@@ -13,7 +13,8 @@ import (
 // DASH builders:
 //
 //   - Segments is the window, oldest first, at most Window entries, or more
-//     for a while after SetSegments has changed the target (store.hold). Seq increases by one between neighbours.
+//     for a while after SetSegments has changed the target (store.hold). Seq
+//     increases by one between neighbours.
 //   - A segment that left the window is never in Segments again, but its
 //     files stay served by URL for its duration plus the longest total
 //     duration of a window that held it, counted from its eviction on the
@@ -332,9 +333,10 @@ func (s *store) holds(seg SegmentInfo) bool {
 }
 
 // trim moves segments beyond window to past, but for those that hold keeps,
-// and takes hold's steps as the window moves. It then drops past segments whose grace has run out at now (the packager's clock)
-// or that boundPast drops, and drops epochs nothing in the window needs and
-// retained inits nothing in the window or past needs.
+// and takes hold's steps as the window moves. It then drops past segments
+// whose grace has run out at now (the packager's clock) or that boundPast
+// drops, and drops epochs nothing in the window needs and retained inits
+// nothing in the window or past needs.
 func (s *store) trim(window int, now time.Time) {
 	var left int64
 	for _, seg := range s.segs {
