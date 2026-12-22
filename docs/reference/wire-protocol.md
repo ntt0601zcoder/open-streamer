@@ -116,7 +116,7 @@ A rung:
 | 13 | `profile` | string | Only when set, at most 16 bytes. Empty: the codec's default profile. |
 | 14 | `level` | string | Only when set, at most 16 bytes. Empty: the encoder picks the level. |
 
-The wire checks only sizes and ranges: the child refuses a value it cannot encode with an `Error` of code 2.
+The wire checks only sizes and ranges: the child refuses a value it cannot encode with a fatal `Error` of code 0. Code 2 is kept for a field that the child does not implement.
 
 The audio:
 
