@@ -246,7 +246,10 @@ func TestFailoverRTMPtoSRT(t *testing.T) {
 // MediaMTX path mid-stream; MediaMTX closes our RTSP session and the
 // pipeline fails over to the RTMP listen backup, fed by our publisher, in
 // exactly one epoch change. A live packager on the same hub lists one
-// discontinuity and reads back clean.
+// discontinuity and reads back clean. Epoch 1's tracks may start as far
+// apart as a stream read from MediaMTX may (mtxRules), in the hub and in the
+// HLS made from it: the pull joins the relay at any point of its GOP. Epoch
+// 2, read by our own RTMP listener, keeps the default bound.
 func TestFailoverRTSPtoRTMP(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -288,7 +291,9 @@ func TestFailoverRTSPtoRTMP(t *testing.T) {
 	require.NoError(t, primary.cmd.Process.Kill())
 	r.waitActive(t, 1, 15*time.Second)
 	failover := time.Since(killed)
-	checkRTSP(t, r, 1, 2)
+	r.checkWith(t, []uint32{1, 2}, conform.FrameOptions{Skip: []string{conform.RuleStartOffset}})
+	bounds := map[uint32]int64{1: mtxRules(t, "h264_aac.ts").MaxStartOffset}
+	assert.Empty(t, startOffsets(r.col.frames, bounds))
 	<-done
 	require.NoError(t, *perr)
 	assert.Equal(t, uint64(1), r.stats.Switches)
@@ -317,7 +322,8 @@ func TestFailoverRTSPtoRTMP(t *testing.T) {
 	defer cancel()
 	c, err := conform.ReadHLS(ctx, base+"hls/index.m3u8", conform.ReadOptions{Once: true})
 	require.NoError(t, err)
-	assert.Empty(t, c.Violations)
+	assert.Empty(t, withoutRule(c.Violations, conform.RuleStartOffset))
+	assert.Empty(t, startOffsets(c.Frames, bounds))
 	assert.NotEmpty(t, c.Frames)
 	assert.Equal(t, []uint32{1, 2}, epochs(c.Frames))
 	t.Logf("failover %v after the kill; delivered %s; HLS read back %s; failures %v; took %v",

@@ -260,7 +260,7 @@ func testSRTSlowConsumer(t *testing.T) {
 		<-fed
 	})
 	waitAV(t, h)
-	capCh := readTS(o.url())
+	capCh := readTS(o.readURL())
 	rawCh := rawSRT(o.addr, tsOutApp+"/s")
 	require.Eventually(t, func() bool { return o.srv.Stats().Conns == 2 }, tsOutRead, 5*time.Millisecond, "two receivers")
 	close(ready)

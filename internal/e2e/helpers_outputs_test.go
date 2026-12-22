@@ -756,6 +756,18 @@ func (o *srtOut) url() string {
 	return "srt://" + o.addr + "?streamid=" + tsOutApp + "/s"
 }
 
+// srtReadLatency is the SRT latency of the receivers whose frames are
+// compared with the hub's one by one: SRT drops what is later than its
+// latency, and a loaded host stalls a receiver, or the server, for longer
+// than the default 120 ms. What such a scenario judges is what the server
+// sends, not how fast the host repairs it.
+const srtReadLatency = time.Second
+
+// readURL is url with srtReadLatency, for conform.ReadTS.
+func (o *srtOut) readURL() string {
+	return o.url() + "&latency=" + strconv.FormatInt(srtReadLatency.Milliseconds(), 10)
+}
+
 // readTS reads u with conform.ReadTS until the end of the stream, in the
 // background.
 func readTS(u string) <-chan capResult {
@@ -776,12 +788,13 @@ type rawResult struct {
 }
 
 // rawSRT reads the bytes an SRT receiver of streamID at addr gets until the
-// stream ends, in the background.
+// stream ends, in the background, with srtReadLatency.
 func rawSRT(addr, streamID string) <-chan rawResult {
 	ch := make(chan rawResult, 1)
 	go func() {
 		cfg := srt.DefaultConfig()
 		cfg.StreamId = streamID
+		cfg.Latency = srtReadLatency
 		cfg.ConnectionTimeout = tsOutRead
 		c, err := srt.Dial("srt", addr, cfg)
 		if err != nil {
