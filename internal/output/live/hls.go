@@ -110,10 +110,11 @@ func (p *Packager) targetDuration(key string, s Snapshot, extinfs []time.Duratio
 // independent reports whether every listed segment of the given epochs
 // starts on a key that begins a closed GOP: their video (at least one video
 // track) is H.264, or of any codec with Snapshot.EncodedKeys, and none of
-// those segments is Forced.
+// those segments is Forced or starts on an H.264 key that is no IDR
+// (OpenGOP).
 func independent(s Snapshot, epochs map[uint32]bool) bool {
 	for _, seg := range s.Segments[:s.Listed] {
-		if seg.Forced && epochs[seg.Epoch] {
+		if (seg.Forced || seg.OpenGOP) && epochs[seg.Epoch] {
 			return false
 		}
 	}

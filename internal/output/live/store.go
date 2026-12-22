@@ -99,6 +99,13 @@ type SegmentInfo struct {
 	// video frame need not be a keyframe, so no HLS playlist listing it
 	// claims EXT-X-INDEPENDENT-SEGMENTS. It is not a discontinuity.
 	Forced bool
+	// OpenGOP marks a segment an H.264 track of which starts on a picture
+	// that is no IDR, as every segment of an open-GOP source does: its
+	// keyframes are recovery points, and the pictures presented just before
+	// one need the GOP before it. No HLS playlist listing the segment claims
+	// EXT-X-INDEPENDENT-SEGMENTS. Never set with Options.EncodedKeys, nor for
+	// another codec, whose keys no playlist trusts without EncodedKeys.
+	OpenGOP bool
 	// TS is the muxed TS segment, served as hls/{Seq}.ts; nil when muxing
 	// failed, and then the segment has no HLS-TS entry. Always nil in ABR
 	// mode, which muxes VariantTS instead.
@@ -148,6 +155,7 @@ type CMAFPart struct {
 	// that part, any segment (inclusive of this one) was discontinuous or a
 	// part of the track failed to mux. A track's first part never has it.
 	Discontinuity bool
+	OpenGOP       bool        // SegmentInfo.OpenGOP, of this track
 	Timing        fmp4.Timing // in the track's timescale (fmp4.Timescale)
 	Data          []byte
 }
