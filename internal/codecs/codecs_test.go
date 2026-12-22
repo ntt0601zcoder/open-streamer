@@ -8,7 +8,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 )
 
-var wantX264Presets = []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"}
+var wantX264Presets = []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"}
 
 var wantNVENCPresets = []string{"p1", "p2", "p3", "p4", "p5", "p6", "p7"}
 

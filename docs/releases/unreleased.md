@@ -60,7 +60,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 - H.265 and AV1 renditions go out on every output that can carry them: HLS's fragmented MP4 form and DASH as `hvc1` and `av01`, the recordings, and RTMP over Enhanced RTMP, which now carries AV1 too. HLS's MPEG-TS form leaves the AV1 renditions out, and a ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused with a 422 that names the output. See [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs).
 - The playlists of every encoded rendition carry `EXT-X-INDEPENDENT-SEGMENTS`, those of H.265 and AV1 included, since the encoders start every segment with a picture that needs no other. Before, only H.264 had it.
-- A stream that copies an AV1 rendition of another stream makes its thumbnails from the AV1 pictures, with libdav1d.
+- A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
 
 ### Changed
 
@@ -71,10 +71,11 @@ The pull request that bumps the version renames this page after the release's ta
 
 ### Fixed
 
-- The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. The delay is now at most what the manifest lists. DVR's rolling DASH suggests the same delay, judged on its last six segments. Streams with 2 second segments keep their manifest.
+- The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. The delay is at most what the last six listed segments last together, but never under 6 seconds. DVR's rolling DASH suggests the same delay, judged on its last six segments. Streams with 2 second segments keep their manifest.
 - A stream goes back by itself to an input above the active one that is a looping file of a VOD mount, even one shorter than 10 seconds. Since v2.0.0 each loop of the file started the 10 seconds of the fail-back again, so such a stream stayed on its backup. While it waits, the file is now read at its own pace: it was read as fast as the disk served it, and its `input_stats` showed many times its bitrate. See [the fail-back](../concepts/streams-and-failover.md#the-fail-back).
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
+- Every release archive now carries the licences of Go and of the Go modules in its programs (`LICENSE-go/`), and those that the console ships (`LICENSE-console/`). The archives of v2.0.0 left them out.
 - An RTSP input whose server ended the session could lose the last media the server had sent. A receiver report or a keepalive sent in that instant failed and ended the session at once, with the error `broken pipe`. The input now reads to the end of what the server sent, and ends as it does at any other end of the session.
 
 ## Upgrade guide
@@ -82,12 +83,17 @@ The pull request that bumps the version renames this page after the release's ta
 Install the server and `ostranscoder` of the same release. Most installations have nothing more to do: a config file of v2.0.0 behaves as before, apart from the renditions that the second to the fourth points name.
 
 - The wire protocol of the transcoder is at version 4. A server of this release does not run the `ostranscoder` of v2.0.0, nor the other way round: each stream that encodes or makes thumbnails fails with a version error until both come from the same release.
-- The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know. Such a rendition was accepted before, and its transcoder failed at every start. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.
+- The server now checks the `preset` of an `x264` rendition when it reads the config, and refuses one that libx264 does not know, such as `p4`, which is one of `nvenc`. Such a rendition was accepted before, and its transcoder failed at every start. The preset is now a name in lower case: write `veryfast` for `VeryFast` or for the number `2`, which libx264 also takes. [`streams.transcode.renditions.preset`](../reference/config.md#streams.transcode.renditions.preset) lists the presets.
 - The server also refuses a rendition whose `b_frames` is not from -1 to 3, or whose `max_bitrate_kbps` is below 0, and names the key. The start accepted such a stream from the config file before, and left it stopped.
 - An `nvenc` rendition on a card that encodes fewer B-frames than the rendition asks for is now encoded with fewer, stays on the card, and counts in `transcoder.bframes_capped`. It fell back to libx264 before. Set `b_frames: -1` to ask for none.
+- An MPEG-TS or RTSP output leaves out a track that it cannot carry, and serves the others. The session failed before. Only an AV1 track that a stream copies from another one is left out.
 - A ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused, since none of them can carry it.
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
-- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign with the policy's secret keep working.
+- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names each one:
+  - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
+  - A `code` longer than 64 characters.
+  - An address range with bits set past its length, such as `192.0.2.7/24`. Write `192.0.2.0/24`.
+  - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
 - The server has one new dependency, `github.com/oschwald/maxminddb-golang/v2`, under the ISC licence. It ships no country database.
