@@ -3196,7 +3196,7 @@ Out of M6c:
 
 Hand-over to M7 (the M6c plan's "Hand-over: M7" has the details):
 
-- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`. *Done in the tree before v2.0.0 (with `scripts/docs-pages.sh`'s default, the pages and `CLAUDE.md`; README needed no change); `ci.yml` still names `rebuild` until the branch is deleted, and the environment's policy is still the user's stop point.*
+- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`. *Done in the tree before v2.0.0 (with `scripts/docs-pages.sh`'s default, the pages and `CLAUDE.md`; README needed no change); the branch `rebuild` and its environment policy are gone, and `ci.yml` names `main` alone since M7.*
 - **The Pages settings.** If Task 10 Step 4's settings (Pages from GitHub Actions, the policies for `rebuild` and the tags `v*`) and Step 5's push trigger are still open, they are preconditions of the first promotion that should publish docs.
 - **v1's files.** *Done: `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json` are absent from `main` since `e235fb8` ("chore: start v2 on a clean tree"), which PR #53 carried.*
 - **The first release.** `VERSION` is already `v2.0.0`, so its bump pull request only renames `docs/releases/unreleased.md` to `docs/releases/v2.0.0.md`. It merges into `main` after PR #53 and before M6r's first rehearsal (its Task 16 Step 5): F12 refuses that rehearsal, `release-gate` and the release without the page. Its promotion runs `promoted.yml`'s job `docs`, which publishes the first versioned docs and `latest/`. *The rename is made, dated 2026-12-14, in the pull request that also switches the default branch.*
@@ -3582,8 +3582,7 @@ Items accepted for later, not yet placed in a milestone:
   `TestShotsFromAudioOnlyChild`'s respawn row (M4c, `internal/transcode`)
   compares two paced runs, so it is a flake risk under load; it has not failed
   yet.
-- **Flakes seen around v2.0.0**, each failed now and then and passed when run
-  again:
+- **Flakes seen around v2.0.0**:
   - `TestKeyRefreshFFmpeg` (`internal/output/srtout`): being triaged (M7 Task 5).
   - `TestConcurrentWriters` (`internal/server`): being triaged (M7 Task 5).
   - `TestFailoverRTSPtoRTMP` (`internal/e2e`): being triaged (M7 Task 5).
@@ -4429,8 +4428,7 @@ Items accepted for later, not yet placed in a milestone:
   counts as a 503 and inflates that series.
 
 **Note for the user:** make the `transcoder-amd64`, `transcoder-arm64` and
-`transcode-e2e-arm64` CI jobs required checks on the `rebuild` and `main`
-branches. That is a repository setting, which no commit can change.
+`transcode-e2e-arm64` CI jobs required checks on the `main` branch. That is a repository setting, which no commit can change.
 
 #### M5b1 deferred minors
 
