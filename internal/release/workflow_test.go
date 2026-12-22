@@ -1113,13 +1113,10 @@ func stepNamed(jobs map[string]any, job, name string) map[string]any {
 	return nil
 }
 
-// TestCIStillRunsOnPullRequests: ci.yml's on.pull_request.branches holds main.
+// TestCIStillRunsOnPullRequests: ci.yml's on.pull_request.branches is exactly [main].
 func TestCIStillRunsOnPullRequests(t *testing.T) {
 	ci := loadWorkflow(t, "ci.yml")
-	branches, _ := asMap(asMap(ci.doc["on"])["pull_request"])["branches"].([]any)
-	if !slices.Contains(branches, any("main")) {
-		t.Errorf("ci.yml's pull_request branches %v do not hold main", branches)
-	}
+	equal(t, "ci.yml's pull_request branches", asMap(asMap(ci.doc["on"])["pull_request"])["branches"], []any{"main"})
 }
 
 // TestGate: release-gate.yml's on is exactly {pull_request: {branches: [release]}}; its one job is release-gate;

@@ -156,7 +156,7 @@ That job checks that each name is still a test before it runs them, so a renamed
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request into `main` or `rebuild`, with read access to the repository only.
+`.github/workflows/ci.yml` runs on every pull request into `main`, with read access to the repository only.
 The release run calls it too, on the merge commit it is about to tag, and skips `coverage` there, since the pull request into `main` passed it ([Make a release](release.md)).
 Each job uses Go at the version of `go.mod`.
 
