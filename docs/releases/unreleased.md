@@ -74,6 +74,8 @@ The pull request that bumps the version renames this page after the release's ta
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 - An RTSP input whose server ended the session could lose the last media the server had sent. A receiver report or a keepalive sent in that instant failed and ended the session at once, with the error `broken pipe`. The input now reads to the end of what the server sent, and ends as it does at any other end of the session.
+- An SRT listener, of `server.srt.listen` or of an SRT listen input, no longer shares its port with another SRT listener of the host. Both could bind one port before, and each caller reached only one of the two. The second one now fails with `address already in use`, as every other listener does.
+- An SRT session with a passphrase no longer takes a late answer to one change of its key as the answer to the next change. The next key was then never announced, and the receiver could not decrypt the stream. With a new key every 2^24 packets, the answer had to be late by almost a whole key's packets.
 
 ## Upgrade guide
 

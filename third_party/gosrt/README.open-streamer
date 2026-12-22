@@ -1,14 +1,15 @@
-This is github.com/datarhei/gosrt at upstream tag v0.13.0, vendored with one
-patch. The root go.mod uses it through
+This is github.com/datarhei/gosrt at upstream tag v0.13.0, vendored with three
+patches. The root go.mod uses it through
 replace github.com/datarhei/gosrt => ./third_party/gosrt.
 
-Patch
------
-The patch changes one function, srtConn.pop in connection.go; the lines are
-marked "open-streamer". v0.13.0 encrypts a data packet's buffered payload in
-place on its first send. On a retransmission it resends that ciphertext but
-stamps the header with the current key's even/odd flag. After a key refresh,
-a packet lost before the refresh and retransmitted after it is therefore
+The changed lines are marked "open-streamer".
+
+Patch 1: retransmissions across a key refresh
+---------------------------------------------
+In srtConn.pop, connection.go. v0.13.0 encrypts a data packet's buffered
+payload in place on its first send. On a retransmission it resends that
+ciphertext but stamps the header with the current key's even/odd flag. After a
+key refresh, a packet lost before the refresh and retransmitted after it is therefore
 decrypted by the receiver under the wrong key, or under a key that has since
 been regenerated, and arrives as 1316 bytes of noise. This happens with any
 receiver, gosrt or libsrt.
@@ -18,6 +19,33 @@ included, under the current key, which is also the key its header names.
 After the send it copies the buffered payload back to clear text from a
 stack array. open-streamer's regression test is
 TestSRTRetransmitAcrossKeyRefresh in internal/output/srtout.
+
+Patch 2: a late key response
+----------------------------
+In srtConn.handleKMResponse, connection.go. libsrt answers every copy of a key
+announcement, and v0.13.0 takes any answer that comes in the last
+KMPreAnnounce packets before an announcement, or after it, as the confirmation
+of the key to come. An answer to the previous announcement that comes that
+late therefore keeps the next key from being announced at all, and after the
+switch the receiver decrypts every packet with the wrong key. An answer that
+carries an error counted as a confirmation too.
+
+The patched function accepts an answer only when it carries no error and names
+the key that is to come next. open-streamer's regression test is
+TestSRTStaleKeyResponse in internal/output/srtout.
+
+Patch 3: a listener's address is its own
+----------------------------------------
+In ListenControl, net.go and net_windows.go. v0.13.0 binds a listener with
+SO_REUSEADDR. For UDP that lets two listeners hold one address, and the kernel
+gives the callers to one of them; on Linux it can even give a port in use to a
+listener that asks for any free one (port 0). A UDP address needs no such
+option to be bound again after a close.
+
+The patched function leaves the option out, so the second bind fails with
+"address already in use". open-streamer's regression tests are
+TestListenAddressInUse in internal/output/srtout and
+TestSRTListenerAddressInUse in internal/ingest.
 
 Left out of the copy
 --------------------
@@ -31,6 +59,6 @@ ticker goroutine reads it.
 
 Rule
 ----
-Return to upstream once a gosrt release fixes retransmission across a key
-refresh. To do that, drop the replace directive, require that release, run
-go mod tidy, and delete this directory.
+Return to upstream once a gosrt release has all three fixes: the regression
+tests named above say whether it does. To do that, drop the replace
+directive, require that release, run go mod tidy, and delete this directory.

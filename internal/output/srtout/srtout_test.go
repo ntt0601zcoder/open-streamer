@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -386,6 +387,28 @@ func raceLatency(d time.Duration) func(*srt.Config) {
 		return nil
 	}
 	return func(c *srt.Config) { c.Latency = d }
+}
+
+// An address another SRT listener holds is refused, by its own host and by a
+// wildcard one, as every other listener of the server refuses it. gosrt
+// binds with SO_REUSEADDR, which for UDP lets both bind: the kernel then
+// gives the callers to one of them, and even hands a port in use to a
+// listener that asked for any free one (127.0.0.1:0).
+func TestListenAddressInUse(t *testing.T) {
+	e := start(t, Options{})
+	_, port, err := net.SplitHostPort(e.addr)
+	require.NoError(t, err)
+	for _, addr := range []string{e.addr, "0.0.0.0:" + port, ":" + port} {
+		srv := New(nil, Options{})
+		err := srv.Listen(addr)
+		assert.ErrorIs(t, err, syscall.EADDRINUSE, addr)
+		assert.NoError(t, srv.Close())
+	}
+	// Once the holder is gone, the address is free at once.
+	require.NoError(t, e.srv.Close())
+	srv := New(nil, Options{})
+	require.NoError(t, srv.Listen(e.addr))
+	require.NoError(t, srv.Close())
 }
 
 // The stream reads back clean: every frame from the cached keyframe on,
@@ -2085,7 +2108,9 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 	assert.NotContains(t, log, "corrupt")
 	assert.NotContains(t, log, "decrypt")
 	assert.Greater(t, written.Load(), int64(2*4*1024*payloadSize), "more than 4096 packets sent to each")
-	waitStats(t, srv, func(s Stats) bool { return s.EndedHubClosed == 2 }, "both ended by the hub")
+	waitStats(t, srv, func(s Stats) bool { return s.Conns == 0 }, "both connections ended")
+	st := srv.Stats()
+	assert.Equal(t, uint64(2), st.EndedHubClosed, "both ended by the hub: %+v", st)
 }
 
 // A packet lost before a key refresh and retransmitted after it reads back
@@ -2146,6 +2171,60 @@ func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
 	c.Stats(&st)
 	assert.GreaterOrEqual(t, st.Accumulated.PktRecvRetrans, uint64(drops), "the run repaired by retransmission")
 	assert.Zero(t, st.Accumulated.PktRecvUndecrypt)
+}
+
+// A key response is taken as the confirmation of the key it names only.
+// libsrt answers every copy of an announcement, so a copy of the answer
+// that comes half a key period late, when the next key is about to be
+// announced, still names the key in use: taken for the next key's
+// confirmation, it stops that key from being announced at all, and from the
+// refresh on the receiver decrypts every packet with the wrong key. The
+// proxy sends such copies in every key period; the receiver still reads the
+// stream byte-exact.
+func TestSRTStaleKeyResponse(t *testing.T) {
+	frames := looped(t, "h264_aac.ts", 2)
+	gop, rest := splitAtKey(frames, 2)
+	h := hub.New(hub.Options{})
+	t.Cleanup(h.Close)
+	for _, f := range gop {
+		h.Write(f)
+	}
+	v := newViews()
+	v.set("locked", h, lockedPass)
+	var mu sync.Mutex
+	var sent []byte
+	const refresh = 128
+	_, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: refresh}, func(s *Server) {
+		s.wrap = func(w io.Writer) io.Writer {
+			return writerFunc(func(b []byte) (int, error) {
+				n, err := w.Write(b)
+				if err == nil {
+					mu.Lock()
+					sent = append(sent, b[:n]...)
+					mu.Unlock()
+				}
+				return n, err
+			})
+		}
+	})
+	p := newProxy(t, addr)
+	p.ReplayKeyResponse(refresh / 4)
+	c, err := dial(p.Addr(), "live/locked", withPass(lockedPass, func(c *srt.Config) { c.Latency = 2 * time.Second }))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	require.Eventually(t, func() bool { return len(h.Stats()) == 1 }, waitFor, time.Millisecond, "subscribed")
+	ch := receive(c, nil, nil)
+	<-feed(context.Background(), h, rest, 2)
+	h.Close()
+	got := waitCapture(t, ch)
+	require.Error(t, got.err, "the server closed the connection")
+	require.Positive(t, p.KeyResponseReplays(), "late key responses reached the server")
+	mu.Lock()
+	want := slices.Clone(sent)
+	mu.Unlock()
+	require.Greater(t, len(want), 3*refresh*payloadSize, "the stream crossed the refresh after a late response")
+	require.True(t, bytes.Equal(want, withoutNull(t, got.data)), "byte-exact: sent %d B, read %d B", len(want), len(got.data))
+	assert.Equal(t, countKind(frames, media.KindVideo), countKind(readBack(t, got.data), media.KindVideo))
 }
 
 // KMRefresh is 0 or at least 4: below, the announcement would come 0

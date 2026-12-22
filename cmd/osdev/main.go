@@ -923,9 +923,9 @@ func srtHostKey(host string) string {
 }
 
 // srtAddrsCollide reports whether two SRT listen addresses overlap: the
-// same port, and the same host or either host unspecified. gosrt sets
-// SO_REUSEADDR, so a wildcard and a specific address on one port both bind
-// and the kernel splits the traffic between them.
+// same port, and the same host or either host unspecified. The second one
+// bound would fail (address already in use); it is refused before anything
+// starts instead.
 func srtAddrsCollide(hostA, portA, hostB, portB string) bool {
 	pa, errA := strconv.Atoi(portA)
 	pb, errB := strconv.Atoi(portB)

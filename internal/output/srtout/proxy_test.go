@@ -19,7 +19,8 @@ import (
 // target-to-client direction (a FIFO that delays datagrams and drops those
 // that would wait longer than maxDelay), blackholing, and the dropping of
 // the target's SRT data packets: all of them, or a run that ends at a key
-// refresh.
+// refresh. It can also replay the client's last key response to the target
+// (ReplayKeyResponse).
 type proxy struct {
 	front *net.UDPConn // the client's side, on an ephemeral port
 	back  *net.UDPConn // connected to the target
@@ -36,8 +37,13 @@ type proxy struct {
 	kk        byte         // the key of the last original data packet (down only)
 	inKey     int          // original data packets under kk (down only)
 	switching bool         // the run is on (down only)
-	rate      atomic.Int64 // bytes per second; 0 means unlimited
-	maxDelay  atomic.Int64 // nanoseconds
+
+	rate     atomic.Int64 // bytes per second; 0 means unlimited
+	maxDelay atomic.Int64 // nanoseconds
+
+	replayKM atomic.Int64           // ReplayKeyResponse's preAnnounce; 0 when off
+	keyRsp   atomic.Pointer[[]byte] // the client's last key response
+	replays  atomic.Int64           // copies of it sent
 
 	queue chan timed // throttled datagrams, in departure order
 	done  chan struct{}
@@ -125,6 +131,33 @@ func (p *proxy) keyRun(b []byte) bool {
 	return p.switching
 }
 
+// ReplayKeyResponse sends the target copies of the client's last key
+// response while the next key's announcement is near: a target that replaces
+// its key every 4*preAnnounce packets announces the next one after 3 of
+// these 4 quarters, and the copies go out over the middle of the third. They
+// are what a receiver, or a link, half a key period behind would deliver
+// there.
+func (p *proxy) ReplayKeyResponse(preAnnounce int) { p.replayKM.Store(int64(preAnnounce)) }
+
+// KeyResponseReplays returns the copies ReplayKeyResponse has sent.
+func (p *proxy) KeyResponseReplays() int64 { return p.replays.Load() }
+
+// replayKeyResponse is called for each data packet from the target.
+func (p *proxy) replayKeyResponse() {
+	q, rsp := int(p.replayKM.Load()), p.keyRsp.Load()
+	if q == 0 || rsp == nil || p.inKey < 2*q+q/8 || p.inKey > 3*q-q/8 || p.inKey%4 != 0 {
+		return
+	}
+	p.replays.Add(1)
+	_, _ = p.back.Write(*rsp)
+}
+
+// isKeyResponse reports whether the datagram b is an SRT key response: a
+// user-defined control packet of subtype 4 (KMRSP).
+func isKeyResponse(b []byte) bool {
+	return len(b) > 16 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0 && b[3] == 4
+}
+
 // Throttle limits the target-to-client direction to rate bytes per second;
 // a datagram that would wait longer than maxDelay is dropped.
 func (p *proxy) Throttle(rate int64, maxDelay time.Duration) {
@@ -167,6 +200,10 @@ func (p *proxy) up() {
 		if p.drop() {
 			continue
 		}
+		if isKeyResponse(buf[:n]) {
+			rsp := append([]byte(nil), buf[:n]...)
+			p.keyRsp.Store(&rsp)
+		}
 		_, _ = p.back.Write(buf[:n])
 	}
 }
@@ -195,6 +232,7 @@ func (p *proxy) down() {
 			if p.keyRun(buf[:n]) {
 				continue
 			}
+			p.replayKeyResponse()
 		}
 		rate := p.rate.Load()
 		if rate <= 0 {
