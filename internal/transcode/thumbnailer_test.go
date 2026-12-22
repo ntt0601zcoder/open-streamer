@@ -111,11 +111,27 @@ func TestNewThumbnailer(t *testing.T) {
 	require.EqualError(t, err, "transcode: new thumbnailer: no transcoder binary")
 	_, err = NewThumbnailer(src, ThumbnailerOptions{Binary: "x", Thumbnail: picture.Thumbnail{Height: 3}})
 	require.EqualError(t, err, "transcode: new thumbnailer: thumbnail: height 3 must be even, 2..720")
+	_, err = NewThumbnailer(src, ThumbnailerOptions{Binary: "x", Deinterlace: "yadif"})
+	require.EqualError(t, err, "transcode: new thumbnailer: deinterlace is not auto, tff, bff or progressive")
 	th, err := NewThumbnailer(src, ThumbnailerOptions{Binary: "x"})
 	require.NoError(t, err)
 	_, _, ok := th.Shot()
 	assert.False(t, ok)
 	assert.Zero(t, th.Stats())
+}
+
+// The deinterlacer reaches the child in its Configure, beside the thumbnail
+// and nothing else.
+func TestThumbnailerConfigure(t *testing.T) {
+	th := picture.Thumbnail{IntervalSec: 5, Height: 180}
+	for mode, want := range map[string]picture.Deinterlace{
+		"": picture.DeinterlaceOff, "progressive": picture.DeinterlaceOff, "auto": picture.DeinterlaceAuto,
+		"tff": picture.DeinterlaceTFF, "bff": picture.DeinterlaceBFF,
+	} {
+		n, err := NewThumbnailer(hub.New(hub.Options{}), ThumbnailerOptions{Binary: "x", Thumbnail: th, Deinterlace: mode})
+		require.NoError(t, err, mode)
+		assert.Equal(t, wire.Configure{Thumbnail: &th, Deinterlace: want}, n.configure, mode)
+	}
 }
 
 // The child is sent the main video's due keyframes and nothing else,

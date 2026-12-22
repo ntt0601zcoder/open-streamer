@@ -33,6 +33,7 @@ The scheme of the URL picks how the server reads the source:
 | MPEG-TS on a multicast group | `udp://233.252.0.1:5000` |
 
 With the last two URLs the server listens, and the source sends to it.
+On a server with several networks, name the interface that carries the group: `udp://233.252.0.1:5000?iface=eth1`.
 
 ### Add the stream to the config file
 

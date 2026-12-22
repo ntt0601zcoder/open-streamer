@@ -48,7 +48,10 @@
 // connection is a session, which counts the bytes queued to gosrt and ends
 // with the connection, under the name of its end; a session the service
 // revokes (a kick, an expired token, a play_auth change) ends its
-// connection as revoked (Stats.EndedRevoked).
+// connection as revoked (Stats.EndedRevoked). The service's player limits
+// (Take) hold in place of the caps of Options, once the passphrase is
+// checked: a request over one is refused with srt.REJX_OVERLOAD, counted by
+// the service and in Stats.RejectedCaps.
 //
 // # Passphrases
 //
@@ -239,7 +242,8 @@ type Options struct {
 	Queue int
 	// MaxPerStream, MaxPerListener and MaxPerIP bound the connections per
 	// stream, on the listener and per remote IP (an IPv6 address by its
-	// /64); 0 means 256, 1024 and 64.
+	// /64); 0 means 256, 1024 and 64. With Sessions set they do not apply:
+	// the service's player limits (Take) do.
 	MaxPerStream, MaxPerListener, MaxPerIP int
 	// Secure, when set, replaces New's lookup: it returns the hub of the
 	// stream served as name and the passphrase its SRT callers must present
@@ -489,13 +493,20 @@ const (
 )
 
 // admission is an admitted request: the stream's hub and served name, the
-// passphrase it was admitted under ("" for none) and the play gate's
-// Grant.
+// passphrase it was admitted under ("" for none), the play gate's Grant and
+// the player's seat (nil without Options.Sessions).
 type admission struct {
 	h    *hub.Hub
 	name string
 	pass string
 	g    sessions.Grant
+	seat *sessions.Seat
+}
+
+// overCaps reports whether one more connection of name from key would pass
+// a cap of Options; s.mu is held.
+func (s *Server) overCaps(name, key string) bool {
+	return s.total >= s.opt.MaxPerListener || s.perStream[name] >= s.opt.MaxPerStream || s.perIP[key] >= s.opt.MaxPerIP
 }
 
 // answer accepts or refuses one connection request, or hands a publish
@@ -513,13 +524,24 @@ func (s *Server) answer(req srt.ConnRequest) {
 	}
 	name := a.name
 	key := peerKey(req.RemoteAddr())
+	// Taken outside s.mu, as the gate is asked: a refusal is published.
+	seat, err := s.opt.Sessions.Take(a.g)
+	if err != nil {
+		s.mu.Lock()
+		s.countRefusal(refuseCaps)
+		s.mu.Unlock()
+		req.Reject(srt.REJX_OVERLOAD)
+		return
+	}
+	a.seat = seat
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		seat.Free()
 		req.Reject(srt.REJ_RESOURCE)
 		return
 	}
-	if s.total >= s.opt.MaxPerListener || s.perStream[name] >= s.opt.MaxPerStream || s.perIP[key] >= s.opt.MaxPerIP {
+	if s.opt.Sessions == nil && s.overCaps(name, key) {
 		s.countRefusal(refuseCaps)
 		s.mu.Unlock()
 		req.Reject(srt.REJ_RESOURCE)
@@ -533,7 +555,7 @@ func (s *Server) answer(req srt.ConnRequest) {
 	s.mu.Unlock()
 	conn, err := req.Accept()
 	if err != nil {
-		s.finish(name, key, nil, tsstream.Stats{})
+		s.finish(a, key, nil, tsstream.Stats{})
 		return
 	}
 	var st srt.Statistics
@@ -544,7 +566,7 @@ func (s *Server) answer(req srt.ConnRequest) {
 		s.mu.Lock()
 		s.countRefusal(refuseMSS)
 		s.mu.Unlock()
-		s.finish(name, key, nil, tsstream.Stats{})
+		s.finish(a, key, nil, tsstream.Stats{})
 		return
 	}
 	go s.serve(conn, a, key, size)
@@ -879,7 +901,7 @@ func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
 	_ = conn.Close() // ends the reader
 	bg.Wait()
 	sess.CloseWith(why.metric())
-	s.finish(name, key, &why, st)
+	s.finish(a, key, &why, st)
 }
 
 // tsbpdDelay is a connection's TSBPD delay: the larger of both sides'
@@ -970,9 +992,11 @@ func classify(ctx context.Context, st tsstream.Stats, err error) end {
 	return endShutdown
 }
 
-// finish releases a connection's cap slots and counts its end; why is nil
-// for a connection that was never served.
-func (s *Server) finish(name, key string, why *end, st tsstream.Stats) {
+// finish releases the cap slots and the seat of a's connection and counts
+// its end; why is nil for a connection that was never served.
+func (s *Server) finish(a admission, key string, why *end, st tsstream.Stats) {
+	a.seat.Free()
+	name := a.name
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.conns.Done()

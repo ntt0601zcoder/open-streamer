@@ -160,7 +160,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/metrics | grep -E '^openstrea
 | `openstreamer_transcoder_exits_total` | It grows: transcoders exit, or fail to start. |
 | `openstreamer_transcoder_encoder_fallbacks_total` | It grows: a rendition fell back to the software encoder. |
 | `openstreamer_push_up` | 0: the push does not publish. `openstreamer_push_failures_total` counts its failed attempts. |
-| `openstreamer_play_refused_total` | It grows: the token check refuses play requests. Its `reason` says why. |
+| `openstreamer_play_refused_total` | It grows: the token check, a playback policy or a [player limit](limit-players.md) refuses play requests. Its `reason` says why. |
 | `openstreamer_publish_refused_total` | It grows: the server refuses publishers. Its `reason` says why. |
 | `openstreamer_api_auth_blocked_total` | It grows: logins wait after failures, and get 429. |
 | `openstreamer_tls_certificate_reloads_total` | The series with `result="error"` grows: the certificate files do not load. |
@@ -192,6 +192,8 @@ The [metrics reference](../reference/metrics.md) lists each metric with its labe
 | The stream is `stopped`, and says that the server's `rtmp`, `rtsp` or `srt` listener is off. | The stream has an output whose listener the server did not start. | Set the listener and restart, or turn the output off. |
 | The stream is `stopped`, and says that encoding needs the transcoder. | The server found no `ostranscoder` at start. | Install the transcoder, then restart. |
 | The stream is `stopped`, and says that a file is read through a VOD mount. | An input is a file path. | [Serve a VOD library](serve-a-vod-library.md) reads the file through a mount. |
+| The stream is `stopped`, and says `unknown query key`. | A `udp://` URL has an option the server does not know. Version 2.0.0 ignored it. | Remove the option. [Inputs](../reference/inputs.md#udp) lists the ones it takes. |
+| The picture of a `udp://` input breaks up under load. | The socket's receive buffer is too small for the bursts of the source. | Raise `net.core.rmem_max`, as [Inputs](../reference/inputs.md#the-receive-buffer) shows. |
 | The stream is in no status, and `load_errors` names it by its place in the file. | The server refused the entry at start. | Correct the entry, then reload. |
 | The stream stays `starting`. | No input opens: a wrong address, wrong credentials, or a source that is down. `last_error` has the reason, with the URL's secrets masked. | Correct the input, or the source. |
 | The stream is `no_input`. | The source stopped, and no other input works. | Bring the source back. [Fail over between inputs](fail-over-between-inputs.md) adds a backup. |
