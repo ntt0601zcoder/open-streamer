@@ -184,9 +184,11 @@ func scribble(t *testing.T, p any) {
 			v.SetInt(v.Int() + 1)
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 			v.SetUint(v.Uint() + 1)
+		case reflect.Float32, reflect.Float64:
+			v.SetFloat(v.Float() + 1)
 		case reflect.Bool:
 			v.SetBool(!v.Bool())
-		case reflect.Invalid, reflect.Uintptr, reflect.Float32, reflect.Float64, reflect.Complex64,
+		case reflect.Invalid, reflect.Uintptr, reflect.Complex64,
 			reflect.Complex128, reflect.Array, reflect.Chan, reflect.Func, reflect.Interface, reflect.UnsafePointer:
 			require.Failf(t, "scribble", "teach scribble the kind %s", v.Kind())
 		default:
