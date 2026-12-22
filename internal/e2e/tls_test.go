@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -130,13 +131,13 @@ func TestTLSFFmpeg(t *testing.T) {
 	pub := "rtmps://" + m.addrs.RTMPS + "/pub/" + tlsKey
 	m.createStream(t, allOutputsSpec("cam", pub+"?mode=listen"))
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 20, 0)
-	other := tlstest.NewCA(t).PEMFile(t, t.TempDir())
+	otherCA := tlstest.NewCA(t)
+	other := otherCA.PEMFile(t, t.TempDir())
 	failures := func() float64 {
 		return m.metric(t, "openstreamer_tls_handshake_failures_total", "listener", "rtmps")
 	}
 
 	// Another CA: ffmpeg refuses the server, and nothing is published.
-	before := failures()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-re", "-i", clip,
 		"-t", "2", "-c", "copy", "-f", "flv", "-tls_verify", "1", "-ca_file", other, pub).CombinedOutput()
@@ -146,7 +147,20 @@ func TestTLSFFmpeg(t *testing.T) {
 	st := m.status(t, "cam")
 	assert.NotEqual(t, "running", st.State, "nothing was published")
 	assert.Empty(t, st.Tracks, "nothing was published")
-	pollUntil(t, 5*time.Second, func() bool { return failures() > before }, "the refused handshake is counted")
+	// The server counts a client that refuses it during the handshake, as Go's
+	// does. ffmpeg with GnuTLS checks the certificate only once its handshake
+	// is done, and closes: whether the server sees that close before the end
+	// of the handshake, and counts it, is a race. So one of the two failures
+	// here may be ffmpeg's, and not both.
+	before := failures()
+	for range 2 {
+		c, err := tls.Dial("tcp", m.addrs.RTMPS, otherCA.Client())
+		if err == nil {
+			_ = c.Close()
+		}
+		require.ErrorContains(t, err, "certificate signed by unknown authority")
+	}
+	pollUntil(t, serverWait, func() bool { return failures() >= before+2 }, "the refused handshakes are counted")
 
 	// The CA: ffmpeg publishes.
 	p := tlsPublish(t, m, ffmpeg, "cam", "-re", "-i", clip, "-c", "copy", "-f", "flv",

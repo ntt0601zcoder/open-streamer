@@ -274,7 +274,9 @@ func sessFFArgs(m *harness, r sessRow, tok, ua string) []string {
 		in = []string{"-user_agent", ua}
 	case sessions.RTSP:
 		in = []string{"-rtsp_transport", r.transport}
-	case sessions.HTTPTS, sessions.RTMP, sessions.SRT:
+	case sessions.SRT:
+		return []string{"-i", srtPatient(r.url(m, "cam", tok))}
+	case sessions.HTTPTS, sessions.RTMP:
 	}
 	return append(in, "-i", r.url(m, "cam", tok))
 }
@@ -664,8 +666,8 @@ func (r *rtspConn) do(method, u string, hdr ...string) (rtspAnswer, error) {
 // and no SDP.
 func sessDescribe(t *testing.T, m *harness, u string) {
 	t.Helper()
-	// Closed at once: the listener holds at most 4 connections of one
-	// address that are not playing (pkg/rtsp's MaxPendingPerIP).
+	// Closed at once: a connection that does not play holds one of the few
+	// places its address has (pkg/rtsp's MaxPendingPerIP).
 	rc := dialRTSP(t, m.addrs.RTSP)
 	a, err := rc.do("DESCRIBE", u, "Accept", "application/sdp")
 	_ = rc.c.Close()
@@ -912,7 +914,8 @@ func TestSessionsGate(t *testing.T) {
 }
 
 // TestSessionsExpiry is R-SE1.5: cam has play_auth; ffmpeg plays every output
-// (RTSP over TCP) with one token whose exp is 6 to 7 s away. Every record
+// (RTSP over TCP) with one token whose exp is 6 to 7 s away, or more on a
+// machine too slow for that (sessBeforeExp). Every record
 // is still listed 0.5 s before exp and is gone by exp + 2 s;
 // openstreamer_sessions_revoked_total{reason=token_expired} moved by one
 // per output; each connection player exits within 5 s of exp (the
@@ -923,18 +926,30 @@ func TestSessionsExpiry(t *testing.T) {
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	m := sessServer(t, sessOpt{sessions: sessSecrets()})
 	sessReady(t, m, sessCam(t, "cam", true))
-	exp := time.Now().Truncate(time.Second).Add(7 * time.Second)
-	tok := sessSign(t, sessSecret, token.Play, "cam", exp, "")
 	before := map[sessions.Output]float64{}
-	for _, r := range sessEvery {
-		before[r.out] = sessRevoked(t, m, r.out, sessions.TokenExpired)
-	}
 	watch := sessWatch(t, m, "?stream=cam")
 	players := map[string]*peerProc{}
-	for _, r := range sessEvery {
-		players[r.name] = sessFFmpeg(t, ffmpeg, r.name, sessPeer, sessFFArgs(m, r, tok, sessUA(r, "ffmpeg"))...)
-	}
-	recs := sessWait(t, m, "?stream=cam", len(sessEvery), time.Until(exp.Add(-time.Second)))
+	var recs []sessions.Record
+	exp := sessBeforeExp(t, 7*time.Second, func(exp time.Time, tok string) bool {
+		for _, r := range sessEvery {
+			before[r.out] = sessRevoked(t, m, r.out, sessions.TokenExpired)
+		}
+		for _, r := range sessEvery {
+			players[r.name] = sessFFmpeg(t, ffmpeg, r.name, sessPeer+time.Until(exp), sessFFArgs(m, r, tok, sessUA(r, "ffmpeg"))...)
+		}
+		for time.Now().Before(exp.Add(-time.Second)) {
+			if recs = sessList(t, m, "?stream=cam"); len(recs) == len(sessEvery) {
+				return true
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		for _, r := range sessEvery {
+			t.Logf("%s, the token about to expire: %s", r.name, players[r.name].tail())
+			players[r.name].kill()
+		}
+		pollUntil(t, time.Until(exp)+serverWait, func() bool { return len(sessList(t, m, "?stream=cam")) == 0 }, "the late players' records go")
+		return false
+	})
 	byOut := map[sessions.Output]sessions.Record{}
 	for _, rec := range recs {
 		byOut[rec.Output] = rec
@@ -964,6 +979,26 @@ func TestSessionsExpiry(t *testing.T) {
 		p := players[r.name]
 		assert.True(t, p.exited(time.Until(exp.Add(sessExit))), "%s: ffmpeg exits within %v of exp: %s", r.name, sessExit, p.tail())
 	}
+}
+
+// sessBeforeExp starts players on a token whose exp is lead away, and
+// returns that exp once play says that all of them play well before it. When
+// they do not, it tries again with twice the lead, and then four times: how
+// long players take to start is the machine's affair, and a player refused
+// after exp says nothing of the server. play ends what it started when it
+// returns false, and fails the test itself for a refusal before exp.
+func sessBeforeExp(t *testing.T, lead time.Duration, play func(exp time.Time, tok string) bool) time.Time {
+	t.Helper()
+	for range 3 {
+		exp := time.Now().Truncate(time.Second).Add(lead)
+		if play(exp, sessSign(t, sessSecret, token.Play, "cam", exp, "")) {
+			return exp
+		}
+		t.Logf("not every player played in time before a token of %v expired", lead)
+		lead *= 2
+	}
+	require.FailNow(t, "the players never all played before their token expired")
+	return time.Time{}
 }
 
 // sessStall is a raw player of TestSessionsMassExpiry: it plays, reads for its
@@ -1055,8 +1090,8 @@ func stallRTMP(u string) (*sessStall, error) {
 // TestSessionsMassExpiry is Critical 1 of review round 1: 40 RTSP-over-TCP and
 // 40 RTMP raw players of the test's own, which stop reading after their
 // first second, play cam (play_auth) on one token whose exp is 7 to 8 s
-// away (their set-up takes a few seconds). Every one of their records is
-// gone by exp + 2 s. Meanwhile two HTTP-TS readers with a token of an hour
+// away (their set-up takes a few seconds), or more on a machine too slow for
+// that (sessBeforeExp). Every one of their records is gone by exp + 2 s. Meanwhile two HTTP-TS readers with a token of an hour
 // play on: the last_seen_at of one advances across exp, and a DELETE of
 // the other, sent just after exp, answers within 1 s.
 func TestSessionsMassExpiry(t *testing.T) {
@@ -1064,8 +1099,6 @@ func TestSessionsMassExpiry(t *testing.T) {
 	const n = 40
 	m := sessServer(t, sessOpt{sessions: sessSecrets()})
 	sessReady(t, m, sessCam(t, "cam", true))
-	exp := time.Now().Truncate(time.Second).Add(8 * time.Second)
-	tok := sessSign(t, sessSecret, token.Play, "cam", exp, "")
 	long := sessGood(t)
 	watched := sessOpen(t, m, sessHTTPTS, long, "")
 	watched.started(t)
@@ -1073,58 +1106,79 @@ func TestSessionsMassExpiry(t *testing.T) {
 	kicked.started(t)
 	httpts := sessWait(t, m, "?stream=cam&output=httpts", 2, serverWait)
 
-	// The raw players, at most 3 setting up at once: the listeners hold
-	// at most 4 connections of one address that are not playing yet.
-	var (
-		mu     sync.Mutex
-		stalls []*sessStall
-		errs   []error
-		wg     sync.WaitGroup
-	)
-	sem := make(chan struct{}, 3)
-	for i := range 2 * n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			var (
-				s   *sessStall
-				err error
-			)
-			if i%2 == 0 {
-				s, err = stallRTSP(m.addrs.RTSP, sessRTSP.url(m, "cam", tok))
-			} else {
-				s, err = stallRTMP(sessRTMP.url(m, "cam", tok))
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errs = append(errs, err)
-				return
-			}
-			stalls = append(stalls, s)
-		}()
-	}
-	wg.Wait()
-	t.Cleanup(func() {
+	// The raw players, at most 3 setting up at once: the RTMP listener holds
+	// at most 4 connections of one address that are not playing yet
+	// (rtmpsrv's MaxPrePublishPerIP).
+	var stalls []*sessStall
+	leave := func() {
 		for _, s := range stalls {
 			s.close()
 		}
+		stalls = nil
+	}
+	t.Cleanup(func() { leave() })
+	// The next step starts 1.5 s before exp.
+	const settle = 1500 * time.Millisecond
+	exp := sessBeforeExp(t, 8*time.Second, func(exp time.Time, tok string) bool {
+		var (
+			mu   sync.Mutex
+			errs []error // of the players refused before exp
+			late int     // the players refused after it
+			wg   sync.WaitGroup
+		)
+		sem := make(chan struct{}, 3)
+		for i := range 2 * n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				var (
+					s   *sessStall
+					err error
+				)
+				if i%2 == 0 {
+					s, err = stallRTSP(m.addrs.RTSP, sessRTSP.url(m, "cam", tok))
+				} else {
+					s, err = stallRTMP(sessRTMP.url(m, "cam", tok))
+				}
+				at := time.Now()
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case err == nil:
+					stalls = append(stalls, s)
+				case at.Before(exp):
+					errs = append(errs, err)
+				default:
+					late++
+				}
+			}()
+		}
+		wg.Wait()
+		require.Empty(t, errs, "no raw player is refused before exp")
+		t.Logf("the %d raw players play %v before exp, %d too late", 2*n, time.Until(exp).Round(time.Millisecond), late)
+		// A player's record is opened by its play handler, which the server
+		// starts once the PLAY (or the play command) is answered: the last
+		// players' records may be a moment behind their answers.
+		raw := func() (rtsp, rtmp int) {
+			recs := sessList(t, m, "?stream=cam")
+			return len(sessOf(recs, sessions.RTSP, "")), len(sessOf(recs, sessions.RTMP, ""))
+		}
+		for late == 0 && time.Now().Before(exp.Add(-settle)) {
+			if rtsp, rtmp := raw(); rtsp == n && rtmp == n {
+				return true
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		leave()
+		pollUntil(t, max(time.Until(exp), 0)+serverWait, func() bool { rtsp, rtmp := raw(); return rtsp+rtmp == 0 }, "the late players' records go")
+		return false
 	})
-	require.Empty(t, errs, "every raw player plays")
-	t.Logf("the %d raw players play %v before exp", 2*n, time.Until(exp).Round(time.Millisecond))
-	// A player's record is opened by its play handler, which the server
-	// starts once the PLAY (or the play command) is answered: the last
-	// players' records may be a moment behind their answers. The wait
-	// ends where the next step starts, 1.5 s before exp.
-	listed := exp.Add(-1500 * time.Millisecond)
-	sessWait(t, m, "?stream=cam&output=rtsp", n, time.Until(listed))
-	sessWait(t, m, "?stream=cam&output=rtmp", n, time.Until(listed))
 
 	// Across exp: watched's last_seen_at, sampled from 1.5 s before exp
 	// to exp + 2 s, and the DELETE of kicked just after exp.
-	sleepUntil(listed)
+	sleepUntil(exp.Add(-settle))
 	var seen []time.Time
 	deleted := false
 	for time.Now().Before(exp.Add(sessLeave)) {
@@ -1571,8 +1625,10 @@ func TestSessionsTokenRole(t *testing.T) {
 	mint := m.as(sessMinter, minterPW)
 	before := time.Now()
 	tok, exp := sessMinted(t, mint, "")
-	assert.False(t, exp.After(before.Add(60*time.Second+time.Second)), "the default mint expires within 60 s: %v", exp.Sub(before))
-	assert.True(t, exp.After(before), "it expires in the future")
+	// Judged from both sides of the mint, which takes its time on a loaded
+	// machine; an expiry is a whole second.
+	assert.False(t, exp.After(time.Now().Add(60*time.Second+time.Second)), "the default mint expires within 60 s: %v", exp.Sub(before))
+	assert.False(t, exp.Before(before.Add(59*time.Second)), "the default mint is as long as the maximum: %v", exp.Sub(before))
 	for _, r := range []sessRow{sessHLS, sessRTMP} {
 		c := sessOpen(t, m, r, tok, sessUA(r, "minter"))
 		c.started(t)

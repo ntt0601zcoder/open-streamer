@@ -337,7 +337,9 @@ func TestLiveSegmentsEditShorter(t *testing.T) {
 	ffmpeg := testpeer.Require(t, "ffmpeg")
 	m := dvrStart(t, dvrOpt{})
 	long, short := spec.Live{SegmentSec: 10, WindowSegments: 3}, spec.Live{SegmentSec: 1, WindowSegments: 3}
-	sp := segStream("cam", clipInput(t, ffmpeg, "h264_aac.ts"), long)
+	// 180 s, not clipInput's 120: at its end a clip starts again, a new epoch,
+	// and the players below read for almost two minutes.
+	sp := segStream("cam", scratchURL(t, loopClip(t, ffmpeg, "h264_aac.ts", 30, 0)), long)
 	hookCreate(t, m.harness, sp)
 	segFull(t, m.harness, "cam", long)
 	watch := watchPlaylist(m.live("cam") + "cmaf/v0.m3u8")
