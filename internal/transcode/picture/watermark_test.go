@@ -155,7 +155,7 @@ func TestPositionExpr(t *testing.T) {
 		Center:      {"(W-w)/2", "(H-h)/2"},
 	}
 	for p, w := range want {
-		x, y := PositionExpr(p, "W", "H", "w", "h", 9, 4, 2)
+		x, y := PositionExpr(p, "W", "H", "w", "h", 9, 4, 2, image.Rectangle{})
 		if x != w[0] || y != w[1] {
 			t.Errorf("position %d = %q,%q want %q,%q", p, x, y, w[0], w[1])
 		}
@@ -164,11 +164,32 @@ func TestPositionExpr(t *testing.T) {
 
 // A margin smaller than the overlay's edge leaves room for the edge.
 func TestPositionExprEdge(t *testing.T) {
-	if x, y := PositionExpr(BottomRight, "W", "H", "w", "h", 0, 3, 3); x != "max(3,W-w-3)" || y != "max(3,H-h-3)" {
+	if x, y := PositionExpr(BottomRight, "W", "H", "w", "h", 0, 3, 3, image.Rectangle{}); x != "max(3,W-w-3)" || y != "max(3,H-h-3)" {
 		t.Errorf("%q, %q", x, y)
 	}
-	if x, y := PositionExpr(TopLeft, "W", "H", "w", "h", 0, 3, 0); x != "max(0,min(0,W-w-0))" || y != "max(0,min(3,H-h-0))" {
+	if x, y := PositionExpr(TopLeft, "W", "H", "w", "h", 0, 3, 0, image.Rectangle{}); x != "max(0,min(0,W-w-0))" || y != "max(0,min(3,H-h-0))" {
 		t.Errorf("%q, %q", x, y)
+	}
+}
+
+// Within a part of the picture the overlay is placed from the part's corners
+// and kept inside its sides.
+func TestPositionExprPart(t *testing.T) {
+	part := image.Rect(140, 20, 500, 340)
+	want := map[Position][2]string{
+		TopLeft:     {"max(142,min(149,498-w))", "max(22,min(24,338-h))"},
+		TopRight:    {"max(142,491-w)", "max(22,min(24,338-h))"},
+		BottomLeft:  {"max(142,min(149,498-w))", "max(22,336-h)"},
+		BottomRight: {"max(142,491-w)", "max(22,336-h)"},
+		Center:      {"max(142,(640-w)/2)", "max(22,(360-h)/2)"},
+	}
+	for p, w := range want {
+		if x, y := PositionExpr(p, "W", "H", "w", "h", 9, 4, 2, part); x != w[0] || y != w[1] {
+			t.Errorf("position %d = %q,%q want %q,%q", p, x, y, w[0], w[1])
+		}
+	}
+	if x, _ := PositionExpr(BottomRight, "W", "H", "w", "h", 0, 3, 3, part); x != "max(143,497-w)" {
+		t.Errorf("edge: %q", x)
 	}
 }
 

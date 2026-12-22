@@ -32,15 +32,16 @@ func (s Stream) SameMetadata(o Stream) bool {
 // Labels returns the title and the tags as a response shows them (Redacted);
 // the tags are a copy.
 func (s Stream) Labels() (title string, tags []string) {
-	return redact.Value(s.Title, false), shownTexts(s.Tags)
+	return redact.Text(s.Title), shownTexts(s.Tags)
 }
 
 // shownTexts is a copy of the texts, each as a response shows it: one that
-// holds a URL has the URL's secrets hidden, as config.Mask hides them.
+// holds a URL has the URL's secrets hidden, and one the server cannot read
+// hidden whole, as config.Mask hides them (redact.Text).
 func shownTexts(texts []string) []string {
 	out := slices.Clone(texts)
 	for i, v := range out {
-		out[i] = redact.Value(v, false)
+		out[i] = redact.Text(v)
 	}
 	return out
 }
@@ -52,7 +53,9 @@ func shownTexts(texts []string) []string {
 // that stored one, masks shown alike counted by KeepSecrets' rule: one
 // distinct stored text stands for each of them, and several for as many
 // masks, in order. bad holds the indexes, ascending, of the masks left,
-// such as the one of two tags shown alike when the other was taken out.
+// such as the one of two tags shown alike when the other was taken out. A
+// text is a mask when it holds the mask's five letters anywhere: a URL that
+// cannot be read leaves no more than those.
 // Unlike in a URL, a mask is only text where the stored texts hide nothing:
 // it is taken as sent. So is everything when either list is longer than
 // MaxTags, which Validate refuses.
@@ -67,7 +70,7 @@ func KeepTexts(sent, stored []string) (out []string, bad []int) {
 	}
 	masks := make(map[string][]int) // the indexes of sent's masks, by text
 	for i, v := range sent {
-		if isMask(v) && !slices.Contains(stored, v) {
+		if strings.Contains(v, redact.Mask) && !slices.Contains(stored, v) {
 			masks[v] = append(masks[v], i)
 		}
 	}

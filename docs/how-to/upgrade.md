@@ -172,8 +172,11 @@ The new version refuses the config file. It writes one line that starts with `op
 Read it with `journalctl -u openstreamer -o cat -n 20`, and make the change that the upgrade guide describes.
 
 **A stream is `stopped`, and `load_errors` names it.**
-The new version refuses that stream's part of the config, and starts the others. The entry gives the reason.
+The new version accepts that stream's part of the config and cannot run it, and starts the others. The entry gives the reason.
 Correct the stream in the file and reload it. Every reload tries a stopped stream again.
+
+**A stream is gone from the status, and `load_errors` names its place, such as `streams[3]`.**
+The new version refuses that stream's part of the config, and skipped it. Until you correct the entry in the file and reload, every other reload and every edit through the API answers `422 invalid_config`.
 
 **A stream with a ladder does not run, and its `last_error` says that the child speaks another wire version.**
 The transcoder is from another release than the server. Replace the bundle as above, then restart the server.

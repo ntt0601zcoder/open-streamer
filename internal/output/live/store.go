@@ -274,7 +274,7 @@ type retainedInit struct {
 // add sets the segment's GapMap from the known tracks, appends it and the
 // current state of its epoch, records the epoch tracks of its parts as
 // known, then trims the window at now (trim).
-func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
+func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, least int64, now time.Time) {
 	seg.GapMap = nil
 	for _, kt := range s.known {
 		if slices.ContainsFunc(seg.Parts, func(p CMAFPart) bool { return p.Track == kt.Track }) {
@@ -310,27 +310,27 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	}
 
 	s.longest = append(s.longest, 0)
-	s.trim(window, now)
+	s.trim(window, least, now)
 }
 
-// hold keeps segments beyond the window's length after a change of the target,
-// next being the first segment opened after it and target the largest target
-// duration, in ticks, the playlists have or will have. A playlist must not
-// lose a segment while what stays lasts less than three target durations (RFC
-// 8216 §6.2.2), and a player waits about one of them between two reads: a
-// window of short segments could move past some it would never learn of. So a
-// segment stays until three target durations of media follow it (trim). That
-// holds first until the segments of before the change have left, while the
-// playlists still have the target duration of before; and then for the
-// segments listed by that time, so that every player has read the new target
-// duration before the window comes down to its length. A change made during
-// that starts it over, with the largest of the target durations. Without a
-// segment there is no playlist to keep.
-func (s *store) hold(next uint64, target int64) {
+// hold keeps segments beyond the window's length after a change of the
+// target, next being the first segment opened after it and least three of
+// the largest target duration, in ticks, the playlists have or will have
+// (Packager.least). A player waits about one target duration, the one it
+// read last, between two reads: a window of short segments could move past
+// some it would never learn of. So a segment stays until three of the larger
+// target durations of media follow it (trim), and not only of the one in
+// force. That holds first until the segments of before the change have left,
+// while the playlists still have the target duration of before; and then for
+// the segments listed by that time, so that every player has read the new
+// target duration before the window comes down to its length. A change made
+// during that starts it over, with the largest of the target durations.
+// Without a segment there is no playlist to keep.
+func (s *store) hold(next uint64, least int64) {
 	if len(s.segs) == 0 {
 		return
 	}
-	s.keep = max(s.keep, 3*target)
+	s.keep = max(s.keep, least)
 	s.holdAll, s.holdSeq = true, next
 }
 
@@ -340,21 +340,31 @@ func (s *store) holds(seg SegmentInfo) bool {
 	return s.keep > 0 && (s.holdAll || seg.Seq < s.holdSeq)
 }
 
-// trim moves segments beyond window to past, but for those that hold keeps,
-// and takes hold's steps as the window moves. It then drops past segments
+// trim moves segments beyond window to past, but for one that less than least
+// ticks of media follow, always, and for those that hold keeps, and takes
+// hold's steps as the window moves. least is three target durations
+// (Packager.least): a playlist must not lose a segment while what stays lasts
+// less (RFC 8216 §6.2.2), so a window of 3 lists a fourth segment when the
+// target duration is a segment's length rounded up. The media is measured by
+// the segments' Duration, the anchor track's; an audio track's own parts add
+// up to it within a frame. It then drops past segments
 // whose grace has run out at now (the packager's clock) or that boundPast
 // drops, and drops epochs nothing in the window needs and retained inits
 // nothing in the window or past needs.
-func (s *store) trim(window int, now time.Time) {
+func (s *store) trim(window int, least int64, now time.Time) {
 	var left int64
 	for _, seg := range s.segs {
 		left += seg.Duration
-		if s.keep > 0 { // a segment longer than the target raises the target duration
-			s.keep = max(s.keep, 3*media.ClockRate*int64(roundSec(media.ToDuration(seg.Duration))))
-		}
+	}
+	if s.keep > 0 { // a segment longer than the target raises the target duration
+		s.keep = max(s.keep, least)
 	}
 	n := 0
-	for len(s.segs)-n > window && (!s.holds(s.segs[n]) || left-s.segs[n].Duration >= s.keep) {
+	for len(s.segs)-n > window {
+		after := left - s.segs[n].Duration
+		if after < least || s.holds(s.segs[n]) && after < s.keep {
+			break
+		}
 		left -= s.segs[n].Duration
 		n++
 	}

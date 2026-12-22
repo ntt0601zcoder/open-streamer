@@ -39,12 +39,12 @@ func TestStoreRetention(t *testing.T) {
 	now := t0
 	// Window 2, 2 s segments: Seq 0 (epoch 1) is held by windows {0} and
 	// {0, 1}, so its longest is 4 s; it leaves at the third add.
-	s.add(retentionSeg(0, 1, false), retentionEpoch(1), 2, now)
+	s.add(retentionSeg(0, 1, false), retentionEpoch(1), 2, 0, now)
 	now = now.Add(2 * time.Second)
-	s.add(retentionSeg(1, 2, true), retentionEpoch(2), 2, now)
+	s.add(retentionSeg(1, 2, true), retentionEpoch(2), 2, 0, now)
 	now = now.Add(2 * time.Second)
 	evictedAt := now
-	s.add(retentionSeg(2, 2, false), retentionEpoch(2), 2, now)
+	s.add(retentionSeg(2, 2, false), retentionEpoch(2), 2, 0, now)
 
 	served := func(seq uint64, epoch uint32) bool {
 		return s.segmentTS(seq) != nil && s.variantTS(0, seq) != nil && s.part(0, seq) != nil && s.init(0, epoch) != nil
@@ -62,7 +62,7 @@ func TestStoreRetention(t *testing.T) {
 
 	until := evictedAt.Add(2*time.Second + 4*time.Second)
 	// Seq 1 (discontinuous) leaves just before Seq 0's grace ends.
-	s.add(retentionSeg(3, 2, false), retentionEpoch(2), 2, until.Add(-time.Nanosecond))
+	s.add(retentionSeg(3, 2, false), retentionEpoch(2), 2, 0, until.Add(-time.Nanosecond))
 	assert.True(t, served(0, 1), "served just before until")
 	assert.True(t, served(1, 2))
 	snap = s.snapshot()
@@ -70,7 +70,7 @@ func TestStoreRetention(t *testing.T) {
 	assert.EqualValues(t, 1, snap.EvictedDiscontinuities, "counted once, at eviction")
 	assert.EqualValues(t, 1, snap.EvictedTSDiscontinuities)
 
-	s.add(retentionSeg(4, 2, false), retentionEpoch(2), 2, until)
+	s.add(retentionSeg(4, 2, false), retentionEpoch(2), 2, 0, until)
 	assert.Nil(t, s.segmentTS(0), "gone at until")
 	assert.Nil(t, s.variantTS(0, 0))
 	assert.Nil(t, s.part(0, 0))
@@ -93,13 +93,13 @@ func TestStoreRetentionLongest(t *testing.T) {
 		return g
 	}
 	// Window 2: {0 (2 s), 1 (8 s)} is 10 s; Seq 0 leaves at the next add.
-	s.add(long(0, 180000), retentionEpoch(1), 2, t0)
-	s.add(long(1, 720000), retentionEpoch(1), 2, t0)
-	s.add(long(2, 180000), retentionEpoch(1), 2, t0)
+	s.add(long(0, 180000), retentionEpoch(1), 2, 0, t0)
+	s.add(long(1, 720000), retentionEpoch(1), 2, 0, t0)
+	s.add(long(2, 180000), retentionEpoch(1), 2, 0, t0)
 	require.Len(t, s.past, 1)
 	assert.Equal(t, t0.Add(2*time.Second+10*time.Second), s.past[0].until)
 	// Seq 1 was held by {0, 1} (10 s) and {1, 2} (10 s).
-	s.add(long(3, 180000), retentionEpoch(1), 2, t0)
+	s.add(long(3, 180000), retentionEpoch(1), 2, 0, t0)
 	require.Len(t, s.past, 2)
 	assert.Equal(t, t0.Add(8*time.Second+10*time.Second), s.past[1].until)
 }
@@ -169,7 +169,7 @@ func TestStoreRetentionFast(t *testing.T) {
 		if seq%10 == 5 {
 			seg.Parts = nil // a gap: its GapMap references track 0's latest init
 		}
-		s.add(seg, retentionEpoch(epoch), window, now)
+		s.add(seg, retentionEpoch(epoch), window, 0, now)
 		now = now.Add(2 * time.Second / 300) // 300 times real time
 		maxPast = max(maxPast, len(s.past))
 

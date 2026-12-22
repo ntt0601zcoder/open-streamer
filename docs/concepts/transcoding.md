@@ -18,6 +18,7 @@ So a ladder of four renditions costs one decode and four encodes, not four of ea
 
 A watermark is drawn once, on the decoded picture, before the ladder.
 Every encoded rendition carries it, scaled with the picture.
+When a rendition crops the picture, the watermark is placed inside the part that all the renditions keep.
 
 The audio is encoded once, to AAC, and every rendition carries the same audio.
 With `copy: true` in the `audio` block, the source's audio passes through instead.

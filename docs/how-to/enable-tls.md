@@ -87,7 +87,7 @@ SRT has no TLS listener. [Protect SRT with a passphrase](protect-srt-with-a-pass
 
 ### Restart the server
 
-Every key of `server` takes effect only at the next start:
+The server reads the paths of `server.tls`, and every `server.api` key, only when it starts. A `tls_listen` needs the certificate the server started with, so the first one always waits for a restart:
 
 ```sh
 systemctl restart openstreamer

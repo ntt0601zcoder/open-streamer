@@ -278,7 +278,7 @@ func NewWith(c Config) (*Pipeline, error) {
 		p.audio = &a
 	}
 	if len(specs) > 0 {
-		wm := newWatermarker(c.Now)
+		wm := newWatermarker(c.Now, specs)
 		if err := wm.set(c.Watermark); err != nil {
 			wm.close() // set may have made the private directory
 			return nil, fmt.Errorf("transcode: new pipeline: %w", err)

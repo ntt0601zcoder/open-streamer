@@ -223,13 +223,16 @@ type Server struct {
 	// closed once its stop took the media listeners: no apply changes them
 	// from then on.
 	serving, closed bool
-	applied         []byte // the text in force
-	loadedAt        time.Time
-	loadErrs        []string // scrubbed: the entries the start skipped, and the streams that cannot run
-	skipped         bool     // the text in force holds entries the start skipped: it does not parse strictly
-	lastReloadAt    *time.Time
-	lastReloadErr   string
-	restart         []string
+	// draining are the media HTTP listeners that an apply closed, while
+	// their last clients finish (endUnit); joined under cfg until closed.
+	draining      sync.WaitGroup
+	applied       []byte // the text in force
+	loadedAt      time.Time
+	loadErrs      []string // scrubbed: the entries the start skipped, and the streams that cannot run
+	skipped       bool     // the text in force holds entries the start skipped: it does not parse strictly
+	lastReloadAt  *time.Time
+	lastReloadErr string
+	restart       []string
 	// geoPath is the sessions.geoip_db that geo was read from; "" with no
 	// DB in force.
 	geoPath string
@@ -839,8 +842,9 @@ func (s *Server) closeListeners() {
 // stopUnits takes the media listeners from every later apply (closed) and
 // stops the ones in force: the RTMP registrations, the RTSP server and the
 // SRT server, each of which waits for its sessions, the media HTTP servers
-// last. It runs outside cfg and outside the manager's edit lock: an RTMP
-// unit's stop waits for the Resolves in flight.
+// last, with those that left and still let a client finish (draining). It
+// runs outside cfg and outside the manager's edit lock: an RTMP unit's stop
+// waits for the Resolves in flight.
 func (s *Server) stopUnits() {
 	s.cfg.Lock()
 	s.closed = true
@@ -851,6 +855,7 @@ func (s *Server) stopUnits() {
 			u.stop()
 		}
 	}
+	s.draining.Wait() // nothing joins it any more: closed is set
 }
 
 // Addrs returns the listeners' addresses as bound: those of the media

@@ -38,7 +38,7 @@ make docs-offline # osdocs build in golang:<go.mod's Go>-bookworm with --network
 
 ## The server (M5a, M5b1, M5c1, M5c2a, M5c2b, M5d, M6.1, M6.3, M6.4, M6.5, M6b)
 
-`cmd/openstreamer` is the server binary; `cmd/osdev` stays the development harness. `openstreamer -config FILE` runs it, `openstreamer hash-password` reads a password from stdin and prints its hash, `openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish]` signs a token with the file's `sessions.token_secret` (any name, either action; it reads the file with `config.ReadFile` and changes nothing on disk), `openstreamer -version` prints the version.
+`cmd/openstreamer` is the server binary; `cmd/osdev` stays the development harness. `openstreamer -config FILE` runs it, `openstreamer hash-password` reads a password from stdin and prints its hash, `openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish] [-policy CODE]` signs a token with the file's `sessions.token_secret` or, with `-policy`, a play token with that policy's `token_secret` (any name, either action; it reads the file with `config.ReadFile` and changes nothing on disk), `openstreamer -version` prints the version.
 
 All configuration is **one YAML file** (`internal/config`; documented example: `cmd/openstreamer/openstreamer.example.yaml`), at most 4 MiB, mode 0600 on Unix, decoded strictly (anchors, aliases and merge keys are refused, and every number must be a plain decimal integer, but for the fractions of `gain_db` and the watermark's margins, `fractionKeys`):
 

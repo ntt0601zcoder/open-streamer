@@ -282,15 +282,24 @@ func DecodeImage(b []byte) (*image.NRGBA, error) {
 // included, stops at the opposite side of the picture. One larger than the
 // picture starts at its left or top side, and what is beyond the other is
 // not drawn. The expressions hold commas, which a filter graph takes quoted.
-func PositionExpr(p Position, bigW, bigH, w, h string, mx, my, edge int) (x, y string) {
-	near := func(big, small string, m int) string {
-		return fmt.Sprintf("max(%d,min(%d,%s-%s-%d))", edge, m, big, small, edge)
+//
+// in, when not empty, is a part of the picture that takes the picture's
+// place in all of that: the overlay is placed from its corners, and stays in
+// it when it fits (Geometry.Kept).
+func PositionExpr(p Position, bigW, bigH, w, h string, mx, my, edge int, in image.Rectangle) (x, y string) {
+	axis := func(big, small string, m, from, to int) (near, far, mid string) {
+		if from == to {
+			return fmt.Sprintf("max(%d,min(%d,%s-%s-%d))", edge, m, big, small, edge),
+				fmt.Sprintf("max(%d,%s-%s-%d)", edge, big, small, max(m, edge)),
+				fmt.Sprintf("(%s-%s)/2", big, small)
+		}
+		low := from + edge
+		return fmt.Sprintf("max(%d,min(%d,%d-%s))", low, from+m, to-edge, small),
+			fmt.Sprintf("max(%d,%d-%s)", low, to-max(m, edge), small),
+			fmt.Sprintf("max(%d,(%d-%s)/2)", low, from+to, small)
 	}
-	far := func(big, small string, m int) string {
-		return fmt.Sprintf("max(%d,%s-%s-%d)", edge, big, small, max(m, edge))
-	}
-	left, top := near(bigW, w, mx), near(bigH, h, my)
-	right, bottom := far(bigW, w, mx), far(bigH, h, my)
+	left, right, centreX := axis(bigW, w, mx, in.Min.X, in.Max.X)
+	top, bottom, centreY := axis(bigH, h, my, in.Min.Y, in.Max.Y)
 	switch p {
 	case TopLeft:
 		return left, top
@@ -301,7 +310,7 @@ func PositionExpr(p Position, bigW, bigH, w, h string, mx, my, edge int) (x, y s
 	case BottomRight:
 		return right, bottom
 	case Center:
-		return fmt.Sprintf("(%s-%s)/2", bigW, w), fmt.Sprintf("(%s-%s)/2", bigH, h)
+		return centreX, centreY
 	}
 	return left, top
 }

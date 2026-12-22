@@ -746,6 +746,7 @@ It has at most 128 characters, none of them a control character, and is kept as 
 Quote a title that looks like a number, or that holds a character of YAML's own such as `#` or `: `.
 
 A response hides the secret of a URL written in the title, as it does in `streams.inputs.url`. The text sent back as it was shown keeps the stored one.
+A URL that the server cannot read, such as one with a `%` that starts no escape or a port that is no number, is shown as `xxxxx` whole. So is what follows it on its line, where that may belong to a secret of the URL. The rest of the text is shown.
 
 A title is the stream's own: no template gives one, and a runtime stream has none.
 
@@ -802,6 +803,7 @@ A stream has 1 to 8 inputs once its template is filled in. The first one that wo
 The URL is at most 2048 bytes. Responses show it with its secret parts as `xxxxx`:
 
 - the password of its user information;
+- a user name that stands alone before the `@`, such as the interface of a `udp://` URL;
 - the stream key of an RTMP URL, cut to its first two characters;
 - the value of a query pair with a secret name, such as `passphrase=`, `token=` or `key=`.
 
@@ -922,7 +924,7 @@ How the source's picture meets the size of a rendition that sets both `width` an
 | Mode | The picture |
 |---|---|
 | `pad` | Keeps its aspect ratio inside the size, in the centre, with black around it. |
-| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. |
+| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. A [watermark](#streams.transcode.watermark.position) moves inside what is left. |
 | `stretch` | Is scaled to the size, whatever its aspect ratio. |
 | `fit` | Keeps its aspect ratio inside the size with nothing around it, so that one side may be smaller than asked. |
 
@@ -1098,6 +1100,7 @@ An image drawn on every encoded picture: the name of a PNG or JPEG asset in `ser
 ### `streams.transcode.watermark.position`
 
 The corner the watermark sits in: `tl`, `tr`, `bl` or `br`, or `c` for the centre.
+On a ladder with a rendition of `resize_mode: crop`, the corners and the centre are those of the part of the picture that every rendition keeps, so that each rendition shows the watermark whole.
 
 - **Type:** string
 - **Default:** none: `tl`, the top left
@@ -1111,6 +1114,7 @@ A watermark at the centre takes no margin: the server refuses the key beside `po
 
 A watermark stays inside the picture. When the margin leaves no room for it, it stops at the opposite side, so with `100` it sits there.
 One that is itself larger than the picture starts at the left or the top side, and is cut at the other.
+Where a rendition crops, the same holds for the part of the picture that every rendition keeps: a watermark larger than that part is cut in the rendition that crops. The percentages stay those of the whole picture.
 
 - **Type:** number
 - **Default:** none: 2 percent of the picture's height
@@ -1264,6 +1268,7 @@ It holds for HLS, in both its forms, and DASH, under the stream's name and under
 
 How many segments an HLS playlist or a DASH manifest lists, from 3 to 60. `0` is the default.
 The server keeps them in memory.
+A playlist lists more where they last less than three times its `EXT-X-TARGETDURATION`, the length of the longest segment in whole seconds, because HLS lets no segment leave before. With segments of 2.5 seconds, a window of 3 lists 4.
 After an edit of `segment_sec`, a playlist lists more for a while: the segments from before the edit, and then the ones that were listed beside them, each stay until three times the longer of the two lengths follows.
 
 - **Type:** integer

@@ -96,9 +96,14 @@
 //     of each unit that left (players and publishers, by output and by
 //     plain or TLS) are ended with the reason listener_closed
 //     (sessions.Service.CloseListener), then the unit is stopped and
-//     waited for; then the new units begin to accept. (A connection that
-//     the old listener takes between the two, a matter of milliseconds,
-//     ends with the reason of the server's stop, shutdown.)
+//     waited for; then the new units begin to accept. An HTTP unit closes
+//     its listener, and is not waited for: a request that still runs on
+//     it, or a connection that has sent none yet, has shutdownWait to
+//     finish, beside the apply (draining; the server's stop waits for it),
+//     so that no client of the old listener holds up the new one or cfg.
+//     (A session that begins on the old listener after its sessions were
+//     ended, on such a connection, ends with the reason of the server's
+//     stop, shutdown.)
 //
 // No stream is touched by any of it. A publish:// input waits on its
 // publish slot, not on a listener: its publisher is ended with the

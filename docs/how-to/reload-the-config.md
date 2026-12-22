@@ -97,6 +97,7 @@ Five rules keep an edit from leaving the server half changed:
 - `server.api` never changes while the server runs, so an edit cannot cost you the API. A TLS listener needs the certificate the server started with. Both are listed in `restart_required`.
 
 A publisher follows the listener: a stream that reads `publish://` keeps running while its publisher connects again on the new address.
+A request that still runs on an HTTP listener that closes has 2 seconds to finish. It delays neither the edit nor the new listener.
 The [config file reference](../reference/config.md#server) marks each key of `server` with `live` or `restart`.
 
 ## Check it worked

@@ -113,6 +113,7 @@ The server writes the URL's own user name where this example has `<user>`.
 | The password of a URL's user information | `xxxxx`. The user name is shown. |
 | The value of a query pair with a secret name, such as `token` or `passphrase` | `xxxxx` |
 | The stream key of an RTMP URL | Its first two characters, then `xxxxx`. |
+| A URL that the server cannot read, in a stream's title, description or tags | `xxxxx` for the URL and what may belong to it. The rest of the text is shown. |
 | A header value | `xxxxx`. The header's name is shown. |
 | A value under `secret`, `token_secret` or `srt_passphrase` | `xxxxx` |
 | A user's `password`, in the config text | `xxxxx`. No answer shows the hash. |

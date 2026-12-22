@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -70,7 +71,7 @@ const (
 // Options configures a Packager.
 type Options struct {
 	Target int64            // segment target in 90 kHz ticks; 0 means 180000 (2 s)
-	Window int              // segments kept; 0 means 6
+	Window int              // segments kept, or more where three target durations need them (store.trim); 0 means 6
 	Now    func() time.Time // nil means time.Now
 	// MaxDuration is the longest a segment may last without a keyframe to
 	// close it, in ticks, before it is cut there as Forced
@@ -276,7 +277,7 @@ func (p *Packager) SetSegments(target int64, window int, maxDuration int64) {
 	p.work.Lock()
 	defer p.work.Unlock()
 	next := p.seg.SetTarget(target, maxDuration)
-	now, advertised := p.now(), p.advertised()
+	now, least := p.now(), p.least(max(target, p.target), window, nil, EpochInfo{})
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if target < p.target {
@@ -284,23 +285,61 @@ func (p *Packager) SetSegments(target int64, window int, maxDuration int64) {
 		p.loweredSeq = next
 	}
 	if target != p.target {
-		p.st.hold(next, max(advertised, p.target, target))
+		p.st.hold(next, least)
 	}
 	p.target, p.window = target, window
-	p.st.trim(window, now)
+	p.st.trim(window, least, now)
 	p.span.Store(max(p.target, p.st.longestSegment()))
 }
 
-// advertised returns the largest EXT-X-TARGETDURATION in force of a playlist,
-// in ticks, 0 when none was read yet.
-func (p *Packager) advertised() int64 {
+// least returns three times the largest EXT-X-TARGETDURATION that a playlist
+// of the window has or can have, in ticks: the media that must follow a
+// segment that leaves it (store.trim). next, when not nil, is the segment
+// about to enter the window, in the epoch ep. A window of fewer than three
+// segments, which no config asks for (spec.MinWindowSegments), can never last
+// that long: it is taken at its word, and the result is 0. Called with work
+// held.
+func (p *Packager) least(target int64, window int, next *SegmentInfo, ep EpochInfo) int64 {
+	if window < 3 {
+		return 0
+	}
+	td := int(math.Ceil(float64(target) / media.ClockRate))
+	for _, seg := range p.st.segs {
+		if i := slices.IndexFunc(p.st.epochs, func(e EpochInfo) bool { return e.Epoch == seg.Epoch }); i >= 0 {
+			td = max(td, longestExtinf(seg, p.st.epochs[i]))
+		}
+	}
+	if next != nil {
+		td = max(td, longestExtinf(*next, ep))
+	}
+	// Those given before keep their value until the playlist is built again
+	// from the segments opened after the last lowering (targetDuration).
+	over := len(p.st.segs) > 0 && p.st.segs[0].Seq >= p.loweredSeq
 	p.tdMu.Lock()
 	defer p.tdMu.Unlock()
-	td := 0
 	for _, last := range p.td {
+		if over && last.lowered < p.lowered {
+			continue
+		}
 		td = max(td, last.td)
 	}
-	return int64(td) * media.ClockRate
+	return 3 * int64(td) * media.ClockRate
+}
+
+// longestExtinf returns the least EXT-X-TARGETDURATION of the playlists that
+// list seg, of the epoch e: an EXTINF is the length of the segment, of a
+// part or of a variant's TS (cmafTargetDuration, tsVariantTargetDuration).
+func longestExtinf(seg SegmentInfo, e EpochInfo) int {
+	td := roundSec(media.ToDuration(seg.Duration))
+	for _, part := range seg.Parts {
+		if et, ok := e.Track(part.Track); ok && et.Config != nil {
+			td = max(td, roundSec(partDuration(trackEntry{seg, part, et})))
+		}
+	}
+	for _, v := range seg.VariantTS {
+		td = max(td, roundSec(media.ToDuration(v.Duration)))
+	}
+	return td
 }
 
 // LongestSegment returns the length of the longest segment that is served,
@@ -544,9 +583,10 @@ func (p *Packager) pack(s segment.Segment) {
 	}
 	now := p.now()
 	published := ep.publish()
+	least := p.least(p.target, p.window, &info, published)
 	p.mu.Lock()
 	p.st.ast = p.ast
-	p.st.add(info, published, p.window, now)
+	p.st.add(info, published, p.window, least, now)
 	p.span.Store(max(p.target, p.st.longestSegment()))
 	p.mu.Unlock()
 	// info is the segment as stored but for GapMap, which add sets on its

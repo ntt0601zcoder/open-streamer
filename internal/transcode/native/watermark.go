@@ -59,6 +59,9 @@ func keyOf(fr *astiav.Frame) graphKey {
 // same whatever the font.
 type watermarker struct {
 	now func() time.Time
+	// rungs are the renditions the marked picture goes to: the mark is
+	// placed inside what all of them keep of it (kept).
+	rungs []Rung
 	// dir holds font.ttf and text; "" until a text watermark needs it.
 	dir string
 	// font is what <dir>/font.ttf holds as last written: the built-in
@@ -83,11 +86,13 @@ type watermarker struct {
 	desc  string // the graph string, for tests
 }
 
-func newWatermarker(now func() time.Time) *watermarker {
+// newWatermarker returns a watermarker for pictures that go to rungs, on the
+// clock now, nil for time.Now.
+func newWatermarker(now func() time.Time, rungs []Rung) *watermarker {
 	if now == nil {
 		now = time.Now
 	}
-	return &watermarker{now: now}
+	return &watermarker{now: now, rungs: rungs}
 }
 
 // active reports whether a watermark is set.
@@ -383,18 +388,38 @@ func (e *drawtextError) Error() string {
 
 func (e *drawtextError) Unwrap() error { return e.libav }
 
+// kept returns the part of the pictures of k that every rung keeps, for
+// picture.PositionExpr: empty when none cuts anything off. Every crop is
+// centred, so the parts of several rungs always share one.
+func (m *watermarker) kept(k graphKey) (image.Rectangle, error) {
+	whole := image.Rect(0, 0, k.w, k.h)
+	in := whole
+	for i, r := range m.rungs {
+		g, err := picture.Shape(k.w, k.h, k.sar.Num(), k.sar.Den(), r.Width, r.Height, r.Resize, 0)
+		if err != nil {
+			return in, fmt.Errorf("watermark: rung %d: %w", i, err)
+		}
+		in = in.Intersect(g.Kept(k.w, k.h))
+	}
+	if in == whole {
+		return image.Rectangle{}, nil
+	}
+	return in, nil
+}
+
 // opacity is OpacityPct as a libavfilter alpha with two decimals.
 func opacity(pct int) string { return fmt.Sprintf("%.2f", float64(pct)/100) }
 
 // textGraph is the drawtext graph string for a picture of width pw and
-// height h: only numbers and the child's own paths.
-func (m *watermarker) textGraph(pw, h int) string {
+// height h, of which the text may use in (kept): only numbers and the
+// child's own paths.
+func (m *watermarker) textGraph(pw, h int, in image.Rectangle) string {
 	w := m.wm
 	px := max(minFontPx, int(math.Round(float64(h)*float64(w.SizePct)/100)))
 	border := max(1, px/borderDivisor)
 	a := opacity(w.OpacityPct)
 	mx, my := w.Margins(pw, h)
-	x, y := picture.PositionExpr(w.Position, "w", "h", "tw", "th", mx, my, border)
+	x, y := picture.PositionExpr(w.Position, "w", "h", "tw", "th", mx, my, border, in)
 	reload := ""
 	if picture.HasTime(w.Text) {
 		reload = ":reload=1"
@@ -406,12 +431,12 @@ func (m *watermarker) textGraph(pw, h int) string {
 }
 
 // imageGraph is the overlay graph string for a picture of width w and
-// height h.
-func (m *watermarker) imageGraph(w, h int) string {
+// height h, of which the image may use in (kept).
+func (m *watermarker) imageGraph(w, h int, in image.Rectangle) string {
 	wm := m.wm
 	mw := max(minMarkW, int(math.Round(float64(w)*float64(wm.SizePct)/100)))
 	mx, my := wm.Margins(w, h)
-	x, y := picture.PositionExpr(wm.Position, "W", "H", "w", "h", mx, my, 0)
+	x, y := picture.PositionExpr(wm.Position, "W", "H", "w", "h", mx, my, 0, in)
 	return fmt.Sprintf("[wm]scale=%d:-1,format=yuva420p,colorchannelmixer=aa=%s[o];"+
 		"[in][o]overlay='%s':'%s':format=auto,format=yuv420p", mw, opacity(wm.OpacityPct), x, y)
 }
@@ -423,6 +448,10 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 		if err := m.restoreFiles(); err != nil {
 			return err
 		}
+	}
+	in, err := m.kept(k)
+	if err != nil {
+		return err
 	}
 	g := astiav.AllocFilterGraph()
 	if g == nil {
@@ -468,9 +497,9 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 		wmOut.SetPadIdx(0)
 		wmOut.SetNext(nil)
 		outputs.SetNext(wmOut) // freed with outputs
-		m.desc = m.imageGraph(k.w, k.h)
+		m.desc = m.imageGraph(k.w, k.h, in)
 	} else {
-		m.desc = m.textGraph(k.w, k.h)
+		m.desc = m.textGraph(k.w, k.h, in)
 	}
 	if err := g.Parse(m.desc, inputs, outputs); err != nil {
 		if m.img == nil {
@@ -601,7 +630,7 @@ func ProbeFont(font []byte) error {
 	if err := w.Validate(); err != nil {
 		return &FontRefusedError{err}
 	}
-	m := newWatermarker(nil)
+	m := newWatermarker(nil, nil)
 	defer m.close()
 	// w passed Validate, so set fails only on the temp directory or the
 	// font's write.

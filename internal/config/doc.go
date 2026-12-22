@@ -300,7 +300,8 @@
 // The file holds every secret in clear; no API response does. Mask is the
 // text as a response shows it: in every scalar, keys and values, each
 // URL-shaped token is shown as redact.URL shows it, a scalar holding a
-// token that does not parse is shown as the bare mask ("xxxxx"), every
+// token that does not parse is shown as the bare mask ("xxxxx"; in a
+// stream's title, description and tags the token alone is), every
 // scalar under an srt_passphrase or a token_secret key (in any case,
 // whatever its value's shape) is the mask unless it is empty, a !!binary
 // scalar is the mask, and in comments the URLs are redacted as a log line

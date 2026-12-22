@@ -48,6 +48,10 @@ func TestStreamTextsRoundTrip(t *testing.T) {
 		"Nguồn: https://wiki.example/kenh?id=5#x\n(hỏi A)",
 		"rtsp://ops:" + secret + "@cam.example/1", "Nguồn:\n  rtsp://ops:" + secret + "@cam.example/1\n# hết\n",
 		"'rtsp://ops:" + secret + "@cam.example/1' \"x\"\\ \nrtsp://ops:xxxxx@cam.example/2",
+		// A URL that cannot be read hides itself, not the text.
+		"Nguồn: phòng 1\nPromo page: https://shop.example/sale-50%off\nGọi sales@shop.example\n",
+		"dài # https://shop.example/sale-50%off\n  http://10.0.0.5:80:80/?token=" + secret + " " + secret + "\n",
+		"rtmp://[fe80::1%eth0]/live\nrtsp://ops:" + secret + "@cam.example/1",
 	} {
 		want := described(d)
 		text, err := SetStream([]byte(fixtureHand()), want)
@@ -104,6 +108,20 @@ func TestUnmaskStreamTexts(t *testing.T) {
 		"streams[0] (a): " + spec.MaskRefusal("tags[2]"),
 	}, texts)
 
+	// A URL that cannot be read is shown as the bare mask in its text: sent
+	// back it keeps the stored one, and edited it is refused.
+	stored = head() + "streams:\n" + entry("a", `"50%: http://h/%off"`, "x http://h/%off y", `t, "http://h/%"`)
+	shown, err := Mask([]byte(stored))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Replace(string(shown), "/live/xxxxx", "/live/a", 1),
+		"streams:\n"+entry("a", `"50%: xxxxx"`, "x xxxxx y", `t, "xxxxx"`))
+	back, err = Unmask([]byte(strings.Replace(string(shown), "tags: [t,", "tags: [u,", 1)), []byte(stored))
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(stored, "tags: [t,", "tags: [u,", 1), string(back))
+	_, err = Unmask([]byte(strings.Replace(string(shown), "x xxxxx y", "z xxxxx y", 1)), []byte(stored))
+	assert.EqualError(t, err, "streams[0] (a): "+spec.MaskRefusal("description"))
+
+	stored = head() + "streams:\n" + entry("a", `"Cam `+pw+`"`, "x "+pw, `t, "`+pw+`"`)
 	sent = head() + "streams:\n" + entry("new", `"Cam `+mask+`"`, "y", "t")
 	back, err = Unmask([]byte(sent), []byte(stored))
 	require.NoError(t, err)

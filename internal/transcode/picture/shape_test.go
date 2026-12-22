@@ -2,6 +2,7 @@ package picture
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"testing"
 
@@ -202,5 +203,35 @@ func TestShapeRefuses(t *testing.T) {
 			require.EqualError(t, err, tc.err)
 			assert.Zero(t, g)
 		})
+	}
+}
+
+// Kept is all of the picture but with a crop, and then what the crop leaves,
+// in the source's pixels.
+func TestKept(t *testing.T) {
+	for _, c := range []struct {
+		name                   string
+		srcW, srcH, sarN, sarD int
+		w, h                   int
+		mode                   Resize
+		want                   image.Rectangle
+	}{
+		{"one side", 640, 360, 1, 1, 0, 240, ResizeAspect, image.Rect(0, 0, 640, 360)},
+		{"pad", 640, 360, 1, 1, 240, 240, ResizePad, image.Rect(0, 0, 640, 360)},
+		{"stretch", 640, 360, 1, 1, 240, 240, ResizeStretch, image.Rect(0, 0, 640, 360)},
+		{"fit", 640, 360, 1, 1, 240, 240, ResizeFit, image.Rect(0, 0, 640, 360)},
+		{"crop to the source's aspect", 640, 360, 1, 1, 320, 180, ResizeCrop, image.Rect(0, 0, 640, 360)},
+		{"crop to a square", 640, 360, 1, 1, 240, 240, ResizeCrop, image.Rect(140, 0, 498, 360)},
+		{"crop to portrait", 1920, 1080, 1, 1, 1080, 1920, ResizeCrop, image.Rect(656, 0, 1262, 1080)},
+		{"crop the top and the bottom", 640, 360, 1, 1, 640, 160, ResizeCrop, image.Rect(0, 100, 640, 260)},
+		{"a source with wide pixels", 720, 576, 16, 11, 576, 576, ResizeCrop, image.Rect(164, 0, 556, 576)},
+	} {
+		g, err := Shape(c.srcW, c.srcH, c.sarN, c.sarD, c.w, c.h, c.mode, 0)
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		if got := g.Kept(c.srcW, c.srcH); got != c.want {
+			t.Errorf("%s: %v, want %v of %+v", c.name, got, c.want, g)
+		}
 	}
 }
