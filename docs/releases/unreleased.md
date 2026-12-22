@@ -90,6 +90,7 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - An `nvenc` rendition on a card that encodes fewer B-frames than the rendition asks for is now encoded with fewer, stays on the card, and counts in `transcoder.bframes_capped`. It fell back to libx264 before. Set `b_frames: -1` to ask for none.
 - An MPEG-TS or RTSP output leaves out a track that it cannot carry, and serves the others. The session failed before. Only an AV1 track that a stream copies from another one is left out.
 - A ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused, since none of them can carry it.
+- Give each SRT listener, `server.srt.listen` and every SRT listen input, a port of its own. Two of them on one port both started before, although each caller reached only one of them. Now the second one fails.
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.

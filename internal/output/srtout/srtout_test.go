@@ -391,8 +391,8 @@ func raceLatency(d time.Duration) func(*srt.Config) {
 
 // An address another SRT listener holds is refused, by its own host and by a
 // wildcard one, as every other listener of the server refuses it. gosrt
-// binds with SO_REUSEADDR, which for UDP lets both bind: the kernel then
-// gives the callers to one of them, and even hands a port in use to a
+// v0.13.0 bound with SO_REUSEADDR, which for UDP lets both bind: the kernel
+// then gave the callers to one of them, and even handed a port in use to a
 // listener that asked for any free one (127.0.0.1:0).
 func TestListenAddressInUse(t *testing.T) {
 	e := start(t, Options{})
