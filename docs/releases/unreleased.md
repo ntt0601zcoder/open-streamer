@@ -23,6 +23,7 @@ The pull request that bumps the version renames this page after the release's ta
 #### Inputs and statistics
 
 - [`POST /api/v1/streams/{name}/inputs/{index}/activate`](../reference/api.md#post-api-v1-streams-name-inputs-index-activate), for editors: it switches a running stream to an input and pins it. The pin clears when the input fails, once input 0 is active, and at a rebuild or a restart.
+- [`POST /api/v1/streams/{name}/restart`](../reference/api.md#post-api-v1-streams-name-restart), for editors: it ends the running generation of one stream and builds it again from the same config, so the inputs reconnect and the transcoder is a new process. The new event [`stream.restarted`](../reference/events.md#stream-events) reports it, and [`openstreamer_stream_restarts_total`](../reference/metrics.md#streams) counts it under `reason="operator"`. [Restart one stream](../how-to/troubleshoot.md#restart-one-stream) shows how.
 - The stream status, `GET /api/v1/status` and [`GET /api/v1/streams/{name}/status`](../reference/api.md#get-api-v1-streams-name-status), gains these fields:
   - `pinned_input`: the input that a manual switch pinned, or `-1`.
   - `input_stats`: the `state`, `bitrate_kbps`, last `errors` and `packet_loss` of each input.
@@ -104,4 +105,6 @@ Install the server and `ostranscoder` of the same release. Most installations ha
   - An `allowed_domains` entry that is not a bare host name: one with a scheme, a port, a wildcard or an underscore. Write `example.com`, which also admits its subdomains, not `*.example.com` or `https://example.com`.
   - An address, a country or a domain with spaces around it, which v1 trimmed. Remove the spaces. Remove them from a user agent too: this server takes one with spaces, and matches the spaces as part of the text.
   - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
+- The restart of a stream in Open Streamer v1 is `POST /api/v1/streams/{name}/restart`. It answers 202 at once, not 200 once the pipeline has started. For a disabled stream it answers 409, not 400. A runtime stream is built again and keeps its publisher; v1 removed it, and its encoder had to connect again.
+- Write `stream_codes.except` of a v1 hook as `except_streams` of its target, and `stream_codes.only` as `streams`. A target takes one of the two: v1 ignored `except` when `only` was set, and this server refuses both together.
 - The server has one new dependency, `github.com/oschwald/maxminddb-golang/v2`, under the ISC licence. It ships no country database.

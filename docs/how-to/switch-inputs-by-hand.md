@@ -56,7 +56,7 @@ The input that you activate is pinned, and `pinned_input` in the status names it
 - While it is pinned and active, the server does not go back to an input above it. It neither opens nor retries a pull input above it. An input that listens keeps listening, and its frames are dropped.
 - When it fails, the pin clears. The usual failover and fail-back start again.
 - Activating another input moves the pin.
-- A rebuild of the stream and a restart of the server clear the pin. The config never holds it.
+- A rebuild or a restart of the stream and a restart of the server clear the pin. The config never holds it.
 
 > **Warning:** A pinned input that delivers a bad picture stays active, because the server judges an input by the frames that arrive. Watch the stream after a switch.
 

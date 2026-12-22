@@ -66,6 +66,11 @@ type Updated struct {
 	Applied string `json:"applied" events:"plain"` // outputs, live, rebuild, stopped or started
 }
 
+// Restarted is stream.restarted's data.
+type Restarted struct {
+	Reason string `json:"reason" events:"plain"` // a fixed list: operator
+}
+
 // StreamFailure is stream.failed's data.
 type StreamFailure struct {
 	Error     Error  `json:"error"`
@@ -216,6 +221,8 @@ var (
 		"A stream's supervisor stopped: deleted, disabled or shutdown.")
 	StreamFailed = Declare[StreamFailure]("stream.failed",
 		"A stream's generation failed or could not be built; it restarts after a backoff.")
+	StreamRestarted = Declare[Restarted]("stream.restarted",
+		"An operator restarted a stream: its generation is built again from the same config.")
 	InputActive = Declare[Input]("input.active",
 		"An input became active, other than by a switch.")
 	InputSwitched = Declare[Switch]("input.switched",

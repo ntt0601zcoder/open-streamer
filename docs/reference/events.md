@@ -69,6 +69,7 @@ The `session.*` events are opt-in: a target receives them only when its `events`
 | `stream.started` | Yes | | The stream started to run, after any earlier stream of its name stopped. |
 | `stream.stopped` | Yes | | The stream stopped running: it was deleted or disabled, or the server is stopping. It comes only after a `stream.started`. |
 | `stream.failed` | Yes | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built. The server builds it again after `retry_in_ms`. |
+| `stream.restarted` | Yes | `reason` | An editor restarted the stream: its pipeline ends, and the server builds it again from the same config at once. |
 | `input.active` | Yes | `input`, `url` | An input became the active one, other than by a switch. |
 | `input.switched` | Yes | `from`, `to`, `url`, `reason` | The stream switched to another input: exactly when the status counts a switch. |
 | `input.failed` | Yes | `input`, `url`, `error`, `active` | An input failed, for any reason but reaching its end. |
@@ -115,6 +116,7 @@ An edit of a template is no event of its own: `config.applied` covers it, and ea
 | `stream.failed` | `error` | string | Why the pipeline failed. |
 | `stream.failed` | `restarts` | integer | How many times the server has rebuilt the stream after a failure, as the stream's status counts them. |
 | `stream.failed` | `retry_in_ms` | integer | How long the server waits before it builds the pipeline again, in milliseconds. |
+| `stream.restarted` | `reason` | string | Why the stream restarted: always `operator`, a call of [`POST /api/v1/streams/{name}/restart`](api.md#post-api-v1-streams-name-restart). |
 
 The first three values of `applied` are the three ways an edit reaches a running stream, which [Configuration](../concepts/configuration.md#how-an-edit-reaches-a-stream) explains.
 `stopped` means that the stream is disabled now, also when it already was. `stream.stopped` follows it only when the stream ran.
@@ -128,6 +130,7 @@ The order of the stream events:
 - A runtime stream gives `stream.created` when a publisher makes it, and then `stream.started`. When it ends, its `stream.deleted` comes before its `stream.stopped`.
 - When a stream of the config takes the name of a runtime stream, the runtime stream's `stream.deleted`, with the reason `replaced`, comes before the new stream's `stream.created`.
 - A shutdown gives every stream, a runtime stream too, `stream.stopped` and no `stream.deleted`.
+- A restart by an editor gives `stream.restarted`, and neither `stream.stopped` nor `stream.started`. A disabled stream has none.
 
 ### Input events
 

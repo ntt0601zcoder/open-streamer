@@ -1077,6 +1077,7 @@ func TestCollect(t *testing.T) {
 	assert.Positive(t, find("openstreamer_transcoder_frames_out_total", "rendition", "360"))
 	assert.Zero(t, find("openstreamer_stream_restarts_total", "reason", "failure"))
 	assert.Zero(t, find("openstreamer_stream_restarts_total", "reason", "edit"))
+	assert.Zero(t, find("openstreamer_stream_restarts_total", "reason", "operator"))
 	for _, name := range []string{"cam", "cam_720", "cam_360"} {
 		assert.Zero(t, find("openstreamer_packager_errors_total", "name", name, "kind", "mux"))
 		assert.Positive(t, find("openstreamer_hub_subscribers", "name", name))

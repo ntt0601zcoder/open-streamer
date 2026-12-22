@@ -126,7 +126,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/demo/status | 
 | `dvr:` | The recording. |
 | `build:` or `check:` | The build of the stream, or the check before it. |
 
-The error is kept after the stream recovers, until an edit rebuilds the stream. `last_error_at` says when it happened: on a stream that is `running`, an old time is a problem that passed.
+The error is kept after the stream recovers, until an edit rebuilds the stream or an editor restarts it. `last_error_at` says when it happened: on a stream that is `running`, an old time is a problem that passed.
 
 The other fields narrow a problem down: `active_input` is the index of the input in use, or -1; `input_switches` counts the changes of input; `outputs` and `served` say what the stream serves, and under which names.
 
@@ -140,6 +140,23 @@ journalctl -u openstreamer -o cat | jq -cR 'fromjson? | select(.stream == "demo"
 
 [Read the logs](read-the-logs.md) explains the fields, and how to turn on the `debug` level.
 
+### Restart one stream
+
+When a source or a player hangs and the status shows nothing wrong, restart the stream alone. The other streams run on.
+It takes a user of the editor role:
+
+```sh
+curl -s -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/streams/demo/restart | jq '{state, generation}'
+```
+
+The server ends the running generation of the stream and builds it again from the same config: the inputs reconnect, and the transcoder is a new process.
+The players of the stream reconnect. A publisher that sends to the stream stays connected.
+
+The answer is 202 with the status of that moment, before the new generation is up. Read the status again: `generation` is higher than before, and `state` becomes `running`.
+A `backoff` ends at once. A stream that is disabled, or that still cannot run, answers 409 `not_running`.
+
+A restart is no cure for a fault in the source or in the config. When the problem comes back, look for its cause with the steps above.
+
 ### Read the metrics
 
 The metrics show what a status cannot: how often something happens.
@@ -152,7 +169,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/metrics | grep -E '^openstrea
 |---|---|
 | `openstreamer_streams` | Streams counted under a `state` other than `running`. |
 | `openstreamer_stream_up` | 0: the stream has no active input. |
-| `openstreamer_stream_restarts_total` | The series with `reason="failure"` grows: the stream fails and is rebuilt, again and again. |
+| `openstreamer_stream_restarts_total` | The series with `reason="failure"` grows: the stream fails and is rebuilt, again and again. An editor's restarts count under `reason="operator"`. |
 | `openstreamer_stream_input_switches_total` | It grows: the stream moves between its inputs. |
 | `openstreamer_config_load_errors` | Above 0: `load_errors` has entries. |
 | `openstreamer_config_reloads_total` | The series with `result="error"` grows: reloads fail. |

@@ -617,7 +617,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
+        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild or a restart of the stream, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -668,6 +668,68 @@
           "409": {
             "$ref": "#/components/responses/Conflict",
             "description": "not_running: the stream is not running: stopped, disabled, left stopped, or between generations (a backoff after a failure, a build starting)."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
+    "/api/v1/streams/{name}/restart": {
+      "post": {
+        "operationId": "restartStream",
+        "summary": "Restart one stream.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Ends the running generation of a stream and builds it again from the same config, at once: the inputs reconnect, the transcoder is a new process, and generation rises. It writes nothing. The players reconnect, as after an edit that rebuilds the stream; the publishers of a stream that reads publish:// stay connected. No body; one sent is ignored. The route does not wait for the stream to be up: read the status, or wait for the events. A stream in state backoff is built again at once. Runtime streams restart like any stream, and stay the same runtime stream. Calls made together make one restart or two: those that come before the new generation is being built are served by it. Each restart is one stream.restarted event with the reason operator, and counts in openstreamer_stream_restarts_total under reason=\"operator\", not in the status's restarts or rebuilds. A stream that the server left stopped because it could not run is tried again, by applying the config in force once more, as a reload does.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The restart was asked for. The body is the stream's status now: generation may still be the old one, or 0 between the two.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a write without X-Requested-By."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a viewer, or a user of the token role."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such stream (a name no stream can have, or no configured or runtime stream of that name)."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "not_running: the stream is disabled, or it was left stopped and still cannot run; last_error in its status says why."
           },
           "429": {
             "$ref": "#/components/responses/TooManyAttempts"
