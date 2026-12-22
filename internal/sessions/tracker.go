@@ -686,12 +686,14 @@ func (s *Service) Sweep(now time.Time) {
 // token expired (on any route: a token present is verified, R-TP9), or it
 // holds a token (a token route's always do) and the secret changed since
 // it verified: a new secret ends every publisher whose token it no longer
-// verifies (R-TP9). An open route's publisher without a token is kept.
+// verifies (R-TP9). gen is the secret generation that the sweep read at its
+// start; it only grows, so a publisher of a later one was admitted while
+// the sweep ran, and is kept. So is an open route's without a token.
 func publishVerdict(x *Session, at int64, gen uint64) string {
 	if x.expires != 0 && at >= x.expires {
 		return TokenExpired
 	}
-	if (x.required || x.authed) && x.gen != gen {
+	if (x.required || x.authed) && x.gen < gen {
 		return Auth
 	}
 	return ""
@@ -699,14 +701,15 @@ func publishVerdict(x *Session, at int64, gen uint64) string {
 
 // verdict is why the sweep ends x at at, or "". While the stream's lookup
 // fails, only the idle reap applies (R-SE11). A connection session is
-// re-judged by its stream's playback policy in pols (policyVerdict). The
-// caller holds sweepMu.
+// re-judged by its stream's playback policy in pols (policyVerdict). A
+// token of a later secret generation than gen is good (publishVerdict).
+// The caller holds sweepMu.
 func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.Set) string {
 	if p := x.served; p.ok {
 		if x.expires != 0 && at >= x.expires {
 			return TokenExpired
 		}
-		if p.info.PlayAuth && (!x.authed || x.gen != gen) {
+		if p.info.PlayAuth && (!x.authed || x.gen < gen) {
 			return Auth
 		}
 		if !x.inferred {

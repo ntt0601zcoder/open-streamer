@@ -99,7 +99,7 @@ A rendition encoded as H.265 or AV1 does not play at every address. Give each pl
 
 - Safari and hls.js do not play H.265 from `hls/index.m3u8`, whose segments are MPEG-TS: give them `cmaf/master.m3u8`.
 - `hls/index.m3u8` leaves the AV1 renditions out, and the server refuses `httpts`, `srt` and `rtsp` beside an AV1 rendition, so AV1 plays only from `cmaf/`, DASH and RTMP.
-- Over RTMP, H.265 and AV1 go out as Enhanced RTMP, which `ffplay` reads from FFmpeg 6.0 on.
+- Over RTMP, H.265 and AV1 go out as Enhanced RTMP, which `ffplay` reads from FFmpeg 6.1 on.
 
 A browser says whether it decodes a rendition when a page asks `MediaSource.isTypeSupported` with the rendition's codecs. The status of the stream gives them for each rendition, in the `codecs` of `renditions`, as the `CODECS` of `cmaf/master.m3u8` does:
 

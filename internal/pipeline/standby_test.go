@@ -148,6 +148,20 @@ func TestStandbyFileReadAtItsPace(t *testing.T) {
 		"the standby input's bitrate is the clip's")
 }
 
+// TestStandbyClipShorterThanPaceSlack: a loop starts the pace again, however
+// short the clip. The first DTS of the next pass of a 1 s clip is less than
+// paceSlack below the last one, and would otherwise be due at once, and the
+// whole pass with it.
+func TestStandbyClipShorterThanPaceSlack(t *testing.T) {
+	require.Less(t, time.Second, paceSlack)
+	set, p, _, _ := fileAboveLive(t, loopFile(clip(time.Second), 40), nil, time.Hour)
+
+	for sec := 1; sec <= 9; sec++ {
+		stepTo(t, set, time.Duration(sec)*time.Second)
+		assert.InDelta(t, readByNow(time.Duration(sec)*time.Second), int(p.InputStats()[0].Frames), 2, "frames read by %d s", sec)
+	}
+}
+
 // failuresOf counts the EventFailed of input in among evs.
 func failuresOf(evs []Event, in int) int {
 	n := 0
