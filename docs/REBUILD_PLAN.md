@@ -3304,8 +3304,10 @@ Out of M2c:
 Items accepted for later, not yet placed in a milestone:
 
 - **Split `internal/e2e` by milestone, or run the transcode scenarios in their
-  own job.** The package alone took over 10 min on the 2-core runners (CI run
-  45755846031), so `make test` and `make cover` now allow 20 min; a split
+  own job.** Done in v2.0.1: CI deals the package's tests out to shards
+  (`cmd/osci`), and `make test` and `make cover` allow 40 min for a whole run.
+  Before that, the package alone took over 10 min on the 2-core runners (CI run
+  45755846031), so `make test` and `make cover` allowed 20 min; a split
   would bring the per-package time back down. With M5b1's four scenarios
   the package took 672 s in the `test` job of CI run 45822908337, and the
   `transcode-e2e-arm64` job's e2e step took 123 s, under its 10 min

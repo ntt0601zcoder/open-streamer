@@ -374,8 +374,10 @@ func (c *Client) timerLoop() {
 	}
 }
 
-// closedByPeer reports whether err is a write's on a connection that the
-// peer has closed or reset.
+// closedByPeer reports whether err, from a write, says that the peer has
+// closed or reset the connection. On Windows a reset surfaces as
+// WSAECONNRESET and the like, which these errnos do not match, so there the
+// session ends at the write.
 func closedByPeer(err error) bool {
 	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
