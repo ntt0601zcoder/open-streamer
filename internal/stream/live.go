@@ -56,6 +56,7 @@ func watermarkOf(sp spec.Stream, env Env) (*picture.Watermark, error) {
 	}
 	pw := &picture.Watermark{
 		Text: w.Text, Position: pos, OpacityPct: w.OpacityPct, SizePct: w.SizePct, TimeZone: w.TimeZone,
+		MarginXPct: w.MarginXPct, MarginYPct: w.MarginYPct,
 	}
 	if w.Image != "" {
 		if env.AssetsDir == "" {
@@ -94,8 +95,8 @@ func sameWatermark(a, b spec.Stream) bool {
 }
 
 // applyLive takes g from old to new, which differ in the inputs, the
-// watermark, the audio language, the DVR and maybe the outputs, without
-// ending a session (R-E3, R-E4, R-L5, R-DV5).
+// watermark, the audio gain, the audio language, the DVR and maybe the
+// outputs, without ending a session (R-E3, R-E4, R-L5, R-DV5).
 // Run goroutine only. It never holds s.mu across a call into the pipeline or
 // the transcoder: SetSources waits for the pipeline's loop, whose OnEvent
 // takes s.mu, and Status must not wait behind either.
@@ -104,9 +105,16 @@ func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 	// against the old inputs. Until step 3 returns it may show the old index
 	// against the new list.
 	s.setSpec(new)
-	// 2. The watermark. On an error the old one stays.
+	// 2. The watermark. On an error the old one stays. Then the audio gain.
 	if !sameWatermark(old, new) {
 		_ = s.applyWatermark(g, new)
+	}
+	if gain := new.AudioOf().GainTenths(); g.tr != nil && gain != old.AudioOf().GainTenths() {
+		if err := g.tr.SetAudioGain(gain); err != nil {
+			// Validate refuses what this does, so it does not happen; it is
+			// logged rather than assumed away.
+			s.log.Error("stream: audio gain not replaced", "err", err)
+		}
 	}
 	// 3. The inputs, compared whole (R-D13): a URL, program, PIDs, headers
 	// or timeout_sec that changed. The pipeline reopens an input whose

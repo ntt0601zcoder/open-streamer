@@ -1088,3 +1088,54 @@ func TestErrorConfigCode(t *testing.T) {
 	require.NoError(t, NewWriter(&buf).Write(Error{Rung: 1, Message: "x", Fatal: true, Code: ErrorConfig}))
 	assert.Equal(t, "0000000b3209080212017818012002", hex.EncodeToString(buf.Bytes()))
 }
+
+// TestAudioGainRoundTrip: the gain travels in a Configure's audio and in
+// SetAudioGain, absent when zero, so audio without one keeps version 3's
+// bytes (TestConfigureBytesUnchanged).
+func TestAudioGainRoundTrip(t *testing.T) {
+	msgs := []Message{
+		Configure{Rungs: []Rung{{Height: 240}}, Audio: &AudioEncode{BitrateKbps: 96, GainTenths: -300}},
+		Configure{Rungs: []Rung{{Height: 240}}, Audio: &AudioEncode{GainTenths: 25}},
+		SetAudioGain{Tenths: 300},
+		SetAudioGain{Tenths: -1},
+		SetAudioGain{},
+	}
+	got := roundTrip(t, msgs...)
+	for i := range msgs {
+		assert.Equal(t, msgs[i], got[i], "message %d", i)
+	}
+	var buf bytes.Buffer
+	require.NoError(t, NewWriter(&buf).Write(SetAudioGain{Tenths: 5}))
+	assert.Equal(t, record(appendEnvelope(nil, fSetAudioGain, []byte{0x08, 10})), buf.Bytes())
+
+	for name, m := range map[string]Message{
+		"set":       SetAudioGain{Tenths: math.MaxInt32 + 1},
+		"configure": Configure{Audio: &AudioEncode{GainTenths: math.MinInt32 - 1}},
+	} {
+		var buf bytes.Buffer
+		require.ErrorIs(t, NewWriter(&buf).Write(m), ErrLimit, name)
+		assert.Zero(t, buf.Len(), name)
+	}
+	over := appendSint(nil, 1, math.MaxInt32+1)
+	_, err := NewReader(bytes.NewReader(record(appendEnvelope(nil, fSetAudioGain, over)))).Read()
+	require.ErrorIs(t, err, ErrMalformed)
+}
+
+// TestWatermarkMarginsRoundTrip: a margin of 0 is not one left out, and
+// every bit of a margin arrives.
+func TestWatermarkMarginsRoundTrip(t *testing.T) {
+	msgs := []Message{
+		SetWatermark{W: &picture.Watermark{Text: "x", MarginXPct: new(0.0)}},
+		SetWatermark{W: &picture.Watermark{Text: "x", MarginYPct: new(100.0 / 3)}},
+		SetWatermark{W: &picture.Watermark{Text: "x", MarginXPct: new(-1.0), MarginYPct: new(math.Inf(1))}},
+		Configure{
+			Rungs:     []Rung{{Height: 240}},
+			Watermark: &picture.Watermark{Text: "x", Font: []byte("OTTO"), MarginXPct: new(2.5), MarginYPct: new(0.0)},
+		},
+	}
+	got := roundTrip(t, msgs...)
+	for i := range msgs {
+		assert.Equal(t, msgs[i], got[i], "message %d", i)
+	}
+	assert.Nil(t, got[0].(SetWatermark).W.MarginYPct)
+}

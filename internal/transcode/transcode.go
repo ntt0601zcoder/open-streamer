@@ -80,7 +80,8 @@
 // version its writer snapshots, and Run brings a child that has a version
 // up to the current one with a wire.SetWatermark in order with its frames.
 // A call is therefore never lost between a child's Configure and its first
-// set, and calls that pile up collapse to the latest.
+// set, and calls that pile up collapse to the latest. SetAudioGain replaces
+// the gain of Options.Audio in the same way, with a wire.SetAudioGain.
 //
 // With Options.Thumbnail the child sends a preview picture every interval
 // (Shot, Options.OnShot); its PTS is in rendition time. A child that
@@ -166,7 +167,7 @@ const (
 	// stopGrace is how long a stopping child has before it is killed.
 	stopGrace = 2 * time.Second
 	// maxBFrames is the largest BFrames that Delay covers.
-	maxBFrames = 3
+	maxBFrames = codecs.MaxBFrames
 )
 
 // The encoders a rendition's video can ask for (internal/codecs' names).
@@ -209,9 +210,13 @@ type Video struct {
 
 // Audio describes the audio of every rendition: copied from the source, or
 // re-encoded to AAC by the child (zero values: 128 kbps, 48 kHz, stereo).
+// GainTenths is the gain on the decoded samples before they are encoded, in
+// tenths of a dB, at most codecs.MaxGainTenths up or down; SetAudioGain
+// replaces it. A copy takes none of them.
 type Audio struct {
 	Copy                              bool
 	BitrateKbps, SampleRate, Channels int
+	GainTenths                        int
 }
 
 // Rendition is one output hub.
@@ -406,13 +411,13 @@ type Transcoder struct {
 	// writeMsg writes m to c; nil means c.w.Write. Tests replace it.
 	writeMsg func(c *child, m wire.Message) error
 	// beforeConfigure, when set by a test, is called by c's writer after
-	// c's Hello and before the writer snapshots the watermark.
+	// c's Hello and before the writer snapshots the watermark and the gain.
 	beforeConfigure func(c *child)
 	// onBarrier, when set by a test, sees every barrier the router
 	// announces to the presentation.
 	onBarrier func(epoch uint32, pts int64)
 
-	// wake tells the Run goroutine to look at the watermark versions. It
+	// wake tells the Run goroutine to look at the versions below. It
 	// holds one token and every send is non-blocking.
 	wake chan struct{}
 
@@ -428,6 +433,10 @@ type Transcoder struct {
 	// child that has a version up to the current one with wire.SetWatermark.
 	watermark        *picture.Watermark
 	watermarkVersion uint64
+	// The audio gain, in tenths of a dB, and its version: as the watermark's,
+	// with SetAudioGain and wire.SetAudioGain.
+	gain        int
+	gainVersion uint64
 	// The latest thumbnail, and when it arrived.
 	shot     picture.Shot
 	shotAt   time.Time
@@ -482,6 +491,10 @@ func New(src *hub.Hub, opt Options) (*Transcoder, error) {
 		if a.BitrateKbps < 0 || a.SampleRate < 0 || a.Channels < 0 {
 			return nil, fmt.Errorf("transcode: new: audio: bitrate %d, rate %d, channels %d", a.BitrateKbps, a.SampleRate, a.Channels)
 		}
+		if err := checkGain(a.GainTenths); err != nil {
+			return nil, fmt.Errorf("transcode: new: audio: %w", err)
+		}
+		t.gain = a.GainTenths
 		t.configure.Audio = &wire.AudioEncode{BitrateKbps: a.BitrateKbps, SampleRate: a.SampleRate, Channels: a.Channels}
 	}
 	if n := len(t.encodeIdx); n > wire.MaxRungs {
@@ -710,6 +723,34 @@ func (t *Transcoder) SetWatermark(w *picture.Watermark) error {
 	return nil
 }
 
+// checkGain checks an audio gain, in tenths of a dB.
+func checkGain(tenths int) error {
+	if tenths < -codecs.MaxGainTenths || tenths > codecs.MaxGainTenths {
+		return fmt.Errorf("gain of %d tenths of a dB is outside [%d, %d]", tenths, -codecs.MaxGainTenths, codecs.MaxGainTenths)
+	}
+	return nil
+}
+
+// SetAudioGain replaces the audio gain, in tenths of a dB. The running
+// child is told in order with its frames, and moves to it over its next
+// audio frame; everything else is as SetWatermark has it. A Transcoder whose
+// audio is copied has nothing to change. A gain out of range is an error
+// that changes nothing.
+func (t *Transcoder) SetAudioGain(tenths int) error {
+	if err := checkGain(tenths); err != nil {
+		return fmt.Errorf("transcode: set audio gain: %w", err)
+	}
+	if t.configure.Audio == nil {
+		return nil
+	}
+	t.mu.Lock()
+	t.gain = tenths
+	t.gainVersion++
+	t.mu.Unlock()
+	t.wakeRun()
+	return nil
+}
+
 // Shot returns the latest thumbnail and when it arrived, by Options.Now. ok
 // is false while there is none. A shot's PTS is in rendition time: source
 // time + Delay. The caller must not change its JPEG.
@@ -731,8 +772,9 @@ func (t *Transcoder) gotShot(s picture.Shot) {
 	}
 }
 
-// wakeRun asks the Run goroutine to look at the watermark versions. It
-// never blocks: a token already waiting does for every caller.
+// wakeRun asks the Run goroutine to look at the versions of the watermark
+// and the gain. It never blocks: a token already waiting does for every
+// caller.
 func (t *Transcoder) wakeRun() {
 	select {
 	case t.wake <- struct{}{}:
@@ -884,9 +926,9 @@ func (s *run) loop(sub *hub.Sub) error {
 			s.c.handOver()
 			s.c.ready = true
 			s.r.childHello()
-			s.syncWatermark()
+			s.syncSettings()
 		case <-t.wake:
-			s.syncWatermark()
+			s.syncSettings()
 		case <-done:
 			if err := s.exited(); err != nil {
 				return err
@@ -898,8 +940,9 @@ func (s *run) loop(sub *hub.Sub) error {
 	}
 }
 
-// syncWatermark brings the current child up to the current watermark, at
-// its hello event and after every wake.
+// syncSettings brings the current child up to the current watermark and
+// audio gain, at its hello event and after every wake. What follows is said
+// of the watermark, and holds for the gain and its version alike.
 //
 // A child's writer snapshots the watermark and its version into the
 // child's Configure and records that version, under the transcoder's mutex.
@@ -914,25 +957,31 @@ func (s *run) loop(sub *hub.Sub) error {
 // next call. So a call before the snapshot is in the Configure and is never
 // set, and a call after it becomes exactly one set, or collapses into a
 // later one.
-func (s *run) syncWatermark() {
+func (s *run) syncSettings() {
 	t, c := s.t, s.c
 	if c == nil {
 		return // the next child's Configure carries it
 	}
 	t.mu.Lock()
-	configured, has := c.configured, c.watermarkVersion
-	w, cur := t.watermark, t.watermarkVersion
+	configured, hasWatermark, hasGain := c.configured, c.watermarkVersion, c.gainVersion
+	w, watermarkVersion := t.watermark, t.watermarkVersion
+	gain, gainVersion := t.gain, t.gainVersion
 	t.mu.Unlock()
-	if !configured || has == cur {
+	if !configured {
 		return
 	}
-	// Never tryChild: a watermark is not droppable.
-	if !s.toChild(wire.SetWatermark{W: w}) {
-		return // the child is going, or its backlog is full: see toChild
+	// Never tryChild: neither is droppable. When toChild refuses, the child
+	// is going, or its backlog is full: see there.
+	if hasWatermark != watermarkVersion && s.toChild(wire.SetWatermark{W: w}) {
+		t.mu.Lock()
+		c.watermarkVersion = watermarkVersion
+		t.mu.Unlock()
 	}
-	t.mu.Lock()
-	c.watermarkVersion = cur
-	t.mu.Unlock()
+	if hasGain != gainVersion && s.toChild(wire.SetAudioGain{Tenths: gain}) {
+		t.mu.Lock()
+		c.gainVersion = gainVersion
+		t.mu.Unlock()
+	}
 }
 
 // spawn starts a child. The first child is fed from the start of the run;
@@ -1287,10 +1336,12 @@ type child struct {
 	stalled error
 
 	// Under the transcoder's mutex: whether the writer has snapshot the
-	// watermark into this child's Configure, and the version of the
-	// watermark the child has, written by the writer and then by Run.
+	// watermark and the audio gain into this child's Configure, and the
+	// versions of the two the child has, written by the writer and then by
+	// Run.
 	configured       bool
 	watermarkVersion uint64
+	gainVersion      uint64
 
 	// Owned by the writer goroutine: an oversize frame was logged.
 	oversizeLogged bool
@@ -1524,12 +1575,19 @@ func (t *Transcoder) writeChild(c *child) {
 	if t.beforeConfigure != nil {
 		t.beforeConfigure(c)
 	}
-	// One look at the watermark: what the Configure carries is what the
-	// child is recorded to have.
+	// One look at the watermark and the gain: what the Configure carries is
+	// what the child is recorded to have.
 	cfg := t.configure
+	if cfg.Audio != nil {
+		a := *cfg.Audio // of this child's own: the gain changes
+		cfg.Audio = &a
+	}
 	t.mu.Lock()
 	cfg.Watermark = t.watermark
-	c.configured, c.watermarkVersion = true, t.watermarkVersion
+	if cfg.Audio != nil {
+		cfg.Audio.GainTenths = t.gain
+	}
+	c.configured, c.watermarkVersion, c.gainVersion = true, t.watermarkVersion, t.gainVersion
 	t.mu.Unlock()
 	t.wakeRun()
 	if err := t.write(c, cfg); err != nil {

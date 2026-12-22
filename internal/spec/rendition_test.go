@@ -83,16 +83,19 @@ func TestValidateRenditionV4(t *testing.T) {
 		{"level 4.2 of h265", func(r *Rendition) { r.Codec, r.Level = "h265", "4.2" }, `.level: "4.2", want one of 3.0, 3.1, 4.0, 4.1, 5.0, 5.1, 5.2, 6.0, 6.1, 6.2 for h265`},
 		{"level of av1", func(r *Rendition) { r.Codec, r.Level = "av1", "4.0" }, ".level: av1 takes no level"},
 
-		{"b_frames of h265", func(r *Rendition) { r.Codec, r.BFrames = "h265", 3 }, ""},
-		{"b_frames -1 of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", -1 }, ""},
-		{"b_frames of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", 1 }, ".b_frames: baseline has no B-frames; leave b_frames 0 or write -1"},
-		{"b_frames of av1", func(r *Rendition) { r.Codec, r.BFrames = "av1", 2 }, ".b_frames: av1 takes no b_frames"},
-		{"b_frames -1 of av1", func(r *Rendition) { r.Codec, r.BFrames = "av1", -1 }, ".b_frames: av1 takes no b_frames"},
-		{"b_frames -1", func(r *Rendition) { r.BFrames = -1 }, ""},
-		{"b_frames 4", func(r *Rendition) { r.BFrames = 4 }, ".b_frames: 4, want -1 to 3"},
-		{"b_frames -2", func(r *Rendition) { r.BFrames = -2 }, ".b_frames: -2, want -1 to 3"},
-		{"b_frames -2 of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", -2 }, ".b_frames: -2, want -1 to 3"},
-		{"b_frames 99 of nvenc", func(r *Rendition) { r.Encoder, r.BFrames = "nvenc", 99 }, ".b_frames: 99, want -1 to 3"},
+		{"b_frames of h265", func(r *Rendition) { r.Codec, r.BFrames = "h265", new(3) }, ""},
+		{"b_frames -1 of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", new(-1) }, ""},
+		{"b_frames of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", new(1) }, ".b_frames: baseline has no B-frames; leave b_frames out or write 0"},
+		{"b_frames 0 of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", new(0) }, ""},
+		{"b_frames of av1", func(r *Rendition) { r.Codec, r.BFrames = "av1", new(2) }, ".b_frames: av1 has no B-frames; leave b_frames out or write 0"},
+		{"b_frames -1 of av1", func(r *Rendition) { r.Codec, r.BFrames = "av1", new(-1) }, ""},
+		{"b_frames 0 of av1", func(r *Rendition) { r.Codec, r.BFrames = "av1", new(0) }, ""},
+		{"b_frames -1", func(r *Rendition) { r.BFrames = new(-1) }, ""},
+		{"b_frames 0", func(r *Rendition) { r.BFrames = new(0) }, ""},
+		{"b_frames 4", func(r *Rendition) { r.BFrames = new(4) }, ".b_frames: 4, want -1 to 3"},
+		{"b_frames -2", func(r *Rendition) { r.BFrames = new(-2) }, ".b_frames: -2, want -1 to 3"},
+		{"b_frames -2 of baseline", func(r *Rendition) { r.Profile, r.BFrames = "baseline", new(-2) }, ".b_frames: -2, want -1 to 3"},
+		{"b_frames 99 of nvenc", func(r *Rendition) { r.Encoder, r.BFrames = "nvenc", new(99) }, ".b_frames: 99, want -1 to 3"},
 
 		{"max_bitrate_kbps", func(r *Rendition) { r.MaxBitrateKbps = 3000 }, ""},
 		{"max_bitrate_kbps -1", func(r *Rendition) { r.MaxBitrateKbps = -1 }, ".max_bitrate_kbps: -1, want 0 or more"},
@@ -439,11 +442,11 @@ func TestDiffV4(t *testing.T) {
 func TestEncodeV4(t *testing.T) {
 	s := laddered(Rendition{
 		Label: "a", Codec: "h265", Width: 1280, Height: 720, ResizeMode: "crop", Framerate: "30000/1001",
-		BitrateKbps: 2000, MaxBitrateKbps: 2500, BFrames: 1, Preset: "p5", Encoder: "nvenc", Profile: "main10", Level: "4.0",
+		BitrateKbps: 2000, MaxBitrateKbps: 2500, BFrames: new(1), Preset: "p5", Encoder: "nvenc", Profile: "main10", Level: "4.0",
 		NoFallback: true,
 	})
-	s.Transcode.Audio = &Audio{BitrateKbps: 96}
-	s.Transcode.Watermark = &Watermark{Text: "x"}
+	s.Transcode.Audio = &Audio{BitrateKbps: 96, GainDB: -2.5}
+	s.Transcode.Watermark = &Watermark{Text: "x", MarginXPct: new(0.0), MarginYPct: new(12.5)}
 	s.Transcode.Video = &VideoOptions{Deinterlace: "auto", KeyframeIntervalSec: 2}
 	// A field added later must be set here too.
 	for _, v := range []any{s.Transcode.Renditions[0], *s.Transcode.Video, *s.Transcode} {
