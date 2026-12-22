@@ -27,6 +27,17 @@ A64=$(printf '%064d' 0 | tr 0 a)
 B64=$(printf '%064d' 0 | tr 0 b)
 FLAGS='--enable-gpl --enable-version3 --disable-debug --enable-shared --disable-static --enable-pic --enable-cuda-llvm --enable-libalpha --enable-libgamma-a --enable-libgamma-b --disable-libfdk-aac'
 
+# derived TARGET SHA RECIPE ENTRY...: the digest of a list's "# derived" line,
+# made here without the script: the archive's name, its sha256, the recipe's
+# commit and the entries, "<name> <flag|-> <source> <commit>" each, sorted.
+derived() {
+	{
+		printf 'asset ffmpeg-n0.0.0-%s-gpl-shared-8.1.tar.xz\nsha256 %s\nrecipe %s\n' "$1" "$2" "$3"
+		shift 3
+		printf '%s\n' "$@"
+	} | sha256sum | cut -d ' ' -f 1
+}
+
 # lib TARGET FLAGS: C/prefix/TARGET/lib with libavutil.so.60 and
 # libavutil.so.60.8.100, each: binary bytes, a NUL, the configure line, a
 # NUL, and binary data that holds a flag, larger than a pipe's buffer.
@@ -270,6 +281,47 @@ STUB
 	want "rust-unread-$o" 1 '' 'ffmpeg-notices: the Rust paths of the linux64 archive cannot be read'
 done
 
+# An entry with no flag of FFmpeg's configure, beta, dropped from the list:
+# nothing in the archive names it, so only the digest misses it. Its folder
+# may go with it, or stay, named by the other target's list.
+CHANGED='ffmpeg-notices: linux64.list is not as it was derived: an entry was dropped, added or changed; run scripts/ffmpeg-notices.sh derive --verify amd64'
+case_dir dropped
+edit notices/linux64.list '/^beta /d'
+rm -r "$C/notices/beta"
+check
+want dropped 1 '' "$CHANGED"
+case_dir dropped-other-lists
+sed -n '/^beta /p' "$C/notices/linux64.list" >>"$C/notices/linuxarm64.list"
+edit notices/linux64.list '/^beta /d'
+check
+want dropped-other-lists 1 '' "$CHANGED"
+run check arm64 "$C/prefix/linuxarm64" "$C/notices"
+want added 1 '' "$(printf '%s\n' "$CHANGED" | sed 's/linux64/linuxarm64/; s/amd64/arm64/')"
+case_dir changed-commit
+edit notices/linux64.list 's/ v2.0.0$/ v2.0.1/'
+edit notices/beta/SOURCE 's/^commit .*/commit v2.0.1/'
+check
+want changed-commit 1 '' "$CHANGED"
+# A new pin whose name and sha256 were written over the old list's.
+case_dir new-pin
+edit scripts/ffmpeg-dev.sh "s/$A64/$B64/"
+edit notices/linux64.list "s/^# sha256 .*/# sha256 $B64/"
+check
+want new-pin 1 '' "$CHANGED"
+case_dir no-derived
+edit notices/linux64.list '/^# derived/d'
+check
+want no-derived 1 '' 'ffmpeg-notices: linux64.list has no "# derived" line'
+# The order of the entries, the licences and the encoders are a person's.
+case_dir reordered
+{
+	sed '/^[a-z]* .*https/d; s/^encoders:.*/encoders: libx264/' "$C/notices/linux64.list"
+	sed -n '/^[a-z]* .*https/p' "$C/notices/linux64.list" | sed 's/^alpha MIT/alpha ISC/' | sort -r
+} >"$C/list"
+mv "$C/list" "$C/notices/linux64.list"
+check
+want reordered 0 '' ''
+
 case_dir stray-folder
 cp -R "$C/notices/alpha" "$C/notices/bar"
 check
@@ -306,11 +358,11 @@ want draft 1 '' 'ffmpeg-notices: linux64.list gives no licence for alpha'
 case_dir short-line
 echo 'delta MIT -' >>"$C/notices/linux64.list"
 check
-want short-line 1 '' 'ffmpeg-notices: linux64.list line 8 is not "<name> <spdx> <flag|-> <source> <commit>"'
+want short-line 1 '' 'ffmpeg-notices: linux64.list line 9 is not "<name> <spdx> <flag|-> <source> <commit>"'
 case_dir dotdot
 edit notices/linux64.list 's/^beta /..\/x /'
 check
-want dotdot 1 '' 'ffmpeg-notices: linux64.list line 6 is not "<name> <spdx> <flag|-> <source> <commit>"'
+want dotdot 1 '' 'ffmpeg-notices: linux64.list line 7 is not "<name> <spdx> <flag|-> <source> <commit>"'
 case_dir twice
 sed -n '/^alpha/p' "$C/notices/linux64.list" >"$C/line"
 cat "$C/line" >>"$C/notices/linux64.list"
@@ -444,6 +496,12 @@ SCRIPT_COMMIT="w1"
 ffbuild_enabled() { [[ $TARGET == win* ]]; }
 S
 }
+DA='a --enable-liba1,--enable-liba2 https://example.invalid/a.git a1'
+DC='c --enable-libc https://example.invalid/c.tar.gz c5'
+DD='d --enable-libd https://example.invalid/d.git d1'
+DE='e - https://example.invalid/e-headers.git v5'
+DE2='e-2 - https://example.invalid/e-loader.git e2'
+DS='svn - https://example.invalid/svn/trunk 7113'
 NOSRC='ffmpeg-notices: base is enabled and names no source: it is not on the list'
 
 case_dir derive
@@ -452,6 +510,7 @@ run derive --recipe "$C/recipe" amd64
 want derive-amd64 0 "# asset ffmpeg-n0.0.0-linux64-gpl-shared-8.1.tar.xz
 # sha256 $A64
 # recipe https://github.com/FFmpeg-Builds/FFmpeg-Builds local
+# derived $(derived linux64 "$A64" local "$DA" "$DC" "$DD" "$DE" "$DE2" "$DS")
 encoders:
 a NOASSERTION --enable-liba1,--enable-liba2 https://example.invalid/a.git a1
 c NOASSERTION --enable-libc https://example.invalid/c.tar.gz c5
@@ -464,6 +523,7 @@ run derive --recipe "$C/recipe" arm64
 want derive-arm64 0 "# asset ffmpeg-n0.0.0-linuxarm64-gpl-shared-8.1.tar.xz
 # sha256 $B64
 # recipe https://github.com/FFmpeg-Builds/FFmpeg-Builds local
+# derived $(derived linuxarm64 "$B64" local "$DA" "$DD" "$DE" "$DE2" "$DS")
 encoders:
 a NOASSERTION --enable-liba1,--enable-liba2 https://example.invalid/a.git a1
 d NOASSERTION --enable-libd https://example.invalid/d.git d1
@@ -478,6 +538,11 @@ got=$(SCRIPT_REPO=https://example.invalid/env.git SCRIPT_COMMIT=env bash "$C/scr
 # The licences and the encoders are a person's: they do not differ.
 run derive --verify --recipe "$C/recipe" amd64 "$C/mine.list"
 want verify 0 '' "$NOSRC"
+# A list whose entries are the recipe's is told its digest.
+sed '/^# derived/d' "$C/mine.list" >"$C/none.list"
+run derive --verify --recipe "$C/recipe" amd64 "$C/none.list"
+want verify-no-derived 1 '' "$NOSRC
+ffmpeg-notices: linux64.list needs the line: $(sed -n '/^# derived/p' "$C/mine.list")"
 edit mine.list 's/ c5$/ c6/'
 run derive --verify --recipe "$C/recipe" amd64 "$C/mine.list"
 want verify-commit 1 '' "$NOSRC

@@ -29,6 +29,7 @@ This guide protects the file, writes and replaces secrets, and edits a config ar
 | The stream key and the credentials inside a push URL | [`streams.outputs.push.url`](../reference/config.md#streams.outputs.push.url) |
 | The passphrase of a stream's SRT output | [`streams.outputs.srt_passphrase`](../reference/config.md#streams.outputs.srt_passphrase) |
 | The key that signs play and publish tokens | [`sessions.token_secret`](../reference/config.md#sessions.token_secret) |
+| The key that signs a playback policy's tokens | [`policies.token_secret`](../reference/config.md#policies.token_secret) |
 | The hashes of the users' passwords | [`users.password`](../reference/config.md#users.password) |
 | A webhook target's signing key, its header values and the credentials inside its URL | [`webhooks.targets.secret`](../reference/config.md#webhooks.targets.secret), [`webhooks.targets.headers`](../reference/config.md#webhooks.targets.headers), [`webhooks.targets.url`](../reference/config.md#webhooks.targets.url) |
 
@@ -140,6 +141,7 @@ A mask stands only for the secret it was shown for:
 | A webhook target's `secret` | The target keeps its name, and its URL keeps its scheme, host and port. |
 | A header value of a webhook target | The target's URL is the same text. |
 | `sessions.token_secret` | A token secret is stored. |
+| A policy's `token_secret` | The policy keeps its `code`. |
 | A user's `password` | The user keeps its name. Its place in the list, its role and its streams may change. |
 
 When a mask has nothing to stand for, the write is refused with 422, and the message names the field. Send the real value instead.
@@ -156,7 +158,8 @@ Write the new value where the old one is, in the file or through the API, and ap
 
 | Secret | What the new value does |
 |---|---|
-| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Mint new tokens. |
+| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Within 2 seconds it also ends the open HTTP-TS, RTMP, RTSP and SRT sessions on an old token, on every stream that asks for a token. Mint new tokens. |
+| A policy's `token_secret` | The server refuses every token signed with the policy's old secret from the next request, and ends the open HTTP-TS, RTMP, RTSP and SRT sessions on one within 2 seconds. Give the new secret to everything that mints the policy's tokens. |
 | `streams.outputs.srt_passphrase` | The stream's SRT players are disconnected. They need the new passphrase to connect again. |
 | An input's URL or headers | That input reconnects, and no other input does. |
 | A push URL | That push reconnects, and the other pushes stay. |
