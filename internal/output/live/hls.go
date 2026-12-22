@@ -89,6 +89,12 @@ func parseTrackPlaylist(name string) (media.Kind, int, bool) {
 	return kind, int(n), ok
 }
 
+// roundSec returns d in whole seconds, as a player rounds the EXTINF printed
+// for it: the least EXT-X-TARGETDURATION of a playlist that lists it.
+func roundSec(d time.Duration) int {
+	return int(math.Round(d.Round(time.Millisecond).Seconds()))
+}
+
 // targetDuration returns the playlist's EXT-X-TARGETDURATION: ceil(Target)
 // seconds, raised when a listed EXTINF rounds above it, and not lowered again
 // for the same playlist key, but once after SetSegments has lowered the
@@ -96,7 +102,7 @@ func parseTrackPlaylist(name string) (media.Kind, int, bool) {
 func (p *Packager) targetDuration(key string, s Snapshot, extinfs []time.Duration) int {
 	td := int(math.Ceil(float64(s.Target) / media.ClockRate))
 	for _, d := range extinfs {
-		td = max(td, int(math.Round(d.Round(time.Millisecond).Seconds()))) // as printed by EXTINF
+		td = max(td, roundSec(d))
 	}
 	p.tdMu.Lock()
 	defer p.tdMu.Unlock()

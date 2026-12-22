@@ -28,7 +28,7 @@ const (
 	// over, every 6 s, a frame lasts 61 ms.
 	segTol = 100 * time.Millisecond
 	// segWait bounds the wait for a window of 30 s to fill on a busy host.
-	segWait = 90 * time.Second
+	segWait = 2 * time.Minute
 )
 
 // segStream is stream name on input with the live block l, HLS, DASH and a
@@ -326,6 +326,61 @@ func TestLiveSegmentsEdit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLiveSegmentsEditShorter edits 3 segments of 10 s to 3 of 1 s, while
+// ffmpeg plays the stream over HLS, in both its forms,
+// and over DASH: the playlists come down to 3 s of media from 30 s, and only
+// once every player has read of the shorter segments, so none loses media.
+func TestLiveSegmentsEditShorter(t *testing.T) {
+	t.Parallel()
+	ffmpeg := testpeer.Require(t, "ffmpeg")
+	m := dvrStart(t, dvrOpt{})
+	long, short := spec.Live{SegmentSec: 10, WindowSegments: 3}, spec.Live{SegmentSec: 1, WindowSegments: 3}
+	sp := segStream("cam", clipInput(t, ffmpeg, "h264_aac.ts"), long)
+	hookCreate(t, m.harness, sp)
+	segFull(t, m.harness, "cam", long)
+	watch := watchPlaylist(m.live("cam") + "cmaf/v0.m3u8")
+	t.Cleanup(watch.end)
+
+	// The players start 30 s behind, and the window comes down about 70 s
+	// after the edit.
+	const play = 115 * time.Second
+	runs := map[string]<-chan srvRun{}
+	for f, opts := range map[string][]string{
+		"hls/index.m3u8": {"-max_reload", "100"}, "cmaf/master.m3u8": {"-max_reload", "100"}, "cmaf/index.mpd": nil,
+	} {
+		ch := make(chan srvRun, 1)
+		runs[f] = ch
+		go func() {
+			args := append([]string{"-nostdin", "-hide_banner", "-v", "error"}, opts...)
+			args = append(args, "-i", m.live("cam")+f,
+				"-t", strconv.Itoa(int(play.Seconds())), "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "framecrc", "-")
+			ch <- execFor(t, play+time.Minute, ffmpeg, args...)
+		}()
+	}
+	reads := map[string]<-chan srvSeg{}
+	for _, f := range []string{pathHLSTS, pathHLSFMP4, pathDASH} {
+		reads[f] = m.readSegmented(f, "cam", play)
+	}
+	time.Sleep(3 * time.Second)
+
+	sp.Live = &short
+	putApplied(t, m.harness, sp, "live")
+	segFull(t, m.harness, "cam", short)
+	for f, ch := range runs {
+		r := <-ch
+		require.NoError(t, r.err, "ffmpeg %s: %s", f, e2eShow(r.stderr))
+		t.Logf("ffmpeg %s: %s", f, e2eShow(r.stderr))
+		segNoHole(t, parseFramecrc(t, []byte(r.stdout)), play, f)
+	}
+	for f, ch := range reads {
+		r := <-ch
+		assert.Equal(t, 1, avEpochs(t, f, r.c, r.err), "%s: epochs", f)
+	}
+	watch.end()
+	watch.check(t, 0)
+	assert.Equal(t, short.SegmentSec, mediaPlaylist(t, m.live("cam")+"cmaf/v0.m3u8").TargetDuration)
 }
 
 // TestLongSegmentsKeepSession: a viewer of 10 s segments asks for a playlist

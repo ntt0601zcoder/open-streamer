@@ -13,8 +13,7 @@ import (
 // DASH builders:
 //
 //   - Segments is the window, oldest first, at most Window entries, or more
-//     for a while after SetSegments has raised the target and lowered the
-//     window (store.trim). Seq increases by one between neighbours.
+//     for a while after SetSegments has changed the target (store.hold). Seq increases by one between neighbours.
 //   - A segment that left the window is never in Segments again, but its
 //     files stay served by URL for its duration plus the longest total
 //     duration of a window that held it, counted from its eviction on the
@@ -229,8 +228,9 @@ func (s Snapshot) IsListed(seg SegmentInfo) bool {
 // reaches. Its init stays servable as long.
 type store struct {
 	ast        time.Time
-	keep       int64  // ticks of media the window keeps of the segments before keepBefore (trim)
-	keepBefore uint64 // the first segment opened after SetSegments last raised the target
+	keep       int64  // ticks of media that follow a held segment before it may leave the window; 0 when none is held
+	holdAll    bool   // every segment is held, until the window starts at holdSeq
+	holdSeq    uint64 // without holdAll, the segments before it are held
 	segs       []SegmentInfo
 	longest    []int64        // per segment of segs: the longest total duration, ticks, of a window that held it
 	past       []pastSegment  // segments that left the window and are still served by URL, oldest first
@@ -304,20 +304,47 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	s.trim(window, now)
 }
 
-// trim moves segments beyond window to past, but for those from before
-// keepBefore without which the window would last less than keep: they were
-// cut by a shorter target, and a playlist must not lose a segment while what
-// stays lasts less than three target durations (RFC 8216 §6.2.2). It then
-// drops past segments whose grace has run out at now (the packager's clock)
+// hold keeps segments beyond the window's length after a change of the target,
+// next being the first segment opened after it and target the largest target
+// duration, in ticks, the playlists have or will have. A playlist must not
+// lose a segment while what stays lasts less than three target durations (RFC
+// 8216 §6.2.2), and a player waits about one of them between two reads: a
+// window of short segments could move past some it would never learn of. So a
+// segment stays until three target durations of media follow it (trim). That
+// holds first until the segments of before the change have left, while the
+// playlists still have the target duration of before; and then for the
+// segments listed by that time, so that every player has read the new target
+// duration before the window comes down to its length. A change made during
+// that starts it over, with the largest of the target durations. Without a
+// segment there is no playlist to keep.
+func (s *store) hold(next uint64, target int64) {
+	if len(s.segs) == 0 {
+		return
+	}
+	s.keep = max(s.keep, 3*target)
+	s.holdAll, s.holdSeq = true, next
+}
+
+// holds reports whether seg may not leave the window while less than keep
+// follows it.
+func (s *store) holds(seg SegmentInfo) bool {
+	return s.keep > 0 && (s.holdAll || seg.Seq < s.holdSeq)
+}
+
+// trim moves segments beyond window to past, but for those that hold keeps,
+// and takes hold's steps as the window moves. It then drops past segments whose grace has run out at now (the packager's clock)
 // or that boundPast drops, and drops epochs nothing in the window needs and
 // retained inits nothing in the window or past needs.
 func (s *store) trim(window int, now time.Time) {
 	var left int64
 	for _, seg := range s.segs {
 		left += seg.Duration
+		if s.keep > 0 { // a segment longer than the target raises the target duration
+			s.keep = max(s.keep, 3*media.ClockRate*int64(roundSec(media.ToDuration(seg.Duration))))
+		}
 	}
 	n := 0
-	for len(s.segs)-n > window && (s.segs[n].Seq >= s.keepBefore || left-s.segs[n].Duration >= s.keep) {
+	for len(s.segs)-n > window && (!s.holds(s.segs[n]) || left-s.segs[n].Duration >= s.keep) {
 		left -= s.segs[n].Duration
 		n++
 	}
@@ -339,6 +366,13 @@ func (s *store) trim(window int, now time.Time) {
 	}
 	for i := range s.longest {
 		s.longest[i] = max(s.longest[i], left)
+	}
+	if s.keep > 0 && s.segs[0].Seq >= s.holdSeq {
+		if s.holdAll {
+			s.holdAll, s.holdSeq = false, s.segs[len(s.segs)-1].Seq+1
+		} else {
+			s.keep = 0
+		}
 	}
 	s.past = slices.DeleteFunc(s.past, func(p pastSegment) bool { return !now.Before(p.until) })
 	s.boundPast()

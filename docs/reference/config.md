@@ -1117,10 +1117,11 @@ It holds for HLS, in both its forms, and DASH, under the stream's name and under
 
 How many segments an HLS playlist or a DASH manifest lists, from 3 to 60. `0` is the default.
 The server keeps them in memory.
+After an edit of `segment_sec`, a playlist lists more for a while: the segments from before the edit, and then the ones that were listed beside them, each stay until three times the longer of the two lengths follows.
 
 - **Type:** integer
 - **Default:** `6`
-- **Applies:** `live`: a shorter window drops the oldest segments from the playlists at once, but for those that keep the playlists as long as three segments of a length raised in the same edit
+- **Applies:** `live`: a shorter window drops the oldest segments from the playlists at once, but for those that an edit of `segment_sec` keeps
 
 ### `streams.outputs.hls`
 

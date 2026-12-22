@@ -2,6 +2,7 @@ package live
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
@@ -15,11 +16,12 @@ import (
 )
 
 // livePackager is a packager on a clock that follows the media fed to it, a
-// source with a keyframe every second.
+// source with a keyframe every key seconds, 1 at first.
 type livePackager struct {
 	p   *Packager
 	clk *fakeNow
 	at  int64 // seconds fed
+	key int
 	cfg *media.TrackConfig
 }
 
@@ -27,7 +29,7 @@ func newLivePackager(t *testing.T, opt Options) *livePackager {
 	t.Helper()
 	h := hub.New(hub.Options{})
 	h.SetAnchor(media.Anchor{Epoch: 1, Start: 0, Wall: t0})
-	l := &livePackager{clk: &fakeNow{t: t0}, cfg: h264Config(t)}
+	l := &livePackager{clk: &fakeNow{t: t0}, key: 1, cfg: h264Config(t)}
 	opt.Now = l.clk.Now
 	l.p = NewPackager(h, opt)
 	return l
@@ -35,7 +37,8 @@ func newLivePackager(t *testing.T, opt Options) *livePackager {
 
 // feed hands the packager sec seconds of video in real time.
 func (l *livePackager) feed(sec int) {
-	for _, d := range synthRate(l.cfg, 1, l.at*media.ClockRate, 25*sec, 3600, 25) {
+	for i, d := range synthRate(l.cfg, 1, l.at*media.ClockRate, 25*sec, 3600, 25) {
+		d.Frame.Key = (int(l.at)*25+i)%(25*l.key) == 0
 		l.clk.Set(t0.Add(media.ToDuration(d.Frame.PTS)))
 		l.p.Handle(d)
 	}
@@ -88,8 +91,10 @@ func TestSegmentsAndWindow(t *testing.T) {
 }
 
 // TestSetSegmentsShorter lowers the segments from 4 s to 1 s while playlists
-// are read: nothing is lost or renumbered, and the target duration falls
-// once no segment of before is listed.
+// are read: nothing is lost or renumbered. The playlists list three of the
+// segments of 4 s until the last of them has gone, and as much again for the
+// players that read the target duration of 4 s; only then does the window
+// come down to three segments of 1 s.
 func TestSetSegmentsShorter(t *testing.T) {
 	l := newLivePackager(t, Options{Target: 4 * media.ClockRate, Window: 3})
 	srv := serve(l.p)
@@ -99,19 +104,26 @@ func TestSetSegmentsShorter(t *testing.T) {
 	w.check("before")
 	l.p.SetSegments(media.ClockRate, 3, 10*media.ClockRate)
 	assert.EqualValues(t, media.ClockRate, l.p.Target())
+	ones := func(n int, before ...int) []int { return append(before, slices.Repeat([]int{1}, n)...) }
 	for _, c := range []struct {
 		feed, td int
 		first    uint64
 		secs     []int
 	}{
 		{0, 4, 1, []int{4, 4, 4}},
-		{1, 4, 2, []int{4, 4, 3}}, // the open one ended at its next keyframe
-		{1, 4, 3, []int{4, 3, 1}},
-		{1, 4, 4, []int{3, 1, 1}}, // it was opened before the call
-		{1, 1, 5, []int{1, 1, 1}},
+		{1, 4, 1, []int{4, 4, 4, 3}}, // the open one ended at its next keyframe
+		{1, 4, 2, ones(1, 4, 4, 3)},
+		{4, 4, 3, ones(5, 4, 3)},
+		{4, 4, 4, ones(9, 3)}, // it was opened before the call
+		{3, 1, 5, ones(12)},
+		{11, 1, 16, ones(12)},
+		{1, 1, 26, ones(3)},
+		{1, 1, 27, ones(3)},
 	} {
-		l.feed(c.feed)
-		w.check("after the edit")
+		for range c.feed {
+			l.feed(1)
+			w.check("after the edit")
+		}
 		for _, path := range paths {
 			td, first, secs := durations(t, srv, path)
 			assert.Equal(t, c.td, td, path)
@@ -119,10 +131,110 @@ func TestSetSegmentsShorter(t *testing.T) {
 			assert.Equal(t, c.secs, secs, path)
 		}
 	}
-	assert.Equal(t, 4*time.Second, l.p.LongestSegment(), "the ones of 4 s are still served")
 	l.feed(40)
 	assert.Equal(t, time.Second, l.p.LongestSegment())
 	assert.Zero(t, l.p.Errors())
+}
+
+// TestSetSegmentsPollers edits the segments while players read a playlist
+// once per one and a half of the target duration they read last: none of them
+// misses a segment, and the playlist never loses one while the rest lasts
+// less than three target durations (RFC 8216 §6.2.2).
+func TestSetSegmentsPollers(t *testing.T) {
+	type set struct{ sec, window int }
+	for _, c := range []struct {
+		name  string
+		key   int // seconds between keyframes
+		sets  []set
+		every int // seconds between two edits
+	}{
+		{"10x3 to 1x3", 1, []set{{10, 3}, {1, 3}}, 0},
+		{"10x6 to 1x6", 1, []set{{10, 6}, {1, 6}}, 0},
+		{"10x30 to 1x3", 1, []set{{10, 30}, {1, 3}}, 0},
+		{"10x6 to 2x6", 1, []set{{10, 6}, {2, 6}}, 0},
+		{"4x3 to 1x3", 1, []set{{4, 3}, {1, 3}}, 0},
+		{"4x3 to 1x12", 1, []set{{4, 3}, {1, 12}}, 0},
+		{"1x12 to 4x3", 1, []set{{1, 12}, {4, 3}}, 0},
+		{"1x60 to 10x3", 1, []set{{1, 60}, {10, 3}}, 0},
+		{"segments of 3 s to 6 s", 3, []set{{1, 12}, {4, 3}}, 0},
+		{"segments of 9 s to 3 s", 3, []set{{7, 3}, {1, 3}}, 0},
+		{"down twice", 1, []set{{10, 3}, {4, 3}, {1, 3}}, 7},
+		{"down, then up", 1, []set{{10, 3}, {1, 3}, {4, 3}}, 25},
+		{"down, then up at the end", 1, []set{{10, 3}, {1, 3}, {4, 3}}, 65},
+		{"down, then a shorter window", 1, []set{{10, 6}, {1, 12}, {1, 3}}, 15},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newLivePackager(t, Options{Target: int64(c.sets[0].sec) * media.ClockRate, Window: c.sets[0].window})
+			l.key = c.key
+			srv := serve(l.p)
+			const path = "/live/s/cmaf/v0.m3u8"
+			type player struct {
+				next int64 // when it reads the playlist again
+				seen uint64
+			}
+			var players []*player
+			start := uint64(0)
+			poll := func() {
+				td, first, secs := durations(t, srv, path)
+				sum := 0
+				for _, s := range secs {
+					sum += s
+				}
+				if first > start {
+					require.GreaterOrEqual(t, sum, 3*td, "at %d s: target duration %d, segments %v", l.at, td, secs)
+				}
+				start = first
+				for i, p := range players {
+					if l.at < p.next {
+						continue
+					}
+					require.LessOrEqual(t, first, p.seen+1, "at %d s: player %d lost segments", l.at, i)
+					p.seen, p.next = first+uint64(len(secs))-1, l.at+int64(td*3/2)
+				}
+			}
+			l.feed(c.sets[0].window*c.sets[0].sec*3 + 40)
+			td, first, secs := durations(t, srv, path)
+			for i := range max(1, td*3/2) { // the players read at different times
+				players = append(players, &player{next: l.at + int64(i), seen: first + uint64(len(secs)) - 1})
+			}
+			for range 15 {
+				l.feed(1)
+				poll()
+			}
+			for i, s := range c.sets[1:] {
+				if i > 0 {
+					for range c.every {
+						l.feed(1)
+						poll()
+					}
+				}
+				l.p.SetSegments(int64(s.sec)*media.ClockRate, s.window, 0)
+				poll()
+			}
+			for range 100 {
+				l.feed(1)
+				poll()
+			}
+			last := c.sets[len(c.sets)-1]
+			want := (last.sec + c.key - 1) / c.key * c.key
+			td, _, secs = durations(t, srv, path)
+			assert.Equal(t, want, td)
+			assert.Equal(t, slices.Repeat([]int{want}, last.window), secs)
+		})
+	}
+}
+
+// TestSetSegmentsBeforeFirst: a change before the first segment leaves no
+// playlist to keep, so the window is the new one from the start.
+func TestSetSegmentsBeforeFirst(t *testing.T) {
+	l := newLivePackager(t, Options{Target: 10 * media.ClockRate, Window: 3})
+	srv := serve(l.p)
+	l.feed(1)
+	l.p.SetSegments(media.ClockRate, 3, 0)
+	l.feed(8)
+	td, _, secs := durations(t, srv, "/live/s/cmaf/v0.m3u8")
+	assert.Equal(t, 1, td)
+	assert.Equal(t, []int{1, 1, 1}, secs)
 }
 
 // TestSetSegmentsLonger raises the segments from 1 s to 4 s: the target
@@ -212,5 +324,35 @@ func TestWriteTimeout(t *testing.T) {
 		10 * time.Second: 20 * time.Second, 20 * time.Second: 40 * time.Second,
 	} {
 		assert.Equal(t, want, WriteTimeout(base, seg), seg)
+	}
+}
+
+// deadlineWriter records the write deadline of a response.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	left time.Duration
+}
+
+func (w *deadlineWriter) SetWriteDeadline(at time.Time) error {
+	w.left = time.Until(at)
+	return nil
+}
+
+// TestSegmentWriteDeadline: a segment of 10 s has twice the time a playlist
+// has to be read.
+func TestSegmentWriteDeadline(t *testing.T) {
+	l := newLivePackager(t, Options{Target: 10 * media.ClockRate, Window: 3})
+	l.feed(31)
+	srv := serve(l.p)
+	for path, want := range map[string]time.Duration{
+		"/live/s/hls/index.m3u8": defaultWriteTimeout,
+		"/live/s/cmaf/index.mpd": defaultWriteTimeout,
+		"/live/s/hls/1.ts":       2 * defaultWriteTimeout,
+		"/live/s/cmaf/0-1.m4s":   2 * defaultWriteTimeout,
+	} {
+		w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+		srv.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, w.Code, path)
+		assert.InDelta(t, want.Seconds(), w.left.Seconds(), 5, path)
 	}
 }

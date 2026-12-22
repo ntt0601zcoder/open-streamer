@@ -1,6 +1,8 @@
 package dvr
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -70,4 +72,34 @@ func TestLongestSegment(t *testing.T) {
 	require.NoError(t, err)
 	r.Begin(Session{Target: 10 * sec}, day).Close(StopDVROff)
 	assert.Equal(t, 10*time.Second, sv.l.LongestSegment("cam"))
+}
+
+// deadlineWriter records the write deadline of a response.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	left time.Duration
+}
+
+func (w *deadlineWriter) SetWriteDeadline(at time.Time) error {
+	w.left = time.Until(at)
+	return nil
+}
+
+// TestSegmentWriteDeadline: in a recording with segments of 10 s a segment
+// has twice the time a playlist has to be read.
+func TestSegmentWriteDeadline(t *testing.T) {
+	sv := newServed(t, Options{})
+	deadline := func(name string) float64 {
+		w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+		sv.h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/dvr/cam/"+name, nil))
+		require.Equal(t, http.StatusOK, w.Code, name)
+		return w.left.Seconds()
+	}
+	base := sv.h.timeout.Seconds()
+	assert.InDelta(t, base, deadline("0-0.m4s"), 5)
+	r, err := sv.l.Recorder("cam")
+	require.NoError(t, err)
+	r.Begin(Session{Target: 10 * sec}, day).Close(StopDVROff)
+	assert.InDelta(t, 2*base, deadline("0-0.m4s"), 5)
+	assert.InDelta(t, base, deadline("v0.m3u8"), 5)
 }

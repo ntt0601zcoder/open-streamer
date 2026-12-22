@@ -60,19 +60,21 @@ A source with rare keyframes cannot hold a segment open for ever. The server cut
 
 ### Choose the window
 
-The window is the media that the playlists list: `segment_sec` times `window_segments`.
+The window is the media that the playlists list: `window_segments` times the length of a segment, which is `segment_sec` or more, as [the keyframes](#match-the-keyframes) have it.
 It is how far a viewer can go back, and how long a player may lose its network and still go on where it stopped.
 
 - `6`, the default, suits most streams.
 - `3`, the least, saves memory. A player that starts three segments behind then starts at the oldest one listed.
-- `60` is the most, and the window is at most 300 seconds, whatever the two values.
+- `60` is the most, and `segment_sec` times `window_segments` may not be above 300 seconds.
+- That limit counts `segment_sec`, not the keyframes, so rare keyframes make a longer window than the two keys say. With one every 10 seconds, the default 6 segments last 60 seconds, not 12, and 60 segments last 600.
 
 To go back further than a few minutes, [record the stream](record-and-play-back.md).
 
 ### Count the memory
 
 The server keeps the segments in memory: the window, and about as much again of segments that left it, so that a slow player can finish them.
-It keeps each segment as MPEG-TS and as fragmented MP4. A stream with a ladder also keeps each rendition twice, for the stream's own name and for the rendition's.
+Take the window from the real length of the segments: with keyframes every 10 seconds, the default window lasts 60 seconds and not 12.
+The server keeps each segment as MPEG-TS and as fragmented MP4. A stream with a ladder also keeps each rendition twice, for the stream's own name and for the rendition's.
 
 | The stream | Memory of its segments, about |
 |---|---|
@@ -126,9 +128,10 @@ A change of the `live` block alone is applied to the running stream: the answer 
 No player is disconnected, and a recording goes on:
 
 - The segment that is open ends by the new length, and so does every later one.
-- A shorter window drops the oldest segments from the playlists at once. They stay served to the players that are reading them.
-- After a change to longer segments, the playlists keep enough of the shorter ones to last three times the new `segment_sec`, even when that is more than `window_segments`.
+- A shorter `window_segments` alone drops the oldest segments from the playlists at once. They stay served to the players that are reading them.
+- After a change of `segment_sec`, the playlists list more than `window_segments` for a while, so that no player misses a segment between two reads. They keep at least three times the longer of the two lengths until the segments from before the change have left, and for as long again. From 3 segments of 10 seconds to 3 of 1 second, that takes a little over a minute.
 - After a change to shorter segments, the HLS playlists keep their `EXT-X-TARGETDURATION` until the longer segments have left them. A player that starts before then keeps the longer delay.
+- A player that plays further behind live than the new window lasts, and has not read ahead, skips to the window when it comes down.
 
 > **Note:** Players built on an older FFmpeg, such as 6.1, can lose a track when the segments become longer: their HLS reader gives up on a playlist that gains nothing in three reads. Start such a player again after the change, or give `ffmpeg` and `ffplay` the option `-max_reload 100` before the address.
 
@@ -142,7 +145,7 @@ Read a media playlist of the stream:
 curl -s http://media.example.net:8080/live/cam1/cmaf/v0.m3u8 | grep -E 'TARGETDURATION|EXTINF'
 ```
 
-The `EXTINF` lines give the length of each segment, and there are as many as `window_segments` once the window is full.
+The `EXTINF` lines give the length of each segment, and there are as many as `window_segments` once the window is full, or a minute or two after a change of `segment_sec`.
 
 ## Troubleshooting
 

@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/png"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +29,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/transcodetest"
+	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
 )
 
 // The inputs of the live-edit tests.
@@ -920,6 +923,18 @@ func TestSupervisorLiveSegments(t *testing.T) {
 	require.Eventually(t, func() bool { return d.last(t).seg.Duration >= 360000 }, waitFor, time.Millisecond)
 	assert.False(t, d.last(t).seg.Forced)
 	assert.Equal(t, []string{"start"}, d.recorded())
+	// The recording goes by the new target too, not by its session's.
+	rolling := func() time.Duration {
+		w := httptest.NewRecorder()
+		r.env.DVR.Handler(func(string, string) bool { return true }).
+			ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/dvr/cam/index.mpd", nil))
+		m, err := dash.Parse(w.Body.Bytes())
+		if w.Code != http.StatusOK || err != nil {
+			return 0
+		}
+		return time.Duration(m.MinimumUpdatePeriod)
+	}
+	require.Eventually(t, func() bool { return rolling() == 4*time.Second }, waitFor, 10*time.Millisecond, "the update period of the recording's manifest")
 	for name, p := range packs {
 		assert.Same(t, p, s.View().Packs[name], "%s was replaced", name)
 	}

@@ -264,30 +264,42 @@ func segments(target int64, window int) (int64, int) {
 // Options.MaxDuration, 0 meaning what it means there. The open segment ends
 // by the new target (segment.Segmenter.SetTarget), and a shorter window
 // drops the oldest segments at once, which stay served by URL as any segment
-// that leaves the window does; under a higher target it keeps three targets
-// of the media listed before the call (store.trim). The numbering goes on and
-// no discontinuity is made. After a lower target the HLS playlists keep their
-// EXT-X-TARGETDURATION until they list no segment opened before the call. It
-// is safe to call concurrently with every other method.
+// that leaves the window does. After a change of the target the window comes
+// down in steps instead, so that no player that reads the playlists by the
+// target duration of before misses a segment (store.hold). The numbering goes
+// on and no discontinuity is made. After a lower target the HLS playlists
+// keep their EXT-X-TARGETDURATION until they list no segment opened before
+// the call. It is safe to call concurrently with every other method.
 func (p *Packager) SetSegments(target int64, window int, maxDuration int64) {
 	target, window = segments(target, window)
 	p.work.Lock()
 	defer p.work.Unlock()
 	next := p.seg.SetTarget(target, maxDuration)
-	now := p.now()
+	now, advertised := p.now(), p.advertised()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	switch {
-	case target < p.target:
+	if target < p.target {
 		p.lowered++
 		p.loweredSeq = next
-	case target > p.target:
-		p.st.keepBefore = next
 	}
-	p.st.keep = 3 * target
+	if target != p.target {
+		p.st.hold(next, max(advertised, p.target, target))
+	}
 	p.target, p.window = target, window
 	p.st.trim(window, now)
 	p.span.Store(max(p.target, p.st.longestSegment()))
+}
+
+// advertised returns the largest EXT-X-TARGETDURATION in force of a playlist,
+// in ticks, 0 when none was read yet.
+func (p *Packager) advertised() int64 {
+	p.tdMu.Lock()
+	defer p.tdMu.Unlock()
+	td := 0
+	for _, last := range p.td {
+		td = max(td, last.td)
+	}
+	return int64(td) * media.ClockRate
 }
 
 // LongestSegment returns the length of the longest segment that is served,
