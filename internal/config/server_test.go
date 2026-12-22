@@ -38,6 +38,8 @@ func TestParseServer(t *testing.T) {
 		{"listen bad port", "server: {api: {listen: \"127.0.0.1:http\"}}\n", `server.api.listen: "127.0.0.1:http": the port must be a number from 0 to 65535`},
 		{"listen port too big", "server: {rtmp: {listen: \":65536\"}}\n", `server.rtmp.listen: ":65536": the port must be a number from 0 to 65535`},
 		{"listen negative port", "server: {srt: {listen: \":-1\"}}\n", `server.srt.listen: ":-1": the port must be a number from 0 to 65535`},
+		{"srt listen on a host name", "server: {srt: {listen: \"localhost:9999\"}}\n", `server.srt.listen: "localhost:9999": the host must be an IP address, or empty for every address`},
+		{"srt listen on an IPv6 address", "server: {srt: {listen: \"[::1]:9999\"}}\n", ""},
 		{"rtsp listen", "server: {rtsp: {listen: \"a:b:c\"}}\n", `server.rtsp.listen: "a:b:c" is not host:port`},
 		{"app leading slash", "server: {rtmp: {app: /live}}\n", `server.rtmp.app: "/live" must not start or end with /`},
 		{"app trailing slash", "server: {rtsp: {app: live/}}\n", `server.rtsp.app: "live/" must not start or end with /`},

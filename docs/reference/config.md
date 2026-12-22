@@ -295,6 +295,7 @@ With `server.rtsp.udp` and both listeners set, `listen` and `tls_listen` must na
 
 The address of the shared SRT listener, a UDP address. It serves the SRT output of every stream, and SRT publishers connect to it.
 An empty value turns it off. A stream may turn on its `srt` output only while this key is set.
+Its host is an IP address or empty: a host name is refused.
 
 - **Type:** string, a listen address
 - **Default:** none: no SRT listener
