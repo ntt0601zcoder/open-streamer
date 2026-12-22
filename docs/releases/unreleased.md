@@ -23,6 +23,7 @@ The pull request that bumps the version renames this page after the release's ta
 #### Inputs and statistics
 
 - [`POST /api/v1/streams/{name}/inputs/{index}/activate`](../reference/api.md#post-api-v1-streams-name-inputs-index-activate), for editors: it switches a running stream to an input and pins it. The pin clears when the input fails, once input 0 is active, and at a rebuild or a restart.
+- An HLS or HTTP-TS input takes [`https+insecure://`](../reference/inputs.md#https-insecure), which reads an HTTPS origin without checking its certificate, as `rtmps+insecure://` and `rtsps+insecure://` do for theirs. The check is off for the host and port of the URL alone.
 - The stream status, `GET /api/v1/status` and [`GET /api/v1/streams/{name}/status`](../reference/api.md#get-api-v1-streams-name-status), gains these fields:
   - `pinned_input`: the input that a manual switch pinned, or `-1`.
   - `input_stats`: the `state`, `bitrate_kbps`, last `errors` and `packet_loss` of each input.
@@ -91,6 +92,7 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
+- An input of Open Streamer v1 with `insecure_tls` on an `https://` URL is written with the scheme `https+insecure://`.
 - To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names each one:
   - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
   - A `code` longer than 64 characters.

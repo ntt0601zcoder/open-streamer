@@ -93,6 +93,7 @@ The `headers` of an input go only to the host and port of the input's URL.
 From an `http://` input on port 80, they also go to `https://` on port 443 of the same host.
 They never go on an `http` request for an `https` input, nor on a redirect or a playlist URI to another host or port.
 An `http://` input's headers cross the network in clear, through a proxy too: use `https` for a header that holds a secret.
+An `https+insecure://` input checks no certificate at its own host and port, so its headers can reach whoever gets between the server and the origin.
 
 ### The mask
 

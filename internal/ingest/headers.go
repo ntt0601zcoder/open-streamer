@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -165,18 +166,63 @@ func longer(cur, timeout time.Duration) time.Duration {
 	return budget(cur, timeout)
 }
 
-// inputClient returns base itself, and a closeIdle that does nothing, when in sets no header and in.Timeout is at most
-// httpTimeout. Otherwise it returns a copy of base whose transport is withHeaders of base's transport (of
-// http.DefaultTransport when base has none), or, when in.Timeout is over httpTimeout and that transport is an
+// errInsecureProxy is why a +insecure request through an https proxy fails: net/http applies one TLS config to the
+// proxy and to the origin, so the proxy's certificate would go unchecked too.
+var errInsecureProxy = errors.New("an https proxy cannot carry an https+insecure input")
+
+// insecureTransport sends an https+insecure input's requests to its own host and port (sendsTo) through open, which
+// verifies no certificate, and every other one, a redirect or a playlist's URI on another host or port, through
+// verified.
+type insecureTransport struct {
+	verified http.RoundTripper
+	open     *http.Transport
+	origin   *url.URL // its scheme is https
+}
+
+// RoundTrip implements http.RoundTripper.
+func (t *insecureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt := t.verified
+	if sendsTo(t.origin, req.URL) {
+		rt = t.open
+	}
+	return rt.RoundTrip(req) //nolint:wrapcheck // http.RoundTripper contract: the base's error passes through.
+}
+
+// withoutCheck returns an insecureTransport over t for an input whose URL is origin; its open is a clone of t. t is
+// not modified.
+func withoutCheck(t *http.Transport, origin *url.URL) *insecureTransport {
+	open := t.Clone()
+	if open.TLSClientConfig == nil {
+		open.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	open.TLSClientConfig.InsecureSkipVerify = true // for origin's host and port alone
+	if proxy := open.Proxy; proxy != nil {
+		open.Proxy = func(req *http.Request) (*url.URL, error) {
+			u, err := proxy(req)
+			if err == nil && u != nil && u.Scheme == schemeHTTPS {
+				return nil, errInsecureProxy
+			}
+			return u, err
+		}
+	}
+	return &insecureTransport{verified: t, open: open, origin: origin}
+}
+
+// inputClient returns base itself, and a closeIdle that does nothing, when in sets no header, in.Timeout is at most
+// httpTimeout and insecure is false. Otherwise it returns a copy of base whose transport is withHeaders of base's
+// transport (of http.DefaultTransport when base has none), or, when in.Timeout is over httpTimeout and that transport is an
 // *http.Transport, of a Clone of it whose TLS handshake and response header timeouts are longer(the clone's,
 // in.Timeout): never shorter than base's. The clone's DialContext is replaced, by one whose timeout is in.Timeout, only
 // when the transport is NewHTTPClient's (the dial timeout lives in that closure, and Clone copies the old one); any
 // other transport's DialContext is the caller's, and is kept with its own timeout. closeIdle closes the clone's idle
 // connections; the reader calls it from Close and when its open fails.
-func inputClient(base *http.Client, in Input, origin *url.URL) (c *http.Client, closeIdle func()) {
+//
+// insecure is an https+insecure input's: that transport is then used through withoutCheck, and closeIdle closes its
+// clone's idle connections too. A base transport that is no *http.Transport is kept, and verifies as it does.
+func inputClient(base *http.Client, in Input, origin *url.URL, insecure bool) (c *http.Client, closeIdle func()) {
 	closeIdle = func() {}
 	long := in.Timeout > httpTimeout
-	if in.Headers.Len() == 0 && !long {
+	if in.Headers.Len() == 0 && !long && !insecure {
 		return base, closeIdle
 	}
 	rt := base.Transport
@@ -191,6 +237,13 @@ func inputClient(base *http.Client, in Input, origin *url.URL) (c *http.Client, 
 		clone.TLSHandshakeTimeout = longer(clone.TLSHandshakeTimeout, in.Timeout)
 		clone.ResponseHeaderTimeout = longer(clone.ResponseHeaderTimeout, in.Timeout)
 		rt, closeIdle = clone, clone.CloseIdleConnections
+	}
+	if t, ok := rt.(*http.Transport); ok && insecure {
+		o, closeLong := withoutCheck(t, origin), closeIdle
+		rt, closeIdle = o, func() {
+			closeLong()
+			o.open.CloseIdleConnections()
+		}
 	}
 	cp := *base
 	cp.Transport = withHeaders(rt, in, origin)

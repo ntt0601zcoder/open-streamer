@@ -736,7 +736,7 @@ It applies to the same inputs as `streams.inputs.program`.
 
 ### `streams.inputs.headers`
 
-Headers sent with every request of an `http` or `https` input, for an origin that wants a token: at most 16 names, each with its value.
+Headers sent with every request of an `http`, `https` or `https+insecure` input, for an origin that wants a token: at most 16 names, each with its value.
 A name is 1 to 64 bytes of an HTTP token. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, with no space or tab at either end.
 The server refuses the names that frame a request or that the reader sets itself, such as `Host`, `Range` and every name that starts with `If-`.
 

@@ -131,6 +131,10 @@ type Env struct {
 	// lengthened only when the client is NewHTTPClient's: any other
 	// transport's DialContext is the caller's and is kept, with its own
 	// timeout. A transport that is no *http.Transport is used as it is.
+	// An https+insecure:// input reads through a clone of the client's
+	// *http.Transport that verifies no certificate, for its own host and
+	// port alone (insecureTransport); a transport that is no
+	// *http.Transport verifies as it does.
 	HTTP *http.Client
 	// TLS is the base client config of rtmps://, rtsps:// and their +insecure
 	// forms; nil means the system roots.
@@ -173,8 +177,9 @@ const (
 	schemePublish = "publish"
 	publishURL    = schemePublish + "://"
 
-	// insecureSuffix on rtmps or rtsps turns certificate verification off
-	// for that one URL: rtmps+insecure://, rtsps+insecure://.
+	// insecureSuffix on rtmps, rtsps or https turns certificate verification
+	// off for that one URL: rtmps+insecure://, rtsps+insecure://,
+	// https+insecure:// (its host and port alone: inputClient).
 	insecureSuffix = "+insecure"
 )
 
@@ -187,8 +192,8 @@ func splitScheme(scheme string) (base string, insecure bool) {
 // parsed is a URL checked and classified by parse.
 type parsed struct {
 	scheme   string        // lower case, without +insecure
-	insecure bool          // rtmps+insecure or rtsps+insecure: the certificate is not verified
-	u        *url.URL      // nil for a bare path and a VOD input
+	insecure bool          // rtmps+insecure, rtsps+insecure or https+insecure: the certificate is not verified
+	u        *url.URL      // nil for a bare path and a VOD input; an https+insecure URL has the scheme https here
 	path     string        // file inputs; a VOD input's path in its mount, as written
 	vod      string        // a VOD input's mount name; "" for any other input
 	box      vod.Container // a VOD input's container
@@ -286,7 +291,7 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	fail := func(format string, args ...any) (parsed, error) {
 		return parsed{}, fmt.Errorf("ingest: parse %s: %s", Redact(rawURL), fmt.Sprintf(format, args...))
 	}
-	if p.insecure && p.scheme != schemeRTMPS && p.scheme != schemeRTSPS {
+	if p.insecure && p.scheme != schemeRTMPS && p.scheme != schemeRTSPS && p.scheme != schemeHTTPS {
 		return fail("unsupported scheme %q", u.Scheme)
 	}
 	switch p.scheme {
@@ -340,6 +345,13 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	case schemeHTTP, schemeHTTPS:
 		if u.Hostname() == "" {
 			return fail("no host")
+		}
+		if p.insecure {
+			// What is requested, what a playlist's URIs resolve against, and
+			// the origin of the headers: the suffix is ours, not the peer's.
+			plain := *u
+			plain.Scheme = p.scheme
+			p.u = &plain
 		}
 		p.spec = Spec{Live: true}
 		if strings.HasSuffix(strings.ToLower(u.Path), ".m3u8") {

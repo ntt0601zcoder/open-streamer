@@ -313,7 +313,8 @@ func TestLadderNoFallback(t *testing.T) {
 // Check over TLS: an output needs either of its two listeners; an rtmps
 // listen input must be on the server's RTMPS listener, by its listener key,
 // and keeps out of the play app; a push may be rtmps:// or
-// rtmps+insecure://, never rtmp+insecure://. No text holds a key.
+// rtmps+insecure://, never rtmp+insecure://, and a pull https+insecure://,
+// never http+insecure://. No text holds a key.
 func TestCheckTLS(t *testing.T) {
 	const tlsPlay = "127.0.0.1:1936"
 	type edit = func(*spec.Stream, *Env)
@@ -357,6 +358,8 @@ func TestCheckTLS(t *testing.T) {
 		{"an rtmps+insecure listen input", []edit{rtmps(tlsPlay), in("rtmps+insecure://" + tlsPlay + "/pub/" + vKey + "?mode=listen")}, "inputs[0]"},
 		{"an rtmps pull, the RTMPS listener off", []edit{in("rtmps://u:" + vPass + "@h/live/" + vKey)}, ""},
 		{"an rtmps+insecure pull", []edit{in("rtmps+insecure://h/live/" + vKey)}, ""},
+		{"an https+insecure pull", []edit{in("https+insecure://u:" + vPass + "@h/live/s.m3u8?token=" + vKey)}, ""},
+		{"an http+insecure pull", []edit{in("http+insecure://u:" + vPass + "@h/live/s.m3u8?token=" + vKey)}, "inputs[0]"},
 		{"an rtmp listen input on the RTMPS address", []edit{rtmps(tlsPlay), in("rtmp://" + tlsPlay + "/pub/" + vKey + "?mode=listen")}, ""}, // a claim conflict, not Check's
 
 		{"an rtmps push", []edit{push("rtmps://h/live/" + vKey)}, ""},
