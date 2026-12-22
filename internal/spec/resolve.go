@@ -5,7 +5,7 @@ package spec
 // s writes, off values included, is kept whole: a list is never merged
 // with t's by index. The units are inputs, layout, audio_language,
 // transcode.renditions, transcode.audio, transcode.watermark,
-// transcode.video, thumbnail, dvr, outputs and playback_policy; inputs and
+// transcode.video, thumbnail, dvr, live, outputs and playback_policy; inputs and
 // layout are left out when empty, renditions when nil, every other unit
 // when nil. The transcode block is four units: when either side has one,
 // the result's is a new Transcode merged field by field. Name, Disabled and
@@ -31,6 +31,9 @@ func Resolve(s Stream, t *Template) Stream {
 		}
 		if r.DVR == nil {
 			r.DVR = u.DVR
+		}
+		if r.Live == nil {
+			r.Live = u.Live
 		}
 		if r.Outputs == nil {
 			r.Outputs = u.Outputs

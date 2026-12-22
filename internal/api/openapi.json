@@ -807,7 +807,7 @@
             "basicAuth": []
           }
         ],
-        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
+        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, live, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -3018,7 +3018,7 @@
           },
           "template": {
             "type": "string",
-            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback_policy) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
+            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, live, outputs, playback_policy) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
           },
           "inputs": {
@@ -3068,6 +3068,14 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
+          "live": {
+            "description": "The length of the segments of HLS and DASH, and how many the playlists list; absent, or {}, segments of 2 s and 6 of them. An edit of it alone is applied live.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Live"
               }
             ]
           },
@@ -3182,6 +3190,14 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
+          "live": {
+            "description": "As a stream's.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Live"
               }
             ]
           },
@@ -3530,6 +3546,24 @@
             "description": "The cap on the recording's size in MB: 0 for no cap, or 100 to 104857600 (100 TiB). Needs a retention_hours above 0.",
             "minimum": 0,
             "maximum": 104857600
+          }
+        }
+      },
+      "Live": {
+        "type": "object",
+        "description": "The segments of a stream's HLS (MPEG-TS and fMP4) and DASH outputs, its renditions included. segment_sec times window_segments, the defaults counted, is at most 300 seconds: the segments are kept in memory.",
+        "properties": {
+          "segment_sec": {
+            "type": "integer",
+            "description": "The least length of a segment in seconds, 1 to 10: it ends at the next keyframe. 0 means the default, 2.",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "window_segments": {
+            "type": "integer",
+            "description": "How many segments a playlist or a manifest lists, 3 to 60. 0 means the default, 6.",
+            "minimum": 0,
+            "maximum": 60
           }
         }
       },
@@ -4101,7 +4135,7 @@
           },
           "applied": {
             "type": "string",
-            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio gain, the audio language or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
+            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio gain, the audio language, the live segments or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
             "enum": [
               "created",
               "started",

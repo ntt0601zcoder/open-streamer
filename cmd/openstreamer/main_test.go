@@ -28,6 +28,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
 
@@ -625,7 +626,7 @@ func TestExampleCommentedStream(t *testing.T) {
 }
 
 // TestExampleCommentedDVR uncomments the example's dvr section and cam1's
-// dvr block and parses them, so that both keep up with the rules (R-DV4).
+// live and dvr blocks and parses them, so that both keep up with the rules (R-DV4).
 func TestExampleCommentedDVR(t *testing.T) {
 	b, err := os.ReadFile("openstreamer.example.yaml")
 	require.NoError(t, err)
@@ -645,6 +646,7 @@ func TestExampleCommentedDVR(t *testing.T) {
 		text = text[:i] + strings.Join(block, "\n") + text[i+end:]
 	}
 	uncomment("# dvr:\n", "", "\n\n")
+	uncomment("    # live:\n", "    ", "\n    # Record")
 	uncomment("    # dvr:\n", "    ", "\n    outputs:")
 	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
 	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
@@ -653,6 +655,7 @@ func TestExampleCommentedDVR(t *testing.T) {
 	assert.Equal(t, "/var/lib/openstreamer/dvr", p.Doc.DVR.Dir)
 	require.Len(t, p.Doc.Streams, 1)
 	require.NotNil(t, p.Doc.Streams[0].DVR)
+	assert.Equal(t, &spec.Live{SegmentSec: 2, WindowSegments: 6}, p.Doc.Streams[0].Live)
 	assert.Equal(t, 24, p.Doc.Streams[0].DVR.RetentionHours)
 	assert.Equal(t, 20480, p.Doc.Streams[0].DVR.MaxSizeMB)
 }

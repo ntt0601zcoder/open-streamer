@@ -33,6 +33,17 @@ type Info struct {
 	Stream   string // the name of the stream that serves it
 	PlayAuth bool
 	Policy   string // the resolved stream's playback_policy; "" none
+	// Segment is the length of the longest segment its HLS and DASH list, 0
+	// when unknown: a player asks for a playlist again after about one, so
+	// an inferred session is never idle before two (idleAfter).
+	Segment time.Duration
+}
+
+// idleAfter is how long an inferred session of a stream whose segments last
+// segment may ask for nothing: Settings.IdleTimeout, or two segments when
+// that is longer.
+func idleAfter(set, segment time.Duration) time.Duration {
+	return max(set, 2*segment)
 }
 
 // Options are what New needs. Lookup is asked for a served name; ok false
@@ -58,7 +69,7 @@ type Options struct {
 // Settings are the sessions section in force.
 type Settings struct {
 	Secret         []byte         // nil: no token verifies
-	IdleTimeout    time.Duration  // 0 means 30 s
+	IdleTimeout    time.Duration  // 0 means 30 s; see also Info.Segment
 	TrustedProxies []netip.Prefix // R-SE19
 	MaxTokenTTL    time.Duration  // the longest token Mint signs; 0 means 24 h (R-SE13)
 	Limits         Limits         // the player limits Take applies
@@ -668,6 +679,9 @@ func (s *Service) Sweep(now time.Time) {
 					// names is in the set.
 					p.pols = s.policies.Load()
 					p.pass = pass
+					if p.ok {
+						p.segment = p.info.Segment // kept while the lookup fails
+					}
 				}
 				if r := verdict(x, at, idle, gen); r != "" {
 					s.ends = append(s.ends, ending{x: x, reason: r})
@@ -735,7 +749,7 @@ func verdict(x *Session, at int64, idle time.Duration, gen uint64) string {
 			}
 		}
 	}
-	if x.inferred && at-x.seen.Load() >= int64(idle) {
+	if x.inferred && at-x.seen.Load() >= int64(idleAfter(idle, x.served.segment)) {
 		return Idle
 	}
 	return ""
@@ -980,7 +994,8 @@ type servedState struct {
 	pass      uint64 // the sweep that asked; the answer is that sweep's
 	info      Info
 	ok        bool
-	pols      *policy.Set // the policies in force right after that lookup
+	pols      *policy.Set   // the policies in force right after that lookup
+	segment   time.Duration // Info.Segment of the last answer that was ok
 }
 
 // servedKey is what a servedState is kept by: a timeshift session of a
