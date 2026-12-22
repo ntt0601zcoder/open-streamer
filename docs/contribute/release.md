@@ -312,7 +312,7 @@ The peers of the `linux-amd64` tests are ffmpeg 6.1 and 8, VLC 3, GStreamer 1.24
 `LICENSE-libraries/` comes from `third_party/ffmpeg-notices/`, which describes one archive for each architecture.
 A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts/bundle-ostranscoder.sh` fails, in CI too, until the notices are done again:
 
-1. Draft both lists. `derive` prints a list with no licences and an empty `encoders:` line. It runs the recipe of the FFmpeg build and needs the network:
+1. Draft both lists. `derive` prints a list with no licences and an empty `encoders:` line. Keep its `# derived` line, a digest of the archive and of every entry but its licence: most libraries leave no trace in the archive that a check could find, and the digest fails the build when an entry is lost. `derive` runs the recipe of the FFmpeg build and needs the network:
 
    ```sh
    bash scripts/ffmpeg-notices.sh derive amd64
@@ -328,14 +328,14 @@ A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts
 
 3. Add a folder of notices for every new library. For every library whose commit changed, read its licence files again and update its folder.
 4. Collect again the notices of the code vendored in those libraries, and of the Rust crates of rav1e and librsvg. Do the same for Rust's standard library, which both hold: its version is that of the toolchain that built the archive, and it can change when neither library does. `third_party/ffmpeg-notices/TOOLS` says how, with which tool, and how to find the toolchain's commit in the libraries.
-5. Check both lists against the recipe:
+5. Check both lists against the recipe. It names each entry that differs, and gives the `# derived` line of a list whose entries are right:
 
    ```sh
    bash scripts/ffmpeg-notices.sh derive --verify amd64 third_party/ffmpeg-notices/linux64.list
    bash scripts/ffmpeg-notices.sh derive --verify arm64 third_party/ffmpeg-notices/linuxarm64.list
    ```
 
-6. Run `make ostranscoder`, which checks that no library of the archive lacks its notice, nor any Rust crate or standard library whose path is in it, and that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
+6. Run `make ostranscoder`, which checks that each list is as `derive` printed it, that no library of it lacks its notice, nor any Rust crate or standard library whose path is in it, and that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
 
 ## What the workflows do
 
