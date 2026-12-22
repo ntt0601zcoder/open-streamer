@@ -222,6 +222,9 @@ type Thumbnail struct {
 type DVR struct {
 	RetentionHours int `json:"retention_hours,omitempty" yaml:"retention_hours,omitempty"`
 	MaxSizeMB      int `json:"max_size_mb,omitempty" yaml:"max_size_mb,omitempty"` // 0: no cap
+	// Renditions says which renditions of the stream's ladder are recorded;
+	// nil: all. Audio is always recorded. Without a ladder it does nothing.
+	Renditions *DVRRenditions `json:"renditions,omitempty" yaml:"renditions,omitempty"`
 }
 
 // Live is how a stream's HLS and DASH outputs are cut and listed. A field of
@@ -467,6 +470,9 @@ func (s Stream) clone() Stream {
 	}
 	s.Thumbnail = clonePtr(s.Thumbnail)
 	s.DVR = clonePtr(s.DVR)
+	if s.DVR != nil {
+		s.DVR.Renditions = s.DVR.Renditions.clone()
+	}
 	s.Live = clonePtr(s.Live)
 	if s.Outputs != nil {
 		o := *s.Outputs

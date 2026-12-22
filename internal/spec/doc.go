@@ -2,15 +2,16 @@
 // one stream (its inputs, its ladder, its outputs), how that document is
 // decoded and validated, and how two versions of it differ.
 //
-// The package is pure data. It imports only the standard library and
-// internal/redact, starts no goroutines and holds no state. Every field
-// carries a yaml tag equal to its json tag, so a stream reads the same in
-// the config file and in the API.
+// The package is pure data. It imports the standard library, the YAML
+// library (dvr.renditions is a word or a list) and pure packages of
+// internal/, starts no goroutines and holds no state. Every field carries a
+// yaml tag equal to its json tag, so a stream reads the same in the config
+// file and in the API.
 //
 // Validate checks the shape of a document: names, counts, lengths and the
-// choices the product offers, the DVR's retention and size cap included.
-// Ranges the transcoder owns (presets, B-frames, sample rates, opacity, the
-// thumbnail's fields) are left to the stream manager's check.
+// choices the product offers, the DVR's retention, size cap and renditions
+// included. Ranges the transcoder owns (presets, B-frames, sample rates,
+// opacity, the thumbnail's fields) are left to the stream manager's check.
 //
 // Diff sorts an edit into one of four classes, by how much of the stream it
 // touches: none, outputs only, live (the inputs, the watermark, the audio

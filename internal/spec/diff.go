@@ -85,10 +85,14 @@ func withoutGain(a *Audio) *Audio {
 // nil, a transcode without renditions nil, and in a ladder audio {},
 // watermark {} and video options that are off nil, the deinterlace mode
 // progressive empty and each rendition its effective one; audio_language
-// "" nil; playback_policy "" nil; dvr {} nil; live of the defaults nil and
-// any other with them filled in; layout [video, audio] nil.
+// "" nil; playback_policy "" nil; a dvr's renditions all nil, and dvr {}
+// nil; live of the defaults nil and any other with them filled in; layout
+// [video, audio] nil.
 func (s Stream) effective() Stream {
 	s.Template = ""
+	if s.DVR != nil && s.DVR.Renditions != nil && s.DVR.Renditions.Mode == RecordAll {
+		s.DVR.Renditions = nil
+	}
 	if s.DVR != nil && *s.DVR == (DVR{}) {
 		s.DVR = nil
 	}
