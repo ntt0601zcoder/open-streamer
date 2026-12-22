@@ -448,8 +448,34 @@ func (o Outputs) validate() error {
 		if slices.ContainsFunc(o.Push[:i], func(q Push) bool { return q.URL == p.URL }) {
 			return fmt.Errorf("outputs.push[%d].url: repeated", i)
 		}
+		if err := checkPushName(p.Name); err != nil {
+			return fmt.Errorf("outputs.push[%d].name: %w", i, err)
+		}
 	}
 	return nil
+}
+
+// checkPushName checks the name of a push target: at most MaxPushName
+// characters of UTF-8 without a control character, and not blank, which
+// would show as a target without a name. A URL is refused, and so
+// is the mask: the name is shown to everyone who sees the status, and
+// config.Mask hides a URL's key wherever it stands, which Unmask would then
+// refuse in every later edit of the shown text. No error quotes the name.
+func checkPushName(s string) error {
+	if utf8.ValidString(s) {
+		if n := utf8.RuneCountInString(s); n > MaxPushName {
+			return fmt.Errorf("%d characters, want at most %d", n, MaxPushName)
+		}
+	}
+	switch {
+	case s != "" && strings.TrimSpace(s) == "":
+		return errors.New("is blank; leave it out for none")
+	case s == redact.Mask:
+		return errors.New("holds the redaction mask, not a name")
+	case strings.Contains(s, "://"):
+		return errors.New("holds a URL; the target's address goes in url")
+	}
+	return checkLabel(s, MaxPushName*utf8.UTFMax)
 }
 
 // The lengths of an SRT passphrase, in bytes (R-T5): gosrt takes 10 to 80,

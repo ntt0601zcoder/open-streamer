@@ -117,7 +117,7 @@ type Supervisor struct {
 	mu        sync.Mutex
 	spec      spec.Stream
 	cur       *generation // nil between generations
-	pushes    []*pushRun  // cur's pushers, in the spec's order; replaced, never changed
+	pushes    []pushEntry // cur's push targets, in the spec's order; replaced, never changed
 	backoff   bool        // between generations after a failure
 	stopped   bool        // Run has returned
 	restarts  uint64

@@ -236,6 +236,8 @@ func TestETag(t *testing.T) {
 		"thumbnail": func(s *Stream) { s.Thumbnail.Quality = 70 },
 		"output":    func(s *Stream) { s.Outputs.SRT = false },
 		"push":      func(s *Stream) { s.Outputs.Push[1].URL = "srt://c:9000" },
+		"push off":  func(s *Stream) { s.Outputs.Push[1].Disabled = true },
+		"push name": func(s *Stream) { s.Outputs.Push[1].Name = "relay" },
 	} {
 		s := full()
 		edit(&s)
