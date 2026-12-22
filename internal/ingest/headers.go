@@ -210,8 +210,8 @@ func withoutCheck(t *http.Transport, origin *url.URL) *insecureTransport {
 
 // inputClient returns base itself, and a closeIdle that does nothing, when in sets no header, in.Timeout is at most
 // httpTimeout and insecure is false. Otherwise it returns a copy of base whose transport is withHeaders of base's
-// transport (of http.DefaultTransport when base has none), or, when in.Timeout is over httpTimeout and that transport is an
-// *http.Transport, of a Clone of it whose TLS handshake and response header timeouts are longer(the clone's,
+// transport (of http.DefaultTransport when base has none), or, when in.Timeout is over httpTimeout and that transport
+// is an *http.Transport, of a Clone of it whose TLS handshake and response header timeouts are longer(the clone's,
 // in.Timeout): never shorter than base's. The clone's DialContext is replaced, by one whose timeout is in.Timeout, only
 // when the transport is NewHTTPClient's (the dial timeout lives in that closure, and Clone copies the old one); any
 // other transport's DialContext is the caller's, and is kept with its own timeout. closeIdle closes the clone's idle
