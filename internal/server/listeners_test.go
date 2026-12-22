@@ -632,7 +632,9 @@ func TestListenerSlowClientDelaysNobody(t *testing.T) {
 	})
 	answers := func(addr string) {
 		t.Helper()
-		resp, err := (&http.Client{Timeout: soon, Transport: &http.Transport{DisableKeepAlives: true}}).Get("http://" + addr + "/live/none/index.m3u8")
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/live/none/index.m3u8", nil)
+		require.NoError(t, err)
+		resp, err := (&http.Client{Timeout: soon, Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
