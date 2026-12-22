@@ -16,28 +16,30 @@ type Change uint8
 const (
 	ChangeNone    Change = iota // the documents are equal
 	ChangeOutputs               // they differ only in outputs and playback_policy: applied in place
-	ChangeLive                  // they differ in inputs, transcode.watermark, transcode.audio.gain_db, audio_language or dvr, maybe in outputs, and nowhere else: applied to the running pipeline
+	ChangeLive                  // they differ in inputs, transcode.watermark, transcode.audio.gain_db, audio_language, dvr or live, maybe in outputs, and nowhere else: applied to the running pipeline
 	ChangeRebuild               // they differ elsewhere: the stream is rebuilt
 )
 
-// Diff returns how the edit from old to new is applied: ChangeNone when the
-// documents are equal; ChangeOutputs when they differ only in outputs (a
-// reordering of pushes included) and in the playback policy, which the play
-// gate reads at each request; ChangeLive when they differ in the inputs
-// (their order included), in the audio language (set and cleared included),
-// in the DVR (turned on and off included) or, when both have a ladder, in
-// its watermark (added and removed included) or its audio's gain, and maybe
-// in outputs, but nowhere else; and ChangeRebuild otherwise. Nil and empty
+// Diff returns how the edit from old to new is applied: ChangeNone when
+// the documents are equal; ChangeOutputs when they differ only in outputs
+// (a reordering of pushes included) and in the playback policy, which the
+// play gate reads at each request; ChangeLive when they differ in the
+// inputs (their order included), in the audio language (set and cleared
+// included), in the DVR (turned on and off included), in the live segments
+// or, when both have a ladder, in its watermark (added and removed
+// included) or its audio's gain, and maybe in outputs, but nowhere else;
+// and ChangeRebuild otherwise. Nil and empty
 // slices are equal, an empty layout and video then audio are equal, and so
-// are no DVR and a DVR that sets nothing. A unit written off equals the unit
-// left out: no outputs and outputs {}, no thumbnail and one that is off, no
-// watermark and watermark {}, no audio and audio {}, no video options and
-// ones that are off, no audio language and "", no playback policy and "",
-// and no transcode and one without renditions, whose other units do nothing.
-// A rendition that writes a default of its codec's equals one that leaves it
-// out (Rendition.effective). Template is not compared: Diff is meant for
-// resolved documents (Resolve), whose units already hold what the template
-// gives.
+// are no DVR and a DVR that sets nothing, and a live block and one that
+// writes its defaults. A unit written off equals the
+// unit left out: no outputs and outputs {}, no thumbnail and one that is
+// off, no watermark and watermark {}, no audio and audio {}, no video
+// options and ones that are off, no audio language and "", no playback
+// policy and "", and no transcode and one without renditions, whose other
+// units do nothing. A rendition that writes a default of its codec's equals
+// one that leaves it out (Rendition.effective). Template is not compared:
+// Diff is meant for resolved documents (Resolve), whose units already hold
+// what the template gives.
 func Diff(old, new Stream) Change {
 	o, n := old.normal().effective(), new.normal().effective()
 	if reflect.DeepEqual(o, n) {
@@ -53,6 +55,7 @@ func Diff(old, new Stream) Change {
 	o.Inputs, n.Inputs = nil, nil
 	o.AudioLanguage, n.AudioLanguage = nil, nil
 	o.DVR, n.DVR = nil, nil
+	o.Live, n.Live = nil, nil
 	if o.Transcode != nil && n.Transcode != nil {
 		o.Transcode.Watermark, n.Transcode.Watermark = nil, nil
 		o.Transcode.Audio, n.Transcode.Audio = withoutGain(o.Transcode.Audio), withoutGain(n.Transcode.Audio)
@@ -83,7 +86,8 @@ func withoutGain(a *Audio) *Audio {
 // watermark {} and video options that are off nil, the deinterlace mode
 // progressive empty and each rendition its effective one; audio_language
 // "" nil; playback_policy "" nil; a dvr's renditions all nil, and dvr {}
-// nil; layout [video, audio] nil.
+// nil; live of the defaults nil and any other with them filled in; layout
+// [video, audio] nil.
 func (s Stream) effective() Stream {
 	s.Template = ""
 	if s.DVR != nil && s.DVR.Renditions != nil && s.DVR.Renditions.Mode == RecordAll {
@@ -91,6 +95,11 @@ func (s Stream) effective() Stream {
 	}
 	if s.DVR != nil && *s.DVR == (DVR{}) {
 		s.DVR = nil
+	}
+	if l := s.LiveOf(); l == (Live{DefaultSegmentSec, DefaultWindowSegments}) {
+		s.Live = nil
+	} else {
+		s.Live = &l
 	}
 	if slices.Equal(s.Layout, []string{"video", "audio"}) {
 		s.Layout = nil

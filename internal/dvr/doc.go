@@ -30,7 +30,7 @@
 // An optional field needs no version: a reader ignores what it does not
 // know, and reads what is absent as its zero value. Those added since
 // v2.0.0 are "idr" and "name" of a k record, the label of the ladder's
-// rendition, and "open" of a part.
+// rendition, "target" of an s record, and "open" of a part.
 //
 // # Periods and renditions
 //

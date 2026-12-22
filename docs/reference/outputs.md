@@ -90,7 +90,9 @@ HLS, in two forms. One switch turns both on.
 | `/live/<stream>/hls/index.m3u8` | HLS with MPEG-TS segments. |
 | `/live/<stream>/cmaf/master.m3u8` | HLS with fragmented MP4 segments, which the `dash` output shares. |
 
-- A segment aims at 2 seconds, and a playlist lists the last 6 segments.
+- A segment ends at the first keyframe at least [`live.segment_sec`](config.md#streams.live.segment_sec) after its start, 2 seconds by default. A playlist lists the last [`live.window_segments`](config.md#streams.live.window_segments), 6 by default, and more for a while after an edit of `segment_sec`, so that no player misses a segment.
+- `EXT-X-TARGETDURATION` is `segment_sec`, or the longest segment listed when that is longer. It falls again only after an edit to shorter segments, once the playlist lists none from before it.
+- A segment that left the playlist stays served for its own length and that of the longest playlist that listed it, so a slow player can finish it.
 - A playlist answers 404 until it has a first segment to list.
 - Under the name of a stream with a ladder, `/live/<stream>/hls/index.m3u8` is a multivariant playlist over the renditions. Under any other name it is a media playlist.
 - A playlist names its segments by addresses relative to its own. A player needs only the address of the playlist.
@@ -99,7 +101,10 @@ HLS, in two forms. One switch turns both on.
 
 DASH, at `/live/<stream>/cmaf/index.mpd`. Its segments are the fragmented MP4 segments that the `hls` output also lists.
 The manifest answers 404 until it has a first segment to list.
-It asks a player to stay three segments behind the live edge, and says that six stay available. Both count segments of the longest one it lists, and of 2 seconds at least. The delay is at most what its last six listed segments last together, but never under 6 seconds, even when the manifest lists less.
+It asks a player to stay three segments behind the live edge, and says that `live.window_segments` stay available. Both count segments of the longest one it lists, and of `live.segment_sec` at least. The delay is at most what its last six listed segments last together, but never under three times `live.segment_sec`, even when the manifest lists less.
+It asks a player to read it again every `live.segment_sec`.
+
+[Set the segment length and the window](../how-to/set-the-segment-length.md) shows what the two keys do to the delay, the stability and the memory.
 
 ### `httpts`
 

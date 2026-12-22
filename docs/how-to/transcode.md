@@ -188,7 +188,7 @@ outputs:
 ```
 
 The interval is a whole number of seconds, from 1 to 10.
-A segment lasts at least 2 seconds, so an interval above 2 makes longer segments, and players start further behind the live edge.
+A segment lasts at least [`live.segment_sec`](../reference/config.md#streams.live.segment_sec), 2 seconds by default, so an interval above it makes longer segments, and players start further behind the live edge.
 A ladder with a copy rendition takes no interval, since a copy keeps the source's keyframes.
 
 ### Deinterlace the source

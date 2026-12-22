@@ -18,7 +18,7 @@ type periodRec struct {
 	WallUS  int64  `json:"wall_us"` // the wall at Anchor, as the epoch has it, plus R-DV10's shortfall
 	Anchor  int64  `json:"anchor"`  // the hub anchor's stream time
 	First   int64  `json:"first"`   // the smallest earliest time over the parts of the period's first recorded segment, in 90 kHz ticks (R-DV10)
-	Target  int64  `json:"target"`
+	Target  int64  `json:"target"`  // of its first segment (segRec.Target)
 	ABR     bool   `json:"abr,omitempty"`
 }
 
@@ -73,6 +73,7 @@ type segRec struct {
 	Forced bool              `json:"forced,omitempty"`
 	Start  int64             `json:"start"`
 	Dur    int64             `json:"dur"`
+	Target int64             `json:"target,omitempty"` // the segment target, when it is not the period's (Feed.SetTarget)
 	End    int64             `json:"end"`
 	DSeq   uint64            `json:"dseq"` // discontinuity segments recorded before this one
 	Parts  []partRec         `json:"parts"`

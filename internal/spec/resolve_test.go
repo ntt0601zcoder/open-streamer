@@ -31,6 +31,7 @@ func tmplFull() Template {
 		},
 		Thumbnail: &Thumbnail{IntervalSec: 5},
 		DVR:       &DVR{RetentionHours: 48},
+		Live:      &Live{SegmentSec: 4, WindowSegments: 12},
 		Outputs: &Outputs{
 			HLS: true, DASH: true, SRT: true, PlayAuth: true, SRTPassphrase: "template-secret",
 			Push: []Push{{URL: "rtmp://t/live/k"}},
@@ -102,6 +103,7 @@ var resolveUnits = []unitRow{
 	{"transcode.video", func(s *Stream) { s.Transcode = &Transcode{Video: &VideoOptions{Deinterlace: "tff"}} }},
 	{"thumbnail", func(s *Stream) { s.Thumbnail = &Thumbnail{IntervalSec: 30} }},
 	{"dvr", func(s *Stream) { s.DVR = &DVR{RetentionHours: 2} }},
+	{"live", func(s *Stream) { s.Live = &Live{SegmentSec: 1} }},
 	{"outputs", func(s *Stream) { s.Outputs = &Outputs{HLS: true} }},
 	{"playback_policy", func(s *Stream) { s.PlaybackPolicy = Lang("own") }},
 }
@@ -276,6 +278,11 @@ func TestResolveOffValues(t *testing.T) {
 	tm := Template{Name: "t", Inputs: []Input{{URL: "udp://:5000"}}, DVR: &DVR{RetentionHours: 24}}
 	assert.False(t, Resolve(with(func(s *Stream) { s.DVR = &DVR{} }), &tm).Recorded(), "dvr {}")
 	assert.True(t, Resolve(base, &tm).Recorded(), "no dvr")
+
+	tm = Template{Name: "t", Live: &Live{SegmentSec: 4, WindowSegments: 12}}
+	assert.Equal(t, Live{2, 6}, Resolve(with(func(s *Stream) { s.Live = &Live{} }), &tm).LiveOf(), "live {}")
+	assert.Equal(t, Live{1, 6}, Resolve(with(func(s *Stream) { s.Live = &Live{SegmentSec: 1} }), &tm).LiveOf(), "a block written takes none of the template's")
+	assert.Equal(t, Live{4, 12}, Resolve(base, &tm).LiveOf())
 
 	tm = Template{Name: "t", Thumbnail: &Thumbnail{IntervalSec: 5}}
 	assert.False(t, Resolve(with(func(s *Stream) { s.Thumbnail = &Thumbnail{} }), &tm).Thumbnails(), "thumbnail {}")

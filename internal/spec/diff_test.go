@@ -300,6 +300,7 @@ func TestDiffLiveSet(t *testing.T) {
 		{"the audio language cleared", ChangeLive, func(s *Stream) { s.AudioLanguage = nil }},
 		{"the dvr", ChangeLive, func(s *Stream) { s.DVR.RetentionHours = 48 }},
 		{"the dvr off", ChangeLive, func(s *Stream) { s.DVR = nil }},
+		{"the live segments", ChangeLive, func(s *Stream) { s.Live = &Live{SegmentSec: 1} }},
 		{"the watermark", ChangeLive, func(s *Stream) { s.Transcode.Watermark.Text = "live" }},
 		{"the watermark removed", ChangeLive, func(s *Stream) { s.Transcode.Watermark = nil }},
 		{"an output", ChangeOutputs, func(s *Stream) { s.Outputs.HLS = false }},

@@ -276,6 +276,39 @@ func TestSetRenditionsAfterClockStep(t *testing.T) {
 	assert.Len(t, rec.timeline(time.Time{}, time.Time{}, 10).Ranges, 1)
 }
 
+// TestSetRenditionsAndTarget: an edit of the segment length and one of the renditions meet in one session. A period
+// that starts after the length changed has the new target as its own, and one that goes on names it by segment.
+func TestSetRenditionsAndTarget(t *testing.T) {
+	env, clk := testEnv(t)
+	rec := open(t, t.TempDir(), env)
+	f := rec.begin(ladderSession(), day)
+	s := newSrc(ladderEpoch(t0))
+	feed(clk, f, s, 1, 2*sec)
+	f.SetTarget(4 * sec)
+	feed(clk, f, s, 1, 4*sec)
+	f.SetRenditions([]string{"1080p"})
+	feed(clk, f, s, 1, 4*sec)
+	f.SetTarget(sec)
+	f.SetRenditions([]string{"720p"})
+	feed(clk, f, s, 1, sec)
+	drain(t, rec)
+
+	w := all(t, rec)
+	require.Len(t, w.Segs, 4)
+	for i, want := range []struct {
+		period uint32
+		own    int64 // the segment's target, 0: its period's
+		target int64 // the period's
+	}{{0, 0, 2 * sec}, {0, 4 * sec, 2 * sec}, {1, 0, 4 * sec}, {2, 0, sec}} {
+		sg := w.Segs[i]
+		assert.Equal(t, want.period, sg.Period, "segment %d", i)
+		assert.EqualValues(t, want.own, sg.Target, "segment %d", i)
+		assert.EqualValues(t, want.target, w.Periods[sg.Period].Target, "segment %d", i)
+	}
+	assert.Zero(t, rec.info().Dropped)
+	assert.Len(t, rec.timeline(time.Time{}, time.Time{}, 10).Ranges, 1)
+}
+
 // TestSetRenditionsQueued: the segments that were queued before an edit keep the renditions of then.
 func TestSetRenditionsQueued(t *testing.T) {
 	rec, clk, b := stalled(t)

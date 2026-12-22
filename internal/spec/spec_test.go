@@ -37,6 +37,7 @@ func full() Stream {
 		},
 		Thumbnail: &Thumbnail{IntervalSec: 10, Height: 180, Quality: 75},
 		DVR:       &DVR{RetentionHours: 24, MaxSizeMB: 2048},
+		Live:      &Live{SegmentSec: 4, WindowSegments: 12},
 		Outputs: &Outputs{
 			HLS: true, DASH: true, HTTPTS: true, RTMP: true, RTSP: true, SRT: true, PlayAuth: true,
 			Push: []Push{{URL: "rtmp://a/live/k1"}, {URL: "srt://b:9000?streamid=x"}},
