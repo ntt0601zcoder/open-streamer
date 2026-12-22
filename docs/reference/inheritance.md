@@ -78,6 +78,7 @@ A rule that spans units is checked on each stream with its template filled in, n
 | An audio that is encoded, a watermark that draws, or a `video` block that is not off needs renditions. | The three refusals of [the `transcode` block](#the-transcode-block). |
 | `transcode.video.keyframe_interval_sec` takes no copy rendition. | `transcode.video.keyframe_interval_sec: a copy rendition keeps the source's keyframes; remove the copy rendition or the interval` |
 | An output that is on carries the codec of every rendition, as [Outputs](outputs.md) lists. | `transcode.renditions[0].codec: av1 cannot go out on outputs.srt, which is MPEG-TS; turn outputs.srt off, or encode h264 or h265` |
+| The labels in `dvr.renditions` are labels of the ladder, if the stream has one. | `dvr.renditions[0]: "720p" is not a label of transcode.renditions`, for example for a stream that writes its own renditions and takes the template's `dvr`. |
 | `audio_language` needs a layout with audio, when the layout is set. | `audio_language: the layout has no audio` |
 | `outputs.play_auth` needs `sessions.token_secret`. | `outputs.play_auth: needs sessions.token_secret` |
 | A `publish://` input of a stream of the config needs `sessions.token_secret`. | `inputs[0].url: publish:// needs sessions.token_secret` |

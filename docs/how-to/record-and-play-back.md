@@ -57,8 +57,49 @@ outputs:
 - `retention_hours` is 1 to 8760, a year. Without it, or with `0`, the stream does not record.
 - `max_size_mb` is optional: a cap on the recording's size on disk, from 100 to 104857600. The oldest media is deleted at whichever limit comes first.
 
-A stream with a ladder records its presentation: every rendition, and the audio.
 HLS with MPEG-TS segments is not recorded.
+
+### Choose the renditions to record
+
+A stream with a ladder records every rendition, and the audio. To save disk, set [`renditions`](../reference/config.md#streams.dvr.renditions) in the `dvr` block:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+transcode:
+  renditions:
+    - label: 1080p
+      height: 1080
+      bitrate_kbps: 4500
+    - label: 720p
+      height: 720
+      bitrate_kbps: 2500
+    - label: 480p
+      height: 480
+      bitrate_kbps: 1200
+dvr:
+  retention_hours: 24
+  renditions: first
+outputs:
+  hls: true
+```
+
+- `all`, the default, records the whole ladder. A viewer of the recording gets the choice of renditions that a live viewer has.
+- `first` records the first rendition of the list alone. A viewer on a slow network has nothing smaller to change to.
+- A list of labels, such as `[1080p, 480p]`, records those.
+
+The audio is always recorded. This is what the ladder above writes, with its audio at 128 kbps:
+
+| `renditions` | Recorded | Disk for one day | Disk for 30 days |
+|---|---|---|---|
+| `all` | 8328 kbps | 90 GB | 2.7 TB |
+| `first` | 4628 kbps | 50 GB | 1.5 TB |
+| `[720p]` | 2628 kbps | 28 GB | 0.85 TB |
+
+For another ladder, add up the `bitrate_kbps` of the renditions recorded and of the audio: each 1000 kbps is 10.8 GB a day.
+
+You can change `renditions` while the stream records. The next segment is recorded with the new choice, no segment is lost, and what is recorded already keeps its renditions.
 
 ### Apply the change
 
@@ -102,7 +143,7 @@ Play a range with `ffplay`:
 ffplay 'http://media.example.net:8080/dvr/cam1/index.m3u8?from=1796119200&dur=600'
 ```
 
-Each failover, rebuild and restart that the stream went through shows in the recording as a discontinuity.
+Each failover, rebuild, restart and change of `renditions` that the stream went through shows in the recording as a discontinuity.
 A time when nothing was recorded is skipped, not filled.
 
 ### Read which times are recorded
@@ -186,6 +227,9 @@ The server started without `dvr.dir`. Set it, and restart the server.
 **A recording address answers 404.**
 Nothing is recorded in the window or the range, or `delay` reaches before the oldest media.
 The name of a rendition, such as `cam1_720p`, is not recorded either: play the stream's own name.
+
+**The config is refused with `dvr.renditions[0]: "720p" is not a label of transcode.renditions`.**
+The ladder that the stream runs, its own or its template's, has no such rendition. Correct the label, or remove it when you remove the rendition.
 
 **A recording address answers 400.**
 The query is wrong. The answer's one line names the key, such as `dvr: query: from cannot be given with delay`.

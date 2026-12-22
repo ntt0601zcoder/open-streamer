@@ -145,6 +145,13 @@ func (s *Supervisor) applyLive(g *generation, old, new spec.Stream) {
 		on.Outputs = old.Outputs
 		s.syncDVR(g, on)
 	}
+	// The renditions recorded, of a recording that goes on: its next segment
+	// starts a new period with them. The ladder is the same before and after
+	// a live edit, so equal labels are equal tracks.
+	if was, now := old.RecordedRenditions(), new.RecordedRenditions(); old.Recorded() && new.Recorded() &&
+		g.feed != nil && !slices.Equal(was, now) {
+		g.feed.SetRenditions(now)
+	}
 	// 5. The outputs, as for an output edit. reattach publishes the View,
 	// which carries the playback policy of s.spec, new since step 1; with
 	// the outputs unchanged, a changed policy is published here, so it is

@@ -224,7 +224,11 @@ func TestRecordingEncodedKeys(t *testing.T) {
 			waitRunning(t, s)
 			require.Equal(t, 1, d.nSessions())
 			sess, _ := d.session(0)
-			assert.Equal(t, dvr.Session{Target: packTarget, ABR: true, EncodedKeys: row.want}, sess)
+			labels := make([]string, 0, len(row.ladder))
+			for _, rung := range row.ladder {
+				labels = append(labels, rung.Label)
+			}
+			assert.Equal(t, dvr.Session{Target: packTarget, ABR: true, EncodedKeys: row.want, Labels: labels}, sess)
 			assert.Equal(t, row.want, s.View().Packs["cam"].EncodedKeys())
 		})
 	}

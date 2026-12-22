@@ -60,6 +60,8 @@ The pull request that bumps the version renames this page after the release's ta
 
 - H.265 and AV1 renditions go out on every output that can carry them: HLS's fragmented MP4 form and DASH as `hvc1` and `av01`, the recordings, and RTMP over Enhanced RTMP, which now carries AV1 too. HLS's MPEG-TS form leaves the AV1 renditions out, and a ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused with a 422 that names the output. See [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs).
 - The playlists of every encoded rendition carry `EXT-X-INDEPENDENT-SEGMENTS`, those of H.265 and AV1 included, since the encoders start every segment with a picture that needs no other. Before, only H.264 had it.
+- [`dvr.renditions`](../reference/config.md#streams.dvr.renditions) chooses which renditions of a ladder are recorded: `all`, the default, `first`, or a list of labels. A change is applied to the running stream and loses no segment. The guide compares [the disk that each choice uses](../how-to/record-and-play-back.md#choose-the-renditions-to-record).
+- The index of a recording keeps the label of each rendition. A recording made before still plays, and v2.0.0 reads one made by this release.
 - A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
 
 ### Changed
@@ -73,6 +75,7 @@ The pull request that bumps the version renames this page after the release's ta
 ### Fixed
 
 - The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. The delay is at most what the last six listed segments last together, but never under 6 seconds. DVR's rolling DASH suggests the same delay, judged on its last six segments. Streams with 2 second segments keep their manifest.
+- The HLS playlists of an H.264 source with open groups of pictures no longer carry `EXT-X-INDEPENDENT-SEGMENTS`, live or from a recording. Its segments start on a recovery point and not on an IDR picture, and the first pictures of such a segment need the one before it. The tag is written only while every segment listed starts on an IDR picture, or comes from the server's encoders. A recording made before keeps the tag for the media it holds.
 - A stream goes back by itself to an input above the active one that is a looping file of a VOD mount, even one shorter than 10 seconds. Since v2.0.0 each loop of the file started the 10 seconds of the fail-back again, so such a stream stayed on its backup. While it waits, the file is now read at its own pace: it was read as fast as the disk served it, and its `input_stats` showed many times its bitrate. See [the fail-back](../concepts/streams-and-failover.md#the-fail-back).
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
@@ -93,6 +96,7 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
 - A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
+- A stream moved from Open Streamer v1 records its whole ladder, as in v2.0.0. v1 recorded the best rendition alone, unless its `dvr.profiles` was `all`. Write `dvr.renditions: first`, or the label of the best rendition, to record one.
 - To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names the key of each one. The likely ones are:
   - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
   - A `code` longer than 64 characters.
