@@ -598,11 +598,13 @@ func TestSweepServerSecretRotatedUnderPolicy(t *testing.T) {
 	assert.Equal(t, Auth, x.Revoked(), "require_token turned on over a stale token")
 }
 
-// TestSweepKeepsSessionsNewerThanItself: a sweep reads the secret and the
-// policies in force once, at its start. A session admitted after that, by a
-// secret or policies put in force while the sweep runs, is not ended for
-// being newer than what the sweep read, whichever rule asks for its token.
-// The next sweep judges it, and still ends the sessions on an old token.
+// TestSweepKeepsSessionsNewerThanItself: a sweep reads the secret in force
+// once, at its start, and the policies in force after each lookup of a served
+// name. A session admitted after that, by a secret or policies put in force
+// while the sweep runs, is not ended for being newer than what the sweep
+// read, whichever rule asks for its token. The next sweep judges it, and
+// still ends the sessions on an old token. Nor is a session ended by a policy
+// that its stream got while the sweep ran and that admits it.
 func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 	exp := t0.Add(time.Hour)
 	server := func(secret []byte) string { return "token=" + sign(t, secret, token.Play, "cam", "v", exp) }
@@ -622,10 +624,12 @@ func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 		pol      spec.Policy
 		old, new func(*Service) (Grant, error) // admitted before the sweep and in the middle of it
 		swap     func(*Service)                // what the middle of the sweep puts in force
+		moved    *Info                         // the stream after the swap; nil: as it was
+		want     string                        // why old ends
 	}{
-		{"play_auth", Info{PlayAuth: true}, spec.Policy{Code: "p"}, player(server(secretA)), player(server(secretB)), secretSwap},
-		{"require_token", Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true}, player(server(secretA)), player(server(secretB)), secretSwap},
-		{"publisher", Info{}, spec.Policy{Code: "p"}, publisher(secretA), publisher(secretB), secretSwap},
+		{"play_auth", Info{PlayAuth: true}, spec.Policy{Code: "p"}, player(server(secretA)), player(server(secretB)), secretSwap, nil, Auth},
+		{"require_token", Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true}, player(server(secretA)), player(server(secretB)), secretSwap, nil, Auth},
+		{"publisher", Info{}, spec.Policy{Code: "p"}, publisher(secretA), publisher(secretB), secretSwap, nil, Auth},
 		{
 			"policy secret",
 			Info{Policy: "p"},
@@ -634,6 +638,19 @@ func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 			func(s *Service) {
 				s.SetPolicies(policy.Compile([]spec.Policy{{Code: "p", RequireToken: true, TokenSecret: polSecretB}}, testGeo, 2))
 			},
+			nil, Auth,
+		},
+		{
+			// An apply adds a policy that admits the viewers, and gives it to
+			// their stream: the old sessions stay too.
+			"a policy added and attached",
+			Info{},
+			spec.Policy{Code: "p"},
+			player(""), player(""),
+			func(s *Service) {
+				s.SetPolicies(policy.Compile([]spec.Policy{{Code: "p"}, {Code: "new", AllowIPs: []string{"192.0.2.0/24"}}}, testGeo, 2))
+			},
+			&Info{Policy: "new"}, "",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -670,6 +687,9 @@ func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 			var fresh []*Session
 			mid = func() {
 				tc.swap(s)
+				if tc.moved != nil {
+					tbl.set(*tc.moved)
+				}
 				for range 20 * numShards {
 					fresh = append(fresh, open(tc.new))
 				}
@@ -684,7 +704,7 @@ func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 				}
 			}
 			assert.Zero(t, n, "sessions admitted during the sweep and ended")
-			assert.Equal(t, Auth, old.Revoked(), "the session on the old token")
+			assert.Equal(t, tc.want, old.Revoked(), "the session from before the sweep")
 		})
 	}
 }

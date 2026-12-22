@@ -610,9 +610,20 @@ Without the key, or with `*`, the target gets every event but the `session.*` fa
 
 The streams whose events the target gets: at most 256 stream names, none repeated. A name need not be a stream of the config.
 Events that belong to no stream always pass.
+[`except_streams`](#webhooks.targets.except_streams) names the ones to leave out instead.
 
 - **Type:** list of strings
 - **Default:** none: every stream
+- **Applies:** `live`: the target keeps the events it holds
+
+### `webhooks.targets.except_streams`
+
+The streams whose events the target does not get: at most 256 stream names, none repeated. A name need not be a stream of the config.
+Events that belong to no stream always pass.
+The key is refused together with `streams`.
+
+- **Type:** list of strings
+- **Default:** none: no stream is left out
 - **Applies:** `live`: the target keeps the events it holds
 
 ### `webhooks.targets.timeout_sec`
@@ -1701,6 +1712,7 @@ webhooks:
       max_attempts: 20
     - name: audit
       file: /var/lib/openstreamer/hooks/events.jsonl
+      except_streams: [test1]
       max_bytes: 104857600
       keep: 5
       disabled: false

@@ -862,6 +862,7 @@ var hookElsewhere = map[events.Type]string{
 	events.TranscoderStarted.Type():  "internal/stream TestTranscoderEvents",
 	events.TranscoderExited.Type():   "internal/stream TestTranscoderEvents",
 	events.StreamFailed.Type():       "internal/stream TestSupervisorEvents",
+	events.StreamRestarted.Type():    "internal/e2e TestStreamRestart, internal/stream TestSupervisorRestart",
 	events.ConfigReloadFailed.Type(): "internal/server TestServerWebhookEvents",
 	events.SessionStarted.Type():     "internal/e2e TestSessionsEvents", // opt-in: no TestWebhooks receiver gets either
 	events.SessionEnded.Type():       "internal/e2e TestSessionsEvents",
