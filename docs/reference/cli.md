@@ -181,7 +181,7 @@ It writes the log of FFmpeg's libraries to stderr, at warning level.
 Each line starts with the name and address of what logged it, as in `[libx265 @ 0x55d0c3a1e2c0] Unknown option: bogus.`, and a repeated line is written each time.
 While it opens a rendition's encoder, it also reads that encoder's lines: one that says an option is unknown or invalid fails the open, so an option the encoder would only warn about is never ignored.
 It keeps the log SVT-AV1, the AV1 encoder, writes to stderr itself at warning level too, unless the environment sets `SVT_LOG`.
-On Linux it keeps glibc's malloc to one arena, unless the environment sets `MALLOC_ARENA_MAX`, or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`. [Transcoding](../concepts/transcoding.md#memory) says why.
+On Linux it keeps glibc's malloc to one arena, unless the environment sets `MALLOC_ARENA_MAX`, or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`, to a number above zero. [Transcoding](../concepts/transcoding.md#memory) says why.
 
 | Command | What it checks | Output on stdout |
 |---|---|---|

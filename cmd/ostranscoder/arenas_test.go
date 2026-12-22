@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asticode/go-astiav"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,7 +21,7 @@ import (
 )
 
 // envArenas makes the test binary, run as the child (envChild), print
-// arenaBound and exit, for TestArenaBound.
+// arenaBound and arenasUnderThreads and exit, for TestArenaBound.
 const envArenas = "OSTX_TEST_ARENAS"
 
 // The variables by which the environment sets glibc's arenas itself.
@@ -41,29 +42,65 @@ func childEnv(extra ...string) []string {
 	return append(env, extra...)
 }
 
+// arenaThreads is the number of threads that hold a buffer of malloc's while
+// the child of TestArenaBound counts the arenas. glibc gives each of them an
+// arena of its own while it may make one, so an unbounded malloc ends with
+// one more than that.
+const arenaThreads = 8
+
+// arenasUnderThreads returns the number of arenas malloc has made once
+// arenaThreads threads each hold a buffer of its own.
+func arenasUnderThreads() int {
+	held, done := make(chan struct{}), make(chan struct{})
+	for range arenaThreads {
+		go func() {
+			runtime.LockOSThread() // one thread for each goroutine, until it ends
+			f := astiav.AllocFrame()
+			defer f.Free()
+			held <- struct{}{}
+			<-done
+		}()
+	}
+	for range arenaThreads {
+		<-held
+	}
+	defer close(done)
+	return arenaCount()
+}
+
 // TestArenaBound: the child bounds glibc's malloc to arenaMax arenas when
-// it is loaded, and leaves them to an environment that sets them.
+// it is loaded, and leaves them to an environment that sets them to a
+// number above zero. The child tells the bound it set and the arenas that
+// malloc made under arenaThreads threads: glibc itself keeps to the bound.
 func TestArenaBound(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the bound is glibc's")
 	}
+	const tunable = envTunables + "=glibc.malloc.arena_max="
 	for _, tc := range []struct {
-		name string
-		env  []string
-		want int
+		name   string
+		env    []string
+		bound  int
+		arenas int
 	}{
-		{"default", nil, arenaMax},
-		{"another tunable", []string{envTunables + "=glibc.malloc.tcache_count=7"}, arenaMax},
-		{"empty variable", []string{envArenaMax + "="}, arenaMax},
-		{"MALLOC_ARENA_MAX", []string{envArenaMax + "=4"}, 0},
-		{"GLIBC_TUNABLES", []string{envTunables + "=glibc.malloc.tcache_count=7:glibc.malloc.arena_max=4"}, 0},
+		{"default", nil, arenaMax, arenaMax},
+		{"another tunable", []string{envTunables + "=glibc.malloc.tcache_count=7"}, arenaMax, arenaMax},
+		{"empty variable", []string{envArenaMax + "="}, arenaMax, arenaMax},
+		{"zero", []string{envArenaMax + "=0"}, arenaMax, arenaMax},
+		{"no number", []string{envArenaMax + "=many"}, arenaMax, arenaMax},
+		{"number then text", []string{envArenaMax + "=4x"}, arenaMax, arenaMax},
+		{"tunable of zero", []string{tunable + "0"}, arenaMax, arenaMax},
+		{"tunable of another name", []string{envTunables + "=glibc.malloc.arena_test=4:x.glibc.malloc.arena_max=4"}, arenaMax, arenaMax},
+		{"MALLOC_ARENA_MAX", []string{envArenaMax + "=4"}, 0, 4},
+		{"GLIBC_TUNABLES, last of two", []string{envTunables + "=glibc.malloc.tcache_count=7:glibc.malloc.arena_max=4"}, 0, 4},
+		{"GLIBC_TUNABLES, first of two", []string{tunable + "4:glibc.malloc.tcache_count=7"}, 0, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$") //nolint:gosec // the test binary itself
 			cmd.Env = childEnv(append(tc.env, envArenas+"=1")...)
 			out, err := cmd.Output()
 			require.NoError(t, err)
-			assert.Equal(t, strconv.Itoa(tc.want), strings.TrimSpace(string(out)))
+			assert.Equal(t, fmt.Sprintf("bound %d arenas %d", tc.bound, tc.arenas), strings.TrimSpace(string(out)))
 		})
 	}
 }
@@ -119,8 +156,10 @@ const (
 )
 
 // TestChildMemory: a source that loops, each loop one GOP in a new epoch,
-// leaves the child's memory where a warm-up put it, and a child whose input
-// stopped gives the memory of its pictures back.
+// leaves the child's memory where a warm-up put it, and a child whose build
+// was drained has given the memory of its pictures back. A drain is what
+// gives it back, not silence: a child that only waits for its next frame
+// keeps its build, and what the build holds.
 //
 // Each new epoch closes the decoder and every encoder and opens them again,
 // with new threads. Before the bound on glibc's arenas (arenas.c) and the
@@ -163,7 +202,7 @@ func TestChildMemory(t *testing.T) {
 				f.Epoch = uint32(l)
 				frames[i] = f
 			}
-			require.NoError(t, h.sendFrames(frames), "stderr: %s", stderr.String())
+			require.NoError(t, h.sendFrames(frames))
 			sent += uint64(len(frames))
 		}
 		h.waitIn(t, sent)

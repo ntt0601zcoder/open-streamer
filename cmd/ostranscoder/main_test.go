@@ -43,7 +43,7 @@ const (
 func TestMain(m *testing.M) {
 	if os.Getenv(envChild) == "1" {
 		if os.Getenv(envArenas) == "1" {
-			fmt.Println(arenaBound())
+			fmt.Printf("bound %d arenas %d\n", arenaBound(), arenasUnderThreads())
 			os.Exit(0)
 		}
 		os.Args = append(os.Args[:1], strings.Fields(os.Getenv(envArgs))...)

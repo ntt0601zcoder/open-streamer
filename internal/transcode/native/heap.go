@@ -23,13 +23,17 @@ import "C"
 // frees for the next malloc, and gives back only the end of a heap on its
 // own. The pictures of a released build would so stay in the process: some
 // hundred megabytes for a 720p ladder, held until the next build takes them
-// again, or for good when the input has ended.
+// again, or for good when none follows the drain.
 //
 // The call itself takes 30 to 40 ms for a ladder of three. The next build
 // then takes its pages from the system again, which costs page faults:
 // measured for a 720p, 480p and 360p ladder, 0.14 s of processor time for
 // each build, and 0.08 s for a 720p and 480p one. A picture costs nothing
 // more. In return the child of that ladder of three, whose source loops
-// every 2 seconds, holds 0.39 GB in place of 0.49 GB, and a child whose
-// input has stopped 0.05 GB.
+// every 2 seconds, holds 0.39 GB in place of 0.49 GB, and 0.05 GB between
+// a drain and the next build.
+//
+// Only a drain trims: the first frame of another epoch, of another codec
+// configuration or of a lower video track, Discontinuity, Flush. An input
+// that falls silent drains nothing: the build and its pictures stay.
 func trimHeap() { C.osv2_trim_heap() }

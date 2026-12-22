@@ -68,7 +68,10 @@
 //
 // With glibc it keeps malloc to one arena, set before main (arenas.go),
 // unless the environment sets MALLOC_ARENA_MAX or glibc.malloc.arena_max in
-// GLIBC_TUNABLES, and it gives the memory of each drained build back to the
-// system. Its memory so stays where its first dozen epochs put it, whatever
-// the number of epochs and of processors, and falls when its input stops.
+// GLIBC_TUNABLES to a number above zero, and it gives the memory of each
+// drained build back to the system. Its memory so stays where its first
+// dozen epochs put it, whatever the number of epochs and of processors. A
+// build is drained by the first frame of another epoch, by a Discontinuity
+// and by Stop, never by silence: while the host sends nothing, the child
+// keeps its build and what the build holds.
 package main

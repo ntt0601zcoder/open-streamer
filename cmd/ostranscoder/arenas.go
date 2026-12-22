@@ -36,12 +36,19 @@ import "C"
 // the mean of three runs.
 //
 // The bound is set when the program is loaded (arenas.c), and left to an
-// environment that sets it: MALLOC_ARENA_MAX, or glibc.malloc.arena_max in
-// GLIBC_TUNABLES. The other half is native's trim of the heap after each
-// drained build, which gives the memory the build held back to the system.
+// environment that sets it to a number above zero: MALLOC_ARENA_MAX, or
+// glibc.malloc.arena_max in GLIBC_TUNABLES. The other half is native's trim
+// of the heap after each drained build, which gives the memory the build
+// held back to the system.
 const arenaMax = C.OSV2_ARENA_MAX
 
 // arenaBound returns the bound on glibc's malloc arenas that the child set
 // when it was loaded: arenaMax, or 0 when it left them alone, as it does
-// when the environment sets them or the C library is not glibc.
+// when the environment sets them to a number above zero or the C library is
+// not glibc.
 func arenaBound() int { return int(C.osv2_arena_bound()) }
+
+// arenaCount returns the number of arenas malloc has made so far, or -1 when
+// it cannot tell, as with a C library that is not glibc. The tests read it,
+// to see that glibc keeps to the bound.
+func arenaCount() int { return int(C.osv2_arena_count()) }
