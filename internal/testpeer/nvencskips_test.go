@@ -13,7 +13,8 @@ import (
 
 // TestNVENCSkipsScript: scripts/nvenc-skips.awk, with which make test-nvenc
 // reads the go test -v logs of its steps, tolerates a skipped test only when
-// the reason is NVENCCodec's for a GPU without the codec. Every other skip,
+// the reason is NVENCCodec's for a GPU without the codec, or
+// SkipGPUEncodes's for a GPU that has what a test of its lack needs. Every other skip,
 // one it cannot read included, is refused, and so fails the proof.
 func TestNVENCSkipsScript(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -26,6 +27,10 @@ func TestNVENCSkipsScript(t *testing.T) {
 	NVENCCodec(rec, fakeTranscoder(t, `echo 'nvenc av1: Codec not supported'; exit 4`), "av1")
 	require.True(t, rec.skipped)
 	noAV1 := rec.skipMsg
+	rec = &recorder{TB: t}
+	SkipGPUEncodes(rec, "h265", "B-frames")
+	require.True(t, rec.skipped)
+	hasB := rec.skipMsg
 
 	const unset = "OS_TRANSCODER unset and none on PATH"
 	for _, tt := range []struct{ name, log, want string }{
@@ -34,6 +39,16 @@ func TestNVENCSkipsScript(t *testing.T) {
 			"no codec",
 			"=== RUN   TestA\n    a_test.go:9: " + noAV1 + "\n--- SKIP: TestA (0.52s)\n",
 			"tolerated TestA: " + noAV1 + "\n",
+		},
+		{
+			"the GPU has what the test is about",
+			"=== RUN   TestA\n    a_test.go:9: " + hasB + "\n--- SKIP: TestA (0.52s)\n",
+			"tolerated TestA: " + hasB + "\n",
+		},
+		{
+			"another codec word",
+			"=== RUN   TestA\n    a_test.go:9: this GPU encodes vp9 on NVENC: x\n--- SKIP: TestA (0.00s)\n",
+			"refused TestA: this GPU encodes vp9 on NVENC: x\n",
 		},
 		{
 			"another reason",

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1316,6 +1317,7 @@ type renditionProbe struct {
 	Codec, Tag, Profile, PixFmt, SAR, DAR, FieldOrder string
 
 	Level, Width, Height int
+	BFrames              int     // has_b_frames: the reorder depth, 0 without B-frames
 	FPS                  float64 // avg_frame_rate
 }
 
@@ -1334,7 +1336,7 @@ func probeRendition(t *testing.T, ffprobe, u string) renditionProbe {
 	args := append([]string{
 		"-v", "error", "-select_streams", "v:0", "-of", "json", "-show_entries",
 		"stream=codec_name,codec_tag_string,profile,level,width,height,sample_aspect_ratio," +
-			"display_aspect_ratio,avg_frame_rate,pix_fmt,field_order",
+			"display_aspect_ratio,avg_frame_rate,pix_fmt,field_order,has_b_frames",
 	}, probeArgs(u)...)
 	r := execFor(t, time.Minute, ffprobe, append(args, u)...)
 	require.NoError(t, r.err, "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stderr))
@@ -1351,6 +1353,7 @@ func probeRendition(t *testing.T, ffprobe, u string) renditionProbe {
 			Rate    string `json:"avg_frame_rate"`
 			PixFmt  string `json:"pix_fmt"`
 			Field   string `json:"field_order"`
+			BFrames int    `json:"has_b_frames"`
 		} `json:"streams"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(r.stdout), &v), "ffprobe %s: %s", e2eScrub(u), e2eShow(r.stdout))
@@ -1358,7 +1361,7 @@ func probeRendition(t *testing.T, ffprobe, u string) renditionProbe {
 	s := v.Streams[0]
 	p := renditionProbe{
 		Codec: s.Codec, Tag: s.Tag, Profile: s.Profile, PixFmt: s.PixFmt, SAR: s.SAR, DAR: s.DAR, FieldOrder: s.Field,
-		Level: s.Level, Width: s.Width, Height: s.Height,
+		Level: s.Level, Width: s.Width, Height: s.Height, BFrames: s.BFrames,
 	}
 	if num, den, ok := strings.Cut(s.Rate, "/"); ok {
 		n, err := strconv.ParseFloat(num, 64)
@@ -1411,4 +1414,29 @@ func probeKeyTimes(t *testing.T, ffprobe, u string, d time.Duration) []float64 {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// idetLine is the summary of ffmpeg's idet filter over the frames it saw.
+var idetLine = regexp.MustCompile(`Multi frame detection: TFF: *(\d+) BFF: *(\d+) Progressive: *(\d+)`)
+
+// idetCounts are the pictures that ffmpeg's idet filter, over d of u, finds
+// top field first, bottom field first and progressive: its "Multi frame
+// detection" line.
+func idetCounts(t *testing.T, ffmpeg, u string, d time.Duration) (tff, bff, progressive int) {
+	t.Helper()
+	args := append([]string{"-hide_banner", "-nostats", "-v", "info"}, probeArgs(u)...)
+	args = append(args, "-i", u, "-t", strconv.FormatFloat(d.Seconds(), 'f', -1, 64),
+		"-map", "0:v:0", "-vf", "idet", "-an", "-f", "null", "-")
+	r := execFor(t, d+time.Minute, ffmpeg, args...)
+	require.NoError(t, r.err, "ffmpeg idet %s: %s", e2eScrub(u), srvLast(r.stderr, 5))
+	m := idetLine.FindAllStringSubmatch(r.stderr, -1)
+	require.NotEmpty(t, m, "ffmpeg idet %s: no summary: %s", e2eScrub(u), srvLast(r.stderr, 5))
+	last := m[len(m)-1]
+	n := make([]int, 3)
+	for i := range n {
+		v, err := strconv.Atoi(last[i+1])
+		require.NoError(t, err, "idet %q", last[0])
+		n[i] = v
+	}
+	return n[0], n[1], n[2]
 }

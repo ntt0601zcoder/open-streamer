@@ -31,9 +31,10 @@ func init() {
 // (see buildPeriod). With a declared audio language, the sets of the lowest
 // known audio track carry it as lang (R-L3, R-L4). timeShiftBufferDepth is
 // Window segments of the longest listed duration (longestListed), and
-// suggestedPresentationDelay three of them: at a keyframe interval of 10 s, a
-// delay of three 2 s targets would point a player past the last listed
-// segment, where it stalls. It returns nil when nothing is listed.
+// suggestedPresentationDelay is SuggestedDelay of the listed segments: at a
+// keyframe interval of 10 s, a delay of three 2 s targets would point a
+// player past the last listed segment, where it stalls. It returns nil when
+// nothing is listed.
 func buildMPD(s Snapshot) []byte {
 	if s.Listed == 0 || s.AST.IsZero() {
 		return nil
@@ -48,7 +49,7 @@ func buildMPD(s Snapshot) []byte {
 		PublishTime:                &now,
 		MinimumUpdatePeriod:        dash.Duration(target),
 		TimeShiftBufferDepth:       dash.Duration(longest * time.Duration(s.Window)),
-		SuggestedPresentationDelay: dash.Duration(3 * longest),
+		SuggestedPresentationDelay: dash.Duration(SuggestedDelay(s.Target, listedDurations(s))),
 		MinBufferTime:              dash.Duration(target),
 		UTCTiming: &dash.UTCTiming{
 			SchemeIDURI: dash.UTCTimingDirect,
@@ -78,6 +79,35 @@ func longestListed(s Snapshot) int64 {
 		d = max(d, seg.Duration)
 	}
 	return d
+}
+
+// listedDurations are the durations of the listed segments, in 90 kHz ticks.
+func listedDurations(s Snapshot) []int64 {
+	out := make([]int64, 0, s.Listed)
+	for _, seg := range s.Segments[:s.Listed] {
+		out = append(out, seg.Duration)
+	}
+	return out
+}
+
+// DelaySegments is how many of the last segments SuggestedDelay judges in a
+// manifest that lists more, as a DVR's rolling one does: the live window's
+// default length.
+const DelaySegments = defaultWindow
+
+// SuggestedDelay is the suggestedPresentationDelay of a DASH manifest at the
+// target whose last segments last durs, in 90 kHz ticks: three of the
+// longest of them, but no more than they last together, so that a player
+// that keeps it joins at a listed segment; and never less than three
+// targets, which a manifest of segments at or below the target keeps.
+func SuggestedDelay(target int64, durs []int64) time.Duration {
+	durs = durs[max(0, len(durs)-DelaySegments):]
+	var longest, sum int64
+	for _, d := range durs {
+		longest = max(longest, d)
+		sum += d
+	}
+	return media.ToDuration(max(3*target, min(3*longest, sum)))
 }
 
 // audioLabel is the declared audio language and the track that carries it,

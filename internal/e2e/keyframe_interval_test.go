@@ -239,5 +239,9 @@ func TestKeyframeIntervalDASH(t *testing.T) {
 		}
 	}
 	assert.GreaterOrEqual(t, time.Duration(man.SuggestedPresentationDelay), 3*every-100*time.Millisecond, "three segments behind the live edge")
-	vlcPlays(t, testpeer.VLC(t, "adaptive", "mp4", "avcodec"), ffprobe, m.url(stream.OutDASH, "cam"), true)
+	// In a subtest: a host without VLC skips the play alone, and the
+	// manifest's checks above still pass or fail.
+	t.Run("vlc", func(t *testing.T) {
+		vlcPlays(t, testpeer.VLC(t, "adaptive", "mp4", "avcodec"), ffprobe, m.url(stream.OutDASH, "cam"), true)
+	})
 }

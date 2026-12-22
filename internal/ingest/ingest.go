@@ -30,6 +30,12 @@ import (
 // next Read continues.
 var ErrDiscontinuity = errors.New("ingest: discontinuity")
 
+// ErrLoop is the ErrDiscontinuity a looping file input (a VOD input, a dev
+// file with loop=1) returns at each end of its file that it reads again:
+// errors.Is(ErrLoop, ErrDiscontinuity) holds. A loop is no failure: the
+// pipeline keeps a fail-back probe's hold across it.
+var ErrLoop = fmt.Errorf("%w: loop", ErrDiscontinuity)
+
 // ErrFileInput is a bare path or a file:// URL given to Parse, ParseInput or
 // OpenInput (R-V6): a file is read through a VOD mount. The parse error that
 // wraps it reads "ingest: parse <url>: a file is read through a VOD mount:

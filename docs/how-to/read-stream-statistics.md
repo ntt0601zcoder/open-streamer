@@ -59,7 +59,7 @@ The rates are averages that follow a change within a few seconds. They read `0` 
 |---|---|
 | `index` | The input's place in `inputs`, counted from 0. |
 | `state` | What the input does now, from the table below. |
-| `bitrate_kbps` | What the server reads from the input, and `0` when nothing arrives. |
+| `bitrate_kbps` | What the server reads from the input, and `0` when nothing arrives. A `standby` input is read at its own pace, so a file shows its own bitrate. |
 | `errors` | The input's last failures since the stream was last built, oldest first and at most 5. An input that reaches its end and is opened again, such as a looping file, has not failed. A message never holds a password, a header value or a path of the host. |
 | `packet_loss` | The packets `lost` and `received` since the current connection opened. It is there only while the connection measures loss. |
 
