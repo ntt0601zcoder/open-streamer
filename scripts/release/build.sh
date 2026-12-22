@@ -28,9 +28,9 @@
 #   from the module cache and the toolchain): a module without one is
 #   refused. LICENSE-console/ holds the notices that the embedded console
 #   ships in internal/console/site/: the files below licenses/, and those
-#   named as a licence or a notice, but no file of assets/. archives.sh packs the stage with SOURCE_DATE_EPOCH = the
-#   commit's time. Then SHA256SUMS, the list check against
-#   release_assets TAG, and the notes.
+#   named as a licence or a notice, but no file of assets/. archives.sh
+#   packs the stage with SOURCE_DATE_EPOCH = the commit's time. Then
+#   SHA256SUMS, the list check against release_assets TAG, and the notes.
 #   On a linux/amd64 host it checks that the stage's linux-amd64
 #   openstreamer -version prints exactly TAG, and that the ostranscoder of
 #   the unpacked linux-amd64 archive, run from another directory with
