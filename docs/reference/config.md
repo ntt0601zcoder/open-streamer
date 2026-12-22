@@ -922,7 +922,7 @@ How the source's picture meets the size of a rendition that sets both `width` an
 | Mode | The picture |
 |---|---|
 | `pad` | Keeps its aspect ratio inside the size, in the centre, with black around it. |
-| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. |
+| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. A [watermark](#streams.transcode.watermark.position) moves inside what is left. |
 | `stretch` | Is scaled to the size, whatever its aspect ratio. |
 | `fit` | Keeps its aspect ratio inside the size with nothing around it, so that one side may be smaller than asked. |
 
@@ -1098,6 +1098,7 @@ An image drawn on every encoded picture: the name of a PNG or JPEG asset in `ser
 ### `streams.transcode.watermark.position`
 
 The corner the watermark sits in: `tl`, `tr`, `bl` or `br`, or `c` for the centre.
+On a ladder with a rendition of `resize_mode: crop`, the corners and the centre are those of the part of the picture that every rendition keeps, so that each rendition shows the watermark whole.
 
 - **Type:** string
 - **Default:** none: `tl`, the top left
@@ -1111,6 +1112,7 @@ A watermark at the centre takes no margin: the server refuses the key beside `po
 
 A watermark stays inside the picture. When the margin leaves no room for it, it stops at the opposite side, so with `100` it sits there.
 One that is itself larger than the picture starts at the left or the top side, and is cut at the other.
+Where a rendition crops, the same holds for the part of the picture that every rendition keeps: a watermark larger than that part is cut in the rendition that crops. The percentages stay those of the whole picture.
 
 - **Type:** number
 - **Default:** none: 2 percent of the picture's height

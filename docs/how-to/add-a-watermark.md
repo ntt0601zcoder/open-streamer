@@ -100,6 +100,8 @@ outputs:
 
 Each rendition draws the watermark at its own size, so it looks the same on every rendition.
 A watermark never leaves the picture: one that its margin leaves no room for stops at the opposite side.
+With a rendition of `resize_mode: crop` in the ladder, that holds for the part of the picture that every rendition keeps. The watermark sits in the corner of that part, on every rendition, so none cuts it off. In a ladder of 16:9 and a square, it is drawn inside the square.
+Only a watermark larger than that part is cut, in the rendition that crops: it starts at the part's left or top side. Give it a smaller `size_pct`, or a shorter text.
 A stream with a watermark cannot hold a rendition with `copy: true`.
 
 ### Or draw a text
