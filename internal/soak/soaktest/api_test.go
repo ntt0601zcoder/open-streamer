@@ -688,6 +688,70 @@ func TestEndCutsRequests(t *testing.T) {
 	}
 }
 
+// closingListener calls closing before each close.
+type closingListener struct {
+	net.Listener
+	closing func()
+}
+
+func (l closingListener) Close() error {
+	l.closing()
+	return l.Listener.Close()
+}
+
+// TestEndRefusesRetries: http.Client sends a GET again on a new connection
+// when the kept one that carried it breaks. So the end of a test closes the
+// listener while the requests in flight still run: a retry would get the
+// empty whole answer of a handler whose context is cancelled. Whether one
+// comes in time is chance, so the order is checked too.
+func TestEndRefusesRetries(t *testing.T) {
+	const patience = 10 * time.Second
+	var (
+		a       *soaktest.API
+		atClose []error // of the request's context, at each close of the listener
+	)
+	got := make(chan error, 1)
+	t.Run("in flight", func(inner *testing.T) {
+		entered := make(chan context.Context, 2) // a retry never waits here
+		a = soaktest.NewAPI(inner, map[string]http.HandlerFunc{
+			// An answer without a body: its connection is kept before the
+			// client has it, so the next request takes it.
+			"GET /healthz": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+			"GET /api/v1/events": func(_ http.ResponseWriter, r *http.Request) {
+				entered <- r.Context()
+				<-r.Context().Done()
+			},
+		})
+		// The client and its requests outlive the inner test.
+		c := &http.Client{Transport: &http.Transport{}, Timeout: patience}
+		t.Cleanup(c.CloseIdleConnections)
+		res, err := c.Do(request{method: http.MethodGet, path: "/healthz"}.build(t.Context(), inner, a.URL))
+		require.NoError(inner, err)
+		require.NoError(inner, res.Body.Close())
+		hang := request{method: http.MethodGet, path: "/api/v1/events", user: soaktest.Viewer}.build(t.Context(), inner, a.URL)
+		go func() {
+			res, err := c.Do(hang)
+			if err == nil {
+				_, err = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
+			}
+			got <- err
+		}()
+		select {
+		case ctx := <-entered:
+			a.Listener = closingListener{a.Listener, func() { atClose = append(atClose, ctx.Err()) }}
+		case <-time.After(patience):
+			inner.Fatal("the request did not come")
+		}
+		require.Equal(inner, 1, a.Opened(), "the connection is kept")
+	})
+	require.False(t, t.Failed())
+	require.NotEmpty(t, atClose)
+	require.NoError(t, atClose[0], "the listener outlived the request in flight")
+	require.Error(t, <-got, "the client got a whole answer")
+	assert.Len(t, a.Requests(), 2, "a retry reached the fake")
+}
+
 func TestConns(t *testing.T) {
 	a := soaktest.NewAPI(t, everyRoute())
 	assert.Zero(t, a.Opened())

@@ -120,8 +120,11 @@ func NewAPI(t testing.TB, handlers map[string]http.HandlerFunc) *API {
 	a.Config.BaseContext = func(net.Listener) context.Context { return ctx }
 	a.Start()
 	t.Cleanup(func() {
-		// The cut comes first, so that no client takes what a cancelled
-		// handler leaves for a whole answer.
+		// The listener goes first: http.Client sends a GET again when its
+		// kept connection breaks, and a new connection would get an answer.
+		// The cut comes before the cancel, so that no client takes what a
+		// cancelled handler leaves for a whole answer.
+		_ = a.Listener.Close()
 		a.CloseClientConnections()
 		cancel()
 		a.Close() // waits for the handlers
