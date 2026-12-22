@@ -35,12 +35,13 @@ server:
     format: json
 ```
 
-The level changes while the server runs. [Reload the config](reload-the-config.md), or send the edit through the API, and the next line is judged by the new level.
-The server says so with the line `server: log: the level changed`, at `info`:
+The level changes while the server runs. [Reload the config](reload-the-config.md), or send the edit through the API, and the next line is judged by the new level:
 
 ```sh
 kill -HUP "$(pidof openstreamer)"
 ```
+
+The server says so with the line `server: log: the level changed`, at `info`. Its field `log_level` is the new level.
 
 The format is read at start only. A reload lists `server.log.format` in `restart_required` until you restart the server:
 

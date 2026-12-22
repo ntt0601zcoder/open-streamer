@@ -56,22 +56,28 @@
 //
 //  1. prepare, before the streams are judged. Every unit whose keys changed
 //     is started beside the one in force, bound but accepting nothing: the
-//     HTTP servers are not served yet, an RTSP listener's Accept is held,
-//     the SRT listener is not served. (An RTMP listener is the registry's,
-//     and takes connections from its registration on; an RTMP unit whose
-//     address stays and whose app changes registers the new app's play
-//     route on the listener it already has.) An address that cannot be
-//     bound refuses the apply with the key's name (config.Errors, a 422),
-//     and what this step started is closed: nothing changed.
+//     HTTP servers are not served yet, an RTSP listener's Accept is held.
+//     (An RTMP listener is the registry's, and takes connections from its
+//     registration on: one that comes in before step 4 may still be ended
+//     with the old listener's sessions, whose reason it then has, and
+//     connects again. An RTMP unit whose address stays and whose app
+//     changes registers the new app's play route on the listener it
+//     already has.) An address that cannot be bound refuses the apply with
+//     the key's name (config.Errors, a 422), and what this step started is
+//     closed: nothing changed.
 //  2. A unit whose port a unit this same apply closes or replaces holds
 //     (an option of the same address, as srt.latency_ms or rtsp.srtp, or
-//     an address that overlaps the old one) is not tried in step 1: it is
-//     put off. The addresses decide that, never a bind: a UDP socket binds
-//     beside another of its port and would take its datagrams. With one
-//     put off, the manager first says whether it would accept the streams
-//     (Manager.Judge, which changes nothing), so that an apply the streams
-//     refuse closes no listener. Then the unit in the way is closed, its
-//     sessions ended as in step 4, and the new one is started. When that
+//     an address that overlaps the old one, as a host name is taken to) is
+//     not tried in step 1: it is put off. The addresses decide that, never
+//     a bind: a UDP socket binds beside another of its port and would take
+//     its datagrams. For the same reason the SRT unit is always put off,
+//     wherever it moves: its socket would bind beside a stream's own SRT
+//     listen input. With one put off, the manager first says whether it
+//     would accept the streams (Manager.Judge, which changes nothing), so
+//     that an apply the streams refuse closes no listener and takes no
+//     datagram. Then the put-off units with nothing in their way are
+//     started, and after them the others: the unit in the way is closed,
+//     its sessions ended as in step 4, and the new one is started. When that
 //     fails the old unit is started again on the address it had (it is
 //     the listener in force again, though its sessions were ended) and
 //     the apply is refused; when even that fails, the failure is the
@@ -90,7 +96,9 @@
 //     of each unit that left (players and publishers, by output and by
 //     plain or TLS) are ended with the reason listener_closed
 //     (sessions.Service.CloseListener), then the unit is stopped and
-//     waited for; then the new units begin to accept.
+//     waited for; then the new units begin to accept. (A connection that
+//     the old listener takes between the two, a matter of milliseconds,
+//     ends with the reason of the server's stop, shutdown.)
 //
 // No stream is touched by any of it. A publish:// input waits on its
 // publish slot, not on a listener: its publisher is ended with the

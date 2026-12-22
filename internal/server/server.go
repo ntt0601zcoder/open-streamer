@@ -293,11 +293,7 @@ type Server struct {
 	// ReadHeaderTimeout; both set once in New, before any listener.
 	mediaH http.Handler
 	header time.Duration
-	// afterDisplace, when set, runs in an apply's step 2 once the units in
-	// the way of a unit of the kind were closed, before that unit starts.
-	// Only tests set it; nil in production.
-	afterDisplace func(kind)
-	failed        chan error // a listener that failed after start-up
+	failed chan error // a listener that failed after start-up
 }
 
 // New opens and parses the config file (leniently for streams, R-D4), binds

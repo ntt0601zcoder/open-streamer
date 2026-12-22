@@ -747,19 +747,23 @@ func TestServerBindFailure(t *testing.T) {
 	}
 }
 
-// listenTCP binds addr, which must be free.
+// listenTCP binds addr, which must be free, until the test ends or closes
+// it. The cleanup is also what keeps the listener reachable: the garbage
+// collector closes one that nothing refers to.
 func listenTCP(t *testing.T, addr string) net.Listener {
 	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 	require.NoError(t, err, addr)
+	t.Cleanup(func() { _ = ln.Close() })
 	return ln
 }
 
-// listenUDP binds addr, which must be free.
+// listenUDP binds addr, which must be free, as listenTCP does.
 func listenUDP(t *testing.T, addr string) net.PacketConn {
 	t.Helper()
 	pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp", addr)
 	require.NoError(t, err, addr)
+	t.Cleanup(func() { _ = pc.Close() })
 	return pc
 }
 

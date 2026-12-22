@@ -158,7 +158,8 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	// the new text (R-TP6).
 	edit := stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts, Templates: p.Doc.Templates}
 	// The media listeners the text asks for are bound before anything
-	// changes, beside the ones in force (step 1).
+	// changes, beside the ones in force (step 1), but for those that wait
+	// for the manager's judgement (step 2).
 	prev := s.live.Load().sec
 	want := inForce(prev, p.Doc.Server.Resolved(), s.store != nil)
 	ch, err := s.prepare(want) //nolint:contextcheck // a listener outlives the edit that binds it
@@ -256,20 +257,21 @@ func (s *Server) setLevel(level string) {
 	if err != nil {
 		return
 	}
-	const msg = "server: log: the level changed"
+	// Not "level": every line has that key already, its own level.
+	const msg, attr = "server: log: the level changed", "log_level"
 	if lv > s.level.Level() {
-		s.log.Info(msg, "level", level)
+		s.log.Info(msg, attr, level)
 		s.level.Set(lv)
 		return
 	}
 	s.level.Set(lv)
-	s.log.Info(msg, "level", level)
+	s.log.Info(msg, attr, level)
 }
 
 // bindListeners gives set the listeners the change ch leaves, for the
 // manager to judge the streams against. When a unit of ch was put off
 // (step 2), the manager is first asked whether it would take the set, and
-// only then is the unit in the way closed and the new one started. On an
+// only then is a unit in the way closed and the new one started. On an
 // error the change is rolled back: nothing changed, though a unit that was
 // closed to make room has been started again. The caller holds s.cfg.
 func (s *Server) bindListeners(ch *change, set *stream.Set) error {

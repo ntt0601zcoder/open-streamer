@@ -124,6 +124,31 @@ func TestManagerListenersRTMPS(t *testing.T) {
 	assert.Equal(t, outcomes("cam", "live"), out)
 }
 
+// A runtime stream never refuses an edit of the listeners: one whose
+// template turns on an output that loses its listener ends.
+func TestManagerListenersRuntime(t *testing.T) {
+	ends := &endRec{}
+	r := newMrig(t, ends.hook)
+	ends.m = r.m
+	tm := tmplCams()
+	tm.Outputs = &spec.Outputs{HLS: true, SRT: true}
+	r.withTemplates([]spec.Template{tm}, named("a"))
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	r.waitRunning("cams-cam1")
+	a := named("a")
+	a.Outputs.SRT = false
+
+	out, err := r.m.ReplaceSet(context.Background(), Set{
+		Streams: []spec.Stream{a}, VOD: r.m.VOD(), Templates: []spec.Template{tm},
+		Listeners: lisOf(func(l *Listeners) { l.SRTPlay = "" }),
+	}, r.commit)
+	require.NoError(t, err)
+	assert.Contains(t, out, Outcome{Name: "cams-cam1", Applied: "deleted"})
+	assert.False(t, r.m.IsRuntime("cams-cam1"))
+	got, _ := ends.calls()
+	assert.Equal(t, []string{"cams-cam1:cams:template_removed"}, got)
+}
+
 // Judge says what ReplaceSet would refuse, and changes nothing.
 func TestManagerJudge(t *testing.T) {
 	r := newMrig(t)

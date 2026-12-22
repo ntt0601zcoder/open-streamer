@@ -5,16 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
-	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
@@ -296,7 +291,8 @@ func (l *listeners) srt() *srtUnit {
 // forManager returns what the stream manager judges the streams against:
 // the play addresses, the RTMP play app while either RTMP listener is on,
 // and one claim per bound address. a are the addresses to say, which for a
-// unit that is not bound yet are its keys' own.
+// unit that is not bound yet are its keys' own; one with the port 0 claims
+// nothing, since the system chooses a port that is free.
 func forManager(a Addrs, sec config.Server) (*stream.Listeners, error) {
 	lis := &stream.Listeners{
 		RTMPPlay: a.RTMP, RTMPSPlay: a.RTMPS,
@@ -323,7 +319,7 @@ func forManager(a Addrs, sec config.Server) (*stream.Listeners, error) {
 		{a.RTSPS, stream.Claim{}},
 		{a.SRT, stream.Claim{UDP: true}},
 	} {
-		if c.addr == "" {
+		if c.addr == "" || anyPort(c.addr) {
 			continue
 		}
 		host, port, err := hostPort(c.addr)
@@ -336,10 +332,22 @@ func forManager(a Addrs, sec config.Server) (*stream.Listeners, error) {
 	return lis, nil
 }
 
+// anyPort reports whether addr leaves its port to the system.
+func anyPort(addr string) bool {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(p)
+	return err == nil && n == 0
+}
+
 // portsOverlap reports whether a bind of want, an address as a key writes it,
-// is refused while held, a bound address of the same family, stays bound:
-// the same port, not 0, on the same host or with a wildcard on either
-// side.
+// may be refused while held, a bound address of the same family, stays
+// bound: the same port, not 0, on the same host or with a wildcard on
+// either side. A host name overlaps every host: it may be a name of the
+// held address, and asking the resolver would give an answer that the bind
+// need not get.
 func portsOverlap(want, held string) bool {
 	wh, wp, err := hostPort(want)
 	if err != nil || wp == 0 {
@@ -349,7 +357,7 @@ func portsOverlap(want, held string) bool {
 	if err != nil || hp != wp {
 		return false
 	}
-	return wh == hh || wh == "" || hh == ""
+	return wh == hh || wh == "" || hh == "" || net.ParseIP(wh) == nil || net.ParseIP(hh) == nil
 }
 
 // change is one apply's change of the media listeners: prepare starts it,
@@ -363,8 +371,9 @@ type change struct {
 	started [numKinds]unit
 	// leaving marks the kinds whose old unit next does not hold.
 	leaving [numKinds]bool
-	// deferred are the kinds whose new unit cannot be bound beside the old
-	// ones, because a leaving unit holds its port; displace starts them.
+	// deferred are the kinds whose new unit is not bound until the manager
+	// has judged the streams: a leaving unit holds its port, or it binds a
+	// UDP one. displace starts them.
 	deferred []kind
 	// displaced are the old units displace stopped to make room.
 	displaced [numKinds]bool
@@ -405,9 +414,11 @@ func (p planned) addrs() []string {
 // prepare starts the units that an apply of the section want (resolved, as
 // inForce gives it) needs and the ones in force lack, each beside the old
 // one and accepting nothing yet. A unit whose port a leaving unit holds is
-// not tried: it is put off to displace. A failure closes what was started
-// and is returned as config.Errors, one error that names the key: nothing
-// changed. The caller holds cfg.
+// not tried: it is put off to displace. So is one that binds a UDP port,
+// always: its socket would bind beside that of a stream that listens on the
+// port, and take its datagrams, before the manager could refuse the edit. A
+// failure closes what was started and is returned as config.Errors, one
+// error that names the key: nothing changed. The caller holds cfg.
 func (s *Server) prepare(want config.Server) (*change, error) {
 	if s.closed {
 		return nil, fmt.Errorf("server: listeners: %w", stream.ErrClosed)
@@ -429,7 +440,7 @@ func (s *Server) prepare(want config.Server) (*change, error) {
 		}
 		// Not for an RTMP unit that keeps its address: it registers on the
 		// listener the old one has.
-		if !sameRTMP(cfg, old.units[k]) && len(c.blockers(cfg)) > 0 {
+		if bindsUDP(cfg) || !sameRTMP(cfg, old.units[k]) && len(c.blockers(cfg)) > 0 {
 			c.deferred = append(c.deferred, k)
 			continue
 		}
@@ -441,6 +452,12 @@ func (s *Server) prepare(want config.Server) (*change, error) {
 		c.started[k], c.next.units[k] = u, u
 	}
 	return c, nil
+}
+
+// bindsUDP reports whether a unit with the keys cfg binds a UDP port that a
+// key names. (The RTSP server's UDP pair is of its own choosing.)
+func bindsUDP(cfg any) bool {
+	return slices.ContainsFunc(socksOf(cfg), func(sk sock) bool { return sk.udp })
 }
 
 // sameRTMP reports whether cfg is the keys of an RTMP unit on the address
@@ -477,23 +494,26 @@ func (c *change) blockers(cfg any) []kind {
 	return out
 }
 
-// displace starts the units prepare put off: for each, the leaving units
-// that hold its port are stopped first, their sessions ended as commit
-// ends them. When one cannot be started, everything this change started
-// is closed, the units it stopped are started again (rollback), and the
-// failure is returned as config.Errors. The caller holds cfg, and not the
-// manager's edit lock, and has asked the manager whether the streams
-// would be accepted.
+// displace starts the units prepare put off, first those with nothing in
+// their way, so that one that cannot be bound closes no listener; then,
+// for each of the others, the leaving units that hold its port are stopped
+// (makeRoom) and it is started. When one cannot be started, everything this
+// change started is closed, the units it stopped are started again
+// (rollback), and the failure is returned as config.Errors. The caller
+// holds cfg, and not the manager's edit lock, and has asked the manager
+// whether the streams would be accepted.
 func (c *change) displace() error {
+	var free, blocked []kind
 	for _, k := range c.deferred {
+		if cfg, _ := cfgOf(k, c.next.sec); len(c.blockers(cfg)) > 0 {
+			blocked = append(blocked, k)
+		} else {
+			free = append(free, k)
+		}
+	}
+	for _, k := range append(free, blocked...) {
+		c.makeRoom(k)
 		cfg, _ := cfgOf(k, c.next.sec)
-		for _, o := range c.blockers(cfg) {
-			c.s.endUnit(o, c.old.units[o])
-			c.displaced[o] = true
-		}
-		if c.s.afterDisplace != nil {
-			c.s.afterDisplace(k)
-		}
 		u, err := c.s.startUnit(k, cfg, nil, nil)
 		if err != nil {
 			c.rollback()
@@ -503,6 +523,16 @@ func (c *change) displace() error {
 	}
 	c.deferred = nil
 	return nil
+}
+
+// makeRoom stops the leaving units that hold a port the new unit of kind k
+// binds, their sessions ended as commit ends them.
+func (c *change) makeRoom(k kind) {
+	cfg, _ := cfgOf(k, c.next.sec)
+	for _, o := range c.blockers(cfg) {
+		c.s.endUnit(o, c.old.units[o])
+		c.displaced[o] = true
+	}
 }
 
 // rollback undoes the change: the units it started are closed, and the
@@ -656,167 +686,6 @@ func (s *Server) startUnit(k kind, cfg any, prev unit, at []string) (unit, error
 		return s.startSRT(c, socks[0], at[0])
 	}
 	return nil, fmt.Errorf("server: listeners: no unit of kind %s", k)
-}
-
-// tally keeps the counters of the units that left, so that the series of
-// a replaced server go on from where they were. mu also orders a swap of
-// the snapshot with the scrapes: a scrape sees each unit once, in the
-// snapshot or among the leaving ones, never in neither.
-type tally struct {
-	mu sync.Mutex
-	// rtsp and srt sum the final counters of the units that left and
-	// stopped; leaving are those that left the snapshot and are being
-	// stopped, counted as they go.
-	rtsp    rtspplay.Stats
-	srt     srtout.Stats
-	leaving []unit
-	// rtmps counts the failed handshakes of the RTMPS listeners that left.
-	rtmps uint64
-}
-
-// swap makes next the snapshot in force; gone are the units it no longer
-// holds, counted as leaving until fold. The caller holds cfg.
-func (s *Server) swap(next *listeners, gone []unit) {
-	s.tally.mu.Lock()
-	defer s.tally.mu.Unlock()
-	for _, u := range gone {
-		if r, ok := u.(*rtmpUnit); ok {
-			// The listener of an RTMPS unit that only changed its app goes
-			// on under the new unit, and its count with it.
-			if next.addr(kindRTMPS, 0) != r.addr {
-				s.countRTMPS(r)
-			}
-			continue
-		}
-		s.tally.leaving = append(s.tally.leaving, u)
-	}
-	s.live.Store(next)
-}
-
-// countRTMPS adds the failed handshakes of the RTMPS listener of u to the
-// tally, once, before the listener closes: from then on the unit is not
-// asked again. The caller holds tally.mu.
-func (s *Server) countRTMPS(u *rtmpUnit) {
-	if !u.keys.tls || u.counted {
-		return
-	}
-	u.counted = true
-	s.tally.rtmps += rtmpsrv.Default.Stats(u.addr).TLSHandshakeFailures
-}
-
-// fold adds the final counters of u, a unit that left and has stopped, to
-// the tally.
-func (s *Server) fold(u unit) {
-	s.tally.mu.Lock()
-	defer s.tally.mu.Unlock()
-	i := slices.Index(s.tally.leaving, u)
-	if i < 0 {
-		return
-	}
-	s.tally.leaving = slices.Delete(s.tally.leaving, i, i+1)
-	switch u := u.(type) {
-	case *rtspUnit:
-		sum(&s.tally.rtsp, u.srv.Stats())
-	case *srtUnit:
-		sum(&s.tally.srt, u.srv.Stats())
-	}
-}
-
-// outputStats returns the snapshot in force and the counters of the RTSP
-// and the SRT servers and of the RTMPS listeners' handshakes since the
-// start: those of the units that left, of the ones leaving, and of the
-// ones in force.
-func (s *Server) outputStats() (cur *listeners, rtsp rtspplay.Stats, srt srtout.Stats, rtmps uint64) {
-	s.tally.mu.Lock()
-	defer s.tally.mu.Unlock()
-	cur = s.live.Load()
-	rtsp, srt, rtmps = s.tally.rtsp, s.tally.srt, s.tally.rtmps
-	units := append(slices.Clone(s.tally.leaving), cur.units[kindRTSP], cur.units[kindSRT])
-	for _, u := range units {
-		switch u := u.(type) {
-		case *rtspUnit:
-			sum(&rtsp, u.srv.Stats())
-		case *srtUnit:
-			sum(&srt, u.srv.Stats())
-		}
-	}
-	if u, ok := cur.units[kindRTMPS].(*rtmpUnit); ok && !u.counted {
-		rtmps += rtmpsrv.Default.Stats(u.addr).TLSHandshakeFailures
-	}
-	return cur, rtsp, srt, rtmps
-}
-
-// sum adds every number of src, a struct of numbers and of such structs,
-// to the same field of *dst.
-func sum[T any](dst *T, src T) {
-	addFields(reflect.ValueOf(dst).Elem(), reflect.ValueOf(src))
-}
-
-// addFields is sum on reflected values.
-func addFields(dst, src reflect.Value) {
-	//nolint:exhaustive // the counters are integers and structs of them
-	switch dst.Kind() {
-	case reflect.Struct:
-		for i := range dst.NumField() {
-			addFields(dst.Field(i), src.Field(i))
-		}
-	case reflect.Int, reflect.Int64:
-		dst.SetInt(dst.Int() + src.Int())
-	case reflect.Uint64:
-		dst.SetUint(dst.Uint() + src.Uint())
-	default:
-		panic("server: sum: a counter of kind " + dst.Kind().String())
-	}
-}
-
-// heldListener is a listener whose Accept waits until it is released: the
-// server it is handed to binds what else it needs and accepts nothing
-// meanwhile.
-type heldListener struct {
-	net.Listener
-	open   chan struct{} // closed by release
-	closed chan struct{} // closed by Close
-	once   sync.Once
-	end    sync.Once
-}
-
-// hold wraps ln.
-func hold(ln net.Listener) *heldListener {
-	return &heldListener{Listener: ln, open: make(chan struct{}), closed: make(chan struct{})}
-}
-
-// release lets Accept through; it is idempotent.
-func (h *heldListener) release() { h.once.Do(func() { close(h.open) }) }
-
-// Accept waits for the release, then accepts; after Close it fails as a
-// closed listener does.
-func (h *heldListener) Accept() (net.Conn, error) {
-	select {
-	case <-h.open:
-	case <-h.closed:
-		return nil, net.ErrClosed
-	}
-	return h.Listener.Accept()
-}
-
-// Close closes the listener and ends a held Accept.
-func (h *heldListener) Close() error {
-	h.end.Do(func() { close(h.closed) })
-	return h.Listener.Close()
-}
-
-// stopper runs a unit's stop once and lets every later call wait for it.
-type stopper struct {
-	once     sync.Once
-	stopping atomic.Bool
-}
-
-// do runs f the first time, with stopping set before it.
-func (st *stopper) do(f func()) {
-	st.once.Do(func() {
-		st.stopping.Store(true)
-		f()
-	})
 }
 
 // bind opens a TCP listener for the sock sk on addr.

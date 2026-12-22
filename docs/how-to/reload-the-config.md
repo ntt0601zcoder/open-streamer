@@ -88,10 +88,11 @@ The reload changes one listener at a time:
 | Removes a listener | Closes it. Its players and publishers end, and `session.ended` carries the reason `listener_closed`. |
 | Changes a listener | Replaces that one. The other listeners, every stream and every recording go on. |
 
-Four rules keep an edit from leaving the server half changed:
+Five rules keep an edit from leaving the server half changed:
 
 - An address that cannot be bound refuses the whole edit with `422 invalid_config`. The error names the key, as in `server.rtmp.listen: ":1936" cannot be bound: bind: address already in use`. Nothing of the edit is applied, and the listener in force stays.
-- A listener cannot close under a stream that has its output on, or that listens on it for a publisher. Turn the output off in the same edit, or the edit is refused.
+- A listener cannot close under a stream that has its output on, or that listens on it for a publisher. Turn the output off in the same edit, or the edit is refused. A runtime stream, which a publisher made from a template, never refuses an edit: it ends, and its `stream.deleted` carries the reason `template_removed`.
+- Take two edits to give a server listener the port of a stream's listen input: first move the input off the port, then move the listener to it. In one edit the input may still hold the port, and the edit is then refused with `422 invalid_config`.
 - An option that keeps the port, such as `server.srt.latency_ms`, closes the listener and opens it again on that port. When the new one cannot open, the server opens the old one again and refuses the edit.
 - `server.api` never changes while the server runs, so an edit cannot cost you the API. A TLS listener needs the certificate the server started with. Both are listed in `restart_required`.
 

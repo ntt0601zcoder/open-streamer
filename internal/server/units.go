@@ -106,7 +106,7 @@ type rtmpUnit struct {
 	// unit with a listener of its own.
 	from *rtmpUnit
 	// counted is set once the listener's failed TLS handshakes were added
-	// to the server's tally; guarded by its mu.
+	// to the server's tally; guarded by tally.mu.
 	counted bool
 	st      stopper
 }

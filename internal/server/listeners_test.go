@@ -96,7 +96,7 @@ func TestLogLevelLive(t *testing.T) {
 	assert.Empty(t, s.status().RestartRequired)
 	s.log.Debug("probe two")
 	assert.Contains(t, s.logs.String(), `"msg":"probe two"`)
-	assert.Contains(t, s.logs.String(), `"msg":"server: log: the level changed","level":"debug"`)
+	assert.Contains(t, s.logs.String(), `"msg":"server: log: the level changed","log_level":"debug"`)
 
 	// Over the API: the level again, and the format, which waits.
 	_, etag := s.ConfigText()
@@ -108,7 +108,7 @@ func TestLogLevelLive(t *testing.T) {
 	logs := s.logs.String()
 	assert.NotContains(t, logs, "probe three")
 	assert.Contains(t, logs, `"msg":"probe four"`, "the format is the one the process started with")
-	assert.Contains(t, logs, `"msg":"server: log: the level changed","level":"warn"`, "said before the level hides it")
+	assert.Contains(t, logs, `"msg":"server: log: the level changed","log_level":"warn"`, "said before the level hides it")
 	s.setLevel("nonsense")
 	s.log.Warn("probe four and a half")
 	assert.Contains(t, s.logs.String(), "probe four and a half", "a level that is none changes nothing")
@@ -280,6 +280,111 @@ func TestListenerBindFails(t *testing.T) {
 	assert.Equal(t, gen, s.generation("cam"))
 }
 
+// refusingStream is a stream entry the manager refuses beside the server s:
+// it listens on the address of the API.
+func (s *testServer) refusingStream() string {
+	return "  - name: bad\n    inputs:\n      - url: \"rtmp://" + s.Addrs().API + "/in/k3yS3cr3t?mode=listen\"\n    outputs: {hls: true}\n"
+}
+
+// An edit that is refused after its new listeners were bound leaves none of
+// them: not when the streams refuse it, and not when the file cannot be
+// written.
+func TestListenerRefusedAfterTheBind(t *testing.T) {
+	s := testConfig(t, func(su *setup) { su.Text = baseText(streamYAML("cam", allOutputs)) })
+	gen := s.generation("cam")
+	text := s.fileText()
+	before := s.Addrs()
+	rtsp, srtPort := freeTCP(t), freeUDP(t)
+	srtAddr := "127.0.0.1:" + srtPort
+	untouched := func(t *testing.T) {
+		t.Helper()
+		assert.Equal(t, before, s.Addrs())
+		assert.True(t, refused(rtsp), "the new RTSP listener is still bound")
+		require.NoError(t, listenUDP(t, srtAddr).Close(), "the new SRT listener is still bound")
+		assert.Equal(t, gen, s.generation("cam"))
+	}
+
+	t.Run("by the streams, a TCP listener alone", func(t *testing.T) {
+		_, err := s.reload(relisten(t, text, "rtsp", rtsp) + s.refusingStream())
+		require.ErrorIs(t, err, stream.ErrConflict)
+		untouched(t)
+	})
+	t.Run("by the streams, with the SRT listener", func(t *testing.T) {
+		_, err := s.reload(relisten(t, relisten(t, text, "rtsp", rtsp), "srt", srtAddr) + s.refusingStream())
+		require.ErrorIs(t, err, stream.ErrConflict)
+		untouched(t)
+	})
+	t.Run("by the write", func(t *testing.T) {
+		_, err := s.reload(text)
+		require.NoError(t, err)
+		s.file.SetHook(func(string) error { return errors.New("no space left on device") })
+		defer s.file.SetHook(nil)
+		res := s.putConfig(relisten(t, relisten(t, text, "rtsp", rtsp), "srt", srtAddr))
+		require.Equal(t, http.StatusInternalServerError, res.code, res.body)
+		assert.Contains(t, res.body, `"config_write_failed"`)
+		assert.Equal(t, text, s.fileText())
+		untouched(t)
+	})
+	s.serves()
+}
+
+// A UDP listener is not bound before the streams were asked: its socket
+// would bind beside that of a stream that listens on the port, and take
+// its datagrams until the refusal.
+func TestListenerSRTAsksTheStreamsFirst(t *testing.T) {
+	// The stream's input is scripted and binds nothing: the socket that
+	// holds its port here fails any bind, so the error says which came
+	// first.
+	held := listenUDP(t, "127.0.0.1:0").LocalAddr().String()
+	s := testConfig(t, func(su *setup) {
+		su.Text = baseText("  - name: cam\n    inputs:\n      - url: \"srt://" + held + "?mode=listener\"\n    outputs: {hls: true}\n")
+	})
+	gen := s.generation("cam")
+	before := s.Addrs()
+	_, err := s.reload(relisten(t, s.fileText(), "srt", held))
+	require.ErrorIs(t, err, stream.ErrConflict)
+	assert.ErrorContains(t, err, "cam")
+	assert.Equal(t, before, s.Addrs())
+	assert.Equal(t, gen, s.generation("cam"))
+}
+
+// The listeners whose port is free are opened before any listener is
+// closed for a swap: when one of them cannot be bound, nothing was closed.
+func TestListenerBindsBeforeItCloses(t *testing.T) {
+	addr := freeTCP(t)
+	s := testConfig(t, func(su *setup) {
+		su.Text = relisten(t, baseText(streamYAML("cam", allOutputs)), "rtsp", addr)
+	})
+	s.generation("cam")
+	before, old := s.Addrs(), s.rtspSrv()
+	held := listenUDP(t, "127.0.0.1:0").LocalAddr().String()
+	edited := strings.Replace(s.fileText(), `rtsp: {listen: "`+addr+`"}`, `rtsp: {listen: "`+addr+`", app: "cams"}`, 1)
+	_, err := s.reload(relisten(t, edited, "srt", held))
+	var errs config.Errors
+	require.ErrorAs(t, err, &errs)
+	assert.Contains(t, errs[0].Error(), "server.srt.listen: ")
+	assert.Same(t, old, s.rtspSrv(), "the RTSP listener was closed for an edit that is refused")
+	assert.Equal(t, before, s.Addrs())
+}
+
+// The same address written with a host name is a swap on the same port, not
+// a second bind of it.
+func TestListenerHostRespelled(t *testing.T) {
+	addr := freeTCP(t)
+	s := testConfig(t, func(su *setup) {
+		su.Text = relisten(t, baseText(streamYAML("cam", "{hls: true}")), "http", addr)
+	})
+	gen := s.generation("cam")
+	_, p, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	res, err := s.reload(strings.Replace(s.fileText(), `http: {listen: "`+addr+`"}`, `http: {listen: "localhost:`+p+`"}`, 1))
+	require.NoError(t, err)
+	assert.Empty(t, res.RestartRequired)
+	assert.Equal(t, portNum(t, addr), s.Endpoints().HTTP)
+	s.playsHLS("cam")
+	assert.Equal(t, gen, s.generation("cam"))
+}
+
 // An option of a listener that keeps its port replaces the listener on that
 // port: what played on it ends with the reason listener_closed, the new
 // one serves with the option, and its counters go on.
@@ -404,33 +509,43 @@ func TestListenerSwapFailsAndRestores(t *testing.T) {
 	// refuse leaves the very listener in place.
 	old = s.rtspSrv()
 	_, err = s.reload(strings.Replace(text, `rtsp: {listen: "`+plain+`"}`, `rtsp: {listen: "`+plain+`", app: "cams"}`, 1) +
-		"  - name: bad\n    inputs:\n      - url: \"rtmp://" + before.API + "/in/k3yS3cr3t?mode=listen\"\n    outputs: {hls: true}\n")
+		s.refusingStream())
 	require.ErrorIs(t, err, stream.ErrConflict)
 	assert.Same(t, old, s.rtspSrv())
 	assert.Equal(t, before, s.Addrs())
+
+	// The same swap with a port the system chooses.
+	res, err := s.reload(strings.Replace(text, `rtsp: {listen: "`+plain+`"}`, `rtsp: {listen: "`+plain+`", tls_listen: "127.0.0.1:0"}`, 1))
+	require.NoError(t, err)
+	assert.Empty(t, res.RestartRequired)
+	assert.Equal(t, plain, s.Addrs().RTSP)
+	require.NoError(t, dialTCP(t, s.Addrs().RTSPS).Close())
+	assert.Equal(t, gen, s.generation("cam"))
 }
 
 // When the listener an edit closed for a swap cannot be opened again, the
 // server does not run on without it: Run ends with the failure.
 func TestListenerRestoreFailsEndsRun(t *testing.T) {
 	addr := "127.0.0.1:" + freeUDP(t)
-	text := relisten(t, baseText(streamYAML("cam", "{hls: true}")), "srt", addr)
-	srv, path, _ := newStopped(t, text, nil)
-	// Another process takes the port in the moment it is free.
-	srv.afterDisplace = func(k kind) {
-		assert.Equal(t, kindSRT, k)
-		pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp", addr)
-		if assert.NoError(t, err) {
-			t.Cleanup(func() { _ = pc.Close() })
-		}
-	}
+	srv, _, _ := newStopped(t, relisten(t, baseText(streamYAML("cam", "{hls: true}")), "srt", addr), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(ctx) }()
-	s := &testServer{Server: srv, t: t, path: path}
 
-	_, err := s.reload(strings.Replace(text, `srt: {listen: "`+addr+`"}`, `srt: {listen: "`+addr+`", latency_ms: 300}`, 1))
+	// The steps of an apply by hand, so that another process can take the
+	// port in the moment it is free.
+	srv.cfg.Lock()
+	want := srv.live.Load().sec
+	want.SRT.LatencyMS = 300
+	c, err := srv.prepare(want)
+	require.NoError(t, err)
+	require.Equal(t, []kind{kindSRT}, c.deferred)
+	c.makeRoom(kindSRT)
+	listenUDP(t, addr)
+	err = c.displace()
+	srv.cfg.Unlock()
+
 	var errs config.Errors
 	require.ErrorAs(t, err, &errs)
 	assert.Contains(t, errs[0].Error(), "server.srt.listen: ")
@@ -614,7 +729,9 @@ func TestApplyAfterTheStop(t *testing.T) {
 	s := testConfig(t, nil)
 	text := s.fileText()
 	s.stop()
-	_, err := s.reload(relisten(t, text, "rtsp", freeTCP(t)))
+	// On a port that is taken: had it tried to bind, the error would be
+	// the bind's.
+	_, err := s.reload(relisten(t, text, "rtsp", listenTCP(t, "127.0.0.1:0").Addr().String()))
 	require.ErrorIs(t, err, stream.ErrClosed)
 }
 
@@ -695,6 +812,9 @@ func TestPortsOverlap(t *testing.T) {
 		{"127.0.0.1:1935", "127.0.0.2:1935", false},
 		{"127.0.0.1:1935", "127.0.0.1:1936", false},
 		{"127.0.0.1:0", "127.0.0.1:1935", false},
+		{"localhost:1935", "127.0.0.1:1935", true},
+		{"localhost:1935", "127.0.0.1:1936", false},
+		{"[::ffff:127.0.0.1]:1935", "127.0.0.1:1935", true},
 		{"nonsense", "127.0.0.1:1935", false},
 		{"127.0.0.1:1935", "nonsense", false},
 	} {
