@@ -15,8 +15,9 @@ import (
 
 // fakeDocker is a docker client that appends its arguments to $FAKE_LOG,
 // has every image but missing-image, fails a run whose last argument is
-// "lacking" (a gst-inspect-1.0 --exists of an element the image lacks), and
-// answers a run of --list with two VLC modules.
+// "lacking" (a gst-inspect-1.0 --exists of an element the image lacks),
+// answers a run of --list with two VLC modules, and keeps a run whose last
+// argument is "hold" running for a minute.
 const fakeDocker = `#!/bin/sh
 echo "$@" >> "$FAKE_LOG"
 case "$1" in
@@ -25,6 +26,7 @@ kill) exit 0 ;;
 run)
 	for a; do last=$a; done
 	[ "$last" = lacking ] && exit 1
+	[ "$last" = hold ] && exec sleep 60
 	if [ "$last" = --list ]; then
 		echo "  access_srt             SRT input"
 		echo "  adaptive               Unified adaptive streaming for DASH/HLS"
@@ -104,15 +106,29 @@ func TestPeerCommandImage(t *testing.T) {
 	assert.Equal(t, "kill "+name, lines[1])
 }
 
+// A cancelled run kills its container by name, then the docker client. The
+// run is held until its log line is written, so that the cancel always finds
+// it running: cancelled right after Start, the client may be killed before
+// its script has logged anything.
 func TestPeerCommandImageCancel(t *testing.T) {
 	log := useFakeDocker(t)
 	p := Peer{name: "cvlc", image: "img"}
 	ctx, cancel := context.WithCancel(t.Context())
-	cmd := p.Command(ctx, t, Run{}, "x")
+	defer cancel()
+	cmd := p.Command(ctx, t, Run{}, "hold")
 	require.NoError(t, cmd.Start())
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(log)
+		return err == nil && strings.HasSuffix(string(b), "\n")
+	}, 30*time.Second, 5*time.Millisecond, "the run logged nothing")
 	cancel()
-	_ = cmd.Wait()
-	assert.Contains(t, readLog(t, log), "run --rm")
+	require.Error(t, cmd.Wait(), "the held run ended by itself")
+	lines := strings.Split(strings.TrimSpace(readLog(t, log)), "\n")
+	require.Len(t, lines, 2, "the run, then the kill at the cancel")
+	run := strings.Fields(lines[0])
+	require.GreaterOrEqual(t, len(run), 8)
+	assert.Equal(t, []string{"run", "--rm", "-i", "--network", "host", "--name"}, run[:6])
+	assert.Equal(t, "kill "+run[6], lines[1])
 }
 
 func TestPeerVersion(t *testing.T) {
