@@ -51,6 +51,10 @@ The status counts these rebuilds in `restarts`.
 It gives the last fault of any part in `last_error`, whether or not the fault ended the generation.
 That text starts with the part that failed, such as `input 0: ` for the first input, `transcoder: ` or `build: `.
 
+An editor can restart a stream by hand, with [`POST /api/v1/streams/{name}/restart`](../reference/api.md#post-api-v1-streams-name-restart).
+The supervisor then ends the generation and builds a new one from the same config, with no wait.
+It publishes [`stream.restarted`](../reference/events.md#stream-events), and counts the restart in neither `restarts` nor `rebuilds`.
+
 ## Edits
 
 An edit of a running stream has one of three outcomes:

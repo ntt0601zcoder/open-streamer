@@ -134,6 +134,7 @@ type fakeBackend struct {
 
 	activateErr error              // what ActivateInput returns when set
 	activated   *stream.Activation // ActivateInput's answer when set; else switching to the input
+	restartErr  error              // what RestartStream returns when set
 
 	calls      []string // "Get cam", "PutStream cam", ...
 	ifMatch    []string
@@ -455,6 +456,17 @@ func (f *fakeBackend) ActivateInput(_ context.Context, name string, index int) (
 		return *f.activated, nil
 	}
 	return stream.Activation{Stream: name, Input: index, State: "switching", PinnedInput: index}, nil
+}
+
+// RestartStream records the call and answers the status the test set.
+func (f *fakeBackend) RestartStream(_ context.Context, name string) (stream.Status, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("RestartStream " + name)
+	if f.restartErr != nil {
+		return stream.Status{}, f.restartErr
+	}
+	return f.statuses[name], nil
 }
 
 // endedFeed is the env's event feed: every subscription ends at once, so

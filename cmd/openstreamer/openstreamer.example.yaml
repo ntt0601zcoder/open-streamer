@@ -168,6 +168,8 @@ users:
 #       events: [stream.*, input.switched, input.failed]
 #       # Stream names; without it, every stream (server events always pass).
 #       streams: [cam1]
+#       # Or, in its place, the streams whose events it does not get.
+#       # except_streams: [test1]
 #       # Each attempt's limit, 1 to 60 s.
 #       timeout_sec: 10
 #       # Events per request, 1 to 1000.

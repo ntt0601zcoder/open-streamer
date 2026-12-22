@@ -80,6 +80,8 @@ func TestWebhooksParse(t *testing.T) {
     - name: b
       url: http://127.0.0.1:9/x
       max_attempts: 1
+      streams: []
+      except_streams: [test1, not-there]
     - name: c
       url: http://127.0.0.1:9/x
       max_attempts: 0
@@ -89,6 +91,7 @@ func TestWebhooksParse(t *testing.T) {
 	assert.Equal(t, []int{60, 1, 60000, 100000, 1000}, []int{a.TimeoutSec, a.BatchMax, a.BatchWaitMS, a.Queue, a.MaxAttempts})
 	assert.True(t, a.Disabled)
 	assert.Equal(t, 1, rs[1].MaxAttempts)
+	assert.Equal(t, []string{"test1", "not-there"}, rs[1].ExceptStreams, "beside an empty streams, which is none")
 	assert.Equal(t, 20, rs[2].MaxAttempts, "0 is the default, not unlimited")
 	p = parseOK(t, head()+"webhooks: {file_root: /srv/hooks, targets: [{name: f, file: /srv/hooks/a, max_attempts: 3}]}\n")
 	assert.Equal(t, 3, p.Doc.Webhooks.Resolved().Targets[0].MaxAttempts, "file targets take max_attempts")
@@ -193,6 +196,10 @@ func TestWebhooksRefused(t *testing.T) {
 		{"streams a bad name", "", []string{http("streams: [Bad Name]")}, ops + `.streams[0]: "Bad Name", want a valid stream name`},
 		{"streams a repeat", "", []string{http("streams: [cam, cam]")}, ops + `.streams[1]: "cam" is repeated`},
 		{"streams 257", "", []string{http("streams: " + list(257, func(i int) string { return "c" + strconv.Itoa(i) }))}, ops + ".streams: 257 entries, want at most 256"},
+		{"except_streams a bad name", "", []string{http("except_streams: [Bad Name]")}, ops + `.except_streams[0]: "Bad Name", want a valid stream name`},
+		{"except_streams a repeat", "", []string{http("except_streams: [cam, cam]")}, ops + `.except_streams[1]: "cam" is repeated`},
+		{"except_streams 257", "", []string{http("except_streams: " + list(257, func(i int) string { return "c" + strconv.Itoa(i) }))}, ops + ".except_streams: 257 entries, want at most 256"},
+		{"except_streams with streams", "", []string{http("streams: [cam], except_streams: [test]")}, ops + ".except_streams: not together with streams"},
 		{"timeout_sec 61", "", []string{http("timeout_sec: 61")}, ops + ".timeout_sec: 61, want 1 to 60"},
 		{"timeout_sec -1", "", []string{http("timeout_sec: -1")}, ops + ".timeout_sec: -1, want 1 to 60"},
 		{"batch_max 1001", "", []string{http("batch_max: 1001")}, ops + ".batch_max: 1001, want 1 to 1000"},

@@ -28,6 +28,7 @@ The pull request that bumps the version renames this page after the release's ta
 #### Inputs and statistics
 
 - [`POST /api/v1/streams/{name}/inputs/{index}/activate`](../reference/api.md#post-api-v1-streams-name-inputs-index-activate), for editors: it switches a running stream to an input and pins it. The pin clears when the input fails, once input 0 is active, and at a rebuild or a restart.
+- [`POST /api/v1/streams/{name}/restart`](../reference/api.md#post-api-v1-streams-name-restart), for editors: it ends the running generation of one stream and builds it again from the same config, so the inputs reconnect and the transcoder is a new process. The new event [`stream.restarted`](../reference/events.md#stream-events) reports it, and [`openstreamer_stream_restarts_total`](../reference/metrics.md#streams) counts it under `reason="operator"`. [Restart one stream](../how-to/troubleshoot.md#restart-one-stream) shows how.
 - An HLS or HTTP-TS input takes [`https+insecure://`](../reference/inputs.md#https-insecure), which reads an HTTPS origin without checking its certificate, as `rtmps+insecure://` and `rtsps+insecure://` do for theirs. The check is off for the host and port of the URL alone.
 - The stream status, `GET /api/v1/status` and [`GET /api/v1/streams/{name}/status`](../reference/api.md#get-api-v1-streams-name-status), gains these fields:
   - `pinned_input`: the input that a manual switch pinned, or `-1`.
@@ -88,6 +89,10 @@ The pull request that bumps the version renames this page after the release's ta
 - The index of a recording keeps the label of each rendition. A recording made before still plays, and v2.0.0 reads one made by this release.
 - A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
 - A push target can be switched off and named. [`outputs.push[].disabled`](../reference/config.md#streams.outputs.push.disabled) keeps a target in the config with its key and does not connect to it, and [`outputs.push[].name`](../reference/config.md#streams.outputs.push.name) names it for people. Both show in the stream status, where a target that is off has the state `disabled`. An edit of either touches no other target and no viewer. See [Name a target, and switch it off](../how-to/push-to-another-server.md#name-a-target-and-switch-it-off).
+
+#### Webhooks
+
+- [`webhooks.targets.except_streams`](../reference/config.md#webhooks.targets.except_streams) names up to 256 streams whose events a target does not get, in place of `streams`. An edit of it is live, and the target keeps the events it holds.
 
 ### Changed
 
@@ -155,6 +160,8 @@ Install the server and `ostranscoder` of the same release. Most installations ha
   - An `allowed_domains` entry that is not a bare host name: one with a scheme, a port, a wildcard or an underscore. Write `example.com`, which also admits its subdomains, not `*.example.com` or `https://example.com`.
   - An address, a country or a domain with spaces around it, which v1 trimmed. Remove the spaces. Remove them from a user agent too: this server takes one with spaces, and matches the spaces as part of the text.
   - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
+- The restart of a stream in Open Streamer v1 is `POST /api/v1/streams/{name}/restart`. It answers 202 at once, not 200 once the pipeline has started. For a disabled stream it answers 409, not 400. A runtime stream is built again and keeps its publisher; v1 removed it, and its encoder had to connect again.
+- Write `stream_codes.except` of a v1 hook as `except_streams` of its target, and `stream_codes.only` as `streams`. A target takes one of the two: v1 ignored `except` when `only` was set, and this server refuses both together.
 - To move the transcoder settings of Open Streamer v1:
   - An audio `volume` in decibels, such as `+9dB`, is `gain_db: 9`. A `volume` that is a factor is 20 times its decimal logarithm: `2` is `gain_db: 6`, and `0.5` is `gain_db: -6`. A factor of `0`, silence, has no counterpart: the least is -30 decibels.
   - `bframes` is `b_frames`, with the same values.

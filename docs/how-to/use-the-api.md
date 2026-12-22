@@ -169,7 +169,7 @@ Branch on the status and the `code`, never on the `message`. These are the codes
 | 401 | `unauthorized` | The request has no credentials, or wrong ones. |
 | 403 | `forbidden` | The user may not make the request: its role, or its list of streams, does not allow it. |
 | 404 | `not_found` | The stream, asset, file or session does not exist. |
-| 409 | `conflict`, `config_changed`, `config_unreadable`, `runtime_stream`, `no_token_secret`, `assets_off`, `asset_in_use`, `vod_file_in_use`, `config_invalid_entries` | The server's state stands in the way of the request. |
+| 409 | `conflict`, `not_running`, `config_changed`, `config_unreadable`, `runtime_stream`, `no_token_secret`, `assets_off`, `asset_in_use`, `vod_file_in_use`, `config_invalid_entries` | The server's state stands in the way of the request. |
 | 412 | `precondition_failed` | `If-Match` or `If-None-Match` does not hold. |
 | 413 | `too_large` | The body is over the route's limit. |
 | 415 | `unsupported_media_type` | The `Content-Type` is not the one the route takes. |

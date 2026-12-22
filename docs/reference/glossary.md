@@ -140,7 +140,7 @@ An *output* that sends a *stream* to another RTMP or RTMPS server, under `output
 ## Rebuild
 
 The end of a *stream*'s *generation* and the build of the next one.
-An edit of the ladder or the layout, and a failure, cause one. The players reconnect.
+An edit of the ladder or the layout, a failure, and an editor's restart cause one. The players reconnect.
 
 ## Rendition
 
