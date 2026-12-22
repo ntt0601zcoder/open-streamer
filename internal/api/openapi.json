@@ -2356,7 +2356,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict",
-            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted. config_changed: the config file was edited by hand; reload first."
+            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted, the streams first; the list stops at 100 names, and a longer one then ends with \"and N more\". config_changed: the config file was edited by hand; reload first."
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed",
@@ -4373,7 +4373,7 @@
           },
           "errors": {
             "type": "array",
-            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>.",
+            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>; for policy_in_use, each as stream <name> or template <name>. A list stops at 100 entries, and a longer one then ends with \"and N more\".",
             "items": {
               "type": "string"
             }
