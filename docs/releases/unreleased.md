@@ -70,6 +70,7 @@ The pull request that bumps the version renames this page after the release's ta
 ### Fixed
 
 - The DASH manifest of a stream whose segments are longer than 2 seconds, such as one with rare keyframes, now suggests a delay of three of its longest listed segment, and says that six of them stay available. Both counted segments of 2 seconds before, so at 10 second segments a player was sent past the last segment and stalled. The delay is now at most what the manifest lists. DVR's rolling DASH suggests the same delay, judged on its last six segments. Streams with 2 second segments keep their manifest.
+- A stream goes back by itself to an input above the active one that is a looping file of a VOD mount, even one shorter than 10 seconds. Since v2.0.0 each loop of the file started the 10 seconds of the fail-back again, so such a stream stayed on its backup. While it waits, the file is now read at its own pace: it was read as fast as the disk served it, and its `input_stats` showed many times its bitrate. See [the fail-back](../concepts/streams-and-failover.md#the-fail-back).
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 

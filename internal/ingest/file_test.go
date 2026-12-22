@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -85,7 +86,8 @@ func TestFileLoop(t *testing.T) {
 	var last Frame
 	for {
 		f, err := r.Read()
-		if err == ErrDiscontinuity {
+		if err != nil && errors.Is(err, ErrDiscontinuity) {
+			require.ErrorIs(t, err, ErrLoop, "a loop is reported as a loop")
 			break
 		}
 		require.NoError(t, err)

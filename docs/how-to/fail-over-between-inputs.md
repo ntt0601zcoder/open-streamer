@@ -60,6 +60,7 @@ An edit of the inputs of a running stream is applied live: the inputs that did n
 The server tries a failed input again by itself: first after half a second, then after waits that double up to 10 seconds.
 
 **While a backup is active,** the server keeps trying every input above it. Once such an input has delivered for 10 seconds without a stall, it takes over at its next video keyframe.
+A file of a VOD mount above the active input plays in a loop at its own pace meanwhile, and its loops are not stalls.
 So the stream goes back to the main input by itself, 10 seconds or more after the source came back.
 An editor can hold a stream on a backup instead: [Switch inputs by hand](switch-inputs-by-hand.md) pins an input until it fails.
 
