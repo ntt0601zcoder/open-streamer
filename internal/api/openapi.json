@@ -3480,6 +3480,26 @@
             "description": "The cap on the recording's size in MB: 0 for no cap, or 100 to 104857600 (100 TiB). Needs a retention_hours above 0.",
             "minimum": 0,
             "maximum": 104857600
+          },
+          "renditions": {
+            "description": "Which renditions of the stream's ladder are recorded: all (the default), first (the first of transcode.renditions) or a list of labels, each one a label of the resolved transcode.renditions. The audio is always recorded. Without a ladder it does nothing. Needs a retention_hours above 0.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "first"
+                ]
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
           }
         }
       },

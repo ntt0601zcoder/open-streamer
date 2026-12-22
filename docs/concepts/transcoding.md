@@ -294,4 +294,5 @@ One rule covers every output:
 
 For H.265, a player of Apple's needs the `hvc1` form of fragmented MP4, so Safari plays an H.265 rendition from `cmaf/` only.
 The playlists of every encoded rendition say that each segment starts on a picture that needs no other, `EXT-X-INDEPENDENT-SEGMENTS`, since the encoders start each group of pictures with one.
+A `copy` rendition has the source's own keyframes, so a ladder with one says it only for an H.264 source, and only while every segment listed starts on an IDR picture.
 [Outputs](../reference/outputs.md#the-codecs-each-output-carries) gives the addresses, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) the players.

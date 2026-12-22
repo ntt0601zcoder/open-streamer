@@ -72,7 +72,7 @@ One rule covers every output:
 - A form of an output that cannot carry a rendition leaves that rendition out. The `hls` output has one switch for two forms, and its MPEG-TS form cannot carry AV1. So `/live/<name>/hls/index.m3u8` lists only the renditions it carries, and under the name of an AV1 rendition, `/live/<name>_<label>/hls/` answers 404. `/live/<name>/cmaf/master.m3u8` lists every rendition. A presentation in which no rendition can go out over MPEG-TS answers 404 under `hls/`.
 - A codec that shows only while the stream runs, as with an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. Each output then leaves out a track it cannot carry, and each session of `httpts`, `srt` or `rtsp` logs one warning that names the output, the stream and the codec.
 
-The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded carry it only for H.264.
+The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded, or that has a `copy` rendition, carry it only for H.264, and only while every segment they list starts with an IDR picture. A source with open groups of pictures starts most segments on a recovery point instead. The first pictures of such a segment need the segment before it, so the playlists do not carry the tag.
 [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs) explains the rule, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) gives the address for each player.
 
 ## Outputs over HTTP
@@ -193,6 +193,8 @@ A stream with `dvr.retention_hours`, on a server with `dvr.dir`, also plays its 
 |---|---|
 | `/dvr/<stream>/index.m3u8` | The recording over HLS. It needs the `hls` output. |
 | `/dvr/<stream>/index.mpd` | The recording over DASH. It needs the `dash` output. |
+
+Both offer the renditions that the stream recorded, which [`dvr.renditions`](config.md#streams.dvr.renditions) chooses, and the audio.
 
 Without a query, each plays the last 30 minutes up to now. The query moves that window, in whole seconds:
 

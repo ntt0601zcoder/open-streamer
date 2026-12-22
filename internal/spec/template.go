@@ -96,9 +96,9 @@ func (t Template) Validate() error { return t.ValidateWith(nil) }
 // ranges (picture.Thumbnail.Validate) included: what holds across
 // units (inputs 1 to 8; a watermark, an encoded audio or video options
 // needing renditions; a copy rendition beside a keyframe interval; a codec
-// an output cannot carry; the audio language needing an audio layout) is
-// checked on each resolved stream. A template with prefixes also holds
-// exactly one publish:// input, no listen input and no push (R-TP5).
+// an output cannot carry; the audio language needing an audio layout; the
+// labels of dvr.renditions) is checked on each resolved stream. A template
+// with prefixes also holds exactly one publish:// input, no listen input and no push (R-TP5).
 // listen reports whether an input URL is a listen input (ingest.Listens;
 // spec cannot import ingest); nil knows none.
 func (t Template) ValidateWith(listen func(url string) bool) error {
