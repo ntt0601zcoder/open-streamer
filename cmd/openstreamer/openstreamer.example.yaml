@@ -231,7 +231,7 @@ users:
 # Templates: what the streams that name one (template: cams) inherit. A
 # stream takes each unit it does not write from its template, whole:
 # inputs, layout, audio_language, transcode's renditions, audio, watermark
-# and video, thumbnail, dvr, playback_policy, outputs (play_auth and srt_passphrase
+# and video, thumbnail, dvr, live, playback_policy, outputs (play_auth and srt_passphrase
 # included: a stream that writes its own outputs loses the template's
 # protection). Off values turn an inherited unit off: dvr: {},
 # thumbnail: {}, transcode: {renditions: []}, outputs: {}, and so on. GET
@@ -290,6 +290,12 @@ streams:
       # - url: movies://fallback/slate.mp4
     # The language of the audio (BCP 47), written in the HLS masters and the MPD.
     # audio_language: vi
+    # The segments of HLS and DASH: their least length, 1 to 10 s (each ends at
+    # the next keyframe), and how many the playlists list, 3 to 60. The two
+    # multiplied are at most 300 s, all kept in memory.
+    # live:
+    #   segment_sec: 2
+    #   window_segments: 6
     # Record the stream and keep it 24 hours (1 to 8760; 0 or absent: no
     # DVR), at most 20 GiB (optional: 100 to 104857600 MB). Played under
     # /dvr/cam1/ while hls or dash is on; needs the dvr section.

@@ -58,8 +58,8 @@ import (
 // EpochInfo.Tracks share immutable backing arrays clipped to their length,
 // so appending to them never touches the packager's data.
 type Snapshot struct {
-	Target                   int64     // segment target, 90 kHz ticks
-	Window                   int       // window length in segments
+	Target                   int64     // segment target in force, 90 kHz ticks
+	Window                   int       // window length in force, in segments
 	ABR                      bool      // the packager's Options.ABR
 	EncodedKeys              bool      // the packager's Options.EncodedKeys
 	Now                      time.Time // the packager's clock when the snapshot was taken
@@ -74,6 +74,9 @@ type Snapshot struct {
 	// AudioLanguage is the packager's declared audio language when the
 	// snapshot was taken (Packager.SetAudioLanguage); "" when none.
 	AudioLanguage string
+
+	// lowered and loweredSeq are the packager's (Packager.targetDuration).
+	lowered, loweredSeq uint64
 }
 
 // audioLanguage returns the snapshot's declared audio language, or "" when
@@ -258,11 +261,7 @@ type retainedInit struct {
 
 // add sets the segment's GapMap from the known tracks, appends it and the
 // current state of its epoch, records the epoch tracks of its parts as
-// known, then moves segments beyond window to past, drops past segments
-// whose grace has run out at now (the packager's clock) or that boundPast
-// drops, and drops epochs
-// nothing in the window needs and retained inits nothing in the window or
-// past needs.
+// known, then trims the window at now (trim).
 func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	seg.GapMap = nil
 	for _, kt := range s.known {
@@ -299,7 +298,14 @@ func (s *store) add(seg SegmentInfo, ep EpochInfo, window int, now time.Time) {
 	}
 
 	s.longest = append(s.longest, 0)
+	s.trim(window, now)
+}
 
+// trim moves segments beyond window to past, drops past segments whose grace
+// has run out at now (the packager's clock) or that boundPast drops, and
+// drops epochs nothing in the window needs and retained inits nothing in the
+// window or past needs.
+func (s *store) trim(window int, now time.Time) {
 	if n := len(s.segs) - window; n > 0 {
 		for i, old := range s.segs[:n] {
 			if old.Discontinuity {
@@ -369,6 +375,19 @@ func (s *store) boundPast() {
 		clear(s.past[m:])
 		s.past = s.past[:m]
 	}
+}
+
+// longestSegment returns the duration in ticks of the longest segment in the
+// window or past, 0 without one.
+func (s *store) longestSegment() int64 {
+	var d int64
+	for _, seg := range s.segs {
+		d = max(d, seg.Duration)
+	}
+	for _, p := range s.past {
+		d = max(d, p.seg.Duration)
+	}
+	return d
 }
 
 // gapNeeds reports whether seg's GapMap references the retained init r.

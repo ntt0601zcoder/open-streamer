@@ -78,7 +78,8 @@
 // DASH session is inferred: its key is a hash of (served name, output,
 // timeshift, client IP, User-Agent, token tag), the first playlist request
 // of the key opens it, every later request of the key touches it, and it
-// ends when no request came for the idle timeout. The User-Agent and the
+// ends when no request came for the idle timeout, or for two of the
+// stream's segments when that is longer. The User-Agent and the
 // token are never stored, only their hash.
 //
 // Shards. The records live in 64 shards, each a mutex over two maps (by ID,

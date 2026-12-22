@@ -1446,3 +1446,58 @@ func TestAlignVideoLeadingRungEdges(t *testing.T) {
 	assert.Equal(t, map[int]int{0: 2}, perTrack(segs[1]))
 	assert.Zero(t, s.Dropped())
 }
+
+// TestSetTarget changes the target while a segment is open: a lower one ends
+// the open segment at its next keyframe, a higher one lets it grow, and no
+// frame is lost and no segment is Forced or a discontinuity.
+func TestSetTarget(t *testing.T) {
+	const sec = media.ClockRate
+	s := New(Options{Target: 4 * sec})
+	var segs []Segment
+	push := func(from, to int64) { // seconds, a key every second
+		for pts := from * sec; pts < to*sec; pts += 3600 {
+			segs = append(segs, s.Push(vid(1, pts, pts%sec == 0))...)
+		}
+	}
+	push(0, 7) // [0,4) closed, [4, open 3 s in
+	assert.EqualValues(t, 2, s.SetTarget(sec, 0), "the first segment under the new target")
+	push(7, 9) // the open one ends at 7, then [7,8)
+	assert.EqualValues(t, 4, s.SetTarget(10*sec, 0))
+	push(9, 20)
+	segs = append(segs, s.Flush()...)
+
+	want := []int64{4, 3, 1, 10, 2}
+	require.Len(t, segs, len(want))
+	frames := 0
+	for i, seg := range segs {
+		assert.Equal(t, want[i]*sec, seg.Duration, "segment %d", i)
+		assert.False(t, seg.Forced || seg.Discontinuity, "segment %d", i)
+		frames += len(seg.Frames)
+	}
+	assertSeqs(t, segs)
+	assert.Equal(t, 20*25, frames)
+	assert.Zero(t, s.Dropped())
+}
+
+// TestSetTargetKeepsWait: a lower MaxDuration does not cut the segment that
+// is open, whose keyframe is on its way; it holds from the next one on.
+func TestSetTargetKeepsWait(t *testing.T) {
+	const sec = media.ClockRate
+	s := New(Options{Target: 10 * sec, MaxDuration: 20 * sec})
+	segs := video(s, 1, 0, 12*25, 13*sec) // 12 s without a key yet
+	require.Empty(t, segs)
+	s.SetTarget(2*sec, 10*sec)
+	for pts := int64(12 * sec); pts < 25*sec; pts += 3600 {
+		segs = append(segs, s.Push(vid(1, pts, pts == 13*sec))...)
+	}
+	require.Len(t, segs, 2)
+	assert.EqualValues(t, 13*sec, segs[0].Duration, "it ended at its keyframe")
+	assert.EqualValues(t, 10*sec, segs[1].Duration, "the next one waits 10 s")
+	open := s.Flush()
+	require.Len(t, open, 1)
+	assert.True(t, open[0].Forced)
+
+	s.SetTarget(0, 0)
+	assert.EqualValues(t, defaultTarget, s.target)
+	assert.EqualValues(t, 5*defaultTarget, s.maxDur)
+}

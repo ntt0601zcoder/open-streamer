@@ -55,7 +55,7 @@ const (
 	appliedStopped   = "stopped"   // it changed and has no supervisor now: disabled
 	appliedUnchanged = "unchanged" // the spec is the same
 	appliedOutputs   = "outputs"   // a running stream's outputs were edited in place
-	appliedLive      = "live"      // a running stream's inputs, watermark, audio language or DVR were edited in place
+	appliedLive      = "live"      // a running stream's inputs, watermark, audio language, live segments or DVR were edited in place
 	appliedRebuild   = "rebuild"   // a running stream is rebuilt
 	appliedDeleted   = "deleted"   // the name is gone
 )
@@ -959,10 +959,13 @@ type PlayInfo struct {
 	Stream   string // the stream's name
 	PlayAuth bool   // it requires a play token
 	Policy   string // its resolved playback_policy; "" none
+	// Segment is the longest segment its HLS and DASH serve now
+	// (live.Packager.LongestSegment); 0 without a packager.
+	Segment time.Duration
 }
 
 // PlayInfo returns the stream that serves a name on any output, whether it
-// requires a play token and its playback policy, from one View; ok is false
+// requires a play token, its playback policy and its segments, from one View; ok is false
 // while no running stream serves the name, between two generations included
 // (View.Gen 0), which the sessions sweep takes as "ask again" (R-SE11). It
 // never waits for an edit.
@@ -975,7 +978,11 @@ func (m *Manager) PlayInfo(served string) (PlayInfo, bool) {
 		return PlayInfo{}, false
 	}
 	name, _, _ := strings.Cut(served, "_")
-	return PlayInfo{Stream: name, PlayAuth: v.Outputs.PlayAuth, Policy: v.Policy}, true
+	pi := PlayInfo{Stream: name, PlayAuth: v.Outputs.PlayAuth, Policy: v.Policy}
+	if p := v.Packs[served]; p != nil {
+		pi.Segment = p.LongestSegment()
+	}
+	return pi, true
 }
 
 // Packager returns the packager of a served name for the output out, which

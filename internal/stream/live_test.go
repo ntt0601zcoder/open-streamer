@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
@@ -866,5 +867,84 @@ func TestSupervisorLiveAudioLanguage(t *testing.T) {
 	for name, p := range packs {
 		assert.NotSame(t, p, now.Packs[name], "%s was not started again", name)
 	}
+	assert.Equal(t, before.Generation, s.Status().Generation)
+}
+
+// segmentsIn is the target, in seconds, and the window of each packager of
+// v, by served name.
+func segmentsIn(v *View) map[string]spec.Live {
+	out := make(map[string]spec.Live, len(v.Packs))
+	for name, p := range v.Packs {
+		snap := p.Snapshot()
+		out[name] = spec.Live{SegmentSec: int(snap.Target / media.ClockRate), WindowSegments: snap.Window}
+	}
+	return out
+}
+
+// An edit of the live segments reaches every running packager of a ladder
+// without replacing one, and the recording goes on in its session; what a
+// later edit starts has the segments in force.
+func TestSupervisorLiveSegments(t *testing.T) {
+	d := newTap(t)
+	r := newRig(t)
+	r.env.DVR = openLib(t, t.TempDir())
+	r.tune = d.tune
+	fakeChild(t, &r.env)
+	sp := ladderSpec("720", "360")
+	s := r.start(sp)
+	waitRunning(t, s)
+	all := func(sec, window int) map[string]spec.Live {
+		l := spec.Live{SegmentSec: sec, WindowSegments: window}
+		return map[string]spec.Live{"cam": l, "cam_360": l, "cam_720": l}
+	}
+	assert.Equal(t, all(2, 6), segmentsIn(s.View()))
+	packs := maps.Clone(s.View().Packs)
+	before := s.Status()
+
+	// With the recording turned on by the same edit, its session has them.
+	sp = withDVR(cloneSpec(sp), 24)
+	sp.Live = &spec.Live{SegmentSec: 1, WindowSegments: 12}
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(sp)))
+	assert.Equal(t, all(1, 12), segmentsIn(s.View()))
+	require.Equal(t, 1, d.nSessions())
+	sess, _ := d.session(0)
+	assert.EqualValues(t, 90000, sess.Target)
+	d.waitSegs(t, 2)
+	assert.Less(t, d.last(t).seg.Duration, int64(180000))
+
+	// A recording under way goes on.
+	next := cloneSpec(sp)
+	next.Live = &spec.Live{SegmentSec: 4, WindowSegments: 3}
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)))
+	assert.Equal(t, all(4, 3), segmentsIn(s.View()))
+	require.Eventually(t, func() bool { return d.last(t).seg.Duration >= 360000 }, waitFor, time.Millisecond)
+	assert.False(t, d.last(t).seg.Forced)
+	assert.Equal(t, []string{"start"}, d.recorded())
+	for name, p := range packs {
+		assert.Same(t, p, s.View().Packs[name], "%s was replaced", name)
+	}
+	st := s.Status()
+	assert.Equal(t, before.Generation, st.Generation)
+	assert.Equal(t, before.Transcoder.PID, st.Transcoder.PID)
+
+	// The defaults written out change nothing; the block taken away does.
+	next = cloneSpec(next)
+	next.Live = nil
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)))
+	assert.Equal(t, all(2, 6), segmentsIn(s.View()))
+	same := cloneSpec(next)
+	same.Live = &spec.Live{SegmentSec: 2, WindowSegments: 6}
+	require.Equal(t, spec.ChangeNone, answer(t, s.Submit(same)))
+
+	// With no packager there is none to tell; the ones started later read
+	// the segments in force.
+	off := withDVR(outputEdit(outputEdit(next, OutHLS, false), OutDASH, false), 0)
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(off)))
+	require.Empty(t, s.View().Packs)
+	off = cloneSpec(off)
+	off.Live = &spec.Live{SegmentSec: 1, WindowSegments: 3}
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(off)))
+	require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(outputEdit(off, OutDASH, true))))
+	assert.Equal(t, all(1, 3), segmentsIn(s.View()))
 	assert.Equal(t, before.Generation, s.Status().Generation)
 }

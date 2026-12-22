@@ -192,7 +192,7 @@
 // The templates section (M6.5's R-TP5) is at most spec.MaxTemplates
 // entries, each a spec.Template: a name (spec.ValidName, unique among the
 // templates; it may equal a stream's), the units a stream has (inputs,
-// layout, audio_language, transcode, thumbnail, dvr, outputs,
+// layout, audio_language, transcode, thumbnail, dvr, live, outputs,
 // playback_policy), and, for
 // auto-publish, prefixes, publish_auth and max_streams. A stream names one
 // with its template key, and runs resolved: spec.Resolve fills each unit

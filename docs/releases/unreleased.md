@@ -14,6 +14,7 @@ The pull request that bumps the version renames this page after the release's ta
 - **Live statistics for every stream.** The status shows what each input delivers and loses, the bitrate, picture and frame rate of each track, and how each rendition keeps up. [Read stream statistics](../how-to/read-stream-statistics.md) explains the numbers.
 - **Playback policies.** A named policy admits viewers by address, country, user agent, website or token, on every output. An edit of it reaches the viewers within about a second and restarts nothing. [Restrict playback with policies](../how-to/restrict-playback-with-policies.md) writes one.
 - **H.265 and AV1 renditions.** A rendition encodes H.264, H.265 or AV1, in software or on an NVIDIA card, and goes out on every output that carries its codec. [Encode H.265 and AV1](../how-to/transcode.md#encode-h.265-and-av1) writes a ladder.
+- **Segments made to measure.** A stream sets the length of its HLS and DASH segments and how many the playlists list, for a shorter delay or a steadier picture. [Set the segment length and the window](../how-to/set-the-segment-length.md) chooses the two.
 - **Renditions made to measure.** Each rendition takes its own width, resize mode, framerate, profile and level, and a ladder takes a keyframe interval and a deinterlacer. [Transcode](../how-to/transcode.md) sets them.
 
 ## Changes
@@ -58,12 +59,15 @@ The pull request that bumps the version renames this page after the release's ta
 
 #### Outputs
 
+- The new block `live` of a stream sets the segments of HLS, in both its forms, and DASH. [`segment_sec`](../reference/config.md#streams.live.segment_sec), 1 to 10 and 2 by default, is the least length of a segment, which ends at the next keyframe. [`window_segments`](../reference/config.md#streams.live.window_segments), 3 to 60 and 6 by default, is how many the playlists list. The two are at most 300 seconds together. An edit is applied while the stream plays: no player is disconnected, and a recording goes on. A stream inherits the block from its template as the other units. Open Streamer v1 set `live_segment_sec` and `live_window` for the whole server.
 - H.265 and AV1 renditions go out on every output that can carry them: HLS's fragmented MP4 form and DASH as `hvc1` and `av01`, the recordings, and RTMP over Enhanced RTMP, which now carries AV1 too. HLS's MPEG-TS form leaves the AV1 renditions out, and a ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused with a 422 that names the output. See [Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs).
 - The playlists of every encoded rendition carry `EXT-X-INDEPENDENT-SEGMENTS`, those of H.265 and AV1 included, since the encoders start every segment with a picture that needs no other. Before, only H.264 had it.
 - A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
 
 ### Changed
 
+- An HLS or DASH session of a stream with long segments stays open for twice the longest segment, when that is more than [`sessions.idle_timeout_sec`](../reference/config.md#sessions.idle_timeout_sec). A viewer asks for a playlist about once in a segment, so a short timeout ended sessions that were still playing.
+- A viewer has more than 10 seconds to read a segment longer than 5 seconds, live or recorded: twice the segment's length. One whose link was barely fast enough was cut off before.
 - [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password).
 - The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
 - An MPEG-TS output, HLS's MPEG-TS form, HTTP-TS or SRT, leaves out a track whose codec MPEG-TS cannot carry, and goes on with the others. It failed before. An RTSP session leaves such a track out of its SDP in the same way. Only an AV1 track that a stream copies from another one reaches them, and each session of HTTP-TS, SRT or RTSP logs it once.

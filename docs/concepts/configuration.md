@@ -73,7 +73,7 @@ The answer to an edit lists every stream with what was done to it:
 |---|---|
 | `unchanged` | The stream is the same, and it is not touched. |
 | `outputs` | Only its outputs changed. They are edited in place, and the outputs that did not change keep their viewers. |
-| `live` | Its inputs, its watermark, its audio language or its DVR changed, and maybe its outputs. The change is applied while the stream runs: no output session ends, and the transcoder is not restarted. |
+| `live` | Its inputs, its watermark, its audio language, its live segments or its DVR changed, and maybe its outputs. The change is applied while the stream runs: no output session ends, and the transcoder is not restarted. |
 | `rebuild` | Something else changed, such as the renditions, the layout or the thumbnail. The stream is torn down and built again, and its viewers reconnect. |
 | `created` | The name is new. |
 | `deleted` | The name is gone. |

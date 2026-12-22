@@ -59,6 +59,7 @@ outputs:
 
 A stream with a ladder records its presentation: every rendition, and the audio.
 HLS with MPEG-TS segments is not recorded.
+The recording holds the live segments as they are, so [`live.segment_sec`](../reference/config.md#streams.live.segment_sec) sets their length in it too. The recording's window is its own: `live.window_segments` does not shorten it.
 
 ### Apply the change
 
@@ -102,6 +103,7 @@ Play a range with `ffplay`:
 ffplay 'http://media.example.net:8080/dvr/cam1/index.m3u8?from=1796119200&dur=600'
 ```
 
+An edit of `live.segment_sec` shows in the recording as longer or shorter segments, with no break. The rolling playlists then keep the `EXT-X-TARGETDURATION` of the longest segment until the server restarts.
 Each failover, rebuild and restart that the stream went through shows in the recording as a discontinuity.
 A time when nothing was recorded is skipped, not filled.
 

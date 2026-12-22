@@ -90,8 +90,9 @@ func parseTrackPlaylist(name string) (media.Kind, int, bool) {
 }
 
 // targetDuration returns the playlist's EXT-X-TARGETDURATION: ceil(Target)
-// seconds, raised when a listed EXTINF rounds above it, and never lowered
-// again for the same playlist key.
+// seconds, raised when a listed EXTINF rounds above it, and not lowered again
+// for the same playlist key, but once after SetSegments has lowered the
+// target: from the first snapshot that lists only segments opened since.
 func (p *Packager) targetDuration(key string, s Snapshot, extinfs []time.Duration) int {
 	td := int(math.Ceil(float64(s.Target) / media.ClockRate))
 	for _, d := range extinfs {
@@ -100,11 +101,15 @@ func (p *Packager) targetDuration(key string, s Snapshot, extinfs []time.Duratio
 	p.tdMu.Lock()
 	defer p.tdMu.Unlock()
 	if p.td == nil {
-		p.td = map[string]int{}
+		p.td = map[string]stickyTarget{}
 	}
-	td = max(td, p.td[key])
-	p.td[key] = td
-	return td
+	last := p.td[key]
+	if s.lowered > last.lowered && s.Segments[0].Seq >= s.loweredSeq {
+		last = stickyTarget{lowered: s.lowered}
+	}
+	last.td = max(last.td, td)
+	p.td[key] = last
+	return last.td
 }
 
 // independent reports whether every listed segment of the given epochs
