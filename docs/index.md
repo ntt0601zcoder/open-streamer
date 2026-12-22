@@ -35,7 +35,7 @@ You build the server from source, change it, or write these pages.
 
 ## The sections
 
-- [Getting started](getting-started/_index.md) takes you from a checkout to a stream that plays.
+- [Getting started](getting-started/_index.md) takes you from the install to a stream that plays.
 - [Tutorials](tutorials/_index.md) build one feature at a time on that server.
 - [How-to guides](how-to/_index.md) do one task each.
 - [Concepts](concepts/_index.md) explain how the server works.
