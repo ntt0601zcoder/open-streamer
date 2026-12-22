@@ -296,14 +296,23 @@ A dispatch runs the workflow and the scripts of the branch it names.
 
 A release has 37 archives and `SHA256SUMS`, one archive for each line of `scripts/release/platforms.txt`.
 Each is named after the version and the platform, such as `open-streamer-vX.Y.Z-linux-amd64.tar.gz`, or `.zip` on Windows.
-Each holds one directory of the same name, with `openstreamer` (`openstreamer.exe` on Windows), `LICENSE` and `openstreamer.example.yaml`.
+Each holds one directory of the same name, with these entries:
+
+| Entry | What it is |
+|---|---|
+| `openstreamer` | The server, `openstreamer.exe` on Windows. |
+| `openstreamer.example.yaml` | The documented example config. |
+| `LICENSE` | Open Streamer's own licence. |
+| `LICENSE-go/` | The licences of Go and of every Go module in the archive's programs, the vendored `gosrt` included. [`osci notices`](../reference/cli.md#osci-notices) collects them, and the build fails when a module has none. |
+| `LICENSE-console/` | The licences that the embedded console ships in its site. |
+
 Go's `linux/arm` is named `linux-armv6`: it is built for ARMv6, and runs on ARMv7 and 32-bit ARMv8 too.
 
 | Platform | Also in the archive | Tested in CI |
 |---|---|---|
 | `linux-amd64` | The transcoder that the job `transcoder-amd64` built: `ostranscoder`, the FFmpeg libraries in `lib/`, FFmpeg's licence in `LICENSE-ffmpeg/`, the notices of the libraries built into it in `LICENSE-libraries/`, and `LICENSE-dejavu`. It needs glibc 2.39 or later, and `openstreamer` finds it beside itself with no setting. | The whole suite with the race detector, the peers, the transcoder's own tests and the console's smoke test. The release's `openstreamer` runs once with `-version`, and the archive's `ostranscoder` runs from the unpacked archive. |
 | `linux-arm64` | The same, as `transcoder-arm64` built it. | The transcoder's tests natively, and the end-to-end tests of `transcode-e2e-arm64` with the real transcoder. The rest of the suite is not run on arm64, and the release's `openstreamer` is cross-compiled and not run. |
-| Every other platform | Nothing more. Without the transcoder, a stream with renditions or thumbnails cannot run there, and a passthrough stream can. | Compiled on every pull request, by the job `vet`, and in the release run. Never run. |
+| Every other platform | Nothing. Without the transcoder, a stream with renditions or thumbnails cannot run there, and a passthrough stream can. | Compiled on every pull request, by the job `vet`, and in the release run. Never run. |
 
 The peers of the `linux-amd64` tests are ffmpeg 6.1 and 8, VLC 3, GStreamer 1.24 and MediaMTX.
 
@@ -335,7 +344,7 @@ A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts
    bash scripts/ffmpeg-notices.sh derive --verify arm64 third_party/ffmpeg-notices/linuxarm64.list
    ```
 
-6. Run `make ostranscoder`, which checks that each list is as `derive` printed it, that no library of it lacks its notice, nor any Rust crate or standard library whose path is in it, and that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
+6. Run `make ostranscoder`. It checks that each list is as `derive` printed it, and that no library of the list lacks its notice, nor any Rust crate or standard library whose path is in the archive. It also checks that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
 
 ## What the workflows do
 

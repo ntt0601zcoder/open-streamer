@@ -73,6 +73,7 @@ The pull request that bumps the version renames this page after the release's ta
 - A stream goes back by itself to an input above the active one that is a looping file of a VOD mount, even one shorter than 10 seconds. Since v2.0.0 each loop of the file started the 10 seconds of the fail-back again, so such a stream stayed on its backup. While it waits, the file is now read at its own pace: it was read as fast as the disk served it, and its `input_stats` showed many times its bitrate. See [the fail-back](../concepts/streams-and-failover.md#the-fail-back).
 - `GET /api/v1/config` hides a password in a comment written as `# ;password = …`, too. It also keeps the blank lines of a config that has a `#` inside single quotes.
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
+- Every release archive now carries the licences of Go and of the Go modules in its programs (`LICENSE-go/`), and those that the console ships (`LICENSE-console/`). The archives of v2.0.0 left them out.
 - An RTSP input whose server ended the session could lose the last media the server had sent. A receiver report or a keepalive sent in that instant failed and ended the session at once, with the error `broken pipe`. The input now reads to the end of what the server sent, and ends as it does at any other end of the session.
 
 ## Upgrade guide
