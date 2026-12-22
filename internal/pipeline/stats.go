@@ -72,18 +72,20 @@ func (p *Pipeline) setState(in *input, st InputState) {
 }
 
 // waitStatesLocked sets the state of each pull input without an attempt
-// from whether schedule retries it: one below the active input is not
-// retried while that input plays, so it is idle; any other waiting out its
-// backoff (retryAt after now) is backoff. A running attempt's retryAt has
-// passed, so an input stopped without a failure stays idle. Called by the
-// Run goroutine with p.mu held, after the active input or the list changed.
+// from whether schedule retries it (reopens): one below the active input is
+// not retried while that input plays, nor is one above it while it is
+// pinned, so it is idle; any other waiting out its backoff (retryAt after
+// now) is backoff. During a search every backoff counts, since the search
+// ends. A running attempt's retryAt has passed, so an input stopped without
+// a failure stays idle. Called by the Run goroutine with p.mu held, after
+// the active input, the pin or the list changed.
 func (p *Pipeline) waitStatesLocked(now time.Time) {
 	for i, in := range p.inputs {
 		if in.passive || in.a != nil {
 			continue
 		}
 		switch {
-		case p.act != nil && i > p.act.in:
+		case p.act != nil && !p.reopens(i):
 			if in.state == InputBackoff {
 				in.state = InputIdle
 			}

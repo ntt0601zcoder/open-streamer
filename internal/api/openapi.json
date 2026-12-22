@@ -3825,7 +3825,7 @@
           },
           "state": {
             "type": "string",
-            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open.",
+            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open, and not retried while the active input plays: a pull input below it, or above it while it is pinned.",
             "enum": [
               "active",
               "standby",

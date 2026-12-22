@@ -69,7 +69,7 @@ The rates are averages that follow a change within a few seconds. They read `0` 
 | `standby` | The input is open and delivers, but another one is active. |
 | `opening` | The input is open or listens, and has delivered no frame yet. |
 | `backoff` | The input failed, and the server waits to try it again. |
-| `idle` | The input is not open. This is normal for an input below the active one. |
+| `idle` | The input is not open, and the server does not try it while the active input plays. This is normal for an input below the active one, and for one above a pinned input. |
 
 `packet_loss` exists for an `srt://` input while it is connected, an `rtsp://` input, and a `publish://` input whose publisher came over SRT.
 For SRT, a packet counts as lost only when it never arrived in time: a packet that was sent again in time is not lost.
