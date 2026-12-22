@@ -27,10 +27,18 @@ import (
 // runtime streams resolve against (R-TP6). The templates have passed
 // config's checks and have distinct names; a stream that names a
 // template the set lacks runs as it is written.
+//
+// Listeners, when set, are the server's listeners from this edit on: every
+// stream of the set is judged against them, the ones the edit leaves as
+// they are included, so an edit that closes the last listener of an output
+// a stream turns on, or opens a listener on an address a stream listens
+// on, is refused unless it changes that stream too. nil keeps the ones in
+// force.
 type Set struct {
 	Streams   []spec.Stream
 	VOD       vod.Mounts
 	Templates []spec.Template
+	Listeners *Listeners
 }
 
 // VODRef is one VOD input of one stream: its index in the stream's inputs,
@@ -138,8 +146,10 @@ func (m *Manager) Stopped() []Stopped { return stoppedOf(*m.streams.Load()) }
 // Collect redact, and Get and List return the specs as they were given, for
 // the callers that own the config file.
 type Manager struct {
-	env      Env
-	reserved []Claim // env.Reserved, normalised
+	env Env
+	// lis are the server's listeners in force, normal: the env's at first,
+	// then those of the last edit whose Set had any. Guarded by edit.
+	lis Listeners
 
 	ctx  context.Context // every supervisor's parent; ended by Run
 	stop context.CancelFunc
@@ -183,13 +193,7 @@ type Manager struct {
 func NewManager(env Env) *Manager {
 	m := &Manager{tails: map[string]<-chan struct{}{}}
 	m.ctx, m.stop = context.WithCancel(context.Background())
-	for _, c := range env.Reserved {
-		c.Host = normalHost(c.Host)
-		if c.Owner == "" {
-			c.Owner = serverOwner
-		}
-		m.reserved = append(m.reserved, c)
-	}
+	m.lis = env.listeners().normal()
 	env.Lookup = m.CopyHub
 	first := env.VOD
 	m.mounts.Store(&first)
@@ -277,12 +281,13 @@ func (m *Manager) pruneTails() {
 	}
 }
 
-// judge returns why sp, enabled, cannot run under the VOD mounts and beside
-// the claims of held and the streams of running, which already holds sp:
-// Check's error, one error per claim that conflicts, and its copy:// cycle.
-func (m *Manager) judge(sp spec.Stream, mounts vod.Mounts, held []Claim, running map[string]spec.Stream) []*editError {
+// judge returns why sp, enabled, cannot run under the VOD mounts and the
+// server's listeners lis, beside the claims of held and the streams of
+// running, which already holds sp: Check's error, one error per claim that
+// conflicts, and its copy:// cycle.
+func (m *Manager) judge(sp spec.Stream, mounts vod.Mounts, lis Listeners, held []Claim, running map[string]spec.Stream) []*editError {
 	var errs []*editError
-	env := m.env
+	env := m.env.withListeners(lis)
 	env.VOD = mounts
 	if err := Check(sp, env); err != nil {
 		errs = append(errs, invalid(sp.Name, err))
@@ -322,13 +327,18 @@ func (m *Manager) LoadSet(set Set) ([]Stopped, error) {
 	return m.load(set.Streams, &set)
 }
 
-// inForce returns the mounts and the templates of set, or, for a nil set,
-// the ones in force. edit is held.
-func (m *Manager) inForce(set *Set) (vod.Mounts, map[string]spec.Template) {
+// inForce returns the mounts, the templates and the listeners of set, or,
+// for a nil set, the ones in force; a set without listeners keeps the ones
+// in force too. edit is held.
+func (m *Manager) inForce(set *Set) (vod.Mounts, map[string]spec.Template, Listeners) {
 	if set == nil {
-		return m.VOD(), *m.templates.Load()
+		return m.VOD(), *m.templates.Load(), m.lis
 	}
-	return set.VOD, templateMap(set.Templates)
+	lis := m.lis
+	if set.Listeners != nil {
+		lis = set.Listeners.normal()
+	}
+	return set.VOD, templateMap(set.Templates), lis
 }
 
 // load is LoadSet of streams, with the mounts and templates of set (nil:
@@ -342,13 +352,14 @@ func (m *Manager) load(streams []spec.Stream, set *Set) ([]Stopped, error) {
 	if len(*m.streams.Load()) > 0 {
 		return nil, errors.New("stream: load: the manager is not empty")
 	}
-	mounts, tmpls := m.inForce(set)
+	mounts, tmpls, lis := m.inForce(set)
 	m.mounts.Store(&mounts) // before any supervisor starts
 	m.templates.Store(&tmpls)
+	m.lis = lis
 	sorted := slices.Clone(streams)
 	slices.SortFunc(sorted, func(a, b spec.Stream) int { return cmp.Compare(a.Name, b.Name) })
 	next := make(map[string]*entry, len(sorted))
-	held := slices.Clone(m.reserved)
+	held := slices.Clone(lis.Reserved)
 	running := map[string]spec.Stream{}
 	for _, raw := range sorted {
 		e := &entry{raw: raw.Clone(), sp: resolveIn(raw, tmpls)}
@@ -357,7 +368,7 @@ func (m *Manager) load(streams []spec.Stream, set *Set) ([]Stopped, error) {
 			continue
 		}
 		running[raw.Name] = e.sp
-		if errs := m.judge(e.sp, mounts, held, running); len(errs) > 0 {
+		if errs := m.judge(e.sp, mounts, lis, held, running); len(errs) > 0 {
 			delete(running, raw.Name)
 			next[raw.Name] = failed(e.raw, e.sp, errs)
 			continue
@@ -403,9 +414,12 @@ type step struct {
 // and judges, against the new set's mounts, the streams the edit creates or
 // changes and the running streams it keeps that name a mount it removes;
 // then it tries the unchanged streams that were left stopped. Every stream
-// is resolved against tmpls and diffed as resolved (R-TP6). The runtime
-// streams come last (planRuntime) and never fail the edit. edit is held.
-func (m *Manager) plan(streams []spec.Stream, mounts vod.Mounts, tmpls map[string]spec.Template) ([]step, error) {
+// is resolved against tmpls and diffed as resolved (R-TP6). When lis are
+// not the listeners in force, the streams the edit keeps running as they
+// are answer for them too (listenErrors). The runtime streams come last
+// (planRuntime) and never fail the edit. It changes nothing of the
+// manager: Judge calls it for its answer alone. edit is held.
+func (m *Manager) plan(streams []spec.Stream, mounts vod.Mounts, tmpls map[string]spec.Template, lis Listeners) ([]step, error) {
 	cur := *m.streams.Load()
 	fresh := make(map[string]spec.Stream, len(streams))
 	for _, sp := range streams {
@@ -420,7 +434,7 @@ func (m *Manager) plan(streams []spec.Stream, mounts vod.Mounts, tmpls map[strin
 	slices.Sort(names)
 
 	steps := make([]step, 0, len(names))
-	held := slices.Clone(m.reserved)    // the server's claims and the holders'
+	held := slices.Clone(lis.Reserved)  // the server's claims and the holders'
 	running := map[string]spec.Stream{} // the configured streams that have a supervisor after the edit
 	var touched []spec.Stream           // created or changed, and enabled: judged below
 	var retries []int                   // the steps of the unchanged streams left stopped: tried below
@@ -494,8 +508,21 @@ func (m *Manager) plan(streams []spec.Stream, mounts vod.Mounts, tmpls map[strin
 	// streams are not there yet: they never fail an edit.
 	errs := make([]*editError, 0, len(touched))
 	for _, sp := range touched {
-		errs = append(errs, m.judge(sp, mounts, held, running)...)
+		errs = append(errs, m.judge(sp, mounts, lis, held, running)...)
 		held = append(held, claimsOf(sp)...)
+	}
+
+	// Listeners the edit changes must suit the streams it keeps running as
+	// they are: an output whose last listener closes, an RTMPS listen input
+	// whose listener moved, a listen address the server now takes. The
+	// streams the edit touches were judged above, and a runtime stream is
+	// judged with the others below.
+	if !lis.same(m.lis) {
+		for _, st := range steps {
+			if st.act == actKeep && !st.runtime && st.old != nil && st.old.sup != nil {
+				errs = append(errs, m.listenErrors(st.old.sp, lis)...)
+			}
+		}
 	}
 
 	// A mount the edit removes (or renames) must not be one that a stream
@@ -527,7 +554,7 @@ func (m *Manager) plan(streams []spec.Stream, mounts vod.Mounts, tmpls map[strin
 	for _, i := range retries {
 		st := &steps[i]
 		running[st.name] = st.sp
-		if errs := m.judge(st.sp, mounts, held, running); len(errs) > 0 {
+		if errs := m.judge(st.sp, mounts, lis, held, running); len(errs) > 0 {
 			delete(running, st.name)
 			st.act, st.errs = actFail, errs
 			continue
@@ -535,8 +562,23 @@ func (m *Manager) plan(streams []spec.Stream, mounts vod.Mounts, tmpls map[strin
 		held = append(held, claimsOf(st.sp)...)
 		st.act, st.applied = actStart, appliedStarted
 	}
-	m.planRuntimeLast(steps, rts, len(fresh), mounts, held, running)
+	m.planRuntimeLast(steps, rts, len(fresh), mounts, lis, held, running)
 	return steps, nil
+}
+
+// listenErrors returns why sp, a stream that an edit keeps running as it
+// is, cannot stay under the server's listeners lis: Check's listener rules
+// (checkListeners), and one error per listen claim of its own that a claim
+// of the server now conflicts with.
+func (m *Manager) listenErrors(sp spec.Stream, lis Listeners) []*editError {
+	var errs []*editError
+	if err := checkListeners(sp, m.env.withListeners(lis)); err != nil {
+		errs = append(errs, invalid(sp.Name, err))
+	}
+	for _, c := range claimsOf(sp) {
+		errs = append(errs, claimErrors(sp.Name, []Claim{c}, lis.Reserved)...)
+	}
+	return errs
 }
 
 // appliedOf is the outcome of a running stream's edit of class c.
@@ -563,15 +605,16 @@ func namesMount(sp spec.Stream, names []string) bool {
 	return false
 }
 
-// apply makes the mounts, the templates and the steps the set, and returns
-// the answers of the supervisors that got an edit and the runtime streams
-// it ended, for OnRuntimeEnd. edit is held; nothing here waits for a
-// teardown.
-func (m *Manager) apply(mounts vod.Mounts, tmpls map[string]spec.Template, steps []step) ([]<-chan spec.Change, []ended) {
+// apply makes the mounts, the templates, the listeners and the steps the
+// set, and returns the answers of the supervisors that got an edit and the
+// runtime streams it ended, for OnRuntimeEnd. edit is held; nothing here
+// waits for a teardown.
+func (m *Manager) apply(mounts vod.Mounts, tmpls map[string]spec.Template, lis Listeners, steps []step) ([]<-chan spec.Change, []ended) {
 	// The mounts first: a supervisor started or edited below opens through
 	// them, never through the ones its spec was not judged against (R-V16).
 	m.mounts.Store(&mounts)
 	m.templates.Store(&tmpls)
+	m.lis = lis
 	m.pruneTails()
 	// The events before any cancel and any start: stream.updated{stopped}
 	// and stream.deleted precede the stream.stopped of the supervisor
@@ -716,8 +759,8 @@ func (m *Manager) replace(ctx context.Context, streams []spec.Stream, set *Set, 
 		m.edit.Unlock()
 		return nil, ErrClosed
 	}
-	mounts, tmpls := m.inForce(set)
-	steps, err := m.plan(streams, mounts, tmpls)
+	mounts, tmpls, lis := m.inForce(set)
+	steps, err := m.plan(streams, mounts, tmpls, lis)
 	if err == nil && commit != nil {
 		err = commit()
 	}
@@ -725,7 +768,7 @@ func (m *Manager) replace(ctx context.Context, streams []spec.Stream, set *Set, 
 		m.edit.Unlock()
 		return nil, err
 	}
-	waits, ends := m.apply(mounts, tmpls, steps) //nolint:contextcheck // a supervisor outlives the call that created it: it runs under the manager's context
+	waits, ends := m.apply(mounts, tmpls, lis, steps) //nolint:contextcheck // a supervisor outlives the call that created it: it runs under the manager's context
 	m.edit.Unlock()
 	m.runtimeEnded(ends)
 
@@ -746,6 +789,22 @@ func (m *Manager) replace(ctx context.Context, streams []spec.Stream, set *Set, 
 		}
 	}
 	return out, nil
+}
+
+// Judge reports what ReplaceSet would refuse set for, and changes nothing:
+// nil when it would be accepted (its commit aside), ErrClosed on a closed
+// manager. A caller that holds whatever serialises its own edits gets the
+// answer ReplaceSet gives next, since the runtime streams, which may come
+// and go in between, never fail an edit.
+func (m *Manager) Judge(set Set) error {
+	m.edit.Lock()
+	defer m.edit.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	mounts, tmpls, lis := m.inForce(&set)
+	_, err := m.plan(set.Streams, mounts, tmpls, lis)
+	return err
 }
 
 // VOD returns the VOD mounts in force.

@@ -463,3 +463,51 @@ func TestScrubIsLinear(t *testing.T) {
 		}
 	}
 }
+
+// A logger made with NewLeveled judges every line by the level at the time
+// it is written, a logger derived from it before the change included.
+func TestNewLeveledFollowsTheLevel(t *testing.T) {
+	var buf bytes.Buffer
+	var level slog.LevelVar
+	log, err := NewLeveled(&buf, &level, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := log.With("part", "child")
+	log.Debug("first")
+	child.Debug("first child")
+	if buf.Len() != 0 {
+		t.Fatalf("debug lines at info: %s", buf.String())
+	}
+	level.Set(slog.LevelDebug)
+	log.Debug("second")
+	child.Debug("second child")
+	if out := buf.String(); strings.Count(out, "\n") != 2 || !strings.Contains(out, `"msg":"second"`) || !strings.Contains(out, `"msg":"second child"`) {
+		t.Fatalf("after debug: %s", out)
+	}
+	buf.Reset()
+	level.Set(slog.LevelError)
+	log.Warn("third")
+	child.Info("third child")
+	log.Error("fourth")
+	if out := buf.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, `"msg":"fourth"`) {
+		t.Fatalf("after error: %s", out)
+	}
+	if _, err := NewLeveled(&buf, &level, "xml"); err == nil {
+		t.Error("NewLeveled with the format xml succeeded, want error")
+	}
+}
+
+func TestParseLevel(t *testing.T) {
+	for text, want := range map[string]slog.Level{
+		"": slog.LevelInfo, "info": slog.LevelInfo, "debug": slog.LevelDebug, "warn": slog.LevelWarn, "error": slog.LevelError,
+	} {
+		got, err := ParseLevel(text)
+		if err != nil || got != want {
+			t.Errorf("ParseLevel(%q) = %v, %v, want %v", text, got, err, want)
+		}
+	}
+	if _, err := ParseLevel("loud"); err == nil {
+		t.Error("ParseLevel(loud) succeeded, want error")
+	}
+}

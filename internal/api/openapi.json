@@ -140,7 +140,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
+        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers, as they are in force: an edit of the config that moves a listener or changes an app changes them. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
         "responses": {
           "200": {
             "description": "The user's document.",
@@ -2859,7 +2859,7 @@
         }
       },
       "Unprocessable": {
-        "description": "invalid_config: the config that would result is invalid. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
+        "description": "invalid_config: the config that would result is invalid, or it names a media listener's address that cannot be bound (the error starts with the key, as server.rtmp.listen); nothing of the edit is applied and the listener in force stays. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty, also when the same edit empties it); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
         "content": {
           "application/json": {
             "schema": {
@@ -4167,7 +4167,7 @@
           },
           "restart_required": {
             "type": "array",
-            "description": "The server keys that differ from the running ones and need a restart; empty when none.",
+            "description": "The keys that differ from the running ones and need a restart; empty when none. server.log.level and the keys of the media listeners (server.http, server.rtmp, server.rtsp, server.srt) are applied by the edit and never listed, but a TLS listener or server.rtsp.srtp in a server that started without server.tls.",
             "items": {
               "type": "string"
             }
@@ -4218,7 +4218,7 @@
           },
           "restart_required": {
             "type": "array",
-            "description": "The server keys that differ from the running ones.",
+            "description": "The keys that differ from the running ones and need a restart: server.api, the paths of server.tls, server.transcoder.binary, server.assets_dir, server.log.format, webhooks.file_root and dvr.dir, and a TLS listener or server.rtsp.srtp in a server that started without server.tls.",
             "items": {
               "type": "string"
             }

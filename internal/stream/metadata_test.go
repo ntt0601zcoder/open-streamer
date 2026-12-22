@@ -116,6 +116,28 @@ func TestMetadataEditWithoutSupervisor(t *testing.T) {
 	assert.Empty(t, rec.of(events.StreamStarted.Type(), "a"))
 }
 
+// TestMetadataEditAnswersForListeners: a stream whose title alone an edit
+// changes is kept running as it is, so it still refuses that edit when it
+// closes the listener of an output the stream has on.
+func TestMetadataEditAnswersForListeners(t *testing.T) {
+	r := newMrig(t)
+	a := named("a")
+	r.replace(a)
+	r.waitRunning("a")
+	sup, want := r.sup("a"), titled("a")
+
+	_, err := r.replaceLis(lisOf(func(l *Listeners) { l.SRTPlay = "" }), want)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "the server's srt listener is off")
+	assert.Empty(t, r.status("a").Title, "nothing of a refused edit is applied")
+
+	out, err := r.replaceLis(lisOf(func(l *Listeners) { l.RTMPPlay = "192.0.2.1:19351" }), want)
+	require.NoError(t, err)
+	assert.Equal(t, outcomes("a", "metadata"), out)
+	assert.Equal(t, want.Title, r.status("a").Title)
+	assert.Same(t, sup, r.sup("a"))
+}
+
 // TestMetadataNeverLeaves: no metric and no log line holds the title, the
 // description or a tag.
 func TestMetadataNeverLeaves(t *testing.T) {

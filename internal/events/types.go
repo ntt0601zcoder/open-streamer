@@ -155,8 +155,9 @@ type Session struct {
 }
 
 // SessionEnd is session.ended's data: the session, why it ended (the
-// output's own end reason, or kicked, token_expired, auth, idle or
-// shutdown), the bytes written and how long it lasted.
+// output's own end reason, or kicked, token_expired, auth, policy,
+// listener_closed, idle or shutdown), the bytes written and how long it
+// lasted.
 type SessionEnd struct {
 	Session
 	Reason     string `json:"reason" events:"plain"`

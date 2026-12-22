@@ -21,7 +21,7 @@ Each entry states three things, and a secret states a fourth:
 | Value | What a change does |
 |---|---|
 | `restart` | The server reads the key at start only. A change is stored, the key is listed in `restart_required`, and the running server keeps the old value until it starts again. |
-| `live` | The change is applied without a restart. On a running stream, no output session ends and the transcoder is not restarted. |
+| `live` | The change is applied without a restart. On a running stream, no output session ends and the transcoder is not restarted. A key of a media listener replaces that one listener: what plays on it ends, and no stream is touched. |
 | `metadata` | A stream's key: only what the stream is called or described by is stored. Nothing that runs reads it, so nothing is touched. |
 | `outputs` | A stream's key: only the stream's outputs are edited, in place. The outputs that did not change keep their viewers. |
 | `rebuild` | A stream's key: the stream is torn down and built again, and its viewers reconnect. |
@@ -56,10 +56,19 @@ The version of the file's format. The only value is `1`, and a file with another
 ## `server`
 
 The listeners, the TLS certificate, the transcoder, the assets directory and logging.
-No key of this section is applied while the server runs.
-An edit that changes one is stored, and the key is listed in `restart_required` until the server starts again.
+
+Two parts of this section are applied while the server runs: `server.log.level`, and the media listeners, which are the keys of `server.http`, `server.rtmp`, `server.rtsp` and `server.srt`.
+An edit that changes a media listener opens, closes or replaces that one listener at once. The other listeners, every stream and every recording go on.
+What plays on or publishes to a listener that closes ends with the reason `listener_closed`.
+An address that cannot be bound refuses the whole edit with `422 invalid_config`, which names the key, and the listener in force stays.
+[Change a listener](../how-to/reload-the-config.md#change-a-listener) has the steps and the rules.
+
+Every other key of this section is read at start only: `server.api`, so that an edit never takes the API from the operator who makes it, the paths of `server.tls`, `server.transcoder.binary`, `server.assets_dir` and `server.log.format`.
+An edit that changes one of them is stored, and the key is listed in `restart_required` until the server starts again.
+A TLS listener and `server.rtsp.srtp` need the certificate the server started with: in a server that started without `server.tls` they wait for a restart too.
 
 A listen address is `host:port` with a port from 0 to 65535. The host may be empty, which listens on every address.
+A port of 0 lets the system choose, and it chooses again each time the listener is replaced.
 
 ### `server.tls.cert_file`
 
@@ -90,7 +99,7 @@ The address of the media listener. It serves HLS, DASH and HTTP-TS under `/live/
 
 - **Type:** string, a listen address
 - **Default:** `:8080`
-- **Applies:** `restart`
+- **Applies:** `live`. The listener is replaced on the new address, and its HTTP-TS responses end; an HLS or a DASH player goes on once it asks the new address. The listener is never off: an absent key is the default address.
 
 ### `server.http.tls_listen`
 
@@ -99,7 +108,7 @@ Its value may not equal `server.http.listen`, unless the port is 0.
 
 - **Type:** string, a listen address
 - **Default:** none: no HTTPS listener
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The HTTPS listener opens, closes or moves, without the plain one.
 
 ### `server.api.listen`
 
@@ -214,7 +223,7 @@ A stream may turn on its `rtmp` output only while `server.rtmp.listen` or `serve
 
 - **Type:** string, a listen address
 - **Default:** none: no RTMP listener
-- **Applies:** `restart`
+- **Applies:** `live`. The listener opens, closes or moves; its players and publishers end.
 
 ### `server.rtmp.tls_listen`
 
@@ -223,7 +232,7 @@ Its value may not equal `server.rtmp.listen`, unless the port is 0.
 
 - **Type:** string, a listen address
 - **Default:** none: no RTMPS listener
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The RTMPS listener opens, closes or moves, without the plain one; its players and publishers end.
 
 ### `server.rtmp.app`
 
@@ -232,7 +241,7 @@ It may not start or end with a slash.
 
 - **Type:** string
 - **Default:** `live`
-- **Applies:** `restart`
+- **Applies:** `live`. Both RTMP listeners stay open and take the new app; their players and publishers end, and come back under the new app.
 
 ### `server.rtsp.listen`
 
@@ -242,7 +251,7 @@ A stream may turn on its `rtsp` output only while `server.rtsp.listen` or `serve
 
 - **Type:** string, a listen address
 - **Default:** none: no RTSP listener
-- **Applies:** `restart`
+- **Applies:** `live`. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.tls_listen`
 
@@ -252,7 +261,7 @@ Without `server.rtsp.srtp`, RTP is interleaved on the TLS connection.
 
 - **Type:** string, a listen address
 - **Default:** none: no RTSPS listener
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.app`
 
@@ -261,7 +270,7 @@ It may not start or end with a slash.
 
 - **Type:** string
 - **Default:** `live`
-- **Applies:** `restart`
+- **Applies:** `live`. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.udp`
 
@@ -270,7 +279,7 @@ It needs `server.rtsp.listen`, or `server.rtsp.tls_listen` together with `server
 
 - **Type:** boolean
 - **Default:** `false`
-- **Applies:** `restart`
+- **Applies:** `live`. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.srtp`
 
@@ -280,7 +289,7 @@ With `server.rtsp.udp` and both listeners set, `listen` and `tls_listen` must na
 
 - **Type:** boolean
 - **Default:** `false`
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.srt.listen`
 
@@ -289,7 +298,7 @@ An empty value turns it off. A stream may turn on its `srt` output only while th
 
 - **Type:** string, a listen address
 - **Default:** none: no SRT listener
-- **Applies:** `restart`
+- **Applies:** `live`. The listener opens, closes or moves; its receivers and publishers end.
 
 ### `server.srt.app`
 
@@ -298,7 +307,7 @@ It may not start or end with a slash.
 
 - **Type:** string
 - **Default:** `live`
-- **Applies:** `restart`
+- **Applies:** `live`. The listener is replaced on its port; its receivers and publishers end.
 
 ### `server.srt.latency_ms`
 
@@ -306,7 +315,7 @@ The latency of the SRT listener, in milliseconds, from 1 to 65535.
 
 - **Type:** integer
 - **Default:** `120`
-- **Applies:** `restart`
+- **Applies:** `live`. The listener is replaced on its port; its receivers and publishers end.
 
 ### `server.transcoder.binary`
 
@@ -336,7 +345,7 @@ The lowest level that the server logs: `debug`, `info`, `warn` or `error`.
 
 - **Type:** string
 - **Default:** `info`
-- **Applies:** `restart`
+- **Applies:** `live`. The next line is judged by the new level.
 
 ### `server.log.format`
 

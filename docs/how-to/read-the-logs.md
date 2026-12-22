@@ -35,13 +35,19 @@ server:
     format: json
 ```
 
-Both keys take effect only at the next start, so restart the server:
+The level changes while the server runs. [Reload the config](reload-the-config.md), or send the edit through the API, and the next line is judged by the new level:
+
+```sh
+kill -HUP "$(pidof openstreamer)"
+```
+
+The server says so with the line `server: log: the level changed`, at `info`. Its field `log_level` is the new level.
+
+The format is read at start only. A reload lists `server.log.format` in `restart_required` until you restart the server:
 
 ```sh
 systemctl restart openstreamer
 ```
-
-A reload does not apply them. It lists them in `restart_required` until the restart.
 
 ### Read a line
 
@@ -135,12 +141,15 @@ Then check that no key waits for a restart:
 curl -u <user>:<password> http://127.0.0.1:8081/api/v1/config/status
 ```
 
-`restart_required` is empty, or it no longer lists `server.log.level` and `server.log.format`.
+`restart_required` is empty, or it no longer lists `server.log.format`. The level never appears there.
 
 ## Troubleshooting
 
-**The level or the format did not change.**
-The two keys take effect only at the next start. A reload stores them and lists them in `restart_required`. Restart the server.
+**The format did not change.**
+`server.log.format` takes effect only at the next start. A reload stores it and lists it in `restart_required`. Restart the server.
+
+**The level did not change.**
+A hand edit of the file waits for a reload. Reload, then read `last_reload_error` of `GET /api/v1/config/status`: a file that is refused changes nothing.
 
 **The server does not start after the edit.**
 A value that is not in the table above is refused, and the server writes one line and exits:
