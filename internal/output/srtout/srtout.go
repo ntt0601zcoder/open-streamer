@@ -72,9 +72,10 @@
 // passphrase, a different hub or no stream ends it as a closed hub would,
 // so that no connection admitted under an old passphrase outlives a change
 // (the caller also ends the hub's "srt " subscribers once, for those
-// already subscribed). Keys are replaced every Options.KMRefresh packets
-// (gosrt's default 2^24). A stream without a passphrase is served exactly
-// as without Secure.
+// already subscribed). A key is replaced after Options.KMRefresh packets
+// (gosrt's default 2^24), once the receiver has confirmed the next one, and
+// after twice as many at the latest. A stream without a passphrase is served
+// exactly as without Secure.
 //
 // Each accepted connection streams MPEG-TS through internal/output/tsstream
 // with a subscription that holds the hub's cached GOP
@@ -167,6 +168,9 @@ const (
 	// packets.
 	minChunk = 4 * tsPacket
 	tsPacket = 188
+	// minKMRefresh is the smallest Options.KMRefresh: a quarter of it is 2
+	// packets.
+	minKMRefresh = 8
 	// gosrtHeaders is what gosrt takes off a connection's MSS for its
 	// payload: the SRT header and the IPv4 and UDP headers.
 	gosrtHeaders = srt.SRT_HEADER_SIZE + srt.UDP_HEADER_SIZE
@@ -252,10 +256,11 @@ type Options struct {
 	// connection after it subscribed; it must not block.
 	Secure func(name string) (h *hub.Hub, passphrase string, ok bool)
 	// KMRefresh is the number of packets after which a connection's key is
-	// replaced; 0 means gosrt's default (1<<24). The new key is announced
-	// KMRefresh/4 packets before, so any other value must be at least 4:
-	// Listen fails for 1 to 3, whose announcement would come 0 packets
-	// before (gosrt refuses that). Tests lower it.
+	// replaced, once the receiver has confirmed the next one; without a
+	// confirmation it is replaced after 2*KMRefresh. 0 means gosrt's default
+	// (1<<24). The next key is announced from KMRefresh/4 packets before the
+	// refresh. gosrt refuses 0 packets there and takes no answer with 1, so
+	// Listen fails for 1 to 7. Tests lower it.
 	KMRefresh uint64
 	// Sessions, when set, decides each request for a live stream by its
 	// stream ID's query (the play gate) and tracks each served connection
@@ -400,6 +405,9 @@ func (s *Server) Listen(addr string) error {
 	cfg.PayloadSize = payloadSize
 	cfg.PeerIdleTimeout = s.opt.PeerIdleTimeout
 	if s.opt.KMRefresh != 0 {
+		if s.opt.KMRefresh < minKMRefresh {
+			return fmt.Errorf("srtout: listen %s: KMRefresh %d is below %d", addr, s.opt.KMRefresh, minKMRefresh)
+		}
 		cfg.KMRefreshRate = s.opt.KMRefresh
 		cfg.KMPreAnnounce = s.opt.KMRefresh / 4
 	}

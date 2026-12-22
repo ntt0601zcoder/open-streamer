@@ -150,12 +150,16 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 
 ## Vendored code
 
-`third_party/gosrt` is the SRT library `github.com/datarhei/gosrt` at its release v0.13.0, with one patch.
-The patch encrypts a retransmitted packet again under the current key, so that a packet lost before a key refresh still decrypts after it.
+`third_party/gosrt` is the SRT library `github.com/datarhei/gosrt` at its release v0.13.0, with three patches:
+
+- A retransmitted packet is encrypted again under the current key, so that a packet lost before a key refresh still decrypts after it.
+- A new key is used once the receiver has confirmed that key, and is announced until then, so that a lost announcement or a late answer to an earlier one does not leave the receiver with the wrong key.
+- A listener binds its UDP port for itself alone, so that a second listener on a port in use fails instead of taking part of its callers.
+
 `go.mod` points the library at that directory with a `replace` directive.
 
 The directory is a module of its own, so `./...` does not reach it and this page has no row for it.
 Its own tests run with `make test-gosrt`, and in CI's `gosrt` job.
-Its `README.open-streamer` file names the patch, and says when to return to the upstream release.
+Its `README.open-streamer` file names the patches, and says when to return to the upstream release.
 
 `third_party/ffmpeg-notices` holds no code. It holds the licence notices of the libraries built into the FFmpeg that the transcoder's bundle ships, as [Changing the FFmpeg archive](../contribute/release.md#changing-the-ffmpeg-archive) describes.
