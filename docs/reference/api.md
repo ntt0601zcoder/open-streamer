@@ -153,7 +153,7 @@ The whole config file, masked.
 
 | Status | Meaning | Headers | Body |
 |---|---|---|---|
-| 200 | The YAML text as last loaded, reloaded or written, with every stream secret masked as xxxxx (a URL's credentials, an SRT passphrase, and the URLs in comments) and sessions.token\_secret masked too; a PUT that sends it back keeps the stored secrets. It still holds the users' password hashes. The ETag is a keyed tag of the stored text, which changes when the server restarts. | `ETag` | `application/yaml`: string, length at most 4194304 |
+| 200 | The YAML text as last loaded, reloaded or written, with every stream secret masked as xxxxx (a URL's credentials, an SRT passphrase, and the URLs in comments), and sessions.token\_secret and every user's password hash masked too; a PUT that sends it back keeps the stored secrets. The paths of the host are shown as written. The ETag is a keyed tag of the stored text, which changes when the server restarts. | `ETag` | `application/yaml`: string, length at most 4194304 |
 | 304 | If-None-Match holds the config's ETag. |  |  |
 | 400 | bad\_request: a query that holds the key secrets. |  | `application/json`: `Error` |
 | 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
@@ -177,7 +177,7 @@ Replace the whole config file.
 
 **Request body** (required)
 
-The YAML text, at most 4194304 bytes. A stream's input URL, push URL or srt\_passphrase that holds xxxxx keeps the secret the stored entry of the same name holds for it, and a sessions.token\_secret that is xxxxx keeps the stored one; either is refused (422) when there is none; a text without a mask is written byte for byte as sent.
+The YAML text, at most 4194304 bytes. A stream's input URL, push URL or srt\_passphrase that holds xxxxx keeps the secret the stored entry of the same name holds for it, a sessions.token\_secret that is xxxxx keeps the stored one, and a user's password that is xxxxx keeps the stored hash of the user of that name; each is refused (422) when there is none; a text without a mask is written byte for byte as sent.
 
 | Content type | Schema |
 |---|---|
@@ -284,6 +284,154 @@ This document.
 | 200 | The OpenAPI document. |  | `application/json`: object |
 | 400 | bad\_request: a query that holds the key secrets. |  | `application/json`: `Error` |
 | 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
+| 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
+| 503 | unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe\_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable. | `Retry-After` | `application/json`: `Error` |
+
+## `/api/v1/policies`
+
+### `GET /api/v1/policies`
+
+**Role:** viewer
+
+Every playback policy.
+
+The policies in force, the config's policies section without the entries the start left out, by code. A token\_secret that is set reads xxxxx, for every role.
+
+**Responses**
+
+| Status | Meaning | Headers | Body |
+|---|---|---|---|
+| 200 | The policies. |  | `application/json`: `PolicyList` |
+| 400 | bad\_request: a query that holds the key secrets. |  | `application/json`: `Error` |
+| 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
+| 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
+| 503 | unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe\_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable. | `Retry-After` | `application/json`: `Error` |
+
+### `GET /api/v1/policies/{code}`
+
+**Role:** viewer
+
+One playback policy.
+
+The policy, its token\_secret read as xxxxx when set, with its ETag. The tag is of the stored policy, the secret included, and keyed per process: a change of the secret alone changes it, and it tells nothing of the secret.
+
+**Parameters**
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `code` | path | yes | string, pattern `^[A-Za-z0-9_-]{1,64}$` | The policy's code. A code no policy can have is a 404. |
+
+**Responses**
+
+| Status | Meaning | Headers | Body |
+|---|---|---|---|
+| 200 | The policy. | `ETag` | `application/json`: `Policy` |
+| 400 | bad\_request: a query that holds the key secrets. |  | `application/json`: `Error` |
+| 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 404 | not\_found: no such policy, or a code no policy can have. |  | `application/json`: `Error` |
+| 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
+| 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
+| 503 | unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe\_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable. | `Retry-After` | `application/json`: `Error` |
+
+### `PUT /api/v1/policies/{code}`
+
+**Role:** editor
+
+Create or replace one playback policy.
+
+The edit is written to the config file's policies section and applied; the whole resulting config is judged. A policy edit restarts no stream. The policy's own rules, its compact JSON encoding of at most 65536 bytes included, and the rules across sections (a country rule needs sessions.geoip\_db, require\_token needs token\_secret or sessions.token\_secret, at most 100 policies) are answered 422 invalid\_config.
+
+**Parameters**
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `code` | path | yes | string, pattern `^[A-Za-z0-9_-]{1,64}$` | The policy's code. A code no policy can have is a 404. |
+| `X-Requested-By` | header | yes | string, length at least 1 | Any non-empty value. Every PUT, DELETE and POST needs it: a cross-site form cannot set it. Checked before the credentials. |
+| `If-Match` | header | no | string | One tag, exactly as an ETag header gave it, or \*: the write is refused with 412 when the policy has another tag, and also when no policy of the code is in force. A list of tags and a weak tag (W/) never match. |
+
+**Request body** (required)
+
+The policy's document, at most 131072 bytes; unknown fields are refused. Its code may be left out, and otherwise must be the path's. A token\_secret of xxxxx keeps the stored policy's secret, and is refused (422) when there is none.
+
+| Content type | Schema |
+|---|---|
+| `application/json` | `Policy` |
+
+**Responses**
+
+| Status | Meaning | Headers | Body |
+|---|---|---|---|
+| 200 | The policy was replaced, or nothing differed. | `ETag` | `application/json`: `PutPolicyResult` |
+| 201 | The policy was created. | `ETag` | `application/json`: `PutPolicyResult` |
+| 400 | bad\_request: the body is not one policy document, or its code is not the path's. |  | `application/json`: `Error` |
+| 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 403 | forbidden: a viewer on an editor's route; a user of the token role on any route but POST /api/v1/streams/{name}/token; on that route, a stream outside the user's streams list. |  | `application/json`: `Error` |
+| 404 | not\_found: no such policy, or a code no policy can have. |  | `application/json`: `Error` |
+| 409 | config\_changed: the config file was edited by hand; reload first. |  | `application/json`: `Error` |
+| 412 | precondition\_failed: If-Match is neither \* nor the policy's ETag, or names a policy that is not in force. |  | `application/json`: `Error` |
+| 413 | too\_large: the body is over 131072 bytes. A policy over 65536 bytes encoded is a 422. |  | `application/json`: `Error` |
+| 415 | unsupported\_media\_type: the Content-Type is not the one the route takes. |  | `application/json`: `Error` |
+| 422 | invalid\_config: the config that would result is invalid. invalid\_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.\*.listen is empty); it takes precedence over conflict. errors lists every one. invalid\_asset (an asset upload): the bytes are not what the name says; message says why. invalid\_vod\_file (a VOD upload): the first bytes are not of the file's type; message says why. |  | `application/json`: `Error` |
+| 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
+| 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
+| 503 | unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe\_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable. | `Retry-After` | `application/json`: `Error` |
+
+### `DELETE /api/v1/policies/{code}`
+
+**Role:** editor
+
+Delete one playback policy.
+
+Refused while a configured stream or a template names the policy in its own document (policy\_in\_use). An entry that the start left out of the config is not looked at for that. While the config still holds such an entry after the delete, the answer is 422 invalid\_config with its errors, and nothing is deleted.
+
+**Parameters**
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `code` | path | yes | string, pattern `^[A-Za-z0-9_-]{1,64}$` | The policy's code. A code no policy can have is a 404. |
+| `X-Requested-By` | header | yes | string, length at least 1 | Any non-empty value. Every PUT, DELETE and POST needs it: a cross-site form cannot set it. Checked before the credentials. |
+| `If-Match` | header | no | string | One tag, exactly as an ETag header gave it, or \*: the write is refused with 412 when the policy has another tag, and also when no policy of the code is in force. A list of tags and a weak tag (W/) never match. |
+
+**Responses**
+
+| Status | Meaning | Headers | Body |
+|---|---|---|---|
+| 204 | The policy is gone. |  |  |
+| 400 | bad\_request: a body that is not one document of the expected shape or could not be read, a name other than the path's, an asset upload's If-None-Match other than \*, a write without X-Requested-By, or a query that holds the key secrets: ?secrets=1 is gone, since secrets are write-only. For a VOD upload too: an If-None-Match other than \*, or a body that could not be read. For the sessions list: a query key other than stream, output and limit, a key given twice, a stream that is no stream name, an unknown output, or a limit outside 1 to 10000. For a token: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl\_sec and id only, a ttl\_sec below 0, over 86400 or over sessions.max\_token\_ttl\_sec, or an id that is not 1 to 64 of A-Z a-z 0-9 \_ -. |  | `application/json`: `Error` |
+| 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 403 | forbidden: a viewer on an editor's route; a user of the token role on any route but POST /api/v1/streams/{name}/token; on that route, a stream outside the user's streams list. |  | `application/json`: `Error` |
+| 404 | not\_found: no such policy, or a code no policy can have. |  | `application/json`: `Error` |
+| 409 | policy\_in\_use: configured streams or templates name the policy; errors lists each as stream \<name\> or template \<name\>, sorted. config\_changed: the config file was edited by hand; reload first. |  | `application/json`: `Error` |
+| 412 | precondition\_failed: If-Match is neither \* nor the policy's ETag, or names a policy that is not in force. |  | `application/json`: `Error` |
+| 422 | invalid\_config: the config that would result is invalid. invalid\_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.\*.listen is empty); it takes precedence over conflict. errors lists every one. invalid\_asset (an asset upload): the bytes are not what the name says; message says why. invalid\_vod\_file (a VOD upload): the first bytes are not of the file's type; message says why. |  | `application/json`: `Error` |
+| 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
+| 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
+| 503 | unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe\_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable. | `Retry-After` | `application/json`: `Error` |
+
+### `GET /api/v1/policies/{code}/status`
+
+**Role:** viewer
+
+Who uses a playback policy, and what it refused.
+
+The configured and runtime streams whose resolved spec names the policy, the templates that name it, and its refusals by reason since the server started or the code was created.
+
+**Parameters**
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `code` | path | yes | string, pattern `^[A-Za-z0-9_-]{1,64}$` | The policy's code. A code no policy can have is a 404. |
+
+**Responses**
+
+| Status | Meaning | Headers | Body |
+|---|---|---|---|
+| 200 | The policy's users and refusals. |  | `application/json`: `PolicyStatus` |
+| 400 | bad\_request: a query that holds the key secrets. |  | `application/json`: `Error` |
+| 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 404 | not\_found: no such policy, or a code no policy can have. |  | `application/json`: `Error` |
 | 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
 | 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
 | 503 | unavailable: the server is stopping, too many logins are waiting (then with Retry-After: 1), an asset upload waited 30 s for one of the 2 upload slots (then with Retry-After: 1), or the request was cancelled. probe\_failed (a font upload): the font could not be checked; try again. On a VOD route also: a VOD upload waited 30 s for one of its 2 slots, a raw VOD read waited 5 s for a place (8 per user, 64 for the server), each then with Retry-After: 1; the directory of the mount cannot be opened; the server has no permission for the path; or the file system failed (the cause is in the server's log). On POST /api/v1/webhooks/{name}/test also: the target's queue is full; try again. On GET /api/v1/events also: too many event feeds are open (then with Retry-After: 5), or the event feed is unavailable. | `Retry-After` | `application/json`: `Error` |
@@ -580,13 +728,44 @@ The recording of a stream in force, configured (whether it runs or not) or runti
 | 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
 | 503 | unavailable: the recording is still opening (with Retry-After: 1; the route waits for it 5 s), the server is stopping, or too many logins are waiting. | `Retry-After` | `application/json`: `Error` |
 
+### `POST /api/v1/streams/{name}/inputs/{index}/activate`
+
+**Role:** editor
+
+Switch a running stream to one of its inputs, by hand.
+
+Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout\_sec or 10 s, with the error pipeline: start: no frame within the start timeout (\<d\>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall\_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within \<d\>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned\_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.
+
+**Parameters**
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | yes | string, pattern `^[a-z0-9][a-z0-9-]{0,62}$` | The stream's name. A name no stream can have is a 404. |
+| `index` | path | yes | string, pattern `^(0\|[1-7])$` | The input's index in the stream's inputs, from 0. Anything but a plain decimal from 0 to 7 is a 404, and the server is not asked. |
+| `X-Requested-By` | header | yes | string, length at least 1 | Any non-empty value. Every PUT, DELETE and POST needs it: a cross-site form cannot set it. Checked before the credentials. |
+
+**Responses**
+
+| Status | Meaning | Headers | Body |
+|---|---|---|---|
+| 200 | The input was already active; the pin is now set (pinned\_input -1 for input 0). |  | `application/json`: `Activation` |
+| 202 | The switch is under way. When it happens, the event is the one any activation publishes: input.switched with reason manual when another input was active last; input.active when the stream had no active input and this input was the one active last, or none ever was. input.failed follows if the input cannot deliver. |  | `application/json`: `Activation` |
+| 400 | bad\_request: a write without X-Requested-By. |  | `application/json`: `Error` |
+| 401 | unauthorized: no, malformed or wrong credentials. | `WWW-Authenticate` | `application/json`: `Error` |
+| 403 | forbidden: a viewer, or a user of the token role. |  | `application/json`: `Error` |
+| 404 | not\_found: no such stream (a name no stream can have, or no configured or runtime stream of that name), or no such input (an index that is not a plain decimal from 0 to 7, or not below the stream's number of inputs). |  | `application/json`: `Error` |
+| 409 | not\_running: the stream is not running: stopped, disabled, left stopped, or between generations (a backoff after a failure, a build starting). |  | `application/json`: `Error` |
+| 429 | too\_many\_attempts: this address and user name are in a backoff after failed logins, or have 5 logins counted or in flight, or this address has 4 logins being verified, whatever their user names. No address is blocked for failed logins. The address is the connection's: behind a reverse proxy every client shares the proxy's address and so the per-name limits and the one cap of 4. | `Retry-After` | `application/json`: `Error` |
+| 500 | config\_write\_failed (a write only): the edit was valid but the config file could not be written (a read-only directory, a full disk); message says why, and nothing was applied. asset\_write\_failed (an asset write): the asset could not be written or removed; the cause is in the server's log. internal: anything else; the cause is in the server's log. vod\_write\_failed (a VOD write): the file could not be written or removed; the cause is in the server's log. |  | `application/json`: `Error` |
+| 503 | unavailable: the server is stopping, or too many logins are waiting. | `Retry-After` | `application/json`: `Error` |
+
 ### `GET /api/v1/streams/{name}/resolved`
 
 **Role:** viewer
 
 The document a stream runs.
 
-The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio\_language, transcode.renditions, transcode.audio, transcode.watermark, thumbnail, dvr, outputs) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.
+The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio\_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback\_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.
 
 **Parameters**
 

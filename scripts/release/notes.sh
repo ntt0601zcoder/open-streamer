@@ -76,7 +76,7 @@ It embeds the console $cv, whose site tarball has the sha256 \`$csum\`.
 
 One archive per platform: \`open-streamer-$tag-<platform>.tar.gz\`, or \`.zip\` on Windows. Each holds one directory, \`open-streamer-$tag-<platform>/\`, with \`openstreamer\` (\`openstreamer.exe\` on Windows), \`LICENSE\` and \`openstreamer.example.yaml\`.
 
-Only \`linux-amd64\` and \`linux-arm64\` carry the transcoder: \`ostranscoder\` beside \`openstreamer\`, the FFmpeg libraries it needs in \`lib/\`, their licences in \`LICENSE-ffmpeg/\`, and \`LICENSE-dejavu\`. It runs with glibc 2.39 or later and needs no setting. On every other platform a stream with renditions or thumbnails cannot run; passthrough streams can.
+Only \`linux-amd64\` and \`linux-arm64\` carry the transcoder: \`ostranscoder\` beside \`openstreamer\`, the FFmpeg libraries it needs in \`lib/\`, their licences in \`LICENSE-ffmpeg/\` and \`LICENSE-libraries/\`, and \`LICENSE-dejavu\`. It runs with glibc 2.39 or later and needs no setting. On every other platform a stream with renditions or thumbnails cannot run; passthrough streams can.
 
 The platforms: $platforms.
 

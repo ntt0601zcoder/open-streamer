@@ -40,8 +40,8 @@ const (
 	// one of the header's.
 	RuleRTMPInband = "rtmp-param-sets-in-band"
 	// RuleRTMPTag: every audio, video and data message parses, with a codec
-	// RTMP outputs carry (H.264, H.265, AAC), and every sequence header
-	// decodes.
+	// these checks read (H.264, H.265, AAC; an av01 tag, which RTMP outputs
+	// also carry, is reported here), and every sequence header decodes.
 	RuleRTMPTag = "rtmp-tag-valid"
 	// RuleRTMPForm: H.264 sequence headers and coded frames use the legacy
 	// codec ID 7, H.265 ones the enhanced RTMP FourCC hvc1, and video
@@ -314,6 +314,10 @@ func (r *rtmpCapture) audioMsg(m rtmp.Media) bool {
 // or did not parse.
 func (r *rtmpCapture) videoMsg(m rtmp.Media) bool {
 	tag, err := rtmp.ParseVideoTag(m.Payload)
+	if err == nil && tag.Codec == rtmp.VideoAV1 && tag.Kind != rtmp.VideoCommand {
+		// The checks here know H.264 and H.265 only.
+		err = fmt.Errorf("av01: %w", rtmp.ErrUnsupportedCodec)
+	}
 	if err != nil {
 		r.b.violate(RuleRTMPTag, -1, "video message at %d ms: %v", m.Timestamp, err)
 		return true

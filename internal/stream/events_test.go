@@ -278,7 +278,7 @@ func TestSupervisorEvents(t *testing.T) {
 		assert.Equal(t, events.RedactURL(in0), f.URL)
 		assert.Contains(t, f.Error.String(), "connection reset")
 		sw := rec.wait(t, events.InputSwitched.Type(), "cam", 1)
-		assert.Equal(t, events.Switch{From: 0, To: 1, URL: events.RedactURL(in1)}, sw[0].Data)
+		assert.Equal(t, events.Switch{From: 0, To: 1, URL: events.RedactURL(in1), Reason: "failover"}, sw[0].Data)
 		// A probe of input 0, while input 1 is active, fails at its open.
 		require.Eventually(t, func() bool { return len(failedOf(0, false)) > 0 }, waitFor, time.Millisecond, "no failed probe")
 
@@ -374,7 +374,7 @@ func TestSwitchAfterEdit(t *testing.T) {
 	next := withInputs(sp, "http://source.test/b.ts")
 	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(next)))
 	sw := rec.wait(t, events.InputSwitched.Type(), "cam", 1)
-	assert.Equal(t, events.Switch{From: -1, To: 0, URL: events.RedactURL("http://source.test/b.ts")}, sw[0].Data)
+	assert.Equal(t, events.Switch{From: -1, To: 0, URL: events.RedactURL("http://source.test/b.ts"), Reason: "edit"}, sw[0].Data)
 }
 
 // The children's starts and exits, by child.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 )
 
 // The rate of the events of inferred and HTTP-TS sessions (R-SE18): the
@@ -31,6 +32,7 @@ const defaultIdle = 30 * time.Second
 type Info struct {
 	Stream   string // the name of the stream that serves it
 	PlayAuth bool
+	Policy   string // the resolved stream's playback_policy; "" none
 }
 
 // Options are what New needs. Lookup is asked for a served name; ok false
@@ -115,9 +117,12 @@ type Service struct {
 
 	holds holdTable
 
-	bucketMu sync.Mutex
-	tokens   float64
-	filled   time.Time
+	events   bucket // session.started and session.ended of the limited sessions
+	refusals bucket // session.refused
+
+	policies   atomic.Pointer[policy.Set] // nil: no policies
+	polMu      sync.Mutex                 // guards polRefused
+	polRefused map[string][]atomic.Uint64 // a policy in force's refusals, in policy.Reasons' order
 
 	kmu     sync.Mutex // guards running and the Add of kwg
 	running bool
@@ -129,6 +134,8 @@ type Service struct {
 	unattributed atomic.Uint64
 	untracked    atomic.Uint64
 	suppressed   atomic.Uint64
+
+	refusalSuppressed atomic.Uint64
 
 	servedMu sync.Mutex
 	served   atomic.Pointer[map[servedKey]*servedState] // copy on write
@@ -170,7 +177,9 @@ func New(opt Options) *Service {
 	s.streams.Store(&map[string]*streamState{})
 	s.forgotten = map[string]struct{}{}
 	s.served.Store(&map[servedKey]*servedState{})
-	s.tokens, s.filled = EventBurst, now
+	s.events.tokens, s.events.filled = EventBurst, now
+	s.refusals.tokens, s.refusals.filled = EventBurst, now
+	s.polRefused = map[string][]atomic.Uint64{}
 	return s
 }
 
@@ -272,9 +281,13 @@ func (s *Service) newSession(g Grant, d Detail, out int, inferred bool) *Session
 		g.hold = s.holdOfGrant(g)
 	}
 	st := s.streamOf(g.Stream)
+	expires := g.Expires
+	if g.polTok {
+		expires = expires.Add(policy.Skew) // a policy token is valid until exp + Skew; the record shows exp
+	}
 	x := &Session{
 		pending: true, inferred: inferred, publish: g.Publish, required: g.required, authed: g.Authorized,
-		expires: expiryNanos(g.Expires), gen: g.gen,
+		polTok: g.polTok, expires: expiryNanos(expires), gen: g.gen, pol: g.pol, polGen: g.polGen, polSecret: g.polSecret,
 		svc: s, clock: &s.clock, g: g, d: d, out: out, pout: -1, st: st, counts: &st.counts, started: s.now(),
 	}
 	if g.Publish {
@@ -419,19 +432,29 @@ func (s *Service) promote(x *Session) {
 // listeners' caps, and a publisher by its stream's one slot.
 func (x *Session) limited() bool { return !x.publish && (x.inferred || x.g.Output == HTTPTS) }
 
+// bucket is a token bucket of events: EventRate a second, EventBurst.
+type bucket struct {
+	mu     sync.Mutex
+	tokens float64
+	filled time.Time
+}
+
 // takeEvent takes a token from the bucket of limited sessions' events.
-func (s *Service) takeEvent() bool {
+func (s *Service) takeEvent() bool { return s.take(&s.events) }
+
+// take takes a token from b, refilled to now.
+func (s *Service) take(b *bucket) bool {
 	now := s.now()
-	s.bucketMu.Lock()
-	defer s.bucketMu.Unlock()
-	if d := now.Sub(s.filled); d > 0 {
-		s.tokens = min(EventBurst, s.tokens+d.Seconds()*EventRate)
-		s.filled = now
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if d := now.Sub(b.filled); d > 0 {
+		b.tokens = min(EventBurst, b.tokens+d.Seconds()*EventRate)
+		b.filled = now
 	}
-	if s.tokens < 1 {
+	if b.tokens < 1 {
 		return false
 	}
-	s.tokens--
+	b.tokens--
 	return true
 }
 
@@ -528,8 +551,8 @@ func (s *Service) Kick(id string) bool { return s.revoke(id, Kicked, true) }
 // Revoke ends a live session with reason through Kick's path, revoked
 // first (its kick func runs; a later CloseWith keeps reason), with no
 // hold: the server's revoke of an unauthorized publisher (Auth, R-TP9).
-// reason must be Kicked, TokenExpired or Auth, the fixed list session.ended
-// carries for a revoke. False: another reason, or no such live session.
+// reason must be Kicked, TokenExpired, Auth or RevokePolicy, the fixed list
+// session.ended carries for a revoke. False: another reason, or no such live session.
 func (s *Service) Revoke(id, reason string) bool {
 	if revokeIndex(reason) < 0 {
 		return false
@@ -571,6 +594,9 @@ type ending struct {
 // Sweep is one sweep at now: tests call it instead of Run. It sets the
 // coarse clock to now, revokes the sessions whose token expired
 // (TokenExpired) or that the stream's play_auth no longer admits (Auth),
+// re-judges the connection sessions of a stream whose playback policy or
+// policy set changed since they were last judged (RevokePolicy, or Auth
+// for a policy token whose secret changed),
 // revokes the publishers holding a token the secret in force no longer
 // verifies (Auth), ends the idle inferred sessions (Idle), drops
 // the lapsed holds and the state of the forgotten names none holds. It
@@ -584,6 +610,7 @@ func (s *Service) Sweep(now time.Time) {
 	s.pass++
 	pass := s.pass
 	set, gen := s.settings()
+	pols := s.policies.Load()
 	idle := set.IdleTimeout
 	if idle <= 0 {
 		idle = defaultIdle
@@ -610,7 +637,7 @@ func (s *Service) Sweep(now time.Time) {
 				s.later = append(s.later, x)
 				continue
 			}
-			if r := verdict(x, at, idle, gen); r != "" && x.ended.CompareAndSwap(false, true) {
+			if r := verdict(x, at, idle, gen, pols); r != "" && x.ended.CompareAndSwap(false, true) {
 				markEnd(x, r)
 				s.removeLocked(x)
 				s.ends = append(s.ends, ending{x: x, reason: r})
@@ -624,7 +651,7 @@ func (s *Service) Sweep(now time.Time) {
 					p.info, p.ok = s.lookupOf(p.timeshift)(p.name)
 					p.pass = pass
 				}
-				if r := verdict(x, at, idle, gen); r != "" {
+				if r := verdict(x, at, idle, gen, pols); r != "" {
 					s.ends = append(s.ends, ending{x: x, reason: r})
 					n++
 				}
@@ -670,14 +697,21 @@ func publishVerdict(x *Session, at int64, gen uint64) string {
 }
 
 // verdict is why the sweep ends x at at, or "". While the stream's lookup
-// fails, only the idle reap applies (R-SE11). The caller holds sweepMu.
-func verdict(x *Session, at int64, idle time.Duration, gen uint64) string {
+// fails, only the idle reap applies (R-SE11). A connection session is
+// re-judged by its stream's playback policy in pols (policyVerdict). The
+// caller holds sweepMu.
+func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.Set) string {
 	if p := x.served; p.ok {
 		if x.expires != 0 && at >= x.expires {
 			return TokenExpired
 		}
 		if p.info.PlayAuth && (!x.authed || x.gen != gen) {
 			return Auth
+		}
+		if !x.inferred {
+			if r := policyVerdict(x, p.info.Policy, pols); r != "" {
+				return r
+			}
 		}
 	}
 	if x.inferred && at-x.seen.Load() >= int64(idle) {

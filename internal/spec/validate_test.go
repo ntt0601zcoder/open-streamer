@@ -94,7 +94,7 @@ func TestValidate(t *testing.T) {
 		{"copy with preset", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Preset = "fast" }},
 		{"copy with encoder", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Encoder = "x264" }},
 		{"odd height", "transcode.renditions[1].height", func(s *Stream) { s.Transcode.Renditions[1].Height = 719 }},
-		{"no height", "transcode.renditions[1].height", func(s *Stream) { s.Transcode.Renditions[1].Height = 0 }},
+		{"no height", "transcode.renditions[1]", func(s *Stream) { s.Transcode.Renditions[1].Height = 0 }},
 		{"negative height", "transcode.renditions[1].height", func(s *Stream) { s.Transcode.Renditions[1].Height = -2 }},
 		{"height 4322", "transcode.renditions[1].height", func(s *Stream) { s.Transcode.Renditions[1].Height = 4322 }},
 		{"no bitrate", "transcode.renditions[2].bitrate_kbps", func(s *Stream) { s.Transcode.Renditions[2].BitrateKbps = 0 }},
@@ -391,9 +391,10 @@ func TestCheckHeaderMap(t *testing.T) {
 	assert.Equal(t, HeaderField(4, "X-A"), HeaderFieldIn("inputs[4].headers", "X-A"))
 }
 
-// The transcode block is three units: renditions, audio and watermark. A
-// transcode without renditions (absent or []) is no ladder: it takes a copy
-// audio or none, and a watermark that is off or none.
+// The transcode block is four units: renditions, audio, watermark and
+// video (TestValidateVideoOptions). A transcode without renditions (absent
+// or []) is no ladder: it takes a copy audio or none, and a watermark that
+// is off or none.
 func TestValidateTranscodeUnits(t *testing.T) {
 	passthrough := func(tr *Transcode) Stream {
 		s := full()
@@ -435,6 +436,12 @@ func TestValidateTranscodeUnits(t *testing.T) {
 	s.Transcode.Audio = nil
 	require.NoError(t, s.Validate())
 	assert.Equal(t, Audio{}, s.AudioOf())
+
+	// Without a video block, or without a transcode, its settings are off.
+	assert.Equal(t, VideoOptions{}, s.VideoOf())
+	assert.Equal(t, VideoOptions{}, Stream{}.VideoOf())
+	s.Transcode.Video = &VideoOptions{Deinterlace: "tff", KeyframeIntervalSec: 2}
+	assert.Equal(t, VideoOptions{Deinterlace: "tff", KeyframeIntervalSec: 2}, s.VideoOf())
 
 	s = full()
 	for i := range MaxRenditions + 1 - len(s.Transcode.Renditions) {

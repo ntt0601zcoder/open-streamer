@@ -24,10 +24,12 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/clock"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/native"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
 
 // envChild makes the test binary run main, for TestMainOverFD3 and
@@ -168,23 +170,31 @@ func (h *host) send(ms ...wire.Message) error {
 	return nil
 }
 
-// frameMsgs wraps frames as host-to-child Frame messages.
+// frameMsgs wraps frames as host-to-child Frame messages, with ForceKey as
+// a host without a keyframe interval sets it: on the source's keyframes.
 func frameMsgs(frames []media.Frame) []wire.Message {
 	out := make([]wire.Message, len(frames))
 	for i, f := range frames {
-		out[i] = wire.Frame{Rung: -1, F: f}
+		out[i] = wire.Frame{Rung: -1, F: f, ForceKey: isKey(f)}
 	}
 	return out
 }
 
 func (h *host) sendFrames(frames []media.Frame) error {
+	return h.send(frameMsgs(frames)...)
+}
+
+// sendKeyed sends frames with ForceKey on those at the PTS of force.
+func (h *host) sendKeyed(frames []media.Frame, force ...int64) error {
 	for _, f := range frames {
-		if err := h.w.Write(wire.Frame{Rung: -1, F: f}); err != nil {
+		if err := h.w.Write(wire.Frame{Rung: -1, F: f, ForceKey: slices.Contains(force, f.PTS)}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+func isKey(f media.Frame) bool { return f.Key && f.Kind() == media.KindVideo }
 
 // ended is how a child's run ended: its result, every message it wrote, and
 // the error that ended the host's read.
@@ -463,7 +473,7 @@ func TestChildDiscontinuityEOF(t *testing.T) {
 	require.NoError(t, h.sendFrames(src[:cut]))
 	require.NoError(t, h.send(wire.Discontinuity{}))
 	for _, f := range src[resume:] {
-		require.NoError(t, h.w.Write(wire.Frame{Rung: -1, F: f}))
+		require.NoError(t, h.w.Write(wire.Frame{Rung: -1, F: f, ForceKey: isKey(f)}))
 		time.Sleep(100 * time.Microsecond) // let a few Stats ticks happen
 	}
 	require.NoError(t, h.conn.CloseWrite())
@@ -513,12 +523,14 @@ func TestChildDiscontinuityEOF(t *testing.T) {
 }
 
 // TestChildPipelineError: an encoder that fails to open is a fatal Error,
-// and run returns it.
+// and run returns it. SVT-AV1 refuses a picture higher than 8704 when it
+// opens, at the first picture; the child bounds no height (the API stops
+// at 4320).
 func TestChildPipelineError(t *testing.T) {
 	src := source(t)
 	h, errc := startChild(t, run)
 
-	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 180, BitrateKbps: 300, Preset: "no-such-preset"}}}))
+	require.NoError(t, h.send(wire.Configure{Rungs: []wire.Rung{{Height: 8706, BitrateKbps: 300, Codec: media.CodecAV1}}}))
 	// The child stops reading at the error, so later writes may fail.
 	_ = h.sendFrames(src)
 	_ = h.send(wire.Stop{})
@@ -530,7 +542,7 @@ func TestChildPipelineError(t *testing.T) {
 	c := collect(msgs)
 	require.Len(t, c.errs, 1)
 	assert.True(t, c.errs[0].Fatal)
-	assert.Contains(t, c.errs[0].Message, "rung 0")
+	assert.Contains(t, c.errs[0].Message, "rung 0: open libsvtav1")
 	assert.Equal(t, runErr.Error(), c.errs[0].Message)
 	assert.Empty(t, c.frames[0])
 }
@@ -622,26 +634,19 @@ func runMainEnv(t *testing.T, args, env string) (code int, stdout, stderr string
 	return code, out.String(), errb.String()
 }
 
-// nvencOptIn is the reason an NVENC test skips where a device exists and
-// neither OS_NVENC nor OS_REQUIRE_NVENC is "1".
-const nvencOptIn = "NVENC tests are opt-in: set OS_NVENC=1 (make test-nvenc does)"
-
 // nvencGate reports whether a test that opens an NVENC session may run:
 // always without a device, and with one only when opted in.
 func nvencGate(device, optedIn bool) bool { return !device || optedIn }
 
 // nvencProbeOrSkip skips a test that opens an NVENC session where a device
 // exists (/dev/nvidiactl) unless OS_NVENC or OS_REQUIRE_NVENC is "1".
-// Without a device the test runs and finds no NVENC. This is the third
-// copy of the opt-in gate, beside testpeer.NVENCOptedIn and native's
-// nvencOrSkip: carry a change to one to all three. Importing testpeer
-// would pull this package into the untagged peer run.
+// Without a device the test runs and finds no NVENC. The same gate as
+// native's deviceOptInOrSkip.
 func nvencProbeOrSkip(t *testing.T) {
 	t.Helper()
 	_, err := os.Stat("/dev/nvidiactl")
-	optedIn := os.Getenv("OS_NVENC") == "1" || os.Getenv("OS_REQUIRE_NVENC") == "1"
-	if !nvencGate(err == nil, optedIn) {
-		t.Skip(nvencOptIn)
+	if !nvencGate(err == nil, testpeer.NVENCOptedIn()) {
+		t.Skip(testpeer.NVENCOptIn)
 	}
 }
 
@@ -657,8 +662,9 @@ func TestNVENCGate(t *testing.T) {
 }
 
 // TestProbeFlag: -probe nvenc exits 0 with "nvenc: ok" when a device opens,
-// or 3 with the error (the device subtest, which opens an NVENC session);
-// any other probe is bad usage.
+// or 3 with the error, and -probe nvenc CODEC exits 0, 3 or 4 with
+// "nvenc <codec>:" and its verdict (the device subtests, which open NVENC
+// sessions); any other probe, codec or argument is bad usage.
 func TestProbeFlag(t *testing.T) {
 	t.Run("device", func(t *testing.T) {
 		nvencProbeOrSkip(t)
@@ -676,13 +682,77 @@ func TestProbeFlag(t *testing.T) {
 			t.Fatalf("-probe nvenc: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 	})
+	for _, codec := range []string{"h264", "h265", "av1"} {
+		t.Run("device "+codec, func(t *testing.T) {
+			nvencProbeOrSkip(t)
+			code, stdout, stderr := runMain(t, "-probe nvenc "+codec)
+			t.Logf("-probe nvenc %s: exit %d, stdout %q", codec, code, stdout)
+			assert.Equal(t, 1, strings.Count(stdout, "\n"), "stdout %q", stdout)
+			switch code {
+			case 0:
+				assert.Regexp(t, "^nvenc "+codec+": ok, max b-frames [0-3]\n$", stdout)
+			case 3, 4:
+				assert.True(t, strings.HasPrefix(stdout, "nvenc "+codec+": "), "stdout %q", stdout)
+				assert.NotContains(t, stdout, ": ok")
+			default:
+				t.Fatalf("-probe nvenc %s: exit %d, stdout %q, stderr %q", codec, code, stdout, stderr)
+			}
+		})
+	}
 
-	for _, args := range []string{"-probe x", "-probe", "-probe nvenc extra"} {
+	for _, args := range []string{
+		"-probe x", "-probe", "-probe nvenc extra", "-probe nvenc hevc", "-probe nvenc H264",
+		"-probe nvenc h265 extra", "-probe h265 nvenc", "-probe nvenc h264 h265",
+	} {
 		code, stdout, stderr := runMain(t, args)
 		assert.Equal(t, 2, code, "%q", args)
 		assert.Empty(t, stdout, "%q", args)
-		assert.Contains(t, stderr, "usage: ostranscoder", "%q", args)
+		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc [h264|h265|av1] | ", "%q", args)
 	}
+}
+
+// TestProbeNVENCExitCodes: what -probe nvenc CODEC prints and exits with,
+// for each answer of the native probe.
+func TestProbeNVENCExitCodes(t *testing.T) {
+	old := probeCodec
+	t.Cleanup(func() { probeCodec = old })
+	for _, tc := range []struct {
+		name        string
+		codec       media.Codec
+		maxB        int
+		unsupported bool
+		err         error
+		code        int
+		stdout      string
+	}{
+		{"h264", media.CodecH264, 3, false, nil, 0, "nvenc h264: ok, max b-frames 3\n"},
+		{"h265 capped", media.CodecH265, 0, false, nil, 0, "nvenc h265: ok, max b-frames 0\n"},
+		{"av1", media.CodecAV1, 0, false, nil, 0, "nvenc av1: ok, max b-frames 0\n"},
+		{"av1 not supported", media.CodecAV1, 0, true, errors.New("Codec not supported: x"), 4, "nvenc av1: Codec not supported: x\n"},
+		{"h265 fails", media.CodecH265, 0, false, errors.New("no device"), 3, "nvenc h265: no device\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probeCodec = func(c media.Codec) (int, bool, error) {
+				assert.Equal(t, tc.codec, c)
+				return tc.maxB, tc.unsupported, tc.err
+			}
+			var out bytes.Buffer
+			assert.Equal(t, tc.code, probeNVENCCodec(&out, tc.codec))
+			assert.Equal(t, tc.stdout, out.String())
+		})
+	}
+}
+
+// TestStatsBFramesCappedSent: the child's Stats message carries every
+// counter of the pipeline, the B-frame caps included.
+func TestStatsBFramesCappedSent(t *testing.T) {
+	assert.Equal(t, wire.Stats{
+		DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5,
+		EncoderFallbacks: 6, Thumbnails: 7, ThumbnailsFailed: 8, BFramesCapped: 9,
+	}, wireStats(native.Stats{
+		DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5,
+		EncoderFallbacks: 6, Thumbnails: 7, ThumbnailsFailed: 8, BFramesCapped: 9,
+	}))
 }
 
 // TestChildEncoderFallbacks: the rung's Encoder reaches the pipeline, and
@@ -912,7 +982,7 @@ func TestProbeFontFlag(t *testing.T) {
 		code, stdout, stderr := runMain(t, args)
 		assert.Equal(t, 2, code, "%q", args)
 		assert.Empty(t, stdout, "%q", args)
-		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc | -probe font FILE]", "%q", args)
+		assert.Contains(t, stderr, "usage: ostranscoder [-version | -probe nvenc [h264|h265|av1] | -probe encoders | -probe font FILE]", "%q", args)
 	}
 }
 
@@ -991,16 +1061,22 @@ func TestChildRefusal(t *testing.T) {
 }
 
 // TestChildOtherFatalCode: a fatal error that is not a refusal keeps
-// ErrorOther.
+// ErrorOther. A deinterlace mode the pipeline does not know is one, so the
+// field is never silently ignored.
 func TestChildOtherFatalCode(t *testing.T) {
-	h, errc := startChild(t, run)
-	require.NoError(t, h.send(wire.Configure{}))
-	e := h.wait(t, errc)
-	require.Error(t, e.runErr)
-	c := collect(e.msgs)
-	require.Len(t, c.errs, 1)
-	assert.Equal(t, wire.ErrorOther, c.errs[0].Code)
-	assert.Equal(t, errorRung, c.errs[0].Rung)
+	for want, cfg := range map[string]wire.Configure{
+		"no rungs, no audio and no thumbnail": {},
+		"unknown deinterlace mode 200":        {Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, Deinterlace: 200},
+	} {
+		h, errc := startChild(t, run)
+		require.NoError(t, h.send(cfg))
+		e := h.wait(t, errc)
+		require.ErrorContains(t, e.runErr, want)
+		c := collect(e.msgs)
+		require.Len(t, c.errs, 1)
+		assert.Equal(t, wire.ErrorOther, c.errs[0].Code)
+		assert.Equal(t, errorRung, c.errs[0].Rung)
+	}
 }
 
 // TestServeWatermarkFont: an operator's font in Configure and in
@@ -1026,4 +1102,170 @@ func TestServeWatermarkFont(t *testing.T) {
 	c := collect(e.msgs)
 	require.Empty(t, c.errs)
 	require.Len(t, c.frames[0], len(video))
+}
+
+// TestProbeEncoders: -probe encoders prints one line listing the libav
+// encoders the build has among the six rendition encoders, and exits 0;
+// the bundled build has the three software encoders.
+func TestProbeEncoders(t *testing.T) {
+	code, stdout, stderr := runMain(t, "-probe encoders")
+	require.Equal(t, 0, code, "stderr %q", stderr)
+	require.True(t, strings.HasPrefix(stdout, "encoders: "), "stdout %q", stdout)
+	require.True(t, strings.HasSuffix(stdout, "\n"), "stdout %q", stdout)
+	assert.Equal(t, 1, strings.Count(stdout, "\n"), "stdout %q", stdout)
+	names := strings.Fields(strings.TrimPrefix(stdout, "encoders: "))
+	for _, want := range []string{"libx264", "libx265", "libsvtav1"} {
+		assert.Contains(t, names, want)
+	}
+	assert.Equal(t, native.Encoders(), names)
+
+	for _, args := range []string{"-probe encoders x", "-probe encoder"} {
+		code, stdout, stderr := runMain(t, args)
+		assert.Equal(t, 2, code, "%q", args)
+		assert.Empty(t, stdout, "%q", args)
+		assert.Contains(t, stderr, "usage: ostranscoder", "%q", args)
+	}
+}
+
+// TestConfigureMapsV4Rung: a rung's codec, profile, level, width and resize
+// mode reach the pipeline: an H.265 main10 rung at level 4.1 encodes H.265
+// Main 10, 10-bit, general_level_idc 123, beside an H.264 main rung at
+// level 3.0, an AV1 rung, and H.264 rungs of a width alone and of both
+// sides, fitted and padded (no mode). So do a rung's framerate, half the
+// source's here, the keyframe interval and each frame's ForceKey: every rung
+// keys where the host asks, not at the source's keyframes. A deinterlacer
+// before them loses no picture.
+func TestConfigureMapsV4Rung(t *testing.T) {
+	src := ofKind(source(t), media.KindVideo)
+	pts := presented(src)
+	forced := []int64{pts[0], pts[31]}
+	require.NotEqual(t, keys(src), forced)
+	h, errc := startChild(t, run)
+	require.NoError(t, h.send(wire.Configure{KeyframeTicks: 4 * media.ClockRate, Deinterlace: picture.DeinterlaceTFF, Rungs: []wire.Rung{
+		{Height: 120, BitrateKbps: 300, Codec: media.CodecH265, Profile: "main10", Level: "4.1"},
+		{Height: 120, BitrateKbps: 150, Profile: "main", Level: "3.0"},
+		{Height: 120, BitrateKbps: 150, Codec: media.CodecAV1, Preset: "12"},
+		{Width: 160, BitrateKbps: 150},
+		{Width: 160, Height: 160, Resize: picture.ResizeFit, BitrateKbps: 150},
+		{Width: 160, Height: 160, BitrateKbps: 150},
+		{Height: 120, BitrateKbps: 150, FPSNum: 25, FPSDen: 2},
+	}}))
+	require.NoError(t, h.sendKeyed(src, forced...))
+	require.NoError(t, h.send(wire.Stop{}))
+	e := h.wait(t, errc)
+	require.NoError(t, e.runErr)
+	c := collect(e.msgs)
+	require.Empty(t, c.errs)
+
+	hevc := c.frames[0]
+	require.NotEmpty(t, hevc)
+	require.Equal(t, media.CodecH265, hevc[0].Config.Codec)
+	sps, err := h26x.ParseSPS(h26x.H265, hevc[0].Config.SPS[0])
+	require.NoError(t, err)
+	assert.Equal(t, uint8(2), sps.ProfileIDC, "Main 10")
+	assert.Equal(t, uint8(10), sps.BitDepthLuma)
+	assert.Equal(t, uint8(123), sps.LevelIDC)
+	requireConforms(t, hevc)
+
+	avc := c.frames[1]
+	require.NotEmpty(t, avc)
+	assert.Equal(t, pts, presented(avc), "every picture")
+	require.Equal(t, media.CodecH264, avc[0].Config.Codec)
+	sps, err = h26x.ParseSPS(h26x.H264, avc[0].Config.SPS[0])
+	require.NoError(t, err)
+	assert.Equal(t, uint8(77), sps.ProfileIDC, "Main")
+	assert.Equal(t, uint8(30), sps.LevelIDC)
+
+	av := c.frames[2]
+	require.NotEmpty(t, av)
+	require.Equal(t, media.CodecAV1, av[0].Config.Codec)
+	requireConforms(t, av)
+	assert.Equal(t, forced, keys(av))
+
+	for i, want := range map[int][2]int{3: {160, 120}, 4: {160, 120}, 5: {160, 160}} {
+		v := c.frames[i]
+		require.NotEmpty(t, v, "rung %d", i)
+		assert.Equal(t, want, [2]int{v[0].Config.Width, v[0].Config.Height}, "rung %d", i)
+		assert.Equal(t, forced, keys(v), "rung %d", i)
+		requireConforms(t, v)
+	}
+
+	half := c.frames[6]
+	var want []int64
+	for i, p := range pts {
+		if i < 31 && i%2 == 0 || i >= 31 && i%2 == 1 {
+			want = append(want, p)
+		}
+	}
+	assert.Equal(t, want, presented(half), "every other picture, from each forced key")
+	assert.Equal(t, forced, keys(half))
+	requireConforms(t, half)
+}
+
+// TestConfigureKeyframeTicks: Configure's keyframe_ticks reach the encoders:
+// a rung without a forced key after the first adds its own at twice the
+// interval.
+func TestConfigureKeyframeTicks(t *testing.T) {
+	src := ofKind(source(t), media.KindVideo)
+	pts := presented(src)
+	h, errc := startChild(t, run)
+	require.NoError(t, h.send(wire.Configure{
+		Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150}}, KeyframeTicks: 2 * media.ClockRate,
+	}))
+	require.NoError(t, h.sendKeyed(src, pts[0]))
+	require.NoError(t, h.send(wire.Stop{}))
+	e := h.wait(t, errc)
+	require.NoError(t, e.runErr)
+	c := collect(e.msgs)
+	require.Empty(t, c.errs)
+	assert.Equal(t, []int64{pts[0], pts[100]}, keys(c.frames[0]))
+}
+
+// presented returns the frames' PTS in presentation order.
+func presented(frames []media.Frame) []int64 {
+	out := make([]int64, 0, len(frames))
+	for _, f := range frames {
+		out = append(out, f.PTS)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestMainSVTLogLevel: main keeps SVT-AV1's own stderr log at warning
+// level, as libav's, unless the environment sets SVT_LOG: an AV1 rung's
+// open prints no Svt[info] banner, and SVT_LOG=3 brings it back.
+func TestMainSVTLogLevel(t *testing.T) {
+	gop := firstGOP(t)
+	for _, tc := range []struct {
+		env  string
+		info bool
+	}{{"", false}, {"SVT_LOG=3", true}} {
+		t.Run(tc.env, func(t *testing.T) {
+			a, b := socketpair(t)
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$") //nolint:gosec // the test binary itself
+			for _, kv := range os.Environ() {
+				if !strings.HasPrefix(kv, "SVT_LOG=") {
+					cmd.Env = append(cmd.Env, kv)
+				}
+			}
+			cmd.Env = append(cmd.Env, envChild+"=1")
+			if tc.env != "" {
+				cmd.Env = append(cmd.Env, tc.env)
+			}
+			cmd.ExtraFiles = []*os.File{a}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			require.NoError(t, cmd.Start())
+			a.Close()
+			h := newHost(t, fileConn(t, b))
+			cfg := wire.Configure{Rungs: []wire.Rung{{Height: 120, BitrateKbps: 150, Codec: media.CodecAV1}}}
+			require.NoError(t, h.send(append(append([]wire.Message{cfg}, frameMsgs(gop)...), wire.Stop{})...))
+			require.NoError(t, cmd.Wait(), "stderr: %s", stderr.String())
+			<-h.done
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			assert.NotEmpty(t, collect(h.msgs).frames[0])
+			assert.Equal(t, tc.info, strings.Contains(stderr.String(), "Svt[info]"), "stderr: %s", stderr.String())
+		})
+	}
 }

@@ -99,7 +99,7 @@ func runBus(t *testing.T, e *endings) *events.Bus {
 // gatedServer serves h as stream "s" through svc.
 func gatedServer(t *testing.T, h *hub.Hub, svc *sessions.Service) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(HandlerWith(lookupOne(h), 0, svc))
+	srv := httptest.NewServer(HandlerWith(lookupOne(h), 0, svc, nil))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -328,7 +328,7 @@ func TestHTTPTSKick(t *testing.T) {
 
 func TestHTTPTSNoHub(t *testing.T) {
 	g := newGate(t, nil, true)
-	srv := httptest.NewServer(HandlerWith(func(string) (*hub.Hub, bool) { return nil, false }, 0, g.svc))
+	srv := httptest.NewServer(HandlerWith(func(string) (*hub.Hub, bool) { return nil, false }, 0, g.svc, nil))
 	defer srv.Close()
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		code, _, _ := do(t, srv.Client(), method, srv.URL+"/live/s/stream.ts")
@@ -346,7 +346,7 @@ func TestHTTPTSStoppedBeforeGate(t *testing.T) {
 		// The stream stops right after the first lookup.
 		return h, name == "s" && looked.Add(1) == 1
 	}
-	srv := httptest.NewServer(HandlerWith(lookup, 0, g.svc))
+	srv := httptest.NewServer(HandlerWith(lookup, 0, g.svc, nil))
 	defer srv.Close()
 	code, _, _ := do(t, srv.Client(), http.MethodGet, srv.URL+"/live/s/stream.ts")
 	assert.Equal(t, http.StatusNotFound, code)
@@ -463,9 +463,9 @@ func TestHTTPTSNilService(t *testing.T) {
 	}
 	for name, hd := range map[string]http.Handler{
 		"Handler":           Handler(lookupOne(h), 0),
-		"HandlerWith nil":   HandlerWith(lookupOne(h), 0, nil),
-		"HandlerWith open":  HandlerWith(lookupOne(h), 0, g.svc),
-		"HandlerWith token": HandlerWith(lookupOne(h), 0, g.svc),
+		"HandlerWith nil":   HandlerWith(lookupOne(h), 0, nil, nil),
+		"HandlerWith open":  HandlerWith(lookupOne(h), 0, g.svc, nil),
+		"HandlerWith token": HandlerWith(lookupOne(h), 0, g.svc, nil),
 	} {
 		target := "/live/s/stream.ts"
 		if strings.HasSuffix(name, "token") {

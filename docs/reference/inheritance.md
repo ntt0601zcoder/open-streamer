@@ -33,23 +33,27 @@ To turn off a unit that the template gives, the stream writes the unit's off val
 | `transcode.renditions` | the key is there, `[]` included | `transcode: {renditions: []}` | No ladder: no transcoder runs, and the source is served as it comes. |
 | `transcode.audio` | the key is there | `transcode: {audio: {copy: true}}` | The source's audio, copied. |
 | `transcode.watermark` | the key is there | `transcode: {watermark: {}}` | No watermark. |
+| `transcode.video` | the key is there | `transcode: {video: {}}` | No deinterlacing, and keyframes where the source has them. |
 | `thumbnail` | the key is there | `thumbnail: {}` | No thumbnail: one is made only with `interval_sec` above 0. |
 | `dvr` | the key is there | `dvr: {}` or `dvr: {retention_hours: 0}` | No recording. |
 | `outputs` | the key is there | `outputs: {}` | Every output off, no push and no protection. |
+| `playback_policy` | the key is there, `""` included | `playback_policy: ""` | No playback policy: the viewers are judged by `outputs` alone. |
 
 An empty `inputs` or `layout` list is the same as no list: the stream takes the template's.
 `inputs` has no off value, because a stream runs with at least one input.
+`playback_policy` must name a policy that the config keeps, both in a template and in a stream that writes it.
 
 ### The `transcode` block
 
-The `transcode` block is three units, never one: `renditions`, `audio` and `watermark`.
-A stream that writes one of them keeps the template's other two.
-So a stream that writes `transcode: {audio: {copy: true}}` under a template with renditions keeps the template's renditions and watermark.
+The `transcode` block is four units, never one: `renditions`, `audio`, `watermark` and `video`.
+A stream that writes one of them keeps the template's other three.
+So a stream that writes `transcode: {audio: {copy: true}}` under a template with renditions keeps the template's renditions, watermark and video settings.
 
-`renditions: []` and `watermark: {}` are accepted only as off values, since the rules below judge the stream as it runs:
+`renditions: []`, `watermark: {}` and `video: {}` are accepted only as off values, since the rules below judge the stream as it runs:
 
 - With no ladder, an audio that is encoded is refused: `transcode.audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video`.
 - With no ladder, a watermark that draws is refused: `transcode.watermark: needs transcode.renditions`.
+- With no ladder, a `video` block that is not off is refused: `transcode.video: needs transcode.renditions`.
 
 A stream with renditions and no `audio` encodes AAC with the defaults.
 So under a template whose `transcode.audio` encodes, `transcode: {renditions: []}` alone is refused, because the stream still takes that audio.
@@ -71,7 +75,9 @@ A rule that spans units is checked on each stream with its template filled in, n
 | Rule | The refusal |
 |---|---|
 | A stream has 1 to 8 inputs. | `inputs: 0 inputs, want 1 to 8` for a stream that writes no inputs under a template that has none. |
-| An audio that is encoded, or a watermark that draws, needs renditions. | The two refusals of [the `transcode` block](#the-transcode-block). |
+| An audio that is encoded, a watermark that draws, or a `video` block that is not off needs renditions. | The three refusals of [the `transcode` block](#the-transcode-block). |
+| `transcode.video.keyframe_interval_sec` takes no copy rendition. | `transcode.video.keyframe_interval_sec: a copy rendition keeps the source's keyframes; remove the copy rendition or the interval` |
+| An output that is on carries the codec of every rendition, as [Outputs](outputs.md) lists. | `transcode.renditions[0].codec: av1 cannot go out on outputs.srt, which is MPEG-TS; turn outputs.srt off, or encode h264 or h265` |
 | `audio_language` needs a layout with audio, when the layout is set. | `audio_language: the layout has no audio` |
 | `outputs.play_auth` needs `sessions.token_secret`. | `outputs.play_auth: needs sessions.token_secret` |
 | A `publish://` input of a stream of the config needs `sessions.token_secret`. | `inputs[0].url: publish:// needs sessions.token_secret` |

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
 )
 
@@ -736,3 +737,96 @@ func TestMuxDiscontinuityNextPacket(t *testing.T) {
 
 // isTrackPID reports whether pid is one of the two fixture tracks' PIDs.
 func isTrackPID(pid uint16) bool { return pid == firstPID || pid == firstPID+1 }
+
+// av1Config returns the track config of av1_320.obu's sequence header.
+func av1Config(t *testing.T) *media.TrackConfig {
+	t.Helper()
+	obus, err := av1.Split(fixture(t, "av1_320.obu"))
+	require.NoError(t, err)
+	require.Equal(t, av1.OBUSequenceHeader, obus[1].Type)
+	cfg, err := media.NewAV1Config(obus[1].Data)
+	require.NoError(t, err)
+	return cfg
+}
+
+func TestCarries(t *testing.T) {
+	for c, want := range map[media.Codec]bool{
+		media.CodecH264: true,
+		media.CodecH265: true,
+		media.CodecAAC:  true,
+		media.CodecAV1:  false,
+		0:               false,
+		99:              false,
+	} {
+		assert.Equal(t, want, Carries(c), "%s", c)
+	}
+}
+
+func TestMuxerLeavesOutAV1(t *testing.T) {
+	c := loadClip(t, "h264_aac.ts", 0)
+	audio := byTrack(c.frames, 1)
+	av1Cfg := av1Config(t)
+	av1Frame := func(pts int64, key bool) media.Frame {
+		return media.Frame{Track: 0, Config: av1Cfg, PTS: pts, DTS: pts, Key: key, Data: [][]byte{{0x32, 0x01, 0x00}}}
+	}
+
+	var buf bytes.Buffer
+	m, err := NewMuxer(&buf, []*media.TrackConfig{av1Cfg, c.tracks[1]})
+	require.NoError(t, err)
+	require.NoError(t, m.WriteTables())
+	m.MarkDiscontinuity()
+	before := buf.Len()
+	require.NoError(t, m.WriteFrame(av1Frame(0, true)))
+	require.NoError(t, m.WriteFrame(av1Frame(3600, false)))
+	assert.Equal(t, before, buf.Len(), "a left-out track writes nothing")
+	assert.Equal(t, uint64(2), m.LeftOut())
+
+	for i, f := range audio {
+		require.NoError(t, m.WriteFrame(f))
+		require.NoError(t, m.WriteFrame(av1Frame(f.DTS, i%25 == 0)))
+	}
+	assert.Equal(t, uint64(2+len(audio)), m.LeftOut())
+
+	dmx := mpegts.NewDemux(bytes.NewReader(buf.Bytes()))
+	ev, err := dmx.Next()
+	require.NoError(t, err)
+	require.NotNil(t, ev.PMT)
+	require.Len(t, ev.PMT.Streams, 1, "only the AAC stream")
+	assert.Equal(t, uint16(firstPID+1), ev.PMT.Streams[0].PID)
+	assert.Equal(t, uint8(typeAAC), ev.PMT.Streams[0].Type)
+	assert.Equal(t, uint16(firstPID+1), ev.PMT.PCRPID)
+	for _, p := range readPackets(t, buf.Bytes()) {
+		assert.NotEqual(t, uint16(firstPID), p.PID, "no packet on the AV1 track's PID")
+	}
+	d, out := demuxAll(t, buf.Bytes())
+	assert.Zero(t, d.Stats().DecodeErrors)
+	assert.Len(t, byTrack(out, 0), len(audio), "the audio, now the only track")
+
+	// A track set that swaps the video in keeps the AAC PID and carries it.
+	require.NoError(t, m.SetTracks([]*media.TrackConfig{c.tracks[0], c.tracks[1]}))
+	require.NoError(t, m.WriteFrame(byTrack(c.frames, 0)[0]))
+	assert.Equal(t, uint64(2+len(audio)), m.LeftOut())
+	// And back: AV1 is left out again, the counter goes on.
+	require.NoError(t, m.SetTracks([]*media.TrackConfig{av1Cfg, c.tracks[1]}))
+	require.NoError(t, m.WriteFrame(av1Frame(0, true)))
+	assert.Equal(t, uint64(3+len(audio)), m.LeftOut())
+}
+
+func TestMuxerOnlyAV1Fails(t *testing.T) {
+	av1Cfg := av1Config(t)
+	_, err := NewMuxer(io.Discard, []*media.TrackConfig{av1Cfg})
+	require.Error(t, err)
+	assert.EqualError(t, err, "ts: mux: no tracks")
+
+	// SetTracks to AV1 alone fails and changes nothing.
+	c := loadClip(t, "h264_aac.ts", 0)
+	m, err := NewMuxer(io.Discard, c.tracks)
+	require.NoError(t, err)
+	assert.EqualError(t, m.SetTracks([]*media.TrackConfig{av1Cfg}), "ts: mux: no tracks")
+	require.NoError(t, m.WriteFrame(c.frames[0]))
+	assert.Zero(t, m.LeftOut())
+
+	// An unknown codec is left out like AV1.
+	_, err = NewMuxer(io.Discard, []*media.TrackConfig{{Codec: 99}})
+	assert.EqualError(t, err, "ts: mux: no tracks")
+}

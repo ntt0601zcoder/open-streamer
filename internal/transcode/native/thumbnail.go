@@ -81,13 +81,15 @@ var encodeJPEG = picture.EncodeJPEG
 // Stats.ThumbnailsFailed and logged once per pipeline.
 //
 // With rungs it keeps the schedule and shoots the decoded pictures it finds
-// due. Key-only (sched nil) it decodes every key frame it is given alone
-// and shoots it: the host's schedule is the only one. A key fails only
-// when it gives no picture; one the decoder conceals is shot as concealed.
+// due. Key-only (sched nil) it decodes every key frame it is given alone,
+// deinterlaces it when asked, and shoots it: the host's schedule is the only
+// one. A key fails only when it gives no picture; one the decoder conceals is
+// shot as concealed.
 type thumbnailer struct {
 	t      picture.Thumbnail // resolved
 	stats  *Stats
 	sched  *picture.Schedule // nil key-only
+	deint  *deinterlacer     // key-only, nil for none; with rungs the videoPath's comes first
 	warned bool
 
 	// sws scales to the shot in full range. It is built through cgo
@@ -154,11 +156,19 @@ func (th *thumbnailer) fromKey(f media.Frame) (Output, bool) {
 		return Output{}, false
 	}
 	defer fr.Free()
-	pts := fr.Pts()
-	if pts == astiav.NoPtsValue {
-		pts = f.PTS
+	if fr.Pts() == astiav.NoPtsValue {
+		fr.SetPts(f.PTS)
 	}
-	return th.shoot(fr, pts, f.Epoch)
+	if th.deint == nil {
+		return th.shoot(fr, fr.Pts(), f.Epoch)
+	}
+	pic, err := th.deint.alone(fr)
+	if err != nil {
+		th.fail(err)
+		return Output{}, false
+	}
+	defer pic.Free()
+	return th.shoot(pic, pic.Pts(), f.Epoch)
 }
 
 // fail counts a failed shot and logs the first of the pipeline.
@@ -265,7 +275,7 @@ func decodeKey(f media.Frame) (*astiav.Frame, error) {
 	}
 	pkt := newInPacket()
 	defer pkt.free()
-	if err := pkt.fill(annexB(f), f.PTS, f.DTS); err != nil {
+	if err := pkt.fill(decoderInput(f), f.PTS, f.DTS); err != nil {
 		return nil, fmt.Errorf("thumbnail: %w", err)
 	}
 	if err := pkt.send(cc); err != nil {

@@ -514,6 +514,11 @@ func TestRecordNoQueryKept(t *testing.T) {
 
 func TestRecordCloseNoBye(t *testing.T) {
 	h := newRecHandler()
+	h.record = func(ctx context.Context, s *rtsp.ServerSession) {
+		if s.Path() != "cams/cam2" { // cam2's Record returns at once
+			<-ctx.Done()
+		}
+	}
 	srv, addr := startServer(t, h, rtsp.ServerConfig{})
 	quiet := func(r *raw) {
 		t.Helper()
@@ -533,14 +538,12 @@ func TestRecordCloseNoBye(t *testing.T) {
 	require.ErrorIs(t, err, rtsp.ErrSessionClosed)
 
 	// Record returning.
-	h.record = func(context.Context, *rtsp.ServerSession) {}
 	r = dialRaw(t, addr)
 	s = startRecording(t, r, h, "rtsp://"+addr+"/cams/cam2")
 	quiet(r)
 	require.True(t, ended(s, time.Second))
 
 	// Server.Close.
-	h.record = nil
 	r = dialRaw(t, addr)
 	s = startRecording(t, r, h, "rtsp://"+addr+"/cams/cam3")
 	require.NoError(t, srv.Close())

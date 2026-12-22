@@ -10,6 +10,8 @@ func TestCodecKind(t *testing.T) {
 	assert.Equal(t, KindVideo, CodecH264.Kind())
 	assert.Equal(t, KindVideo, CodecH265.Kind())
 	assert.Equal(t, KindAudio, CodecAAC.Kind())
+	assert.Equal(t, KindVideo, CodecAV1.Kind())
+	assert.Equal(t, "av1", CodecAV1.String())
 	assert.Equal(t, "h264", CodecH264.String())
 	assert.Equal(t, "h265", CodecH265.String())
 	assert.Equal(t, "aac", CodecAAC.String())

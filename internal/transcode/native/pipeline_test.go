@@ -19,6 +19,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/clock"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
@@ -607,11 +608,17 @@ func TestPipelineFrameRateAtCRA(t *testing.T) {
 	assert.Equal(t, [2]int{25, 1}, [2]int{fps.Num(), fps.Den()})
 }
 
+// tallAV1 is a rung height SVT-AV1 refuses when it opens: its pictures are
+// at most 8704 high. resolveRung bounds no height.
+const tallAV1 = 8706
+
 // TestPipelineRungOpenFailure: a rung that fails to open fails the whole
 // pipeline, permanently, with no rung left open.
 func TestPipelineRungOpenFailure(t *testing.T) {
 	src := source(t, "h264_aac.ts")
-	p := newPipeline(t, []Rung{{Height: 120, BitrateKbps: 150}, {Height: 120, BitrateKbps: 150, Preset: "no-such-preset"}}, &Audio{})
+	// SVT-AV1 refuses a picture higher than 8704 when it opens, after rung
+	// 0 opened. (The API's heights stop at 4320.)
+	p := newPipeline(t, []Rung{{Height: 120, BitrateKbps: 150}, {Height: tallAV1, BitrateKbps: 150, Codec: media.CodecAV1}}, &Audio{})
 	var (
 		first error
 		n     int
@@ -776,4 +783,158 @@ func TestPipelineVideoCorrupt(t *testing.T) {
 	assert.Equal(t, srcVideo[len(srcVideo)-1].PTS, slices.MaxFunc(v, func(a, b media.Frame) int { return int(a.PTS - b.PTS) }).PTS)
 	requireConforms(t, rendition(outs, 0))
 	t.Logf("%d broken, stats %+v, %d of %d frames out", broken, p.Stats(), len(v), len(srcVideo))
+}
+
+// TestResolveRungV4: resolveRung checks a rung against internal/codecs and
+// fills its defaults per codec. A height or a width is required
+// (TestResolveRungWidthOnly); BFrames 0 is 2 where the codec and profile
+// take B-frames and none where they do not, which refuse any; the encoder,
+// preset, profile and level must be the codec's.
+func TestResolveRungV4(t *testing.T) {
+	type want struct {
+		codec           media.Codec
+		enc, preset     string
+		profile, level  string
+		bframes, maxKbp int
+	}
+	for _, tc := range []struct {
+		name string
+		in   Rung
+		want want
+		err  string
+	}{
+		{"no size", Rung{}, want{}, "no height and no width"},
+		{"h264 defaults", Rung{}, want{media.CodecH264, EncoderX264, "veryfast", "", "", 2, 600}, ""},
+		{"h264 written", Rung{Codec: media.CodecH264}, want{media.CodecH264, EncoderX264, "veryfast", "", "", 2, 600}, ""},
+		{"h264 high", Rung{Profile: "high"}, want{media.CodecH264, EncoderX264, "veryfast", "high", "", 2, 600}, ""},
+		{"h264 main level", Rung{Profile: "main", Level: "4.1"}, want{media.CodecH264, EncoderX264, "veryfast", "main", "4.1", 2, 600}, ""},
+		{"h264 baseline", Rung{Profile: "baseline"}, want{media.CodecH264, EncoderX264, "veryfast", "baseline", "", 0, 600}, ""},
+		{"h264 baseline -1", Rung{Profile: "baseline", BFrames: -1}, want{media.CodecH264, EncoderX264, "veryfast", "baseline", "", 0, 600}, ""},
+		{"h264 baseline b-frames", Rung{Profile: "baseline", BFrames: 1}, want{}, "b-frames 1: h264 baseline takes no B-frames"},
+		{"h264 profile", Rung{Profile: "main10"}, want{}, `profile "main10" is not one of high, main, baseline for h264`},
+		{"h264 level", Rung{Level: "6.1"}, want{}, `level "6.1" is not one of 3.0, 3.1, 3.2, 4.0, 4.1, 4.2, 5.0, 5.1, 5.2 for h264`},
+		{"h264 x265", Rung{Encoder: "x265"}, want{}, `encoder "x265" is not one of x264, nvenc for h264`},
+		{"x264 turbo", Rung{Preset: "turbo"}, want{}, `x264 preset "turbo" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow`},
+		{"h264 nvenc profile", Rung{Encoder: "nvenc", Profile: "main", Level: "3.1"}, want{media.CodecH264, EncoderNVENC, "p4", "main", "3.1", 2, 600}, ""},
+		{"nvenc p8", Rung{Encoder: "nvenc", Preset: "p8"}, want{}, `nvenc preset "p8" is not p1 to p7`},
+		{"h265 defaults", Rung{Codec: media.CodecH265}, want{media.CodecH265, EncoderX265, "veryfast", "", "", 2, 600}, ""},
+		{"h265 named", Rung{Codec: media.CodecH265, Encoder: "x265", Preset: "slow", Profile: "main10", Level: "5.1", BFrames: 3}, want{media.CodecH265, EncoderX265, "slow", "main10", "5.1", 3, 600}, ""},
+		{"h265 -1", Rung{Codec: media.CodecH265, BFrames: -1}, want{media.CodecH265, EncoderX265, "veryfast", "", "", 0, 600}, ""},
+		{"h265 high", Rung{Codec: media.CodecH265, Profile: "high"}, want{}, `profile "high" is not one of main, main10 for h265`},
+		{"h265 level 3.2", Rung{Codec: media.CodecH265, Level: "3.2"}, want{}, `level "3.2" is not one of 3.0, 3.1, 4.0, 4.1, 5.0, 5.1, 5.2, 6.0, 6.1, 6.2 for h265`},
+		{"h265 x264", Rung{Codec: media.CodecH265, Encoder: "x264"}, want{}, `encoder "x264" is not one of x265, nvenc for h265`},
+		{"h265 nvenc", Rung{Codec: media.CodecH265, Encoder: "nvenc"}, want{media.CodecH265, EncoderNVENC, "p4", "", "", 2, 600}, ""},
+		{"h265 nvenc named", Rung{Codec: media.CodecH265, Encoder: "nvenc", Preset: "p7", Profile: "main10", Level: "5.1", BFrames: 3}, want{media.CodecH265, EncoderNVENC, "p7", "main10", "5.1", 3, 600}, ""},
+		{"h265 nvenc x265 preset", Rung{Codec: media.CodecH265, Encoder: "nvenc", Preset: "slow"}, want{}, `nvenc preset "slow" is not p1 to p7`},
+		{"av1 defaults", Rung{Codec: media.CodecAV1}, want{media.CodecAV1, EncoderSVTAV1, "10", "", "", 0, 600}, ""},
+		{"av1 -1", Rung{Codec: media.CodecAV1, BFrames: -1}, want{media.CodecAV1, EncoderSVTAV1, "10", "", "", 0, 600}, ""},
+		{"av1 preset 5", Rung{Codec: media.CodecAV1, Encoder: "svtav1", Preset: "5", Profile: "main"}, want{media.CodecAV1, EncoderSVTAV1, "5", "main", "", 0, 600}, ""},
+		{"av1 preset 14", Rung{Codec: media.CodecAV1, Preset: "14"}, want{}, `svtav1 preset "14" is not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13`},
+		{"av1 b-frames", Rung{Codec: media.CodecAV1, BFrames: 1}, want{}, "b-frames 1: av1 main takes no B-frames"},
+		{"av1 level", Rung{Codec: media.CodecAV1, Level: "4.0"}, want{}, "av1 takes no level"},
+		{"av1 nvenc", Rung{Codec: media.CodecAV1, Encoder: "nvenc"}, want{media.CodecAV1, EncoderNVENC, "p4", "", "", 0, 600}, ""},
+		{"av1 nvenc b-frames", Rung{Codec: media.CodecAV1, Encoder: "nvenc", BFrames: 1}, want{}, "b-frames 1: av1 main takes no B-frames"},
+		{"aac", Rung{Codec: media.CodecAAC}, want{}, "codec aac is not h264, h265 or av1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.in
+			if tc.name != "no size" {
+				in.Height = 240
+			}
+			in.BitrateKbps = 600
+			r, err := resolveRung(in)
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			w := tc.want
+			assert.Equal(t, Rung{
+				Height: 240, BitrateKbps: 600, MaxBitrateKbps: w.maxKbp, BFrames: w.bframes,
+				Preset: w.preset, Encoder: w.enc, Codec: w.codec, Profile: w.profile, Level: w.level,
+			}, r)
+		})
+	}
+}
+
+// TestResolveRungMaxBitrate: an AV1 rung above codecs.MaxBitrateKbps is
+// refused, as SVT-AV1 would refuse it at every open; at the maximum, and
+// for the other codecs above it, it is accepted.
+func TestResolveRungMaxBitrate(t *testing.T) {
+	_, err := resolveRung(Rung{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100001})
+	require.EqualError(t, err, "bitrate 100001 kbps is above 100000, the av1 maximum")
+	for _, r := range []Rung{
+		{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100000},
+		{Codec: media.CodecH264, Height: 240, BitrateKbps: 200000},
+		{Codec: media.CodecH265, Height: 240, BitrateKbps: 200000},
+	} {
+		_, err := resolveRung(r)
+		require.NoError(t, err, "%s", r.Codec)
+	}
+}
+
+// TestResolveRungWidthOnly: a rung needs a height or a width, each even; a
+// resize mode needs both, and both without a mode are padded.
+func TestResolveRungWidthOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		w, h   int
+		resize picture.Resize
+		want   picture.Resize
+		err    string
+	}{
+		{"width only", 640, 0, picture.ResizeAspect, picture.ResizeAspect, ""},
+		{"height only", 0, 360, picture.ResizeAspect, picture.ResizeAspect, ""},
+		{"both", 640, 360, picture.ResizeAspect, picture.ResizePad, ""},
+		{"both, crop", 640, 360, picture.ResizeCrop, picture.ResizeCrop, ""},
+		{"none", 0, 0, picture.ResizeAspect, 0, "no height and no width"},
+		{"odd width", 641, 0, picture.ResizeAspect, 0, "width 641 is not a positive even number"},
+		{"odd width with a height", 641, 360, picture.ResizePad, 0, "width 641 is not a positive even number"},
+		{"negative width", -2, 360, picture.ResizeAspect, 0, "width -2 is not a positive even number"},
+		{"odd height", 640, 361, picture.ResizePad, 0, "height 361 is not a positive even number"},
+		{"negative height", 640, -2, picture.ResizeAspect, 0, "height -2 is not a positive even number"},
+		{"pad without a width", 0, 360, picture.ResizePad, 0, "a resize mode needs a width and a height"},
+		{"fit without a height", 640, 0, picture.ResizeFit, 0, "a resize mode needs a width and a height"},
+		{"unknown mode", 640, 360, picture.ResizeFit + 1, 0, "unknown resize mode 5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := resolveRung(Rung{Width: tc.w, Height: tc.h, Resize: tc.resize, BitrateKbps: 600})
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, [2]int{tc.w, tc.h}, [2]int{r.Width, r.Height})
+			assert.Equal(t, tc.want, r.Resize)
+		})
+	}
+}
+
+// TestResolveRungFramerate: a framerate has both parts and is 1 to 120 fps,
+// or neither.
+func TestResolveRungFramerate(t *testing.T) {
+	for _, tc := range []struct {
+		num, den int
+		err      string
+	}{
+		{0, 0, ""},
+		{25, 1, ""},
+		{30000, 1001, ""},
+		{1, 1, ""},
+		{120, 1, ""},
+		{25, 0, "framerate 25/0 needs both a numerator and a denominator"},
+		{0, 1001, "framerate 0/1001 needs both a numerator and a denominator"},
+		{-25, 1, "framerate -25/1 is not 1 to 120 fps"},
+		{-25, -1, "framerate -25/-1 is not 1 to 120 fps"},
+		{1, 2, "framerate 1/2 is not 1 to 120 fps"},
+		{121, 1, "framerate 121/1 is not 1 to 120 fps"},
+	} {
+		r, err := resolveRung(Rung{Height: 240, BitrateKbps: 600, FPSNum: tc.num, FPSDen: tc.den})
+		if tc.err != "" {
+			require.EqualError(t, err, tc.err)
+			continue
+		}
+		require.NoError(t, err, "%d/%d", tc.num, tc.den)
+		assert.Equal(t, [2]int{tc.num, tc.den}, [2]int{r.FPSNum, r.FPSDen})
+	}
 }

@@ -1,0 +1,8 @@
+source https://github.com/Multicorewareinc/x265.git
+commit 5143a2a00ad0cc600831654a248b96ec7307eb4a
+licence GPL-2.0-or-later
+file COPYING COPYING
+component source/common/x86/x86inc.asm https://code.videolan.org/videolan/x264.git ISC
+component source/compat/getopt https://www.gnu.org/software/libc LGPL-2.1-or-later
+component source/dynamicHDR10 https://github.com/Multicorewareinc/x265.git GPL-2.0-or-later
+component source/dynamicHDR10/json11 https://github.com/dropbox/json11 MIT

@@ -61,12 +61,13 @@ func (ts templateSet) ref(name string) string {
 
 // checkTemplates checks the template entries (at most spec.MaxTemplates;
 // the caller counts the rest) of a document whose server and sessions
-// sections are srv and ses, in the order of R-TP5, and returns what it
+// sections are srv and ses and whose kept policies are ps (a template's
+// playback_policy names one), in the order of R-TP5, and returns what it
 // keeps and one error per failure, naming the entry ("templates[1]
 // (cams): …", or "templates[1] (cams).prefixes[0]: …" for a field). An
 // entry with any failure is left out. bad holds each entry's node-tree
 // violations, already reported.
-func checkTemplates(entries []*yaml.Node, bad [][]string, srv Server, ses Sessions, opt Options) (templateSet, []error) {
+func checkTemplates(entries []*yaml.Node, bad [][]string, srv Server, ses Sessions, ps policySet, opt Options) (templateSet, []error) {
 	ts := templateSet{byName: make(map[string]spec.Template, len(entries)), written: make(map[string]bool, len(entries))}
 	var errs []error
 	// The kept templates' indexes, for the overlap checks' text.
@@ -102,6 +103,9 @@ func checkTemplates(entries []*yaml.Node, bad [][]string, srv Server, ses Sessio
 			continue
 		}
 		var mine []error
+		if msg := ps.ref(policyOf(t)); msg != "" {
+			mine = append(mine, fmt.Errorf("%s.%s", ref, msg))
+		}
 		if len(t.Prefixes) == 0 {
 			if t.PublishAuth {
 				mine = append(mine, fmt.Errorf("%s.publish_auth: needs prefixes", ref))
@@ -157,6 +161,14 @@ func checkTemplates(entries []*yaml.Node, bad [][]string, srv Server, ses Sessio
 		ts.byName[t.Name] = t
 	}
 	return ts, errs
+}
+
+// policyOf is the code of t's playback_policy; "" when none.
+func policyOf(t spec.Template) string {
+	if t.PlaybackPolicy == nil {
+		return ""
+	}
+	return *t.PlaybackPolicy
 }
 
 // capError is R-TP5's refusal of an open template without a cap.
@@ -242,9 +254,6 @@ func sectionRef(section string, i int, e *yaml.Node) string {
 	case spec.ValidName(name):
 		return ref + " (" + name + ")"
 	default:
-		if len(name) > 64 {
-			name = name[:64] + "…"
-		}
-		return ref + " (" + strconv.Quote(name) + ")"
+		return ref + " (" + spec.Quote(name) + ")"
 	}
 }

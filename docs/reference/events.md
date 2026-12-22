@@ -26,7 +26,7 @@ One event, laid out here over several lines:
   "type": "input.switched",
   "time": "2026-12-08T10:00:00.123456789Z",
   "stream": "cam1",
-  "data": {"from": 0, "to": 1, "url": "rtsp://camera.example.net/main"}
+  "data": {"from": 0, "to": 1, "url": "rtsp://camera.example.net/main", "reason": "failover"}
 }
 ```
 
@@ -70,7 +70,7 @@ The `session.*` events are opt-in: a target receives them only when its `events`
 | `stream.stopped` | Yes | | The stream stopped running: it was deleted or disabled, or the server is stopping. It comes only after a `stream.started`. |
 | `stream.failed` | Yes | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built. The server builds it again after `retry_in_ms`. |
 | `input.active` | Yes | `input`, `url` | An input became the active one, other than by a switch. |
-| `input.switched` | Yes | `from`, `to`, `url` | The stream switched to another input: exactly when the status counts a switch. |
+| `input.switched` | Yes | `from`, `to`, `url`, `reason` | The stream switched to another input: exactly when the status counts a switch. |
 | `input.failed` | Yes | `input`, `url`, `error`, `active` | An input failed, for any reason but reaching its end. |
 | `transcoder.started` | Yes | `child`, `pid`, `spawns` | A transcoder or thumbnailer process started. |
 | `transcoder.exited` | Yes | `child`, `pid`, `error` | A transcoder or thumbnailer process exited with an error. |
@@ -78,6 +78,7 @@ The `session.*` events are opt-in: a target receives them only when its `events`
 | `push.failed` | Yes | `push`, `target`, `error` | An RTMP push failed. The server tries it again after a backoff. |
 | `session.started` | Yes | `id`, `direction`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play or publish session began. Opt-in. |
 | `session.ended` | Yes | `id`, `direction`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at`, `reason`, `bytes`, `duration_ms` | A play or publish session ended. Opt-in. |
+| `session.refused` | Yes | `served`, `output`, `remote`, `timeshift`, `reason`, `policy` | A play request was refused. Opt-in. |
 | `recording.started` | Yes | | The recording of the stream began a session: the stream started recording, or a new build of it did. |
 | `recording.stopped` | Yes | `reason` | The recording of the stream ended a session. |
 | `recording.dropped` | Yes | `reason` | The recording dropped a segment. It is published once for each run of drops, at the first one. |
@@ -137,6 +138,7 @@ The order of the stream events:
 | `input.switched` | `from` | integer | The index of the input that was active. It is `-1` when an edit removed that input. |
 | `input.switched` | `to` | integer | The index of the input that is active now. |
 | `input.switched` | `url` | string | The URL of the input that is active now. |
+| `input.switched` | `reason` | string | Why the stream switched: `failover` (the active input failed and another took over), `failback` (an input above the active one read long enough and took over), `manual` (an editor activated the input: [`POST /api/v1/streams/{name}/inputs/{index}/activate`](api.md#post-api-v1-streams-name-inputs-index-activate)), or `edit` (an edit removed the active input). |
 | `input.failed` | `input` | integer | The index of the input that failed. |
 | `input.failed` | `url` | string | The URL of that input. |
 | `input.failed` | `error` | string | Why the input failed. |
@@ -167,7 +169,7 @@ The ID of a push changes when the server restarts.
 
 ### Session events
 
-`session.started` and `session.ended` are opt-in.
+`session.started`, `session.ended` and `session.refused` are opt-in.
 A target receives them only when its `events` filter names one of them, or `session.*`.
 The filter `*`, and a target without an `events` filter, leave them out, because any viewer can cause them.
 `["*", "session.*"]` is every event.
@@ -186,8 +188,8 @@ The filter `*`, and a target without an `events` filter, leave them out, because
 | `srtp` | boolean | `true` for a session that plays over RTSP with its media under SRTP. Left out otherwise. |
 | `inferred` | boolean | `true` for an HLS or DASH session, which the server infers from a viewer's requests. Left out otherwise. |
 | `timeshift` | boolean | `true` for a session that plays a recording, on a `/dvr/` path. Left out otherwise. |
-| `authorized` | boolean | Whether the session came with a token that verified. |
-| `token_id` | string | The ID of that token, never the token. Left out without one. |
+| `authorized` | boolean | Whether the session came with a token that verified: a server play token, or a token of the stream's playback policy. |
+| `token_id` | string | The ID of a server token, never the token. Left out without one, and for a policy token, which has no ID. |
 | `token_expires_at` | string | When that token expires, as RFC 3339. Left out without one. |
 | `started_at` | string | When the session began, as RFC 3339. |
 | `reason` | string | `session.ended` only: why the session ended. |
@@ -223,7 +225,7 @@ One `session.started`, as a target receives it:
 
 The `reason` of a `session.ended` is one of these:
 
-- `kicked`, `token_expired`, `auth` or `idle`, when the server ended the session.
+- `kicked`, `token_expired`, `auth`, `policy` or `idle`, when the server ended the session. `policy` is a connection session (HTTP-TS, RTMP, RTSP or SRT) that the stream's playback policy no longer admits after a change: its IP or country rules, or `require_token` turned on for a session without a token. `auth` also ends a session on a policy token when the policy's `token_secret` changes.
 - `shutdown`, for a session that was still open when the server stopped.
 - The output's own reason, such as `left`, `teardown` or `hub_closed`, and `closed` when the output gave none.
 
@@ -231,6 +233,22 @@ The server limits the events of HLS, DASH and HTTP-TS sessions together to 50 se
 A session over the limit gets neither event, though the API lists it and the metrics count it as any other session.
 The metric `openstreamer_sessions_events_suppressed_total` counts those sessions.
 Sessions of RTMP, RTSP and SRT, and publish sessions, are not limited.
+
+`session.refused` is published for each play request that the server refuses, on any output.
+It has a rate limit of its own, with the same rate and burst, so a flood of refusals never leaves out a `session.started` or `session.ended`.
+The metric `openstreamer_sessions_refused_events_suppressed_total` counts the refusals that it left out.
+Nothing about a refusal is logged.
+
+| Event | Field | Type | Value |
+|---|---|---|---|
+| `session.refused` | `served` | string | The name that was asked for. The envelope's `stream` is the stream's. |
+| `session.refused` | `output` | string | `hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`. A refused segment that HLS and DASH both serve counts as `hls`, or as the output that the viewer is held on. |
+| `session.refused` | `remote` | string | The IP address of the client, without a port. |
+| `session.refused` | `timeshift` | boolean | `true` for a request of a recording, on a `/dvr/` path. Left out otherwise. |
+| `session.refused` | `reason` | string | Why: `missing`, `invalid`, `expired` or `held` (the token check and the kick hold), or the playback policy's `ip_denied`, `ip_not_allowed`, `country_denied`, `country_not_allowed`, `user_agent_denied`, `user_agent_not_allowed`, `domain_not_allowed`, `geoip_unavailable` or `unknown_policy`. |
+| `session.refused` | `policy` | string | The stream's playback policy, or `""` when it has none. |
+
+The event holds nothing of the token, the User-Agent or the Referer.
 
 A `session.ended` never comes before the `session.started` of its session.
 A restart forgets every session, and a player that comes back starts a new one.

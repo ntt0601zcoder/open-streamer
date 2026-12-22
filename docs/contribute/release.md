@@ -301,11 +301,41 @@ Go's `linux/arm` is named `linux-armv6`: it is built for ARMv6, and runs on ARMv
 
 | Platform | Also in the archive | Tested in CI |
 |---|---|---|
-| `linux-amd64` | The transcoder that the job `transcoder-amd64` built: `ostranscoder`, the FFmpeg libraries in `lib/`, their licences in `LICENSE-ffmpeg/`, and `LICENSE-dejavu`. It needs glibc 2.39 or later, and `openstreamer` finds it beside itself with no setting. | The whole suite with the race detector, the peers, the transcoder's own tests and the console's smoke test. The release's `openstreamer` runs once with `-version`, and the archive's `ostranscoder` runs from the unpacked archive. |
+| `linux-amd64` | The transcoder that the job `transcoder-amd64` built: `ostranscoder`, the FFmpeg libraries in `lib/`, FFmpeg's licence in `LICENSE-ffmpeg/`, the notices of the libraries built into it in `LICENSE-libraries/`, and `LICENSE-dejavu`. It needs glibc 2.39 or later, and `openstreamer` finds it beside itself with no setting. | The whole suite with the race detector, the peers, the transcoder's own tests and the console's smoke test. The release's `openstreamer` runs once with `-version`, and the archive's `ostranscoder` runs from the unpacked archive. |
 | `linux-arm64` | The same, as `transcoder-arm64` built it. | The transcoder's tests natively, and the end-to-end tests of `transcode-e2e-arm64` with the real transcoder. The rest of the suite is not run on arm64, and the release's `openstreamer` is cross-compiled and not run. |
 | Every other platform | Nothing more. Without the transcoder, a stream with renditions or thumbnails cannot run there, and a passthrough stream can. | Compiled on every pull request, by the job `vet`, and in the release run. Never run. |
 
 The peers of the `linux-amd64` tests are ffmpeg 6.1 and 8, VLC 3, GStreamer 1.24 and MediaMTX.
+
+### Changing the FFmpeg archive
+
+`LICENSE-libraries/` comes from `third_party/ffmpeg-notices/`, which describes one archive for each architecture.
+A new pin in `scripts/ffmpeg-dev.sh` makes those lists out of date, and `scripts/bundle-ostranscoder.sh` fails, in CI too, until the notices are done again:
+
+1. Draft both lists. `derive` prints a list with no licences and an empty `encoders:` line. It runs the recipe of the FFmpeg build and needs the network:
+
+   ```sh
+   bash scripts/ffmpeg-notices.sh derive amd64
+   bash scripts/ffmpeg-notices.sh derive arm64
+   ```
+
+2. Fill in the licence of each library as its source states it at the commit of the list, and the `encoders:` line with what this prints for each architecture:
+
+   ```sh
+   p=$(sh scripts/ffmpeg-dev.sh amd64)
+   LC_ALL=C tr '\0' '\n' < "$p/lib/libavcodec.so.62" | grep -x -E 'libx264|libx265|libsvtav1' | sort -u
+   ```
+
+3. Add a folder of notices for every new library. For every library whose commit changed, read its licence files again and update its folder.
+4. Collect again the notices of the code vendored in those libraries, and of the Rust crates of rav1e and librsvg. Do the same for Rust's standard library, which both hold: its version is that of the toolchain that built the archive, and it can change when neither library does. `third_party/ffmpeg-notices/TOOLS` says how, with which tool, and how to find the toolchain's commit in the libraries.
+5. Check both lists against the recipe:
+
+   ```sh
+   bash scripts/ffmpeg-notices.sh derive --verify amd64 third_party/ffmpeg-notices/linux64.list
+   bash scripts/ffmpeg-notices.sh derive --verify arm64 third_party/ffmpeg-notices/linuxarm64.list
+   ```
+
+6. Run `make ostranscoder`, which checks that no library of the archive lacks its notice, nor any Rust crate or standard library whose path is in it, and that the built transcoder has every encoder of the `encoders:` line. CI does the same for the other architecture.
 
 ## What the workflows do
 
@@ -315,7 +345,7 @@ Its runs go one at a time: a running release is never cancelled, a later run wai
 | Job | What it does |
 |---|---|
 | `plan` | Runs `scripts/release/plan.sh` on the merge commit, and refuses in seconds a release that must not be cut. When the commit already carries the version's tag, it answers `nothing to do`, and `ci` and `build` are skipped. |
-| `ci` | Runs every job of `ci.yml` on the merge commit but `coverage`, which runs the same suite as `test`. |
+| `ci` | Runs every job of `ci.yml` on the merge commit but `coverage`, which passed in the pull request into `main`. |
 | `build` | Runs `scripts/release/build.sh`, which makes the archives, `SHA256SUMS` and the notes, with a read-only token. It builds `openstreamer` for every platform, stamped with the bare version, and packs the two `ostranscoder` bundles that `ci` built and tested in this run, as they are. |
 | `publish` | The one job that may write. It runs `scripts/release/publish.sh`, which checks again what can have changed since `plan`, then creates the tag and the pre-release with one `gh release create`. When `plan` answered `nothing to do`, it only checks that the tag has a public release, and fails when it has none. |
 
@@ -338,7 +368,7 @@ A plain `go build` prints `dev`.
 
 ## The release scripts
 
-`make test-release` runs the tests of the release scripts, `scripts/release/*.test.sh`.
+`make test-release` runs the tests of the release scripts, `scripts/release/*.test.sh`, and of the bundle's checks, of the licence notices and of the encoders, `scripts/ffmpeg-notices.test.sh`.
 `make test` runs them too, in `internal/release`, with the workflows' shape tests.
 
 `lib.sh`, `plan.sh`, `publish.sh`, `fake-gh.sh` and `testlib.sh` under `scripts/release/` are the console repository's, byte for byte.

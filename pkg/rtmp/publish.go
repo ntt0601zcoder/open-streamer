@@ -57,7 +57,7 @@ type PublishConn struct {
 // cfg.TLS as PlayWith does. It dials with cfg.Dial, runs the TLS handshake
 // of rtmps:// and then the RTMP one, each within cfg.HandshakeTimeout, then
 // within cfg.CommandTimeout connect (announcing the Enhanced RTMP FourCCs
-// hvc1 and avc1), Set Chunk Size 4096, releaseStream, FCPublish,
+// hvc1, avc1 and av01), Set Chunk Size 4096, releaseStream, FCPublish,
 // createStream and publish "live", and returns once the server answers
 // NetStream.Publish.Start. An _error reply or an onStatus of level "error",
 // at any step, returns a *StatusError with the server's description (the
@@ -100,8 +100,9 @@ func (p *PublishConn) open(t playTarget) error {
 		{Key: "type", Value: "nonprivate"},
 		{Key: "flashVer", Value: publishFlash},
 		{Key: "tcUrl", Value: t.tcURL},
-		// Enhanced RTMP: the FourCC codecs we may send.
-		{Key: "fourCcList", Value: []any{"hvc1", "avc1"}},
+		// Enhanced RTMP: the FourCC codecs we may send. (The pull client
+		// announces only those it reads: av01 is not an input codec.)
+		{Key: "fourCcList", Value: []any{"hvc1", "avc1", "av01"}},
 	}); err != nil {
 		return fmt.Errorf("rtmp: client: %w", err)
 	}

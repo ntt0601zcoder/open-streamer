@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -1187,6 +1188,33 @@ func TestSRTCodecChangeEnds(t *testing.T) {
 	got := waitCapture(t, ch)
 	require.Error(t, got.err, "the server closed the connection")
 	assert.NotEmpty(t, readBack(t, got.data))
+}
+
+// A connection to a stream whose video MPEG-TS cannot carry gets the audio,
+// and says so once in the log.
+func TestSRTWarnsOfLeftOutTrack(t *testing.T) {
+	var logs bytes.Buffer // read once the server has closed
+	e := start(t, Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	frames := looped(t, "h264_aac.ts", 1)
+	for i := range frames {
+		if frames[i].Kind() == media.KindVideo {
+			frames[i].Config = &media.TrackConfig{Codec: media.CodecAV1}
+		}
+	}
+	gop, rest := splitAtKey(frames, 2)
+	for _, f := range gop {
+		e.h.Write(f)
+	}
+	c := mustDial(t, e.addr)
+	ch := receive(c, nil, nil)
+	<-feed(context.Background(), e.h, rest, 4)
+	e.h.Close()
+	got := readBack(t, waitCapture(t, ch).data)
+	assert.Zero(t, countKind(got, media.KindVideo))
+	assert.Positive(t, countKind(got, media.KindAudio))
+	require.NoError(t, e.srv.Close())
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+	assert.Contains(t, logs.String(), "output=srt stream=s codec=av1")
 }
 
 // ffprobe reads both codec pairs over SRT, with the access-control stream

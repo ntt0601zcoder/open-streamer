@@ -312,6 +312,8 @@ The latency of the SRT listener, in milliseconds, from 1 to 65535.
 The `ostranscoder` executable, which encodes the renditions and takes the thumbnails.
 When the key is absent, the server looks once, at start, for `ostranscoder` next to its own executable.
 A file named here must exist at start, be a regular file and, on Unix, be executable.
+At start the server also asks the executable which encoders it has, and refuses a rendition whose software encoder is missing. [Transcoding](../concepts/transcoding.md#the-process) says when.
+Restart the server after you replace the executable.
 
 - **Type:** string, a file path
 - **Default:** none: `ostranscoder` next to the server's executable
@@ -374,11 +376,12 @@ The config needs at least one `editor`, and a `token` user is not one.
 
 The hash of the user's password, as `openstreamer hash-password` prints it. The file never holds the password itself.
 The hash must have exactly 600000 iterations.
-The API does not mask it: an editor who reads the config reads the hashes.
+A write through the API that sends the mask keeps the stored hash of the user with the same `name`, wherever the user stands in the list. For a new or a renamed user, send a hash: the mask is refused.
 
 - **Type:** string
 - **Default:** none; the key is required
 - **Applies:** `live`: the apply replaces the set of users
+- **Secret:** write-only
 
 ### `users.streams`
 
@@ -435,6 +438,27 @@ The longest lifetime of a token that the API mints, in seconds, from 1 to 86400.
 - **Type:** integer
 - **Default:** `86400`
 - **Applies:** `live`: it limits the next token that the API mints
+
+### `sessions.geoip_db`
+
+The MaxMind DB of country data, a `.mmdb` file such as GeoLite2 Country or GeoIP2 Country, that the country rules of playback policies look a client's address up in.
+It is an absolute, clean path to a regular file of at most 268435456 bytes (256 MiB), and no other path of the config may contain it.
+The server reads the whole file into memory, and checks that it is a MaxMind DB with country codes.
+
+An apply reads the file again when its path, size or modification time changed, so a reload after you replace the file takes the new one.
+An apply that cannot read it is refused with one of these errors, none of which shows the path, and the DB in force stays:
+
+- `sessions.geoip_db: must be an absolute path`, and the same key's `must be a clean absolute path` or `holds a control byte`
+- `sessions.geoip_db: the file cannot be read`
+- `sessions.geoip_db: the file is larger than 268435456 bytes`
+- `sessions.geoip_db: not a MaxMind DB with country data`
+
+At start, a file that cannot be read is one entry of `load_errors`, and the server runs without a DB until a reload reads it.
+Meanwhile every playback policy with a country rule, allow or deny, refuses every play request with the reason `geoip_unavailable`: a deny list never fails open.
+
+- **Type:** string
+- **Default:** none: no country lookups
+- **Applies:** `live`: the next apply reads a changed file
 
 ## `vod`
 
@@ -769,18 +793,62 @@ A stream with a watermark cannot hold one.
 - **Default:** `false`
 - **Applies:** `rebuild`
 
-### `streams.transcode.renditions.height`
+### `streams.transcode.renditions.codec`
 
-The height of the encoded picture, in pixels: an even number from 2 to 4320. The width keeps the source's aspect ratio.
-An encoded rendition needs it.
+The codec of the rendition's video: `h264`, `h265` or `av1`.
+Not every output carries AV1: a stream with an `av1` rendition cannot turn on `httpts`, `srt` or `rtsp`, and the MPEG-TS form of HLS leaves the rendition out. [Outputs](outputs.md) lists what each output carries.
+
+- **Type:** string
+- **Default:** none: `h264`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.width`
+
+The width of the encoded picture, in pixels: an even number up to 7680, and at least 2 for `h264` or 64 for `h265` and `av1`. `0` means that the width follows from the height and keeps the source's aspect ratio.
+An encoded rendition sets `width`, `height` or both. With both, `resize_mode` says how the picture meets them.
+A side that the server computes is rounded to an even number, and raised to the codec's minimum when it falls below it.
 
 - **Type:** integer
-- **Default:** none
+- **Default:** `0`: the width follows from `height`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.height`
+
+The height of the encoded picture, in pixels: an even number up to 4320, and at least 2 for `h264` or 64 for `h265` and `av1`. `0` means that the height follows from the width and keeps the source's aspect ratio.
+
+- **Type:** integer
+- **Default:** `0`: the height follows from `width`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.resize_mode`
+
+How the source's picture meets the size of a rendition that sets both `width` and `height`. The server refuses it on a rendition that sets only one of them.
+
+| Mode | The picture |
+|---|---|
+| `pad` | Keeps its aspect ratio inside the size, in the centre, with black around it. |
+| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. |
+| `stretch` | Is scaled to the size, whatever its aspect ratio. |
+| `fit` | Keeps its aspect ratio inside the size with nothing around it, so that one side may be smaller than asked. |
+
+- **Type:** string
+- **Default:** none: `pad`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.framerate`
+
+The framerate of the rendition, from 1 to 120 frames per second: a whole number such as `25`, a fraction such as `30000/1001`, or one of `"23.976"`, `"29.97"` and `"59.94"`, which mean 24000/1001, 30000/1001 and 60000/1001.
+In the config file, put quotes around a value with a decimal point.
+A rate below the source's drops pictures evenly. A rate above the source's encodes at the source's rate, since no picture is ever repeated.
+An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `-1` as well: with B-frames the rendition can lose its first pictures.
+
+- **Type:** string
+- **Default:** none: the source's framerate
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.bitrate_kbps`
 
-The target bitrate of the rendition's video, in kilobits per second, above 0. An encoded rendition needs it.
+The target bitrate of the rendition's video, in kilobits per second, above 0, and at most 100000 for `av1`. An encoded rendition needs it.
 
 - **Type:** integer
 - **Default:** none
@@ -789,6 +857,7 @@ The target bitrate of the rendition's video, in kilobits per second, above 0. An
 ### `streams.transcode.renditions.max_bitrate_kbps`
 
 The peak bitrate of the rendition's video, in kilobits per second. `0` is the target bitrate.
+An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with low delay, at a constant bitrate, the target, with a buffer of two seconds at the target.
 
 - **Type:** integer
 - **Default:** `0`: the value of `bitrate_kbps`
@@ -796,27 +865,62 @@ The peak bitrate of the rendition's video, in kilobits per second. `0` is the ta
 
 ### `streams.transcode.renditions.b_frames`
 
-The number of consecutive B-frames, at most 3. `0` is the default, and `-1` means none.
+The number of consecutive B-frames, from -1 to 3. `0` is the default, and `-1` means none.
+An H.264 rendition with the `baseline` profile has no B-frames, so it takes only `0` and `-1`. An `av1` rendition takes only `0`.
+An NVIDIA card may encode fewer than an `nvenc` rendition asks for, or none. The rendition then gets the most the card encodes, and counts in `bframes_capped` of the stream's status.
 
 - **Type:** integer
-- **Default:** `0`: 2 B-frames
+- **Default:** `0`: 2 B-frames, or none with `av1` and with the `baseline` profile
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.preset`
 
-The encoder's preset. With `x264` it is a preset of libx264. With `nvenc` it is `p1` to `p7`.
+The encoder's preset, which trades speed for quality:
+
+| Encoder | Presets | Default |
+|---|---|---|
+| `x264`, `x265` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower` or `veryslow` | `veryfast` |
+| `svtav1` | `0`, the slowest, to `13`, the fastest | `10` |
+| `nvenc` | `p1`, the fastest, to `p7`, the slowest | `p4` |
 
 - **Type:** string
-- **Default:** none: `veryfast` with `x264`, `p4` with `nvenc`
+- **Default:** none: the encoder's default, from the table
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.encoder`
 
-The encoder of the rendition: `x264`, in software, or `nvenc`, on an NVIDIA card.
-An `nvenc` rendition whose encoder cannot be opened is encoded by `x264`, unless it sets `no_fallback`.
+The encoder of the rendition: the software encoder of its codec, `x264` for `h264`, `x265` for `h265` or `svtav1` for `av1`, or `nvenc`, on an NVIDIA card, for any codec.
+An `nvenc` rendition whose encoder cannot be opened is encoded by the codec's software encoder with its default preset, unless it sets `no_fallback`.
+A card can also refuse a picture size that the codec allows, and the rendition then falls back in the same way. Each card has its own minimum size for each codec: a GTX 1650 refuses an H.265 picture of 64 by 64 pixels, and takes one of 66 by 64.
 
 - **Type:** string
-- **Default:** none: `x264`
+- **Default:** none: the codec's software encoder
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.profile`
+
+The profile of the rendition's codec: `high`, `main` or `baseline` for `h264`, `main` or `main10` for `h265`, and `main` for `av1`.
+A `main10` rendition is encoded with 10 bits for each sample, and every other one with 8.
+
+- **Type:** string
+- **Default:** none: `high` for `h264`, `main` for `h265` and `av1`
+- **Applies:** `rebuild`
+
+### `streams.transcode.renditions.level`
+
+The level that the rendition's video declares, which tells a player what it must be able to decode:
+
+| Codec | Levels |
+|---|---|
+| `h264` | `3.0`, `3.1`, `3.2`, `4.0`, `4.1`, `4.2`, `5.0`, `5.1` or `5.2` |
+| `h265` | `3.0`, `3.1`, `4.0`, `4.1`, `5.0`, `5.1`, `5.2`, `6.0`, `6.1` or `6.2` |
+| `av1` | None: the encoder chooses. |
+
+A level never lowers a size, a framerate or a bitrate. When the rendition goes over its level, the transcoder declares the lowest level that holds it, or leaves the choice to the encoder when none does.
+In the config file, put quotes around a level, as around every value with a decimal point.
+
+- **Type:** string
+- **Default:** none: the encoder's choice
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.no_fallback`
@@ -922,6 +1026,32 @@ The font a text is drawn with: the name of a TTF or OTF asset in `server.assets_
 - **Type:** string
 - **Default:** none: the built-in DejaVu Sans
 - **Applies:** `live`
+
+### `streams.transcode.video.deinterlace`
+
+Whether the transcoder deinterlaces the source before it encodes: once for all renditions, before the watermark and the thumbnail. The framerate stays the source's.
+It needs renditions.
+
+| Value | What is deinterlaced |
+|---|---|
+| `auto` | Each picture that the source marks as interlaced, in its own field order. |
+| `tff` | Every picture, top field first. |
+| `bff` | Every picture, bottom field first. |
+| `progressive` | Nothing. |
+
+- **Type:** string
+- **Default:** none: nothing is deinterlaced
+- **Applies:** `rebuild`
+
+### `streams.transcode.video.keyframe_interval_sec`
+
+The time between two keyframes of every rendition, in seconds, from 1 to 10. `0` means that the renditions have a keyframe wherever the source has one.
+Every rendition has its keyframes at the same times, so a player can switch at each. HLS and DASH segments start at a keyframe and last at least 2 seconds, so an interval above 2 seconds makes them longer.
+It needs renditions, and none of them a copy, which keeps the source's keyframes.
+
+- **Type:** integer
+- **Default:** `0`: a keyframe at each of the source's
+- **Applies:** `rebuild`
 
 ### `streams.thumbnail.interval_sec`
 
@@ -1065,6 +1195,31 @@ The mask written back keeps the stored part while the rest of the URL is the sam
 - **Default:** none; the key is required in each entry of `push`
 - **Applies:** `outputs`: the changed push reconnects, and the others stay
 
+### `streams.playback_policy`
+
+The code of the playback policy that admits the stream's viewers, on every output and its recordings: an entry of [`policies`](#policies.code).
+It must name a policy that the config keeps: `streams[0] (cam1): line 9: playback_policy: no policy named "geo-vn"`, or `… playback_policy: geo-vn was left out` when the start left that policy out.
+
+Left out, the stream takes its template's policy. `playback_policy: ""` turns the template's policy off.
+
+```yaml fragment
+policies:
+  - code: geo-vn
+    deny_ips: ["203.0.113.0/24"]
+
+streams:
+  - name: cam1
+    inputs:
+      - url: rtsp://camera.example.net/stream1
+    outputs:
+      hls: true
+    playback_policy: geo-vn
+```
+
+- **Type:** string
+- **Default:** none: no policy
+- **Applies:** `outputs`: the next request is judged by the new policy, and nothing restarts
+
 ## `templates`
 
 The templates: a list of at most 100 entries. A template holds units that the streams naming it inherit.
@@ -1142,8 +1297,8 @@ The audio language that a stream without the key takes.
 
 ### `templates.transcode`
 
-The ladder, the audio and the watermark that a stream takes, each on its own: a block with the keys of `streams.transcode`.
-A stream that writes one of the three keeps the template's other two.
+The ladder, the audio, the watermark and the video settings that a stream takes, each on its own: four blocks with the keys of `streams.transcode`.
+A stream that writes one of the four keeps the template's other three.
 
 - **Type:** see [`streams.transcode`](#streams.transcode.renditions.label)
 - **Default:** see [`streams.transcode`](#streams.transcode.renditions.label)
@@ -1173,6 +1328,134 @@ A stream that writes its own `outputs` takes none of the template's, its `play_a
 - **Type:** see [`streams.outputs`](#streams.outputs.hls)
 - **Default:** see [`streams.outputs`](#streams.outputs.hls)
 - **Applies:** see [`streams.outputs`](#streams.outputs.hls)
+
+### `templates.playback_policy`
+
+The playback policy that a stream without the key takes, the template's runtime streams included.
+It must name a policy that the config keeps, or the template is refused: `templates[0] (cams).playback_policy: no policy named "geo-vn"`.
+
+- **Type:** see [`streams.playback_policy`](#streams.playback_policy)
+- **Default:** see [`streams.playback_policy`](#streams.playback_policy)
+- **Applies:** see [`streams.playback_policy`](#streams.playback_policy)
+
+## `policies`
+
+The playback policies: a list of at most 100 entries, each a set of rules that admits a viewer to the streams that name it in `playback_policy`.
+A list that is left out or empty is no rule.
+
+The server judges every play request of such a stream, on every output and its recordings: a denied address, then a denied country and user agent, then each allow list that is set, then the token.
+An allow list refuses a request that does not carry its value, such as an SRT request for `allow_user_agents`, or a request without a `Referer` for `allowed_domains`.
+
+A policy that breaks a rule is refused with the entry's name, such as `policies[0] (geo-vn).allow_ips[1]: "198.51.100.1/24" has bits set past its length, want "198.51.100.0/24"`.
+At start, the server leaves such a policy out, and every stream and template that names it.
+A policy's JSON encoding, its secret included, is at most 65536 bytes: `policies[0] (geo-vn): the policy is larger than 65536 bytes encoded`.
+
+The section is applied by every apply, without a restart, and an edit of a policy restarts no stream.
+The API also edits one policy at a time: [`GET /api/v1/policies`](api.md#get-api-v1-policies) lists them, and `GET`, `PUT` and `DELETE` of [`/api/v1/policies/{code}`](api.md#put-api-v1-policies-code) read, write and remove one; a policy that a stream or a template names cannot be removed. [`GET /api/v1/policies/{code}/status`](api.md#get-api-v1-policies-code-status) shows the streams and templates that use one, and what it refused.
+
+### `policies.code`
+
+The code that `playback_policy` names: 1 to 64 letters, digits, `_` and `-`, unique among the policies.
+
+- **Type:** string
+- **Default:** none; the key is required
+- **Applies:** `live`: the streams that name the code are judged by the policy from their next request
+
+### `policies.name`
+
+A name for people: at most 128 bytes of UTF-8 without a control character.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.description`
+
+A description for people: at most 1024 bytes of UTF-8 without a control character.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.require_token`
+
+`true` makes every viewer give a play token: one signed with `sessions.token_secret`, or one signed with the policy's `token_secret`.
+It needs one of the two secrets: `policies[0] (geo-vn).require_token: needs token_secret or sessions.token_secret`.
+
+- **Type:** boolean
+- **Default:** `false`: a token that verifies is kept, and none is asked for
+- **Applies:** `live`: a viewer without a token is refused from the next request
+
+### `policies.token_secret`
+
+The key that the policy's own play tokens are signed with, by the rules of `sessions.token_secret`: 16 to 256 bytes of printable ASCII without the space, and not a value that starts with `replace-with`.
+The mask written back keeps the stored key while the policy keeps its `code`.
+
+- **Type:** string
+- **Default:** none: only the server's tokens
+- **Applies:** `live`: a token signed with the old key is refused from the next request
+- **Secret:** write-only
+
+### `policies.allow_ips`
+
+The only client addresses the policy admits: at most 256 addresses or networks in CIDR form, such as `192.0.2.7` or `198.51.100.0/24`.
+A network with bits set past its length, and an IPv4-mapped one, are refused.
+
+- **Type:** list of strings
+- **Default:** none: every address
+- **Applies:** `live`
+
+### `policies.deny_ips`
+
+The client addresses the policy refuses, before any other rule: at most 256 entries, by the rules of `allow_ips`.
+
+- **Type:** list of strings
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.allow_countries`
+
+The only countries the policy admits, by the client address's country in `sessions.geoip_db`: at most 256 two-letter codes of ISO 3166-1, such as `VN`, in either case.
+An address of no known country is refused. A country rule needs `sessions.geoip_db`: `policies[0] (geo-vn).allow_countries: needs sessions.geoip_db`.
+
+- **Type:** list of strings
+- **Default:** none: every country
+- **Applies:** `live`
+
+### `policies.deny_countries`
+
+The countries the policy refuses: at most 256 entries, by the rules of `allow_countries`. An address of no known country is not refused by this list.
+
+- **Type:** list of strings
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.allow_user_agents`
+
+The only user agents the policy admits: at most 256 entries of 1 to 256 bytes of printable ASCII, each matched as a part of the user agent, in any case.
+The user agent is the `User-Agent` header of an HTTP request (HLS, DASH, HTTP-TS and recordings) and of an RTSP request, and the `flashVer` of an RTMP connect. SRT carries none, so an allow list refuses every SRT play.
+
+- **Type:** list of strings
+- **Default:** none: every user agent
+- **Applies:** `live`
+
+### `policies.deny_user_agents`
+
+The user agents the policy refuses: at most 256 entries, by the rules of `allow_user_agents`.
+
+- **Type:** list of strings
+- **Default:** none
+- **Applies:** `live`
+
+### `policies.allowed_domains`
+
+The only sites whose pages the policy admits, by the host of the request's `Referer`: at most 256 host names of at most 253 bytes, without a scheme, a port, a path or a wildcard.
+A name covers its subdomains too, so `example.com` admits `play.example.com`. The names are compared in lower case.
+Only HTTP requests carry a `Referer`, so the list refuses every RTMP, RTSP and SRT play, and every HTTP request without one.
+
+- **Type:** list of strings
+- **Default:** none: every site
+- **Applies:** `live`
 
 ## Complete example
 
@@ -1238,6 +1521,7 @@ sessions:
   idle_timeout_sec: 30
   trusted_proxies: ["192.0.2.0/24", "2001:db8::/32"]
   max_token_ttl_sec: 86400
+  geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 vod:
   - name: movies
@@ -1267,6 +1551,20 @@ webhooks:
 dvr:
   dir: /var/lib/openstreamer/dvr
 
+policies:
+  - code: geo-vn
+    name: Vietnam
+    description: Viewers in Vietnam on our sites, with a token.
+    require_token: true
+    token_secret: <token-secret>
+    allow_ips: ["192.0.2.0/24", "2001:db8::/32"]
+    deny_ips: ["192.0.2.7"]
+    allow_countries: [VN]
+    deny_countries: [CN]
+    allow_user_agents: [Mozilla]
+    deny_user_agents: [curl]
+    allowed_domains: [example.net]
+
 templates:
   - name: cams
     prefixes: [cams]
@@ -1289,6 +1587,7 @@ templates:
     outputs:
       hls: true
       dash: true
+    playback_policy: geo-vn
 
 streams:
   - name: cam1
@@ -1308,12 +1607,18 @@ streams:
     transcode:
       renditions:
         - label: "1080"
+          codec: h265
+          width: 1920
           height: 1080
+          resize_mode: pad
+          framerate: 30000/1001
           bitrate_kbps: 5000
           max_bitrate_kbps: 6000
           b_frames: 2
           preset: p4
           encoder: nvenc
+          profile: main10
+          level: "5.1"
           no_fallback: false
         - label: "720"
           height: 720
@@ -1329,6 +1634,9 @@ streams:
         size_pct: 5
         time_zone: Europe/Berlin
         font: brand.ttf
+      video:
+        deinterlace: auto
+        keyframe_interval_sec: 2
     thumbnail:
       interval_sec: 10
       height: 180
@@ -1345,6 +1653,7 @@ streams:
       srt: true
       srt_passphrase: <srt-passphrase>
       play_auth: true
+    playback_policy: geo-vn
   - name: studio
     inputs:
       - url: publish://

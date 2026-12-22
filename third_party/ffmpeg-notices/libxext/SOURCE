@@ -1,0 +1,6 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxext.git
+commit 508f8adca2540ff8926ac8456cb1c553a8caae76
+licence MIT-open-group AND X11 AND HPND AND HPND-sell-variant AND MIT AND ISC AND SMLNJ
+file COPYING COPYING
+file AUTHORS AUTHORS
+components: none

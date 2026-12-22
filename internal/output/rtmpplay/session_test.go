@@ -186,7 +186,7 @@ func TestRTMPGate(t *testing.T) {
 	}
 	remote := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 5000}
 
-	g, ok := e.srv.Admit("s", "", remote, false)
+	g, ok := e.srv.Admit("s", "", "", remote, false)
 	assert.False(t, ok)
 	assert.Nil(t, g)
 	assert.InDelta(t, 1.0, refusedRTMP(t, svc, "missing"), 0)
@@ -198,7 +198,7 @@ func TestRTMPGate(t *testing.T) {
 
 	tok, _, err := svc.Mint(token.Play, "s", time.Hour, "tid-1")
 	require.NoError(t, err)
-	g, ok = e.srv.Admit("s", "a=1&token="+url.QueryEscape(tok), remote, true)
+	g, ok = e.srv.Admit("s", "a=1&token="+url.QueryEscape(tok), "", remote, true)
 	require.True(t, ok)
 	grant, isGrant := g.(sessions.Grant)
 	require.True(t, isGrant, "the grant is a sessions.Grant value")
@@ -299,7 +299,7 @@ func TestRTMPStreamGoneAfterAdmit(t *testing.T) {
 func TestRTMPWithoutSessions(t *testing.T) {
 	e := start(t, Options{}, nil)
 	for _, name := range []string{"s", "nope", ""} {
-		g, ok := e.srv.Admit(name, "token=x", nil, false)
+		g, ok := e.srv.Admit(name, "token=x", "", nil, false)
 		assert.True(t, ok, name)
 		assert.Nil(t, g, name)
 	}

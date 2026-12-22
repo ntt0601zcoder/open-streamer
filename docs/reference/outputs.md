@@ -52,6 +52,29 @@ Every name plays on every output that is on. So `/live/<name>_<label>/hls/index.
 
 A runtime stream plays under its own name, at the same addresses.
 
+## The codecs each output carries
+
+A rendition's `codec` is H.264, H.265 or AV1. Not every output carries every codec:
+
+| Output | H.264 | H.265 | AV1 |
+|---|---|---|---|
+| [`hls`](#hls), the fragmented MP4 form (`cmaf/`) | Yes | Yes, as `hvc1` | Yes, as `av01` |
+| [`hls`](#hls), the MPEG-TS form (`hls/`) | Yes | Yes. Safari and hls.js do not play it. | No: the rendition is left out. |
+| [`dash`](#dash) | Yes | Yes, as `hvc1` | Yes, as `av01` |
+| [Recordings](#recordings) | Yes | Yes | Yes |
+| [`httpts`](#httpts), [`srt`](#srt) | Yes | Yes | No |
+| [`rtmp`](#rtmp), [`push`](#push) | Yes | Yes, over Enhanced RTMP | Yes, over Enhanced RTMP |
+| [`rtsp`](#rtsp) | Yes | Yes | No |
+
+One rule covers every output:
+
+- A codec that an output carries in none of its forms is refused when the stream is written. A ladder with an AV1 rendition and `httpts`, `srt` or `rtsp` on gets 422, which names the output and the codec.
+- A form of an output that cannot carry a rendition leaves that rendition out. The `hls` output has one switch for two forms, and its MPEG-TS form cannot carry AV1. So `/live/<name>/hls/index.m3u8` lists only the renditions it carries, and under the name of an AV1 rendition, `/live/<name>_<label>/hls/` answers 404. `/live/<name>/cmaf/master.m3u8` lists every rendition. A presentation in which no rendition can go out over MPEG-TS answers 404 under `hls/`.
+- A codec that shows only while the stream runs, as with an input that copies an AV1 rendition of another stream, cannot be refused when the stream is written. Each output then leaves out a track it cannot carry, and each session of `httpts`, `srt` or `rtsp` logs one warning that names the output, the stream and the codec.
+
+The playlists of the renditions the server encodes carry `EXT-X-INDEPENDENT-SEGMENTS` whatever their codec, since every segment starts with a picture that needs no picture before it. The playlists of a stream that is not transcoded carry it only for H.264.
+[Codecs and outputs](../concepts/transcoding.md#codecs-and-outputs) explains the rule, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) gives the address for each player.
+
 ## Outputs over HTTP
 
 The media listener serves these three outputs, at `server.http.listen` and, over HTTPS, at `server.http.tls_listen`.
@@ -76,6 +99,7 @@ HLS, in two forms. One switch turns both on.
 
 DASH, at `/live/<stream>/cmaf/index.mpd`. Its segments are the fragmented MP4 segments that the `hls` output also lists.
 The manifest answers 404 until it has a first segment to list.
+It asks a player to stay three segments behind the live edge, and says that six stay available. Both count segments of the longest one it lists, and of 2 seconds at least. The delay is never longer than its last six listed segments together, nor shorter than 6 seconds.
 
 ### `httpts`
 
@@ -151,6 +175,7 @@ The token goes in the query of the address the player opens, as the key `token`:
 
 `play_auth` needs `sessions.token_secret`. It does not cover a push, or a `copy://` input of another stream.
 [Require play tokens](../how-to/require-play-tokens.md) turns it on and mints tokens.
+A stream's [playback policy](../how-to/restrict-playback-with-policies.md) can ask for a token too, in the same place, and restrict its viewers by address, country, user agent and website.
 
 ## Recordings
 

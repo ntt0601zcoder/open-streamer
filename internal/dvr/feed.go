@@ -22,6 +22,9 @@ import (
 type Session struct {
 	Target int64 // segment target, 90 kHz ticks
 	ABR    bool
+	// EncodedKeys is the packager's live.Options.EncodedKeys: every video
+	// key starts a closed GOP. Each video track records it (trackRec.IDR).
+	EncodedKeys bool
 }
 
 // Feed is one session's sink (R-DV3): a live.Sink that queues every segment for the recording's writer.
@@ -155,7 +158,7 @@ func (f *Feed) convert(seg live.SegmentInfo, ep live.EpochInfo) *qSeg {
 		label := ""
 		switch et.Config.Codec.Kind() {
 		case media.KindVideo:
-			k.Kind, k.H264 = "video", et.Config.Codec == media.CodecH264
+			k.Kind, k.H264, k.IDR = "video", et.Config.Codec == media.CodecH264, f.sess.EncodedKeys
 			k.Width, k.Height = max(et.Config.Width, 0), max(et.Config.Height, 0)
 			switch {
 			case f.sess.ABR:

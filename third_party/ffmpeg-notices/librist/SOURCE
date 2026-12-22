@@ -1,0 +1,14 @@
+source https://code.videolan.org/rist/librist.git
+commit 47ad5513d1aa0adb692d78f635512e7fa123f06e
+licence BSD-2-Clause
+file COPYING COPYING
+component contrib/aes.c https://github.com/B-Con/crypto-algorithms LicenseRef-public-domain
+component contrib/contrib_cJSON https://github.com/DaveGamble/cJSON MIT
+component contrib/fastpbkdf2.c https://github.com/ctz/fastpbkdf2 CC0-1.0
+component contrib/getopt-shim.c https://www.openbsd.org ISC AND BSD-2-Clause
+component contrib/getopt-shim.h https://www.mingw-w64.org LicenseRef-public-domain
+component contrib/linux-crypto.c https://github.com/smuellerDD/libkcapi BSD-2-Clause
+component contrib/lz4 https://github.com/lz4/lz4 BSD-2-Clause
+component contrib/mbedtls https://github.com/Mbed-TLS/mbedtls Apache-2.0
+component contrib/poll_win.c https://www.openbsd.org LicenseRef-public-domain
+component contrib/sha256.c https://github.com/B-Con/crypto-algorithms LicenseRef-public-domain

@@ -1,0 +1,11 @@
+source https://gitlab.com/AOMediaCodec/SVT-AV1.git
+commit f2c3fb78611d542b12b11c6d10d3744b31b754a0
+licence BSD-3-Clause-Clear
+file LICENSE-BSD2.md LICENSE-BSD2.md
+file LICENSE.md LICENSE.md
+file PATENTS.md PATENTS.md
+component third_party/aom https://aomedia.googlesource.com/aom BSD-2-Clause
+component third_party/aom_dsp https://aomedia.googlesource.com/aom BSD-2-Clause
+component third_party/fastfeat https://github.com/edrosten/fast-C-src BSD-3-Clause
+component third_party/googletest https://github.com/google/googletest BSD-3-Clause
+component third_party/safestringlib https://github.com/intel/safestringlib MIT

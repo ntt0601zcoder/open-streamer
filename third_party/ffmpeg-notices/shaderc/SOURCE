@@ -1,0 +1,11 @@
+source https://github.com/google/shaderc.git
+commit 2737994b552137a85545f956e303d620e6ff232c
+licence Apache-2.0
+file LICENSE LICENSE
+component third_party/abseil_cpp https://github.com/abseil/abseil-cpp.git@dbf88f932096c7f7714356e919f04749eb87c3e9 Apache-2.0
+component third_party/effcee https://github.com/google/effcee.git@f8e8a164822d4f65e757bff66bc00e1567959aa0 Apache-2.0
+component third_party/glslang https://github.com/KhronosGroup/glslang.git@73b25650df6dc4545966674531e6b7cc8f5d2407 BSD-3-Clause AND BSD-2-Clause AND MIT AND Apache-2.0 AND (GPL-3.0-or-later WITH Bison-exception-2.2)
+component third_party/googletest https://github.com/google/googletest.git@52eb8108c5bdec04579160ae17225d66034bd723 BSD-3-Clause
+component third_party/re2 https://github.com/google/re2.git@972a15cedd008d846f1a39b2e88ce48d7f166cbd BSD-3-Clause
+component third_party/spirv-headers https://github.com/KhronosGroup/SPIRV-Headers.git@86f980c731e62ae4eaf383d320449d71687936bf MIT AND CC-BY-4.0
+component third_party/spirv-tools https://github.com/KhronosGroup/SPIRV-Tools.git@71f287f18ed78d496e724fbfb1c3feae3a2af75a Apache-2.0

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
@@ -79,8 +80,10 @@ func (q Query) LogValue() slog.Value { return slog.StringValue(q.String()) }
 func (q Query) MarshalText() ([]byte, error) { return []byte(q.String()), nil }
 
 // Request is one play request. Query is the raw query that may hold
-// token=…; it is never stored. A Request formats as
-// "sessions.Request(<served>, <output>)", whatever the verb.
+// token=…; it is never stored. UserAgent and Referer are what a playback
+// policy judges; they are transient, never stored, logged or formatted. A
+// Request formats as "sessions.Request(<served>, <output>)", whatever the
+// verb.
 type Request struct {
 	Output    Output
 	Served    string
@@ -88,6 +91,8 @@ type Request struct {
 	Query     Query
 	Remote    netip.AddrPort // the caller's: the peer, or ClientIP's answer on an HTTP output
 	Secure    bool           // the caller's: TLS, or an SRT passphrase; Authorize copies it to the Grant
+	UserAgent string         // HTTP's User-Agent, RTSP's, or RTMP's connect flashVer; "" none
+	Referer   string         // HTTP's Referer; "" none
 }
 
 // String returns "sessions.Request(<served>, <output>)".
@@ -169,17 +174,21 @@ func tokenOf(raw string) (text string, present bool) {
 
 // admission is what the gate decided of a request.
 type admission struct {
-	g      Grant
-	token  string // the verified token's text; "" without one
-	auth   bool   // the stream has play_auth
-	reason string // the refusal's reason; "" when admitted
+	g            Grant
+	token        string        // the verified token's text, a server's or a policy's; "" without one
+	auth         bool          // the stream has play_auth
+	reason       string        // the refusal's reason (refuseReasons); "" when admitted
+	policyReason policy.Reason // the reason counted for the stream's policy; "" none
 }
 
 // admit decides a request of served on out: the stream must be served (by
-// TimeshiftLookup for a timeshift request), its play_auth admits the token,
-// and, with hold, the viewer is not held on out. The caller counts a
-// refusal; a name no stream serves is ok false and counts nothing.
-func (s *Service) admit(served string, out Output, timeshift bool, raw string, remote netip.AddrPort, secure, hold bool) (a admission, ok bool) {
+// TimeshiftLookup for a timeshift request); its playback policy's rules
+// admit the request (remote, ua, ref); its play_auth admits the server
+// token, and its policy's require_token a server or a policy token; and,
+// with hold, the viewer is not held on out. The caller counts a refusal
+// (refuse); a name no stream serves is ok false and counts nothing. A
+// stream without a policy takes exactly v2.0.0's path.
+func (s *Service) admit(served string, out Output, timeshift bool, raw string, remote netip.AddrPort, secure, hold bool, ua, ref string) (a admission, ok bool) {
 	info, ok := s.lookupOf(timeshift)(served)
 	if !ok {
 		return admission{}, false
@@ -190,27 +199,47 @@ func (s *Service) admit(served string, out Output, timeshift bool, raw string, r
 	}
 	a.auth = info.PlayAuth
 	a.g = Grant{Stream: stream, Served: served, Output: out, Timeshift: timeshift, Remote: remote, Secure: secure}
+	var set *policy.Set
+	if info.Policy != "" {
+		set = s.policies.Load()
+		a.g.pol, a.g.polGen = info.Policy, set.Gen()
+		why := set.Rules(info.Policy, policy.Request{Addr: remote.Addr().Unmap(), UserAgent: ua, Referer: ref})
+		if why != "" {
+			a.reason, a.policyReason = refusePolicy, why
+			return a, true
+		}
+	}
 	text, present := tokenOf(raw)
-	var verr error
+	var verr, perr error
 	if present {
-		set, gen := s.settings()
-		c, err := token.Verify(set.Secret, token.Play, stream, text, s.now())
+		st, gen := s.settings()
+		c, err := token.Verify(st.Secret, token.Play, stream, text, s.now())
 		if err == nil {
 			a.g.Authorized, a.g.TokenID, a.g.Expires, a.g.gen = true, c.ID, c.Expires, gen
 			a.g.tag = s.tagOf(c.Expires, c.ID)
 			a.token = text
 		}
 		verr = err
+		if err != nil && info.Policy != "" {
+			exp, err := set.VerifyToken(info.Policy, stream, text, s.now())
+			if err == nil {
+				a.g.polTok, a.g.Expires, a.g.polSecret = true, exp, set.SecretTag(info.Policy)
+				a.g.tag = s.tagOf(exp, "")
+				a.token = text
+			}
+			perr = err
+		}
+	}
+	// play_auth looks only at the server token; require_token passes on
+	// either. When both refuse, the policy's gate names the reason.
+	polGate := info.Policy != "" && set.RequiresToken(info.Policy) && !a.g.Authorized && !a.g.polTok
+	if polGate {
+		a.reason = tokenReason(present, verr, perr)
+		a.policyReason = policy.Reason(a.reason)
+		return a, true
 	}
 	if a.auth && !a.g.Authorized {
-		switch {
-		case !present:
-			a.reason = refuseMissing
-		case errors.Is(verr, token.ErrExpired):
-			a.reason = refuseExpired
-		default:
-			a.reason = refuseInvalid
-		}
+		a.reason = tokenReason(present, verr, nil)
 		return a, true
 	}
 	if hold && s.holds.m.Load() != nil {
@@ -222,13 +251,28 @@ func (s *Service) admit(served string, out Output, timeshift bool, raw string, r
 	return a, true
 }
 
+// tokenReason is why a token gate refuses: missing without a token,
+// expired when the server's (verr) or the policy's (perr) verification
+// said so, else invalid.
+func tokenReason(present bool, verr, perr error) string {
+	switch {
+	case !present:
+		return refuseMissing
+	case errors.Is(verr, token.ErrExpired), errors.Is(perr, policy.ErrExpired):
+		return refuseExpired
+	}
+	return refuseInvalid
+}
+
 // Authorize decides r (R-SE4, R-SE9, R-SE10): the stream must be served;
+// when it names a playback policy, the policy's rules must admit r;
 // when it has play_auth the token must verify for token.Play on the
-// stream; the viewer must not be held. It returns ErrForbidden and counts
-// the reason, or the Grant to Open a session with. A name no stream serves
-// is ErrForbidden and counts nothing: every output answers it as unknown
-// before it asks. On a nil *Service it returns a Grant of r's fields and
-// no error.
+// stream, and when its policy has require_token a server or a policy
+// token must verify; the viewer must not be held. It returns ErrForbidden,
+// counts the reason and publishes session.refused, or returns the Grant
+// to Open a session with. A name no stream serves is ErrForbidden and
+// counts nothing: every output answers it as unknown before it asks. On a
+// nil *Service it returns a Grant of r's fields and no error.
 func (s *Service) Authorize(r Request) (Grant, error) {
 	if s == nil {
 		return Grant{
@@ -236,12 +280,12 @@ func (s *Service) Authorize(r Request) (Grant, error) {
 			Remote: r.Remote, Secure: r.Secure,
 		}, nil
 	}
-	a, ok := s.admit(r.Served, r.Output, r.Timeshift, r.Query.text(), r.Remote, r.Secure, true)
+	a, ok := s.admit(r.Served, r.Output, r.Timeshift, r.Query.text(), r.Remote, r.Secure, true, r.UserAgent, r.Referer)
 	if !ok {
 		return Grant{}, ErrForbidden
 	}
 	if a.reason != "" {
-		s.refused(r.Output, a.reason)
+		s.refuse(a, r.Output)
 		return Grant{}, ErrForbidden
 	}
 	return a.g, nil

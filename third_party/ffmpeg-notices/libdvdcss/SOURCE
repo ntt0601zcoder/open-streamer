@@ -1,0 +1,5 @@
+source https://code.videolan.org/videolan/libdvdcss.git
+commit 811ce97a1d4d1c9d936f4b2707f533a9ef768251
+licence GPL-2.0-or-later
+file COPYING COPYING
+components: none

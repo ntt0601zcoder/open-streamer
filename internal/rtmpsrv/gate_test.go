@@ -17,9 +17,9 @@ import (
 
 // admitCall is one call of gatePlayer.Admit.
 type admitCall struct {
-	name, query string
-	remote      net.Addr
-	secure      bool
+	name, query, ua string
+	remote          net.Addr
+	secure          bool
 }
 
 // gatePlayer is a fakePlayer that is also a PlayGate. Admit admits when
@@ -41,10 +41,10 @@ func newGatePlayer(live ...string) *gatePlayer {
 	return &gatePlayer{fakePlayer: newFakePlayer(live...), kick: make(chan struct{})}
 }
 
-func (g *gatePlayer) Admit(name, query string, remote net.Addr, secure bool) (any, bool) {
+func (g *gatePlayer) Admit(name, query, ua string, remote net.Addr, secure bool) (any, bool) {
 	g.gmu.Lock()
 	defer g.gmu.Unlock()
-	g.admits = append(g.admits, admitCall{name: name, query: query, remote: remote, secure: secure})
+	g.admits = append(g.admits, admitCall{name: name, query: query, ua: ua, remote: remote, secure: secure})
 	if g.refuse {
 		return nil, false
 	}
@@ -116,7 +116,7 @@ func mustUnregister(t *testing.T, unregister func()) {
 func TestPlayGateAdmit(t *testing.T) {
 	t.Run("plain", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		g := newGatePlayer()
 		mustRegisterPlay(t, r, addr, "live", g, Policy{})
 		locals := make(chan net.Addr, 1)
@@ -128,6 +128,7 @@ func TestPlayGateAdmit(t *testing.T) {
 		require.Len(t, admits, 1)
 		assert.Equal(t, "s", admits[0].name)
 		assert.Equal(t, "token=abc", admits[0].query)
+		assert.Equal(t, "LNX 9,0,124,2", admits[0].ua, "the connect's flashVer")
 		assert.False(t, admits[0].secure)
 		require.NotNil(t, admits[0].remote)
 		assert.Equal(t, local.String(), admits[0].remote.String(), "the remote is the client's")
@@ -144,7 +145,7 @@ func TestPlayGateAdmit(t *testing.T) {
 	t.Run("tls", func(t *testing.T) {
 		ca := tlstest.NewCA(t)
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		g := newGatePlayer()
 		mustRegisterPlayTLS(t, r, addr, "live", g, rtmp.Config{}, Policy{}, TLSOptions{Config: ca.Server(t)})
 		locals := make(chan net.Addr, 1)
@@ -169,7 +170,7 @@ func TestPlayGateAdmit(t *testing.T) {
 // unregister returns.
 func TestPlayGateRefuse(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	g := newGatePlayer("s")
 	g.refuse = true
 	unplay := mustRegisterPlay(t, r, addr, "live", g, Policy{})
@@ -218,7 +219,7 @@ func TestPlayGateRefuse(t *testing.T) {
 // "&", app's first. Live and the name never see it.
 func TestPlayGateQueryForms(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	g := newGatePlayer()
 	mustRegisterPlay(t, r, addr, "live", g, Policy{})
 	l := r.lookup(addr)
@@ -275,7 +276,7 @@ func TestPlayGateQueryForms(t *testing.T) {
 // can still be rejected by a cap, as a cap, without ServeGranted.
 func TestPlayGateOrder(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	mustRegister(t, r, addr, "live/"+vKey, newFakeSink(), Policy{MaxPlayersPerStream: 1})
 	g := newGatePlayer("on", vKey)
 	mustRegisterPlay(t, r, addr, "live", g, Policy{})
@@ -300,7 +301,7 @@ func TestPlayGateOrder(t *testing.T) {
 // A handler that is no PlayGate is served by Serve, as before the gate.
 func TestPlayHandlerWithoutGate(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	h := newFakePlayer()
 	_, isGate := any(h).(PlayGate)
 	require.False(t, isGate)

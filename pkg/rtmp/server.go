@@ -38,9 +38,12 @@ var setDataFrame = []byte{0x02, 0x00, 0x0D, '@', 's', 'e', 't', 'D', 'a', 't', '
 // Request is what a client asked for: a play when Play is set, a publish
 // otherwise. App and Stream have any "?…" removed into Query and their
 // leading and trailing slashes trimmed; TCURL is the connect tcUrl as sent.
+// FlashVer is the connect flashVer as sent, the client's description of
+// itself (its user agent); "" when the connect has none.
 type Request struct {
 	Play                      bool
 	App, Stream, Query, TCURL string
+	FlashVer                  string
 }
 
 // PublishRequest is the name Request had when the server took only
@@ -147,7 +150,7 @@ func (sc *ServerConn) accept(decide func(Request) error) error {
 	}
 	s.setPhase(s.cfg.CommandTimeout, "command exchange")
 	defer s.endPhase()
-	var app, tcURL string
+	var cn connectInfo
 	connected := false
 	for {
 		m, err := s.next()
@@ -171,7 +174,7 @@ func (sc *ServerConn) accept(decide func(Request) error) error {
 		}
 		switch name {
 		case "connect":
-			if app, tcURL, err = sc.onConnect(txn, args); err != nil {
+			if cn, err = sc.onConnect(txn, args); err != nil {
 				return err
 			}
 			connected = true
@@ -202,21 +205,25 @@ func (sc *ServerConn) accept(decide func(Request) error) error {
 			if !connected {
 				return errors.New("rtmp: server: publish before connect")
 			}
-			return sc.onPublish(m.StreamID, txn, args, app, tcURL, decide)
+			return sc.onPublish(m.StreamID, txn, args, cn, decide)
 		case "play":
 			if !connected {
 				return errors.New("rtmp: server: play before connect")
 			}
-			return sc.onPlay(m.StreamID, txn, args, app, tcURL, decide)
+			return sc.onPlay(m.StreamID, txn, args, cn, decide)
 		default:
 			sc.unknown.Add(1)
 		}
 	}
 }
 
-// onConnect answers connect and returns its app and tcUrl, or rejects AMF3
-// object encoding with _error.
-func (sc *ServerConn) onConnect(txn float64, args []any) (app, tcURL string, err error) {
+// connectInfo is what a connect said that a publish or a play request
+// carries: its app, tcUrl and flashVer, each "" when absent or not a string.
+type connectInfo struct{ app, tcURL, flashVer string }
+
+// onConnect answers connect and returns its app, tcUrl and flashVer, or
+// rejects AMF3 object encoding with _error.
+func (sc *ServerConn) onConnect(txn float64, args []any) (connectInfo, error) {
 	s := sc.s
 	var obj Object
 	if len(args) > 0 {
@@ -224,29 +231,32 @@ func (sc *ServerConn) onConnect(txn float64, args []any) (app, tcURL string, err
 	}
 	if enc, _ := obj.Get("objectEncoding"); enc == float64(amf3Encoding) {
 		sc.rejectAMF3(txn)
-		return "", "", errAMF3
+		return connectInfo{}, errAMF3
 	}
+	var cn connectInfo
 	v, _ := obj.Get("app")
-	app, _ = v.(string)
+	cn.app, _ = v.(string)
 	v, _ = obj.Get("tcUrl")
-	tcURL, _ = v.(string)
+	cn.tcURL, _ = v.(string)
+	v, _ = obj.Get("flashVer")
+	cn.flashVer, _ = v.(string)
 	if err := s.sendWindowAckSize(defaultWindowAckSize); err != nil {
-		return "", "", fmt.Errorf("rtmp: server: %w", err)
+		return connectInfo{}, fmt.Errorf("rtmp: server: %w", err)
 	}
 	if err := s.sendPeerBandwidth(defaultWindowAckSize, limitDynamic); err != nil {
-		return "", "", fmt.Errorf("rtmp: server: %w", err)
+		return connectInfo{}, fmt.Errorf("rtmp: server: %w", err)
 	}
 	if err := s.setChunkSize(); err != nil {
-		return "", "", fmt.Errorf("rtmp: server: %w", err)
+		return connectInfo{}, fmt.Errorf("rtmp: server: %w", err)
 	}
-	err = s.writeCommand(0, "_result", txn,
+	err := s.writeCommand(0, "_result", txn,
 		Object{{Key: "fmsVer", Value: fmsVersion}, {Key: "capabilities", Value: fmsCapabilities}},
 		Object{{Key: "level", Value: "status"}, {Key: "code", Value: "NetConnection.Connect.Success"}, {Key: "objectEncoding", Value: 0}},
 	)
 	if err != nil {
-		return "", "", fmt.Errorf("rtmp: server: %w", err)
+		return connectInfo{}, fmt.Errorf("rtmp: server: %w", err)
 	}
-	return app, tcURL, nil
+	return cn, nil
 }
 
 // errAMF3 is returned for a connect that asks for AMF3, by objectEncoding 3
@@ -265,14 +275,14 @@ func (sc *ServerConn) rejectAMF3(txn float64) {
 
 // request builds the Request of a publish or play command, whose args[1] is
 // the stream name (args[0] is null).
-func request(play bool, args []any, app, tcURL string) Request {
+func request(play bool, args []any, cn connectInfo) Request {
 	var name string
 	if len(args) > 1 {
 		name, _ = args[1].(string)
 	}
-	app, qa := splitQuery(app)
+	app, qa := splitQuery(cn.app)
 	stream, qs := splitQuery(name)
-	return Request{Play: play, App: app, Stream: stream, Query: joinNonEmpty("&", qa, qs), TCURL: tcURL}
+	return Request{Play: play, App: app, Stream: stream, Query: joinNonEmpty("&", qa, qs), TCURL: cn.tcURL, FlashVer: cn.flashVer}
 }
 
 // reject answers a rejected publish or play, transaction txn, with code and
@@ -290,9 +300,9 @@ func (sc *ServerConn) reject(streamID uint32, txn float64, what, code string, er
 
 // onPublish asks decide and answers publish, transaction txn. The reply
 // never echoes the requested name.
-func (sc *ServerConn) onPublish(streamID uint32, txn float64, args []any, app, tcURL string, decide func(Request) error) error {
+func (sc *ServerConn) onPublish(streamID uint32, txn float64, args []any, cn connectInfo, decide func(Request) error) error {
 	s := sc.s
-	sc.req = request(false, args, app, tcURL)
+	sc.req = request(false, args, cn)
 	if decide != nil {
 		if err := decide(sc.req); err != nil {
 			return sc.reject(streamID, txn, "publish", "NetStream.Publish.BadName", err)

@@ -468,9 +468,9 @@ func TestPublishEvents(t *testing.T) {
 	s, _ := newPublish(t, runBus(t, r))
 	// The bucket of inferred sessions' events is empty: a publisher's
 	// events never take from it.
-	s.bucketMu.Lock()
-	s.tokens = 0
-	s.bucketMu.Unlock()
+	s.events.mu.Lock()
+	s.events.tokens = 0
+	s.events.mu.Unlock()
 	g, err := s.AuthorizePublish(pubReq(SRT, pubStream, pubToken(t, "pub-1", t0.Add(time.Hour)), "192.0.2.9:4000", true))
 	require.NoError(t, err)
 	x := s.OpenPublish(g, nil)

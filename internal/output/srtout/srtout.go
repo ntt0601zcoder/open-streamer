@@ -132,6 +132,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
@@ -257,6 +258,9 @@ type Options struct {
 	// as a play session; nil admits every request, as without it, and
 	// tracks nothing.
 	Sessions *sessions.Service
+	// Logger receives one warning of each connection that leaves out a
+	// track MPEG-TS cannot carry; nil logs nothing.
+	Logger *slog.Logger
 	// Publish, when set, takes the listener's publish requests (see the
 	// package doc); nil refuses a request with m=publish as a mode other
 	// than request and treats publish:<path> as a play request's resource,
@@ -365,6 +369,9 @@ func New(lookup func(name string) (*hub.Hub, bool), opt Options) *Server {
 	}
 	if opt.MaxPerIP <= 0 {
 		opt.MaxPerIP = defaultMaxPerIP
+	}
+	if opt.Logger == nil {
+		opt.Logger = slog.New(slog.DiscardHandler)
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Server{
@@ -609,7 +616,9 @@ func (s *Server) stream(req srt.ConnRequest) (admission, bool) {
 	if h == nil || !h.Live() {
 		return refuse(refuseUnknown, srt.REJ_RESOURCE)
 	}
-	// The query is handed to the gate only; nothing else reads it.
+	// The query is handed to the gate only; nothing else reads it. SRT
+	// carries no user agent and no Referer: a playback policy's allow list
+	// of either refuses every SRT caller.
 	g, err := s.opt.Sessions.Authorize(sessions.Request{
 		Output: sessions.SRT,
 		Served: name,
@@ -850,7 +859,8 @@ func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
 	if s.serving != nil {
 		ended = s.serving(pass != "")
 	}
-	st, err := tsstream.Stream(ctx, h, "srt "+conn.RemoteAddr().String(), w, tsstream.Options{Queue: s.opt.Queue, Meter: w})
+	st, err := tsstream.Stream(ctx, h, "srt "+conn.RemoteAddr().String(), w,
+		tsstream.Options{Queue: s.opt.Queue, Meter: w, Logger: s.opt.Logger.With("output", string(sessions.SRT), "stream", name)})
 	if ended != nil {
 		ended()
 	}

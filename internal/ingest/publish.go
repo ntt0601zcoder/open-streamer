@@ -382,6 +382,20 @@ func (r *publishReader) Stats() map[string]uint64 {
 	return out
 }
 
+// Loss implements LossCounter: the current publisher's counts when it came
+// over SRT (publish.Publisher handles forward an SRT publisher's); ok is
+// false for an RTMP or RTSP publisher, or none. The publisher is asked
+// outside r.mu.
+func (r *publishReader) Loss() (lost, received uint64, ok bool) {
+	r.mu.Lock()
+	pub := r.activePub
+	r.mu.Unlock()
+	if lc, isLC := pub.(interface{ Loss() (uint64, uint64, bool) }); isLC {
+		return lc.Loss()
+	}
+	return 0, 0, false
+}
+
 // Close implements Reader. It cancels a pending Read and closes the slot,
 // which re-parks the current publisher for the next reader of the name.
 func (r *publishReader) Close() error {

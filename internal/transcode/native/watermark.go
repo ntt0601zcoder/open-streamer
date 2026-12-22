@@ -34,13 +34,22 @@ const (
 // hold: nothing a graph parser treats as syntax.
 var safePath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 
-// graphKey is what a watermark graph is built for, besides the watermark.
+// graphKey is the pictures a filter graph is built for: a watermark's or a
+// rung's shape.
 type graphKey struct {
 	w, h int
 	pf   astiav.PixelFormat
 	sar  astiav.Rational
 	cr   astiav.ColorRange
 	cs   astiav.ColorSpace
+}
+
+// keyOf returns the key of a graph for pictures like fr.
+func keyOf(fr *astiav.Frame) graphKey {
+	return graphKey{
+		w: fr.Width(), h: fr.Height(), pf: fr.PixelFormat(), sar: fr.SampleAspectRatio(),
+		cr: fr.ColorRange(), cs: fr.ColorSpace(),
+	}
 }
 
 // watermarker draws one watermark on decoded pictures through a libavfilter
@@ -276,10 +285,7 @@ func (m *watermarker) apply(fr *astiav.Frame) (*astiav.Frame, error) {
 			return nil, err
 		}
 	}
-	k := graphKey{
-		w: fr.Width(), h: fr.Height(), pf: fr.PixelFormat(), sar: fr.SampleAspectRatio(),
-		cr: fr.ColorRange(), cs: fr.ColorSpace(),
-	}
+	k := keyOf(fr)
 	if m.graph == nil || k != m.key {
 		m.freeGraph()
 		if err := m.build(k, fr.Pts()); err != nil {
@@ -422,7 +428,7 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 	m.graph = g
 	src, err := newSource(g, "in", k)
 	if err != nil {
-		return err
+		return fmt.Errorf("watermark: %w", err)
 	}
 	m.src = src
 	sink, err := g.NewBuffersinkFilterContext(astiav.FindFilterByName("buffersink"), "out")
@@ -451,7 +457,7 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 			w: b.Dx(), h: b.Dy(), pf: astiav.PixelFormatRgba, sar: astiav.NewRational(1, 1),
 		})
 		if err != nil {
-			return err
+			return fmt.Errorf("watermark: %w", err)
 		}
 		wmOut := astiav.AllocFilterInOut()
 		wmOut.SetName("wm")
@@ -487,7 +493,7 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 func newSource(g *astiav.FilterGraph, name string, k graphKey) (*astiav.BuffersrcFilterContext, error) {
 	src, err := g.NewBuffersrcFilterContext(astiav.FindFilterByName("buffer"), name)
 	if err != nil {
-		return nil, fmt.Errorf("watermark: buffer %s: %w", name, err)
+		return nil, fmt.Errorf("buffer %s: %w", name, err)
 	}
 	par := astiav.AllocBuffersrcFilterContextParameters()
 	defer par.Free()
@@ -499,10 +505,10 @@ func newSource(g *astiav.FilterGraph, name string, k graphKey) (*astiav.Buffersr
 	par.SetColorRange(k.cr)
 	par.SetColorSpace(k.cs)
 	if err := src.SetParameters(par); err != nil {
-		return nil, fmt.Errorf("watermark: buffer %s parameters: %w", name, err)
+		return nil, fmt.Errorf("buffer %s parameters: %w", name, err)
 	}
 	if err := src.Initialize(nil); err != nil {
-		return nil, fmt.Errorf("watermark: buffer %s init: %w", name, err)
+		return nil, fmt.Errorf("buffer %s init: %w", name, err)
 	}
 	return src, nil
 }

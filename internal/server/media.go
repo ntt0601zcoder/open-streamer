@@ -100,7 +100,7 @@ func (s *Server) mediaRoutes() []mediaRoute {
 	return []mediaRoute{
 		{mediaPatterns[routeHTTPTS], httpts.HandlerWith(func(n string) (*hub.Hub, bool) {
 			return s.lookup(stream.OutHTTPTS)(n)
-		}, 0, s.sessions)},
+		}, 0, s.sessions, s.log)},
 		{mediaPatterns[routeLive], s.gated(s.liveTarget, live.Handler(either))},
 		// One method-less pattern, as live's: the handler answers GET, HEAD
 		// and OPTIONS, and the mux 405s no other method before the gate.

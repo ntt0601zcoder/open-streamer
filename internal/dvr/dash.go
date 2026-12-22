@@ -108,6 +108,17 @@ func wallSpan(w window) time.Duration {
 	return hi.Sub(lo)
 }
 
+// segmentDurations are the durations of the listed segments, in 90 kHz ticks, in order: live.SuggestedDelay judges
+// the last live.DelaySegments of them, as live does its window, so that one long segment hours before the edge of a
+// rolling window does not keep the delay long.
+func segmentDurations(w window) []int64 {
+	out := make([]int64, 0, len(w.Segs))
+	for _, s := range w.Segs {
+		out = append(out, s.Dur)
+	}
+	return out
+}
+
 // rescaleDown converts 90 kHz ticks to a timescale, rounded down, so that a presentationTimeOffset taken from the
 // smallest earliest time of some parts is never above any of them in their own timescale (ticksOf rounds down too).
 // A negative time is 0.
@@ -153,7 +164,7 @@ func buildMPD(w window, r Request, now time.Time, lang string) []byte {
 		m.AvailabilityStartTime, m.PublishTime = &ast, &pub
 		m.MinimumUpdatePeriod = dash.Duration(target)
 		m.TimeShiftBufferDepth = dash.Duration(ceilMS(wallSpan(w)))
-		m.SuggestedPresentationDelay = dash.Duration(3 * target)
+		m.SuggestedPresentationDelay = dash.Duration(live.SuggestedDelay(w.Target, segmentDurations(w)))
 		m.UTCTiming = &dash.UTCTiming{SchemeIDURI: dash.UTCTimingDirect, Value: now.UTC().Format(time.RFC3339Nano)}
 		for _, pr := range periodRuns(w, false) {
 			p := w.Periods[pr.period]

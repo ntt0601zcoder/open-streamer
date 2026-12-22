@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxscrnsaver.git
+commit 3f753e7a4050db083474444ae91cc17a849eaa4d
+licence X11
+file COPYING COPYING
+components: none

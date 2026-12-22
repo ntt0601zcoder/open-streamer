@@ -196,11 +196,42 @@ users:
 #   trusted_proxies: ["10.0.0.0/8"]
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
+#   # A MaxMind country DB (.mmdb, at most 256 MiB) for the country rules of
+#   # playback policies: an absolute path, read whole at start and again by
+#   # an apply or reload after the file changed.
+#   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
+
+# Playback policies: named rules on who may play the streams and templates that
+# name one (playback_policy: members), on every output and the recordings. A
+# deny list refuses a match, every allow list that is set must match, and an
+# empty list is no rule. Applied without a restart; also edited through
+# /api/v1/policies.
+# policies:
+#   - code: members
+#     name: Members on our own site
+#     # A play token of the server (sessions.token_secret) or of this policy.
+#     require_token: true
+#     # The key of the policy's own tokens, write-only; 16 to 256 bytes. Sign
+#     # one with openstreamer sign-token ... -policy members. The placeholder
+#     # is refused: put the output of openssl rand -hex 32.
+#     token_secret: "replace-with-a-policy-secret-from-openssl-rand-hex-32"
+#     # The page the player is on: a site and its subdomains. RTMP, RTSP and
+#     # SRT players send no Referer, so this list refuses them all.
+#     allowed_domains: [example.com]
+#   - code: office
+#     # Addresses and CIDR networks.
+#     allow_ips: ["192.0.2.0/24", "2001:db8::/32"]
+#     deny_ips: ["192.0.2.7"]
+#     # Parts of the User-Agent, in any case.
+#     deny_user_agents: [curl]
+#     # Two-letter codes; they need sessions.geoip_db.
+#     # allow_countries: [VN]
+#     # deny_countries: [ZZ]
 
 # Templates: what the streams that name one (template: cams) inherit. A
 # stream takes each unit it does not write from its template, whole:
-# inputs, layout, audio_language, transcode's renditions, audio and
-# watermark, thumbnail, dvr, outputs (play_auth and srt_passphrase
+# inputs, layout, audio_language, transcode's renditions, audio, watermark
+# and video, thumbnail, dvr, playback_policy, outputs (play_auth and srt_passphrase
 # included: a stream that writes its own outputs loses the template's
 # protection). Off values turn an inherited unit off: dvr: {},
 # thumbnail: {}, transcode: {renditions: []}, outputs: {}, and so on. GET
@@ -277,6 +308,8 @@ streams:
       # Every output asks for a play token (?token=...); needs
       # sessions.token_secret. A token's expiry ends the viewing.
       # play_auth: true
+    # The playback policy of its viewers: a code of the policies section.
+    # playback_policy: members
 
   # A stream fed by its own publisher: rtmp://host:19350/live/studio?token=...,
   # SRT streamid publish:live/studio?token=..., or rtsp://host:5554/live/studio?token=...

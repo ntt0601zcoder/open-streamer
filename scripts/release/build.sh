@@ -18,11 +18,11 @@
 #   BUNDLES  the directory holding ostranscoder-amd64.tar and
 #            ostranscoder-arm64.tar, as CI's transcoder jobs tar them: one
 #            directory ostranscoder-<arch>/ with ostranscoder, lib/,
-#            LICENSE-ffmpeg/ and LICENSE-dejavu
+#            LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu
 #   For each platform it builds openstreamer (openstreamer.exe on windows)
 #   with -trimpath and -ldflags "-s -w -X main.version=TAG" into a stage,
 #   beside LICENSE and cmd/openstreamer/openstreamer.example.yaml; on
-#   linux-amd64 and linux-arm64 the bundle of that architecture's four
+#   linux-amd64 and linux-arm64 the bundle of that architecture's five
 #   entries too. archives.sh packs the stage with SOURCE_DATE_EPOCH = the
 #   commit's time. Then SHA256SUMS, the list check against
 #   release_assets TAG, and the notes.
@@ -99,15 +99,16 @@ trap 'exit 1' HUP INT TERM
 work=$(CDPATH='' cd -- "$work" && pwd)
 
 if [ "$mode" = build ]; then
-	# Each bundle is unpacked here; only its four entries are used.
+	# Each bundle is unpacked here; only its five entries are used.
 	for arch in amd64 arm64; do
 		b=$work/bundles/$arch
 		mkdir -p -- "$b"
 		d=$b/ostranscoder-$arch
 		if ! tar -C "$b" -xf "$bundles/ostranscoder-$arch.tar" >/dev/null 2>&1 ||
 			[ ! -f "$d/ostranscoder" ] || [ ! -d "$d/lib" ] ||
-			[ ! -d "$d/LICENSE-ffmpeg" ] || [ ! -f "$d/LICENSE-dejavu" ]; then
-			fail "ostranscoder-$arch.tar is not ostranscoder-$arch/ with ostranscoder, lib/, LICENSE-ffmpeg/ and LICENSE-dejavu"
+			[ ! -d "$d/LICENSE-ffmpeg" ] || [ ! -d "$d/LICENSE-libraries" ] ||
+			[ ! -f "$d/LICENSE-dejavu" ]; then
+			fail "ostranscoder-$arch.tar is not ostranscoder-$arch/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu"
 		fi
 	done
 	stage=$work/stage
@@ -149,7 +150,8 @@ while IFS=' ' read -r name os arch var || [ -n "${name-}" ]; do
 	case $name in
 	linux-amd64 | linux-arm64)
 		d=$work/bundles/${name#linux-}/ostranscoder-${name#linux-}
-		cp -R -- "$d/ostranscoder" "$d/lib" "$d/LICENSE-ffmpeg" "$d/LICENSE-dejavu" "$stage/$name/"
+		cp -R -- "$d/ostranscoder" "$d/lib" "$d/LICENSE-ffmpeg" "$d/LICENSE-libraries" "$d/LICENSE-dejavu" \
+			"$stage/$name/"
 		;;
 	esac
 done <"$list"

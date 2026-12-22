@@ -30,6 +30,12 @@ import (
 // next Read continues.
 var ErrDiscontinuity = errors.New("ingest: discontinuity")
 
+// ErrLoop is the ErrDiscontinuity a looping file input (a VOD input, a dev
+// file with loop=1) returns at each end of its file that it reads again:
+// errors.Is(ErrLoop, ErrDiscontinuity) holds. A loop is no failure: the
+// pipeline keeps a fail-back probe's hold across it.
+var ErrLoop = fmt.Errorf("%w: loop", ErrDiscontinuity)
+
 // ErrFileInput is a bare path or a file:// URL given to Parse, ParseInput or
 // OpenInput (R-V6): a file is read through a VOD mount. The parse error that
 // wraps it reads "ingest: parse <url>: a file is read through a VOD mount:
@@ -90,6 +96,27 @@ type Holder interface {
 	// holds, on Env.Now's clock; false when it holds none. It is safe
 	// concurrently with Read.
 	HeldAt() (time.Time, bool)
+}
+
+// LossCounter is a Reader whose current connection measures packet loss.
+// ok is false while it has no such connection: a listener without a
+// publisher, a publish:// input whose publisher came on RTMP or RTSP, or
+// none. The counts start at zero with each connection:
+//
+//   - SRT (a caller, a listener's current publisher, a publish:// input's
+//     SRT publisher): lost is the packets the receiver dropped because they
+//     never arrived in time, retransmission having failed to recover them
+//     (gosrt's PktRecvDrop); received is the unique packets delivered
+//     (PktRecvUnique). A packet that went missing and was retransmitted in
+//     time is not lost.
+//   - RTSP pull: lost is the RTP sequence-number gaps, received the RTP
+//     packets received, duplicates left out.
+//
+// Loss is safe from any goroutine, also concurrently with Close and after
+// it. It takes the reader's own locks (and gosrt's), so a caller holding a
+// lock of its own calls it only when that lock may wait on them.
+type LossCounter interface {
+	Loss() (lost, received uint64, ok bool)
 }
 
 // Env carries what readers need from the process.

@@ -54,7 +54,7 @@ No role is ever shown a stored secret, the editor included.
 
 A user's password is stored as a hash: PBKDF2 with SHA-256, a random salt and 600000 iterations.
 `openstreamer hash-password` makes one, from a password of at least 12 bytes.
-The hashes are not masked: an editor who reads the config reads them, which is one reason why only an editor may read it.
+No answer of the API, log line or event holds a hash: the config text shows the mask `xxxxx` in its place, so an editor cannot take the hashes away and guess passwords offline.
 
 The server slows down a guess of a password:
 
@@ -80,6 +80,7 @@ Every secret the server uses is stored in clear in the one config file, because 
 - the values of the headers of an input or a webhook;
 - the passphrase of a stream's SRT output;
 - the key that signs play and publish tokens, `sessions.token_secret`;
+- the key that signs a playback policy's own tokens, its `token_secret`;
 - the key that signs webhooks.
 
 On Unix the server refuses a config file on which its group or others have any permission, and writes the file with mode 0600.
@@ -103,7 +104,9 @@ The mask stands only for the secret it was shown for:
 
 - A masked URL keeps its secret only while it is the same URL, of the same stream, apart from the secret.
 - A masked header value keeps its secret only while its input or webhook has the same URL.
+- A playback policy's masked signing key keeps its secret only for the policy of the same `code`.
 - A webhook's masked signing key keeps its secret only while the webhook's URL keeps its scheme, host and port.
+- A user's masked password hash stays with the user's name, whatever else of the user changes. A new or a renamed user needs a hash.
 
 So an editor cannot point a secret at a host of their own without typing the secret again.
 A template's secrets work the same way, and `GET /api/v1/streams/<name>/resolved` masks the secrets that a stream takes from its template.
@@ -114,7 +117,8 @@ Their key is new at each start, so nobody can test a guess of a secret against t
 ### Comments in the config
 
 `GET /api/v1/config` returns the whole file with its comments, masked.
-A comment beside a `headers` key is masked, and so is a comment line that looks like a header with a secret name, such as `Authorization` or `X-Api-Key`.
+A comment beside a `headers` key or a user's `password` is masked, and so is a comment line that looks like a header with a secret name, such as `Authorization` or `X-Api-Key`.
+A password hash is masked wherever a comment holds it.
 Other free text in a comment is not guaranteed to be masked: delete a secret from a comment rather than keep it there.
 
 [Manage secrets](../how-to/manage-secrets.md) protects the file, and makes, writes and replaces secrets.
@@ -126,9 +130,13 @@ Where it needs to name one, it names the config key instead, such as `server.tls
 
 - The logs pass through a filter that masks credentials, keys and tokens in every line.
 - A URL in a log, a status or an event has its secrets masked. A webhook URL appears as its scheme, host and port alone outside the config text.
-- An error never quotes a secret. An answer of 422 to a config may quote a value you wrote, but never a secret.
+- An error never quotes a secret.
 
-The config text that `GET /api/v1/config` returns is the one place that shows the host's paths, to editors only.
+Two exceptions are deliberate, and neither covers a secret:
+
+- An answer of 422 to a config may quote a value you wrote.
+- The config text that `GET /api/v1/config` returns shows the paths of the host as the operator wrote them, such as `server.assets_dir`, `dvr.dir`, `server.tls.key_file` and `vod.path`. Whoever edits the config needs them, and only an editor may read the text.
+
 The answer of the route that mints a token is the one place that shows a token.
 
 ## Play tokens and sessions
@@ -152,6 +160,30 @@ The one way to revoke tokens is a new `token_secret`, which ends every token at 
 
 A wrong guess of a token costs one HMAC, and the signature is 256 bits, so no limit applies to failed tokens.
 
+### Playback policies
+
+A playback policy decides who may play the streams that name it, on every output and for the recordings.
+It judges the client's address and country, its user agent and `Referer`, and a token. [Restrict playback with policies](../how-to/restrict-playback-with-policies.md) writes one.
+
+How much a rule protects depends on who controls what it reads:
+
+- **The address** comes from the connection, or from `X-Forwarded-For` for a peer in `sessions.trusted_proxies`. Many viewers can share one address, and a viewer can change its own through a VPN.
+- **The country** is a guess from the address, as good as the database.
+- **The user agent and the `Referer`** are text that the client writes. Any client can send any value, so these rules stop only the honest ones.
+- **A token** is the only rule that proves something: whoever signed it holds the secret.
+
+A policy fails closed.
+A stream whose policy is not in force refuses every viewer, and so does a country rule, a deny list included, while the server has no country database.
+
+A policy with a `token_secret` has tokens of its own, in the format of Open Streamer v1.
+They hold only an expiry and a signature: HMAC-SHA-256 over the stream's name and the expiry.
+They are bearer credentials as a server token is, with two differences: each stays valid for 60 seconds past its expiry, and it counts only on the streams of that policy.
+A policy token never satisfies `play_auth`.
+Whoever holds the secret signs tokens for any stream under the policy, so a backend needs that secret alone and never `sessions.token_secret`.
+
+An edit of a policy reaches the open sessions within about a second, except the rules on the user agent and the `Referer`.
+The server judges those two when a session opens, and never stores or logs them.
+
 ### Who mints them
 
 An editor and a user of the `token` role mint play tokens through the API.
@@ -167,7 +199,7 @@ So it reaches whatever sees that URL: the player's history, the access log of a 
 The server itself never writes a token down:
 
 - It masks the token of every URL it logs or shows.
-- It does not log a refusal.
+- It does not log a refusal. The opt-in event `session.refused` reports one, with the client's address and the reason, and never the token, the user agent or the `Referer`.
 - The answer of the mint route, which holds the token, is sent with `Cache-Control: no-store`.
 - An HLS playlist or a DASH manifest that carries a viewer's token goes to that request only, with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
@@ -180,7 +212,7 @@ RTMP answers both alike.
 The server keeps a record of each play session in memory: the stream, the output, and the player's remote address.
 That address is personal data, and every API user who can read, the viewer role included, can list the sessions.
 The server forgets the records at a restart.
-The events `session.started` and `session.ended` reach only a webhook that asks for them.
+The events `session.started`, `session.ended` and `session.refused` reach only a webhook or an event feed that asks for them.
 
 `sessions.trusted_proxies` makes the server believe the `X-Forwarded-For` header of the peers it lists.
 A client that connects from an address inside an entry chooses the address it is recorded, counted, kicked and refused under.

@@ -876,3 +876,66 @@ func TestPullRTSPSUDPNeedsSRTP(t *testing.T) {
 		assert.NotEqual(t, "SETUP", req.Method, "no SETUP was sent")
 	}
 }
+
+// TestRTSPPullLoss: an RTSP pull counts the RTP packets it received and the
+// sequence numbers it never saw.
+func TestRTSPPullLoss(t *testing.T) {
+	t.Run("one dropped", func(t *testing.T) {
+		desc, pkts := fixtureRTP(t, 30, time.Now())
+		var sent []rtsp.Packet
+		dropped := false
+		for i, p := range pkts {
+			if !dropped && p.RTP != nil && p.Track == 0 && i > len(pkts)/2 {
+				dropped = true // one video sequence number never arrives
+				continue
+			}
+			sent = append(sent, p)
+		}
+		require.True(t, dropped)
+		rtpSent := 0
+		for _, p := range sent {
+			if p.RTP != nil {
+				rtpSent++
+			}
+		}
+		i := 0
+		src := newRTPSource(desc, func(context.Context) (rtsp.Packet, error) {
+			if i == len(sent) {
+				return rtsp.Packet{}, io.EOF
+			}
+			i++
+			return sent[i-1], nil
+		}, nil)
+		require.NoError(t, src.setup(nil, &media.ConfigCache{}))
+		require.NoError(t, src.awaitSync(context.Background(), time.Now().Add(time.Minute)))
+		r := &rtspPull{src: src}
+		for src.err == nil {
+			for {
+				if _, ok := src.pop(); !ok {
+					break
+				}
+			}
+			src.step(context.Background())
+		}
+		lost, received, ok := r.Loss()
+		assert.True(t, ok)
+		assert.Equal(t, uint64(1), lost)
+		assert.Equal(t, uint64(rtpSent), received, "every RTP packet sent, the dropped one left out")
+	})
+	t.Run("server", func(t *testing.T) {
+		s := newRTSPServer(t, rtsptest.ServerOptions{UDPLoss: 0.03, SRAfter: 100 * time.Millisecond, Seed: 3})
+		r := rtspOpenT(t, s.URL("/stream?transport=udp"))
+		got := readRTSP(t, r, 60)
+		require.NoError(t, got.err)
+		lost, received, ok := lossOf(t, r)
+		assert.True(t, ok)
+		assert.Positive(t, received)
+		assert.Positive(t, lost, "the server dropped packets")
+		// Nothing is read between the two calls: the reader is driven by
+		// Read alone.
+		assert.Equal(t, r.Stats()["lost_packets"], lost, "the same count as the reader's stats")
+		require.NoError(t, r.Close())
+		_, _, ok = lossOf(t, r)
+		assert.True(t, ok, "after Close: the last counts")
+	})
+}

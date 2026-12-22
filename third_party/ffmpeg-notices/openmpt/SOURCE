@@ -1,0 +1,42 @@
+source https://github.com/OpenMPT/openmpt.git
+commit 3ee3c8000b45886703816fd027369ab6ad6fc6cb
+licence BSD-3-Clause
+file LICENSE LICENSE
+component contrib/libmodplug-0.8.8.5 https://github.com/Konstanty/libmodplug BSD-3-Clause
+component contrib/libmodplug-0.8.9.0 https://github.com/Konstanty/libmodplug BSD-3-Clause
+component include/SignalsmithStretch https://github.com/Signalsmith-Audio/signalsmith-stretch MIT
+component include/ancient https://github.com/temisu/ancient BSD-2-Clause AND bzip2-1.0.6
+component include/asiomodern https://github.com/OpenMPT/openmpt.git NOASSERTION
+component include/cryptopp https://github.com/weidai11/cryptopp BSL-1.0
+component include/flac https://github.com/xiph/flac BSD-3-Clause
+component include/lame https://lame.sourceforge.io LGPL-2.0-or-later
+component include/lhasa https://github.com/fragglet/lhasa ISC
+component include/minimp3 https://github.com/lieff/minimp3 CC0-1.0
+component include/miniz https://github.com/richgel999/miniz MIT
+component include/mpg123 https://www.mpg123.de LGPL-2.1-only
+component include/nlohmann-json https://github.com/nlohmann/json MIT
+component include/ogg https://github.com/xiph/ogg BSD-3-Clause
+component include/opus https://github.com/xiph/opus BSD-3-Clause
+component include/opusenc https://github.com/xiph/libopusenc BSD-3-Clause
+component include/opusfile https://github.com/xiph/opusfile BSD-3-Clause
+component include/portaudio https://github.com/PortAudio/portaudio MIT
+component include/premake https://github.com/premake/premake-core BSD-3-Clause
+component include/premake/binmodules/luasocket https://github.com/lunarmodules/luasocket MIT
+component include/premake/contrib/curl https://github.com/curl/curl curl
+component include/premake/contrib/libzip https://libzip.org BSD-3-Clause
+component include/premake/contrib/lua https://www.lua.org MIT
+component include/premake/contrib/luashim https://github.com/premake/premake-core BSD-3-Clause
+component include/premake/contrib/mbedtls https://github.com/Mbed-TLS/mbedtls Apache-2.0 OR GPL-2.0-or-later
+component include/premake/contrib/zlib https://github.com/madler/zlib Zlib
+component include/premake/modules/xcode https://github.com/premake/premake-core BSD-3-Clause
+component include/pthread-win32 https://github.com/GerHobbelt/pthread-win32 LGPL-2.1-only
+component include/pugixml https://github.com/zeux/pugixml MIT
+component include/r8brain https://github.com/avaneev/r8brain-free-src MIT
+component include/rtaudio https://github.com/thestk/rtaudio MIT
+component include/rtkit https://git.0pointer.net/rtkit.git MIT
+component include/rtmidi https://github.com/thestk/rtmidi MIT
+component include/stb_vorbis https://github.com/nothings/stb MIT OR Unlicense
+component include/unrar https://www.rarlab.com LicenseRef-UnRAR
+component include/vorbis https://github.com/xiph/vorbis BSD-3-Clause
+component include/zlib https://github.com/madler/zlib Zlib
+component src/mpt https://github.com/OpenMPT/openmpt.git BSL-1.0 OR BSD-3-Clause

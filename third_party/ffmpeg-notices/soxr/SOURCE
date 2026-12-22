@@ -1,0 +1,6 @@
+source https://git.code.sf.net/p/soxr/code
+commit 945b592b70470e29f917f4de89b4281fbbd540c0
+licence LGPL-2.1-or-later
+file COPYING.LGPL COPYING.LGPL
+file LICENCE LICENCE
+component src/pffft.c https://bitbucket.org/jpommier/pffft LicenseRef-FFTPACK

@@ -1,0 +1,8 @@
+source https://github.com/sekrit-twc/zimg.git
+commit 67e0603271c080e22c8429856dd4a8a56587e61e
+licence WTFPL
+file COPYING COPYING
+component graphengine https://github.com/sekrit-twc/graphengine.git@cb5b2ce13384ec2491f0c37256ea210034799f69 WTFPL
+component graphengine/test/googletest https://github.com/google/googletest.git@e2239ee6043f73722e7aa812a459f54a28552929 BSD-3-Clause
+component test/extra/googletest https://github.com/google/googletest.git@6910c9d9165801d8827d628cb72eb7ea9dd538c5 BSD-3-Clause
+component test/extra/musl-libm https://musl.libc.org MIT

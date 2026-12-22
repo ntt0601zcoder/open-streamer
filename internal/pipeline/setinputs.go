@@ -17,10 +17,18 @@ var ErrNotRunning = errors.New("pipeline: not running")
 // last: the next activation is a switch, whichever input it is.
 const lastGone = -2
 
-// edit is a SetSources request; Run answers on ans, which has room for it.
+// edit is a SetSources or an Activate request; Run answers on ans, which
+// has room for it.
 type edit struct {
-	inputs []ingest.Input
-	ans    chan error
+	inputs   []ingest.Input
+	activate int // the input Activate pins; -1 for a SetSources request
+	ans      chan answer
+}
+
+// answer is Run's answer to an edit; already is Activate's.
+type answer struct {
+	already bool
+	err     error
 }
 
 // SetInputs replaces the inputs, by priority, while Run runs, and returns
@@ -62,7 +70,7 @@ func (p *Pipeline) SetSources(ctx context.Context, inputs []ingest.Input) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	e := edit{inputs: cloneInputs(inputs), ans: make(chan error, 1)}
+	e := edit{inputs: cloneInputs(inputs), activate: -1, ans: make(chan answer, 1)}
 	select {
 	case <-p.done:
 		return ErrNotRunning
@@ -77,7 +85,7 @@ func (p *Pipeline) SetSources(ctx context.Context, inputs []ingest.Input) error 
 	}
 	// Run answers every request it takes before it does anything else, so
 	// the answer is there even when Run has returned since.
-	return <-e.ans
+	return (<-e.ans).err
 }
 
 // Inputs returns the URLs in force, by priority. Safe from any goroutine.
@@ -99,7 +107,9 @@ func (p *Pipeline) Sources() []ingest.Input {
 // that go are closed first, so an added input may reuse an address; schedule
 // then opens what is due. Removing the active input flushes the Clock as a
 // failure does, without an event or a backoff: the next activation's Break
-// is the one epoch change.
+// is the one epoch change. The pin follows its input, and clears when it
+// goes or when the edit makes it input 0 while it is active; a pending pin's
+// attempt left below the active input is neither closed nor reset.
 func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	if slices.EqualFunc(p.srcs, srcs, ingest.Input.Equal) {
 		return nil // nothing to change: a search goes on as it was
@@ -159,20 +169,30 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 			}
 			continue
 		}
-		inputs[i] = &input{passive: passive[i]}
+		inputs[i] = &input{passive: passive[i], state: InputIdle}
 	}
-	p.inputs = inputs
 	if p.last >= 0 {
 		if p.last = to[p.last]; p.last < 0 {
 			p.last = lastGone
 		}
 	}
+	if p.pin >= 0 {
+		switch p.pin = to[p.pin]; {
+		case p.pin < 0:
+			p.manual, p.pinBy = false, time.Time{}
+		case p.pin == 0 && p.pinHolds():
+			p.pin = -1 // the pinned active input is input 0 now: nothing ranks above it
+		}
+	}
 	p.mu.Lock()
+	p.pinned = p.pin
+	p.inputs = inputs // with srcs, so InputStats and Sources agree
 	p.srcs = srcs
 	p.opt.Inputs = urlsOf(srcs)
 	if p.act != nil {
 		p.st.Active = p.act.in
 	}
+	p.waitStatesLocked(p.now())
 	p.mu.Unlock()
 	if p.act == nil {
 		// No search goes on over an edited list: every added input opens at
@@ -180,13 +200,16 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 		p.search = false
 	} else {
 		// As at an activation, for the inputs now below the active one.
-		for _, in := range p.inputs[p.act.in+1:] {
+		for i := p.act.in + 1; i < len(p.inputs); i++ {
+			in, exempt := p.inputs[i], p.manual && i == p.pin
 			switch o := in.a; {
 			case o == nil:
 			case in.passive:
 				o.deadline = time.Time{}
-				o.resetProbe()
-			default:
+				if !exempt {
+					o.resetProbe()
+				}
+			case !exempt:
 				p.stopAttempt(o)
 			}
 		}

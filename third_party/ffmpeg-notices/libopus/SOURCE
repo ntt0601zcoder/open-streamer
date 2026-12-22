@@ -1,0 +1,7 @@
+source https://github.com/xiph/opus.git
+commit a8b2545eec71e0f53ecead2d583e7b6baa42684d
+licence BSD-3-Clause
+file COPYING COPYING
+file LICENSE_PLEASE_READ.txt LICENSE_PLEASE_READ.txt
+component celt/kiss_fft.c https://github.com/mborgerding/kissfft BSD-2-Clause
+component dnn/models https://media.xiph.org/opus/models/opus_data-a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e.tar.gz NOASSERTION

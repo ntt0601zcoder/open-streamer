@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -564,8 +565,8 @@ func parseFFmpegMajor(line string) (int, bool) {
 
 // EnvTranscoder names the environment variable that holds the path of a
 // bundled ostranscoder (dist/ostranscoder-<arch>/ostranscoder, built by make
-// ostranscoder or by CI's transcoder jobs). CI sets it in the test and
-// coverage jobs; scripts/test-ci-peers.sh mounts it at the same path.
+// ostranscoder or by CI's transcoder jobs). CI sets it in the
+// test-shard jobs; scripts/test-ci-peers.sh mounts it at the same path.
 const EnvTranscoder = "OS_TRANSCODER"
 
 // OSTranscoder returns the path of an ostranscoder built with -tags libav:
@@ -657,8 +658,92 @@ func NVENC(t testing.TB, transcoder string) {
 	t.Skipf("no NVENC device: %s", line)
 }
 
+// probeUnsupported is the exit status of -probe nvenc CODEC when the GPU
+// has no NVENC encoder of the codec.
+const probeUnsupported = 4
+
+// NVENCCodec is NVENC for one codec ("h264", "h265" or "av1"): it runs
+// transcoder -probe nvenc CODEC, and returns the most B-frames the probe
+// says the GPU encodes for it, where 3 means at least 3. A GPU without an
+// encoder of the codec (exit 4) always skips the test, with
+// OS_REQUIRE_NVENC=1 too: that is what the GPU is, not a missing device. Any
+// other failure skips it, or fails it when OS_REQUIRE_NVENC=1.
+func NVENCCodec(t testing.TB, transcoder, codec string) (maxB int) {
+	t.Helper()
+	maxB, lacks, ok := probeNVENCCodec(t, transcoder, codec)
+	if ok && lacks != "" {
+		t.Skipf("this GPU has no %s NVENC: %s", codec, lacks)
+		return 0
+	}
+	return maxB
+}
+
+// NVENCWithout is NVENCCodec turned round, for a test of what happens on a
+// GPU that has NVENC but no encoder of codec: it returns when -probe nvenc
+// CODEC exits 4, and skips the test when the GPU encodes the codec
+// (SkipGPUEncodes). Without the opt-in, or without an NVENC device at all,
+// it skips or fails as NVENCCodec does.
+func NVENCWithout(t testing.TB, transcoder, codec string) {
+	t.Helper()
+	_, lacks, ok := probeNVENCCodec(t, transcoder, codec)
+	if ok && lacks == "" {
+		SkipGPUEncodes(t, codec, "")
+	}
+}
+
+// SkipGPUEncodes skips a test of what a GPU lacks, on a GPU that has it: the
+// reason is "this GPU encodes CODEC[ WHAT] on NVENC". make test-nvenc
+// (scripts/nvenc-skips.awk) tolerates such a skip, as it does NVENCCodec's
+// for a GPU without the codec.
+func SkipGPUEncodes(t testing.TB, codec, what string) {
+	t.Helper()
+	if what != "" {
+		what = " " + what
+	}
+	t.Skipf("this GPU encodes %s%s on NVENC: the test is of a GPU that does not", codec, what)
+}
+
+// probeNVENCCodec runs transcoder -probe nvenc CODEC. ok is false when the
+// test has been skipped or failed: without the opt-in, or when the probe
+// failed for another reason than a GPU without the codec. Otherwise lacks
+// is the probe's reason when it exited 4 (never "", since probeReason falls
+// back to the exit status), and "" with maxB when it exited 0.
+func probeNVENCCodec(t testing.TB, transcoder, codec string) (maxB int, lacks string, ok bool) {
+	t.Helper()
+	if !NVENCOptedIn() {
+		t.Skipf("%s", NVENCOptIn)
+		return 0, "", false
+	}
+	out, err := exec.CommandContext(t.Context(), transcoder, "-probe", "nvenc", codec).CombinedOutput() //nolint:gosec // test peers
+	if err == nil {
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if n, found := strings.CutPrefix(strings.TrimSpace(line), "nvenc "+codec+": ok, max b-frames "); found {
+				if maxB, err := strconv.Atoi(n); err == nil {
+					return maxB, "", true
+				}
+			}
+		}
+		t.Fatalf("ostranscoder -probe nvenc %s printed no max b-frames", codec)
+		return 0, "", false
+	}
+	line := probeReason(named(string(out), transcoder), pathless(err))
+	if exit, isExit := errors.AsType[*exec.ExitError](err); isExit && exit.ExitCode() == probeUnsupported {
+		return 0, line, true
+	}
+	if os.Getenv(EnvRequireNVENC) == "1" {
+		t.Fatalf("no NVENC device for %s: %s (%s=1)", codec, line, EnvRequireNVENC)
+		return 0, "", false
+	}
+	t.Skipf("no NVENC device for %s: %s", codec, line)
+	return 0, "", false
+}
+
+// probeVerdict starts the line of a probe's verdict: "nvenc:" of -probe
+// nvenc, "nvenc <codec>:" of -probe nvenc CODEC.
+var probeVerdict = regexp.MustCompile(`^nvenc( [a-z0-9]+)?:`)
+
 // probeReason is the reason a probe failed, from its output: the line that
-// starts with "nvenc:" (the probe's verdict) followed by libav's other
+// probeVerdict matches (the probe's verdict) followed by libav's other
 // lines in parentheses, or every line when none does, or err when it
 // printed nothing.
 func probeReason(out string, err error) string {
@@ -668,7 +753,7 @@ func probeReason(out string, err error) string {
 		line = strings.TrimSpace(line)
 		switch {
 		case line == "":
-		case verdict == "" && strings.HasPrefix(line, "nvenc:"):
+		case verdict == "" && probeVerdict.MatchString(line):
 			verdict = line
 		default:
 			other = append(other, line)

@@ -163,6 +163,68 @@ func synthAV(t *testing.T, epoch uint32, start int64) []hub.Delivery {
 	return out
 }
 
+// TestMPDLongSegments lists segments longer than the target, as a 10 s
+// keyframe interval makes them: the window and the suggested delay are of the
+// longest listed segment, so the delay is behind media that is listed, and
+// the delay is at most what is listed. A segment past the listed prefix does
+// not count, and segments of the target or shorter leave both at the
+// target's.
+func TestMPDLongSegments(t *testing.T) {
+	const tick = 3600
+	at := func(d time.Duration) func() time.Time { return func() time.Time { return t0.Add(d) } }
+	for _, c := range []struct {
+		name         string
+		gops         []int // frames
+		now          func() time.Time
+		listed       int
+		depth, delay time.Duration
+	}{
+		{"10 s", []int{250, 250, 250, 250}, farFuture, 4, time.Minute, 30 * time.Second},
+		// Three of 4 s would reach 4 s before the first listed segment.
+		{"one long of three", []int{50, 100, 50}, farFuture, 3, 24 * time.Second, 8 * time.Second},
+		{"one long, then short ones", []int{250, 50, 50, 50, 50, 50}, farFuture, 6, time.Minute, 20 * time.Second},
+		{"the long one not listed yet", []int{50, 50, 250}, at(5 * time.Second), 2, 12 * time.Second, 6 * time.Second},
+		{"a short last one", []int{50, 50, 10}, farFuture, 3, 12 * time.Second, 6 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var ds []hub.Delivery
+			var start int64
+			for _, n := range c.gops {
+				ds = append(ds, synthRate(h264Config(t), 1, start, n, tick, n)...)
+				start += int64(n) * tick
+			}
+			p := packFeed(t, Options{Window: 6, MaxDuration: 11 * media.ClockRate, Now: c.now}, ds,
+				media.Anchor{Epoch: 1, Start: 0, Wall: t0})
+			require.Equal(t, c.listed, p.Snapshot().Listed)
+			m := mpdOf(t, serve(p))
+			assert.Equal(t, c.depth, time.Duration(m.TimeShiftBufferDepth), "timeShiftBufferDepth")
+			assert.Equal(t, c.delay, time.Duration(m.SuggestedPresentationDelay), "suggestedPresentationDelay")
+			assert.Equal(t, 2*time.Second, time.Duration(m.MinimumUpdatePeriod), "minimumUpdatePeriod")
+		})
+	}
+}
+
+// TestSuggestedDelay: three of the longest of the last DelaySegments
+// segments, at most their sum, at least three targets.
+func TestSuggestedDelay(t *testing.T) {
+	const sec = media.ClockRate
+	for _, c := range []struct {
+		name string
+		durs []int64
+		want time.Duration
+	}{
+		{"none", nil, 6 * time.Second},
+		{"at the target", []int64{2 * sec, 2 * sec, 2 * sec}, 6 * time.Second},
+		{"shorter", []int64{sec}, 6 * time.Second},
+		{"10 s", []int64{10 * sec, 10 * sec, 10 * sec, 10 * sec}, 30 * time.Second},
+		{"capped at the sum", []int64{10 * sec, 2 * sec, 2 * sec, 2 * sec, 2 * sec, 2 * sec}, 20 * time.Second},
+		{"the sum below three targets", []int64{4 * sec}, 6 * time.Second},
+		{"a long one before the last six", []int64{10 * sec, 2 * sec, 2 * sec, 2 * sec, 2 * sec, 2 * sec, 2 * sec}, 6 * time.Second},
+	} {
+		assert.Equal(t, c.want, SuggestedDelay(2*sec, c.durs), c.name)
+	}
+}
+
 // mediaEnd returns the end of a timeline entry as an offset from the start of
 // its period, rounded up.
 func mediaEnd(tpl *dash.SegmentTemplate, sg dash.Seg) time.Duration {

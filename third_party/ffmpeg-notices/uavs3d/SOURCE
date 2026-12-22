@@ -1,0 +1,5 @@
+source https://github.com/uavs3/uavs3d.git
+commit 0e20d2c291853f196c68922a264bcd8471d75b68
+licence BSD-3-Clause
+file COPYING COPYING
+components: none

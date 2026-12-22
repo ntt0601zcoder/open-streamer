@@ -70,6 +70,11 @@ type Options struct {
 	Target int64            // segment target in 90 kHz ticks; 0 means 180000 (2 s)
 	Window int              // segments kept; 0 means 6
 	Now    func() time.Time // nil means time.Now
+	// MaxDuration is the longest a segment may last without a keyframe to
+	// close it, in ticks, before it is cut there as Forced
+	// (segment.Options.MaxDuration); 0 means 5 × Target. It must exceed the
+	// time between the hub's keyframes.
+	MaxDuration int64
 	// ABR marks the stream as an ABR presentation (ruling R-B1): every video
 	// track is a rendition of the same content, keyed at the same PTS. The
 	// segmenter then aligns the video tracks (segment.Options.AlignVideo),
@@ -92,6 +97,16 @@ type Options struct {
 	// Sink is the packager's first sink: the first segment packaged goes to
 	// it (R-DV3). nil means none.
 	Sink Sink
+	// NoTS turns the TS form off: nothing is muxed as TS, and every hls/
+	// file answers 404. cmaf/ and the MPD are served as ever. It is for a
+	// hub whose video MPEG-TS cannot carry (ts.Carries).
+	NoTS bool
+	// EncodedKeys declares that every video key of the hub starts a closed
+	// GOP, as an encoded rung's keys do: the playlists then carry
+	// EXT-X-INDEPENDENT-SEGMENTS for any video codec. Without it only H.264
+	// counts, whose keys are IDRs even in a source; an H.265 source may key
+	// on CRA pictures. A Forced segment still removes it.
+	EncodedKeys bool
 }
 
 // Sink receives every segment a packager packages, in Seq order, right after
@@ -144,6 +159,8 @@ type Packager struct {
 	target   int64
 	window   int
 	abr      bool
+	noTS     bool
+	encoded  bool // Options.EncodedKeys
 	now      func() time.Time
 	errors   atomic.Uint64
 	fallback atomic.Uint64
@@ -192,6 +209,8 @@ func NewPackager(h *hub.Hub, opt Options) *Packager {
 		target:  opt.Target,
 		window:  opt.Window,
 		abr:     opt.ABR,
+		noTS:    opt.NoTS,
+		encoded: opt.EncodedKeys,
 		now:     opt.Now,
 		epochs:  map[uint32]*epochState{},
 		nextN:   map[int]uint64{},
@@ -212,7 +231,7 @@ func NewPackager(h *hub.Hub, opt Options) *Packager {
 	if p.now == nil {
 		p.now = time.Now
 	}
-	p.seg = segment.New(segment.Options{Target: p.target, AlignVideo: p.abr, Join: opt.Join})
+	p.seg = segment.New(segment.Options{Target: p.target, MaxDuration: opt.MaxDuration, AlignVideo: p.abr, Join: opt.Join})
 	p.SetAudioLanguage(opt.AudioLanguage)
 	p.SetSink(opt.Sink)
 	return p
@@ -236,6 +255,11 @@ func (p *Packager) Target() int64 { return p.target }
 
 // ABR reports whether the packager is an ABR presentation (Options.ABR).
 func (p *Packager) ABR() bool { return p.abr }
+
+// EncodedKeys reports whether the packager was told that every video key
+// of its hub starts a closed GOP (Options.EncodedKeys). The DVR records it
+// with each video track.
+func (p *Packager) EncodedKeys() bool { return p.encoded }
 
 // SetAudioLanguage replaces the declared language of the audio (R-L2). The
 // next Snapshot, and so every playlist and MPD built after the call returns,
@@ -391,7 +415,7 @@ func (p *Packager) Snapshot() Snapshot {
 	p.mu.Lock()
 	s := p.st.snapshot()
 	p.mu.Unlock()
-	s.Target, s.Window, s.Now, s.ABR = p.target, p.window, now, p.abr
+	s.Target, s.Window, s.Now, s.ABR, s.EncodedKeys = p.target, p.window, now, p.abr, p.encoded
 	if lang := p.lang.Load(); lang != nil {
 		s.AudioLanguage = *lang
 	}
@@ -418,9 +442,11 @@ func (p *Packager) pack(s segment.Segment) {
 		Duration:      s.Duration,
 		End:           s.End,
 	}
-	if p.abr {
+	switch {
+	case p.noTS:
+	case p.abr:
 		info.VariantTS = p.muxVariants(s)
-	} else {
+	default:
 		p.packTS(&info, s)
 	}
 	if s.Discontinuity {
@@ -555,8 +581,9 @@ func (p *Packager) muxTS(frames []media.Frame) []byte {
 }
 
 // muxVariants writes the segment's ABR variants (ruling R-B4): one TS per
-// video track with frames in the segment, ascending, holding that track's
-// frames at track index 0 and every audio frame at 1 + its track's rank
+// video track with frames in the segment whose codec MPEG-TS carries
+// (ts.Carries; any other track is left out, which is no error), ascending,
+// holding that track's frames at track index 0 and every audio frame at 1 + its track's rank
 // among the known audio tracks and the segment's, so a variant's PIDs stay
 // put across segments. Each variant has its own muxer, kept across segments
 // for its continuity counters. A variant that fails to mux counts an error
@@ -586,7 +613,7 @@ func (p *Packager) muxVariants(seg segment.Segment) []VariantTS {
 		switch {
 		case f.Track < 0 || (k != media.KindVideo && k != media.KindAudio):
 			bad = true
-		case k == media.KindVideo && !slices.Contains(videos, f.Track):
+		case k == media.KindVideo && !slices.Contains(videos, f.Track) && ts.Carries(cfgs[f.Track].Codec):
 			videos = append(videos, f.Track)
 		case k == media.KindAudio && !slices.Contains(audios, f.Track):
 			audios = append(audios, f.Track)

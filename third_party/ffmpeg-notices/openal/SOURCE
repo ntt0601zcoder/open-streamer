@@ -1,0 +1,10 @@
+source https://github.com/kcat/openal-soft.git
+commit 4a52288b772d1722713675f71bb30f321e78fd80
+licence LGPL-2.0-or-later
+file COPYING COPYING
+file LICENSE-pffft LICENSE-pffft
+file LICENSE.Apache-2.0.txt LICENSE.Apache-2.0.txt
+file LICENSE.BSD-3-Clause.txt LICENSE.BSD-3-Clause.txt
+component common/pffft.cpp https://bitbucket.org/jpommier/pffft LicenseRef-FFTPACK
+component fmt-11.2.0 https://github.com/fmtlib/fmt MIT
+component gsl https://github.com/microsoft/GSL MIT

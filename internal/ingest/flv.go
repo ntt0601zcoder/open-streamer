@@ -362,8 +362,15 @@ func (f *flvFrames) video(m rtmp.Media) ([]Frame, error) {
 		return nil, fmt.Errorf("ingest: flv: video tag: %w", err)
 	}
 	codec := media.CodecH264
-	if tag.Codec == rtmp.VideoHEVC {
+	switch tag.Codec {
+	case rtmp.VideoHEVC:
 		codec = media.CodecH265
+	case rtmp.VideoAV1:
+		// AV1 is not an input codec: skipped and counted, as an
+		// unsupported codec is.
+		f.n.unsupported.Add(1)
+		return nil, nil
+	case rtmp.VideoAVC:
 	}
 	switch tag.Kind {
 	case rtmp.VideoSequenceStart:

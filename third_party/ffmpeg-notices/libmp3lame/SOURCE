@@ -1,0 +1,6 @@
+source https://svn.code.sf.net/p/lame/svn/trunk/lame
+commit 7113
+licence LGPL-2.0-or-later
+file COPYING COPYING
+file LICENSE LICENSE
+components: none

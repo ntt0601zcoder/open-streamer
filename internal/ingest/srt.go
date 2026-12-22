@@ -101,6 +101,19 @@ func (c *srtCaller) Spec() Spec { return c.ts.Spec() }
 // Stats implements Reader.
 func (c *srtCaller) Stats() map[string]uint64 { return c.ts.Stats() }
 
+// Loss implements LossCounter: the connection's counts (see LossCounter);
+// ok is always true.
+func (c *srtCaller) Loss() (lost, received uint64, ok bool) {
+	return srtLoss(c.conn)
+}
+
+// srtLoss is conn's loss counts: PktRecvDrop and PktRecvUnique.
+func srtLoss(conn srt.Conn) (lost, received uint64, ok bool) {
+	var s srt.Statistics
+	conn.Stats(&s)
+	return s.Accumulated.PktRecvDrop, s.Accumulated.PktRecvUnique, true
+}
+
 // Close implements Reader.
 func (c *srtCaller) Close() error {
 	if err := c.ts.Close(); err != nil {
@@ -133,6 +146,7 @@ type srtListener struct {
 	closed   bool
 	pending  srt.Conn // accepted, waiting for its PMT
 	cur      *tsReader
+	curConn  srt.Conn // cur's connection, for Loss
 	kinds    []media.Kind
 	doneStat map[string]uint64 // counters of finished publishers
 	disc     bool              // a new publisher took over: report ErrDiscontinuity
@@ -153,7 +167,7 @@ func openSRTListener(ctx context.Context, rawURL, addr string, cfg srt.Config, p
 
 	// The first publisher and its PMT, bounded by ctx.
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
-	cur, err := l.nextPublisher(ctx)
+	cur, conn, err := l.nextPublisher(ctx)
 	if !stop() {
 		if err == nil {
 			err = ctx.Err()
@@ -164,7 +178,7 @@ func openSRTListener(ctx context.Context, rawURL, addr string, cfg srt.Config, p
 		_ = l.Close()
 		return nil, err
 	}
-	l.setCur(cur)
+	l.setCur(cur, conn)
 	l.mu.Lock()
 	l.disc = false
 	l.mu.Unlock()
@@ -218,21 +232,21 @@ func (l *srtListener) release() {
 // PMT. A publisher that fails before its PMT is dropped and the wait goes on,
 // but for one whose PAT lacks the input's program: that fails the input
 // (R-D5), since waiting would end in the start limit, without the reason.
-func (l *srtListener) nextPublisher(ctx context.Context) (*tsReader, error) {
+func (l *srtListener) nextPublisher(ctx context.Context) (*tsReader, srt.Conn, error) {
 	for {
 		var conn srt.Conn
 		select {
 		case conn = <-l.conns:
 		case <-l.done:
-			return nil, errSRTClosed
+			return nil, nil, errSRTClosed
 		case <-ctx.Done():
-			return nil, srtErr(l.rawURL, "accept", ctx.Err())
+			return nil, nil, srtErr(l.rawURL, "accept", ctx.Err())
 		}
 		l.mu.Lock()
 		if l.closed {
 			l.mu.Unlock()
 			_ = conn.Close()
-			return nil, errSRTClosed
+			return nil, nil, errSRTClosed
 		}
 		l.pending = conn
 		l.mu.Unlock()
@@ -242,14 +256,14 @@ func (l *srtListener) nextPublisher(ctx context.Context) (*tsReader, error) {
 		closed := l.closed
 		l.mu.Unlock()
 		if err == nil {
-			return r, nil
+			return r, conn, nil
 		}
 		l.release()
 		if closed {
-			return nil, errSRTClosed
+			return nil, nil, errSRTClosed
 		}
 		if ctx.Err() != nil || programAbsent(err) {
-			return nil, srtErr(l.rawURL, "open", err)
+			return nil, nil, srtErr(l.rawURL, "open", err)
 		}
 	}
 }
@@ -264,17 +278,18 @@ func programAbsent(err error) bool {
 // errSRTClosed is returned by Read after Close.
 var errSRTClosed = errors.New("ingest: srt: closed")
 
-// setCur makes cur the current publisher, with a discontinuity before its
-// first frame. When Close ran since nextPublisher returned it, nobody else
-// will close cur: setCur closes it and reports false.
-func (l *srtListener) setCur(cur *tsReader) bool {
+// setCur makes cur, read off conn, the current publisher, with a
+// discontinuity before its first frame. When Close ran since nextPublisher
+// returned it, nobody else will close cur: setCur closes it and reports
+// false.
+func (l *srtListener) setCur(cur *tsReader, conn srt.Conn) bool {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
 		_ = cur.Close()
 		return false
 	}
-	l.cur = cur
+	l.cur, l.curConn = cur, conn
 	l.kinds = cur.Kinds()
 	l.disc = true
 	l.mu.Unlock()
@@ -294,11 +309,11 @@ func (l *srtListener) Read() (Frame, error) {
 			return Frame{}, errSRTClosed
 		}
 		if cur == nil {
-			next, err := l.nextPublisher(context.Background())
+			next, conn, err := l.nextPublisher(context.Background())
 			if err != nil {
 				return Frame{}, err
 			}
-			if !l.setCur(next) {
+			if !l.setCur(next, conn) {
 				return Frame{}, errSRTClosed
 			}
 			continue
@@ -328,7 +343,7 @@ func (l *srtListener) Read() (Frame, error) {
 func (l *srtListener) retire(cur *tsReader) {
 	l.mu.Lock()
 	retireStats(l.doneStat, cur.Stats())
-	l.cur = nil
+	l.cur, l.curConn = nil, nil
 	l.busy = false
 	l.mu.Unlock()
 	_ = cur.Close()
@@ -346,6 +361,19 @@ func (l *srtListener) Kinds() []media.Kind {
 
 // Spec implements Reader.
 func (l *srtListener) Spec() Spec { return l.spec }
+
+// Loss implements LossCounter: the current publisher's connection's counts
+// (see LossCounter), which start at zero with each publisher; ok is false
+// while there is none. The connection is asked outside l.mu.
+func (l *srtListener) Loss() (lost, received uint64, ok bool) {
+	l.mu.Lock()
+	conn := l.curConn
+	l.mu.Unlock()
+	if conn == nil {
+		return 0, 0, false
+	}
+	return srtLoss(conn)
+}
 
 // Stats implements Reader. The counters are summed over the publishers;
 // pids_absent is the current publisher's alone, and absent while there is

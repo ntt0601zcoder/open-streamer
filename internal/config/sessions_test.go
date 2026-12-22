@@ -206,3 +206,28 @@ func TestTokenSecretBoundsMatchToken(t *testing.T) {
 	assert.Equal(t, token.MinSecretBytes, minTokenSecretBytes)
 	assert.Equal(t, token.MaxSecretBytes, maxTokenSecretBytes)
 }
+
+// TestGeoIPDBKey checks sessions.geoip_db (v2.0.1): an absolute, clean
+// path or "", and no error quotes it. Parse does no I/O: a file that does
+// not exist parses.
+func TestGeoIPDBKey(t *testing.T) {
+	assert.Empty(t, parseOK(t, head()).Doc.Sessions.GeoIPDB)
+	assert.Empty(t, parseOK(t, head()+sessionsYAML(`geoip_db: ""`)).Doc.Sessions.GeoIPDB)
+	p := parseOK(t, head()+sessionsYAML("geoip_db: /nonexistent/secret-dir-123/GeoLite2-Country.mmdb"))
+	assert.Equal(t, "/nonexistent/secret-dir-123/GeoLite2-Country.mmdb", p.Doc.Sessions.GeoIPDB)
+	assert.Equal(t, p.Doc.Sessions.GeoIPDB, p.Doc.Sessions.Resolved().GeoIPDB)
+
+	for path, want := range map[string]string{
+		"relative/secret-dir-123.mmdb":      "sessions.geoip_db: must be an absolute path",
+		"secret-dir-123.mmdb":               "sessions.geoip_db: must be an absolute path",
+		"/srv/./secret-dir-123.mmdb":        "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"/srv//secret-dir-123.mmdb":         "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"/srv/x/../secret-dir-123.mmdb":     "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"/srv/secret-dir-123/":              "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"\"/srv/secret-dir-123\\x01.mmdb\"": "sessions.geoip_db: holds a control byte",
+	} {
+		msg := oneErr(t, head()+sessionsYAML("geoip_db: "+path))
+		assert.Equal(t, want, msg, path)
+		assert.NotContains(t, msg, "secret-dir-123", path)
+	}
+}

@@ -175,9 +175,12 @@ func TestPublishSessionLifecycle(t *testing.T) {
 	e.waitPublishes(t, 0)
 	require.Eventually(t, func() bool { return len(e.endedReasons()["cam7"]) == 2 }, waitFor, time.Millisecond)
 	assert.Equal(t, []string{"closed", "kicked"}, e.endedReasons()["cam7"])
-	e.svc.mu.Lock()
-	assert.Empty(t, e.svc.live, "the watcher forgot both")
-	e.svc.mu.Unlock()
+	// The watcher forgets a publisher after its session's end is reported.
+	require.Eventually(t, func() bool {
+		e.svc.mu.Lock()
+		defer e.svc.mu.Unlock()
+		return len(e.svc.live) == 0
+	}, waitFor, time.Millisecond, "the watcher forgot both")
 
 	// A refused offer opens no session: a closed registry.
 	tk, err = e.svc.Resolve(req(sessions.RTMP, "cams/z1", ""))

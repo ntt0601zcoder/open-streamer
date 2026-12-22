@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 // Frame rule names.
@@ -23,7 +24,9 @@ const (
 	// RuleAudioKey: every audio frame has Key true and RASL false.
 	RuleAudioKey = "audio-key-not-rasl"
 	// RuleParamSets: video Data holds no VPS, SPS, PPS or AUD NAL unit (by
-	// the Config codec); parameter sets live only in the Config.
+	// the Config codec); parameter sets live only in the Config. AV1 Data
+	// holds whole OBUs with size fields, none a temporal delimiter or a
+	// sequence header, which lives only in the Config.
 	RuleParamSets = "no-param-sets-in-data"
 	// RuleConfigChange: a track's Config pointer changes only at that
 	// track's first frame of a new epoch. Raw demuxer output has no epochs,
@@ -157,9 +160,10 @@ type epochRange struct {
 	firstTrack     int
 }
 
-// paramSetIn returns the type of the first VPS, SPS, PPS or AUD NAL unit in
-// the data of f, a video frame.
-func paramSetIn(f media.Frame) (uint8, bool) {
+// paramSetIn describes the first VPS, SPS, PPS or AUD NAL unit in the data
+// of f, a video frame; for AV1, the first temporal delimiter or sequence
+// header OBU, or an element that is not whole OBUs.
+func paramSetIn(f media.Frame) (string, bool) {
 	for _, n := range f.Data {
 		if len(n) == 0 {
 			continue
@@ -167,16 +171,26 @@ func paramSetIn(f media.Frame) (uint8, bool) {
 		switch f.Config.Codec {
 		case media.CodecH264:
 			if typ := n[0] & 0x1f; typ >= 7 && typ <= 9 { // SPS, PPS, AUD
-				return typ, true
+				return fmt.Sprintf("h264 data holds NAL unit type %d", typ), true
 			}
 		case media.CodecH265:
 			if typ := (n[0] >> 1) & 0x3f; typ >= 32 && typ <= 35 { // VPS, SPS, PPS, AUD
-				return typ, true
+				return fmt.Sprintf("h265 data holds NAL unit type %d", typ), true
+			}
+		case media.CodecAV1:
+			obus, err := av1.Split(n)
+			if err != nil {
+				return fmt.Sprintf("av1 data is not whole OBUs: %v", err), true
+			}
+			for _, o := range obus {
+				if o.Type == av1.OBUTemporalDelimiter || o.Type == av1.OBUSequenceHeader {
+					return fmt.Sprintf("av1 data holds OBU type %d", o.Type), true
+				}
 			}
 		case media.CodecAAC:
 		}
 	}
-	return 0, false
+	return "", false
 }
 
 // CheckFrames returns every rule violation found in frames, in input order.
@@ -244,8 +258,8 @@ func CheckFrames(frames []media.Frame, opt FrameOptions) []Violation {
 				add(RuleAudioKey, f, i, "audio frame has Key %v and RASL %v", f.Key, f.RASL)
 			}
 		case media.KindVideo:
-			if typ, ok := paramSetIn(f); ok && on(RuleParamSets) {
-				add(RuleParamSets, f, i, "%s data holds NAL unit type %d", f.Config.Codec, typ)
+			if what, ok := paramSetIn(f); ok && on(RuleParamSets) {
+				add(RuleParamSets, f, i, "%s", what)
 			}
 		}
 

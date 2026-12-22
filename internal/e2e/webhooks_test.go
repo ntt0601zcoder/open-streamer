@@ -471,6 +471,7 @@ func hookFailover(t *testing.T, k *hookKinds) {
 	require.Len(t, switched, 1)
 	assert.Equal(t, 0, switched[0].From, "input.switched's from")
 	assert.Equal(t, 1, switched[0].To, "input.switched's to")
+	assert.Equal(t, "failover", switched[0].Reason, "input.switched's reason")
 	st = m.status(t, "fo")
 	assert.Equal(t, st.Inputs[1], switched[0].URL, "input.switched's url is to's")
 	assert.EqualValues(t, 1, st.Switches, "input_switches")
@@ -864,6 +865,7 @@ var hookElsewhere = map[events.Type]string{
 	events.ConfigReloadFailed.Type(): "internal/server TestServerWebhookEvents",
 	events.SessionStarted.Type():     "internal/e2e TestSessionsEvents", // opt-in: no TestWebhooks receiver gets either
 	events.SessionEnded.Type():       "internal/e2e TestSessionsEvents",
+	events.SessionRefused.Type():     "internal/sessions TestSessionRefusedEvent, internal/e2e TestPlaybackPolicyLiveEditEndsSessions", // opt-in
 	events.RecordingStarted.Type():   "internal/server TestServerDVREvents, internal/stream TestDVREvents",
 	events.RecordingStopped.Type():   "internal/server TestServerDVREvents, internal/stream TestDVREvents",
 	events.RecordingDropped.Type():   "internal/server TestServerDVREvents",

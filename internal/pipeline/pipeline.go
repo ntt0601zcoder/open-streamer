@@ -17,6 +17,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/meter"
 )
 
 // DefaultStallTimeout is Options.StallTimeout when it is zero; exported for
@@ -33,6 +34,9 @@ const (
 	liveMaxDrift         = 2 * time.Second        // Clock MaxDrift for live inputs
 	writeRun             = 64                     // the most frames the writer hands a live hub as one step
 	maxProbeBytes        = 32 << 20               // a probe drops its held frames over this, until its next key
+	// paceSlack bounds how far from now a paced probe's frame may be due,
+	// ahead or behind, before its pace is anchored again (paceProbe).
+	paceSlack = 2 * time.Second
 )
 
 var (
@@ -75,6 +79,9 @@ type Options struct {
 	Sleep   func(ctx context.Context, d time.Duration) error // pacing waits; nil means a timer that honours ctx
 	After   func(d time.Duration) <-chan time.Time           // every timeout and retry wait; nil means time.After
 	OnEvent func(Event)                                      // optional, called from the Run goroutine
+	// Scrub is applied to the text of each failure InputStats records,
+	// before it is bounded; nil keeps the text.
+	Scrub func(string) string
 }
 
 // EventKind identifies an Event.
@@ -90,9 +97,9 @@ const (
 	EventDiscontinuity // the active input reported a timeline break
 )
 
-// Event reports a change of an input's state. Switched, Previous and
-// AfterEOF are set on EventActive only, and Active on EventFailed only; on
-// the other kinds they are zero.
+// Event reports a change of an input's state. Switched, Previous, Reason
+// and AfterEOF are set on EventActive only, and Active on EventFailed only;
+// on the other kinds they are zero.
 type Event struct {
 	Kind  EventKind
 	Input int // index in Inputs()
@@ -103,6 +110,9 @@ type Event struct {
 	// Previous: on a switching activation, the input active before, or -1
 	// when SetInputs removed it; 0 when Switched is false.
 	Previous int
+	// Reason: on a switching activation, why it happened; "" when Switched
+	// is false.
+	Reason SwitchReason
 	// Active: the failed input was the active one.
 	Active bool
 	// AfterEOF: this input's latest failure was io.EOF. It is set at every
@@ -111,7 +121,7 @@ type Event struct {
 	// flag follows the input when SetInputs moves it to another index. It
 	// marks the reopening of an input that ends with io.EOF; a looping VOD
 	// input never does, as its reader reports each loop as a
-	// discontinuity.
+	// discontinuity (ingest.ErrLoop).
 	AfterEOF bool
 	Err      error
 }
@@ -148,6 +158,13 @@ type Pipeline struct {
 	lastFrame   time.Time      // when the active input last delivered a mapped frame
 	wg          sync.WaitGroup // input goroutines
 
+	// The pin (pin.go): the input Activate pinned, -1 when none; manual
+	// while its switch is pending, until pinBy, pinFor after the request.
+	pin    int
+	manual bool
+	pinBy  time.Time
+	pinFor time.Duration
+
 	edits chan edit     // SetInputs' requests, taken by Run
 	done  chan struct{} // closed when Run returns
 
@@ -156,14 +173,21 @@ type Pipeline struct {
 	owed  atomic.Int64   // the items attempts owe Run
 	moved bool           // Run goroutine only: Run took a step since it last answered on idle
 
-	mu        sync.Mutex     // guards st, cur, probePeak and, for Inputs and Sources, opt.Inputs and srcs
+	// mu guards st, cur, probePeak, sampled, sampledAt, pinned, the writes of
+	// inputs and each input's state, errs, rd and seeded (stats.go) and, for
+	// Inputs and Sources, opt.Inputs and srcs. It is a leaf: nothing that
+	// takes another lock is called under it.
+	mu        sync.Mutex
 	srcs      []ingest.Input // the inputs in force; opt.Inputs holds their URLs; written by the Run goroutine only
 	st        Stats          // Input unset
 	cur       ingest.Reader
-	probePeak int // the most frames a probe has held, for tests
+	probePeak int       // the most frames a probe has held, for tests
+	sampled   bool      // Sample ran
+	sampledAt time.Time // the last Sample's time
+	pinned    int       // pin, for Pinned
 }
 
-// input is the retry state of one input of Sources().
+// input is the retry state of one input of Sources(), and its statistics.
 type input struct {
 	passive bool
 	tried   bool          // failed or tried since the active input failed (search)
@@ -171,6 +195,20 @@ type input struct {
 	backoff time.Duration // the last retry wait, 0 before the first
 	retryAt time.Time     // the input is not reopened before this
 	eof     bool          // its last failure was io.EOF (Event.AfterEOF)
+
+	// Statistics (stats.go). state, errs, rd and stall are written under
+	// p.mu by the Run goroutine; seeded, moved, movedAt and quiet under p.mu
+	// by Sample; count is atomic, and bits has its own lock.
+	state   InputState
+	errs    []InputError  // the latest failures, oldest first, at most MaxInputErrors
+	rd      ingest.Reader // the attempt's open reader, nil when none
+	stall   time.Duration // the open reader's stall limit
+	seeded  bool          // Sample has seen it
+	moved   uint64        // the frames Sample last saw
+	movedAt time.Time     // the Sample that saw them change
+	quiet   bool          // no frame for over stall up to the last Sample
+	count   meter.Counter // frames Read returned and their bytes
+	bits    meter.EWMA    // the rate of count's bytes, in bits
 }
 
 // New returns a pipeline that writes to h.
@@ -219,6 +257,8 @@ func New(h *hub.Hub, opt Options) *Pipeline {
 		w:      writer{h: h, now: opt.Now, sleep: opt.Sleep, anchors: map[uint32]media.Anchor{}},
 		layout: append([]media.Kind(nil), opt.Layout...),
 		last:   -1,
+		pin:    -1,
+		pinned: -1,
 		edits:  make(chan edit),
 		done:   make(chan struct{}),
 		st:     Stats{Active: -1},
@@ -307,13 +347,15 @@ func (p *Pipeline) Stats() Stats {
 //
 // While an input is active, every input above it is probed for fail-back: a
 // pull input reopens after its backoff, a passive one keeps listening, and
-// Run takes each probe's frames as they come. Probes read freely and are not
-// paced: a paced input, such as a file, is read as fast as it reads during
-// its hold. A probe's hold runs from its first frame and restarts after a
-// gap over its stall limit or a timeline break; a pull probe also fails by
-// its start and stall limits, and its next attempt starts a new hold. The
-// hold and a probe's stall limit run on Run's clock, at the frames Run takes,
-// so a long paced flush on the active input can only delay a fail-back. Once a probe has read for FailbackHold, it
+// Run takes each probe's frames as they come. A probe whose reader is paced
+// (Spec.Pace), such as a file, is read at the pace of its timestamps, as it
+// would be active, and never faster (paceProbe); the others read freely. A
+// probe's hold runs from its first frame and restarts after a gap over its
+// stall limit or a timeline break, but not at a loop of a file
+// (ingest.ErrLoop), which is no failure; a pull probe also fails by its start
+// and stall limits, and its next attempt starts a new hold. The hold and a
+// probe's stall limit run on Run's clock, at the frames Run takes, so a long
+// paced flush on the active input can only delay a fail-back. Once a probe has read for FailbackHold, it
 // becomes active at its next video key (any frame when it maps no video),
 // unless a higher-priority probe is eligible too: the active input's held
 // frames are flushed, it is closed (a passive one keeps listening), and the
@@ -325,7 +367,7 @@ func (p *Pipeline) Run(ctx context.Context) error {
 	if len(p.srcs) == 0 {
 		return errors.New("pipeline: run: no input")
 	}
-	p.inputs = make([]*input, len(p.srcs))
+	inputs := make([]*input, len(p.srcs))
 	for i, src := range p.srcs {
 		// Parse gives Passive, needed before open; the effective Spec comes
 		// from the open reader.
@@ -333,8 +375,11 @@ func (p *Pipeline) Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("pipeline: parse: %w", err)
 		}
-		p.inputs[i] = &input{passive: spec.Passive}
+		inputs[i] = &input{passive: spec.Passive, state: InputIdle}
 	}
+	p.mu.Lock()
+	p.inputs = inputs
+	p.mu.Unlock()
 	p.items = make(chan item)
 	if len(p.layout) == 0 {
 		// StartTimeout, not input 0's own limit (R-D12): a long Timeout on
@@ -359,7 +404,12 @@ func (p *Pipeline) Run(ctx context.Context) error {
 			p.moved, err = true, p.onItem(ctx, it)
 		case e := <-p.edits:
 			p.moved = true
-			e.ans <- p.setInputs(ctx, e.inputs)
+			if e.activate >= 0 {
+				already, err := p.pinTo(e.activate)
+				e.ans <- answer{already: already, err: err}
+			} else {
+				e.ans <- answer{err: p.setInputs(ctx, e.inputs)}
+			}
 		case ans := <-p.idle:
 			// A test asks whether Run is idle: true when no timer and no
 			// item is ready and Run has taken no step since its last answer.
@@ -410,8 +460,9 @@ func latest(a, b time.Time) time.Time {
 }
 
 // schedule starts the attempts that are due: every passive input not waiting
-// out a backoff; the pull inputs above the active one, or with no active
-// input, the pull inputs as Run describes.
+// out a backoff; the pull inputs above the active one (none while it is
+// pinned), or with no active input, the pull inputs as Run describes; and
+// the pinned input while its switch is pending, whatever its rank.
 func (p *Pipeline) schedule(ctx context.Context) {
 	now := p.now()
 	due := func(in *input) bool { return !in.passive && in.a == nil && !now.Before(in.retryAt) }
@@ -420,18 +471,21 @@ func (p *Pipeline) schedule(ctx context.Context) {
 			p.start(ctx, i)
 		}
 	}
-	if p.act != nil {
-		// Probes: the pull inputs above the active one.
-		for i, in := range p.inputs[:p.act.in] {
-			if due(in) {
+	if p.act != nil || p.search {
+		// Probes, and the pending pin, which a search does not wait for.
+		for i, in := range p.inputs {
+			if due(in) && p.reopens(i) {
 				p.start(ctx, i)
 			}
 		}
-		return
+		if p.act != nil {
+			return
+		}
 	}
 	if p.search {
-		for _, in := range p.inputs {
-			if !in.passive && in.a != nil {
+		for i, in := range p.inputs {
+			pending := p.manual && i == p.pin
+			if !in.passive && in.a != nil && !pending {
 				return // one pull input at a time
 			}
 		}
@@ -470,12 +524,16 @@ func (p *Pipeline) arm() {
 		switch {
 		case in.a != nil:
 			consider(in.a.deadline)
+			consider(in.a.readAt)
 		case (in.passive || p.reopens(i)) && !in.retryAt.IsZero():
 			consider(in.retryAt)
 		}
 	}
 	if len(p.waiting) > 0 {
 		consider(p.layoutAt)
+	}
+	if p.manual {
+		consider(p.pinBy)
 	}
 	if next.Equal(p.timerAt) && !p.rearm {
 		return
@@ -489,19 +547,9 @@ func (p *Pipeline) arm() {
 	p.timer = p.opt.After(next.Sub(now))
 }
 
-// reopens reports whether schedule reopens pull input i when its backoff
-// ends: as a probe above the active input, or with no active input and no
-// search running. arm runs after schedule, so a search has a pull attempt
-// running until it ends.
-func (p *Pipeline) reopens(i int) bool {
-	if p.act != nil {
-		return i < p.act.in
-	}
-	return !p.search
-}
-
 // expire handles the deadlines that are due: the end of the layout wait,
-// then the start and stall limits.
+// the pin's switch deadline, the next Read of each paced probe, then the
+// start and stall limits.
 func (p *Pipeline) expire(ctx context.Context) error {
 	now := p.now()
 	if len(p.waiting) > 0 && !now.Before(p.layoutAt) {
@@ -509,6 +557,15 @@ func (p *Pipeline) expire(ctx context.Context) error {
 			p.layout = layoutOf(p.waiting[0].r.Kinds()) // the first input that opened
 		}
 		p.resumeWaiting()
+	}
+	if err := p.expirePin(ctx, now); err != nil {
+		return err
+	}
+	for _, in := range p.inputs {
+		if a := in.a; a != nil && !a.readAt.IsZero() && !now.Before(a.readAt) {
+			a.readAt = time.Time{}
+			a.next()
+		}
 	}
 	for _, in := range p.inputs {
 		a := in.a
@@ -630,7 +687,8 @@ type item struct {
 // attempt is one open of one input and its goroutine, which opens the input,
 // then reads one item per request so that reads stay in step with Run. Run
 // requests the next read of an input that is not active as soon as it takes
-// a frame, so probes and background listeners read freely.
+// a frame, so probes and background listeners read freely, except a paced
+// probe, whose next read waits until its frame is due (paceProbe).
 type attempt struct {
 	in     int
 	req    chan struct{} // capacity 1: Run asks for the next Read
@@ -654,6 +712,14 @@ type attempt struct {
 	last     time.Time     // the last mapped frame; zero before the first
 	held     []heldFrame   // the frames from the latest key
 	heldSize int           // bytes of held
+
+	// The pace of a probe whose reader is paced (paceProbe).
+	readAt   time.Time     // when Run asks for its next Read; zero when none waits
+	paceWall time.Time     // the wall time of paceDTS; zero before the first frame and after a break
+	paceDTS  int64         // the DTS the pace is anchored at
+	paceHi   int64         // the largest DTS since the anchor
+	paceDue  time.Time     // when the latest frame is due; zero before the first
+	paceStep time.Duration // the latest rise of paceHi, at most paceSlack: about a frame's duration
 }
 
 // heldFrame is a frame a probe holds, with its layout track.
@@ -687,6 +753,7 @@ func (p *Pipeline) start(ctx context.Context, in int) {
 		p.armStart(a, p.now())
 	}
 	p.inputs[in].a = a
+	p.setState(p.inputs[in], InputOpening)
 	p.rearm = true
 	src := p.srcs[in]
 	items := p.items
@@ -775,10 +842,18 @@ func (a *attempt) paid() {
 	}
 }
 
-// stopAttempt stops a and forgets it.
-func (p *Pipeline) stopAttempt(a *attempt) {
+// stopAttempt stops a and forgets it; its input is idle.
+func (p *Pipeline) stopAttempt(a *attempt) { p.stopAs(a, InputIdle) }
+
+// stopAs stops a and forgets it, and puts its input in state st. The
+// reader is forgotten before it is closed, so InputStats never asks a
+// closed reader.
+func (p *Pipeline) stopAs(a *attempt, st InputState) {
+	in := p.inputs[a.in]
+	p.setReader(in, nil, 0)
 	a.stop()
-	p.inputs[a.in].a = nil
+	in.a = nil
+	p.setState(in, st)
 	p.waiting = slices.DeleteFunc(p.waiting, func(w *attempt) bool { return w == a })
 }
 
@@ -813,14 +888,23 @@ func (p *Pipeline) handle(ctx context.Context, it item) error {
 		return p.fail(ctx, a, it.err)
 	case it.kind == itemOpened:
 		a.r = it.r
+		p.setReader(p.inputs[a.in], it.r, max(p.opt.StallTimeout, it.r.Spec().StallTimeout))
 		p.lookSooner(a, p.now())
 		p.opened(a)
 		return nil
 	case it.err == nil:
+		p.inputs[a.in].count.Add(it.f.Size())
 		return p.frame(ctx, a, it.f)
 	case errors.Is(it.err, ingest.ErrDiscontinuity):
 		a.tracks = nil // a remapped slot may change kind
-		a.resetProbe() // a probe's hold and held frames do not span a break
+		if errors.Is(it.err, ingest.ErrLoop) {
+			// A loop of a file is no failure: a probe's hold goes on, and
+			// only its held frames, which do not span a break, go.
+			a.held, a.heldSize = nil, 0
+		} else {
+			a.resetProbe() // a probe's hold and held frames do not span a break
+		}
+		a.paceWall = time.Time{} // the timestamps start again
 		if a == p.act {
 			wrote, err := p.breakClock(ctx, false)
 			if err != nil {
@@ -871,7 +955,9 @@ func (p *Pipeline) resumeWaiting() {
 
 // frame processes a frame of a: the active input's goes to the hub; with no
 // active input, a's first mapped frame makes it active; a probe takes its
-// mapped frames; a passive input listening below the active one drops it.
+// mapped frames, and so does the pinned input while its switch is pending,
+// whatever its rank; a passive input listening below the active one, and
+// any input above a pinned active one, drops it.
 func (p *Pipeline) frame(ctx context.Context, a *attempt, f ingest.Frame) error {
 	if len(p.layout) == 0 {
 		// The input opened without tracks; it may not be input 0 once the
@@ -882,12 +968,17 @@ func (p *Pipeline) frame(ctx context.Context, a *attempt, f ingest.Frame) error 
 		}
 	}
 	if p.act != nil && a != p.act {
-		if a.in < p.act.in {
+		switch {
+		case p.pinHolds() && a.in < p.act.in:
+			// A listener above the pinned active input: no probe.
+			p.setState(p.inputs[a.in], InputStandby)
+		case a.in < p.act.in || p.pinWaits(a):
 			if t, ok := a.track(f.Track, p.layout); ok {
 				return p.probe(ctx, a, f, t)
 			}
-		} else {
+		default:
 			a.deadline = time.Time{} // a passive input listening in the background is not judged
+			p.setState(p.inputs[a.in], InputStandby)
 		}
 		a.next()
 		return nil
@@ -901,7 +992,7 @@ func (p *Pipeline) frame(ctx context.Context, a *attempt, f ingest.Frame) error 
 		return nil
 	}
 	if a != p.act {
-		p.activate(a)
+		p.activate(a, ReasonFailover)
 	}
 	p.lastFrame = p.now()
 	if err := p.push(ctx, f, t); err != nil {
@@ -923,28 +1014,49 @@ func (p *Pipeline) restartStall(a *attempt) {
 
 // activate makes a the active input at its first frame. The attempts of the
 // pull inputs below it are closed; those above it go on as probes; passive
-// inputs keep listening. Every activation after the first breaks the Clock
-// once for a new input, the same input reopened or resumed included; a
-// different input than the last one counts as a switch, as does any input
-// after SetInputs removed the last one (lastGone). EventActive reports
-// whether it switched, from what, and whether the input's last failure was
+// inputs keep listening. The attempt of a pin still pending is neither
+// closed nor reset. When a is the pinned input, the pull attempts above it
+// are closed too, and the pin holds from now on (input 0's clears). Every
+// activation after the first breaks the Clock once for a new input, the
+// same input reopened or resumed included; a different input than the
+// last one counts as a switch, as does any input after SetInputs removed
+// the last one (lastGone). EventActive reports whether it switched, from
+// what and why (reason, or ReasonManual for the pinned input and
+// ReasonEdit after lastGone), and whether the input's last failure was
 // io.EOF.
-func (p *Pipeline) activate(a *attempt) {
+func (p *Pipeline) activate(a *attempt, reason SwitchReason) {
+	switch {
+	case p.pinWaits(a):
+		reason = ReasonManual
+	case p.last == lastGone:
+		reason = ReasonEdit
+	}
 	p.act = a
 	p.search = false
 	a.resetProbe()
+	a.readAt, a.paceWall, a.paceDue = time.Time{}, time.Time{}, time.Time{} // the writer paces the active input
 	for i, in := range p.inputs {
 		o := in.a
+		exempt := p.manual && i == p.pin && i != a.in // the pending pin
 		switch {
 		case o == nil || o == a:
 		case in.passive:
 			o.deadline = time.Time{} // listening, not judged, while another input is active
-			if i > a.in {
+			if i > a.in && !exempt {
 				o.resetProbe()
 			}
-		case i > a.in:
+		case i > a.in && !exempt:
 			p.stopAttempt(o)
 		}
+	}
+	if a.in == p.pin {
+		p.manual, p.pinBy = false, time.Time{}
+		p.quietAbove(a.in)
+		if a.in == 0 {
+			p.pin = -1 // nothing ranks above input 0
+		}
+		p.rearm = true
+		p.publishPin()
 	}
 	spec := a.r.Spec()
 	p.stall = max(p.opt.StallTimeout, spec.StallTimeout)
@@ -965,7 +1077,7 @@ func (p *Pipeline) activate(a *attempt) {
 	switched := p.last != -1 && p.last != a.in
 	ev := Event{Kind: EventActive, Input: a.in, Switched: switched, AfterEOF: p.inputs[a.in].eof}
 	if switched {
-		ev.Previous = p.last
+		ev.Previous, ev.Reason = p.last, reason
 		if p.last == lastGone {
 			ev.Previous = -1
 		}
@@ -976,19 +1088,23 @@ func (p *Pipeline) activate(a *attempt) {
 	}
 	p.st.Active = a.in
 	p.cur = a.r
+	p.inputs[a.in].state = InputActive
+	p.waitStatesLocked(p.now())
 	p.mu.Unlock()
 	p.last = a.in
 	p.emit(ev)
 }
 
-// probe takes frame f of a, an input above the active one, mapped onto
-// layout track t. Its hold runs from its first frame and restarts after a gap
-// over its stall limit; a pull probe's stall limit is armed. It holds the
-// frames from its latest key, video when it maps video, else any frame; at a
-// key, once its hold is over and no higher-priority probe is eligible, it
-// fails back.
+// probe takes frame f of a, an input above the active one or the pinned
+// input waiting for its key, mapped onto layout track t. Its hold runs from
+// its first frame and restarts after a gap over its stall limit; a pull
+// probe's stall limit is armed. It holds the frames from its latest key,
+// video when it maps video, else any frame; at a key, once its hold is over
+// and no higher-priority probe is eligible, it fails back. The pinned input
+// fails back at its first key.
 func (p *Pipeline) probe(ctx context.Context, a *attempt, f ingest.Frame, t int) error {
 	now := p.now()
+	p.setState(p.inputs[a.in], InputStandby)
 	if a.stall == 0 {
 		a.stall = max(p.opt.StallTimeout, a.r.Spec().StallTimeout)
 	}
@@ -1004,7 +1120,7 @@ func (p *Pipeline) probe(ctx context.Context, a *attempt, f ingest.Frame, t int)
 	if key {
 		a.held, a.heldSize = a.held[:0], 0
 	}
-	if size := frameSize(f.Frame); len(a.held) > 0 || key {
+	if size := f.Size(); len(a.held) > 0 || key {
 		if a.heldSize+size > maxProbeBytes {
 			a.held, a.heldSize = nil, 0 // too much to hold: wait for the next key
 		} else {
@@ -1017,12 +1133,62 @@ func (p *Pipeline) probe(ctx context.Context, a *attempt, f ingest.Frame, t int)
 			}
 		}
 	}
-	if key && len(a.held) > 0 && p.eligible(a, now) &&
-		!slices.ContainsFunc(p.inputs[:a.in], func(in *input) bool { return in.a != nil && p.eligible(in.a, now) }) {
+	if key && len(a.held) > 0 && (p.pinWaits(a) || p.eligible(a, now) &&
+		!slices.ContainsFunc(p.inputs[:a.in], func(in *input) bool { return in.a != nil && p.eligible(in.a, now) })) {
 		return p.failback(ctx, a)
 	}
-	a.next()
+	p.paceProbe(a, f.DTS, now)
 	return nil
+}
+
+// paceProbe asks for the next Read of probe a, whose frame of DTS dts Run
+// took at now: at once, or, when a's reader is paced (Spec.Pace), once that
+// frame is due at real time, so that a standby file is read at the pace it
+// would be read at as the active input, and its rate is the file's. Run
+// asks at readAt (expire); a pull probe's stall limit runs from then.
+func (p *Pipeline) paceProbe(a *attempt, dts int64, now time.Time) {
+	if !a.r.Spec().Pace {
+		a.next()
+		return
+	}
+	due := a.pace(dts, now)
+	if !due.After(now) {
+		a.next()
+		return
+	}
+	a.readAt = due
+	if !p.inputs[a.in].passive {
+		a.deadline = due.Add(a.stall)
+	}
+	p.rearm = true
+}
+
+// pace returns when the frame of DTS dts, which Run took at now, is due: the
+// pace's anchor plus the rise of the largest DTS since it, so the frames of
+// two tracks keep one pace. The pace is anchored at the first frame, at the
+// first after a break, and at a frame that would be due more than paceSlack
+// from now: a jump of the timestamps, either way, or a reader that fell
+// behind. An anchored frame is due one step after the previous frame, or
+// now when that has passed, so a probe neither waits long nor reads ahead to
+// catch up, and a loop of a file takes as long as the file.
+func (a *attempt) pace(dts int64, now time.Time) time.Time {
+	if !a.paceWall.IsZero() && dts >= a.paceHi-media.FromDuration(paceSlack) {
+		hi := max(a.paceHi, dts)
+		due := a.paceWall.Add(media.ToDuration(hi - a.paceDTS))
+		if due.Sub(now) <= paceSlack && now.Sub(due) <= paceSlack {
+			if rise := media.ToDuration(hi - a.paceHi); rise > 0 {
+				a.paceStep = min(rise, paceSlack)
+			}
+			a.paceHi, a.paceDue = hi, due
+			return due
+		}
+	}
+	due := now
+	if !a.paceDue.IsZero() {
+		due = latest(now, a.paceDue.Add(a.paceStep))
+	}
+	a.paceWall, a.paceDTS, a.paceHi, a.paceDue = due, dts, dts, due
+	return due
 }
 
 // eligible reports whether probe a has read without a stall for
@@ -1033,8 +1199,8 @@ func (p *Pipeline) eligible(a *attempt, now time.Time) bool {
 
 // failback makes probe a, at its key, the active input: the active input is
 // made inactive, which flushes the Clock, and closed by the activation (a
-// passive one keeps listening); a's held frames, from that key, go to the
-// hub. Run takes each probe frame as it comes, so held is that key alone;
+// passive one keeps listening; a pull one above a pinned input too); a's
+// held frames, from that key, go to the hub. Run takes each probe frame as it comes, so held is that key alone;
 // it would carry more only if probe frames were taken in batches.
 func (p *Pipeline) failback(ctx context.Context, a *attempt) error {
 	old := p.act
@@ -1045,7 +1211,10 @@ func (p *Pipeline) failback(ctx context.Context, a *attempt) error {
 		return err
 	}
 	held := a.held
-	p.activate(a)
+	p.activate(a, ReasonFailback)
+	if in := p.inputs[old.in]; in.a == old {
+		p.setState(in, InputStandby) // a passive input keeps listening below a
+	}
 	for _, h := range held {
 		p.lastFrame = p.now()
 		if err := p.push(ctx, h.f, h.t); err != nil {
@@ -1057,20 +1226,13 @@ func (p *Pipeline) failback(ctx context.Context, a *attempt) error {
 	return nil
 }
 
-func frameSize(f media.Frame) int {
-	n := 0
-	for _, b := range f.Data {
-		n += len(b)
-	}
-	return n
-}
-
 // fail handles a's failure by cause. The active input's held frames are
 // flushed at once, so pacing never delays failover, and the other pull
 // inputs are then tried. A passive input that timed out keeps listening;
 // any other failed input is closed and waits out its backoff, which 10 s of
-// healthy reading (from its first frame to its last) resets. EventFailed is
-// not reported once ctx is done.
+// healthy reading (from its first frame to its last) resets. A failure of
+// the pinned input clears the pin. EventFailed is not reported once ctx is
+// done.
 func (p *Pipeline) fail(ctx context.Context, a *attempt, cause error) error {
 	in := p.inputs[a.in]
 	active := a == p.act
@@ -1093,14 +1255,20 @@ func (p *Pipeline) fail(ctx context.Context, a *attempt, cause error) error {
 	}
 	if in.passive && (errors.Is(cause, errNoStart) || errors.Is(cause, errStalled)) {
 		a.deadline = time.Time{}
+		a.resetProbe()
+		p.setState(in, InputOpening) // listening again
 	} else {
-		p.stopAttempt(a)
+		p.stopAs(a, InputBackoff)
 		in.backoff = min(max(2*in.backoff, firstRetry), p.opt.RetryInterval)
 		in.retryAt = p.now().Add(in.backoff)
+	}
+	if a.in == p.pin {
+		p.clearPin()
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	p.record(in, cause)
 	p.emit(Event{Kind: EventFailed, Input: a.in, Active: active, Err: cause})
 	return nil
 }
@@ -1118,9 +1286,11 @@ func (p *Pipeline) end(ctx context.Context, a *attempt) {
 func (p *Pipeline) deactivate(ctx context.Context, a *attempt, ended bool) time.Duration {
 	p.act = nil
 	a.deadline = time.Time{}
+	now := p.now()
 	p.mu.Lock()
 	p.st.Active = -1
 	p.cur = nil
+	p.waitStatesLocked(now)
 	p.mu.Unlock()
 	if !ended {
 		p.w.pace = false // the next activation sets it again

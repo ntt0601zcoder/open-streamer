@@ -1,0 +1,5 @@
+source https://github.com/vapoursynth/vapoursynth.git
+commit R81
+licence LGPL-2.1-or-later
+file COPYING.LESSER COPYING.LESSER
+components: none

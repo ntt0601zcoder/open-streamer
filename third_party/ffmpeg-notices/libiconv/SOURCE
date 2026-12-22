@@ -1,0 +1,7 @@
+source https://git.savannah.gnu.org/git/libiconv.git
+commit b5a1735e02bf43ee6e490fcf9395e8abc8d32432
+licence LGPL-2.1-or-later
+file COPYING COPYING
+file COPYING.LIB COPYING.LIB
+file COPYING.LIB.libcharset libcharset/COPYING.LIB
+components: none

@@ -1710,8 +1710,8 @@ Facts the code settled while it ran, beyond the rulings:
     another's query and a URL after `#` in a scalar were on that list until
     the final review: `redact.URL` now reads a URL inside a URL (R-T2
     above);
-  - the users' password hashes stay readable to editors (salted PBKDF2,
-    600 000 iterations); masking them is backlog.
+  - the users' password hashes stayed readable to editors (salted PBKDF2,
+    600 000 iterations) until v2.0.1, which masks them.
 - **R-T9's known limit.** gosrt marks the retransmissions around a key
   refresh so that, on a lossy link, a rare retransmission near a refresh
   cannot be decrypted. Backlog: report it upstream, or patch it in our
@@ -1751,7 +1751,7 @@ Out of M5c2a:
 | SRTP for RTSP over UDP and interleaved (`pkg/srtp`, SDES `a=crypto`, `AES_CM_128_HMAC_SHA1_80`), server and pull client | Done in M5c2b (R-T1), opt-in by `server.rtsp.srtp`: RTSPS without it is still interleaved only, and an `rtsps://` pull is TCP unless `transport=udp` and the SDP carries SRTP |
 | MIKEY key management for SRTP (what GStreamer and MediaMTX speak) | Backlog, not in M5c2b (R-P3 of its plan) |
 | Separate secret fields for inputs and pushes (`password`, `key`) | Not planned (R-T3) |
-| Masking the users' password hashes in `GET /api/v1/config` | Backlog (R-T8) |
+| Masking the users' password hashes in `GET /api/v1/config` | Done in v2.0.1 (R-T8's mechanism, resolved by the user's name) |
 | Secrets encrypted at rest; a secrets file or environment references | Backlog (R-T7) |
 | A server-wide SRT passphrase; a configured key length | Not planned (R-T5) |
 | An SRT input passphrase outside the URL | Not planned (R-T3): it stays `?passphrase=`, redacted and kept by the mask like every URL secret |
@@ -3983,7 +3983,7 @@ Items accepted for later, not yet placed in a milestone:
     `server.rtsp.srtp` on they cannot play the RTSPS listener. Listed again
     in M5c2b's backlog below.
   - Masking the users' password hashes in `GET /api/v1/config` with R-T8's
-    mechanism: today an editor reads them and can attack them offline.
+    mechanism: done in v2.0.1.
   - Secrets encrypted at rest with an external key, a secrets file, or
     environment references (R-T7): whoever reads the config file reads
     every stream secret.
@@ -3996,7 +3996,7 @@ Items accepted for later, not yet placed in a milestone:
     tests a guessed password through a probe stream against the camera or
     the platform; no API design removes that.
   - R-T8: a secret in a YAML comment is masked for good by a round trip
-    through the editor; the users' hashes are readable by editors; a URL the
+    through the editor; a URL the
     parser cannot read is shown as `xxxxx` and must be retyped.
   - R-T9: the two distinct refusals tell someone without the passphrase
     that a stream name is live, and the limiter is per address, so players
@@ -4216,10 +4216,11 @@ Items accepted for later, not yet placed in a milestone:
     paths, used by `vod`, `redact` and `config` (three copies today), and
     `webhooks.file_root` refusing the same set as `dvr.dir` (Task 4's
     review).
-  - Live DASH's `timeShiftBufferDepth` (target × window) falls short of
-    the span its timeline lists when segments run long or are forced
-    (`TestKeyframesStop`); `osconform`'s `timeshift-depth` is opt-in
-    until it is fixed (preflight I-4).
+  - Live DASH's `timeShiftBufferDepth` (window × the longest listed
+    segment, at least the target, since v2.0.1) can still fall short of
+    the span its timeline lists by an audio track's overhang, or by the
+    wall time between two epochs; `osconform`'s `timeshift-depth` stays
+    opt-in until it covers those too (preflight I-4).
   - The index cache's eviction race: a load and an eviction of one chunk
     at once can load it twice (Task 8's review; harmless).
   - A live HLS-TS ABR variant's gap entry (`buildTSVariant`) still lists

@@ -9,6 +9,7 @@ import (
 	"github.com/Eyevinn/mp4ff/hevc"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
 
@@ -78,4 +79,23 @@ func HEVCRecord(cfg *media.TrackConfig) ([]byte, error) {
 		return nil, fmt.Errorf("flv: hevc record: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// AV1Record builds the AV1CodecConfigurationRecord (av1C) of cfg from its
+// sequence header OBU, which the record's configOBUs holds.
+func AV1Record(cfg *media.TrackConfig) ([]byte, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("flv: av1 record: %w", errNoConfig)
+	}
+	if cfg.Codec != media.CodecAV1 {
+		return nil, fmt.Errorf("flv: av1 record: codec %v is not AV1", cfg.Codec)
+	}
+	if len(cfg.SeqHeader) == 0 {
+		return nil, errors.New("flv: av1 record: no sequence header")
+	}
+	rec, err := av1.ConfigRecord(cfg.SeqHeader)
+	if err != nil {
+		return nil, fmt.Errorf("flv: av1 record: %w", err)
+	}
+	return rec, nil
 }

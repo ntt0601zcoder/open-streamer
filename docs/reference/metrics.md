@@ -95,6 +95,10 @@ A stream that nothing runs, such as a disabled one, has none of them.
 | `openstreamer_stream_unmapped_frames_total` | counter | `stream` | Frames of input tracks that are outside the stream's layout. It starts again in every generation. |
 | `openstreamer_stream_drift_breaks_total` | counter | `stream` | Breaks that the server made in the stream's timeline for clock drift. It starts again in every generation. |
 | `openstreamer_stream_input_srtp_dropped_total` | counter | `stream`, `reason` | RTP and RTCP packets of the active input's SRTP media that the server dropped. `reason` is `auth` or `replay`. |
+| `openstreamer_stream_input_bytes_total` | counter | `stream`, `input` | Media payload bytes each input of the generation delivered. `input` is the input's index, counted from 0. It starts again in every generation. |
+| `openstreamer_stream_input_frames_total` | counter | `stream`, `input` | Frames each input of the generation delivered. It starts again in every generation. |
+| `openstreamer_stream_input_packets_lost_total` | counter | `stream`, `input` | Packets the input's open reader lost: SRT packets dropped as never delivered in time, or RTP sequence-number gaps. It counts from zero for every reader. |
+| `openstreamer_stream_input_packets_received_total` | counter | `stream`, `input` | Packets the input's open reader received: unique SRT packets delivered, or RTP packets. It counts from zero for every reader. |
 | `openstreamer_stream_sessions` | gauge | `stream`, `output` | The live play sessions of the stream on one output. |
 
 `openstreamer_stream_sessions` has a series for every stream that is not disabled, and for each of its outputs that is on.
@@ -102,6 +106,16 @@ A stream that nothing runs, such as a disabled one, has none of them.
 
 `openstreamer_stream_input_srtp_dropped_total` exists only while the stream's active input is an RTSP pull with SRTP media.
 It counts from zero for every reader of an input, so it starts again at each failover and each reopen.
+
+`openstreamer_stream_input_bytes_total` and `openstreamer_stream_input_frames_total` have a series for each input while a generation of the stream runs.
+The rates that the stream's status shows as `bitrate_kbps` are rates of these counters, so `rate()` over them agrees within the smoothing.
+
+`openstreamer_stream_input_packets_lost_total` and `openstreamer_stream_input_packets_received_total` exist only while the input has an open connection that measures loss.
+That is an `srt://` caller, an `srt://` listener with a publisher connected, a `publish://` input whose current publisher came over SRT, or an `rtsp://` pull.
+They count from zero for every reader, so they start again at each failover, each reopen and each new publisher.
+
+- For SRT, a lost packet is one that the receiver dropped because it never arrived in time. A packet that went missing and was retransmitted in time is not lost.
+- For an RTSP pull, a lost packet is a gap in the RTP sequence numbers.
 
 - `auth` counts the packets that failed authentication. That includes a packet too malformed to carry a tag, an authentic packet of a ninth SSRC, a complete plain sender or receiver report, and RTCP sent as the reader's own SSRC.
 - `replay` counts the packets that were replays.
@@ -116,6 +130,12 @@ These series exist while a generation of the stream runs, and their counters sta
 | `openstreamer_hub_subscribers` | gauge | `stream`, `name` | The subscribers of the hub that is served under `name`. |
 | `openstreamer_packager_errors_total` | counter | `stream`, `name`, `kind` | Errors of the packager that makes the HLS and DASH segments of `name`. |
 | `openstreamer_packager_rung_gaps_total` | counter | `stream`, `name`, `track` | Segments that the adaptive presentation of a ladder packaged without one rendition. `track` is the number of that rendition's video track. |
+| `openstreamer_track_bytes_total` | counter | `stream`, `hub`, `track`, `kind` | Media payload bytes written to a track of a hub. |
+| `openstreamer_track_frames_total` | counter | `stream`, `hub`, `track`, `kind` | Frames written to a track of a hub. |
+
+The track series have one series for each live track of the stream's source hub, with `hub` set to `source`, and of each rendition's hub, with `hub` set to the rendition's label.
+`track` is the track's number and `kind` is `video` or `audio`.
+A rendition labelled `source` has no track series, because its series would be the source hub's.
 
 The packager series exist while HLS or DASH is on, or the stream is recorded.
 
@@ -146,6 +166,7 @@ Only a stream with a ladder has the next series.
 | `openstreamer_transcoder_losses_total` | counter | `stream` | Losses on the transcoder's subscription to the stream's source. |
 | `openstreamer_transcoder_dropped_frames_total` | counter | `stream`, `reason` | Frames that the transcoder dropped. |
 | `openstreamer_transcoder_encoder_fallbacks_total` | counter | `stream` | Renditions that fell back to the software encoder. |
+| `openstreamer_transcoder_bframes_capped_total` | counter | `stream` | Renditions whose B-frames were lowered to the most that the NVIDIA card encodes. |
 | `openstreamer_transcoder_encoder_refusals_total` | counter | `stream` | Transcoder children that ended because a rendition with `no_fallback` could not open its encoder. |
 | `openstreamer_transcoder_media_errors_total` | counter | `stream`, `kind` | Media errors that the transcoder children reported. |
 
@@ -209,7 +230,7 @@ An output has a series for every reason that lists it in this table, zero includ
 | `gone` | `srt` | The receiver shut down, or its idle timeout ended it. |
 | `error` | `srt` | The stream has a codec that MPEG-TS cannot carry. |
 | `shutdown` | `rtmp`, `rtsp`, `srt` | The output stopped. |
-| `revoked` | `rtmp`, `rtsp`, `srt` | The server ended the session: a kick, an expired token, or a change of `play_auth`. |
+| `revoked` | `rtmp`, `rtsp`, `srt` | The server ended the session: a kick, an expired token, a change of `play_auth`, or a playback policy that no longer admits it. |
 
 | Reason SRT refused a request | Meaning |
 |---|---|
@@ -230,15 +251,17 @@ A caller that SRT refuses for its play token is counted in `openstreamer_play_re
 
 ## Play sessions and tokens
 
-These series always exist, except `openstreamer_tokens_minted_total`. The first two have a series for every output and every reason, zero included.
+These series always exist, except `openstreamer_tokens_minted_total` and `openstreamer_policy_refused_total`. The first two have a series for every output and every reason, zero included.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check refused. |
+| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check, the kick hold or a playback policy refused. |
 | `openstreamer_sessions_revoked_total` | counter | `output`, `reason` | Play sessions that the server ended. |
 | `openstreamer_sessions_unattributed_requests_total` | counter | None | HLS and DASH segment requests that the server served without a session of their viewer. |
 | `openstreamer_sessions_untracked_total` | counter | None | HLS and DASH sessions that the server served without a record, because it already held 100000 records. |
 | `openstreamer_sessions_events_suppressed_total` | counter | None | HLS, DASH and HTTP-TS sessions whose `session.started` and `session.ended` events the rate limit left out. |
+| `openstreamer_sessions_refused_events_suppressed_total` | counter | None | `session.refused` events that their own rate limit left out. |
+| `openstreamer_policy_refused_total` | counter | `policy`, `reason` | Play requests that a playback policy refused, by the policy's code. |
 | `openstreamer_tokens_minted_total` | counter | `user` | Play and publish tokens minted through the API, by the user that minted them. |
 
 | Reason a play request was refused | Meaning |
@@ -247,12 +270,32 @@ These series always exist, except `openstreamer_tokens_minted_total`. The first 
 | `invalid` | The token is malformed, is a publish token, belongs to another stream or is signed with another secret. A request to a server without `sessions.token_secret` counts here too. |
 | `expired` | The token has expired. |
 | `held` | The viewer was kicked in the last 60 s. |
+| `policy` | The stream's playback policy refused the request by one of its rules, or the stream names a policy that does not exist. `openstreamer_policy_refused_total` says which rule. A policy's `require_token` refuses with `missing`, `invalid` or `expired` instead. |
 
 | Reason a session was revoked | Meaning |
 |---|---|
 | `kicked` | `DELETE /api/v1/sessions/{id}` ended it. |
 | `token_expired` | Its token expired. |
-| `auth` | The stream has `play_auth`, and the session holds no token that verifies. |
+| `auth` | The stream has `play_auth`, and the session holds no token that verifies; or the session holds a token of the stream's playback policy, and the policy's `token_secret` changed. |
+| `policy` | The stream's playback policy, or the policy's rules, changed, and they no longer admit the session: its IP or its country, or `require_token` turned on while the session holds no token. Only HTTP-TS, RTMP, RTSP and SRT sessions end this way. An HLS or DASH viewer's next request is refused instead. |
+
+`openstreamer_policy_refused_total` has a series for every policy in the config and every one of its reasons, zero included:
+
+| Reason a policy refused a play request | Meaning |
+|---|---|
+| `ip_denied` | The client's IP is in `deny_ips`. |
+| `ip_not_allowed` | The policy has `allow_ips`, and the client's IP is in none of them. |
+| `country_denied` | The client's country is in `deny_countries`. |
+| `country_not_allowed` | The policy has `allow_countries`, and the client's country is not one of them, or is unknown. |
+| `user_agent_denied` | The client's user agent holds an entry of `deny_user_agents`. |
+| `user_agent_not_allowed` | The policy has `allow_user_agents`, and the client's user agent holds none of them, or the client sent none. |
+| `domain_not_allowed` | The policy has `allowed_domains`, and the request's Referer is on none of them, or the request has no Referer. |
+| `geoip_unavailable` | The policy has a country rule, and no GeoIP database is in force, because the server could not read `sessions.geoip_db` at its start. |
+| `missing` | The policy has `require_token`, and the request has no token. |
+| `invalid` | The policy has `require_token`, and the token is neither a server play token nor a token of the policy that verifies. |
+| `expired` | The policy has `require_token`, and the token has expired. |
+
+A policy's counts run from the server's start, or from when its code was created. They survive every edit of the policy, and go when the policy is removed. A policy created again under the same code counts from zero.
 
 A user has a series in `openstreamer_tokens_minted_total` from its first mint.
 At most 256 user names have one. The mints of every further user count under the `user` value `other`.

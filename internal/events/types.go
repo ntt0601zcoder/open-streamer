@@ -80,11 +80,13 @@ type Input struct {
 }
 
 // Switch is input.switched's data. From is -1 when the input that was
-// active was removed by an edit; URL is To's.
+// active was removed by an edit; URL is To's. Reason is why the switch
+// happened: failover, failback, manual or edit.
 type Switch struct {
-	From int `json:"from"`
-	To   int `json:"to"`
-	URL  URL `json:"url"`
+	From   int    `json:"from"`
+	To     int    `json:"to"`
+	URL    URL    `json:"url"`
+	Reason string `json:"reason" events:"plain"` // a fixed list: failover, failback, manual, edit
 }
 
 // InputFailure is input.failed's data.
@@ -159,6 +161,22 @@ type SessionEnd struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
+// Refusal is session.refused's data: a refused play request. Remote is
+// the client's IP alone. Reason is one of missing, invalid, expired, held,
+// ip_denied, ip_not_allowed, country_denied, country_not_allowed,
+// user_agent_denied, user_agent_not_allowed, domain_not_allowed,
+// geoip_unavailable and unknown_policy; Policy is the stream's
+// playback_policy, or "". Nothing of the token, the User-Agent or the
+// Referer is in it.
+type Refusal struct {
+	Served    string `json:"served" events:"plain"`
+	Output    string `json:"output" events:"plain"`
+	Remote    string `json:"remote" events:"plain"`
+	Timeshift bool   `json:"timeshift,omitempty"`
+	Reason    string `json:"reason" events:"plain"`
+	Policy    string `json:"policy" events:"plain"`
+}
+
 // RecordingEnd is recording.stopped's data: why the recording's session
 // ended, as dvr's Feed.Close returned it: dvr_off, stream_restarted,
 // stream_stopped or server_stopped (M6.2's R-DV24).
@@ -231,4 +249,5 @@ var (
 var (
 	SessionStarted = DeclareOptIn[Session]("session.started", "A play session began.")
 	SessionEnded   = DeclareOptIn[SessionEnd]("session.ended", "A play session ended.")
+	SessionRefused = DeclareOptIn[Refusal]("session.refused", "A play request was refused.")
 )

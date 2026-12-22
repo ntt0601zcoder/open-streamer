@@ -1271,3 +1271,42 @@ func TestListenApp(t *testing.T) {
 		assert.False(t, ok, u)
 	}
 }
+
+// TestPublishSRTLoss: a publish:// input measures loss while its publisher
+// came over SRT, and not while it came over RTMP or there is none.
+func TestPublishSRTLoss(t *testing.T) {
+	t.Run("srt", func(t *testing.T) {
+		reg := publish.NewRegistry(nil)
+		t.Cleanup(reg.Close)
+		caller, server := srtPair(t)
+		p := publish.NewTS(server, nil)
+		t.Cleanup(func() { _ = p.Close() })
+		require.NoError(t, reg.Offer(pubName, p, publish.OfferInfo{Authorized: true}))
+		paceTS(t, caller, fixtureBytes(t, "h264_aac.ts"), 4*time.Millisecond)
+		r := awaitOpen(t, openPublishAsync(t, pubEnv(reg, nil), 0))
+		log := readAll(r)
+		log.waitCount(t, 10)
+		lost, received, ok := lossOf(t, r)
+		assert.True(t, ok)
+		assert.Positive(t, received)
+		assert.Zero(t, lost)
+		log.stop(t, r)
+		_, _, _ = lossOf(t, r) // after Close: no panic
+	})
+	t.Run("rtmp", func(t *testing.T) {
+		reg := publish.NewRegistry(nil)
+		t.Cleanup(reg.Close)
+		pc, p := rtmpPublisher(t)
+		require.NoError(t, reg.Offer(pubName, p, publish.OfferInfo{Authorized: true}))
+		ch := openPublishAsync(t, pubEnv(reg, nil), 0)
+		writeTags(t, pc, fixtureTags(t, "h264_aac.flv"), false)
+		r := awaitOpen(t, ch)
+		_, _, ok := lossOf(t, r)
+		assert.False(t, ok, "RTMP does not measure loss")
+		require.NoError(t, r.Close())
+	})
+	t.Run("none", func(t *testing.T) {
+		_, _, ok := (&publishReader{}).Loss()
+		assert.False(t, ok, "no publisher")
+	})
+}

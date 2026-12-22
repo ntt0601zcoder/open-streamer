@@ -1,11 +1,25 @@
-.PHONY: test test-release test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer build docs docs-gen docs-serve docs-offline console-sync console-dev console-check console-smoke
+.PHONY: test test-shard test-release test-gosrt test-pinned lint tools fmt tidy vet check cover covercheck fixtures test-ci-peers ostranscoder test-transcode test-nvenc openstreamer build docs docs-gen docs-serve docs-offline console-sync console-dev console-check console-smoke
 
+# The whole suite in one go. -timeout is for each package: internal/e2e alone
+# takes about 19 min on a CI runner's 4 cores, so 40m holds on a slow host.
 test:
-	go test -race -shuffle=on -count=1 -timeout=20m ./...
+	go test -race -shuffle=on -count=1 -timeout=40m ./...
 
-# The release scripts' tests (scripts/release/*.test.sh), which make test also runs through internal/release.
+# One shard of the suite, as CI's job test-shard runs it (cmd/osci), for a
+# failure of that job: SHARD=packages-1-of-2 is part 1 of the 2 parts of every
+# package but internal/e2e, and SHARD=e2e-2-of-4 is part 2 of the 4 parts of
+# internal/e2e's tests. The coverage profile goes to PROFILE,
+# coverage-$(SHARD).out by default.
+test-shard: export OSCI_SHARD := $(value SHARD)
+test-shard: export OSCI_PROFILE := $(if $(value PROFILE),$(value PROFILE),coverage-$(value SHARD).out)
+test-shard:
+	@test -n "$$OSCI_SHARD" || { echo 'usage: make test-shard SHARD=packages-I-of-N|e2e-I-of-N [PROFILE=FILE]' >&2; exit 2; }
+	go run ./cmd/osci test "$$OSCI_SHARD" "$$OSCI_PROFILE"
+
+# The release scripts' tests (scripts/release/*.test.sh) and those of the bundled libraries' notices and
+# encoders (scripts/ffmpeg-notices.test.sh), which make test also runs through internal/release.
 test-release:
-	@for t in scripts/release/*.test.sh; do sh "$$t" || exit 1; done
+	@for t in scripts/release/*.test.sh scripts/ffmpeg-notices.test.sh; do sh "$$t" || exit 1; done
 
 # test-gosrt runs the tests of the vendored gosrt (third_party/gosrt, its own
 # module, which ./... does not reach). It runs without -race: upstream's
@@ -19,7 +33,7 @@ test-gosrt:
 # before pushing when the host's Go is newer.
 GO_PINNED := $(shell awk '$$1 == "go" { print $$2; exit }' go.mod)
 test-pinned:
-	GOTOOLCHAIN=go$(GO_PINNED) go test -race -shuffle=on -count=1 -timeout=20m ./...
+	GOTOOLCHAIN=go$(GO_PINNED) go test -race -shuffle=on -count=1 -timeout=40m ./...
 
 lint:
 	golangci-lint run ./...
@@ -41,7 +55,7 @@ vet:
 check: tidy vet lint test test-gosrt
 
 cover:
-	go test -race -shuffle=on -count=1 -timeout=20m -coverprofile=coverage.out ./...
+	go test -race -shuffle=on -count=1 -timeout=40m -coverprofile=coverage.out ./...
 
 covercheck:
 	go run github.com/vladopajic/go-test-coverage/v2@v2.22.0 -c .testcoverage.yml

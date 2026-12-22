@@ -222,9 +222,9 @@ func (r *loopReader) Read() (Frame, error) {
 	}
 }
 
-// endPass retires the finished pass of a looping file: ErrDiscontinuity so
-// the next pass starts a new timeline, or an error when the pass held no
-// frame, which would otherwise loop without end.
+// endPass retires the finished pass of a looping file: ErrLoop, an
+// ErrDiscontinuity, so the next pass starts a new timeline, or an error when
+// the pass held no frame, which would otherwise loop without end.
 func (r *loopReader) endPass(cur pass) error {
 	r.mu.Lock()
 	retireStats(r.done, cur.Stats())
@@ -240,7 +240,7 @@ func (r *loopReader) endPass(cur pass) error {
 	if r.floor != nil && !r.floor.end(r.frames+r.idle, r.bytes()) {
 		return r.closedErr()
 	}
-	return ErrDiscontinuity
+	return ErrLoop
 }
 
 // Kinds implements Reader.

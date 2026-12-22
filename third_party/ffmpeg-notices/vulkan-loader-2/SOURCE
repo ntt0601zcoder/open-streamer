@@ -1,0 +1,7 @@
+source https://github.com/KhronosGroup/Vulkan-Headers.git
+commit v1.4.366
+licence Apache-2.0 OR MIT
+file LICENSE.md LICENSE.md
+file LICENSE.Apache-2.0.txt LICENSES/Apache-2.0.txt
+file LICENSE.MIT.txt LICENSES/MIT.txt
+components: none

@@ -3,6 +3,9 @@ package spec
 import (
 	"reflect"
 	"slices"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
 // Change is how an edit to a stream is applied (R-D6). The classes are
@@ -12,14 +15,15 @@ type Change uint8
 // The ways an edit is applied.
 const (
 	ChangeNone    Change = iota // the documents are equal
-	ChangeOutputs               // they differ only in outputs: applied in place
+	ChangeOutputs               // they differ only in outputs and playback_policy: applied in place
 	ChangeLive                  // they differ in inputs, transcode.watermark, audio_language or dvr, maybe in outputs, and nowhere else: applied to the running pipeline
 	ChangeRebuild               // they differ elsewhere: the stream is rebuilt
 )
 
 // Diff returns how the edit from old to new is applied: ChangeNone when
 // the documents are equal; ChangeOutputs when they differ only in outputs
-// (a reordering of pushes included); ChangeLive when they differ in the
+// (a reordering of pushes included) and in the playback policy, which the
+// play gate reads at each request; ChangeLive when they differ in the
 // inputs (their order included), in the audio language (set and cleared
 // included), in the DVR (turned on and off included) or, when both have a
 // ladder, in its watermark (added and removed included), and maybe in
@@ -27,17 +31,20 @@ const (
 // slices are equal, an empty layout and video then audio are equal, and so
 // are no DVR and a DVR that sets nothing. A unit written off equals the
 // unit left out: no outputs and outputs {}, no thumbnail and one that is
-// off, no watermark and watermark {}, no audio and audio {}, no audio
-// language and "", and no transcode and one without renditions, whose
-// audio and watermark do nothing. Template is not compared: Diff is meant
-// for resolved documents (Resolve), whose units already hold what the
-// template gives.
+// off, no watermark and watermark {}, no audio and audio {}, no video
+// options and ones that are off, no audio language and "", no playback
+// policy and "", and no transcode and one without renditions, whose other
+// units do nothing. A rendition that writes a default of its codec's equals
+// one that leaves it out (Rendition.effective). Template is not compared:
+// Diff is meant for resolved documents (Resolve), whose units already hold
+// what the template gives.
 func Diff(old, new Stream) Change {
 	o, n := old.normal().effective(), new.normal().effective()
 	if reflect.DeepEqual(o, n) {
 		return ChangeNone
 	}
 	o.Outputs, n.Outputs = nil, nil
+	o.PlaybackPolicy, n.PlaybackPolicy = nil, nil
 	if reflect.DeepEqual(o, n) {
 		return ChangeOutputs
 	}
@@ -58,9 +65,10 @@ func Diff(old, new Stream) Change {
 // effective returns s, a copy of its own (normal's), as Diff compares it:
 // Template cleared, and every unit that is written off, or written as its
 // default, made the unit left out: outputs {} nil, a thumbnail that is off
-// nil, a transcode without renditions nil, and in a ladder audio {} and
-// watermark {} nil; audio_language "" nil; dvr {} nil; layout [video,
-// audio] nil.
+// nil, a transcode without renditions nil, and in a ladder audio {},
+// watermark {} and video options that are off nil, the deinterlace mode
+// progressive empty and each rendition its effective one; audio_language
+// "" nil; playback_policy "" nil; dvr {} nil; layout [video, audio] nil.
 func (s Stream) effective() Stream {
 	s.Template = ""
 	if s.DVR != nil && *s.DVR == (DVR{}) {
@@ -78,6 +86,9 @@ func (s Stream) effective() Stream {
 	if s.Language() == "" {
 		s.AudioLanguage = nil
 	}
+	if s.Policy() == "" {
+		s.PlaybackPolicy = nil
+	}
 	switch {
 	case s.Ladder() == nil:
 		s.Transcode = nil
@@ -88,6 +99,45 @@ func (s Stream) effective() Stream {
 		if s.Transcode.Watermark != nil && *s.Transcode.Watermark == (Watermark{}) {
 			s.Transcode.Watermark = nil
 		}
+		if v := s.Transcode.Video; v != nil {
+			switch {
+			case v.off():
+				s.Transcode.Video = nil
+			case v.Deinterlace == progressive:
+				v.Deinterlace = ""
+			}
+		}
+		for i, r := range s.Transcode.Renditions {
+			s.Transcode.Renditions[i] = r.effective()
+		}
 	}
 	return s
+}
+
+// effective returns r with every field that writes what leaving it out
+// means made empty, in this order: the codec h264, the codec's software
+// encoder, the codec's default profile, the encoder's default preset, and
+// the resize mode pad beside both sides. The defaults are internal/codecs',
+// which the transcoder reads too.
+func (r Rendition) effective() Rendition {
+	c, ok := codecs.Of(r.Codec)
+	if !ok || r.Copy {
+		return r // no document Validate accepts, or nothing to fold
+	}
+	if r.Codec == codecs.H264 {
+		r.Codec = ""
+	}
+	if r.Encoder == codecs.Software(c) {
+		r.Encoder = ""
+	}
+	if r.Profile == codecs.DefaultProfile(c) {
+		r.Profile = ""
+	}
+	if r.Preset == codecs.DefaultPreset(c, r.Encoder) {
+		r.Preset = ""
+	}
+	if m, ok := picture.ParseResize(r.ResizeMode); ok && m == picture.ResizePad && r.Width != 0 && r.Height != 0 {
+		r.ResizeMode = ""
+	}
+	return r
 }

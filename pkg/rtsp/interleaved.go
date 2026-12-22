@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/pion/rtp"
@@ -297,6 +298,11 @@ type keepalive struct {
 // timerLoop sends keepalives and receiver reports, matches keepalive
 // responses asynchronously, and enforces the idle and response timeouts.
 // The clocks pause while the reader is blocked on a full packet queue.
+//
+// A write that fails because the server closed the connection does not end
+// the session: what the server sent before may still wait to be read, and
+// the reader ends the session behind it. The loop then writes nothing more
+// and keeps only the idle timeout.
 func (c *Client) timerLoop() {
 	defer c.wg.Done()
 	keepEvery := c.sessionTimeout / 2
@@ -310,6 +316,28 @@ func (c *Client) timerLoop() {
 	last := time.Now()
 	nextKeep, nextReport := last.Add(keepEvery), last.Add(c.cfg.ReportInterval)
 	var waiting []*keepalive
+	// send does the writes due at now.
+	send := func(now time.Time) (err error) {
+		if waiting, err = c.checkKeepalives(waiting, now); err != nil {
+			return err
+		}
+		if !now.Before(nextKeep) {
+			k, err := c.sendKeepalive(false)
+			if err != nil {
+				return err
+			}
+			waiting = append(waiting, k)
+			nextKeep = now.Add(keepEvery)
+		}
+		if !now.Before(nextReport) {
+			if err := c.sendReports(); err != nil {
+				return err
+			}
+			nextReport = now.Add(c.cfg.ReportInterval)
+		}
+		return nil
+	}
+	serverGone := false
 	for {
 		select {
 		case <-c.done:
@@ -333,28 +361,23 @@ func (c *Client) timerLoop() {
 			c.fail(c.clientIdleErr())
 			return
 		}
-		var err error
-		if waiting, err = c.checkKeepalives(waiting, now); err != nil {
+		if serverGone {
+			continue
+		}
+		if err := send(now); err != nil {
+			if serverGone = closedByPeer(err); serverGone {
+				continue
+			}
 			c.fail(err)
 			return
 		}
-		if !now.Before(nextKeep) {
-			k, err := c.sendKeepalive(false)
-			if err != nil {
-				c.fail(err)
-				return
-			}
-			waiting = append(waiting, k)
-			nextKeep = now.Add(keepEvery)
-		}
-		if !now.Before(nextReport) {
-			if err := c.sendReports(); err != nil {
-				c.fail(err)
-				return
-			}
-			nextReport = now.Add(c.cfg.ReportInterval)
-		}
 	}
+}
+
+// closedByPeer reports whether err is a write's on a connection that the
+// peer has closed or reset.
+func closedByPeer(err error) bool {
+	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // keepaliveMethod is GET_PARAMETER when the server lists it, else OPTIONS.

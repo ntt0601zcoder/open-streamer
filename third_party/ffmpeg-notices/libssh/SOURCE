@@ -1,0 +1,18 @@
+source https://gitlab.com/libssh/libssh-mirror.git
+commit 9de02f3d01ba16d06f46c0c4d27aa08d8deeecee
+licence LGPL-2.1-or-later
+file COPYING COPYING
+# the end of COPYING holds an exception that allows linking with OpenSSL
+component cmake/Modules https://gitlab.com/libssh/libssh-mirror.git BSD-3-Clause
+component src/external/bcrypt_pbkdf.c https://www.openbsd.org ISC
+component src/external/blowfish.c https://www.openbsd.org BSD-3-Clause
+component src/external/chacha.c https://cr.yp.to/chacha.html LicenseRef-public-domain
+component src/external/curve25519_ref.c https://bench.cr.yp.to/supercop.html LicenseRef-public-domain
+component src/external/ed25519.c https://bench.cr.yp.to/supercop.html LicenseRef-public-domain
+component src/external/fe25519.c https://bench.cr.yp.to/supercop.html LicenseRef-public-domain
+component src/external/ge25519.c https://bench.cr.yp.to/supercop.html LicenseRef-public-domain
+component src/external/getopt.c https://www.netbsd.org BSD-3-Clause
+component src/external/libcrux_mlkem768_sha3.c https://github.com/cryspen/libcrux MIT
+component src/external/poly1305.c https://github.com/floodyberry/poly1305-donna LicenseRef-public-domain
+component src/external/sc25519.c https://bench.cr.yp.to/supercop.html LicenseRef-public-domain
+component src/external/sntrup761.c https://bench.cr.yp.to/supercop.html LicenseRef-public-domain

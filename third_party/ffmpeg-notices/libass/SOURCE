@@ -1,0 +1,5 @@
+source https://github.com/libass/libass.git
+commit f61db567e6593df3470e91594bcd4ad2d0473aff
+licence ISC
+file COPYING COPYING
+components: none
