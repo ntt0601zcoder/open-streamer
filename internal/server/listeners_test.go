@@ -385,6 +385,23 @@ func TestListenerHostRespelled(t *testing.T) {
 	assert.Equal(t, gen, s.generation("cam"))
 }
 
+// SRT binds IP addresses only. A host name on the port of the listener in
+// force is refused before that listener is touched: what plays on it goes on.
+func TestListenerSRTHostName(t *testing.T) {
+	addr := "127.0.0.1:" + freeUDP(t)
+	s := testConfig(t, func(su *setup) {
+		su.Text = relisten(t, baseText(streamYAML("cam", allOutputs)), "srt", addr)
+	})
+	old, text := s.srtSrv(), s.fileText()
+	res := s.putConfig(strings.Replace(text, addr, strings.Replace(addr, "127.0.0.1", "localhost", 1), 1))
+	assert.Equal(t, http.StatusUnprocessableEntity, res.code, res.body)
+	assert.Contains(t, res.body, "server.srt.listen: ")
+	assert.Contains(t, res.body, "the host must be an IP address")
+	assert.Same(t, old, s.srtSrv(), "the SRT listener was replaced")
+	assert.Equal(t, addr, s.Addrs().SRT)
+	assert.Equal(t, text, s.fileText())
+}
+
 // An option of a listener that keeps its port replaces the listener on that
 // port: what played on it ends with the reason listener_closed, the new
 // one serves with the option, and its counters go on.

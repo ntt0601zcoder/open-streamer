@@ -309,7 +309,7 @@ func TestSetRenditionsAndTarget(t *testing.T) {
 	assert.Len(t, rec.timeline(time.Time{}, time.Time{}, 10).Ranges, 1)
 }
 
-// TestSetRenditionsQueued: the segments that were queued before an edit keep the renditions of then.
+// TestSetRenditionsQueued: the segments that were queued before an edit keep the renditions and the period of then.
 func TestSetRenditionsQueued(t *testing.T) {
 	rec, clk, b := stalled(t)
 	f := rec.begin(ladderSession(), day)
@@ -328,6 +328,7 @@ func TestSetRenditionsQueued(t *testing.T) {
 	require.Len(t, w.Segs, 4)
 	for i, sg := range w.Segs {
 		assert.Len(t, sg.Parts, []int{4, 4, 2, 2}[i], "segment %d", i)
+		assert.Equal(t, []uint32{0, 0, 1, 1}[i], sg.Period, "segment %d", i)
 	}
 }
 

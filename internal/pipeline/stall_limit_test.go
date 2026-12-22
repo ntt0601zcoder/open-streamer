@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -203,4 +204,63 @@ func TestStallLimitOfProbeLeftAlone(t *testing.T) {
 	stop()
 	assert.Len(t, ev.failures(), n, "silent for 8 s, alone")
 	assert.Equal(t, []int{1, 0}, ev.actives())
+}
+
+// An edit that adds the first other input gives each open reader the limit of
+// a stream with several. A listener that was the only input, and is now below
+// the active one, is reported opening once it is quiet for that limit.
+func TestStallLimitOfListenerFollowsEdit(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	m := byURL{
+		"fake://0":    liveInput(set, 0),
+		"passive://1": onceOpener(set.reader(source{marker: 1, gop: idxGOP}.frames(0, 15*time.Second))),
+	}
+	p, _, stop := pinRig(t, set, ev, m, "passive://1")
+	sampleAt := func(at time.Duration) []InputState {
+		t.Helper()
+		stepTo(t, set, at)
+		p.Sample(ft.Now())
+		return statesOf(p.InputStats())
+	}
+	stepTo(t, set, 2*time.Second)
+	require.NoError(t, p.SetInputs(t.Context(), []string{"fake://0", "passive://1"}))
+	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(14*time.Second), "input 0 took over")
+	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(15*time.Second), "its last frame")
+	assert.Equal(t, []InputState{InputActive, InputStandby}, sampleAt(15*time.Second+defaultStallTimeout))
+	got := sampleAt(15*time.Second + defaultStallTimeout + frameDur)
+	stop()
+	assert.Equal(t, []InputState{InputActive, InputOpening}, got)
+	assert.Equal(t, []int{0, 0}, ev.actives())
+}
+
+// The limit of a listener that was a probe follows the edits made while it is
+// active too: once it failed and probes again, a gap over the limit of a
+// stream with several inputs restarts its hold.
+func TestStallLimitOfProbeAfterEdits(t *testing.T) {
+	ft, ev := newFakeTime(), newEvents()
+	set := &timedSet{ft: ft}
+	src := source{marker: 0, gop: idxGOP}
+	steps := slices.Concat(
+		src.frames(2*time.Second, 8*time.Second),
+		src.frames(15*time.Second, 18*time.Second),
+		src.frames(25*time.Second, time.Minute),
+	)
+	m := byURL{"passive://0": onceOpener(set.reader(steps)), "fake://1": liveInput(set, 1)}
+	both := []string{"passive://0", "fake://1"}
+	p, _, stop := pinRig(t, set, ev, m, both...)
+
+	stepTo(t, set, 3*time.Second)
+	require.Equal(t, 1, p.Stats().Active, "input 0 probes")
+	require.NoError(t, p.SetInputs(t.Context(), both[:1]))
+	stepTo(t, set, 5*time.Second)
+	require.Equal(t, 0, p.Stats().Active)
+	require.NoError(t, p.SetInputs(t.Context(), both))
+	stepTo(t, set, 14*time.Second)
+	require.Equal(t, 1, p.Stats().Active, "input 0 was silent for 5 s")
+	stepTo(t, set, 25*time.Second+defaultFailbackHold-frameDur)
+	require.Equal(t, 1, p.Stats().Active, "the gap of 7 s restarted the hold")
+	stepTo(t, set, 25*time.Second+defaultFailbackHold+2*time.Second)
+	stop()
+	assert.Equal(t, []int{1, 0, 1, 0}, ev.actives())
 }

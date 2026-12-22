@@ -43,11 +43,12 @@ type proxy struct {
 	rate     atomic.Int64 // bytes per second; 0 means unlimited
 	maxDelay atomic.Int64 // nanoseconds
 
-	replayKM  atomic.Int64           // ReplayKeyResponse's preAnnounce; 0 when off
-	replayOld atomic.Bool            // ReplayKeyResponse's old
-	keyRsp    atomic.Pointer[[]byte] // the client's last key response
-	oldRsp    atomic.Pointer[[]byte] // its response to the announcement before
-	replays   atomic.Int64           // copies of either sent
+	replayFrom atomic.Int64           // ReplayKeyResponse's from
+	replayTo   atomic.Int64           // ReplayKeyResponse's to; 0 when off
+	replayOld  atomic.Bool            // ReplayKeyResponse's old
+	keyRsp     atomic.Pointer[[]byte] // the client's last key response
+	oldRsp     atomic.Pointer[[]byte] // its response to the announcement before
+	replays    atomic.Int64           // copies of either sent
 
 	loseKM   atomic.Int64 // DropKeyRequests' n
 	kmLost   int64        // announcements dropped since the last key switch (down only)
@@ -146,15 +147,14 @@ func (p *proxy) keyRun(b []byte) bool {
 }
 
 // ReplayKeyResponse sends the target copies of the client's last key
-// response, or with old of its response to the announcement before, while
-// the next key's announcement is near: a target that replaces its key every
-// 4*preAnnounce packets announces the next one after 3 of these 4 quarters,
-// and the copies go out over the middle of the third. They are what a
-// receiver, or a link, half a key period behind (with old, one and a half)
-// would deliver there.
-func (p *proxy) ReplayKeyResponse(preAnnounce int, old bool) {
+// response, or with old of its response to the announcement before, over the
+// data packets number from up to number to of every key. They are what a
+// receiver, or a link, that far behind (with old, one key more) would deliver
+// there.
+func (p *proxy) ReplayKeyResponse(from, to int, old bool) {
 	p.replayOld.Store(old)
-	p.replayKM.Store(int64(preAnnounce))
+	p.replayFrom.Store(int64(from))
+	p.replayTo.Store(int64(to))
 }
 
 // keyResponse keeps the client's key response b, and the last one that
@@ -173,11 +173,11 @@ func (p *proxy) KeyResponseReplays() int64 { return p.replays.Load() }
 
 // replayKeyResponse is called for each data packet from the target.
 func (p *proxy) replayKeyResponse() {
-	q, rsp := int(p.replayKM.Load()), p.keyRsp.Load()
+	from, to, rsp := int(p.replayFrom.Load()), int(p.replayTo.Load()), p.keyRsp.Load()
 	if p.replayOld.Load() {
 		rsp = p.oldRsp.Load()
 	}
-	if q == 0 || rsp == nil || p.inKey < 2*q+q/8 || p.inKey > 3*q-q/8 || p.inKey%4 != 0 {
+	if to == 0 || rsp == nil || p.inKey < from || p.inKey > to || p.inKey%4 != 0 {
 		return
 	}
 	p.replays.Add(1)

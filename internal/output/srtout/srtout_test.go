@@ -2196,18 +2196,29 @@ func refreshThroughProxy(t *testing.T, refresh int, setup func(*proxy)) (*proxy,
 // announced, still names the key in use: taken for the next key's
 // confirmation, it stops that key from being announced at all, and from the
 // refresh on the receiver decrypts every packet with the wrong key. The
-// proxy sends such copies in every key period.
+// proxy sends such copies in every key period, over the middle of the
+// quarter before the one that announces the next key.
 //
 // An answer older by one key more names the slot of the next key, even or
 // odd, but not that key: a key used without an answer (TestSRTLostKeyResponses)
-// can leave such answers on the way.
+// can leave such answers on the way. In the quarter of the announcement, whose
+// first copies are lost, only its wrapped key tells it from the confirmation
+// of a key that the receiver does not have.
 func TestSRTStaleKeyResponse(t *testing.T) {
 	t.Parallel()
 	const refresh = 128
-	for name, old := range map[string]bool{"key in use": false, "key before it": true} {
+	const q = refresh / 4 // a key is announced over the last quarter of the one before
+	for name, set := range map[string]func(p *proxy){
+		"key in use":    func(p *proxy) { p.ReplayKeyResponse(2*q+q/8, 3*q-q/8, false) },
+		"key before it": func(p *proxy) { p.ReplayKeyResponse(2*q+q/8, 3*q-q/8, true) },
+		"key before it, while the next is announced": func(p *proxy) {
+			p.DropKeyRequests(12)
+			p.ReplayKeyResponse(3*q+q/4, 4*q-q/8, true)
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p, _ := refreshThroughProxy(t, refresh, func(p *proxy) { p.ReplayKeyResponse(refresh/4, old) })
+			p, _ := refreshThroughProxy(t, refresh, set)
 			assert.Positive(t, p.KeyResponseReplays(), "late key responses reached the server")
 		})
 	}

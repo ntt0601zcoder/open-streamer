@@ -295,6 +295,7 @@ With `server.rtsp.udp` and both listeners set, `listen` and `tls_listen` must na
 
 The address of the shared SRT listener, a UDP address. It serves the SRT output of every stream, and SRT publishers connect to it.
 An empty value turns it off. A stream may turn on its `srt` output only while this key is set.
+Its host is an IP address or empty: a host name is refused.
 
 - **Type:** string, a listen address
 - **Default:** none: no SRT listener
@@ -1239,6 +1240,7 @@ Which renditions of the stream's ladder are recorded. It needs `retention_hours`
 
 The audio is always recorded. On a stream without a ladder the key does nothing.
 A change starts at the next segment, and shows in the recording as a discontinuity. What is recorded stays as it is.
+A viewer of a rendition that the change drops sees gaps from there on, then a 404, and must open the address again.
 [Choose the renditions to record](../how-to/record-and-play-back.md#choose-the-renditions-to-record) gives the disk that each choice uses.
 
 - **Type:** string, or list of strings
