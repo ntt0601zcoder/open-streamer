@@ -182,6 +182,45 @@ func TestPlaybackPolicyServerSecretReplaced(t *testing.T) {
 	assert.Equal(t, "policy", sessWait(t, m, "?stream=cam&output=rtmp", 1, serverWait)[0].TokenKind)
 }
 
+// TestPlaybackPolicyDVRRedirect: under a policy with allowed_domains and
+// require_token, a page of the domain opens a recording from a time on. The
+// server answers 302 to the closed range, with no Referrer-Policy, which a
+// browser would apply to the request that follows; that request, with the
+// page's Referer still, gets the playlist, its URIs tokened. Without the
+// Referer it is refused.
+func TestPlaybackPolicyDVRRedirect(t *testing.T) {
+	t.Parallel()
+	const page = "https://play.example.com/"
+	m := dvrStart(t, dvrOpt{sessions: sessSecrets()})
+	putPolicy(t, m.harness, spec.Policy{
+		Code: polCode, RequireToken: true, TokenSecret: polSecret, AllowedDomains: []string{"example.com"},
+	}, "created")
+	cam := policed(sessCam(t, "cam", false))
+	cam.DVR = &spec.DVR{RetentionHours: 1}
+	sessReady(t, m.harness, cam)
+	m.recorded(t, "cam", 4*time.Second)
+	from := m.doc(t, "cam").Oldest.Time().Unix()
+	ask := func(u string, hdr ...string) apiResp {
+		return doRequestWith(t, noRedirect, http.MethodGet, u, "", "", nil, hdr...)
+	}
+
+	r := ask(m.dvrURL("cam", "v0.m3u8", "from="+strconv.FormatInt(from, 10)+"&token="+polToken("cam")), "Referer", page)
+	require.Equal(t, http.StatusFound, r.code, "%s", e2eShow(r.body))
+	assert.Empty(t, r.header.Values("Referrer-Policy"))
+	assert.Equal(t, "no-store", r.header.Get("Cache-Control"))
+	loc := r.header.Get("Location")
+	require.True(t, strings.HasPrefix(loc, "/dvr/cam/v0.m3u8?"), "%s", e2eScrub(loc))
+	next := "http://" + m.addrs.HTTP + loc
+	r = ask(next, "Referer", page)
+	require.Equal(t, http.StatusOK, r.code, "%s", e2eShow(r.body))
+	assert.Equal(t, "no-referrer", r.header.Get("Referrer-Policy"), "the playlist")
+	sessTokened(t, r.body, false)
+	assert.Zero(t, policyStatus(t, m.harness).Refused["domain_not_allowed"])
+
+	forbiddenHTTP(t, ask(next), "without the page's Referer")
+	assert.EqualValues(t, 1, policyStatus(t, m.harness).Refused["domain_not_allowed"])
+}
+
 // TestPlaybackPolicyCountry: with a GeoIP database that places 127.0.0.0/8
 // in ZZ, denying ZZ and allowing only VN refuse the viewer, and allowing ZZ
 // plays.

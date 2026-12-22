@@ -409,6 +409,61 @@ func TestHTTPPassesUAAndReferer(t *testing.T) {
 	assert.Equal(t, uint64(2), refusedCount(s, HLS, refusePolicy))
 }
 
+// followReferer is the Referer that a browser sends when it follows an
+// answer to a request with the Referer ref: a redirect's Referrer-Policy
+// governs the request that follows it, and without one the page's goes on.
+func followReferer(t *testing.T, answer http.Header, ref string) string {
+	t.Helper()
+	switch p := answer.Get("Referrer-Policy"); p {
+	case "":
+		return ref
+	case "no-referrer":
+		return ""
+	default:
+		t.Fatalf("the test does not know the Referrer-Policy %q", p)
+		return ""
+	}
+}
+
+// TestRedirectKeepsReferer: a DVR range's 302 under a policy with
+// allowed_domains and a token leads a browser's player to the playlist: the
+// request it follows the redirect with is judged as the first one was. The
+// token stays out of caches, on the same server, and out of every Referer
+// that the playlist itself could give.
+func TestRedirectKeepsReferer(t *testing.T) {
+	const page = "https://play.example.com/"
+	exp := t0.Add(time.Hour)
+	for kind, tok := range map[string]string{
+		"policy": polToken(polSecretA, "cam", exp),
+		"server": sign(t, secretA, token.Play, "cam", "v", exp),
+	} {
+		s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"},
+			spec.Policy{Code: "p", RequireToken: true, TokenSecret: polSecretA, AllowedDomains: []string{"example.com"}})
+		f := newFiles()
+		first := get(t, s, f, "/dvr/cam/cmaf/v0.m3u8?from=1764400000&token="+tok, "ua", viewerIP, "Referer", page)
+		require.Equal(t, http.StatusFound, first.Code, kind)
+		assert.Equal(t, "no-store", first.Header().Get("Cache-Control"), kind)
+		loc := first.Header().Get("Location")
+		require.True(t, strings.HasPrefix(loc, "/dvr/cam/cmaf/v0.m3u8?"), "%s: %s", kind, loc)
+
+		var hdr []string
+		if ref := followReferer(t, first.Header(), page); ref != "" {
+			hdr = []string{"Referer", ref}
+		}
+		second := get(t, s, f, loc, "ua", viewerIP, hdr...)
+		require.Equal(t, http.StatusOK, second.Code, kind)
+		assert.Equal(t, "no-referrer", second.Header().Get("Referrer-Policy"), "%s: the playlist", kind)
+		for _, u := range uris(t, second.Body.String()) {
+			assert.True(t, strings.HasSuffix(u, "token="+tok), "%s: %s", kind, u)
+		}
+		assert.Zero(t, policySum(s, "p"), kind)
+
+		assertForbidden(t, get(t, s, f, loc, "ua", viewerIP), "without a Referer")
+		assertForbidden(t, get(t, s, f, loc, "ua", viewerIP, "Referer", "https://evil.test/"), "another site")
+		assert.Equal(t, uint64(2), s.PolicyRefused("p")["domain_not_allowed"], kind)
+	}
+}
+
 func TestSweepRejudgesConnectionSessions(t *testing.T) {
 	s, _, _ := newPolicyGate(t, nil, Info{Policy: "p"}, spec.Policy{Code: "p"})
 	f := newFiles()

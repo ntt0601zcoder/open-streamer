@@ -114,7 +114,7 @@ The server judges a request in this order, and the first refusal is the reason:
 Every allow list that is set must match. What a request does not carry never matches a list, so an allow list refuses it and a deny list lets it pass:
 
 - An SRT request has no user agent. The user agent of an RTMP player is its `flashVer`.
-- Only an HTTP request has a `Referer`, so `allowed_domains` refuses every RTMP, RTSP and SRT player. It also refuses an HTTP player that sends none, such as VLC.
+- Only an HTTP request has a `Referer`, so `allowed_domains` refuses every RTMP, RTSP and SRT player. It also refuses an HTTP player that sends none, such as VLC. A redirect to a recorded range keeps the `Referer` of the page, so a page of an allowed website can open a recording.
 - An address that the database does not know has no country.
 
 ### Set up country rules
