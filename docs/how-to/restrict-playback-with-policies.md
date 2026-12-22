@@ -221,7 +221,7 @@ A new country database counts as an edit.
 curl -u <user>:<password> -X DELETE -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/policies/office
 ```
 
-It answers 204. While a stream or a template of the config names the policy, it answers 409 `policy_in_use`, and `errors` names them: `["stream cam1","template internal"]`.
+It answers 204. While a stream or a template of the config names the policy, it answers 409 `policy_in_use`, and `errors` names them: `["stream cam1","template internal"]`. The list stops at 100 names, the streams first, and a longer one ends with `and N more`.
 Take the policy off them first, or remove both in one edit of the config.
 
 ## Check it worked
