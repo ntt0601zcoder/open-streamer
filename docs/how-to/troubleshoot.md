@@ -68,7 +68,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/config/status
     "streams[3] (lobby): line 33: outputs.play_auth: needs sessions.token_secret",
     "stream \"ladder\": check: transcode: encoding needs the transcoder, which is not configured"
   ],
-  "restart_required": ["server.log.level"]
+  "restart_required": ["server.log.format"]
 }
 ```
 
@@ -207,7 +207,7 @@ The [metrics reference](../reference/metrics.md) lists each metric with its labe
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| The stream is `stopped`, and says that the server's `rtmp`, `rtsp` or `srt` listener is off. | The stream has an output whose listener the server did not start. | Set the listener and restart, or turn the output off. |
+| The stream is `stopped`, and says that the server's `rtmp`, `rtsp` or `srt` listener is off. | The stream has an output whose listener the server does not have. | Set the listener and reload, or turn the output off. |
 | The stream is `stopped`, and says that encoding needs the transcoder. | The server found no `ostranscoder` at start. | Install the transcoder, then restart. |
 | The stream is `stopped`, and says that a file is read through a VOD mount. | An input is a file path. | [Serve a VOD library](serve-a-vod-library.md) reads the file through a mount. |
 | The stream is `stopped`, and says `unknown query key` or that a `copy://` input takes no query. | The URL of a `udp://`, `srt://` or `copy://` input, or of an `rtmp://` or `rtmps://` input with `mode=listen`, has an option the server does not know. Version 2.0.0 ignored it. | Remove the option. [Inputs](../reference/inputs.md#options-in-the-query-of-the-url) says which ones each input takes. |

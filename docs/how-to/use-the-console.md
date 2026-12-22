@@ -178,7 +178,7 @@ server:
     console: false
 ```
 
-Like every `server` key, the change takes effect at the next start.
+Like every `server.api` key, the change takes effect at the next start.
 A reload stores it and lists `server.api.console` under `restart_required`.
 Restart the server, as [Run as a service](run-as-a-service.md) does:
 

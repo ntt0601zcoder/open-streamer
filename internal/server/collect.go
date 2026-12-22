@@ -3,7 +3,6 @@ package server
 import (
 	"github.com/ntt0601zcoder/open-streamer/internal/asset"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
-	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 )
 
@@ -28,10 +27,13 @@ func (s *Server) collect(w *metrics.Writer) {
 	}
 	w.Gauge("openstreamer_config_restart_required", "1 while the file's server section differs from the running one.", restart)
 
+	// The media listeners in force, and the counters of their servers
+	// since the start, those of the listeners that left included.
+	cur, rtspStats, srtStats, rtmpsFailures := s.outputStats()
 	// No series without server.tls; the certificate is asked of its store
 	// at each scrape, as a poll changes it outside cfg.
 	if s.store != nil {
-		s.collectTLS(w)
+		s.collectTLS(w, cur, rtspStats.Server.TLSHandshakeFailures, rtmpsFailures)
 	}
 
 	// No series without an assets directory, nor while it cannot be read.
@@ -59,9 +61,9 @@ func (s *Server) collect(w *metrics.Writer) {
 
 	// Family by family, as the exposition groups them; an output whose
 	// listener is off has no series. HLS, DASH and HTTP-TS, on the media
-	// listener, which is always on, are counted by the sessions service
-	// alone, and have neither resyncs nor ended reasons here; the
-	// families have one writer, so one help text (F9).
+	// listeners, are counted by the sessions service alone, and have
+	// neither resyncs nor ended reasons here; the families have one
+	// writer, so one help text (F9).
 	type output struct {
 		name            string
 		sessions        float64
@@ -74,8 +76,8 @@ func (s *Server) collect(w *metrics.Writer) {
 		live, started := s.sessions.Totals(o)
 		outs = append(outs, output{name: string(o), sessions: float64(live), started: &started})
 	}
-	if s.rtmp != nil {
-		x := s.rtmp.Stats()
+	if cur.units[kindRTMP] != nil || cur.units[kindRTMPS] != nil {
+		x := s.rtmpPlay.Stats()
 		outs = append(outs, output{
 			name: "rtmp", sessions: float64(x.Players), started: &x.PlayersStarted, resyncs: &x.Resyncs,
 			ended: []reason{
@@ -89,8 +91,8 @@ func (s *Server) collect(w *metrics.Writer) {
 			},
 		})
 	}
-	if s.rtsp != nil {
-		x := s.rtsp.Stats()
+	if cur.rtsp() != nil {
+		x := rtspStats
 		outs = append(outs, output{
 			name: "rtsp", sessions: float64(x.Players), started: &x.PlayersStarted, resyncs: &x.Resyncs,
 			ended: []reason{
@@ -110,7 +112,7 @@ func (s *Server) collect(w *metrics.Writer) {
 		// Only with server.rtsp.srtp: the RTCP of an SRTP session's player
 		// that was dropped. The server receives no SRTP media, so there is
 		// no RTP twin.
-		if s.started.RTSP.SRTP {
+		if cur.sec.RTSP.SRTP {
 			for _, r := range []reason{
 				{"auth", x.Server.SRTCPAuthFailures},
 				{"replay", x.Server.SRTCPReplays},
@@ -122,8 +124,8 @@ func (s *Server) collect(w *metrics.Writer) {
 			}
 		}
 	}
-	if s.srt != nil {
-		x := s.srt.Stats()
+	if cur.srt() != nil {
+		x := srtStats
 		outs = append(outs, output{
 			name: "srt", sessions: float64(x.Conns), resyncs: &x.Resyncs,
 			ended: []reason{
@@ -174,8 +176,9 @@ func (s *Server) collect(w *metrics.Writer) {
 }
 
 // collectTLS writes the certificate's series and the failed handshakes of
-// each TLS listener that is on.
-func (s *Server) collectTLS(w *metrics.Writer) {
+// each TLS listener that is on: cur is the media listeners in force, and
+// rtsps and rtmps the counts of those two listeners since the start.
+func (s *Server) collectTLS(w *metrics.Writer, cur *listeners, rtsps, rtmps uint64) {
 	info := s.store.Info()
 	w.Gauge("openstreamer_tls_certificate_not_after_seconds", "When the certificate in force expires, in Unix seconds.",
 		float64(info.NotAfter.Unix()))
@@ -188,18 +191,16 @@ func (s *Server) collectTLS(w *metrics.Writer) {
 	w.Counter(reloads, reloadsHelp, float64(info.Failed), metrics.L("result", "error"))
 	const failures = "openstreamer_tls_handshake_failures_total"
 	const failuresHelp = "TLS handshakes that failed, by listener."
-	if s.mediaTLS != nil {
+	if cur.https() != nil {
 		w.Counter(failures, failuresHelp, float64(s.httpsFailures.Load()), metrics.L("listener", "https"))
 	}
 	if s.apiTLS != nil {
 		w.Counter(failures, failuresHelp, float64(s.apiFailures.Load()), metrics.L("listener", "api"))
 	}
-	if s.addrs.RTMPS != "" {
-		n := rtmpsrv.Default.Stats(s.addrs.RTMPS).TLSHandshakeFailures
-		w.Counter(failures, failuresHelp, float64(n), metrics.L("listener", "rtmps"))
+	if cur.units[kindRTMPS] != nil {
+		w.Counter(failures, failuresHelp, float64(rtmps), metrics.L("listener", "rtmps"))
 	}
-	if s.addrs.RTSPS != "" {
-		n := s.rtsp.Stats().Server.TLSHandshakeFailures
-		w.Counter(failures, failuresHelp, float64(n), metrics.L("listener", "rtsps"))
+	if cur.addr(kindRTSP, 1) != "" {
+		w.Counter(failures, failuresHelp, float64(rtsps), metrics.L("listener", "rtsps"))
 	}
 }

@@ -140,7 +140,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
+        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers, as they are in force: an edit of the config that moves a listener or changes an app changes them. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
         "responses": {
           "200": {
             "description": "The user's document.",
@@ -2925,7 +2925,7 @@
         }
       },
       "Unprocessable": {
-        "description": "invalid_config: the config that would result is invalid. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
+        "description": "invalid_config: the config that would result is invalid, or it names a media listener's address that cannot be bound (the error starts with the key, as server.rtmp.listen); nothing of the edit is applied and the listener in force stays. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty, also when the same edit empties it); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
         "content": {
           "application/json": {
             "schema": {
@@ -3011,6 +3011,28 @@
             "type": "string",
             "description": "The stream's name; in a PUT body it may be empty and must otherwise equal the path's. Not a Windows device name.",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "title": {
+            "type": "string",
+            "description": "The stream's title, for people: at most 128 characters of any script, none a control character. Kept as written; the name stays the identifier. The stream's own: no template gives one. The secret of a URL written in it shows xxxxx, and the text sent back as shown keeps the stored one.",
+            "maxLength": 128
+          },
+          "description": {
+            "type": "string",
+            "description": "A description, for people: at most 1024 characters, line breaks the only control characters. Kept and shown as title is, and the stream's own.",
+            "maxLength": 1024
+          },
+          "tags": {
+            "type": "array",
+            "description": "Tags to find and group streams by, in the order written. Each has 1 to 32 characters, none a comma or a control character. Kept and shown as title is, and the stream's own.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^[^,]*$"
+            },
+            "uniqueItems": true,
+            "maxItems": 16
           },
           "disabled": {
             "type": "boolean",
@@ -3665,6 +3687,17 @@
             "type": "string",
             "description": "The stream's name."
           },
+          "title": {
+            "type": "string",
+            "description": "The title of its document. Absent without one, and for a runtime stream."
+          },
+          "tags": {
+            "type": "array",
+            "description": "The tags of its document, in the order written. Absent without one, and for a runtime stream.",
+            "items": {
+              "type": "string"
+            }
+          },
           "state": {
             "type": "string",
             "description": "The state of the stream.",
@@ -4155,12 +4188,13 @@
           },
           "applied": {
             "type": "string",
-            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio gain, the audio language, the live segments or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
+            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. metadata: only the title, the description or the tags differed, which nothing that runs reads; the stream was not touched, whether it runs or not. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio gain, the audio language, the live segments or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
             "enum": [
               "created",
               "started",
               "stopped",
               "unchanged",
+              "metadata",
               "outputs",
               "live",
               "rebuild",
@@ -4193,6 +4227,7 @@
               "started",
               "stopped",
               "unchanged",
+              "metadata",
               "outputs",
               "live",
               "rebuild",
@@ -4218,7 +4253,7 @@
           },
           "restart_required": {
             "type": "array",
-            "description": "The server keys that differ from the running ones and need a restart; empty when none.",
+            "description": "The keys that differ from the running ones and need a restart; empty when none. server.log.level and the keys of the media listeners (server.http, server.rtmp, server.rtsp, server.srt) are applied by the edit and never listed, but a TLS listener or server.rtsp.srtp in a server that started without server.tls.",
             "items": {
               "type": "string"
             }
@@ -4269,7 +4304,7 @@
           },
           "restart_required": {
             "type": "array",
-            "description": "The server keys that differ from the running ones.",
+            "description": "The keys that differ from the running ones and need a restart: server.api, the paths of server.tls, server.transcoder.binary, server.assets_dir, server.log.format, webhooks.file_root and dvr.dir, and a TLS listener or server.rtsp.srtp in a server that started without server.tls.",
             "items": {
               "type": "string"
             }

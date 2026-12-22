@@ -28,7 +28,6 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
@@ -748,19 +747,23 @@ func TestServerBindFailure(t *testing.T) {
 	}
 }
 
-// listenTCP binds addr, which must be free.
+// listenTCP binds addr, which must be free, until the test ends or closes
+// it. The cleanup is also what keeps the listener reachable: the garbage
+// collector closes one that nothing refers to.
 func listenTCP(t *testing.T, addr string) net.Listener {
 	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 	require.NoError(t, err, addr)
+	t.Cleanup(func() { _ = ln.Close() })
 	return ln
 }
 
-// listenUDP binds addr, which must be free.
+// listenUDP binds addr, which must be free, as listenTCP does.
 func listenUDP(t *testing.T, addr string) net.PacketConn {
 	t.Helper()
 	pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp", addr)
 	require.NoError(t, err, addr)
+	t.Cleanup(func() { _ = pc.Close() })
 	return pc
 }
 
@@ -788,7 +791,7 @@ func TestServerRTSPOverUDP(t *testing.T) {
 	s := testConfig(t, func(su *setup) {
 		su.Text = strings.Replace(baseText(), `rtsp: {listen: "127.0.0.1:0"}`, `rtsp: {listen: "127.0.0.1:0", udp: true}`, 1)
 	})
-	ports := s.rtsp.UDPPorts()
+	ports := s.rtspSrv().UDPPorts()
 	assert.NotZero(t, ports[0])
 	assert.NotZero(t, ports[1])
 	s.stop()
@@ -839,66 +842,77 @@ func TestWaitUDP(t *testing.T) {
 	require.ErrorContains(t, serveErr(nil), "stopped serving")
 }
 
-// A UDP pair that cannot be bound is a start-up error, and nothing is left
-// listening.
+// freeTCP returns a loopback address that was free a moment ago.
+func freeTCP(t *testing.T) string {
+	t.Helper()
+	ln := listenTCP(t, "127.0.0.1:0")
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return addr
+}
+
+// refused reports that nothing listens on the TCP address addr.
+func refused(addr string) bool {
+	c, err := (&net.Dialer{Timeout: time.Second}).Dial("tcp", addr)
+	if err != nil {
+		return true
+	}
+	_ = c.Close()
+	return false
+}
+
+// A UDP pair that cannot be bound is the start's error, which names the
+// key, and nothing is left listening.
 func TestServerRTSPUDPBindFails(t *testing.T) {
 	// The RTSP server binds an even/odd pair of its own choosing, so the
-	// failure is made by a host that cannot be bound.
-	text := strings.Replace(baseText(), `rtsp: {listen: "127.0.0.1:0"}`, `rtsp: {listen: "127.0.0.1:0", udp: true}`, 1)
-	s := &Server{failed: make(chan error, 4), stopRTSP: func() {}}
-	ln := listenTCP(t, "127.0.0.1:0")
-	sec := testParse(t, text).Doc.Server.Resolved()
-	sec.RTSP.Listen = "192.0.2.123:0" // TEST-NET-1: not an address of this host
-	err := s.startRTSP(ln, sec)
+	// failure is made by a host that cannot be bound: the pair's host is
+	// the key's, and the TCP listener is bound where the test says.
+	s := &Server{failed: make(chan error, 4)}
+	c := rtspCfg{listen: "192.0.2.123:0", udp: true} // TEST-NET-1: not an address of this host
+	at := []string{freeTCP(t), ""}
+	u, err := s.startRTSP(c, socksOf(c), at)
 	require.Error(t, err)
-	assert.Nil(t, s.rtsp)
-	_, err = ln.Accept()
-	require.Error(t, err, "the listener is closed")
+	assert.Nil(t, u)
+	var le *listenError
+	require.ErrorAs(t, err, &le)
+	assert.Equal(t, "server.rtsp.udp", le.key)
+	assert.True(t, refused(at[0]), "the listener is closed")
 }
 
 // The UDP pair binds on the plain listener's host, else on the TLS
 // listener's with srtp (R-P6), and an empty host is every interface.
 func TestRTSPUDPHost(t *testing.T) {
-	sec := func(listen, tlsListen string, udp, srtp bool) config.Server {
-		var s config.Server
-		s.RTSP.Listen, s.RTSP.TLSListen, s.RTSP.UDP, s.RTSP.SRTP = listen, tlsListen, udp, srtp
-		return s
-	}
 	for _, c := range []struct {
-		name          string
-		sec           config.Server
-		plain, secure bool
-		want          string
+		name string
+		cfg  rtspCfg
+		want string
 	}{
-		{"no udp", sec("127.0.0.1:0", "127.0.0.1:0", false, true), true, true, ""},
-		{"plain", sec("127.0.0.1:0", "", true, false), true, false, "127.0.0.1"},
-		{"plain, no host", sec(":0", "", true, false), true, false, "0.0.0.0"},
-		{"both with srtp: the plain listener's", sec("127.0.0.1:0", "127.0.0.1:1", true, true), true, true, "127.0.0.1"},
-		{"tls alone with srtp", sec("", "[::1]:0", true, true), false, true, "::1"},
-		{"tls alone with srtp, no host", sec("", ":0", true, true), false, true, "0.0.0.0"},
-		{"tls alone without srtp", sec("", "127.0.0.1:0", true, false), false, true, ""},
+		{"no udp", rtspCfg{listen: "127.0.0.1:0", tlsListen: "127.0.0.1:0", srtp: true}, ""},
+		{"plain", rtspCfg{listen: "127.0.0.1:0", udp: true}, "127.0.0.1"},
+		{"plain, no host", rtspCfg{listen: ":0", udp: true}, "0.0.0.0"},
+		{"both with srtp: the plain listener's", rtspCfg{listen: "127.0.0.1:0", tlsListen: "127.0.0.1:1", udp: true, srtp: true}, "127.0.0.1"},
+		{"tls alone with srtp", rtspCfg{tlsListen: "[::1]:0", udp: true, srtp: true}, "::1"},
+		{"tls alone with srtp, no host", rtspCfg{tlsListen: ":0", udp: true, srtp: true}, "0.0.0.0"},
+		{"tls alone without srtp", rtspCfg{tlsListen: "127.0.0.1:0", udp: true}, ""},
 	} {
-		assert.Equal(t, c.want, rtspUDPHost(c.sec, c.plain, c.secure), c.name)
+		assert.Equal(t, c.want, rtspUDPHost(c.cfg), c.name)
 	}
 }
 
 // With the RTSPS listener alone, the pair is bound by its ServeTLS: a pair
-// that cannot be bound is a start-up error there too, and nothing is left
+// that cannot be bound is the start's error there too, and nothing is left
 // listening.
 func TestServerRTSPSUDPBindFails(t *testing.T) {
 	_, cert, key := tlsPair(t)
 	store, err := certs.Load(cert, key)
 	require.NoError(t, err)
-	s := &Server{failed: make(chan error, 4), stopRTSP: func() {}, store: store}
-	tlsLn := listenTCP(t, "127.0.0.1:0")
-	var sec config.Server
-	sec.RTSP.TLSListen = "192.0.2.123:0" // TEST-NET-1: not an address of this host
-	sec.RTSP.UDP, sec.RTSP.SRTP = true, true
-	err = s.startRTSPBoth(nil, tlsLn, sec.Resolved())
+	s := &Server{failed: make(chan error, 4), store: store}
+	c := rtspCfg{tlsListen: "192.0.2.123:0", udp: true, srtp: true} // TEST-NET-1: not an address of this host
+	at := []string{"", freeTCP(t)}
+	u, err := s.startRTSP(c, socksOf(c), at)
 	require.Error(t, err)
-	assert.Nil(t, s.rtsp)
-	_, err = tlsLn.Accept()
-	require.Error(t, err, "the listener is closed")
+	assert.Nil(t, u)
+	assert.True(t, refused(at[1]), "the listener is closed")
 }
 
 func TestListenerFailsAfterStart(t *testing.T) {
@@ -1244,7 +1258,7 @@ func TestServerSRTPWiring(t *testing.T) {
 		a := s.Addrs()
 		require.Empty(t, a.RTSP)
 		require.NotEmpty(t, a.RTSPS)
-		ports := s.rtsp.UDPPorts()
+		ports := s.rtspSrv().UDPPorts()
 		require.NotZero(t, ports[0], "the pair is bound for the RTSPS listener")
 
 		r := dialRawRTSP(t, a.RTSPS, cfg)
@@ -1289,19 +1303,20 @@ func TestServerSRTPWiring(t *testing.T) {
 		assert.Empty(t, srtcp(s))
 		assert.Empty(t, logLines(t, s.logs.String(), srtpLine))
 
-		// Turned on in the file, the key is a server key: restart_required,
-		// and the running listener is as it was.
+		// Turned on in the file, the key replaces the RTSP server at once:
+		// the process has a certificate. Its port 0 is resolved anew.
 		text := s.fileText()
 		edited := strings.Replace(text, "udp: true}", "udp: true, srtp: true}", 1)
 		require.NotEqual(t, text, edited)
 		s.handEdit(edited)
 		res, err := s.Reload(bg)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"server.rtsp.srtp"}, res.RestartRequired)
-		assert.Equal(t, []string{"server.rtsp.srtp"}, s.status().RestartRequired)
+		assert.Empty(t, res.RestartRequired)
+		assert.Empty(t, s.status().RestartRequired)
+		assert.True(t, refused(a.RTSPS), "the listener it replaced is closed")
+		a = s.Addrs()
 		resp = dialRawRTSP(t, a.RTSPS, cfg).describe("rtsps://" + a.RTSPS + "/live/cam")
-		assert.NotContains(t, string(resp.Body), "crypto")
-		assert.Empty(t, srtcp(s))
-		assert.Empty(t, logLines(t, s.logs.String(), srtpLine))
+		assert.Equal(t, media(resp.Body), strings.Count(string(resp.Body), "\r\na=crypto:"))
+		assert.Len(t, logLines(t, s.logs.String(), srtpLine), 1)
 	})
 }

@@ -17,8 +17,12 @@
 # (&a, *a, <<:) are not supported.
 version: 1
 
-# A change in this section is not applied while the server runs: it is
-# reported as restart_required until the process is restarted.
+# Two parts of this section are applied while the server runs: log.level,
+# and the media listeners (http, rtmp, rtsp and srt), each of which opens,
+# closes or moves alone; an address that cannot be bound refuses the edit.
+# A change of any other key (api, the tls files, transcoder, assets_dir,
+# log.format) is reported as restart_required until the process is
+# restarted, and so is a TLS listener in a server that started without tls.
 server:
   # The certificate of every TLS listener: one pair of PEM files (the
   # certificate file may hold its chain). A new pair on disk is taken
@@ -284,6 +288,11 @@ users:
 # <app>/<name> on the other outputs that are on.
 streams:
   - name: cam1
+    # For people, in any script; the name stays the identifier. An edit of
+    # them touches nothing that runs.
+    # title: Front gate
+    # description: The camera at the front gate.
+    # tags: [outdoor, HD]
     # By priority: the first input that works is used, the next ones are
     # fallbacks.
     inputs:

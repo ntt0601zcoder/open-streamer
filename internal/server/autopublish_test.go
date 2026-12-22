@@ -800,9 +800,10 @@ func TestManagerStreamsWithoutManager(t *testing.T) {
 
 	var sec config.Server
 	sec.RTMP.App, sec.SRT.App, sec.RTSP.App = "r", "s", "t"
-	apps := appsOf(sec)
+	srv := &Server{}
+	srv.live.Store(&listeners{sec: sec})
 	assert.Equal(t, []string{"r", "s", "t", ""},
-		[]string{apps(sessions.RTMP), apps(sessions.SRT), apps(sessions.RTSP), apps(sessions.HLS)})
+		[]string{srv.apps(sessions.RTMP), srv.apps(sessions.SRT), srv.apps(sessions.RTSP), srv.apps(sessions.HLS)})
 }
 
 // A stream whose RTMP listen input's app overlaps a template prefix is

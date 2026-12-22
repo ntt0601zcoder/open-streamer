@@ -21,6 +21,10 @@ The pull request that bumps the version renames this page after the release's ta
 
 ### Added
 
+#### Streams
+
+- A stream takes a [`title`](../reference/config.md#streams.title), a [`description`](../reference/config.md#streams.description) and [`tags`](../reference/config.md#streams.tags), in any script. They are for people: the `name` stays the identifier, no template gives them, and no metric carries them. The stream's document holds all three, and its status the title and the tags. An edit of them touches nothing that runs, and the API and the event [`stream.updated`](../reference/events.md#stream-events) say `metadata`, a new value of `applied`.
+
 #### Inputs and statistics
 
 - [`POST /api/v1/streams/{name}/inputs/{index}/activate`](../reference/api.md#post-api-v1-streams-name-inputs-index-activate), for editors: it switches a running stream to an input and pins it. The pin clears when the input fails, once input 0 is active, and at a rebuild or a restart.
@@ -65,6 +69,16 @@ The pull request that bumps the version renames this page after the release's ta
 - [`ostranscoder -probe nvenc CODEC`](../reference/cli.md#ostranscoder) says whether the card encodes `h264`, `h265` or `av1`, and with how many B-frames, and `ostranscoder -probe encoders` lists the encoders that the transcoder has.
 - The server asks its transcoder at start which encoders it has, and refuses a rendition whose software encoder is missing, in place of a transcoder that fails at every start. See [the transcoder's process](../concepts/transcoding.md#the-process).
 - The stream status gives the RFC 6381 codecs of each track, in `tracks[].codecs`, and of each rendition, in `renditions[].codecs`, as the `CODECS` of the HLS master does: a page can ask `MediaSource.isTypeSupported` whether its browser plays a rendition.
+
+#### Configuration
+
+- [`server.log.level`](../reference/config.md#server.log.level) is applied by every reload and every edit through the API, and no longer waits in `restart_required`. `server.log.format` still needs a restart.
+- The media listeners change without a restart: the keys of [`server.http`](../reference/config.md#server.http.listen), `server.rtmp`, `server.rtsp` and `server.srt`, with their `tls_listen`, `app`, `udp`, `srtp` and `latency_ms`. An edit opens, closes or replaces one listener, and the other listeners, every stream and every recording go on. See [Change a listener](../how-to/reload-the-config.md#change-a-listener).
+  - An address that cannot be bound refuses the edit with `422 invalid_config`, which names the key. Nothing of the edit is applied, and the listener in force stays.
+  - One edit may add a listener and turn on its output. An edit that closes a listener under a stream that still has the output on is refused.
+  - The players and publishers of a listener that closes end with the new reason `listener_closed`, in [`session.ended`](../reference/events.md#session-events) and in [`openstreamer_sessions_revoked_total`](../reference/metrics.md#play-sessions-and-tokens). A stream that reads `publish://` keeps running while its publisher connects again on the new address.
+  - `endpoints` of [`GET /api/v1/me`](../reference/api.md#get-api-v1-me) shows the ports and the apps in force after the edit.
+  - `server.api`, the paths of `server.tls`, `server.transcoder.binary`, `server.assets_dir` and `server.log.format` still need a restart. So does a TLS listener, or `server.rtsp.srtp`, in a server that started without `server.tls`.
 
 #### Outputs
 
@@ -129,7 +143,11 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - An MPEG-TS or RTSP output leaves out a track that it cannot carry, and serves the others. The session failed before. Only an AV1 track that a stream copies from another one is left out.
 - A ladder that sends AV1 to `httpts`, `srt` or `rtsp` is refused, since none of them can carry it.
 - `GET /api/v1/config` no longer shows a password hash. A client that adds or renames a user through `PUT /api/v1/config` must send a password hash for that user. One that copied hashes out of `GET /api/v1/config`, as a backup for example, must read the config file instead.
-- A client of the API that refuses unknown fields must accept the new ones in the status, the session records and the data of `input.switched`.
+- A client of the API that refuses unknown fields must accept the new ones in the stream documents, the status, the session records and the data of `input.switched`, and the new value `metadata` of `applied`.
+- A reload, or an edit through the API, now applies a change of `server.log.level` and of the media listeners at once. v2.0.0 stored such a change and listed its key in `restart_required` until the restart. Check a config file that holds such a change waiting for a restart before the next reload: the reload closes a listener the file no longer has, and ends its players and publishers.
+- An edit that names a listen address the server cannot bind is now refused with `422 invalid_config`. v2.0.0 stored it, and the server then failed at its next start.
+- A consumer of `session.ended`, or of `openstreamer_sessions_revoked_total`, meets the new reason `listener_closed`.
+- To keep the display names of Open Streamer v1, write a v1 stream's `name` as `title`, and its `description` and `tags` under the same keys. v1 set no limits on them. This server takes a title of up to 128 characters, a description of up to 1024, and up to 16 tags of up to 32 characters each. It refuses a tag that holds a comma or is written twice. Its error names the key.
 - A monitor that recognised a full listener by RTMP's `NetStream.Play.StreamNotFound`, RTSP's 404 or SRT's code 1003 must look for the new answers, `NetStream.Play.Failed`, 503 and 1402. The limits themselves are those of v2.0.0 until you set a key.
 - To move the player limits of Open Streamer v1, write `publisher.max_playback_conn_per_stream` as `sessions.max_players_per_stream`, and `publisher.max_playback_conn_total` as `sessions.max_players`. A negative number becomes `-1`. v1 counted the players of a stream on every protocol together, and this server counts them on each listener apart.
 - v1 had no limit on the players of one address. This server admits 64 from one address on each listener, HTTP-TS left out. When many players share an address, such as behind one NAT or one relay, raise `sessions.max_players_per_address`, or write `-1`.

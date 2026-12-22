@@ -110,7 +110,7 @@ An edit of a template is no event of its own: `config.applied` covers it, and ea
 | `stream.created` | `disabled` | boolean | Whether the stream is disabled. |
 | `stream.created` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.created` | `template` | string | The template that the runtime stream was made from. Left out otherwise. |
-| `stream.updated` | `applied` | string | How the edit was applied: `outputs`, `live`, `rebuild`, `stopped` or `started`. |
+| `stream.updated` | `applied` | string | How the edit was applied: `metadata`, `outputs`, `live`, `rebuild`, `stopped` or `started`. |
 | `stream.deleted` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.deleted` | `reason` | string | Why the runtime stream ended: `idle`, `replaced`, `template_removed` or `limit`. Left out otherwise. |
 | `stream.failed` | `error` | string | Why the pipeline failed. |
@@ -229,7 +229,7 @@ One `session.started`, as a target receives it:
 
 The `reason` of a `session.ended` is one of these:
 
-- `kicked`, `token_expired`, `auth`, `policy` or `idle`, when the server ended the session. `policy` is a connection session (HTTP-TS, RTMP, RTSP or SRT) that the stream's playback policy no longer admits after a change: its IP or country rules, or `require_token` turned on for a session without a token. `auth` also ends a session on a policy token when the policy's `token_secret` changes, and one on a server token when `sessions.token_secret` changes and the policy has `require_token`.
+- `kicked`, `token_expired`, `auth`, `policy`, `listener_closed` or `idle`, when the server ended the session. `listener_closed` is a connection session, a player's or a publisher's, whose listener an edit of the config closed or replaced: the viewer is not held, and may come back on the new address at once. `policy` is a connection session (HTTP-TS, RTMP, RTSP or SRT) that the stream's playback policy no longer admits after a change: its IP or country rules, or `require_token` turned on for a session without a token. `auth` also ends a session on a policy token when the policy's `token_secret` changes, and one on a server token when `sessions.token_secret` changes and the policy has `require_token`.
 - `shutdown`, for a session that was still open when the server stopped.
 - The output's own reason, such as `left`, `teardown` or `hub_closed`, and `closed` when the output gave none.
 

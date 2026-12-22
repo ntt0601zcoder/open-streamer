@@ -52,13 +52,15 @@ All three end in the same path, one at a time:
 
 1. The server parses the whole text and checks every section.
 2. It checks that no path of the config lies inside another: the VOD mounts, the assets directory, the webhook root, the DVR directory, the TLS files and the config file itself.
-3. It judges every stream of the new text against the streams that run.
-4. For an API write, it writes the file.
-5. It changes the streams, and applies the VOD mounts, the recordings' limits, the webhook targets and the sessions section.
-6. It replaces the users, when their section changed.
-7. It records which keys need a restart.
+3. It binds the media listeners that the new text adds or changes, beside the ones in force.
+4. It judges every stream of the new text against the streams that run and against the listeners the text leaves.
+5. For an API write, it writes the file.
+6. It changes the streams, and applies the VOD mounts, the recordings' limits, the webhook targets and the sessions section.
+7. It puts the new listeners in force, closes the ones that left, and sets the log level.
+8. It replaces the users, when their section changed.
+9. It records which keys need a restart.
 
-A failure in steps 1 to 4 changes nothing: no stream is touched and the file is not written.
+A failure in steps 1 to 5 changes nothing: no stream is touched, no listener changes and the file is not written.
 Nothing is ever half applied.
 
 When the text changed, the server publishes a `config.applied` event. A reload that fails publishes `config.reload_failed`.
@@ -72,6 +74,7 @@ The answer to an edit lists every stream with what was done to it:
 | Answer | What happened |
 |---|---|
 | `unchanged` | The stream is the same, and it is not touched. |
+| `metadata` | Only its title, its description or its tags changed. Nothing that runs reads them, so the stream is not touched. |
 | `outputs` | Only its outputs changed. They are edited in place, and the outputs that did not change keep their viewers. |
 | `live` | Its inputs, its watermark, its audio gain, its audio language, its live segments or its DVR changed, and maybe its outputs. The change is applied while the stream runs: no output session ends, and the transcoder is not restarted. |
 | `rebuild` | Something else changed, such as the renditions, the layout or the thumbnail. The stream is torn down and built again, and its viewers reconnect. |
@@ -82,7 +85,7 @@ The answer to an edit lists every stream with what was done to it:
 
 `outputs`, `live` and `rebuild` are the three ways a running stream changes.
 Each stream key in the [config file reference](../reference/config.md#applies-values) names the one it causes.
-Two keys cause none of the three: `disabled` stops or starts the stream, and a new `name` deletes one stream and creates another.
+Some keys cause none of the three. `title`, `description` and `tags` are only stored, `disabled` stops or starts the stream, and a new `name` deletes one stream and creates another.
 
 A `live` change of the input in use is one discontinuity for the players.
 A `rebuild` keeps the publishers of a stream that reads `publish://` connected.
@@ -92,17 +95,19 @@ Every later edit and reload tries it again, even when its own entry did not chan
 
 ## Keys that need a restart
 
-Some keys are read only when the server starts: every key of `server`, `webhooks.file_root` and `dvr.dir`.
+Some keys are read only when the server starts: `server.api`, the paths of `server.tls`, `server.transcoder.binary`, `server.assets_dir`, `server.log.format`, `webhooks.file_root` and `dvr.dir`.
 A change of one is not refused. The server stores the new text and goes on with the value it started with.
 It lists the key in `restart_required`, in the answer to the edit and in `GET /api/v1/config/status`, and it logs a warning.
 The list is a comparison with the values the server started with, so a key that is changed back leaves it.
 
-The listeners are among those keys.
-The server judges a stream's `rtmp`, `rtsp` and `srt` outputs against the listeners it started with.
-So adding a listener and turning on its output takes two steps: set the listener and restart, then turn the output on.
+The API listener is among those keys on purpose: an edit never takes the API from the operator who makes it.
 
-One part of `server` is live: the content of the TLS certificate files.
-The server reads the pair again every 30 s, on `SIGHUP` and on `POST /api/v1/reload`.
+The rest of `server` is live.
+
+- `server.log.level` changes with the edit.
+- The media listeners, which are the keys of `server.http`, `server.rtmp`, `server.rtsp` and `server.srt`, open, close and move with the edit. The server judges a stream's `rtmp`, `rtsp` and `srt` outputs against the listeners the edit leaves, so one edit may add a listener and turn on its output. An address that cannot be bound refuses the edit. [Change a listener](../how-to/reload-the-config.md#change-a-listener) has the rules.
+- A TLS listener and `server.rtsp.srtp` need the certificate the server started with. In a server that started without `server.tls`, they wait for a restart.
+- The content of the TLS certificate files is read again every 30 s, on `SIGHUP` and on `POST /api/v1/reload`.
 
 ## When an edit is refused
 

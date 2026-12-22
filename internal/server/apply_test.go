@@ -1197,9 +1197,11 @@ func TestReloadErrorIsBounded(t *testing.T) {
 
 func TestRestartRequired(t *testing.T) {
 	text := baseText(streamYAML("cam", "{hls: true}"))
-	want := []string{"server.log.level", "server.rtmp.listen"}
+	// Two keys that are read at the start only: the API's address, which an
+	// edit must not take from under its author, and the log's format.
+	want := []string{"server.api.listen", "server.log.format"}
 	edit := func(text string) string {
-		text = strings.Replace(text, "rtmp: {listen: \"127.0.0.1:0\"}", "rtmp: {listen: \"127.0.0.1:19359\"}\n  log: {level: debug}", 1)
+		text = strings.Replace(text, "api: {listen: \"127.0.0.1:0\"}", "api: {listen: \"127.0.0.1:19359\"}\n  log: {format: text}", 1)
 		return strings.Replace(text, "{hls: true}", "{hls: true, dash: true}", 1)
 	}
 	check := func(t *testing.T, s *testServer, addrs Addrs, res api.ApplyResult) {
@@ -1211,9 +1213,11 @@ func TestRestartRequired(t *testing.T) {
 		assert.Equal(t, addrs, s.Addrs())
 		assert.Equal(t, want, s.status().RestartRequired)
 		assert.InDelta(t, 1, s.metric("openstreamer_config_restart_required"), 0)
-		assert.Equal(t, 1, strings.Count(s.logs.String(), "restart required: server.log.level, server.rtmp.listen"))
-		// The level did not change either: no debug line is written.
-		assert.NotContains(t, s.logs.String(), `"level":"DEBUG"`)
+		assert.Equal(t, 1, strings.Count(s.logs.String(), "restart required: server.api.listen, server.log.format"))
+		// The format did not change either: every line is still JSON.
+		for line := range strings.SplitSeq(strings.TrimSpace(s.logs.String()), "\n") {
+			assert.True(t, strings.HasPrefix(line, "{"), line)
+		}
 	}
 	cleared := func(t *testing.T, s *testServer, res api.ApplyResult) {
 		t.Helper()

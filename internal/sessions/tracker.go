@@ -576,8 +576,9 @@ func (s *Service) Kick(id string) bool { return s.revoke(id, Kicked, true) }
 // Revoke ends a live session with reason through Kick's path, revoked
 // first (its kick func runs; a later CloseWith keeps reason), with no
 // hold: the server's revoke of an unauthorized publisher (Auth, R-TP9).
-// reason must be Kicked, TokenExpired, Auth or RevokePolicy, the fixed list
-// session.ended carries for a revoke. False: another reason, or no such live session.
+// reason must be Kicked, TokenExpired, Auth, RevokePolicy or ListenerClosed,
+// the fixed list session.ended carries for a revoke. False: another reason,
+// or no such live session.
 func (s *Service) Revoke(id, reason string) bool {
 	if revokeIndex(reason) < 0 {
 		return false
@@ -608,6 +609,51 @@ func (s *Service) revoke(id, reason string, hold bool) bool {
 	}
 	s.finish(x, reason, true)
 	return true
+}
+
+// Listener selects the connection sessions of one of the server's
+// listeners, players and publishers alike: those of Output whose Secure is
+// TLS, or, with Both, every one of Output (a server that has one listener,
+// or whose two listeners are replaced together).
+type Listener struct {
+	Output Output
+	TLS    bool
+	Both   bool
+}
+
+// CloseListener ends every connection session l selects, as a revoke with
+// the reason ListenerClosed does: session.ended carries the reason, the
+// session's kick ends its connection, and nobody is held, since the viewer
+// may come back on another listener at once. An inferred session (HLS,
+// DASH) belongs to no connection and is never ended here. It returns how
+// many it ended; it holds one shard at a time and never waits for a kick.
+func (s *Service) CloseListener(l Listener) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	var ends []*Session
+	for i := range s.shards {
+		sh := &s.shards[i]
+		ends = ends[:0]
+		sh.mu.Lock()
+		for _, x := range sh.byID {
+			if x.pending || x.inferred || x.g.Output != l.Output || !l.Both && x.g.Secure != l.TLS {
+				continue
+			}
+			if x.ended.CompareAndSwap(false, true) {
+				x.markRevoked(ListenerClosed)
+				s.removeLocked(x)
+				ends = append(ends, x)
+			}
+		}
+		sh.mu.Unlock()
+		for _, x := range ends {
+			s.finish(x, ListenerClosed, true)
+		}
+		n += len(ends)
+	}
+	return n
 }
 
 // ending is a session a pass ends, and why.
