@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -240,10 +241,11 @@ func TestStallLimitOfProbeAfterEdits(t *testing.T) {
 	ft, ev := newFakeTime(), newEvents()
 	set := &timedSet{ft: ft}
 	src := source{marker: 0, gop: idxGOP}
-	var steps []step
-	for _, sent := range [][2]time.Duration{{2 * time.Second, 8 * time.Second}, {15 * time.Second, 18 * time.Second}, {25 * time.Second, time.Minute}} {
-		steps = append(steps, src.frames(sent[0], sent[1])...)
-	}
+	steps := slices.Concat(
+		src.frames(2*time.Second, 8*time.Second),
+		src.frames(15*time.Second, 18*time.Second),
+		src.frames(25*time.Second, time.Minute),
+	)
 	m := byURL{"passive://0": onceOpener(set.reader(steps)), "fake://1": liveInput(set, 1)}
 	both := []string{"passive://0", "fake://1"}
 	p, _, stop := pinRig(t, set, ev, m, both...)
