@@ -644,7 +644,9 @@ func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 			// An apply adds a policy that admits the viewers, and gives it to
 			// their stream: the old sessions stay too.
 			"a policy added and attached",
-			Info{}, spec.Policy{Code: "p"}, player(""), player(""),
+			Info{},
+			spec.Policy{Code: "p"},
+			player(""), player(""),
 			func(s *Service) {
 				s.SetPolicies(policy.Compile([]spec.Policy{{Code: "p"}, {Code: "new", AllowIPs: []string{"192.0.2.0/24"}}}, testGeo, 2))
 			},
