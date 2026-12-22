@@ -2,10 +2,12 @@ package srtout
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -549,4 +551,26 @@ func TestSRTPlayerLimit(t *testing.T) {
 	c, err := dial(addr, "#!::r=live/s,x=3", withPass(lockedPass))
 	require.NoError(t, err)
 	_ = c.Close()
+}
+
+// A play request answered after its server closed, as when an edit replaces
+// the listener, gives its seat back: the sessions service outlives the
+// server, and a seat kept would count against the stream for good.
+func TestSRTPlayAfterCloseFreesSeat(t *testing.T) {
+	svc, _ := newSessions(t)
+	svc.Configure(sessions.Settings{Limits: sessions.Limits{PerStream: 1}})
+	h, _ := liveHub(t, 8)
+	v := newViews()
+	v.set("s", h, "")
+	srv := New(nil, Options{Secure: v.Secure, Sessions: svc})
+	require.NoError(t, srv.Close())
+	var checks atomic.Int64
+	for range 2 { // the limit is one seat
+		var reason srt.RejectionReason
+		srv.answer(fakeReq{addr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5000}, id: "live/s", checks: &checks, reason: &reason})
+		assert.Equal(t, srt.REJ_RESOURCE, reason)
+	}
+	assert.Zero(t, refusedOf(t, svc, "limit"))
+	assert.Empty(t, records(svc))
+	assert.Equal(t, Stats{}, srv.Stats())
 }
