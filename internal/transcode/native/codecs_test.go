@@ -77,11 +77,10 @@ func requireNoParamSets(t *testing.T, frames []media.Frame) {
 // rung's size: libx264, libx265 in Main and Main 10 (10-bit pictures), and
 // libsvtav1. Every key is at a source key PTS, no output holds a parameter
 // set, an AUD, a temporal delimiter or a sequence header, and the frames
-// conform.
+// conform. A placebo rung encodes the source's first second alone: libx265
+// takes over a minute for the whole of it under -race.
 func TestEncodersPerCodec(t *testing.T) {
-	src := source(t, "h264_aac.ts")
-	srcVideo := ofKind(src, media.KindVideo)
-	srcKeys := keys(srcVideo)
+	whole := source(t, "h264_aac.ts")
 	for _, tc := range []struct {
 		name     string
 		rung     Rung
@@ -96,6 +95,13 @@ func TestEncodersPerCodec(t *testing.T) {
 		{"av1 svtav1", Rung{Codec: media.CodecAV1}, media.CodecAV1, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			src := whole
+			if tc.rung.Preset == "placebo" {
+				src = firstSeconds(whole, 1)
+			}
+			srcVideo := ofKind(src, media.KindVideo)
+			srcKeys := keys(srcVideo)
+			require.NotEmpty(t, srcKeys)
 			r := tc.rung
 			r.Height, r.BitrateKbps = 240, 600
 			p := newPipeline(t, []Rung{r}, nil)
