@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -186,6 +187,20 @@ func TestSRTListenerStreamID(t *testing.T) {
 	require.NoError(t, o.err)
 	require.NoError(t, o.r.Close())
 	<-pub // fails once the listener is gone; only its end matters
+}
+
+// An SRT listen input whose address another SRT socket holds fails to open,
+// as a UDP one does, instead of sharing the port: the kernel would give the
+// publisher to one of the two.
+func TestSRTListenerAddressInUse(t *testing.T) {
+	ln, err := srt.Listen("srt", "127.0.0.1:0", srt.DefaultConfig())
+	require.NoError(t, err)
+	defer ln.Close()
+	port := ln.Addr().(*net.UDPAddr).Port
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = OpenDev(ctx, Input{URL: listenerURL(port, "")}, Env{})
+	require.ErrorIs(t, err, syscall.EADDRINUSE)
 }
 
 func TestSRTListenerReconnect(t *testing.T) {
