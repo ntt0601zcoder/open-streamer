@@ -413,8 +413,19 @@ func TestAVSyncOutputs(t *testing.T) {
 
 	const read = 14 * time.Second // two whole marks at least, wherever it starts
 	var cases []syncCase
+	rtsp := 0 // the RTSP readers so far
 	live := func(served, out string, d time.Duration, marks int, source time.Duration) {
 		cases = append(cases, syncCase{served + " " + out, marks, source, m.syncLive(t, ffmpeg, served, out, d)})
+		if out != string(stream.OutRTSP) {
+			return
+		}
+		// One after the other: the server closes a connection, unanswered,
+		// while its address has 4 that do not play yet (rtsp.ServerConfig's
+		// MaxPendingPerIP), and here are 5.
+		rtsp++
+		pollUntil(t, serverWait, func() bool {
+			return m.metric(t, "openstreamer_output_sessions_started_total", "output", out) >= float64(rtsp)
+		}, "%s rtsp plays", served)
 	}
 	for _, out := range []string{"hls", "cmaf", "dash", "httpts", "rtmp", "rtsp", "srt"} {
 		live("pass", out, read, 2, source)

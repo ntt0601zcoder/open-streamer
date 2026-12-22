@@ -809,7 +809,7 @@ func stopOf(reason stop) string {
 	switch reason {
 	case stopCtx:
 		return dvr.StopStreamStopped
-	case stopEdit, stopFailed:
+	case stopEdit, stopRestart, stopFailed:
 	}
 	return dvr.StopStreamRestarted
 }

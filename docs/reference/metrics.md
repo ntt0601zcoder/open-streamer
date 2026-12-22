@@ -79,7 +79,7 @@ These series exist only when the config has a `server.tls` pair.
 | `backoff` | The stream failed, and it waits for its next generation. |
 | `stopped` | Nothing runs the stream: it is disabled, or the server left it stopped. |
 
-A generation is one build of a stream. The server makes a new one when the stream fails, or when an edit needs a rebuild.
+A generation is one build of a stream. The server makes a new one when the stream fails, when an edit needs a rebuild, or when an editor restarts the stream.
 
 Each of the next metrics but the last has series for each stream that the server runs.
 A stream that nothing runs, such as a disabled one, has none of them.
@@ -88,7 +88,7 @@ A stream that nothing runs, such as a disabled one, has none of them.
 |---|---|---|---|
 | `openstreamer_stream_up` | gauge | `stream` | 1 while the stream is `running`, and 0 otherwise. |
 | `openstreamer_stream_generation` | gauge | `stream` | The number of the generation that the stream serves, and 0 between two generations. |
-| `openstreamer_stream_restarts_total` | counter | `stream`, `reason` | Rebuilds of the stream. `reason` is `failure` or `edit`. |
+| `openstreamer_stream_restarts_total` | counter | `stream`, `reason` | Rebuilds of the stream. `reason` is `failure`, `edit`, or `operator` for a restart that an editor asked for. |
 | `openstreamer_stream_active_input` | gauge | `stream` | The index of the active input, counted from 0, and -1 while no input is active. |
 | `openstreamer_stream_input_switches_total` | counter | `stream` | Switches of the active input. It starts again in every generation. |
 | `openstreamer_stream_input_eof_total` | counter | `stream` | Inputs that ended and were restarted. |
@@ -206,6 +206,7 @@ A target with `disabled: true` has no series, so an alert on `openstreamer_push_
 
 These series count players across all streams. `output` is `hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`.
 HLS, DASH and HTTP-TS always have their series. RTMP, RTSP and SRT have theirs only while the server's listener for them is on.
+A counter keeps its value when an edit of the config replaces its listener, and goes on from there when a listener that was off comes back.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -282,6 +283,7 @@ These series always exist, except `openstreamer_tokens_minted_total` and `openst
 | `token_expired` | Its token expired. |
 | `auth` | The stream has `play_auth`, and the session holds no token that verifies. Or `sessions.token_secret` changed, and the session holds a server token of the old one on a stream whose playback policy has `require_token`. Or the session holds a token of the policy, and the policy's `token_secret` changed. |
 | `policy` | The stream's playback policy, or the policy's rules, changed, and they no longer admit the session: its IP or its country, or `require_token` turned on while the session holds no token. Only HTTP-TS, RTMP, RTSP and SRT sessions end this way. An HLS or DASH viewer's next request is refused instead. |
+| `listener_closed` | An edit of the config closed or replaced the listener the session was on. Only HTTP-TS, RTMP, RTSP and SRT sessions end this way. An HLS or DASH viewer goes on when it asks another listener. |
 
 `openstreamer_policy_refused_total` has a series for every policy in the config and every one of its reasons, zero included:
 

@@ -174,7 +174,7 @@ Write the new value where the old one is, in the file or through the API, and ap
 
 | Secret | What the new value does |
 |---|---|
-| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Within 2 seconds it also ends the open HTTP-TS, RTMP, RTSP and SRT sessions on an old token, on every stream that asks for a token. Mint new tokens. |
+| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Within 2 seconds it also ends the open HTTP-TS, RTMP, RTSP and SRT sessions on an old token, on every stream that asks for a token, and every publisher that connected with an old token. Mint new tokens. |
 | A policy's `token_secret` | The server refuses every token signed with the policy's old secret from the next request, and ends the open HTTP-TS, RTMP, RTSP and SRT sessions on one within 2 seconds. Give the new secret to everything that mints the policy's tokens. |
 | `streams.outputs.srt_passphrase` | The stream's SRT players are disconnected. They need the new passphrase to connect again. |
 | An input's URL or headers | That input reconnects, and no other input does. |

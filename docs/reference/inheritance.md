@@ -12,7 +12,7 @@ This page lists the units, the value that turns each one off, and the rules the 
 ## How a stream inherits
 
 - A stream names at most one template, and a template names none: templates do not chain.
-- `name`, `disabled` and `template` are always the stream's own.
+- `name`, `title`, `description`, `tags`, `disabled` and `template` are always the stream's own. A template refuses the keys `title`, `description` and `tags`.
 - A unit that the stream writes replaces the template's whole unit, with no exception. A unit that the stream leaves out comes from the template, whole.
 - Lists are never merged. A stream that writes `inputs` or `transcode.renditions` replaces the template's whole list.
 - The server fills the template in each time it reads the stream, on a copy, and never stores the result.

@@ -43,7 +43,11 @@ const statePushDisabled = "disabled"
 
 // Status is a stream's state for the API.
 type Status struct {
-	Name        string       `json:"name"`
+	Name string `json:"name"`
+	// Title and Tags are the document's as a response shows them
+	// (spec.Stream.Labels), for lists of streams; Manager fills them. The description is in the document only.
+	Title       string       `json:"title,omitempty"`
+	Tags        []string     `json:"tags,omitempty"`
 	State       string       `json:"state"`              // "stopped", "starting", "running", "no_input", "backoff"
 	Template    string       `json:"template,omitempty"` // its document's template key, or the template of a runtime stream
 	Runtime     bool         `json:"runtime,omitempty"`  // a runtime stream (R-TP16)
@@ -123,6 +127,7 @@ type snapshot struct {
 	pushes             []pushEntry
 	backoff, stopped   bool
 	restarts, rebuilds uint64
+	operator           uint64
 	lastErr            string
 	lastErrAt          time.Time
 }
@@ -132,7 +137,7 @@ func (s *Supervisor) snapshot() snapshot {
 	defer s.mu.Unlock()
 	return snapshot{
 		sp: s.spec, g: s.cur, pushes: s.pushes, backoff: s.backoff, stopped: s.stopped,
-		restarts: s.restarts, rebuilds: s.rebuilds, lastErr: s.lastErr, lastErrAt: s.lastErrAt,
+		restarts: s.restarts, rebuilds: s.rebuilds, operator: s.operator, lastErr: s.lastErr, lastErrAt: s.lastErrAt,
 	}
 }
 
@@ -320,6 +325,7 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 	const restarts = "Rebuilds of the stream, by reason."
 	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.restarts), l("reason", "failure")...)
 	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.rebuilds), l("reason", "edit")...)
+	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.operator), l("reason", restartOperator)...)
 	w.Gauge("openstreamer_stream_active_input", "The index of the active input, -1 when none.", float64(ps.Active), stream)
 	w.Counter("openstreamer_stream_input_switches_total", "Switches of the active input.", float64(ps.Switches), stream)
 	w.Counter("openstreamer_stream_input_eof_total", "Inputs that ended and were restarted.", float64(s.eofs.Load()), stream)

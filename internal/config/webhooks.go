@@ -29,25 +29,27 @@ type Webhooks struct {
 // WebhookTarget is one entry of webhooks.targets: an http target (URL) or
 // a file target (File), exactly one. Secret, Headers, TimeoutSec, BatchMax
 // and BatchWaitMS are for http targets only, MaxBytes and Keep for file
-// targets only; Events, Streams, Queue and MaxAttempts are for both.
+// targets only; Events, Streams, ExceptStreams (never with Streams), Queue
+// and MaxAttempts are for both.
 // Zero means the default for every number (Resolved). Secret, the header
 // values and the URL's credential are write-only (R-W8).
 type WebhookTarget struct {
-	Name        string            `yaml:"name"`
-	URL         string            `yaml:"url"`
-	File        string            `yaml:"file"`
-	Secret      string            `yaml:"secret"`
-	Headers     map[string]string `yaml:"headers"`
-	Events      []string          `yaml:"events"`
-	Streams     []string          `yaml:"streams"`
-	TimeoutSec  int               `yaml:"timeout_sec"`
-	BatchMax    int               `yaml:"batch_max"`
-	BatchWaitMS int               `yaml:"batch_wait_ms"`
-	Queue       int               `yaml:"queue"`
-	MaxAttempts int               `yaml:"max_attempts"`
-	MaxBytes    int64             `yaml:"max_bytes"`
-	Keep        int               `yaml:"keep"`
-	Disabled    bool              `yaml:"disabled"`
+	Name          string            `yaml:"name"`
+	URL           string            `yaml:"url"`
+	File          string            `yaml:"file"`
+	Secret        string            `yaml:"secret"`
+	Headers       map[string]string `yaml:"headers"`
+	Events        []string          `yaml:"events"`
+	Streams       []string          `yaml:"streams"`
+	ExceptStreams []string          `yaml:"except_streams"`
+	TimeoutSec    int               `yaml:"timeout_sec"`
+	BatchMax      int               `yaml:"batch_max"`
+	BatchWaitMS   int               `yaml:"batch_wait_ms"`
+	Queue         int               `yaml:"queue"`
+	MaxAttempts   int               `yaml:"max_attempts"`
+	MaxBytes      int64             `yaml:"max_bytes"`
+	Keep          int               `yaml:"keep"`
+	Disabled      bool              `yaml:"disabled"`
 }
 
 // MaxWebhookTargets is the most targets the webhooks section holds.
@@ -319,6 +321,11 @@ func (t WebhookTarget) check(ref string) []error {
 	errs = append(errs, checkList(ref+".events", t.Events, maxTargetEvents, events.ValidPattern,
 		"want a declared event type, <family>.* or *")...)
 	errs = append(errs, checkList(ref+".streams", t.Streams, maxTargetStreams, spec.ValidName,
+		"want a valid stream name")...)
+	if len(t.ExceptStreams) > 0 && len(t.Streams) > 0 {
+		add("except_streams", "not together with streams")
+	}
+	errs = append(errs, checkList(ref+".except_streams", t.ExceptStreams, maxTargetStreams, spec.ValidName,
 		"want a valid stream name")...)
 	return errs
 }

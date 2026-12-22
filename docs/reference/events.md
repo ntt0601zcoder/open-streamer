@@ -42,7 +42,7 @@ One event, laid out here over several lines:
 | `data` | object | The event's own fields. It is always an object, and `{}` for an event without data. |
 
 Every target receives its events in `seq` order.
-A gap in `seq` proves a drop only on a target that receives every event: one whose `events` filter is `["*", "session.*"]` and that has no `streams` list.
+A gap in `seq` proves a drop only on a target that receives every event: one whose `events` filter is `["*", "session.*"]` and that has no `streams` or `except_streams` list.
 On any other target, a gap may be an event that the target does not receive.
 
 Three kinds of value appear in the data of several events:
@@ -69,6 +69,7 @@ The `session.*` events are opt-in: a target receives them only when its `events`
 | `stream.started` | Yes | | The stream started to run, after any earlier stream of its name stopped. |
 | `stream.stopped` | Yes | | The stream stopped running: it was deleted or disabled, or the server is stopping. It comes only after a `stream.started`. |
 | `stream.failed` | Yes | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built. The server builds it again after `retry_in_ms`. |
+| `stream.restarted` | Yes | `reason` | An editor restarted the stream: its pipeline ends, and the server builds it again from the same config at once. |
 | `input.active` | Yes | `input`, `url` | An input became the active one, other than by a switch. |
 | `input.switched` | Yes | `from`, `to`, `url`, `reason` | The stream switched to another input: exactly when the status counts a switch. |
 | `input.failed` | Yes | `input`, `url`, `error`, `active` | An input failed, for any reason but reaching its end. |
@@ -109,12 +110,13 @@ An edit of a template is no event of its own: `config.applied` covers it, and ea
 | `stream.created` | `disabled` | boolean | Whether the stream is disabled. |
 | `stream.created` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.created` | `template` | string | The template that the runtime stream was made from. Left out otherwise. |
-| `stream.updated` | `applied` | string | How the edit was applied: `outputs`, `live`, `rebuild`, `stopped` or `started`. |
+| `stream.updated` | `applied` | string | How the edit was applied: `metadata`, `outputs`, `live`, `rebuild`, `stopped` or `started`. |
 | `stream.deleted` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.deleted` | `reason` | string | Why the runtime stream ended: `idle`, `replaced`, `template_removed` or `limit`. Left out otherwise. |
 | `stream.failed` | `error` | string | Why the pipeline failed. |
 | `stream.failed` | `restarts` | integer | How many times the server has rebuilt the stream after a failure, as the stream's status counts them. |
 | `stream.failed` | `retry_in_ms` | integer | How long the server waits before it builds the pipeline again, in milliseconds. |
+| `stream.restarted` | `reason` | string | Why the stream restarted: always `operator`, a call of [`POST /api/v1/streams/{name}/restart`](api.md#post-api-v1-streams-name-restart). |
 
 The first three values of `applied` are the three ways an edit reaches a running stream, which [Configuration](../concepts/configuration.md#how-an-edit-reaches-a-stream) explains.
 `stopped` means that the stream is disabled now, also when it already was. `stream.stopped` follows it only when the stream ran.
@@ -128,6 +130,7 @@ The order of the stream events:
 - A runtime stream gives `stream.created` when a publisher makes it, and then `stream.started`. When it ends, its `stream.deleted` comes before its `stream.stopped`.
 - When a stream of the config takes the name of a runtime stream, the runtime stream's `stream.deleted`, with the reason `replaced`, comes before the new stream's `stream.created`.
 - A shutdown gives every stream, a runtime stream too, `stream.stopped` and no `stream.deleted`.
+- A restart by an editor gives `stream.restarted`, and neither `stream.stopped` nor `stream.started`. A disabled stream has none. A stream that the server left stopped, and that the call starts, gives `stream.started` and no `stream.restarted`.
 
 ### Input events
 
@@ -226,7 +229,7 @@ One `session.started`, as a target receives it:
 
 The `reason` of a `session.ended` is one of these:
 
-- `kicked`, `token_expired`, `auth`, `policy` or `idle`, when the server ended the session. `policy` is a connection session (HTTP-TS, RTMP, RTSP or SRT) that the stream's playback policy no longer admits after a change: its IP or country rules, or `require_token` turned on for a session without a token. `auth` also ends a session on a policy token when the policy's `token_secret` changes, and one on a server token when `sessions.token_secret` changes and the policy has `require_token`.
+- `kicked`, `token_expired`, `auth`, `policy`, `listener_closed` or `idle`, when the server ended the session. `listener_closed` is a connection session, a player's or a publisher's, whose listener an edit of the config closed or replaced: the viewer is not held, and may come back on the new address at once. `policy` is a connection session (HTTP-TS, RTMP, RTSP or SRT) that the stream's playback policy no longer admits after a change: its IP or country rules, or `require_token` turned on for a session without a token. `auth` also ends a session on a policy token when the policy's `token_secret` changes, and one on a server token when `sessions.token_secret` changes and the policy has `require_token`.
 - `shutdown`, for a session that was still open when the server stopped.
 - The output's own reason, such as `left`, `teardown` or `hub_closed`, and `closed` when the output gave none.
 
@@ -285,15 +288,17 @@ It goes to the named target alone, whatever the filters of that target, and not 
 
 ## Event filters
 
-A target has two filters, and an event must pass both.
+A target filters by event and by stream, and an event must pass every key that the target has.
+A target has `streams` or `except_streams`, never both.
 
 | Key | An event passes when |
 |---|---|
 | [`events`](config.md#webhooks.targets.events) | One entry matches its type. An entry is a type, such as `input.switched`, a family, such as `stream.*`, or `*`. |
 | [`streams`](config.md#webhooks.targets.streams) | The list names its stream. An event of the server as a whole, which has no stream, always passes. |
+| [`except_streams`](config.md#webhooks.targets.except_streams) | The list does not name its stream. An event of the server as a whole always passes. |
 
 `*` matches every event but the opt-in `session.*` family.
-A target without `events` is filtered as `*`, and a target without `streams` gets the events of every stream.
+A target without `events` is filtered as `*`, and a target without `streams` and `except_streams` gets the events of every stream.
 To leave out the events of the server as a whole, use `events`.
 
 ## Delivery

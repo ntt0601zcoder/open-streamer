@@ -83,7 +83,10 @@ const (
 	TokenExpired = "token_expired"
 	Auth         = "auth"
 	RevokePolicy = "policy" // the stream's playback policy no longer admits a connection session
-	Idle         = "idle"
+	// ListenerClosed ends the connection sessions of a listener that an
+	// edit of the config closed or replaced (CloseListener).
+	ListenerClosed = "listener_closed"
+	Idle           = "idle"
 
 	KickHold    = 60 * time.Second
 	MaxSessions = 100_000
@@ -98,7 +101,7 @@ const (
 
 // revokeReasons are the reasons a revoke is counted under, in the order
 // of openstreamer_sessions_revoked_total's series.
-var revokeReasons = [...]string{Kicked, TokenExpired, Auth, RevokePolicy}
+var revokeReasons = [...]string{Kicked, TokenExpired, Auth, RevokePolicy, ListenerClosed}
 
 // revokeIndex is reason's place in revokeReasons, or -1.
 func revokeIndex(reason string) int {

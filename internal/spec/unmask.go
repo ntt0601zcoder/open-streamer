@@ -292,7 +292,8 @@ func (e UnmaskError) Error() string {
 // Unmask returns s with its input URLs resolved by KeepSecrets and its push
 // URLs by KeepPushes, its input headers then resolved by KeepHeaders against the
 // resolved URLs (R-D10), and an SRTPassphrase equal to the mask replaced by
-// stored's (R-T4); stored is nil when no stream of s's name is stored.
+// stored's (R-T4); a title, a description and tags are resolved by
+// KeepTexts; stored is nil when no stream of s's name is stored.
 // Fields that hold no mask are taken as sent. The error is an UnmaskError
 // naming every field that could not be replaced; s is returned unchanged
 // with it. An input with more than MaxHeaders headers and a mask that
@@ -305,6 +306,10 @@ func (s Stream) Unmask(stored *Stream) (Stream, error) {
 	}
 	var refused UnmaskError
 
+	texts, lost := s.keepMetadata(old)
+	for _, field := range lost {
+		refused = append(refused, MaskRefusal(field))
+	}
 	urls, bad := KeepSecrets(inputURLs(s.Inputs), inputURLs(old.Inputs))
 	for _, i := range bad {
 		refused = append(refused, MaskRefusal("inputs["+strconv.Itoa(i)+"].url"))
@@ -338,7 +343,7 @@ func (s Stream) Unmask(stored *Stream) (Stream, error) {
 		return s, refused
 	}
 
-	out := s.clone()
+	out := texts.clone()
 	out.Inputs = inputs
 	if out.Outputs != nil {
 		for i := range out.Outputs.Push {

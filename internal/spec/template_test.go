@@ -198,7 +198,11 @@ func TestTemplateUnitsMatchStream(t *testing.T) {
 			assert.Equal(t, sf.Tag, f.Tag, "%s", f.Name)
 		}
 	}
-	assert.Equal(t, st.NumField()-3, units, "every unit of Stream (all but name, disabled and template)")
+	assert.Equal(t, st.NumField()-6, units, "every unit of Stream (all but name, title, description, tags, disabled and template)")
+	for _, name := range []string{"Title", "Description", "Tags"} {
+		_, ok := tt.FieldByName(name)
+		assert.False(t, ok, "%s is a stream's own", name)
+	}
 	_, ok := tt.FieldByName("Template")
 	assert.False(t, ok, "templates do not chain")
 }
