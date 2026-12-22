@@ -20,7 +20,7 @@ This tutorial gives the stream `demo` a ladder of three renditions, and plays th
 ## Before you begin
 
 - The server of [Getting started](../getting-started/_index.md), running, with its config file, `openstreamer.yaml`.
-- The transcoder, installed as [Install](../getting-started/install.md#build-the-transcoder) shows. The server looks for it when it starts, so restart the server if you installed the transcoder after that.
+- The transcoder, installed as [Install](../getting-started/install.md) shows. The server looks for it when it starts, so restart the server if you installed the transcoder after that.
 - FFmpeg's `ffprobe` and `ffplay`, `curl`, and the user and password of the config.
 
 Run the commands from the directory that holds `openstreamer.yaml`.

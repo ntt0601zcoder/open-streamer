@@ -21,7 +21,7 @@ The site's sources are the home page, `docs/index.md`, and seven sections, each 
 
 | Section | What it holds | Page types |
 |---|---|---|
-| `getting-started/` | The path from a checkout to a stream that plays. | `tutorial` |
+| `getting-started/` | The path from an install to a stream that plays. | `tutorial` |
 | `tutorials/` | Lessons that build one feature at a time. | `tutorial` |
 | `how-to/` | One task per page. | `how-to` |
 | `concepts/` | How the server works, and why. | `concept` |
