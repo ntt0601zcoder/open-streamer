@@ -93,7 +93,7 @@ var rowTable = []Row{
 	{ID: "churn-players", Kind: RowSchedule, Every: time.Minute, What: "one output read for 10 to 15 s under the conform rules"},
 	{ID: "conform-long", Kind: RowSchedule, Every: 30 * time.Minute, What: "two windows of 120 s under the conform rules, each output in turn"},
 	{ID: "conform-wrap", Kind: RowSchedule, What: "a window of 120 s across each wrap of the output time"},
-	{ID: "decode-probe", Kind: RowSchedule, Every: 15 * time.Minute, What: "ffmpeg decodes 20 s of two outputs, in turn"},
+	{ID: "decode-probe", Kind: RowSchedule, Every: 15 * time.Minute, What: "ffmpeg decodes 20 s of two outputs, in turn, and measures sound against picture"},
 	{ID: "docs", Kind: RowSchedule, Every: time.Hour, What: "pages of the documentation site and its search index"},
 	{ID: "console-read", Kind: RowSchedule, Every: time.Hour, What: "the console's page and its assets"},
 	{ID: "console-tab", Kind: RowSchedule, Every: 10 * time.Minute, What: "the console open in a browser for a day and across the planned restart"},

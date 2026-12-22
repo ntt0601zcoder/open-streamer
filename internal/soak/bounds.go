@@ -53,6 +53,12 @@ var boundTable = []Bound{
 	{ID: "conform-persist", Unit: "windows", S1: 3},
 	{ID: "pts-jump", Unit: "count", S2: 1},
 	{ID: "decode-errors", Unit: "lines", S2: 1},
+	{ID: "av-offset", Unit: "ms", S2: 45, S1: 125},
+	{ID: "av-offset-relay", Unit: "ms", S2: 400},
+	{ID: "av-offset-push", Unit: "ms", S2: 800},
+	{ID: "av-creep", Unit: "ms", S2: 20},
+	{ID: "av-marks", Unit: "count", S2: 1},
+	{ID: "av-silent", Unit: "h", S2: 24},
 	// Growth.
 	{ID: "rss-growth", Unit: "MiB", S2: 128, S1: 512},
 	{ID: "heap-growth", Unit: "MiB", S2: 64, S1: 256},
@@ -165,8 +171,9 @@ func (b Bound) Grade(v float64) Severity {
 }
 
 // plannedExcused, sorted: the bounds that a planned window of the stream
-// excuses. A bound judged over a span (conform, decode-errors, dvr-gap, …)
-// is not here: it uses the span rule.
+// excuses. A bound judged over a span (conform, decode-errors, av-offset,
+// av-offset-relay, av-offset-push, av-creep, av-marks, dvr-gap, …) is not
+// here: it uses the span rule. Nor is av-silent, which counts counted hours.
 var plannedExcused = []string{
 	"children-extra", "console-down", "drift-breaks", "metric-mismatch", "output-resyncs", "packager-errors",
 	"player-lost", "player-reconnects", "rung-gaps", "sample-blind", "session-mismatch", "stall",

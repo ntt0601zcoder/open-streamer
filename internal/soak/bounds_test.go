@@ -48,11 +48,24 @@ func TestBoundsGrade(t *testing.T) {
 		{"player-lost", 1, soak.S2},
 		{"output-resyncs", 1, soak.S2},
 		{"rung-gaps", 1, soak.S2},
+		{"av-offset", 44.9, soak.SeverityNone},
+		{"av-offset", 45, soak.S2},
+		{"av-offset", 125, soak.S1},
+		{"av-offset-relay", 399, soak.SeverityNone},
+		{"av-offset-relay", 4000, soak.S2}, // it has no S1
+		{"av-offset-push", 799, soak.SeverityNone},
+		{"av-offset-push", 800, soak.S2},
 	} {
 		require.Equal(t, tc.want, mustBound(tc.id).Grade(tc.v), "%s at %v", tc.id, tc.v)
 	}
 	require.Equal(t, 4.0, mustBound("trend-days").S1)
 	require.True(t, mustBound("heartbeat-sparse").Below)
+	for id, s2 := range map[string]float64{"av-creep": 20, "av-marks": 1, "av-silent": 24} {
+		b := mustBound(id)
+		require.Equal(t, s2, b.S2, id)
+		require.Zero(t, b.S1, id)
+		require.False(t, b.Review, id)
+	}
 	_, ok := soak.BoundByID("no-such-bound")
 	require.False(t, ok)
 }
@@ -82,7 +95,7 @@ func TestRunConstants(t *testing.T) {
 
 func TestBoundsTable(t *testing.T) {
 	bounds := soak.Bounds()
-	require.Len(t, bounds, 75)
+	require.Len(t, bounds, 81)
 	var review, below []string
 	for i, b := range bounds {
 		require.Regexp(t, `^[a-z0-9]+(-[a-z0-9]+)*$`, b.ID)

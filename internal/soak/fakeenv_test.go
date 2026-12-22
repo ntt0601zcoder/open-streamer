@@ -233,6 +233,11 @@ func TestFakeEnv(t *testing.T) {
 	f = e.file("stall", "out-srt", t0, 25)
 	require.True(t, f.Calibration)
 	require.Equal(t, FindingID("stall", "out-srt", t0)+".cal", f.ID)
+	e.feed(&fakeRule{}, mark("clock-start", t0)) // the same again, after it
+	f = e.file("stall", "out-srt", t0, 25)
+	require.False(t, f.Calibration)
+	require.Equal(t, FindingID("stall", "out-srt", t0), f.ID)
+	require.Equal(t, 1, f.Count)
 	require.Panics(t, func() { e.file("stalls", "out-rtsp", t0, 25) })
 }
 

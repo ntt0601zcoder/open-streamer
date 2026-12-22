@@ -23,5 +23,7 @@ func TestWords(t *testing.T) {
 		"no-session", "uncounted", "bad-signature", "reset", "listed", "pinned", "paced", "off/b", "both/320",
 		// ConsoleTab.Err, which the tab's spec writes and TailConsole copies.
 		"timeout", "signed-out", "no-dashboard", "page-error", "other", "stopped",
+		// The measure of sound against picture.
+		"av", "paired", "unpaired", "no-sound",
 	})
 }

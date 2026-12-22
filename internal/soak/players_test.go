@@ -1,6 +1,7 @@
 package soak_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,6 +40,43 @@ func TestPlayersTable(t *testing.T) {
 		}
 	}
 	require.Equal(t, 2, secret, "the others are played with no secret, so ffmpeg can probe them")
+}
+
+// TestProbeRows: which outputs a decode probe reads, and what the measure of
+// sound against picture on them needs of the contract.
+func TestProbeRows(t *testing.T) {
+	rows := soak.ProbeRows(allStreamsPlan())
+	require.Equal(t, slices.DeleteFunc(idsOf(soak.Players(allStreamsPlan())), func(id string) bool {
+		return id == "out-srt-pass" || id == "out-abr-sw"
+	}), rows)
+	require.Len(t, rows, 23)
+	require.Contains(t, rows, "out-push")
+
+	noNV := soak.ProbeRows(without(allStreamsPlan(), "abr-nv"))
+	require.Len(t, noNV, 21)
+	require.NotContains(t, noNV, "out-abr-nv")
+	require.NotContains(t, noNV, "out-abr-cmaf")
+	noRTSP := soak.ProbeRows(without(allStreamsPlan(), "s-rtsp"))
+	require.Len(t, noRTSP, 21)
+	require.NotContains(t, noRTSP, "out-push")
+	require.NotContains(t, noRTSP, "play-s-rtsp")
+
+	require.Equal(t, []string{"play-s-fo", "play-s-hls", "play-s-rtsp"}, soak.RelayRows())
+	require.Subset(t, rows, soak.RelayRows())
+
+	require.Subset(t, soak.Words(), []string{"av", "paired", "unpaired", "no-sound", "error"})
+	excused := slices.Concat(soak.PlannedExcused(), soak.RecoveryExcused(), soak.PauseExcused(false), soak.PauseExcused(true))
+	for _, want := range []soak.Bound{
+		{ID: "av-offset", Unit: "ms", S2: 45, S1: 125},
+		{ID: "av-offset-relay", Unit: "ms", S2: 400},
+		{ID: "av-offset-push", Unit: "ms", S2: 800},
+		{ID: "av-creep", Unit: "ms", S2: 20},
+		{ID: "av-marks", Unit: "count", S2: 1},
+		{ID: "av-silent", Unit: "h", S2: 24},
+	} {
+		require.Equal(t, want, mustBound(want.ID))
+		require.NotContains(t, excused, want.ID)
+	}
 }
 
 func TestRungFPS(t *testing.T) {

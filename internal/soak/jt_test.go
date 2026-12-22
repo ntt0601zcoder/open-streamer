@@ -168,6 +168,7 @@ type synthetic struct {
 	players []soak.PlayerSpec
 	pending []dueRecord
 	n       int // the operations so far, which the toggles and the turns count by
+	av      int // the measures of sound against picture so far, whose turn is over ProbeRows
 }
 
 // dueRecord is a record and the time it is written.
@@ -239,6 +240,15 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 		return
 	case "decode-probe":
 		s.add(end, soak.Event{At: begin, Row: c.Row, Kind: "probe", Target: turn.Row, Streams: []string{turn.Stream}, Window: c.Length, Expect: "ok", Got: "ok"})
+		// The measures take a turn of their own, so that every row has one
+		// about every 3 h and no clean week is silent.
+		rows := soak.ProbeRows(plan)
+		for range 2 {
+			row := rows[s.av%len(rows)]
+			s.av++
+			i := slices.IndexFunc(s.players, func(p soak.PlayerSpec) bool { return p.Row == row })
+			s.add(end, soak.Event{At: begin, Row: c.Row, Kind: "av", Target: row, Streams: []string{s.players[i].Stream}, Window: c.Length, Expect: "paired", Got: "paired"})
+		}
 		return
 	case "snapshot":
 		s.add(begin, soak.Snapshot{At: begin, Metrics: heartbeat(begin).Metrics})
@@ -361,11 +371,15 @@ func TestSyntheticDayKinds(t *testing.T) {
 		}
 	}
 	records, events, long := map[string]int{}, map[soak.EventKind]int{}, 0
+	measures := map[string]int{} // by the player row
 	last := time.Time{}
 	for _, r := range s.due(s.to.Add(time.Hour)) {
 		records[r.Kind]++
 		if r.Event != nil {
 			events[r.Event.Kind]++
+			if r.Event.Kind == "av" {
+				measures[r.Event.Target]++
+			}
 			for _, w := range []string{r.Event.Expect, r.Event.Got} {
 				_, err := strconv.Atoi(w)
 				require.True(t, w == "" || err == nil || slices.Contains(soak.Words(), w), w)
@@ -380,8 +394,13 @@ func TestSyntheticDayKinds(t *testing.T) {
 	require.Empty(t, s.pending)
 	require.ElementsMatch(t, []string{"snapshot", "event", "window", "scan", "console", "mark", "finding", "guard"}, slices.Collect(maps.Keys(records)))
 	require.ElementsMatch(t, []soak.EventKind{
-		"planned", "op", "hold", "edit", "check", "probe", "webhook", "feed", "active-input", "storm",
+		"planned", "op", "hold", "edit", "check", "probe", "av", "webhook", "feed", "active-input", "storm",
 	}, slices.Collect(maps.Keys(events)))
 	require.Equal(t, 96, long)
 	require.Equal(t, 24, events["active-input"], "12 failovers, two events each")
+	require.Equal(t, 192, events["av"], "96 slots, two measures each")
+	require.ElementsMatch(t, soak.ProbeRows(plan), slices.Collect(maps.Keys(measures)))
+	for row, n := range measures {
+		require.GreaterOrEqual(t, n, 8, "%s has one every 3 h", row)
+	}
 }

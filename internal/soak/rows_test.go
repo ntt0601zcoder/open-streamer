@@ -42,6 +42,8 @@ func TestRowsTable(t *testing.T) {
 	require.Len(t, soak.Players(allStreamsPlan()), 25)
 	require.Len(t, soak.ConformRows(allStreamsPlan()), 24)
 	require.NotContains(t, soak.ConformRows(allStreamsPlan()), "out-push")
+	require.Len(t, soak.ProbeRows(allStreamsPlan()), 23)
+	require.Subset(t, soak.ProbeRows(allStreamsPlan()), soak.RelayRows())
 	for _, p := range soak.Players(allStreamsPlan()) {
 		require.True(t, ids[p.Row], p.Row)
 		require.Equal(t, soak.RowOutput, mustRow(p.Row).Kind)

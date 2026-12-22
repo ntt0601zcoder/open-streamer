@@ -13,8 +13,9 @@ import (
 // fakeClock is a Clock that moves only when a test moves it. A timer sends
 // its own time, but Now is only ever where Advance ends: a goroutine that a
 // timer woke on the way reads the end. So a test steps a whole schedule by
-// asking BlockUntil that everybody waits, and Next where to go. It is in this package, so that tests of both packages reach it: a
-// test in control_test takes it by the names below.
+// asking BlockUntil that everybody waits, and Next where to go. It is in
+// this package, so that tests of both packages reach it: a test in
+// control_test takes it by the names below.
 type fakeClock struct {
 	mu      sync.Mutex
 	now     time.Time

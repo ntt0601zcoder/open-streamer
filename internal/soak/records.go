@@ -135,8 +135,14 @@ type Progress struct {
 //   - "probe": a decode probe. Target is the output's player row, Streams its
 //     stream, Expect "ok", Got "ok" or "exit", Value the lines its ffmpeg
 //     printed, At its start and Window its length.
+//   - "av": the measure of sound against picture taken with a decode probe.
+//     Row, Target, Streams, At and Window are its probe event's; Expect
+//     "paired", Got "paired", "unpaired", "no-sound" or "error"; Value the
+//     median offset in ms, sound minus picture, when Got is "paired", else
+//     the pairs found. None is written for a probe whose Got is "exit".
 //   - "source-start": Value is the container's StartedAt in Unix seconds, Got
-//     "adopted" or "started". "source-exit": a source ended.
+//     "adopted" or "started". "source-exit": a source ended. Streams of both
+//     are the streams that the source feeds.
 //   - "webhook" and "feed": the counts of a minute, a refused delivery (Got
 //     "bad-signature"), and a missing event (Got "missing", Value its own
 //     time in Unix seconds).

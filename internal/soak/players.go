@@ -115,6 +115,27 @@ func ConformRows(p Plan) []string {
 	return out
 }
 
+// ProbeRows are the player rows that a decode probe can read, in the table's
+// order: those of Players that play with no token and no passphrase. They
+// are the probes' turn, and the rows whose sound is measured against their
+// picture.
+func ProbeRows(p Plan) []string {
+	var out []string
+	for _, pl := range Players(p) {
+		if !pl.Token && !pl.PolicyToken && !pl.Passphrase {
+			out = append(out, pl.Row)
+		}
+	}
+	return out
+}
+
+// RelayRows are the rows of ProbeRows whose streams read MediaMTX, over RTSP
+// or HLS, sorted. The relay places a publisher's sound late against its
+// picture, so their bound is av-offset-relay, and their base in av-creep
+// lasts one such pull. out-push is not one: its media passed MediaMTX twice,
+// so it has av-offset-push and no av-creep.
+func RelayRows() []string { return []string{"play-s-fo", "play-s-hls", "play-s-rtsp"} }
+
 // WrapRows are the rows of 33-bit time whose stream is never rebuilt, so
 // that each sees its output time wrap.
 func WrapRows() []string {

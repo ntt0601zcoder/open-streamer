@@ -10,7 +10,7 @@ var wordLists = [][]string{
 	// Event.Kind.
 	{
 		"planned", "op", "hold", "edit", "check", "probe", "source-exit", "source-start", "webhook", "feed",
-		"active-input", "storm", "wrap", "setup",
+		"active-input", "storm", "wrap", "setup", "av",
 	},
 	// Mark.Kind, and the reasons of a grade.
 	{"run-start", "resume", "clock-start", "stop-clock", "planned-restart", "grade"},
@@ -33,12 +33,13 @@ var wordLists = [][]string{
 	// What the server answers to an edit.
 	{"created", "started", "stopped", "unchanged", "updated", "outputs", "live", "rebuild", "deleted"},
 	// Event.Got and Event.Expect: an operation that did not run or waited, a
-	// source, a probe, the checks, the DVR's gaps and playbacks, the policy
-	// check, the webhooks and the feed, the reaper, the manual switch, and
-	// the file that takes over.
+	// source, a probe, its measure of sound against picture, the checks, the
+	// DVR's gaps and playbacks, the policy check, the webhooks and the feed,
+	// the reaper, the manual switch, and the file that takes over.
 	{"skipped", "wrap", "recovery"},
 	{"adopted", "started"},
 	{"ok", "exit", "error"},
+	{"paired", "unpaired", "no-sound"},
 	{"gap", "played", "failed", "unrecorded"},
 	{"counted", "uncounted", "no-session"},
 	{"delivered", "missing", "bad-signature", "reset"},
