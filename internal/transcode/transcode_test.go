@@ -2094,6 +2094,44 @@ func TestSetWatermarkBeforeAndAfterRun(t *testing.T) {
 	assert.Equal(t, []string{"configure text:before"}, logLines(t, log))
 }
 
+// TestSetAudioGain: the gain is in the child's Configure, a call reaches the
+// running child in order, and the next child starts with the latest, as a
+// watermark is and does.
+func TestSetAudioGain(t *testing.T) {
+	steps := fixtureSteps(t, "h264_aac.ts")
+	opt := fakeOptions(t, crashOnce(t, 30)...)
+	opt.Renditions = []Rendition{encode240}
+	opt.Audio.GainTenths = -15
+	log := filepath.Join(t.TempDir(), "gain.log")
+	opt.Env = append(opt.Env, transcodetest.EnvGainLog+"="+log)
+	s := start(t, opt)
+	waitLog(t, log, "configure -15")
+	require.NoError(t, s.tr.SetAudioGain(60))
+	waitLog(t, log, "configure -15", "set 60")
+	const refused = "transcode: set audio gain: gain of 301 tenths of a dB is outside [-300, 300]"
+	require.EqualError(t, s.tr.SetAudioGain(301), refused)
+	s.feed(t, steps, 4)
+	assert.EqualValues(t, 2, s.tr.Stats().Spawns)
+	assert.Equal(t, []string{"configure -15", "set 60", "configure 60"}, logLines(t, log))
+
+	_, err := New(hub.New(hub.Options{}), Options{Binary: "x", Renditions: []Rendition{encode240}, Audio: Audio{GainTenths: -301}})
+	require.EqualError(t, err, "transcode: new: audio: gain of -301 tenths of a dB is outside [-300, 300]")
+}
+
+// TestSetAudioGainCopied: audio that is copied has no gain, whatever is asked.
+func TestSetAudioGainCopied(t *testing.T) {
+	opt := fakeOptions(t)
+	opt.Renditions = []Rendition{encode240}
+	opt.Audio = Audio{Copy: true, GainTenths: 30}
+	log := filepath.Join(t.TempDir(), "gain.log")
+	opt.Env = append(opt.Env, transcodetest.EnvGainLog+"="+log)
+	s := startWith(t, opt, func(tr *Transcoder) { require.NoError(t, tr.SetAudioGain(60)) })
+	waitLog(t, log, "configure none")
+	require.NoError(t, s.tr.SetAudioGain(-60))
+	s.end(t)
+	assert.Equal(t, []string{"configure none"}, logLines(t, log))
+}
+
 // A child that announces another wire version and exits at once is still
 // fatal: the version is checked before the exit is. Whether the host reads
 // the Hello before or after the exit is up to the OS.

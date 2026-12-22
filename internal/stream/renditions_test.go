@@ -40,7 +40,7 @@ func TestLadderOfV4(t *testing.T) {
 	sp := rungSpec(
 		spec.Rendition{
 			Label: "hevc", Codec: "h265", Width: 1280, Height: 720, ResizeMode: "crop", Framerate: "30000/1001",
-			BitrateKbps: 2500, MaxBitrateKbps: 3000, BFrames: 1, Preset: "fast", Encoder: "x265",
+			BitrateKbps: 2500, MaxBitrateKbps: 3000, BFrames: new(1), Preset: "fast", Encoder: "x265",
 			Profile: "main10", Level: "4.1",
 		},
 		spec.Rendition{Label: "sd", Height: 360, BitrateKbps: 800},
@@ -66,6 +66,22 @@ func TestLadderOfV4(t *testing.T) {
 	}, opt.Renditions)
 	assert.Equal(t, "tff", opt.Deinterlace)
 	assert.Equal(t, int64(180000), opt.KeyframeInterval)
+
+	// b_frames: left out is the default, and 0 is none, as -1 is.
+	for want, n := range map[int]*int{0: nil, 3: new(3)} {
+		assert.Equal(t, want, bframesOf(spec.Rendition{BFrames: n}))
+	}
+	for _, n := range []int{0, -1} {
+		assert.Equal(t, -1, bframesOf(spec.Rendition{BFrames: &n}))
+	}
+
+	// The audio with its gain, and a watermark with its margins.
+	sp.Transcode.Audio = &spec.Audio{BitrateKbps: 96, GainDB: -2.3}
+	sp.Transcode.Watermark = &spec.Watermark{Text: "x", MarginXPct: new(0.0), MarginYPct: new(7.5)}
+	opt, err = ladderOf(sp, env)
+	require.NoError(t, err)
+	assert.Equal(t, transcode.Audio{BitrateKbps: 96, GainTenths: -23}, opt.Audio)
+	assert.Equal(t, &picture.Watermark{Text: "x", MarginXPct: new(0.0), MarginYPct: new(7.5)}, opt.Watermark)
 
 	// Without transcode.video, neither is set.
 	sp.Transcode.Video = nil

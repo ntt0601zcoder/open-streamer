@@ -25,8 +25,8 @@ import (
 
 // Defaults of Rung and Audio.
 const (
-	defaultBFrames      = 2
-	maxBFrames          = 3
+	defaultBFrames      = codecs.DefaultBFrames
+	maxBFrames          = codecs.MaxBFrames
 	defaultAudioBitrate = 128
 	defaultSampleRate   = 48000
 	defaultChannels     = 2
@@ -151,8 +151,11 @@ type Config struct {
 }
 
 // Audio is the AAC encoding of every audio track. Zero values mean 128 kbps,
-// 48000 Hz and 2 channels. Channels must be 1, 2, 6 or 8.
-type Audio struct{ BitrateKbps, SampleRate, Channels int }
+// 48000 Hz, 2 channels and no gain. Channels must be 1, 2, 6 or 8.
+// GainTenths is the gain on the decoded samples in tenths of a dB, at most
+// codecs.MaxGainTenths up or down; a sample it takes past full scale stays
+// at full scale. SetAudioGain changes it.
+type Audio struct{ BitrateKbps, SampleRate, Channels, GainTenths int }
 
 // Output is one encoded frame or one thumbnail. Rung is the index of the
 // video rung, −1 for audio, or RungShot for a thumbnail. F.Track is the
@@ -427,7 +430,14 @@ func resolveAudio(a Audio) (Audio, error) {
 	if _, ok := channelLayout(a.Channels); !ok {
 		return a, fmt.Errorf("unsupported channel count %d", a.Channels)
 	}
-	return a, nil
+	return a, checkGain(a.GainTenths)
+}
+
+func checkGain(tenths int) error {
+	if tenths < -codecs.MaxGainTenths || tenths > codecs.MaxGainTenths {
+		return fmt.Errorf("gain of %d tenths of a dB is outside [%d, %d]", tenths, -codecs.MaxGainTenths, codecs.MaxGainTenths)
+	}
+	return nil
 }
 
 // Push is PushKeyed for a host that keys the rungs at the source's keys.
@@ -670,6 +680,28 @@ func (p *Pipeline) SetWatermark(w *picture.Watermark) error {
 	}
 	if err := p.video.wm.set(w); err != nil {
 		return fmt.Errorf("transcode: set watermark: %w", err)
+	}
+	return nil
+}
+
+// SetAudioGain replaces the audio gain, in tenths of a dB. Every audio
+// track moves to it evenly over its next encoded frame, so that the change
+// makes no click. The encoders, timestamps and epoch are untouched. A gain
+// out of range, or a pipeline without audio, is an error that leaves the
+// pipeline as it was.
+func (p *Pipeline) SetAudioGain(tenths int) error {
+	if err := p.usable("set audio gain"); err != nil {
+		return err
+	}
+	if p.audio == nil {
+		return errors.New("transcode: set audio gain: no audio is encoded")
+	}
+	if err := checkGain(tenths); err != nil {
+		return fmt.Errorf("transcode: set audio gain: %w", err)
+	}
+	p.audio.GainTenths = tenths
+	for _, a := range p.audios {
+		a.out.GainTenths = tenths
 	}
 	return nil
 }
