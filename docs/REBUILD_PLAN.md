@@ -1564,7 +1564,8 @@ Out of M5c1:
 | Secrets as write-only spec fields | Done in M5c2a, as write-only over the API (R-T3 of the M5c2a plan) |
 | A certificate per listener or per SNI name; client certificates; an encrypted key file; built-in ACME | Backlog (R-S2) |
 | HTTP/2 on the TLS listeners | Backlog (R-S4) |
-| `https+insecure://` inputs; a config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
+| `https+insecure://` inputs | Done in v2.0.1, for HLS and HTTP-TS |
+| A config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
 | An RTMPS listen input on an address other than the server's | Backlog (R-S6) |
 | Redirecting HTTP to HTTPS; HSTS | Backlog (R-S4) |
 | A trusted-proxy setting for the login limiter | Backlog (R-S10) |
@@ -2715,9 +2716,9 @@ stream, sessions, events, api and server suites.
 M6.2's rulings are in its plan:
 
 - R-DV1: scope and the exit criterion, eight points (conform on rolling, delayed and range playback; across a failover, a ladder, a rebuild and a restart; SIGKILL; a full disk; retention; the timeline, as amended; the gate; frozen behaviour without a `dvr` key).
-- R-DV2: what is recorded: the CMAF parts of the stream's own packager, every rung and the audio with a ladder; not the `<name>_<label>` packagers, not TS.
+- R-DV2: what is recorded: the CMAF parts of the stream's own packager, every rung and the audio with a ladder (the rungs `dvr.renditions` chooses, since v2.0.1; an edit of it starts a new period of the session); not the `<name>_<label>` packagers, not TS.
 - R-DV3: the recorder is a non-blocking sink of the live packager; the packagers run while HLS, DASH or DVR is on, and a DVR-only stream serves no `/live/` file.
-- R-DV4: config: `dvr.dir` (absolute, clean, not `/`, created at start, restart only, in `config.CheckPaths`) and per stream `dvr.retention_hours` (1 to 8760, 0 or absent off) and `max_size_mb` (0 or 100 to 104857600); no `enabled`, no default, no forever; a stream with DVR on a server without `dvr.dir` runs, with `last_error`.
+- R-DV4: config: `dvr.dir` (absolute, clean, not `/`, created at start, restart only, in `config.CheckPaths`) and per stream `dvr.retention_hours` (1 to 8760, 0 or absent off) and `max_size_mb` (0 or 100 to 104857600), and since v2.0.1 `renditions` (`all`, `first` or labels of the resolved ladder); no `enabled`, no default, no forever; a stream with DVR on a server without `dvr.dir` runs, with `last_error`.
 - R-DV5: a `dvr` edit is `live`; setting it starts the packagers if needed and attaches the sink; the hours and the cap reach the library through `Configure` after every apply.
 - R-DV6: the archive outlives its stream: each recording keeps the limits it was last recorded under in `limits.json`; turning DVR off deletes nothing; no delete route; a name used again appends to the old archive.
 - R-DV7: the on-disk format: `meta.json`, `limits.json`, `state.json`, and chunks `<20-digit seq>.dat`, `.idx`, `.sum`; records `h`, `p`, `k`, `s`, `y` (the `e` record dropped by the scope change); a newer version's chunk is refused and left as it is.
@@ -2845,7 +2846,7 @@ Out of M6.2:
 | Rebasing timestamps across sessions | Backlog (R-DV10) |
 | A packager that muxes no TS for a DVR-only stream | Backlog (R-DV2) |
 | A grace for ranges longer than 15 minutes | Backlog (R-DV14) |
-| Export of a range as one MP4 file | Backlog |
+| Export of a range as a file (MP4, TS, M4A) | Backlog: will be done (the user, 2026-12-22) |
 | A lock against two servers on one `dvr.dir` | Backlog |
 | `Cache-Control` on VOD playlists and segments | Backlog |
 | Single flight per body-cache key; a cached merge of the sealed chunks' ranges | Backlog (Tasks 11 and 6) |
@@ -3484,7 +3485,8 @@ Items accepted for later, not yet placed in a milestone:
 - **HTTP/2 on the TLS listeners** (R-S4). Off (`TLSNextProto` is empty), so
   a browser uses up to six HTTP/1.1 connections. Its proof is the HTTP-TS
   per-write deadline under HTTP/2's flow control.
-- **`https+insecure://` inputs, and a config key for extra roots** (R-S7).
+- **A config key for extra roots** (R-S7; `https+insecure://` inputs came
+  with v2.0.1).
   Until then the system's store, or `SSL_CERT_FILE` on Linux and the BSDs.
 - **An RTMPS listen input on an address other than the server's** (R-S6):
   needs a certificate per listener.
@@ -4194,8 +4196,33 @@ Items accepted for later, not yet placed in a milestone:
   - An open range as an `EVENT` playlist (R-DV11); rebasing timestamps
     across sessions at record time (R-DV10), so a session boundary is no
     timestamp reset; a packager that muxes no TS for a DVR-only stream
-    (R-DV2); a grace for ranges longer than 15 minutes (R-DV14); export of
-    a range as one MP4 file; `Cache-Control` on VOD playlists and segments.
+    (R-DV2); a grace for ranges longer than 15 minutes (R-DV14);
+    `Cache-Control` on VOD playlists and segments.
+  - **Export of a recorded range as a file: will be done** (the user,
+    2026-12-22). What v2.0.1 records is enough, with nothing decoded: the
+    parts are CMAF, and the index names each rendition by its label
+    (`trackRec.Name`, v2.0.1; an older recording falls back to the height).
+    - *Routes.* `GET /api/v1/streams/{name}/dvr/export` for the `viewer`
+      role, and `GET /dvr/{stream}/export.{mp4,m4s,ts,m4a}` for viewers,
+      behind the stream's `play_auth` and policy and off unless a switch of
+      the stream allows it, with an `export` token action of its own.
+      Parameters: `from`, `dur` (at most 21600 s), `rendition` (`first`, a
+      label or `none`), `format`, `cut` (`keyframe` or `exact`) and `gaps`
+      (`refuse`, `join` or `keep`).
+    - *Formats.* Fragmented MP4 and progressive MP4 (both with `Range`),
+      M4A or ADTS for the audio alone, and MPEG-TS for H.264 and H.265 (no
+      `Range`: it is muxed as it is sent); AV1 in TS is a 422. A job with a
+      spool directory only for TS with `Range` and for uploads.
+    - *What the exporter must do.* Pin its chunks in memory, since the
+      sweep's grace covers 15 minutes at most; rebase the media time of each
+      period by its wall, since it resets at a session; start at a segment
+      that is neither `forced` nor `open`, and drop or hide by an edit list
+      what lies before the first keyframe; join periods only when their
+      inits are the same bytes, else answer 409 with the ranges that can be
+      exported.
+    - *Limits.* Exports at once per server, stream and user, a byte rate, a
+      longest pin, and a write deadline that rolls: the API server's 60 s
+      and DVR's 10 s per response would cut a long download.
   - A lock against two servers on one `dvr.dir`: nothing stops two writers
     today, and the README warns.
   - Single flight per body-cache key: two concurrent misses of one rolling

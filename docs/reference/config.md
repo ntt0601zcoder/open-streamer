@@ -819,7 +819,7 @@ It applies to the same inputs as `streams.inputs.program`.
 
 ### `streams.inputs.headers`
 
-Headers sent with every request of an `http` or `https` input, for an origin that wants a token: at most 16 names, each with its value.
+Headers sent with every request of an `http`, `https` or `https+insecure` input, for an origin that wants a token: at most 16 names, each with its value.
 A name is 1 to 64 bytes of an HTTP token. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, with no space or tab at either end.
 The server refuses the names that frame a request or that the reader sets itself, such as `Host`, `Range` and every name that starts with `If-`.
 
@@ -1216,6 +1216,22 @@ The oldest media is deleted at whichever limit is reached first.
 
 - **Type:** integer
 - **Default:** `0`: no cap
+- **Applies:** `live`
+
+### `streams.dvr.renditions`
+
+Which renditions of the stream's ladder are recorded. It needs `retention_hours`, and it is one of these:
+
+- `all`: every rendition.
+- `first`: the first rendition of `transcode.renditions`, the one that the outputs with one quality send.
+- A list of 1 to 8 labels, such as `[1080p, 480p]`. Each must be a label of the ladder that the stream runs, its template's included, or the config is refused with an error that names the label.
+
+The audio is always recorded. On a stream without a ladder the key does nothing.
+A change starts at the next segment, and shows in the recording as a discontinuity. What is recorded stays as it is.
+[Choose the renditions to record](../how-to/record-and-play-back.md#choose-the-renditions-to-record) gives the disk that each choice uses.
+
+- **Type:** string, or list of strings
+- **Default:** `all`
 - **Applies:** `live`
 
 ### `streams.live.segment_sec`
@@ -1840,6 +1856,7 @@ streams:
     dvr:
       retention_hours: 24
       max_size_mb: 20480
+      renditions: first
     live:
       segment_sec: 2
       window_segments: 6

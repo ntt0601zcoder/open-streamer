@@ -106,8 +106,9 @@ type Options struct {
 	// EncodedKeys declares that every video key of the hub starts a closed
 	// GOP, as an encoded rung's keys do: the playlists then carry
 	// EXT-X-INDEPENDENT-SEGMENTS for any video codec. Without it only H.264
-	// counts, whose keys are IDRs even in a source; an H.265 source may key
-	// on CRA pictures. A Forced segment still removes it.
+	// counts, and only while every listed segment starts on an IDR
+	// (SegmentInfo.OpenGOP); an H.265 source may key on CRA pictures. A
+	// Forced segment still removes it.
 	EncodedKeys bool
 }
 
@@ -531,6 +532,7 @@ func (p *Packager) pack(s segment.Segment) {
 		}
 	}
 	for _, track := range splitTracks(s.Frames) {
+		info.OpenGOP = info.OpenGOP || p.startsOpen(track)
 		if part, ok := p.muxCMAF(ep, track, s.Discontinuity); ok {
 			info.Parts = append(info.Parts, part)
 		}
@@ -783,6 +785,31 @@ type trackFrames struct {
 	frames []media.Frame
 }
 
+// config returns the track's first config in the segment; nil without one.
+func (tf trackFrames) config() *media.TrackConfig {
+	for _, f := range tf.frames {
+		if f.Config != nil {
+			return f.Config
+		}
+	}
+	return nil
+}
+
+// startsOpen reports whether a track's part of a segment is H.264 of a
+// source and starts on a picture that is no IDR (SegmentInfo.OpenGOP).
+func (p *Packager) startsOpen(tf trackFrames) bool {
+	if cfg := tf.config(); p.encoded || cfg == nil || cfg.Codec != media.CodecH264 {
+		return false
+	}
+	return !slices.ContainsFunc(tf.frames[0].Data, func(nal []byte) bool {
+		return len(nal) > 0 && nal[0]&0x1f == nalIDR
+	})
+}
+
+// nalIDR is the type of an H.264 NAL unit that holds a slice of an IDR
+// picture.
+const nalIDR = 5
+
 // splitTracks groups a segment's frames by track, ascending track.
 func splitTracks(frames []media.Frame) []trackFrames {
 	var out []trackFrames
@@ -806,13 +833,7 @@ func splitTracks(frames []media.Frame) []trackFrames {
 // numbering alone and marks the track discontinuous, since its timeline now
 // has a gap. A track's first part is never discontinuous. Called with work held.
 func (p *Packager) muxCMAF(ep *epochState, tf trackFrames, disc bool) (CMAFPart, bool) {
-	var cfg *media.TrackConfig
-	for _, f := range tf.frames {
-		if f.Config != nil {
-			cfg = f.Config
-			break
-		}
-	}
+	cfg := tf.config()
 	n, had := p.nextN[tf.track]
 	fail := func() (CMAFPart, bool) {
 		p.errors.Add(1)
@@ -847,6 +868,7 @@ func (p *Packager) muxCMAF(ep *epochState, tf trackFrames, disc bool) (CMAFPart,
 		Track:         tf.track,
 		N:             n,
 		Discontinuity: had && (disc || p.pending[tf.track]),
+		OpenGOP:       p.startsOpen(tf),
 		Timing:        tm,
 		Data:          data,
 	}

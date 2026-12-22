@@ -19,7 +19,7 @@ import (
 // The MPEG-TS inputs, which take program and pids, and the others, which refuse them. devTSInputURLs are ParseDev's
 // local file forms, which take them too.
 var (
-	tsInputURLs    = []string{"udp://:5000", "srt://h:9000", "http://h/x", "https://h/x.m3u8", "m://a.ts"}
+	tsInputURLs    = []string{"udp://:5000", "srt://h:9000", "http://h/x", "https://h/x.m3u8", "https+insecure://h/x", "m://a.ts"}
 	devTSInputURLs = []string{"file:///a.ts", "/a.ts"}
 	nonTSInputURLs = []string{
 		"rtmp://h/a/b", "rtmps://h/a/b", "rtmps+insecure://h/a/b", "rtsp://h/s", "rtsps://h/s", "rtsps+insecure://h/s",
@@ -62,7 +62,7 @@ func TestParseInput(t *testing.T) {
 
 	// Headers: http and https only, a file included in the refusals.
 	hdr := NewHeaders(map[string]string{"A": "x"})
-	for _, u := range []string{"http://h/x", "https://h/x.m3u8"} {
+	for _, u := range []string{"http://h/x", "https://h/x.m3u8", "https+insecure://h/x.m3u8"} {
 		_, err := ParseInput(Input{URL: u, Headers: hdr})
 		require.NoError(t, err, u)
 	}

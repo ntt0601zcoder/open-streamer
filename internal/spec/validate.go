@@ -53,7 +53,8 @@ func (s Stream) validate() error {
 // checked by its own rules; with whole, the rules across units too (the
 // audio language needs an audio layout; a watermark, an encoded audio or
 // video options need renditions; a copy rendition has no keyframe interval;
-// no enabled output refuses a rendition's codec), which hold of a stream
+// no enabled output refuses a rendition's codec; the renditions the DVR
+// records are the ladder's), which hold of a stream
 // but not of a template, whose units a stream may replace one by one.
 func (s Stream) validateUnits(whole bool) error {
 	for i, in := range s.Inputs {
@@ -97,6 +98,11 @@ func (s Stream) validateUnits(whole bool) error {
 		if err := s.DVR.validate(); err != nil {
 			return fmt.Errorf("dvr.%w", err)
 		}
+		if whole {
+			if err := s.DVR.Renditions.checkLadder(s.Ladder()); err != nil {
+				return fmt.Errorf("dvr.%w", err)
+			}
+		}
 	}
 	if err := s.checkLive(); err != nil {
 		return fmt.Errorf("live%w", err)
@@ -137,6 +143,14 @@ func (d *DVR) validate() error {
 	}
 	if d.MaxSizeMB != 0 && d.RetentionHours == 0 {
 		return errors.New("max_size_mb: needs dvr.retention_hours")
+	}
+	if d.Renditions != nil {
+		if err := d.Renditions.validate(); err != nil {
+			return err
+		}
+		if d.RetentionHours == 0 {
+			return errors.New("renditions: needs dvr.retention_hours")
+		}
 	}
 	return nil
 }

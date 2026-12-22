@@ -114,6 +114,11 @@ func TestScrub(t *testing.T) {
 		t.Errorf("scheme lost in %q", out)
 	}
 
+	out = Scrub("input https+insecure://u:pw@h/live.m3u8?token=t0k failed")
+	if want := "input https+insecure://u:xxxxx@h/live.m3u8?token=xxxxx failed"; out != want {
+		t.Errorf("got %q, want %q", out, want)
+	}
+
 	out = Scrub(`rtsp://u:pa'ss"w<d@cam/1 down`)
 	for _, s := range []string{"pa'ss", `"w`, "w<d", "ss", "pa'"} {
 		if strings.Contains(out, s) {
