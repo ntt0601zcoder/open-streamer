@@ -12,6 +12,7 @@ import (
 	"image/color"
 	"image/png"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -153,8 +154,9 @@ func TestTLSFFmpeg(t *testing.T) {
 	// of the handshake, and counts it, is a race. So one of the two failures
 	// here may be ffmpeg's, and not both.
 	before := failures()
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: serverWait}, Config: otherCA.Client()}
 	for range 2 {
-		c, err := tls.Dial("tcp", m.addrs.RTMPS, otherCA.Client())
+		c, err := dialer.DialContext(t.Context(), "tcp", m.addrs.RTMPS)
 		if err == nil {
 			_ = c.Close()
 		}
