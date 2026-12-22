@@ -30,11 +30,28 @@ func sessionSettings(c config.Sessions) sessions.Settings {
 		IdleTimeout:    time.Duration(c.IdleTimeoutSec) * time.Second,
 		TrustedProxies: c.Proxies(),
 		MaxTokenTTL:    time.Duration(c.MaxTokenTTLSec) * time.Second,
+		Limits: sessions.Limits{
+			PerStream:  playerLimit(c.MaxPlayersPerStream),
+			PerAddress: playerLimit(c.MaxPlayersPerAddress),
+			Players:    playerLimit(c.MaxPlayers),
+		},
 	}
 	if c.TokenSecret != "" {
 		set.Secret = []byte(c.TokenSecret)
 	}
 	return set
+}
+
+// playerLimit is a player limit of the config as sessions.Limits has it: 0
+// for an absent key, and sessions.NoLimit for -1.
+func playerLimit(v *int) int {
+	switch {
+	case v == nil:
+		return 0
+	case *v < 0:
+		return sessions.NoLimit
+	}
+	return *v
 }
 
 // playInfo is the sessions service's stream lookup: the stream that serves

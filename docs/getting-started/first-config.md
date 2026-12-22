@@ -24,7 +24,7 @@ Then it starts the server, which the next page and the tutorials use.
 - `curl`, to ask the server how it is.
 - Two terminals. The server runs in the first one, and you type the other commands in the second one.
 
-Run the commands of this page from the `open-streamer` directory, where the config file is written.
+Run the commands of this page from the directory that [Install](install.md) left you in: the checkout, or the unpacked archive. The config file is written there.
 
 ## Make a video file
 

@@ -20,9 +20,11 @@ const (
 const (
 	codePlayReset    = "NetStream.Play.Reset"
 	codeNotFound     = "NetStream.Play.StreamNotFound"
+	codePlayFailed   = "NetStream.Play.Failed"
 	codeUnpublish    = "NetStream.Play.UnpublishNotify"
 	descPlayReset    = "Playing and resetting"
 	descPlayStart    = "Started playing"
+	descTooMany      = "too many players"
 	descStreamEnded  = "stream ended"
 	sampleAccessName = "|RtmpSampleAccess"
 )
@@ -35,14 +37,18 @@ var errNotPlay = errors.New("rtmp: server: not a play conn")
 // play arrived on, and media always goes on stream 1 whatever that was. On
 // success it sends Set Chunk Size,
 // StreamBegin, onStatus NetStream.Play.Reset and NetStream.Play.Start, and
-// |RtmpSampleAccess. A rejection is NetStream.Play.StreamNotFound with the
-// fixed description.
+// |RtmpSampleAccess. A rejection is NetStream.Play.StreamNotFound, or
+// NetStream.Play.Failed for ErrTooManyPlayers, each with its fixed
+// description.
 func (sc *ServerConn) onPlay(streamID uint32, txn float64, args []any, cn connectInfo, decide func(Request) error) error {
 	s := sc.s
 	sc.req = request(true, args, cn)
 	if decide != nil {
 		if err := decide(sc.req); err != nil {
-			return sc.reject(streamID, txn, "play", codeNotFound, err)
+			if errors.Is(err, ErrTooManyPlayers) {
+				return sc.reject(streamID, txn, "play", codePlayFailed, descTooMany, err)
+			}
+			return sc.reject(streamID, txn, "play", codeNotFound, rejectedText, err)
 		}
 	}
 	if err := s.setChunkSize(); err != nil {
