@@ -87,7 +87,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/api` | The REST API, its roles, and its OpenAPI document. |
 | `internal/auth` | The API's users, their PBKDF2 password hashes, and the limiter of failed logins. |
 | `internal/certs` | The server's one certificate pair, read again while the server runs. |
-| `internal/sessions` | The play and publish sessions, and the gate that checks their tokens. |
+| `internal/sessions` | The play and publish sessions, the gate that checks their tokens, and the player limits. |
 | `internal/token` | Signs and verifies play and publish tokens. |
 | `internal/policy` | Judges a play request by the rules of a playback policy, and signs and verifies the policy tokens in v1's format. It does no I/O. |
 | `internal/geoip` | Looks up the country of a client's address in the MaxMind DB of `sessions.geoip_db`, read whole into memory. |

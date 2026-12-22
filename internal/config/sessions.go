@@ -20,7 +20,17 @@ type Sessions struct {
 	// server reads the file (internal/geoip) at its start and at every
 	// apply after the file changed. No error quotes it.
 	GeoIPDB string `yaml:"geoip_db"`
+	// The player limits of HTTP-TS, RTMP, RTSP and SRT: at least 1, or -1
+	// for none (sessions.Limits). nil means the default: 256 of a served
+	// name and 64 of an address on each listener, 5120 on the server, and
+	// no limit on HTTP-TS.
+	MaxPlayersPerStream  *int `yaml:"max_players_per_stream"`
+	MaxPlayersPerAddress *int `yaml:"max_players_per_address"`
+	MaxPlayers           *int `yaml:"max_players"`
 }
+
+// noPlayerLimit is the value of a player limit that limits nothing.
+const noPlayerLimit = -1
 
 // MaxTrustedProxies is the most entries trusted_proxies holds.
 const MaxTrustedProxies = 64
@@ -77,6 +87,18 @@ func (s Sessions) check() []error {
 	}
 	if v := s.MaxTokenTTLSec; v != 0 && (v < 1 || v > maxMaxTokenTTLSec) {
 		errs = append(errs, fmt.Errorf("sessions.max_token_ttl_sec: %d, want 1 to %d", v, maxMaxTokenTTLSec))
+	}
+	for _, l := range []struct {
+		key string
+		v   *int
+	}{
+		{"max_players_per_stream", s.MaxPlayersPerStream},
+		{"max_players_per_address", s.MaxPlayersPerAddress},
+		{"max_players", s.MaxPlayers},
+	} {
+		if l.v != nil && *l.v < 1 && *l.v != noPlayerLimit {
+			errs = append(errs, fmt.Errorf("sessions.%s: %d, want at least 1, or -1 for no limit", l.key, *l.v))
+		}
 	}
 	if s.GeoIPDB != "" {
 		if err := checkGeoIPDB(s.GeoIPDB); err != nil {

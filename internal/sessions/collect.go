@@ -10,9 +10,10 @@ const (
 	refuseExpired = "expired"
 	refuseHeld    = "held"
 	refusePolicy  = "policy" // the stream's playback policy's rules, or an unknown policy
+	refuseLimit   = "limit"  // a player limit (Take)
 )
 
-var refuseReasons = [...]string{refuseMissing, refuseInvalid, refuseExpired, refuseHeld, refusePolicy}
+var refuseReasons = [...]string{refuseMissing, refuseInvalid, refuseExpired, refuseHeld, refusePolicy, refuseLimit}
 
 // The reasons a publish is refused (R-TP9, R-TP18), in the order of
 // openstreamer_publish_refused_total's series: autopublish's, then the
@@ -69,7 +70,7 @@ func (s *Service) Collect(w *metrics.Writer) {
 		return
 	}
 	const refused = "openstreamer_play_refused_total"
-	const refusedHelp = "Play requests refused by the token gate, by output and reason."
+	const refusedHelp = "Play requests refused by the play gate or a player limit, by output and reason."
 	for o, out := range Outputs {
 		for i, r := range refuseReasons {
 			w.Counter(refused, refusedHelp, float64(s.refusedN[o][i].Load()),

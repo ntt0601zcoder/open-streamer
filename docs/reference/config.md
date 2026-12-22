@@ -439,9 +439,47 @@ The longest lifetime of a token that the API mints, in seconds, from 1 to 86400.
 - **Default:** `86400`
 - **Applies:** `live`: it limits the next token that the API mints
 
+### `sessions.max_players_per_stream`
+
+The most players of one served name on one listener, at least 1, or `-1` for no limit. `0` is refused.
+A rendition, such as `cam1_720`, is a name of its own.
+
+The three player limits cover the outputs whose players hold a connection: HTTP-TS, RTMP, RTSP and SRT.
+HLS and DASH viewers hold none, and are not counted; neither are publishers and the recordings.
+This limit and `max_players_per_address` count on each listener apart: RTMP, RTMPS, RTSP, RTSPS, SRT, HTTP and HTTPS.
+
+Without a key, HTTP-TS has no limit of that kind, and the other listeners have the default. A key that is set limits HTTP-TS too, even when its value is the default.
+
+A player over a limit is refused before it plays, and may try again. [Limit the players](../how-to/limit-players.md) lists each output's answer.
+
+- **Type:** integer
+- **Default:** `256`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players_per_address`
+
+The most players of one client address on one listener, at least 1, or `-1` for no limit. `0` is refused.
+An IPv6 address counts by its /64. It covers the outputs, and counts the listeners, as `max_players_per_stream` does.
+
+On HTTP-TS behind a reverse proxy, the address is the viewer's only when `trusted_proxies` lists the proxy. Otherwise every viewer has the proxy's address and counts under it.
+
+- **Type:** integer
+- **Default:** `64`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players`
+
+The most players on the whole server, every listener together, at least 1, or `-1` for no limit. `0` is refused.
+It covers the outputs that `max_players_per_stream` does. Without the key, HTTP-TS players are neither limited nor counted; with it, they count as the others do.
+
+- **Type:** integer
+- **Default:** `5120`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
 ### `sessions.geoip_db`
 
 The MaxMind DB of country data, a `.mmdb` file such as GeoLite2 Country or GeoIP2 Country, that the country rules of playback policies look a client's address up in.
+With it, each session record and `session.*` event also names the `country` of the client's address, looked up when the session starts.
 It is an absolute, clean path to a regular file of at most 268435456 bytes (256 MiB), and no other path of the config may contain it.
 The server reads the whole file into memory, and checks that it is a MaxMind DB with country codes.
 
@@ -1521,6 +1559,9 @@ sessions:
   idle_timeout_sec: 30
   trusted_proxies: ["192.0.2.0/24", "2001:db8::/32"]
   max_token_ttl_sec: 86400
+  max_players_per_stream: 500
+  max_players_per_address: 20
+  max_players: 2000
   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 vod:

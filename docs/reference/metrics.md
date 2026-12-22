@@ -236,7 +236,7 @@ An output has a series for every reason that lists it in this table, zero includ
 |---|---|
 | `unknown` | The stream ID names no live stream of the app. |
 | `mode` | The stream ID is empty, or it asks for a mode or a type that the server does not serve. An encrypted request for a stream without a passphrase counts here too. |
-| `caps` | The listener, the stream or the caller's address is at its limit on connections. |
+| `caps` | A [player limit](config.md#sessions.max_players_per_stream) is reached. The refusal also counts in `openstreamer_play_refused_total`, with the reason `limit`. |
 | `mss` | The caller's packet size leaves room for fewer than 4 MPEG-TS packets in one SRT packet. |
 | `secret` | The passphrase is missing or wrong. |
 | `limited` | The caller gave 5 wrong passphrases in the last 10 s, so the server refused it unchecked. |
@@ -255,7 +255,7 @@ These series always exist, except `openstreamer_tokens_minted_total` and `openst
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check, the kick hold or a playback policy refused. |
+| `openstreamer_play_refused_total` | counter | `output`, `reason` | Play requests that the token check, the kick hold, a playback policy or a player limit refused. |
 | `openstreamer_sessions_revoked_total` | counter | `output`, `reason` | Play sessions that the server ended. |
 | `openstreamer_sessions_unattributed_requests_total` | counter | None | HLS and DASH segment requests that the server served without a session of their viewer. |
 | `openstreamer_sessions_untracked_total` | counter | None | HLS and DASH sessions that the server served without a record, because it already held 100000 records. |
@@ -271,6 +271,7 @@ These series always exist, except `openstreamer_tokens_minted_total` and `openst
 | `expired` | The token has expired. |
 | `held` | The viewer was kicked in the last 60 s. |
 | `policy` | The stream's playback policy refused the request by one of its rules, or the stream names a policy that does not exist. `openstreamer_policy_refused_total` says which rule. A policy's `require_token` refuses with `missing`, `invalid` or `expired` instead. |
+| `limit` | A [player limit](config.md#sessions.max_players_per_stream) is reached: `sessions.max_players_per_stream`, `sessions.max_players_per_address` or `sessions.max_players`. It is always 0 for `hls` and `dash`, which have none. The event `session.refused` says which limit. |
 
 | Reason a session was revoked | Meaning |
 |---|---|
