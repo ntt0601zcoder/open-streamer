@@ -63,7 +63,7 @@ type Deleted struct {
 
 // Updated is stream.updated's data.
 type Updated struct {
-	Applied string `json:"applied" events:"plain"` // outputs, live, rebuild, stopped or started
+	Applied string `json:"applied" events:"plain"` // metadata, outputs, live, rebuild, stopped or started
 }
 
 // Restarted is stream.restarted's data.

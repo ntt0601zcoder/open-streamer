@@ -53,7 +53,7 @@ type VODRef struct {
 // Outcome is what an edit did to one stream.
 type Outcome struct {
 	Name    string `json:"name"`
-	Applied string `json:"applied"` // "created", "started", "stopped", "unchanged", "outputs", "live", "rebuild", "deleted"
+	Applied string `json:"applied"` // "created", "started", "stopped", "unchanged", "metadata", "outputs", "live", "rebuild", "deleted"
 }
 
 // What an edit can do to a stream.
@@ -61,7 +61,8 @@ const (
 	appliedCreated   = "created"   // the name is new
 	appliedStarted   = "started"   // it existed without a supervisor and has one now
 	appliedStopped   = "stopped"   // it changed and has no supervisor now: disabled
-	appliedUnchanged = "unchanged" // the spec is the same
+	appliedUnchanged = "unchanged" // nothing that runs differs, nor its title, description and tags
+	appliedMetadata  = "metadata"  // only its title, description or tags were edited: nothing that runs was touched
 	appliedOutputs   = "outputs"   // a running stream's outputs were edited in place
 	appliedLive      = "live"      // a running stream's inputs, watermark, audio gain, audio language, live segments or DVR were edited in place
 	appliedRebuild   = "rebuild"   // a running stream is rebuilt
@@ -472,8 +473,12 @@ func (m *Manager) plan(streams []spec.Stream, mounts vod.Mounts, tmpls map[strin
 		case spec.Diff(old.sp, st.sp) == spec.ChangeNone:
 			// The entry keeps its supervisor and takes the new raw (and
 			// resolved) document: one that differs only in its template
-			// key or in an off value Diff folds is what Get must show.
+			// key, in its title, description or tags or in an off value
+			// Diff folds is what Get must show.
 			st.act, st.applied = actKeep, appliedUnchanged
+			if !old.sp.SameMetadata(st.sp) {
+				st.applied = appliedMetadata
+			}
 			switch {
 			case had:
 				held = append(held, claimsOf(old.sp)...)
@@ -681,7 +686,7 @@ func (m *Manager) publish(st step) {
 		if st.end == "" {
 			events.StreamDeleted.Publish(bus, st.name, events.Deleted{})
 		}
-	case appliedOutputs, appliedLive, appliedRebuild, appliedStopped, appliedStarted:
+	case appliedMetadata, appliedOutputs, appliedLive, appliedRebuild, appliedStopped, appliedStarted:
 		events.StreamUpdated.Publish(bus, st.name, events.Updated{Applied: st.applied})
 	case appliedUnchanged:
 	}
@@ -714,12 +719,16 @@ func (m *Manager) Replace(ctx context.Context, streams []spec.Stream, commit fun
 //
 // A stream without a supervisor (disabled, or left stopped at load) holds no
 // claims. A disabled one is not judged while it stays as it is; one that
-// changes and stays disabled is "stopped". An enabled stream that was left
-// stopped because it could not run, and that the edit does not change, is
-// tried again by every edit, after the streams the edit touches: judged as
-// a changed stream is, it starts ("started") when nothing stands in its way
-// any more, and otherwise stays stopped ("unchanged") with the reason
-// refreshed, which never fails the edit. The streams have passed Validate
+// changes and stays disabled is "stopped". An edit of a title, a
+// description or tags alone changes nothing that runs, and is no change
+// here: the stream is not judged, its supervisor is told nothing, and its
+// outcome is "metadata". An enabled stream that was left stopped because it
+// could not run, and whose resolved document the edit leaves as it was, but
+// maybe for its title, description and tags, is tried again by every edit,
+// after the streams the edit touches: judged as a changed stream is, it
+// starts ("started") when nothing stands in its way any more, and otherwise
+// stays stopped ("unchanged", or "metadata") with the reason refreshed,
+// which never fails the edit. The streams have passed Validate
 // and have distinct names.
 //
 // Every stream is judged against set.VOD, the mounts after the edit. A
@@ -857,11 +866,16 @@ func (m *Manager) Status(name string) (Status, bool) {
 	if e.sup != nil {
 		st := e.sup.Status()
 		st.Template, st.Runtime = e.raw.Template, e.runtime
+		// The document's, not the supervisor's spec: an edit of them alone
+		// never reaches it.
+		st.Title, st.Tags = e.raw.Labels()
 		return st, true
 	}
 	red := e.sp.Redacted()
 	st := Status{
 		Name:        name,
+		Title:       red.Title,
+		Tags:        red.Tags,
 		State:       stateStopped,
 		Template:    e.raw.Template,
 		LastError:   e.err,

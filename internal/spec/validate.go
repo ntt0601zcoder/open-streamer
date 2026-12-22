@@ -37,6 +37,9 @@ func (s Stream) validate() error {
 	if !ValidName(s.Name) {
 		return fmt.Errorf("name: %s is not a valid name", Quote(s.Name))
 	}
+	if err := s.checkMetadata(); err != nil {
+		return err
+	}
 	if s.Template != "" && !ValidName(s.Template) {
 		return fmt.Errorf("template: %s is not a valid name", Quote(s.Template))
 	}
