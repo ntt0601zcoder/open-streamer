@@ -14,14 +14,14 @@ type Change uint8
 
 // The ways an edit is applied.
 const (
-	ChangeNone    Change = iota // the documents are equal
+	ChangeNone    Change = iota // nothing that runs differs
 	ChangeOutputs               // they differ only in outputs and playback_policy: applied in place
 	ChangeLive                  // they differ in inputs, transcode.watermark, audio_language or dvr, maybe in outputs, and nowhere else: applied to the running pipeline
 	ChangeRebuild               // they differ elsewhere: the stream is rebuilt
 )
 
 // Diff returns how the edit from old to new is applied: ChangeNone when
-// the documents are equal; ChangeOutputs when they differ only in outputs
+// they run the same; ChangeOutputs when they differ only in outputs
 // (a reordering of pushes included) and in the playback policy, which the
 // play gate reads at each request; ChangeLive when they differ in the
 // inputs (their order included), in the audio language (set and cleared
@@ -35,9 +35,10 @@ const (
 // options and ones that are off, no audio language and "", no playback
 // policy and "", and no transcode and one without renditions, whose other
 // units do nothing. A rendition that writes a default of its codec's equals
-// one that leaves it out (Rendition.effective). Template is not compared:
-// Diff is meant for resolved documents (Resolve), whose units already hold
-// what the template gives.
+// one that leaves it out (Rendition.effective). Title, Description and Tags
+// are not compared: nothing that runs reads them (SameMetadata tells such an
+// edit). Neither is Template: Diff is meant for resolved documents (Resolve),
+// whose units already hold what the template gives.
 func Diff(old, new Stream) Change {
 	o, n := old.normal().effective(), new.normal().effective()
 	if reflect.DeepEqual(o, n) {
@@ -63,13 +64,14 @@ func Diff(old, new Stream) Change {
 }
 
 // effective returns s, a copy of its own (normal's), as Diff compares it:
-// Template cleared, and every unit that is written off, or written as its
-// default, made the unit left out: outputs {} nil, a thumbnail that is off
+// Title, Description, Tags and Template cleared, and every unit that is
+// written off, or written as its default, made the unit left out: outputs {} nil, a thumbnail that is off
 // nil, a transcode without renditions nil, and in a ladder audio {},
 // watermark {} and video options that are off nil, the deinterlace mode
 // progressive empty and each rendition its effective one; audio_language
 // "" nil; playback_policy "" nil; dvr {} nil; layout [video, audio] nil.
 func (s Stream) effective() Stream {
+	s.Title, s.Description, s.Tags = "", "", nil
 	s.Template = ""
 	if s.DVR != nil && *s.DVR == (DVR{}) {
 		s.DVR = nil

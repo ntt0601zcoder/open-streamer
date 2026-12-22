@@ -22,6 +22,7 @@ Each entry states three things, and a secret states a fourth:
 |---|---|
 | `restart` | The server reads the key at start only. A change is stored, the key is listed in `restart_required`, and the running server keeps the old value until it starts again. |
 | `live` | The change is applied without a restart. On a running stream, no output session ends and the transcoder is not restarted. |
+| `metadata` | A stream's key: only what the stream is called or described by is stored. Nothing that runs reads it, so nothing is touched. |
 | `outputs` | A stream's key: only the stream's outputs are edited, in place. The outputs that did not change keep their viewers. |
 | `rebuild` | A stream's key: the stream is torn down and built again, and its viewers reconnect. |
 | `stopped` | A stream's key: the stream is torn down and not built again. It stays in the config. |
@@ -30,7 +31,7 @@ Each entry states three things, and a secret states a fourth:
 | `created` | A stream's key: a stream is added under a new name, and built unless it is disabled. |
 
 The value of a stream's key is also what the API answers for that stream after an edit.
-Most keys cause one of `outputs`, `live` and `rebuild`. The last four values belong to two keys, `streams.disabled` and `streams.name`.
+Most keys cause one of `outputs`, `live` and `rebuild`. `metadata` belongs to `streams.title`, `streams.description` and `streams.tags`, and the last four values to `streams.disabled` and `streams.name`.
 A stream that did not change is not touched, whatever else the edit changes.
 
 ## The file
@@ -678,11 +679,45 @@ The apply tears down the stream of the old name and builds one of the new name, 
 - **Default:** none; the key is required
 - **Applies:** `deleted` and `created`: the stream of the old name ends, and one of the new name is built
 
+### `streams.title`
+
+A title for people, in any script. The name stays the identifier: no address, metric or log line holds the title.
+It has at most 128 characters, none of them a control character, and is kept as it is written.
+Quote a title that looks like a number, or that holds a character of YAML's own such as `#` or `: `.
+
+A response hides the secret of a URL written in the title, as it does in `streams.inputs.url`. The text sent back as it was shown keeps the stored one.
+
+A title is the stream's own: no template gives one, and a runtime stream has none.
+
+- **Type:** string
+- **Default:** none: no title
+- **Applies:** `metadata`
+
+### `streams.description`
+
+A longer text for people, such as where the source comes from and whom to call. It has at most 1024 characters.
+It may hold line breaks and no other control character. A block scalar (`|`) writes several lines.
+It is kept, shown and owned as `streams.title` is.
+
+- **Type:** string
+- **Default:** none: no description
+- **Applies:** `metadata`
+
+### `streams.tags`
+
+Words to find and group streams by: at most 16, none repeated, in the order they are written.
+Each has 1 to 32 characters, with no comma and no control character. `HD` and `hd` are two tags.
+They are kept, shown and owned as `streams.title` is.
+
+- **Type:** list of strings
+- **Default:** none: no tags
+- **Applies:** `metadata`
+
 ### `streams.disabled`
 
 `true` keeps the stream in the config and does not run it.
 Setting it tears the stream down, and the API answers `stopped`. Clearing it builds the stream, and the API answers `started`.
-While it is set, an edit of the stream's other keys runs nothing, and the API answers `stopped` for it too.
+While it is set, an edit of the stream's other keys runs nothing, and the API answers `stopped` for it too, or `metadata` when only the title, the description or the tags changed.
 
 - **Type:** boolean
 - **Default:** `false`
@@ -1591,6 +1626,11 @@ templates:
 
 streams:
   - name: cam1
+    title: Front gate
+    description: |-
+      The camera at the front gate.
+      Call the control room when it is dark.
+    tags: [outdoor, HD]
     disabled: false
     inputs:
       - url: rtsp://camera.example.net/stream1

@@ -69,6 +69,20 @@ The server answers 201 for a new stream and 200 for a replaced one.
 The answer holds the stream as stored, and `applied`, which says what the edit did, such as `created`, `unchanged` or `outputs`.
 A `name` in the body must be the name in the path.
 
+To give the stream a name for people, add a `title`, a `description` or `tags` to the document:
+
+```json stream
+{
+  "name": "demo",
+  "title": "Front gate",
+  "tags": ["outdoor", "HD"],
+  "inputs": [{"url": "rtsp://<user>:<password>@camera.example.net/stream1"}],
+  "outputs": {"hls": true, "dash": true}
+}
+```
+
+The answer says `metadata` when nothing else changed, and no viewer notices. `GET /api/v1/status` carries the title and the tags of every stream.
+
 ### Make a write conditional
 
 The server sends an `ETag` header with a stream's document, and with the config text. Send that tag back in `If-Match`, and the write happens only if nothing changed since you read.

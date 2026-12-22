@@ -39,7 +39,11 @@ const (
 
 // Status is a stream's state for the API.
 type Status struct {
-	Name        string       `json:"name"`
+	Name string `json:"name"`
+	// Title and Tags are the document's as a response shows them
+	// (spec.Stream.Labels), for lists of streams; Manager fills them. The description is in the document only.
+	Title       string       `json:"title,omitempty"`
+	Tags        []string     `json:"tags,omitempty"`
 	State       string       `json:"state"`              // "stopped", "starting", "running", "no_input", "backoff"
 	Template    string       `json:"template,omitempty"` // its document's template key, or the template of a runtime stream
 	Runtime     bool         `json:"runtime,omitempty"`  // a runtime stream (R-TP16)

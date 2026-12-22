@@ -48,10 +48,16 @@ var configSections = []string{"version", "server", "users", "sessions", "vod", "
 // outside streams is a key applied without a restart. On a stream's key the
 // value is what the API answers for the stream after the edit
 // (stream.Outcome's applied, TestConfigAppliesAreAnswers): outputs, live
-// and rebuild are spec.Diff's three outcomes, and stopped, started, deleted
-// and created are the answers to the two keys that Diff is never asked
-// about (configVaries).
-var configApplies = []string{"restart", "live", "outputs", "rebuild", "stopped", "started", "deleted", "created"}
+// and rebuild are spec.Diff's three outcomes, metadata is the answer to the
+// keys Diff leaves out (configMetadata), and stopped, started, deleted and
+// created are the answers to the two keys that Diff is never asked about
+// (configVaries).
+var configApplies = []string{"restart", "live", "metadata", "outputs", "rebuild", "stopped", "started", "deleted", "created"}
+
+// configMetadata are the stream's keys that spec.Diff does not compare: an
+// edit of them alone is metadata (spec.Stream.SameMetadata,
+// TestConfigMetadataKeys).
+var configMetadata = []string{"streams.title", "streams.description", "streams.tags"}
 
 // configDiffed are the Applies values of a stream's key that is one of
 // spec.Diff's outcomes.
@@ -108,6 +114,8 @@ func configAppliesProblems(key string, values []string) []string {
 		want, why = []string{"restart"}, "config.Server.Diff reports every key of server in restart_required"
 	case configRestart[key] != "":
 		want, why = []string{"restart"}, configRestart[key]
+	case slices.Contains(configMetadata, key):
+		want, why = []string{"metadata"}, "nothing that runs reads the key: spec.Diff leaves it out and Manager.plan answers metadata"
 	case section == "streams":
 		want, why = configDiffed, "a stream's key causes one of spec.Diff's outcomes"
 	}
@@ -959,6 +967,9 @@ func TestConfigAppliesRules(t *testing.T) {
 		{"sessions.max_token_ttl_sec", []string{"live", "restart"}, "holds 2 values as code"},
 		{"templates.prefixes", []string{"rebuild"}, "is `rebuild`, want one of [\"live\"]"},
 		{"webhooks.targets.url", []string{"stopped"}, "is `stopped`, want one of [\"live\"]"},
+		{"streams.title", []string{"metadata"}, ""},
+		{"streams.tags", []string{"live"}, "is `live`, want one of [\"metadata\"]"},
+		{"streams.layout", []string{"metadata"}, "is `metadata`, want one of"},
 		{"streams.outputs.hls", []string{"outputs"}, ""},
 		{"streams.inputs.url", []string{"live"}, ""},
 		{"streams.layout", []string{"rebuild"}, ""},
@@ -1003,6 +1014,29 @@ func TestConfigAppliesRules(t *testing.T) {
 	}
 }
 
+// TestConfigMetadataKeys holds configMetadata to the code: of a stream's
+// fields, exactly these make SameMetadata false, and an edit of one is no
+// change to spec.Diff.
+func TestConfigMetadataKeys(t *testing.T) {
+	var got []string
+	typ := reflect.TypeFor[spec.Stream]()
+	for i := range typ.NumField() {
+		var s spec.Stream
+		configFill(reflect.ValueOf(&s).Elem().Field(i), 1)
+		if s.SameMetadata(spec.Stream{}) {
+			continue
+		}
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ",")
+		got = append(got, "streams."+name)
+		if d := spec.Diff(spec.Stream{}, s); d != spec.ChangeNone {
+			t.Errorf("%s: spec.Diff is %v, want no change", name, d)
+		}
+	}
+	if !slices.Equal(got, configMetadata) {
+		t.Errorf("SameMetadata compares %q, want %q", got, configMetadata)
+	}
+}
+
 // configFill sets every leaf of v, a struct of the config, to a value made
 // from n, so that two structs filled from different n differ in every key
 // whatever the defaults are. A kind it does not know panics.
@@ -1018,6 +1052,12 @@ func configFill(v reflect.Value, n int) {
 	case k == reflect.Slice:
 		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
 		configFill(v.Index(0), n)
+	case k == reflect.Map:
+		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		configFill(key, n)
+		configFill(value, n)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(key, value)
 	case k == reflect.String:
 		v.SetString(fmt.Sprintf("v%d", n))
 	case k == reflect.Bool:

@@ -72,6 +72,7 @@ The answer to an edit lists every stream with what was done to it:
 | Answer | What happened |
 |---|---|
 | `unchanged` | The stream is the same, and it is not touched. |
+| `metadata` | Only its title, its description or its tags changed. Nothing that runs reads them, so the stream is not touched. |
 | `outputs` | Only its outputs changed. They are edited in place, and the outputs that did not change keep their viewers. |
 | `live` | Its inputs, its watermark, its audio language or its DVR changed, and maybe its outputs. The change is applied while the stream runs: no output session ends, and the transcoder is not restarted. |
 | `rebuild` | Something else changed, such as the renditions, the layout or the thumbnail. The stream is torn down and built again, and its viewers reconnect. |
@@ -82,7 +83,7 @@ The answer to an edit lists every stream with what was done to it:
 
 `outputs`, `live` and `rebuild` are the three ways a running stream changes.
 Each stream key in the [config file reference](../reference/config.md#applies-values) names the one it causes.
-Two keys cause none of the three: `disabled` stops or starts the stream, and a new `name` deletes one stream and creates another.
+Some keys cause none of the three. `title`, `description` and `tags` are only stored, `disabled` stops or starts the stream, and a new `name` deletes one stream and creates another.
 
 A `live` change of the input in use is one discontinuity for the players.
 A `rebuild` keeps the publishers of a stream that reads `publish://` connected.

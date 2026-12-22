@@ -231,7 +231,7 @@ func TestResolveSharesNothing(t *testing.T) {
 // made a unit in Resolve and X13 (or added to the stream's own fields with
 // a reason).
 func TestResolveCoversEveryField(t *testing.T) {
-	own := []string{"name", "disabled", "template"}
+	own := []string{"name", "title", "description", "tags", "disabled", "template"}
 	var paths []string
 	jsonName := func(f reflect.StructField) string {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")

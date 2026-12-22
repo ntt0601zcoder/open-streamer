@@ -109,7 +109,7 @@ An edit of a template is no event of its own: `config.applied` covers it, and ea
 | `stream.created` | `disabled` | boolean | Whether the stream is disabled. |
 | `stream.created` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.created` | `template` | string | The template that the runtime stream was made from. Left out otherwise. |
-| `stream.updated` | `applied` | string | How the edit was applied: `outputs`, `live`, `rebuild`, `stopped` or `started`. |
+| `stream.updated` | `applied` | string | How the edit was applied: `metadata`, `outputs`, `live`, `rebuild`, `stopped` or `started`. |
 | `stream.deleted` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.deleted` | `reason` | string | Why the runtime stream ended: `idle`, `replaced`, `template_removed` or `limit`. Left out otherwise. |
 | `stream.failed` | `error` | string | Why the pipeline failed. |

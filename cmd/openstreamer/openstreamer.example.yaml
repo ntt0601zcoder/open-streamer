@@ -273,6 +273,11 @@ users:
 # <app>/<name> on the other outputs that are on.
 streams:
   - name: cam1
+    # For people, in any script; the name stays the identifier. An edit of
+    # them touches nothing that runs.
+    # title: Front gate
+    # description: The camera at the front gate.
+    # tags: [outdoor, HD]
     # By priority: the first input that works is used, the next ones are
     # fallbacks.
     inputs:

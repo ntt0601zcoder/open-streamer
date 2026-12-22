@@ -1832,6 +1832,11 @@ func quoteHidable(root *yaml.Node) {
 // are, each against the stored templates of its name, and refused as
 // "templates[0] (cams).outputs.srt_passphrase: …" (resolveTemplates).
 //
+// A stream entry's title, description and tags are free text, resolved by
+// spec.KeepTexts: one shown with the secret of a URL in it hidden takes the
+// stored text back, one that holds a mask of another is refused, and a mask
+// that hides nothing stored is text.
+//
 // Nothing else is looked at: a mask under any other key is stored as
 // sent. The values are written in place, and the result is decoded and
 // compared; when one cannot be written in place the document is
@@ -2188,6 +2193,21 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 				}
 			}
 		}
+		text := func(field func(i int) string, sent, stored []*yaml.Node) {
+			out, bad := spec.KeepTexts(scalarTexts(sent), scalarTexts(stored))
+			for j, n := range sent {
+				switch {
+				case slices.Contains(bad, j):
+					refuse(field(j))
+				case out[j] != scalarText(n):
+					changes = append(changes, change{n, n.Value})
+					setText(n, out[j])
+				}
+			}
+		}
+		text(func(int) string { return "title" }, now.title, old.title)
+		text(func(int) string { return "description" }, now.description, old.description)
+		text(spec.TagField, now.tags, old.tags)
 		keep("inputs", now.inputs, old.inputs)
 		keep("outputs.push", now.pushes, old.pushes)
 		if p := now.passphrase; p != nil {
@@ -2255,6 +2275,8 @@ type headerValue struct {
 
 // secrets are the places of stream entries that Unmask resolves.
 type secrets struct {
+	title, description, tags []*yaml.Node // the text scalars
+
 	inputs, pushes []item
 	passphrase     *yaml.Node
 	passphrases    []string // the distinct passphrases of the entries added, none empty
@@ -2262,6 +2284,11 @@ type secrets struct {
 
 // add adds the stream entry e's places.
 func (s *secrets) add(e *yaml.Node) {
+	s.title = appendText(s.title, child(e, "title"))
+	s.description = appendText(s.description, child(e, "description"))
+	if tags := child(e, "tags"); tags != nil && tags.Kind == yaml.SequenceNode {
+		s.tags = appendText(s.tags, tags.Content...)
+	}
 	s.inputs = append(s.inputs, items(child(e, "inputs"), true)...)
 	outputs := child(e, "outputs")
 	s.pushes = append(s.pushes, items(child(outputs, "push"), false)...)
@@ -2275,6 +2302,30 @@ func (s *secrets) add(e *yaml.Node) {
 			s.passphrases = append(s.passphrases, v)
 		}
 	}
+}
+
+// appendText appends to list the ones of nodes that are text scalars, up to
+// one more than spec.KeepTexts resolves: the stored entries of one name may
+// be any number, and are read again for each sent one.
+func appendText(list []*yaml.Node, nodes ...*yaml.Node) []*yaml.Node {
+	for _, n := range nodes {
+		if len(list) > spec.MaxTags {
+			break
+		}
+		if n != nil && n.Kind == yaml.ScalarNode && n.ShortTag() != binaryTag {
+			list = append(list, n)
+		}
+	}
+	return list
+}
+
+// scalarTexts are the scalars' values.
+func scalarTexts(nodes []*yaml.Node) []string {
+	out := make([]string, len(nodes))
+	for i, n := range nodes {
+		out[i] = scalarText(n)
+	}
+	return out
 }
 
 // child returns the value of m's first key named key, or nil when m is

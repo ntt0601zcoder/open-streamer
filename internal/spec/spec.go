@@ -46,10 +46,17 @@ const (
 // document leaves out; a written off value (renditions [], audio_language
 // "", watermark {}, outputs {}, dvr {}, layout [video, audio]) is kept
 // apart from it, so that what is written is what is encoded back, and so
-// that it turns its template's unit off (Resolve). Name, Disabled and
-// Template are the stream's own; every other field is a unit (X13).
+// that it turns its template's unit off (Resolve). Name, Title,
+// Description, Tags, Disabled and Template are the stream's own; every
+// other field is a unit (X13).
 type Stream struct {
-	Name          string     `json:"name" yaml:"name"`
+	Name string `json:"name" yaml:"name"`
+	// Title, Description and Tags are for people: nothing that runs reads
+	// them, and they are kept as written. Name stays the identifier.
+	Title       string   `json:"title,omitempty" yaml:"title,omitempty"`
+	Description string   `json:"description,omitempty" yaml:"description,omitempty"` // may hold line breaks
+	Tags        []string `json:"tags,omitempty" yaml:"tags,omitempty"`               // in the order written
+
 	Disabled      bool       `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 	Template      string     `json:"template,omitempty" yaml:"template,omitempty"`             // the template every unit left out comes from (Resolve); "": none
 	Inputs        []Input    `json:"inputs,omitempty" yaml:"inputs,omitempty"`                 // by priority, first highest
@@ -277,9 +284,13 @@ func inHeaders(err error) bool {
 // SRTPassphrase by the mask, and shows a URL that redact.URL cannot parse
 // (its "<invalid url>") as the bare mask: the same view config.Mask gives
 // of it (R-T8), and one that says a value is stored. Every input header's
-// value is the mask too; the names are shown (R-D10).
+// value is the mask too; the names are shown (R-D10). The title, the
+// description and the tags are as they are, but for the secret of a URL
+// written in one.
 func (s Stream) Redacted() Stream {
 	c := s.clone()
+	c.Title, c.Tags = s.Labels()
+	c.Description = redact.Value(s.Description, false)
 	for i := range c.Inputs {
 		c.Inputs[i].URL = redactedURL(c.Inputs[i].URL)
 		for name := range c.Inputs[i].Headers {
@@ -409,6 +420,7 @@ func (s Stream) Clone() Stream { return s.clone() }
 
 // clone is Clone.
 func (s Stream) clone() Stream {
+	s.Tags = slices.Clone(s.Tags)
 	s.Inputs = cloneInputs(s.Inputs)
 	s.Layout = slices.Clone(s.Layout)
 	s.AudioLanguage = clonePtr(s.AudioLanguage)
@@ -458,6 +470,7 @@ func cloneInputs(in []Input) []Input {
 // (R-TP4). Diff folds them (effective).
 func (s Stream) normal() Stream {
 	c := s.clone()
+	c.Tags = nilIfEmpty(c.Tags)
 	c.Inputs = nilIfEmpty(c.Inputs)
 	for i := range c.Inputs {
 		c.Inputs[i].PIDs = nilIfEmpty(c.Inputs[i].PIDs)
