@@ -150,7 +150,7 @@ The server creates the file, and rotates it at 100 MiB, keeping 5 rotated files.
 ### Choose the events
 
 Without filters, a target gets every event of every stream, but for the `session.*` events.
-Two keys narrow that down:
+Three keys narrow that down:
 
 ```yaml fragment
 webhooks:
@@ -164,6 +164,19 @@ webhooks:
 
 - `events` lists what the target gets: a type, such as `input.switched`, a family, such as `stream.*`, or `*`.
 - `streams` lists the streams whose events the target gets. An event that belongs to no stream, such as `config.applied`, passes every `streams` list.
+
+To get the events of every stream but a few, such as noisy test streams, name those in `except_streams` instead:
+
+```yaml fragment
+webhooks:
+  targets:
+    - name: ops
+      url: https://hooks.example.net/openstreamer
+      secret: <hook-secret>
+      except_streams: [test1, test2]
+```
+
+A target takes one of the two lists, not both. A stream that you add later is delivered without an edit of the target.
 
 The `session.*` events are opt-in, because any viewer can cause them.
 `*` does not match them: a target gets them only when its `events` names them.

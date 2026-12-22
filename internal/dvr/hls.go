@@ -65,9 +65,10 @@ func hasPart(w window, rendition string) bool {
 }
 
 // independent reports whether w's playlists get EXT-X-INDEPENDENT-SEGMENTS (R-DV12): every listed video part is
-// H.264 or of a track whose keys start closed GOPs (IDR, an encoded rung), there is at least one, and no listed
-// segment is forced. It is live's rule (live.independent) on records instead of a Snapshot's epochs, so it is not
-// shared. A recording made before IDR existed reads as before: the field is absent, so false.
+// H.264 that starts on an IDR (not Open) or of a track whose keys start closed GOPs (IDR, an encoded rung), there is
+// at least one, and no listed segment is forced. It is live's rule (live.independent) on records instead of a
+// Snapshot's epochs, so it is not shared. A recording made before IDR or Open existed reads as before: the field is
+// absent, so false.
 func independent(w window) bool {
 	h264 := false
 	for _, s := range w.Segs {
@@ -79,7 +80,7 @@ func independent(w window) bool {
 			if k.Kind != "video" {
 				continue
 			}
-			if !k.H264 && !k.IDR {
+			if p.Open || (!k.H264 && !k.IDR) {
 				return false
 			}
 			h264 = true

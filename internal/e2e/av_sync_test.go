@@ -415,6 +415,8 @@ func TestAVSyncOutputs(t *testing.T) {
 
 	const read = 14 * time.Second // two whole marks at least, wherever it starts
 	var cases []syncCase
+	// All at once, so five RTSP readers of one address connect together: the
+	// listener has places for them (rtsp.ServerConfig's MaxPendingPerIP).
 	live := func(served, out string, d time.Duration, marks int, source time.Duration) {
 		cases = append(cases, syncCase{served + " " + out, marks, source, m.syncLive(t, ffmpeg, served, out, d)})
 	}

@@ -33,6 +33,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
@@ -1747,7 +1748,7 @@ func TestSessionsEvents(t *testing.T) {
 
 // TestSessionsEventFlood is R3-2. Two file targets: all, with no filter, and
 // ses, with ["session.*"]. fo plays a UDP feed (input 0) with the fixture
-// as input 1; the feed stops, and 3 s later (the stall timeout is 4 s)
+// as input 1; the feed stops, and 4 s later (the stall limit is 5 s)
 // HLS playlist requests of fo, each with a User-Agent of its own, flood
 // the server, paced at 5000 in 1.5 s (the client's pace, logged, not
 // asserted): at least 5000, until fo's input.switched is in all's file;
@@ -1788,7 +1789,7 @@ func TestSessionsEventFlood(t *testing.T) {
 	hc := &http.Client{Transport: tr, Timeout: time.Minute}
 	u := m.url(stream.OutHLS, "fo")
 	stop()
-	sleepUntil(time.Now().Add(3 * time.Second))
+	sleepUntil(time.Now().Add(pipeline.DefaultStallTimeout - time.Second))
 	var (
 		next, ok200 atomic.Int64
 		done        atomic.Bool

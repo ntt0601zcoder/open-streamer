@@ -51,6 +51,10 @@ The status counts these rebuilds in `restarts`.
 It gives the last fault of any part in `last_error`, whether or not the fault ended the generation.
 That text starts with the part that failed, such as `input 0: ` for the first input, `transcoder: ` or `build: `.
 
+An editor can restart a stream by hand, with [`POST /api/v1/streams/{name}/restart`](../reference/api.md#post-api-v1-streams-name-restart).
+The supervisor then ends the generation and builds a new one from the same config, with no wait.
+It publishes [`stream.restarted`](../reference/events.md#stream-events), and counts the restart in neither `restarts` nor `rebuilds`.
+
 ## Edits
 
 An edit of a running stream has one of three outcomes:
@@ -76,7 +80,11 @@ At the start, it opens every input at once, and the first one that delivers a fr
 
 An input fails when it does not open, when it delivers no frame within its start limit, or when its source ends the connection.
 The start limit is 10 seconds, or the input's `timeout_sec`.
-The active input also fails when no frame arrives for 4 seconds. An HLS input waits longer when its segments are long.
+The active input also fails when no frame arrives for 5 seconds, or for 10 seconds when the stream has no other input. An HLS input waits longer when its segments are long.
+
+The two limits differ because a failure does two different things.
+With another input, it brings the picture back from there, so a short wait means a short freeze. The 5 seconds leave room for a source whose network was down for up to about 3.
+With none, it only opens the same source again. That helps when the connection died without a sign, but a source that merely paused loses its late frames, and its players see a break. So the server gives it more time.
 
 ### The switch
 
@@ -106,7 +114,7 @@ While a pinned input is active, the pipeline neither opens nor retries the pull 
 The pin ends when the pinned input fails, when input 0 is active, and with the generation. The config never holds it.
 
 A pinned input that does not deliver leaves the active one alone.
-It fails at its own start limit. A backstop covers the inputs that have none, such as a listening one without a publisher: the start limit and 4 more seconds, counted from the request.
+It fails at its own start limit. A backstop covers the inputs that have none, such as a listening one without a publisher: the start limit and 5 more seconds, counted from the request.
 [Switch inputs by hand](../how-to/switch-inputs-by-hand.md) does it, and [Events](../reference/events.md#input-events) tells a manual switch from the others by its `reason`.
 
 ### What a switch changes

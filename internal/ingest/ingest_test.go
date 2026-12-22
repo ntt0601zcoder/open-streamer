@@ -214,6 +214,8 @@ func TestParseTLSSchemes(t *testing.T) {
 		{"rtsps://cam/s?transport=UDP", "rtsp://cam/s?transport=UDP", pull},
 		{"rtsps://cam/s?transport=%75dp", "rtsp://cam/s?transport=%75dp", pull},
 		{"rtsps+insecure://cam/s?transport=udp", "rtsp://cam/s?transport=udp", pull},
+		{"https+insecure://h/x.ts?a=1", "https://h/x.ts?a=1", pull},
+		{"HTTPS+Insecure://u:p@h:8443/a/B.M3U8", "https://u:p@h:8443/a/B.M3U8", Spec{Pace: true, Live: true}},
 		{"RTSPS://cam/s", "RTSP://cam/s", pull},
 		{"RTMPS+Insecure://h/live/s", "RTMP://h/live/s", pull},
 	} {
@@ -232,7 +234,6 @@ func TestParseTLSSchemes(t *testing.T) {
 		{"rtmp+insecure://h/a/b", `ingest: parse rtmp+insecure://h/a/xxxxx: unsupported scheme "rtmp+insecure"`},
 		{"rtsp+insecure://cam/s", `ingest: parse rtsp+insecure://cam/s: unsupported scheme "rtsp+insecure"`},
 		{"http+insecure://h/x.ts", `ingest: parse http+insecure://h/x.ts: unsupported scheme "http+insecure"`},
-		{"https+insecure://h/x.ts", `ingest: parse https+insecure://h/x.ts: unsupported scheme "https+insecure"`},
 		{"srt+insecure://h:1", `ingest: parse srt+insecure://h:1: unsupported scheme "srt+insecure"`},
 		{"rtmps+insecure+insecure://h/a/b", `ingest: parse rtmps+insecure+insecure://h/a/xxxxx: unsupported scheme "rtmps+insecure+insecure"`},
 	} {
@@ -264,6 +265,8 @@ func TestParseTLSSchemes(t *testing.T) {
 		"rtsps://u:" + vP4ss + "@cam/s?transport=sctp",
 		"rtsps+insecure://u:" + vP4ss + "@cam/s?transport=sctp",
 		"rtsp+insecure://u:" + vP4ss + "@cam/s",
+		"http+insecure://u:" + vP4ss + "@h/x.ts?token=" + vSecret,
+		"https+insecure://u:" + vP4ss + "@",
 	} {
 		_, err := Parse(bad)
 		require.Error(t, err, bad)
@@ -273,6 +276,7 @@ func TestParseTLSSchemes(t *testing.T) {
 	}
 	assert.Equal(t, "rtmps://h/live/s3xxxxx", Redact("rtmps://h/live/"+vS3Key))
 	assert.Equal(t, "rtmps+insecure://h/live/s3xxxxx", Redact("rtmps+insecure://h/live/"+vS3Key))
+	assert.Equal(t, "https+insecure://u:xxxxx@h/x.m3u8?token=xxxxx", Redact("https+insecure://u:"+vP4ss+"@h/x.m3u8?token="+vSecret))
 	assert.Equal(t, "rtsps+insecure://u:xxxxx@cam/s", Redact("rtsps+insecure://u:"+vP4ss+"@cam/s"))
 }
 

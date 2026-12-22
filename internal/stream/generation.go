@@ -739,7 +739,8 @@ func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
 
 // beginFeed begins a session of sp's recording for g: on the packager of
 // the stream's name, whose target, ABR and EncodedKeys it takes (from
-// packSpecs when it does not run yet). It hands the feed to no packager. A recording that
+// packSpecs when it does not run yet), with the ladder's labels and the
+// renditions sp records. It hands the feed to no packager. A recording that
 // cannot begin is the last error, prefixed prefixDVR, and beginFeed is
 // false; it is tried again at the next generation.
 func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
@@ -760,6 +761,8 @@ func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
 	if r := g.packs[s.name]; r != nil {
 		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR(), EncodedKeys: r.p.EncodedKeys()}
 	}
+	// The presentation's video track i is rendition i (transcode.PresentationTrack).
+	sess.Labels, sess.Renditions = g.labels, sp.RecordedRenditions()
 	g.feed = rec.Begin(sess, limitsOf(sp))
 	g.sink = g.feed
 	if s.sinkOf != nil {
@@ -806,7 +809,7 @@ func stopOf(reason stop) string {
 	switch reason {
 	case stopCtx:
 		return dvr.StopStreamStopped
-	case stopEdit, stopFailed:
+	case stopEdit, stopRestart, stopFailed:
 	}
 	return dvr.StopStreamRestarted
 }
