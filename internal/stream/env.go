@@ -73,7 +73,10 @@ type Env struct {
 	RootCAs *x509.CertPool
 	// Reserved are the server's own listeners as bound (HTTP, API, RTMP,
 	// RTSP and SRT, and the TLS sibling of each of the first four); the
-	// Manager's claims start from them. The RTMP listener's claim is
+	// Manager's claims start from them. They and the play addresses above
+	// are the Manager's first Listeners: an edit may bring others
+	// (Set.Listeners), and a Manager's copy of these fields is not updated
+	// by edits, as with VOD. The RTMP listener's claim is
 	// {RTMP: true} and the RTMPS listener's {RTMP: true, TLS: true}, each
 	// without a path: the listen inputs of its kind on that address share
 	// it.
@@ -181,6 +184,57 @@ func (e Env) pushOptions() rtmppush.Options {
 	return rtmppush.Options{RTMP: rtmp.Config{TLS: e.clients.tls}}
 }
 
+// Listeners are the server's own media listeners, as bound: what Check
+// judges a stream's outputs and its RTMP listen inputs against (the fields
+// of the same names in Env), and the claims that the streams' listen inputs
+// must leave alone (Env.Reserved). A Manager starts with the ones of its
+// Env, and an edit whose Set has Listeners puts those in force.
+type Listeners struct {
+	RTMPPlay, RTMPSPlay, RTMPApp string
+	RTSPPlay, RTSPSPlay, SRTPlay string
+	Reserved                     []Claim
+}
+
+// listeners returns the listeners e holds.
+func (e Env) listeners() Listeners {
+	return Listeners{
+		RTMPPlay: e.RTMPPlay, RTMPSPlay: e.RTMPSPlay, RTMPApp: e.RTMPApp,
+		RTSPPlay: e.RTSPPlay, RTSPSPlay: e.RTSPSPlay, SRTPlay: e.SRTPlay,
+		Reserved: e.Reserved,
+	}
+}
+
+// withListeners returns e with l in the place of its listeners.
+func (e Env) withListeners(l Listeners) Env {
+	e.RTMPPlay, e.RTMPSPlay, e.RTMPApp = l.RTMPPlay, l.RTMPSPlay, l.RTMPApp
+	e.RTSPPlay, e.RTSPSPlay, e.SRTPlay = l.RTSPPlay, l.RTSPSPlay, l.SRTPlay
+	e.Reserved = l.Reserved
+	return e
+}
+
+// normal returns l with its claims as the Manager compares them: each
+// host as normalHost writes it, each owner the server unless it has one.
+// The claims are a copy.
+func (l Listeners) normal() Listeners {
+	out := make([]Claim, len(l.Reserved))
+	for i, c := range l.Reserved {
+		c.Host = normalHost(c.Host)
+		if c.Owner == "" {
+			c.Owner = serverOwner
+		}
+		out[i] = c
+	}
+	l.Reserved = out
+	return l
+}
+
+// same reports whether l and o, both normal, are the same listeners.
+func (l Listeners) same(o Listeners) bool {
+	return l.RTMPPlay == o.RTMPPlay && l.RTMPSPlay == o.RTMPSPlay && l.RTMPApp == o.RTMPApp &&
+		l.RTSPPlay == o.RTSPPlay && l.RTSPSPlay == o.RTSPSPlay && l.SRTPlay == o.SRTPlay &&
+		slices.Equal(l.Reserved, o.Reserved)
+}
+
 // Claim is one listen address: a server listener's, or a stream's listen
 // input's (R-D11).
 type Claim struct {
@@ -238,19 +292,8 @@ func Check(sp spec.Stream, env Env) error {
 		return checkErr("layout", err)
 	}
 	out := sp.Out()
-	for _, o := range []struct {
-		on   bool
-		off  bool // every listener of the output is off
-		name string
-		keys string // the keys that turn one on
-	}{
-		{out.RTMP, env.RTMPPlay == "" && env.RTMPSPlay == "", "rtmp", "server.rtmp.listen or server.rtmp.tls_listen"},
-		{out.RTSP, env.RTSPPlay == "" && env.RTSPSPlay == "", "rtsp", "server.rtsp.listen or server.rtsp.tls_listen"},
-		{out.SRT, env.SRTPlay == "", "srt", "server.srt.listen"},
-	} {
-		if o.on && o.off {
-			return checkErr("outputs."+o.name, fmt.Errorf("the server's %s listener is off: set %s and restart, or turn the output off", o.name, o.keys))
-		}
+	if err := checkOutputListeners(sp, env); err != nil {
+		return err
 	}
 	scratch := hub.New(hub.Options{})
 	defer scratch.Close()
@@ -289,6 +332,42 @@ func Check(sp spec.Stream, env Env) error {
 		}
 	}
 	return nil
+}
+
+// checkOutputListeners refuses a stream that turns on an output whose
+// listeners are all off under env: nobody could play it. The keys apply
+// without a restart, so the repair is an edit either way.
+func checkOutputListeners(sp spec.Stream, env Env) error {
+	out := sp.Out()
+	for _, o := range []struct {
+		on   bool
+		off  bool // every listener of the output is off
+		name string
+		keys string // the keys that turn one on
+	}{
+		{out.RTMP, env.RTMPPlay == "" && env.RTMPSPlay == "", "rtmp", "server.rtmp.listen or server.rtmp.tls_listen"},
+		{out.RTSP, env.RTSPPlay == "" && env.RTSPSPlay == "", "rtsp", "server.rtsp.listen or server.rtsp.tls_listen"},
+		{out.SRT, env.SRTPlay == "", "srt", "server.srt.listen"},
+	} {
+		if o.on && o.off {
+			return checkErr("outputs."+o.name, fmt.Errorf("the server's %s listener is off: set %s, or turn the output off", o.name, o.keys))
+		}
+	}
+	return nil
+}
+
+// checkListeners is the part of Check that depends on the server's
+// listeners alone: the RTMP listen inputs (checkListenInput) and the
+// outputs whose listeners are off (checkOutputListeners). The Manager asks
+// it of every stream an edit leaves as it is when the edit changes the
+// listeners (Set.Listeners).
+func checkListeners(sp spec.Stream, env Env) error {
+	for i, in := range sp.Inputs {
+		if err := checkListenInput(in.URL, env); err != nil {
+			return checkErr(fmt.Sprintf("inputs[%d]", i), err)
+		}
+	}
+	return checkOutputListeners(sp, env)
 }
 
 // missingEncoder returns the first rendition of sp that the transcoder has
@@ -346,7 +425,7 @@ func checkListenInput(input string, env Env) error {
 		return checkPublishPath(addr, path, env.RTMPPlay, env.RTMPApp)
 	}
 	if env.RTMPSPlay == "" {
-		return errors.New("the server's RTMPS listener is off: set server.rtmp.tls_listen and server.tls, and restart")
+		return errors.New("the server's RTMPS listener is off: set server.rtmp.tls_listen; a server.tls the server did not start with needs a restart")
 	}
 	key, err := rtmpsrv.AddrKey(env.RTMPSPlay)
 	if err != nil {

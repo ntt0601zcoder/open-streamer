@@ -376,7 +376,7 @@ func TestRuntimeJudgedLast(t *testing.T) {
 	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
 	// The template's outputs turn on RTMP, which the server does not
 	// serve: the runtime stream cannot run under it.
-	r.m.env.RTMPPlay, r.m.env.RTMPApp = "", ""
+	r.m.lis.RTMPPlay, r.m.lis.RTMPApp = "", ""
 	tm.Outputs = &spec.Outputs{HLS: true, RTMP: true}
 	assert.Equal(t, outcomes("cams-cam1", "deleted"), r.withTemplates([]spec.Template{tm}))
 	got, _ := ends.calls()
