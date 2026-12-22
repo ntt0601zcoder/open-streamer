@@ -99,7 +99,7 @@ HLS, in two forms. One switch turns both on.
 
 DASH, at `/live/<stream>/cmaf/index.mpd`. Its segments are the fragmented MP4 segments that the `hls` output also lists.
 The manifest answers 404 until it has a first segment to list.
-It asks a player to stay three segments behind the live edge, and says that six stay available. Both count segments of the longest one it lists, and of 2 seconds at least. The delay is never longer than its last six listed segments together, nor shorter than 6 seconds.
+It asks a player to stay three segments behind the live edge, and says that six stay available. Both count segments of the longest one it lists, and of 2 seconds at least. The delay is at most what its last six listed segments last together, but never under 6 seconds, even when the manifest lists less.
 
 ### `httpts`
 

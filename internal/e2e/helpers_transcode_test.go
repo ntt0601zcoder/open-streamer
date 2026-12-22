@@ -1304,12 +1304,13 @@ func checkShots(t *testing.T, shots []picture.Shot, w, h int, maxStep int64) {
 	t.Logf("%d shots at PTS %v", len(shots), pts)
 }
 
-// clipInput is the fixture name repeated srvPasses times into one continuous
-// clip (loopClip), as a VOD input. A scenario ends before the clip does, so
-// its source is one epoch.
+// clipInput is the fixture name repeated into one continuous clip (loopClip)
+// of srvPasses times 6 s, whatever the fixture's length, as a VOD input. A
+// scenario ends before the clip does, so its source is one epoch.
 func clipInput(t *testing.T, ffmpeg, name string) string {
 	t.Helper()
-	return scratchURL(t, loopClip(t, ffmpeg, name, srvPasses, 0))
+	passes := int(math.Ceil(srvPasses * 6 / fixtureSpan(t, name).Seconds()))
+	return scratchURL(t, loopClip(t, ffmpeg, name, passes, 0))
 }
 
 // renditionProbe is a video stream as ffprobe reads it from an output.

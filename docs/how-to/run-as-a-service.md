@@ -15,12 +15,15 @@ The server does not recover from a panic in one stream's code: the panic ends th
 ## Before you begin
 
 - A Linux host with systemd, and a root shell on it. Every command of this guide runs as root.
-- The server's build, `bin/openstreamer`. [Install](../getting-started/install.md) builds it.
-- For streams with a ladder or a thumbnail: the transcoder's bundle, `dist/ostranscoder-<arch>`. A stream that only passes its input through needs no transcoder.
+- The binaries, in one of two forms. [Install](../getting-started/install.md) gets either:
+  - a release archive, downloaded, checked and unpacked: the directory `open-streamer-<version>-linux-<arch>`;
+  - a build from source: `bin/openstreamer` and, for streams with a ladder or a thumbnail, the transcoder's bundle `dist/ostranscoder-<arch>`.
 - A config file that the server accepts, saved as `openstreamer.yaml`. [Write a first config](../getting-started/first-config.md) makes one.
 - `curl`, to check the result.
 
-Run the commands from the directory that holds `bin`, `dist` and `openstreamer.yaml`.
+A stream that only passes its input through needs no transcoder.
+
+Run the commands from the archive's directory, or from the one that holds `bin` and `dist`. `openstreamer.yaml` is in the same directory.
 
 ## Steps
 
@@ -29,7 +32,7 @@ Run the commands from the directory that holds `bin`, `dist` and `openstreamer.y
 | Path | What it holds | Owner |
 |---|---|---|
 | `/usr/local/bin/openstreamer` | The server. | root |
-| `/usr/local/lib/openstreamer/` | The transcoder's bundle: `ostranscoder` and its `lib` directory. | root |
+| `/usr/local/lib/openstreamer/` | The transcoder's bundle: `ostranscoder`, its `lib` directory and the licences. | root |
 | `/usr/local/bin/ostranscoder` | A link to the bundle's `ostranscoder`. | root |
 | `/etc/openstreamer/` | The config file, `openstreamer.yaml`, and the TLS files, in `tls`. | the service user |
 | `/var/lib/openstreamer/` | What the server writes: assets, recordings and webhook files. | the service user |
@@ -59,23 +62,48 @@ A directory named by `server.assets_dir` must exist when the server starts. The 
 
 ### Install the server
 
+From a release archive:
+
+```sh
+install -m 0755 openstreamer /usr/local/bin/openstreamer
+```
+
+From a build:
+
 ```sh
 install -m 0755 bin/openstreamer /usr/local/bin/openstreamer
+```
+
+Then check that it runs:
+
+```sh
 openstreamer -version
 ```
 
-The second command prints the version of the build.
+It prints the version of the release or of the build.
 
 ### Install the transcoder
 
 Skip this step when no stream has a ladder or a thumbnail.
 
+In an archive's directory `ostranscoder` is beside the server. In a build, enter the bundle's directory first:
+
+```sh
+cd dist/ostranscoder-<arch>
+```
+
+Install the transcoder with its libraries and the licences:
+
 ```sh
 install -d -m 0755 /usr/local/lib/openstreamer
-cd dist/ostranscoder-<arch>
 install -m 0755 ostranscoder /usr/local/lib/openstreamer/ostranscoder
-cp -r lib /usr/local/lib/openstreamer/
+cp -R lib LICENSE* /usr/local/lib/openstreamer/
 ln -sf /usr/local/lib/openstreamer/ostranscoder /usr/local/bin/ostranscoder
+```
+
+In a build, go back to the first directory:
+
+```sh
 cd ../..
 ```
 
