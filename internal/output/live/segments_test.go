@@ -1,6 +1,7 @@
 package live
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -222,6 +223,86 @@ func TestSetSegmentsPollers(t *testing.T) {
 			assert.Equal(t, slices.Repeat([]int{want}, last.window), secs)
 		})
 	}
+}
+
+// TestWindowThreeTargets: a playlist never loses a segment while what stays
+// lasts less than three target durations (RFC 8216 §6.2.2), whatever the
+// segments' length, in the steady state too: a window of 3 lists a fourth
+// segment when the length is rounded up, and more after a long one.
+func TestWindowThreeTargets(t *testing.T) {
+	const target = 2 * media.ClockRate
+	for _, c := range []struct {
+		gop, long, window int // frames between keys, and once between two; 25 a second
+		listed            int
+	}{
+		{50, 0, 3, 3},
+		{60, 0, 3, 3},
+		{63, 0, 3, 4},
+		{65, 0, 3, 4},
+		{70, 0, 3, 4},
+		{63, 0, 4, 4},
+		{63, 0, 6, 6},
+		{50, 150, 3, 9}, // a target duration of 6 s for good
+		{50, 150, 6, 9},
+		{50, 150, 12, 12},
+	} {
+		t.Run(fmt.Sprintf("a key every %d frames, one after %d, x %d", c.gop, c.long, c.window), func(t *testing.T) {
+			l := newLivePackager(t, Options{Target: target, Window: c.window})
+			srv := serve(l.p)
+			paths := []string{"/live/s/hls/index.m3u8", "/live/s/cmaf/v0.m3u8"}
+			first := map[string]uint64{}
+			key := 0
+			for i, d := range synthRate(l.cfg, 1, 0, 25*120, 3600, 25) {
+				gop := c.gop
+				if c.long > 0 && key == 10*c.gop {
+					gop = c.long
+				}
+				d.Frame.Key = i == 0 || i == key+gop
+				if d.Frame.Key {
+					key = i
+				}
+				l.clk.Set(t0.Add(media.ToDuration(d.Frame.PTS)))
+				l.p.Handle(d)
+				if !d.Frame.Key || i == 0 {
+					continue
+				}
+				for _, path := range paths {
+					pl := media3(t, srv, path)
+					var sum time.Duration
+					for _, s := range pl.Segments {
+						sum += s.Duration
+					}
+					if pl.MediaSequence > first[path] {
+						require.GreaterOrEqual(t, sum, 3*time.Duration(pl.TargetDuration)*time.Second,
+							"%s at frame %d: %d segments, target duration %d", path, i, len(pl.Segments), pl.TargetDuration)
+						first[path] = pl.MediaSequence
+					}
+				}
+			}
+			for _, path := range paths {
+				assert.Len(t, media3(t, srv, path).Segments, c.listed, path)
+				assert.Positive(t, first[path], path)
+			}
+			assert.Zero(t, l.p.Errors())
+		})
+	}
+}
+
+// TestWindowAfterLowerTarget: a target duration that a lower target took
+// back holds nothing any more, also when a playlist read once under it is
+// never read again.
+func TestWindowAfterLowerTarget(t *testing.T) {
+	l := newLivePackager(t, Options{Target: 10 * media.ClockRate, Window: 3})
+	srv := serve(l.p)
+	l.feed(45)
+	td, _, _ := durations(t, srv, "/live/s/hls/index.m3u8")
+	assert.Equal(t, 10, td)
+	l.p.SetSegments(media.ClockRate, 3, 0)
+	l.feed(120)
+	assert.Len(t, l.p.Snapshot().Segments, 3)
+	td, _, secs := durations(t, srv, "/live/s/cmaf/v0.m3u8")
+	assert.Equal(t, 1, td)
+	assert.Equal(t, []int{1, 1, 1}, secs)
 }
 
 // TestSetSegmentsBeforeFirst: a change before the first segment leaves no

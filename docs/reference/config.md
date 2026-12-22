@@ -745,7 +745,7 @@ It has at most 128 characters, none of them a control character, and is kept as 
 Quote a title that looks like a number, or that holds a character of YAML's own such as `#` or `: `.
 
 A response hides the secret of a URL written in the title, as it does in `streams.inputs.url`. The text sent back as it was shown keeps the stored one.
-A URL that the server cannot read, such as one with a `%` that starts no escape or a port that is no number, is shown as `xxxxx` whole, and so is what follows it on its line where that may belong to a secret of the URL. The rest of the text is shown.
+A URL that the server cannot read, such as one with a `%` that starts no escape or a port that is no number, is shown as `xxxxx` whole. So is what follows it on its line, where that may belong to a secret of the URL. The rest of the text is shown.
 
 A title is the stream's own: no template gives one, and a runtime stream has none.
 
@@ -1263,6 +1263,7 @@ It holds for HLS, in both its forms, and DASH, under the stream's name and under
 
 How many segments an HLS playlist or a DASH manifest lists, from 3 to 60. `0` is the default.
 The server keeps them in memory.
+A playlist lists more where they last less than three times its `EXT-X-TARGETDURATION`, the length of the longest segment in whole seconds, because HLS lets no segment leave before. With segments of 2.5 seconds, a window of 3 lists 4.
 After an edit of `segment_sec`, a playlist lists more for a while: the segments from before the edit, and then the ones that were listed beside them, each stay until three times the longer of the two lengths follows.
 
 - **Type:** integer

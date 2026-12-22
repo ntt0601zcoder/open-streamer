@@ -65,6 +65,7 @@ It is how far a viewer can go back, and how long a player may lose its network a
 
 - `6`, the default, suits most streams.
 - `3`, the least, saves memory. A player that starts three segments behind then starts at the oldest one listed.
+- The playlists list more than `window_segments` where the window would last less than three times their `EXT-X-TARGETDURATION`, which HLS asks for. With a keyframe every 2.5 seconds the target duration is 3 seconds, and a window of 3 lists 4 segments. One long segment raises the target duration for good.
 - `60` is the most, and `segment_sec` times `window_segments` may not be above 300 seconds.
 - That limit counts `segment_sec`, not the keyframes, so rare keyframes make a longer window than the two keys say. With one every 10 seconds, the default 6 segments last 60 seconds, not 12, and 60 segments last 600.
 
@@ -145,7 +146,7 @@ Read a media playlist of the stream:
 curl -s http://media.example.net:8080/live/cam1/cmaf/v0.m3u8 | grep -E 'TARGETDURATION|EXTINF'
 ```
 
-The `EXTINF` lines give the length of each segment, and there are as many as `window_segments` once the window is full, or a minute or two after a change of `segment_sec`.
+The `EXTINF` lines give the length of each segment, and there are as many as `window_segments`, or more as [the window](#choose-the-window) says, once the window is full, or a minute or two after a change of `segment_sec`.
 
 ## Troubleshooting
 

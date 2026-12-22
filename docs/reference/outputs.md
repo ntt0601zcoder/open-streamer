@@ -90,7 +90,7 @@ HLS, in two forms. One switch turns both on.
 | `/live/<stream>/hls/index.m3u8` | HLS with MPEG-TS segments. |
 | `/live/<stream>/cmaf/master.m3u8` | HLS with fragmented MP4 segments, which the `dash` output shares. |
 
-- A segment ends at the first keyframe at least [`live.segment_sec`](config.md#streams.live.segment_sec) after its start, 2 seconds by default. A playlist lists the last [`live.window_segments`](config.md#streams.live.window_segments), 6 by default, and more for a while after an edit of `segment_sec`, so that no player misses a segment.
+- A segment ends at the first keyframe at least [`live.segment_sec`](config.md#streams.live.segment_sec) after its start, 2 seconds by default. A playlist lists the last [`live.window_segments`](config.md#streams.live.window_segments), 6 by default. It lists more where those last less than three times its `EXT-X-TARGETDURATION`, and for a while after an edit of `segment_sec`, so that no player misses a segment.
 - `EXT-X-TARGETDURATION` is `segment_sec`, or the longest segment listed when that is longer. It falls again only after an edit to shorter segments, once the playlist lists none from before it.
 - A segment that left the playlist stays served for its own length and that of the longest playlist that listed it, so a slow player can finish it.
 - A playlist answers 404 until it has a first segment to list.
