@@ -622,18 +622,18 @@ func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 		pol      spec.Policy
 		old, new func(*Service) (Grant, error) // admitted before the sweep and in the middle of it
 		swap     func(*Service)                // what the middle of the sweep puts in force
-		ended    string                        // why the next sweep ends the old session
 	}{
-		{"play_auth", Info{PlayAuth: true}, spec.Policy{Code: "p"}, player(server(secretA)), player(server(secretB)), secretSwap, Auth},
-		{"require_token", Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true}, player(server(secretA)), player(server(secretB)), secretSwap, Auth},
-		{"publisher", Info{}, spec.Policy{Code: "p"}, publisher(secretA), publisher(secretB), secretSwap, Auth},
+		{"play_auth", Info{PlayAuth: true}, spec.Policy{Code: "p"}, player(server(secretA)), player(server(secretB)), secretSwap},
+		{"require_token", Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true}, player(server(secretA)), player(server(secretB)), secretSwap},
+		{"publisher", Info{}, spec.Policy{Code: "p"}, publisher(secretA), publisher(secretB), secretSwap},
 		{
-			"policy secret", Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true, TokenSecret: polSecretA},
+			"policy secret",
+			Info{Policy: "p"},
+			spec.Policy{Code: "p", RequireToken: true, TokenSecret: polSecretA},
 			player("token=" + polToken(polSecretA, "cam", exp)), player("token=" + polToken(polSecretB, "cam", exp)),
 			func(s *Service) {
 				s.SetPolicies(policy.Compile([]spec.Policy{{Code: "p", RequireToken: true, TokenSecret: polSecretB}}, testGeo, 2))
 			},
-			Auth,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -684,7 +684,7 @@ func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
 				}
 			}
 			assert.Zero(t, n, "sessions admitted during the sweep and ended")
-			assert.Equal(t, tc.ended, old.Revoked(), "the session on the old token")
+			assert.Equal(t, Auth, old.Revoked(), "the session on the old token")
 		})
 	}
 }
