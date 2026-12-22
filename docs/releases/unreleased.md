@@ -62,6 +62,10 @@ The pull request that bumps the version renames this page after the release's ta
 - The playlists of every encoded rendition carry `EXT-X-INDEPENDENT-SEGMENTS`, those of H.265 and AV1 included, since the encoders start every segment with a picture that needs no other. Before, only H.264 had it.
 - A stream that copies an AV1 rendition of another stream can encode a ladder of its own from it, and make its thumbnails. The transcoder decodes AV1 with libdav1d.
 
+#### Webhooks
+
+- [`webhooks.targets.except_streams`](../reference/config.md#webhooks.targets.except_streams) names up to 256 streams whose events a target does not get, in place of `streams`. An edit of it is live, and the target keeps the events it holds.
+
 ### Changed
 
 - [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password).

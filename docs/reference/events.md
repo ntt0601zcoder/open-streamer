@@ -42,7 +42,7 @@ One event, laid out here over several lines:
 | `data` | object | The event's own fields. It is always an object, and `{}` for an event without data. |
 
 Every target receives its events in `seq` order.
-A gap in `seq` proves a drop only on a target that receives every event: one whose `events` filter is `["*", "session.*"]` and that has no `streams` list.
+A gap in `seq` proves a drop only on a target that receives every event: one whose `events` filter is `["*", "session.*"]` and that has no `streams` or `except_streams` list.
 On any other target, a gap may be an event that the target does not receive.
 
 Three kinds of value appear in the data of several events:
@@ -283,15 +283,17 @@ It goes to the named target alone, whatever the filters of that target, and not 
 
 ## Event filters
 
-A target has two filters, and an event must pass both.
+A target filters by event and by stream, and an event must pass every key that the target has.
+A target has `streams` or `except_streams`, never both.
 
 | Key | An event passes when |
 |---|---|
 | [`events`](config.md#webhooks.targets.events) | One entry matches its type. An entry is a type, such as `input.switched`, a family, such as `stream.*`, or `*`. |
 | [`streams`](config.md#webhooks.targets.streams) | The list names its stream. An event of the server as a whole, which has no stream, always passes. |
+| [`except_streams`](config.md#webhooks.targets.except_streams) | The list does not name its stream. An event of the server as a whole always passes. |
 
 `*` matches every event but the opt-in `session.*` family.
-A target without `events` is filtered as `*`, and a target without `streams` gets the events of every stream.
+A target without `events` is filtered as `*`, and a target without `streams` and `except_streams` gets the events of every stream.
 To leave out the events of the server as a whole, use `events`.
 
 ## Delivery

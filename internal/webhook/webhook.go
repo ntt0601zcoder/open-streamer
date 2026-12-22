@@ -41,21 +41,22 @@ type Config struct {
 // Target is one webhook target, with the config's defaults filled in.
 // Exactly one of URL and File is set.
 type Target struct {
-	Name        string
-	URL         string            // http target
-	File        string            // file target; absolute
-	Secret      string            // http only; "" sends no signature
-	Headers     map[string]string // http only
-	Events      []string          // patterns, valid; empty matches as ["*"]: every event but the opt-in families (session.*)
-	Streams     []string          // empty means every stream
-	Timeout     time.Duration     // http only; 0 means 10 s
-	BatchMax    int               // http only; 0 means 100
-	BatchWait   time.Duration     // http only; 0 sends at once
-	Queue       int               // 0 means 10000
-	MaxAttempts int               // the attempts a batch gets before it is dropped; 0 means 20
-	MaxBytes    int64             // file only
-	Keep        int               // file only
-	Disabled    bool
+	Name          string
+	URL           string            // http target
+	File          string            // file target; absolute
+	Secret        string            // http only; "" sends no signature
+	Headers       map[string]string // http only
+	Events        []string          // patterns, valid; empty matches as ["*"]: every event but the opt-in families (session.*)
+	Streams       []string          // empty means every stream
+	ExceptStreams []string          // the streams left out; the config refuses it with Streams
+	Timeout       time.Duration     // http only; 0 means 10 s
+	BatchMax      int               // http only; 0 means 100
+	BatchWait     time.Duration     // http only; 0 sends at once
+	Queue         int               // 0 means 10000
+	MaxAttempts   int               // the attempts a batch gets before it is dropped; 0 means 20
+	MaxBytes      int64             // file only
+	Keep          int               // file only
+	Disabled      bool
 }
 
 // kind returns "http" or "file".
@@ -70,7 +71,7 @@ func (t *Target) kind() string {
 func (t *Target) same(o *Target) bool {
 	return t.Name == o.Name && t.URL == o.URL && t.File == o.File && t.Secret == o.Secret &&
 		maps.Equal(t.Headers, o.Headers) && slices.Equal(t.Events, o.Events) &&
-		slices.Equal(t.Streams, o.Streams) && t.Timeout == o.Timeout && t.BatchMax == o.BatchMax &&
+		slices.Equal(t.Streams, o.Streams) && slices.Equal(t.ExceptStreams, o.ExceptStreams) && t.Timeout == o.Timeout && t.BatchMax == o.BatchMax &&
 		t.BatchWait == o.BatchWait && t.Queue == o.Queue && t.MaxAttempts == o.MaxAttempts &&
 		t.MaxBytes == o.MaxBytes && t.Keep == o.Keep && t.Disabled == o.Disabled
 }
@@ -108,7 +109,10 @@ func (t *Target) matches(ev *events.Event) bool {
 	if !slices.ContainsFunc(patterns, func(p string) bool { return events.Match(p, ev.Type) }) {
 		return false
 	}
-	return ev.Stream == "" || len(t.Streams) == 0 || slices.Contains(t.Streams, ev.Stream)
+	if ev.Stream == "" {
+		return true // an event of the server as a whole passes both lists
+	}
+	return (len(t.Streams) == 0 || slices.Contains(t.Streams, ev.Stream)) && !slices.Contains(t.ExceptStreams, ev.Stream)
 }
 
 // Options configures a Service.
@@ -290,6 +294,7 @@ func cloneTarget(t Target) Target {
 	t.Headers = maps.Clone(t.Headers)
 	t.Events = slices.Clone(t.Events)
 	t.Streams = slices.Clone(t.Streams)
+	t.ExceptStreams = slices.Clone(t.ExceptStreams)
 	return t
 }
 
