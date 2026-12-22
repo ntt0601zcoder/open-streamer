@@ -232,7 +232,7 @@ Take the policy off them first, or remove both in one edit of the config.
    curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/policies/office/status | jq
    ```
 
-   `streams` holds the streams that run under the policy, runtime streams included, and `templates` the templates that name it. `refused` has a count for each reason.
+   `streams` holds the streams that run under the policy, runtime streams included, and `templates` the templates that name it. `refused` counts the refused play requests for each reason. A session that an edit ended is not in it: `openstreamer_sessions_revoked_total` counts it, with the reason `policy` or `auth`.
 2. Ask for the stream as a viewer that the policy refuses. The example policy denies the user agent `curl`:
 
    ```sh
@@ -249,7 +249,7 @@ Nothing is logged about it. The reason is in three places:
 
 | Where | What it shows |
 |---|---|
-| `GET /api/v1/policies/{code}/status` | `refused`: the policy's refusals by reason. |
+| `GET /api/v1/policies/{code}/status` | `refused`: the play requests that the policy refused, by reason. |
 | [Metrics](../reference/metrics.md#play-sessions-and-tokens) | `openstreamer_policy_refused_total`, by policy and reason, and `openstreamer_play_refused_total`, by output, where the reasons of a rule are all `policy`. |
 | The event `session.refused` | A refusal, with the stream, the output, the client's address, the policy and the reason. Its rate is limited, so use the metrics to count refusals. [Events](../reference/events.md#session-events) gives the limit. |
 

@@ -485,6 +485,7 @@ func TestSweepRejudgesConnectionSessions(t *testing.T) {
 	k.waitOnce(t)
 	assert.Empty(t, y.Revoked(), "another IP")
 	assert.Equal(t, uint64(1), s.revokedN[HTTPTS.index()][revokeIndex(RevokePolicy)].Load())
+	assert.Zero(t, policySum(s, "p"), "an ended session is no refused play request")
 
 	recs, _ := s.List(Filter{Output: HLS})
 	require.Len(t, recs, 1, "an inferred session is not ended by the sweep")
