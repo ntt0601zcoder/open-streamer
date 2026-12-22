@@ -349,8 +349,8 @@ func (p *Pipeline) Stats() Stats {
 // pull input reopens after its backoff, a passive one keeps listening, and
 // Run takes each probe's frames as they come. A probe whose reader is paced
 // (Spec.Pace), such as a file, is read at the pace of its timestamps, as it
-// would be active, and never faster (paceProbe); the others read freely. A
-// probe's hold runs from its first frame and restarts after a gap over its
+// would be active (paceProbe): after a short jump back or a short lag it
+// catches up, by paceSlack at most. The others read freely. A probe's hold runs from its first frame and restarts after a gap over its
 // stall limit or a timeline break, but not at a loop of a file
 // (ingest.ErrLoop), which is no failure; a pull probe also fails by its start
 // and stall limits, and its next attempt starts a new hold. The hold and a
@@ -1169,8 +1169,9 @@ func (p *Pipeline) paceProbe(a *attempt, dts int64, now time.Time) {
 // first after a break, and at a frame that would be due more than paceSlack
 // from now: a jump of the timestamps, either way, or a reader that fell
 // behind. An anchored frame is due one step after the previous frame, or
-// now when that has passed, so a probe neither waits long nor reads ahead to
-// catch up, and a loop of a file takes as long as the file.
+// now when that has passed, so a probe never waits long, reads at most
+// paceSlack at once to catch up, and a loop of a file takes as long as the
+// file.
 func (a *attempt) pace(dts int64, now time.Time) time.Time {
 	if !a.paceWall.IsZero() && dts >= a.paceHi-media.FromDuration(paceSlack) {
 		hi := max(a.paceHi, dts)

@@ -9,7 +9,9 @@
 #   <outdir>/LICENSE-libraries/ the notice of every library linked into
 #                            FFmpeg's, and their list, from
 #                            third_party/ffmpeg-notices/; a library without
-#                            its notice fails the build (ffmpeg-notices.sh)
+#                            its notice fails the build, and so does a list
+#                            that lost an entry since it was derived
+#                            (ffmpeg-notices.sh)
 #   <outdir>/LICENSE-dejavu  the licence of DejaVu Sans, which the binary
 #                            embeds for text watermarks
 #

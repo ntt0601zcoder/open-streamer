@@ -1,6 +1,7 @@
 # asset ffmpeg-n8.1.3-27-g8dca1586f4-linux64-gpl-shared-8.1.tar.xz
 # sha256 202fe67679a0860b155817a0907ffcc5c1ea82e186acaa21cb87d307f54fd59a
 # recipe https://github.com/FFmpeg-Builds/FFmpeg-Builds 5031c6f1082414e53688d39e521849905071070d
+# derived f19ca70509e1cc164e0d0c1451b7d1f90a5578e8d99b70610f348e05e164e944
 encoders: libsvtav1 libx264 libx265
 amf MIT --enable-amf https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git 57ee0cfb0e1a08d9041f77435653794c1b012be0
 aom BSD-2-Clause --enable-libaom https://aomedia.googlesource.com/aom 9ace39e02a34992b83fc7f7f2bfbbd2e79348c74

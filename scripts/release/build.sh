@@ -23,9 +23,14 @@
 #   with -trimpath and -ldflags "-s -w -X main.version=TAG" into a stage,
 #   beside LICENSE and cmd/openstreamer/openstreamer.example.yaml; on
 #   linux-amd64 and linux-arm64 the bundle of that architecture's five
-#   entries too. archives.sh packs the stage with SOURCE_DATE_EPOCH = the
-#   commit's time. Then SHA256SUMS, the list check against
-#   release_assets TAG, and the notes.
+#   entries too. Every stage gets LICENSE-go/, the licences of the Go
+#   modules linked into its programs and of Go itself (cmd/osci notices,
+#   from the module cache and the toolchain): a module without one is
+#   refused. LICENSE-console/ holds the notices that the embedded console
+#   ships in internal/console/site/: the files below licenses/, and those
+#   named as a licence or a notice, but no file of assets/. archives.sh
+#   packs the stage with SOURCE_DATE_EPOCH = the commit's time. Then
+#   SHA256SUMS, the list check against release_assets TAG, and the notes.
 #   On a linux/amd64 host it checks that the stage's linux-amd64
 #   openstreamer -version prints exactly TAG, and that the ostranscoder of
 #   the unpacked linux-amd64 archive, run from another directory with
@@ -144,18 +149,6 @@ if [ "$mode" = compile ]; then
 	exit 0
 fi
 
-while IFS=' ' read -r name os arch var || [ -n "${name-}" ]; do
-	cp -- LICENSE "$stage/$name/LICENSE"
-	cp -- cmd/openstreamer/openstreamer.example.yaml "$stage/$name/openstreamer.example.yaml"
-	case $name in
-	linux-amd64 | linux-arm64)
-		d=$work/bundles/${name#linux-}/ostranscoder-${name#linux-}
-		cp -R -- "$d/ostranscoder" "$d/lib" "$d/LICENSE-ffmpeg" "$d/LICENSE-libraries" "$d/LICENSE-dejavu" \
-			"$stage/$name/"
-		;;
-	esac
-done <"$list"
-
 amd64_host=0
 if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
 	amd64_host=1
@@ -164,6 +157,37 @@ if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
 else
 	note "not a linux/amd64 host: openstreamer's version and the archive's ostranscoder are not checked"
 fi
+
+# The console's own notices, by their paths in its site.
+site=internal/console/site
+(cd "$site" 2>/dev/null && find . -path ./assets -prune -o -type f \( -path './licenses/*' -o \
+	-iname 'LICEN[CS]E*' -o -iname 'COPYING*' -o -iname 'NOTICE*' -o -iname 'THIRD-PARTY*' -o -iname 'OFL*' \) -print) |
+	sed 's|^[.]/||' >"$work/console.list"
+while IFS=' ' read -r name os arch var || [ -n "${name-}" ]; do
+	cp -- LICENSE "$stage/$name/LICENSE"
+	cp -- cmd/openstreamer/openstreamer.example.yaml "$stage/$name/openstreamer.example.yaml"
+	set -- "$stage/$name/openstreamer"
+	if [ "$os" = windows ]; then
+		set -- "$stage/$name/openstreamer.exe"
+	fi
+	case $name in
+	linux-amd64 | linux-arm64)
+		d=$work/bundles/${name#linux-}/ostranscoder-${name#linux-}
+		cp -R -- "$d/ostranscoder" "$d/lib" "$d/LICENSE-ffmpeg" "$d/LICENSE-libraries" "$d/LICENSE-dejavu" \
+			"$stage/$name/"
+		set -- "$@" "$stage/$name/ostranscoder"
+		;;
+	esac
+	# go run is for this host, whatever target the caller's environment has.
+	if ! env -u GOOS -u GOARCH go run ./cmd/osci notices "$stage/$name/LICENSE-go" "$@" </dev/null >/dev/null 2>&1 ||
+		[ ! -s "$stage/$name/LICENSE-go/go/LICENSE" ]; then
+		fail "the licences of the Go code in $name cannot be collected: run go run ./cmd/osci notices OUT PROGRAM on its programs"
+	fi
+	while IFS= read -r f; do
+		mkdir -p -- "$stage/$name/LICENSE-console/$(dirname -- "$f")"
+		cp -- "$site/$f" "$stage/$name/LICENSE-console/$f"
+	done <"$work/console.list"
+done <"$list"
 
 # Neither mkdir's nor cd's own message is shown: they name the path.
 mkdir -p -- "$out/dist" "$out/notes" 2>/dev/null ||
