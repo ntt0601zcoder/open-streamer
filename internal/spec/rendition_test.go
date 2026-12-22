@@ -35,7 +35,7 @@ func rungWith(edit func(*Rendition)) Rendition {
 // TestValidateRenditionV4: every rule of a rendition's codec, size, rate,
 // profile and level, with its exact text; "" is a valid rendition.
 func TestValidateRenditionV4(t *testing.T) {
-	const x264Presets = "ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow"
+	const x264Presets = "ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow, placebo"
 	for _, c := range []struct {
 		name string
 		edit func(*Rendition)
@@ -58,6 +58,9 @@ func TestValidateRenditionV4(t *testing.T) {
 
 		{"preset x264", func(r *Rendition) { r.Preset = "ultrafast" }, ""},
 		{"preset x265", func(r *Rendition) { r.Codec, r.Preset = "h265", "veryslow" }, ""},
+		// v2.0.0 passed any preset on, and libx264 and libx265 run this one.
+		{"preset placebo x264", func(r *Rendition) { r.Preset = "placebo" }, ""},
+		{"preset placebo x265", func(r *Rendition) { r.Codec, r.Preset = "h265", "placebo" }, ""},
 		{"preset svtav1", func(r *Rendition) { r.Codec, r.Preset = "av1", "0" }, ""},
 		{"preset nvenc", func(r *Rendition) { r.Encoder, r.Preset = "nvenc", "p7" }, ""},
 		{"preset turbo", func(r *Rendition) { r.Preset = "turbo" }, `.preset: "turbo", want one of ` + x264Presets + " for x264"},

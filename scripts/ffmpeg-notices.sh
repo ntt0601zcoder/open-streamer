@@ -9,6 +9,8 @@
 #     # asset <the archive's name>
 #     # sha256 <the sha256 ffmpeg-dev.sh pins for it>
 #     # recipe <the recipe's repository> <its commit>
+#     # derived <the digest of these three and of every entry's name, flag,
+#               source and commit, as derive prints them>
 #     encoders: <the software encoders the transcoder uses>
 #     <name> <spdx> <flag|-> <source> <commit|tag|revision|sha256>
 #       name: the recipe script's, without its number; <name>-2 is its
@@ -32,9 +34,13 @@
 # FFmpeg archive changes.
 # derive --verify derives again and fails when the names, flags, sources or
 # commits differ from LIST. The licences and the encoders are not compared.
+# It ends with the list's "# derived" line when that alone is wrong.
 # check is offline. It fails, after reporting every problem, unless the
-# list is of the pinned archive, each --enable- flag of the configure line
-# inside the archive's libavutil names an entry, each entry has its notice,
+# list is of the pinned archive, its "# derived" digest is its own, so that
+# no entry was dropped or changed since derive printed the list (most
+# libraries have no flag, and nothing else would miss them), each --enable-
+# flag of the configure line inside the archive's libavutil names an entry,
+# each entry has its notice,
 # and the Rust code that left its path in the libraries is a component: the
 # standard library as "component rust-std <repository>@<rustc's commit>
 # <spdx>", a crate as "component [<folder>/]crate:<name>@<version> ...". It
@@ -109,12 +115,13 @@ is_switch() {
 
 # read_list FILE: the entries of a list of this archive: names, in its
 # order, and spdx, flag, source and commit by name; recipe, its recipe's
-# commit, and has_encoders and encoders. A list of another archive, or one
-# that cannot be read whole, is refused.
+# commit, derived, the digest it states, and has_encoders and encoders. A
+# list of another archive, or one that cannot be read whole, is refused.
 read_list() {
 	local file=$1 line n=0 malformed=0 list_asset='' list_sum=''
 	names=()
 	recipe=''
+	derived=''
 	encoders=''
 	has_encoders=0
 	declare -gA spdx=() flag=() source=() commit=()
@@ -127,6 +134,7 @@ read_list() {
 		'# asset '*) list_asset=${line#'# asset '} ;;
 		'# sha256 '*) list_sum=${line#'# sha256 '} ;;
 		'# recipe '*) recipe=${line##* } ;;
+		'# derived '*) derived=${line#'# derived '} ;;
 		'' | '#'*) ;;
 		encoders:*)
 			has_encoders=1
@@ -156,6 +164,25 @@ read_list() {
 		die "$list was derived from another archive; run scripts/ffmpeg-notices.sh derive $arch"
 	[ "$malformed" = 0 ] || exit 1
 	[ "${#names[@]}" -gt 0 ] || die "$list names no library"
+}
+
+# digest RECIPE-COMMIT: the digest of the pinned archive, of the recipe's
+# commit and of the entries on stdin, "<name> <flag|-> <source> <commit>"
+# each, in any order. The licences and the encoders, a person's, are not in
+# it.
+digest() {
+	{
+		printf 'asset %s\nsha256 %s\nrecipe %s\n' "$asset" "$sum" "$1"
+		sort
+	} | sha256sum | cut -d ' ' -f 1
+}
+
+# list_digest: the digest of the list that read_list read.
+list_digest() {
+	local name
+	for name in "${names[@]}"; do
+		echo "$name ${flag[$name]} ${source[$name]} ${commit[$name]}"
+	done | digest "$recipe"
 }
 
 # ---------------------------------------------------------------- check
@@ -320,6 +347,11 @@ check_notice() {
 check() {
 	local prefix=$1 dir=$2 name d
 	read_list "$dir/$list"
+	if [ -z "$derived" ]; then
+		problem "$list has no \"# derived\" line"
+	elif [ "$derived" != "$(list_digest)" ]; then
+		problem "$list is not as it was derived: an entry was dropped, added or changed; run scripts/ffmpeg-notices.sh derive --verify $arch"
+	fi
 	if [ "$has_encoders" = 0 ]; then
 		problem "$list has no encoders: line"
 	elif [ -z "$encoders" ]; then
@@ -481,6 +513,7 @@ derive() {
 	echo "# asset $asset"
 	echo "# sha256 $sum"
 	echo "# recipe $recipe_url $rev"
+	echo "# derived $(digest "$rev" <"$work/entries")"
 	echo 'encoders:'
 	while read -r name flags from at; do
 		echo "$name NOASSERTION $flags $from $at"
@@ -508,6 +541,10 @@ verify() {
 	while read -r name _; do
 		[ -n "${spdx[$name]+x}" ] || problem "$list lacks $name"
 	done <"$work/entries"
+	# The digest is given once the entries are the recipe's, never before.
+	if [ "$problems" = 0 ] && [ "$derived" != "$(list_digest)" ]; then
+		problem "$list needs the line: # derived $(list_digest)"
+	fi
 	[ "$problems" = 0 ]
 }
 

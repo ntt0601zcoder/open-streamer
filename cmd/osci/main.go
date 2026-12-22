@@ -1,8 +1,9 @@
-// Command osci runs the test suite in shards, as CI does, and merges their
-// coverage profiles.
+// Command osci runs the test suite in shards, as CI does, merges their
+// coverage profiles, and collects the licence notices of a release's Go code.
 //
-//	osci test SHARD PROFILE     run one shard and write its coverage profile
-//	osci merge OUT PROFILE...   add the profiles up into OUT
+//	osci test SHARD PROFILE      run one shard and write its coverage profile
+//	osci merge OUT PROFILE...    add the profiles up into OUT
+//	osci notices OUT PROGRAM...  write the licences of the Go code in PROGRAMs
 //
 // The shard packages-I-of-N is part I of the N parts of every package of the
 // module but internal/e2e, and e2e-I-of-N is part I of the N parts of
@@ -10,6 +11,12 @@
 // so a new package or test is in exactly one of them, and nobody keeps a list.
 // An empty shard is an error: go test runs every test for an empty -run
 // pattern, and passes when a pattern matches none. test runs in the
+// repository's root.
+//
+// notices reads which modules a program holds from the build information
+// inside it, and takes their licences from the module cache and Go's from the
+// toolchain, so nothing keeps a list; it fails when one has none. OUT is a new
+// directory. scripts/release/build.sh runs it for every archive, in the
 // repository's root.
 //
 // make test-shard runs test; the shards are the matrix of the job test-shard
@@ -38,6 +45,7 @@ import (
 
 const usageText = `usage: osci test SHARD PROFILE
        osci merge OUT PROFILE...
+       osci notices OUT PROGRAM...
 
 test runs one shard of the test suite in the repository's root, with the race
 detector, in random order, and writes its coverage profile to PROFILE.
@@ -46,17 +54,22 @@ detector, in random order, and writes its coverage profile to PROFILE.
          e2e-I-of-N:      part I, from 1, of the N parts of internal/e2e's tests
 
 merge adds the coverage profiles up, block by block, and writes the sum to OUT.
+
+notices writes the licence texts of the Go modules linked into the PROGRAMs, and
+Go's own, into the new directory OUT. It runs in the repository's root, and
+fails when a module has no licence.
 `
 
 // commands names the commands, for a usage error.
-const commands = "test or merge"
+const commands = "test, merge or notices"
 
 // shardTimeout is go test's -timeout for each package of a shard: a CI shard
 // takes well under half of it.
 const shardTimeout = "20m"
 
-// goCommand runs the go command with args and its stdout.
-type goCommand func(ctx context.Context, stdout io.Writer, args ...string) error
+// goCommand runs the go command with args and its stdout, with env added to
+// the environment.
+type goCommand func(ctx context.Context, stdout io.Writer, env []string, args ...string) error
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -67,9 +80,10 @@ func main() {
 
 // runGo is the go command on PATH, in the working directory. When ctx ends,
 // it is interrupted, so that it stops the tests it started.
-func runGo(ctx context.Context, stdout io.Writer, args ...string) error {
+func runGo(ctx context.Context, stdout io.Writer, env []string, args ...string) error {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Stdout, cmd.Stderr = stdout, os.Stderr
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 10 * time.Second
 	return cmd.Run()
@@ -112,6 +126,11 @@ func run(ctx context.Context, goCmd goCommand, args []string, stdout, stderr io.
 			return usage("merge takes the output and at least one profile")
 		}
 		err = merge(args[1], args[2:], stdout)
+	case "notices":
+		if len(args) < 3 || args[1] == "" {
+			return usage("notices takes the output and at least one program")
+		}
+		err = notices(ctx, goCmd, args[1], args[2:], stdout)
 	default:
 		return usage("unknown command: want " + commands)
 	}
@@ -152,7 +171,7 @@ func runShard(ctx context.Context, goCmd goCommand, s shard, out string, stdout 
 		_, _ = fmt.Fprintf(stdout, "osci: %s: %d of %d tests\n", s, len(tests), len(all))
 		args = append(args, "-run", pattern, "./"+e2ePackage)
 	}
-	if err := goCmd(ctx, stdout, args...); err != nil {
+	if err := goCmd(ctx, stdout, nil, args...); err != nil {
 		return fmt.Errorf("go test: %w", err)
 	}
 	return nil
@@ -161,7 +180,7 @@ func runShard(ctx context.Context, goCmd goCommand, s shard, out string, stdout 
 // listPackages lists every package but e2ePackage.
 func listPackages(ctx context.Context, goCmd goCommand) ([]string, error) {
 	var out bytes.Buffer
-	if err := goCmd(ctx, &out, "list", "./..."); err != nil {
+	if err := goCmd(ctx, &out, nil, "list", "./..."); err != nil {
 		return nil, err
 	}
 	return otherPackages(out.String())
@@ -171,7 +190,7 @@ func listPackages(ctx context.Context, goCmd goCommand) ([]string, error) {
 // listing is built with -race as the run is, so that both see the same files.
 func listTests(ctx context.Context, goCmd goCommand) ([]string, error) {
 	var out bytes.Buffer
-	if err := goCmd(ctx, &out, "test", "-race", "-list", ".", "./"+e2ePackage); err != nil {
+	if err := goCmd(ctx, &out, nil, "test", "-race", "-list", ".", "./"+e2ePackage); err != nil {
 		// What go printed says why the package does not build.
 		return nil, fmt.Errorf("%w\n%s", err, strings.TrimSpace(out.String()))
 	}

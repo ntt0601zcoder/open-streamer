@@ -41,7 +41,8 @@ const MaxBFrames = 3
 const MaxKeyframeSec = 10
 
 var (
-	x264Presets  = []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"}
+	// x264Presets are libx264's presets, and libx265's: every one of both.
+	x264Presets  = []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"}
 	nvencPresets = []string{"p1", "p2", "p3", "p4", "p5", "p6", "p7"}
 	svtPresets   = []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"}
 )

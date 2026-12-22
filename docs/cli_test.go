@@ -925,7 +925,7 @@ func TestSubcommandsDocumented(t *testing.T) {
 	for b, want := range map[string][]string{
 		"openstreamer":  {"hash-password", "sign-token"},
 		"osdocs":        {"build", "gen", "serve", "versions"},
-		"osci":          {"merge", "test"},
+		"osci":          {"merge", "notices", "test"},
 		"osconform":     nil,
 		"osconsolesync": nil,
 		"osdev":         nil,

@@ -134,7 +134,7 @@ func TestResolveRungEncoder(t *testing.T) {
 		{name: "empty is x264", in: Rung{}, enc: EncoderX264, preset: "veryfast", bframes: 2},
 		{name: "x264 named", in: Rung{Encoder: "x264", Preset: "slow", BFrames: 3}, enc: EncoderX264, preset: "slow", bframes: 3},
 		{name: "x264 no b-frames", in: Rung{BFrames: -1}, enc: EncoderX264, preset: "veryfast", bframes: 0},
-		{name: "x264 unknown preset", in: Rung{Preset: "no-such-preset"}, err: `x264 preset "no-such-preset" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow`},
+		{name: "x264 unknown preset", in: Rung{Preset: "no-such-preset"}, err: `x264 preset "no-such-preset" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow, placebo`},
 		{name: "x264 b-frames 4", in: Rung{BFrames: 4}, err: "b-frames 4 is outside [-1, 3]"},
 		{name: "nvenc default preset", in: Rung{Encoder: "nvenc"}, enc: EncoderNVENC, preset: "p4", bframes: 2},
 		{name: "nvenc p1", in: Rung{Encoder: "nvenc", Preset: "p1"}, enc: EncoderNVENC, preset: "p1", bframes: 2},
