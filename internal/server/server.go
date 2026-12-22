@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,8 +36,6 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmpplay"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
 	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/publish"
 	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
@@ -135,8 +134,10 @@ type Addrs struct{ HTTP, HTTPS, API, APITLS, RTMP, RTMPS, RTSP, RTSPS, SRT strin
 // in force. It implements api.Backend, api.VODBackend, api.Webhooks and
 // api.DVR.
 type Server struct {
-	log      *slog.Logger
-	addrs    Addrs
+	log *slog.Logger
+	// level is the level of every logger of the process: an apply sets it
+	// to server.log.level.
+	level    *slog.LevelVar
 	parseOpt config.Options
 	started  config.Server // the resolved server section the process started with
 	// path is the config file's path as New received it, made absolute
@@ -217,14 +218,18 @@ type Server struct {
 	dvrMu sync.Mutex
 
 	// cfg serialises the writers and guards the fields below.
-	cfg           sync.Mutex
-	applied       []byte // the text in force
-	loadedAt      time.Time
-	loadErrs      []string // scrubbed: the entries the start skipped, and the streams that cannot run
-	skipped       bool     // the text in force holds entries the start skipped: it does not parse strictly
-	lastReloadAt  *time.Time
-	lastReloadErr string
-	restart       []string
+	cfg sync.Mutex
+	// serving is set once Run lets the media HTTP listeners serve, and
+	// closed once its stop took the media listeners: no apply changes them
+	// from then on.
+	serving, closed bool
+	applied         []byte // the text in force
+	loadedAt        time.Time
+	loadErrs        []string // scrubbed: the entries the start skipped, and the streams that cannot run
+	skipped         bool     // the text in force holds entries the start skipped: it does not parse strictly
+	lastReloadAt    *time.Time
+	lastReloadErr   string
+	restart         []string
 	// geoPath is the sessions.geoip_db that geo was read from; "" with no
 	// DB in force.
 	geoPath string
@@ -269,17 +274,30 @@ type Server struct {
 	// counted nor logged.
 	stopping atomic.Bool
 
-	mediaLn, apiLn     net.Listener
-	mediaTLS, apiTLS   *trackListener // the HTTPS listeners; nil when off
-	mediaSrv, apiSrv   *http.Server
-	apiCtx             context.Context //nolint:containedctx // the API requests' base context, ended at shutdown
-	apiCancel          context.CancelFunc
-	rtmp               *rtmpplay.Server // nil when both of its listeners are off
-	rtsp               *rtspplay.Server // nil when both of its listeners are off
-	srt                *srtout.Server   // nil when off
-	stopRTMP, stopRTSP func()
-	stopSRT            func()
-	failed             chan error // a listener that failed after start-up
+	apiLn     net.Listener
+	apiTLS    *trackListener // the API's HTTPS listener; nil when off
+	apiSrv    *http.Server
+	apiCtx    context.Context //nolint:containedctx // the API requests' base context, ended at shutdown
+	apiCancel context.CancelFunc
+	// live is the media listeners in force and the server section they
+	// were started from: replaced whole by an apply, under cfg, and read
+	// without a lock (the package comment has the design). Never nil after
+	// New made the Server.
+	live atomic.Pointer[listeners]
+	// tally keeps the counters of the media listeners that left.
+	tally tally
+	// rtmpPlay plays to the players of both RTMP listeners, whichever are
+	// on: one for the life of the process, so its counters never restart.
+	rtmpPlay *rtmpplay.Server
+	// mediaH is the handler of every media HTTP listener, and header their
+	// ReadHeaderTimeout; both set once in New, before any listener.
+	mediaH http.Handler
+	header time.Duration
+	// afterDisplace, when set, runs in an apply's step 2 once the units in
+	// the way of a unit of the kind were closed, before that unit starts.
+	// Only tests set it; nil in production.
+	afterDisplace func(kind)
+	failed        chan error // a listener that failed after start-up
 }
 
 // New opens and parses the config file (leniently for streams, R-D4), binds
@@ -316,7 +334,14 @@ func New(path string, opt Options) (*Server, error) {
 	if out == nil {
 		out = os.Stderr
 	}
-	log, err := logging.New(out, sec.Log.Level, sec.Log.Format)
+	// One level for every logger made from this one: an apply changes it.
+	level := new(slog.LevelVar)
+	lv, err := logging.ParseLevel(sec.Log.Level)
+	if err != nil {
+		return nil, fmt.Errorf("server: new: %w", err)
+	}
+	level.Set(lv)
+	log, err := logging.NewLeveled(out, level, sec.Log.Format)
 	if err != nil {
 		return nil, fmt.Errorf("server: new: %w", err)
 	}
@@ -335,6 +360,7 @@ func New(path string, opt Options) (*Server, error) {
 	}
 	s := &Server{
 		log:         log,
+		level:       level,
 		parseOpt:    parseOpt,
 		started:     sec,
 		path:        abs,
@@ -346,9 +372,6 @@ func New(path string, opt Options) (*Server, error) {
 		applied:     text,
 		loadedAt:    time.Now(),
 		restart:     []string{},
-		stopRTMP:    func() {},
-		stopRTSP:    func() {},
-		stopSRT:     func() {},
 		failed:      make(chan error, 4),
 		certPoll:    opt.CertPoll,
 		feed:        eventfeed.New(),
@@ -358,6 +381,11 @@ func New(path string, opt Options) (*Server, error) {
 	if s.certPoll <= 0 {
 		s.certPoll = certPoll
 	}
+	if s.header = opt.HeaderTimeout; s.header <= 0 {
+		s.header = headerTimeout
+	}
+	// No listener yet: what reads the snapshot before listen finds none.
+	s.live.Store(&listeners{sec: sec})
 	// The bus, the webhook service and the feed are made here, and none
 	// starts a goroutine: a New that fails below leaves none. The workers
 	// start once nothing can fail any more. The bus hands each event to the
@@ -386,7 +414,7 @@ func New(path string, opt Options) (*Server, error) {
 		Streams:  managerStreams{s},
 		Sessions: s.sessions,
 		Registry: s.pubs,
-		Apps:     appsOf(sec),
+		Apps:     s.apps,
 		OnStart:  func(string) { s.configureDVR() },
 		Now:      opt.publishNow,
 		Logger:   log,
@@ -421,7 +449,15 @@ func New(path string, opt Options) (*Server, error) {
 			log.Warn("server: the transcoder did not list its encoders: no rendition is checked against them", "setting", transcode.BinaryKey)
 		}
 	}
-	reserved, err := s.listen(sec)
+	// One play server for both RTMP listeners, and one handler for every
+	// media HTTP listener, both before the first listener is bound.
+	s.rtmpPlay = rtmpplay.New(s.lookup(stream.OutRTMP), rtmpplay.Options{Sessions: s.sessions})
+	s.mediaH = s.mediaHandler()
+	if err := s.listen(sec); err != nil {
+		s.closeListeners()
+		return nil, err
+	}
+	lis, err := forManager(s.Addrs(), sec)
 	if err != nil {
 		s.closeListeners()
 		return nil, err
@@ -431,7 +467,7 @@ func New(path string, opt Options) (*Server, error) {
 		Transcoder:    transcoder,
 		Encoders:      encoders,
 		AssetsDir:     sec.AssetsDir,
-		Reserved:      reserved,
+		Reserved:      lis.Reserved,
 		Logger:        log,
 		Open:          opt.Open,
 		TranscoderEnv: opt.TranscoderEnv,
@@ -442,14 +478,12 @@ func New(path string, opt Options) (*Server, error) {
 		Publish:       s.pubs,
 		OnRuntimeEnd:  s.runtimeEnded,
 	}
-	// The play app is both RTMP listeners': with only the RTMPS one on, an
-	// rtmps listen input must still stay out of it.
-	if s.addrs.RTMP != "" || s.addrs.RTMPS != "" {
-		env.RTMPApp = sec.RTMP.App
-	}
-	env.RTMPPlay, env.RTMPSPlay = s.addrs.RTMP, s.addrs.RTMPS
-	env.RTSPPlay, env.RTSPSPlay = s.addrs.RTSP, s.addrs.RTSPS
-	env.SRTPlay = s.addrs.SRT
+	// The listeners the streams are judged against, until an apply brings
+	// others (stream.Set.Listeners).
+	env.RTMPApp = lis.RTMPApp
+	env.RTMPPlay, env.RTMPSPlay = lis.RTMPPlay, lis.RTMPSPlay
+	env.RTSPPlay, env.RTSPSPlay = lis.RTSPPlay, lis.RTSPSPlay
+	env.SRTPlay = lis.SRTPlay
 	m := stream.NewManager(env)
 	s.vod = vod.NewLibrary(m.VOD)
 
@@ -466,8 +500,8 @@ func New(path string, opt Options) (*Server, error) {
 		Version:  opt.Version,
 		Logger:   log,
 		Feed:     feedAdapter{s.feed},
-		// A changed block takes effect at a restart, as every server key
-		// does (R-CN5): it is restart_required.
+		// A changed block takes effect at a restart, as every server.api
+		// key does (R-CN5): it is restart_required.
 		CORS: corsOptions(sec.API.CORS),
 	})
 	if err != nil {
@@ -485,36 +519,21 @@ func New(path string, opt Options) (*Server, error) {
 	reg.Register(s.bus.Collect)
 	reg.Register(s.hooks.Collect)
 	reg.Register(s.feed.Collect)
-	header := opt.HeaderTimeout
-	if header <= 0 {
-		header = headerTimeout
-	}
 	s.apiSrv = &http.Server{
 		Handler:           s.apiHandler(a),
-		ReadHeaderTimeout: header,
+		ReadHeaderTimeout: s.header,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 		BaseContext:       func(net.Listener) context.Context { return s.apiCtx },
-		ErrorLog:          s.httpErrorLog("api", &s.apiFailures),
+		ErrorLog:          s.httpErrorLog("api", &s.apiFailures, s.stopping.Load),
 	}
-	// No ReadTimeout or WriteTimeout: either would cut the long-lived
-	// HTTP-TS responses, and each handler sets its own write deadline.
-	s.mediaSrv = &http.Server{
-		Handler:           s.mediaHandler(),
-		ReadHeaderTimeout: header,
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    64 << 10,
-		ErrorLog:          s.httpErrorLog("https", &s.httpsFailures),
-	}
-	// Each server serves both of its listeners. The TLS ones speak HTTP/1.1
+	// The server serves both of its listeners. The TLS one speaks HTTP/1.1
 	// only (R-S4): the empty map is how net/http is told to offer no h2.
 	if s.store != nil {
-		for _, srv := range []*http.Server{s.apiSrv, s.mediaSrv} {
-			srv.TLSConfig = s.store.ServerConfig()
-			srv.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){}
-		}
+		s.apiSrv.TLSConfig = s.store.ServerConfig()
+		s.apiSrv.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){}
 	}
 
 	// Nothing fails from here on: Load starts the streams, which only Run
@@ -549,7 +568,7 @@ func New(path string, opt Options) (*Server, error) {
 		log.Error("server: config: " + e)
 	}
 	s.warnMounts(vod.Mounts{}, parsed.Mounts)
-	warnAPI(log, s.addrs.API)
+	warnAPI(log, s.Addrs().API)
 	s.manager.Store(m)
 	// The recordings take the limits and the audio language of every
 	// resolved stream in force, inheriting ones included (R-TP17), once
@@ -642,146 +661,56 @@ func (s *Server) secureSRT(name string) (*hub.Hub, string, bool) {
 	return m.SRT(name)
 }
 
-// listen binds every listener of sec, fills s.addrs and returns the claims
-// of what was bound. On an error the caller closes what was bound so far.
-func (s *Server) listen(sec config.Server) ([]stream.Claim, error) {
+// listen binds the API listeners and starts every media listener of sec,
+// the resolved section, accepting nothing yet; the snapshot it stores is
+// the first in force. On an error it closes the media listeners it
+// started; the caller closes the rest (closeListeners).
+func (s *Server) listen(sec config.Server) error {
 	var (
-		lc       net.ListenConfig
-		ctx      = context.Background()
-		reserved []stream.Claim
-		err      error
+		lc  net.ListenConfig
+		ctx = context.Background()
+		err error
 	)
-	reserve := func(addr string, c stream.Claim) error {
-		host, port, err := hostPort(addr)
-		if err != nil {
-			return fmt.Errorf("server: listen: %w", err)
-		}
-		c.Host, c.Port, c.Owner = host, port, "server"
-		reserved = append(reserved, c)
-		return nil
-	}
-
-	if s.mediaLn, err = lc.Listen(ctx, "tcp", sec.HTTP.Listen); err != nil {
-		return nil, fmt.Errorf("server: http.listen %s: %w", sec.HTTP.Listen, err)
-	}
-	s.addrs.HTTP = s.mediaLn.Addr().String()
-	if err := reserve(s.addrs.HTTP, stream.Claim{}); err != nil {
-		return nil, err
-	}
-	if sec.HTTP.TLSListen != "" {
-		ln, err := lc.Listen(ctx, "tcp", sec.HTTP.TLSListen)
-		if err != nil {
-			return nil, fmt.Errorf("server: http.tls_listen %s: %w", sec.HTTP.TLSListen, err)
-		}
-		s.mediaTLS = newTrackListener(ln)
-		s.addrs.HTTPS = ln.Addr().String()
-		if err := reserve(s.addrs.HTTPS, stream.Claim{}); err != nil {
-			return nil, err
-		}
-	}
-
+	cur := &listeners{sec: sec}
 	if s.apiLn, err = lc.Listen(ctx, "tcp", sec.API.Listen); err != nil {
-		return nil, fmt.Errorf("server: api.listen %s: %w", sec.API.Listen, err)
+		return fmt.Errorf("server: api.listen %s: %w", sec.API.Listen, err)
 	}
-	s.addrs.API = s.apiLn.Addr().String()
-	if err := reserve(s.addrs.API, stream.Claim{}); err != nil {
-		return nil, err
-	}
+	cur.api = s.apiLn.Addr().String()
 	if sec.API.TLSListen != "" {
 		ln, err := lc.Listen(ctx, "tcp", sec.API.TLSListen)
 		if err != nil {
-			return nil, fmt.Errorf("server: api.tls_listen %s: %w", sec.API.TLSListen, err)
+			return fmt.Errorf("server: api.tls_listen %s: %w", sec.API.TLSListen, err)
 		}
 		s.apiTLS = newTrackListener(ln)
-		s.addrs.APITLS = ln.Addr().String()
-		if err := reserve(s.addrs.APITLS, stream.Claim{}); err != nil {
-			return nil, err
+		cur.apiTLS = ln.Addr().String()
+	}
+	for k := range numKinds {
+		cfg, on := cfgOf(k, sec)
+		if !on {
+			continue
 		}
-	}
-
-	// One play server for both RTMP listeners, made when either is on.
-	if sec.RTMP.Listen != "" || sec.RTMP.TLSListen != "" {
-		s.rtmp = rtmpplay.New(s.lookup(stream.OutRTMP), rtmpplay.Options{Sessions: s.sessions})
-	}
-	if sec.RTMP.Listen != "" {
-		addr, stop, err := s.registerRTMP(sec.RTMP.Listen, sec.RTMP.App, nil)
+		u, err := s.startUnit(k, cfg, nil, nil)
 		if err != nil {
-			s.rtmp = nil
-			return nil, fmt.Errorf("server: rtmp.listen %s: %w", sec.RTMP.Listen, err)
-		}
-		s.addrs.RTMP, s.stopRTMP = addr, stop
-		// An RTMP claim without a path: the listen inputs on this address
-		// share the listener.
-		if err := reserve(addr, stream.Claim{RTMP: true}); err != nil {
-			return nil, err
-		}
-	}
-	if sec.RTMP.TLSListen != "" {
-		// The hook runs inside the listener's wait group: it only logs.
-		addr, stop, err := s.registerRTMP(sec.RTMP.TLSListen, sec.RTMP.App, &rtmpsrv.TLSOptions{
-			Config:  s.store.ServerConfig(),
-			OnError: func(remote net.Addr, err error) { s.tlsFailed("rtmps", remote.String(), err.Error()) },
-		})
-		if err != nil {
-			if s.addrs.RTMP == "" {
-				s.rtmp = nil
-			}
-			return nil, fmt.Errorf("server: rtmp.tls_listen %s: %w", sec.RTMP.TLSListen, err)
-		}
-		plain := s.stopRTMP
-		s.addrs.RTMPS, s.stopRTMP = addr, func() { plain(); stop() }
-		// The rtmps listen inputs on this address share the listener.
-		if err := reserve(addr, stream.Claim{RTMP: true, TLS: true}); err != nil {
-			return nil, err
-		}
-	}
-
-	// One play server for both RTSP listeners, made when either is on.
-	if sec.RTSP.Listen != "" || sec.RTSP.TLSListen != "" {
-		var ln, tlsLn net.Listener
-		if sec.RTSP.Listen != "" {
-			if ln, err = lc.Listen(ctx, "tcp", sec.RTSP.Listen); err != nil {
-				return nil, fmt.Errorf("server: rtsp.listen %s: %w", sec.RTSP.Listen, err)
-			}
-		}
-		if sec.RTSP.TLSListen != "" {
-			if tlsLn, err = lc.Listen(ctx, "tcp", sec.RTSP.TLSListen); err != nil {
-				if ln != nil {
-					_ = ln.Close()
+			for _, u := range cur.units {
+				if u != nil {
+					u.stop()
 				}
-				return nil, fmt.Errorf("server: rtsp.tls_listen %s: %w", sec.RTSP.TLSListen, err)
 			}
-		}
-		if err := s.startRTSPBoth(ln, tlsLn, sec); err != nil {
-			if ln == nil {
-				return nil, fmt.Errorf("server: rtsp.tls_listen %s: %w", sec.RTSP.TLSListen, err)
+			var le *listenError
+			if errors.As(err, &le) && le.addr != "" {
+				// As the start has always said it: the key without its
+				// section, then the address.
+				return fmt.Errorf("server: %s %s: %w", strings.TrimPrefix(le.key, "server."), le.addr, le.err)
 			}
-			return nil, fmt.Errorf("server: rtsp.listen %s: %w", sec.RTSP.Listen, err)
+			return fmt.Errorf("server: listen: %w", err)
 		}
-		if ln != nil {
-			s.addrs.RTSP = ln.Addr().String()
-			if err := reserve(s.addrs.RTSP, stream.Claim{}); err != nil {
-				return nil, err
-			}
-		}
-		if tlsLn != nil {
-			s.addrs.RTSPS = tlsLn.Addr().String()
-			if err := reserve(s.addrs.RTSPS, stream.Claim{}); err != nil {
-				return nil, err
-			}
-		}
+		cur.units[k] = u
 	}
-
-	if sec.SRT.Listen != "" {
-		if err := s.startSRT(sec); err != nil {
-			return nil, fmt.Errorf("server: srt.listen %s: %w", sec.SRT.Listen, err)
-		}
-		s.addrs.SRT = s.srt.Addr().String()
-		if err := reserve(s.addrs.SRT, stream.Claim{UDP: true}); err != nil {
-			return nil, err
-		}
-	}
-	return reserved, nil
+	s.live.Store(cur)
+	// The RTSP and the SRT listeners serve from here on, as they always
+	// did; the HTTP ones once Run serves.
+	s.releaseUnits(cur)
+	return nil
 }
 
 // hostPort splits a bound address into the host as a claim has it (a
@@ -822,34 +751,6 @@ func resolveRTMP(addr string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(bound)), nil
 }
 
-// registerRTMP registers the play server and, after it, the auto-publish
-// resolver (R-TP11) on one RTMP listener of the process's registry, both at
-// the concrete address registerPlay bound. The returned stop unregisters
-// both: the registry is process-wide (rtmpsrv.Default), so a resolver left
-// behind would keep the listener open, and route its publishers to this
-// server's slots, after the server stopped. On an error nothing stays
-// registered.
-//
-// The resolver is registered once per listener, here, and never again:
-// no apply re-registers it. Its unregister waits for every Resolve in
-// flight, and a Resolve may wait for Manager.edit in StartRuntime, so the
-// stop must never run under that lock nor under s.cfg (an apply holds
-// edit within it): it runs only from Run's stop, after the API is shut
-// down, and from closeListeners in a New that failed, neither of which
-// holds either lock.
-func (s *Server) registerRTMP(listen, app string, tlsOpt *rtmpsrv.TLSOptions) (addr string, stop func(), err error) {
-	addr, play, err := registerPlay(listen, app, s.rtmp, tlsOpt)
-	if err != nil {
-		return "", nil, err
-	}
-	unresolve, err := rtmpsrv.Default.RegisterResolver(addr, s.auto.RTMP())
-	if err != nil {
-		play()
-		return "", nil, err
-	}
-	return addr, func() { unresolve(); play() }, nil
-}
-
 // registerPlay registers the play handler on the process's RTMP registry,
 // which the listen inputs share, and returns the concrete address: on an
 // RTMPS listener when tlsOpt is set, on a plain one otherwise. When the
@@ -876,115 +777,6 @@ func registerPlay(listen, app string, h rtmpsrv.PlayHandler, tlsOpt *rtmpsrv.TLS
 		}
 	}
 	return "", nil, err
-}
-
-// startRTSP serves RTSP players on the plain listener ln alone.
-func (s *Server) startRTSP(ln net.Listener, sec config.Server) error {
-	return s.startRTSPBoth(ln, nil, sec)
-}
-
-// startRTSPBoth serves RTSP players on ln and RTSPS players on tlsLn with
-// one play server; either may be nil, and it owns both from here on. With
-// server.rtsp.srtp every RTSPS session carries SRTP; the plain listener's
-// never do. server.rtsp.udp binds one UDP pair for the plain listener's
-// sessions and, with srtp, for the RTSPS ones; without srtp RTSPS sessions
-// are interleaved whatever it says. It returns once the pair, if any, is
-// bound.
-func (s *Server) startRTSPBoth(ln, tlsLn net.Listener, sec config.Server) error {
-	// The auto-publish service decides every ANNOUNCE and records every
-	// admitted publisher (R-TP13).
-	opt := rtspplay.Options{App: sec.RTSP.App, Sessions: s.sessions, Announce: s.auto.Announce, Record: s.auto.Recorder(), Logger: s.log}
-	if tlsLn != nil {
-		// The hook runs in the connection's goroutine: it only logs.
-		opt.Server.TLSError = func(remote net.Addr, err error) { s.tlsFailed("rtsps", remote.String(), err.Error()) }
-		opt.Server.SRTP = sec.RTSP.SRTP
-	}
-	opt.Server.UDPHost = rtspUDPHost(sec, ln != nil, tlsLn != nil)
-	srv := rtspplay.New(s.lookup(stream.OutRTSP), opt)
-	// The loops in the order they start: the first binds the UDP pair.
-	type loop struct {
-		name  string
-		ln    net.Listener
-		serve func() error
-	}
-	var loops []loop
-	if ln != nil {
-		loops = append(loops, loop{"rtsp", ln, func() error { return srv.Serve(ln) }})
-	}
-	if tlsLn != nil {
-		cfg := s.store.ServerConfig()
-		loops = append(loops, loop{"rtsps", tlsLn, func() error { return srv.ServeTLS(tlsLn, cfg) }})
-	}
-	var wg sync.WaitGroup
-	for i, l := range loops {
-		served := make(chan error, 1)
-		go func() { served <- l.serve() }()
-		if i == 0 && opt.Server.UDPHost != "" {
-			// Serve binds the pair before it accepts; wait for it so that a
-			// bind failure is a start-up error.
-			if ended, err := waitUDP(srv.UDPPorts, served, rtspUDPWait); err != nil {
-				// Serve has returned, or returns for this Close. A Serve that
-				// failed to bind the pair has not taken its listener: every
-				// listener is closed here.
-				_ = srv.Close()
-				for _, l := range loops {
-					_ = l.ln.Close()
-				}
-				if !ended {
-					<-served
-				}
-				return err
-			}
-		}
-		wg.Go(func() {
-			if err := serveErr(<-served); err != nil {
-				s.fail(fmt.Errorf("server: %s: %w", l.name, err))
-			}
-		})
-	}
-	if opt.Server.SRTP {
-		s.log.Info("server: rtsp: srtp is on: RTSPS sessions carry SRTP with SDES keys; a player that speaks only MIKEY cannot play them")
-	}
-	s.rtsp = srv
-	s.stopRTSP = func() {
-		_ = srv.Close()
-		wg.Wait()
-		// A Serve that had not taken its listener when Close ran returns
-		// without closing it: Close closes only the listeners Serve has
-		// registered. That is a start-up that fails right after this
-		// function returns (a later listener's bind).
-		if ln != nil {
-			_ = ln.Close()
-		}
-		if tlsLn != nil {
-			_ = tlsLn.Close()
-		}
-	}
-	return nil
-}
-
-// rtspUDPHost is where the RTSP server binds its UDP pair, or "" for no
-// pair (R-P6): with server.rtsp.udp, on the plain listener's host when it
-// is on, else on the TLS listener's when srtp is on; an empty host is
-// 0.0.0.0, every interface. Config validation makes the two hosts equal
-// when udp, srtp and both listeners are set.
-func rtspUDPHost(sec config.Server, plain, secure bool) string {
-	var listen string
-	switch {
-	case !sec.RTSP.UDP:
-		return ""
-	case plain:
-		listen = sec.RTSP.Listen
-	case secure && sec.RTSP.SRTP:
-		listen = sec.RTSP.TLSListen
-	default:
-		return ""
-	}
-	host, _, _ := net.SplitHostPort(listen)
-	if host == "" {
-		host = "0.0.0.0" // every interface
-	}
-	return host
 }
 
 // waitUDP waits until ports reports the RTSP server's UDP pair bound. It
@@ -1023,34 +815,6 @@ func serveErr(err error) error {
 	return err
 }
 
-// startSRT serves SRT receivers on sec's address. It returns once the
-// listener is bound.
-func (s *Server) startSRT(sec config.Server) error {
-	srv := srtout.New(nil, srtout.Options{
-		App:      sec.SRT.App,
-		Latency:  time.Duration(sec.SRT.LatencyMS) * time.Millisecond,
-		Secure:   s.secureSRT,
-		Sessions: s.sessions,
-		Logger:   s.log,
-		Publish:  s.auto.SRT(), // m=publish and publish: stream IDs (R-TP12)
-	})
-	if err := srv.Listen(sec.SRT.Listen); err != nil {
-		return err
-	}
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		if err := srv.Serve(); err != nil && !errors.Is(err, srtout.ErrServerClosed) {
-			s.fail(fmt.Errorf("server: srt: %w", err))
-		}
-	})
-	s.srt = srv
-	s.stopSRT = func() {
-		_ = srv.Close()
-		wg.Wait()
-	}
-	return nil
-}
-
 // fail reports a listener that failed after start-up; Run ends with the
 // first one.
 func (s *Server) fail(err error) {
@@ -1064,9 +828,7 @@ func (s *Server) fail(err error) {
 // loaded.
 func (s *Server) closeListeners() {
 	s.apiCancel()
-	s.stopRTMP()
-	s.stopRTSP()
-	s.stopSRT()
+	s.stopUnits()
 	// A publisher a protocol server handed over before it stopped.
 	s.pubs.Close()
 	if s.apiLn != nil {
@@ -1075,16 +837,44 @@ func (s *Server) closeListeners() {
 	if s.apiTLS != nil {
 		_ = s.apiTLS.Close()
 	}
-	if s.mediaLn != nil {
-		_ = s.mediaLn.Close()
-	}
-	if s.mediaTLS != nil {
-		_ = s.mediaTLS.Close()
+}
+
+// stopUnits takes the media listeners from every later apply (closed) and
+// stops the ones in force: the RTMP registrations, the RTSP server and the
+// SRT server, each of which waits for its sessions, the media HTTP servers
+// last. It runs outside cfg and outside the manager's edit lock: an RTMP
+// unit's stop waits for the Resolves in flight.
+func (s *Server) stopUnits() {
+	s.cfg.Lock()
+	s.closed = true
+	cur := s.live.Load()
+	s.cfg.Unlock()
+	for _, k := range []kind{kindRTMP, kindRTMPS, kindRTSP, kindSRT, kindHTTP, kindHTTPS} {
+		if u := cur.units[k]; u != nil {
+			u.stop()
+		}
 	}
 }
 
-// Addrs returns the listeners' addresses as bound.
-func (s *Server) Addrs() Addrs { return s.addrs }
+// Addrs returns the listeners' addresses as bound: those of the media
+// listeners in force, which an apply may replace.
+func (s *Server) Addrs() Addrs { return s.live.Load().addrs() }
+
+// apps returns the app of a publish protocol in the server section in
+// force: the app routes of R-TP8, which follow an apply.
+func (s *Server) apps(protocol sessions.Output) string {
+	sec := s.live.Load().sec
+	switch protocol {
+	case sessions.RTMP:
+		return sec.RTMP.App
+	case sessions.SRT:
+		return sec.SRT.App
+	case sessions.RTSP:
+		return sec.RTSP.App
+	case sessions.HLS, sessions.DASH, sessions.HTTPTS:
+	}
+	return ""
+}
 
 // Manager returns the manager of the streams.
 func (s *Server) Manager() *stream.Manager { return s.manager.Load() }
@@ -1157,8 +947,12 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	serve("api", s.apiSrv, s.apiLn)
 	serveTLS("api-tls", s.apiSrv, s.apiTLS)
-	serve("http", s.mediaSrv, s.mediaLn)
-	serveTLS("https", s.mediaSrv, s.mediaTLS)
+	// The media HTTP listeners in force serve from here on, and so does
+	// each one an apply starts.
+	s.cfg.Lock()
+	s.serving = true
+	s.releaseUnits(s.live.Load())
+	s.cfg.Unlock()
 
 	var err error
 	select {
@@ -1176,8 +970,8 @@ func (s *Server) Run(ctx context.Context) error {
 	// session still open with the reason shutdown, waited for at most
 	// sessionsStopWait (R-SE18, step 2a); then the bus hands what it holds
 	// to the webhook service, whose targets get its ShutdownWait to send
-	// it; then the output servers, which wait for their sessions; the
-	// media server last. Each stop covers both of its server's listeners.
+	// it; then the media listeners in force (stopUnits): the output
+	// servers, which wait for their sessions, the media HTTP servers last.
 	// A TLS handshake that fails from here on is the stop's doing.
 	s.announceStop()
 	stopWatch()
@@ -1219,10 +1013,7 @@ func (s *Server) Run(ctx context.Context) error {
 	bwg.Wait()
 	stopHooks()
 	wwg.Wait()
-	s.stopRTMP()
-	s.stopRTSP()
-	s.stopSRT()
-	shutdown(ctx, s.mediaSrv, s.mediaTLS)
+	s.stopUnits()
 	hwg.Wait()
 	return err
 }

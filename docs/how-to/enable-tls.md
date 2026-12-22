@@ -138,7 +138,7 @@ The server looks at the two files every 30 seconds, and takes a new pair without
 - New handshakes get the new certificate. Sessions in progress are not touched.
 - A pair that does not load keeps the certificate in force. The server logs `server: tls: reload failed` once, and tries again at every look.
 - The two paths may be symbolic links. The server follows them, and a link that points to a new file counts as a change.
-- A change of `cert_file`, of `key_file` or of a `tls_listen` needs a restart, like every key of `server`.
+- A change of `cert_file` or of `key_file` needs a restart, and so does `server.api.tls_listen`. The `tls_listen` of `server.http`, `server.rtmp` and `server.rtsp` is applied by a reload, in a server that started with a certificate.
 
 ## Check it worked
 

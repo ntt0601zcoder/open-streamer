@@ -10,13 +10,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 )
 
-// Endpoints returns the bound ports of the media listeners that are on,
-// from Addrs, and the apps of the server section in force, which is the
-// one the process started with: a server key never applies live (R-CN10).
-// An app is left out when none of its listeners is on. No address and no
-// path is in it.
+// Endpoints returns the bound ports of the media listeners in force and
+// the apps of the server section they were started from: both follow an
+// apply that changes a listener (R-CN10). An app is left out when none of
+// its listeners is on. No address and no path is in it.
 func (s *Server) Endpoints() api.Endpoints {
-	a := s.Addrs()
+	cur := s.live.Load()
+	a := cur.addrs()
 	e := api.Endpoints{
 		HTTP:  portOf(a.HTTP),
 		HTTPS: portOf(a.HTTPS),
@@ -27,13 +27,13 @@ func (s *Server) Endpoints() api.Endpoints {
 		SRT:   portOf(a.SRT),
 	}
 	if e.RTMP != 0 || e.RTMPS != 0 {
-		e.RTMPApp = s.started.RTMP.App
+		e.RTMPApp = cur.sec.RTMP.App
 	}
 	if e.RTSP != 0 || e.RTSPS != 0 {
-		e.RTSPApp = s.started.RTSP.App
+		e.RTSPApp = cur.sec.RTSP.App
 	}
 	if e.SRT != 0 {
-		e.SRTApp = s.started.SRT.App
+		e.SRTApp = cur.sec.SRT.App
 	}
 	return e
 }

@@ -309,9 +309,9 @@ func TestTLSOff(t *testing.T) {
 		assert.NotEqual(t, "0", port(t, addr))
 	}
 	assert.Nil(t, s.store)
-	assert.Nil(t, s.mediaTLS)
+	assert.Nil(t, s.httpsTrack())
 	assert.Nil(t, s.apiTLS)
-	assert.Zero(t, s.rtsp.Stats().Server.TLSHandshakeFailures)
+	assert.Zero(t, s.rtspSrv().Stats().Server.TLSHandshakeFailures)
 	assert.NotContains(t, s.logs.String(), "tls")
 }
 
@@ -436,7 +436,7 @@ func TestHTTPSWrongProtocol(t *testing.T) {
 	for i := range silent {
 		silent[i] = dialTCP(t, a.HTTPS)
 	}
-	require.Eventually(t, func() bool { return s.mediaTLS.open() >= len(silent) }, waitFor, time.Millisecond)
+	require.Eventually(t, func() bool { return s.httpsTrack().open() >= len(silent) }, waitFor, time.Millisecond)
 	connected := time.Now()
 	hc := httpsClient(t, ca)
 	assert.Equal(t, http.StatusNotFound, getStatus(t, hc, "https://"+a.HTTPS+"/live/x/hls/index.m3u8", false).StatusCode)
@@ -454,7 +454,7 @@ func TestHTTPSWrongProtocol(t *testing.T) {
 	assert.Zero(t, open.Load(), "silent clients still open after the header timeout plus 2 s")
 	assert.GreaterOrEqual(t, time.Since(connected), header-100*time.Millisecond, "they were given the header timeout")
 	hc.CloseIdleConnections()
-	require.Eventually(t, func() bool { return s.mediaTLS.open() == 0 }, waitFor, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return s.httpsTrack().open() == 0 }, waitFor, 5*time.Millisecond)
 }
 
 // errorLogServer is an httptest TLS server (its built-in certificate: trust
@@ -486,7 +486,7 @@ func newErrorLogServer(t *testing.T, level, listen string) *errorLogServer {
 		require.NoError(t, e.srv.Listener.Close())
 		e.srv.Listener = ln
 	}
-	e.srv.Config.ErrorLog = e.s.httpErrorLog("https", &e.n)
+	e.srv.Config.ErrorLog = e.s.httpErrorLog("https", &e.n, func() bool { return false })
 	e.srv.StartTLS()
 	t.Cleanup(e.srv.Close)
 	return e
@@ -585,7 +585,7 @@ func TestTLSHandshakeFailedReported(t *testing.T) {
 			"https": s.httpsFailures.Load(),
 			"api":   s.apiFailures.Load(),
 			"rtmps": rtmpsrv.Default.Stats(s.Addrs().RTMPS).TLSHandshakeFailures,
-			"rtsps": s.rtsp.Stats().Server.TLSHandshakeFailures,
+			"rtsps": s.rtspSrv().Stats().Server.TLSHandshakeFailures,
 		}
 	}
 	s, ca := debug(t)
@@ -656,9 +656,9 @@ func stalledReader(t *testing.T, s *testServer, ca *tlstest.CA, name string) {
 	require.NoError(t, raw.(*net.TCPConn).SetReadBuffer(4096)) //nolint:forcetypeassert // a TCP connection
 	var server *net.TCPConn
 	require.Eventually(t, func() bool {
-		s.mediaTLS.mu.Lock()
-		defer s.mediaTLS.mu.Unlock()
-		for c := range s.mediaTLS.conns {
+		s.httpsTrack().mu.Lock()
+		defer s.httpsTrack().mu.Unlock()
+		for c := range s.httpsTrack().conns {
 			if c.RemoteAddr().String() == raw.LocalAddr().String() {
 				server = c.Conn.(*net.TCPConn) //nolint:forcetypeassert // a TCP connection
 				return true
@@ -721,7 +721,7 @@ func TestHTTPTSOverTLS(t *testing.T) {
 	began = time.Now()
 	s.stop()
 	assert.Less(t, time.Since(began), shutdownWait+time.Second, "the stop waited for a stalled reader")
-	assert.Zero(t, s.mediaTLS.open(), "every raw connection is closed")
+	assert.Zero(t, s.httpsTrack().open(), "every raw connection is closed")
 	require.NoError(t, listenTCP(t, a.HTTPS).Close())
 }
 
@@ -809,7 +809,7 @@ func TestShutdownClosesRawConns(t *testing.T) {
 					isIdle <- struct{}{}
 				}
 			},
-			ErrorLog: (&Server{log: slog.New(slog.DiscardHandler)}).httpErrorLog("https", new(atomic.Uint64)),
+			ErrorLog: (&Server{log: slog.New(slog.DiscardHandler)}).httpErrorLog("https", new(atomic.Uint64), func() bool { return false }),
 			Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				entered <- struct{}{}
 				if !idle {
@@ -889,18 +889,21 @@ func TestTLSRestartRequired(t *testing.T) {
 	s.handEdit(edited)
 	res, err := s.Reload(bg)
 	require.NoError(t, err)
-	want := []string{"server.http.tls_listen", "server.rtmp.tls_listen", "server.tls.cert_file"}
+	// The certificate's files are read at the start only; the TLS
+	// listeners move at once, the process having a certificate.
+	want := []string{"server.tls.cert_file"}
 	assert.Equal(t, want, res.RestartRequired)
 	assert.Equal(t, want, s.status().RestartRequired)
-	// No listener changed.
-	assert.Equal(t, addrs, s.Addrs())
-	for name, addr := range map[string]string{"https": addrs.HTTPS, "rtmps": addrs.RTMPS} {
+	moved2 := addrs
+	moved2.HTTPS, moved2.RTMPS = free[0], free[1]
+	assert.Equal(t, moved2, s.Addrs())
+	for name, addr := range map[string]string{"https": free[0], "rtmps": free[1]} {
 		conn, err := dialTLS(addr, ca.Client())
 		require.NoError(t, err, name)
 		require.NoError(t, conn.Close())
 	}
-	for _, addr := range free {
-		require.NoError(t, listenTCP(t, addr).Close(), "%s was bound", addr)
+	for _, addr := range []string{addrs.HTTPS, addrs.RTMPS} {
+		assert.True(t, refused(addr), "%s is still bound", addr)
 	}
 
 	s.handEdit(text)
@@ -1005,7 +1008,8 @@ func TestTLSOutputs(t *testing.T) {
 		s := tlsStartPath(t, writeConfig(t, withFixtures(t, tlsText(server, fileStream(t, "cam", "{rtmp: true}")))), ca, real)
 		assert.Empty(t, s.Addrs().RTMP)
 		assert.Empty(t, s.Addrs().RTMPS)
-		assert.Nil(t, s.rtmp)
+		assert.Nil(t, s.live.Load().units[kindRTMP])
+		assert.Nil(t, s.live.Load().units[kindRTMPS])
 		errs := s.ConfigStatus().LoadErrors
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0], off)

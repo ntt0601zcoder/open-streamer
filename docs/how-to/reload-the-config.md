@@ -58,7 +58,7 @@ It is one line of JSON, laid out here over several:
     {"name": "cam1", "applied": "live"},
     {"name": "cam2", "applied": "created"}
   ],
-  "restart_required": ["server.log.level"],
+  "restart_required": ["server.log.format"],
   "etag": "\"…\""
 }
 ```
@@ -66,6 +66,35 @@ It is one line of JSON, laid out here over several:
 [Configuration](../concepts/configuration.md#how-an-edit-reaches-a-stream) explains each value of `applied`.
 
 Both ways also read the TLS certificate files again, when the config names a pair.
+
+### Change a listener
+
+The media listeners follow the config like a stream does: edit `server.http`, `server.rtmp`, `server.rtsp` or `server.srt`, then reload, or send the edit through the API.
+This example moves the RTMP listener from port 1935 to port 1936:
+
+```yaml fragment
+server:
+  rtmp:
+    listen: ":1936"
+```
+
+After the reload the server listens on 1936, and port 1935 is closed. The reload changes one listener at a time:
+
+| The edit | What the server does |
+|---|---|
+| Adds a listener | Opens it. A stream may turn on that output from the same edit on. |
+| Removes a listener | Closes it. Its players and publishers end, and `session.ended` carries the reason `listener_closed`. |
+| Changes a listener | Replaces that one. The other listeners, every stream and every recording go on. |
+
+Four rules keep an edit from leaving the server half changed:
+
+- An address that cannot be bound refuses the whole edit with `422 invalid_config`. The error names the key, as in `server.rtmp.listen: ":1936" cannot be bound: bind: address already in use`. Nothing of the edit is applied, and the listener in force stays.
+- A listener cannot close under a stream that has its output on, or that listens on it for a publisher. Turn the output off in the same edit, or the edit is refused.
+- An option that keeps the port, such as `server.srt.latency_ms`, closes the listener and opens it again on that port. When the new one cannot open, the server opens the old one again and refuses the edit.
+- `server.api` never changes while the server runs, so an edit cannot cost you the API. A TLS listener needs the certificate the server started with. Both are listed in `restart_required`.
+
+A publisher follows the listener: a stream that reads `publish://` keeps running while its publisher connects again on the new address.
+The [config file reference](../reference/config.md#server) marks each key of `server` with `live` or `restart`.
 
 ## Check it worked
 
@@ -82,7 +111,7 @@ curl -u <user>:<password> http://127.0.0.1:8081/api/v1/config/status
   "stale": false,
   "load_errors": [],
   "last_reload_at": "2026-12-08T10:00:22.418391544Z",
-  "restart_required": ["server.log.level"]
+  "restart_required": ["server.log.format"]
 }
 ```
 
