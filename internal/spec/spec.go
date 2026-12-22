@@ -21,6 +21,7 @@ const (
 	MaxInputs     = 8
 	MaxRenditions = 8
 	MaxPushes     = 8
+	MaxPushName   = 64 // characters
 	MaxURLBytes   = 2048
 	MaxSpecBytes  = 1 << 20
 	MaxStreams    = 1000 // streams in one config
@@ -218,9 +219,12 @@ type Outputs struct {
 	Push          []Push `json:"push,omitempty" yaml:"push,omitempty"`
 }
 
-// Push is one target the stream is pushed to.
+// Push is one target the stream is pushed to. A disabled one is kept in the
+// document, its key included, and is not connected to.
 type Push struct {
-	URL string `json:"url" yaml:"url"`
+	URL      string `json:"url" yaml:"url"`
+	Name     string `json:"name,omitempty" yaml:"name,omitempty"` // for people: at most MaxPushName characters
+	Disabled bool   `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 }
 
 // nameRE is the shape of a stream name and a rendition label (R-D3).

@@ -806,6 +806,8 @@ func configSetKeys(text []byte, keys []string) (set []string, problems []string)
 // config file is set in the example, where TestConfigSecretsMarked sees
 // whether config.Mask hides it.
 var configExampleOmits = map[string]string{
+	"streams.outputs.push.disabled":     "the example has no push target, for the reason of its url; a switch is no secret",
+	"streams.outputs.push.name":         "the example has no push target, for the reason of its url; the name is for people, shown in the status, and no secret",
 	"streams.outputs.push.url":          "a push target is an RTMP URL, and config.Mask masks the key of every RTMP URL, which TestConfigSecretsMarked refuses in the example; the key is no write-only secret",
 	"streams.transcode.watermark.image": "a watermark sets a text or an image, never both, and the example's watermark is a text; an asset's name is no secret",
 }
