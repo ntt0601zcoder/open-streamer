@@ -2195,10 +2195,18 @@ func refreshThroughProxy(t *testing.T, refresh int, setup func(*proxy)) (*proxy,
 // confirmation, it stops that key from being announced at all, and from the
 // refresh on the receiver decrypts every packet with the wrong key. The
 // proxy sends such copies in every key period.
+//
+// An answer older by one key more names the slot of the next key, even or
+// odd, but not that key: a key used without an answer (TestSRTLostKeyResponses)
+// can leave such answers on the way.
 func TestSRTStaleKeyResponse(t *testing.T) {
 	const refresh = 128
-	p, _ := refreshThroughProxy(t, refresh, func(p *proxy) { p.ReplayKeyResponse(refresh / 4) })
-	assert.Positive(t, p.KeyResponseReplays(), "late key responses reached the server")
+	for name, old := range map[string]bool{"key in use": false, "key before it": true} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := refreshThroughProxy(t, refresh, func(p *proxy) { p.ReplayKeyResponse(refresh/4, old) })
+			assert.Positive(t, p.KeyResponseReplays(), "late key responses reached the server")
+		})
+	}
 }
 
 // A key is not used before the receiver has it. The proxy loses the first 12

@@ -36,11 +36,13 @@ the wrong one:
   counted as a confirmation too.
 
 The patched code takes an answer as a confirmation only when it carries no
-error and names the key that is to come. It switches once that key is
-confirmed, and announces it until then. A receiver that never confirms is
-switched after one more period, as a gosrt receiver whose one answer was lost
-has the key. The copies of an announcement are made once: deriving the key
-that wraps it takes about a millisecond with the connection's keys locked.
+error and repeats the wrapped key of the announcement, as libsrt does. The
+even/odd flag alone does not tell: the key two switches back had the same one.
+It switches once that key is confirmed, and announces it until then. A
+receiver that never confirms is switched after one more period, as a gosrt
+receiver whose one answer was lost has the key. The copies of an announcement
+are made once: deriving the key that wraps it takes about a millisecond with
+the connection's keys locked.
 open-streamer's regression tests are TestSRTLostKeyRequests and
 TestSRTStaleKeyResponse in internal/output/srtout.
 

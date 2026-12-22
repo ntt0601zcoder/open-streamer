@@ -1,6 +1,7 @@
 package srtout
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -42,9 +43,11 @@ type proxy struct {
 	rate     atomic.Int64 // bytes per second; 0 means unlimited
 	maxDelay atomic.Int64 // nanoseconds
 
-	replayKM atomic.Int64           // ReplayKeyResponse's preAnnounce; 0 when off
-	keyRsp   atomic.Pointer[[]byte] // the client's last key response
-	replays  atomic.Int64           // copies of it sent
+	replayKM  atomic.Int64           // ReplayKeyResponse's preAnnounce; 0 when off
+	replayOld atomic.Bool            // ReplayKeyResponse's old
+	keyRsp    atomic.Pointer[[]byte] // the client's last key response
+	oldRsp    atomic.Pointer[[]byte] // its response to the announcement before
+	replays   atomic.Int64           // copies of either sent
 
 	loseKM   atomic.Int64 // DropKeyRequests' n
 	kmLost   int64        // announcements dropped since the last key switch (down only)
@@ -143,12 +146,27 @@ func (p *proxy) keyRun(b []byte) bool {
 }
 
 // ReplayKeyResponse sends the target copies of the client's last key
-// response while the next key's announcement is near: a target that replaces
-// its key every 4*preAnnounce packets announces the next one after 3 of
-// these 4 quarters, and the copies go out over the middle of the third. They
-// are what a receiver, or a link, half a key period behind would deliver
-// there.
-func (p *proxy) ReplayKeyResponse(preAnnounce int) { p.replayKM.Store(int64(preAnnounce)) }
+// response, or with old of its response to the announcement before, while
+// the next key's announcement is near: a target that replaces its key every
+// 4*preAnnounce packets announces the next one after 3 of these 4 quarters,
+// and the copies go out over the middle of the third. They are what a
+// receiver, or a link, half a key period behind (with old, one and a half)
+// would deliver there.
+func (p *proxy) ReplayKeyResponse(preAnnounce int, old bool) {
+	p.replayOld.Store(old)
+	p.replayKM.Store(int64(preAnnounce))
+}
+
+// keyResponse keeps the client's key response b, and the last one that
+// carried another key.
+func (p *proxy) keyResponse(b []byte) {
+	last := p.keyRsp.Load()
+	if last != nil && !bytes.Equal((*last)[16:], b[16:]) { // after the header, which has a timestamp
+		p.oldRsp.Store(last)
+	}
+	rsp := bytes.Clone(b)
+	p.keyRsp.Store(&rsp)
+}
 
 // KeyResponseReplays returns the copies ReplayKeyResponse has sent.
 func (p *proxy) KeyResponseReplays() int64 { return p.replays.Load() }
@@ -156,6 +174,9 @@ func (p *proxy) KeyResponseReplays() int64 { return p.replays.Load() }
 // replayKeyResponse is called for each data packet from the target.
 func (p *proxy) replayKeyResponse() {
 	q, rsp := int(p.replayKM.Load()), p.keyRsp.Load()
+	if p.replayOld.Load() {
+		rsp = p.oldRsp.Load()
+	}
 	if q == 0 || rsp == nil || p.inKey < 2*q+q/8 || p.inKey > 3*q-q/8 || p.inKey%4 != 0 {
 		return
 	}
@@ -255,8 +276,7 @@ func (p *proxy) up() {
 			if p.loseRsp.Load() {
 				continue
 			}
-			rsp := append([]byte(nil), buf[:n]...)
-			p.keyRsp.Store(&rsp)
+			p.keyResponse(buf[:n])
 		}
 		_, _ = p.back.Write(buf[:n])
 	}

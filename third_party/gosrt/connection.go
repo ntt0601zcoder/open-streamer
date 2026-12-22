@@ -1335,11 +1335,14 @@ func (c *srtConn) handleKMResponse(p packet.Packet) {
 
 	// open-streamer: only the peer's acceptance of the next key confirms it.
 	// A receiver answers every copy of an announcement, so an answer that
-	// comes late names the key now in use; v0.13.0 took it for the next key's
+	// comes late carries the key now in use, or one before it, which has the
+	// next key's even/odd flag; v0.13.0 took any for the next key's
 	// confirmation, never announced that key, and the peer decrypted
-	// everything after the switch with the wrong one. An answer that carries
-	// an error (4 bytes, no key) is not an acceptance either.
-	if cif.Error != 0 || cif.KeyBasedEncryption != c.keyBaseEncryption.Opposite() {
+	// everything after the switch with the wrong one. An answer repeats the
+	// announcement, so its wrapped key tells, as in libsrt. An answer that
+	// carries an error (4 bytes, no key) is not an acceptance either.
+	if cif.Error != 0 || c.kmAnnouncement == nil || cif.KeyBasedEncryption != c.kmAnnouncement.KeyBasedEncryption ||
+		!bytes.Equal(cif.Wrap, c.kmAnnouncement.Wrap) {
 		c.log("control:recv:KMRes:error", func() string { return "not a confirmation of the next key, ignored" })
 		return
 	}
