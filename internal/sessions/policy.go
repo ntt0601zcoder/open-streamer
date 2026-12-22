@@ -117,7 +117,7 @@ func (s *Service) refusedEvent(g Grant, out Output, reason string) {
 		return
 	}
 	events.SessionRefused.Publish(s.bus, g.Stream, events.Refusal{
-		Served: g.Served, Output: string(out), Remote: ipOf(g.Remote), Timeshift: g.Timeshift,
+		Served: g.Served, Output: string(out), Remote: ipOf(g.Remote), Country: s.land(g.Remote.Addr().Unmap()), Timeshift: g.Timeshift,
 		Reason: reason, Policy: g.pol,
 	})
 }

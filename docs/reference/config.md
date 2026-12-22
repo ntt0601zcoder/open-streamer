@@ -439,9 +439,47 @@ The longest lifetime of a token that the API mints, in seconds, from 1 to 86400.
 - **Default:** `86400`
 - **Applies:** `live`: it limits the next token that the API mints
 
+### `sessions.max_players_per_stream`
+
+The most players of one served name on one listener, at least 1, or `-1` for no limit. `0` is refused.
+A rendition, such as `cam1_720`, is a name of its own.
+
+The three player limits cover the outputs whose players hold a connection: HTTP-TS, RTMP, RTSP and SRT.
+HLS and DASH viewers hold none, and are not counted; neither are publishers and the recordings.
+This limit and `max_players_per_address` count on each listener apart: RTMP, RTMPS, RTSP, RTSPS, SRT, HTTP and HTTPS.
+
+Without a key, HTTP-TS has no limit of that kind, and the other listeners have the default. A key that is set limits HTTP-TS too, even when its value is the default.
+
+A player over a limit is refused before it plays, and may try again. [Limit the players](../how-to/limit-players.md) lists each output's answer.
+
+- **Type:** integer
+- **Default:** `256`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players_per_address`
+
+The most players of one client address on one listener, at least 1, or `-1` for no limit. `0` is refused.
+An IPv6 address counts by its /64. It covers the outputs, and counts the listeners, as `max_players_per_stream` does.
+
+On HTTP-TS behind a reverse proxy, the address is the viewer's only when `trusted_proxies` lists the proxy. Otherwise every viewer has the proxy's address and counts under it.
+
+- **Type:** integer
+- **Default:** `64`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players`
+
+The most players on the whole server, every listener together, at least 1, or `-1` for no limit. `0` is refused.
+It covers the outputs that `max_players_per_stream` does. Without the key, HTTP-TS players are neither limited nor counted; with it, they count as the others do.
+
+- **Type:** integer
+- **Default:** `5120`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
 ### `sessions.geoip_db`
 
 The MaxMind DB of country data, a `.mmdb` file such as GeoLite2 Country or GeoIP2 Country, that the country rules of playback policies look a client's address up in.
+With it, each session record and `session.*` event also names the `country` of the client's address, looked up when the session starts.
 It is an absolute, clean path to a regular file of at most 268435456 bytes (256 MiB), and no other path of the config may contain it.
 The server reads the whole file into memory, and checks that it is a MaxMind DB with country codes.
 
@@ -1043,7 +1081,7 @@ The font a text is drawn with: the name of a TTF or OTF asset in `server.assets_
 ### `streams.transcode.video.deinterlace`
 
 Whether the transcoder deinterlaces the source before it encodes: once for all renditions, before the watermark and the thumbnail. The framerate stays the source's.
-It needs renditions.
+It needs renditions. A rendition that is a copy keeps the source's pictures as they are, so with copies alone only the thumbnail is deinterlaced.
 
 | Value | What is deinterlaced |
 |---|---|
@@ -1207,6 +1245,38 @@ The mask written back keeps the stored part while the rest of the URL is the sam
 - **Type:** string
 - **Default:** none; the key is required in each entry of `push`
 - **Applies:** `outputs`: the changed push reconnects, and the others stay
+
+### `streams.outputs.push.disabled`
+
+`true` switches the target off: the entry stays in the config with its URL and its key, and the server does not connect to it.
+The status of the stream shows it with the `state` `disabled`. It counts as one of the 8 targets, and its URL is checked as any other's.
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+outputs:
+  push:
+    - name: relay
+      url: rtmp://relay.example.net/live/<name>
+      disabled: true
+```
+
+- **Type:** boolean
+- **Default:** `false`
+- **Applies:** `outputs`: that push ends or connects, and the others stay
+
+### `streams.outputs.push.name`
+
+A name for people, of at most 64 characters, which the status of the stream shows beside the target. Two targets may have the same one.
+It holds no control character and no URL, and is not blank.
+
+Give each target a name when two of them have the same host and app: a response shows their keys alike when they start with the same two characters.
+A write then keeps each key with its name when the list is reordered or a target is switched. One that moves names or entries and also switches one target on and another off is refused with 422. [Edit a config around its secrets](../how-to/manage-secrets.md#edit-a-config-around-its-secrets) has the rules.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `outputs`: no push reconnects
 
 ### `streams.playback_policy`
 
@@ -1534,6 +1604,9 @@ sessions:
   idle_timeout_sec: 30
   trusted_proxies: ["192.0.2.0/24", "2001:db8::/32"]
   max_token_ttl_sec: 86400
+  max_players_per_stream: 500
+  max_players_per_address: 20
+  max_players: 2000
   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 vod:
@@ -1687,5 +1760,5 @@ streams:
 
 The example sets every key of this page but these:
 
-- `streams.outputs.push`, which the entry of `streams.outputs.push.url` shows.
+- `streams.outputs.push`, which the entry of `streams.outputs.push.disabled` shows with all its keys.
 - `streams.transcode.watermark.image`: a watermark sets a text or an image, never both.

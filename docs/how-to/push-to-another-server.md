@@ -81,6 +81,25 @@ outputs:
 
 The other server ends a publisher within 2 seconds of its token's expiry, and refuses it from then on. Mint a new token, and change the URL, before that.
 
+### Name a target, and switch it off
+
+`name` is a name for people, which the status shows. `disabled: true` keeps the target in the config, with its key, and does not connect to it:
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+outputs:
+  push:
+    - name: main
+      url: rtmp://relay.example.net/live/<name>
+    - name: backup
+      url: rtmp://backup.example.net/live/<name>
+      disabled: true
+```
+
+Remove `disabled`, or set it to `false`, to switch the target on again.
+
 ### Apply the change
 
 Reload the config:
@@ -90,6 +109,7 @@ curl -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:808
 ```
 
 A change of `push` is an `outputs` edit: a new or changed target connects, a removed one disconnects, and nothing else of the stream is touched.
+So a target that is switched off disconnects, one that is switched on connects, and a new `name` or place in the list reconnects none.
 
 ### Know what a push sends
 
@@ -119,14 +139,15 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status | 
 ]
 ```
 
-- `state` is `publishing` while the push sends. It is `waiting` until the stream has media, `connecting`, or `backoff` between two tries.
+- `state` is `publishing` while the push sends. It is `waiting` until the stream has media, `connecting`, or `backoff` between two tries. It is `disabled` for a target that is switched off, which has no error and no counts.
+- `name` is there when the target has one.
 - `target` hides the secrets of the URL: the password of its user information, a value of the query whose name is secret, such as `token`, and the stream key, cut to its first two characters.
 - `id` names the push in its metrics and events. It changes when the server restarts.
 
 The API's answers show the URL that way, in the config too.
 An edit that writes the URL back as it was shown keeps the stored secrets, as long as the rest of the URL is the same.
 
-The metrics `openstreamer_push_up`, `openstreamer_push_connects_total` and `openstreamer_push_failures_total` follow each push, with its `id` as the label `target`.
+The metrics `openstreamer_push_up`, `openstreamer_push_connects_total` and `openstreamer_push_failures_total` follow each push that is switched on, with its `id` as the label `target`.
 The events `push.connected` and `push.failed` report each publish that the target accepted, and each failure.
 
 ## Troubleshooting

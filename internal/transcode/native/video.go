@@ -388,12 +388,17 @@ func (v *videoPath) encode(fr *astiav.Frame, epoch uint32) ([]Output, error) {
 }
 
 // drain flushes the build's held input, decoder, deinterlacer and encoders,
-// then releases it.
+// then releases it, and gives the memory it held back to the system
+// (trimHeap): a drain ends an epoch, follows a gap or ends the input, so
+// the next build is a keyframe away, or never comes.
 func (v *videoPath) drain(epoch uint32) ([]Output, error) {
 	if v.dec == nil {
 		return nil, nil
 	}
-	defer v.release()
+	defer func() {
+		v.release()
+		trimHeap()
+	}()
 	var out []Output
 	if len(v.pending) > 0 {
 		o, err := v.feedPending(epoch)

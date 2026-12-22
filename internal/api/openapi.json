@@ -2422,7 +2422,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict",
-            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted. config_changed: the config file was edited by hand; reload first."
+            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted, the streams first; the list stops at 100 names, and a longer one then ends with \"and N more\". config_changed: the config file was edited by hand; reload first."
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed",
@@ -3563,13 +3563,22 @@
       },
       "Push": {
         "type": "object",
-        "description": "One target the stream is pushed to.",
+        "description": "One target the stream is pushed to. Switching one off or on, or renaming it, is applied in place: no other target and no viewer is touched.",
         "properties": {
           "url": {
             "type": "string",
-            "description": "The target URL; write-only like an input URL.",
+            "description": "The target URL; write-only like an input URL. The mask of a target that is off is resolved as any other's. Among targets whose URLs are shown alike, a mask stands for the stored target of the entry's name, and without one for the target in its place; a write that switches one of such targets on and another off is refused, unless each has its stored name and place.",
             "minLength": 1,
             "maxLength": 2048
+          },
+          "name": {
+            "type": "string",
+            "description": "A name for people, shown in the status: not blank, not a URL, no control character. Absent without one. It need not be unique.",
+            "maxLength": 64
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "The target stays in the document, its URL and key included, and the server does not connect to it. Absent: false."
           }
         },
         "required": [
@@ -3700,7 +3709,7 @@
           },
           "pushes": {
             "type": "array",
-            "description": "The state of each push.",
+            "description": "The state of each push target, in the order of outputs.push, the ones that are off included. Absent between generations.",
             "items": {
               "$ref": "#/components/schemas/StatusPush"
             }
@@ -3851,13 +3860,17 @@
             "type": "string",
             "description": "The first 8 hex digits of a keyed tag of the stream's name and the URL, which changes when the server restarts: the target label of the metrics. It shows nothing of the URL, which is write-only, and two streams that push to one URL have different ids."
           },
+          "name": {
+            "type": "string",
+            "description": "The target's name in outputs.push; absent without one."
+          },
           "target": {
             "type": "string",
             "description": "The target URL, redacted."
           },
           "state": {
             "type": "string",
-            "description": "The state of the push."
+            "description": "The state of the push: idle for the instant before it starts, waiting for the stream's media, connecting, publishing, backoff between two tries, or disabled for a target that is switched off, which has no connection, no counts, no error and no metrics."
           },
           "connects": {
             "type": "integer",
@@ -3891,7 +3904,7 @@
           },
           "state": {
             "type": "string",
-            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open.",
+            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open, and not retried while the active input plays: a pull input below it, or above it while it is pinned.",
             "enum": [
               "active",
               "standby",
@@ -3940,7 +3953,7 @@
           },
           "message": {
             "type": "string",
-            "description": "The error, scrubbed: it holds no URL secret, header value or host path. It is then cut to at most 512 bytes at a UTF-8 boundary, and a cut message ends with \"… (cut)\"."
+            "description": "The error, scrubbed: it holds no URL secret, header value or host path. A text over 512 bytes is then cut at a UTF-8 boundary, to at most 512 bytes with the \"… (cut)\" that ends it."
           }
         },
         "required": [
@@ -4439,7 +4452,7 @@
           },
           "errors": {
             "type": "array",
-            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>.",
+            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>; for policy_in_use, each as stream <name> or template <name>. A list stops at 100 entries, and a longer one then ends with \"and N more\".",
             "items": {
               "type": "string"
             }
@@ -4703,6 +4716,10 @@
           "remote": {
             "type": "string",
             "description": "The viewer's address, ip:port; the IP alone when the session is inferred or the address came from X-Forwarded-For."
+          },
+          "country": {
+            "type": "string",
+            "description": "The country of the address when the session started, an ISO 3166-1 alpha-2 code. Absent without sessions.geoip_db, and for an address it does not know."
           },
           "secure": {
             "type": "boolean",

@@ -103,7 +103,8 @@ type Options struct {
 	DescribeWait time.Duration
 	// Server configures the RTSP server: timeouts, caps and UDPHost, which
 	// enables UDP sessions. With Sessions or Record set, its Authorize is
-	// the Server's own gate.
+	// the Server's own gate, and with Sessions its TakeSeat the service's
+	// player limits.
 	Server rtsp.ServerConfig
 	// Sessions, when set, gates play by its streams' play_auth and records
 	// every played session; nil plays every stream as before, with no
@@ -206,6 +207,9 @@ func New(lookup func(name string) (*hub.Hub, bool), opt Options) *Server {
 	if opt.Sessions != nil || opt.Record != nil {
 		s.opt.Server.Authorize = s.authorize
 	}
+	if opt.Sessions != nil {
+		s.opt.Server.TakeSeat = s.takeSeat
+	}
 	var h rtsp.Handler = s
 	if opt.Record != nil {
 		h = recorder{s}
@@ -254,6 +258,21 @@ func (s *Server) authorize(req rtsp.AuthRequest) (grant any, ok bool) {
 		return nil, false
 	}
 	return g, true
+}
+
+// takeSeat is the server's TakeSeat hook with Options.Sessions set: a seat
+// under the service's player limits, which count a refusal. A session with
+// no sessions.Grant takes none: Play ends it at once.
+func (s *Server) takeSeat(grant any) (free func(), ok bool) {
+	g, ok := grant.(sessions.Grant)
+	if !ok {
+		return nil, true
+	}
+	seat, err := s.opt.Sessions.Take(g)
+	if err != nil {
+		return nil, false
+	}
+	return seat.Free, true
 }
 
 // DescribeGranted implements rtsp.GrantedDescriber; the server calls it in

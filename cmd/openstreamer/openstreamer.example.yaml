@@ -198,9 +198,17 @@ users:
 #   trusted_proxies: ["10.0.0.0/8"]
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
+#   # Player limits of HTTP-TS, RTMP, RTSP and SRT, each at least 1, or -1 for
+#   # none: of one stream name and of one client address on each listener, and
+#   # of the whole server. HLS and DASH are not counted. Left out: 256, 64 and
+#   # 5120, and no limit on HTTP-TS; a key that is set limits HTTP-TS too.
+#   max_players_per_stream: 256
+#   max_players_per_address: 64
+#   max_players: 5120
 #   # A MaxMind country DB (.mmdb, at most 256 MiB) for the country rules of
-#   # playback policies: an absolute path, read whole at start and again by
-#   # an apply or reload after the file changed.
+#   # playback policies, and the country of each session: an absolute path,
+#   # read whole at start and again by an apply or reload after the file
+#   # changed.
 #   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 # Playback policies: named rules on who may play the streams and templates that

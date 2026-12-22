@@ -368,6 +368,7 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"session.started.Served",
 		"session.started.Output",
 		"session.started.Remote", // an address: not a secret (R-SE18)
+		"session.started.Country",
 		"session.started.Transport",
 		"session.started.TokenID", // a token's ID, never its text (R-SE18)
 		"session.ended.Session.ID",
@@ -375,12 +376,14 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"session.ended.Session.Served",
 		"session.ended.Session.Output",
 		"session.ended.Session.Remote",
+		"session.ended.Session.Country",
 		"session.ended.Session.Transport",
 		"session.ended.Session.TokenID",
 		"session.ended.Reason",
 		"session.refused.Served",
 		"session.refused.Output",
-		"session.refused.Remote",   // an IP alone: not a secret (R-SE18)
+		"session.refused.Remote", // an IP alone: not a secret (R-SE18)
+		"session.refused.Country",
 		"session.refused.Reason",   // a fixed list: the gate's and the policies' reasons
 		"session.refused.Policy",   // a policy's code
 		"recording.stopped.Reason", // a fixed list: dvr_off, stream_restarted, stream_stopped, server_stopped
