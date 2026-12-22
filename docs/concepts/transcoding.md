@@ -107,6 +107,25 @@ So the server and `ostranscoder` always come from the same release. [Wire protoc
 
 The server passes its own environment on to each process it starts.
 
+### Memory
+
+A process holds the pictures that its decoder and its encoders work on, and little besides.
+On a host with 8 processors, a 720p source with H.264 renditions of 720p and 480p holds about 0.4 GB.
+A third rendition of 360p adds about 0.05 GB.
+Larger pictures and more renditions raise that, and so do more processors: an encoder runs more threads on them, and keeps pictures for each thread.
+
+A process reaches that amount within its first dozen epochs, and stays there, however long it runs.
+Each new epoch, such as each loop of a file, closes the decoder and the encoders and opens them again.
+The process gives the memory of the closed ones back to the system before it opens the new ones.
+A process whose input has stopped keeps its last decoder and encoders, and their memory, until the next epoch starts.
+So a transcoded stream that waits for its input, in the state `no_input`, holds as much as one that plays.
+Giving the memory back costs about a tenth of a second of processor time at each epoch, and nothing at a picture.
+
+On Linux the process also keeps the C library's allocator, glibc's malloc, to one arena, on any number of processors.
+With more arenas, the threads of one epoch do not find the memory that the threads of the last one freed, and the process grows with every epoch.
+To choose the number yourself, set `MALLOC_ARENA_MAX`, or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`, to a number above zero in the server's environment: the process then leaves the arenas to it.
+[The CLI reference](../reference/cli.md#ostranscoder) lists what the process reads from its environment.
+
 ### When the process ends
 
 The server watches each process, and starts it again when it ends:
