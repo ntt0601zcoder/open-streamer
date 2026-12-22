@@ -506,9 +506,10 @@ func TestRTMPPushToMediaMTX(t *testing.T) {
 			var opt rtmppush.Options
 			if tc.slow {
 				// The stall starts about 5 s in, once the read-back has
-				// joined, and is shorter than the read-back's 4 s stall
-				// limit (a reconnect there would be a new epoch), but
-				// longer than the 1.9 s the pusher's queue holds.
+				// joined, and is shorter than the stall limit of the
+				// read-back, which has one input (a reconnect there would
+				// be a new epoch), but longer than the 1.9 s the pusher's
+				// queue holds.
 				passes = 3
 				opt = rtmppush.Options{Queue: 32, RTMP: rtmp.Config{Dial: pausingDial(300<<10, 2500*time.Millisecond)}}
 			}

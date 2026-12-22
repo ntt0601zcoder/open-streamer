@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -99,7 +100,11 @@ func TestHTTPSInsecure(t *testing.T) {
 	o := newTLSOrigin(t, tlstest.NewCA(t))
 	o.bodies["/live.ts"] = data
 	o.bodies["/index.m3u8"] = []byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv/index.m3u8\n")
-	o.bodies["/v/index.m3u8"] = hdrPlaylist(true, "s0.ts", o.URL+"/s1.ts", "/s2.ts") // relative, absolute, by path
+	// Relative, absolute, by path. The reader's own transports close an idle connection after twice the target
+	// duration by themselves: here that is long after the 5 s in which Close must have done it.
+	o.bodies["/v/index.m3u8"] = bytes.Replace(hdrPlaylist(true, "s0.ts", o.URL+"/s1.ts", "/s2.ts"),
+		[]byte("#EXT-X-TARGETDURATION:1\n"), []byte("#EXT-X-TARGETDURATION:15\n"), 1)
+	require.Contains(t, string(o.bodies["/v/index.m3u8"]), "#EXT-X-TARGETDURATION:15\n")
 	o.bodies["/v/s0.ts"], o.bodies["/s1.ts"], o.bodies["/s2.ts"] = parts[0], parts[1], parts[2]
 	auth := NewHeaders(map[string]string{"Authorization": hdrBearer})
 	base := NewHTTPClient(tlstest.NewCA(t).Pool())
@@ -196,6 +201,24 @@ func TestHTTPSInsecureOtherHost(t *testing.T) {
 		assert.Zero(t, skipped, path)
 		assert.Equal(t, want, got, path)
 	}
+}
+
+// The caller's transport may keep its connections alive, and so does the clone of it that verifies nothing: closeIdle
+// ends that one's.
+func TestInputClientInsecureClosesIdle(t *testing.T) {
+	o := newTLSOrigin(t, tlstest.NewCA(t))
+	o.bodies["/x.ts"] = []byte("x")
+	c, closeIdle := inputClient(&http.Client{Transport: &http.Transport{}}, Input{}, hdrURL(t, o.URL), true)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, o.URL+"/x.ts", nil)
+	require.NoError(t, err)
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Never(t, func() bool { return o.open() != 1 }, 100*time.Millisecond, 10*time.Millisecond, "kept alive")
+	closeIdle()
+	assert.Eventually(t, func() bool { return o.open() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
 
 // Transports that inputClient cannot turn the check off on, and a proxy that would be reached unverified.
