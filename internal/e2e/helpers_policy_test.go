@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"testing"
 	"time"
 
@@ -24,6 +25,10 @@ const (
 	polCode   = "pol"
 	polSecret = "policy-token-secret-0123456789"
 )
+
+// sessionsSecretLine matches the secret of the sessions section, and not a
+// policy's, as GET /api/v1/config shows it.
+var sessionsSecretLine = regexp.MustCompile(`(?m)^  token_secret: "?xxxxx"?$`)
 
 // loopback is every client of the scenarios.
 var loopback = []string{"127.0.0.0/8"}
