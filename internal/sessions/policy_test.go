@@ -598,6 +598,97 @@ func TestSweepServerSecretRotatedUnderPolicy(t *testing.T) {
 	assert.Equal(t, Auth, x.Revoked(), "require_token turned on over a stale token")
 }
 
+// TestSweepKeepsSessionsNewerThanItself: a sweep reads the secret and the
+// policies in force once, at its start. A session admitted after that, by a
+// secret or policies put in force while the sweep runs, is not ended for
+// being newer than what the sweep read, whichever rule asks for its token.
+// The next sweep judges it, and still ends the sessions on an old token.
+func TestSweepKeepsSessionsNewerThanItself(t *testing.T) {
+	exp := t0.Add(time.Hour)
+	server := func(secret []byte) string { return "token=" + sign(t, secret, token.Play, "cam", "v", exp) }
+	secretSwap := func(s *Service) { s.Configure(Settings{Secret: secretB}) }
+	publisher := func(secret []byte) func(*Service) (Grant, error) {
+		tok := sign(t, secret, token.Publish, pubStream, "cam-1", exp)
+		return func(s *Service) (Grant, error) {
+			return s.AuthorizePublish(pubReq(RTMP, pubStream, tok, "192.0.2.9:4000", true))
+		}
+	}
+	player := func(query string) func(*Service) (Grant, error) {
+		return func(s *Service) (Grant, error) { return s.Authorize(preq(RTMP, query, "192.0.2.1:5", "", "")) }
+	}
+	for _, tc := range []struct {
+		name     string
+		info     Info
+		pol      spec.Policy
+		old, new func(*Service) (Grant, error) // admitted before the sweep and in the middle of it
+		swap     func(*Service)                // what the middle of the sweep puts in force
+	}{
+		{"play_auth", Info{PlayAuth: true}, spec.Policy{Code: "p"}, player(server(secretA)), player(server(secretB)), secretSwap},
+		{"require_token", Info{Policy: "p"}, spec.Policy{Code: "p", RequireToken: true}, player(server(secretA)), player(server(secretB)), secretSwap},
+		{"publisher", Info{}, spec.Policy{Code: "p"}, publisher(secretA), publisher(secretB), secretSwap},
+		{
+			"policy secret",
+			Info{Policy: "p"},
+			spec.Policy{Code: "p", RequireToken: true, TokenSecret: polSecretA},
+			player("token=" + polToken(polSecretA, "cam", exp)), player("token=" + polToken(polSecretB, "cam", exp)),
+			func(s *Service) {
+				s.SetPolicies(policy.Compile([]spec.Policy{{Code: "p", RequireToken: true, TokenSecret: polSecretB}}, testGeo, 2))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tbl := &polTable{info: tc.info}
+			// The sweep looks the served name up with no lock held, after it
+			// read what is in force: mid runs there, once.
+			var mid func()
+			s := New(Options{Now: (&fakeClock{t: t0}).Now, Lookup: func(served string) (Info, bool) {
+				if f := mid; f != nil {
+					mid = nil
+					f()
+				}
+				return tbl.lookup(served)
+			}})
+			s.Configure(Settings{Secret: secretA})
+			s.SetPolicies(policy.Compile([]spec.Policy{tc.pol}, testGeo, 1))
+			open := func(admit func(*Service) (Grant, error)) *Session {
+				g, err := admit(s)
+				require.NoError(t, err)
+				if g.Publish {
+					return s.OpenPublish(g, nil)
+				}
+				return s.Open(g, Detail{}, nil)
+			}
+			old := open(tc.old)
+			// Viewers make the sweep look the name up, in the publishers' case
+			// too, and early: one of so many is in one of the first shards.
+			for range numShards {
+				s.Open(grant(HTTPTS), Detail{}, nil)
+			}
+
+			// Enough new sessions that some land in the shards that the sweep
+			// has not reached yet.
+			var fresh []*Session
+			mid = func() {
+				tc.swap(s)
+				for range 20 * numShards {
+					fresh = append(fresh, open(tc.new))
+				}
+			}
+			s.Sweep(t0.Add(time.Second))
+			require.NotEmpty(t, fresh, "the sweep looked the name up")
+			s.Sweep(t0.Add(2 * time.Second))
+			n := 0
+			for _, x := range fresh {
+				if x.Revoked() != "" {
+					n++
+				}
+			}
+			assert.Zero(t, n, "sessions admitted during the sweep and ended")
+			assert.Equal(t, Auth, old.Revoked(), "the session on the old token")
+		})
+	}
+}
+
 // TestSweepLoosenedPolicyKeepsTokenHolder: a session on a policy token is
 // ended only when its stream still asks for a token that it no longer
 // holds, or when the policy that verified it got a new secret. A policy
