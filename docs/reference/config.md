@@ -883,6 +883,8 @@ The encoder's preset, which trades speed for quality:
 | `svtav1` | `0`, the slowest, to `13`, the fastest | `10` |
 | `nvenc` | `p1`, the fastest, to `p7`, the slowest | `p4` |
 
+A slow preset, `placebo` above all, may not keep up with a live stream.
+
 - **Type:** string
 - **Default:** none: the encoder's default, from the table
 - **Applies:** `rebuild`

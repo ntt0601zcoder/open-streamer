@@ -351,13 +351,14 @@ func (p *Pipeline) Stats() Stats {
 // Run takes each probe's frames as they come. A probe whose reader is paced
 // (Spec.Pace), such as a file, is read at the pace of its timestamps, as it
 // would be active (paceProbe): after a short jump back or a short lag it
-// catches up, by paceSlack at most. The others read freely. A probe's hold runs from its first frame and restarts after a gap over its
-// stall limit or a timeline break, but not at a loop of a file
-// (ingest.ErrLoop), which is no failure; a pull probe also fails by its start
-// and stall limits, and its next attempt starts a new hold. The hold and a
-// probe's stall limit run on Run's clock, at the frames Run takes, so a long
-// paced flush on the active input can only delay a fail-back. Once a probe has read for FailbackHold, it
-// becomes active at its next video key (any frame when it maps no video),
+// catches up, by paceSlack at most. The others read freely. A probe's hold
+// runs from its first frame and restarts after a gap over its stall limit or
+// a timeline break, but not at a loop of a file (ingest.ErrLoop), which is no
+// failure; a pull probe also fails by its start and stall limits, and its
+// next attempt starts a new hold. The hold and a probe's stall limit run on
+// Run's clock, at the frames Run takes, so a long paced flush on the active
+// input can only delay a fail-back. Once a probe has read for FailbackHold,
+// it becomes active at its next video key (any frame when it maps no video),
 // unless a higher-priority probe is eligible too: the active input's held
 // frames are flushed, it is closed (a passive one keeps listening), and the
 // probe's frames go to the hub from that key on. While it waits, a probe
