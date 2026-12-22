@@ -5,9 +5,6 @@ type: how-to
 audience: [developers]
 ---
 
-This procedure applies once pull request #53 has merged v2 into `main`, after the release flow (M6r) and these docs (M6c) are in.
-Until then `main` holds v1, and the repository has no `release` branch.
-
 A release of the server is a merge of `main` into the protected branch `release`.
 That merge's run checks the version, runs the whole CI, builds every platform, then makes the tag and a pre-release.
 You try the pre-release and promote it, and the promotion publishes its docs on GitHub Pages.
@@ -359,7 +356,7 @@ Its runs go one at a time: a running release is never cancelled, a later run wai
 | `publish` | The one job that may write. It runs `scripts/release/publish.sh`, which checks again what can have changed since `plan`, then creates the tag and the pre-release with one `gh release create`. When `plan` answered `nothing to do`, it only checks that the tag has a public release, and fails when it has none. |
 
 `.github/workflows/release-gate.yml` runs its job `release-gate`, which is `plan.sh --pr`, on every pull request into `release`, on the pull request's test merge commit.
-A pull request into `release` runs it alone, and never `ci.yml`, which runs on pull requests into `main` and `rebuild`.
+A pull request into `release` runs it alone, and never `ci.yml`, which runs on pull requests into `main`.
 
 `.github/workflows/promoted.yml`, the workflow Promoted, runs its jobs `check` and `docs` when a release is promoted, or by hand with a tag.
 `.github/workflows/docs.yml` builds the docs: `docs` calls it with the tag, and a push to the development branch runs it for `dev`.

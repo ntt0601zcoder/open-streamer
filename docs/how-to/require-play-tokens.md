@@ -41,6 +41,8 @@ sessions:
 The `sessions` section applies without a restart.
 
 > **Caution:** Anyone who holds the secret can mint a token of any stream. A new secret makes every token signed with the old one invalid at once, so replace it to revoke every token.
+>
+> Within 2 seconds, a new secret also ends the HTTP-TS, RTMP, RTSP and SRT sessions that play with an old token, with the reason `auth`, on every stream that asks for a token: by `play_auth`, or by the `require_token` of its playback policy. An HLS or DASH viewer gets 403 at its next request. A stream that asks for no token keeps its viewers.
 
 ### Mint a token
 
@@ -131,7 +133,7 @@ These addresses use a server at `media.example.net` with HTTP on port 8080, RTMP
 | RTSP | `rtsp://media.example.net:554/live/cam1?token=<token>` |
 | SRT | `srt://media.example.net:9999?streamid=live/cam1?token=<token>` |
 
-- **HLS and DASH.** The player needs the token on the first address only. The server writes the same `token=` into every address of each playlist and manifest it answers with, and serves them with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. A CDN in front must pass the query through and keep it in its cache key.
+- **HLS and DASH.** The player needs the token on the first address only. The server writes the same `token=` into every address of each playlist and manifest it answers with, and serves them with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. The redirect that answers [a range of a recording](record-and-play-back.md) keeps the token in its address. It has `Cache-Control: no-store` but no `Referrer-Policy`, so that the browser still sends the page's `Referer` with the next request, for a policy's `allowed_domains`. A CDN in front must pass the query through and keep it in its cache key.
 - **RTMP.** The query may also follow the app, as with `ffmpeg`'s `-rtmp_app` option.
 - **RTSP.** The server checks the token at `DESCRIBE`, before it sends any session description, and again at the first `SETUP`. A `SETUP` without the query takes it from the connection's last `DESCRIBE` of the same path.
 - **SRT.** The resource of the stream ID ends at its first `?`. In the access-control form the token follows the path too: `#!::m=request,r=live/cam1?token=<token>`. Write the `#` as it is, and quote the address in a shell.

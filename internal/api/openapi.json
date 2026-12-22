@@ -4916,7 +4916,7 @@
           },
           "refused": {
             "type": "object",
-            "description": "The play requests and sessions the policy refused, by reason, every reason present, zero included. The counts run from the server's start or from when the code was created, and survive every edit of the policy; openstreamer_policy_refused_total holds the same counts.",
+            "description": "The play requests the policy refused, by reason, every reason present, zero included. A session that an edit of the policy ends is not counted here but in openstreamer_sessions_revoked_total, with the reason policy, or auth when its token no longer verifies. The counts run from the server's start or from when the code was created, and survive every edit of the policy; openstreamer_policy_refused_total holds the same counts.",
             "properties": {
               "ip_denied": {
                 "type": "integer",

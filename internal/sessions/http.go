@@ -180,9 +180,9 @@ func answer(w http.ResponseWriter, code int, body []byte) {
 // answers a clone of r without Range and conditional headers into a buffer
 // of at most maxRewrite, and a 200 is rewritten and written whole under a
 // write deadline of its own, with no-store and no-referrer. Another status
-// is passed on with next's headers; a redirect also gets no-store and
-// no-referrer. It returns the body bytes written, the status and, for a
-// 500 of its own, why.
+// is passed on with next's headers; a redirect also gets no-store. It
+// returns the body bytes written, the status and, for a 500 of its own,
+// why.
 func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool, next http.Handler) (n, status int, why string) {
 	r2 := r.Clone(r.Context())
 	for k := range r2.Header {
@@ -208,9 +208,11 @@ func serveRewritten(w http.ResponseWriter, r *http.Request, tok string, mpd bool
 		}
 		if status >= 300 && status < 400 {
 			// A redirect's Location keeps the request's query, token included (a DVR range's 302): no cache keeps
-			// it and no Referer carries it, as for a rewritten 200.
+			// it. It gets no Referrer-Policy: a browser applies a redirect's to the request that follows it, and
+			// no-referrer would take away the page's Referer, which a policy's allowed_domains needs. No Referer
+			// carries the token without it: the request that follows names the page, never the redirected URL,
+			// and a DVR range's Location is a path of this server.
 			h["Cache-Control"] = hdrNoStore
-			h["Referrer-Policy"] = hdrNoReferrer
 		}
 		w.WriteHeader(status)
 		n, _ = w.Write(b.body)
