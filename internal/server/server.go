@@ -393,6 +393,7 @@ func New(path string, opt Options) (*Server, error) {
 	// take it; its lookup reads the manager through the pointer.
 	s.sessions = sessions.New(sessions.Options{
 		Lookup: s.playInfo, TimeshiftLookup: s.timeshiftInfo, Events: s.bus, Now: opt.sessionsNow,
+		Country: s.country,
 	})
 	s.sessions.Configure(sessionSettings(parsed.Doc.Sessions))
 	// The policies the lenient start kept (a skipped one is left out), in

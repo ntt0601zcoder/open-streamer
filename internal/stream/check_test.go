@@ -167,6 +167,9 @@ func TestCheck(t *testing.T) {
 		{"a push that is not rtmp", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
 			sp.Outputs.Push = []spec.Push{{URL: "rtmp://a.test/live/" + vKey}, {URL: "http://u:" + vPass + "@h/live/" + vKey}}
 		}}, "outputs.push[1]"},
+		{"a push that is not rtmp, switched off", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
+			sp.Outputs.Push = []spec.Push{{URL: "http://u:" + vPass + "@h/live/" + vKey, Disabled: true}}
+		}}, "outputs.push[0]"},
 		{"a push", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
 			sp.Outputs.Push = []spec.Push{{URL: "rtmp://a.test/live/" + vKey}}
 		}}, ""},

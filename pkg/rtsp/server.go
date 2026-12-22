@@ -48,6 +48,8 @@ const (
 	serverName       = "open-streamer"
 	publicMethods    = "OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN"
 	reasonNotFound   = "Stream Not Found"
+	// retryAfter is the Retry-After of a 503, in seconds.
+	retryAfter = "10"
 )
 
 // ErrServerClosed is returned by Serve after Close.
@@ -84,7 +86,8 @@ type ServerConfig struct {
 	MaxPending, MaxPendingPerIP int
 	// MaxSessions, MaxSessionsPerIP and MaxSessionsPerPath cap the playing
 	// sessions per listener, per IP and per stream path, checked at PLAY
-	// (default 1024, 64 and 256).
+	// (default 1024, 64 and 256). A session that TakeSeat gave a seat is
+	// neither counted nor capped here.
 	MaxSessions, MaxSessionsPerIP, MaxSessionsPerPath int
 	// PendingLifetime is how long a connection may live without a playing
 	// session (default 30 s).
@@ -124,6 +127,14 @@ type ServerConfig struct {
 	// that SETUP and RECORD are not asked again. Without a hook every
 	// ANNOUNCE is admitted with a nil grant.
 	Authorize func(AuthRequest) (grant any, ok bool)
+	// TakeSeat, when set, limits the playing sessions in place of the three
+	// session caps, which then hold the record sessions alone. It is asked
+	// at a session's first PLAY, with the session's grant. ok false answers
+	// 503 with a Retry-After, and the client may ask again. With ok, free
+	// is called once, when the session's connection has ended; a nil free
+	// takes no seat, and leaves the session to the caps. Both run in the
+	// connection's goroutine with no lock held, and must not block.
+	TakeSeat func(grant any) (free func(), ok bool)
 }
 
 // AuthRequest is one request the server asks its Authorize hook about.
@@ -216,7 +227,8 @@ type ServerStats struct {
 	// RECORD, which nothing reads.
 	RecordDropped uint64
 	// Rejected counts connections refused by a pending cap and requests
-	// answered 404 (unknown stream or track, or a session cap).
+	// answered 404 (unknown stream or track, or a session cap) or 503
+	// (TakeSeat).
 	Rejected uint64
 	// ProtocolErrors counts malformed or oversized requests, bad CSeq
 	// headers, garbage skipped on the interleaved stream and RTCP from a
@@ -490,20 +502,24 @@ func (s *Server) Stats() ServerStats {
 }
 
 // startPlaying moves c from pending to playing unless a session cap is
-// reached or the server is closing.
+// reached or the server is closing. A connection with a seat (TakeSeat) is
+// neither capped nor counted by the caps.
 func (s *Server) startPlaying(c *serverConn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	path := c.sess.path
-	if s.closed || c.ls.sessions >= s.cfg.MaxSessions || s.sessIP[c.ipKey] >= s.cfg.MaxSessionsPerIP ||
-		s.sessPath[path] >= s.cfg.MaxSessionsPerPath {
+	capped := c.freeSeat == nil
+	if s.closed || (capped && (c.ls.sessions >= s.cfg.MaxSessions || s.sessIP[c.ipKey] >= s.cfg.MaxSessionsPerIP ||
+		s.sessPath[path] >= s.cfg.MaxSessionsPerPath)) {
 		return false
 	}
 	dec(s.pendingIP, c.ipKey)
 	c.ls.pending--
-	c.ls.sessions++
-	s.sessIP[c.ipKey]++
-	s.sessPath[path]++
+	if capped {
+		c.ls.sessions++
+		s.sessIP[c.ipKey]++
+		s.sessPath[path]++
+	}
 	c.playing = true
 	return true
 }
@@ -537,13 +553,19 @@ func (c *serverConn) shrinkReader() {
 	c.br = bufio.NewReaderSize(io.MultiReader(bytes.NewReader(bytes.Clone(pending)), c.nc), playingReaderBytes)
 }
 
-// release forgets a finished connection.
+// release forgets a finished connection and frees its seat.
 func (s *Server) release(c *serverConn) {
+	if c.freeSeat != nil {
+		defer c.freeSeat() // after the unlock
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.conns, c)
 	s.unclaimUDPLocked(c.sess)
 	if c.playing {
+		if c.freeSeat != nil {
+			return
+		}
 		c.ls.sessions--
 		dec(s.sessIP, c.ipKey)
 		dec(s.sessPath, c.sess.path)
@@ -581,6 +603,9 @@ type serverConn struct {
 	sess     *ServerSession
 	playing  bool
 	playDone chan struct{} // closed when Play returns; nil before PLAY
+	// freeSeat gives back the seat ServerConfig.TakeSeat gave at PLAY; nil
+	// without one. Used only by the connection's goroutine.
+	freeSeat func()
 
 	// described is the connection's last successful DESCRIBE answer, kept
 	// for its first SETUP; used only by the connection's goroutine.
@@ -926,6 +951,8 @@ func reasonFor(code int) string {
 		return "Unsupported Transport"
 	case 500:
 		return "Internal Server Error"
+	case 503:
+		return "Service Unavailable"
 	default:
 		return "Not Implemented"
 	}
@@ -980,7 +1007,7 @@ func (c *serverConn) handle(req *Request) error {
 		}
 	}
 	resp.Header.Set("Server", serverName)
-	if resp.StatusCode == 404 {
+	if resp.StatusCode == 404 || resp.StatusCode == 503 {
 		c.srv.nRejected.Add(1)
 	}
 	if err := c.writeResponse(resp); err != nil {
@@ -1262,6 +1289,11 @@ func (c *serverConn) play(req *Request, resp *Response) func() {
 		return nil
 	}
 	first := !c.playing
+	if first && !c.takeSeat() {
+		setStatus(resp, 503)
+		resp.Header.Set("Retry-After", retryAfter)
+		return nil
+	}
 	if first && !c.srv.startPlaying(c) {
 		setStatus(resp, 404)
 		return nil
@@ -1279,6 +1311,20 @@ func (c *serverConn) play(req *Request, resp *Response) func() {
 	}
 	resp.Header.Set("RTP-Info", c.sess.rtpInfo())
 	return c.startPlay
+}
+
+// takeSeat asks ServerConfig.TakeSeat for the session's seat, unless the
+// connection has one from a PLAY that failed after it; release frees it.
+func (c *serverConn) takeSeat() bool {
+	take := c.srv.cfg.TakeSeat
+	if take == nil || c.freeSeat != nil {
+		return true
+	}
+	free, ok := take(c.sess.grant)
+	if ok {
+		c.freeSeat = free
+	}
+	return ok
 }
 
 // startPlay runs the handler's Play in its own goroutine; the session is

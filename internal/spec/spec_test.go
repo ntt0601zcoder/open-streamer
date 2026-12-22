@@ -25,11 +25,14 @@ func full() Stream {
 		Transcode: &Transcode{
 			Renditions: []Rendition{
 				{Label: "src", Copy: true},
-				{Label: "720", Height: 720, BitrateKbps: 3000, MaxBitrateKbps: 3600, BFrames: 2, Preset: "veryfast", Encoder: "x264"},
+				{Label: "720", Height: 720, BitrateKbps: 3000, MaxBitrateKbps: 3600, BFrames: new(2), Preset: "veryfast", Encoder: "x264"},
 				{Label: "360", Height: 360, BitrateKbps: 800, Encoder: "nvenc"},
 			},
-			Audio:     &Audio{BitrateKbps: 128, SampleRate: 48000, Channels: 2},
-			Watermark: &Watermark{Text: "%{localtime}", Position: "br", OpacityPct: 80, SizePct: 5, TimeZone: "Asia/Ho_Chi_Minh"},
+			Audio: &Audio{BitrateKbps: 128, SampleRate: 48000, Channels: 2, GainDB: 1.5},
+			Watermark: &Watermark{
+				Text: "%{localtime}", Position: "br", OpacityPct: 80, SizePct: 5, TimeZone: "Asia/Ho_Chi_Minh",
+				MarginXPct: new(2.5), MarginYPct: new(4.0),
+			},
 		},
 		Thumbnail: &Thumbnail{IntervalSec: 10, Height: 180, Quality: 75},
 		DVR:       &DVR{RetentionHours: 24, MaxSizeMB: 2048},
@@ -233,6 +236,8 @@ func TestETag(t *testing.T) {
 		"thumbnail": func(s *Stream) { s.Thumbnail.Quality = 70 },
 		"output":    func(s *Stream) { s.Outputs.SRT = false },
 		"push":      func(s *Stream) { s.Outputs.Push[1].URL = "srt://c:9000" },
+		"push off":  func(s *Stream) { s.Outputs.Push[1].Disabled = true },
+		"push name": func(s *Stream) { s.Outputs.Push[1].Name = "relay" },
 	} {
 		s := full()
 		edit(&s)

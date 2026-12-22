@@ -11,7 +11,8 @@
 # After an edit by hand, apply it with SIGHUP or POST /api/v1/reload. An
 # edit through the API is refused while a hand edit is waiting for that.
 #
-# Numbers are plain decimal integers (720, not 0720 or 720.0), text that
+# Numbers are plain decimal integers (720, not 0720 or 720.0; only gain_db
+# and the watermark's margins take a fraction), text that
 # looks like a number is quoted, and anchors, aliases and merge keys
 # (&a, *a, <<:) are not supported.
 version: 1
@@ -200,9 +201,17 @@ users:
 #   trusted_proxies: ["10.0.0.0/8"]
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
+#   # Player limits of HTTP-TS, RTMP, RTSP and SRT, each at least 1, or -1 for
+#   # none: of one stream name and of one client address on each listener, and
+#   # of the whole server. HLS and DASH are not counted. Left out: 256, 64 and
+#   # 5120, and no limit on HTTP-TS; a key that is set limits HTTP-TS too.
+#   max_players_per_stream: 256
+#   max_players_per_address: 64
+#   max_players: 5120
 #   # A MaxMind country DB (.mmdb, at most 256 MiB) for the country rules of
-#   # playback policies: an absolute path, read whole at start and again by
-#   # an apply or reload after the file changed.
+#   # playback policies, and the country of each session: an absolute path,
+#   # read whole at start and again by an apply or reload after the file
+#   # changed.
 #   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 # Playback policies: named rules on who may play the streams and templates that
@@ -350,9 +359,16 @@ streams:
   #       - label: "720"
   #         height: 720
   #         bitrate_kbps: 2500
+  #     # Make the audio 3 dB quieter; -30 to 30, applied without a break.
+  #     # audio:
+  #     #   gain_db: -3
   #     watermark:
   #       text: LIVE
   #       position: br
+  #       # The distance from that corner, in percent of the picture's width
+  #       # and height; without them, 2 % of the height for both.
+  #       # margin_x_pct: 2.5
+  #       # margin_y_pct: 4
   #       # A TTF or OTF asset to draw the text with; without it, DejaVu Sans.
   #       # font: brand.ttf
   #   outputs:

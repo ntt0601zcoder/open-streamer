@@ -36,6 +36,10 @@ type ThumbnailerOptions struct {
 	BinaryName string
 
 	Thumbnail picture.Thumbnail
+	// Deinterlace is the deinterlacer the child runs on each key before the
+	// shot, as Options.Deinterlace: auto, tff, bff, or none for progressive
+	// and "".
+	Deinterlace string
 
 	RespawnMin time.Duration // 0 means 250 ms
 	RespawnMax time.Duration // 0 means 5 s
@@ -123,6 +127,11 @@ func NewThumbnailer(src *hub.Hub, opt ThumbnailerOptions) (*Thumbnailer, error) 
 	if err := opt.Thumbnail.Validate(); err != nil {
 		return nil, fmt.Errorf("transcode: new thumbnailer: %w", err)
 	}
+	deint, ok := picture.ParseDeinterlace(opt.Deinterlace)
+	if !ok {
+		// The operator's text is not quoted, as in New.
+		return nil, errors.New("transcode: new thumbnailer: deinterlace is not auto, tff, bff or progressive")
+	}
 	opt.RespawnMin = orDefault(opt.RespawnMin, defaultRespawnMin)
 	opt.RespawnMax = max(orDefault(opt.RespawnMax, defaultRespawnMax), opt.RespawnMin)
 	opt.HelloTimeout = orDefault(opt.HelloTimeout, defaultHelloTimeout)
@@ -141,7 +150,7 @@ func NewThumbnailer(src *hub.Hub, opt ThumbnailerOptions) (*Thumbnailer, error) 
 	th := opt.Thumbnail
 	return &Thumbnailer{
 		src: src, opt: opt, log: log, every: every,
-		configure: wire.Configure{Thumbnail: &th},
+		configure: wire.Configure{Thumbnail: &th, Deinterlace: deint},
 		sched:     picture.NewSchedule(every),
 		retry:     newShotRetry(),
 	}, nil

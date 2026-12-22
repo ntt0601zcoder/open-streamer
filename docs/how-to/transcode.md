@@ -78,7 +78,7 @@ Each encoded rendition sets these keys:
 | `framerate` | Optional: the frames per second. [Lower the framerate](#lower-the-framerate) uses it. |
 | `bitrate_kbps` | The target bitrate of the video, in kilobits per second. |
 | `max_bitrate_kbps` | Optional: the peak bitrate. Without it, the peak is the target. |
-| `b_frames` | Optional: the B-frames in a row, at most 3. Without it the encoder uses 2, and `-1` turns them off. |
+| `b_frames` | Optional: the B-frames in a row, at most 3. Without it the encoder uses 2, and `0` turns them off. |
 | `preset` | Optional: the encoder's preset. Without it, libx264 and libx265 use `veryfast`, and SVT-AV1 `10`. |
 | `codec` | Optional: `h264`, the default, `h265` or `av1`. [Encode H.265 and AV1](#encode-h.265-and-av1) uses it. |
 | `profile`, `level` | Optional: the profile and the level of the codec, such as `main` and `"4.1"`. |
@@ -322,6 +322,8 @@ outputs:
 ```
 
 `channels` is 1, 2, 6 or 8.
+To make a quiet source louder, or a loud one quieter, add `gain_db`, from -30 to 30 decibels in steps of 0.1: `gain_db: 6` doubles the level.
+A gain that is too high distorts the peaks, so raise it in small steps. A change of `gain_db` alone is applied to the running stream, with no break.
 To keep the source's audio as it is, write `copy: true` in the `audio` block instead.
 
 ### Encode on an NVIDIA card
@@ -375,7 +377,7 @@ A card can refuse a picture size that the codec allows, and that is such a failu
 
 A card that encodes fewer B-frames than `b_frames` asks for is not a failure: the rendition stays on NVENC, with the most B-frames the card encodes.
 It counts in `bframes_capped` of the stream's status, and in `openstreamer_transcoder_bframes_capped_total`.
-The GTX 1650 above encodes H.265 without B-frames. An `h265` rendition asks for 2 unless it sets `b_frames`, so there it counts as capped, and has none. Set `b_frames: -1` to ask for none.
+The GTX 1650 above encodes H.265 without B-frames. An `h265` rendition asks for 2 unless it sets `b_frames`, so there it counts as capped, and has none. Set `b_frames: 0` to ask for none.
 
 To refuse the fallback, add `no_fallback: true` to the rendition.
 
@@ -462,7 +464,7 @@ NVENC could not be opened, and the software encoder took the rendition. Check th
 `ostranscoder -probe nvenc` says whether NVENC opens at all, and `ostranscoder -probe nvenc h265` whether it does for one codec, as [Encode on an NVIDIA card](#encode-on-an-nvidia-card) describes.
 
 **`bframes_capped` is above 0.**
-The card encodes fewer B-frames than a rendition asks for, which is no failure. Lower the rendition's `b_frames` to the `max b-frames` that the probe of its codec prints, or set `-1` when that is 0.
+The card encodes fewer B-frames than a rendition asks for, which is no failure. Lower the rendition's `b_frames` to the `max b-frames` that the probe of its codec prints.
 
 ## See also
 

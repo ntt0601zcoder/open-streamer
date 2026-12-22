@@ -134,12 +134,15 @@ type Test struct {
 // session.started's data.
 // Every string is plain: none is ever a secret. Remote is ip:port, or the
 // IP alone for an inferred session and an address from X-Forwarded-For.
+// Country is the country of the address when the session started, an ISO
+// 3166-1 alpha-2 code, left out when it is not known.
 type Session struct {
 	ID             string    `json:"id" events:"plain"`
 	Direction      string    `json:"direction" events:"plain"` // play or publish (R-TP15)
 	Served         string    `json:"served" events:"plain"`
 	Output         string    `json:"output" events:"plain"`
 	Remote         string    `json:"remote" events:"plain"`
+	Country        string    `json:"country,omitempty" events:"plain"`
 	Secure         bool      `json:"secure"`
 	Transport      string    `json:"transport,omitempty" events:"plain"`
 	SRTP           bool      `json:"srtp,omitempty"`
@@ -163,16 +166,18 @@ type SessionEnd struct {
 }
 
 // Refusal is session.refused's data: a refused play request. Remote is
-// the client's IP alone. Reason is one of missing, invalid, expired, held,
-// ip_denied, ip_not_allowed, country_denied, country_not_allowed,
-// user_agent_denied, user_agent_not_allowed, domain_not_allowed,
-// geoip_unavailable and unknown_policy; Policy is the stream's
-// playback_policy, or "". Nothing of the token, the User-Agent or the
-// Referer is in it.
+// the client's IP alone, and Country its country as in Session. Reason is
+// one of missing, invalid, expired, held, ip_denied, ip_not_allowed,
+// country_denied, country_not_allowed, user_agent_denied,
+// user_agent_not_allowed, domain_not_allowed, geoip_unavailable and
+// unknown_policy, or a player limit's address_limit, stream_limit and
+// server_limit; Policy is the stream's playback_policy, or "". Nothing of
+// the token, the User-Agent or the Referer is in it.
 type Refusal struct {
 	Served    string `json:"served" events:"plain"`
 	Output    string `json:"output" events:"plain"`
 	Remote    string `json:"remote" events:"plain"`
+	Country   string `json:"country,omitempty" events:"plain"`
 	Timeshift bool   `json:"timeshift,omitempty"`
 	Reason    string `json:"reason" events:"plain"`
 	Policy    string `json:"policy" events:"plain"`

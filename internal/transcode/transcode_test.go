@@ -1377,6 +1377,30 @@ func TestSupervisorSlowChildNotKilled(t *testing.T) {
 	s.src.Close()
 }
 
+// childHeld bounds the video frames a real child holds until its input
+// ends: about 30 with x264 (its lookahead, B-frames and frame threads, and
+// the decoder's frame threads).
+const childHeld = 40
+
+// waitVideo waits until every rendition hub has delivered n video frames.
+func (s *session) waitVideo(t *testing.T, n int) {
+	t.Helper()
+	delivered := func(c *collector) int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		video := 0
+		for _, f := range c.frames {
+			if f.Kind() == media.KindVideo {
+				video++
+			}
+		}
+		return video
+	}
+	require.Eventually(t, func() bool {
+		return !slices.ContainsFunc(s.cols, func(c *collector) bool { return delivered(c) < n })
+	}, time.Minute, 5*time.Millisecond, "a rendition has fewer than %d video frames", n)
+}
+
 // The real child (cmd/ostranscoder) behind the supervisor: three encoded
 // rungs and AAC on h264_aac.ts. Every rendition hub conforms, carries the
 // source's video frame count in the source's epoch, and has an IDR at
@@ -1395,9 +1419,6 @@ func TestSupervisorRealChild(t *testing.T) {
 		Queue:  2048,
 		Logger: slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}
-	s := start(t, opt)
-	out := s.feed(t, steps, 0)
-
 	var srcVideo []media.Frame
 	for _, f := range shifted(frames(steps)) {
 		if f.Kind() == media.KindVideo {
@@ -1406,6 +1427,16 @@ func TestSupervisorRealChild(t *testing.T) {
 	}
 	srcKeys := keyPTS(srcVideo)
 	require.NotEmpty(t, srcKeys)
+
+	// The source closes only once the child has nothing left but the
+	// frames it holds until its input ends: a child stopping is killed
+	// after stopGrace, and on a loaded host that is too short for the
+	// child's start and the whole unpaced fixture.
+	s := start(t, opt)
+	<-play(t.Context(), s.src, steps, 0, false)
+	s.waitVideo(t, len(srcVideo)-childHeld)
+	out := s.feed(t, nil, 0)
+
 	heights := []int{240, 180, 120}
 	for i, fs := range out {
 		name := opt.Renditions[i].Name
@@ -2061,6 +2092,44 @@ func TestSetWatermarkBeforeAndAfterRun(t *testing.T) {
 	require.NoError(t, tr.SetWatermark(nil))
 	require.Error(t, tr.SetWatermark(&picture.Watermark{}))
 	assert.Equal(t, []string{"configure text:before"}, logLines(t, log))
+}
+
+// TestSetAudioGain: the gain is in the child's Configure, a call reaches the
+// running child in order, and the next child starts with the latest, as a
+// watermark is and does.
+func TestSetAudioGain(t *testing.T) {
+	steps := fixtureSteps(t, "h264_aac.ts")
+	opt := fakeOptions(t, crashOnce(t, 30)...)
+	opt.Renditions = []Rendition{encode240}
+	opt.Audio.GainTenths = -15
+	log := filepath.Join(t.TempDir(), "gain.log")
+	opt.Env = append(opt.Env, transcodetest.EnvGainLog+"="+log)
+	s := start(t, opt)
+	waitLog(t, log, "configure -15")
+	require.NoError(t, s.tr.SetAudioGain(60))
+	waitLog(t, log, "configure -15", "set 60")
+	const refused = "transcode: set audio gain: gain of 301 tenths of a dB is outside [-300, 300]"
+	require.EqualError(t, s.tr.SetAudioGain(301), refused)
+	s.feed(t, steps, 4)
+	assert.EqualValues(t, 2, s.tr.Stats().Spawns)
+	assert.Equal(t, []string{"configure -15", "set 60", "configure 60"}, logLines(t, log))
+
+	_, err := New(hub.New(hub.Options{}), Options{Binary: "x", Renditions: []Rendition{encode240}, Audio: Audio{GainTenths: -301}})
+	require.EqualError(t, err, "transcode: new: audio: gain of -301 tenths of a dB is outside [-300, 300]")
+}
+
+// TestSetAudioGainCopied: audio that is copied has no gain, whatever is asked.
+func TestSetAudioGainCopied(t *testing.T) {
+	opt := fakeOptions(t)
+	opt.Renditions = []Rendition{encode240}
+	opt.Audio = Audio{Copy: true, GainTenths: 30}
+	log := filepath.Join(t.TempDir(), "gain.log")
+	opt.Env = append(opt.Env, transcodetest.EnvGainLog+"="+log)
+	s := startWith(t, opt, func(tr *Transcoder) { require.NoError(t, tr.SetAudioGain(60)) })
+	waitLog(t, log, "configure none")
+	require.NoError(t, s.tr.SetAudioGain(-60))
+	s.end(t)
+	assert.Equal(t, []string{"configure none"}, logLines(t, log))
 }
 
 // A child that announces another wire version and exits at once is still

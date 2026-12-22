@@ -137,14 +137,31 @@ A mask stands only for the secret it was shown for:
 | A mask in | Keeps the stored secret while |
 |---|---|
 | A URL of a stream | The rest of the URL is the same, in the same stream. |
+| The URL of a push target | The rest of the URL is the same, in the same stream. A target that is `disabled` keeps its key too. |
 | A header value of an input | The input's URL is the same. |
 | A webhook target's `secret` | The target keeps its name, and its URL keeps its scheme, host and port. |
 | A header value of a webhook target | The target's URL is the same text. |
 | `sessions.token_secret` | A token secret is stored. |
+| A policy's `token_secret` | The policy keeps its `code`. |
 | A user's `password` | The user keeps its name. Its place in the list, its role and its streams may change. |
 
 When a mask has nothing to stand for, the write is refused with 422, and the message names the field. Send the real value instead.
 That keeps an editor, who is never shown a secret, from pointing a stored secret at a host of their own.
+
+Two push targets with the same host and app are shown alike when their keys start with the same two characters. The server then tells the masks apart by what stands beside them:
+
+- An entry whose `name` is the one of a stored target keeps that target's key. The order, `disabled` and the other entries may change. A name that two such targets share tells the server nothing.
+- The entries without such a name keep the keys in the order of the stored list, when none was added or removed.
+- A write that switches one of those entries on and another off is refused with 422: the server cannot tell targets that moved from targets that were switched.
+- The same holds for entries with a name, when one of the two has also left its place: the names may have moved instead, and the push would go to the target that was off. With every entry in its place, the write is accepted.
+
+So give such targets a `name`, and make each of these edits in a write of its own:
+
+- Rename a target, or move it in the list. When one write does both, the new names go to the keys in their stored order, which may be the wrong keys.
+- Move targets, or switch one on and another off.
+- Swap two names in three writes: a name that is not used yet for the first, then the first's old name for the second, then the second's old name for the first. In one write, the server takes it for a new order of the list, so each name stays with its key, or refuses it when one of the two is off.
+
+To make such an edit at once, type the URLs again.
 
 Two more rules follow:
 
@@ -157,10 +174,11 @@ Write the new value where the old one is, in the file or through the API, and ap
 
 | Secret | What the new value does |
 |---|---|
-| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Mint new tokens. |
+| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Within 2 seconds it also ends the open HTTP-TS, RTMP, RTSP and SRT sessions on an old token, on every stream that asks for a token. Mint new tokens. |
+| A policy's `token_secret` | The server refuses every token signed with the policy's old secret from the next request, and ends the open HTTP-TS, RTMP, RTSP and SRT sessions on one within 2 seconds. Give the new secret to everything that mints the policy's tokens. |
 | `streams.outputs.srt_passphrase` | The stream's SRT players are disconnected. They need the new passphrase to connect again. |
 | An input's URL or headers | That input reconnects, and no other input does. |
-| A push URL | That push reconnects, and the other pushes stay. |
+| A push URL | That push reconnects, unless it is `disabled`, and the other pushes stay. |
 | A webhook's `secret` or headers | The next delivery attempt uses the new value. |
 
 To replace a secret inside a URL, type the whole URL again with the new secret.

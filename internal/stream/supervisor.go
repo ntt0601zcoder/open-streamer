@@ -69,8 +69,8 @@ func (e edit) drop() {
 }
 
 // Supervisor runs one stream: it builds a generation from the spec, serves
-// it, applies output, input and watermark edits in place, and rebuilds it
-// for any other edit or after a failure.
+// it, applies output, input, watermark and audio gain edits in place, and
+// rebuilds it for any other edit or after a failure.
 type Supervisor struct {
 	name  string
 	env   Env
@@ -117,7 +117,7 @@ type Supervisor struct {
 	mu        sync.Mutex
 	spec      spec.Stream
 	cur       *generation // nil between generations
-	pushes    []*pushRun  // cur's pushers, in the spec's order; replaced, never changed
+	pushes    []pushEntry // cur's push targets, in the spec's order; replaced, never changed
 	backoff   bool        // between generations after a failure
 	stopped   bool        // Run has returned
 	restarts  uint64

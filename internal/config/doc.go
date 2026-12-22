@@ -156,7 +156,7 @@
 //
 // # The sessions section
 //
-// The sessions section (R-SE3) has four keys, each optional:
+// The sessions section (R-SE3) has these keys, each optional:
 // token_secret, the HMAC key play tokens are signed with ("" or 16 to 256
 // bytes of 0x21 to 0x7E, never the mask); idle_timeout_sec, after which a
 // viewer that asked for nothing is gone (5 to 3600, 0 is 30);
@@ -164,8 +164,12 @@
 // address on the HTTP outputs (R-SE19: at most MaxTrustedProxies, each an
 // address and a length with no bit set past it, not IPv4-mapped, no
 // repeat); and max_token_ttl_sec, the longest token the API mints (1 to
-// 86400, 0 is 86400). Sessions.Resolved fills in the defaults. The section
-// is applied without a restart, and Server.Diff never names it. A stream
+// 86400, 0 is 86400). Sessions.Resolved fills in the defaults. Its player
+// limits, max_players_per_stream, max_players_per_address and max_players,
+// are each at least 1 or -1 for none, and 0 is refused; an absent one stays
+// nil, since the default of internal/sessions leaves HTTP-TS without a
+// limit, and a value holds it too. The section is applied without a
+// restart, and Server.Diff never names it. A stream
 // with outputs.play_auth in a config without a token_secret is an error of
 // that stream's entry ("streams[0] (cam): line 7: outputs.play_auth: needs
 // sessions.token_secret"), skipped at the start as an entry that fails
@@ -331,7 +335,8 @@
 // Unmask is the way back for a write: in each stream entry, an
 // inputs[i].url, an outputs.push[j].url or an outputs.srt_passphrase that
 // holds the mask takes the value the stored entry of the same name holds
-// for it (spec.KeepSecrets), and a mask that stands for no one stored
+// for it (spec.KeepSecrets, and spec.KeepPushes, which goes by a target's
+// name first), and a mask that stands for no one stored
 // secret is refused, naming the field and never a value. A template entry
 // is resolved the same way against the stored template of its name, and
 // refused as "templates[0] (cams).outputs.srt_passphrase: …". A value of an

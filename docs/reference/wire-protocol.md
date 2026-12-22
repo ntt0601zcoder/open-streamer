@@ -45,6 +45,7 @@ There is no `.proto` file and no generated code.
 | 7 | `Stop` | Host to child | Flush and exit. It has no fields. |
 | 8 | `SetWatermark` | Host to child | Replace the watermark of a running child, or remove it. |
 | 9 | `Shot` | Child to host | One thumbnail, as a JPEG. |
+| 10 | `SetAudioGain` | Host to child | Replace the audio gain of a running child. |
 
 ## A child's life
 
@@ -52,7 +53,7 @@ There is no `.proto` file and no generated code.
 2. The server checks the Hello's version against its own. A child of another version is a fatal error of the transcoder, which stops rather than start the same binary again. A version 3 child is refused too, although version 4 changed no byte of a message that leaves its new fields out. Such a child would ignore them, and encode H.264 at the source's rate where another codec or rate was asked for.
 3. The server sends one `Configure`, then the source frames of the tracks the child encodes.
 4. The child writes the encoded frames, a `Stats` every second, and a `Shot` whenever a thumbnail is due.
-5. The server sends a `Discontinuity` when its feed of the source lost frames, and a `SetWatermark` when the watermark changes.
+5. The server sends a `Discontinuity` when its feed of the source lost frames, a `SetWatermark` when the watermark changes, and a `SetAudioGain` when the audio gain does.
 6. To stop the child, the server sends `Stop`, waits 2 seconds, then kills the child's process group. On a `Stop`, or when the socket ends, the child flushes and exits 0.
 
 A child that sends no Hello within 10 seconds, or sends bytes the server cannot decode, is killed.
@@ -116,15 +117,16 @@ A rung:
 | 13 | `profile` | string | Only when set, at most 16 bytes. Empty: the codec's default profile. |
 | 14 | `level` | string | Only when set, at most 16 bytes. Empty: the encoder picks the level. |
 
-The wire checks only sizes and ranges: the child refuses a value it cannot encode with an `Error` of code 2.
+The wire checks only sizes and ranges: the child refuses a value it cannot encode with a fatal `Error` of code 0. Code 2 is kept for a field that the child does not implement.
 
 The audio:
 
-| Field | Name | Type |
-|---|---|---|
-| 1 | `bitrate_kbps` | varint |
-| 2 | `sample_rate` | varint |
-| 3 | `channels` | varint |
+| Field | Name | Type | Notes |
+|---|---|---|---|
+| 1 | `bitrate_kbps` | varint | |
+| 2 | `sample_rate` | varint | |
+| 3 | `channels` | varint | |
+| 4 | `gain_tenths` | sint64 | Only when set. The gain on the decoded samples, in tenths of a dB. |
 
 A watermark, in `Configure` and in `SetWatermark`:
 
@@ -137,8 +139,10 @@ A watermark, in `Configure` and in `SetWatermark`:
 | 5 | `size_pct` | sint64 | |
 | 6 | `time_zone` | string | |
 | 7 | `font` | bytes | At most 24 MiB. |
+| 8 | `margin_x_pct` | varint | The 64 bits of an IEEE 754 double, in percent of the picture's width. Absent: 2 % of its height. |
+| 9 | `margin_y_pct` | varint | The same, in percent of the picture's height. |
 
-Each field of a watermark is written only when set.
+Each field of a watermark is written only when set. A margin of 0 is one that is set.
 The wire checks only these sizes: the host and the child each validate the watermark's values on their own side.
 
 A thumbnail:
@@ -217,6 +221,14 @@ Fields 4 to 12 are written only when set, and `out` and `encode_nanos` have at m
 |---|---|---|---|
 | 1 | `watermark` | bytes | A watermark, as in `Configure`. Absent: remove the watermark. |
 
+### `SetAudioGain`
+
+| Field | Name | Type | Notes |
+|---|---|---|---|
+| 1 | `gain_tenths` | sint64 | As in the audio of `Configure`. Absent: no gain. |
+
+The child moves to the new gain evenly over its next audio frame, so that the change makes no click.
+
 ### `Shot`
 
 | Field | Name | Type | Notes |
@@ -248,7 +260,7 @@ A writer refuses the same message before it writes a byte, with an error that wr
 | 1 | The first version. |
 | 2 | A rung's `encoder`, the watermark and the thumbnail of `Configure`, `SetWatermark`, `Shot`, and the `Stats` counters `encoder_fallbacks`, `thumbnails` and `thumbnails_failed`. |
 | 3 | A watermark's `font`, a rung's `no_fallback`, and an error's `code`. |
-| 4 | A rung's `width`, `resize`, `fps_num`, `fps_den`, `codec`, `profile` and `level`, the `deinterlace` and `keyframe_ticks` of `Configure`, a frame's `force_key`, a track config's `seq_header`, the `Stats` counter `bframes_capped`, and the error code 2. |
+| 4 | A rung's `width`, `resize`, `fps_num`, `fps_den`, `codec`, `profile` and `level`, the `deinterlace` and `keyframe_ticks` of `Configure`, a frame's `force_key`, a track config's `seq_header`, a watermark's `margin_x_pct` and `margin_y_pct`, the audio's `gain_tenths` and `SetAudioGain`, the `Stats` counter `bframes_capped`, and the error code 2. |
 
 Each version added only message types and fields that are left out when empty, so a message that uses none of the new fields has the bytes of the version before.
 The server still refuses a child of another version: build `openstreamer` and `ostranscoder` from the same source.

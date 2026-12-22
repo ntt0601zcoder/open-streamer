@@ -14,6 +14,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
 // copyRung is a rendition that copies.
@@ -39,7 +40,7 @@ func TestLadderOfV4(t *testing.T) {
 	sp := rungSpec(
 		spec.Rendition{
 			Label: "hevc", Codec: "h265", Width: 1280, Height: 720, ResizeMode: "crop", Framerate: "30000/1001",
-			BitrateKbps: 2500, MaxBitrateKbps: 3000, BFrames: 1, Preset: "fast", Encoder: "x265",
+			BitrateKbps: 2500, MaxBitrateKbps: 3000, BFrames: new(1), Preset: "fast", Encoder: "x265",
 			Profile: "main10", Level: "4.1",
 		},
 		spec.Rendition{Label: "sd", Height: 360, BitrateKbps: 800},
@@ -66,6 +67,22 @@ func TestLadderOfV4(t *testing.T) {
 	assert.Equal(t, "tff", opt.Deinterlace)
 	assert.Equal(t, int64(180000), opt.KeyframeInterval)
 
+	// b_frames: left out is the default, and 0 is none, as -1 is.
+	for want, n := range map[int]*int{0: nil, 3: new(3)} {
+		assert.Equal(t, want, bframesOf(spec.Rendition{BFrames: n}))
+	}
+	for _, n := range []int{0, -1} {
+		assert.Equal(t, -1, bframesOf(spec.Rendition{BFrames: &n}))
+	}
+
+	// The audio with its gain, and a watermark with its margins.
+	sp.Transcode.Audio = &spec.Audio{BitrateKbps: 96, GainDB: -2.3}
+	sp.Transcode.Watermark = &spec.Watermark{Text: "x", MarginXPct: new(0.0), MarginYPct: new(7.5)}
+	opt, err = ladderOf(sp, env)
+	require.NoError(t, err)
+	assert.Equal(t, transcode.Audio{BitrateKbps: 96, GainTenths: -23}, opt.Audio)
+	assert.Equal(t, &picture.Watermark{Text: "x", MarginXPct: new(0.0), MarginYPct: new(7.5)}, opt.Watermark)
+
 	// Without transcode.video, neither is set.
 	sp.Transcode.Video = nil
 	opt, err = ladderOf(sp, env)
@@ -81,6 +98,24 @@ func TestLadderOfV4(t *testing.T) {
 	sp.Transcode.Renditions[1].Framerate = "0"
 	_, err = ladderOf(sp, env)
 	require.EqualError(t, err, `renditions[1]: unknown framerate "0"`)
+}
+
+// TestThumbnailerOfCopyLadder: the thumbnails of a ladder that encodes
+// nothing come from a Thumbnailer, which gets the ladder's deinterlacer.
+func TestThumbnailerOfCopyLadder(t *testing.T) {
+	sp := rungSpec(spec.Rendition{Label: "src", Copy: true})
+	sp.Transcode.Audio = &spec.Audio{Copy: true}
+	sp.Transcode.Video = &spec.VideoOptions{Deinterlace: "auto"}
+	sp.Thumbnail = &spec.Thumbnail{IntervalSec: 10, Height: 180}
+	require.NoError(t, sp.Validate())
+	env := served(Env{Transcoder: "/opt/ostranscoder"})
+	require.NoError(t, Check(sp, env))
+	require.False(t, encodes(sp))
+	opt := thumbnailerOf(sp, env)
+	assert.Equal(t, "auto", opt.Deinterlace)
+	assert.Equal(t, picture.Thumbnail{IntervalSec: 10, Height: 180}, opt.Thumbnail)
+	sp.Transcode.Video = nil
+	assert.Empty(t, thumbnailerOf(sp, env).Deinterlace)
 }
 
 // ladderPacksOf returns the pack specs of sp's ladder, on hubs of their

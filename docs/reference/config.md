@@ -41,7 +41,7 @@ The server decodes it strictly:
 
 - An unknown key is an error, and so is a key written twice.
 - Anchors, aliases and merge keys are refused.
-- A number is a plain decimal integer: `720`, never `0720`, `720.0` or `0x2d0`.
+- A number is a plain decimal integer: `720`, never `0720`, `720.0` or `0x2d0`. Only a key whose type is `number` takes a fraction, such as `2.5`.
 - Text that looks like a number is quoted: a stream named `007` is written `"007"`.
 
 ### `version`
@@ -448,9 +448,47 @@ The longest lifetime of a token that the API mints, in seconds, from 1 to 86400.
 - **Default:** `86400`
 - **Applies:** `live`: it limits the next token that the API mints
 
+### `sessions.max_players_per_stream`
+
+The most players of one served name on one listener, at least 1, or `-1` for no limit. `0` is refused.
+A rendition, such as `cam1_720`, is a name of its own.
+
+The three player limits cover the outputs whose players hold a connection: HTTP-TS, RTMP, RTSP and SRT.
+HLS and DASH viewers hold none, and are not counted; neither are publishers and the recordings.
+This limit and `max_players_per_address` count on each listener apart: RTMP, RTMPS, RTSP, RTSPS, SRT, HTTP and HTTPS.
+
+Without a key, HTTP-TS has no limit of that kind, and the other listeners have the default. A key that is set limits HTTP-TS too, even when its value is the default.
+
+A player over a limit is refused before it plays, and may try again. [Limit the players](../how-to/limit-players.md) lists each output's answer.
+
+- **Type:** integer
+- **Default:** `256`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players_per_address`
+
+The most players of one client address on one listener, at least 1, or `-1` for no limit. `0` is refused.
+An IPv6 address counts by its /64. It covers the outputs, and counts the listeners, as `max_players_per_stream` does.
+
+On HTTP-TS behind a reverse proxy, the address is the viewer's only when `trusted_proxies` lists the proxy. Otherwise every viewer has the proxy's address and counts under it.
+
+- **Type:** integer
+- **Default:** `64`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players`
+
+The most players on the whole server, every listener together, at least 1, or `-1` for no limit. `0` is refused.
+It covers the outputs that `max_players_per_stream` does. Without the key, HTTP-TS players are neither limited nor counted; with it, they count as the others do.
+
+- **Type:** integer
+- **Default:** `5120`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
 ### `sessions.geoip_db`
 
 The MaxMind DB of country data, a `.mmdb` file such as GeoLite2 Country or GeoIP2 Country, that the country rules of playback policies look a client's address up in.
+With it, each session record and `session.*` event also names the `country` of the client's address, looked up when the session starts.
 It is an absolute, clean path to a regular file of at most 268435456 bytes (256 MiB), and no other path of the config may contain it.
 The server reads the whole file into memory, and checks that it is a MaxMind DB with country codes.
 
@@ -849,7 +887,7 @@ How the source's picture meets the size of a rendition that sets both `width` an
 The framerate of the rendition, from 1 to 120 frames per second: a whole number such as `25`, a fraction such as `30000/1001`, or one of `"23.976"`, `"29.97"` and `"59.94"`, which mean 24000/1001, 30000/1001 and 60000/1001.
 In the config file, put quotes around a value with a decimal point.
 A rate below the source's drops pictures evenly. A rate above the source's encodes at the source's rate, since no picture is ever repeated.
-An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `-1` as well: with B-frames the rendition can lose its first pictures.
+An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `0` as well: with B-frames the rendition can lose its first pictures.
 
 - **Type:** string
 - **Default:** none: the source's framerate
@@ -874,12 +912,12 @@ An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with
 
 ### `streams.transcode.renditions.b_frames`
 
-The number of consecutive B-frames, from -1 to 3. `0` is the default, and `-1` means none.
-An H.264 rendition with the `baseline` profile has no B-frames, so it takes only `0` and `-1`. An `av1` rendition takes only `0`.
+The number of consecutive B-frames, from 0 to 3. `0` means none, and so does `-1`. Leave the key out for the default.
+An `av1` rendition and an H.264 rendition with the `baseline` profile have no B-frames, so they take no number above 0.
 An NVIDIA card may encode fewer than an `nvenc` rendition asks for, or none. The rendition then gets the most the card encodes, and counts in `bframes_capped` of the stream's status.
 
 - **Type:** integer
-- **Default:** `0`: 2 B-frames, or none with `av1` and with the `baseline` profile
+- **Default:** `2`, or `0` with `av1` and with the `baseline` profile
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.preset`
@@ -891,6 +929,8 @@ The encoder's preset, which trades speed for quality:
 | `x264`, `x265` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower`, `veryslow` or `placebo` | `veryfast` |
 | `svtav1` | `0`, the slowest, to `13`, the fastest | `10` |
 | `nvenc` | `p1`, the fastest, to `p7`, the slowest | `p4` |
+
+A slow preset, `placebo` above all, may not keep up with a live stream.
 
 - **Type:** string
 - **Default:** none: the encoder's default, from the table
@@ -975,6 +1015,18 @@ The channels of the encoded audio: 1, 2, 6 or 8. `0` is the default.
 - **Default:** `2`
 - **Applies:** `rebuild`
 
+### `streams.transcode.audio.gain_db`
+
+The gain on the audio before it is encoded, in decibels, from -30 to 30 in steps of 0.1. A positive gain makes the audio louder, and a negative one quieter.
+A peak that the gain takes past full scale stays at full scale, which distorts it.
+Beside `copy: true` it does nothing, as the other keys of the audio, since a copy is never decoded.
+
+A change moves the running audio to the new level with no break.
+
+- **Type:** number
+- **Default:** `0`
+- **Applies:** `live`
+
 ### `streams.transcode.watermark.text`
 
 A text drawn on every encoded picture, of at most 256 bytes. A watermark sets exactly one of `text` and `image`, and one that sets neither is off.
@@ -1001,6 +1053,28 @@ The corner the watermark sits in: `tl`, `tr`, `bl` or `br`, or `c` for the centr
 
 - **Type:** string
 - **Default:** none: `tl`, the top left
+- **Applies:** `live`
+
+### `streams.transcode.watermark.margin_x_pct`
+
+The distance between the watermark and the left or the right side of the picture, whichever its corner has, in percent of the picture's width, from 0 to 100.
+Without the key, the distance is 2 percent of the picture's height, as it is above or below the watermark.
+A watermark at the centre takes no margin: the server refuses the key beside `position: c`.
+
+A watermark stays inside the picture. When the margin leaves no room for it, it stops at the opposite side, so with `100` it sits there.
+One that is itself larger than the picture starts at the left or the top side, and is cut at the other.
+
+- **Type:** number
+- **Default:** none: 2 percent of the picture's height
+- **Applies:** `live`
+
+### `streams.transcode.watermark.margin_y_pct`
+
+The distance between the watermark and the top or the bottom side of the picture, in percent of the picture's height, from 0 to 100.
+Everything else is as for `margin_x_pct`.
+
+- **Type:** number
+- **Default:** none: 2 percent of the picture's height
 - **Applies:** `live`
 
 ### `streams.transcode.watermark.opacity_pct`
@@ -1039,7 +1113,7 @@ The font a text is drawn with: the name of a TTF or OTF asset in `server.assets_
 ### `streams.transcode.video.deinterlace`
 
 Whether the transcoder deinterlaces the source before it encodes: once for all renditions, before the watermark and the thumbnail. The framerate stays the source's.
-It needs renditions.
+It needs renditions. A rendition that is a copy keeps the source's pictures as they are, so with copies alone only the thumbnail is deinterlaced.
 
 | Value | What is deinterlaced |
 |---|---|
@@ -1203,6 +1277,38 @@ The mask written back keeps the stored part while the rest of the URL is the sam
 - **Type:** string
 - **Default:** none; the key is required in each entry of `push`
 - **Applies:** `outputs`: the changed push reconnects, and the others stay
+
+### `streams.outputs.push.disabled`
+
+`true` switches the target off: the entry stays in the config with its URL and its key, and the server does not connect to it.
+The status of the stream shows it with the `state` `disabled`. It counts as one of the 8 targets, and its URL is checked as any other's.
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+outputs:
+  push:
+    - name: relay
+      url: rtmp://relay.example.net/live/<name>
+      disabled: true
+```
+
+- **Type:** boolean
+- **Default:** `false`
+- **Applies:** `outputs`: that push ends or connects, and the others stay
+
+### `streams.outputs.push.name`
+
+A name for people, of at most 64 characters, which the status of the stream shows beside the target. Two targets may have the same one.
+It holds no control character and no URL, and is not blank.
+
+Give each target a name when two of them have the same host and app: a response shows their keys alike when they start with the same two characters.
+A write then keeps each key with its name when the list is reordered or a target is switched. One that moves names or entries and also switches one target on and another off is refused with 422. [Edit a config around its secrets](../how-to/manage-secrets.md#edit-a-config-around-its-secrets) has the rules.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `outputs`: no push reconnects
 
 ### `streams.playback_policy`
 
@@ -1530,6 +1636,9 @@ sessions:
   idle_timeout_sec: 30
   trusted_proxies: ["192.0.2.0/24", "2001:db8::/32"]
   max_token_ttl_sec: 86400
+  max_players_per_stream: 500
+  max_players_per_address: 20
+  max_players: 2000
   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 vod:
@@ -1636,9 +1745,12 @@ streams:
         bitrate_kbps: 128
         sample_rate: 48000
         channels: 2
+        gain_db: -2.5
       watermark:
         text: "LIVE %H:%M"
         position: br
+        margin_x_pct: 2.5
+        margin_y_pct: 4
         opacity_pct: 80
         size_pct: 5
         time_zone: Europe/Berlin
@@ -1682,5 +1794,5 @@ streams:
 
 The example sets every key of this page but these:
 
-- `streams.outputs.push`, which the entry of `streams.outputs.push.url` shows.
+- `streams.outputs.push`, which the entry of `streams.outputs.push.disabled` shows with all its keys.
 - `streams.transcode.watermark.image`: a watermark sets a text or an image, never both.

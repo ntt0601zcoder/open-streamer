@@ -19,7 +19,7 @@ import (
 )
 
 // The rate of the events of inferred and HTTP-TS sessions (R-SE18): the
-// outputs a client opens a session of per request, with no listener cap.
+// outputs a client opens a session of per request, with no limit by default.
 const (
 	EventRate  = 50 // a second
 	EventBurst = 200
@@ -45,6 +45,11 @@ type Options struct {
 	TimeshiftLookup func(served string) (Info, bool)
 	Now             func() time.Time
 	Events          *events.Bus // nil publishes nothing (R-SE18)
+	// Country names the country of a client address, an upper-case ISO
+	// 3166-1 alpha-2 code, or "" when it is not known; nil knows none. It
+	// is asked once per session, at its start, and once per session.refused
+	// published, with no lock held, and must not block.
+	Country func(netip.Addr) string
 	// Ticks is for tests: the clock's and the sweep's tick sources and
 	// their stop; nil means two time.NewTicker(time.Second).
 	Ticks func() (clock, sweep <-chan time.Time, stop func())
@@ -56,6 +61,7 @@ type Settings struct {
 	IdleTimeout    time.Duration  // 0 means 30 s
 	TrustedProxies []netip.Prefix // R-SE19
 	MaxTokenTTL    time.Duration  // the longest token Mint signs; 0 means 24 h (R-SE13)
+	Limits         Limits         // the player limits Take applies
 }
 
 // settingsState is the settings in force and their secret generation.
@@ -95,6 +101,7 @@ type Service struct {
 	lookup func(string) (Info, bool)
 	tsLook func(string) (Info, bool) // TimeshiftLookup, or lookup
 	now    func() time.Time
+	land   func(netip.Addr) string // Options.Country, or one that knows none
 	bus    *events.Bus
 	ticks  func() (<-chan time.Time, <-chan time.Time, func())
 	seeds  [2]maphash.Seed
@@ -115,7 +122,8 @@ type Service struct {
 	pubLive    [numPublish]atomic.Int64
 	pubStarted [numPublish]atomic.Uint64
 
-	holds holdTable
+	holds   holdTable
+	players players // the players that hold a connection (Take)
 
 	events   bucket // session.started and session.ended of the limited sessions
 	refusals bucket // session.refused
@@ -150,7 +158,7 @@ type Service struct {
 
 // New returns a service. It starts no goroutine: Run does.
 func New(opt Options) *Service {
-	s := &Service{lookup: opt.Lookup, tsLook: opt.TimeshiftLookup, now: opt.Now, bus: opt.Events, ticks: opt.Ticks}
+	s := &Service{lookup: opt.Lookup, tsLook: opt.TimeshiftLookup, now: opt.Now, land: opt.Country, bus: opt.Events, ticks: opt.Ticks}
 	if s.lookup == nil {
 		s.lookup = func(string) (Info, bool) { return Info{}, true }
 	}
@@ -159,6 +167,9 @@ func New(opt Options) *Service {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.land == nil {
+		s.land = func(netip.Addr) string { return "" }
 	}
 	if s.ticks == nil {
 		s.ticks = func() (<-chan time.Time, <-chan time.Time, func()) {
@@ -180,6 +191,7 @@ func New(opt Options) *Service {
 	s.events.tokens, s.events.filled = EventBurst, now
 	s.refusals.tokens, s.refusals.filled = EventBurst, now
 	s.polRefused = map[string][]atomic.Uint64{}
+	s.players.streams, s.players.addrs = map[servedLine]int{}, map[addrLine]int{}
 	return s
 }
 
@@ -388,13 +400,15 @@ func (s *Service) openInferred(key httpKey, g Grant) *Session {
 	return x
 }
 
-// promote publishes the pending x's session.started (an inferred or an
-// HTTP-TS session asks the bucket first: limited) with no lock held, then
-// makes it a record that every reader sees.
+// promote looks up the country of the pending x, publishes its
+// session.started (an inferred or an HTTP-TS session asks the bucket
+// first: limited), both with no lock held, then makes it a record that
+// every reader sees.
 func (s *Service) promote(x *Session) {
 	if s.pendingHook != nil {
 		s.pendingHook(x)
 	}
+	x.country = s.land(x.g.Remote.Addr().Unmap())
 	announce := true
 	if x.limited() {
 		announce = s.takeEvent()
@@ -427,9 +441,9 @@ func (s *Service) promote(x *Session) {
 }
 
 // limited reports whether x's events take from the bucket: an inferred
-// session, or an HTTP-TS one, which a client opens per GET and which no
-// listener cap bounds. RTMP, RTSP and SRT sessions are bounded by their
-// listeners' caps, and a publisher by its stream's one slot.
+// session, or an HTTP-TS one, which a client opens per GET and which has no
+// player limit by default. RTMP, RTSP and SRT sessions are bounded by the
+// player limits (Take), and a publisher by its stream's one slot.
 func (x *Session) limited() bool { return !x.publish && (x.inferred || x.g.Output == HTTPTS) }
 
 // bucket is a token bucket of events: EventRate a second, EventBurst.
@@ -732,12 +746,14 @@ func (s *Service) Sweep(now time.Time) {
 // token expired (on any route: a token present is verified, R-TP9), or it
 // holds a token (a token route's always do) and the secret changed since
 // it verified: a new secret ends every publisher whose token it no longer
-// verifies (R-TP9). An open route's publisher without a token is kept.
+// verifies (R-TP9). gen is the secret generation that the sweep read at its
+// start; it only grows, so a publisher of a later one was admitted while
+// the sweep ran, and is kept. So is an open route's without a token.
 func publishVerdict(x *Session, at int64, gen uint64) string {
 	if x.expires != 0 && at >= x.expires {
 		return TokenExpired
 	}
-	if (x.required || x.authed) && x.gen != gen {
+	if (x.required || x.authed) && x.gen < gen {
 		return Auth
 	}
 	return ""
@@ -745,14 +761,15 @@ func publishVerdict(x *Session, at int64, gen uint64) string {
 
 // verdict is why the sweep ends x at at, or "". While the stream's lookup
 // fails, only the idle reap applies (R-SE11). A connection session is
-// re-judged by its stream's playback policy in pols (policyVerdict). The
-// caller holds sweepMu.
+// re-judged by its stream's playback policy in pols (policyVerdict). A
+// token of a later secret generation than gen is good (publishVerdict).
+// The caller holds sweepMu.
 func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.Set) string {
 	if p := x.served; p.ok {
 		if x.expires != 0 && at >= x.expires {
 			return TokenExpired
 		}
-		if p.info.PlayAuth && (!x.authed || x.gen != gen) {
+		if p.info.PlayAuth && (!x.authed || x.gen < gen) {
 			return Auth
 		}
 		if !x.inferred {
