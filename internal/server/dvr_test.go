@@ -116,18 +116,41 @@ func (s *testServer) setDisabled(name string, off bool) {
 	s.edit(entry+"    disabled: true\n", entry)
 }
 
-// gap disables name once it records, waits until the wall clock is past
-// its newest recorded time by more than the 1 s rule that merges ranges
-// (the scripted input runs faster than the clock), and enables it again;
-// it returns once name records a second range.
-func (s *testServer) gap(name string) {
+// ended waits until name, just disabled, has no feed and its recording's
+// writer has written everything the feed queued, and returns the document
+// then: its newest is final. Attached alone does not say so: a feed's last
+// segments may still be queued when it is closed. The writer seals the open
+// chunk of a recording without a feed only after it has written its queue,
+// so every chunk of rec, the recording's directory, has a summary then.
+func (s *testServer) ended(name, rec string) api.DVRInfo {
+	s.t.Helper()
+	s.waitDVR(name, func(in api.DVRInfo) bool { return !in.Attached }, "the feed is still attached")
+	require.Eventually(s.t, func() bool {
+		dats := files(s.t, rec, ".dat")
+		return len(dats) > 0 && len(files(s.t, rec, ".sum")) == len(dats)
+	}, waitFor, 10*time.Millisecond, "the recording is not sealed")
+	in := s.dvrDoc(name, "")
+	require.NotNil(s.t, in.Newest)
+	return in
+}
+
+// pastNewest waits until the wall clock is past in's newest recorded time
+// by more than the 1 s rule that merges ranges: the scripted input runs
+// faster than the clock.
+func (s *testServer) pastNewest(in api.DVRInfo) {
+	s.t.Helper()
+	newest := in.Newest.Time()
+	require.Eventually(s.t, func() bool { return time.Since(newest) > 1500*time.Millisecond }, waitFor+time.Minute, 20*time.Millisecond)
+}
+
+// gap disables name once it records into dir, waits until the wall clock is
+// past its newest recorded time (pastNewest), and enables it again; it
+// returns once name records a second range.
+func (s *testServer) gap(name, dir string) {
 	s.t.Helper()
 	s.recorded(name, 1)
 	s.setDisabled(name, true)
-	in := s.waitDVR(name, func(in api.DVRInfo) bool { return !in.Attached }, "the feed is still attached")
-	require.NotNil(s.t, in.Newest)
-	newest := in.Newest.Time()
-	require.Eventually(s.t, func() bool { return time.Since(newest) > 1500*time.Millisecond }, waitFor+time.Minute, 20*time.Millisecond)
+	s.pastNewest(s.ended(name, filepath.Join(dir, name)))
 	s.setDisabled(name, false)
 	s.waitDVR(name, func(in api.DVRInfo) bool { return in.Recording && len(in.Ranges) == 2 }, "no second range")
 }
@@ -716,7 +739,7 @@ func TestServerDVRTimeline(t *testing.T) {
 		su.Text = dvrText(dir, dvrEntry("cam", "{hls: true}", 24))
 	})
 	s.generation("cam")
-	s.gap("cam")
+	s.gap("cam", dir)
 	all := s.dvrDoc("cam", "")
 	require.Len(t, all.Ranges, 2)
 	require.Len(t, all.Gaps, 1)
@@ -845,7 +868,8 @@ func TestServerDVROpenGap(t *testing.T) {
 	s.generation("cam")
 	s.recorded("cam", 1)
 	s.setDisabled("cam", true)
-	in := s.waitDVR("cam", func(in api.DVRInfo) bool { return !in.Attached }, "still attached")
+	in := s.ended("cam", filepath.Join(dir, "cam"))
+	assert.False(t, in.Attached)
 	assert.False(t, in.Recording)
 	assert.Len(t, in.Ranges, 1)
 	assert.Equal(t, []api.DVRGap{}, in.Gaps, "an outage is no gap until a range follows it")
@@ -859,8 +883,7 @@ func TestServerDVROpenGap(t *testing.T) {
 
 	// Enabled again once the clock is past the newest: a second range, and
 	// the gap between them.
-	newest := in.Newest.Time()
-	require.Eventually(t, func() bool { return time.Since(newest) > 1500*time.Millisecond }, waitFor+time.Minute, 20*time.Millisecond)
+	s.pastNewest(in)
 	s.setDisabled("cam", false)
 	in = s.waitDVR("cam", func(in api.DVRInfo) bool { return in.Recording && len(in.Ranges) == 2 }, "no second range")
 	require.Len(t, in.Gaps, 1)

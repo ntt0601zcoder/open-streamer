@@ -71,6 +71,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 - [`GET /api/v1/config`](../reference/api.md#get-api-v1-config) shows each user's password hash as `xxxxx`, as it shows the other secrets, a hash in a comment included. A `PUT` that sends `xxxxx` back keeps the stored hash of the user with the same name. For a new or a renamed user it is refused with `422 invalid_config`, which names `users[i].password`. A log line, an error or an event that quoted a hash from a mistyped config shows `xxxxx` too. See [`users.password`](../reference/config.md#users.password).
 - The wire protocol between the server and `ostranscoder` is at version 4, for the new settings of a rendition. See [Wire protocol](../reference/wire-protocol.md).
+- The docs install a release archive, not only a build from source: [Install a release archive](../getting-started/install.md#install-a-release-archive) downloads, checks and installs one, and [Run as a service](../how-to/run-as-a-service.md) and [Upgrade](../how-to/upgrade.md) take either.
 - An MPEG-TS output, HLS's MPEG-TS form, HTTP-TS or SRT, leaves out a track whose codec MPEG-TS cannot carry, and goes on with the others. It failed before. An RTSP session leaves such a track out of its SDP in the same way. Only an AV1 track that a stream copies from another one reaches them, and each session of HTTP-TS, SRT or RTSP logs it once.
 - A player over a player limit gets an answer of its own: RTMP says `NetStream.Play.Failed`, RTSP answers `PLAY` with 503 and a `Retry-After`, and SRT rejects with the code 1402. Before, RTMP and RTSP answered as for an unknown stream, and SRT with the code 1003.
 - The limits on the players of one stream and of one address now count RTSP and RTSPS apart, and no longer count RTSP publishers.
@@ -84,6 +85,7 @@ The pull request that bumps the version renames this page after the release's ta
 - The release archives now carry the licence notice of every library built into the bundled FFmpeg (`LICENSE-libraries/`), including the code vendored in them and the Rust crates of rav1e and librsvg with Rust's standard library. Since v2.0.0 they carried only FFmpeg's own licence.
 - Every release archive now carries the licences of Go and of the Go modules in its programs (`LICENSE-go/`), and those that the console ships (`LICENSE-console/`). The archives of v2.0.0 left them out.
 - An RTSP input whose server ended the session could lose the last media the server had sent. A receiver report or a keepalive sent in that instant failed and ended the session at once, with the error `broken pipe`. The input now reads to the end of what the server sent, and ends as it does at any other end of the session.
+- A new `sessions.token_secret` could end, with the reason `auth`, a session that opened on a new token in the same instant. Only the sessions on an old token end now.
 
 ## Upgrade guide
 
@@ -101,9 +103,11 @@ Install the server and `ostranscoder` of the same release. Most installations ha
 - To move the player limits of Open Streamer v1, write `publisher.max_playback_conn_per_stream` as `sessions.max_players_per_stream`, and `publisher.max_playback_conn_total` as `sessions.max_players`. A negative number becomes `-1`. v1 counted the players of a stream on every protocol together, and this server counts them on each listener apart.
 - v1 had no limit on the players of one address. This server admits 64 from one address on each listener, HTTP-TS left out. When many players share an address, such as behind one NAT or one relay, raise `sessions.max_players_per_address`, or write `-1`.
 - A stream that failed over is still switched back by itself. Only an input that an editor pinned stays.
-- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names each one:
+- To move the viewer rules of Open Streamer v1, write each v1 policy as an entry of `policies`. Its token format is the same, so tokens that v1's minters sign keep working as long as the policy keeps its v1 secret. This server refuses some values that v1 took, and its error names the key of each one. The likely ones are:
   - A `token_secret` that is not 16 to 256 printable ASCII characters without a space, or that starts with `replace-with`. Choose a new secret, and give it to every minter: tokens signed with the old one are refused.
   - A `code` longer than 64 characters.
   - An address range with bits set past its length, such as `192.0.2.7/24`. Write `192.0.2.0/24`.
+  - An `allowed_domains` entry that is not a bare host name: one with a scheme, a port, a wildcard or an underscore. Write `example.com`, which also admits its subdomains, not `*.example.com` or `https://example.com`.
+  - An address, a country or a domain with spaces around it, which v1 trimmed. Remove the spaces. Remove them from a user agent too: this server takes one with spaces, and matches the spaces as part of the text.
   - A country rule without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db). In v1 such a rule had no country to match.
 - The server has one new dependency, `github.com/oschwald/maxminddb-golang/v2`, under the ISC licence. It ships no country database.
