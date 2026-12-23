@@ -28,6 +28,7 @@ The layout follows three rules:
 | `cmd/osconsolesync` | Pins a release of the web console into `internal/console`, and checks the pinned copy against its lock. |
 | `cmd/osdocs` | Builds, generates and serves this documentation site. |
 | `cmd/osci` | Runs one shard of the test suite, as CI does, merges the coverage profiles of the shards, and collects the licences of the Go modules in a release. |
+| `cmd/ossoak` | A developer's tool for the soak: unpacks a release into the soak's data directory, and checks the host before a run. |
 
 The [CLI reference](cli.md) lists the flags of every binary.
 
@@ -124,6 +125,7 @@ The server imports none of them.
 | `internal/soak/player` | Plays the server's outputs: long-lived players that check output time, short windows under the conform rules, and bursts of sessions. |
 | `internal/soak/load` | Runs the sources, MediaMTX and the decode probes in containers of their own. |
 | `internal/soak/control` | Drives a run: the client of the API, the webhook receiver, the reader of the event feed, and the scheduler of the operations. |
+| `internal/soak/scriptstest` | Runs the tests of the soak's root scripts, `scripts/soak/*.test.sh`. It has no code of its own. |
 
 ## Libraries under pkg
 
@@ -150,8 +152,9 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 | `internal/e2e` | The end-to-end tests: whole streams and whole servers, often against real peers such as ffmpeg and VLC. It has no other code. |
 | `internal/conform` | The property checks of frames and outputs, and the readers of each output, which `osconform` and the tests share. |
 | `internal/avsync` | Measures how far apart the picture and the sound of a stream are: the ffmpeg filter that puts flashes and tone bursts on a source, the arguments that decode an output, and the reader that pairs the marks. It starts no process. |
+| `internal/avsync/avdash` | Reads a stretch of a live DASH presentation, each segment once, and decodes the joined segments for `internal/avsync` through a run of ffmpeg that its caller makes. |
 | `internal/release` | The tests of the release flow: the scripts under `scripts/release`, `VERSION` and the shape of the workflows. It has no other code. |
-| `internal/cliflag` | Parses the command lines of `osdev`, `osconform`, `osconsolesync` and `osci`, with errors that name a flag of the command and never quote what was typed. It is the one package outside `cmd/` that imports `flag`, and it defines no flag. |
+| `internal/cliflag` | Parses the command lines of `osdev`, `osconform`, `osconsolesync`, `osci` and `ossoak`, with errors that name a flag of the command and never quote what was typed. It is the one package outside `cmd/` that imports `flag`, and it defines no flag. |
 | `internal/testpeer` | Finds the external programs that tests talk to, such as ffmpeg, VLC, GStreamer, MediaMTX and a built `ostranscoder`. |
 | `internal/transcode/transcodetest` | A fake transcoder child in pure Go, run by the tests that re-execute their own test binary as the child. |
 | `internal/metrics/metricstest` | A strict parser of the Prometheus text format. |

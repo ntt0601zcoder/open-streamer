@@ -570,8 +570,9 @@ func TestListenerSwapFailsAndRestores(t *testing.T) {
 	assert.Equal(t, gen, s.generation("cam"))
 }
 
-// The claim of an SRT listener on 0.0.0.0 is for IPv4 alone; one on every
-// address, as it is bound or as its key writes it, is for both versions.
+// The claim of an SRT listener on 0.0.0.0 is for IPv4 alone. One on [::] is
+// counted for both versions on purpose: ":9000", which is on both, reports
+// "[::]:9000" once it is bound.
 func TestSRTClaim(t *testing.T) {
 	for addr, ipv4 := range map[string]bool{"0.0.0.0:9000": true, "[::]:9000": false, ":9000": false, "127.0.0.1:9000": false} {
 		lis, err := forManager(Addrs{SRT: addr, HTTP: "0.0.0.0:9000"}, config.Server{})
