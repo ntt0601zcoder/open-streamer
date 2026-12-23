@@ -305,6 +305,7 @@ func TestJudgeChecks(t *testing.T) {
 		{"reaped", Event{Row: "runtime-churn", Kind: "op", Expect: "reaped", Got: "reaped", Value: 59}, "", "", 0},
 		{"reaped late", Event{Row: "runtime-churn", Kind: "op", Expect: "reaped", Got: "reaped", Value: 60}, "runtime-reap", "runtime-churn", S2},
 		{"listed", Event{Row: "runtime-churn", Kind: "op", Expect: "reaped", Got: "listed", Value: 300}, "runtime-reap", "runtime-churn", S1},
+		{"a churn left out", Event{Row: "runtime-churn", Kind: "op", Expect: "reaped", Got: "skipped", Value: 300}, "", "", 0},
 		{"another operation", Event{Row: "reload", Kind: "op", Got: "a", Value: 300}, "", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -457,12 +458,13 @@ func TestJudgeWebhookExcusedInPause(t *testing.T) {
 }
 
 // jkPlay feeds d of heartbeats beside the reports of play-s-fo, which reads
-// at 100 kB/s since bytes0, with a size of the recording.
-func (r *jkRun) jkPlay(d time.Duration, size func(at time.Time) float64) {
+// at 100 kB/s since start, with a size of the recording. The edits change
+// each heartbeat after that.
+func (r *jkRun) jkPlay(d time.Duration, size func(at time.Time) float64, edits ...func(*Sample)) {
 	key := SeriesKey("openstreamer_dvr_bytes", map[string]string{"stream": "s-fo"})
 	for end := r.at.Add(d); r.at.Before(end); {
 		at := r.at
-		r.beats(time.Minute, func(s *Sample) { s.Metrics[key] = size(at) })
+		r.beats(time.Minute, append([]func(*Sample){func(s *Sample) { s.Metrics[key] = size(at) }}, edits...)...)
 		r.feed(rec(Progress{At: at, Row: "play-s-fo", Connected: true, Units: uint64(at.Unix()), Bytes: uint64(at.Sub(start).Seconds()) * 100e3, WrapIn: -1}))
 	}
 }
@@ -495,6 +497,30 @@ func TestJudgeDVRSize(t *testing.T) {
 		r.feed(rec(Progress{At: r.now(), Row: "play-s-fo", Bytes: 0, WrapIn: -1}))
 		r.jkPlay(20*time.Minute, flat(720))
 		r.none("dvr-size")
+	})
+	for name, unread := range map[string]func(*Sample){
+		"the metrics unread": func(s *Sample) { s.MetricsErr = "timeout" },
+		"no series":          func(s *Sample) { delete(s.Metrics, checkDVRBytes) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			jkBoth(t, func(r *jkRun) { // an hour without a size grades none, not the last one again
+				r.jkPlay(61*time.Minute, flat(900))
+				require.Equal(r.t, 1, r.one("dvr-size", "dvr", S2).Count)
+				r.jkPlay(time.Hour, flat(1500), unread)
+				require.Equal(r.t, 1, r.one("dvr-size", "dvr", S2).Count)
+				r.jkPlay(time.Hour, flat(900))
+				require.Equal(r.t, 2, r.one("dvr-size", "dvr", S2).Count)
+			})
+		})
+	}
+	jkBoth(t, func(r *jkRun) { // back within the bound, then a second finding
+		r.jkPlay(61*time.Minute, flat(900))
+		first := r.one("dvr-size", "dvr", S2).At
+		r.jkPlay(time.Hour, flat(720))
+		r.jkPlay(time.Hour, flat(900))
+		of := r.of("dvr-size")
+		require.Len(r.t, of, 2)
+		require.ElementsMatch(r.t, []time.Time{first, first.Add(2 * time.Hour)}, []time.Time{of[0].At, of[1].At})
 	})
 	jkBoth(t, func(r *jkRun) { // no rate, no measure
 		r.beats(3*time.Hour, func(*Sample) { r.feed(rec(Progress{At: r.now(), Row: "play-s-fo", Bytes: 7, WrapIn: -1})) })
@@ -792,6 +818,10 @@ func TestJudgeAVMarks(t *testing.T) {
 			r.event(layout("", "both/320"))
 			r.event(jkAV("play-s-httpts", "no-sound", 0))
 			r.one("av-marks", "play-s-httpts", S2)
+			r.beats(time.Minute)
+			r.event(layout("video/300", "skipped")) // which leaves the layout
+			r.event(jkAV("play-s-httpts", "no-sound", 0))
+			require.Equal(r.t, 2, r.one("av-marks", "play-s-httpts", S2).Count)
 		})
 	})
 }
@@ -811,7 +841,9 @@ func TestJudgeAVCreep(t *testing.T) {
 			require.Equal(r.t, first, f.At)
 			require.Equal(r.t, 20.0, f.Value)
 			r.jkMeasures("out-dash", reload, 26) // the same episode
-			require.Equal(r.t, first, r.one("av-creep", "out-dash", S2).At)
+			f = r.one("av-creep", "out-dash", S2)
+			require.Equal(r.t, first, f.At)
+			require.Equal(r.t, 20.0, f.Value, "the nearer of the two, whichever came first")
 		})
 		both("two sides", func(r *jkRun) {
 			r.jkMeasures("out-dash", reload, 2, 4, 3, 24, -23)
@@ -862,6 +894,9 @@ func TestJudgeAVCreep(t *testing.T) {
 			{"its source started", "play-s-rtsp", 160, source("started", "s-hls", "s-rtsp"), []float64{240, 241, 242}, false},
 			{"its stream down", "play-s-rtsp", 160, func(r *jkRun) { r.beats(time.Minute, jkDown("s-rtsp")) }, []float64{240, 241, 242}, false},
 			{"another stream down", "play-s-rtsp", 160, func(r *jkRun) { r.beats(time.Minute, jkDown("s-hls")) }, []float64{181, 182}, true},
+			{"its state unread", "play-s-rtsp", 160, func(r *jkRun) {
+				r.beats(time.Minute, jkDown("s-rtsp"), func(s *Sample) { s.APIErr = "timeout" })
+			}, []float64{181, 182}, true},
 			{"its source adopted", "play-s-rtsp", 160, source("adopted", "s-hls", "s-rtsp"), []float64{181, 182}, true},
 			{"another source", "play-s-rtsp", 160, source("started", "s-fo"), []float64{181, 182}, true},
 			{"the source of s-hls", "play-s-hls", 85, source("started", "s-hls", "s-rtsp"), []float64{110, 111, 112}, false},
@@ -891,6 +926,17 @@ func TestJudgeAVCreep(t *testing.T) {
 			r.event(cut)
 			r.jkMeasures("play-s-rtsp", false, 240, 241, 242)
 			r.none("av-creep")
+		})
+	})
+	t.Run("a probe that the clock-start cut is no base", func(t *testing.T) {
+		jkBothBefore(t, func(r *jkRun) {
+			r.beats(5 * time.Minute)
+			cut := jkAV("out-dash", "paired", 40)
+			cut.At = r.now()
+			r.feed(mark("clock-start", r.now().Add(10*time.Second)))
+			r.event(cut)
+			r.jkMeasures("out-dash", false, 2, 4, 3, 24, 23)
+			require.Equal(r.t, 20.0, r.one("av-creep", "out-dash", S2).Value, "from 3, and not from 4")
 		})
 	})
 	t.Run("the clock-start", func(t *testing.T) {
@@ -967,6 +1013,16 @@ func TestJudgeAVSilent(t *testing.T) {
 			r.beats(24 * time.Hour)
 			r.none("av-silent")
 			r.beats(2 * time.Minute)
+			require.ElementsMatch(r.t, ProbeRows(plan), jkRowsOf(r.of("av-silent")))
+		})
+	})
+	t.Run("measured before the clock-start only", func(t *testing.T) {
+		jkBothBefore(t, func(r *jkRun) {
+			r.beats(2 * time.Hour)
+			r.event(jkAV("out-srt", "paired", 0))
+			r.beats(time.Minute)
+			r.feed(mark("clock-start", r.now()))
+			r.beats(24*time.Hour + 2*time.Minute)
 			require.ElementsMatch(r.t, ProbeRows(plan), jkRowsOf(r.of("av-silent")))
 		})
 	})

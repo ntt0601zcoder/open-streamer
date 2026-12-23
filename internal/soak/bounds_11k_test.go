@@ -92,8 +92,9 @@ func jkCase(bound, name string, reached, under soak.Event, before ...soak.Event)
 		}
 		j := soak.NewJudge(plan)
 		feedHeartbeats(j, t0, time.Minute, nil)
-		for i, ev := range append(slices.Clone(before), last) {
-			ev.At = nextOf(j).Add(time.Duration(i) * time.Second)
+		for _, ev := range append(slices.Clone(before), last) {
+			feedHeartbeats(j, nextOf(j), soak.SampleEvery, nil) // else a chain of events runs ahead of the heartbeats, as in a pause
+			ev.At = nextOf(j)
 			feedRecords(j, rec(ev))
 		}
 		return j.Findings()
