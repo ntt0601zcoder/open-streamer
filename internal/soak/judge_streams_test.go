@@ -69,18 +69,18 @@ func TestJudgeAPIDownS1(t *testing.T) {
 			s.Healthz, s.APIErr = false, "timeout"
 		}
 	}) // 70 s
-	f := findingOf(t, j.Findings(), "api-down")
+	f := findingOf(t, soak.JaSeamOf(j).Findings(), "api-down")
 	require.Equal(t, soak.S1, f.Severity)
 	require.False(t, f.Review)
-	require.True(t, j.Clock().Stopped)
-	require.Empty(t, j.Clock().Pauses)
+	require.True(t, soak.JaSeamOf(j).Clock().Stopped)
+	require.Empty(t, soak.JaSeamOf(j).Clock().Pauses)
 	require.Equal(t, "heartbeat", f.Row)
 	require.Equal(t, t0.Add(10*time.Minute), f.At)
 	require.Equal(t, t0.Add(10*time.Minute+60*time.Second), f.End)
 	require.Equal(t, 70.0, f.Value)
 	require.Equal(t, 6, f.Count, "the first of the seven is under the bound")
 	require.Equal(t, "timeout", f.Text)
-	require.Len(t, j.Findings(), 1)
+	require.Len(t, soak.JaSeamOf(j).Findings(), 1)
 
 	// One heartbeat is under the bound, and two are S2. Each of the three
 	// readings counts.
@@ -97,15 +97,15 @@ func TestJudgeAPIDownS1(t *testing.T) {
 			s.MetricsErr = "parse"
 		}
 	})
-	require.Len(t, j.Findings(), 2)
-	f = findingOf(t, j.Findings(), "api-down")
+	require.Len(t, soak.JaSeamOf(j).Findings(), 2)
+	f = findingOf(t, soak.JaSeamOf(j).Findings(), "api-down")
 	require.Equal(t, t0.Add(200*time.Second), f.At)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, 20.0, f.Value)
 	require.Equal(t, "timeout", f.Text)
 	require.Equal(t, 2, f.Count, "a second episode that starts in the same hour is the same finding")
 	require.Equal(t, t0.Add(810*time.Second), f.End)
-	parse := findingOf(t, j.Findings(), "metrics-parse")
+	parse := findingOf(t, soak.JaSeamOf(j).Findings(), "metrics-parse")
 	require.Equal(t, soak.S2, parse.Severity)
 	require.Equal(t, "series", parse.Row)
 	require.Equal(t, t0.Add(800*time.Second), parse.At)
@@ -125,7 +125,7 @@ func TestJudgeStepsLeaveOutPauses(t *testing.T) {
 	s.run(soak.SampleEvery)
 	s.pause("resume", 30*time.Second)
 	s.run(20 * time.Second)
-	f := findingOf(t, s.j.Findings(), "api-down")
+	f := findingOf(t, s.findings(), "api-down")
 	require.Equal(t, from, f.At)
 	require.Equal(t, 20.0, f.Value, "10 s before the pause and 10 s after it")
 
@@ -139,22 +139,62 @@ func TestJudgeStepsLeaveOutPauses(t *testing.T) {
 	s.run(20 * time.Second)
 	s.sample = func(b *soak.Sample) { b.Streams = nil }
 	s.run(40 * time.Second)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.sample = down
 	s.run(20 * time.Second)
-	f = findingOf(t, s.j.Findings(), "stream-down")
+	f = findingOf(t, s.findings(), "stream-down")
 	require.Equal(t, "s-hls", f.Row)
 	require.Equal(t, from, f.At)
 	require.Equal(t, 40.0, f.Value)
 }
 
+// TestJudgeHealthyRun: a run in which nothing goes wrong gives no finding of
+// any rule, whichever lane's. It has the records of a synthetic day but the
+// guard's, which stand for a leak, the source's first report and the ends of
+// the operations that are open as it stops. It lasts longer than the 24
+// counted hours after which a measure that never comes is silent.
+func TestJudgeHealthyRun(t *testing.T) {
+	j := soak.NewJudge(plan)
+	feedStart(j, t0)
+	s := synthetic{to: t0.Add(26 * time.Hour), players: soak.Players(plan)}
+	table := soak.Timetable()
+	for at := t0; at.Before(s.to); at = at.Add(soak.SampleEvery) {
+		for _, c := range table {
+			for _, begin := range starts(c, at, at.Add(soak.SampleEvery)) {
+				if !begin.Add(c.Length).After(s.to) {
+					s.run(c, begin)
+				}
+			}
+		}
+		s.regular(at)
+		for _, r := range s.due(at) {
+			if r.Guard == nil {
+				feedRecords(j, r)
+			}
+		}
+		feedRecords(j, rec(heartbeat(at)))
+		for _, p := range s.players {
+			feedRecords(j, rec(progressAt(p, at)))
+		}
+	}
+	require.Empty(t, j.Findings())
+	require.False(t, j.Clock().Stopped)
+	require.Equal(t, 26*time.Hour-soak.SampleEvery, j.Clock().Counted)
+}
+
 func TestJudgeMemoryFlat(t *testing.T) {
 	j := soak.NewJudge(plan)
 	h2 := feedSyntheticDay(t, j, 2*time.Hour) // 300 series per sample; returns HeapInuse after runtime.GC
-	require.Empty(t, j.Findings(), "a healthy run")
 	h24 := feedSyntheticDay(t, j, 22*time.Hour)
 	require.Less(t, h24, h2+16<<20)
-	require.Empty(t, j.Findings())
+	// The day holds a record of the guard at every full hour, which is a
+	// secret, and the mark that grades it none. No rule files anything else.
+	findings := j.Findings()
+	require.Len(t, findings, 24)
+	for _, f := range findings {
+		require.Equal(t, "secret", f.Bound, f.ID)
+		require.Equal(t, soak.SeverityNone, f.Severity, f.ID)
+	}
 	require.False(t, j.Recovering())
 	c := j.Clock()
 	require.Equal(t, 24*time.Hour-soak.SampleEvery, c.Counted)
@@ -247,22 +287,22 @@ func TestJudgeStallOutsideWindow(t *testing.T) {
 	s.feed(rec(soak.Event{At: s.at, Row: "edit-live", Kind: "planned", Streams: []string{"s-rtp"}, Window: 5 * time.Minute}))
 	s.frozen = func(row string) bool { return row == "out-rtsp" }
 	s.run(20 * time.Second)
-	require.Empty(t, s.j.Findings(), "10 s without progress")
+	require.Empty(t, s.findings(), "10 s without progress")
 	s.run(10 * time.Second)
-	f := findingOf(t, s.j.Findings(), "stall")
+	f := findingOf(t, s.findings(), "stall")
 	require.Equal(t, soak.FindingID("stall", "out-rtsp", rose), f.ID)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, "out-rtsp", f.Row)
 	require.Equal(t, rose, f.At)
 	require.Equal(t, 20.0, f.Value)
 	require.False(t, f.Review)
-	require.True(t, s.j.Clock().Stopped)
+	require.True(t, s.clock().Stopped)
 	s.run(100 * time.Second)
-	f = findingOf(t, s.j.Findings(), "stall")
+	f = findingOf(t, s.findings(), "stall")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, 120.0, f.Value)
 	require.Equal(t, s.at.Add(-soak.SampleEvery), f.End)
-	require.Len(t, s.j.Findings(), 1)
+	require.Len(t, s.findings(), 1)
 
 	// A player that starts again counts from 0, which is no stall, and a
 	// report of a row that is no player's is not read.
@@ -272,7 +312,7 @@ func TestJudgeStallOutsideWindow(t *testing.T) {
 	s.run(time.Minute)
 	s.feed(rec(soak.Progress{At: s.at, Row: "decode-probe", Units: 7}), rec(soak.Progress{At: s.at, Row: "decode-probe", Units: 7}))
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 }
 
 func TestJudgeStallAtAWindowsEnd(t *testing.T) {
@@ -285,9 +325,9 @@ func TestJudgeStallAtAWindowsEnd(t *testing.T) {
 	s.run(20 * time.Second)
 	s.frozen = func(row string) bool { return row == "out-rtsp-udp" }
 	s.run(40 * time.Second) // to 25 s after the window
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.run(10 * time.Second)
-	f := findingOf(t, s.j.Findings(), "recovery")
+	f := findingOf(t, s.findings(), "recovery")
 	require.Equal(t, begin.Add(25*time.Second), f.At)
 	require.Equal(t, 35.0, f.Value)
 	require.Equal(t, []string{"recovery"}, s.bounds())
@@ -329,12 +369,12 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 
 	s := window("failover", 25*time.Second, 50*time.Second, 6*time.Minute)
 	begin := t0.Add(time.Minute)
-	f := findingOf(t, s.j.Findings(), "switch")
+	f := findingOf(t, s.findings(), "switch")
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, "failover", f.Row)
 	require.Equal(t, begin, f.At)
 	require.Equal(t, 25.0, f.Value)
-	f = findingOf(t, s.j.Findings(), "failback")
+	f = findingOf(t, s.findings(), "failback")
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, begin.Add(3*time.Minute), f.At)
 	require.Equal(t, 50.0, f.Value)
@@ -346,11 +386,11 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 	s.active("failover", s.at.Add(5*time.Minute), false)
 	s.run(time.Minute)
 	require.Equal(t, []string{"failback", "1", "50", "50"}, s.times("failback"))
-	require.Len(t, s.j.Findings(), 2)
+	require.Len(t, s.findings(), 2)
 
 	// In time, both.
 	s = window("failover", 8*time.Second, 12*time.Second, 6*time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"failback", "1", "12", "12"}, s.times("failback"))
 	// A primary that is active before the 3 minutes are over is in time.
 	s = newJaScene(t)
@@ -360,19 +400,19 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 	s.run(3 * time.Minute)
 	s.active("failover", begin.Add(176*time.Second), false)
 	s.run(3 * time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"failback", "1", "0", "0"}, s.times("failback"))
 
 	// A server that never leaves its lost primary, and one that never
 	// leaves the backup.
 	s = window("failover", -1, -1, 6*time.Minute)
-	f = findingOf(t, s.j.Findings(), "switch")
+	f = findingOf(t, s.findings(), "switch")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, 180.0, f.Value)
 	require.Equal(t, []string{"switch"}, s.bounds())
 	require.Equal(t, []string{"switch", "1", "180", "180"}, s.times("switch"))
 	s = window("failover", 8*time.Second, -1, 10*time.Minute)
-	f = findingOf(t, s.j.Findings(), "failback")
+	f = findingOf(t, s.findings(), "failback")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, 180.0, f.Value)
 	require.Equal(t, []string{"failback"}, s.bounds())
@@ -380,9 +420,9 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 	// A flap's primary is back every 10 s: staying on it is right, and its
 	// fail-back counts from the flap's end.
 	s = window("flap", -1, -1, 6*time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s = window("flap", 5*time.Second, 50*time.Second, 6*time.Minute)
-	f = findingOf(t, s.j.Findings(), "failback")
+	f = findingOf(t, s.findings(), "failback")
 	require.Equal(t, "flap", f.Row)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, begin.Add(2*time.Minute), f.At)
@@ -410,16 +450,16 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 		return s
 	}
 	s = fro(-1)
-	f = findingOf(t, s.j.Findings(), "failback")
+	f = findingOf(t, s.findings(), "failback")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, begin.Add(2*time.Minute), f.At)
 	require.Equal(t, []string{"failback", "1", "180", "180"}, s.times("failback"))
 	s = fro(50 * time.Second)
-	require.Equal(t, 50.0, findingOf(t, s.j.Findings(), "failback").Value)
+	require.Equal(t, 50.0, findingOf(t, s.findings(), "failback").Value)
 	require.Equal(t, []string{"failback"}, s.bounds())
 	require.Equal(t, []string{"switch", "1", "5", "5"}, s.times("switch"), "the first of the window")
 	s = fro(0) // on the primary at the flap's end
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"failback", "1", "0", "0"}, s.times("failback"))
 	// An event may come before the heartbeat that would settle it.
 	s = newJaScene(t)
@@ -430,7 +470,7 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 	s.active("flap", begin.Add(115*time.Second), false)
 	s.active("flap", begin.Add(125*time.Second), true)
 	s.run(5 * time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"failback", "1", "0", "0"}, s.times("failback"))
 
 	// A pause in the window ends its reading.
@@ -440,35 +480,35 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 	s.run(10 * time.Second)
 	s.pause("gap", 5*time.Minute)
 	s.run(5 * time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.failover("failover")
 	s.pause("gap", 2*time.Minute)
 	s.active("failover", s.at, true)
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 }
 
 func TestJudgeUnplannedRestartS1(t *testing.T) {
 	s := newJaScene(t)
 	s.restarts = 3 // of the unit, before the run: a baseline
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.sample = func(b *soak.Sample) { b.ProcErr = "gone" }
 	s.start = 9000
 	s.run(20 * time.Second)
-	require.Empty(t, s.j.Findings(), "a heartbeat that did not read the process says nothing")
+	require.Empty(t, s.findings(), "a heartbeat that did not read the process says nothing")
 	s.sample = nil
 	at := s.at
 	s.run(time.Minute)
-	f := findingOf(t, s.j.Findings(), "server-restart")
+	f := findingOf(t, s.findings(), "server-restart")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, "process", f.Row)
 	require.Equal(t, at, f.At)
 	require.Equal(t, 1.0, f.Value)
 	require.Equal(t, 1, f.Count)
 	require.False(t, f.Review)
-	require.True(t, s.j.Clock().Stopped)
-	require.Len(t, s.j.Findings(), 1)
+	require.True(t, s.clock().Stopped)
+	require.Len(t, s.findings(), 1)
 
 	// The unit's count alone.
 	s = newJaScene(t)
@@ -491,52 +531,52 @@ func TestJudgePauseHidesNoCrash(t *testing.T) {
 	}
 
 	s, end := paused("resume", func(s *jaScene, _, _ *float64) { s.start = 9000 })
-	f := findingOf(t, s.j.Findings(), "server-restart")
+	f := findingOf(t, s.findings(), "server-restart")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, end, f.At, "at the pause's end")
-	require.Len(t, s.j.Findings(), 1)
+	require.Len(t, s.findings(), 1)
 
 	s, end = paused("resume", func(s *jaScene, _, _ *float64) { s.restarts++ })
-	require.Equal(t, end, findingOf(t, s.j.Findings(), "server-restart").At)
+	require.Equal(t, end, findingOf(t, s.findings(), "server-restart").At)
 
 	s, end = paused("resume", func(_ *jaScene, failures, exits *float64) { *failures, *exits = 1, 1 })
-	f = findingOf(t, s.j.Findings(), "transcoder-exit")
+	f = findingOf(t, s.findings(), "transcoder-exit")
 	require.Equal(t, "abr-nv", f.Row)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, end, f.At)
-	f = findingOf(t, s.j.Findings(), "stream-restart")
+	f = findingOf(t, s.findings(), "stream-restart")
 	require.Equal(t, "s-udp", f.Row)
 	require.Equal(t, soak.S2, f.Severity)
-	require.Len(t, s.j.Findings(), 2)
+	require.Len(t, s.findings(), 2)
 	for _, kind := range []string{"gap", "suspend"} {
 		s, _ = paused(kind, func(_ *jaScene, failures, _ *float64) { *failures = 3 })
-		require.Equal(t, soak.S1, findingOf(t, s.j.Findings(), "stream-restart").Severity, kind)
-		require.Len(t, s.j.Findings(), 1)
+		require.Equal(t, soak.S1, findingOf(t, s.findings(), "stream-restart").Severity, kind)
+		require.Len(t, s.findings(), 1)
 	}
 
 	// After a reboot every process is new, and the counters are at 0.
 	s, _ = paused("reboot", func(*jaScene, *float64, *float64) {})
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s, _ = paused("reboot", func(_ *jaScene, failures, exits *float64) { *failures, *exits = 2, 1 })
-	require.Empty(t, s.j.Findings(), "what failed while the host came up is recovery")
+	require.Empty(t, s.findings(), "what failed while the host came up is recovery")
 	require.Equal(t, []string{"s-udp", "0", "2", "-", "pipeline 2"}, jaRow(t, s.seam().Table(t, "Failure restarts", 1), "s-udp"))
 
 	// Only the unit's count shows a crash on the new boot.
 	s, end = paused("reboot", func(s *jaScene, _, _ *float64) { s.restarts = 1 })
-	f = findingOf(t, s.j.Findings(), "server-restart")
+	f = findingOf(t, s.findings(), "server-restart")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, end, f.At)
-	require.Len(t, s.j.Findings(), 1)
+	require.Len(t, s.findings(), 1)
 	s, failures, exits := jaCounting(t)
 	s.pause("reboot", 2*time.Minute)
 	s.restarts = 2
 	s.sample = func(b *soak.Sample) { b.ProcErr = "gone" }
 	s.run(10 * time.Second)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.sample = jaCounters(failures, exits)
 	end = s.at
 	s.run(time.Minute)
-	require.Equal(t, end, findingOf(t, s.j.Findings(), "server-restart").At)
+	require.Equal(t, end, findingOf(t, s.findings(), "server-restart").At)
 }
 
 func TestJudgeStreamRestart(t *testing.T) {
@@ -544,7 +584,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	*failures = 1
 	at := s.at
 	s.run(time.Minute)
-	f := findingOf(t, s.j.Findings(), "stream-restart")
+	f := findingOf(t, s.findings(), "stream-restart")
 	require.Equal(t, soak.FindingID("stream-restart", "s-udp", at), f.ID)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, "s-udp", f.Row)
@@ -552,14 +592,14 @@ func TestJudgeStreamRestart(t *testing.T) {
 	require.Equal(t, 1.0, f.Value)
 	require.Equal(t, 1, f.Count)
 	require.Equal(t, "pipeline", f.Text)
-	require.Len(t, s.j.Findings(), 1)
+	require.Len(t, s.findings(), 1)
 	// Three within 24 hours are S1, in the one finding.
 	*failures = 2
 	s.run(time.Minute)
-	require.Equal(t, soak.S2, findingOf(t, s.j.Findings(), "stream-restart").Severity)
+	require.Equal(t, soak.S2, findingOf(t, s.findings(), "stream-restart").Severity)
 	*failures = 3
 	s.run(time.Minute)
-	f = findingOf(t, s.j.Findings(), "stream-restart")
+	f = findingOf(t, s.findings(), "stream-restart")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, 3.0, f.Value)
 	require.Equal(t, at, f.At)
@@ -573,7 +613,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	*failures = 2
 	s.minutes(5)
 	require.Equal(t, []string{"stream-restart", "stream-restart"}, s.bounds())
-	for _, f := range s.j.Findings() {
+	for _, f := range s.findings() {
 		require.Equal(t, soak.S2, f.Severity)
 		require.Equal(t, 1.0, f.Value)
 	}
@@ -595,7 +635,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 		open(s)
 		*failures = 1
 		s.run(time.Minute)
-		require.Empty(t, s.j.Findings(), name)
+		require.Empty(t, s.findings(), name)
 		require.Equal(t, []string{"s-udp", "0", "1", "-", "pipeline 1"}, jaRow(t, s.seam().Table(t, "Failure restarts", 1), "s-udp"), name)
 	}
 	// A rise that the heartbeat after a window shows fell in it, or not.
@@ -604,7 +644,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	s.run(10 * time.Second)
 	*failures = 1
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 
 	// Those that do not.
 	counted := map[string]func(s *jaScene){
@@ -623,7 +663,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 		open(s)
 		*failures = 1
 		s.run(time.Minute)
-		f := findingOf(t, s.j.Findings(), "stream-restart")
+		f := findingOf(t, s.findings(), "stream-restart")
 		require.Equal(t, soak.S2, f.Severity, name)
 		require.Equal(t, []string{"stream-restart"}, s.bounds(), name)
 	}
@@ -636,10 +676,10 @@ func TestJudgeStreamRestart(t *testing.T) {
 	s.run(time.Minute)
 	churn = 0
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings(), "the stream was made again")
+	require.Empty(t, s.findings(), "the stream was made again")
 	churn = 1
 	s.run(time.Minute)
-	f = findingOf(t, s.j.Findings(), "stream-restart")
+	f = findingOf(t, s.findings(), "stream-restart")
 	require.Equal(t, "s-churn", f.Row)
 	require.Equal(t, 1.0, f.Value)
 	require.Empty(t, f.Text, "no category")
@@ -651,10 +691,10 @@ func TestJudgeStreamRestart(t *testing.T) {
 	*failures, s.start = 0, 9000
 	s.run(time.Minute)
 	require.Equal(t, []string{"server-restart", "stream-restart"}, s.bounds())
-	require.Equal(t, 5.0, findingOf(t, s.j.Findings(), "stream-restart").Value, "the new process counts from 0")
+	require.Equal(t, 5.0, findingOf(t, s.findings(), "stream-restart").Value, "the new process counts from 0")
 	*failures, s.start = 2, 9500
 	s.run(time.Minute)
-	f = findingOf(t, s.j.Findings(), "stream-restart")
+	f = findingOf(t, s.findings(), "stream-restart")
 	require.Equal(t, 7.0, f.Value, "the 2 of the next process count")
 	require.Equal(t, soak.S1, f.Severity)
 
@@ -664,7 +704,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	s.run(time.Minute)
 	*failures, s.start = 2, 9000
 	s.run(time.Minute)
-	require.Equal(t, 3.0, findingOf(t, s.j.Findings(), "stream-restart").Value, "1, and the 2 of the new process")
+	require.Equal(t, 3.0, findingOf(t, s.findings(), "stream-restart").Value, "1, and the 2 of the new process")
 
 	// A stream that is made again counts from 0, though each life fails as
 	// often as the one before. Between two lives neither the metrics nor the
@@ -693,12 +733,12 @@ func TestJudgeStreamRestart(t *testing.T) {
 			lives(true, 1) // one that failed before a heartbeat saw it
 			lives(false, 0)
 		}
-		f = findingOf(t, s.j.Findings(), "stream-restart")
+		f = findingOf(t, s.findings(), "stream-restart")
 		require.Equal(t, churned, f.Row, name)
 		require.Equal(t, 8.0, f.Value, name)
 		require.Equal(t, soak.S1, f.Severity, name)
 		if name == "the metrics" {
-			require.Equal(t, 8.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+			require.Equal(t, 8.0, findingOf(t, s.findings(), "transcoder-exit").Value)
 		}
 	}
 	// The exits count from 0 in every generation, while the stream stays. A
@@ -717,12 +757,12 @@ func TestJudgeStreamRestart(t *testing.T) {
 	s.run(10 * time.Second)
 	s.sample = base
 	s.run(10 * time.Second)
-	require.Equal(t, 1.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+	require.Equal(t, 1.0, findingOf(t, s.findings(), "transcoder-exit").Value)
 	s.sample = func(b *soak.Sample) { delete(b.Metrics, jaExits("abr-nv")) }
 	s.run(10 * time.Second)
 	s.sample = base
 	s.run(10 * time.Second)
-	require.Equal(t, 2.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+	require.Equal(t, 2.0, findingOf(t, s.findings(), "transcoder-exit").Value)
 	s.sample = func(b *soak.Sample) { // and here it does not
 		b.MetricsErr, b.Metrics = "timeout", nil
 		b.Streams = slices.DeleteFunc(b.Streams, func(st soak.StreamState) bool { return st.Name == "abr-nv" })
@@ -730,7 +770,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	s.run(10 * time.Second)
 	s.sample = base
 	s.run(10 * time.Second)
-	require.Equal(t, 3.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+	require.Equal(t, 3.0, findingOf(t, s.findings(), "transcoder-exit").Value)
 
 	// The restarts of an edit are no failure.
 	s, _, _ = jaCounting(t)
@@ -742,7 +782,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 		edits++
 		s.run(10 * time.Second)
 	}
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 
 	// Without the metrics, the status has the same counter.
 	s, failures, _ = jaCounting(t)
@@ -755,7 +795,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	s.run(10 * time.Second)
 	s.sample = base
 	s.run(time.Minute)
-	f = findingOf(t, s.j.Findings(), "stream-restart")
+	f = findingOf(t, s.findings(), "stream-restart")
 	require.Equal(t, 1.0, f.Value)
 	require.Equal(t, 1, f.Count, "the metrics show the same rise, once")
 	require.Equal(t, "pipeline", f.Text)
@@ -765,7 +805,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	*exits = 1
 	at = s.at
 	s.run(time.Minute)
-	f = findingOf(t, s.j.Findings(), "transcoder-exit")
+	f = findingOf(t, s.findings(), "transcoder-exit")
 	require.Equal(t, soak.FindingID("transcoder-exit", "abr-nv", at), f.ID)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, "abr-nv", f.Row)
@@ -773,7 +813,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	require.Equal(t, []string{"transcoder-exit"}, s.bounds())
 	*exits = 3
 	s.run(time.Minute)
-	require.Equal(t, soak.S1, findingOf(t, s.j.Findings(), "transcoder-exit").Severity)
+	require.Equal(t, soak.S1, findingOf(t, s.findings(), "transcoder-exit").Severity)
 
 	// The streams outside the plan are counted too, and forgotten once the
 	// server lists many more than it has.
@@ -790,7 +830,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 		live++
 	}
 	s.run(100 * soak.SampleEvery)
-	f = findingOf(t, s.j.Findings(), "stream-restart")
+	f = findingOf(t, s.findings(), "stream-restart")
 	require.Equal(t, "live/da", f.Row)
 	require.Equal(t, 1.0, f.Value, "a series that comes after the run's first heartbeat counts from 0")
 	rows := s.seam().Table(t, "Failure restarts", 1).Rows
@@ -807,29 +847,29 @@ func TestJudgeHostStarvedNeedsGrade(t *testing.T) {
 	}
 	at := s.at
 	s.run(time.Minute)
-	f := findingOf(t, s.j.Findings(), "stream-down")
+	f := findingOf(t, s.findings(), "stream-down")
 	require.Equal(t, soak.FindingID("stream-down", "s-hls", at), f.ID)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, "backoff", f.Text)
 	require.True(t, f.Review)
 	require.Equal(t, "starved", f.Why)
-	require.Equal(t, time.Minute, s.j.Clock().Starved)
-	require.False(t, s.j.Clock().Stopped, "it waits for a grade")
+	require.Equal(t, time.Minute, s.clock().Starved)
+	require.False(t, s.clock().Stopped, "it waits for a grade")
 	s.run(2 * time.Minute)
-	f = findingOf(t, s.j.Findings(), "stream-down")
+	f = findingOf(t, s.findings(), "stream-down")
 	require.Equal(t, soak.S1, f.Severity)
 	require.True(t, f.Review)
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 
 	changed := s.feed(rec(soak.Mark{At: s.at, Kind: "grade", Finding: f.ID, Severity: soak.S1, Reason: "confirmed"}))
 	require.Len(t, changed, 1)
 	require.False(t, changed[0].Review)
 	require.Equal(t, "starved", changed[0].Why)
 	require.Equal(t, soak.S1, changed[0].Severity)
-	require.Equal(t, []string{f.ID}, s.j.Clock().StoppedBy)
+	require.Equal(t, []string{f.ID}, s.clock().StoppedBy)
 	s.run(10 * time.Second)
-	require.False(t, findingOf(t, s.j.Findings(), "stream-down").Review, "the grade holds when the finding goes on")
-	require.True(t, s.j.Clock().Stopped)
+	require.False(t, findingOf(t, s.findings(), "stream-down").Review, "the grade holds when the finding goes on")
+	require.True(t, s.clock().Stopped)
 
 	// The heartbeat that ends a pause adds no time, and may be starved.
 	after := newJaScene(t)
@@ -838,17 +878,17 @@ func TestJudgeHostStarvedNeedsGrade(t *testing.T) {
 	after.start = 9000
 	after.sample = func(b *soak.Sample) { b.Host.CPUBusy = 0.97 }
 	after.run(soak.SampleEvery)
-	require.Zero(t, after.j.Clock().Starved)
-	f = findingOf(t, after.j.Findings(), "server-restart")
+	require.Zero(t, after.clock().Starved)
+	f = findingOf(t, after.findings(), "server-restart")
 	require.True(t, f.Review)
 	require.Equal(t, "starved", f.Why)
-	require.False(t, after.j.Clock().Stopped)
+	require.False(t, after.clock().Stopped)
 
 	// A finding that opens after the starved minutes waits for nothing.
 	s.sample = func(b *soak.Sample) { jaStates(b, "backoff", "s-udp") }
 	s.run(time.Minute)
-	require.Len(t, s.j.Findings(), 2)
-	for _, f := range s.j.Findings() {
+	require.Len(t, s.findings(), 2)
+	for _, f := range s.findings() {
 		require.Equal(t, f.Row == "s-hls", f.Why == "starved", f.ID)
 		require.False(t, f.Review, f.ID)
 	}
@@ -868,7 +908,7 @@ func TestJudgeSourceExitNeedsGrade(t *testing.T) {
 	}
 	s.run(time.Minute)
 	require.Equal(t, []string{"stall", "stall", "stream-down", "stream-down"}, s.bounds())
-	for _, f := range s.j.Findings() {
+	for _, f := range s.findings() {
 		require.True(t, f.Review, f.ID)
 		if f.Row == "s-hls" || f.Row == "play-s-hls" {
 			require.Equal(t, "source-exit", f.Why, f.ID)
@@ -876,7 +916,7 @@ func TestJudgeSourceExitNeedsGrade(t *testing.T) {
 			require.Equal(t, "starved", f.Why, f.ID)
 		}
 	}
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 
 	// More than 30 s after the exit, a finding is the server's.
 	s = newJaScene(t)
@@ -885,10 +925,10 @@ func TestJudgeSourceExitNeedsGrade(t *testing.T) {
 	s.run(40 * time.Second)
 	s.sample = func(b *soak.Sample) { jaStates(b, "no_input", "s-hls") }
 	s.run(time.Minute)
-	f := findingOf(t, s.j.Findings(), "stream-down")
+	f := findingOf(t, s.findings(), "stream-down")
 	require.False(t, f.Review)
 	require.Empty(t, f.Why)
-	require.True(t, s.j.Clock().Stopped)
+	require.True(t, s.clock().Stopped)
 
 	// The source of s-srtc listens for the server's caller, and ends when a
 	// planned window of the stream stops that: such an exit is expected, and
@@ -902,10 +942,10 @@ func TestJudgeSourceExitNeedsGrade(t *testing.T) {
 		exit(s, "in-srt-caller", "s-srtc")
 		s.sample = func(b *soak.Sample) { jaStates(b, "no_input", "s-srtc") }
 		s.run(time.Minute)
-		f = findingOf(t, s.j.Findings(), "stream-down")
+		f = findingOf(t, s.findings(), "stream-down")
 		require.Equal(t, "s-srtc", f.Row)
 		require.Equal(t, !planned, f.Review)
-		require.Equal(t, planned, s.j.Clock().Stopped)
+		require.Equal(t, planned, s.clock().Stopped)
 	}
 
 	// No other source is excused so: MediaMTX ends in a failover's window of
@@ -918,11 +958,11 @@ func TestJudgeSourceExitNeedsGrade(t *testing.T) {
 	s.sample = func(b *soak.Sample) { jaStates(b, "no_input", "s-fo", "s-hls", "s-rtsp") }
 	s.run(time.Minute)
 	require.Equal(t, []string{"stream-down", "stream-down", "switch"}, s.bounds())
-	for _, f := range s.j.Findings() {
+	for _, f := range s.findings() {
 		require.True(t, f.Review, f.ID)
 		require.Equal(t, "source-exit", f.Why, f.ID)
 	}
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 }
 
 func TestJudgeReviewBounds(t *testing.T) {
@@ -933,30 +973,30 @@ func TestJudgeReviewBounds(t *testing.T) {
 		s.pause("gap", 2*time.Minute)
 		s.run(30 * time.Second)
 	}
-	require.Empty(t, s.j.Findings(), "nine pauses")
+	require.Empty(t, s.findings(), "nine pauses")
 	s.pause("gap", 2*time.Minute)
 	at := s.at
 	s.run(30 * time.Second)
 	s.pause("gap", 2*time.Minute)
 	s.run(30 * time.Second)
-	require.Len(t, s.j.Clock().Pauses, 11)
-	f := findingOf(t, s.j.Findings(), "pauses")
+	require.Len(t, s.clock().Pauses, 11)
+	f := findingOf(t, s.findings(), "pauses")
 	require.Equal(t, soak.FindingID("pauses", "clock", at), f.ID)
 	require.Equal(t, "clock", f.Row)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, 11.0, f.Value)
 	require.True(t, f.Review)
 	require.Equal(t, "review-bound", f.Why)
-	require.False(t, s.j.Clock().Stopped)
-	require.Len(t, s.j.Findings(), 1)
+	require.False(t, s.clock().Stopped)
+	require.Len(t, s.findings(), 1)
 
 	changed := s.feed(rec(soak.Mark{At: s.at, Kind: "grade", Finding: f.ID, Reason: "tool-fault"}))
 	require.Len(t, changed, 1)
 	s.run(30 * time.Second)
-	f = findingOf(t, s.j.Findings(), "pauses")
+	f = findingOf(t, s.findings(), "pauses")
 	require.Equal(t, soak.SeverityNone, f.Severity)
 	require.False(t, f.Review)
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 
 	// The paused time, the starts of the tool and the starved time.
 	s = newJaScene(t)
@@ -964,11 +1004,11 @@ func TestJudgeReviewBounds(t *testing.T) {
 	s.run(time.Minute)
 	s.pause("gap", 24*time.Hour)
 	s.run(time.Minute)
-	f = findingOf(t, s.j.Findings(), "paused-hours")
+	f = findingOf(t, s.findings(), "paused-hours")
 	require.Equal(t, "clock", f.Row)
 	require.True(t, f.Review)
 	require.InDelta(t, 24, f.Value, 0.01)
-	require.Len(t, s.j.Findings(), 1)
+	require.Len(t, s.findings(), 1)
 
 	s = newJaScene(t)
 	s.players = nil
@@ -977,14 +1017,14 @@ func TestJudgeReviewBounds(t *testing.T) {
 		s.pause("resume", 30*time.Second)
 		s.run(time.Minute)
 	}
-	f = findingOf(t, s.j.Findings(), "tool-restarts")
+	f = findingOf(t, s.findings(), "tool-restarts")
 	require.Equal(t, "tool", f.Row)
 	require.Equal(t, 3.0, f.Value)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, "review-bound", f.Why)
 	require.Equal(t, t0.Add(time.Minute+30*time.Second), f.At, "from the first of the 24 hours")
-	require.False(t, s.j.Clock().Stopped)
-	require.Len(t, s.j.Findings(), 1)
+	require.False(t, s.clock().Stopped)
+	require.Len(t, s.findings(), 1)
 
 	// Three more, once those are more than 24 hours old, are a finding from
 	// the first of them on.
@@ -995,26 +1035,25 @@ func TestJudgeReviewBounds(t *testing.T) {
 		s.run(time.Minute)
 	}
 	require.Equal(t, []string{"tool-restarts", "tool-restarts"}, s.bounds())
-	require.Equal(t, again, s.j.Findings()[1].At)
+	require.Equal(t, again, s.findings()[1].At)
 
 	s = newJaScene(t)
 	s.players = nil
 	s.minutes(2)
 	s.sample = func(b *soak.Sample) { b.Host.CPUBusy = 0.97 }
 	s.minutes(12*60 - 1)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.minutes(2)
-	require.Equal(t, 12*time.Hour+time.Minute, s.j.Clock().Starved)
-	f = findingOf(t, s.j.Findings(), "starved-hours")
+	require.Equal(t, 12*time.Hour+time.Minute, s.clock().Starved)
+	f = findingOf(t, s.findings(), "starved-hours")
 	require.Equal(t, "host", f.Row)
 	require.True(t, f.Review)
 	require.Equal(t, "starved", f.Why, "the first of the reasons that hold")
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 }
 
 func TestJudgeIgnoresPreClockStart(t *testing.T) {
-	j := soak.NewJudge(plan)
-	s := &jaScene{t: t, j: j, at: t0, began: start, units: map[string]uint64{}}
+	s := &jaScene{t: t, j: soak.NewJudge(plan), at: t0, began: start, units: map[string]uint64{}}
 	down := func(from time.Time) func(*soak.Sample) {
 		return func(b *soak.Sample) {
 			if !b.At.Before(from) && b.At.Before(from.Add(5*time.Minute)) {
@@ -1025,24 +1064,24 @@ func TestJudgeIgnoresPreClockStart(t *testing.T) {
 	s.feed(mark("run-start", t0))
 	s.sample = down(t0.Add(10 * time.Minute))
 	s.run(time.Hour)
-	f := findingOf(t, j.Findings(), "stream-down")
+	f := findingOf(t, s.findings(), "stream-down")
 	require.True(t, f.Calibration)
 	require.Equal(t, soak.FindingID("stream-down", "s-hls", t0.Add(10*time.Minute))+".cal", f.ID)
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, 300.0, f.Value)
-	require.False(t, j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 
 	s.feed(mark("clock-start", s.at))
-	require.False(t, j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 	s.sample = down(s.at.Add(10 * time.Minute))
 	s.run(time.Hour)
-	require.Len(t, j.Findings(), 2)
-	f = j.Findings()[1]
+	require.Len(t, s.findings(), 2)
+	f = s.findings()[1]
 	require.False(t, f.Calibration)
 	require.Equal(t, soak.FindingID("stream-down", "s-hls", t0.Add(70*time.Minute)), f.ID)
 	require.Equal(t, soak.S1, f.Severity)
-	require.Equal(t, []string{f.ID}, j.Clock().StoppedBy)
-	require.True(t, j.Findings()[0].Calibration)
+	require.Equal(t, []string{f.ID}, s.clock().StoppedBy)
+	require.True(t, s.findings()[0].Calibration)
 }
 
 func TestJudgeCountsStartAtClockStart(t *testing.T) {
@@ -1073,7 +1112,7 @@ func TestJudgeCountsStartAtClockStart(t *testing.T) {
 	require.Equal(t, []string{"stream-restart", "stream-restart", "tool-restarts", "transcoder-exit", "transcoder-exit"}, s.bounds())
 	for _, bound := range []string{"stream-restart", "transcoder-exit"} {
 		var cal, run []soak.Finding
-		for _, f := range s.j.Findings() {
+		for _, f := range s.findings() {
 			switch {
 			case f.Bound != bound:
 			case f.Calibration:
@@ -1089,17 +1128,17 @@ func TestJudgeCountsStartAtClockStart(t *testing.T) {
 		require.Equal(t, 1.0, run[0].Value, bound)
 		require.Equal(t, soak.S2, run[0].Severity, "never an S1: the sum starts again at the mark")
 	}
-	f := findingOf(t, s.j.Findings(), "tool-restarts")
+	f := findingOf(t, s.findings(), "tool-restarts")
 	require.True(t, f.Calibration)
 	require.Equal(t, 4.0, f.Value, "the start and the three resumes")
 	require.Equal(t, t0, f.At)
 
 	s = counted(0)
-	for _, f := range s.j.Findings() {
+	for _, f := range s.findings() {
 		require.True(t, f.Calibration, f.ID)
 	}
-	require.Len(t, s.j.Findings(), 3)
-	require.False(t, s.j.Clock().Stopped)
+	require.Len(t, s.findings(), 3)
+	require.False(t, s.clock().Stopped)
 
 	// A budget of the whole run is no count of 24 hours: one that is still
 	// reached at the mark opens a finding again there.
@@ -1110,17 +1149,17 @@ func TestJudgeCountsStartAtClockStart(t *testing.T) {
 		s.pause("gap", 2*time.Minute)
 		s.run(30 * time.Second)
 	}
-	require.True(t, findingOf(t, s.j.Findings(), "pauses").Calibration)
+	require.True(t, findingOf(t, s.findings(), "pauses").Calibration)
 	began := s.at.Add(-5 * time.Second)
 	s.feed(mark("clock-start", began))
 	s.run(time.Minute)
 	require.Equal(t, []string{"pauses", "pauses"}, s.bounds())
-	f = s.j.Findings()[0]
+	f = s.findings()[0]
 	require.False(t, f.Calibration)
 	require.Equal(t, began, f.At)
 	require.Equal(t, 10.0, f.Value)
 	require.True(t, f.Review)
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 }
 
 func TestJudgeEpisodeSpanningClockStartCounts(t *testing.T) {
@@ -1134,12 +1173,12 @@ func TestJudgeEpisodeSpanningClockStartCounts(t *testing.T) {
 	began := s.at
 	require.Equal(t, began.Hour(), from.Hour(), "both start in the same hour")
 	s.feed(mark("clock-start", began))
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 	s.run(2 * time.Hour)
 
 	for _, bound := range []string{"stream-down", "stall"} {
 		var of []soak.Finding
-		for _, f := range s.j.Findings() {
+		for _, f := range s.findings() {
 			if f.Bound == bound {
 				of = append(of, f)
 			}
@@ -1154,11 +1193,11 @@ func TestJudgeEpisodeSpanningClockStartCounts(t *testing.T) {
 		require.Equal(t, soak.S1, run.Severity, bound)
 		require.Equal(t, s.at.Add(-soak.SampleEvery), run.End, bound)
 		require.Equal(t, run.ID+".cal", cal.ID, bound)
-		require.Contains(t, s.j.Clock().StoppedBy, run.ID)
-		require.NotContains(t, s.j.Clock().StoppedBy, cal.ID)
+		require.Contains(t, s.clock().StoppedBy, run.ID)
+		require.NotContains(t, s.clock().StoppedBy, cal.ID)
 	}
-	require.Len(t, s.j.Findings(), 4)
-	require.InDelta(t, 7200, findingOf(t, s.j.Findings()[:1], "stall").Value, 10)
+	require.Len(t, s.findings(), 4)
+	require.InDelta(t, 7200, findingOf(t, s.findings()[:1], "stall").Value, 10)
 
 	// The same for a server that does not answer, and for a player that
 	// does not come back after a planned window.
@@ -1173,7 +1212,7 @@ func TestJudgeEpisodeSpanningClockStartCounts(t *testing.T) {
 	s.feed(mark("clock-start", began))
 	s.run(5 * time.Minute)
 	require.Equal(t, []string{"api-down", "api-down", "metrics-parse", "metrics-parse", "recovery", "recovery"}, s.bounds())
-	for i, f := range s.j.Findings() {
+	for i, f := range s.findings() {
 		if i%2 == 0 {
 			require.False(t, f.Calibration, f.ID)
 			require.Equal(t, began, f.At, f.ID)
@@ -1182,10 +1221,10 @@ func TestJudgeEpisodeSpanningClockStartCounts(t *testing.T) {
 		require.True(t, f.Calibration, f.ID)
 		require.Equal(t, began, f.End, f.ID)
 	}
-	require.Equal(t, 290.0, findingOf(t, s.j.Findings()[:1], "api-down").Value, "from the mark to the last heartbeat")
-	require.Equal(t, 30.0, findingOf(t, s.j.Findings()[2:3], "metrics-parse").Value, "the heartbeats since the mark")
-	require.Equal(t, 290.0, findingOf(t, s.j.Findings()[4:5], "recovery").Value)
-	require.Equal(t, 230.0, findingOf(t, s.j.Findings()[5:], "recovery").Value, "from the window's end to the last heartbeat before the mark")
+	require.Equal(t, 290.0, findingOf(t, s.findings()[:1], "api-down").Value, "from the mark to the last heartbeat")
+	require.Equal(t, 30.0, findingOf(t, s.findings()[2:3], "metrics-parse").Value, "the heartbeats since the mark")
+	require.Equal(t, 290.0, findingOf(t, s.findings()[4:5], "recovery").Value)
+	require.Equal(t, 230.0, findingOf(t, s.findings()[5:], "recovery").Value, "from the window's end to the last heartbeat before the mark")
 }
 
 func TestGradeSurvivesRejudge(t *testing.T) {
@@ -1204,12 +1243,12 @@ func TestGradeSurvivesRejudge(t *testing.T) {
 	}
 	for _, d := range []time.Duration{40 * time.Second, 5 * time.Minute} {
 		s := judged(d)
-		f := findingOf(t, s.j.Findings(), "stall")
+		f := findingOf(t, s.findings(), "stall")
 		require.Equal(t, "stall.out-rtsp.20261215T03", f.ID)
 		require.Equal(t, d.Seconds(), f.Value, "what the rule made of it")
 		require.Equal(t, soak.SeverityNone, f.Severity, "the grade has the last word")
 		require.False(t, f.Review)
-		require.False(t, s.j.Clock().Stopped)
+		require.False(t, s.clock().Stopped)
 	}
 
 	// A grade that the ledger holds before its finding applies when the
@@ -1219,7 +1258,7 @@ func TestGradeSurvivesRejudge(t *testing.T) {
 	s.run(time.Minute)
 	s.frozen = func(row string) bool { return row == "out-rtsp" }
 	s.run(5 * time.Minute)
-	f := findingOf(t, s.j.Findings(), "stall")
+	f := findingOf(t, s.findings(), "stall")
 	require.Equal(t, soak.S3, f.Severity)
-	require.False(t, s.j.Clock().Stopped)
+	require.False(t, s.clock().Stopped)
 }

@@ -120,7 +120,7 @@ The server imports none of them.
 
 | Package | What it does |
 |---|---|
-| `internal/soak` | The soak as data: its rows, bounds, ports, players and timetable, the records of its ledger, and the judge that turns them into findings and a verdict. |
+| `internal/soak` | The soak as data: its rows, bounds, ports, players, timetable and two runs, the records of its ledger, and the judge that turns them into findings and a verdict. |
 | `internal/soak/sample` | Takes the heartbeat: one reading of the server, its children and the host every ten seconds, whatever fails. |
 | `internal/soak/player` | Plays the server's outputs: long-lived players that check output time, short windows under the conform rules, and bursts of sessions. |
 | `internal/soak/load` | Runs the sources, MediaMTX and the decode probes in containers of their own. |
