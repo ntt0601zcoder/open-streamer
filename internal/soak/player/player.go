@@ -364,7 +364,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	}
 	p.tc.Start()
 	p.c.beyond24.Store(false)
-	s := &session{t: p.t, http: p.http, tc: p.tc, c: &p.c}
+	s := &session{t: p.t, http: p.http, tc: p.tc, c: &p.c, asked: g.tok}
 	s.grant.Store(g)
 	minter.Go(func() { p.mintAhead(ctx, cancel, s) })
 	s.watch = time.AfterFunc(p.t.ReadTimeout, func() { cancel(errStalled) })
@@ -383,7 +383,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	if err == nil {
 		err = io.EOF
 	}
-	return s.grant.Load().tok.refused(err)
+	return s.asked.refused(err)
 }
 
 // session is one connection of a player, and what a protocol's loop tells
@@ -391,6 +391,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 type session struct {
 	t           Target
 	grant       atomic.Pointer[grant] // the latest; mintAhead changes it
+	asked       token                 // of the last address, which a refusal is about
 	http        *http.Client
 	tc          *TimeCheck
 	c           *counters
@@ -403,8 +404,13 @@ type session struct {
 	body   bytes.Buffer
 }
 
-// address is the target's, with the token to ask with now.
-func (s *session) address() string { return s.grant.Load().address }
+// address is the target's, with the token to ask with from now on. Only the
+// protocol's loop calls it.
+func (s *session) address() string {
+	g := s.grant.Load()
+	s.asked = g.tok
+	return g.address
+}
 
 // connected says that the output answered.
 func (s *session) connected() { s.connectedWith(nil) }

@@ -100,12 +100,17 @@ func coGuard(t *testing.T, dir string) *soak.Guard {
 // and heartbeats every 10 s for d.
 func coLedger(t *testing.T, dir string, at time.Time, d time.Duration) {
 	t.Helper()
-	g := coGuard(t, dir)
-	require.NoError(t, soak.AppendMark(dir, g, soak.Mark{Kind: "run-start", At: at, Version: "v2.0.2", Journal: true}))
-	l, err := soak.OpenLedger(dir, g, nil)
+	require.NoError(t, soak.AppendMark(dir, coGuard(t, dir), soak.Mark{Kind: "run-start", At: at, Version: "v2.0.2", Journal: true}))
+	coBeats(t, dir, at, 0, d)
+}
+
+// coBeats writes the heartbeats of a run that started at at, from from to to.
+func coBeats(t *testing.T, dir string, at time.Time, from, to time.Duration) {
+	t.Helper()
+	l, err := soak.OpenLedger(dir, coGuard(t, dir), nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, l.Close()) }()
-	for i := range int(d / soak.SampleEvery) {
+	for i := int(from / soak.SampleEvery); i < int(to/soak.SampleEvery); i++ {
 		s := soak.Sample{
 			At: at.Add(time.Duration(i+1) * soak.SampleEvery), Mono: int64(i+1) * int64(soak.SampleEvery), Boot: "0a0b0c0d", Healthz: true, NVENC: -1,
 			Server: soak.Proc{PID: 42, RSS: 1 << 26, Threads: 9, FDs: -1, Start: 10}, Series: 9, Sessions: map[string]int{},
@@ -419,6 +424,40 @@ func TestReportExitCodes(t *testing.T) {
 	} {
 		require.Equal(t, tc.want, runningDay(tc.c), tc.c.Counted)
 	}
+}
+
+// The day that report shows without -day is the last one that the report
+// itself has: both join a day of under 2 hours to the one before.
+func TestReportRunningDay(t *testing.T) {
+	dir := coData(t, nil)
+	begin := time.Now().UTC().Truncate(time.Minute).Add(-30 * time.Hour)
+	coLedger(t, dir, begin, time.Minute)
+	last := func() int {
+		j, err := judged(dir)
+		require.NoError(t, err)
+		has := func(day int) bool { // the column Day of a row
+			text, _ := soak.DailyReport(j, day)
+			for line := range strings.Lines(string(text)) {
+				if cells := strings.Split(line, "|"); len(cells) > 5 && strings.TrimSpace(cells[1]) == "out-hls-ts" && strings.Contains(cells[4], " of ") {
+					return strings.TrimSpace(cells[5]) != "-"
+				}
+			}
+			t.Fatal("the report has no such row")
+			return false
+		}
+		n := 0
+		for has(n + 1) {
+			n++
+		}
+		require.Equal(t, n, runningDay(j.Clock()), j.Clock().Counted)
+		return n
+	}
+	require.Zero(t, last())
+	require.NoError(t, soak.AppendMark(dir, coGuard(t, dir), soak.Mark{Kind: "clock-start", At: begin.Add(time.Minute), BoundsHash: soak.BoundsHash()}))
+	coBeats(t, dir, begin, time.Minute, 26*time.Hour)
+	require.Equal(t, 1, last())
+	coBeats(t, dir, begin, 26*time.Hour, 26*time.Hour+2*time.Minute)
+	require.Equal(t, 2, last())
 }
 
 // coMeasured is what uninstall.sh --measure prints of a sound server.

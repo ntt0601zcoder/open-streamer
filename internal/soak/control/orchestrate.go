@@ -75,6 +75,9 @@ var (
 	errOrchBounds  = errors.New("soak: run: the bounds are not those that the run's clock-start recorded: a run goes on under its own")
 )
 
+// errOrchStopped ends a start whose context ended before its mark was written.
+var errOrchStopped = errors.New("soak: run: it was stopped while it started")
+
 const (
 	orchAsk        = 3500 * time.Millisecond // the version is asked for this long
 	orchAgain      = 5 * time.Second         // before a step that failed is tried again
@@ -90,6 +93,9 @@ const (
 	orchRehearsalUnit = "osv2-soak-rehearsal"
 
 	orchStateDir = "state"
+
+	orchJournalTries = 5 // of a journalctl that fails, orchJournalAgain apart
+	orchJournalAgain = time.Second
 )
 
 // orchParts are the parts that reach the network or the host by themselves,
@@ -154,6 +160,7 @@ func orchRevision() string {
 // refuses to go on under other bounds than the run's clock-start recorded,
 // or against a server of another version. A server that does not answer is
 // no refusal: the heartbeats begin, and the rest waits for its first answer.
+// A call whose ctx ends while it starts writes no mark.
 //
 // It returns ErrWatchdog when no heartbeat was written for six periods.
 func Orchestrate(ctx context.Context, dir string, newRun bool, d Deps) error {
@@ -215,6 +222,9 @@ func orchestrate(ctx context.Context, dir string, newRun bool, d Deps, parts orc
 	o.probes <- 0
 	o.probes <- 1
 	mark, fresh, err := o.open(ctx, dir, newRun)
+	if errors.Is(err, errOrchStopped) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -288,9 +298,13 @@ func (o *orchRun) open(ctx context.Context, dir string, newRun bool) (mark soak.
 		return fail(fmt.Errorf("soak: run: read plan.json: %w", orchPathless(err)))
 	}
 	sum := sha256.Sum256(plan)
+	journal := o.journal(ctx)
+	if ctx.Err() != nil {
+		return fail(errOrchStopped) // what a stop cut short says nothing of the journal, and a mark is for good
+	}
 	mark = soak.Mark{
 		At: time.Now().Round(0).UTC(), Kind: "resume", Version: o.version, Tool: o.parts.revision(), Archive: o.plan.ArchiveSHA256,
-		Journal: o.journal(ctx), PlanHash: hex.EncodeToString(sum[:])[:16], SourceHeight: o.plan.SourceHeight,
+		Journal: journal, PlanHash: hex.EncodeToString(sum[:])[:16], SourceHeight: o.plan.SourceHeight,
 	}
 	if fresh {
 		mark.Kind = "run-start"
@@ -429,7 +443,8 @@ func (o *orchRun) askVersion(ctx context.Context) (string, bool) {
 }
 
 // journal reports whether an entry that the unit's processes wrote can be
-// read.
+// read. A journalctl that fails is run again a few times: one start mark
+// without the journal is enough for the run never to pass.
 func (o *orchRun) journal(ctx context.Context) bool {
 	if o.d.Unit == "" {
 		return false
@@ -438,8 +453,15 @@ func (o *orchRun) journal(ctx context.Context) bool {
 	if o.d.UserUnit {
 		args = append([]string{"--user"}, args...)
 	}
-	out, err := o.d.Exec(ctx, "journalctl", args...)
-	return err == nil && len(strings.TrimSpace(string(out))) > 0
+	for try := 1; ; try++ {
+		out, err := o.d.Exec(ctx, "journalctl", args...)
+		if err == nil {
+			return len(strings.TrimSpace(string(out))) > 0
+		}
+		if try == orchJournalTries || o.clock.Sleep(ctx, orchJournalAgain) != nil {
+			return false
+		}
+	}
 }
 
 // record stamps a record with this process's time and writes it, and tells

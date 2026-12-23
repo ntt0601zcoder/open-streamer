@@ -117,6 +117,7 @@ func TestVerdictBeforeEpilogue(t *testing.T) {
 // TestVerdictFollowsPlan: each of the two runs passes on its own, and asks
 // for nothing of a stream that it leaves out.
 func TestVerdictFollowsPlan(t *testing.T) {
+	t.Parallel()
 	for id, c := range map[string]struct {
 		rows  int      // that the run leaves out
 		spans []string // of what only that run has
@@ -337,6 +338,7 @@ func (r *jvRun) exit(stream string) {
 }
 
 func TestVerdictNeedsUptimeWrapAndEpilogue(t *testing.T) {
+	t.Parallel()
 	// Every case is the clean week, or a part of it that is fed again and
 	// changed, then the epilogue and a clean measure. It misses one condition
 	// beside those that a clean run of its length misses.
@@ -477,6 +479,7 @@ func TestVerdictNeedsUptimeWrapAndEpilogue(t *testing.T) {
 }
 
 func TestVerdictSourceSpans(t *testing.T) {
+	t.Parallel()
 	// The sources of s-udp and of the relay start again every 25 hours.
 	r := jvAt(t, 0)
 	next := jvClockStart
@@ -543,6 +546,7 @@ func TestVerdictPauseEndsNoSpan(t *testing.T) {
 // TestVerdictUnreadEndsNoSpan: one heartbeat that did not read something says
 // nothing about what lasts.
 func TestVerdictUnreadEndsNoSpan(t *testing.T) {
+	t.Parallel()
 	for name, edit := range map[string]func(s *Sample){
 		"an unread boot ID":                   func(s *Sample) { s.Boot, s.ProcErr = "", "unreadable" },
 		"the API down for the sessions alone": func(s *Sample) { s.APIErr, s.Streams[0].Generation, s.Streams[0].State = "timeout", 99, "backoff" },

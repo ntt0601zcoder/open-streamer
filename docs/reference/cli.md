@@ -431,7 +431,8 @@ Runs one shard with `go test -race`, in random order, and writes its coverage pr
 
 | Shard | What it runs |
 |---|---|
-| `packages-I-of-N` | Part `I`, from 1, of the `N` parts of every package but `internal/e2e`, such as `packages-1-of-2`. |
+| `packages-I-of-N` | Part `I`, from 1, of the `N` parts of every package that is in no other shard, such as `packages-1-of-2`. |
+| `soak-I-of-N` | Part `I`, from 1, of the `N` parts of `internal/soak` and the packages below it, such as `soak-1-of-1`. |
 | `e2e-I-of-N` | Part `I`, from 1, of the `N` parts of the tests of `internal/e2e`, such as `e2e-2-of-4`. |
 
 `osci` reads the packages from `go list` and the tests of `internal/e2e` from `go test -list`, and deals them out.
@@ -445,7 +446,7 @@ It prints the shard and its number of packages or tests, then what `go test` pri
 Adds the counts of the coverage profiles, block by block, and writes the sum to the file `OUT`.
 
 ```sh
-osci merge coverage.out coverage-packages-1-of-1.out coverage-e2e-1-of-1.out
+osci merge coverage.out coverage-packages-1-of-1.out coverage-soak-1-of-1.out coverage-e2e-1-of-1.out
 ```
 
 It prints `osci: merged`, the number of profiles and the number of blocks.
@@ -591,7 +592,7 @@ It writes what it does and reads into the ledger, `ledger` in the data directory
 | Flag | Value | Default | Meaning |
 |---|---|---|---|
 | `-data` | A directory | None | The data directory of the soak. It is required. |
-| `-new-run` | None | Off | Starts a run. Without it, `ossoak run` goes on with the last run of the ledger, and starts one only when there is none. |
+| `-new-run` | None | Off | Starts a run. Without it, `ossoak run` goes on with the last run of the ledger, and starts one only when there is none. Never put it in a unit that restarts by itself: each restart would start another run, and the days counted so far would be lost. Start the run once with it, stop it once `status.txt` says `clock not-started`, and let the unit go on without it. Stopped before that, it leaves no new run, and the next start goes on with the old one. |
 | `-rehearse` | None | Off | Runs every operation, check and probe once first. |
 | `-unit` | A unit name | `openstreamer` | The systemd unit of the server, whose process and journal are read. |
 | `-user-unit` | None | Off | `-unit` is a unit of the user's own service manager. |

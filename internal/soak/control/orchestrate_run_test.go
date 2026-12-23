@@ -18,7 +18,6 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/player"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/sample"
 )
 
 // coFew is a plan of three streams that need no ladder.
@@ -112,24 +111,22 @@ func TestMonoPerProcess(t *testing.T) {
 		second := coSamples(recs[before:])
 		require.Less(t, second[0].Mono, int64(2*soak.SampleEvery))
 		for _, rec := range recs[before:] {
-			mono := int64(0)
+			at, mono := begin, int64(0)
 			switch {
 			case rec.Progress != nil:
-				mono = rec.Progress.Mono
+				at, mono = rec.Progress.At, rec.Progress.Mono
 			case rec.Event != nil:
-				mono = rec.Event.Mono
-			case rec.Window != nil:
-				mono = rec.Window.Mono
-				require.Positive(t, mono)
+				at, mono = rec.Event.At, rec.Event.Mono
+			case rec.Window != nil: // it is written at its end
+				at, mono = rec.Window.At.Add(rec.Window.Dur), rec.Window.Mono
 			}
-			require.LessOrEqual(t, mono, int64(time.Since(begin)))
+			require.InDelta(t, at.Sub(begin), mono, float64(time.Second), "%+v", rec)
 		}
 	})
 }
 
 func TestOrchestrateAPIDownAtStart(t *testing.T) {
 	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
-		x.parts.sampler = nil
 		x.take = func(_ context.Context, start time.Time) soak.Sample {
 			s := x.sample(start)
 			if x.mode.Load() != coUp {
@@ -137,7 +134,6 @@ func TestOrchestrateAPIDownAtStart(t *testing.T) {
 			}
 			return s
 		}
-		x.parts.sampler = coRealParts(x).sampler
 		x.mode.Store(coRefuses)
 		x.deps.SampleEvery = 500 * time.Millisecond
 		r := x.start(false)
@@ -167,13 +163,6 @@ func TestOrchestrateAPIDownAtStart(t *testing.T) {
 		x.mode.Store(coUp)
 		require.ErrorIs(t, <-r.done, errOrchVersion)
 	})
-}
-
-// coRealParts are the parts of a new run of x.
-func coRealParts(x *coSoak) orchParts {
-	p := x.parts
-	p.sampler = func(sample.Options) orchSampler { return coSampler{x} }
-	return p
 }
 
 // A step that fails is tried again while the heartbeats go on.
@@ -278,6 +267,26 @@ func TestStatusOnChange(t *testing.T) {
 		time.Sleep(20 * time.Second)
 		require.Contains(t, x.status(), "stopped-by stop-clock")
 		require.False(t, same("state/judge.json", r.stop), "it is written at the end too")
+	})
+}
+
+// The operations that run now, and a condition that is met.
+func TestStatusShowsTheOperations(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		x.drive(time.Second)
+		r := x.start(false)
+		time.Sleep(15 * time.Second)
+		x.mark(soak.Mark{Kind: "clock-start"})
+		x.at(25 * time.Second)
+		require.Contains(t, x.status(), "in-flight 0")
+		x.at(45 * time.Second)
+		require.Contains(t, x.status(), "in-flight 1", "runtime-churn")
+		x.at(2 * time.Minute)
+		require.NotContains(t, x.status(), "missing evidence:config-put")
+		require.Contains(t, x.status(), "missing evidence:reload")
+		x.at(3 * time.Minute)
+		require.NotContains(t, x.status(), "missing evidence:reload")
+		r.stop()
 	})
 }
 
@@ -387,19 +396,22 @@ func TestGateHoldsRows(t *testing.T) {
 		x.mu.Unlock()
 		probes := len(x.runner.probed())
 		before := len(x.records())
-		x.at(106 * time.Minute)
+		// Between two heartbeats, and just before a window of churn-players: it
+		// is due before the judge has read a heartbeat of this process.
+		x.at(106*time.Minute + 21*time.Second)
 		r = x.start(false)
 		up := cbT0.Add(116 * time.Minute)
 		time.Sleep(time.Until(up))
 		require.Contains(t, x.status(), "gate closed")
 		recs := x.records()[before:]
-		require.GreaterOrEqual(t, len(coSamples(recs)), 59)
-		x.mu.Lock()
-		require.Empty(t, x.churned)
-		require.Zero(t, x.scans)
-		require.Equal(t, 2, x.snaps)
+		require.GreaterOrEqual(t, len(coSamples(recs)), 55)
+		x.mu.Lock() // which nothing may fail under: the run waits for it
+		churned, scans, snaps := len(x.churned), x.scans, x.snaps
 		x.down, x.stuck = false, false
 		x.mu.Unlock()
+		require.Zero(t, churned)
+		require.Zero(t, scans)
+		require.Equal(t, 2, snaps)
 		require.Len(t, x.runner.probed(), probes)
 		skipped := 0
 		for _, rec := range recs {
@@ -653,16 +665,14 @@ func TestRehearsePass(t *testing.T) {
 				}
 				require.NoDirExists(t, filepath.Join(x.dir, "state", "av-0"))
 
-				perSlot := 0
-				for i, rec := range recs {
-					if ev := rec.Event; ev != nil && ev.Row == "docs" {
-						perSlot++
-						if perSlot == 2 {
-							require.Equal(t, "docs", recs[i].Event.Row)
-						}
+				var checked []string
+				for _, rec := range recs {
+					if ev := rec.Event; ev != nil && ev.Kind == "check" {
+						checked = append(checked, ev.Row)
 					}
 				}
 				require.Len(t, docs, 2)
+				require.Equal(t, "docs", checked[slices.Index(checked, "docs")+1], "one after the other")
 				long := 0
 				for _, c := range x.churned {
 					if c.o.Duration > time.Minute {
@@ -720,6 +730,73 @@ func TestOrchestrateRefusesChangedBounds(t *testing.T) {
 		r = x.start(true) // a new run has no clock-start yet
 		time.Sleep(time.Minute)
 		r.stop()
+	})
+}
+
+// A start that is stopped before its mark is written leaves none: a start
+// mark that says that the journal cannot be read, when nobody has looked, can
+// never be taken back.
+func TestOrchestrateStoppedStart(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		x.deps.Unit = "openstreamer"
+		r := x.start(false)
+		time.Sleep(time.Minute)
+		r.stop()
+		n := len(coMarks(x.records()))
+
+		x.mode.Store(coHangs) // the version is asked for
+		r = x.start(false)
+		time.Sleep(time.Second)
+		r.stop()
+		require.Len(t, coMarks(x.records()), n)
+
+		x.mode.Store(coUp)
+		for name, journalctl := range map[string]func(ctx context.Context) ([]byte, error){
+			"it runs":    func(ctx context.Context) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() },
+			"it was cut": func(ctx context.Context) ([]byte, error) { <-ctx.Done(); return nil, nil },
+			// systemd stops the whole unit: its child may go first.
+			"it was stopped first": func(context.Context) ([]byte, error) { return nil, errors.New("signal: terminated") },
+		} {
+			x.deps.Exec = func(ctx context.Context, _ string, _ ...string) ([]byte, error) { return journalctl(ctx) }
+			for _, newRun := range []bool{false, true} {
+				r = x.start(newRun)
+				time.Sleep(500 * time.Millisecond)
+				r.stop()
+				require.Len(t, coMarks(x.records()), n, name)
+			}
+		}
+	})
+}
+
+// Whether the journal can be read is what journalctl says, not whether it ran
+// at the first try.
+func TestOrchestrateAsksTheJournal(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		x.deps.Unit = "openstreamer"
+		for _, tc := range []struct {
+			name  string
+			fails int // the first tries
+			says  string
+			want  bool
+			tries int
+		}{
+			{"it fails once", 1, "{}\n", true, 2},
+			{"it fails until the last try", orchJournalTries - 1, "{}\n", true, orchJournalTries},
+			{"it always fails", 99, "", false, orchJournalTries},
+			{"it has nothing", 0, "\n", false, 1},
+		} {
+			tries := 0
+			x.deps.Exec = func(context.Context, string, ...string) ([]byte, error) {
+				if tries++; tries <= tc.fails {
+					return nil, errors.New("exit status 1")
+				}
+				return []byte(tc.says), nil
+			}
+			_ = x.run(t)
+			marks := coMarks(x.records())
+			require.Equal(t, tc.want, marks[len(marks)-1].Journal, tc.name)
+			require.Equal(t, tc.tries, tries, tc.name)
+		}
 	})
 }
 
@@ -876,6 +953,164 @@ func TestOrchestrateHears(t *testing.T) {
 		require.Len(t, o.windows, 1, "the old one is forgotten")
 		require.Contains(t, x.printed(), "write the ledger")
 		require.NotContains(t, x.printed(), x.dir)
+	})
+}
+
+// What the server and the console tell a run is heard, and comes to the
+// records that the verdict asks for.
+func TestOrchestrateHearsTheServer(t *testing.T) {
+	coBubble(t, func(p *soak.Plan) { p.NVENC, p.Streams = false, []string{"s-rtmp", "s-srtl", "s-srtc"} }, func(t *testing.T, x *coSoak) {
+		x.seldom, x.deps.SampleEvery = time.Minute, time.Minute
+		for _, c := range soak.Timetable() {
+			x.deps.Skip = append(x.deps.Skip, c.Row)
+		}
+		tab := filepath.Join(x.dir, "console", "console-tab.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(tab), 0o700))
+		say := func(line string) {
+			f, err := os.OpenFile(tab, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			require.NoError(t, err)
+			_, err = f.WriteString(line + "\n")
+			require.NoError(t, errors.Join(err, f.Close()))
+		}
+		say(`{"at":"2026-12-15T00:00:00Z","ok":true}`) // the process before this one has recorded it
+		send := func(id, stream string) {
+			x.feed <- "id: " + id + "\nevent: stream.started\ndata: {\"time\":\"" + time.Now().UTC().Format(time.RFC3339) + "\",\"stream\":\"" + stream + "\"}\n\n"
+		}
+		deliver := func(id string) {
+			x.mu.Lock()
+			m := x.matcher
+			x.mu.Unlock()
+			require.NotNil(t, m, "the receiver runs")
+			m.Delivered(id)
+			x.filed.Add(1)
+		}
+
+		x.at(50 * time.Minute)
+		r := x.start(false)
+		x.at(51 * time.Minute)
+		say(`{"at":"2026-12-15T00:51:00Z","ok":true,"nodes":7}`)
+		send("e-1", "s-rtmp")
+		deliver("e-1")
+		send("e-2", "s-srtl") // the HTTP target leaves it out
+		x.at(80 * time.Minute)
+		x.mu.Lock()
+		x.packets["out-srt-long"] = soak.SRTKeyPackets + 2*soak.SRTKeyMargin
+		x.mu.Unlock()
+		// The passes of the checks are at 0:54:40 and every hour after it. An
+		// event comes between each two, and in the second hour a reset too.
+		for i, id := range []string{"e-3", "e-4", "e-5"} {
+			x.at(80*time.Minute + time.Duration(i)*time.Hour)
+			send(id, "s-rtmp")
+			deliver(id)
+			if i == 1 {
+				x.feed <- "event: reset\ndata: {}\n\n"
+			}
+		}
+		x.at(3*time.Hour + 56*time.Minute)
+		r.stop()
+
+		recs := x.records()
+		matched := 0.0
+		for _, ev := range coEvents(recs, "webhook-http", "webhook") {
+			require.Equal(t, "delivered", ev.Got)
+			matched += ev.Value
+		}
+		require.EqualValues(t, 4, matched)
+		left := coEvents(recs, "webhook-http", "check")
+		require.Equal(t, []string{"left-out"}, coGot(left))
+		require.EqualValues(t, 1, left[0].Value)
+
+		read, resets := 0.0, 0
+		for _, ev := range coEvents(recs, "event-feed", "feed") {
+			read += ev.Value
+			if ev.Got == "reset" {
+				resets++
+			}
+		}
+		require.EqualValues(t, 5, read)
+		require.Equal(t, 1, resets)
+		filed := coEvents(recs, "webhook-file", "check")
+		require.Equal(t, []string{"filtered", "filtered"}, coGot(filed), "the hour of the reset says nothing")
+		for i, at := range []time.Duration{time.Hour, 3 * time.Hour} {
+			require.WithinDuration(t, cbT0.Add(at+54*time.Minute+50*time.Second), filed[i].At, 5*time.Second)
+		}
+
+		var tabs []soak.ConsoleTab
+		for _, rec := range recs {
+			if rec.Console != nil {
+				tabs = append(tabs, *rec.Console)
+			}
+		}
+		require.Len(t, tabs, 1)
+		require.EqualValues(t, 7, tabs[0].Nodes)
+
+		rekeys := coEvents(recs, "srt-rekey", "check")
+		require.Equal(t, []string{"playing"}, coGot(rekeys))
+		require.EqualValues(t, 1, rekeys[0].Value)
+
+		// Each user logs in with one request before it sends several at once.
+		for _, user := range []string{x.secrets.Editor.Name, x.secrets.Viewer.Name} {
+			i := slices.IndexFunc(x.asked, func(a string) bool {
+				return strings.HasPrefix(a, user+" ") && !strings.HasSuffix(a, "/api/v1/version")
+			})
+			require.Equal(t, user+" /api/v1/me", x.asked[i])
+		}
+	})
+}
+
+// A capture asks the run what it may play, and what it has to expect: no
+// stream whose planned window is open, though the process before this one
+// opened it, no row without its token, and the audio language in force.
+func TestCapturesAskTheRun(t *testing.T) {
+	coBubble(t, func(p *soak.Plan) { p.NVENC, p.Streams = false, []string{"s-vod", "abr-sw"} }, func(t *testing.T, x *coSoak) {
+		x.drive(time.Second)
+		x.seldom, x.deps.SampleEvery = time.Minute, 30*time.Second
+		for _, c := range soak.Timetable() {
+			if !slices.Contains([]string{slotChurn, slotLong, "edit-live"}, c.Row) {
+				x.deps.Skip = append(x.deps.Skip, c.Row)
+			}
+		}
+		x.mintless.Store(true)
+		x.at(time.Hour)
+		r := x.start(false)
+		x.at(61 * time.Minute)
+		r.stop()
+		l, err := soak.OpenLedger(x.dir, soak.NewGuard(nil), nil)
+		require.NoError(t, err)
+		require.NoError(t, l.Write(soak.Record{Kind: "event", Event: &soak.Event{
+			At: orchWall(time.Now()), Row: "edit-live", Kind: "planned", Streams: []string{"s-vod"}, Window: 59 * time.Minute,
+		}}))
+		require.NoError(t, l.Close())
+		played := func() map[string][]coChurn { // since the last call, by row
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			out := map[string][]coChurn{}
+			for _, c := range x.churned {
+				out[c.t.Row] = append(out[c.t.Row], c)
+			}
+			x.churned = nil
+			return out
+		}
+		played()
+
+		r = x.start(false)
+		x.at(119 * time.Minute)
+		require.Contains(t, x.status(), "gate open")
+		require.Empty(t, played(), "one is in its window, and the other has no token")
+		x.at(150 * time.Minute)
+		some := played()
+		require.NotContains(t, some, "out-abr-sw")
+		langs := map[string]bool{}
+		for _, c := range some["play-s-vod"] {
+			require.NotEmpty(t, c.lang)
+			require.Equal(t, c.lang, c.o.AudioLanguage)
+			langs[c.lang] = true
+		}
+		require.Len(t, langs, 2, "edit-live changed it at 2:27:30")
+		x.mintless.Store(false)
+		x.at(180 * time.Minute)
+		require.NotEmpty(t, played()["out-abr-sw"])
+		r.stop()
 	})
 }
 

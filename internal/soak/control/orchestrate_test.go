@@ -99,14 +99,19 @@ type coSoak struct {
 	deps    Deps
 	parts   orchParts
 
-	mode    atomic.Int32
-	version atomic.Value
-	conns   chan net.Conn
-	ctx     context.Context // ends with the test
-	runs    sync.WaitGroup
-	vod     sync.Map // the files of the server's VOD mount, by name
+	mode     atomic.Int32
+	version  atomic.Value
+	conns    chan net.Conn
+	ctx      context.Context // ends with the test
+	runs     sync.WaitGroup
+	vod      sync.Map     // the files of the server's VOD mount, by name
+	feed     chan string  // the frames that the event feed sends next
+	filed    atomic.Int64 // the deliveries to the file webhook target
+	mintless atomic.Bool  // no play token is minted
 
 	mu       sync.Mutex
+	asked    []string // the requests to the API, each with its user
+	matcher  *Matcher // that the receiver was given
 	logs     bytes.Buffer
 	targets  []player.Target // of the long-lived players, in order
 	tokens   map[string][]string
@@ -114,6 +119,7 @@ type coSoak struct {
 	stuck    bool               // no player makes progress
 	down     bool               // the streams do not run
 	wrapIn   map[string]float64 // by row
+	packets  map[string]uint64  // by row
 	seldom   time.Duration      // the players report this often; 0: when they are told to
 	churned  []coChurn
 	bursts   []player.Target
@@ -125,9 +131,10 @@ type coSoak struct {
 
 // coChurn is one capture that a run asked for.
 type coChurn struct {
-	at time.Time
-	t  player.Target
-	o  player.ChurnOptions
+	at   time.Time
+	t    player.Target
+	o    player.ChurnOptions
+	lang string // of s-vod on the server then
 }
 
 // coBubble runs f in a bubble with a new data directory, whose clock starts
@@ -137,7 +144,7 @@ func coBubble(t *testing.T, edit func(p *soak.Plan), f func(t *testing.T, x *coS
 	t.Parallel()
 	x := &coSoak{
 		w: cbNewWorld(t), dir: t.TempDir(), conns: make(chan net.Conn),
-		tokens: map[string][]string{}, connects: map[string]int{}, wrapIn: map[string]float64{},
+		tokens: map[string][]string{}, connects: map[string]int{}, wrapIn: map[string]float64{}, packets: map[string]uint64{},
 	}
 	for name, b := range coFiles() {
 		require.NoError(t, os.MkdirAll(filepath.Join(x.dir, filepath.Dir(name)), 0o700))
@@ -161,7 +168,7 @@ func coBubble(t *testing.T, edit func(p *soak.Plan), f func(t *testing.T, x *coS
 	synctest.Test(t, func(t *testing.T) {
 		x.t = t
 		time.Sleep(time.Until(cbT0))
-		x.conns = make(chan net.Conn)
+		x.conns, x.feed = make(chan net.Conn), make(chan string, 16)
 		ctx, cancel := context.WithCancel(context.Background())
 		x.w.ctx, x.ctx = ctx, ctx
 		srv := &http.Server{Handler: http.HandlerFunc(x.serve), BaseContext: func(net.Listener) context.Context { return ctx }}
@@ -175,7 +182,10 @@ func coBubble(t *testing.T, edit func(p *soak.Plan), f func(t *testing.T, x *coS
 		x.parts = orchParts{
 			stderr: coWriter{x}, revision: func() string { return coRevision }, dial: x.dial,
 			sampler: func(sample.Options) orchSampler { return coSampler{x} },
-			receiver: func(string, string, string, *soak.Guard, *Matcher, func(soak.Record)) (io.Closer, error) {
+			receiver: func(_, _, _ string, _ *soak.Guard, m *Matcher, _ func(soak.Record)) (io.Closer, error) {
+				x.mu.Lock()
+				defer x.mu.Unlock()
+				x.matcher = m
 				return io.NopCloser(nil), nil
 			},
 			newPlayer: func(t player.Target) (player.Player, error) {
@@ -261,6 +271,10 @@ func (x *coSoak) serve(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.tick()
+	user, _, _ := r.BasicAuth()
+	x.mu.Lock()
+	x.asked = append(x.asked, user+" "+r.URL.Path)
+	x.mu.Unlock()
 	name, vod := strings.CutPrefix(r.URL.Path, "/api/v1/vod/soak/files")
 	switch {
 	case r.URL.Path == "/healthz":
@@ -268,7 +282,9 @@ func (x *coSoak) serve(rw http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/v1/version":
 		cbJSON(rw, 200, map[string]any{"version": x.version.Load()})
 	case r.URL.Path == "/metrics":
-		_, _ = io.WriteString(rw, "# HELP process_start_time_seconds When the process started.\n# TYPE process_start_time_seconds gauge\nprocess_start_time_seconds 1000\n")
+		_, _ = io.WriteString(rw, "# HELP process_start_time_seconds When the process started.\n# TYPE process_start_time_seconds gauge\nprocess_start_time_seconds 1000\n"+
+			"# HELP openstreamer_webhook_delivered_total Events delivered.\n# TYPE openstreamer_webhook_delivered_total counter\n"+
+			"openstreamer_webhook_delivered_total{target=\"hookfile\"} "+strconv.FormatInt(x.filed.Load(), 10)+"\n")
 		x.w.metrics(rw, r)
 	case r.URL.Path == "/api/v1/events":
 		rw.Header().Set("Content-Type", "text/event-stream")
@@ -278,14 +294,18 @@ func (x *coSoak) serve(rw http.ResponseWriter, r *http.Request) {
 			select {
 			case <-r.Context().Done():
 				return
+			case frame := <-x.feed:
+				_, _ = io.WriteString(rw, frame)
 			case <-time.After(15 * time.Second):
 				_, _ = io.WriteString(rw, ": keep-alive\n\n")
-				_ = http.NewResponseController(rw).Flush()
 			}
+			_ = http.NewResponseController(rw).Flush()
 		}
 	case strings.HasPrefix(r.URL.Path, "/live/"):
 		status, _ := x.w.playAs(r.Context(), strings.Split(r.URL.Path, "/")[2], r.UserAgent())
 		rw.WriteHeader(status)
+	case x.mintless.Load() && strings.HasSuffix(r.URL.Path, "/token"):
+		cbJSON(rw, 503, nil)
 	case vod && r.Method == http.MethodGet:
 		entries := []map[string]any{}
 		x.vod.Range(func(name, size any) bool {
@@ -388,10 +408,11 @@ type coPlayer struct {
 func (p *coPlayer) Drop() { p.drop <- struct{}{} }
 
 func (p *coPlayer) Run(ctx context.Context, report func(soak.Progress)) error {
+	var refused error // the token of the last connection, which is asked for again
 	connect := func() time.Time {
 		tok := ""
 		if p.t.Token != nil {
-			tok, _, _ = p.t.Token(ctx)
+			tok, _, refused = p.t.Token(ctx)
 		}
 		p.x.mu.Lock()
 		defer p.x.mu.Unlock()
@@ -409,26 +430,33 @@ func (p *coPlayer) Run(ctx context.Context, report func(soak.Progress)) error {
 		case <-p.drop:
 			since = connect()
 		case <-tick.C:
+			if refused != nil {
+				since = connect()
+			}
 			p.x.mu.Lock()
 			if !p.x.stuck {
 				units++
 			}
 			in, ok := p.x.wrapIn[p.t.Row]
+			packets := p.x.packets[p.t.Row]
 			p.x.mu.Unlock()
 			if !ok {
 				in = -1
 			}
 			report(soak.Progress{
-				At: time.Now(), Row: p.t.Row, Connected: true, Units: units, Bytes: units * 1000, WrapIn: in, SessionAge: time.Since(since).Seconds(),
+				At: time.Now(), Row: p.t.Row, Connected: true, Units: units, Bytes: units * 1000, Packets: packets, WrapIn: in, SessionAge: time.Since(since).Seconds(),
 			})
 		}
 	}
 }
 
 func (x *coSoak) churn(ctx context.Context, t player.Target, o player.ChurnOptions) soak.Window {
-	begin := time.Now()
+	begin, lang := time.Now(), ""
+	if l := x.w.stream("s-vod").AudioLanguage; l != nil {
+		lang = *l
+	}
 	x.mu.Lock()
-	x.churned = append(x.churned, coChurn{begin, t, o})
+	x.churned = append(x.churned, coChurn{begin, t, o, lang})
 	x.mu.Unlock()
 	select {
 	case <-ctx.Done():
@@ -809,7 +837,7 @@ func TestOrchestrateWithFakes(t *testing.T) {
 			}
 			if ev := r.Event; ev != nil && ev.At.Before(hung) {
 				rows[ev.Row] = true
-				if row, _ := soak.RowByID(ev.Row); ev.Kind == "edit" && row.Kind == soak.RowSchedule {
+				if row, _ := soak.RowByID(ev.Row); (ev.Kind == "edit" || ev.Kind == "check") && row.Kind == soak.RowSchedule {
 					require.Equal(t, ev.Expect, ev.Got, "%+v", *ev)
 				}
 			}

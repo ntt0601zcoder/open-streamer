@@ -9,12 +9,19 @@ import (
 	"strings"
 )
 
-// e2ePackage is the package split by test name, from the module's root.
-const e2ePackage = "internal/e2e"
-
-// The two sets the suite is made of, each split into shards of its own.
+// From the module's root: e2ePackage is the package split by test name, and
+// soakPackage the one that is a set together with the packages below it.
 const (
-	setPackages = "packages" // every package but e2ePackage
+	e2ePackage  = "internal/e2e"
+	soakPackage = "internal/soak"
+)
+
+// The three sets the suite is made of, each split into shards of its own.
+// The soak's packages take as long as all the others together, and most of
+// that is computing: beside them, a test that keeps real time would run late.
+const (
+	setPackages = "packages" // every package of no other set
+	setSoak     = "soak"     // soakPackage and the packages below it
 	setE2E      = "e2e"      // the tests of e2ePackage
 )
 
@@ -24,13 +31,13 @@ type shard struct {
 	index, total int
 }
 
-var shardRE = regexp.MustCompile(`^(packages|e2e)-([1-9][0-9]{0,2})-of-([1-9][0-9]{0,2})$`)
+var shardRE = regexp.MustCompile(`^(packages|soak|e2e)-([1-9][0-9]{0,2})-of-([1-9][0-9]{0,2})$`)
 
 // String is the shard's name, which parseShard reads.
 func (s shard) String() string { return fmt.Sprintf("%s-%d-of-%d", s.set, s.index, s.total) }
 
-// parseShard reads a shard's name: "packages-I-of-N" or "e2e-I-of-N", with I
-// from 1 to N.
+// parseShard reads a shard's name: "packages-I-of-N", "soak-I-of-N" or
+// "e2e-I-of-N", with I from 1 to N.
 func parseShard(name string) (shard, bool) {
 	m := shardRE.FindStringSubmatch(name)
 	if m == nil {
@@ -109,10 +116,10 @@ func parseTests(out string) ([]string, error) {
 
 var importPathRE = regexp.MustCompile(`^[A-Za-z0-9][\w./~-]*$`)
 
-// otherPackages reads what go list ./... prints and returns every package but
-// e2ePackage, which must be one of them: were it renamed, it would run whole
-// here.
-func otherPackages(out string) ([]string, error) {
+// packagesOf reads what go list ./... prints and returns the packages of a
+// set, setPackages or setSoak. e2ePackage, which is in neither, must be one
+// of those listed: were it renamed, it would run whole here.
+func packagesOf(set, out string) ([]string, error) {
 	pkgs := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	for i, p := range pkgs {
 		if !importPathRE.MatchString(p) {
@@ -121,11 +128,10 @@ func otherPackages(out string) ([]string, error) {
 	}
 	all := len(pkgs)
 	pkgs = slices.DeleteFunc(pkgs, func(p string) bool { return strings.HasSuffix(p, "/"+e2ePackage) })
-	switch {
-	case all-len(pkgs) != 1:
+	if all-len(pkgs) != 1 {
 		return nil, fmt.Errorf("the listing has %d packages %s, want 1", all-len(pkgs), e2ePackage)
-	case len(pkgs) == 0:
-		return nil, errors.New("the listing has no package besides " + e2ePackage)
 	}
-	return pkgs, nil
+	return slices.DeleteFunc(pkgs, func(p string) bool {
+		return strings.Contains(p+"/", "/"+soakPackage+"/") != (set == setSoak)
+	}), nil
 }

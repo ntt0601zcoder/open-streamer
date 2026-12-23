@@ -20,6 +20,7 @@ func TestParseShard(t *testing.T) {
 	for name, want := range map[string]shard{
 		"packages-1-of-1": {set: "packages", index: 1, total: 1},
 		"packages-2-of-2": {set: "packages", index: 2, total: 2},
+		"soak-1-of-1":     {set: "soak", index: 1, total: 1},
 		"e2e-3-of-4":      {set: "e2e", index: 3, total: 4},
 		"e2e-12-of-100":   {set: "e2e", index: 12, total: 100},
 	} {
@@ -106,21 +107,38 @@ func TestEmptyShardRefused(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestPackagesWithoutE2E(t *testing.T) {
-	got, err := otherPackages("example.com/m/cmd/a\nexample.com/m/internal/e2e\nexample.com/m/internal/e2e/sub\nexample.com/m/internal/e2ex\n")
+// Every package but internal/e2e is in one of the two sets, whatever its name
+// resembles.
+func TestPackagesOfSets(t *testing.T) {
+	const m = "example.com/m/"
+	out := ""
+	for _, p := range []string{"cmd/a", "cmd/soak", "internal/e2e", "internal/e2e/sub", "internal/e2ex", "internal/soak", "internal/soak/b/c", "internal/soakx"} {
+		out += m + p + "\n"
+	}
+	for set, want := range map[string][]string{
+		"packages": {m + "cmd/a", m + "cmd/soak", m + "internal/e2e/sub", m + "internal/e2ex", m + "internal/soakx"},
+		"soak":     {m + "internal/soak", m + "internal/soak/b/c"},
+	} {
+		got, err := packagesOf(set, out)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, set)
+	}
+
+	// A set that is empty has no shard: were internal/soak renamed, its shard
+	// would fail.
+	got, err := packagesOf("soak", "example.com/m/internal/e2e\nexample.com/m/a\n")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"example.com/m/cmd/a", "example.com/m/internal/e2e/sub", "example.com/m/internal/e2ex"}, got)
+	assert.Empty(t, got)
 
 	for name, out := range map[string]string{
 		"empty":         "",
 		"no e2e":        "example.com/m/cmd/a\n",
-		"only e2e":      "example.com/m/internal/e2e\n",
 		"e2e twice":     "a/internal/e2e\nb/internal/e2e\nb/c\n",
 		"a pattern":     "example.com/m/internal/e2e\n./...\n",
 		"a flag":        "example.com/m/internal/e2e\n-run=x\n",
 		"a stray blank": "example.com/m/internal/e2e\nexample.com/m/a b\n",
 	} {
-		_, err := otherPackages(out)
+		_, err := packagesOf("packages", out)
 		assert.Error(t, err, name)
 	}
 }

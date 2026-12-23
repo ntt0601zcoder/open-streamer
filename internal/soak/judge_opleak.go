@@ -39,6 +39,10 @@ var opLeakReasons = []string{opLeakStreams, opLeakSessions, opLeakWindow, opLeak
 // states of each are assumed to be equal in goroutines and FDs, since the
 // ends of a unit are not compared by them: were they not, an odd count of
 // units would leave the median off by their difference.
+//
+// The toggle rows that op-leak does not judge are not named: asset-refresh,
+// edit-rebuild and edit-timeout fall in some units of these rows, by the hour
+// in which the unit starts, and their states are assumed to be equal too.
 var opLeakHeld = map[string][]string{
 	"edit-live":        {"template-rebuild"},
 	"edit-meta":        {"edit-live", "template-rebuild"},
@@ -406,7 +410,7 @@ func (m *opLeakMachine) tables(day int) []Table {
 		Head: []string{
 			"Row", "Operations", "Valid units", "Judged from", "Dropped: streams", "Dropped: sessions", "Dropped: window",
 			"Dropped: unread", "Median goroutines", "Median FDs", "Smallest goroutine leak shown by growth",
-			"Smallest FD leak shown by growth", "Toggles in its units, the two states of each taken as equal",
+			"Smallest FD leak shown by growth", "Judged toggles in its units, the two states of each and of any other toggle taken as equal",
 		},
 	}
 	today := Table{

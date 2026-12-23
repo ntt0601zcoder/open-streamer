@@ -154,6 +154,7 @@ func TestJudgeStepsLeaveOutPauses(t *testing.T) {
 // the operations that are open as it stops. It lasts longer than the 24
 // counted hours after which a measure that never comes is silent.
 func TestJudgeHealthyRun(t *testing.T) {
+	t.Parallel()
 	j := soak.NewJudge(plan)
 	feedStart(j, t0)
 	s := synthetic{to: t0.Add(26 * time.Hour), players: soak.Players(plan)}
@@ -210,6 +211,7 @@ func TestJudgeMemoryFlat(t *testing.T) {
 }
 
 func TestJudgeCoreTables(t *testing.T) {
+	t.Parallel()
 	s := newJaScene(t)
 	n := 0.0
 	s.sample = func(b *soak.Sample) {
@@ -580,6 +582,7 @@ func TestJudgePauseHidesNoCrash(t *testing.T) {
 }
 
 func TestJudgeStreamRestart(t *testing.T) {
+	t.Parallel()
 	s, failures, _ := jaCounting(t)
 	*failures = 1
 	at := s.at
@@ -966,6 +969,7 @@ func TestJudgeSourceExitNeedsGrade(t *testing.T) {
 }
 
 func TestJudgeReviewBounds(t *testing.T) {
+	t.Parallel()
 	s := newJaScene(t)
 	s.players = nil
 	s.run(time.Minute)

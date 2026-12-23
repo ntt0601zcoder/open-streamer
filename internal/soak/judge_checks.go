@@ -57,7 +57,8 @@ var checkRecordings = []struct{ Row, Stream string }{
 
 // checkSignInRows are the rows that try the tokens of sign-ins. "admitted" is
 // a token that was let in; any other word that they expect of one says why
-// the server must refuse it.
+// the server must refuse it. sign-ins expects bounded too, a count that is
+// never answered admitted.
 var checkSignInRows = []string{"sign-in", "sign-ins", "sign-in-revoke"}
 
 // checkDVRBytes is the series of the recording's size.
