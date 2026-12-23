@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 )
 
 func TestNewLevelsAndFormats(t *testing.T) {
@@ -75,6 +77,34 @@ func TestScrubHashes(t *testing.T) {
 		if got := Scrub(want); got != want {
 			t.Errorf("Scrub(%q) = %q, want it kept", want, got)
 		}
+	}
+}
+
+// A sign-in token of the API, wherever a client put it, is hidden: as a
+// message's text, an attribute and an error, whole or cut.
+func TestScrubSignInTokens(t *testing.T) {
+	tok := redact.SignInPrefix + strings.Repeat("aZ0_-", 8) + "abc"
+	for in, want := range map[string]string{
+		"failed login of " + tok:                             "failed login of xxxxx",
+		"Authorization: Bearer " + tok + ", then":            "Authorization: Bearer xxxxx, then",
+		"http://h/api/v1/me?x=" + tok + " and " + tok[:30]:   "http://h/api/v1/me?x=xxxxx and xxxxx",
+		"an asset named " + redact.SignInPrefix + "logo.png": "an asset named " + redact.SignInPrefix + "logo.png",
+	} {
+		if got := Scrub(in); got != want {
+			t.Errorf("Scrub(%q) = %q, want %q", in, got, want)
+		}
+		if got := Scrub(want); got != want {
+			t.Errorf("Scrub(%q) = %q, want it kept", want, got)
+		}
+	}
+	var buf bytes.Buffer
+	log, err := New(&buf, "info", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Warn("api: failed login", "user", tok, "err", errors.New("no user "+tok), "note", "cut "+tok[:32])
+	if out := buf.String(); strings.Contains(out, tok[:25]) || !strings.Contains(out, `"user":"xxxxx"`) {
+		t.Errorf("the line holds the token: %s", out)
 	}
 }
 

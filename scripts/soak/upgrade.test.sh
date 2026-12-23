@@ -15,8 +15,9 @@ docs_upgrade() {
 
 # upgradable [NVENC]: v9.9.9, with a licence that v9.9.10 has no more, is
 # installed, and plan.env names v9.9.10.
-upgradable() {
-	new_case 127.0.0.1:28081 "${1-0}"
+upgradable() { prepared old_build "${1-0}"; }
+old_build() {
+	new_case 127.0.0.1:28081 "$1"
 	release v9.9.9 LICENSE-old
 	installed
 	release v9.9.10 LICENSE-new
@@ -30,7 +31,15 @@ active() {
 	fi
 }
 
+# A copy of a case is the case.
+all() { (ROOT=$T/case && snapshot); }
 upgradable
+made=$(all)
+echo changed >"$ROOT/usr/local/bin/openstreamer"
+echo changed >"$S/users"
+upgradable
+same 'a prepared case is the one that was made' "$(all)" "$made"
+
 docs_upgrade | docs_run v9.9.10 | deviate 0 >"$T/wanted" 2>"$T/unused"
 same "the upgrade's own deviation is one" "$(grep '^7~' "$T/unused")" ''
 seen 'a new command' how-to/upgrade.md '/^systemctl stop/{p;s/.*/other-tool/;}' docs_upgrade v9.9.10
@@ -77,9 +86,10 @@ refused() {
 	before=$(snapshot)
 	run_script upgrade "$DATA"
 	want "$1" 1 "$2"
-	if grep -q '^systemctl' "$S/trace"; then
-		bad "$1: it touched the service"
-	fi
+	slurp ran "$S/trace"
+	case $nl$ran in
+	*"$nl"systemctl*) bad "$1: it touched the service" ;;
+	esac
 	[ "$before" = "$(snapshot)" ] || bad "$1: the system changed"
 	active "$1"
 }

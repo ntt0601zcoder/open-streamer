@@ -1,5 +1,8 @@
-// Package auth holds the API's users, their PBKDF2-SHA-256 password hashes
-// and the failed-login limiter.
+// Package auth holds the API's users, their PBKDF2-SHA-256 password hashes,
+// the failed-login limiter and the sign-ins (SignIns): a client that proved
+// a name and a password by the steps below gets a token, and presents it
+// in place of them. A sign-in token is no login attempt: the limiter is
+// neither asked nor charged for one, valid or not.
 //
 // A user is a name, a role (viewer reads, editor reads and writes, token
 // only mints play tokens and is outside that order), a hash in the form
