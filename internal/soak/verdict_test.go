@@ -1,0 +1,425 @@
+package soak
+
+import (
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// jvWeek is a clean run of 170 counted hours after an hour of calibration,
+// stopped at some hours. The console's tab starts at hour 144.
+var jvWeek = sync.OnceValue(func() map[int]*jvRun {
+	r := newJvRun(plan)
+	r.e.c.Start = time.Time{}
+	r.beats(time.Hour)
+	r.feed(mark("clock-start", r.at))
+	r.tab = r.at.Add(144 * time.Hour)
+	out, now := map[int]*jvRun{}, 0
+	for _, hour := range []int{0, 30, 50, 80, 170} {
+		r.beats(time.Duration(hour-now) * time.Hour)
+		now = hour
+		out[hour] = r.clone(jvNoTest{})
+	}
+	return out
+})
+
+// jvNoTest is the testing.TB of what no single test makes.
+type jvNoTest struct{ testing.TB }
+
+func (jvNoTest) Helper()                   {}
+func (jvNoTest) Errorf(f string, v ...any) { panic(f) }
+func (jvNoTest) FailNow()                  { panic("a clean run cannot be built") }
+
+// jvAt is the clean week at an hour, the test's own.
+func jvAt(t *testing.T, hour int) *jvRun {
+	t.Helper()
+	return jvWeek()[hour].clone(t)
+}
+
+// jvClockStart is the clock-start of the clean week.
+var jvClockStart = t0.Add(time.Hour)
+
+// epilogue feeds the planned restart, whose window closes after a minute,
+// and the tab's samples of the ten minutes after it.
+func (r *jvRun) epilogue() {
+	r.feed(mark("planned-restart", r.at))
+	r.e.windows = append(r.e.windows, fakeWindow{kind: "restart", from: r.at, to: r.at.Add(time.Minute)})
+	r.base.Server.Start += 700000
+	r.beats(11 * time.Minute)
+}
+
+func jvIDs(prefix string, rows ...string) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, prefix+r)
+	}
+	return out
+}
+
+func TestVerdictBeforeEpilogue(t *testing.T) {
+	r := jvAt(t, 170)
+	v, text := r.verdict(nil)
+	require.Empty(t, v.Reasons)
+	require.Equal(t, slices.Sorted(slices.Values(EpilogueConditions())), v.Pending)
+	require.False(t, v.Pass)
+	require.True(t, v.Go(StageBeforeRestart))
+	require.False(t, v.Go(StageBeforeUninstall))
+	require.False(t, v.Go(StageFinal))
+	lines := strings.Split(string(text), "\n")
+	require.Equal(t, "FAIL", lines[0])
+	require.Subset(t, lines, v.Pending)
+
+	// The restart, and the measure.
+	r.epilogue()
+	v, _ = r.verdict(nil)
+	require.Empty(t, v.Reasons, "what was met stays met")
+	require.Equal(t, slices.Sorted(slices.Values(UninstallConditions())), v.Pending)
+	require.True(t, v.Go(StageBeforeRestart))
+	require.True(t, v.Go(StageBeforeUninstall))
+	require.False(t, v.Go(StageFinal))
+	bad := r.clone(t)
+	v, text = r.verdict(jvMeasured(r.m.s.At))
+	require.True(t, v.Pass)
+	require.True(t, v.Go(StageFinal))
+	require.Empty(t, append(v.Reasons, v.Pending...))
+	require.True(t, strings.HasPrefix(string(text), "PASS\n"))
+
+	// A restart that did not recover is a reason, and no pending condition.
+	f := bad.e.file("restart-recovery", "planned-restart", bad.m.s.At, 300)
+	v, _ = bad.verdict(nil)
+	require.Equal(t, []string{"finding:" + f.ID}, v.Reasons)
+	require.False(t, v.Go(StageBeforeUninstall))
+	require.False(t, v.Go(StageBeforeRestart))
+
+	require.False(t, Verdict{Pass: true}.Go(Stage(9)))
+}
+
+func TestVerdictChildSpan(t *testing.T) {
+	r := jvAt(t, 80)
+	f := r.e.fileAs("transcoder-exit", "abr-nv", r.at, 1, S2)
+	f.Severity = SeverityNone // graded none, with gpu-busy
+	r.exit("abr-nv")
+	r.beats(90 * time.Hour)
+	v, _ := r.verdict(nil)
+	require.Equal(t, []string{"child-span:abr-nv"}, v.Reasons)
+	require.False(t, v.Go(StageBeforeRestart))
+	r.beats(6*time.Hour + time.Minute)
+	v, _ = r.verdict(nil)
+	require.True(t, v.Go(StageBeforeRestart), "%v", v.Reasons)
+}
+
+// exit replaces the child of a stream, inside its generation.
+func (r *jvRun) exit(stream string) {
+	r.base.Streams, r.base.Children = slices.Clone(r.base.Streams), slices.Clone(r.base.Children)
+	for i := range r.base.Children {
+		if r.base.Children[i].Name == stream {
+			r.base.Children[i].PID += 5000
+			r.base.Children[i].Start += 5000
+		}
+	}
+	for i := range r.base.Streams {
+		if r.base.Streams[i].Name == stream {
+			r.base.Streams[i].TranscoderPID += 5000
+		}
+	}
+}
+
+func TestVerdictNeedsUptimeWrapAndEpilogue(t *testing.T) {
+	// Every case is the clean week, or a part of it that is fed again and
+	// changed, then the epilogue and a clean measure. It misses one condition
+	// beside those that a clean run of its length misses.
+	at := func(hours float64) time.Time { return jvClockStart.Add(time.Duration(hours * float64(time.Hour))) }
+	stream := func(s *Sample, name string) *StreamState {
+		return &s.Streams[slices.IndexFunc(s.Streams, func(x StreamState) bool { return x.Name == name })]
+	}
+	// split changes something every 25 h, just before each wrap is due.
+	split := func(x time.Time) int { return int(x.Sub(jvClockStart) / (25 * time.Hour)) }
+	player := func(row string, edit func(p *Progress)) func(r *Record) bool {
+		return func(r *Record) bool {
+			if r.Progress != nil && r.Progress.Row == row {
+				edit(r.Progress)
+			}
+			return true
+		}
+	}
+	cases := map[string]struct {
+		edit     func(r *Record) bool
+		from, to int            // the hours that edit changes; to 0: 30, past the first wrap
+		last     func(r *jvRun) // after the epilogue
+		want     []string
+	}{
+		"clean":                  {},
+		"clock":                  {last: func(r *jvRun) { r.e.c.Counted = ClockLength - time.Second }, want: []string{"clock"}},
+		"clock, stopped by hand": {last: func(r *jvRun) { r.e.c.StoppedBy = []string{"stop-clock"} }, want: []string{"clock"}},
+		"uptime": {from: 80, to: 170, edit: func(r *Record) bool {
+			if r.Sample != nil && r.Sample.At.After(at(85)) {
+				r.Sample.Server.Start += 9
+			}
+			return true
+		}, want: []string{"uptime"}},
+		"uptime of a process with no growth": {last: func(r *jvRun) { r.e.growth = verdictGrowth[1:] }, want: []string{"uptime"}},
+		"bounds-hash":                        {last: func(r *jvRun) { r.m.s.BoundsHash = "00" }, want: []string{"bounds-hash"}},
+		"journal": {last: func(r *jvRun) {
+			k := mark("resume", r.at)
+			k.Mark.Journal = false
+			r.feed(k)
+		}, want: []string{"journal"}},
+		"generation-span": {edit: func(r *Record) bool {
+			if r.Sample != nil {
+				stream(r.Sample, "s-fo").Generation += uint64(split(r.Sample.At))
+			}
+			return true
+		}, want: []string{"generation-span:s-fo"}},
+		"pid-span": {edit: func(r *Record) bool {
+			if r.Sample != nil {
+				stream(r.Sample, "abr-sw").TranscoderPID += 100 * split(r.Sample.At)
+			}
+			return true
+		}, want: []string{"pid-span:abr-sw"}},
+		"wrap-seen": {edit: player("out-httpts", func(p *Progress) {
+			if p.Wraps > 0 { // the one wrap that shows has a jump 9 min before it
+				p.Wraps = 1
+			}
+			if p.At.After(t0.Add(jvWrap - 9*time.Minute)) {
+				p.Jumps = 1
+			}
+		}), want: []string{"wrap-seen:out-httpts", "wrap-window:out-httpts"}},
+		"wrap-window": {edit: func(r *Record) bool {
+			if r.Window != nil && r.Window.Wrap && r.Window.Row == "out-srt" {
+				r.Window.Rules["ts-continuity"] = 1
+			}
+			return true
+		}, want: []string{"wrap-window:out-srt"}},
+		"rtmp-input": {edit: player("out-hls-ts", func(p *Progress) {
+			if p.At.After(at(3.7)) { // where the time passes 24 bits
+				p.Jumps = 1
+			}
+		}), want: []string{"rtmp-input"}},
+		"rtmp-output": {edit: player("out-rtmp", func(p *Progress) { p.Beyond24 = false }), want: []string{"rtmp-output"}},
+		"rtmp-output with a jump in every session": {edit: player("out-rtmp", func(p *Progress) {
+			if p.Beyond24 {
+				p.Jumps = 1
+			}
+		}), want: []string{"rtmp-output"}},
+		"srt-span": {edit: player("out-srt", func(p *Progress) {
+			p.SessionAge = float64(int(p.SessionAge) % 7000)
+		}), want: []string{"srt-span"}},
+		"planned-restart":   {last: func(r *jvRun) { r.e.windows = nil }, want: []string{"planned-restart", "tab-after-restart"}},
+		"tab-after-restart": {last: func(r *jvRun) { r.m.s.TabOK = r.e.windows[0].from }, want: []string{"tab-after-restart"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			ended := func(r *jvRun) Verdict {
+				r.epilogue()
+				if c.last != nil {
+					c.last(r)
+				}
+				v, _ := r.verdict(jvMeasured(r.m.s.At))
+				return v
+			}
+			r, clean := jvAt(t, 170), []string(nil)
+			if c.edit != nil {
+				if c.to == 0 {
+					c.to = 30
+				}
+				v := ended(jvAt(t, c.to))
+				clean = append(v.Reasons, v.Pending...)
+				r = jvAt(t, c.from)
+				r.edit = c.edit
+				r.beats(time.Duration(c.to-c.from) * time.Hour)
+			}
+			v := ended(r)
+			got := slices.Sorted(slices.Values(append(v.Reasons, v.Pending...)))
+			require.Subset(t, got, clean)
+			require.Equal(t, len(got) == 0, v.Pass)
+			got = slices.DeleteFunc(got, func(id string) bool { return slices.Contains(clean, id) })
+			require.Equal(t, c.want, jvNil(got))
+			for _, id := range v.Reasons {
+				require.NotContains(t, EpilogueConditions(), id)
+			}
+			for _, id := range v.Pending {
+				require.Contains(t, EpilogueConditions(), id)
+			}
+		})
+	}
+}
+
+func TestVerdictSourceSpans(t *testing.T) {
+	// The sources of s-udp and of the relay start again every 25 hours.
+	r := jvAt(t, 0)
+	next := jvClockStart
+	r.edit = func(x *Record) bool {
+		if x.Sample != nil && x.Sample.At.Sub(next) >= 25*time.Hour {
+			next = x.Sample.At
+			for _, s := range [][2]string{{"in-udp", "s-udp"}, {"in-rtsp", "s-hls,s-rtsp"}} {
+				r.e.feed(r.m, jvSource("source-exit", s[0], s[1], next, next), jvSource("source-start", s[0], s[1], next, next))
+			}
+		}
+		return true
+	}
+	r.beats(30 * time.Hour)
+	require.Equal(t, jvIDs("source-span:", "in-hls", "in-httpts", "in-rtsp", "in-udp"), r.reasons("source-span:"))
+
+	// A resume adopts the containers, and ends no span.
+	r = jvAt(t, 0)
+	r.beats(20 * time.Hour)
+	r.start("resume")
+	r.beats(8 * time.Hour)
+	require.Empty(t, r.reasons("source-span:"))
+
+	// A new server process begins every one of them again.
+	r = jvAt(t, 0)
+	r.beats(20 * time.Hour)
+	r.base.Server.Start += 100
+	r.beats(26 * time.Hour)
+	require.Len(t, r.reasons("source-span:"), len(evidenceSources))
+	r.beats(2 * time.Hour)
+	require.Empty(t, r.reasons("source-span:"))
+
+	// So does the clock-start.
+	r = jvAt(t, 0)
+	r.beats(26 * time.Hour)
+	r.feed(mark("clock-start", r.at))
+	r.beats(26 * time.Hour)
+	require.Len(t, r.reasons("source-span:"), len(evidenceSources))
+	require.Empty(t, r.reasons("generation-span:"), "a generation goes on across it")
+}
+
+func TestVerdictPauseEndsNoSpan(t *testing.T) {
+	// 26 h, a suspend of 10 h, and 2 h: 28 h of heartbeat time.
+	r := jvAt(t, 0)
+	r.beats(25 * time.Hour)
+	r.at = r.at.Add(10 * time.Hour)
+	r.e.c.Counted -= SampleEvery
+	r.e.c.Paused += 10 * time.Hour
+	r.e.c.Pauses = append(r.e.c.Pauses, Span{From: r.at.Add(-10 * time.Hour), To: r.at, Why: "suspend"})
+	r.beats(time.Hour)
+	require.NotEmpty(t, r.reasons("generation-span:"), "a pause adds nothing")
+	r.beats(90 * time.Minute)
+	require.Empty(t, r.reasons("generation-span:"))
+	require.Equal(t, 10*time.Hour, r.m.s.Days[2].Paused)
+	require.Equal(t, 1, r.m.s.Days[2].Pauses)
+}
+
+func TestVerdictProcBlindFails(t *testing.T) {
+	r := jvAt(t, 0)
+	r.m.s.Spans, r.m.s.Server = map[string]*evidenceSpan{}, "" // blind from the run's start on
+	r.edit = func(x *Record) bool {
+		if x.Sample != nil {
+			x.Sample.ProcErr, x.Sample.Server, x.Sample.Children = "unreadable", Proc{}, nil
+		}
+		return true
+	}
+	r.beats(30 * time.Hour)
+	v, _ := r.verdict(nil)
+	require.Contains(t, v.Reasons, "uptime")
+	require.Zero(t, r.e.c.LongestUptime)
+	require.Contains(t, v.Reasons, "evidence:process")
+	require.Contains(t, v.Reasons, "evidence:children")
+	require.NotContains(t, v.Reasons, "evidence:disk")
+}
+
+func TestVerdictTabConditions(t *testing.T) {
+	r := newJvRun(plan)
+	r.tab = r.at
+	r.beats(23*time.Hour + SampleEvery)
+	require.Equal(t, []string{"tab-day"}, r.reasons("tab-day"))
+	r.beats(time.Hour)
+	require.Empty(t, r.reasons("tab-day"))
+
+	// A tab that stopped and one after it are two.
+	r = newJvRun(plan)
+	r.tab = r.at
+	r.beats(20 * time.Hour)
+	r.feed(rec(ConsoleTab{At: r.at, Err: "stopped"}))
+	r.beats(20 * time.Hour)
+	require.Equal(t, []string{"tab-day"}, r.reasons("tab-day"))
+
+	pending := func() []string {
+		v, _ := r.verdict(nil)
+		return v.Pending
+	}
+	r.tab = time.Time{}
+	r.e.windows = []fakeWindow{{kind: "restart", from: r.at, to: r.at.Add(time.Minute)}}
+	r.beats(30 * time.Second)
+	r.feed(rec(ConsoleTab{At: r.at, OK: true}))
+	require.Contains(t, pending(), "planned-restart")
+	r.beats(time.Minute)
+	require.NotContains(t, pending(), "planned-restart")
+	require.Contains(t, pending(), "tab-after-restart", "the sample was inside the window")
+	r.feed(rec(ConsoleTab{At: r.at, Err: "no-dashboard"}))
+	require.Contains(t, pending(), "tab-after-restart")
+	r.feed(rec(ConsoleTab{At: r.at, OK: true}))
+	require.NotContains(t, pending(), "tab-after-restart")
+}
+
+func TestVerdictIgnoresCalibration(t *testing.T) {
+	r := jvAt(t, 170)
+	early := r.e.file("stream-down", "s-rtmp", t0.Add(10*time.Minute), 300)
+	require.True(t, early.Calibration)
+	v, _ := r.verdict(nil)
+	require.Empty(t, v.Reasons)
+	require.Len(t, v.Findings, 1)
+	got, worst := r.report(t, 1)
+	require.Contains(t, got.rows["Calibration findings"], early.ID)
+	require.Equal(t, SeverityNone, worst)
+
+	// The same after the clock-start. It stops the clock, which is not named
+	// as well.
+	late := r.e.file("stream-down", "s-rtmp", jvClockStart, 300)
+	r.e.c.StoppedBy = []string{late.ID}
+	v, _ = r.verdict(nil)
+	require.Equal(t, []string{"finding:" + late.ID}, v.Reasons)
+	late.Severity, r.e.c.StoppedBy = S3, nil
+	v, _ = r.verdict(nil)
+	require.Empty(t, v.Reasons, "graded below S2")
+}
+
+func TestVerdictReviewUngraded(t *testing.T) {
+	r := jvAt(t, 170)
+	f := r.e.file("pauses", "clock", r.m.s.At, 11)
+	require.True(t, f.Review)
+	v, _ := r.verdict(nil)
+	require.Equal(t, []string{"review:" + f.ID}, v.Reasons)
+	f.Severity, f.Review = SeverityNone, false // graded none, with tool-fault
+	v, _ = r.verdict(nil)
+	require.Empty(t, v.Reasons)
+}
+
+func TestVerdictConditions(t *testing.T) {
+	require.Len(t, Conditions(), 22)
+	require.Subset(t, Conditions(), EpilogueConditions())
+	require.Subset(t, EpilogueConditions(), UninstallConditions())
+	guard := NewGuard(InstallLayout().Paths(), "a-known-secret")
+	for _, id := range Conditions() {
+		require.Empty(t, guard.Find([]byte(id)), id)
+	}
+	// Every ID that a run which did nothing misses is one of them.
+	r := newJvRun(plan)
+	r.e.file("stall", "out-srt", t0, 30)
+	r.e.file("pauses", "clock", t0, 30)
+	v, _ := r.verdict(nil)
+	named := map[string]bool{}
+	for _, id := range append(v.Reasons, v.Pending...) {
+		i := slices.IndexFunc(Conditions(), func(c string) bool { return id == c || strings.HasSuffix(c, ":") && strings.HasPrefix(id, c) })
+		require.GreaterOrEqual(t, i, 0, id)
+		named[Conditions()[i]] = true
+	}
+	require.Len(t, named, len(Conditions())-2, "all but bounds-hash and journal, which the marks bring")
+	require.True(t, slices.IsSorted(v.Reasons))
+}
+
+func TestParseStage(t *testing.T) {
+	for s, want := range map[string]Stage{"final": StageFinal, "before-restart": StageBeforeRestart, "before-uninstall": StageBeforeUninstall} {
+		got, err := ParseStage(s)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	_, err := ParseStage("hunter2")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "hunter2")
+}
