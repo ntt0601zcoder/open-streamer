@@ -8,7 +8,7 @@ Operator and developer facts (every config key, route, metric, event, input, out
 
 ```bash
 make test         # go test -race -shuffle=on -count=1 -timeout=40m ./...
-make test-shard SHARD=e2e-2-of-4  # one shard of the suite, as CI's job test-shard runs it (cmd/osci): packages-I-of-N (all but internal/e2e) or e2e-I-of-N; the profile goes to PROFILE (coverage-<shard>.out)
+make test-shard SHARD=e2e-2-of-4  # one shard of the suite, as CI's job test-shard runs it (cmd/osci): packages-I-of-N (every package of no other shard), soak-I-of-N (internal/soak and below) or e2e-I-of-N; the profile goes to PROFILE (coverage-<shard>.out)
 make test-pinned  # make test under go.mod's Go (GOTOOLCHAIN): run it before pushing when the host Go is newer than go.mod
 make test-ci-peers # peer packages in osv2-ci-peers:m4a (CI's Ubuntu 24.04: ffmpeg 6.1, VLC 3, GStreamer 1.24); ffmpeg-8 rows via OS_FFMPEG8 or on the host
 make ostranscoder  # bundle cmd/ostranscoder (cgo, -tags libav) with the pinned FFmpeg 8.1 libs into dist/ostranscoder-<arch>/, built in osv2-ci-peers:m4a

@@ -14,3 +14,4 @@ These pages are for people who change Open Streamer or its documentation.
 - [Write the docs](write-docs.md)
 - [Style guide](style-guide.md)
 - [Soak plan](soak-plan.md)
+- [Run a soak](run-a-soak.md)
