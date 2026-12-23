@@ -46,6 +46,23 @@ func TestSupervisorRestarts(t *testing.T) {
 	})
 }
 
+// TestSupervisorWaits: Wait returns once a detached source has ended with the
+// run too, as it does under Host.
+func TestSupervisorWaits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		r := newFakeRunner()
+		r.lasts = 3 * sec
+		src := byName(t, load.Sources(testPlan(), testSecrets()), "src-udp")
+		s := load.Supervise(ctx, r, []load.Spec{src}, func(soak.Record) {})
+		time.Sleep(10 * sec)
+		cancel()
+		s.Wait()
+		assert.Equal(t, 13*sec, time.Since(r.began))
+	})
+}
+
 // TestSupervisorEvents: the streams that each container feeds.
 func TestSupervisorEvents(t *testing.T) {
 	t.Parallel()

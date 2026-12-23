@@ -49,6 +49,7 @@ type csHost struct {
 	used    map[string]time.Duration // and of its last use
 	issued  map[string]bool          // every token, of an earlier process too
 	asked   []string                 // the tokens that /me was asked with
+	ended   []string                 // and those that a logout was asked with
 	restart func(*http.Request)      // before a request is answered
 	down    bool
 	refuses bool // every login
@@ -125,6 +126,7 @@ func (x *csHost) serve(r *http.Request) (int, string) {
 		return 200, `{"token":"` + token + `"}`
 	case "POST /api/v1/logout":
 		require.NotEmpty(x.t, r.Header.Get("X-Requested-By"))
+		x.ended = append(x.ended, token)
 		if in, ok := x.store.Lookup(token); ok {
 			x.store.End(in)
 		}
@@ -287,8 +289,7 @@ func TestSignInsAwakeTime(t *testing.T) {
 			values[e.Value] = true
 		}
 		require.Len(t, values, 2)
-		_, live := x.store.Lookup(before.Token)
-		require.False(t, live, "signed out")
+		require.Equal(t, []string{before.Token}, x.ended, "it may have been live")
 	})
 
 	t.Run("the tool down for 10 minutes in a week", func(t *testing.T) {
@@ -489,13 +490,16 @@ func TestSignInsFaults(t *testing.T) {
 	again, _ := tokens(x)
 	require.Equal(t, used, again)
 
-	// One that goes down as it is asked: the sign-in is asked again later.
+	// One that goes down as it is asked: the sign-in is asked again later. It
+	// may have been a use, or not.
+	x.pass(h)
 	x.restart = func(r *http.Request) { x.down = r.URL.Path == "/api/v1/me" }
 	x.check()
 	require.Equal(t, []string{"admitted eof", "unknown eof"}, last(x, 3)[:2])
 	s, _ := x.checks.signs.get(checkUsed)
 	require.Equal(t, used, s.Token)
-	require.Less(t, s.Idle.Least, s.Idle.Most, "it may have been a use")
+	require.Less(t, s.Idle.Least, time.Minute)
+	require.GreaterOrEqual(t, s.Idle.Most, h)
 	x.restart, x.down = nil, false
 
 	// A login that is refused leaves none, and the next check opens one.

@@ -124,12 +124,17 @@ func TestDockerExit(t *testing.T) {
 	require.NoError(t, err)
 	// The client dies, and the container runs: that is no end.
 	soon(t, "a second docker wait", func() bool { return len(d.calls(t, "wait")) >= 3 })
+	// Nor is a docker ps that fails.
+	d.set(t, "fail-ps", "")
+	listed := len(d.calls(t, "ps"))
+	soon(t, "two that fail", func() bool { return len(d.calls(t, "ps")) >= listed+3 })
 	select {
 	case <-ended(p):
 		require.Fail(t, "it runs")
 	default:
 	}
 	require.NoError(t, os.Remove(filepath.Join(d.dir, "c", "osv2-soak-src-rtp")))
+	d.unset(t, "fail-ps")
 	require.EqualError(t, p.Wait(), "load: src-rtp: the container is gone")
 }
 
@@ -181,21 +186,25 @@ func TestAdoptMatchingContainer(t *testing.T) {
 	t.Parallel()
 	d := newFakeDocker(t)
 	src := byName(t, load.Sources(testPlan(), testSecrets()), "src-rtmp")
-	d.set(t, "started", startedText)
 	d.set(t, "c/osv2-soak-src-rtmp", hashOf(t, src)+" running\n")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	// One whose start cannot be read is left for the next try: a start of now
+	// would say that it did not run until now.
+	_, err := load.Docker(d.bin).Start(ctx, src)
+	require.EqualError(t, err, "load: docker inspect: exit status 1")
+	d.set(t, "started", startedText)
 	p, err := load.Docker(d.bin).Start(ctx, src)
 	require.NoError(t, err)
 	assert.True(t, p.Adopted())
 	assert.Equal(t, startedAt, p.StartedAt())
 	assert.Nil(t, p.Stdout())
 	assert.Zero(t, p.StderrLines())
-	assert.Equal(t, [][]string{{
-		"ps", "-a", "--filter", "name=^osv2-soak-", "--format", `{{.Names}} {{.Label "osv2.soak.spec"}} {{.State}}`,
-	}}, d.calls(t, "ps"))
-	assert.Equal(t, [][]string{{"inspect", "-f", "{{.State.StartedAt}}", "osv2-soak-src-rtmp"}}, d.calls(t, "inspect"))
+	list := []string{"ps", "-a", "--filter", "name=^osv2-soak-", "--format", `{{.Names}} {{.Label "osv2.soak.spec"}} {{.State}}`}
+	assert.Equal(t, [][]string{list, list}, d.calls(t, "ps"))
+	inspect := []string{"inspect", "-f", "{{.State.StartedAt}}", "osv2-soak-src-rtmp"}
+	assert.Equal(t, [][]string{inspect, inspect}, d.calls(t, "inspect"))
 
 	var recs soaktest.Recorder[soak.Record]
 	s := load.Supervise(ctx, load.Docker(d.bin), []load.Spec{src}, recs.Record)

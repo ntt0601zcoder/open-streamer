@@ -61,6 +61,12 @@ func TestTestShard(t *testing.T) {
 	assert.Contains(t, stdout, "osci: packages-1-of-2: 2 of 3 packages\n")
 	assert.Equal(t, [][]string{{"list", "./..."}, append(slices.Clone(flags), "example.com/m/cmd/a", "example.com/m/pkg/c")}, f.calls)
 
+	f = &fakeGo{list: pkgs + "example.com/m/internal/soak\nexample.com/m/internal/soak/d\n"}
+	code, stdout, stderr = osci(t, f, "test", "soak-1-of-1", "p.out")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, "osci: soak-1-of-1: 2 of 2 packages\n")
+	assert.Equal(t, append(slices.Clone(flags), "example.com/m/internal/soak", "example.com/m/internal/soak/d"), f.calls[1])
+
 	f = &fakeGo{tests: listing("TestA", "TestB", "BenchmarkA", "TestC")}
 	code, stdout, stderr = osci(t, f, "test", "e2e-1-of-2", "p.out")
 	require.Equal(t, 0, code, stderr)
@@ -82,6 +88,8 @@ func TestTestShard(t *testing.T) {
 		{"no e2e", &fakeGo{list: "example.com/m/a\n"}, "packages-1-of-1", 1, "internal/e2e"},
 		{"the packages fail", &fakeGo{list: pkgs, fail: "run"}, "packages-1-of-1", 2, "go test"},
 		{"an empty shard of packages", &fakeGo{list: pkgs}, "packages-4-of-4", 1, "is empty"},
+		{"only e2e", &fakeGo{list: "example.com/m/internal/e2e\n"}, "packages-1-of-1", 1, "is empty"},
+		{"no soak", &fakeGo{list: pkgs}, "soak-1-of-1", 1, "is empty"},
 		{"go test -list fails", &fakeGo{tests: listing("TestA"), fail: "tests"}, "e2e-1-of-1", 1, "go test -list"},
 		{"a listing cut short", &fakeGo{tests: "TestA\n"}, "e2e-1-of-1", 1, "go test -list"},
 		{"an empty shard", &fakeGo{tests: listing("TestA")}, "e2e-2-of-2", 1, "is empty"},
@@ -162,7 +170,7 @@ func TestMergeCommand(t *testing.T) {
 
 // TestShardsEqualOneRun runs a small module with the go command, whole and
 // in shards: every test, Example and fuzz seed of its internal/e2e and of its
-// other package runs once in all, and the merged profile is the whole run's,
+// other packages runs once in all, and the merged profile is the whole run's,
 // though internal/e2e has code that several shards cover.
 func TestShardsEqualOneRun(t *testing.T) {
 	gobin, err := exec.LookPath("go")
@@ -182,6 +190,8 @@ func TestShardsEqualOneRun(t *testing.T) {
 		"a/a.go": "package a\n\n// F is covered by half.\nfunc F(b bool) int {\n\tif b {\n\t\treturn 1\n\t}\n\treturn 2\n}\n",
 		"a/a_test.go": "package a\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\n" +
 			"func TestF(t *testing.T) {\n\tfmt.Println(\"ran a.TestF\")\n\tF(true)\n}\n",
+		"internal/soak/c_test.go": "package soak\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\n" +
+			"func TestC(t *testing.T) {\n\tfmt.Println(\"ran soak.TestC\")\n}\n",
 		"internal/e2e/e.go": "// Package e2e is code that every shard covers a part of.\npackage e2e\n\n" +
 			"// G returns n's size.\nfunc G(n int) string {\n\tswitch {\n\tcase n > 100:\n\t\treturn \"big\"\n\tcase n > 10:\n\t\treturn \"some\"\n\t}\n\treturn \"small\"\n}\n",
 		"internal/e2e/e_test.go": "package e2e\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\n" +
@@ -225,9 +235,9 @@ func TestShardsEqualOneRun(t *testing.T) {
 	require.NoError(t, goRun(t.Context(), &whole, nil, "test", "-race", "-count=1", "-coverprofile="+one, "./..."), whole.String())
 	want := ranRE.FindAllString(whole.String(), -1)
 	slices.Sort(want)
-	require.Len(t, want, 7, whole.String())
+	require.Len(t, want, 8, whole.String())
 
-	shards := []string{"packages-1-of-2", "packages-2-of-2", "e2e-1-of-3", "e2e-2-of-3", "e2e-3-of-3"}
+	shards := []string{"packages-1-of-2", "packages-2-of-2", "soak-1-of-1", "e2e-1-of-3", "e2e-2-of-3", "e2e-3-of-3"}
 	got := make([]string, 0, len(want))
 	profiles := make([]string, 0, len(shards))
 	for _, name := range shards {

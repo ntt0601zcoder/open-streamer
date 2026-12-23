@@ -179,6 +179,7 @@ func TestGrowthEnds(t *testing.T) {
 }
 
 func TestChildGrowthPerPID(t *testing.T) {
+	t.Parallel()
 	const life = 96 * time.Hour
 	t.Run("replaced every 6 h", func(t *testing.T) {
 		e, m, feed := jgEnv()
@@ -254,6 +255,15 @@ func TestChildGrowthPerPID(t *testing.T) {
 		}, feed)
 		require.Empty(t, e.findings())
 		require.Len(t, m.s.Procs, jgProcs+1)
+	})
+	t.Run("a PID and a start that come again after a reboot", func(t *testing.T) {
+		_, m, feed := jgEnv()
+		jgBeats(t0, 2*time.Hour, func(up time.Duration, s *Sample) {
+			if up >= time.Hour {
+				s.Boot = "ffffffff"
+			}
+		}, feed)
+		require.Len(t, m.s.Procs, 2*jgProcs)
 	})
 }
 
@@ -399,6 +409,7 @@ func TestGrowthCPUHours(t *testing.T) {
 }
 
 func TestGrown(t *testing.T) {
+	t.Parallel()
 	six := []string{"cpu-growth", "fd-growth", "goroutine-growth", "heap-growth", "rss-growth", "thread-growth"}
 	run := func(d time.Duration, edit func(time.Duration, *Sample)) *Judge {
 		j := NewJudge(plan)
@@ -419,7 +430,8 @@ func TestGrown(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, six, back.grown(testBoot, testStart))
 
-	require.Empty(t, run(30*time.Hour, nil).grown(testBoot, testStart))
+	require.Empty(t, run(36*time.Hour, nil).grown(testBoot, testStart), "35 whole hours: the first was cut by the start")
+	require.Equal(t, six, run(37*time.Hour, nil).grown(testBoot, testStart))
 	blind := run(40*time.Hour, func(_ time.Duration, s *Sample) { s.ProcErr = "other" })
 	require.Empty(t, blind.grown(testBoot, testStart))
 	for name, edit := range map[string]func(time.Duration, *Sample){
@@ -456,6 +468,7 @@ func TestGrowthCheckpoint(t *testing.T) {
 }
 
 func TestJudgeTrendDays(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		perHour float64
 		want    Severity
@@ -493,6 +506,7 @@ func TestGrowthTrendQuarter(t *testing.T) {
 }
 
 func TestJudgeGrowthStartsWhenGraded(t *testing.T) {
+	t.Parallel()
 	leak := func(_ time.Duration, s *Sample) { s.Server.RSS += jgHours(s.At.Sub(t0), 20) }
 	j := NewJudge(plan)
 	feed := jgFeed(j)

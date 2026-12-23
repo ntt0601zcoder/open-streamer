@@ -226,11 +226,11 @@ func caRunWire(t *testing.T, d time.Duration, answer func(n int) (*http.Response
 	return c, wire.at
 }
 
-// The server's keep-alives hold a feed without events open, and 45 s after
-// the last one it is left.
+// The server's keep-alives hold a feed without events open. 45 s after the
+// last one it is left, and so is one that never sent a line.
 func TestEventsKeepAlives(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		_, at := caRunWire(t, 110*time.Second, func(n int) (*http.Response, error) {
+		_, at := caRunWire(t, 160*time.Second, func(n int) (*http.Response, error) {
 			body, w := io.Pipe()
 			if n == 0 {
 				go func() {
@@ -242,7 +242,7 @@ func TestEventsKeepAlives(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
 		})
-		require.Equal(t, []time.Duration{0, (60 + 45 + 1) * time.Second}, at)
+		require.Equal(t, []time.Duration{0, (60 + 45 + 1) * time.Second, (106 + 45 + 1) * time.Second}, at)
 	})
 }
 

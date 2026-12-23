@@ -5,9 +5,10 @@
 //	osci merge OUT PROFILE...    add the profiles up into OUT
 //	osci notices OUT PROGRAM...  write the licences of the Go code in PROGRAMs
 //
-// The shard packages-I-of-N is part I of the N parts of every package of the
-// module but internal/e2e, and e2e-I-of-N is part I of the N parts of
-// internal/e2e's tests. The parts are dealt out from go list and go test -list,
+// The shard e2e-I-of-N is part I of the N parts of internal/e2e's tests,
+// soak-I-of-N is part I of the N parts of internal/soak and the packages below
+// it, and packages-I-of-N is part I of the N parts of every other package of
+// the module. The parts are dealt out from go list and go test -list,
 // so a new package or test is in exactly one of them, and nobody keeps a list.
 // An empty shard is an error: go test runs every test for an empty -run
 // pattern, and passes when a pattern matches none. test runs in the
@@ -49,8 +50,10 @@ const usageText = `usage: osci test SHARD PROFILE
 
 test runs one shard of the test suite in the repository's root, with the race
 detector, in random order, and writes its coverage profile to PROFILE.
-  SHARD  packages-I-of-N: part I, from 1, of the N parts of every package but
-                          internal/e2e
+  SHARD  packages-I-of-N: part I, from 1, of the N parts of every package of
+                          no other shard
+         soak-I-of-N:     part I, from 1, of the N parts of internal/soak and
+                          the packages below it
          e2e-I-of-N:      part I, from 1, of the N parts of internal/e2e's tests
 
 merge adds the coverage profiles up, block by block, and writes the sum to OUT.
@@ -116,7 +119,7 @@ func run(ctx context.Context, goCmd goCommand, args []string, stdout, stderr io.
 		}
 		s, ok := parseShard(args[1])
 		if !ok {
-			return usage("test: the shard is packages-I-of-N or e2e-I-of-N, with I from 1 to N")
+			return usage("test: the shard is packages-I-of-N, soak-I-of-N or e2e-I-of-N, with I from 1 to N")
 		}
 		if err = runShard(ctx, goCmd, s, args[2], stdout); err != nil {
 			err = fmt.Errorf("osci: test %s: %w", s, err)
@@ -144,8 +147,8 @@ func run(ctx context.Context, goCmd goCommand, args []string, stdout, stderr io.
 // runShard runs the tests of s and writes their coverage profile to out.
 func runShard(ctx context.Context, goCmd goCommand, s shard, out string, stdout io.Writer) error {
 	args := []string{"test", "-race", "-shuffle=on", "-count=1", "-timeout=" + shardTimeout, "-coverprofile=" + out}
-	if s.set == setPackages {
-		all, err := listPackages(ctx, goCmd)
+	if s.set != setE2E {
+		all, err := listPackages(ctx, goCmd, s.set)
 		if err != nil {
 			return fmt.Errorf("go list: %w", err)
 		}
@@ -177,13 +180,13 @@ func runShard(ctx context.Context, goCmd goCommand, s shard, out string, stdout 
 	return nil
 }
 
-// listPackages lists every package but e2ePackage.
-func listPackages(ctx context.Context, goCmd goCommand) ([]string, error) {
+// listPackages lists the packages of a set.
+func listPackages(ctx context.Context, goCmd goCommand, set string) ([]string, error) {
 	var out bytes.Buffer
 	if err := goCmd(ctx, &out, nil, "list", "./..."); err != nil {
 		return nil, err
 	}
-	return otherPackages(out.String())
+	return packagesOf(set, out.String())
 }
 
 // listTests lists the tests of e2ePackage, in the order of go test -list. The

@@ -127,15 +127,39 @@ func TestRekey(t *testing.T) {
 		x := csNewRekey()
 		x.to(key + 100)
 		x.playing = false
+		stood := x.wall
 		x.run(29 * s)
 		require.Empty(t, x.got(t))
 		x.run(2 * h)
 		require.Equal(t, []string{"cut 1 at 25.6"}, x.got(t))
+		require.Equal(t, 30*s, x.recs[0].Event.At.Sub(stood), "at the report that shows the standstill")
 		x.playing = true
 		x.run(m)
 		x.connected = false
 		x.run(2 * m)
 		require.Equal(t, []string{"cut 1 at 25.6"}, x.got(t), "once for a change")
+	})
+
+	t.Run("units that stop before the change", func(t *testing.T) {
+		x := csNewRekey()
+		x.to(key - margin - 3000)
+		require.Zero(t, rekeyNear(x.packets))
+		x.playing = false // the packets go on, into the margin
+		x.run(2 * m)
+		require.Equal(t, []string{"cut 1 at " + strconv.FormatFloat(x.wall.Sub(caT0).Hours(), 'f', 1, 64)}, x.got(t))
+	})
+
+	t.Run("a heartbeat that cannot be read", func(t *testing.T) {
+		x := csNewRekey()
+		x.to(key)
+		x.connected = false
+		x.run(10 * s)
+		server := x.server
+		x.procErr, x.server = "unreadable", soak.Proc{}
+		x.run(10 * s)
+		x.procErr, x.server = "", server
+		x.run(m)
+		require.Equal(t, []string{"cut 1 at 25.6"}, x.got(t), "the process is the same")
 	})
 
 	t.Run("units that stand still for a moment", func(t *testing.T) {
@@ -191,12 +215,18 @@ func TestRekey(t *testing.T) {
 			x.run(20 * h)
 			require.Empty(t, x.got(t), late)
 		}
-		// One that the session outlives is no standstill.
-		x := csNewRekey()
-		x.to(key + 100)
-		x.wall = x.wall.Add(9 * h)
-		x.run(h)
-		require.Equal(t, []string{"playing 1 at 34.7"}, x.got(t))
+		// One that the session outlives is no standstill, though the first
+		// report after it has no new units yet.
+		for _, still := range []bool{false, true} {
+			x := csNewRekey()
+			x.to(key + 100)
+			x.wall = x.wall.Add(9 * h)
+			x.playing = !still
+			x.run(10 * s)
+			x.playing = true
+			x.run(h)
+			require.Equal(t, []string{"playing 1 at 34.7"}, x.got(t), still)
+		}
 	})
 }
 

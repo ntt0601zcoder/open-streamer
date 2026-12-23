@@ -687,6 +687,8 @@ A pause adds nothing to a span. It ends one only when what the span measures cha
 
 Two schedule rows have conditions of their own instead: `planned-restart` has the epilogue's condition of the same name, and `console-tab` has `tab-day` and the epilogue's `tab-after-restart`.
 
+Two feature rows also need one check in the run that found the filter of their target working: `webhook-http` that events were left out, and `webhook-file` that the deliveries were the filtered ones. Deliveries alone would not show a filter that is never checked.
+
 **Timestamp boundaries.** A field that is too short for a week wraps, and v1 lost every transcoded stream at one such wrap:
 
 - MPEG-TS time has 33 bits and wraps every 26.5 h. The sources of `in-rtsp`, `in-hls`, `in-srt-listener`, `in-srt-caller`, `in-udp`, `in-rtp` and `in-httpts` each ran at least 27 h without a break.

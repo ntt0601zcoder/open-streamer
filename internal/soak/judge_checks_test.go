@@ -573,6 +573,21 @@ func TestJudgePlaybacks(t *testing.T) {
 	}
 }
 
+// TestJudgeLadderAnswers: which renditions a recording holds, and how much of
+// them, are answers and no playbacks, so a planned window of the stream does
+// not excuse them.
+func TestJudgeLadderAnswers(t *testing.T) {
+	for expect, got := range map[string]string{"first": "all", "bounded": "over"} {
+		jkBoth(t, func(r *jkRun) {
+			r.beats(2 * time.Minute)
+			r.planned("storm", 2*time.Minute, "abr-loop")
+			r.beats(time.Minute)
+			r.event(jkCheck("dvr-ladder", expect, got, 1))
+			r.one("edit-outcome", "dvr-ladder", S2)
+		})
+	}
+}
+
 func TestJudgeWebhookExcusedInPause(t *testing.T) {
 	missing := func(at time.Time) Event {
 		return Event{Row: "webhook-http", Kind: "webhook", Expect: "delivered", Got: "missing", Value: float64(at.Unix())}
@@ -1006,6 +1021,7 @@ func TestJudgeAVMarks(t *testing.T) {
 }
 
 func TestJudgeAVCreep(t *testing.T) {
+	t.Parallel()
 	for _, reload := range []bool{false, true} {
 		both := func(name string, test func(r *jkRun)) {
 			t.Run(fmt.Sprintf("%s, reload %t", name, reload), func(t *testing.T) { jkBoth(t, test) })
@@ -1151,6 +1167,7 @@ func jkDown(stream string) func(*Sample) {
 }
 
 func TestJudgeAVSilent(t *testing.T) {
+	t.Parallel()
 	// others keeps every other row paired, every 12 h.
 	others := func(r *jkRun, but string, d time.Duration) {
 		for end := r.at.Add(d); r.at.Before(end); {

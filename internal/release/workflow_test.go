@@ -907,8 +907,8 @@ func TestShardResultGatesRequiredChecks(t *testing.T) {
 	}
 }
 
-// shardMatrixErrors judges the names of the shards: packages-1-of-M to packages-M-of-M, then e2e-1-of-N to e2e-N-of-N,
-// each once and in order, which together are the whole suite (cmd/osci).
+// shardMatrixErrors judges the names of the shards: packages-1-of-M to packages-M-of-M, soak-1-of-S to soak-S-of-S,
+// then e2e-1-of-N to e2e-N-of-N, each once and in order, which together are the whole suite (cmd/osci).
 func shardMatrixErrors(names []any) []string {
 	count := map[string]int{}
 	for _, n := range names {
@@ -917,7 +917,7 @@ func shardMatrixErrors(names []any) []string {
 		count[set]++
 	}
 	want := make([]any, 0, len(names))
-	for _, set := range []string{"packages", "e2e"} {
+	for _, set := range []string{"packages", "soak", "e2e"} {
 		if count[set] == 0 {
 			return []string{fmt.Sprintf("the shards %v have no part of %s", names, set)}
 		}
@@ -992,14 +992,17 @@ func TestShardMatrix(t *testing.T) {
 		nil,
 		{"packages-1-of-1"},
 		{"e2e-1-of-1"},
-		{"packages", "e2e-1-of-1"},
-		{"packages-1-of-1", "e2e-1-of-2"},
-		{"packages-1-of-2", "e2e-1-of-1"},
-		{"packages-1-of-1", "e2e-1-of-3", "e2e-2-of-3"},
-		{"packages-1-of-1", "e2e-1-of-2", "e2e-1-of-2"},
-		{"packages-1-of-1", "e2e-1-of-2", "e2e-2-of-3"},
-		{"packages-1-of-1", "packages-1-of-1", "e2e-1-of-1"},
-		{"packages-1-of-1", "e2e-1-of-1", "other-1-of-1"},
+		{"packages-1-of-1", "e2e-1-of-1"},
+		{"soak-1-of-1", "e2e-1-of-1"},
+		{"packages", "soak-1-of-1", "e2e-1-of-1"},
+		{"packages-1-of-1", "soak-1-of-1", "e2e-1-of-2"},
+		{"packages-1-of-2", "soak-1-of-1", "e2e-1-of-1"},
+		{"packages-1-of-1", "soak-2-of-2", "e2e-1-of-1"},
+		{"packages-1-of-1", "soak-1-of-1", "e2e-1-of-3", "e2e-2-of-3"},
+		{"packages-1-of-1", "soak-1-of-1", "e2e-1-of-2", "e2e-1-of-2"},
+		{"packages-1-of-1", "soak-1-of-1", "e2e-1-of-2", "e2e-2-of-3"},
+		{"packages-1-of-1", "packages-1-of-1", "soak-1-of-1", "e2e-1-of-1"},
+		{"packages-1-of-1", "soak-1-of-1", "e2e-1-of-1", "other-1-of-1"},
 	} {
 		if shardMatrixErrors(names) == nil {
 			t.Errorf("the shards %v are accepted", names)
