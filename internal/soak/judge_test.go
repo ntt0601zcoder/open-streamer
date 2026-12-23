@@ -159,6 +159,7 @@ func (s JaSeam) Clock() Clock {
 		return f != nil && !slices.Contains(JaBounds, f.Bound)
 	})
 	c.Stopped = len(c.StoppedBy) > 0
+	c.Done = !c.Stopped && !c.Start.IsZero() && c.Counted >= ClockLength && c.LongestUptime >= MinUptime
 	return c
 }
 

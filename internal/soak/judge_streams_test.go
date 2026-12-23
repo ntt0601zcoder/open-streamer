@@ -149,9 +149,10 @@ func TestJudgeStepsLeaveOutPauses(t *testing.T) {
 }
 
 // TestJudgeHealthyRun: a run in which nothing goes wrong gives no finding of
-// any rule, whichever lane's. It has every record of a synthetic day but the
-// guard's, which stand for a leak, and lasts longer than the 24 counted
-// hours after which a measure that never comes is silent.
+// any rule, whichever lane's. It has the records of a synthetic day but the
+// guard's, which stand for a leak, the source's first report and the ends of
+// the operations that are open as it stops. It lasts longer than the 24
+// counted hours after which a measure that never comes is silent.
 func TestJudgeHealthyRun(t *testing.T) {
 	j := soak.NewJudge(plan)
 	feedStart(j, t0)

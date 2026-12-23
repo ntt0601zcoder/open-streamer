@@ -98,7 +98,8 @@ func (*jaScene) all(string) bool { return true }
 func (s *jaScene) seam() soak.JaSeam { return soak.JaSeamOf(s.j) }
 
 // findings and clock are the judge's as the core alone makes them. The
-// tests on scenes read no other.
+// tests on scenes read no other, but for a healthy scene that demands no
+// finding of any rule.
 func (s *jaScene) findings() []soak.Finding { return s.seam().Findings() }
 
 func (s *jaScene) clock() soak.Clock { return s.seam().Clock() }
