@@ -97,8 +97,8 @@ func claimsOf(sp spec.Stream) []Claim {
 // its path on the listener of its address, an RTMPS listener for rtmps://;
 // a UDP or an SRT listen input claims its UDP address, a UDP input on a
 // multicast group its port for the group: any number of groups share one.
-// Only an SRT listener takes 0.0.0.0 at its word (Claim.IPv4). Every other input, and one that does not parse (Check refuses it), claims
-// nothing.
+// Only an SRT listener takes 0.0.0.0 at its word (Claim.IPv4). Every other
+// input, and one that does not parse (Check refuses it), claims nothing.
 func claimOf(input string) (Claim, bool) {
 	if key, path, secure, ok := rtmpListenKey(input); ok {
 		host, port, ok := splitKey(key)
@@ -130,6 +130,10 @@ func claimOf(input string) (Claim, bool) {
 // AnyIPv4 reports whether an SRT listener on host is on every IPv4 address
 // and on no IPv6 one (Claim.IPv4): gosrt binds an address that is written as
 // IPv4 for IPv4 alone, where package net binds 0.0.0.0 for both.
+//
+// An SRT listener on [::] is on every IPv6 address alone, and is counted for
+// both versions on purpose: the server's own one on ":9000" reports the same
+// "[::]:9000" once it is bound, and that one is on both.
 func AnyIPv4(host string) bool {
 	ip, err := netip.ParseAddr(host)
 	return err == nil && ip == netip.IPv4Unspecified()
