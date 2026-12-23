@@ -17,7 +17,7 @@ import (
 // checkMachines are the machines of Task 11k: the rules over checks, probes,
 // edits, webhooks and the recording.
 func checkMachines(p Plan) []machine {
-	return []machine{&checkAnswers{}, newCheckProbes(p), newCheckSound(p), &checkRecording{}, &checkHooks{}}
+	return []machine{&checkAnswers{}, newCheckProbes(p), newCheckSound(p), newCheckRecording(p), &checkHooks{}}
 }
 
 // The titles of this lane's tables.
@@ -30,8 +30,9 @@ const (
 )
 
 const (
-	// checkDVR is the row of the recording, checkDVRStream the stream that
-	// has one, and checkDVRPlayer the player that reads the same media.
+	// checkDVR is the row of the recording whose size is judged,
+	// checkDVRStream its stream, and checkDVRPlayer the player that reads the
+	// same media.
 	checkDVR       = "dvr"
 	checkDVRStream = "s-fo"
 	checkDVRPlayer = "play-s-fo"
@@ -46,6 +47,18 @@ const (
 	// checkNone stands in a table for a value that does not exist.
 	checkNone = "-"
 )
+
+// checkRecordings are the recordings, by the row of their checks. Each is
+// excused by the windows of its own stream.
+var checkRecordings = []struct{ Row, Stream string }{
+	{checkDVR, checkDVRStream},
+	{"dvr-ladder", "abr-loop"},
+}
+
+// checkSignInRows are the rows that try the tokens of sign-ins. "admitted" is
+// a token that was let in; any other word that they expect of one says why
+// the server must refuse it.
+var checkSignInRows = []string{"sign-in", "sign-ins", "sign-in-revoke"}
 
 // checkDVRBytes is the series of the recording's size.
 var checkDVRBytes = SeriesKey("openstreamer_dvr_bytes", map[string]string{"stream": checkDVRStream})
@@ -148,8 +161,9 @@ func (d *checkDays[V]) cells(day int, key string) []*V {
 	return out
 }
 
-// checkAnswers judges the answers: of the hourly checks, but the recording's
-// gaps and playbacks, of the edits, and of the reaper of runtime streams.
+// checkAnswers judges the answers: of the checks of every row, but the gaps
+// and the playbacks of the recordings, of the edits, and of the reaper of
+// runtime streams.
 type checkAnswers struct{ s checkAnswersState }
 
 type checkAnswersState struct {
@@ -190,9 +204,14 @@ func (m *checkAnswers) feed(e judgeEnv, r Record) {
 	}
 }
 
-// check judges an hourly check. No window excuses a door that is open.
+// check judges a check, of whatever row. No window excuses a door that is
+// open.
 func (m *checkAnswers) check(e judgeEnv, ev *Event) {
-	if checkOfRecording(ev) {
+	if _, ok := checkRecorded(ev); ok {
+		return
+	}
+	if ev.Got == "admitted" && ev.Expect != "admitted" && slices.Contains(checkSignInRows, ev.Row) {
+		e.file("auth-open", ev.Row, ev.At, 1)
 		return
 	}
 	if checkServed(ev.Got) {
@@ -624,8 +643,12 @@ func checkReasons(why map[string]int) string {
 	return strconv.Itoa(total) + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// checkRecording judges the recording: its size, its gaps and its playbacks.
-type checkRecording struct{ s checkRecordingState }
+// checkRecording judges the recordings: the gaps and the playbacks of each,
+// and the size of the one that a player reads beside it.
+type checkRecording struct {
+	streams []string // whose playbacks a report shows
+	s       checkRecordingState
+}
 
 type checkRecordingState struct {
 	// The size on the disk, as the last heartbeat that read it since the
@@ -639,28 +662,55 @@ type checkRecordingState struct {
 	From    time.Duration // the heartbeat time at which that began
 	Since   time.Time     // when the dvr-size that holds was first graded
 
-	Gaps []checkGap // of the run, some 25 a day, by their first listing
+	Gaps []checkGap // of the run and of every recording, some 25 a day, by their first listing
 	Days checkDays[checkRecordingDay]
 }
 
-// checkGap is a gap of the recording, known by its start: every check lists
-// it again for as long as the recording holds what is around it.
+// checkGap is a gap of a recording, known by its stream and its start: every
+// check lists it again for as long as the recording holds what is around it.
 type checkGap struct {
+	Stream          string
 	Start           float64       // Unix seconds, as listed
 	Length, Outside time.Duration // of the longest listing; and its part outside the windows
 }
 
-// checkRecordingDay is what the checks of one day gave: the playbacks by
-// their word under it, and the gaps under checkDVR.
+// checkRecordingDay is what the checks of one day gave: the playbacks of a
+// recording by their word under checkPlaybacks, and the gaps under
+// checkGaps.
 type checkRecordingDay struct {
 	Count, Across, Excused int   // the playbacks, those across a hole, and those that a window excused
 	Gaps                   []int // the gaps first listed in the day, by their index
 }
 
-// checkOfRecording reports whether a check is a gap or a playback of the
-// recording, and not the read of its route.
-func checkOfRecording(ev *Event) bool {
-	return ev.Row == checkDVR && (ev.Expect == "gap" || ev.Expect == "played" || ev.Expect == "unrecorded")
+// checkGaps is the cell of the gaps of a day.
+const checkGaps = "gaps"
+
+// checkPlaybacks is the cell of a day of a recording's playbacks that gave
+// one word.
+func checkPlaybacks(stream, got string) string { return stream + "/" + got }
+
+// checkRecorded is the stream of the recording that a check is a gap or a
+// playback of. The other checks of its row are answers like any other.
+func checkRecorded(ev *Event) (stream string, ok bool) {
+	if ev.Expect != "gap" && ev.Expect != "played" && ev.Expect != "unrecorded" {
+		return "", false
+	}
+	for _, r := range checkRecordings {
+		if r.Row == ev.Row {
+			return r.Stream, true
+		}
+	}
+	return "", false
+}
+
+func newCheckRecording(p Plan) *checkRecording {
+	m := &checkRecording{}
+	for _, r := range checkRecordings {
+		if slices.Contains(p.Streams, r.Stream) {
+			m.streams = append(m.streams, r.Stream)
+		}
+	}
+	return m
 }
 
 func (*checkRecording) name() string { return "check-recording" }
@@ -682,11 +732,14 @@ func (m *checkRecording) feed(e judgeEnv, r Record) {
 		}
 	case r.Progress != nil && r.Progress.Row == checkDVRPlayer:
 		m.progress(e, r.Progress)
-	case r.Event != nil && r.Event.Kind == "check" && checkOfRecording(r.Event):
-		if r.Event.Expect == "gap" {
-			m.gap(e, r.Event)
-		} else {
-			m.playback(e, r.Event)
+	case r.Event != nil && r.Event.Kind == "check":
+		stream, ok := checkRecorded(r.Event)
+		switch {
+		case !ok:
+		case r.Event.Expect == "gap":
+			m.gap(e, r.Event, stream)
+		default:
+			m.playback(e, r.Event, stream)
 		}
 	}
 }
@@ -725,12 +778,12 @@ func (m *checkRecording) progress(e judgeEnv, p *Progress) {
 // gap judges a gap when it is first listed, and again when it is listed
 // longer: it was still open then. So one that a window excused stays
 // excused, however long ago the window was.
-func (m *checkRecording) gap(e judgeEnv, ev *Event) {
-	i := slices.IndexFunc(m.s.Gaps, func(g checkGap) bool { return g.Start == ev.Value })
+func (m *checkRecording) gap(e judgeEnv, ev *Event, stream string) {
+	i := slices.IndexFunc(m.s.Gaps, func(g checkGap) bool { return g.Stream == stream && g.Start == ev.Value })
 	if i < 0 {
 		i = len(m.s.Gaps)
-		m.s.Gaps = append(m.s.Gaps, checkGap{Start: ev.Value})
-		day := m.s.Days.cell(e.clock(), checkDVR)
+		m.s.Gaps = append(m.s.Gaps, checkGap{Stream: stream, Start: ev.Value})
+		day := m.s.Days.cell(e.clock(), checkGaps)
 		day.Gaps = append(day.Gaps, i)
 	}
 	g := &m.s.Gaps[i]
@@ -739,30 +792,30 @@ func (m *checkRecording) gap(e judgeEnv, ev *Event) {
 	}
 	from := checkUnix(ev.Value)
 	to := from.Add(ev.Window)
-	g.Length, g.Outside = ev.Window, m.gradeGap(e, from, to)
+	g.Length, g.Outside = ev.Window, checkGradeGap(e, ev.Row, stream, from, to)
 	// A recorder that stopped before the clock-start and stayed stopped
 	// counts from there.
 	if start := e.clock().Start; from.Before(start) && start.Before(to) {
-		m.gradeGap(e, start, to)
+		checkGradeGap(e, ev.Row, stream, start, to)
 	}
 }
 
-// gradeGap files a gap by its length, or one that touches a window by the
+// checkGradeGap files a gap by its length, or one that touches a window by the
 // part outside them all, when that is longer than GapEdge. It returns that
 // part.
-func (m *checkRecording) gradeGap(e judgeEnv, from, to time.Time) time.Duration {
-	outside := e.spanOutside(checkDVRStream, from, to)
-	if outside > GapEdge || !e.spanExcused(checkDVRStream, from, to) {
-		e.file("dvr-gap", checkDVR, from, outside.Seconds())
+func checkGradeGap(e judgeEnv, row, stream string, from, to time.Time) time.Duration {
+	outside := e.spanOutside(stream, from, to)
+	if outside > GapEdge || !e.spanExcused(stream, from, to) {
+		e.file("dvr-gap", row, from, outside.Seconds())
 	}
 	return outside
 }
 
-// playback judges a playback of the recording. Only a window that was open
+// playback judges a playback of a recording. Only a window that was open
 // while it read excuses one that failed, never one over the span it asked
 // for.
-func (m *checkRecording) playback(e judgeEnv, ev *Event) {
-	day := m.s.Days.cell(e.clock(), ev.Got)
+func (m *checkRecording) playback(e judgeEnv, ev *Event, stream string) {
+	day := m.s.Days.cell(e.clock(), checkPlaybacks(stream, ev.Got))
 	day.Count++
 	if ev.Value > 0 {
 		day.Across++
@@ -770,7 +823,7 @@ func (m *checkRecording) playback(e judgeEnv, ev *Event) {
 	if ev.Got == ev.Expect {
 		return
 	}
-	if e.spanExcused(checkDVRStream, ev.At, ev.At.Add(ev.Window)) {
+	if e.spanExcused(stream, ev.At, ev.At.Add(ev.Window)) {
 		day.Excused++
 		return
 	}
@@ -778,22 +831,26 @@ func (m *checkRecording) playback(e judgeEnv, ev *Event) {
 }
 
 func (m *checkRecording) tables(day int) []Table {
-	plays := Table{Title: checkTitlePlaybacks, Head: []string{"Playback", "Count", "Across a hole", "Excused"}}
-	for _, got := range []string{"played", "failed", "unrecorded"} {
-		var sum checkRecordingDay
-		for _, d := range m.s.Days.cells(day, got) {
-			sum.Count += d.Count
-			sum.Across += d.Across
-			sum.Excused += d.Excused
+	plays := Table{Title: checkTitlePlaybacks, Head: []string{"Recording", "Playback", "Count", "Across a hole", "Excused"}}
+	for _, stream := range m.streams {
+		for _, got := range []string{"played", "failed", "unrecorded"} {
+			var sum checkRecordingDay
+			for _, d := range m.s.Days.cells(day, checkPlaybacks(stream, got)) {
+				sum.Count += d.Count
+				sum.Across += d.Across
+				sum.Excused += d.Excused
+			}
+			plays.Rows = append(plays.Rows, []string{
+				stream, got, strconv.Itoa(sum.Count), strconv.Itoa(sum.Across), strconv.Itoa(sum.Excused),
+			})
 		}
-		plays.Rows = append(plays.Rows, []string{got, strconv.Itoa(sum.Count), strconv.Itoa(sum.Across), strconv.Itoa(sum.Excused)})
 	}
-	gaps := Table{Title: checkTitleGaps, Head: []string{"Start", "Seconds", "Outside the windows"}}
-	for _, d := range m.s.Days.cells(day, checkDVR) {
+	gaps := Table{Title: checkTitleGaps, Head: []string{"Recording", "Start", "Seconds", "Outside the windows"}}
+	for _, d := range m.s.Days.cells(day, checkGaps) {
 		for _, i := range d.Gaps {
 			g := m.s.Gaps[i]
 			gaps.Rows = append(gaps.Rows, []string{
-				checkUnix(g.Start).Format(time.DateTime), checkNumber(g.Length.Seconds()), checkNumber(g.Outside.Seconds()),
+				g.Stream, checkUnix(g.Start).Format(time.DateTime), checkNumber(g.Length.Seconds()), checkNumber(g.Outside.Seconds()),
 			})
 		}
 	}

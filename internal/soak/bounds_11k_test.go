@@ -21,16 +21,18 @@ func boundCases11k() []boundCase {
 	playback := func(got string) soak.Event {
 		return soak.Event{Row: "dvr", Kind: "check", Expect: "played", Got: got, Window: 5 * time.Second}
 	}
-	gap := func(d time.Duration) soak.Event {
-		return soak.Event{Row: "dvr", Kind: "check", Expect: "gap", Got: "gap", Value: float64(t0.Unix() + 5), Window: d}
+	gap := func(row, target string, d time.Duration) soak.Event {
+		return soak.Event{Row: row, Target: target, Kind: "check", Expect: "gap", Got: "gap", Value: float64(t0.Unix() + 5), Window: d}
 	}
 	reaped := func(after float64) soak.Event {
 		return soak.Event{Row: "runtime-churn", Kind: "op", Expect: "reaped", Got: "reaped", Value: after}
 	}
 	return []boundCase{
 		jkCase("decode-errors", "", jkProbed("probe", "out-srt", "ok", 1), jkProbed("probe", "out-srt", "ok", 0)),
-		jkCase("dvr-gap", "", gap(time.Second), gap(999*time.Millisecond)),
-		jkCase("auth-open", "", check("auth", "401", "200", 0), check("auth", "401", "401", 0)),
+		jkCase("dvr-gap", "dvr", gap("dvr", "", time.Second), gap("dvr", "", 999*time.Millisecond)),
+		jkCase("dvr-gap", "dvr-ladder", gap("dvr-ladder", "abr-loop", time.Second), gap("dvr-ladder", "abr-loop", 999*time.Millisecond)),
+		jkCase("auth-open", "auth", check("auth", "401", "200", 0), check("auth", "401", "401", 0)),
+		jkCase("auth-open", "sign-ins", check("sign-ins", "expired", "admitted", 0), check("sign-ins", "expired", "expired", 0)),
 		jkCase("token-bypass", "play-token", check("play-token", "403", "200", 0), check("play-token", "403", "403", 0)),
 		jkCase("token-bypass", "policy", check("policy", "403", "200", 0), check("policy", "403", "403", 0)),
 		jkCase("webhook-missing", "", webhook("missing"), webhook("delivered")),

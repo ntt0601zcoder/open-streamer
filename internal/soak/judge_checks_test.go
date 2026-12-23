@@ -267,6 +267,13 @@ func jkGap(from time.Time, d time.Duration) Event {
 	return Event{Row: "dvr", Kind: "check", Expect: "gap", Got: "gap", Value: float64(from.Unix()), Window: d}
 }
 
+// jkLadderGap is a gap of abr-loop's recording.
+func jkLadderGap(from time.Time, d time.Duration) Event {
+	ev := jkGap(from, d)
+	ev.Row, ev.Target = "dvr-ladder", "abr-loop"
+	return ev
+}
+
 // TestJudgeChecks: each check, edit and probe against what is expected of it.
 func TestJudgeChecks(t *testing.T) {
 	for _, tc := range []struct {
@@ -405,6 +412,130 @@ func TestJudgeChecksExcused(t *testing.T) {
 	})
 }
 
+// TestCaseChecksFile: each check and edit of the cases that D27 added files
+// nothing as expected, and edit-outcome with every other answer that its
+// writer in internal/soak/control may give.
+func TestCaseChecksFile(t *testing.T) {
+	for _, tc := range []struct {
+		row    string
+		kind   EventKind
+		expect string
+		value  float64
+		others []string
+	}{
+		{"sign-in", "check", "admitted", 0, []string{"refused", "http-5xx", "timeout"}},
+		{"sign-in", "check", "signed-out", 0, []string{"http-5xx"}},
+		{"sign-ins", "check", "admitted", 1797300000, []string{"refused", "http-4xx"}},
+		{"sign-ins", "check", "idle", 1797300000, []string{"timeout"}},
+		{"sign-ins", "check", "expired", 1797300000, []string{"http-5xx"}},
+		{"sign-ins", "check", "restarted", 1797300000, []string{"http-5xx"}},
+		{"sign-ins", "check", "unknown", 0, []string{"rate-limited"}},
+		{"sign-ins", "check", "bounded", 9, []string{"over", "parse", "503"}},
+		{"sign-in-revoke", "edit", "unchanged", 0, []string{"differs", "rebuild", "http-4xx", "error"}},
+		{"sign-in-revoke", "check", "revoked", 0, []string{"http-5xx"}},
+		{"sign-in-revoke", "check", "admitted", 0, []string{"refused"}},
+		{"edit-meta", "edit", "metadata", 0, []string{"live", "unchanged", "http-4xx"}},
+		{"restart-stream", "edit", "restarted", 0, []string{"http-4xx"}},
+		{"restart-stream", "check", "running", 0, []string{"unchanged", "no_input", "timeout"}},
+		{"player-limit", "check", "admitted", 47, []string{"refused"}},
+		{"player-limit", "check", "limit", 0, []string{"admitted", "refused"}}, // no door: the limit does not hold
+		{"listener-move", "edit", "unchanged", 0, []string{"differs"}},
+		{"listener-move", "check", "open", 25554, []string{"closed"}},
+		{"listener-move", "check", "closed", 25556, []string{"open"}},
+		{"log-level", "edit", "ok", 0, []string{"http-5xx"}},
+		{"log-level", "check", "warn", 0, []string{"info", "other"}},
+		{"log-level", "check", "info", 0, []string{"warn"}},
+		{"log-level", "check", "quiet", 4096, []string{"lines"}},
+		{"log-level", "check", "lines", 4096, []string{"quiet"}},
+		{"log-level", "check", "skipped", 0, nil}, // the heartbeats did not tell, and both words say so
+		{"cli-token", "check", "admitted", 0, []string{"refused", "error", "timeout"}},
+		{"srt-rekey", "check", "playing", 1, []string{"cut"}},
+		{"settings", "check", "set", 0, []string{"differs", "404", "parse"}},
+		{"dvr-ladder", "check", "first", 1, []string{"all", "404", "parse"}},
+		{"dvr-ladder", "check", "bounded", 3600, []string{"over", "404", "timeout"}},
+		{"dvr-ladder", "check", "played", 0, []string{"failed"}},
+		{"dvr-ladder", "check", "unrecorded", 0, nil},
+		{"webhook-http", "check", "left-out", 40, []string{"delivered"}},
+		{"webhook-file", "check", "filtered", 6, []string{"unfiltered"}},
+	} {
+		t.Run(tc.row+"/"+tc.expect, func(t *testing.T) {
+			jkBoth(t, func(r *jkRun) {
+				r.beats(2 * time.Minute)
+				ev := Event{Row: tc.row, Kind: tc.kind, Expect: tc.expect, Got: tc.expect, Value: tc.value}
+				r.event(ev)
+				r.none(jkBounds...)
+				for i, got := range tc.others {
+					r.beats(time.Minute)
+					ev.Got = got
+					r.event(ev)
+					f := r.one("edit-outcome", tc.row, S2) // one for the hour, which counts them
+					require.Equal(r.t, i+1, f.Count, got)
+					require.Equal(r.t, r.now(), f.End)
+				}
+				for _, bound := range jkBounds {
+					if bound != "edit-outcome" {
+						r.none(bound)
+					}
+				}
+			})
+		})
+	}
+
+	// The rule has no list of rows: one that is added has it too.
+	for _, kind := range []EventKind{"check", "edit"} {
+		t.Run("every row/"+string(kind), func(t *testing.T) {
+			jkBoth(t, func(r *jkRun) {
+				r.beats(2 * time.Minute)
+				rows := Rows()
+				want := make([]string, 0, len(rows))
+				for _, row := range rows {
+					want = append(want, row.ID)
+					r.event(Event{Row: row.ID, Kind: kind, Expect: "set", Got: "differs"})
+				}
+				require.ElementsMatch(r.t, want, jkRowsOf(r.of("edit-outcome")))
+			})
+		})
+	}
+}
+
+// TestSignInOpenIsAuthOpen: a sign-in that is let in after its end is an open
+// door, which no window excuses.
+func TestSignInOpenIsAuthOpen(t *testing.T) {
+	for row, ends := range map[string][]string{
+		"sign-in":        {"signed-out"},
+		"sign-ins":       {"idle", "expired", "restarted", "unknown"},
+		"sign-in-revoke": {"revoked"},
+	} {
+		for _, expect := range ends {
+			t.Run(row+"/"+expect, func(t *testing.T) {
+				jkBoth(t, func(r *jkRun) {
+					r.beats(2 * time.Minute)
+					r.event(jkCheck(row, expect, "admitted", 1797300000))
+					f := r.one("auth-open", row, S1)
+					require.Equal(r.t, r.now(), f.At)
+					require.Equal(r.t, 1.0, f.Value)
+					r.none("edit-outcome", "token-bypass")
+					if r.judge != nil {
+						require.Contains(r.t, r.judge.Clock().StoppedBy, f.ID)
+					}
+				})
+			})
+		}
+	}
+	t.Run("in a recovery window", func(t *testing.T) {
+		jkBoth(t, func(r *jkRun) {
+			r.beats(2 * time.Minute)
+			r.pause(10*time.Minute, true)
+			r.event(jkCheck("sign-in", "admitted", "refused", 0))
+			r.event(jkCheck("sign-ins", "bounded", "over", 9))
+			r.none("auth-open", "edit-outcome")
+			r.event(jkCheck("sign-ins", "restarted", "admitted", 1797300000))
+			r.one("auth-open", "sign-ins", S1)
+			r.none("edit-outcome")
+		})
+	})
+}
+
 // TestJudgePlaybacks: a recording that never plays across a hole files at the
 // first playback, though the hour between plays.
 func TestJudgePlaybacks(t *testing.T) {
@@ -425,6 +556,21 @@ func TestJudgePlaybacks(t *testing.T) {
 		}
 		require.Len(r.t, r.of("edit-outcome"), 3, "one for each hour with a failed one")
 	})
+
+	// Each recording has the windows of its own stream.
+	ladder := play("played", "failed")
+	ladder.Row = "dvr-ladder"
+	for window, row := range map[string]string{"abr-loop": "dvr", "s-fo": "dvr-ladder"} {
+		t.Run("a window of "+window, func(t *testing.T) {
+			jkBoth(t, func(r *jkRun) {
+				r.beats(2 * time.Minute)
+				r.planned("storm", 2*time.Minute, window)
+				r.event(ladder)
+				r.event(play("played", "failed"))
+				r.one("edit-outcome", row, S2)
+			})
+		})
+	}
 }
 
 func TestJudgeWebhookExcusedInPause(t *testing.T) {
@@ -583,7 +729,7 @@ func TestJudgeDVRGap(t *testing.T) {
 			}
 			r.event(jkGap(hole, 12*s))
 			r.none("dvr-gap")
-			require.Equal(r.t, [][]string{{hole.Format("2006-01-02 15:04:05"), "12", "0"}}, r.table(checkTitleGaps, 1).Rows)
+			require.Equal(r.t, [][]string{{"s-fo", hole.Format("2006-01-02 15:04:05"), "12", "0"}}, r.table(checkTitleGaps, 1).Rows)
 		})
 	})
 	t.Run("a planned restart's hole", func(t *testing.T) {
@@ -622,6 +768,39 @@ func TestJudgeDVRGap(t *testing.T) {
 			r.event(jkGap(long, 70*s))
 			require.Len(r.t, r.of("dvr-gap"), 2)
 			require.Equal(r.t, S1, r.of("dvr-gap")[1].Severity)
+		})
+	})
+	t.Run("the ladder's recording", func(t *testing.T) {
+		jkBoth(t, func(r *jkRun) {
+			r.beats(5 * time.Minute)
+			hole := r.now().Add(5 * s)
+			r.planned("failover", 270*s, "s-fo", "s-vod")
+			r.beats(10 * time.Minute)
+			r.event(jkGap(hole, 12*s))
+			r.none("dvr-gap")
+			r.event(jkLadderGap(hole, 12*s)) // the same start, and no window of its stream
+			f := r.one("dvr-gap", "dvr-ladder", S2)
+			require.Equal(r.t, hole, f.At)
+			require.Equal(r.t, 12.0, f.Value)
+
+			r.reload()
+			r.beats(time.Hour)
+			r.event(jkGap(hole, 12*s))
+			r.event(jkLadderGap(hole, 12*s))
+			require.Equal(r.t, 1, r.one("dvr-gap", "dvr-ladder", S2).Count)
+			r.event(jkLadderGap(hole, 70*s)) // it was still open
+			require.Equal(r.t, 70.0, r.one("dvr-gap", "dvr-ladder", S1).Value)
+
+			at := hole.Format("2006-01-02 15:04:05")
+			require.Equal(r.t, [][]string{{"s-fo", at, "12", "0"}, {"abr-loop", at, "70", "70"}}, r.table(checkTitleGaps, 1).Rows)
+		})
+		jkBoth(t, func(r *jkRun) { // storm touches every stream
+			r.beats(5 * time.Minute)
+			hole := r.now().Add(5 * s)
+			r.planned("storm", 2*time.Minute, plan.Streams...)
+			r.beats(10 * time.Minute)
+			r.event(jkLadderGap(hole, 12*s))
+			r.none("dvr-gap")
 		})
 	})
 	t.Run("the part outside", func(t *testing.T) {
@@ -1071,6 +1250,7 @@ func TestJudgeCheckTables(t *testing.T) {
 			}
 			r.event(Event{Row: "dvr", Kind: "check", Expect: expect, Got: got, Value: holes, Window: time.Second})
 		}
+		r.event(Event{Row: "dvr-ladder", Kind: "check", Expect: "played", Got: "played", Value: 2, Window: time.Second})
 		hole := r.now().Add(-10 * time.Minute)
 		r.event(jkGap(hole, 5*time.Second))
 
@@ -1090,7 +1270,7 @@ func TestJudgeCheckTables(t *testing.T) {
 
 		require.Equal(r.t, []string{"out-rtsp", "4", "1", "1", "8", "5"}, r.row(checkTitleProbes, 1, "out-rtsp"))
 		require.Equal(r.t, []string{"out-srt", "0", "0", "0", "0", "0"}, r.row(checkTitleProbes, 1, "out-srt"))
-		require.Len(r.t, r.table(checkTitleProbes, 1).Rows, 23)
+		require.Len(r.t, r.table(checkTitleProbes, 1).Rows, len(ProbeRows(plan)))
 
 		sound := func(row string) string { return strings.Join(r.row(checkTitleSound, 1, row), " ") }
 		require.Equal(r.t, "Picture and sound", checkTitleSound)
@@ -1099,10 +1279,17 @@ func TestJudgeCheckTables(t *testing.T) {
 		require.Equal(r.t, "out-push av-offset-push 1 0 0 0 0 564 564 564 - - -", sound("out-push"))
 		require.Equal(r.t, "out-srt av-offset 0 0 0 0 0 - - - - - -", sound("out-srt"))
 		require.Equal(r.t, "play-s-hls av-offset-relay 0 0 0 0 0 - - - - - 0", sound("play-s-hls"))
-		require.Len(r.t, r.table(checkTitleSound, 1).Rows, 23)
+		require.Len(r.t, r.table(checkTitleSound, 1).Rows, len(ProbeRows(plan)))
 
-		require.Equal(r.t, [][]string{{"played", "2", "0", "0"}, {"failed", "1", "1", "0"}, {"unrecorded", "1", "0", "0"}}, r.table(checkTitlePlaybacks, 1).Rows)
-		require.Equal(r.t, [][]string{{hole.Format("2006-01-02 15:04:05"), "5", "5"}}, r.table(checkTitleGaps, 1).Rows)
+		require.Equal(r.t, [][]string{
+			{"s-fo", "played", "2", "0", "0"},
+			{"s-fo", "failed", "1", "1", "0"},
+			{"s-fo", "unrecorded", "1", "0", "0"},
+			{"abr-loop", "played", "1", "1", "0"},
+			{"abr-loop", "failed", "0", "0", "0"},
+			{"abr-loop", "unrecorded", "0", "0", "0"},
+		}, r.table(checkTitlePlaybacks, 1).Rows)
+		require.Equal(r.t, [][]string{{"s-fo", hole.Format("2006-01-02 15:04:05"), "5", "5"}}, r.table(checkTitleGaps, 1).Rows)
 		require.Equal(r.t, [][]string{{"11", "0", "0", "0"}}, r.table(checkTitleHooks, 1).Rows)
 
 		// A day without them, and the tables stand.
@@ -1110,6 +1297,18 @@ func TestJudgeCheckTables(t *testing.T) {
 		require.Empty(r.t, r.table(checkTitleGaps, 0).Rows)
 		require.Equal(r.t, [][]string{{"0", "0", "0", "0"}}, r.table(checkTitleHooks, 0).Rows)
 	})
+}
+
+// TestJudgeCheckTablesOfPlan: the playbacks of a recording that the plan does
+// not have are not in the report.
+func TestJudgeCheckTablesOfPlan(t *testing.T) {
+	p := plan
+	p.Streams = []string{"abr-loop", "s-vod"}
+	rows := newCheckRecording(p).tables(1)[0].Rows
+	require.Len(t, rows, 3)
+	for _, row := range rows {
+		require.Equal(t, "abr-loop", row[0])
+	}
 }
 
 // TestJudgeCheckDays: the records of a last day that is too short to be one
