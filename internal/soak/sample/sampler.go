@@ -39,6 +39,7 @@ type Options struct {
 	NVENC    bool             // read the count of the encoder's sessions
 	Now      func() time.Time // the wall clock; nil is time.Now
 	StateDir string           // where the cursors of the journals are kept
+	Since    time.Time        // a journal with no cursor there is read from this time on; zero: from its oldest entry
 	Guard    *soak.Guard      // what Scan searches with
 }
 
