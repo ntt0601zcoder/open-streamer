@@ -283,10 +283,19 @@ func TestReleaseRefusesUnsafeEntries(t *testing.T) {
 		{"a link to /etc", []tar.Header{server(fakeServer), link(fakeTop+"/x", "/etc")}, "link"},
 		{"a link out of the top directory", []tar.Header{server(fakeServer), link(fakeTop+"/x", "../../x")}, "link"},
 		{"a link to its neighbour", []tar.Header{server(fakeServer), link(fakeTop+"/x", "../x")}, "link"},
+		{
+			"a link to a neighbour whose name starts with the top directory's",
+			[]tar.Header{server(fakeServer), link(fakeTop+"/x", "../"+fakeTop+"-x/y")},
+			"link",
+		},
 		{"a link with no target", []tar.Header{server(fakeServer), link(fakeTop+"/x", "")}, "link"},
 		{
+			// Read as text, x is a/b/y; on the disk, d/.. is above the top directory.
 			"a link out through another link",
-			[]tar.Header{server(fakeServer), link(fakeTop+"/d", "."), link(fakeTop+"/x", "d/../../x")},
+			[]tar.Header{
+				server(fakeServer), dir(fakeTop + "/a"), dir(fakeTop + "/a/b"),
+				link(fakeTop+"/a/b/d", "../.."), link(fakeTop+"/x", "a/b/d/../y"),
+			},
 			"link",
 		},
 		{
@@ -336,6 +345,7 @@ func TestReleaseUndone(t *testing.T) {
 		{"a server that fails", []tar.Header{server("#!/bin/sh\nexit 3\n")}, "exit status 3"},
 		{"a server that cannot run", []tar.Header{file(fakeTop+"/openstreamer", fakeServer, 0o644)}, "permission denied"},
 		{"a server of another version", []tar.Header{server("#!/bin/sh\necho v9.9.90\n")}, "version"},
+		{"a server whose version starts the archive's", []tar.Header{server("#!/bin/sh\necho v9.9\n")}, "version"},
 		{"a server that prints nothing", []tar.Header{server("#!/bin/sh\n")}, "version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,6 +376,22 @@ func TestReleaseUndone(t *testing.T) {
 		require.Equal(t, 1, code)
 		require.NotContains(t, stderr, data)
 		require.NoDirExists(t, filepath.Join(data, "release", fakeTop))
+	})
+
+	t.Run("a plan.env that cannot be saved", func(t *testing.T) {
+		plan := soak.Plan{Version: "v9.9.8", APIHost: "127.0.0.1"}
+		data := savePlan(t, plan)
+		require.NoError(t, os.Remove(filepath.Join(data, "plan.env")))
+		require.NoError(t, os.Mkdir(filepath.Join(data, "plan.env"), 0o755))
+		archive, sums, _ := download(t, name, server(fakeServer))
+		code, _, stderr := runTool(t, newTool(), "release", "-data", data, "-archive", archive, "-sums", sums)
+		require.Equal(t, 1, code)
+		require.Contains(t, stderr, "plan.env")
+		require.NotContains(t, stderr, data)
+		require.NoDirExists(t, filepath.Join(data, "release", fakeTop))
+		saved, err := soak.LoadPlan(data)
+		require.NoError(t, err)
+		require.Equal(t, plan, saved, "the plan names no directory that is gone")
 	})
 
 	t.Run("not an archive", func(t *testing.T) {
@@ -412,9 +438,10 @@ type fakeHost struct {
 	// answers are what each command prints, by its name and first argument
 	// that is no flag; a missing one fails.
 	answers map[string]string
-	// busy are the ticks of the user, nice, system and idle columns that
-	// pass during the window.
-	busy [4]int
+	// busy are the ticks that pass during the window, by the columns of
+	// /proc/stat: user, nice, system, idle, iowait, irq, softirq, steal,
+	// guest and guest_nice.
+	busy [10]int
 	cpus int
 }
 
@@ -426,7 +453,7 @@ func newFakeHost(t *testing.T) *fakeHost {
 		APIHost: "127.0.0.1", Images: soak.PinnedImages(), NVENC: true, ArchiveSHA256: strings.Repeat("0", 64),
 		Layout: soak.InstallLayout().Under(h.root),
 	}
-	h.busy, h.cpus = [4]int{100, 400, 0, 500}, 8
+	h.busy, h.cpus = [10]int{100, 400, 0, 500}, 8
 	h.answers = map[string]string{
 		"docker image": "sha256:0\n", "docker ps": "", "nvidia-smi": "0\n", "getconf CLK_TCK": "100\n",
 		"df": "     Avail\n60000000000\n70000000000\n", "systemctl list-unit-files": "",
@@ -471,12 +498,12 @@ func (h *fakeHost) write(name, text string) {
 }
 
 // stat writes /proc/stat, with ticks more than at the start.
-func (h *fakeHost) stat(ticks [4]int) {
+func (h *fakeHost) stat(ticks [10]int) {
 	text := "cpu "
 	for _, n := range ticks {
 		text += fmt.Sprintf(" %d", 1000+n)
 	}
-	text += " 0 0 0 0 0 0\n"
+	text += "\n"
 	for i := range h.cpus {
 		text += fmt.Sprintf("cpu%d 1 1 1 1 0 0 0 0 0 0\n", i)
 	}
@@ -487,7 +514,7 @@ func (h *fakeHost) stat(ticks [4]int) {
 // check's name, without the name.
 func (h *fakeHost) preflight() (int, map[string]string) {
 	h.t.Helper()
-	h.stat([4]int{})
+	h.stat([10]int{})
 	data := savePlan(h.t, h.plan)
 	code, stdout, stderr := runTool(h.t, h.tl, "preflight", "-data", data)
 	require.Empty(h.t, stderr)
@@ -542,30 +569,36 @@ func TestPreflightHostBaseline(t *testing.T) {
 	const load = "host load"
 	t.Run("40 percent busy", func(t *testing.T) {
 		h := newFakeHost(t)
-		h.busy = [4]int{300, 0, 100, 600}
+		h.busy = [10]int{300, 0, 100, 600}
 		h.fails(load, "40.0 %")
 	})
 	t.Run("30 percent busy", func(t *testing.T) {
 		h := newFakeHost(t)
-		h.busy = [4]int{300, 0, 0, 700}
+		h.busy = [10]int{300, 0, 0, 700}
 		h.fails(load, "30.0 %")
 	})
 	t.Run("10 percent busy", func(t *testing.T) {
 		h := newFakeHost(t)
-		h.busy = [4]int{100, 0, 0, 900}
+		h.busy = [10]int{100, 0, 0, 900}
 		code, lines := h.preflight()
 		require.Equal(t, 0, code)
 		require.Contains(t, lines[load], "ok ")
 		require.Contains(t, lines[load], "10.0 %")
 	})
+	t.Run("every column", func(t *testing.T) {
+		h := newFakeHost(t)
+		// The guests' 200 are in user and nice already.
+		h.busy = [10]int{100, 100, 50, 400, 200, 50, 50, 50, 100, 100}
+		h.fails(load, "30.0 %")
+	})
 	t.Run("a stat that stands still", func(t *testing.T) {
 		h := newFakeHost(t)
-		h.busy = [4]int{}
+		h.busy = [10]int{}
 		h.fails(load)
 	})
 	t.Run("interrupted", func(t *testing.T) {
 		h := newFakeHost(t)
-		h.stat([4]int{})
+		h.stat([10]int{})
 		ctx, cancel := context.WithCancel(t.Context())
 		h.tl.sleep = func(ctx context.Context, _ time.Duration) error {
 			cancel()
@@ -580,6 +613,12 @@ func TestPreflightHostBaseline(t *testing.T) {
 		h := newFakeHost(t)
 		h.write("proc/77/comm", "ostranscoder\n")
 		h.fails("other servers", "1 processes")
+	})
+	t.Run("another server and its child", func(t *testing.T) {
+		h := newFakeHost(t)
+		h.write("proc/76/comm", "openstreamer\n")
+		h.write("proc/77/comm", "ostranscoder\n")
+		h.fails("other servers", "2 processes")
 	})
 	t.Run("a user unit", func(t *testing.T) {
 		h := newFakeHost(t)

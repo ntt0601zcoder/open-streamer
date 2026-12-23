@@ -515,7 +515,7 @@ It refuses the archive, and changes nothing, when:
 - The archive does not hold one top directory, named after the archive, or that directory is already unpacked.
 - An entry has an absolute name or a `..` in its name, or a name appears twice.
 - An entry is not a file, a directory or a symbolic link.
-- A link points outside the top directory.
+- A link's target is not a plain relative path inside the top directory. A target with a `..` after a name is not plain.
 
 Then it runs the unpacked `openstreamer -version`, which must print the version that the archive's name has.
 It records the version, the archive's name and SHA-256, and the unpacked directory in the plan: `plan.json`, and `plan.env` for the scripts.

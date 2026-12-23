@@ -123,8 +123,11 @@ func (t *tool) unpackRelease(ctx context.Context, data, archive, sums string) (p
 	if err := os.Rename(filepath.Join(work, top), dst); err != nil {
 		return p, fmt.Errorf("-data: %w", cause(err))
 	}
+	old := p
 	p.Version, p.Archive, p.ArchiveSHA256, p.ReleaseDir = version, name, sum, dst
 	if err := p.Save(data); err != nil {
+		// plan.json is written before plan.env, and may name dst by now.
+		_ = old.Save(data)
 		_ = os.RemoveAll(dst)
 		return p, fmt.Errorf("-data: %w", err)
 	}
