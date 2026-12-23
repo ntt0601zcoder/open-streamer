@@ -138,8 +138,9 @@ func TestFeedRoutesByStream(t *testing.T) {
 	for _, id := range []string{"boot-other", "boot-server", "boot-more"} {
 		require.Contains(t, x.m.fed, id)
 	}
-	require.EqualValues(t, 2, x.m.FileFed(), "a replay is the same event")
-	require.EqualValues(t, 2, x.m.FileFed(), "a running total")
+	// Two of s-rtmp and the one of no stream, which passes every filter.
+	require.EqualValues(t, 3, x.m.FileFed(), "a replay is the same event")
+	require.EqualValues(t, 3, x.m.FileFed(), "a running total")
 	require.EqualValues(t, 1, x.m.matched)
 }
 

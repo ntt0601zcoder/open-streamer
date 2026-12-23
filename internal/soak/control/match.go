@@ -94,8 +94,9 @@ func (m *Matcher) feed(id string, at time.Time, file bool) {
 	m.fed[id] = matchFed{own: at, at: m.clock.Now()}
 }
 
-// FileFed is how many events of the streams of soak.HookFileStreams the feed
-// has told of: a running total, in which a replay is the same event.
+// FileFed is how many events that the file target must take the feed has told
+// of, those of the streams of soak.HookFileStreams and those of no stream: a
+// running total, in which a replay is the same event.
 func (m *Matcher) FileFed() uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()

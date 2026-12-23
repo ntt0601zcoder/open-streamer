@@ -171,7 +171,10 @@ func (f *feedReader) take(fr feedFrame) {
 	if slices.Contains(soak.HookExceptStreams(), event.Stream) {
 		f.matcher.LeftOut(fr.id, event.Time)
 	} else {
-		f.matcher.feed(fr.id, event.Time, slices.Contains(soak.HookFileStreams(), event.Stream))
+		// An event of the server as a whole has no stream, and passes the
+		// streams of every target.
+		file := event.Stream == "" || slices.Contains(soak.HookFileStreams(), event.Stream)
+		f.matcher.feed(fr.id, event.Time, file)
 	}
 	if fr.id != "" {
 		f.last = fr.id

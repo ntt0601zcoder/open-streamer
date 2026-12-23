@@ -174,7 +174,7 @@ func TestMatcherLeftOut(t *testing.T) {
 	x.to(time.Hour - time.Second)
 	require.Empty(t, x.checks())
 	x.to(time.Hour)
-	want := append(make([]soak.Event, 0, 5), check(time.Hour, "left-out", 2))
+	want := append(make([]soak.Event, 0, 6), check(time.Hour, "left-out", 2))
 	require.Equal(t, want, x.checks())
 
 	// An hour with none has no record, and a replay does not count again.
@@ -204,7 +204,15 @@ func TestMatcherLeftOut(t *testing.T) {
 	// The hour counts only those that were not delivered.
 	x.LeftOut("boot-5", own)
 	x.to(3 * time.Hour)
-	require.Equal(t, append(want, check(3*time.Hour, "left-out", 1)), x.checks())
+	want = append(want, check(3*time.Hour, "left-out", 1))
+	require.Equal(t, want, x.checks())
+
+	// Each hour has its own, not one more hour after it.
+	x.LeftOut("boot-6", own)
+	x.to(4*time.Hour - time.Second)
+	require.Equal(t, want, x.checks())
+	x.to(4 * time.Hour)
+	require.Equal(t, append(want, check(4*time.Hour, "left-out", 1)), x.checks())
 
 	for _, r := range x.recs.All() {
 		if r.Event.Kind == "webhook" {
