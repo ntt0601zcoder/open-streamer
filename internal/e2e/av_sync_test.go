@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,10 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/avsync"
+	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
 )
 
 // Picture and sound in step: what a decoder shows and plays from every output
@@ -98,16 +96,16 @@ type syncResult struct {
 // the holes of a failover, on a loaded machine.
 const syncStall = 40 * time.Second
 
-// syncDecode runs ffmpeg with args, avsync's, and reads what it decoded.
-func syncDecode(ctx context.Context, t *testing.T, ffmpeg string, args []string) (avsync.Capture, error) {
+// syncRun runs ffmpeg with args, avsync's, and returns what it printed.
+func syncRun(ctx context.Context, t *testing.T, ffmpeg string, args []string) ([]byte, error) {
 	t.Helper()
 	cmd := testpeer.Host(ffmpeg).Command(ctx, t, testpeer.Run{}, args...)
 	var out, log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &log
 	if err := cmd.Run(); err != nil {
-		return avsync.Capture{}, fmt.Errorf("ffmpeg: %w: %s", err, srvLast(log.String(), 6))
+		return nil, fmt.Errorf("ffmpeg: %w: %s", err, srvLast(log.String(), 6))
 	}
-	return avsync.Parse(&out)
+	return out.Bytes(), nil
 }
 
 // syncRead decodes d of u and pairs its marks, on a goroutine that ends
@@ -121,7 +119,11 @@ func syncRead(t *testing.T, ffmpeg, u string, d time.Duration) <-chan syncResult
 		opts = append(opts, "-max_reload", "100")
 	}
 	return syncGo(t, d, func(ctx context.Context) (avsync.Capture, error) {
-		return syncDecode(ctx, t, ffmpeg, avsync.Args(u, d, opts...))
+		text, err := syncRun(ctx, t, ffmpeg, avsync.Args(u, d, opts...))
+		if err != nil {
+			return avsync.Capture{}, err
+		}
+		return avsync.Parse(bytes.NewReader(text))
 	})
 }
 
@@ -177,161 +179,21 @@ func (c syncCase) check(t *testing.T) []avsync.Pair {
 	return r.pairs
 }
 
-// syncPeriod is one period of a live DASH presentation as it was fetched: the
-// joined segments of the first representation of each kind.
-type syncPeriod struct {
-	start  time.Duration
-	tracks map[string]*syncTrack // by contentType
-}
-
-// syncTrack is one track of a period.
-type syncTrack struct {
-	file       bytes.Buffer
-	shift      time.Duration // from the media's time to the presentation's
-	next       uint64        // the number after the last segment in file
-	start, end time.Duration // of what file holds, on the presentation's timeline
-}
-
-// syncDASH reads d of the live presentation whose manifest is at u, as a DASH
-// player does: each segment that the manifest lists, once, at the time that
-// its period and its presentationTimeOffset give it, and no longer than its
-// period. ffmpeg's own reader of a live manifest is not used: it asks for
-// segments again that it has read (avsync.Args).
+// syncDASH reads d of the live presentation whose manifest is at u, each
+// segment once (avdash), and decodes what it read. ffmpeg's own reader of a
+// live manifest is not used: it asks for segments again that it has read
+// (avsync.Args).
 func syncDASH(t *testing.T, ffmpeg, u string, d time.Duration) <-chan syncResult {
 	t.Helper()
 	dir := t.TempDir()
+	client := &http.Client{Transport: &http.Transport{}}
 	return syncGo(t, d, func(ctx context.Context) (avsync.Capture, error) {
-		var periods []*syncPeriod
-		byID := map[string]*syncPeriod{}
-		for {
-			if err := syncFetch(ctx, u, &periods, byID); err != nil {
-				return avsync.Capture{}, err
-			}
-			if n := len(periods); n > 0 {
-				from, to := periods[0].tracks["video"], periods[n-1].tracks["video"]
-				if from != nil && to != nil && to.end-from.start >= d {
-					break
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return avsync.Capture{}, ctx.Err()
-			case <-time.After(500 * time.Millisecond):
-			}
+		p, err := avdash.Fetch(ctx, client, u, d)
+		if err != nil {
+			return avsync.Capture{}, err
 		}
-		var out avsync.Capture
-		for i, p := range periods {
-			video, audio := p.tracks["video"], p.tracks["audio"]
-			if video == nil || audio == nil {
-				return avsync.Capture{}, fmt.Errorf("period %d has not both tracks", i)
-			}
-			files := []string{filepath.Join(dir, fmt.Sprintf("v%d.mp4", i)), filepath.Join(dir, fmt.Sprintf("a%d.mp4", i))}
-			for j, tr := range []*syncTrack{video, audio} {
-				if err := os.WriteFile(files[j], tr.file.Bytes(), 0o600); err != nil {
-					return avsync.Capture{}, e2ePathless(err)
-				}
-			}
-			c, err := syncDecode(ctx, t, ffmpeg, avsync.SplitArgs(files[0], files[1]))
-			if err != nil {
-				return avsync.Capture{}, fmt.Errorf("period %d: %w", i, err)
-			}
-			end := time.Duration(math.MaxInt64)
-			if i+1 < len(periods) {
-				end = periods[i+1].start
-			}
-			out.Pictures = append(out.Pictures, syncPlaced(c.Pictures, video.shift, p.start, end)...)
-			out.Blocks = append(out.Blocks, syncPlaced(c.Blocks, audio.shift, p.start, end)...)
-		}
-		return out, nil
+		return p.Decode(dir, func(args []string) ([]byte, error) { return syncRun(ctx, t, ffmpeg, args) })
 	})
-}
-
-// syncPlaced is s moved by shift, without what is outside [start, end).
-func syncPlaced(s []avsync.Sample, shift, start, end time.Duration) []avsync.Sample {
-	out := make([]avsync.Sample, 0, len(s))
-	for _, x := range s {
-		if x.At += shift; x.At >= start && x.At < end {
-			out = append(out, x)
-		}
-	}
-	return out
-}
-
-// syncFetch reads the manifest at u and fetches the segments it lists that
-// periods has not.
-func syncFetch(ctx context.Context, u string, periods *[]*syncPeriod, byID map[string]*syncPeriod) error {
-	b, err := syncGet(ctx, u)
-	if err != nil {
-		return err
-	}
-	doc, err := dash.Parse(b)
-	if err != nil {
-		return err
-	}
-	for _, pd := range doc.Periods {
-		p := byID[pd.ID]
-		if p == nil {
-			p = &syncPeriod{start: time.Duration(pd.Start), tracks: map[string]*syncTrack{}}
-			byID[pd.ID] = p
-			*periods = append(*periods, p)
-		}
-		for _, as := range pd.AdaptationSets {
-			tm := as.SegmentTemplate
-			if tm == nil || tm.StartNumber == nil || tm.Timeline == nil || tm.Timescale == 0 {
-				return fmt.Errorf("period %s has no numbered timeline", pd.ID)
-			}
-			first, segs := *tm.StartNumber, tm.Timeline.Resolve()
-			at := func(ticks uint64) time.Duration {
-				return time.Duration(float64(ticks) / float64(tm.Timescale) * float64(time.Second))
-			}
-			name := func(pattern string, number uint64) string {
-				file := strings.NewReplacer("$RepresentationID$", as.Representations[0].ID, "$Number$", strconv.FormatUint(number, 10)).Replace(pattern)
-				return sessResolve(u, file)
-			}
-			tr := p.tracks[as.ContentType]
-			if tr == nil {
-				if len(segs) == 0 {
-					continue
-				}
-				tr = &syncTrack{shift: p.start - at(tm.PresentationTimeOffset), next: first}
-				tr.start = tr.shift + at(segs[0].T)
-				if b, err = syncGet(ctx, name(tm.Initialization, 0)); err != nil {
-					return err
-				}
-				tr.file.Write(b)
-				p.tracks[as.ContentType] = tr
-			}
-			if first > tr.next {
-				return fmt.Errorf("period %s starts at segment %d, and %d was not read", pd.ID, first, tr.next)
-			}
-			for n := tr.next; n < first+uint64(len(segs)); n++ {
-				if b, err = syncGet(ctx, name(tm.Media, n)); err != nil {
-					return err
-				}
-				tr.file.Write(b)
-				seg := segs[n-first]
-				tr.next, tr.end = n+1, tr.shift+at(seg.T+seg.D)
-			}
-		}
-	}
-	return nil
-}
-
-// syncGet fetches a URL of the media listener.
-func syncGet(ctx context.Context, u string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %d", e2eScrub(u), resp.StatusCode)
-	}
-	return io.ReadAll(resp.Body)
 }
 
 // syncLive reads d of an output of a served name; "cmaf" is the fMP4 form of
@@ -469,7 +331,7 @@ func TestAVSyncFailover(t *testing.T) {
 	clip := syncClip(t, ffmpeg, 60*time.Second, syncAVC)
 	source := syncSource(t, ffmpeg, clip)
 	data, err := os.ReadFile(clip)
-	require.NoError(t, err)
+	require.NoError(t, e2ePathless(err))
 	m := syncServer(t)
 
 	port := freeUDPPort(t)

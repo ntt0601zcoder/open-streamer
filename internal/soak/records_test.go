@@ -21,7 +21,7 @@ func TestRecordRoundTrip(t *testing.T) {
 		"snapshot": soak.Snapshot{At: t0, Mono: 1, Metrics: map[string]float64{"go_goroutines": 7}},
 		"progress": soak.Progress{
 			At: t0, Mono: 2, Row: "out-rtmp", Connected: true, Units: 1, Bytes: 2, Errors: 3, Lost: 4, Reconnects: 5,
-			Wraps: 6, Jumps: 7, WrapIn: -1, SessionAge: 8.5, Beyond24: true, Err: "timeout",
+			Wraps: 6, Jumps: 7, WrapIn: -1, SessionAge: 8.5, Beyond24: true, Packets: 9, Err: "timeout",
 		},
 		"event": soak.Event{
 			At: t0, Mono: 3, Row: "decode-probe", Kind: "probe", Target: "out-hls-ts", Streams: []string{"s-rtmp"},
@@ -56,6 +56,9 @@ func TestRecordRoundTrip(t *testing.T) {
 		require.NoError(t, json.Unmarshal(b, &back))
 		require.Equal(t, r, back, kind)
 	}
+	b, err := json.Marshal(rec(soak.Progress{At: t0, Row: "out-hls-ts"}))
+	require.NoError(t, err)
+	require.NotContains(t, string(b), "Packets", "only an SRT player counts them")
 	require.Zero(t, soak.Record{Kind: "sample"}.Time())
 	require.EqualValues(t, 301<<20, sample.Server.Mem())
 }

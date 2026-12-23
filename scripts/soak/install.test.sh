@@ -138,14 +138,15 @@ want 'NVENC idle' 0
 # refused NAME TEXT: install.sh refuses, and the system is as it was.
 refused() {
 	before=$(snapshot)
-	was=$(cat "$S/users")
+	slurp was "$S/users"
 	run_script install "$DATA"
 	want "$1" 1 "$2"
-	if trace | grep -v '^(in its own directory) tar ' >"$T/ran-too"; then
+	if [ -s "$S/trace" ] && trace | grep -v '^(in its own directory) tar ' >"$T/ran-too"; then
 		bad "$1: it ran$nl$(cat "$T/ran-too")"
 	fi
 	[ "$before" = "$(snapshot)" ] || bad "$1: the system changed"
-	[ "$was" = "$(cat "$S/users")" ] || bad "$1: the users changed"
+	slurp now "$S/users"
+	[ "$was" = "$now" ] || bad "$1: the users changed"
 }
 
 new_case

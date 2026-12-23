@@ -211,8 +211,12 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	}
 	// Only a changed users section replaces the set: an unchanged one
 	// keeps its remembered logins, so an edit costs its author no PBKDF2.
+	// A replaced set ends, here and now, every sign-in whose user's
+	// password hash, role or streams list it changed, or whom it removed;
+	// the others live on.
 	if !s.users.Load().Equal(p.UserList) {
 		s.users.Store(p.Users)
+		s.signIns.Sync()
 	}
 	changed := !bytes.Equal(text, s.applied)
 	s.applied, s.loadedAt = bytes.Clone(text), time.Now()
