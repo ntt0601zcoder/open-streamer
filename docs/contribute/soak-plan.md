@@ -177,7 +177,7 @@ It reports its progress every 10 s, also while a read blocks.
 | `play-s-hls` | `s-hls` | `dash` | `av-offset-relay` | no | DASH |
 | `play-s-rtsp` | `s-rtsp` | `dash` | `av-offset-relay` | no | DASH |
 | `play-s-srtl` | `s-srtl` | `hls-ts` | `av-offset` | no | HLS with TS segments |
-| `play-s-vod` | `s-vod` | `hls-ts` | `av-offset` | no | HLS with TS segments |
+| `play-s-vod` | `s-vod` | `hls-cmaf` | `av-offset` | no | HLS with fMP4 segments, whose master playlist names the audio language |
 | `play-s-fo` | `s-fo` | `hls-ts` | `av-offset-relay` | yes | HLS with TS segments |
 | `play-s-tpl` | `s-tpl` | `hls-ts` | `av-offset` | no | HLS with TS segments |
 | `play-abr-churn` | `abr-churn` | `hls-ts` | `av-offset` | no | HLS with TS segments |

@@ -42,7 +42,7 @@ var playerTable = []PlayerSpec{
 	{Row: "play-s-hls", Stream: "s-hls", Output: "dash"},
 	{Row: "play-s-rtsp", Stream: "s-rtsp", Output: "dash"},
 	{Row: "play-s-srtl", Stream: "s-srtl", Output: "hls-ts"},
-	{Row: "play-s-vod", Stream: "s-vod", Output: "hls-ts"},
+	{Row: "play-s-vod", Stream: "s-vod", Output: "hls-cmaf"}, // its master names the audio language
 	{Row: "play-s-fo", Stream: "s-fo", Output: "hls-ts"},
 	{Row: "play-s-tpl", Stream: "s-tpl", Output: "hls-ts"},
 	{Row: "play-abr-churn", Stream: "abr-churn", Output: "hls-ts"},

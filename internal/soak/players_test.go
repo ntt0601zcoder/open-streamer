@@ -45,6 +45,9 @@ func TestPlayersTable(t *testing.T) {
 	require.Equal(t, players["out-srt-pass"].Stream, players["out-srt-long"].Stream)
 	require.Equal(t, soak.PlayerSpec{Row: "out-srt-long", Stream: "s-srtc", Output: "srt", PolicyToken: true, Passphrase: true}, players["out-srt-long"])
 	require.Equal(t, soak.PlayerSpec{Row: "play-abr-loop", Stream: "abr-loop", Output: "hls-ts"}, players["play-abr-loop"])
+	// A TS playlist names no language, and this is the row that edit-live's
+	// audio language is seen on.
+	require.Equal(t, soak.PlayerSpec{Row: "play-s-vod", Stream: "s-vod", Output: "hls-cmaf"}, players["play-s-vod"])
 	require.Equal(t, soak.PlayerSpec{Row: "play-s-av1", Stream: "s-av1", Output: "dash"}, players["play-s-av1"])
 }
 
