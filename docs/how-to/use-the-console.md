@@ -34,7 +34,7 @@ The server answers these paths on the API listener, besides the API:
 | `/` | A 302 redirect to `/console/`. |
 | `/console` | A 301 redirect to `/console/`. |
 | `/console/` | The console's page. |
-| `/console/config.json` | `{"mode":"embedded","version":"v2.0.1"}`: the mode and the console's version. The embedded console has no list of servers. |
+| `/console/config.json` | `{"mode":"embedded","version":"v2.0.2"}`: the mode and the console's version. The embedded console has no list of servers. |
 
 These paths need no login, and the API's log and request metrics do not count them.
 The page asks for a login itself.
@@ -45,9 +45,9 @@ They answer `GET` and `HEAD` only, and any other method gets a 405.
 1. Under **Server**, pick **This server**, which names the address of the page. It is the page's own origin, so it needs no CORS.
 2. Type your **User name** and **Password**, and press **Sign in**.
 
-The console calls `GET /api/v1/me` with your user name and password as HTTP Basic auth, with no cookie and a timeout of 10 seconds.
-The answer gives your role, the streams you may mint tokens for, the server's version and the ports of its media listeners.
-[`GET /api/v1/me`](../reference/api.md#get-api-v1-me) describes it.
+The console sends your user name and password once, to [`POST /api/v1/login`](../reference/api.md#post-api-v1-login), with no cookie and a timeout of 10 seconds.
+The answer holds a [sign-in token](../concepts/security-model.md#sign-ins), which the console sends with every later call in place of the password.
+It also gives your role, the streams you may mint tokens for, the server's version and the ports of its media listeners.
 
 When a sign-in fails, the login page says why:
 
@@ -58,15 +58,18 @@ When a sign-in fails, the login page says why:
 | No answer, a refusal by CORS, or a timeout | "Can't reach", then the server's name or address. For a server on another origin, the message adds the origin to list in its `server.api.cors.origins`. |
 | A server without `/api/v1/me` | "This server doesn't support this console. Use the console it serves at /console/." |
 
-When the password would cross the network in clear, the login form says "Not encrypted: your password crosses the network in clear." A notice under the top bar repeats it.
+When the password would cross the network in clear, the login form says "Not encrypted: your password and your session cross the network in clear." A notice under the top bar repeats it.
 That is the case for an `http://` server whose host is neither a loopback address nor `localhost`.
 
-Your password stays in the tab's memory only:
+You stay signed in after a reload, in a new tab and after a restart of the browser:
 
-- Reloading or closing the tab signs out.
-- Each tab signs in on its own.
-- When the server stops accepting your password, because it was changed or the user was removed, the console signs out.
-  After you sign in again, it returns to the page you were on.
+- One browser has one sign-in for each server address. Signing in there as another user signs the other tabs out.
+- The server ends the sign-in after 12 hours without a request and 7 days after you signed in. An open page sends requests, so it counts as in use.
+- The server also ends it when it restarts, and when your password, your role or your list of streams changes.
+  After you sign in again, the console returns to the page you were on.
+- **Sign out**, in the user menu, ends it on the server and in every tab of that server. Do so on a shared machine.
+
+With a server older than v2.0.2 the password stays in the tab's memory only: each tab signs in on its own, and a reload signs out.
 
 The top bar of every page shows the server, a switch between the light and the dark theme, and the user with the role.
 A click on the user opens the user menu. It shows the versions of the console and of the server, and the ports of the media listeners.
@@ -189,17 +192,17 @@ Sign-out after inactivity is off by default.
 2. Under **Sign out after inactivity**, choose 15 min, 30 min, 60 min or 120 min. **Off** turns it off again.
 
 The setting applies at once, and this browser keeps it.
-That many minutes without pointer, key or wheel input then sign out the tab.
-Other tabs keep their own sessions and timers.
-The login page then says how long the tab was idle, as in "You were signed out after 30 minutes without activity."
+That many minutes without pointer, key or wheel input, in any tab of the server, then sign out all of its tabs.
+The time goes on over a reload and with the browser closed.
+The login page then says how long that was, as in "You were signed out after 30 minutes without activity."
 
 The same dialog sets the theme, System, Light or Dark, and turns **Autoplay previews** on or off.
 
 ### Switch to another server
 
-1. Open the user menu, and choose **Switch server**. The console signs out first, and drops every answer it cached.
+1. Open the user menu, and choose **Switch server**. The console drops every answer it cached, and keeps your sign-in to the server you leave.
 2. On the login page, pick **Other address…**, and type the other server's API address.
-3. Sign in to it.
+3. Sign in to it. For a server that you are still signed in to, press **Continue as** with your user name instead.
 
 The address is `host:port`, with an optional `http://` or `https://` in front, and `http://` is the default:
 
@@ -268,7 +271,7 @@ curl -s http://127.0.0.1:8081/console/config.json
 ```
 
 ```json
-{"mode":"embedded","version":"v2.0.1"}
+{"mode":"embedded","version":"v2.0.2"}
 ```
 
 With `server.api.console: false`, both requests answer 404.
@@ -295,8 +298,8 @@ On a page that is served neither over HTTPS nor from `localhost`, the browser ca
 Each tab then opens its own feed, and more than 4 tabs of one user pause the live updates.
 Serve the API over `server.api.tls_listen`, or open fewer tabs.
 
-**"You were signed out: the server no longer accepts your password."**
-The user's password was changed, or the user was removed from the config file. Sign in with the new password.
+**"You were signed out: the server no longer accepts your sign-in."**
+The sign-in reached its end, the server restarted, or the user's password, role or list of streams changed. Sign in again, with the new password if it was changed.
 
 ## See also
 
