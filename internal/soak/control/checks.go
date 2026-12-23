@@ -11,10 +11,12 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
 // CheckOptions are what the hourly checks run with.
@@ -34,6 +36,21 @@ type CheckOptions struct {
 	PolicyToken func(stream string) string
 	// Scan searches the server and the tool for secrets.
 	Scan func(context.Context) []soak.Scan
+
+	// Dir is the data directory, where the standing sign-ins are kept in
+	// sign-ins.json across a restart of the tool; "" keeps them in memory
+	// alone.
+	Dir string
+	// Guard is told of every sign-in token before its first use.
+	Guard *soak.Guard
+	// FileFed is Matcher.FileFed, and FeedResets how many reset frames the
+	// feed has sent so far, the "feed" events with Got "reset". Without
+	// FileFed the filter of the file target is not checked.
+	FileFed, FeedResets func() uint64
+
+	// awake is the time that the host was awake, from any start; nil: by
+	// Clock. Tests part it from the wall clock.
+	awake func() time.Duration
 }
 
 // The names that the checks know the server's documents by.
@@ -54,7 +71,7 @@ const (
 	checkMaxPage  = 64 << 20
 
 	checkRetention = time.Hour        // of the recording
-	checkAsk       = 10 * time.Minute // a playback asks for this much of it
+	checkAsk       = 10 * time.Minute // a playback of s-fo asks for this much of it
 	checkSegment   = 15 * time.Second // one request of a playback
 	checkPlayback  = 2 * time.Minute  // a whole one, over loopback
 	checkHeld      = 30 * time.Second // of a recorded range: with that much in its span, a playback must play
@@ -63,6 +80,17 @@ const (
 	checkPlainBack = 15 * time.Minute
 	checkHoleBack  = 42 * time.Minute
 	checkFlapHour  = 4 // its check makes the plain read too, across the flap's hole
+
+	checkLadder         = "abr-loop" // whose recording and settings are read back
+	checkLadderHeight   = 240        // of its first rendition, the one that is recorded
+	checkLadderAsk      = 2 * time.Minute
+	checkLadderSegment  = 4 // seconds, of its live block
+	checkLadderSegments = 8 // of its live window
+	checkPushStream     = "s-rtsp"
+	// A setting that differs is read again for this long: a stream that has
+	// just started again fills its window and connects its push first.
+	checkSettle      = 45 * time.Second
+	checkSettleEvery = 5 * time.Second
 )
 
 // checkDocs are the pages that the docs check reads, below /docs/.
@@ -73,6 +101,10 @@ var checkDocs = []string{
 
 // checkAssets finds the files that the console's page loads.
 var checkAssets = regexp.MustCompile(`(?:src|href)="(\./[^"]+)"`)
+
+// checkSignInsRow is the row of the standing sign-ins, which live between the
+// checks too.
+const checkSignInsRow = "sign-ins"
 
 // checkRow is one of the checks: its row, and what it does.
 type checkRow struct {
@@ -85,7 +117,10 @@ var checkRows = []checkRow{
 	{"thumbnail", (*Checks).thumbnail},
 	{"watermark", (*Checks).watermark},
 	{"dvr", (*Checks).dvr},
+	{"dvr-ladder", (*Checks).dvrLadder},
+	{"settings", (*Checks).settings},
 	{"auth", (*Checks).auth},
+	{checkSignInsRow, (*Checks).signIns},
 	{"play-token", (*Checks).playToken},
 	{"policy", (*Checks).policy},
 	{"docs", (*Checks).docs},
@@ -105,8 +140,10 @@ type Checks struct {
 	slotPace
 	speed float64
 	rows  []checkRow
+	signs *checkSignIns
 
 	listen  time.Duration // checkHold; tests shorten it
+	settle  time.Duration // checkSettle; tests shorten it
 	readHLS func(context.Context, string, conform.ReadOptions) (conform.Capture, error)
 }
 
@@ -119,29 +156,47 @@ func NewChecks(o CheckOptions) *Checks {
 	}
 	c := &Checks{
 		o: o, slotPace: newSlotPace(o.Clock, o.Gate, speed, o.Record), speed: speed,
-		listen: checkHold, readHLS: conform.ReadHLS,
+		listen: checkHold, settle: checkSettle, readHLS: conform.ReadHLS,
 	}
+	c.signs = newCheckSignIns(c.clock, o.awake, o.Guard, o.Dir)
 	for _, r := range checkRows {
-		if row, ok := soak.RowByID(r.row); ok && o.Plan.Active(row) && !slices.Contains(o.Skip, r.row) {
+		if c.runs(r.row) {
 			c.rows = append(c.rows, r)
 		}
 	}
 	return c
 }
 
+// runs reports whether a row is one of the run's.
+func (c *Checks) runs(id string) bool {
+	row, ok := soak.RowByID(id)
+	return ok && c.o.Plan.Active(row) && !slices.Contains(c.o.Skip, id)
+}
+
 // Run runs every check once an hour, until ctx ends, and returns ctx's
-// error.
+// error. It opens the standing sign-ins that are missing first, and compares
+// the deliveries of the file webhook target from one hour to the next.
 func (c *Checks) Run(ctx context.Context) error {
+	if c.runs(checkSignInsRow) {
+		var keep sync.WaitGroup
+		defer keep.Wait()
+		keep.Go(func() { c.signs.keep(ctx) })
+		c.openSignIns(ctx, checkSignInsRow)
+	}
+	var filter *checkFilter
+	if c.o.FileFed != nil && c.runs(checkFilterRow) {
+		filter = &checkFilter{c: c}
+	}
 	cadence := slotCadenceOf(checkRows[0].row, c.speed)
 	for ctx.Err() == nil {
-		c.pass(ctx, cadence.next(c.clock.Now()), c.rows)
+		c.pass(ctx, cadence.next(c.clock.Now()), c.rows, filter)
 	}
 	return ctx.Err()
 }
 
 // Once runs the checks of these rows now, or once the gate has opened, in
 // this order, a row given twice twice: the rehearsal's pass over the rows.
-// With no row it runs them all.
+// With no row it runs them all. It must not run while Run does.
 func (c *Checks) Once(ctx context.Context, rows ...string) {
 	run := c.rows
 	if len(rows) > 0 {
@@ -152,17 +207,26 @@ func (c *Checks) Once(ctx context.Context, rows ...string) {
 			}
 		}
 	}
-	c.pass(ctx, c.clock.Now(), run)
+	c.pass(ctx, c.clock.Now(), run, nil)
 }
 
 // pass runs checks one after another, from due on. Each asks the gate: one
 // that finds it closed waits, and those behind it with it, each with a hold
-// event.
-func (c *Checks) pass(ctx context.Context, due time.Time, rows []checkRow) {
+// event. With a filter, the pass runs between its two readings.
+func (c *Checks) pass(ctx context.Context, due time.Time, rows []checkRow, filter *checkFilter) {
 	at, held, ok := c.await(ctx, due)
-	if !ok {
-		return
+	switch {
+	case !ok:
+	case filter != nil:
+		filter.around(ctx, func() { c.each(ctx, rows, due, at, held) })
+	default:
+		c.each(ctx, rows, due, at, held)
 	}
+}
+
+// each runs the checks of a pass that was due at due and started at at, held
+// when it waited for the gate.
+func (c *Checks) each(ctx context.Context, rows []checkRow, due, at time.Time, held bool) {
 	for _, r := range rows {
 		if ctx.Err() != nil {
 			return
@@ -174,7 +238,7 @@ func (c *Checks) pass(ctx context.Context, due time.Time, rows []checkRow) {
 			if !held {
 				due = c.clock.Now()
 			}
-			var again bool
+			var again, ok bool
 			if at, again, ok = c.await(ctx, c.clock.Now()); !ok {
 				return
 			}
@@ -461,6 +525,99 @@ func (c *Checks) listed(ctx context.Context) bool {
 	return found
 }
 
+// ---- settings ----
+
+// settings reads settings back where they show, one event each.
+func (c *Checks) settings(ctx context.Context, row string) {
+	until := c.clock.Now().Add(c.settle)
+	for _, s := range []struct {
+		name string
+		read func(context.Context) string
+	}{
+		{"watermark", c.placed},
+		{"live", c.window},
+		{"relay", func(ctx context.Context) string { return c.push(ctx, "relay", "publishing") }},
+		{"spare", func(ctx context.Context) string { return c.push(ctx, "spare", "disabled") }},
+	} {
+		at := c.clock.Now()
+		got := s.read(ctx)
+		for got == "differs" && c.clock.Now().Before(until) && c.clock.Sleep(ctx, checkSettleEvery) == nil {
+			at = c.clock.Now()
+			got = s.read(ctx)
+		}
+		c.event(ctx, soak.Event{At: at, Row: row, Kind: "check", Target: s.name, Expect: "set", Got: got})
+	}
+}
+
+// checkSet is the word of a setting that was read back.
+func checkSet(as bool) string {
+	if as {
+		return "set"
+	}
+	return "differs"
+}
+
+// placed reads whether abr-loop's watermark, with its margins, was applied:
+// the stream's last error is of something else, or none.
+func (c *Checks) placed(ctx context.Context) string {
+	st, err := c.o.Viewer.StreamStatus(ctx, checkLadder)
+	if err != nil {
+		return checkKind(err)
+	}
+	return checkSet(st.LastErr != "watermark")
+}
+
+// window reads the live block of abr-loop from the media playlist of its
+// first variant: the target of its segments, and how many it lists.
+func (c *Checks) window(ctx context.Context) string {
+	path := checkHLS(checkLadder)
+	got, body := c.playlist(ctx, path)
+	if got != "200" {
+		return got
+	}
+	master, err := hls.ParseMultivariant(body)
+	if err != nil || len(master.Variants) == 0 {
+		return "parse"
+	}
+	base := &url.URL{Path: path}
+	variant, err := base.Parse(master.Variants[0].URI)
+	if err != nil {
+		return "parse"
+	}
+	if got, body = c.playlist(ctx, variant.RequestURI()); got != "200" {
+		return got
+	}
+	media, err := hls.ParseMedia(body)
+	if err != nil {
+		return "parse"
+	}
+	return checkSet(media.TargetDuration == checkLadderSegment && len(media.Segments) >= checkLadderSegments)
+}
+
+// push reads whether the push target of s-rtsp with that name has that
+// state.
+func (c *Checks) push(ctx context.Context, name, state string) string {
+	a, got := c.ask(ctx, clientStream(checkPushStream)+"/status")
+	if got != "200" {
+		return got
+	}
+	var doc struct {
+		Pushes []struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		} `json:"pushes"`
+	}
+	if json.Unmarshal(a.body, &doc) != nil {
+		return "parse"
+	}
+	for _, p := range doc.Pushes {
+		if p.Name == name {
+			return checkSet(p.State == state)
+		}
+	}
+	return "differs"
+}
+
 // ---- pages ----
 
 // docs reads pages of the documentation site and its search index.
@@ -524,7 +681,9 @@ func (c *Checks) scan(ctx context.Context, _ string) {
 
 // checkRecording is what the dvr route says of a recording.
 type checkRecording struct {
+	read      time.Time  // when it said so
 	Recording bool       `json:"recording"`
+	Oldest    *time.Time `json:"oldest"`
 	Newest    *time.Time `json:"newest"`
 	Ranges    []struct {
 		From time.Time `json:"from"`
@@ -540,63 +699,137 @@ type checkRecording struct {
 // minutes of it back.
 func (c *Checks) dvr(ctx context.Context, row string) {
 	at := c.clock.Now()
-	a, got := c.ask(ctx, "/api/v1/streams/s-fo/dvr")
-	read := c.clock.Now()
-	var rec *checkRecording
-	if got == "200" {
-		rec = &checkRecording{}
-		if err := json.Unmarshal(a.body, rec); err != nil {
-			rec, got = nil, "parse"
-		}
-	}
+	rec, got := c.recording(ctx, "s-fo")
 	gaps := 0
 	if rec != nil {
 		gaps = len(rec.Gaps)
 	}
 	c.check(ctx, at, row, "200", got, float64(gaps))
-	if rec != nil {
-		for _, g := range rec.Gaps {
-			c.gap(ctx, at, row, g.Start, g.End)
-		}
-		// The route lists the holes between two ranges only. One that is still
-		// open runs from the newest recorded time to now, and from the end of
-		// the retention when nothing that it keeps is left.
-		if !rec.Recording {
-			from := read.Add(-checkRetention)
-			if rec.Newest != nil {
-				from = *rec.Newest
-			}
-			c.gap(ctx, at, row, from, read)
-		}
-	}
+	c.gaps(ctx, at, row, "", rec)
 
 	hour := at.UTC().Hour()
 	if hour%2 == 0 {
-		c.playback(ctx, row, rec, checkHoleBack)
+		c.playback(ctx, row, "s-fo", rec, checkHoleBack, checkAsk)
 	}
 	if hour%2 != 0 || hour == checkFlapHour {
-		c.playback(ctx, row, rec, checkPlainBack)
+		c.playback(ctx, row, "s-fo", rec, checkPlainBack, checkAsk)
 	}
 }
 
-// gap records one hole of the recording: its start as the value, and its
-// length.
-func (c *Checks) gap(ctx context.Context, at time.Time, row string, from, to time.Time) {
-	c.event(ctx, soak.Event{
-		At: at, Row: row, Kind: "check", Expect: "gap", Got: "gap",
-		Value: float64(from.UnixMilli()) / 1000, Window: max(to.Sub(from), 0),
-	})
+// dvrLadder records whether abr-loop's recording has its first rendition
+// alone, whether it goes back no further than its retention, and its gaps,
+// and plays 2 minutes of it back.
+func (c *Checks) dvrLadder(ctx context.Context, row string) {
+	at := c.clock.Now()
+	got, variants := c.recorded(ctx)
+	c.check(ctx, at, row, "first", got, float64(variants))
+
+	at = c.clock.Now()
+	rec, got := c.recording(ctx, checkLadder)
+	var span time.Duration
+	if rec != nil {
+		got = "bounded"
+		if rec.Oldest != nil && rec.Newest != nil {
+			span = rec.Newest.Sub(*rec.Oldest)
+		}
+		if span > soak.LadderDVRSpan {
+			got = "over"
+		}
+	}
+	c.check(ctx, at, row, "bounded", got, span.Seconds())
+	c.gaps(ctx, at, row, checkLadder, rec)
+	c.playback(ctx, row, checkLadder, rec, checkPlainBack, checkLadderAsk)
 }
 
-// playback plays the 10 minutes of the recording that began back ago, and
+// recorded reads which renditions abr-loop's recording has, from its master
+// playlist, since the API's route names none: "first", "all" for anything
+// but the first alone, or what failed; and how many video variants it lists.
+func (c *Checks) recorded(ctx context.Context) (got string, variants int) {
+	got, body := c.playlist(ctx, "/dvr/"+checkLadder+"/index.m3u8")
+	if got != "200" {
+		return got, 0
+	}
+	master, err := hls.ParseMultivariant(body)
+	if err != nil {
+		return "parse", 0
+	}
+	got = "all"
+	for _, v := range master.Variants {
+		if v.Height > 0 {
+			variants++
+		}
+		if v.Height == checkLadderHeight {
+			got = "first"
+		}
+	}
+	if variants != 1 {
+		got = "all"
+	}
+	return got, variants
+}
+
+// playlist reads a small text of the media listener.
+func (c *Checks) playlist(ctx context.Context, path string) (got string, body []byte) {
+	ctx, cancel := context.WithTimeout(ctx, checkWait)
+	defer cancel()
+	got = checkGet(ctx, c.media(path), checkAgent, "", func(resp *http.Response) (err error) {
+		body, err = io.ReadAll(io.LimitReader(resp.Body, checkMaxPage))
+		return err
+	})
+	return got, body
+}
+
+// recording reads the dvr route of a stream; nil with the status, or the
+// category of what failed.
+func (c *Checks) recording(ctx context.Context, stream string) (*checkRecording, string) {
+	a, got := c.ask(ctx, "/api/v1/streams/"+stream+"/dvr")
+	if got != "200" {
+		return nil, got
+	}
+	rec := &checkRecording{read: c.clock.Now()}
+	if err := json.Unmarshal(a.body, rec); err != nil {
+		return nil, "parse"
+	}
+	return rec, got
+}
+
+// gaps records the holes of a recording, one event each, with the stream
+// as their target when the row does not say it.
+//
+// The route lists the holes between two ranges only. One that is still open
+// runs from the newest recorded time to the read, and from the end of the
+// retention when nothing that it keeps is left.
+func (c *Checks) gaps(ctx context.Context, at time.Time, row, target string, rec *checkRecording) {
+	if rec == nil {
+		return
+	}
+	gap := func(from, to time.Time) {
+		c.event(ctx, soak.Event{
+			At: at, Row: row, Kind: "check", Target: target, Expect: "gap", Got: "gap",
+			Value: float64(from.UnixMilli()) / 1000, Window: max(to.Sub(from), 0),
+		})
+	}
+	for _, g := range rec.Gaps {
+		gap(g.Start, g.End)
+	}
+	if !rec.Recording {
+		from := rec.read.Add(-checkRetention)
+		if rec.Newest != nil {
+			from = *rec.Newest
+		}
+		gap(from, rec.read)
+	}
+}
+
+// playback plays so much of a stream's recording, from back ago on, and
 // records the window, and whether it played. It must when the route lists
 // 30 s of media in that span, or could not be read (rec is nil).
-func (c *Checks) playback(ctx context.Context, row string, rec *checkRecording, back time.Duration) {
+func (c *Checks) playback(ctx context.Context, row, stream string, rec *checkRecording, back, length time.Duration) {
 	at := c.clock.Now()
 	from := time.Unix(at.Add(-back).Unix(), 0)
-	to := from.Add(checkAsk)
-	u := c.media("/dvr/s-fo/index.m3u8?from=" + strconv.FormatInt(from.Unix(), 10) +
-		"&dur=" + strconv.Itoa(int(checkAsk/time.Second)))
+	to := from.Add(length)
+	u := c.media("/dvr/" + stream + "/index.m3u8?from=" + strconv.FormatInt(from.Unix(), 10) +
+		"&dur=" + strconv.Itoa(int(length/time.Second)))
 
 	// The client follows a redirect: a range that ends after the newest
 	// recorded time is answered with one to what there is of it.

@@ -21,8 +21,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
+	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
 const (
@@ -62,7 +66,65 @@ type csChecks struct {
 	blind    int  // so many reads of the refusals fail first
 	unlisted bool // no session is listed
 	openAuth bool // the API and the token gate admit everybody
+	ladder   csLadder
 	noPage   string
+}
+
+// csLadder is what the fakes show of the added cases.
+type csLadder struct {
+	master   string // the recording's master playlist, "" for a 404
+	oldest   time.Duration
+	recorded string // the dvr route's document in place of oldest's; "404" refuses
+	lastErr  string // of abr-loop
+	live     string // the first variant of its live output
+	pushes   string // of s-rtsp's status
+	start    float64
+	signIns  int    // live ones, beside the fake's own
+	metrics  string // in place of the document
+}
+
+// csMaster is a master playlist with a variant for each height, 0 for sound
+// alone.
+func csMaster(heights ...int) string {
+	m := hls.MultivariantPlaylist{Version: 7}
+	for i, h := range heights {
+		m.Variants = append(m.Variants, hls.Variant{URI: "v" + strconv.Itoa(i) + ".m3u8", Codecs: "avc1.42C01E", Bandwidth: 200000, Width: h * 16 / 9, Height: h})
+	}
+	return string(m.Encode())
+}
+
+// csMedia is a live media playlist of n segments.
+func csMedia(target, n int) string {
+	m := hls.MediaPlaylist{Version: 3, TargetDuration: target}
+	for i := range n {
+		m.Segments = append(m.Segments, hls.Segment{URI: "0-" + strconv.Itoa(i) + ".ts", Duration: 4 * time.Second})
+	}
+	return string(m.Encode())
+}
+
+// csPushes is the part of s-rtsp's status that names its push targets.
+func csPushes(relay, spare string) string {
+	return `[{"id":"0011aabb","name":"relay","target":"rtmp://x","state":"` + relay + `"},{"id":"0011aabc","name":"spare","target":"rtmp://x","state":"` + spare + `"}]`
+}
+
+// csSeries is /metrics with these series: the start of the process, the live
+// sign-ins, and the deliveries of the two webhook targets.
+func csSeries(start, signIns, filed float64) string {
+	var b strings.Builder
+	for _, m := range []struct {
+		name, typ, labels string
+		value             float64
+	}{
+		{"process_start_time_seconds", "gauge", "", start},
+		{"openstreamer_api_sign_ins", "gauge", "", signIns},
+		{"openstreamer_webhook_delivered_total", "counter", `{target="hookfile"}`, filed},
+	} {
+		b.WriteString("# HELP " + m.name + " x\n# TYPE " + m.name + " " + m.typ + "\n" + m.name + m.labels + " " + strconv.FormatFloat(m.value, 'g', -1, 64) + "\n")
+		if m.labels != "" {
+			b.WriteString(m.name + `{target="hooks"} 100000` + "\n")
+		}
+	}
+	return b.String()
 }
 
 // csNewChecks returns the checks at :54:40 of an hour of the day of caT0,
@@ -74,6 +136,9 @@ func csNewChecks(t *testing.T, hour int) *csChecks {
 	x.clock.jump(time.Until(caT0.Add(time.Duration(hour)*time.Hour + 54*time.Minute + 40*time.Second)))
 	x.playlist = x.segments(2, nil)
 	x.recorded = x.recording(true, 0)
+	x.ladder = csLadder{
+		master: csMaster(240), oldest: 62 * time.Minute, live: csMedia(4, 8), pushes: csPushes("publishing", "disabled"), start: 1766000000.25,
+	}
 
 	x.api = soaktest.NewAPI(t, map[string]http.HandlerFunc{
 		"GET /api/v1/streams/{name}/thumbnail.jpg": func(w http.ResponseWriter, _ *http.Request) {
@@ -88,12 +153,34 @@ func csNewChecks(t *testing.T, hour int) *csChecks {
 			}})
 		},
 		"GET /api/v1/streams/{name}/dvr": func(w http.ResponseWriter, r *http.Request) {
-			require.Equal(t, "s-fo", r.PathValue("name"))
-			if x.recorded == "404" {
+			doc := x.recorded
+			if r.PathValue("name") == "abr-loop" {
+				if doc = x.ladder.recorded; doc == "" {
+					doc = x.recording(true, time.Second, csSpan{x.ladder.oldest, time.Second})
+				}
+			} else {
+				require.Equal(t, "s-fo", r.PathValue("name"))
+			}
+			if doc == "404" {
 				caJSON(w, http.StatusNotFound, nil)
 				return
 			}
-			_, _ = io.WriteString(w, x.recorded)
+			_, _ = io.WriteString(w, doc)
+		},
+		"GET /api/v1/streams/{name}/status": func(w http.ResponseWriter, r *http.Request) {
+			if name := r.PathValue("name"); name == "abr-loop" {
+				caJSON(w, http.StatusOK, map[string]any{"name": name, "state": "running", "last_error": x.ladder.lastErr})
+			} else {
+				require.Equal(t, "s-rtsp", name)
+				caJSON(w, http.StatusOK, map[string]any{"name": name, "state": "running", "pushes": json.RawMessage(x.ladder.pushes)})
+			}
+		},
+		"GET /metrics": func(w http.ResponseWriter, _ *http.Request) {
+			doc := x.ladder.metrics
+			if doc == "" {
+				doc = csSeries(x.ladder.start, float64(x.api.SignIns()+x.ladder.signIns), 0)
+			}
+			_, _ = io.WriteString(w, doc)
 		},
 		"GET /api/v1/policies/{code}/status": func(w http.ResponseWriter, r *http.Request) {
 			x.mu.Lock()
@@ -187,6 +274,16 @@ func (x *csChecks) play(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	case name == "abr-sw":
 		w.WriteHeader(http.StatusForbidden)
+	case r.URL.Path == "/live/abr-loop/hls/index.m3u8":
+		_, _ = io.WriteString(w, csMaster(240, 144))
+	case r.URL.Path == "/live/abr-loop/hls/v0.m3u8":
+		_, _ = io.WriteString(w, x.ladder.live)
+	case r.URL.Path == "/dvr/abr-loop/index.m3u8" && r.URL.RawQuery == "":
+		if x.ladder.master == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, x.ladder.master)
 	case name == "s-srtc" && r.URL.Query().Get("token") != csToken:
 		refuse("soak-token", "missing")
 	case name == "s-srtc":
@@ -241,6 +338,9 @@ func (x *csChecks) recording(on bool, newest time.Duration, ranges ...csSpan) st
 	if newest > 0 {
 		doc["newest"] = at(newest)
 	}
+	if len(ranges) > 0 {
+		doc["oldest"] = at(ranges[0].from)
+	}
 	spans := make([]any, 0, len(ranges))
 	var gaps []any
 	for i, s := range ranges {
@@ -262,7 +362,7 @@ func (x *csChecks) recording(on bool, newest time.Duration, ranges ...csSpan) st
 func (x *csChecks) run(rows ...string) {
 	x.t.Helper()
 	c := NewChecks(x.o)
-	c.listen = 500 * time.Millisecond
+	c.listen, c.settle = 500*time.Millisecond, 0
 	c.readHLS = func(ctx context.Context, u string, o conform.ReadOptions) (conform.Capture, error) {
 		x.opts.Record(o)
 		return conform.ReadHLS(ctx, u, o)
@@ -341,13 +441,18 @@ func TestHourlyChecks(t *testing.T) {
 		require.True(t, v > 0 && v < 10000, "%s: %v ms", row, v)
 	}
 	require.Equal(t, []string{"200 200", "gap gap", "played played"}, x.answers("dvr"))
+	require.Equal(t, []string{"first first", "bounded bounded", "played played"}, x.answers("dvr-ladder"))
+	require.Equal(t, []string{"set set", "set set", "set set", "set set"}, x.answers("settings"))
+	require.Equal(t, []string{"watermark", "live", "relay", "spare"}, csTargets(x.events("settings")))
+	require.Equal(t, []string{"unknown unknown", "bounded bounded"}, x.answers("sign-ins"), "the standing ones were just opened")
+	require.Equal(t, 2, x.api.SignIns())
 
 	// The plays: each from its address, with its user agent.
 	type play struct{ path, agent, from string }
 	var plays []play
 	for _, h := range x.media.All() {
 		if !strings.HasSuffix(h.path, ".ts") || strings.HasPrefix(h.path, "/live/") {
-			if h.query.Get("token") == "" && !h.query.Has("from") {
+			if h.query.Get("token") == "" && !h.query.Has("from") && !strings.Contains(h.path, "abr-loop") {
 				plays = append(plays, play{h.path, h.agent, h.from})
 			}
 		}
@@ -363,7 +468,7 @@ func TestHourlyChecks(t *testing.T) {
 	}, plays)
 	var pages []string
 	for _, h := range x.pages.All() {
-		if !strings.HasPrefix(h.path, "/api/") {
+		if !strings.HasPrefix(h.path, "/api/") && h.path != "/metrics" {
 			pages = append(pages, h.path)
 		}
 	}
@@ -373,14 +478,14 @@ func TestHourlyChecks(t *testing.T) {
 		"/console/", "/console/assets/a.js", "/console/assets/b.css",
 	}, pages)
 	// Every read of the API is the viewer's, but for the one without
-	// credentials.
+	// credentials and the one with a token of no sign-in.
 	var users []string
 	for _, r := range x.api.Requests() {
 		if r.User != soaktest.Viewer.Name {
 			users = append(users, r.Path+" "+r.User)
 		}
 	}
-	require.Equal(t, []string{"/api/v1/status "}, users)
+	require.Equal(t, []string{"/api/v1/status ", "/api/v1/me "}, users)
 
 	// One pass, in this order, at the time it ran, with no URL, no address,
 	// no token and no text of the server, and only words of the list.
@@ -402,11 +507,13 @@ func TestHourlyChecks(t *testing.T) {
 		require.WithinDuration(t, begin, r.Time(), time.Minute)
 		b, err := json.Marshal(r)
 		require.NoError(t, err)
-		for _, text := range []string{"http:", "127.0.0", csToken, csDenied, "/dvr", "/live"} {
+		for _, text := range []string{"http:", "127.0.0", csToken, csDenied, "/dvr", "/live", redact.SignInPrefix} {
 			require.NotContains(t, string(b), text)
 		}
 	}
-	require.Equal(t, []string{"thumbnail", "watermark", "dvr", "auth", "play-token", "policy", "docs", "console-read", "secret-scan"}, order)
+	require.Equal(t, []string{
+		"thumbnail", "watermark", "dvr", "dvr-ladder", "settings", "auth", "sign-ins", "play-token", "policy", "docs", "console-read", "secret-scan",
+	}, order)
 
 	// No connection is left behind.
 	require.Eventually(t, func() bool {
@@ -481,7 +588,9 @@ func TestChecksNoServer(t *testing.T) {
 			require.Equal(t, "refused", r.Window.Err)
 		}
 	}
-	require.Equal(t, 16, n)
+	// Three of dvr-ladder, four of settings and two of sign-ins beside the
+	// 16: without the start of the server no standing sign-in is opened.
+	require.Equal(t, 16+3+4+2, n)
 }
 
 func TestChecksThumbnail(t *testing.T) {
@@ -650,6 +759,137 @@ func TestChecksDVRPlayback(t *testing.T) {
 	require.NotZero(t, windows[0].Frames)
 }
 
+// TestChecksLadder: what the recording of abr-loop shows, and the settings
+// that are read back.
+func TestChecksLadder(t *testing.T) {
+	const m, s = time.Minute, time.Second
+	for _, c := range []struct {
+		name   string
+		set    func(*csChecks)
+		want   []string
+		values []float64
+	}{
+		{"every rendition", func(x *csChecks) { x.ladder.master = csMaster(240, 144) }, []string{"first all", "bounded bounded"}, []float64{2, 3719}},
+		{"another one alone", func(x *csChecks) { x.ladder.master = csMaster(144) }, []string{"first all", "bounded bounded"}, []float64{1, 3719}},
+		{"sound alone", func(x *csChecks) { x.ladder.master = csMaster(0) }, []string{"first all", "bounded bounded"}, []float64{0, 3719}},
+		{"no recording", func(x *csChecks) { x.ladder.master = "" }, []string{"first 404", "bounded bounded"}, []float64{0, 3719}},
+		{"no playlist", func(x *csChecks) { x.ladder.master = "nothing" }, []string{"first parse", "bounded bounded"}, []float64{0, 3719}},
+		{"just within", func(x *csChecks) { x.ladder.oldest = 65*m + s }, []string{"first first", "bounded bounded"}, []float64{1, 3900}},
+		{"too long", func(x *csChecks) { x.ladder.oldest = 65*m + 2*s }, []string{"first first", "bounded over"}, []float64{1, 3901}},
+		{"no route", func(x *csChecks) { x.ladder.recorded = "404" }, []string{"first first", "bounded 404"}, []float64{1, 0}},
+		{"no document", func(x *csChecks) { x.ladder.recorded = "<html>" }, []string{"first first", "bounded parse"}, []float64{1, 0}},
+	} {
+		x := csNewChecks(t, 12)
+		c.set(x)
+		x.run("dvr-ladder")
+		require.Equal(t, append(c.want, "played played"), x.answers("dvr-ladder"), c.name)
+		for i, v := range c.values {
+			require.InDelta(t, v, x.events("dvr-ladder")[i].Value, 0.001, c.name)
+		}
+	}
+
+	// Its gaps have the stream as their target, the hole still open too; the
+	// playback is of 2 minutes, 15 minutes back in an even hour too.
+	x := csNewChecks(t, 12)
+	x.ladder.recorded = x.recording(false, 3*m, csSpan{58 * m, 40 * m}, csSpan{35 * m, 3 * m})
+	x.run("dvr-ladder")
+	require.Equal(t, []string{"first first", "bounded bounded", "gap gap", "gap gap", "played played"}, x.answers("dvr-ladder"))
+	events := x.events("dvr-ladder")
+	require.Equal(t, []string{"", "", "abr-loop", "abr-loop", ""}, csTargets(events))
+	require.Equal(t, 5*m, events[2].Window)
+	require.InDelta(t, float64(3*m), float64(events[3].Window), float64(5*s))
+	asked := slices.IndexFunc(x.media.All(), func(h csHit) bool { return h.query.Has("from") })
+	hit := x.media.All()[asked]
+	require.Equal(t, "/dvr/abr-loop/index.m3u8", hit.path)
+	require.Equal(t, "120", hit.query.Get("dur"))
+	sec, err := strconv.ParseInt(hit.query.Get("from"), 10, 64)
+	require.NoError(t, err)
+	require.Equal(t, 15*m, x.clock.Now().Sub(time.Unix(sec, 0)).Round(m))
+	for _, r := range x.recs.All() {
+		if r.Window != nil {
+			require.Equal(t, "dvr-ladder", r.Window.Row)
+			require.NotZero(t, r.Window.Frames)
+		}
+	}
+	o := x.opts.All()[0]
+	require.Equal(t, []any{true, true, int64(0)}, []any{o.Once, o.TimeResets, o.MaxStartOffset})
+
+	for _, c := range []struct {
+		name string
+		set  func(*csLadder)
+		want []string
+	}{
+		{"a watermark that did not apply", func(l *csLadder) { l.lastErr = "watermark: too large" }, []string{"differs", "set", "set", "set"}},
+		{"another error", func(l *csLadder) { l.lastErr = "transcoder: exited" }, []string{"set", "set", "set", "set"}},
+		{"another target", func(l *csLadder) { l.live = csMedia(2, 8) }, []string{"set", "differs", "set", "set"}},
+		{"a short window", func(l *csLadder) { l.live = csMedia(4, 7) }, []string{"set", "differs", "set", "set"}},
+		{"a longer window", func(l *csLadder) { l.live = csMedia(4, 9) }, []string{"set", "set", "set", "set"}},
+		{"no playlist", func(l *csLadder) { l.live = "" }, []string{"set", "parse", "set", "set"}},
+		{"a push that is down", func(l *csLadder) { l.pushes = csPushes("backoff", "disabled") }, []string{"set", "set", "differs", "set"}},
+		{"a push that is on", func(l *csLadder) { l.pushes = csPushes("publishing", "publishing") }, []string{"set", "set", "set", "differs"}},
+		{"no push", func(l *csLadder) { l.pushes = "[]" }, []string{"set", "set", "differs", "differs"}},
+		{"another document", func(l *csLadder) { l.pushes = "7" }, []string{"set", "set", "parse", "parse"}},
+	} {
+		x := csNewChecks(t, 13)
+		c.set(&x.ladder)
+		x.run("settings")
+		events := x.events("settings")
+		got := make([]string, 0, len(events))
+		for _, e := range events {
+			require.Equal(t, "set", e.Expect)
+			got = append(got, e.Got)
+		}
+		require.Equal(t, c.want, got, c.name)
+	}
+}
+
+// TestChecksSettle: a setting that differs is read again until it shows, and
+// all of them together for 45 s at most.
+func TestChecksSettle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var recs soaktest.Recorder[soak.Record]
+		begin := time.Now()
+		c := NewChecks(CheckOptions{Record: recs.Record, Viewer: &Client{Base: "http://x", HTTP: &http.Client{Transport: csTrip(func(r *http.Request) (int, string) {
+			switch relay := "connecting"; {
+			case strings.Contains(r.URL.Path, "abr-loop"):
+				return 200, `{"name":"abr-loop"}`
+			case time.Since(begin) >= 12*time.Second:
+				relay = "publishing"
+				fallthrough
+			default:
+				return 200, `{"pushes":` + csPushes(relay, "waiting") + `}`
+			}
+		})}}})
+		c.o.Plan.Ports.HTTP = -1 // no media listener: the live window is not read
+		c.settings(context.Background(), "settings")
+		list := recs.All()
+		got := make([]string, 0, len(list))
+		for _, r := range list {
+			got = append(got, r.Event.Target+" "+r.Event.Got+" "+r.Event.At.Sub(begin).String())
+		}
+		require.Equal(t, []string{"watermark set 0s", "live other 0s", "relay set 15s", "spare differs 45s"}, got)
+	})
+}
+
+// TestCheckedSettings: the streams of the soak have what the checks look
+// for.
+func TestCheckedSettings(t *testing.T) {
+	docs := soak.StreamDocs(csPlan(), soak.Secrets{})
+	doc := func(name string) spec.Stream {
+		return docs[slices.IndexFunc(docs, func(d spec.Stream) bool { return d.Name == name })]
+	}
+	ladder := doc(checkLadder)
+	require.Equal(t, checkLadderHeight, ladder.Transcode.Renditions[0].Height)
+	require.Equal(t, spec.RecordFirst, ladder.DVR.Renditions.Mode)
+	require.Equal(t, time.Duration(ladder.DVR.RetentionHours)*time.Hour, checkRetention)
+	require.Equal(t, spec.Live{SegmentSec: checkLadderSegment, WindowSegments: checkLadderSegments}, *ladder.Live)
+	require.NotNil(t, ladder.Transcode.Watermark)
+	pushes := doc(checkPushStream).Outputs.Push
+	require.Equal(t, "relay", pushes[0].Name)
+	require.Equal(t, []any{"spare", true}, []any{pushes[1].Name, pushes[1].Disabled})
+	require.Equal(t, "publishing", string(rtmppush.StatePublishing))
+}
+
 // TestCheckReadOptions: the reader is told every part of the dvr row's
 // policy.
 func TestCheckReadOptions(t *testing.T) {
@@ -667,13 +907,13 @@ func TestChecksActiveRows(t *testing.T) {
 	x.o.Skip = []string{"docs"}
 	x.o.Scan = nil
 	x.run()
-	x.run("docs", "dvr", "auth", "auth")
+	x.run("docs", "dvr", "dvr-ladder", "settings", "auth", "auth")
 	recs := x.recs.All()
 	rows := make([]string, 0, len(recs))
 	for _, r := range recs {
 		rows = append(rows, r.Event.Row)
 	}
-	require.Equal(t, slices.Concat([]string{"auth"}, slices.Repeat([]string{"policy"}, 7), []string{"console-read", "auth", "auth"}), rows)
+	require.Equal(t, slices.Concat([]string{"auth", "sign-ins", "sign-ins"}, slices.Repeat([]string{"policy"}, 7), []string{"console-read", "auth", "auth"}), rows)
 	require.Equal(t, []string{"200 200", "counted counted"}, x.answers("policy")[5:])
 	for _, h := range x.media.All() {
 		require.NotContains(t, h.path, "s-fo")
@@ -699,7 +939,7 @@ func TestChecksCadence(t *testing.T) {
 		var recs soaktest.Recorder[soak.Record]
 		gate, begin := NewGate(), time.Now()
 		c := NewChecks(CheckOptions{
-			Plan: soak.Plan{}, Gate: gate, Record: recs.Record, Skip: []string{"auth", "docs", "console-read"},
+			Plan: soak.Plan{}, Gate: gate, Record: recs.Record, Skip: []string{"auth", "sign-ins", "docs", "console-read"},
 			Scan: func(context.Context) []soak.Scan { return []soak.Scan{{At: time.Now(), Where: "journal"}} },
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Minute)
