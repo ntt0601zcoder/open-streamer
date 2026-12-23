@@ -57,15 +57,16 @@ The browser's storage holds one `localStorage` key, `osc.prefs`, with convenienc
 - the last server address and the last user name;
 - up to 5 recently typed addresses;
 - the theme;
-- the setting of sign-out after inactivity.
+- the settings of sign-out after inactivity and of the automatic previews;
+- whether the streams show as a list or as a grid.
 
 It never holds a password, a header value or a token.
 The console uses no `sessionStorage`, no IndexedDB and no cookies.
 
 A token appears in two places only:
 
-- **The mint dialog.** The Tokens page shows a minted token once, with its URLs. Closing the dialog forgets it.
-- **The in-page player.** For a stream with `outputs.play_auth`, an editor's player mints its own play token, for 900 seconds and that stream only. The token is kept in the player's memory, and never in the page's address, in storage or in a `<video src>`.
+- **The result of a mint.** The Tokens page, or the dialog of a stream's page, shows a minted token once, with its URLs. Closing the result forgets it.
+- **The in-page player.** For a stream that needs a token, an editor's player mints a play token when the editor asks for the preview, for 900 seconds and that stream only. The token is kept in the player's memory, and never in the page's address, in storage or in a `<video src>`.
 
 The console itself never logs.
 
@@ -92,7 +93,7 @@ A server holds at most 16 feeds, 4 for each user, so the console opens one feed 
 One tab reads it and shares each event with the other tabs.
 
 Sharing needs what browsers call a secure context, such as a page served over HTTPS or from `localhost`.
-On a plain `http` page from another host, each tab opens its own feed, and the console says so in the slate's menu.
+On a plain `http` page from another host, each tab opens its own feed, and the console says so in the user menu.
 More than 4 such tabs of one user then pause the live updates.
 
 ## The pinned build
@@ -109,7 +110,7 @@ Its files are committed under `internal/console/site/`, and `internal/console/co
 
 So building the server needs no Node, no npm and no network.
 A test proves that `site/` matches the lock, and CI builds the server in a container with no Node.
-This server embeds console [v2.0.0](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.0).
+This server embeds console [v2.0.1](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.1).
 
 A newer console reaches the server only through a new pin, made with the Make targets below.
 
