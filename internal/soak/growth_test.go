@@ -28,6 +28,10 @@ func jgBeats(from time.Time, d time.Duration, edit func(up time.Duration, s *Sam
 	}
 }
 
+// jgProcs is how many processes a heartbeat of the fixtures has: the server
+// and its children.
+var jgProcs = 1 + len(heartbeat(start).Children)
+
 // jgEnv is a machine of its own on a fakeEnv whose clock counts jgStep.
 func jgEnv() (e *fakeEnv, m *growthMachine, feed func(Record)) {
 	e, m = newFakeEnv(), growthMachines(plan)[0].(*growthMachine)
@@ -184,7 +188,7 @@ func TestChildGrowthPerPID(t *testing.T) {
 			c.PID, c.Start, c.RSS = 2000+n, float64(1000+n), 400*mib+jgHours(up%(6*time.Hour), 30)
 		}, feed)
 		require.Empty(t, e.findings())
-		require.Len(t, m.s.Procs, 1+3+16)
+		require.Len(t, m.s.Procs, jgProcs-1+16)
 		require.Empty(t, m.s.Procs[1].Hours, "a child that ended young keeps no hours")
 		// The report still counts them: the six that began in each life.
 		var hours []string
@@ -220,7 +224,7 @@ func TestChildGrowthPerPID(t *testing.T) {
 		require.Equal(t, "child-rss-growth", f.Bound)
 		require.Equal(t, "abr-sw", f.Row)
 		require.Equal(t, S1, f.Severity)
-		require.Len(t, m.s.Procs, 5)
+		require.Len(t, m.s.Procs, jgProcs)
 		require.Equal(t, "abr-sw", m.s.Procs[1].Name)
 		for _, hour := range m.s.Procs[1].Hours["rss"] {
 			require.Equal(t, "abr-sw", hour.Name)
@@ -249,7 +253,7 @@ func TestChildGrowthPerPID(t *testing.T) {
 			}
 		}, feed)
 		require.Empty(t, e.findings())
-		require.Len(t, m.s.Procs, 6)
+		require.Len(t, m.s.Procs, jgProcs+1)
 	})
 }
 
@@ -310,7 +314,7 @@ func TestJudgeGrowthTables(t *testing.T) {
 }
 
 func TestJudgeCPU(t *testing.T) {
-	const children = 0.95 + 0.4 + 0.16 + 0.05
+	const children = 0.95 + 0.4 + 0.16 + 0.05 + 0.25
 	j := NewJudge(plan)
 	feed := jgFeed(j)
 	feed(mark("run-start", t0))
