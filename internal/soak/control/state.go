@@ -112,6 +112,9 @@ func (s *Scheduler) LoadState(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("control: load the schedule's state: %w", err)
 	}
+	if status != http.StatusOK && status != http.StatusNotFound {
+		return fmt.Errorf("control: load the schedule's state: %w", &APIError{Op: "read the asset", Kind: clientStatusKind(status), Status: status})
+	}
 	st.markB = status == http.StatusOK && len(s.o.Marks[1]) > 0 && bytes.Equal(body, s.o.Marks[1])
 
 	s.mu.Lock()

@@ -38,9 +38,9 @@ func (s *Scheduler) storm(op *schedOp) {
 // each change of the stream's active input until it is the first one again.
 func (s *Scheduler) flap(op *schedOp) {
 	every, total := s.scaled(schedFlapEvery), s.scaled(schedFlapFor)
+	before := s.unpinned(op)
 	begin := s.clock.Now()
 	s.planned(op, op.row.Streams, total+schedBound("failback"))
-	before := s.active(op)
 	source := s.perturb(op, func() error { return s.o.Sources.Toggle(schedPrimary, every, total) })
 	s.follow(op, before, begin.Add(total), op.window)
 	source.wait(op.ctx)

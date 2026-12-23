@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -121,16 +122,19 @@ func TestSchedulerDerivesStateAtStart(t *testing.T) {
 func TestLoadStateFails(t *testing.T) {
 	for _, c := range []struct {
 		refuse, answer, body string
+		status               int // of the refusal; 0 is 404
 		want                 string
 	}{
 		{refuse: "GET /api/v1/streams", want: "control: load the schedule's state: control: read the streams: http-4xx (status 404)"},
 		{answer: "GET /api/v1/streams", body: "{", want: "control: load the schedule's state: control: read the streams: parse (status 200)"},
 		{refuse: "GET /api/v1/config", want: "control: load the schedule's state: control: read the config: http-4xx (status 404)"},
 		{answer: "GET /api/v1/config", body: "streams: [fixture-secret-in-a-broken-text", want: "control: load the schedule's state: control: read the config: parse"},
+		{refuse: "GET /api/v1/assets/{name}", status: 503, want: "control: load the schedule's state: control: read the asset: http-5xx (status 503)"},
+		{refuse: "GET /api/v1/assets/{name}", status: 403, want: "control: load the schedule's state: control: read the asset: http-4xx (status 403)"},
 	} {
 		w := cbNewWorld(t)
 		if c.refuse != "" {
-			w.refuse[c.refuse] = http.StatusNotFound
+			w.refuse[c.refuse] = cmp.Or(c.status, http.StatusNotFound)
 		} else {
 			w.answer[c.answer] = c.body
 		}

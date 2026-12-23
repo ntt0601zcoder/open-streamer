@@ -84,6 +84,7 @@ const (
 	schedGridOffset = 30 * time.Second // which is 10 s after a quiet beat
 	schedPoll       = time.Second      // a status is read, and a hold asked about, this often
 	schedLate       = 10 * time.Second // a wake this long after its slot is no start on it: the host slept
+	schedNap        = time.Minute      // no wait sleeps longer at once: the host's sleep stops a timer
 	schedNearWrap   = 180.0            // seconds around a wrap in which no row touches its stream
 
 	schedConfigured = "configured" // the lock of the config's text
@@ -163,8 +164,9 @@ func NewScheduler(o Options) *Scheduler {
 	return s
 }
 
-// Run reads the toggles' state from the server, then runs every row at its
-// cadence until ctx ends, and returns ctx's error. It returns at once, with
+// Run reads the toggles' state from the server and releases a pin that a
+// run before this one left on s-fo, then runs every row at its cadence
+// until ctx ends, and returns ctx's error. It returns at once, with
 // the error, when the state cannot be read. A call of the sources that is
 // under way when ctx ends is not waited for: the sources take no context,
 // and end such a call themselves.
@@ -174,6 +176,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	if err := s.LoadState(ctx); err != nil {
 		return fmt.Errorf("control: run the schedule: %w", err)
 	}
+	s.letGoLeft(ctx)
 	begin := s.clock.Now()
 	first := map[string]time.Duration{}
 	if s.o.Rehearse {
@@ -197,9 +200,10 @@ func (s *Scheduler) Run(ctx context.Context) error {
 					return
 				}
 				last = slot
-				// A host that slept wakes every row at once, anywhere in a
-				// minute: such a row starts on the grid, as after a hold.
-				if now := s.clock.Now(); now.Sub(slot) >= s.scaled(schedLate) && s.sleepUntil(ctx, s.onGrid(now)) != nil {
+				// The host slept through the slot, and woke anywhere in a
+				// minute: the row starts on the grid, as after a hold, and its
+				// next slot is its own again.
+				if s.clock.Now().Sub(slot) >= s.scaled(schedLate) && s.toGrid(ctx) != nil {
 					return
 				}
 				s.operate(ctx, r)
@@ -226,6 +230,21 @@ func (s *Scheduler) slot(r schedRow, last time.Time) time.Time {
 // onGrid is the first second :30 at or after now.
 func (s *Scheduler) onGrid(now time.Time) time.Time {
 	return schedNext(now.Add(-1), s.scaled(schedGrid), s.scaled(schedGridOffset))
+}
+
+// toGrid waits for the next second :30, and for another one when the host
+// slept through it. No speed divides how late is late here: a loaded host
+// would never be in time.
+func (s *Scheduler) toGrid(ctx context.Context) error {
+	for {
+		at := s.onGrid(s.clock.Now())
+		if err := s.sleepUntil(ctx, at); err != nil {
+			return err
+		}
+		if s.clock.Now().Sub(at) < schedLate {
+			return nil
+		}
+	}
 }
 
 // InFlight is how many operations run now, their planned windows included.
@@ -264,14 +283,26 @@ func (s *Scheduler) operate(ctx context.Context, r schedRow) {
 	s.event(op, begin)
 
 	names := s.streamsOf(r)
-	for _, name := range names {
-		s.crew.lock(s.locks[name])
-	}
-	defer func() {
+	free := func() {
 		for _, name := range slices.Backward(names) {
 			s.crew.unlock(s.locks[name])
 		}
-	}()
+	}
+	for {
+		for _, name := range names {
+			s.crew.lock(s.locks[name])
+		}
+		if ctx.Err() != nil || s.held(r) == "" {
+			break
+		}
+		// A recovery window opened, or a wrap came near, while it waited for
+		// its streams: it waits that out too, and leaves them to others.
+		free()
+		if !s.hold(ctx, r, s.clock.Now()) {
+			return
+		}
+	}
+	defer free()
 	if ctx.Err() != nil {
 		return // the run ended while it waited for its streams: it perturbs nothing
 	}
@@ -312,7 +343,7 @@ func (s *Scheduler) hold(ctx context.Context, r schedRow, due time.Time) bool {
 			}
 		}
 		// On the grid, and asked once more there.
-		if s.sleepUntil(ctx, s.onGrid(s.clock.Now())) != nil {
+		if s.toGrid(ctx) != nil {
 			return false
 		}
 	}
@@ -360,16 +391,20 @@ func schedNext(now time.Time, every, offset time.Duration) time.Time {
 }
 
 // sleepUntil waits until the clock shows at, and returns ctx's error when
-// ctx ends first or has ended. A sleep is measured on the monotonic clock
-// and at is wall time, so one that ends before at is slept out: nothing
-// starts ahead of its slot, to find the same slot still to come.
+// ctx ends first or has ended. A sleep is measured on the monotonic clock,
+// which stands still while the host is suspended, and at is wall time. So
+// it sleeps a minute at most and reads the clock again: after a suspend it
+// wakes that much late, not later by the suspend. And one that ends before
+// at is slept out: nothing starts ahead of its slot, to find the same slot
+// still to come.
 func (s *Scheduler) sleepUntil(ctx context.Context, at time.Time) error {
+	at = at.Round(0) // wall time alone: two monotonic readings would hide a suspend
 	for {
 		d := at.Sub(s.clock.Now())
 		if d <= 0 {
 			return ctx.Err()
 		}
-		if err := s.clock.Sleep(ctx, d); err != nil {
+		if err := s.clock.Sleep(ctx, min(d, schedNap)); err != nil {
 			return err
 		}
 	}

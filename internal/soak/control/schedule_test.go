@@ -13,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 
@@ -196,9 +198,11 @@ type cbWorld struct {
 	pinAt                  time.Time
 	unpinAfter             time.Duration // a pin that the server drops; 0: it holds
 	stickyPin              bool          // a pin that activating the first input does not clear
-	rebuildOnPin           bool          // a pin that builds the stream again
-	generation             int
-	sourceErr              error // of every call of the fake sources, which then do nothing
+	rebuildOnPin           bool          // a pin that makes a new generation of the stream
+	countOnPin             bool          // a pin that the server counts as a rebuild
+	generation, rebuilds   int
+	foReads                []time.Time // when the status of s-fo was read
+	sourceErr              error       // of every call of the fake sources, which then do nothing
 
 	// s-churn: when the file was put above its input, and how the fake
 	// reads it.
@@ -418,9 +422,10 @@ func (w *cbWorld) streamStatus(rw http.ResponseWriter, r *http.Request) {
 		cbJSON(rw, 404, nil)
 		return
 	}
-	doc := map[string]any{"name": name, "state": "running", "generation": w.generation, "rebuilds": 0, "active_input": 0, "pinned_input": -1}
+	doc := map[string]any{"name": name, "state": "running", "generation": w.generation, "rebuilds": w.rebuilds, "active_input": 0, "pinned_input": -1}
 	switch name {
 	case "s-fo":
+		w.foReads = append(w.foReads, now)
 		doc["active_input"], doc["pinned_input"] = w.active(now)
 	case "s-churn":
 		if !w.fileAt.IsZero() {
@@ -453,6 +458,9 @@ func (w *cbWorld) activate(rw http.ResponseWriter, r *http.Request) {
 		w.pin, w.pinAt = index, now
 		if w.rebuildOnPin {
 			w.generation++
+		}
+		if w.countOnPin {
+			w.rebuilds++
 		}
 	}
 	cbJSON(rw, 202, map[string]string{"state": "standby"})
@@ -1493,19 +1501,78 @@ func TestScheduleSerializesAStream(t *testing.T) {
 	require.Len(t, burst, 1)
 	require.False(t, burst[0].At.Before(begin.Add(270*time.Second)))
 	require.Zero(t, w.overlaps())
-	require.Equal(t, cbStreamNames, func() []string {
-		got := w.events("planned", "storm")[0].Streams
-		want := slices.Clone(cbStreamNames)
-		slices.Sort(want)
-		require.Equal(t, want, got)
-		return cbStreamNames
-	}())
+	every := slices.Clone(cbStreamNames)
+	slices.Sort(every)
+	require.Equal(t, every, w.events("planned", "storm")[0].Streams)
 }
 
+// TestScheduleHoldsAfterItsLocks: an operation that waited for its streams
+// asks again whether anything holds it, and waits that out without them.
+func TestScheduleHoldsAfterItsLocks(t *testing.T) {
+	w := cbNewWorld(t)
+	o := w.options(1)
+	begin := w.clock.Now()
+	at := func(d time.Duration) time.Time { return begin.Add(d) }
+	o.Recovering = func() bool { // opens in the failover's window, and outlives it
+		now := w.clock.Now()
+		return !now.Before(at(time.Minute)) && now.Before(at(6*time.Minute))
+	}
+	s := w.scheduler(o)
+	failover := w.begin(s, "failover") // keeps s-fo and s-vod for 270 s
+	w.settle(s)
+	w.clock.Advance(30 * time.Second)
+	storm := w.begin(s, "storm") // due before the recovery window opens
+	w.drive(s, failover, storm)
+	require.Equal(t, at(30*time.Second), w.events("op", "storm")[0].At)
+	require.Equal(t, at(6*time.Minute+30*time.Second), w.called("drop")[0].At, "the next second :30 after the recovery window")
+	require.Equal(t, []soak.Event{
+		{At: at(6*time.Minute + 30*time.Second), Row: "storm", Kind: "hold", Got: "recovery", Value: 120},
+	}, w.events("hold", ""))
+	require.Zero(t, s.InFlight())
+
+	// It keeps none of its streams meanwhile, and a run that ends then ends
+	// the wait.
+	w = cbNewWorld(t)
+	o = w.options(1)
+	begin = w.clock.Now()
+	near := func(stream string, now time.Time) float64 { // a wrap comes near abr-nv in the failover's window
+		if stream == "abr-nv" && now.After(begin.Add(time.Minute)) {
+			return 60
+		}
+		return -1
+	}
+	w.wrapIn = near
+	s = w.scheduler(o)
+	failover = w.begin(s, "failover")
+	w.settle(s)
+	ended, end := context.WithCancel(context.Background())
+	storm = w.beginIn(ended, s, "storm")
+	w.drive(s, failover)
+	w.operate(s, "edit-timeout") // s-udp, which the storm would have
+	require.Empty(t, w.called("drop"))
+	end()
+	w.drive(s, storm)
+	require.Empty(t, w.called("drop"))
+	require.Len(t, w.events("", "storm"), 1)
+}
+
+// TestConfigLock: whatever writes the config waits for one that stands
+// between its read and its write. In each case the request named is the
+// first of its row that needs the lock, so that no other one waits for it.
 func TestConfigLock(t *testing.T) {
-	for other, first := range map[string]string{"stream-churn": "DELETE /api/v1/streams/s-churn", "edit-outputs": "PUT /api/v1/policies/soak-rules"} {
+	for _, c := range []struct {
+		row, first string
+		without    string // a stream that the options do not have
+	}{
+		{row: "stream-churn", first: "DELETE /api/v1/streams/s-churn"},
+		{row: "edit-timeout", first: "PUT /api/v1/streams/s-udp"},
+		{row: "edit-outputs", first: "PUT /api/v1/policies/soak-rules", without: "s-srtl"},
+		{row: "reload", first: "POST /api/v1/reload"},
+	} {
 		w := cbNewWorld(t)
-		s := w.scheduler(w.options(1))
+		o := w.options(1)
+		o.Streams = slices.DeleteFunc(o.Streams, func(d spec.Stream) bool { return d.Name == c.without })
+		s := w.scheduler(o)
 		w.mu.Lock()
 		w.delay = 200 * time.Millisecond // of each write, on the fake clock
 		reached, release := make(chan struct{}), make(chan struct{})
@@ -1520,26 +1587,28 @@ func TestConfigLock(t *testing.T) {
 
 		put := w.begin(s, "config-put")
 		<-reached // config-put stands between its read and its write
-		due := w.begin(s, other)
-		require.Eventually(t, func() bool {
+		due := w.begin(s, c.row)
+		parked := assert.Eventually(t, func() bool {
 			s.crew.mu.Lock()
 			defer s.crew.mu.Unlock()
 			return s.crew.parked == 1
-		}, 30*time.Second, 100*time.Microsecond, "%s waits for the config", other)
+		}, 10*time.Second, 100*time.Microsecond, "%s waits for the config", c.row)
 		close(release)
+		require.True(t, parked)
 		w.drive(s, put, due)
 
 		writes := w.requests("")
 		writes = slices.DeleteFunc(writes, func(r string) bool { return strings.HasPrefix(r, "GET ") })
-		require.Less(t, slices.Index(writes, "PUT /api/v1/config"), slices.Index(writes, first), other)
-		require.GreaterOrEqual(t, slices.Index(writes, first), 0)
+		require.Equal(t, []string{"PUT /api/v1/config", c.first}, writes[:2], c.row)
 		for _, r := range w.api.Requests() {
-			require.NotEqual(t, http.StatusPreconditionFailed, r.Status, other)
+			require.NotEqual(t, http.StatusPreconditionFailed, r.Status, c.row)
 		}
-		edits := w.events("edit", "")
-		require.NotEmpty(t, edits)
+		edits := slices.DeleteFunc(w.events("edit", ""), func(e soak.Event) bool {
+			return c.without != "" && slices.Equal(e.Streams, []string{c.without}) // the document that is not there
+		})
+		require.GreaterOrEqual(t, len(edits), 2, c.row)
 		for _, e := range edits {
-			require.Equal(t, e.Expect, e.Got, "%s with %s", e.Row, other)
+			require.Equal(t, e.Expect, e.Got, "%s with %s", e.Row, c.row)
 		}
 	}
 
@@ -1653,6 +1722,83 @@ func (c *cbEarlyClock) Sleep(ctx context.Context, d time.Duration) error {
 		d -= c.early
 	}
 	return c.fakeClock.Sleep(ctx, d)
+}
+
+// cbSuspendClock is the clock of a host that can be suspended: its wall time
+// goes on meanwhile, and its timers stand still.
+type cbSuspendClock struct {
+	*fakeClock
+	slept atomic.Int64
+}
+
+func (c *cbSuspendClock) Now() time.Time {
+	return c.fakeClock.Now().Add(time.Duration(c.slept.Load()))
+}
+
+// TestScheduleSurvivesASuspend: after a suspend, each row that had a slot
+// in it runs once, on the first seconds :30, and from then on every row
+// runs at its own slots.
+func TestScheduleSurvivesASuspend(t *testing.T) {
+	w := cbNewWorld(t)
+	clock := &cbSuspendClock{fakeClock: w.clock}
+	o := w.options(1)
+	o.Clock = clock
+	s := w.start(o)
+	w.advance(s, 5*time.Minute+20*time.Second, nil)
+	require.Zero(t, s.InFlight())
+	suspended := clock.Now()
+	clock.slept.Store(int64(7*time.Hour + 21*time.Minute))
+	woke := clock.Now() // 07:26:20
+	w.advance(s, 3*time.Hour, nil)
+
+	for _, r := range s.rows {
+		var after []time.Time
+		for _, at := range cbStarts(w.events("op", r.ID)) {
+			if at.After(suspended) {
+				after = append(after, at)
+			}
+		}
+		if schedNext(suspended, r.every, r.offset).Before(woke) {
+			require.NotEmpty(t, after, r.ID)
+			require.Equal(t, 30, after[0].Second(), r.ID)
+			require.Less(t, after[0].Sub(woke), 2*time.Minute, "%s made up for its slots late", r.ID)
+			if after[0] != schedNext(after[0].Add(-1), r.every, r.offset) {
+				after = after[1:]
+			}
+		}
+		for _, at := range after {
+			require.Equal(t, schedNext(at.Add(-1), r.every, r.offset), at, "%s started off its slots", r.ID)
+		}
+		// Of its slots since, it missed none but one that its late operation ran
+		// into.
+		slots := 0
+		for at := schedNext(woke.Add(10*time.Minute), r.every, r.offset); at.Before(clock.Now()); at = at.Add(r.every) {
+			require.Contains(t, after, at, "%s", r.ID)
+			slots++
+		}
+		if r.every <= 2*time.Hour {
+			require.Positive(t, slots, r.ID)
+		}
+	}
+	require.Zero(t, w.overlaps())
+
+	// A host that is suspended in the last wait before the grid goes on to
+	// the grid all the same.
+	w = cbNewWorld(t)
+	clock = &cbSuspendClock{fakeClock: w.clock}
+	s = NewScheduler(Options{Clock: clock})
+	done := make(chan error, 1)
+	go func() { done <- s.toGrid(context.Background()) }()
+	w.clock.BlockUntil(t, 1)
+	clock.slept.Store(int64(time.Hour + 17*time.Second))
+	for range 2 { // to 01:00:47, then to 01:01:30
+		w.clock.BlockUntil(t, 1)
+		next, ok := w.clock.Next()
+		require.True(t, ok)
+		w.clock.Advance(next.Sub(w.clock.Now()))
+	}
+	require.NoError(t, <-done)
+	require.Equal(t, cbT0.Add(time.Hour+90*time.Second), clock.Now())
 }
 
 // TestScheduleKeepsItsSlots: a wake that comes early, a wall clock that

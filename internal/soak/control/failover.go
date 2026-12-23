@@ -1,6 +1,8 @@
 package control
 
 import (
+	"context"
+	"slices"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
@@ -14,6 +16,7 @@ const (
 	schedManual   = 45 * time.Second // the part of the window that the manual switch has
 	schedPinFor   = 20 * time.Second // a pin is read this long after its request
 	schedSwitchIn = 10 * time.Second // a manual switch is made, and unmade, within this
+	schedLetGoIn  = 5 * time.Second  // the release of a pin that outlives the run takes this long at most
 )
 
 // failover pauses the primary of s-fo and records each change of the
@@ -21,9 +24,9 @@ const (
 // it pins the backup by hand, and clears the pin.
 func (s *Scheduler) failover(op *schedOp) {
 	pause, back := s.scaled(schedPause), schedBound("failback")
+	before := s.unpinned(op)
 	begin := s.clock.Now()
 	s.planned(op, op.row.Streams, pause+back+schedManual)
-	before := s.active(op)
 	source := s.perturb(op, func() error { return s.o.Sources.Pause(schedPrimary, pause) })
 	st, ok := s.follow(op, before, begin.Add(pause), op.window)
 	source.wait(op.ctx)
@@ -33,9 +36,16 @@ func (s *Scheduler) failover(op *schedOp) {
 	}
 }
 
-// active is the active input of s-fo now; 0 when the status cannot be read.
-func (s *Scheduler) active(op *schedOp) int {
+// unpinned is the active input of s-fo, before its primary is stopped; 0
+// when the status cannot be read. A pin that an earlier operation could not
+// release would keep the stream from every switch: it is released first, in
+// a planned window of its own, as that of the row opens with the stop.
+func (s *Scheduler) unpinned(op *schedOp) int {
 	st, err := s.o.Viewer.StreamStatus(op.ctx, schedFailover)
+	if err == nil && st.Pinned >= 0 {
+		s.planned(op, []string{schedFailover}, schedBound("recovery"))
+		st = s.release(op, st)
+	}
 	if err != nil || st.Active < 0 {
 		return 0
 	}
@@ -71,7 +81,8 @@ func (s *Scheduler) follow(op *schedOp, active int, since, until time.Time) (soa
 // the first input is back, then activates the first input, which clears
 // the pin. Neither may rebuild the stream: was is its status before. No
 // change of the active input is recorded here, so that the judge reads
-// none of them as a switch or a fail-back.
+// none of them as a switch or a fail-back. Whatever comes of the pin, and
+// though the run ends meanwhile, its release is asked for.
 func (s *Scheduler) manual(op *schedOp, was soak.StreamState) {
 	streams := []string{schedFailover}
 	asked := s.clock.Now()
@@ -81,9 +92,7 @@ func (s *Scheduler) manual(op *schedOp, was soak.StreamState) {
 	} else {
 		// The reading that counts is the one after the pin's time.
 		_, _ = s.await(op, func(st soak.StreamState) bool { return st.Active == 1 })
-		if s.sleepUntil(op.ctx, asked.Add(schedPinFor)) != nil {
-			return
-		}
+		_ = s.sleepUntil(op.ctx, asked.Add(schedPinFor)) // of a run that ended nothing below is recorded
 		st, err := s.o.Viewer.StreamStatus(op.ctx, schedFailover)
 		got := "other"
 		switch {
@@ -98,11 +107,17 @@ func (s *Scheduler) manual(op *schedOp, was soak.StreamState) {
 		}
 		s.edit(op, streams, "pinned", got)
 	}
+	s.release(op, was)
+}
 
-	// Whatever came of the pin, none is left behind.
+// release activates the first input of s-fo, which clears its pin, records
+// what came of it, and returns the last status read; was is the one before.
+func (s *Scheduler) release(op *schedOp, was soak.StreamState) soak.StreamState {
+	streams := []string{schedFailover}
 	if _, err := s.o.Editor.Activate(op.ctx, schedFailover, 0); err != nil {
 		s.edit(op, streams, "cleared", schedKind(err))
-		return
+		s.letGo(op.ctx) // the run ended, or the server refused it
+		return was
 	}
 	st, err := s.await(op, func(st soak.StreamState) bool { return st.Active == 0 && st.Pinned < 0 })
 	got := "other"
@@ -117,6 +132,27 @@ func (s *Scheduler) manual(op *schedOp, was soak.StreamState) {
 		got = "pinned"
 	}
 	s.edit(op, streams, "cleared", got)
+	return st
+}
+
+// letGo asks for the release of a pin once, also when ctx has ended: the
+// server keeps a pin as long as the generation, and no later run would
+// expect it.
+func (s *Scheduler) letGo(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), schedLetGoIn)
+	defer cancel()
+	_, _ = s.o.Editor.Activate(ctx, schedFailover, 0) // one that fails is the next failover's to release
+}
+
+// letGoLeft releases a pin that a run before this one left behind, as a
+// tool that was killed does.
+func (s *Scheduler) letGoLeft(ctx context.Context) {
+	if !slices.Contains(s.o.Plan.Streams, schedFailover) {
+		return
+	}
+	if st, err := s.o.Viewer.StreamStatus(ctx, schedFailover); err == nil && st.Pinned >= 0 {
+		s.letGo(ctx)
+	}
 }
 
 // await reads the status of s-fo once a second until it is as asked, for

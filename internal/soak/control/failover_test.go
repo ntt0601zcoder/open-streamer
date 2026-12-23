@@ -1,9 +1,11 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +28,13 @@ func (w *cbWorld) activations(begin time.Time) map[time.Duration]string {
 	return out
 }
 
+// pinned is the input that the fake server has pinned; -1: none.
+func (w *cbWorld) pinned() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pin
+}
+
 func TestFailoverPolledEverySecond(t *testing.T) {
 	w := cbNewWorld(t)
 	w.switchAfter = 7400 * time.Millisecond
@@ -43,13 +52,13 @@ func TestFailoverPolledEverySecond(t *testing.T) {
 	require.Equal(t, []soak.Event{{At: begin, Row: "failover", Kind: "planned", Streams: []string{"s-fo", "s-vod"}, Window: 270 * time.Second}}, planned)
 
 	// The status was read once a second from the pause to the fail-back.
-	var reads []time.Duration
-	for _, r := range w.api.Requests() {
-		if r.Path == "/api/v1/streams/s-fo/status" {
-			reads = append(reads, r.End.Sub(r.Start))
-		}
+	w.mu.Lock()
+	reads := slices.Clone(w.foReads)
+	w.mu.Unlock()
+	require.Greater(t, len(reads), 190)
+	for i, at := range reads[:191] {
+		require.Equal(t, begin.Add(time.Duration(i)*time.Second), at)
 	}
-	require.GreaterOrEqual(t, len(reads), 1+190)
 	for _, r := range w.api.Requests() {
 		if r.Path == "/api/v1/streams/s-fo/status" {
 			require.Equal(t, "soak-viewer", r.User)
@@ -130,6 +139,12 @@ func TestManualSwitch(t *testing.T) {
 			[]string{"1", "0"},
 			2,
 		},
+		"a pin that the server counts as a rebuild": {
+			func(w *cbWorld) { w.countOnPin = true },
+			[]string{"pinned>rebuild", "cleared>rebuild"},
+			[]string{"1", "0"},
+			2,
+		},
 		"a pin that stays": {
 			func(w *cbWorld) { w.stickyPin = true },
 			[]string{"pinned>pinned", "cleared>pinned"},
@@ -166,20 +181,22 @@ func TestManualSwitch(t *testing.T) {
 		require.Equal(t, begin.Add(270*time.Second), w.clock.Now(), name)
 	}
 
-	// A release that is refused.
+	// A release that is refused is asked once more, so that no pin stays.
 	w = cbNewWorld(t)
 	s = w.scheduler(w.options(1))
 	w.mu.Lock()
+	requests := 0
 	w.before["POST /api/v1/streams/{name}/inputs/{index}/activate"] = func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if w.pin == 1 { // the second request
+		if requests++; requests == 2 {
 			w.refuse["POST /api/v1/streams/{name}/inputs/{index}/activate"] = http.StatusServiceUnavailable
 		}
 	}
 	w.mu.Unlock()
 	w.operate(s, "failover")
 	require.Equal(t, []string{"pinned>pinned", "cleared>http-5xx"}, cbPairs(w.events("edit", "failover")))
+	require.Equal(t, -1, w.pinned())
 
 	// At speed 60 the pause of 3 s is shorter than the input's timeout, so
 	// the stream never leaves its first input. The manual part's time is not
@@ -196,4 +213,85 @@ func TestManualSwitch(t *testing.T) {
 	require.Equal(t, begin.Add(93*time.Second), w.clock.Now())
 	require.Equal(t, []string{"pinned>pinned", "cleared>cleared"}, cbPairs(w.events("edit", "failover")))
 	require.True(t, slices.Equal([]string{"s-fo", "s-vod"}, w.events("planned", "")[0].Streams))
+}
+
+// TestNoPinLeftBehind: the pin of the manual switch ends with the operation
+// however the run ends, and one that a crash left behind is released.
+func TestNoPinLeftBehind(t *testing.T) {
+	const route = "POST /api/v1/streams/{name}/inputs/{index}/activate"
+	// The run ends while the pin stands, and while each request is under way.
+	for name, prepare := range map[string]func(w *cbWorld, end func()) (at time.Duration){
+		"the pin stands": func(*cbWorld, func()) time.Duration { return 200 * time.Second },
+		"it is asked for": func(w *cbWorld, end func()) time.Duration {
+			w.before[route] = sync.OnceFunc(end)
+			return 0
+		},
+		"it is released": func(w *cbWorld, end func()) time.Duration {
+			n := 0
+			w.before[route] = func() {
+				if n++; n == 2 {
+					w.mu.Lock()
+					w.refuse[route] = http.StatusServiceUnavailable // it never got there
+					w.mu.Unlock()
+					end()
+				}
+			}
+			return 0
+		},
+	} {
+		w := cbNewWorld(t)
+		s := w.scheduler(w.options(1))
+		ctx, end := context.WithCancel(context.Background())
+		w.mu.Lock()
+		at := prepare(w, end)
+		w.mu.Unlock()
+		op := w.beginIn(ctx, s, "failover")
+		if at > 0 {
+			w.advance(s, at, nil)
+			require.Equal(t, 1, w.pinned(), name)
+			end()
+		}
+		w.drive(s, op)
+		require.Error(t, ctx.Err(), name)
+		require.Equal(t, -1, w.pinned(), name)
+		posts := w.requests(http.MethodPost)
+		require.Equal(t, "POST /api/v1/streams/s-fo/inputs/1/activate", posts[0], name)
+		require.Equal(t, "POST /api/v1/streams/s-fo/inputs/0/activate", posts[len(posts)-1], name)
+		require.NotContains(t, cbPairs(w.events("edit", "")), "cleared>canceled", name)
+		require.Len(t, w.events("op", "failover"), 1, "%s: nothing is recorded after the end", name)
+	}
+
+	// A crash left a pin: the next run releases it as it starts.
+	w := cbNewWorld(t)
+	w.pin = 1
+	s := w.start(w.options(1))
+	require.Equal(t, -1, w.pinned())
+	require.Equal(t, []string{"POST /api/v1/streams/s-fo/inputs/0/activate"}, w.requests(http.MethodPost))
+	require.Empty(t, w.events("", ""))
+	w.advance(s, 20*time.Minute, nil)
+	require.Len(t, w.events("active-input", "failover"), 2)
+	require.Len(t, w.events("planned", "failover"), 1)
+
+	// A pin that is there when a failover or a flap is due: it is released in
+	// a window of its own, before the primary stops, and is no fail-back.
+	for row, edits := range map[string][]string{
+		"failover": {"cleared>cleared", "pinned>pinned", "cleared>cleared"},
+		"flap":     {"cleared>cleared"},
+	} {
+		w = cbNewWorld(t)
+		s = w.scheduler(w.options(1))
+		w.pin = 1
+		begin := w.clock.Now()
+		w.operate(s, row)
+		require.Equal(t, edits, cbPairs(w.events("edit", row)), row)
+		planned := w.events("planned", row)
+		require.Len(t, planned, 2, row)
+		require.Equal(t, soak.Event{At: begin, Row: row, Kind: "planned", Streams: []string{"s-fo"}, Window: 30 * time.Second}, planned[0])
+		require.Equal(t, begin.Add(time.Second), planned[1].At, row)
+		require.Equal(t, planned[1].At, slices.Concat(w.called("pause"), w.called("toggle"))[0].At, row)
+		inputs := w.events("active-input", row)
+		require.Len(t, inputs, 2, row)
+		require.InDelta(t, 1, inputs[0].Value, 0, row)
+		require.Equal(t, -1, w.pinned(), row)
+	}
 }
