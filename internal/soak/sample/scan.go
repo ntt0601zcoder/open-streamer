@@ -48,18 +48,23 @@ func (s *Sampler) newScan(where string) soak.Scan {
 
 // scanJournal searches what the processes of a unit wrote. An entry's other
 // fields, and what the service manager says of the unit, quote its command
-// line and its paths by design.
+// line and its paths by design. It reads batch after batch to the journal's
+// end. One that fails ends it, and the next Scan goes on from there.
 func (s *Sampler) scanJournal(ctx context.Context, where string, user bool, unit, cursor string) soak.Scan {
 	sc := s.newScan(where)
-	entries, err := s.journal(ctx, user, unit, cursor)
-	sc.Blind = err != nil
-	for _, e := range entries {
-		if e.transport != fromUnit {
-			continue
-		}
-		sc.Bytes += int64(len(e.message))
-		for _, kind := range s.o.Guard.Find(e.message) {
-			sc.Kinds[kind]++
+	for more := true; more; {
+		var entries []journalEntry
+		var err error
+		entries, more, err = s.journal(ctx, user, unit, cursor)
+		sc.Blind = sc.Blind || err != nil
+		for _, e := range entries {
+			if e.transport != fromUnit {
+				continue
+			}
+			sc.Bytes += int64(len(e.message))
+			for _, kind := range s.o.Guard.Find(e.message) {
+				sc.Kinds[kind]++
+			}
 		}
 	}
 	return sc

@@ -93,4 +93,12 @@ func TestTakeProcErr(t *testing.T) {
 		require.Equal(t, c.pid, pid, name)
 		require.Equal(t, c.n, n, name)
 	}
+
+	// The file system whose free space counts.
+	o := fixtureOptions(api.URL, 5*time.Second)
+	o.DiskPath = filepath.Join("no", "such")
+	got := sample.New(o).Take(context.Background(), time.Now())
+	require.Equal(t, "unreadable", got.ProcErr)
+	require.Zero(t, got.DiskFree)
+	require.Equal(t, 1000, got.Server.PID)
 }

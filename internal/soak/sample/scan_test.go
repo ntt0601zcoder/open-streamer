@@ -97,6 +97,50 @@ func TestScanBlindJournal(t *testing.T) {
 	require.Equal(t, map[string]int{"secret": 1}, got["journal"].Kinds)
 }
 
+// TestScanJournalBacklog searches a journal that no single read can, to its
+// end: after a gap the scan is late, and never blind for good.
+func TestScanJournalBacklog(t *testing.T) {
+	api := soaktest.NewAPI(t, cleanAPI())
+	fill := func(n int) []string {
+		return append(slices.Repeat([]string{entry(t, "clean", nil)}, n-1), entry(t, canary, nil))
+	}
+	run := func(ex *backlog) []soak.Scan {
+		o := fixtureOptions(api.URL, 5*time.Second)
+		o.Exec, o.ToolUnit = ex.run, "osv2-soak"
+		out := sample.New(o).Scan(context.Background())
+		require.Equal(t, "journal", out[0].Where)
+		require.Equal(t, "tool-journal", out[1].Where)
+		return out
+	}
+	ex := &backlog{left: map[string][]string{"scan.cursor": fill(2*batch + 5), "tool-scan.cursor": fill(batch)}}
+	got := run(ex)
+	for i, n := range []int{2*batch + 5, batch} {
+		require.False(t, got[i].Blind, i)
+		require.Equal(t, map[string]int{"secret": 1}, got[i].Kinds, i)
+		require.Equal(t, int64(5*(n-1)+len(canary)), got[i].Bytes, i)
+	}
+	require.Len(t, ex.deadlines, 3+2) // a whole batch may be the last one
+	for i := range ex.deadlines[1:] {
+		require.True(t, ex.deadlines[i+1].After(ex.deadlines[i]), "each read has a Timeout of its own")
+	}
+
+	// A read that fails half way: what came before it was searched, and the
+	// rest is the next scan's.
+	ex = &backlog{left: map[string][]string{"scan.cursor": append(fill(batch), fill(batch)...)}, fail: 2}
+	got = run(ex)
+	require.True(t, got[0].Blind)
+	require.Equal(t, map[string]int{"secret": 1}, got[0].Kinds)
+	got = run(ex)
+	require.False(t, got[0].Blind)
+	require.Equal(t, map[string]int{"secret": 1}, got[0].Kinds)
+
+	// An entry that cannot be read does not end the search.
+	ex = &backlog{left: map[string][]string{"scan.cursor": append([]string{"{\n"}, fill(batch)...)}}
+	got = run(ex)
+	require.True(t, got[0].Blind)
+	require.Equal(t, map[string]int{"secret": 1}, got[0].Kinds)
+}
+
 func TestScanCleanServerFindsNothing(t *testing.T) {
 	var journal strings.Builder
 	for _, u := range []string{

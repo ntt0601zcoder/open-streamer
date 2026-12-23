@@ -22,6 +22,12 @@ const (
 // a process that ended at once.
 const fromUnit = "stdout"
 
+// journalBatch is the most entries that one read of a journal asks for.
+// journalctl writes its cursor when it ends, so a read killed at its Timeout
+// would find the same entries, and more, at every later try. This many take a
+// small part of the Timeout.
+const journalBatch = 10000
+
 // suppressed is what journald says of a unit that wrote more than it lets
 // through.
 var suppressed = regexp.MustCompile(`^Suppressed ([0-9]+) messages from `)
@@ -33,23 +39,26 @@ type journalEntry struct {
 	message   []byte
 }
 
-// journal reads the entries of a unit since the last read with the same
-// cursor file, which journalctl keeps. When one of the unit cannot be read it returns
-// the others with an error, since the cursor is past them all.
-func (s *Sampler) journal(ctx context.Context, user bool, unit, cursor string) ([]journalEntry, error) {
+// journal reads the next entries of a unit, the oldest first, since the last
+// read with the same cursor file, which journalctl keeps; more is true when
+// there may be others after them. When one that the unit wrote cannot be read
+// it returns the others with an error, since the cursor is past them all.
+func (s *Sampler) journal(ctx context.Context, user bool, unit, cursor string) (entries []journalEntry, more bool, err error) {
 	var args []string
 	if user {
 		args = append(args, "--user")
 	}
 	// Without --all a long message is null, and without --quiet a hint may
-	// stand in place of the entries.
-	args = append(args, "-u", unit, "-o", "json", "--cursor-file", filepath.Join(s.o.StateDir, cursor), "--all", "--quiet", "--no-pager")
+	// stand in place of the entries. The plus sign asks for the oldest.
+	args = append(args, "-u", unit, "-o", "json", "--output-fields=MESSAGE,_TRANSPORT", "-n", "+"+strconv.Itoa(journalBatch),
+		"--cursor-file", filepath.Join(s.o.StateDir, cursor), "--all", "--quiet", "--no-pager")
 	out, err := s.run(ctx, "journalctl", args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var entries []journalEntry
+	lines := 0
 	for line := range bytes.Lines(out) {
+		lines++
 		var e struct {
 			Transport string          `json:"_TRANSPORT"`
 			Message   json.RawMessage `json:"MESSAGE"`
@@ -66,9 +75,9 @@ func (s *Sampler) journal(ctx context.Context, user bool, unit, cursor string) (
 		err = failParse
 	}
 	if err != nil {
-		return entries, fmt.Errorf("sample: read the journal: %w", err)
+		err = fmt.Errorf("sample: read the journal: %w", err)
 	}
-	return entries, nil
+	return entries, lines >= journalBatch, err
 }
 
 // journalText is the bytes of a field: a string, an array of byte values
@@ -102,9 +111,10 @@ func journalText(raw json.RawMessage) ([]byte, bool) {
 }
 
 // journalSize is how much the server wrote to its journal since the last
-// heartbeat, and how many messages journald suppressed.
+// heartbeat, and how many messages journald suppressed. Of a backlog it
+// counts one batch, and the next heartbeats count the rest.
 func (s *Sampler) journalSize(ctx context.Context) (size, dropped int64, category string) {
-	entries, err := s.journal(ctx, s.o.UserUnit, s.o.Unit, sizeCursor)
+	entries, _, err := s.journal(ctx, s.o.UserUnit, s.o.Unit, sizeCursor)
 	for _, e := range entries {
 		if e.transport == fromUnit {
 			size += int64(len(e.message))

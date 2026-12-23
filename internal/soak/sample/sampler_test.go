@@ -53,6 +53,16 @@ func TestTakeProgramHangs(t *testing.T) {
 	require.Zero(t, got.Server)
 	require.Equal(t, -1, got.NVENC)
 	require.Equal(t, -1, got.Host.NTP)
+
+	// And so is the way to the PID of a server that has no unit.
+	o.Unit, o.PID = "", func(ctx context.Context) (int, error) {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	begin = time.Now()
+	got = sample.New(o).Take(context.Background(), begin)
+	require.Less(t, time.Since(begin), 3*time.Second)
+	require.Equal(t, "timeout", got.ProcErr)
 }
 
 func TestTakeReadsEverything(t *testing.T) {
@@ -96,6 +106,8 @@ func TestTakeReadsEverything(t *testing.T) {
 	require.Equal(t, 2, got.NVENC)
 	require.NotZero(t, got.DiskFree)
 	require.NotZero(t, got.Tool.Goroutines)
+	require.NotZero(t, got.Tool.RSS)
+	require.NotEqual(t, sample.ReadTool(o.Proc).RSS, got.Tool.RSS) // of this process, whatever Proc is
 
 	streams := map[string]soak.StreamState{}
 	for _, st := range got.Streams {
@@ -331,7 +343,24 @@ func TestNewDefaults(t *testing.T) {
 	require.Equal(t, "other", got.ProcErr) // nothing says which process the server is
 	require.Zero(t, got.DiskFree)
 
-	// A client with no transport of its own, and no time given.
+	// No time given: 3.5 s for a read, so two stages are over within 8 s.
+	var mu sync.Mutex
+	var given []time.Duration
+	s = sample.New(sample.Options{API: api.URL, User: soak.User(soaktest.Viewer), Unit: "openstreamer", Exec: func(ctx context.Context, _ string, _ ...string) ([]byte, error) {
+		deadline, _ := ctx.Deadline()
+		mu.Lock()
+		defer mu.Unlock()
+		given = append(given, time.Until(deadline))
+		return nil, context.Canceled
+	}})
+	s.Take(context.Background(), time.Now())
+	require.Len(t, given, 3) // the PID, the journal and the clock
+	for _, d := range given {
+		require.LessOrEqual(t, d, 3500*time.Millisecond)
+		require.Greater(t, d, 2500*time.Millisecond)
+	}
+
+	// A client with no transport of its own.
 	s = sample.New(sample.Options{API: api.URL, User: soak.User(soaktest.Viewer), HTTP: &http.Client{}})
 	require.True(t, s.Take(context.Background(), time.Now()).Healthz)
 	_, err := s.Snapshot(context.Background())

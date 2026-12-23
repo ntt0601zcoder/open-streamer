@@ -14,14 +14,15 @@ type Options struct {
 	API    string       // "http://127.0.0.1:28081"
 	User   soak.User    // the viewer: every read but one
 	Editor soak.User    // of GET /api/v1/config alone, which is an editor's
-	HTTP   *http.Client // of the heartbeats, with at least 3 idle connections kept per host; nil: a client of the sampler's own
+	HTTP   *http.Client // of the heartbeats, with at least 8 idle connections kept per host; nil: a client of the sampler's own
 
-	// Timeout bounds each read. A Take has two stages, so with 3.5 s it is
-	// over within 8 s, whatever hangs; that is what 0 gives.
+	// Timeout bounds each read, and a journal is read in parts that fit it.
+	// A Take has two stages, so with 3.5 s it is over within 8 s, whatever
+	// hangs; that is what 0 gives.
 	Timeout time.Duration
 
 	Proc     string // "" is /proc
-	Sys      string // "" is /sys
+	Sys      string // the power supplies are read below it; "" is /sys
 	DiskPath string // a path in the file system whose free space counts: the server's state directory; "" is none
 
 	// Unit is the server's systemd unit, of the user's manager with
