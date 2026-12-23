@@ -64,12 +64,12 @@ That is the case for an `http://` server whose host is neither a loopback addres
 You stay signed in after a reload, in a new tab and after a restart of the browser:
 
 - One browser has one sign-in for each server address. Signing in there as another user signs the other tabs out.
-- The server ends the sign-in after 12 hours without a request and 7 days after you signed in. An open page sends requests, so it counts as in use.
+- The server ends the sign-in after 12 hours without a request and 7 days after you signed in. A page that you can see and that shows live data sends requests, which counts as use. A page in a background tab soon stops doing so.
 - The server also ends it when it restarts, and when your password, your role or your list of streams changes.
   After you sign in again, the console returns to the page you were on.
 - **Sign out**, in the user menu, ends it on the server and in every tab of that server. Do so on a shared machine.
 
-With a server older than v2.0.2 the password stays in the tab's memory only: each tab signs in on its own, and a reload signs out.
+With a server older than v2.0.2 the password stays in the tab's memory only: each tab signs in on its own, and a reload or **Switch server** signs out.
 
 The top bar of every page shows the server, a switch between the light and the dark theme, and the user with the role.
 A click on the user opens the user menu. It shows the versions of the console and of the server, and the ports of the media listeners.
@@ -214,7 +214,7 @@ The browser then calls that server directly, so that server must list this page'
 For a console opened at `http://192.0.2.10:8081/console/`, the origin is `http://192.0.2.10:8081`.
 [Allow another origin](allow-another-origin.md) shows how to list it.
 
-The login page offers up to 5 addresses that you typed recently, and you can remove each one from the list.
+The login page offers up to 5 addresses that you typed recently. **Forget this address** removes the one you picked, and signs out of its server.
 To pick a server from a named list instead, run the standalone console, as [Run osconsole](run-osconsole.md) shows.
 
 ### Turn the embedded console off
@@ -299,7 +299,8 @@ Each tab then opens its own feed, and more than 4 tabs of one user pause the liv
 Serve the API over `server.api.tls_listen`, or open fewer tabs.
 
 **"You were signed out: the server no longer accepts your sign-in."**
-The sign-in reached its end, the server restarted, or the user's password, role or list of streams changed. Sign in again, with the new password if it was changed.
+The sign-in reached its end, the server restarted, the user's password, role or list of streams changed, the user was removed, or newer sign-ins took its place.
+Sign in again, with the new password if it was changed. A removed user cannot sign in.
 
 ## See also
 

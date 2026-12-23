@@ -55,7 +55,7 @@ It keeps the token of the [sign-in](security-model.md#sign-ins) that the server 
 The browser's `localStorage` holds two kinds of entry.
 `osc.session:` and a server's address, one for each server you are signed in to, holds the sign-in: its token, the user's name, when it ends and when you were last active.
 So a reload, a new tab and a restart of the browser stay signed in.
-The entry goes when you sign out, when the server refuses the token, when the sign-in ends, and with the sign-out after inactivity.
+The entry goes when you sign out, when you remove the server's address from the login page, when the server refuses the token, when the sign-in ends, and with the sign-out after inactivity.
 
 Any script that runs on the console's origin can read the token, and so can whoever can read the browser's profile.
 Three things limit that:
