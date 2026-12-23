@@ -408,6 +408,8 @@ These series always exist, except `openstreamer_api_requests_total`, which has a
 | `openstreamer_api_requests_total` | counter | `method`, `route`, `code` | Requests to the API, by method, route and status code. |
 | `openstreamer_api_auth_failures_total` | counter | None | Logins refused for bad credentials. |
 | `openstreamer_api_auth_blocked_total` | counter | None | Requests that the login limiter refused, with status 429. |
+| `openstreamer_api_sign_ins` | gauge | None | The sign-ins of the API that are live. A restart of the server sets it to 0. |
+| `openstreamer_api_sign_in_refused_total` | counter | None | Requests refused, with status 401, for a sign-in token that is not valid. They are not failed logins, and `openstreamer_api_auth_failures_total` does not count them. |
 
 - `method` is `GET`, `PUT`, `DELETE`, `POST`, `HEAD` or `OPTIONS`, and `other` for any other method.
 - `route` is the pattern of the route, such as `/api/v1/streams/{name}`, and never the path of the request. A request that no route answers has the route `unmatched`. With `server.api.cors.origins` set, a CORS preflight has the route `preflight`, whatever its path.

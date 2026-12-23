@@ -1,0 +1,10 @@
+Name:	openstreamer
+State:	S (sleeping)
+Pid:	1000
+PPid:	1
+FDSize:	64
+VmPeak:	  900000 kB
+VmRSS:	  204800 kB
+VmData:	  1000 kB
+VmSwap:	  1024 kB
+Threads:	21

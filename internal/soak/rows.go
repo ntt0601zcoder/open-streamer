@@ -36,7 +36,8 @@ type Row struct {
 	ID   string
 	Kind RowKind
 	// Every is the row's cadence; 0 for a row without one: an input, a
-	// feature that is judged all the time, conform-wrap, planned-restart.
+	// feature that is judged all the time, conform-wrap, srt-rekey,
+	// planned-restart.
 	Every time.Duration
 	What  string
 	// Streams are the streams the row needs, sorted; empty for a row that
@@ -58,16 +59,20 @@ var rowTable = []Row{
 	{ID: "in-srt-caller", Kind: RowInput, Streams: []string{"s-srtc"}, What: "an SRT caller input"},
 	{ID: "in-udp", Kind: RowInput, Streams: []string{"s-udp"}, What: "MPEG-TS over UDP"},
 	{ID: "in-rtp", Kind: RowInput, Streams: []string{"s-rtp"}, What: "MPEG-TS over RTP"},
-	{ID: "in-httpts", Kind: RowInput, Streams: []string{"s-httpts"}, What: "MPEG-TS over HTTP"},
+	{ID: "in-httpts", Kind: RowInput, Streams: []string{"s-httpts"}, What: "MPEG-TS over HTTPS, the certificate not checked"},
 	{ID: "in-vod", Kind: RowInput, Streams: []string{"s-vod"}, What: "a looping VOD file"},
 	{ID: "in-copy", Kind: RowInput, Streams: []string{"s-fo", "s-vod"}, What: "another stream, by copy"},
+	{ID: "in-copy-av1", Kind: RowInput, Streams: []string{"abr-nv", "s-av1"}, What: "an AV1 rendition of another stream, by copy"},
 
 	{ID: "abr-x264", Kind: RowFeature, Streams: []string{"abr-sw"}, What: "the software ladder, x264 and x265, and its child"},
 	{ID: "abr-nvenc", Kind: RowFeature, Streams: []string{"abr-nv"}, What: "the NVENC ladder, H.264 and H.265 with AV1 in software, its child and its sessions"},
 	{ID: "abr-churn", Kind: RowFeature, Streams: []string{"abr-churn"}, What: "the ladder that is rebuilt, and its children"},
+	{ID: "abr-loop", Kind: RowFeature, Streams: []string{"abr-loop"}, What: "the ladder on a looping file, which nothing rebuilds, and its child"},
 	{ID: "thumbnail", Kind: RowFeature, Every: time.Hour, Streams: []string{"abr-sw"}, What: "the age of the thumbnail of abr-sw"},
 	{ID: "watermark", Kind: RowFeature, Every: time.Hour, Streams: []string{"abr-sw"}, What: "no watermark error in the status of abr-sw and of abr-nv"},
 	{ID: "dvr", Kind: RowFeature, Every: time.Hour, Streams: []string{"s-fo"}, What: "the recording's size and gaps, and a playback of 10 minutes of it"},
+	{ID: "dvr-ladder", Kind: RowFeature, Every: time.Hour, Streams: []string{"abr-loop"}, What: "the recording of abr-loop: its first rendition alone, its span and gaps, and a playback of 2 minutes of it"},
+	{ID: "settings", Kind: RowFeature, Every: time.Hour, Streams: []string{"abr-loop", "s-rtsp"}, What: "settings read back where they show: the placed watermark and the live window of abr-loop, and the named and the disabled push of s-rtsp"},
 	{ID: "play-token", Kind: RowFeature, Streams: []string{"abr-sw"}, What: "play tokens, and a play without one refused"},
 	{ID: "policy", Kind: RowFeature, Every: time.Hour, Streams: []string{"s-rtmp", "s-srtc"}, What: "the plays that the playback policies refuse and admit, and their counts"},
 	{ID: "webhook-http", Kind: RowFeature, What: "every event of the feed reaches the receiver, signed and with its header"},
@@ -75,6 +80,7 @@ var rowTable = []Row{
 	{ID: "event-feed", Kind: RowFeature, What: "one subscription to the live events for the whole run"},
 	{ID: "sessions", Kind: RowFeature, Every: SampleEvery, What: "the sessions route against the players and the metrics, and the live statistics against the load"},
 	{ID: "auth", Kind: RowFeature, Every: time.Hour, What: "an API request without credentials refused"},
+	{ID: "sign-ins", Kind: RowFeature, Every: time.Hour, What: "the standing sign-ins: one in use admitted, one left idle and one past its life refused, a token that is none refused, and how many are live"},
 
 	{ID: "failover", Kind: RowSchedule, Every: 2 * time.Hour, Streams: []string{"s-fo", "s-vod"}, What: "the primary paused for 3 minutes: the switch and the fail-back, then a manual switch and its release"},
 	{ID: "flap", Kind: RowSchedule, Every: 24 * time.Hour, Streams: []string{"s-fo", "s-vod"}, What: "the primary stopped and started every 10 s for 2 minutes"},
@@ -82,6 +88,7 @@ var rowTable = []Row{
 	{ID: "edit-outputs", Kind: RowSchedule, Every: 30 * time.Minute, Streams: []string{"s-srtl"}, Toggle: true, What: "an output toggled, and the denied user agent of the policy soak-rules"},
 	{ID: "edit-live", Kind: RowSchedule, Every: time.Hour, Streams: []string{"abr-sw", "s-vod"}, Toggle: true, What: "the audio language of s-vod and the watermark text of abr-sw"},
 	{ID: "edit-timeout", Kind: RowSchedule, Every: 2 * time.Hour, Streams: []string{"s-udp"}, Toggle: true, What: "the input timeout of s-udp, which reopens nothing"},
+	{ID: "edit-meta", Kind: RowSchedule, Every: time.Hour, Streams: []string{"s-rtmp"}, Toggle: true, What: "the title, the description and the tags of s-rtmp, which touch nothing that runs"},
 	{ID: "edit-rebuild", Kind: RowSchedule, Every: 3 * time.Hour, Streams: []string{"abr-churn", "s-httpts"}, Toggle: true, What: "the layout of s-httpts, and every 6 hours the bitrate of abr-churn: rebuilds"},
 	{ID: "template-rebuild", Kind: RowSchedule, Every: time.Hour, Streams: []string{"s-tpl"}, Toggle: true, What: "a template edited through the whole config, which rebuilds its stream"},
 	{ID: "config-put", Kind: RowSchedule, Every: 10 * time.Minute, What: "the config written back as it is"},
@@ -90,6 +97,14 @@ var rowTable = []Row{
 	{ID: "stream-churn", Kind: RowSchedule, Every: time.Hour, Streams: []string{"s-churn"}, What: "a stream deleted and made again, then a looping file added above its input"},
 	{ID: "runtime-churn", Kind: RowSchedule, Every: 15 * time.Minute, What: "a publisher for 4 minutes: a runtime stream made, then reaped"},
 	{ID: "session-kick", Kind: RowSchedule, Every: 15 * time.Minute, Streams: []string{"abr-sw"}, What: "a session with a token of its own kicked, then refused while it is held"},
+	{ID: "restart-stream", Kind: RowSchedule, Every: time.Hour, Streams: []string{"s-churn"}, What: "s-churn restarted by an editor"},
+	{ID: "sign-in", Kind: RowSchedule, Every: 30 * time.Minute, What: "a sign-in, a request with its token, a sign-out, and the token refused after it"},
+	{ID: "sign-in-revoke", Kind: RowSchedule, Every: 24 * time.Hour, What: "a user's password hash replaced: its sign-ins end, and another user's go on"},
+	{ID: "player-limit", Kind: RowSchedule, Every: 24 * time.Hour, Streams: []string{"s-vod"}, What: "SRT players of s-vod up to the limit of one stream, and the next one refused"},
+	{ID: "listener-move", Kind: RowSchedule, Every: 24 * time.Hour, Streams: []string{"s-rtmp", "s-rtmps", "s-rtp"}, What: "the RTSPS listener moved to the spare port, closed, and opened again where it was"},
+	{ID: "log-level", Kind: RowSchedule, Every: 24 * time.Hour, What: "the log level set to warn for a minute, by an edit and a reload, and back"},
+	{ID: "cli-token", Kind: RowSchedule, Every: 24 * time.Hour, Streams: []string{"s-srtc"}, What: "a policy token signed by openstreamer sign-token, and a play with it"},
+	{ID: "srt-rekey", Kind: RowSchedule, Streams: []string{"s-srtc"}, What: "the session of out-srt-long across each change of its SRT key"},
 	{ID: "churn-players", Kind: RowSchedule, Every: time.Minute, What: "one output read for 10 to 15 s under the conform rules"},
 	{ID: "conform-long", Kind: RowSchedule, Every: 30 * time.Minute, What: "two windows of 120 s under the conform rules, each output in turn"},
 	{ID: "conform-wrap", Kind: RowSchedule, What: "a window of 120 s across each wrap of the output time"},

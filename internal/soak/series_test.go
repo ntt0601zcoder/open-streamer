@@ -23,7 +23,8 @@ func TestSeriesKey(t *testing.T) {
 			require.Contains(t, s.Labels, label, s.Family)
 		}
 	}
-	require.Len(t, families, 22)
+	require.Len(t, families, 23)
+	require.Contains(t, families, "openstreamer_api_sign_ins")
 	require.True(t, slices.IsSorted(families))
 	require.Len(t, slices.Compact(slices.Clone(families)), len(families))
 }

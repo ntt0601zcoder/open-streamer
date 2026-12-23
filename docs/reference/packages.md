@@ -86,7 +86,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/stream` | Runs the streams: one supervisor per stream, and a manager that judges an edit of the whole set and answers the outputs' lookups. |
 | `internal/server` | The `openstreamer` process: its listeners, the wiring of every service, and the one path that applies a change of the config. |
 | `internal/api` | The REST API, its roles, and its OpenAPI document. |
-| `internal/auth` | The API's users, their PBKDF2 password hashes, and the limiter of failed logins. |
+| `internal/auth` | The API's users, their PBKDF2 password hashes, the limiter of failed logins, and the sign-ins with their tokens. |
 | `internal/certs` | The server's one certificate pair, read again while the server runs. |
 | `internal/sessions` | The play and publish sessions, the gate that checks their tokens, and the player limits. |
 | `internal/token` | Signs and verifies play and publish tokens. |
@@ -103,7 +103,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/static` | Serves the files of an embedded file system over HTTP, for the console and this site alike. |
 | `internal/metrics` | Writes the Prometheus text format with no client library. |
 | `internal/logging` | Builds the server's `slog` logger, whose handler scrubs secrets from every record. |
-| `internal/redact` | Hides credentials and stream keys in URLs and RTMP paths before they reach an error, a log or a response. |
+| `internal/redact` | Hides credentials and stream keys in URLs and RTMP paths, and the sign-in tokens of the API, before they reach an error, a log or a response. |
 
 ## Documentation
 
@@ -125,6 +125,7 @@ The server imports none of them.
 | `internal/soak/player` | Plays the server's outputs: long-lived players that check output time, short windows under the conform rules, and bursts of sessions. |
 | `internal/soak/load` | Runs the sources, MediaMTX and the decode probes in containers of their own. |
 | `internal/soak/control` | Drives a run: the client of the API, the webhook receiver, the reader of the event feed, and the scheduler of the operations. |
+| `internal/soak/scriptstest` | Runs the tests of the soak's root scripts, `scripts/soak/*.test.sh`. It has no code of its own. |
 
 ## Libraries under pkg
 

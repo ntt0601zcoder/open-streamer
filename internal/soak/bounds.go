@@ -38,6 +38,34 @@ const (
 	SparseBeats     = 324              // of the 360 heartbeats due in a whole counted hour; fewer is heartbeat-sparse
 )
 
+// The constants of the cases added on 2026-12-23.
+const (
+	// PlayersPerStream is sessions.max_players_per_stream in the soak's
+	// config, which player-limit fills on the SRT output of s-vod: above
+	// the 30 short sessions of a storm beside a stream's own players and
+	// windows, and far enough below the 64 that one address may hold on a
+	// listener for the stream's limit to refuse first.
+	PlayersPerStream = 48
+	// SignInsMost is the most live sign-ins that the soak can account for:
+	// its two standing ones, the console's tab, and those of an operation
+	// in flight. openstreamer_api_sign_ins above it is a sign-in that was
+	// not ended.
+	SignInsMost = 8
+	// LadderDVRSpan is the longest span that the recording of abr-loop may
+	// list. The route lists nothing older than its retention of one hour:
+	// each sweep, every 10 s, passes the segments that are, whatever stays
+	// on disk. The rest is room for a segment and a busy host.
+	LadderDVRSpan = time.Hour + 5*time.Minute
+)
+
+// HookExceptStreams is except_streams of the soak's HTTP webhook target:
+// one stream of each run, whose events that target must leave out.
+func HookExceptStreams() []string { return []string{"s-tpl", "s-srtl"} }
+
+// HookFileStreams is streams of the soak's file webhook target: the one
+// stream whose events it takes, which both runs have.
+func HookFileStreams() []string { return []string{"s-rtmp"} }
+
 // boundTable is the Bounds table.
 var boundTable = []Bound{
 	// The server answers, and stays up.

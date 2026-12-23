@@ -187,6 +187,7 @@ func soakTables() []soakTable {
 		churnRow(id)
 	}
 	churnRow("dvr")
+	churnRow("dvr-ladder")
 
 	rows := soakTable{under: "Rows", header: []string{"ID", "Kind", "Every", "What runs or is read"}}
 	for _, r := range soak.Rows() {
