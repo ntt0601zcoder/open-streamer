@@ -1,0 +1,703 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/conform"
+	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
+)
+
+const (
+	csToken  = "fixture-policy-token-0123456789"
+	csDenied = "soak-denied-b"
+)
+
+// csHit is one request to the media listener or to the pages.
+type csHit struct {
+	path  string
+	query url.Values
+	agent string
+	from  string // the client's address
+}
+
+// csChecks is a Checks against a fake API, a media listener, and the pages
+// that the API's listener serves beside the API.
+type csChecks struct {
+	t     *testing.T
+	o     CheckOptions
+	api   *soaktest.API
+	recs  soaktest.Recorder[soak.Record]
+	media soaktest.Recorder[csHit]
+	pages soaktest.Recorder[csHit]
+	opts  soaktest.Recorder[conform.ReadOptions]
+	clock *csJump
+
+	mu   sync.Mutex
+	open int // connections of the two listeners
+
+	// What the fakes answer. A test sets it before the checks run.
+	lastErr  string // of abr-sw
+	recorded string // the dvr route's document; with "404" the route answers that
+	playlist http.HandlerFunc
+	refused  map[string]map[string]uint64
+	uncounts bool // no refusal is counted
+	unlisted bool // no session is listed
+	openAuth bool // the API and the token gate admit everybody
+	noPage   string
+}
+
+// csNewChecks returns the checks at :54:40 of an hour of the day of caT0,
+// when the timetable runs them.
+func csNewChecks(t *testing.T, hour int) *csChecks {
+	t.Helper()
+	x := &csChecks{t: t, refused: map[string]map[string]uint64{"soak-rules": {"ip_denied": 40}, "soak-token": {}}}
+	x.clock = &csJump{Clock: RealClock()}
+	x.clock.jump(time.Until(caT0.Add(time.Duration(hour)*time.Hour + 54*time.Minute + 40*time.Second)))
+	x.playlist = x.segments(2, nil)
+	x.recorded = x.recording(true, 0)
+
+	x.api = soaktest.NewAPI(t, map[string]http.HandlerFunc{
+		"GET /api/v1/streams/{name}/thumbnail.jpg": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Last-Modified", x.clock.Now().Add(-7*time.Second).UTC().Format(http.TimeFormat))
+			_, _ = w.Write([]byte("a shot"))
+		},
+		"GET /api/v1/status": func(w http.ResponseWriter, _ *http.Request) {
+			caJSON(w, http.StatusOK, map[string]any{"streams": []any{
+				map[string]any{"name": "s-fo", "state": "running", "last_error": "watermark: of no ladder"},
+				map[string]any{"name": "abr-sw", "state": "running", "last_error": x.lastErr},
+			}})
+		},
+		"GET /api/v1/streams/{name}/dvr": func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "s-fo", r.PathValue("name"))
+			if x.recorded == "404" {
+				caJSON(w, http.StatusNotFound, nil)
+				return
+			}
+			_, _ = io.WriteString(w, x.recorded)
+		},
+		"GET /api/v1/policies/{code}/status": func(w http.ResponseWriter, r *http.Request) {
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			caJSON(w, http.StatusOK, map[string]any{"refused": x.refused[r.PathValue("code")]})
+		},
+		"GET /api/v1/sessions": func(w http.ResponseWriter, _ *http.Request) {
+			list := []any{
+				map[string]any{"id": "1", "stream": "s-srtc", "output": "srt", "direction": "play", "token_kind": "policy"},
+				map[string]any{"id": "2", "stream": "s-udp", "output": "httpts", "direction": "play"},
+			}
+			if !x.unlisted {
+				list = append(list, map[string]any{"id": "3", "stream": "s-srtc", "output": "httpts", "direction": "play", "token_kind": "policy"})
+			}
+			caJSON(w, http.StatusOK, map[string]any{"sessions": list})
+		},
+	})
+	front := x.server(&x.pages, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == x.noPage:
+			w.WriteHeader(http.StatusNotFound)
+		case r.URL.Path == "/console/":
+			_, _ = io.WriteString(w, `<link rel="icon" href="data:image/svg+xml,x"><script src="./assets/a.js"></script><link href="./assets/b.css">`)
+		case strings.HasPrefix(r.URL.Path, "/docs/"), strings.HasPrefix(r.URL.Path, "/console/assets/"):
+			_, _ = io.WriteString(w, "a page")
+		case x.openAuth && r.Header.Get("Authorization") == "":
+			w.WriteHeader(http.StatusOK)
+		default:
+			x.api.Config.Handler.ServeHTTP(w, r)
+		}
+	})
+	media := x.server(&x.media, x.play)
+	_, port, err := net.SplitHostPort(media.Listener.Addr().String())
+	require.NoError(t, err)
+
+	x.o = CheckOptions{
+		Plan: csPlan(), Viewer: NewClient(front.URL, soak.User(soaktest.Viewer)), Clock: x.clock, Record: x.recs.Record,
+		DeniedAgent: func() string { return csDenied },
+		PolicyToken: func(stream string) string { require.Equal(t, "s-srtc", stream); return csToken },
+		Scan: func(context.Context) []soak.Scan {
+			return []soak.Scan{{At: x.clock.Now(), Where: "journal"}, {At: x.clock.Now(), Where: "metrics"}}
+		},
+	}
+	x.o.Plan.Ports.HTTP, err = strconv.Atoi(port)
+	require.NoError(t, err)
+	return x
+}
+
+// server is a listener that notes its requests and counts its connections.
+func (x *csChecks) server(hits *soaktest.Recorder[csHit], h http.HandlerFunc) *httptest.Server {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		from, _, _ := net.SplitHostPort(r.RemoteAddr)
+		hits.Record(csHit{path: r.URL.Path, query: r.URL.Query(), agent: r.UserAgent(), from: from})
+		h(w, r)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if s == http.StateNew {
+			x.open++
+		}
+		if s == http.StateClosed {
+			x.open--
+		}
+	}
+	srv.Start()
+	x.t.Cleanup(srv.Close)
+	return srv
+}
+
+// play is the media listener: the policies and the token gate as the
+// soak's config has them.
+func (x *csChecks) play(w http.ResponseWriter, r *http.Request) {
+	from, _, _ := net.SplitHostPort(r.RemoteAddr)
+	refuse := func(policy, reason string) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if !x.uncounts {
+			x.refused[policy][reason]++
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}
+	switch name := strings.Split(r.URL.Path, "/")[2]; {
+	case x.openAuth && !strings.HasPrefix(r.URL.Path, "/dvr/"):
+		w.WriteHeader(http.StatusOK)
+	case name == "abr-sw":
+		w.WriteHeader(http.StatusForbidden)
+	case name == "s-srtc" && r.URL.Query().Get("token") != csToken:
+		refuse("soak-token", "missing")
+	case name == "s-srtc":
+		for r.Context().Err() == nil { // an endless stream
+			_, _ = w.Write(make([]byte, 188))
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(5 * time.Millisecond)
+		}
+	case from == "127.0.0.9":
+		refuse("soak-rules", "ip_denied")
+	case from == "127.0.0.10":
+		refuse("soak-rules", "country_not_allowed")
+	case r.UserAgent() == csDenied:
+		refuse("soak-rules", "user_agent_denied")
+	default:
+		x.playlist(w, r)
+	}
+}
+
+// segments serves a recording of n segments, whose bodies status may refuse.
+func (x *csChecks) segments(n int, status func(i int) int) http.HandlerFunc {
+	body, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "fixtures", "h264_aac.ts"))
+	require.NoError(x.t, err)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if i, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(r.URL.Path), ".ts")); err == nil {
+			if status != nil && status(i) != http.StatusOK {
+				w.WriteHeader(status(i))
+				return
+			}
+			_, _ = w.Write(body)
+			return
+		}
+		list := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+		for i := range n {
+			list += "#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\n" + strconv.Itoa(i) + ".ts\n"
+		}
+		_, _ = io.WriteString(w, list+"#EXT-X-ENDLIST\n")
+	}
+}
+
+// csSpan is a span of a recording, by how long before now it began and
+// ended.
+type csSpan struct{ from, to time.Duration }
+
+// recording is the document of the dvr route: the newest media so long ago
+// (0: none, as of a recording with nothing left), and its ranges, whose
+// gaps lie between them.
+func (x *csChecks) recording(on bool, newest time.Duration, ranges ...csSpan) string {
+	now := x.clock.Now()
+	at := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z07:00") }
+	doc := map[string]any{"enabled": true, "recording": on, "gaps": []any{}}
+	if newest > 0 {
+		doc["newest"] = at(newest)
+	}
+	spans := make([]any, 0, len(ranges))
+	var gaps []any
+	for i, s := range ranges {
+		spans = append(spans, map[string]any{"from": at(s.from), "to": at(s.to)})
+		if i > 0 {
+			gaps = append(gaps, map[string]any{"start": at(ranges[i-1].to), "end": at(s.from)})
+		}
+	}
+	doc["ranges"] = spans
+	if gaps != nil {
+		doc["gaps"] = gaps
+	}
+	b, err := json.Marshal(doc)
+	require.NoError(x.t, err)
+	return string(b)
+}
+
+// run runs the checks of these rows, all for none.
+func (x *csChecks) run(rows ...string) {
+	x.t.Helper()
+	c := NewChecks(x.o)
+	c.listen = 500 * time.Millisecond
+	c.readHLS = func(ctx context.Context, u string, o conform.ReadOptions) (conform.Capture, error) {
+		x.opts.Record(o)
+		return conform.ReadHLS(ctx, u, o)
+	}
+	c.Once(context.Background(), rows...)
+}
+
+// events are the check events of a row.
+func (x *csChecks) events(row string) []soak.Event {
+	var out []soak.Event
+	for _, r := range x.recs.All() {
+		if r.Event != nil && r.Event.Row == row {
+			require.Equal(x.t, soak.EventKind("check"), r.Event.Kind)
+			out = append(out, *r.Event)
+		}
+	}
+	return out
+}
+
+// answers are the "expect got" of each event of a row.
+func (x *csChecks) answers(row string) []string {
+	events := x.events(row)
+	out := make([]string, 0, len(events))
+	for _, e := range events {
+		out = append(out, e.Expect+" "+e.Got)
+	}
+	return out
+}
+
+// played are the dvr check's playback events, and its windows.
+func (x *csChecks) played() (events []soak.Event, windows []soak.Window) {
+	for _, e := range x.events("dvr")[1:] {
+		if e.Expect != "gap" {
+			events = append(events, e)
+		}
+	}
+	for _, r := range x.recs.All() {
+		if r.Window != nil {
+			windows = append(windows, *r.Window)
+		}
+	}
+	return events, windows
+}
+
+// froms are the from of each playback that the media listener was asked for,
+// each once: the reader reads a finished playlist again at the end.
+func (x *csChecks) froms() []time.Time {
+	var out []time.Time
+	for _, h := range x.media.All() {
+		if h.path == "/dvr/s-fo/index.m3u8" && h.agent != csDenied && h.query.Has("from") {
+			sec, err := strconv.ParseInt(h.query.Get("from"), 10, 64)
+			require.NoError(x.t, err)
+			out = append(out, time.Unix(sec, 0))
+		}
+	}
+	return slices.Compact(out)
+}
+
+func TestHourlyChecks(t *testing.T) {
+	x := csNewChecks(t, 13)
+	x.recorded = x.recording(true, time.Second, csSpan{55 * time.Minute, 10 * time.Minute}, csSpan{9 * time.Minute, time.Second})
+	begin := x.clock.Now()
+	x.run()
+
+	require.Equal(t, []string{"200 200"}, x.answers("thumbnail"))
+	age := x.events("thumbnail")[0].Value // the header has whole seconds
+	require.True(t, age >= 7 && age < 20, age)
+	require.Equal(t, []string{"ok ok"}, x.answers("watermark"))
+	require.Equal(t, []string{"401 401"}, x.answers("auth"))
+	require.Equal(t, []string{"403 403"}, x.answers("play-token"))
+	require.Equal(t, []string{"403 403", "403 403", "403 403", "403 403", "403 403", "403 403", "200 200", "counted counted"}, x.answers("policy"))
+	require.Equal(t, []string{"200 200"}, x.answers("docs"))
+	require.Equal(t, []string{"200 200"}, x.answers("console-read"))
+	for _, row := range []string{"docs", "console-read"} {
+		v := x.events(row)[0].Value
+		require.True(t, v > 0 && v < 10000, "%s: %v ms", row, v)
+	}
+	require.Equal(t, []string{"200 200", "gap gap", "played played"}, x.answers("dvr"))
+
+	// The plays: each from its address, with its user agent.
+	type play struct{ path, agent, from string }
+	var plays []play
+	for _, h := range x.media.All() {
+		if !strings.HasSuffix(h.path, ".ts") || strings.HasPrefix(h.path, "/live/") {
+			if h.query.Get("token") == "" && !h.query.Has("from") {
+				plays = append(plays, play{h.path, h.agent, h.from})
+			}
+		}
+	}
+	require.Equal(t, []play{
+		{"/live/abr-sw/hls/index.m3u8", "ossoak-check", "127.0.0.1"},
+		{"/live/s-srtc/stream.ts", "ossoak-check", "127.0.0.1"},
+		{"/live/s-rtmp/hls/index.m3u8", "ossoak-check", "127.0.0.9"},
+		{"/live/s-rtmp/hls/index.m3u8", "ossoak-check", "127.0.0.10"},
+		{"/live/s-rtmp/hls/index.m3u8", csDenied, "127.0.0.1"},
+		{"/live/s-rtmp/stream.ts", "ossoak-check", "127.0.0.9"},
+		{"/dvr/s-fo/index.m3u8", csDenied, "127.0.0.1"},
+	}, plays)
+	var pages []string
+	for _, h := range x.pages.All() {
+		if !strings.HasPrefix(h.path, "/api/") {
+			pages = append(pages, h.path)
+		}
+	}
+	require.Equal(t, []string{
+		"/docs/", "/docs/getting-started/install/", "/docs/how-to/run-as-a-service/", "/docs/concepts/architecture/",
+		"/docs/reference/config/", "/docs/reference/api/", "/docs/search-index.json",
+		"/console/", "/console/assets/a.js", "/console/assets/b.css",
+	}, pages)
+	// Every read of the API is the viewer's, but for the one without
+	// credentials.
+	var users []string
+	for _, r := range x.api.Requests() {
+		if r.User != soaktest.Viewer.Name {
+			users = append(users, r.Path+" "+r.User)
+		}
+	}
+	require.Equal(t, []string{"/api/v1/status "}, users)
+
+	// One pass, in this order, at the time it ran, with no URL, no address,
+	// no token and no text of the server, and only words of the list.
+	var order []string
+	for _, r := range x.recs.All() {
+		row := "secret-scan"
+		if r.Event != nil {
+			row = r.Event.Row
+			for _, w := range []string{r.Event.Expect, r.Event.Got} {
+				_, err := strconv.Atoi(w)
+				require.True(t, err == nil || slices.Contains(soak.Words(), w), w)
+			}
+		} else if r.Window != nil {
+			row = r.Window.Row
+		}
+		if len(order) == 0 || order[len(order)-1] != row {
+			order = append(order, row)
+		}
+		require.WithinDuration(t, begin, r.Time(), time.Minute)
+		b, err := json.Marshal(r)
+		require.NoError(t, err)
+		for _, text := range []string{"http:", "127.0.0", csToken, csDenied, "/dvr", "/live"} {
+			require.NotContains(t, string(b), text)
+		}
+	}
+	require.Equal(t, []string{"thumbnail", "watermark", "dvr", "auth", "play-token", "policy", "docs", "console-read", "secret-scan"}, order)
+
+	// No connection is left behind.
+	require.Eventually(t, func() bool {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		return x.open == 0
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestChecksRecordFaults(t *testing.T) {
+	x := csNewChecks(t, 13)
+	x.lastErr = "watermark: the text soak-en does not fit"
+	x.openAuth, x.unlisted, x.uncounts = true, true, true
+	x.noPage = "/docs/reference/api/"
+	x.run("watermark", "auth", "play-token", "docs")
+	require.Equal(t, []string{"ok error"}, x.answers("watermark"))
+	require.Equal(t, []string{"401 200"}, x.answers("auth"))
+	require.Equal(t, []string{"403 200"}, x.answers("play-token"))
+	require.Equal(t, []string{"200 404"}, x.answers("docs"))
+	b, err := json.Marshal(x.recs.All())
+	require.NoError(t, err)
+	require.NotContains(t, string(b), "does not fit")
+
+	x.openAuth = false
+	x.noPage = "/console/assets/b.css"
+	x.run("policy", "console-read")
+	require.Equal(t, []string{"200 no-session", "counted uncounted"}, x.answers("policy")[6:])
+	require.Equal(t, []string{"200 404"}, x.answers("console-read"))
+
+	// Only a watermark's error of a ladder counts.
+	x = csNewChecks(t, 13)
+	x.lastErr = "transcoder: the watermark: is not at the start"
+	x.run("watermark")
+	require.Equal(t, []string{"ok ok"}, x.answers("watermark"))
+	c := NewChecks(x.o)
+	require.Equal(t, "error", c.watermarkOf([]byte(`{"streams":[{"name":"abr-sw"},{"name":"abr-nv","last_error":"watermark: x"},{"name":"s-vod"}]}`)))
+	require.Equal(t, "parse", c.watermarkOf([]byte(`{"streams":[{"name":7}]}`)))
+	require.Equal(t, "parse", c.watermarkOf([]byte(`<html>`)))
+}
+
+// TestChecksNoServer: a server that does not answer gives the category of
+// each failure, never its text.
+func TestChecksNoServer(t *testing.T) {
+	x := csNewChecks(t, 13)
+	l, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NoError(t, l.Close())
+	x.o.Viewer = NewClient("http://"+l.Addr().String(), soak.User(soaktest.Viewer))
+	x.o.Plan.Ports.HTTP = l.Addr().(*net.TCPAddr).Port
+	x.run()
+	n := 0
+	for _, r := range x.recs.All() {
+		if r.Event != nil {
+			n++
+			require.Equal(t, map[bool]string{true: "failed", false: "refused"}[r.Event.Expect == "played"], r.Event.Got, r.Event.Row)
+		}
+		if r.Window != nil {
+			require.Equal(t, "refused", r.Window.Err)
+		}
+	}
+	require.Equal(t, 16, n)
+}
+
+func TestChecksThumbnail(t *testing.T) {
+	x := csNewChecks(t, 13)
+	srv := x.server(&x.pages, func(http.ResponseWriter, *http.Request) {})
+	x.o.Viewer = NewClient(srv.URL, soak.User(soaktest.Viewer))
+	x.run("thumbnail", "console-read", "dvr", "policy")
+	require.Equal(t, []string{"200 parse"}, x.answers("thumbnail"), "no Last-Modified")
+	require.Equal(t, []string{"200 parse"}, x.answers("console-read"), "a page that loads nothing")
+	require.Equal(t, "200 parse", x.answers("dvr")[0])
+	require.Equal(t, []string{"200 no-session", "counted parse"}, x.answers("policy")[6:])
+}
+
+func TestChecksDVRGaps(t *testing.T) {
+	const m = time.Minute
+	gaps := func(x *csChecks) []soak.Event {
+		return slices.DeleteFunc(x.events("dvr"), func(e soak.Event) bool { return e.Expect != "gap" })
+	}
+	ago := func(x *csChecks, e soak.Event) time.Duration {
+		return x.clock.Now().Sub(time.UnixMilli(int64(e.Value * 1000))).Round(m)
+	}
+
+	// Two holes that the route lists, while the recording goes on.
+	x := csNewChecks(t, 13)
+	x.recorded = x.recording(true, time.Second, csSpan{58 * m, 40 * m}, csSpan{35 * m, 20 * m}, csSpan{18 * m, time.Second})
+	x.run("dvr")
+	require.EqualValues(t, 2, x.events("dvr")[0].Value)
+	list := gaps(x)
+	require.Len(t, list, 2)
+	require.Equal(t, 40*m, ago(x, list[0]))
+	require.Equal(t, 5*m, list[0].Window)
+	require.Equal(t, 20*m, ago(x, list[1]))
+	require.Equal(t, 2*m, list[1].Window)
+
+	// The recording has stopped: the hole still open, from the newest media.
+	x = csNewChecks(t, 13)
+	x.recorded = x.recording(false, 12*m, csSpan{58 * m, 12 * m})
+	x.run("dvr")
+	require.Zero(t, x.events("dvr")[0].Value)
+	list = gaps(x)
+	require.Len(t, list, 1)
+	require.Equal(t, 12*m, ago(x, list[0]))
+	require.InDelta(t, float64(12*m), float64(list[0].Window), float64(5*time.Second))
+
+	// Nothing of the last hour is left: the whole hour.
+	x = csNewChecks(t, 13)
+	x.recorded = x.recording(false, 0)
+	x.run("dvr")
+	list = gaps(x)
+	require.Len(t, list, 1)
+	require.Equal(t, time.Hour, ago(x, list[0]))
+	require.Equal(t, time.Hour, list[0].Window)
+}
+
+func TestChecksDVRPlayback(t *testing.T) {
+	const m, s = time.Minute, time.Second
+	back := func(x *csChecks) []time.Duration {
+		froms := x.froms()
+		out := make([]time.Duration, 0, len(froms))
+		for _, from := range froms {
+			out = append(out, x.clock.Now().Sub(from).Round(m))
+		}
+		return out
+	}
+
+	// Which spans are read, by the hour, and with what options.
+	for hour, want := range map[int][]time.Duration{13: {15 * m}, 12: {42 * m}, 4: {42 * m, 15 * m}, 5: {15 * m}} {
+		x := csNewChecks(t, hour)
+		x.run("dvr")
+		require.Equal(t, want, back(x), hour)
+		events, windows := x.played()
+		require.Len(t, events, len(want), hour)
+		require.Len(t, windows, len(want), hour)
+		for i, w := range windows {
+			require.Equal(t, "dvr", w.Row)
+			require.Equal(t, w.At, events[i].At)
+			require.Equal(t, w.Dur, events[i].Window)
+			require.True(t, w.Dur > 0 && w.Dur < 30*s, w.Dur)
+			require.NotZero(t, w.Frames)
+			require.Empty(t, w.Err)
+		}
+		for _, o := range x.opts.All() {
+			require.True(t, o.Once)
+			require.True(t, o.TimeResets)
+			require.EqualValues(t, 36000, o.MaxStartOffset)
+			require.Equal(t, 15*s, o.Timeout)
+		}
+		for _, h := range x.media.All() {
+			if h.query.Has("from") {
+				require.Equal(t, "600", h.query.Get("dur"))
+			}
+		}
+	}
+
+	// Of an odd hour the span is from 15 to 5 min ago.
+	const covers, short, none = 0, 1, 2
+	ranges := map[int][]csSpan{
+		covers: {{58 * m, 10 * m}, {9 * m, s}},                   // one gap in the span
+		short:  {{58 * m, 15*m - 28*s}, {5*m - 1*s, s}},          // under 30 s of it
+		none:   {{58 * m, 40 * m}, {20 * m, 16 * m}, {4 * m, s}}, // the last gap holds the span
+	}
+	status := func(codes ...int) func(int) int { return func(i int) int { return codes[i] } }
+	for _, c := range []struct {
+		name     string
+		playlist func(*csChecks) http.HandlerFunc
+		ranges   int
+		want     string
+		gaps     float64
+		err      string
+		rules    int // of segment-available
+	}{
+		{"plays across a gap", func(x *csChecks) http.HandlerFunc { return x.segments(2, nil) }, covers, "played played", 1, "", 0},
+		{"404 where there is media", func(*csChecks) http.HandlerFunc { return http.NotFound }, covers, "played failed", 1, "http-4xx", 0},
+		{"404 where there is none", func(*csChecks) http.HandlerFunc { return http.NotFound }, none, "unrecorded unrecorded", 1, "http-4xx", 0},
+		{"404 where there is too little", func(*csChecks) http.HandlerFunc { return http.NotFound }, short, "unrecorded unrecorded", 1, "http-4xx", 0},
+		{"500 on every segment", func(x *csChecks) http.HandlerFunc { return x.segments(2, status(500, 500)) }, covers, "played failed", 1, "", 2},
+		{"500 on one of three", func(x *csChecks) http.HandlerFunc { return x.segments(3, status(200, 500, 200)) }, covers, "played played", 1, "", 1},
+		{"no playlist", func(*csChecks) http.HandlerFunc {
+			return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "nothing") }
+		}, covers, "played failed", 1, "parse", 0},
+	} {
+		x := csNewChecks(t, 13)
+		x.recorded = x.recording(true, s, ranges[c.ranges]...)
+		x.playlist = c.playlist(x)
+		x.run("dvr")
+		events, windows := x.played()
+		require.Len(t, events, 1, c.name)
+		require.Equal(t, c.want, events[0].Expect+" "+events[0].Got, c.name)
+		require.InDelta(t, c.gaps, events[0].Value, 0, c.name)
+		require.Equal(t, c.err, windows[0].Err, c.name)
+		require.Equal(t, c.rules, windows[0].Rules["segment-available"], c.name)
+	}
+
+	// The 30 s, to the second below; above, with time for a slow host, since
+	// the span moves on until the playback starts.
+	for d, want := range map[time.Duration]string{29 * s: "unrecorded", 34 * s: "failed"} {
+		x := csNewChecks(t, 13)
+		x.recorded = x.recording(true, s, csSpan{58 * m, 15*m - d}, csSpan{4 * m, s})
+		x.playlist = http.NotFound
+		x.run("dvr")
+		events, _ := x.played()
+		require.Equal(t, want, events[0].Got, d)
+	}
+
+	// The route could not be read: a playback must play all the same.
+	x := csNewChecks(t, 13)
+	x.recorded, x.playlist = "404", http.NotFound
+	x.run("dvr")
+	require.Equal(t, []string{"200 404", "played failed"}, x.answers("dvr"))
+
+	// A range that is cut short is a redirect, which the reader follows.
+	x = csNewChecks(t, 13)
+	media := x.playlist
+	x.playlist = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("dur") == "600" {
+			http.Redirect(w, r, "/dvr/s-fo/index.m3u8?from="+r.URL.Query().Get("from")+"&dur=300", http.StatusFound)
+			return
+		}
+		media(w, r)
+	}
+	x.run("dvr")
+	require.Len(t, x.froms(), 1)
+	require.True(t, slices.ContainsFunc(x.media.All(), func(h csHit) bool { return h.query.Get("dur") == "300" }))
+	events, windows := x.played()
+	require.Equal(t, "played", events[0].Got)
+	require.NotZero(t, windows[0].Frames)
+}
+
+// TestCheckReadOptions: the reader is told every part of the dvr row's
+// policy.
+func TestCheckReadOptions(t *testing.T) {
+	p := soak.ChurnPolicyFor("dvr")
+	require.Equal(t, soak.ChurnPolicy{TimeResets: true, MaxStartOffset: 36000}, p)
+	o := checkReadOptions(p)
+	require.Equal(t, conform.ReadOptions{Once: true, Timeout: 15 * time.Second, TimeResets: true, MaxStartOffset: 36000}, o)
+}
+
+// TestChecksActiveRows: a row whose streams the plan lacks does not run, nor
+// one that is skipped, and policy leaves out s-fo with that stream.
+func TestChecksActiveRows(t *testing.T) {
+	x := csNewChecks(t, 13)
+	x.o.Plan.Streams = []string{"s-rtmp", "s-srtc"}
+	x.o.Skip = []string{"docs"}
+	x.o.Scan = nil
+	x.run()
+	x.run("docs", "dvr", "auth", "auth")
+	recs := x.recs.All()
+	rows := make([]string, 0, len(recs))
+	for _, r := range recs {
+		rows = append(rows, r.Event.Row)
+	}
+	require.Equal(t, slices.Concat([]string{"auth"}, slices.Repeat([]string{"policy"}, 7), []string{"console-read", "auth", "auth"}), rows)
+	require.Equal(t, []string{"200 200", "counted counted"}, x.answers("policy")[5:])
+	for _, h := range x.media.All() {
+		require.NotContains(t, h.path, "s-fo")
+	}
+}
+
+// TestCheckDocsPagesExist: the pages that the docs check reads are pages of
+// this repository's site.
+func TestCheckDocsPagesExist(t *testing.T) {
+	require.Len(t, checkDocs, 7, "the home page, five pages and the search index")
+	for _, page := range checkDocs[1:6] {
+		require.FileExists(t, filepath.Join("..", "..", "..", "docs", strings.TrimSuffix(page, "/")+".md"))
+	}
+	index, err := os.ReadFile(filepath.Join("..", "..", "console", "site", "index.html"))
+	require.NoError(t, err)
+	require.NotEmpty(t, checkAssets.FindAllSubmatch(index, -1), "the console's page names its assets as the check reads them")
+}
+
+// TestChecksCadence: a pass every hour at :54:40, and one that a closed gate
+// holds at the next second :25, each row with a hold event.
+func TestChecksCadence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var recs soaktest.Recorder[soak.Record]
+		gate, begin := NewGate(), time.Now()
+		c := NewChecks(CheckOptions{
+			Plan: soak.Plan{}, Gate: gate, Record: recs.Record, Skip: []string{"auth", "docs", "console-read"},
+			Scan: func(context.Context) []soak.Scan { return []soak.Scan{{At: time.Now(), Where: "journal"}} },
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Minute)
+		defer cancel()
+		go func() {
+			time.Sleep(110 * time.Minute)
+			gate.Pause(1)
+			time.Sleep(10*time.Minute + 40*time.Second)
+			gate.Judged(true, 1, false)
+		}()
+		require.ErrorIs(t, c.Run(ctx), context.DeadlineExceeded)
+		list := recs.All()
+		got := make([]string, 0, len(list))
+		for _, r := range list {
+			text := r.Kind + " " + r.Time().Sub(begin).String()
+			if r.Event != nil {
+				text += " " + r.Event.Row + " " + r.Event.Got + " " + strconv.Itoa(int(r.Event.Value))
+			}
+			got = append(got, text)
+		}
+		require.Equal(t, []string{"scan 54m40s", "event 2h1m25s secret-scan recovery 405", "scan 2h1m25s"}, got)
+	})
+}
