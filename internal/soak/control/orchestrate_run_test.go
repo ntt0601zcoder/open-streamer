@@ -723,6 +723,73 @@ func TestOrchestrateRefusesChangedBounds(t *testing.T) {
 	})
 }
 
+// A start that is stopped before its mark is written leaves none: a start
+// mark that says that the journal cannot be read, when nobody has looked, can
+// never be taken back.
+func TestOrchestrateStoppedStart(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		x.deps.Unit = "openstreamer"
+		r := x.start(false)
+		time.Sleep(time.Minute)
+		r.stop()
+		n := len(coMarks(x.records()))
+
+		x.mode.Store(coHangs) // the version is asked for
+		r = x.start(false)
+		time.Sleep(time.Second)
+		r.stop()
+		require.Len(t, coMarks(x.records()), n)
+
+		x.mode.Store(coUp)
+		for name, journalctl := range map[string]func(ctx context.Context) ([]byte, error){
+			"it runs":    func(ctx context.Context) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() },
+			"it was cut": func(ctx context.Context) ([]byte, error) { <-ctx.Done(); return nil, nil },
+			// systemd stops the whole unit: its child may go first.
+			"it was stopped first": func(context.Context) ([]byte, error) { return nil, errors.New("signal: terminated") },
+		} {
+			x.deps.Exec = func(ctx context.Context, _ string, _ ...string) ([]byte, error) { return journalctl(ctx) }
+			for _, newRun := range []bool{false, true} {
+				r = x.start(newRun)
+				time.Sleep(500 * time.Millisecond)
+				r.stop()
+				require.Len(t, coMarks(x.records()), n, name)
+			}
+		}
+	})
+}
+
+// Whether the journal can be read is what journalctl says, not whether it ran
+// at the first try.
+func TestOrchestrateAsksTheJournal(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		x.deps.Unit = "openstreamer"
+		for _, tc := range []struct {
+			name  string
+			fails int // the first tries
+			says  string
+			want  bool
+			tries int
+		}{
+			{"it fails once", 1, "{}\n", true, 2},
+			{"it fails until the last try", orchJournalTries - 1, "{}\n", true, orchJournalTries},
+			{"it always fails", 99, "", false, orchJournalTries},
+			{"it has nothing", 0, "\n", false, 1},
+		} {
+			tries := 0
+			x.deps.Exec = func(context.Context, string, ...string) ([]byte, error) {
+				if tries++; tries <= tc.fails {
+					return nil, errors.New("exit status 1")
+				}
+				return []byte(tc.says), nil
+			}
+			_ = x.run(t)
+			marks := coMarks(x.records())
+			require.Equal(t, tc.want, marks[len(marks)-1].Journal, tc.name)
+			require.Equal(t, tc.tries, tries, tc.name)
+		}
+	})
+}
+
 // The journal of a unit, and what lives by it.
 func TestOrchestrateUnit(t *testing.T) {
 	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
