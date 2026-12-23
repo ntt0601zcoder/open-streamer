@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,7 +28,8 @@ const (
 
 // Events reads the server's event feed as c until ctx ends, and returns
 // ctx's error. A feed that ends, or falls silent, is opened again from the
-// last event read. Each event goes to m.Fed; what g finds in its data is a
+// last event read. Each event goes to m, by its stream: to LeftOut when the
+// HTTP target must not deliver it, else to Fed; what g finds in its data is a
 // Scan of counts. Once a minute the number of events read is recorded, 0
 // included, and each reset frame at once. rec is called from two goroutines.
 func Events(ctx context.Context, c *Client, g *soak.Guard, m *Matcher, rec func(soak.Record)) error {
@@ -159,13 +161,21 @@ func (f *feedReader) take(fr feedFrame) {
 		return
 	}
 	var event struct {
-		Time time.Time `json:"time"`
+		Time   time.Time `json:"time"`
+		Stream string    `json:"stream"`
 	}
 	if json.Unmarshal(fr.data, &event) != nil || event.Time.IsZero() {
 		event.Time = now
 	}
 	f.read.Add(1)
-	f.matcher.Fed(fr.id, event.Time)
+	if slices.Contains(soak.HookExceptStreams(), event.Stream) {
+		f.matcher.LeftOut(fr.id, event.Time)
+	} else {
+		// An event of the server as a whole has no stream, and passes the
+		// streams of every target.
+		file := event.Stream == "" || slices.Contains(soak.HookFileStreams(), event.Stream)
+		f.matcher.feed(fr.id, event.Time, file)
+	}
 	if fr.id != "" {
 		f.last = fr.id
 	}
