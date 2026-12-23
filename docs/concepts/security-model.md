@@ -415,13 +415,13 @@ So the root guards against mistakes, not against whoever chooses it and restarts
 
 ## The console and CORS
 
-The console at `/console/` is a static site: the browser calls the API itself, with the user's password.
-It keeps the password in the memory of the tab only, and sends every request without cookies.
+The console at `/console/` is a static site: the browser calls the API itself.
+It sends the password once, to the login, and keeps the token of the [sign-in](#sign-ins) in the browser's `localStorage`, never the password. It sends every request without cookies.
 `server.api.console: false` turns it off. [Console](console.md) describes it.
 
 The console's own security notes are on that page and in [Run osconsole](../how-to/run-osconsole.md):
 
-- what the browser keeps, and the one `localStorage` key, `osc.prefs`, which holds conveniences only;
+- what the browser keeps: the sign-in to each server, and `osc.prefs`, which holds conveniences only;
 - a minted token, shown once in the mint dialog, and where the browser can still show it: the devtools and Resource Timing;
 - `osconsole`'s check of the `Host` header, which stops DNS rebinding;
 - the warning that the console shows when a password would cross the network in clear.
