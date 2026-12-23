@@ -3,11 +3,14 @@
   "info": {
     "title": "Open Streamer API",
     "version": "1",
-    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs HTTP Basic credentials of a user in the config file, of one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the two operations with x-token-role: true, POST /api/v1/streams/{name}/token and GET /api/v1/me, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. The answer of the mint route is the only response that ever holds a token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. Cross-origin requests follow server.api.cors, off by default: with no origins no response has a Vary or an Access-Control-* header. With origins, every response has Vary: Origin; a request from a listed origin (an exact compare, or any with \"*\") gets Access-Control-Allow-Origin, Access-Control-Expose-Headers (expose_headers, ETag by default; add Retry-After for a standalone console) and, with credentials, Access-Control-Allow-Credentials, on every status, 401 and 429 included. A preflight (OPTIONS with Access-Control-Request-Method) needs no credentials: 204 with the methods, the headers (always with Authorization and X-Requested-By) and Access-Control-Max-Age, or 403 forbidden from an origin that is not listed. The editor also has net/http/pprof under /debug/pprof/. server.api.listen is plain HTTP, and Basic credentials cross it unencrypted: keep it on loopback, and reach the API from the network over HTTPS, on server.api.tls_listen or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs the credentials of a user in the config file, in one of two forms: the user's name and password as HTTP Basic credentials, or the token of a sign-in as Authorization: Bearer. POST /api/v1/login opens a sign-in with the name and password and answers its token, and POST /api/v1/logout ends it. A sign-in token stands for the user that signed in, with the same role and the same streams list. It is read from the Authorization header only, never from a query, a cookie or a body, and the server sets no cookie. The API knows three kinds of token, and none stands for another: a sign-in token is a credential of this API and plays or publishes nothing; a play or publish token, which the mint route answers, plays or publishes one stream on the media listeners and is no credential of this API; and token is also the name of a role. Each user has one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the four operations with x-token-role: true, POST /api/v1/streams/{name}/token, GET /api/v1/me, POST /api/v1/login and POST /api/v1/logout, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Two answers hold a token, and no other response ever does: the mint route's holds the play or publish token it minted, and the sign-in's holds its sign-in token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. Cross-origin requests follow server.api.cors, off by default: with no origins no response has a Vary or an Access-Control-* header. With origins, every response has Vary: Origin; a request from a listed origin (an exact compare, or any with \"*\") gets Access-Control-Allow-Origin, Access-Control-Expose-Headers (expose_headers, ETag by default; add Retry-After for a standalone console) and, with credentials, Access-Control-Allow-Credentials, on every status, 401 and 429 included. A preflight (OPTIONS with Access-Control-Request-Method) needs no credentials: 204 with the methods, the headers (always with Authorization and X-Requested-By) and Access-Control-Max-Age, or 403 forbidden from an origin that is not listed. The editor also has net/http/pprof under /debug/pprof/. server.api.listen is plain HTTP, and Basic credentials and sign-in tokens cross it unencrypted: keep it on loopback, and reach the API from the network over HTTPS, on server.api.tls_listen or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
   },
   "security": [
     {
       "basicAuth": []
+    },
+    {
+      "signInToken": []
     }
   ],
   "paths": {
@@ -48,6 +51,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "responses": {
@@ -97,6 +103,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "responses": {
@@ -138,9 +147,12 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
-        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers, as they are in force: an edit of the config that moves a listener or changes an app changes them. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
+        "description": "Who the credentials, a name and password or a sign-in token, belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers, as they are in force: an edit of the config that moves a listener or changes an app changes them. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
         "responses": {
           "200": {
             "description": "The user's document.",
@@ -171,6 +183,101 @@
         }
       }
     },
+    "/api/v1/login": {
+      "post": {
+        "operationId": "signIn",
+        "summary": "Sign in: open a sign-in and get its token.",
+        "x-role": "viewer",
+        "x-token-role": true,
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Opens a sign-in for the user whose name and password the request carries as HTTP Basic credentials, of any role, and answers its token. The client then sends that token in the Authorization header, with the Bearer scheme, in place of the name and password, on every route, with the same role and the same streams list, and need not keep the password. The token is 32 random bytes, new at every sign-in. The server keeps only a keyed hash of it, in memory: a restart of the server ends every sign-in. A sign-in ends in one of five ways. By POST /api/v1/logout. After 12 hours without a use (idle_sec): every request that presents the token is a use, whatever its answer, a page's own polling included, and so is each heartbeat of an event feed the token opened, so a sign-in in use lasts until its other limit. 7 days after it was opened, whatever its use (expires_at). When a user has 16 sign-ins, or the server 256, and one more is opened: the one unused the longest ends. And at once when the user's password hash, role or streams list changes or the user is removed, by an edit of the config or a reload: a new hash of the same password counts as a change, and a list in another order does not. Only the name and password open a sign-in: a request that presents a sign-in token here is a 403. The request has no body. The answer is the only response that ever holds a sign-in token: it has Cache-Control: no-store, the server sets no cookie, and nothing of the token is logged. Keep the token out of URLs: the server never reads one from a query. A wrong name or password is a failed login as on every route (401, then 429).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sign-in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a request without X-Requested-By, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: the request presented a sign-in token in place of the name and password."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: too many logins are waiting, or the users changed while the password was verified, each with Retry-After: 1: sign in again. Also: the server is stopping, or the request was cancelled."
+          }
+        }
+      }
+    },
+    "/api/v1/logout": {
+      "post": {
+        "operationId": "signOut",
+        "summary": "Sign out: end the sign-in of the token that calls.",
+        "x-role": "viewer",
+        "x-token-role": true,
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "signInToken": []
+          }
+        ],
+        "description": "Ends the sign-in whose token the request presents in its Authorization header, and no other: the user's other sign-ins live on. The token is dead at once, and an event feed it opened ends within 15 s. It is safe to repeat: a well-formed sign-in token that is no live sign-in's, because it was signed out, ended at a limit or was never issued, is answered 204 too, on this route only. A Bearer credential that is no sign-in token is a 401. A request with a name and password has no sign-in to end: with the right ones it is a 204 that ends nothing.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The sign-in is ended, or there was none to end."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a request without X-Requested-By, or a query that holds the key secrets."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/status": {
       "get": {
         "operationId": "listStatuses",
@@ -179,6 +286,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The state of every configured and runtime stream in one read, sorted by name; each entry is the document GET /api/v1/streams/{name}/status answers for that stream.",
@@ -220,9 +330,12 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
-        "description": "A text/event-stream of the server's events, the same JSON a webhook receives. Each event is the lines id: <event id>, event: <type> and data: <the event's JSON>, then an empty line. A reset frame, event: reset and data: {} with no id, comes first when the resume point is from another boot or older than the oldest event the feed holds: the client then refetches what it shows. A comment line, : keep-alive, comes every 15 s. The feed resumes after last_id, else after the Last-Event-ID header; the query wins when both are sent. It ends when the client goes, when the client falls 256 frames behind, at the heartbeat after the users section was replaced (the client signs in again), and when the server stops. At most 16 feeds are open, 4 per user. The answer has Cache-Control: no-store and X-Accel-Buffering: no.",
+        "description": "A text/event-stream of the server's events, the same JSON a webhook receives. Each event is the lines id: <event id>, event: <type> and data: <the event's JSON>, then an empty line. A reset frame, event: reset and data: {} with no id, comes first when the resume point is from another boot or older than the oldest event the feed holds: the client then refetches what it shows. A comment line, : keep-alive, comes every 15 s. The feed resumes after last_id, else after the Last-Event-ID header; the query wins when both are sent. It ends when the client goes, when the client falls 256 frames behind, at the heartbeat after the users section was replaced (the client signs in again), at the heartbeat after the sign-in whose token opened it ended (a sign-out or a limit), and when the server stops. While it is open, a feed that a sign-in token opened counts as a use of that sign-in at each heartbeat. At most 16 feeds are open, 4 per user. The answer has Cache-Control: no-store and X-Accel-Buffering: no.",
         "parameters": [
           {
             "$ref": "#/components/parameters/eventTypes"
@@ -277,6 +390,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "responses": {
@@ -338,6 +454,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "parameters": [
@@ -391,6 +510,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The edit is written to the config file and applied: only what differs is touched. The whole resulting config is judged. The name of a runtime stream creates the configured stream (201), and the runtime stream ends: it has no stored document, so only an absent If-Match passes for it (* and any ETag are 412).",
@@ -492,6 +614,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "parameters": [
@@ -552,6 +677,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The recording of a stream in force, configured (whether it runs or not) or runtime (only while it exists), and its timeline within the window from to to: the recorded ranges, ascending and merged (a range that starts within 1 s of the previous one's end continues it), clipped to the retention floor and to the window, and the gaps between consecutive ranges. A gap says when nothing was recorded, not why. With more ranges than limit the newest limit are returned and truncated is true: oldest is then the start of the oldest range returned, not of the archive. Times are RFC 3339 in UTC with milliseconds. retention_hours and max_size_mb are the archive's own limits, which it keeps when the stream's dvr is turned off or the stream is deleted (the archive is never deleted by an edit); enabled is the stream's dvr.retention_hours above 0. A stream without an archive (none was ever recorded, or the server runs without dvr.dir) has zero counts and empty lists. No route writes or deletes a recording. The recordings are played under /dvr/{stream}/ on the media listener.",
@@ -615,6 +743,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus the stall limit of an input with a backup (5 s) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild or a restart of the stream, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
@@ -690,6 +821,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Ends the running generation of a stream and builds it again from the same config, at once: the inputs reconnect, the transcoder is a new process, and generation rises. It writes nothing. The players reconnect, as after an edit that rebuilds the stream; the publishers of a stream that reads publish:// stay connected. No body; one sent is ignored. The route does not wait for the stream to be up: read the status, or wait for the events. A stream in state backoff is built again at once. Runtime streams restart like any stream, and stay the same runtime stream. Calls made together make one restart or two: those that come before the new generation is being built are served by it. Each restart is one stream.restarted event with the reason operator, and counts in openstreamer_stream_restarts_total under reason=\"operator\", not in the status's restarts or rebuilds. A stream that the server left stopped because it could not run is tried again, by applying the config in force once more, as a reload does; it was not running, so the event is stream.started, with no stream.restarted and nothing counted.",
@@ -756,6 +890,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "parameters": [
@@ -805,6 +942,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, live, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
@@ -855,6 +995,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "parameters": [
@@ -913,9 +1056,12 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
-        "description": "Signs a token of the stream under sessions.token_secret, for an editor or a user of the token role whose streams list, if any, holds the stream. action play (the default) mints a play token, for a name the config has, a runtime stream has, or a prefix route of a template can make (<prefix joined by ->-<segment>); the stream need not have outputs.play_auth. action publish mints a publish token, for editors only, for a configured stream with a publish:// input or a name a prefix route of a template with publish_auth can make. The answer is the only response that ever holds a token: it has Cache-Control: no-store, and is not to be stored or logged; nothing of the token is logged by the server. Each mint counts in openstreamer_tokens_minted_total{user}. The checks run in this order: the name (404), the user's streams list (403, whether or not the stream exists), the body (400), the action's role (403), the name for the action (404), the secret (409).",
+        "description": "Signs a token of the stream under sessions.token_secret, for an editor or a user of the token role whose streams list, if any, holds the stream. action play (the default) mints a play token, for a name the config has, a runtime stream has, or a prefix route of a template can make (<prefix joined by ->-<segment>); the stream need not have outputs.play_auth. action publish mints a publish token, for editors only, for a configured stream with a publish:// input or a name a prefix route of a template with publish_auth can make. The answer is the only response that ever holds a play or publish token: it has Cache-Control: no-store, and is not to be stored or logged; nothing of the token is logged by the server. Each mint counts in openstreamer_tokens_minted_total{user}. The checks run in this order: the name (404), the user's streams list (403, whether or not the stream exists), the body (400), the action's role (403), the name for the action (404), the secret (409).",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -942,7 +1088,7 @@
                   "id": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                    "description": "An ID the token carries and its sessions show as token_id; absent for none."
+                    "description": "An ID the token carries and its sessions show as token_id; absent for none. The token holds it in clear, so an ID that holds a sign-in token of this API is refused."
                   },
                   "action": {
                     "type": "string",
@@ -970,7 +1116,7 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest",
-            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec, id and action only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ -, an action other than play and publish, or a write without X-Requested-By."
+            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec, id and action only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ - or that holds a sign-in token, an action other than play and publish, or a write without X-Requested-By."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1007,6 +1153,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "responses": {
@@ -1062,6 +1211,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "parameters": [
@@ -1141,6 +1293,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The body is checked (an image must decode as the format its name says, a font must be a single sfnt face that the font probe accepts) and stored whole: a reader sees the old bytes or the new ones. Every stream with a supervisor that names the asset is given the new bytes, and every stream left stopped that names it is tried again. At most 2 uploads run at once: an upload waits up to 30 s for a slot. Once it has one, its body must arrive within 30 s plus 1 s per 256 KiB of its kind's limit (34 s for an image, 126 s for a font).",
@@ -1249,6 +1404,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Refused while a stream or a template names the asset (asset_in_use) or while the config holds entries the start skipped (config_invalid_entries).",
@@ -1305,6 +1463,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The mounts of the config's vod section, without their directories: no VOD answer carries a host path. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity.",
@@ -1361,6 +1522,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The directories, then the files, each by name in byte order, at most 10000 entries (truncated says there are more). Shown are the directories and the files a VOD input can name: a name that starts with '.', a name no VOD path can have, another extension, and anything that is no regular file or directory once symlinks are resolved inside the mount (a symlink that leaves it is not shown) are left out. used_by matches by name: a stream counts when one of its inputs names the mount and the path exactly as written. A file reached through an alias (an inner symlink, two mounts of one directory, a case-folding file system, a hard link) may list used_by: [] and still be refused on delete, which matches by identity.",
@@ -1413,6 +1577,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Served with ranges, If-None-Match (304) and If-Range; HEAD answers the headers alone. At most 8 reads run at once per user and 64 for the server: a read waits up to 5 s for a place, then gets 503 with Retry-After: 1. The write deadline is 30 s plus 1 s per 256 KiB of the file's size.",
@@ -1530,6 +1697,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The body is the file's raw bytes. Its first 512 bytes are checked before the rest is written: a .ts file starts with the sync byte 0x47 and holds it at byte 188, an MP4, MOV or M4V file starts with an ftyp, styp, moov, mdat, free, skip, wide or pnot box; nothing deeper is checked. Missing parent directories are created. The file is written whole beside its target and renamed over it, so a reader sees the old bytes or the new ones; the conditions are checked again right before the rename. A target that is a directory, or a parent that is a file, is a 409 before the body is read. At most 2 VOD uploads run at once: an upload waits up to 30 s for a slot. Once it has one, its body must arrive within 30 s plus 1 s per 256 KiB of its Content-Length (of the limit when it is unknown), and the answer within 60 s more.",
@@ -1641,6 +1811,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Removes one regular file, or a symlink itself and never its target; a directory is a 404. Refused with vod_file_in_use while a stream (in any state) uses the file: by name (an input names the mount and the path as written) or by identity (an input's file, symlinks followed, or its own entry, not followed, is the entry this path names, symlink not followed), so an alias of a file in use is refused too; errors lists the streams. Not protected: a symlink in the middle of a chain of symlinks, and a symlink to a directory an input's path goes through (deleting one fails those streams at their next pass; they recover when it is back). Refused with config_invalid_entries while the config holds entries the start skipped. Every VOD input's file is stated while the config is held, so on a slow file system a delete takes a while and edits wait for it; an I/O error in those checks answers 503 and deletes nothing.",
@@ -1700,6 +1873,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "responses": {
@@ -1750,6 +1926,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "parameters": [
@@ -1835,6 +2014,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "responses": {
@@ -1875,6 +2057,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "No body.",
@@ -1929,6 +2114,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Targets are edited in the config (webhooks section, PUT /api/v1/config); there is no route that creates or changes one. A target is shown by its URL's origin or by its file's path inside webhooks.file_root, never by its URL's path or query, its secret, its headers or a host path.",
@@ -1974,6 +2162,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "No body. The event goes to the named target alone, whatever its events and streams filters, through its queue like any other event: the 202 says it was queued, not delivered. Its delivery shows in the target's status (delivered, failures, last_error). Every call, one answered 404 included, counts one webhook.test in openstreamer_events_published_total and in the bus's published.",
@@ -2039,6 +2230,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Every live session of every output and of every publish, ordered by started_at then id: total counts every match, sessions holds the first limit of them. The sessions are in memory only, and a restart forgets them. A record holds the viewer's or the publisher's address, never a token, a query, a URL, a User-Agent or a header.",
@@ -2094,6 +2288,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "parameters": [
@@ -2141,6 +2338,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The session ends with the reason kicked, and its viewer is refused for 60 s: the same stream and output, the same address (an IPv6 one by its /64), and the same token or none. A kicked publisher is refused for 60 s on every publish protocol, by the same rule; its runtime stream, if it made one, ends when its publish slot goes idle. A connection output closes its connection; an HLS or DASH player is answered 403 on its next request. The token itself stays valid for other viewers until it expires.",
@@ -2189,6 +2389,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The policies in force, the config's policies section without the entries the start left out, by code. A token_secret that is set reads xxxxx, for every role.",
@@ -2230,6 +2433,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The policy, its token_secret read as xxxxx when set, with its ETag. The tag is of the stored policy, the secret included, and keyed per process: a change of the secret alone changes it, and it tells nothing of the secret.",
@@ -2283,6 +2489,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The edit is written to the config file's policies section and applied; the whole resulting config is judged. A policy edit restarts no stream. The policy's own rules, its compact JSON encoding of at most 65536 bytes included, and the rules across sections (a country rule needs sessions.geoip_db, require_token needs token_secret or sessions.token_secret, at most 100 policies) are answered 422 invalid_config.",
@@ -2389,6 +2598,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "Refused while a configured stream or a template names the policy in its own document (policy_in_use). An entry that the start left out of the config is not looked at for that. While the config still holds such an entry after the delete, the answer is 422 invalid_config with its errors, and nothing is deleted.",
@@ -2451,6 +2663,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "description": "The configured and runtime streams whose resolved spec names the policy, the templates that name it, and its refusals by reason since the server started or the code was created.",
@@ -2501,6 +2716,9 @@
         "security": [
           {
             "basicAuth": []
+          },
+          {
+            "signInToken": []
           }
         ],
         "responses": {
@@ -2539,6 +2757,11 @@
       "basicAuth": {
         "type": "http",
         "scheme": "basic"
+      },
+      "signInToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The token of a sign-in, which POST /api/v1/login answers, in the Authorization header with the Bearer scheme. It stands for the user that signed in. It is no play or publish token, and a play or publish token is refused here."
       }
     },
     "parameters": {
@@ -2846,14 +3069,17 @@
         }
       },
       "Unauthorized": {
-        "description": "unauthorized: no, malformed or wrong credentials.",
+        "description": "unauthorized: no, malformed or wrong credentials, answered with the Basic challenge. Or a Bearer credential that is no live sign-in's token: a text that is no sign-in token (a play or publish token is one such text), a token that was never issued, one that was signed out or ended at a limit, or one of a user whose password, role or streams list changed or who was removed. That is answered with the Bearer challenge and the message the sign-in token is not valid: sign in again, whatever the reason. A refused sign-in token is no failed login: it is counted against no address and no name, and is never a 429.",
         "headers": {
           "WWW-Authenticate": {
             "schema": {
               "type": "string",
-              "const": "Basic realm=\"openstreamer\""
+              "enum": [
+                "Basic realm=\"openstreamer\"",
+                "Bearer realm=\"openstreamer\", error=\"invalid_token\""
+              ]
             },
-            "description": "The challenge."
+            "description": "The challenge: Basic to a request that presented no Bearer credential, Bearer to one that did. A browser opens its own login dialog for the Basic challenge only, so a page that sends a sign-in token never gets one."
           }
         },
         "content": {
@@ -2865,7 +3091,7 @@
         }
       },
       "Forbidden": {
-        "description": "forbidden: a viewer on an editor's route; a user of the token role on any route but POST /api/v1/streams/{name}/token; on that route, a stream outside the user's streams list.",
+        "description": "forbidden: a viewer on an editor's route; a user of the token role on any route without x-token-role; on POST /api/v1/streams/{name}/token, a stream outside the user's streams list; on POST /api/v1/login, a sign-in token in place of the name and password.",
         "content": {
           "application/json": {
             "schema": {
@@ -4927,7 +5153,7 @@
       },
       "Token": {
         "type": "object",
-        "description": "A play or a publish token: the only document that ever holds one. It is not to be stored or logged.",
+        "description": "A play or a publish token: the only document that ever holds one. It is no sign-in token, and no credential of this API. It is not to be stored or logged.",
         "properties": {
           "token": {
             "type": "string",
@@ -5369,6 +5595,37 @@
           "role",
           "streams",
           "version"
+        ]
+      },
+      "SignedIn": {
+        "type": "object",
+        "description": "A sign-in: the only document that ever holds a sign-in token. It is not to be logged, and never to be put in a URL.",
+        "properties": {
+          "token": {
+            "type": "string",
+            "pattern": "^ossi_[A-Za-z0-9_-]{43}$",
+            "description": "The sign-in token, which a client sends in the Authorization header with the Bearer scheme. It is no play or publish token: the media listeners refuse it."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the sign-in ends at the latest: 7 days after it was opened, to the second, in UTC."
+          },
+          "idle_sec": {
+            "type": "integer",
+            "const": 43200,
+            "description": "The seconds without a use after which the sign-in ends before that: 43200, 12 hours."
+          },
+          "me": {
+            "$ref": "#/components/schemas/Me",
+            "description": "What GET /api/v1/me answers the user."
+          }
+        },
+        "required": [
+          "expires_at",
+          "idle_sec",
+          "me",
+          "token"
         ]
       },
       "Endpoints": {

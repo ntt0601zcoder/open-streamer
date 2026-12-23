@@ -184,7 +184,7 @@ func TestOfferThenAttach(t *testing.T) {
 
 func TestSlotCloseReparks(t *testing.T) {
 	r, _, ft := testRegistry(t)
-	pc, sc, _ := rtmpPair(t, "app/stream")
+	pc, sc := rtmpPair(t, "app/stream")
 	p := NewRTMP(sc)
 	t.Cleanup(func() { _ = p.Close() })
 	require.NoError(t, pc.WriteMedia(videoSeqMsg(1)))

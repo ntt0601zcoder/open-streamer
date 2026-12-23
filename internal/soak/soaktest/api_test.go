@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
 )
 
@@ -790,4 +792,153 @@ func TestImportsNoSoakPackage(t *testing.T) {
 			assert.NotContains(t, im.Path.Value, "/internal/soak", name)
 		}
 	}
+}
+
+// signInBackend is realBackend with what the answer to a sign-in reads.
+type signInBackend struct{ realBackend }
+
+func (signInBackend) Endpoints() api.Endpoints { return api.Endpoints{} }
+
+// TestSignIns: the fake has the server's sign-ins. Each request below goes
+// to the fake and to internal/api itself, each with a token of its own, and
+// both give the same status, error code and challenge.
+func TestSignIns(t *testing.T) {
+	list := make([]auth.User, 0, len(logins))
+	for role, l := range logins {
+		list = append(list, auth.User{Name: l.Name, Role: role, Hash: auth.NewHash(l.Password, []byte("0123456789abcdef"), 1)})
+	}
+	users, err := auth.NewUsers(list)
+	require.NoError(t, err)
+	real, err := api.New(api.Options{
+		Backend: signInBackend{}, Users: func() *auth.Users { return users }, Limiter: auth.NewLimiter(time.Now),
+		VOD: struct{ api.VODBackend }{},
+	})
+	require.NoError(t, err)
+	server := func(r request) (answer, []byte) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		real.ServeHTTP(w, r.build(t.Context(), t, ""))
+		return answerOf(w.Code, w.Header(), w.Body.Bytes()), w.Body.Bytes()
+	}
+	a := soaktest.NewAPI(t, map[string]http.HandlerFunc{"GET /api/v1/me": ok, "GET /api/v1/config": ok, putConfig: ok})
+	a.SetETag(etag)
+	fake := func(r request) (answer, []byte) {
+		t.Helper()
+		res, err := a.Client().Do(r.build(t.Context(), t, a.URL))
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+		body, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return answerOf(res.StatusCode, res.Header, body), body
+	}
+	post := map[string]string{"X-Requested-By": "test"}
+	bearer := func(token string, more map[string]string) map[string]string {
+		h := map[string]string{"Authorization": "Bearer " + token}
+		maps.Copy(h, more)
+		return h
+	}
+
+	// A sign-in with the name and the password, on each.
+	tokens := map[string]string{} // by "fake" and "real"
+	for name, do := range map[string]func(request) (answer, []byte){"fake": fake, "real": server} {
+		got, body := do(request{method: http.MethodPost, path: "/api/v1/login", user: soaktest.Viewer, header: post})
+		require.Equal(t, http.StatusOK, got.status, name)
+		var doc api.SignedIn
+		require.NoError(t, json.Unmarshal(body, &doc), name)
+		require.True(t, auth.SignInToken(doc.Token), name)
+		require.Equal(t, soaktest.SignInIdleSec, doc.IdleSec, name)
+		require.Equal(t, soaktest.Viewer.Name, doc.Me.Name, name)
+		require.Equal(t, auth.Viewer, doc.Me.Role, name)
+		require.WithinDuration(t, time.Now().Add(auth.SignInLife), doc.ExpiresAt, time.Minute, name)
+		tokens[name] = doc.Token
+	}
+	require.Equal(t, 1, a.SignIns())
+
+	unknown := redact.SignInPrefix + strings.Repeat("A", 43)
+	require.True(t, auth.SignInToken(unknown))
+	both := func(what string, want int, r func(token string) request) {
+		t.Helper()
+		f, _ := fake(r(tokens["fake"]))
+		s, _ := server(r(tokens["real"]))
+		require.Equal(t, want, s.status, "the server: %s", what)
+		if want < http.StatusBadRequest { // the body is the handler's
+			require.Equal(t, s.status, f.status, what)
+			return
+		}
+		require.Equal(t, s, f, what)
+	}
+	get := func(path string) func(string) request {
+		return func(token string) request {
+			return request{method: http.MethodGet, path: path, header: bearer(token, nil)}
+		}
+	}
+	both("the token lets its user in", http.StatusOK, get("/api/v1/me"))
+	both("with the role of its user", http.StatusForbidden, get("/api/v1/config"))
+	both("a query for secrets, before the role", http.StatusBadRequest, get("/api/v1/config?secrets=1"))
+	both("a write without X-Requested-By, before the token", http.StatusBadRequest, func(token string) request {
+		return request{method: http.MethodPost, path: "/api/v1/logout", header: bearer(token, nil)}
+	})
+	both("a token opens no sign-in", http.StatusForbidden, func(token string) request {
+		return request{method: http.MethodPost, path: "/api/v1/login", header: bearer(token, post)}
+	})
+	both("a token that is no sign-in", http.StatusUnauthorized, func(string) request {
+		return request{method: http.MethodGet, path: "/api/v1/me", header: bearer(unknown, nil)}
+	})
+	both("a token of no form", http.StatusUnauthorized, func(string) request {
+		return request{method: http.MethodPost, path: "/api/v1/logout", header: bearer("x", post)}
+	})
+	both("the scheme in another case", http.StatusOK, func(token string) request {
+		return request{method: http.MethodGet, path: "/api/v1/me", header: map[string]string{"Authorization": "bearer " + token}}
+	})
+	both("a sign-out of a token that is no sign-in", http.StatusNoContent, func(string) request {
+		return request{method: http.MethodPost, path: "/api/v1/logout", header: bearer(unknown, post)}
+	})
+	both("a sign-out with the name and the password ends nothing", http.StatusNoContent, func(string) request {
+		return request{method: http.MethodPost, path: "/api/v1/logout", user: soaktest.Viewer, header: post}
+	})
+	both("so the token still lets in", http.StatusOK, get("/api/v1/me"))
+	both("the sign-out", http.StatusNoContent, func(token string) request {
+		return request{method: http.MethodPost, path: "/api/v1/logout", header: bearer(token, post)}
+	})
+	both("the token after it", http.StatusUnauthorized, get("/api/v1/me"))
+	both("the sign-out again", http.StatusNoContent, func(token string) request {
+		return request{method: http.MethodPost, path: "/api/v1/logout", header: bearer(token, post)}
+	})
+	require.Zero(t, a.SignIns())
+	f, _ := fake(request{method: http.MethodGet, path: "/api/v1/me", header: bearer(unknown, nil)})
+	require.Equal(t, `Bearer realm="openstreamer", error="invalid_token"`, f.challenge)
+
+	// What a test does to the fake's sign-ins, and what the requests record.
+	editor, viewer, other := a.SignIn(soaktest.Editor), a.SignIn(soaktest.Viewer), a.SignIn(soaktest.Viewer)
+	require.NotEqual(t, viewer, other)
+	require.Equal(t, 3, a.SignIns())
+	f, _ = fake(request{method: http.MethodPut, path: "/api/v1/config", header: bearer(editor, map[string]string{
+		"X-Requested-By": "test", "Content-Type": "application/yaml", "If-Match": etag,
+	})})
+	require.Equal(t, http.StatusOK, f.status, "an editor's token writes")
+	a.EndSignIns(soaktest.Viewer.Name) // a changed password
+	require.Equal(t, 1, a.SignIns())
+	// In this order: the requests are read back by their place below.
+	for _, c := range []struct {
+		token string
+		want  int
+	}{{editor, http.StatusOK}, {viewer, http.StatusUnauthorized}, {other, http.StatusUnauthorized}} {
+		f, _ = fake(request{method: http.MethodGet, path: "/api/v1/me", header: bearer(c.token, nil)})
+		require.Equal(t, c.want, f.status)
+	}
+	a.EndSignIns("") // a restart
+	require.Zero(t, a.SignIns())
+	a.SignOut(editor) // nothing left to end
+
+	reqs := a.Requests()
+	first, last := reqs[0], reqs[len(reqs)-4]
+	require.Equal(t, soaktest.Viewer.Name, first.User)
+	require.False(t, first.Bearer, "the sign-in itself came with a name and a password")
+	require.Equal(t, http.MethodPut, last.Method)
+	require.True(t, last.Bearer)
+	require.Equal(t, soaktest.Editor.Name, last.User)
+	refused := reqs[len(reqs)-1]
+	require.True(t, refused.Bearer)
+	require.Empty(t, refused.User, "a token that is no live sign-in's names no user")
+	require.Equal(t, http.StatusUnauthorized, refused.Status)
 }

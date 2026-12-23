@@ -159,10 +159,17 @@ func (e *env) serve(tune func(*http.Server)) *httptest.Server {
 // openFeed opens the feed on srv as the viewer and starts reading it.
 func openFeed(t *testing.T, srv *httptest.Server) *sseClient {
 	t.Helper()
+	return openFeedAs(t, srv, basic("eye", viPass))
+}
+
+// openFeedAs opens the feed on srv with the credentials cred sets and
+// starts reading it.
+func openFeedAs(t *testing.T, srv *httptest.Server, cred reqOpt) *sseClient {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+pathEvents, nil)
 	require.NoError(t, err)
-	req.SetBasicAuth("eye", viPass)
+	cred(req)
 	res, err := srv.Client().Do(req) //nolint:bodyclose // closed by c.close, at the latest in the test's cleanup
 	require.NoError(t, err)
 	c := &sseClient{t: t, cancel: cancel, res: res, chunks: make(chan string, 64)}
