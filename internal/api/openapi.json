@@ -3494,7 +3494,7 @@
           },
           "position": {
             "type": "string",
-            "description": "The corner, or c for the centre; empty means tl.",
+            "description": "The corner, or c for the centre; empty means tl. With a rendition of resize_mode crop, it is that of the part of the picture that every rendition keeps.",
             "enum": [
               "",
               "tl",
@@ -3603,7 +3603,7 @@
           },
           "window_segments": {
             "type": "integer",
-            "description": "How many segments a playlist or a manifest lists, 3 to 60. 0 means the default, 6.",
+            "description": "The least number of segments that a playlist or a manifest lists, 3 to 60: it lists more where they last less than three target durations. 0 means the default, 6.",
             "minimum": 0,
             "maximum": 60
           }

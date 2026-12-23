@@ -14,6 +14,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
 )
 
 // livePackager is a packager on a clock that follows the media fed to it, a
@@ -293,6 +294,72 @@ func TestWindowThreeTargets(t *testing.T) {
 			assert.Zero(t, l.p.Errors())
 		})
 	}
+}
+
+// TestWindowThreeTargetsOfParts: the target duration may come from what a
+// playlist lists beside the segments, which round to 2 s here: an audio part
+// of 2.56 s, and the TS of a rung that goes on after rung 0 has stopped. The
+// playlists are read once, at the end, so none of them has said 3 s before.
+func TestWindowThreeTargetsOfParts(t *testing.T) {
+	aac, err := media.NewAACConfig([]byte{0x15, 0x90}) // 8 kHz: a frame lasts 128 ms
+	require.NoError(t, err)
+	const gop, frame = 62 * 3600, 1024 * media.ClockRate / 8000
+	check := func(t *testing.T, srv http.Handler, path string) {
+		t.Helper()
+		pl := media3(t, srv, path)
+		var sum time.Duration
+		for _, s := range pl.Segments {
+			sum += s.Duration
+		}
+		assert.Positive(t, pl.MediaSequence, path)
+		assert.Equal(t, 3, pl.TargetDuration, path)
+		assert.GreaterOrEqual(t, sum, 9*time.Second, "%s lists %d", path, len(pl.Segments))
+	}
+
+	t.Run("an audio part", func(t *testing.T) {
+		l := newLivePackager(t, Options{Target: 2 * media.ClockRate, Window: 3})
+		audio := int64(0)
+		for _, d := range synthRate(l.cfg, 1, 0, 62*9+1, 3600, 62) {
+			for ; audio < d.Frame.PTS; audio += frame {
+				l.p.Handle(hub.Delivery{Frame: media.Frame{
+					Track: 1, Config: aac, PTS: audio, DTS: audio, Key: true, Data: [][]byte{{0x21, 0x00}}, Epoch: 1,
+				}})
+			}
+			l.clk.Set(t0.Add(media.ToDuration(d.Frame.PTS)))
+			l.p.Handle(d)
+		}
+		check(t, serve(l.p), "/live/s/cmaf/v0.m3u8")
+		assert.Zero(t, l.p.Errors())
+	})
+
+	t.Run("a rung's TS", func(t *testing.T) {
+		const epochs = 9
+		h := hub.New(hub.Options{})
+		p := NewPackager(h, Options{Target: 2 * media.ClockRate, Window: 3, ABR: true, Now: farFuture})
+		for e := range uint32(epochs) {
+			start := int64(e) * (gop + 3600)
+			h.SetAnchor(media.Anchor{Epoch: e + 1, Start: start, Wall: t0.Add(media.ToDuration(start))})
+			for _, d := range synthLadderRate(t, e+1, start, 63, 3600, 63) {
+				if d.Frame.Track == 0 && d.Frame.PTS >= start+gop {
+					continue // rung 0 stops one frame early
+				}
+				p.Handle(d)
+			}
+		}
+		p.End()
+		check(t, serve(p), "/live/s/hls/v0.m3u8")
+		assert.Zero(t, p.Errors())
+	})
+
+	// Each on its own: the parts of a ladder cover the TS of its rungs.
+	e := EpochInfo{Tracks: []EpochTrack{{Track: 1, Config: aac}}}
+	for name, seg := range map[string]SegmentInfo{
+		"part": {Duration: gop, Parts: []CMAFPart{{Track: 1, Timing: fmp4.Timing{Duration: 20 * 1024}}}},
+		"TS":   {Duration: gop, VariantTS: []VariantTS{{Track: 1, Duration: gop + 3600}}},
+	} {
+		assert.Equal(t, 3, longestExtinf(seg, e), name)
+	}
+	assert.Equal(t, 2, longestExtinf(SegmentInfo{Duration: gop}, e))
 }
 
 // TestWindowAfterLowerTarget: a target duration that a lower target took

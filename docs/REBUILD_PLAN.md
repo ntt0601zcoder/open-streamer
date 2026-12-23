@@ -3672,7 +3672,10 @@ Items accepted for later, not yet placed in a milestone:
   the server after all. `TestAVSyncOutputs` met the same cap, and so does a
   wall of 9 silent cameras, whose DESCRIBE waits 1 s for audio. The cap is
   now 32 per address and 512 in all, a refused connection is answered 503,
-  and the test runs its seven RTSP players at once again.)
+  and the test runs its seven RTSP players at once again. The RTMP
+  listeners, which held 4 per address and 64 in all that neither play nor
+  publish yet, follow the same rule since V16 (v2.0.1): 32 and 512, and one
+  more is answered `NetConnection.Connect.Rejected`, or closed over RTMPS.)
 - ~~**`TestABRRespawn` flake** (`internal/e2e`, from M4b): failed once in
   CI (PR #55, -race) with conform's `gap-duration` on hls-ts:
   `gap-1-1.ts` EXTINF 3600 ticks against `2-1.ts`'s 14400 (1 missing

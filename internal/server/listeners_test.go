@@ -570,6 +570,18 @@ func TestListenerSwapFailsAndRestores(t *testing.T) {
 	assert.Equal(t, gen, s.generation("cam"))
 }
 
+// The claim of an SRT listener on 0.0.0.0 is for IPv4 alone; one on every
+// address, as it is bound or as its key writes it, is for both versions.
+func TestSRTClaim(t *testing.T) {
+	for addr, ipv4 := range map[string]bool{"0.0.0.0:9000": true, "[::]:9000": false, ":9000": false, "127.0.0.1:9000": false} {
+		lis, err := forManager(Addrs{SRT: addr, HTTP: "0.0.0.0:9000"}, config.Server{})
+		require.NoError(t, err)
+		require.Len(t, lis.Reserved, 2)
+		assert.False(t, lis.Reserved[0].IPv4, "HTTP: package net binds both versions")
+		assert.Equal(t, ipv4, lis.Reserved[1].IPv4, addr)
+	}
+}
+
 // When the listener an edit closed for a swap cannot be opened again, the
 // server does not run on without it: Run ends with the failure.
 func TestListenerRestoreFailsEndsRun(t *testing.T) {

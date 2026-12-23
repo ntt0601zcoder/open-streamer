@@ -220,9 +220,9 @@ func (c *collector) span() time.Duration {
 	return c.recv[len(c.recv)-1].Sub(c.recv[0])
 }
 
-// pipelineRun is a pipeline running into a hub with a collector. Once ended is
-// closed, the first input failure (a passive input's stall, a pull input
-// whose source has gone) cancels the run; an input that reaches its end
+// pipelineRun is a pipeline running into a hub with a collector. Once ended or
+// source is closed, the first input failure (a passive input's stall, a pull
+// input whose source has gone) cancels the run; an input that reaches its end
 // ends the run by itself.
 type pipelineRun struct {
 	p      *pipeline.Pipeline
@@ -237,6 +237,7 @@ type pipelineRun struct {
 
 	mu     sync.Mutex
 	events []pipeline.Event
+	source <-chan struct{} // endWith's; nil before it
 
 	waitOnce sync.Once
 	err      error
@@ -330,6 +331,7 @@ func startFeed(t *testing.T, fd feed, prepare ...func(h *hub.Hub)) *pipelineRun 
 func (r *pipelineRun) onEvent(ev pipeline.Event) {
 	r.mu.Lock()
 	r.events = append(r.events, ev)
+	source := r.source
 	r.mu.Unlock()
 	switch ev.Kind {
 	case pipeline.EventActive:
@@ -341,6 +343,8 @@ func (r *pipelineRun) onEvent(ev pipeline.Event) {
 		select {
 		case <-r.ended:
 			r.cancel()
+		case <-source:
+			r.cancel()
 		default:
 		}
 	case pipeline.EventDiscontinuity:
@@ -350,16 +354,13 @@ func (r *pipelineRun) onEvent(ev pipeline.Event) {
 // end marks the source ended.
 func (r *pipelineRun) end() { r.endMu.Do(func() { close(r.ended) }) }
 
-// endWith marks the source ended once done is closed, unless the run ends
-// first (a failure path where the source never ends).
+// endWith marks the source ended once done is closed. onEvent asks done
+// itself: a goroutine that passed it on could run after the failure that
+// follows it, and the input would connect again and read the source twice.
 func (r *pipelineRun) endWith(done <-chan struct{}) {
-	go func() {
-		select {
-		case <-done:
-			r.end()
-		case <-r.stop:
-		}
-	}()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.source = done
 }
 
 // wait waits for Run to return, then closes the hub and waits for the

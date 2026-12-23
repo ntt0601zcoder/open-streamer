@@ -3,6 +3,7 @@ package redact_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,10 @@ func TestText(t *testing.T) {
 		{"a secret that holds a URL", "Cam rtsp://admin:zq/ http://zq/ 1@cam/s phòng 2", "Cam xxxxx phòng 2"},
 		{"a secret that holds a URL that reads", "Cam rtsp://admin:zq/ http://zq@cam/s phòng 2", "Cam xxxxx http://xxxxx@cam/s phòng 2"},
 		{"a secret on two lines", "Cam rtsp://admin:zq\n1@cam/s phòng 2", "Cam xxxxx phòng 2"},
+		{"a secret with a space, on two lines", "Cam rtsp://admin:zq zq1\nzq2@cam/s phòng 2\nhết", "Cam xxxxx phòng 2\nhết"},
+		{"a secret with a slash, on two lines", "Cam rtsp://admin:zq/a\nzq2@cam/s phòng 2\nhết", "Cam xxxxx phòng 2\nhết"},
+		{"one with both, and CRLF", "Cam rtsp://admin:zq/a zq1\r\nzq2@cam/s phòng 2", "Cam xxxxx phòng 2"},
+		{"a mail address on the next line, after a bad port", "Cam http://h:80:80/ x\nGọi sales@shop.example\nhết", "Cam xxxxx\nhết"},
 		{"a query value that may run on", "Cam http://h:80:80/?token=zq zq2\nhết", "Cam xxxxx\nhết"},
 		{"an escaped one", "Cam http://h:80:80/?token%3Dzq zq2\nhết", "Cam xxxxx\nhết"},
 		{"a stream ID", "srt://h:x?streamid=read:cam:u:zq zq2\nhết", "xxxxx\nhết"},
@@ -60,6 +65,32 @@ func TestTextIsValue(t *testing.T) {
 	}
 }
 
+// TestTextReadsALineOnce: each of many broken URLs on a line may go on in the
+// next one, which is looked at once for all of them. The check is on growth,
+// as TestURLIsLinear's.
+func TestTextReadsALineOnce(t *testing.T) {
+	const n, times, bound = 4 << 10, 8, 32.0
+	for name, next := range map[string]string{"a long line": "a", "line breaks": "\n"} {
+		took := func(n int) time.Duration {
+			s := strings.Repeat("a://b:c ", n/8) + "\n" + strings.Repeat(next, 16*n) + "a"
+			best := time.Duration(1 << 62)
+			for range 3 {
+				start := time.Now()
+				redact.Text(s)
+				best = min(best, time.Since(start))
+			}
+			return max(best, time.Millisecond)
+		}
+		ratio := 0.0
+		for range 4 {
+			if ratio = float64(took(times*n)) / float64(took(n)); ratio < bound {
+				break
+			}
+		}
+		assert.Less(t, ratio, bound, "%s: the work grows faster than the text", name)
+	}
+}
+
 // FuzzText plants a secret in a URL inside a text: wherever the URL is
 // broken, neither the secret nor a half of it is shown, showing the shown
 // text again changes nothing, and the lines around it stay.
@@ -69,6 +100,9 @@ func FuzzText(f *testing.F) {
 		f.Add("http", s, uint8(1), uint8(1))
 		f.Add("srt", s, uint8(2), uint8(2))
 		f.Add("rtmp", s, uint8(3), uint8(3))
+		f.Add("rtsp", s, uint8(0), uint8(5))
+		f.Add("rtsp", s, uint8(0), uint8(6))
+		f.Add("rtsp", s, uint8(1), uint8(7))
 	}
 	f.Fuzz(func(t *testing.T, scheme, broken string, where, gap uint8) {
 		const a, b = "Zq7hunter", "Zq8hunter"
@@ -76,7 +110,11 @@ func FuzzText(f *testing.F) {
 			strings.ContainsAny(broken, "\r\n") || strings.Contains(broken, "://") {
 			return
 		}
-		secret := a + []string{"", " ", "/", "%", ":"}[int(gap)%5] + b
+		gaps := []string{"", " ", "/", "%", ":", "\n", " x\n", "/x\r\n"}
+		if where%4 > 1 || strings.Contains(broken, "@") {
+			gaps = gaps[:5] // Text's limit: a secret on two lines, and no userinfo that is still open
+		}
+		secret := a + gaps[int(gap)%len(gaps)] + b
 		var u string
 		switch where % 4 {
 		case 0:

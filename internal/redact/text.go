@@ -14,6 +14,10 @@ import (
 // read, and one that Value hides whole for a token that reads (Ahead), is
 // Value of it.
 //
+// A secret with a line break in it is hidden whole only as a password that
+// holds no '@' before the break and one break alone. No URL holds a line
+// break: this is for one that was wrapped when it was pasted.
+//
 // The bare mask it writes is no URL, so HoldsMask does not find it: a
 // caller that takes the shown text back looks for Mask itself
 // (spec.KeepTexts).
@@ -69,21 +73,20 @@ func appendAts(ats []int, s string, from, to int) []int {
 //   - the end of t;
 //   - the end of the run of text that holds the line's last '@' of ats
 //     (those in no URL that can be read, in order): what lies between may
-//     be a password with white space in it. When t holds none of '/', '?'
-//     and '#' and ends its line, the next line counts too: a URL wrapped
-//     inside its password;
+//     be a password with white space in it. The next line counts too where a
+//     URL may be wrapped inside its password: when t holds none of '/', '?'
+//     and '#' and ends its line, and when t holds a ':' and no '@', and the
+//     rest of its line none of ats;
 //   - the end of the line, when what is hidden so far holds a value that
 //     may run on past white space (runsOn).
 func unreadableEnd(l *Lookahead, t TextSpan, ats []int) int {
 	s, end := l.s, t.End
 	_, rest, _ := strings.Cut(s[t.At:end], "://")
 	stop := l.nextBreak(end)
-	if strings.TrimLeft(s[end:stop], asciiSpace) == "" && !strings.ContainsAny(rest, "/?#") {
-		next := stop
-		for next < len(s) && (s[next] == '\n' || s[next] == '\r') {
-			next++
-		}
-		stop = lineEnd(s, next)
+	i, _ := slices.BinarySearch(ats, stop)
+	open := strings.Contains(rest, ":") && !strings.Contains(rest, "@") && (i == 0 || ats[i-1] < end)
+	if open || strings.TrimLeft(s[end:stop], asciiSpace) == "" && !strings.ContainsAny(rest, "/?#") {
+		stop = l.wrapEnd(stop)
 	}
 	if i, _ := slices.BinarySearch(ats, stop); i > 0 && ats[i-1] >= end {
 		end, _ = runAt(s, ats[i-1], false)
