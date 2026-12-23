@@ -669,7 +669,7 @@ A run passes when all of this holds:
 - Every row that runs has evidence.
 - Every timestamp boundary below was crossed.
 - `tab-day`: the samples in which the console's tab shows the dashboard span at least 24 h. This is needed before the planned restart.
-- `sign-in-life`: the server refused the standing sign-in in use once its 7 days had ended, counted in time awake. A run whose server started again before that, or whose tool was down for 12 h, cannot show it, and its report says so.
+- `sign-in-life`: the server refused the standing sign-in in use once its 7 days had ended, counted in time awake. A run whose server started again before that, or whose tool was down for about 12 h in all, cannot show it, and its report says so.
 - The bounds are those that `clock-start` recorded, and the tool could read the server's journal at each of its starts.
 - The epilogue is done.
 
