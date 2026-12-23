@@ -25,7 +25,7 @@ func testPlan() soak.Plan {
 		NVENC: true, SourceHeight: 360, VODSeconds: 600,
 		Streams: []string{
 			"s-rtmp", "s-rtmps", "s-rtsp", "s-hls", "s-srtl", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-vod", "s-fo",
-			"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn",
+			"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn", "abr-loop", "s-av1",
 		},
 	}
 }

@@ -26,7 +26,7 @@ var (
 		NVENC: true, SourceHeight: 360, VODSeconds: 600,
 		Streams: []string{
 			"s-rtmp", "s-rtmps", "s-rtsp", "s-hls", "s-srtl", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-vod", "s-fo",
-			"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn",
+			"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn", "abr-loop", "s-av1",
 		},
 	}
 )
@@ -120,11 +120,12 @@ func rec(v any) Record {
 var testChildren = []struct {
 	name  string
 	cores float64
-}{{"abr-sw", 0.95}, {"abr-nv", 0.4}, {"abr-churn", 0.16}, {"thumbnailer", 0.05}}
+}{{"abr-sw", 0.95}, {"abr-nv", 0.4}, {"abr-churn", 0.16}, {"thumbnailer", 0.05}, {"abr-loop", 0.25}}
 
 // testRungs are the renditions of the ladders.
 var testRungs = map[string][]string{
 	"abr-sw": {"480p", "360p"}, "abr-nv": {"720p", "360p", "240p"}, "abr-churn": {"240p"},
+	"abr-loop": {"240p", "144p"},
 }
 
 // testSessions are the play sessions of a heartbeat: the long-lived
@@ -162,7 +163,10 @@ var testMetrics = sync.OnceValue(func() map[string]float64 {
 		set(0, "openstreamer_stream_drift_breaks_total", "stream", s)
 		set(0, "openstreamer_packager_errors_total", "stream", s, "name", s, "kind", "codec")
 	}
-	for _, s := range []string{"abr-sw", "abr-nv", "abr-churn", "s-tpl"} {
+	for _, s := range []string{"s-rtsp", "s-srtl", "s-srtc", "s-fo", "abr-sw"} { // RTSP and SRT inputs count what they lose
+		set(0, "openstreamer_stream_input_packets_lost_total", "stream", s, "input", "0")
+	}
+	for _, s := range []string{"abr-sw", "abr-nv", "abr-churn", "abr-loop", "s-tpl"} {
 		set(0, "openstreamer_transcoder_exits_total", "stream", s)
 		set(0, "openstreamer_transcoder_encoder_fallbacks_total", "stream", s)
 		set(0, "openstreamer_transcoder_encoder_refusals_total", "stream", s)
@@ -179,8 +183,11 @@ var testMetrics = sync.OnceValue(func() map[string]float64 {
 		set(0, "openstreamer_output_resyncs_total", "output", o)
 	}
 	set(600e6, "openstreamer_dvr_bytes", "stream", "s-fo") // of the 720 MB that dvr-size expects at 100 kB/s
-	for _, r := range []string{"queue", "write", "empty"} {
-		set(0, "openstreamer_dvr_dropped_segments_total", "stream", "s-fo", "reason", r)
+	set(120e6, "openstreamer_dvr_bytes", "stream", "abr-loop")
+	for _, s := range []string{"s-fo", "abr-loop"} {
+		for _, r := range []string{"queue", "write", "empty"} {
+			set(0, "openstreamer_dvr_dropped_segments_total", "stream", s, "reason", r)
+		}
 	}
 	for _, target := range []string{"hooks", "hookfile"} {
 		set(0, "openstreamer_webhook_delivered_total", "target", target)

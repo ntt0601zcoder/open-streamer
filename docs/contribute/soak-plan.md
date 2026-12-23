@@ -784,7 +784,7 @@ Sound against picture:
 
 So the soak says little about sound after a failover: a fail-back that left it 100 ms late on `s-fo` would pass. `TestAVSyncFailover` in `internal/e2e` holds every mark around both switches to 45 ms.
 
-Packets that an input lost are reported for each stream and day, and are not judged. `conform`, `decode-errors` and `player-lost` judge what a loss does to viewers.
+Packets that an input lost, by `openstreamer_stream_input_packets_lost_total`, are reported for each stream and day, and are not judged. `conform`, `decode-errors` and `player-lost` judge what a loss does to viewers.
 
 ## Day by day
 
