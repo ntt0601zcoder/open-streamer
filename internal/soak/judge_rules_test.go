@@ -290,71 +290,73 @@ var jrBounds = []string{
 }
 
 func TestJudgeChildrenExtra(t *testing.T) {
-	children := func(n int) func(*Sample) {
+	// over adds n children to those that the streams of the heartbeat have.
+	over := func(n int) func(*Sample) {
 		return func(s *Sample) {
-			for len(s.Children) < n {
+			for range n {
 				s.Children = append(s.Children, Proc{Name: "thumbnailer", PID: 2000 + len(s.Children)})
 			}
-			s.Children = s.Children[:n]
 		}
 	}
-	// unread has the children and no status, which alone would be four too many.
+	noChild := func(s *Sample) { s.Children = nil }
+	// unread has the children and no status, which alone would make each of
+	// them one too many.
 	unread := func(s *Sample) { s.APIErr, s.Streams = "timeout", nil }
 	const beat = SampleEvery
 	for name, tc := range map[string]struct {
 		run  func(r *jrRun)
 		want Severity
 	}{
-		"five for 130 s":  {func(r *jrRun) { r.beats(13*beat, children(5)) }, S2},
-		"seven for 130 s": {func(r *jrRun) { r.beats(13*beat, children(7)) }, S1},
-		"five for 110 s":  {func(r *jrRun) { r.beats(11*beat, children(5)) }, SeverityNone},
-		"seven for a moment of it": {func(r *jrRun) { // graded by its largest value
-			r.beats(6*beat, children(5))
-			r.beats(beat, children(7))
-			r.beats(6*beat, children(5))
+		"one too many for 130 s":   {func(r *jrRun) { r.beats(13*beat, over(1)) }, S2},
+		"three too many for 130 s": {func(r *jrRun) { r.beats(13*beat, over(3)) }, S1},
+		"one too many for 110 s":   {func(r *jrRun) { r.beats(11*beat, over(1)) }, SeverityNone},
+		"three too many for a moment of it": {func(r *jrRun) { // graded by its largest value
+			r.beats(6*beat, over(1))
+			r.beats(beat, over(3))
+			r.beats(6*beat, over(1))
 		}, S1},
-		"seven for a moment, then none too many": {func(r *jrRun) {
-			r.beats(beat, children(7))
-			r.beats(beat, children(4))
-			r.beats(13*beat, children(5))
+		"three too many for a moment, then none too many": {func(r *jrRun) {
+			r.beats(beat, over(3))
+			r.beats(beat, over(0))
+			r.beats(13*beat, over(1))
 		}, S2},
-		"seven for a moment of a window": {func(r *jrRun) {
-			r.beats(6*beat, children(5))
+		"three too many for a moment of a window": {func(r *jrRun) {
+			r.beats(6*beat, over(1))
 			r.planned("s-tpl", 6*beat)
-			r.beats(6*beat, children(7))
-			r.beats(7*beat, children(5))
+			r.beats(6*beat, over(3))
+			r.beats(7*beat, over(1))
 		}, S2},
 		"a break": {func(r *jrRun) {
-			r.beats(11*beat, children(5))
-			r.beats(beat, children(4))
-			r.beats(11*beat, children(5))
+			r.beats(11*beat, over(1))
+			r.beats(beat, over(0))
+			r.beats(11*beat, over(1))
 		}, SeverityNone},
 		"a planned window of any stream": {func(r *jrRun) {
 			r.planned("s-tpl", 5*time.Minute)
-			r.beats(5*time.Minute, children(5))
+			r.beats(5*time.Minute, over(1))
 		}, SeverityNone},
 		"a recovery window": {func(r *jrRun) {
 			r.beats(time.Minute)
 			r.pause(2*time.Minute, jrWaited)
-			r.beats(5*time.Minute, children(7))
+			r.beats(5*time.Minute, over(3))
 		}, SeverityNone},
 		"unread between, too short": {func(r *jrRun) {
-			r.beats(6*beat, children(5))
+			r.beats(6*beat, over(1))
 			r.beats(6*beat, unread)
-			r.beats(6*beat, children(5))
+			r.beats(6*beat, over(1))
 		}, SeverityNone},
 		"unread between, long enough": {func(r *jrRun) {
-			r.beats(6*beat, children(5))
-			r.beats(6*beat, unread, children(0))
-			r.beats(7*beat, children(5))
+			r.beats(6*beat, over(1))
+			r.beats(6*beat, unread, noChild)
+			r.beats(7*beat, over(1))
 		}, S2},
 		"no PID between": {func(r *jrRun) {
-			r.beats(6*beat, children(5))
+			r.beats(6*beat, over(1))
 			r.beats(6*beat, func(s *Sample) { s.Server, s.Children = Proc{}, nil })
-			r.beats(7*beat, children(5))
+			r.beats(7*beat, over(1))
 		}, S2},
 		"a thumbnailer with no PID": {func(r *jrRun) {
-			r.beats(13*beat, children(4), func(s *Sample) { jrStream(s, "s-tpl").TranscoderPID = 0 })
+			r.beats(13*beat, over(0), func(s *Sample) { jrStream(s, "s-tpl").TranscoderPID = 0 })
 		}, SeverityNone},
 	} {
 		jrBoth(t, name, func(r *jrRun) {
@@ -366,18 +368,18 @@ func TestJudgeChildrenExtra(t *testing.T) {
 			}
 			f := r.one("children-extra", "children", tc.want)
 			require.Equal(r.t, map[Severity]float64{S2: 1, S1: 3}[tc.want], f.Value)
-			if name != "seven for a moment, then none too many" {
+			if name != "three too many for a moment, then none too many" {
 				require.Equal(r.t, t0.Add(time.Minute), f.At)
 			}
 		})
 	}
 	jrBothBefore(t, "the clock-start cuts it in two", func(r *jrRun) {
-		r.beats(beat, children(7))
-		r.beats(8*beat, children(5))
+		r.beats(beat, over(3))
+		r.beats(8*beat, over(1))
 		at := r.start()
-		r.beats(8*beat, children(5))
+		r.beats(8*beat, over(1))
 		r.none("children-extra")
-		r.beats(6*beat, children(5))
+		r.beats(6*beat, over(1))
 		f := r.one("children-extra", "children", S2) // what was largest before the mark is not its
 		require.Equal(r.t, at, f.At)
 		require.Equal(r.t, 1.0, f.Value)
