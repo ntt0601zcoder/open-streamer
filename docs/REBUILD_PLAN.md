@@ -3064,6 +3064,7 @@ M6b's rulings are in its plan:
 - R-CN5: `server.api.cors` (origins, methods, headers, expose_headers, credentials, max_age_sec), defaults and 422 rules, restart-required; `Vary: Origin` on every API response while origins are listed and no CORS header at all without; `Authorization` and `X-Requested-By` always allowed; preflight 204 or 403, never charged to the login limiter.
 - R-CN6: `OPENSTREAMER_CONSOLE_SERVERS` is `osconsole`'s only: `name=address` entries, at most 32, errors that name the entry and never the value; a typed address follows the same grammar.
 - R-CN7: Basic credentials in one module variable of the tab, `credentials: 'omit'`, `AbortSignal.timeout`; a reload signs out; `osc.prefs` holds conveniences only; idle sign-out off by default; the cleartext warning judged by the server's URL.
+  **Amended by the user on 2026-12-23 (issue #125):** every reload asked for the password again, and the user asked for one mechanism for both kinds of console, naming a bearer token. So "a reload signs out" is no longer the rule. The server issues a sign-in token and the console sends it as `Authorization: Bearer`; no cookie anywhere, in either mode. The server's part is v2.0.2's (R-SI below). The console's part follows in its own repository: until it is released, the pinned console v2.0.1 keeps Basic credentials in the tab's memory as written above, and the rest of R-CN7 (`credentials: 'omit'`, `osc.prefs`, the cleartext warning) stands.
 - R-CN8: roles in the UI from `/me`: viewer reads, editor everything, token the Tokens page only; the server still decides.
 - R-CN9: a token exists only in the mint dialog's state and a player's own state; the preview mints 900 s with ID `console`; the browser's devtools logging is a known limit.
 - R-CN10: `GET /api/v1/me`, viewer role with `Route.Token`: name, role, streams, version and the bound media ports, never an IP or a path; play URLs are wrong behind a reverse proxy (README).
@@ -3099,7 +3100,7 @@ Out of M6b:
 |---|---|
 | A proxy in `osconsole` | Not planned (R-CN4) |
 | Live reload of `server.api.cors` | Not planned (R-CN5: restart-required, as all of `server`) |
-| A server-side console session (cookie or token); staying signed in across reloads | Not planned (R-CN7, the user's ruling) |
+| A server-side console session; staying signed in across reloads | By a sign-in token, never a cookie (the user's ruling of 2026-12-23, which replaces "Not planned"; issue #125). The server's part is done in v2.0.2 (R-SI below); the console's part follows |
 | A named server list in the embedded console | Not planned (the user's decision: `osconsole` only) |
 | Templates and users routes in the API | Backlog (M6.5 R-TP5); the config editor covers them |
 | A conditional create of a stream (`If-None-Match: *` on `PUT /streams/{n}`) | Backlog |
@@ -3109,6 +3110,63 @@ Out of M6b:
 | Translating the UI (it is English) | Backlog |
 | The API's forwarded client address behind a proxy; play URLs behind a proxy | Backlog (README) |
 | `/docs` beside `/console/` | M6c |
+
+R-SI, the API's sign-ins (v2.0.2, the server's part of issue #125; the
+user's ruling of 2026-12-23 that amends R-CN7):
+
+- R-SI1: the name. The new credential is a "sign-in token" and what it
+  stands for a "sign-in", in code, API and docs. "Session" stays the
+  play or publish session of `/api/v1/sessions` and `internal/sessions`,
+  "play token" and "publish token" stay `internal/token`'s, and `token`
+  stays a role. No kind stands for another: `internal/token` refuses a
+  sign-in token's form as malformed, and the API answers a play or a
+  publish token 401.
+- R-SI2: the routes. `POST /api/v1/signin`, let in by Basic credentials
+  through the wrapper's ordinary steps (limiter included), answers the
+  token, `expires_at`, `idle_sec` and the user's `/me` document;
+  `DELETE /api/v1/signin` ends the sign-in of the token that calls it and
+  is safe to repeat (a well-formed token that is no live sign-in's is a
+  204 there, and a request let in by a password ends nothing). Both take
+  every role (`Route.Token`). A sign-in token opens no sign-in: 403.
+- R-SI3: the credential. Every authenticated route takes
+  `Authorization: Bearer <sign-in token>` in place of Basic, with the
+  role and the `streams` list of the user in the set in force. Basic
+  keeps working. The token is read from the first `Authorization` header
+  only: never from a query, a cookie, a body or another header, and no
+  response sets a cookie.
+- R-SI4: the token. `ossi_` and 43 base64url characters of 32 bytes from
+  `crypto/rand`, new at every sign-in. `auth.SignIns` keeps only
+  HMAC-SHA-256 of it under a key drawn at start, in memory, and compares
+  in constant time: a restart signs everybody out.
+- R-SI5: the limits, constants and no config key: 12 h without a use, 7
+  days in all, 16 sign-ins per user and 256 in all, the one unused the
+  longest dropped. A use is every request that presents the token,
+  whatever its answer, and each keep-alive of an event feed it opened: a
+  page's own polling keeps its sign-in alive, and the 7 days end it.
+- R-SI6: a sign-in dies at once when its user's password hash, role or
+  `streams` list changes or the user is removed, by any path that
+  replaces the users set (the API's edits, a reload). The store judges a
+  sign-in against the set in force at every use, and the apply path tells
+  it of every replaced set (`SignIns.Sync`), so a password changed and
+  changed back revives nothing. An open event feed follows the rule it
+  had: it ends at the keep-alive after the users set was replaced; and it
+  ends at the keep-alive after its sign-in ended.
+- R-SI7: a refused token is a 401 with `WWW-Authenticate: Bearer` (never
+  Basic: no browser dialog over the page) and one fixed message. It is
+  not charged to the login limiter and logs no failed login: a guess of
+  256 bits needs no limit, and a limit by address would lock out the
+  honest browser whose sign-in ended, with everyone behind its address.
+  `openstreamer_api_sign_in_refused_total` counts them, and
+  `openstreamer_api_sign_ins` the live sign-ins.
+- R-SI8: nothing of a token or its hash is in a log, a metric, an event,
+  a status, an error or a document other than the sign-in's answer, which
+  is `Cache-Control: no-store`; `redact.SignInTokens`, in
+  `logging.Scrub`, masks one wherever a client put it. The access log
+  names the user as for a password.
+- R-SI9: CORS is unchanged (R-CN5): `Authorization` is always an allowed
+  header and a token needs no `credentials`, so a standalone console on a
+  listed origin needs no new setting, and an origin that is not listed
+  gets no further than before. The media listeners never take the token.
 
 What M6t, M6c and M7 start from is the M6b plan's "Hand-over": M6t
 keeps `internal/e2e/console_test.go`, named by feature, and its opt-in

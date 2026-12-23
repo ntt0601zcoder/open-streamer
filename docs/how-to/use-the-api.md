@@ -37,10 +37,35 @@ The role decides which routes the user may call:
 |---|---|
 | viewer | Every route that reads, except `GET /api/v1/config` and the profiling routes. |
 | editor | Every route. An editor reads, writes, ends sessions and mints tokens. |
-| token | `GET /api/v1/me`, and `POST /api/v1/streams/{name}/token` for a play token. Nothing else. |
+| token | `GET /api/v1/me`, `POST /api/v1/streams/{name}/token` for a play token, and the sign-in and sign-out. Nothing else. |
 
 A request without credentials, or with wrong ones, gets 401. A route that the role may not call gets 403.
 After 5 failed logins, a client address and user name wait, and get 429 with a `Retry-After` header until the wait ends.
+
+### Sign in once
+
+A client that makes many requests can sign in once, and then send a sign-in token in place of the password:
+
+```sh
+curl -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/signin
+```
+
+The answer holds `token`, the sign-in token, and `expires_at` and `idle_sec`, which say when the sign-in ends.
+Keep the token in a shell variable, here `SIGNIN`, and send it in the `Authorization` header:
+
+```sh
+curl -H "Authorization: Bearer $SIGNIN" http://127.0.0.1:8081/api/v1/me
+```
+
+The token has the role of its user on every route. To end the sign-in:
+
+```sh
+curl -H "Authorization: Bearer $SIGNIN" -X DELETE -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/signin
+```
+
+A sign-in token is not a play or a publish token, and never goes in a URL: the server reads it from that header alone.
+A request with a token that is not valid, or that ended, gets 401: sign in again.
+[Sign-ins](../concepts/security-model.md#sign-ins) lists what ends a sign-in, a restart of the server included.
 
 ### Send a write
 

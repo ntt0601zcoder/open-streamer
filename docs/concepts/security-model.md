@@ -7,7 +7,7 @@ audience: [operators, developers]
 ---
 
 This page says what the server protects, from whom, and where its protection ends.
-It covers the users and their roles, the secrets of the config, the play and publish tokens, and each feature that opens a door: publishing, VOD mounts, webhooks and the console.
+It covers the users and their roles, the sign-ins of the API, the secrets of the config, the play and publish tokens, and each feature that opens a door: publishing, VOD mounts, webhooks and the console.
 To report a vulnerability, follow the [security policy](https://github.com/ntt0601zcoder/open-streamer/security/policy).
 
 ## What the server trusts
@@ -23,7 +23,7 @@ Everyone else gets only what a role or a token allows: a viewer of the API, a pl
 ## Listeners and TLS
 
 The API listener, `server.api.listen`, is plain HTTP on `127.0.0.1:8081` by default.
-A Basic login there is only base64, so a password crosses the network in clear, and so does the config an editor reads.
+A Basic login there is only base64, so a password crosses the network in clear, and so do a sign-in token and the config an editor reads.
 The server logs a warning at start when that listener is not on a loopback address.
 
 The API for the network is `server.api.tls_listen`.
@@ -36,7 +36,8 @@ The server reads the pair again every 30 seconds, on `SIGHUP` and on `POST /api/
 
 ## Users and roles
 
-The API asks for HTTP Basic authentication on every route but `/healthz`.
+The API asks for the credentials of a user on every route but `/healthz`.
+They are the user's name and password, as HTTP Basic authentication, or the token of a [sign-in](#sign-ins).
 The console and these pages, on the same listener, ask for none.
 Each user of the config has one role:
 
@@ -44,7 +45,7 @@ Each user of the config has one role:
 |---|---|
 | `viewer` | Read: the streams, their status, the sessions, the assets, the VOD files, the events and the metrics. |
 | `editor` | Everything a viewer does, and write: edit the config and the streams, upload and delete files, kick sessions, mint play and publish tokens, and read the profiles at `/debug/pprof/`. |
-| `token` | Mint play tokens, and read its own `GET /api/v1/me`. Every other route answers it 403. |
+| `token` | Mint play tokens, read its own `GET /api/v1/me`, and sign in and out. Every other route answers it 403. |
 
 A `token` user is no editor and no viewer: give it to a backend that mints tokens for players.
 Its `streams` list limits the streams it may mint for, and it can never mint a publish token.
@@ -64,6 +65,61 @@ The server slows down a guess of a password:
 
 A login that succeeded is remembered, under a key that is new at each start, so the next request of that user costs no new hash.
 [Manage users](../how-to/manage-users.md) adds users and gives the exact limits.
+
+### Sign-ins
+
+A client that does not want to keep a password signs in once.
+`POST /api/v1/signin`, with the name and password, opens a sign-in and answers its sign-in token.
+The client then sends `Authorization: Bearer` with that token on each request, in place of the name and password.
+The token stands for the user that signed in: the same role, and the same `streams` list.
+`DELETE /api/v1/signin` ends the sign-in of the token that calls it, and is safe to repeat.
+Basic authentication keeps working on every route, so a script needs no sign-in.
+
+The server uses the word token for three things, and none of them stands for another:
+
+| Kind | What it is | Where it counts |
+|---|---|---|
+| A sign-in token | The credential of one sign-in of one API user. | On the API only. It never plays and never publishes: the media listeners refuse it. |
+| A play or a publish token | A signed text for one stream, which the mint route or `openstreamer sign-token` makes. | On the media listeners only. It is no credential of the API, which answers it 401. |
+| The `token` role | A role of a user, whatever credential that user sends. | In the config. |
+
+A sign-in token is 256 random bits, new at every sign-in, and nothing can be read from it.
+Only the name and password open a sign-in: a request that sends a sign-in token to `POST /api/v1/signin` gets 403.
+So a stolen token cannot make itself a successor.
+
+The server keeps the sign-ins in memory, and of each token only a keyed hash.
+Nothing of them is written to the config file or to any other file.
+
+> **Note:** A restart of the server signs everybody out. Each client signs in again with its password.
+
+A sign-in ends in one of these ways:
+
+- **A sign-out**, by `DELETE /api/v1/signin`.
+- **12 hours without a use.** Every request that sends the token is a use, whatever its answer, and so is each keep-alive of an event feed that the token opened. A page that polls the API on its own therefore keeps its sign-in alive while it is open.
+- **7 days after it was opened**, however much it is used. This limit ends the sign-in of a page that polls and is never closed.
+- **Too many sign-ins.** A user has at most 16, and the server 256. One more ends the sign-in that was unused the longest.
+- **A change of its user.** A sign-in ends with the edit or the reload that changes the user's password hash, role or `streams` list, or removes the user. A new hash of the same password counts as a change. The sign-ins of the other users go on.
+
+None of these limits is a setting.
+A sign-in that ended does not come back, also when a password is changed and then changed back.
+
+The server reads a sign-in token from the `Authorization` header alone:
+
+- Never from a query, a cookie, a request body or another header. So a token has no reason to be in a URL, and the server sets no cookie.
+- The answer of `POST /api/v1/signin` is the only answer that holds one, and has `Cache-Control: no-store`.
+- No log line, metric, event, status or error holds a sign-in token or its hash. The filter of the logs and of the errors masks one wherever a client put it.
+- The access log names the user of a request, whichever credential it sent.
+
+A token that is not valid gets 401 with one fixed message, whatever is wrong with it.
+The answer has a `WWW-Authenticate: Bearer` header, never the `Basic` one, so a browser does not open its own login dialog over the page that sent the token.
+
+A wrong sign-in token is not counted as a failed login, and never gets 429:
+
+- A guess of 256 random bits needs no limit, and a refusal costs the server one HMAC.
+- A limit by client address would lock out an honest browser whose sign-in ended while its page still polls, and everyone who shares its address.
+
+A wrong name or password on `POST /api/v1/signin` is a failed login like any other, with the limits above.
+The server counts the refused tokens in `openstreamer_api_sign_in_refused_total`.
 
 ### Writes from a browser
 
@@ -138,7 +194,10 @@ Two exceptions are deliberate, and neither covers a secret:
 - An answer of 422 to a config may quote a value you wrote.
 - The config text that `GET /api/v1/config` returns shows the paths of the host as the operator wrote them, such as `server.assets_dir`, `dvr.dir`, `server.tls.key_file` and `vod.path`. Whoever edits the config needs them, and only an editor may read the text.
 
-The answer of the route that mints a token is the one place that shows a token.
+Two answers show a token, and each shows only the token it made:
+
+- the answer of the route that mints a play or a publish token;
+- the answer of `POST /api/v1/signin`, which holds the sign-in token.
 
 ## Play tokens and sessions
 
@@ -153,7 +212,7 @@ A play token is a bearer credential for one stream:
 - Whoever holds it plays that stream, on every output and from any address, until it expires.
 - It is not bound to a viewer, an address or a device.
 - It is not encrypted: anyone who holds it can read its expiry and its ID.
-- It is not a login to the API, and a play token never publishes.
+- It is not a login to the API, and a play token never publishes. A [sign-in token](#sign-ins) of the API, in turn, never plays.
 - It is valid while the server's clock is before its expiry, with no allowance for clock skew. An expiry ends a viewing in progress, on every output.
 
 A kick ends one session, and refuses that viewer for 60 seconds. It does not revoke the token.
@@ -373,11 +432,18 @@ CORS is off by default, and then the API sends no CORS header at all.
 - `*` lets a script on any site that someone opens call the API from that person's browser, and read the answers. It reaches a server on a private network that the site itself cannot reach. Without a password, it reads `/healthz`, learns that the server is there, and can try passwords, which the login limits slow down but do not stop.
 - `credentials: true` lets a listed page send the browser's cookies and remembered logins. The console never needs it, and the server refuses it together with `*`.
 
+A page on a listed origin signs in and sends its sign-in token with no further setting.
+The `Authorization` header is always allowed, and a sign-in token is no cookie, so it needs no `credentials: true`.
+A browser never sends a sign-in token on its own: only the page that holds it sets the header.
+So a page of another site cannot use the sign-in of a page that is open in the same browser.
+A page on an origin that is not listed gets no further than before: the browser gives it no answer of the API, the answer of a sign-in included.
+
 [Allow another origin](../how-to/allow-another-origin.md) lists an origin.
 
 The event feed, `GET /api/v1/events`, is open to viewers.
 Its events never hold a secret or a path of the host.
 A feed ends when the users of the config change, so a removed user stops receiving events within 15 seconds.
+A feed that a sign-in token opened also ends within 15 seconds of the end of that sign-in.
 
 ## The environment
 
