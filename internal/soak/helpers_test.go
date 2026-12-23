@@ -7,22 +7,31 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 )
 
-// allStreamsPlan is a plan with every stream that ossoak init writes, whose
-// slices the test owns.
+// allStreamsPlan is a plan with every stream that ossoak init writes, in which
+// every row is active. The test owns its slices.
 func allStreamsPlan() soak.Plan {
 	p := soak.ForTestPlan
 	p.Streams = slices.Clone(p.Streams)
 	return p
 }
 
-// casesPlan is allStreamsPlan and the two streams of the cases added on
-// 2026-12-23 (D27), which ossoak init writes from the follow-up of lane 6
-// on: the plan in which every row is active.
-func casesPlan() soak.Plan {
-	p := allStreamsPlan()
-	p.Streams = append(p.Streams, "abr-loop", "s-av1")
+// laddersPlan and protocolsPlan are the plans of the two runs of D26.
+func laddersPlan() soak.Plan { return without(allStreamsPlan(), laddersWithout()...) }
+
+func protocolsPlan() soak.Plan {
+	p := without(allStreamsPlan(), append(protocolsWithout(), "abr-nv")...)
+	p.NVENC = false
 	return p
 }
+
+// laddersWithout and protocolsWithout are the streams that ossoak init is
+// told to leave out of each run. The second runs without NVENC, and so
+// without abr-nv.
+func laddersWithout() []string {
+	return []string{"s-rtmps", "s-rtsp", "s-hls", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-fo", "abr-churn", "abr-loop", "s-tpl", "s-churn"}
+}
+
+func protocolsWithout() []string { return []string{"s-srtl", "abr-sw", "s-av1"} }
 
 // without is p less some streams.
 func without(p soak.Plan, streams ...string) soak.Plan {

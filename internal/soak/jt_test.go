@@ -218,12 +218,14 @@ func (s *synthetic) regular(at time.Time) {
 var toggled = map[string][2]string{
 	"edit-outputs": {"on/a", "off/b"}, "edit-live": {"en", "vi"}, "edit-timeout": {"10", "12"},
 	"edit-rebuild": {"both/300", "video/300"}, "template-rebuild": {"10", "20"}, "asset-refresh": {"a", "b"},
+	"edit-meta": {"a", "b"},
 }
 
 // edits are what the server answers to the edit of each row that has one.
 var edits = map[string]string{
 	"edit-outputs": "outputs", "edit-live": "live", "edit-timeout": "live", "edit-rebuild": "rebuild",
 	"template-rebuild": "rebuild", "stream-churn": "live", "session-kick": "403", "failover": "pinned",
+	"edit-meta": "metadata",
 }
 
 // run makes the records of one start of a line of the timetable.
@@ -241,7 +243,7 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 	case "decode-probe":
 		s.add(end, soak.Event{At: begin, Row: c.Row, Kind: "probe", Target: turn.Row, Streams: []string{turn.Stream}, Window: c.Length, Expect: "ok", Got: "ok"})
 		// The measures take a turn of their own, so that every row has one
-		// about every 3 h and no clean week is silent.
+		// about every 3 h 8 min and no clean week is silent.
 		rows := soak.ProbeRows(plan)
 		for range 2 {
 			row := rows[s.av%len(rows)]
@@ -258,10 +260,22 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 			s.add(end, soak.Scan{At: end, Where: where, Kinds: map[string]int{}, Bytes: 4096})
 		}
 		return
-	case "dvr":
+	case "dvr", "dvr-ladder":
+		if c.Row == "dvr-ladder" {
+			check("first", 0)
+			check("bounded", 0)
+		}
 		check("200", 0)
 		s.add(end, soak.Event{At: begin, Row: c.Row, Kind: "check", Expect: "played", Got: "played", Window: 5 * time.Second})
 		s.add(end, soak.Window{At: begin, Dur: 5 * time.Second, Row: c.Row, Frames: 15000, Rules: map[string]int{}})
+		return
+	case "settings":
+		check("set", 0)
+		return
+	case "sign-ins":
+		check("admitted", 0)
+		check("unknown", 0)
+		check("bounded", 3)
 		return
 	case "auth":
 		check("401", 0)
@@ -401,6 +415,6 @@ func TestSyntheticDayKinds(t *testing.T) {
 	require.Equal(t, 192, events["av"], "96 slots, two measures each")
 	require.ElementsMatch(t, soak.ProbeRows(plan), slices.Collect(maps.Keys(measures)))
 	for row, n := range measures {
-		require.GreaterOrEqual(t, n, 8, "%s has one every 3 h", row)
+		require.GreaterOrEqual(t, n, 7, "%s has one every 3 h 8 min", row)
 	}
 }
