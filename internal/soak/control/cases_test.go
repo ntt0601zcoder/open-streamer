@@ -238,12 +238,15 @@ func (w *cbWorld) section() cbServer {
 
 func TestEditMeta(t *testing.T) {
 	w, s := cbWith(t, nil)
-	first := w.stream("s-rtmp")
+	first := w.stream("s-rtmp") // as ossoak init writes it
+	require.Equal(t, "soak-meta-a", first.Title)
+	require.Equal(t, "The first of the two sets of edit-meta.", first.Description)
+	require.Equal(t, []string{"soak", "set-a"}, first.Tags)
 	w.operate(s, "edit-meta")
 	second := w.stream("s-rtmp")
-	require.NotEqual(t, first.Title, second.Title)
-	require.NotEqual(t, first.Description, second.Description)
-	require.NotEqual(t, first.Tags, second.Tags)
+	require.Equal(t, "soak-meta-b", second.Title)
+	require.Equal(t, "The second of the two sets of edit-meta.", second.Description)
+	require.Equal(t, []string{"soak", "set-b"}, second.Tags)
 	require.Equal(t, spec.ChangeNone, spec.Diff(first, second), "nothing that runs is touched")
 	w.operate(s, "edit-meta")
 	require.True(t, first.Same(w.stream("s-rtmp")), "the document's own again")
@@ -631,20 +634,24 @@ func TestCLIToken(t *testing.T) {
 // TestCasesSkipped: an operation that the run gave no means for does
 // nothing, and its record says so.
 func TestCasesSkipped(t *testing.T) {
-	for row, strip := range map[string]func(o *Options){
-		"player-limit":  func(o *Options) { o.Fill = nil },
-		"listener-move": func(o *Options) { o.PlayRTSPS = nil },
-		"cli-token":     func(o *Options) { o.SignCLI = nil },
+	for _, c := range []struct {
+		row   string
+		strip func(o *Options)
+	}{
+		{"player-limit", func(o *Options) { o.Fill = nil }},
+		{"listener-move", func(o *Options) { o.PlayRTSPS = nil }},
+		{"cli-token", func(o *Options) { o.SignCLI = nil }},
+		{"cli-token", func(o *Options) { o.PlayTS = nil }},
 	} {
 		w := cbNewWorld(t)
 		o := w.options(1)
-		strip(&o)
+		c.strip(&o)
 		s := w.scheduler(o)
 		asked := len(w.api.Requests())
-		w.operate(s, row)
-		require.Equal(t, []string{">", ">skipped"}, cbPairs(w.events("", row)), row)
-		require.Len(t, w.api.Requests(), asked, row)
-		require.Empty(t, w.calls.All(), row)
+		w.operate(s, c.row)
+		require.Equal(t, []string{">", ">skipped"}, cbPairs(w.events("", c.row)), c.row)
+		require.Len(t, w.api.Requests(), asked, c.row)
+		require.Empty(t, w.calls.All(), c.row)
 	}
 }
 

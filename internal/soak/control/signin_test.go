@@ -99,6 +99,18 @@ func TestSignInRound(t *testing.T) {
 		"a page that fails": {
 			func(w *cbWorld) { w.refuse["GET /api/v1/me"] = http.StatusBadGateway }, []string{"admitted>http-5xx", "signed-out>signed-out"}, 0,
 		},
+		"a refusal that is not about the token": {
+			func(w *cbWorld) {
+				// The sign-in lives on, since the fake answers one that has
+				// ended with a 401 before any handler.
+				w.cases.signOut = func(rw http.ResponseWriter, _ *http.Request) {
+					w.mu.Lock()
+					w.refuse["GET /api/v1/me"] = http.StatusForbidden
+					w.mu.Unlock()
+					rw.WriteHeader(http.StatusNoContent)
+				}
+			}, []string{"admitted>admitted", "signed-out>http-4xx"}, 1,
+		},
 		"a sign-out that ends nothing": {
 			func(w *cbWorld) { w.cases.signOut = cbStatus(http.StatusNoContent) }, []string{"admitted>admitted", "signed-out>admitted"}, 1,
 		},
@@ -156,6 +168,13 @@ func TestSignInRevoke(t *testing.T) {
 		"GET me  Unauthorized", "GET me soak-viewer OK", "POST login soak-editor OK",
 	}, cbAsked(w)[:5])
 	require.True(t, guarded)
+	// The viewer's password is verified once more, which nothing recorded:
+	// the server has forgotten every login, and several come at once.
+	asked := w.api.Requests()
+	put := slices.IndexFunc(asked, func(r soaktest.Request) bool { return r.Method == http.MethodPut })
+	require.True(t, slices.ContainsFunc(asked[put:], func(r soaktest.Request) bool {
+		return r.Path == "/api/v1/me" && r.User == "soak-viewer" && !r.Bearer && r.Status == http.StatusOK
+	}), "the viewer's login is warm again")
 
 	// The hash is another one of the same password, at the server's rounds,
 	// and it stays; the viewer's is what it was.

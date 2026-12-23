@@ -33,7 +33,7 @@ func cbToggled(t *testing.T) *cbWorld {
 			case "abr-churn":
 				d.Transcode.Renditions[0].BitrateKbps = 320
 			case "s-rtmp":
-				d.Title, d.Description, d.Tags = "soak-meta-b", "soak-meta-b", []string{"soak-meta-b"}
+				d.Title, d.Description, d.Tags = "soak-meta-b", "The second of the two sets of edit-meta.", []string{"soak", "set-b"}
 			case "s-churn":
 				d.Name = "s-other"
 			}
@@ -96,7 +96,7 @@ func TestSchedulerDerivesStateAtStart(t *testing.T) {
 	require.NotContains(t, w.requests(""), "DELETE /api/v1/streams/s-churn")
 	require.Equal(t, []string{"metadata>metadata"}, cbPairs(w.events("edit", "edit-meta")))
 	got := w.stream("s-rtmp")
-	require.Equal(t, "Soak RTMP", got.Title)
+	require.Equal(t, "soak-meta-a", got.Title)
 	got = w.stream("s-vod")
 	require.Equal(t, "en", *got.AudioLanguage)
 	got = w.stream("abr-sw")

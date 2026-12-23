@@ -61,7 +61,7 @@ func cbStreams() []spec.Stream {
 		docs[i] = spec.Stream{Name: name, Inputs: in("udp://127.0.0.1:2" + strconv.Itoa(6000+i)), Outputs: &spec.Outputs{HLS: true}}
 	}
 	return append(docs, []spec.Stream{
-		{Name: "s-rtmp", Title: "Soak RTMP", Description: "the first of the soak", Tags: []string{"soak", "rtmp"}, Inputs: in("rtmp://127.0.0.1:21937/ingest/s-rtmp?mode=listen"), Outputs: &spec.Outputs{HLS: true, HTTPTS: true}, PlaybackPolicy: &rules},
+		{Name: "s-rtmp", Title: "soak-meta-a", Description: "The first of the two sets of edit-meta.", Tags: []string{"soak", "set-a"}, Inputs: in("rtmp://127.0.0.1:21937/ingest/s-rtmp?mode=listen"), Outputs: &spec.Outputs{HLS: true, HTTPTS: true}, PlaybackPolicy: &rules},
 		{Name: "s-srtl", Inputs: in("srt://127.0.0.1:29000?mode=listener&passphrase=" + cbPassphrase), Outputs: &spec.Outputs{HLS: true}},
 		{Name: "s-udp", Inputs: in("udp://127.0.0.1:25000"), Outputs: &spec.Outputs{HLS: true, HTTPTS: true}},
 		{Name: "s-httpts", Inputs: in("http://127.0.0.1:28080/live/s-udp/stream.ts"), Outputs: &spec.Outputs{RTMP: true}},

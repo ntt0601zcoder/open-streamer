@@ -32,7 +32,7 @@ const (
 	schedAsset         = "mark.png"  // asset-refresh alternates its two images
 	schedChurnStream   = "s-churn"
 	schedMetaStream    = "s-rtmp"           // edit-meta toggles its title, its description and its tags
-	schedMetaB         = "soak-meta-b"      // each of them, in the second state; in the first they are the document's
+	schedMetaB         = "soak-meta-b"      // the title in the second state; in the first, all three are the document's
 	schedShortInput    = "soak://short.mp4" // the file that stream-churn puts above s-churn's input
 )
 
@@ -291,7 +291,7 @@ func (s *Scheduler) doc(name string, st schedState) (spec.Stream, bool) {
 		}
 	case schedMetaStream:
 		if st.metaB {
-			d.Title, d.Description, d.Tags = schedMetaB, schedMetaB, []string{schedMetaB}
+			d.Title, d.Description, d.Tags = schedMetaB, "The second of the two sets of edit-meta.", []string{"soak", "set-b"}
 		}
 	}
 	return d, true
