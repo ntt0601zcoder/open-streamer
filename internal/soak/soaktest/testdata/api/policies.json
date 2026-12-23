@@ -1,0 +1,1 @@
+{"policies":[{"code":"soak-rules","allow_ips":["127.0.0.0/8"],"deny_ips":["127.0.0.9"],"allow_countries":["VN"],"deny_user_agents":["soak-denied-a"]},{"code":"soak-token","require_token":true,"token_secret":"xxxxx"}]}
