@@ -70,13 +70,14 @@ func jrReport(bound string, edit func(p *soak.Progress)) boundCase {
 	})
 }
 
-// jrWindows is a case of n windows of a row in a row, and one less below.
+// jrWindows is a case of n windows of a row in a row, and one less below. They
+// end before a heartbeat would be missed, which would be a pause.
 func jrWindows(bound string, n int, w soak.Window) boundCase {
 	return jrRecords(bound, "", func(at time.Time, under bool) []any {
 		n := jrPick(under, n-1, n)
 		out := make([]any, 0, n)
 		for i := range n {
-			w.At, w.Dur, w.Row = at.Add(time.Duration(i)*time.Minute), 15*time.Second, "out-srt"
+			w.At, w.Dur, w.Row = at.Add(time.Duration(i)*20*time.Second), 15*time.Second, "out-srt"
 			out = append(out, w)
 		}
 		return out
@@ -151,10 +152,12 @@ func boundCases11r() []boundCase {
 			return []any{soak.ConsoleTab{At: at, OK: under, Err: jrPick(under, "", "timeout")}}
 		}),
 		jrRecords("console-heap", "", func(at time.Time, under bool) []any {
-			tab := func(after time.Duration, heap uint64) any {
-				return soak.ConsoleTab{At: at.Add(after), OK: true, Heap: heap}
+			out := make([]any, 0, 12) // an hour of 40 MB, then one that reaches 60
+			for i := range cap(out) {
+				heap := jrPick(i < 6, 40e6, 60e6-jrPick[uint64](under, 1, 0))
+				out = append(out, soak.ConsoleTab{At: at.Add(time.Duration(i) * 10 * time.Minute), OK: true, Heap: heap})
 			}
-			return []any{tab(0, 40e6), tab(time.Hour, 60e6-jrPick[uint64](under, 1, 0)), tab(2*time.Hour, 40e6)}
+			return out
 		}),
 		jrCase("row-silent", "", func(j *soak.Judge, under bool) {
 			feedStart(j, t0)

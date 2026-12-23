@@ -1,6 +1,7 @@
 package soak
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -64,21 +65,21 @@ func jrNew(t *testing.T, whole bool) *jrRun {
 	return r
 }
 
-// jrBoth runs a test on a fakeEnv ("env") and through Judge.Feed ("feed"),
+// jrBoth runs a named test on a fakeEnv ("env") and through Judge.Feed ("feed"),
 // from a run-start and a clock-start at t0.
-func jrBoth(t *testing.T, test func(r *jrRun)) {
+func jrBoth(t *testing.T, name string, test func(r *jrRun)) {
 	t.Helper()
-	jrBothBefore(t, func(r *jrRun) {
+	jrBothBefore(t, name, func(r *jrRun) {
 		r.feed(mark("clock-start", r.at))
 		test(r)
 	})
 }
 
 // jrBothBefore is jrBoth without the clock-start.
-func jrBothBefore(t *testing.T, test func(r *jrRun)) {
+func jrBothBefore(t *testing.T, name string, test func(r *jrRun)) {
 	t.Helper()
-	for name, whole := range map[string]bool{"env": false, "feed": true} {
-		t.Run(name, func(t *testing.T) {
+	for half, whole := range map[string]bool{"env": false, "feed": true} {
+		t.Run(name+"/"+half, func(t *testing.T) {
 			defer jrCatch(t)
 			r := jrNew(t, whole)
 			if r.env != nil {
@@ -159,10 +160,15 @@ func (r *jrRun) planned(stream string, d time.Duration) {
 	r.env.windows = append(r.env.windows, fakeWindow{kind: "planned", stream: stream, from: r.at, to: r.at.Add(d)})
 }
 
-// pause lets d pass with no heartbeat and resumes. Most players never
-// progress in these runs, so the recovery window lasts its 900 s.
-func (r *jrRun) pause(d time.Duration) (from, closed time.Time) {
+// jrWaited is a player that no test here reads.
+const jrWaited = "play-s-srtl"
+
+// pause lets d pass with no heartbeat and resumes. The player waited reports
+// before it and must not report in the 900 s after it: that keeps the
+// recovery window open to its end.
+func (r *jrRun) pause(d time.Duration, waited string) (from, closed time.Time) {
 	from = r.at.Add(-SampleEvery)
+	r.feed(rec(jrPlayer(waited, from)))
 	r.at = r.at.Add(d)
 	closed = r.at.Add(900 * time.Second)
 	if r.env != nil {
@@ -266,7 +272,7 @@ func jrCounter(v float64, name string, labels map[string]string) func(*Sample) {
 }
 
 func TestJudgeRulesHealthy(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "three healthy hours", func(r *jrRun) {
 		r.beatsWith(3*time.Hour, jrPlaying("out-rtsp", nil))
 		for _, bound := range jrBounds {
 			r.none(bound)
@@ -292,6 +298,8 @@ func TestJudgeChildrenExtra(t *testing.T) {
 			s.Children = s.Children[:n]
 		}
 	}
+	// unread has the children and no status, which alone would be four too many.
+	unread := func(s *Sample) { s.APIErr, s.Streams = "timeout", nil }
 	const beat = SampleEvery
 	for name, tc := range map[string]struct {
 		run  func(r *jrRun)
@@ -300,10 +308,21 @@ func TestJudgeChildrenExtra(t *testing.T) {
 		"five for 130 s":  {func(r *jrRun) { r.beats(13*beat, children(5)) }, S2},
 		"seven for 130 s": {func(r *jrRun) { r.beats(13*beat, children(7)) }, S1},
 		"five for 110 s":  {func(r *jrRun) { r.beats(11*beat, children(5)) }, SeverityNone},
-		"seven for a moment of it": {func(r *jrRun) {
+		"seven for a moment of it": {func(r *jrRun) { // graded by its largest value
 			r.beats(6*beat, children(5))
 			r.beats(beat, children(7))
 			r.beats(6*beat, children(5))
+		}, S1},
+		"seven for a moment, then none too many": {func(r *jrRun) {
+			r.beats(beat, children(7))
+			r.beats(beat, children(4))
+			r.beats(13*beat, children(5))
+		}, S2},
+		"seven for a moment of a window": {func(r *jrRun) {
+			r.beats(6*beat, children(5))
+			r.planned("s-tpl", 6*beat)
+			r.beats(6*beat, children(7))
+			r.beats(7*beat, children(5))
 		}, S2},
 		"a break": {func(r *jrRun) {
 			r.beats(11*beat, children(5))
@@ -316,36 +335,53 @@ func TestJudgeChildrenExtra(t *testing.T) {
 		}, SeverityNone},
 		"a recovery window": {func(r *jrRun) {
 			r.beats(time.Minute)
-			r.pause(2 * time.Minute)
+			r.pause(2*time.Minute, jrWaited)
 			r.beats(5*time.Minute, children(7))
 		}, SeverityNone},
 		"unread between, too short": {func(r *jrRun) {
 			r.beats(6*beat, children(5))
-			r.beats(6*beat, children(0), func(s *Sample) { s.APIErr, s.Streams = "timeout", nil })
+			r.beats(6*beat, unread)
 			r.beats(6*beat, children(5))
 		}, SeverityNone},
 		"unread between, long enough": {func(r *jrRun) {
 			r.beats(6*beat, children(5))
-			r.beats(6*beat, func(s *Sample) { s.APIErr, s.Streams = "timeout", nil })
+			r.beats(6*beat, unread, children(0))
+			r.beats(7*beat, children(5))
+		}, S2},
+		"no PID between": {func(r *jrRun) {
+			r.beats(6*beat, children(5))
+			r.beats(6*beat, func(s *Sample) { s.Server, s.Children = Proc{}, nil })
 			r.beats(7*beat, children(5))
 		}, S2},
 		"a thumbnailer with no PID": {func(r *jrRun) {
 			r.beats(13*beat, children(4), func(s *Sample) { jrStream(s, "s-tpl").TranscoderPID = 0 })
 		}, SeverityNone},
 	} {
-		t.Run(name, func(t *testing.T) {
-			jrBoth(t, func(r *jrRun) {
-				r.beats(time.Minute)
-				tc.run(r)
-				if tc.want == SeverityNone {
-					r.none("children-extra")
-					return
-				}
-				f := r.one("children-extra", "children", tc.want)
+		jrBoth(t, name, func(r *jrRun) {
+			r.beats(time.Minute)
+			tc.run(r)
+			if tc.want == SeverityNone {
+				r.none("children-extra")
+				return
+			}
+			f := r.one("children-extra", "children", tc.want)
+			require.Equal(r.t, map[Severity]float64{S2: 1, S1: 3}[tc.want], f.Value)
+			if name != "seven for a moment, then none too many" {
 				require.Equal(r.t, t0.Add(time.Minute), f.At)
-			})
+			}
 		})
 	}
+	jrBothBefore(t, "the clock-start cuts it in two", func(r *jrRun) {
+		r.beats(beat, children(7))
+		r.beats(8*beat, children(5))
+		at := r.start()
+		r.beats(8*beat, children(5))
+		r.none("children-extra")
+		r.beats(6*beat, children(5))
+		f := r.one("children-extra", "children", S2) // what was largest before the mark is not its
+		require.Equal(r.t, at, f.At)
+		require.Equal(r.t, 1.0, f.Value)
+	})
 }
 
 func TestJudgeHeartbeatSparse(t *testing.T) {
@@ -360,7 +396,7 @@ func TestJudgeHeartbeatSparse(t *testing.T) {
 			}
 		}
 	}
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "a thin hour", func(r *jrRun) {
 		beats(r, 180, 20*time.Second)
 		r.none("heartbeat-sparse", "the hour is not whole yet")
 		beats(r, 2, SampleEvery)
@@ -369,11 +405,11 @@ func TestJudgeHeartbeatSparse(t *testing.T) {
 		require.Equal(r.t, t0, f.At)
 		r.review(f)
 	})
-	jrBoth(t, func(r *jrRun) { // 330 in an hour, then a partial one of 100, then a pause
+	jrBoth(t, "330 in an hour, then a partial one of 100, then a pause", func(r *jrRun) {
 		beats(r, 300, SampleEvery)
 		beats(r, 30, 20*time.Second)
 		beats(r, 100, SampleEvery)
-		r.pause(2 * time.Hour)
+		r.pause(2*time.Hour, jrWaited)
 		beats(r, 300, SampleEvery)
 		r.none("heartbeat-sparse")
 	})
@@ -401,7 +437,7 @@ func TestJudgeHeartbeatSparse(t *testing.T) {
 }
 
 func TestJudgePTSJumpAndWrapEvidence(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "wraps, then jumps", func(r *jrRun) {
 		r.beatsWith(time.Minute, jrPlaying("out-srt", func(p *Progress) { p.Wraps = 1 }))
 		r.beatsWith(time.Minute, jrPlaying("out-srt", func(p *Progress) { p.Wraps = 2 }))
 		r.none("pts-jump")
@@ -416,7 +452,7 @@ func TestJudgePTSJumpAndWrapEvidence(t *testing.T) {
 }
 
 func TestJudgeSecretS1(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "found, and blind", func(r *jrRun) {
 		r.beats(time.Minute)
 		r.feed(rec(Scan{At: r.at, Where: "journal", Kinds: map[string]int{"secret": 0}}))
 		r.none("secret")
@@ -426,9 +462,9 @@ func TestJudgeSecretS1(t *testing.T) {
 		r.feed(rec(Scan{At: r.at, Where: "journal", Blind: true}))
 		r.one("scan-blind", "secret-scan", S2)
 	})
-	jrBoth(t, func(r *jrRun) { // in a recovery window a scan may be blind, and may find
+	jrBoth(t, "in a recovery window a scan may be blind, and may find", func(r *jrRun) {
 		r.beats(time.Minute)
-		r.pause(2 * time.Minute)
+		r.pause(2*time.Minute, jrWaited)
 		r.beats(time.Minute)
 		r.feed(rec(Scan{At: r.at, Where: "journal", Blind: true, Kinds: map[string]int{"secret": 1}}))
 		r.none("scan-blind")
@@ -437,7 +473,7 @@ func TestJudgeSecretS1(t *testing.T) {
 }
 
 func TestJudgeGuardRecordIsSecret(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "a guard record", func(r *jrRun) {
 		r.beats(time.Minute)
 		r.feed(rec(GuardHit{At: r.at, Record: "sample", Kinds: []string{"secret"}}))
 		// The sample beside it has lost what could hold the text.
@@ -455,7 +491,7 @@ func TestJudgeGuardRecordIsSecret(t *testing.T) {
 }
 
 func TestJudgeRowSilentHeartbeatTime(t *testing.T) {
-	jrBoth(t, func(r *jrRun) { // an output row
+	jrBoth(t, "an output row", func(r *jrRun) {
 		r.beatsWith(time.Minute, jrPlaying("out-rtsp", nil))
 		at := r.at
 		r.beats(2 * SampleEvery)
@@ -469,15 +505,15 @@ func TestJudgeRowSilentHeartbeatTime(t *testing.T) {
 		r.beats(2 * SampleEvery)
 		require.Equal(r.t, f.At, r.one("row-silent", "out-rtsp", S2).At, "it ended with the next record")
 	})
-	jrBoth(t, func(r *jrRun) { // a pause, and its recovery window
+	jrBoth(t, "a pause, and its recovery window", func(r *jrRun) {
 		r.beatsWith(time.Minute, jrPlaying("out-rtsp", nil))
-		_, closed := r.pause(30 * time.Second)
+		_, closed := r.pause(30*time.Second, "out-rtsp")
 		r.beats(closed.Sub(r.at) + 2*SampleEvery)
 		r.none("row-silent")
 		r.beats(SampleEvery)
 		require.Equal(r.t, closed, r.one("row-silent", "out-rtsp", S2).At)
 	})
-	jrBoth(t, func(r *jrRun) { // reports that come a moment before and after their heartbeat
+	jrBoth(t, "reports that come a moment before and after their heartbeat", func(r *jrRun) {
 		r.beats(SampleEvery)
 		for i := range 60 {
 			late := time.Duration(i%2) * 20 * time.Millisecond
@@ -492,7 +528,7 @@ func TestJudgeRowSilentHeartbeatTime(t *testing.T) {
 		}
 		r.none("row-silent")
 	})
-	jrBoth(t, func(r *jrRun) { // a schedule row
+	jrBoth(t, "a schedule row", func(r *jrRun) {
 		r.none("row-silent")
 		for range 5 {
 			r.beats(time.Minute)
@@ -505,7 +541,7 @@ func TestJudgeRowSilentHeartbeatTime(t *testing.T) {
 		r.beats(SampleEvery)
 		require.Equal(r.t, at, r.one("row-silent", "churn-players", S2).At)
 	})
-	jrBoth(t, func(r *jrRun) { // a hold is a record
+	jrBoth(t, "a hold is a record", func(r *jrRun) {
 		r.feed(rec(Event{At: r.at, Row: "config-put", Kind: "op"}))
 		r.beats(15 * time.Minute)
 		r.feed(rec(Event{At: r.at, Row: "config-put", Kind: "hold", Got: "wrap", Value: 60}))
@@ -514,12 +550,12 @@ func TestJudgeRowSilentHeartbeatTime(t *testing.T) {
 		r.beats(6 * time.Minute)
 		r.one("row-silent", "config-put", S2)
 	})
-	jrBoth(t, func(r *jrRun) { // a window is a record of the row that ran it, never of the player's
+	jrBoth(t, "a window is a record of the row that ran it, never of the player's", func(r *jrRun) {
 		r.feed(rec(jrPlayer("out-rtsp", r.at)), rec(Window{At: r.at, Row: "out-rtsp"}))
 		r.beatsWith(time.Minute, func(at time.Time) any { return Window{At: at, Row: "out-rtsp"} })
 		r.one("row-silent", "out-rtsp", S2)
 	})
-	jrBothBefore(t, func(r *jrRun) { // the clock-start cuts a silence in two
+	jrBothBefore(t, "the clock-start cuts a silence in two", func(r *jrRun) {
 		r.feed(rec(jrPlayer("out-rtsp", r.at)))
 		r.beats(5 * time.Minute)
 		require.True(r.t, r.one("row-silent", "out-rtsp", S2).Calibration)
@@ -533,7 +569,7 @@ func TestJudgeRowSilentHeartbeatTime(t *testing.T) {
 }
 
 func TestJudgeWindowError(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "windows in a row, by row", func(r *jrRun) {
 		window := func(row, err string) {
 			r.beats(time.Minute)
 			r.feed(rec(Window{At: r.at.Add(-20 * time.Second), Dur: 15 * time.Second, Row: row, Err: err}))
@@ -552,7 +588,7 @@ func TestJudgeWindowError(t *testing.T) {
 		window("out-srt", "eof")
 		require.Equal(r.t, 6.0, r.one("window-error", "out-srt", S1).Value)
 	})
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "a planned window, and a clean one", func(r *jrRun) {
 		window := func(err string) {
 			r.beats(time.Minute)
 			r.feed(rec(Window{At: r.at.Add(-20 * time.Second), Dur: 15 * time.Second, Row: "play-s-udp", Err: err}))
@@ -565,8 +601,26 @@ func TestJudgeWindowError(t *testing.T) {
 		window("") // resets
 		window("timeout")
 		r.none("window-error")
+		r.planned("s-udp", time.Minute)
+		window("") // so does a clean one that is excused
+		r.beats(time.Minute)
+		window("timeout")
+		r.none("window-error")
 	})
-	jrBoth(t, func(r *jrRun) { // the hourly read of the recording
+	jrBothBefore(t, "the clock-start starts the counts again", func(r *jrRun) {
+		window := func() {
+			r.beats(time.Minute)
+			r.feed(rec(Window{At: r.at.Add(-20 * time.Second), Dur: 15 * time.Second, Row: "play-s-udp", Err: "eof", Rules: map[string]int{"gap": 1}}))
+		}
+		window()
+		r.start()
+		window()
+		r.none("window-error")
+		window()
+		r.none("conform-persist")
+		require.False(r.t, r.one("window-error", "play-s-udp", S2).Calibration)
+	})
+	jrBoth(t, "the hourly read of the recording", func(r *jrRun) {
 		read := func(err string) {
 			r.sparse(time.Hour)
 			r.feed(rec(Window{At: r.at.Add(-20 * time.Second), Dur: 5 * time.Second, Row: "dvr", Err: err, Frames: 15000, Resets: 1}))
@@ -582,7 +636,7 @@ func TestJudgeWindowError(t *testing.T) {
 }
 
 func TestJudgeConform(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "the violations of a window, and a rule that persists", func(r *jrRun) {
 		window := func(err string, rules map[string]int) {
 			r.beats(time.Minute)
 			r.feed(rec(Window{At: r.at.Add(-20 * time.Second), Dur: 15 * time.Second, Row: "play-s-udp", Err: err, Rules: rules}))
@@ -607,7 +661,14 @@ func TestJudgeConform(t *testing.T) {
 		require.Equal(r.t, first, f.At)
 		require.Equal(r.t, []string{"play-s-udp", "6", "1", "1", "5", "gap 4, overlap 1"}, r.row(ruleTitleConform, "play-s-udp"))
 	})
-	jrBoth(t, func(r *jrRun) { // three rules in turn are no streak
+	jrBoth(t, "two rules that persist share a finding", func(r *jrRun) {
+		for _, rules := range []map[string]int{{"overlap": 1}, {"overlap": 1, "gap": 1}, {"overlap": 1, "gap": 1}, {"overlap": 1, "gap": 1}, {"overlap": 1}} {
+			r.beats(time.Minute)
+			r.feed(rec(Window{At: r.at, Row: "play-s-udp", Rules: rules}))
+		}
+		require.Equal(r.t, "gap overlap", r.one("conform-persist", "play-s-udp", S1).Text)
+	})
+	jrBoth(t, "three rules in turn are no streak", func(r *jrRun) {
 		for i := range 9 {
 			r.beats(time.Minute)
 			r.feed(rec(Window{At: r.at, Row: "play-s-udp", Rules: map[string]int{fmt.Sprint(i % 3): 1}}))
@@ -620,7 +681,7 @@ func TestJudgeWindowSpan(t *testing.T) {
 	broken := func(row string, at time.Time, dur time.Duration) Record {
 		return rec(Window{At: at, Dur: dur, Row: row, Rules: map[string]int{"gap": 1}, Frames: 700})
 	}
-	jrBoth(t, func(r *jrRun) { // over the start of a planned window
+	jrBoth(t, "over the start of a planned window", func(r *jrRun) {
 		r.beats(5 * time.Minute)
 		at := r.at
 		r.planned("s-fo", 4*time.Minute+30*time.Second)
@@ -630,9 +691,9 @@ func TestJudgeWindowSpan(t *testing.T) {
 		r.feed(broken("play-s-fo", at.Add(-121*time.Second), 120*time.Second))
 		r.one("conform", "play-s-fo", S2)
 	})
-	jrBoth(t, func(r *jrRun) { // over a suspend, and after its recovery window
+	jrBoth(t, "over a suspend, and after its recovery window", func(r *jrRun) {
 		r.beats(5 * time.Minute)
-		from, closed := r.pause(2 * time.Minute)
+		from, closed := r.pause(2*time.Minute, jrWaited)
 		r.beats(time.Minute)
 		r.feed(broken("out-srt", from.Add(-5*time.Second), 135*time.Second))
 		r.beats(closed.Sub(r.at) - time.Minute)
@@ -642,7 +703,7 @@ func TestJudgeWindowSpan(t *testing.T) {
 		r.feed(broken("out-srt", closed.Add(time.Second), 15*time.Second))
 		r.one("conform", "out-srt", S2)
 	})
-	jrBoth(t, func(r *jrRun) { // the recording's read is judged by when it reads
+	jrBoth(t, "the recording's read is judged by when it reads", func(r *jrRun) {
 		r.planned("s-fo", 4*time.Minute+30*time.Second)
 		r.beats(2 * time.Minute)
 		r.feed(broken("dvr", r.at.Add(-10*time.Second), 5*time.Second))
@@ -654,7 +715,7 @@ func TestJudgeWindowSpan(t *testing.T) {
 }
 
 func TestJudgeConsoleDown(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "the Dashboard not shown", func(r *jrRun) {
 		tab := func(ok bool, err string) {
 			r.beats(time.Minute)
 			r.feed(rec(ConsoleTab{At: r.at.Add(-time.Second), OK: ok, Err: err, Heap: 40e6}))
@@ -676,31 +737,78 @@ func TestJudgeConsoleDown(t *testing.T) {
 		tab(false, "timeout")
 		require.Equal(r.t, 3.0, slices.MaxFunc(r.of("console-down"), func(a, b Finding) int { return int(a.Value - b.Value) }).Value)
 	})
+	jrBothBefore(t, "the clock-start starts the count again", func(r *jrRun) {
+		down := func() {
+			r.beats(time.Minute)
+			r.feed(rec(ConsoleTab{At: r.at.Add(-time.Second), Err: "timeout"}))
+		}
+		down()
+		down()
+		r.start()
+		down()
+		of := r.of("console-down")
+		require.Len(r.t, of, 2)
+		f := of[slices.IndexFunc(of, func(f Finding) bool { return !f.Calibration })]
+		require.Equal(r.t, 1.0, f.Value)
+	})
 }
 
 func TestJudgeConsoleHeap(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
-		hour := func(heap uint64) { // its least sample is heap, and a garbage collection is due in the others
-			for i := range 6 {
-				r.beats(10 * time.Minute)
-				h := heap
-				if i != 3 {
-					h *= 4
-				}
-				r.feed(rec(ConsoleTab{At: r.at.Add(-time.Second), OK: true, Heap: h}))
-			}
+	// tabs feeds samples of the heaps, in MB, 10 min apart.
+	tabs := func(r *jrRun, heaps ...uint64) {
+		for _, mb := range heaps {
+			r.beats(10 * time.Minute)
+			r.feed(rec(ConsoleTab{At: r.at.Add(-time.Second), OK: true, Heap: mb * 1e6}))
 		}
-		hour(40e6)
-		hour(59e6)
-		hour(60e6)
+	}
+	first := []uint64{40, 160, 38, 42, 20, 40} // a median of 40
+	jrBoth(t, "the median of the last hour", func(r *jrRun) {
+		tabs(r, first...)
+		tabs(r, 59, 59, 59, 59, 59, 59)
+		tabs(r, 400, 400, 59, 59, 59, 59) // two samples before a garbage collection
 		r.none("console-heap")
-		hour(120e6)
+		tabs(r, 60, 60, 60)
+		r.none("console-heap", "the median is 59.5")
+		at := r.at.Add(10*time.Minute - time.Second)
+		tabs(r, 60)
 		f := r.one("console-heap", "console-tab", S2)
 		require.Equal(r.t, 1.5, f.Value)
-		hour(40e6)
-		require.True(r.t, slices.ContainsFunc(r.of("console-heap"), func(f Finding) bool { return f.Severity == S1 && f.Value == 3 }))
+		require.Equal(r.t, at, f.At)
 	})
-	jrBoth(t, func(r *jrRun) { // another tab is another page
+	jrBoth(t, "one low sample in each hour", func(r *jrRun) {
+		tabs(r, first...)
+		for range 2 {
+			tabs(r, 130, 130, 41, 130, 130, 130)
+		}
+		of := r.of("console-heap")
+		require.Equal(r.t, 3.25, slices.MaxFunc(of, func(a, b Finding) int { return cmp.Compare(a.Value, b.Value) }).Value)
+		require.True(r.t, slices.ContainsFunc(of, func(f Finding) bool { return f.Severity == S1 }))
+	})
+	jrBoth(t, "the last hour before the tab stops", func(r *jrRun) {
+		tabs(r, first...)
+		tabs(r, 40, 40, 40)
+		tabs(r, 60, 60, 60, 60)
+		r.feed(rec(ConsoleTab{At: r.at, OK: true, Err: "stopped"}))
+		r.one("console-heap", "console-tab", S2)
+	})
+	jrBoth(t, "one sample after a day without", func(r *jrRun) {
+		tabs(r, first...)
+		tabs(r, 40, 40, 40, 40, 40, 40)
+		r.sparse(24 * time.Hour)
+		tabs(r, 160)
+		r.none("console-heap")
+	})
+	jrBothBefore(t, "still there at the clock-start", func(r *jrRun) {
+		tabs(r, first...)
+		tabs(r, 70, 70, 70, 70, 70, 70)
+		require.True(r.t, r.one("console-heap", "console-tab", S2).Calibration)
+		r.start()
+		tabs(r, 70)
+		of := r.of("console-heap")
+		require.Len(r.t, of, 2)
+		require.NotEqual(r.t, of[0].Calibration, of[1].Calibration)
+	})
+	jrBoth(t, "another tab is another page", func(r *jrRun) {
 		for i := range 20 {
 			r.beats(10 * time.Minute)
 			heap := uint64(40e6)
@@ -715,7 +823,19 @@ func TestJudgeConsoleHeap(t *testing.T) {
 }
 
 func TestJudgeConsoleTabSilent(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "no stopped line before it", func(r *jrRun) {
+		r.beats(2 * time.Hour)
+		for range 3 {
+			r.beats(10 * time.Minute)
+			r.feed(rec(ConsoleTab{At: r.at, OK: true, Heap: 40e6}))
+		}
+		at := r.at
+		r.beats(20 * time.Minute)
+		r.none("row-silent")
+		r.beats(5 * time.Minute)
+		require.Equal(r.t, at, r.one("row-silent", "console-tab", S2).At)
+	})
+	jrBoth(t, "stopped, and started again", func(r *jrRun) {
 		tab := func(ok bool, err string) { r.feed(rec(ConsoleTab{At: r.at, OK: ok, Err: err, Heap: 40e6})) }
 		r.beats(2 * time.Hour)
 		for range 6 {
@@ -737,7 +857,7 @@ func TestJudgeConsoleTabSilent(t *testing.T) {
 
 func TestJudgeLogSuppressed(t *testing.T) {
 	suppressed := func(n int64) func(*Sample) { return func(s *Sample) { s.LogSuppressed = n } }
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "two amounts", func(r *jrRun) {
 		r.beats(time.Minute)
 		r.beats(SampleEvery, suppressed(3))
 		f := r.one("log-volume", "heartbeat", S2)
@@ -753,7 +873,7 @@ func TestJudgeLogSuppressed(t *testing.T) {
 }
 
 func TestJudgeLogVolume(t *testing.T) {
-	jrBoth(t, func(r *jrRun) { // by the counted day
+	jrBoth(t, "by the counted day", func(r *jrRun) {
 		mb := func(n int64) { r.beats(SampleEvery, func(s *Sample) { s.LogBytes = n * 1e6 }) }
 		mb(90)
 		r.sparse(24 * time.Hour)
@@ -768,7 +888,7 @@ func TestJudgeLogVolume(t *testing.T) {
 }
 
 func TestJudgeSessionsIgnoreForeignSessions(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "an hour of them", func(r *jrRun) {
 		foreign := func(s *Sample) {
 			for key, n := range map[string]int{"s-udp/httpts": 1, "abr-sw/hls": 1, "s-vod/hls": 5, "s-rtp/dash": 2} {
 				stream, output := cutKey(key)
@@ -815,24 +935,22 @@ func TestJudgeSessionsMissingPlayer(t *testing.T) {
 			r.beatsWith(11*time.Minute, connected, missing)
 		}, true},
 		"in a recovery window": {func(r *jrRun) {
-			r.pause(2 * time.Minute)
+			r.pause(2*time.Minute, jrWaited)
 			r.beatsWith(11*time.Minute, connected, missing)
 		}, false},
 		"the route unread": {func(r *jrRun) {
 			r.beatsWith(11*time.Minute, connected, func(s *Sample) { s.Sessions = nil })
 		}, false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			jrBoth(t, func(r *jrRun) {
-				r.beatsWith(time.Minute, connected)
-				tc.run(r)
-				if tc.want {
-					r.one("session-mismatch", "out-rtsp", S2)
-				} else {
-					r.none("session-mismatch")
-				}
-				r.none("metric-mismatch")
-			})
+		jrBoth(t, name, func(r *jrRun) {
+			r.beatsWith(time.Minute, connected)
+			tc.run(r)
+			if tc.want {
+				r.one("session-mismatch", "out-rtsp", S2)
+			} else {
+				r.none("session-mismatch")
+			}
+			r.none("metric-mismatch")
 		})
 	}
 }
@@ -867,31 +985,29 @@ func TestJudgeMetricMismatch(t *testing.T) {
 		"an unknown speed":              {rung(func(r *Rung) { r.Speed, r.FPS = -1, -1 }), "", ""},
 		"a pin left behind":             {func(s *Sample) { jrStream(s, "s-fo").Pinned = 1 }, "s-fo", "status"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			jrBoth(t, func(r *jrRun) {
-				r.beats(time.Minute)
-				r.beats(4*time.Minute, tc.edit)
-				r.beats(time.Minute)
+		jrBoth(t, name, func(r *jrRun) {
+			r.beats(time.Minute)
+			r.beats(4*time.Minute, tc.edit)
+			r.beats(time.Minute)
+			r.none("metric-mismatch")
+			at := r.at
+			r.beats(6*time.Minute, tc.edit)
+			if tc.row == "" {
 				r.none("metric-mismatch")
-				at := r.at
-				r.beats(6*time.Minute, tc.edit)
-				if tc.row == "" {
-					r.none("metric-mismatch")
-					return
-				}
-				f := r.one("metric-mismatch", tc.row, S2)
-				require.Equal(r.t, at, f.At)
-				require.Equal(r.t, tc.text, f.Text)
-				require.InDelta(r.t, 6, f.Value, 0.01)
-			})
+				return
+			}
+			f := r.one("metric-mismatch", tc.row, S2)
+			require.Equal(r.t, at, f.At)
+			require.Equal(r.t, tc.text, f.Text)
+			require.InDelta(r.t, 6, f.Value, 0.01)
 		})
 	}
-	jrBoth(t, func(r *jrRun) { // a pin inside the failover's window
+	jrBoth(t, "a pin inside the failover's window", func(r *jrRun) {
 		r.planned("s-fo", 6*time.Minute)
 		r.beats(6*time.Minute, func(s *Sample) { jrStream(s, "s-fo").Pinned = 1 })
 		r.none("metric-mismatch")
 	})
-	jrBoth(t, func(r *jrRun) { // two keys, one after the other, and a stream that went away
+	jrBoth(t, "two keys, one after the other, and a stream that went away", func(r *jrRun) {
 		r.beats(4*time.Minute, func(s *Sample) { s.Sessions["s-rtmp/hls"]++ })
 		r.beats(4*time.Minute, func(s *Sample) { s.Sessions["s-rtmp/dash"]++ })
 		gone := func(s *Sample) {
@@ -902,7 +1018,21 @@ func TestJudgeMetricMismatch(t *testing.T) {
 		r.beats(4*time.Minute, gone)
 		r.none("metric-mismatch")
 	})
-	jrBoth(t, func(r *jrRun) { // a window neither counts nor ends what holds on both sides of it
+	jrBoth(t, "sessions that went away on both sides", func(r *jrRun) {
+		left := func(s *Sample) { s.Sessions["pub-a/hls"] = 1 }
+		r.beats(4*time.Minute, left)
+		r.beats(time.Minute)
+		r.beats(4*time.Minute, left)
+		r.none("metric-mismatch")
+	})
+	jrBoth(t, "the sessions and the status of one stream", func(r *jrRun) {
+		r.beats(6*time.Minute, func(s *Sample) {
+			s.Sessions["s-udp/hls"]++
+			jrStream(s, "s-udp").InputKbps = 0
+		})
+		require.Equal(r.t, "sessions status", r.one("metric-mismatch", "s-udp", S2).Text)
+	})
+	jrBoth(t, "a window neither counts nor ends what holds on both sides of it", func(r *jrRun) {
 		wrong := func(s *Sample) { s.Sessions["s-rtmp/hls"]++ }
 		at := r.at
 		r.beats(3*time.Minute, wrong)
@@ -913,7 +1043,7 @@ func TestJudgeMetricMismatch(t *testing.T) {
 		r.beats(time.Minute, wrong)
 		require.Equal(r.t, at, r.one("metric-mismatch", "s-rtmp", S2).At)
 	})
-	jrBothBefore(t, func(r *jrRun) { // the clock-start cuts it in two
+	jrBothBefore(t, "the clock-start cuts it in two", func(r *jrRun) {
 		wrong := func(s *Sample) { s.Sessions["s-rtmp/hls"]++ }
 		r.beats(4*time.Minute, wrong)
 		at := r.start()
@@ -955,22 +1085,28 @@ func TestJudgeSampleBlind(t *testing.T) {
 			r.beats(11*time.Minute, childless)
 		}, true},
 		"a recovery window": {func(r *jrRun) {
-			r.pause(2 * time.Minute)
+			r.pause(2*time.Minute, jrWaited)
 			r.beats(11*time.Minute, proc)
 		}, false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			jrBoth(t, func(r *jrRun) {
-				r.beats(time.Minute)
-				tc.run(r)
-				if tc.want {
-					r.one("sample-blind", "heartbeat", S2)
-				} else {
-					r.none("sample-blind")
-				}
-			})
+		jrBoth(t, name, func(r *jrRun) {
+			r.beats(time.Minute)
+			tc.run(r)
+			if tc.want {
+				r.one("sample-blind", "heartbeat", S2)
+			} else {
+				r.none("sample-blind")
+			}
 		})
 	}
+	jrBothBefore(t, "the clock-start cuts it in two", func(r *jrRun) {
+		r.beats(8*time.Minute, proc)
+		at := r.start()
+		r.beats(8*time.Minute, proc)
+		r.none("sample-blind")
+		r.beats(3*time.Minute, proc)
+		require.Equal(r.t, at, r.one("sample-blind", "heartbeat", S2).At)
+	})
 }
 
 func TestJudgeDelivery(t *testing.T) {
@@ -979,7 +1115,7 @@ func TestJudgeDelivery(t *testing.T) {
 		p.Lost, p.Reconnects = lost, reconnects
 		return rec(p)
 	}
-	jrBoth(t, func(r *jrRun) { // four over an hour, which crosses the clock's
+	jrBoth(t, "four over an hour, which crosses the clock's", func(r *jrRun) {
 		for i := range uint64(4) {
 			r.beats(15 * time.Minute)
 			r.feed(lost("out-rtsp-udp", r.at.Add(-time.Second), i+1, 0))
@@ -993,32 +1129,32 @@ func TestJudgeDelivery(t *testing.T) {
 		r.feed(lost("out-rtsp-udp", r.at.Add(-time.Second), 5, 0))
 		require.Len(r.t, r.of("player-lost"), 2, "a day later it is another one")
 	})
-	jrBoth(t, func(r *jrRun) { // in the windows
+	jrBoth(t, "in the windows", func(r *jrRun) {
 		r.feed(lost("out-rtsp-udp", r.at.Add(-time.Second), 0, 0))
 		r.planned("s-rtp", time.Minute)
 		r.beats(time.Minute)
 		r.feed(lost("out-rtsp-udp", r.at.Add(-time.Second), 4, 0))
 		r.beats(time.Minute)
 		r.feed(lost("out-rtsp-udp", r.at.Add(-time.Second), 5, 0)) // the report before was in the window
-		r.pause(2 * time.Minute)
+		r.pause(2*time.Minute, jrWaited)
 		r.beats(time.Minute)
 		r.feed(lost("out-rtsp-udp", r.at.Add(-time.Second), 7, 1)) // of a new process: 7, not 2
 		r.none("player-lost")
 		r.none("player-reconnects")
 		require.Equal(r.t, []string{"out-rtsp-udp", "0", "12", "0", "1"}, r.row(ruleTitlePlayers, "out-rtsp-udp"))
 	})
-	jrBoth(t, func(r *jrRun) { // reconnects, and a new process
+	jrBoth(t, "reconnects, and a new process", func(r *jrRun) {
 		r.beats(time.Minute)
 		r.feed(lost("out-rtmp", r.at.Add(-time.Second), 0, 1))
 		f := r.one("player-reconnects", "out-rtmp", S2)
 		r.review(f)
-		_, closed := r.pause(time.Minute)
+		_, closed := r.pause(time.Minute, jrWaited)
 		r.beats(closed.Sub(r.at) + time.Minute)
 		r.feed(lost("out-rtmp", r.at.Add(-20*time.Second), 0, 0))
 		r.feed(lost("out-rtmp", r.at.Add(-10*time.Second), 0, 0))
 		require.Equal(r.t, f, r.one("player-reconnects", "out-rtmp", S2))
 	})
-	jrBoth(t, func(r *jrRun) { // resyncs, by output
+	jrBoth(t, "resyncs, by output", func(r *jrRun) {
 		resyncs := func(n float64) func(*Sample) {
 			return jrCounter(n, "openstreamer_output_resyncs_total", map[string]string{"output": "srt"})
 		}
@@ -1032,7 +1168,7 @@ func TestJudgeDelivery(t *testing.T) {
 		r.review(f)
 		require.Equal(r.t, []string{"srt", "2", "3"}, r.row(ruleTitleResyncs, "srt"))
 	})
-	jrBoth(t, func(r *jrRun) { // rung gaps, by stream
+	jrBoth(t, "rung gaps, by stream", func(r *jrRun) {
 		gaps := func(stream string) func(*Sample) {
 			return jrCounter(1, "openstreamer_packager_rung_gaps_total", map[string]string{"stream": stream, "name": stream, "track": "0"})
 		}
@@ -1043,7 +1179,7 @@ func TestJudgeDelivery(t *testing.T) {
 		r.beats(time.Minute, gaps("abr-churn"), gaps("abr-sw"))
 		r.review(r.one("rung-gaps", "abr-sw", S2))
 	})
-	jrBothBefore(t, func(r *jrRun) { // before the clock-start, and none after it
+	jrBothBefore(t, "before the clock-start, and none after it", func(r *jrRun) {
 		r.beats(time.Minute)
 		r.feed(lost("out-rtsp-udp", r.at.Add(-6*time.Second), 4, 0))
 		r.start()
@@ -1062,7 +1198,7 @@ func TestJudgeCounters(t *testing.T) {
 	const name = "openstreamer_transcoder_encoder_refusals_total"
 	labels := map[string]string{"stream": "abr-nv"}
 	fallback := func(v float64) func(*Sample) { return jrCounter(v, name, labels) }
-	jrBoth(t, func(r *jrRun) { // the first heartbeat is the baseline
+	jrBoth(t, "the first heartbeat is the baseline", func(r *jrRun) {
 		r.beats(time.Minute, fallback(3))
 		r.none("encoder-fallback")
 		r.beats(time.Minute, fallback(4))
@@ -1078,13 +1214,13 @@ func TestJudgeCounters(t *testing.T) {
 		require.Equal(r.t, 2, f.Count)
 		require.Equal(r.t, 4.0, f.Value)
 	})
-	jrBoth(t, func(r *jrRun) { // a new process that is unread at first counts once
+	jrBoth(t, "a new process that is unread at first counts once", func(r *jrRun) {
 		r.beats(time.Minute, fallback(5))
 		r.beats(SampleEvery, fallback(2), func(s *Sample) { s.ProcErr = "unreadable" })
 		r.beats(time.Minute, fallback(2), func(s *Sample) { s.Server.Start = 9000 })
 		require.Equal(r.t, 1, r.one("encoder-fallback", "abr-nv", S2).Count)
 	})
-	jrBoth(t, func(r *jrRun) { // a day apart: two findings, never a sum
+	jrBoth(t, "a day apart: two findings, never a sum", func(r *jrRun) {
 		errs := func(v float64) func(*Sample) {
 			return jrCounter(v, "openstreamer_packager_errors_total", map[string]string{"stream": "s-udp", "name": "x", "kind": "write"})
 		}
@@ -1098,22 +1234,60 @@ func TestJudgeCounters(t *testing.T) {
 		require.Len(r.t, of, 2)
 		require.Equal(r.t, 3.0, of[1].Value, "the two and the one of the last 24 h")
 	})
-	jrBoth(t, func(r *jrRun) { // webhooks, by their target
+	jrBoth(t, "webhooks, by their target", func(r *jrRun) {
 		drop := func(target string) func(*Sample) {
 			return jrCounter(1, "openstreamer_webhook_dropped_total", map[string]string{"target": target, "reason": "overflow"})
 		}
 		r.beats(time.Minute)
-		r.pause(time.Minute)
+		r.pause(time.Minute, jrWaited)
 		r.beats(time.Minute, drop("hooks"))
 		r.none("webhook-dropped")
 		r.beats(20*time.Minute, drop("hooks"))
 		r.beats(time.Minute, drop("hooks"), drop("hookfile"))
 		r.one("webhook-dropped", "webhook-file", S2)
 	})
+	jrBoth(t, "a rise at the first heartbeat after a window", func(r *jrRun) {
+		gaps := func(v float64) func(*Sample) {
+			return jrCounter(v, ruleRungGaps, map[string]string{"stream": "abr-sw", "name": "x", "track": "0"})
+		}
+		r.beats(time.Minute)
+		r.planned("abr-sw", 30*time.Second)
+		r.beats(30 * time.Second)
+		r.beats(SampleEvery, gaps(1)) // it fell between the two
+		r.none("rung-gaps")
+		r.beats(SampleEvery, gaps(2))
+		require.Equal(r.t, 1.0, r.one("rung-gaps", "abr-sw", S2).Value)
+	})
+	jrBoth(t, "a webhook dropped at the first heartbeat after a window", func(r *jrRun) {
+		r.beats(time.Minute)
+		_, closed := r.pause(time.Minute, jrWaited)
+		r.beats(closed.Sub(r.at))
+		r.none("webhook-dropped")
+		r.beats(SampleEvery, jrCounter(1, "openstreamer_webhook_dropped_total", map[string]string{"target": "hooks", "reason": "overflow"}))
+		require.Equal(r.t, closed, r.one("webhook-dropped", "webhook-http", S2).At) // by its own time
+	})
+	jrBothBefore(t, "the clock-start starts the sums again", func(r *jrRun) {
+		breaks := func(v float64) func(*Sample) {
+			return jrCounter(v, "openstreamer_stream_drift_breaks_total", map[string]string{"stream": "s-udp"})
+		}
+		r.beats(time.Minute)
+		r.beats(time.Minute, breaks(3))
+		require.True(r.t, r.one("drift-breaks", "s-udp", S2).Calibration)
+		r.start()
+		r.beats(time.Minute, breaks(3))
+		require.Len(r.t, r.of("drift-breaks"), 1)
+		at := r.at
+		r.beats(time.Minute, breaks(4))
+		of := r.of("drift-breaks")
+		require.Len(r.t, of, 2)
+		f := of[slices.IndexFunc(of, func(f Finding) bool { return !f.Calibration })]
+		require.Equal(r.t, 1.0, f.Value)
+		require.Equal(r.t, at, f.At)
+	})
 }
 
 func TestJudgeAbsolutes(t *testing.T) {
-	jrBoth(t, func(r *jrRun) { // one finding for as long as it lasts, on RSS and swap
+	jrBoth(t, "one finding for as long as it lasts, on RSS and swap", func(r *jrRun) {
 		at := r.at.Add(time.Minute)
 		r.beats(time.Minute)
 		r.beats(2*time.Hour, func(s *Sample) { s.Server.RSS, s.Server.Swap = 1024*mib, 1024*mib })
@@ -1122,7 +1296,7 @@ func TestJudgeAbsolutes(t *testing.T) {
 		r.beats(time.Minute, func(s *Sample) { s.Server.RSS = 3072 * mib })
 		require.Equal(r.t, at, r.one("rss", "process", S1).At)
 	})
-	jrBoth(t, func(r *jrRun) { // read once a minute
+	jrBoth(t, "read once a minute", func(r *jrRun) {
 		r.beats(10*time.Minute, func(s *Sample) {
 			if s.NVENC >= 0 {
 				s.NVENC = 3
@@ -1132,7 +1306,7 @@ func TestJudgeAbsolutes(t *testing.T) {
 		require.Equal(r.t, t0, f.At)
 		require.Equal(r.t, 10, f.Count)
 	})
-	jrBothBefore(t, func(r *jrRun) { // still there at the clock-start
+	jrBothBefore(t, "still there at the clock-start", func(r *jrRun) {
 		full := func(s *Sample) { s.DiskFree = 30e9 }
 		r.beats(time.Minute, full)
 		at := r.start()
@@ -1150,7 +1324,7 @@ func TestJudgeAbsolutes(t *testing.T) {
 }
 
 func TestJudgeRuleTables(t *testing.T) {
-	jrBoth(t, func(r *jrRun) {
+	jrBoth(t, "a short ledger", func(r *jrRun) {
 		input := func(v float64) func(*Sample) {
 			return jrCounter(v, ruleInputLost, map[string]string{"stream": "s-rtsp", "input": "0"})
 		}

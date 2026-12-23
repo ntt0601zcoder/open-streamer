@@ -262,6 +262,19 @@ func (t *ruleTally) add(n float64, excused bool) {
 	}
 }
 
+// ruleName adds a word to the text of a finding, if there is one: conditions
+// of one bound and row that began in the same hour share a finding, and it
+// names them all.
+func ruleName(f *Finding, word string) {
+	if f == nil || word == "" {
+		return
+	}
+	words := strings.Fields(f.Text)
+	if at, ok := slices.BinarySearch(words, word); !ok {
+		f.Text = strings.Join(slices.Insert(words, at, word), " ")
+	}
+}
+
 // ruleReadings judges the absolute bounds, by heartbeat, and keeps the
 // budgets of the disk, the card and the tool, and the renditions' speeds.
 type ruleReadings struct{ s ruleReadingsState }
@@ -662,7 +675,8 @@ type ruleVitals struct{ s ruleVitalsState }
 
 type ruleVitalsState struct {
 	Beat  ruleBeat
-	Holds ruleHolds // "blind", and children-extra at each of its levels
+	Holds ruleHolds // "blind" and "extra"
+	Extra int       // the largest excess of children since "extra" holds
 }
 
 func (*ruleVitals) name() string { return "rule-vitals" }
@@ -672,6 +686,7 @@ func (m *ruleVitals) state() any { return &m.s }
 func (m *ruleVitals) clockStart(_ judgeEnv, at time.Time) {
 	m.s.Beat.clockStart()
 	m.s.Holds.clockStart(at)
+	m.s.Extra = 0
 }
 
 func (m *ruleVitals) feed(e judgeEnv, r Record) {
@@ -681,7 +696,7 @@ func (m *ruleVitals) feed(e judgeEnv, r Record) {
 	}
 	d := m.s.Beat.step(e.clock())
 	m.blind(e, s, d)
-	if ruleStatusRead(s) && s.ProcErr == "" {
+	if ruleStatusRead(s) && ruleProcRead(s) {
 		m.extra(e, s, d)
 	}
 }
@@ -719,8 +734,8 @@ func ruleChildless(s *Sample) []string {
 	return out
 }
 
-// extra judges children-extra: each level holds for its own time, so that a
-// moment with three children too many is no S1.
+// extra judges children-extra: an excess that lasted is graded by its largest
+// value.
 func (m *ruleVitals) extra(e judgeEnv, s *Sample, d time.Duration) {
 	excess := len(s.Children)
 	for _, st := range s.Streams {
@@ -728,15 +743,15 @@ func (m *ruleVitals) extra(e judgeEnv, s *Sample, d time.Duration) {
 			excess--
 		}
 	}
-	excused := func() bool { return e.excused("children-extra", "", s.At) }
-	sev := ruleGrade("children-extra", float64(excess))
-	hold, ok := m.s.Holds.judge("extra", s.At, d, sev != SeverityNone, excused)
-	worst, okWorst := m.s.Holds.judge("extra-s1", s.At, d, sev == S1, excused)
+	hold, ok := m.s.Holds.judge("extra", s.At, d, excess > 0, func() bool { return e.excused("children-extra", "", s.At) })
 	switch {
-	case okWorst && worst.Held > ruleExtraFor:
-		e.fileAs("children-extra", "children", hold.Since, float64(excess), S1)
-	case ok && hold.Held > ruleExtraFor:
-		e.fileAs("children-extra", "children", hold.Since, float64(excess), S2)
+	case excess <= 0:
+		m.s.Extra = 0
+	case ok:
+		m.s.Extra = max(m.s.Extra, excess)
+		if hold.Held > ruleExtraFor {
+			e.file("children-extra", "children", hold.Since, float64(m.s.Extra))
+		}
 	}
 }
 
@@ -825,9 +840,7 @@ func (m *ruleSessions) judge(e judgeEnv, holds *ruleHolds, sub ruleSubject, at t
 		return
 	}
 	check.Failed++
-	if f := e.file(sub.bound, sub.row, hold.Since, hold.Held.Minutes()); f != nil {
-		f.Text = sub.text
-	}
+	ruleName(e.file(sub.bound, sub.row, hold.Since, hold.Held.Minutes()), sub.text)
 }
 
 // outputs compares the play sessions that the route lists with those that the
@@ -1069,9 +1082,7 @@ func (m *ruleWindows) rules(e judgeEnv, w *Window, row *ruleCapture) {
 	for _, rule := range broken {
 		streak := row.Rules[rule].next(w.At)
 		ruleSet(&row.Rules, rule, streak)
-		if f := e.file("conform-persist", w.Row, streak.Since, float64(streak.N)); f != nil {
-			f.Text = rule
-		}
+		ruleName(e.file("conform-persist", w.Row, streak.Since, float64(streak.N)), rule)
 	}
 }
 
@@ -1294,12 +1305,15 @@ type ruleConsoleState struct {
 	Heap ruleHeap
 }
 
-// ruleHeap is the heap of one tab by its hours, each by its least sample, as
-// growth reads an hour: a sample between two garbage collections says little.
+// ruleHeapHour is how many samples of the tab an hour holds.
+var ruleHeapHour = int(time.Hour / ruleCadences["console-tab"])
+
+// ruleHeap is the heap of one tab: the good samples of its first hour and
+// those of its last, the oldest first. An hour is as many samples as one
+// holds, so that a single sample after a gap, which may stand just before a
+// garbage collection, is no hour of its own.
 type ruleHeap struct {
-	Opened      time.Time // the tab's first good sample
-	Hour        int
-	First, Last uint64    // of the first hour and of the open one; First is 0 until it closed
+	First, Last []uint64
 	Since       time.Time // when the ratio was first graded
 }
 
@@ -1328,24 +1342,28 @@ func (m *ruleConsole) feed(e judgeEnv, r Record) {
 	}
 }
 
+// heap judges the median of the tab's last hour over that of its first.
 func (m *ruleConsole) heap(e judgeEnv, t *ConsoleTab) {
 	h := &m.s.Heap
-	if h.Opened.IsZero() {
-		h.Opened, h.Last = t.At, t.Heap
+	if len(h.First) < ruleHeapHour {
+		h.First = append(h.First, t.Heap)
+		h.Last = slices.Clone(h.First)
+		return
 	}
-	if hour := int(t.At.Sub(h.Opened) / time.Hour); hour != h.Hour {
-		if h.First == 0 {
-			h.First = h.Last
-		}
-		ratio := float64(h.Last) / float64(h.First)
-		if ruleGrade("console-heap", ratio) == SeverityNone {
-			h.Since = time.Time{}
-		} else {
-			e.file("console-heap", "console-tab", ruleSince(&h.Since, t.At), ratio)
-		}
-		h.Hour, h.Last = hour, t.Heap
+	h.Last = append(h.Last[1:], t.Heap)
+	ratio := ruleMedian(h.Last) / ruleMedian(h.First)
+	if ruleGrade("console-heap", ratio) == SeverityNone {
+		h.Since = time.Time{}
+		return
 	}
-	h.Last = min(h.Last, t.Heap)
+	e.file("console-heap", "console-tab", ruleSince(&h.Since, t.At), ratio)
+}
+
+// ruleMedian is the median of values, which are at least one.
+func ruleMedian(values []uint64) float64 {
+	sorted := slices.Sorted(slices.Values(values))
+	n := len(sorted)
+	return (float64(sorted[(n-1)/2]) + float64(sorted[n/2])) / 2
 }
 
 func (*ruleConsole) tables(int) []Table { return nil }
