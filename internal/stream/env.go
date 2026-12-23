@@ -240,7 +240,7 @@ func (l Listeners) same(o Listeners) bool {
 type Claim struct {
 	UDP   bool   // the family: UDP (UDP and SRT listen inputs, the SRT server) or TCP
 	Host  string // "" is the wildcard (0.0.0.0, ::, or no host)
-	IPv4  bool   // a wildcard of IPv4 alone: an SRT listener on 0.0.0.0, where every other wildcard is both versions'
+	IPv4  bool   // a wildcard of IPv4 alone: an SRT listener on 0.0.0.0. Every other wildcard counts for both versions (AnyIPv4)
 	Port  int
 	RTMP  bool   // an RTMP listener: RTMP claims on the same Host and Port share it
 	TLS   bool   // an RTMPS listener: shares only with RTMP claims that are TLS too

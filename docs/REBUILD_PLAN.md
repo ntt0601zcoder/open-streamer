@@ -3028,7 +3028,7 @@ eventfeed, api (`TestCORS*`, `TestEvents*`, `TestMe*`,
 osconsolesync suites, and CI's `build-no-node`, `console-embed` and
 `console-smoke` jobs.
 
-The server embeds console
+The server embedded console
 [v2.0.0](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.0)
 (Task 24, `make console-sync VERSION=v2.0.0`, tarball sha256
 `a73e220409e0f464a87c2e7e857c089d1fd2bc5d2d982ae9a0f4631fd8a0c2db`). The

@@ -83,7 +83,7 @@ A browser plays HLS and DASH through a player in a page. The console has one:
 1. Open the address of the API listener in a browser, such as `http://127.0.0.1:8081/`, and sign in.
 2. Open the stream.
 
-The console plays the stream in the page over HLS or DASH, and lists the play addresses of the stream.
+The console plays the stream in the page over HLS, DASH or HTTP-TS, and lists the play addresses of the stream.
 It builds those addresses from the host you opened and the ports of the media listeners. When players reach the media listeners through another host, replace the host before you hand an address out.
 [Use the console](use-the-console.md) covers the console.
 

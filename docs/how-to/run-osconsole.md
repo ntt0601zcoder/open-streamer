@@ -178,7 +178,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: other.example.org' http://127
 The answer is `404`.
 
 In the browser, open `http://127.0.0.1:8090/`, pick `edge-1` under **Server**, and sign in.
-The slate at the top of the page shows the server and your user name.
+The top bar of the page shows the server and your user name.
 
 ## Troubleshooting
 
