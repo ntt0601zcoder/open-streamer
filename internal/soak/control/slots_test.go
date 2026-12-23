@@ -36,8 +36,6 @@ type csSlots struct {
 	o SlotOptions
 	// returns is how long the reader takes to return after its capture.
 	returns time.Duration
-	// holds is the memory of one capture of a row, for the peak.
-	holds func(row string) int
 
 	mu           sync.Mutex
 	recs         []soak.Record
@@ -45,11 +43,10 @@ type csSlots struct {
 	plans        []csWindow
 	wrapIn       map[string]float64
 	active, most int
-	bytes, peak  int
 }
 
 func csNewSlots(speed float64) *csSlots {
-	x := &csSlots{returns: 5 * time.Second, holds: func(string) int { return 0 }, wrapIn: map[string]float64{}}
+	x := &csSlots{returns: 5 * time.Second, wrapIn: map[string]float64{}}
 	random := rand.New(rand.NewPCG(12, 1)) // a seed of its own, so that a failure comes again
 	x.o = SlotOptions{
 		Plan: csPlan(), Speed: speed, Gate: NewGate(),
@@ -83,8 +80,6 @@ func (x *csSlots) capture(ctx context.Context, c Capture) soak.Window {
 	x.captures = append(x.captures, c)
 	x.active++
 	x.most = max(x.most, x.active)
-	x.bytes += x.holds(c.Row)
-	x.peak = max(x.peak, x.bytes)
 	x.mu.Unlock()
 	begin := time.Now()
 	select {
@@ -94,7 +89,6 @@ func (x *csSlots) capture(ctx context.Context, c Capture) soak.Window {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.active--
-	x.bytes -= x.holds(c.Row)
 	return soak.Window{At: begin, Dur: time.Since(begin), Frames: 1}
 }
 
@@ -463,15 +457,26 @@ func TestSlotAOneWindowASecond(t *testing.T) {
 
 func TestConformWrapCoincident(t *testing.T) {
 	five := []string{"out-hls-ts", "out-httpts", "out-srt", "out-abr-sw", "out-abr-nv"}
-	big := func(row string) int {
-		if row == "out-abr-sw" || row == "out-abr-nv" {
-			return 50
+	// peak is the most memory, in MB, that windows hold at once, with the
+	// Rows table's figure for each: what slot B may take is under 160.
+	peak := func(list []soak.Window) (most int) {
+		for _, at := range list { // the most is reached when a window starts
+			sum := 0
+			for _, w := range list {
+				switch {
+				case w.At.After(at.At) || !w.At.Add(w.Dur).After(at.At):
+				case w.Row == "out-abr-sw" || w.Row == "out-abr-nv":
+					sum += 50
+				default:
+					sum += 10
+				}
+			}
+			most = max(most, sum)
 		}
-		return 10
+		return most
 	}
 	synctest.Test(t, func(t *testing.T) {
 		x := csNewSlots(1)
-		x.holds = big
 		// The five cross 90 s within 10 s of one another, at 00:06, while
 		// churn windows run. Each then reports a falling time, and after the
 		// wrap a full period.
@@ -504,17 +509,19 @@ func TestConformWrapCoincident(t *testing.T) {
 		}
 		require.ElementsMatch(t, slices.Concat(five, five), csTargets(ops), "a start and an end each")
 		require.Equal(t, 6, x.most, "the five and a churn window")
-		require.Less(t, x.peak-50, 160)
+		require.Equal(t, 130, peak(wraps))
 	})
 
-	// Six rows due, a window in slot A: seven. The reports go unknown on the
-	// way, which is no other wrap. The next wrap has windows of its own.
+	// Six rows due, a window in slot A: seven. The reports begin as unknown,
+	// as a player's first do, and go unknown again on the way: neither is a
+	// wrap. The next wrap has windows of its own.
 	synctest.Test(t, func(t *testing.T) {
 		x := csNewSlots(1)
-		x.holds = big
 		six := soak.WrapRows()
+		x.wrap(-1, six...)
 		x.run(t, 60*time.Minute, func() {
 			time.Sleep(15*time.Minute + 5*time.Second)
+			require.Empty(t, x.windows(csWrap))
 			for _, in := range []float64{100, 85, 75, -1, 60, 95, 40, 95000} {
 				x.wrap(in, six...)
 				time.Sleep(10 * time.Second)
@@ -523,7 +530,9 @@ func TestConformWrapCoincident(t *testing.T) {
 			x.wrap(50, six...)
 		})
 		require.Equal(t, 7, x.most)
-		require.Len(t, x.windows(csWrap), 12)
+		wraps := x.windows(csWrap)
+		require.Len(t, wraps, 12)
+		require.Equal(t, 140, peak(wraps), "under the 160 MB of slot B")
 	})
 
 	// The gate is closed at the crossing, or a row has no token: skipped, and

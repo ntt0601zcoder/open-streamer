@@ -155,8 +155,9 @@ func (c *Checks) Once(ctx context.Context, rows ...string) {
 	c.pass(ctx, c.clock.Now(), run)
 }
 
-// pass runs checks one after another, from due on or once the gate has
-// opened.
+// pass runs checks one after another, from due on. Each asks the gate: one
+// that finds it closed waits, and those behind it with it, each with a hold
+// event.
 func (c *Checks) pass(ctx context.Context, due time.Time, rows []checkRow) {
 	at, held, ok := c.await(ctx, due)
 	if !ok {
@@ -165,6 +166,19 @@ func (c *Checks) pass(ctx context.Context, due time.Time, rows []checkRow) {
 	for _, r := range rows {
 		if ctx.Err() != nil {
 			return
+		}
+		if c.gate.Closed() {
+			// The check is due now, when the one before it has ended: by the
+			// pass's own start it would be late. A pass that was held already
+			// goes on counting from there.
+			if !held {
+				due = c.clock.Now()
+			}
+			var again bool
+			if at, again, ok = c.await(ctx, c.clock.Now()); !ok {
+				return
+			}
+			held = held || again
 		}
 		if held {
 			c.hold(ctx, r.row, due, at)
@@ -294,21 +308,30 @@ func (c *Checks) watermark(ctx context.Context, row string) {
 	c.check(ctx, at, row, "ok", got, 0)
 }
 
-// watermarkOf reads the status of every stream: "ok", "error", or "parse".
+// watermarkOf reads the status of every stream: "ok", "error", or "parse",
+// also when it leaves out a ladder that the plan has.
 func (c *Checks) watermarkOf(body []byte) string {
 	var doc struct{ Streams []json.RawMessage }
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return "parse"
 	}
-	got := "ok"
+	ladders := []string{"abr-sw", "abr-nv"}
+	ladders = slices.DeleteFunc(ladders, func(name string) bool { return !slices.Contains(c.o.Plan.Streams, name) })
+	got, read := "ok", 0
 	for _, raw := range doc.Streams {
 		st, err := clientStreamState(raw)
-		switch {
-		case err != nil:
+		if err != nil {
 			return "parse"
-		case st.LastErr == "watermark" && (st.Name == "abr-sw" || st.Name == "abr-nv"):
-			got = "error"
 		}
+		if slices.Contains(ladders, st.Name) {
+			read++
+			if st.LastErr == "watermark" {
+				got = "error"
+			}
+		}
+	}
+	if read < len(ladders) {
+		return "parse"
 	}
 	return got
 }

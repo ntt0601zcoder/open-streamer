@@ -59,6 +59,7 @@ type csChecks struct {
 	playlist http.HandlerFunc
 	refused  map[string]map[string]uint64
 	uncounts bool // no refusal is counted
+	blind    int  // so many reads of the refusals fail first
 	unlisted bool // no session is listed
 	openAuth bool // the API and the token gate admit everybody
 	noPage   string
@@ -83,6 +84,7 @@ func csNewChecks(t *testing.T, hour int) *csChecks {
 			caJSON(w, http.StatusOK, map[string]any{"streams": []any{
 				map[string]any{"name": "s-fo", "state": "running", "last_error": "watermark: of no ladder"},
 				map[string]any{"name": "abr-sw", "state": "running", "last_error": x.lastErr},
+				map[string]any{"name": "abr-nv", "state": "running", "last_error": ""},
 			}})
 		},
 		"GET /api/v1/streams/{name}/dvr": func(w http.ResponseWriter, r *http.Request) {
@@ -96,12 +98,18 @@ func csNewChecks(t *testing.T, hour int) *csChecks {
 		"GET /api/v1/policies/{code}/status": func(w http.ResponseWriter, r *http.Request) {
 			x.mu.Lock()
 			defer x.mu.Unlock()
+			if x.blind > 0 {
+				x.blind--
+				caJSON(w, http.StatusInternalServerError, nil)
+				return
+			}
 			caJSON(w, http.StatusOK, map[string]any{"refused": x.refused[r.PathValue("code")]})
 		},
 		"GET /api/v1/sessions": func(w http.ResponseWriter, _ *http.Request) {
 			list := []any{
 				map[string]any{"id": "1", "stream": "s-srtc", "output": "srt", "direction": "play", "token_kind": "policy"},
 				map[string]any{"id": "2", "stream": "s-udp", "output": "httpts", "direction": "play"},
+				map[string]any{"id": "4", "stream": "s-srtc", "output": "httpts", "direction": "play"}, // let in by no policy
 			}
 			if !x.unlisted {
 				list = append(list, map[string]any{"id": "3", "stream": "s-srtc", "output": "httpts", "direction": "play", "token_kind": "policy"})
@@ -428,6 +436,13 @@ func TestChecksRecordFaults(t *testing.T) {
 	require.Equal(t, []string{"200 no-session", "counted uncounted"}, x.answers("policy")[6:])
 	require.Equal(t, []string{"200 404"}, x.answers("console-read"))
 
+	// The refusals could not be read before the plays: what the later read
+	// says proves nothing.
+	x = csNewChecks(t, 13)
+	x.blind = 1
+	x.run("policy")
+	require.Equal(t, "counted http-5xx", x.answers("policy")[7])
+
 	// Only a watermark's error of a ladder counts.
 	x = csNewChecks(t, 13)
 	x.lastErr = "transcoder: the watermark: is not at the start"
@@ -437,6 +452,13 @@ func TestChecksRecordFaults(t *testing.T) {
 	require.Equal(t, "error", c.watermarkOf([]byte(`{"streams":[{"name":"abr-sw"},{"name":"abr-nv","last_error":"watermark: x"},{"name":"s-vod"}]}`)))
 	require.Equal(t, "parse", c.watermarkOf([]byte(`{"streams":[{"name":7}]}`)))
 	require.Equal(t, "parse", c.watermarkOf([]byte(`<html>`)))
+	// A status that leaves out a ladder of the plan says nothing of it.
+	require.Equal(t, "parse", c.watermarkOf([]byte(`{"streams":[]}`)))
+	require.Equal(t, "parse", c.watermarkOf([]byte(`{"streams":[{"name":"abr-nv"}]}`)))
+	require.Equal(t, "parse", c.watermarkOf([]byte(`{"streams":[{"name":"abr-sw"}]}`)))
+	require.Equal(t, "ok", c.watermarkOf([]byte(`{"streams":[{"name":"abr-sw"},{"name":"abr-nv"}]}`)))
+	c.o.Plan.Streams = []string{"abr-sw"}
+	require.Equal(t, "ok", c.watermarkOf([]byte(`{"streams":[{"name":"abr-sw"}]}`)))
 }
 
 // TestChecksNoServer: a server that does not answer gives the category of
@@ -699,5 +721,52 @@ func TestChecksCadence(t *testing.T) {
 			got = append(got, text)
 		}
 		require.Equal(t, []string{"scan 54m40s", "event 2h1m25s secret-scan recovery 405", "scan 2h1m25s"}, got)
+	})
+}
+
+// TestChecksGateClosesDuringAPass: every check asks the gate, not the pass
+// alone. One that finds it closed starts at the next second :25 after it
+// opened, and so do those behind it, each with a hold event; while it is
+// open each check follows the one before it at once.
+func TestChecksGateClosesDuringAPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var recs soaktest.Recorder[soak.Record]
+		gate, begin, n := NewGate(), time.Now(), 0
+		c := NewChecks(CheckOptions{
+			Plan: soak.Plan{}, Gate: gate, Record: recs.Record,
+			Scan: func(context.Context) []soak.Scan {
+				at := time.Now()
+				time.Sleep(10 * time.Second)
+				if n++; n == 2 || n == 4 {
+					mono := int64(n)
+					gate.Pause(mono)
+					time.AfterFunc(35*time.Second, func() { gate.Judged(true, mono, false) })
+				}
+				return []soak.Scan{{At: at, Where: "journal"}}
+			},
+		})
+		c.Once(context.Background(), slices.Repeat([]string{"secret-scan"}, 5)...)
+		list := recs.All()
+		got := make([]string, 0, len(list))
+		for _, r := range list {
+			text := r.Kind + " " + r.Time().Sub(begin).String()
+			if r.Event != nil {
+				text += " " + r.Event.Row + " " + r.Event.Got + " " + strconv.Itoa(int(r.Event.Value))
+			}
+			got = append(got, text)
+		}
+		require.Equal(t, []string{
+			"scan 0s", "scan 10s", // the gate closes at 20 s, and opens at 55 s
+			"event 1m25s secret-scan recovery 65", "scan 1m25s",
+			"event 1m25s secret-scan recovery 65", "scan 1m35s", // it closes again at 1 min 45 s, until 2 min 20 s
+			"event 2m25s secret-scan recovery 125", "scan 2m25s",
+		}, got)
+
+		// The run ends while a check waits: the rest does not run.
+		n = 1
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		c.Once(ctx, "secret-scan", "secret-scan")
+		require.Equal(t, 2, n)
 	})
 }
