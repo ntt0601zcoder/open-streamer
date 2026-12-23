@@ -75,7 +75,7 @@ func (r tokenRequest) mintAction() (token.Action, bool) {
 }
 
 // tokenResponse is the mint route's answer: the only response that ever
-// holds a token.
+// holds a play or a publish token.
 type tokenResponse struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`

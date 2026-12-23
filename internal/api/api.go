@@ -168,6 +168,10 @@ type Options struct {
 	// CORS is the resolved server.api.cors block (R-CN5); the zero value,
 	// no origins, is CORS off.
 	CORS CORS
+	// SignIns is the store of the API's sign-ins; nil makes one over Users
+	// and Now. The server gives its own, which it tells of every replaced
+	// users set (auth.SignIns.Sync).
+	SignIns *auth.SignIns
 }
 
 // Route is one route of the API. Role "" means open.
@@ -175,8 +179,9 @@ type Route struct {
 	Method, Path string
 	Role         auth.Role
 	// Token says that a user of the token role may call the route too
-	// (R-SE21). Only the mint route and /api/v1/me set it (R-CN10); every
-	// other route refuses that role, whatever Role is.
+	// (R-SE21). Only the mint route, /api/v1/me (R-CN10) and the sign-in
+	// and sign-out set it; every other route refuses that role, whatever
+	// Role is.
 	Token bool
 }
 
@@ -200,6 +205,8 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, "/api/v1/version", auth.Viewer, false}, http.HandlerFunc(a.version)},
 		{Route{http.MethodGet, "/api/v1/openapi.json", auth.Viewer, false}, http.HandlerFunc(a.openAPI)},
 		{Route{http.MethodGet, pathMe, auth.Viewer, true}, http.HandlerFunc(a.me)},
+		{Route{http.MethodPost, pathSignIn, auth.Viewer, true}, http.HandlerFunc(a.signIn)},
+		{Route{http.MethodDelete, pathSignIn, auth.Viewer, true}, http.HandlerFunc(a.signOut)},
 		{Route{http.MethodGet, pathStatus, auth.Viewer, false}, http.HandlerFunc(a.listStatuses)},
 		{Route{http.MethodGet, pathEvents, auth.Viewer, false}, http.HandlerFunc(a.streamEvents)},
 		{Route{http.MethodGet, pathStreams, auth.Viewer, false}, http.HandlerFunc(a.listStreams)},
@@ -273,12 +280,17 @@ type API struct {
 	slots  chan struct{}    // the asset uploads that hold a slot
 	timing timing
 	cors   corsPolicy
+	// signIns are the sign-ins a token stands for (signin.go).
+	signIns *auth.SignIns
 
 	vodSlots chan struct{} // the VOD uploads that hold a slot
 	vodReads *readBound    // the raw VOD reads running, per user and in all
 	vodLimit int64         // the largest VOD upload; a seam, vod.MaxFileBytes
 
 	authFailures, authBlocked atomic.Uint64
+	// signInRefused counts the requests refused for a sign-in token that
+	// is not valid.
+	signInRefused atomic.Uint64
 
 	mu       sync.Mutex
 	requests map[series]uint64
@@ -323,12 +335,16 @@ func New(opt Options) (*API, error) {
 		vodReads: newReadBound(vodReadsPerUser, vodReadsTotal),
 		vodLimit: vod.MaxFileBytes,
 		cors:     cors,
+		signIns:  opt.SignIns,
 	}
 	if a.log == nil {
 		a.log = slog.New(slog.DiscardHandler)
 	}
 	if a.now == nil {
 		a.now = time.Now
+	}
+	if a.signIns == nil {
+		a.signIns = auth.NewSignIns(opt.Users, a.now)
 	}
 	for _, e := range a.routeTable() {
 		pattern := e.Method + " " + e.Path
@@ -360,6 +376,9 @@ type session struct {
 	user    string
 	role    auth.Role
 	users   *auth.Users // the set the user was let in by
+	// signIn is the sign-in whose token let the request in; nil for a
+	// request let in by a name and a password.
+	signIn *auth.SignIn
 }
 
 type sessionKey struct{}
@@ -502,75 +521,16 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(rec, http.StatusBadRequest, codeBadRequest, "the X-Requested-By header is required", nil)
 		return
 	}
-	// 4. The credentials.
-	name, password, ok := r.BasicAuth()
-	if !ok {
-		unauthorized(rec)
-		return
-	}
-	// 5. The limiter and the users.
-	key := a.opt.Limiter.Key(r.RemoteAddr, name)
-	// Blocked and Charge below take the limiter's lock separately, so of a
-	// concurrent burst a few guesses per backoff are compared and not
-	// counted: a small constant factor, not an oracle.
-	if left, blocked := a.opt.Limiter.Blocked(key); blocked {
-		a.tooMany(rec, left)
-		return
-	}
-	users := a.opt.Users()
-	if users == nil {
-		writeError(rec, http.StatusServiceUnavailable, codeUnavailable, "no users are loaded", nil)
-		return
-	}
-	role, memory := users.Recall(name, password)
-	if memory == auth.Mismatch {
-		// A wrong password, known without a verification: it is counted
-		// against the pair here, before the address's cap could refuse it
-		// uncounted. A false Charge is a guess that passed Blocked above and
-		// found the pair blocked since: compared, not counted, answered 429.
-		if !a.opt.Limiter.Charge(key) {
-			a.tooMany(rec, time.Second)
+	// 4 and 5. The credentials: a sign-in token, which stands for the user
+	// that signed in, or a name and a password.
+	if text, ok := bearerText(r); ok {
+		if !a.signedIn(rec, rt, text, info) {
 			return
 		}
-		a.authFailures.Add(1)
-		a.warnFailedLogin(r.RemoteAddr, name)
-		unauthorized(rec)
+	} else if !a.loggedIn(rec, r, info) {
 		return
 	}
-	if memory == auth.Unknown {
-		// Only here, where a verification would start, does the address's
-		// cap of verifications in flight count: a remembered login took no
-		// place. Every refusal is answered alike.
-		attempt, ok := a.opt.Limiter.Reserve(key, r.RemoteAddr)
-		if !ok {
-			a.tooMany(rec, time.Second)
-			return
-		}
-		defer attempt.Abandon()
-		var err error
-		role, err = users.Verify(r.Context(), name, password)
-		switch {
-		case err == nil:
-			attempt.Succeed()
-		case errors.Is(err, auth.ErrBadCredentials):
-			attempt.Fail()
-			a.authFailures.Add(1)
-			a.warnFailedLogin(r.RemoteAddr, name)
-			unauthorized(rec)
-			return
-		case errors.Is(err, auth.ErrBusy):
-			rec.Header().Set("Retry-After", "1")
-			writeError(rec, http.StatusServiceUnavailable, codeUnavailable, "too many logins are waiting", nil)
-			return
-		default:
-			// The request's context ended while it waited: the client is
-			// gone, and whatever is written reaches nobody. It is never
-			// let through.
-			writeError(rec, http.StatusServiceUnavailable, codeUnavailable, "the request was cancelled", nil)
-			return
-		}
-	}
-	info.user, info.role, info.users = name, role, users
+	role := info.role
 	// 6. A query that holds the key secrets, for every role and before the
 	// route's role: a script that relied on ?secrets=1 fails loudly. Then
 	// the route's role.
@@ -585,6 +545,82 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 7. The real dispatch, which fills the path values.
 	info.pattern = pattern
 	a.mux.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), sessionKey{}, info)))
+}
+
+// loggedIn is steps 4 and 5 for a request with no sign-in token: the Basic
+// credentials, the limiter and the users, in the order internal/auth
+// documents. On false it has answered.
+func (a *API) loggedIn(rec *recorder, r *http.Request, info *session) bool {
+	// 4. The credentials.
+	name, password, ok := r.BasicAuth()
+	if !ok {
+		unauthorized(rec)
+		return false
+	}
+	// 5. The limiter and the users.
+	key := a.opt.Limiter.Key(r.RemoteAddr, name)
+	// Blocked and Charge below take the limiter's lock separately, so of a
+	// concurrent burst a few guesses per backoff are compared and not
+	// counted: a small constant factor, not an oracle.
+	if left, blocked := a.opt.Limiter.Blocked(key); blocked {
+		a.tooMany(rec, left)
+		return false
+	}
+	users := a.opt.Users()
+	if users == nil {
+		writeError(rec, http.StatusServiceUnavailable, codeUnavailable, "no users are loaded", nil)
+		return false
+	}
+	role, memory := users.Recall(name, password)
+	if memory == auth.Mismatch {
+		// A wrong password, known without a verification: it is counted
+		// against the pair here, before the address's cap could refuse it
+		// uncounted. A false Charge is a guess that passed Blocked above and
+		// found the pair blocked since: compared, not counted, answered 429.
+		if !a.opt.Limiter.Charge(key) {
+			a.tooMany(rec, time.Second)
+			return false
+		}
+		a.authFailures.Add(1)
+		a.warnFailedLogin(r.RemoteAddr, name)
+		unauthorized(rec)
+		return false
+	}
+	if memory == auth.Unknown {
+		// Only here, where a verification would start, does the address's
+		// cap of verifications in flight count: a remembered login took no
+		// place. Every refusal is answered alike.
+		attempt, ok := a.opt.Limiter.Reserve(key, r.RemoteAddr)
+		if !ok {
+			a.tooMany(rec, time.Second)
+			return false
+		}
+		defer attempt.Abandon()
+		var err error
+		role, err = users.Verify(r.Context(), name, password)
+		switch {
+		case err == nil:
+			attempt.Succeed()
+		case errors.Is(err, auth.ErrBadCredentials):
+			attempt.Fail()
+			a.authFailures.Add(1)
+			a.warnFailedLogin(r.RemoteAddr, name)
+			unauthorized(rec)
+			return false
+		case errors.Is(err, auth.ErrBusy):
+			rec.Header().Set("Retry-After", "1")
+			writeError(rec, http.StatusServiceUnavailable, codeUnavailable, "too many logins are waiting", nil)
+			return false
+		default:
+			// The request's context ended while it waited: the client is
+			// gone, and whatever is written reaches nobody. It is never
+			// let through.
+			writeError(rec, http.StatusServiceUnavailable, codeUnavailable, "the request was cancelled", nil)
+			return false
+		}
+	}
+	info.user, info.role, info.users = name, role, users
+	return true
 }
 
 // forbidden is the text of a refusal by role: the roles the route takes,
@@ -628,6 +664,8 @@ func asksSecrets(r *http.Request) bool {
 	return false
 }
 
+// unauthorized answers a request that presented no sign-in token: the
+// Basic challenge, which a browser answers with its own login dialog.
 func unauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Basic realm="openstreamer"`)
 	writeError(w, http.StatusUnauthorized, codeUnauthorized, "credentials are required", nil)
@@ -668,7 +706,8 @@ func (a *API) warnFailedLogin(remote, name string) {
 
 // Collect writes openstreamer_api_requests_total{method,route,code},
 // openstreamer_api_auth_failures_total,
-// openstreamer_api_auth_blocked_total and
+// openstreamer_api_auth_blocked_total, openstreamer_api_sign_ins,
+// openstreamer_api_sign_in_refused_total and
 // openstreamer_tokens_minted_total{user}.
 func (a *API) Collect(w *metrics.Writer) {
 	a.mu.Lock()
@@ -697,6 +736,10 @@ func (a *API) Collect(w *metrics.Writer) {
 		float64(a.authFailures.Load()))
 	w.Counter("openstreamer_api_auth_blocked_total", "Requests refused by the login limiter.",
 		float64(a.authBlocked.Load()))
+	w.Gauge("openstreamer_api_sign_ins", "Sign-ins of the API that are live.",
+		float64(a.signIns.Len()))
+	w.Counter("openstreamer_api_sign_in_refused_total", "Requests refused for a sign-in token that is not valid.",
+		float64(a.signInRefused.Load()))
 	slices.Sort(users)
 	for _, u := range users {
 		w.Counter("openstreamer_tokens_minted_total", "Play and publish tokens minted through the API, by user.",

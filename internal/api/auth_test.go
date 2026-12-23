@@ -102,7 +102,7 @@ func TestAuth(t *testing.T) {
 		}
 		for name, cred := range map[string]reqOpt{
 			"no header":      func(*http.Request) {},
-			"bearer":         hdr("Authorization", "Bearer x"),
+			"another scheme": hdr("Authorization", "Digest x"),
 			"not base64":     hdr("Authorization", "Basic !!!"),
 			"no colon":       hdr("Authorization", "Basic b3Bz"),
 			"unknown user":   basic("nobody", edPass),
@@ -113,6 +113,20 @@ func TestAuth(t *testing.T) {
 			rec := e.do(rt.Method, target, with(opts, cred, addr())...)
 			require.Equal(t, http.StatusUnauthorized, rec.Code, "%s %s: %s", rt.Method, target, name)
 			assert.Equal(t, []string{realm}, rec.Header().Values("WWW-Authenticate"))
+			assert.Equal(t, codeUnauthorized, errOf(t, rec).Code)
+		}
+		// A Bearer credential that is no live sign-in's is a 401 too, with
+		// its own challenge (TestBearerChallenge); the one route that
+		// answers a well-formed one otherwise is the sign-out, which has
+		// nothing to end (TestSignOut).
+		for name, text := range map[string]string{"not a token": "x", "never issued": forgedToken} {
+			rec := e.do(rt.Method, target, with(opts, bearerOf(text), addr())...)
+			if rt.Method == http.MethodDelete && rt.Path == pathSignIn && text == forgedToken {
+				require.Equal(t, http.StatusNoContent, rec.Code, name)
+				continue
+			}
+			require.Equal(t, http.StatusUnauthorized, rec.Code, "%s %s: %s", rt.Method, target, name)
+			assert.Equal(t, []string{bearerRealm}, rec.Header().Values("WWW-Authenticate"))
 			assert.Equal(t, codeUnauthorized, errOf(t, rec).Code)
 		}
 	}
@@ -165,6 +179,8 @@ func TestRoles(t *testing.T) {
 		"GET /api/v1/version":                        auth.Viewer,
 		"GET /api/v1/openapi.json":                   auth.Viewer,
 		"GET /api/v1/me":                             auth.Viewer,
+		"POST /api/v1/signin":                        auth.Viewer,
+		"DELETE /api/v1/signin":                      auth.Viewer,
 		"GET /api/v1/status":                         auth.Viewer,
 		"GET /api/v1/events":                         auth.Viewer,
 		"GET /api/v1/streams":                        auth.Viewer,
@@ -230,7 +246,11 @@ func TestRoles(t *testing.T) {
 			assert.Equal(t, codeForbidden, errOf(t, rec).Code)
 			assert.Empty(t, e.be.callList(), target)
 		case auth.Viewer, "":
-			assert.Equal(t, http.StatusOK, rec.Code, target)
+			want := http.StatusOK
+			if rt.Method == http.MethodDelete && rt.Path == pathSignIn {
+				want = http.StatusNoContent // a sign-out has no body
+			}
+			assert.Equal(t, want, rec.Code, target)
 		case auth.Token:
 			t.Errorf("%s %s: no route's role is token; Route.Token says a route takes it", rt.Method, rt.Path)
 		}
@@ -975,13 +995,17 @@ func TestWritesNeedRequestedBy(t *testing.T) {
 		rec = e.do(rt.Method, target, with(opts, cred, hdr("X-Requested-By", "anything"))...)
 		assert.Less(t, rec.Code, 300, "%s %s: %s", rt.Method, target, rec.Body.String())
 		calls := 1
-		if rt.Path == pathToken {
+		switch {
+		case rt.Path == pathToken:
 			calls = 2 // the stream's Get, then the service's Mint
+		case rt.Path == pathSignIn && rt.Method == http.MethodDelete:
+			calls = 0 // a sign-out reads nothing
 		}
 		assert.Len(t, e.be.callList(), calls, target)
 	}
-	assert.Equal(t, 15, writes, "PUT and DELETE of a stream, of an asset, of a VOD file and of a policy, PUT of the config, POST reload, "+
-		"POST of a webhook test, DELETE of a session, POST of a stream's token, POST of an input's activation and of a stream's restart")
+	assert.Equal(t, 17, writes, "PUT and DELETE of a stream, of an asset, of a VOD file and of a policy, PUT of the config, POST reload, "+
+		"POST of a webhook test, DELETE of a session, POST of a stream's token, POST of an input's activation and of a stream's restart, "+
+		"POST and DELETE of a sign-in")
 
 	// What a cross-site form could send: a bodyless POST with only an
 	// Authorization header.

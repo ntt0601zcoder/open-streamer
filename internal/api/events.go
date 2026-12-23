@@ -222,6 +222,10 @@ func (a *API) streamEvents(w http.ResponseWriter, r *http.Request) {
 			// The users were replaced: the stream ends, and the client
 			// signs in again against the set in force.
 			return
+		case info.signIn != nil && !a.signIns.Touch(*info.signIn):
+			// The sign-in the stream was opened by ended: signed out, or
+			// past a limit. While it lives, the open stream is a use of it.
+			return
 		case !write([]byte(": keep-alive\n\n")):
 			return
 		}

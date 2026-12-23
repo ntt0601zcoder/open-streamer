@@ -1,9 +1,10 @@
 // Package api is the server's REST API: the streams, the assets, the VOD
 // library, the config editor, the reload, the play and publish sessions
 // and the mint of play and publish tokens, the status documents, the
-// recordings, the metrics and pprof, behind HTTP Basic authentication with
-// three roles (a viewer reads, an editor reads and writes, a token user
-// only mints play tokens).
+// recordings, the metrics and pprof, behind the credentials of a user with
+// one of three roles (a viewer reads, an editor reads and writes, a token
+// user only mints play tokens): its name and password as HTTP Basic
+// credentials, or the token of a sign-in as "Authorization: Bearer".
 //
 // # The order of one request
 //
@@ -18,8 +19,15 @@
 //     authentication; an open route (/healthz) is dispatched.
 //  3. A PUT, DELETE or POST without X-Requested-By is refused, before any
 //     credential is looked at: a cross-site form cannot set the header.
-//  4. The Basic credentials; none is a 401 that counts against nobody.
-//  5. The limiter and the users, in the order internal/auth documents:
+//  4. The credentials. A request whose first Authorization header has
+//     the Bearer scheme, in any case, presents a sign-in token, and the
+//     limiter is not asked: a live sign-in's token lets it in as the user
+//     that signed in (auth.SignIns.Lookup), and anything else is a 401
+//     with the Bearer challenge, charged to nobody; see "Sign-ins". Any
+//     other request presents Basic credentials; none is a 401 with the
+//     Basic challenge that counts against nobody.
+//  5. For Basic credentials, the limiter and the users, in the order
+//     internal/auth documents:
 //     Blocked, Recall, Reserve, Verify. A remembered login is let in with
 //     no verification. A password that differs from the one remembered for
 //     its name is wrong: it is counted as a failed login and answered 401
@@ -31,10 +39,12 @@
 //     Neither remembered case takes a place.
 //  6. A query that holds the key secrets (?secrets=1, ?secrets,
 //     ?x=1;secrets=0) is a 400 for every role, before the route's role is
-//     looked at; then the route's role: auth.Role.Allows, or, on the two
-//     routes with Route.Token (the mint route and /api/v1/me), the token
-//     role. A 403 names the roles the route takes, or tells a token user
-//     that it only mints.
+//     looked at; then the route's role: auth.Role.Allows, or, on the
+//     routes with Route.Token (the mint route, /api/v1/me and the sign-in
+//     and sign-out), the token role. A 403 names the roles the route
+//     takes, or tells a token user that it only mints. The role and the
+//     streams list are the user's in the set in force, whichever
+//     credential let the request in.
 //  7. The dispatch through the mux, which fills the path values. A handler
 //     of ours refuses a request the wrapper did not pass for its own route.
 //
@@ -71,9 +81,55 @@
 // the Backend resolves. The config text still holds the users' password
 // hashes and is an editor's. Nothing here logs a header, a query, a body,
 // a spec or a password; every error text goes through logging.Scrub. The
-// one exception to write-only is the mint route's answer, which holds the
-// token it minted: no other response, no log line, no metric and no
-// error ever holds a token, and that answer has Cache-Control: no-store.
+// two exceptions to write-only are the mint route's answer, which holds
+// the play or publish token it minted, and the sign-in's, which holds its
+// sign-in token: no other response, no log line, no metric and no error
+// ever holds a token, and both answers have Cache-Control: no-store.
+//
+// # Sign-ins
+//
+// A sign-in (auth.SignIns, Options.SignIns) lets a client stop sending,
+// and keeping, a password. POST /api/v1/signin, let in by Basic
+// credentials through steps 4 and 5 as any route, opens one for that user
+// and answers SignedIn: the token, when it ends at the latest, the idle
+// limit and the user's Me. DELETE /api/v1/signin ends the sign-in whose
+// token let the request in, and is safe to repeat: a well-formed token
+// that is no live sign-in's is answered 204 there too, the same for one
+// that was never issued, and a request let in by a password ends nothing.
+// Both routes take every role. A sign-in token opens no sign-in: POST
+// with one is a 403.
+//
+// Three things are called a token, and none stands for another. A sign-in
+// token (redact.SignInPrefix and 43 characters of base64url) is a
+// credential of this API only: internal/token refuses its form as
+// malformed, so no media route takes it. A play or a publish token
+// (internal/token: an expiry, an optional ID and a signature, joined by
+// dots) is good on the media listeners only: here its form is no sign-in
+// token's, and it is a 401. The token role is a role, whatever credential
+// its user presents.
+//
+// The token is read from the Authorization header only: never from a
+// query, a cookie, a body or another header, and no response sets a
+// cookie. The store keeps a keyed hash of it, in memory, so a restart
+// ends every sign-in. A sign-in also ends after auth.SignInIdle without a
+// use (a request that presents its token, whatever the answer, or a
+// keep-alive of an event feed it opened), after auth.SignInLife in all,
+// under the caps auth.MaxSignInsPerUser and auth.MaxSignIns (the one
+// unused the longest goes), and at once when its user's password hash,
+// role or streams list changes or the user is removed: the store judges
+// each sign-in against the users set in force at every use, and the
+// server tells it of every replaced set.
+//
+// A token that is not valid, whatever is wrong with it, is a 401 with
+// "WWW-Authenticate: Bearer" and one fixed message, counted in
+// openstreamer_api_sign_in_refused_total. The challenge is never Basic,
+// which a browser answers with its own login dialog over the page. It is
+// no failed login: the limiter is neither asked nor charged, since a
+// guess of 256 bits needs no limit and costs one HMAC, and a limit by
+// address would lock out the browser whose sign-in ended, and everyone
+// behind its address, at its next polls. The access log names the user of
+// a token as it names a password's, and nothing of a token is logged:
+// logging.Scrub masks one wherever a client put it.
 //
 // # Raw, resolved and runtime streams
 //
@@ -131,8 +187,8 @@
 // (1 to 10000, 1000 by default), each once; any other key is a 400. An ID
 // that is not 32 lower-case hex digits is a 404 without asking the
 // service. The mint, POST /api/v1/streams/{name}/token, is the one route a
-// user of the token role may call (R-SE21) besides /api/v1/me; an editor
-// may too. Its checks
+// user of the token role may call (R-SE21) besides /api/v1/me and the
+// sign-in and sign-out; an editor may too. Its checks
 // run in this order: the name (spec.ValidName, 404), the user's streams
 // list (auth.Users.MayMint, 403 whether or not the stream exists), the
 // optional body (at most 4 KiB, ttl_sec, id and action only, ttl_sec 0 to
@@ -173,8 +229,10 @@
 // read deadline, sets a 30 s write deadline before each write and flushes
 // each frame, so the listener's timeouts never end it; it writes a
 // keep-alive every 15 s and, at each, ends the stream when the users set
-// in force is no longer the one the request was let in by. It ends with
-// its request or its subscription, which it closes once.
+// in force is no longer the one the request was let in by, or when the
+// sign-in whose token opened it has ended; while that sign-in lives, each
+// keep-alive counts as a use of it. It ends with its request or its
+// subscription, which it closes once.
 //
 // The package starts no goroutine.
 package api

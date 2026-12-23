@@ -435,8 +435,8 @@ func TestTokenRoleOnlyMints(t *testing.T) {
 		assert.Equal(t, "a user of the token role may only mint play tokens", doc.Message)
 		assert.Empty(t, e.be.callList(), "%s %s", rt.Method, target)
 	}
-	assert.Equal(t, []string{"GET " + pathMe, "POST " + pathToken}, tokens,
-		"exactly the mint route and /api/v1/me take the token role (R-CN10)")
+	assert.Equal(t, []string{"GET " + pathMe, "DELETE " + pathSignIn, "POST " + pathSignIn, "POST " + pathToken}, tokens,
+		"exactly the mint route, /api/v1/me (R-CN10) and the sign-in and sign-out take the token role")
 	assert.Zero(t, e.metricsHit.Load())
 	assert.Empty(t, e.sess.mintList())
 	assert.Empty(t, e.sess.filterList())
