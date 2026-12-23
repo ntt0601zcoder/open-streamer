@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,35 @@ func (s JaSeam) SpanOutside(stream string, from, to time.Time) time.Duration {
 
 // RestartClosed is judgeEnv's restartClosed.
 func (s JaSeam) RestartClosed() (time.Time, bool) { return s.j.restartClosed() }
+
+// JaBounds are the bounds that the judge's core files, sorted.
+// TestJaBounds holds them to the cases of Task 11a.
+var JaBounds = []string{
+	"api-down", "failback", "metrics-parse", "paused-hours", "pauses", "reboot-recovery", "recovery", "restart-recovery",
+	"server-restart", "stall", "starved-hours", "stream-down", "stream-restart", "switch", "tool-restarts", "transcoder-exit",
+}
+
+// Findings are the judge's findings of the core's own bounds, sorted by ID.
+// A test of the core that states a whole list of findings reads it here,
+// never from the Judge: the rules of the other lanes read the same records,
+// and a scene that is thin on purpose, such as one with a heartbeat a minute
+// or without its players, rightly makes them file. That a healthy run files
+// nothing at all is TestJudgeHealthyRun's.
+func (s JaSeam) Findings() []Finding {
+	return slices.DeleteFunc(s.j.Findings(), func(f Finding) bool { return !slices.Contains(JaBounds, f.Bound) })
+}
+
+// Clock is the judge's clock, stopped by the findings of Findings and by the
+// stop-clock mark alone.
+func (s JaSeam) Clock() Clock {
+	c := s.j.Clock()
+	c.StoppedBy = slices.DeleteFunc(c.StoppedBy, func(id string) bool {
+		f := s.j.core.Findings[id]
+		return f != nil && !slices.Contains(JaBounds, f.Bound)
+	})
+	c.Stopped = len(c.StoppedBy) > 0
+	return c
+}
 
 // Table is the table with a title that the machines of Task 11a give for a
 // day. None, or more than one, fails the test.
@@ -375,10 +405,11 @@ func TestRejudgeSpansResumes(t *testing.T) {
 	require.Equal(t, []Span{
 		{From: at(30).Add(-time.Minute), To: at(30), Why: "resume"}, {From: at(60).Add(-time.Minute), To: at(60), Why: "resume"},
 	}, c.Pauses)
-	require.Len(t, j.Findings(), 1, "the finding of the first segment is kept")
-	require.Equal(t, "api-down", j.Findings()[0].Bound)
-	require.Equal(t, S1, j.Findings()[0].Severity)
-	require.Equal(t, at(2), j.Findings()[0].At)
+	findings := JaSeamOf(j).Findings()
+	require.Len(t, findings, 1, "the finding of the first segment is kept")
+	require.Equal(t, "api-down", findings[0].Bound)
+	require.Equal(t, S1, findings[0].Severity)
+	require.Equal(t, at(2), findings[0].At)
 	require.Equal(t, 2.0, jaRun(t, j).s.Starts.Total, "the two resumes since the clock-start")
 	require.False(t, j.Recovering())
 	end, err := ScanLedger(w.dir, Position{}, func(Position, Record) error { return nil })
@@ -390,7 +421,7 @@ func TestRejudgeSpansResumes(t *testing.T) {
 	w.minutes(p, at(80), at(80), 10*time.Minute, nil)
 	j, err = Rejudge(w.dir, p)
 	require.NoError(t, err)
-	require.Empty(t, j.Findings())
+	require.Empty(t, JaSeamOf(j).Findings())
 	require.Empty(t, j.Clock().Pauses)
 	require.Equal(t, 9*time.Minute, j.Clock().Counted)
 	require.Equal(t, 1.0, jaRun(t, j).s.Starts.Total)
@@ -578,8 +609,9 @@ func TestJudgeRunStartResets(t *testing.T) {
 	})
 	require.NoError(t, err)
 	jaSame(t, second, from)
-	require.Len(t, from.Findings(), 1)
-	require.Equal(t, hour(3), from.Findings()[0].At)
+	findings := JaSeamOf(from).Findings()
+	require.Len(t, findings, 1)
+	require.Equal(t, hour(3), findings[0].At)
 	require.False(t, from.Recovering(), "the first run's restart is not this run's")
 }
 

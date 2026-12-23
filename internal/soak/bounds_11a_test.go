@@ -1,6 +1,7 @@
 package soak_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -141,4 +142,16 @@ func boundCases11a() []boundCase {
 			require.Equal(t, want, s.j.Clock().Starved)
 		})},
 	}
+}
+
+// TestJaBounds: what the tests of the core call its own bounds are those
+// that it has cases of.
+func TestJaBounds(t *testing.T) {
+	cases := boundCases11a()
+	bounds := make([]string, 0, len(cases))
+	for _, c := range cases {
+		bounds = append(bounds, c.Bound)
+	}
+	slices.Sort(bounds)
+	require.Equal(t, slices.Compact(bounds), soak.JaBounds)
 }
